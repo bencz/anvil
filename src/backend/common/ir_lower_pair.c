@@ -69,6 +69,16 @@ static bool record_pair(anvil_ir_lower_t *lower, const anvil_value_t *value, anv
     return anvil_lower_wide_put(&lower->pairs, value, pair);
 }
 
+/* A 64-bit operand extended from at most 32 bits: its high half is known. */
+static anvil_wide_origin_t pair_origin(const anvil_value_t *value)
+{
+    const anvil_instr_t *def = value && value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!def || (def->op != ANVIL_OP_SEXT && def->op != ANVIL_OP_ZEXT) || def->num_operands != 1 || !def->operands[0]->type ||
+        def->operands[0]->type->size > 4)
+        return ANVIL_WIDE_FULL;
+    return def->op == ANVIL_OP_SEXT ? ANVIL_WIDE_SEXT : ANVIL_WIDE_ZEXT;
+}
+
 /* Binary operations, shifts (by a count of any width) and compares. */
 static bool pair_binary(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anvil_mir_opcode_t mir_op)
 {
@@ -92,6 +102,13 @@ static bool pair_binary(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anv
     }
     bool is_unsigned = anvil_wide_value_unsigned(instr->result);
     bool known = count->kind == ANVIL_VAL_CONST_INT;
+    if (instr->op == ANVIL_OP_MUL) {
+        anvil_ctx_t *ctx = lower->func->owner_ctx;
+        bool multiply_high = anvil_vector_shape_cost(ctx, ANVIL_OP_UMULH, anvil_type_u32(ctx), ANVIL_VECTOR_SHAPE_SCALAR) &&
+                             anvil_vector_shape_cost(ctx, ANVIL_OP_SMULH, anvil_type_i32(ctx), ANVIL_VECTOR_SHAPE_SCALAR);
+        return anvil_wide_multiply(lower->mir, &lower->wide, a, pair_origin(instr->operands[0]), b, pair_origin(count), multiply_high, is_unsigned, &out) &&
+               record_pair(lower, instr->result, out);
+    }
     bool ok = shift ? anvil_wide_shift(lower->mir, &lower->wide, instr->op, a, b.lo, known, known ? count->data.i : 0, is_unsigned, &out)
                     : anvil_wide_binary(lower->mir, &lower->wide, instr->op, a, b, is_unsigned, &out);
     return ok && record_pair(lower, instr->result, out);

@@ -172,6 +172,13 @@ helpers (multiply, divide, variable shifts, floating conversions) in its
 calling convention, and its ABI's helper names (`anvil_runtime_helpers_t`,
 `runtime_helpers.h`: libgcc/compiler-rt's `__muldi3`, `__divdi3`... in
 `anvil_libgcc_helpers`); x86-32, PPC32 and the 31-bit SystemZ targets use it.
+A multiplication needs no helper where the target prices the high word of a
+word product as a scalar operation (`ANVIL_OP_UMULH`/`SMULH`: i386 `mull`/
+`imull`, PPC32 `mulhwu`/`mulhw`): `anvil_wide_multiply` computes the low
+word's product, its high word and the two cross products (dropped over a
+high half known zero), and the product of two extensions of one kind is one
+multiply and its high word; the 31-bit SystemZ targets price none and keep
+`__MULDI3`.
 The lowering of pair operations is shared too
 (`src/backend/common/ir_lower_pair.c`): binary operations, shifts by a count
 of any width, compares, NEG/NOT, conversions to, from and between pairs (a

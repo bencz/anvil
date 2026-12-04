@@ -1178,6 +1178,52 @@ static void test_systemz_logical_divide(void)
     }
 }
 
+/* 64-bit products on 32-bit targets: inline where the target computes a
+ * word product's high word (i386 `mull`/`imull`, ppc32 `mulhwu`/`mulhw`),
+ * one high-word product for two extensions of one kind; S/390 keeps the
+ * run-time helper. */
+static void test_wide_multiply(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        bool extended;
+        const char *expected;
+        const char *absent;
+    } cases[] = {
+        {ANVIL_ARCH_X86, false, "\tmull ", "__muldi3"},
+        {ANVIL_ARCH_X86, true, "\timull %", "\tmull "},
+        {ANVIL_ARCH_PPC32, false, "mulhwu ", "__muldi3"},
+        {ANVIL_ARCH_PPC32, true, "mulhw ", "mulhwu "},
+        {ANVIL_ARCH_S390, false, "__MULDI3", NULL},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch);
+        anvil_module_t *module = anvil_module_create(ctx, "wide_multiply");
+        anvil_type_t *i64 = anvil_type_i64(ctx), *operand = cases[c].extended ? anvil_type_i32(ctx) : i64;
+        anvil_type_t *params[] = {operand, operand};
+        anvil_func_t *func = anvil_func_create(module, "product", anvil_type_func(ctx, i64, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+        if (cases[c].extended) {
+            a = anvil_build_sext(ctx, a, i64, "wide_a");
+            b = anvil_build_sext(ctx, b, i64, "wide_b");
+        }
+        anvil_build_ret(ctx, anvil_build_mul(ctx, a, b, "product"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].expected) &&
+                     (!cases[c].absent || !strstr(assembly, cases[c].absent));
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d: 64-bit product %s", (int)cases[c].arch, cases[c].expected);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* SystemZ reads a load its only operation takes as a storage operand:
  * x + p[k] is AL (ALY past 4095 bytes with long displacements, else AL
  * with the displacement in an index register), x ^ q[k] on 64 bits XG, a
@@ -1433,6 +1479,7 @@ int main(void)
     test_arm64_multiply_add();
     test_ppc_multiply_add();
     test_systemz_logical_divide();
+    test_wide_multiply();
     test_systemz_storage_operands();
     test_systemz_storage_compares();
     test_systemz_carry_and_shift();

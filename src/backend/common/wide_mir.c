@@ -22,6 +22,11 @@ static bool op1(anvil_mir_func_t *mir, anvil_mir_opcode_t op, anvil_mir_vreg_t d
     return def != ANVIL_MIR_NO_VREG && anvil_mir_add_instr(mir, op, def, uses, 1);
 }
 
+static bool copy(anvil_mir_func_t *mir, anvil_mir_vreg_t dst, anvil_mir_vreg_t src)
+{
+    return op1(mir, ANVIL_MIR_OP_COPY, dst, src);
+}
+
 static anvil_mir_vreg_t imm(anvil_mir_func_t *mir, int64_t value)
 {
     anvil_mir_vreg_t vreg = word(mir, false);
@@ -95,17 +100,39 @@ bool anvil_wide_binary(anvil_mir_func_t *mir, const anvil_wide_target_t *target,
     }
 }
 
+bool anvil_wide_multiply(anvil_mir_func_t *mir, const anvil_wide_target_t *target, anvil_wide_pair_t a, anvil_wide_origin_t a_origin,
+                         anvil_wide_pair_t b, anvil_wide_origin_t b_origin, bool multiply_high, bool is_unsigned, anvil_wide_pair_t *out)
+{
+    if (!multiply_high)
+        return anvil_wide_binary(mir, target, ANVIL_OP_MUL, a, b, is_unsigned, out);
+    if (!anvil_wide_new(mir, is_unsigned, out) || !op2(mir, ANVIL_MIR_OP_MUL, out->lo, a.lo, b.lo))
+        return false;
+    anvil_mir_vreg_t factors[] = {a.lo, b.lo};
+    if (a_origin == b_origin && a_origin != ANVIL_WIDE_FULL)
+        return anvil_mir_add_scalar(mir, a_origin == ANVIL_WIDE_SEXT ? ANVIL_OP_SMULH : ANVIL_OP_UMULH, out->hi, factors, 2, 32);
+    anvil_mir_vreg_t high = word(mir, false);
+    if (high == ANVIL_MIR_NO_VREG || !anvil_mir_add_scalar(mir, ANVIL_OP_UMULH, high, factors, 2, 32))
+        return false;
+    /* The cross terms' low words, each over a high half not known zero. */
+    const anvil_wide_pair_t *low_side[] = {&a, &b}, *high_side[] = {&b, &a};
+    anvil_wide_origin_t high_origin[] = {b_origin, a_origin};
+    for (size_t term = 0; term < 2; term++) {
+        if (high_origin[term] == ANVIL_WIDE_ZEXT)
+            continue;
+        anvil_mir_vreg_t cross = word(mir, false), sum = word(mir, false);
+        if (!op2(mir, ANVIL_MIR_OP_MUL, cross, low_side[term]->lo, high_side[term]->hi) || !op2(mir, ANVIL_MIR_OP_ADD, sum, high, cross))
+            return false;
+        high = sum;
+    }
+    return copy(mir, out->hi, high);
+}
+
 /* Shift of one half by a constant amount 1..31. */
 static anvil_mir_vreg_t shift_word(anvil_mir_func_t *mir, anvil_mir_opcode_t op, anvil_mir_vreg_t value, int64_t amount, bool is_signed)
 {
     anvil_mir_vreg_t result = word(mir, is_signed);
     anvil_mir_vreg_t count = imm(mir, amount);
     return count != ANVIL_MIR_NO_VREG && op2(mir, op, result, value, count) ? result : ANVIL_MIR_NO_VREG;
-}
-
-static bool copy(anvil_mir_func_t *mir, anvil_mir_vreg_t dst, anvil_mir_vreg_t src)
-{
-    return op1(mir, ANVIL_MIR_OP_COPY, dst, src);
 }
 
 static bool shift_known(anvil_mir_func_t *mir, anvil_op_t op, anvil_wide_pair_t a, int64_t n, anvil_wide_pair_t *out)

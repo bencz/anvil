@@ -33,6 +33,14 @@ typedef struct anvil_wide_target {
     const anvil_runtime_helpers_t *helpers;
 } anvil_wide_target_t;
 
+/* How a 64-bit operand was made: from a 32-bit value extended (its high
+ * half then zeros or copies of the low half's sign), or not known. */
+typedef enum {
+    ANVIL_WIDE_FULL,
+    ANVIL_WIDE_ZEXT,
+    ANVIL_WIDE_SEXT,
+} anvil_wide_origin_t;
+
 /* Whether a 64-bit value is unsigned (its pair's high half then is). */
 static inline bool anvil_wide_value_unsigned(const anvil_value_t *value)
 {
@@ -93,6 +101,14 @@ bool anvil_wide_constant(anvil_mir_func_t *mir, int64_t value, bool is_unsigned,
 /* ADD, SUB, MUL, SDIV, UDIV, SMOD, UMOD, AND, OR, XOR. */
 bool anvil_wide_binary(anvil_mir_func_t *mir, const anvil_wide_target_t *target, anvil_op_t op,
                        anvil_wide_pair_t a, anvil_wide_pair_t b, bool is_unsigned, anvil_wide_pair_t *out);
+
+/* a * b without a run-time call where the target computes the high word of
+ * a word product (`multiply_high`: ANVIL_OP_UMULH and ANVIL_OP_SMULH priced
+ * as scalars): lo = a.lo * b.lo, hi = umulh(a.lo, b.lo) + a.lo * b.hi +
+ * a.hi * b.lo, a term over a zero high half dropped; two extensions of one
+ * kind are one product and its smulh or umulh.  Otherwise the helper. */
+bool anvil_wide_multiply(anvil_mir_func_t *mir, const anvil_wide_target_t *target, anvil_wide_pair_t a, anvil_wide_origin_t a_origin,
+                         anvil_wide_pair_t b, anvil_wide_origin_t b_origin, bool multiply_high, bool is_unsigned, anvil_wide_pair_t *out);
 
 /* SHL, SHR (logical), SAR.  A known count (0..63) expands inline; otherwise
  * `count` (32-bit) is passed to the helper. */
