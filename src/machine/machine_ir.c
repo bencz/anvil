@@ -1021,6 +1021,17 @@ static size_t mir_block_last(const anvil_mir_func_t *func, anvil_mir_block_t blo
     return SIZE_MAX;
 }
 
+/* Every block's last instruction at once (`last`, room for num_blocks),
+ * SIZE_MAX for an empty block. */
+static void mir_block_lasts(const anvil_mir_func_t *func, size_t *last)
+{
+    for (size_t b = 0; b < func->num_blocks; b++)
+        last[b] = SIZE_MAX;
+    for (size_t i = 0; i < func->num_instrs; i++)
+        if (mir_valid_block(func, func->instrs[i].block))
+            last[func->instrs[i].block] = i;
+}
+
 static size_t mir_block_first(const anvil_mir_func_t *func, anvil_mir_block_t block)
 {
     for (size_t i = 0; i < func->num_instrs; i++)
@@ -1032,14 +1043,15 @@ static size_t mir_block_first(const anvil_mir_func_t *func, anvil_mir_block_t bl
 /* The block whose only successor is `block` and which is `block`'s only
  * predecessor (an unconditional branch into it, or falling into it: a
  * block without a terminator continues with the next non-empty one), or
- * NO_BLOCK: the two then run as one straight line. */
-static anvil_mir_block_t mir_straight_predecessor(const anvil_mir_func_t *func, anvil_mir_block_t block)
+ * NO_BLOCK: the two then run as one straight line.  `lasts` as
+ * mir_block_lasts gives them. */
+static anvil_mir_block_t mir_straight_predecessor(const anvil_mir_func_t *func, anvil_mir_block_t block, const size_t *lasts)
 {
     anvil_mir_block_t found = ANVIL_MIR_NO_BLOCK;
     size_t edges = 0;
     anvil_mir_block_t previous = ANVIL_MIR_NO_BLOCK;
     for (size_t b = 0; b < func->num_blocks; b++) {
-        size_t last = mir_block_last(func, (anvil_mir_block_t)b);
+        size_t last = lasts[b];
         if (last == SIZE_MAX)
             continue;
         const anvil_mir_instr_t *instr = &func->instrs[last];
@@ -1053,7 +1065,7 @@ static anvil_mir_block_t mir_straight_predecessor(const anvil_mir_func_t *func, 
             previous = (anvil_mir_block_t)b;
     }
     /* Falling in from the nearest non-empty block before. */
-    if (previous != ANVIL_MIR_NO_BLOCK && !mir_op_is_terminator(func->instrs[mir_block_last(func, previous)].op)) {
+    if (previous != ANVIL_MIR_NO_BLOCK && !mir_op_is_terminator(func->instrs[lasts[previous]].op)) {
         bool between_targeted = false;
         for (size_t i = 0; i < func->num_instrs; i++) {
             const anvil_mir_instr_t *instr = &func->instrs[i];
@@ -1069,13 +1081,14 @@ static anvil_mir_block_t mir_straight_predecessor(const anvil_mir_func_t *func, 
 
 /* The block whose conditional branch is `block`'s only way in (named
  * once, no other branch or fall-through reaching it), and the branch's
- * other target; NO_BLOCK when there is none. */
-static anvil_mir_block_t mir_branch_predecessor(const anvil_mir_func_t *func, anvil_mir_block_t block, anvil_mir_block_t *other)
+ * other target; NO_BLOCK when there is none.  `lasts` as mir_block_lasts
+ * gives them. */
+static anvil_mir_block_t mir_branch_predecessor(const anvil_mir_func_t *func, anvil_mir_block_t block, anvil_mir_block_t *other, const size_t *lasts)
 {
     anvil_mir_block_t found = ANVIL_MIR_NO_BLOCK, previous = ANVIL_MIR_NO_BLOCK;
     size_t edges = 0;
     for (size_t b = 0; b < func->num_blocks; b++) {
-        size_t last = mir_block_last(func, (anvil_mir_block_t)b);
+        size_t last = lasts[b];
         if (last == SIZE_MAX)
             continue;
         const anvil_mir_instr_t *instr = &func->instrs[last];
@@ -1089,7 +1102,7 @@ static anvil_mir_block_t mir_branch_predecessor(const anvil_mir_func_t *func, an
         if (b < block)
             previous = (anvil_mir_block_t)b;
     }
-    if (previous != ANVIL_MIR_NO_BLOCK && !mir_op_is_terminator(func->instrs[mir_block_last(func, previous)].op))
+    if (previous != ANVIL_MIR_NO_BLOCK && !mir_op_is_terminator(func->instrs[lasts[previous]].op))
         edges += 2;
     return edges == 1 && block != 0 && found != block ? found : ANVIL_MIR_NO_BLOCK;
 }
@@ -1116,7 +1129,7 @@ static bool mir_block_defines(const anvil_mir_func_t *func, anvil_mir_block_t bl
  * step, where only the edge block reads x).  Only for a back edge whose
  * branch's other target does not define x: x then joins no other PHI
  * move's source in that block. */
-static bool mir_retarget_copy_source(anvil_mir_func_t *func, size_t copy, const anvil_mir_liveness_t *liveness)
+static bool mir_retarget_copy_source(anvil_mir_func_t *func, size_t copy, const anvil_mir_liveness_t *liveness, size_t *lasts)
 {
     const anvil_mir_instr_t *move = &func->instrs[copy];
     anvil_mir_vreg_t dst = move->def, src = move->uses[0];
@@ -1132,10 +1145,11 @@ static bool mir_retarget_copy_source(anvil_mir_func_t *func, size_t copy, const 
     }
     anvil_mir_block_t before = ANVIL_MIR_NO_BLOCK;
     if (def == SIZE_MAX) {
-        before = mir_straight_predecessor(func, block);
+        mir_block_lasts(func, lasts);
+        before = mir_straight_predecessor(func, block, lasts);
         anvil_mir_block_t other = ANVIL_MIR_NO_BLOCK;
         if (before == ANVIL_MIR_NO_BLOCK && liveness && liveness->words_per_block && block < func->num_blocks &&
-            (before = mir_branch_predecessor(func, block, &other)) != ANVIL_MIR_NO_BLOCK &&
+            (before = mir_branch_predecessor(func, block, &other, lasts)) != ANVIL_MIR_NO_BLOCK &&
             (other >= func->num_blocks || ((liveness->live_in[other * liveness->words_per_block + dst / 64] >> (dst % 64)) & 1) ||
              !mir_back_edge_block(func, block, before) || mir_block_defines(func, other, dst)))
             before = ANVIL_MIR_NO_BLOCK;
@@ -1199,12 +1213,16 @@ static bool mir_retarget_copy_source(anvil_mir_func_t *func, size_t copy, const 
 static bool mir_merge_straight_blocks(anvil_mir_func_t *func)
 {
     bool merged = false;
+    size_t *lasts = malloc((func->num_blocks ? func->num_blocks : 1) * sizeof(*lasts));
+    if (!lasts)
+        return false;
+    mir_block_lasts(func, lasts);
     for (size_t b = 1; b < func->num_blocks; b++) {
         size_t first = mir_block_first(func, (anvil_mir_block_t)b);
-        anvil_mir_block_t before = mir_straight_predecessor(func, (anvil_mir_block_t)b);
+        anvil_mir_block_t before = mir_straight_predecessor(func, (anvil_mir_block_t)b, lasts);
         if (first == SIZE_MAX || before == ANVIL_MIR_NO_BLOCK || before > b || func->blocks[before].cold != func->blocks[b].cold)
             continue;
-        size_t last = mir_block_last(func, before);
+        size_t last = lasts[before];
         if (last == SIZE_MAX || last > first)
             continue;
         for (size_t i = first; i < func->num_instrs; i++)
@@ -1212,8 +1230,10 @@ static bool mir_merge_straight_blocks(anvil_mir_func_t *func)
                 func->instrs[i].block = before;
         if (func->instrs[last].op == ANVIL_MIR_OP_BR)
             remove_instr_at(func, last);
+        mir_block_lasts(func, lasts);
         merged = true;
     }
+    free(lasts);
     if (!merged)
         return true;
     /* The emptied blocks go (MachineIR blocks are all reachable and
@@ -1271,7 +1291,12 @@ static bool mir_coalesce(anvil_mir_func_t *func, bool phi_moves_only)
         return false;
 
     size_t *def_counts = calloc(func->num_vregs, sizeof(*def_counts));
-    if (!def_counts) return false;
+    size_t *lasts = malloc(func->num_blocks * sizeof(*lasts));
+    if (!def_counts || !lasts) {
+        free(def_counts);
+        free(lasts);
+        return false;
+    }
 
     for (size_t i = 0; i < func->num_instrs; i++) {
         anvil_mir_vreg_t def = func->instrs[i].def;
@@ -1305,7 +1330,7 @@ static bool mir_coalesce(anvil_mir_func_t *func, bool phi_moves_only)
             no_liveness = !have_liveness;
             liveness_stale = false;
         }
-        if (def_counts[src] == 1 && def_counts[dst] > 1 && mir_retarget_copy_source(func, i, have_liveness ? &liveness : NULL)) {
+        if (def_counts[src] == 1 && def_counts[dst] > 1 && mir_retarget_copy_source(func, i, have_liveness ? &liveness : NULL, lasts)) {
             def_counts[src] = 0;
             i--;
             changed = liveness_stale = true;
@@ -1352,6 +1377,7 @@ static bool mir_coalesce(anvil_mir_func_t *func, bool phi_moves_only)
     }
 
     free(def_counts);
+    free(lasts);
     if (have_liveness)
         anvil_mir_liveness_destroy(&liveness);
     if (changed) anvil_mir_clear_allocations(func);

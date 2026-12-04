@@ -1396,7 +1396,7 @@ static bool linear_scan_classes_once(
 
         /* Never in a register: a name, holding nothing. */
         if (func->vregs[current].registerless && !func->vregs[current].has_fixed_reg && config && config->num_phys_regs > 0) {
-            assign_phys_reg(func, current, config->phys_regs[0]);
+            assign_phys_reg(func, current, phys_reg_at(config, 0));
             continue;
         }
 

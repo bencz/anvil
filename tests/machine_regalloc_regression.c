@@ -1067,6 +1067,28 @@ static void test_linear_scan_uses_explicit_allocatable_register_list(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* A registerless value under the numbered pool (no register list) names
+ * register 0 and spills nothing. */
+static void test_linear_scan_registerless_without_register_list(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_registerless");
+    CHECK(fn != NULL, "MachineIR function should be created for registerless test");
+    if (!fn) return;
+    anvil_mir_vreg_t constant = anvil_mir_add_vreg(fn);
+    anvil_mir_vreg_t value = anvil_mir_add_vreg(fn);
+    anvil_mir_vreg_t sum = anvil_mir_add_vreg(fn);
+    anvil_mir_vreg_t add_uses[] = { value, constant };
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, value, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, constant, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, sum, add_uses, 2);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &sum, 1);
+    CHECK(anvil_mir_set_registerless(fn, constant, true), "mark a value registerless");
+    CHECK(anvil_regalloc_linear_scan(fn, 4), "linear scan allocates a registerless value without a register list");
+    const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(fn, constant);
+    CHECK(assignment && !assignment->spilled && assignment->phys_reg == 0, "a registerless value names the first register");
+    anvil_mir_func_destroy(fn);
+}
+
 static void test_linear_scan_reuses_expired_registers_without_spills(void)
 {
     anvil_mir_func_t *fn = anvil_mir_func_create("mir_reuse");
@@ -1762,6 +1784,7 @@ static void test_machine_ir_rejects_non_boolean_compare_and_conditions(void)
 int main(void)
 {
     test_linear_scan_shares_registers_in_lifetime_holes();
+    test_linear_scan_registerless_without_register_list();
     test_machine_ir_tracks_vregs_and_instructions();
     test_strbuf_failure_is_sticky_and_detach_is_atomic();
     test_machine_ir_tracks_blocks_and_branch_targets();
