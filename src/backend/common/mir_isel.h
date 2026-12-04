@@ -142,6 +142,17 @@ size_t anvil_mir_isel_only_reader(const anvil_mir_func_t *mir, const anvil_mir_i
  * compare's flags.  SIZE_MAX when there is none. */
 size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_vreg_t *other);
 
+/* Whether instruction `reader` compares the general-register value `load`
+ * of `bits` bits with another value (not itself): `load`'s side in
+ * *load_is_lhs, the other operand in *other.  A memory operand may then
+ * stand for a loaded `load` (anvil_mir_isel_fold_reader). */
+bool anvil_mir_isel_compare_reads(const anvil_mir_func_t *mir, size_t reader, anvil_mir_vreg_t load, unsigned bits, bool *load_is_lhs,
+                                  anvil_mir_vreg_t *other);
+
+/* The integer compare that holds with its operands swapped (a < b as
+ * b > a). */
+anvil_mir_opcode_t anvil_mir_isel_swapped_compare(anvil_mir_opcode_t op);
+
 /* The first instruction after `index` in its block that prints anything
  * (constants never materialized print nothing); SIZE_MAX when there is
  * none. */

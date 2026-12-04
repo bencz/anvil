@@ -662,6 +662,45 @@ size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_
     return reader;
 }
 
+bool anvil_mir_isel_compare_reads(const anvil_mir_func_t *mir, size_t reader, anvil_mir_vreg_t load, unsigned bits, bool *load_is_lhs,
+                                  anvil_mir_vreg_t *other)
+{
+    anvil_mir_instr_info_t info;
+    if (!anvil_mir_get_instr_info(mir, reader, &info) || info.op == ANVIL_MIR_OP_CMP || !anvil_mir_isel_is_compare(info.op) || info.num_uses != 2)
+        return false;
+    anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(mir, reader, 0), rhs = anvil_mir_get_instr_use(mir, reader, 1);
+    const anvil_mir_vreg_info_t *lhs_info = anvil_mir_get_vreg_info(mir, lhs);
+    if (lhs == rhs || (lhs != load && rhs != load) || !lhs_info || lhs_info->reg_class != ANVIL_MIR_REG_GPR || lhs_info->size_bits != bits)
+        return false;
+    *load_is_lhs = lhs == load;
+    *other = lhs == load ? rhs : lhs;
+    return true;
+}
+
+anvil_mir_opcode_t anvil_mir_isel_swapped_compare(anvil_mir_opcode_t op)
+{
+    switch (op) {
+    case ANVIL_MIR_OP_CMP_LT:
+        return ANVIL_MIR_OP_CMP_GT;
+    case ANVIL_MIR_OP_CMP_LE:
+        return ANVIL_MIR_OP_CMP_GE;
+    case ANVIL_MIR_OP_CMP_GT:
+        return ANVIL_MIR_OP_CMP_LT;
+    case ANVIL_MIR_OP_CMP_GE:
+        return ANVIL_MIR_OP_CMP_LE;
+    case ANVIL_MIR_OP_CMP_ULT:
+        return ANVIL_MIR_OP_CMP_UGT;
+    case ANVIL_MIR_OP_CMP_ULE:
+        return ANVIL_MIR_OP_CMP_UGE;
+    case ANVIL_MIR_OP_CMP_UGT:
+        return ANVIL_MIR_OP_CMP_ULT;
+    case ANVIL_MIR_OP_CMP_UGE:
+        return ANVIL_MIR_OP_CMP_ULE;
+    default:
+        return op;
+    }
+}
+
 size_t anvil_mir_isel_saved_registers(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, anvil_mir_reg_class_t reg_class, const int *pool,
                                       size_t count, uint64_t call_clobbers, int *saved)
 {

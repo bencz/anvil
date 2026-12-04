@@ -1095,6 +1095,57 @@ static void test_systemz_storage_operands(void)
     }
 }
 
+/* SystemZ compares a loaded word or doubleword from storage (C, CL, CG,
+ * CLG): the other operand in its register is the first operand, so a load
+ * on the left swaps the condition (p[k] < x branches on x high; JH, or
+ * BH where relative branches are missing). */
+typedef struct {
+    anvil_arch_t arch;
+    bool wide;
+    bool is_unsigned;
+    bool load_is_lhs;
+    const char *compare;
+    const char *branch;
+} storage_compare_case_t;
+
+static const storage_compare_case_t storage_compare_cases[] = {
+    {ANVIL_ARCH_ZARCH, false, false, true, "C     R", "H    BELOW"},
+    {ANVIL_ARCH_ZARCH, false, true, false, "CL    R", "L    BELOW"},
+    {ANVIL_ARCH_ZARCH, true, false, false, "CG    R", "L    BELOW"},
+    {ANVIL_ARCH_ZARCH, true, true, true, "CLG   R", "H    BELOW"},
+    {ANVIL_ARCH_S370, false, true, true, "CL    R", "H    BELOW"},
+};
+
+static void test_systemz_storage_compares(void)
+{
+    for (size_t t = 0; t < sizeof(storage_compare_cases) / sizeof(storage_compare_cases[0]); t++) {
+        const storage_compare_case_t *test = &storage_compare_cases[t];
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch);
+        anvil_module_t *module = anvil_module_create(ctx, "compare");
+        anvil_type_t *type = test->wide ? (test->is_unsigned ? anvil_type_u64(ctx) : anvil_type_i64(ctx)) : (test->is_unsigned ? anvil_type_u32(ctx) : anvil_type_i32(ctx));
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, type), type};
+        anvil_func_t *func = anvil_func_create(module, "below", anvil_type_func(ctx, anvil_type_i32(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *index[] = {anvil_const_i32(ctx, 2)};
+        anvil_value_t *loaded = anvil_build_load(ctx, type, anvil_build_gep(ctx, type, anvil_func_get_param(func, 0), index, 1, "at"), "loaded");
+        anvil_value_t *x = anvil_func_get_param(func, 1);
+        anvil_value_t *lhs = test->load_is_lhs ? loaded : x, *rhs = test->load_is_lhs ? x : loaded;
+        anvil_value_t *flag = test->is_unsigned ? anvil_build_cmp_ult(ctx, lhs, rhs, "below") : anvil_build_cmp_lt(ctx, lhs, rhs, "below");
+        anvil_build_ret(ctx, anvil_build_zext(ctx, flag, anvil_type_i32(ctx), "result"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, test->compare) && strstr(assembly, test->branch);
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d: storage compare %s then %s", (int)test->arch, test->compare, test->branch);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* z/Architecture: x + (a u< b) and x + (a u> b) add the carry a logical
  * compare leaves (CLR/CLGR then ALCR/ALCGR), and a multiply by 2^k into
  * another register is one SLLG from the source. */
@@ -1242,6 +1293,7 @@ int main(void)
     test_x86_zero_extending_masks();
     test_x86_address_operands();
     test_systemz_storage_operands();
+    test_systemz_storage_compares();
     test_systemz_carry_and_shift();
     test_x86_carry_add_keeps_its_load();
     test_x86_constant_stack_arguments();

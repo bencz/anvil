@@ -41,6 +41,8 @@ typedef enum {
     SYSTEMZ_ADD_STORAGE,
     SYSTEMZ_SUB_STORAGE,
     SYSTEMZ_AND_STORAGE,
+    SYSTEMZ_COMPARE_STORAGE,
+    SYSTEMZ_COMPARE_LOGICAL_STORAGE,
     SYSTEMZ_FORM_COUNT
 } systemz_form_t;
 
@@ -80,6 +82,8 @@ static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_ADD_STORAGE] = {"AL", "ALG", "ALY"},
     [SYSTEMZ_SUB_STORAGE] = {"SL", "SLG", "SLY"},
     [SYSTEMZ_AND_STORAGE] = {"N", "NG", "NY"},
+    [SYSTEMZ_COMPARE_STORAGE] = {"C", "CG", "CY"},
+    [SYSTEMZ_COMPARE_LOGICAL_STORAGE] = {"CL", "CLG", "CLY"},
 };
 
 static const char *systemz_form(systemz_form_t form, bool wide)
@@ -1049,7 +1053,8 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
         /* == 0 or != 0 of the value just computed: its condition code
          * tells. */
         bool next_branch = anvil_mir_isel_feeds_next_branch(&emit->isel, index, &instr);
-        if (immediate && imm == 0 && (instr.op == ANVIL_MIR_OP_CMP_EQ || instr.op == ANVIL_MIR_OP_CMP_NE) &&
+        bool storage = index == emit->load_target;
+        if (!storage && immediate && imm == 0 && (instr.op == ANVIL_MIR_OP_CMP_EQ || instr.op == ANVIL_MIR_OP_CMP_NE) &&
             (next_branch || anvil_mir_isel_feeds_next_select(&emit->isel, index, &instr)) &&
             anvil_print_flags_take(&emit->flags, &emit->code, systemz_phys_reg(emit, lhs), wide ? 8 : 4)) {
             if (next_branch)
@@ -1063,7 +1068,16 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
          * anvil_mir_isel_low_bits_only).  Condition code 0 exactly when
          * they are zero, as a compare's equal. */
         bool zero_test = immediate && imm == 0 && (instr.op == ANVIL_MIR_OP_CMP_EQ || instr.op == ANVIL_MIR_OP_CMP_NE);
-        if (zero_test && lhs_info->size_bits <= 16) {
+        if (storage) {
+            /* The loaded operand from storage (systemz_fold_load), the
+             * other in its register as the first operand. */
+            emit->load_target = SIZE_MAX;
+            systemz_form_t form = unsigned_cmp ? SYSTEMZ_COMPARE_LOGICAL_STORAGE : SYSTEMZ_COMPARE_STORAGE;
+            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_storage_form(form, wide, emit->load_long),
+                                 systemz_vreg_reg_name(emit, emit->load_other), emit->load_address);
+            if (emit->load_is_lhs)
+                instr.op = anvil_mir_isel_swapped_compare(instr.op);
+        } else if (zero_test && lhs_info->size_bits <= 16) {
             bool byte = lhs_info->size_bits <= 8;
             if (emit->features & ANVIL_FEATURE_ZARCH_IMMREL)
                 anvil_strbuf_appendf(&emit->code, "         TMLL  %s,X'%s'\n", a, byte ? "00FF" : "FFFF");
@@ -1518,9 +1532,12 @@ static void systemz_memory_operand(systemz_emit_t *emit, anvil_mir_instr_info_t 
 }
 
 /* A load whose only reader takes it as a storage operand (RX/RXY forms:
- * AL, SL, N, O, X on 32 bits, with long displacements their Y forms; ALG,
- * SLG, NG, OG, XG, MSG on 64; the FP arithmetic, BFP RXE forms with short
- * displacements only).  The reader prints it (systemz_emit_load_operation). */
+ * AL, SL, N, O, X, C, CL on 32 bits, with long displacements their Y
+ * forms; ALG, SLG, NG, OG, XG, MSG, CG, CLG on 64; the FP arithmetic, BFP
+ * RXE forms with short displacements only).  The reader prints it
+ * (systemz_emit_load_operation, systemz_emit_cmp).  Not a compare with a
+ * constant, which has its immediate forms, nor one whose condition code
+ * carries into an add (systemz_emit_carry_compare). */
 static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, const anvil_mir_vreg_info_t *info)
 {
     anvil_mir_vreg_t other;
@@ -1529,7 +1546,13 @@ static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
     bool gpr = info->reg_class == ANVIL_MIR_REG_GPR && (info->size_bits == 32 || (info->size_bits == 64 && emit->desc->has_64bit_gprs));
     if (emit->load_target != SIZE_MAX || !(gpr || (fpr && !systemz_long_disp(instr))))
         return false;
-    size_t reader = anvil_mir_isel_load_operand(emit->mir, &emit->isel, index, &other);
+    bool load_is_lhs = false;
+    size_t extension, add;
+    anvil_mir_vreg_t addend;
+    size_t reader = gpr && !instr.memory_access.is_volatile ? anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, 8, true) : SIZE_MAX;
+    if (reader == SIZE_MAX || !anvil_mir_isel_compare_reads(emit->mir, reader, instr.def, info->size_bits, &load_is_lhs, &other) ||
+        anvil_mir_isel_condition_add(emit->mir, &emit->isel, reader, &extension, &add, &addend))
+        reader = anvil_mir_isel_load_operand(emit->mir, &emit->isel, index, &other);
     anvil_mir_instr_info_t next;
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, reader, &next) ||
         (emit->counter_roles && emit->counter_roles[reader] != ANVIL_MIR_COUNTER_NONE) || reader == emit->rotate_target ||
@@ -1539,6 +1562,7 @@ static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
     systemz_memory_operand(emit, instr, index, 0, -1, &overlaps, emit->load_address, sizeof(emit->load_address));
     emit->load_target = reader;
     emit->load_other = other;
+    emit->load_is_lhs = load_is_lhs;
     emit->load_long = systemz_long_disp(instr);
     return true;
 }
@@ -1934,7 +1958,7 @@ static void systemz_emit_scalar(systemz_emit_t *emit, anvil_mir_instr_info_t ins
 
 static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
-    if (index == emit->load_target) {
+    if (index == emit->load_target && !anvil_mir_isel_is_compare(instr.op)) {
         systemz_emit_load_operation(emit, instr);
         return;
     }

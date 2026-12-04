@@ -186,7 +186,12 @@ literal pool. A load whose only reader is an operation taking a storage
 operand is that operand (`anvil_mir_isel_load_operand`): `AL`, `SL`, `N`, `O`, `X`
 (`ALY`... with long displacements), `ALG`, `SLG`, `NG`, `OG`, `XG`, `MSG`, and the
 FP arithmetic (`ADB`/`SDB`/`MDB`/`DDB`, RXE with short displacements only; HFP
-`AD`/`SD`/`MD`/`DD`); the 32-bit multiply keeps the R0:R1 pair. On
+`AD`/`SD`/`MD`/`DD`); the 32-bit multiply keeps the R0:R1 pair. A compare of
+a loaded word or doubleword with a register reads it from storage as well
+(`C`/`CL`/`CG`/`CLG`, `CY`/`CLY`; `anvil_mir_isel_compare_reads`, the rule x86
+uses): the register is the first operand, so a load on the left swaps the
+condition (`anvil_mir_isel_swapped_compare`). A compare with a constant keeps its
+immediate forms, and one whose carry an add reads keeps its registers. On
 z/Architecture `x + (a u< b)` and `x + (a u> b)` add the carry a logical
 compare leaves (condition code 2, its leftmost bit, when the first operand is
 the higher): `CLR`/`CLGR`, `LHI R0,0`, `ALCR`/`ALCGR` (new in z/Architecture,

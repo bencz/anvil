@@ -263,17 +263,4 @@ bool x86_gas_emit_cond_branch(anvil_strbuf_t *code, const char *label_prefix, co
 bool x86_gas_emit_jump(anvil_strbuf_t *code, const char *label_prefix, const anvil_mir_func_t *mir, const anvil_mir_layout_t *layout,
                        anvil_mir_block_t current, anvil_mir_block_t target);
 
-/* An integer load of `load_bits` read only by the compare at `reader`
- * of the same width: the compare can read the memory itself (`cmp %r,
- * mem` with the load on the left, `cmp mem, %r` on the right).  `other`
- * is the other operand.  Printers keep the load before a compare with an
- * immediate: `cmp $imm, mem` does not fuse with the branch after it, a
- * load and `test`/`cmp $imm, %r` do. */
-bool x86_gas_compare_folds(const anvil_mir_func_t *mir, size_t reader, anvil_mir_vreg_t load, unsigned load_bits, bool *load_is_lhs,
-                           anvil_mir_vreg_t *other);
-
-/* That compare, on the memory operand `address`, against the register
- * `other_reg` (named without %). */
-void x86_gas_emit_memory_compare(anvil_strbuf_t *code, const char *suffix, const char *address, bool load_is_lhs, const char *other_reg);
-
 #endif

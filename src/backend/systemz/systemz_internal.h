@@ -92,14 +92,16 @@ typedef struct {
     /* An extension its load already did (SIZE_MAX: none). */
     size_t extension_skip;
     /* A load read by the operation at load_target as its storage operand
-     * (`AL R2,8(,R3)`): the operation's other operand and the address,
-     * long when it needs a 20-bit displacement. */
+     * (`AL R2,8(,R3)`, `C R2,8(,R3)`): the operation's other operand, the
+     * compare's side of the load (load_is_lhs) and the address, long when
+     * it needs a 20-bit displacement. */
     size_t load_target;
     anvil_mir_vreg_t load_other;
     /* x + (a u< b) or x + (a u> b): the compare left the outcome in the
      * carry, which the add at carry_add_at adds (ALCR); SIZE_MAX: none. */
     size_t carry_add_at;
     anvil_mir_vreg_t carry_other;
+    bool load_is_lhs;
     bool load_long;
     char load_address[64];
     /* x & c read only by `== 0` / `!= 0` feeding the branch: TMLL/TMLH,

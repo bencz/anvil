@@ -156,22 +156,10 @@ bool x86_gas_emit_jump(anvil_strbuf_t *code, const char *label_prefix, const anv
            x86_gas_emit_jump_insn(code, label_prefix, mir, "jmp", "", anvil_mir_layout_target(layout, target));
 }
 
-bool x86_gas_compare_folds(const anvil_mir_func_t *mir, size_t reader, anvil_mir_vreg_t load, unsigned load_bits, bool *load_is_lhs,
-                           anvil_mir_vreg_t *other)
-{
-    anvil_mir_instr_info_t info;
-    if (!anvil_mir_get_instr_info(mir, reader, &info) || info.op < ANVIL_MIR_OP_CMP_EQ || info.op > ANVIL_MIR_OP_CMP_UGE || info.num_uses != 2)
-        return false;
-    anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(mir, reader, 0), rhs = anvil_mir_get_instr_use(mir, reader, 1);
-    const anvil_mir_vreg_info_t *lhs_info = anvil_mir_get_vreg_info(mir, lhs);
-    if (lhs == rhs || (lhs != load && rhs != load) || !lhs_info || lhs_info->reg_class != ANVIL_MIR_REG_GPR || lhs_info->size_bits != load_bits)
-        return false;
-    *load_is_lhs = lhs == load;
-    *other = lhs == load ? rhs : lhs;
-    return true;
-}
-
-void x86_gas_emit_memory_compare(anvil_strbuf_t *code, const char *suffix, const char *address, bool load_is_lhs, const char *other_reg)
+/* An integer compare reading its loaded operand from the memory operand
+ * `address` (anvil_mir_isel_compare_reads; `load_is_lhs`, its side)
+ * against the register `other_reg` (named without %). */
+static void emit_memory_compare(anvil_strbuf_t *code, const char *suffix, const char *address, bool load_is_lhs, const char *other_reg)
 {
     if (load_is_lhs)
         anvil_strbuf_appendf(code, "\tcmp%s %%%s, %s\n", suffix, other_reg, address);
@@ -501,11 +489,13 @@ bool x86_gas_fold_load(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_
         return false;
     /* An integer compare of the load's width with a register, either side
      * (narrow loads too: the compare reads just their bytes); a byte
-     * compare's register is a byte register. */
+     * compare's register is a byte register.  Not with an immediate:
+     * `cmp $imm, mem` does not fuse with the branch after it, a load and
+     * `test`/`cmp $imm, %r` do. */
     bool load_is_lhs;
     anvil_mir_vreg_t compared;
     int64_t imm;
-    if (!fpr && x86_gas_compare_folds(gas->mir, reader, info->def, def_info->size_bits, &load_is_lhs, &compared) &&
+    if (!fpr && anvil_mir_isel_compare_reads(gas->mir, reader, info->def, def_info->size_bits, &load_is_lhs, &compared) &&
         !x86_gas_known_imm(gas, compared, &imm)) {
         int phys = x86_gas_phys_of(gas, compared);
         if (gas->failed || (def_info->size_bits == 8 && gas->has_byte && !gas->has_byte(phys)))
@@ -768,12 +758,12 @@ static bool integer_compare(x86_gas_t *gas, size_t index, const anvil_mir_instr_
     anvil_mir_vreg_t compared;
     anvil_mir_instr_info_t load;
     if (index == gas->fold_target && anvil_mir_get_instr_info(gas->mir, gas->fold_load, &load) &&
-        x86_gas_compare_folds(gas->mir, index, load.def, lhs_info->size_bits, &load_is_lhs, &compared)) {
+        anvil_mir_isel_compare_reads(gas->mir, index, load.def, lhs_info->size_bits, &load_is_lhs, &compared)) {
         /* The folded load is the memory operand. */
         gas->fold_target = SIZE_MAX;
         const char *other = x86_gas_gpr(x86_gas_phys_of(gas, compared), size);
         if (!gas->failed)
-            x86_gas_emit_memory_compare(&gas->code, suffix, gas->fold_address, load_is_lhs, other);
+            emit_memory_compare(&gas->code, suffix, gas->fold_address, load_is_lhs, other);
         return true;
     }
     int a_phys = x86_gas_phys_of(gas, lhs), b_phys = x86_gas_phys_of(gas, rhs);
