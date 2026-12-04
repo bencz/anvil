@@ -33,6 +33,7 @@ order), the CPU model what the *implementation* adds.  Examples:
 |---|---|---|
 | PowerPC `fcfid`/`fctidz` | `ANVIL_FEATURE_PPC_64BIT` (970, POWER4+) | magic-number sequence or run-time helper |
 | PowerPC `fcfids`/`fcfidu`/`fctiwuz`/`fctiduz` | `ANVIL_FEATURE_PPC_FPCVT` (POWER7+) | `fcfid`+`frsp`, helpers |
+| PowerPC `maddld` (a product added in one instruction) | `ANVIL_FEATURE_PPC_ISA300` (POWER9+) | `mullw`/`mulld` + `add` |
 | i386 floating point in SSE2 registers (`asm/gas32_sse2.c`) | `ANVIL_FEATURE_X86_SSE2` (Pentium 4+) | x87 FPU (`asm/gas32_x87.c`): FPR assignments become frame home slots, `fld`/op/`fstp` per instruction |
 | i386 x87 compare with `fucomip` | `ANVIL_FEATURE_X86_CMOV` (P6 family) | `fucompp` + `fnstsw %ax` + `sahf` |
 | SystemZ IEEE (BFP) arithmetic and constants | `ANVIL_FEATURE_ZARCH_BFP` (S/390 G5+, every z) | HFP only; IEEE formats are rejected |
@@ -78,8 +79,9 @@ how: by 2^k a shift on every target; by 2^k + 1, x + (x << k), one `lea`
 PowerPC (`mulli`) and SystemZ (`MHI`/`MGHI`) keep their one-instruction
 multiply.  A product of two registers read only by an add, or subtracted from
 another value, shortly after is one multiply-add where the target has it
-(`anvil_mir_isel_multiply_add`; ARM64 `madd`/`msub`, one product pending at a
-time); x86, PowerPC and SystemZ have no integer multiply-add.  The printers also
+(`anvil_mir_isel_multiply_add`; ARM64 `madd`/`msub`, PowerPC `maddld` with
+`ANVIL_FEATURE_PPC_ISA300`, which has no subtracting form; one product pending
+at a time); x86 and SystemZ have no integer multiply-add.  The printers also
 branch on the condition flags when a compare's only use is the following
 `BR_COND`, select on them when it is the following `SELECT` (x86 `cmov`, ARM64
 `csel`, PowerPC `isel`, SystemZ `LOCGR` under the compare's mask, or a branch

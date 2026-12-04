@@ -1109,6 +1109,37 @@ static void test_arm64_multiply_add(void)
     }
 }
 
+/* PowerPC ISA 3.0 adds a product in one maddld (POWER9 on, words and
+ * doublewords); POWER8 keeps mulld/mullw and add. */
+static void test_ppc_multiply_add(void)
+{
+    for (int model = 0; model < 2; model++) {
+        for (int wide = 0; wide < 2; wide++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE);
+            anvil_ctx_set_cpu(ctx, model ? ANVIL_CPU_PPC64_POWER9 : ANVIL_CPU_PPC64_POWER8);
+            anvil_module_t *module = anvil_module_create(ctx, "maddld");
+            anvil_type_t *type = wide ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+            anvil_type_t *params[] = {type, type, type};
+            anvil_func_t *func = anvil_func_create(module, "combine", anvil_type_func(ctx, type, params, 3, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *product = anvil_build_mul(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "product");
+            anvil_build_ret(ctx, anvil_build_add(ctx, anvil_func_get_param(func, 2), product, "sum"));
+            char *assembly = NULL;
+            size_t length = 0;
+            bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
+                         (model ? strstr(assembly, "\tmaddld ") && !strstr(assembly, "\tmull") : !strstr(assembly, "maddld"));
+            char message[128];
+            snprintf(message, sizeof(message), "PowerPC %s %s: multiply-add only with ISA 3.0", model ? "POWER9" : "POWER8", wide ? "doubleword" : "word");
+            CHECK(valid, message);
+            if (!valid && assembly)
+                fprintf(stderr, "%s\n", assembly);
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+    }
+}
+
 /* SystemZ reads a load its only operation takes as a storage operand:
  * x + p[k] is AL (ALY past 4095 bytes with long displacements, else AL
  * with the displacement in an index register), x ^ q[k] on 64 bits XG, a
@@ -1362,6 +1393,7 @@ int main(void)
     test_x86_address_operands();
     test_x86_doubled_index();
     test_arm64_multiply_add();
+    test_ppc_multiply_add();
     test_systemz_storage_operands();
     test_systemz_storage_compares();
     test_systemz_carry_and_shift();

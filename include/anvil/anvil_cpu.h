@@ -152,6 +152,7 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_PPC_64BIT         (1ULL << 15)  /* 64-bit implementation: fcfid, fctidz */
 #define ANVIL_FEATURE_PPC_FPCVT         (1ULL << 16)  /* ISA 2.06 fcfids/fcfidu(s), fctiwuz/fctiduz */
 #define ANVIL_FEATURE_PPC_FSQRT         (1ULL << 17)  /* optional fsqrt/fsqrts (970, POWER3 and later) */
+#define ANVIL_FEATURE_PPC_ISA300        (1ULL << 18)  /* ISA 3.0 fixed point: maddld (POWER9 and later) */
 /* Room for 46 more PPC features (bits 18-63) */
 
 /* ----------------------------------------------------------------------------

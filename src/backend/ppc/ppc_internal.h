@@ -57,14 +57,18 @@ typedef struct {
     int32_t *update_disps;
     /* anvil_mir_counter_loops roles: counters kept in CTR. */
     uint8_t *counter_roles;
-    /* A shift or mask folded into the one reading it, which prints both
-     * as one rotate-and-mask of `rotate_source`. */
     /* Whether the code reads r2 (the TOC): calls, runtime helpers and symbol
      * addresses; the ELFv2 global entry sets it up only then. */
     bool uses_toc;
+    /* A shift or mask folded into the one reading it, which prints both
+     * as one rotate-and-mask of `rotate_source`. */
     size_t rotate_target, rotate_skip;  /* rotate_skip: a zero extension between */
     anvil_mir_vreg_t rotate_source;
     anvil_rotate_mask_t rotate;
+    /* A product folded into the add at madd_target (`maddld d, a, b, c`):
+     * its factors and the add's other operand. */
+    size_t madd_target;
+    anvil_mir_vreg_t madd_factors[2], madd_addend;
     /* Set by a compare folded into the next SELECT (isel): the CR0 bit
      * (LT 0, GT 1, EQ 2) and whether the condition is its negation. */
     int fused_select_bit;

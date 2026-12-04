@@ -984,6 +984,32 @@ static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         return;
     }
 
+    if (instr_index == emit->madd_target) {
+        emit->madd_target = SIZE_MAX;
+        const char *f0 = ppc_reg_name(emit, emit->madd_factors[0]), *f1 = ppc_reg_name(emit, emit->madd_factors[1]);
+        const char *c = ppc_reg_name(emit, emit->madd_addend);
+        if (!emit->failed)
+            anvil_strbuf_appendf(&emit->code, "\tmaddld %s, %s, %s, %s\n", dst, f0, f1, c);
+        return;
+    }
+    /* ISA 3.0 adds a product of two registers in one instruction (low
+     * doubleword, also right for words); it has no subtracting form.  One
+     * product pending at a time. */
+    bool counter = emit->counter_roles && emit->counter_roles[instr_index] != ANVIL_MIR_COUNTER_NONE;
+    if (info->op == ANVIL_MIR_OP_MUL && (emit->features & ANVIL_FEATURE_PPC_ISA300) && emit->madd_target == SIZE_MAX && !counter) {
+        bool subtract;
+        anvil_mir_vreg_t addend;
+        size_t reader = anvil_mir_isel_multiply_add(emit->mir, &emit->isel, instr_index, &subtract, &addend);
+        if (reader != SIZE_MAX && !subtract && reader != emit->rotate_target &&
+            !(emit->counter_roles && emit->counter_roles[reader] != ANVIL_MIR_COUNTER_NONE)) {
+            emit->madd_target = reader;
+            emit->madd_factors[0] = lhs;
+            emit->madd_factors[1] = rhs;
+            emit->madd_addend = addend;
+            return;
+        }
+    }
+
     if (instr_index == emit->rotate_target) {
         /* The shift or mask before printed nothing: both in one. */
         emit->rotate_target = SIZE_MAX;
@@ -996,7 +1022,6 @@ static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     anvil_mir_vreg_t source;
     anvil_rotate_mask_t rm;
     ppc_rotate_form_t form;
-    bool counter = emit->counter_roles && emit->counter_roles[instr_index] != ANVIL_MIR_COUNTER_NONE;
     if (emit->rotate_target == SIZE_MAX && !counter &&
         anvil_mir_rotate_mask_pair(emit->mir, &emit->isel, instr_index, 32, &rm, &reader, &between, &source) &&
         ppc_rotate_mask_form(&rm, &form)) {
@@ -2638,7 +2663,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
 
     ppc_mir_emit_t emit;
     memset(&emit, 0, sizeof(emit));
-    emit.rotate_target = emit.rotate_skip = SIZE_MAX;
+    emit.rotate_target = emit.rotate_skip = emit.madd_target = SIZE_MAX;
     for (size_t i = 0; i < anvil_mir_num_instrs(mir) && !emit.uses_toc; i++) {
         anvil_mir_instr_info_t info;
         if (!anvil_mir_get_instr_info(mir, i, &info)) {
