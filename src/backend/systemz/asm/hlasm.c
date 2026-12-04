@@ -33,6 +33,7 @@ typedef enum {
     SYSTEMZ_NEGATE,
     SYSTEMZ_TEST,
     SYSTEMZ_ADD_CARRY,
+    SYSTEMZ_DIVIDE_LOGICAL,
     SYSTEMZ_BRANCH_COUNT,
     SYSTEMZ_BRANCH_COUNT_RX,
     SYSTEMZ_STORE,
@@ -74,6 +75,7 @@ static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_NEGATE] = {"LCR", "LCGR", NULL},
     [SYSTEMZ_TEST] = {"LTR", "LTGR", NULL},
     [SYSTEMZ_ADD_CARRY] = {"ALCR", "ALCGR", NULL},
+    [SYSTEMZ_DIVIDE_LOGICAL] = {"DLR", "DLGR", NULL},
     [SYSTEMZ_BRANCH_COUNT] = {"BRCT", "BRCTG", NULL},
     [SYSTEMZ_BRANCH_COUNT_RX] = {"BCT", "BCTG", NULL},
     [SYSTEMZ_STORE] = {"ST", "STG", NULL},
@@ -427,8 +429,16 @@ static void systemz_emit_unsigned_divmod(systemz_emit_t *emit, anvil_mir_instr_i
     const char *divisor = systemz_vreg_reg_name(emit, rhs);
     const char *dividend = systemz_vreg_reg_name(emit, lhs);
     const char *dst = systemz_vreg_reg_name(emit, instr.def);
-    anvil_strbuf_appendf(&emit->code, "         %s    R1,%s\n", systemz_form(SYSTEMZ_COPY, wide), dividend);
-    anvil_strbuf_appendf(&emit->code, "         %s   R0,R0\n", systemz_form(SYSTEMZ_XOR, wide));
+    anvil_strbuf_appendf(&emit->code, "         %-5s R1,%s\n", systemz_form(SYSTEMZ_COPY, wide), dividend);
+    anvil_strbuf_appendf(&emit->code, "         %-5s R0,R0\n", systemz_form(SYSTEMZ_XOR, wide));
+    /* z/Architecture divides the R0:R1 pair logically (DLR, DLGR): the
+     * remainder to R0, the quotient to R1.  Earlier models shift and
+     * subtract one bit at a time. */
+    if (emit->desc->has_64bit_gprs) {
+        anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", systemz_form(SYSTEMZ_DIVIDE_LOGICAL, wide), divisor);
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_COPY, wide), dst, instr.op == ANVIL_MIR_OP_UMOD ? "R0" : "R1");
+        return;
+    }
 
     unsigned bits = wide ? 64u : 32u;
     for (unsigned bit = 0; bit < bits; bit++) {
@@ -479,7 +489,7 @@ static void systemz_emit_unsigned_divmod(systemz_emit_t *emit, anvil_mir_instr_i
         anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", no_subtract);
     }
     emit->label_counter++;
-    anvil_strbuf_appendf(&emit->code, "         %s    %s,%s\n", systemz_form(SYSTEMZ_COPY, wide), dst, instr.op == ANVIL_MIR_OP_UMOD ? "R0" : "R1");
+    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_COPY, wide), dst, instr.op == ANVIL_MIR_OP_UMOD ? "R0" : "R1");
 }
 
 /* Immediate operand forms, by CPU facility: AHI/MHI/CHI need the

@@ -99,6 +99,11 @@ floating conversions call the libgcc-named helpers (`__MULDI3`, `__DIVDI3`,
 `__ASHLDI3`, `__FLOATDIDF`, ...) in this same linkage; the run-time library must
 provide them, in HFP form for HFP targets.
 
+Unsigned division and remainder of register width divide the R0:R1 pair with
+`DLR`/`DLGR` on z/Architecture (remainder in R0, quotient in R1; the logical
+divides are z/Architecture instructions). S/370 and S/390 have no logical
+divide: they shift the pair and subtract one bit at a time, 32 steps.
+
 There is no storage acquisition, arena capacity check or stack-growth runtime.
 The generated prologue assumes more storage than the minimum caller-provided
 save area. It must not be advertised as general MVS, Metal C, LE or GCCMVS

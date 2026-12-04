@@ -1140,6 +1140,44 @@ static void test_ppc_multiply_add(void)
     }
 }
 
+/* SystemZ unsigned division and remainder: one DLR/DLGR on the R0:R1 pair
+ * on z/Architecture (quotient R1, remainder R0); S/390 shifts and subtracts
+ * bit by bit (no logical divide there). */
+static void test_systemz_logical_divide(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        bool wide;
+        const char *expected;
+    } cases[] = {
+        {ANVIL_ARCH_ZARCH, false, "DLR   R0,R"},
+        {ANVIL_ARCH_ZARCH, true, "DLGR  R0,R"},
+        {ANVIL_ARCH_S390, false, "SLDL  R0,1"},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch);
+        anvil_module_t *module = anvil_module_create(ctx, "divide");
+        anvil_type_t *type = cases[c].wide ? anvil_type_u64(ctx) : anvil_type_u32(ctx);
+        anvil_type_t *params[] = {type, type};
+        anvil_func_t *func = anvil_func_create(module, "quotient", anvil_type_func(ctx, type, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+        anvil_build_ret(ctx, anvil_build_add(ctx, anvil_build_udiv(ctx, a, b, "q"), anvil_build_umod(ctx, a, b, "r"), "sum"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].expected) &&
+                     (cases[c].arch == ANVIL_ARCH_S390 || !strstr(assembly, "UDIV_"));
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d: unsigned division %s", (int)cases[c].arch, cases[c].expected);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* SystemZ reads a load its only operation takes as a storage operand:
  * x + p[k] is AL (ALY past 4095 bytes with long displacements, else AL
  * with the displacement in an index register), x ^ q[k] on 64 bits XG, a
@@ -1394,6 +1432,7 @@ int main(void)
     test_x86_doubled_index();
     test_arm64_multiply_add();
     test_ppc_multiply_add();
+    test_systemz_logical_divide();
     test_systemz_storage_operands();
     test_systemz_storage_compares();
     test_systemz_carry_and_shift();
