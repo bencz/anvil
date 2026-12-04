@@ -639,8 +639,7 @@ size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_
     if (!result || result->reg_class != loaded->reg_class || result->size_bits != loaded->size_bits || !(fpr ? fpr_op : gpr_op))
         return SIZE_MAX;
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(mir, reader, 0), rhs = anvil_mir_get_instr_use(mir, reader, 1);
-    bool commutes = next.op == ANVIL_MIR_OP_ADD || next.op == ANVIL_MIR_OP_MUL || next.op == ANVIL_MIR_OP_AND || next.op == ANVIL_MIR_OP_OR ||
-                    next.op == ANVIL_MIR_OP_XOR;
+    bool commutes = anvil_mir_op_commutes(next.op);
     if (lhs == rhs || (rhs != load.def && !(commutes && lhs == load.def)))
         return SIZE_MAX;
     /* The add of x + (a cmp b) prints from the compare's flags (x86 adc,

@@ -343,9 +343,12 @@ static void build_live_segments(const anvil_mir_func_t *func, const anvil_mir_li
     size_t n = func->num_vregs, blocks = func->num_blocks;
     size_t *order = malloc(blocks * sizeof(*order));
     size_t *low = malloc(n * sizeof(*low)), *high = malloc(n * sizeof(*high)), *stamp = malloc(n * sizeof(*stamp));
+    /* Per block: a value's first definition and its last use before it. */
+    size_t *defined = malloc(n * sizeof(*defined)), *def_stamp = malloc(n * sizeof(*def_stamp));
+    size_t *read = malloc(n * sizeof(*read)), *read_stamp = malloc(n * sizeof(*read_stamp));
     segments->first = calloc(n, sizeof(size_t));
     segments->count = calloc(n, sizeof(size_t));
-    bool ok = order && low && high && stamp && segments->first && segments->count;
+    bool ok = order && low && high && stamp && defined && def_stamp && read && read_stamp && segments->first && segments->count;
     size_t num_order = 0, total = 0;
     for (size_t b = 0; ok && b < blocks; b++) {
         if (liveness->first_instr[b] == SIZE_MAX)
@@ -359,7 +362,7 @@ static void build_live_segments(const anvil_mir_func_t *func, const anvil_mir_li
     }
     /* Upper bound per value: one range per block it is live or named in. */
     for (size_t v = 0; ok && v < n; v++)
-        stamp[v] = SIZE_MAX;
+        stamp[v] = def_stamp[v] = read_stamp[v] = SIZE_MAX;
     for (int pass = 0; ok && pass < 2; pass++) {
         if (pass == 1) {
             if (total > LIVE_SEGMENT_LIMIT || !(segments->ranges = malloc((total ? total : 1) * sizeof(live_segment_t)))) {
@@ -372,7 +375,7 @@ static void build_live_segments(const anvil_mir_func_t *func, const anvil_mir_li
                 segments->first[v] = offset;
                 segments->count[v] = 0;
                 offset += bound;
-                stamp[v] = SIZE_MAX;
+                stamp[v] = def_stamp[v] = read_stamp[v] = SIZE_MAX;
             }
         }
         for (size_t o = 0; o < num_order; o++) {
@@ -398,6 +401,14 @@ static void build_live_segments(const anvil_mir_func_t *func, const anvil_mir_li
                         if (i * 2 < low[use]) low[use] = i * 2;
                         if (i * 2 > high[use]) high[use] = i * 2;
                     }
+                    if (def_stamp[use] != block) {
+                        read_stamp[use] = block;
+                        read[use] = i * 2;
+                    }
+                }
+                if (instr->def != ANVIL_MIR_NO_VREG && instr->def < n && def_stamp[instr->def] != block) {
+                    def_stamp[instr->def] = block;
+                    defined[instr->def] = i * 2 + 1;
                 }
                 for (size_t r = 0; r < num_refs; r++) {
                     anvil_mir_vreg_t v = refs[r];
@@ -421,19 +432,28 @@ static void build_live_segments(const anvil_mir_func_t *func, const anvil_mir_li
                 bool named = stamp[v] == block;
                 if (!in && !out && !named)
                     continue;
+                /* Live in, read, then defined again: free between its
+                 * last read and that definition (a loop-carried value
+                 * updated mid-block), one more range within the bound. */
+                bool hole = in && def_stamp[v] == block && read_stamp[v] == block && read[v] + 1 < defined[v];
                 if (pass == 0) {
-                    segments->count[v]++;
-                    total++;
+                    segments->count[v] += hole ? 2 : 1;
+                    total += hole ? 2 : 1;
                     continue;
                 }
                 live_segment_t range = {.start = in || !named ? start : low[v], .end = out || !named ? end : high[v]};
                 live_segment_t *ranges = &segments->ranges[segments->first[v]];
                 size_t *count = &segments->count[v];
-                if (*count && range.start <= ranges[*count - 1].end + 1) {
-                    if (range.end > ranges[*count - 1].end)
-                        ranges[*count - 1].end = range.end;
-                } else {
-                    ranges[(*count)++] = range;
+                live_segment_t later = {.start = hole ? defined[v] : 0, .end = range.end};
+                if (hole)
+                    range.end = read[v];
+                for (int part = 0; part < (hole ? 2 : 1); part++, range = later) {
+                    if (*count && range.start <= ranges[*count - 1].end + 1) {
+                        if (range.end > ranges[*count - 1].end)
+                            ranges[*count - 1].end = range.end;
+                    } else {
+                        ranges[(*count)++] = range;
+                    }
                 }
             }
         }
@@ -442,6 +462,10 @@ static void build_live_segments(const anvil_mir_func_t *func, const anvil_mir_li
     free(low);
     free(high);
     free(stamp);
+    free(defined);
+    free(def_stamp);
+    free(read);
+    free(read_stamp);
     if (!ok) {
         live_segments_destroy(segments);
         return;
@@ -608,11 +632,12 @@ static int find_free_phys_reg(const anvil_mir_func_t *func,
                               const anvil_regalloc_class_config_t *config,
                               const clobber_map_t *clobbers,
                               const live_interval_t *interval,
-                              int avoid)
+                              int avoid,
+                              const live_interval_t *successor)
 {
     if (!config || config->num_phys_regs <= 0) return -1;
 
-    int fallback = -1;
+    int plain = -1, fallback = -1;
     for (int i = 0; i < config->num_phys_regs; i++) {
         int candidate = phys_reg_at(config, i);
         if (!register_survives(clobbers, config->reg_class, candidate, interval))
@@ -621,13 +646,17 @@ static int find_free_phys_reg(const anvil_mir_func_t *func,
         bool used = register_held(func, active, num_active, segments, config->reg_class, candidate, interval->vreg, ANVIL_MIR_NO_VREG);
 
         if (!used && candidate != avoid) {
-            return candidate;
+            /* Preferably one the value can pass on to `successor`. */
+            if (!successor || register_survives(clobbers, config->reg_class, candidate, successor))
+                return candidate;
+            if (plain < 0)
+                plain = candidate;
         }
         if (!used)
             fallback = candidate;
     }
 
-    return fallback;
+    return plain >= 0 ? plain : fallback;
 }
 
 /* A fixed-register interval displaces an allocated one: move the displaced
@@ -968,6 +997,10 @@ typedef struct {
     anvil_mir_vreg_t partners[COPY_PARTNERS];
     uint8_t num_partners;
     anvil_mir_vreg_t avoid;     /* two-address: the second operand */
+    /* A two-address result that wants this value's register (the value is
+     * its first operand): a register that survives the result's clobbers
+     * too saves a copy. */
+    anvil_mir_vreg_t successor;
 } copy_hint_t;
 
 static void add_partner(copy_hint_t *hint, anvil_mir_vreg_t partner)
@@ -1062,6 +1095,7 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
         hints[value].fixed = -1;
         hints[value].num_partners = 0;
         hints[value].avoid = ANVIL_MIR_NO_VREG;
+        hints[value].successor = ANVIL_MIR_NO_VREG;
     }
     for (size_t index = 0; index < func->num_instrs; index++) {
         const anvil_mir_instr_t *instr = &func->instrs[index];
@@ -1071,10 +1105,21 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
             if (config && config->two_address && func->vregs[first].reg_class == func->vregs[def].reg_class &&
                 !func->vregs[def].has_fixed_reg && hints[def].num_partners == 0) {
                 add_partner(&hints[def], first);
+                if (hints[first].successor == ANVIL_MIR_NO_VREG)
+                    hints[first].successor = def;
                 /* A result in the second operand's register makes the
-                 * printer go through a temporary when the first lives on. */
-                if (instr->num_uses >= 2 && instr->uses[1] != first)
-                    hints[def].avoid = instr->uses[1];
+                 * printer go through a temporary when the first lives on,
+                 * unless the operation commutes on general registers (the
+                 * printers then read the operands the other way round). */
+                anvil_mir_vreg_t second = instr->num_uses >= 2 ? instr->uses[1] : ANVIL_MIR_NO_VREG;
+                if (second != ANVIL_MIR_NO_VREG && second != first && anvil_mir_op_commutes(instr->op) && func->vregs[def].reg_class == ANVIL_MIR_REG_GPR &&
+                    func->vregs[second].reg_class == ANVIL_MIR_REG_GPR && !func->vregs[second].registerless) {
+                    add_partner(&hints[def], second);
+                    if (hints[second].successor == ANVIL_MIR_NO_VREG)
+                        hints[second].successor = def;
+                } else if (second != ANVIL_MIR_NO_VREG && second != first) {
+                    hints[def].avoid = second;
+                }
             }
             continue;
         }
@@ -1494,7 +1539,9 @@ static bool linear_scan_classes_once(
         if (free_reg < 0) {
             anvil_mir_vreg_t avoid = hints ? hints[current].avoid : ANVIL_MIR_NO_VREG;
             int avoid_reg = avoid != ANVIL_MIR_NO_VREG && !func->assignments[avoid].spilled ? func->assignments[avoid].phys_reg : -1;
-            free_reg = find_free_phys_reg(func, active, num_active, &segments, config, &clobbers, current_interval, avoid_reg);
+            anvil_mir_vreg_t successor = hints ? hints[current].successor : ANVIL_MIR_NO_VREG;
+            free_reg = find_free_phys_reg(func, active, num_active, &segments, config, &clobbers, current_interval, avoid_reg,
+                                          successor != ANVIL_MIR_NO_VREG && intervals[successor].live ? &intervals[successor] : NULL);
         }
         if (free_reg >= 0) {
             assign_phys_reg(func, current, free_reg);

@@ -791,8 +791,7 @@ static void systemz_emit_binary(systemz_emit_t *emit, anvil_mir_instr_info_t ins
     bool fpr = info->reg_class == ANVIL_MIR_REG_FPR;
     bool wide_gpr = !fpr && info->size_bits > 32 && emit->desc->has_64bit_gprs;
     bool shift = instr.op == ANVIL_MIR_OP_SHL || instr.op == ANVIL_MIR_OP_SHR || instr.op == ANVIL_MIR_OP_SAR;
-    bool commutative = instr.op == ANVIL_MIR_OP_ADD || instr.op == ANVIL_MIR_OP_MUL || instr.op == ANVIL_MIR_OP_AND ||
-                       instr.op == ANVIL_MIR_OP_OR || instr.op == ANVIL_MIR_OP_XOR;
+    bool commutative = anvil_mir_op_commutes(instr.op);
     bool in_place = fpr || shift || instr.op == ANVIL_MIR_OP_ADD || instr.op == ANVIL_MIR_OP_SUB ||
                     instr.op == ANVIL_MIR_OP_AND || instr.op == ANVIL_MIR_OP_OR || instr.op == ANVIL_MIR_OP_XOR ||
                     (instr.op == ANVIL_MIR_OP_MUL && wide_gpr);

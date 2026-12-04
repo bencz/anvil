@@ -529,8 +529,15 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   clobbers and allocation reruns. Values keep their per-block live ranges
   (lifetime holes): a register is free for a value whose ranges do not meet
   those of its active holders, so a value dead across an inner loop leaves
-  its register to the loop's values; copy hints try up to four partners and
-  their partners. `narrow_bits`/`narrow_regs` keep small
+  its register to the loop's values. Within a block, a value live into it,
+  read and then defined again (a loop-carried value updated mid-block) is
+  free between its last read and that definition, where its update (`crc >>
+  8`, say) may take its register. Copy hints try up to four partners and
+  their partners. In a two-address class a result prefers its first
+  operand's register, then, for an integer operation that commutes, its
+  second operand's (the printers swap the operands); a value whose register
+  such a result wants prefers, among the free registers, one that survives
+  that result's clobbers too. `narrow_bits`/`narrow_regs` keep small
   values in the registers that have a form of their width (i386: bytes and
   booleans in EAX-EDX); reloads follow the same rule.
 - **Spill materialization** (`anvil_mir_materialize_spills`): inserts

@@ -118,6 +118,10 @@ typedef enum {
     ANVIL_MIR_OP_SCALAR
 } anvil_mir_opcode_t;
 
+/* Whether the integer or FP operation `op` gives the same result with its
+ * two operands swapped (ADD, MUL, AND, OR, XOR). */
+bool anvil_mir_op_commutes(anvil_mir_opcode_t op);
+
 typedef struct anvil_mir_func anvil_mir_func_t;
 
 typedef struct {

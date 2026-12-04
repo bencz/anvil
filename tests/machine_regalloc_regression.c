@@ -1252,6 +1252,44 @@ static void test_linear_scan_shares_registers_in_lifetime_holes(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* A two-address class: a loop-carried value read, then defined again
+ * mid-block (crc = (crc >> 8) ^ x) is free between the read and the
+ * definition, so the shift takes its register; and a commutative result
+ * whose first operand lives on takes its second operand's register. */
+static void test_two_address_holes_and_commutative_hints(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_two_address");
+    anvil_mir_block_t entry = anvil_mir_current_block(fn);
+    anvil_mir_block_t loop = anvil_mir_add_block(fn, "loop");
+    anvil_mir_block_t exit = anvil_mir_add_block(fn, "exit");
+    anvil_mir_vreg_t crc = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), n = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t eight = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t shifted = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), x = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t sum = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), more = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+    anvil_mir_vreg_t shift_uses[] = {crc, eight}, xor_uses[] = {shifted, x}, sum_uses[] = {n, x}, keep[] = {n, sum}, step_uses[] = {n, one};
+    anvil_mir_vreg_t test_uses[] = {n, one};
+    CHECK(anvil_mir_set_current_block(fn, entry) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, crc, 0) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, n, 10) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, eight, 8) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_branch(fn, loop),
+          "two-address entry should be valid");
+    CHECK(anvil_mir_set_current_block(fn, loop) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SHR, shifted, shift_uses, 2) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, x, 5) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_XOR, crc, xor_uses, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, sum, sum_uses, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, keep, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_SUB, n, step_uses, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more, test_uses, 2) &&
+              anvil_mir_add_cond_branch(fn, more, loop, exit),
+          "two-address loop should be valid");
+    CHECK(anvil_mir_set_current_block(fn, exit) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &crc, 1), "two-address exit should be valid");
+    anvil_regalloc_class_config_t configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 8, .phys_regs = NULL, .two_address = true}};
+    CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 1), "linear scan should allocate the two-address loop");
+    const anvil_regalloc_assignment_t *c = anvil_mir_get_assignment(fn, crc), *s = anvil_mir_get_assignment(fn, shifted);
+    const anvil_regalloc_assignment_t *xs = anvil_mir_get_assignment(fn, x), *total = anvil_mir_get_assignment(fn, sum);
+    CHECK(c && s && !c->spilled && !s->spilled && c->phys_reg == s->phys_reg, "the shift takes the loop-carried value's register in its hole");
+    CHECK(xs && total && !xs->spilled && !total->spilled && xs->phys_reg == total->phys_reg,
+          "a commutative result takes its second operand's register when the first lives on");
+    anvil_mir_func_destroy(fn);
+}
+
 static void test_split_keeps_return_bundles_contiguous(void)
 {
     char error[192] = { 0 };
@@ -1784,6 +1822,7 @@ static void test_machine_ir_rejects_non_boolean_compare_and_conditions(void)
 int main(void)
 {
     test_linear_scan_shares_registers_in_lifetime_holes();
+    test_two_address_holes_and_commutative_hints();
     test_linear_scan_registerless_without_register_list();
     test_machine_ir_tracks_vregs_and_instructions();
     test_strbuf_failure_is_sticky_and_detach_is_atomic();

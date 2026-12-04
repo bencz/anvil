@@ -4241,7 +4241,7 @@ static bool mir_cse_same_operand(const anvil_mir_func_t *func, anvil_mir_vreg_t 
                       func->vregs[x].size_bits == func->vregs[y].size_bits);
 }
 
-static bool mir_cse_commutes(anvil_mir_opcode_t op)
+bool anvil_mir_op_commutes(anvil_mir_opcode_t op)
 {
     return op == ANVIL_MIR_OP_ADD || op == ANVIL_MIR_OP_MUL || op == ANVIL_MIR_OP_AND || op == ANVIL_MIR_OP_OR || op == ANVIL_MIR_OP_XOR;
 }
@@ -4257,7 +4257,7 @@ static bool mir_cse_same(const anvil_mir_func_t *func, const anvil_mir_instr_t *
     bool same = true;
     for (size_t u = 0; u < a->num_uses && same; u++)
         same = mir_cse_same_operand(func, a->uses[u], b->uses[u], known, constant, block);
-    if (!same && a->num_uses == 2 && mir_cse_commutes(a->op))
+    if (!same && a->num_uses == 2 && anvil_mir_op_commutes(a->op))
         same = mir_cse_same_operand(func, a->uses[0], b->uses[1], known, constant, block) &&
                mir_cse_same_operand(func, a->uses[1], b->uses[0], known, constant, block);
     return same;
