@@ -1109,8 +1109,10 @@ static void test_mainframe_unsigned_divmod_and_not64_are_real(void)
         CHECK(anvil_mainframe_emit_mir(mir, variants[v], &text, &len),
               "unsigned arithmetic should emit");
         if (text) {
-            check_contains(text, wide ? "CLGR  R0," : "CLR   R0,",
-                           "unsigned division must compare without a sign bit");
+            /* z/Architecture divides logically (DLGR); the earlier
+             * models compare without a sign bit in their bit loop. */
+            check_contains(text, wide ? "DLGR  R0," : "CLR   R0,",
+                           "unsigned division must divide or compare without a sign bit");
             CHECK(strstr(text, wide ? "DSGR  R0," : "DR    R0,") == NULL,
                   "unsigned division/modulo must never use signed divide");
             check_contains(text, wide ? "=X'FFFFFFFFFFFFFFFF'" : "=X'FFFFFFFF'",
