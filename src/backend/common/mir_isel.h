@@ -157,6 +157,16 @@ bool anvil_mir_isel_compare_reads(const anvil_mir_func_t *mir, size_t reader, an
  * b > a). */
 anvil_mir_opcode_t anvil_mir_isel_swapped_compare(anvil_mir_opcode_t op);
 
+/* The ADD or SUB that may compute the product at `index` in one
+ * multiply-add: the integer MUL of two values in registers (neither
+ * registerless, so no immediate or shift form) whose only reader shortly
+ * after, with neither factor's register written between
+ * (anvil_mir_isel_fold_reader), adds it to another value of its width in a
+ * register (either side) or subtracts it from one (*subtract); that value
+ * in *addend.  SIZE_MAX when there is none. */
+size_t anvil_mir_isel_multiply_add(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, bool *subtract,
+                                   anvil_mir_vreg_t *addend);
+
 /* The first instruction after `index` in its block that prints anything
  * (constants never materialized print nothing); SIZE_MAX when there is
  * none. */

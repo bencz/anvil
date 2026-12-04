@@ -775,6 +775,11 @@ typedef struct {
      * shifted register. */
     size_t shift_target;
     anvil_mir_vreg_t shift_def, shift_source;
+    /* A product folded into the add or subtract at madd_target (`madd d,
+     * a, b, c`, `msub`): its factors and the other operand. */
+    size_t madd_target;
+    anvil_mir_vreg_t madd_factors[2], madd_addend;
+    bool madd_subtract;
     /* In-place adds printed as the pre-index writeback of the access after
      * them (`ldr w0, [x1, #k]!`): k by access, 0 for none. */
     int16_t *pre_disp;
@@ -1709,7 +1714,8 @@ static bool mir_fold_shift(arm64_mir_emit_t *emit, size_t instr_index, const anv
         return false;
     size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, 8, false);
     anvil_mir_instr_info_t next;
-    if (reader == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, reader, &next) || next.num_uses != 2 || next.def == ANVIL_MIR_NO_VREG)
+    if (reader == SIZE_MAX || reader == emit->madd_target || !anvil_mir_get_instr_info(emit->mir, reader, &next) || next.num_uses != 2 ||
+        next.def == ANVIL_MIR_NO_VREG)
         return false;
     bool commutes = next.op == ANVIL_MIR_OP_ADD || next.op == ANVIL_MIR_OP_AND || next.op == ANVIL_MIR_OP_OR || next.op == ANVIL_MIR_OP_XOR;
     const anvil_mir_vreg_info_t *result = anvil_mir_get_vreg_info(emit->mir, next.def);
@@ -1861,6 +1867,31 @@ static void mir_emit_binary(arm64_mir_emit_t *emit,
         }
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", op, dst, a, b);
         return;
+    }
+
+    if (instr_index == emit->madd_target) {
+        emit->madd_target = SIZE_MAX;
+        const char *f0 = mir_reg_name(emit, emit->madd_factors[0]), *f1 = mir_reg_name(emit, emit->madd_factors[1]);
+        const char *c = mir_reg_name(emit, emit->madd_addend);
+        if (!emit->failed)
+            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", emit->madd_subtract ? "msub" : "madd", dst, f0, f1, c);
+        return;
+    }
+
+    /* One pending product at a time: the add of two products reads the
+     * second from its register. */
+    if (info->op == ANVIL_MIR_OP_MUL && def_info->reg_class == ANVIL_MIR_REG_GPR && emit->madd_target == SIZE_MAX) {
+        bool subtract;
+        anvil_mir_vreg_t addend;
+        size_t reader = anvil_mir_isel_multiply_add(emit->mir, &emit->isel, instr_index, &subtract, &addend);
+        if (reader != SIZE_MAX && reader != emit->shift_target && reader != emit->cinc_at && !(emit->skip && emit->skip[reader])) {
+            emit->madd_target = reader;
+            emit->madd_factors[0] = lhs;
+            emit->madd_factors[1] = rhs;
+            emit->madd_addend = addend;
+            emit->madd_subtract = subtract;
+            return;
+        }
     }
 
     if (instr_index == emit->field_target) {
@@ -2069,7 +2100,7 @@ static void mir_emit_cmp(arm64_mir_emit_t *emit,
         anvil_mir_vreg_t other = ANVIL_MIR_NO_VREG;
         int64_t constant;
         if (emit->skip && anvil_mir_isel_condition_add(emit->mir, &emit->isel, instr_index, &extension, &add, &other) &&
-            !anvil_mir_isel_constant(&emit->isel, other, &constant)) {
+            add != emit->madd_target && !anvil_mir_isel_constant(&emit->isel, other, &constant)) {
             emit->skip[extension] = true;
             emit->cinc_at = add;
             emit->cinc_cond = mir_cmp_cond(info->op);
@@ -3144,6 +3175,7 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
     arm64_mir_emit_t emit;
     memset(&emit, 0, sizeof(emit));
     emit.shift_target = SIZE_MAX;
+    emit.madd_target = SIZE_MAX;
     emit.field_target = SIZE_MAX;
     emit.bit_test_at = SIZE_MAX;
     emit.cinc_at = SIZE_MAX;

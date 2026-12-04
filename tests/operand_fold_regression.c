@@ -1041,6 +1041,74 @@ static void test_x86_address_operands(void)
     }
 }
 
+/* p[i + i] = c on x86: the doubled index is the access's scaled index
+ * (`(%rdi,%rsi,2)`), no add. */
+static void test_x86_doubled_index(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86};
+    for (size_t a = 0; a < 2; a++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+        anvil_module_t *module = anvil_module_create(ctx, "doubled");
+        anvil_type_t *byte = anvil_type_i8(ctx), *word = arches[a] == ANVIL_ARCH_X86_64 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, byte), word, byte};
+        anvil_func_t *func = anvil_func_create(module, "put", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *i = anvil_func_get_param(func, 1);
+        anvil_value_t *index[] = {anvil_build_add(ctx, i, i, "twice")};
+        anvil_build_store(ctx, anvil_func_get_param(func, 2), anvil_build_gep(ctx, byte, anvil_func_get_param(func, 0), index, 1, "at"));
+        anvil_build_ret_void(ctx);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, ",2)") && !strstr(assembly, "\tadd");
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d: a doubled index is scaled by 2 in the address", (int)arches[a]);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* ARM64 multiply-add: a * b + c is madd, c - a * b msub, and a * b + c * d
+ * one madd over the product of c * d (one product pending at a time). */
+static void test_arm64_multiply_add(void)
+{
+    for (int shape = 0; shape < 3; shape++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64);
+        anvil_module_t *module = anvil_module_create(ctx, "madd");
+        anvil_type_t *i64 = anvil_type_i64(ctx);
+        anvil_type_t *params[] = {i64, i64, i64, i64};
+        anvil_func_t *func = anvil_func_create(module, "combine", anvil_type_func(ctx, i64, params, 4, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+        anvil_value_t *c = anvil_func_get_param(func, 2), *d = anvil_func_get_param(func, 3);
+        anvil_value_t *product = anvil_build_mul(ctx, a, b, "product");
+        anvil_value_t *result = shape == 0   ? anvil_build_add(ctx, product, c, "sum")
+                                : shape == 1 ? anvil_build_sub(ctx, c, product, "difference")
+                                             : anvil_build_add(ctx, product, anvil_build_mul(ctx, c, d, "other"), "sum");
+        anvil_build_ret(ctx, result);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        if (valid && shape == 0)
+            valid = strstr(assembly, "\tmadd x") && !strstr(assembly, "\tmul ");
+        else if (valid && shape == 1)
+            valid = strstr(assembly, "\tmsub x") && !strstr(assembly, "\tmul ");
+        else if (valid)
+            valid = strstr(assembly, "\tmadd x") && strstr(assembly, "\tmul x");
+        char message[128];
+        snprintf(message, sizeof(message), "ARM64 shape %d: a product folds into its add or subtract", shape);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* SystemZ reads a load its only operation takes as a storage operand:
  * x + p[k] is AL (ALY past 4095 bytes with long displacements, else AL
  * with the displacement in an index register), x ^ q[k] on 64 bits XG, a
@@ -1292,6 +1360,8 @@ int main(void)
     test_arm64_bitfields();
     test_x86_zero_extending_masks();
     test_x86_address_operands();
+    test_x86_doubled_index();
+    test_arm64_multiply_add();
     test_systemz_storage_operands();
     test_systemz_storage_compares();
     test_systemz_carry_and_shift();

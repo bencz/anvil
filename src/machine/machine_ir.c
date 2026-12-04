@@ -3970,6 +3970,12 @@ static bool mir_address_scaled(const anvil_mir_func_t *func, const mir_address_f
     }
     if (def->num_uses != 2 || def->has_imm || def->block != block)
         return false;
+    /* x + x: x scaled by 2 (how the IR spells 2 * x). */
+    if (def->op == ANVIL_MIR_OP_ADD && def->uses[0] == def->uses[1]) {
+        *index = def->uses[0];
+        *scale = 2;
+        return true;
+    }
     int64_t amount;
     if (def->op == ANVIL_MIR_OP_SHL && mir_address_constant(func, facts, def->uses[1], &amount) && amount >= 0 && amount <= 3) {
         *index = def->uses[0];

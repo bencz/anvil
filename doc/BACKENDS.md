@@ -76,7 +76,10 @@ constant runs without the multiplier where `anvil_mir_isel_mul_form` says
 how: by 2^k a shift on every target; by 2^k + 1, x + (x << k), one `lea`
 (scales 2, 4, 8) on x86 and one `add` of a shifted register on ARM64, while
 PowerPC (`mulli`) and SystemZ (`MHI`/`MGHI`) keep their one-instruction
-multiply.  The printers also
+multiply.  A product of two registers read only by an add, or subtracted from
+another value, shortly after is one multiply-add where the target has it
+(`anvil_mir_isel_multiply_add`; ARM64 `madd`/`msub`, one product pending at a
+time); x86, PowerPC and SystemZ have no integer multiply-add.  The printers also
 branch on the condition flags when a compare's only use is the following
 `BR_COND`, select on them when it is the following `SELECT` (x86 `cmov`, ARM64
 `csel`, PowerPC `isel`, SystemZ `LOCGR` under the compare's mask, or a branch
@@ -487,7 +490,9 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   (scaled 12 bits, 16 bits, 12 or 20 bits) and a frame slot's offset is
   known only after allocation lays the frame out.
 - **Address folding** (`anvil_mir_fold_address_arithmetic`): `ADD(base,
-  index * 1|2|4|8)` feeding loads/stores becomes an indexed access
+  index * 1|2|4|8)` (the index scaled by a multiply, a shift, or added to
+  itself, `x + x` being how the IR spells `2 * x`) feeding loads/stores
+  becomes an indexed access
   (`index_scale` on LOAD/STORE) when the target's hook accepts the form:
   x86 `disp(base,index,scale)` (both widths, `x86_address.h`), ARM64
   `[base, index, lsl #log2(size)]` (a 32-bit index extended in place:
