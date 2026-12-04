@@ -4773,6 +4773,16 @@ static bool mir_operands_outside(const anvil_mir_func_t *func, const anvil_mir_i
  * predecessors (ahead of a compare feeding their branch).  Constants
  * hoisted to one loop alike are one: the later ones' readers read the
  * first. */
+/* Whether two constants or symbol addresses put the same value in
+ * registers of one kind. */
+static bool mir_same_materialized(const anvil_mir_func_t *func, const anvil_mir_instr_t *a, const anvil_mir_instr_t *b)
+{
+    const anvil_mir_vreg_info_t *x = &func->vregs[a->def], *y = &func->vregs[b->def];
+    bool same_symbol = a->symbol ? b->symbol && strcmp(a->symbol, b->symbol) == 0 && a->symbol_got == b->symbol_got : !b->symbol;
+    return a->op == b->op && same_symbol && (a->has_imm ? a->imm : 0) == (b->has_imm ? b->imm : 0) && x->reg_class == y->reg_class &&
+           x->size_bits == y->size_bits && x->is_signed == y->is_signed;
+}
+
 static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive_constant_fn expensive, void *user, bool *changed)
 {
     size_t blocks = func->num_blocks;
@@ -4856,9 +4866,10 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
     for (size_t i = 0; ok && i < func->num_instrs; i++) {
         const anvil_mir_instr_t *instr = &func->instrs[i];
         size_t h = mir_valid_block(func, instr->block) ? inner[instr->block] : SIZE_MAX;
-        bool constant = instr->op == ANVIL_MIR_OP_MOV && instr->has_imm && !instr->num_uses && !instr->symbol;
-        /* Without `expensive`, also a pure integer operation of values
-         * defined only outside the loop. */
+        /* Without `expensive`, also a symbol's address and a pure integer
+         * operation of values defined only outside the loop. */
+        bool constant = (instr->op == ANVIL_MIR_OP_MOV && instr->has_imm && !instr->num_uses && !instr->symbol) ||
+                        (!expensive && instr->op == ANVIL_MIR_OP_SYMBOL_ADDR && instr->symbol && !instr->num_uses);
         bool invariant = !expensive && !constant && h != SIZE_MAX && mir_hoistable_operation(func, instr) &&
                          mir_operands_outside(func, instr, def_offsets, def_at, h, loop_end[h]);
         if (h == SIZE_MAX || !(constant || invariant) || instr->def == ANVIL_MIR_NO_VREG || defs[instr->def] != 1 ||
@@ -4878,9 +4889,7 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
         /* The same constant already hoisted to this loop serves. */
         for (size_t k = 0; constant && k < i && same == NULL; k++) {
             const anvil_mir_instr_t *earlier = &func->instrs[k];
-            if (hoist_to[k] == h && earlier->op == ANVIL_MIR_OP_MOV && !earlier->num_uses && earlier->imm == instr->imm && func->vregs[earlier->def].reg_class == func->vregs[instr->def].reg_class &&
-                func->vregs[earlier->def].size_bits == func->vregs[instr->def].size_bits &&
-                func->vregs[earlier->def].is_signed == func->vregs[instr->def].is_signed)
+            if (hoist_to[k] == h && !earlier->num_uses && mir_same_materialized(func, earlier, instr))
                 same = earlier;
         }
         if (same) {
@@ -5043,16 +5052,9 @@ bool anvil_mir_merge_block_constants(anvil_mir_func_t *func)
         }
         if (!mir_shareable_constant(func, instr, defs, copied))
             continue;
-        const anvil_mir_vreg_info_t *info = &func->vregs[instr->def];
         size_t k = 0;
-        for (; k < count; k++) {
-            const anvil_mir_instr_t *earlier = &func->instrs[seen[k]];
-            const anvil_mir_vreg_info_t *other = &func->vregs[earlier->def];
-            bool same_symbol = earlier->symbol ? instr->symbol && strcmp(earlier->symbol, instr->symbol) == 0 : !instr->symbol;
-            if (earlier->op == instr->op && same_symbol && (earlier->has_imm ? earlier->imm : 0) == (instr->has_imm ? instr->imm : 0) &&
-                other->reg_class == info->reg_class && other->size_bits == info->size_bits && other->is_signed == info->is_signed)
-                break;
-        }
+        while (k < count && !mir_same_materialized(func, &func->instrs[seen[k]], instr))
+            k++;
         if (k < count) {
             renamed[instr->def] = func->instrs[seen[k]].def;
             removed[i] = true;

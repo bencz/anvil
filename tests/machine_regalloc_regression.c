@@ -1290,6 +1290,43 @@ static void test_two_address_holes_and_commutative_hints(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* A symbol's address put in a register inside a loop goes to the loop's
+ * entry, once for two uses of the same symbol. */
+static void test_symbol_addresses_leave_loops(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_symbol_hoist");
+    anvil_mir_block_t entry = anvil_mir_current_block(fn);
+    anvil_mir_block_t loop = anvil_mir_add_block(fn, "loop");
+    anvil_mir_block_t exit = anvil_mir_add_block(fn, "exit");
+    anvil_mir_vreg_t n = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t table = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), again = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t value = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), other = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t more = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+    anvil_mir_vreg_t load_uses[] = {table}, again_uses[] = {again}, keep[] = {value, other}, step[] = {n, one};
+    CHECK(anvil_mir_set_current_block(fn, entry) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, n, 10) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_branch(fn, loop),
+          "symbol hoist entry should be valid");
+    CHECK(anvil_mir_set_current_block(fn, loop) && anvil_mir_add_instr_symbol(fn, ANVIL_MIR_OP_SYMBOL_ADDR, table, NULL, 0, "table") &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, value, load_uses, 1) &&
+              anvil_mir_add_instr_symbol(fn, ANVIL_MIR_OP_SYMBOL_ADDR, again, NULL, 0, "table") &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, other, again_uses, 1) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, keep, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SUB, n, step, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more, step, 2) && anvil_mir_add_cond_branch(fn, more, loop, exit),
+          "symbol hoist loop should be valid");
+    CHECK(anvil_mir_set_current_block(fn, exit) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0), "symbol hoist exit should be valid");
+    CHECK(anvil_mir_hoist_materialized_constants(fn), "hoisting materialized constants succeeds");
+    size_t in_loop = 0, outside = 0;
+    for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+        anvil_mir_instr_info_t info;
+        if (anvil_mir_get_instr_info(fn, i, &info) && info.op == ANVIL_MIR_OP_SYMBOL_ADDR) {
+            in_loop += info.block == loop;
+            outside += info.block == entry;
+        }
+    }
+    CHECK(in_loop == 0 && outside == 1, "a symbol's address leaves the loop, once for both uses");
+    anvil_mir_func_destroy(fn);
+}
+
 static void test_split_keeps_return_bundles_contiguous(void)
 {
     char error[192] = { 0 };
@@ -1823,6 +1860,7 @@ int main(void)
 {
     test_linear_scan_shares_registers_in_lifetime_holes();
     test_two_address_holes_and_commutative_hints();
+    test_symbol_addresses_leave_loops();
     test_linear_scan_registerless_without_register_list();
     test_machine_ir_tracks_vregs_and_instructions();
     test_strbuf_failure_is_sticky_and_detach_is_atomic();

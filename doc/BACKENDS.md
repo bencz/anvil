@@ -452,10 +452,11 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   more than one instruction; immediates on x86 never are) leaves the loops
   that contain it for their outside predecessors, ahead of a compare feeding
   their branch. After the registerless marking (below), every backend also
-  runs `anvil_mir_hoist_materialized_constants`: any constant still printed
-  into a register, and any pure integer operation of values defined only
-  outside the loop, leaves its innermost loop the same way (equal constants
-  merged). Then `anvil_mir_merge_block_constants`: a constant materialized
+  runs `anvil_mir_hoist_materialized_constants`: any constant or symbol
+  address still printed into a register (a switch table's base, say), and
+  any pure integer operation of values defined only outside the loop, leaves
+  its innermost loop the same way (equal values merged, by the rule the
+  block merge below uses). Then `anvil_mir_merge_block_constants`: a constant materialized
   again later in its block, with no call or clobber between and not read by
   a copy (copying a register costs what loading the constant does), reads
   the first register that holds it; symbol addresses alike. Pure values
