@@ -45,6 +45,10 @@ typedef struct {
     /* x + (a u< b): the extension at adc_skip prints nothing, the add at
      * adc_at is adc $0 on the compare's carry (SIZE_MAX: none). */
     size_t adc_skip, adc_at;
+    /* The last ADD printed as add (not lea): its carry is its unsigned
+     * overflow, which a compare of its result with an operand right after
+     * reads without a cmp of its own (SIZE_MAX: none). */
+    size_t carry_from;
     /* x & c read only by `== 0` / `!= 0` feeding the branch: printed as
      * test, the compare at test_at prints nothing (SIZE_MAX: none). */
     size_t test_at;

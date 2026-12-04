@@ -1224,6 +1224,29 @@ static void test_wide_multiply(void)
     }
 }
 
+/* A 64-bit sum on i386: the low halves' add sets the carry the high
+ * halves' adc reads, no compare or setb between. */
+static void test_i386_wide_add_carry(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86);
+    anvil_module_t *module = anvil_module_create(ctx, "wide_add");
+    anvil_type_t *i64 = anvil_type_i64(ctx);
+    anvil_type_t *params[] = {i64, i64};
+    anvil_func_t *func = anvil_func_create(module, "sum", anvil_type_func(ctx, i64, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_ret(ctx, anvil_build_add(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "sum"));
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, "\tadcl $0, %") &&
+                 !strstr(assembly, "\tcmpl") && !strstr(assembly, "\tsetb");
+    CHECK(valid, "i386: a 64-bit add is add, add and adc");
+    if (!valid && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* SystemZ reads a load its only operation takes as a storage operand:
  * x + p[k] is AL (ALY past 4095 bytes with long displacements, else AL
  * with the displacement in an index register), x ^ q[k] on 64 bits XG, a
@@ -1480,6 +1503,7 @@ int main(void)
     test_ppc_multiply_add();
     test_systemz_logical_divide();
     test_wide_multiply();
+    test_i386_wide_add_carry();
     test_systemz_storage_operands();
     test_systemz_storage_compares();
     test_systemz_carry_and_shift();

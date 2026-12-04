@@ -717,9 +717,11 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
         /* dst holds the subtrahend: a - b == -b + a. */
         anvil_strbuf_appendf(&gas->code, "\tneg%s %%%s\n\tadd%s %%%s, %%%s\n", suffix, dst, suffix, a, dst);
     /* Every form but lea (and imul's) ends with the operation into dst,
-     * which sets ZF from the result. */
+     * which sets ZF from the result (and an add CF from its overflow). */
     if (!lea && info->op != ANVIL_MIR_OP_MUL)
         anvil_print_flags_set(&gas->flags, dst_phys, width);
+    if (!lea && info->op == ANVIL_MIR_OP_ADD && size == width)
+        gas->carry_from = index;
     return true;
 }
 
@@ -834,6 +836,23 @@ void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t
             emit_setcc(gas, index, info, dst8, dst32);
         return;
     }
+    /* x + (s u< a) right after s = a + b printed as add: its carry is
+     * the condition, no compare (the low halves of a 64-bit sum). */
+    size_t extension = SIZE_MAX, add = SIZE_MAX;
+    anvil_mir_vreg_t other = ANVIL_MIR_NO_VREG;
+    int64_t constant;
+    const anvil_mir_vreg_info_t *other_info = NULL;
+    anvil_mir_instr_info_t sum;
+    if (info->op == ANVIL_MIR_OP_CMP_ULT && gas->carry_from != SIZE_MAX && !fuses &&
+        anvil_mir_isel_next_printed(gas->mir, &gas->isel, gas->carry_from) == index && anvil_mir_get_instr_info(gas->mir, gas->carry_from, &sum) &&
+        sum.def == lhs && (anvil_mir_get_instr_use(gas->mir, gas->carry_from, 0) == rhs || anvil_mir_get_instr_use(gas->mir, gas->carry_from, 1) == rhs) &&
+        anvil_mir_isel_condition_add(gas->mir, &gas->isel, index, &extension, &add, &other) && !anvil_mir_isel_constant(&gas->isel, other, &constant) &&
+        (other_info = anvil_mir_get_vreg_info(gas->mir, other)) && other_info->size_bits >= gas->min_operation_bytes * 8) {
+        gas->adc_skip = extension;
+        gas->adc_at = add;
+        gas->adc_other = other;
+        return;
+    }
     if (!integer_compare(gas, index, info, lhs_info, fuses) || fuses) {
         /* Consumed only by the branch or select right after it: the flags. */
         if (!gas->failed)
@@ -844,10 +863,6 @@ void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t
         return;
     /* x + (a u< b): the carry of the compare is the condition (an add at
      * least the width operations compute at). */
-    size_t extension = SIZE_MAX, add = SIZE_MAX;
-    anvil_mir_vreg_t other = ANVIL_MIR_NO_VREG;
-    int64_t constant;
-    const anvil_mir_vreg_info_t *other_info = NULL;
     if (info->op == ANVIL_MIR_OP_CMP_ULT && anvil_mir_isel_condition_add(gas->mir, &gas->isel, index, &extension, &add, &other) &&
         !anvil_mir_isel_constant(&gas->isel, other, &constant) && (other_info = anvil_mir_get_vreg_info(gas->mir, other)) &&
         other_info->size_bits >= gas->min_operation_bytes * 8) {

@@ -49,19 +49,21 @@ bool anvil_wide_constant(anvil_mir_func_t *mir, int64_t value, bool is_unsigned,
 }
 
 /* lo = a.lo +/- b.lo; hi = a.hi +/- b.hi +/- carry, the carry (borrow)
- * being the unsigned overflow of the low halves. */
+ * being the unsigned overflow of the low halves.  The high halves' sum
+ * comes first, so that the carry's compare, its extension and the add
+ * reading it are consecutive (anvil_mir_isel_condition_add: one add with
+ * carry where the target has it). */
 static bool add_sub(anvil_mir_func_t *mir, bool subtract, anvil_wide_pair_t a, anvil_wide_pair_t b, anvil_wide_pair_t *out)
 {
     anvil_mir_vreg_t carry = boolean(mir);
     anvil_mir_vreg_t carry_word = word(mir, false);
     anvil_mir_vreg_t partial = word(mir, false);
     anvil_mir_opcode_t op = subtract ? ANVIL_MIR_OP_SUB : ANVIL_MIR_OP_ADD;
-    if (!op2(mir, op, out->lo, a.lo, b.lo))
+    if (!op2(mir, op, partial, a.hi, b.hi) || !op2(mir, op, out->lo, a.lo, b.lo))
         return false;
     bool carry_ok = subtract ? op2(mir, ANVIL_MIR_OP_CMP_ULT, carry, a.lo, b.lo)
                              : op2(mir, ANVIL_MIR_OP_CMP_ULT, carry, out->lo, a.lo);
-    return carry_ok && op1(mir, ANVIL_MIR_OP_ZEXT, carry_word, carry) &&
-           op2(mir, op, partial, a.hi, b.hi) && op2(mir, op, out->hi, partial, carry_word);
+    return carry_ok && op1(mir, ANVIL_MIR_OP_ZEXT, carry_word, carry) && op2(mir, op, out->hi, partial, carry_word);
 }
 
 static const char *binary_helper(const anvil_runtime_helpers_t *helpers, anvil_op_t op)

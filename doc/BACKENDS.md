@@ -166,7 +166,10 @@ so its hash order never reaches the output.
 
 **64-bit integers on 32-bit targets.** `src/backend/common/wide_mir.c` legalizes
 64-bit operations into pairs of 32-bit virtual registers with target-independent
-MachineIR (carries through unsigned compares, constant shifts inline).  A target
+MachineIR (carries through unsigned compares, constant shifts inline; a sum's
+high halves add first, so that its carry's compare, extension and add are
+consecutive and print as one add with carry where the target has it: x86
+`adc`, whose compare the printer drops after the low halves' `add`).  A target
 supplies one hook, `anvil_wide_target_t.call_helper`, to call the run-time
 helpers (multiply, divide, variable shifts, floating conversions) in its
 calling convention, and its ABI's helper names (`anvil_runtime_helpers_t`,

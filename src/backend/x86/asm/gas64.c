@@ -957,7 +957,7 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
     x64_mir_emit_t emit;
     memset(&emit, 0, sizeof(emit));
     emit.base.mir = mir;
-    emit.base.adc_skip = emit.base.adc_at = emit.base.test_at = SIZE_MAX;
+    emit.base.adc_skip = emit.base.adc_at = emit.base.test_at = emit.base.carry_from = SIZE_MAX;
     emit.base.fold_target = SIZE_MAX;
     emit.desc = desc;
     emit.base.syntax = syntax == ANVIL_SYNTAX_DEFAULT ? ANVIL_SYNTAX_GAS : syntax;
