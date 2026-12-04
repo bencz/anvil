@@ -322,8 +322,10 @@ without wrap (the GEP extends each index in its signedness, and then
 reaches the loop vectorizer as `row[j]`.
 
 Scalar promotion: a cell the loop reaches through one address from outside
-it, which no other access in the loop may touch (`anvil_memory_alias` says NO
-for all of them), lives in a register. Its type is one mem2reg keeps in values
+it lives in a register when no other access in the loop may touch it
+(`anvil_memory_alias` says NO), or, for a cell the loop only reads, when the
+others that may touch it only read too (`for (i = 0; i < *n; i++) s += a[i]`
+loads `*n` once). Its type is one mem2reg keeps in values
 (`anvil_opt_scalar_type`). The loop must call nothing that may observe memory
 (`anvil_opt_call_observes_memory`: reads, traps, unwinds, calls that do not
 return) or write it, and have no atomic or volatile access; the entry block

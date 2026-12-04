@@ -196,11 +196,12 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
         plan->type = type;
         plan->stored = false;
         plan->template_load = plan->template_store = NULL;
-        for (size_t other = 0; other < plan->count && valid; other++)
+        anvil_alias_result_t aliases[PROMOTE_ACCESS_LIMIT];
+        for (size_t other = 0; other < plan->count; other++)
         {
             anvil_instr_t *access = plan->accesses[other];
-            anvil_alias_result_t alias = anvil_memory_alias(access_address(access), access_size(access), address, size);
-            plan->group[other] = alias == ANVIL_ALIAS_MUST && anvil_types_equal(access_type(access), type);
+            aliases[other] = anvil_memory_alias(access_address(access), access_size(access), address, size);
+            plan->group[other] = aliases[other] == ANVIL_ALIAS_MUST && anvil_types_equal(access_type(access), type);
             if (plan->group[other])
             {
                 plan->stored |= access->op == ANVIL_OP_STORE;
@@ -210,11 +211,11 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
                 if (access->op == ANVIL_OP_STORE && !plan->template_store)
                     plan->template_store = access;
             }
-            else if (alias != ANVIL_ALIAS_NO)
-            {
-                valid = false;
-            }
         }
+        /* Another access that may overlap the cell conflicts when one side
+         * writes: two reads of the same memory never do. */
+        for (size_t other = 0; other < plan->count && valid; other++)
+            valid = plan->group[other] || aliases[other] == ANVIL_ALIAS_NO || (!plan->stored && plan->accesses[other]->op == ANVIL_OP_LOAD);
         const anvil_value_t *object;
         size_t offset;
         if (!valid || (!safe && !anvil_memory_bounded_range(address, size, &object, &offset)))

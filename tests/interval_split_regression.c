@@ -36,7 +36,7 @@ static bool run_case(anvil_mir_reg_class_t reg_class, bool cross_block)
 
     anvil_mir_add_instr(func, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
     int physical[] = { 0 };
-    anvil_regalloc_class_config_t config = { reg_class, 1, physical };
+    anvil_regalloc_class_config_t config = { .reg_class = reg_class, .num_phys_regs = 1, .phys_regs = physical };
     bool valid = anvil_regalloc_linear_scan_classes(func, &config, 1);
     char error[256] = { 0 };
     valid &= anvil_mir_verify(func, error, sizeof(error));
@@ -52,7 +52,7 @@ static bool run_case(anvil_mir_reg_class_t reg_class, bool cross_block)
 
     valid &= loads == (cross_block ? 0 : 2) && stores == (cross_block ? 0 : 1);
     int scratch[] = { 3, 4, 5 };
-    anvil_regalloc_class_config_t scratch_config = { reg_class, 3, scratch };
+    anvil_regalloc_class_config_t scratch_config = { .reg_class = reg_class, .num_phys_regs = 3, .phys_regs = scratch };
     valid &= anvil_mir_materialize_spills(func, &scratch_config, 1);
     valid &= anvil_mir_verify(func, error, sizeof(error));
     if (!valid)

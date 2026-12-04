@@ -617,7 +617,7 @@ static void test_spill_slot_reuse(void)
     check(anvil_regalloc_linear_scan(mir, 1), "allocate consecutive regions under register pressure");
     check(anvil_mir_num_spills(mir) == 1, "reuse one spill slot across twelve disjoint live intervals");
     int scratch_registers[] = { 2, 3, 4 };
-    anvil_regalloc_class_config_t scratch[] = { { ANVIL_MIR_REG_GPR, 3, scratch_registers } };
+    anvil_regalloc_class_config_t scratch[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = scratch_registers } };
     check(anvil_mir_materialize_spills(mir, scratch, 1), "rematerialize spilled integer constants");
     size_t spill_accesses = 0;
     uint64_t *values = calloc(anvil_mir_num_vregs(mir), sizeof(*values));
@@ -1181,6 +1181,54 @@ static void test_promotion_of_cells(anvil_arch_t arch, bool sweep)
     }
 }
 
+/* for (i = 0; i < *limit; i++) sum += a[i] (or a[i] = i): the bound, read
+ * in the header, leaves the loop although a[i] may overlap it when the loop
+ * only reads memory; a store that may overlap keeps it in. */
+static void test_read_only_promotion(anvil_arch_t arch)
+{
+    for (int stores = 0; stores < 2; stores++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+        anvil_module_t *module = anvil_module_create(ctx, "read_only_promotion");
+        anvil_type_t *i32 = anvil_type_i32(ctx), *pointer = anvil_type_ptr(ctx, i32);
+        anvil_type_t *params[] = { pointer, pointer };
+        anvil_func_t *func = anvil_func_create(module, "sum", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *limit = anvil_func_get_param(func, 1);
+        anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_build_br(ctx, header);
+        anvil_set_insert_point(ctx, header);
+        anvil_value_t *i = anvil_build_phi(ctx, i32, "i"), *sum = anvil_build_phi(ctx, i32, "sum");
+        anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, anvil_build_load(ctx, i32, limit, "bound"), "more"), body, exit);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *index[] = { i };
+        anvil_value_t *element = anvil_build_gep(ctx, i32, a, index, 1, "element");
+        anvil_value_t *added = sum;
+        if (stores)
+            anvil_build_store(ctx, i, element);
+        else
+            added = anvil_build_add(ctx, sum, anvil_build_load(ctx, i32, element, "value"), "added");
+        anvil_value_t *next = marked_no_wrap(anvil_build_add(ctx, i, anvil_const_i32(ctx, 1), "next"));
+        anvil_build_br(ctx, header);
+        anvil_phi_add_incoming(i, anvil_const_i32(ctx, 0), anvil_func_get_entry(func));
+        anvil_phi_add_incoming(i, next, body);
+        anvil_phi_add_incoming(sum, anvil_const_i32(ctx, 0), anvil_func_get_entry(func));
+        anvil_phi_add_incoming(sum, added, body);
+        anvil_set_insert_point(ctx, exit);
+        anvil_build_ret(ctx, sum);
+        anvil_pass_result_t status = anvil_pass_licm(func);
+        size_t inside = 0;
+        for (anvil_instr_t *instr = header->first; instr; instr = instr->next)
+            inside += instr->op == ANVIL_OP_LOAD && instr->operands[0] == limit;
+        char error[256] = { 0 };
+        bool valid = status != ANVIL_PASS_RUN_ERROR && inside == (size_t)stores && anvil_func_verify(func, error, sizeof(error));
+        if (!valid)
+            fprintf(stderr, "read-only promotion arch %d stores %d: status=%d inside=%zu error=%s\n", (int)arch, stores, status, inside, error);
+        check(valid, "LICM hoists a cell the loop only reads past other reads, not past a store that may overlap");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* Promotion shapes: a store under a condition (the write-back tests the
  * flag), a loop with a second exit (each exit edge writes back), and a loop
  * headed by the entry block (no preheader: nothing changes, no error). */
@@ -1442,6 +1490,7 @@ int main(void)
         test_licm_narrow_split(targets[index]);
         test_promotion_of_cells(targets[index], false);
         test_promotion_shapes(targets[index]);
+        test_read_only_promotion(targets[index]);
         test_closed_form(targets[index], false);
         test_inline_external(targets[index]);
         test_read_only_loads(targets[index]);

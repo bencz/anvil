@@ -560,8 +560,8 @@ static void test_linear_scan_allocates_register_classes_independently(void)
     anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, both, 2);
 
     anvil_regalloc_class_config_t configs[] = {
-        { ANVIL_MIR_REG_GPR, 1, NULL },
-        { ANVIL_MIR_REG_FPR, 1, NULL },
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = NULL },
+        { .reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 1, .phys_regs = NULL },
     };
     CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 2),
           "class-aware linear scan should allocate mixed register banks");
@@ -992,7 +992,7 @@ static void test_linear_scan_respects_fixed_physical_registers(void)
     anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, both, 2);
 
     anvil_regalloc_class_config_t configs[] = {
-        { ANVIL_MIR_REG_GPR, 2, NULL },
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = NULL },
     };
     CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 1),
           "class-aware linear scan should allocate fixed-register vregs");
@@ -1028,7 +1028,7 @@ static void test_linear_scan_moves_values_displaced_by_fixed_registers(void)
     anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, fixed, NULL, 0);
     anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, both, 2);
 
-    anvil_regalloc_class_config_t configs[] = { { ANVIL_MIR_REG_GPR, 2, NULL } };
+    anvil_regalloc_class_config_t configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = NULL } };
     CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 1), "linear scan should allocate displaced values");
     const anvil_regalloc_assignment_t *fixed_assignment = anvil_mir_get_assignment(fn, fixed);
     const anvil_regalloc_assignment_t *normal_assignment = anvil_mir_get_assignment(fn, normal);
@@ -1053,7 +1053,7 @@ static void test_linear_scan_uses_explicit_allocatable_register_list(void)
 
     int gpr_regs[] = { 9 };
     anvil_regalloc_class_config_t configs[] = {
-        { ANVIL_MIR_REG_GPR, 1, gpr_regs },
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = gpr_regs },
     };
 
     CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 1),
@@ -1293,7 +1293,7 @@ static void test_linear_scan_keeps_registers_across_clobbers_in_holes(void)
     CHECK(anvil_mir_set_current_block(fn, merge) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, value_use, 1),
           "hole merge should use the value");
 
-    anvil_regalloc_class_config_t configs[] = { { ANVIL_MIR_REG_GPR, 2, NULL } };
+    anvil_regalloc_class_config_t configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = NULL } };
     const anvil_regalloc_assignment_t *assignment = NULL;
     CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 1), "hole allocation should succeed");
     assignment = anvil_mir_get_assignment(fn, value);
@@ -1338,7 +1338,7 @@ static void test_linear_scan_keeps_operands_out_of_printer_scratch(void)
           anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, ret, 1),
           "scratch function should build");
 
-    anvil_regalloc_class_config_t configs[] = { { ANVIL_MIR_REG_GPR, 6, NULL } };
+    anvil_regalloc_class_config_t configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 6, .phys_regs = NULL } };
     CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 1) && anvil_mir_num_spills(fn) == 0, "scratch allocation should succeed without spills");
     anvil_mir_vreg_t excluded[] = { a, b, across, quotient };
     for (size_t i = 0; i < sizeof(excluded) / sizeof(excluded[0]); i++) {
@@ -1378,7 +1378,7 @@ static void test_cold_calls_split_values_around_them(void)
     CHECK(anvil_mir_set_current_block(fn, merge) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, value_use, 1),
           "merge should use the value after the call");
 
-    anvil_regalloc_class_config_t configs[] = { { ANVIL_MIR_REG_GPR, 2, NULL, 0, 0, false } };
+    anvil_regalloc_class_config_t configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = NULL } };
     CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 1), "cold split allocation should succeed");
     const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(fn, value);
     CHECK(assignment && !assignment->spilled, "a value live across a cold call should keep its register");
@@ -1459,7 +1459,7 @@ static void test_materialize_spills_inserts_loads_stores_and_scratch_temps(void)
 
     int alloc_regs[] = { 0 };
     anvil_regalloc_class_config_t alloc_configs[] = {
-        { ANVIL_MIR_REG_GPR, 1, alloc_regs },
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = alloc_regs },
     };
     CHECK(anvil_regalloc_linear_scan_classes(fn, alloc_configs, 1),
           "spill materialization test should allocate with spills");
@@ -1476,7 +1476,7 @@ static void test_materialize_spills_inserts_loads_stores_and_scratch_temps(void)
 
     int scratch_regs[] = { 8, 9, 10 };
     anvil_regalloc_class_config_t scratch_configs[] = {
-        { ANVIL_MIR_REG_GPR, 3, scratch_regs },
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = scratch_regs },
     };
     CHECK(anvil_mir_materialize_spills(fn, scratch_configs, 1),
           "spill materialization should insert spill loads and stores");
@@ -1579,7 +1579,7 @@ static void test_materialize_spills_rejects_insufficient_scratch_registers(void)
 
     int alloc_regs[] = { 0 };
     anvil_regalloc_class_config_t alloc_configs[] = {
-        { ANVIL_MIR_REG_GPR, 1, alloc_regs },
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = alloc_regs },
     };
     CHECK(anvil_regalloc_linear_scan_classes(fn, alloc_configs, 1),
           "scratch limit test should allocate with spills");
@@ -1587,7 +1587,7 @@ static void test_materialize_spills_rejects_insufficient_scratch_registers(void)
     size_t original_instrs = anvil_mir_num_instrs(fn);
     int scratch_regs[] = { 8 };
     anvil_regalloc_class_config_t scratch_configs[] = {
-        { ANVIL_MIR_REG_GPR, 1, scratch_regs },
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = scratch_regs },
     };
     CHECK(!anvil_mir_materialize_spills(fn, scratch_configs, 1),
           "materialization should reject too few scratch registers");
@@ -1624,7 +1624,7 @@ static void test_materialize_spills_counts_bundle_scratch_demand(void)
     anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
 
     int alloc_regs[] = { 0 };
-    anvil_regalloc_class_config_t alloc_configs[] = { { ANVIL_MIR_REG_GPR, 1, alloc_regs } };
+    anvil_regalloc_class_config_t alloc_configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = alloc_regs } };
     CHECK(anvil_regalloc_linear_scan_classes(fn, alloc_configs, 1), "bundle scratch test should allocate with spills");
     CHECK(anvil_mir_get_assignment(fn, a)->spilled && anvil_mir_get_assignment(fn, b)->spilled,
           "both return parts should be spilled");
@@ -1634,7 +1634,7 @@ static void test_materialize_spills_counts_bundle_scratch_demand(void)
     size_t original_instrs = anvil_mir_num_instrs(fn);
     size_t original_vregs = anvil_mir_num_vregs(fn);
     int scratch_regs[] = { 8 };
-    anvil_regalloc_class_config_t scratch_configs[] = { { ANVIL_MIR_REG_GPR, 1, scratch_regs } };
+    anvil_regalloc_class_config_t scratch_configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = scratch_regs } };
     CHECK(!anvil_mir_materialize_spills(fn, scratch_configs, 1),
           "materialization should reject a bundle that needs more scratch registers than exist");
     CHECK(anvil_mir_num_instrs(fn) == original_instrs && anvil_mir_num_vregs(fn) == original_vregs,
@@ -1673,8 +1673,8 @@ static void test_materialize_spills_allows_unrelated_fixed_scratch_class(void)
 
     int gpr_alloc[] = { 3 };
     anvil_regalloc_class_config_t alloc[] = {
-        { ANVIL_MIR_REG_GPR, 1, gpr_alloc },
-        { ANVIL_MIR_REG_FPR, 0, NULL },
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = gpr_alloc },
+        { .reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 0, .phys_regs = NULL },
     };
     CHECK(anvil_regalloc_linear_scan_classes(fn, alloc, 2),
           "cross-class scratch regression should allocate with an FPR spill");
@@ -1684,8 +1684,8 @@ static void test_materialize_spills_allows_unrelated_fixed_scratch_class(void)
     int gpr_scratch[] = { 10, 11, 15 };
     int fpr_scratch[] = { 8, 9, 10 };
     anvil_regalloc_class_config_t scratch[] = {
-        { ANVIL_MIR_REG_GPR, 3, gpr_scratch },
-        { ANVIL_MIR_REG_FPR, 3, fpr_scratch },
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = gpr_scratch },
+        { .reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 3, .phys_regs = fpr_scratch },
     };
     CHECK(anvil_mir_materialize_spills(fn, scratch, 2),
           "a fixed scratch GPR must not block materializing an unrelated FPR spill");
