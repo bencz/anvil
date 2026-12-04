@@ -42,46 +42,8 @@ const anvil_mainframe_target_desc_t s370_target_desc = {
     .asm_ops = &systemz_hlasm_ops
 };
 
-static anvil_error_t s370_init(anvil_backend_t *be, anvil_ctx_t *ctx)
-{
-    (void)be;
-    (void)ctx;
-    return ANVIL_OK;
-}
-
-static void s370_cleanup(anvil_backend_t *be)
-{
-    (void)be;
-}
-
-static void s370_reset(anvil_backend_t *be)
-{
-    (void)be;
-}
-
-static anvil_error_t s370_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len)
-{
-    return anvil_mainframe_codegen_module(be, mod, ANVIL_MAINFRAME_VARIANT_S370, output, len);
-}
-
-static anvil_error_t s370_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len)
-{
-    return anvil_mainframe_codegen_func(be, func, ANVIL_MAINFRAME_VARIANT_S370, output, len);
-}
-
 const anvil_backend_ops_t anvil_backend_s370 = {
     .name = "S/370",
     .arch = ANVIL_ARCH_S370,
-    .init = s370_init,
-    .cleanup = s370_cleanup,
-    .reset = s370_reset,
-    .codegen_module = s370_codegen_module,
-    .codegen_func = s370_codegen_func,
-    .get_arch_info = anvil_backend_arch_info,
-    .param_attr_support = (1u << ANVIL_PARAM_BYVAL) | (1u << ANVIL_PARAM_SRET),
-    .abi_support = (1u << ANVIL_ABI_MVS),
-    .build_va_arg = anvil_systemz_build_va_arg,
-    .build_va_copy = anvil_systemz_build_va_copy,
-    .build_va_copy_into = anvil_systemz_build_va_copy_into,
-    .indexed_displacement = anvil_systemz_indexed_displacement,
+    ANVIL_SYSTEMZ_BACKEND_OPS,
 };

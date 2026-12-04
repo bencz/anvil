@@ -144,6 +144,9 @@ anvil_mir_vreg_t anvil_ir_symbol_address(anvil_ir_lower_t *lower, const char *sy
 /* Marks the last instruction (it names `source`, a global or function) to
  * reach it through the GOT/TOC where the relocation model requires. */
 bool anvil_ir_mark_symbol(anvil_ir_lower_t *lower, const anvil_value_t *source);
+/* Marks the last instruction, a call of a run-time helper, to go through
+ * the PLT whenever the code is position-independent. */
+bool anvil_ir_mark_helper_call(anvil_ir_lower_t *lower);
 
 /* Control flow, the same on every target.  An edge into a block with PHIs
  * carries their values as one parallel copy: on an unconditional branch in

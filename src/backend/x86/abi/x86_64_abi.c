@@ -140,6 +140,18 @@ const anvil_x64_abi_desc_t *anvil_x64_get_abi_desc(anvil_abi_t abi)
     return NULL;
 }
 
+anvil_abi_t anvil_x64_function_abi(anvil_abi_t context_abi, const anvil_func_t *func)
+{
+    anvil_abi_t abi = context_abi;
+    if (func && func->type && func->type->kind == ANVIL_TYPE_FUNC) {
+        if (func->type->data.func.cc == ANVIL_CC_WIN64)
+            abi = ANVIL_ABI_WIN64;
+        else if (func->type->data.func.cc == ANVIL_CC_SYSV && abi != ANVIL_ABI_DARWIN)
+            abi = ANVIL_ABI_SYSV;
+    }
+    return abi == ANVIL_ABI_DEFAULT ? ANVIL_ABI_SYSV : abi;
+}
+
 anvil_error_t x64_classify_abi_value(anvil_backend_t *be, anvil_type_t *type, bool is_return, anvil_abi_value_plan_t *plan)
 {
     (void)is_return;

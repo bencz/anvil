@@ -25,3 +25,39 @@ const anvil_mainframe_target_desc_t *anvil_mainframe_get_target_desc(anvil_mainf
 
     return targets[variant];
 }
+
+static const anvil_mainframe_target_desc_t *systemz_backend_desc(const anvil_backend_t *be)
+{
+    for (size_t i = 0; be && be->ops && i < sizeof(targets) / sizeof(targets[0]); i++)
+        if (targets[i]->arch == be->ops->arch)
+            return targets[i];
+    return NULL;
+}
+
+anvil_error_t anvil_systemz_backend_init(anvil_backend_t *be, anvil_ctx_t *ctx)
+{
+    (void)ctx;
+    return systemz_backend_desc(be) ? ANVIL_OK : ANVIL_ERR_NO_BACKEND;
+}
+
+void anvil_systemz_backend_cleanup(anvil_backend_t *be)
+{
+    (void)be;
+}
+
+void anvil_systemz_backend_reset(anvil_backend_t *be)
+{
+    (void)be;
+}
+
+anvil_error_t anvil_systemz_backend_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len)
+{
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
+    return desc ? anvil_mainframe_codegen_module(be, mod, desc->variant, output, len) : ANVIL_ERR_NO_BACKEND;
+}
+
+anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len)
+{
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
+    return desc ? anvil_mainframe_codegen_func(be, func, desc->variant, output, len) : ANVIL_ERR_NO_BACKEND;
+}

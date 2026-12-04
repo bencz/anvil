@@ -426,6 +426,12 @@ bool anvil_ir_mark_symbol(anvil_ir_lower_t *lower, const anvil_value_t *source)
     return !source || !anvil_symbol_uses_got(ctx, source) || anvil_mir_set_instr_symbol_got(lower->mir, anvil_mir_num_instrs(lower->mir) - 1, true);
 }
 
+bool anvil_ir_mark_helper_call(anvil_ir_lower_t *lower)
+{
+    anvil_ctx_t *ctx = lower->func->parent ? lower->func->parent->ctx : NULL;
+    return anvil_ctx_get_reloc_model(ctx) == ANVIL_RELOC_STATIC || anvil_mir_set_instr_symbol_got(lower->mir, anvil_mir_num_instrs(lower->mir) - 1, true);
+}
+
 /* A relocated constant (symbol + addend) carries its addend as the
  * instruction's immediate, 0 included. */
 static anvil_mir_vreg_t symbol_address(anvil_ir_lower_t *lower, const char *symbol, bool relocated, int64_t addend, const anvil_value_t *source)

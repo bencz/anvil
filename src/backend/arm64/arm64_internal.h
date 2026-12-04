@@ -16,57 +16,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* ============================================================================
- * Register Definitions
- * ============================================================================ */
-
-/* ARM64 general-purpose registers (64-bit) */
-#define ARM64_X0   0
-#define ARM64_X1   1
-#define ARM64_X2   2
-#define ARM64_X3   3
-#define ARM64_X4   4
-#define ARM64_X5   5
-#define ARM64_X6   6
-#define ARM64_X7   7
 #define ARM64_X8   8   /* Indirect result location register */
-#define ARM64_X9   9   /* Temporary */
-#define ARM64_X10  10  /* Temporary */
-#define ARM64_X11  11  /* Temporary */
-#define ARM64_X12  12  /* Temporary */
-#define ARM64_X13  13  /* Temporary */
-#define ARM64_X14  14  /* Temporary */
-#define ARM64_X15  15  /* Temporary */
 #define ARM64_X16  16  /* IP0 - Intra-procedure scratch */
-#define ARM64_X17  17  /* IP1 - Intra-procedure scratch */
-#define ARM64_X18  18  /* Platform register (reserved) */
-#define ARM64_X19  19  /* Callee-saved */
-#define ARM64_X20  20  /* Callee-saved */
-#define ARM64_X21  21  /* Callee-saved */
-#define ARM64_X22  22  /* Callee-saved */
-#define ARM64_X23  23  /* Callee-saved */
-#define ARM64_X24  24  /* Callee-saved */
-#define ARM64_X25  25  /* Callee-saved */
-#define ARM64_X26  26  /* Callee-saved */
-#define ARM64_X27  27  /* Callee-saved */
-#define ARM64_X28  28  /* Callee-saved */
-#define ARM64_FP   29  /* Frame pointer (x29) */
-#define ARM64_LR   30  /* Link register (x30) */
-#define ARM64_SP   31  /* Stack pointer */
-#define ARM64_XZR  32  /* Zero register (special encoding) */
-
-#define ARM64_NUM_GPR       32
-#define ARM64_NUM_FPR       32
 #define ARM64_NUM_ARG_REGS  8
-
-/* Register classes */
-#define ARM64_REG_CLASS_NONE     0
-#define ARM64_REG_CLASS_GPR      1
-#define ARM64_REG_CLASS_FPR      2
-
-/* ============================================================================
- * Aggregates passed (BYVAL) or returned (SRET) by value - AAPCS64
- * ============================================================================ */
 
 typedef enum {
     ARM64_AGG_REGS,         /* HFA in v registers, else 1..2 x registers;
@@ -199,10 +151,6 @@ void arm64_emit_frame_access(anvil_strbuf_t *code, const char *op, const char *r
 /* Register shape for the shared aggregate helpers. */
 extern const anvil_agg_target_t arm64_agg_target;
 
-/* ============================================================================
- * Backend State
- * ============================================================================ */
-
 typedef struct {
     /* Output buffers */
     anvil_strbuf_t code;
@@ -212,10 +160,6 @@ typedef struct {
     anvil_ctx_t *ctx;
 
 } arm64_backend_t;
-
-/* ============================================================================
- * Helper Functions
- * ============================================================================ */
 
 /* The ABI descriptor of the backend's context (NULL when unsupported). */
 static inline const arm64_abi_desc_t *arm64_backend_abi(const arm64_backend_t *be) {
@@ -235,7 +179,6 @@ extern const char *arm64_qreg_names[32];  /* q0-q31: 128-bit vectors */
 extern const char *arm64_sreg_names[32];  /* s0-s31 */
 
 /* Type size calculation */
-bool arm64_type_is_float(anvil_type_t *type);
 
 
 #endif /* ARM64_INTERNAL_H */

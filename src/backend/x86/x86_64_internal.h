@@ -82,6 +82,9 @@ typedef struct {
 } anvil_x64_abi_desc_t;
 
 const anvil_x64_abi_desc_t *anvil_x64_get_abi_desc(anvil_abi_t abi);
+/* The ABI a function definition follows: its calling convention's
+ * (Darwin keeps its own for SysV), else the context's (SysV by default). */
+anvil_abi_t anvil_x64_function_abi(anvil_abi_t context_abi, const anvil_func_t *func);
 
 /* Records on each instruction the GPRs the printer uses as temporaries
  * printing it (anvil_mir_set_instr_scratch). */
@@ -141,24 +144,12 @@ x64_arg_loc_t x64_assign_aggregate(const anvil_x64_abi_desc_t *desc, x64_arg_sta
                                    const x64_agg_plan_t *plan, int regs[2]);
 
 typedef struct {
-    const char *str;
-    char label[32];
-    size_t len;
-} x64_string_entry_t;
-
-typedef struct {
     anvil_strbuf_t code;
     anvil_strbuf_t data;
-    int string_counter;
     anvil_ctx_t *ctx;
     anvil_syntax_t syntax;
-    x64_string_entry_t *strings;
-    size_t num_strings;
-    size_t strings_cap;
 } x64_backend_t;
 
-
-bool x64_type_is_float(anvil_type_t *type);
 anvil_value_t *anvil_x64_build_va_arg(anvil_backend_t *be, anvil_value_t *cursor_storage, anvil_type_t *type, const char *name);
 anvil_value_t *anvil_x64_build_va_copy(anvil_backend_t *be, anvil_value_t *cursor, const char *name);
 bool anvil_x64_build_va_copy_into(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor);

@@ -594,23 +594,6 @@ static bool target_instr(anvil_ir_lower_t *base, anvil_instr_t *instr)
     }
 }
 
-static anvil_abi_t x64_lower_abi(anvil_func_t *func)
-{
-    anvil_abi_t abi = ANVIL_ABI_DEFAULT;
-    if (func && func->parent && func->parent->ctx) {
-        abi = func->parent->ctx->abi;
-    }
-    if (func && func->type && func->type->kind == ANVIL_TYPE_FUNC) {
-        if (func->type->data.func.cc == ANVIL_CC_WIN64)
-            abi = ANVIL_ABI_WIN64;
-        else if (func->type->data.func.cc == ANVIL_CC_SYSV && abi != ANVIL_ABI_DARWIN)
-            abi = ANVIL_ABI_SYSV;
-    }
-    if (abi == ANVIL_ABI_DEFAULT)
-        abi = ANVIL_ABI_SYSV;
-    return abi;
-}
-
 /* anvil_ir_lower_t hooks: every value in one register. */
 static anvil_mir_vreg_t ir_vreg_for_type(anvil_ir_lower_t *base, anvil_type_t *type)
 {
@@ -627,7 +610,7 @@ anvil_mir_func_t *anvil_x86_64_lower_func_to_mir(anvil_func_t *func)
     if (!func || func->is_declaration || !func->type || func->type->kind != ANVIL_TYPE_FUNC || (func->type->data.func.cc != ANVIL_CC_SYSV && func->type->data.func.cc != ANVIL_CC_WIN64))
         return NULL;
 
-    const anvil_x64_abi_desc_t *desc = anvil_x64_get_abi_desc(x64_lower_abi(func));
+    const anvil_x64_abi_desc_t *desc = anvil_x64_get_abi_desc(anvil_x64_function_abi(func->parent && func->parent->ctx ? func->parent->ctx->abi : ANVIL_ABI_DEFAULT, func));
     if (!desc)
         return NULL;
     if (func->type->data.func.ret->kind == ANVIL_TYPE_VECTOR)

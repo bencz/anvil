@@ -248,7 +248,7 @@ emission, because their register sets and ABI requirements differ.
 ```text
 src/backend/x86/
     x86_32_internal.h, x86_64_internal.h   Internal mode-specific contracts
-    x86_32_helpers.c, x86_64_helpers.c     Mode-specific helpers
+    x86_32_helpers.c                       i386 helpers
     x86_32_lower.c, x86_64_lower.c         Source IR to MIR
     x86_32_legal.c, x86_64_legal.c         Legality and allocation bridge
     x86_32_codegen.c, x86_64_codegen.c     Function/module coordination and globals
@@ -461,10 +461,11 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   the first register that holds it; symbol addresses alike. Pure values
   nothing reads (a call's unused result copied out of its register) go
   before allocation (`mir_remove_dead_values`).
-- **Registerless marking** (`anvil_<arch>_mark_registerless`, right before
-  allocation, with the printer's own immediate rules): constants every
-  reader takes as an immediate and integer compares only the next branch
-  reads (`anvil_mir_sink_compares` first) get a nominal register the
+- **Registerless marking** (`anvil_mir_isel_mark_registerless`, called by
+  each printer right before allocation with its own immediate rules, which
+  may read the constants already known): constants every reader takes as
+  an immediate and integer compares only the next branch reads
+  (`anvil_mir_sink_compares` first) get a nominal register the
   allocator never reserves; printers fail rather than write one. A stored
   constant needs none where the target stores it directly: x86 `mov $imm`,
   ARM64 a zero through `wzr`/`xzr` (paired as `stp` too: the pairing looks

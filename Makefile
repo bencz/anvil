@@ -69,7 +69,6 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/x86/targets/x86_32.c \
 	$(SRC_DIR)/backend/x86/targets/x86_64.c \
 	$(SRC_DIR)/backend/x86/x86_32_helpers.c \
-	$(SRC_DIR)/backend/x86/x86_64_helpers.c \
 	$(SRC_DIR)/backend/x86/x86_32_lower.c \
 	$(SRC_DIR)/backend/x86/x86_64_lower.c \
 	$(SRC_DIR)/backend/x86/x86_32_legal.c \

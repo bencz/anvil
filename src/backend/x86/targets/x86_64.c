@@ -30,19 +30,13 @@ static void x64_cleanup(anvil_backend_t *be)
     x64_backend_t *priv = be->priv;
     anvil_strbuf_destroy(&priv->code);
     anvil_strbuf_destroy(&priv->data);
-    free(priv->strings);
     free(priv);
     be->priv = NULL;
 }
 
 static void x64_reset(anvil_backend_t *be)
 {
-    if (!be || !be->priv)
-        return;
-
-    x64_backend_t *priv = be->priv;
-    priv->num_strings = 0;
-    priv->string_counter = 0;
+    (void)be;
 }
 
 static bool x64_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type)

@@ -749,7 +749,7 @@ bool anvil_mir_isel_writes(const anvil_mir_func_t *mir, const anvil_mir_isel_fac
     return false;
 }
 
-bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts)
+static bool mark_registerless(anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts)
 {
     anvil_mir_instr_info_t info;
     /* Definitions per value (facts->def_count counts constants only). */
@@ -786,6 +786,16 @@ bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, const anvil_mir_ise
             ok = false;
     }
     free(definitions);
+    return ok;
+}
+
+bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, anvil_mir_isel_facts_t *facts, anvil_mir_isel_takes_imm_fn takes_imm,
+                                      anvil_mir_isel_takes_symbol_fn takes_symbol, void *ctx)
+{
+    if (!anvil_mir_sink_compares(mir) || !anvil_mir_isel_facts_build(facts, mir, takes_imm, takes_symbol, ctx))
+        return false;
+    bool ok = mark_registerless(mir, facts);
+    anvil_mir_isel_facts_destroy(facts);
     return ok;
 }
 

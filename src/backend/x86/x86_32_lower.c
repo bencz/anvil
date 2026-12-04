@@ -184,8 +184,6 @@ static bool emit_vreg_copy(anvil_mir_func_t *mir, anvil_mir_vreg_t dst, anvil_mi
 
 /* Run-time helpers for 64-bit arithmetic, called with cdecl: arguments in
  * the outgoing area (pairs low word first), results in EAX:EDX or ST(0). */
-static bool x86_mark_symbol_access(x86_mir_lower_t *lower, const anvil_value_t *source);
-
 static bool x86_wide_call_helper(void *ctx, const char *name, const anvil_wide_pair_t *args, size_t num_args,
                                  anvil_wide_pair_t result)
 {
@@ -207,24 +205,11 @@ static bool x86_wide_call_helper(void *ctx, const char *name, const anvil_wide_p
     if (!info)
         return false;
     if (info->reg_class == ANVIL_MIR_REG_FPR)
-        return anvil_mir_add_call(lower->base.mir, ANVIL_MIR_NO_VREG, NULL, 0, name, ANVIL_CC_CDECL, false, 0) && x86_mark_symbol_access(lower, NULL) &&
+        return anvil_mir_add_call(lower->base.mir, ANVIL_MIR_NO_VREG, NULL, 0, name, ANVIL_CC_CDECL, false, 0) && anvil_ir_mark_helper_call(&lower->base) &&
                anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_CALL_RESULT, result.lo, NULL, 0);
-    if (!anvil_mir_add_call(lower->base.mir, result.lo, NULL, 0, name, ANVIL_CC_CDECL, false, 0) || !x86_mark_symbol_access(lower, NULL))
+    if (!anvil_mir_add_call(lower->base.mir, result.lo, NULL, 0, name, ANVIL_CC_CDECL, false, 0) || !anvil_ir_mark_helper_call(&lower->base))
         return false;
     return result.hi == ANVIL_MIR_NO_VREG || anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_CALL_RESULT, result.hi, NULL, 0);
-}
-
-/* The last instruction names `source` (NULL: a run-time helper): through
- * the GOT/PLT when the relocation model requires (helpers whenever the code
- * is position-independent). */
-/* anvil_ir_mark_symbol, and a run-time helper (no `source`) through the
- * PLT whenever the code is position-independent. */
-static bool x86_mark_symbol_access(x86_mir_lower_t *lower, const anvil_value_t *source)
-{
-    anvil_ctx_t *ctx = lower->base.func->parent ? lower->base.func->parent->ctx : NULL;
-    if (source)
-        return anvil_ir_mark_symbol(&lower->base, source);
-    return anvil_ctx_get_reloc_model(ctx) == ANVIL_RELOC_STATIC || anvil_mir_set_instr_symbol_got(lower->base.mir, anvil_mir_num_instrs(lower->base.mir) - 1, true);
 }
 
 /* RET with the bytes this function drops from the stack. */
@@ -472,7 +457,7 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
     if (symbol && x86_decorated_symbol(plat, desc, fn_type, symbol, decorated, sizeof(decorated)))
         symbol = decorated;
     bool emit_ok = anvil_mir_add_call(lower->base.mir, call_def, call_uses, num_call_uses, symbol, instr->call_cc, callee_pop > 0, callee_pop) &&
-                   (!symbol || x86_mark_symbol_access(lower, callee));
+                   (!symbol || anvil_ir_mark_symbol(&lower->base, callee));
     free(call_uses);
     if (!emit_ok)
         return false;

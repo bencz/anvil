@@ -657,7 +657,7 @@ static bool arm64_expensive_constant(void *user, anvil_mir_reg_class_t reg_class
     return zero_chunks > 1 && one_chunks > 1;
 }
 
-static bool arm64_mark_registerless(anvil_mir_func_t *mir);
+static bool mir_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);
 
 static bool arm64_allocation_verify(const anvil_mir_func_t *mir, const void *user)
 {
@@ -695,7 +695,8 @@ static bool arm64_allocation_clobbers(anvil_mir_func_t *mir, const void *user)
 static bool arm64_allocation_registerless(anvil_mir_func_t *mir, const void *user)
 {
     (void)user;
-    return arm64_mark_registerless(mir);
+    anvil_mir_isel_facts_t facts;
+    return anvil_mir_isel_mark_registerless(mir, &facts, mir_takes_immediate, NULL, mir);
 }
 
 bool anvil_arm64_regalloc_mir(anvil_mir_func_t *mir)
@@ -873,18 +874,6 @@ static bool mir_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
         return anvil_mir_isel_is_compare(info->op) && use == 1 && lhs_info && lhs_info->reg_class == ANVIL_MIR_REG_GPR && mir_arith_imm(v);
     }
     }
-}
-
-/* Before allocation: constants every reader takes as an immediate, and
- * integer compares only the next branch reads, need no register. */
-static bool arm64_mark_registerless(anvil_mir_func_t *mir)
-{
-    anvil_mir_isel_facts_t facts;
-    if (!anvil_mir_sink_compares(mir) || !anvil_mir_isel_facts_build(&facts, mir, mir_takes_immediate, NULL, mir))
-        return false;
-    bool ok = anvil_mir_isel_mark_registerless(mir, &facts);
-    anvil_mir_isel_facts_destroy(&facts);
-    return ok;
 }
 
 /* The immediate the selection uses for the right operand, if any. */

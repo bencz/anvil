@@ -236,14 +236,6 @@ static bool lower_params(ppc_mir_lower_t *lower)
     return true;
 }
 
-
-static bool ppc_mark_helper_call(ppc_mir_lower_t *lower)
-{
-    anvil_ctx_t *ctx = lower->base.func->parent ? lower->base.func->parent->ctx : NULL;
-    return anvil_ctx_get_reloc_model(ctx) == ANVIL_RELOC_STATIC ||
-           anvil_mir_set_instr_symbol_got(lower->base.mir, anvil_mir_num_instrs(lower->base.mir) - 1, true);
-}
-
 static bool add_return_copy(ppc_mir_lower_t *lower, anvil_value_t *value)
 {
     if (!value && lower->sret_in_regs) {
@@ -643,7 +635,7 @@ static bool ppc_wide_call_helper(void *ctx, const char *name, const anvil_wide_p
     const anvil_mir_vreg_info_t *first_info = anvil_mir_get_vreg_info(lower->base.mir, first);
     anvil_mir_vreg_t ret_first = anvil_mir_add_vreg_typed(lower->base.mir, first_info->reg_class, first_info->size_bits, first_info->is_signed);
     if (ret_first == ANVIL_MIR_NO_VREG || !anvil_mir_set_fixed_reg(lower->base.mir, ret_first, fp ? desc->fpr_return_reg : desc->gpr_return_reg) ||
-        !anvil_mir_add_call(lower->base.mir, ret_first, uses, num_uses, name, ANVIL_CC_SYSV, false, 0) || !ppc_mark_helper_call(lower))
+        !anvil_mir_add_call(lower->base.mir, ret_first, uses, num_uses, name, ANVIL_CC_SYSV, false, 0) || !anvil_ir_mark_helper_call(&lower->base))
         return false;
     anvil_mir_vreg_t ret_lo = ANVIL_MIR_NO_VREG;
     if (result.hi != ANVIL_MIR_NO_VREG) {

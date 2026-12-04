@@ -43,47 +43,9 @@ const anvil_mainframe_target_desc_t zarch_target_desc = {
     .asm_ops = &systemz_hlasm_ops
 };
 
-static anvil_error_t zarch_init(anvil_backend_t *be, anvil_ctx_t *ctx)
-{
-    (void)be;
-    (void)ctx;
-    return ANVIL_OK;
-}
-
-static void zarch_cleanup(anvil_backend_t *be)
-{
-    (void)be;
-}
-
-static void zarch_reset(anvil_backend_t *be)
-{
-    (void)be;
-}
-
-static anvil_error_t zarch_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len)
-{
-    return anvil_mainframe_codegen_module(be, mod, ANVIL_MAINFRAME_VARIANT_ZARCH, output, len);
-}
-
-static anvil_error_t zarch_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len)
-{
-    return anvil_mainframe_codegen_func(be, func, ANVIL_MAINFRAME_VARIANT_ZARCH, output, len);
-}
-
 const anvil_backend_ops_t anvil_backend_zarch = {
     .name = "z/Architecture",
     .arch = ANVIL_ARCH_ZARCH,
-    .init = zarch_init,
-    .cleanup = zarch_cleanup,
-    .reset = zarch_reset,
-    .codegen_module = zarch_codegen_module,
-    .codegen_func = zarch_codegen_func,
-    .get_arch_info = anvil_backend_arch_info,
-    .param_attr_support = (1u << ANVIL_PARAM_BYVAL) | (1u << ANVIL_PARAM_SRET),
-    .abi_support = (1u << ANVIL_ABI_MVS),
-    .build_va_arg = anvil_systemz_build_va_arg,
-    .build_va_copy = anvil_systemz_build_va_copy,
-    .build_va_copy_into = anvil_systemz_build_va_copy_into,
-    .indexed_displacement = anvil_systemz_indexed_displacement,
+    ANVIL_SYSTEMZ_BACKEND_OPS,
     .vector_operation_cost = anvil_zarch_vector_operation_cost,
 };

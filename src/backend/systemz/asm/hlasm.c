@@ -1873,11 +1873,7 @@ bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainfram
     probe.mir = mir;
     probe.desc = desc;
     probe.features = features;
-    if (!anvil_mir_sink_compares(mir) || !anvil_mir_isel_facts_build(&probe.isel, mir, systemz_takes_immediate, NULL, &probe))
-        return false;
-    bool ok = anvil_mir_isel_mark_registerless(mir, &probe.isel);
-    anvil_mir_isel_facts_destroy(&probe.isel);
-    return ok;
+    return anvil_mir_isel_mark_registerless(mir, &probe.isel, systemz_takes_immediate, NULL, &probe);
 }
 
 /* A counter loop (anvil_mir_counter_loops) counts -j down in j's own

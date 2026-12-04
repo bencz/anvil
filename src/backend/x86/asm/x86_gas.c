@@ -606,11 +606,7 @@ bool x86_gas_mark_registerless(anvil_mir_func_t *mir, void (*mode)(x86_gas_t *ga
     memset(&probe, 0, sizeof(probe));
     probe.mir = mir;
     mode(&probe, user);
-    if (!anvil_mir_sink_compares(mir) || !anvil_mir_isel_facts_build(&probe.isel, mir, x86_gas_use_takes_immediate, x86_gas_takes_address, &probe))
-        return false;
-    bool ok = anvil_mir_isel_mark_registerless(mir, &probe.isel);
-    anvil_mir_isel_facts_destroy(&probe.isel);
-    return ok;
+    return anvil_mir_isel_mark_registerless(mir, &probe.isel, x86_gas_use_takes_immediate, x86_gas_takes_address, &probe);
 }
 
 const char *x86_gas_symbol_ref_prefix(const x86_gas_t *gas, const char *symbol)

@@ -101,12 +101,16 @@ bool anvil_mir_isel_is_compare(anvil_mir_opcode_t op);
  * there is none.  Needs the register assignment. */
 size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window, bool memory);
 
-/* Before allocation, with facts built by the printer's own rules: marks
+/* Before allocation: sinks compares to their branches
+ * (anvil_mir_sink_compares), then, with facts built in `facts` by the
+ * printer's own rules (as anvil_mir_isel_facts_build: the rules may read
+ * the constants already known there) and destroyed before returning, marks
  * registerless (anvil_mir_set_registerless) the constants no printed
  * instruction materializes and the integer compares whose only reader is
- * the branch right after (the printer branches on the flags).  The
- * printer must then never need their registers. */
-bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts);
+ * the branch right after (the printer branches on the flags).  The printer
+ * must then never need their registers. */
+bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, anvil_mir_isel_facts_t *facts, anvil_mir_isel_takes_imm_fn takes_imm,
+                                      anvil_mir_isel_takes_symbol_fn takes_symbol, void *ctx);
 /* Whether instruction `index` respects its registerless result (prints it
  * as nothing, or as flags for the next branch): printers fail otherwise
  * rather than write a register that holds something else. */

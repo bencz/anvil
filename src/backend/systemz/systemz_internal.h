@@ -165,6 +165,28 @@ anvil_value_t *anvil_systemz_build_va_copy(anvil_backend_t *be, anvil_value_t *c
 bool anvil_systemz_build_va_copy_into(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor);
 void systemz_emit_literal_pool(systemz_emit_t *emit);
 
+/* The backend vtable entries every variant shares: each finds its target
+ * descriptor through the vtable's architecture. */
+anvil_error_t anvil_systemz_backend_init(anvil_backend_t *be, anvil_ctx_t *ctx);
+void anvil_systemz_backend_cleanup(anvil_backend_t *be);
+void anvil_systemz_backend_reset(anvil_backend_t *be);
+anvil_error_t anvil_systemz_backend_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len);
+anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len);
+
+#define ANVIL_SYSTEMZ_BACKEND_OPS                                                  \
+    .init = anvil_systemz_backend_init,                                            \
+    .cleanup = anvil_systemz_backend_cleanup,                                      \
+    .reset = anvil_systemz_backend_reset,                                          \
+    .codegen_module = anvil_systemz_backend_codegen_module,                        \
+    .codegen_func = anvil_systemz_backend_codegen_func,                            \
+    .get_arch_info = anvil_backend_arch_info,                                      \
+    .param_attr_support = (1u << ANVIL_PARAM_BYVAL) | (1u << ANVIL_PARAM_SRET),    \
+    .abi_support = (1u << ANVIL_ABI_MVS),                                          \
+    .build_va_arg = anvil_systemz_build_va_arg,                                    \
+    .build_va_copy = anvil_systemz_build_va_copy,                                  \
+    .build_va_copy_into = anvil_systemz_build_va_copy_into,                        \
+    .indexed_displacement = anvil_systemz_indexed_displacement
+
 extern const anvil_mainframe_target_desc_t s370_target_desc;
 extern const anvil_mainframe_target_desc_t s370_xa_target_desc;
 extern const anvil_mainframe_target_desc_t s390_target_desc;
