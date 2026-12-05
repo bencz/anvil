@@ -438,9 +438,17 @@ first base, `gep T (gep T b0, i), c`, when the hook says the distance folds
 into an indexed access (x86; SystemZ within its displacement range): the
 loop keeps one base register. An address a constant number of elements from
 a stream's base joins that stream at a displacement, whether or not a stream
-of its own would pay. On a target that advances a base before the access, the advance
-moves down to the stream's first access, with the addresses derived from the
-stream (constant GEPs, pointer casts) that it needs.
+of its own would pay. Late, an index that is the pointer-wide IV times a
+constant s (a multiply, a left shift or `i + i`: `out[2 * i]`, `out[2 * i +
+1]`, `a[3 * i + 2]`) also becomes a stream advancing s elements, where the
+accesses advance their base and do not fold that scaled index (scaled by
+sizeof(T) * s: ARM64 and PowerPC; x86 folds `(%r,%i,2)`); address arithmetic
+is modular, so the product may wrap. A stream starts where its advancing
+access reads it at offset 0: on a target that advances a base after the
+access, the last access (`sturb [p, #-1]` then `strb [p], #2`); on one that
+advances it before, the first, where the advance moves down to, with the
+addresses derived from the stream (constant GEPs, pointer casts) that it
+needs.
 
 ### Loop Tables (`ANVIL_PASS_LOOP_TABLE`) - O2
 

@@ -1381,6 +1381,50 @@ static void test_symbol_addresses_leave_loops(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* An invariant operation reading a constant that leaves the loop leaves
+ * with it, after it (base + 1048576 computed once: the constant's MOV
+ * and the add both reach the entry, in that order). */
+static void test_invariant_of_hoisted_constant_leaves_loop(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_invariant_hoist");
+    anvil_mir_block_t entry = anvil_mir_current_block(fn);
+    anvil_mir_block_t loop = anvil_mir_add_block(fn, "loop");
+    anvil_mir_block_t exit = anvil_mir_add_block(fn, "exit");
+    anvil_mir_vreg_t n = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t base = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), far = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t address = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), value = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t more = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+    anvil_mir_vreg_t sum[] = {base, far}, load_uses[] = {address}, keep[] = {value}, step[] = {n, one};
+    CHECK(anvil_mir_set_current_block(fn, entry) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, n, 10) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_instr_symbol(fn, ANVIL_MIR_OP_SYMBOL_ADDR, base, NULL, 0, "data") &&
+              anvil_mir_add_branch(fn, loop),
+          "invariant hoist entry should be valid");
+    CHECK(anvil_mir_set_current_block(fn, loop) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, far, 1048576) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, address, sum, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, value, load_uses, 1) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, keep, 1) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SUB, n, step, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more, step, 2) && anvil_mir_add_cond_branch(fn, more, loop, exit),
+          "invariant hoist loop should be valid");
+    CHECK(anvil_mir_set_current_block(fn, exit) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+          "invariant hoist exit should be valid");
+    CHECK(anvil_mir_hoist_materialized_constants(fn), "hoisting materialized constants succeeds");
+    size_t constant_at = SIZE_MAX, add_at = SIZE_MAX;
+    anvil_mir_block_t constant_block = loop, add_block = loop;
+    for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(fn, i, &info))
+            continue;
+        if (info.op == ANVIL_MIR_OP_MOV && info.def == far) {
+            constant_at = i;
+            constant_block = info.block;
+        } else if (info.op == ANVIL_MIR_OP_ADD && info.def == address) {
+            add_at = i;
+            add_block = info.block;
+        }
+    }
+    CHECK(constant_block == entry && add_block == entry && constant_at < add_at, "the constant and the add of it leave the loop, in order");
+    anvil_mir_func_destroy(fn);
+}
+
 /* Reloads a SELECT needs go before the compare it reads (spilled arms,
  * the condition in a register): the printers select on the compare's
  * flags, which nothing may separate from the select. */
@@ -1986,6 +2030,7 @@ int main(void)
     test_linear_scan_shares_registers_in_lifetime_holes();
     test_two_address_holes_and_commutative_hints();
     test_symbol_addresses_leave_loops();
+    test_invariant_of_hoisted_constant_leaves_loop();
     test_select_reloads_precede_its_compare();
     test_reload_into_result_register();
     test_linear_scan_registerless_without_register_list();

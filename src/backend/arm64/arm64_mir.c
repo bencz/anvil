@@ -2320,6 +2320,15 @@ static void mir_emit_indexed_access(arm64_mir_emit_t *emit, size_t instr_index, 
 
 static bool mir_rhs_immediate(arm64_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, int64_t *out);
 
+/* Whether `vreg` occupies general register `phys` (a registerless value,
+ * printed as an immediate, holds none whatever the allocator named). */
+static bool mir_holds_gpr(const arm64_mir_emit_t *emit, anvil_mir_vreg_t vreg, int phys)
+{
+    const anvil_regalloc_assignment_t *a = vreg != ANVIL_MIR_NO_VREG ? anvil_mir_get_assignment(emit->mir, vreg) : NULL;
+    const anvil_mir_vreg_info_t *info = a ? anvil_mir_get_vreg_info(emit->mir, vreg) : NULL;
+    return info && !a->spilled && a->phys_reg == phys && info->reg_class == ANVIL_MIR_REG_GPR && !info->registerless;
+}
+
 /* An access at [base] whose register's next use in the block is
  * `add base, base, #k` (k a `multiple` in low..high): the post-indexed
  * form does both; a load's target is not the base.  Returns k and marks
@@ -2337,12 +2346,9 @@ static bool mir_post_index(arm64_mir_emit_t *emit, size_t instr_index, anvil_mir
         if (!anvil_mir_get_instr_info(emit->mir, at, &next) || next.block != emit->block)
             return false;
         bool touches = false;
-        for (size_t u = 0; u < next.num_uses && !touches; u++) {
-            const anvil_regalloc_assignment_t *a = anvil_mir_get_assignment(emit->mir, anvil_mir_get_instr_use(emit->mir, at, u));
-            touches = a && !a->spilled && a->phys_reg == b->phys_reg && anvil_mir_get_vreg_info(emit->mir, anvil_mir_get_instr_use(emit->mir, at, u))->reg_class == ANVIL_MIR_REG_GPR;
-        }
-        const anvil_regalloc_assignment_t *d = next.def != ANVIL_MIR_NO_VREG ? anvil_mir_get_assignment(emit->mir, next.def) : NULL;
-        bool writes = d && !d->spilled && d->phys_reg == b->phys_reg && anvil_mir_get_vreg_info(emit->mir, next.def)->reg_class == ANVIL_MIR_REG_GPR;
+        for (size_t u = 0; u < next.num_uses && !touches; u++)
+            touches = mir_holds_gpr(emit, anvil_mir_get_instr_use(emit->mir, at, u), b->phys_reg);
+        bool writes = mir_holds_gpr(emit, next.def, b->phys_reg);
         if (next.op == ANVIL_MIR_OP_CALL || next.clobbers[ANVIL_MIR_REG_GPR] || next.scratch[ANVIL_MIR_REG_GPR])
             return false;
         if (!touches && !writes)
@@ -2380,13 +2386,9 @@ static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvi
             next.clobbers[ANVIL_MIR_REG_GPR] || next.scratch[ANVIL_MIR_REG_GPR])
             return false;
         bool touches = false;
-        for (size_t u = 0; u < next.num_uses && !touches; u++) {
-            anvil_mir_vreg_t use = anvil_mir_get_instr_use(emit->mir, at, u);
-            const anvil_regalloc_assignment_t *a = anvil_mir_get_assignment(emit->mir, use);
-            touches = a && !a->spilled && a->phys_reg == b->phys_reg && anvil_mir_get_vreg_info(emit->mir, use)->reg_class == ANVIL_MIR_REG_GPR;
-        }
-        const anvil_regalloc_assignment_t *d = next.def != ANVIL_MIR_NO_VREG ? anvil_mir_get_assignment(emit->mir, next.def) : NULL;
-        bool writes = d && !d->spilled && d->phys_reg == b->phys_reg && anvil_mir_get_vreg_info(emit->mir, next.def)->reg_class == ANVIL_MIR_REG_GPR;
+        for (size_t u = 0; u < next.num_uses && !touches; u++)
+            touches = mir_holds_gpr(emit, anvil_mir_get_instr_use(emit->mir, at, u), b->phys_reg);
+        bool writes = mir_holds_gpr(emit, next.def, b->phys_reg);
         /* Accesses another base writes back, adds printed as nothing:
          * passed over when they leave the register alone. */
         if (!touches && !writes)

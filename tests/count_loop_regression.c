@@ -4,6 +4,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_debug.h"
 #include "anvil/anvil_opt.h"
+#include "asm_text.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -974,8 +975,76 @@ static void test_narrow_counter_width(void)
     }
 }
 
+/* for (i = 0; i < n; i++) { out[2 * i] = i; out[2 * i + 1] = i >> 4; }
+ * over bytes, the index the pointer-wide i + i: where the accesses advance
+ * their base and do not fold a doubled byte index, the stores walk one
+ * pointer two bytes per iteration, the advancing store reading it at
+ * offset 0 (ARM64 sturb at -1, then strb ..., #2; PowerPC stbu 2, then
+ * stb 1); x86 folds the doubled index into both stores; SystemZ, which
+ * advances no base, keeps its index. */
+static void test_scaled_index_stream(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *first, *first_operands, *second, *second_operands, *absent;
+    } targets[] = {
+        {ANVIL_ARCH_ARM64, "\tsturb w", ", #-1]", "\tstrb w", "], #2", "\tlsl "},
+        {ANVIL_ARCH_PPC64LE, "\tstbu ", ", 2(", "\tstb ", ", 1(", "\tsldi "},
+        {ANVIL_ARCH_PPC64, "\tstbu ", ", 2(", "\tstb ", ", 1(", "\tsldi "},
+        {ANVIL_ARCH_PPC32, "\tstbu ", ", 2(", "\tstb ", ", 1(", "\tslwi "},
+        {ANVIL_ARCH_X86_64, "\tmovb ", ",2)", "\tmovb ", "1(%", NULL},
+        {ANVIL_ARCH_X86, "\tmovb ", ",2)", "\tmovb ", "1(%", NULL},
+        {ANVIL_ARCH_ZARCH, "         STC ", ")", "         STC ", "1(", NULL},
+    };
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+        anvil_type_t *index = arch->ptr_size == 8 ? anvil_type_u64(ctx) : anvil_type_u32(ctx), *u8 = anvil_type_u8(ctx);
+        anvil_value_t *zero = arch->ptr_size == 8 ? anvil_const_u64(ctx, 0) : anvil_const_u32(ctx, 0);
+        anvil_value_t *one = arch->ptr_size == 8 ? anvil_const_u64(ctx, 1) : anvil_const_u32(ctx, 1);
+        anvil_value_t *four = arch->ptr_size == 8 ? anvil_const_u64(ctx, 4) : anvil_const_u32(ctx, 4);
+        anvil_module_t *module = anvil_module_create(ctx, "scaled");
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, u8), index};
+        anvil_func_t *func = anvil_func_create(module, "spread", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+        anvil_value_t *out = anvil_func_get_param(func, 0);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_build_br(ctx, header);
+        anvil_set_insert_point(ctx, header);
+        anvil_value_t *i = anvil_build_phi(ctx, index, "i");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ult(ctx, i, anvil_func_get_param(func, 1), "more"), body, exit);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *twice = anvil_build_add(ctx, i, i, "twice");
+        anvil_value_t *odd = anvil_build_add(ctx, twice, one, "odd");
+        anvil_build_store(ctx, anvil_build_trunc(ctx, i, u8, "low"), anvil_build_gep(ctx, u8, out, &twice, 1, "even.at"));
+        anvil_build_store(ctx, anvil_build_trunc(ctx, anvil_build_shr(ctx, i, four, "high"), u8, "high.byte"), anvil_build_gep(ctx, u8, out, &odd, 1, "odd.at"));
+        anvil_value_t *next = anvil_build_add(ctx, i, one, "next");
+        anvil_build_br(ctx, header);
+        anvil_phi_add_incoming(i, zero, func->entry);
+        anvil_phi_add_incoming(i, next, body);
+        anvil_set_insert_point(ctx, exit);
+        anvil_build_ret_void(ctx);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        bool ok = built && has_line(assembly, targets[t].first, targets[t].first_operands) && has_line(assembly, targets[t].second, targets[t].second_operands) &&
+                  (!targets[t].absent || !has_line(assembly, targets[t].absent, NULL));
+        char message[160];
+        snprintf(message, sizeof(message), "arch %d: out[2 * i] and out[2 * i + 1] store as `%s...%s` and `%s...%s`", (int)targets[t].arch,
+                 targets[t].first + 1, targets[t].first_operands, targets[t].second + 1, targets[t].second_operands);
+        CHECK(ok, message);
+        if (!ok && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 int main(void)
 {
+    test_scaled_index_stream();
     test_stream_with_neighbour();
     test_branching_counter_loop();
     test_lockstep_pointers();

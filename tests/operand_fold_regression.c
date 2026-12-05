@@ -8,6 +8,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_debug.h"
 #include "anvil/anvil_opt.h"
+#include "asm_text.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -278,22 +279,6 @@ static const fold_case_t cases[] = {
     {ANVIL_ARCH_X86_64, 0, ABOVE, "\tsetb ", NULL, "\tseta "},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, ABOVE, "\tcmpl %e", NULL, "\tseta "},
 };
-
-static bool has_line(const char *text, const char *start, const char *holding)
-{
-    for (const char *line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
-        const char *end = strchr(line, '\n');
-        size_t length = end ? (size_t)(end - line) : strlen(line);
-        if (strncmp(line, start, strlen(start)) != 0)
-            continue;
-        if (!holding)
-            return true;
-        for (size_t at = 0; at + strlen(holding) <= length; at++)
-            if (strncmp(line + at, holding, strlen(holding)) == 0)
-                return true;
-    }
-    return false;
-}
 
 static void test_folds(void)
 {

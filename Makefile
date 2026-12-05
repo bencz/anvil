@@ -364,7 +364,7 @@ test-fcmp-i1-runtime: $(BUILD_DIR)/tests/fcmp_i1_runtime_codegen
 test-aggregate-abi: $(BUILD_DIR)/tests/aggregate_abi_codegen
 	bash tests/run_aggregate_abi.sh $(BUILD_DIR)
 
-$(BUILD_DIR)/tests/%: tests/%.c tests/platform/$(HOST_PLATFORM)/host.c tests/platform/host.h $(LIB_PATH)
+$(BUILD_DIR)/tests/%: tests/%.c tests/platform/$(HOST_PLATFORM)/host.c tests/platform/host.h tests/asm_text.h $(LIB_PATH)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $< tests/platform/$(HOST_PLATFORM)/host.c -o $@ $(LDFLAGS) -lanvil
 	@echo "Built $@"

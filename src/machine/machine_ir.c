@@ -4871,9 +4871,6 @@ bool anvil_mir_set_instr_symbol_got(anvil_mir_func_t *func, size_t index, bool g
  * Loop-invariant constants out of loops.
  * ------------------------------------------------------------------ */
 
-/* hoist_to: a constant merged into an earlier one hoisted alike. */
-#define MIR_HOIST_MERGED (SIZE_MAX - 1)
-
 /* A pure integer operation a loop may compute once before it. */
 static bool mir_hoistable_operation(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
 {
@@ -4905,17 +4902,24 @@ static bool mir_hoistable_operation(const anvil_mir_func_t *func, const anvil_mi
     return true;
 }
 
-/* Whether every operand of `instr` is defined only outside blocks h..e. */
+/* hoist_to: a constant merged into an earlier one hoisted alike. */
+#define MIR_HOIST_MERGED (SIZE_MAX - 1)
+
+/* Whether every operand of `instr` is defined only outside blocks h..e,
+ * or by an instruction before it that leaves for the same loop's
+ * predecessors (`hoist_to`, `inner`: an invariant of hoisted constants
+ * follows them in one round). */
 static bool mir_operands_outside(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, const size_t *def_offsets, const size_t *def_at,
-                                 size_t h, size_t e)
+                                 const size_t *hoist_to, const size_t *inner, size_t h, size_t e)
 {
     for (size_t u = 0; u < instr->num_uses; u++) {
         anvil_mir_vreg_t use = instr->uses[u];
         if (use >= func->num_vregs || func->vregs[use].has_fixed_reg)
             return false;
         for (size_t k = def_offsets[use]; k < def_offsets[use + 1]; k++) {
-            size_t block = func->instrs[def_at[k]].block;
-            if (block >= h && block <= e)
+            size_t at = def_at[k], block = func->instrs[at].block;
+            bool leaves = at < (size_t)(instr - func->instrs) && (hoist_to[at] == h || (hoist_to[at] == MIR_HOIST_MERGED && inner[block] == h));
+            if (block >= h && block <= e && !leaves)
                 return false;
         }
     }
@@ -5027,7 +5031,7 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
         bool constant = (instr->op == ANVIL_MIR_OP_MOV && instr->has_imm && !instr->num_uses && !instr->symbol) ||
                         (!expensive && instr->op == ANVIL_MIR_OP_SYMBOL_ADDR && instr->symbol && !instr->num_uses);
         bool invariant = !expensive && !constant && h != SIZE_MAX && mir_hoistable_operation(func, instr) &&
-                         mir_operands_outside(func, instr, def_offsets, def_at, h, loop_end[h]);
+                         mir_operands_outside(func, instr, def_offsets, def_at, hoist_to, inner, h, loop_end[h]);
         if (h == SIZE_MAX || !(constant || invariant) || instr->def == ANVIL_MIR_NO_VREG || defs[instr->def] != 1 ||
             func->vregs[instr->def].has_fixed_reg || func->vregs[instr->def].registerless || func->vregs[instr->def].is_live_in ||
             (constant && expensive && !expensive(user, func->vregs[instr->def].reg_class, func->vregs[instr->def].size_bits, instr->imm)))

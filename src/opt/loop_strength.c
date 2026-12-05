@@ -7,6 +7,11 @@
  * size).  Each such stream gets a pointer PHI instead, starting at
  * `gep T base, start` and advancing by one T in the latch, and the access
  * becomes `gep T p, 0, ...`: an add per iteration replaces the multiply.
+ * After the pipeline (late), an index that is a pointer-wide IV times a
+ * constant s (`out[2 * i]`, `out[2 * i + 1]`) streams too where the
+ * target's accesses advance their base and do not fold that scaled index:
+ * the pointer advances by s elements, and modular address arithmetic makes
+ * it exact whatever the product wraps.
  *
  * An index narrower than a pointer is extended by its signedness, so the
  * rewrite is exact only while i cannot wrap inside the loop: the header
@@ -83,9 +88,10 @@ typedef struct {
     anvil_value_t *base;
     ls_form_t form;         /* of base */
     anvil_type_t *element;
-    anvil_value_t *index;   /* the IV, or its extension */
+    anvil_value_t *index;   /* the IV, its extension, or the IV times a constant */
+    int64_t step;           /* elements advanced per iteration */
     anvil_instr_t *phi;     /* the stream's pointer */
-    anvil_instr_t *origin, *advance;
+    anvil_instr_t *advance;
     anvil_instr_t *geps[LS_STREAM_GEPS];
     size_t num_geps;        /* SIZE_MAX: more than LS_STREAM_GEPS */
 } ls_stream_t;
@@ -144,21 +150,61 @@ static size_t access_bytes(const anvil_instr_t *address)
 }
 
 /* Whether a pointer stream beats indexing `element`s through `address`
- * on this target: always when no scaled index absorbs sizeof(T) (a
- * multiply otherwise); else only where the index does not fold into the
- * access and the target's accesses of that width can advance their own
- * base (the stream's increment then costs nothing), and only `late`: once
- * the optimizations that want base[i] (the loop vectorizer) are done. */
-static bool stream_pays(const anvil_arch_info_t *arch, anvil_type_t *element, const anvil_instr_t *address, bool late)
+ * by the IV times `scale` on this target: always when no scaled index
+ * absorbs sizeof(T) (a multiply otherwise); else only where the index does
+ * not fold into the access (scaled by sizeof(T) * scale) and the target's
+ * accesses of that width can advance their own base (the stream's
+ * increment then costs nothing), and only `late`: once the optimizations
+ * that want base[i] (the loop vectorizer) are done. */
+static bool stream_pays(const anvil_arch_info_t *arch, anvil_type_t *element, int64_t scale, const anvil_instr_t *address, bool late)
 {
-    if (needs_multiply(element))
+    if (scale == 1 && needs_multiply(element))
         return true;
     if (!late || !arch || !element)
         return false;
-    unsigned log2 = element->size == 1 ? 0 : element->size == 2 ? 1 : element->size == 4 ? 2 : 3;
+    uint64_t stride = (uint64_t)element->size * (uint64_t)scale;
+    int log2 = stride == 1 ? 0 : stride == 2 ? 1 : stride == 4 ? 2 : stride == 8 ? 3 : -1;
     size_t bytes = access_bytes(address);
-    bool folds = ((arch->index_scales >> log2) & 1) || (arch->index_scale_access && bytes == element->size);
+    bool folds = log2 >= 0 && (((arch->index_scales >> log2) & 1) || (arch->index_scale_access && bytes == stride));
     return !folds && arch->address_increments != 0 && bytes && bytes <= arch->address_increment_bytes;
+}
+
+enum { LS_SCALE_LOG2_MAX = 16, LS_SCALE_MAX = 1 << LS_SCALE_LOG2_MAX };
+
+/* s when `index` is `iv` * s for a constant s from 2 to LS_SCALE_MAX (a
+ * multiply, a left shift, or iv + iv), else 1. */
+static int64_t index_scale(const anvil_value_t *index, const anvil_value_t *iv)
+{
+    const anvil_instr_t *instr = index->kind == ANVIL_VAL_INSTR ? index->data.instr : NULL;
+    if (!instr || instr->num_operands != 2)
+        return 1;
+    const anvil_value_t *factor = instr->operands[0] == iv ? instr->operands[1] : instr->op == ANVIL_OP_MUL && instr->operands[1] == iv ? instr->operands[0] : NULL;
+    if (instr->op == ANVIL_OP_ADD && instr->operands[0] == iv && instr->operands[1] == iv)
+        return 2;
+    if (!factor || factor->kind != ANVIL_VAL_CONST_INT)
+        return 1;
+    if (instr->op == ANVIL_OP_MUL && factor->data.i >= 2 && factor->data.i <= LS_SCALE_MAX)
+        return factor->data.i;
+    if (instr->op == ANVIL_OP_SHL && factor->data.u >= 1 && factor->data.u <= LS_SCALE_LOG2_MAX)
+        return INT64_C(1) << factor->data.u;
+    return 1;
+}
+
+/* `index` as iv * s + c (*scaled: the product, *extra: c, a constant added
+ * to it): s, or 1 when `index` is not so. */
+static int64_t scaled_sum(const anvil_value_t *index, const anvil_value_t *iv, const anvil_value_t **scaled, int64_t *extra)
+{
+    const anvil_instr_t *sum = index->kind == ANVIL_VAL_INSTR ? index->data.instr : NULL;
+    *scaled = index;
+    *extra = 0;
+    if (sum && sum->op == ANVIL_OP_ADD && sum->num_operands == 2 && (sum->operands[0]->kind == ANVIL_VAL_CONST_INT) != (sum->operands[1]->kind == ANVIL_VAL_CONST_INT)) {
+        size_t constant = sum->operands[1]->kind == ANVIL_VAL_CONST_INT;
+        if (index_scale(sum->operands[1 - constant], iv) > 1) {
+            *scaled = sum->operands[1 - constant];
+            *extra = sum->operands[constant]->data.i;
+        }
+    }
+    return index_scale(*scaled, iv);
 }
 
 /* Whether `index` (the IV or an extension of it) addresses with no wrap
@@ -336,16 +382,63 @@ static bool moved_with(const anvil_instr_t *gep, const anvil_instr_t *first, anv
     return true;
 }
 
+/* The incoming value of a stream's PHI from the preheader. */
+static anvil_value_t **stream_initial(ls_stream_t *stream, const anvil_block_t *preheader)
+{
+    for (size_t item = 0; item < stream->phi->num_phi_incoming; item++)
+        if (stream->phi->phi_blocks[item] == preheader)
+            return &stream->phi->operands[item];
+    return NULL;
+}
+
+/* The stream's pointer starts `delta` elements further (a GEP at the end
+ * of the preheader) and every access through it reads delta elements
+ * less (`signed_index` offsets): the same addresses. */
+static bool rebase_stream(anvil_ctx_t *ctx, ls_stream_t *stream, anvil_block_t *preheader, anvil_type_t *signed_index, int64_t delta)
+{
+    anvil_value_t **initial = stream_initial(stream, preheader);
+    anvil_value_t *distance = initial ? anvil_opt_make_const_int(ctx, signed_index, delta) : NULL;
+    anvil_instr_t *moved = distance ? anvil_opt_make_instr(ctx, ANVIL_OP_GEP, stream->phi->result->type, *initial, distance, "stream.rebased") : NULL;
+    if (!moved)
+        return false;
+    anvil_value_t *offsets[LS_STREAM_GEPS];
+    for (size_t g = 0; g < stream->num_geps; g++)
+        if (!(offsets[g] = anvil_opt_make_const_int(ctx, signed_index, stream->geps[g]->operands[1]->data.i - delta)))
+            return false;
+    moved->aux_type = stream->element;
+    anvil_opt_insert_before(preheader->last, moved);
+    *initial = moved->result;
+    for (size_t g = 0; g < stream->num_geps; g++)
+        stream->geps[g]->operands[1] = offsets[g];
+    return true;
+}
+
+/* The constant element offset of the stream address `access` reads
+ * directly (a load's or a store's address), or false. */
+static bool stream_offset(const ls_stream_t *stream, const anvil_instr_t *access, int64_t *offset)
+{
+    const anvil_value_t *address = access->op == ANVIL_OP_LOAD ? access->operands[0] : access->num_operands == 2 ? access->operands[1] : NULL;
+    for (size_t g = 0; address && g < stream->num_geps; g++) {
+        const anvil_instr_t *gep = stream->geps[g];
+        if (gep->result == address && gep->num_operands == 2 && gep->operands[1]->kind == ANVIL_VAL_CONST_INT) {
+            *offset = gep->operands[1]->data.i;
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Where a stream's increment goes, when every access through it sits in
  * the latch: on a target whose accesses can advance their base after the
  * access (post-increment) right after the last access; on one that only
  * advances first (pre-increment) right before the first, which with the
  * others then reads the advanced pointer (the stream starts one step
- * early).
+ * early).  The stream first rebases so that the access advancing it reads
+ * it at offset 0 (out[2 * i] and out[2 * i + 1]: p at out + 1, the first
+ * store at p - 1).
  * Each pair then makes one access instruction.  Otherwise the increment
  * stays at the latch's end. */
-static bool place_advance(anvil_ctx_t *ctx, const anvil_arch_info_t *arch, ls_stream_t *stream, anvil_block_t *latch, anvil_block_t *preheader,
-                          anvil_value_t *amount)
+static bool place_advance(anvil_ctx_t *ctx, const anvil_arch_info_t *arch, ls_stream_t *stream, anvil_block_t *latch, anvil_block_t *preheader)
 {
     if (!arch || !arch->address_increments || stream->num_geps == 0 || stream->num_geps == SIZE_MAX)
         return true;
@@ -370,25 +463,29 @@ static bool place_advance(anvil_ctx_t *ctx, const anvil_arch_info_t *arch, ls_st
         return true;
     /* Post-increment where the target has it (the last access advances,
      * however many read the stream); pre-increment otherwise. */
-    if (!(arch->address_increments & ANVIL_ADDRESS_POST_INCREMENT)) {
+    bool post = (arch->address_increments & ANVIL_ADDRESS_POST_INCREMENT) != 0;
+    /* A signed index: the IV's type may be unsigned. */
+    anvil_type_t *signed_index = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    int64_t delta = 0;
+    if (stream_offset(stream, post ? last : first, &delta) && delta != 0 && !rebase_stream(ctx, stream, preheader, signed_index, delta))
+        return false;
+    if (!post) {
         anvil_instr_t *moved[LS_STREAM_GEPS][LS_MOVED_LIMIT];
         size_t moved_count[LS_STREAM_GEPS] = {0};
         for (size_t g = 0; g < stream->num_geps; g++)
             if (comes_before(stream->geps[g], first) && !moved_with(stream->geps[g], first, moved[g], &moved_count[g]))
                 return true;
-        /* p starts one step before base[start] (a signed index: the
-         * IV's type may be unsigned); the accesses read p + step. */
-        anvil_type_t *signed_index = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
-        anvil_instr_t *earlier = anvil_instr_create(ctx, ANVIL_OP_GEP, stream->origin->result->type, "stream.before");
-        anvil_value_t *back = anvil_opt_make_const_int(ctx, signed_index, -amount->data.i);
-        if (!earlier || !back || !anvil_instr_add_operand(earlier, stream->origin->result) || !anvil_instr_add_operand(earlier, back))
+        /* p starts one step before base[start]; the accesses read p +
+         * step. */
+        anvil_value_t **initial = stream_initial(stream, preheader);
+        anvil_value_t *back = initial ? anvil_opt_make_const_int(ctx, signed_index, -stream->step) : NULL;
+        anvil_instr_t *earlier = back ? anvil_opt_make_instr(ctx, ANVIL_OP_GEP, stream->phi->result->type, *initial, back, "stream.before") : NULL;
+        if (!earlier)
             return false;
         earlier->aux_type = stream->element;
         anvil_opt_erase_instr(stream->advance);
         anvil_opt_insert_before(preheader->last, earlier);
-        for (size_t item = 0; item < stream->phi->num_phi_incoming; item++)
-            if (stream->phi->operands[item] == stream->origin->result)
-                stream->phi->operands[item] = earlier->result;
+        *initial = earlier->result;
         /* advance; the addresses the first access needs, moved down to
          * it; the access: one update-form instruction. */
         anvil_opt_insert_before(first, stream->advance);
@@ -1329,16 +1426,26 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                                    ? 2
                                    : 1;
                 anvil_type_t *element = level == 2 ? gep->aux_type->data.array.elem : gep->aux_type;
+                /* The pointer-wide IV times a constant, plus a constant
+                 * (`extra` elements further): modular address arithmetic
+                 * makes the stream exact whatever wraps. */
+                const anvil_value_t *scaled = NULL;
+                int64_t extra = 0;
+                int64_t scale = gep->op == ANVIL_OP_GEP && gep->num_operands > level && anvil_type_bit_width(iv->type) == pointer_bits && late
+                                    ? scaled_sum(gep->operands[level], iv, &scaled, &extra)
+                                    : 1;
                 bool joins = gep->op == ANVIL_OP_GEP && gep->num_operands > level && element && level == 1 &&
-                             joins_stream(streams, num_streams, gep->operands[0], element, gep->operands[1]);
+                             joins_stream(streams, num_streams, gep->operands[0], element, scale > 1 ? scaled : gep->operands[1]);
                 /* A step other than 1: the pointer-wide IV itself only. */
                 if (gep->op != ANVIL_OP_GEP || gep->num_operands <= level || !element ||
-                    !(eliminate || frees_counter || joins || stream_pays(arch, element, gep, late)) ||
+                    !(eliminate || frees_counter || joins || stream_pays(arch, element, scale, gep, late)) ||
                     in_loop(cfg, loops, loop, gep->operands[0]) || gep->operands[0]->kind == ANVIL_VAL_CONST_INT ||
-                    !exact_index(gep->operands[level], iv, pointer_bits, bounded && unit, unsigned_bound) ||
-                    (!unit && (gep->operands[level] != iv || anvil_type_bit_width(iv->type) != pointer_bits)))
+                    (scale == 1 && (!exact_index(gep->operands[level], iv, pointer_bits, bounded && unit, unsigned_bound) ||
+                                    (!unit && (gep->operands[level] != iv || anvil_type_bit_width(iv->type) != pointer_bits)))) ||
+                    (scale > 1 && (amount->data.i > LS_SCALE_MAX || amount->data.i < -LS_SCALE_MAX)))
                     continue;
-                anvil_value_t *index = gep->operands[level];
+                anvil_value_t *sum = gep->operands[level];
+                anvil_value_t *index = scale > 1 ? (anvil_value_t *)scaled : sum;
                 /* A base a constant number of elements from a stream's base
                  * (base[i + c] once LICM or count_to_zero split it) is that
                  * stream at p + c: one pointer for a vector loop's body
@@ -1360,7 +1467,19 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                     /* p0 = &base[start] (the original walk up to the IV,
                      * the start extended as the index is). */
                     anvil_value_t *first_index = (anvil_value_t *)start;
-                    if (index != iv) {
+                    if (scale > 1 && start->kind == ANVIL_VAL_CONST_INT) {
+                        first_index = anvil_opt_make_const_int(ctx, index->type, (int64_t)((uint64_t)start->data.i * (uint64_t)scale));
+                        if (!first_index)
+                            return ANVIL_PASS_RUN_ERROR;
+                    } else if (scale > 1) {
+                        anvil_value_t *factor = anvil_opt_make_const_int(ctx, index->type, scale);
+                        anvil_instr_t *scaled = factor ? anvil_opt_make_binary(ctx, ANVIL_OP_MUL, index->type, (anvil_value_t *)start, factor, "stream.start")
+                                                       : NULL;
+                        if (!scaled)
+                            return ANVIL_PASS_RUN_ERROR;
+                        anvil_opt_insert_before(preheader->last, scaled);
+                        first_index = scaled->result;
+                    } else if (index != iv) {
                         anvil_instr_t *extension = anvil_instr_create(ctx, index->data.instr->op, index->type, "stream.start");
                         if (!extension || !anvil_instr_add_operand(extension, (anvil_value_t *)start))
                             return ANVIL_PASS_RUN_ERROR;
@@ -1371,7 +1490,7 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                     anvil_instr_t *origin = pointer_type ? anvil_instr_create(ctx, ANVIL_OP_GEP, pointer_type, "stream.origin") : NULL;
                     anvil_instr_t *pointer = origin ? anvil_instr_create(ctx, ANVIL_OP_PHI, pointer_type, "stream") : NULL;
                     anvil_instr_t *advance = pointer ? anvil_instr_create(ctx, ANVIL_OP_GEP, pointer_type, "stream.next") : NULL;
-                    anvil_value_t *one = advance ? anvil_opt_make_const_int(ctx, index->type, amount->data.i) : NULL;
+                    anvil_value_t *one = advance ? anvil_opt_make_const_int(ctx, index->type, amount->data.i * scale) : NULL;
                     if (!one || !anvil_instr_add_operand(origin, base) || (level == 2 && !anvil_instr_add_operand(origin, gep->operands[1])) ||
                         !anvil_instr_add_operand(origin, first_index) || !anvil_instr_add_operand(advance, pointer->result) ||
                         !anvil_instr_add_operand(advance, one))
@@ -1385,8 +1504,8 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                     if (!anvil_phi_add_incoming(pointer->result, origin->result, preheader) ||
                         !anvil_phi_add_incoming(pointer->result, advance->result, latch))
                         return ANVIL_PASS_RUN_ERROR;
-                    streams[num_streams++] = (ls_stream_t){.base = base, .form = form, .element = element, .index = index, .phi = pointer,
-                                                           .origin = origin, .advance = advance};
+                    streams[num_streams++] = (ls_stream_t){.base = base, .form = form, .element = element, .index = index, .step = amount->data.i * scale,
+                                                           .phi = pointer, .advance = advance};
                 }
                 ls_stream_t *owner = &streams[stream];
                 if (owner->num_geps < LS_STREAM_GEPS)
@@ -1395,7 +1514,7 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                     owner->num_geps = SIZE_MAX;
                 /* gep T base, i, rest / gep [N x T] base, 0, i, rest are
                  * gep T p, 0, rest (gep T p, c for base + c). */
-                anvil_value_t *zero = anvil_opt_make_const_int(ctx, index->type, offset);
+                anvil_value_t *zero = anvil_opt_make_const_int(ctx, index->type, (int64_t)((uint64_t)offset + (uint64_t)extra));
                 if (!zero)
                     return ANVIL_PASS_RUN_ERROR;
                 gep->operands[0] = streams[stream].phi->result;
@@ -1406,12 +1525,24 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                     gep->num_operands--;
                 }
                 gep->aux_type = element;
+                /* iv * s + c, now unread, goes (its product below). */
+                if (sum != index && anvil_opt_count_readers(func, sum, 1) == 0)
+                    anvil_opt_erase_instr(sum->data.instr);
                 result = ANVIL_PASS_RUN_CHANGED;
             }
         }
         for (size_t stream = 0; stream < num_streams; stream++)
-            if (!place_advance(ctx, arch, &streams[stream], latch, preheader, amount))
+            if (!place_advance(ctx, arch, &streams[stream], latch, preheader))
                 return ANVIL_PASS_RUN_ERROR;
+        /* A scaled index the streams replaced goes (once, if shared). */
+        for (size_t stream = 0; stream < num_streams; stream++) {
+            anvil_value_t *index = streams[stream].index;
+            bool earlier = false;
+            for (size_t other = 0; other < stream; other++)
+                earlier |= streams[other].index == index;
+            if (!earlier && index != iv && index_scale(index, iv) > 1 && anvil_opt_count_readers(func, index, 1) == 0)
+                anvil_opt_erase_instr(index->data.instr);
+        }
         /* Every index became a stream (none was refused): the IV goes. */
         if (eliminate && num_streams && !iv_indexes_left(phi, step_instr, latch)) {
             if (!eliminate_iv(func, arch, &streams[0], preheader, latch, phi, step_instr, start))

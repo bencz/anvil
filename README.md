@@ -378,13 +378,13 @@ Under qemu-user, dynamic instructions executed (exact, the same on every run):
 | kernel | ARM64 clang | ARM64 ANVIL | ratio | ppc64le clang | ppc64le ANVIL | ratio |
 |--------|-------------:|-------------:|------:|---------------:|---------------:|------:|
 | fib | 201,459 | 193,099 | 0.96 | 322,936 | 280,749 | 0.87 |
-| crc32 | 513,030 | 512,823 | 1.00 | 468,145 | 451,830 | 0.97 |
+| crc32 | 513,030 | 512,791 | 1.00 | 468,145 | 451,830 | 0.97 |
 | sieve | 2,113,850 | 1,620,757 | 0.77 | 2,123,809 | 1,620,784 | 0.76 |
 | matmul | 211,988 | 205,514 | 0.97 | 340,798 | 286,037 | 0.84 |
 | strings | 253,433 | 196,937 | 0.78 | 292,630 | 242,272 | 0.83 |
 | qsort | 797,779 | 818,396 | 1.03 | 1,133,618 | 931,435 | 0.82 |
 | lexer | 901,406 | 835,878 | 0.93 | 1,014,229 | 915,969 | 0.90 |
-| hex | 1,149,427 | 1,346,047 | 1.17 | 1,183,965 | 1,446,085 | 1.22 |
+| hex | 1,149,427 | 1,149,435 | 1.00 | 1,183,965 | 1,183,933 | 1.00 |
 | bigprime | 707,783 | 806,497 | 1.14 | 896,547 | 971,599 | 1.08 |
 | cells | 201,973 | 185,617 | 0.92 | 267,726 | 276,192 | 1.03 |
 
@@ -397,12 +397,13 @@ Under qemu-user, dynamic instructions executed (exact, the same on every run):
 | strings | 289,544 | 289,562 | 1.00 | 289,615 | 289,789 | 1.00 |
 | qsort | 1,012,847 | 930,038 | 0.92 | 1,049,858 | 871,692 | 0.83 |
 | lexer | 991,603 | 942,535 | 0.95 | 926,098 | 745,962 | 0.81 |
-| hex | 1,386,273 | 1,574,921 | 1.14 | 1,386,521 | 1,575,177 | 1.14 |
+| hex | 1,386,273 | 1,312,769 | 0.95 | 1,386,521 | 1,313,021 | 0.95 |
 | bigprime | 963,495 | 1,029,990 | 1.07 | 99,959,258 | 104,579,326 | 1.05 |
 | cells | 271,077 | 271,393 | 1.00 | 271,308 | 271,616 | 1.00 |
 
 ANVIL comes out ahead with counter branches and update-form streams on
-PowerPC (`lbzu`/`stbu` + `bdnz`), compile-time tables (crc32), lockstep
+PowerPC (`lbzu`/`stbu` + `bdnz`; also for indexes like `2 * i` and `2 * i +
+1`, ARM64 `strb [p], #2`), compile-time tables (crc32), lockstep
 pointers sharing one index on x86, in-place index updates, and vectorized open
 searches (strings). Switches that only choose values become table lookups on
 every target (lexer).
