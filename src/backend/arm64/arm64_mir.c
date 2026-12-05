@@ -2630,11 +2630,15 @@ static void mir_emit_gpr_extend(arm64_mir_emit_t *emit,
     const char *src_w = arm64_wreg_names[src_assignment->phys_reg];
     const char *dst_reg = mir_gpr_name_for_size(dst_assignment->phys_reg, dst_size);
 
-    /* Loads extend narrow integers to 32 bits (ldrs[bh] w; ldr[bh] w
-     * zero-extending to 64), and a w-register write clears the upper half. */
-    if (anvil_mir_isel_already_extended(&emit->isel, src, src_info, src_size, dst_size, sign_extend, 4)) {
+    /* Loads extend bytes and halfwords to 32 bits (ldrs[bh] w; ldr[bh] w
+     * zero-extending to 64), words to 64 (ldrsw x, ldr w), and a
+     * w-register write clears the upper half. */
+    if (anvil_mir_isel_already_extended(&emit->isel, src, src_info, src_size, dst_size, sign_extend, src_size == 4 ? 8 : 4)) {
+        /* A copy of a sign extended to 64 bits keeps the whole register
+         * (a w-register mov would clear the upper half). */
+        bool whole = sign_extend && dst_size == 8;
         if (dst_assignment->phys_reg != src_assignment->phys_reg)
-            anvil_strbuf_appendf(&emit->code, "\tmov %s, %s\n", dst_w, src_w);
+            anvil_strbuf_appendf(&emit->code, "\tmov %s, %s\n", whole ? dst_reg : dst_w, whole ? arm64_xreg_names[src_assignment->phys_reg] : src_w);
         return;
     }
 

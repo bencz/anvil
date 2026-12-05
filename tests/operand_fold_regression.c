@@ -1247,6 +1247,30 @@ static void test_i386_wide_add_carry(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* ARM64: a signed word load is ldrsw x, already the 64-bit value: its
+ * sign extension, when the load has other readers too, is no sxtw. */
+static void test_arm64_word_load_extended(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64);
+    anvil_module_t *module = anvil_module_create(ctx, "ldrsw");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), anvil_type_ptr(ctx, i32)};
+    anvil_func_t *func = anvil_func_create(module, "widen", anvil_type_func(ctx, i64, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *value = anvil_build_load(ctx, i32, anvil_func_get_param(func, 0), "value");
+    anvil_build_store(ctx, anvil_build_add(ctx, value, value, "twice"), anvil_func_get_param(func, 1));
+    anvil_build_ret(ctx, anvil_build_sext(ctx, value, i64, "wide"));
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, "ldrsw x") && !strstr(assembly, "sxtw");
+    CHECK(valid, "ARM64: a signed word load needs no sxtw");
+    if (!valid && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* SystemZ reads a load its only operation takes as a storage operand:
  * x + p[k] is AL (ALY past 4095 bytes with long displacements, else AL
  * with the displacement in an index register), x ^ q[k] on 64 bits XG, a
@@ -1504,6 +1528,7 @@ int main(void)
     test_systemz_logical_divide();
     test_wide_multiply();
     test_i386_wide_add_carry();
+    test_arm64_word_load_extended();
     test_systemz_storage_operands();
     test_systemz_storage_compares();
     test_systemz_carry_and_shift();
