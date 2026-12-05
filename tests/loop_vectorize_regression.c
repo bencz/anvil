@@ -367,6 +367,101 @@ static bool run_accumulate_case(const accumulate_case_t *test, size_t allowance,
     return valid;
 }
 
+/* count += a[i] > 0 (a zero extension of the compare): lanes add the
+ * mask and 1, on every target with integer lanes; allocation failure
+ * leaves valid IR. */
+static bool run_count_case(size_t target_index, size_t allowance, bool *completed)
+{
+    const target_case_t *target = &targets[target_index];
+    static const char *const masked[] = {"pand", "pand", "and v", "vand", "vand"};
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch);
+    if (target->cpu)
+        anvil_ctx_set_cpu(ctx, target->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "count");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), i32};
+    anvil_func_t *func = anvil_func_create(module, "count", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *index = anvil_build_phi(ctx, i32, "i"), *count = anvil_build_phi(ctx, i32, "count");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, index, anvil_func_get_param(func, 1), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *lane = anvil_build_load(ctx, i32, anvil_build_gep(ctx, i32, anvil_func_get_param(func, 0), &index, 1, "address"), "lane");
+    anvil_value_t *positive = anvil_build_zext(ctx, anvil_build_cmp_gt(ctx, lane, anvil_const_i32(ctx, 0), "positive"), i32, "bit");
+    anvil_value_t *next_count = anvil_build_add(ctx, count, positive, "counted");
+    anvil_value_t *next = anvil_build_add(ctx, index, anvil_const_i32(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(index, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(index, next, body);
+    anvil_phi_add_incoming(count, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(count, next_count, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, count);
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_loop_vectorize(func);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+    char error[256] = {0};
+    bool valid = anvil_func_verify(func, error, sizeof(error));
+    *completed = status != ANVIL_PASS_RUN_ERROR;
+    if (*completed) {
+        valid &= status == ANVIL_PASS_RUN_CHANGED;
+        char *assembly = NULL;
+        size_t length = 0;
+        valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, target->expected[3][0]) &&
+                 strstr(assembly, masked[target_index]);
+        free(assembly);
+    }
+    if (!valid) {
+        fprintf(stderr, "count failure: arch=%d allowance=%zu status=%d error=%s\n", (int)target->arch, allowance, status, error);
+        anvil_dump_module(stderr, module);
+    }
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+/* Without vector lanes (S/390) the count stays scalar and its zero
+ * extension is unchanged: the pass reports nothing done. */
+static bool run_scalar_count_case(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390);
+    anvil_module_t *module = anvil_module_create(ctx, "count");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), i32};
+    anvil_func_t *func = anvil_func_create(module, "count", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *index = anvil_build_phi(ctx, i32, "i"), *count = anvil_build_phi(ctx, i32, "count");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, index, anvil_func_get_param(func, 1), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *lane = anvil_build_load(ctx, i32, anvil_build_gep(ctx, i32, anvil_func_get_param(func, 0), &index, 1, "address"), "lane");
+    anvil_value_t *positive = anvil_build_zext(ctx, anvil_build_cmp_gt(ctx, lane, anvil_const_i32(ctx, 0), "positive"), i32, "bit");
+    anvil_value_t *next_count = anvil_build_add(ctx, count, positive, "counted");
+    anvil_value_t *next = anvil_build_add(ctx, index, anvil_const_i32(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(index, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(index, next, body);
+    anvil_phi_add_incoming(count, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(count, next_count, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, count);
+    char error[256] = {0};
+    bool valid = anvil_pass_loop_vectorize(func) == ANVIL_PASS_RUN_UNCHANGED && positive->data.instr->op == ANVIL_OP_ZEXT &&
+                 positive->data.instr->num_operands == 1 && anvil_func_verify(func, error, sizeof(error));
+    if (!valid)
+        fprintf(stderr, "scalar count failure: %s\n", error);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 /* c[i] = clamp(ext(a[i]) op ext(b[i])) to the lanes' range becomes one
  * saturating lane operation; a clamp to another bound is no saturation and
  * stays scalar. */
@@ -484,6 +579,8 @@ static bool run_contract_case(anvil_arch_t arch, anvil_cpu_model_t cpu, bool pol
 
 int main(void)
 {
+    if (!run_scalar_count_case())
+        return 1;
     for (size_t test = 0; test < sizeof(saturate_cases) / sizeof(saturate_cases[0]); test++) {
         if (!run_saturate_case(&saturate_cases[test]))
             return 1;
@@ -501,6 +598,15 @@ int main(void)
         !run_contract_case(ANVIL_ARCH_X86_64, 0, true, NULL) || !run_contract_case(ANVIL_ARCH_ARM64, 0, true, "fmadd d") ||
         !run_contract_case(ANVIL_ARCH_ARM64, 0, false, NULL) || !run_contract_case(ANVIL_ARCH_PPC64, 0, true, "fmadd %f"))
         return 1;
+    for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
+        bool completed = false;
+        for (size_t allowance = 0; allowance < 500 && !completed; allowance++) {
+            if (!run_count_case(target, allowance, &completed))
+                return 1;
+        }
+        if (!completed)
+            return 1;
+    }
     for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
         bool completed = false;
         for (size_t allowance = 0; allowance < 500 && !completed; allowance++) {

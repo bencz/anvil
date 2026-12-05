@@ -331,9 +331,10 @@ algorithms, and check that both programs print the same output.
   such as C integer promotions and the floating-point policy.
 
 Machine: Intel Core i9-11900K. Instruction-count tables: Linux 7.3, Fedora 45,
-clang 23.1.6, qemu 11.1.3 (2026-12-05). Millisecond tables: Linux 7.2,
-Fedora 44, clang 22.1.8 (measured at an earlier commit; not repeated while the
-machine was busy). Ratio = ANVIL / clang, so **below 1.00 means ANVIL is
+clang 23.1.6, qemu 11.1.3 (2026-12-05); the MCC millisecond table on the same
+system (2026-12-05, load average about 5, best of 10). The `bench/ir`
+millisecond table: Linux 7.2, Fedora 44, clang 22.1.8 (measured at an earlier
+commit, not repeated while the machine was busy). Ratio = ANVIL / clang, so **below 1.00 means ANVIL is
 better**.
 
 ### Code generation (`bench/ir`, ANVIL API vs clang -O2)
@@ -413,21 +414,22 @@ Best of 10 runs, in milliseconds:
 
 | kernel | x86-64 clang | x86-64 MCC | ratio | i386 clang | i386 MCC | ratio |
 |--------|-------------:|-----------:|------:|-----------:|---------:|------:|
-| andlut (AND/OR/XOR through a nibble table) | 232 | 426 | 1.84 | 241 | 451 | 1.87 |
-| bigprime (number-theoretic transforms, 64-bit products modulo a prime) | 299 | 368 | 1.23 | 367 | 494 | 1.35 |
-| calls (small static helpers, structs by value) | 97 | 87 | 0.90 | 97 | 167 | 1.72 |
-| crc32 | 70 | 72 | 1.03 | 62 | 73 | 1.18 |
-| fib | 22 | 23 | 1.05 | 18 | 24 | 1.33 |
-| hashmap | 28 | 29 | 1.04 | 28 | 29 | 1.04 |
-| hex (signed division of promoted bytes) | 46 | 47 | 1.02 | 46 | 87 | 1.89 |
-| lexer (74-case switch) | 28 | 37 | 1.32 | 28 | 36 | 1.29 |
-| matflat (double, run-time order, flat int indices) | 13 | 14 | 1.08 | 14 | 15 | 1.07 |
-| matmul (double) | 14 | 15 | 1.07 | 15 | 15 | 1.00 |
-| nbody (double) | 80 | 99 | 1.24 | 83 | 99 | 1.19 |
-| pidigits (a Brainfuck program as C, 30 digits of pi) | 7 | 6 | 0.86 | 6 | 7 | 1.17 |
-| qsort | 107 | 109 | 1.02 | 106 | 109 | 1.03 |
-| sieve | 91 | 93 | 1.02 | 100 | 184 | 1.84 |
-| strings | 18 | 18 | 1.00 | 21 | 22 | 1.05 |
+| andlut (AND/OR/XOR through a nibble table) | 248 | 453 | 1.83 | 251 | 487 | 1.94 |
+| bigprime (number-theoretic transforms, 64-bit products modulo a prime) | 316 | 342 | 1.08 | 459 | 479 | 1.04 |
+| calls (small static helpers, structs by value) | 98 | 87 | 0.89 | 103 | 121 | 1.17 |
+| countif (conditional counts over an int array) | 14 | 19 | 1.36 | 15 | 20 | 1.33 |
+| crc32 | 74 | 74 | 1.00 | 66 | 75 | 1.14 |
+| fib | 21 | 23 | 1.10 | 19 | 19 | 1.00 |
+| hashmap | 35 | 33 | 0.94 | 40 | 44 | 1.10 |
+| hex (signed division of promoted bytes) | 49 | 52 | 1.06 | 48 | 65 | 1.35 |
+| lexer (74-case switch) | 29 | 38 | 1.31 | 29 | 38 | 1.31 |
+| matflat (double, run-time order, flat int indices) | 14 | 15 | 1.07 | 16 | 16 | 1.00 |
+| matmul (double) | 15 | 15 | 1.00 | 15 | 14 | 0.93 |
+| nbody (double) | 83 | 100 | 1.20 | 87 | 103 | 1.18 |
+| pidigits (a Brainfuck program as C, 30 digits of pi) | 6 | 6 | 1.00 | 6 | 6 | 1.00 |
+| qsort | 109 | 110 | 1.01 | 110 | 113 | 1.03 |
+| sieve | 92 | 92 | 1.00 | 106 | 170 | 1.60 |
+| strings | 18 | 19 | 1.06 | 21 | 26 | 1.24 |
 
 How to reproduce:
 

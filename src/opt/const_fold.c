@@ -670,10 +670,6 @@ static bool fold_bitcast(anvil_instr_t *instr, anvil_value_t **folded)
     return changed;
 }
 
-static bool is_int_constant(const anvil_value_t *value, int64_t constant)
-{
-    return value->kind == ANVIL_VAL_CONST_INT && value->data.i == constant;
-}
 
 /* b == 0 or != 1 is !b, b != 0 or == 1 is b, for b a boolean or its zero
  * extension; !b only for b an integer compare, as its inverse compare
@@ -687,9 +683,9 @@ static anvil_value_t *fold_boolean_compare(anvil_ctx_t *ctx, anvil_instr_t *inst
                            : widened && widened->op == ANVIL_OP_ZEXT && widened->num_operands == 1 && widened->operands[0]->type->kind == ANVIL_TYPE_I1
                                ? widened->operands[0]
                                : NULL;
-    if ((instr->op != ANVIL_OP_CMP_EQ && instr->op != ANVIL_OP_CMP_NE) || !boolean || (!is_int_constant(rhs, 0) && !is_int_constant(rhs, 1)))
+    if ((instr->op != ANVIL_OP_CMP_EQ && instr->op != ANVIL_OP_CMP_NE) || !boolean || (!anvil_opt_is_int_constant(rhs, 0) && !anvil_opt_is_int_constant(rhs, 1)))
         return NULL;
-    bool same = (instr->op == ANVIL_OP_CMP_NE) == is_int_constant(rhs, 0);
+    bool same = (instr->op == ANVIL_OP_CMP_NE) == anvil_opt_is_int_constant(rhs, 0);
     if (same)
         return boolean;
     const anvil_instr_t *compare = boolean->kind == ANVIL_VAL_INSTR ? boolean->data.instr : NULL;
@@ -710,18 +706,14 @@ static anvil_value_t *fold_boolean_compare(anvil_ctx_t *ctx, anvil_instr_t *inst
 static bool steps_by_one(const anvil_value_t *value, anvil_op_t op, anvil_value_t **base)
 {
     const anvil_instr_t *step = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
-    if (!step || step->op != op || step->num_operands != 2 || !is_int_constant(step->operands[1], 1))
+    if (!step || step->op != op || step->num_operands != 2 || !anvil_opt_is_int_constant(step->operands[1], 1))
         return false;
     *base = step->operands[0];
     return true;
 }
 
-/* Selects of scalar integers on a boolean: equal arms are that arm, a
- * known condition picks one, select(c, 1, 0) is zext(c), select(c, -1, 0)
- * sext(c), select(c, x + 1, x) x + zext(c) and select(c, x - 1, x)
- * x - zext(c) (the select becomes the add: a counted condition is then
- * an ordinary sum).  NULL, with *changed for a rewrite in place, else. */
-static anvil_value_t *fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, bool *changed)
+/* Scalar integer selects on a boolean only (opt_utils.h). */
+anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, bool *changed)
 {
     anvil_value_t *condition = instr->operands[0], *then = instr->operands[1], *otherwise = instr->operands[2];
     anvil_type_t *type = instr->result->type;
@@ -733,9 +725,9 @@ static anvil_value_t *fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, bool *
         return NULL;
     /* A boolean result: select(c, true, false) is c. */
     if (type->kind == ANVIL_TYPE_I1)
-        return is_int_constant(then, 1) && is_int_constant(otherwise, 0) ? condition : NULL;
-    anvil_op_t extension = is_int_constant(otherwise, 0) && is_int_constant(then, 1) ? ANVIL_OP_ZEXT
-                         : is_int_constant(otherwise, 0) && is_int_constant(then, -1) ? ANVIL_OP_SEXT : ANVIL_OP_NOP;
+        return anvil_opt_is_int_constant(then, 1) && anvil_opt_is_int_constant(otherwise, 0) ? condition : NULL;
+    anvil_op_t extension = anvil_opt_is_int_constant(otherwise, 0) && anvil_opt_is_int_constant(then, 1) ? ANVIL_OP_ZEXT
+                         : anvil_opt_is_int_constant(otherwise, 0) && anvil_opt_is_int_constant(then, -1) ? ANVIL_OP_SEXT : ANVIL_OP_NOP;
     anvil_value_t *base = NULL;
     anvil_op_t step = steps_by_one(then, ANVIL_OP_ADD, &base) && base == otherwise ? ANVIL_OP_ADD
                     : steps_by_one(then, ANVIL_OP_SUB, &base) && base == otherwise ? ANVIL_OP_SUB : ANVIL_OP_NOP;
@@ -903,7 +895,7 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                 }
             }
             else if (instr->num_operands == 3 && instr->op == ANVIL_OP_SELECT) {
-                folded = fold_select(ctx, instr, &changed);
+                folded = anvil_opt_fold_select(ctx, instr, &changed);
             }
             /* Unary operations */
             else if (instr->num_operands == 1) {

@@ -161,10 +161,6 @@ static bool in_loop(const lv_plan *plan, const anvil_value_t *value)
     return false;
 }
 
-static bool is_const_one(const anvil_value_t *value)
-{
-    return value->kind == ANVIL_VAL_CONST_INT && value->data.i == 1;
-}
 
 static size_t body_index(const lv_plan *plan, const anvil_value_t *value)
 {
@@ -575,8 +571,11 @@ static bool classify_block(lv_plan *plan, size_t block)
             }
             if (operand_class(plan, instr->operands[0]) != LV_MASK)
                 return false;
-            if (wide_lanes(plan, instr->operands[1]) && wide_lanes(plan, instr->operands[2])) {
-                /* Choosing between widened lanes is a widened lane. */
+            bool invariant_arms = !in_loop(plan, instr->operands[1]) && !in_loop(plan, instr->operands[2]);
+            if (wide_lanes(plan, instr->operands[1]) && wide_lanes(plan, instr->operands[2]) &&
+                !(invariant_arms && (!plan->element || anvil_types_equal(instr->result->type, plan->element)))) {
+                /* Choosing between widened lanes is a widened lane (between
+                 * two invariants of the lanes' own type, a lane). */
                 class = LV_WIDE;
                 break;
             }
@@ -806,6 +805,42 @@ static bool classify_body(lv_plan *plan)
     return plan->element != NULL;
 }
 
+/* zext(compare) in the body, read as select(compare, 1, 0), which lanes
+ * take (a counted condition: count += a[i] > 0 is a sum of 0/1 lanes).
+ * Recorded in `changed` (room for LV_BODY_LIMIT) so that a loop left
+ * scalar gets its extensions back. */
+static bool masks_as_selects(lv_plan *plan, anvil_instr_t **changed, size_t *count)
+{
+    *count = 0;
+    for (size_t block = 0; block < plan->chain_count; block++) {
+        for (anvil_instr_t *instr = plan->chain[block]->first; instr; instr = instr->next) {
+            const anvil_value_t *source = instr->op == ANVIL_OP_ZEXT && instr->num_operands == 1 ? instr->operands[0] : NULL;
+            const anvil_instr_t *compare = source && source->kind == ANVIL_VAL_INSTR ? source->data.instr : NULL;
+            if (!compare || !compare->result || compare->result->type->kind != ANVIL_TYPE_I1 || !in_loop(plan, source) ||
+                !anvil_type_is_integer(instr->result->type) || *count == LV_BODY_LIMIT)
+                continue;
+            anvil_value_t *one = anvil_opt_make_const_int(plan->ctx, instr->result->type, 1);
+            anvil_value_t *zero = anvil_opt_make_const_int(plan->ctx, instr->result->type, 0);
+            if (!one || !zero || !anvil_instr_reserve_operands(instr, 3))
+                return false;
+            instr->op = ANVIL_OP_SELECT;
+            instr->operands[1] = one;
+            instr->operands[2] = zero;
+            instr->num_operands = 3;
+            changed[(*count)++] = instr;
+        }
+    }
+    return true;
+}
+
+static void selects_as_masks(anvil_instr_t **changed, size_t count)
+{
+    for (size_t index = 0; index < count; index++) {
+        changed[index]->op = ANVIL_OP_ZEXT;
+        changed[index]->num_operands = 1;
+    }
+}
+
 /* The body's blocks from the header's in-loop successor: each either the
  * latch (back to the header) or a two-way branch whose other edge leaves
  * the loop; each entered only from the one before. */
@@ -891,8 +926,8 @@ static bool match_loop(lv_plan *plan, const anvil_opt_cfg_t *cfg, const anvil_lo
         return false;
     anvil_instr_t *increment = plan->increment;
     if (increment->op != ANVIL_OP_ADD || increment->parent != latch(plan) ||
-        !((increment->operands[0] == phi->result && is_const_one(increment->operands[1])) ||
-          (increment->operands[1] == phi->result && is_const_one(increment->operands[0]))))
+        !((increment->operands[0] == phi->result && anvil_opt_is_int_constant(increment->operands[1], 1)) ||
+          (increment->operands[1] == phi->result && anvil_opt_is_int_constant(increment->operands[0], 1))))
         return false;
 
     /* i < n, i u< n, i != n, or the same with the operands swapped. */
@@ -970,8 +1005,8 @@ static bool match_open_loop(lv_plan *plan, const anvil_opt_cfg_t *cfg, const anv
         return false;
     anvil_instr_t *increment = next->data.instr;
     if (increment->op != ANVIL_OP_ADD || increment->parent != body ||
-        !((increment->operands[0] == phi->result && is_const_one(increment->operands[1])) ||
-          (increment->operands[1] == phi->result && is_const_one(increment->operands[0]))))
+        !((increment->operands[0] == phi->result && anvil_opt_is_int_constant(increment->operands[1], 1)) ||
+          (increment->operands[1] == phi->result && anvil_opt_is_int_constant(increment->operands[0], 1))))
         return false;
     plan->phi = phi;
     plan->start = start;
@@ -1603,6 +1638,17 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
                 operands[0] = map_get(map, instr->operands[0]);
                 operands[1] = lane_value(plan, map, preheader, instr->operands[1]);
                 operands[2] = lane_value(plan, map, preheader, instr->operands[2]);
+                /* A mask is all ones where it holds: choosing 1 or 0 is
+                 * the mask and 1, choosing -1 or 0 the mask itself. */
+                bool ones = anvil_opt_is_int_constant(instr->operands[1], 1), all = anvil_opt_is_int_constant(instr->operands[1], -1);
+                if (operands[0] && operands[1] && (ones || all) && anvil_opt_is_int_constant(instr->operands[2], 0) && anvil_type_is_integer(plan->element)) {
+                    anvil_instr_t *lanes = operands[0]->kind == ANVIL_VAL_INSTR ? operands[0]->data.instr : NULL;
+                    if (lanes && !anvil_types_equal(operands[0]->type, plan->vector))
+                        lanes = make(plan, body, ANVIL_OP_BITCAST, plan->vector, operands, 1);
+                    anvil_value_t *masked[] = {lanes ? lanes->result : NULL, operands[1]};
+                    made = lanes && ones ? make(plan, body, ANVIL_OP_AND, plan->vector, masked, 2) : lanes;
+                    break;
+                }
                 made = operands[0] && operands[1] && operands[2] ? make(plan, body, ANVIL_OP_SELECT, plan->vector, operands, 3) : NULL;
                 break;
             }
@@ -1944,7 +1990,7 @@ static anvil_pass_result_t index_pointer_search(anvil_func_t *func, const anvil_
     }
     anvil_instr_t *step = next && next->kind == ANVIL_VAL_INSTR ? next->data.instr : NULL;
     anvil_type_t *element = step ? step->aux_type : NULL;
-    if (!base || !step || step->op != ANVIL_OP_GEP || step->num_operands != 2 || step->operands[0] != phi->result || !is_const_one(step->operands[1]) ||
+    if (!base || !step || step->op != ANVIL_OP_GEP || step->num_operands != 2 || step->operands[0] != phi->result || !anvil_opt_is_int_constant(step->operands[1], 1) ||
         step->parent != latch_block || latch_block == header || !element || !anvil_type_is_integer(element) ||
         !anvil_types_equal(phi->result->type->data.pointee, element))
         return ANVIL_PASS_RUN_UNCHANGED;
@@ -2229,12 +2275,18 @@ anvil_pass_result_t anvil_pass_loop_vectorize(anvil_func_t *func)
                 plan->ctx = func->owner_ctx;
                 matched = match_open_loop(plan, &cfg, &loops, loop);
             }
-            if (matched && classify_body(plan) && match_reductions(plan) && plan->num_streams)
+            anvil_instr_t *selects[LV_BODY_LIMIT];
+            size_t num_selects = 0;
+            if (matched && !masks_as_selects(plan, selects, &num_selects))
+                status = ANVIL_PASS_RUN_ERROR;
+            else if (matched && classify_body(plan) && match_reductions(plan) && plan->num_streams)
                 status = vector_costs(plan);
             if (status == ANVIL_PASS_RUN_CHANGED) {
                 plan->interleave = plan->open ? 1 : interleave(plan);
                 status = !profitable(plan) ? ANVIL_PASS_RUN_UNCHANGED : plan->open ? vectorize_open(plan) : vectorize_loop(plan);
             }
+            if (status != ANVIL_PASS_RUN_CHANGED)
+                selects_as_masks(selects, num_selects);
             if (status != ANVIL_PASS_RUN_UNCHANGED)
                 result = status;
             changed = status == ANVIL_PASS_RUN_CHANGED;

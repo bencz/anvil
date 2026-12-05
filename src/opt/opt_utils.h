@@ -98,6 +98,19 @@ static inline anvil_instr_t *anvil_opt_make_instr(anvil_ctx_t *ctx, anvil_op_t o
     return instr;
 }
 
+static inline bool anvil_opt_is_int_constant(const anvil_value_t *value, int64_t constant)
+{
+    return value->kind == ANVIL_VAL_CONST_INT && value->data.i == constant;
+}
+
+/* The simpler form of SELECT `instr` (in a block): equal arms are that
+ * arm, a known condition picks one, select(c, 1, 0) is zext(c),
+ * select(c, -1, 0) sext(c) (both inserted before it), and select(c, x +/- 1,
+ * x) becomes x +/- zext(c) in place (*changed).  NULL when nothing folds
+ * or an allocation fails.  Constant folding and the if-conversion of
+ * simplify_cfg apply it (const_fold.c). */
+anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, bool *changed);
+
 /* A detached PHI with room for `capacity` incoming values (appended with
  * anvil_opt_phi_append); NULL when an allocation fails. */
 static inline anvil_instr_t *anvil_opt_make_phi(anvil_ctx_t *ctx, anvil_type_t *type, size_t capacity, const char *name)

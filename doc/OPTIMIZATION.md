@@ -474,6 +474,14 @@ iterations. The original header is marked `vectorized` so later runs leave the
 remainder loop alone. Every operation's legality and cost come from
 `vector_operation_cost`; the pass knows no target.
 
+A compare's zero extension in the body (`count += a[i] > 0`, which the
+select folds of constant folding and of if-conversion make of
+`if (a[i] > 0) count++`) is read as `select(compare, 1, 0)` while the loop is
+planned, and put back when it stays scalar; a lane select of the constants 1
+and 0 is the mask (all ones where the compare holds) and 1, of -1 and 0 the
+mask itself, so a conditional count is a compare, an and and an add per
+vector. A select between two invariants of the lanes' own type is a lane.
+
 A loop with accumulators whose body is one small block runs two copies of the
 vector body per iteration (interleaving), each with its own accumulators,
 combined after the loop: the next copy's additions do not wait for the

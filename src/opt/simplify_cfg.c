@@ -703,7 +703,9 @@ static bool fold_two_way_branch(anvil_func_t *func, anvil_block_t *block, bool *
         anvil_value_t *value = phi_incoming(phi, via_true);
         if (selects[index]) {
             anvil_opt_insert_before(term, selects[index]);
-            value = selects[index]->result;
+            bool rewritten = false;
+            anvil_value_t *simpler = anvil_opt_fold_select(ctx, selects[index], &rewritten);
+            value = simpler ? simpler : selects[index]->result;
         }
         anvil_opt_replace_uses_in_func(func, phi->result, value);
         anvil_opt_erase_instr(phi);
