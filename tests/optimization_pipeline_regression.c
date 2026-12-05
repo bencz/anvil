@@ -729,6 +729,32 @@ static void test_bit_facts(anvil_arch_t arch)
           count_opcode(partial, ANVIL_OP_AND) == 3 && count_opcode(partial, ANVIL_OP_TRUNC) == 1,
           "a sign known zero makes sar, sdiv and smod unsigned; a redundant mask and a round trip through a narrow type go");
 
+    /* t[x & 3] & 15 for a read-only table t: with every element below 16
+     * the load has no bits above 3 and the mask goes; a table holding 16, or
+     * one that may be written, keeps it. */
+    anvil_type_t *u16 = anvil_type_u16(ctx), *table_type = anvil_type_array(ctx, u16, 4);
+    for (int variant = 0; variant < 3; variant++)
+    {
+        static const char *const names[] = { "nibbles", "wider", "writable" };
+        anvil_value_t *elements[4];
+        for (int k = 0; k < 4; k++)
+            elements[k] = anvil_const_u16(ctx, (uint16_t)(variant == 1 && k == 3 ? 16 : 2 * k + 1));
+        anvil_value_t *table = anvil_module_add_global(module, names[variant], table_type, ANVIL_LINK_INTERNAL);
+        anvil_global_set_initializer(table, anvil_const_array(ctx, u16, elements, 4));
+        anvil_global_set_constant(table, variant != 2);
+        char reader_name[32];
+        snprintf(reader_name, sizeof(reader_name), "read_%s", names[variant]);
+        anvil_func_t *reader = anvil_func_create(module, reader_name, anvil_type_func(ctx, u16, signed_params, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(reader));
+        anvil_value_t *indices[] = { anvil_const_i32(ctx, 0), anvil_build_and(ctx, anvil_func_get_param(reader, 0), anvil_const_i32(ctx, 3), "slot") };
+        anvil_value_t *entry = anvil_build_load(ctx, u16, anvil_build_gep(ctx, table_type, table, indices, 2, "at"), "entry");
+        anvil_build_ret(ctx, anvil_build_and(ctx, entry, anvil_const_u16(ctx, 15), "low"));
+        bool folded = anvil_pass_known_bits(reader) == ANVIL_PASS_RUN_CHANGED;
+        anvil_pass_dce(reader);
+        check(folded == (variant == 0) && count_opcode(reader, ANVIL_OP_AND) == (variant == 0 ? 1u : 2u),
+              variant == 0 ? "a load from a read-only table of nibbles needs no mask" : "a wider or writable table keeps the mask");
+    }
+
     char error[256] = { 0 };
     check(anvil_module_verify(module, error, sizeof(error)), "bit facts preserve verified IR");
     char *assembly = NULL;

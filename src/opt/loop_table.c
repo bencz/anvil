@@ -122,8 +122,11 @@ static anvil_pass_result_t table_loop(anvil_func_t *func, const anvil_opt_cfg_t 
             count++;
         }
     }
+    /* A value the loop does not compute (a constant: a table of one value
+     * already folded) leaves nothing to tabulate. */
     if (!store || count > LT_INSTR_LIMIT || store->num_operands != 2 || !anvil_type_is_integer(store->operands[0]->type) ||
-        store->operands[0]->type->kind == ANVIL_TYPE_I1 || store->memory_access.is_volatile)
+        store->operands[0]->type->kind == ANVIL_TYPE_I1 || store->memory_access.is_volatile || store->operands[0]->kind != ANVIL_VAL_INSTR ||
+        !in_loop_block(cfg, loops, loop, store->operands[0]->data.instr->parent))
         return ANVIL_PASS_RUN_UNCHANGED;
     /* Stored through base[i]: base invariant, the GEP read by the store only. */
     anvil_value_t *address = store->operands[1];
@@ -250,7 +253,7 @@ static anvil_pass_result_t table_loop(anvil_func_t *func, const anvil_opt_cfg_t 
             anvil_type_t *array = anvil_type_array(ctx, element, stored);
             char name[160];
             snprintf(name, sizeof(name), "%s.table.%u", func->name ? func->name : "loop", (unsigned)header->id);
-            anvil_value_t *global = array ? anvil_module_add_global(func->parent, name, array, ANVIL_LINK_INTERNAL) : NULL;
+            anvil_value_t *global = anvil_opt_add_internal_global(func->parent, name, array);
             anvil_value_t *init = global ? anvil_const_array(ctx, element, table, stored) : NULL;
             anvil_instr_t *at = init ? anvil_instr_create(ctx, ANVIL_OP_GEP, address->type, "table.at") : NULL;
             anvil_instr_t *load = at ? anvil_instr_create(ctx, ANVIL_OP_LOAD, element, "table.value") : NULL;

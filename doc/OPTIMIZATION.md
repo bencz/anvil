@@ -447,7 +447,12 @@ stream (constant GEPs, pointer casts) that it needs.
 `src/opt/loop_table.c`. A loop (after complete unrolling, also O2) that
 computes from constants one integer per iteration and stores it to
 base[iteration], with no loads, calls or other stores, runs at compile time;
-its values become a read-only table the store copies from.
+its values become a read-only table the store copies from. A stored value
+the loop does not compute (a constant, as when known bits fold the load of a
+table of one value) is left alone. The table is an internal global named
+after the function and the loop (`anvil_opt_add_internal_global`, which adds
+a number when a symbol already has the name; the vectorizer's lane tables
+and the switch tables are made the same way).
 
 ### Runtime Unrolling (`ANVIL_PASS_RUNTIME_UNROLL`) - O2
 
@@ -485,8 +490,9 @@ select folds of constant folding and of if-conversion make of
 `if (a[i] > 0) count++`) is read as `select(compare, 1, 0)` while the loop is
 planned, and put back when it stays scalar; a lane select of the constants 1
 and 0 is the mask (all ones where the compare holds) and 1, of -1 and 0 the
-mask itself, so a conditional count is a compare, an and and an add per
-vector. A select between two invariants of the lanes' own type is a lane.
+mask itself, and an add of `mask & 1` subtracts the mask instead (a mask lane
+is 0 or -1), so a conditional count is a compare and a subtract per vector.
+A select between two invariants of the lanes' own type is a lane.
 
 A loop with accumulators whose body is one small block runs two copies of the
 vector body per iteration (interleaving), each with its own accumulators,
@@ -526,8 +532,12 @@ Only one read-only stream, no stores and no accumulators.
 `src/opt/known_bits.c`. For every integer value, it records which bits are
 known zero and which are known one. The facts come from AND, OR, XOR, NOT,
 ADD and SUB, truncations and extensions, shifts by constants, compares, PHIs
-and selects, and bitcasts between integers of one width. They are solved to a
-fixpoint over a worklist. A value whose bits are all known becomes a constant.
+and selects, bitcasts between integers of one width, and loads from a
+read-only global the module defines (not weak or common) through GEPs that
+step over whole elements of the loaded type: such a load reads one element,
+whatever its indices, so it has the bits every element of the initializer
+shares (up to 4096 elements; a table of nibbles reads values below 16). They
+are solved to a fixpoint over a worklist. A value whose bits are all known becomes a constant.
 For a value that is not fully known:
 - a signed operation whose operand has its sign bit known zero becomes its
   unsigned form: `sext` → `zext`, `sar` → `shr`, `sdiv` by 2^k → `shr` by

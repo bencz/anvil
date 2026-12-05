@@ -12,6 +12,7 @@
 #include "anvil/anvil_internal.h"
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
 /* Shared, target-width-aware evaluator. NULL means unsupported or unsafe to fold. */
 anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *instr, anvil_value_t *left, anvil_value_t *right);
@@ -452,6 +453,18 @@ static inline anvil_value_t *anvil_opt_make_const_float(anvil_ctx_t *ctx,
  *     dominates every use of old_val (the common case when new_val replaces
  *     old_val at a fold/propagate site).
  * ------------------------------------------------------------------------- */
+
+/* An internal global a pass creates, named `name` or, when a symbol of the
+ * module has that name (a pass run again on the same code), `name`.N with
+ * the first N free. */
+static inline anvil_value_t *anvil_opt_add_internal_global(anvil_module_t *mod, const char *name, anvil_type_t *type)
+{
+    char unique[192];
+    snprintf(unique, sizeof(unique), "%s", name);
+    for (unsigned n = 1; anvil_module_lookup_symbol(mod, unique); n++)
+        snprintf(unique, sizeof(unique), "%s.%u", name, n);
+    return type ? anvil_module_add_global(mod, unique, type, ANVIL_LINK_INTERNAL) : NULL;
+}
 
 /* The operand references to `value` in `func`, counted up to `limit`. */
 static inline size_t anvil_opt_count_readers(const anvil_func_t *func, const anvil_value_t *value, size_t limit)

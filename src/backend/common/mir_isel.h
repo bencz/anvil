@@ -70,7 +70,8 @@ bool anvil_mir_isel_writes_zero_extended(anvil_mir_opcode_t op);
  * `dst_bytes` by `sign_extend` needs only a copy: a narrow load of the same
  * signedness already extended it (a printer's loads extend narrow integers
  * by their signedness to `load_bytes`, and zero-extended ones to the whole
- * register), or the value is zero above its width (anvil_mir_isel_zero_extended). */
+ * register), or the value is zero above its width (anvil_mir_isel_zero_extended),
+ * for a sign extension a width below the source's (its sign bit clear). */
 bool anvil_mir_isel_already_extended(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t src, const anvil_mir_vreg_info_t *src_info, int src_bytes,
                                      int dst_bytes, bool sign_extend, int load_bytes);
 

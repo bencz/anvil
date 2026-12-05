@@ -275,7 +275,7 @@ static anvil_pass_result_t rewrite(anvil_func_t *func, table_plan_t *plan)
         char name[160];
         snprintf(name, sizeof(name), "%s.switch.%u.%zu", func->name ? func->name : "f", (unsigned)plan->block->id, p);
         anvil_type_t *array = anvil_type_array(ctx, element, length);
-        anvil_value_t *table = array ? anvil_module_add_global(func->parent, name, array, ANVIL_LINK_INTERNAL) : NULL;
+        anvil_value_t *table = anvil_opt_add_internal_global(func->parent, name, array);
         anvil_value_t *init = table ? anvil_const_array(ctx, element, entries, length) : NULL;
         free(entries);
         anvil_value_t *zero = anvil_opt_make_const_int(ctx, index_type, 0);

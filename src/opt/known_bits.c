@@ -150,6 +150,64 @@ static known_bits_t compare_bits(anvil_op_t op, known_bits_t left, known_bits_t 
     return (known_bits_t){ 0 };
 }
 
+enum { TABLE_ELEMENT_LIMIT = 4096 };
+
+/* Whether every step over `type` is a whole number of `element`s: an
+ * integer of its size, or arrays of them. */
+static bool steps_over(anvil_type_t *type, const anvil_type_t *element)
+{
+    while (type && type->kind == ANVIL_TYPE_ARRAY)
+        type = type->data.array.elem;
+    return type && anvil_type_is_integer(type) && type->size == element->size;
+}
+
+/* Narrows `bits` to those every integer of `init` shares (elements an
+ * aggregate leaves out are zero); false for other content or past the
+ * budget. */
+static bool initializer_bits(const anvil_value_t *init, uint64_t mask, known_bits_t *bits, size_t *budget)
+{
+    if (init->kind == ANVIL_VAL_CONST_INT)
+    {
+        if (!*budget)
+            return false;
+        (*budget)--;
+        bits->zero &= ~init->data.u & mask;
+        bits->one &= init->data.u & mask;
+        return true;
+    }
+    if (init->kind != ANVIL_VAL_CONST_ARRAY || init->type->kind != ANVIL_TYPE_ARRAY)
+        return false;
+    for (size_t element = 0; element < init->data.aggregate.num_elements; element++)
+        if (!initializer_bits(init->data.aggregate.elements[element], mask, bits, budget))
+            return false;
+    if (init->data.aggregate.num_elements < init->type->data.array.count)
+        bits->one = 0;
+    return true;
+}
+
+/* A load from a read-only global this module defines, through GEPs that
+ * step over whole elements of the loaded type: whatever the indices (an
+ * access in bounds), it reads one element, so the bits every element
+ * shares (a table of nibbles reads values below 16). */
+static known_bits_t table_bits(const anvil_instr_t *load, uint64_t mask)
+{
+    known_bits_t unknown = { 0 };
+    const anvil_type_t *type = load->result->type;
+    const anvil_value_t *pointer = load->operands[0];
+    if (load->memory_access.is_volatile)
+        return unknown;
+    for (; pointer->kind == ANVIL_VAL_INSTR && pointer->data.instr->op == ANVIL_OP_GEP; pointer = pointer->data.instr->operands[0])
+        if (!steps_over(pointer->data.instr->aux_type, type))
+            return unknown;
+    if (!anvil_global_is_constant(pointer) || pointer->data.global.is_declaration || !pointer->data.global.init ||
+        pointer->data.global.linkage == ANVIL_LINK_WEAK || pointer->data.global.linkage == ANVIL_LINK_COMMON ||
+        !steps_over(pointer->data.global.init->type, type))
+        return unknown;
+    known_bits_t bits = { .zero = mask, .one = mask };
+    size_t budget = TABLE_ELEMENT_LIMIT;
+    return initializer_bits(pointer->data.global.init, mask, &bits, &budget) ? bits : unknown;
+}
+
 static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_t *facts, const anvil_instr_t *instr)
 {
     known_bits_t unknown = { 0 };
@@ -182,6 +240,8 @@ static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_
     known_bits_t right = instr->num_operands > 1 ? operand_bits(uses, facts, instr->operands[1]) : unknown;
     switch (instr->op)
     {
+        case ANVIL_OP_LOAD:
+            return table_bits(instr, mask);
         case ANVIL_OP_AND:
             return (known_bits_t){ .zero = left.zero | right.zero, .one = left.one & right.one };
         case ANVIL_OP_OR:

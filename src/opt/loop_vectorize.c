@@ -805,6 +805,15 @@ static bool classify_body(lv_plan *plan)
     return plan->element != NULL;
 }
 
+/* A body select of 1 or 0 over integer lanes: the vector copy is a mask
+ * and 1. */
+static bool selects_one(const anvil_value_t *value)
+{
+    const anvil_instr_t *select = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    return select && select->op == ANVIL_OP_SELECT && select->num_operands == 3 && anvil_type_is_integer(select->result->type) &&
+           anvil_opt_is_int_constant(select->operands[1], 1) && anvil_opt_is_int_constant(select->operands[2], 0);
+}
+
 /* zext(compare) in the body, read as select(compare, 1, 0), which lanes
  * take (a counted condition: count += a[i] > 0 is a sum of 0/1 lanes).
  * Recorded in `changed` (room for LV_BODY_LIMIT) so that a loop left
@@ -1640,8 +1649,8 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
                 operands[2] = lane_value(plan, map, preheader, instr->operands[2]);
                 /* A mask is all ones where it holds: choosing 1 or 0 is
                  * the mask and 1, choosing -1 or 0 the mask itself. */
-                bool ones = anvil_opt_is_int_constant(instr->operands[1], 1), all = anvil_opt_is_int_constant(instr->operands[1], -1);
-                if (operands[0] && operands[1] && (ones || all) && anvil_opt_is_int_constant(instr->operands[2], 0) && anvil_type_is_integer(plan->element)) {
+                bool ones = selects_one(instr->result), all = anvil_opt_is_int_constant(instr->operands[1], -1);
+                if (operands[0] && operands[1] && (ones || (all && anvil_opt_is_int_constant(instr->operands[2], 0))) && anvil_type_is_integer(plan->element)) {
                     anvil_instr_t *lanes = operands[0]->kind == ANVIL_VAL_INSTR ? operands[0]->data.instr : NULL;
                     if (lanes && !anvil_types_equal(operands[0]->type, plan->vector))
                         lanes = make(plan, body, ANVIL_OP_BITCAST, plan->vector, operands, 1);
@@ -1662,7 +1671,17 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
             operands[0] = lane_value(plan, map, preheader, instr->operands[0]);
             /* A uniform shift keeps its scalar count. */
             operands[1] = plan->uniform[position] ? instr->operands[1] : lane_value(plan, map, preheader, instr->operands[1]);
-            made = operands[0] && operands[1] ? make(plan, body, instr->op, plan->vector, operands, 2) : NULL;
+            /* x + (mask & 1) is x - mask (a mask lane is 0 or -1). */
+            for (size_t side = 0; instr->op == ANVIL_OP_ADD && side < 2 && operands[0] && operands[1]; side++) {
+                anvil_value_t *bit = operands[side];
+                if (selects_one(instr->operands[side]) && bit->kind == ANVIL_VAL_INSTR && bit->data.instr->op == ANVIL_OP_AND) {
+                    anvil_value_t *difference[] = {operands[1 - side], bit->data.instr->operands[0]};
+                    made = make(plan, body, ANVIL_OP_SUB, plan->vector, difference, 2);
+                    break;
+                }
+            }
+            if (!made)
+                made = operands[0] && operands[1] ? make(plan, body, instr->op, plan->vector, operands, 2) : NULL;
             break;
         case LV_ACCUM: {
             const lv_reduction *reduction = reduction_of(plan, instr);
@@ -2118,7 +2137,7 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
     anvil_type_t *table_type = anvil_type_array(ctx, lane, lanes);
     char name[160];
     snprintf(name, sizeof(name), "%s.lanes.%u", plan->func->name ? plan->func->name : "loop", (unsigned)plan->header->id);
-    anvil_value_t *table = table_type ? anvil_module_add_global(plan->func->parent, name, table_type, ANVIL_LINK_INTERNAL) : NULL;
+    anvil_value_t *table = anvil_opt_add_internal_global(plan->func->parent, name, table_type);
     anvil_value_t *init = table ? anvil_const_array(ctx, lane, numbers, lanes) : NULL;
     if (!may_run || !init || !anvil_global_set_initializer(table, init) || !anvil_global_set_constant(table, true))
         goto done;

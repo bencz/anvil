@@ -55,10 +55,31 @@ static unsigned bit_length(uint64_t value)
     return bits ? bits : 1;
 }
 
+/* The bits an operand may occupy: a non-negative immediate or constant,
+ * or the width of a value defined once (one defined again in a loop may
+ * have grown since); false when unknown. */
+static bool operand_width(const anvil_mir_isel_facts_t *facts, const uint8_t *definitions, anvil_mir_vreg_t vreg, bool has_imm, int64_t imm,
+                          unsigned *width)
+{
+    int64_t value;
+    if (vreg == ANVIL_MIR_NO_VREG && has_imm) {
+        *width = imm >= 0 ? bit_length((uint64_t)imm) : 0;
+        return imm >= 0;
+    }
+    if (vreg == ANVIL_MIR_NO_VREG || vreg >= facts->num_vregs)
+        return false;
+    if (anvil_mir_isel_constant(facts, vreg, &value)) {
+        *width = value >= 0 ? bit_length((uint64_t)value) : 0;
+        return value >= 0;
+    }
+    *width = definitions[vreg] == 1 ? facts->width[vreg] : 0;
+    return *width != 0;
+}
+
 /* Low bits of a GPR vreg's register that can be nonzero, from what its
  * single definition at `index` is (0: unknown). */
 static uint8_t value_width(const anvil_mir_isel_facts_t *facts, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info,
-                           const anvil_mir_vreg_t *copy_of)
+                           const anvil_mir_vreg_t *copy_of, const uint8_t *definitions)
 {
     const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info->def);
     if (!def || def->reg_class != ANVIL_MIR_REG_GPR)
@@ -77,6 +98,24 @@ static uint8_t value_width(const anvil_mir_isel_facts_t *facts, const anvil_mir_
         if (anvil_mir_isel_constant(facts, b, &value) && value >= 0 && (!width || bit_length((uint64_t)value) < width))
             width = bit_length((uint64_t)value);
         return (uint8_t)width;
+    }
+    case ANVIL_MIR_OP_SHL:
+    case ANVIL_MIR_OP_ADD:
+    case ANVIL_MIR_OP_OR:
+    case ANVIL_MIR_OP_XOR: {
+        /* Operands zero above their widths, at least a word wide (narrower
+         * forms may keep a register's upper bits): so is the result, when it
+         * fits the register. */
+        unsigned left, right, width = 0;
+        int64_t count = info->imm;
+        bool counted = b == ANVIL_MIR_NO_VREG ? info->has_imm : anvil_mir_isel_constant(facts, b, &count);
+        if (def->size_bits < 32 || !operand_width(facts, definitions, a, false, 0, &left))
+            return 0;
+        if (info->op == ANVIL_MIR_OP_SHL)
+            width = counted && count >= 0 && count < def->size_bits ? left + (unsigned)count : 0;
+        else if (operand_width(facts, definitions, b, info->has_imm, info->imm, &right))
+            width = (left > right ? left : right) + (info->op == ANVIL_MIR_OP_ADD);
+        return width <= def->size_bits ? (uint8_t)width : 0;
     }
     case ANVIL_MIR_OP_ZEXT:
         return source ? (uint8_t)source->size_bits : 0;
@@ -202,7 +241,6 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
             from->reg_class == to->reg_class && from->size_bits == to->size_bits)
             copy_of[info.def] = source;
     }
-    free(definitions);
 
     /* Known-zero upper bits: the widest over every definition, unknown if
      * any is (in instruction order: an operand defined later is still
@@ -212,12 +250,13 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
         anvil_mir_instr_info_t info;
         if (!anvil_mir_get_instr_info(mir, i, &info) || info.def == ANVIL_MIR_NO_VREG || info.def >= facts->num_vregs)
             continue;
-        uint8_t width = facts->def_op[info.def] == ANVIL_MIR_OP_INVALID ? 0 : value_width(facts, mir, i, &info, copy_of);
+        uint8_t width = facts->def_op[info.def] == ANVIL_MIR_OP_INVALID ? 0 : value_width(facts, mir, i, &info, copy_of, definitions);
         facts->width[info.def] = !seen[info.def] ? width : (width && facts->width[info.def] ? (width > facts->width[info.def] ? width : facts->width[info.def]) : 0);
         seen[info.def] = 1;
     }
     free(seen);
     free(copy_of);
+    free(definitions);
 
     for (size_t i = 0; i < instrs; i++) {
         anvil_mir_instr_info_t info;
@@ -1005,7 +1044,8 @@ bool anvil_mir_isel_already_extended(const anvil_mir_isel_facts_t *facts, anvil_
     if (src_bytes < load_bytes && src_info->is_signed == sign_extend && (!sign_extend || dst_bytes <= load_bytes) &&
         anvil_mir_isel_def_op(facts, src) == ANVIL_MIR_OP_LOAD)
         return true;
-    return !sign_extend && src_bytes <= 4 && anvil_mir_isel_zero_extended(facts, src);
+    /* Zero above a width below the source's: its sign bit is clear too. */
+    return src_bytes <= 4 && anvil_mir_isel_zero_extended(facts, src) && (!sign_extend || facts->width[src] < (unsigned)src_bytes * 8);
 }
 
 bool anvil_mir_isel_writes_zero_extended(anvil_mir_opcode_t op)

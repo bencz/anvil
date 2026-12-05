@@ -367,13 +367,13 @@ static bool run_accumulate_case(const accumulate_case_t *test, size_t allowance,
     return valid;
 }
 
-/* count += a[i] > 0 (a zero extension of the compare): lanes add the
- * mask and 1, on every target with integer lanes; allocation failure
- * leaves valid IR. */
+/* count += a[i] > 0 (a zero extension of the compare): lanes subtract
+ * the mask (all ones where the compare holds), on every target with
+ * integer lanes; allocation failure leaves valid IR. */
 static bool run_count_case(size_t target_index, size_t allowance, bool *completed)
 {
     const target_case_t *target = &targets[target_index];
-    static const char *const masked[] = {"pand", "pand", "and v", "vand", "vand"};
+    static const char *const masked[] = {"psubd", "psubd", "sub v", "vsubuwm", "vsubuwm"};
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch);
     if (target->cpu)
         anvil_ctx_set_cpu(ctx, target->cpu);

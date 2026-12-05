@@ -659,6 +659,58 @@ static void test_loop_table(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* for (i = 0; i < 32; i++) t[i] = (i * i) & 2: every value is 0, so the
+ * table's load folds (its elements share every bit) and the loop then
+ * stores a constant, which it does not tabulate again (the pipeline
+ * converges).  A symbol already named like the table leaves the table
+ * another name. */
+static void test_loop_table_of_one_value(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_type_t *u32 = anvil_type_u32(ctx), *u64 = anvil_type_u64(ctx);
+    anvil_module_t *module = anvil_module_create(ctx, "tables");
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, u32)};
+    anvil_func_t *func = anvil_func_create(module, "zeros", anvil_type_func(ctx, anvil_type_void(ctx), params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    char name[64];
+    snprintf(name, sizeof(name), "zeros.table.%u", (unsigned)header->id);
+    anvil_value_t *decoy = anvil_module_add_global(module, name, u32, ANVIL_LINK_INTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *i = anvil_build_phi(ctx, u64, "i");
+    anvil_build_br_cond(ctx, anvil_build_cmp_ult(ctx, i, anvil_const_u64(ctx, 32), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *narrow = anvil_build_trunc(ctx, i, u32, "narrow");
+    anvil_value_t *value = anvil_build_and(ctx, anvil_build_mul(ctx, narrow, narrow, "square"), anvil_const_u32(ctx, 2), "value");
+    anvil_build_store(ctx, value, anvil_build_gep(ctx, u32, anvil_func_get_param(func, 0), &i, 1, "at"));
+    anvil_value_t *next = anvil_build_add(ctx, i, anvil_const_u64(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(i, anvil_const_u64(ctx, 0), func->entry);
+    anvil_phi_add_incoming(i, next, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+    bool optimized = decoy && anvil_module_optimize(module) == ANVIL_OK;
+    /* Every store stores zero (lanes of zero once vectorized). */
+    size_t stores = 0, zeros = 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (instr->op != ANVIL_OP_STORE)
+                continue;
+            const anvil_value_t *stored = instr->operands[0];
+            if (stored->kind == ANVIL_VAL_INSTR && stored->data.instr->op == ANVIL_OP_SPLAT)
+                stored = stored->data.instr->operands[0];
+            stores++;
+            zeros += stored->kind == ANVIL_VAL_CONST_INT && stored->data.u == 0;
+        }
+    char error[256] = {0};
+    CHECK(optimized && stores && zeros == stores && anvil_func_verify(func, error, sizeof(error)),
+          "a table of one value folds to that constant, and the loop storing it is not tabulated again");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* do { c = *s; *d = c; s++; d++; } while (c): where the index folds into
  * the access and nothing advances its own base (x86), the two pointers
  * share one byte index (base + index accesses, one add, no copy back);
@@ -928,6 +980,7 @@ int main(void)
     test_branching_counter_loop();
     test_lockstep_pointers();
     test_loop_table();
+    test_loop_table_of_one_value();
     test_runtime_unroll();
     test_meeting_indexes();
     test_counted_stream_frees_counter();

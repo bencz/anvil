@@ -60,7 +60,15 @@ arithmetic and bitmask immediates, PowerPC 16-bit D-forms, SystemZ by CPU
 facility), so a folded constant never occupies a register.  A zero extension
 from 32 bits in the same register prints nothing after an operation whose
 32-bit form clears the upper half (`anvil_mir_isel_writes_zero_extended`:
-x86-64 and ARM64).  A shift or mask by a constant read only by another
+x86-64 and ARM64).  The isel facts also bound how many low bits a value
+defined once may occupy (`anvil_mir_isel_zero_extended`: a non-negative
+constant, an AND with one, a ZEXT, a narrow unsigned load, a logical shift
+right; then, for word-wide values whose operands are bounded and defined
+once, a shift left by a constant, an ADD, OR or XOR); an extension of such a
+value is a copy, a sign extension too when the bound is below the source's
+width (its sign bit is clear), so an index `((x & 15) << 4) + (x & 15)` in a
+signed `int` needs no `movslq` (x86-64) or `extsw` (PowerPC); ARM64 folds
+either extension into the address.  A shift or mask by a constant read only by another
 (`anvil_mir_rotate_mask_pair`, `rotate_mask.h`) is one rotate-and-mask where
 its mask is one run of ones the target spells: PowerPC `rlwinm`/`rldicl`/
 `rldicr`/`rldic`, SystemZ `RISBG` (general-instructions extension), ARM64

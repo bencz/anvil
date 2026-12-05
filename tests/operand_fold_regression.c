@@ -802,6 +802,46 @@ static void test_free_zero_extension(void)
     CHECK(free_zero_extension_case(ANVIL_ARCH_ARM64, true), "ARM64: a signed word load (ldrsw x) keeps its zero extension");
 }
 
+/* t[((x & 15) << 4) + (x & 15)] = 0 with a signed 32-bit index: the index
+ * is known non-negative and zero above its bits (masks, shifts and sums of
+ * such values), so its sign extension to the pointer width is a copy; with
+ * t[x + 1] it stays.  (ARM64 folds either extension into the address.) */
+static bool known_index_case(anvil_arch_t arch, bool known, const char *extension)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_module_t *module = anvil_module_create(ctx, "index");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), i32};
+    anvil_func_t *func = anvil_func_create(module, "index", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *x = anvil_func_get_param(func, 1), *index;
+    if (known) {
+        anvil_value_t *low = anvil_build_and(ctx, x, anvil_const_i32(ctx, 15), "low");
+        index = anvil_build_add(ctx, anvil_build_shl(ctx, low, anvil_const_i32(ctx, 4), "row"), low, "index");
+    } else {
+        index = anvil_build_add(ctx, x, anvil_const_i32(ctx, 1), "index");
+    }
+    anvil_build_store(ctx, anvil_const_i32(ctx, 0), anvil_build_gep(ctx, i32, anvil_func_get_param(func, 0), &index, 1, "address"));
+    anvil_build_ret_void(ctx);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && !strstr(assembly, extension) == known;
+    if (!valid && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+static void test_known_index_extension(void)
+{
+    CHECK(known_index_case(ANVIL_ARCH_X86_64, true, "movslq") && known_index_case(ANVIL_ARCH_X86_64, false, "movslq"),
+          "x86-64: a masked, shifted and summed index needs no sign extension; x + 1 does");
+    CHECK(known_index_case(ANVIL_ARCH_PPC64LE, true, "extsw") && known_index_case(ANVIL_ARCH_PPC64LE, false, "extsw"),
+          "PowerPC 64: a masked, shifted and summed index needs no sign extension; x + 1 does");
+}
+
 /* ext(load p) to 64 bits, signed and unsigned, from a byte, a halfword and
  * a word: one load that extends on every 64-bit target (no separate
  * extension). */
@@ -1648,6 +1688,7 @@ int main(void)
     test_range_check();
     test_wide_32bit_immediates();
     test_free_zero_extension();
+    test_known_index_extension();
     test_extending_loads();
     test_constant_stores();
     test_arm64_bitfields();
