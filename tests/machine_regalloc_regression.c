@@ -1360,6 +1360,44 @@ static void test_select_reloads_precede_its_compare(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* A spilled first operand of an operation computed into it reloads into
+ * the result's register: no copy before the two-address form. */
+static void test_reload_into_result_register(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_reload_result");
+    anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t c = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), sum = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t keep[] = {a, b}, operands[] = {c, b}, last[] = {sum, c};
+    /* c, live the longest, is the value spilled. */
+    CHECK(anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, a, 1) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, b, 2) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, c, 3) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, keep, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, keep, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, keep, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_SUB, sum, operands, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, last, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+          "reload-into-result MIR should be valid");
+    int alloc_regs[] = {0, 1};
+    anvil_regalloc_class_config_t alloc_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = alloc_regs, .two_address = true}};
+    CHECK(anvil_regalloc_linear_scan_classes(fn, alloc_configs, 1), "reload-into-result should allocate with a spill");
+    const anvil_regalloc_assignment_t *spilled = anvil_mir_get_assignment(fn, c), *result = anvil_mir_get_assignment(fn, sum);
+    CHECK(spilled && spilled->spilled && result && !result->spilled, "the first operand spills, the difference keeps a register");
+    int scratch_regs[] = {8, 9};
+    anvil_regalloc_class_config_t scratch_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = scratch_regs}};
+    CHECK(anvil_mir_materialize_spills(fn, scratch_configs, 1), "reload-into-result spills materialize");
+    bool into_result = false;
+    for (size_t i = 0; result && i + 1 < anvil_mir_num_instrs(fn); i++) {
+        anvil_mir_instr_info_t info, next;
+        /* A reload, or c's constant materialized again. */
+        if (anvil_mir_get_instr_info(fn, i, &info) && (info.op == ANVIL_MIR_OP_SPILL_LOAD || info.op == ANVIL_MIR_OP_MOV) &&
+            anvil_mir_get_instr_info(fn, i + 1, &next) && next.op == ANVIL_MIR_OP_SUB) {
+            const anvil_regalloc_assignment_t *temp = anvil_mir_get_assignment(fn, info.def);
+            into_result = temp && temp->phys_reg == result->phys_reg;
+        }
+    }
+    CHECK(into_result, "the first operand reloads into the difference's register");
+    anvil_mir_func_destroy(fn);
+}
+
 static void test_split_keeps_return_bundles_contiguous(void)
 {
     char error[192] = { 0 };
@@ -1895,6 +1933,7 @@ int main(void)
     test_two_address_holes_and_commutative_hints();
     test_symbol_addresses_leave_loops();
     test_select_reloads_precede_its_compare();
+    test_reload_into_result_register();
     test_linear_scan_registerless_without_register_list();
     test_machine_ir_tracks_vregs_and_instructions();
     test_strbuf_failure_is_sticky_and_detach_is_atomic();

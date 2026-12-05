@@ -3010,7 +3010,8 @@ static bool mir_bundle_continues(const anvil_mir_func_t *func, size_t index)
              (next->op == ANVIL_MIR_OP_RET_VALUE_PART || next->op == ANVIL_MIR_OP_RET)) ||
             ((current->op == ANVIL_MIR_OP_CALL || current->op == ANVIL_MIR_OP_CALL_RESULT) &&
              next->op == ANVIL_MIR_OP_CALL_RESULT) ||
-            (mir_op_is_compare(current->op) && current->def < func->num_vregs && func->assignments && !func->assignments[current->def].spilled &&
+            (!func->unbundled_selects && mir_op_is_compare(current->op) && current->def < func->num_vregs && func->assignments &&
+             !func->assignments[current->def].spilled &&
              next->op == ANVIL_MIR_OP_SELECT && next->num_uses && next->uses[0] == current->def));
 }
 
@@ -3524,6 +3525,27 @@ static void reload_cache_forget_writes(reload_cache_t *cache, const anvil_mir_fu
         reload_cache_forget_registers(cache, func->vregs[instr->def].reg_class, UINT64_C(1) << func->assignments[instr->def].phys_reg);
 }
 
+/* The register `instr`'s first operand may reload into: its result's,
+ * where it computes into its first operand and the result has a register
+ * of that operand's class and width that no other operand holds; -1. */
+static int mir_result_reload_register(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
+{
+    if (!anvil_mir_op_overwrites_first(instr->op) || instr->def == ANVIL_MIR_NO_VREG || !instr->num_uses || assignment_is_spilled(func, instr->def))
+        return -1;
+    const anvil_mir_vreg_info_t *result = &func->vregs[instr->def], *first = &func->vregs[instr->uses[0]];
+    int reg = func->assignments[instr->def].phys_reg;
+    if (reg < 0 || reg >= 64 || result->reg_class != first->reg_class || result->size_bits != first->size_bits || result->has_fixed_reg ||
+        instr->clobbers[result->reg_class] || instr->scratch[result->reg_class])
+        return -1;
+    for (size_t u = 1; u < instr->num_uses; u++) {
+        anvil_mir_vreg_t use = instr->uses[u];
+        if (use == instr->uses[0] || (!assignment_is_spilled(func, use) && func->vregs[use].reg_class == result->reg_class &&
+                                      func->assignments[use].phys_reg == reg))
+            return -1;
+    }
+    return reg;
+}
+
 bool anvil_mir_materialize_spills(
     anvil_mir_func_t *func,
     const anvil_regalloc_class_config_t *scratch_configs,
@@ -3651,9 +3673,16 @@ bool anvil_mir_materialize_spills(
                 continue;
             }
 
-            ok = next_scratch_phys(scratch_configs, num_scratch_configs,
-                                   info->reg_class, info->size_bits, scratch_taken, &occupancy,
-                                   excluded, bundle_start, i, &phys_reg) &&
+            /* The first operand of an operation computed into it reloads
+             * into the result's register when no other operand holds that
+             * register (the allocator would share it so): no copy before
+             * a two-address form. */
+            int into = u == 0 && num_held == 0 && !mir_bundle_continues(func, i) ? mir_result_reload_register(func, old) : -1;
+            if (into >= 0 && !((scratch_taken[info->reg_class] | excluded[info->reg_class]) >> into & 1))
+                phys_reg = into;
+            ok = (phys_reg >= 0 || next_scratch_phys(scratch_configs, num_scratch_configs,
+                                                     info->reg_class, info->size_bits, scratch_taken, &occupancy,
+                                                     excluded, bundle_start, i, &phys_reg)) &&
                  (temp = add_spill_temp_vreg(func, info->reg_class,
                                              info->size_bits, info->is_signed,
                                              phys_reg)) != ANVIL_MIR_NO_VREG &&
@@ -4252,6 +4281,29 @@ static bool mir_cse_same_operand(const anvil_mir_func_t *func, anvil_mir_vreg_t 
 {
     return x == y || (known[x] == block + 1 && known[y] == block + 1 && constant[x] == constant[y] &&
                       func->vregs[x].size_bits == func->vregs[y].size_bits);
+}
+
+bool anvil_mir_op_overwrites_first(anvil_mir_opcode_t op)
+{
+    switch (op) {
+    case ANVIL_MIR_OP_ADD:
+    case ANVIL_MIR_OP_SUB:
+    case ANVIL_MIR_OP_MUL:
+    case ANVIL_MIR_OP_DIV:
+    case ANVIL_MIR_OP_FDIV:
+    case ANVIL_MIR_OP_AND:
+    case ANVIL_MIR_OP_OR:
+    case ANVIL_MIR_OP_XOR:
+    case ANVIL_MIR_OP_SHL:
+    case ANVIL_MIR_OP_SHR:
+    case ANVIL_MIR_OP_SAR:
+    case ANVIL_MIR_OP_NEG:
+    case ANVIL_MIR_OP_NOT:
+    case ANVIL_MIR_OP_FABS:
+        return true;
+    default:
+        return false;
+    }
 }
 
 bool anvil_mir_op_commutes(anvil_mir_opcode_t op)

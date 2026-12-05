@@ -1012,29 +1012,6 @@ static void add_partner(copy_hint_t *hint, anvil_mir_vreg_t partner)
         hint->partners[hint->num_partners++] = partner;
 }
 
-static bool overwrites_first_operand(anvil_mir_opcode_t op)
-{
-    switch (op) {
-    case ANVIL_MIR_OP_ADD:
-    case ANVIL_MIR_OP_SUB:
-    case ANVIL_MIR_OP_MUL:
-    case ANVIL_MIR_OP_DIV:
-    case ANVIL_MIR_OP_FDIV:
-    case ANVIL_MIR_OP_AND:
-    case ANVIL_MIR_OP_OR:
-    case ANVIL_MIR_OP_XOR:
-    case ANVIL_MIR_OP_SHL:
-    case ANVIL_MIR_OP_SHR:
-    case ANVIL_MIR_OP_SAR:
-    case ANVIL_MIR_OP_NEG:
-    case ANVIL_MIR_OP_NOT:
-    case ANVIL_MIR_OP_FABS:
-        return true;
-    default:
-        return false;
-    }
-}
-
 /* A definition standing for all of each value's (NULL: none, or ones of
  * different kinds): every one a load, or every one an integer compare. */
 static bool same_kind(const anvil_mir_instr_t *a, const anvil_mir_instr_t *b)
@@ -1099,7 +1076,7 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
     }
     for (size_t index = 0; index < func->num_instrs; index++) {
         const anvil_mir_instr_t *instr = &func->instrs[index];
-        if (instr->def != ANVIL_MIR_NO_VREG && instr->num_uses >= 1 && overwrites_first_operand(instr->op)) {
+        if (instr->def != ANVIL_MIR_NO_VREG && instr->num_uses >= 1 && anvil_mir_op_overwrites_first(instr->op)) {
             anvil_mir_vreg_t def = instr->def, first = instr->uses[0];
             const anvil_regalloc_class_config_t *config = config_for_class(configs, num_configs, func->vregs[def].reg_class);
             if (config && config->two_address && func->vregs[first].reg_class == func->vregs[def].reg_class &&
@@ -1685,8 +1662,8 @@ bool anvil_regalloc_linear_scan_classes(anvil_mir_func_t *func, const anvil_rega
     return !changed || linear_scan_classes_once(func, configs, num_configs);
 }
 
-bool anvil_regalloc_allocate(anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs,
-                             const anvil_regalloc_class_config_t *scratch_configs, size_t num_scratch_configs)
+static bool allocate_once(anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs,
+                          const anvil_regalloc_class_config_t *scratch_configs, size_t num_scratch_configs)
 {
     if (!func || !configs || num_configs == 0 || num_configs > ANVIL_MIR_REG_CLASS_COUNT || !scratch_configs ||
         num_scratch_configs > ANVIL_MIR_REG_CLASS_COUNT || !anvil_regalloc_linear_scan_classes(func, configs, num_configs))
@@ -1756,6 +1733,19 @@ bool anvil_regalloc_allocate(anvil_mir_func_t *func, const anvil_regalloc_class_
     for (size_t i = 0; i < num_configs; i++)
         free(registers[i]);
     return ok && allocated;
+}
+
+bool anvil_regalloc_allocate(anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs,
+                             const anvil_regalloc_class_config_t *scratch_configs, size_t num_scratch_configs)
+{
+    if (allocate_once(func, configs, num_configs, scratch_configs, num_scratch_configs))
+        return true;
+    /* The reloads of a compare and its select together may not fit the
+     * scratch registers: apart, they always do (the fusion is lost). */
+    if (!func || func->unbundled_selects)
+        return false;
+    func->unbundled_selects = true;
+    return allocate_once(func, configs, num_configs, scratch_configs, num_scratch_configs);
 }
 
 bool anvil_regalloc_linear_scan(anvil_mir_func_t *func, int num_phys_regs)

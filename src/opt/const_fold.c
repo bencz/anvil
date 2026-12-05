@@ -650,6 +650,26 @@ static bool fold_gep_chain(anvil_ctx_t *ctx, anvil_instr_t *outer)
     return true;
 }
 
+/* bitcast(bitcast x) is one bitcast of x (reinterpretations compose), and
+ * a bitcast to the type its operand has is the operand: a function
+ * pointer passed through them is the function again, so its call is
+ * direct (and may be inlined). */
+static bool fold_bitcast(anvil_instr_t *instr, anvil_value_t **folded)
+{
+    bool changed = false;
+    anvil_value_t *source = instr->operands[0];
+    while (source->kind == ANVIL_VAL_INSTR && source->data.instr->op == ANVIL_OP_BITCAST && source->data.instr->num_operands == 1) {
+        source = source->data.instr->operands[0];
+        instr->operands[0] = source;
+        changed = true;
+    }
+    if (anvil_types_equal(source->type, instr->result->type)) {
+        *folded = source;
+        return true;
+    }
+    return changed;
+}
+
 /* The scalar of `want` an initializer holds at byte `offset`: through
  * array elements, struct fields and a union's member down to a constant of
  * that type (an integer of its size), or a string's byte.  NULL when the
@@ -809,9 +829,13 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                     case ANVIL_OP_TRUNC:
                     case ANVIL_OP_ZEXT:
                     case ANVIL_OP_SEXT:
-                    case ANVIL_OP_BITCAST:
                         folded = anvil_opt_fold_integer(ctx, instr, val, NULL);
                         if (!folded && fold_cast_chain(instr, &folded))
+                            changed = true;
+                        break;
+                    case ANVIL_OP_BITCAST:
+                        folded = anvil_opt_fold_integer(ctx, instr, val, NULL);
+                        if (!folded && fold_bitcast(instr, &folded))
                             changed = true;
                         break;
                     case ANVIL_OP_LOAD:

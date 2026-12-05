@@ -373,6 +373,38 @@ static bool constant_loads(void)
     return valid;
 }
 
+/* bitcast(bitcast x) is one bitcast, a bitcast to its operand's own type
+ * is the operand: a function pointer cast back is the function, so its
+ * call is direct. */
+static bool bitcast_folds(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_module_t *module = anvil_module_create(ctx, "bitcasts");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *byte = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+    anvil_type_t *callee_type = anvil_type_func(ctx, i32, &i32, 1, false);
+    anvil_func_t *callee = anvil_func_create(module, "callee", callee_type, ANVIL_LINK_INTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(callee));
+    anvil_build_ret(ctx, anvil_func_get_param(callee, 0));
+    anvil_func_t *caller = anvil_func_create(module, "caller", anvil_type_func(ctx, i32, &i32, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(caller));
+    anvil_value_t *function = anvil_func_get_value(callee);
+    anvil_value_t *erased = anvil_build_bitcast(ctx, function, byte, "erased");
+    anvil_value_t *restored = anvil_build_bitcast(ctx, erased, function->type, "restored");
+    anvil_value_t *args[] = {anvil_func_get_param(caller, 0)};
+    anvil_value_t *result = NULL;
+    bool valid = anvil_build_call_checked(ctx, restored, args, 1, "call", &result) && result;
+    anvil_build_ret(ctx, result);
+    while (anvil_pass_const_fold(caller) == ANVIL_PASS_RUN_CHANGED)
+        ;
+    anvil_instr_t *call = result ? result->data.instr : NULL;
+    valid &= call && call->operands[0] == function;
+    if (!valid)
+        fprintf(stderr, "bitcast folds: the call is not direct\n");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -384,5 +416,5 @@ int main(void)
         }
     }
 
-    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() && constant_loads() ? 0 : 1;
+    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() && constant_loads() && bitcast_folds() ? 0 : 1;
 }

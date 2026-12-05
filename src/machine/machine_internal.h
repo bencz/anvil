@@ -75,6 +75,10 @@ struct anvil_mir_func {
     size_t num_spills;
     size_t cap_spills;
     size_t num_pinned_spills; /* Explicit interval-split storage survives reallocation. */
+    /* Spill materialization keeps a compare and the select reading it
+     * together (mir_bundle_continues) unless this is set: an allocation
+     * whose reloads do not fit that way retries without. */
+    bool unbundled_selects;
 
     anvil_mir_frame_slot_info_t *frame_slots;
     size_t num_frame_slots;
@@ -87,6 +91,8 @@ struct anvil_mir_func {
 
 bool anvil_mir_valid_vreg(const anvil_mir_func_t *func, anvil_mir_vreg_t vreg);
 bool anvil_mir_prepare_assignments(anvil_mir_func_t *func);
+/* Operations a two-address form computes into their first operand. */
+bool anvil_mir_op_overwrites_first(anvil_mir_opcode_t op);
 int anvil_mir_allocate_spill_slot(anvil_mir_func_t *func,
                                   anvil_mir_reg_class_t reg_class,
                                   uint16_t size_bits);

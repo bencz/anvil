@@ -562,11 +562,16 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   `SPILL_LOAD`/`SPILL_STORE` using the per-target scratch pool, checked per
   bundle (RET_VALUE_PART…RET, CALL…CALL_RESULT, a compare whose result has
   a register with the SELECT right after that reads it, so that reloads never
-  separate a select from the flags it reads) against the scratch registers
+  separate a select from the flags it reads; when an allocation cannot fit
+  its reloads so, it retries once without those select bundles) against the
+  scratch registers
   free there (and not printer scratch of the bundle) before anything is
   rewritten; in a bundle of several instructions the members' results are
-  off limits too (they are written together, before the spill stores). A
-  spilled result reuses its instruction's first reload register; a COPY
+  off limits too (they are written together, before the spill stores). The
+  spilled first operand of an operation computed into it
+  (`anvil_mir_op_overwrites_first`) reloads into the result's register when no
+  other operand holds it, so a two-address form needs no copy. A spilled
+  result reuses its instruction's first reload register; a COPY
   between a register and a spill slot becomes the store or load itself. With
   `printer_declares_writes` on a scratch config (x86), a register keeps
   serving the value it reloaded or stored for later uses in its block until

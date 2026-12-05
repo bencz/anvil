@@ -71,6 +71,7 @@ Evaluates constant expressions at compile time.
 | `sub 10, 10` | `0` |
 | `and 0xFF, 0x0F` | `0x0F` |
 | `load (gep @table, 2)`, `@table` read-only | its initializer's element 2 |
+| `bitcast T (bitcast U x)` | `bitcast T x`, or `x` when `x` has type `T` (a function pointer cast back is the function: its call is direct and may be inlined) |
 
 A load at a constant offset from a read-only global the module defines (not
 weak or common, which another definition could replace), or from a string
