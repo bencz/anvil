@@ -18,6 +18,12 @@
  * another block is recomputed along with it, so that each block's address
  * can absorb its own extension (a target with extending index modes).
  *
+ * Where the CPU multiplies slower than it shifts and subtracts, x * (2^k
+ * - 1) becomes (x << k) - x (decompose_multiplies).  On targets whose
+ * selects take registers only and whose adds of a constant write any
+ * register, an add of a select of two constants adds each constant before
+ * selecting (spread_constant_adds).
+ *
  * Last, narrow signed loads whose sign no reader observes are marked
  * (sign_unobserved) for the backends to load zero-extended.
  */
@@ -398,6 +404,149 @@ static bool remove_dead_functions(anvil_module_t *mod)
     return true;
 }
 
+/* The one instruction reading `value` once, or NULL. */
+static anvil_instr_t *sole_reader(const anvil_func_t *func, const anvil_value_t *value)
+{
+    anvil_instr_t *reader = NULL;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            for (size_t operand = 0; operand < instr->num_operands; operand++)
+                if (instr->operands[operand] == value) {
+                    if (reader)
+                        return NULL;
+                    reader = instr;
+                }
+    return reader;
+}
+
+/* x * (2^k - 1), k >= 3, becomes (x << k) - x where the CPU runs a shift
+ * and a subtract sooner than a multiply (anvil_ctx_shift_subtract_multiplies),
+ * for values in one register.  A product read only by an add of c in its
+ * own block (not a loop the product was hoisted out of) becomes (c - x) +
+ * (x << k), unless c is a constant (which the add takes in place) or a PHI
+ * (a recurrence through c would take one step more): x reaches the sum in
+ * two steps instead of three (a hash's h * 31 + byte), and a target with
+ * shifted operands adds the shift in place.  False only on allocation
+ * failure, the rewrites made before it kept. */
+static bool decompose_multiplies(anvil_func_t *func)
+{
+    anvil_ctx_t *ctx = func->parent ? func->parent->ctx : NULL;
+    const anvil_arch_info_t *arch = ctx ? anvil_ctx_get_arch_info(ctx) : NULL;
+    if (!arch || !anvil_ctx_shift_subtract_multiplies(ctx))
+        return true;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first, *next; instr; instr = next) {
+            next = instr->next;
+            anvil_type_t *type = instr->result ? instr->result->type : NULL;
+            if (instr->op != ANVIL_OP_MUL || instr->num_operands != 2 || !type || !anvil_type_is_integer(type) || type->size < 4 ||
+                type->size > (size_t)arch->word_size || instr->operands[1]->kind != ANVIL_VAL_CONST_INT)
+                continue;
+            unsigned bits = (unsigned)type->size * 8;
+            uint64_t mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+            uint64_t factor = (uint64_t)instr->operands[1]->data.i & mask;
+            int shift = 0;
+            if (factor < 7 || factor == mask || !anvil_opt_power_of_two_bits(factor + 1, &shift))
+                continue;
+            anvil_value_t *x = instr->operands[0];
+            anvil_instr_t *reader = sole_reader(func, instr->result);
+            size_t side = reader && reader->num_operands == 2 && reader->operands[1] == instr->result;
+            bool beside = reader && reader->op == ANVIL_OP_ADD && reader->num_operands == 2 && reader->parent == instr->parent;
+            anvil_value_t *addend = beside ? reader->operands[1 - side] : NULL;
+            if (addend && (addend->kind == ANVIL_VAL_CONST_INT || (addend->kind == ANVIL_VAL_INSTR && addend->data.instr->op == ANVIL_OP_PHI)))
+                addend = NULL;
+            anvil_instr_t *shifted = anvil_opt_make_binary(ctx, ANVIL_OP_SHL, type, x, anvil_opt_make_const_int(ctx, type, shift), "shifted");
+            anvil_instr_t *difference = shifted ? anvil_opt_make_binary(ctx, ANVIL_OP_SUB, type, addend ? addend : shifted->result, x, "less") : NULL;
+            if (!difference)
+                return false;
+            if (addend) {
+                anvil_opt_insert_before(reader, difference);
+                anvil_opt_insert_before(reader, shifted);
+                reader->operands[0] = difference->result;
+                reader->operands[1] = shifted->result;
+                reader->no_wrap = false;
+            } else {
+                anvil_opt_insert_before(instr, shifted);
+                anvil_opt_insert_before(instr, difference);
+                anvil_opt_replace_uses_in_func(func, instr->result, difference->result);
+            }
+            anvil_opt_erase_instr(instr);
+        }
+    }
+    return true;
+}
+
+/* The select of two integer constants in `instr`'s block (not one hoisted
+ * out of its loop) that operand `side` of add or subtract `instr` reads
+ * (the subtract reading it second), directly or
+ * through a bitcast between integers of one size, when nothing else reads
+ * the select or the bitcast (*cast: the bitcast, or NULL); NULL otherwise. */
+static anvil_instr_t *constant_select_operand(const anvil_func_t *func, const anvil_instr_t *instr, size_t side, anvil_instr_t **cast)
+{
+    const anvil_value_t *operand = instr->operands[side];
+    anvil_instr_t *select = operand->kind == ANVIL_VAL_INSTR ? operand->data.instr : NULL;
+    *cast = NULL;
+    if (select && select->op == ANVIL_OP_BITCAST && select->num_operands == 1 && select->operands[0]->kind == ANVIL_VAL_INSTR &&
+        anvil_type_is_integer(select->operands[0]->type) && select->operands[0]->type->size == operand->type->size) {
+        if (anvil_opt_count_readers(func, select->result, 2) != 1)
+            return NULL;
+        *cast = select;
+        select = select->operands[0]->data.instr;
+    }
+    if (!select || select->op != ANVIL_OP_SELECT || select->num_operands != 3 || (instr->op == ANVIL_OP_SUB && side == 0) || select->parent != instr->parent ||
+        select->operands[1]->kind != ANVIL_VAL_CONST_INT || select->operands[2]->kind != ANVIL_VAL_CONST_INT)
+        return NULL;
+    return anvil_opt_count_readers(func, select->result, 2) == 1 ? select : NULL;
+}
+
+/* x + (c ? k1 : k2) becomes c ? x + k1 : x + k2, and x - (c ? k1 : k2)
+ * c ? x + -k1 : x + -k2, where the CPU's selects and adds make it no
+ * dearer (anvil_ctx_select_spreads_constant_adds), for values in one
+ * register; an arm of 0 is x itself.  False only on allocation failure, the
+ * rewrites made before it kept. */
+static bool spread_constant_adds(anvil_func_t *func)
+{
+    anvil_ctx_t *ctx = func->parent ? func->parent->ctx : NULL;
+    const anvil_arch_info_t *arch = ctx ? anvil_ctx_get_arch_info(ctx) : NULL;
+    if (!arch || !anvil_ctx_select_spreads_constant_adds(ctx))
+        return true;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first, *next; instr; instr = next) {
+            next = instr->next;
+            anvil_type_t *type = instr->result ? instr->result->type : NULL;
+            if ((instr->op != ANVIL_OP_ADD && instr->op != ANVIL_OP_SUB) || instr->num_operands != 2 || !type || !anvil_type_is_integer(type) ||
+                type->size > (size_t)arch->word_size)
+                continue;
+            anvil_instr_t *cast;
+            size_t side = constant_select_operand(func, instr, 0, &cast) ? 0 : 1;
+            anvil_instr_t *select = constant_select_operand(func, instr, side, &cast);
+            if (!select)
+                continue;
+            anvil_value_t *other = instr->operands[1 - side];
+            int64_t sign = instr->op == ANVIL_OP_SUB ? -1 : 1;
+            anvil_value_t *then_constant = anvil_opt_make_const_int(ctx, type, (int64_t)((uint64_t)sign * (uint64_t)select->operands[1]->data.i));
+            anvil_value_t *else_constant = anvil_opt_make_const_int(ctx, type, (int64_t)((uint64_t)sign * (uint64_t)select->operands[2]->data.i));
+            anvil_instr_t *then_add = anvil_opt_is_zero(then_constant) ? NULL : anvil_opt_make_binary(ctx, ANVIL_OP_ADD, type, other, then_constant, "spread");
+            anvil_instr_t *else_add = anvil_opt_is_zero(else_constant) ? NULL : anvil_opt_make_binary(ctx, ANVIL_OP_ADD, type, other, else_constant, "spread");
+            bool made = (then_add || anvil_opt_is_zero(then_constant)) && (else_add || anvil_opt_is_zero(else_constant));
+            anvil_instr_t *spread = made ? anvil_opt_make_instr(ctx, ANVIL_OP_SELECT, type, select->operands[0], then_add ? then_add->result : other, "spread")
+                                         : NULL;
+            if (!spread || !anvil_instr_add_operand(spread, else_add ? else_add->result : other))
+                return false;
+            if (then_add)
+                anvil_opt_insert_before(instr, then_add);
+            if (else_add)
+                anvil_opt_insert_before(instr, else_add);
+            anvil_opt_insert_before(instr, spread);
+            anvil_opt_replace_uses_in_func(func, instr->result, spread->result);
+            anvil_opt_erase_instr(instr);
+            if (cast)
+                anvil_opt_erase_instr(cast);
+            anvil_opt_erase_instr(select);
+        }
+    }
+    return true;
+}
+
 bool anvil_opt_prepare_codegen(anvil_module_t *mod)
 {
     if (!mod)
@@ -409,7 +558,8 @@ bool anvil_opt_prepare_codegen(anvil_module_t *mod)
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
         if (func->is_declaration)
             continue;
-        if (anvil_opt_loop_strength_late(func) == ANVIL_PASS_RUN_ERROR || !sink_addresses(func))
+        if (anvil_opt_loop_strength_late(func) == ANVIL_PASS_RUN_ERROR || !sink_addresses(func) || !decompose_multiplies(func) ||
+            !spread_constant_adds(func))
             return false;
         mark_sign_unobserved(func);
     }

@@ -231,6 +231,7 @@ void anvil_ppc_backend_reset(anvil_backend_t *be);
 anvil_error_t anvil_ppc_backend_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len);
 anvil_error_t anvil_ppc_backend_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len);
 bool anvil_ppc_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type);
+bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be);
 unsigned anvil_ppc_backend_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 /* VSX/AltiVec vector instructions (ppc_vector.c). */
 extern const anvil_vector_isa_t ppc_vector_isa[];
@@ -248,6 +249,7 @@ size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc);
     .get_arch_info = anvil_backend_arch_info,                   \
     .atomic_is_lock_free = anvil_ppc_backend_atomic_is_lock_free,   \
     .vector_operation_cost = anvil_ppc_backend_vector_operation_cost, \
+    .shift_subtract_multiplies = anvil_ppc_backend_shift_subtract_multiplies, \
     .build_va_arg = anvil_ppc_backend_build_va_arg,                 \
     .reloc_model_supported = anvil_ppc_backend_reloc_model_supported, \
     .build_va_copy = anvil_ppc_backend_build_va_copy,               \

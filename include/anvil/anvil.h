@@ -1122,6 +1122,15 @@ typedef struct anvil_backend_ops {
      * index scaled by the access's size where the target scales indexes
      * (NULL: no such form). */
     bool (*indexed_displacement)(anvil_backend_t *be, int64_t displacement, size_t access_bytes);
+    /* Whether, on the current CPU, x * (2^k - 1) runs sooner as a shift
+     * and a subtract, (x << k) - x, than as one multiply (NULL: never). */
+    bool (*shift_subtract_multiplies)(anvil_backend_t *be);
+    /* Whether, on the current CPU, a select copies one arm into its result
+     * and moves the other in conditionally, both from registers, while an
+     * add of a constant writes any register in one instruction: x + (c ?
+     * k1 : k2) then costs no more as c ? x + k1 : x + k2, which holds no
+     * constant in a register (NULL: never). */
+    bool (*select_spreads_constant_adds)(anvil_backend_t *be);
 } anvil_backend_ops_t;
 
 /* Register a custom backend */

@@ -47,6 +47,11 @@ static inline bool systemz_displacement_fits(int64_t disp, anvil_cpu_features_t 
 /* anvil_backend_ops_t.indexed_displacement: D(X,B) on the context's CPU
  * (the index unscaled); vector accesses (VRX) take only the short form. */
 bool anvil_systemz_indexed_displacement(anvil_backend_t *be, int64_t displacement, size_t access_bytes);
+/* anvil_backend_ops_t.select_spreads_constant_adds: a select copies one arm
+ * and loads the other on condition (LOCGR, or a branch around a copy),
+ * and with the distinct-operands facility (z196) an add of a constant
+ * writes another register in one AHIK; without it the add needs a copy. */
+bool anvil_systemz_select_spreads_constant_adds(anvil_backend_t *be);
 
 /* BRCT decrements and tests 32 bits (BRCTG 64): a narrower counter would
  * count modulo 2^32, not its own width. */
@@ -185,7 +190,8 @@ anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func
     .build_va_arg = anvil_systemz_build_va_arg,                                    \
     .build_va_copy = anvil_systemz_build_va_copy,                                  \
     .build_va_copy_into = anvil_systemz_build_va_copy_into,                        \
-    .indexed_displacement = anvil_systemz_indexed_displacement
+    .indexed_displacement = anvil_systemz_indexed_displacement,                    \
+    .select_spreads_constant_adds = anvil_systemz_select_spreads_constant_adds
 
 extern const anvil_mainframe_target_desc_t s370_target_desc;
 extern const anvil_mainframe_target_desc_t s370_xa_target_desc;

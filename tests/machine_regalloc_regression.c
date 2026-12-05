@@ -785,6 +785,60 @@ static void test_address_offset_joins_displacement(void)
     }
 }
 
+/* store a to base + (i << 1) and b to a copy of that address + 1 (CSE
+ * merging the address arithmetic of out[2 * i] and out[2 * i + 1]).  Where
+ * the indexed form takes the displacement both stores read base + i * 2
+ * and the shift, the add and the copy go; where it takes none, neither
+ * store folds (folding one would keep the arithmetic for the other); a
+ * constant added and shared through a copy stays the address the stores
+ * displace, not an index register. */
+static void test_address_folds_through_copies(void)
+{
+    for (int shape = 0; shape < 3; shape++) {
+        bool constant = shape == 2;
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_address_copy");
+        anvil_mir_vreg_t base = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), index = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t amount = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), scaled = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t address = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), copy = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t shl_uses[] = { index, amount }, add_uses[] = { base, scaled }, copy_uses[] = { address };
+        anvil_mir_vreg_t first[] = { a, address }, second[] = { b, copy };
+        bool built = anvil_mir_set_fixed_reg(fn, base, 0) && anvil_mir_set_live_in(fn, base, true) && anvil_mir_set_fixed_reg(fn, index, 1) &&
+                     anvil_mir_set_live_in(fn, index, true) && anvil_mir_set_fixed_reg(fn, a, 2) && anvil_mir_set_live_in(fn, a, true) &&
+                     anvil_mir_set_fixed_reg(fn, b, 3) && anvil_mir_set_live_in(fn, b, true) &&
+                     anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, amount, constant ? 16 : 1);
+        if (constant)
+            add_uses[1] = amount;
+        else
+            built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SHL, scaled, shl_uses, 2);
+        built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, address, add_uses, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_COPY, copy, copy_uses, 1) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, first, 2) &&
+                anvil_mir_add_instr_imm_uses(fn, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, second, 2, 1) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        CHECK(built, "stores through an address and its copy should build");
+        CHECK(anvil_mir_fold_address_arithmetic(fn, shape == 1 ? no_displacement_mode : any_scale_mode, NULL), "address folding should run");
+        char error[192] = { 0 };
+        CHECK(anvil_mir_verify(fn, error, sizeof(error)), "folded MachineIR should verify");
+        size_t folded = 0, arithmetic = 0;
+        for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+            anvil_mir_instr_info_t info;
+            if (!anvil_mir_get_instr_info(fn, i, &info))
+                continue;
+            folded += info.op == ANVIL_MIR_OP_STORE && info.index_scale == 2 && anvil_mir_get_instr_use(fn, i, 1) == base &&
+                      anvil_mir_get_instr_use(fn, i, 2) == index;
+            folded += info.op == ANVIL_MIR_OP_STORE && info.index_scale == 1;
+            arithmetic += info.op == ANVIL_MIR_OP_SHL || info.op == ANVIL_MIR_OP_ADD || info.op == ANVIL_MIR_OP_COPY;
+        }
+        if (shape == 0)
+            CHECK(folded == 2 && arithmetic == 0, "both stores read base + index * 2 and the arithmetic goes");
+        else if (shape == 1)
+            CHECK(folded == 0 && arithmetic == 3, "with no displacement in the indexed form neither store folds");
+        else
+            CHECK(folded == 0 && arithmetic == 2, "a constant shared through a copy stays the stores' address");
+        anvil_mir_func_destroy(fn);
+    }
+}
+
 static void test_local_cse_reuses_pure_values_until_redefinition(void)
 {
     for (int redefine = 0; redefine < 2; redefine++) {
@@ -1956,6 +2010,7 @@ int main(void)
     test_block_constants_merge();
     test_dead_values_removed();
     test_address_offset_joins_displacement();
+    test_address_folds_through_copies();
     test_address_folding_absorbs_index_extension();
     test_shared_scaled_index_folds_after_cse();
     test_loop_tests_rotate_and_phi_copies_retarget();

@@ -629,6 +629,17 @@ bool anvil_ctx_indexed_displacement(anvil_ctx_t *ctx, int64_t displacement, size
            ctx->backend->ops->indexed_displacement(ctx->backend, displacement, access_bytes);
 }
 
+bool anvil_ctx_shift_subtract_multiplies(anvil_ctx_t *ctx)
+{
+    return ctx && ctx->backend && ctx->backend->ops->shift_subtract_multiplies && ctx->backend->ops->shift_subtract_multiplies(ctx->backend);
+}
+
+bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx)
+{
+    return ctx && ctx->backend && ctx->backend->ops->select_spreads_constant_adds &&
+           ctx->backend->ops->select_spreads_constant_adds(ctx->backend);
+}
+
 bool anvil_cc_resolve(const anvil_ctx_t *ctx, anvil_cc_t requested,
                       anvil_cc_t *effective)
 {

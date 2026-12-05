@@ -25,4 +25,21 @@ static inline bool x86_indexed_displacement(anvil_backend_t *be, int64_t displac
     return x86_address_mode(NULL, 1, displacement, 0, ANVIL_MIR_INDEX_PLAIN);
 }
 
+/* anvil_backend_ops_t.shift_subtract_multiplies: imul takes at least three
+ * cycles on every x86 core, a copy, shl and sub two. */
+static inline bool x86_shift_subtract_multiplies(anvil_backend_t *be)
+{
+    (void)be;
+    return true;
+}
+
+/* anvil_backend_ops_t.select_spreads_constant_adds: a select is a mov and
+ * a cmov (no immediate form), or before the P6 a branch around a mov, and
+ * an add of a constant into another register one lea. */
+static inline bool x86_select_spreads_constant_adds(anvil_backend_t *be)
+{
+    (void)be;
+    return true;
+}
+
 #endif

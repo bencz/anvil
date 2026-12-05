@@ -194,6 +194,14 @@ bool anvil_ppc_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *ty
     return desc && anvil_atomic_type_valid(type) && type->size <= desc->word_size;
 }
 
+/* POWER8 and later cores (those with its vector facility) multiply in four
+ * or more cycles and shift or subtract in one or two; earlier cores keep
+ * mulli. */
+bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be)
+{
+    return be && (anvil_ctx_get_cpu_features(be->ctx) & ANVIL_FEATURE_PPC_POWER8_VEC) != 0;
+}
+
 anvil_value_t *anvil_ppc_backend_build_va_arg(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name)
 {
     const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);

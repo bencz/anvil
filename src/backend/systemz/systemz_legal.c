@@ -109,6 +109,11 @@ bool anvil_systemz_indexed_displacement(anvil_backend_t *be, int64_t displacemen
                                                  : systemz_displacement_fits(displacement, anvil_ctx_get_cpu_features(be->ctx));
 }
 
+bool anvil_systemz_select_spreads_constant_adds(anvil_backend_t *be)
+{
+    return be && be->ctx && (anvil_ctx_get_cpu_features(be->ctx) & ANVIL_FEATURE_ZARCH_DISTINCT);
+}
+
 /* D(X,B): base + index + a displacement (systemz_displacement_fits for
  * the CPU features of the function `user` is). */
 static bool systemz_address_mode(void *user, unsigned scale, int64_t disp, uint16_t access_bits, anvil_mir_index_extend_t extend)

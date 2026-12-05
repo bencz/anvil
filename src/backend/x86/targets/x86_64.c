@@ -77,4 +77,6 @@ const anvil_backend_ops_t anvil_backend_x86_64 = {
     .reloc_model_supported = x64_reloc_model_supported,
     .default_reloc_model = x64_default_reloc_model,
     .indexed_displacement = x86_indexed_displacement,
+    .shift_subtract_multiplies = x86_shift_subtract_multiplies,
+    .select_spreads_constant_adds = x86_select_spreads_constant_adds,
 };

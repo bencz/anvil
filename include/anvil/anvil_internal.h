@@ -552,6 +552,10 @@ anvil_type_t *anvil_sem_callee_func_type(const anvil_value_t *callee);
 anvil_cc_t anvil_ctx_local_call_convention(anvil_ctx_t *ctx);
 /* anvil_backend_ops_t.indexed_displacement for the context's target. */
 bool anvil_ctx_indexed_displacement(anvil_ctx_t *ctx, int64_t displacement, size_t access_bytes);
+/* anvil_backend_ops_t.shift_subtract_multiplies for the context's CPU. */
+bool anvil_ctx_shift_subtract_multiplies(anvil_ctx_t *ctx);
+/* anvil_backend_ops_t.select_spreads_constant_adds for the context's CPU. */
+bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx);
 /* Takes `func` out of `mod` (its list and symbol table); the context still
  * owns and frees it.  For a function nothing in the module refers to. */
 bool anvil_module_unlink_func(anvil_module_t *mod, anvil_func_t *func);

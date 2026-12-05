@@ -1100,6 +1100,20 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
             }
             continue;
         }
+        /* A select on a two-address class copies one arm into its result
+         * and moves the other in conditionally (either way round): an arm's
+         * register saves the copy. */
+        if (instr->op == ANVIL_MIR_OP_SELECT && instr->def != ANVIL_MIR_NO_VREG && instr->num_uses == 3) {
+            anvil_mir_vreg_t def = instr->def;
+            const anvil_regalloc_class_config_t *config = config_for_class(configs, num_configs, func->vregs[def].reg_class);
+            for (size_t arm = 3; config && config->two_address && !func->vregs[def].has_fixed_reg && arm-- > 1;) {
+                anvil_mir_vreg_t value = instr->uses[arm];
+                if (func->vregs[value].reg_class != func->vregs[def].reg_class || func->vregs[value].registerless)
+                    continue;
+                add_partner(&hints[def], value);
+            }
+            continue;
+        }
         /* A fused multiply-add's result prefers the addend's register:
          * accumulating forms write the addend, so the printer needs no copy
          * into the destination (four-operand forms take any register). */
@@ -1512,6 +1526,14 @@ static bool linear_scan_classes_once(
                         free_reg = func->assignments[partner].phys_reg;
                 }
             }
+            /* The fixed register of the two-address result this value, its
+             * first operand, becomes (a result returned): no copy into it
+             * afterwards. */
+            anvil_mir_vreg_t successor = hint->successor;
+            if (free_reg < 0 && successor != ANVIL_MIR_NO_VREG && hints[successor].fixed >= 0 && hints[successor].num_partners &&
+                hints[successor].partners[0] == current && func->vregs[successor].reg_class == reg_class &&
+                phys_reg_available(func, active, num_active, &segments, config, &clobbers, current_interval, hints[successor].fixed))
+                free_reg = hints[successor].fixed;
         }
         if (free_reg < 0) {
             anvil_mir_vreg_t avoid = hints ? hints[current].avoid : ANVIL_MIR_NO_VREG;

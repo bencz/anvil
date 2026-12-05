@@ -92,7 +92,10 @@ constant runs without the multiplier where `anvil_mir_isel_mul_form` says
 how: by 2^k a shift on every target; by 2^k + 1, x + (x << k), one `lea`
 (scales 2, 4, 8) on x86 and one `add` of a shifted register on ARM64, while
 PowerPC (`mulli`) and SystemZ (`MHI`/`MGHI`) keep their one-instruction
-multiply.  A product of two registers read only by an add, or subtracted from
+multiply; by 2^k - 1 (k >= 3), codegen preparation writes (x << k) - x
+(below).  On 32-bit targets a 64-bit multiply by a
+constant whose high word is zero, or the low word's sign, multiplies no
+cross term by that word (`pair_origin`).  A product of two registers read only by an add, or subtracted from
 another value, shortly after is one multiply-add where the target has it
 (`anvil_mir_isel_multiply_add`; ARM64 `madd`/`msub`, PowerPC `maddld` with
 `ANVIL_FEATURE_PPC_ISA300`, which has no subtracting form; one product pending
@@ -448,6 +451,24 @@ through in other blocks than its own is recomputed in each of them, an
 integer extension of its index and a base GEP only it reads (an address
 split in two) along with it, so the per-block address folding below
 reaches every access; a base other addresses share stays one register.
+Where the CPU runs a shift and a subtract sooner than a multiply
+(`anvil_backend_ops_t.shift_subtract_multiplies`, through
+`anvil_ctx_shift_subtract_multiplies`: every x86 core, whose `imul` takes
+three cycles or more; ARM64; POWER8 and later, while earlier PowerPC keeps
+`mulli` and SystemZ `MHI`), x * (2^k - 1) with k >= 3 becomes (x << k) - x,
+and a product read only by an add of a value c that is neither a constant
+nor a PHI becomes (c - x) + (x << k): x reaches the sum in two steps, not
+three (a hash's `h * 31 + byte`), and ARM64 adds the shift in place
+(`sub w10, w10, w0; add w0, w10, w0, lsl #5`).
+Where the CPU's select copies one arm and moves the other in from a
+register while an add of a constant writes any register in one instruction
+(`anvil_backend_ops_t.select_spreads_constant_adds`: x86's `mov`/`cmov` and
+`lea`; SystemZ's `LOCGR` or branch around a copy, and `AHIK` from the
+distinct-operands facility, z196), x + (c ? k1 : k2) becomes c ? x + k1 :
+x + k2 (a subtract adds the negated constants), so no constant occupies a
+register: `leal 48(%ecx), %eax; leal 87(%ecx), %edx; cmovgl %edx, %eax`.
+ARM64's `csel` and PowerPC's `isel` read both arms in place, so there the
+constants stay (hoisted out of loops) and the add follows the select.
 
 Every backend listed above lowers source IR into target MachineIR and then runs
 the shared pipeline, one driver for all (`anvil_mir_allocate`,
@@ -534,7 +555,15 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   `[base, index, lsl #log2(size)]` (a 32-bit index extended in place:
   `sxtw`/`uxtw`, `index_extend`), PowerPC X-form, SystemZ `D(X,B)`. Targets without the hook never see indexed accesses. A base that is another value plus a constant, read only there, gives
   the constant to the displacement where the indexed form takes one (x86,
-  SystemZ; the ARM64 and PowerPC indexed forms take none).
+  SystemZ; the ARM64 and PowerPC indexed forms take none). An access
+  through a copy of the address (CSE merged the arithmetic of `out[2 * i]`
+  and `out[2 * i + 1]`) counts as an access of what it copies, and the copy
+  goes with the arithmetic; an address that adds a constant and is shared
+  through copies keeps it (the accesses displace the register; an index
+  holding the constant would cost a register and SystemZ's `MVHI`). An
+  address folds into all of its accesses or none: one whose displacement
+  the indexed form cannot take (ARM64, PowerPC) keeps the arithmetic, and
+  folding the others would only keep base and index live beside it.
 - **Call clobbers**: every CALL (and every instruction the printer expands into
   a helper call) carries the ABI's caller-saved set as a per-instruction
   clobber mask; the allocator keeps values that cross it out of those
@@ -577,9 +606,13 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   8`, say) may take its register. Copy hints try up to four partners and
   their partners. In a two-address class a result prefers its first
   operand's register, then, for an integer operation that commutes, its
-  second operand's (the printers swap the operands); a value whose register
+  second operand's (the printers swap the operands); a select's result
+  either arm's (the printers move the other in under the condition or its
+  complement); a value whose register
   such a result wants prefers, among the free registers, one that survives
-  that result's clobbers too. `narrow_bits`/`narrow_regs` keep small
+  that result's clobbers too, and, when it is the result's first operand,
+  the register the result is fixed to (a returned value: `movl %edi, %eax;
+  shll $4, %eax; subl %edi, %eax` with no copy after). `narrow_bits`/`narrow_regs` keep small
   values in the registers that have a form of their width (i386: bytes and
   booleans in EAX-EDX); reloads follow the same rule.
 - **Spill materialization** (`anvil_mir_materialize_spills`): inserts
@@ -714,8 +747,11 @@ value, is a hook of `anvil_backend_ops_t` instead:
 `vector_operation_cost` (lane operations per CPU features),
 `indexed_displacement` (whether base + index + a given displacement is one
 access: x86 any disp32; SystemZ D(X,B) with 12 bits, or signed 20 with the
-long-displacement facility; ARM64 and PowerPC have no such form) and
-`local_call_convention`.
+long-displacement facility; ARM64 and PowerPC have no such form),
+`local_call_convention`, `shift_subtract_multiplies` (whether x * (2^k - 1)
+runs sooner as (x << k) - x: x86, ARM64, PowerPC with the POWER8 vector
+facility as the mark of a POWER8 or later core) and
+`select_spreads_constant_adds` (x86; SystemZ with distinct operands).
 
 ## Implementing a New Backend
 

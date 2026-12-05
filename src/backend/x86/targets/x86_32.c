@@ -78,5 +78,7 @@ const anvil_backend_ops_t anvil_backend_x86 = {
     .vector_operation_cost = x86_operation_cost,
     .local_call_convention = x86_local_call_convention,
     .indexed_displacement = x86_indexed_displacement,
+    .shift_subtract_multiplies = x86_shift_subtract_multiplies,
+    .select_spreads_constant_adds = x86_select_spreads_constant_adds,
     .abi_support = (1u << ANVIL_ABI_SYSV) | (1u << ANVIL_ABI_DARWIN) | (1u << ANVIL_ABI_WIN64)
 };

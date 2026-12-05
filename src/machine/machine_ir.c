@@ -4059,6 +4059,61 @@ static bool mir_address_offset(const anvil_mir_func_t *func, const mir_address_f
     return true;
 }
 
+/* The address a copy in `block` repeats: the copy's single-definition
+ * source when defined earlier in that block (the source otherwise
+ * `value` itself). */
+static anvil_mir_vreg_t mir_address_copied(const anvil_mir_func_t *func, const mir_address_facts_t *facts, anvil_mir_vreg_t value,
+                                           anvil_mir_block_t block)
+{
+    if (!mir_address_single(func, facts, value))
+        return value;
+    size_t copy_at = facts->def_at[value];
+    const anvil_mir_instr_t *copy = &func->instrs[copy_at];
+    if (copy->op != ANVIL_MIR_OP_COPY || copy->num_uses != 1 || copy->block != block)
+        return value;
+    anvil_mir_vreg_t source = copy->uses[0];
+    if (!mir_address_single(func, facts, source) || facts->def_at[source] >= copy_at || func->instrs[facts->def_at[source]].block != block ||
+        func->vregs[source].size_bits != func->vregs[value].size_bits || func->vregs[source].reg_class != func->vregs[value].reg_class)
+        return value;
+    return source;
+}
+
+/* What the accesses through `value` in `block` read: through copies, the
+ * address they copy while every reader of that address is an access or
+ * such a copy. */
+static anvil_mir_vreg_t mir_address_root(const anvil_mir_func_t *func, const mir_address_facts_t *facts, const size_t *accesses, anvil_mir_vreg_t value,
+                                         anvil_mir_block_t block)
+{
+    for (anvil_mir_vreg_t copied = mir_address_copied(func, facts, value, block); copied != value && facts->uses[copied] == accesses[copied];
+         copied = mir_address_copied(func, facts, value, block))
+        value = copied;
+    return value;
+}
+
+/* Whether every access of `address` (directly or through copies) takes
+ * base + index * scale at its own displacement, base and index read at
+ * `from` and not redefined before the access. */
+static bool mir_address_all_take(const anvil_mir_func_t *func, const mir_address_facts_t *facts, const size_t *accesses, anvil_mir_address_mode_fn legal,
+                                 void *user, anvil_mir_vreg_t address, anvil_mir_vreg_t base, anvil_mir_vreg_t index, unsigned scale,
+                                 anvil_mir_index_extend_t extend, size_t from)
+{
+    anvil_mir_block_t block = func->instrs[facts->def_at[address]].block;
+    size_t end = func->blocks[block].first_instr + func->blocks[block].num_instrs;
+    bool redefined = false;
+    for (size_t j = from + 1; j < end && j < func->num_instrs; j++) {
+        const anvil_mir_instr_t *access = &func->instrs[j];
+        size_t pointer = access->op == ANVIL_MIR_OP_LOAD ? 0 : 1;
+        if ((access->op == ANVIL_MIR_OP_LOAD || access->op == ANVIL_MIR_OP_STORE) && !access->index_scale && access->num_uses == pointer + 1 &&
+            mir_address_single(func, facts, access->uses[pointer]) && mir_address_root(func, facts, accesses, access->uses[pointer], block) == address) {
+            anvil_mir_vreg_t accessed = access->op == ANVIL_MIR_OP_LOAD ? access->def : access->uses[0];
+            if (redefined || !legal(user, scale, access->has_imm ? access->imm : 0, func->vregs[accessed].size_bits, extend))
+                return false;
+        }
+        redefined = redefined || (access->def != ANVIL_MIR_NO_VREG && (access->def == base || access->def == index));
+    }
+    return true;
+}
+
 static bool mir_address_removable(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, const mir_address_facts_t *facts)
 {
     if (instr->def == ANVIL_MIR_NO_VREG || facts->uses[instr->def] != 0 || func->vregs[instr->def].has_fixed_reg)
@@ -4096,7 +4151,12 @@ bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address
     /* An address folds when every user is a load or store through it in
      * the address's own block (a load and a store of one element, say). */
     size_t *accesses = ok ? calloc(func->num_vregs, sizeof(size_t)) : NULL;
-    ok = ok && accesses;
+    /* Per address: 1 when every access takes the folded form, 2 when one
+     * does not (the address then stays: folding the others saves nothing). */
+    uint8_t *decided = ok ? calloc(func->num_vregs, 1) : NULL;
+    /* Per address: some access reaches it through a copy. */
+    bool *copied = ok ? calloc(func->num_vregs, sizeof(bool)) : NULL;
+    ok = ok && accesses && decided && copied;
     for (size_t i = 0; ok && i < func->num_instrs; i++) {
         const anvil_mir_instr_t *access = &func->instrs[i];
         size_t pointer = access->op == ANVIL_MIR_OP_LOAD ? 0 : 1;
@@ -4107,6 +4167,21 @@ bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address
             (access->op == ANVIL_MIR_OP_LOAD || access->uses[0] != address))
             accesses[address]++;
     }
+    /* A copy of an address read only by accesses counts as one more access
+     * of what it copies (CSE merging two accesses' address arithmetic): the
+     * accesses through it read the arithmetic itself, and the copy goes.
+     * Later copies first, for a copy of a copy. */
+    for (size_t i = func->num_instrs; ok && i-- > 0;) {
+        const anvil_mir_instr_t *copy = &func->instrs[i];
+        if (copy->op != ANVIL_MIR_OP_COPY || copy->def == ANVIL_MIR_NO_VREG || copy->def >= func->num_vregs || !accesses[copy->def] ||
+            facts.uses[copy->def] != accesses[copy->def])
+            continue;
+        anvil_mir_vreg_t source = mir_address_copied(func, &facts, copy->def, copy->block);
+        if (source != copy->def) {
+            accesses[source]++;
+            copied[source] = true;
+        }
+    }
 
     bool changed = false;
     for (size_t i = 0; ok && i < func->num_instrs; i++) {
@@ -4116,9 +4191,10 @@ bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address
         size_t pointer = access->op == ANVIL_MIR_OP_LOAD ? 0 : 1;
         if (access->num_uses != pointer + 1)
             continue;
-        anvil_mir_vreg_t address = access->uses[pointer];
-        if (!mir_address_single(func, &facts, address) || facts.uses[address] == 0 || facts.uses[address] != accesses[address])
+        anvil_mir_vreg_t through = access->uses[pointer];
+        if (!mir_address_single(func, &facts, through) || facts.uses[through] == 0 || facts.uses[through] != accesses[through])
             continue;
+        anvil_mir_vreg_t address = mir_address_root(func, &facts, accesses, through, access->block);
         const anvil_mir_instr_t *add = &func->instrs[facts.def_at[address]];
         if (add->op != ANVIL_MIR_OP_ADD || add->num_uses != 2 || add->has_imm || add->block != access->block)
             continue;
@@ -4132,13 +4208,21 @@ bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address
             options[num_options++] = (mir_address_option_t){add->uses[0], scaled_index, scaled_by};
         if (mir_address_scaled(func, &facts, add->uses[0], access->block, &scaled_index, &scaled_by))
             options[num_options++] = (mir_address_option_t){add->uses[1], scaled_index, scaled_by};
-        options[num_options++] = (mir_address_option_t){add->uses[0], add->uses[1], 1};
+        /* An address that copies share and that adds a constant keeps it:
+         * the accesses take the copies' register with the constant's
+         * displacement, not an index register holding it. */
+        int64_t constant;
+        if (!copied[address] || (!mir_address_constant(func, &facts, add->uses[0], &constant) && !mir_address_constant(func, &facts, add->uses[1], &constant)))
+            options[num_options++] = (mir_address_option_t){add->uses[0], add->uses[1], 1};
+        if (!num_options)
+            continue;
 
         anvil_mir_vreg_t accessed = access->op == ANVIL_MIR_OP_LOAD ? access->def : access->uses[0];
         uint16_t width = func->vregs[address].size_bits;
         anvil_mir_vreg_t base = ANVIL_MIR_NO_VREG, index = ANVIL_MIR_NO_VREG;
         unsigned scale = 0;
         anvil_mir_index_extend_t extend = ANVIL_MIR_INDEX_PLAIN;
+        size_t read_at = 0;
         /* Each option twice: with the extension of a 32-bit index folded
          * too (where the target has that form), then as it is. */
         for (size_t attempt = 0; attempt < 2 * num_options && !scale; attempt++) {
@@ -4173,8 +4257,13 @@ bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address
             index = i_reg;
             scale = option->scale;
             extend = kind;
+            read_at = from;
         }
         if (!scale)
+            continue;
+        if (!decided[address])
+            decided[address] = mir_address_all_take(func, &facts, accesses, legal, user, address, base, index, scale, extend, read_at) ? 1 : 2;
+        if (decided[address] != 1)
             continue;
         /* A base that is another value plus a constant: the constant joins
          * the displacement where the target's form takes it. */
@@ -4199,13 +4288,15 @@ bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address
         access->num_uses++;
         access->index_scale = (uint8_t)scale;
         access->index_extend = (uint8_t)extend;
-        facts.uses[address]--;
-        accesses[address]--;
+        facts.uses[through]--;
+        accesses[through]--;
         facts.uses[base]++;
         facts.uses[index]++;
         changed = true;
     }
     free(accesses);
+    free(decided);
+    free(copied);
 
     /* Address arithmetic left without users. */
     for (bool removed = changed; ok && removed;) {

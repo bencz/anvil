@@ -227,6 +227,14 @@ static bool arm64_reloc_model_supported(anvil_backend_t *be, anvil_reloc_model_t
     return abi && (abi->reloc_models & (1u << model));
 }
 
+/* anvil_backend_ops_t.shift_subtract_multiplies: mul takes three or more
+ * cycles on ARMv8 cores, lsl and sub one each. */
+static bool arm64_shift_subtract_multiplies(anvil_backend_t *be)
+{
+    (void)be;
+    return true;
+}
+
 static anvil_reloc_model_t arm64_default_reloc_model(anvil_backend_t *be)
 {
     const arm64_abi_desc_t *abi = arm64_backend_abi(be->priv);
@@ -250,5 +258,6 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .abi_support = (1u << ANVIL_ABI_SYSV) | (1u << ANVIL_ABI_DARWIN),
     .reloc_model_supported = arm64_reloc_model_supported,
     .vector_operation_cost = arm64_vector_operation_cost,
+    .shift_subtract_multiplies = arm64_shift_subtract_multiplies,
     .default_reloc_model = arm64_default_reloc_model
 };

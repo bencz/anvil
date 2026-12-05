@@ -33,6 +33,11 @@ typedef enum {
     MUL_THREE,        /* a * 3 (32-bit) */
     MUL_NINE,         /* a * 9 (64-bit) */
     MUL_SEVENTEEN,    /* a * 17 (32-bit) */
+    MUL_THIRTY_ONE,   /* a * 31 (32-bit) */
+    MUL_SIXTY_THREE,  /* a * 63 (64-bit) */
+    MUL_ADD,          /* a * 31 + b (32-bit) */
+    SELECT_ADD,       /* a + (b > 9 ? 87 : 48) (32-bit) */
+    SELECT_SUB,       /* a - (b > 9 ? 7 : 3) (32-bit) */
 } shape_t;
 
 static anvil_func_t *build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t shape)
@@ -54,9 +59,14 @@ static anvil_func_t *build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t sh
     case KEEP_OPERAND:
     case MUL_THREE:
     case MUL_SEVENTEEN:
+    case MUL_THIRTY_ONE:
+    case MUL_ADD:
+    case SELECT_ADD:
+    case SELECT_SUB:
         params[0] = u32, params[1] = u32, result = u32;
         break;
     case MUL_NINE:
+    case MUL_SIXTY_THREE:
         params[0] = i64, params[1] = i64, result = i64;
         break;
     default:
@@ -95,6 +105,23 @@ static anvil_func_t *build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t sh
     case MUL_SEVENTEEN:
         value = anvil_build_mul(ctx, a, anvil_const_u32(ctx, 17), "seventeen");
         break;
+    case MUL_THIRTY_ONE:
+        value = anvil_build_mul(ctx, a, anvil_const_u32(ctx, 31), "thirty_one");
+        break;
+    case MUL_SIXTY_THREE:
+        value = anvil_build_mul(ctx, a, anvil_const_i64(ctx, 63), "sixty_three");
+        break;
+    case MUL_ADD:
+        value = anvil_build_add(ctx, anvil_build_mul(ctx, a, anvil_const_u32(ctx, 31), "scaled"), b, "hash");
+        break;
+    case SELECT_ADD:
+    case SELECT_SUB: {
+        anvil_value_t *high = anvil_build_cmp_ugt(ctx, b, anvil_const_u32(ctx, 9), "high");
+        bool add = shape == SELECT_ADD;
+        anvil_value_t *offset = anvil_build_select(ctx, high, anvil_const_u32(ctx, add ? 87 : 7), anvil_const_u32(ctx, add ? 48 : 3), "offset");
+        value = add ? anvil_build_add(ctx, a, offset, "digit") : anvil_build_sub(ctx, a, offset, "less");
+        break;
+    }
     case MASK_SCALE: {
         anvil_value_t *low = anvil_build_and(ctx, anvil_build_xor(ctx, a, b, "x"), anvil_const_u32(ctx, 255), "low");
         value = anvil_build_shl(ctx, anvil_build_zext(ctx, low, u64, "wide"), anvil_const_u64(ctx, 2), "scaled");
@@ -145,6 +172,48 @@ static const fold_case_t cases[] = {
     {ANVIL_ARCH_PPC64LE, 0, MUL_THREE, "\tmulli ", ", 3", NULL},
     {ANVIL_ARCH_PPC32, 0, MUL_NINE, "\t", NULL, NULL},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, MUL_THREE, "         MHI ", ",3", NULL},
+    /* x * (2^k - 1) is (x << k) - x where the CPU multiplies slower than
+     * it shifts and subtracts: x86, ARM64, POWER8 and later; POWER7,
+     * 32-bit PowerPC and SystemZ keep one multiply.  On x86 the copy goes
+     * straight into the returned register. */
+    {ANVIL_ARCH_X86_64, 0, MUL_THIRTY_ONE, "\tshll $5, %eax", NULL, "\timul"},
+    {ANVIL_ARCH_X86_64, 0, MUL_THIRTY_ONE, "\tmovl %edi, %eax", NULL, "\tmovl %eax"},
+    {ANVIL_ARCH_X86_64, 0, MUL_SIXTY_THREE, "\tshlq $6, %rax", NULL, "\timul"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, MUL_THIRTY_ONE, "\tshll $5, %eax", NULL, "\timul"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, MUL_THIRTY_ONE, "\tsubl %ecx, %eax", NULL, "\timul"},
+    {ANVIL_ARCH_ARM64, 0, MUL_THIRTY_ONE, "\tlsl w", ", #5", "\tmul "},
+    {ANVIL_ARCH_ARM64, 0, MUL_SIXTY_THREE, "\tlsl x", ", #6", "\tmul "},
+    {ANVIL_ARCH_PPC64LE, 0, MUL_THIRTY_ONE, "\tslwi ", ", 5", "\tmulli"},
+    {ANVIL_ARCH_PPC64LE, 0, MUL_SIXTY_THREE, "\tsldi ", ", 6", "\tmulli"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, MUL_THIRTY_ONE, "\tmulli ", ", 31", "\tslwi"},
+    {ANVIL_ARCH_PPC32, 0, MUL_THIRTY_ONE, "\tmulli ", ", 31", "\tslwi"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, MUL_THIRTY_ONE, "         MHI ", ",31", NULL},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, MUL_SIXTY_THREE, "         MGHI ", ",63", NULL},
+    /* x * 31 + c read once is (c - x) + (x << 5): x reaches the sum in two
+     * steps, and ARM64 adds the shift in place. */
+    {ANVIL_ARCH_ARM64, 0, MUL_ADD, "\tadd w", ", lsl #5", "\tlsl "},
+    {ANVIL_ARCH_X86_64, 0, MUL_ADD, "\tsubl %edi, %", NULL, "\timul"},
+    {ANVIL_ARCH_PPC64LE, 0, MUL_ADD, "\tslwi ", ", 5", "\tmulli"},
+    {ANVIL_ARCH_PPC32, 0, MUL_ADD, "\tmulli ", ", 31", "\tslwi"},
+    /* x +/- (c ? k1 : k2) adds each constant before selecting where a
+     * select copies an arm and moves the other from registers and an add
+     * of a constant writes any register (x86 lea, SystemZ AHIK from
+     * z196); ARM64's csel and PowerPC's isel read both arms in place, so
+     * the constants stay (hoisted out of loops). */
+    {ANVIL_ARCH_X86_64, 0, SELECT_ADD, "\tleal 87(%", NULL, "\tmovl $87"},
+    {ANVIL_ARCH_X86_64, 0, SELECT_SUB, "\tleal -7(%", NULL, "\tmovl $7"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, SELECT_ADD, "\tleal 87(%", NULL, "\tmovl $87"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, SELECT_ADD, "\tcmovbel ", NULL, "\tmovl $87"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SELECT_ADD, "         AHIK  ", ",87", "         LGHI "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SELECT_SUB, "         AHIK  ", ",-7", "         LGHI "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, SELECT_ADD, "         LGHI  ", ",87", "         AHIK "},
+    {ANVIL_ARCH_ARM64, 0, SELECT_ADD, "\tmov w", ", #87", NULL},
+    {ANVIL_ARCH_PPC64LE, 0, SELECT_ADD, "\tli ", ", 87", NULL},
+    {ANVIL_ARCH_PPC32, 0, SELECT_SUB, "\tli ", ", 7", NULL},
+    /* On 32-bit targets a 64-bit constant with a zero high word multiplies
+     * no cross term by it. */
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, MUL_SIXTY_THREE, "\tmull ", NULL, "\timull $0,"},
+    {ANVIL_ARCH_PPC32, 0, MUL_SIXTY_THREE, "\tmulhwu ", NULL, NULL},
 };
 
 static bool has_line(const char *text, const char *start, const char *holding)
@@ -1166,6 +1235,96 @@ static void test_x86_doubled_index(void)
     }
 }
 
+/* out[2 * i] = a; out[2 * i + 1] = b: the two stores share the scaled
+ * address.  x86 folds it into both stores (`(%rdi,%rsi,2)`,
+ * `1(%rdi,%rsi,2)`) and drops the arithmetic; ARM64's indexed form takes
+ * no displacement, so neither store folds and the address stays one
+ * register (`add x9, x0, x1, lsl #1`, the stores at [x9] and [x9, #1]).
+ * The fold through a copy of the address is machine_regalloc_regression's. */
+static void test_shared_scaled_address(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64};
+    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "pairs");
+        anvil_type_t *byte = anvil_type_u8(ctx), *word = arches[a] == ANVIL_ARCH_X86 ? anvil_type_u32(ctx) : anvil_type_u64(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, byte), word, byte, byte};
+        anvil_func_t *func = anvil_func_create(module, "put_pair", anvil_type_func(ctx, anvil_type_void(ctx), params, 4, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *out = anvil_func_get_param(func, 0), *i = anvil_func_get_param(func, 1);
+        anvil_value_t *first[] = {anvil_build_shl(ctx, i, arches[a] == ANVIL_ARCH_X86 ? anvil_const_u32(ctx, 1) : anvil_const_u64(ctx, 1), "twice")};
+        anvil_build_store(ctx, anvil_func_get_param(func, 2), anvil_build_gep(ctx, byte, out, first, 1, "even"));
+        anvil_value_t *second[] = {anvil_build_shl(ctx, i, arches[a] == ANVIL_ARCH_X86 ? anvil_const_u32(ctx, 1) : anvil_const_u64(ctx, 1), "again")};
+        anvil_value_t *one[] = {arches[a] == ANVIL_ARCH_X86 ? anvil_const_u32(ctx, 1) : anvil_const_u64(ctx, 1)};
+        anvil_value_t *pair = anvil_build_gep(ctx, byte, out, second, 1, "pair");
+        anvil_build_store(ctx, anvil_func_get_param(func, 3), anvil_build_gep(ctx, byte, pair, one, 1, "odd"));
+        anvil_build_ret_void(ctx);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        if (valid && arches[a] == ANVIL_ARCH_ARM64)
+            valid = has_line(assembly, "\tadd x", ", lsl #1") && has_line(assembly, "\tstrb w", ", #1]") && !strstr(assembly, "lsl #1]");
+        else if (valid)
+            valid = has_line(assembly, "\tmovb %", ",2)") && has_line(assembly, "\tmovb %", ", 1(%") && !has_line(assembly, "\tadd", NULL) &&
+                    !has_line(assembly, "\tlea", NULL) && !has_line(assembly, "\tshl", NULL);
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d: two stores share a scaled address", (int)arches[a]);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* Codegen preparation's rewrites stay in the block of what they replace:
+ * a * 31 read by an add in another block (a product hoisted out of a loop)
+ * is (a << 5) - a there, and the add's block gains no subtract; a select of
+ * constants in another block (hoisted) is not spread into the add's.  In
+ * one block both rewrite (the add reads a shift; no select of constants). */
+static void test_rewrites_stay_in_block(void)
+{
+    for (int shape = 0; shape < 4; shape++) {
+        bool select = shape >= 2, split = shape % 2 == 0;
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_module_t *module = anvil_module_create(ctx, "blocks");
+        anvil_type_t *u32 = anvil_type_u32(ctx);
+        anvil_type_t *params[] = {u32, u32};
+        anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, u32, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *operand = select ? anvil_build_select(ctx, anvil_build_cmp_ugt(ctx, b, anvil_const_u32(ctx, 9), "high"), anvil_const_u32(ctx, 87),
+                                                             anvil_const_u32(ctx, 48), "offset")
+                                        : anvil_build_mul(ctx, a, anvil_const_u32(ctx, 31), "scaled");
+        anvil_block_t *sum_block = func->entry;
+        if (split) {
+            sum_block = anvil_block_create(func, "sum");
+            anvil_build_br(ctx, sum_block);
+            anvil_set_insert_point(ctx, sum_block);
+        }
+        anvil_build_ret(ctx, anvil_build_add(ctx, operand, select ? a : b, "total"));
+        CHECK(anvil_opt_prepare_codegen(module), "codegen preparation should run");
+        size_t subtracts = 0, selects = 0, shifts = 0;
+        for (anvil_instr_t *instr = sum_block->first; instr; instr = instr->next) {
+            subtracts += instr->op == ANVIL_OP_SUB;
+            selects += instr->op == ANVIL_OP_SELECT;
+            shifts += instr->op == ANVIL_OP_SHL;
+        }
+        char message[128];
+        snprintf(message, sizeof(message), "shape %d: the rewrite %s the add's block", shape, split ? "adds nothing to" : "happens in");
+        if (select)
+            CHECK(split ? selects == 0 : selects == 1 && func->entry->first->op != ANVIL_OP_SELECT, message);
+        else
+            CHECK(split ? subtracts == 0 && shifts == 0 : subtracts == 1 && shifts == 1, message);
+        char error[192] = {0};
+        CHECK(anvil_module_verify(module, error, sizeof(error)), "prepared IR should verify");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* ARM64 multiply-add: a * b + c is madd, c - a * b msub, and a * b + c * d
  * one madd over the product of c * d (one product pending at a time). */
 static void test_arm64_multiply_add(void)
@@ -1750,6 +1909,8 @@ int main(void)
     test_x86_zero_extending_masks();
     test_x86_address_operands();
     test_x86_doubled_index();
+    test_shared_scaled_address();
+    test_rewrites_stay_in_block();
     test_arm64_multiply_add();
     test_ppc_multiply_add();
     test_systemz_logical_divide();

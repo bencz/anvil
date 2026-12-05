@@ -379,6 +379,18 @@ static inline bool anvil_opt_speculatable(const anvil_instr_t *instr)
            (uint64_t)instr->operands[1]->data.i < (uint64_t)anvil_type_bit_width(lane ? lane : type);
 }
 
+/* Whether `bits` is one power of two 2^shift. */
+static inline bool anvil_opt_power_of_two_bits(uint64_t bits, int *shift)
+{
+    if (bits == 0 || (bits & (bits - 1)) != 0)
+        return false;
+    int s = 0;
+    while ((bits >> s) != 1)
+        s++;
+    *shift = s;
+    return true;
+}
+
 /* Whether `value` is an integer constant whose bits, in its type's width,
  * are one power of two 2^shift. */
 static inline bool anvil_opt_power_of_two(anvil_value_t *value, int *shift)
@@ -398,14 +410,7 @@ static inline bool anvil_opt_power_of_two(anvil_value_t *value, int *shift)
         default: return false;
     }
     uint64_t mask = bits == 64 ? UINT64_MAX : ((UINT64_C(1) << bits) - 1);
-    uint64_t v = anvil_const_int_unsigned_value(value) & mask;
-    if (v == 0 || (v & (v - 1)) != 0)
-        return false;
-    int s = 0;
-    while ((v >> s) != 1)
-        s++;
-    *shift = s;
-    return true;
+    return anvil_opt_power_of_two_bits(anvil_const_int_unsigned_value(value) & mask, shift);
 }
 
 /* ---------------------------------------------------------------------------
