@@ -119,6 +119,18 @@ bool anvil_wide_shift(anvil_mir_func_t *mir, const anvil_wide_target_t *target, 
 bool anvil_wide_neg(anvil_mir_func_t *mir, anvil_wide_pair_t a, bool is_unsigned, anvil_wide_pair_t *out);
 bool anvil_wide_not(anvil_mir_func_t *mir, anvil_wide_pair_t a, bool is_unsigned, anvil_wide_pair_t *out);
 
+/* A compare of pairs as branches: each test compares the high words
+ * (`high`) or the low words with `op`, and each outcome is the compare's
+ * result (ANVIL_WIDE_TRUE, ANVIL_WIDE_FALSE) or a later test's index. */
+enum { ANVIL_WIDE_TRUE = -1, ANVIL_WIDE_FALSE = -2 };
+typedef struct {
+    anvil_mir_opcode_t op;
+    bool high;
+    int if_true, if_false;
+} anvil_wide_test_t;
+/* The tests of an integer compare (MIR CMP_* opcode), high words first;
+ * their count, 0 for another opcode. */
+size_t anvil_wide_compare_tests(anvil_mir_opcode_t op, anvil_wide_test_t tests[3]);
 /* Integer compare (MIR CMP_* opcode) into an 8-bit boolean. */
 bool anvil_wide_compare(anvil_mir_func_t *mir, anvil_mir_opcode_t op, anvil_wide_pair_t a, anvil_wide_pair_t b,
                         anvil_mir_vreg_t result);

@@ -97,6 +97,8 @@ static bool pair_binary(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anv
         return false;
     }
     if (anvil_ir_compare_op(mir_op)) {
+        if (anvil_ir_pair_branch_compare(lower, instr))
+            return true;
         anvil_mir_vreg_t result = anvil_ir_bool_vreg(lower);
         return result != ANVIL_MIR_NO_VREG && anvil_wide_compare(lower->mir, mir_op, a, b, result) && anvil_lower_vreg_put(&lower->values, instr->result, result);
     }
@@ -266,4 +268,57 @@ bool anvil_ir_lower_pair_instr(anvil_ir_lower_t *lower, const anvil_instr_t *ins
     if (instr->num_operands == 1 && anvil_ir_unary_op(instr->op, &mir_op))
         return pair_unary(lower, instr);
     return instr->num_operands == 1 && anvil_ir_cast_op(instr->op, &mir_op) && pair_cast(lower, instr, mir_op);
+}
+
+bool anvil_ir_pair_branch_compare(const anvil_ir_lower_t *lower, const anvil_instr_t *compare)
+{
+    anvil_mir_opcode_t op;
+    anvil_wide_test_t tests[3];
+    const anvil_instr_t *branch = compare->next;
+    if (!compare->result || compare->num_operands != 2 || !anvil_ir_binary_op(compare->op, &op) || !anvil_wide_compare_tests(op, tests) ||
+        !branch || branch->op != ANVIL_OP_BR_COND || branch->num_operands != 1 || branch->operands[0] != compare->result ||
+        !anvil_ir_is_pair(lower, compare->operands[0]->type))
+        return false;
+    size_t readers = 0;
+    for (const anvil_block_t *block = lower->func->blocks; block && readers < 2; block = block->next)
+        for (const anvil_instr_t *instr = block->first; instr && readers < 2; instr = instr->next)
+            for (size_t operand = 0; operand < instr->num_operands; operand++)
+                readers += instr->operands[operand] == compare->result;
+    return readers == 1;
+}
+
+bool anvil_ir_lower_pair_branch(anvil_ir_lower_t *lower, const anvil_instr_t *branch)
+{
+    const anvil_instr_t *compare = branch->operands[0]->data.instr;
+    anvil_mir_opcode_t op;
+    anvil_wide_test_t tests[3];
+    anvil_wide_pair_t a, b;
+    size_t count = anvil_ir_binary_op(compare->op, &op) ? anvil_wide_compare_tests(op, tests) : 0;
+    if (!count || !anvil_ir_value_pair(lower, compare->operands[0], &a) || !anvil_ir_value_pair(lower, compare->operands[1], &b))
+        return false;
+    /* Each test's compare first, so its block follows this one in the
+     * layout (blocks are ordered by their first instruction), ahead of the
+     * edge blocks; the branches after the targets exist. */
+    anvil_mir_block_t blocks[3] = {anvil_mir_current_block(lower->mir), ANVIL_MIR_NO_BLOCK, ANVIL_MIR_NO_BLOCK};
+    anvil_mir_vreg_t outcomes[3];
+    for (size_t test = 0; test < count; test++) {
+        if (test && (blocks[test] = anvil_ir_new_block(lower, branch->parent, "pair_test")) == ANVIL_MIR_NO_BLOCK)
+            return false;
+        anvil_mir_vreg_t uses[] = {tests[test].high ? a.hi : a.lo, tests[test].high ? b.hi : b.lo};
+        outcomes[test] = anvil_ir_bool_vreg(lower);
+        if (!anvil_mir_set_current_block(lower->mir, blocks[test]) || outcomes[test] == ANVIL_MIR_NO_VREG ||
+            !anvil_mir_add_instr(lower->mir, tests[test].op, outcomes[test], uses, 2))
+            return false;
+    }
+    anvil_mir_block_t on_true = anvil_ir_edge_target(lower, branch->parent, branch->true_block);
+    anvil_mir_block_t on_false = on_true != ANVIL_MIR_NO_BLOCK ? anvil_ir_edge_target(lower, branch->parent, branch->false_block) : ANVIL_MIR_NO_BLOCK;
+    for (size_t test = 0; on_false != ANVIL_MIR_NO_BLOCK && test < count; test++) {
+        anvil_mir_block_t targets[2];
+        int outcome[] = {tests[test].if_true, tests[test].if_false};
+        for (size_t side = 0; side < 2; side++)
+            targets[side] = outcome[side] == ANVIL_WIDE_TRUE ? on_true : outcome[side] == ANVIL_WIDE_FALSE ? on_false : blocks[outcome[side]];
+        if (!anvil_mir_set_current_block(lower->mir, blocks[test]) || !anvil_mir_add_cond_branch(lower->mir, outcomes[test], targets[0], targets[1]))
+            return false;
+    }
+    return on_false != ANVIL_MIR_NO_BLOCK;
 }

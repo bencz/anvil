@@ -306,6 +306,9 @@ bool anvil_ir_lower_cond_branch(anvil_ir_lower_t *lower, const anvil_instr_t *in
 {
     if (instr->num_operands != 1 || !instr->true_block || !instr->false_block)
         return false;
+    const anvil_value_t *tested = instr->operands[0];
+    if (tested->kind == ANVIL_VAL_INSTR && anvil_ir_pair_branch_compare(lower, tested->data.instr))
+        return anvil_ir_lower_pair_branch(lower, instr);
     anvil_mir_vreg_t condition = anvil_ir_lower_value(lower, instr->operands[0]);
     anvil_mir_block_t on_true = anvil_ir_edge_target(lower, instr->parent, instr->true_block);
     anvil_mir_block_t on_false = on_true != ANVIL_MIR_NO_BLOCK ? anvil_ir_edge_target(lower, instr->parent, instr->false_block) : ANVIL_MIR_NO_BLOCK;

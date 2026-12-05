@@ -129,6 +129,13 @@ bool anvil_ir_lower_select(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
  * byte order. */
 bool anvil_ir_pair_instr(const anvil_ir_lower_t *lower, const anvil_instr_t *instr);
 bool anvil_ir_lower_pair_instr(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
+/* Whether `compare` is an integer compare of word pairs that only the
+ * conditional branch right after it reads: it is not computed, and
+ * anvil_ir_lower_pair_branch lowers that branch as branches on the high
+ * words, then the low words (anvil_wide_compare_tests), instead of
+ * combining flags into a boolean. */
+bool anvil_ir_pair_branch_compare(const anvil_ir_lower_t *lower, const anvil_instr_t *compare);
+bool anvil_ir_lower_pair_branch(anvil_ir_lower_t *lower, const anvil_instr_t *branch);
 
 /* `value` in a register where the code being emitted reads it: the vreg it
  * was lowered to, or, materialized at each use (a register from the first

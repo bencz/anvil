@@ -842,6 +842,60 @@ static void test_known_index_extension(void)
           "PowerPC 64: a masked, shifted and summed index needs no sign extension; x + 1 does");
 }
 
+/* for (j = start; j <= limit; j += 3) n++ in 64 bits on word-pair
+ * targets: the loop's compare, read only by its branch, is branches on the
+ * high words, then the low words, never a boolean (i386: no setcc; ppc32:
+ * no condition register copied out for it; S/390: it builds). */
+static size_t occurrences(const char *text, const char *needle)
+{
+    size_t count = 0;
+    for (const char *at = text ? strstr(text, needle) : NULL; at; at = strstr(at + 1, needle))
+        count++;
+    return count;
+}
+
+static bool pair_branch_case(anvil_arch_t arch, const char *absent, size_t most)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_module_t *module = anvil_module_create(ctx, "pair_branch");
+    anvil_type_t *i64 = anvil_type_i64(ctx), *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {i64, i64};
+    anvil_func_t *func = anvil_func_create(module, "count", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *j = anvil_build_phi(ctx, i64, "j"), *n = anvil_build_phi(ctx, i32, "n");
+    anvil_build_br_cond(ctx, anvil_build_cmp_le(ctx, j, anvil_func_get_param(func, 1), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *next_j = anvil_build_add(ctx, j, anvil_const_i64(ctx, 3), "next.j");
+    anvil_value_t *next_n = anvil_build_add(ctx, n, anvil_const_i32(ctx, 1), "next.n");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(j, anvil_func_get_param(func, 0), func->entry);
+    anvil_phi_add_incoming(j, next_j, body);
+    anvil_phi_add_incoming(n, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(n, next_n, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, n);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && (!absent || occurrences(assembly, absent) <= most);
+    if (!valid && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+static void test_pair_compare_branch(void)
+{
+    CHECK(pair_branch_case(ANVIL_ARCH_X86, "\tset", 0), "i386: a 64-bit loop compare is branches, no setcc");
+    /* The carry of j + 3 may still go through the condition register. */
+    CHECK(pair_branch_case(ANVIL_ARCH_PPC32, "mfcr", 1), "ppc32: a 64-bit loop compare is branches on cmpw/cmplw");
+    CHECK(pair_branch_case(ANVIL_ARCH_S390, NULL, 0), "S/390: a 64-bit loop compare as branches builds");
+}
+
 /* ext(load p) to 64 bits, signed and unsigned, from a byte, a halfword and
  * a word: one load that extends on every 64-bit target (no separate
  * extension). */
@@ -1689,6 +1743,7 @@ int main(void)
     test_wide_32bit_immediates();
     test_free_zero_extension();
     test_known_index_extension();
+    test_pair_compare_branch();
     test_extending_loads();
     test_constant_stores();
     test_arm64_bitfields();

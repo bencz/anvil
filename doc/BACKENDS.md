@@ -197,7 +197,15 @@ word product as a scalar operation (`ANVIL_OP_UMULH`/`SMULH`: i386 `mull`/
 word's product, its high word and the two cross products (dropped over a
 high half known zero), and the product of two extensions of one kind is one
 multiply and its high word; the 31-bit SystemZ targets price none and keep
-`__MULDI3`.
+`__MULDI3`.  A compare of pairs is the high words' relation, or where they
+are equal the low words' (always unsigned); `anvil_wide_compare_tests`
+states it once as tests.  A compare only the conditional branch right after
+it reads is not materialized: the shared lowering
+(`anvil_ir_pair_branch_compare`, `anvil_ir_lower_pair_branch`) branches on
+the high words' inequality, then on the low words' relation (the usual case,
+equal high words, takes two compares), or on the high words' relation; each
+test's block follows the branch's in the layout.  Elsewhere the compare is
+a boolean combined from the three relations (`anvil_wide_compare`).
 The lowering of pair operations is shared too
 (`src/backend/common/ir_lower_pair.c`): binary operations, shifts by a count
 of any width, compares, NEG/NOT, conversions to, from and between pairs (a

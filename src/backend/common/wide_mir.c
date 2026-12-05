@@ -205,6 +205,39 @@ bool anvil_wide_not(anvil_mir_func_t *mir, anvil_wide_pair_t a, bool is_unsigned
            op1(mir, ANVIL_MIR_OP_NOT, out->lo, a.lo);
 }
 
+/* An ordering compare of pairs decided by the high words (strictly, in the
+ * compare's signedness), or where they are equal by the low words (always
+ * unsigned, equality included as the compare includes it). */
+static bool ordering_relations(anvil_mir_opcode_t op, anvil_mir_opcode_t *hi_rel, anvil_mir_opcode_t *lo_rel)
+{
+    bool unsigned_cmp = op == ANVIL_MIR_OP_CMP_ULT || op == ANVIL_MIR_OP_CMP_ULE || op == ANVIL_MIR_OP_CMP_UGT || op == ANVIL_MIR_OP_CMP_UGE;
+    bool less = op == ANVIL_MIR_OP_CMP_LT || op == ANVIL_MIR_OP_CMP_LE || op == ANVIL_MIR_OP_CMP_ULT || op == ANVIL_MIR_OP_CMP_ULE;
+    bool equal_ok = op == ANVIL_MIR_OP_CMP_LE || op == ANVIL_MIR_OP_CMP_GE || op == ANVIL_MIR_OP_CMP_ULE || op == ANVIL_MIR_OP_CMP_UGE;
+    if (!less && op != ANVIL_MIR_OP_CMP_GT && op != ANVIL_MIR_OP_CMP_GE && op != ANVIL_MIR_OP_CMP_UGT && op != ANVIL_MIR_OP_CMP_UGE)
+        return false;
+    *hi_rel = less ? (unsigned_cmp ? ANVIL_MIR_OP_CMP_ULT : ANVIL_MIR_OP_CMP_LT) : (unsigned_cmp ? ANVIL_MIR_OP_CMP_UGT : ANVIL_MIR_OP_CMP_GT);
+    *lo_rel = less ? (equal_ok ? ANVIL_MIR_OP_CMP_ULE : ANVIL_MIR_OP_CMP_ULT) : (equal_ok ? ANVIL_MIR_OP_CMP_UGE : ANVIL_MIR_OP_CMP_UGT);
+    return true;
+}
+
+size_t anvil_wide_compare_tests(anvil_mir_opcode_t op, anvil_wide_test_t tests[3])
+{
+    anvil_mir_opcode_t hi_rel, lo_rel;
+    if (op == ANVIL_MIR_OP_CMP_EQ || op == ANVIL_MIR_OP_CMP_NE) {
+        bool equal = op == ANVIL_MIR_OP_CMP_EQ;
+        tests[0] = (anvil_wide_test_t){ANVIL_MIR_OP_CMP_NE, true, equal ? ANVIL_WIDE_FALSE : ANVIL_WIDE_TRUE, 1};
+        tests[1] = (anvil_wide_test_t){op, false, ANVIL_WIDE_TRUE, ANVIL_WIDE_FALSE};
+        return 2;
+    }
+    if (!ordering_relations(op, &hi_rel, &lo_rel))
+        return 0;
+    /* Equal high words, the usual case, reach the low words' test next. */
+    tests[0] = (anvil_wide_test_t){ANVIL_MIR_OP_CMP_NE, true, 2, 1};
+    tests[1] = (anvil_wide_test_t){lo_rel, false, ANVIL_WIDE_TRUE, ANVIL_WIDE_FALSE};
+    tests[2] = (anvil_wide_test_t){hi_rel, true, ANVIL_WIDE_TRUE, ANVIL_WIDE_FALSE};
+    return 3;
+}
+
 bool anvil_wide_compare(anvil_mir_func_t *mir, anvil_mir_opcode_t op, anvil_wide_pair_t a, anvil_wide_pair_t b,
                         anvil_mir_vreg_t result)
 {
@@ -214,17 +247,10 @@ bool anvil_wide_compare(anvil_mir_func_t *mir, anvil_mir_opcode_t op, anvil_wide
         return op2(mir, op, hi, a.hi, b.hi) && op2(mir, op, lo, a.lo, b.lo) && op2(mir, join, result, hi, lo);
     }
 
-    /* (a.hi REL b.hi) || (a.hi == b.hi && a.lo REL' b.lo), the low halves
-     * always compared unsigned. */
-    bool unsigned_cmp = op == ANVIL_MIR_OP_CMP_ULT || op == ANVIL_MIR_OP_CMP_ULE || op == ANVIL_MIR_OP_CMP_UGT || op == ANVIL_MIR_OP_CMP_UGE;
-    bool less = op == ANVIL_MIR_OP_CMP_LT || op == ANVIL_MIR_OP_CMP_LE || op == ANVIL_MIR_OP_CMP_ULT || op == ANVIL_MIR_OP_CMP_ULE;
-    bool equal_ok = op == ANVIL_MIR_OP_CMP_LE || op == ANVIL_MIR_OP_CMP_GE || op == ANVIL_MIR_OP_CMP_ULE || op == ANVIL_MIR_OP_CMP_UGE;
-    if (!less && op != ANVIL_MIR_OP_CMP_GT && op != ANVIL_MIR_OP_CMP_GE && op != ANVIL_MIR_OP_CMP_UGT && op != ANVIL_MIR_OP_CMP_UGE)
+    /* (a.hi REL b.hi) || (a.hi == b.hi && a.lo REL' b.lo). */
+    anvil_mir_opcode_t hi_rel, lo_rel;
+    if (!ordering_relations(op, &hi_rel, &lo_rel))
         return false;
-    anvil_mir_opcode_t hi_rel = less ? (unsigned_cmp ? ANVIL_MIR_OP_CMP_ULT : ANVIL_MIR_OP_CMP_LT)
-                                     : (unsigned_cmp ? ANVIL_MIR_OP_CMP_UGT : ANVIL_MIR_OP_CMP_GT);
-    anvil_mir_opcode_t lo_rel = less ? (equal_ok ? ANVIL_MIR_OP_CMP_ULE : ANVIL_MIR_OP_CMP_ULT)
-                                     : (equal_ok ? ANVIL_MIR_OP_CMP_UGE : ANVIL_MIR_OP_CMP_UGT);
     anvil_mir_vreg_t hi_cmp = boolean(mir), hi_eq = boolean(mir), lo_cmp = boolean(mir), eq_and_lo = boolean(mir);
     return op2(mir, hi_rel, hi_cmp, a.hi, b.hi) && op2(mir, ANVIL_MIR_OP_CMP_EQ, hi_eq, a.hi, b.hi) &&
            op2(mir, lo_rel, lo_cmp, a.lo, b.lo) && op2(mir, ANVIL_MIR_OP_AND, eq_and_lo, hi_eq, lo_cmp) &&
