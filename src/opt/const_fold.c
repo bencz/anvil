@@ -675,6 +675,37 @@ static bool is_int_constant(const anvil_value_t *value, int64_t constant)
     return value->kind == ANVIL_VAL_CONST_INT && value->data.i == constant;
 }
 
+/* b == 0 or != 1 is !b, b != 0 or == 1 is b, for b a boolean or its zero
+ * extension; !b only for b an integer compare, as its inverse compare
+ * (C's !(a < b) is a >= b; an FP compare's inverse would not raise the
+ * exceptions it does). */
+static anvil_value_t *fold_boolean_compare(anvil_ctx_t *ctx, anvil_instr_t *instr)
+{
+    anvil_value_t *lhs = instr->operands[0], *rhs = instr->operands[1];
+    const anvil_instr_t *widened = lhs->kind == ANVIL_VAL_INSTR ? lhs->data.instr : NULL;
+    anvil_value_t *boolean = lhs->type->kind == ANVIL_TYPE_I1 ? lhs
+                           : widened && widened->op == ANVIL_OP_ZEXT && widened->num_operands == 1 && widened->operands[0]->type->kind == ANVIL_TYPE_I1
+                               ? widened->operands[0]
+                               : NULL;
+    if ((instr->op != ANVIL_OP_CMP_EQ && instr->op != ANVIL_OP_CMP_NE) || !boolean || (!is_int_constant(rhs, 0) && !is_int_constant(rhs, 1)))
+        return NULL;
+    bool same = (instr->op == ANVIL_OP_CMP_NE) == is_int_constant(rhs, 0);
+    if (same)
+        return boolean;
+    const anvil_instr_t *compare = boolean->kind == ANVIL_VAL_INSTR ? boolean->data.instr : NULL;
+    anvil_op_t inverse;
+    anvil_fcmp_pred_t inverse_pred;
+    if (!compare || compare->num_operands != 2 || compare->op == ANVIL_OP_FCMP ||
+        !anvil_opt_inverse_compare(compare->op, compare->fcmp_pred, &inverse, &inverse_pred))
+        return NULL;
+    anvil_instr_t *negated = anvil_opt_make_instr(ctx, inverse, instr->result->type, compare->operands[0], compare->operands[1], "not");
+    if (!negated)
+        return NULL;
+    negated->fcmp_pred = inverse_pred;
+    anvil_opt_insert_before(instr, negated);
+    return negated->result;
+}
+
 /* `x op 1` for op ADD or SUB, x in *base. */
 static bool steps_by_one(const anvil_value_t *value, anvil_op_t op, anvil_value_t **base)
 {
@@ -863,6 +894,8 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                     case ANVIL_OP_CMP_UGT:
                     case ANVIL_OP_CMP_UGE:
                         folded = try_fold_cmp(ctx, instr->op, lhs, rhs);
+                        if (!folded)
+                            folded = fold_boolean_compare(ctx, instr);
                         break;
                         
                     default:

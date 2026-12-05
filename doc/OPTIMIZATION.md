@@ -71,6 +71,7 @@ Evaluates constant expressions at compile time.
 | `sub 10, 10` | `0` |
 | `and 0xFF, 0x0F` | `0x0F` |
 | `load (gep @table, 2)`, `@table` read-only | its initializer's element 2 |
+| `(a < b) == 0`, `zext(a < b) == 0` (integer compares) | `a >= b` (the inverse compare; `!= 0` and `== 1` keep the compare) |
 | `select c, x, x` | `x` |
 | `select c, 1, 0` / `select c, -1, 0` (integers) | `zext c` / `sext c` (`c` itself for a boolean result) |
 | `select c, x + 1, x` / `select c, x - 1, x` | `x + zext c` / `x - zext c` (a counted condition is a sum) |

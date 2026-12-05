@@ -439,6 +439,36 @@ static bool select_folds(void)
     return valid;
 }
 
+/* (a < b) == 0 is a >= b, (a < b) != 0 is a < b; an FP compare stays. */
+static bool boolean_compares(void)
+{
+    bool valid = true;
+    for (int shape = 0; shape < 3; shape++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_module_t *module = anvil_module_create(ctx, "booleans");
+        anvil_type_t *operand = shape == 2 ? anvil_type_f64(ctx) : anvil_type_i32(ctx), *i1 = anvil_type_i1(ctx);
+        anvil_type_t *params[] = {operand, operand};
+        anvil_func_t *function = anvil_func_create(module, "negate", anvil_type_func(ctx, i1, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+        anvil_value_t *a = anvil_func_get_param(function, 0), *b = anvil_func_get_param(function, 1);
+        anvil_value_t *below = shape == 2 ? anvil_build_fcmp(ctx, ANVIL_FCMP_OLT, a, b, "below") : anvil_build_cmp_lt(ctx, a, b, "below");
+        anvil_value_t *test = shape == 1 ? anvil_build_cmp_ne(ctx, below, anvil_const_i1(ctx, false), "kept")
+                                         : anvil_build_cmp_eq(ctx, below, anvil_const_i1(ctx, false), "not");
+        anvil_build_ret(ctx, test);
+        anvil_pass_const_fold(function);
+        anvil_value_t *returned = function->entry->last->operands[0];
+        bool ok = shape == 0 ? returned->kind == ANVIL_VAL_INSTR && returned->data.instr->op == ANVIL_OP_CMP_GE
+                : shape == 1 ? returned == below
+                             : returned == test;
+        if (!ok)
+            fprintf(stderr, "boolean compare shape %d\n", shape);
+        valid &= ok;
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    return valid;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -450,5 +480,5 @@ int main(void)
         }
     }
 
-    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() && constant_loads() && bitcast_folds() && select_folds() ? 0 : 1;
+    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() && constant_loads() && bitcast_folds() && select_folds() && boolean_compares() ? 0 : 1;
 }
