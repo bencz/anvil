@@ -1371,6 +1371,37 @@ static void test_branch_selects(void)
     }
 }
 
+/* PowerPC64: a signed word whose sign nothing observes (an add, then a
+ * compare at its width) loads with lwz, which has an update form, not lwa;
+ * extended to 64 bits it keeps lwa. */
+static void test_ppc_unobserved_sign(void)
+{
+    for (int widened = 0; widened < 2; widened++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "sign");
+        anvil_type_t *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), i32};
+        anvil_func_t *func = anvil_func_create(module, "below", anvil_type_func(ctx, widened ? i64 : i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *next = anvil_build_add(ctx, anvil_build_load(ctx, i32, anvil_func_get_param(func, 0), "value"), anvil_const_i32(ctx, 1), "next");
+        if (widened)
+            anvil_build_ret(ctx, anvil_build_sext(ctx, next, i64, "wide"));
+        else
+            anvil_build_ret(ctx, anvil_build_zext(ctx, anvil_build_cmp_lt(ctx, next, anvil_func_get_param(func, 1), "below"), i32, "flag"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        bool valid = built && (widened ? strstr(assembly, "\tlwa ") != NULL : strstr(assembly, "\tlwz ") && !strstr(assembly, "\tlwa "));
+        CHECK(valid, widened ? "PowerPC64: a word extended to 64 bits loads with lwa" : "PowerPC64: a word whose sign nothing observes loads with lwz");
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* SystemZ reads a load its only operation takes as a storage operand:
  * x + p[k] is AL (ALY past 4095 bytes with long displacements, else AL
  * with the displacement in an index register), x ^ q[k] on 64 bits XG, a
@@ -1632,6 +1663,7 @@ int main(void)
     test_ppc_doubleword_constants();
     test_boolean_sign_extension();
     test_branch_selects();
+    test_ppc_unobserved_sign();
     test_systemz_storage_operands();
     test_systemz_storage_compares();
     test_systemz_carry_and_shift();

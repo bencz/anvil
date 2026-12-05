@@ -212,15 +212,24 @@ static bool sink_addresses(anvil_func_t *func)
 }
 
 /* A narrow signed load is extended by its sign, which costs an instruction
- * where the target's loads only zero-extend (a PowerPC byte).  When every
- * reader sees only its low bits, or both sides of an equality alike, the
- * zero-extended value serves as well: == and != (operands extended alike),
+ * where the target's loads only zero-extend (a PowerPC byte) or have no
+ * update form (PowerPC's lwa).  When every reader sees only its low bits,
+ * the zero-extended value serves as well: compares at the value's width
+ * (the printers compare narrow values with instructions of that width),
  * zero extension, truncation, and the stored value of a store. */
 static bool reads_low_bits(const anvil_instr_t *user, size_t operand)
 {
     switch (user->op) {
     case ANVIL_OP_CMP_EQ:
     case ANVIL_OP_CMP_NE:
+    case ANVIL_OP_CMP_LT:
+    case ANVIL_OP_CMP_LE:
+    case ANVIL_OP_CMP_GT:
+    case ANVIL_OP_CMP_GE:
+    case ANVIL_OP_CMP_ULT:
+    case ANVIL_OP_CMP_ULE:
+    case ANVIL_OP_CMP_UGT:
+    case ANVIL_OP_CMP_UGE:
     case ANVIL_OP_ZEXT:
     case ANVIL_OP_TRUNC:
         return true;
@@ -231,13 +240,34 @@ static bool reads_low_bits(const anvil_instr_t *user, size_t operand)
     }
 }
 
-/* A same-width integer bitcast (a signedness change) passes the question
- * on to its own readers. */
+/* Integer operations of one width whose result's low bits depend only on
+ * their operands' low bits pass the question on to their own readers: a
+ * same-width bitcast (a signedness change), add, subtract, multiply,
+ * bitwise operations, shifts left, negation. */
 static bool sign_relay(const anvil_instr_t *instr)
 {
-    return instr->op == ANVIL_OP_BITCAST && instr->num_operands == 1 && instr->result && anvil_type_is_integer(instr->result->type) &&
-           anvil_type_is_integer(instr->operands[0]->type) &&
-           anvil_type_bit_width(instr->result->type) == anvil_type_bit_width(instr->operands[0]->type);
+    if (!instr->result || !anvil_type_is_integer(instr->result->type) || !instr->num_operands)
+        return false;
+    unsigned width = anvil_type_bit_width(instr->result->type);
+    switch (instr->op) {
+    case ANVIL_OP_BITCAST:
+    case ANVIL_OP_ADD:
+    case ANVIL_OP_SUB:
+    case ANVIL_OP_MUL:
+    case ANVIL_OP_AND:
+    case ANVIL_OP_OR:
+    case ANVIL_OP_XOR:
+    case ANVIL_OP_SHL:
+    case ANVIL_OP_NEG:
+    case ANVIL_OP_NOT:
+        break;
+    default:
+        return false;
+    }
+    for (size_t o = 0; o < instr->num_operands; o++)
+        if (!anvil_type_is_integer(instr->operands[o]->type) || (o == 0 || instr->op != ANVIL_OP_SHL ? anvil_type_bit_width(instr->operands[o]->type) != width : false))
+            return false;
+    return true;
 }
 
 static void mark_sign_unobserved(anvil_func_t *func)

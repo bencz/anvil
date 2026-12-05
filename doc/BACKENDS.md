@@ -72,7 +72,14 @@ x86 folds it into the extension (`movsbq`/`movswq`/`movslq`, `movzbl`/`movzwl`,
 register when it comes right after (`anvil_mir_isel_extending_reader`;
 `ldrsb`/`ldrsh`/`ldrsw x`, `ldrb`/`ldrh`/
 `ldr w`; `LGB`/`LLGC`/`LGH`/`LLGH`/`LGF`/`LLGF`), and PowerPC's loads already
-extend to the whole register (`lha`, `lwa`, `lbz`, `lhz`, `lwz`).  A multiply by a
+extend to the whole register (`lha`, `lwa`, `lbz`, `lhz`, `lwz`).  A signed
+narrow load whose sign no reader observes loads zero-extended (codegen
+preparation's `sign_unobserved`, `src/opt/codegen_prepare.c`): its readers
+compare at its width, extend it with zeros, truncate or store it, or pass
+the question on through same-width integer operations whose low bits depend
+only on their operands' (add, subtract, multiply, bitwise, shift left,
+negate, a signedness bitcast); PowerPC then loads with `lbz`/`lwz`, whose
+update forms `lwa` lacks.  A multiply by a
 constant runs without the multiplier where `anvil_mir_isel_mul_form` says
 how: by 2^k a shift on every target; by 2^k + 1, x + (x << k), one `lea`
 (scales 2, 4, 8) on x86 and one `add` of a shifted register on ARM64, while
