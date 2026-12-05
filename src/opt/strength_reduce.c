@@ -304,6 +304,46 @@ static bool reduce_constant_division(anvil_ctx_t *ctx, anvil_instr_t *instr)
     return true;
 }
 
+static bool same_division(const anvil_instr_t *candidate, anvil_op_t division, const anvil_value_t *a, const anvil_value_t *b)
+{
+    return candidate->op == division && candidate->num_operands == 2 && candidate->operands[0] == a && candidate->operands[1] == b &&
+           candidate->result;
+}
+
+/* a % b with q = a / b in the same block (a divisor not constant, which
+ * the magic numbers serve): a - q * b, one division for both.  A division
+ * after the remainder, with no call between (which might not return),
+ * moves up before it: the remainder traps for the same divisors. */
+static bool reuse_quotient(anvil_ctx_t *ctx, anvil_instr_t *instr)
+{
+    anvil_value_t *a = instr->operands[0], *b = instr->operands[1];
+    anvil_op_t division = instr->op == ANVIL_OP_SMOD ? ANVIL_OP_SDIV : ANVIL_OP_UDIV;
+    if (b->kind == ANVIL_VAL_CONST_INT || !instr->result || !instr->result->type || instr->result->type->kind == ANVIL_TYPE_VECTOR)
+        return false;
+    anvil_instr_t *quotient = instr->prev;
+    while (quotient && !same_division(quotient, division, a, b))
+        quotient = quotient->prev;
+    bool later = false;
+    for (anvil_instr_t *next = instr->next; !quotient && next && next->op != ANVIL_OP_CALL; next = next->next) {
+        if (same_division(next, division, a, b)) {
+            quotient = next;
+            later = true;
+        }
+    }
+    anvil_instr_t *product = quotient ? anvil_opt_make_instr(ctx, ANVIL_OP_MUL, instr->result->type, quotient->result, b, "quotient.times") : NULL;
+    if (!product)
+        return false;
+    if (later) {
+        anvil_opt_erase_instr(quotient);
+        anvil_opt_insert_before(instr, quotient);
+    }
+    anvil_opt_insert_before(instr, product);
+    instr->op = ANVIL_OP_SUB;
+    instr->no_wrap = false;
+    instr->operands[1] = product->result;
+    return true;
+}
+
 /* (x << a) | (x >> b), the shift right logical, with a + b the width (two
  * constants) or b = width - a: a rotate left by a, where the target has
  * one.  The shifts stay for any other reader. */
@@ -844,6 +884,10 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
                     
                 case ANVIL_OP_SDIV:
                 case ANVIL_OP_SMOD:
+                    if (instr->op == ANVIL_OP_SMOD && reuse_quotient(ctx, instr)) {
+                        changed = true;
+                        break;
+                    }
                     if (reduce_exact_division(ctx, instr) || (anvil_opt_power_of_two(rhs, &shift) && reduce_signed_power(ctx, instr, (unsigned)shift)) ||
                         reduce_constant_division(ctx, instr)) {
                         instr->no_wrap = false;
@@ -859,7 +903,9 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
 
                 case ANVIL_OP_UMOD:
                     /* x % 2^n -> x & (2^n - 1) (unsigned) */
-                    if (anvil_opt_power_of_two(rhs, &shift)) {
+                    if (reuse_quotient(ctx, instr)) {
+                        changed = true;
+                    } else if (anvil_opt_power_of_two(rhs, &shift)) {
                         anvil_value_t *mask = make_mask_const(
                             ctx, lhs->type, shift);
                         if (!mask) break;

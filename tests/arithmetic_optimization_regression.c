@@ -246,6 +246,44 @@ static bool gep_chains(void)
     return true;
 }
 
+/* a / b and a % b of a divisor not constant: one division, the remainder
+ * a - q * b, whichever comes first; a call between keeps them apart (it
+ * might not return, and the division would then trap where nothing did). */
+static bool quotient_reuse(void)
+{
+    bool valid = true;
+    for (int shape = 0; shape < 3; shape++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_module_t *module = anvil_module_create(ctx, "quotient");
+        anvil_type_t *type = anvil_type_u32(ctx);
+        anvil_type_t *params[] = {type, type};
+        anvil_func_t *function = anvil_func_create(module, "both", anvil_type_func(ctx, type, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_func_t *touch = anvil_func_declare(module, "touch", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+        anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+        anvil_value_t *a = anvil_func_get_param(function, 0), *b = anvil_func_get_param(function, 1);
+        anvil_value_t *first = shape == 0 ? anvil_build_udiv(ctx, a, b, "q") : anvil_build_umod(ctx, a, b, "r");
+        if (shape == 2)
+            anvil_build_call_checked(ctx, anvil_func_get_value(touch), NULL, 0, "call", &(anvil_value_t *){ NULL });
+        anvil_value_t *second = shape == 0 ? anvil_build_umod(ctx, a, b, "r") : anvil_build_udiv(ctx, a, b, "q");
+        anvil_build_ret(ctx, anvil_build_add(ctx, first, second, "sum"));
+        anvil_pass_result_t status = anvil_pass_strength_reduce(function);
+        size_t divisions = 0, remainders = 0;
+        for (anvil_instr_t *instr = function->entry->first; instr; instr = instr->next) {
+            divisions += instr->op == ANVIL_OP_UDIV;
+            remainders += instr->op == ANVIL_OP_UMOD;
+        }
+        char error[256] = { 0 };
+        bool ok = anvil_func_verify(function, error, sizeof(error)) && divisions == 1 &&
+                  (shape == 2 ? status == ANVIL_PASS_RUN_UNCHANGED && remainders == 1 : status == ANVIL_PASS_RUN_CHANGED && remainders == 0);
+        if (!ok)
+            fprintf(stderr, "quotient reuse shape %d: status=%d divisions=%zu remainders=%zu error=%s\n", shape, status, divisions, remainders, error);
+        valid &= ok;
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    return valid;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -257,5 +295,5 @@ int main(void)
         }
     }
 
-    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() ? 0 : 1;
+    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() ? 0 : 1;
 }
