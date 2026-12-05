@@ -138,8 +138,16 @@ static bool pair_cast(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anvil
         const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(lower->mir, value);
         if (!info || (info->reg_class != ANVIL_MIR_REG_GPR) != from_fp)
             return false;
+        /* A boolean's sign extension is its zero extension negated (it
+         * lives as a byte holding 0 or 1). */
+        bool boolean = mir_op == ANVIL_MIR_OP_SEXT && source->type->kind == ANVIL_TYPE_I1;
+        bool is_unsigned = anvil_wide_value_unsigned(instr->result);
         bool ok = (from_fp ? anvil_wide_from_fp(lower->mir, &lower->wide, value, mir_op == ANVIL_MIR_OP_FPTOUI, &out)
-                                                         : anvil_wide_extend(lower->mir, value, mir_op == ANVIL_MIR_OP_SEXT, anvil_wide_value_unsigned(instr->result), &out));
+                           : anvil_wide_extend(lower->mir, value, mir_op == ANVIL_MIR_OP_SEXT && !boolean, is_unsigned, &out));
+        if (ok && boolean) {
+            anvil_wide_pair_t extended = out;
+            ok = anvil_wide_neg(lower->mir, extended, is_unsigned, &out);
+        }
         return ok && record_pair(lower, instr->result, out);
     }
     if (anvil_ir_is_pair(lower, to)) {

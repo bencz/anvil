@@ -1305,6 +1305,39 @@ static void test_ppc_doubleword_constants(void)
     }
 }
 
+/* A boolean's sign extension is -1 or 0: its zero extension negated
+ * (booleans live as bytes holding 0 or 1, which a byte sign extension
+ * would leave 1), to 32 bits and, on i386, to a 64-bit pair. */
+static void test_boolean_sign_extension(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86};
+    for (size_t a = 0; a < 2; a++)
+        for (int wide = 0; wide < 2; wide++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+            anvil_module_t *module = anvil_module_create(ctx, "boolean");
+            anvil_type_t *i32 = anvil_type_i32(ctx), *result = wide ? anvil_type_i64(ctx) : i32;
+            anvil_type_t *params[] = {i32, i32};
+            anvil_func_t *func = anvil_func_create(module, "mask", anvil_type_func(ctx, result, params, 2, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *below = anvil_build_cmp_lt(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "below");
+            anvil_build_ret(ctx, anvil_build_sext(ctx, below, result, "mask"));
+            char *assembly = NULL;
+            size_t length = 0;
+            /* A pair negates as 0 - pair (sub and borrow), no neg. */
+            bool pair = wide && arches[a] == ANVIL_ARCH_X86;
+            bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && (pair || strstr(assembly, "\tneg")) &&
+                         !strstr(assembly, "movsb");
+            char message[128];
+            snprintf(message, sizeof(message), "arch %d: a boolean sign-extends to %d bits as a negation", (int)arches[a], wide ? 64 : 32);
+            CHECK(valid, message);
+            if (!valid && assembly)
+                fprintf(stderr, "%s\n", assembly);
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+}
+
 /* SystemZ reads a load its only operation takes as a storage operand:
  * x + p[k] is AL (ALY past 4095 bytes with long displacements, else AL
  * with the displacement in an index register), x ^ q[k] on 64 bits XG, a
@@ -1564,6 +1597,7 @@ int main(void)
     test_i386_wide_add_carry();
     test_arm64_word_load_extended();
     test_ppc_doubleword_constants();
+    test_boolean_sign_extension();
     test_systemz_storage_operands();
     test_systemz_storage_compares();
     test_systemz_carry_and_shift();

@@ -405,6 +405,40 @@ static bool bitcast_folds(void)
     return valid;
 }
 
+/* select(c, 1, 0) is zext(c) (c itself for a boolean result), select(c,
+ * -1, 0) sext(c), select(c, x + 1, x) x + zext(c), equal arms the arm;
+ * the IR stays valid. */
+static bool select_folds(void)
+{
+    bool valid = true;
+    for (int shape = 0; shape < 5; shape++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_module_t *module = anvil_module_create(ctx, "selects");
+        anvil_type_t *i32 = anvil_type_i32(ctx), *i1 = anvil_type_i1(ctx), *type = shape == 4 ? i1 : i32;
+        anvil_type_t *params[] = {i32, i32};
+        anvil_func_t *function = anvil_func_create(module, "choose", anvil_type_func(ctx, type, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+        anvil_value_t *x = anvil_func_get_param(function, 0), *y = anvil_func_get_param(function, 1);
+        anvil_value_t *c = anvil_build_cmp_lt(ctx, x, y, "c");
+        anvil_value_t *then = shape == 0 ? anvil_const_i32(ctx, 1) : shape == 1 ? anvil_const_i32(ctx, -1) : shape == 2 ? anvil_build_add(ctx, x, anvil_const_i32(ctx, 1), "next")
+                            : shape == 3 ? x : anvil_const_i1(ctx, true);
+        anvil_value_t *otherwise = shape <= 1 ? anvil_const_i32(ctx, 0) : shape == 4 ? anvil_const_i1(ctx, false) : x;
+        anvil_build_ret(ctx, anvil_build_select(ctx, c, then, otherwise, "chosen"));
+        anvil_pass_const_fold(function);
+        anvil_value_t *returned = function->entry->last->operands[0];
+        anvil_op_t expected[] = {ANVIL_OP_ZEXT, ANVIL_OP_SEXT, ANVIL_OP_ADD};
+        bool ok = shape == 3 ? returned == x : shape == 4 ? returned == c : returned->kind == ANVIL_VAL_INSTR && returned->data.instr->op == expected[shape];
+        char error[256] = {0};
+        ok &= anvil_func_verify(function, error, sizeof(error));
+        if (!ok)
+            fprintf(stderr, "select folds shape %d: %s\n", shape, error);
+        valid &= ok;
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    return valid;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -416,5 +450,5 @@ int main(void)
         }
     }
 
-    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() && constant_loads() && bitcast_folds() ? 0 : 1;
+    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() && constant_loads() && bitcast_folds() && select_folds() ? 0 : 1;
 }

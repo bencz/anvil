@@ -504,7 +504,7 @@ const anvil_backend_ops_t anvil_backend_myarch = {
 
 * **MCC** (`samples/mcc`): a C89–C23 compiler (with GNU extensions) on ANVIL,
   and the integration stress test for the IR, verifier, optimizer and every
-  backend. Its 120 execution tests are checked against clang on x86-64
+  backend. Its 121 execution tests are checked against clang on x86-64
   (all opt levels, haswell with and without FP vectorization), i386 (i486 and
   pentium4) and, under qemu, ARM64, ppc64le, ppc64 and ppc32. Generated code
   is checked to be deterministic. See [samples/mcc/README.md](samples/mcc/README.md).

@@ -118,6 +118,14 @@ static bool lower_cast(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anvi
         }
     }
     anvil_mir_vreg_t uses[] = {value};
+    /* A boolean lives as a byte holding 0 or 1: its sign extension is its
+     * zero extension negated. */
+    if (mir_op == ANVIL_MIR_OP_SEXT && instr->operands[0]->type->kind == ANVIL_TYPE_I1) {
+        anvil_mir_vreg_t extended = lower->vreg_for_type(lower, instr->result->type);
+        anvil_mir_vreg_t negated[] = {extended};
+        return extended != ANVIL_MIR_NO_VREG && anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_ZEXT, extended, uses, 1) &&
+               anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_NEG, def, negated, 1) && anvil_lower_vreg_put(&lower->values, instr->result, def);
+    }
     return anvil_mir_add_instr(lower->mir, mir_op, def, uses, 1) && anvil_lower_vreg_put(&lower->values, instr->result, def);
 }
 
