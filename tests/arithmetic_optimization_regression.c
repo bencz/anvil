@@ -469,6 +469,50 @@ static bool boolean_compares(void)
     return valid;
 }
 
+/* A loop-carried int read only through sext and fed by the truncation of
+ * a remainder that fits it (by 1811939329 < 2^31) stays 64-bit wide: one
+ * i64 PHI, no extension per iteration; by 2^32 + 1 it may not fit. */
+static bool widened_carried(void)
+{
+    bool valid = true;
+    for (int fits = 0; fits < 2; fits++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_module_t *module = anvil_module_create(ctx, "carried");
+        anvil_type_t *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
+        anvil_type_t *params[] = {i64, i32};
+        anvil_func_t *function = anvil_func_create(module, "carry", anvil_type_func(ctx, i64, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_block_t *entry = anvil_func_get_entry(function), *loop = anvil_block_create(function, "loop"), *done = anvil_block_create(function, "done");
+        anvil_set_insert_point(ctx, entry);
+        anvil_build_br(ctx, loop);
+        anvil_set_insert_point(ctx, loop);
+        anvil_value_t *carried = anvil_build_phi(ctx, i32, "carried"), *i = anvil_build_phi(ctx, i32, "i");
+        anvil_value_t *wide = anvil_build_sext(ctx, carried, i64, "wide");
+        anvil_value_t *product = anvil_build_mul(ctx, wide, anvil_func_get_param(function, 0), "product");
+        anvil_value_t *divisor = fits ? anvil_const_i64(ctx, 1811939329) : anvil_const_i64(ctx, INT64_C(4294967297));
+        anvil_value_t *next = anvil_build_trunc(ctx, anvil_build_smod(ctx, product, divisor, "mod"), i32, "next");
+        anvil_value_t *step = anvil_build_add(ctx, i, anvil_const_i32(ctx, 1), "step");
+        anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, step, anvil_func_get_param(function, 1), "more"), loop, done);
+        anvil_phi_add_incoming(carried, anvil_const_i32(ctx, 1), entry);
+        anvil_phi_add_incoming(carried, next, loop);
+        anvil_phi_add_incoming(i, anvil_const_i32(ctx, 0), entry);
+        anvil_phi_add_incoming(i, step, loop);
+        anvil_set_insert_point(ctx, done);
+        anvil_build_ret(ctx, wide);
+        anvil_pass_strength_reduce(function);
+        bool wide_phi = false;
+        for (anvil_instr_t *instr = loop->first; instr && instr->op == ANVIL_OP_PHI; instr = instr->next)
+            wide_phi |= instr->result->type->size == 8;
+        char error[256] = {0};
+        bool ok = anvil_func_verify(function, error, sizeof(error)) && wide_phi == (fits == 1);
+        if (!ok)
+            fprintf(stderr, "widened carried fits=%d: wide phi %d %s\n", fits, wide_phi, error);
+        valid &= ok;
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    return valid;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -480,5 +524,5 @@ int main(void)
         }
     }
 
-    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() && constant_loads() && bitcast_folds() && select_folds() && boolean_compares() ? 0 : 1;
+    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() && constant_loads() && bitcast_folds() && select_folds() && boolean_compares() && widened_carried() ? 0 : 1;
 }

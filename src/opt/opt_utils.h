@@ -98,6 +98,27 @@ static inline anvil_instr_t *anvil_opt_make_instr(anvil_ctx_t *ctx, anvil_op_t o
     return instr;
 }
 
+/* A detached PHI with room for `capacity` incoming values (appended with
+ * anvil_opt_phi_append); NULL when an allocation fails. */
+static inline anvil_instr_t *anvil_opt_make_phi(anvil_ctx_t *ctx, anvil_type_t *type, size_t capacity, const char *name)
+{
+    anvil_instr_t *phi = anvil_instr_create(ctx, ANVIL_OP_PHI, type, name);
+    if (!phi || !capacity || !anvil_instr_reserve_operands(phi, capacity) || !(phi->phi_blocks = anvil_ctx_calloc(ctx, capacity, sizeof(*phi->phi_blocks))))
+        return NULL;
+    phi->phi_capacity = capacity;
+    return phi;
+}
+
+/* Appends an incoming value to a PHI made by anvil_opt_make_phi, within
+ * its capacity. */
+static inline void anvil_opt_phi_append(anvil_instr_t *phi, anvil_value_t *value, anvil_block_t *block)
+{
+    size_t at = phi->num_phi_incoming++;
+    phi->operands[at] = value;
+    phi->phi_blocks[at] = block;
+    phi->num_operands = phi->num_phi_incoming;
+}
+
 /* Both operands are required: a missing one (a constant that could not be
  * made) fails like an allocation. */
 static inline anvil_instr_t *anvil_opt_make_binary(anvil_ctx_t *ctx, anvil_op_t op, anvil_type_t *type, anvil_value_t *left, anvil_value_t *right,

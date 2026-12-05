@@ -174,6 +174,8 @@ Replaces expensive operations with cheaper equivalents.
 | `x / 10` (unsigned 32-bit) | `trunc((zext x * 0xCCCCCCCD) >> 35)` | A multiplier below 2^32, where words widen for nothing in 64-bit registers (`anvil_arch_info_t.narrow_results_zero_extended`) |
 | `x / 7` (signed) | `q = smulh(x, m) + x; q >>= 2; q += q >>u 31` | Any other constant (`|d| >= 2`), where the target prices `SMULH` |
 | `x % d` | `x - (x / d) * d` | As the division |
+| `trunc i32 (x % c)`, `\|c\| <= 2^31` | an exact truncation (no-wrap): the remainder fits |
+| `phi i32 [k, trunc-exact x]` read only by `sext i64` | `phi i64 [k, x]` | Only where the wide type fits the target's word |
 | `a % b` with `a / b` in its block | `a - q * b`, `q` the division's | Divisor not constant; a division after the remainder moves up when no call lies between (the remainder traps for the same divisors) |
 | `a * b + c` (FP) | `fma(a, b, c)` | `anvil_func_set_fp_contraction` and a target FMA |
 | `lo <= x && x <= hi` | `(x - lo) u<= hi - lo` | Constants `lo <= hi` (an i1 `and` or the select forms) |

@@ -589,6 +589,104 @@ static anvil_value_t *extended_once(anvil_func_t *func, anvil_ctx_t *ctx, anvil_
     return extension->result;
 }
 
+/* Whether a remainder fits `narrow` (a truncation of it is exact): a
+ * signed one by a constant c with |c| <= 2^(bits-1) into a signed type, an
+ * unsigned one by c <= 2^(bits-1) (or 2^bits into an unsigned type). */
+static bool remainder_fits(const anvil_value_t *value, const anvil_type_t *narrow)
+{
+    const anvil_instr_t *rem = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!rem || (rem->op != ANVIL_OP_SMOD && rem->op != ANVIL_OP_UMOD) || rem->num_operands != 2 || rem->operands[1]->kind != ANVIL_VAL_CONST_INT)
+        return false;
+    unsigned bits = anvil_type_bit_width(narrow);
+    if (!bits || bits >= 64)
+        return false;
+    uint64_t limit = UINT64_C(1) << (narrow->is_signed ? bits - 1 : bits);
+    if (rem->op == ANVIL_OP_UMOD)
+        return anvil_const_int_unsigned_value(rem->operands[1]) <= limit;
+    int64_t divisor = rem->operands[1]->data.i;
+    uint64_t magnitude = divisor < 0 ? 0 - (uint64_t)divisor : (uint64_t)divisor;
+    return narrow->is_signed && magnitude <= limit;
+}
+
+/* Truncations of remainders that fit the narrow type are exact. */
+static bool mark_exact_truncations(anvil_func_t *func)
+{
+    bool changed = false;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            if (instr->op == ANVIL_OP_TRUNC && !instr->no_wrap && instr->num_operands == 1 && instr->result &&
+                remainder_fits(instr->operands[0], instr->result->type)) {
+                instr->no_wrap = true;
+                changed = true;
+            }
+    return changed;
+}
+
+/* A narrow PHI read only by extensions to one wide type (by the narrow
+ * type's signedness), each incoming value a constant or an exact
+ * truncation from that type, is a PHI of the wide type: a loop-carried
+ * value then stays wide, with no extension and truncation per iteration.
+ * Only where the wide type fits the target's word (a pair of words costs
+ * more than the extension). */
+static anvil_pass_result_t widen_exact_phis(anvil_func_t *func, anvil_ctx_t *ctx)
+{
+    bool changed = false;
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    size_t word = arch ? (size_t)arch->word_size : 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *phi = block->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next) {
+            anvil_type_t *narrow = phi->result ? phi->result->type : NULL, *wide = NULL;
+            if (!narrow || !anvil_type_is_integer(narrow) || narrow->kind == ANVIL_TYPE_I1)
+                continue;
+            bool exact = false, ok = phi->num_phi_incoming > 0;
+            for (size_t k = 0; ok && k < phi->num_phi_incoming; k++) {
+                anvil_value_t *source = exact_source(phi->operands[k]);
+                if (source) {
+                    ok = !wide || anvil_types_equal(wide, source->type);
+                    wide = source->type;
+                    exact = true;
+                } else {
+                    ok = phi->operands[k]->kind == ANVIL_VAL_CONST_INT;
+                }
+            }
+            anvil_op_t extension = narrow->is_signed ? ANVIL_OP_SEXT : ANVIL_OP_ZEXT;
+            size_t readers = 0;
+            for (anvil_block_t *b = func->blocks; ok && exact && b; b = b->next)
+                for (anvil_instr_t *user = b->first; ok && user; user = user->next)
+                    for (size_t o = 0; ok && o < user->num_operands; o++)
+                        if (user->operands[o] == phi->result) {
+                            ok = user->op == extension && user->result && anvil_types_equal(user->result->type, wide);
+                            readers++;
+                        }
+            if (!ok || !exact || !readers || wide->size > word)
+                continue;
+            anvil_instr_t *widened = anvil_opt_make_phi(ctx, wide, phi->num_phi_incoming, phi->result->name);
+            anvil_value_t **values = widened ? anvil_ctx_calloc(ctx, phi->num_phi_incoming, sizeof(*values)) : NULL;
+            for (size_t k = 0; values && k < phi->num_phi_incoming; k++) {
+                anvil_value_t *incoming = phi->operands[k];
+                values[k] = incoming->kind == ANVIL_VAL_CONST_INT
+                                ? anvil_opt_make_const_int(ctx, wide, narrow->is_signed ? incoming->data.i : (int64_t)anvil_const_int_unsigned_value(incoming))
+                                : exact_source(incoming);
+                if (!values[k]) {
+                    values = NULL;
+                    break;
+                }
+            }
+            if (!values)
+                return ANVIL_PASS_RUN_ERROR;
+            for (size_t k = 0; k < phi->num_phi_incoming; k++)
+                anvil_opt_phi_append(widened, values[k], phi->phi_blocks[k]);
+            anvil_opt_insert_before(phi, widened);
+            for (anvil_block_t *b = func->blocks; b; b = b->next)
+                for (anvil_instr_t *user = b->first; user; user = user->next)
+                    if (user->op == extension && user->num_operands == 1 && user->operands[0] == phi->result)
+                        anvil_opt_replace_uses_in_func(func, user->result, widened->result);
+            changed = true;
+        }
+    }
+    return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
+}
+
 /* Exact truncations fold away where the wide value serves: a compare of
  * two, or of one and another value (a constant, or a value extended once
  * where it is defined), compares the wide values, the narrow
@@ -845,6 +943,11 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
     if (distributed == ANVIL_PASS_RUN_ERROR)
         return distributed;
     bool changed = distributed == ANVIL_PASS_RUN_CHANGED;
+    changed |= mark_exact_truncations(func);
+    anvil_pass_result_t widened = widen_exact_phis(func, ctx);
+    if (widened == ANVIL_PASS_RUN_ERROR)
+        return widened;
+    changed |= widened == ANVIL_PASS_RUN_CHANGED;
     changed |= fold_exact_truncations(func, ctx);
     anvil_pass_result_t peeled = peel_gep_indices(func, ctx);
     if (peeled == ANVIL_PASS_RUN_ERROR)
