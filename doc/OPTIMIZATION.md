@@ -70,6 +70,14 @@ Evaluates constant expressions at compile time.
 | `mul 4, 8` | `32` |
 | `sub 10, 10` | `0` |
 | `and 0xFF, 0x0F` | `0x0F` |
+| `load (gep @table, 2)`, `@table` read-only | its initializer's element 2 |
+
+A load at a constant offset from a read-only global the module defines (not
+weak or common, which another definition could replace), or from a string
+literal, is the value its initializer holds there: through array elements,
+struct fields and a union's member down to one scalar of the load's type (an
+integer of its size), or a string's byte. A load across two scalars, or one
+reinterpreting a scalar, stays.
 
 **Algebraic Identities:**
 

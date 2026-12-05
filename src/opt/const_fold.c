@@ -12,6 +12,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_opt.h"
 #include "opt_utils.h"
+#include "anvil/anvil_analysis.h"
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
@@ -649,6 +650,65 @@ static bool fold_gep_chain(anvil_ctx_t *ctx, anvil_instr_t *outer)
     return true;
 }
 
+/* The scalar of `want` an initializer holds at byte `offset`: through
+ * array elements, struct fields and a union's member down to a constant of
+ * that type (an integer of its size), or a string's byte.  NULL when the
+ * load would read across scalars or reinterpret one. */
+static anvil_value_t *initializer_scalar(anvil_ctx_t *ctx, anvil_value_t *init, uint64_t offset, anvil_type_t *want)
+{
+    anvil_type_t *type = init ? init->type : NULL;
+    /* A string literal's bytes and its terminator, or the array it fills. */
+    uint64_t size = type && init->kind == ANVIL_VAL_CONST_STRING && type->kind != ANVIL_TYPE_ARRAY ? strlen(init->data.str) + 1 : type ? type->size : 0;
+    if (offset >= size)
+        return NULL;
+    switch (init->kind) {
+    case ANVIL_VAL_CONST_ARRAY: {
+        anvil_type_t *element = type->data.array.elem;
+        uint64_t index = element && element->size ? offset / element->size : UINT64_MAX;
+        return index < init->data.aggregate.num_elements ? initializer_scalar(ctx, init->data.aggregate.elements[index], offset % element->size, want)
+                                                         : NULL;
+    }
+    case ANVIL_VAL_CONST_STRUCT:
+        if (type->data.struc.is_union)
+            return init->data.aggregate.num_elements ? initializer_scalar(ctx, init->data.aggregate.elements[0], offset, want) : NULL;
+        for (size_t field = 0; field < type->data.struc.num_fields && field < init->data.aggregate.num_elements; field++) {
+            size_t start = type->data.struc.offsets[field];
+            if (offset >= start && offset - start < type->data.struc.fields[field]->size)
+                return initializer_scalar(ctx, init->data.aggregate.elements[field], offset - start, want);
+        }
+        return NULL;
+    case ANVIL_VAL_CONST_STRING:
+        if (!anvil_type_is_integer(want) || want->size != 1)
+            return NULL;
+        return anvil_opt_make_const_int(ctx, want, offset < strlen(init->data.str) ? (unsigned char)init->data.str[offset] : 0);
+    default:
+        if (offset)
+            return NULL;
+        if (anvil_types_equal(type, want))
+            return init;
+        if (init->kind == ANVIL_VAL_CONST_INT && anvil_type_is_integer(type) && anvil_type_is_integer(want) && type->size == want->size)
+            return anvil_opt_make_const_int(ctx, want, init->data.i);
+        return NULL;
+    }
+}
+
+/* A load at a constant offset from a read-only global this module defines
+ * (not weak or common: another definition could replace it), or from a
+ * string literal: the value its initializer holds there. */
+static anvil_value_t *fold_constant_load(anvil_ctx_t *ctx, const anvil_instr_t *instr)
+{
+    const anvil_value_t *root;
+    int64_t offset;
+    if (instr->memory_access.is_volatile || !anvil_memory_offset(instr->operands[0], &root, &offset) || offset < 0)
+        return NULL;
+    if (root->kind == ANVIL_VAL_CONST_STRING)
+        return initializer_scalar(ctx, (anvil_value_t *)root, (uint64_t)offset, instr->result->type);
+    if (root->kind != ANVIL_VAL_GLOBAL || !root->data.global.is_constant || root->data.global.is_declaration || !root->data.global.init ||
+        root->data.global.linkage == ANVIL_LINK_WEAK || root->data.global.linkage == ANVIL_LINK_COMMON)
+        return NULL;
+    return initializer_scalar(ctx, root->data.global.init, (uint64_t)offset, instr->result->type);
+}
+
 anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
 {
     if (!func || !func->parent || !func->parent->ctx)
@@ -753,6 +813,9 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                         folded = anvil_opt_fold_integer(ctx, instr, val, NULL);
                         if (!folded && fold_cast_chain(instr, &folded))
                             changed = true;
+                        break;
+                    case ANVIL_OP_LOAD:
+                        folded = fold_constant_load(ctx, instr);
                         break;
                         
                     default:

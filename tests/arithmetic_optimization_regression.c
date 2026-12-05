@@ -328,6 +328,51 @@ static bool widened_division(void)
     return valid;
 }
 
+/* Loads at constant offsets from read-only data fold to its value: a
+ * constant global's element, a string literal's byte; not a global that
+ * may change or be replaced (weak), nor a load across two elements. */
+static bool constant_loads(void)
+{
+    bool valid = true;
+    for (int shape = 0; shape < 5; shape++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_module_t *module = anvil_module_create(ctx, "constant_loads");
+        anvil_type_t *i16 = anvil_type_i16(ctx), *i32 = anvil_type_i32(ctx), *i8 = anvil_type_i8(ctx);
+        anvil_value_t *elements[] = {anvil_const_i16(ctx, 10), anvil_const_i16(ctx, 20), anvil_const_i16(ctx, 30)};
+        anvil_type_t *array = anvil_type_array(ctx, i16, 3);
+        anvil_value_t *table = anvil_module_add_global(module, "table", array, shape == 2 ? ANVIL_LINK_WEAK : ANVIL_LINK_INTERNAL);
+        anvil_global_set_initializer(table, anvil_const_array(ctx, i16, elements, 3));
+        anvil_global_set_constant(table, shape != 1);
+        anvil_type_t *result = shape == 3 ? i32 : shape == 4 ? i8 : i16;
+        anvil_func_t *function = anvil_func_create(module, "read", anvil_type_func(ctx, result, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+        anvil_value_t *index[] = {anvil_const_i32(ctx, 1)}, *element[] = {anvil_const_i32(ctx, 0), anvil_const_i32(ctx, 1)};
+        anvil_value_t *address = shape == 4 ? anvil_build_gep(ctx, i8, anvil_const_string(ctx, "hello"), index, 1, "byte")
+                                            : anvil_build_gep(ctx, array, table, element, 2, "element");
+        if (shape == 3)
+            address = anvil_build_bitcast(ctx, address, anvil_type_ptr(ctx, i32), "wider");
+        bool built = address && anvil_build_ret(ctx, anvil_build_load(ctx, result, address, "value"));
+        anvil_pass_const_fold(function);
+        anvil_value_t *value = built ? function->entry->last->operands[0] : NULL;
+        if (!value) {
+            fprintf(stderr, "constant load shape %d: not built\n", shape);
+            valid = false;
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+            continue;
+        }
+        bool folds = shape == 0 || shape == 4;
+        long expected = shape == 4 ? 'e' : 20;
+        bool ok = folds ? value->kind == ANVIL_VAL_CONST_INT && value->data.i == expected : value->kind == ANVIL_VAL_INSTR;
+        if (!ok)
+            fprintf(stderr, "constant load shape %d: kind %d\n", shape, (int)value->kind);
+        valid &= ok;
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    return valid;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -339,5 +384,5 @@ int main(void)
         }
     }
 
-    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() ? 0 : 1;
+    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() && constant_loads() ? 0 : 1;
 }
