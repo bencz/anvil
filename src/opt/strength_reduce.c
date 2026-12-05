@@ -247,6 +247,15 @@ static anvil_value_t *division_constant(division_steps_t *steps, uint64_t value)
     return anvil_opt_make_const_int(steps->ctx, steps->type, (int64_t)value);
 }
 
+static anvil_value_t *division_cast(division_steps_t *steps, anvil_op_t op, anvil_type_t *type, anvil_value_t *value)
+{
+    anvil_instr_t *step = value && steps->count < 8 ? anvil_opt_make_instr(steps->ctx, op, type, value, NULL, "division.reduce") : NULL;
+    if (!step)
+        return NULL;
+    steps->steps[steps->count++] = step;
+    return step->result;
+}
+
 static bool reduce_constant_division(anvil_ctx_t *ctx, anvil_instr_t *instr)
 {
     anvil_value_t *n = instr->operands[0];
@@ -279,16 +288,32 @@ static bool reduce_constant_division(anvil_ctx_t *ctx, anvil_instr_t *instr)
         q = division_step(&steps, ANVIL_OP_ADD, q, division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, bits - 1)));
     } else {
         division_magic_t magic = unsigned_magic(d, bits);
-        anvil_value_t *t = division_step(&steps, ANVIL_OP_UMULH, n, division_constant(&steps, magic.multiplier));
-        q = t;
-        if (magic.add) {
-            q = division_step(&steps, ANVIL_OP_SUB, n, t);
-            q = division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, 1));
-            q = division_step(&steps, ANVIL_OP_ADD, q, t);
-            if (magic.shift > 1)
-                q = division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, magic.shift - 1));
-        } else if (magic.shift) {
-            q = division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, magic.shift));
+        /* A multiplier below 2^bits where words widen for nothing in a
+         * register twice as wide: one widened product and one shift by
+         * bits + s (no high-half multiply, no second shift). */
+        const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+        anvil_type_t *wide = arch && arch->narrow_results_zero_extended && !magic.add && (unsigned)arch->word_size * 8 >= 2 * bits && bits <= 32
+                                 ? anvil_type_u64(ctx)
+                                 : NULL;
+        if (wide) {
+            anvil_value_t *widened = division_cast(&steps, ANVIL_OP_ZEXT, wide, n);
+            steps.type = wide;
+            anvil_value_t *product = division_step(&steps, ANVIL_OP_MUL, widened, division_constant(&steps, magic.multiplier));
+            anvil_value_t *shifted = division_step(&steps, ANVIL_OP_SHR, product, division_constant(&steps, bits + magic.shift));
+            steps.type = type;
+            q = division_cast(&steps, ANVIL_OP_TRUNC, type, shifted);
+        } else {
+            anvil_value_t *t = division_step(&steps, ANVIL_OP_UMULH, n, division_constant(&steps, magic.multiplier));
+            q = t;
+            if (magic.add) {
+                q = division_step(&steps, ANVIL_OP_SUB, n, t);
+                q = division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, 1));
+                q = division_step(&steps, ANVIL_OP_ADD, q, t);
+                if (magic.shift > 1)
+                    q = division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, magic.shift - 1));
+            } else if (magic.shift) {
+                q = division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, magic.shift));
+            }
         }
     }
     /* A remainder is n - q * d.  The last step becomes `instr` itself. */
@@ -298,9 +323,12 @@ static bool reduce_constant_division(anvil_ctx_t *ctx, anvil_instr_t *instr)
     anvil_instr_t *last = remainder ? NULL : steps.steps[--steps.count];
     for (size_t index = 0; index < steps.count; index++)
         anvil_opt_insert_before(instr, steps.steps[index]);
+    /* The last step may be a truncation, of one operand. */
     instr->op = remainder ? ANVIL_OP_SUB : last->op;
+    instr->num_operands = remainder ? 2 : last->num_operands;
     instr->operands[0] = remainder ? n : last->operands[0];
-    instr->operands[1] = remainder ? product : last->operands[1];
+    if (instr->num_operands == 2)
+        instr->operands[1] = remainder ? product : last->operands[1];
     return true;
 }
 

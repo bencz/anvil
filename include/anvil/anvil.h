@@ -376,6 +376,9 @@ typedef struct {
      * on by one instruction (a counter register or branch on count): a
      * loop whose index only counts needs no add and compare of its own. */
     bool counter_branches;
+    /* A 32-bit integer operation leaves the 64-bit register zero above
+     * its result: an unsigned word widens for nothing. */
+    bool narrow_results_zero_extended;
     /* The assembly syntax the architecture prints. */
     anvil_syntax_t syntax;
     /* The ABI alignment of 64-bit integers and doubles (their size is the

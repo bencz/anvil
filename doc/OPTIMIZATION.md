@@ -158,6 +158,7 @@ Replaces expensive operations with cheaper equivalents.
 | `x % 8` | `x & 7` | Unsigned, power of 2 |
 | `x / 8` (signed) | `(x + ((x >> 31) & 7)) >> 3` | Signed, power of 2 (bias rounds toward zero) |
 | `x / 10` (unsigned) | `umulh(x, 0xCCCCCCCD) >> 3` | Any other constant, where the target prices `UMULH` |
+| `x / 10` (unsigned 32-bit) | `trunc((zext x * 0xCCCCCCCD) >> 35)` | A multiplier below 2^32, where words widen for nothing in 64-bit registers (`anvil_arch_info_t.narrow_results_zero_extended`) |
 | `x / 7` (signed) | `q = smulh(x, m) + x; q >>= 2; q += q >>u 31` | Any other constant (`|d| >= 2`), where the target prices `SMULH` |
 | `x % d` | `x - (x / d) * d` | As the division |
 | `a % b` with `a / b` in its block | `a - q * b`, `q` the division's | Divisor not constant; a division after the remainder moves up when no call lies between (the remainder traps for the same divisors) |

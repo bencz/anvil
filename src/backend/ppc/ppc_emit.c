@@ -154,14 +154,22 @@ static void ppc_emit_load_imm(ppc_mir_emit_t *emit, int reg, int64_t imm)
         return;
     }
 
+    /* The high word first (li when it fits 16 signed bits, nothing when
+     * zero: li 0 and oris, which does not extend a sign), then the low
+     * one's halves. */
     uint64_t raw = (uint64_t)imm;
-    uint16_t c0 = (uint16_t)((raw >> 48) & 0xffffu);
-    uint16_t c1 = (uint16_t)((raw >> 32) & 0xffffu);
+    int32_t high = (int32_t)(raw >> 32);
     uint16_t c2 = (uint16_t)((raw >> 16) & 0xffffu);
     uint16_t c3 = (uint16_t)(raw & 0xffffu);
-    anvil_strbuf_appendf(&emit->code, "\tlis %s, %u\n", r, (unsigned)c0);
-    anvil_strbuf_appendf(&emit->code, "\tori %s, %s, %u\n", r, r, (unsigned)c1);
-    anvil_strbuf_appendf(&emit->code, "\tsldi %s, %s, 32\n", r, r);
+    if (high >= -32768 && high <= 32767) {
+        anvil_strbuf_appendf(&emit->code, "\tli %s, %d\n", r, (int)high);
+    } else {
+        anvil_strbuf_appendf(&emit->code, "\tlis %s, %u\n", r, (unsigned)(((uint32_t)high >> 16) & 0xffffu));
+        if ((uint32_t)high & 0xffffu)
+            anvil_strbuf_appendf(&emit->code, "\tori %s, %s, %u\n", r, r, (unsigned)((uint32_t)high & 0xffffu));
+    }
+    if (high != 0)
+        anvil_strbuf_appendf(&emit->code, "\tsldi %s, %s, 32\n", r, r);
     if (c2 != 0) {
         anvil_strbuf_appendf(&emit->code, "\toris %s, %s, %u\n", r, r, (unsigned)c2);
     }

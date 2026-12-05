@@ -672,8 +672,10 @@ stack direction, the floating-point formats, and the address and loop forms
 the passes shape code for: `index_scales` and `index_scale_access` (scaled
 indexes the accesses fold), `address_increments` and
 `address_increment_bytes` (pre/post-increment accesses), `counter_branches`
-(decrement-and-branch counters) and `small_loop_unroll` (body copies per
-iteration for small counted loops), and the core's own target policy:
+(decrement-and-branch counters), `small_loop_unroll` (body copies per
+iteration for small counted loops) and `narrow_results_zero_extended` (a
+32-bit operation leaves the 64-bit register zero above it: x86-64, ARM64),
+and the core's own target policy:
 `syntax` (the one assembly syntax printed), `wide_scalar_align` (the ABI
 alignment of 64-bit integers and doubles: four on i386) and `cc_rules` (per
 group of ABIs, the convention the default and its synonyms mean and those

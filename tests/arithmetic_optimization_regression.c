@@ -1,5 +1,6 @@
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_opt.h>
+#include <stdint.h>
 #include <stdio.h>
 
 static bool narrow_case(int value, bool modulo)
@@ -284,6 +285,49 @@ static bool quotient_reuse(void)
     return valid;
 }
 
+/* Unsigned word division by a constant: one widened product and shift
+ * where words widen for nothing (x86-64), the high-half multiply where
+ * they do not (PowerPC); either folds back to the quotient and remainder. */
+static bool widened_division(void)
+{
+    static const uint32_t values[] = {0, 1, 9, 10, 123456789, 1811939328, 1811939329, 4294967295u};
+    static const uint32_t divisors[] = {10, 1811939329, 7};
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_PPC64LE};
+    bool valid = true;
+    for (size_t a = 0; a < 2; a++)
+        for (size_t d = 0; d < 3; d++)
+            for (size_t v = 0; v < sizeof(values) / sizeof(values[0]); v++)
+                for (int modulo = 0; modulo < 2; modulo++) {
+                    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+                    anvil_module_t *module = anvil_module_create(ctx, "widened");
+                    anvil_type_t *type = anvil_type_u32(ctx);
+                    anvil_func_t *function = anvil_func_create(module, "calculate", anvil_type_func(ctx, type, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+                    anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+                    anvil_value_t *left = anvil_const_u32(ctx, values[v]), *right = anvil_const_u32(ctx, divisors[d]);
+                    anvil_build_ret(ctx, modulo ? anvil_build_umod(ctx, left, right, "r") : anvil_build_udiv(ctx, left, right, "q"));
+                    bool ok = anvil_pass_strength_reduce(function) == ANVIL_PASS_RUN_CHANGED;
+                    bool umulh = false, mul64 = false;
+                    for (anvil_instr_t *instr = function->entry->first; instr; instr = instr->next) {
+                        umulh |= instr->op == ANVIL_OP_UMULH;
+                        mul64 |= instr->op == ANVIL_OP_MUL && instr->result->type->size == 8;
+                    }
+                    /* 7's multiplier needs the add step: the high half there too. */
+                    bool widened = arches[a] == ANVIL_ARCH_X86_64 && divisors[d] != 7;
+                    ok &= widened ? mul64 && !umulh : umulh && !mul64;
+                    while (anvil_pass_const_fold(function) == ANVIL_PASS_RUN_CHANGED)
+                        ;
+                    anvil_value_t *result = function->entry->last->operands[0];
+                    uint32_t expected = modulo ? values[v] % divisors[d] : values[v] / divisors[d];
+                    ok &= result->kind == ANVIL_VAL_CONST_INT && (uint32_t)result->data.i == expected;
+                    if (!ok)
+                        fprintf(stderr, "widened division: arch %d %u %c %u\n", (int)arches[a], values[v], modulo ? '%' : '/', divisors[d]);
+                    valid &= ok;
+                    anvil_module_destroy(module);
+                    anvil_ctx_destroy(ctx);
+                }
+    return valid;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -295,5 +339,5 @@ int main(void)
         }
     }
 
-    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() ? 0 : 1;
+    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() ? 0 : 1;
 }

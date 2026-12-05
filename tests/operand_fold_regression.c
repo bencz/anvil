@@ -1271,6 +1271,40 @@ static void test_arm64_word_load_extended(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* PowerPC64 doubleword constants: a high word of zero needs no shift (li 0,
+ * oris, ori), a small one starts with li. */
+static void test_ppc_doubleword_constants(void)
+{
+    static const struct {
+        uint64_t value;
+        const char *expected;
+        bool shifted;
+    } cases[] = {
+        {UINT64_C(0xCCCCCCCD), "li %r3, 0\n\toris %r3, %r3, 52428\n\tori %r3, %r3, 52429", false},
+        {UINT64_C(0x123456789), "li %r3, 1\n\tsldi %r3, %r3, 32\n\toris %r3, %r3, 9029", true},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE);
+        anvil_module_t *module = anvil_module_create(ctx, "constant");
+        anvil_type_t *u64 = anvil_type_u64(ctx);
+        anvil_func_t *func = anvil_func_create(module, "constant", anvil_type_func(ctx, u64, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_build_ret(ctx, anvil_const_u64(ctx, cases[c].value));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].expected) &&
+                     (cases[c].shifted || !strstr(assembly, "sldi"));
+        char message[128];
+        snprintf(message, sizeof(message), "PowerPC64 constant %llx", (unsigned long long)cases[c].value);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* SystemZ reads a load its only operation takes as a storage operand:
  * x + p[k] is AL (ALY past 4095 bytes with long displacements, else AL
  * with the displacement in an index register), x ^ q[k] on 64 bits XG, a
@@ -1529,6 +1563,7 @@ int main(void)
     test_wide_multiply();
     test_i386_wide_add_carry();
     test_arm64_word_load_extended();
+    test_ppc_doubleword_constants();
     test_systemz_storage_operands();
     test_systemz_storage_compares();
     test_systemz_carry_and_shift();
