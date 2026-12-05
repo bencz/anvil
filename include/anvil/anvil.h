@@ -1131,6 +1131,12 @@ typedef struct anvil_backend_ops {
      * k1 : k2) then costs no more as c ? x + k1 : x + k2, which holds no
      * constant in a register (NULL: never). */
     bool (*select_spreads_constant_adds)(anvil_backend_t *be);
+    /* Whether, on the current CPU, a compare of two `bits`-wide integers
+     * holds `value` (sign-extended from that width for a signed order,
+     * zero-extended for an unsigned one) as its second operand in the
+     * instruction itself, neither built in a register nor read from memory
+     * (NULL: never). */
+    bool (*compare_immediate)(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
 } anvil_backend_ops_t;
 
 /* Register a custom backend */

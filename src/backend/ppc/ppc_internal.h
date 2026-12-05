@@ -232,6 +232,11 @@ anvil_error_t anvil_ppc_backend_codegen_module(anvil_backend_t *be, anvil_module
 anvil_error_t anvil_ppc_backend_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len);
 bool anvil_ppc_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type);
 bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be);
+bool anvil_ppc_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
+/* Whether cmpwi/cmpdi (signed) or cmplwi/cmpldi (unsigned) on 32-bit or
+ * `wide` 64-bit operands take `value`, an operand of that width: a signed
+ * or an unsigned 16-bit field. */
+bool ppc_compare_immediate(int64_t value, bool wide, bool is_unsigned);
 unsigned anvil_ppc_backend_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 /* VSX/AltiVec vector instructions (ppc_vector.c). */
 extern const anvil_vector_isa_t ppc_vector_isa[];
@@ -250,6 +255,7 @@ size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc);
     .atomic_is_lock_free = anvil_ppc_backend_atomic_is_lock_free,   \
     .vector_operation_cost = anvil_ppc_backend_vector_operation_cost, \
     .shift_subtract_multiplies = anvil_ppc_backend_shift_subtract_multiplies, \
+    .compare_immediate = anvil_ppc_backend_compare_immediate,       \
     .build_va_arg = anvil_ppc_backend_build_va_arg,                 \
     .reloc_model_supported = anvil_ppc_backend_reloc_model_supported, \
     .build_va_copy = anvil_ppc_backend_build_va_copy,               \

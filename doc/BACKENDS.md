@@ -41,6 +41,7 @@ order), the CPU model what the *implementation* adds.  Examples:
 | SystemZ `LGFI` / `MSGFI` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) / `ANVIL_FEATURE_ZARCH_GIE` (z10) | `LGF` / `MSG` from a literal |
 | SystemZ `AHI`/`CHI`/`MHI` immediates | `ANVIL_FEATURE_ZARCH_IMMREL` (S/390 G1+, every z) | register forms or `C`/`CL` from a literal (S/370) |
 | SystemZ `NILF`/`OILF`/`XILF` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `N`/`O`/`X` from a literal |
+| SystemZ `CFI`/`CLFI`, `CGFI`/`CLGFI` (compares with a 32-bit immediate) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `C`/`CL` from a literal (32-bit), a register (64-bit) |
 | Scalar operations priced by table (`ANVIL_MIR_OP_SCALAR`: FMA, FSQRT, UMULH/SMULH) | the same tables, `ANVIL_VECTOR_SHAPE_SCALAR` rows: x86-64 FMA3 `vfmadd231sd`, `sqrtsd`, `mul`/`imul` into RDX:RAX; i386 `sqrtsd` with `ANVIL_FEATURE_X86_SSE2`, else x87 `fsqrt`, `mull`/`imull`; ARM64 `fmadd`, `fsqrt`, `umulh`/`smulh` (`umull`/`smull` + `lsr #32` for words); PowerPC `fmadd`, `fsqrt` with `ANVIL_FEATURE_PPC_FSQRT` (970, POWER), `mulhwu`/`mulhw`, `mulhdu`/`mulhd` in 64-bit mode | priced 0: front ends keep their library call (G3/G4, SystemZ); division by constants stays a division |
 | 128-bit f32/f64 vectors (SLP, loop vectorizer, `splat`) | `vector_operation_cost`: x86-64 and i386 `ANVIL_FEATURE_X86_SSE2` (`addps`, `shufps`/`unpcklpd`; one table, `x86_sse_isa.c`, and one printer, `asm/x86_sse_vector.c`, for both; i386 without 64-bit integer scalars in lanes), ARM64 `ANVIL_FEATURE_ARM64_NEON` (`fadd v.4s`, `dup`), PowerPC `ANVIL_FEATURE_PPC_VSX` (POWER7+: `lxvd2x`/`stxvd2x`, `xvaddsp`, `xxspltw`, `xxpermdi`) | scalar code |
 
@@ -103,9 +104,13 @@ at a time); x86 and SystemZ have no integer multiply-add.  The printers also
 branch on the condition flags when a compare's only use is the following
 `BR_COND`, select on them when it is the following `SELECT` (x86 `cmov`, ARM64
 `csel`, PowerPC `isel`, SystemZ `LOCGR` under the compare's mask, or, where
-the CPU has no conditional move, one branch on the flags around one copy),
-turn multiplication by a
-power of two into a shift, and fall through
+the CPU has no conditional move, one branch on the flags around one copy).
+x86's conditions `a` and `be` read CF and ZF, which Intel cores rename
+apart, so their `cmov` and `set` take a micro-op more than those of `b` and
+`ae`, which read CF alone: an unsigned order that would need them compares
+the other way round, or against c + 1 for a constant c (x u> c is x u>= c +
+1, `cmpl $160; cmovael`), and x u> 0 is x != 0.  The printers also turn
+multiplication by a power of two into a shift, and fall through
 to the next block instead of jumping to it.  None of this changes the MIR
 contract; it is selection inside each backend's printer.  Counter loops
 (`anvil_mir_counter_loops`) find an innermost loop whose counter only counts
@@ -469,6 +474,25 @@ x + k2 (a subtract adds the negated constants), so no constant occupies a
 register: `leal 48(%ecx), %eax; leal 87(%ecx), %edx; cmovgl %edx, %eax`.
 ARM64's `csel` and PowerPC's `isel` read both arms in place, so there the
 constants stay (hoisted out of loops) and the add follows the select.
+An order of x >> k against a constant c compares x itself, against c << k
+(x >> k < c, >= c) or (c << k) + 2^k - 1 (<= c, > c), where the compare
+holds that constant in the instruction
+(`anvil_backend_ops_t.compare_immediate`, through
+`anvil_ctx_compare_immediate`): an arithmetic shift in a signed order, a
+logical one in either (a signed order of it is the unsigned order of x),
+c among the shift's results, the shift read directly or through a bitcast
+between integers of one size, when every reader of the shift is such a
+compare: the shift goes (`(b >> 4) > 9` alone is `b u> 159`), while a shift
+other readers keep would leave x live beside it, a register more for no
+gain.
+x86 takes any imm32 (sign-extended on 64-bit operands; i386 compares a
+64-bit operand's words, each against one), ARM64 a 12-bit value (`cmp` or
+`cmn`), PowerPC a signed (`cmpwi`) or unsigned (`cmplwi`) 16-bit one, a
+64-bit operand of `ppc32` none; SystemZ a signed halfword (`CHI`) and,
+with the extended-immediate facility (z9), any 32-bit value (`CFI`,
+`CLFI`) or a sign- or zero-extended word for 64 bits (`CGFI`, `CLGFI`).
+Before z9 a 32-bit compare reads other constants from the literal pool, a
+memory operand, so there the shift stays.
 
 Every backend listed above lowers source IR into target MachineIR and then runs
 the shared pipeline, one driver for all (`anvil_mir_allocate`,
@@ -750,8 +774,10 @@ access: x86 any disp32; SystemZ D(X,B) with 12 bits, or signed 20 with the
 long-displacement facility; ARM64 and PowerPC have no such form),
 `local_call_convention`, `shift_subtract_multiplies` (whether x * (2^k - 1)
 runs sooner as (x << k) - x: x86, ARM64, PowerPC with the POWER8 vector
-facility as the mark of a POWER8 or later core) and
-`select_spreads_constant_adds` (x86; SystemZ with distinct operands).
+facility as the mark of a POWER8 or later core),
+`select_spreads_constant_adds` (x86; SystemZ with distinct operands) and
+`compare_immediate` (the constants a compare holds in the instruction, per
+target and CPU facility).
 
 ## Implementing a New Backend
 

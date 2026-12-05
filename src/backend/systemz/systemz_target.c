@@ -61,3 +61,12 @@ anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func
     const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
     return desc ? anvil_mainframe_codegen_func(be, func, desc->variant, output, len) : ANVIL_ERR_NO_BACKEND;
 }
+
+/* Without 64-bit registers a 64-bit operand compares in two word compares. */
+bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
+{
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
+    bool wide = bits > 32;
+    int64_t v = wide ? value : (int64_t)(int32_t)value;
+    return desc && be->ctx && (!wide || desc->has_64bit_gprs) && systemz_compare_immediate(v, wide, is_unsigned, anvil_ctx_get_cpu_features(be->ctx));
+}

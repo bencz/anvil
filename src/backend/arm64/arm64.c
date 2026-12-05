@@ -235,6 +235,15 @@ static bool arm64_shift_subtract_multiplies(anvil_backend_t *be)
     return true;
 }
 
+/* anvil_backend_ops_t.compare_immediate: cmp and cmn take an unsigned
+ * 12-bit value; narrower operands compare in a 32-bit register. */
+static bool arm64_takes_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
+{
+    (void)be;
+    (void)is_unsigned;
+    return arm64_compare_immediate(value, bits > 32 ? 64 : 32);
+}
+
 static anvil_reloc_model_t arm64_default_reloc_model(anvil_backend_t *be)
 {
     const arm64_abi_desc_t *abi = arm64_backend_abi(be->priv);
@@ -259,5 +268,6 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .reloc_model_supported = arm64_reloc_model_supported,
     .vector_operation_cost = arm64_vector_operation_cost,
     .shift_subtract_multiplies = arm64_shift_subtract_multiplies,
+    .compare_immediate = arm64_takes_compare_immediate,
     .default_reloc_model = arm64_default_reloc_model
 };

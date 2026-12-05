@@ -42,4 +42,24 @@ static inline bool x86_select_spreads_constant_adds(anvil_backend_t *be)
     return true;
 }
 
+/* anvil_backend_ops_t.compare_immediate on x86-64: cmp takes an imm32,
+ * sign-extended on 64-bit operands. */
+static inline bool x86_64_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
+{
+    (void)be;
+    (void)is_unsigned;
+    return bits <= 32 || (value >= INT32_MIN && value <= INT32_MAX);
+}
+
+/* anvil_backend_ops_t.compare_immediate on i386: cmp takes an imm32, and a
+ * 64-bit operand compares its two words, each against one. */
+static inline bool x86_32_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
+{
+    (void)be;
+    (void)value;
+    (void)bits;
+    (void)is_unsigned;
+    return true;
+}
+
 #endif

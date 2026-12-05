@@ -38,6 +38,11 @@ typedef enum {
     MUL_ADD,          /* a * 31 + b (32-bit) */
     SELECT_ADD,       /* a + (b > 9 ? 87 : 48) (32-bit) */
     SELECT_SUB,       /* a - (b > 9 ? 7 : 3) (32-bit) */
+    SHIFT_COMPARE,    /* (a >>u 4) > 9 (32-bit signed) */
+    SHIFT_COMPARE_FAR, /* (a >>u 20) > 5 (32-bit signed) */
+    SHIFT_COMPARE_KEPT, /* ((a >>u 4) > 9) + (a >>u 4) (32-bit signed) */
+    SHIFT_COMPARE_SIGNED, /* (a >>s 3) < -2 (32-bit) */
+    ABOVE,            /* a u> b (32-bit) */
 } shape_t;
 
 static anvil_func_t *build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t shape)
@@ -63,11 +68,20 @@ static anvil_func_t *build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t sh
     case MUL_ADD:
     case SELECT_ADD:
     case SELECT_SUB:
+    case ABOVE:
         params[0] = u32, params[1] = u32, result = u32;
         break;
     case MUL_NINE:
     case MUL_SIXTY_THREE:
         params[0] = i64, params[1] = i64, result = i64;
+        break;
+    case SHIFT_COMPARE:
+    case SHIFT_COMPARE_FAR:
+    case SHIFT_COMPARE_SIGNED:
+        params[0] = i32, params[1] = i32, result = u32;
+        break;
+    case SHIFT_COMPARE_KEPT:
+        params[0] = i32, params[1] = i32, result = i32;
         break;
     default:
         params[0] = u32, params[1] = u32, result = u64;
@@ -120,6 +134,27 @@ static anvil_func_t *build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t sh
         bool add = shape == SELECT_ADD;
         anvil_value_t *offset = anvil_build_select(ctx, high, anvil_const_u32(ctx, add ? 87 : 7), anvil_const_u32(ctx, add ? 48 : 3), "offset");
         value = add ? anvil_build_add(ctx, a, offset, "digit") : anvil_build_sub(ctx, a, offset, "less");
+        break;
+    }
+    case SHIFT_COMPARE:
+    case SHIFT_COMPARE_FAR: {
+        bool far = shape == SHIFT_COMPARE_FAR;
+        anvil_value_t *shifted = anvil_build_shr(ctx, a, anvil_const_i32(ctx, far ? 20 : 4), "shifted");
+        value = anvil_build_zext(ctx, anvil_build_cmp_gt(ctx, shifted, anvil_const_i32(ctx, far ? 5 : 9), "high"), u32, "flag");
+        break;
+    }
+    case ABOVE:
+        value = anvil_build_zext(ctx, anvil_build_cmp_ugt(ctx, a, b, "above"), u32, "flag");
+        break;
+    case SHIFT_COMPARE_KEPT: {
+        anvil_value_t *shifted = anvil_build_shr(ctx, a, anvil_const_i32(ctx, 4), "shifted");
+        anvil_value_t *high = anvil_build_zext(ctx, anvil_build_cmp_gt(ctx, shifted, anvil_const_i32(ctx, 9), "high"), i32, "flag");
+        value = anvil_build_add(ctx, high, shifted, "sum");
+        break;
+    }
+    case SHIFT_COMPARE_SIGNED: {
+        anvil_value_t *shifted = anvil_build_sar(ctx, a, anvil_const_i32(ctx, 3), "shifted");
+        value = anvil_build_zext(ctx, anvil_build_cmp_lt(ctx, shifted, anvil_const_i32(ctx, -2), "low"), u32, "flag");
         break;
     }
     case MASK_SCALE: {
@@ -203,7 +238,7 @@ static const fold_case_t cases[] = {
     {ANVIL_ARCH_X86_64, 0, SELECT_ADD, "\tleal 87(%", NULL, "\tmovl $87"},
     {ANVIL_ARCH_X86_64, 0, SELECT_SUB, "\tleal -7(%", NULL, "\tmovl $7"},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, SELECT_ADD, "\tleal 87(%", NULL, "\tmovl $87"},
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, SELECT_ADD, "\tcmovbel ", NULL, "\tmovl $87"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, SELECT_ADD, "\tcmovbl ", NULL, "\tmovl $87"},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SELECT_ADD, "         AHIK  ", ",87", "         LGHI "},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SELECT_SUB, "         AHIK  ", ",-7", "         LGHI "},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, SELECT_ADD, "         LGHI  ", ",87", "         AHIK "},
@@ -214,6 +249,34 @@ static const fold_case_t cases[] = {
      * no cross term by it. */
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, MUL_SIXTY_THREE, "\tmull ", NULL, "\timull $0,"},
     {ANVIL_ARCH_PPC32, 0, MUL_SIXTY_THREE, "\tmulhwu ", NULL, NULL},
+    /* An order of x >> k against c compares x against c moved left where
+     * the compare holds the moved constant: (x >>u 4) > 9 is x >u 159, (x
+     * >>s 3) < -2 is x < -16, when nothing else reads the shift.  ARM64's
+     * 12-bit and PowerPC's 16-bit fields do not hold 6291455, nor
+     * SystemZ's before the extended-immediate facility (z9) 159: the shift
+     * stays, as it does where another reader keeps it. */
+    {ANVIL_ARCH_X86_64, 0, SHIFT_COMPARE, "\tcmpl $160, %", NULL, "\tshrl"},
+    {ANVIL_ARCH_X86_64, 0, SHIFT_COMPARE_FAR, "\tcmpl $6291456, %", NULL, "\tshrl"},
+    {ANVIL_ARCH_X86_64, 0, SHIFT_COMPARE_SIGNED, "\tcmpl $-16, %", NULL, "\tsarl"},
+    {ANVIL_ARCH_X86_64, 0, SHIFT_COMPARE_KEPT, "\tcmpl $9, %", NULL, NULL},
+    {ANVIL_ARCH_ARM64, 0, SHIFT_COMPARE_KEPT, "\tcmp w", ", #9", NULL},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, SHIFT_COMPARE, "\tcmpl $160, %", NULL, "\tshrl"},
+    {ANVIL_ARCH_ARM64, 0, SHIFT_COMPARE, "\tcmp w", ", #159", "\tlsr "},
+    {ANVIL_ARCH_ARM64, 0, SHIFT_COMPARE_FAR, "\tcmp w", ", #5", "\tmov"},
+    {ANVIL_ARCH_ARM64, 0, SHIFT_COMPARE_SIGNED, "\tcmn w", ", #16", "\tasr "},
+    {ANVIL_ARCH_PPC64LE, 0, SHIFT_COMPARE, "\tcmplwi ", ", 159", "\tsrwi "},
+    {ANVIL_ARCH_PPC64LE, 0, SHIFT_COMPARE_FAR, "\tcmpwi ", ", 5", "\tlis "},
+    {ANVIL_ARCH_PPC32, 0, SHIFT_COMPARE_SIGNED, "\tcmpwi ", ", -16", "\tsrawi "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SHIFT_COMPARE, "         CLFI  ", ",159", "         SRL "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SHIFT_COMPARE_FAR, "         CLFI  ", ",6291455", "         SRL "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, SHIFT_COMPARE, "         CHI   ", ",9", "         CL "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, SHIFT_COMPARE_SIGNED, "         CHI   ", ",-16", "         SRA "},
+    /* x86's a and be read CF and ZF (a cmov or set of them a micro-op
+     * more on Intel cores): x u> c is x u>= c + 1 (ae), and registers
+     * compare the other way round (b). */
+    {ANVIL_ARCH_X86_64, 0, SHIFT_COMPARE, "\tsetae ", NULL, "\tseta "},
+    {ANVIL_ARCH_X86_64, 0, ABOVE, "\tsetb ", NULL, "\tseta "},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, ABOVE, "\tcmpl %e", NULL, "\tseta "},
 };
 
 static bool has_line(const char *text, const char *start, const char *holding)

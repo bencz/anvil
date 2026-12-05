@@ -79,4 +79,5 @@ const anvil_backend_ops_t anvil_backend_x86_64 = {
     .indexed_displacement = x86_indexed_displacement,
     .shift_subtract_multiplies = x86_shift_subtract_multiplies,
     .select_spreads_constant_adds = x86_select_spreads_constant_adds,
+    .compare_immediate = x86_64_compare_immediate,
 };

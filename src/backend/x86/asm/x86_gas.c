@@ -745,10 +745,22 @@ static bool byte_register(const x86_gas_t *gas, int phys)
     return !gas->has_byte || gas->has_byte(phys);
 }
 
-/* An integer compare's flags (false when the compare needs no code of its
- * own: the flags of the value just computed tell already). */
-static bool integer_compare(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *lhs_info, bool fuses)
+/* Whether the condition of `op` reads CF together with ZF (a, be).  Intel
+ * cores rename CF apart from the other flags, so a cmov or set of these
+ * takes a micro-op more than one of b or ae, which read CF alone. */
+static bool reads_carry_and_zero(anvil_mir_opcode_t op)
 {
+    return op == ANVIL_MIR_OP_CMP_UGT || op == ANVIL_MIR_OP_CMP_ULE;
+}
+
+/* An integer compare's flags (false when the compare needs no code of its
+ * own: the flags of the value just computed tell already).  An unsigned
+ * order whose condition would read CF and ZF compares the other way round
+ * (*op: the order the flags then hold), or against c + 1 for a constant c:
+ * x u> c is x u>= c + 1. */
+static bool integer_compare(x86_gas_t *gas, size_t index, const anvil_mir_vreg_info_t *lhs_info, bool fuses, anvil_mir_opcode_t *op)
+{
+    bool swap = reads_carry_and_zero(*op);
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(gas->mir, index, 0), rhs = anvil_mir_get_instr_use(gas->mir, index, 1);
     int size = (lhs_info->size_bits + 7) / 8;
     const char *suffix = x86_gas_size_suffix(size);
@@ -760,8 +772,10 @@ static bool integer_compare(x86_gas_t *gas, size_t index, const anvil_mir_instr_
         /* The folded load is the memory operand. */
         gas->fold_target = SIZE_MAX;
         const char *other = x86_gas_gpr(x86_gas_phys_of(gas, compared), size);
+        if (swap)
+            *op = anvil_mir_isel_swapped_compare(*op);
         if (!gas->failed)
-            emit_memory_compare(&gas->code, suffix, gas->fold_address, load_is_lhs, other);
+            emit_memory_compare(&gas->code, suffix, gas->fold_address, load_is_lhs != swap, other);
         return true;
     }
     int a_phys = x86_gas_phys_of(gas, lhs), b_phys = x86_gas_phys_of(gas, rhs);
@@ -773,10 +787,21 @@ static bool integer_compare(x86_gas_t *gas, size_t index, const anvil_mir_instr_
     }
     if (x86_gas_known_imm(gas, rhs, &imm)) {
         imm = size == 1 ? (int8_t)imm : size == 2 ? (int16_t)imm : imm;
+        uint64_t mask = size == 8 ? UINT64_MAX : (UINT64_C(1) << (8 * size)) - 1, next = ((uint64_t)imm & mask) + 1;
+        if (swap && next == 1) {
+            /* x u> 0 is x != 0, x u<= 0 x == 0. */
+            *op = *op == ANVIL_MIR_OP_CMP_UGT ? ANVIL_MIR_OP_CMP_NE : ANVIL_MIR_OP_CMP_EQ;
+            swap = false;
+        }
         /* == 0 or != 0 of the value just computed: its flags tell. */
-        if (imm == 0 && fuses && (info->op == ANVIL_MIR_OP_CMP_EQ || info->op == ANVIL_MIR_OP_CMP_NE) &&
+        if (imm == 0 && fuses && (*op == ANVIL_MIR_OP_CMP_EQ || *op == ANVIL_MIR_OP_CMP_NE) &&
             anvil_print_flags_take(&gas->flags, &gas->code, a_phys, size))
             return false;
+        int64_t shown = size == 8 ? (int64_t)next : size == 4 ? (int32_t)next : size == 2 ? (int16_t)next : (int8_t)next;
+        if (swap && next <= mask && shown >= INT32_MIN && shown <= INT32_MAX) {
+            imm = shown;
+            *op = *op == ANVIL_MIR_OP_CMP_UGT ? ANVIL_MIR_OP_CMP_UGE : ANVIL_MIR_OP_CMP_ULT;
+        }
         /* test sets the flags of a compare with zero, in fewer bytes. */
         if (imm == 0)
             anvil_strbuf_appendf(&gas->code, "\ttest%s %%%s, %%%s\n", suffix, a, a);
@@ -788,7 +813,9 @@ static bool integer_compare(x86_gas_t *gas, size_t index, const anvil_mir_instr_
         gas->failed = true;
         return true;
     }
-    anvil_strbuf_appendf(&gas->code, "\tcmp%s %%%s, %%%s\n", suffix, x86_gas_gpr(b_phys, size), a);
+    if (swap)
+        *op = anvil_mir_isel_swapped_compare(*op);
+    anvil_strbuf_appendf(&gas->code, "\tcmp%s %%%s, %%%s\n", suffix, swap ? a : x86_gas_gpr(b_phys, size), swap ? x86_gas_gpr(b_phys, size) : a);
     return true;
 }
 
@@ -853,17 +880,18 @@ void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t
         gas->adc_other = other;
         return;
     }
-    if (!integer_compare(gas, index, info, lhs_info, fuses) || fuses) {
+    anvil_mir_instr_info_t compare = *info;
+    if (!integer_compare(gas, index, lhs_info, fuses, &compare.op) || fuses) {
         /* Consumed only by the branch or select right after it: the flags. */
         if (!gas->failed)
-            gas->fused_jcc = x86_gas_jcc(info->op);
+            gas->fused_jcc = x86_gas_jcc(compare.op);
         return;
     }
     if (gas->failed)
         return;
     /* x + (a u< b): the carry of the compare is the condition (an add at
      * least the width operations compute at). */
-    if (info->op == ANVIL_MIR_OP_CMP_ULT && anvil_mir_isel_condition_add(gas->mir, &gas->isel, index, &extension, &add, &other) &&
+    if (compare.op == ANVIL_MIR_OP_CMP_ULT && anvil_mir_isel_condition_add(gas->mir, &gas->isel, index, &extension, &add, &other) &&
         !anvil_mir_isel_constant(&gas->isel, other, &constant) && (other_info = anvil_mir_get_vreg_info(gas->mir, other)) &&
         other_info->size_bits >= gas->min_operation_bytes * 8) {
         gas->adc_skip = extension;
@@ -871,7 +899,7 @@ void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t
         gas->adc_other = other;
         return;
     }
-    emit_setcc(gas, index, info, dst8, dst32);
+    emit_setcc(gas, index, &compare, dst8, dst32);
 }
 
 /* The instruction a load folded into: its other operand first, then the

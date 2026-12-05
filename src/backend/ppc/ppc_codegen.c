@@ -202,6 +202,13 @@ bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be)
     return be && (anvil_ctx_get_cpu_features(be->ctx) & ANVIL_FEATURE_PPC_POWER8_VEC) != 0;
 }
 
+/* An operand wider than the registers compares in two word compares. */
+bool anvil_ppc_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
+{
+    const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);
+    return desc && bits <= desc->word_size * 8 && ppc_compare_immediate(value, bits > 32, is_unsigned);
+}
+
 anvil_value_t *anvil_ppc_backend_build_va_arg(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name)
 {
     const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);

@@ -22,7 +22,10 @@
  * - 1) becomes (x << k) - x (decompose_multiplies).  On targets whose
  * selects take registers only and whose adds of a constant write any
  * register, an add of a select of two constants adds each constant before
- * selecting (spread_constant_adds).
+ * selecting (spread_constant_adds).  An order of x >> k against a
+ * constant compares x against the constant moved left, where the compare
+ * holds that constant and the shift has no other readers
+ * (compare_unshifted).
  *
  * Last, narrow signed loads whose sign no reader observes are marked
  * (sign_unobserved) for the backends to load zero-extended.
@@ -547,6 +550,117 @@ static bool spread_constant_adds(anvil_func_t *func)
     return true;
 }
 
+/* The compare an order of x >> k against a constant becomes: x against
+ * `moved` in `op`, x as `compared`. */
+typedef struct {
+    anvil_op_t op;
+    anvil_type_t *compared;
+    uint64_t moved;
+} unshifted_t;
+
+/* The shift that `compare` orders against a constant c, when x itself may
+ * be compared instead (*plan): x >> k < c is x < c << k and x >> k <= c is
+ * x <= (c << k) + 2^k - 1 (> and >= alike), where the CPU's compare holds
+ * the moved constant in the instruction (anvil_ctx_compare_immediate).  An
+ * arithmetic shift in a signed order, a logical one in either (its result
+ * is never negative, so a signed order of it is the unsigned order of x),
+ * c among the shift's results, the shift read directly or through a
+ * bitcast between integers of one size (*cast; C's (int)((unsigned)x >>
+ * k)).  NULL otherwise. */
+static anvil_instr_t *unshifted_compare(anvil_ctx_t *ctx, const anvil_instr_t *compare, anvil_instr_t **cast, unshifted_t *plan)
+{
+    if (compare->op < ANVIL_OP_CMP_LT || compare->op > ANVIL_OP_CMP_UGE || compare->num_operands != 2 || compare->operands[0]->kind != ANVIL_VAL_INSTR ||
+        compare->operands[1]->kind != ANVIL_VAL_CONST_INT)
+        return NULL;
+    anvil_instr_t *shift = compare->operands[0]->data.instr;
+    anvil_type_t *type = compare->operands[0]->type;
+    *cast = NULL;
+    if (shift && shift->op == ANVIL_OP_BITCAST && shift->num_operands == 1 && shift->operands[0]->kind == ANVIL_VAL_INSTR &&
+        anvil_type_is_integer(shift->operands[0]->type) && shift->operands[0]->type->size == type->size) {
+        *cast = shift;
+        shift = shift->operands[0]->data.instr;
+    }
+    if (!shift || (shift->op != ANVIL_OP_SHR && shift->op != ANVIL_OP_SAR) || shift->num_operands != 2 || shift->operands[1]->kind != ANVIL_VAL_CONST_INT ||
+        !anvil_type_is_integer(type) || type->kind == ANVIL_TYPE_I1)
+        return NULL;
+    unsigned bits = anvil_type_bit_width(type);
+    uint64_t amount = anvil_const_int_unsigned_value(shift->operands[1]);
+    bool logical = shift->op == ANVIL_OP_SHR, is_unsigned = compare->op >= ANVIL_OP_CMP_ULT;
+    if (bits == 0 || bits > 64 || amount == 0 || amount >= bits || (is_unsigned && !logical))
+        return NULL;
+    uint64_t mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1, sign = UINT64_C(1) << (bits - 1);
+    uint64_t raw = anvil_const_int_unsigned_value(compare->operands[1]) & mask;
+    /* The shift's results run from low to high; c is read in the
+     * compare's order. */
+    int64_t low = logical ? 0 : -(int64_t)(sign >> amount), high = (int64_t)((logical ? mask : mask >> 1) >> amount);
+    int64_t c = is_unsigned ? (int64_t)raw : (int64_t)((raw ^ sign) - sign);
+    if (is_unsigned ? raw > (uint64_t)high : c < low || c > high)
+        return NULL;
+    bool upper = compare->op == ANVIL_OP_CMP_LE || compare->op == ANVIL_OP_CMP_GT || compare->op == ANVIL_OP_CMP_ULE || compare->op == ANVIL_OP_CMP_UGT;
+    plan->moved = ((uint64_t)c << amount) + (upper ? (UINT64_C(1) << amount) - 1 : 0);
+    plan->op = logical && !is_unsigned ? (anvil_op_t)(compare->op - ANVIL_OP_CMP_LT + ANVIL_OP_CMP_ULT) : compare->op;
+    plan->compared = logical ? anvil_opt_unsigned_of_width(ctx, bits) : type;
+    if (!plan->compared || !anvil_ctx_compare_immediate(ctx, logical ? (int64_t)(plan->moved & mask) : (int64_t)plan->moved, bits, logical))
+        return NULL;
+    return shift;
+}
+
+/* Whether every reader of `value` is a compare unshifted_compare takes or,
+ * `through_cast`, a bitcast between integers of one size read only so. */
+static bool read_by_unshifted(const anvil_func_t *func, anvil_ctx_t *ctx, const anvil_value_t *value, bool through_cast)
+{
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            for (size_t operand = 0; operand < instr->num_operands; operand++) {
+                if (instr->operands[operand] != value)
+                    continue;
+                anvil_instr_t *cast;
+                unshifted_t plan;
+                bool relay = through_cast && instr->op == ANVIL_OP_BITCAST && instr->result && anvil_type_is_integer(instr->result->type) &&
+                             instr->result->type->size == value->type->size;
+                if (relay ? !read_by_unshifted(func, ctx, instr->result, false) : !unshifted_compare(ctx, instr, &cast, &plan))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* An order of x >> k against a constant compares x against the constant
+ * moved left (unshifted_compare) when every reader of the shift is such a
+ * compare: the shift goes, and the compares no longer wait for it.  A
+ * shift other readers keep would leave x live beside it, a register more
+ * for no gain.  False only on allocation failure, the rewrites made before
+ * it kept. */
+static bool compare_unshifted(anvil_func_t *func)
+{
+    anvil_ctx_t *ctx = func->parent ? func->parent->ctx : NULL;
+    for (anvil_block_t *block = func->blocks; ctx && block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            anvil_instr_t *between;
+            unshifted_t plan;
+            anvil_instr_t *shift = unshifted_compare(ctx, instr, &between, &plan);
+            if (!shift || !read_by_unshifted(func, ctx, shift->result, true))
+                continue;
+            anvil_value_t *x = shift->operands[0];
+            anvil_instr_t *cast = anvil_types_equal(plan.compared, x->type) ? NULL : anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, plan.compared, x, NULL, "unshifted");
+            anvil_value_t *bound = anvil_opt_make_const_int(ctx, plan.compared, (int64_t)plan.moved);
+            if (!bound || (!cast && !anvil_types_equal(plan.compared, x->type)))
+                return false;
+            if (cast)
+                anvil_opt_insert_before(instr, cast);
+            instr->op = plan.op;
+            instr->operands[0] = cast ? cast->result : x;
+            instr->operands[1] = bound;
+            if (between && anvil_opt_count_readers(func, between->result, 1) == 0)
+                anvil_opt_erase_instr(between);
+            if (anvil_opt_count_readers(func, shift->result, 1) == 0)
+                anvil_opt_erase_instr(shift);
+        }
+    }
+    return true;
+}
+
 bool anvil_opt_prepare_codegen(anvil_module_t *mod)
 {
     if (!mod)
@@ -559,7 +673,7 @@ bool anvil_opt_prepare_codegen(anvil_module_t *mod)
         if (func->is_declaration)
             continue;
         if (anvil_opt_loop_strength_late(func) == ANVIL_PASS_RUN_ERROR || !sink_addresses(func) || !decompose_multiplies(func) ||
-            !spread_constant_adds(func))
+            !spread_constant_adds(func) || !compare_unshifted(func))
             return false;
         mark_sign_unobserved(func);
     }

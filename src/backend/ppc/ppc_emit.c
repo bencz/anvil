@@ -766,6 +766,12 @@ static bool ppc_uimm16(int64_t value)
     return value >= 0 && value <= 65535;
 }
 
+bool ppc_compare_immediate(int64_t value, bool wide, bool is_unsigned)
+{
+    int64_t v = ppc_imm_in_width(value, wide);
+    return is_unsigned ? ppc_uimm16(v) : ppc_simm16(v);
+}
+
 /* mulli is one instruction: only a power of two becomes a shift. */
 static int ppc_pow2_shift(int64_t value, bool wide)
 {
@@ -838,7 +844,7 @@ static bool ppc_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
             return false;
         bool unsigned_cmp = info->op == ANVIL_MIR_OP_CMP_ULT || info->op == ANVIL_MIR_OP_CMP_ULE || info->op == ANVIL_MIR_OP_CMP_UGT ||
                             info->op == ANVIL_MIR_OP_CMP_UGE;
-        return unsigned_cmp ? ppc_uimm16(v) : ppc_simm16(v);
+        return ppc_compare_immediate(value, wide, unsigned_cmp);
     }
     }
 }

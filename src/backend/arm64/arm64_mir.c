@@ -814,6 +814,11 @@ static bool mir_arith_imm(int64_t value)
     return value >= -4095 && value <= 4095;
 }
 
+bool arm64_compare_immediate(int64_t value, unsigned width)
+{
+    return mir_arith_imm(mir_imm_in_width(value, width));
+}
+
 /* AND/ORR/EOR bitmask immediate: a rotated run of ones replicated over
  * 2..64-bit elements, neither all zeros nor all ones. */
 static bool mir_logical_imm(int64_t value, unsigned width)
@@ -876,7 +881,8 @@ static bool mir_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
         return info->ir_op == ANVIL_OP_ROTL && use == 1;
     default: {
         const anvil_mir_vreg_info_t *lhs_info = anvil_mir_get_vreg_info(mir, lhs);
-        return anvil_mir_isel_is_compare(info->op) && use == 1 && lhs_info && lhs_info->reg_class == ANVIL_MIR_REG_GPR && mir_arith_imm(v);
+        return anvil_mir_isel_is_compare(info->op) && use == 1 && lhs_info && lhs_info->reg_class == ANVIL_MIR_REG_GPR &&
+               arm64_compare_immediate(value, width);
     }
     }
 }

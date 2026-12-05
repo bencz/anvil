@@ -80,5 +80,6 @@ const anvil_backend_ops_t anvil_backend_x86 = {
     .indexed_displacement = x86_indexed_displacement,
     .shift_subtract_multiplies = x86_shift_subtract_multiplies,
     .select_spreads_constant_adds = x86_select_spreads_constant_adds,
+    .compare_immediate = x86_32_compare_immediate,
     .abi_support = (1u << ANVIL_ABI_SYSV) | (1u << ANVIL_ABI_DARWIN) | (1u << ANVIL_ABI_WIN64)
 };

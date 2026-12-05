@@ -29,6 +29,8 @@ typedef enum {
     SYSTEMZ_COMPARE,
     SYSTEMZ_COMPARE_LOGICAL,
     SYSTEMZ_COMPARE_IMMEDIATE,
+    SYSTEMZ_COMPARE_FULLWORD_IMMEDIATE,
+    SYSTEMZ_COMPARE_LOGICAL_FULLWORD_IMMEDIATE,
     SYSTEMZ_LOAD_IMMEDIATE,
     SYSTEMZ_NEGATE,
     SYSTEMZ_TEST,
@@ -71,6 +73,8 @@ static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_COMPARE] = {"CR", "CGR", NULL},
     [SYSTEMZ_COMPARE_LOGICAL] = {"CLR", "CLGR", NULL},
     [SYSTEMZ_COMPARE_IMMEDIATE] = {"CHI", "CGHI", NULL},
+    [SYSTEMZ_COMPARE_FULLWORD_IMMEDIATE] = {"CFI", "CGFI", NULL},
+    [SYSTEMZ_COMPARE_LOGICAL_FULLWORD_IMMEDIATE] = {"CLFI", "CLGFI", NULL},
     [SYSTEMZ_LOAD_IMMEDIATE] = {"LHI", "LGHI", NULL},
     [SYSTEMZ_NEGATE] = {"LCR", "LCGR", NULL},
     [SYSTEMZ_TEST] = {"LTR", "LTGR", NULL},
@@ -577,9 +581,7 @@ static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_ins
         const anvil_mir_vreg_info_t *lhs_info = anvil_mir_get_vreg_info(emit->mir, lhs);
         if (!anvil_mir_isel_is_compare(info->op) || !lhs_info || lhs_info->reg_class != ANVIL_MIR_REG_GPR)
             return false;
-        if (!systemz_cmp_unsigned(info->op) && immrel && systemz_simm16(v))
-            return true;
-        return !wide;
+        return !wide || systemz_compare_immediate(v, wide, systemz_cmp_unsigned(info->op), emit->features);
     }
     }
 }
@@ -1095,6 +1097,10 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
         } else if (immediate) {
             if (!unsigned_cmp && (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) && systemz_simm16(imm))
                 anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", systemz_form(SYSTEMZ_COMPARE_IMMEDIATE, wide), a, (long long)imm);
+            else if (emit->features & ANVIL_FEATURE_ZARCH_EIMM)
+                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n",
+                                     systemz_form(unsigned_cmp ? SYSTEMZ_COMPARE_LOGICAL_FULLWORD_IMMEDIATE : SYSTEMZ_COMPARE_FULLWORD_IMMEDIATE, wide), a,
+                                     unsigned_cmp ? (long long)(uint32_t)imm : (long long)imm);
             else
                 anvil_strbuf_appendf(&emit->code, "         %-5s %s,=F'%lld'\n", unsigned_cmp ? "CL" : "C", a, (long long)imm);
         } else {

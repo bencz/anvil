@@ -640,6 +640,11 @@ bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx)
            ctx->backend->ops->select_spreads_constant_adds(ctx->backend);
 }
 
+bool anvil_ctx_compare_immediate(anvil_ctx_t *ctx, int64_t value, unsigned bits, bool is_unsigned)
+{
+    return ctx && ctx->backend && ctx->backend->ops->compare_immediate && ctx->backend->ops->compare_immediate(ctx->backend, value, bits, is_unsigned);
+}
+
 bool anvil_cc_resolve(const anvil_ctx_t *ctx, anvil_cc_t requested,
                       anvil_cc_t *effective)
 {

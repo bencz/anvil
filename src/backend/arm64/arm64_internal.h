@@ -170,6 +170,9 @@ static inline const arm64_abi_desc_t *arm64_backend_abi(const arm64_backend_t *b
 /* NEON vector instructions (arm64_vector.c). */
 extern const anvil_vector_isa_t arm64_vector_isa[];
 extern const size_t arm64_vector_isa_count;
+/* Whether cmp/cmn on `width`-bit registers (32 or 64) takes `value`, an
+ * operand of that width, as its immediate. */
+bool arm64_compare_immediate(int64_t value, unsigned width);
 unsigned arm64_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 
 extern const char *arm64_xreg_names[33];  /* x0-x30, sp, xzr */

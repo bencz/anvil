@@ -38,6 +38,19 @@ static inline bool systemz_simm16(int64_t value)
     return value >= INT16_MIN && value <= INT16_MAX;
 }
 
+/* Whether a compare of 32-bit or `wide` 64-bit operands holds `value`, an
+ * operand of that width, in the instruction: CHI/CGHI a signed halfword
+ * (immediate-and-relative facility), and with the extended-immediate
+ * facility CFI/CLFI any 32-bit value, CGFI/CLGFI a sign- or zero-extended
+ * word.  A 32-bit compare without them reads any value from the literal
+ * pool (C, CL). */
+static inline bool systemz_compare_immediate(int64_t value, bool wide, bool is_unsigned, anvil_cpu_features_t features)
+{
+    if (!is_unsigned && (features & ANVIL_FEATURE_ZARCH_IMMREL) && systemz_simm16(value))
+        return true;
+    return (features & ANVIL_FEATURE_ZARCH_EIMM) && (!wide || (is_unsigned ? value >= 0 && value <= (int64_t)UINT32_MAX : value >= INT32_MIN && value <= INT32_MAX));
+}
+
 static inline bool systemz_displacement_fits(int64_t disp, anvil_cpu_features_t features)
 {
     return systemz_short_displacement(disp) ||
@@ -177,6 +190,7 @@ void anvil_systemz_backend_cleanup(anvil_backend_t *be);
 void anvil_systemz_backend_reset(anvil_backend_t *be);
 anvil_error_t anvil_systemz_backend_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len);
 anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len);
+bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
 
 #define ANVIL_SYSTEMZ_BACKEND_OPS                                                  \
     .init = anvil_systemz_backend_init,                                            \
@@ -191,7 +205,8 @@ anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func
     .build_va_copy = anvil_systemz_build_va_copy,                                  \
     .build_va_copy_into = anvil_systemz_build_va_copy_into,                        \
     .indexed_displacement = anvil_systemz_indexed_displacement,                    \
-    .select_spreads_constant_adds = anvil_systemz_select_spreads_constant_adds
+    .select_spreads_constant_adds = anvil_systemz_select_spreads_constant_adds,   \
+    .compare_immediate = anvil_systemz_backend_compare_immediate
 
 extern const anvil_mainframe_target_desc_t s370_target_desc;
 extern const anvil_mainframe_target_desc_t s370_xa_target_desc;

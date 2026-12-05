@@ -856,11 +856,6 @@ static bool range_side(const anvil_value_t *value, range_side_t *side)
     }
 }
 
-static anvil_type_t *unsigned_of_width(anvil_ctx_t *ctx, unsigned bits)
-{
-    return bits == 8 ? anvil_type_u8(ctx) : bits == 16 ? anvil_type_u16(ctx) : bits == 32 ? anvil_type_u32(ctx) : bits == 64 ? anvil_type_u64(ctx) : NULL;
-}
-
 /* lo <= x && x <= hi (an `and` of the two tests, or select(t1, t2, false))
  * with constants lo <= hi is one unsigned compare, (x - lo) u<= hi - lo:
  * values below lo wrap above hi - lo. */
@@ -896,7 +891,7 @@ static bool reduce_range_check(anvil_ctx_t *ctx, anvil_instr_t *instr)
     const range_side_t *low = a.lower ? &a : &b, *high = a.lower ? &b : &a;
     if (low->is_unsigned ? (uint64_t)low->bound > (uint64_t)high->bound : low->bound > high->bound)
         return false;
-    anvil_type_t *type = low->x->type, *unsigned_type = unsigned_of_width(ctx, anvil_type_bit_width(type));
+    anvil_type_t *type = low->x->type, *unsigned_type = anvil_opt_unsigned_of_width(ctx, anvil_type_bit_width(type));
     if (!unsigned_type)
         return false;
     anvil_value_t *lo = anvil_opt_make_const_int(ctx, type, low->bound);

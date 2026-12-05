@@ -413,6 +413,12 @@ static inline bool anvil_opt_power_of_two(anvil_value_t *value, int *shift)
     return anvil_opt_power_of_two_bits(anvil_const_int_unsigned_value(value) & mask, shift);
 }
 
+/* The unsigned integer type `bits` wide (8, 16, 32 or 64), or NULL. */
+static inline anvil_type_t *anvil_opt_unsigned_of_width(anvil_ctx_t *ctx, unsigned bits)
+{
+    return bits == 8 ? anvil_type_u8(ctx) : bits == 16 ? anvil_type_u16(ctx) : bits == 32 ? anvil_type_u32(ctx) : bits == 64 ? anvil_type_u64(ctx) : NULL;
+}
+
 /* ---------------------------------------------------------------------------
  * Typed-constant constructors (wrap the context-based builder API).
  * ------------------------------------------------------------------------- */
