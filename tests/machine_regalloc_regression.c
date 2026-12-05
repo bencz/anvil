@@ -1327,6 +1327,39 @@ static void test_symbol_addresses_leave_loops(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* Reloads a SELECT needs go before the compare it reads (spilled arms,
+ * the condition in a register): the printers select on the compare's
+ * flags, which nothing may separate from the select. */
+static void test_select_reloads_precede_its_compare(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_select_bundle");
+    anvil_mir_vreg_t c = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), d = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t cond = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), chosen = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t compared[] = {a, b}, arms[] = {cond, c, d};
+    CHECK(anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, c, 1) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, d, 2) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, a, 3) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, b, 4) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_LT, cond, compared, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SELECT, chosen, arms, 3) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &chosen, 1),
+          "select bundle MIR should be valid");
+    int alloc_regs[] = {0, 1};
+    anvil_regalloc_class_config_t alloc_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = alloc_regs}};
+    CHECK(anvil_regalloc_linear_scan_classes(fn, alloc_configs, 1), "select bundle should allocate with spills");
+    const anvil_regalloc_assignment_t *arm = anvil_mir_get_assignment(fn, c), *flag = anvil_mir_get_assignment(fn, cond);
+    CHECK(arm && arm->spilled && flag && !flag->spilled, "an arm spills, the condition keeps a register");
+    int scratch_regs[] = {8, 9, 10};
+    anvil_regalloc_class_config_t scratch_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = scratch_regs}};
+    CHECK(anvil_mir_materialize_spills(fn, scratch_configs, 1), "select bundle spills materialize");
+    bool adjacent = false;
+    for (size_t i = 0; i + 1 < anvil_mir_num_instrs(fn); i++) {
+        anvil_mir_instr_info_t info, next;
+        if (anvil_mir_get_instr_info(fn, i, &info) && info.op == ANVIL_MIR_OP_CMP_LT && anvil_mir_get_instr_info(fn, i + 1, &next))
+            adjacent = next.op == ANVIL_MIR_OP_SELECT;
+    }
+    CHECK(adjacent, "the select's reloads go before its compare");
+    anvil_mir_func_destroy(fn);
+}
+
 static void test_split_keeps_return_bundles_contiguous(void)
 {
     char error[192] = { 0 };
@@ -1861,6 +1894,7 @@ int main(void)
     test_linear_scan_shares_registers_in_lifetime_holes();
     test_two_address_holes_and_commutative_hints();
     test_symbol_addresses_leave_loops();
+    test_select_reloads_precede_its_compare();
     test_linear_scan_registerless_without_register_list();
     test_machine_ir_tracks_vregs_and_instructions();
     test_strbuf_failure_is_sticky_and_detach_is_atomic();

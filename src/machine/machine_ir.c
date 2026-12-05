@@ -2994,8 +2994,13 @@ static void split_note_block(split_value_t *value, anvil_mir_block_t block)
         value->crosses_blocks = true;
 }
 
-/* Instructions that must stay adjacent: RET_VALUE_PART... RET and
- * CALL CALL_RESULT... Spill code goes before or after the whole bundle. */
+static bool mir_op_is_compare(anvil_mir_opcode_t op);
+
+/* Instructions that must stay adjacent: RET_VALUE_PART... RET,
+ * CALL CALL_RESULT..., and a compare in a register with the SELECT reading
+ * it right after (printers select on the compare's flags; a spilled result
+ * is reloaded for the select, after the compare).  Spill code goes before
+ * or after the whole bundle. */
 static bool mir_bundle_continues(const anvil_mir_func_t *func, size_t index)
 {
     const anvil_mir_instr_t *current = &func->instrs[index];
@@ -3004,7 +3009,9 @@ static bool mir_bundle_continues(const anvil_mir_func_t *func, size_t index)
            ((current->op == ANVIL_MIR_OP_RET_VALUE_PART &&
              (next->op == ANVIL_MIR_OP_RET_VALUE_PART || next->op == ANVIL_MIR_OP_RET)) ||
             ((current->op == ANVIL_MIR_OP_CALL || current->op == ANVIL_MIR_OP_CALL_RESULT) &&
-             next->op == ANVIL_MIR_OP_CALL_RESULT));
+             next->op == ANVIL_MIR_OP_CALL_RESULT) ||
+            (mir_op_is_compare(current->op) && current->def < func->num_vregs && func->assignments && !func->assignments[current->def].spilled &&
+             next->op == ANVIL_MIR_OP_SELECT && next->num_uses && next->uses[0] == current->def));
 }
 
 static void split_advance_epochs(const anvil_mir_instr_t *instruction, size_t *epochs)

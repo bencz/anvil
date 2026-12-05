@@ -560,7 +560,9 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   booleans in EAX-EDX); reloads follow the same rule.
 - **Spill materialization** (`anvil_mir_materialize_spills`): inserts
   `SPILL_LOAD`/`SPILL_STORE` using the per-target scratch pool, checked per
-  bundle (RET_VALUE_PART…RET, CALL…CALL_RESULT) against the scratch registers
+  bundle (RET_VALUE_PART…RET, CALL…CALL_RESULT, a compare whose result has
+  a register with the SELECT right after that reads it, so that reloads never
+  separate a select from the flags it reads) against the scratch registers
   free there (and not printer scratch of the bundle) before anything is
   rewritten; in a bundle of several instructions the members' results are
   off limits too (they are written together, before the spill stores). A
