@@ -84,8 +84,9 @@ another value, shortly after is one multiply-add where the target has it
 at a time); x86 and SystemZ have no integer multiply-add.  The printers also
 branch on the condition flags when a compare's only use is the following
 `BR_COND`, select on them when it is the following `SELECT` (x86 `cmov`, ARM64
-`csel`, PowerPC `isel`, SystemZ `LOCGR` under the compare's mask, or a branch
-on the flags where the CPU has no conditional move), turn multiplication by a
+`csel`, PowerPC `isel`, SystemZ `LOCGR` under the compare's mask, or, where
+the CPU has no conditional move, one branch on the flags around one copy),
+turn multiplication by a
 power of two into a shift, and fall through
 to the next block instead of jumping to it.  None of this changes the MIR
 contract; it is selection inside each backend's printer.  Counter loops

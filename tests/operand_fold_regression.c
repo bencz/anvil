@@ -488,7 +488,8 @@ static void test_systemz_compare_select(void)
             const char *locgr = built ? strstr(assembly, " LOCGR ") : NULL;
             const char *mask = locgr ? strchr(locgr, '\n') : NULL;
             bool fused = cases[c].locgr ? mask && (!strncmp(mask - 2, ",4", 2) || !strncmp(mask - 3, ",11", 3))
-                                        : !locgr && built && (strstr(assembly, " BRC   4,") || strstr(assembly, " BC    4,"));
+                                        : !locgr && built && (strstr(assembly, " BRC   4,") || strstr(assembly, " BC    4,") ||
+                                                              strstr(assembly, " BRC   11,") || strstr(assembly, " BC    11,"));
             bool ok = built && !tested && fused;
             char message[128];
             snprintf(message, sizeof(message), "SystemZ arch %d cpu %d %s: a select reads its compare's condition code", (int)cases[c].arch,
@@ -1338,6 +1339,38 @@ static void test_boolean_sign_extension(void)
         }
 }
 
+/* Without a conditional select (PowerPC without isel, SystemZ before
+ * load on condition): one conditional branch around one copy, no
+ * unconditional branch. */
+static void test_branch_selects(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *jump;
+    } cases[] = {{ANVIL_ARCH_PPC32, "\tb .L"}, {ANVIL_ARCH_S390, "         B     "}};
+    for (size_t c = 0; c < 2; c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch);
+        anvil_module_t *module = anvil_module_create(ctx, "select");
+        anvil_type_t *i32 = anvil_type_i32(ctx);
+        anvil_type_t *params[] = {i32, i32, i32};
+        anvil_func_t *func = anvil_func_create(module, "pick", anvil_type_func(ctx, i32, params, 3, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *flag = anvil_build_cmp_ne(ctx, anvil_func_get_param(func, 0), anvil_const_i32(ctx, 0), "flag");
+        anvil_build_ret(ctx, anvil_build_select(ctx, flag, anvil_func_get_param(func, 1), anvil_func_get_param(func, 2), "chosen"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && !strstr(assembly, cases[c].jump);
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d: a select is one branch around one copy", (int)cases[c].arch);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* SystemZ reads a load its only operation takes as a storage operand:
  * x + p[k] is AL (ALY past 4095 bytes with long displacements, else AL
  * with the displacement in an index register), x ^ q[k] on 64 bits XG, a
@@ -1598,6 +1631,7 @@ int main(void)
     test_arm64_word_load_extended();
     test_ppc_doubleword_constants();
     test_boolean_sign_extension();
+    test_branch_selects();
     test_systemz_storage_operands();
     test_systemz_storage_compares();
     test_systemz_carry_and_shift();

@@ -2129,19 +2129,22 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
             anvil_strbuf_appendf(&emit->code, "         LOCGR %s,%s,%u\n", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, u1), mask);
             break;
         }
-        char true_label[SYSTEMZ_INTERNAL_LABEL_CAP];
         char end_label[SYSTEMZ_INTERNAL_LABEL_CAP];
-        snprintf(true_label, sizeof(true_label), "%s#SEL_T_%u", emit->func_label, emit->label_counter);
         snprintf(end_label, sizeof(end_label), "%s#SEL_E_%u", emit->func_label, emit->label_counter++);
         /* Test the condition at its width (no copy needed: LTR leaves it). */
         if (!fused)
             anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_TEST, systemz_operand_wide(emit, u0)), systemz_vreg_reg_name(emit, u0),
                                  systemz_vreg_reg_name(emit, u0));
-        anvil_strbuf_appendf(&emit->code, "         BC    %u,%s\n", mask, true_label);
-        systemz_emit_copy(emit, instr.def, u2);
-        anvil_strbuf_appendf(&emit->code, "         B     %s\n", end_label);
-        anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", true_label);
-        systemz_emit_copy(emit, instr.def, u1);
+        /* One branch around one copy (copies keep the condition code): the
+         * destination already holding `then` takes `else` where the
+         * condition fails; otherwise it takes `else` first and `then`
+         * where the condition holds. */
+        int dst = systemz_phys_reg(emit, instr.def);
+        bool keep_then = dst == systemz_phys_reg(emit, u1) && dst != systemz_phys_reg(emit, u2);
+        if (!keep_then && dst != systemz_phys_reg(emit, u2))
+            systemz_emit_copy(emit, instr.def, u2);
+        anvil_strbuf_appendf(&emit->code, "         BC    %u,%s\n", keep_then ? mask : SYSTEMZ_CC_ANY ^ mask, end_label);
+        systemz_emit_copy(emit, instr.def, keep_then ? u2 : u1);
         anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", end_label);
         break;
     }

@@ -2144,27 +2144,24 @@ static void ppc_emit_select(ppc_mir_emit_t *emit, size_t instr_index, const anvi
             return;
         }
     }
-    if (fused) {
-        /* The fused compare left no boolean: branch on its bit. */
-        size_t id = emit->label_counter++;
-        /* To the else value when the condition fails: the bit clear
-         * (bc 4), or set for a negated condition (bc 12). */
-        anvil_strbuf_appendf(&emit->code, "\tbc %d, %d, .L%s_select_else_%zu\n", negated ? 12 : 4, bit, anvil_mir_func_name(emit->mir), id);
-        ppc_emit_copy(emit, info->def, then_v);
-        anvil_strbuf_appendf(&emit->code, "\tb .L%s_select_done_%zu\n", anvil_mir_func_name(emit->mir), id);
-        anvil_strbuf_appendf(&emit->code, ".L%s_select_else_%zu:\n", anvil_mir_func_name(emit->mir), id);
-        ppc_emit_copy(emit, info->def, else_v);
-        anvil_strbuf_appendf(&emit->code, ".L%s_select_done_%zu:\n", anvil_mir_func_name(emit->mir), id);
+    /* Without isel, one branch around one copy: the destination already
+     * holding an arm, the other copied where the condition calls for it;
+     * else the else arm first, then the then arm where the condition
+     * holds.  A boolean is compared with zero first (its EQ bit clear when
+     * it holds). */
+    if (!fused)
+        anvil_strbuf_appendf(&emit->code, "\tcmpwi 0, %s, 0\n", cond_reg);
+    const anvil_regalloc_assignment_t *to = ppc_assignment_checked(emit, info->def), *yes = ppc_assignment_checked(emit, then_v),
+                                      *no = ppc_assignment_checked(emit, else_v);
+    if (!to || !yes || !no)
         return;
-    }
-
+    int fails = negated ? 12 : 4, holds = negated ? 4 : 12;
     size_t id = emit->label_counter++;
-    anvil_strbuf_appendf(&emit->code, "\tcmpwi 0, %s, 0\n", cond_reg);
-    anvil_strbuf_appendf(&emit->code, "\tbeq .L%s_select_else_%zu\n", anvil_mir_func_name(emit->mir), id);
-    ppc_emit_copy(emit, info->def, then_v);
-    anvil_strbuf_appendf(&emit->code, "\tb .L%s_select_done_%zu\n", anvil_mir_func_name(emit->mir), id);
-    anvil_strbuf_appendf(&emit->code, ".L%s_select_else_%zu:\n", anvil_mir_func_name(emit->mir), id);
-    ppc_emit_copy(emit, info->def, else_v);
+    bool keep_then = to->phys_reg == yes->phys_reg && to->phys_reg != no->phys_reg;
+    if (!keep_then && to->phys_reg != no->phys_reg)
+        ppc_emit_copy(emit, info->def, else_v);
+    anvil_strbuf_appendf(&emit->code, "\tbc %d, %d, .L%s_select_done_%zu\n", keep_then ? holds : fails, bit, anvil_mir_func_name(emit->mir), id);
+    ppc_emit_copy(emit, info->def, keep_then ? else_v : then_v);
     anvil_strbuf_appendf(&emit->code, ".L%s_select_done_%zu:\n", anvil_mir_func_name(emit->mir), id);
 }
 
