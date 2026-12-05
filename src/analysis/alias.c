@@ -164,6 +164,12 @@ static bool describe_location(const anvil_value_t *pointer, size_t size, bool pe
     return true;
 }
 
+/* An object of its own: a global variable or a stack allocation. */
+static bool identified_object(const anvil_value_t *base)
+{
+    return base->kind == ANVIL_VAL_GLOBAL || (base->kind == ANVIL_VAL_INSTR && base->data.instr->op == ANVIL_OP_ALLOCA);
+}
+
 bool anvil_memory_offset(const anvil_value_t *pointer, const anvil_value_t **root, int64_t *offset)
 {
     memory_location_t location;
@@ -213,6 +219,11 @@ anvil_alias_result_t anvil_memory_alias(const anvil_value_t *left, size_t left_s
         int64_t first_end = first.offset + (int64_t)first.size, second_end = second.offset + (int64_t)second.size;
         return first_end <= second.offset || second_end <= first.offset ? ANVIL_ALIAS_NO : ANVIL_ALIAS_MAY;
     }
+    /* Two different objects, each a global variable or an alloca: pointers
+     * keep their object's provenance through address arithmetic
+     * (doc/IR.md), so no index reaches the other one. */
+    if (first.base != second.base && identified_object(first.base) && identified_object(second.base))
+        return ANVIL_ALIAS_NO;
     if (!first.bounded || !second.bounded || first.index || second.index)
         return ANVIL_ALIAS_MAY;
 

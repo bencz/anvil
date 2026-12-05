@@ -277,6 +277,14 @@ observable. Nothing writes a read-only global (`anvil_memory_read_only`,
 through any address arithmetic), so stores and calls never invalidate a load
 of one.
 
+The alias facts every pass asks (`anvil_memory_alias`, `src/analysis/alias.c`)
+describe an address as a root object plus a constant offset and at most one
+index. Constant offsets from one root decide by their ranges; two different
+roots that are each a global variable or a stack allocation never alias,
+whatever their indexes, as pointers keep their object's provenance through
+address arithmetic (doc/IR.md); anything else (a pointer parameter, a loaded
+pointer) may alias.
+
 ### Common Subexpression Elimination (`ANVIL_PASS_COMMON_SUBEXPR`)
 
 Identifies and eliminates redundant computations by reusing previously computed values.

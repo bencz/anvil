@@ -773,6 +773,34 @@ static void test_memory_aliasing(anvil_arch_t arch, bool overwrite)
     anvil_ctx_destroy(ctx);
 }
 
+/* Distinct objects (global variables, allocations) never alias, whatever
+ * their indexes: pointers keep their object's provenance.  A pointer
+ * parameter may point into any of them; one object's two variable indexes
+ * may meet. */
+static void test_identified_objects(anvil_arch_t arch)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_module_t *module = anvil_module_create(ctx, "identified");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *table = anvil_type_array(ctx, i32, 16);
+    anvil_value_t *g1 = anvil_module_add_global(module, "g1", i32, ANVIL_LINK_EXTERNAL);
+    anvil_value_t *array = anvil_module_add_global(module, "array", table, ANVIL_LINK_EXTERNAL);
+    anvil_type_t *params[] = { i32, i32, anvil_type_ptr(ctx, i32) };
+    anvil_func_t *func = anvil_func_create(module, "identified", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *local = anvil_build_alloca(ctx, table, "local");
+    anvil_value_t *i[] = { anvil_const_i32(ctx, 0), anvil_func_get_param(func, 0) }, *j[] = { anvil_const_i32(ctx, 0), anvil_func_get_param(func, 1) };
+    anvil_value_t *at_i = anvil_build_gep(ctx, table, array, i, 2, "at_i"), *at_j = anvil_build_gep(ctx, table, array, j, 2, "at_j");
+    anvil_value_t *local_i = anvil_build_gep(ctx, table, local, i, 2, "local_i");
+    anvil_value_t *pointer = anvil_func_get_param(func, 2);
+    anvil_build_ret_void(ctx);
+    check(anvil_memory_alias(g1, 4, at_i, 4) == ANVIL_ALIAS_NO, "a global and another global's indexed element do not alias");
+    check(anvil_memory_alias(local_i, 4, at_j, 4) == ANVIL_ALIAS_NO, "an allocation and a global do not alias at any index");
+    check(anvil_memory_alias(at_i, 4, at_j, 4) == ANVIL_ALIAS_MAY, "one object's two variable indexes may meet");
+    check(anvil_memory_alias(pointer, 4, g1, 4) == ANVIL_ALIAS_MAY, "a pointer parameter may point at a global");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 static anvil_value_t *marked_no_wrap(anvil_value_t *value)
 {
     anvil_set_no_wrap(value, true);
@@ -1491,6 +1519,7 @@ int main(void)
         test_promotion_of_cells(targets[index], false);
         test_promotion_shapes(targets[index]);
         test_read_only_promotion(targets[index]);
+        test_identified_objects(targets[index]);
         test_closed_form(targets[index], false);
         test_inline_external(targets[index]);
         test_read_only_loads(targets[index]);
