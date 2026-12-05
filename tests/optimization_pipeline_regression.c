@@ -695,8 +695,10 @@ static void test_bit_facts(anvil_arch_t arch)
 
     /* m = x & 0x7fff: its sign bit is known zero, its value unknown.  The
      * signed operations of m become unsigned ones, an AND clearing only known
-     * zeros is m itself, a quotient of (i32)((u32)x >> 1) shifts too (facts
-     * cross integer bitcasts); sdiv of the unknown x stays signed. */
+     * zeros is m itself, and so is an extension of m's low half; a quotient of
+     * (i32)((u32)x >> 1) shifts too (facts cross integer bitcasts); sdiv of
+     * the unknown x stays signed, and the low half of x & 0x1ffff extended
+     * stays an extension (bit 16 is unknown). */
     anvil_type_t *i16 = anvil_type_i16(ctx);
     anvil_func_t *partial = anvil_func_create(module, "partial_facts", anvil_type_func(ctx, i32, signed_params, 1, false), ANVIL_LINK_EXTERNAL);
     anvil_set_insert_point(ctx, anvil_func_get_entry(partial));
@@ -708,6 +710,8 @@ static void test_bit_facts(anvil_arch_t arch)
     anvil_value_t *remainder = anvil_build_smod(ctx, low, anvil_const_i32(ctx, 16), "remainder");
     anvil_value_t *same = anvil_build_and(ctx, low, anvil_const_i32(ctx, 0xffff), "same");
     anvil_value_t *signed_quotient = anvil_build_sdiv(ctx, argument, anvil_const_i32(ctx, 8), "signed");
+    anvil_value_t *wider_mask = anvil_build_and(ctx, argument, anvil_const_i32(ctx, 0x1ffff), "wider");
+    anvil_value_t *kept = anvil_build_zext(ctx, anvil_build_trunc(ctx, wider_mask, i16, "wider.narrow"), i32, "kept");
     anvil_value_t *unsigned_argument = anvil_build_bitcast(ctx, argument, u32, "unsigned");
     anvil_value_t *half = anvil_build_bitcast(ctx, anvil_build_shr(ctx, unsigned_argument, anvil_const_u32(ctx, 1), "halved"), i32, "half");
     anvil_value_t *half_quotient = anvil_build_sdiv(ctx, half, anvil_const_i32(ctx, 4), "half.quotient");
@@ -716,12 +720,14 @@ static void test_bit_facts(anvil_arch_t arch)
     total = anvil_build_add(ctx, total, remainder, "t3");
     total = anvil_build_add(ctx, total, same, "t4");
     total = anvil_build_add(ctx, total, half_quotient, "t5");
-    anvil_build_ret(ctx, anvil_build_add(ctx, total, signed_quotient, "t6"));
+    total = anvil_build_add(ctx, total, kept, "t6");
+    anvil_build_ret(ctx, anvil_build_add(ctx, total, signed_quotient, "t7"));
     check(anvil_pass_known_bits(partial) == ANVIL_PASS_RUN_CHANGED, "known sign bits rewrite signed operations");
     anvil_pass_dce(partial);
     check(count_opcode(partial, ANVIL_OP_SEXT) == 0 && count_opcode(partial, ANVIL_OP_SAR) == 0 && count_opcode(partial, ANVIL_OP_SMOD) == 0 &&
           count_opcode(partial, ANVIL_OP_SDIV) == 1 && count_opcode(partial, ANVIL_OP_ZEXT) == 1 && count_opcode(partial, ANVIL_OP_SHR) == 4 &&
-          count_opcode(partial, ANVIL_OP_AND) == 2, "a sign known zero makes sext, sar, sdiv and smod unsigned; a redundant mask goes");
+          count_opcode(partial, ANVIL_OP_AND) == 3 && count_opcode(partial, ANVIL_OP_TRUNC) == 1,
+          "a sign known zero makes sar, sdiv and smod unsigned; a redundant mask and a round trip through a narrow type go");
 
     char error[256] = { 0 };
     check(anvil_module_verify(module, error, sizeof(error)), "bit facts preserve verified IR");

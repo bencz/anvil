@@ -343,8 +343,14 @@ floating-point operations stay in the loop. An address `gep p, a + b` with
 `p` and `a` invariant splits into `gep (gep p, a), b`, so the invariant part
 leaves the loop: exactly when the index is pointer-wide, or narrower and
 without wrap (the GEP extends each index in its signedness, and then
-`ext(a + b) = ext(a) + ext(b)`). A C matrix indexed `i * n + j` in `int` then
-reaches the loop vectorizer as `row[j]`.
+`ext(a + b) = ext(a) + ext(b)`). The sum is the last index; the other indices
+must be invariant too (an array global's element, `gep [N x T] @g, 0, a + b`,
+becomes `gep T (gep [N x T] @g, 0, a), b`). The split is not made when the
+GEP is not the sum's only reader (the add stays in the loop, and the split
+would only keep one more register live across it), nor when the base is a
+global with constant indices and `a` is a constant (a constant address, which
+the access folds or rematerializes). A C matrix indexed `i * n + j` in `int`
+then reaches the loop vectorizer as `row[j]`.
 
 Scalar promotion: a cell the loop reaches through one address from outside
 it lives in a register when no other access in the loop may touch it
@@ -527,7 +533,11 @@ For a value that is not fully known:
   unsigned form: `sext` → `zext`, `sar` → `shr`, `sdiv` by 2^k → `shr` by
   k, `smod` by 2^k → `and` with 2^k − 1;
 - an AND whose constant clears only bits already known zero is replaced by
-  its operand.
+  its operand;
+- an extension of a truncation, `zext(trunc x)` or `sext(trunc x)` back to
+  `x`'s type, is `x` when the bits the truncation dropped (for `sext`, from
+  the narrow sign bit up) are known zero: a C `unsigned short` divided and
+  promoted again needs no new zero extension.
 
 C code that promotes a byte or a masked value to `int` and divides, reduces
 or shifts it then needs no sign fix-up.

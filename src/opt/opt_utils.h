@@ -163,18 +163,23 @@ static inline void anvil_opt_insert_before(anvil_instr_t *position, anvil_instr_
     position->prev = instr;
 }
 
-/* Splits the single-index `gep` (gep T p, a op b, the index distributing:
- * anvil_memory_index_distributes) into gep T (gep T p, first), rest, the
- * inner GEP placed before `position`.  False only on allocation failure,
- * the IR unchanged. */
+/* Splits `gep` (gep T p, c..., a op b, its last index distributing:
+ * anvil_memory_index_distributes) into gep E (gep T p, c..., first), rest,
+ * E the element the last index steps over, the inner GEP placed before
+ * `position`.  False only on allocation failure, the IR unchanged. */
 static inline bool anvil_opt_split_gep(anvil_ctx_t *ctx, anvil_instr_t *gep, anvil_instr_t *position, anvil_value_t *first, anvil_value_t *rest)
 {
     anvil_instr_t *base = anvil_instr_create(ctx, ANVIL_OP_GEP, gep->result->type, gep->result->name);
-    if (!base || !anvil_instr_copy_attributes(base, gep) || !anvil_instr_add_operand(base, gep->operands[0]) || !anvil_instr_add_operand(base, first))
+    bool ok = base && anvil_instr_copy_attributes(base, gep);
+    for (size_t operand = 0; ok && operand + 1 < gep->num_operands; operand++)
+        ok = anvil_instr_add_operand(base, gep->operands[operand]);
+    if (!ok || !anvil_instr_add_operand(base, first))
         return false;
     anvil_opt_insert_before(position, base);
+    gep->aux_type = gep->result->type->data.pointee;
     gep->operands[0] = base->result;
     gep->operands[1] = rest;
+    gep->num_operands = 2;
     return true;
 }
 
@@ -447,6 +452,17 @@ static inline anvil_value_t *anvil_opt_make_const_float(anvil_ctx_t *ctx,
  *     dominates every use of old_val (the common case when new_val replaces
  *     old_val at a fold/propagate site).
  * ------------------------------------------------------------------------- */
+
+/* The operand references to `value` in `func`, counted up to `limit`. */
+static inline size_t anvil_opt_count_readers(const anvil_func_t *func, const anvil_value_t *value, size_t limit)
+{
+    size_t count = 0;
+    for (const anvil_block_t *block = func->blocks; block && count < limit; block = block->next)
+        for (const anvil_instr_t *instr = block->first; instr && count < limit; instr = instr->next)
+            for (size_t operand = 0; operand < instr->num_operands; operand++)
+                count += instr->operands[operand] == value;
+    return count;
+}
 
 static inline int anvil_opt_replace_uses_in_func(anvil_func_t *func,
                                                  anvil_value_t *old_val,

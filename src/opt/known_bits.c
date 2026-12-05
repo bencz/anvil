@@ -253,10 +253,24 @@ static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_
     }
 }
 
+static void replace_result(const anvil_def_use_t *uses, size_t index, anvil_value_t *same)
+{
+    anvil_value_t *result = uses->instructions[index]->result;
+    for (size_t use = uses->use_offsets[index]; use < uses->use_offsets[index + 1]; use++)
+    {
+        anvil_instr_t *user = uses->instructions[uses->users[use]];
+        for (size_t operand = 0; operand < user->num_operands; operand++)
+            if (user->operands[operand] == result)
+                user->operands[operand] = same;
+    }
+}
+
 /* Partial facts, for a value not fully known: a sign bit known zero makes
  * a signed operation its unsigned form (sext -> zext, sar -> shr, sdiv and
- * smod by 2^k -> shr and and), and an AND clearing only bits already known
- * zero is its operand.  The constant is made before anything changes. */
+ * smod by 2^k -> shr and and), an AND clearing only bits already known
+ * zero is its operand, and so is an extension of its own truncation when
+ * the bits the truncation dropped (and, for sext, its sign bit) are known
+ * zero.  The constant is made before anything changes. */
 static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const known_bits_t *facts, size_t index)
 {
     anvil_instr_t *instr = uses->instructions[index];
@@ -266,10 +280,24 @@ static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const
     int shift;
     switch (instr->op)
     {
+        case ANVIL_OP_ZEXT:
         case ANVIL_OP_SEXT:
         {
             unsigned source = anvil_type_bit_width(instr->operands[0]->type);
-            if (!source || !((left.zero >> (source - 1)) & 1))
+            if (!source)
+                return false;
+            const anvil_value_t *narrow = instr->operands[0];
+            anvil_instr_t *trunc = narrow->kind == ANVIL_VAL_INSTR && narrow->data.instr->op == ANVIL_OP_TRUNC ? narrow->data.instr : NULL;
+            if (trunc && anvil_types_equal(trunc->operands[0]->type, instr->result->type))
+            {
+                uint64_t dropped = width_mask(width) & ~width_mask(instr->op == ANVIL_OP_SEXT ? source - 1 : source);
+                if ((operand_bits(uses, facts, trunc->operands[0]).zero & dropped) == dropped)
+                {
+                    replace_result(uses, index, trunc->operands[0]);
+                    return true;
+                }
+            }
+            if (instr->op == ANVIL_OP_ZEXT || !((left.zero >> (source - 1)) & 1))
                 return false;
             instr->op = ANVIL_OP_ZEXT;
             return true;
@@ -306,14 +334,7 @@ static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const
                 known_bits_t value = operand_bits(uses, facts, instr->operands[side]);
                 if (~(uint64_t)constant->data.i & mask & ~value.zero)
                     continue;
-                anvil_value_t *same = instr->operands[side];
-                for (size_t use = uses->use_offsets[index]; use < uses->use_offsets[index + 1]; use++)
-                {
-                    anvil_instr_t *user = uses->instructions[uses->users[use]];
-                    for (size_t operand = 0; operand < user->num_operands; operand++)
-                        if (user->operands[operand] == instr->result)
-                            user->operands[operand] = same;
-                }
+                replace_result(uses, index, instr->operands[side]);
                 return true;
             }
             return false;

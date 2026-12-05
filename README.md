@@ -414,7 +414,7 @@ Best of 10 runs, in milliseconds:
 
 | kernel | x86-64 clang | x86-64 MCC | ratio | i386 clang | i386 MCC | ratio |
 |--------|-------------:|-----------:|------:|-----------:|---------:|------:|
-| andlut (AND/OR/XOR through a nibble table) | 248 | 453 | 1.83 | 251 | 487 | 1.94 |
+| andlut (AND/OR/XOR through a nibble table) | 239 | 375 | 1.57 | 252 | 408 | 1.62 |
 | bigprime (number-theoretic transforms, 64-bit products modulo a prime) | 316 | 342 | 1.08 | 459 | 479 | 1.04 |
 | calls (small static helpers, structs by value) | 98 | 87 | 0.89 | 103 | 121 | 1.17 |
 | countif (conditional counts over an int array) | 14 | 19 | 1.36 | 15 | 20 | 1.33 |

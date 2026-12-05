@@ -714,16 +714,6 @@ static bool loop_of(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loo
     return true;
 }
 
-static bool has_readers(anvil_func_t *func, const anvil_value_t *value)
-{
-    for (anvil_block_t *block = func->blocks; block; block = block->next)
-        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
-            for (size_t o = 0; o < instr->num_operands; o++)
-                if (instr->operands[o] == value)
-                    return true;
-    return false;
-}
-
 /* `iv` rebuilt before `user` from stream `stream`: start + (p - p0) >> log2(sizeof(T)). */
 static anvil_value_t *iv_from_stream(anvil_ctx_t *ctx, const anvil_arch_info_t *arch, const ls_stream_t *stream, anvil_block_t *preheader,
                                      anvil_value_t *start, anvil_type_t *iv_type, anvil_instr_t *user, anvil_value_t **first_address)
@@ -821,7 +811,7 @@ static bool eliminate_iv(anvil_func_t *func, const anvil_arch_info_t *arch, cons
     for (size_t b = 0; b < (latch == body ? 1u : 2u); b++) {
         for (anvil_instr_t *instr = blocks[b]->first; instr;) {
             anvil_instr_t *next = instr->next;
-            if (instr != step && is_cast(instr->op) && instr->num_operands == 1 && instr->operands[0] == phi->result && !has_readers(func, instr->result))
+            if (instr != step && is_cast(instr->op) && instr->num_operands == 1 && instr->operands[0] == phi->result && !anvil_opt_count_readers(func, instr->result, 1))
                 anvil_opt_erase_instr(instr);
             instr = next;
         }
@@ -1186,7 +1176,7 @@ static anvil_pass_result_t share_index_bases(anvil_func_t *func, const anvil_opt
             }
             changed = true;
             /* The base, and the address arithmetic only it read. */
-            while (base->kind == ANVIL_VAL_INSTR && base->data.instr->op == ANVIL_OP_GEP && !has_readers(func, base)) {
+            while (base->kind == ANVIL_VAL_INSTR && base->data.instr->op == ANVIL_OP_GEP && !anvil_opt_count_readers(func, base, 1)) {
                 anvil_instr_t *dead = base->data.instr;
                 base = dead->operands[0];
                 anvil_opt_erase_instr(dead);
@@ -1434,7 +1424,7 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
             for (size_t b = 0; b < (latch == header ? 1u : 2u); b++) {
                 for (anvil_instr_t *instr = blocks[b]->first; instr;) {
                     anvil_instr_t *following = instr->next;
-                    if (is_cast(instr->op) && instr->num_operands == 1 && instr->operands[0] == phi->result && !has_readers(func, instr->result))
+                    if (is_cast(instr->op) && instr->num_operands == 1 && instr->operands[0] == phi->result && !anvil_opt_count_readers(func, instr->result, 1))
                         anvil_opt_erase_instr(instr);
                     instr = following;
                 }

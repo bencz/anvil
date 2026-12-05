@@ -177,6 +177,59 @@ static void test_licm_splits_invariant_index(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* table[k + j] = 0 over a global array (gep [64 x i32] @table, 0, k + j):
+ * with k invariant the address splits into table + k and j, its last index;
+ * with k a constant (a constant address), or with the sum read again in the
+ * loop (the add stays there), it does not split. */
+enum { SPLIT_INVARIANT, SPLIT_CONSTANT, SPLIT_SECOND_READER };
+
+static void test_licm_splits_array_index(int mode)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_type_t *i64 = anvil_type_i64(ctx), *i32 = anvil_type_i32(ctx), *array = anvil_type_array(ctx, i32, 64);
+    anvil_type_t *params[] = {i64, i64};
+    anvil_module_t *mod = NULL;
+    anvil_func_t *fn = new_func(ctx, &mod, "split_array", i64, params, 2);
+    anvil_value_t *table = anvil_module_add_global(mod, "table", array, ANVIL_LINK_INTERNAL);
+    anvil_block_t *entry = anvil_func_get_entry(fn);
+    anvil_block_t *header = anvil_block_create(fn, "header"), *body = anvil_block_create(fn, "body"), *exit = anvil_block_create(fn, "exit");
+    anvil_value_t *k = mode == SPLIT_CONSTANT ? anvil_const_i64(ctx, 8) : anvil_func_get_param(fn, 0), *n = anvil_func_get_param(fn, 1);
+    anvil_set_insert_point(ctx, entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *j = anvil_build_phi(ctx, i64, "j"), *last = anvil_build_phi(ctx, i64, "last");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, j, n, "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *index = anvil_build_add(ctx, k, j, "index");
+    anvil_value_t *indices[] = {anvil_const_i64(ctx, 0), index};
+    anvil_value_t *address = anvil_build_gep(ctx, array, table, indices, 2, "address");
+    anvil_build_store(ctx, anvil_const_i32(ctx, 0), address);
+    anvil_value_t *next = anvil_build_add(ctx, j, anvil_const_i64(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(j, anvil_const_i64(ctx, 0), entry);
+    anvil_phi_add_incoming(j, next, body);
+    anvil_phi_add_incoming(last, anvil_const_i64(ctx, 0), entry);
+    anvil_phi_add_incoming(last, mode == SPLIT_SECOND_READER ? index : j, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, last);
+
+    anvil_pass_result_t status = anvil_pass_licm(fn);
+    anvil_instr_t *gep = address->data.instr;
+    anvil_value_t *base = gep->operands[0];
+    if (mode == SPLIT_INVARIANT)
+        CHECK(status == ANVIL_PASS_RUN_CHANGED && gep->parent == body && gep->num_operands == 2 && gep->operands[1] == j &&
+                  anvil_types_equal(gep->aux_type, i32) && base->kind == ANVIL_VAL_INSTR && base->data.instr->op == ANVIL_OP_GEP &&
+                  base->data.instr->parent != body && base->data.instr->num_operands == 3 && base->data.instr->operands[0] == table &&
+                  base->data.instr->operands[2] == k,
+              "an array element's address splits into table + k, computed before the loop, and j");
+    else
+        CHECK(gep->num_operands == 3 && gep->operands[0] == table && gep->operands[2] == index,
+              mode == SPLIT_CONSTANT ? "a global plus a constant stays one address" : "a sum the loop reads again stays the index");
+    CHECK(valid(fn), "the array split keeps valid IR");
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 /* (p - q) / 12 known exact: sar 2, then multiply by 3's inverse (no
  * rounding fix, no high multiply); x / 8 exact: one arithmetic shift. */
 static void test_exact_division(void)
@@ -313,6 +366,9 @@ int main(void)
     distribution_case(ANVIL_OP_ADD, false, false, true, false);
     distribution_case(ANVIL_OP_ADD, true, true, true, false);
     test_licm_splits_invariant_index();
+    test_licm_splits_array_index(SPLIT_INVARIANT);
+    test_licm_splits_array_index(SPLIT_CONSTANT);
+    test_licm_splits_array_index(SPLIT_SECOND_READER);
     if (failures) {
         fprintf(stderr, "no_wrap_regression: %d failure(s)\n", failures);
         return 1;

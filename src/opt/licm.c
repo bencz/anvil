@@ -99,16 +99,29 @@ static bool defined_outside(const anvil_opt_cfg_t *cfg, const anvil_loop_analysi
 static bool split_invariant_index(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop,
                                   size_t preheader, size_t pointer_bits, anvil_instr_t *gep)
 {
-    if (gep->op != ANVIL_OP_GEP || gep->num_operands != 2 || !gep->result ||
-        !defined_outside(cfg, loops, loop, preheader, gep->operands[0]))
+    if (gep->op != ANVIL_OP_GEP || gep->num_operands < 2 || !gep->result)
         return false;
-    anvil_value_t *index = gep->operands[1];
+    /* The base and every index but the last from outside (an array's
+     * element reached through `0, a + b`, say). */
+    for (size_t operand = 0; operand + 1 < gep->num_operands; operand++)
+        if (!defined_outside(cfg, loops, loop, preheader, gep->operands[operand]))
+            return false;
+    anvil_value_t *index = gep->operands[gep->num_operands - 1];
     anvil_instr_t *sum = index->kind == ANVIL_VAL_INSTR ? index->data.instr : NULL;
     if (!sum || sum->op != ANVIL_OP_ADD || sum->num_operands != 2 || !anvil_memory_index_distributes(sum, pointer_bits / 8))
         return false;
     size_t side = defined_outside(cfg, loops, loop, preheader, sum->operands[0]) ? 0
                 : defined_outside(cfg, loops, loop, preheader, sum->operands[1]) ? 1 : 2;
-    if (side == 2 || defined_outside(cfg, loops, loop, preheader, sum->operands[1 - side]))
+    /* Another reader keeps the sum in the loop: the split would only add a
+     * register live across it. */
+    if (side == 2 || defined_outside(cfg, loops, loop, preheader, sum->operands[1 - side]) || anvil_opt_count_readers(gep->parent->parent, index, 2) > 1)
+        return false;
+    /* A global's address plus a constant is a constant address, which the
+     * access folds or rematerializes; it gains nothing from a split. */
+    bool constant_part = sum->operands[side]->kind == ANVIL_VAL_CONST_INT;
+    for (size_t operand = 0; constant_part && operand + 1 < gep->num_operands; operand++)
+        constant_part = gep->operands[operand]->kind != ANVIL_VAL_INSTR && gep->operands[operand]->kind != ANVIL_VAL_PARAM;
+    if (constant_part)
         return false;
     return anvil_opt_split_gep(ctx, gep, cfg->blocks[preheader]->last, sum->operands[side], sum->operands[1 - side]);
 }
