@@ -1141,6 +1141,14 @@ static void test_arm64_lowers_phi_swap_with_parallel_edge_copy(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* x0-x15 and x19-x28 (AAPCS64 pool): reloads take the scratch registers
+ * x12-x15 first, then any pool register no value occupies there (the
+ * allocation verifier checks each read). */
+static bool arm64_pool_gpr(int reg)
+{
+    return (reg >= 0 && reg <= 15) || (reg >= 19 && reg <= 28);
+}
+
 static void test_arm64_regalloc_materializes_machineir_spills(void)
 {
     anvil_mir_func_t *mir = anvil_mir_func_create("arm64_mir_spill_pressure");
@@ -1186,8 +1194,8 @@ static void test_arm64_regalloc_materializes_machineir_spills(void)
                 anvil_mir_get_assignment(mir, info.def);
             CHECK(assignment && !assignment->spilled &&
                   assignment->reg_class == ANVIL_MIR_REG_GPR &&
-                  assignment->phys_reg >= 12 && assignment->phys_reg <= 15,
-                  "ARM64 spill load temp should use reserved scratch GPR");
+                  arm64_pool_gpr(assignment->phys_reg),
+                  "ARM64 spill load temp should use an allocatable GPR");
         } else if (info.op == ANVIL_MIR_OP_SPILL_STORE) {
             saw_spill_store = true;
             anvil_mir_vreg_t src = anvil_mir_get_instr_use(mir, i, 0);
@@ -1195,8 +1203,8 @@ static void test_arm64_regalloc_materializes_machineir_spills(void)
                 anvil_mir_get_assignment(mir, src);
             CHECK(assignment && !assignment->spilled &&
                   assignment->reg_class == ANVIL_MIR_REG_GPR &&
-                  assignment->phys_reg >= 12 && assignment->phys_reg <= 15,
-                  "ARM64 spill store temp should use reserved scratch GPR");
+                  arm64_pool_gpr(assignment->phys_reg),
+                  "ARM64 spill store temp should use an allocatable GPR");
         }
     }
 

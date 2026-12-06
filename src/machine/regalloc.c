@@ -33,10 +33,9 @@ typedef struct {
 /* Limit on the ranges kept (beyond it, intervals alone). */
 enum { LIVE_SEGMENT_LIMIT = 1 << 22 };
 
-enum { CLOBBER_REGISTERS = 64, CLOBBER_KEYS = ANVIL_MIR_REG_CLASS_COUNT * CLOBBER_REGISTERS };
 
 typedef struct {
-    size_t offsets[CLOBBER_KEYS + 1];
+    size_t offsets[ANVIL_MIR_REGISTER_KEYS + 1];
     size_t *positions;
     /* Positions of instructions that clobber some register of a class
      * (calls), for registers a call preserves only partially. */
@@ -56,7 +55,7 @@ typedef struct {
     uint64_t *across;
     size_t words;
     /* Per register, the instructions that use it as printer scratch. */
-    size_t scratch_offsets[CLOBBER_KEYS + 1];
+    size_t scratch_offsets[ANVIL_MIR_REGISTER_KEYS + 1];
     size_t *scratch;
 } clobber_map_t;
 
@@ -106,9 +105,9 @@ static bool clobber_map_add_partial(clobber_map_t *map, const anvil_mir_func_t *
 
 /* The instructions whose clobbers (or scratch) name each register, in
  * order: `offsets[key]` starts register key's run in the returned array. */
-static size_t *index_by_register(const anvil_mir_func_t *func, bool scratch, size_t offsets[CLOBBER_KEYS + 1])
+static size_t *index_by_register(const anvil_mir_func_t *func, bool scratch, size_t offsets[ANVIL_MIR_REGISTER_KEYS + 1])
 {
-    size_t counts[CLOBBER_KEYS] = { 0 };
+    size_t counts[ANVIL_MIR_REGISTER_KEYS] = { 0 };
     size_t *positions = NULL;
     for (size_t pass = 0; pass < 2; pass++)
     {
@@ -123,7 +122,7 @@ static size_t *index_by_register(const anvil_mir_func_t *func, bool scratch, siz
                     if (!(mask & 1))
                         continue;
 
-                    size_t key = reg_class * CLOBBER_REGISTERS + reg;
+                    size_t key = anvil_mir_register_key((anvil_mir_reg_class_t)reg_class, (int)reg);
                     if (pass)
                         positions[counts[key]] = index;
                     counts[key]++;
@@ -134,14 +133,14 @@ static size_t *index_by_register(const anvil_mir_func_t *func, bool scratch, siz
         if (!pass)
         {
             size_t total = 0;
-            for (size_t key = 0; key < CLOBBER_KEYS; key++)
+            for (size_t key = 0; key < ANVIL_MIR_REGISTER_KEYS; key++)
             {
                 size_t next = total + counts[key];
                 offsets[key] = total;
                 counts[key] = total;
                 total = next;
             }
-            offsets[CLOBBER_KEYS] = total;
+            offsets[ANVIL_MIR_REGISTER_KEYS] = total;
             positions = calloc(total ? total : 1, sizeof(*positions));
             if (!positions)
                 return NULL;
@@ -161,7 +160,7 @@ static bool build_clobber_map(const anvil_mir_func_t *func, clobber_map_t *map)
     if (!map->positions || !map->scratch)
         return false;
     /* Clobbers sit between an instruction's uses and its result. */
-    for (size_t i = 0; i < map->offsets[CLOBBER_KEYS]; i++)
+    for (size_t i = 0; i < map->offsets[ANVIL_MIR_REGISTER_KEYS]; i++)
         map->positions[i] = map->positions[i] * 2 + 1;
     return true;
 }
@@ -235,7 +234,7 @@ static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t re
 {
     if (reg < 0)
         return false;
-    if (reg >= CLOBBER_REGISTERS)
+    if (reg >= ANVIL_MIR_CLASS_REGISTERS)
         return true;
     if (map->func && map->narrow_bits[reg_class] && interval->vreg < map->func->num_vregs &&
         map->func->vregs[interval->vreg].size_bits <= map->narrow_bits[reg_class] && !(map->narrow_regs[reg_class] >> reg & 1))
@@ -260,7 +259,7 @@ static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t re
         }
     }
 
-    size_t key = (size_t)reg_class * CLOBBER_REGISTERS + (size_t)reg;
+    size_t key = anvil_mir_register_key(reg_class, reg);
     size_t first = map->offsets[key];
     size_t end = map->offsets[key + 1];
     while (first < end)
@@ -447,16 +446,35 @@ static void build_live_segments(const anvil_mir_func_t *func, const anvil_mir_li
                 live_segment_t later = {.start = hole ? defined[v] : 0, .end = range.end};
                 if (hole)
                     range.end = read[v];
-                for (int part = 0; part < (hole ? 2 : 1); part++, range = later) {
-                    if (*count && range.start <= ranges[*count - 1].end + 1) {
-                        if (range.end > ranges[*count - 1].end)
-                            ranges[*count - 1].end = range.end;
-                    } else {
-                        ranges[(*count)++] = range;
-                    }
-                }
+                for (int part = 0; part < (hole ? 2 : 1); part++, range = later)
+                    ranges[(*count)++] = range;
             }
         }
+    }
+    /* A block's instructions need not be contiguous (a test block copied
+     * into a jump keeps its block), so its ranges may come before ones of
+     * blocks it encloses: sorted, then merged. */
+    for (size_t v = 0; ok && v < n; v++) {
+        live_segment_t *ranges = &segments->ranges[segments->first[v]];
+        size_t count = segments->count[v], merged = 0;
+        for (size_t k = 1; k < count; k++) {
+            live_segment_t range = ranges[k];
+            size_t at = k;
+            while (at > 0 && ranges[at - 1].start > range.start) {
+                ranges[at] = ranges[at - 1];
+                at--;
+            }
+            ranges[at] = range;
+        }
+        for (size_t k = 0; k < count; k++) {
+            if (merged && ranges[k].start <= ranges[merged - 1].end + 1) {
+                if (ranges[k].end > ranges[merged - 1].end)
+                    ranges[merged - 1].end = ranges[k].end;
+            } else {
+                ranges[merged++] = ranges[k];
+            }
+        }
+        segments->count[v] = merged;
     }
     free(order);
     free(low);
@@ -925,8 +943,10 @@ static bool active_with_latest_end_in_class(const anvil_mir_func_t *func,
     return found;
 }
 
-/* Values whose only definition reads nothing (anvil_mir_instr_recomputable:
- * constants, symbol and frame addresses).  NULL without memory. */
+/* Values whose only definition reads nothing and is one instruction
+ * (anvil_mir_instr_cheaply_recomputable: constants the target does not call
+ * expensive, symbol and frame addresses, reloadable incoming arguments).
+ * NULL without memory. */
 static bool *recomputable_values(const anvil_mir_func_t *func)
 {
     bool *values = calloc(func->num_vregs, sizeof(*values));
@@ -942,7 +962,7 @@ static bool *recomputable_values(const anvil_mir_func_t *func)
             continue;
         if (definitions[def] < 2)
             definitions[def]++;
-        values[def] = definitions[def] == 1 && !func->vregs[def].is_live_in && anvil_mir_instr_recomputable(func, index);
+        values[def] = definitions[def] == 1 && !func->vregs[def].is_live_in && anvil_mir_instr_cheaply_recomputable(func, &func->instrs[index]);
     }
     free(definitions);
     return values;
@@ -1020,7 +1040,7 @@ static bool same_kind(const anvil_mir_instr_t *a, const anvil_mir_instr_t *b)
     return (a->op == ANVIL_MIR_OP_LOAD && b->op == ANVIL_MIR_OP_LOAD) || (ca && cb);
 }
 
-static const anvil_mir_instr_t **single_definitions(const anvil_mir_func_t *func)
+const anvil_mir_instr_t **anvil_mir_single_definitions(const anvil_mir_func_t *func)
 {
     const anvil_mir_instr_t **defs = calloc(func->num_vregs ? func->num_vregs : 1, sizeof(*defs));
     uint8_t *count = calloc(func->num_vregs ? func->num_vregs : 1, 1);
@@ -1048,7 +1068,7 @@ static const anvil_mir_instr_t **single_definitions(const anvil_mir_func_t *func
  * extended in the whole register (every printer: a compare's 0/1, a narrow
  * load extended by its signedness): the source's register already holds
  * the result, like a copy's. */
-static bool extension_view(const anvil_mir_func_t *func, const anvil_mir_instr_t *const *defs, const anvil_mir_instr_t *instr)
+bool anvil_mir_extension_view(const anvil_mir_func_t *func, const anvil_mir_instr_t *const *defs, const anvil_mir_instr_t *instr)
 {
     if (!defs || (instr->op != ANVIL_MIR_OP_ZEXT && instr->op != ANVIL_MIR_OP_SEXT) || instr->num_uses != 1 || instr->def == ANVIL_MIR_NO_VREG ||
         instr->def >= func->num_vregs || instr->uses[0] >= func->num_vregs)
@@ -1067,7 +1087,7 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
     copy_hint_t *hints = malloc(func->num_vregs * sizeof(*hints));
     if (!hints)
         return NULL;
-    const anvil_mir_instr_t **defs = single_definitions(func);
+    const anvil_mir_instr_t **defs = anvil_mir_single_definitions(func);
     for (size_t value = 0; value < func->num_vregs; value++) {
         hints[value].fixed = -1;
         hints[value].num_partners = 0;
@@ -1131,7 +1151,7 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
          * register already holds (readers needing more extend explicitly). */
         bool truncation = (instr->op == ANVIL_MIR_OP_TRUNC && instr->def != ANVIL_MIR_NO_VREG && instr->num_uses == 1 &&
                            func->vregs[instr->def].reg_class == ANVIL_MIR_REG_GPR) ||
-                          extension_view(func, defs, instr);
+                          anvil_mir_extension_view(func, defs, instr);
         if ((instr->op != ANVIL_MIR_OP_COPY && !truncation) || instr->def == ANVIL_MIR_NO_VREG || instr->num_uses != 1)
             continue;
         anvil_mir_vreg_t def = instr->def, use = instr->uses[0];
@@ -1183,7 +1203,7 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
     /* The values in each register (by class), and the source each view
      * moved in reads: another value may hold s's register in s's lifetime
      * holes. */
-    size_t *by_reg_offsets = calloc(CLOBBER_KEYS + 1, sizeof(size_t));
+    size_t *by_reg_offsets = calloc(ANVIL_MIR_REGISTER_KEYS + 1, sizeof(size_t));
     anvil_mir_vreg_t *by_reg = malloc((n ? n : 1) * sizeof(*by_reg));
     anvil_mir_vreg_t *view_of = malloc((n ? n : 1) * sizeof(*view_of));
     anvil_mir_vreg_t *moved = malloc((n ? n : 1) * sizeof(*moved));
@@ -1198,13 +1218,13 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
     for (size_t v = 0; v < n; v++) {
         const anvil_regalloc_assignment_t *a = &func->assignments[v];
         view_of[v] = ANVIL_MIR_NO_VREG;
-        if (!a->spilled && a->phys_reg >= 0 && a->phys_reg < CLOBBER_REGISTERS && !func->vregs[v].registerless)
-            by_reg_offsets[(size_t)a->reg_class * CLOBBER_REGISTERS + (size_t)a->phys_reg + 1]++;
+        if (!a->spilled && a->phys_reg >= 0 && a->phys_reg < ANVIL_MIR_CLASS_REGISTERS && !func->vregs[v].registerless)
+            by_reg_offsets[anvil_mir_register_key(a->reg_class, a->phys_reg) + 1]++;
     }
-    for (size_t k = 0; k < CLOBBER_KEYS; k++)
+    for (size_t k = 0; k < ANVIL_MIR_REGISTER_KEYS; k++)
         by_reg_offsets[k + 1] += by_reg_offsets[k];
     {
-        size_t *fill = calloc(CLOBBER_KEYS, sizeof(size_t));
+        size_t *fill = calloc(ANVIL_MIR_REGISTER_KEYS, sizeof(size_t));
         if (!fill) {
             free(by_reg_offsets);
             free(by_reg);
@@ -1214,8 +1234,8 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
         }
         for (size_t v = 0; v < n; v++) {
             const anvil_regalloc_assignment_t *a = &func->assignments[v];
-            if (!a->spilled && a->phys_reg >= 0 && a->phys_reg < CLOBBER_REGISTERS && !func->vregs[v].registerless) {
-                size_t key = (size_t)a->reg_class * CLOBBER_REGISTERS + (size_t)a->phys_reg;
+            if (!a->spilled && a->phys_reg >= 0 && a->phys_reg < ANVIL_MIR_CLASS_REGISTERS && !func->vregs[v].registerless) {
+                size_t key = anvil_mir_register_key(a->reg_class, a->phys_reg);
                 by_reg[by_reg_offsets[key] + fill[key]++] = (anvil_mir_vreg_t)v;
             }
         }
@@ -1255,10 +1275,10 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
     }
     free(fill);
 
-    const anvil_mir_instr_t **defs = single_definitions(func);
+    const anvil_mir_instr_t **defs = anvil_mir_single_definitions(func);
     for (size_t i = 0; i < func->num_instrs; i++) {
         const anvil_mir_instr_t *instr = &func->instrs[i];
-        if ((instr->op != ANVIL_MIR_OP_COPY && instr->op != ANVIL_MIR_OP_TRUNC && !extension_view(func, defs, instr)) || instr->num_uses != 1 ||
+        if ((instr->op != ANVIL_MIR_OP_COPY && instr->op != ANVIL_MIR_OP_TRUNC && !anvil_mir_extension_view(func, defs, instr)) || instr->num_uses != 1 ||
             instr->def == ANVIL_MIR_NO_VREG)
             continue;
         anvil_mir_vreg_t d = instr->def, src = instr->uses[0];
@@ -1277,7 +1297,7 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
         bool views = true;
         for (size_t at = offsets[d]; at < offsets[d + 1] && views; at++) {
             const anvil_mir_instr_t *def = &func->instrs[positions[at] / 2];
-            views = (def->op == ANVIL_MIR_OP_COPY || def->op == ANVIL_MIR_OP_TRUNC || extension_view(func, defs, def)) && def->num_uses == 1 &&
+            views = (def->op == ANVIL_MIR_OP_COPY || def->op == ANVIL_MIR_OP_TRUNC || anvil_mir_extension_view(func, defs, def)) && def->num_uses == 1 &&
                     def->uses[0] == src;
         }
         /* s keeps its value while d lives, but for redefinitions of s that
@@ -1305,9 +1325,9 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
         const anvil_regalloc_class_config_t *config = config_for_class(configs, num_configs, vd->reg_class);
         bool narrow_ok = !config || !config->narrow_bits || vd->size_bits > config->narrow_bits ||
                          (as->phys_reg < 64 && ((config->narrow_regs >> as->phys_reg) & 1));
-        if (redefined || !narrow_ok || !register_survives(clobbers, vd->reg_class, as->phys_reg, id) || as->phys_reg >= CLOBBER_REGISTERS)
+        if (redefined || !narrow_ok || !register_survives(clobbers, vd->reg_class, as->phys_reg, id) || as->phys_reg >= ANVIL_MIR_CLASS_REGISTERS)
             continue;
-        size_t key = (size_t)vd->reg_class * CLOBBER_REGISTERS + (size_t)as->phys_reg;
+        size_t key = anvil_mir_register_key(vd->reg_class, as->phys_reg);
         bool taken = false;
         for (size_t k = by_reg_offsets[key]; k < by_reg_offsets[key + 1] && !taken; k++) {
             anvil_mir_vreg_t other = by_reg[k];
@@ -1684,6 +1704,42 @@ bool anvil_regalloc_linear_scan_classes(anvil_mir_func_t *func, const anvil_rega
     return !changed || linear_scan_classes_once(func, configs, num_configs);
 }
 
+/* The registers reloads of each scratch class may take: its scratch
+ * registers first, then the rest of its pool, each where no value occupies
+ * it over the bundle (anvil_mir_materialize_spills checks), with the
+ * class's narrow-register restriction.  False without memory. */
+static bool reload_configs(const anvil_regalloc_class_config_t *configs, size_t num_configs, const anvil_regalloc_class_config_t *scratch_configs,
+                           size_t num_scratch_configs, anvil_regalloc_class_config_t *reloads, int **registers)
+{
+    for (size_t j = 0; j < num_scratch_configs; j++) {
+        reloads[j] = scratch_configs[j];
+        const anvil_regalloc_class_config_t *pool = config_for_class(configs, num_configs, reloads[j].reg_class);
+        if (pool && !reloads[j].narrow_bits) {
+            reloads[j].narrow_bits = pool->narrow_bits;
+            reloads[j].narrow_regs = pool->narrow_regs;
+        }
+        int scratch_count = scratch_configs[j].num_phys_regs > 0 ? scratch_configs[j].num_phys_regs : 0;
+        int pool_count = pool && pool->num_phys_regs > 0 ? pool->num_phys_regs : 0;
+        registers[j] = malloc((size_t)(scratch_count + pool_count + 1) * sizeof(int));
+        if (!registers[j])
+            return false;
+        int count = 0;
+        for (int k = 0; k < scratch_count; k++)
+            registers[j][count++] = phys_reg_at(&scratch_configs[j], k);
+        for (int r = 0; r < pool_count; r++) {
+            int reg = phys_reg_at(pool, r);
+            bool listed = false;
+            for (int k = 0; k < count; k++)
+                listed |= registers[j][k] == reg;
+            if (!listed)
+                registers[j][count++] = reg;
+        }
+        reloads[j].phys_regs = registers[j];
+        reloads[j].num_phys_regs = count;
+    }
+    return true;
+}
+
 static bool allocate_once(anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs,
                           const anvil_regalloc_class_config_t *scratch_configs, size_t num_scratch_configs)
 {
@@ -1691,26 +1747,16 @@ static bool allocate_once(anvil_mir_func_t *func, const anvil_regalloc_class_con
         num_scratch_configs > ANVIL_MIR_REG_CLASS_COUNT || !anvil_regalloc_linear_scan_classes(func, configs, num_configs))
         return false;
 
-    /* Reloads keep their class's narrow-register restriction. */
     anvil_regalloc_class_config_t reloads[ANVIL_MIR_REG_CLASS_COUNT];
-    for (size_t j = 0; j < num_scratch_configs; j++) {
-        reloads[j] = scratch_configs[j];
-        for (size_t i = 0; i < num_configs; i++) {
-            if (configs[i].reg_class == reloads[j].reg_class && !reloads[j].narrow_bits) {
-                reloads[j].narrow_bits = configs[i].narrow_bits;
-                reloads[j].narrow_regs = configs[i].narrow_regs;
-            }
-        }
-    }
-    scratch_configs = reloads;
+    int *reload_registers[ANVIL_MIR_REG_CLASS_COUNT] = { 0 };
+    bool ok = reload_configs(configs, num_configs, scratch_configs, num_scratch_configs, reloads, reload_registers), allocated = false;
 
     /* Where reloads do not fit, the values in the way spill, a few rounds
      * (each spill adds reloads of its own). */
-    for (int round = 0; round < 8; round++) {
-        if (anvil_mir_materialize_spills(func, scratch_configs, num_scratch_configs))
-            return true;
+    for (int round = 0; ok && !allocated && round < 8; round++) {
+        allocated = anvil_mir_materialize_spills(func, reloads, num_scratch_configs);
         bool changed = false;
-        if (!anvil_mir_spill_for_scratch(func, scratch_configs, num_scratch_configs, &changed) || !changed)
+        if (!allocated && (!anvil_mir_spill_for_scratch(func, reloads, num_scratch_configs, &changed) || !changed))
             break;
     }
 
@@ -1723,8 +1769,7 @@ static bool allocate_once(anvil_mir_func_t *func, const anvil_regalloc_class_con
             reserve_limit = scratch_configs[j].num_phys_regs;
     anvil_regalloc_class_config_t reduced[ANVIL_MIR_REG_CLASS_COUNT];
     int *registers[ANVIL_MIR_REG_CLASS_COUNT] = { 0 };
-    bool ok = true, allocated = false;
-    for (size_t i = 0; ok && i < num_configs; i++) {
+    for (size_t i = 0; ok && !allocated && i < num_configs; i++) {
         registers[i] = malloc((configs[i].num_phys_regs ? (size_t)configs[i].num_phys_regs : 1) * sizeof(int));
         ok = registers[i] != NULL;
     }
@@ -1750,10 +1795,12 @@ static bool allocate_once(anvil_mir_func_t *func, const anvil_regalloc_class_con
             ok = count > 0;
         }
         ok = ok && anvil_regalloc_linear_scan_classes(func, reduced, num_configs);
-        allocated = ok && anvil_mir_materialize_spills(func, scratch_configs, num_scratch_configs);
+        allocated = ok && anvil_mir_materialize_spills(func, reloads, num_scratch_configs);
     }
-    for (size_t i = 0; i < num_configs; i++)
+    for (size_t i = 0; i < ANVIL_MIR_REG_CLASS_COUNT; i++) {
         free(registers[i]);
+        free(reload_registers[i]);
+    }
     return ok && allocated;
 }
 
@@ -1766,7 +1813,7 @@ bool anvil_regalloc_allocate(anvil_mir_func_t *func, const anvil_regalloc_class_
      * scratch registers: apart, they always do (the fusion is lost). */
     if (!func || func->unbundled_selects)
         return false;
-    func->unbundled_selects = true;
+    anvil_mir_unbundle_selects(func);
     return allocate_once(func, configs, num_configs, scratch_configs, num_scratch_configs);
 }
 

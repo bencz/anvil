@@ -142,8 +142,8 @@ typedef struct {
     bool has_fixed_reg;
     int fixed_phys_reg;
     /* The printer never puts the value in a register (an immediate every
-     * reader takes, a compare only the next branch's condition flags
-     * read): the allocator names a register for it without reserving it. */
+     * reader takes, a compare whose flags only the next branch or select
+     * reads): the allocator names a register for it without reserving it. */
     bool registerless;
 } anvil_mir_vreg_info_t;
 
@@ -276,6 +276,12 @@ bool anvil_mir_duplicate_branch_targets(anvil_mir_func_t *func, size_t max_instr
 /* Whether materializing `value` in a register of `reg_class` and
  * `size_bits` costs the target more than one instruction. */
 typedef bool (*anvil_mir_expensive_constant_fn)(void *user, anvil_mir_reg_class_t reg_class, uint16_t size_bits, int64_t value);
+/* What recomputing a value costs the target, for allocation: the rule
+ * above for constants (NULL: every one is one instruction) and whether a
+ * symbol's address takes more than one instruction.  A value recomputable
+ * in one instruction gives up its register first; an expensive one
+ * competes by its weight like any value. */
+void anvil_mir_func_set_recompute_costs(anvil_mir_func_t *func, anvil_mir_expensive_constant_fn expensive, void *user, bool symbol_addresses_expensive);
 
 /* Moves the MOV of each expensive constant (with no other definition) out
  * of the loops containing it, into the loops' outside predecessors. */
@@ -321,6 +327,10 @@ bool anvil_mir_instr_recomputable(const anvil_mir_func_t *func, size_t index);
 
 anvil_mir_func_t *anvil_mir_func_create(const char *name);
 void anvil_mir_func_destroy(anvil_mir_func_t *func);
+/* Writes `func` as text for debugging: its blocks and instructions, each
+ * value followed by where allocation put it (`%7:r3` a register, `%7:s1` a
+ * spill slot) once it has run. */
+void anvil_mir_dump_func(FILE *out, const anvil_mir_func_t *func);
 
 const char *anvil_mir_func_name(const anvil_mir_func_t *func);
 /* Symbol binding of the function (ANVIL_LINK_EXTERNAL by default). */
@@ -329,6 +339,16 @@ void anvil_mir_func_set_linkage(anvil_mir_func_t *func, anvil_linkage_t linkage)
  * and printers choose instructions by them.  Lowering sets them from the
  * context; 0 (no optional feature) by default. */
 void anvil_mir_func_set_cpu_features(anvil_mir_func_t *func, anvil_cpu_features_t features);
+/* Where the shared allocation driver writes the function after allocation
+ * (anvil_mir_dump_func); NULL by default.  Lowering sets it from the
+ * context (anvil_ctx_set_mir_dump). */
+void anvil_mir_func_set_dump(anvil_mir_func_t *func, FILE *out);
+FILE *anvil_mir_func_dump(const anvil_mir_func_t *func);
+/* Whether the printer reads an incoming stack argument from one address
+ * anywhere in the body (the caller's area, never written by the callee):
+ * then a spilled argument is read again from there, with no spill slot or
+ * store of its own (anvil_mir_instr_recomputable).  False by default. */
+void anvil_mir_func_set_incoming_args_reloadable(anvil_mir_func_t *func, bool reloadable);
 anvil_cpu_features_t anvil_mir_func_cpu_features(const anvil_mir_func_t *func);
 anvil_linkage_t anvil_mir_func_linkage(const anvil_mir_func_t *func);
 

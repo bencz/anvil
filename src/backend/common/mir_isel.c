@@ -841,8 +841,12 @@ static bool mark_registerless(anvil_mir_func_t *mir, const anvil_mir_isel_facts_
         if (!def || def->has_fixed_reg || def->is_live_in || def->reg_class != ANVIL_MIR_REG_GPR)
             continue;
         bool constant = silent(facts, &info);
+        /* Every printer branches or selects on the flags of a compare
+         * right before its only reader (anvil_mir_unbundle_selects gives a
+         * select's compare its register back where they come apart). */
         bool flags = anvil_mir_isel_is_compare(info.op) && info.op != ANVIL_MIR_OP_FCMP && definitions[info.def] == 1 &&
-                     facts->use_count[info.def] == 1 && anvil_mir_isel_feeds_next_branch(facts, at, &info);
+                     facts->use_count[info.def] == 1 &&
+                     (anvil_mir_isel_feeds_next_branch(facts, at, &info) || anvil_mir_isel_feeds_next_select(facts, at, &info));
         if (flags) {
             const anvil_mir_vreg_info_t *lhs = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, at, 0));
             flags = lhs && lhs->reg_class == ANVIL_MIR_REG_GPR;
@@ -869,7 +873,8 @@ bool anvil_mir_isel_registerless_ok(const anvil_mir_func_t *mir, const anvil_mir
     const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
     if (!def || !def->registerless)
         return true;
-    return silent(facts, info) || (anvil_mir_isel_is_compare(info->op) && anvil_mir_isel_feeds_next_branch(facts, index, info));
+    return silent(facts, info) || (anvil_mir_isel_is_compare(info->op) &&
+                                   (anvil_mir_isel_feeds_next_branch(facts, index, info) || anvil_mir_isel_feeds_next_select(facts, index, info)));
 }
 
 bool anvil_mir_layout_build(anvil_mir_layout_t *layout, const anvil_mir_func_t *mir)

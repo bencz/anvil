@@ -58,6 +58,8 @@ mcc_codegen_t *mcc_codegen_create(mcc_context_t *ctx, mcc_symtab_t *symtab,
         mcc_fatal(ctx, "Failed to create ANVIL context");
         return NULL;
     }
+    if (ctx->options.dump_mir)
+        anvil_ctx_set_mir_dump(cg->anvil_ctx, stderr);
     
     return cg;
 }

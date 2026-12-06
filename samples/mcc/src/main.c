@@ -41,6 +41,7 @@ static void print_usage(const char *prog)
     printf("  -dump-sema-verbose Print detailed semantic analysis (all info)\n");
     printf("  -dump-ir          Dump ANVIL IR (for debugging)\n");
     printf("  -dump-ir-opt      Dump ANVIL IR after optimization\n");
+    printf("  -dump-mir         Write each function's MachineIR after register allocation to stderr\n");
     printf("  -mcpu=<cpu>       CPU model (e.g. pentium4, power7, z13); default per architecture\n");
     printf("  -I<path>          Add include path\n");
     printf("  -D<name>[=value]  Define macro\n");
@@ -760,6 +761,11 @@ int main(int argc, char **argv)
         
         if (strncmp(arg, "-mcpu=", 6) == 0) {
             opts.cpu = arg + 6;
+            continue;
+        }
+
+        if (strcmp(arg, "-dump-mir") == 0) {
+            opts.dump_mir = true;
             continue;
         }
 

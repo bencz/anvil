@@ -90,6 +90,15 @@ Applies throughout this repository. Follow the owner's explicit instructions fir
   - docs, `doc/REVIEW.md` items and README tables left behind by the change.
 
   A large change also gets a fresh read-only review that is not anchored on the author's reasoning.
+- Hard rule: before every commit and push, launch a separate review agent over the whole diff (`git diff` against the
+  last pushed commit, plus new files). Give it the diff and this file, not the author's reasoning or conclusions, and
+  ask it to look for miscompilations and unsafe transforms, the review points above, missing tests and targets, and
+  partial or work-around implementations. Fix every finding (a correctness finding with a regression test) or report it
+  to the owner with the reason it stays; rerun the checks after the fixes, then commit.
+- Implement an item completely: every target, every shape the rule covers, its tests and docs. When an item depends on
+  another (an analysis, an allocator capability, a shared helper), build the dependency first instead of a work-around
+  in the dependent pass. `doc/REVIEW.md` keeps `[~]` only for work deliberately split into named, independent steps,
+  each stating what remains and why.
 
 ## Layout
 

@@ -198,6 +198,10 @@ bool anvil_ppc_regalloc_mir_features(anvil_mir_func_t *mir, anvil_ppc_variant_t 
         .num_configs = sizeof(configs) / sizeof(configs[0]),
         .scratch_configs = scratch_configs,
         .num_scratch_configs = sizeof(scratch_configs) / sizeof(scratch_configs[0]),
+        /* Read past the frame (r1 or r31 plus its size), anywhere in the body. */
+        .incoming_args_reloadable = true,
+        /* addis + addi from the TOC (lis + addi on 32-bit ELF). */
+        .symbol_addresses_expensive = true,
         .user = &target,
     };
     return anvil_mir_allocate(mir, &allocation);

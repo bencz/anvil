@@ -95,6 +95,11 @@ typedef struct {
     size_t num_configs;
     const anvil_regalloc_class_config_t *scratch_configs;
     size_t num_scratch_configs;
+    /* anvil_mir_func_set_incoming_args_reloadable */
+    bool incoming_args_reloadable;
+    /* A symbol's address takes more than one instruction
+     * (anvil_mir_func_set_recompute_costs). */
+    bool symbol_addresses_expensive;
     const void *user;
 } anvil_mir_allocation_t;
 

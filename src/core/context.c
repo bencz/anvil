@@ -971,6 +971,12 @@ anvil_cpu_model_t anvil_ctx_get_cpu(anvil_ctx_t *ctx)
     return ctx->cpu_model;
 }
 
+void anvil_ctx_set_mir_dump(anvil_ctx_t *ctx, FILE *out)
+{
+    if (ctx)
+        ctx->mir_dump = out;
+}
+
 anvil_cpu_features_t anvil_ctx_get_cpu_features(anvil_ctx_t *ctx)
 {
     if (!ctx) return 0;

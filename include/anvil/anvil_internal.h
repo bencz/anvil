@@ -381,6 +381,7 @@ struct anvil_ctx {
     anvil_cpu_features_t features_disabled; /* Manually disabled features */
     
     anvil_backend_t *backend;
+    FILE *mir_dump;  /* anvil_ctx_set_mir_dump */
     
     /* Current insertion cursor. New instructions are inserted after it. */
     anvil_block_t *insert_block;

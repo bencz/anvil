@@ -93,6 +93,32 @@ void anvil_mir_func_set_cpu_features(anvil_mir_func_t *func, anvil_cpu_features_
         func->cpu_features = features;
 }
 
+void anvil_mir_func_set_dump(anvil_mir_func_t *func, FILE *out)
+{
+    if (func)
+        func->dump = out;
+}
+
+FILE *anvil_mir_func_dump(const anvil_mir_func_t *func)
+{
+    return func ? func->dump : NULL;
+}
+
+void anvil_mir_func_set_incoming_args_reloadable(anvil_mir_func_t *func, bool reloadable)
+{
+    if (func)
+        func->incoming_args_reloadable = reloadable;
+}
+
+void anvil_mir_func_set_recompute_costs(anvil_mir_func_t *func, anvil_mir_expensive_constant_fn expensive, void *user, bool symbol_addresses_expensive)
+{
+    if (func) {
+        func->expensive_constant = expensive;
+        func->expensive_user = user;
+        func->symbol_addresses_expensive = symbol_addresses_expensive;
+    }
+}
+
 anvil_cpu_features_t anvil_mir_func_cpu_features(const anvil_mir_func_t *func)
 {
     return func ? func->cpu_features : 0;
@@ -2290,7 +2316,8 @@ bool anvil_mir_verify(const anvil_mir_func_t *func,
     }
 
     if (!mir_verify_blocks(func, error, error_len)) return false;
-    return mir_verify_cfg_and_assignment(func, error, error_len) && anvil_mir_verify_clobbers(func, error, error_len);
+    return mir_verify_cfg_and_assignment(func, error, error_len) && anvil_mir_verify_clobbers(func, error, error_len) &&
+           anvil_mir_verify_registers(func, error, error_len);
 }
 
 static void free_instr_contents(anvil_mir_instr_t *instr)
@@ -2417,21 +2444,80 @@ static bool assignment_is_spilled(const anvil_mir_func_t *func,
            func->assignments[vreg].spilled;
 }
 
-/* Allocated values that sit in a scratch register (normally none: pools
- * keep scratch registers out of allocation). Ranges follow CFG liveness,
- * so a value carried around a loop occupies its register for the loop. */
+/* Allocated values that sit in a register reloads may take. Ranges follow
+ * CFG liveness, so a value carried around a loop occupies its register for
+ * the loop. */
 typedef struct {
     anvil_mir_vreg_t vreg;
     anvil_mir_reg_class_t reg_class;
     int phys_reg;   /* -1: no longer there (spilled to make room) */
+    size_t key;     /* anvil_mir_register_key of the register it was found in */
     size_t first;
     size_t last;
 } scratch_occupant_t;
 
+/* Items sorted by key, then first; reach[i] is the largest `last` among the
+ * items of i's register up to i still there, so whether a register is
+ * occupied anywhere in a range is two binary searches. */
 typedef struct {
     scratch_occupant_t *items;
+    size_t *reach;
     size_t count;
 } scratch_occupancy_t;
+
+static void scratch_occupancy_destroy(scratch_occupancy_t *occupancy)
+{
+    free(occupancy->items);
+    free(occupancy->reach);
+    occupancy->items = NULL;
+    occupancy->reach = NULL;
+    occupancy->count = 0;
+}
+
+static int compare_occupants(const void *left, const void *right)
+{
+    const scratch_occupant_t *a = left, *b = right;
+    if (a->key != b->key)
+        return a->key < b->key ? -1 : 1;
+    if (a->first != b->first)
+        return a->first < b->first ? -1 : 1;
+    return a->vreg < b->vreg ? -1 : a->vreg > b->vreg;
+}
+
+/* The first item of register `key` (count when none). */
+static size_t occupancy_group(const scratch_occupancy_t *occupancy, size_t key)
+{
+    size_t low = 0, high = occupancy->count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (occupancy->items[middle].key < key)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return low;
+}
+
+static void occupancy_reach_group(scratch_occupancy_t *occupancy, size_t start)
+{
+    size_t reach = 0;
+    bool any = false;
+    for (size_t index = start; index < occupancy->count && occupancy->items[index].key == occupancy->items[start].key; index++) {
+        const scratch_occupant_t *item = &occupancy->items[index];
+        if (item->phys_reg >= 0 && (!any || item->last > reach)) {
+            reach = item->last;
+            any = true;
+        }
+        occupancy->reach[index] = any ? reach : SIZE_MAX;
+    }
+}
+
+/* `item` left its register (spilled to make room). */
+static void occupancy_vacate(scratch_occupancy_t *occupancy, scratch_occupant_t *item)
+{
+    item->phys_reg = -1;
+    occupancy_reach_group(occupancy, occupancy_group(occupancy, item->key));
+}
 
 static bool config_has_phys(const anvil_regalloc_class_config_t *config, int phys_reg)
 {
@@ -2446,6 +2532,7 @@ static bool build_scratch_occupancy(const anvil_mir_func_t *func, const anvil_re
                                     size_t num_configs, scratch_occupancy_t *out)
 {
     out->items = NULL;
+    out->reach = NULL;
     out->count = 0;
     size_t *slot = malloc((func->num_vregs ? func->num_vregs : 1) * sizeof(*slot));
     if (!slot)
@@ -2478,6 +2565,7 @@ static bool build_scratch_occupancy(const anvil_mir_func_t *func, const anvil_re
         item->vreg = (anvil_mir_vreg_t)value;
         item->reg_class = func->assignments[value].reg_class;
         item->phys_reg = func->assignments[value].phys_reg;
+        item->key = anvil_mir_register_key(item->reg_class, item->phys_reg);
         item->first = SIZE_MAX;
         item->last = 0;
     }
@@ -2520,13 +2608,18 @@ static bool build_scratch_occupancy(const anvil_mir_func_t *func, const anvil_re
     if (ok && func->num_blocks)
         anvil_mir_liveness_destroy(&liveness);
     free(slot);
-    if (!ok) {
+    out->reach = ok ? malloc(count * sizeof(*out->reach)) : NULL;
+    if (!out->reach) {
         free(out->items);
         out->items = NULL;
         return false;
     }
 
     out->count = count;
+    qsort(out->items, count, sizeof(*out->items), compare_occupants);
+    for (size_t index = 0; index < count; index++)
+        if (!index || out->items[index].key != out->items[index - 1].key)
+            occupancy_reach_group(out, index);
     return true;
 }
 
@@ -2536,12 +2629,20 @@ static bool build_scratch_occupancy(const anvil_mir_func_t *func, const anvil_re
 static bool scratch_phys_live_in(const scratch_occupancy_t *occupancy, anvil_mir_reg_class_t reg_class, int phys_reg, size_t first,
                                  size_t last)
 {
-    for (size_t index = 0; index < occupancy->count; index++) {
-        const scratch_occupant_t *item = &occupancy->items[index];
-        if (item->reg_class == reg_class && item->phys_reg == phys_reg && item->first <= last && first <= item->last)
-            return true;
+    if (phys_reg < 0 || phys_reg >= ANVIL_MIR_CLASS_REGISTERS)
+        return false;
+    size_t key = anvil_mir_register_key(reg_class, phys_reg);
+    size_t start = occupancy_group(occupancy, key);
+    /* The last item of the register starting by `last`. */
+    size_t low = start, high = occupancy->count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (occupancy->items[middle].key == key && occupancy->items[middle].first <= last)
+            low = middle + 1;
+        else
+            high = middle;
     }
-    return false;
+    return low > start && occupancy->reach[low - 1] != SIZE_MAX && occupancy->reach[low - 1] >= first;
 }
 
 static size_t first_matching_use(const anvil_mir_instr_t *instr, size_t index)
@@ -2627,7 +2728,9 @@ static void bundle_scratch(const anvil_mir_func_t *func, size_t index, uint64_t 
         const anvil_mir_instr_t *instr = &func->instrs[index];
         for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
             scratch[c] |= instr->scratch[c];
-        if (several && instr->def != ANVIL_MIR_NO_VREG && !func->assignments[instr->def].spilled &&
+        /* A registerless result (a compare the select reads the flags of)
+         * names a register it never writes. */
+        if (several && instr->def != ANVIL_MIR_NO_VREG && !func->assignments[instr->def].spilled && !func->vregs[instr->def].registerless &&
             func->assignments[instr->def].phys_reg >= 0 && func->assignments[instr->def].phys_reg < 64)
             scratch[func->vregs[instr->def].reg_class] |= UINT64_C(1) << func->assignments[instr->def].phys_reg;
         if (!mir_bundle_continues(func, index))
@@ -2639,6 +2742,8 @@ static void bundle_scratch(const anvil_mir_func_t *func, size_t index, uint64_t 
  * lack `missing` scratch registers, `narrow_missing` of them narrow. */
 typedef void (*scratch_shortage_fn)(void *ctx, size_t start, size_t end, anvil_mir_reg_class_t reg_class, size_t missing,
                                     size_t narrow_missing);
+
+static int mir_result_reload_register(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr);
 
 /* Every bundle's reloads and spill stores must fit in the scratch registers
  * free at it; checked up front so materialization cannot fail halfway.
@@ -2665,6 +2770,18 @@ static bool scratch_configs_cover_spills(
         }
         if (i == start)
             bundle_scratch(func, start, excluded);
+        /* An instruction alone whose spilled first operand reloads into its
+         * result's register (anvil_mir_materialize_spills) needs no
+         * scratch register for it. */
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        if (i == start && !mir_bundle_continues(func, i) && instr->num_uses && assignment_is_spilled(func, instr->uses[0]) &&
+            mir_result_reload_register(func, instr) >= 0) {
+            const anvil_mir_vreg_info_t *first = &func->vregs[instr->uses[0]];
+            own[first->reg_class]--;
+            if (own_narrow[first->reg_class] && scratch_value_narrow(spill_config_for_class(scratch_configs, num_scratch_configs, first->reg_class),
+                                                                    first->size_bits))
+                own_narrow[first->reg_class]--;
+        }
         for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
             needs[c] += own[c];
             narrow_needs[c] += own_narrow[c];
@@ -2937,6 +3054,8 @@ static bool rematerializable(const anvil_mir_func_t *func, const anvil_mir_instr
     case ANVIL_MIR_OP_SYMBOL_ADDR:
     case ANVIL_MIR_OP_FRAME_ADDR:
         return true;
+    case ANVIL_MIR_OP_INCOMING_STACK_ARG:
+        return func->incoming_args_reloadable;
     default:
         return false;
     }
@@ -2945,6 +3064,16 @@ static bool rematerializable(const anvil_mir_func_t *func, const anvil_mir_instr
 bool anvil_mir_instr_recomputable(const anvil_mir_func_t *func, size_t index)
 {
     return func && index < func->num_instrs && rematerializable(func, &func->instrs[index]);
+}
+
+bool anvil_mir_instr_cheaply_recomputable(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
+{
+    if (!rematerializable(func, instr))
+        return false;
+    if (instr->op == ANVIL_MIR_OP_SYMBOL_ADDR)
+        return !func->symbol_addresses_expensive;
+    return instr->op != ANVIL_MIR_OP_MOV || !func->expensive_constant ||
+           !func->expensive_constant(func->expensive_user, func->vregs[instr->def].reg_class, func->vregs[instr->def].size_bits, instr->imm);
 }
 
 static rematerialization_t *find_rematerializable_values(const anvil_mir_func_t *func)
@@ -3001,6 +3130,15 @@ static bool mir_op_is_compare(anvil_mir_opcode_t op);
  * it right after (printers select on the compare's flags; a spilled result
  * is reloaded for the select, after the compare).  Spill code goes before
  * or after the whole bundle. */
+/* Instruction `index` is a compare the SELECT right after it reads. */
+static bool mir_compare_feeds_select(const anvil_mir_func_t *func, size_t index)
+{
+    const anvil_mir_instr_t *current = &func->instrs[index];
+    const anvil_mir_instr_t *next = index + 1 < func->num_instrs ? &func->instrs[index + 1] : NULL;
+    return next && next->block == current->block && mir_op_is_compare(current->op) && current->def < func->num_vregs &&
+           next->op == ANVIL_MIR_OP_SELECT && next->num_uses && next->uses[0] == current->def;
+}
+
 static bool mir_bundle_continues(const anvil_mir_func_t *func, size_t index)
 {
     const anvil_mir_instr_t *current = &func->instrs[index];
@@ -3010,9 +3148,15 @@ static bool mir_bundle_continues(const anvil_mir_func_t *func, size_t index)
              (next->op == ANVIL_MIR_OP_RET_VALUE_PART || next->op == ANVIL_MIR_OP_RET)) ||
             ((current->op == ANVIL_MIR_OP_CALL || current->op == ANVIL_MIR_OP_CALL_RESULT) &&
              next->op == ANVIL_MIR_OP_CALL_RESULT) ||
-            (!func->unbundled_selects && mir_op_is_compare(current->op) && current->def < func->num_vregs && func->assignments &&
-             !func->assignments[current->def].spilled &&
-             next->op == ANVIL_MIR_OP_SELECT && next->num_uses && next->uses[0] == current->def));
+            (!func->unbundled_selects && func->assignments && mir_compare_feeds_select(func, index) && !func->assignments[current->def].spilled));
+}
+
+void anvil_mir_unbundle_selects(anvil_mir_func_t *func)
+{
+    func->unbundled_selects = true;
+    for (size_t index = 0; index + 1 < func->num_instrs; index++)
+        if (mir_compare_feeds_select(func, index))
+            func->vregs[func->instrs[index].def].registerless = false;
 }
 
 static void split_advance_epochs(const anvil_mir_instr_t *instruction, size_t *epochs)
@@ -3562,7 +3706,7 @@ bool anvil_mir_materialize_spills(
         return false;
     if (!scratch_configs_cover_spills(func, scratch_configs,
                                       num_scratch_configs, &occupancy, NULL, NULL)) {
-        free(occupancy.items);
+        scratch_occupancy_destroy(&occupancy);
         return false;
     }
     anvil_mir_instr_t *new_instrs = NULL;
@@ -3570,7 +3714,7 @@ bool anvil_mir_materialize_spills(
     size_t new_cap_instrs = 0;
     rematerialization_t *rematerialize = find_rematerializable_values(func);
     if (!rematerialize) {
-        free(occupancy.items);
+        scratch_occupancy_destroy(&occupancy);
         return false;
     }
 
@@ -3747,7 +3891,7 @@ bool anvil_mir_materialize_spills(
 
     free_instr_array(held, num_held);
     free_instr_array(stores, num_stores);
-    free(occupancy.items);
+    scratch_occupancy_destroy(&occupancy);
     if (!ok) {
         /* Leave the function as it was: drop the scratch temporaries. */
         func->num_vregs = original_vregs;
@@ -3848,8 +3992,10 @@ static void relieve_scratch_shortage(void *ctx, size_t start, size_t end, anvil_
                 item->first > end || item->last < start || func->vregs[item->vreg].has_fixed_reg || func->vregs[item->vreg].is_live_in ||
                 (narrow_missing && !scratch_phys_narrow(config, item->phys_reg)) || bundle_references(func, start, end, item->vreg))
                 continue;
-            bool cheap = relief->rematerialize[item->vreg].instruction != NULL;
-            bool best_cheap = best && relief->rematerialize[best->vreg].instruction != NULL;
+            const anvil_mir_instr_t *recompute = relief->rematerialize[item->vreg].instruction;
+            const anvil_mir_instr_t *best_recompute = best ? relief->rematerialize[best->vreg].instruction : NULL;
+            bool cheap = recompute && anvil_mir_instr_cheaply_recomputable(func, recompute);
+            bool best_cheap = best_recompute && anvil_mir_instr_cheaply_recomputable(func, best_recompute);
             /* The fewest (loop-weighted) uses per instruction spanned; the
              * longest-lived without weights or on ties. */
             double density = relief->weights ? relief->weights[item->vreg] / (double)(item->last - item->first + 2) : 0;
@@ -3874,7 +4020,7 @@ static void relieve_scratch_shortage(void *ctx, size_t start, size_t end, anvil_
             narrow_missing--;
         if (missing)
             missing--;
-        best->phys_reg = -1;
+        occupancy_vacate(relief->occupancy, best);
         relief->spilled = true;
     }
 }
@@ -3895,7 +4041,7 @@ bool anvil_mir_spill_for_scratch(anvil_mir_func_t *func, const anvil_regalloc_cl
         scratch_configs_cover_spills(func, scratch_configs, num_scratch_configs, &occupancy, relieve_scratch_shortage, &relief);
     free(rematerialize);
     free(weights);
-    free(occupancy.items);
+    scratch_occupancy_destroy(&occupancy);
     *changed = relief.spilled;
     return !relief.failed;
 }

@@ -86,6 +86,7 @@ struct mcc_options {
     bool emit_sema_verbose;     /* -dump-sema-verbose */
     bool dump_ir;               /* -dump-ir */
     bool dump_ir_optimized;     /* -dump-ir-opt: after the optimizer */
+    bool dump_mir;              /* -dump-mir: MachineIR after allocation, to stderr */
     const char *cpu;            /* -mcpu=NAME: ANVIL CPU model (NULL: the
                                    architecture's default) */
     

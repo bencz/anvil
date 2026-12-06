@@ -190,6 +190,9 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
         .num_configs = sizeof(configs) / sizeof(configs[0]),
         .scratch_configs = scratch_configs,
         .num_scratch_configs = sizeof(scratch_configs) / sizeof(scratch_configs[0]),
+        /* Read through the parameter list in R1, which a call replaces:
+         * a spilled argument keeps a slot of its own. */
+        .incoming_args_reloadable = false,
         .user = &target,
     };
     return anvil_mir_allocate(mir, &allocation);

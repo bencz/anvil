@@ -522,7 +522,13 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   what only the target knows (its ABI registers in calls through
   `anvil_mir_legal_call`, VA_START, its call-result and return pseudos, its
   indexed address forms, SystemZ's displacement range and call bundles). It
-  runs before coalescing, after it, and once more after spill insertion.
+  runs before coalescing, after it, and once more after spill insertion,
+  when the MachineIR verifier also checks the allocation itself
+  (`anvil_mir_verify_registers`, `verify_alloc.c`): following each block,
+  every read of a value in a register must find it there (no other value's
+  write, call clobber or printer scratch in between; a copy, truncation or
+  extension view in its operand's register keeps the contents), and every
+  value live out of a block must still be in its register at the end.
 - **Branch-target duplication** (`anvil_mir_duplicate_branch_targets`): a jump
   to a small test block (pure instructions and a conditional branch) becomes a
   copy of it, keeping one incoming edge, so top-tested loops branch back from
@@ -550,9 +556,15 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
 - **Registerless marking** (`anvil_mir_isel_mark_registerless`, called by
   each printer right before allocation with its own immediate rules, which
   may read the constants already known): constants every reader takes as
-  an immediate and integer compares only the next branch reads
-  (`anvil_mir_sink_compares` first) get a nominal register the
-  allocator never reserves; printers fail rather than write one. A stored
+  an immediate and integer compares only the next branch or select reads
+  (`anvil_mir_sink_compares` first; every printer branches or selects on
+  their flags) get a nominal register the allocator never reserves;
+  printers fail rather than write one. A compare a select reads takes no
+  register at the point where the select's arms are live (i386 hex: the
+  counter, the hash, the byte and both digits then fit the seven
+  registers). The allocation that retries with selects apart from their
+  compares (below) gives those compares their registers back
+  (`anvil_mir_unbundle_selects`). A stored
   constant needs none where the target stores it directly: x86 `mov $imm`,
   ARM64 a zero through `wzr`/`xzr` (paired as `stp` too: the pairing looks
   past constants that print nothing, `anvil_mir_isel_next_printed`), SystemZ
@@ -623,7 +635,9 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   fixed-register interval that displaces an allocated value moves it to a free
   register before spilling it; spilled single-definition values are split at
   clobbers and allocation reruns. Values keep their per-block live ranges
-  (lifetime holes): a register is free for a value whose ranges do not meet
+  (lifetime holes; a block's instructions need not be contiguous, since a
+  copied test keeps its block, so the ranges are sorted and merged once
+  built): a register is free for a value whose ranges do not meet
   those of its active holders, so a value dead across an inner loop leaves
   its register to the loop's values. Within a block, a value live into it,
   read and then defined again (a loop-carried value updated mid-block) is
@@ -641,7 +655,11 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   values in the registers that have a form of their width (i386: bytes and
   booleans in EAX-EDX); reloads follow the same rule.
 - **Spill materialization** (`anvil_mir_materialize_spills`): inserts
-  `SPILL_LOAD`/`SPILL_STORE` using the per-target scratch pool, checked per
+  `SPILL_LOAD`/`SPILL_STORE` (or recomputes the value) in a register of the
+  per-target scratch pool or, where every scratch register holds a value
+  there, in any other register of the class's pool that no value occupies
+  over the bundle (occupancy indexed per register: sorted ranges and their
+  running end, two binary searches per query), checked per
   bundle (RET_VALUE_PART…RET, CALL…CALL_RESULT, a compare whose result has
   a register with the SELECT right after that reads it, so that reloads never
   separate a select from the flags it reads; when an allocation cannot fit
@@ -663,10 +681,26 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   do not fit, the values occupying scratch registers there are spilled
   (`anvil_mir_spill_for_scratch`, a few rounds); failing that, allocation
   reruns with the first 1, 2, ... scratch registers of each class out of the
-  pool.
+  pool. The check of a bundle of one counts the reload into the result's
+  register as needing no scratch register, as the materialization does.
 - **Spill choice**: when no register is free, a value recomputable from
-  nothing (constant, symbol or frame address) is given up first: it costs a
-  recomputation per use, no memory traffic.
+  nothing in one instruction (constant, symbol or frame address) is given
+  up first: it costs a recomputation per use, no memory traffic. What one
+  instruction means is the target's (`anvil_mir_func_set_recompute_costs`,
+  from `anvil_mir_allocation_t`): its `expensive_constant` rule (PowerPC
+  `lis`+`ori`, ARM64 `movz`+`movk`, SystemZ constants beyond the immediate
+  forms; none on x86) and `symbol_addresses_expensive` (ARM64 `adrp`+`add`,
+  PowerPC `addis`+`addi`; x86 and SystemZ take one instruction, i386
+  assuming position-dependent code, as its registerless marking does). An
+  expensive value competes by its weight like any other, so a division
+  multiplier used in a loop keeps its register instead of being rebuilt on
+  every iteration. An incoming stack argument
+  counts as one where the target reads it from one address anywhere in the
+  body (`anvil_mir_allocation_t.incoming_args_reloadable`: x86-64, i386,
+  ARM64 and PowerPC read the caller's area through the frame): spilled, it
+  is read again from its own slot at each use, with no store and no slot
+  of its own. SystemZ reads arguments through the parameter list in R1,
+  which a call replaces, so a spilled argument keeps a spill slot there.
 
 ### Backend Interface
 

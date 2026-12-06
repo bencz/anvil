@@ -43,6 +43,10 @@ void anvil_dump_global(FILE *out, anvil_global_t *global);
 /* Dump module to file */
 void anvil_dump_module(FILE *out, anvil_module_t *mod);
 
+/* After register allocation, write each function's MachineIR with its
+ * assignments to `out` (anvil_mir_dump_func); NULL turns it off. */
+void anvil_ctx_set_mir_dump(anvil_ctx_t *ctx, FILE *out);
+
 /* ============================================================================
  * Print to stdout API (convenience wrappers)
  * ============================================================================ */

@@ -1901,6 +1901,20 @@ void anvil_dump_type(FILE *out, anvil_type_t *type);
 
 Dumps type to specified FILE stream.
 
+### anvil_ctx_set_mir_dump
+
+```c
+void anvil_ctx_set_mir_dump(anvil_ctx_t *ctx, FILE *out);
+```
+
+After register allocation, writes each function's MachineIR to `out` during
+code generation: its blocks and instructions, each value followed by where
+the allocator put it (`%7:r3` a register by the target's number, `%7:s1` a
+spill slot). `NULL` turns it off. The same text comes from
+`anvil_mir_dump_func(FILE *, const anvil_mir_func_t *)` (`anvil_machine.h`)
+for a function built through the MachineIR API. `bench/ir`'s generator
+prints it with `--mir`.
+
 ### anvil_module_to_string
 
 ```c

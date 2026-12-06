@@ -79,6 +79,12 @@ struct anvil_mir_func {
      * together (mir_bundle_continues) unless this is set: an allocation
      * whose reloads do not fit that way retries without. */
     bool unbundled_selects;
+    FILE *dump;  /* written after allocation (anvil_ctx_set_mir_dump) */
+    bool incoming_args_reloadable;  /* anvil_mir_func_set_incoming_args_reloadable */
+    /* anvil_mir_func_set_recompute_costs */
+    anvil_mir_expensive_constant_fn expensive_constant;
+    void *expensive_user;
+    bool symbol_addresses_expensive;
 
     anvil_mir_frame_slot_info_t *frame_slots;
     size_t num_frame_slots;
@@ -90,6 +96,15 @@ struct anvil_mir_func {
 };
 
 bool anvil_mir_valid_vreg(const anvil_mir_func_t *func, anvil_mir_vreg_t vreg);
+
+/* A class's physical registers fit a 64-bit mask; a register's key among
+ * every class's registers numbers them all at once. */
+enum { ANVIL_MIR_CLASS_REGISTERS = 64, ANVIL_MIR_REGISTER_KEYS = ANVIL_MIR_REG_CLASS_COUNT * ANVIL_MIR_CLASS_REGISTERS };
+
+static inline size_t anvil_mir_register_key(anvil_mir_reg_class_t reg_class, int reg)
+{
+    return (size_t)reg_class * ANVIL_MIR_CLASS_REGISTERS + (size_t)reg;
+}
 bool anvil_mir_prepare_assignments(anvil_mir_func_t *func);
 /* Operations a two-address form computes into their first operand. */
 bool anvil_mir_op_overwrites_first(anvil_mir_opcode_t op);
@@ -113,7 +128,25 @@ bool anvil_mir_compute_liveness(const anvil_mir_func_t *func, anvil_mir_liveness
 double *anvil_mir_use_weights(const anvil_mir_func_t *func);
 void anvil_mir_liveness_destroy(anvil_mir_liveness_t *result);
 bool anvil_mir_verify_clobbers(const anvil_mir_func_t *func, char *error, size_t error_len);
+/* After allocation: every read of a value in a register finds it there
+ * (no other value's write, clobber or printer scratch in between), and
+ * every value live out of a block is in its register at the block's end. */
+bool anvil_mir_verify_registers(const anvil_mir_func_t *func, char *error, size_t error_len);
+/* Each value's definition when it has one, or when all of its definitions
+ * are loads or all integer compares (one standing for them); NULL entries
+ * otherwise.  NULL without memory. */
+const anvil_mir_instr_t **anvil_mir_single_definitions(const anvil_mir_func_t *func);
+/* Whether `instr` is a ZEXT/SEXT the register of its operand already holds
+ * (`defs` from anvil_mir_single_definitions): a view, like a copy's. */
+bool anvil_mir_extension_view(const anvil_mir_func_t *func, const anvil_mir_instr_t *const *defs, const anvil_mir_instr_t *instr);
 bool anvil_mir_split_spilled_intervals(anvil_mir_func_t *func, bool *changed);
+/* anvil_mir_instr_recomputable in one instruction: not a constant or a
+ * symbol address the target calls expensive (anvil_mir_func_set_recompute_costs). */
+bool anvil_mir_instr_cheaply_recomputable(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr);
+/* From now on spill code may come between a compare and the SELECT after
+ * it (func->unbundled_selects); such a compare, registerless because the
+ * select read its flags, holds its boolean in a register again. */
+void anvil_mir_unbundle_selects(anvil_mir_func_t *func);
 /* Spills values that occupy scratch registers where a bundle's reloads do
  * not fit (anvil_mir_materialize_spills would fail there); *changed tells
  * whether any was. */

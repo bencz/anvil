@@ -21,7 +21,8 @@ static const struct {
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: anvil-bench-gen KERNEL OUT.s [--arch=NAME] [--cpu=NAME] [-O0|-O1|-O2|-O3] [--ir]\n--ir prints the optimized IR to stderr\nkernels:");
+    fprintf(stderr, "usage: anvil-bench-gen KERNEL OUT.s [--arch=NAME] [--cpu=NAME] [-O0|-O1|-O2|-O3] [--ir] [--mir]\n"
+                    "--ir prints the optimized IR, --mir each function's MachineIR after allocation, to stderr\nkernels:");
     for (size_t i = 0; i < bench_num_kernels; i++)
         fprintf(stderr, " %s", bench_kernels[i].name);
     fprintf(stderr, "\n");
@@ -41,7 +42,7 @@ int main(int argc, char **argv)
 
     anvil_arch_t arch = ANVIL_ARCH_X86_64;
     const char *cpu_name = NULL;
-    bool dump_ir = false;
+    bool dump_ir = false, dump_mir = false;
     anvil_opt_level_t level = ANVIL_OPT_STANDARD;
     for (int i = 3; i < argc; i++) {
         bool known = false;
@@ -52,6 +53,10 @@ int main(int argc, char **argv)
             }
         if (strcmp(argv[i], "--ir") == 0) {
             dump_ir = true;
+            known = true;
+        }
+        if (strcmp(argv[i], "--mir") == 0) {
+            dump_mir = true;
             known = true;
         }
         if (strncmp(argv[i], "--cpu=", 6) == 0) {
@@ -82,6 +87,8 @@ int main(int argc, char **argv)
         return 1;
     }
     anvil_ctx_set_opt_level(ctx, level);
+    if (dump_mir)
+        anvil_ctx_set_mir_dump(ctx, stderr);
 
     bench_t b = {.ctx = ctx};
     b.mod = anvil_module_create(ctx, kernel->name);

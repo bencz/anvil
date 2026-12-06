@@ -163,6 +163,7 @@ MACHINE_SRCS = \
 	$(SRC_DIR)/machine/liveness.c \
 	$(SRC_DIR)/machine/verify_alloc.c \
 	$(SRC_DIR)/machine/machine_ir.c \
+	$(SRC_DIR)/machine/mir_dump.c \
 	$(SRC_DIR)/machine/regalloc.c
 
 PLATFORM_SRCS = \

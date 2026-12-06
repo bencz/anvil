@@ -4,9 +4,13 @@
 
 #include <anvil/anvil_machine.h>
 #include <anvil/anvil_internal.h>
+#include <anvil/anvil_opt.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include "asm_text.h"
 
 static int failures = 0;
 
@@ -1496,6 +1500,340 @@ static void test_reload_into_result_register(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* Spilled incoming stack arguments: where the target reads them from one
+ * address anywhere (anvil_mir_func_set_incoming_args_reloadable), each use
+ * reads the argument again and nothing is stored; elsewhere they get a
+ * spill slot like any value. */
+static void test_incoming_stack_arguments_reload(void)
+{
+    for (int reloadable = 0; reloadable < 2; reloadable++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_incoming_reload");
+        anvil_mir_func_set_incoming_args_reloadable(fn, reloadable != 0);
+        anvil_mir_vreg_t p = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), q = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t sum = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t operands[] = {p, q}, keep[] = {sum, p, q};
+        CHECK(anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, p, 0) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, q, 4) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, sum, operands, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, keep, 3) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+              "incoming-argument MIR should be valid");
+        int alloc_regs[] = {0};
+        anvil_regalloc_class_config_t alloc_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = alloc_regs}};
+        int scratch_regs[] = {8, 9, 10};
+        anvil_regalloc_class_config_t scratch_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = scratch_regs}};
+        CHECK(anvil_regalloc_linear_scan_classes(fn, alloc_configs, 1) && anvil_mir_materialize_spills(fn, scratch_configs, 1),
+              "incoming arguments allocate with spills");
+        size_t stores = 0, reads = 0;
+        for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+            anvil_mir_instr_info_t info;
+            if (!anvil_mir_get_instr_info(fn, i, &info))
+                continue;
+            stores += info.op == ANVIL_MIR_OP_SPILL_STORE;
+            reads += info.op == ANVIL_MIR_OP_INCOMING_STACK_ARG;
+        }
+        if (reloadable)
+            CHECK(stores == 0 && reads > 2, "a reloadable argument is read again at its uses, never stored");
+        else
+            CHECK(stores > 0 && reads == 2, "an argument read through a register a call replaces keeps a spill slot");
+        anvil_mir_func_destroy(fn);
+    }
+}
+
+/* Whether some instruction of `assembly` stores into the frame through
+ * `frame` ("(%esp)"): a register spilled to a slot of its own. */
+static bool stores_to_frame(const char *assembly, const char *frame)
+{
+    for (const char *line = assembly; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+        const char *end = strchr(line, '\n'), *comma = strstr(line, ", ");
+        const char *slot = comma ? strstr(comma, frame) : NULL;
+        if (strncmp(line, "\tmov", 4) == 0 && slot && (!end || slot < end) && (!end || comma < end))
+            return true;
+    }
+    return false;
+}
+
+/* i386 hex: h = h * 31 + (hi ^ (b >> 2)) over three stack arguments, with
+ * two selects of `hi > 9` and `lo > 9`.  The arguments are read from their
+ * slots, the compares only set the flags the cmovs read (no register), so
+ * the counter, h, b, hi and lo stay in the seven registers: no spill store. */
+static void test_hex_loop_keeps_its_values_in_registers(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86);
+    anvil_cpu_model_t cpu;
+    CHECK(anvil_cpu_model_lookup(ANVIL_ARCH_X86, "pentium4", &cpu) && anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK, "pentium4 is an i386 model");
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *module = anvil_module_create(ctx, "hex");
+    anvil_type_t *u8 = anvil_type_u8(ctx), *u32 = anvil_type_u32(ctx), *i32 = anvil_type_i32(ctx), *pbyte = anvil_type_ptr(ctx, u8);
+    anvil_type_t *params[] = {pbyte, u32, pbyte};
+    anvil_func_t *fn = anvil_func_create(module, "khex", anvil_type_func(ctx, u32, params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(fn, "header"), *body = anvil_block_create(fn, "body"), *exit = anvil_block_create(fn, "exit");
+    anvil_value_t *s = anvil_func_get_param(fn, 0), *n = anvil_func_get_param(fn, 1), *out = anvil_func_get_param(fn, 2);
+    anvil_set_insert_point(ctx, fn->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *i = anvil_build_phi(ctx, u32, "i"), *h = anvil_build_phi(ctx, u32, "h");
+    anvil_build_br_cond(ctx, anvil_build_cmp_ult(ctx, i, n, "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *b = anvil_build_zext(ctx, anvil_build_load(ctx, u8, anvil_build_gep(ctx, u8, s, &i, 1, "at"), "byte"), i32, "b");
+    anvil_value_t *hi = anvil_build_sdiv(ctx, b, anvil_const_i32(ctx, 16), "hi"), *lo = anvil_build_smod(ctx, b, anvil_const_i32(ctx, 16), "lo");
+    anvil_value_t *digits[] = {hi, lo};
+    anvil_value_t *two_i = anvil_build_add(ctx, i, i, "two_i");
+    for (int d = 0; d < 2; d++) {
+        anvil_value_t *letter = anvil_build_cmp_gt(ctx, digits[d], anvil_const_i32(ctx, 9), "letter");
+        anvil_value_t *base = anvil_build_select(ctx, letter, anvil_const_i32(ctx, 'a' - 10), anvil_const_i32(ctx, '0'), "base");
+        anvil_value_t *index = d ? anvil_build_add(ctx, two_i, anvil_const_u32(ctx, 1), "odd") : two_i;
+        anvil_build_store(ctx, anvil_build_trunc(ctx, anvil_build_add(ctx, digits[d], base, "char"), u8, "c"), anvil_build_gep(ctx, u8, out, &index, 1, "o"));
+    }
+    anvil_value_t *mix = anvil_build_bitcast(ctx, anvil_build_xor(ctx, hi, anvil_build_sar(ctx, b, anvil_const_i32(ctx, 2), "q"), "x"), u32, "mix");
+    anvil_value_t *next_h = anvil_build_add(ctx, anvil_build_mul(ctx, h, anvil_const_u32(ctx, 31), "h31"), mix, "h1");
+    anvil_value_t *next_i = anvil_build_add(ctx, i, anvil_const_u32(ctx, 1), "i1");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(i, anvil_const_u32(ctx, 0), fn->entry);
+    anvil_phi_add_incoming(i, next_i, body);
+    anvil_phi_add_incoming(h, anvil_const_u32(ctx, 0), fn->entry);
+    anvil_phi_add_incoming(h, next_h, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, h);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    CHECK(generated && !stores_to_frame(assembly, "(%esp)") && has_line(assembly, "\tcmov", NULL), "the i386 hex loop spills nothing");
+    if (generated && stores_to_frame(assembly, "(%esp)"))
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* SystemZ reads arguments through the parameter list in R1, which a call
+ * replaces: an argument read after a call comes from a register or a
+ * spill slot, never again from the list (twelve arguments live across six
+ * calls: more than the registers calls preserve). */
+static void test_systemz_arguments_survive_calls(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *module = anvil_module_create(ctx, "zargs");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32};
+    anvil_func_t *callee = anvil_func_declare(module, "touch", anvil_type_func(ctx, i32, params, 1, false));
+    anvil_func_t *fn = anvil_func_create(module, "after_calls", anvil_type_func(ctx, i32, params, 12, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, fn->entry);
+    anvil_value_t *total = anvil_const_i32(ctx, 0);
+    for (int a = 0; a < 6; a++) {
+        anvil_value_t *arg = anvil_func_get_param(fn, (size_t)a);
+        anvil_value_t *result = NULL;
+        CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(callee), &arg, 1, "r", &result), "the call builds");
+        total = anvil_build_add(ctx, total, anvil_build_add(ctx, result, arg, "s"), "t");
+    }
+    for (int a = 0; a < 12; a++)
+        total = anvil_build_xor(ctx, total, anvil_func_get_param(fn, (size_t)a), "x");
+    anvil_build_ret(ctx, total);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    const char *call = generated ? strstr(assembly, "BALR  R14,R15") : NULL;
+    /* The printer reads an argument as `L(G) R14,n(,R1)`. */
+    CHECK(call && !strstr(call, "(,R1)\n"), "no SystemZ argument is read from the parameter list after a call");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* A block whose instructions enclose another block's (a copied test keeps
+ * its block): v, defined in both and live out of each, keeps its register
+ * in the enclosed block too, so w (defined there while v lives) takes
+ * another one.  The allocation verifier checks every read. */
+static void test_enclosed_block_keeps_live_out_ranges(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_enclosed_block");
+    anvil_mir_block_t entry = anvil_mir_current_block(fn);
+    anvil_mir_block_t inner = anvil_mir_add_block(fn, "inner"), outer = anvil_mir_add_block(fn, "outer"), join = anvil_mir_add_block(fn, "join");
+    anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), zero = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t test = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), v = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t w = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t compared[] = {a, zero}, doubled[] = {a, a}, through[] = {v}, kept[] = {w}, summed[] = {a, zero}, result[] = {v, a, zero};
+    CHECK(anvil_mir_set_current_block(fn, entry) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, a, 5) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, zero, 0) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, test, compared, 2) &&
+              anvil_mir_add_cond_branch(fn, test, inner, outer) &&
+              /* outer's first part, before inner's instructions */
+              anvil_mir_set_current_block(fn, outer) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, compared, 2) &&
+              anvil_mir_set_current_block(fn, inner) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, v, doubled, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, w, through, 1) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 1) &&
+              anvil_mir_add_branch(fn, join) &&
+              /* outer's second part, after them */
+              anvil_mir_set_current_block(fn, outer) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, v, summed, 2) && anvil_mir_add_branch(fn, join) &&
+              anvil_mir_set_current_block(fn, join) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, result, 3) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+          "enclosed-block MIR should be valid");
+    /* Three registers, a and zero live throughout: w needs v's unless v's
+     * range in the enclosed block is kept. */
+    int alloc_regs[] = {0, 1, 2};
+    anvil_regalloc_class_config_t alloc_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = alloc_regs}};
+    CHECK(anvil_regalloc_linear_scan_classes(fn, alloc_configs, 1), "enclosed-block MIR allocates");
+    const anvil_regalloc_assignment_t *value = anvil_mir_get_assignment(fn, v), *loaded = anvil_mir_get_assignment(fn, w);
+    CHECK(value && loaded && (value->spilled || loaded->spilled || value->phys_reg != loaded->phys_reg),
+          "a value live out of an enclosed block keeps its register there");
+    char error[256] = {0};
+    CHECK(anvil_mir_verify(fn, error, sizeof(error)), "the allocation verifier accepts it");
+    if (error[0])
+        fprintf(stderr, "%s\n", error);
+    anvil_mir_func_destroy(fn);
+}
+
+static bool always_expensive(void *user, anvil_mir_reg_class_t reg_class, uint16_t size_bits, int64_t value)
+{
+    (void)user;
+    (void)reg_class;
+    (void)size_bits;
+    (void)value;
+    return true;
+}
+
+/* Under pressure a constant recomputable in one instruction gives up its
+ * register first; one the target calls expensive competes by its weight,
+ * so the rarely read argument spills instead (anvil_mir_func_set_recompute_costs). */
+static void test_expensive_constants_compete_by_weight(void)
+{
+    for (int expensive = 0; expensive < 2; expensive++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_recompute_cost");
+        if (expensive)
+            anvil_mir_func_set_recompute_costs(fn, always_expensive, NULL, false);
+        anvil_mir_vreg_t rare = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), constant = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t busy = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t hot[] = {constant, busy};
+        bool built = anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, rare, 0) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, constant, 123456789) &&
+                     anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, busy, 8);
+        for (int k = 0; k < 6; k++)
+            built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, hot, 2);
+        built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &rare, 1) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        CHECK(built, "recompute-cost MIR should be valid");
+        int alloc_regs[] = {0, 1};
+        anvil_regalloc_class_config_t alloc_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = alloc_regs}};
+        CHECK(anvil_regalloc_linear_scan_classes(fn, alloc_configs, 1), "recompute-cost MIR allocates");
+        const anvil_regalloc_assignment_t *c = anvil_mir_get_assignment(fn, constant), *r = anvil_mir_get_assignment(fn, rare);
+        if (expensive)
+            CHECK(c && r && !c->spilled && r->spilled, "an expensive constant read often keeps its register; the rare argument spills");
+        else
+            CHECK(c && c->spilled, "a constant recomputed in one instruction gives up its register first");
+        anvil_mir_func_destroy(fn);
+    }
+}
+
+/* A reload takes any free register of the pool when the scratch registers
+ * hold live values: s is reloaded where a and b are dead, beside the fixed
+ * value in the only scratch register. */
+static void test_reload_takes_a_free_pool_register(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_pool_reload");
+    anvil_mir_vreg_t held = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), s = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t pair[] = {a, b};
+    CHECK(anvil_mir_set_fixed_reg(fn, held, 8) && anvil_mir_set_live_in(fn, held, true) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, s, 0) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, a, 8) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, b, 16) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, pair, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &s, 1) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &held, 1) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+          "pool-reload MIR should be valid");
+    int alloc_regs[] = {0, 1}, scratch_regs[] = {8};
+    anvil_regalloc_class_config_t alloc_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = alloc_regs}};
+    anvil_regalloc_class_config_t scratch_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = scratch_regs}};
+    CHECK(anvil_regalloc_allocate(fn, alloc_configs, 1, scratch_configs, 1), "the reload fits a free pool register");
+    bool pool = false;
+    for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+        anvil_mir_instr_info_t info;
+        if (anvil_mir_get_instr_info(fn, i, &info) && info.op == ANVIL_MIR_OP_SPILL_LOAD) {
+            const anvil_regalloc_assignment_t *temp = anvil_mir_get_assignment(fn, info.def);
+            pool = temp && (temp->phys_reg == 0 || temp->phys_reg == 1);
+        }
+    }
+    char error[256] = {0};
+    CHECK(pool && anvil_mir_verify(fn, error, sizeof(error)), "s reloads into register 0 or 1; the verifier accepts it");
+    anvil_mir_func_destroy(fn);
+}
+
+/* A compare the select after it reads is registerless; when the reloads
+ * of both together exceed the scratch registers, allocation retries with
+ * the two apart and the compare holds its boolean in a register again. */
+static void test_unbundled_select_compare_gets_a_register(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_unbundled_select");
+    anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t c = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), d = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t cond = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), chosen = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t compared[] = {a, b}, arms[] = {cond, c, d};
+    CHECK(anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, a, 0) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, b, 8) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, c, 16) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, d, 24) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_LT, cond, compared, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SELECT, chosen, arms, 3) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &chosen, 1) && anvil_mir_set_registerless(fn, cond, true),
+          "unbundled-select MIR should be valid");
+    int alloc_regs[] = {0}, scratch_regs[] = {8, 9};
+    anvil_regalloc_class_config_t alloc_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = alloc_regs}};
+    anvil_regalloc_class_config_t scratch_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = scratch_regs}};
+    CHECK(anvil_regalloc_allocate(fn, alloc_configs, 1, scratch_configs, 1), "the compare and the select allocate apart");
+    const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(fn, cond);
+    char error[256] = {0};
+    CHECK(info && !info->registerless && anvil_mir_verify(fn, error, sizeof(error)), "the compare holds its boolean in a register again");
+    anvil_mir_func_destroy(fn);
+}
+
+/* On every target with a select instruction, a compare whose only reader
+ * is the select right after it takes no register: the dump lists its value
+ * as registerless (x86 cmov, ARM64 csel, PowerPC isel, SystemZ LOCR). */
+static void test_select_compares_are_registerless(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *cpu;
+    } targets[] = {{ANVIL_ARCH_X86_64, NULL}, {ANVIL_ARCH_X86, "pentium4"}, {ANVIL_ARCH_ARM64, NULL},
+                   {ANVIL_ARCH_PPC64LE, "power8"}, {ANVIL_ARCH_PPC32, "power8"}, {ANVIL_ARCH_ZARCH, "z196"}};
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch);
+        anvil_cpu_model_t cpu;
+        if (targets[t].cpu && anvil_cpu_model_lookup(targets[t].arch, targets[t].cpu, &cpu))
+            anvil_ctx_set_cpu(ctx, cpu);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        char *text = NULL;
+        size_t text_size = 0;
+        FILE *dump = open_memstream(&text, &text_size);
+        anvil_ctx_set_mir_dump(ctx, dump);
+        anvil_module_t *module = anvil_module_create(ctx, "select_compare");
+        anvil_type_t *i32 = anvil_type_i32(ctx);
+        anvil_type_t *params[] = {i32, i32, i32, i32};
+        anvil_func_t *fn = anvil_func_create(module, "pick", anvil_type_func(ctx, i32, params, 4, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, fn->entry);
+        anvil_value_t *less = anvil_build_cmp_lt(ctx, anvil_func_get_param(fn, 0), anvil_func_get_param(fn, 1), "less");
+        anvil_build_ret(ctx, anvil_build_select(ctx, less, anvil_func_get_param(fn, 2), anvil_func_get_param(fn, 3), "picked"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK;
+        fclose(dump);
+        /* The compare right before the select: "%N:rK = CMP_LT ..." then
+         * "... = SELECT %N:rK, ...". */
+        bool registerless = false;
+        const char *select = text ? strstr(text, "= SELECT %") : NULL;
+        if (generated && select) {
+            unsigned value = 0;
+            if (sscanf(select, "= SELECT %%%u", &value) == 1) {
+                char needle[32];
+                snprintf(needle, sizeof(needle), "  %%%u:", value);
+                for (const char *at = strstr(text, needle); at && !registerless; at = strstr(at + 1, needle)) {
+                    const char *end = strchr(at, '\n');
+                    const char *mark = strstr(at, " registerless");
+                    registerless = mark && (!end || mark < end) && at < strstr(text, "\nb0 ");
+                }
+            }
+        }
+        char message[96];
+        snprintf(message, sizeof(message), "arch %d: the select's compare is registerless", (int)targets[t].arch);
+        CHECK(generated && select && registerless, message);
+        free(assembly);
+        free(text);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 static void test_split_keeps_return_bundles_contiguous(void)
 {
     char error[192] = { 0 };
@@ -2066,6 +2404,14 @@ int main(void)
     test_linear_scan_marks_spills_when_pressure_exceeds_registers();
     test_linear_scan_extends_loop_carried_values_to_backedge_exit();
     test_split_keeps_return_bundles_contiguous();
+    test_incoming_stack_arguments_reload();
+    test_enclosed_block_keeps_live_out_ranges();
+    test_expensive_constants_compete_by_weight();
+    test_reload_takes_a_free_pool_register();
+    test_unbundled_select_compare_gets_a_register();
+    test_select_compares_are_registerless();
+    test_hex_loop_keeps_its_values_in_registers();
+    test_systemz_arguments_survive_calls();
     test_linear_scan_keeps_registers_across_clobbers_in_holes();
     test_linear_scan_keeps_operands_out_of_printer_scratch();
     test_cold_calls_split_values_around_them();
