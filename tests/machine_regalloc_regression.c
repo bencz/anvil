@@ -1834,6 +1834,364 @@ static void test_select_compares_are_registerless(void)
     }
 }
 
+/* A value spilled while four fixed values hold every register keeps a
+ * register in the loop after them, where one is free: read only (shape 0),
+ * copied in on the entry edge; written too (shape 1), stored on the exit
+ * edge.  Copies sit in landing blocks of the conditional edges, so the path
+ * that skips the loop runs none.  A constant recomputed in one instruction
+ * (shape 2) stays as it is. */
+static void test_spilled_values_keep_registers_in_loops(void)
+{
+    for (int shape = 0; shape < 3; shape++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_loop_split");
+        anvil_mir_block_t entry = anvil_mir_current_block(fn), guard = anvil_mir_add_block(fn, "guard"), body = anvil_mir_add_block(fn, "body"),
+                          done = anvil_mir_add_block(fn, "done");
+        anvil_mir_vreg_t v = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), held[4], n = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), sum = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t go = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), more = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+        bool built = true;
+        for (int k = 0; k < 4; k++) {
+            held[k] = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+            built = built && anvil_mir_set_fixed_reg(fn, held[k], k) && anvil_mir_set_live_in(fn, held[k], true);
+        }
+        anvil_mir_vreg_t all[] = {held[0], held[1], held[2], held[3], v}, count[] = {n, one}, add[] = {sum, v}, bump[] = {v, one}, last[] = {sum, v};
+        built = built && anvil_mir_set_current_block(fn, entry) &&
+                (shape == 2 ? anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, v, 7) : anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, v, 0)) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, all, 5) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, n, 100) &&
+                anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, sum, 0) && anvil_mir_add_branch(fn, guard) && anvil_mir_set_current_block(fn, guard) &&
+                anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_LT, go, count, 2) &&
+                anvil_mir_add_cond_branch(fn, go, body, done) && anvil_mir_set_current_block(fn, body) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, sum, add, 2) && (shape != 1 || anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, v, bump, 2)) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_SUB, n, count, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more, count, 2) &&
+                anvil_mir_add_cond_branch(fn, more, body, done) && anvil_mir_set_current_block(fn, done) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, last, shape == 1 ? 2 : 1) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) &&
+                /* The compares only set flags, as a backend marks them. */
+                anvil_mir_set_registerless(fn, go, true) && anvil_mir_set_registerless(fn, more, true);
+        CHECK(built, "loop-split MIR should be valid");
+        int alloc_regs[] = {0, 1, 2, 3}, scratch_regs[] = {8, 9};
+        anvil_regalloc_class_config_t configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 4, .phys_regs = alloc_regs}};
+        anvil_regalloc_class_config_t scratch[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = scratch_regs}};
+        char error[256] = {0};
+        CHECK(anvil_regalloc_allocate(fn, configs, 1, scratch, 1) && anvil_mir_verify(fn, error, sizeof(error)), "loop-split MIR allocates and verifies");
+        /* The loop: the block that branches to itself. */
+        anvil_mir_block_t loop = ANVIL_MIR_NO_BLOCK;
+        size_t in_loop = 0, recomputed = 0, stores_outside = 0, guard_spills = 0, landing = 0;
+        for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+            anvil_mir_instr_info_t info;
+            if (anvil_mir_get_instr_info(fn, i, &info) && info.op == ANVIL_MIR_OP_BR_COND && info.true_block == info.block)
+                loop = info.block;
+        }
+        for (size_t b = 0; b < anvil_mir_num_blocks(fn); b++) {
+            anvil_mir_block_info_t block;
+            if (anvil_mir_get_block_info(fn, b, &block) && block.name && strstr(block.name, ".split"))
+                landing++;
+        }
+        for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+            anvil_mir_instr_info_t info;
+            if (!anvil_mir_get_instr_info(fn, i, &info))
+                continue;
+            bool spill = info.op == ANVIL_MIR_OP_SPILL_LOAD || info.op == ANVIL_MIR_OP_SPILL_STORE;
+            in_loop += info.block == loop && spill;
+            recomputed += info.block == loop && info.op == ANVIL_MIR_OP_MOV && info.has_imm && info.imm == 7;
+            stores_outside += info.block != loop && info.op == ANVIL_MIR_OP_SPILL_STORE && info.block != entry;
+            anvil_mir_block_info_t block;
+            guard_spills += spill && anvil_mir_get_block_info(fn, info.block, &block) && block.name && strcmp(block.name, "guard") == 0;
+        }
+        char message[96];
+        snprintf(message, sizeof(message), "loop-split shape %d", shape);
+        if (shape == 2)
+            CHECK(loop != ANVIL_MIR_NO_BLOCK && recomputed == 1 && landing == 0, message);
+        else
+            CHECK(loop != ANVIL_MIR_NO_BLOCK && in_loop == 0 && guard_spills == 0 && landing == (size_t)(shape == 1 ? 2 : 1) &&
+                      stores_outside == (size_t)(shape == 1), message);
+        anvil_mir_func_destroy(fn);
+    }
+}
+
+/* Runs a function of moves, adds, subtracts, compares and branches with
+ * its incoming stack argument `input`, over its values (`config` NULL) or
+ * over the registers and spill slots the allocation with `config` gave
+ * them, and returns the uses of the last KEEPALIVE before it returns: a
+ * function allocated right computes what it did before.  An instruction
+ * with clobbers (a call) overwrites them, and keeps only the preserved low
+ * bits of the config's partially preserved registers. */
+enum { RUN_REGISTERS_PER_CLASS = 64 /* the width of a class's register masks */, RUN_SLOTS = 16, RUN_STEPS = 100000, RUN_OUTPUTS = 4 };
+#define RUN_CLOBBERED INT64_C(0x5a5a5a5a5a5a5a5a)
+
+static bool run_location(const anvil_mir_func_t *fn, bool allocated, anvil_mir_vreg_t value, size_t *location)
+{
+    if (!allocated || anvil_mir_get_vreg_info(fn, value)->registerless) {
+        *location = value;
+        return true;
+    }
+    const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(fn, value);
+    if (!assignment || assignment->spilled || assignment->phys_reg < 0 || assignment->phys_reg >= RUN_REGISTERS_PER_CLASS)
+        return false;
+    *location = anvil_mir_num_vregs(fn) + (size_t)assignment->reg_class * RUN_REGISTERS_PER_CLASS + (size_t)assignment->phys_reg;
+    return true;
+}
+
+static bool run_mir(const anvil_mir_func_t *fn, const anvil_regalloc_class_config_t *config, int64_t input, int64_t *outputs, size_t *num_outputs)
+{
+    bool allocated = config != NULL;
+    size_t instrs = anvil_mir_num_instrs(fn), locations = anvil_mir_num_vregs(fn) + ANVIL_MIR_REG_CLASS_COUNT * RUN_REGISTERS_PER_CLASS;
+    int64_t *state = calloc(locations, sizeof(*state)), slots[RUN_SLOTS] = {0};
+    anvil_mir_block_t block = 0;
+    bool ok = state != NULL, done = false;
+    for (size_t steps = 0; ok && !done && steps < RUN_STEPS; steps++) {
+        anvil_mir_block_t next = ANVIL_MIR_NO_BLOCK;
+        for (size_t i = 0; ok && !done && next == ANVIL_MIR_NO_BLOCK && i < instrs; i++) {
+            anvil_mir_instr_info_t info;
+            if (!anvil_mir_get_instr_info(fn, i, &info) || info.block != block)
+                continue;
+            int64_t in[RUN_OUTPUTS + 4] = {0};
+            size_t def = 0;
+            for (size_t u = 0; ok && u < info.num_uses && u < sizeof(in) / sizeof(in[0]); u++) {
+                size_t location;
+                ok = run_location(fn, allocated, anvil_mir_get_instr_use(fn, i, u), &location) || info.op == ANVIL_MIR_OP_KEEPALIVE;
+                if (ok && info.op != ANVIL_MIR_OP_KEEPALIVE)
+                    in[u] = state[location];
+                else if (ok && run_location(fn, allocated, anvil_mir_get_instr_use(fn, i, u), &location))
+                    in[u] = state[location];
+            }
+            if (ok && info.def != ANVIL_MIR_NO_VREG)
+                ok = run_location(fn, allocated, info.def, &def);
+            int slot = info.spill_slot;
+            switch (ok ? info.op : ANVIL_MIR_OP_RET) {
+            case ANVIL_MIR_OP_INCOMING_STACK_ARG:
+                state[def] = input;
+                break;
+            case ANVIL_MIR_OP_MOV:
+                state[def] = info.has_imm ? info.imm : in[0];
+                break;
+            case ANVIL_MIR_OP_COPY:
+                state[def] = in[0];
+                break;
+            case ANVIL_MIR_OP_ADD:
+                state[def] = in[0] + in[1];
+                break;
+            case ANVIL_MIR_OP_SUB:
+                state[def] = in[0] - in[1];
+                break;
+            case ANVIL_MIR_OP_CMP_EQ:
+                state[def] = in[0] == in[1];
+                break;
+            case ANVIL_MIR_OP_CMP_NE:
+                state[def] = in[0] != in[1];
+                break;
+            case ANVIL_MIR_OP_CMP_LT:
+                state[def] = in[0] < in[1];
+                break;
+            case ANVIL_MIR_OP_SPILL_LOAD:
+                ok = slot >= 0 && slot < RUN_SLOTS;
+                if (ok)
+                    state[def] = slots[slot];
+                break;
+            case ANVIL_MIR_OP_SPILL_STORE:
+                ok = slot >= 0 && slot < RUN_SLOTS;
+                if (ok)
+                    slots[slot] = in[0];
+                break;
+            case ANVIL_MIR_OP_CALL:
+                break;
+            case ANVIL_MIR_OP_KEEPALIVE:
+                *num_outputs = info.num_uses < RUN_OUTPUTS ? info.num_uses : RUN_OUTPUTS;
+                memcpy(outputs, in, *num_outputs * sizeof(*outputs));
+                break;
+            case ANVIL_MIR_OP_BR:
+                next = info.true_block;
+                break;
+            case ANVIL_MIR_OP_BR_COND:
+                next = in[0] ? info.true_block : info.false_block;
+                break;
+            case ANVIL_MIR_OP_RET:
+                done = ok;
+                break;
+            default:
+                ok = false;
+                break;
+            }
+            for (size_t c = 0; ok && allocated && c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
+                if (!info.clobbers[c])
+                    continue;
+                size_t base = anvil_mir_num_vregs(fn) + c * RUN_REGISTERS_PER_CLASS;
+                for (size_t r = 0; r < RUN_REGISTERS_PER_CLASS; r++) {
+                    if (info.clobbers[c] >> r & 1)
+                        state[base + r] = RUN_CLOBBERED;
+                    else if (c == config->reg_class && (config->partially_preserved >> r & 1) && config->preserved_bits < 64)
+                        state[base + r] &= (INT64_C(1) << config->preserved_bits) - 1;
+                }
+            }
+        }
+        ok = ok && (done || next != ANVIL_MIR_NO_BLOCK);
+        block = next;
+    }
+    free(state);
+    return ok && done;
+}
+
+/* Splits on irregular loop shapes, each run before and after allocation
+ * (run_mir) with every value but a spilled incoming one (v) in the loops
+ * held in a register; the six pool registers are taken at the entry, so v
+ * spills, and free again in the loops:
+ *  0: a written v leaves its loop through an unconditional branch (a store
+ *     goes before it);
+ *  1: a conditional entry whose two targets are the loop (both sides take
+ *     the landing block);
+ *  2: loops [1, 3] and [2, 5] overlap without nesting, v read in both;
+ *  3: loop 1 writes v and leaves straight into loop 2, which only reads it
+ *     (the copy between their registers carries the newer v, which loop 2
+ *     then stores on leaving);
+ *  4: loops [1, 5] and [3, 8] overlap, v written in 6 only, and the program
+ *     leaves from 1 after passing 8 -> 3 (the outer loop's copy holds the
+ *     newer v there);
+ *  5: no loop: an if/else (the pass leaves it as it is);
+ *  6: an inner loop writing v nested in an outer one reading it (the
+ *     outer split borrows the inner one's register);
+ *  7: a loop with a call clobbering two registers, two others preserved
+ *     only in their low 32 bits (v, 64 bits wide, stays out of all four). */
+enum { SPLIT_SHAPES = 8, SPLIT_POOL = 6, SPLIT_CONDS = 4, SPLIT_CALL_SHAPE = 7 };
+
+static anvil_mir_func_t *build_split_shape(int shape)
+{
+    static const int blocks_of_shape[SPLIT_SHAPES] = {6, 5, 7, 4, 10, 4, 5, 3};
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_loop_split_shapes");
+    anvil_mir_block_t block[10];
+    block[0] = anvil_mir_current_block(fn);
+    for (int b = 1; b < blocks_of_shape[shape]; b++)
+        block[b] = anvil_mir_add_block(fn, "b");
+    anvil_mir_vreg_t v = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), held[SPLIT_POOL], cond[SPLIT_CONDS];
+    anvil_mir_vreg_t n = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), m = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), sum = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    bool built = true;
+    for (int k = 0; k < SPLIT_POOL; k++) {
+        held[k] = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        built = built && anvil_mir_set_fixed_reg(fn, held[k], k) && anvil_mir_set_live_in(fn, held[k], true);
+    }
+    for (int k = 0; k < SPLIT_CONDS; k++) {
+        cond[k] = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+        built = built && anvil_mir_set_registerless(fn, cond[k], true);
+    }
+    anvil_mir_vreg_t all[SPLIT_POOL + 1], count[] = {n, one}, counts[] = {n, m}, ms[] = {m, one}, add[] = {sum, v}, bump[] = {v, one}, last[] = {sum, v};
+    memcpy(all, held, sizeof(held));
+    all[SPLIT_POOL] = v;
+    built = built && anvil_mir_set_current_block(fn, block[0]) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, v, 0) &&
+            anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, all, SPLIT_POOL + 1) &&
+            anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, n, 100) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, m, 50) &&
+            anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, sum, 0);
+    int c = 0;
+#define AT(b) anvil_mir_set_current_block(fn, block[b])
+#define JUMP(b) anvil_mir_add_branch(fn, block[b])
+#define TEST(op, operands, yes, no) (anvil_mir_add_instr(fn, op, cond[c], operands, 2) && anvil_mir_add_cond_branch(fn, cond[c++], block[yes], block[no]))
+#define DO(op, def, operands) anvil_mir_add_instr(fn, ANVIL_MIR_OP_##op, def, operands, 2)
+    switch (shape) {
+    case 0: /* 1 guard, 2 body (writes v), 3 leaves by BR, 4 latch, 5 done. */
+        built = built && JUMP(1) && AT(1) && TEST(ANVIL_MIR_OP_CMP_LT, count, 2, 5) && AT(2) && DO(ADD, v, bump) &&
+                TEST(ANVIL_MIR_OP_CMP_EQ, count, 3, 4) && AT(3) && DO(ADD, sum, add) && JUMP(5) && AT(4) && DO(SUB, n, count) &&
+                TEST(ANVIL_MIR_OP_CMP_NE, count, 2, 5) && AT(5);
+        break;
+    case 1: /* 1 enters 2 on both sides, 2-3 the loop, 4 done. */
+        built = built && JUMP(1) && AT(1) && TEST(ANVIL_MIR_OP_CMP_LT, count, 2, 2) && AT(2) && DO(ADD, sum, add) && JUMP(3) && AT(3) &&
+                DO(SUB, n, count) && TEST(ANVIL_MIR_OP_CMP_NE, count, 2, 4) && AT(4);
+        break;
+    case 2: /* Loops [1, 3] and [2, 5]. */
+        built = built && JUMP(1) && AT(1) && DO(SUB, n, count) && JUMP(2) && AT(2) && DO(ADD, sum, add) && JUMP(3) && AT(3) &&
+                DO(ADD, sum, add) && TEST(ANVIL_MIR_OP_CMP_NE, count, 1, 4) && AT(4) && DO(ADD, sum, add) && JUMP(5) && AT(5) &&
+                DO(ADD, sum, add) && TEST(ANVIL_MIR_OP_CMP_LT, count, 2, 6) && AT(6);
+        break;
+    case 3: /* Loop 1 writes v, loop 2 reads it, 3 done. */
+        built = built && JUMP(1) && AT(1) && DO(ADD, v, bump) && DO(SUB, n, count) && TEST(ANVIL_MIR_OP_CMP_NE, count, 1, 2) && AT(2) &&
+                DO(ADD, sum, add) && DO(SUB, m, ms) && TEST(ANVIL_MIR_OP_CMP_NE, ms, 2, 3) && AT(3);
+        break;
+    case 4: /* Loops [1, 5] (exit at 1) and [3, 8]; 6 writes v. */
+        built = built && JUMP(1) && AT(1) && DO(SUB, n, count) && TEST(ANVIL_MIR_OP_CMP_LT, count, 9, 2) && AT(2) && DO(ADD, sum, add) &&
+                JUMP(3) && AT(3) && DO(ADD, sum, add) && JUMP(4) && AT(4) && DO(ADD, sum, add) && JUMP(5) && AT(5) &&
+                TEST(ANVIL_MIR_OP_CMP_LT, counts, 6, 1) && AT(6) && DO(ADD, v, bump) && DO(SUB, m, ms) && JUMP(7) && AT(7) &&
+                DO(ADD, sum, add) && JUMP(8) && AT(8) && JUMP(3) && AT(9);
+        break;
+    case 6: /* Outer [1, 3] around inner [2, 2], 4 done. */
+        built = built && JUMP(1) && AT(1) && DO(ADD, sum, add) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, m, 3) && JUMP(2) && AT(2) &&
+                DO(ADD, v, bump) && DO(ADD, sum, add) && DO(SUB, m, ms) && TEST(ANVIL_MIR_OP_CMP_NE, ms, 2, 3) && AT(3) && DO(SUB, n, count) &&
+                TEST(ANVIL_MIR_OP_CMP_NE, count, 1, 4) && AT(4);
+        break;
+    case SPLIT_CALL_SHAPE: /* Loop 1 with the call, 2 done. */
+        built = built && JUMP(1) && AT(1) && DO(ADD, sum, add) && anvil_mir_add_call(fn, ANVIL_MIR_NO_VREG, NULL, 0, "callee", ANVIL_CC_SYSV, false, 0) &&
+                anvil_mir_set_instr_clobbers(fn, anvil_mir_num_instrs(fn) - 1, ANVIL_MIR_REG_GPR, UINT64_C(0x3)) && DO(SUB, n, count) &&
+                TEST(ANVIL_MIR_OP_CMP_NE, count, 1, 2) && AT(2);
+        break;
+    default: /* 1 or 2, then 3. */
+        built = built && TEST(ANVIL_MIR_OP_CMP_LT, count, 1, 2) && AT(1) && DO(ADD, v, bump) && JUMP(3) && AT(2) && DO(ADD, sum, add) &&
+                JUMP(3) && AT(3);
+        break;
+    }
+#undef DO
+#undef TEST
+#undef JUMP
+#undef AT
+    built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, last, 2) &&
+            anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    if (!built) {
+        anvil_mir_func_destroy(fn);
+        return NULL;
+    }
+    return fn;
+}
+
+static void test_loop_splits_on_irregular_shapes(void)
+{
+    /* Wider than the partially preserved registers keep. */
+    const int64_t input = INT64_C(0x123456789);
+    for (int shape = 0; shape < SPLIT_SHAPES; shape++) {
+        anvil_mir_func_t *fn = build_split_shape(shape);
+        char message[96];
+        snprintf(message, sizeof(message), "irregular loop-split shape %d builds", shape);
+        CHECK(fn != NULL, message);
+        if (!fn)
+            continue;
+        int64_t expected[RUN_OUTPUTS] = {0}, actual[RUN_OUTPUTS] = {0};
+        size_t num_expected = 0, num_actual = 0;
+        bool reference = run_mir(fn, NULL, input, expected, &num_expected);
+        anvil_mir_vreg_t first = (anvil_mir_vreg_t)anvil_mir_num_vregs(fn);
+        int alloc_regs[SPLIT_POOL] = {0, 1, 2, 3, 4, 5}, scratch_regs[] = {8, 9};
+        anvil_regalloc_class_config_t configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = SPLIT_POOL, .phys_regs = alloc_regs}};
+        if (shape == SPLIT_CALL_SHAPE) {
+            configs[0].partially_preserved = UINT64_C(0x30);
+            configs[0].preserved_bits = 32;
+        }
+        anvil_regalloc_class_config_t scratch[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = scratch_regs}};
+        char error[256] = {0};
+        bool allocated = anvil_regalloc_allocate(fn, configs, 1, scratch, 1) && anvil_mir_verify(fn, error, sizeof(error));
+        size_t landings = 0, stores_before_jump = 0, copies_between_splits = 0, copies_in_place = 0;
+        for (size_t b = 0; b < anvil_mir_num_blocks(fn); b++) {
+            anvil_mir_block_info_t info;
+            landings += anvil_mir_get_block_info(fn, b, &info) && info.name && strstr(info.name, ".split");
+        }
+        for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+            anvil_mir_instr_info_t info, before;
+            if (!anvil_mir_get_instr_info(fn, i, &info))
+                continue;
+            if (info.op == ANVIL_MIR_OP_BR && i > 0 && anvil_mir_get_instr_info(fn, i - 1, &before) && before.op == ANVIL_MIR_OP_SPILL_STORE &&
+                before.block == info.block)
+                stores_before_jump++;
+            if (info.op == ANVIL_MIR_OP_COPY && info.def >= first && anvil_mir_get_instr_use(fn, i, 0) >= first) {
+                bool same = anvil_mir_get_assignment(fn, info.def)->phys_reg == anvil_mir_get_assignment(fn, anvil_mir_get_instr_use(fn, i, 0))->phys_reg;
+                copies_in_place += same;
+                copies_between_splits += !same;
+            }
+        }
+        bool ran = allocated && run_mir(fn, configs, input, actual, &num_actual);
+        bool shaped = shape == 5 ? landings == 0 : landings > 0 || shape == 0 || shape == SPLIT_CALL_SHAPE;
+        shaped = shaped && (shape != 0 || stores_before_jump > 0) && (shape < 3 || shape > 4 || copies_between_splits > 0) &&
+                 (shape != 6 || copies_in_place > 0);
+        snprintf(message, sizeof(message), "irregular loop-split shape %d computes what it did before allocation", shape);
+        CHECK(reference && ran && num_actual == num_expected && !memcmp(actual, expected, sizeof(expected)) && shaped, message);
+        if (error[0])
+            fprintf(stderr, "%s\n", error);
+        anvil_mir_func_destroy(fn);
+    }
+}
+
 static void test_split_keeps_return_bundles_contiguous(void)
 {
     char error[192] = { 0 };
@@ -2410,6 +2768,8 @@ int main(void)
     test_reload_takes_a_free_pool_register();
     test_unbundled_select_compare_gets_a_register();
     test_select_compares_are_registerless();
+    test_spilled_values_keep_registers_in_loops();
+    test_loop_splits_on_irregular_shapes();
     test_hex_loop_keeps_its_values_in_registers();
     test_systemz_arguments_survive_calls();
     test_linear_scan_keeps_registers_across_clobbers_in_holes();

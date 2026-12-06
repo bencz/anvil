@@ -41,6 +41,9 @@ Applies throughout this repository. Follow the owner's explicit instructions fir
     is kept where it belongs (applied and committed, or recorded in the repository).
   - Anything an ongoing task still uses stays until that task ends; a file worth keeping beyond it moves into the
     repository first.
+  - Delete only files you created yourself, never another task's or another agent's, even in a shared folder. A
+    delegated agent gets a temporary directory of its own (a subdirectory it creates, or its worktree) and cleans
+    only inside it; ending the agent is not a reason to delete anything the session still uses.
 - Hard rule: never read environment variables in C code (library, samples, tests, examples) to configure behaviour,
   tune values or switch features. Settings belong in the API (context, function and pass-manager setters), command-line
   flags of the samples, or code constants. A variable may be read only in a throwaway local experiment, removed right

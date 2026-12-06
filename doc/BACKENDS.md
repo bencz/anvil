@@ -509,8 +509,8 @@ fold_address_arithmetic, hoist_loop_constants, coalescing,
 duplicate_branch_targets, exit-copy sinking, dead pure values)  ->
 order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
 ->  verify-legal  ->  registerless operands  ->  hoist materialized constants
-->  merge block constants  ->  regalloc + materialize_spills
-(anvil_regalloc_allocate)  ->  verify-legal
+->  merge block constants  ->  regalloc, splitting around loops and
+materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
 ```
 
 - **Legality verification** (`anvil_<arch>_verify_mir_legal`): one checker for
@@ -683,9 +683,37 @@ order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
   reruns with the first 1, 2, ... scratch registers of each class out of the
   pool. The check of a bundle of one counts the reload into the result's
   register as needing no scratch register, as the materialization does.
+- **Splitting around loops** (`anvil_mir_split_around_loops`, after the
+  linear scan, before spill materialization): a value spilled for its whole
+  life keeps a register inside each loop that refers to it, where one is
+  free (no allocated value occupies it in the loop or at its edges, no split
+  of a loop overlapping it or joined to it by a branch holds it; not a
+  scratch register while another is free; narrow restrictions and partially
+  preserved registers across calls respected). Loops run from a header to
+  its last latch in the block order (`mir_loop_ends`), one per header,
+  innermost first; a split of the same value in an inner loop lends its
+  register to the outer one. On every edge where the value's names differ
+  and it is live into the target, the value is copied: from the slot into a
+  split (the reload), between splits, and back to the slot (the store) only
+  from a dirty split, one whose loop writes the value or that an edge fills
+  from a dirty split (to a fixed point), since a clean split holds what the
+  slot does. It runs once per allocation attempt, right after the first
+  linear scan: the scratch-reservation rounds allocate the split function
+  again without splitting it again, and the retry with unbundled selects
+  splits anew. The copies go before an unconditional branch, or in a landing
+  block on a conditional edge (so a path that skips the loop runs nothing;
+  both sides of a branch whose targets are one block take it), copies out
+  of loops before copies into others. Spill materialization turns copies
+  from and to the slot into the reload and the store. A function with no
+  loop is left as it is. A value recomputed in one instruction stays as it
+  is (a target may fold a frame or symbol address into the access).
 - **Spill choice**: when no register is free, a value recomputable from
   nothing in one instruction (constant, symbol or frame address) is given
-  up first: it costs a recomputation per use, no memory traffic. What one
+  up first: it costs a recomputation per use, no memory traffic (one rule
+  for the allocator and spill materialization:
+  `anvil_mir_recompute_definitions`). Densities (use weight over the
+  positions a value holds a register at) compare exactly, in integers
+  (`anvil_mir_density_compare`). What one
   instruction means is the target's (`anvil_mir_func_set_recompute_costs`,
   from `anvil_mir_allocation_t`): its `expensive_constant` rule (PowerPC
   `lis`+`ori`, ARM64 `movz`+`movk`, SystemZ constants beyond the immediate
@@ -1371,6 +1399,10 @@ Key design points to keep in mind when wiring up a new backend:
   expanding one instruction are declared on it (`anvil_mir_set_instr_scratch`)
   instead of being withheld from the pool: the allocator keeps that
   instruction's operands, result and the values live across it out of them.
+- **Loops keep spilled values in free registers.** After the linear scan,
+  `anvil_mir_split_around_loops` gives a value spilled for its whole life a
+  register inside each loop with one free, copied on the loop's edges (see
+  "Splitting around loops" above).
 - **Spills are explicit.** `anvil_mir_materialize_spills()` rewrites the
   instruction stream with `SPILL_LOAD`/`SPILL_STORE` using the scratch pool; the
   target emitter turns those into real load/store instructions.

@@ -105,6 +105,26 @@ static inline size_t anvil_mir_register_key(anvil_mir_reg_class_t reg_class, int
 {
     return (size_t)reg_class * ANVIL_MIR_CLASS_REGISTERS + (size_t)reg;
 }
+
+/* Narrow registers (a class config's narrow_bits and narrow_regs): whether
+ * a value of `size_bits` may live only in them, and whether `reg` is one. */
+static inline bool anvil_mir_value_narrow(uint16_t narrow_bits, uint16_t size_bits)
+{
+    return narrow_bits && size_bits <= narrow_bits;
+}
+
+static inline bool anvil_mir_register_narrow(uint16_t narrow_bits, uint64_t narrow_regs, int reg)
+{
+    return narrow_bits && reg >= 0 && reg < ANVIL_MIR_CLASS_REGISTERS && (narrow_regs >> reg & 1);
+}
+
+/* Whether a value of `size_bits` in `reg` loses bits across a call, the
+ * register preserved only in its low `preserved_bits` (a class config's
+ * partially_preserved mask). */
+static inline bool anvil_mir_loses_upper_bits(uint64_t partially_preserved, uint16_t preserved_bits, int reg, uint16_t size_bits)
+{
+    return reg >= 0 && reg < ANVIL_MIR_CLASS_REGISTERS && (partially_preserved >> reg & 1) && size_bits > preserved_bits;
+}
 bool anvil_mir_prepare_assignments(anvil_mir_func_t *func);
 /* Operations a two-address form computes into their first operand. */
 bool anvil_mir_op_overwrites_first(anvil_mir_opcode_t op);
@@ -121,11 +141,54 @@ typedef struct
     size_t *last_instr;
 } anvil_mir_liveness_t;
 
+/* The block graph: each block's successors and predecessors (CSR), one
+ * entry per branch target, so a conditional branch whose targets are one
+ * block appears twice. */
+typedef struct
+{
+    size_t *successor_offsets;
+    size_t *predecessor_offsets;
+    size_t *successors;
+    size_t *predecessors;
+} anvil_mir_cfg_t;
+
+bool anvil_mir_cfg_build(const anvil_mir_func_t *func, anvil_mir_cfg_t *cfg);
+void anvil_mir_cfg_destroy(anvil_mir_cfg_t *cfg);
+
 bool anvil_mir_compute_liveness(const anvil_mir_func_t *func, anvil_mir_liveness_t *result);
 /* Spill weights' numerators: each vreg's definitions and uses, each counted
- * 8 per loop level around it (up to three levels; loops are the back edges
- * of the block order).  NULL without memory. */
-double *anvil_mir_use_weights(const anvil_mir_func_t *func);
+ * 8 per loop level around it (up to three levels; a loop runs from a header
+ * to its last latch in the block order).  NULL without memory. */
+uint64_t *anvil_mir_use_weights(const anvil_mir_func_t *func);
+/* A value's spill density: its use weight over the positions it holds a
+ * register at.  Compared exactly, by cross-multiplication. */
+typedef struct {
+    uint64_t weight;
+    uint64_t length;
+} anvil_mir_density_t;
+
+/* The density of `weight` over `positions`, two more counted so an empty
+ * interval has a length. */
+static inline anvil_mir_density_t anvil_mir_density(uint64_t weight, uint64_t positions)
+{
+    return (anvil_mir_density_t){weight, positions + 2};
+}
+
+static inline int anvil_mir_density_compare(anvil_mir_density_t a, anvil_mir_density_t b)
+{
+    /* Products beyond 64 bits (never on functions of real size) compare
+     * by quotients. */
+    if ((b.length && a.weight > UINT64_MAX / b.length) || (a.length && b.weight > UINT64_MAX / a.length)) {
+        uint64_t qa = a.length ? a.weight / a.length : UINT64_MAX, qb = b.length ? b.weight / b.length : UINT64_MAX;
+        return qa < qb ? -1 : qa > qb;
+    }
+    uint64_t left = a.weight * b.length, right = b.weight * a.length;
+    return left < right ? -1 : left > right;
+}
+/* Each value's definition when it is its only one and recomputable from
+ * nothing (anvil_mir_instr_recomputable; not a live-in), NULL entries
+ * otherwise.  NULL without memory. */
+const anvil_mir_instr_t **anvil_mir_recompute_definitions(const anvil_mir_func_t *func);
 void anvil_mir_liveness_destroy(anvil_mir_liveness_t *result);
 bool anvil_mir_verify_clobbers(const anvil_mir_func_t *func, char *error, size_t error_len);
 /* After allocation: every read of a value in a register finds it there
@@ -140,6 +203,14 @@ const anvil_mir_instr_t **anvil_mir_single_definitions(const anvil_mir_func_t *f
  * (`defs` from anvil_mir_single_definitions): a view, like a copy's. */
 bool anvil_mir_extension_view(const anvil_mir_func_t *func, const anvil_mir_instr_t *const *defs, const anvil_mir_instr_t *instr);
 bool anvil_mir_split_spilled_intervals(anvil_mir_func_t *func, bool *changed);
+/* After allocation: a spilled value a loop refers to moves, inside the
+ * loop, into a copy in a register nothing occupies there (the scratch
+ * registers last), copied on the edges into the loop and back to the slot
+ * on the edges out of it when the copy may hold a newer value, so the loop
+ * reads and writes a register instead of the slot (doc/BACKENDS.md,
+ * "Splitting around loops"). */
+bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs,
+                                  const anvil_regalloc_class_config_t *scratch_configs, size_t num_scratch_configs);
 /* anvil_mir_instr_recomputable in one instruction: not a constant or a
  * symbol address the target calls expensive (anvil_mir_func_set_recompute_costs). */
 bool anvil_mir_instr_cheaply_recomputable(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr);

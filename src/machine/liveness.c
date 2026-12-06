@@ -3,24 +3,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct
+void anvil_mir_cfg_destroy(anvil_mir_cfg_t *cfg)
 {
-    size_t *successor_offsets;
-    size_t *predecessor_offsets;
-    size_t *successors;
-    size_t *predecessors;
-} liveness_edges_t;
-
-static void destroy_edges(liveness_edges_t *edges)
-{
-    free(edges->successor_offsets);
-    free(edges->predecessor_offsets);
-    free(edges->successors);
-    free(edges->predecessors);
-    memset(edges, 0, sizeof(*edges));
+    free(cfg->successor_offsets);
+    free(cfg->predecessor_offsets);
+    free(cfg->successors);
+    free(cfg->predecessors);
+    memset(cfg, 0, sizeof(*cfg));
 }
 
-static bool build_edges(const anvil_mir_func_t *func, liveness_edges_t *edges)
+static bool build_edges(const anvil_mir_func_t *func, anvil_mir_cfg_t *edges)
 {
     size_t blocks = func->num_blocks;
     if (blocks == SIZE_MAX || blocks + 1 > SIZE_MAX / sizeof(size_t))
@@ -92,6 +84,15 @@ static bool build_edges(const anvil_mir_func_t *func, liveness_edges_t *edges)
     return true;
 }
 
+bool anvil_mir_cfg_build(const anvil_mir_func_t *func, anvil_mir_cfg_t *cfg)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    if (build_edges(func, cfg))
+        return true;
+    anvil_mir_cfg_destroy(cfg);
+    return false;
+}
+
 void anvil_mir_liveness_destroy(anvil_mir_liveness_t *result)
 {
     if (!result)
@@ -123,7 +124,7 @@ bool anvil_mir_compute_liveness(const anvil_mir_func_t *func, anvil_mir_liveness
     uint64_t *def = calloc(cells, sizeof(*def));
     bool *queued = calloc(blocks, sizeof(*queued));
     size_t *queue = calloc(blocks, sizeof(*queue));
-    liveness_edges_t edges = { 0 };
+    anvil_mir_cfg_t edges = { 0 };
     result->words_per_block = words;
     result->live_in = calloc(cells, sizeof(uint64_t));
     result->live_out = calloc(cells, sizeof(uint64_t));
@@ -133,7 +134,7 @@ bool anvil_mir_compute_liveness(const anvil_mir_func_t *func, anvil_mir_liveness
     if (!use || !def || !queued || !queue || !result->live_in || !result->live_out || !result->first_instr || !result->last_instr)
         goto cleanup;
 
-    if (!build_edges(func, &edges))
+    if (!anvil_mir_cfg_build(func, &edges))
         goto cleanup;
 
     for (size_t block = 0; block < blocks; block++)
@@ -219,7 +220,7 @@ cleanup:
     free(def);
     free(queued);
     free(queue);
-    destroy_edges(&edges);
+    anvil_mir_cfg_destroy(&edges);
     if (!ok)
         anvil_mir_liveness_destroy(result);
 

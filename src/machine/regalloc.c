@@ -236,14 +236,15 @@ static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t re
         return false;
     if (reg >= ANVIL_MIR_CLASS_REGISTERS)
         return true;
-    if (map->func && map->narrow_bits[reg_class] && interval->vreg < map->func->num_vregs &&
-        map->func->vregs[interval->vreg].size_bits <= map->narrow_bits[reg_class] && !(map->narrow_regs[reg_class] >> reg & 1))
+    if (map->func && interval->vreg < map->func->num_vregs &&
+        anvil_mir_value_narrow(map->narrow_bits[reg_class], map->func->vregs[interval->vreg].size_bits) &&
+        !anvil_mir_register_narrow(map->narrow_bits[reg_class], map->narrow_regs[reg_class], reg))
         return false;
 
     /* A value wider than a partially preserved register keeps must not
      * cross any call. */
-    if (map->func && (map->partial[reg_class] >> reg & 1) && interval->vreg < map->func->num_vregs &&
-        map->func->vregs[interval->vreg].size_bits > map->preserved_bits[reg_class]) {
+    if (map->func && interval->vreg < map->func->num_vregs &&
+        anvil_mir_loses_upper_bits(map->partial[reg_class], map->preserved_bits[reg_class], reg, map->func->vregs[interval->vreg].size_bits)) {
         const size_t *calls = map->calls[reg_class];
         size_t low = 0, high = map->num_calls[reg_class];
         while (low < high) {
@@ -875,18 +876,19 @@ static void assign_phys_reg(anvil_mir_func_t *func,
     assignment->spill_slot = -1;
 }
 
-/* The active value to give up its register for `current`: a recomputable
- * one first (a spill of it costs a recomputation per use, no memory
- * traffic), else the one ending last. */
-/* Spill weights: anvil_mir_use_weights over the positions the value holds
- * (the interval without lifetime holes).  NULL without memory. */
-
-static double *spill_weights(const anvil_mir_func_t *func, const live_interval_t *intervals, const live_segments_t *segments)
+/* Spill densities: anvil_mir_use_weights over the positions the value holds
+ * a register at (the interval without lifetime holes).  NULL without
+ * memory. */
+static anvil_mir_density_t *spill_weights(const anvil_mir_func_t *func, const live_interval_t *intervals, const live_segments_t *segments)
 {
-    double *weights = anvil_mir_use_weights(func);
-    if (!weights)
+    uint64_t *uses = anvil_mir_use_weights(func);
+    anvil_mir_density_t *weights = uses ? calloc(func->num_vregs ? func->num_vregs : 1, sizeof(*weights)) : NULL;
+    if (!weights) {
+        free(uses);
         return NULL;
+    }
     for (size_t value = 0; value < func->num_vregs; value++) {
+        weights[value] = anvil_mir_density(uses[value], 0);
         if (!intervals[value].live)
             continue;
         /* The positions it holds a register at: its holes hold none. */
@@ -896,8 +898,9 @@ static double *spill_weights(const anvil_mir_func_t *func, const live_interval_t
             for (size_t k = 0; k < segments->count[value]; k++)
                 length += segments->ranges[segments->first[value] + k].end - segments->ranges[segments->first[value] + k].start;
         }
-        weights[value] /= (double)(length + 2);
+        weights[value] = anvil_mir_density(uses[value], length);
     }
+    free(uses);
     return weights;
 }
 
@@ -909,7 +912,7 @@ static bool active_with_latest_end_in_class(const anvil_mir_func_t *func,
                                             const live_segments_t *segments,
                                             const live_interval_t *intervals,
                                             const bool *recomputable,
-                                            const double *weights,
+                                            const anvil_mir_density_t *weights,
                                             anvil_mir_reg_class_t reg_class,
                                             const clobber_map_t *clobbers,
                                             const live_interval_t *current,
@@ -932,7 +935,8 @@ static bool active_with_latest_end_in_class(const anvil_mir_func_t *func,
         bool cheaper = found && recomputable && recomputable[vreg] && !recomputable[best];
         bool dearer = found && recomputable && !recomputable[vreg] && recomputable[best];
         bool later = intervals[vreg].end > intervals[best].end;
-        bool better = weights ? weights[vreg] < weights[best] || (weights[vreg] == weights[best] && later) : later;
+        int order = weights ? anvil_mir_density_compare(weights[vreg], weights[best]) : 0;
+        bool better = weights ? order < 0 || (order == 0 && later) : later;
         if (!found || cheaper || (!dearer && better)) {
             latest = i;
             found = true;
@@ -949,22 +953,16 @@ static bool active_with_latest_end_in_class(const anvil_mir_func_t *func,
  * NULL without memory. */
 static bool *recomputable_values(const anvil_mir_func_t *func)
 {
-    bool *values = calloc(func->num_vregs, sizeof(*values));
-    uint8_t *definitions = calloc(func->num_vregs, sizeof(*definitions));
+    bool *values = calloc(func->num_vregs ? func->num_vregs : 1, sizeof(*values));
+    const anvil_mir_instr_t **definitions = anvil_mir_recompute_definitions(func);
     if (!values || !definitions) {
         free(values);
-        free(definitions);
+        free((void *)definitions);
         return NULL;
     }
-    for (size_t index = 0; index < func->num_instrs; index++) {
-        anvil_mir_vreg_t def = func->instrs[index].def;
-        if (def == ANVIL_MIR_NO_VREG || def >= func->num_vregs)
-            continue;
-        if (definitions[def] < 2)
-            definitions[def]++;
-        values[def] = definitions[def] == 1 && !func->vregs[def].is_live_in && anvil_mir_instr_cheaply_recomputable(func, &func->instrs[index]);
-    }
-    free(definitions);
+    for (size_t value = 0; value < func->num_vregs; value++)
+        values[value] = definitions[value] && anvil_mir_instr_cheaply_recomputable(func, definitions[value]);
+    free((void *)definitions);
     return values;
 }
 
@@ -1323,8 +1321,8 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
             }
         }
         const anvil_regalloc_class_config_t *config = config_for_class(configs, num_configs, vd->reg_class);
-        bool narrow_ok = !config || !config->narrow_bits || vd->size_bits > config->narrow_bits ||
-                         (as->phys_reg < 64 && ((config->narrow_regs >> as->phys_reg) & 1));
+        bool narrow_ok = !config || !anvil_mir_value_narrow(config->narrow_bits, vd->size_bits) ||
+                         anvil_mir_register_narrow(config->narrow_bits, config->narrow_regs, as->phys_reg);
         if (redefined || !narrow_ok || !register_survives(clobbers, vd->reg_class, as->phys_reg, id) || as->phys_reg >= ANVIL_MIR_CLASS_REGISTERS)
             continue;
         size_t key = anvil_mir_register_key(vd->reg_class, as->phys_reg);
@@ -1378,7 +1376,7 @@ static bool linear_scan_classes_once(
      * proceeds unhinted. */
     copy_hint_t *hints = build_copy_hints(func, configs, num_configs);
     bool *recomputable = recomputable_values(func);
-    double *weights = NULL;
+    anvil_mir_density_t *weights = NULL;
     live_interval_t *intervals = calloc(func->num_vregs, sizeof(*intervals));
     anvil_mir_vreg_t *order = malloc(func->num_vregs * sizeof(*order));
     anvil_mir_vreg_t *active = malloc(func->num_vregs * sizeof(*active));
@@ -1571,17 +1569,18 @@ static bool linear_scan_classes_once(
         /* A value only some registers can hold (narrow) and all of those
          * taken: move a holder that can live elsewhere to a register free
          * over its whole interval, rather than spill anything. */
-        if (config && config->narrow_bits && func->vregs[current].size_bits <= config->narrow_bits) {
+        if (config && anvil_mir_value_narrow(config->narrow_bits, func->vregs[current].size_bits)) {
             for (size_t a = 0; a < num_active && free_reg < 0; a++) {
                 anvil_mir_vreg_t holder = active[a];
                 int reg = func->assignments[holder].phys_reg;
                 if (func->assignments[holder].spilled || func->assignments[holder].reg_class != reg_class || func->vregs[holder].has_fixed_reg ||
-                    func->vregs[holder].size_bits <= config->narrow_bits || reg < 0 || reg >= 64 || !((config->narrow_regs >> reg) & 1) ||
+                    anvil_mir_value_narrow(config->narrow_bits, func->vregs[holder].size_bits) ||
+                    !anvil_mir_register_narrow(config->narrow_bits, config->narrow_regs, reg) ||
                     !register_survives(&clobbers, reg_class, reg, current_interval))
                     continue;
                 bool shared = register_held(func, active, num_active, &segments, reg_class, reg, current, holder);
                 int moved = shared ? -1 : relocation_register(func, order, i, intervals, &segments, config, &clobbers, holder, reg);
-                if (moved < 0 || ((config->narrow_regs >> moved) & 1))
+                if (moved < 0 || anvil_mir_register_narrow(config->narrow_bits, config->narrow_regs, moved))
                     continue;
                 assign_phys_reg(func, holder, moved);
                 free_reg = reg;
@@ -1615,8 +1614,8 @@ static bool linear_scan_classes_once(
 
         anvil_mir_vreg_t spill_candidate = active[spill_index];
         int reclaimed_reg = func->assignments[spill_candidate].phys_reg;
-        bool spill_other = weights ? weights[spill_candidate] < weights[current] ||
-                                         (weights[spill_candidate] == weights[current] && intervals[spill_candidate].end > current_interval->end)
+        int lighter = weights ? anvil_mir_density_compare(weights[spill_candidate], weights[current]) : 0;
+        bool spill_other = weights ? lighter < 0 || (lighter == 0 && intervals[spill_candidate].end > current_interval->end)
                                    : intervals[spill_candidate].end > current_interval->end;
         if (spill_other || (recomputable && recomputable[spill_candidate])) {
             if (!mark_spilled(func, spill_candidate)) {
@@ -1749,7 +1748,9 @@ static bool allocate_once(anvil_mir_func_t *func, const anvil_regalloc_class_con
 
     anvil_regalloc_class_config_t reloads[ANVIL_MIR_REG_CLASS_COUNT];
     int *reload_registers[ANVIL_MIR_REG_CLASS_COUNT] = { 0 };
-    bool ok = reload_configs(configs, num_configs, scratch_configs, num_scratch_configs, reloads, reload_registers), allocated = false;
+    bool ok = reload_configs(configs, num_configs, scratch_configs, num_scratch_configs, reloads, reload_registers) &&
+              anvil_mir_split_around_loops(func, configs, num_configs, scratch_configs, num_scratch_configs);
+    bool allocated = false;
 
     /* Where reloads do not fit, the values in the way spill, a few rounds
      * (each spill adds reloads of its own). */
