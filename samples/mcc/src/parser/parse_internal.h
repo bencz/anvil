@@ -84,7 +84,11 @@ static inline void parse_typedef_scope_leave(mcc_parser_t *p)
 bool parse_eval_int_constant(mcc_parser_t *p, mcc_ast_node_t *expr,
                              int64_t *value);
 
-/* Parse type specifier */
+/* Declaration specifiers alone (type, qualifiers, inline, noreturn): the
+ * base type a declaration's declarators each start from. */
+mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p);
+/* Declaration specifiers followed by pointer stars and their qualifiers
+ * (a type name's leading pointers). */
 mcc_type_t *parse_type_specifier(mcc_parser_t *p);
 
 /* Parse abstract declarator (for casts and sizeof) */
@@ -159,10 +163,6 @@ mcc_ast_node_t *parse_labeled_stmt(mcc_parser_t *p);
 /* Parse any declaration (variable, function, typedef, struct, etc.) */
 mcc_ast_node_t *parse_declaration(mcc_parser_t *p);
 
-/* Parse variable declaration */
-mcc_ast_node_t *parse_variable_decl(mcc_parser_t *p, mcc_type_t *base_type,
-                                     const char *name, mcc_storage_class_t storage,
-                                     bool is_typedef, mcc_location_t loc);
 
 /* Parse struct/union definition */
 mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union);

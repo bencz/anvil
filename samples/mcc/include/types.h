@@ -146,6 +146,8 @@ struct mcc_type {
             mcc_enum_const_t *constants;
             int num_constants;
             bool is_complete;
+            /* Its constants are in the scope that defines it (sema). */
+            bool constants_declared;
         } enumeration;
         
         /* Typedef reference */
@@ -269,6 +271,12 @@ bool mcc_type_is_arithmetic(mcc_type_t *type);
 bool mcc_type_is_scalar(mcc_type_t *type);
 bool mcc_type_is_pointer(mcc_type_t *type);
 bool mcc_type_is_array(mcc_type_t *type);
+/* The type a typedef names, through every level (the type itself when it is
+ * no typedef). */
+mcc_type_t *mcc_type_through_typedefs(mcc_type_t *type);
+/* An array (through typedefs) with a variable-length dimension at any
+ * level of its element arrays. */
+bool mcc_type_has_vla(mcc_type_t *type);
 bool mcc_type_is_function(mcc_type_t *type);
 bool mcc_type_is_struct(mcc_type_t *type);
 bool mcc_type_is_union(mcc_type_t *type);

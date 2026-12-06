@@ -11,18 +11,11 @@
 #include "codegen_internal.h"
 #include <string.h>
 
-static mcc_type_t *unwrap(mcc_type_t *type)
-{
-    while (type && type->kind == TYPE_TYPEDEF)
-        type = type->data.typedef_ref.underlying;
-    return type;
-}
-
 static bool is_char_array(mcc_type_t *type)
 {
-    type = unwrap(type);
+    type = mcc_type_through_typedefs(type);
     if (!type || type->kind != TYPE_ARRAY) return false;
-    mcc_type_t *element = unwrap(type->data.array.element);
+    mcc_type_t *element = mcc_type_through_typedefs(type->data.array.element);
     return element && element->kind == TYPE_CHAR;
 }
 
@@ -44,7 +37,7 @@ static anvil_value_t *subobject_pointer(mcc_codegen_t *cg, mcc_type_t *type,
                                         size_t path_len)
 {
     for (size_t i = 0; pointer && i < path_len; i++) {
-        mcc_type_t *current = unwrap(type);
+        mcc_type_t *current = mcc_type_through_typedefs(type);
         const mcc_init_step_t *step = &path[i];
         switch (step->kind) {
             case MCC_INIT_STEP_ELEMENT: {
@@ -81,7 +74,7 @@ static bool store_leaf(mcc_codegen_t *cg, mcc_type_t *type,
                        anvil_value_t *destination, mcc_ast_node_t *value,
                        bool zeroed)
 {
-    mcc_type_t *object = unwrap(type);
+    mcc_type_t *object = mcc_type_through_typedefs(type);
     if (!destination || !object) return false;
 
     if (is_char_array(object) && value->kind == AST_STRING_LIT) {
@@ -215,7 +208,7 @@ static anvil_value_t *materialize(mcc_codegen_t *cg, mcc_type_t *type,
 static anvil_value_t *union_constant(mcc_codegen_t *cg, mcc_type_t *type,
                                      const const_node_t *node)
 {
-    mcc_type_t *object = unwrap(type);
+    mcc_type_t *object = mcc_type_through_typedefs(type);
     size_t member = node && node->children ? node->union_member : 0;
     mcc_type_t *member_type = physical_member_type(object, member);
     anvil_value_t *value = member_type
@@ -234,7 +227,7 @@ static anvil_value_t *materialize(mcc_codegen_t *cg, mcc_type_t *type,
         return zero_constant(cg, type);
     if (node->value) return node->value;
 
-    mcc_type_t *object = unwrap(type);
+    mcc_type_t *object = mcc_type_through_typedefs(type);
     if (object->kind == TYPE_UNION)
         return union_constant(cg, object, node);
 
@@ -258,7 +251,7 @@ static anvil_value_t *materialize(mcc_codegen_t *cg, mcc_type_t *type,
 
 static anvil_value_t *zero_constant(mcc_codegen_t *cg, mcc_type_t *type)
 {
-    mcc_type_t *object = unwrap(type);
+    mcc_type_t *object = mcc_type_through_typedefs(type);
     if (!object) return NULL;
     if (object->kind == TYPE_UNION)
         return union_constant(cg, object, NULL);
@@ -315,7 +308,7 @@ static bool integer_constant(mcc_ast_node_t *e, int64_t *out)
                 default: return false;
             }
         case AST_CAST_EXPR:
-            return mcc_type_is_integer(unwrap(e->data.cast_expr.target_type)) &&
+            return mcc_type_is_integer(mcc_type_through_typedefs(e->data.cast_expr.target_type)) &&
                    integer_constant(e->data.cast_expr.expr, out);
         case AST_SIZEOF_EXPR: {
             mcc_type_t *arg = e->data.sizeof_expr.type_arg;
@@ -357,14 +350,14 @@ static bool floating_constant(mcc_ast_node_t *e, double *out)
             }
         case AST_CAST_EXPR:
             if (!floating_constant(e->data.cast_expr.expr, &a)) return false;
-            if (mcc_type_is_floating(unwrap(e->data.cast_expr.target_type))) {
-                *out = unwrap(e->data.cast_expr.target_type)->size == 4 ? (float)a : a;
+            if (mcc_type_is_floating(mcc_type_through_typedefs(e->data.cast_expr.target_type))) {
+                *out = mcc_type_through_typedefs(e->data.cast_expr.target_type)->size == 4 ? (float)a : a;
                 return true;
             }
             return false;
         default:
             if (!integer_constant(e, &i)) return false;
-            *out = e->type && unwrap(e->type)->is_unsigned
+            *out = e->type && mcc_type_through_typedefs(e->type)->is_unsigned
                 ? (double)(uint64_t)i : (double)i;
             return true;
     }
@@ -420,7 +413,7 @@ static anvil_value_t *object_address(mcc_codegen_t *cg, mcc_ast_node_t *e)
         }
         case AST_SUBSCRIPT_EXPR: {
             mcc_ast_node_t *base = e->data.subscript_expr.array;
-            mcc_type_t *base_type = unwrap(base->type);
+            mcc_type_t *base_type = mcc_type_through_typedefs(base->type);
             int64_t index;
             if (!integer_constant(e->data.subscript_expr.index, &index)) return NULL;
             anvil_value_t *indices[2] = {
@@ -442,12 +435,12 @@ static anvil_value_t *object_address(mcc_codegen_t *cg, mcc_ast_node_t *e)
         }
         case AST_MEMBER_EXPR: {
             mcc_ast_node_t *object = e->data.member_expr.object;
-            mcc_type_t *record = unwrap(object->type);
+            mcc_type_t *record = mcc_type_through_typedefs(object->type);
             anvil_value_t *address;
             if (e->data.member_expr.is_arrow) {
                 address = address_value(cg, object);
                 record = record && record->kind == TYPE_POINTER
-                    ? unwrap(record->data.pointer.pointee) : NULL;
+                    ? mcc_type_through_typedefs(record->data.pointer.pointee) : NULL;
             } else {
                 address = object_address(cg, object);
             }
@@ -473,7 +466,7 @@ static anvil_value_t *object_address(mcc_codegen_t *cg, mcc_ast_node_t *e)
                 address = anvil_const_gep(address, codegen_type(cg, record),
                                           indices, 2);
                 if (match) return address;
-                record = unwrap(anonymous->type);
+                record = mcc_type_through_typedefs(anonymous->type);
             }
             return NULL;
         }
@@ -489,13 +482,13 @@ static anvil_value_t *object_address(mcc_codegen_t *cg, mcc_ast_node_t *e)
 static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
 {
     if (!e) return NULL;
-    mcc_type_t *type = unwrap(e->type);
+    mcc_type_t *type = mcc_type_through_typedefs(e->type);
     switch (e->kind) {
         case AST_UNARY_EXPR:
             if (e->data.unary_expr.op != UNOP_ADDR) return NULL;
             {
                 mcc_ast_node_t *operand = e->data.unary_expr.operand;
-                mcc_type_t *operand_type = unwrap(operand->type);
+                mcc_type_t *operand_type = mcc_type_through_typedefs(operand->type);
                 if (operand_type && operand_type->kind == TYPE_FUNCTION)
                     return address_value(cg, operand);
                 return object_address(cg, operand);
@@ -533,7 +526,7 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
             mcc_ast_node_t *pointer = e->data.binary_expr.lhs;
             mcc_ast_node_t *offset = e->data.binary_expr.rhs;
             if (op != BINOP_ADD && op != BINOP_SUB) return NULL;
-            if (op == BINOP_ADD && mcc_type_is_integer(unwrap(pointer->type))) {
+            if (op == BINOP_ADD && mcc_type_is_integer(mcc_type_through_typedefs(pointer->type))) {
                 pointer = e->data.binary_expr.rhs;
                 offset = e->data.binary_expr.lhs;
             }
@@ -541,12 +534,12 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
             if (!integer_constant(offset, &steps)) return NULL;
             if (op == BINOP_SUB) steps = (int64_t)(0 - (uint64_t)steps);
             anvil_value_t *base = address_value(cg, pointer);
-            mcc_type_t *base_type = unwrap(pointer->type);
+            mcc_type_t *base_type = mcc_type_through_typedefs(pointer->type);
             mcc_type_t *pointee = base_type && base_type->kind == TYPE_POINTER
-                ? unwrap(base_type->data.pointer.pointee)
+                ? mcc_type_through_typedefs(base_type->data.pointer.pointee)
                 : base_type && base_type->kind == TYPE_ARRAY
-                ? unwrap(base_type->data.array.element) : NULL;
-            if (!base || !pointee || codegen_type_has_vla(pointee)) return NULL;
+                ? mcc_type_through_typedefs(base_type->data.array.element) : NULL;
+            if (!base || !pointee || mcc_type_has_vla(pointee)) return NULL;
             anvil_value_t *index = anvil_const_i64(cg->anvil_ctx, steps);
             anvil_type_t *element = pointee->kind == TYPE_VOID
                 ? anvil_type_u8(cg->anvil_ctx) : codegen_type(cg, pointee);
@@ -557,7 +550,7 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
         case AST_STRING_LIT:
             return string_object(cg, e);
         case AST_CAST_EXPR: {
-            mcc_type_t *target = unwrap(e->data.cast_expr.target_type);
+            mcc_type_t *target = mcc_type_through_typedefs(e->data.cast_expr.target_type);
             if (!target || target->kind != TYPE_POINTER) return NULL;
             anvil_value_t *inner = address_value(cg, e->data.cast_expr.expr);
             return inner ? anvil_const_ptr_cast(inner, codegen_type(cg, target)) : NULL;
@@ -573,7 +566,7 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
 static anvil_value_t *leaf_constant(mcc_codegen_t *cg, mcc_type_t *type,
                                     mcc_ast_node_t *init)
 {
-    mcc_type_t *object = unwrap(type);
+    mcc_type_t *object = mcc_type_through_typedefs(type);
     anvil_type_t *anvil_type = codegen_type(cg, object);
     if (!object || !init || !anvil_type) return NULL;
 
@@ -661,7 +654,7 @@ anvil_value_t *codegen_const_initializer(mcc_codegen_t *cg, mcc_type_t *type,
         mcc_type_t *current = type;
         for (size_t s = 0; s < entry->path_len; s++) {
             const mcc_init_step_t *step = &entry->path[s];
-            mcc_type_t *object = unwrap(current);
+            mcc_type_t *object = mcc_type_through_typedefs(current);
             size_t count = object->kind == TYPE_ARRAY
                 ? object->data.array.length
                 : object->kind == TYPE_UNION ? 1

@@ -633,6 +633,21 @@ if (mcc_type_is_array(type) && type->data.array.length == 0) {
 }
 ```
 
+A dimension that is not an integer constant expression stays a VLA (`sizeof`
+and `_Alignof` of an expression are constants: their operand is not
+evaluated), and its bound is an expression of the scope that declares it: `sema_analyze_vla_bounds`
+types it (through typedefs and pointers) where its names are in scope, for a
+block-scope variable or typedef, and for a parameter right after it is defined,
+so a parameter's bound reads the parameters before it (`int row[n + 1]`). Code
+generation evaluates the typed bound once, at the declaration. A bound that is
+not an integer is an error, and so is an initializer on a type with a VLA
+dimension (`mcc_type_has_vla`, the predicate code generation uses too).
+
+An enum's constants are declared once, in the scope of the declaration that
+defines the enum: an enum declaration, a variable (`enum level { LOW } v;`)
+or a typedef (`typedef enum { RED } color_t, colour_t;`); a later declaration
+naming the same enum declares nothing again (`constants_declared`).
+
 ### Case Expression Analysis
 
 Case expressions are now properly analyzed to resolve symbols (like enum constants):

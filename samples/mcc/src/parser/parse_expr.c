@@ -597,8 +597,7 @@ mcc_ast_node_t *parse_expression(mcc_parser_t *p)
 
 static int64_t truncate_to(mcc_type_t *type, int64_t value)
 {
-    while (type && type->kind == TYPE_TYPEDEF)
-        type = type->data.typedef_ref.underlying;
+    type = mcc_type_through_typedefs(type);
     if (!type || type->size == 0 || type->size >= 8) return value;
     unsigned bits = (unsigned)type->size * 8;
     uint64_t mask = (UINT64_C(1) << bits) - 1;

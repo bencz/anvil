@@ -11,26 +11,11 @@
 
 #include "codegen_internal.h"
 
-static mcc_type_t *unwrap(mcc_type_t *type)
-{
-    while (type && type->kind == TYPE_TYPEDEF)
-        type = type->data.typedef_ref.underlying;
-    return type;
-}
-
-bool codegen_type_has_vla(mcc_type_t *type)
-{
-    for (type = unwrap(type); type && type->kind == TYPE_ARRAY;
-         type = unwrap(type->data.array.element))
-        if (type->data.array.is_vla) return true;
-    return false;
-}
-
 mcc_type_t *codegen_vla_innermost(mcc_type_t *type)
 {
-    type = unwrap(type);
+    type = mcc_type_through_typedefs(type);
     while (type && type->kind == TYPE_ARRAY)
-        type = unwrap(type->data.array.element);
+        type = mcc_type_through_typedefs(type->data.array.element);
     return type;
 }
 
@@ -64,19 +49,21 @@ static anvil_value_t *to_index(mcc_codegen_t *cg, anvil_value_t *value,
 
 static anvil_value_t *find_length(mcc_codegen_t *cg, mcc_type_t *type)
 {
-    for (size_t i = cg->num_vla_lengths; i-- > 0;)
-        if (cg->vla_lengths[i].type == type) return cg->vla_lengths[i].length;
+    const mcc_ast_node_t *bound = type->data.array.length_expr;
+    for (size_t i = cg->num_vla_lengths; bound && i-- > 0;)
+        if (cg->vla_lengths[i].bound == bound) return cg->vla_lengths[i].length;
     return NULL;
 }
 
 bool codegen_vla_bind(mcc_codegen_t *cg, mcc_type_t *type)
 {
-    type = unwrap(type);
+    type = mcc_type_through_typedefs(type);
     while (type && type->kind == TYPE_POINTER)        /* adjusted parameters */
-        type = unwrap(type->data.pointer.pointee);
+        type = mcc_type_through_typedefs(type->data.pointer.pointee);
     for (; type && type->kind == TYPE_ARRAY;
-         type = unwrap(type->data.array.element)) {
-        if (!type->data.array.is_vla) continue;
+         type = mcc_type_through_typedefs(type->data.array.element)) {
+        /* Bound already: a typedef's dimension, evaluated at the typedef. */
+        if (!type->data.array.is_vla || find_length(cg, type)) continue;
         mcc_ast_node_t *expr = type->data.array.length_expr;
         if (!expr) {
             mcc_error(cg->mcc_ctx,
@@ -98,7 +85,7 @@ bool codegen_vla_bind(mcc_codegen_t *cg, mcc_type_t *type)
             cg->vla_lengths = grown;
             cg->cap_vla_lengths = capacity;
         }
-        cg->vla_lengths[cg->num_vla_lengths].type = type;
+        cg->vla_lengths[cg->num_vla_lengths].bound = expr;
         cg->vla_lengths[cg->num_vla_lengths].length = length;
         cg->num_vla_lengths++;
     }
@@ -108,7 +95,7 @@ bool codegen_vla_bind(mcc_codegen_t *cg, mcc_type_t *type)
 anvil_value_t *codegen_vla_element_count(mcc_codegen_t *cg, mcc_type_t *type)
 {
     anvil_type_t *integer = index_type(cg);
-    type = unwrap(type);
+    type = mcc_type_through_typedefs(type);
     if (!type || type->kind != TYPE_ARRAY)
         return codegen_const_int_for_type(cg, integer, 1);
 
@@ -129,7 +116,7 @@ anvil_value_t *codegen_vla_element_count(mcc_codegen_t *cg, mcc_type_t *type)
 anvil_value_t *codegen_vla_decay(mcc_codegen_t *cg, mcc_type_t *array,
                                  anvil_value_t *object)
 {
-    mcc_type_t *element = unwrap(array)->data.array.element;
+    mcc_type_t *element = mcc_type_through_typedefs(array)->data.array.element;
     return anvil_build_bitcast(cg->anvil_ctx, object,
         anvil_type_ptr(cg->anvil_ctx, codegen_type(cg, element)),
         "vla.decay");
@@ -152,27 +139,27 @@ anvil_value_t *codegen_vla_subscript(mcc_codegen_t *cg, mcc_type_t *element,
                                              &offset, 1, "vla.elem");
     /* A subarray that still has a runtime dimension stays an innermost
      * pointer; any other element gets its ordinary object pointer. */
-    if (codegen_type_has_vla(element)) return address;
+    if (mcc_type_has_vla(element)) return address;
     return anvil_build_bitcast(cg->anvil_ctx, address,
         anvil_type_ptr(cg->anvil_ctx, codegen_type(cg, element)), "vla.object");
 }
 
 bool codegen_type_is_variably_modified(mcc_type_t *type)
 {
-    type = unwrap(type);
+    type = mcc_type_through_typedefs(type);
     while (type && type->kind == TYPE_POINTER)
-        type = unwrap(type->data.pointer.pointee);
-    return codegen_type_has_vla(type);
+        type = mcc_type_through_typedefs(type->data.pointer.pointee);
+    return mcc_type_has_vla(type);
 }
 
 anvil_value_t *codegen_pointer_offset(mcc_codegen_t *cg, mcc_type_t *pointer_type,
                                       anvil_value_t *pointer, anvil_value_t *delta,
                                       bool subtract)
 {
-    mcc_type_t *pointee = unwrap(unwrap(pointer_type)->data.pointer.pointee);
+    mcc_type_t *pointee = mcc_type_through_typedefs(mcc_type_through_typedefs(pointer_type)->data.pointer.pointee);
     if (!pointer || !delta) return NULL;
 
-    if (!codegen_type_has_vla(pointee)) {
+    if (!mcc_type_has_vla(pointee)) {
         anvil_value_t *index = subtract
             ? anvil_build_neg(cg->anvil_ctx, delta, "ptr.negidx") : delta;
         /* Arithmetic on void * steps by bytes (GNU C). */
@@ -203,7 +190,7 @@ anvil_value_t *codegen_pointer_offset(mcc_codegen_t *cg, mcc_type_t *pointer_typ
 anvil_value_t *codegen_pointer_diff(mcc_codegen_t *cg, mcc_type_t *pointer_type,
                                     anvil_value_t *lhs, anvil_value_t *rhs)
 {
-    mcc_type_t *pointee = unwrap(unwrap(pointer_type)->data.pointer.pointee);
+    mcc_type_t *pointee = mcc_type_through_typedefs(mcc_type_through_typedefs(pointer_type)->data.pointer.pointee);
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(cg->anvil_ctx);
     anvil_type_t *integer = arch && arch->ptr_size == 4
         ? anvil_type_i32(cg->anvil_ctx) : anvil_type_i64(cg->anvil_ctx);
@@ -215,7 +202,7 @@ anvil_value_t *codegen_pointer_diff(mcc_codegen_t *cg, mcc_type_t *pointer_type,
         anvil_build_ptrtoint(cg->anvil_ctx, rhs, integer, "ptr.rhs"),
         "ptr.diff");
     anvil_value_t *size;
-    if (codegen_type_has_vla(pointee)) {
+    if (mcc_type_has_vla(pointee)) {
         anvil_value_t *count = codegen_vla_element_count(cg, pointee);
         if (!count) return NULL;
         size_t unit = mcc_type_sizeof(codegen_vla_innermost(pointee));

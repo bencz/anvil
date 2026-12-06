@@ -240,17 +240,26 @@ C types are mapped to ANVIL types:
 | `void` | `anvil_type_void` | 0 bytes |
 | `T*` | `anvil_type_ptr` | 4/8 bytes |
 | `T[N]` | `anvil_type_array` | `sizeof(T) * N` |
-| local VLA | `anvil_build_alloca_dyn` of element type | runtime count |
+| local VLA | `anvil_build_alloca_dyn` of element type | runtime count (see below) |
 | `struct S` | identified Anvil struct | ANVIL DataLayout |
 | `union U` | maximally aligned zero-offset storage struct | max member size/alignment |
 | function type | `anvil_type_func` and callable `ptr<func>` values | target pointer size |
-| `typedef` | unwrapped to its underlying type (`codegen_type_unwrap`) | per underlying type |
+| `typedef` | unwrapped to its underlying type (`mcc_type_through_typedefs`) | per underlying type |
+
+A variable-length dimension is evaluated once, where it is declared
+(`codegen_vla_bind`), and its length recorded for the function by its bound
+expression: objects of a block-scope VLA typedef, a qualified copy of the type
+(`const T`, which copies the array type node) and `typeof` of an object reuse
+the length the declaration computed. A typedef evaluates its bounds at the
+typedef itself, so changing a variable named in the bound afterwards does not
+change the size. A jump past a variably modified typedef or VLA into its scope
+is diagnosed when sequential code never reaches the declaration.
 
 ```c
 /* In src/codegen/codegen_type.c */
 anvil_type_t *codegen_type(mcc_codegen_t *cg, mcc_type_t *type)
 {
-    type = codegen_type_unwrap(type);   /* resolve typedefs */
+    type = mcc_type_through_typedefs(type);   /* resolve typedefs */
     if (!type) return anvil_type_i32(cg->anvil_ctx);
     
     switch (type->kind) {

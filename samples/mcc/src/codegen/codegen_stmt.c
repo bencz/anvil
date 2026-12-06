@@ -142,7 +142,7 @@ void codegen_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
              * sp at runtime. The alloca is typed with the element type
              * — indexing still works because arrays decay to pointers
              * and codegen_lvalue walks the stack slot directly. */
-            if (codegen_type_has_vla(var_type)) {
+            if (mcc_type_has_vla(var_type)) {
                 /* One contiguous run of innermost elements; every runtime
                  * dimension is evaluated once, here. */
                 anvil_type_t *innermost = codegen_type(cg, codegen_vla_innermost(var_type));
@@ -169,6 +169,13 @@ void codegen_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
             break;
         }
         
+        case AST_TYPEDEF_DECL:
+            /* A variably modified typedef evaluates its dimensions here,
+             * once; objects of the type reuse them (C11 6.7.8p3). */
+            if (codegen_type_is_variably_modified(stmt->data.typedef_decl.type))
+                codegen_vla_bind(cg, stmt->data.typedef_decl.type);
+            break;
+
         case AST_DECL_LIST:
             /* Multiple declarations: int a, b, c; */
             for (size_t i = 0; i < stmt->data.decl_list.num_decls; i++) {
@@ -232,6 +239,11 @@ static void codegen_unreached_decl(mcc_codegen_t *cg, mcc_ast_node_t *decl)
             codegen_unreached_decl(cg, decl->data.decl_list.decls[i]);
         return;
     }
+    if (decl->kind == AST_TYPEDEF_DECL) {
+        if (codegen_type_is_variably_modified(decl->data.typedef_decl.type))
+            mcc_error_at(cg->mcc_ctx, decl->location, "jump into the scope of variably modified type '%s'", decl->data.typedef_decl.name);
+        return;
+    }
     if (decl->kind != AST_VAR_DECL || decl->data.var_decl.is_extern)
         return;
     if (decl->data.var_decl.is_static) {
@@ -240,7 +252,7 @@ static void codegen_unreached_decl(mcc_codegen_t *cg, mcc_ast_node_t *decl)
         return;
     }
     mcc_type_t *type = decl->data.var_decl.var_type;
-    if (codegen_type_has_vla(type)) {
+    if (mcc_type_has_vla(type)) {
         mcc_error_at(cg->mcc_ctx, decl->location,
                      "jump into the scope of variable-length array '%s'",
                      decl->data.var_decl.name);
@@ -263,7 +275,7 @@ void codegen_compound_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
             child->kind != AST_LABEL_STMT &&
             child->kind != AST_CASE_STMT &&
             child->kind != AST_DEFAULT_STMT) {
-            if (child->kind == AST_VAR_DECL || child->kind == AST_DECL_LIST) {
+            if (child->kind == AST_VAR_DECL || child->kind == AST_DECL_LIST || child->kind == AST_TYPEDEF_DECL) {
                 codegen_unreached_decl(cg, child);
             } else if (stmt_contains_label(child, false)) {
                 /* Emit the statement in a block of its own so the labels

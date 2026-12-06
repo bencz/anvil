@@ -34,10 +34,11 @@ static bool expr_names_only_enumerators(mcc_sema_t *sema, mcc_ast_node_t *expr)
         case AST_CAST_EXPR:
             return expr_names_only_enumerators(sema, expr->data.cast_expr.expr);
         case AST_SIZEOF_EXPR:
-            /* A string literal's size is its length plus the terminator. */
-            return !expr->data.sizeof_expr.expr_arg || expr->data.sizeof_expr.expr_arg->kind == AST_STRING_LIT;
         case AST_ALIGNOF_EXPR:
-            return !expr->data.alignof_expr.expr_arg;
+            /* The operand is not evaluated: its size is a constant unless
+             * its type is variably modified (C11 6.6p6), which the
+             * evaluation that follows refuses. */
+            return true;
         default:
             return false;
     }
@@ -102,6 +103,28 @@ mcc_type_t *sema_resolve_type(mcc_sema_t *sema, mcc_type_t *type)
         }
     }
     return type;
+}
+
+void sema_analyze_vla_bounds(mcc_sema_t *sema, mcc_type_t *type)
+{
+    while (type) {
+        if (type->kind == TYPE_TYPEDEF) {
+            type = type->data.typedef_ref.underlying;
+        } else if (type->kind == TYPE_POINTER) {
+            type = type->data.pointer.pointee;
+        } else if (type->kind == TYPE_ARRAY) {
+            mcc_ast_node_t *bound = type->data.array.length_expr;
+            if (type->data.array.is_vla && bound && !bound->type) {
+                /* An expression in error has reported it already. */
+                mcc_type_t *bound_type = sema_analyze_expr(sema, bound);
+                if (bound_type && !mcc_type_is_integer(bound_type))
+                    mcc_error_at(sema->ctx, bound->location, "variable-length array size is not an integer");
+            }
+            type = type->data.array.element;
+        } else {
+            break;
+        }
+    }
 }
 
 /* ============================================================

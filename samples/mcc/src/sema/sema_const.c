@@ -11,16 +11,9 @@
 #include <limits.h>
 #include <stdint.h>
 
-static mcc_type_t *unwrap_type(mcc_type_t *type)
-{
-    while (type && type->kind == TYPE_TYPEDEF)
-        type = type->data.typedef_ref.underlying;
-    return type;
-}
-
 static unsigned integer_bits(mcc_sema_t *sema, mcc_type_t *type)
 {
-    type = unwrap_type(type);
+    type = mcc_type_through_typedefs(type);
     if (!type) return 64;
     switch (type->kind) {
         case TYPE_BOOL:
@@ -47,7 +40,7 @@ static unsigned integer_bits(mcc_sema_t *sema, mcc_type_t *type)
 
 static bool integer_unsigned(mcc_type_t *type)
 {
-    type = unwrap_type(type);
+    type = mcc_type_through_typedefs(type);
     return type && (type->kind == TYPE_BOOL || type->is_unsigned);
 }
 
@@ -100,7 +93,7 @@ static bool eval_const_bits(mcc_sema_t *sema, mcc_ast_node_t *expr,
 static bool record_member_offset(mcc_type_t *record, const char *name,
                                  size_t *offset)
 {
-    record = unwrap_type(record);
+    record = mcc_type_through_typedefs(record);
     if (!record || !name || !offset || !mcc_type_is_record(record))
         return false;
     for (mcc_struct_field_t *field = record->data.record.fields;
@@ -130,7 +123,7 @@ static bool eval_null_pointer(mcc_sema_t *sema, mcc_ast_node_t *expr,
         return true;
     }
     if (expr->kind != AST_CAST_EXPR) return false;
-    mcc_type_t *target = unwrap_type(expr->data.cast_expr.target_type);
+    mcc_type_t *target = mcc_type_through_typedefs(expr->data.cast_expr.target_type);
     if (!target || !mcc_type_is_pointer(target)) return false;
     uint64_t value;
     if (!eval_const_bits(sema, expr->data.cast_expr.expr, &value) || value != 0)
@@ -148,12 +141,12 @@ static bool eval_offset_address(mcc_sema_t *sema, mcc_ast_node_t *expr,
 {
     if (!expr || expr->kind != AST_MEMBER_EXPR || !result) return false;
     mcc_ast_node_t *object = expr->data.member_expr.object;
-    mcc_type_t *record = unwrap_type(object ? object->type : NULL);
+    mcc_type_t *record = mcc_type_through_typedefs(object ? object->type : NULL);
     uint64_t base;
     if (expr->data.member_expr.is_arrow) {
         if (!record || !mcc_type_is_pointer(record) ||
             !eval_null_pointer(sema, object, &base)) return false;
-        record = unwrap_type(record->data.pointer.pointee);
+        record = mcc_type_through_typedefs(record->data.pointer.pointee);
     } else {
         if (!eval_offset_address(sema, object, &base)) return false;
     }
@@ -349,7 +342,7 @@ static bool eval_const_bits(mcc_sema_t *sema, mcc_ast_node_t *expr,
             uint64_t raw;
             if (!eval_const_bits(sema, expr->data.cast_expr.expr, &raw))
                 return false;
-            mcc_type_t *target = unwrap_type(expr->data.cast_expr.target_type);
+            mcc_type_t *target = mcc_type_through_typedefs(expr->data.cast_expr.target_type);
             if (!target || !mcc_type_is_integer(target)) return false;
             if (target->kind == TYPE_BOOL) raw = !!raw;
             *result = convert_integer(sema, raw,

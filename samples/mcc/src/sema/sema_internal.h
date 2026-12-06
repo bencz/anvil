@@ -14,6 +14,11 @@
 /* Resolve parser-deferred typeof(expression) nodes after the referenced
  * declaration scope exists. */
 mcc_type_t *sema_resolve_type(mcc_sema_t *sema, mcc_type_t *type);
+/* Types the bounds of the variable-length arrays `type` declares (through
+ * typedefs and pointers, as an adjusted parameter's), in the scope being
+ * analyzed: code generation evaluates them as expressions.  A bound that is
+ * not an integer is an error. */
+void sema_analyze_vla_bounds(mcc_sema_t *sema, mcc_type_t *type);
 
 /* ============================================================
  * Internal Function Declarations

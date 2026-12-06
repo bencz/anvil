@@ -100,20 +100,10 @@ mcc_ast_node_t *parse_initializer(mcc_parser_t *p)
  * Variable Declaration
  * ============================================================ */
 
-/* Forward declaration for parse_variable_decl with attributes */
-static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_t *decl_type,
-                                     const char *name, mcc_storage_class_t storage,
-                                     bool is_typedef, mcc_location_t loc,
-                                     mcc_attribute_t *attrs);
-
-mcc_ast_node_t *parse_variable_decl(mcc_parser_t *p, mcc_type_t *decl_type,
-                                     const char *name, mcc_storage_class_t storage,
-                                     bool is_typedef, mcc_location_t loc)
-{
-    return parse_variable_decl_with_attrs(p, decl_type, name, storage, is_typedef, loc, NULL);
-}
-
-static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_t *decl_type,
+/* A declaration of variables or typedef names: the first declarator
+ * (`decl_type`, `name`) is parsed; later ones, after commas, start again
+ * from the declaration specifiers' type, `base_type`. */
+static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_t *base_type, mcc_type_t *decl_type,
                                      const char *name, mcc_storage_class_t storage,
                                      bool is_typedef, mcc_location_t loc,
                                      mcc_attribute_t *attrs)
@@ -131,36 +121,49 @@ static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_
         entry->next = p->typedefs;
         p->typedefs = entry;
 
-        /* Handle multiple typedef names: typedef int A, *B, **C; */
-        while (parse_match(p, TOK_COMMA)) {
-            /* Parse the next declarator - need to get base type from original */
-            mcc_type_t *base = decl_type;
-            /* Strip pointers/arrays to get base type for next declarator */
-            while (base && base->kind == TYPE_POINTER) {
-                base = base->data.pointer.pointee;
-            }
-            while (base && base->kind == TYPE_ARRAY) {
-                base = base->data.array.element;
-            }
-
-            parse_declarator_result_t next_decl = parse_declarator(p, base, false);
-            if (next_decl.name) {
-                mcc_typedef_entry_t *next_entry = mcc_alloc(p->ctx, sizeof(mcc_typedef_entry_t));
-                next_entry->name = next_decl.name;
-                next_entry->type = next_decl.type;
-                next_entry->depth = p->typedef_depth;
-                next_entry->next = p->typedefs;
-                p->typedefs = next_entry;
-            }
-        }
-        
-        parse_expect(p, TOK_SEMICOLON, ";");
-        
-        /* Return a typedef declaration node */
         mcc_ast_node_t *td = mcc_ast_create(p->ctx, AST_TYPEDEF_DECL, loc);
         td->data.typedef_decl.name = name;
         td->data.typedef_decl.type = decl_type;
-        return td;
+
+        /* Several names (typedef int A, *B, **C;): one node each, in a
+         * list, so each name's variably modified type is evaluated where
+         * it is declared. */
+        mcc_ast_node_t **names = NULL;
+        size_t num_names = 0, cap_names = 0;
+        while (parse_match(p, TOK_COMMA)) {
+            if (!num_names) {
+                void *grown = parse_grow_array(p, names, num_names, &cap_names, sizeof(*names), 4);
+                if (!grown) return NULL;
+                names = grown;
+                names[num_names++] = td;
+            }
+            parse_declarator_result_t next_decl = parse_declarator(p, base_type, false);
+            if (!next_decl.name)
+                continue;
+            mcc_typedef_entry_t *next_entry = mcc_alloc(p->ctx, sizeof(mcc_typedef_entry_t));
+            next_entry->name = next_decl.name;
+            next_entry->type = next_decl.type;
+            next_entry->depth = p->typedef_depth;
+            next_entry->next = p->typedefs;
+            p->typedefs = next_entry;
+            if (num_names >= cap_names) {
+                void *grown = parse_grow_array(p, names, num_names, &cap_names, sizeof(*names), 4);
+                if (!grown) return NULL;
+                names = grown;
+            }
+            mcc_ast_node_t *next_td = mcc_ast_create(p->ctx, AST_TYPEDEF_DECL, loc);
+            next_td->data.typedef_decl.name = next_decl.name;
+            next_td->data.typedef_decl.type = next_decl.type;
+            names[num_names++] = next_td;
+        }
+
+        parse_expect(p, TOK_SEMICOLON, ";");
+        if (!num_names)
+            return td;
+        mcc_ast_node_t *list = mcc_ast_create(p->ctx, AST_DECL_LIST, loc);
+        list->data.decl_list.decls = names;
+        list->data.decl_list.num_decls = num_names;
+        return list;
     }
     
     /* Parse initializer for variable */
@@ -198,19 +201,9 @@ static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_
     }
     decls[num_decls++] = var;
     
-    /* Get base type by stripping pointers/arrays from decl_type */
-    mcc_type_t *base = decl_type;
-    while (base && base->kind == TYPE_POINTER) {
-        base = base->data.pointer.pointee;
-    }
-    while (base && base->kind == TYPE_ARRAY) {
-        base = base->data.array.element;
-    }
-    
     /* Parse additional declarations */
     while (parse_match(p, TOK_COMMA)) {
-        /* Parse next declarator */
-        parse_declarator_result_t next_decl = parse_declarator(p, base, false);
+        parse_declarator_result_t next_decl = parse_declarator(p, base_type, false);
 
         /* Parse initializer for this variable */
         mcc_ast_node_t *next_init = NULL;
@@ -453,7 +446,8 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
     }
     
     /* Parse type specifier */
-    mcc_type_t *base_type = parse_type_specifier(p);
+    /* The specifiers alone: each declarator adds its own pointers. */
+    mcc_type_t *base_type = parse_declaration_specifiers(p);
 
     if (!base_type)
     {
@@ -554,5 +548,5 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
     }
     
     /* Variable/typedef declaration */
-    return parse_variable_decl_with_attrs(p, decl_type, name, storage, is_typedef, loc, attrs);
+    return parse_variable_decl_with_attrs(p, base_type, decl_type, name, storage, is_typedef, loc, attrs);
 }

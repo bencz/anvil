@@ -24,11 +24,9 @@ static anvil_memory_access_t codegen_memory_access(mcc_type_t *type)
 
 anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const char *name)
 {
-    mcc_type_t *object_type = type;
-    while (object_type && object_type->kind == TYPE_TYPEDEF)
-        object_type = object_type->data.typedef_ref.underlying;
+    mcc_type_t *object_type = mcc_type_through_typedefs(type);
 
-    if (object_type && object_type->kind == TYPE_ARRAY && codegen_type_has_vla(object_type))
+    if (object_type && object_type->kind == TYPE_ARRAY && mcc_type_has_vla(object_type))
         return codegen_vla_decay(cg, object_type, pointer);
 
     if (object_type && object_type->kind == TYPE_ARRAY)
@@ -59,17 +57,9 @@ bool codegen_store_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *va
     return anvil_build_store_ex(cg->anvil_ctx, value, pointer, &access);
 }
 
-static mcc_type_t *codegen_unwrap_type(mcc_type_t *type)
-{
-    while (type && type->kind == TYPE_TYPEDEF) {
-        type = type->data.typedef_ref.underlying;
-    }
-    return type;
-}
-
 static mcc_type_t *codegen_decay_type(mcc_codegen_t *cg, mcc_type_t *type)
 {
-    type = codegen_unwrap_type(type);
+    type = mcc_type_through_typedefs(type);
     if (!type) return NULL;
     return mcc_type_decay(cg->types, type);
 }
@@ -97,9 +87,9 @@ static anvil_type_t *codegen_uintptr_type(mcc_codegen_t *cg)
 
 static mcc_type_t *codegen_callee_function_type(mcc_ast_node_t *func_expr)
 {
-    mcc_type_t *type = func_expr ? codegen_unwrap_type(func_expr->type) : NULL;
+    mcc_type_t *type = func_expr ? mcc_type_through_typedefs(func_expr->type) : NULL;
     if (type && type->kind == TYPE_POINTER) {
-        type = codegen_unwrap_type(type->data.pointer.pointee);
+        type = mcc_type_through_typedefs(type->data.pointer.pointee);
     }
     return type && type->kind == TYPE_FUNCTION ? type : NULL;
 }
@@ -126,8 +116,8 @@ static bool codegen_math_routine(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_
     if (cg->mcc_ctx->options.no_builtin || !symbol || symbol->kind != SYM_FUNC || !function || expr->data.call_expr.num_args != 1 ||
         function->data.function.num_params != 1 || function->data.function.is_variadic)
         return false;
-    mcc_type_t *returned = codegen_unwrap_type(function->data.function.return_type);
-    mcc_type_t *parameter = codegen_unwrap_type(function->data.function.params->type);
+    mcc_type_t *returned = mcc_type_through_typedefs(function->data.function.return_type);
+    mcc_type_t *parameter = mcc_type_through_typedefs(function->data.function.params->type);
     size_t routine = 0;
     while (routine < sizeof(routines) / sizeof(routines[0]) &&
            (strcmp(routines[routine].name, symbol->name) != 0 || !returned || returned->kind != routines[routine].type ||
@@ -197,7 +187,7 @@ static anvil_value_t *codegen_const_int_for_mcc_type(mcc_codegen_t *cg,
                                                      mcc_type_t *type,
                                                      int64_t val)
 {
-    type = codegen_unwrap_type(type);
+    type = mcc_type_through_typedefs(type);
     if (!type) {
         mcc_error(cg->mcc_ctx,
                   "cannot emit an integer constant without a resolved C type");
@@ -586,7 +576,7 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             if (ptr) {
                 /* For arrays, the pointer IS the value (array decays to pointer) */
                 if (sym && sym->type && sym->type->kind == TYPE_ARRAY) {
-                    if (codegen_type_has_vla(sym->type))
+                    if (mcc_type_has_vla(sym->type))
                         return codegen_vla_decay(cg, sym->type, ptr);
 
                     anvil_value_t *indices[] = {
@@ -641,11 +631,11 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                     result = codegen_convert_value(cg, rhs, rhs_c_type,
                                                    lhs_c_type, "assign.cast");
                 } else if ((op == BINOP_ADD_ASSIGN || op == BINOP_SUB_ASSIGN) &&
-                           mcc_type_is_pointer(codegen_unwrap_type(lhs_c_type))) {
+                           mcc_type_is_pointer(mcc_type_through_typedefs(lhs_c_type))) {
                     /* p += n / p -= n step whole pointee objects. */
                     anvil_value_t *pointer = codegen_load_object(cg, lhs_c_type,
                                                                  lhs_ptr, "lhs");
-                    result = codegen_pointer_offset(cg, codegen_unwrap_type(lhs_c_type),
+                    result = codegen_pointer_offset(cg, mcc_type_through_typedefs(lhs_c_type),
                                                     pointer, rhs,
                                                     op == BINOP_SUB_ASSIGN);
                 } else {
@@ -787,9 +777,9 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
              * decayed to pointers; their types must decay too. */
             mcc_type_t *lhs_type = expr->data.binary_expr.lhs->type;
             mcc_type_t *rhs_type = expr->data.binary_expr.rhs->type;
-            if (lhs_type && codegen_unwrap_type(lhs_type)->kind == TYPE_ARRAY)
+            if (lhs_type && mcc_type_through_typedefs(lhs_type)->kind == TYPE_ARRAY)
                 lhs_type = codegen_decay_type(cg, lhs_type);
-            if (rhs_type && codegen_unwrap_type(rhs_type)->kind == TYPE_ARRAY)
+            if (rhs_type && mcc_type_through_typedefs(rhs_type)->kind == TYPE_ARRAY)
                 rhs_type = codegen_decay_type(cg, rhs_type);
             
             if ((op == BINOP_ADD || op == BINOP_SUB) && lhs_type && lhs_type->kind == TYPE_POINTER) {
@@ -1433,19 +1423,19 @@ anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr)
              * pointer value already points at an element, so a single index
              * is the correct walk. */
             mcc_ast_node_t *array_expr = expr->data.subscript_expr.array;
-            mcc_type_t *array_type = codegen_unwrap_type(array_expr->type);
+            mcc_type_t *array_type = mcc_type_through_typedefs(array_expr->type);
 
             anvil_value_t *base;
             if (!array_type) return NULL;
 
             /* Runtime-sized elements, or an array with a runtime dimension:
              * scale by the element's runtime count. */
-            if (array_type->kind == TYPE_ARRAY && codegen_type_has_vla(array_type))
+            if (array_type->kind == TYPE_ARRAY && mcc_type_has_vla(array_type))
                 return codegen_vla_subscript(cg, array_type->data.array.element,
                                              codegen_lvalue(cg, array_expr),
                                              expr->data.subscript_expr.index);
             if (array_type->kind == TYPE_POINTER &&
-                codegen_type_has_vla(array_type->data.pointer.pointee))
+                mcc_type_has_vla(array_type->data.pointer.pointee))
                 return codegen_vla_subscript(cg, array_type->data.pointer.pointee,
                                              codegen_expr(cg, array_expr),
                                              expr->data.subscript_expr.index);

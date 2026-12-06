@@ -51,9 +51,11 @@ struct mcc_codegen {
     anvil_block_t *alloca_block;
 
     /* Runtime lengths of the variable-length array dimensions evaluated in
-     * the current function (C11 6.7.6.2p5: once, at the declaration). */
+     * the current function (C11 6.7.6.2p5: once, at the declaration), by
+     * their bound expression, which a qualified copy of the array type
+     * (const T for a typedef T) shares. */
     struct {
-        mcc_type_t *type;
+        const struct mcc_ast_node *bound;
         anvil_value_t *length;
     } *vla_lengths;
     size_t num_vla_lengths;

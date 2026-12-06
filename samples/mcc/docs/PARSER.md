@@ -387,9 +387,16 @@ if (!parse_has_long_long(p)) {
 
 Structs are handled specially to support forward references:
 
-1. When a struct definition is parsed, it's registered in `parser->struct_types`
-2. When a struct reference is parsed, it looks up the registered type
-3. Forward declarations create incomplete types that are completed later
+1. A reference (`struct node *p`) looks the tag up in `parser->struct_types`;
+   an unknown tag registers a new incomplete type.
+2. A definition completes the most recent incomplete type of its tag in place
+   (one created by `struct node;` or by an earlier reference) and registers
+   the tag before its body, so a reference inside the body (`struct node
+   *next`) and one made before the definition name the same type.
+3. Member declarators read their own pointers (qualifiers in any order,
+   `parse_pointer_qualifiers`), and a function pointer member's parameter list
+   is parsed as a declarator's (`parse_function_suffix`): calls through it
+   convert their arguments to the parameter types.
 
 ```c
 /* Definition: struct point { int x; int y; }; */
@@ -550,6 +557,14 @@ typedef struct {
 
 parse_declarator_result_t parse_declarator(mcc_parser_t *p, mcc_type_t *base_type, bool allow_abstract);
 ```
+
+In a declaration with several declarators (`quad_t a, *p, b[2];`, `typedef T
+A, *B;`, struct fields `int *p, *q, n;`), each one starts again from the
+declaration specifiers' type (`parse_declaration_specifiers`), never from the
+previous declarator's: an array or pointer typedef keeps its shape, and a
+function pointer declarator does not carry into the next. The `*`s belong to
+the declarators; `parse_type_specifier` (specifiers, then leading `*`s) serves
+type names and parameters, which have one declarator each.
 
 ## _Generic Selection (C11)
 

@@ -58,6 +58,9 @@ static mcc_type_t *parse_array_type(mcc_parser_t *p, mcc_type_t *element,
     return mcc_type_array(p->types, element, length);
 }
 
+static mcc_type_t *parse_function_suffix(mcc_parser_t *p, mcc_type_t *return_type);
+static mcc_type_qual_t parse_pointer_qualifiers(mcc_parser_t *p);
+
 /* ============================================================
  * Type Start Detection
  * ============================================================ */
@@ -207,10 +210,33 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
     
     /* Check if this is a definition or reference */
     if (parse_match(p, TOK_LBRACE)) {
-        /* Definition - create new type */
-        stype = mcc_alloc(p->ctx, sizeof(mcc_type_t));
-        stype->kind = is_union ? TYPE_UNION : TYPE_STRUCT;
-        stype->data.record.tag = tag;
+        /* A definition completes the type an earlier `struct tag;` or a
+         * reference (inside its own body too) created; the tag is known
+         * before the body, so `struct node *next` names this type. */
+        mcc_type_kind_t kind = is_union ? TYPE_UNION : TYPE_STRUCT;
+        for (mcc_struct_entry_t *e = tag ? p->struct_types : NULL; e; e = e->next) {
+            if (strcmp(e->tag, tag) == 0) {
+                if (e->type->kind == kind && !e->type->data.record.is_complete)
+                    stype = e->type;
+                break;
+            }
+        }
+        if (!stype) {
+            stype = mcc_alloc(p->ctx, sizeof(mcc_type_t));
+            if (!stype)
+                return NULL;
+            stype->kind = kind;
+            stype->data.record.tag = tag;
+            if (tag) {
+                mcc_struct_entry_t *entry = mcc_alloc(p->ctx, sizeof(mcc_struct_entry_t));
+                if (!entry)
+                    return NULL;
+                entry->tag = tag;
+                entry->type = stype;
+                entry->next = p->struct_types;
+                p->struct_types = entry;
+            }
+        }
         stype->data.record.fields = NULL;
         stype->data.record.static_asserts = NULL;
         stype->data.record.num_fields = 0;
@@ -252,7 +278,9 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                 continue;
             }
             
-            mcc_type_t *field_base_type = parse_type_specifier(p);
+            /* The specifiers alone: each field declarator adds its own
+             * pointers. */
+            mcc_type_t *field_base_type = parse_declaration_specifiers(p);
             
             /* C11: Anonymous struct/union member */
             if ((field_base_type->kind == TYPE_STRUCT || field_base_type->kind == TYPE_UNION) &&
@@ -287,8 +315,14 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                 /* Parse pointer(s) for this field */
                 mcc_type_t *field_type = field_base_type;
                 const char *field_name_str = NULL;
-                
-                /* Check for function pointer: type (*name)(params) */
+                int bitfield_width = 0;  /* set before the jump to add_field */
+                while (parse_match(p, TOK_STAR)) {
+                    field_type = parse_pointer_type(p, field_type);
+                    field_type->qualifiers |= parse_pointer_qualifiers(p);
+                }
+
+                /* Check for function pointer: type (*name)(params), the
+                 * type with the pointers read above. */
                 if (parse_check(p, TOK_LPAREN) && p->peek->type == TOK_LPAREN) {
                     parse_advance(p); /* consume '(' */
                     if (parse_match(p, TOK_STAR)) {
@@ -299,26 +333,13 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                         }
                         parse_expect(p, TOK_RPAREN, ")");
                         
-                        /* Parse function parameters */
+                        /* The parameter list, as a declarator's. */
                         parse_expect(p, TOK_LPAREN, "(");
-                        /* Skip parameters for now - just match parens */
-                        int paren_depth = 1;
-                        while (paren_depth > 0 && !parse_check(p, TOK_EOF)) {
-                            if (parse_check(p, TOK_LPAREN)) paren_depth++;
-                            else if (parse_check(p, TOK_RPAREN)) paren_depth--;
-                            if (paren_depth > 0) parse_advance(p);
-                        }
-                        parse_expect(p, TOK_RPAREN, ")");
-                        
-                        /* Create function pointer type */
-                        mcc_type_t *func_type = mcc_alloc(p->ctx, sizeof(mcc_type_t));
-                        func_type->kind = TYPE_FUNCTION;
-                        func_type->data.function.return_type = field_base_type;
-                        func_type->data.function.params = NULL;
-                        func_type->data.function.num_params = 0;
-                        func_type->data.function.is_variadic = false;
-                        
-                        field_type = parse_pointer_type(p, func_type);
+                        /* A parameter list in error was reported: the field
+                         * keeps the pointers read so far. */
+                        mcc_type_t *func_type = parse_function_suffix(p, field_type);
+                        if (func_type)
+                            field_type = parse_pointer_type(p, func_type);
                         
                         goto add_field;
                     } else {
@@ -327,20 +348,6 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                     }
                 }
                 
-                while (parse_match(p, TOK_STAR)) {
-                    field_type = parse_pointer_type(p, field_type);
-                    
-                    /* Pointer qualifiers */
-                    while (parse_match(p, TOK_CONST)) {
-                        field_type->qualifiers |= QUAL_CONST;
-                    }
-                    while (parse_match(p, TOK_VOLATILE)) {
-                        field_type->qualifiers |= QUAL_VOLATILE;
-                    }
-                    if (parse_has_restrict(p) && parse_match(p, TOK_RESTRICT)) {
-                        field_type->qualifiers |= QUAL_RESTRICT;
-                    }
-                }
                 
                 /* Check for anonymous bitfield (e.g., "unsigned int : 5;") */
                 if (parse_check(p, TOK_IDENT)) {
@@ -399,7 +406,6 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                 }
                 
                 /* Parse bitfield width */
-                int bitfield_width = 0;
                 if (parse_match(p, TOK_COLON)) {
                     mcc_error_at(p->ctx, loc,
                                  "bit-fields are not implemented by MCC");
@@ -453,15 +459,6 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
         } else {
             if (!mcc_type_complete_struct(p->types, stype, fields,
                                           num_fields)) return NULL;
-        }
-        
-        /* Register in struct table if tagged */
-        if (tag) {
-            mcc_struct_entry_t *entry = mcc_alloc(p->ctx, sizeof(mcc_struct_entry_t));
-            entry->tag = tag;
-            entry->type = stype;
-            entry->next = p->struct_types;
-            p->struct_types = entry;
         }
     } else if (tag) {
         /* Reference - look up existing type */
@@ -603,7 +600,7 @@ mcc_type_t *parse_enum(mcc_parser_t *p)
  * Type Specifier Parsing
  * ============================================================ */
 
-mcc_type_t *parse_type_specifier(mcc_parser_t *p)
+mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
 {
     bool is_unsigned = false;
     bool is_signed = false;
@@ -810,24 +807,6 @@ mcc_type_t *parse_type_specifier(mcc_parser_t *p)
                 if (is_volatile) stype->qualifiers |= QUAL_VOLATILE;
                 if (is_atomic) stype->qualifiers |= QUAL_ATOMIC;
                 
-                /* Parse pointer */
-                while (parse_match(p, TOK_STAR)) {
-                    stype = parse_pointer_type(p, stype);
-                    
-                    /* Pointer qualifiers */
-                    while (1) {
-                        if (parse_match(p, TOK_CONST)) {
-                            stype->qualifiers |= QUAL_CONST;
-                        } else if (parse_match(p, TOK_VOLATILE)) {
-                            stype->qualifiers |= QUAL_VOLATILE;
-                        } else if (parse_has_restrict(p) && parse_match(p, TOK_RESTRICT)) {
-                            stype->qualifiers |= QUAL_RESTRICT;
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                
                 return stype;
             }
             case TOK_ENUM: {
@@ -837,11 +816,6 @@ mcc_type_t *parse_type_specifier(mcc_parser_t *p)
                 if (is_const) etype->qualifiers |= QUAL_CONST;
                 if (is_volatile) etype->qualifiers |= QUAL_VOLATILE;
                 if (is_atomic) etype->qualifiers |= QUAL_ATOMIC;
-                
-                /* Parse pointer */
-                while (parse_match(p, TOK_STAR)) {
-                    etype = parse_pointer_type(p, etype);
-                }
                 
                 return etype;
             }
@@ -860,25 +834,6 @@ mcc_type_t *parse_type_specifier(mcc_parser_t *p)
                             if (is_atomic) added |= QUAL_ATOMIC;
                             if (added) type = mcc_type_qualified(
                                 p->types, type, type->qualifiers | added);
-                            
-                            /* Parse pointer */
-                            while (parse_match(p, TOK_STAR)) {
-                                type = parse_pointer_type(p, type);
-                                
-                                /* Pointer qualifiers */
-                                while (1) {
-                                    if (parse_match(p, TOK_CONST)) {
-                                        type->qualifiers |= QUAL_CONST;
-                                    } else if (parse_match(p, TOK_VOLATILE)) {
-                                        type->qualifiers |= QUAL_VOLATILE;
-                                    } else if (parse_has_restrict(p) && parse_match(p, TOK_RESTRICT)) {
-                                        type->qualifiers |= QUAL_RESTRICT;
-                                    } else {
-                                        break;
-                                    }
-                                }
-                            }
-                            
                             return type;
                         }
                     }
@@ -936,25 +891,18 @@ done:
     if (is_atomic) type->qualifiers |= QUAL_ATOMIC;
     type->is_inline = is_inline;
     type->is_noreturn = is_noreturn;
-    
-    /* Parse pointer */
+    return type;
+}
+
+mcc_type_t *parse_type_specifier(mcc_parser_t *p)
+{
+    mcc_type_t *type = parse_declaration_specifiers(p);
+    if (!type)
+        return NULL;
     while (parse_match(p, TOK_STAR)) {
         type = parse_pointer_type(p, type);
-        
-        /* Pointer qualifiers */
-        while (1) {
-            if (parse_match(p, TOK_CONST)) {
-                type->qualifiers |= QUAL_CONST;
-            } else if (parse_match(p, TOK_VOLATILE)) {
-                type->qualifiers |= QUAL_VOLATILE;
-            } else if (parse_has_restrict(p) && parse_match(p, TOK_RESTRICT)) {
-                type->qualifiers |= QUAL_RESTRICT;
-            } else {
-                break;
-            }
-        }
+        type->qualifiers |= parse_pointer_qualifiers(p);
     }
-    
     return type;
 }
 

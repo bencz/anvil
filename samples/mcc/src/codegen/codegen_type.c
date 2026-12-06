@@ -7,14 +7,6 @@
 
 #include "codegen_internal.h"
 
-static mcc_type_t *codegen_type_unwrap(mcc_type_t *type)
-{
-    while (type && type->kind == TYPE_TYPEDEF) {
-        type = type->data.typedef_ref.underlying;
-    }
-    return type;
-}
-
 static anvil_type_t *codegen_check_object_layout(mcc_codegen_t *cg,
                                                   mcc_type_t *source,
                                                   anvil_type_t *lowered)
@@ -32,7 +24,7 @@ static anvil_type_t *codegen_check_object_layout(mcc_codegen_t *cg,
 
 bool codegen_type_is_record(mcc_type_t *type)
 {
-    type = codegen_type_unwrap(type);
+    type = mcc_type_through_typedefs(type);
     return type && (type->kind == TYPE_STRUCT || type->kind == TYPE_UNION);
 }
 
@@ -147,7 +139,7 @@ static anvil_type_t *codegen_record_type(mcc_codegen_t *cg, mcc_type_t *type)
 /* Convert MCC type to ANVIL type */
 anvil_type_t *codegen_type(mcc_codegen_t *cg, mcc_type_t *type)
 {
-    type = codegen_type_unwrap(type);
+    type = mcc_type_through_typedefs(type);
     if (!type) {
         mcc_error(cg->mcc_ctx,
                   "cannot lower an unresolved or missing C type");

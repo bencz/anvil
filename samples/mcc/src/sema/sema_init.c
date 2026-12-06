@@ -45,25 +45,18 @@ static void resolve_braced(mcc_sema_t *sema, init_sink_t *sink,
                            size_t base_len, mcc_ast_node_t *list,
                            size_t *array_length_out);
 
-static mcc_type_t *unwrap(mcc_type_t *type)
-{
-    while (type && type->kind == TYPE_TYPEDEF)
-        type = type->data.typedef_ref.underlying;
-    return type;
-}
-
 static bool is_aggregate(mcc_type_t *type)
 {
-    type = unwrap(type);
+    type = mcc_type_through_typedefs(type);
     return type && (type->kind == TYPE_ARRAY || type->kind == TYPE_STRUCT ||
                     type->kind == TYPE_UNION);
 }
 
 static bool is_char_array(mcc_type_t *type)
 {
-    type = unwrap(type);
+    type = mcc_type_through_typedefs(type);
     if (!type || type->kind != TYPE_ARRAY) return false;
-    mcc_type_t *element = unwrap(type->data.array.element);
+    mcc_type_t *element = mcc_type_through_typedefs(type->data.array.element);
     return element && element->kind == TYPE_CHAR;
 }
 
@@ -77,7 +70,7 @@ static bool is_physical_member(const mcc_struct_field_t *field)
 
 static size_t member_count(mcc_type_t *type)
 {
-    type = unwrap(type);
+    type = mcc_type_through_typedefs(type);
     if (type->kind == TYPE_ARRAY) return type->data.array.length;
     size_t count = 0;
     for (mcc_struct_field_t *f = type->data.record.fields; f; f = f->next)
@@ -89,7 +82,7 @@ static size_t member_count(mcc_type_t *type)
 static mcc_type_t *member_at(mcc_type_t *type, size_t index,
                              mcc_init_step_t *step)
 {
-    type = unwrap(type);
+    type = mcc_type_through_typedefs(type);
     if (type->kind == TYPE_ARRAY) {
         step->kind = MCC_INIT_STEP_ELEMENT;
         step->index = index;
@@ -190,7 +183,7 @@ static bool push_level(init_state_t *st, const mcc_init_step_t *step,
     }
     st->steps[st->depth - 1] = *step;
     st->levels[st->depth++] = (init_level_t) {
-        .type = unwrap(type), .index = 0, .count = member_count(type)
+        .type = mcc_type_through_typedefs(type), .index = 0, .count = member_count(type)
     };
     return true;
 }
@@ -257,7 +250,7 @@ static bool place_value(init_state_t *st, mcc_ast_node_t *value,
         mcc_type_t *slot = member_at(top->type, top->index, &step);
         if (!slot) return false;
         note_top_level_use(st);
-        mcc_type_t *unwrapped = unwrap(slot);
+        mcc_type_t *unwrapped = mcc_type_through_typedefs(slot);
 
         size_t len;
         mcc_init_step_t *path = NULL;
@@ -277,7 +270,7 @@ static bool place_value(init_state_t *st, mcc_ast_node_t *value,
         bool whole = !is_aggregate(unwrapped) ||
             (is_char_array(unwrapped) && value->kind == AST_STRING_LIT) ||
             (mcc_type_is_record(unwrapped) && value_type &&
-             mcc_type_is_compatible(unwrap(value_type), unwrapped));
+             mcc_type_is_compatible(mcc_type_through_typedefs(value_type), unwrapped));
         if (whole) {
             if (!is_aggregate(unwrapped))
                 check_scalar_leaf(st, slot, value, value_type);
@@ -399,7 +392,7 @@ static void resolve_braced(mcc_sema_t *sema, init_sink_t *sink,
                            size_t base_len, mcc_ast_node_t *list,
                            size_t *array_length_out)
 {
-    mcc_type_t *object = unwrap(type);
+    mcc_type_t *object = mcc_type_through_typedefs(type);
     size_t num = list->data.init_list.num_exprs;
     mcc_ast_node_t **exprs = list->data.init_list.exprs;
     init_state_t st = {
@@ -472,7 +465,7 @@ mcc_type_t *sema_resolve_initializer(mcc_sema_t *sema, mcc_type_t *type,
 
     /* An array of unknown size takes its length from the initializer.  A
      * fresh array type is built so a shared (typedef) type is not mutated. */
-    mcc_type_t *object = unwrap(type);
+    mcc_type_t *object = mcc_type_through_typedefs(type);
     bool infer = object && object->kind == TYPE_ARRAY &&
         object->data.array.length == 0 && !object->data.array.is_vla;
     size_t length = 0;

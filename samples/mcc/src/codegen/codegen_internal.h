@@ -181,8 +181,6 @@ bool codegen_store_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *va
  * Variable-Length Arrays (codegen_vla.c)
  * ============================================================ */
 
-/* True when an array type has a runtime dimension at any depth. */
-bool codegen_type_has_vla(mcc_type_t *type);
 /* Element type left after stripping every array dimension. */
 mcc_type_t *codegen_vla_innermost(mcc_type_t *type);
 /* Evaluates and records the runtime dimensions of `type` (through pointers

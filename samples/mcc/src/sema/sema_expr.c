@@ -511,8 +511,7 @@ mcc_type_t *sema_analyze_sizeof_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
         operand_type = sema_analyze_expr(sema,
                                          expr->data.sizeof_expr.expr_arg);
     }
-    while (operand_type && operand_type->kind == TYPE_TYPEDEF)
-        operand_type = operand_type->data.typedef_ref.underlying;
+    operand_type = mcc_type_through_typedefs(operand_type);
     if (!operand_type || mcc_type_is_function(operand_type) ||
         !sema_check_complete_type(sema, operand_type, expr->location)) {
         mcc_error_at(sema->ctx, expr->location,
@@ -638,18 +637,14 @@ mcc_type_t *sema_analyze_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
                              "invalid compound literal");
                 return NULL;
             }
-            mcc_type_t *object = type;
-            while (object->kind == TYPE_TYPEDEF)
-                object = object->data.typedef_ref.underlying;
+            mcc_type_t *object = mcc_type_through_typedefs(type);
             if (object->kind == TYPE_ARRAY && object->data.array.is_vla) {
                 mcc_error_at(sema->ctx, expr->location,
                              "compound literal has variable-length array type");
                 return NULL;
             }
             type = sema_resolve_initializer(sema, type, init);
-            object = type;
-            while (object->kind == TYPE_TYPEDEF)
-                object = object->data.typedef_ref.underlying;
+            object = mcc_type_through_typedefs(type);
             if (object->kind == TYPE_ARRAY && object->data.array.length == 0) {
                 mcc_error_at(sema->ctx, expr->location,
                              "compound literal has incomplete array type");
@@ -669,8 +664,7 @@ mcc_type_t *sema_analyze_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
                 if (expr->data.alignof_expr.expr_arg)
                     operand_type = sema_analyze_expr(
                         sema, expr->data.alignof_expr.expr_arg);
-                while (operand_type && operand_type->kind == TYPE_TYPEDEF)
-                    operand_type = operand_type->data.typedef_ref.underlying;
+                operand_type = mcc_type_through_typedefs(operand_type);
                 if (!operand_type || mcc_type_is_function(operand_type) ||
                     !sema_check_complete_type(sema, operand_type,
                                               expr->location)) {

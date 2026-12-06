@@ -25,6 +25,9 @@ The following are rejected or diagnosed, rather than parsed and discarded:
 - bit-fields and ABI-compatible `long double`;
 - `sizeof` on a VLA (retaining the declaration-time evaluated bound is not
   implemented; MCC never reevaluates it with incorrect side effects);
+- a function pointer member whose parameters take the enclosing struct by
+  value (`struct S { int (*f)(struct S); }`): its type would be lowered while
+  the struct's own layout is; a pointer parameter (`struct S *`) works;
 - C23 `[[attributes]]`, `constexpr`, inferred `auto`, `char8_t`/`u8` character
   literals, `#embed` and message-less `static_assert`;
 - `_Pragma`, `#include_next`, GNU attributes, labels-as-values and computed

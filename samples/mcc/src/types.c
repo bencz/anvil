@@ -237,15 +237,20 @@ mcc_type_t *mcc_type_incomplete_array(mcc_type_context_t *tctx, mcc_type_t *elem
     return type;
 }
 
+mcc_type_t *mcc_type_through_typedefs(mcc_type_t *type)
+{
+    while (type && type->kind == TYPE_TYPEDEF)
+        type = type->data.typedef_ref.underlying;
+    return type;
+}
+
 mcc_type_t *mcc_type_function(mcc_type_context_t *tctx, mcc_type_t *return_type,
                                mcc_func_param_t *params, int num_params, bool variadic)
 {
     if (!tctx || !return_type || num_params < 0) return NULL;
     int actual_params = 0;
     for (mcc_func_param_t *param = params; param; param = param->next) {
-        mcc_type_t *adjusted = param->type;
-        while (adjusted && adjusted->kind == TYPE_TYPEDEF)
-            adjusted = adjusted->data.typedef_ref.underlying;
+        mcc_type_t *adjusted = mcc_type_through_typedefs(param->type);
 
         /* Parameter adjustment applies through typedefs too, including the
          * one-element array used by the SysV x64 va_list definition. */
@@ -532,6 +537,14 @@ bool mcc_type_is_pointer(mcc_type_t *type)
 bool mcc_type_is_array(mcc_type_t *type)
 {
     return type->kind == TYPE_ARRAY;
+}
+
+bool mcc_type_has_vla(mcc_type_t *type)
+{
+    for (type = mcc_type_through_typedefs(type); type && type->kind == TYPE_ARRAY; type = mcc_type_through_typedefs(type->data.array.element))
+        if (type->data.array.is_vla)
+            return true;
+    return false;
 }
 
 bool mcc_type_is_function(mcc_type_t *type)

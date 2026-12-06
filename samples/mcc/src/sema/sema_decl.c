@@ -87,6 +87,8 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
                     p->data.param_decl.param_type,
                     p->location);
             }
+            /* Its bounds may read the parameters before it. */
+            sema_analyze_vla_bounds(sema, p->data.param_decl.param_type);
         }
         
         sema_analyze_stmt(sema, decl->data.func_decl.body);
@@ -118,6 +120,22 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
     return true;
 }
 
+/* The constants of an enum `type` defines, in the scope of the declaration
+ * that defines it, once: a declaration naming the enum again (another
+ * typedef name, a later typedef of it) does not declare them again. */
+static void declare_enum_constants(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t location)
+{
+    if (!type || type->kind != TYPE_ENUM || !type->data.enumeration.is_complete || type->data.enumeration.constants_declared)
+        return;
+    type->data.enumeration.constants_declared = true;
+    mcc_type_t *int_type = mcc_type_int(sema->types);
+    for (mcc_enum_const_t *c = type->data.enumeration.constants; c; c = c->next) {
+        mcc_symbol_t *sym = mcc_symtab_define(sema->symtab, c->name, SYM_ENUM_CONST, int_type, location);
+        if (sym)
+            sym->data.enum_value = (int)c->value;
+    }
+}
+
 /* ============================================================
  * Variable Declaration Analysis
  * ============================================================ */
@@ -132,6 +150,10 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         return false;
     }
     decl->data.var_decl.var_type = var_type;
+    declare_enum_constants(sema, mcc_type_through_typedefs(var_type), decl->location);
+    sema_analyze_vla_bounds(sema, var_type);
+    if (decl->data.var_decl.init && mcc_type_has_vla(var_type))
+        mcc_error_at(sema->ctx, decl->location, "a variable-length array may not be initialized");
     
     /* Check for complete type. Exemptions:
      *  - an array with an initializer: the size is inferred from the init.
@@ -262,21 +284,9 @@ static bool analyze_typedef_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
     mcc_type_t *type = decl->data.typedef_decl.type;
     type = sema_resolve_type(sema, type);
     decl->data.typedef_decl.type = type;
+    sema_analyze_vla_bounds(sema, type);
     
-    /* If the typedef is for an enum, register the enum constants */
-    if (type && type->kind == TYPE_ENUM && type->data.enumeration.is_complete) {
-        mcc_type_t *int_type = mcc_type_int(sema->types);
-        for (mcc_enum_const_t *c = type->data.enumeration.constants; c; c = c->next) {
-            mcc_symbol_t *sym = mcc_symtab_define(sema->symtab,
-                c->name,
-                SYM_ENUM_CONST,
-                int_type,
-                decl->location);
-            if (sym) {
-                sym->data.enum_value = (int)c->value;
-            }
-        }
-    }
+    declare_enum_constants(sema, type, decl->location);
     
     mcc_symtab_define(sema->symtab,
         decl->data.typedef_decl.name,
@@ -338,19 +348,7 @@ static bool analyze_enum_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
             decl->location);
     }
     
-    /* Register each enum constant in the symbol table */
-    mcc_type_t *int_type = mcc_type_int(sema->types);
-    for (mcc_enum_const_t *c = enum_type->data.enumeration.constants; c; c = c->next) {
-        mcc_symbol_t *sym = mcc_symtab_define(sema->symtab,
-            c->name,
-            SYM_ENUM_CONST,
-            int_type,
-            decl->location);
-        if (sym) {
-            sym->data.enum_value = (int)c->value;
-        }
-    }
-    
+    declare_enum_constants(sema, enum_type, decl->location);
     return true;
 }
 
