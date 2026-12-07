@@ -1563,6 +1563,8 @@ $(BUILD_DIR)/tests/smalltalk_application_samples_regression: \
 		samples/smalltalk/examples/hello/application.manifest \
 		samples/smalltalk/examples/closures/ClosuresApplication.st \
 		samples/smalltalk/examples/closures/application.manifest \
+		samples/smalltalk/examples/integers/IntegersApplication.st \
+		samples/smalltalk/examples/integers/application.manifest \
 		samples/smalltalk/include/st_aot_toolchain.h \
 		samples/smalltalk/include/st_application_startup.h \
 		$(LIB_PATH)

@@ -63,6 +63,11 @@ extern long labs(long n);
 extern div_t div(int numer, int denom);
 extern ldiv_t ldiv(long numer, long denom);
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
+extern long long llabs(long long n);
+extern void _Exit(int status);
+#endif
+
 /* Multibyte/wide character conversion */
 extern int mblen(const char *s, size_t n);
 extern int mbtowc(wchar_t *pwc, const char *s, size_t n);

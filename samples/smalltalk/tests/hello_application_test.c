@@ -357,6 +357,8 @@ int main(void)
 {
     static const uint8_t expected_stdout[] =
         "Hello from Anvil Smalltalk\n";
+    static const uint8_t expected_integers_stdout[] =
+        "SmallInteger arithmetic and comparisons: PASS\n";
     static const char *const allowed_compilers[] = {
         "/usr/bin/gcc"
     };
@@ -377,6 +379,12 @@ int main(void)
     char closure_stdout_path[1024];
     char closure_stderr_path[1024];
     char closure_executable[1024];
+    char integers_profile_directory[1024];
+    char integers_link_output_directory[1024];
+    char integers_runtime_object[1024];
+    char integers_stdout_path[1024];
+    char integers_stderr_path[1024];
+    char integers_executable[1024];
     char *compiler_arguments[8];
     const char *runtime_inputs[1];
     st_aot_toolchain_options_t toolchain_options;
@@ -427,6 +435,25 @@ int main(void)
     paths_ready = paths_ready && format_path(
         closure_executable, sizeof(closure_executable),
         closure_link_output_directory, "closures-native/closures");
+    paths_ready = paths_ready && format_path(
+        integers_profile_directory, sizeof(integers_profile_directory),
+        temporary_root, "integers/x86_64-sysv-gas-O2");
+    paths_ready = paths_ready && format_path(
+        integers_link_output_directory,
+        sizeof(integers_link_output_directory), temporary_root,
+        "linked-integers");
+    paths_ready = paths_ready && format_path(
+        integers_runtime_object, sizeof(integers_runtime_object),
+        temporary_root, "smalltalk-integers-runtime.o");
+    paths_ready = paths_ready && format_path(
+        integers_stdout_path, sizeof(integers_stdout_path),
+        temporary_root, "integers-stdout.bin");
+    paths_ready = paths_ready && format_path(
+        integers_stderr_path, sizeof(integers_stderr_path),
+        temporary_root, "integers-stderr.bin");
+    paths_ready = paths_ready && format_path(
+        integers_executable, sizeof(integers_executable),
+        integers_link_output_directory, "integers-native/integers");
     CHECK(paths_ready);
 
     compiler_arguments[0] = ST_AOTC_PATH;
@@ -523,10 +550,57 @@ int main(void)
 
     free(stderr_bytes);
     free(stdout_bytes);
+    stderr_bytes = NULL;
+    stdout_bytes = NULL;
+    stderr_length = 0u;
+    stdout_length = 0u;
+
+    /* SmallInteger arithmetic, comparisons and bit operations, the
+     * primitives' inline fast path and their fallback, self-checked. */
+    compiler_arguments[2] = "samples/smalltalk/examples/integers";
+    compiler_arguments[3] = "integers";
+    compiler_arguments[4] = "IntegersApplication";
+    CHECK(run_process(compiler_arguments, &exit_code));
+    CHECK(exit_code == 0);
+    CHECK(build_runtime_object(
+        integers_runtime_object, "st_app_integers_launch_descriptor"));
+    CHECK(mkdir(integers_link_output_directory, 0700) == 0);
+
+    {
+        char *linker_arguments[] = {
+            ST_AOT_LINK_PATH,
+            integers_profile_directory,
+            integers_link_output_directory,
+            "integers-native",
+            "integers",
+            integers_runtime_object,
+            NULL
+        };
+
+        CHECK(run_process(linker_arguments, &exit_code));
+        CHECK(exit_code == 0);
+    }
+    if (exit_code == 0) {
+        CHECK(run_process_captured(
+            integers_executable,
+            integers_stdout_path, integers_stderr_path, &exit_code));
+        CHECK(exit_code == 0);
+        CHECK(read_file(
+            integers_stdout_path, &stdout_bytes, &stdout_length));
+        CHECK(read_file(
+            integers_stderr_path, &stderr_bytes, &stderr_length));
+        CHECK(stdout_length == sizeof(expected_integers_stdout) - 1u);
+        CHECK(stdout_length != sizeof(expected_integers_stdout) - 1u
+              || memcmp(stdout_bytes, expected_integers_stdout, stdout_length) == 0);
+        CHECK(stderr_length == 0u);
+    }
+
+    free(stderr_bytes);
+    free(stdout_bytes);
     remove_tree(temporary_root);
     if (failures == 0u) {
         puts("smalltalk applications: PASS "
-             "(Hello exact stdout; closures return 42)");
+             "(Hello exact stdout; closures return 42; integers self-check)");
     }
     return failures == 0u ? 0 : 1;
 }

@@ -266,6 +266,31 @@ authenticated global/literal tables. Lowering uses authenticated frame-indexed
 loads and the generic six-argument runtime primitive ABI; merely returning a
 String is still not claimed to be console output.
 
+## What lowering tells Anvil
+
+A method whose primitive is one of the binary SmallInteger intrinsics of
+`st_core_primitive_execute` (equality and inequality, `<`, `<=`, `>`, `>=`,
+`+`, `-`, `bitAnd:`, `bitOr:`, `bitXor:`) tests both tag words at its entry
+and, when both are SmallIntegers, computes the result in IR and returns it
+before the frame is validated or a control scope entered: like a primitive
+method without roots, that path reads only the receiver and `argv[0]`,
+allocates nothing and cannot unwind. It trusts the frame as such a method
+does: a malformed frame (no `argv`, a wrong `argc`, a thread that is not
+ready) is diagnosed by `st_aot_frame_validate` only on the ordinary path.
+Comparisons compare the tagged words (equal tags keep the payloads' order)
+and select `true` or `false`; `bitAnd:`/`bitOr:` combine the words,
+`bitXor:` restores the tag; `+` and `-` add the two 61-bit payloads
+as no-wrap 64-bit arithmetic (it cannot overflow) and take the fast result
+only when it lies in the SmallInteger range. Every other operand, and every
+out-of-range sum, continues in the method's ordinary path, whose runtime call
+keeps the canonical semantics (`lower_small_integer_intrinsic`).
+
+Failure paths are cold blocks (`anvil_block_set_cold`), which Anvil lays
+out of the hot path: send misses, invalid root frames, frame validation,
+control/closure/image/heap contract violations, the propagation of a
+pending non-local return or unwind, and a failed primitive's fallback to its
+Smalltalk method or contract failure.
+
 ## Managed-memory requirements
 
 Moving GC requires explicit Anvil support for safepoints, live-root stack maps,

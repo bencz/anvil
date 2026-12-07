@@ -46,6 +46,8 @@ static anvil_type_t *codegen_record_fail(mcc_codegen_t *cg,
 
 static anvil_type_t *codegen_record_type(mcc_codegen_t *cg, mcc_type_t *type)
 {
+    /* A qualified variant lowers as the record itself. */
+    type = mcc_type_canonical(type);
     if (type->anvil_lower_failed) {
         mcc_error(cg->mcc_ctx, "record type lowering previously failed");
         return NULL;

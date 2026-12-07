@@ -394,6 +394,7 @@ bool mcc_type_complete_struct(mcc_type_context_t *tctx, mcc_type_t *type,
     type->data.record.is_complete = true;
     type->size = total;
     type->align = max_align;
+    mcc_type_sync_variants(type);
     return true;
 }
 
@@ -444,12 +445,48 @@ bool mcc_type_complete_union(mcc_type_context_t *tctx, mcc_type_t *type,
     type->data.record.is_complete = true;
     type->size = total;
     type->align = max_align;
+    mcc_type_sync_variants(type);
     return true;
 }
 
 void mcc_type_complete_enum(mcc_type_t *type)
 {
     type->data.enumeration.is_complete = true;
+    mcc_type_sync_variants(type);
+}
+
+static bool type_has_identity(const mcc_type_t *type)
+{
+    return type->kind == TYPE_STRUCT || type->kind == TYPE_UNION || type->kind == TYPE_ENUM;
+}
+
+mcc_type_t *mcc_type_canonical(mcc_type_t *type)
+{
+    return type && type->canonical ? type->canonical : type;
+}
+
+/* A variant takes the type's state but keeps its own qualifiers and links;
+ * the codegen lowers the type itself, never a variant (its cache stays
+ * empty). */
+static void copy_into_variant(mcc_type_t *variant, const mcc_type_t *type)
+{
+    mcc_type_qual_t quals = variant->qualifiers;
+    mcc_type_t *next = variant->next_variant;
+    *variant = *type;
+    variant->qualifiers = quals;
+    variant->canonical = (mcc_type_t *)type;
+    variant->variants = NULL;
+    variant->next_variant = next;
+    variant->anvil_cached = NULL;
+    variant->anvil_body_lowered = false;
+    variant->anvil_lowering = false;
+    variant->anvil_lower_failed = false;
+}
+
+void mcc_type_sync_variants(mcc_type_t *type)
+{
+    for (mcc_type_t *variant = type ? type->variants : NULL; variant; variant = variant->next_variant)
+        copy_into_variant(variant, type);
 }
 
 /* Type qualifiers */
@@ -457,32 +494,25 @@ mcc_type_t *mcc_type_qualified(mcc_type_context_t *tctx, mcc_type_t *type, mcc_t
 {
     if (!tctx || !type) return NULL;
     if (type->qualifiers == quals) return type;
+    if (type_has_identity(type)) {
+        mcc_type_t *base = mcc_type_canonical(type);
+        if (base->qualifiers == quals) return base;
+        for (mcc_type_t *variant = base->variants; variant; variant = variant->next_variant)
+            if (variant->qualifiers == quals) return variant;
+        mcc_type_t *variant = mcc_alloc(tctx->ctx, sizeof(mcc_type_t));
+        if (!variant) return NULL;
+        variant->qualifiers = quals;
+        variant->next_variant = base->variants;
+        copy_into_variant(variant, base);
+        base->variants = variant;
+        return variant;
+    }
     
     mcc_type_t *qtype = mcc_alloc(tctx->ctx, sizeof(mcc_type_t));
     if (!qtype) return NULL;
     *qtype = *type;
     qtype->qualifiers = quals;
     return qtype;
-}
-
-mcc_type_t *mcc_type_unqualified(mcc_type_t *type)
-{
-    /* If already unqualified, return as-is. Otherwise we'd need a
-     * context to allocate a copy — callers that need the context
-     * should use mcc_type_qualified(tctx, type, QUAL_NONE) instead.
-     * To keep the old signature working safely, we only clear
-     * qualifiers on a type we know is a local copy (owned by the
-     * caller). The classic hazard — mutating the shared 'int'
-     * singleton — is defused because primitive singletons start out
-     * with QUAL_NONE anyway, so this early-return path matches them. */
-    if (type->qualifiers == QUAL_NONE) return type;
-
-    /* Stamp out the qualifiers. This assumes the caller holds the
-     * only reference to `type`; passing in a shared qualified instance
-     * would still mutate it — but the codebase uses this only after
-     * mcc_type_qualified produced a fresh copy. */
-    type->qualifiers = QUAL_NONE;
-    return type;
 }
 
 /* Type queries */
@@ -646,7 +676,7 @@ bool mcc_type_is_compatible(mcc_type_t *a, mcc_type_t *b)
         }
         case TYPE_STRUCT:
         case TYPE_UNION:
-            return a == b; /* Must be same type */
+            return mcc_type_canonical(a) == mcc_type_canonical(b); /* Must be same type */
         default:
             return a->is_unsigned == b->is_unsigned;
     }

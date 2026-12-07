@@ -6,9 +6,6 @@
 
 #define ST_VALUE_PAYLOAD_MASK ((UINT64_C(1) << 61) - UINT64_C(1))
 #define ST_VALUE_PAYLOAD_SIGN (UINT64_C(1) << 60)
-#define ST_SPECIAL_NIL UINT64_C(0)
-#define ST_SPECIAL_FALSE UINT64_C(1)
-#define ST_SPECIAL_TRUE UINT64_C(2)
 
 _Static_assert(sizeof(st_value_t) == 8, "StValue ABI requires 64 bits");
 _Static_assert(sizeof(uintptr_t) == 8,
@@ -46,7 +43,7 @@ _Static_assert((ST_HEADER_CLASS_MASK >> ST_HEADER_CLASS_SHIFT) ==
 
 static st_value_t special_value(uint64_t payload)
 {
-    return (payload << ST_VALUE_TAG_BITS) | ST_VALUE_TAG_SPECIAL;
+    return ST_VALUE_SPECIAL_WORD(payload);
 }
 
 static bool unicode_scalar_is_valid(uint32_t code_point)

@@ -696,6 +696,46 @@ MCC supports optimization levels:
 
 Optimizations are performed by ANVIL on the IR before code generation.
 
+### Facts MCC gives ANVIL
+
+ANVIL can only use what the IR states. MCC passes the C facts it knows:
+
+- **No-wrap arithmetic.** A signed `+`, `-` or `*` of `int` rank or wider
+  (compound assignments and increments included) is marked no-wrap
+  (`anvil_set_no_wrap`) unless `-fwrapv`; a pointer difference divides
+  exactly by the element size (`codegen_signed_arith`, `codegen_pointer_diff`).
+- **Read-only objects.** A `const`, non-volatile object with static storage,
+  at file scope or a block-scope `static`, and the string literal behind a
+  pointer in a static initializer are constant globals
+  (`anvil_global_set_constant`, `codegen_object_is_readonly`): targets place
+  them in read-only storage and the optimizer folds loads at constant offsets
+  from their initializers, `const` struct and union objects included (their
+  qualifiers live on a variant of the type, docs/TYPES.md). A struct or union
+  is copied unit by unit from and to its address (`codegen_copy_object`); a
+  global's address is a zero GEP of it (`codegen_object_address`), as for
+  `&global`.
+- **Library routine effects.** Unless `-fno-builtin`/`-ffreestanding`, an
+  external declaration of a standard routine with its standard shape (the
+  name is reserved, C11 7.1.3) gets the effects C fixes for it
+  (`library_routines` in `codegen.c`, `anvil_func_set_effects`): `abs`,
+  `fabs`, `floor`, `ceil`, `trunc`, `round`, `copysign`, `fmin`, `fmax` have
+  none; the other math routines (`sqrt`, `sin`, `exp`, `pow`, ...) only write
+  `errno`, which `-fno-math-errno` drops; the `<ctype.h>` classes read the
+  locale's tables (and may fault on an argument out of their range); `strlen`,
+  `strcmp`, `memcmp`, `strchr`, `strstr` and the other reading `<string.h>`
+  routines read memory and may fault on a bad pointer, and those returning a
+  pointer into their argument keep it captured. Load elimination keeps values across such calls and DCE drops an
+  unused call without effects. The `sqrt`/`sqrtf` instruction lowering
+  (`codegen_math_routine`) recognizes the routine through the same table.
+- **Paths that end the program.** After a call of a function that never
+  returns (declared `_Noreturn` in C11, or `exit`, `_Exit`, `quick_exit`,
+  `abort`, `longjmp`), the block is cold (`anvil_block_set_cold`,
+  `codegen_call_returns`): back ends lay it out after the rest of the
+  function. The NaN fallback of `sqrt` is cold too.
+
+`tests/exec/library_facts_c11.c`, `tests/exec/qualified_views_c23.c` and
+`tests/exec/const_records_c11.c` run these against clang.
+
 ### Debug-Friendly Optimization (-Og)
 
 The `-Og` level provides minimal IR cleanup without aggressive transformations:

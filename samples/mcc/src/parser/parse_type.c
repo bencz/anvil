@@ -588,7 +588,7 @@ mcc_type_t *parse_enum(mcc_parser_t *p)
         
         etype->data.enumeration.constants = constants;
         etype->data.enumeration.num_constants = num_constants;
-        etype->data.enumeration.is_complete = true;
+        mcc_type_complete_enum(etype);
     } else if (!tag) {
         mcc_error_at(p->ctx, loc, "anonymous enum must have a definition");
     }
@@ -599,6 +599,13 @@ mcc_type_t *parse_enum(mcc_parser_t *p)
 /* ============================================================
  * Type Specifier Parsing
  * ============================================================ */
+
+/* The qualifiers a struct, union or enum specifier takes from the
+ * specifiers around it (applied as a variant: the type itself is shared). */
+static mcc_type_qual_t specifier_qualifiers(bool is_const, bool is_volatile, bool is_atomic)
+{
+    return (is_const ? QUAL_CONST : QUAL_NONE) | (is_volatile ? QUAL_VOLATILE : QUAL_NONE) | (is_atomic ? QUAL_ATOMIC : QUAL_NONE);
+}
 
 mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
 {
@@ -644,7 +651,7 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
             case TOK__NORETURN:
                 if (!parse_has_noreturn(p)) {
                     mcc_error_at(p->ctx, p->peek->location,
-                        "'_Noreturn' semantics are not implemented by MCC");
+                        "'_Noreturn' requires C11 or later");
                 }
                 parse_advance(p);
                 is_noreturn = true;
@@ -666,12 +673,8 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
                 if (parse_match(p, TOK_LPAREN)) {
                     mcc_type_t *inner = parse_type_specifier(p);
                     parse_expect(p, TOK_RPAREN, ")");
-                    if (inner) {
-                        mcc_type_t *qinner = mcc_alloc(p->ctx, sizeof(mcc_type_t));
-                        *qinner = *inner;
-                        qinner->qualifiers |= QUAL_ATOMIC;
-                        return qinner;
-                    }
+                    if (inner)
+                        return mcc_type_qualified(p->types, inner, inner->qualifiers | QUAL_ATOMIC);
                 }
                 is_atomic = true;
                 continue;
@@ -784,40 +787,30 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
                 }
                 parse_expect(p, TOK_RPAREN, ")");
                 
+                if (!result_type)
+                    return NULL;
                 /* typeof_unqual removes qualifiers */
-                if (is_unqual && result_type &&
-                    result_type->kind != TYPE_TYPEOF_EXPR) {
-                    result_type->qualifiers = 0;
-                }
-                
-                /* Handle additional qualifiers */
-                if (is_const && result_type) result_type->qualifiers |= QUAL_CONST;
-                if (is_volatile && result_type) result_type->qualifiers |= QUAL_VOLATILE;
-                if (is_atomic && result_type) result_type->qualifiers |= QUAL_ATOMIC;
-                
+                mcc_type_qual_t quals = is_unqual && result_type->kind != TYPE_TYPEOF_EXPR
+                    ? QUAL_NONE : result_type->qualifiers;
+                quals |= specifier_qualifiers(is_const, is_volatile, is_atomic);
+                /* Another declaration shares the named type: qualify a copy
+                 * (a variant, for a struct, union or enum).  The deferred
+                 * typeof node is this declaration's own. */
+                if (result_type->kind == TYPE_TYPEOF_EXPR)
+                    result_type->qualifiers = quals;
+                else
+                    result_type = mcc_type_qualified(p->types, result_type, quals);
                 return result_type;
             }
             case TOK_STRUCT:
             case TOK_UNION: {
                 bool is_union = (p->peek->type == TOK_UNION);
                 mcc_type_t *stype = parse_struct_or_union(p, is_union);
-                
-                /* Handle qualifiers */
-                if (is_const) stype->qualifiers |= QUAL_CONST;
-                if (is_volatile) stype->qualifiers |= QUAL_VOLATILE;
-                if (is_atomic) stype->qualifiers |= QUAL_ATOMIC;
-                
-                return stype;
+                return stype ? mcc_type_qualified(p->types, stype, specifier_qualifiers(is_const, is_volatile, is_atomic)) : NULL;
             }
             case TOK_ENUM: {
                 mcc_type_t *etype = parse_enum(p);
-                
-                /* Handle qualifiers */
-                if (is_const) etype->qualifiers |= QUAL_CONST;
-                if (is_volatile) etype->qualifiers |= QUAL_VOLATILE;
-                if (is_atomic) etype->qualifiers |= QUAL_ATOMIC;
-                
-                return etype;
+                return etype ? mcc_type_qualified(p->types, etype, specifier_qualifiers(is_const, is_volatile, is_atomic)) : NULL;
             }
             default:
                 /* Check for typedef name */
@@ -828,10 +821,7 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
                             mcc_type_t *type = t->type;
                             
                             /* Handle qualifiers */
-                            mcc_type_qual_t added = QUAL_NONE;
-                            if (is_const) added |= QUAL_CONST;
-                            if (is_volatile) added |= QUAL_VOLATILE;
-                            if (is_atomic) added |= QUAL_ATOMIC;
+                            mcc_type_qual_t added = specifier_qualifiers(is_const, is_volatile, is_atomic);
                             if (added) type = mcc_type_qualified(
                                 p->types, type, type->qualifiers | added);
                             return type;

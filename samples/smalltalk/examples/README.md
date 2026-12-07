@@ -62,3 +62,10 @@ entrypoint contract and a from-scratch source example.
   toolchain as `hello`; the executable must produce no output and return exit
   status `42`. The `run` entrypoint executes all three closure paths before
   returning the result of the compiled escaping adder.
+- `integers` checks SmallInteger arithmetic, comparisons and bit operations
+  across the inline fast path and its fallbacks (results past the
+  SmallInteger range, non-integer arguments), then runs a recursive `fib:`
+  and two `whileTrue:` loops whose sums it checks. It prints
+  `SmallInteger arithmetic and comparisons: PASS` and exits with status `0`,
+  or with the number of the first failing check. Its instruction count is the
+  measure of send-heavy integer code.

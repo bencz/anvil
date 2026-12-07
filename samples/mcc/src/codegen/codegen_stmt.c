@@ -126,8 +126,8 @@ void codegen_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
                     cg->anvil_mod, symbol, type, ANVIL_LINK_INTERNAL);
                 anvil_value_t *constant = codegen_const_initializer(
                     cg, var_type, stmt->data.var_decl.init);
-                if (!storage || !constant ||
-                    !anvil_global_set_initializer(storage, constant)) {
+                if (!storage || !constant || !anvil_global_set_initializer(storage, constant) ||
+                    (codegen_object_is_readonly(var_type) && !anvil_global_set_constant(storage, true))) {
                     mcc_error_at(cg->mcc_ctx, stmt->location,
                                  "cannot emit static local '%s'",
                                  stmt->data.var_decl.name);

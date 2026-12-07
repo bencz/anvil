@@ -172,6 +172,7 @@ static anvil_func_t *build_dispatcher(anvil_ctx_t *ctx,
     anvil_value_t *slot = anvil_func_get_param(dispatcher, 1);
     anvil_block_t *hit = anvil_block_create(dispatcher, "dispatch.hit");
     anvil_block_t *miss_block = anvil_block_create(dispatcher, "dispatch.miss");
+    anvil_block_set_cold(miss_block, true);
     anvil_value_t *method_count = anvil_const_u32(
         ctx, ST_DISPATCH_METHOD_COUNT);
     anvil_value_t *in_range = method_count

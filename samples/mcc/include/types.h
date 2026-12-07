@@ -165,6 +165,15 @@ struct mcc_type {
     /* For type caching */
     struct mcc_type *next;
 
+    /* A struct or union type is one object, compared by identity, and an
+     * enum type one object for the declarations naming it; a qualified one
+     * (`const struct s`) is a variant of it: a copy that names the type in
+     * `canonical` and that the type keeps current (its `variants` list,
+     * mcc_type_sync_variants) as its definition goes on. */
+    struct mcc_type *canonical;
+    struct mcc_type *variants;
+    struct mcc_type *next_variant;
+
     /* Codegen-side cache: the Anvil type derived from this mcc_type_t.
      * Opaque to the type system; only codegen_type() populates/reads it.
      * Avoids recomputing struct field layouts on every access. */
@@ -261,7 +270,12 @@ void mcc_type_complete_enum(mcc_type_t *type);
 
 /* Type qualifiers */
 mcc_type_t *mcc_type_qualified(mcc_type_context_t *tctx, mcc_type_t *type, mcc_type_qual_t quals);
-mcc_type_t *mcc_type_unqualified(mcc_type_t *type);
+/* The struct, union or enum type a qualified variant names (the type
+ * itself otherwise). */
+mcc_type_t *mcc_type_canonical(mcc_type_t *type);
+/* Copies a struct, union or enum type's current definition into its
+ * qualified variants (after each change to it). */
+void mcc_type_sync_variants(mcc_type_t *type);
 
 /* Type queries */
 bool mcc_type_is_void(mcc_type_t *type);

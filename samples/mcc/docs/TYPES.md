@@ -60,6 +60,20 @@ typedef enum {
 } mcc_type_qual_t;
 ```
 
+`mcc_type_qualified` returns a type with other qualifiers, never changing
+the type it is given (`typeof_unqual` included). A primitive, pointer or
+array type is copied. A struct or union type is one object compared by
+identity (`mcc_type_is_compatible` compares `mcc_type_canonical`), and an
+enum type is one object for the declarations that name it, so a qualified
+one (`const struct s`, `const enum e`) is a *variant*:
+a copy naming the type in `canonical`, one per set of qualifiers, which the
+type keeps in its `variants` list and brings up to date after every change
+(`mcc_type_sync_variants`, called when a record or enum is completed and
+when its enumeration constants are declared). A `const struct s *` declared
+before `struct s` is defined thus sees the full layout once it is, and a
+`const` declaration never makes other objects of the type read-only. The
+codegen lowers a variant as its type (`codegen_record_type`).
+
 ## Type Structure
 
 ```c
@@ -120,6 +134,9 @@ struct mcc_type {
     } data;
 
     struct mcc_type *next;       /* For the dedup type cache */
+    struct mcc_type *canonical;  /* A qualified struct/union/enum variant: its type */
+    struct mcc_type *variants;   /* A struct/union/enum type: its qualified variants */
+    struct mcc_type *next_variant;
     void *anvil_cached;          /* Codegen-side cache of the derived Anvil type */
 };
 ```
@@ -249,7 +266,8 @@ void mcc_type_complete_enum(mcc_type_t *type);
 
 /* Qualifiers */
 mcc_type_t *mcc_type_qualified(mcc_type_context_t *types, mcc_type_t *type, mcc_type_qual_t quals);
-mcc_type_t *mcc_type_unqualified(mcc_type_t *type);
+mcc_type_t *mcc_type_canonical(mcc_type_t *type);
+void mcc_type_sync_variants(mcc_type_t *type);
 ```
 
 ### Type Predicates

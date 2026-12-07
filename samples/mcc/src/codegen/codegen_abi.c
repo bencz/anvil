@@ -168,6 +168,8 @@ static anvil_type_t *object_unit(mcc_codegen_t *cg, mcc_type_t *type, size_t *wi
 
 bool codegen_copy_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *source, anvil_value_t *destination, const anvil_memory_access_t *access)
 {
+    source = codegen_object_address(cg, type, source);
+    destination = codegen_object_address(cg, type, destination);
     if (!source || !destination)
         return false;
 
@@ -185,6 +187,7 @@ static bool zero_unit(mcc_codegen_t *cg, anvil_type_t *unit, anvil_value_t *inde
 
 bool codegen_zero_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *destination)
 {
+    destination = codegen_object_address(cg, type, destination);
     if (!destination)
         return false;
 

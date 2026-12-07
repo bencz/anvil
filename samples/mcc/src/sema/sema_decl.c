@@ -60,6 +60,8 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
     decl->data.func_decl.symbol = sym;
     if (sym && decl->data.func_decl.is_static)
         sym->storage = STORAGE_STATIC;
+    if (sym && decl->data.func_decl.is_noreturn)
+        sym->is_noreturn = true;
     
     if (sym && decl->data.func_decl.is_definition) {
         if (sym->is_defined) {
@@ -125,9 +127,11 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
  * typedef name, a later typedef of it) does not declare them again. */
 static void declare_enum_constants(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t location)
 {
+    type = mcc_type_canonical(type);
     if (!type || type->kind != TYPE_ENUM || !type->data.enumeration.is_complete || type->data.enumeration.constants_declared)
         return;
     type->data.enumeration.constants_declared = true;
+    mcc_type_sync_variants(type);
     mcc_type_t *int_type = mcc_type_int(sema->types);
     for (mcc_enum_const_t *c = type->data.enumeration.constants; c; c = c->next) {
         mcc_symbol_t *sym = mcc_symtab_define(sema->symtab, c->name, SYM_ENUM_CONST, int_type, location);

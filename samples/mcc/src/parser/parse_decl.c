@@ -547,6 +547,9 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
         return func;
     }
     
-    /* Variable/typedef declaration */
+    /* Variable/typedef declaration; a function specifier belongs only to
+     * a function (C11 6.7.4p2). */
+    if (base_type->is_noreturn && decl_type->kind != TYPE_FUNCTION)
+        mcc_error_at(p->ctx, loc, "'_Noreturn' applies only to functions");
     return parse_variable_decl_with_attrs(p, base_type, decl_type, name, storage, is_typedef, loc, attrs);
 }

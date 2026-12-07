@@ -387,8 +387,8 @@ When working with MCC code:
 - **Enum Constants**: Proper storage of enum constant names and values
 - **_Generic (C11)**: Full parsing with AST storage for type associations
 - **_Static_assert (C11)**: Support in structs and at file scope
-- **C11 subset**: `_Alignof`, `_Generic`, `_Static_assert`, and anonymous record members
-- **Explicit rejection**: `_Alignas`, `_Atomic`, `_Thread_local`, `_Noreturn`, and C23 attributes are diagnosed until their semantics/lowering exist
+- **C11 subset**: `_Alignof`, `_Generic`, `_Static_assert`, `_Noreturn` (the path to a call of such a function is cold), and anonymous record members
+- **Explicit rejection**: `_Alignas`, `_Atomic`, `_Thread_local`, and C23 attributes are diagnosed until their semantics/lowering exist
 - **C23 typeof**: `typeof` and `typeof_unqual` type specifiers
 - **C23 Literals**: Binary literals (`0b1010`) and digit separators (`1'000'000`)
 - **Multiple Variable Declarations**: Full support for `int a, b, c;` with `AST_DECL_LIST` node

@@ -63,6 +63,22 @@ extern float ceilf(float x);
 extern float fabsf(float x);
 extern float floorf(float x);
 extern float fmodf(float x, float y);
+
+/* C99 additions */
+extern double exp2(double x);
+extern double log2(double x);
+extern double cbrt(double x);
+extern double hypot(double x, double y);
+extern double trunc(double x);
+extern float truncf(float x);
+extern double round(double x);
+extern float roundf(float x);
+extern double copysign(double x, double y);
+extern float copysignf(float x, float y);
+extern double fmin(double x, double y);
+extern float fminf(float x, float y);
+extern double fmax(double x, double y);
+extern float fmaxf(float x, float y);
 #endif
 
 #endif /* _MATH_H */

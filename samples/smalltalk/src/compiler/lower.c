@@ -1426,7 +1426,7 @@ static bool clear_scratch_roots(lowerer_t *lowerer, uint32_t first,
                                 uint32_t count)
 {
     anvil_value_t *nil_value = anvil_const_u64(
-        lowerer->ctx, ST_VALUE_TAG_SPECIAL);
+        lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL));
     if (nil_value == NULL) return false;
     for (uint32_t index = 0u; index < count; index++) {
         if (!root_store(lowerer,
@@ -1477,6 +1477,7 @@ static bool control_status_or_abort(lowerer_t *lowerer,
         anvil_const_u32(lowerer->ctx, ST_CONTROL_OK), stem) : NULL;
     anvil_block_t *valid = control_block_create(lowerer, "control.valid");
     anvil_block_t *fatal = control_block_create(lowerer, "control.fatal");
+    anvil_block_set_cold(fatal, true);
     if (!ok || !valid || !fatal
             || !anvil_build_br_cond(lowerer->ctx, ok, valid, fatal)
             || !anvil_set_insert_point(lowerer->ctx, fatal))
@@ -1500,6 +1501,12 @@ static bool emit_control_return(lowerer_t *lowerer, anvil_value_t *value)
         && anvil_build_store(lowerer->ctx, value,
                              lowerer->control_return_address)
         && anvil_build_br(lowerer->ctx, lowerer->control_epilogue);
+}
+
+static bool emit_method_return(lowerer_t *lowerer, anvil_value_t *value)
+{
+    return lowerer->control_scope ? emit_control_return(lowerer, value)
+                                  : anvil_build_ret(lowerer->ctx, value);
 }
 
 static bool check_control_pending(lowerer_t *lowerer,
@@ -1537,6 +1544,8 @@ static bool check_control_pending(lowerer_t *lowerer,
         "control.is.pending") : NULL;
     propagate = control_block_create(lowerer, "control.propagate");
     continuation = control_block_create(lowerer, "control.continue");
+    /* A pending non-local return or unwind is the rare way out of a send. */
+    anvil_block_set_cold(propagate, true);
     if (!is_pending || !propagate || !continuation
             || !anvil_build_br_cond(lowerer->ctx, is_pending,
                                     propagate, continuation)
@@ -1562,7 +1571,7 @@ static lowered_value_t lower_inline_block(lowerer_t *lowerer,
                                           const st_ast_node_t *block)
 {
     lowered_value_t result = normal_value(anvil_const_u64(
-        lowerer->ctx, ST_VALUE_TAG_SPECIAL));
+        lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL)));
     if (result.value == NULL) return failed_value();
     for (size_t index = 0u; index < block->as.block.expressions.count; index++) {
         result = lower_expression(lowerer,
@@ -1589,8 +1598,7 @@ static lowered_value_t lower_boolean_send(lowerer_t *lowerer,
     }
 
     anvil_value_t *true_value = anvil_const_u64(
-        lowerer->ctx, (UINT64_C(2) << ST_VALUE_TAG_BITS)
-                    | ST_VALUE_TAG_SPECIAL);
+        lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_TRUE));
     anvil_value_t *condition = true_value
         ? anvil_build_cmp_eq(lowerer->ctx, receiver, true_value,
                              "boolean.is.true") : NULL;
@@ -1611,7 +1619,7 @@ static lowered_value_t lower_boolean_send(lowerer_t *lowerer,
     }
     lowered_value_t then_value = then_ast
         ? lower_inline_block(lowerer, then_ast)
-        : normal_value(anvil_const_u64(lowerer->ctx, ST_VALUE_TAG_SPECIAL));
+        : normal_value(anvil_const_u64(lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL)));
     anvil_block_t *then_end = anvil_get_insert_block(lowerer->ctx);
     if ((!then_value.terminated && then_value.value == NULL)
             || lowerer->result->status != ST_LOWER_OK) {
@@ -1625,7 +1633,7 @@ static lowered_value_t lower_boolean_send(lowerer_t *lowerer,
     }
     lowered_value_t else_value = else_ast
         ? lower_inline_block(lowerer, else_ast)
-        : normal_value(anvil_const_u64(lowerer->ctx, ST_VALUE_TAG_SPECIAL));
+        : normal_value(anvil_const_u64(lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL)));
     anvil_block_t *else_end = anvil_get_insert_block(lowerer->ctx);
     if ((!else_value.terminated && else_value.value == NULL)
             || lowerer->result->status != ST_LOWER_OK) {
@@ -1835,6 +1843,7 @@ static lowered_value_t lower_general_send(
         lowerer, send_ordinal, "hit");
     anvil_block_t *miss = send_block_create(
         lowerer, send_ordinal, "miss");
+    anvil_block_set_cold(miss, true);
     if (!resolved || !hit || !miss
             || !anvil_build_br_cond(lowerer->ctx, resolved, hit, miss)) {
         fail_ir(lowerer, message);
@@ -1929,6 +1938,7 @@ static lowered_value_t lower_general_send(
         lowerer, send_ordinal, "roots.valid");
     anvil_block_t *roots_invalid = send_block_create(
         lowerer, send_ordinal, "roots.invalid");
+    anvil_block_set_cold(roots_invalid, true);
     if (!roots_ready || !roots_valid || !roots_invalid
             || !anvil_build_br_cond(lowerer->ctx, roots_ready,
                                     roots_valid, roots_invalid)
@@ -2074,6 +2084,7 @@ static lowered_value_t lower_image_load(
     anvil_block_t *fatal = fatal_length > 0
             && (size_t)fatal_length < sizeof(fatal_name)
         ? anvil_block_create(lowerer->function, fatal_name) : NULL;
+    anvil_block_set_cold(fatal, true);
     if (!ok || !valid || !fatal
             || !anvil_build_br_cond(lowerer->ctx, ok, valid, fatal)
             || !anvil_set_insert_point(lowerer->ctx, fatal)) {
@@ -2226,6 +2237,7 @@ static lowered_value_t lower_instance_variable_access(
             && (size_t)failure_length < sizeof(failure_name)
         ? anvil_block_create(lowerer->function, failure_name)
         : NULL;
+    anvil_block_set_cold(failure, true);
     if (succeeded == NULL || success == NULL || failure == NULL
             || !anvil_build_br_cond(
                 lowerer->ctx, succeeded, success, failure)
@@ -2352,6 +2364,7 @@ static bool closure_status_or_abort(lowerer_t *lowerer,
         anvil_const_u32(lowerer->ctx, ST_AOT_CLOSURE_OK), stem) : NULL;
     anvil_block_t *valid = control_block_create(lowerer, "closure.valid");
     anvil_block_t *fatal = control_block_create(lowerer, "closure.fatal");
+    anvil_block_set_cold(fatal, true);
     if (!ok || !valid || !fatal
             || !anvil_build_br_cond(lowerer->ctx, ok, valid, fatal)
             || !anvil_set_insert_point(lowerer->ctx, fatal)
@@ -2394,7 +2407,7 @@ static lowered_value_t lower_escaping_block(lowerer_t *lowerer,
     uint32_t base = saved_depth;
     lowerer->scratch_depth += scratch_count;
     anvil_value_t *nil = anvil_const_u64(
-        lowerer->ctx, ST_VALUE_TAG_SPECIAL);
+        lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL));
     if (!nil || !root_store(lowerer, lowerer->scratch_root_offset + base,
                             lowerer->self)) {
         fail_ir(lowerer, block);
@@ -2584,6 +2597,7 @@ static lowered_value_t lower_direct_closure_call(
         lowerer, "closure.capacity.valid");
     anvil_block_t *capacity_fatal = control_block_create(
         lowerer, "closure.capacity.fatal");
+    anvil_block_set_cold(capacity_fatal, true);
     if (!code || !method || !home || !capacity_ok || !capacity_valid
             || !capacity_fatal
             || !anvil_build_br_cond(lowerer->ctx, capacity_ok,
@@ -2634,7 +2648,7 @@ static lowered_value_t lower_direct_closure_call(
                     ? load_root(lowerer,
                         lowerer->scratch_root_offset + base + index,
                         "closure.child.argument")
-                    : anvil_const_u64(lowerer->ctx, ST_VALUE_TAG_SPECIAL);
+                    : anvil_const_u64(lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL));
             if (!address || !initial
                     || !anvil_build_store(lowerer->ctx, initial, address)) {
                 fail_ir(lowerer, message);
@@ -2726,13 +2740,13 @@ static lowered_value_t lower_value(lowerer_t *lowerer,
     case ST_AST_VARIABLE:
         return lower_variable(lowerer, node);
     case ST_AST_NIL:
-        encoded = ST_VALUE_TAG_SPECIAL;
+        encoded = ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL);
         break;
     case ST_AST_FALSE:
-        encoded = (UINT64_C(1) << ST_VALUE_TAG_BITS) | ST_VALUE_TAG_SPECIAL;
+        encoded = ST_VALUE_SPECIAL_WORD(ST_SPECIAL_FALSE);
         break;
     case ST_AST_TRUE:
-        encoded = (UINT64_C(2) << ST_VALUE_TAG_BITS) | ST_VALUE_TAG_SPECIAL;
+        encoded = ST_VALUE_SPECIAL_WORD(ST_SPECIAL_TRUE);
         break;
     case ST_AST_INTEGER:
         if (!parse_small_integer(node, &encoded)) return failed_value();
@@ -2917,9 +2931,7 @@ finish_cascade:
             return terminated_value();
         }
         if (return_info->kind != ST_SEMA_RETURN_LOCAL_METHOD
-                || !(lowerer->control_scope
-                     ? emit_control_return(lowerer, result.value)
-                     : anvil_build_ret(lowerer->ctx, result.value))) {
+                || !emit_method_return(lowerer, result.value)) {
             fail_ir(lowerer, expression);
             return failed_value();
         }
@@ -3361,7 +3373,7 @@ static bool setup_control_scope(lowerer_t *lowerer)
     if (lowerer->required_root_capacity != 0u
             && !root_store(
                 lowerer, lowerer->control_return_root,
-                anvil_const_u64(lowerer->ctx, ST_VALUE_TAG_SPECIAL)))
+                anvil_const_u64(lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL))))
         return false;
     lowerer->control_scope_storage = scope;
     lowerer->control_return_address = return_address;
@@ -3424,6 +3436,7 @@ static bool validate_block_frame(lowerer_t *lowerer, uint32_t capacity,
         lowerer, "block.frame.valid");
     anvil_block_t *fatal_block = control_block_create(
         lowerer, "block.frame.fatal");
+    anvil_block_set_cold(fatal_block, true);
     if (!valid || !valid_block || !fatal_block
             || !anvil_build_br_cond(lowerer->ctx, valid, valid_block,
                                     fatal_block)
@@ -3448,7 +3461,7 @@ static bool validate_block_frame(lowerer_t *lowerer, uint32_t capacity,
     }
     lowerer->closure = frame_field(
         lowerer, ST_FRAME_RECEIVER_FIELD, lowerer->u64, "block.closure");
-    lowerer->self = anvil_const_u64(lowerer->ctx, ST_VALUE_TAG_SPECIAL);
+    lowerer->self = anvil_const_u64(lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL));
     if (!lowerer->closure || !lowerer->self) return false;
     if (capacity != 0u) {
         lowerer->roots = frame_field(
@@ -3509,7 +3522,7 @@ static bool build_escaping_block_function(lowerer_t *factory,
         return false;
     }
     lowered_value_t value = normal_value(anvil_const_u64(
-        block.ctx, ST_VALUE_TAG_SPECIAL));
+        block.ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL)));
     bool terminated = false;
     for (size_t index = 0u;
          index < factory->current_block->as.block.expressions.count;
@@ -3525,9 +3538,7 @@ static bool build_escaping_block_function(lowerer_t *factory,
         }
     }
     if (!terminated && (!value.value
-            || !(block.control_scope
-                ? emit_control_return(&block, value.value)
-                : anvil_build_ret(block.ctx, value.value))))
+            || !emit_method_return(&block, value.value)))
         return false;
     if (block.control_scope && !finish_control_epilogue(&block)) {
         return false;
@@ -3540,6 +3551,173 @@ static bool build_escaping_block_function(lowerer_t *factory,
     factory->next_heap_access = block.next_heap_access;
     factory->block_artifact->function = block.function;
     return true;
+}
+
+static bool small_integer_intrinsic_is_inline(uint32_t intrinsic)
+{
+    switch (intrinsic) {
+    case ST_INTRINSIC_INT_EQUALS:
+    case ST_INTRINSIC_INT_NOT_EQUALS:
+    case ST_INTRINSIC_INT_LESS_THAN:
+    case ST_INTRINSIC_INT_LESS_EQUALS:
+    case ST_INTRINSIC_INT_GREATER_THAN:
+    case ST_INTRINSIC_INT_GREATER_EQUALS:
+    case ST_INTRINSIC_INT_ADD:
+    case ST_INTRINSIC_INT_SUBTRACT:
+    case ST_INTRINSIC_INT_BIT_AND:
+    case ST_INTRINSIC_INT_BIT_OR:
+    case ST_INTRINSIC_INT_BIT_XOR:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* A binary SmallInteger intrinsic of st_core_primitive_execute whose
+ * receiver and argument are both SmallIntegers computes its result at the
+ * method's entry and returns it, before the frame is validated or a control
+ * scope entered: like a primitive method without roots, it reads only the
+ * receiver and its argument, allocates nothing and cannot unwind.  Every
+ * other operand, and a sum or difference outside the SmallInteger range,
+ * continues in the method's ordinary path, whose runtime call keeps the
+ * canonical semantics.  False when the IR builder fails. */
+static bool lower_small_integer_intrinsic(lowerer_t *lowerer)
+{
+    anvil_ctx_t *ctx = lowerer->ctx;
+    uint32_t intrinsic = lowerer->primitive_binding
+        ? lowerer->primitive_binding->primitive->intrinsic_id : 0u;
+    if (!lowerer->primitive_binding || lowerer->heap_primitive
+            || lowerer->runtime_symbol_primitive
+            || lowerer->graph_method->node->as.method.arguments.count != 1u
+            || !small_integer_intrinsic_is_inline(intrinsic))
+        return true;
+
+    anvil_type_t *i64 = anvil_type_i64(ctx);
+    lowerer->frame = anvil_func_get_param(lowerer->function, 0u);
+    anvil_value_t *receiver = lowerer->frame ? frame_field(
+        lowerer, ST_FRAME_RECEIVER_FIELD, lowerer->u64, "primitive.receiver")
+        : NULL;
+    anvil_value_t *arguments = receiver ? frame_field(
+        lowerer, ST_FRAME_ARGV_FIELD, lowerer->value_ptr, "primitive.argv")
+        : NULL;
+    anvil_value_t *tag = anvil_const_u64(ctx, ST_VALUE_TAG_SMALL_INTEGER);
+    anvil_value_t *argument = arguments ? anvil_build_load(
+        ctx, lowerer->u64, arguments, "primitive.argument") : NULL;
+    anvil_value_t *receiver_bits = argument
+        ? anvil_build_xor(ctx, receiver, tag, "primitive.receiver.tag") : NULL;
+    anvil_value_t *argument_bits = receiver_bits
+        ? anvil_build_xor(ctx, argument, tag, "primitive.argument.tag") : NULL;
+    anvil_value_t *either = argument_bits
+        ? anvil_build_or(ctx, receiver_bits, argument_bits, "primitive.tags")
+        : NULL;
+    anvil_value_t *tags = either ? anvil_build_and(
+        ctx, either, anvil_const_u64(ctx, ST_VALUE_TAG_MASK),
+        "primitive.tag.bits") : NULL;
+    anvil_value_t *both_small = tags ? anvil_build_cmp_eq(
+        ctx, tags, anvil_const_u64(ctx, 0u), "primitive.small.operands")
+        : NULL;
+    anvil_block_t *fast = anvil_block_create(lowerer->function,
+                                             "primitive.small");
+    anvil_block_t *slow = anvil_block_create(lowerer->function,
+                                             "primitive.general");
+    if (!both_small || !fast || !slow
+            || !anvil_build_br_cond(ctx, both_small, fast, slow)
+            || !anvil_set_insert_point(ctx, fast))
+        return false;
+
+    anvil_value_t *left = anvil_build_bitcast(ctx, receiver, i64,
+                                              "primitive.left");
+    anvil_value_t *right = left ? anvil_build_bitcast(
+        ctx, argument, i64, "primitive.right") : NULL;
+    anvil_value_t *condition = NULL;
+    anvil_value_t *value = NULL;
+    if (!right) return false;
+    switch (intrinsic) {
+    case ST_INTRINSIC_INT_EQUALS:
+        condition = anvil_build_cmp_eq(ctx, left, right, "primitive.eq");
+        break;
+    case ST_INTRINSIC_INT_NOT_EQUALS:
+        condition = anvil_build_cmp_ne(ctx, left, right, "primitive.ne");
+        break;
+    /* Equal tags below the payload keep the payloads' order. */
+    case ST_INTRINSIC_INT_LESS_THAN:
+        condition = anvil_build_cmp_lt(ctx, left, right, "primitive.lt");
+        break;
+    case ST_INTRINSIC_INT_LESS_EQUALS:
+        condition = anvil_build_cmp_le(ctx, left, right, "primitive.le");
+        break;
+    case ST_INTRINSIC_INT_GREATER_THAN:
+        condition = anvil_build_cmp_gt(ctx, left, right, "primitive.gt");
+        break;
+    case ST_INTRINSIC_INT_GREATER_EQUALS:
+        condition = anvil_build_cmp_ge(ctx, left, right, "primitive.ge");
+        break;
+    /* Bitwise operations of two tagged words act on the payloads; AND and
+     * OR keep the tag, XOR clears it. */
+    case ST_INTRINSIC_INT_BIT_AND:
+        value = anvil_build_and(ctx, receiver, argument, "primitive.and");
+        break;
+    case ST_INTRINSIC_INT_BIT_OR:
+        value = anvil_build_or(ctx, receiver, argument, "primitive.or");
+        break;
+    case ST_INTRINSIC_INT_BIT_XOR: {
+        anvil_value_t *bits = anvil_build_xor(ctx, receiver, argument,
+                                              "primitive.xor.bits");
+        value = bits ? anvil_build_or(ctx, bits, tag, "primitive.xor") : NULL;
+        break;
+    }
+    default: {
+        /* Two 61-bit payloads add or subtract exactly in 64 bits. */
+        anvil_value_t *shift = anvil_const_i64(ctx, ST_VALUE_TAG_BITS);
+        anvil_value_t *left_payload = anvil_build_sar(
+            ctx, left, shift, "primitive.left.payload");
+        anvil_value_t *right_payload = left_payload ? anvil_build_sar(
+            ctx, right, shift, "primitive.right.payload") : NULL;
+        anvil_value_t *exact = right_payload
+            ? (intrinsic == ST_INTRINSIC_INT_ADD
+                ? anvil_build_add(ctx, left_payload, right_payload,
+                                  "primitive.sum")
+                : anvil_build_sub(ctx, left_payload, right_payload,
+                                  "primitive.difference"))
+            : NULL;
+        anvil_value_t *offset = exact && anvil_set_no_wrap(exact, true)
+            ? anvil_build_sub(ctx, exact,
+                              anvil_const_i64(ctx, ST_SMALL_INTEGER_MIN),
+                              "primitive.range.offset")
+            : NULL;
+        anvil_value_t *unsigned_offset = offset
+            && anvil_set_no_wrap(offset, true)
+            ? anvil_build_bitcast(ctx, offset, lowerer->u64,
+                                  "primitive.range.position")
+            : NULL;
+        anvil_value_t *in_range = unsigned_offset ? anvil_build_cmp_ule(
+            ctx, unsigned_offset,
+            anvil_const_u64(ctx, (uint64_t)ST_SMALL_INTEGER_MAX
+                                     - (uint64_t)ST_SMALL_INTEGER_MIN),
+            "primitive.in.range") : NULL;
+        anvil_block_t *fits = anvil_block_create(lowerer->function,
+                                                 "primitive.small.result");
+        if (!in_range || !fits
+                || !anvil_build_br_cond(ctx, in_range, fits, slow)
+                || !anvil_set_insert_point(ctx, fits))
+            return false;
+        anvil_value_t *shifted = anvil_build_shl(ctx, exact, shift,
+                                                 "primitive.shifted");
+        anvil_value_t *bits = shifted ? anvil_build_bitcast(
+            ctx, shifted, lowerer->u64, "primitive.result.bits") : NULL;
+        value = bits ? anvil_build_or(ctx, bits, tag, "primitive.integer")
+                     : NULL;
+        break;
+    }
+    }
+    if (condition)
+        value = anvil_build_select(
+            ctx, condition,
+            anvil_const_u64(ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_TRUE)),
+            anvil_const_u64(ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_FALSE)),
+            "primitive.boolean");
+    return value != NULL && anvil_build_ret(ctx, value)
+        && anvil_set_insert_point(ctx, slow);
 }
 
 static bool lower_primitive_prologue(lowerer_t *lowerer)
@@ -3623,6 +3801,9 @@ static bool lower_primitive_prologue(lowerer_t *lowerer)
     anvil_block_t *failure = anvil_block_create(
         lowerer->function, primitive->failure_policy == ST_PRIMITIVE_FALL_THROUGH
             ? "primitive.fallthrough" : "primitive.contract.failure");
+    /* A primitive that fails, falling back to its method or a contract
+     * failure, is the rare path. */
+    anvil_block_set_cold(failure, true);
     if (!succeeded || !success || !failure
             || !anvil_build_br_cond(lowerer->ctx, succeeded, success, failure)
             || !anvil_set_insert_point(lowerer->ctx, success))
@@ -3630,9 +3811,7 @@ static bool lower_primitive_prologue(lowerer_t *lowerer)
     anvil_value_t *value = anvil_build_load(
         lowerer->ctx, lowerer->u64, result_address, "primitive.result");
     if (!value
-            || !(lowerer->control_scope
-                ? emit_control_return(lowerer, value)
-                : anvil_build_ret(lowerer->ctx, value))
+            || !emit_method_return(lowerer, value)
             || !anvil_set_insert_point(lowerer->ctx, failure))
         return false;
     if (primitive->failure_policy == ST_PRIMITIVE_FALL_THROUGH) return true;
@@ -3732,6 +3911,7 @@ static bool validate_entry_frame(lowerer_t *lowerer)
         lowerer->function, "frame.valid");
     anvil_block_t *invalid_block = anvil_block_create(
         lowerer->function, "frame.invalid");
+    anvil_block_set_cold(invalid_block, true);
     if (!valid || !valid_block || !invalid_block
             || !anvil_build_br_cond(lowerer->ctx, valid, valid_block,
                                     invalid_block)
@@ -3740,7 +3920,7 @@ static bool validate_entry_frame(lowerer_t *lowerer)
     anvil_value_t *failure_arguments[] = {
         lowerer->frame,
         anvil_const_null(lowerer->ctx, lowerer->send_site_ptr),
-        anvil_const_u64(lowerer->ctx, ST_VALUE_TAG_SPECIAL),
+        anvil_const_u64(lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL)),
         anvil_const_null(lowerer->ctx, lowerer->value_ptr),
         anvil_const_u32(lowerer->ctx, 0u),
         status
@@ -3766,7 +3946,7 @@ static bool initialize_bindings(lowerer_t *lowerer)
 {
     anvil_value_t *argv = NULL;
     anvil_value_t *nil = anvil_const_u64(
-        lowerer->ctx, ST_VALUE_TAG_SPECIAL);
+        lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL));
     st_sema_scope_id_t active_scope = lowerer->current_block_info
         ? lowerer->current_block_info->scope
         : (lowerer->sema->scope_count != 0u ? 0u : ST_SEMA_INVALID_ID);
@@ -4433,6 +4613,7 @@ st_lower_status_t st_lower_method(
     if (lowerer.function == NULL
             || !anvil_set_insert_point(ctx,
                                        anvil_func_get_entry(lowerer.function))
+            || !lower_small_integer_intrinsic(&lowerer)
             || !validate_entry_frame(&lowerer)
             || !initialize_bindings(&lowerer)
             || (control_scope && !setup_control_scope(&lowerer))) {
@@ -4465,9 +4646,7 @@ st_lower_status_t st_lower_method(
         }
     }
     if (!terminated
-            && !(control_scope
-                ? emit_control_return(&lowerer, lowerer.self)
-                : anvil_build_ret(ctx, lowerer.self))) {
+            && !emit_method_return(&lowerer, lowerer.self)) {
         fail_ir(&lowerer, body);
         goto done;
     }

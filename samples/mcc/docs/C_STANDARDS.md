@@ -9,7 +9,7 @@ ANVIL IR lowering and a regression exist.
 |---|---|
 | `c89`, `c90` | MCC baseline declarations, expressions, control flow, records, pointers, arrays and core preprocessing |
 | `c99` | Selected tested features including `long long`, `_Bool`, mixed/for declarations, VLAs, line comments and variadic macros |
-| `c11`, `c17` | `_Alignof`, `_Static_assert` with a message, `_Generic`, anonymous struct/union members |
+| `c11`, `c17` | `_Alignof`, `_Static_assert` with a message, `_Generic`, anonymous struct/union members, `_Noreturn` (a call of such a function makes its path cold) |
 | `c23` | `nullptr`, `typeof`, `typeof_unqual`, `bool`/`true`/`false`, binary literals, digit separators, `#elifdef`, `#elifndef`, `__VA_OPT__` |
 | `gnu89`, `gnu99`, `gnu11` | `typeof`, statement expressions, case ranges, zero-length arrays and line comments on top of the corresponding subset |
 
@@ -19,8 +19,8 @@ Accepted aliases are `c2x`, `c18`, `gnu90`, `gnu9x` and `gnu1x`.
 
 The following are rejected or diagnosed, rather than parsed and discarded:
 
-- C11 alignment specifiers (`_Alignas`/`alignas`), atomics, thread-local
-  storage and noreturn semantics;
+- C11 alignment specifiers (`_Alignas`/`alignas`), atomics and thread-local
+  storage;
 - C99 complex and imaginary arithmetic;
 - bit-fields and ABI-compatible `long double`;
 - `sizeof` on a VLA (retaining the declaration-time evaluated bound is not

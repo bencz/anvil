@@ -51,14 +51,11 @@ mcc_type_t *sema_resolve_type(mcc_sema_t *sema, mcc_type_t *type)
         mcc_type_t *resolved = sema_analyze_expr(
             sema, type->data.typeof_expr.expr);
         if (!resolved) return NULL;
-        if (type->data.typeof_expr.unqualified) {
-            resolved = mcc_type_unqualified(resolved);
-        }
-        if (type->qualifiers != QUAL_NONE) {
-            resolved = mcc_type_qualified(sema->types, resolved,
-                                          type->qualifiers);
-        }
-        return resolved;
+        /* typeof_unqual drops the expression's qualifiers; qualifiers
+         * written around typeof add to them.  Either way a qualified copy
+         * (mcc_type_qualified): the expression's type is shared. */
+        mcc_type_qual_t quals = type->data.typeof_expr.unqualified ? QUAL_NONE : resolved->qualifiers;
+        return mcc_type_qualified(sema->types, resolved, quals | type->qualifiers);
     }
     if (type->kind == TYPE_TYPEDEF) {
         mcc_type_t *underlying = sema_resolve_type(
@@ -257,6 +254,10 @@ bool sema_check_assignment_compat(mcc_sema_t *sema, mcc_type_t *lhs, mcc_type_t 
 
     /* Same type */
     if (mcc_type_is_same(lhs, rhs)) return true;
+
+    /* A structure or union of a compatible type, qualified or not
+     * (C11 6.5.16.1p1). */
+    if (mcc_type_is_record(lhs) && mcc_type_is_record(rhs) && mcc_type_is_compatible(lhs, rhs)) return true;
 
     /* Arithmetic types are compatible (implicit conversion) */
     if (mcc_type_is_arithmetic(lhs) && mcc_type_is_arithmetic(rhs)) return true;

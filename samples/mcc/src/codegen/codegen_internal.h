@@ -77,8 +77,17 @@ anvil_func_t *codegen_find_func(mcc_codegen_t *cg, mcc_symbol_t *sym);
 /* Add function mapping */
 void codegen_add_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_func_t *func);
 
-/* Get or declare a function */
+/* Get or declare a function; a standard library routine gets the effects C
+ * fixes for it. */
 anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym);
+
+/* The standard routine an external function symbol declares (with its
+ * standard shape, builtins on), or NULL. */
+const char *codegen_library_routine_name(mcc_codegen_t *cg, const mcc_symbol_t *sym);
+
+/* False when `callee` names a function that never returns (declared
+ * _Noreturn, or a standard routine such as exit). */
+bool codegen_call_returns(mcc_codegen_t *cg, mcc_ast_node_t *callee);
 
 /* ============================================================
  * Type Conversion (codegen_type.c)
@@ -173,6 +182,16 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func);
 
 /* Generate code for global variable */
 void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var);
+
+/* A const, non-volatile object (or array of them) is never written after
+ * initialization, so the target may place it in read-only storage and fold
+ * loads from its initializer. */
+bool codegen_object_is_readonly(const mcc_type_t *type);
+/* A first-class pointer to `object`: an ANVIL global is an addressable
+ * memory object whose value type is the object's type (`type`), so its
+ * address is a zero GEP of it, a block-scope static's included; any other
+ * value already is one. */
+anvil_value_t *codegen_object_address(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *object);
 
 anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const char *name);
 bool codegen_store_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *value, anvil_value_t *pointer);

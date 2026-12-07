@@ -356,22 +356,197 @@ void codegen_add_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_func_t *func)
     cg->num_funcs++;
 }
 
+/* Standard library routines whose behaviour C fixes; their names are
+ * reserved (C11 7.1.3), so unless builtins are off a declaration of one
+ * with the standard shape is that routine.  `signature` classifies the
+ * result, then each parameter: v void, i integer, p pointer, d double,
+ * f float.  Clearing an effect asserts it of every call; a read an
+ * invalid argument can send astray keeps MAY_TRAP, and returning a pointer
+ * into an argument keeps CAPTURE_POINTERS. */
+#define LIBRARY_READS (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP)
+#define LIBRARY_FINDS (LIBRARY_READS | ANVIL_EFFECT_CAPTURE_POINTERS)
+
+static const struct {
+    const char *name;
+    const char *signature;
+    unsigned effects;
+    bool sets_errno;
+    bool returns;
+} library_routines[] = {
+    {"abs", "ii", 0, false, true},
+    {"labs", "ii", 0, false, true},
+    {"llabs", "ii", 0, false, true},
+    {"fabs", "dd", 0, false, true},
+    {"fabsf", "ff", 0, false, true},
+    {"floor", "dd", 0, false, true},
+    {"floorf", "ff", 0, false, true},
+    {"ceil", "dd", 0, false, true},
+    {"ceilf", "ff", 0, false, true},
+    {"trunc", "dd", 0, false, true},
+    {"truncf", "ff", 0, false, true},
+    {"round", "dd", 0, false, true},
+    {"roundf", "ff", 0, false, true},
+    {"copysign", "ddd", 0, false, true},
+    {"copysignf", "fff", 0, false, true},
+    {"fmin", "ddd", 0, false, true},
+    {"fminf", "fff", 0, false, true},
+    {"fmax", "ddd", 0, false, true},
+    {"fmaxf", "fff", 0, false, true},
+    {"sqrt", "dd", 0, true, true},
+    {"sqrtf", "ff", 0, true, true},
+    {"cbrt", "dd", 0, true, true},
+    {"hypot", "ddd", 0, true, true},
+    {"exp", "dd", 0, true, true},
+    {"expf", "ff", 0, true, true},
+    {"exp2", "dd", 0, true, true},
+    {"log", "dd", 0, true, true},
+    {"logf", "ff", 0, true, true},
+    {"log2", "dd", 0, true, true},
+    {"log10", "dd", 0, true, true},
+    {"pow", "ddd", 0, true, true},
+    {"powf", "fff", 0, true, true},
+    {"fmod", "ddd", 0, true, true},
+    {"fmodf", "fff", 0, true, true},
+    {"sin", "dd", 0, true, true},
+    {"sinf", "ff", 0, true, true},
+    {"cos", "dd", 0, true, true},
+    {"cosf", "ff", 0, true, true},
+    {"tan", "dd", 0, true, true},
+    {"tanf", "ff", 0, true, true},
+    {"asin", "dd", 0, true, true},
+    {"asinf", "ff", 0, true, true},
+    {"acos", "dd", 0, true, true},
+    {"acosf", "ff", 0, true, true},
+    {"atan", "dd", 0, true, true},
+    {"atanf", "ff", 0, true, true},
+    {"atan2", "ddd", 0, true, true},
+    {"atan2f", "fff", 0, true, true},
+    {"sinh", "dd", 0, true, true},
+    {"cosh", "dd", 0, true, true},
+    {"tanh", "dd", 0, true, true},
+    /* The character classes read the current locale's tables (and index
+     * them with the argument). */
+    {"isalnum", "ii", LIBRARY_READS, false, true},
+    {"isalpha", "ii", LIBRARY_READS, false, true},
+    {"iscntrl", "ii", LIBRARY_READS, false, true},
+    {"isdigit", "ii", LIBRARY_READS, false, true},
+    {"isgraph", "ii", LIBRARY_READS, false, true},
+    {"islower", "ii", LIBRARY_READS, false, true},
+    {"isprint", "ii", LIBRARY_READS, false, true},
+    {"ispunct", "ii", LIBRARY_READS, false, true},
+    {"isspace", "ii", LIBRARY_READS, false, true},
+    {"isupper", "ii", LIBRARY_READS, false, true},
+    {"isxdigit", "ii", LIBRARY_READS, false, true},
+    {"tolower", "ii", LIBRARY_READS, false, true},
+    {"toupper", "ii", LIBRARY_READS, false, true},
+    {"strlen", "ip", LIBRARY_READS, false, true},
+    {"strcmp", "ipp", LIBRARY_READS, false, true},
+    {"strncmp", "ippi", LIBRARY_READS, false, true},
+    {"memcmp", "ippi", LIBRARY_READS, false, true},
+    {"strspn", "ipp", LIBRARY_READS, false, true},
+    {"strcspn", "ipp", LIBRARY_READS, false, true},
+    {"strchr", "ppi", LIBRARY_FINDS, false, true},
+    {"strrchr", "ppi", LIBRARY_FINDS, false, true},
+    {"memchr", "ppii", LIBRARY_FINDS, false, true},
+    {"strstr", "ppp", LIBRARY_FINDS, false, true},
+    {"strpbrk", "ppp", LIBRARY_FINDS, false, true},
+    {"abort", "v", ANVIL_EFFECT_ALL, false, false},
+    {"exit", "vi", ANVIL_EFFECT_ALL, false, false},
+    {"_Exit", "vi", ANVIL_EFFECT_ALL, false, false},
+    {"quick_exit", "vi", ANVIL_EFFECT_ALL, false, false},
+    {"longjmp", "vpi", ANVIL_EFFECT_ALL, false, false},
+};
+
+#undef LIBRARY_READS
+#undef LIBRARY_FINDS
+
+static bool codegen_signature_letter_matches(char letter, mcc_type_t *type)
+{
+    type = mcc_type_through_typedefs(type);
+    if (!type)
+        return false;
+    switch (letter)
+    {
+    case 'v':
+        return type->kind == TYPE_VOID;
+    case 'i':
+        return mcc_type_is_integer(type) && type->kind != TYPE_BOOL;
+    case 'p':
+        return mcc_type_is_pointer(type);
+    case 'd':
+        return type->kind == TYPE_DOUBLE;
+    case 'f':
+        return type->kind == TYPE_FLOAT;
+    default:
+        return false;
+    }
+}
+
+/* The library routine an external function symbol declares, or -1. */
+static int codegen_library_routine(mcc_codegen_t *cg, const mcc_symbol_t *sym)
+{
+    mcc_type_t *function = sym ? mcc_type_through_typedefs(sym->type) : NULL;
+    if (cg->mcc_ctx->options.no_builtin || !function || function->kind != TYPE_FUNCTION || function->data.function.is_variadic ||
+        codegen_symbol_linkage(sym) != ANVIL_LINK_EXTERNAL || sym->is_defined)
+        return -1;
+    for (size_t routine = 0; routine < sizeof(library_routines) / sizeof(library_routines[0]); routine++)
+    {
+        const char *letter = library_routines[routine].signature;
+        if (strcmp(library_routines[routine].name, sym->name) != 0 ||
+            !codegen_signature_letter_matches(*letter++, function->data.function.return_type))
+            continue;
+        mcc_func_param_t *param = function->data.function.params;
+        while (*letter && param && codegen_signature_letter_matches(*letter, param->type))
+        {
+            letter++;
+            param = param->next;
+        }
+        return *letter || param ? -1 : (int)routine;
+    }
+    return -1;
+}
+
+const char *codegen_library_routine_name(mcc_codegen_t *cg, const mcc_symbol_t *sym)
+{
+    int routine = codegen_library_routine(cg, sym);
+    return routine < 0 ? NULL : library_routines[routine].name;
+}
+
+bool codegen_call_returns(mcc_codegen_t *cg, mcc_ast_node_t *callee)
+{
+    const mcc_symbol_t *sym = callee && callee->kind == AST_IDENT_EXPR ? callee->data.ident_expr.symbol : NULL;
+    if (!sym || sym->kind != SYM_FUNC)
+        return true;
+    if (sym->is_noreturn)
+        return false;
+    int routine = codegen_library_routine(cg, sym);
+    return routine < 0 || library_routines[routine].returns;
+}
+
 anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym)
 {
     /* Check if already declared */
     anvil_func_t *func = codegen_find_func(cg, sym);
     if (func) return func;
-    
+
     /* Create function type */
     anvil_type_t *func_type = codegen_type(cg, sym->type);
-    
+
     /* Declare the function with its final linkage: a static function used
      * before its definition must not be declared external first. */
     func = anvil_func_declare_linkage(cg->anvil_mod,
                                       codegen_link_name(sym, sym->name),
                                       func_type, codegen_symbol_linkage(sym));
+    int routine = func ? codegen_library_routine(cg, sym) : -1;
+    if (routine >= 0)
+    {
+        unsigned effects = library_routines[routine].effects;
+        if (library_routines[routine].sets_errno && !cg->mcc_ctx->options.no_math_errno)
+            effects |= ANVIL_EFFECT_WRITE_MEMORY;
+        anvil_func_set_effects(func, effects);
+    }
     codegen_add_func(cg, sym, func);
-    
+
     return func;
 }
 

@@ -78,8 +78,12 @@ make clean && make
 ./mcc -O2 -fno-fp-vectorize -o output.s input.c
 
 # sqrt/sqrtf run as the target's square-root instruction; the library is
-# called only for a NaN result (errno).  -fno-math-errno drops that call,
-# -fno-builtin / -ffreestanding keep every library call as written.
+# called only for a NaN result (errno).  Other standard routines (math,
+# <ctype.h>, the reading <string.h> routines, abs) carry the effects C fixes
+# for them, so ANVIL keeps loads across them and drops unused pure calls;
+# a call that never returns (exit, abort, a _Noreturn function) is laid out
+# as a cold path.  -fno-math-errno also clears the math routines' errno
+# write; -fno-builtin / -ffreestanding keep every library call as written.
 ./mcc -O2 -fno-math-errno -o output.s input.c
 
 # Signed int arithmetic (+, -, * on int and wider) cannot overflow in ISO C;

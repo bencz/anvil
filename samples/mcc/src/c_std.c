@@ -295,11 +295,12 @@ static void init_c11_features(mcc_c_features_t *f)
     init_c99_features(f);
     
     /* Only features with parser, semantic checks and lowering. Alignment
-     * specifiers, atomics, TLS and noreturn metadata are intentionally absent:
-     * accepting their syntax without implementing their semantics is unsafe. */
+     * specifiers, atomics and TLS are intentionally absent: accepting their
+     * syntax without implementing their semantics is unsafe.  _Noreturn
+     * reaches the IR: the path to a call of such a function is cold. */
     static const mcc_feature_id_t c11_features[] = {
         MCC_FEAT_ALIGNOF, MCC_FEAT_STATIC_ASSERT, MCC_FEAT_GENERIC,
-        MCC_FEAT_ANONYMOUS_STRUCT
+        MCC_FEAT_ANONYMOUS_STRUCT, MCC_FEAT_NORETURN
     };
     set_features(f, c11_features, sizeof(c11_features)/sizeof(c11_features[0]));
 }

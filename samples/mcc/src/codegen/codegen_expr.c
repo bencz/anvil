@@ -22,6 +22,14 @@ static anvil_memory_access_t codegen_memory_access(mcc_type_t *type)
     return access;
 }
 
+anvil_value_t *codegen_object_address(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *object)
+{
+    if (!object || !anvil_value_is_global(object))
+        return object;
+    anvil_value_t *zero = anvil_const_i64(cg->anvil_ctx, 0);
+    return anvil_build_gep(cg->anvil_ctx, codegen_type(cg, type), object, &zero, 1, "global.addr");
+}
+
 anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const char *name)
 {
     mcc_type_t *object_type = mcc_type_through_typedefs(type);
@@ -104,27 +112,22 @@ static bool codegen_math_routine(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_
 {
     static const struct {
         const char *name;
-        mcc_type_kind_t type;
         anvil_op_t operation;
     } routines[] = {
-        {"sqrt", TYPE_DOUBLE, ANVIL_OP_FSQRT},
-        {"sqrtf", TYPE_FLOAT, ANVIL_OP_FSQRT},
+        {"sqrt", ANVIL_OP_FSQRT},
+        {"sqrtf", ANVIL_OP_FSQRT},
     };
     mcc_ast_node_t *callee = expr->data.call_expr.func;
     const mcc_symbol_t *symbol = callee && callee->kind == AST_IDENT_EXPR ? callee->data.ident_expr.symbol : NULL;
+    const char *name = symbol && symbol->kind == SYM_FUNC ? codegen_library_routine_name(cg, symbol) : NULL;
     mcc_type_t *function = codegen_callee_function_type(callee);
-    if (cg->mcc_ctx->options.no_builtin || !symbol || symbol->kind != SYM_FUNC || !function || expr->data.call_expr.num_args != 1 ||
-        function->data.function.num_params != 1 || function->data.function.is_variadic)
+    size_t routine = 0;
+    while (name && routine < sizeof(routines) / sizeof(routines[0]) && strcmp(routines[routine].name, name) != 0)
+        routine++;
+    if (!name || !function || routine == sizeof(routines) / sizeof(routines[0]) || expr->data.call_expr.num_args != 1)
         return false;
     mcc_type_t *returned = mcc_type_through_typedefs(function->data.function.return_type);
     mcc_type_t *parameter = mcc_type_through_typedefs(function->data.function.params->type);
-    size_t routine = 0;
-    while (routine < sizeof(routines) / sizeof(routines[0]) &&
-           (strcmp(routines[routine].name, symbol->name) != 0 || !returned || returned->kind != routines[routine].type ||
-            !parameter || parameter->kind != routines[routine].type))
-        routine++;
-    if (routine == sizeof(routines) / sizeof(routines[0]))
-        return false;
     anvil_type_t *type = codegen_type(cg, returned);
     if (!type || !anvil_vector_shape_cost(cg->anvil_ctx, routines[routine].operation, type, ANVIL_VECTOR_SHAPE_SCALAR))
         return false;
@@ -272,6 +275,11 @@ anvil_value_t *codegen_convert_value(mcc_codegen_t *cg,
             : codegen_const_int_for_type(cg, src, 0);
         return anvil_build_cmp_ne(cg->anvil_ctx, val, zero, cast_name);
     }
+
+    /* A structure or union becomes only a compatible one, qualified or
+     * not: its value (its address) is the same. */
+    if (mcc_type_is_record(from) && mcc_type_is_record(to) && mcc_type_is_compatible(from, to))
+        return val;
 
     if (mcc_type_is_same(from, to)) {
         /* Validate scalar IR shape even when sema says the C types match;
@@ -1037,17 +1045,7 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 case UNOP_ADDR: {
                     mcc_ast_node_t *operand = expr->data.unary_expr.operand;
                     anvil_value_t *address = codegen_lvalue(cg, operand);
-                    /* ANVIL globals are addressable memory objects whose value
-                     * type is the object type. Materialize a first-class C
-                     * pointer with a zero GEP when taking a global's address. */
-                    if (operand && operand->kind == AST_IDENT_EXPR &&
-                        !codegen_find_local(cg, operand->data.ident_expr.name)) {
-                        anvil_value_t *zero = anvil_const_i64(cg->anvil_ctx, 0);
-                        return anvil_build_gep(cg->anvil_ctx,
-                            codegen_type(cg, operand->type), address,
-                            &zero, 1, "global.addr");
-                    }
-                    return address;
+                    return operand && operand->kind == AST_IDENT_EXPR ? codegen_object_address(cg, operand->type, address) : address;
                 }
                 case UNOP_PRE_INC:
                 case UNOP_PRE_DEC: {
@@ -1286,6 +1284,10 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                                         num_args + hidden, "call", &result)) {
                 return NULL;
             }
+            /* The path to a call that never returns is an error or exit
+             * path: lay it out of the way. */
+            if (!codegen_call_returns(cg, callee_node))
+                anvil_block_set_cold(cg->current_block, true);
             if (hidden)
                 return result_pointer;
 

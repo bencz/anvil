@@ -202,9 +202,7 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
     cg->current_result_pointer = NULL;
 }
 
-/* A const, non-volatile object (or array of them) is never written after
- * initialization, so the target may place it in read-only storage. */
-static bool codegen_object_is_readonly(const mcc_type_t *type)
+bool codegen_object_is_readonly(const mcc_type_t *type)
 {
     while (type && type->kind == TYPE_ARRAY && !(type->qualifiers & QUAL_CONST))
         type = type->data.array.element;
@@ -253,8 +251,8 @@ void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var)
         }
         anvil_global_set_initializer(global, constant);
     }
-    if (codegen_object_is_readonly(var->data.var_decl.var_type) && !var->data.var_decl.is_extern)
-        anvil_global_set_constant(global, true);
+    if (codegen_object_is_readonly(var->data.var_decl.var_type) && !var->data.var_decl.is_extern && !anvil_global_set_constant(global, true))
+        mcc_error_at(cg->mcc_ctx, var->location, "cannot mark global '%s' constant", var->data.var_decl.name);
 }
 
 /* Generate code for any declaration */

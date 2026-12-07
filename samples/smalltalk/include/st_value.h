@@ -27,6 +27,17 @@ enum {
 #define ST_SMALL_INTEGER_MIN (-(INT64_C(1) << 60))
 #define ST_SMALL_INTEGER_MAX ((INT64_C(1) << 60) - INT64_C(1))
 
+/* Payloads of the special immediates, above their tag. */
+enum {
+    ST_SPECIAL_NIL = 0,
+    ST_SPECIAL_FALSE = 1,
+    ST_SPECIAL_TRUE = 2
+};
+
+/* The tagged word of a special immediate, as a constant expression. */
+#define ST_VALUE_SPECIAL_WORD(payload) \
+    (((uint64_t)(payload) << ST_VALUE_TAG_BITS) | ST_VALUE_TAG_SPECIAL)
+
 typedef enum {
     ST_VALUE_INVALID,
     ST_VALUE_OBJECT,

@@ -381,7 +381,8 @@ static anvil_value_t *string_object(mcc_codegen_t *cg, mcc_ast_node_t *e)
         ? anvil_module_add_global(cg->anvil_mod, name, lowered, ANVIL_LINK_INTERNAL)
         : NULL;
     anvil_value_t *bytes = storage ? leaf_constant(cg, array, e) : NULL;
-    if (!bytes || !anvil_global_set_initializer(storage, bytes)) return NULL;
+    /* Modifying a string literal is undefined (C11 6.4.5p7). */
+    if (!bytes || !anvil_global_set_initializer(storage, bytes) || !anvil_global_set_constant(storage, true)) return NULL;
     anvil_value_t *indices[2] = {
         anvil_const_i64(cg->anvil_ctx, 0), anvil_const_i64(cg->anvil_ctx, 0)
     };
