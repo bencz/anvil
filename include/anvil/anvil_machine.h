@@ -367,11 +367,27 @@ bool anvil_mir_set_block_cold(anvil_mir_func_t *func, anvil_mir_block_t block, b
  * variadic cursor.  A function needing none and owning no frame bytes may
  * omit its prologue and epilogue. */
 bool anvil_mir_needs_frame_record(const anvil_mir_func_t *func);
-/* Marks in `headers` (one per block) the blocks a branch from themselves or
- * a later (not cold) block jumps to: the loop headers of the final layout,
- * which printers align (a loop's first instructions then start a fetch
- * block). */
+/* Marks in `headers` (one per block) the headers of the natural loops a
+ * branch from a block that is not cold repeats, which printers align (a
+ * loop's first instructions then start a fetch block). */
 bool anvil_mir_loop_header_blocks(const anvil_mir_func_t *func, bool *headers);
+/* The natural loops of a function's block graph: a header and every block
+ * that reaches a branch back to it from a block it dominates without
+ * passing it, wherever they are laid out (a cold path placed after the
+ * loop and jumping back into it included).  NULL without memory or for a
+ * branch to no block. */
+typedef struct anvil_mir_natural_loops anvil_mir_natural_loops_t;
+anvil_mir_natural_loops_t *anvil_mir_natural_loops_create(const anvil_mir_func_t *func);
+void anvil_mir_natural_loops_destroy(anvil_mir_natural_loops_t *loops);
+/* The loop `header` heads, the innermost loop containing `block` (SIZE_MAX:
+ * none), and whether loop `loop` contains `block`. */
+size_t anvil_mir_natural_loop_of_header(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t header);
+size_t anvil_mir_natural_loop_innermost(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t block);
+bool anvil_mir_natural_loop_contains(const anvil_mir_natural_loops_t *loops, size_t loop, anvil_mir_block_t block);
+/* The block graph the loops come from: a block's successors and
+ * predecessors (one per branch target), `count` of them. */
+const size_t *anvil_mir_natural_loops_successors(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t block, size_t *count);
+const size_t *anvil_mir_natural_loops_predecessors(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t block, size_t *count);
 bool anvil_mir_get_block_info(const anvil_mir_func_t *func,
                               anvil_mir_block_t block,
                               anvil_mir_block_info_t *out_info);

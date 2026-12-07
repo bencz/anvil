@@ -1348,6 +1348,154 @@ static void test_two_address_holes_and_commutative_hints(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* A back edge of the block order whose range holds a block entered from
+ * outside it without passing its header (a cold path laid out late, joining
+ * code that jumps back): no loop.  A constant in that block stays there
+ * instead of moving to the header's outside predecessor, which does not
+ * run before it. */
+static void test_constants_stay_in_side_entered_ranges(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_side_entered_range");
+    anvil_mir_block_t entry = anvil_mir_current_block(fn);
+    anvil_mir_block_t success = anvil_mir_add_block(fn, "success");
+    anvil_mir_block_t epilogue = anvil_mir_add_block(fn, "epilogue");
+    anvil_mir_block_t fallback = anvil_mir_add_block(fn, "fallback");
+    anvil_mir_block_t joined = anvil_mir_add_block(fn, "joined");
+    anvil_mir_vreg_t flag = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), zero = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t taken = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), constant = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t test[] = {flag, zero};
+    CHECK(anvil_mir_set_live_in(fn, flag, true) && anvil_mir_set_fixed_reg(fn, flag, 0) && anvil_mir_set_current_block(fn, entry) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, zero, 0) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_EQ, taken, test, 2) &&
+              anvil_mir_add_cond_branch(fn, taken, success, fallback) && anvil_mir_set_current_block(fn, success) &&
+              anvil_mir_add_branch(fn, epilogue) && anvil_mir_set_current_block(fn, epilogue) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_current_block(fn, fallback) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, constant, 18) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &constant, 1) && anvil_mir_add_branch(fn, joined) &&
+              anvil_mir_set_current_block(fn, joined) && anvil_mir_add_branch(fn, epilogue),
+          "side-entered range builds");
+    char error[256] = {0};
+    bool verified = anvil_mir_hoist_materialized_constants(fn) && anvil_mir_verify(fn, error, sizeof(error));
+    anvil_mir_block_t at = ANVIL_MIR_NO_BLOCK;
+    for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+        anvil_mir_instr_info_t info;
+        if (anvil_mir_get_instr_info(fn, i, &info) && info.def == constant)
+            at = info.block;
+    }
+    CHECK(verified && at == fallback, "a constant in a block entered from the side of a back-edge range stays there");
+    if (error[0])
+        fprintf(stderr, "%s\n", error);
+    anvil_mir_func_destroy(fn);
+}
+
+/* x + 1 in a loop whose cold path, laid out after the loop, redefines x
+ * and jumps back into it: x is defined inside the loop, so the add stays
+ * (computed before the loop it would miss the new x). */
+static void test_invariants_see_cold_definitions(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_cold_redefinition");
+    anvil_mir_block_t entry = anvil_mir_current_block(fn);
+    anvil_mir_block_t header = anvil_mir_add_block(fn, "header");
+    anvil_mir_block_t latch = anvil_mir_add_block(fn, "latch");
+    anvil_mir_block_t exit = anvil_mir_add_block(fn, "exit");
+    anvil_mir_block_t cold = anvil_mir_add_block(fn, "cold");
+    anvil_mir_vreg_t x = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t n = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), y = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t rare = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), more = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+    anvil_mir_vreg_t bump[] = {x, one}, plus[] = {x, one}, step[] = {n, one};
+    CHECK(anvil_mir_set_current_block(fn, entry) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, x, 5) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, n, 10) &&
+              anvil_mir_add_branch(fn, header) && anvil_mir_set_current_block(fn, header) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, y, plus, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &y, 1) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_EQ, rare, step, 2) &&
+              anvil_mir_add_cond_branch(fn, rare, cold, latch) && anvil_mir_set_current_block(fn, latch) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_SUB, n, step, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more, step, 2) &&
+              anvil_mir_add_cond_branch(fn, more, header, exit) && anvil_mir_set_current_block(fn, exit) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_current_block(fn, cold) &&
+              anvil_mir_set_block_cold(fn, cold, true) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, x, bump, 2) && anvil_mir_add_branch(fn, latch),
+          "cold redefinition builds");
+    CHECK(anvil_mir_hoist_materialized_constants(fn), "hoisting materialized constants succeeds");
+    anvil_mir_block_t at = ANVIL_MIR_NO_BLOCK;
+    for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+        anvil_mir_instr_info_t info;
+        if (anvil_mir_get_instr_info(fn, i, &info) && info.def == y)
+            at = info.block;
+    }
+    CHECK(at == header, "an operation of a value a cold path in the loop redefines stays in the loop");
+    anvil_mir_func_destroy(fn);
+}
+
+/* Natural loops and loop headers: entry 0 branches to 1 on both sides;
+ * outer loop 1-3 (latch 3) around a self loop 2, with a cold block 5 laid
+ * out after the exit 4, entered from 1 and jumping to 3; block 6 is
+ * unreachable and jumps to 1. */
+static void test_natural_loops(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_natural_loops");
+    anvil_mir_block_t block[7];
+    block[0] = anvil_mir_current_block(fn);
+    for (int b = 1; b < 7; b++)
+        block[b] = anvil_mir_add_block(fn, "b");
+    anvil_mir_vreg_t c = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+    bool built = anvil_mir_set_live_in(fn, c, true) && anvil_mir_set_fixed_reg(fn, c, 0) && anvil_mir_set_current_block(fn, block[0]) &&
+                 anvil_mir_add_cond_branch(fn, c, block[1], block[1]) && anvil_mir_set_current_block(fn, block[1]) &&
+                 anvil_mir_add_cond_branch(fn, c, block[2], block[5]) && anvil_mir_set_current_block(fn, block[2]) &&
+                 anvil_mir_add_cond_branch(fn, c, block[2], block[3]) && anvil_mir_set_current_block(fn, block[3]) &&
+                 anvil_mir_add_cond_branch(fn, c, block[1], block[4]) && anvil_mir_set_current_block(fn, block[4]) &&
+                 anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_current_block(fn, block[5]) &&
+                 anvil_mir_set_block_cold(fn, block[5], true) && anvil_mir_add_branch(fn, block[3]) && anvil_mir_set_current_block(fn, block[6]) &&
+                 anvil_mir_add_branch(fn, block[1]);
+    CHECK(built, "natural-loop shape builds");
+    static const bool outer_expected[7] = {false, true, true, true, false, true, false}, inner_expected[7] = {false, false, true, false, false, false, false};
+    static const bool headers_expected[7] = {false, true, true, false, false, false, false};
+    bool outer[7], inner[7], headers[7];
+    anvil_mir_natural_loops_t *loops = built ? anvil_mir_natural_loops_create(fn) : NULL;
+    size_t outer_loop = anvil_mir_natural_loop_of_header(loops, block[1]), inner_loop = anvil_mir_natural_loop_of_header(loops, block[2]);
+    for (int b = 0; b < 7; b++) {
+        outer[b] = anvil_mir_natural_loop_contains(loops, outer_loop, block[b]);
+        inner[b] = anvil_mir_natural_loop_contains(loops, inner_loop, block[b]);
+    }
+    bool ok = loops && outer_loop != SIZE_MAX && inner_loop != SIZE_MAX && anvil_mir_natural_loop_innermost(loops, block[2]) == inner_loop &&
+              anvil_mir_natural_loop_innermost(loops, block[5]) == outer_loop && anvil_mir_loop_header_blocks(fn, headers);
+    anvil_mir_natural_loops_destroy(loops);
+    CHECK(ok && !memcmp(outer, outer_expected, sizeof(outer)) && !memcmp(inner, inner_expected, sizeof(inner)) &&
+              !memcmp(headers, headers_expected, sizeof(headers)),
+          "natural loops hold their cold paths and nested loops, not unreachable or exit blocks");
+    anvil_mir_func_destroy(fn);
+}
+
+/* An exit path laid out between a loop's header and its latch (block 2,
+ * reached from block 5, which redefines x after the loop's header): it is
+ * not in the loop, so x + 1 there stays where it is. */
+static void test_exit_paths_inside_ranges_stay(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_exit_path_in_range");
+    anvil_mir_block_t block[6];
+    block[0] = anvil_mir_current_block(fn);
+    for (int b = 1; b < 6; b++)
+        block[b] = anvil_mir_add_block(fn, "b");
+    anvil_mir_vreg_t c = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), x = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), y = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t plus[] = {x, one};
+    CHECK(anvil_mir_set_live_in(fn, c, true) && anvil_mir_set_fixed_reg(fn, c, 0) && anvil_mir_set_current_block(fn, block[0]) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, x, 5) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) &&
+              anvil_mir_add_branch(fn, block[1]) && anvil_mir_set_current_block(fn, block[1]) &&
+              anvil_mir_add_cond_branch(fn, c, block[3], block[5]) && anvil_mir_set_current_block(fn, block[2]) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, y, plus, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &y, 1) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_current_block(fn, block[3]) &&
+              anvil_mir_add_cond_branch(fn, c, block[1], block[4]) && anvil_mir_set_current_block(fn, block[4]) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_current_block(fn, block[5]) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, x, plus, 2) && anvil_mir_add_branch(fn, block[2]),
+          "exit path inside a range builds");
+    CHECK(anvil_mir_hoist_materialized_constants(fn), "hoisting materialized constants succeeds");
+    anvil_mir_block_t at = ANVIL_MIR_NO_BLOCK;
+    for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+        anvil_mir_instr_info_t info;
+        if (anvil_mir_get_instr_info(fn, i, &info) && info.def == y)
+            at = info.block;
+    }
+    CHECK(at == block[2], "an operation on an exit path laid out inside a loop's range stays there");
+    anvil_mir_func_destroy(fn);
+}
+
 /* A symbol's address put in a register inside a loop goes to the loop's
  * entry, once for two uses of the same symbol. */
 static void test_symbol_addresses_leave_loops(void)
@@ -2039,23 +2187,29 @@ static bool run_mir(const anvil_mir_func_t *fn, const anvil_regalloc_class_confi
  *     goes before it);
  *  1: a conditional entry whose two targets are the loop (both sides take
  *     the landing block);
- *  2: loops [1, 3] and [2, 5] overlap without nesting, v read in both;
+ *  2: back edges 3 -> 1 and 5 -> 2, whose block ranges overlap: as natural
+ *     loops the second (2-5) nests in the first (1-5), v read in both
+ *     (the outer split borrows the inner one's register);
  *  3: loop 1 writes v and leaves straight into loop 2, which only reads it
  *     (the copy between their registers carries the newer v, which loop 2
  *     then stores on leaving);
- *  4: loops [1, 5] and [3, 8] overlap, v written in 6 only, and the program
- *     leaves from 1 after passing 8 -> 3 (the outer loop's copy holds the
- *     newer v there);
+ *  4: back edges 5 -> 1 and 8 -> 3: the natural loop 3-8 nests in 1-8, v
+ *     written in 6 only, and the program leaves from 1 after passing
+ *     8 -> 3 (the outer split, sharing the inner one's register, holds the
+ *     newer v and stores it on leaving);
  *  5: no loop: an if/else (the pass leaves it as it is);
  *  6: an inner loop writing v nested in an outer one reading it (the
  *     outer split borrows the inner one's register);
  *  7: a loop with a call clobbering two registers, two others preserved
- *     only in their low 32 bits (v, 64 bits wide, stays out of all four). */
-enum { SPLIT_SHAPES = 8, SPLIT_POOL = 6, SPLIT_CONDS = 4, SPLIT_CALL_SHAPE = 7 };
+ *     only in their low 32 bits (v, 64 bits wide, stays out of all four);
+ *  8: a loop whose cold path, laid out after the loop's exit, calls (the
+ *     same clobbers) and jumps back into it: it is part of the loop, so v's
+ *     register there survives the call. */
+enum { SPLIT_SHAPES = 9, SPLIT_POOL = 6, SPLIT_CONDS = 4, SPLIT_CALL_SHAPE = 7, SPLIT_COLD_CALL_SHAPE = 8 };
 
 static anvil_mir_func_t *build_split_shape(int shape)
 {
-    static const int blocks_of_shape[SPLIT_SHAPES] = {6, 5, 7, 4, 10, 4, 5, 3};
+    static const int blocks_of_shape[SPLIT_SHAPES] = {6, 5, 7, 4, 10, 4, 5, 3, 5};
     anvil_mir_func_t *fn = anvil_mir_func_create("mir_loop_split_shapes");
     anvil_mir_block_t block[10];
     block[0] = anvil_mir_current_block(fn);
@@ -2120,6 +2274,12 @@ static anvil_mir_func_t *build_split_shape(int shape)
                 anvil_mir_set_instr_clobbers(fn, anvil_mir_num_instrs(fn) - 1, ANVIL_MIR_REG_GPR, UINT64_C(0x3)) && DO(SUB, n, count) &&
                 TEST(ANVIL_MIR_OP_CMP_NE, count, 1, 2) && AT(2);
         break;
+    case SPLIT_COLD_CALL_SHAPE: /* 1 header, 2 latch, 3 exit, 4 cold. */
+        built = built && JUMP(1) && AT(1) && DO(ADD, sum, add) && TEST(ANVIL_MIR_OP_CMP_EQ, count, 4, 2) && AT(2) && DO(SUB, n, count) &&
+                TEST(ANVIL_MIR_OP_CMP_NE, count, 1, 3) && AT(4) && anvil_mir_set_block_cold(fn, block[4], true) &&
+                anvil_mir_add_call(fn, ANVIL_MIR_NO_VREG, NULL, 0, "callee", ANVIL_CC_SYSV, false, 0) &&
+                anvil_mir_set_instr_clobbers(fn, anvil_mir_num_instrs(fn) - 1, ANVIL_MIR_REG_GPR, UINT64_C(0x3)) && JUMP(2) && AT(3);
+        break;
     default: /* 1 or 2, then 3. */
         built = built && TEST(ANVIL_MIR_OP_CMP_LT, count, 1, 2) && AT(1) && DO(ADD, v, bump) && JUMP(3) && AT(2) && DO(ADD, sum, add) &&
                 JUMP(3) && AT(3);
@@ -2181,9 +2341,9 @@ static void test_loop_splits_on_irregular_shapes(void)
             }
         }
         bool ran = allocated && run_mir(fn, configs, input, actual, &num_actual);
-        bool shaped = shape == 5 ? landings == 0 : landings > 0 || shape == 0 || shape == SPLIT_CALL_SHAPE;
-        shaped = shaped && (shape != 0 || stores_before_jump > 0) && (shape < 3 || shape > 4 || copies_between_splits > 0) &&
-                 (shape != 6 || copies_in_place > 0);
+        bool shaped = shape == 5 ? landings == 0 : landings > 0 || shape == 0 || shape == SPLIT_CALL_SHAPE || shape == SPLIT_COLD_CALL_SHAPE;
+        shaped = shaped && (shape != 0 || stores_before_jump > 0) && (shape != 3 || copies_between_splits > 0) &&
+                 ((shape != 2 && shape != 4 && shape != 6) || copies_in_place > 0);
         snprintf(message, sizeof(message), "irregular loop-split shape %d computes what it did before allocation", shape);
         CHECK(reference && ran && num_actual == num_expected && !memcmp(actual, expected, sizeof(expected)) && shaped, message);
         if (error[0])
@@ -2726,6 +2886,10 @@ int main(void)
     test_linear_scan_shares_registers_in_lifetime_holes();
     test_two_address_holes_and_commutative_hints();
     test_symbol_addresses_leave_loops();
+    test_constants_stay_in_side_entered_ranges();
+    test_invariants_see_cold_definitions();
+    test_natural_loops();
+    test_exit_paths_inside_ranges_stay();
     test_invariant_of_hoisted_constant_leaves_loop();
     test_select_reloads_precede_its_compare();
     test_reload_into_result_register();

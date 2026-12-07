@@ -24,21 +24,23 @@ void anvil_loop_analysis_destroy(anvil_loop_analysis_t *analysis)
 
     free(analysis->loops);
     free(analysis->members);
+    free(analysis->innermost);
+    free(analysis->loop_of_header);
     memset(analysis, 0, sizeof(*analysis));
 }
 
-static bool has_latch(const anvil_opt_cfg_t *cfg, size_t header)
+static bool has_latch(const anvil_graph_t *cfg, size_t header)
 {
     for (size_t edge = cfg->predecessor_offsets[header]; edge < cfg->predecessor_offsets[header + 1]; edge++)
     {
-        if (anvil_opt_cfg_dominates(cfg, header, cfg->predecessors[edge]))
+        if (anvil_graph_dominates(cfg, header, cfg->predecessors[edge]))
             return true;
     }
 
     return false;
 }
 
-static void collect_members(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t *analysis, size_t loop, size_t *worklist)
+static void collect_members(const anvil_graph_t *cfg, anvil_loop_analysis_t *analysis, size_t loop, size_t *worklist)
 {
     anvil_loop_info_t *info = &analysis->loops[loop];
     size_t count = 0;
@@ -46,7 +48,7 @@ static void collect_members(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t *a
     for (size_t edge = cfg->predecessor_offsets[info->header]; edge < cfg->predecessor_offsets[info->header + 1]; edge++)
     {
         size_t latch = cfg->predecessors[edge];
-        if (!anvil_opt_cfg_dominates(cfg, info->header, latch))
+        if (!anvil_graph_dominates(cfg, info->header, latch))
             continue;
 
         info->latch_count++;
@@ -63,7 +65,7 @@ static void collect_members(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t *a
         for (size_t edge = cfg->predecessor_offsets[block]; edge < cfg->predecessor_offsets[block + 1]; edge++)
         {
             size_t predecessor = cfg->predecessors[edge];
-            if (cfg->rpo_rank[predecessor] != SIZE_MAX && !anvil_loop_contains(analysis, loop, predecessor))
+            if (cfg->rank[predecessor] != SIZE_MAX && !anvil_loop_contains(analysis, loop, predecessor))
             {
                 add_member(analysis, loop, predecessor);
                 worklist[count++] = predecessor;
@@ -97,13 +99,12 @@ static void collect_members(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t *a
     }
 }
 
-bool anvil_loop_analysis_build(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t *analysis)
+bool anvil_graph_loop_analysis(anvil_ctx_t *ctx, const anvil_graph_t *cfg, anvil_loop_analysis_t *analysis)
 {
     if (!cfg || !analysis || !cfg->count || cfg->entry >= cfg->count || cfg->count > SIZE_MAX - 63)
         return false;
 
     memset(analysis, 0, sizeof(*analysis));
-    anvil_ctx_t *ctx = cfg->blocks[cfg->entry]->parent->owner_ctx;
     for (size_t rank = 0; rank < cfg->reachable_count; rank++)
     {
         if (has_latch(cfg, cfg->rpo[rank]))
@@ -112,6 +113,16 @@ bool anvil_loop_analysis_build(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t
 
     analysis->block_count = cfg->count;
     analysis->words = (cfg->count + 63) / 64;
+    analysis->innermost = anvil_ctx_calloc(ctx, cfg->count, sizeof(*analysis->innermost));
+    analysis->loop_of_header = anvil_ctx_calloc(ctx, cfg->count, sizeof(*analysis->loop_of_header));
+    if (!analysis->innermost || !analysis->loop_of_header)
+        goto fail;
+
+    for (size_t block = 0; block < cfg->count; block++)
+    {
+        analysis->innermost[block] = SIZE_MAX;
+        analysis->loop_of_header[block] = SIZE_MAX;
+    }
     if (!analysis->count)
         return true;
 
@@ -166,6 +177,22 @@ bool anvil_loop_analysis_build(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t
         }
     }
 
+    /* Loops come outer first (their headers in reverse postorder): a later
+     * one containing a block is nested in the earlier ones. */
+    for (loop = 0; loop < analysis->count; loop++)
+    {
+        analysis->loop_of_header[analysis->loops[loop].header] = loop;
+        const uint64_t *members = &analysis->members[loop * analysis->words];
+        for (size_t word = 0; word < analysis->words; word++)
+        {
+            for (size_t bit = 0; bit < 64 && members[word] >> bit; bit++)
+            {
+                if (members[word] >> bit & 1)
+                    analysis->innermost[word * 64 + bit] = loop;
+            }
+        }
+    }
+
     return true;
 
 fail:
@@ -176,24 +203,11 @@ fail:
 typedef struct {
     const anvil_opt_cfg_t *cfg;
     const anvil_loop_analysis_t *loops;
-    size_t *loop_of_header;    /* block -> loop it heads, or SIZE_MAX */
     bool *placed;
     bool *deferred;            /* cold, or dominated by a cold block */
     size_t *order;
     size_t count;
 } layout_state_t;
-
-/* The smallest loop containing `block`, or SIZE_MAX. */
-static size_t innermost_loop(const anvil_loop_analysis_t *loops, size_t block)
-{
-    size_t best = SIZE_MAX;
-    for (size_t loop = 0; loop < loops->count; loop++)
-    {
-        if (anvil_loop_contains(loops, loop, block) && (best == SIZE_MAX || loops->loops[loop].member_count < loops->loops[best].member_count))
-            best = loop;
-    }
-    return best;
-}
 
 /* Places, in reverse postorder, the unplaced blocks of `loop` (every block
  * for SIZE_MAX); reaching the header of a nested loop places that whole
@@ -209,7 +223,7 @@ static void place_region(layout_state_t *state, size_t loop)
         size_t block = cfg->rpo[rank];
         if (state->placed[block] || state->deferred[block] || (loop != SIZE_MAX && !anvil_loop_contains(state->loops, loop, block)))
             continue;
-        size_t nested = state->loop_of_header[block];
+        size_t nested = state->loops->loop_of_header[block];
         if (nested != SIZE_MAX && nested != loop)
         {
             place_region(state, nested);
@@ -221,7 +235,7 @@ static void place_region(layout_state_t *state, size_t loop)
     for (size_t rank = 0; loop != SIZE_MAX && rank < cfg->reachable_count; rank++)
     {
         size_t block = cfg->rpo[rank];
-        if (state->deferred[block] && !state->placed[block] && innermost_loop(state->loops, block) == loop)
+        if (state->deferred[block] && !state->placed[block] && state->loops->innermost[block] == loop)
         {
             state->placed[block] = true;
             state->order[state->count++] = block;
@@ -241,18 +255,13 @@ bool anvil_opt_cfg_loop_layout(const anvil_opt_cfg_t *cfg, size_t *order)
     layout_state_t state = {
         .cfg = cfg,
         .loops = &loops,
-        .loop_of_header = anvil_ctx_calloc(ctx, cfg->count, sizeof(*state.loop_of_header)),
         .placed = anvil_ctx_calloc(ctx, cfg->count, sizeof(*state.placed)),
         .deferred = anvil_ctx_calloc(ctx, cfg->count, sizeof(*state.deferred)),
         .order = order,
     };
-    bool ok = state.loop_of_header && state.placed && state.deferred;
+    bool ok = state.placed && state.deferred;
     if (ok)
     {
-        for (size_t block = 0; block < cfg->count; block++)
-            state.loop_of_header[block] = SIZE_MAX;
-        for (size_t loop = 0; loop < loops.count; loop++)
-            state.loop_of_header[loops.loops[loop].header] = loop;
         /* RPO visits a block's immediate dominator first. */
         for (size_t rank = 0; rank < cfg->reachable_count; rank++)
         {
@@ -273,7 +282,6 @@ bool anvil_opt_cfg_loop_layout(const anvil_opt_cfg_t *cfg, size_t *order)
         for (size_t rank = cfg->reachable_count; rank < cfg->count; rank++)
             order[state.count++] = cfg->rpo[rank];
     }
-    free(state.loop_of_header);
     free(state.placed);
     free(state.deferred);
     anvil_loop_analysis_destroy(&loops);

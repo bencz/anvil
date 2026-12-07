@@ -200,35 +200,19 @@ static size_t mir_branch_targets(const anvil_mir_instr_t *instr, anvil_mir_block
     return 2;
 }
 
-/* The loops of the block order: per block, the last block a back edge to it
- * (a branch to its own block or an earlier one) leaves, SIZE_MAX when no
- * back edge reaches it; the loop is the blocks from it to that one.  A cold
- * block's jump back into its loop body is no loop edge. */
-static void mir_loop_ends(const anvil_mir_func_t *func, size_t *loop_end)
-{
-    for (size_t block = 0; block < func->num_blocks; block++)
-        loop_end[block] = SIZE_MAX;
-    for (size_t index = 0; index < func->num_instrs; index++) {
-        const anvil_mir_instr_t *instr = &func->instrs[index];
-        anvil_mir_block_t targets[2];
-        size_t count = mir_valid_block(func, instr->block) && !func->blocks[instr->block].cold ? mir_branch_targets(instr, targets) : 0;
-        for (size_t t = 0; t < count; t++)
-            if (mir_valid_block(func, targets[t]) && targets[t] <= instr->block && (loop_end[targets[t]] == SIZE_MAX || loop_end[targets[t]] < instr->block))
-                loop_end[targets[t]] = instr->block;
-    }
-}
-
 bool anvil_mir_loop_header_blocks(const anvil_mir_func_t *func, bool *headers)
 {
     if (!func || !headers)
         return false;
-    size_t *loop_end = malloc((func->num_blocks ? func->num_blocks : 1) * sizeof(*loop_end));
-    if (!loop_end)
+    anvil_mir_natural_loops_t loops;
+    if (!anvil_mir_loops_build(func, &loops))
         return false;
-    mir_loop_ends(func, loop_end);
     for (size_t block = 0; block < func->num_blocks; block++)
-        headers[block] = loop_end[block] != SIZE_MAX;
-    free(loop_end);
+        headers[block] = false;
+    for (size_t loop = 0; loop < loops.loops.count; loop++)
+        if (loops.hot[loop])
+            headers[loops.loops.loops[loop].header] = true;
+    anvil_mir_loops_destroy(&loops);
     return true;
 }
 
@@ -3301,9 +3285,11 @@ typedef struct {
 
 static bool mir_reorder_blocks(anvil_mir_func_t *func);
 
-/* A loop of the block order: its header and last latch (mir_loop_ends). */
+/* A hot natural loop: its index in the analysis, its depth and header. */
 typedef struct {
-    anvil_mir_block_t lo, hi;
+    size_t index;
+    size_t depth;
+    anvil_mir_block_t header;
 } mir_loop_t;
 
 /* A spilled value held in `copy` (register `phys_reg`) inside `loop`.
@@ -3326,12 +3312,15 @@ typedef struct {
 } mir_split_edge_t;
 
 /* The pass's indexes: each block's instructions (CSR, in instruction
- * order) and predecessors, the loops containing each block (innermost
- * first) and each loop's splits (contiguous). */
+ * order) and predecessors, each loop's blocks (CSR, in block order), the
+ * loops containing each block (innermost first) and each loop's splits
+ * (contiguous). */
 typedef struct {
     anvil_mir_func_t *func;
     const anvil_mir_liveness_t *liveness;
     const anvil_mir_cfg_t *cfg;
+    const anvil_mir_natural_loops_t *natural;
+    size_t *member_start, *members;
     const mir_loop_t *loops;
     size_t *block_start, *block_instrs;
     size_t *loop_of_start, *loops_of;
@@ -3346,13 +3335,13 @@ typedef struct {
 /* Landing block names: the target's name (cut) and the block's number. */
 enum { MIR_SPLIT_NAME_BYTES = 96, MIR_SPLIT_NAME_BASE = 60 };
 
+/* Innermost first (deepest), then by header. */
 static int compare_loops(const void *left, const void *right)
 {
     const mir_loop_t *a = left, *b = right;
-    size_t sa = (size_t)(a->hi - a->lo), sb = (size_t)(b->hi - b->lo);
-    if (sa != sb)
-        return sa < sb ? -1 : 1;
-    return a->lo < b->lo ? -1 : a->lo > b->lo;
+    if (a->depth != b->depth)
+        return a->depth > b->depth ? -1 : 1;
+    return a->header < b->header ? -1 : a->header > b->header;
 }
 
 /* A loop's candidate value and how often the loop refers to it. */
@@ -3370,9 +3359,9 @@ static int compare_split_candidates(const void *left, const void *right)
     return a->value < b->value ? -1 : a->value > b->value;
 }
 
-static bool mir_in_loop(const mir_loop_t *loop, anvil_mir_block_t block)
+static bool mir_in_loop(const mir_split_ctx_t *ctx, size_t l, anvil_mir_block_t block)
 {
-    return block >= loop->lo && block <= loop->hi;
+    return anvil_loop_contains(&ctx->natural->loops, ctx->loops[l].index, block);
 }
 
 static void mir_mark_register(const anvil_mir_func_t *func, anvil_mir_vreg_t value, uint64_t *used)
@@ -3491,10 +3480,10 @@ static void mir_split_loop_occupancy(const mir_split_ctx_t *ctx, size_t l, uint6
                                      size_t *num_meeting)
 {
     const anvil_mir_func_t *func = ctx->func;
-    const mir_loop_t *loop = &ctx->loops[l];
     size_t words = ctx->liveness->words_per_block;
     *num_meeting = 0;
-    for (anvil_mir_block_t block = loop->lo; block <= loop->hi; block++) {
+    for (size_t member = ctx->member_start[l]; member < ctx->member_start[l + 1]; member++) {
+        anvil_mir_block_t block = (anvil_mir_block_t)ctx->members[member];
         mir_mark_live(func, &ctx->liveness->live_in[(size_t)block * words], words, used);
         mir_note_meeting(ctx, block, l, meet_stamp, meeting, num_meeting);
         for (size_t at = ctx->block_start[block]; at < ctx->block_start[block + 1]; at++) {
@@ -3505,7 +3494,7 @@ static void mir_split_loop_occupancy(const mir_split_ctx_t *ctx, size_t l, uint6
             anvil_mir_block_t targets[2];
             size_t count = mir_branch_targets(instr, targets);
             for (size_t t = 0; t < count; t++) {
-                if (mir_in_loop(loop, targets[t]))
+                if (mir_in_loop(ctx, l, targets[t]))
                     continue;
                 mir_mark_live(func, &ctx->liveness->live_in[(size_t)targets[t] * words], words, used);
                 mir_note_meeting(ctx, targets[t], l, meet_stamp, meeting, num_meeting);
@@ -3513,7 +3502,7 @@ static void mir_split_loop_occupancy(const mir_split_ctx_t *ctx, size_t l, uint6
         }
         for (size_t at = ctx->cfg->predecessor_offsets[block]; at < ctx->cfg->predecessor_offsets[block + 1]; at++) {
             anvil_mir_block_t from = (anvil_mir_block_t)ctx->cfg->predecessors[at];
-            if (mir_in_loop(loop, from))
+            if (mir_in_loop(ctx, l, from))
                 continue;
             if (func->instrs[ctx->liveness->last_instr[from]].op == ANVIL_MIR_OP_BR)
                 mir_mark_live(func, &ctx->liveness->live_out[(size_t)from * words], words, used);
@@ -3535,7 +3524,7 @@ static bool mir_emit_edge_copies(mir_split_ctx_t *ctx, const mir_split_edge_t *e
             if (!mir_split_edge_copies(ctx, value, edge->from, edge->target))
                 continue;
             size_t source = mir_split_at(ctx, value, edge->from);
-            bool leaving = source != SIZE_MAX && !mir_in_loop(&ctx->loops[ctx->splits[source].loop], edge->target);
+            bool leaving = source != SIZE_MAX && !mir_in_loop(ctx, ctx->splits[source].loop, edge->target);
             if (leaving != (pass == 0))
                 continue;
             inserted[*count] = true;
@@ -3558,35 +3547,39 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
         return true;
 
     size_t original_vregs = func->num_vregs, original_blocks = func->num_blocks, num_loops = 0;
-    size_t *loop_end = malloc(original_blocks * sizeof(*loop_end));
-    mir_loop_t *loops = malloc(original_blocks * sizeof(*loops));
-    if (!loop_end || !loops) {
-        free(loop_end);
-        free(loops);
+    anvil_mir_natural_loops_t analysis;
+    if (!anvil_mir_loops_build(func, &analysis))
+        return false;
+    mir_loop_t *loops = malloc((analysis.loops.count ? analysis.loops.count : 1) * sizeof(*loops));
+    if (!loops) {
+        anvil_mir_loops_destroy(&analysis);
         return false;
     }
-    /* A loop the function's entry opens has no edge to copy on, nor one
-     * the frame block opens (copies there would run before the frame is
-     * set up). */
-    mir_loop_ends(func, loop_end);
-    for (size_t block = 1; block < original_blocks; block++)
-        if (loop_end[block] != SIZE_MAX && block != func->frame_block)
-            loops[num_loops++] = (mir_loop_t){.lo = (anvil_mir_block_t)block, .hi = (anvil_mir_block_t)loop_end[block]};
-    free(loop_end);
+    /* Hot loops; none the function's entry opens (no edge to copy on) nor
+     * the frame block (copies there would run before the frame is set
+     * up). */
+    for (size_t loop = 0; loop < analysis.loops.count; loop++) {
+        const anvil_loop_info_t *info = &analysis.loops.loops[loop];
+        if (analysis.hot[loop] && info->header != 0 && info->header != func->frame_block)
+            loops[num_loops++] = (mir_loop_t){.index = loop, .depth = info->depth, .header = (anvil_mir_block_t)info->header};
+    }
     if (!num_loops) {
+        anvil_mir_loops_destroy(&analysis);
         free(loops);
         return true;
     }
     qsort(loops, num_loops, sizeof(*loops), compare_loops);
 
-    mir_split_ctx_t ctx = {.func = func, .loops = loops};
+    mir_split_ctx_t ctx = {.func = func, .loops = loops, .natural = &analysis};
     size_t loop_blocks = 0;
     for (size_t l = 0; l < num_loops; l++)
-        loop_blocks += (size_t)(loops[l].hi - loops[l].lo) + 1;
+        loop_blocks += analysis.loops.loops[loops[l].index].member_count;
     ctx.block_start = calloc(original_blocks + 1, sizeof(size_t));
     ctx.block_instrs = malloc(func->num_instrs * sizeof(size_t));
     ctx.loop_of_start = calloc(original_blocks + 1, sizeof(size_t));
     ctx.loops_of = malloc(loop_blocks * sizeof(size_t));
+    ctx.member_start = calloc(num_loops + 1, sizeof(size_t));
+    ctx.members = malloc(loop_blocks * sizeof(size_t));
     ctx.split_begin = calloc(num_loops, sizeof(size_t));
     ctx.split_end = calloc(num_loops, sizeof(size_t));
     ctx.listed = malloc(original_vregs * sizeof(size_t));
@@ -3601,14 +3594,13 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
     size_t *lend_count = calloc(original_vregs, sizeof(*lend_count));
     const anvil_mir_instr_t **recompute = anvil_mir_recompute_definitions(func);
     anvil_mir_liveness_t liveness;
-    anvil_mir_cfg_t cfg;
     bool live = anvil_mir_compute_liveness(func, &liveness);
-    bool graph = anvil_mir_cfg_build(func, &cfg);
     ctx.liveness = &liveness;
-    ctx.cfg = &cfg;
+    ctx.cfg = &analysis.cfg;
     size_t cap_splits = 0;
-    bool ok = live && graph && ctx.block_start && ctx.block_instrs && ctx.loop_of_start && ctx.loops_of && ctx.split_begin && ctx.split_end && ctx.listed &&
-              ctx.edge_values && fill && meet_stamp && meeting && refs && written && candidates && ranked && lend_reg && lend_count && recompute;
+    bool ok = live && ctx.block_start && ctx.block_instrs && ctx.loop_of_start && ctx.loops_of && ctx.member_start && ctx.members && ctx.split_begin &&
+              ctx.split_end && ctx.listed && ctx.edge_values && fill && meet_stamp && meeting && refs && written && candidates && ranked && lend_reg &&
+              lend_count && recompute;
     if (ok) {
         for (size_t value = 0; value < original_vregs; value++) {
             ctx.listed[value] = SIZE_MAX;
@@ -3618,9 +3610,18 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
             meet_stamp[l] = SIZE_MAX;
         for (size_t index = 0; index < func->num_instrs; index++)
             ctx.block_start[func->instrs[index].block + 1]++;
-        for (size_t l = 0; l < num_loops; l++)
-            for (anvil_mir_block_t block = loops[l].lo; block <= loops[l].hi; block++)
-                ctx.loop_of_start[block + 1]++;
+        for (size_t l = 0; l < num_loops; l++) {
+            const uint64_t *bits = &analysis.loops.members[loops[l].index * analysis.loops.words];
+            ctx.member_start[l + 1] = ctx.member_start[l];
+            for (size_t word = 0; word < analysis.loops.words; word++) {
+                for (size_t bit = 0; bit < 64 && bits[word] >> bit; bit++) {
+                    if (!(bits[word] >> bit & 1))
+                        continue;
+                    ctx.members[ctx.member_start[l + 1]++] = word * 64 + bit;
+                    ctx.loop_of_start[word * 64 + bit + 1]++;
+                }
+            }
+        }
         for (size_t block = 0; block < original_blocks; block++) {
             ctx.block_start[block + 1] += ctx.block_start[block];
             ctx.loop_of_start[block + 1] += ctx.loop_of_start[block];
@@ -3631,18 +3632,18 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
         }
         memset(fill, 0, original_blocks * sizeof(*fill));
         for (size_t l = 0; l < num_loops; l++)
-            for (anvil_mir_block_t block = loops[l].lo; block <= loops[l].hi; block++)
-                ctx.loops_of[ctx.loop_of_start[block] + fill[block]++] = l;
+            for (size_t member = ctx.member_start[l]; member < ctx.member_start[l + 1]; member++)
+                ctx.loops_of[ctx.loop_of_start[ctx.members[member]] + fill[ctx.members[member]]++] = l;
     }
 
     for (size_t l = 0; ok && l < num_loops; l++) {
-        const mir_loop_t *loop = &loops[l];
         uint64_t used[ANVIL_MIR_REG_CLASS_COUNT] = {0};
         bool calls[ANVIL_MIR_REG_CLASS_COUNT] = {false};
         size_t num_candidates = 0, num_meeting = 0;
         ctx.split_begin[l] = ctx.num_splits;
         mir_split_loop_occupancy(&ctx, l, used, calls, meet_stamp, meeting, &num_meeting);
-        for (anvil_mir_block_t block = loop->lo; block <= loop->hi; block++) {
+        for (size_t member = ctx.member_start[l]; member < ctx.member_start[l + 1]; member++) {
+            size_t block = ctx.members[member];
             for (size_t at = ctx.block_start[block]; at < ctx.block_start[block + 1]; at++) {
                 const anvil_mir_instr_t *instr = &func->instrs[ctx.block_instrs[at]];
                 if (instr->def < original_vregs)
@@ -3658,8 +3659,7 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
          * register; the copy into them then moves nothing). */
         size_t holders[ANVIL_MIR_REG_CLASS_COUNT][ANVIL_MIR_CLASS_REGISTERS] = {{0}};
         for (size_t m = 0; m < num_meeting; m++) {
-            const mir_loop_t *other = &loops[meeting[m]];
-            bool nested = other->lo >= loop->lo && other->hi <= loop->hi;
+            bool nested = mir_in_loop(&ctx, l, loops[meeting[m]].header);
             for (size_t k = ctx.split_begin[meeting[m]]; k < ctx.split_end[meeting[m]]; k++) {
                 const mir_loop_split_t *split = &ctx.splits[k];
                 holders[func->vregs[split->value].reg_class][split->phys_reg]++;
@@ -3898,6 +3898,8 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
     free(ctx.block_instrs);
     free(ctx.loop_of_start);
     free(ctx.loops_of);
+    free(ctx.member_start);
+    free(ctx.members);
     free(ctx.split_begin);
     free(ctx.split_end);
     free(ranked);
@@ -3914,8 +3916,7 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
     free((void *)recompute);
     if (live)
         anvil_mir_liveness_destroy(&liveness);
-    if (graph)
-        anvil_mir_cfg_destroy(&cfg);
+    anvil_mir_loops_destroy(&analysis);
     return ok;
 }
 
@@ -4561,17 +4562,16 @@ uint64_t *anvil_mir_use_weights(const anvil_mir_func_t *func)
         free(depth);
         return NULL;
     }
-    size_t *loop_end = malloc((func->num_blocks ? func->num_blocks : 1) * sizeof(*loop_end));
-    if (!loop_end) {
+    anvil_mir_natural_loops_t loops;
+    if (!anvil_mir_loops_build(func, &loops)) {
         free(weights);
         free(depth);
         return NULL;
     }
-    mir_loop_ends(func, loop_end);
-    for (size_t header = 0; header < func->num_blocks; header++)
-        for (size_t block = header; loop_end[header] != SIZE_MAX && block <= loop_end[header]; block++)
-            depth[block]++;
-    free(loop_end);
+    for (size_t block = 0; block < func->num_blocks; block++)
+        for (size_t loop = loops.loops.innermost[block]; loop != SIZE_MAX; loop = loops.loops.loops[loop].parent)
+            depth[block] += loops.hot[loop];
+    anvil_mir_loops_destroy(&loops);
     for (size_t index = 0; index < func->num_instrs; index++) {
         const anvil_mir_instr_t *instr = &func->instrs[index];
         unsigned level = instr->block < func->num_blocks ? depth[instr->block] : 0;
@@ -5695,12 +5695,14 @@ static bool mir_hoistable_operation(const anvil_mir_func_t *func, const anvil_mi
 /* hoist_to: a constant merged into an earlier one hoisted alike. */
 #define MIR_HOIST_MERGED (SIZE_MAX - 1)
 
-/* Whether every operand of `instr` is defined only outside blocks h..e,
- * or by an instruction before it that leaves for the same loop's
- * predecessors (`hoist_to`, `inner`: an invariant of hoisted constants
- * follows them in one round). */
+/* Whether every operand of `instr` is defined only outside natural loop
+ * `loop` headed by `h` (wherever its blocks are laid out), and not by the
+ * compare a hoisted copy goes ahead of (`insert_at`), or by an instruction
+ * before it that leaves for the same loop's predecessors (`hoist_to`,
+ * `inner`: an invariant of hoisted constants follows them in one round). */
 static bool mir_operands_outside(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, const size_t *def_offsets, const size_t *def_at,
-                                 const size_t *hoist_to, const size_t *inner, size_t h, size_t e)
+                                 const size_t *hoist_to, const size_t *inner, const size_t *insert_at, const anvil_mir_natural_loops_t *loops,
+                                 size_t loop, size_t h)
 {
     for (size_t u = 0; u < instr->num_uses; u++) {
         anvil_mir_vreg_t use = instr->uses[u];
@@ -5709,20 +5711,13 @@ static bool mir_operands_outside(const anvil_mir_func_t *func, const anvil_mir_i
         for (size_t k = def_offsets[use]; k < def_offsets[use + 1]; k++) {
             size_t at = def_at[k], block = func->instrs[at].block;
             bool leaves = at < (size_t)(instr - func->instrs) && (hoist_to[at] == h || (hoist_to[at] == MIR_HOIST_MERGED && inner[block] == h));
-            if (block >= h && block <= e && !leaves)
+            if ((anvil_loop_contains(&loops->loops, loop, block) || insert_at[block] == at) && !leaves)
                 return false;
         }
     }
     return true;
 }
 
-/* One round: each MOV of an `expensive` constant (NULL: of any constant
- * printed into a register, one not registerless) whose value has no other
- * definition, inside a loop (blocks h..e, laid out contiguously, with a
- * branch back from e to h), moves to the end of the loop's outside
- * predecessors (ahead of a compare feeding their branch).  Constants
- * hoisted to one loop alike are one: the later ones' readers read the
- * first. */
 /* Whether two constants or symbol addresses put the same value in
  * registers of one kind. */
 static bool mir_same_materialized(const anvil_mir_func_t *func, const anvil_mir_instr_t *a, const anvil_mir_instr_t *b)
@@ -5733,10 +5728,19 @@ static bool mir_same_materialized(const anvil_mir_func_t *func, const anvil_mir_
            x->size_bits == y->size_bits && x->is_signed == y->is_signed;
 }
 
+/* One round: each MOV of an `expensive` constant (NULL: of any constant
+ * printed into a register, one not registerless) whose value has no other
+ * definition, inside the innermost hot natural loop around it, moves to
+ * the end of the loop's outside predecessors (ahead of a compare feeding
+ * their branch), which run before every block of the loop.  Constants
+ * hoisted to one loop alike are one: the later ones' readers read the
+ * first. */
 static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive_constant_fn expensive, void *user, bool *changed)
 {
     size_t blocks = func->num_blocks;
-    size_t *loop_end = malloc(blocks * sizeof(size_t));
+    anvil_mir_natural_loops_t loops;
+    bool built = anvil_mir_loops_build(func, &loops);
+    /* Per block, the header of its innermost hot loop. */
     size_t *inner = malloc(blocks * sizeof(size_t));
     size_t *insert_at = malloc(blocks * sizeof(size_t));
     size_t *defs = calloc(func->num_vregs ? func->num_vregs : 1, sizeof(size_t));
@@ -5746,7 +5750,7 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
     /* Each value's definitions (instruction indexes), for invariants. */
     size_t *def_offsets = expensive ? NULL : calloc(func->num_vregs + 1, sizeof(size_t));
     size_t *def_at = expensive ? NULL : malloc((func->num_instrs ? func->num_instrs : 1) * sizeof(size_t));
-    bool ok = loop_end && inner && insert_at && defs && hoist_to && renamed && (expensive || (def_offsets && def_at));
+    bool ok = built && inner && insert_at && defs && hoist_to && renamed && (expensive || (def_offsets && def_at));
     for (size_t i = 0; ok && !expensive && i < func->num_instrs; i++)
         if (func->instrs[i].def != ANVIL_MIR_NO_VREG && func->instrs[i].def < func->num_vregs)
             def_offsets[func->instrs[i].def + 1]++;
@@ -5763,21 +5767,17 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
     free(fill);
     for (size_t v = 0; ok && v < func->num_vregs; v++)
         renamed[v] = ANVIL_MIR_NO_VREG;
-    for (size_t b = 0; ok && b < blocks; b++) {
-        inner[b] = SIZE_MAX;
+    for (size_t b = 0; ok && b < blocks; b++)
         insert_at[b] = SIZE_MAX;
-    }
-    if (ok)
-        mir_loop_ends(func, loop_end);
     for (size_t i = 0; ok && i < func->num_instrs; i++) {
         hoist_to[i] = SIZE_MAX;
         if (func->instrs[i].def != ANVIL_MIR_NO_VREG)
             defs[func->instrs[i].def]++;
     }
-    /* The innermost loop of a block has the latest header containing it. */
-    for (size_t h = 0; ok && h < blocks; h++)
-        for (size_t b = h; loop_end[h] != SIZE_MAX && b <= loop_end[h]; b++)
-            inner[b] = h;
+    for (size_t b = 0; ok && b < blocks; b++) {
+        size_t loop = anvil_mir_hot_loop_of(&loops, b);
+        inner[b] = loop == SIZE_MAX ? SIZE_MAX : loops.loops.loops[loop].header;
+    }
     /* Where a block's hoisted constants go: before its terminator, or
      * before the compare that feeds it.  A block's instructions need not
      * be contiguous: its last two are found by their block. */
@@ -5813,18 +5813,17 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
         bool constant = (instr->op == ANVIL_MIR_OP_MOV && instr->has_imm && !instr->num_uses && !instr->symbol) ||
                         (!expensive && instr->op == ANVIL_MIR_OP_SYMBOL_ADDR && instr->symbol && !instr->num_uses);
         bool invariant = !expensive && !constant && h != SIZE_MAX && mir_hoistable_operation(func, instr) &&
-                         mir_operands_outside(func, instr, def_offsets, def_at, hoist_to, inner, h, loop_end[h]);
+                         mir_operands_outside(func, instr, def_offsets, def_at, hoist_to, inner, insert_at, &loops, loops.loops.loop_of_header[h], h);
         if (h == SIZE_MAX || !(constant || invariant) || instr->def == ANVIL_MIR_NO_VREG || defs[instr->def] != 1 ||
             func->vregs[instr->def].has_fixed_reg || func->vregs[instr->def].registerless || func->vregs[instr->def].is_live_in ||
             (constant && expensive && !expensive(user, func->vregs[instr->def].reg_class, func->vregs[instr->def].size_bits, instr->imm)))
             continue;
-        /* It needs an outside predecessor to land in. */
+        /* It needs a reachable outside predecessor to land in (a loop the
+         * entry heads has none that runs first). */
         bool landing = false;
-        for (size_t j = 0; j < func->num_instrs && !landing; j++) {
-            const anvil_mir_instr_t *branch = &func->instrs[j];
-            landing = (branch->op == ANVIL_MIR_OP_BR || branch->op == ANVIL_MIR_OP_BR_COND) &&
-                      (branch->true_block == h || (branch->op == ANVIL_MIR_OP_BR_COND && branch->false_block == h)) &&
-                      (branch->block < h || branch->block > loop_end[h]);
+        for (size_t edge = loops.cfg.predecessor_offsets[h]; h != 0 && edge < loops.cfg.predecessor_offsets[h + 1] && !landing; edge++) {
+            size_t from = loops.cfg.predecessors[edge];
+            landing = loops.dom.rank[from] != SIZE_MAX && !anvil_loop_contains(&loops.loops, loops.loops.loop_of_header[h], from);
         }
         if (!landing)
             continue;
@@ -5859,7 +5858,7 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
             const anvil_mir_instr_t *term = &func->instrs[last_of[b]];
             for (size_t k = 0; ok && k < func->num_instrs; k++) {
                 size_t h = hoist_to[k];
-                if (h == SIZE_MAX || h == MIR_HOIST_MERGED || (b >= h && b <= loop_end[h]) ||
+                if (h == SIZE_MAX || h == MIR_HOIST_MERGED || anvil_loop_contains(&loops.loops, loops.loops.loop_of_header[h], b) ||
                     !((term->op == ANVIL_MIR_OP_BR || term->op == ANVIL_MIR_OP_BR_COND) &&
                       (term->true_block == h || (term->op == ANVIL_MIR_OP_BR_COND && term->false_block == h))))
                     continue;
@@ -5903,7 +5902,8 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
     } else if (rebuilt) {
         free_instr_array(rebuilt, count);
     }
-    free(loop_end);
+    if (built)
+        anvil_mir_loops_destroy(&loops);
     free(inner);
     free(insert_at);
     free(last_of);
@@ -6465,8 +6465,8 @@ bool anvil_mir_optimize_before_allocation(anvil_mir_func_t *func, anvil_mir_addr
 {
     if (func)
         mir_bitcasts_to_copies(func);
-    /* Blocks numbered in layout order (loops as contiguous ranges); test
-     * blocks shrink before they are measured for duplication. */
+    /* Blocks numbered in layout order; test blocks shrink before they are
+     * measured for duplication. */
     /* PHI moves fold into their sources before a test block's copy gives
      * those sources a second definition. */
     return anvil_mir_order_blocks(func) && anvil_mir_local_cse(func) && (!legal || anvil_mir_fold_address_arithmetic(func, legal, user)) &&

@@ -6,6 +6,7 @@
 #define ANVIL_MACHINE_INTERNAL_H
 
 #include "anvil/anvil_machine.h"
+#include "anvil/anvil_analysis.h"
 
 typedef struct anvil_mir_instr {
     anvil_mir_opcode_t op;
@@ -155,10 +156,43 @@ typedef struct
 bool anvil_mir_cfg_build(const anvil_mir_func_t *func, anvil_mir_cfg_t *cfg);
 void anvil_mir_cfg_destroy(anvil_mir_cfg_t *cfg);
 
+/* Dominance over the block graph from the entry: reverse postorder and
+ * immediate dominators (anvil_graph_dominators). */
+typedef struct
+{
+    size_t *rpo;
+    size_t reachable;
+    size_t *rank;
+    size_t *idom;
+} anvil_mir_dominance_t;
+
+bool anvil_mir_dominance_build(const anvil_mir_func_t *func, const anvil_mir_cfg_t *cfg, anvil_mir_dominance_t *dom);
+void anvil_mir_dominance_destroy(anvil_mir_dominance_t *dom);
+
+/* The natural loops of the block graph (anvil_graph_loop_analysis: a header
+ * and every block reaching a branch back to it from a block it dominates
+ * without passing it, cold branches included), with per loop whether it is
+ * hot: some latch is not cold (a loop only a rare path repeats does not run
+ * often). */
+struct anvil_mir_natural_loops
+{
+    anvil_mir_cfg_t cfg;
+    anvil_mir_dominance_t dom;
+    anvil_loop_analysis_t loops;
+    bool *hot;
+};
+
+/* False without memory or for a branch to no block. */
+bool anvil_mir_loops_build(const anvil_mir_func_t *func, anvil_mir_natural_loops_t *loops);
+void anvil_mir_loops_destroy(anvil_mir_natural_loops_t *loops);
+
+/* The innermost hot loop containing `block` (SIZE_MAX: none). */
+size_t anvil_mir_hot_loop_of(const anvil_mir_natural_loops_t *loops, size_t block);
+
 bool anvil_mir_compute_liveness(const anvil_mir_func_t *func, anvil_mir_liveness_t *result);
 /* Spill weights' numerators: each vreg's definitions and uses, each counted
- * 8 per loop level around it (up to three levels; a loop runs from a header
- * to its last latch in the block order).  NULL without memory. */
+ * 8 per hot natural loop around it (up to three levels).
+ * NULL without memory. */
 uint64_t *anvil_mir_use_weights(const anvil_mir_func_t *func);
 /* A value's spill density: its use weight over the positions it holds a
  * register at.  Compared exactly, by cross-multiplication. */

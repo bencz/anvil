@@ -226,3 +226,137 @@ cleanup:
 
     return ok;
 }
+
+bool anvil_mir_dominance_build(const anvil_mir_func_t *func, const anvil_mir_cfg_t *cfg, anvil_mir_dominance_t *dom)
+{
+    memset(dom, 0, sizeof(*dom));
+    size_t blocks = func->num_blocks;
+    if (!blocks)
+        return true;
+
+    dom->rpo = malloc(blocks * sizeof(size_t));
+    dom->rank = malloc(blocks * sizeof(size_t));
+    dom->idom = malloc(blocks * sizeof(size_t));
+    size_t *scratch = malloc(2 * blocks * sizeof(size_t));
+    bool ok = dom->rpo && dom->rank && dom->idom && scratch;
+    if (ok)
+        dom->reachable = anvil_graph_dominators(blocks, 0, cfg->successor_offsets, cfg->successors, cfg->predecessor_offsets, cfg->predecessors,
+                                                dom->rpo, dom->rank, dom->idom, scratch);
+    free(scratch);
+    if (!ok)
+        anvil_mir_dominance_destroy(dom);
+    return ok;
+}
+
+void anvil_mir_dominance_destroy(anvil_mir_dominance_t *dom)
+{
+    free(dom->rpo);
+    free(dom->rank);
+    free(dom->idom);
+    memset(dom, 0, sizeof(*dom));
+}
+
+void anvil_mir_loops_destroy(anvil_mir_natural_loops_t *loops)
+{
+    anvil_mir_cfg_destroy(&loops->cfg);
+    anvil_mir_dominance_destroy(&loops->dom);
+    anvil_loop_analysis_destroy(&loops->loops);
+    free(loops->hot);
+    memset(loops, 0, sizeof(*loops));
+}
+
+bool anvil_mir_loops_build(const anvil_mir_func_t *func, anvil_mir_natural_loops_t *loops)
+{
+    memset(loops, 0, sizeof(*loops));
+    size_t blocks = func->num_blocks;
+    if (!blocks)
+        return true;
+
+    if (!anvil_mir_cfg_build(func, &loops->cfg) || !anvil_mir_dominance_build(func, &loops->cfg, &loops->dom))
+    {
+        anvil_mir_loops_destroy(loops);
+        return false;
+    }
+
+    anvil_graph_t graph = {blocks, 0, loops->cfg.successor_offsets, loops->cfg.successors, loops->cfg.predecessor_offsets, loops->cfg.predecessors,
+                           loops->dom.rpo, loops->dom.reachable, loops->dom.rank, loops->dom.idom};
+    loops->hot = anvil_graph_loop_analysis(NULL, &graph, &loops->loops) ? calloc(loops->loops.count ? loops->loops.count : 1, sizeof(bool)) : NULL;
+    if (!loops->hot)
+    {
+        anvil_mir_loops_destroy(loops);
+        return false;
+    }
+
+    for (size_t loop = 0; loop < loops->loops.count; loop++)
+    {
+        size_t header = loops->loops.loops[loop].header;
+        for (size_t edge = loops->cfg.predecessor_offsets[header]; edge < loops->cfg.predecessor_offsets[header + 1]; edge++)
+        {
+            size_t latch = loops->cfg.predecessors[edge];
+            if (anvil_loop_contains(&loops->loops, loop, latch) && !func->blocks[latch].cold)
+                loops->hot[loop] = true;
+        }
+    }
+
+    return true;
+}
+
+size_t anvil_mir_hot_loop_of(const anvil_mir_natural_loops_t *loops, size_t block)
+{
+    size_t loop = loops->loops.innermost[block];
+    while (loop != SIZE_MAX && !loops->hot[loop])
+        loop = loops->loops.loops[loop].parent;
+    return loop;
+}
+
+anvil_mir_natural_loops_t *anvil_mir_natural_loops_create(const anvil_mir_func_t *func)
+{
+    anvil_mir_natural_loops_t *loops = func ? malloc(sizeof(*loops)) : NULL;
+    if (loops && !anvil_mir_loops_build(func, loops))
+    {
+        free(loops);
+        return NULL;
+    }
+    return loops;
+}
+
+void anvil_mir_natural_loops_destroy(anvil_mir_natural_loops_t *loops)
+{
+    if (!loops)
+        return;
+    anvil_mir_loops_destroy(loops);
+    free(loops);
+}
+
+size_t anvil_mir_natural_loop_of_header(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t header)
+{
+    return loops && header < loops->loops.block_count ? loops->loops.loop_of_header[header] : SIZE_MAX;
+}
+
+size_t anvil_mir_natural_loop_innermost(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t block)
+{
+    return loops && block < loops->loops.block_count ? loops->loops.innermost[block] : SIZE_MAX;
+}
+
+const size_t *anvil_mir_natural_loops_successors(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t block, size_t *count)
+{
+    *count = 0;
+    if (!loops || block >= loops->loops.block_count)
+        return NULL;
+    *count = loops->cfg.successor_offsets[block + 1] - loops->cfg.successor_offsets[block];
+    return &loops->cfg.successors[loops->cfg.successor_offsets[block]];
+}
+
+const size_t *anvil_mir_natural_loops_predecessors(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t block, size_t *count)
+{
+    *count = 0;
+    if (!loops || block >= loops->loops.block_count)
+        return NULL;
+    *count = loops->cfg.predecessor_offsets[block + 1] - loops->cfg.predecessor_offsets[block];
+    return &loops->cfg.predecessors[loops->cfg.predecessor_offsets[block]];
+}
+
+bool anvil_mir_natural_loop_contains(const anvil_mir_natural_loops_t *loops, size_t loop, anvil_mir_block_t block)
+{
+    return loops && anvil_loop_contains(&loops->loops, loop, block);
+}

@@ -4,6 +4,8 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_debug.h"
 #include "anvil/anvil_opt.h"
+#include "anvil/anvil_ppc_mir.h"
+#include "anvil/anvil_mainframe_mir.h"
 #include "asm_text.h"
 
 #include <stdio.h>
@@ -338,6 +340,137 @@ static void test_helper_call_keeps_ctr_free(void)
     free(assembly);
     anvil_module_destroy(module);
     anvil_ctx_destroy(ctx);
+}
+
+/* for (i = 0; i < n; i++) { if (!p[i]) rare(); p[i] += 1; } with the call
+ * on a cold path: laid out after the loop, it jumps back into it, and its
+ * call clobbers CTR on PowerPC, so the loop does not count there. */
+static void test_cold_call_keeps_ctr_free(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *module = anvil_module_create(ctx, "cold");
+    anvil_type_t *i64 = anvil_type_i64(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, i64), i64};
+    anvil_func_t *rare = anvil_func_declare(module, "rare", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+    anvil_func_t *func = anvil_func_create(module, "bump", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body");
+    anvil_block_t *cold = anvil_block_create(func, "cold"), *join = anvil_block_create(func, "join"), *exit = anvil_block_create(func, "exit");
+    anvil_block_set_cold(cold, true);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *i = anvil_build_phi(ctx, i64, "i");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, anvil_func_get_param(func, 1), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *slot = anvil_build_gep(ctx, i64, anvil_func_get_param(func, 0), &i, 1, "slot");
+    anvil_value_t *x = anvil_build_load(ctx, i64, slot, "x");
+    anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, x, anvil_const_i64(ctx, 0), "zero"), cold, join);
+    anvil_set_insert_point(ctx, cold);
+    anvil_value_t *ignored = NULL;
+    anvil_build_call_checked(ctx, anvil_func_get_value(rare), NULL, 0, "", &ignored);
+    anvil_build_br(ctx, join);
+    anvil_set_insert_point(ctx, join);
+    anvil_build_store(ctx, anvil_build_add(ctx, anvil_build_load(ctx, i64, slot, "y"), anvil_const_i64(ctx, 1), "z"), slot);
+    anvil_value_t *next = anvil_build_add(ctx, i, anvil_const_i64(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(i, anvil_const_i64(ctx, 0), func->entry);
+    anvil_phi_add_incoming(i, next, join);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    CHECK(generated && strstr(assembly, "\tbl ") && !strstr(assembly, "bdnz"), "a loop with a call on a cold path back into it does not count in CTR");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* A counter loop entered from two blocks: the one defining the counter,
+ * and a cold one laid out after the loop that calls a function first (which
+ * clobbers CTR on PowerPC). The loop does not count in CTR. */
+static void test_second_entry_keeps_ctr_free(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("entered_twice");
+    anvil_mir_block_t entry = anvil_mir_current_block(fn), loop = anvil_mir_add_block(fn, "loop"), exit = anvil_mir_add_block(fn, "exit");
+    anvil_mir_block_t cold = anvil_mir_add_block(fn, "cold");
+    anvil_mir_vreg_t flag = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), j = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), zero = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t enter = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), more = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+    anvil_mir_vreg_t test_flag[] = {flag, zero}, step[] = {j, one}, test_j[] = {j, zero};
+    bool built = anvil_mir_set_live_in(fn, flag, true) && anvil_mir_set_fixed_reg(fn, flag, 3) && anvil_mir_set_current_block(fn, entry) &&
+                 anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, j, -100) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) &&
+                 anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, zero, 0) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, enter, test_flag, 2) &&
+                 anvil_mir_add_cond_branch(fn, enter, loop, cold) && anvil_mir_set_current_block(fn, loop) &&
+                 anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, j, step, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more, test_j, 2) &&
+                 anvil_mir_add_cond_branch(fn, more, loop, exit) && anvil_mir_set_current_block(fn, exit) &&
+                 anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_current_block(fn, cold) &&
+                 anvil_mir_set_block_cold(fn, cold, true) && anvil_mir_add_call(fn, ANVIL_MIR_NO_VREG, NULL, 0, "rare", ANVIL_CC_SYSV, false, 0) &&
+                 anvil_mir_add_branch(fn, loop);
+    char *text = NULL;
+    size_t length = 0;
+    bool emitted = built && anvil_ppc_regalloc_mir(fn, ANVIL_PPC_VARIANT_PPC64) && anvil_ppc_emit_mir(fn, ANVIL_PPC_VARIANT_PPC64, &text, &length);
+    CHECK(emitted && strstr(text, "\tbl ") && !strstr(text, "bdnz"), "a counter loop also entered by a cold path that calls does not count in CTR");
+    free(text);
+    anvil_mir_func_destroy(fn);
+}
+
+/* Counter loops whose counter's definition does not run right before
+ * each entry: (0) two loops in a row with both counters defined in the
+ * entry, so the second's CTR would be set before the first loop runs (only
+ * the first counts in CTR); (1) a loop inside an outer loop whose counter is
+ * defined before the outer loop, so the outer loop enters it again past the
+ * definition (it does not count in CTR). */
+static void test_counter_definition_before_every_entry(void)
+{
+    for (int run = 0; run < 3; run++) {
+        /* Shapes 0 and 1 on PowerPC, shape 1 on z/Architecture (which
+         * counts in the counter's own register, BRCTG). */
+        int shape = run == 0 ? 0 : 1;
+        bool mainframe = run == 2;
+        anvil_mir_func_t *fn = anvil_mir_func_create("definitions");
+        anvil_mir_block_t entry = anvil_mir_current_block(fn), first = anvil_mir_add_block(fn, "first");
+        anvil_mir_block_t second = anvil_mir_add_block(fn, "second"), exit = anvil_mir_add_block(fn, "exit");
+        anvil_mir_vreg_t flag = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), i = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t j = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t zero = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), enter = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t more_i = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), more_j = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t test_flag[] = {flag, zero}, step_i[] = {i, one}, test_i[] = {i, zero}, step_j[] = {j, one}, test_j[] = {j, zero};
+        bool built = anvil_mir_set_live_in(fn, flag, true) && anvil_mir_set_fixed_reg(fn, flag, 3) && anvil_mir_set_current_block(fn, entry) &&
+                     anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, zero, 0) &&
+                     anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, j, -100);
+        if (shape == 0) {
+            /* entry -> first (i counts) -> second (j counts) -> exit. */
+            built = built && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, i, -50) && anvil_mir_add_branch(fn, first) &&
+                    anvil_mir_set_current_block(fn, first) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, i, step_i, 2) &&
+                    anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more_i, test_i, 2) && anvil_mir_add_cond_branch(fn, more_i, first, second);
+        } else {
+            /* entry -> first (the outer loop's header) -> second (j counts)
+             * -> again (back to first, or out). */
+            built = built && anvil_mir_add_branch(fn, first) && anvil_mir_set_current_block(fn, first) && anvil_mir_add_branch(fn, second);
+        }
+        anvil_mir_block_t again = shape == 0 ? exit : anvil_mir_add_block(fn, "again");
+        built = built && anvil_mir_set_current_block(fn, second) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, j, step_j, 2) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more_j, test_j, 2) && anvil_mir_add_cond_branch(fn, more_j, second, again) &&
+                anvil_mir_set_current_block(fn, exit) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        if (shape == 1)
+            built = built && anvil_mir_set_current_block(fn, again) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, enter, test_flag, 2) &&
+                    anvil_mir_add_cond_branch(fn, enter, first, exit);
+        char *text = NULL;
+        size_t length = 0, counted = 0;
+        bool emitted = built && (mainframe ? anvil_mainframe_regalloc_mir(fn, ANVIL_MAINFRAME_VARIANT_ZARCH) &&
+                                                 anvil_mainframe_emit_mir(fn, ANVIL_MAINFRAME_VARIANT_ZARCH, &text, &length)
+                                           : anvil_ppc_regalloc_mir(fn, ANVIL_PPC_VARIANT_PPC64) &&
+                                                 anvil_ppc_emit_mir(fn, ANVIL_PPC_VARIANT_PPC64, &text, &length));
+        const char *branch = mainframe ? "BRCT" : "bdnz";
+        for (const char *at = emitted ? strstr(text, branch) : NULL; at; at = strstr(at + 1, branch))
+            counted++;
+        CHECK(emitted && counted == (shape == 0 ? 1u : 0u), shape == 0 ? "of two counter loops in a row, only the first counts in CTR"
+                                                                        : "a counter loop an outer loop enters again past its counter's definition does not count down");
+        free(text);
+        anvil_mir_func_destroy(fn);
+    }
 }
 
 /* while (s[i]) i++; return i: on targets whose accesses advance their base
@@ -1056,6 +1189,9 @@ int main(void)
     test_invariant_step_widens();
     test_pointer_walk();
     test_helper_call_keeps_ctr_free();
+    test_cold_call_keeps_ctr_free();
+    test_second_entry_keeps_ctr_free();
+    test_counter_definition_before_every_entry();
     test_header_test_must_leave_the_loop();
     test_unsigned_index_stream();
     test_systemz_branch_on_count();

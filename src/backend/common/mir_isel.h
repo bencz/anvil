@@ -191,17 +191,22 @@ bool anvil_mir_isel_keeps(const anvil_mir_func_t *mir, const anvil_mir_isel_fact
 typedef enum { ANVIL_MIR_MUL_MULTIPLY, ANVIL_MIR_MUL_SHIFT, ANVIL_MIR_MUL_SHIFT_ADD } anvil_mir_mul_form_t;
 anvil_mir_mul_form_t anvil_mir_isel_mul_form(int64_t value, unsigned width, unsigned *shift);
 
-/* Counter loops: an innermost loop whose counter j only counts up to zero
- * (count_to_zero's shape): one definition before the loop (INIT), an
- * in-place j = j + 1 in the latch (STEP) and j != 0 there consumed by the
- * branch back (TEST, then BRANCH), j otherwise read only by == / != tests
- * with zero (which the counter's negation keeps) when the target counts in
- * j's own register (`counts_in_place`), by anything before the loop
- * otherwise.  A target with a
- * decrement-and-branch counter then counts -j down instead: set it after
- * INIT, print nothing for STEP and TEST, and branch on the counter.  With
- * `calls_clobber_counter` (a special register) the loop and the stretch
- * from INIT to it hold no calls.  A counter narrower than
+/* Counter loops: a natural loop holding no other loop, not headed by the
+ * entry and closed by one branch back, whose counter j only counts up to
+ * zero (count_to_zero's shape): one definition outside the loop (INIT),
+ * whose block every entry into the loop passes (from the function's entry
+ * and from the loop's exits), an in-place j = j + 1 in the latch (STEP) and
+ * j != 0 there consumed by the branch back (TEST, then BRANCH), j read
+ * nowhere else in the loop and outside it only between INIT and the loop
+ * (after INIT in its block, or in a block reached from it that reaches the
+ * loop without passing either; by == / != tests with zero, which the
+ * counter's negation keeps, when the target counts in j's own register,
+ * `counts_in_place`).  A target with a decrement-and-branch counter then
+ * counts -j down instead: set it after INIT, print nothing for STEP and
+ * TEST, and branch on the counter.  With `calls_clobber_counter` (a special
+ * register) neither the loop, wherever its blocks are laid out, nor the
+ * stretch between INIT and it calls or holds another loop (which could set
+ * the register again).  A counter narrower than
  * `narrowest_counter` bits, which the target cannot count modulo its width,
  * stays as it is.  `roles` has one entry per instruction. */
 enum { ANVIL_MIR_COUNTER_NONE, ANVIL_MIR_COUNTER_INIT, ANVIL_MIR_COUNTER_STEP, ANVIL_MIR_COUNTER_TEST, ANVIL_MIR_COUNTER_BRANCH };

@@ -28,6 +28,36 @@ typedef struct anvil_cfg {
     size_t *layout;
 } anvil_opt_cfg_t;
 
+/* A block graph in CSR form with its reverse postorder and immediate
+ * dominators (anvil_graph_dominators): the common view of the IR CFG and
+ * the MachineIR block graph for the analyses both use. */
+typedef struct {
+    size_t count;
+    size_t entry;
+    const size_t *successor_offsets;
+    const size_t *successors;
+    const size_t *predecessor_offsets;
+    const size_t *predecessors;
+    const size_t *rpo;
+    size_t reachable_count;
+    const size_t *rank;
+    const size_t *idom;
+} anvil_graph_t;
+
+/* Whether `dominator` dominates `block` (false for a block the entry does
+ * not reach). */
+bool anvil_graph_dominates(const anvil_graph_t *graph, size_t dominator, size_t block);
+
+/* Reverse postorder from `entry` and immediate dominators of a graph of
+ * `count` blocks in CSR form (Cooper, Harvey and Kennedy): `rpo` receives
+ * the reachable blocks, `rank` each block's position in it and `idom` each
+ * block's immediate dominator (the entry its own; SIZE_MAX in both for a
+ * block the entry does not reach).  `scratch` holds 2 * count entries.
+ * Returns how many blocks the entry reaches. */
+size_t anvil_graph_dominators(size_t count, size_t entry, const size_t *successor_offsets, const size_t *successors,
+                              const size_t *predecessor_offsets, const size_t *predecessors, size_t *rpo, size_t *rank, size_t *idom,
+                              size_t *scratch);
+
 bool anvil_opt_cfg_build(anvil_func_t *func, anvil_opt_cfg_t *cfg);
 void anvil_opt_cfg_destroy(anvil_opt_cfg_t *cfg);
 size_t anvil_opt_cfg_index(const anvil_opt_cfg_t *cfg, const anvil_block_t *block);
@@ -61,11 +91,20 @@ typedef struct {
     size_t count;
     size_t block_count;
     size_t words;
+    /* Per block: the innermost loop containing it, and the loop it heads
+     * (SIZE_MAX: none). */
+    size_t *innermost;
+    size_t *loop_of_header;
 } anvil_loop_analysis_t;
 
 /* Natural loops only: all backedges must be dominated by their header.
- * Irreducible cycles do not acquire an invented single-entry loop header. */
+ * Irreducible cycles do not acquire an invented single-entry loop header.
+ * Loops come in reverse postorder of their headers (an outer header before
+ * the headers nested in it). */
 bool anvil_loop_analysis_build(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t *analysis);
+/* The same over any block graph; `ctx` (may be NULL) records an
+ * allocation failure. */
+bool anvil_graph_loop_analysis(anvil_ctx_t *ctx, const anvil_graph_t *graph, anvil_loop_analysis_t *analysis);
 bool anvil_loop_contains(const anvil_loop_analysis_t *analysis, size_t loop, size_t block);
 void anvil_loop_analysis_destroy(anvil_loop_analysis_t *analysis);
 

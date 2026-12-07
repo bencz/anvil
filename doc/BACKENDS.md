@@ -115,7 +115,15 @@ to the next block instead of jumping to it.  None of this changes the MIR
 contract; it is selection inside each backend's printer.  Counter loops
 (`anvil_mir_counter_loops`) find an innermost loop whose counter only counts
 up to zero, its step and test in the latch with nothing between them that
-reads, writes or calls; PowerPC then counts in CTR and branches with
+reads, writes or calls. The loop is a natural loop holding no other loop,
+not headed by the entry and closed by one branch back; every entry into it
+passes the counter's one definition outside it (from the function's entry
+and from the loop's exits), and between the two the counter is read only
+after its definition (`anvil_mir_counter_loops`, src/backend/common/mir_isel.h).
+With a counter register calls clobber (PowerPC), nothing anywhere the loop
+runs (a cold path laid out after it included) or between the definition and
+the loop calls or holds another loop. PowerPC then counts in CTR and
+branches with
 `bdnz` (a counter narrower than the register runs (-j) mod 2^bits times, or
 2^bits from 0: CTR = ((-j - 1) mod 2^bits) + 1), SystemZ counts in the
 counter's own register with `BRCT`/`BRCTG` by its width, which takes no
@@ -537,16 +545,32 @@ materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
   computation in a block becomes a copy of the first; an extension or
   truncation of a constant known in the block becomes a MOV of the converted
   constant (an immediate again for its users).
+- **Loops** (`anvil_mir_loops_build`, `src/machine/liveness.c`): the
+  natural loops of the block graph, by the analysis the IR uses
+  (`anvil_graph_loop_analysis` over `anvil_graph_t`, with dominators from the
+  one Cooper-Harvey-Kennedy implementation `anvil_graph_dominators`): a header
+  and every block that reaches a branch back to it from a block it dominates
+  without passing it, wherever the blocks are laid out (a cold path placed
+  after the loop and jumping back into it belongs to it; an exit path laid
+  out between the header and a latch does not). A loop is hot when some latch
+  is not cold. Loop header alignment (`anvil_mir_loop_header_blocks`), the
+  spill use weights (8 per hot loop around a use, up to three), constant and
+  invariant hoisting (out of the innermost hot loop, not headed by the
+  entry, into the header's reachable predecessors outside the loop, which
+  run before any of its blocks; an invariant only when no block of the loop
+  defines its operands, nor the compare the copy goes ahead of), splitting
+  around loops and the counter loops all take loops from it. Backends reach
+  the loops and their block graph through `anvil_mir_natural_loops_create`.
 - **Constant hoisting** (`anvil_mir_hoist_loop_constants`): the MOV of a
   constant the target calls expensive (`anvil_mir_expensive_constant_fn`:
-  more than one instruction; immediates on x86 never are) leaves the loops
-  that contain it for their outside predecessors, ahead of a compare feeding
-  their branch. After the registerless marking (below), every backend also
+  more than one instruction; immediates on x86 never are) leaves the hot
+  loops that contain it for their outside predecessors, ahead of a compare
+  feeding their branch. After the registerless marking (below), every backend also
   runs `anvil_mir_hoist_materialized_constants`: any constant or symbol
   address still printed into a register (a switch table's base, say), and
   any pure integer operation of values defined only outside the loop or by
   earlier instructions leaving it in the same round (a base plus a constant
-  that leaves), leaves its innermost loop the same way (equal values merged,
+  that leaves), leaves its innermost hot loop the same way (equal values merged,
   by the rule the block merge below uses). Then `anvil_mir_merge_block_constants`: a constant materialized
   again later in its block, with no call or clobber between and not read by
   a copy (copying a register costs what loading the constant does), reads
@@ -687,12 +711,11 @@ materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
   linear scan, before spill materialization): a value spilled for its whole
   life keeps a register inside each loop that refers to it, where one is
   free (no allocated value occupies it in the loop or at its edges, no split
-  of a loop overlapping it or joined to it by a branch holds it; not a
-  scratch register while another is free; narrow restrictions and partially
-  preserved registers across calls respected). Loops run from a header to
-  its last latch in the block order (`mir_loop_ends`), one per header,
-  innermost first; a split of the same value in an inner loop lends its
-  register to the outer one. On every edge where the value's names differ
+  of a loop sharing blocks with it or joined to it by a branch holds it; not
+  a scratch register while another is free; narrow restrictions and
+  partially preserved registers across calls respected). Loops are the hot
+  natural loops (above), innermost first; a split of the same value in an
+  inner loop lends its register to the outer one. On every edge where the value's names differ
   and it is live into the target, the value is copied: from the slot into a
   split (the reload), between splits, and back to the slot (the store) only
   from a dirty split, one whose loop writes the value or that an edge fills

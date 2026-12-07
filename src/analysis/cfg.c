@@ -123,99 +123,141 @@ static bool cache_matches(const anvil_func_t *func, const anvil_opt_cfg_t *cfg)
 /* Iterative DFS avoids exhausting the host stack on generated CFGs.
  * Successors are visited last to first, so in reverse postorder a branch's
  * first (true) successor comes right after it, as in source order. */
-static void compute_rpo(anvil_opt_cfg_t *cfg, size_t *stack, size_t *cursor)
+static size_t graph_rpo(size_t entry, const size_t *successor_offsets, const size_t *successors, size_t *rpo, size_t *rank, size_t *stack,
+                        size_t *cursor)
 {
-    size_t depth = 1;
-    stack[0] = cfg->entry;
-    cursor[0] = cfg->successor_offsets[cfg->entry + 1];
-    cfg->rpo_rank[cfg->entry] = 0;
+    size_t depth = 1, reached = 0;
+    stack[0] = entry;
+    cursor[0] = successor_offsets[entry + 1];
+    rank[entry] = 0;
 
     while (depth)
     {
         size_t block = stack[depth - 1];
         size_t edge = cursor[depth - 1];
-        if (edge > cfg->successor_offsets[block])
+        if (edge > successor_offsets[block])
         {
             cursor[depth - 1]--;
-            size_t successor = cfg->successors[edge - 1];
-            if (cfg->rpo_rank[successor] == SIZE_MAX)
+            size_t successor = successors[edge - 1];
+            if (rank[successor] == SIZE_MAX)
             {
-                cfg->rpo_rank[successor] = 0;
+                rank[successor] = 0;
                 stack[depth] = successor;
-                cursor[depth] = cfg->successor_offsets[successor + 1];
+                cursor[depth] = successor_offsets[successor + 1];
                 depth++;
             }
         }
         else
         {
-            cfg->rpo[cfg->reachable_count++] = block;
+            rpo[reached++] = block;
             depth--;
         }
     }
 
-    for (size_t index = 0; index < cfg->reachable_count / 2; index++)
+    for (size_t index = 0; index < reached / 2; index++)
     {
-        size_t opposite = cfg->reachable_count - 1 - index;
-        size_t block = cfg->rpo[index];
-        cfg->rpo[index] = cfg->rpo[opposite];
-        cfg->rpo[opposite] = block;
+        size_t opposite = reached - 1 - index;
+        size_t block = rpo[index];
+        rpo[index] = rpo[opposite];
+        rpo[opposite] = block;
     }
 
-    for (size_t index = 0; index < cfg->reachable_count; index++)
-        cfg->rpo_rank[cfg->rpo[index]] = index;
+    for (size_t index = 0; index < reached; index++)
+        rank[rpo[index]] = index;
+    return reached;
 }
 
-static size_t intersect_dominators(const anvil_opt_cfg_t *cfg, size_t left, size_t right)
+static size_t intersect_dominators(const size_t *rank, const size_t *idom, size_t left, size_t right)
 {
     while (left != right)
     {
-        if (cfg->rpo_rank[left] > cfg->rpo_rank[right])
-            left = cfg->idom[left];
+        if (rank[left] > rank[right])
+            left = idom[left];
         else
-            right = cfg->idom[right];
+            right = idom[right];
     }
 
     return left;
 }
 
-static void compute_dominators(anvil_opt_cfg_t *cfg)
+/* Cooper, Harvey and Kennedy, "A Simple, Fast Dominance Algorithm":
+ * immediate dominators refined in reverse postorder until they settle. */
+size_t anvil_graph_dominators(size_t count, size_t entry, const size_t *successor_offsets, const size_t *successors,
+                              const size_t *predecessor_offsets, const size_t *predecessors, size_t *rpo, size_t *rank, size_t *idom,
+                              size_t *scratch)
 {
-    cfg->idom[cfg->entry] = cfg->entry;
+    for (size_t block = 0; block < count; block++)
+    {
+        rank[block] = SIZE_MAX;
+        idom[block] = SIZE_MAX;
+    }
+
+    size_t reached = graph_rpo(entry, successor_offsets, successors, rpo, rank, scratch, scratch + count);
+    idom[entry] = entry;
     bool changed;
     do
     {
         changed = false;
-        for (size_t rank = 1; rank < cfg->reachable_count; rank++)
+        for (size_t at = 1; at < reached; at++)
         {
-            size_t block = cfg->rpo[rank];
+            size_t block = rpo[at];
             size_t parent = SIZE_MAX;
-            for (size_t edge = cfg->predecessor_offsets[block]; edge < cfg->predecessor_offsets[block + 1]; edge++)
+            for (size_t edge = predecessor_offsets[block]; edge < predecessor_offsets[block + 1]; edge++)
             {
-                size_t predecessor = cfg->predecessors[edge];
-                if (cfg->idom[predecessor] == SIZE_MAX)
+                size_t predecessor = predecessors[edge];
+                if (idom[predecessor] == SIZE_MAX)
                     continue;
 
-                parent = parent == SIZE_MAX ? predecessor : intersect_dominators(cfg, parent, predecessor);
+                parent = parent == SIZE_MAX ? predecessor : intersect_dominators(rank, idom, parent, predecessor);
             }
 
-            if (cfg->idom[block] != parent)
+            if (idom[block] != parent)
             {
-                cfg->idom[block] = parent;
+                idom[block] = parent;
                 changed = true;
             }
         }
     } while (changed);
+    return reached;
+}
+
+bool anvil_graph_dominates(const anvil_graph_t *graph, size_t dominator, size_t block)
+{
+    if (!graph || dominator >= graph->count || block >= graph->count || graph->idom[block] == SIZE_MAX)
+        return false;
+
+    /* A dominator comes first in reverse postorder. */
+    if (graph->rank[dominator] > graph->rank[block])
+        return false;
+
+    while (block != dominator && block != graph->idom[block])
+        block = graph->idom[block];
+
+    return block == dominator;
+}
+
+static anvil_graph_t cfg_graph(const anvil_opt_cfg_t *cfg)
+{
+    return (anvil_graph_t){cfg->count, cfg->entry, cfg->successor_offsets, cfg->successors, cfg->predecessor_offsets, cfg->predecessors,
+                           cfg->rpo, cfg->reachable_count, cfg->rpo_rank, cfg->idom};
 }
 
 bool anvil_opt_cfg_dominates(const anvil_opt_cfg_t *cfg, size_t dominator, size_t block)
 {
-    if (!cfg || dominator >= cfg->count || block >= cfg->count || cfg->idom[block] == SIZE_MAX)
+    if (!cfg)
         return false;
 
-    while (block != dominator && block != cfg->idom[block])
-        block = cfg->idom[block];
+    anvil_graph_t graph = cfg_graph(cfg);
+    return anvil_graph_dominates(&graph, dominator, block);
+}
 
-    return block == dominator;
+bool anvil_loop_analysis_build(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t *analysis)
+{
+    if (!cfg || !cfg->count || cfg->entry >= cfg->count)
+        return false;
+
+    anvil_graph_t graph = cfg_graph(cfg);
+    return anvil_graph_loop_analysis(cfg->blocks[cfg->entry]->parent->owner_ctx, &graph, analysis);
 }
 
 bool anvil_opt_cfg_build(anvil_func_t *func, anvil_opt_cfg_t *cfg)
@@ -341,8 +383,8 @@ bool anvil_opt_cfg_build(anvil_func_t *func, anvil_opt_cfg_t *cfg)
     if (!scratch)
         goto fail;
 
-    compute_rpo(cfg, scratch, scratch + cfg->count);
-    compute_dominators(cfg);
+    cfg->reachable_count = anvil_graph_dominators(cfg->count, cfg->entry, cfg->successor_offsets, cfg->successors, cfg->predecessor_offsets,
+                                                  cfg->predecessors, cfg->rpo, cfg->rpo_rank, cfg->idom, scratch);
     size_t tail = cfg->reachable_count;
     for (size_t block = 0; block < cfg->count; block++)
     {
