@@ -666,9 +666,11 @@ static pp_token_info_t *expand_token_list(mcc_preprocessor_t *pp, pp_token_info_
             }
         }
         
-        /* Not a macro or hidden - add to result */
+        /* Not a macro or hidden - add to result (__FILE__ and __LINE__
+         * from a replacement name the invocation's file and line) */
+        mcc_token_t *predefined = pp_predefined_token(pp, tok, pp->expansion_location);
         pp_token_info_t *copy = token_info_create(pp, 
-            mcc_token_copy(pp->ctx, tok),
+            predefined ? predefined : mcc_token_copy(pp->ctx, tok),
             hide_set_copy(pp, cur->hide_set));
         
         if (!result_head) result_head = copy;
@@ -698,6 +700,8 @@ mcc_token_t *pp_expand_tokens(mcc_preprocessor_t *pp, mcc_token_t *tokens)
  * macro name that needs to pick up arguments from the lexer */
 void pp_expand_and_emit(mcc_preprocessor_t *pp, mcc_token_t *tokens)
 {
+    if (tokens)
+        pp->expansion_location = tokens->location;
     mcc_token_t *expanded = pp_expand_tokens(pp, tokens);
     
     /* Check if any token in the result is a function-like macro that needs 

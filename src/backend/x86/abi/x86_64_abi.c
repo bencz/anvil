@@ -236,12 +236,17 @@ bool x64_classify_aggregate(const anvil_x64_abi_desc_t *desc, anvil_type_t *type
         plan->placement = is_return ? X64_AGG_HIDDEN_POINTER : X64_AGG_STACK;
         return true;
     }
+    /* An eightbyte of padding alone (NO_CLASS: an over-aligned member's) takes
+     * no register, unless no eightbyte holds anything. */
     plan->placement = X64_AGG_REGS;
-    plan->num_parts = type->size > 8 ? 2 : 1;
-    for (unsigned i = 0; i < plan->num_parts; i++) {
+    unsigned eightbytes = type->size > 8 ? 2 : 1;
+    bool any_class = state.classes[0] != X64_CLASS_NONE || state.classes[1] != X64_CLASS_NONE;
+    for (unsigned i = 0; i < eightbytes; i++) {
+        if (any_class && state.classes[i] == X64_CLASS_NONE)
+            continue;
         bool fp = state.classes[i] == X64_CLASS_SSE;
         size_t remaining = type->size - 8 * i;
-        plan->parts[i] = (x64_agg_part_t){fp, (unsigned)(remaining < 8 ? remaining : 8), 8 * i, 0};
+        plan->parts[plan->num_parts++] = (x64_agg_part_t){fp, (unsigned)(remaining < 8 ? remaining : 8), 8 * i, 0};
         if (fp)
             plan->num_fpr++;
         else
@@ -273,14 +278,21 @@ x64_arg_loc_t x64_assign_scalar(const anvil_x64_abi_desc_t *desc, x64_arg_state_
     return loc;
 }
 
+size_t x64_aggregate_stack_align(const x64_agg_plan_t *plan)
+{
+    return plan->align >= 16 ? 16 : 8;
+}
+
 x64_arg_loc_t x64_assign_aggregate(const anvil_x64_abi_desc_t *desc, x64_arg_state_t *state,
                                    const x64_agg_plan_t *plan, int regs[2])
 {
     x64_arg_loc_t loc = {-1, -1, 0};
+    /* A class the aggregate does not use may be exhausted (by scalars gone
+     * to the stack, which count too): only the classes it uses must fit. */
     bool fits = plan->placement == X64_AGG_REGS &&
         (desc->positional_args ? state->position + plan->num_parts <= (size_t)desc->num_int_arg_regs
-                               : state->gpr + plan->num_gpr <= (size_t)desc->num_int_arg_regs &&
-                                 state->fpr + plan->num_fpr <= (size_t)desc->num_fp_arg_regs);
+                               : (plan->num_gpr == 0 || state->gpr + plan->num_gpr <= (size_t)desc->num_int_arg_regs) &&
+                                 (plan->num_fpr == 0 || state->fpr + plan->num_fpr <= (size_t)desc->num_fp_arg_regs));
     if (fits) {
         /* SysV takes all eightbytes in registers or none of them. */
         for (unsigned part = 0; part < plan->num_parts; part++) {
@@ -299,8 +311,8 @@ x64_arg_loc_t x64_assign_aggregate(const anvil_x64_abi_desc_t *desc, x64_arg_sta
 
     /* Memory image in eightbytes, 16-aligned for 16-byte aligned types;
      * later arguments may still use registers. */
-    if (plan->align >= 16)
-        state->stack = (state->stack + 15) & ~INT64_C(15);
+    int64_t align = (int64_t)x64_aggregate_stack_align(plan);
+    state->stack = (state->stack + align - 1) & ~(align - 1);
     loc.offset = state->stack;
     state->stack += (int64_t)((plan->size + 7) & ~(size_t)7);
     if (desc->positional_args)

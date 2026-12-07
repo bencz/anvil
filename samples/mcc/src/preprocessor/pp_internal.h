@@ -32,16 +32,6 @@ unsigned pp_hash_string(const char *s);
 /* Lookup a macro by name */
 mcc_macro_t *pp_lookup_macro(mcc_preprocessor_t *pp, const char *name);
 
-/* Check if macro is currently being expanded (recursion prevention) */
-bool pp_is_expanding(mcc_preprocessor_t *pp, const char *name);
-
-/* Push/pop macro expansion stack */
-bool pp_push_expanding(mcc_preprocessor_t *pp, const char *name);
-void pp_pop_expanding(mcc_preprocessor_t *pp);
-
-/* Expand a macro */
-void pp_expand_macro(mcc_preprocessor_t *pp, mcc_macro_t *macro);
-
 /* Process #define directive */
 void pp_process_define(mcc_preprocessor_t *pp);
 
@@ -74,12 +64,13 @@ void pp_expand_and_emit(mcc_preprocessor_t *pp, mcc_token_t *tokens);
 
 /* Emit a token to output */
 void pp_emit_token(mcc_preprocessor_t *pp, mcc_token_t *tok);
+/* __FILE__ or __LINE__ as `tok` names, standing at `at`: its string or
+ * integer token (NULL for any other token). */
+mcc_token_t *pp_predefined_token(mcc_preprocessor_t *pp, const mcc_token_t *tok, mcc_location_t at);
 
 /* Process a single token (with macro expansion) */
 void pp_process_token(mcc_preprocessor_t *pp, mcc_token_t *tok);
 
-/* Process a token list (with macro expansion for nested macros) */
-void pp_process_token_list(mcc_preprocessor_t *pp, mcc_token_t *tokens);
 
 /* ---- Expression Evaluation (pp_expr.c) ---- */
 

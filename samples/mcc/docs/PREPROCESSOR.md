@@ -122,8 +122,8 @@ hide-set ("blue paint") rule.
 
 | Macro | Description |
 |-------|-------------|
-| `__FILE__` | Current filename (string); expanded specially in `pp_process_token` |
-| `__LINE__` | Current line number (integer); expanded specially in `pp_process_token` |
+| `__FILE__` | Current filename (string); expanded by `pp_predefined_token` |
+| `__LINE__` | Current line number (integer); expanded by `pp_predefined_token` |
 | `__DATE__` | Preprocessing date, e.g. `"Jun 22 2026"` (string) |
 | `__TIME__` | Preprocessing time, e.g. `"23:31:00"` (string) |
 | `__MCC__` | Always `1` (compiler identification) |
@@ -135,8 +135,12 @@ macros (`__STDC__`, `__STDC_VERSION__`, `__STDC_HOSTED__`, `__GNUC__`, …) are
 registered by `pp_define_standard_macros()` in `pp_macro.c`; the exact set
 depends on the selected standard (see *Standard-Specific Predefined Macros*).
 `__FILE__` and `__LINE__` are not stored in the macro table — they are
-substituted on the fly in `pp_process_token` so each use reflects the current
-location.
+substituted on the fly by `pp_predefined_token` so each use reflects the current
+location: in the source text (`pp_process_token`), in `#if` (through
+`pp_expand_tokens`) and in a macro's replacement or argument (`expand_token_list`), where they name
+the line of the outermost invocation (`expansion_location`; for an invocation
+spanning lines the standard leaves the line unspecified, and GCC takes an
+argument's own). `#line N` makes the next line N.
 
 ## Conditional Compilation
 
@@ -302,10 +306,8 @@ struct mcc_preprocessor {
     mcc_token_t *output_tail;
     mcc_token_t *current;
 
-    /* Legacy macro-expansion stack (pp_macro.c path) */
-    bool in_macro_expansion;
-    const char **expanding_macros;
-    size_t num_expanding;
+    /* The invocation being expanded: where __LINE__ in it stands */
+    mcc_location_t expansion_location;
 
     /* has_space carried onto the next emitted token */
     bool next_has_space;
@@ -318,11 +320,10 @@ struct mcc_preprocessor {
 };
 ```
 
-> Note: the recursion-prevention hide set used by the current expander
+> Note: the recursion-prevention hide set used by the expander
 > (`pp_expand.c`) is **not** stored in `mcc_preprocessor_t`. It is attached to
 > tokens during expansion via a parallel `pp_token_info_t` list (see *Macro
-> Expansion Algorithm*). The `expanding_macros` stack above belongs to the older
-> `pp_expand_macro` path in `pp_macro.c`.
+> Expansion Algorithm*).
 
 ### Functions
 
@@ -452,16 +453,29 @@ static void pp_process_include(mcc_preprocessor_t *pp)
 
 ### Expression Evaluation
 
-Preprocessor expressions are evaluated with a recursive descent evaluator:
+`pp_eval_expr` reads the `#if`/`#elif` line, resolves `defined`,
+`__has_include` and `__has_c_attribute` (before expansion, C11 6.10.1p4),
+expands the macros with the same expander as the text (`pp_expand_tokens`,
+`__LINE__` there the directive's line), and evaluates the tokens with a
+recursive descent over a cursor (`pp_cond_t`):
 
 ```c
-static int64_t pp_eval_expr(mcc_preprocessor_t *pp);
-static int64_t pp_eval_primary(mcc_preprocessor_t *pp);
-static int64_t pp_eval_unary(mcc_preprocessor_t *pp);
-static int64_t pp_eval_multiplicative(mcc_preprocessor_t *pp);
-static int64_t pp_eval_additive(mcc_preprocessor_t *pp);
-/* ... etc for each precedence level */
+int64_t pp_eval_expr(mcc_preprocessor_t *pp);       /* 0 or 1 */
+static pp_value_t pp_eval_primary(pp_cond_t *c);    /* literal, unary, ( ) */
+static pp_value_t pp_eval_multiplicative(pp_cond_t *c);
+/* ... one per precedence level, down to pp_eval_ternary */
 ```
+
+Values are `intmax_t` or `uintmax_t` (`pp_value_t`: 64 bits and the
+signedness, the usual arithmetic conversions between two operands, a shift
+taking its left operand's type); signed operations wrap instead of
+overflowing in the compiler. An identifier the expansion leaves is 0, `true`
+1 in C23; a character constant has the value it has in code
+(`mcc_char_constant_value`). The operand `&&`, `||` or `?:` does not
+evaluate is still parsed (a syntax error there is reported) with its semantic
+errors silenced (a division by zero), and a token left after the expression is
+an error. A group inside a skipped group takes none of its
+branches, its `#elif` never evaluated (`any_true` set when it is pushed).
 
 ## Macro Expansion Algorithm
 
@@ -553,11 +567,6 @@ that depth, the preprocessor emits a diagnostic
 stops expanding rather than recursing without limit. In correct programs the
 hide set alone is sufficient; the depth bound only triggers on pathological or
 deeply nested input.
-
-> A separate, older expansion path (`pp_expand_macro` in `pp_macro.c`) uses the
-> `expanding_macros` stack and `pp_is_expanding()` for recursion prevention.
-> The active pipeline used by the preprocessing loop is the `pp_expand.c`
-> hide-set implementation described above.
 
 ## Usage Example
 
@@ -801,9 +810,8 @@ Current limitations of the MCC preprocessor:
    yet destringize and execute it; its semantics are never silently dropped.
 3. **`#include_next` is rejected** until resumed include-path search is
    implemented.
-4. **Two expansion paths exist**: the active hide-set expander
-   (`pp_expand.c`) plus an older `pp_expand_macro` path in `pp_macro.c` kept
-   for reference.
+4. **`defined` produced by a macro expansion** in `#if` (undefined behavior,
+   C11 6.10.1p4) is diagnosed, not taken as the operator as GCC does.
 
 `#pragma once` *is* supported (tracked by canonical path in
 `pragma_once_files`); traditional include guards also work.

@@ -41,12 +41,21 @@ void ppc_elf64_emit_va_start(ppc_mir_emit_t *emit, int dst, const anvil_mir_inst
     ppc_emit_addi_large(emit, dst, 31, emit->desc->incoming_arg_offset + va_start->imm);
 }
 
+/* Unnamed aggregates sit in the save area as the caller places them (the
+ * ABI's classification, `slot_align`). */
+static size_t elf64_aggregate_align(const void *user, anvil_type_t *type)
+{
+    const anvil_ppc_target_desc_t *desc = user;
+    ppc_agg_plan_t plan;
+    return desc->abi_ops->classify_aggregate(type, false, &plan) ? plan.slot_align : 0;
+}
+
 /* Doublewords of the parameter save area; on big-endian, anything
  * narrower than a doubleword (aggregates included) sits at its end. */
 anvil_value_t *ppc_elf64_build_va_arg(anvil_backend_t *be, const anvil_ppc_target_desc_t *desc, anvil_value_t *storage, anvil_type_t *type,
                                       const char *name)
 {
-    anvil_va_cursor_rules_t rules = {8, !desc->little_endian, NULL};
+    anvil_va_cursor_rules_t rules = {8, !desc->little_endian, NULL, elf64_aggregate_align, desc};
     return anvil_va_cursor_arg(be->ctx, &rules, storage, type, "PowerPC", name);
 }
 

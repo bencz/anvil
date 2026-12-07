@@ -195,6 +195,7 @@ EXAMPLES = \
 
 TESTS = \
 	$(BUILD_DIR)/tests/global_memory_regression \
+	$(BUILD_DIR)/tests/alignment_regression \
 	$(BUILD_DIR)/tests/arithmetic_optimization_regression \
 	$(BUILD_DIR)/tests/analysis_regression \
 	$(BUILD_DIR)/tests/atomic_regression \

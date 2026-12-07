@@ -26,6 +26,7 @@ typedef struct anvil_obj_format {
     bool cfi;                      /* DWARF call-frame directives (`.cfi_*`) */
     bool comm_align_log2;          /* `.comm` alignment as a power of two */
     bool got_relocations;          /* sym@GOT / sym@GOTOFF / _GLOBAL_OFFSET_TABLE_ (ELF) */
+    size_t max_alignment;          /* the largest alignment ANVIL gives data in the format (a format limit, or for ELF a policy) */
 } anvil_obj_format_t;
 
 extern const anvil_obj_format_t anvil_obj_format_elf;

@@ -64,6 +64,10 @@ struct mcc_preprocessor {
     /* Conditional compilation stack */
     mcc_cond_stack_t *cond_stack;
     bool skip_mode;             /* Currently skipping tokens? */
+
+    /* The macro invocation being expanded: where __LINE__ in its
+     * replacement stands. */
+    mcc_location_t expansion_location;
     
     /* Include paths */
     const char **include_paths;
@@ -75,11 +79,6 @@ struct mcc_preprocessor {
     
     /* Current token being processed */
     mcc_token_t *current;
-    
-    /* Macro expansion state */
-    bool in_macro_expansion;
-    const char **expanding_macros;  /* Stack of macros being expanded */
-    size_t num_expanding;
     
     /* Space tracking for macro expansion */
     bool next_has_space;            /* has_space for next emitted token */
@@ -101,6 +100,8 @@ void mcc_preprocessor_destroy(mcc_preprocessor_t *pp);
 /* Configuration */
 void mcc_preprocessor_add_include_path(mcc_preprocessor_t *pp, const char *path);
 void mcc_preprocessor_define(mcc_preprocessor_t *pp, const char *name, const char *value);
+/* The source the macros the implementation predefines are located in. */
+#define MCC_BUILTIN_SOURCE "<built-in>"
 void mcc_preprocessor_undef(mcc_preprocessor_t *pp, const char *name);
 
 /* Processing */

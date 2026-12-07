@@ -8,9 +8,11 @@ static anvil_type_t *sysv_cursor_type(anvil_ctx_t *ctx)
     return anvil_type_struct(ctx, NULL, fields, 4);
 }
 
-static bool win64_aggregate_by_value(size_t size)
+/* By value as the caller passes it (x64_classify_aggregate). */
+static bool win64_aggregate_by_value(anvil_type_t *type)
 {
-    return size == 1 || size == 2 || size == 4 || size == 8;
+    x64_agg_plan_t plan;
+    return x64_classify_aggregate(anvil_x64_get_abi_desc(ANVIL_ABI_WIN64), type, false, &plan) && plan.placement == X64_AGG_REGS;
 }
 
 static anvil_value_t *sysv_offset_pointer(anvil_ctx_t *ctx, anvil_value_t *base, anvil_value_t *offset, uint32_t extra, const char *name)
@@ -37,12 +39,15 @@ static anvil_value_t *sysv_aggregate_va_arg(anvil_ctx_t *ctx, anvil_value_t *sto
     anvil_value_t *fp_address = anvil_build_struct_gep(ctx, cursor_type, state, 1, "va.fp.address");
     anvil_value_t *stack_address = anvil_build_struct_gep(ctx, cursor_type, state, 2, "va.stack.address");
     anvil_value_t *save = anvil_build_load(ctx, pointer, anvil_build_struct_gep(ctx, cursor_type, state, 3, "va.save.address"), "va.save");
-    anvil_value_t *stack = anvil_build_load(ctx, pointer, stack_address, "va.stack");
-
-    /* Overflow slots: eightbytes, 16-aligned for 16-aligned types. */
-    if (plan.align > 8) {
+    /* Overflow slots: eightbytes, aligned as the caller places them; an
+     * aggregate taken from registers leaves the overflow pointer as it was. */
+    anvil_value_t *unaligned = anvil_build_load(ctx, pointer, stack_address, "va.stack");
+    anvil_value_t *stack = unaligned;
+    uint64_t stack_align = x64_aggregate_stack_align(&plan);
+    if (stack_align > 8) {
         anvil_value_t *raw = anvil_build_ptrtoint(ctx, stack, u64, "va.stack.raw");
-        raw = anvil_build_and(ctx, anvil_build_add(ctx, raw, anvil_const_u64(ctx, 15), "va.stack.up"), anvil_const_u64(ctx, ~UINT64_C(15)), "va.stack.aligned");
+        raw = anvil_build_and(ctx, anvil_build_add(ctx, raw, anvil_const_u64(ctx, stack_align - 1), "va.stack.up"), anvil_const_u64(ctx, ~(stack_align - 1)),
+                              "va.stack.aligned");
         stack = anvil_build_inttoptr(ctx, raw, pointer, "va.stack.object");
     }
     uint64_t rounded = (plan.size + 7) & ~(uint64_t)7;
@@ -61,17 +66,18 @@ static anvil_value_t *sysv_aggregate_va_arg(anvil_ctx_t *ctx, anvil_value_t *sto
         anvil_build_cmp_ule(ctx, fp, anvil_const_u32(ctx, 176 - 16 * plan.num_fpr), "va.fp.fits"), "va.registers.available");
 
     anvil_type_t *image_type = anvil_type_array(ctx, u64, rounded / 8);
-    anvil_value_t *image = anvil_build_alloca(ctx, image_type, "va.aggregate");
+    /* The copy is the argument: aligned as its type (an _Alignas member's). */
+    anvil_value_t *image = anvil_build_alloca_aligned(ctx, image_type, anvil_object_alignment(image_type, plan.align), "va.aggregate");
     unsigned gp_used = 0, fp_used = 0;
     for (unsigned part = 0; part < plan.num_parts; part++) {
         bool sse = plan.parts[part].fp;
         anvil_value_t *from_registers = sse ? sysv_offset_pointer(ctx, save, fp, 16 * fp_used++, "va.part.fp")
                                             : sysv_offset_pointer(ctx, save, gp, 8 * gp_used++, "va.part.gp");
-        anvil_value_t *offset = anvil_const_u64(ctx, 8 * part);
+        anvil_value_t *offset = anvil_const_u64(ctx, plan.parts[part].offset);
         anvil_value_t *from_stack = anvil_build_gep(ctx, byte, stack, &offset, 1, "va.part.stack");
         anvil_value_t *source = anvil_build_select(ctx, available, from_registers, from_stack, "va.part.source");
         anvil_value_t *word = anvil_build_load(ctx, u64, anvil_build_bitcast(ctx, source, anvil_type_ptr(ctx, u64), "va.part.word.pointer"), "va.part.word");
-        anvil_value_t *index = anvil_const_u64(ctx, part);
+        anvil_value_t *index = anvil_const_u64(ctx, plan.parts[part].offset / 8);
         anvil_value_t *destination = anvil_build_gep(ctx, u64, anvil_build_bitcast(ctx, image, anvil_type_ptr(ctx, u64), "va.image"), &index, 1, "va.part.slot");
         if (!word || !anvil_build_store(ctx, word, destination))
             return NULL;
@@ -79,7 +85,7 @@ static anvil_value_t *sysv_aggregate_va_arg(anvil_ctx_t *ctx, anvil_value_t *sto
 
     anvil_value_t *gp_next = anvil_build_select(ctx, available, anvil_build_add(ctx, gp, anvil_const_u32(ctx, 8 * plan.num_gpr), "va.gp.used"), gp, "va.gp.next");
     anvil_value_t *fp_next = anvil_build_select(ctx, available, anvil_build_add(ctx, fp, anvil_const_u32(ctx, 16 * plan.num_fpr), "va.fp.used"), fp, "va.fp.next");
-    anvil_value_t *stack_after = anvil_build_select(ctx, available, stack, stack_next, "va.stack.selected");
+    anvil_value_t *stack_after = anvil_build_select(ctx, available, unaligned, stack_next, "va.stack.selected");
     if (!anvil_build_store(ctx, gp_next, gp_address) || !anvil_build_store(ctx, fp_next, fp_address) || !anvil_build_store(ctx, stack_after, stack_address))
         return NULL;
     return anvil_build_bitcast(ctx, image, anvil_type_ptr(ctx, type), name);
@@ -139,7 +145,7 @@ anvil_value_t *anvil_x64_build_va_arg(anvil_backend_t *be, anvil_value_t *cursor
 
     /* Win64: 8-byte slots; aggregates other than 1, 2, 4 or 8 bytes (and
      * nothing else) travel as a pointer to a copy. */
-    static const anvil_va_cursor_rules_t rules = {8, false, win64_aggregate_by_value};
+    static const anvil_va_cursor_rules_t rules = {8, false, win64_aggregate_by_value, NULL, NULL};
     return anvil_va_cursor_arg(ctx, &rules, cursor_storage, type, "Win64", name);
 }
 

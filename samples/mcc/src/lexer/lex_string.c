@@ -86,6 +86,14 @@ int lex_escape_char(mcc_lexer_t *lex)
     }
 }
 
+int mcc_char_constant_value(const mcc_token_t *tok, bool char_is_unsigned)
+{
+    int code = tok->literal.char_val.value;
+    if (tok->literal.char_val.prefixed)
+        return code;
+    return char_is_unsigned ? (int)(unsigned char)code : (int)(signed char)code;
+}
+
 mcc_token_t *lex_char_literal(mcc_lexer_t *lex)
 {
     int start_col = lex->column;

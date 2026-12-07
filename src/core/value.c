@@ -528,7 +528,7 @@ static bool constant_leaf_is_well_typed(const anvil_value_t *value)
         case ANVIL_VAL_CONST_STRING:
             return value->data.str && value->type->kind == ANVIL_TYPE_PTR &&
                    value->type->data.pointee &&
-                   value->type->data.pointee->kind == ANVIL_TYPE_I8;
+                   (value->type->data.pointee->kind == ANVIL_TYPE_I8 || value->type->data.pointee->kind == ANVIL_TYPE_U8);
         default:
             return false;
     }
@@ -846,8 +846,17 @@ anvil_value_t *anvil_const_null(anvil_ctx_t *ctx, anvil_type_t *ptr_type)
 
 anvil_value_t *anvil_const_string(anvil_ctx_t *ctx, const char *str)
 {
-    if (!ctx || !str) return NULL;
-    anvil_type_t *type = anvil_type_ptr(ctx, ctx->type_i8);
+    return ctx ? anvil_const_string_of(ctx, ctx->type_i8, str) : NULL;
+}
+
+anvil_value_t *anvil_const_string_of(anvil_ctx_t *ctx, anvil_type_t *byte_type, const char *str)
+{
+    if (!ctx || !str || !byte_type || byte_type->owner_ctx != ctx || (byte_type->kind != ANVIL_TYPE_I8 && byte_type->kind != ANVIL_TYPE_U8)) {
+        if (ctx)
+            anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "a string constant's bytes are i8 or u8");
+        return NULL;
+    }
+    anvil_type_t *type = anvil_type_ptr(ctx, byte_type);
     if (!type) return NULL;
     anvil_value_t *v = anvil_value_create(ctx, ANVIL_VAL_CONST_STRING, type, NULL);
     if (!v) return NULL;
@@ -1292,6 +1301,28 @@ bool anvil_global_set_constant(anvil_value_t *global, bool constant)
 bool anvil_global_is_constant(const anvil_value_t *global)
 {
     return global && global->kind == ANVIL_VAL_GLOBAL && global->data.global.is_constant;
+}
+
+bool anvil_global_set_alignment(anvil_value_t *global, size_t align)
+{
+    if (!global || global->kind != ANVIL_VAL_GLOBAL || !global->owner_module || !global->type) {
+        if (global && global->owner_ctx)
+            anvil_set_error(global->owner_ctx, ANVIL_ERR_INVALID_ARG, "Only a live global takes an alignment");
+        return false;
+    }
+    if (!anvil_alignment_fits(align, global->type)) {
+        anvil_set_error(global->owner_ctx, ANVIL_ERR_INVALID_ARG, "A global's alignment must be a power of two at least its type's");
+        return false;
+    }
+    global->data.global.align = align;
+    return true;
+}
+
+size_t anvil_global_alignment(const anvil_value_t *global)
+{
+    if (!global || global->kind != ANVIL_VAL_GLOBAL || !global->type)
+        return 0;
+    return anvil_object_alignment(global->type, global->data.global.align);
 }
 
 static bool no_wrap_operation(const anvil_instr_t *instr)

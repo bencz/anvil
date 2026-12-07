@@ -157,7 +157,7 @@ static bool systemz_prepare_frame(systemz_emit_t *emit)
 {
     size_t num_instrs = anvil_mir_num_instrs(emit->mir), num_frame, num_spills;
     int offset;
-    anvil_mir_slot_rules_t rules = {1, emit->desc->stack_alignment, 0, emit->desc->stack_alignment, false};
+    anvil_mir_slot_rules_t rules = {1, emit->desc->stack_alignment, 0, emit->desc->stack_alignment, false, 0};
     if (!anvil_mir_layout_slots(emit->mir, (int)emit->desc->local_area_offset, &rules, &emit->frame_offsets, &num_frame, &emit->spill_offsets, &num_spills, &offset))
         return false;
     emit->call_arg_value_offsets = malloc((num_instrs ? num_instrs : 1) * sizeof(*emit->call_arg_value_offsets));

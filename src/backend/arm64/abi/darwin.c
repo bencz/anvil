@@ -75,16 +75,26 @@ static void emit_va_start(anvil_strbuf_t *code, const char *dst, int frame_offse
     anvil_strbuf_appendf(code, "\tadd %s, x29, x16\n", dst);
 }
 
-/* Doubleword slots; composites over 16 bytes travel as a pointer to a
- * copy. */
-static bool darwin_aggregate_by_value(size_t size)
+/* Doubleword slots; an aggregate travels by value as the caller passes it
+ * (an HFA of any size, other composites up to 16 bytes), otherwise as a
+ * pointer to a copy. */
+static bool darwin_aggregate_by_value(anvil_type_t *type)
 {
-    return size <= 16;
+    arm64_agg_plan_t plan;
+    return arm64_aapcs64_classify_aggregate(type, false, &plan) && plan.placement != ARM64_AGG_REFERENCE;
+}
+
+/* Unnamed aggregates sit on the stack as the caller places them
+ * (arm64_aapcs64_aggregate_stack). */
+static size_t darwin_aggregate_align(const void *user, anvil_type_t *type)
+{
+    (void)user;
+    return arm64_aapcs64_stack_align(anvil_type_align(type));
 }
 
 static anvil_value_t *build_va_arg(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name)
 {
-    static const anvil_va_cursor_rules_t rules = {8, false, darwin_aggregate_by_value};
+    static const anvil_va_cursor_rules_t rules = {8, false, darwin_aggregate_by_value, darwin_aggregate_align, NULL};
     return anvil_va_cursor_arg(be->ctx, &rules, storage, type, "Darwin ARM64", name);
 }
 

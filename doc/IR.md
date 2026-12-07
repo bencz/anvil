@@ -139,7 +139,10 @@ graphs through pointers. Its body is defined once. Field offsets and tail
 padding come from the context's frozen target `DataLayout`; a context has no
 implicit/default target, so one must be selected before any IR or composite
 type is created. Packed bodies use
-byte alignment and no inter-field padding.
+byte alignment and no inter-field padding. A non-packed body may give a
+member a stricter alignment than its natural one (a power of two,
+`anvil_type_struct_set_body_aligned`); its offset, the record's alignment
+and size follow it.
 
 #### Function Type
 

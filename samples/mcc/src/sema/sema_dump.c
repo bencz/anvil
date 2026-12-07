@@ -583,10 +583,6 @@ static void dump_type_full(mcc_type_t *type, FILE *out, int indent)
     /* Unsigned flag */
     if (type->is_unsigned) fprintf(out, " unsigned");
     
-    /* Function specifiers */
-    if (type->is_inline) fprintf(out, " inline");
-    if (type->is_noreturn) fprintf(out, " _Noreturn");
-    
     /* Size/align */
     if (type->size > 0 || type->align > 0) {
         fprintf(out, " (size=%zu, align=%zu)", type->size, type->align);

@@ -528,6 +528,13 @@ static anvil_value_t *codegen_float_negate(mcc_codegen_t *cg,
 }
 
 /* Generate code for expression (returns value) */
+/* The cursor ANVIL's va_list contract names (an i8*); C's va_list is a
+ * char *, whose bytes may be u8. */
+static anvil_type_t *va_cursor_type(mcc_codegen_t *cg)
+{
+    return anvil_type_ptr(cg->anvil_ctx, anvil_type_i8(cg->anvil_ctx));
+}
+
 anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
 {
     if (!expr) return NULL;
@@ -1093,10 +1100,12 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
         }
         
         case AST_TERNARY_EXPR: {
-            /* Use a temporary variable instead of PHI (simpler codegen) */
-            anvil_type_t *type = codegen_type(cg, expr->type);
-            if (!type) return NULL;
-            anvil_value_t *result_ptr = codegen_entry_alloca(cg, type, "ternary.result");
+            /* Use a temporary variable instead of PHI (simpler codegen);
+             * both arms void (C11 6.5.15p3): only their effects. */
+            bool is_void = mcc_type_is_void(expr->type);
+            anvil_type_t *type = is_void ? NULL : codegen_type(cg, expr->type);
+            if (!is_void && !type) return NULL;
+            anvil_value_t *result_ptr = is_void ? NULL : codegen_entry_alloca(cg, type, "ternary.result");
             
             anvil_value_t *cond = codegen_expr(cg, expr->data.ternary_expr.cond);
             
@@ -1116,24 +1125,24 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             /* Then block */
             codegen_set_current_block(cg, then_block);
             anvil_value_t *then_val = codegen_expr(cg, expr->data.ternary_expr.then_expr);
-            then_val = codegen_convert_value(cg, then_val,
-                                             expr->data.ternary_expr.then_expr->type,
-                                             expr->type, "ternary.cast");
-            codegen_store_object(cg, expr->type, then_val, result_ptr);
+            if (!is_void) {
+                then_val = codegen_convert_value(cg, then_val, expr->data.ternary_expr.then_expr->type, expr->type, "ternary.cast");
+                codegen_store_object(cg, expr->type, then_val, result_ptr);
+            }
             anvil_build_br(cg->anvil_ctx, end_block);
             
             /* Else block */
             codegen_set_current_block(cg, else_block);
             anvil_value_t *else_val = codegen_expr(cg, expr->data.ternary_expr.else_expr);
-            else_val = codegen_convert_value(cg, else_val,
-                                             expr->data.ternary_expr.else_expr->type,
-                                             expr->type, "ternary.cast");
-            codegen_store_object(cg, expr->type, else_val, result_ptr);
+            if (!is_void) {
+                else_val = codegen_convert_value(cg, else_val, expr->data.ternary_expr.else_expr->type, expr->type, "ternary.cast");
+                codegen_store_object(cg, expr->type, else_val, result_ptr);
+            }
             anvil_build_br(cg->anvil_ctx, end_block);
             
             /* End block - load result */
             codegen_set_current_block(cg, end_block);
-            return codegen_load_object(cg, expr->type, result_ptr, "ternary.val");
+            return is_void ? NULL : codegen_load_object(cg, expr->type, result_ptr, "ternary.val");
         }
         
         case AST_CALL_EXPR: {
@@ -1150,7 +1159,7 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                         return NULL;
                     }
 
-                    anvil_type_t *pointer = anvil_type_ptr(cg->anvil_ctx, anvil_type_i8(cg->anvil_ctx));
+                    anvil_type_t *pointer = va_cursor_type(cg);
                     anvil_value_t *destination = codegen_expr(cg, expr->data.call_expr.args[0]);
                     anvil_value_t *source = start ? anvil_build_va_start(cg->anvil_ctx, "va.start") : codegen_expr(cg, expr->data.call_expr.args[1]);
                     if (source)
@@ -1168,20 +1177,27 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 if (strcmp(callee_name, "__anvil_va_start") == 0)
                 {
                     anvil_value_t *cursor = anvil_build_va_start(cg->anvil_ctx, "va.start");
-                    if (!cursor)
+                    if (!cursor) {
                         mcc_error_at(cg->mcc_ctx, expr->location, "va_start requires a variadic function");
+                        return NULL;
+                    }
 
-                    return cursor;
+                    return anvil_build_bitcast(cg->anvil_ctx, cursor, codegen_type(cg, expr->type), "va.list");
                 }
 
                 if (strcmp(callee_name, "__anvil_va_copy") == 0)
                 {
+                    anvil_type_t *cursor_type = va_cursor_type(cg);
                     anvil_value_t *source = expr->data.call_expr.num_args == 1 ? codegen_expr(cg, expr->data.call_expr.args[0]) : NULL;
+                    if (source)
+                        source = anvil_build_bitcast(cg->anvil_ctx, source, cursor_type, "va.cursor");
                     anvil_value_t *copy = anvil_build_va_copy(cg->anvil_ctx, source, "va.copy");
-                    if (!copy)
+                    if (!copy) {
                         mcc_error_at(cg->mcc_ctx, expr->location, "target cannot lower va_copy: %s", anvil_ctx_get_error(cg->anvil_ctx));
+                        return NULL;
+                    }
 
-                    return copy;
+                    return anvil_build_bitcast(cg->anvil_ctx, copy, codegen_type(cg, expr->type), "va.list");
                 }
 
                 if (strcmp(callee_name, "__anvil_va_arg") == 0 || strcmp(callee_name, "__anvil_va_arg_at") == 0)
@@ -1194,13 +1210,17 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                     }
 
                     anvil_value_t *storage = codegen_expr(cg, expr->data.call_expr.args[0]);
+                    anvil_type_t *cursor_type = va_cursor_type(cg);
                     if (strcmp(callee_name, "__anvil_va_arg_at") == 0)
                     {
-                        anvil_type_t *cursor_type = anvil_type_ptr(cg->anvil_ctx, anvil_type_i8(cg->anvil_ctx));
                         anvil_value_t *cursor = anvil_build_bitcast(cg->anvil_ctx, storage, cursor_type, "va.native.cursor");
                         storage = codegen_entry_alloca(cg, cursor_type, "va.cursor.reference");
                         if (!anvil_build_store(cg->anvil_ctx, cursor, storage))
                             return NULL;
+                    }
+                    else if (storage)
+                    {
+                        storage = anvil_build_bitcast(cg->anvil_ctx, storage, anvil_type_ptr(cg->anvil_ctx, cursor_type), "va.cursor.storage");
                     }
 
                     anvil_type_t *object = codegen_type(cg, size_node->data.sizeof_expr.type_arg);

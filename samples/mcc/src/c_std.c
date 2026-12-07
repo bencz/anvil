@@ -294,12 +294,12 @@ static void init_c11_features(mcc_c_features_t *f)
     /* Start with C99 */
     init_c99_features(f);
     
-    /* Only features with parser, semantic checks and lowering. Alignment
-     * specifiers, atomics and TLS are intentionally absent: accepting their
-     * syntax without implementing their semantics is unsafe.  _Noreturn
-     * reaches the IR: the path to a call of such a function is cold. */
+    /* Only features with parser, semantic checks and lowering. Atomics and
+     * TLS are intentionally absent: accepting their syntax without
+     * implementing their semantics is unsafe.  _Noreturn reaches the IR:
+     * the path to a call of such a function is cold. */
     static const mcc_feature_id_t c11_features[] = {
-        MCC_FEAT_ALIGNOF, MCC_FEAT_STATIC_ASSERT, MCC_FEAT_GENERIC,
+        MCC_FEAT_ALIGNAS, MCC_FEAT_ALIGNOF, MCC_FEAT_STATIC_ASSERT, MCC_FEAT_GENERIC,
         MCC_FEAT_ANONYMOUS_STRUCT, MCC_FEAT_NORETURN
     };
     set_features(f, c11_features, sizeof(c11_features)/sizeof(c11_features[0]));
@@ -325,7 +325,7 @@ static void init_c23_features(mcc_c_features_t *f)
     /* Selected, end-to-end C23 features. */
     static const mcc_feature_id_t c23_features[] = {
         MCC_FEAT_NULLPTR, MCC_FEAT_TYPEOF, MCC_FEAT_TYPEOF_UNQUAL,
-        MCC_FEAT_BOOL_KEYWORD, MCC_FEAT_TRUE_FALSE,
+        MCC_FEAT_BOOL_KEYWORD, MCC_FEAT_TRUE_FALSE, MCC_FEAT_KEYWORD_SPELLINGS, MCC_FEAT_STATIC_ASSERT_MSG,
         MCC_FEAT_BINARY_LIT, MCC_FEAT_DIGIT_SEP,
         MCC_FEAT_PP_VA_OPT, MCC_FEAT_PP_ELIFDEF, MCC_FEAT_PP_ELIFNDEF
     };
@@ -401,18 +401,8 @@ static const mcc_predefined_macro_t c23_predefined_macros[] = {
     { NULL, NULL }
 };
 
-/* GNU89 predefined macros */
-static const mcc_predefined_macro_t gnu89_predefined_macros[] = {
-    { "__STDC__", "1" },
-    { "__GNUC__", "4" },
-    { "__GNUC_MINOR__", "0" },
-    { NULL, NULL }
-};
-
-/* GNU99 predefined macros */
-static const mcc_predefined_macro_t gnu99_predefined_macros[] = {
-    { "__STDC__", "1" },
-    { "__STDC_VERSION__", "199901L" },
+/* What a GNU mode predefines beyond its base standard's. */
+static const mcc_predefined_macro_t gnu_predefined_macros[] = {
     { "__GNUC__", "4" },
     { "__GNUC_MINOR__", "0" },
     { NULL, NULL }
@@ -578,11 +568,22 @@ int mcc_c_std_compare(mcc_c_std_t a, mcc_c_std_t b)
     return 0;
 }
 
+const mcc_predefined_macro_t *mcc_c_std_get_gnu_macros(mcc_c_std_t std)
+{
+    const mcc_c_std_info_t *info = mcc_c_std_get_info(mcc_c_std_resolve(std));
+    static const mcc_predefined_macro_t none[] = {{NULL, NULL}};
+    return info && info->is_gnu ? gnu_predefined_macros : none;
+}
+
 const mcc_predefined_macro_t *mcc_c_std_get_predefined_macros(mcc_c_std_t std, size_t *count)
 {
     const mcc_predefined_macro_t *macros = NULL;
     
+    /* A GNU mode: its base standard's; mcc_c_std_get_gnu_macros the rest. */
     std = mcc_c_std_resolve(std);
+    const mcc_c_std_info_t *info = mcc_c_std_get_info(std);
+    if (info && info->is_gnu)
+        std = info->base_std;
     
     switch (std) {
         case MCC_STD_C89:
@@ -600,13 +601,6 @@ const mcc_predefined_macro_t *mcc_c_std_get_predefined_macros(mcc_c_std_t std, s
             break;
         case MCC_STD_C23:
             macros = c23_predefined_macros;
-            break;
-        case MCC_STD_GNU89:
-            macros = gnu89_predefined_macros;
-            break;
-        case MCC_STD_GNU99:
-        case MCC_STD_GNU11:
-            macros = gnu99_predefined_macros;
             break;
         default:
             macros = c89_predefined_macros;

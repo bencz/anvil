@@ -51,6 +51,9 @@ void parse_synchronize(mcc_parser_t *p);
 
 /* Check if current token starts a type */
 bool parse_is_type_start(mcc_parser_t *p);
+/* A type name in an expression (cast, sizeof, _Alignof): also a declaration
+ * specifier, diagnosed there. */
+bool parse_is_type_name_start(mcc_parser_t *p);
 
 /* Check if current token starts a declaration */
 bool parse_is_declaration_start(mcc_parser_t *p);
@@ -121,6 +124,9 @@ mcc_ast_node_t *parse_expression(mcc_parser_t *p);
 
 /* Parse constant expression (for array sizes, case labels, etc.) */
 mcc_ast_node_t *parse_constant_expr(mcc_parser_t *p);
+/* `_Static_assert ( constant-expression , string-literal ) ;` from the
+ * keyword on: the expression, and the message (NULL when C23 omits it). */
+mcc_ast_node_t *parse_static_assert(mcc_parser_t *p, const char **message);
 
 /* ============================================================
  * Statement Parsing (parse_stmt.c)

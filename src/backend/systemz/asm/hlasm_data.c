@@ -276,8 +276,15 @@ bool systemz_emit_globals(anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_for
             systemz_emit_external(out, "ENTRY", g->value->name);
 
         /* DC X/C data carries no implicit alignment: align every global to
-         * its type, then define the label at that location. */
-        size_t align = g->value->type->align;
+         * its type (or its own alignment), then define the label at that
+         * location. */
+        size_t align = anvil_global_alignment(g->value);
+        if (align > SYSTEMZ_HLASM_MAX_DATA_ALIGN) {
+            anvil_set_error(g->value->owner_ctx, ANVIL_ERR_INVALID_TYPE, "Global '%s' aligned to %zu bytes exceeds HLASM's doubleword alignment",
+                            g->value->name, align);
+            free(strings.entries);
+            return false;
+        }
         if (align >= 8)
             anvil_strbuf_append(out, "         DS    0D\n");
         else if (align >= 4)

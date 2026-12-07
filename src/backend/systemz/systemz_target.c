@@ -62,6 +62,18 @@ anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func
     return desc ? anvil_mainframe_codegen_func(be, func, desc->variant, output, len) : ANVIL_ERR_NO_BACKEND;
 }
 
+size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be)
+{
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
+    return desc ? desc->stack_alignment : 0;
+}
+
+size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be)
+{
+    (void)be;
+    return SYSTEMZ_HLASM_MAX_DATA_ALIGN;
+}
+
 /* Without 64-bit registers a 64-bit operand compares in two word compares. */
 bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
 {

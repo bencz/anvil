@@ -62,6 +62,37 @@ void pp_emit_token(mcc_preprocessor_t *pp, mcc_token_t *tok)
  * Token Processing
  * ============================================================ */
 
+mcc_token_t *pp_predefined_token(mcc_preprocessor_t *pp, const mcc_token_t *tok, mcc_location_t at)
+{
+    if (tok->type != TOK_IDENT)
+        return NULL;
+    if (strcmp(tok->text, "__FILE__") == 0) {
+        mcc_token_t *str_tok = mcc_token_create(pp->ctx);
+        str_tok->type = TOK_STRING_LIT;
+        char buf[512];
+        snprintf(buf, sizeof(buf), "\"%s\"", pp->lexer->filename ? pp->lexer->filename : "");
+        str_tok->text = mcc_strdup(pp->ctx, buf);
+        str_tok->literal.string_val.value = pp->lexer->filename ? pp->lexer->filename : "";
+        str_tok->literal.string_val.length = strlen(str_tok->literal.string_val.value);
+        str_tok->location = at;
+        str_tok->has_space = tok->has_space;
+        return str_tok;
+    }
+    if (strcmp(tok->text, "__LINE__") == 0) {
+        mcc_token_t *int_tok = mcc_token_create(pp->ctx);
+        int_tok->type = TOK_INT_LIT;
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%d", at.line);
+        int_tok->text = mcc_strdup(pp->ctx, buf);
+        int_tok->literal.int_val.value = at.line;
+        int_tok->literal.int_val.suffix = INT_SUFFIX_NONE;
+        int_tok->location = at;
+        int_tok->has_space = tok->has_space;
+        return int_tok;
+    }
+    return NULL;
+}
+
 void pp_process_token(mcc_preprocessor_t *pp, mcc_token_t *tok)
 {
     /* Check for macro expansion */
@@ -87,33 +118,14 @@ void pp_process_token(mcc_preprocessor_t *pp, mcc_token_t *tok)
         }
 
         /* Handle special predefined macros */
-        if (strcmp(tok->text, "__FILE__") == 0) {
-            mcc_token_t *str_tok = mcc_token_create(pp->ctx);
-            str_tok->type = TOK_STRING_LIT;
-            char buf[512];
-            snprintf(buf, sizeof(buf), "\"%s\"", pp->lexer->filename ? pp->lexer->filename : "");
-            str_tok->text = mcc_strdup(pp->ctx, buf);
-            str_tok->literal.string_val.value = pp->lexer->filename ? pp->lexer->filename : "";
-            str_tok->literal.string_val.length = strlen(str_tok->literal.string_val.value);
-            str_tok->location = tok->location;
-            pp_emit_token(pp, str_tok);
-            return;
-        }
-        if (strcmp(tok->text, "__LINE__") == 0) {
-            mcc_token_t *int_tok = mcc_token_create(pp->ctx);
-            int_tok->type = TOK_INT_LIT;
-            char buf[32];
-            snprintf(buf, sizeof(buf), "%d", tok->location.line);
-            int_tok->text = mcc_strdup(pp->ctx, buf);
-            int_tok->literal.int_val.value = tok->location.line;
-            int_tok->literal.int_val.suffix = INT_SUFFIX_NONE;
-            int_tok->location = tok->location;
-            pp_emit_token(pp, int_tok);
+        mcc_token_t *predefined = pp_predefined_token(pp, tok, tok->location);
+        if (predefined) {
+            pp_emit_token(pp, predefined);
             return;
         }
         
         mcc_macro_t *macro = pp_lookup_macro(pp, tok->text);
-        if (macro && !pp_is_expanding(pp, tok->text)) {
+        if (macro) {
             /* Collect tokens from lexer for expansion */
             /* Start with the macro name token */
             mcc_token_t *token_list = mcc_token_copy(pp->ctx, tok);
@@ -194,15 +206,6 @@ void pp_process_token(mcc_preprocessor_t *pp, mcc_token_t *tok)
         pp_emit_token(pp, tok);
     }
 }
-
-/* Process a token list with support for nested macro expansion */
-void pp_process_token_list(mcc_preprocessor_t *pp, mcc_token_t *tokens)
-{
-    /* Use the new expansion algorithm that correctly handles deferred expansion */
-    pp_expand_and_emit(pp, tokens);
-}
-
-/* Old implementation - kept for reference but not used */
 
 /* ============================================================
  * Main Preprocessing Loop

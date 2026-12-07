@@ -167,4 +167,9 @@ bool anvil_x86_mark_registerless(anvil_mir_func_t *mir);
 enum { X86_GPR_POOL_MAX = 16 };
 int x86_gpr_pool(const anvil_mir_func_t *mir, const anvil_x86_cc_desc_t *desc, int *gprs);
 
+/* The frame base (EBP, or ESP at the same distance) lies this far above a
+ * stack-aligned boundary: the return address and the saved EBP (or its
+ * slot) under the caller's aligned ESP. */
+#define X86_32_FRAME_BASE_MISALIGN 8
+
 #endif

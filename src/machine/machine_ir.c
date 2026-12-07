@@ -585,6 +585,7 @@ bool anvil_mir_layout_frame_slots(const anvil_mir_func_t *func,
                                   int start,
                                   uint32_t default_align,
                                   uint32_t max_align,
+                                  uint32_t base_misalign,
                                   bool record_end,
                                   int *offsets,
                                   int *end)
@@ -599,8 +600,16 @@ bool anvil_mir_layout_frame_slots(const anvil_mir_func_t *func,
             align = 1;
         if (align > max_align)
             return false;
-        offset = (offset + align - 1) & ~(int64_t)(align - 1);
-        int64_t slot_end = offset + (int64_t)slot->size_bytes;
+        /* base + offset, or base - end, a multiple of `align`. */
+        int64_t skew = (int64_t)(base_misalign % align);
+        int64_t slot_end;
+        if (record_end) {
+            slot_end = ((offset + (int64_t)slot->size_bytes - skew + align - 1) & ~(int64_t)(align - 1)) + skew;
+            offset = slot_end - (int64_t)slot->size_bytes;
+        } else {
+            offset = ((offset + skew + align - 1) & ~(int64_t)(align - 1)) - skew;
+            slot_end = offset + (int64_t)slot->size_bytes;
+        }
         if (slot_end > INT_MAX)
             return false;
         offsets[i] = (int)(record_end ? slot_end : offset);
@@ -646,7 +655,8 @@ bool anvil_mir_layout_slots(const anvil_mir_func_t *func, int start, const anvil
     int *spill = calloc(spills ? spills : 1, sizeof(*spill));
     int offset;
     if (!frame || !spill ||
-        !anvil_mir_layout_frame_slots(func, start, rules->frame_default_align, rules->frame_max_align, rules->record_end, frame, &offset) ||
+        !anvil_mir_layout_frame_slots(func, start, rules->frame_default_align, rules->frame_max_align, rules->frame_base_misalign, rules->record_end, frame,
+                                      &offset) ||
         !anvil_mir_layout_spill_slots(func, offset, rules->spill_unit, rules->spill_max_align, rules->record_end, spill, &offset)) {
         free(frame);
         free(spill);

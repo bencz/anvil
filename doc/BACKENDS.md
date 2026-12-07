@@ -182,11 +182,16 @@ low word, `anvil_ir_address_word`), and GPR operands of a binary operation
 take its result's width (`anvil_ir_resize`, `anvil_ir_match_operand_sizes`).
 Stack objects too (`anvil_ir_lower_alloca`): a frame slot of the IR type's
 own size and alignment (`anvil_type_size`, `anvil_type_align`, so a packed
-struct is byte aligned), the alignment capped at the stack's, which each ABI
-descriptor states (`stack_alignment`) and the printer's frame layout reads
-too; a counted ALLOCA allocates count elements dynamically, the count at
-the address width.  Globals take the same IR alignment on every target
-(`anvil_gnu_emit_globals`).  The IR-to-MIR operation tables
+struct is byte aligned) or the ALLOCA's stricter one, at most the stack's,
+which each ABI descriptor states (`stack_alignment`) and the printer's
+frame layout reads too: a larger one is an error, never a misaligned slot
+(`anvil_ctx_max_stack_alignment` lets the front end diagnose it first;
+Win32 states 16 though its callers keep only 4, REVIEW R80); a
+counted ALLOCA allocates count elements dynamically, the count at the
+address width.  Globals take their alignment (`anvil_global_alignment`:
+the type's or a stricter one) on every target (`anvil_gnu_emit_globals`),
+at most the object format's (`anvil_obj_format_t.max_alignment`), and
+HLASM at most a doubleword (`SYSTEMZ_HLASM_MAX_DATA_ALIGN`: `DS 0D`).  The IR-to-MIR operation tables
 (`anvil_ir_binary_op`, `anvil_ir_unary_op`, `anvil_ir_cast_op`,
 `anvil_ir_compare_op`) and a call's direct target (`anvil_ir_call_symbol`,
 `anvil_ir_call_type`) are shared too.
@@ -250,7 +255,9 @@ through the `systemz/` family components. The linear-scan allocator and the
 copy-coalescing / spill-materialization passes are target-independent and live in
 `src/machine/` (`regalloc.c`, `machine_ir.c`). The printers lay their frames
 out with the same routines there: frame objects (`anvil_mir_layout_frame_slots`,
-capped at the ABI's stack alignment), spill slots
+at most the ABI's stack alignment, each slot's address aligned: the frame
+base is aligned on every target but i386, whose EBP lies 8 bytes above an
+aligned boundary, `X86_32_FRAME_BASE_MISALIGN`), spill slots
 (`anvil_mir_layout_spill_slots`: whole 8-byte units on x86-64 and ARM64, 4-byte
 units on i386, natural alignment on PowerPC and SystemZ, each slot aligned
 where it starts) and the outgoing argument area (`anvil_mir_outgoing_stack_bytes`,
@@ -1726,6 +1733,29 @@ The descriptor struct `anvil_x64_abi_desc_t` and table `x64_abi_descs[]` in
 register sequences, return registers, shadow-space size, symbol prefix, and
 register pools. Function-type construction resolves the active ABI to
 `ANVIL_CC_WIN64` or `ANVIL_CC_SYSV`; lowering consumes that canonical value.
+A SysV/Darwin aggregate of up to 16 bytes travels one register per eightbyte
+that holds data (`x64_classify_aggregate`): an eightbyte of padding alone
+(NO_CLASS, an over-aligned member's) takes none, as GCC and Clang pass it.
+The shared homogeneous-float rule (`anvil_abi_homogeneous_float`, AAPCS64
+HFAs, ELFv2, the i386 x87 return) counts a record only when its base
+elements cover every byte: padding makes it an ordinary aggregate. A SysV
+aggregate takes registers when the classes it uses have room, whatever the
+other class has left (`x64_assign_aggregate`). Where an aggregate aligned
+to 16 or more sits on 16 in the argument area (the SysV overflow area,
+`x64_aggregate_stack_align`; AAPCS64's stack, `arm64_aapcs64_stack_align`;
+the PowerPC64 parameter save area, the plan's `slot_align`, 8 for an ELFv2
+homogeneous aggregate as Clang places it),
+`va_arg` reads it there: the shared cursor (`common/va_cursor`) aligns by
+the same rule (`aggregate_align`), and a copy `va_arg` builds is aligned
+as the type; `va_arg` of an aggregate taken from registers leaves the
+overflow pointer as it was. An ELFv2 homogeneous aggregate split between
+the last FPRs and memory keeps, in its first memory doubleword, the bytes
+the FPRs delivered. `make test-aggregate-abi` checks these against the
+platform compiler in both call directions (on ppc32, past the GPRs, only
+Clang calling ANVIL: Clang's own va_arg fails there). Darwin ARM64, whose
+`va_arg` takes an aggregate by value as its caller passes it (an HFA of any
+size, `darwin_aggregate_by_value`) and shares its caller's alignment, is not
+run here.
 
 ### Multi-convention selection (x86 32-bit)
 

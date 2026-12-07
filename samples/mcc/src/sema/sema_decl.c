@@ -23,6 +23,8 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         mcc_ast_node_t *p = decl->data.func_decl.params[i];
         p->data.param_decl.param_type = sema_resolve_type(
             sema, p->data.param_decl.param_type);
+        /* A parameter, like the result, is an object on the stack. */
+        sema_check_object_alignment(sema, p->data.param_decl.param_type, 0, true, "a parameter", p->location);
         mcc_func_param_t *param = mcc_alloc(sema->ctx, sizeof(mcc_func_param_t));
         param->name = p->data.param_decl.name;
         param->type = p->data.param_decl.param_type;
@@ -33,6 +35,8 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         param_tail = param;
     }
     
+    if (decl->data.func_decl.func_type && !mcc_type_is_void(decl->data.func_decl.func_type))
+        sema_check_object_alignment(sema, decl->data.func_decl.func_type, 0, true, "the result", decl->location);
     mcc_type_t *func_type = mcc_type_function(sema->types,
         decl->data.func_decl.func_type,
         params,
@@ -181,11 +185,25 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
                      "variable has void type");
         return false;
     }
+
+    /* _Alignas never weakens the object's own alignment (C11 6.7.5p4), and
+     * the object's alignment (its _Alignas or its type's, which a member's
+     * _Alignas raises) is at most what the target gives an object of its
+     * storage duration. */
+    bool file_scope = mcc_symtab_is_global_scope(sema->symtab);
+    size_t natural = mcc_type_alignof(var_type);
+    size_t align = decl->data.var_decl.alignment;
+    if (align && align < natural)
+        mcc_error_at(sema->ctx, decl->location, "_Alignas(%zu) is weaker than '%s''s alignment (%zu)", align, decl->data.var_decl.name, natural);
+    if (!decl->data.var_decl.is_extern) {
+        char what[160];
+        snprintf(what, sizeof(what), "'%s'", decl->data.var_decl.name);
+        sema_check_object_alignment(sema, var_type, align, !file_scope && !decl->data.var_decl.is_static, what, decl->location);
+    }
     
     /* File-scope declarations and tentative definitions share one symbol.
      * Only a second initializer is a duplicate definition. Block locals keep
      * the ordinary same-scope redefinition checks. */
-    bool file_scope = mcc_symtab_is_global_scope(sema->symtab);
     mcc_symbol_t *sym = file_scope ? mcc_symtab_lookup_current(sema->symtab, decl->data.var_decl.name) : NULL;
     if (sym && sym->kind == SYM_VAR)
     {
@@ -271,7 +289,11 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
                 }
             }
         }
-        if (init_type) {
+        /* A string literal initializes an array of any character type
+         * (C11 6.7.9p14), signed or unsigned char too. */
+        bool string_into_chars = decl->data.var_decl.init->kind == AST_STRING_LIT && var_type->kind == TYPE_ARRAY &&
+                                 var_type->data.array.element->kind == TYPE_CHAR;
+        if (init_type && !string_into_chars) {
             sema_check_assignment_compat(sema, var_type, init_type, decl->location);
         }
     }

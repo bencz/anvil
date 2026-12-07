@@ -208,6 +208,47 @@ bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
     }
 }
 
+/* A value passed or returned by value, or the object a BYVAL or SRET
+ * pointer names, may land in a frame slot (the argument area, the caller's
+ * copy or result), so its alignment is at most the stack's: refused here
+ * with that cause rather than in the printer. */
+static bool value_fits_stack(const anvil_ir_lower_t *lower, const anvil_type_t *type, anvil_param_attr_t attr)
+{
+    if (type && attr != ANVIL_PARAM_PLAIN && type->kind == ANVIL_TYPE_PTR)
+        type = type->data.pointee;
+    size_t align = type ? anvil_object_alignment(type, 0) : 0;
+    if (align <= lower->stack_alignment)
+        return true;
+    anvil_set_error(lower->func->owner_ctx, ANVIL_ERR_INVALID_TYPE, "A value passed or returned aligned to %zu bytes exceeds the stack's alignment (%u)", align,
+                    lower->stack_alignment);
+    return false;
+}
+
+static bool values_fit_stack(const anvil_ir_lower_t *lower)
+{
+    const anvil_type_t *type = lower->func->type;
+    if (type && type->kind == ANVIL_TYPE_FUNC) {
+        if (!value_fits_stack(lower, type->data.func.ret, ANVIL_PARAM_PLAIN))
+            return false;
+        for (size_t i = 0; i < type->data.func.num_params; i++)
+            if (!value_fits_stack(lower, type->data.func.params[i], anvil_type_func_param_attr(type, i)))
+                return false;
+    }
+    for (anvil_block_t *block = lower->func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (instr->op != ANVIL_OP_CALL || instr->num_operands == 0)
+                continue;
+            if (instr->result && !value_fits_stack(lower, instr->result->type, ANVIL_PARAM_PLAIN))
+                return false;
+            const anvil_type_t *callee = anvil_sem_callee_func_type(instr->operands[0]);
+            for (size_t i = 1; i < instr->num_operands; i++)
+                if (instr->operands[i] && !value_fits_stack(lower, instr->operands[i]->type, anvil_call_arg_attr(instr, callee, i - 1)))
+                    return false;
+        }
+    }
+    return true;
+}
+
 anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
 {
     anvil_func_t *func = lower->func;
@@ -219,7 +260,7 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
     anvil_mir_func_set_dump(lower->mir, func->owner_ctx ? func->owner_ctx->mir_dump : NULL);
     anvil_opt_cfg_t cfg;
     bool built = anvil_opt_cfg_build(func, &cfg);
-    bool ok = built && anvil_opt_cfg_build_layout(&cfg) && anvil_lower_create_blocks(lower->mir, func, &lower->blocks) &&
+    bool ok = built && values_fit_stack(lower) && anvil_opt_cfg_build_layout(&cfg) && anvil_lower_create_blocks(lower->mir, func, &lower->blocks) &&
               anvil_mir_set_current_block(lower->mir, anvil_lower_block_get(&lower->blocks, func->entry)) && lower->lower_params(lower) &&
               anvil_ir_prepare_phis(lower);
     for (size_t rank = 0; ok && rank < cfg.count; rank++) {

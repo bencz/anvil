@@ -55,6 +55,21 @@ test-syntax-gnu: $(TARGET)
 test-syntax-legacy: $(TARGET)
 	$(call run_syntax_tests,$(TESTDIR),c99,Legacy)
 
+# The standard headers on every architecture, C89 and C11: no diagnostic.
+HEADER_ARCHS = x86 x86_64 x86_64_windows arm64 arm64_macos ppc32 ppc64 ppc64le s370 s370_xa s390 zarch
+test-headers: $(TARGET)
+	@echo "=== Standard headers on every architecture ==="
+	@failed=0; \
+	for arch in $(HEADER_ARCHS); do \
+		for std in c89 c11; do \
+			output=$$(./$(TARGET) -arch=$$arch -std=$$std -I includes -o /dev/null $(TESTDIR)/headers/standard_headers.c 2>&1); \
+			if [ $$? -ne 0 ] || [ -n "$$output" ]; then \
+				echo "  $$arch $$std: FAILED"; echo "$$output" | head -5; failed=$$((failed+1)); \
+			fi; \
+		done; \
+	done; \
+	test $$failed -eq 0 && echo "  all architectures: OK"
+
 # Unsupported or invalid constructs must fail, rather than becoming syntax-only
 # false greens after tokens or semantics are discarded.
 test-negative: $(TARGET)

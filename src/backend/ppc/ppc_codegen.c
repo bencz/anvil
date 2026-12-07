@@ -64,9 +64,10 @@ anvil_error_t anvil_ppc_codegen_func(anvil_backend_t *be, anvil_func_t *func, an
         return *output ? ANVIL_OK : ANVIL_ERR_NOMEM;
     }
 
+    anvil_ctx_clear_error(be->ctx);
     anvil_mir_func_t *mir = anvil_ppc_lower_func_to_mir(func, variant);
     if (!mir) {
-        anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN, "PowerPC MachineIR lowering failed for function %s", func->name ? func->name : "<anonymous>");
+        anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "PowerPC MachineIR lowering failed for function %s", func->name ? func->name : "<anonymous>");
         return ANVIL_ERR_CODEGEN;
     }
 
@@ -79,7 +80,7 @@ anvil_error_t anvil_ppc_codegen_func(anvil_backend_t *be, anvil_func_t *func, an
 
     if (!ok || !mir_text) {
         free(mir_text);
-        anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN, "PowerPC MachineIR emission failed for function %s", func->name ? func->name : "<anonymous>");
+        anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "PowerPC MachineIR emission failed for function %s", func->name ? func->name : "<anonymous>");
         return ANVIL_ERR_CODEGEN;
     }
 
@@ -134,9 +135,10 @@ anvil_error_t anvil_ppc_codegen_module(anvil_backend_t *be, anvil_module_t *mod,
         }
     }
 
+    anvil_ctx_clear_error(be->ctx);
     if (!ppc_emit_globals(&result, mod, desc)) {
         anvil_strbuf_destroy(&result);
-        anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN, "PowerPC global initializer is not representable");
+        anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "PowerPC global initializer is not representable");
         return ANVIL_ERR_CODEGEN;
     }
     anvil_obj_emit_module_end(&result, &anvil_obj_format_elf);
@@ -225,6 +227,18 @@ bool anvil_ppc_backend_build_va_copy_into(anvil_backend_t *be, anvil_value_t *de
 {
     const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);
     return desc && desc->abi_ops->build_va_copy_into(be, destination, cursor);
+}
+
+size_t anvil_ppc_backend_max_stack_alignment(anvil_backend_t *be)
+{
+    const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);
+    return desc ? desc->stack_alignment : 0;
+}
+
+size_t anvil_ppc_backend_max_global_alignment(anvil_backend_t *be)
+{
+    (void)be;
+    return anvil_obj_format_elf.max_alignment;
 }
 
 /* Every PowerPC ELF variant can produce static, PIE and shared-object code. */

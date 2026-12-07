@@ -459,16 +459,19 @@ bool anvil_mir_add_call(anvil_mir_func_t *func,
 int anvil_mir_add_frame_slot(anvil_mir_func_t *func,
                              size_t size_bytes,
                              uint32_t align_bytes);
-/* Lays the frame slots out from byte offset `start` upward, each aligned to
- * its alignment (`default_align` when 0).  offsets[i] receives the slot's
- * start, or its end when `record_end` (frames addressed downward from a
- * frame pointer).  Fails, rather than misplacing data, when a slot needs
- * more than `max_align` (what the target's stack alignment guarantees) or
- * the frame exceeds INT_MAX. */
+/* Lays the frame slots out from byte offset `start` upward, each slot's
+ * address aligned to its alignment (`default_align` when 0): the address is
+ * the frame base plus the offset, or minus it when `record_end` (frames
+ * addressed downward from a frame pointer: offsets[i] then receives the
+ * slot's end, otherwise its start), the base lying `base_misalign` bytes
+ * above a multiple of `max_align`.  Fails, rather than misplacing data,
+ * when a slot needs more than `max_align` (what the target's stack
+ * alignment guarantees) or the frame exceeds INT_MAX. */
 bool anvil_mir_layout_frame_slots(const anvil_mir_func_t *func,
                                   int start,
                                   uint32_t default_align,
                                   uint32_t max_align,
+                                  uint32_t base_misalign,
                                   bool record_end,
                                   int *offsets,
                                   int *end);
@@ -483,6 +486,9 @@ typedef struct {
     uint32_t spill_unit;
     uint32_t spill_max_align;
     bool record_end;
+    /* How far the frame base lies above a multiple of frame_max_align (the
+     * stack alignment). */
+    uint32_t frame_base_misalign;
 } anvil_mir_slot_rules_t;
 /* Allocates the frame and the spill slots' offsets (at least one entry
  * each, zeroed), lays the frame slots out from `start` and the spill slots

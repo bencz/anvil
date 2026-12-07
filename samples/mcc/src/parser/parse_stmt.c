@@ -17,6 +17,19 @@
  * Compound Statement
  * ============================================================ */
 
+static bool for_declares_automatic_objects(const mcc_ast_node_t *decl)
+{
+    if (!decl)
+        return true;
+    if (decl->kind == AST_DECL_LIST) {
+        for (size_t i = 0; i < decl->data.decl_list.num_decls; i++)
+            if (!for_declares_automatic_objects(decl->data.decl_list.decls[i]))
+                return false;
+        return true;
+    }
+    return decl->kind == AST_VAR_DECL && !decl->data.var_decl.is_static && !decl->data.var_decl.is_extern;
+}
+
 mcc_ast_node_t *parse_compound_stmt(mcc_parser_t *p)
 {
     mcc_location_t loc = p->peek->location;
@@ -162,6 +175,10 @@ mcc_ast_node_t *parse_for_stmt(mcc_parser_t *p)
             /* Parse declaration (without trailing semicolon check - 
                parse_declaration handles it) */
             init_decl = parse_declaration(p);
+            /* Only automatic objects: no static, extern or typedef there
+             * (C11 6.8.5p3). */
+            if (!for_declares_automatic_objects(init_decl))
+                mcc_error_at(p->ctx, init_decl ? init_decl->location : p->peek->location, "a for-loop declaration declares only automatic objects");
             /* Declaration already consumed semicolon, so skip the expect below */
             goto parse_cond;
         } else {

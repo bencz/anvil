@@ -40,7 +40,9 @@ void pp_push_cond(mcc_preprocessor_t *pp, bool condition, mcc_location_t loc)
 {
     mcc_cond_stack_t *cond = mcc_alloc(pp->ctx, sizeof(mcc_cond_stack_t));
     cond->condition = condition;
-    cond->any_true = condition;
+    /* A group inside a skipped one takes none of its branches: its #elif
+     * are neither evaluated nor taken (C11 6.10.1p6). */
+    cond->any_true = condition || pp->skip_mode;
     cond->location = loc;
     cond->next = pp->cond_stack;
     pp->cond_stack = cond;
@@ -303,9 +305,10 @@ static void pp_process_warning(mcc_preprocessor_t *pp, mcc_location_t loc)
 /* Process #line directive */
 static void pp_process_line(mcc_preprocessor_t *pp)
 {
+    /* `#line N`: the line after the directive is line N (C11 6.10.4p3). */
     mcc_token_t *tok = mcc_lexer_next(pp->lexer);
     if (tok->type == TOK_INT_LIT) {
-        pp->lexer->line = (int)tok->literal.int_val.value;
+        pp->lexer->line = (int)tok->literal.int_val.value - 1;
         tok = mcc_lexer_peek(pp->lexer);
         if (tok->type == TOK_STRING_LIT) {
             mcc_lexer_next(pp->lexer);

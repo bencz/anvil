@@ -38,43 +38,6 @@ mcc_macro_t *pp_lookup_macro(mcc_preprocessor_t *pp, const char *name)
 }
 
 /* ============================================================
- * Expansion Stack (Recursion Prevention)
- * ============================================================ */
-
-bool pp_is_expanding(mcc_preprocessor_t *pp, const char *name)
-{
-    for (size_t i = 0; i < pp->num_expanding; i++) {
-        if (strcmp(pp->expanding_macros[i], name) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool pp_push_expanding(mcc_preprocessor_t *pp, const char *name)
-{
-    if (!pp || !name || pp->num_expanding == SIZE_MAX) {
-        if (pp) mcc_fatal(pp->ctx, "macro expansion stack overflow");
-        return false;
-    }
-    size_t n = pp->num_expanding;
-    const char **new_stack = mcc_realloc_array(pp->ctx,
-        (void *)pp->expanding_macros, n, n + 1, sizeof(*new_stack));
-    if (!new_stack) return false;
-    new_stack[n] = name;
-    pp->expanding_macros = new_stack;
-    pp->num_expanding = n + 1;
-    return true;
-}
-
-void pp_pop_expanding(mcc_preprocessor_t *pp)
-{
-    if (pp->num_expanding > 0) {
-        pp->num_expanding--;
-    }
-}
-
-/* ============================================================
  * Helper Functions
  * ============================================================ */
 
@@ -144,472 +107,7 @@ mcc_token_t *pp_stringify_tokens(mcc_preprocessor_t *pp, mcc_token_t *tokens)
     return result;
 }
 
-/* Find parameter index by name */
-static int pp_find_param_index(mcc_macro_t *macro, const char *name)
-{
-    int idx = 0;
-    for (mcc_macro_param_t *param = macro->params; param; param = param->next, idx++) {
-        if (strcmp(param->name, name) == 0) {
-            return idx;
-        }
-    }
-    return -1;
-}
 
-/* Paste two tokens together (for ## operator) */
-static mcc_token_t *pp_paste_tokens(mcc_preprocessor_t *pp, mcc_token_t *left, mcc_token_t *right)
-{
-    /* Get text from both tokens */
-    const char *left_text = left->text ? left->text : "";
-    const char *right_text = right->text ? right->text : "";
-    
-    /* Concatenate the text */
-    size_t left_len = strlen(left_text);
-    size_t right_len = strlen(right_text);
-    size_t total_len = left_len + right_len;
-    
-    char *pasted = mcc_alloc(pp->ctx, total_len + 1);
-    memcpy(pasted, left_text, left_len);
-    memcpy(pasted + left_len, right_text, right_len);
-    pasted[total_len] = '\0';
-    
-    /* Re-lex the pasted text to get the correct token type */
-    mcc_lexer_t *lex = mcc_lexer_create(pp->ctx);
-    mcc_lexer_init_string(lex, pasted, "<paste>");
-    mcc_token_t *result = mcc_lexer_next(lex);
-    
-    /* Check if we got a valid single token */
-    mcc_token_t *next = mcc_lexer_next(lex);
-    if (next->type != TOK_EOF) {
-        mcc_warning(pp->ctx, "Token pasting '%s' ## '%s' does not produce a valid token",
-                    left_text, right_text);
-    }
-    
-    /* Copy the result token and preserve has_space from left token */
-    result = mcc_token_copy(pp->ctx, result);
-    result->has_space = left->has_space;
-    result->next = NULL;
-    return result;
-}
-
-/* ============================================================
- * Macro Expansion
- * ============================================================ */
-
-void pp_expand_macro(mcc_preprocessor_t *pp, mcc_macro_t *macro)
-{
-    if (!pp_push_expanding(pp, macro->name)) return;
-    
-    if (macro->is_function_like) {
-        /* Read arguments */
-        mcc_token_t *tok = mcc_lexer_peek(pp->lexer);
-        if (tok->type != TOK_LPAREN) {
-            /* Not a function-like invocation, emit as identifier */
-            mcc_token_t *ident = mcc_token_create(pp->ctx);
-            ident->type = TOK_IDENT;
-            ident->text = macro->name;
-            pp_emit_token(pp, ident);
-            pp_pop_expanding(pp);
-            return;
-        }
-        
-        mcc_lexer_next(pp->lexer); /* Consume ( */
-        
-        /* Collect arguments */
-        mcc_token_t **args = NULL;
-        int num_args = 0;
-        int paren_depth = 0;
-        mcc_token_t *arg_head = NULL, *arg_tail = NULL;
-        
-        while (1) {
-            tok = mcc_lexer_next(pp->lexer);
-            
-            if (tok->type == TOK_EOF) {
-                mcc_error(pp->ctx, "Unterminated macro argument list");
-                break;
-            }
-            
-            if (tok->type == TOK_LPAREN) {
-                paren_depth++;
-            } else if (tok->type == TOK_RPAREN) {
-                if (paren_depth == 0) {
-                    /* End of arguments */
-                    if (arg_head || num_args > 0) {
-                        if (num_args == INT_MAX) {
-                            mcc_fatal(pp->ctx, "macro argument count overflow");
-                            pp_pop_expanding(pp);
-                            return;
-                        }
-                        void *grown = mcc_realloc_array(pp->ctx, args,
-                            (size_t)num_args, (size_t)num_args + 1,
-                            sizeof(*args));
-                        if (!grown) { pp_pop_expanding(pp); return; }
-                        args = grown;
-                        args[num_args++] = arg_head;
-                    }
-                    break;
-                }
-                paren_depth--;
-            } else if (tok->type == TOK_COMMA && paren_depth == 0) {
-                /* Next argument */
-                if (num_args == INT_MAX) {
-                    mcc_fatal(pp->ctx, "macro argument count overflow");
-                    pp_pop_expanding(pp);
-                    return;
-                }
-                void *grown = mcc_realloc_array(pp->ctx, args,
-                    (size_t)num_args, (size_t)num_args + 1, sizeof(*args));
-                if (!grown) { pp_pop_expanding(pp); return; }
-                args = grown;
-                args[num_args++] = arg_head;
-                arg_head = arg_tail = NULL;
-                continue;
-            }
-            
-            /* Add token to current argument */
-            tok = mcc_token_copy(pp->ctx, tok);
-            tok->next = NULL;
-            if (!arg_head) arg_head = tok;
-            if (arg_tail) arg_tail->next = tok;
-            arg_tail = tok;
-        }
-        
-        /* Check argument count */
-        if (num_args != macro->num_params && !macro->is_variadic) {
-            mcc_error(pp->ctx, "Macro '%s' expects %d arguments, got %d",
-                      macro->name, macro->num_params, num_args);
-        }
-        
-        /* Pre-expand arguments (C standard requires this) */
-        /* Note: Arguments are expanded BEFORE the macro is pushed to the expansion stack */
-        /* So we need to temporarily pop the current macro to allow recursive expansion */
-        mcc_token_t **expanded_args = NULL;
-        if (num_args > 0) {
-            expanded_args = mcc_alloc_array(pp->ctx, (size_t)num_args,
-                                            sizeof(*expanded_args));
-            if (!expanded_args) { pp_pop_expanding(pp); return; }
-            
-            /* Temporarily pop current macro from expansion stack */
-            pp_pop_expanding(pp);
-            
-            for (int i = 0; i < num_args; i++) {
-                /* Save current output */
-                mcc_token_t *saved_head = pp->output_head;
-                mcc_token_t *saved_tail = pp->output_tail;
-                pp->output_head = pp->output_tail = NULL;
-                
-                /* Expand argument */
-                pp_process_token_list(pp, args[i]);
-                
-                /* Save expanded argument */
-                expanded_args[i] = pp->output_head;
-                
-                /* Restore output */
-                pp->output_head = saved_head;
-                pp->output_tail = saved_tail;
-            }
-            
-            /* Re-push current macro to expansion stack */
-            if (!pp_push_expanding(pp, macro->name)) return;
-        }
-        
-        /* Build expanded token list with argument substitution */
-        mcc_token_t *expanded_head = NULL, *expanded_tail = NULL;
-        
-        for (mcc_token_t *body_tok = macro->body; body_tok; body_tok = body_tok->next) {
-            /* Check for ## (token pasting) operator - C89 feature */
-            if (body_tok->type == TOK_HASH_HASH) {
-                if (!pp_has_concat(pp)) {
-                    mcc_error(pp->ctx, "Token pasting operator '##' not supported in current mode");
-                    continue;
-                }
-                
-                /* ## requires a token before and after */
-                if (!expanded_tail || !body_tok->next) {
-                    mcc_error(pp->ctx, "'##' cannot appear at beginning or end of macro expansion");
-                    continue;
-                }
-                
-                /* Get the right operand - may need to substitute parameter */
-                mcc_token_t *right_tok = body_tok->next;
-                mcc_token_t *right_tokens = NULL;
-                
-                if (right_tok->type == TOK_IDENT) {
-                    int param_idx = pp_find_param_index(macro, right_tok->text);
-                    if (param_idx >= 0 && param_idx < num_args) {
-                        /* Use unexpanded argument for ## */
-                        right_tokens = args[param_idx];
-                    } else if (macro->is_variadic && strcmp(right_tok->text, "__VA_ARGS__") == 0) {
-                        /* __VA_ARGS__ requires C99+ */
-                        if (!pp_has_variadic_macros(pp)) {
-                            mcc_error(pp->ctx, "__VA_ARGS__ requires C99 or later (-std=c99)");
-                        } else if (num_args > macro->num_params) {
-                            /* Use first variadic argument */
-                            right_tokens = args[macro->num_params];
-                        }
-                    }
-                }
-                
-                if (!right_tokens) {
-                    /* Use the token itself */
-                    right_tokens = right_tok;
-                }
-                
-                /* Get the first token from right side */
-                mcc_token_t *right_first = right_tokens;
-                
-                /* Paste the last token with the first right token */
-                mcc_token_t *pasted = pp_paste_tokens(pp, expanded_tail, right_first);
-                
-                /* Replace the last token with the pasted result */
-                if (expanded_head == expanded_tail) {
-                    expanded_head = pasted;
-                } else {
-                    /* Find the token before expanded_tail */
-                    mcc_token_t *prev = expanded_head;
-                    while (prev && prev->next != expanded_tail) {
-                        prev = prev->next;
-                    }
-                    if (prev) {
-                        prev->next = pasted;
-                    }
-                }
-                expanded_tail = pasted;
-                
-                /* Add remaining tokens from right side if it was a parameter */
-                if (right_tokens != right_tok && right_first->next) {
-                    for (mcc_token_t *t = right_first->next; t; t = t->next) {
-                        mcc_token_t *copy = mcc_token_copy(pp->ctx, t);
-                        copy->next = NULL;
-                        expanded_tail->next = copy;
-                        expanded_tail = copy;
-                    }
-                }
-                
-                /* Skip the right operand token */
-                body_tok = right_tok;
-                continue;
-            }
-            
-            /* Check for # (stringification) operator - C89 feature */
-            if (body_tok->type == TOK_HASH && body_tok->next && 
-                body_tok->next->type == TOK_IDENT) {
-                mcc_token_t *param_tok = body_tok->next;
-                int param_idx = pp_find_param_index(macro, param_tok->text);
-                
-                /* Also check for __VA_ARGS__ */
-                bool is_va_args = macro->is_variadic && 
-                                  strcmp(param_tok->text, "__VA_ARGS__") == 0;
-                
-                if (param_idx >= 0 || is_va_args) {
-                    /* Check if stringification is supported */
-                    if (!pp_has_stringify(pp)) {
-                        mcc_error(pp->ctx, "Stringification operator '#' not supported in current mode");
-                        continue;
-                    }
-                    
-                    if (param_idx >= 0 && param_idx < num_args) {
-                        /* Stringify the unexpanded argument */
-                        mcc_token_t *str_tok = pp_stringify_tokens(pp, args[param_idx]);
-                        str_tok->next = NULL;
-                        if (!expanded_head) expanded_head = str_tok;
-                        if (expanded_tail) expanded_tail->next = str_tok;
-                        expanded_tail = str_tok;
-                        body_tok = param_tok; /* Skip the parameter token */
-                        continue;
-                    } else if (is_va_args) {
-                        /* Check if variadic macros are supported (C99+) */
-                        if (!pp_has_variadic_macros(pp)) {
-                            mcc_error(pp->ctx, "__VA_ARGS__ requires C99 or later (-std=c99)");
-                            continue;
-                        }
-                        /* Stringify all variadic arguments */
-                        mcc_token_t *va_head = NULL, *va_tail = NULL;
-                        for (int i = macro->num_params; i < num_args; i++) {
-                            if (i > macro->num_params) {
-                                mcc_token_t *comma = mcc_token_create(pp->ctx);
-                                comma->type = TOK_COMMA;
-                                comma->text = ",";
-                                comma->has_space = false;
-                                comma->next = NULL;
-                                if (!va_head) va_head = comma;
-                                if (va_tail) va_tail->next = comma;
-                                va_tail = comma;
-                            }
-                            for (mcc_token_t *t = args[i]; t; t = t->next) {
-                                mcc_token_t *copy = mcc_token_copy(pp->ctx, t);
-                                copy->next = NULL;
-                                if (!va_head) va_head = copy;
-                                if (va_tail) va_tail->next = copy;
-                                va_tail = copy;
-                            }
-                        }
-                        mcc_token_t *str_tok = pp_stringify_tokens(pp, va_head);
-                        str_tok->next = NULL;
-                        if (!expanded_head) expanded_head = str_tok;
-                        if (expanded_tail) expanded_tail->next = str_tok;
-                        expanded_tail = str_tok;
-                        body_tok = param_tok;
-                        continue;
-                    }
-                }
-            }
-            
-            if (body_tok->type == TOK_IDENT) {
-                /* Check if it's a parameter */
-                int param_idx = -1;
-                mcc_macro_param_t *param = macro->params;
-                for (int i = 0; param; param = param->next, i++) {
-                    if (strcmp(param->name, body_tok->text) == 0) {
-                        param_idx = i;
-                        break;
-                    }
-                }
-                
-                if (param_idx >= 0 && param_idx < num_args) {
-                    /* Substitute with pre-expanded argument tokens */
-                    mcc_token_t *arg_list = expanded_args ? expanded_args[param_idx] : args[param_idx];
-                    for (mcc_token_t *arg_tok = arg_list; arg_tok; arg_tok = arg_tok->next) {
-                        mcc_token_t *copy = mcc_token_copy(pp->ctx, arg_tok);
-                        copy->next = NULL;
-                        if (!expanded_head) expanded_head = copy;
-                        if (expanded_tail) expanded_tail->next = copy;
-                        expanded_tail = copy;
-                    }
-                    continue;
-                }
-                
-                /* Check for __VA_ARGS__ (C99+) */
-                if (macro->is_variadic && strcmp(body_tok->text, "__VA_ARGS__") == 0) {
-                    if (pp_has_variadic_macros(pp)) {
-                        /* Add all variadic arguments */
-                        for (int i = macro->num_params; i < num_args; i++) {
-                            if (i > macro->num_params) {
-                                /* Add comma between variadic args */
-                                mcc_token_t *comma = mcc_token_create(pp->ctx);
-                                comma->type = TOK_COMMA;
-                                comma->text = ",";
-                                comma->next = NULL;
-                                if (!expanded_head) expanded_head = comma;
-                                if (expanded_tail) expanded_tail->next = comma;
-                                expanded_tail = comma;
-                            }
-                            for (mcc_token_t *arg_tok = args[i]; arg_tok; arg_tok = arg_tok->next) {
-                                mcc_token_t *copy = mcc_token_copy(pp->ctx, arg_tok);
-                                copy->next = NULL;
-                                if (!expanded_head) expanded_head = copy;
-                                if (expanded_tail) expanded_tail->next = copy;
-                                expanded_tail = copy;
-                            }
-                        }
-                        continue;
-                    } else {
-                        mcc_error(pp->ctx, "__VA_ARGS__ requires C99 or later (-std=c99)");
-                    }
-                }
-                
-                /* Check for __VA_OPT__ (C23) */
-                if (macro->is_variadic && strcmp(body_tok->text, "__VA_OPT__") == 0) {
-                    if (pp_has_va_opt(pp)) {
-                        /* __VA_OPT__(content) - include content only if variadic args present */
-                        mcc_token_t *next_tok = body_tok->next;
-                        if (next_tok && next_tok->type == TOK_LPAREN) {
-                            body_tok = next_tok; /* Skip __VA_OPT__ */
-                            int depth = 1;
-                            mcc_token_t *content_head = NULL, *content_tail = NULL;
-                            
-                            /* Collect content inside __VA_OPT__(...) */
-                            while (body_tok->next && depth > 0) {
-                                body_tok = body_tok->next;
-                                if (body_tok->type == TOK_LPAREN) depth++;
-                                else if (body_tok->type == TOK_RPAREN) {
-                                    depth--;
-                                    if (depth == 0) break;
-                                }
-                                if (depth > 0) {
-                                    mcc_token_t *copy = mcc_token_copy(pp->ctx, body_tok);
-                                    copy->next = NULL;
-                                    if (!content_head) content_head = copy;
-                                    if (content_tail) content_tail->next = copy;
-                                    content_tail = copy;
-                                }
-                            }
-                            
-                            /* Only include content if there are variadic arguments */
-                            bool has_va_args = (num_args > macro->num_params);
-                            if (has_va_args && content_head) {
-                                /* Process content, substituting __VA_ARGS__ */
-                                for (mcc_token_t *ct = content_head; ct; ct = ct->next) {
-                                    if (ct->type == TOK_IDENT && strcmp(ct->text, "__VA_ARGS__") == 0) {
-                                        /* Replace with variadic args */
-                                        for (int i = macro->num_params; i < num_args; i++) {
-                                            if (i > macro->num_params) {
-                                                mcc_token_t *comma = mcc_token_create(pp->ctx);
-                                                comma->type = TOK_COMMA;
-                                                comma->text = ",";
-                                                comma->next = NULL;
-                                                if (!expanded_head) expanded_head = comma;
-                                                if (expanded_tail) expanded_tail->next = comma;
-                                                expanded_tail = comma;
-                                            }
-                                            mcc_token_t *arg_list = expanded_args ? expanded_args[i] : args[i];
-                                            for (mcc_token_t *at = arg_list; at; at = at->next) {
-                                                mcc_token_t *copy = mcc_token_copy(pp->ctx, at);
-                                                copy->next = NULL;
-                                                if (!expanded_head) expanded_head = copy;
-                                                if (expanded_tail) expanded_tail->next = copy;
-                                                expanded_tail = copy;
-                                            }
-                                        }
-                                    } else {
-                                        mcc_token_t *copy = mcc_token_copy(pp->ctx, ct);
-                                        copy->next = NULL;
-                                        if (!expanded_head) expanded_head = copy;
-                                        if (expanded_tail) expanded_tail->next = copy;
-                                        expanded_tail = copy;
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                    } else {
-                        mcc_error(pp->ctx, "__VA_OPT__ requires C23 or later (-std=c23)");
-                    }
-                }
-            }
-            
-            /* Copy token to expanded list */
-            mcc_token_t *copy = mcc_token_copy(pp->ctx, body_tok);
-            copy->next = NULL;
-            if (!expanded_head) expanded_head = copy;
-            if (expanded_tail) expanded_tail->next = copy;
-            expanded_tail = copy;
-        }
-        
-        /* Process expanded tokens (handles nested macros) */
-        if (expanded_head) {
-            pp_process_token_list(pp, expanded_head);
-        }
-        
-    } else {
-        /* Object-like macro - build expanded token list */
-        mcc_token_t *expanded_head = NULL, *expanded_tail = NULL;
-        for (mcc_token_t *body_tok = macro->body; body_tok; body_tok = body_tok->next) {
-            mcc_token_t *copy = mcc_token_copy(pp->ctx, body_tok);
-            copy->next = NULL;
-            if (!expanded_head) expanded_head = copy;
-            if (expanded_tail) expanded_tail->next = copy;
-            expanded_tail = copy;
-        }
-        
-        /* Process expanded tokens (handles nested macros) */
-        if (expanded_head) {
-            pp_process_token_list(pp, expanded_head);
-        }
-    }
-    
-    pp_pop_expanding(pp);
-}
 
 /* ============================================================
  * #define Processing
@@ -750,28 +248,30 @@ void pp_process_define(mcc_preprocessor_t *pp)
  * Public API Implementation
  * ============================================================ */
 
-void mcc_preprocessor_define(mcc_preprocessor_t *pp, const char *name, const char *value)
+/* The replacement list `value` lexes to, its tokens located in `origin`. */
+static mcc_token_t *define_body(mcc_preprocessor_t *pp, const char *value, const char *origin)
+{
+    if (!value)
+        return NULL;
+    mcc_lexer_t *lex = mcc_lexer_create(pp->ctx);
+    mcc_lexer_init_string(lex, value, origin);
+    mcc_token_t *head = NULL, *tail = NULL;
+    mcc_token_t *tok;
+    while ((tok = mcc_lexer_next(lex))->type != TOK_EOF && tok->type != TOK_NEWLINE) {
+        tok = mcc_token_copy(pp->ctx, tok);
+        if (!head) head = tok;
+        if (tail) tail->next = tok;
+        tail = tok;
+    }
+    return head;
+}
+
+static void define_from(mcc_preprocessor_t *pp, const char *name, const char *value, const char *origin)
 {
     /* Check if already defined */
     mcc_macro_t *existing = pp_lookup_macro(pp, name);
     if (existing) {
-        /* Redefine */
-        existing->body = NULL;
-        if (value) {
-            mcc_lexer_t *lex = mcc_lexer_create(pp->ctx);
-            mcc_lexer_init_string(lex, value, "<define>");
-            
-            mcc_token_t *head = NULL, *tail = NULL;
-            mcc_token_t *tok;
-            while ((tok = mcc_lexer_next(lex))->type != TOK_EOF &&
-                   tok->type != TOK_NEWLINE) {
-                tok = mcc_token_copy(pp->ctx, tok);
-                if (!head) head = tok;
-                if (tail) tail->next = tok;
-                tail = tok;
-            }
-            existing->body = head;
-        }
+        existing->body = define_body(pp, value, origin);
         return;
     }
     
@@ -781,27 +281,24 @@ void mcc_preprocessor_define(mcc_preprocessor_t *pp, const char *name, const cha
     macro->name = mcc_strdup(pp->ctx, name);
     if (!macro->name) return;
     macro->is_function_like = false;
-    
-    if (value) {
-        mcc_lexer_t *lex = mcc_lexer_create(pp->ctx);
-        mcc_lexer_init_string(lex, value, "<define>");
-        
-        mcc_token_t *head = NULL, *tail = NULL;
-        mcc_token_t *tok;
-        while ((tok = mcc_lexer_next(lex))->type != TOK_EOF &&
-               tok->type != TOK_NEWLINE) {
-            tok = mcc_token_copy(pp->ctx, tok);
-            if (!head) head = tok;
-            if (tail) tail->next = tok;
-            tail = tok;
-        }
-        macro->body = head;
-    }
+    macro->body = define_body(pp, value, origin);
     
     /* Insert into hash table */
     unsigned h = pp_hash_string(name) % pp->macro_table_size;
     macro->next = pp->macros[h];
     pp->macros[h] = macro;
+}
+
+void mcc_preprocessor_define(mcc_preprocessor_t *pp, const char *name, const char *value)
+{
+    define_from(pp, name, value, "<define>");
+}
+
+/* A macro the implementation predefines: its text draws no diagnostic
+ * meant for the program's (a C89 'long long' in __SIZE_TYPE__). */
+static void define_builtin(mcc_preprocessor_t *pp, const char *name, const char *value)
+{
+    define_from(pp, name, value, MCC_BUILTIN_SOURCE);
 }
 
 void mcc_preprocessor_undef(mcc_preprocessor_t *pp, const char *name)
@@ -824,6 +321,13 @@ mcc_macro_t *mcc_preprocessor_lookup_macro(mcc_preprocessor_t *pp, const char *n
 
 bool mcc_preprocessor_is_defined(mcc_preprocessor_t *pp, const char *name)
 {
+    /* Names the preprocessor expands itself, in no macro table but defined
+     * all the same: __FILE__ and __LINE__ (pp_predefined_token),
+     * __has_include and __has_c_attribute (#if). */
+    static const char *const builtins[] = {"__FILE__", "__LINE__", "__has_include", "__has_c_attribute"};
+    for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++)
+        if (strcmp(name, builtins[i]) == 0)
+            return true;
     return pp_lookup_macro(pp, name) != NULL;
 }
 
@@ -839,25 +343,38 @@ void pp_define_standard_macros(mcc_preprocessor_t *pp)
         mcc_ctx_get_std(pp->ctx), &count);
     
     for (size_t i = 0; i < count; i++) {
-        mcc_preprocessor_define(pp, macros[i].name, macros[i].value);
+        define_builtin(pp, macros[i].name, macros[i].value);
     }
+    for (const mcc_predefined_macro_t *m = mcc_c_std_get_gnu_macros(mcc_ctx_get_std(pp->ctx)); m->name; m++)
+        define_builtin(pp, m->name, m->value);
     
     /* Compiler identification */
-    mcc_preprocessor_define(pp, "__MCC__", "1");
+    define_builtin(pp, "__MCC__", "1");
     const mcc_target_model_t *model = mcc_target_model(pp->ctx->options.arch);
-    mcc_preprocessor_define(pp, "__SIZE_TYPE__", model->size_type);
-    mcc_preprocessor_define(pp, "__PTRDIFF_TYPE__", model->ptrdiff_type);
-    mcc_preprocessor_define(pp, "__WCHAR_TYPE__", model->wchar_type);
+    define_builtin(pp, "__SIZE_TYPE__", model->size_type);
+    define_builtin(pp, "__PTRDIFF_TYPE__", model->ptrdiff_type);
+    define_builtin(pp, "__WCHAR_TYPE__", model->wchar_type);
+    if (model->char_is_unsigned)
+        define_builtin(pp, "__CHAR_UNSIGNED__", "1");
+    /* The most an object on the stack may be aligned to, as ANVIL states it
+     * for the target (anvil_ctx_max_stack_alignment). */
+    anvil_ctx_t *target = mcc_target_context(pp->ctx);
+    if (target) {
+        char alignment[32];
+        snprintf(alignment, sizeof(alignment), "%zu", anvil_ctx_max_stack_alignment(target));
+        define_builtin(pp, "__MCC_MAX_STACK_ALIGNMENT__", alignment);
+        anvil_ctx_destroy(target);
+    }
     for (size_t i = 0; i < model->macro_count; i++)
     {
-        mcc_preprocessor_define(pp, model->macros[i].name, model->macros[i].value);
+        define_builtin(pp, model->macros[i].name, model->macros[i].value);
     }
 
     char buf[64];
     snprintf(buf, sizeof(buf), "%d", MCC_VERSION_MAJOR);
-    mcc_preprocessor_define(pp, "__MCC_VERSION_MAJOR__", buf);
+    define_builtin(pp, "__MCC_VERSION_MAJOR__", buf);
     snprintf(buf, sizeof(buf), "%d", MCC_VERSION_MINOR);
-    mcc_preprocessor_define(pp, "__MCC_VERSION_MINOR__", buf);
+    define_builtin(pp, "__MCC_VERSION_MINOR__", buf);
     
     /* Date and time (set at preprocessing time) */
     time_t now = time(NULL);
@@ -869,11 +386,11 @@ void pp_define_standard_macros(mcc_preprocessor_t *pp)
     };
     snprintf(buf, sizeof(buf), "\"%s %2d %d\"",
              months[tm->tm_mon], tm->tm_mday, tm->tm_year + 1900);
-    mcc_preprocessor_define(pp, "__DATE__", buf);
+    define_builtin(pp, "__DATE__", buf);
     
     snprintf(buf, sizeof(buf), "\"%02d:%02d:%02d\"",
              tm->tm_hour, tm->tm_min, tm->tm_sec);
-    mcc_preprocessor_define(pp, "__TIME__", buf);
+    define_builtin(pp, "__TIME__", buf);
 }
 
 void mcc_preprocessor_define_builtins(mcc_preprocessor_t *pp)

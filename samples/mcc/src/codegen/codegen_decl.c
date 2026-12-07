@@ -209,6 +209,13 @@ bool codegen_object_is_readonly(const mcc_type_t *type)
     return type && (type->qualifiers & QUAL_CONST) && !(type->qualifiers & QUAL_VOLATILE);
 }
 
+size_t codegen_object_alignment(mcc_ast_node_t *var)
+{
+    /* Within the type's and the target's limits: sema diagnosed both. */
+    size_t align = var->data.var_decl.alignment;
+    return align ? mcc_object_alignment(var->data.var_decl.var_type, align) : 0;
+}
+
 /* Generate code for global variable */
 void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var)
 {
@@ -253,6 +260,9 @@ void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var)
     }
     if (codegen_object_is_readonly(var->data.var_decl.var_type) && !var->data.var_decl.is_extern && !anvil_global_set_constant(global, true))
         mcc_error_at(cg->mcc_ctx, var->location, "cannot mark global '%s' constant", var->data.var_decl.name);
+    size_t align = var->data.var_decl.is_extern && !init ? 0 : codegen_object_alignment(var);
+    if (align && !anvil_global_set_alignment(global, align))
+        mcc_error_at(cg->mcc_ctx, var->location, "cannot align global '%s'", var->data.var_decl.name);
 }
 
 /* Generate code for any declaration */

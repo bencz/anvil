@@ -21,7 +21,8 @@ int main(void)
     if (mcc_ctx_has_feature(ctx, MCC_FEAT_COMPLEX)) return 8;
     options.c_std = MCC_STD_C11;
     mcc_context_set_options(ctx, &options);
-    if (mcc_ctx_has_feature(ctx, MCC_FEAT_ALIGNAS) ||
+    if (!mcc_ctx_has_feature(ctx, MCC_FEAT_ALIGNAS) ||
+        mcc_ctx_has_feature(ctx, MCC_FEAT_KEYWORD_SPELLINGS) ||
         mcc_ctx_has_feature(ctx, MCC_FEAT_ATOMIC) ||
         mcc_ctx_has_feature(ctx, MCC_FEAT_THREAD_LOCAL)) return 9;
     options.c_std = MCC_STD_GNU99;

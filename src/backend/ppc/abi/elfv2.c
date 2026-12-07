@@ -56,6 +56,7 @@ static bool classify_aggregate(anvil_type_t *type, bool is_return, ppc_agg_plan_
     if (base && count <= 8) {
         plan->placement = PPC_AGG_REGS;
         plan->fp = true;
+        plan->slot_align = 8;
         plan->num_parts = (unsigned)count;
         for (unsigned i = 0; i < count; i++)
             plan->parts[i] = (anvil_agg_part_t){true, (unsigned)base->size, (unsigned)(i * base->size), 0};

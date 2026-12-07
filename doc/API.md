@@ -122,6 +122,21 @@ const anvil_data_layout_t *anvil_ctx_get_data_layout(const anvil_ctx_t *ctx);
 Returns the immutable target layout, including size, ABI alignment and
 preferred alignment for pointers, integer/floating scalars and aggregates.
 
+### anvil_ctx_max_stack_alignment / anvil_ctx_max_global_alignment
+
+```c
+size_t anvil_ctx_max_stack_alignment(anvil_ctx_t *ctx);
+size_t anvil_ctx_max_global_alignment(anvil_ctx_t *ctx);
+```
+
+The largest alignment the target gives an object on the stack (the ABI's
+stack alignment: 16 on x86-64, i386, ARM64 and PowerPC, 8 on the SystemZ
+family) and a global one (the object format's: 32768 for Mach-O, 8192 for
+COFF; for ELF, which records any power of two, a policy of 65536; 8 for
+HLASM, whose `DS 0D` aligns data to a doubleword at most). A front end diagnoses a larger requested alignment;
+code generation fails on one rather than misplacing data. Without a
+backend hook, both are the largest natural alignment.
+
 ### anvil_set_insert_point
 
 ```c
@@ -919,6 +934,17 @@ anvil_type_t *fields[] = { anvil_type_i32(ctx), anvil_type_ptr(ctx, node) };
 bool ok = anvil_type_struct_set_body(node, fields, 2, false);
 ```
 
+A member may ask for more than its natural alignment (C's `_Alignas`):
+
+```c
+bool anvil_type_struct_set_body_aligned(anvil_type_t *type, anvil_type_t **fields, const size_t *aligns, size_t num_fields);
+bool anvil_type_union_set_body_aligned(anvil_type_t *type, anvil_type_t **members, const size_t *aligns, size_t num_members);
+```
+
+`aligns[i]` is 0 (natural) or a power of two at least the member's natural
+alignment; the member's offset, the record's alignment and its tail padding
+follow it. A packed body takes no alignment.
+
 `anvil_type_literal_struct(..., packed)` creates structural literal types.
 `anvil_type_struct_field_count/type/offset`, `is_opaque`, `is_identified`,
 `is_packed`, and `name` provide public introspection. Identified structs compare
@@ -1107,6 +1133,13 @@ anvil_value_t *anvil_build_alloca(anvil_ctx_t *ctx, anvil_type_t *type,
                                    const char *name);
 ```
 Allocates space on the stack. Returns a pointer to the allocated space.
+
+```c
+anvil_value_t *anvil_build_alloca_aligned(anvil_ctx_t *ctx, anvil_type_t *type, size_t align, const char *name);
+```
+The same aligned to `align` (0: the type's alignment; otherwise a power of
+two at least the type's). Code generation fails for an alignment beyond
+`anvil_ctx_max_stack_alignment`.
 
 ```c
 anvil_value_t *anvil_build_alloca_dyn(anvil_ctx_t *ctx, anvil_type_t *type,
@@ -1307,6 +1340,7 @@ anvil_value_t *anvil_const_f32(anvil_ctx_t *ctx, float val);
 anvil_value_t *anvil_const_f64(anvil_ctx_t *ctx, double val);
 anvil_value_t *anvil_const_null(anvil_ctx_t *ctx, anvil_type_t *ptr_type);
 anvil_value_t *anvil_const_string(anvil_ctx_t *ctx, const char *str);
+anvil_value_t *anvil_const_string_of(anvil_ctx_t *ctx, anvil_type_t *byte_type, const char *str);
 anvil_value_t *anvil_const_array(anvil_ctx_t *ctx, anvil_type_t *elem_type,
                                   anvil_value_t **elements, size_t num_elements);
 anvil_value_t *anvil_const_struct(anvil_ctx_t *ctx, anvil_type_t *struct_type,
@@ -1317,6 +1351,11 @@ anvil_value_t *anvil_const_gep(anvil_value_t *base,
                                 anvil_value_t **indices,
                                 size_t num_indices);
 ```
+
+A string constant is a pointer to its NUL-terminated bytes: `i8` from
+`anvil_const_string`, `i8` or `u8` from `anvil_const_string_of` (a
+language whose character type is unsigned, such as C's `char` on AArch64
+Linux, PowerPC and SystemZ).
 
 **Example:**
 ```c
@@ -1413,6 +1452,18 @@ _lookup_table:
         .short 4
         ...
 ```
+
+### anvil_global_set_alignment
+
+```c
+bool anvil_global_set_alignment(anvil_value_t *global, size_t align);
+size_t anvil_global_alignment(const anvil_value_t *global);
+```
+
+Asks for more than the global's natural alignment: a power of two at least
+its type's. `anvil_global_alignment` returns the alignment it is laid out
+with, the larger of the two. Code generation fails for an alignment beyond
+`anvil_ctx_max_global_alignment`. The IR dump prints it as `align(N)`.
 
 ### anvil_module_add_extern
 

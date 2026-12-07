@@ -214,11 +214,13 @@ typedef struct mcc_token {
         
         struct {
             int value;  /* Character code */
+            bool prefixed;  /* L, u, U or u8: not a plain char constant */
         } char_val;
         
         struct {
             const char *value;
             size_t length;
+            bool wide;  /* L, u or U: wide characters (u8 is narrow) */
         } string_val;
     } literal;
     

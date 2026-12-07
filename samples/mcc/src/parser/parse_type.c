@@ -128,6 +128,28 @@ bool parse_is_type_start(mcc_parser_t *p)
     }
 }
 
+/* Where an expression may hold a type name (a cast, sizeof, _Alignof): a
+ * declaration specifier there too (a storage class, _Alignas) starts the
+ * type name, so it is diagnosed as one rather than as a stray token. */
+bool parse_is_type_name_start(mcc_parser_t *p)
+{
+    switch (p->peek->type) {
+        case TOK_TYPEDEF:
+        case TOK_EXTERN:
+        case TOK_STATIC:
+        case TOK_AUTO:
+        case TOK_REGISTER:
+        case TOK__THREAD_LOCAL:
+        case TOK__NORETURN:
+        case TOK__ALIGNAS:
+            return true;
+        case TOK_ALIGNAS:
+            return parse_has_alignas(p);
+        default:
+            return parse_is_type_start(p);
+    }
+}
+
 /* ============================================================
  * Declaration Start Detection
  * ============================================================ */
@@ -255,19 +277,10 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                     mcc_warning_at(p->ctx, p->peek->location,
                         "'_Static_assert' is a C11 extension");
                 }
-                parse_advance(p);
-                parse_expect(p, TOK_LPAREN, "(");
-                mcc_ast_node_t *expr = parse_constant_expr(p);
-                parse_expect(p, TOK_COMMA, ",");
-                mcc_token_t *msg = parse_expect(p, TOK_STRING_LIT, "string literal");
-                parse_expect(p, TOK_RPAREN, ")");
-                parse_expect(p, TOK_SEMICOLON, ";");
-                
                 mcc_record_assert_t *record_assert = mcc_alloc(
                     p->ctx, sizeof(*record_assert));
+                mcc_ast_node_t *expr = parse_static_assert(p, &record_assert->message);
                 record_assert->expr = expr;
-                record_assert->message = mcc_strdup(
-                    p->ctx, msg->literal.string_val.value);
                 record_assert->location = expr ? expr->location : loc;
                 if (!static_asserts) {
                     static_asserts = static_assert_tail = record_assert;
@@ -281,6 +294,13 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
             /* The specifiers alone: each field declarator adds its own
              * pointers. */
             mcc_type_t *field_base_type = parse_declaration_specifiers(p);
+            if (!field_base_type)
+                return NULL;
+            /* A member takes an alignment, no storage class or function
+             * specifier. */
+            size_t field_alignment = p->specs.alignment;
+            if (p->specs.storage != STORAGE_NONE || p->specs.is_thread_local || p->specs.is_inline || p->specs.is_noreturn)
+                mcc_error_at(p->ctx, p->specs.location, "a member takes no storage class or function specifier");
             
             /* C11: Anonymous struct/union member */
             if ((field_base_type->kind == TYPE_STRUCT || field_base_type->kind == TYPE_UNION) &&
@@ -301,6 +321,7 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                 if (!field) return NULL;
                 field->name = NULL; /* Anonymous */
                 field->type = field_base_type;
+                field->alignment = field_alignment;
                 field->next = NULL;
                 
                 if (!fields) fields = field;
@@ -438,6 +459,13 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                 field->name = field_name_str;
                 field->type = field_type;
                 field->bitfield_width = bitfield_width;
+                /* Never weaker than the member's own alignment (C11
+                 * 6.7.5p4); not on a bit-field (6.7.5p2). */
+                field->alignment = field_alignment;
+                if (field_alignment && bitfield_width)
+                    mcc_error_at(p->ctx, loc, "_Alignas on a bit-field");
+                else if (field_alignment && field_type && field_alignment < mcc_type_alignof(field_type))
+                    mcc_error_at(p->ctx, loc, "_Alignas(%zu) is weaker than the member's alignment (%zu)", field_alignment, mcc_type_alignof(field_type));
                 field->next = NULL;
                 
                 if (!fields) fields = field;
@@ -600,30 +628,187 @@ mcc_type_t *parse_enum(mcc_parser_t *p)
  * Type Specifier Parsing
  * ============================================================ */
 
-/* The qualifiers a struct, union or enum specifier takes from the
- * specifiers around it (applied as a variant: the type itself is shared). */
-static mcc_type_qual_t specifier_qualifiers(bool is_const, bool is_volatile, bool is_atomic)
+/* An alignment specifier, `_Alignas` or `alignas` already read: ( type-name
+ * ) gives that type's alignment, ( constant-expression ) its value (0: no
+ * effect, C11 6.7.5p6); the strictest of a declaration's specifiers wins. */
+static void parse_alignment_specifier(mcc_parser_t *p, mcc_decl_specs_t *specs)
 {
-    return (is_const ? QUAL_CONST : QUAL_NONE) | (is_volatile ? QUAL_VOLATILE : QUAL_NONE) | (is_atomic ? QUAL_ATOMIC : QUAL_NONE);
+    mcc_location_t loc = p->current->location;
+    parse_expect(p, TOK_LPAREN, "(");
+    int64_t value = 0;
+    if (parse_is_type_start(p)) {
+        mcc_type_t *base = parse_type_specifier(p);
+        mcc_type_t *type = base ? parse_abstract_declarator(p, base) : NULL;
+        value = type ? (int64_t)mcc_type_alignof(type) : 0;
+        if (type && !mcc_type_is_complete(type))
+            mcc_error_at(p->ctx, loc, "alignment of an incomplete type");
+    } else {
+        mcc_ast_node_t *expr = parse_constant_expr(p);
+        if (expr && !parse_eval_int_constant(p, expr, &value)) {
+            mcc_error_at(p->ctx, loc, "alignment must be an integer constant expression");
+            value = 0;
+        }
+    }
+    parse_expect(p, TOK_RPAREN, ")");
+    if (value < 0 || (value & (value - 1)) != 0) {
+        mcc_error_at(p->ctx, loc, "requested alignment %lld is not a power of two", (long long)value);
+        value = 0;
+    }
+    if ((size_t)value > specs->alignment)
+        specs->alignment = (size_t)value;
+}
+
+/* A storage-class specifier (C11 6.7.1p2: at most one, but
+ * _Thread_local with static or extern). */
+static void parse_storage_class(mcc_parser_t *p, mcc_decl_specs_t *specs, mcc_storage_class_t storage)
+{
+    mcc_location_t loc = p->peek->location;
+    parse_advance(p);
+    if (storage == STORAGE_THREAD_LOCAL) {
+        if (specs->is_thread_local)
+            mcc_error_at(p->ctx, loc, "duplicate '_Thread_local'");
+        else if (specs->storage != STORAGE_NONE && specs->storage != STORAGE_STATIC && specs->storage != STORAGE_EXTERN)
+            mcc_error_at(p->ctx, loc, "_Thread_local can only combine with static or extern");
+        specs->is_thread_local = true;
+        if (specs->storage == STORAGE_NONE)
+            specs->storage = STORAGE_THREAD_LOCAL;
+        return;
+    }
+    if (specs->storage != STORAGE_NONE && !(specs->storage == STORAGE_THREAD_LOCAL && (storage == STORAGE_STATIC || storage == STORAGE_EXTERN))) {
+        mcc_error_at(p->ctx, loc, "multiple storage classes in declaration specifiers");
+        return;
+    }
+    if (specs->is_thread_local && storage != STORAGE_STATIC && storage != STORAGE_EXTERN) {
+        mcc_error_at(p->ctx, loc, "_Thread_local can only combine with static or extern");
+        return;
+    }
+    specs->storage = storage;
+}
+
+/* Declaration specifiers (C11 6.7): storage-class, type and function
+ * specifiers, type qualifiers and alignment specifiers, in any order.
+ * Returns the type; the storage class, function specifiers and alignment
+ * go to p->specs for the construct the specifiers begin. */
+/* The type-specifier keywords, counted in any order. */
+enum {
+    WORD_VOID, WORD_CHAR, WORD_SHORT, WORD_INT, WORD_LONG, WORD_FLOAT, WORD_DOUBLE, WORD_SIGNED, WORD_UNSIGNED, WORD_BOOL, WORD_COMPLEX,
+    WORD_IMAGINARY, WORD_COUNT
+};
+static const char *const word_names[WORD_COUNT] = {"void",   "char",     "short", "int",      "long",      "float",
+                                                   "double", "signed",   "unsigned", "_Bool", "_Complex", "_Imaginary"};
+
+static bool words_beyond(const int *words, unsigned allowed)
+{
+    for (int w = 0; w < WORD_COUNT; w++)
+        if (words[w] && !(allowed & (1u << w)))
+            return true;
+    return false;
+}
+
+/* The basic type the keywords name (C11 6.7.2p2): void, char, short, int,
+ * long, long long, float, double, long double or _Bool (`type_spec` and
+ * `long_count` as parse_primitive_layout takes them, 0 for none), signed or
+ * unsigned with an integer type, _Complex with a floating one.  Any other
+ * multiset is diagnosed. */
+static int basic_type_of(mcc_parser_t *p, const int *words, mcc_location_t loc, int *long_count)
+{
+#define WORD(w) (1u << (w))
+    for (int w = 0; w < WORD_COUNT; w++) {
+        if (words[w] > (w == WORD_LONG ? 2 : 1)) {
+            mcc_error_at(p->ctx, loc, "duplicate '%s' in declaration specifiers", word_names[w]);
+            return 0;
+        }
+    }
+    unsigned sign = WORD(WORD_SIGNED) | WORD(WORD_UNSIGNED);
+    unsigned complex = WORD(WORD_COMPLEX) | WORD(WORD_IMAGINARY);
+    int type_spec;
+    unsigned allowed;
+    *long_count = words[WORD_LONG];
+    if (words[WORD_VOID]) {
+        type_spec = 1;
+        allowed = WORD(WORD_VOID);
+    } else if (words[WORD_BOOL]) {
+        type_spec = 9;
+        allowed = WORD(WORD_BOOL);
+    } else if (words[WORD_CHAR]) {
+        type_spec = 2;
+        allowed = WORD(WORD_CHAR) | sign;
+    } else if (words[WORD_SHORT]) {
+        type_spec = 3;
+        allowed = WORD(WORD_SHORT) | WORD(WORD_INT) | sign;
+    } else if (words[WORD_FLOAT]) {
+        type_spec = 6;
+        allowed = WORD(WORD_FLOAT) | complex;
+    } else if (words[WORD_DOUBLE]) {
+        /* long double: one long */
+        type_spec = 7;
+        allowed = WORD(WORD_DOUBLE) | complex | (words[WORD_LONG] == 1 ? WORD(WORD_LONG) : 0);
+    } else if (words[WORD_LONG]) {
+        type_spec = words[WORD_LONG] == 1 ? 5 : 8;
+        allowed = WORD(WORD_LONG) | WORD(WORD_INT) | sign;
+    } else if (words[WORD_INT] || words[WORD_SIGNED] || words[WORD_UNSIGNED]) {
+        type_spec = 4;
+        allowed = WORD(WORD_INT) | sign;
+    } else if (words[WORD_COMPLEX] || words[WORD_IMAGINARY]) {
+        /* _Complex alone: double _Complex */
+        type_spec = 7;
+        allowed = complex;
+    } else {
+        return 0;
+    }
+#undef WORD
+    if (words_beyond(words, allowed) || (words[WORD_SIGNED] && words[WORD_UNSIGNED])) {
+        mcc_error_at(p->ctx, loc, "invalid combination of type specifiers");
+        return 0;
+    }
+    return type_spec;
 }
 
 mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
 {
-    bool is_unsigned = false;
-    bool is_signed = false;
+    mcc_decl_specs_t specs = {.storage = STORAGE_NONE, .location = p->peek->location};
+    int words[WORD_COUNT] = {0};
     bool is_const = false;
     bool is_volatile = false;
     bool is_restrict = false;
     bool is_atomic = false;
-    bool is_inline = false;
-    bool is_noreturn = false;
-    bool is_complex = false;
-    bool is_imaginary = false;
-    int type_spec = 0; /* 0=none, 1=void, 2=char, 3=short, 4=int, 5=long, 6=float, 7=double, 8=long long */
-    int long_count = 0;
-    
-    while (1) {
+
+    /* A struct, union, enum, typedef name or typeof (its type). */
+    mcc_type_t *named = NULL;
+    int named_count = 0;
+    bool failed = false;
+
+    for (bool more = true; more;) {
         switch (p->peek->type) {
+            case TOK_TYPEDEF:
+                parse_storage_class(p, &specs, STORAGE_TYPEDEF);
+                continue;
+            case TOK_EXTERN:
+                parse_storage_class(p, &specs, STORAGE_EXTERN);
+                continue;
+            case TOK_STATIC:
+                parse_storage_class(p, &specs, STORAGE_STATIC);
+                continue;
+            case TOK_AUTO:
+                parse_storage_class(p, &specs, STORAGE_AUTO);
+                continue;
+            case TOK_REGISTER:
+                parse_storage_class(p, &specs, STORAGE_REGISTER);
+                continue;
+            case TOK__THREAD_LOCAL:
+            case TOK_THREAD_LOCAL:
+                /* Thread storage has no lowering: refused in every mode. */
+                if (!parse_has_thread_local(p))
+                    mcc_error_at(p->ctx, p->peek->location, "'_Thread_local' (thread storage) is not implemented by MCC");
+                parse_storage_class(p, &specs, STORAGE_THREAD_LOCAL);
+                continue;
+            case TOK__ALIGNAS:
+            case TOK_ALIGNAS:
+                /* `_Alignas`, a reserved spelling, in every language mode
+                 * (as GCC and Clang take it): headers align with it. */
+                parse_advance(p);
+                parse_alignment_specifier(p, &specs);
+                continue;
             case TOK_CONST:
                 parse_advance(p);
                 is_const = true;
@@ -646,7 +831,7 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
                         "'inline' is a C99 extension");
                 }
                 parse_advance(p);
-                is_inline = true;
+                specs.is_inline = true;
                 continue;
             case TOK__NORETURN:
                 if (!parse_has_noreturn(p)) {
@@ -654,7 +839,7 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
                         "'_Noreturn' requires C11 or later");
                 }
                 parse_advance(p);
-                is_noreturn = true;
+                specs.is_noreturn = true;
                 continue;
             case TOK__ATOMIC:
                 if (!parse_has_atomic(p)) {
@@ -662,87 +847,74 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
                         "atomic semantics are not implemented by MCC");
                 }
                 parse_advance(p);
-                /* _Atomic has two forms:
-                 *   _Atomic type-name           (qualifier)
-                 *   _Atomic(type-name)          (specifier — returns the
-                 *                                qualified version of the
-                 *                                inner type directly)
-                 * For the parenthesised form we consume the inner type and
-                 * return it qualified so the surrounding code sees a real
-                 * type (previously it was silently discarded). */
+                /* _Atomic has two forms: _Atomic type-name (a qualifier) and
+                 * _Atomic(type-name) (a specifier: the qualified type). */
                 if (parse_match(p, TOK_LPAREN)) {
                     mcc_type_t *inner = parse_type_specifier(p);
                     parse_expect(p, TOK_RPAREN, ")");
-                    if (inner)
-                        return mcc_type_qualified(p->types, inner, inner->qualifiers | QUAL_ATOMIC);
+                    if (!inner)
+                        failed = true;
+                    else
+                        named = mcc_type_qualified(p->types, inner, inner->qualifiers | QUAL_ATOMIC);
+                    named_count++;
+                    continue;
                 }
                 is_atomic = true;
                 continue;
             case TOK_UNSIGNED:
                 parse_advance(p);
-                is_unsigned = true;
+                words[WORD_UNSIGNED]++;
                 continue;
             case TOK_SIGNED:
                 parse_advance(p);
-                is_signed = true;
+                words[WORD_SIGNED]++;
                 continue;
             case TOK_VOID:
                 parse_advance(p);
-                type_spec = 1;
-                break;
+                words[WORD_VOID]++;
+                continue;
             case TOK_CHAR:
                 parse_advance(p);
-                type_spec = 2;
-                break;
+                words[WORD_CHAR]++;
+                continue;
             case TOK_SHORT:
                 parse_advance(p);
-                type_spec = 3;
-                continue; /* Allow 'short int' */
+                words[WORD_SHORT]++;
+                continue;
             case TOK_INT:
                 parse_advance(p);
-                /* 'int' after 'short' or 'long' is redundant but valid */
-                if (type_spec == 0) {
-                    type_spec = 4;
-                }
-                /* If type_spec is already set (short, long, long long), keep it */
+                words[WORD_INT]++;
                 continue;
-            case TOK_LONG:
+            case TOK_LONG: {
                 parse_advance(p);
-                long_count++;
-                if (long_count == 1) {
-                    type_spec = 5; /* long */
-                } else if (long_count == 2) {
-                    /* C99: long long */
-                    if (!parse_has_long_long(p)) {
-                        mcc_warning_at(p->ctx, p->current->location,
-                            "'long long' is a C99 extension");
-                    }
-                    type_spec = 8; /* long long */
-                }
-                continue; /* Allow 'long long' or 'long int' */
+                const char *source = p->current->location.filename;
+                if (++words[WORD_LONG] == 2 && !parse_has_long_long(p) && !(source && strcmp(source, MCC_BUILTIN_SOURCE) == 0))
+                    mcc_warning_at(p->ctx, p->current->location, "'long long' is a C99 extension");
+                continue;
+            }
             case TOK_FLOAT:
                 parse_advance(p);
-                type_spec = 6;
-                continue;  /* Allow 'float _Complex' */
+                words[WORD_FLOAT]++;
+                continue;
             case TOK_DOUBLE:
                 parse_advance(p);
-                type_spec = 7;
-                continue;  /* Allow 'double _Complex' */
+                words[WORD_DOUBLE]++;
+                continue;
             case TOK__BOOL:
                 if (!parse_has_bool(p)) {
                     mcc_warning_at(p->ctx, p->peek->location,
                         "'_Bool' is a C99 extension");
                 }
                 parse_advance(p);
-                type_spec = 9; /* _Bool */
-                break;
+                words[WORD_BOOL]++;
+                continue;
             case TOK__COMPLEX:
                 if (!parse_has_feature(p, MCC_FEAT_COMPLEX)) {
                     mcc_error_at(p->ctx, p->current->location,
                         "'_Complex' is not implemented by MCC");
                 }
                 parse_advance(p);
-                is_complex = true;
+                words[WORD_COMPLEX]++;
                 continue;
             case TOK__IMAGINARY:
                 if (!parse_has_feature(p, MCC_FEAT_IMAGINARY)) {
@@ -750,7 +922,7 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
                         "'_Imaginary' is not implemented by MCC");
                 }
                 parse_advance(p);
-                is_imaginary = true;
+                words[WORD_IMAGINARY]++;
                 continue;
             case TOK_BOOL:
                 if (!parse_has_bool_keyword(p)) {
@@ -758,8 +930,8 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
                         "'bool' as keyword is a C23 extension");
                 }
                 parse_advance(p);
-                type_spec = 9; /* bool */
-                break;
+                words[WORD_BOOL]++;
+                continue;
             case TOK_TYPEOF:
             case TOK_TYPEOF_UNQUAL: {
                 bool is_unqual = (p->peek->type == TOK_TYPEOF_UNQUAL);
@@ -770,79 +942,88 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
                 }
                 parse_advance(p);
                 parse_expect(p, TOK_LPAREN, "(");
-                
+
                 mcc_type_t *result_type;
                 if (parse_is_type_start(p)) {
                     result_type = parse_type_specifier(p);
+                    if (result_type && is_unqual)
+                        result_type = mcc_type_qualified(p->types, result_type, QUAL_NONE);
                 } else {
                     /* typeof(expression) is unevaluated, but its type cannot
                      * generally be known until semantic analysis has populated
-                     * the surrounding scope. Keep an explicit deferred type
-                     * instead of the old (and wrong) unconditional `int`. */
+                     * the surrounding scope: a deferred type, this
+                     * declaration's own. */
                     mcc_ast_node_t *expr = parse_expression(p);
                     result_type = mcc_alloc(p->ctx, sizeof(mcc_type_t));
-                    result_type->kind = TYPE_TYPEOF_EXPR;
-                    result_type->data.typeof_expr.expr = expr;
-                    result_type->data.typeof_expr.unqualified = is_unqual;
+                    if (result_type) {
+                        result_type->kind = TYPE_TYPEOF_EXPR;
+                        result_type->data.typeof_expr.expr = expr;
+                        result_type->data.typeof_expr.unqualified = is_unqual;
+                    }
                 }
                 parse_expect(p, TOK_RPAREN, ")");
-                
                 if (!result_type)
-                    return NULL;
-                /* typeof_unqual removes qualifiers */
-                mcc_type_qual_t quals = is_unqual && result_type->kind != TYPE_TYPEOF_EXPR
-                    ? QUAL_NONE : result_type->qualifiers;
-                quals |= specifier_qualifiers(is_const, is_volatile, is_atomic);
-                /* Another declaration shares the named type: qualify a copy
-                 * (a variant, for a struct, union or enum).  The deferred
-                 * typeof node is this declaration's own. */
-                if (result_type->kind == TYPE_TYPEOF_EXPR)
-                    result_type->qualifiers = quals;
-                else
-                    result_type = mcc_type_qualified(p->types, result_type, quals);
-                return result_type;
+                    failed = true;
+                named = result_type;
+                named_count++;
+                continue;
             }
             case TOK_STRUCT:
             case TOK_UNION: {
                 bool is_union = (p->peek->type == TOK_UNION);
-                mcc_type_t *stype = parse_struct_or_union(p, is_union);
-                return stype ? mcc_type_qualified(p->types, stype, specifier_qualifiers(is_const, is_volatile, is_atomic)) : NULL;
+                named = parse_struct_or_union(p, is_union);
+                named_count++;
+                failed |= named == NULL;
+                continue;
             }
-            case TOK_ENUM: {
-                mcc_type_t *etype = parse_enum(p);
-                return etype ? mcc_type_qualified(p->types, etype, specifier_qualifiers(is_const, is_volatile, is_atomic)) : NULL;
-            }
+            case TOK_ENUM:
+                named = parse_enum(p);
+                named_count++;
+                failed |= named == NULL;
+                continue;
             default:
-                /* Check for typedef name */
-                if (p->peek->type == TOK_IDENT && type_spec == 0) {
-                    for (mcc_typedef_entry_t *t = p->typedefs; t; t = t->next) {
-                        if (strcmp(t->name, p->peek->text) == 0) {
-                            parse_advance(p);
-                            mcc_type_t *type = t->type;
-                            
-                            /* Handle qualifiers */
-                            mcc_type_qual_t added = specifier_qualifiers(is_const, is_volatile, is_atomic);
-                            if (added) type = mcc_type_qualified(
-                                p->types, type, type->qualifiers | added);
-                            return type;
-                        }
+                /* A typedef name, where no type is written yet (after one,
+                 * an identifier is the declarator's). */
+                if (p->peek->type == TOK_IDENT && !named && !words_beyond(words, 0)) {
+                    mcc_typedef_entry_t *t = p->typedefs;
+                    while (t && strcmp(t->name, p->peek->text) != 0)
+                        t = t->next;
+                    if (t) {
+                        parse_advance(p);
+                        named = t->type;
+                        named_count++;
+                        continue;
                     }
                 }
-                goto done;
+                more = false;
+                break;
         }
-        break;
     }
-done:
-    
-    /* Default to int if only signed/unsigned */
-    if (type_spec == 0 && (is_signed || is_unsigned)) {
-        type_spec = 4; /* int */
+
+    p->specs = specs;
+    if (failed)
+        return NULL;
+
+    mcc_type_qual_t quals = (is_const ? QUAL_CONST : QUAL_NONE) | (is_volatile ? QUAL_VOLATILE : QUAL_NONE) |
+                            (is_restrict ? QUAL_RESTRICT : QUAL_NONE) | (is_atomic ? QUAL_ATOMIC : QUAL_NONE);
+    if (named) {
+        if (words_beyond(words, 0) || named_count > 1)
+            mcc_error_at(p->ctx, specs.location, "two or more data types in declaration specifiers");
+        /* The written qualifiers add to the named type's (a qualified
+         * copy, a variant for a struct, union or enum: the type is shared);
+         * the deferred typeof node is this declaration's own. */
+        if (named->kind == TYPE_TYPEOF_EXPR) {
+            named->qualifiers |= quals;
+            return named;
+        }
+        return quals ? mcc_type_qualified(p->types, named, named->qualifiers | quals) : named;
     }
-    
-    /* Default to double if only _Complex/_Imaginary */
-    if (type_spec == 0 && (is_complex || is_imaginary)) {
-        type_spec = 7; /* double _Complex by default */
-    }
+
+    int long_count = 0;
+    int type_spec = basic_type_of(p, words, specs.location, &long_count);
+    bool is_complex = words[WORD_COMPLEX] != 0;
+    bool is_signed = words[WORD_SIGNED] != 0;
+    bool is_unsigned = words[WORD_UNSIGNED] != 0;
     
     /* Create a type whose primitive layout comes from the selected target's
      * Anvil DataLayout. */
@@ -874,14 +1055,22 @@ done:
                      "'long double' ABI lowering is not implemented by MCC");
     }
     
-    if (mcc_type_is_integer(type)) type->is_unsigned = is_unsigned;
-    if (is_const) type->qualifiers |= QUAL_CONST;
-    if (is_volatile) type->qualifiers |= QUAL_VOLATILE;
-    if (is_restrict) type->qualifiers |= QUAL_RESTRICT;
-    if (is_atomic) type->qualifiers |= QUAL_ATOMIC;
-    type->is_inline = is_inline;
-    type->is_noreturn = is_noreturn;
+    type->qualifiers |= quals;
     return type;
+}
+
+/* Specifiers that only a declaration takes (a storage class, a function
+ * specifier, an alignment) in a type name, or a parameter's (which takes
+ * `register` only, C11 6.7.6.3p2). */
+static void reject_declaration_specifiers(mcc_parser_t *p, bool parameter)
+{
+    const mcc_decl_specs_t *specs = &p->specs;
+    bool storage = specs->storage != STORAGE_NONE && !(parameter && specs->storage == STORAGE_REGISTER);
+    if (storage || specs->is_thread_local || specs->is_inline || specs->is_noreturn)
+        mcc_error_at(p->ctx, specs->location, parameter ? "a parameter takes no storage class but 'register' and no function specifier"
+                                                        : "a type name takes no storage class or function specifier");
+    if (specs->alignment)
+        mcc_error_at(p->ctx, specs->location, parameter ? "_Alignas on a parameter" : "_Alignas in a type name");
 }
 
 mcc_type_t *parse_type_specifier(mcc_parser_t *p)
@@ -889,6 +1078,7 @@ mcc_type_t *parse_type_specifier(mcc_parser_t *p)
     mcc_type_t *type = parse_declaration_specifiers(p);
     if (!type)
         return NULL;
+    reject_declaration_specifiers(p, false);
     while (parse_match(p, TOK_STAR)) {
         type = parse_pointer_type(p, type);
         type->qualifiers |= parse_pointer_qualifiers(p);
@@ -1077,7 +1267,9 @@ static mcc_type_t *parse_function_suffix(mcc_parser_t *p, mcc_type_t *return_typ
             }
             
             /* Parse parameter type */
-            mcc_type_t *param_base = parse_type_specifier(p);
+            mcc_type_t *param_base = parse_declaration_specifiers(p);
+            if (param_base)
+                reject_declaration_specifiers(p, true);
             
             mcc_func_param_t *param = parse_parameter(p, param_base);
             if (!param) return NULL;

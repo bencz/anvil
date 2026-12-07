@@ -6,6 +6,8 @@
 #ifndef MCC_PARSER_H
 #define MCC_PARSER_H
 
+#include "types.h"
+
 /* Forward declarations */
 typedef struct mcc_parser mcc_parser_t;
 struct mcc_type;
@@ -37,6 +39,18 @@ typedef struct mcc_enum_entry {
 } mcc_enum_entry_t;
 
 /* Parser state */
+/* What declaration specifiers say besides the type (C11 6.7): the storage
+ * class, the function specifiers and the alignment, from the last
+ * parse_declaration_specifiers call, for the construct it began. */
+typedef struct {
+    mcc_storage_class_t storage;
+    bool is_thread_local;
+    bool is_inline;
+    bool is_noreturn;
+    size_t alignment;               /* the strictest _Alignas (0: none) */
+    mcc_location_t location;        /* where the first of them stands */
+} mcc_decl_specs_t;
+
 struct mcc_parser {
     mcc_context_t *ctx;
     mcc_preprocessor_t *pp;     /* Token source */
@@ -58,6 +72,10 @@ struct mcc_parser {
 
     /* Enumerators (LIFO, head is innermost), popped with typedef scopes. */
     mcc_enum_entry_t *enumerators;
+
+    /* The last declaration specifiers' storage class, function specifiers
+     * and alignment. */
+    mcc_decl_specs_t specs;
 
     /* Error recovery */
     bool panic_mode;

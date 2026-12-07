@@ -67,6 +67,10 @@ bool sema_check_integer(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t loc, 
 bool sema_check_pointer(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t loc, const char *context);
 bool sema_check_function(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t loc);
 bool sema_check_complete_type(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t loc);
+/* An object of `type` (`align`: its _Alignas, 0 for none) on the stack or
+ * in static storage: diagnosed when its alignment exceeds what the target
+ * gives that storage.  `what` names it in the message. */
+bool sema_check_object_alignment(mcc_sema_t *sema, mcc_type_t *type, size_t align, bool on_stack, const char *what, mcc_location_t loc);
 mcc_type_t *sema_apply_integer_promotions(mcc_sema_t *sema, mcc_type_t *type);
 mcc_type_t *sema_apply_usual_conversions(mcc_sema_t *sema, mcc_type_t *lhs, mcc_type_t *rhs);
 mcc_type_t *sema_apply_array_decay(mcc_sema_t *sema, mcc_type_t *type);

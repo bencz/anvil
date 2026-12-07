@@ -147,15 +147,17 @@ static const mcc_target_model_t windows_x64_model = {
 static const mcc_target_model_t aapcs64_model = {
     .abi = ANVIL_ABI_SYSV,
     .long_matches_pointer = true,
+    .char_is_unsigned = true,
     .size_type = "unsigned long",
     .ptrdiff_type = "long",
-    .wchar_type = "int",
+    .wchar_type = "unsigned int",
     .include_subdirectory = "targets/aapcs64",
     MACROS(arm64_macros),
 };
 
 static const mcc_target_model_t darwin_model = {
     .abi = ANVIL_ABI_DARWIN,
+    .include_subdirectory = "targets/darwin",
     .long_matches_pointer = true,
     .size_type = "unsigned long",
     .ptrdiff_type = "long",
@@ -166,6 +168,7 @@ static const mcc_target_model_t darwin_model = {
 static const mcc_target_model_t ppc32_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
+    .char_is_unsigned = true,
     .size_type = "unsigned long",
     .ptrdiff_type = "long",
     .wchar_type = "int",
@@ -176,6 +179,7 @@ static const mcc_target_model_t ppc32_model = {
 static const mcc_target_model_t ppc64_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
+    .char_is_unsigned = true,
     .size_type = "unsigned long",
     .ptrdiff_type = "long",
     .wchar_type = "int",
@@ -185,6 +189,7 @@ static const mcc_target_model_t ppc64_model = {
 static const mcc_target_model_t ppc64le_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
+    .char_is_unsigned = true,
     .size_type = "unsigned long",
     .ptrdiff_type = "long",
     .wchar_type = "int",
@@ -194,6 +199,7 @@ static const mcc_target_model_t ppc64le_model = {
 static const mcc_target_model_t mainframe31_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
+    .char_is_unsigned = true,
     .size_type = "unsigned long",
     .ptrdiff_type = "long",
     .wchar_type = "int",
@@ -203,6 +209,7 @@ static const mcc_target_model_t mainframe31_model = {
 static const mcc_target_model_t zarch_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
+    .char_is_unsigned = true,
     .size_type = "unsigned long",
     .ptrdiff_type = "long",
     .wchar_type = "int",
@@ -237,4 +244,25 @@ const mcc_target_model_t *mcc_target_model(mcc_arch_t arch)
     default:
         return &mainframe31_model;
     }
+}
+
+anvil_ctx_t *mcc_target_context(mcc_context_t *ctx)
+{
+    anvil_arch_t arch = mcc_arch_to_anvil(ctx->options.arch);
+    if (arch == ANVIL_ARCH_NONE) {
+        mcc_error(ctx, "type layout requires an explicit valid target");
+        return NULL;
+    }
+    anvil_ctx_t *target = anvil_ctx_create_for_target(arch);
+    if (!target) {
+        mcc_fatal(ctx, "Failed to create the target's ANVIL context");
+        return NULL;
+    }
+    anvil_abi_t abi = mcc_target_model(ctx->options.arch)->abi;
+    if (abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(target, abi) != ANVIL_OK) {
+        mcc_fatal(ctx, "Failed to select the target's ABI");
+        anvil_ctx_destroy(target);
+        return NULL;
+    }
+    return target;
 }

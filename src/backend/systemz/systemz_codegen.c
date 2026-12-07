@@ -44,11 +44,10 @@ anvil_error_t anvil_mainframe_codegen_func(anvil_backend_t *be, anvil_func_t *fu
         return *output ? ANVIL_OK : ANVIL_ERR_NOMEM;
     }
 
+    anvil_ctx_clear_error(be->ctx);
     anvil_mir_func_t *mir = anvil_mainframe_lower_func_to_mir(func, variant);
     if (!mir) {
-        if (be->ctx) {
-            anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN, "mainframe MachineIR lowering failed for function %s", func->name ? func->name : "<anon>");
-        }
+        anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "mainframe MachineIR lowering failed for function %s", func->name ? func->name : "<anon>");
         return ANVIL_ERR_CODEGEN;
     }
 
@@ -70,7 +69,7 @@ anvil_error_t anvil_mainframe_codegen_func(anvil_backend_t *be, anvil_func_t *fu
                                                 : anvil_cpu_model_features(anvil_arch_default_cpu(desc->arch));
         ok = desc->asm_ops->emit_mir(mir, variant, fp_format, features, output, len);
         if (!ok && be->ctx) {
-            anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN, "mainframe HLASM emission failed for function %s", func->name ? func->name : "<anon>");
+            anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "mainframe HLASM emission failed for function %s", func->name ? func->name : "<anon>");
         }
     }
     anvil_mir_func_destroy(mir);

@@ -141,6 +141,9 @@ extern const arm64_register_convention_t arm64_aapcs64_registers;
 /* Stack slot of an aggregate's memory image: doubleword slots, quadword
  * aligned for 16-byte aligned types. */
 int64_t arm64_aapcs64_aggregate_stack(arm64_arg_state_t *state, const arm64_agg_plan_t *plan);
+/* What an aggregate aligned to `align` is aligned to on the stack: 16 when
+ * it is aligned to 16 or more, otherwise 8. */
+size_t arm64_aapcs64_stack_align(size_t align);
 
 /* Emission helpers shared with the ABI modules. */
 void arm64_emit_mov_imm(anvil_strbuf_t *code, const char *reg, int64_t imm);

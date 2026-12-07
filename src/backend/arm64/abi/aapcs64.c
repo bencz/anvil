@@ -58,12 +58,15 @@ int arm64_aapcs64_take_regs(size_t *next, unsigned limit, unsigned count)
     return -1;
 }
 
+size_t arm64_aapcs64_stack_align(size_t align)
+{
+    return align >= 16 ? 16 : 8;
+}
+
 int64_t arm64_aapcs64_aggregate_stack(arm64_arg_state_t *state, const arm64_agg_plan_t *plan)
 {
-    if (plan->align >= 16)
-        state->stack = (state->stack + 15) & ~INT64_C(15);
-    else
-        state->stack = (state->stack + 7) & ~INT64_C(7);
+    int64_t align = (int64_t)arm64_aapcs64_stack_align(plan->align);
+    state->stack = (state->stack + align - 1) & ~(align - 1);
     int64_t offset = state->stack;
     state->stack += (int64_t)((plan->size + 7) & ~(size_t)7);
     return offset;

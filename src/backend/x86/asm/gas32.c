@@ -152,8 +152,10 @@ static bool x86_prepare_frame(x86_mir_emit_t *emit)
         emit->fp_area_off = offset;
     }
 
-    /* Addressed downward from EBP. */
-    anvil_mir_slot_rules_t rules = {4, (uint32_t)emit->plat->stack_alignment, 4, 4, true};
+    /* Addressed downward from EBP (or ESP at the same distance), which lies
+     * 8 bytes above an aligned boundary: the return address and the saved
+     * EBP (or its slot) below the caller's aligned ESP. */
+    anvil_mir_slot_rules_t rules = {4, (uint32_t)emit->plat->stack_alignment, 4, 4, true, X86_32_FRAME_BASE_MISALIGN};
     if (!anvil_mir_layout_slots(emit->base.mir, offset, &rules, &emit->base.frame_slot_offsets, &emit->base.num_frame_slot_offsets, &emit->base.spill_offsets,
                                 &emit->base.num_spill_offsets, &offset))
         return false;
@@ -165,7 +167,7 @@ static bool x86_prepare_frame(x86_mir_emit_t *emit)
      * alignment, and without saves or a frame no EBP slot either. */
     int align = emit->plat->stack_alignment;
     if (emit->frame_pointer || calls || emit->base.num_frame_slot_offsets > 0)
-        emit->base.frame_size = anvil_align_int(offset + 8, align) - 8;
+        emit->base.frame_size = anvil_align_int(offset + X86_32_FRAME_BASE_MISALIGN, align) - X86_32_FRAME_BASE_MISALIGN;
     else
         emit->base.frame_size = offset == 0 && emit->num_pushes == 0 ? -4 : offset;
     emit->base.frame_reg = emit->frame_pointer ? "ebp" : "esp";

@@ -145,6 +145,7 @@ struct anvil_value {
             anvil_value_t *init;
             bool is_declaration;
             bool is_constant;   /* never written after initialization */
+            size_t align;       /* anvil_global_set_alignment (0: the type's) */
         } global;
         struct {
             size_t index;
@@ -603,8 +604,18 @@ anvil_arch_t anvil_cpu_table_info_arch(const void *opaque);
  * or a narrower / other-endian mode of the same family). */
 bool anvil_cpu_arch_runs(anvil_arch_t model_arch, anvil_arch_t arch);
 
+/* Whether an object of `type` may be aligned to `align` (0: its own): a
+ * power of two at least the type's alignment. */
+bool anvil_alignment_fits(size_t align, const anvil_type_t *type);
+/* The alignment an object of `type` asked to `align` (0: none) takes: the
+ * larger of the two. */
+size_t anvil_object_alignment(const anvil_type_t *type, size_t align);
+
 /* Error handling */
 void anvil_set_error(anvil_ctx_t *ctx, anvil_error_t err, const char *fmt, ...) ANVIL_PRINTF_LIKE(3, 4);
+/* Sets the error to the message, followed by the cause an error recorded
+ * since anvil_ctx_clear_error gave ("...: cause"), which it keeps. */
+void anvil_set_error_with_cause(anvil_ctx_t *ctx, anvil_error_t err, const char *fmt, ...) ANVIL_PRINTF_LIKE(3, 4);
 
 /* ============================================================================
  * Backend registration

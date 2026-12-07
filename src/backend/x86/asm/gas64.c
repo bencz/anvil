@@ -152,7 +152,7 @@ static bool x64_prepare_frame(x64_mir_emit_t *emit)
         emit->fpr_save_offsets[saved[c]] = offset = anvil_align_int(offset, 16) + 16;
 
     /* Addressed downward from RBP. */
-    anvil_mir_slot_rules_t rules = {8, emit->desc->stack_alignment, 8, 8, true};
+    anvil_mir_slot_rules_t rules = {8, emit->desc->stack_alignment, 8, 8, true, 0};
     if (!anvil_mir_layout_slots(emit->base.mir, offset, &rules, &emit->base.frame_slot_offsets, &emit->base.num_frame_slot_offsets, &emit->base.spill_offsets,
                                 &emit->base.num_spill_offsets, &offset))
         return false;

@@ -104,14 +104,17 @@ mcc_ast_node_t *parse_initializer(mcc_parser_t *p)
  * (`decl_type`, `name`) is parsed; later ones, after commas, start again
  * from the declaration specifiers' type, `base_type`. */
 static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_t *base_type, mcc_type_t *decl_type,
-                                     const char *name, mcc_storage_class_t storage,
-                                     bool is_typedef, mcc_location_t loc,
+                                     const char *name, const mcc_decl_specs_t *specs, mcc_location_t loc,
                                      mcc_attribute_t *attrs)
 {
     /* Type is already fully parsed by parse_declarator */
+    mcc_storage_class_t storage = specs->storage;
+    /* Not on a typedef or a register object (C11 6.7.5p2). */
+    if (specs->alignment && (storage == STORAGE_TYPEDEF || storage == STORAGE_REGISTER))
+        mcc_error_at(p->ctx, loc, "_Alignas on a %s", storage == STORAGE_TYPEDEF ? "typedef" : "register object");
     
     /* Handle typedef - register the name */
-    if (is_typedef) {
+    if (storage == STORAGE_TYPEDEF) {
         /* Register first typedef name at the current block depth so it can
          * be popped when the enclosing block closes. */
         mcc_typedef_entry_t *entry = mcc_alloc(p->ctx, sizeof(mcc_typedef_entry_t));
@@ -179,6 +182,7 @@ static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_
     var->data.var_decl.init = init;
     var->data.var_decl.is_static = (storage == STORAGE_STATIC);
     var->data.var_decl.is_extern = (storage == STORAGE_EXTERN);
+    var->data.var_decl.alignment = specs->alignment;
     var->data.var_decl.attrs = attrs;
     
     /* Check for multiple variable declarations: int a, b, c; */
@@ -218,6 +222,7 @@ static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_
         next_var->data.var_decl.init = next_init;
         next_var->data.var_decl.is_static = (storage == STORAGE_STATIC);
         next_var->data.var_decl.is_extern = (storage == STORAGE_EXTERN);
+        next_var->data.var_decl.alignment = specs->alignment;
         
         /* Add to list */
         if (num_decls >= cap_decls) {
@@ -312,6 +317,23 @@ static mcc_attribute_t *parse_attributes(mcc_parser_t *p)
     return attrs;
 }
 
+mcc_ast_node_t *parse_static_assert(mcc_parser_t *p, const char **message)
+{
+    parse_advance(p);
+    parse_expect(p, TOK_LPAREN, "(");
+    mcc_ast_node_t *expr = parse_constant_expr(p);
+    *message = NULL;
+    if (!parse_check(p, TOK_RPAREN) || !parse_has_feature(p, MCC_FEAT_STATIC_ASSERT_MSG)) {
+        parse_expect(p, TOK_COMMA, ",");
+        mcc_token_t *msg = parse_expect(p, TOK_STRING_LIT, "string literal");
+        if (msg && msg->type == TOK_STRING_LIT)
+            *message = mcc_strdup(p->ctx, msg->literal.string_val.value);
+    }
+    parse_expect(p, TOK_RPAREN, ")");
+    parse_expect(p, TOK_SEMICOLON, ";");
+    return expr;
+}
+
 mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
 {
     mcc_location_t loc = p->peek->location;
@@ -331,123 +353,20 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
             if (parse_check(p, TOK_SEMICOLON)) parse_advance(p);
             return NULL;
         }
-        parse_advance(p);
-        parse_expect(p, TOK_LPAREN, "(");
-        mcc_ast_node_t *expr = parse_constant_expr(p);
-        parse_expect(p, TOK_COMMA, ",");
-        mcc_token_t *msg = parse_expect(p, TOK_STRING_LIT, "string literal");
-        parse_expect(p, TOK_RPAREN, ")");
-        parse_expect(p, TOK_SEMICOLON, ";");
-        
         mcc_ast_node_t *node = mcc_ast_create(p->ctx, AST_STATIC_ASSERT, loc);
-        node->data.static_assert_decl.expr = expr;
-        node->data.static_assert_decl.message = mcc_strdup(p->ctx, msg->literal.string_val.value);
+        node->data.static_assert_decl.expr = parse_static_assert(p, &node->data.static_assert_decl.message);
         return node;
     }
     
-    /* C11: _Alignas - parse alignment specifier */
-    while (parse_check(p, TOK__ALIGNAS) || parse_check(p, TOK_ALIGNAS)) {
-        if (!parse_has_alignas(p)) {
-            mcc_error_at(p->ctx, loc,
-                "'_Alignas' requires C11 or later");
-            /* Skip to semicolon to recover */
-            while (!parse_check(p, TOK_SEMICOLON) && !parse_check(p, TOK_EOF)) {
-                parse_advance(p);
-            }
-            if (parse_check(p, TOK_SEMICOLON)) parse_advance(p);
-            return NULL;
-        }
-        parse_advance(p);
-        parse_expect(p, TOK_LPAREN, "(");
-        
-        /* _Alignas can take a type or a constant expression */
-        if (parse_is_type_start(p)) {
-            (void)parse_type_specifier(p);
-        } else {
-            (void)parse_constant_expr(p);
-        }
-        parse_expect(p, TOK_RPAREN, ")");
-    }
-    
-    /* C11: _Noreturn - give clear error if not available */
-    if (parse_check(p, TOK__NORETURN)) {
-        if (!parse_has_noreturn(p)) {
-            mcc_error_at(p->ctx, loc,
-                "'_Noreturn' requires C11 or later");
-            /* Skip to semicolon to recover */
-            while (!parse_check(p, TOK_SEMICOLON) && !parse_check(p, TOK_EOF)) {
-                parse_advance(p);
-            }
-            if (parse_check(p, TOK_SEMICOLON)) parse_advance(p);
-            return NULL;
-        }
-    }
-    
-    /* C11: _Thread_local - give clear error if not available */
-    if (parse_check(p, TOK__THREAD_LOCAL)) {
-        if (!parse_has_thread_local(p)) {
-            mcc_error_at(p->ctx, loc,
-                "'_Thread_local' requires C11 or later");
-            /* Skip to semicolon to recover */
-            while (!parse_check(p, TOK_SEMICOLON) && !parse_check(p, TOK_EOF)) {
-                parse_advance(p);
-            }
-            if (parse_check(p, TOK_SEMICOLON)) parse_advance(p);
-            return NULL;
-        }
-    }
-    
-    /* Parse storage class */
-    mcc_storage_class_t storage = STORAGE_NONE;
-    bool is_typedef = false;
-    
-    while (1) {
-        switch (p->peek->type) {
-            case TOK_TYPEDEF:
-                parse_advance(p);
-                is_typedef = true;
-                storage = STORAGE_TYPEDEF;
-                continue;
-            case TOK_EXTERN:
-                parse_advance(p);
-                storage = STORAGE_EXTERN;
-                continue;
-            case TOK_STATIC:
-                parse_advance(p);
-                storage = STORAGE_STATIC;
-                continue;
-            case TOK_AUTO:
-                parse_advance(p);
-                storage = STORAGE_AUTO;
-                continue;
-            case TOK_REGISTER:
-                parse_advance(p);
-                storage = STORAGE_REGISTER;
-                continue;
-            case TOK__THREAD_LOCAL:
-            case TOK_THREAD_LOCAL:
-                /* Note: C11 check already done above */
-                parse_advance(p);
-                /* Thread local can combine with static or extern */
-                if (storage == STORAGE_NONE) {
-                    storage = STORAGE_THREAD_LOCAL;
-                } else if (storage == STORAGE_STATIC || storage == STORAGE_EXTERN) {
-                    /* Valid combination - keep the existing storage class */
-                    /* The thread_local aspect will be tracked separately */
-                } else {
-                    mcc_error_at(p->ctx, p->peek->location,
-                        "_Thread_local can only combine with static or extern");
-                }
-                continue;
-            default:
-                break;
-        }
-        break;
-    }
-    
-    /* Parse type specifier */
-    /* The specifiers alone: each declarator adds its own pointers. */
+    /* The declaration specifiers, in any order (C11 6.7): the type here,
+     * the storage class, function specifiers and alignment in `specs`
+     * (copied: a declarator's parameters read specifiers of their own). */
     mcc_type_t *base_type = parse_declaration_specifiers(p);
+    mcc_decl_specs_t specs = p->specs;
+    /* auto and register name automatic storage: no file-scope object has it
+     * (C11 6.9p2). */
+    if (p->typedef_depth == 0 && (specs.storage == STORAGE_AUTO || specs.storage == STORAGE_REGISTER))
+        mcc_error_at(p->ctx, specs.location, "'%s' at file scope", specs.storage == STORAGE_AUTO ? "auto" : "register");
 
     if (!base_type)
     {
@@ -459,6 +378,8 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
     if (parse_check(p, TOK_SEMICOLON)) {
         /* Type declaration only (e.g., struct definition) */
         parse_advance(p);
+        if (specs.alignment)
+            mcc_warning_at(p->ctx, loc, "_Alignas in a declaration that declares no object has no effect");
         
         /* Return appropriate declaration node for struct/union/enum */
         if (base_type->kind == TYPE_STRUCT) {
@@ -532,10 +453,12 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
         func->data.func_decl.num_params = num_params;
         func->data.func_decl.body = body;
         func->data.func_decl.is_definition = is_definition;
-        func->data.func_decl.is_static = (storage == STORAGE_STATIC);
+        func->data.func_decl.is_static = (specs.storage == STORAGE_STATIC);
         func->data.func_decl.is_variadic = decl_type->data.function.is_variadic;
-        func->data.func_decl.is_inline = base_type->is_inline;
-        func->data.func_decl.is_noreturn = base_type->is_noreturn;
+        func->data.func_decl.is_inline = specs.is_inline;
+        func->data.func_decl.is_noreturn = specs.is_noreturn;
+        if (specs.alignment)
+            mcc_error_at(p->ctx, loc, "_Alignas on a function");
         func->data.func_decl.attrs = attrs;
         
         /* Check for [[noreturn]] attribute */
@@ -549,7 +472,7 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
     
     /* Variable/typedef declaration; a function specifier belongs only to
      * a function (C11 6.7.4p2). */
-    if (base_type->is_noreturn && decl_type->kind != TYPE_FUNCTION)
-        mcc_error_at(p->ctx, loc, "'_Noreturn' applies only to functions");
-    return parse_variable_decl_with_attrs(p, base_type, decl_type, name, storage, is_typedef, loc, attrs);
+    if (specs.is_noreturn || specs.is_inline)
+        mcc_error_at(p->ctx, loc, "'%s' applies only to functions", specs.is_noreturn ? "_Noreturn" : "inline");
+    return parse_variable_decl_with_attrs(p, base_type, decl_type, name, &specs, loc, attrs);
 }

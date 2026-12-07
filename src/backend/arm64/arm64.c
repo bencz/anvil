@@ -70,9 +70,10 @@ static anvil_error_t arm64_emit_func(arm64_backend_t *be, anvil_func_t *func)
         return ANVIL_ERR_CODEGEN;
     }
 
+    anvil_ctx_clear_error(be->ctx);
     anvil_mir_func_t *mir = anvil_arm64_lower_func_to_mir(func);
     if (!mir) {
-        anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN,
+        anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN,
                         "ARM64 MachineIR lowering failed for function %s",
                         func->name ? func->name : "<anonymous>");
         return ANVIL_ERR_CODEGEN;
@@ -88,7 +89,7 @@ static anvil_error_t arm64_emit_func(arm64_backend_t *be, anvil_func_t *func)
 
     if (!ok || !mir_text) {
         free(mir_text);
-        anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN,
+        anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN,
                         "ARM64 MachineIR emission failed for function %s",
                         func->name ? func->name : "<anonymous>");
         return ANVIL_ERR_CODEGEN;
@@ -153,8 +154,9 @@ static anvil_error_t arm64_codegen_module(anvil_backend_t *be, anvil_module_t *m
         if (err != ANVIL_OK) return err;
     }
     
+    anvil_ctx_clear_error(be->ctx);
     if (!arm64_emit_globals(priv, mod)) {
-        anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN,
+        anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN,
                         "ARM64 global initializer is not representable");
         return ANVIL_ERR_CODEGEN;
     }
@@ -221,6 +223,18 @@ static bool arm64_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type)
     return anvil_atomic_type_valid(type);
 }
 
+static size_t arm64_max_stack_alignment(anvil_backend_t *be)
+{
+    const arm64_abi_desc_t *abi = arm64_backend_abi(be->priv);
+    return abi ? abi->stack_alignment : 0;
+}
+
+static size_t arm64_max_global_alignment(anvil_backend_t *be)
+{
+    const arm64_abi_desc_t *abi = arm64_backend_abi(be->priv);
+    return abi ? abi->format->max_alignment : 0;
+}
+
 static bool arm64_reloc_model_supported(anvil_backend_t *be, anvil_reloc_model_t model)
 {
     const arm64_abi_desc_t *abi = arm64_backend_abi(be->priv);
@@ -269,5 +283,7 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .vector_operation_cost = arm64_vector_operation_cost,
     .shift_subtract_multiplies = arm64_shift_subtract_multiplies,
     .compare_immediate = arm64_takes_compare_immediate,
-    .default_reloc_model = arm64_default_reloc_model
+    .default_reloc_model = arm64_default_reloc_model,
+    .max_stack_alignment = arm64_max_stack_alignment,
+    .max_global_alignment = arm64_max_global_alignment,
 };

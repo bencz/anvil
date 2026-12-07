@@ -806,6 +806,25 @@ void anvil_set_error(anvil_ctx_t *ctx, anvil_error_t err, const char *fmt, ...)
     va_end(args);
 }
 
+void anvil_set_error_with_cause(anvil_ctx_t *ctx, anvil_error_t err, const char *fmt, ...)
+{
+    if (!ctx)
+        return;
+    char cause[sizeof(ctx->error_msg)];
+    snprintf(cause, sizeof(cause), "%s", ctx->last_error != ANVIL_OK ? ctx->error_msg : "");
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(ctx->error_msg, sizeof(ctx->error_msg), fmt, args);
+    va_end(args);
+    size_t length = strlen(ctx->error_msg);
+    for (const char *c = cause[0] ? ": " : ""; *c && length + 1 < sizeof(ctx->error_msg); c++)
+        ctx->error_msg[length++] = *c;
+    for (const char *c = cause; *c && length + 1 < sizeof(ctx->error_msg); c++)
+        ctx->error_msg[length++] = *c;
+    ctx->error_msg[length] = '\0';
+    ctx->last_error = err;
+}
+
 bool anvil_set_insert_point(anvil_ctx_t *ctx, anvil_block_t *block)
 {
     if (!ctx) return false;

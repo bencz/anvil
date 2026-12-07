@@ -97,6 +97,10 @@ typedef struct {
     bool fp;
     size_t size;
     size_t align;
+    /* Its image's alignment in the parameter save area: 16 for an
+     * aggregate aligned to 16 or more, otherwise (and for an ELFv2
+     * homogeneous aggregate, its base element's) 8. */
+    size_t slot_align;
 } ppc_agg_plan_t;
 
 /* Common start of every classification: rejects non-aggregates. */
@@ -107,6 +111,7 @@ static inline bool ppc_agg_plan_init(anvil_type_t *type, ppc_agg_plan_t *plan)
         return false;
     plan->size = type->size;
     plan->align = type->align ? type->align : 1;
+    plan->slot_align = plan->align >= 16 ? 16 : 8;
     return true;
 }
 
@@ -235,6 +240,8 @@ anvil_error_t anvil_ppc_backend_codegen_func(anvil_backend_t *be, anvil_func_t *
 bool anvil_ppc_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type);
 bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be);
 bool anvil_ppc_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
+size_t anvil_ppc_backend_max_stack_alignment(anvil_backend_t *be);
+size_t anvil_ppc_backend_max_global_alignment(anvil_backend_t *be);
 /* Whether cmpwi/cmpdi (signed) or cmplwi/cmpldi (unsigned) on 32-bit or
  * `wide` 64-bit operands take `value`, an operand of that width: a signed
  * or an unsigned 16-bit field. */
@@ -258,6 +265,8 @@ size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc);
     .vector_operation_cost = anvil_ppc_backend_vector_operation_cost, \
     .shift_subtract_multiplies = anvil_ppc_backend_shift_subtract_multiplies, \
     .compare_immediate = anvil_ppc_backend_compare_immediate,       \
+    .max_stack_alignment = anvil_ppc_backend_max_stack_alignment,   \
+    .max_global_alignment = anvil_ppc_backend_max_global_alignment, \
     .build_va_arg = anvil_ppc_backend_build_va_arg,                 \
     .reloc_model_supported = anvil_ppc_backend_reloc_model_supported, \
     .build_va_copy = anvil_ppc_backend_build_va_copy,               \

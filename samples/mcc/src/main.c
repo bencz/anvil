@@ -19,8 +19,8 @@ static void print_usage(const char *prog)
     printf("\nOptions:\n");
     printf("  -o <file>         Output file (default: stdout)\n");
     printf("  -std=<standard>   C language standard:\n");
-    printf("                      c89, c90, c99 (ISO standards)\n");
-    printf("                      gnu89, gnu99 (GNU extensions)\n");
+    printf("                      c89, c90, c99, c11, c17, c23 (ISO standards)\n");
+    printf("                      gnu89, gnu99, gnu11 (GNU extensions)\n");
     printf("  -arch=<arch>      Target architecture:\n");
     printf("                      x86, x86_64, s370, s370_xa, s390, zarch\n");
     printf("                      ppc32, ppc64, ppc64le, arm64, arm64_macos\n");
@@ -701,7 +701,7 @@ int main(int argc, char **argv)
             opts.c_std = mcc_c_std_from_name(arg + 5);
             if (opts.c_std == MCC_STD_DEFAULT && strcmp(arg + 5, "default") != 0) {
                 fprintf(stderr, "Error: Unknown C standard: %s\n", arg + 5);
-                fprintf(stderr, "Valid standards: c89, c90, c99, gnu89, gnu99\n");
+                fprintf(stderr, "Valid standards: c89, c90, c99, c11, c17, c23, gnu89, gnu99, gnu11\n");
                 return 1;
             }
             continue;

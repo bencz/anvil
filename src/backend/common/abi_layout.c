@@ -37,34 +37,39 @@ bool anvil_abi_visit_leaves(anvil_type_t *type, size_t base,
     return false;
 }
 
+/* The base elements a homogeneous aggregate is made of: one slot per base
+ * element of the object, marked as a leaf covers it. */
+#define HOMOGENEOUS_MAX_SLOTS 64
+
 typedef struct {
     anvil_type_t *base;
-    bool homogeneous;
+    uint64_t covered;
 } homogeneous_state_t;
 
 static bool homogeneous_leaf(void *user, anvil_type_t *leaf, size_t offset)
 {
     homogeneous_state_t *state = user;
-    if ((leaf->kind != ANVIL_TYPE_F32 && leaf->kind != ANVIL_TYPE_F64) ||
-        (state->base && state->base->kind != leaf->kind) ||
-        offset % leaf->size != 0) {
-        state->homogeneous = false;
+    if ((leaf->kind != ANVIL_TYPE_F32 && leaf->kind != ANVIL_TYPE_F64) || (state->base && state->base->kind != leaf->kind) || offset % leaf->size != 0 ||
+        offset / leaf->size >= HOMOGENEOUS_MAX_SLOTS)
         return false;
-    }
     state->base = leaf;
+    state->covered |= (uint64_t)1 << (offset / leaf->size);
     return true;
 }
 
 anvil_type_t *anvil_abi_homogeneous_float(anvil_type_t *type, size_t *count)
 {
-    /* Union members overlap, so the element count is the number of base
-     * elements the object holds, not the number of leaves visited. */
-    homogeneous_state_t state = { NULL, true };
-    if (!anvil_abi_visit_leaves(type, 0, homogeneous_leaf, &state) ||
-        !state.homogeneous || !state.base ||
-        type->size % state.base->size != 0)
+    /* Every byte of the object is a base element: padding (an over-aligned
+     * member's) makes it no homogeneous aggregate.  Union members overlap,
+     * so the count is the slots the object holds, not the leaves visited. */
+    homogeneous_state_t state = {NULL, 0};
+    if (!anvil_abi_visit_leaves(type, 0, homogeneous_leaf, &state) || !state.base || type->size % state.base->size != 0)
         return NULL;
-    if (count) *count = type->size / state.base->size;
+    size_t slots = type->size / state.base->size;
+    if (slots > HOMOGENEOUS_MAX_SLOTS || state.covered != (slots == HOMOGENEOUS_MAX_SLOTS ? UINT64_MAX : ((uint64_t)1 << slots) - 1))
+        return NULL;
+    if (count)
+        *count = slots;
     return state.base;
 }
 

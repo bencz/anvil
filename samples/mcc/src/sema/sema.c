@@ -43,6 +43,49 @@ void mcc_sema_destroy(mcc_sema_t *sema)
  * Main Analysis Entry Points
  * ============================================================ */
 
+/* Calls `visit` on each file-scope object declaration, in order. */
+static void each_file_object(mcc_sema_t *sema, mcc_ast_node_t *ast, void (*visit)(mcc_sema_t *, mcc_ast_node_t *))
+{
+    for (size_t i = 0; i < ast->data.translation_unit.num_decls; i++) {
+        mcc_ast_node_t *decl = ast->data.translation_unit.decls[i];
+        if (decl && decl->kind == AST_VAR_DECL)
+            visit(sema, decl);
+        else if (decl && decl->kind == AST_DECL_LIST)
+            for (size_t j = 0; j < decl->data.decl_list.num_decls; j++)
+                if (decl->data.decl_list.decls[j] && decl->data.decl_list.decls[j]->kind == AST_VAR_DECL)
+                    visit(sema, decl->data.decl_list.decls[j]);
+    }
+}
+
+/* Declarations that specify an alignment specify the same one, and the
+ * object's definition (the initialized declaration, else the last tentative
+ * one) specifies it if any does (C11 6.7.5p7). */
+static void record_alignment(mcc_sema_t *sema, mcc_ast_node_t *decl)
+{
+    mcc_symbol_t *sym = decl->data.var_decl.symbol;
+    size_t align = decl->data.var_decl.alignment;
+    if (!sym)
+        return;
+    if (align && sym->alignment && align != sym->alignment)
+        mcc_error_at(sema->ctx, decl->location, "redeclaration of '%s' has a different alignment (%zu, was %zu)", decl->data.var_decl.name, align,
+                     sym->alignment);
+    else if (align)
+        sym->alignment = align;
+    if (decl->data.var_decl.init) {
+        sym->definition = decl;
+        sym->definition_initialized = true;
+    } else if (!decl->data.var_decl.is_extern && !sym->definition_initialized) {
+        sym->definition = decl;
+    }
+}
+
+static void check_definition_alignment(mcc_sema_t *sema, mcc_ast_node_t *decl)
+{
+    mcc_symbol_t *sym = decl->data.var_decl.symbol;
+    if (sym && sym->definition == decl && sym->alignment && decl->data.var_decl.alignment != sym->alignment)
+        mcc_error_at(sema->ctx, decl->location, "_Alignas on a declaration of '%s' must be on its definition too", decl->data.var_decl.name);
+}
+
 bool mcc_sema_analyze(mcc_sema_t *sema, mcc_ast_node_t *ast)
 {
     if (!ast || ast->kind != AST_TRANSLATION_UNIT) {
@@ -52,6 +95,8 @@ bool mcc_sema_analyze(mcc_sema_t *sema, mcc_ast_node_t *ast)
     for (size_t i = 0; i < ast->data.translation_unit.num_decls; i++) {
         sema_analyze_decl(sema, ast->data.translation_unit.decls[i]);
     }
+    each_file_object(sema, ast, record_alignment);
+    each_file_object(sema, ast, check_definition_alignment);
     
     return !mcc_has_errors(sema->ctx);
 }

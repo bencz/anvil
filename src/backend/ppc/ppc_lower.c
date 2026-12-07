@@ -149,6 +149,9 @@ static bool lower_incoming_aggregate(ppc_mir_lower_t *lower, const ppc_agg_plan_
     const anvil_ppc_target_desc_t *desc = lower->desc;
     anvil_agg_target_t target = ppc_agg_target(lower);
     size_t first_word = 0;
+    /* Bytes of the first memory doubleword the FPRs already delivered (a
+     * float member): kept, the caller need not write them there. */
+    size_t received = 0;
     if (plan->placement == PPC_AGG_REGS) {
         unsigned in_fprs = ppc_hfa_parts_in_fprs(lower, plan, state);
         for (unsigned part = 0; part < in_fprs; part++) {
@@ -165,13 +168,19 @@ static bool lower_incoming_aggregate(ppc_mir_lower_t *lower, const ppc_agg_plan_
         /* The members past the last FPR arrive in their own doublewords. */
         state->fpr = desc->num_fpr_arg_regs;
         first_word = plan->parts[in_fprs].offset / desc->word_size;
+        received = plan->parts[in_fprs].offset - first_word * desc->word_size;
         state->stack += (int64_t)first_word * 8;
     }
 
-    if (plan->align >= 16 && first_word == 0)
-        state->stack = (state->stack + 15) & ~INT64_C(15);
+    if (first_word == 0)
+        state->stack = (state->stack + (int64_t)plan->slot_align - 1) & ~((int64_t)plan->slot_align - 1);
     for (size_t index = first_word; index < ppc_image_words(lower, plan); index++) {
         anvil_agg_part_t part = ppc_image_part(lower, plan, index);
+        if (index == first_word && received) {
+            part.offset += (unsigned)received;
+            part.size -= (unsigned)received;
+            part.pad += (unsigned)received;
+        }
         anvil_mir_vreg_t value = ppc_incoming_value(lower, ppc_assign_word(lower, state), ANVIL_MIR_REG_GPR, (uint16_t)(target.word * 8), false);
         if (value == ANVIL_MIR_NO_VREG || !anvil_agg_store_part(lower->base.mir, &part, value, object, target))
             return false;
@@ -377,8 +386,8 @@ static bool lower_outgoing_aggregate(ppc_mir_lower_t *lower, const ppc_agg_plan_
         state->stack += (int64_t)first_word * 8;
     }
 
-    if (plan->align >= 16 && first_word == 0)
-        state->stack = (state->stack + 15) & ~INT64_C(15);
+    if (first_word == 0)
+        state->stack = (state->stack + (int64_t)plan->slot_align - 1) & ~((int64_t)plan->slot_align - 1);
     for (size_t index = first_word; index < ppc_image_words(lower, plan); index++) {
         anvil_agg_part_t part = ppc_image_part(lower, plan, index);
         anvil_mir_vreg_t value = anvil_agg_load_part(lower->base.mir, &part, src, target);

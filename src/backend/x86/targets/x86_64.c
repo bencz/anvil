@@ -57,6 +57,18 @@ static anvil_reloc_model_t x64_default_reloc_model(anvil_backend_t *be)
     return desc ? desc->default_reloc : ANVIL_RELOC_STATIC;
 }
 
+static size_t x64_max_stack_alignment(anvil_backend_t *be)
+{
+    const anvil_x64_abi_desc_t *desc = anvil_x64_get_abi_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
+    return desc ? desc->stack_alignment : 0;
+}
+
+static size_t x64_max_global_alignment(anvil_backend_t *be)
+{
+    const anvil_x64_abi_desc_t *desc = anvil_x64_get_abi_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
+    return desc ? desc->format->max_alignment : 0;
+}
+
 const anvil_backend_ops_t anvil_backend_x86_64 = {
     .name = "x86-64",
     .arch = ANVIL_ARCH_X86_64,
@@ -80,4 +92,6 @@ const anvil_backend_ops_t anvil_backend_x86_64 = {
     .shift_subtract_multiplies = x86_shift_subtract_multiplies,
     .select_spreads_constant_adds = x86_select_spreads_constant_adds,
     .compare_immediate = x86_64_compare_immediate,
+    .max_stack_alignment = x64_max_stack_alignment,
+    .max_global_alignment = x64_max_global_alignment,
 };

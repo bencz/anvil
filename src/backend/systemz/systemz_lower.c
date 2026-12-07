@@ -363,9 +363,10 @@ anvil_mir_func_t *anvil_mainframe_lower_func_to_mir(anvil_func_t *func, anvil_ma
     char verify_error[256] = {0};
     bool verified = mir && anvil_mir_verify(mir, verify_error, sizeof(verify_error));
     if (!verified) {
-        if (func->parent && func->parent->ctx) {
-            anvil_set_error(func->parent->ctx, ANVIL_ERR_CODEGEN, "Mainframe MIR lowering failed: %s", mir ? verify_error : "unsupported IR operation");
-        }
+        /* A failed lowering keeps the cause it recorded; the caller names
+         * the function. */
+        if (mir && func->parent && func->parent->ctx)
+            anvil_set_error(func->parent->ctx, ANVIL_ERR_CODEGEN, "Mainframe MIR verification failed: %s", verify_error);
         anvil_mir_func_destroy(mir);
         return NULL;
     }

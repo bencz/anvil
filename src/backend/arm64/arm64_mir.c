@@ -1180,7 +1180,7 @@ static bool mir_prepare_frame(arm64_mir_emit_t *emit)
         emit->fpr_save_offsets[saved[c]] = offset += 8;
 
     /* Addressed downward from x29. */
-    anvil_mir_slot_rules_t rules = {8, emit->abi->stack_alignment, 8, 8, true};
+    anvil_mir_slot_rules_t rules = {8, emit->abi->stack_alignment, 8, 8, true, 0};
     if (!anvil_mir_layout_slots(emit->mir, offset, &rules, &emit->frame_slot_offsets, &emit->num_frame_slot_offsets, &emit->spill_offsets,
                                 &emit->num_spill_offsets, &offset))
         return false;

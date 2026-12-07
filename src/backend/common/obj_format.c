@@ -17,6 +17,9 @@ const anvil_obj_format_t anvil_obj_format_elf = {
     .module_end = "\t.section .note.GNU-stack,\"\",@progbits\n",
     .cfi = true,
     .got_relocations = true,
+    /* sh_addralign is a word, so no format limit: a policy, the page size
+     * linkers lay data sections out on in practice (64 KiB). */
+    .max_alignment = 65536,
 };
 
 const anvil_obj_format_t anvil_obj_format_macho = {
@@ -34,6 +37,8 @@ const anvil_obj_format_t anvil_obj_format_macho = {
     .comm_align_log2 = true,
     .module_end = "\t.subsections_via_symbols\n",
     .cfi = true,
+    /* A section's alignment is a power of two up to 2^15. */
+    .max_alignment = 32768,
 };
 
 const anvil_obj_format_t anvil_obj_format_coff = {
@@ -49,6 +54,8 @@ const anvil_obj_format_t anvil_obj_format_coff = {
     .symbol_type_size = false,
     .plain_bss = true,
     .comm_align_log2 = true,
+    /* IMAGE_SCN_ALIGN_8192BYTES is the largest section alignment. */
+    .max_alignment = 8192,
 };
 
 void anvil_obj_emit_binding(anvil_strbuf_t *out, const anvil_obj_format_t *format, anvil_linkage_t linkage, const char *symbol)

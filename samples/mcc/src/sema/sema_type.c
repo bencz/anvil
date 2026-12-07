@@ -241,6 +241,17 @@ bool sema_check_complete_type(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t
  * Assignment Compatibility
  * ============================================================ */
 
+bool sema_check_object_alignment(mcc_sema_t *sema, mcc_type_t *type, size_t align, bool on_stack, const char *what, mcc_location_t loc)
+{
+    size_t required = mcc_object_alignment(type, align);
+    size_t limit = on_stack ? sema->types->max_stack_align : sema->types->max_static_align;
+    if (required <= limit)
+        return true;
+    mcc_error_at(sema->ctx, loc, "%s needs an alignment of %zu, more than the target gives %s objects (%zu)", what, required,
+                 on_stack ? "automatic" : "static", limit);
+    return false;
+}
+
 bool sema_check_assignment_compat(mcc_sema_t *sema, mcc_type_t *lhs, mcc_type_t *rhs, mcc_location_t loc)
 {
     if (!lhs || !rhs) return false;

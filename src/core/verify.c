@@ -787,8 +787,8 @@ static bool verify_memory(const anvil_module_t *mod,
         }
         if (!anvil_sem_type_is_sized(object_type) || object_type->kind == ANVIL_TYPE_FUNC || object_type->kind == ANVIL_TYPE_VOID)
             return anvil_format_failure(error, error_len, "load in function %s reads an unsized or non-object type", func_name(func));
-        if (instr->memory_access.alignment && instr->memory_access.alignment < object_type->align)
-            return anvil_format_failure(error, error_len, "load alignment is below the natural type alignment");
+        if (!anvil_alignment_fits(instr->memory_access.alignment, object_type))
+            return anvil_format_failure(error, error_len, "load alignment is not a power of two at least the type's");
 
         return true;
     }
@@ -813,8 +813,8 @@ static bool verify_memory(const anvil_module_t *mod,
         }
         if (!anvil_sem_type_is_sized(object_type) || object_type->kind == ANVIL_TYPE_FUNC || object_type->kind == ANVIL_TYPE_VOID)
             return anvil_format_failure(error, error_len, "store in function %s writes an unsized or non-object type", func_name(func));
-        if (instr->memory_access.alignment && instr->memory_access.alignment < object_type->align)
-            return anvil_format_failure(error, error_len, "store alignment is below the natural type alignment");
+        if (!anvil_alignment_fits(instr->memory_access.alignment, object_type))
+            return anvil_format_failure(error, error_len, "store alignment is not a power of two at least the type's");
 
         return true;
     }
@@ -1224,6 +1224,9 @@ static bool verify_alloca(const anvil_module_t *mod,
                            "alloca in function %s must produce a pointer",
                            func_name(func));
     }
+    if (!anvil_alignment_fits(instr->memory_access.alignment, instr->result->type->data.pointee))
+        return anvil_format_failure(error, error_len, "alloca in function %s has an alignment that is not a power of two at least its type's",
+                                    func_name(func));
     if (instr->num_operands == 0) return true;
     if (instr->num_operands == 1) {
         if (!verify_value_ref(mod, func, instr->operands[0], error, error_len)) {
@@ -1304,15 +1307,13 @@ static bool verify_instr(const anvil_module_t *mod,
                            "function %s contains an invalid opcode",
                            func_name(func));
     }
+    /* An alloca's alignment is the object's (anvil_build_alloca_aligned). */
     size_t alignment = instr->memory_access.alignment;
-    if ((alignment || instr->memory_access.is_volatile) &&
-        instr->op != ANVIL_OP_LOAD && instr->op != ANVIL_OP_STORE)
+    if ((alignment && instr->op != ANVIL_OP_LOAD && instr->op != ANVIL_OP_STORE && instr->op != ANVIL_OP_ALLOCA) ||
+        (instr->memory_access.is_volatile && instr->op != ANVIL_OP_LOAD && instr->op != ANVIL_OP_STORE))
     {
-        return anvil_format_failure(error, error_len, "memory access attributes require a load or store");
+        return anvil_format_failure(error, error_len, "memory access attributes require a load or store (an alignment, also an alloca)");
     }
-
-    if (alignment && (alignment & (alignment - 1)) != 0)
-        return anvil_format_failure(error, error_len, "memory alignment must be a power of two");
 
     if (instr->result) {
         if (instr->result->kind != ANVIL_VAL_INSTR ||

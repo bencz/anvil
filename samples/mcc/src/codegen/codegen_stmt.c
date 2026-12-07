@@ -126,8 +126,10 @@ void codegen_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
                     cg->anvil_mod, symbol, type, ANVIL_LINK_INTERNAL);
                 anvil_value_t *constant = codegen_const_initializer(
                     cg, var_type, stmt->data.var_decl.init);
+                size_t align = codegen_object_alignment(stmt);
                 if (!storage || !constant || !anvil_global_set_initializer(storage, constant) ||
-                    (codegen_object_is_readonly(var_type) && !anvil_global_set_constant(storage, true))) {
+                    (codegen_object_is_readonly(var_type) && !anvil_global_set_constant(storage, true)) ||
+                    (align && !anvil_global_set_alignment(storage, align))) {
                     mcc_error_at(cg->mcc_ctx, stmt->location,
                                  "cannot emit static local '%s'",
                                  stmt->data.var_decl.name);
@@ -158,7 +160,7 @@ void codegen_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
                 if (codegen_type_is_variably_modified(var_type) &&
                     !codegen_vla_bind(cg, var_type))
                     break;
-                alloca_val = codegen_entry_alloca(cg, type, stmt->data.var_decl.name);
+                alloca_val = codegen_entry_alloca_aligned(cg, type, codegen_object_alignment(stmt), stmt->data.var_decl.name);
             }
 
             /* Add to locals by name */

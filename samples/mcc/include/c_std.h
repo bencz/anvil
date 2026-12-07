@@ -332,7 +332,7 @@ typedef enum {
     MCC_FEAT_UNREACHABLE,           /* unreachable() */
     MCC_FEAT_CHAR8_T,               /* char8_t */
     MCC_FEAT_UTF8_CHAR_LIT,         /* u8'x' */
-    MCC_FEAT_RESERVED_219,
+    MCC_FEAT_KEYWORD_SPELLINGS,     /* alignas, alignof, static_assert, thread_local as keywords */
     MCC_FEAT_RESERVED_220,
     MCC_FEAT_RESERVED_221,
     MCC_FEAT_RESERVED_222,
@@ -521,6 +521,9 @@ int mcc_c_std_compare(mcc_c_std_t a, mcc_c_std_t b);
 
 /* Get predefined macros for a standard */
 const mcc_predefined_macro_t *mcc_c_std_get_predefined_macros(mcc_c_std_t std, size_t *count);
+/* The macros a GNU mode adds to its base standard's (an empty list, ended by
+ * a NULL name, for an ISO mode). */
+const mcc_predefined_macro_t *mcc_c_std_get_gnu_macros(mcc_c_std_t std);
 
 /* Initialize feature set for a standard */
 void mcc_c_std_init_features(mcc_c_std_t std, mcc_c_features_t *features);

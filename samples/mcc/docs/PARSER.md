@@ -566,6 +566,31 @@ function pointer declarator does not carry into the next. The `*`s belong to
 the declarators; `parse_type_specifier` (specifiers, then leading `*`s) serves
 type names and parameters, which have one declarator each.
 
+The declaration specifiers come in any order (C11 6.7p2: `char const`,
+`int static`, `struct s const`, `T const`): `parse_declaration_specifiers`
+reads them in one loop, a named type (record, enum, typedef name, `typeof`,
+`_Atomic(T)`) included, applies the qualifiers once the type is known, and
+leaves the storage class, `inline`, `_Noreturn` and the strictest
+`_Alignas` in `p->specs` (`mcc_decl_specs_t`). A declaration copies them
+before its declarators, whose parameters read specifiers of their own.
+Type names (`parse_type_specifier`) take none of them, parameters only
+`register`; members take `_Alignas`, recorded per member and laid out by
+`mcc_type_complete_struct` and by ANVIL (`anvil_type_struct_set_body_aligned`).
+An object's `_Alignas` reaches `var_decl.alignment`: sema rejects one weaker
+than the type's and an object whose alignment (its `_Alignas` or its type's)
+exceeds what the target gives its storage (`max_stack_align`,
+`max_static_align` of the type context, from `anvil_ctx_max_stack_alignment`
+and `anvil_ctx_max_global_alignment`); codegen applies the rest
+(`anvil_global_set_alignment`, `anvil_build_alloca_aligned`; a VLA keeps the
+stack's alignment). `_Alignas` is accepted in every mode, so the bundled
+headers use it: `jmp_buf` on 16 bytes, or on `__MCC_MAX_STACK_ALIGNMENT__`
+(the stack's, predefined from ANVIL) where that is less, 8 on SystemZ.
+
+The type-specifier keywords are counted and their multiset resolved once
+(`basic_type_of`, C11 6.7.2p2): a repeated keyword (other than `long`) and
+a combination the standard does not list (`short long`, `int char`,
+`signed unsigned`) are errors, and `double long` is `long double`.
+
 ## _Generic Selection (C11)
 
 The parser fully supports `_Generic` with proper AST storage:

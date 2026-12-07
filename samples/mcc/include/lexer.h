@@ -58,6 +58,10 @@ mcc_location_t mcc_lexer_location(mcc_lexer_t *lex);
 
 /* Token allocation */
 mcc_token_t *mcc_token_create(mcc_context_t *ctx);
+/* A character constant's value (C11 6.4.4.4p10): a plain one is the int its
+ * byte makes as a char of the target's signedness ('\xff' is -1 where char
+ * is signed); a prefixed one (L, u, U, u8) keeps its code. */
+int mcc_char_constant_value(const mcc_token_t *tok, bool char_is_unsigned);
 mcc_token_t *mcc_token_copy(mcc_context_t *ctx, mcc_token_t *tok);
 void mcc_token_list_free(mcc_token_t *list);
 

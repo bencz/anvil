@@ -575,10 +575,15 @@ bool anvil_ir_lower_alloca(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
         return false;
     /* A zero-sized object still has an address of its own. */
     size_t size = anvil_type_size(element) ? anvil_type_size(element) : 1;
+    /* The frame aligns an object to the stack's alignment at most
+     * (anvil_ctx_max_stack_alignment). */
+    size_t align = anvil_object_alignment(element, instr->memory_access.alignment);
+    if (align > lower->stack_alignment) {
+        anvil_set_error(instr->owner_ctx, ANVIL_ERR_INVALID_TYPE, "An object on the stack aligned to %zu bytes exceeds the stack's alignment (%u)", align,
+                        lower->stack_alignment);
+        return false;
+    }
     if (instr->num_operands == 0) {
-        size_t align = anvil_type_align(element) ? anvil_type_align(element) : 1;
-        if (align > lower->stack_alignment)
-            align = lower->stack_alignment;
         int slot = anvil_mir_add_frame_slot(lower->mir, size, (uint32_t)align);
         return slot >= 0 && anvil_mir_add_frame_addr(lower->mir, address, slot) && anvil_lower_vreg_put(&lower->values, instr->result, address);
     }

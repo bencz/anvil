@@ -96,7 +96,9 @@ static anvil_type_t *codegen_record_type(mcc_codegen_t *cg, mcc_type_t *type)
     anvil_type_t **field_types = field_capacity
         ? mcc_alloc_array(cg->mcc_ctx, field_capacity, sizeof(*field_types))
         : NULL;
-    if (field_capacity && !field_types) {
+    /* Each member's _Alignas (0: its type's alignment). */
+    size_t *field_aligns = field_capacity ? mcc_alloc_array(cg->mcc_ctx, field_capacity, sizeof(*field_aligns)) : NULL;
+    if (field_capacity && (!field_types || !field_aligns)) {
         return codegen_record_fail(cg, type, NULL);
     }
 
@@ -108,6 +110,7 @@ static anvil_type_t *codegen_record_type(mcc_codegen_t *cg, mcc_type_t *type)
             if (!field_types[index]) {
                 return codegen_record_fail(cg, type, NULL);
             }
+            field_aligns[index] = field->alignment ? mcc_object_alignment(field->type, field->alignment) : 0;
             index++;
         }
     }
@@ -120,9 +123,8 @@ static anvil_type_t *codegen_record_type(mcc_codegen_t *cg, mcc_type_t *type)
      * member access is a struct GEP and target ABIs classify it from all
      * members. */
     bool body_ok = type->kind == TYPE_UNION && num_fields != 0
-        ? anvil_type_union_set_body(record_type, field_types, num_fields)
-        : anvil_type_struct_set_body(record_type, field_types, num_fields,
-                                     false);
+        ? anvil_type_union_set_body_aligned(record_type, field_types, field_aligns, num_fields)
+        : anvil_type_struct_set_body_aligned(record_type, field_types, field_aligns, num_fields);
     if (!body_ok) {
         mcc_error(cg->mcc_ctx, "failed to lower %s layout: %s",
                   type->kind == TYPE_UNION ? "union" : "struct",

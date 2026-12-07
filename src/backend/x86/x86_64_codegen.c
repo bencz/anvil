@@ -38,9 +38,10 @@ static anvil_error_t x64_emit_func(x64_backend_t *be, anvil_func_t *func)
 
     anvil_abi_t abi = anvil_x64_function_abi(be->ctx->abi, func);
 
+    anvil_ctx_clear_error(be->ctx);
     anvil_mir_func_t *mir = anvil_x86_64_lower_func_to_mir(func);
     if (!mir) {
-        anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN, "x86-64 MachineIR lowering failed for function %s", func->name ? func->name : "<anonymous>");
+        anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "x86-64 MachineIR lowering failed for function %s", func->name ? func->name : "<anonymous>");
         return ANVIL_ERR_CODEGEN;
     }
 
@@ -54,7 +55,7 @@ static anvil_error_t x64_emit_func(x64_backend_t *be, anvil_func_t *func)
 
     if (!ok || !mir_text) {
         free(mir_text);
-        anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN, "x86-64 MachineIR emission failed for function %s", func->name ? func->name : "<anonymous>");
+        anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "x86-64 MachineIR emission failed for function %s", func->name ? func->name : "<anonymous>");
         return ANVIL_ERR_CODEGEN;
     }
 
@@ -107,8 +108,9 @@ anvil_error_t x64_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char 
             return err;
     }
 
+    anvil_ctx_clear_error(be->ctx);
     if (!x64_emit_globals(priv, mod)) {
-        anvil_set_error(be->ctx, ANVIL_ERR_CODEGEN, "x86-64 global initializer is not representable");
+        anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "x86-64 global initializer is not representable");
         return ANVIL_ERR_CODEGEN;
     }
 

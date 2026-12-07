@@ -466,6 +466,12 @@ anvil_fp_format_t anvil_ctx_get_fp_format(anvil_ctx_t *ctx);
 /* Get architecture info */
 const anvil_arch_info_t *anvil_ctx_get_arch_info(anvil_ctx_t *ctx);
 const anvil_data_layout_t *anvil_ctx_get_data_layout(const anvil_ctx_t *ctx);
+/* The largest alignment the target gives an object on the stack and a
+ * global object (anvil_backend_ops_t.max_stack_alignment and
+ * .max_global_alignment; the largest natural alignment when the target does
+ * not say): a front end diagnoses a larger requested one. */
+size_t anvil_ctx_max_stack_alignment(anvil_ctx_t *ctx);
+size_t anvil_ctx_max_global_alignment(anvil_ctx_t *ctx);
 
 /* Get architecture info without context (for early initialization) */
 const anvil_arch_info_t *anvil_arch_get_info(anvil_arch_t arch);
@@ -594,6 +600,11 @@ bool anvil_type_union_set_body(anvil_type_t *type, anvil_type_t **members,
 bool anvil_type_is_union(const anvil_type_t *type);
 bool anvil_type_struct_set_body(anvil_type_t *type, anvil_type_t **fields,
                                 size_t num_fields, bool packed);
+/* The same with an alignment for each member beyond its type's (C's
+ * _Alignas on a member; 0: the type's): a power of two at least the type's
+ * alignment, which places the member and raises the record's alignment. */
+bool anvil_type_struct_set_body_aligned(anvil_type_t *type, anvil_type_t **fields, const size_t *aligns, size_t num_fields);
+bool anvil_type_union_set_body_aligned(anvil_type_t *type, anvil_type_t **members, const size_t *aligns, size_t num_members);
 bool anvil_type_struct_is_identified(const anvil_type_t *type);
 bool anvil_type_struct_is_opaque(const anvil_type_t *type);
 bool anvil_type_struct_is_packed(const anvil_type_t *type);
@@ -817,6 +828,9 @@ anvil_value_t *anvil_const_decimal(anvil_ctx_t *ctx, anvil_type_t *type,
 const char *anvil_const_decimal_digits(anvil_value_t *value);
 anvil_value_t *anvil_const_null(anvil_ctx_t *ctx, anvil_type_t *ptr_type);
 anvil_value_t *anvil_const_string(anvil_ctx_t *ctx, const char *str);
+/* The same, a pointer to bytes of `byte_type` (i8 or u8: a language whose
+ * character type is unsigned); anvil_const_string's are i8. */
+anvil_value_t *anvil_const_string_of(anvil_ctx_t *ctx, anvil_type_t *byte_type, const char *str);
 anvil_value_t *anvil_const_array(anvil_ctx_t *ctx, anvil_type_t *elem_type,
                                   anvil_value_t **elements, size_t num_elements);
 /* Constant of a union-layout type holding `value` in member `member`; the
@@ -846,6 +860,12 @@ bool anvil_global_set_initializer(anvil_value_t *global, anvil_value_t *init);
  * optimizations may read its initializer at compile time. */
 bool anvil_global_set_constant(anvil_value_t *global, bool constant);
 bool anvil_global_is_constant(const anvil_value_t *global);
+/* A global's alignment beyond its type's (C's _Alignas on an object; 0:
+ * the type's): a power of two at least the type's alignment.  Code
+ * generation fails for an alignment beyond anvil_ctx_max_global_alignment. */
+bool anvil_global_set_alignment(anvil_value_t *global, size_t align);
+/* The alignment the global is laid out with: its own or its type's. */
+size_t anvil_global_alignment(const anvil_value_t *global);
 
 /* Arithmetic operations */
 anvil_value_t *anvil_build_add(anvil_ctx_t *ctx, anvil_value_t *lhs, anvil_value_t *rhs, const char *name);
@@ -915,6 +935,11 @@ bool anvil_build_store_ex(anvil_ctx_t *ctx, anvil_value_t *val, anvil_value_t *p
                           const anvil_memory_access_t *access);
 
 anvil_value_t *anvil_build_alloca(anvil_ctx_t *ctx, anvil_type_t *type, const char *name);
+/* An alloca aligned beyond its type (C's _Alignas on an automatic object; 0:
+ * the type's alignment): a power of two at least the type's alignment.
+ * Code generation fails for an alignment beyond
+ * anvil_ctx_max_stack_alignment. */
+anvil_value_t *anvil_build_alloca_aligned(anvil_ctx_t *ctx, anvil_type_t *type, size_t align, const char *name);
 /* Cursor-based varargs. VA_START requires a variadic function. VA_ARG advances
  * a cursor stored in an i8** and returns a pointer to the requested object.
  * Targets with a different va_list representation must provide their own ABI
@@ -1137,6 +1162,11 @@ typedef struct anvil_backend_ops {
      * instruction itself, neither built in a register nor read from memory
      * (NULL: never). */
     bool (*compare_immediate)(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
+    /* The largest alignment, for the current ABI, an object on the stack
+     * (the stack's own alignment) and a global object (what the object
+     * format places) can have (NULL: the types' natural ones only). */
+    size_t (*max_stack_alignment)(anvil_backend_t *be);
+    size_t (*max_global_alignment)(anvil_backend_t *be);
 } anvil_backend_ops_t;
 
 /* Register a custom backend */

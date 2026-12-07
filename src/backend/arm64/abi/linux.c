@@ -43,7 +43,8 @@ static arm64_arg_loc_t assign_aggregate(const arm64_abi_desc_t *desc, arm64_arg_
     if (plan->fp) {
         loc.reg = arm64_aapcs64_take_regs(&state->fpr, desc->num_fpr_args, plan->num_parts);
     } else {
-        if (plan->align >= 16)
+        /* A composite aligned to 16 starts at an even register (C.8). */
+        if (arm64_aapcs64_stack_align(plan->align) > 8)
             state->gpr = (state->gpr + 1) & ~(size_t)1;
         loc.reg = arm64_aapcs64_take_regs(&state->gpr, desc->num_gpr_args, plan->num_parts);
     }
@@ -125,13 +126,20 @@ static anvil_value_t *aggregate_va_arg(anvil_backend_t *be, anvil_value_t *stora
     anvil_value_t *stack_address = anvil_build_struct_gep(ctx, state, cursor, 0, "va.stack.address");
     anvil_value_t *top = anvil_build_load(ctx, pointer, anvil_build_struct_gep(ctx, state, cursor, plan.fp ? 2 : 1, "va.top.address"), "va.top");
     anvil_value_t *offset_address = anvil_build_struct_gep(ctx, state, cursor, plan.fp ? 4 : 3, "va.offset.address");
-    anvil_value_t *stack = anvil_build_load(ctx, pointer, stack_address, "va.stack");
+    /* An aggregate taken from registers leaves the stack pointer as it was;
+     * one on the stack sits as the caller places it. */
+    anvil_value_t *unaligned = anvil_build_load(ctx, pointer, stack_address, "va.stack");
+    anvil_value_t *stack = unaligned;
     anvil_value_t *offset = anvil_build_load(ctx, i32, offset_address, "va.offset");
-    if (!plan.fp && plan.align >= 16)
-        offset = anvil_build_and(ctx, anvil_build_add(ctx, offset, anvil_const_i32(ctx, 15), "va.offset.up"), anvil_const_i32(ctx, -16), "va.offset.even");
-    if (plan.align >= 16) {
+    int64_t stack_align = (int64_t)arm64_aapcs64_stack_align(plan.align);
+    /* A composite aligned to 16 starts at an even general register (C.8). */
+    if (!plan.fp && stack_align > 8)
+        offset = anvil_build_and(ctx, anvil_build_add(ctx, offset, anvil_const_i32(ctx, (int32_t)stack_align - 1), "va.offset.up"),
+                                 anvil_const_i32(ctx, -(int32_t)stack_align), "va.offset.even");
+    if (stack_align > 8) {
         anvil_value_t *raw = anvil_build_ptrtoint(ctx, stack, i64, "va.stack.raw");
-        raw = anvil_build_and(ctx, anvil_build_add(ctx, raw, anvil_const_i64(ctx, 15), "va.stack.up"), anvil_const_i64(ctx, -16), "va.stack.aligned");
+        raw = anvil_build_and(ctx, anvil_build_add(ctx, raw, anvil_const_i64(ctx, stack_align - 1), "va.stack.up"), anvil_const_i64(ctx, -stack_align),
+                              "va.stack.aligned");
         stack = anvil_build_inttoptr(ctx, raw, pointer, "va.stack.object");
     }
     int32_t slot_bytes = plan.fp ? 16 : 8;
@@ -148,7 +156,9 @@ static anvil_value_t *aggregate_va_arg(anvil_backend_t *be, anvil_value_t *stora
         /* Members are 16 bytes apart in the save area, packed on the stack. */
         unsigned member = plan.parts[0].size;
         anvil_type_t *bits = member == 4 ? i32 : i64;
-        anvil_value_t *copy = anvil_build_alloca(ctx, anvil_type_array(ctx, bits, plan.num_parts), "va.aggregate");
+        /* The copy is the argument: aligned as its type (an _Alignas member's). */
+        anvil_type_t *members = anvil_type_array(ctx, bits, plan.num_parts);
+        anvil_value_t *copy = anvil_build_alloca_aligned(ctx, members, anvil_object_alignment(members, plan.align), "va.aggregate");
         anvil_value_t *slots = anvil_build_bitcast(ctx, copy, anvil_type_ptr(ctx, bits), "va.members");
         for (unsigned part = 0; part < plan.num_parts; part++) {
             anvil_value_t *in_registers = anvil_const_i64(ctx, 16 * (int64_t)part), *in_stack = anvil_const_i64(ctx, (int64_t)(member * part));
@@ -166,7 +176,7 @@ static anvil_value_t *aggregate_va_arg(anvil_backend_t *be, anvil_value_t *stora
 
     /* Out of registers: the offset becomes 0 (later arguments are on the stack too). */
     if (!anvil_build_store(ctx, anvil_build_select(ctx, available, next_offset, anvil_const_i32(ctx, 0), "va.offset.selected"), offset_address) ||
-        !anvil_build_store(ctx, anvil_build_select(ctx, available, stack, stack_next, "va.stack.selected"), stack_address))
+        !anvil_build_store(ctx, anvil_build_select(ctx, available, unaligned, stack_next, "va.stack.selected"), stack_address))
         return NULL;
     return anvil_build_bitcast(ctx, address, anvil_type_ptr(ctx, type), name);
 }

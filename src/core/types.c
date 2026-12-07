@@ -374,7 +374,21 @@ anvil_type_t *anvil_type_named_struct(anvil_ctx_t *ctx, const char *name)
     return type;
 }
 
-static bool record_set_body(anvil_type_t *type, anvil_type_t **fields,
+bool anvil_alignment_fits(size_t align, const anvil_type_t *type)
+{
+    return !align || (type && !(align & (align - 1)) && align >= type->align);
+}
+
+size_t anvil_object_alignment(const anvil_type_t *type, size_t align)
+{
+    size_t natural = type && type->align ? type->align : 1;
+    return align > natural ? align : natural;
+}
+
+/* `aligns` (NULL: none) gives each member an alignment beyond its type's
+ * (0: the type's), as C's _Alignas: a power of two at least the natural
+ * one, which places the member and raises the record's alignment. */
+static bool record_set_body(anvil_type_t *type, anvil_type_t **fields, const size_t *aligns,
                             size_t num_fields, bool packed, bool is_union)
 {
     if (!type || type->kind != ANVIL_TYPE_STRUCT ||
@@ -404,6 +418,12 @@ static bool record_set_body(anvil_type_t *type, anvil_type_t **fields,
                             "Struct fields must be sized first-class types from the same context");
             return false;
         }
+        size_t align = aligns ? aligns[i] : 0;
+        if ((align && packed) || !anvil_alignment_fits(align, fields[i])) {
+            anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE,
+                            "A member alignment must be a power of two at least its type's, in a record that is not packed");
+            return false;
+        }
     }
 
     anvil_type_t **new_fields = NULL;
@@ -426,7 +446,7 @@ static bool record_set_body(anvil_type_t *type, anvil_type_t **fields,
     size_t max_preferred = packed ? 1
                                   : ctx->data_layout.aggregate_preferred_align;
     for (size_t i = 0; i < num_fields; i++) {
-        size_t field_align = packed ? 1 : fields[i]->align;
+        size_t field_align = packed ? 1 : aligns && aligns[i] ? aligns[i] : fields[i]->align;
         if (!checked_align_up(offset, field_align, &offset) ||
             fields[i]->size > SIZE_MAX - offset) {
             free(new_fields);
@@ -447,6 +467,8 @@ static bool record_set_body(anvil_type_t *type, anvil_type_t **fields,
         if (field_align > max_align) max_align = field_align;
         if (fields[i]->preferred_align > max_preferred)
             max_preferred = fields[i]->preferred_align;
+        if (field_align > max_preferred)
+            max_preferred = field_align;
     }
     if (is_union) offset = union_size;
     size_t total = offset;
@@ -473,11 +495,21 @@ static bool record_set_body(anvil_type_t *type, anvil_type_t **fields,
 bool anvil_type_struct_set_body(anvil_type_t *type, anvil_type_t **fields,
                                 size_t num_fields, bool packed)
 {
-    return record_set_body(type, fields, num_fields, packed, false);
+    return record_set_body(type, fields, NULL, num_fields, packed, false);
+}
+
+bool anvil_type_struct_set_body_aligned(anvil_type_t *type, anvil_type_t **fields, const size_t *aligns, size_t num_fields)
+{
+    return record_set_body(type, fields, aligns, num_fields, false, false);
 }
 
 bool anvil_type_union_set_body(anvil_type_t *type, anvil_type_t **members,
                                size_t num_members)
+{
+    return anvil_type_union_set_body_aligned(type, members, NULL, num_members);
+}
+
+bool anvil_type_union_set_body_aligned(anvil_type_t *type, anvil_type_t **members, const size_t *aligns, size_t num_members)
 {
     if (num_members == 0) {
         if (type && type->owner_ctx)
@@ -485,7 +517,7 @@ bool anvil_type_union_set_body(anvil_type_t *type, anvil_type_t **members,
                             "A union needs at least one member");
         return false;
     }
-    return record_set_body(type, members, num_members, false, true);
+    return record_set_body(type, members, aligns, num_members, false, true);
 }
 
 bool anvil_type_is_union(const anvil_type_t *type)
@@ -621,6 +653,35 @@ anvil_cc_t anvil_ctx_local_call_convention(anvil_ctx_t *ctx)
     if (ctx && ctx->backend && ctx->backend->ops->local_call_convention)
         local = ctx->backend->ops->local_call_convention(ctx->backend);
     return local != ANVIL_CC_DEFAULT && anvil_cc_resolve(ctx, local, &resolved) && resolved == local ? local : ANVIL_CC_DEFAULT;
+}
+
+/* Without the target's answer, the largest natural alignment, which every
+ * target gives any object. */
+static size_t natural_object_alignment(const anvil_ctx_t *ctx)
+{
+    const anvil_data_layout_t *dl = &ctx->data_layout;
+    size_t largest = dl->aggregate_abi_align;
+    const anvil_layout_entry_t *entries[] = {&dl->pointer, &dl->i64, &dl->f64};
+    for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++)
+        if (entries[i]->abi_align > largest)
+            largest = entries[i]->abi_align;
+    return largest;
+}
+
+size_t anvil_ctx_max_stack_alignment(anvil_ctx_t *ctx)
+{
+    if (!ctx)
+        return 0;
+    size_t limit = ctx->backend && ctx->backend->ops->max_stack_alignment ? ctx->backend->ops->max_stack_alignment(ctx->backend) : 0;
+    return limit ? limit : natural_object_alignment(ctx);
+}
+
+size_t anvil_ctx_max_global_alignment(anvil_ctx_t *ctx)
+{
+    if (!ctx)
+        return 0;
+    size_t limit = ctx->backend && ctx->backend->ops->max_global_alignment ? ctx->backend->ops->max_global_alignment(ctx->backend) : 0;
+    return limit ? limit : natural_object_alignment(ctx);
 }
 
 bool anvil_ctx_indexed_displacement(anvil_ctx_t *ctx, int64_t displacement, size_t access_bytes)

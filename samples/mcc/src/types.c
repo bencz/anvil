@@ -60,31 +60,13 @@ mcc_type_context_t *mcc_type_context_create(mcc_context_t *ctx)
     tctx->ctx = ctx;
     
     /* ANVIL's target DataLayout is the single source of truth. */
-    anvil_arch_t anvil_arch = mcc_arch_to_anvil(ctx->options.arch);
-    if (anvil_arch == ANVIL_ARCH_NONE) {
-        mcc_error(ctx, "type layout requires an explicit valid target");
+    anvil_ctx_t *layout_ctx = mcc_target_context(ctx);
+    if (!layout_ctx)
         return NULL;
-    }
-    anvil_ctx_t *layout_ctx = anvil_ctx_create_for_target(anvil_arch);
-    if (!layout_ctx) {
-        mcc_fatal(ctx, "Failed to create target DataLayout");
-        return NULL;
-    }
-    const anvil_data_layout_t *layout = anvil_ctx_get_data_layout(layout_ctx);
-    if (!layout) {
-        anvil_ctx_destroy(layout_ctx);
-        mcc_fatal(ctx, "Target has no DataLayout");
-        return NULL;
-    }
     const mcc_target_model_t *model = mcc_target_model(ctx->options.arch);
+    anvil_arch_t anvil_arch = mcc_arch_to_anvil(ctx->options.arch);
     anvil_abi_t abi = model->abi;
-    if (abi != ANVIL_ABI_DEFAULT &&
-        anvil_ctx_set_abi(layout_ctx, abi) != ANVIL_OK) {
-        mcc_fatal(ctx, "Failed to select target ABI for DataLayout");
-        anvil_ctx_destroy(layout_ctx);
-        return NULL;
-    }
-    layout = anvil_ctx_get_data_layout(layout_ctx);
+    const anvil_data_layout_t *layout = anvil_ctx_get_data_layout(layout_ctx);
     if (!layout || layout->pointer.size > INT_MAX) {
         mcc_fatal(ctx, "Target DataLayout is invalid for MCC");
         anvil_ctx_destroy(layout_ctx);
@@ -134,6 +116,8 @@ mcc_type_context_t *mcc_type_context_create(mcc_context_t *ctx)
         anvil_ctx_destroy(layout_ctx);
         return NULL;
     }
+    tctx->type_char->is_plain_char = true;
+    tctx->type_char->is_unsigned = model->char_is_unsigned;
     tctx->type_uchar->is_unsigned = true;
     tctx->type_ushort->is_unsigned = true;
     tctx->type_uint->is_unsigned = true;
@@ -143,6 +127,8 @@ mcc_type_context_t *mcc_type_context_create(mcc_context_t *ctx)
     /* Store pointer size for use in mcc_type_pointer */
     tctx->ptr_size = ptr_size;
     tctx->ptr_align = tctx->layout.pointer.abi_align;
+    tctx->max_stack_align = anvil_ctx_max_stack_alignment(layout_ctx);
+    tctx->max_static_align = anvil_ctx_max_global_alignment(layout_ctx);
     anvil_ctx_destroy(layout_ctx);
     
     return tctx;
@@ -335,6 +321,18 @@ static bool checked_type_align_up(mcc_type_context_t *tctx, size_t value,
     return true;
 }
 
+/* A member's alignment: its type's, or a stricter _Alignas. */
+size_t mcc_object_alignment(mcc_type_t *type, size_t align)
+{
+    size_t natural = type ? mcc_type_alignof(type) : 0;
+    return align > natural ? align : natural;
+}
+
+static size_t field_alignment(const mcc_struct_field_t *field)
+{
+    return mcc_object_alignment(field->type, field->alignment);
+}
+
 bool mcc_type_complete_struct(mcc_type_context_t *tctx, mcc_type_t *type,
                               mcc_struct_field_t *fields, int num_fields)
 {
@@ -368,7 +366,7 @@ bool mcc_type_complete_struct(mcc_type_context_t *tctx, mcc_type_t *type,
             mcc_error(tctx->ctx, "record field has incomplete layout");
             return false;
         }
-        size_t align = f->type->align;
+        size_t align = field_alignment(f);
         if (align > max_align) max_align = align;
 
         if (!checked_type_align_up(tctx, offset, align, &offset) ||
@@ -384,7 +382,7 @@ bool mcc_type_complete_struct(mcc_type_context_t *tctx, mcc_type_t *type,
     if (!checked_type_align_up(tctx, offset, max_align, &total)) return false;
     offset = 0;
     for (mcc_struct_field_t *f = fields; f; f = f->next) {
-        if (!checked_type_align_up(tctx, offset, f->type->align, &offset))
+        if (!checked_type_align_up(tctx, offset, field_alignment(f), &offset))
             return false;
         f->offset = offset;
         offset += f->type->size;
@@ -430,7 +428,7 @@ bool mcc_type_complete_union(mcc_type_context_t *tctx, mcc_type_t *type,
             return false;
         }
         if (f->type->size > max_size) max_size = f->type->size;
-        if (f->type->align > max_align) max_align = f->type->align;
+        if (field_alignment(f) > max_align) max_align = field_alignment(f);
     }
     if (field_count != (size_t)num_fields) {
         mcc_error(tctx->ctx, "union field count does not match field list");
@@ -678,7 +676,7 @@ bool mcc_type_is_compatible(mcc_type_t *a, mcc_type_t *b)
         case TYPE_UNION:
             return mcc_type_canonical(a) == mcc_type_canonical(b); /* Must be same type */
         default:
-            return a->is_unsigned == b->is_unsigned;
+            return a->is_unsigned == b->is_unsigned && a->is_plain_char == b->is_plain_char;
     }
 }
 
@@ -794,7 +792,7 @@ static void type_append(mcc_type_t *type, char *buf, size_t cap, size_t *pos)
     switch (type->kind) {
         case TYPE_VOID:        APPEND("void"); break;
         case TYPE_CHAR:
-            if (type->is_unsigned) APPEND("unsigned ");
+            if (!type->is_plain_char) APPEND(type->is_unsigned ? "unsigned " : "signed ");
             APPEND("char");
             break;
         case TYPE_SHORT:
@@ -846,16 +844,16 @@ static void type_append(mcc_type_t *type, char *buf, size_t cap, size_t *pos)
 
 char *mcc_type_to_string(mcc_type_t *type)
 {
-    /* Per-call buffer: a static shared buffer could not survive the
-     * recursive calls this function makes on pointer/array element
-     * types. 256 bytes is enough for normal use and mirrors the old
-     * bound. The returned pointer is valid until the next call from
-     * the same thread. */
-    static __thread char buf[256];
+    /* A few buffers in turn, so a diagnostic may print two types: each
+     * string stays valid until the fourth call after it from the same
+     * thread. */
+    static __thread char bufs[4][256];
+    static __thread unsigned next;
+    char *buf = bufs[next++ % 4];
     size_t pos = 0;
     buf[0] = '\0';
-    type_append(type, buf, sizeof(buf), &pos);
-    buf[sizeof(buf) - 1] = '\0';
+    type_append(type, buf, sizeof(bufs[0]), &pos);
+    buf[sizeof(bufs[0]) - 1] = '\0';
     return buf;
 }
 

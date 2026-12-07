@@ -83,12 +83,13 @@ static const lex_keyword_entry_t keywords[] = {
     {"__asm",         TOK_ASM,           MCC_FEAT_GNU_ASM},
     {"asm",           TOK_ASM,           MCC_FEAT_GNU_ASM},
     
-    /* C23 alternative spellings (without underscore) - use BOOL_KEYWORD for bool */
-    {"alignas",       TOK_ALIGNAS,       MCC_FEAT_ALIGNAS},
-    {"alignof",       TOK_ALIGNOF,       MCC_FEAT_ALIGNOF},
+    /* C23 keywords spelled without the underscore (C11 has them as macros
+     * of <stdalign.h>, <assert.h> and <threads.h>) */
+    {"alignas",       TOK_ALIGNAS,       MCC_FEAT_KEYWORD_SPELLINGS},
+    {"alignof",       TOK_ALIGNOF,       MCC_FEAT_KEYWORD_SPELLINGS},
     {"bool",          TOK_BOOL,          MCC_FEAT_BOOL_KEYWORD},
-    {"static_assert", TOK_STATIC_ASSERT, MCC_FEAT_STATIC_ASSERT},
-    {"thread_local",  TOK_THREAD_LOCAL,  MCC_FEAT_THREAD_LOCAL},
+    {"static_assert", TOK_STATIC_ASSERT, MCC_FEAT_KEYWORD_SPELLINGS},
+    {"thread_local",  TOK_THREAD_LOCAL,  MCC_FEAT_KEYWORD_SPELLINGS},
     
     {NULL, 0, MCC_FEAT_COUNT}
 };
@@ -110,19 +111,19 @@ mcc_token_type_t lex_lookup_keyword(mcc_lexer_t *lex, const char *name, size_t l
                      * a clear error message about C standard requirements */
                     return keywords[i].type;
                 }
-                /* Other keywords (like 'inline', 'restrict', 'true', 'false', etc.)
-                 * Emit a warning that this is a keyword in a newer C standard */
+                /* bool, true, false, alignas, alignof, static_assert and
+                 * thread_local are macros of the standard headers before
+                 * C23 (<stdbool.h>, <stdalign.h>, <assert.h>, <threads.h>):
+                 * ordinary identifiers there. */
+                if (feat == MCC_FEAT_BOOL_KEYWORD || feat == MCC_FEAT_TRUE_FALSE || feat == MCC_FEAT_KEYWORD_SPELLINGS)
+                    return TOK_IDENT;
+                /* The other keywords of a newer standard or of GNU C
+                 * (inline, restrict, nullptr, typeof, asm, ...) warn. */
                 const char *std_name = "C99";
-                if (feat == MCC_FEAT_TRUE_FALSE || feat == MCC_FEAT_NULLPTR ||
-                    feat == MCC_FEAT_CONSTEXPR || feat == MCC_FEAT_TYPEOF ||
-                    feat == MCC_FEAT_TYPEOF_UNQUAL || feat == MCC_FEAT_BOOL_KEYWORD) {
+                if (feat == MCC_FEAT_NULLPTR || feat == MCC_FEAT_CONSTEXPR || feat == MCC_FEAT_TYPEOF || feat == MCC_FEAT_TYPEOF_UNQUAL)
                     std_name = "C23";
-                } else if (feat == MCC_FEAT_ALIGNAS || feat == MCC_FEAT_ALIGNOF ||
-                           feat == MCC_FEAT_ATOMIC || feat == MCC_FEAT_GENERIC ||
-                           feat == MCC_FEAT_NORETURN || feat == MCC_FEAT_STATIC_ASSERT ||
-                           feat == MCC_FEAT_THREAD_LOCAL) {
-                    std_name = "C11";
-                }
+                else if (feat == MCC_FEAT_GNU_ASM || feat == MCC_FEAT_GNU_TYPEOF || feat == MCC_FEAT_GNU_ATTR)
+                    std_name = "GNU C";
                 mcc_location_t loc = {lex->filename, lex->line, lex->column};
                 mcc_warning_at(lex->ctx, loc,
                                "'%s' is a keyword in %s; treating as identifier",
@@ -158,7 +159,9 @@ mcc_token_t *lex_identifier(mcc_lexer_t *lex)
                 if (!lex_has_u8_char_literals(lex)) {
                     mcc_warning(lex->ctx, "u8 character literals are a C23 feature");
                 }
-                return lex_char_literal(lex);
+                mcc_token_t *tok = lex_char_literal(lex);
+                tok->literal.char_val.prefixed = true;
+                return tok;
             } else {
                 /* u8 strings are C11 */
                 return lex_string_literal(lex);
@@ -167,9 +170,13 @@ mcc_token_t *lex_identifier(mcc_lexer_t *lex)
         /* u, U, L prefixes (C11 for u/U, C89 for L) */
         if (len == 1 && (prefix[0] == 'u' || prefix[0] == 'U' || prefix[0] == 'L')) {
             if (is_char) {
-                return lex_char_literal(lex);
+                mcc_token_t *tok = lex_char_literal(lex);
+                tok->literal.char_val.prefixed = true;
+                return tok;
             } else {
-                return lex_string_literal(lex);
+                mcc_token_t *tok = lex_string_literal(lex);
+                tok->literal.string_val.wide = true;
+                return tok;
             }
         }
     }

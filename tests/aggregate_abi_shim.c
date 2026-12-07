@@ -19,6 +19,66 @@ union num anvil_make_union(float a, float b);
 long anvil_mixed(double d, long a, float f, long b);
 long anvil_spill(long, long, long, long, long, long, long, long, long, double, struct small);
 long anvil_call_c(void);
+/* Over-aligned members: padding the ABI passes in no register. */
+struct tpad { _Alignas(16) char c; };
+struct fpad { _Alignas(16) float f; };
+struct dpad { _Alignas(16) double d; };
+long anvil_take_tpad(long x, struct tpad t, double d, long y);
+long anvil_take_fpad(struct fpad f, long y);
+long anvil_take_dpad(struct dpad d, long y);
+struct fpad anvil_make_fpad(float v);
+long anvil_call_pads(void);
+long c_take_tpad(long x, struct tpad t, double d, long y) { return x + 10 * t.c + 100 * (long)d + 1000 * y; }
+struct dpad c_make_dpad(double v) { struct dpad d = { v }; return d; }
+long c_take_dpad(struct dpad d, long y) { return (long)(d.d * 4) + 100 * y; }
+/* One register class exhausted while the other has room; unnamed
+ * over-aligned aggregates. */
+struct dd { double a, b; };
+struct d2 { _Alignas(16) double d[2]; };
+long anvil_exhaust(long, long, long, long, long, long, long, struct dd, struct fpad);
+long anvil_call_exhaust(void);
+long anvil_va_pads(long n, ...);
+long anvil_call_va_pads(void);
+long c_exhaust(long a1, long a2, long a3, long a4, long a5, long a6, long a7, struct dd p, struct fpad f)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    return a1 + 2 * a7 + (long)(p.a * 10 + p.b * 100) + (long)(f.f * 1000);
+}
+long anvil_va_after(long n, ...);
+long anvil_call_va_after(void);
+struct hf4 { float f[4]; };
+long anvil_split(double, double, double, double, double, double, double, double, double, double, double, double, struct hf4, long);
+long anvil_call_split(void);
+long c_va_after(long n, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, n);
+    long sum = 0;
+    for (long i = 0; i < 8; i++)
+        sum += __builtin_va_arg(ap, long) * (i + 1);
+    struct d2 d = __builtin_va_arg(ap, struct d2);
+    long y = __builtin_va_arg(ap, long);
+    long z = __builtin_va_arg(ap, long);
+    __builtin_va_end(ap);
+    return sum + (long)(d.d[0] * 100 + d.d[1] * 1000) + 10000 * y + 100000 * z;
+}
+long c_split(double x1, double x2, double x3, double x4, double x5, double x6, double x7, double x8, double x9, double x10, double x11, double x12,
+             struct hf4 h, long z)
+{
+    (void)x2; (void)x3; (void)x4; (void)x5; (void)x6; (void)x7; (void)x8; (void)x9; (void)x10; (void)x11;
+    return (long)(x1 + x12) + (long)(h.f[0] * 10 + h.f[1] * 100 + h.f[2] * 1000 + h.f[3] * 10000) + 100000 * z;
+}
+long c_va_pads(long n, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, n);
+    struct tpad t = __builtin_va_arg(ap, struct tpad);
+    struct fpad f = __builtin_va_arg(ap, struct fpad);
+    struct d2 d = __builtin_va_arg(ap, struct d2);
+    long y = __builtin_va_arg(ap, long);
+    __builtin_va_end(ap);
+    return t.c + (long)(f.f * 10) + (long)(d.d[0] * 100 + d.d[1] * 1000) + 10000 * y;
+}
 
 long c_sum_big(struct big b) { return b.a + 10 * b.b + 100 * b.c; }
 struct big c_make_big(long seed) { struct big b = { seed, seed + 1, seed + 2 }; return b; }
@@ -56,6 +116,33 @@ int aggregate_abi_check(void)
     if (anvil_spill(1, 2, 3, 4, 5, 6, 7, 8, 9, 4.0, s) != c_spill(1, 2, 3, 4, 5, 6, 7, 8, 9, 4.0, s)) return 10;
     if (anvil_call_c() != c_mixed(2.0, 3, 5.0f, 7) + c_spill(1, 2, 3, 4, 5, 6, 7, 8, 9, 4.0, s) + 12 + 5 + 5)
         return 11;
+    struct tpad t = { 5 };
+    if (anvil_take_tpad(1, t, 2.0, 3) != c_take_tpad(1, t, 2.0, 3)) return 12;
+    struct fpad fp = { 1.5f };
+    if (anvil_take_fpad(fp, 7) != 6 + 700) return 13;
+    struct dpad dp = { 2.5 };
+    if (anvil_take_dpad(dp, 7) != c_take_dpad(dp, 7)) return 14;
+    if (anvil_make_fpad(2.0f).f != 6.0f) return 15;
+    if (anvil_call_pads() != c_take_tpad(1, t, 2.0, 3) + c_take_dpad(c_make_dpad(2.5), 7)) return 16;
+    struct dd pair_dd = { 1.5, 2.5 };
+    struct fpad f35 = { 3.5f };
+    long exhausted = c_exhaust(1, 2, 3, 4, 5, 6, 7, pair_dd, f35);
+    if (anvil_exhaust(1, 2, 3, 4, 5, 6, 7, pair_dd, f35) != exhausted || anvil_call_exhaust() != exhausted) return 17;
+    struct fpad f15 = { 1.5f };
+    struct d2 d23 = { { 2.0, 3.0 } };
+    long padded = c_va_pads(4, t, f15, d23, 7L);
+    if (padded != 5 + 15 + 3200 + 70000 || anvil_va_pads(4, t, f15, d23, 7L) != padded || anvil_call_va_pads() != padded) return 18;
+    /* 32-bit PowerPC: clang's va_arg of an unnamed aggregate past the GPRs
+     * crashes (clang to clang); its caller, the SVR4 layout, still checks
+     * ANVIL's va_arg. */
+    long after = 204 + 3200 + 90000 + 1000000;
+    if (anvil_va_after(0, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, d23, 9L, 10L) != after) return 19;
+#if !defined(__powerpc__) || defined(__powerpc64__)
+    if (c_va_after(0, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, d23, 9L, 10L) != after || anvil_call_va_after() != after) return 19;
+#endif
+    struct hf4 h4 = { { 1, 2, 3, 4 } };
+    long split = c_split(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, h4, 5);
+    if (split != 3 + 43210 + 500000 || anvil_split(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, h4, 5) != split || anvil_call_split() != split) return 20;
     return 0;
 }
 

@@ -542,6 +542,8 @@ void anvil_dump_global(FILE *out, anvil_global_t *global)
 
     fprintf(out, "global ");
     anvil_dump_type(out, val->type);
+    if (val->data.global.align)
+        fprintf(out, " align(%zu)", val->data.global.align);
     
     /* Initializer */
     if (val->data.global.init) {

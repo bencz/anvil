@@ -24,7 +24,8 @@ The code generator is organized into modular files in `src/codegen/`:
 **codegen.c** (Main Module)
 - Public API: `mcc_codegen_create()`, `mcc_codegen_destroy()`, `mcc_codegen_generate()`
 - Local variable management: `codegen_find_local()`, `codegen_add_local()`
-- String literal pool: `codegen_get_string_literal()`
+- String literal pool: `codegen_get_string_literal()`, each literal a pointer to bytes of the target's plain `char` (`anvil_const_string_of`: `u8` where it is unsigned)
+- `va_list` builtins (`__anvil_va_start`, `__anvil_va_copy`, `__anvil_va_arg`): the C `char *` cursor is cast to the `i8 *` cursor ANVIL's contract names
 - Label management: `codegen_get_label_block()`
 - Function table: `codegen_find_func()`, `codegen_add_func()`, `codegen_get_or_declare_func()`
 - Block management: `codegen_set_current_block()`, `codegen_block_has_terminator()`

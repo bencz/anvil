@@ -48,6 +48,13 @@ struct mcc_symbol {
         int enum_value;         /* Enum constant value */
     } data;
     
+    /* A file-scope object's _Alignas over its declarations (0: none) and the
+     * declaration that defines it: the initialized one, else the last
+     * tentative one (C11 6.7.5p7). */
+    size_t alignment;
+    struct mcc_ast_node *definition;
+    bool definition_initialized;
+
     /* Flags */
     bool is_defined;            /* Has definition (vs just declaration) */
     bool is_noreturn;           /* Function declared _Noreturn */

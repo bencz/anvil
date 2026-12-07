@@ -191,6 +191,12 @@ void anvil_systemz_backend_reset(anvil_backend_t *be);
 anvil_error_t anvil_systemz_backend_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len);
 anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len);
 bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
+size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be);
+size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be);
+
+/* HLASM aligns data to a doubleword at most (DS 0D; a control section
+ * starts on one). */
+#define SYSTEMZ_HLASM_MAX_DATA_ALIGN 8
 
 #define ANVIL_SYSTEMZ_BACKEND_OPS                                                  \
     .init = anvil_systemz_backend_init,                                            \
@@ -206,7 +212,9 @@ bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value,
     .build_va_copy_into = anvil_systemz_build_va_copy_into,                        \
     .indexed_displacement = anvil_systemz_indexed_displacement,                    \
     .select_spreads_constant_adds = anvil_systemz_select_spreads_constant_adds,   \
-    .compare_immediate = anvil_systemz_backend_compare_immediate
+    .compare_immediate = anvil_systemz_backend_compare_immediate,                  \
+    .max_stack_alignment = anvil_systemz_backend_max_stack_alignment,              \
+    .max_global_alignment = anvil_systemz_backend_max_global_alignment
 
 extern const anvil_mainframe_target_desc_t s370_target_desc;
 extern const anvil_mainframe_target_desc_t s370_xa_target_desc;

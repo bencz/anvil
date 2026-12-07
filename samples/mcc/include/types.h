@@ -74,6 +74,7 @@ struct mcc_struct_field {
     mcc_type_t *type;
     size_t offset;              /* Byte offset (computed) */
     int bitfield_width;         /* 0 if not a bitfield */
+    size_t alignment;           /* _Alignas on the member (0: none) */
     mcc_struct_field_t *next;
 };
 
@@ -96,8 +97,7 @@ struct mcc_type {
     mcc_type_kind_t kind;
     mcc_type_qual_t qualifiers;
     bool is_unsigned;           /* For integer types */
-    bool is_inline;             /* C99 inline function specifier */
-    bool is_noreturn;           /* C11 _Noreturn function specifier */
+    bool is_plain_char;         /* char, a type of its own beside signed and unsigned char */
     
     /* Size and alignment (computed) */
     size_t size;
@@ -197,6 +197,10 @@ typedef struct mcc_type_context {
     /* Architecture-specific sizes */
     int ptr_size;               /* Pointer size from ANVIL arch info */
     size_t ptr_align;           /* Pointer ABI alignment from DataLayout */
+    /* The most an object on the stack and a static one may be aligned to
+     * (anvil_ctx_max_stack_alignment, anvil_ctx_max_global_alignment). */
+    size_t max_stack_align;
+    size_t max_static_align;
     
     /* Cached primitive types */
     mcc_type_t *type_void;
@@ -311,6 +315,9 @@ const char *mcc_type_kind_name(mcc_type_kind_t kind);
 char *mcc_type_to_string(mcc_type_t *type);
 size_t mcc_type_sizeof(mcc_type_t *type);
 size_t mcc_type_alignof(mcc_type_t *type);
+/* The alignment an object of `type` asked to `align` (its _Alignas, 0 for
+ * none) takes: the larger of the two. */
+size_t mcc_object_alignment(mcc_type_t *type, size_t align);
 
 /* Struct field lookup */
 mcc_struct_field_t *mcc_type_find_field(mcc_type_t *type, const char *name);

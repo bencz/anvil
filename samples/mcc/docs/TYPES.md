@@ -81,8 +81,6 @@ struct mcc_type {
     mcc_type_kind_t kind;
     mcc_type_qual_t qualifiers;  /* QUAL_CONST | QUAL_VOLATILE | QUAL_RESTRICT | QUAL_ATOMIC */
     bool is_unsigned;            /* For integer types */
-    bool is_inline;              /* C99: inline function specifier */
-    bool is_noreturn;            /* C11: _Noreturn function specifier */
     size_t size;                 /* Size in bytes (computed) */
     size_t align;                /* Alignment in bytes (computed) */
 
@@ -152,6 +150,7 @@ typedef struct mcc_struct_field {
     mcc_type_t *type;
     int offset;              /* Byte offset in struct */
     int bitfield_width;      /* 0 if not a bitfield */
+    size_t alignment;        /* _Alignas on the member (0: natural) */
     struct mcc_struct_field *next;
 } mcc_struct_field_t;
 ```
@@ -326,6 +325,18 @@ maintain an independent alignment heuristic.
 | **Darwin LP64** | 4 | 8 | 8 | ARM64-macOS (long double = 8) |
 | **LLP64** | 4 | 4 | 8 | Windows x64 (requires `ANVIL_ABI_WIN64`) |
 
+### Plain char
+
+`char`, `signed char` and `unsigned char` are three types (`is_plain_char`
+marks the first: `_Generic` and pointer compatibility tell them apart).
+Plain `char` takes its signedness from the target's psABI, stated once in
+the MCC target model (`char_is_unsigned`, `src/target.c`): signed on x86,
+x86-64, Windows and Darwin ARM64, unsigned on AArch64 Linux, PowerPC and
+the SystemZ family (EBCDIC letters and digits lie above 0x7f, and C requires
+the basic characters to be positive). `__CHAR_UNSIGNED__`, `CHAR_MIN` and
+`CHAR_MAX` follow it, and so does a character constant's value, the `int`
+its byte makes as a `char` (`'\xff'` is -1 where `char` is signed).
+
 ### IBM Mainframe Addressing Modes
 
 IBM mainframes have unique addressing modes that don't directly map to pointer sizes:
@@ -407,7 +418,7 @@ void mcc_type_complete_struct(mcc_type_t *type, mcc_struct_field_t *fields, int 
     size_t max_align = 1;
 
     for (mcc_struct_field_t *f = fields; f; f = f->next) {
-        size_t align = f->type->align;
+        size_t align = field_alignment(f);   /* _Alignas, or the type's */
         if (align > max_align) max_align = align;
 
         /* Align this field's offset */

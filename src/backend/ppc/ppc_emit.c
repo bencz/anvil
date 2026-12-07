@@ -542,7 +542,7 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
     for (size_t c = 0; c < count; c++)
         emit->fpr_save_offsets[saved[c]] = offset = anvil_align_int(offset, 8) + 8;
 
-    anvil_mir_slot_rules_t rules = {(uint32_t)word, emit->desc->stack_alignment, 0, 16, true};
+    anvil_mir_slot_rules_t rules = {(uint32_t)word, emit->desc->stack_alignment, 0, 16, true, 0};
     if (!anvil_mir_layout_slots(emit->mir, offset, &rules, &emit->frame_slot_offsets, &emit->num_frame_slot_offsets, &emit->spill_offsets, &emit->num_spill_offsets,
                                 &offset))
         return false;

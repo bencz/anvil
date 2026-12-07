@@ -303,9 +303,13 @@ bool anvil_gnu_emit_globals(anvil_strbuf_t *out, const anvil_module_t *mod, cons
             anvil_strbuf_appendf(out, "\t.extern %s\n", symbol);
             continue;
         }
-        size_t align = anvil_type_align(global->type);
-        if (!align)
-            align = 1;
+        size_t align = anvil_global_alignment(global);
+        if (align > format->max_alignment) {
+            anvil_set_error(global->owner_ctx, ANVIL_ERR_INVALID_TYPE, "Global '%s' aligned to %zu bytes exceeds the %s format's alignment (%zu)", global->name,
+                            align, format->name, format->max_alignment);
+            ok = false;
+            break;
+        }
         /* COMMON: an uninitialized tentative definition the linker merges. */
         if (global->data.global.linkage == ANVIL_LINK_COMMON && !global->data.global.init && !global->data.global.is_constant) {
             unsigned log2 = 0;

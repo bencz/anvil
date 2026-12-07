@@ -9,9 +9,13 @@
 typedef struct {
     size_t slot;            /* bytes per argument slot */
     bool right_justify;     /* values narrower than a slot sit at its end (big-endian) */
-    /* Aggregates of these sizes travel by value in slots; others as a
+    /* Whether an aggregate travels by value in slots; otherwise as a
      * pointer to a copy (one slot). NULL: every aggregate by value. */
-    bool (*aggregate_by_value)(size_t size);
+    bool (*aggregate_by_value)(anvil_type_t *type);
+    /* What an aggregate passed by value is aligned to in the slots, the
+     * same rule the ABI's caller places it by (NULL: the slot). */
+    size_t (*aggregate_align)(const void *user, anvil_type_t *type);
+    const void *user;
 } anvil_va_cursor_rules_t;
 
 /* Address of the next argument of `type` (a scalar or a sized aggregate)

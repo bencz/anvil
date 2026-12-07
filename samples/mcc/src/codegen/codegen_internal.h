@@ -63,6 +63,11 @@ void codegen_set_current_block(mcc_codegen_t *cg, anvil_block_t *block);
  * exists on every path (including jumps past its declaration). */
 anvil_value_t *codegen_entry_alloca(mcc_codegen_t *cg, anvil_type_t *type,
                                     const char *name);
+/* The same aligned to `align` (C11 _Alignas; 0: the type's alignment). */
+anvil_value_t *codegen_entry_alloca_aligned(mcc_codegen_t *cg, anvil_type_t *type, size_t align, const char *name);
+/* The alignment variable `var` takes when it has an _Alignas (0: none, its
+ * type's). */
+size_t codegen_object_alignment(mcc_ast_node_t *var);
 
 /* Check if block has terminator */
 bool codegen_block_has_terminator(mcc_codegen_t *cg);

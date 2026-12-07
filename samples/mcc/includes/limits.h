@@ -16,9 +16,14 @@
 /* Maximum value for unsigned char */
 #define UCHAR_MAX   255
 
-/* Minimum and maximum values for char */
+/* Minimum and maximum values for char: the target's plain char */
+#ifdef __CHAR_UNSIGNED__
+#define CHAR_MIN    0
+#define CHAR_MAX    UCHAR_MAX
+#else
 #define CHAR_MIN    SCHAR_MIN
 #define CHAR_MAX    SCHAR_MAX
+#endif
 
 /* Minimum and maximum values for short */
 #define SHRT_MIN    (-32768)

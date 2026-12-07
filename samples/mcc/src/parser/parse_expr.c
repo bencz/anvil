@@ -42,7 +42,7 @@ mcc_ast_node_t *parse_primary(mcc_parser_t *p)
         case TOK_CHAR_LIT:
             parse_advance(p);
             node = mcc_ast_create(p->ctx, AST_CHAR_LIT, tok->location);
-            node->data.char_lit.value = tok->literal.char_val.value;
+            node->data.char_lit.value = mcc_char_constant_value(tok, mcc_type_char(p->types)->is_unsigned);
             return node;
             
         case TOK_STRING_LIT: {
@@ -51,9 +51,13 @@ mcc_ast_node_t *parse_primary(mcc_parser_t *p)
             /* Adjacent string literals are concatenated */
             const char *value = tok->literal.string_val.value;
             size_t length = tok->literal.string_val.length;
+            /* Wide strings would need wchar_t, char16_t and char32_t arrays:
+             * refused rather than taken as narrow. */
+            bool wide = tok->literal.string_val.wide;
             
             while (parse_check(p, TOK_STRING_LIT)) {
                 mcc_token_t *next = p->peek;
+                wide |= next->literal.string_val.wide;
                 parse_advance(p);
                 /* Concatenate strings */
                 size_t new_len = length + next->literal.string_val.length;
@@ -65,6 +69,8 @@ mcc_ast_node_t *parse_primary(mcc_parser_t *p)
                 length = new_len;
             }
             
+            if (wide)
+                mcc_error_at(p->ctx, tok->location, "wide string literals (L, u, U) are not implemented by MCC");
             node = mcc_ast_create(p->ctx, AST_STRING_LIT, tok->location);
             node->data.string_lit.value = value;
             node->data.string_lit.length = length;
@@ -114,7 +120,7 @@ mcc_ast_node_t *parse_primary(mcc_parser_t *p)
             parse_advance(p);
             
             /* Check for cast expression or compound literal */
-            if (parse_is_type_start(p)) {
+            if (parse_is_type_name_start(p)) {
                 mcc_type_t *base_type = parse_type_specifier(p);
                 mcc_type_t *type = parse_abstract_declarator(p, base_type);
                 parse_expect(p, TOK_RPAREN, ")");
@@ -160,7 +166,7 @@ mcc_ast_node_t *parse_primary(mcc_parser_t *p)
             node = mcc_ast_create(p->ctx, AST_SIZEOF_EXPR, tok->location);
             
             if (parse_match(p, TOK_LPAREN)) {
-                if (parse_is_type_start(p)) {
+                if (parse_is_type_name_start(p)) {
                     mcc_type_t *base_type = parse_type_specifier(p);
                     node->data.sizeof_expr.type_arg = parse_abstract_declarator(p, base_type);
                 } else {
@@ -182,7 +188,7 @@ mcc_ast_node_t *parse_primary(mcc_parser_t *p)
             parse_expect(p, TOK_LPAREN, "(");
             node = mcc_ast_create(p->ctx, AST_ALIGNOF_EXPR, tok->location);
             /* _Alignof can take a type or expression (GNU extension) */
-            if (parse_is_type_start(p)) {
+            if (parse_is_type_name_start(p)) {
                 node->data.alignof_expr.type_arg = parse_type_specifier(p);
                 node->data.alignof_expr.expr_arg = NULL;
             } else {
@@ -204,7 +210,7 @@ mcc_ast_node_t *parse_primary(mcc_parser_t *p)
             parse_expect(p, TOK_LPAREN, "(");
             node = mcc_ast_create(p->ctx, AST_ALIGNOF_EXPR, tok->location);
             /* alignof can take a type or expression (GNU extension) */
-            if (parse_is_type_start(p)) {
+            if (parse_is_type_name_start(p)) {
                 node->data.alignof_expr.type_arg = parse_type_specifier(p);
                 node->data.alignof_expr.expr_arg = NULL;
             } else {

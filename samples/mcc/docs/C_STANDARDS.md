@@ -9,9 +9,16 @@ ANVIL IR lowering and a regression exist.
 |---|---|
 | `c89`, `c90` | MCC baseline declarations, expressions, control flow, records, pointers, arrays and core preprocessing |
 | `c99` | Selected tested features including `long long`, `_Bool`, mixed/for declarations, VLAs, line comments and variadic macros |
-| `c11`, `c17` | `_Alignof`, `_Static_assert` with a message, `_Generic`, anonymous struct/union members, `_Noreturn` (a call of such a function makes its path cold) |
-| `c23` | `nullptr`, `typeof`, `typeof_unqual`, `bool`/`true`/`false`, binary literals, digit separators, `#elifdef`, `#elifndef`, `__VA_OPT__` |
+| `c11`, `c17` | `_Alignof`, `_Alignas` (members, objects of every storage duration), `_Static_assert` with a message, `_Generic`, anonymous struct/union members, `_Noreturn` (a call of such a function makes its path cold); `<stdalign.h>` and the `static_assert` macro of `<assert.h>` |
+| `c23` | `nullptr`, `typeof`, `typeof_unqual`, `bool`/`true`/`false`, `alignas`/`alignof`/`static_assert` as keywords, `static_assert` without a message, binary literals, digit separators, `#elifdef`, `#elifndef`, `__VA_OPT__` |
 | `gnu89`, `gnu99`, `gnu11` | `typeof`, statement expressions, case ranges, zero-length arrays and line comments on top of the corresponding subset |
+
+Before C23, `bool`, `true`, `false`, `alignas`, `alignof`, `static_assert` and
+`thread_local` are ordinary identifiers, without a diagnostic: the standard
+headers define them as macros. `<assert.h>` defines `assert` anew from
+`NDEBUG` at each inclusion and reports through the target's C library
+(`anvil_target_assert.h`: glibc's `__assert_fail`, the UCRT's `_assert`,
+Darwin's `__assert_rtn`).
 
 Accepted aliases are `c2x`, `c18`, `gnu90`, `gnu9x` and `gnu1x`.
 
@@ -19,10 +26,20 @@ Accepted aliases are `c2x`, `c18`, `gnu90`, `gnu9x` and `gnu1x`.
 
 The following are rejected or diagnosed, rather than parsed and discarded:
 
-- C11 alignment specifiers (`_Alignas`/`alignas`), atomics and thread-local
-  storage;
+- C11 atomics and thread-local storage;
+- an object aligned (by `_Alignas`, or by its type, a member's `_Alignas`
+  raising a record's) beyond the target's largest alignment for its storage
+  (`anvil_ctx_max_stack_alignment`, `anvil_ctx_max_global_alignment`: 8
+  on the SystemZ family), and `_Alignas` on a bit-field, a typedef, a
+  parameter, a `register` object or a function (C11 6.7.5p2);
+- type specifiers outside the combinations of C11 6.7.2p2 (`short long`,
+  `int char`, a repeated `int`, `signed unsigned`);
 - C99 complex and imaginary arithmetic;
-- bit-fields and ABI-compatible `long double`;
+- bit-fields and ABI-compatible `long double` (`double long` included);
+- wide string literals (`L"..."`, `u"..."`, `U"..."`): no `wchar_t`,
+  `char16_t` or `char32_t` arrays; `u8"..."` is an ordinary string;
+- `max_align_t` in `<stddef.h>`: its alignment is that of `long double`,
+  which MCC does not lower;
 - `sizeof` on a VLA (retaining the declaration-time evaluated bound is not
   implemented; MCC never reevaluates it with incorrect side effects);
 - a function pointer member whose parameters take the enclosing struct by

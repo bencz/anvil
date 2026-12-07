@@ -54,6 +54,18 @@ static bool x86_reloc_model_supported(anvil_backend_t *be, anvil_reloc_model_t m
     return plat && plat->format->got_relocations && (model == ANVIL_RELOC_PIE || model == ANVIL_RELOC_PIC);
 }
 
+static size_t x86_max_stack_alignment(anvil_backend_t *be)
+{
+    const anvil_x86_plat_desc_t *plat = anvil_x86_get_plat_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
+    return plat ? (size_t)plat->stack_alignment : 0;
+}
+
+static size_t x86_max_global_alignment(anvil_backend_t *be)
+{
+    const anvil_x86_plat_desc_t *plat = anvil_x86_get_plat_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
+    return plat ? plat->format->max_alignment : 0;
+}
+
 static anvil_cc_t x86_local_call_convention(anvil_backend_t *be)
 {
     const anvil_x86_plat_desc_t *plat = anvil_x86_get_plat_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
@@ -77,6 +89,8 @@ const anvil_backend_ops_t anvil_backend_x86 = {
     .reloc_model_supported = x86_reloc_model_supported,
     .vector_operation_cost = x86_operation_cost,
     .local_call_convention = x86_local_call_convention,
+    .max_stack_alignment = x86_max_stack_alignment,
+    .max_global_alignment = x86_max_global_alignment,
     .indexed_displacement = x86_indexed_displacement,
     .shift_subtract_multiplies = x86_shift_subtract_multiplies,
     .select_spreads_constant_adds = x86_select_spreads_constant_adds,

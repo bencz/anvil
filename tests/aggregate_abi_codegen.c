@@ -318,6 +318,252 @@ int main(int argc, char **argv)
         if (!anvil_build_ret(g.ctx, acc)) return fail("anvil_call_c", g.ctx);
     }
 
+    /* Records with an over-aligned member (C's _Alignas), padding where a
+     * member ends: struct tpad { _Alignas(16) char c; }, struct fpad {
+     * _Alignas(16) float f; }, struct dpad { _Alignas(16) double d; }.  The
+     * padding travels in no register (SysV NO_CLASS eightbyte) and makes no
+     * homogeneous float aggregate (AAPCS64, ELFv2). */
+    {
+        size_t pad_aligns[] = {16};
+        anvil_type_t *tpad_f[] = {i8}, *fpad_f[] = {g.f32}, *dpad_f[] = {g.f64};
+        anvil_type_t *tpad = anvil_type_named_struct(g.ctx, "tpad"), *fpad = anvil_type_named_struct(g.ctx, "fpad");
+        anvil_type_t *dpad = anvil_type_named_struct(g.ctx, "dpad");
+        if (!anvil_type_struct_set_body_aligned(tpad, tpad_f, pad_aligns, 1) || !anvil_type_struct_set_body_aligned(fpad, fpad_f, pad_aligns, 1) ||
+            !anvil_type_struct_set_body_aligned(dpad, dpad_f, pad_aligns, 1))
+            return fail("cannot build over-aligned records", g.ctx);
+        anvil_type_t *tpad_p = anvil_type_ptr(g.ctx, tpad), *fpad_p = anvil_type_ptr(g.ctx, fpad), *dpad_p = anvil_type_ptr(g.ctx, dpad);
+
+        /* long anvil_take_tpad(long x, struct tpad t, double d, long y)
+         * { return x + 10 * t.c + 100 * (long)d + 1000 * y; } */
+        anvil_type_t *tpad_ps[] = {g.word, tpad_p, g.f64, g.word};
+        anvil_param_attr_t tpad_as[] = {PL, BV, PL, PL};
+        anvil_func_t *f = function(&g, "anvil_take_tpad", g.word, tpad_ps, tpad_as, 4, true);
+        if (!f) return fail("anvil_take_tpad", g.ctx);
+        anvil_value_t *acc = anvil_build_add(g.ctx, anvil_func_get_param(f, 0),
+            anvil_build_mul(g.ctx, anvil_build_sext(g.ctx, field(&g, tpad, anvil_func_get_param(f, 1), 0, i8), g.word, "c"), word_const(&g, 10), "c10"), "acc");
+        acc = anvil_build_add(g.ctx, acc, anvil_build_mul(g.ctx, anvil_build_fptosi(g.ctx, anvil_func_get_param(f, 2), g.word, "d"), word_const(&g, 100), "d100"), "acc");
+        acc = anvil_build_add(g.ctx, acc, anvil_build_mul(g.ctx, anvil_func_get_param(f, 3), word_const(&g, 1000), "y1000"), "acc");
+        if (!anvil_build_ret(g.ctx, acc)) return fail("anvil_take_tpad", g.ctx);
+
+        /* long anvil_take_fpad(struct fpad f, long y) { return (long)(f.f * 4) + 100 * y; }
+         * long anvil_take_dpad(struct dpad d, long y) { return (long)(d.d * 4) + 100 * y; } */
+        anvil_type_t *rec[] = {fpad, dpad}, *recp[] = {fpad_p, dpad_p}, *elem[] = {g.f32, g.f64};
+        const char *names[] = {"anvil_take_fpad", "anvil_take_dpad"};
+        for (unsigned i = 0; i < 2; i++) {
+            anvil_type_t *ps[] = {recp[i], g.word};
+            anvil_param_attr_t as[] = {BV, PL};
+            anvil_func_t *take = function(&g, names[i], g.word, ps, as, 2, true);
+            if (!take) return fail(names[i], g.ctx);
+            anvil_value_t *value = field(&g, rec[i], anvil_func_get_param(take, 0), 0, elem[i]);
+            anvil_value_t *scaled = anvil_build_fmul(g.ctx, value, i == 0 ? anvil_const_f32(g.ctx, 4.0f) : anvil_const_f64(g.ctx, 4.0), "x4");
+            anvil_value_t *sum = anvil_build_add(g.ctx, anvil_build_fptosi(g.ctx, scaled, g.word, "v"),
+                                                 anvil_build_mul(g.ctx, anvil_func_get_param(take, 1), word_const(&g, 100), "y100"), "sum");
+            if (!anvil_build_ret(g.ctx, sum)) return fail(names[i], g.ctx);
+        }
+
+        /* struct fpad anvil_make_fpad(float v) { return (struct fpad){v * 3}; } */
+        anvil_type_t *make_ps[] = {fpad_p, g.f32};
+        anvil_param_attr_t make_as[] = {SR, PL};
+        anvil_func_t *make = function(&g, "anvil_make_fpad", void_t, make_ps, make_as, 2, true);
+        if (!make || !set_field(&g, fpad, anvil_func_get_param(make, 0), 0,
+                                anvil_build_fmul(g.ctx, anvil_func_get_param(make, 1), anvil_const_f32(g.ctx, 3.0f), "v3")) ||
+            !anvil_build_ret_void(g.ctx))
+            return fail("anvil_make_fpad", g.ctx);
+
+        /* long c_take_tpad(long, struct tpad, double, long); struct dpad c_make_dpad(double);
+         * long c_take_dpad(struct dpad, long);
+         * long anvil_call_pads(void)
+         * { return c_take_tpad(1, (struct tpad){5}, 2.0, 3) + c_take_dpad(c_make_dpad(2.5), 7); } */
+        anvil_func_t *c_tpad = function(&g, "c_take_tpad", g.word, tpad_ps, tpad_as, 4, false);
+        anvil_type_t *dmake_ps[] = {dpad_p, g.f64};
+        anvil_func_t *c_dmake = function(&g, "c_make_dpad", void_t, dmake_ps, make_as, 2, false);
+        anvil_type_t *dtake_ps[] = {dpad_p, g.word};
+        anvil_param_attr_t dtake_as[] = {BV, PL};
+        anvil_func_t *c_dtake = function(&g, "c_take_dpad", g.word, dtake_ps, dtake_as, 2, false);
+        anvil_func_t *call = function(&g, "anvil_call_pads", g.word, NULL, NULL, 0, true);
+        if (!c_tpad || !c_dmake || !c_dtake || !call) return fail("anvil_call_pads", g.ctx);
+        anvil_value_t *t = anvil_build_alloca(g.ctx, tpad, "t"), *d = anvil_build_alloca(g.ctx, dpad, "d");
+        if (!set_field(&g, tpad, t, 0, anvil_const_i8(g.ctx, 5))) return fail("anvil_call_pads", g.ctx);
+        anvil_value_t *tpad_args[] = {word_const(&g, 1), t, anvil_const_f64(g.ctx, 2.0), word_const(&g, 3)};
+        anvil_value_t *dmake_args[] = {d, anvil_const_f64(g.ctx, 2.5)};
+        anvil_value_t *dtake_args[] = {d, word_const(&g, 7)};
+        anvil_value_t *first = NULL, *second = NULL, *ignored = NULL;
+        if (!anvil_build_call_checked(g.ctx, anvil_func_get_value(c_tpad), tpad_args, 4, "t", &first) ||
+            !anvil_build_call_checked(g.ctx, anvil_func_get_value(c_dmake), dmake_args, 2, "", &ignored) ||
+            !anvil_build_call_checked(g.ctx, anvil_func_get_value(c_dtake), dtake_args, 2, "d", &second) ||
+            !anvil_build_ret(g.ctx, anvil_build_add(g.ctx, first, second, "sum")))
+            return fail("anvil_call_pads", g.ctx);
+
+        /* Registers of one class exhausted, the other's still free:
+         * long anvil_exhaust(long a1..a7, struct dd p, struct fpad f)
+         * { return a1 + 2 * a7 + (long)(p.a * 10 + p.b * 100) + (long)(f.f * 1000); }
+         * long anvil_call_exhaust(void) { return c_exhaust(1, 2, 3, 4, 5, 6, 7, (struct dd){1.5, 2.5}, (struct fpad){3.5}); } */
+        anvil_type_t *dd_f[] = {g.f64, g.f64};
+        anvil_type_t *dd = record(&g, "dd", dd_f, 2, false);
+        if (!dd) return fail("cannot build dd", g.ctx);
+        anvil_type_t *dd_p = anvil_type_ptr(g.ctx, dd);
+        anvil_type_t *ex_ps[] = {g.word, g.word, g.word, g.word, g.word, g.word, g.word, dd_p, fpad_p};
+        anvil_param_attr_t ex_as[] = {PL, PL, PL, PL, PL, PL, PL, BV, BV};
+        anvil_func_t *ex = function(&g, "anvil_exhaust", g.word, ex_ps, ex_as, 9, true);
+        if (!ex) return fail("anvil_exhaust", g.ctx);
+        anvil_value_t *pv = anvil_func_get_param(ex, 7), *fv = anvil_func_get_param(ex, 8);
+        anvil_value_t *mixed = anvil_build_fadd(g.ctx, anvil_build_fmul(g.ctx, field(&g, dd, pv, 0, g.f64), anvil_const_f64(g.ctx, 10.0), "a10"),
+                                                anvil_build_fmul(g.ctx, field(&g, dd, pv, 1, g.f64), anvil_const_f64(g.ctx, 100.0), "b100"), "ab");
+        anvil_value_t *ex_sum = anvil_build_add(g.ctx, anvil_func_get_param(ex, 0),
+                                                anvil_build_mul(g.ctx, anvil_func_get_param(ex, 6), word_const(&g, 2), "a7"), "s");
+        ex_sum = anvil_build_add(g.ctx, ex_sum, anvil_build_fptosi(g.ctx, mixed, g.word, "abw"), "s");
+        ex_sum = anvil_build_add(g.ctx, ex_sum, anvil_build_fptosi(g.ctx, anvil_build_fmul(g.ctx, field(&g, fpad, fv, 0, g.f32), anvil_const_f32(g.ctx, 1000.0f), "f1000"), g.word, "fw"), "s");
+        if (!anvil_build_ret(g.ctx, ex_sum)) return fail("anvil_exhaust", g.ctx);
+        anvil_func_t *c_ex = function(&g, "c_exhaust", g.word, ex_ps, ex_as, 9, false);
+        anvil_func_t *call_ex = function(&g, "anvil_call_exhaust", g.word, NULL, NULL, 0, true);
+        if (!c_ex || !call_ex) return fail("anvil_call_exhaust", g.ctx);
+        anvil_value_t *pd = anvil_build_alloca(g.ctx, dd, "p"), *pf = anvil_build_alloca(g.ctx, fpad, "f");
+        if (!set_field(&g, dd, pd, 0, anvil_const_f64(g.ctx, 1.5)) || !set_field(&g, dd, pd, 1, anvil_const_f64(g.ctx, 2.5)) ||
+            !set_field(&g, fpad, pf, 0, anvil_const_f32(g.ctx, 3.5f)))
+            return fail("anvil_call_exhaust", g.ctx);
+        anvil_value_t *ex_args[] = {word_const(&g, 1), word_const(&g, 2), word_const(&g, 3), word_const(&g, 4), word_const(&g, 5),
+                                    word_const(&g, 6), word_const(&g, 7), pd, pf};
+        anvil_value_t *ex_result = NULL;
+        if (!anvil_build_call_checked(g.ctx, anvil_func_get_value(c_ex), ex_args, 9, "r", &ex_result) || !anvil_build_ret(g.ctx, ex_result))
+            return fail("anvil_call_exhaust", g.ctx);
+
+        /* Over-aligned aggregates as unnamed arguments, d2 an HFA without
+         * padding (struct d2 { _Alignas(16) double d[2]; }):
+         * long anvil_va_pads(long n, ...)
+         * { tpad t; fpad f; d2 d; long y (va_arg, in order); return t.c + (long)(f.f * 10) + (long)(d.d[0] * 100 + d.d[1] * 1000) + 10000 * y; }
+         * long anvil_call_va_pads(void) { return c_va_pads(4, (tpad){5}, (fpad){1.5}, (d2){{2.0, 3.0}}, 7L); } */
+        anvil_type_t *d2_f[] = {anvil_type_array(g.ctx, g.f64, 2)};
+        anvil_type_t *d2 = anvil_type_named_struct(g.ctx, "d2");
+        if (!anvil_type_struct_set_body_aligned(d2, d2_f, pad_aligns, 1)) return fail("cannot build d2", g.ctx);
+        anvil_type_t *va_ps[] = {g.word};
+        anvil_func_t *va = anvil_func_create(g.mod, "anvil_va_pads", anvil_type_func(g.ctx, g.word, va_ps, 1, true), ANVIL_LINK_EXTERNAL);
+        if (!va) return fail("anvil_va_pads", g.ctx);
+        anvil_set_insert_point(g.ctx, anvil_func_get_entry(va));
+        anvil_value_t *ap = anvil_build_alloca(g.ctx, anvil_type_ptr(g.ctx, i8), "ap");
+        anvil_build_store(g.ctx, anvil_build_va_start(g.ctx, "start"), ap);
+        anvil_value_t *vt = anvil_build_va_arg(g.ctx, ap, tpad, "t"), *vf = anvil_build_va_arg(g.ctx, ap, fpad, "f");
+        anvil_value_t *vd = anvil_build_va_arg(g.ctx, ap, d2, "d"), *vy = anvil_build_va_arg(g.ctx, ap, g.word, "y");
+        if (!vt || !vf || !vd || !vy) return fail("anvil_va_pads va_arg", g.ctx);
+        anvil_value_t *d0_index = anvil_const_i32(g.ctx, 0), *d1_index = anvil_const_i32(g.ctx, 1);
+        anvil_value_t *dbase = anvil_build_bitcast(g.ctx, vd, anvil_type_ptr(g.ctx, g.f64), "dd");
+        anvil_value_t *d0 = anvil_build_load(g.ctx, g.f64, anvil_build_gep(g.ctx, g.f64, dbase, &d0_index, 1, "d0p"), "d0");
+        anvil_value_t *d1 = anvil_build_load(g.ctx, g.f64, anvil_build_gep(g.ctx, g.f64, dbase, &d1_index, 1, "d1p"), "d1");
+        anvil_value_t *va_sum = anvil_build_sext(g.ctx, field(&g, tpad, vt, 0, i8), g.word, "tc");
+        va_sum = anvil_build_add(g.ctx, va_sum, anvil_build_fptosi(g.ctx, anvil_build_fmul(g.ctx, field(&g, fpad, vf, 0, g.f32), anvil_const_f32(g.ctx, 10.0f), "f10"), g.word, "fw"), "s");
+        anvil_value_t *dsum = anvil_build_fadd(g.ctx, anvil_build_fmul(g.ctx, d0, anvil_const_f64(g.ctx, 100.0), "d100"),
+                                               anvil_build_fmul(g.ctx, d1, anvil_const_f64(g.ctx, 1000.0), "d1000"), "ds");
+        va_sum = anvil_build_add(g.ctx, va_sum, anvil_build_fptosi(g.ctx, dsum, g.word, "dw"), "s");
+        va_sum = anvil_build_add(g.ctx, va_sum, anvil_build_mul(g.ctx, anvil_build_load(g.ctx, g.word, vy, "yv"), word_const(&g, 10000), "y"), "s");
+        if (!anvil_build_ret(g.ctx, va_sum)) return fail("anvil_va_pads", g.ctx);
+        anvil_func_t *c_va = anvil_func_declare(g.mod, "c_va_pads", anvil_type_func(g.ctx, g.word, va_ps, 1, true));
+        anvil_func_t *call_va = function(&g, "anvil_call_va_pads", g.word, NULL, NULL, 0, true);
+        if (!c_va || !call_va) return fail("anvil_call_va_pads", g.ctx);
+        anvil_value_t *at = anvil_build_alloca(g.ctx, tpad, "t"), *af = anvil_build_alloca(g.ctx, fpad, "f"), *ad = anvil_build_alloca(g.ctx, d2, "d");
+        anvil_value_t *ad0 = anvil_build_bitcast(g.ctx, ad, anvil_type_ptr(g.ctx, g.f64), "ad0");
+        if (!set_field(&g, tpad, at, 0, anvil_const_i8(g.ctx, 5)) || !set_field(&g, fpad, af, 0, anvil_const_f32(g.ctx, 1.5f)) ||
+            !anvil_build_store(g.ctx, anvil_const_f64(g.ctx, 2.0), ad0) ||
+            !anvil_build_store(g.ctx, anvil_const_f64(g.ctx, 3.0), anvil_build_gep(g.ctx, g.f64, ad0, &d1_index, 1, "ad1")))
+            return fail("anvil_call_va_pads", g.ctx);
+        anvil_value_t *va_args[] = {word_const(&g, 4), at, af, ad, word_const(&g, 7)};
+        anvil_param_attr_t va_as[] = {PL, BV, BV, BV, PL};
+        anvil_value_t *va_result = NULL;
+        if (!anvil_build_call_attrs(g.ctx, anvil_func_get_value(c_va), va_args, va_as, 5, "r", &va_result) || !anvil_build_ret(g.ctx, va_result))
+            return fail("anvil_call_va_pads", g.ctx);
+
+        /* A 16-aligned aggregate read from registers after stack arguments
+         * left the overflow area 8 off a quadword, then more stack
+         * arguments (and on ELFv2 d2, an HFA, at an odd doubleword):
+         * long anvil_va_after(long n, ...)
+         * { long a[8] (va_arg); d2 d; long y, z; return sum(a[i] * (i + 1)) + (long)(d.d[0] * 100 + d.d[1] * 1000) + 10000 * y + 100000 * z; }
+         * long anvil_call_va_after(void) { return c_va_after(0, 1, 2, 3, 4, 5, 6, 7, 8, (d2){{2, 3}}, 9, 10); } */
+        anvil_func_t *after = anvil_func_create(g.mod, "anvil_va_after", anvil_type_func(g.ctx, g.word, va_ps, 1, true), ANVIL_LINK_EXTERNAL);
+        if (!after) return fail("anvil_va_after", g.ctx);
+        anvil_set_insert_point(g.ctx, anvil_func_get_entry(after));
+        anvil_value_t *after_ap = anvil_build_alloca(g.ctx, anvil_type_ptr(g.ctx, i8), "ap");
+        anvil_build_store(g.ctx, anvil_build_va_start(g.ctx, "start"), after_ap);
+        anvil_value_t *after_sum = word_const(&g, 0);
+        for (long i = 0; i < 8; i++) {
+            anvil_value_t *slot = anvil_build_va_arg(g.ctx, after_ap, g.word, "a");
+            if (!slot) return fail("anvil_va_after va_arg", g.ctx);
+            after_sum = anvil_build_add(g.ctx, after_sum, anvil_build_mul(g.ctx, anvil_build_load(g.ctx, g.word, slot, "av"), word_const(&g, i + 1), "aw"), "s");
+        }
+        anvil_value_t *after_d = anvil_build_bitcast(g.ctx, anvil_build_va_arg(g.ctx, after_ap, d2, "d"), anvil_type_ptr(g.ctx, g.f64), "dd");
+        anvil_value_t *after_y = anvil_build_va_arg(g.ctx, after_ap, g.word, "y"), *after_z = anvil_build_va_arg(g.ctx, after_ap, g.word, "z");
+        if (!after_d || !after_y || !after_z) return fail("anvil_va_after va_arg", g.ctx);
+        anvil_value_t *after_d0 = anvil_build_load(g.ctx, g.f64, anvil_build_gep(g.ctx, g.f64, after_d, &d0_index, 1, "d0p"), "d0");
+        anvil_value_t *after_d1 = anvil_build_load(g.ctx, g.f64, anvil_build_gep(g.ctx, g.f64, after_d, &d1_index, 1, "d1p"), "d1");
+        anvil_value_t *after_ds = anvil_build_fadd(g.ctx, anvil_build_fmul(g.ctx, after_d0, anvil_const_f64(g.ctx, 100.0), "d100"),
+                                                   anvil_build_fmul(g.ctx, after_d1, anvil_const_f64(g.ctx, 1000.0), "d1000"), "ds");
+        after_sum = anvil_build_add(g.ctx, after_sum, anvil_build_fptosi(g.ctx, after_ds, g.word, "dw"), "s");
+        after_sum = anvil_build_add(g.ctx, after_sum, anvil_build_mul(g.ctx, anvil_build_load(g.ctx, g.word, after_y, "yv"), word_const(&g, 10000), "y"), "s");
+        after_sum = anvil_build_add(g.ctx, after_sum, anvil_build_mul(g.ctx, anvil_build_load(g.ctx, g.word, after_z, "zv"), word_const(&g, 100000), "z"), "s");
+        if (!anvil_build_ret(g.ctx, after_sum)) return fail("anvil_va_after", g.ctx);
+        anvil_func_t *c_after = anvil_func_declare(g.mod, "c_va_after", anvil_type_func(g.ctx, g.word, va_ps, 1, true));
+        anvil_func_t *call_after = function(&g, "anvil_call_va_after", g.word, NULL, NULL, 0, true);
+        if (!c_after || !call_after) return fail("anvil_call_va_after", g.ctx);
+        anvil_value_t *after_object = anvil_build_alloca(g.ctx, d2, "d");
+        anvil_value_t *after_object0 = anvil_build_bitcast(g.ctx, after_object, anvil_type_ptr(g.ctx, g.f64), "d0");
+        if (!anvil_build_store(g.ctx, anvil_const_f64(g.ctx, 2.0), after_object0) ||
+            !anvil_build_store(g.ctx, anvil_const_f64(g.ctx, 3.0), anvil_build_gep(g.ctx, g.f64, after_object0, &d1_index, 1, "d1")))
+            return fail("anvil_call_va_after", g.ctx);
+        anvil_value_t *after_args[12];
+        anvil_param_attr_t after_as[12];
+        for (long i = 0; i < 12; i++) {
+            after_args[i] = i == 9 ? after_object : word_const(&g, i < 9 ? i : i - 1);
+            after_as[i] = i == 9 ? BV : PL;
+        }
+        anvil_value_t *after_result = NULL;
+        if (!anvil_build_call_attrs(g.ctx, anvil_func_get_value(c_after), after_args, after_as, 12, "r", &after_result) ||
+            !anvil_build_ret(g.ctx, after_result))
+            return fail("anvil_call_va_after", g.ctx);
+
+        /* A float HFA split between the last FPR and memory (ELFv2):
+         * long anvil_split(double x1..x12, struct hf4 h, long z)
+         * { return (long)(x1 + x12) + (long)(h.f[0] * 10 + h.f[1] * 100 + h.f[2] * 1000 + h.f[3] * 10000) + 100000 * z; }
+         * long anvil_call_split(void) { return c_split(1, 0, ..., 0, 2, (hf4){1, 2, 3, 4}, 5); } */
+        anvil_type_t *hf4_f[] = {anvil_type_array(g.ctx, g.f32, 4)};
+        anvil_type_t *hf4 = record(&g, "hf4", hf4_f, 1, false);
+        if (!hf4) return fail("cannot build hf4", g.ctx);
+        anvil_type_t *split_ps[14];
+        anvil_param_attr_t split_as[14];
+        for (int i = 0; i < 14; i++) {
+            split_ps[i] = i < 12 ? g.f64 : i == 12 ? anvil_type_ptr(g.ctx, hf4) : g.word;
+            split_as[i] = i == 12 ? BV : PL;
+        }
+        anvil_func_t *split = function(&g, "anvil_split", g.word, split_ps, split_as, 14, true);
+        if (!split) return fail("anvil_split", g.ctx);
+        anvil_value_t *hf = anvil_build_bitcast(g.ctx, anvil_func_get_param(split, 12), anvil_type_ptr(g.ctx, g.f32), "hf");
+        anvil_value_t *split_f = anvil_build_fptosi(g.ctx, anvil_build_fadd(g.ctx, anvil_func_get_param(split, 0), anvil_func_get_param(split, 11), "x"), g.word, "xw");
+        anvil_value_t *hsum = anvil_const_f32(g.ctx, 0.0f);
+        static const float weights[] = {10.0f, 100.0f, 1000.0f, 10000.0f};
+        for (int i = 0; i < 4; i++) {
+            anvil_value_t *index = anvil_const_i32(g.ctx, i);
+            anvil_value_t *member = anvil_build_load(g.ctx, g.f32, anvil_build_gep(g.ctx, g.f32, hf, &index, 1, "hp"), "h");
+            hsum = anvil_build_fadd(g.ctx, hsum, anvil_build_fmul(g.ctx, member, anvil_const_f32(g.ctx, weights[i]), "hw"), "hs");
+        }
+        split_f = anvil_build_add(g.ctx, split_f, anvil_build_fptosi(g.ctx, hsum, g.word, "hsw"), "s");
+        split_f = anvil_build_add(g.ctx, split_f, anvil_build_mul(g.ctx, anvil_func_get_param(split, 13), word_const(&g, 100000), "z"), "s");
+        if (!anvil_build_ret(g.ctx, split_f)) return fail("anvil_split", g.ctx);
+        anvil_func_t *c_split = function(&g, "c_split", g.word, split_ps, split_as, 14, false);
+        anvil_func_t *call_split = function(&g, "anvil_call_split", g.word, NULL, NULL, 0, true);
+        if (!c_split || !call_split) return fail("anvil_call_split", g.ctx);
+        anvil_value_t *h_object = anvil_build_alloca(g.ctx, hf4, "h");
+        anvil_value_t *h0 = anvil_build_bitcast(g.ctx, h_object, anvil_type_ptr(g.ctx, g.f32), "h0");
+        anvil_value_t *split_args[14];
+        for (int i = 0; i < 4; i++) {
+            anvil_value_t *index = anvil_const_i32(g.ctx, i);
+            if (!anvil_build_store(g.ctx, anvil_const_f32(g.ctx, (float)(i + 1)), anvil_build_gep(g.ctx, g.f32, h0, &index, 1, "hp")))
+                return fail("anvil_call_split", g.ctx);
+        }
+        for (int i = 0; i < 12; i++)
+            split_args[i] = anvil_const_f64(g.ctx, i == 0 ? 1.0 : i == 11 ? 2.0 : 0.0);
+        split_args[12] = h_object;
+        split_args[13] = word_const(&g, 5);
+        anvil_value_t *split_result = NULL;
+        if (!anvil_build_call_checked(g.ctx, anvil_func_get_value(c_split), split_args, 14, "r", &split_result) || !anvil_build_ret(g.ctx, split_result))
+            return fail("anvil_call_split", g.ctx);
+    }
+
     char *output = NULL;
     size_t length = 0;
     if (anvil_module_codegen(g.mod, &output, &length) != ANVIL_OK)

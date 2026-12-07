@@ -406,6 +406,18 @@ anvil_value_t *anvil_build_alloca(anvil_ctx_t *ctx, anvil_type_t *type, const ch
     return finish_value(ctx, instr);
 }
 
+anvil_value_t *anvil_build_alloca_aligned(anvil_ctx_t *ctx, anvil_type_t *type, size_t align, const char *name)
+{
+    if (ctx && type && type->owner_ctx == ctx && !anvil_alignment_fits(align, type)) {
+        builder_invalid(ctx, "An alloca's alignment must be a power of two at least its type's");
+        return NULL;
+    }
+    anvil_value_t *slot = anvil_build_alloca(ctx, type, name);
+    if (slot && slot->kind == ANVIL_VAL_INSTR)
+        slot->data.instr->memory_access.alignment = align;
+    return slot;
+}
+
 /* Dynamic alloca: stack-allocate `count` elements of `type`. The size is
  * computed at runtime as count * sizeof(type), rounded to the target's
  * stack alignment. Returns a pointer to the allocated region. Backends
@@ -528,8 +540,7 @@ static bool valid_memory_access(anvil_ctx_t *ctx, const anvil_type_t *type, cons
     if (!access || access->alignment == 0)
         return true;
 
-    size_t alignment = access->alignment;
-    if ((alignment & (alignment - 1)) != 0 || alignment < type->align)
+    if (!anvil_alignment_fits(access->alignment, type))
     {
         builder_invalid(ctx, "Memory alignment must be a power of two at least as large as the type alignment");
         return false;

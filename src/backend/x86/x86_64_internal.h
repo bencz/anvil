@@ -140,6 +140,9 @@ x64_arg_loc_t x64_assign_scalar(const anvil_x64_abi_desc_t *desc, x64_arg_state_
 /* Location of a BYVAL aggregate classified X64_AGG_REGS or X64_AGG_STACK:
  * regs[part] for every part when they all fit (reg >= 0), else the stack
  * offset of its memory image. */
+/* What an aggregate's memory image is aligned to among the stack
+ * arguments: 16 for an aggregate aligned to 16 or more, otherwise 8. */
+size_t x64_aggregate_stack_align(const x64_agg_plan_t *plan);
 x64_arg_loc_t x64_assign_aggregate(const anvil_x64_abi_desc_t *desc, x64_arg_state_t *state,
                                    const x64_agg_plan_t *plan, int regs[2]);
 

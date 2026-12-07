@@ -241,6 +241,7 @@ struct mcc_ast_node {
             bool is_extern;
             bool is_const;
             bool is_volatile;
+            size_t alignment;       /* _Alignas (0: none) */
             mcc_attribute_t *attrs; /* C23/GNU attributes */
             struct mcc_symbol *symbol; /* Resolved symbol (set by sema) */
         } var_decl;

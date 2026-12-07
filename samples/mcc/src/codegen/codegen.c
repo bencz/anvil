@@ -245,8 +245,9 @@ anvil_value_t *codegen_get_string_literal(mcc_codegen_t *cg, const char *str)
         }
     }
     
-    /* Create string constant */
-    anvil_value_t *strval = anvil_const_string(cg->anvil_ctx, str);
+    /* Create string constant, its bytes of the target's plain char */
+    anvil_type_t *element = codegen_type(cg, mcc_type_char(cg->types));
+    anvil_value_t *strval = element ? anvil_const_string_of(cg->anvil_ctx, element, str) : NULL;
     if (!strval) return NULL;
     
     /* Add to pool */
@@ -305,11 +306,16 @@ anvil_block_t *codegen_get_label_block(mcc_codegen_t *cg, const char *name)
 anvil_value_t *codegen_entry_alloca(mcc_codegen_t *cg, anvil_type_t *type,
                                     const char *name)
 {
+    return codegen_entry_alloca_aligned(cg, type, 0, name);
+}
+
+anvil_value_t *codegen_entry_alloca_aligned(mcc_codegen_t *cg, anvil_type_t *type, size_t align, const char *name)
+{
     if (!cg->alloca_block)
-        return anvil_build_alloca(cg->anvil_ctx, type, name);
+        return anvil_build_alloca_aligned(cg->anvil_ctx, type, align, name);
     anvil_block_t *resume = cg->current_block;
     codegen_set_current_block(cg, cg->alloca_block);
-    anvil_value_t *storage = anvil_build_alloca(cg->anvil_ctx, type, name);
+    anvil_value_t *storage = anvil_build_alloca_aligned(cg->anvil_ctx, type, align, name);
     codegen_set_current_block(cg, resume);
     return storage;
 }
