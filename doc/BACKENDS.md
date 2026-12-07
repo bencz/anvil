@@ -120,12 +120,17 @@ not headed by the entry and closed by one branch back; every entry into it
 passes the counter's one definition outside it (from the function's entry
 and from the loop's exits), and between the two the counter is read only
 after its definition (`anvil_mir_counter_loops`, src/backend/common/mir_isel.h).
-With a counter register calls clobber (PowerPC), nothing anywhere the loop
-runs (a cold path laid out after it included) or between the definition and
-the loop calls or holds another loop. PowerPC then counts in CTR and
-branches with
-`bdnz` (a counter narrower than the register runs (-j) mod 2^bits times, or
-2^bits from 0: CTR = ((-j - 1) mod 2^bits) + 1), SystemZ counts in the
+With a counter register calls clobber (PowerPC), nothing between the
+definition and the loop calls or holds another loop, and the loop, wherever
+its blocks are laid out, calls (`anvil_mir_isel_calls`) only on cold paths:
+such an instruction takes the role `ANVIL_MIR_COUNTER_SAVE`, and PowerPC
+keeps CTR in a frame slot across it (`mfctr` and a D-form store before it, a
+load and `mtctr` after; the slot sits next to r31's with a frame pointer,
+last otherwise, and a function whose slot would still be out of reach counts
+no loop in CTR; `bench/ir` kernel `rare`). PowerPC then counts in CTR and
+branches with `bdnz` (a counter narrower than the register runs (-j) mod
+2^bits times, or 2^bits from 0: CTR = ((-j - 1) mod 2^bits) + 1), SystemZ
+counts in the
 counter's own register with `BRCT`/`BRCTG` by its width, which takes no
 counter narrower than 32 bits (`SYSTEMZ_NARROWEST_COUNTER`).
 

@@ -251,6 +251,7 @@ bool anvil_mir_get_block_info(const anvil_mir_func_t *func,
     out_info->name = data->name;
     out_info->first_instr = data->first_instr == SIZE_MAX ? 0 : data->first_instr;
     out_info->num_instrs = data->num_instrs;
+    out_info->cold = data->cold;
     return true;
 }
 

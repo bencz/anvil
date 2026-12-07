@@ -449,15 +449,26 @@ static bool zero_test_of(const anvil_mir_func_t *mir, const anvil_mir_isel_facts
  * it, calls nothing and does not branch. */
 static bool passes_counter(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t counter)
 {
-    if (info->def == counter || info->op == ANVIL_MIR_OP_CALL || info->op == ANVIL_MIR_OP_BR || info->op == ANVIL_MIR_OP_BR_COND)
+    if (info->def == counter || anvil_mir_isel_calls(info) || info->op == ANVIL_MIR_OP_BR || info->op == ANVIL_MIR_OP_BR_COND)
         return false;
-    for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
-        if (info->clobbers[c])
-            return false;
     for (size_t u = 0; u < info->num_uses; u++)
         if (anvil_mir_get_instr_use(mir, index, u) == counter)
             return false;
     return true;
+}
+
+bool anvil_mir_isel_calls(const anvil_mir_instr_info_t *info)
+{
+    bool clobbers = info->op == ANVIL_MIR_OP_CALL;
+    for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
+        clobbers |= info->clobbers[c] != 0;
+    return clobbers;
+}
+
+static bool block_cold(const anvil_mir_func_t *mir, anvil_mir_block_t block)
+{
+    anvil_mir_block_info_t info;
+    return anvil_mir_get_block_info(mir, block, &info) && info.cold;
 }
 
 /* Marks with `bit` every block a walk reaches from the blocks already
@@ -608,15 +619,13 @@ bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_f
                 fits = false;
             if (inside && roles[k] != ANVIL_MIR_COUNTER_NONE)
                 fits = false;
-            /* With a counter register calls clobber, no call where the
-             * loop runs (a cold path laid out after it and jumping back
-             * into it included) or between the definition and the loop: a
-             * call, or an instruction whose printed form calls a helper (it
-             * declares the call's clobbers). */
-            bool clobbers = info.op == ANVIL_MIR_OP_CALL;
-            for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
-                clobbers |= info.clobbers[c] != 0;
-            if (calls_clobber_counter && clobbers && (inside || after_init))
+            /* With a counter register calls clobber, no call between the
+             * definition and the loop, and in the loop (a cold path laid out
+             * after it and jumping back into it included) only on a cold
+             * path, which saves the counter around it: a call, or an
+             * instruction whose printed form calls a helper (it declares
+             * the call's clobbers). */
+            if (calls_clobber_counter && anvil_mir_isel_calls(&info) && (after_init || (inside && !block_cold(mir, info.block))))
                 fits = false;
             /* Nor another loop between them (one not around this loop): as
              * a counter loop it would set the register again. */
@@ -626,6 +635,11 @@ bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_f
         }
         if (!fits)
             continue;
+        for (size_t k = 0; calls_clobber_counter && k < count; k++) {
+            anvil_mir_instr_info_t info;
+            if (anvil_mir_get_instr_info(mir, k, &info) && anvil_mir_isel_calls(&info) && anvil_mir_natural_loop_contains(loops, loop, info.block))
+                roles[k] = ANVIL_MIR_COUNTER_SAVE;
+        }
         roles[init] = ANVIL_MIR_COUNTER_INIT;
         roles[step] = ANVIL_MIR_COUNTER_STEP;
         roles[at] = ANVIL_MIR_COUNTER_TEST;

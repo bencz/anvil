@@ -333,8 +333,9 @@ algorithms, and check that both programs print the same output.
 Machine: Intel Core i9-11900K. Instruction-count tables: Linux 7.3, Fedora 45,
 clang 23.1.6, qemu 11.1.3 (2026-12-05); the MCC millisecond table on the same
 system (2026-12-05, load average 1.7 to 2.5, best of 10). The `bench/ir`
-millisecond table likewise (load average about 2.5, best of 10). Ratio = ANVIL / clang, so **below 1.00 means ANVIL is
-better**.
+millisecond table likewise (load average about 2.5, best of 10); its `rare`
+rows were measured on 2026-12-07 (load average about 1.0). Ratio = ANVIL /
+clang, so **below 1.00 means ANVIL is better**.
 
 ### Code generation (`bench/ir`, ANVIL API vs clang -O2)
 
@@ -353,6 +354,7 @@ kernels this short):
 | hex | hex encoding: signed division of promoted bytes, selects, two stores | 48 | 46 | 0.96 | 54 | 63 | 1.17 |
 | bigprime | transform butterflies: 64-bit products modulo a prime | 167 | 181 | 1.08 | 343 | 400 | 1.17 |
 | cells | a tape machine's drain loop (computed in closed form) | 2 | 2 | 1.00 | 2 | 2 | 1.00 |
+| rare | a counted loop with a call on a cold path back into it | 82 | 73 | 0.89 | 90 | 105 | 1.17 |
 
 i386 targets `pentium4` (SSE2), the CPU clang assumes for `-m32`.
 
@@ -372,6 +374,7 @@ always follow:
 | hex | 1,053,840,177 | 969,954,362 | 0.92 | 1,179,677,516 | 1,137,734,638 | 0.96 |
 | bigprime | 2,122,157,947 | 2,640,196,252 | 1.24 | 7,174,401,450 | 8,608,984,035 | 1.20 |
 | cells | 27,335,144 | 28,934,060 | 1.06 | 23,455,913 | 25,055,637 | 1.07 |
+| rare | 1,688,020,612 | 1,686,130,201 | 1.00 | 2,107,250,456 | 2,525,420,481 | 1.20 |
 
 Under qemu-user, dynamic instructions executed (exact, the same on every run):
 
@@ -387,6 +390,7 @@ Under qemu-user, dynamic instructions executed (exact, the same on every run):
 | hex | 1,149,427 | 1,149,435 | 1.00 | 1,183,965 | 1,183,933 | 1.00 |
 | bigprime | 707,783 | 806,497 | 1.14 | 896,547 | 971,599 | 1.08 |
 | cells | 201,973 | 185,617 | 0.92 | 267,726 | 276,192 | 1.03 |
+| rare | 705,306 | 966,482 | 1.37 | 1,115,393 | 1,115,081 | 1.00 |
 
 | kernel | ppc64 (BE) clang | ppc64 (BE) ANVIL | ratio | ppc32 clang | ppc32 ANVIL | ratio |
 |--------|------------------:|------------------:|------:|-------------:|-------------:|------:|
@@ -400,6 +404,7 @@ Under qemu-user, dynamic instructions executed (exact, the same on every run):
 | hex | 1,386,273 | 1,312,769 | 0.95 | 1,386,521 | 1,313,021 | 0.95 |
 | bigprime | 963,495 | 1,029,990 | 1.07 | 99,959,258 | 104,579,326 | 1.05 |
 | cells | 271,077 | 271,393 | 1.00 | 271,308 | 271,616 | 1.00 |
+| rare | 1,207,539 | 1,207,243 | 1.00 | 1,338,563 | 1,862,667 | 1.39 |
 
 ANVIL comes out ahead with counter branches and update-form streams on
 PowerPC (`lbzu`/`stbu` + `bdnz`; also for indexes like `2 * i` and `2 * i +

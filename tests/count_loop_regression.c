@@ -342,49 +342,109 @@ static void test_helper_call_keeps_ctr_free(void)
     anvil_ctx_destroy(ctx);
 }
 
-/* for (i = 0; i < n; i++) { if (!p[i]) rare(); p[i] += 1; } with the call
- * on a cold path: laid out after the loop, it jumps back into it, and its
- * call clobbers CTR on PowerPC, so the loop does not count there. */
-static void test_cold_call_keeps_ctr_free(void)
+/* Whether every call of `callee` in `assembly` sits between `mfctr %r0`
+ * and a D-form store of r0 before it, and a D-form load of r0 and `mtctr
+ * %r0` after it (past the `nop` a 64-bit call leaves for the TOC). */
+static bool calls_keep_ctr(const char *assembly, const char *callee)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64);
-    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
-    anvil_module_t *module = anvil_module_create(ctx, "cold");
-    anvil_type_t *i64 = anvil_type_i64(ctx);
-    anvil_type_t *params[] = {anvil_type_ptr(ctx, i64), i64};
-    anvil_func_t *rare = anvil_func_declare(module, "rare", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
-    anvil_func_t *func = anvil_func_create(module, "bump", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
-    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body");
-    anvil_block_t *cold = anvil_block_create(func, "cold"), *join = anvil_block_create(func, "join"), *exit = anvil_block_create(func, "exit");
-    anvil_block_set_cold(cold, true);
-    anvil_set_insert_point(ctx, func->entry);
-    anvil_build_br(ctx, header);
-    anvil_set_insert_point(ctx, header);
-    anvil_value_t *i = anvil_build_phi(ctx, i64, "i");
-    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, anvil_func_get_param(func, 1), "more"), body, exit);
-    anvil_set_insert_point(ctx, body);
-    anvil_value_t *slot = anvil_build_gep(ctx, i64, anvil_func_get_param(func, 0), &i, 1, "slot");
-    anvil_value_t *x = anvil_build_load(ctx, i64, slot, "x");
-    anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, x, anvil_const_i64(ctx, 0), "zero"), cold, join);
-    anvil_set_insert_point(ctx, cold);
-    anvil_value_t *ignored = NULL;
-    anvil_build_call_checked(ctx, anvil_func_get_value(rare), NULL, 0, "", &ignored);
-    anvil_build_br(ctx, join);
-    anvil_set_insert_point(ctx, join);
-    anvil_build_store(ctx, anvil_build_add(ctx, anvil_build_load(ctx, i64, slot, "y"), anvil_const_i64(ctx, 1), "z"), slot);
-    anvil_value_t *next = anvil_build_add(ctx, i, anvil_const_i64(ctx, 1), "next");
-    anvil_build_br(ctx, header);
-    anvil_phi_add_incoming(i, anvil_const_i64(ctx, 0), func->entry);
-    anvil_phi_add_incoming(i, next, join);
-    anvil_set_insert_point(ctx, exit);
-    anvil_build_ret_void(ctx);
-    char *assembly = NULL;
-    size_t length = 0;
-    bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
-    CHECK(generated && strstr(assembly, "\tbl ") && !strstr(assembly, "bdnz"), "a loop with a call on a cold path back into it does not count in CTR");
-    free(assembly);
-    anvil_module_destroy(module);
-    anvil_ctx_destroy(ctx);
+    char call[64];
+    snprintf(call, sizeof(call), "\tbl %s\n", callee);
+    size_t calls = 0;
+    for (const char *at = strstr(assembly, call); at; at = strstr(at + 1, call)) {
+        const char *lines[2];
+        const char *line = at;
+        for (int back = 1; back >= 0; back--) {
+            if (line == assembly)
+                return false;
+            const char *start = line - 1;
+            while (start > assembly && start[-1] != '\n')
+                start--;
+            lines[back] = line = start;
+        }
+        const char *after = strchr(at + 1, '\n') + 1;
+        if (strncmp(after, "\tnop\n", 5) == 0)
+            after += 5;
+        const char *restore = strchr(after, '\n') + 1;
+        bool stored = strncmp(lines[1], "\tstd %r0, ", 10) == 0 || strncmp(lines[1], "\tstw %r0, ", 10) == 0;
+        bool loaded = strncmp(after, "\tld %r0, ", 9) == 0 || strncmp(after, "\tlwz %r0, ", 10) == 0;
+        if (strncmp(lines[0], "\tmfctr %r0\n", 11) != 0 || !stored || !loaded || strncmp(restore, "\tmtctr %r0\n", 11) != 0)
+            return false;
+        calls++;
+    }
+    return calls > 0;
+}
+
+/* for (i = 0; i < n; i++) { if (!p[i]) rare(); p[i] += 1; } with the call
+ * on a cold path: laid out after the loop, it jumps back into it.  The
+ * loop counts in CTR on every PowerPC variant, and the cold path keeps CTR
+ * in the frame across its call (calls_keep_ctr), also with two calls in the
+ * cold block, with a 40000-byte local array (the slot stays in the D form's
+ * reach of r1) and with a dynamic allocation (a frame pointer: the slot
+ * sits next to r31's). */
+enum { COLD_PLAIN, COLD_TWO_CALLS, COLD_LARGE_FRAME, COLD_FRAME_POINTER, COLD_SHAPES };
+
+static void test_cold_call_saves_ctr(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE};
+    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
+        for (int shape = 0; shape < COLD_SHAPES; shape++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+            anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+            anvil_module_t *module = anvil_module_create(ctx, "cold");
+            anvil_type_t *index = anvil_ctx_get_arch_info(ctx)->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+            anvil_type_t *i8 = anvil_type_i8(ctx);
+            anvil_type_t *params[] = {anvil_type_ptr(ctx, index), index};
+            anvil_func_t *rare = anvil_func_declare(module, "rare", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+            anvil_func_t *func = anvil_func_create(module, "bump", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+            anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body");
+            anvil_block_t *cold = anvil_block_create(func, "cold"), *join = anvil_block_create(func, "join"), *exit = anvil_block_create(func, "exit");
+            anvil_block_set_cold(cold, true);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *zero = anvil_ctx_get_arch_info(ctx)->ptr_size == 8 ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0);
+            anvil_value_t *one = anvil_ctx_get_arch_info(ctx)->ptr_size == 8 ? anvil_const_i64(ctx, 1) : anvil_const_i32(ctx, 1);
+            anvil_value_t *local = NULL;
+            if (shape == COLD_LARGE_FRAME)
+                local = anvil_build_alloca(ctx, anvil_type_array(ctx, i8, 40000), "local");
+            else if (shape == COLD_FRAME_POINTER)
+                local = anvil_build_alloca_dyn(ctx, i8, anvil_func_get_param(func, 1), "local");
+            if (local)
+                anvil_build_store(ctx, anvil_const_i8(ctx, 1), local);
+            anvil_build_br(ctx, header);
+            anvil_set_insert_point(ctx, header);
+            anvil_value_t *i = anvil_build_phi(ctx, index, "i");
+            anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, anvil_func_get_param(func, 1), "more"), body, exit);
+            anvil_set_insert_point(ctx, body);
+            anvil_value_t *slot = anvil_build_gep(ctx, index, anvil_func_get_param(func, 0), &i, 1, "slot");
+            anvil_value_t *x = anvil_build_load(ctx, index, slot, "x");
+            anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, x, zero, "zero"), cold, join);
+            anvil_set_insert_point(ctx, cold);
+            anvil_value_t *ignored = NULL;
+            anvil_build_call_checked(ctx, anvil_func_get_value(rare), NULL, 0, "", &ignored);
+            if (shape == COLD_TWO_CALLS)
+                anvil_build_call_checked(ctx, anvil_func_get_value(rare), NULL, 0, "", &ignored);
+            anvil_build_br(ctx, join);
+            anvil_set_insert_point(ctx, join);
+            anvil_value_t *bumped = anvil_build_add(ctx, anvil_build_load(ctx, index, slot, "y"), one, "z");
+            if (local)
+                bumped = anvil_build_add(ctx, bumped, anvil_build_zext(ctx, anvil_build_load(ctx, i8, local, "l"), index, "lw"), "z2");
+            anvil_build_store(ctx, bumped, slot);
+            anvil_value_t *next = anvil_build_add(ctx, i, one, "next");
+            anvil_build_br(ctx, header);
+            anvil_phi_add_incoming(i, zero, func->entry);
+            anvil_phi_add_incoming(i, next, join);
+            anvil_set_insert_point(ctx, exit);
+            anvil_build_ret_void(ctx);
+            char *assembly = NULL;
+            size_t length = 0;
+            bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+            char message[160];
+            snprintf(message, sizeof(message), "PowerPC variant %zu, shape %d: a loop with calls on a cold path counts in CTR, kept across each call", a, shape);
+            CHECK(generated && strstr(assembly, "bdnz") && calls_keep_ctr(assembly, "rare"), message);
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+    }
 }
 
 /* A counter loop entered from two blocks: the one defining the counter,
@@ -1189,7 +1249,7 @@ int main(void)
     test_invariant_step_widens();
     test_pointer_walk();
     test_helper_call_keeps_ctr_free();
-    test_cold_call_keeps_ctr_free();
+    test_cold_call_saves_ctr();
     test_second_entry_keeps_ctr_free();
     test_counter_definition_before_every_entry();
     test_header_test_must_leave_the_loop();

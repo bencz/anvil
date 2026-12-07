@@ -199,6 +199,8 @@ typedef struct {
        [first_instr, first_instr + num_instrs) interval. */
     size_t first_instr;
     size_t num_instrs;
+    /* A block that rarely runs (anvil_mir_set_block_cold). */
+    bool cold;
 } anvil_mir_block_info_t;
 
 typedef struct {

@@ -203,6 +203,12 @@ void ppc_emit_mem_access(ppc_mir_emit_t *emit, const char *op, const char *reg, 
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %lld(%s)\n", op, reg, (long long)offset, base);
         return;
     }
+    /* The indexed form takes the offset in r0, which a store cannot also
+     * take its data from (a load may overwrite it). */
+    if (strncmp(op, "st", 2) == 0 && strcmp(reg, "%r0") == 0) {
+        emit->failed = true;
+        return;
+    }
     ppc_emit_load_imm(emit, 0, offset);
     anvil_strbuf_appendf(&emit->code, "\t%sx %s, %s, %%r0\n", op, reg, base);
 }
@@ -499,6 +505,7 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
         emit->fpr_save_offsets[i] = -1;
     }
     emit->fp_const_scratch_offset = -1;
+    emit->counter_save_offset = -1;
 
     if (!ppc_scan_outgoing_stack_args(emit))
         return false;
@@ -514,6 +521,15 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
     }
     int offset = emit->frame_pointer ? word : 0;
     emit->gpr_save_offsets[31] = emit->frame_pointer ? offset : -1;
+
+    /* A counter loop's cold calls keep CTR in a slot moved through r0, so
+     * it must take the D form: next to r31's slot with a frame pointer
+     * (r31 - offset), last without one (near r1). */
+    bool counter_saved = false;
+    for (size_t index = 0; index < anvil_mir_num_instrs(emit->mir) && !counter_saved; index++)
+        counter_saved = emit->counter_roles[index] == ANVIL_MIR_COUNTER_SAVE;
+    if (counter_saved && emit->frame_pointer)
+        emit->counter_save_offset = offset += word;
 
     /* The pools' registers a call preserves that printed code writes. */
     int saved[32];
@@ -536,6 +552,8 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
         offset += 8;
         emit->fp_const_scratch_offset = offset;
     }
+    if (counter_saved && !emit->frame_pointer)
+        emit->counter_save_offset = offset = anvil_align_int(offset, word) + word;
 
     int outgoing_end = (int)emit->desc->outgoing_arg_offset + emit->outgoing_size;
     int needed = offset + outgoing_end;
@@ -555,6 +573,11 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
         needed = (int)emit->desc->min_frame_size;
     }
     emit->frame_size = anvil_align_int(needed, 16);
+    /* A slot still out of the D form's reach (a frame beyond 32 KiB below
+     * it): the function counts no loop in CTR. */
+    int64_t counter_disp = emit->frame_pointer ? -(int64_t)emit->counter_save_offset : (int64_t)emit->frame_size - emit->counter_save_offset;
+    if (counter_saved && !ppc_offset_fits_dform(counter_disp))
+        memset(emit->counter_roles, ANVIL_MIR_COUNTER_NONE, anvil_mir_num_instrs(emit->mir));
     return true;
 }
 
@@ -2453,6 +2476,16 @@ static void ppc_emit_instr(ppc_mir_emit_t *emit, size_t instr_index, const anvil
         emit->fused_branch = "bdnz";
         return;
     }
+    /* A call on a counter loop's cold path keeps CTR in the frame across
+     * it (r0 is no allocated register). */
+    if (role == ANVIL_MIR_COUNTER_SAVE) {
+        anvil_strbuf_append(&emit->code, "\tmfctr %r0\n");
+        ppc_emit_local_access(emit, ppc_register_form(emit, PPC_STORE), "%r0", emit->counter_save_offset);
+        ppc_emit_instr_body(emit, instr_index, info);
+        ppc_emit_local_access(emit, ppc_register_form(emit, PPC_LOAD), "%r0", emit->counter_save_offset);
+        anvil_strbuf_append(&emit->code, "\tmtctr %r0\n");
+        return;
+    }
     ppc_emit_instr_body(emit, instr_index, info);
     if (role == ANVIL_MIR_COUNTER_INIT && !emit->failed) {
         const anvil_mir_vreg_info_t *counter = anvil_mir_get_vreg_info(emit->mir, info->def);
@@ -2681,10 +2714,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
             emit.uses_toc = true;
             break;
         }
-        bool clobbers = false;
-        for (int c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
-            clobbers |= info.clobbers[c] != 0;
-        emit.uses_toc = clobbers || info.op == ANVIL_MIR_OP_CALL || info.op == ANVIL_MIR_OP_SYMBOL_ADDR || info.op == ANVIL_MIR_OP_VA_START ||
+        emit.uses_toc = anvil_mir_isel_calls(&info) || info.op == ANVIL_MIR_OP_SYMBOL_ADDR || info.op == ANVIL_MIR_OP_VA_START ||
                         info.op == ANVIL_MIR_OP_ATOMIC;
     }
     emit.desc = desc;
@@ -2699,10 +2729,11 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     emit.update_disps = malloc(num_instrs * sizeof(*emit.update_disps));
     for (size_t i = 0; emit.update_disps && i < num_instrs; i++)
         emit.update_disps[i] = PPC_NO_UPDATE;
-    /* Calls clobber CTR. */
-    /* The facts first: the frame saves the registers printed code writes. */
-    if (!emit.counter_roles || !emit.update_disps || !anvil_mir_isel_facts_build(&emit.isel, mir, ppc_takes_immediate, NULL, &emit) || !ppc_prepare_frame(&emit) ||
-        !anvil_mir_counter_loops(mir, &emit.isel, true, false, 0, emit.counter_roles) || !anvil_mir_layout_build(&emit.layout, mir)) {
+    /* The facts first: the frame saves the registers printed code writes,
+     * and keeps CTR (which calls clobber) where a counter loop's cold calls
+     * do. */
+    if (!emit.counter_roles || !emit.update_disps || !anvil_mir_isel_facts_build(&emit.isel, mir, ppc_takes_immediate, NULL, &emit) ||
+        !anvil_mir_counter_loops(mir, &emit.isel, true, false, 0, emit.counter_roles) || !ppc_prepare_frame(&emit) || !anvil_mir_layout_build(&emit.layout, mir)) {
         anvil_mir_layout_destroy(&emit.layout);
         free(emit.counter_roles);
         free(emit.update_disps);

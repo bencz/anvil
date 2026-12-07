@@ -39,6 +39,8 @@ typedef struct {
     int outgoing_size;
     int frame_size;
     int fp_const_scratch_offset;
+    /* Where a counter loop's cold calls keep CTR (-1: no such call). */
+    int counter_save_offset;
     size_t label_counter;
     bool has_frame;
     /* r31 holds the caller's SP (dynamic allocation moves r1, va_start's

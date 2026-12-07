@@ -191,6 +191,11 @@ bool anvil_mir_isel_keeps(const anvil_mir_func_t *mir, const anvil_mir_isel_fact
 typedef enum { ANVIL_MIR_MUL_MULTIPLY, ANVIL_MIR_MUL_SHIFT, ANVIL_MIR_MUL_SHIFT_ADD } anvil_mir_mul_form_t;
 anvil_mir_mul_form_t anvil_mir_isel_mul_form(int64_t value, unsigned width, unsigned *shift);
 
+/* Whether an instruction may call: a call, or one that declares clobbers
+ * (its printed form calls a helper or, as an atomic sequence, writes
+ * registers a call would). */
+bool anvil_mir_isel_calls(const anvil_mir_instr_info_t *info);
+
 /* Counter loops: a natural loop holding no other loop, not headed by the
  * entry and closed by one branch back, whose counter j only counts up to
  * zero (count_to_zero's shape): one definition outside the loop (INIT),
@@ -204,12 +209,14 @@ anvil_mir_mul_form_t anvil_mir_isel_mul_form(int64_t value, unsigned width, unsi
  * `counts_in_place`).  A target with a decrement-and-branch counter then
  * counts -j down instead: set it after INIT, print nothing for STEP and
  * TEST, and branch on the counter.  With `calls_clobber_counter` (a special
- * register) neither the loop, wherever its blocks are laid out, nor the
- * stretch between INIT and it calls or holds another loop (which could set
- * the register again).  A counter narrower than
+ * register) the stretch between INIT and the loop neither calls nor holds
+ * another loop (which could set the register again), and the loop, wherever
+ * its blocks are laid out, calls (anvil_mir_isel_calls) only from cold
+ * blocks: such an instruction takes SAVE, the target keeping the counter
+ * across it.  A counter narrower than
  * `narrowest_counter` bits, which the target cannot count modulo its width,
  * stays as it is.  `roles` has one entry per instruction. */
-enum { ANVIL_MIR_COUNTER_NONE, ANVIL_MIR_COUNTER_INIT, ANVIL_MIR_COUNTER_STEP, ANVIL_MIR_COUNTER_TEST, ANVIL_MIR_COUNTER_BRANCH };
+enum { ANVIL_MIR_COUNTER_NONE, ANVIL_MIR_COUNTER_INIT, ANVIL_MIR_COUNTER_STEP, ANVIL_MIR_COUNTER_TEST, ANVIL_MIR_COUNTER_BRANCH, ANVIL_MIR_COUNTER_SAVE };
 bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, bool calls_clobber_counter, bool counts_in_place,
                              unsigned narrowest_counter, uint8_t *roles);
 
