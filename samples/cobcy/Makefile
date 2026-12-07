@@ -1,165 +1,96 @@
--include Config.mk
+# cobcy - a COBOL compiler that generates code through ANVIL
+#
+# Targets:
+#   all         the compiler (./cobcy) and the host run-time library
+#   test        coblib unit checks and the execution corpus on the host
+#   test-cross  the corpus on every other target (i386 on the host,
+#               ARM64 and PowerPC under qemu-user, code generation only for
+#               the IBM mainframe targets) and the coblib checks under qemu
+#   test-all    test and test-cross
+#   clean       remove the build
 
-################ Source files ##########################################
+CC = gcc
+BISON = bison
+FLEX = flex
+ANVIL_ROOT = ../..
+ANVIL_LIB = $(ANVIL_ROOT)/lib/libanvil.a
+BUILD_DIR = build
+WARNINGS = -Wall -Wextra
+CFLAGS = -std=c11 $(WARNINGS) -O2 -g -D_POSIX_C_SOURCE=200809L -MMD -MP
+INCLUDES = -I$(ANVIL_ROOT)/include -Isrc -I$(BUILD_DIR)
 
-exe	:= $O${name}
-srcs	:= $(sort $(wildcard *.cc))
-objs	:= $(addprefix $O,$(srcs:.cc=.o) scanner.o parser.o)
-deps	:= ${objs:.o=.d}
-docs	:= $(wildcard docs/*)
-confs	:= Config.mk config.h ${name}.pc
-oname   := $(notdir $(abspath $O))
-liba_r	:= $Olib${name}.a
-liba_d	:= $Olib${name}_d.a
-ifdef debug
-liba	:= ${liba_d}
-else
-liba	:= ${liba_r}
-endif
+COMPILER = cobcy
+COMPILER_SRCS = src/main.c src/util.c src/picture.c src/symbol.c src/codegen.c src/runtime.c \
+	src/value.c src/data.c src/statement.c src/procedure.c src/fileio.c
+COMPILER_OBJS = $(COMPILER_SRCS:src/%.c=$(BUILD_DIR)/%.o) $(BUILD_DIR)/parser.o $(BUILD_DIR)/scanner.o
 
-################ Compilation ###########################################
+# The run-time library for hosted targets; tests/run_tests.sh builds the
+# freestanding variant (os_linux.c) for each qemu target.
+COBLIB = $(BUILD_DIR)/libcob.a
+COBLIB_SRCS = coblib/data.c coblib/dbf.c coblib/edit.c coblib/file.c coblib/index.c coblib/os_posix.c
+COBLIB_OBJS = $(COBLIB_SRCS:coblib/%.c=$(BUILD_DIR)/coblib/%.o)
 
-.SUFFIXES:
-.PHONY: all clean distclean maintainer-clean
+UNIT_TEST = $(BUILD_DIR)/coblib_test
 
-all:	${exe}
+.PHONY: all test test-unit test-exec test-cross test-all clean FORCE
 
-${exe}:	${objs}
-	@echo "Linking $@ ..."
-	@${CXX} ${ldflags} -o $@ $^ ${libs}
+all: $(COMPILER) $(COBLIB)
 
-$O%.o:	%.cc
-	@echo "    Compiling $< ..."
-	@${CXX} ${cxxflags} -MMD -MT "$(<:.cc=.s) $@" -o $@ -c $<
+$(ANVIL_LIB): FORCE
+	$(MAKE) -C $(ANVIL_ROOT) lib
 
-$O%.o:	%.c
-	@echo "    Compiling $< ..."
-	@${CC} ${cflags} -MMD -MT "$(<:.c=.s) $@" -o $@ -c $<
+$(COMPILER): $(COMPILER_OBJS) $(ANVIL_LIB)
+	$(CC) -o $@ $(COMPILER_OBJS) $(ANVIL_LIB) -lm
 
-%.s:	%.cc
-	@echo "    Compiling $< to assembly ..."
-	@${CXX} ${cxxflags} -S -o $@ -c $<
+$(BUILD_DIR)/parser.c $(BUILD_DIR)/parser.h: src/parser.y | $(BUILD_DIR)
+	$(BISON) -d -o $(BUILD_DIR)/parser.c $<
 
-%.s:	%.c
-	@echo "    Compiling $< to assembly ..."
-	@${CC} ${cflags} -S -o $@ -c $<
+$(BUILD_DIR)/scanner.c: src/scanner.l $(BUILD_DIR)/parser.h | $(BUILD_DIR)
+	$(FLEX) -o $@ $<
 
-$Oscanner.o $Oparser.o:	%.o: %.cc
-	@echo "    Compiling $< ..."
-	@${CXX} ${cxxflags} -I. -MMD -o $@ -c $<
+$(BUILD_DIR)/%.o: src/%.c $(BUILD_DIR)/parser.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
 
-$Oscanner.cc:	scanner.l | $Oparser.cc
-	@echo "    Generating $@ ..."
-	@${FLEX} -o $@ $<
+$(BUILD_DIR)/parser.o: $(BUILD_DIR)/parser.c
+	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
 
-$Oparser.cc:	parser.y
-	@echo "    Generating $@ ..."
-	@${BISON} -d -o $@ $<
+$(BUILD_DIR)/scanner.o: $(BUILD_DIR)/scanner.c
+	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
 
-################ Installation ##########################################
+$(COBLIB): $(COBLIB_OBJS)
+	$(AR) rcs $@ $^
 
-.PHONY:	install installdirs uninstall
+$(BUILD_DIR)/coblib/%.o: coblib/%.c | $(BUILD_DIR)/coblib
+	$(CC) $(CFLAGS) -Wpedantic -c $< -o $@
 
-ifdef bindir
-exed	:= ${DESTDIR}${bindir}
-exei	:= ${exed}/$(notdir ${exe})
+$(UNIT_TEST): tests/unit/coblib_test.c $(COBLIB)
+	$(CC) $(CFLAGS) -o $@ $< $(COBLIB)
 
-${exed}:
-	@echo "Creating $@ ..."
-	@${INSTALL} -d $@
-${exei}:	${exe} | ${exed}
-	@echo "Installing $@ ..."
-	@${INSTALL_PROGRAM} $< $@
+$(BUILD_DIR) $(BUILD_DIR)/coblib:
+	mkdir -p $@
 
-installdirs:	${exed}
-install:	${exei}
-uninstall:
-	@if [ -f ${exei} ]; then\
-	    echo "Removing ${exei} ...";\
-	    rm -f ${exei};\
-	fi
-endif
-ifdef docdir
-docsd	:= ${DESTDIR}${docdir}/${name}
-docsi	:= $(addprefix ${docsd}/,$(notdir ${docs}))
+test: test-unit test-exec
 
-${docsd}:
-	@echo "Creating $@ ..."
-	@${INSTALL} -d $@
-${docsi}: ${docsd}/%: docs/% | ${docsd}
-	@echo "Installing $@ ..."
-	@${INSTALL_DATA} $< $@
+test-unit: $(UNIT_TEST)
+	cd $(BUILD_DIR) && ./coblib_test
 
-install:	install-html
-install-html:	${docsi}
-installdirs:	${docsd}
-uninstall:	uninstall-html
-uninstall-html:
-	@if [ -d ${docsd} ]; then\
-	    echo "Removing documentation ...";\
-	    rm -f ${docsi};\
-	    rmdir ${docsd};\
-	fi
-endif
-ifdef pkgconfigdir
-pcd	:= ${DESTDIR}${pkgconfigdir}
-pci	:= ${pcd}/${name}.pc
+test-exec: all
+	tests/run_tests.sh
 
-${pcd}:
-	@echo "Creating $@ ..."
-	@${INSTALL} -d $@
-${pci}:	${name}.pc | ${pcd}
-	@echo "Installing $@ ..."
-	@${INSTALL_DATA} $< $@
+test-cross: all
+	tests/run_tests.sh --arch=x86
+	tests/run_tests.sh --arch=arm64
+	tests/run_tests.sh --arch=ppc32
+	tests/run_tests.sh --arch=ppc64
+	tests/run_tests.sh --arch=ppc64le
+	tests/run_tests.sh --arch=zarch
+	tests/run_tests.sh --arch=s390
+	tests/run_tests.sh --arch=s370
+	tests/run_tests.sh --arch=s370_xa
 
-installdirs:	${pcd}
-install:	${pci}
-uninstall:	uninstall-pc
-uninstall-pc:
-	@if [ -f ${pci} ]; then\
-	    echo "Removing ${pci} ...";\
-	    rm -f ${pci};\
-	fi
-endif
-
-################ Modules ###############################################
-
-include coblib/Module.mk
-include test/Module.mk
-include hexv/Module.mk
-include dbv/Module.mk
-
-################ Maintenance ###########################################
+test-all: test test-cross
 
 clean:
-	@if [ -d ${builddir} ]; then\
-	    rm -f ${exe} ${objs} ${deps} $Oparser.cc $Oparser.hh $Oscanner.cc $O.d;\
-	    rmdir ${builddir};\
-	fi
+	rm -rf $(BUILD_DIR) $(COMPILER) tests/output
 
-distclean:	clean
-	@rm -f ${oname} ${confs} config.status
-
-maintainer-clean: distclean
-
-$O.d:	${builddir}/.d
-	@[ -h ${oname} ] || ln -sf ${builddir} ${oname}
-$O%/.d:	$O.d
-	@[ -d $(dir $@) ] || mkdir $(dir $@)
-	@touch $@
-${builddir}/.d:	Makefile
-	@[ -d $(dir $@) ] || mkdir -p $(dir $@)
-	@touch $@
-
-Config.mk:	Config.mk.in
-config.h:	config.h.in
-${name}.pc:	${name}.pc.in
-${objs}:	Makefile ${confs} $O.d
-${confs}:	configure
-	@if [ -x config.status ]; then echo "Reconfiguring ...";\
-	    ./config.status;\
-	else echo "Running configure ...";\
-	    ./configure;\
-	fi
-
--include ${dep}
+-include $(COMPILER_OBJS:.o=.d) $(COBLIB_OBJS:.o=.d)

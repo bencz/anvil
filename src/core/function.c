@@ -120,6 +120,8 @@ anvil_func_t *anvil_func_create(anvil_module_t *mod, const char *name,
                         "Function definition has invalid arguments");
         return NULL;
     }
+    if (!anvil_symbol_name_check(mod->ctx, "Function", name))
+        return NULL;
     if (type->owner_ctx != mod->ctx || type->kind != ANVIL_TYPE_FUNC) {
         anvil_set_error(mod->ctx, ANVIL_ERR_INVALID_TYPE,
                         "Function definition requires a function type from its module context");
@@ -260,6 +262,8 @@ anvil_func_t *anvil_func_declare_linkage(anvil_module_t *mod,
                         "Function declaration has invalid arguments");
         return NULL;
     }
+    if (!anvil_symbol_name_check(mod->ctx, "Function", name))
+        return NULL;
     if (type->owner_ctx != mod->ctx || type->kind != ANVIL_TYPE_FUNC) {
         anvil_set_error(mod->ctx, ANVIL_ERR_INVALID_TYPE,
                         "Function declaration requires a function type from its module context");

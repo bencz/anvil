@@ -329,19 +329,20 @@ static bool widened_division(void)
 }
 
 /* Loads at constant offsets from read-only data fold to its value: a
- * constant global's element, a string literal's byte; not a global that
+ * constant global's element (of an array constant, or of anvil_const_zero),
+ * a string literal's byte; not a global that
  * may change or be replaced (weak), nor a load across two elements. */
 static bool constant_loads(void)
 {
     bool valid = true;
-    for (int shape = 0; shape < 5; shape++) {
+    for (int shape = 0; shape < 6; shape++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
         anvil_module_t *module = anvil_module_create(ctx, "constant_loads");
         anvil_type_t *i16 = anvil_type_i16(ctx), *i32 = anvil_type_i32(ctx), *i8 = anvil_type_i8(ctx);
         anvil_value_t *elements[] = {anvil_const_i16(ctx, 10), anvil_const_i16(ctx, 20), anvil_const_i16(ctx, 30)};
         anvil_type_t *array = anvil_type_array(ctx, i16, 3);
         anvil_value_t *table = anvil_module_add_global(module, "table", array, shape == 2 ? ANVIL_LINK_WEAK : ANVIL_LINK_INTERNAL);
-        anvil_global_set_initializer(table, anvil_const_array(ctx, i16, elements, 3));
+        anvil_global_set_initializer(table, shape == 5 ? anvil_const_zero(ctx, array) : anvil_const_array(ctx, i16, elements, 3));
         anvil_global_set_constant(table, shape != 1);
         anvil_type_t *result = shape == 3 ? i32 : shape == 4 ? i8 : i16;
         anvil_func_t *function = anvil_func_create(module, "read", anvil_type_func(ctx, result, NULL, 0, false), ANVIL_LINK_EXTERNAL);
@@ -361,8 +362,8 @@ static bool constant_loads(void)
             anvil_ctx_destroy(ctx);
             continue;
         }
-        bool folds = shape == 0 || shape == 4;
-        long expected = shape == 4 ? 'e' : 20;
+        bool folds = shape == 0 || shape == 4 || shape == 5;
+        long expected = shape == 4 ? 'e' : shape == 5 ? 0 : 20;
         bool ok = folds ? value->kind == ANVIL_VAL_CONST_INT && value->data.i == expected : value->kind == ANVIL_VAL_INSTR;
         if (!ok)
             fprintf(stderr, "constant load shape %d: kind %d\n", shape, (int)value->kind);

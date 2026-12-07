@@ -39,6 +39,9 @@ samples/mcc/obj
 samples/mcc/mcc
 samples/mcc/tests/output
 samples/mcc/tests/exec/output
+samples/cobcy/cobcy
+samples/cobcy/build
+samples/cobcy/tests/output
 
 # Generated files in examples
 examples/fp_math_lib/generate_math

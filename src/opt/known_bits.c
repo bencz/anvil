@@ -162,10 +162,15 @@ static bool steps_over(anvil_type_t *type, const anvil_type_t *element)
 }
 
 /* Narrows `bits` to those every integer of `init` shares (elements an
- * aggregate leaves out are zero); false for other content or past the
- * budget. */
+ * aggregate leaves out are zero, and anvil_const_zero is zero throughout);
+ * false for other content or past the budget. */
 static bool initializer_bits(const anvil_value_t *init, uint64_t mask, known_bits_t *bits, size_t *budget)
 {
+    if (init->kind == ANVIL_VAL_CONST_ZERO)
+    {
+        bits->one = 0;
+        return true;
+    }
     if (init->kind == ANVIL_VAL_CONST_INT)
     {
         if (!*budget)

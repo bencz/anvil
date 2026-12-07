@@ -529,6 +529,8 @@ static bool constant_leaf_is_well_typed(const anvil_value_t *value)
             return value->data.str && value->type->kind == ANVIL_TYPE_PTR &&
                    value->type->data.pointee &&
                    (value->type->data.pointee->kind == ANVIL_TYPE_I8 || value->type->data.pointee->kind == ANVIL_TYPE_U8);
+        case ANVIL_VAL_CONST_ZERO:
+            return (value->type->kind == ANVIL_TYPE_ARRAY || value->type->kind == ANVIL_TYPE_STRUCT) && anvil_sem_type_is_sized(value->type);
         default:
             return false;
     }
@@ -658,7 +660,7 @@ static anvil_const_dag_status_t check_constant_dag_impl(
             marks_count++;
 
             if (cur->kind >= ANVIL_VAL_CONST_INT &&
-                cur->kind <= ANVIL_VAL_CONST_STRING) {
+                cur->kind <= ANVIL_VAL_CONST_ZERO) {
                 if (cur->owner_module || !constant_leaf_is_well_typed(cur)) {
                     valid = false;
                     break;
@@ -798,6 +800,34 @@ bool anvil_value_is_constant_dag(const anvil_value_t *value,
 {
     return anvil_value_check_constant_dag(value, ctx) ==
            ANVIL_CONST_DAG_VALID;
+}
+
+anvil_value_t *anvil_const_zero(anvil_ctx_t *ctx, anvil_type_t *type)
+{
+    if (!ctx)
+        return NULL;
+    if (!type || type->owner_ctx != ctx || !anvil_sem_type_is_sized(type) || type->kind == ANVIL_TYPE_VOID || type->kind == ANVIL_TYPE_FUNC) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "A zero constant needs a sized type from its context");
+        return NULL;
+    }
+    if (type->kind == ANVIL_TYPE_PTR)
+        return anvil_const_null(ctx, type);
+    if (type->kind == ANVIL_TYPE_DECIMAL)
+        return anvil_const_decimal(ctx, type, "0");
+    anvil_val_kind_t kind = anvil_type_is_integer(type)    ? ANVIL_VAL_CONST_INT
+                            : anvil_type_is_floating(type) ? ANVIL_VAL_CONST_FLOAT
+                            : type->kind == ANVIL_TYPE_ARRAY || type->kind == ANVIL_TYPE_STRUCT ? ANVIL_VAL_CONST_ZERO
+                                                                                               : ANVIL_VAL_BLOCK;
+    if (kind == ANVIL_VAL_BLOCK) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "No zero constant of this type");
+        return NULL;
+    }
+    anvil_value_t *v = anvil_value_create(ctx, kind, type, NULL);
+    if (v && kind == ANVIL_VAL_CONST_INT)
+        v->data.i = 0;
+    else if (v && kind == ANVIL_VAL_CONST_FLOAT)
+        v->data.f = 0.0;
+    return constant_register(ctx, v);
 }
 
 anvil_value_t *anvil_const_decimal(anvil_ctx_t *ctx, anvil_type_t *type,

@@ -558,8 +558,12 @@ anvil_pass_result_t anvil_pass_manager_run_module(anvil_pass_manager_t *pm,
     if (pm->enabled[ANVIL_PASS_INLINE] && mod->num_funcs)
     {
         order = anvil_opt_call_order(mod);
-        if (!order)
+        if (!order || !anvil_opt_call_cycles(mod))
+        {
+            free(order);
+            anvil_opt_call_cycles_clear(mod);
             return ANVIL_PASS_RUN_ERROR;
+        }
     }
 
     size_t index = 0;
@@ -569,6 +573,7 @@ anvil_pass_result_t anvil_pass_manager_run_module(anvil_pass_manager_t *pm,
         if (result == ANVIL_PASS_RUN_ERROR)
         {
             free(order);
+            anvil_opt_call_cycles_clear(mod);
             return ANVIL_PASS_RUN_ERROR;
         }
         if (result == ANVIL_PASS_RUN_CHANGED)
@@ -579,6 +584,7 @@ anvil_pass_result_t anvil_pass_manager_run_module(anvil_pass_manager_t *pm,
     }
 
     free(order);
+    anvil_opt_call_cycles_clear(mod);
     return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }
 

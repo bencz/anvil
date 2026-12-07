@@ -1,0 +1,14 @@
+empty file created
+[exit 0]
+no key 5
+[exit 0]
+two records added
+[exit 0]
+read [two     ]
+[exit 0]
+0001 [one     ]
+0002 [TWO     ]
+0003 [three   ]
+no key0004
+0004 [three   ]
+[exit 0]

@@ -175,6 +175,9 @@ static bool systemz_emit_global_initializer(anvil_strbuf_t *out, anvil_type_t *t
             return false;
         systemz_emit_data_zero(out, pointer_size);
         return !out->failed;
+    case ANVIL_VAL_CONST_ZERO:
+        systemz_emit_data_zero(out, type->size);
+        return !out->failed;
     case ANVIL_VAL_CONST_STRING: {
         if (type->kind != ANVIL_TYPE_PTR || type->size != pointer_size)
             return false;

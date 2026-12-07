@@ -1,0 +1,10 @@
+three records written
+[exit 0]
+record 2:nuts      008000010
+no record 9
+[exit 0]
+bolts     012000025
+nuts      010000010
+washers   150000005
+records:003
+[exit 0]

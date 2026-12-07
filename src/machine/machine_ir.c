@@ -755,29 +755,6 @@ static bool reserve_string_literals(anvil_mir_func_t *func, size_t needed)
     return true;
 }
 
-static bool mir_label_char_ok(char c)
-{
-    return (c >= 'a' && c <= 'z') ||
-           (c >= 'A' && c <= 'Z') ||
-           (c >= '0' && c <= '9') ||
-           c == '_';
-}
-
-static char *mir_sanitized_label_component(const char *text)
-{
-    if (!text || !text[0]) text = "func";
-
-    size_t len = strlen(text);
-    char *copy = malloc(len + 1);
-    if (!copy) return NULL;
-
-    for (size_t i = 0; i < len; i++) {
-        copy[i] = mir_label_char_ok(text[i]) ? text[i] : '_';
-    }
-    copy[len] = '\0';
-    return copy;
-}
-
 int anvil_mir_add_string_literal(anvil_mir_func_t *func,
                                  const char *value,
                                  const char **out_label)
@@ -787,24 +764,17 @@ int anvil_mir_add_string_literal(anvil_mir_func_t *func,
         return -1;
     }
 
-    char *safe_name = mir_sanitized_label_component(func->name);
-    if (!safe_name) return -1;
-
-    int needed = snprintf(NULL, 0, ".Lstr_%s_%zu",
-                          safe_name, func->num_string_literals);
-    if (needed < 0) {
-        free(safe_name);
+    /* ".L.", the function name's length and the name, "_str." and the
+     * index: unique across the module like the block labels
+     * (anvil_obj_emit_block_label), whose index follows a '_' instead. */
+    const char *name = func->name ? func->name : "";
+    int needed = snprintf(NULL, 0, ".L.%zu%s_str.%zu", strlen(name), name, func->num_string_literals);
+    if (needed < 0)
         return -1;
-    }
-
     char *label = malloc((size_t)needed + 1);
-    if (!label) {
-        free(safe_name);
+    if (!label)
         return -1;
-    }
-    snprintf(label, (size_t)needed + 1, ".Lstr_%s_%zu",
-             safe_name, func->num_string_literals);
-    free(safe_name);
+    snprintf(label, (size_t)needed + 1, ".L.%zu%s_str.%zu", strlen(name), name, func->num_string_literals);
 
     char *value_copy = mir_strdup(value ? value : "");
     if (!value_copy) {

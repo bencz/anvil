@@ -79,6 +79,9 @@ make -C samples/mcc          # the MCC C compiler sample
 make -C samples/mcc test-all # MCC unit, syntax, negative, codegen, cross and layout tests
 make -C samples/mcc test-exec
 make -C samples/smalltalk test
+make -C samples/cobcy          # the cobcy COBOL compiler sample and its run-time library
+make -C samples/cobcy test     # coblib unit checks and the COBOL execution corpus on the host
+make -C samples/cobcy test-cross # the corpus on i386, ARM64 and PowerPC (qemu) and the mainframe targets
 
 make clean
 sudo make install
@@ -521,6 +524,13 @@ const anvil_backend_ops_t anvil_backend_myarch = {
   GC). `make smalltalk-app` builds an application from its manifest and the
   `st-image` sources into a native executable. See
   [samples/smalltalk/README.md](samples/smalltalk/README.md).
+* **cobcy** (`samples/cobcy`): a COBOL compiler that builds ANVIL IR from
+  the program (paragraphs as functions, records as structs) and links with
+  coblib, its portable run-time library (editing, console and file I/O,
+  dBASE III relative and indexed files encoded little-endian on every host).
+  Its execution corpus runs on x86-64 and i386 and, under qemu, ARM64,
+  ppc32, ppc64 and ppc64le; the IBM mainframe targets compile it. See
+  [samples/cobcy/README.md](samples/cobcy/README.md).
 * **Examples** (`examples/`): a runtime example and three libraries generated
   through the API and linked with C test programs (`fp_math_lib`,
   `dynamic_array`, `base64_lib`).

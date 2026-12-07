@@ -13,7 +13,9 @@
  * then drops); at O3 twice those.  Conversions do not count toward the
  * budget, as they mostly fold into a load, a register view or their user;
  * the caller's growth counts every instruction.  Calls inside the callee are
- * copied too, except a call of the callee itself (no recursive expansion);
+ * copied too; a callee on a cycle of calls is not inlined (one that calls
+ * itself, or reaches itself through others, the caller among them or not):
+ * each copy would bring the cycle's next call and the expansion never end;
  * static allocas move to the caller's entry block, so they stay static and
  * promotable wherever the call sits.  Varargs and dynamic allocas keep the
  * call.  The caller stops growing at INLINE_CALLER_LIMIT. */
@@ -348,6 +350,19 @@ anvil_pass_result_t anvil_pass_inline(anvil_func_t *func)
                         (callee->linkage == ANVIL_LINK_INTERNAL && cost <= INLINE_SINGLE_BODY * scale &&
                          anvil_opt_direct_calls(callee->parent, callee, NULL, &calls) && calls == 1);
             if (!fits || instructions + 2 > INLINE_CALLER_LIMIT - size)
+                continue;
+            /* A callee on a cycle of calls (its caller's, or one of its
+             * own) is not inlined: its body brings the next call of the
+             * cycle.  A function the module run did not mark, or a run of
+             * this pass alone, walks. */
+            bool marked = callee->call_cycle != ANVIL_CALL_CYCLE_UNKNOWN;
+            bool recursive = callee->call_cycle == ANVIL_CALL_CYCLE_MEMBER;
+            if (!marked && !anvil_opt_calls_reach(callee, callee, &recursive))
+            {
+                anvil_set_error(func->owner_ctx, ANVIL_ERR_NOMEM, "Out of memory analysing the calls of %s", callee->name);
+                return ANVIL_PASS_RUN_ERROR;
+            }
+            if (recursive)
                 continue;
 
             if (!inline_call(func, callee, instr))

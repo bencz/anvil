@@ -124,6 +124,9 @@ so rebuild it (`make -C samples/mcc`) after a library change, and never rebuild 
 - `make -C samples/smalltalk test`, and the applications under `samples/smalltalk/examples` built with
   `make smalltalk-app` and run (see `samples/smalltalk/README.md`).
 - `make -C samples/mcc test-all`.
+- `make -C samples/cobcy test-all` (rebuilt with `make -C samples/cobcy` after a library change): the COBOL corpus on
+  every target, under qemu-user where it runs (the HLASM targets are compiled only); `tests/run_tests.sh --arch=...
+  --all-opts` for every optimization level.
 - `samples/mcc/tests/exec/run_exec_tests.sh --all-opts`; `-O3 --mcc-flags=-mcpu=haswell` with and without
   `-fno-fp-vectorize`; `--all-opts --arch=x86 --mcc-flags=-mcpu=i486 --target-cflags=-m32` and the same with
   `-mcpu=pentium4`.

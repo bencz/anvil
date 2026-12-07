@@ -317,6 +317,8 @@ static anvil_value_t *module_add_global_impl(anvil_module_t *mod,
                         "Global declaration/definition has invalid arguments");
         return NULL;
     }
+    if (!anvil_symbol_name_check(mod->ctx, "Global", name))
+        return NULL;
     if (type->owner_ctx != mod->ctx || type->kind == ANVIL_TYPE_FUNC) {
         anvil_set_error(mod->ctx, ANVIL_ERR_INVALID_TYPE,
                         "Global type must be a non-function type from its module context");

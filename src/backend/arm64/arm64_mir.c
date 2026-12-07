@@ -1101,11 +1101,9 @@ static void mir_emit_base_offset_access(anvil_strbuf_t *code,
 
 static bool mir_emit_label(arm64_mir_emit_t *emit, anvil_mir_block_t block)
 {
-    anvil_mir_block_info_t info;
-    if (!anvil_mir_get_block_info(emit->mir, block, &info)) return false;
-    const char *name = info.name && info.name[0] ? info.name : "block";
-    anvil_strbuf_appendf(&emit->code, "%s%s_%s:\n", emit->abi->format->local_label_prefix,
-                         anvil_mir_func_name(emit->mir), name);
+    if (!anvil_obj_emit_block_label(&emit->code, emit->abi->format->local_label_prefix, emit->mir, block))
+        return false;
+    anvil_strbuf_append(&emit->code, ":\n");
     return true;
 }
 
@@ -1113,12 +1111,7 @@ static bool mir_emit_branch_target(arm64_mir_emit_t *emit,
                                    anvil_mir_block_t block)
 {
     block = anvil_mir_layout_target(&emit->layout, block);
-    anvil_mir_block_info_t info;
-    if (!anvil_mir_get_block_info(emit->mir, block, &info)) return false;
-    const char *name = info.name && info.name[0] ? info.name : "block";
-    anvil_strbuf_appendf(&emit->code, "%s%s_%s", emit->abi->format->local_label_prefix,
-                         anvil_mir_func_name(emit->mir), name);
-    return true;
+    return anvil_obj_emit_block_label(&emit->code, emit->abi->format->local_label_prefix, emit->mir, block);
 }
 
 static const char *mir_symbol_prefix(const arm64_mir_emit_t *emit)

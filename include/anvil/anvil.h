@@ -827,6 +827,10 @@ anvil_value_t *anvil_const_decimal(anvil_ctx_t *ctx, anvil_type_t *type,
                                     const char *digits);
 const char *anvil_const_decimal_digits(anvil_value_t *value);
 anvil_value_t *anvil_const_null(anvil_ctx_t *ctx, anvil_type_t *ptr_type);
+/* The zero of `type`, a sized scalar, pointer, decimal, array or record
+ * type (vectors have no constants): 0, 0.0, null, a decimal 0, or an array
+ * or record of zero bytes (an initializer, or a member of one). */
+anvil_value_t *anvil_const_zero(anvil_ctx_t *ctx, anvil_type_t *type);
 anvil_value_t *anvil_const_string(anvil_ctx_t *ctx, const char *str);
 /* The same, a pointer to bytes of `byte_type` (i8 or u8: a language whose
  * character type is unsigned); anvil_const_string's are i8. */

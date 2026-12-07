@@ -1,0 +1,6 @@
+This program will write a file with relative organization
+The file will be called 'relative.dbf'
+
+Runtime error:file 'relative.dbf' does not exist!
+
+[exit 1]

@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "asm_text.h"
+
 static int failures;
 #define CHECK(cond, msg)                         \
     do {                                         \
@@ -68,16 +70,170 @@ static void test_unsigned_bytes(anvil_arch_t arch, const char *name)
     anvil_ctx_destroy(ctx);
 }
 
+/* anvil_const_zero: a zero array as a member of a struct initializer, a
+ * zero struct as a whole initializer (zero-filled storage: .bss on ELF), and
+ * the scalar zeros, on every target. */
+static void test_zero_constants(anvil_arch_t arch, const char *name)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_module_t *module = anvil_module_create(ctx, "zeros");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *bytes = anvil_type_array(ctx, anvil_type_i8(ctx), 100);
+    anvil_type_t *fields[] = {i32, bytes};
+    anvil_type_t *record = anvil_type_struct(ctx, "record", fields, 2);
+    anvil_value_t *members[] = {anvil_const_i32(ctx, 7), anvil_const_zero(ctx, bytes)};
+    anvil_value_t *mixed = anvil_module_add_global(module, "mixed", record, ANVIL_LINK_EXTERNAL);
+    anvil_value_t *zeroed = anvil_module_add_global(module, "zeroed", record, ANVIL_LINK_EXTERNAL);
+    char message[160];
+    snprintf(message, sizeof(message), "%s: zero constants initialize globals", name);
+    CHECK(mixed && zeroed && anvil_global_set_initializer(mixed, anvil_const_struct(ctx, record, members, 2)) &&
+              anvil_global_set_initializer(zeroed, anvil_const_zero(ctx, record)),
+          message);
+    anvil_value_t *scalars[] = {anvil_const_zero(ctx, i32), anvil_const_zero(ctx, anvil_type_f64(ctx)), anvil_const_zero(ctx, anvil_type_ptr(ctx, i32))};
+    snprintf(message, sizeof(message), "%s: the scalar zeros are 0, 0.0 and null; void has none", name);
+    CHECK(scalars[0] && scalars[1] && scalars[2] && anvil_value_get_type(scalars[0]) == i32 && !anvil_const_zero(ctx, anvil_type_void(ctx)), message);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    bool hlasm = arch == ANVIL_ARCH_S370 || arch == ANVIL_ARCH_S370_XA || arch == ANVIL_ARCH_S390 || arch == ANVIL_ARCH_ZARCH;
+    snprintf(message, sizeof(message), "%s: a zero member is emitted as zero bytes", name);
+    CHECK(built && strstr(assembly, hlasm ? "DC    100X'00'" : "\t.zero 100\n"), message);
+    if (!hlasm) {
+        const char *zeroed_label = built ? strstr(assembly, "zeroed:") : NULL;
+        const char *bss = built ? strstr(assembly, ".bss") : NULL;
+        snprintf(message, sizeof(message), "%s: a wholly zero global is zero-filled storage (.bss)", name);
+        CHECK(zeroed_label && bss && bss < zeroed_label, message);
+    }
+    if (!built)
+        fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* A function `name` branching from its entry to blocks `first` and `second`. */
+static bool branch_function(anvil_ctx_t *ctx, anvil_module_t *module, const char *name, const char *first, const char *second)
+{
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_func_t *func = anvil_func_create(module, name, anvil_type_func(ctx, i32, &i32, 1, false), ANVIL_LINK_EXTERNAL);
+    if (!func)
+        return false;
+    anvil_block_t *one = anvil_block_create(func, first), *two = anvil_block_create(func, second);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_build_br_cond(ctx, anvil_build_cmp_gt(ctx, anvil_func_get_param(func, 0), anvil_const_i32(ctx, 0), "positive"), one, two);
+    anvil_set_insert_point(ctx, one);
+    anvil_build_ret(ctx, anvil_const_i32(ctx, 1));
+    anvil_set_insert_point(ctx, two);
+    anvil_build_ret(ctx, anvil_const_i32(ctx, 2));
+    return true;
+}
+
+/* A function `name` returning the address of a string constant (a string
+ * literal of its own in the assembly). */
+static bool string_function(anvil_ctx_t *ctx, anvil_module_t *module, const char *name)
+{
+    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+    anvil_func_t *func = anvil_func_create(module, name, anvil_type_func(ctx, pointer, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    if (!func)
+        return false;
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    return anvil_build_ret(ctx, anvil_const_string(ctx, name)) != NULL;
+}
+
+/* Every label defined in `assembly` (a name and ':' at the start of a line)
+ * is made of symbol characters and defined once; GNU as's numeric local
+ * labels ("0:"), which may repeat, aside. */
+static bool labels_distinct(const char *assembly)
+{
+    const char *labels[256];
+    size_t lengths[256], count = 0;
+    for (const char *line = assembly; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+        size_t length = 0;
+        while ((line[length] >= 'a' && line[length] <= 'z') || (line[length] >= 'A' && line[length] <= 'Z') ||
+               (line[length] >= '0' && line[length] <= '9') || line[length] == '_' || line[length] == '.' || line[length] == '$')
+            length++;
+        size_t digits = 0;
+        while (digits < length && line[digits] >= '0' && line[digits] <= '9')
+            digits++;
+        if (length == 0 || line[length] != ':' || digits == length)
+            continue;
+        for (size_t i = 0; i < count; i++)
+            if (lengths[i] == length && strncmp(labels[i], line, length) == 0)
+                return false;
+        if (count == sizeof(labels) / sizeof(labels[0]))
+            return false;
+        labels[count] = line;
+        lengths[count++] = length;
+    }
+    return count > 0;
+}
+
+static size_t count_block_labels(const char *text, const char *function, const char *block)
+{
+    size_t count = 0;
+    for (const char *at = text; at && (at = find_block_label(at, function, block)) != NULL; at++)
+        count++;
+    return count;
+}
+
+/* Names: a function or global name must be an assembler symbol; block names
+ * may hold any character, and their labels stay distinct within a function
+ * ("a-b" and "a_b") and across functions (`g` block `read_done` and `g_read`
+ * block `done`, which a label of function name, block name and index alone
+ * would merge when the indexes agree), and so do the string literals of
+ * functions `s.t` and `s_t`. */
+static void test_labels(anvil_arch_t arch, anvil_abi_t abi, const char *name)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    if (abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(ctx, abi) != ANVIL_OK) {
+        CHECK(false, name);
+        anvil_ctx_destroy(ctx);
+        return;
+    }
+    anvil_module_t *module = anvil_module_create(ctx, "labels");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *type = anvil_type_func(ctx, i32, &i32, 1, false);
+    char message[160];
+    static const char *const invalid[] = {"bad-name", "$dollar", ".dot", "9digit", ""};
+    bool refused = true;
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+        refused &= !anvil_func_create(module, invalid[i], type, ANVIL_LINK_EXTERNAL) && !anvil_func_declare(module, invalid[i], type) &&
+                   !anvil_module_add_global(module, invalid[i], i32, ANVIL_LINK_EXTERNAL);
+    snprintf(message, sizeof(message), "%s: a function or global name that is not an assembler symbol is refused", name);
+    CHECK(refused, message);
+    bool made = branch_function(ctx, module, "f", "a-b", "a_b") && branch_function(ctx, module, "g", "read_done", "x") &&
+                branch_function(ctx, module, "g_read", "done", "x") && string_function(ctx, module, "s.t") && string_function(ctx, module, "s_t");
+    char *assembly = NULL;
+    size_t length = 0;
+    bool built = made && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    snprintf(message, sizeof(message), "%s: block labels are distinct symbols across the module", name);
+    CHECK(built && labels_distinct(assembly) && count_block_labels(assembly, "f", "a_b") == 2 &&
+              count_block_labels(assembly, "g", "read_done") == 1 && count_block_labels(assembly, "g_read", "done") == 1,
+          message);
+    if (!built)
+        fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     static const struct {
         anvil_arch_t arch;
         const char *name;
     } all[] = {{ANVIL_ARCH_X86_64, "x86-64"}, {ANVIL_ARCH_X86, "i386"},      {ANVIL_ARCH_ARM64, "ARM64"},   {ANVIL_ARCH_PPC32, "ppc32"},
-               {ANVIL_ARCH_PPC64, "ppc64"},   {ANVIL_ARCH_PPC64LE, "ppc64le"}, {ANVIL_ARCH_S370, "S/370"},   {ANVIL_ARCH_S390, "S/390"},
+               {ANVIL_ARCH_PPC64, "ppc64"},   {ANVIL_ARCH_PPC64LE, "ppc64le"}, {ANVIL_ARCH_S370, "S/370"},   {ANVIL_ARCH_S370_XA, "S/370-XA"}, {ANVIL_ARCH_S390, "S/390"},
                {ANVIL_ARCH_ZARCH, "z/Architecture"}};
-    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
         test_unsigned_bytes(all[i].arch, all[i].name);
+        test_zero_constants(all[i].arch, all[i].name);
+        if (all[i].arch != ANVIL_ARCH_S370 && all[i].arch != ANVIL_ARCH_S370_XA && all[i].arch != ANVIL_ARCH_S390 && all[i].arch != ANVIL_ARCH_ZARCH)
+            test_labels(all[i].arch, ANVIL_ABI_DEFAULT, all[i].name);
+    }
+    test_labels(ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, "x86-64 Win64");
+    test_labels(ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, "x86-64 Darwin");
+    test_labels(ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, "ARM64 Darwin");
     test_target(ANVIL_ARCH_X86_64, "x86-64");
     test_target(ANVIL_ARCH_X86, "i386");
     test_target(ANVIL_ARCH_ARM64, "ARM64");

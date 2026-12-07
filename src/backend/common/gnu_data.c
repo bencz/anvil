@@ -198,6 +198,8 @@ bool anvil_gnu_emit_constant(anvil_strbuf_t *out, const anvil_type_t *type, cons
     }
     case ANVIL_VAL_CONST_NULL:
         return type->kind == ANVIL_TYPE_PTR && type->size == pointer_size && anvil_gnu_emit_zero(out, pointer_size);
+    case ANVIL_VAL_CONST_ZERO:
+        return anvil_gnu_emit_zero(out, type->size);
     case ANVIL_VAL_CONST_SYMBOL_ADDR:
     case ANVIL_VAL_CONST_GEP:
         return type->size == pointer_size && anvil_gnu_emit_reloc(out, value, pointer_size, symbol_prefix, format_symbol, format_user);
@@ -320,7 +322,9 @@ bool anvil_gnu_emit_globals(anvil_strbuf_t *out, const anvil_module_t *mod, cons
         }
         const char *wanted = global->data.global.is_constant
                                  ? (gnu_constant_needs_relocation(global->data.global.init) ? format->relro_section : format->rodata_section)
-                                 : (!global->data.global.init && format->plain_bss ? format->bss_section : format->data_section);
+                                 : ((!global->data.global.init || global->data.global.init->kind == ANVIL_VAL_CONST_ZERO) && format->plain_bss
+                                        ? format->bss_section
+                                        : format->data_section);
         if (section != wanted) {
             anvil_strbuf_append(out, wanted);
             section = wanted;

@@ -1419,6 +1419,7 @@ ANVIL IR values can be one of several kinds:
 | `ANVIL_VAL_CONST_NULL` | Null pointer | `null` |
 | `ANVIL_VAL_CONST_STRING` | String constant | `"hello"` |
 | `ANVIL_VAL_CONST_ARRAY` | Array constant | `[1, 2, 3]` |
+| `ANVIL_VAL_CONST_ZERO` | Array or record of zero bytes (`anvil_const_zero`) | `zeroinitializer` |
 | `ANVIL_VAL_GLOBAL` | Global variable | `@counter` |
 | `ANVIL_VAL_FUNC` | Function reference | `@factorial` |
 | `ANVIL_VAL_PARAM` | Function parameter | `%arg0` |

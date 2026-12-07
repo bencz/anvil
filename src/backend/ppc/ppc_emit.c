@@ -327,23 +327,16 @@ static void ppc_emit_base_offset_access(ppc_mir_emit_t *emit, const char *op, co
 
 static bool ppc_emit_label(ppc_mir_emit_t *emit, anvil_mir_block_t block)
 {
-    anvil_mir_block_info_t info;
-    if (!anvil_mir_get_block_info(emit->mir, block, &info))
+    if (!anvil_obj_emit_block_label(&emit->code, anvil_obj_format_elf.local_label_prefix, emit->mir, block))
         return false;
-    const char *name = info.name && info.name[0] ? info.name : "block";
-    anvil_strbuf_appendf(&emit->code, ".L%s_%s:\n", anvil_mir_func_name(emit->mir), name);
+    anvil_strbuf_append(&emit->code, ":\n");
     return true;
 }
 
 static bool ppc_emit_branch_target(ppc_mir_emit_t *emit, anvil_mir_block_t block)
 {
     block = anvil_mir_layout_target(&emit->layout, block);
-    anvil_mir_block_info_t info;
-    if (!anvil_mir_get_block_info(emit->mir, block, &info))
-        return false;
-    const char *name = info.name && info.name[0] ? info.name : "block";
-    anvil_strbuf_appendf(&emit->code, ".L%s_%s", anvil_mir_func_name(emit->mir), name);
-    return true;
+    return anvil_obj_emit_block_label(&emit->code, anvil_obj_format_elf.local_label_prefix, emit->mir, block);
 }
 
 /* Integer <-> floating conversions the CPU performs inline (64-bit

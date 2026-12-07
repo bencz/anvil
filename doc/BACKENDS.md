@@ -194,7 +194,15 @@ at most the object format's (`anvil_obj_format_t.max_alignment`), and
 HLASM at most a doubleword (`SYSTEMZ_HLASM_MAX_DATA_ALIGN`: `DS 0D`).  The IR-to-MIR operation tables
 (`anvil_ir_binary_op`, `anvil_ir_unary_op`, `anvil_ir_cast_op`,
 `anvil_ir_compare_op`) and a call's direct target (`anvil_ir_call_symbol`,
-`anvil_ir_call_type`) are shared too.
+`anvil_ir_call_type`) are shared too. Block labels have one rule
+(`anvil_obj_emit_block_label`, x86, ARM64 and PowerPC): the format's local
+prefix, `.`, the function name's length and the name, `_`, the block name
+made of symbol characters, `_` and the block index; a MachineIR string
+literal's label (`anvil_mir_add_string_literal`) is `.L.`, the length and
+the name, `_str.` and its index. The length makes both unique across the
+module; a digit after `.L.` sets them apart from the printers' other local
+labels (`.L<function>_...`, ELFv1's `.L.<function>`, the data string pool
+`.Lanvil_global_string_N`). SystemZ numbers its labels.
 
 **Lowering maps.** `src/backend/common/lower_map.c` is the one table every
 lowerer keeps of what it made of each IR value or block: a value's virtual

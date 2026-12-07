@@ -242,6 +242,10 @@ void anvil_dump_value(FILE *out, anvil_value_t *val)
             fprintf(out, "\"");
             break;
             
+        case ANVIL_VAL_CONST_ZERO:
+            fprintf(out, "zeroinitializer");
+            break;
+
         case ANVIL_VAL_CONST_ARRAY:
             fprintf(out, "[array %zu elems]",
                     val->data.aggregate.num_elements);

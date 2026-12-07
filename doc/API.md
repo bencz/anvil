@@ -636,6 +636,13 @@ Creates a new function. If a compatible external declaration already exists,
 its parameters, entry block and body are materialized in place and the same
 function/symbol identity is returned. Duplicate definitions are rejected.
 
+Function and global names (definitions and declarations) are assembler
+symbols: `[A-Za-z_][A-Za-z0-9_.$]*`; the constructors return NULL with
+`ANVIL_ERR_INVALID_ARG` for any other name. A front end whose names hold
+other characters maps them itself. Block names may hold any character: the
+printers' labels replace the others and add the block's index, so every
+label is unique.
+
 **Parameters:**
 - `mod`: Parent module
 - `name`: Function name
@@ -1339,6 +1346,7 @@ anvil_value_t *anvil_const_u64(anvil_ctx_t *ctx, uint64_t val);
 anvil_value_t *anvil_const_f32(anvil_ctx_t *ctx, float val);
 anvil_value_t *anvil_const_f64(anvil_ctx_t *ctx, double val);
 anvil_value_t *anvil_const_null(anvil_ctx_t *ctx, anvil_type_t *ptr_type);
+anvil_value_t *anvil_const_zero(anvil_ctx_t *ctx, anvil_type_t *type);
 anvil_value_t *anvil_const_string(anvil_ctx_t *ctx, const char *str);
 anvil_value_t *anvil_const_string_of(anvil_ctx_t *ctx, anvil_type_t *byte_type, const char *str);
 anvil_value_t *anvil_const_array(anvil_ctx_t *ctx, anvil_type_t *elem_type,
@@ -1351,6 +1359,13 @@ anvil_value_t *anvil_const_gep(anvil_value_t *base,
                                 anvil_value_t **indices,
                                 size_t num_indices);
 ```
+
+`anvil_const_zero` is the zero of a sized scalar, pointer, decimal, array
+or record type (vector types have no constants): `0`, `0.0`, the null
+pointer or a decimal `0` for a scalar, and for an array or record one
+constant of zero bytes (an initializer, or a member of one), which the
+printers emit as zero fill (`.zero`, or `.bss` for a global it initializes
+whole; `DC nX'00'` in HLASM) instead of one constant per element.
 
 A string constant is a pointer to its NUL-terminated bytes: `i8` from
 `anvil_const_string`, `i8` or `u8` from `anvil_const_string_of` (a
@@ -1385,7 +1400,8 @@ anvil_value_t *anvil_module_add_global(anvil_module_t *mod, const char *name,
 ```
 
 Creates a global definition in the module. A preceding compatible extern
-declaration is promoted in place; duplicate definitions are rejected.
+declaration is promoted in place; duplicate definitions are rejected. A
+definition without an initializer is zero-filled on every target.
 
 Use `anvil_module_declare_global(mod, name, type, linkage)` for an explicit
 declaration with external, internal, weak, or common linkage. Repeated

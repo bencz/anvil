@@ -1,0 +1,3 @@
+# Runs that fail because of open ANVIL defects (see docs/MAPPING.md, "ANVIL
+# limitations met"); tests/run_tests.sh reports them as XFAIL.
+# arch    opt  test          reason

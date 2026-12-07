@@ -510,6 +510,20 @@ static inline int anvil_opt_replace_uses_in_func(anvil_func_t *func,
 }
 
 anvil_func_t **anvil_opt_call_order(anvil_module_t *module);
+/* Sets each function's call_cycle: a member of a cycle of direct calls (a
+ * strongly connected component of more than one function, or one calling
+ * itself) or not; false when it cannot allocate.  Inlining adds no path
+ * between functions, so the marks hold while it runs; a pass of the same
+ * run that turns an indirect call direct (a constant function pointer
+ * folded) may close a cycle the marks miss, and the inliner then expands
+ * it until its size limit, once: the next run marks it.
+ * anvil_opt_call_cycles_clear resets the marks to unknown. */
+bool anvil_opt_call_cycles(anvil_module_t *module);
+void anvil_opt_call_cycles_clear(anvil_module_t *module);
+/* Sets `*reaches` to whether `from` calls `to`, directly or through other
+ * direct calls (`from` == `to`: whether it lies on a cycle); false when the
+ * analysis cannot allocate. */
+bool anvil_opt_calls_reach(const anvil_func_t *from, const anvil_func_t *to, bool *reaches);
 /* Whether `value` (an initializer, or a part of one) names `target`. */
 bool anvil_opt_initializer_names(const anvil_value_t *value, const anvil_value_t *target);
 /* Whether every reference to `func` in the module is the callee of a direct

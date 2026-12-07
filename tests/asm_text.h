@@ -3,6 +3,7 @@
 #define ANVIL_TESTS_ASM_TEXT_H
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 
 /* Whether a line of `text` starts with `start` and holds `holding` (NULL:
@@ -21,6 +22,29 @@ static inline bool has_line(const char *text, const char *start, const char *hol
                 return true;
     }
     return false;
+}
+
+/* The definition of the label of block `block` in function `function`
+ * (anvil_obj_emit_block_label, a local prefix "L" or ".L"): the label, ':'
+ * at the start of a line; NULL when absent. */
+static inline const char *find_block_label(const char *text, const char *function, const char *block)
+{
+    char name[256];
+    snprintf(name, sizeof(name), "L.%zu%s_%s", strlen(function), function, block);
+    size_t length = strlen(name);
+    for (const char *at = text; at && (at = strstr(at, name)) != NULL; at += length) {
+        const char *line = at != text && at[-1] == '.' ? at - 1 : at;
+        if (line != text && line[-1] != '\n')
+            continue;
+        const char *digit = at + length;
+        if (*digit++ != '_' || *digit < '0' || *digit > '9')
+            continue;
+        while (*digit >= '0' && *digit <= '9')
+            digit++;
+        if (*digit == ':')
+            return at;
+    }
+    return NULL;
 }
 
 #endif

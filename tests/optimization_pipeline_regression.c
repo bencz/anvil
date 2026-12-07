@@ -730,17 +730,18 @@ static void test_bit_facts(anvil_arch_t arch)
           "a sign known zero makes sar, sdiv and smod unsigned; a redundant mask and a round trip through a narrow type go");
 
     /* t[x & 3] & 15 for a read-only table t: with every element below 16
-     * the load has no bits above 3 and the mask goes; a table holding 16, or
-     * one that may be written, keeps it. */
+     * the load has no bits above 3 and the mask goes, and a table of zeros
+     * (anvil_const_zero) reads 0; a table holding 16, or one that may be
+     * written, keeps the mask. */
     anvil_type_t *u16 = anvil_type_u16(ctx), *table_type = anvil_type_array(ctx, u16, 4);
-    for (int variant = 0; variant < 3; variant++)
+    for (int variant = 0; variant < 4; variant++)
     {
-        static const char *const names[] = { "nibbles", "wider", "writable" };
+        static const char *const names[] = { "nibbles", "wider", "writable", "zeros" };
         anvil_value_t *elements[4];
         for (int k = 0; k < 4; k++)
             elements[k] = anvil_const_u16(ctx, (uint16_t)(variant == 1 && k == 3 ? 16 : 2 * k + 1));
         anvil_value_t *table = anvil_module_add_global(module, names[variant], table_type, ANVIL_LINK_INTERNAL);
-        anvil_global_set_initializer(table, anvil_const_array(ctx, u16, elements, 4));
+        anvil_global_set_initializer(table, variant == 3 ? anvil_const_zero(ctx, table_type) : anvil_const_array(ctx, u16, elements, 4));
         anvil_global_set_constant(table, variant != 2);
         char reader_name[32];
         snprintf(reader_name, sizeof(reader_name), "read_%s", names[variant]);
@@ -751,8 +752,11 @@ static void test_bit_facts(anvil_arch_t arch)
         anvil_build_ret(ctx, anvil_build_and(ctx, entry, anvil_const_u16(ctx, 15), "low"));
         bool folded = anvil_pass_known_bits(reader) == ANVIL_PASS_RUN_CHANGED;
         anvil_pass_dce(reader);
-        check(folded == (variant == 0) && count_opcode(reader, ANVIL_OP_AND) == (variant == 0 ? 1u : 2u),
-              variant == 0 ? "a load from a read-only table of nibbles needs no mask" : "a wider or writable table keeps the mask");
+        if (variant == 3)
+            check(folded && count_opcode(reader, ANVIL_OP_AND) <= 1u, "a load from a read-only table of zeros needs no mask");
+        else
+            check(folded == (variant == 0) && count_opcode(reader, ANVIL_OP_AND) == (variant == 0 ? 1u : 2u),
+                  variant == 0 ? "a load from a read-only table of nibbles needs no mask" : "a wider or writable table keeps the mask");
     }
 
     char error[256] = { 0 };

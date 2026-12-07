@@ -6,6 +6,8 @@
 #include <anvil/anvil_arm64_mir.h>
 #include <anvil/anvil_machine.h>
 
+#include "asm_text.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1385,13 +1387,13 @@ static void test_arm64_emits_allocated_mir_with_integer_fp_memory_call_and_cfg(v
                        "MIR assembly should declare global function");
         check_contains(asm_text, "mir_emit_full:\n",
                        "MIR assembly should emit function label");
-        check_contains(asm_text, ".Lmir_emit_full_entry:\n",
+        CHECK(find_block_label(asm_text, "mir_emit_full", "entry") != NULL,
                        "MIR assembly should emit entry label");
-        check_contains(asm_text, ".Lmir_emit_full_then:\n",
+        CHECK(find_block_label(asm_text, "mir_emit_full", "then") != NULL,
                        "MIR assembly should emit then label");
-        check_contains(asm_text, ".Lmir_emit_full_else:\n",
+        CHECK(find_block_label(asm_text, "mir_emit_full", "else") != NULL,
                        "MIR assembly should emit else label");
-        check_contains(asm_text, ".Lmir_emit_full_exit:\n",
+        CHECK(find_block_label(asm_text, "mir_emit_full", "exit") != NULL,
                        "MIR assembly should emit exit label");
         check_contains(asm_text, "\tstp x29, x30, [sp, #-16]!\n",
                        "MIR call function should save frame pointer and link register");

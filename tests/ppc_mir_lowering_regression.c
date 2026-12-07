@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "asm_text.h"
+
 static int failures = 0;
 
 #define CHECK(cond, msg) do { \
@@ -1279,14 +1281,14 @@ static void test_ppc_emits_interleaved_block_ownership_correctly(void)
     CHECK(anvil_ppc_emit_mir(mir, ANVIL_PPC_VARIANT_PPC32, &text, &len),
           "interleaved PPC MIR should emit");
     if (text) {
-        const char *entry_label = strstr(text, ".Lppc_interleaved_entry:");
+        const char *entry_label = find_block_label(text, "ppc_interleaved", "entry");
         /* "then" follows the entry block: the branch may take the inverse
          * condition to "else" and fall through. */
         const char *branch = entry_label ? strstr(entry_label, "\tbne ") : NULL;
         const char *inverse = entry_label ? strstr(entry_label, "\tbeq ") : NULL;
         if (!branch || (inverse && inverse < branch))
             branch = inverse;
-        const char *then_label = strstr(text, ".Lppc_interleaved_then:");
+        const char *then_label = find_block_label(text, "ppc_interleaved", "then");
         CHECK(entry_label && branch && then_label &&
               entry_label < branch && branch < then_label,
               "PPC emitter must select instructions by block, not a false contiguous range");

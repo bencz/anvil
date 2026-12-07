@@ -1,231 +1,190 @@
-// This file is part of cobcy, a COBOL-to-C compiler.
-//
-// Copyright (C) 1995-2008 by Mike Sharov <msharov@users.sourceforge.net>
-// This file is free software, distributed under the MIT License.
+/* Relative and indexed files are dBASE III data files: a 32-byte header, one
+ * 32-byte descriptor per field, a 0x0D terminator, then fixed-length
+ * records, each a status byte (' ' live, '*' deleted) and the fields' text.
+ * Every multi-byte number is little-endian, written byte by byte, so the
+ * files are the same on every host. */
+#include "cob_internal.h"
 
-#include "cobfunc.h"
-#include <time.h>
-#include <sys/types.h>
+enum {
+    DBF_VERSION = 0x03,
+    DBF_VERSION_MEMO = 0x83,
+    DBF_HEADER_END = 0x0D,
+    DBF_YEAR_BASE = 1900,
+    DBF_MAX_FIELD_LENGTH = 255
+};
 
-//----------------------------------------------------------------------
-
-static void DBF_SetToday (DBF_Header* head);
-static int DBF_ReadHeader (DBF_FILE* dfd);
-static void DBF_WriteHeader (DBF_FILE* dfd);
-
-//----------------------------------------------------------------------
-
-/// Opens database in \p filename in given \p mode.
-DBF_FILE* DBF_Open (const char* filename, const char* mode)
+void cob_dbf_encode_header(unsigned char *out, uint32_t records, unsigned fields, uint16_t record_length,
+                           int year, int month, int day)
 {
-    DBF_FILE* fp = _AllocateBytes (sizeof(DBF_FILE));
-    snprintf (fp->Filename, sizeof(fp->Filename), "%s", filename);
-    snprintf (fp->OpenMode, sizeof(fp->OpenMode), "%s", mode);
-    if ((fp->DataDesc = fopen (filename, mode)) && !DBF_ReadHeader (fp))
-	DBF_SeekToFirst (fp);
-    else {
-	fprintf (stderr, "DBF: Could not open '%s'!\n", filename);
-	DBF_Close (fp);
-	fp = NULL;
+    cob_fill(out, 0, COB_DBF_HEADER_SIZE);
+    out[0] = DBF_VERSION;
+    out[1] = (unsigned char)(year - DBF_YEAR_BASE);
+    out[2] = (unsigned char)month;
+    out[3] = (unsigned char)day;
+    cob_put_le32(out + 4, records);
+    cob_put_le16(out + 8, (uint16_t)(COB_DBF_HEADER_SIZE + fields * COB_DBF_FIELD_SIZE + 1));
+    cob_put_le16(out + 10, record_length);
+}
+
+static const char *next_token(const char *text, const char **start, size_t *length)
+{
+    while (*text == ' ')
+        text++;
+    *start = text;
+    while (*text && *text != ' ')
+        text++;
+    *length = (size_t)(text - *start);
+    return text;
+}
+
+static bool token_number(const char *token, size_t length, unsigned *value)
+{
+    if (length == 0)
+        return false;
+    *value = 0;
+    for (size_t i = 0; i < length; i++) {
+        if (token[i] < '0' || token[i] > '9' || *value > 100000)
+            return false;
+        *value = *value * 10 + (unsigned)(token[i] - '0');
     }
-    return fp;
+    return true;
 }
 
-/// Creates a new database in \p filename with \p nFields described in \p Fields.
-DBF_FILE* DBF_Create (const char* filename, uint16_t nFields, DBF_Field* Fields)
+int cob_dbf_encode_fields(unsigned char *out, const char *signature, uint32_t *record_length)
 {
-    DBF_FILE* fp = _AllocateBytes (sizeof(DBF_FILE));
-    snprintf (fp->Filename, sizeof(fp->Filename), "%s", filename);
-    strcpy (fp->OpenMode, "wb");
-    fp->nFields = nFields;
-    fp->Fields = Fields;
-    fp->Header.Version = '\x03';			// dBASE IV, no memo field
-    fp->Header.nRecords = 0;
-    fp->Header.HeaderLength = 32 + nFields * 32;	// Field descriptions take up 32 bytes each, and everything else is 32 bytes together
-    fp->Header.RecordLength = 0;
-    for (unsigned i = 0; i < nFields; ++i)
-	fp->Header.RecordLength += Fields[i].FieldLength;
-    ++fp->Header.RecordLength;	// for reserved byte at the end
-
-    // All header info is now set, create the actual file
-    if ((fp->DataDesc = fopen (fp->Filename, fp->OpenMode)))
-	DBF_WriteHeader (fp);
-    else {
-	fprintf (stderr, "DBF: Could not open '%s' for writing!\n", filename);
-	DBF_Close (fp);
-	fp = NULL;
+    int fields = 0;
+    uint32_t length = 1;
+    const char *cursor = signature;
+    for (;;) {
+        const char *name;
+        size_t name_length;
+        cursor = next_token(cursor, &name, &name_length);
+        if (name_length == 0)
+            break;
+        const char *type;
+        const char *size;
+        const char *decimals;
+        size_t type_length;
+        size_t size_length;
+        size_t decimals_length;
+        cursor = next_token(cursor, &type, &type_length);
+        cursor = next_token(cursor, &size, &size_length);
+        cursor = next_token(cursor, &decimals, &decimals_length);
+        unsigned field_length;
+        unsigned field_decimals;
+        if (type_length != 1 || (*type != 'C' && *type != 'N') || !token_number(size, size_length, &field_length) ||
+            field_length == 0 || field_length > DBF_MAX_FIELD_LENGTH ||
+            !token_number(decimals, decimals_length, &field_decimals) || field_decimals > field_length)
+            return -1;
+        if (out) {
+            unsigned char *descriptor = out + (size_t)fields * COB_DBF_FIELD_SIZE;
+            cob_fill(descriptor, 0, COB_DBF_FIELD_SIZE);
+            size_t copied = name_length < COB_DBF_FIELD_NAME - 1 ? name_length : COB_DBF_FIELD_NAME - 1;
+            cob_copy(descriptor, name, copied);
+            descriptor[COB_DBF_FIELD_NAME] = (unsigned char)*type;
+            descriptor[16] = (unsigned char)field_length;
+            descriptor[17] = (unsigned char)field_decimals;
+        }
+        length += field_length;
+        fields++;
     }
-    return fp;
+    if (length > UINT16_MAX)
+        return -1;
+    *record_length = length;
+    return fields;
 }
 
-/// Sets the header access date to today.
-static void DBF_SetToday (DBF_Header* h)
+static bool write_all(int fd, const void *data, size_t size)
 {
-    time_t today = time (NULL);
-    const struct tm* todate = localtime (&today);
-    h->Date.Year = todate->tm_year;
-    h->Date.Month = todate->tm_mon;
-    h->Date.Day = todate->tm_mday;
+    return cob_os_write(fd, data, size) == (int64_t)size;
 }
 
-/// Writes the header to \p dfd.
-static void DBF_WriteHeader (DBF_FILE* dfd)
+static bool read_all(int fd, void *data, size_t size)
 {
-    DBF_SetToday (&dfd->Header);
-    fseek (dfd->DataDesc, 0, SEEK_SET);
+    return cob_os_read(fd, data, size) == (int64_t)size;
+}
 
-    // First, the static data.
-    fwrite (&dfd->Header, 1, sizeof(dfd->Header), dfd->DataDesc);
+static bool write_header(cob_dbf *dbf, unsigned fields)
+{
+    cob_os_time now;
+    cob_os_local_time(&now);
+    unsigned char header[COB_DBF_HEADER_SIZE];
+    cob_dbf_encode_header(header, dbf->records, fields, dbf->record_length, now.year, now.month, now.day);
+    return cob_os_seek(dbf->fd, 0, COB_OS_SEEK_SET) == 0 && write_all(dbf->fd, header, sizeof header);
+}
 
-    // Reserved 20 zero bytes
-    static const char zeroes[20] = {};
-    fwrite (zeroes, 1, 20, dfd->DataDesc);
+bool cob_dbf_create(cob_dbf *dbf, const char *name, const char *signature)
+{
+    uint32_t record_length;
+    int fields = cob_dbf_encode_fields(NULL, signature, &record_length);
+    if (fields <= 0)
+        return false;
+    size_t descriptors_size = (size_t)fields * COB_DBF_FIELD_SIZE;
+    unsigned char *descriptors = cob_alloc(descriptors_size + 1);
+    cob_dbf_encode_fields(descriptors, signature, &record_length);
+    descriptors[descriptors_size] = DBF_HEADER_END;
 
-    // Now at 0x20 in the file, start writing fields.
-    const unsigned nFields = (dfd->Header.HeaderLength / 32) - 1;
-    for (unsigned i = 0; i < nFields; ++i) {
-	fwrite (&dfd->Fields[i], 1, 18, dfd->DataDesc);
-	fwrite (zeroes, 1, 14, dfd->DataDesc);	// Reserved 14 zeroes
+    dbf->fd = cob_os_open(name, COB_OS_READ | COB_OS_WRITE | COB_OS_CREATE | COB_OS_TRUNCATE);
+    dbf->records = 0;
+    dbf->record_length = (uint16_t)record_length;
+    dbf->header_length = (uint16_t)(COB_DBF_HEADER_SIZE + descriptors_size + 1);
+    bool ok = dbf->fd >= 0 && write_header(dbf, (unsigned)fields) && write_all(dbf->fd, descriptors, descriptors_size + 1);
+    cob_os_free(descriptors);
+    if (!ok && dbf->fd >= 0) {
+        cob_os_close(dbf->fd);
+        dbf->fd = -1;
     }
-
-    fputc (HEADER_END_CHAR, dfd->DataDesc);
+    return ok;
 }
 
-/// Reads the header into \p dfd.
-static int DBF_ReadHeader (DBF_FILE* dfd)
+bool cob_dbf_open(cob_dbf *dbf, const char *name, bool writable)
 {
-    fseek (dfd->DataDesc, 0, SEEK_SET);
-    // First, the static data.
-    fread (&dfd->Header, 1, sizeof(dfd->Header), dfd->DataDesc);
-    if (dfd->Header.Version != 0x03 && dfd->Header.Version != 0x83)
-	return 1;	// incompatible version
-    fseek (dfd->DataDesc, 20, SEEK_CUR); // skip 20 reserved bytes
-
-    // Now at 0x20 in the file, the fields.
-    dfd->nFields = (dfd->Header.HeaderLength / 32) - 1;
-    dfd->Fields = _ReallocateBytes (dfd->Fields, sizeof(DBF_Field) * dfd->nFields);
-    for (unsigned i = 0; i < dfd->nFields; ++i) {
-	fread (&dfd->Fields[i], 1, 18, dfd->DataDesc);
-	fseek (dfd->DataDesc, 14, SEEK_CUR); // skip 14 reserved bytes
-	if (feof (dfd->DataDesc))
-	    return 2;	// premature end of file
+    dbf->fd = cob_os_open(name, writable ? COB_OS_READ | COB_OS_WRITE : COB_OS_READ);
+    if (dbf->fd < 0)
+        return false;
+    unsigned char header[COB_DBF_HEADER_SIZE];
+    if (!read_all(dbf->fd, header, sizeof header) || (header[0] != DBF_VERSION && header[0] != DBF_VERSION_MEMO)) {
+        cob_os_close(dbf->fd);
+        dbf->fd = -1;
+        return false;
     }
-    if (HEADER_END_CHAR != fgetc (dfd->DataDesc))
-	return 3;	// header not terminated
-    return 0;
-}
-
-/// Seeks to \p record index in \p fp.
-void DBF_SeekToRecord (DBF_FILE* fp, uint32_t record)
-{
-    // First 1 is for end of header, second is for first char of record, reserved for internal use.
-    int whence = SEEK_END;
-    off_t offset = 0; // point to end of file to flag errors
-    if (record < fp->Header.nRecords) {
-	offset = fp->Header.HeaderLength + 1 + record * fp->Header.RecordLength;
-	whence = SEEK_SET;
+    dbf->records = cob_get_le32(header + 4);
+    dbf->header_length = cob_get_le16(header + 8);
+    dbf->record_length = cob_get_le16(header + 10);
+    if (dbf->header_length <= COB_DBF_HEADER_SIZE || dbf->record_length == 0) {
+        cob_dbf_close(dbf);
+        return false;
     }
-    fseek (fp->DataDesc, offset, whence);
+    return true;
 }
 
-/// Seeks to the next record start in \p fp.
-void DBF_SeekToNext (DBF_FILE* fp)
+static int64_t record_offset(const cob_dbf *dbf, uint32_t index)
 {
-    off_t fpos = ftell (fp->DataDesc);
-    uint32_t record = (fpos - (fp->Header.HeaderLength + 1)) / fp->Header.RecordLength;
-    DBF_SeekToRecord (fp, record + 1);
+    return (int64_t)dbf->header_length + (int64_t)index * dbf->record_length;
 }
 
-/// Seeks to the first record in the database.
-void DBF_SeekToFirst (DBF_FILE* fp)
+bool cob_dbf_read(cob_dbf *dbf, uint32_t index, unsigned char *record)
 {
-    DBF_SeekToRecord (fp, 0);
+    return index < dbf->records && cob_os_seek(dbf->fd, record_offset(dbf, index), COB_OS_SEEK_SET) >= 0 &&
+           read_all(dbf->fd, record, dbf->record_length);
 }
 
-/// Seeks to the last record in the database.
-void DBF_SeekToLast (DBF_FILE* fp)
+bool cob_dbf_write(cob_dbf *dbf, uint32_t index, const unsigned char *record)
 {
-    DBF_SeekToRecord (fp, fp->Header.nRecords - 1);
+    if (index > dbf->records || cob_os_seek(dbf->fd, record_offset(dbf, index), COB_OS_SEEK_SET) < 0 ||
+        !write_all(dbf->fd, record, dbf->record_length))
+        return false;
+    if (index < dbf->records)
+        return true;
+    dbf->records++;
+    unsigned char count[4];
+    cob_put_le32(count, dbf->records);
+    return cob_os_seek(dbf->fd, 4, COB_OS_SEEK_SET) == 4 && write_all(dbf->fd, count, sizeof count);
 }
 
-/// This will append a blank record and point fp to it.
-void DBF_AppendRecord (DBF_FILE* fp)
+void cob_dbf_close(cob_dbf *dbf)
 {
-    // Go to the end of the file and write a new record filled with zeroes
-    fseek (fp->DataDesc, 0, SEEK_END);
-    fputc (' ', fp->DataDesc);	// ' ' status indicates used record
-    for (unsigned i = 0; i < fp->Header.RecordLength; ++i)
-	fputc (0, fp->DataDesc);	// write zeroed record
-
-    // Increment number of records
-    ++fp->Header.nRecords;
-    fseek (fp->DataDesc, 0x04, SEEK_SET);
-    fwrite (&fp->Header.nRecords, 1, sizeof(fp->Header.nRecords), fp->DataDesc);
-
-    // Finally, position file pointer at the beginning of this record
-    DBF_SeekToLast (fp);
-}
-
-/// Writes record \p data.
-void DBF_RewriteRecord (DBF_FILE* fp, const void* data)
-{
-    fwrite (data, 1, fp->Header.RecordLength, fp->DataDesc);
-}
-
-/// Reads record \p data.
-void DBF_ReadRecord (DBF_FILE* fp, void* data)
-{
-    fread (data, 1, fp->Header.RecordLength, fp->DataDesc);
-}
-
-/// Deletes current record.
-void DBF_DeleteRecord (DBF_FILE* fp)
-{
-    // Pointing to start of data, so move back 1 to the status char
-    fseek (fp->DataDesc, -1, SEEK_CUR);
-    fputc ('*', fp->DataDesc);
-}
-
-/// Removes deleted records from database \p fp.
-void DBF_Pack (DBF_FILE* fp)
-{
-    char tmpfilename [PATH_MAX];
-    snprintf (tmpfilename, sizeof(tmpfilename), "%s.XXXXXX", fp->Filename);
-    int fd = mkstemp (tmpfilename);
-    if (fd < 0)
-	return;
-    DBF_FILE outfp = *fp;
-    outfp.DataDesc = fdopen (fd, "wb");
-    if (!outfp.DataDesc)
-	return;
-
-    DBF_WriteHeader (&outfp);
-    DBF_SeekToFirst (fp);
-    char* recordbuf = _AllocateBytes (fp->Header.RecordLength);
-    for (unsigned i = 0; i < fp->Header.nRecords; ++i) {
-	DBF_ReadRecord (fp, recordbuf);
-	if (recordbuf[0] == '*')
-	    --outfp.Header.nRecords;
-	else
-	    DBF_RewriteRecord (&outfp, recordbuf);
-    }
-    DBF_WriteHeader (&outfp);	// rewrite number of records
-
-    fclose (outfp.DataDesc);
-    fclose (fp->DataDesc);
-    rename (tmpfilename, fp->Filename);
-    fp->DataDesc = fopen (fp->Filename, fp->OpenMode);
-}
-
-/// Closes the database \p fp.
-void DBF_Close (DBF_FILE* fp)
-{
-    if (fp) {
-	if (fp->DataDesc)
-	    fclose (fp->DataDesc);
-	if (fp->Fields)
-	    free (fp->Fields);
-	memset (fp, 0, sizeof(DBF_FILE));
-	free (fp);
-    }
+    if (dbf->fd >= 0)
+        cob_os_close(dbf->fd);
+    dbf->fd = -1;
 }

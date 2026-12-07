@@ -59,6 +59,7 @@ typedef enum {
     ANVIL_VAL_CONST_DECIMAL,
     ANVIL_VAL_CONST_NULL,
     ANVIL_VAL_CONST_STRING,
+    ANVIL_VAL_CONST_ZERO,       /* an aggregate of zero bytes (anvil_const_zero) */
     ANVIL_VAL_CONST_ARRAY,
     ANVIL_VAL_CONST_STRUCT,
     ANVIL_VAL_CONST_SYMBOL_ADDR,
@@ -262,6 +263,12 @@ struct anvil_block {
 };
 
 /* Function structure */
+typedef enum {
+    ANVIL_CALL_CYCLE_UNKNOWN,
+    ANVIL_CALL_CYCLE_NONE,
+    ANVIL_CALL_CYCLE_MEMBER
+} anvil_call_cycle_t;
+
 struct anvil_func {
     char *name;
     anvil_type_t *type;
@@ -280,6 +287,9 @@ struct anvil_func {
     
     struct anvil_func *next;
     uint32_t id;
+    /* While the pass manager runs a module: whether the function lies on a
+     * cycle of direct calls (anvil_opt_call_cycles). */
+    anvil_call_cycle_t call_cycle;
     
     /* Stack frame info */
     size_t stack_size;
@@ -610,6 +620,15 @@ bool anvil_alignment_fits(size_t align, const anvil_type_t *type);
 /* The alignment an object of `type` asked to `align` (0: none) takes: the
  * larger of the two. */
 size_t anvil_object_alignment(const anvil_type_t *type, size_t align);
+
+/* Whether `c` may stand in an assembler symbol: a letter or '_' `first`
+ * (assemblers give a leading '$' or '.' meanings of their own, an immediate
+ * operand or a local label), then digits, '.' and '$' too.  The characters of a function
+ * or global name, and of the labels printers derive from block names. */
+bool anvil_symbol_char(char c, bool first);
+/* Whether `name` is made of those characters only; otherwise sets the
+ * context's error, naming the symbol as `what` ("Function", "Global"). */
+bool anvil_symbol_name_check(anvil_ctx_t *ctx, const char *what, const char *name);
 
 /* Error handling */
 void anvil_set_error(anvil_ctx_t *ctx, anvil_error_t err, const char *fmt, ...) ANVIL_PRINTF_LIKE(3, 4);

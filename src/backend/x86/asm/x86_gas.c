@@ -108,11 +108,7 @@ bool x86_gas_emit_cmov(anvil_strbuf_t *code, const char *cc, const char *suffix,
 
 static bool x86_gas_label_name(anvil_strbuf_t *code, const char *label_prefix, const anvil_mir_func_t *mir, anvil_mir_block_t block)
 {
-    anvil_mir_block_info_t info;
-    if (!anvil_mir_get_block_info(mir, block, &info))
-        return false;
-    anvil_strbuf_appendf(code, "%s%s_%s", label_prefix, anvil_mir_func_name(mir), info.name && info.name[0] ? info.name : "block");
-    return true;
+    return anvil_obj_emit_block_label(code, label_prefix, mir, block);
 }
 
 bool x86_gas_emit_label(anvil_strbuf_t *code, const char *label_prefix, const anvil_mir_func_t *mir, anvil_mir_block_t block)

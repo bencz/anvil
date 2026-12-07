@@ -5,6 +5,7 @@
 #define ANVIL_BACKEND_OBJ_FORMAT_H
 
 #include "anvil/anvil_internal.h"
+#include "anvil/anvil_machine.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -40,6 +41,14 @@ void anvil_obj_emit_align(anvil_strbuf_t *out, size_t align_bytes);
 /* The binding directives for a defined symbol: `.globl` for external and
  * common, the format's weak form for weak, nothing for internal. */
 void anvil_obj_emit_binding(anvil_strbuf_t *out, const anvil_obj_format_t *format, anvil_linkage_t linkage, const char *symbol);
+/* A block's label: the local-label prefix, '.', the length of the
+ * function's name and the name, '_', the block's name (a character no symbol
+ * holds made '_', anvil_symbol_char), '_' and the block's index.  The length
+ * and the trailing index make it unique across the module (function `f`
+ * block `a_b` and function `f_a` block `b` differ), and the '.' sets it apart
+ * from the printers' other local labels, which start with the function's
+ * name.  False when the block does not exist. */
+bool anvil_obj_emit_block_label(anvil_strbuf_t *out, const char *prefix, const anvil_mir_func_t *mir, anvil_mir_block_t block);
 
 /* The format's module trailer. */
 void anvil_obj_emit_module_end(anvil_strbuf_t *out, const anvil_obj_format_t *format);

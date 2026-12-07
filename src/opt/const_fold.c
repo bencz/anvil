@@ -775,6 +775,8 @@ static anvil_value_t *initializer_scalar(anvil_ctx_t *ctx, anvil_value_t *init, 
                 return initializer_scalar(ctx, init->data.aggregate.elements[field], offset - start, want);
         }
         return NULL;
+    case ANVIL_VAL_CONST_ZERO:
+        return anvil_type_is_integer(want) && offset + want->size <= type->size ? anvil_opt_make_const_int(ctx, want, 0) : NULL;
     case ANVIL_VAL_CONST_STRING:
         if (!anvil_type_is_integer(want) || want->size != 1)
             return NULL;

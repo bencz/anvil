@@ -116,8 +116,161 @@ static bool run_case(anvil_arch_t arch, anvil_linkage_t linkage, bool pic, size_
     return valid;
 }
 
+/* The target of the only call in `func`, or NULL. */
+static anvil_func_t *only_callee(anvil_func_t *func)
+{
+    anvil_func_t *target = NULL;
+    size_t calls = 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            if (instr->op == ANVIL_OP_CALL && calls++ == 0 && instr->operands[0]->kind == ANVIL_VAL_FUNC)
+                target = instr->operands[0]->data.func;
+    return calls == 1 ? target : NULL;
+}
+
+/* even(n) = n ? odd(n - 1) : 1 and odd(n) = n ? even(n - 1) : 0 call each
+ * other: neither inlines into the other (each copy would bring a call into
+ * the cycle back), and the -O3 pipeline converges. */
+static bool run_mutual_recursion(anvil_arch_t arch)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_module_t *module = anvil_module_create(ctx, "mutual_recursion");
+    anvil_type_t *integer = anvil_type_i32(ctx);
+    anvil_type_t *type = anvil_type_func(ctx, integer, &integer, 1, false);
+    anvil_func_t *even = anvil_func_create(module, "even", type, ANVIL_LINK_INTERNAL);
+    anvil_func_t *odd = anvil_func_create(module, "odd", type, ANVIL_LINK_INTERNAL);
+    anvil_func_t *pair[] = {even, odd};
+    for (int i = 0; i < 2; i++) {
+        anvil_func_t *func = pair[i];
+        anvil_block_t *recurse = anvil_block_create(func, "recurse");
+        anvil_block_t *done = anvil_block_create(func, "done");
+        anvil_value_t *n = anvil_func_get_param(func, 0);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, n, anvil_const_i32(ctx, 0), "nonzero"), recurse, done);
+        anvil_set_insert_point(ctx, recurse);
+        anvil_value_t *less = anvil_build_sub(ctx, n, anvil_const_i32(ctx, 1), "less");
+        anvil_value_t *result = NULL;
+        anvil_build_call_checked(ctx, anvil_func_get_value(pair[1 - i]), &less, 1, "result", &result);
+        anvil_build_ret(ctx, result);
+        anvil_set_insert_point(ctx, done);
+        anvil_build_ret(ctx, anvil_const_i32(ctx, i == 0 ? 1 : 0));
+    }
+    anvil_func_t *caller = anvil_func_create(module, "is_even", type, ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, caller->entry);
+    anvil_value_t *argument = anvil_func_get_param(caller, 0), *result = NULL;
+    anvil_build_call_checked(ctx, anvil_func_get_value(even), &argument, 1, "result", &result);
+    anvil_build_ret(ctx, result);
+
+    bool valid = anvil_pass_inline(even) == ANVIL_PASS_RUN_UNCHANGED && count_calls(even) == 1;
+    anvil_pass_manager_t *manager = anvil_pass_manager_create(ctx);
+    anvil_pass_manager_set_level(manager, ANVIL_OPT_AGGRESSIVE);
+    valid &= anvil_pass_manager_run_module(manager, module) != ANVIL_PASS_RUN_ERROR;
+    anvil_pass_manager_destroy(manager);
+    valid &= only_callee(even) == odd && only_callee(odd) == even && only_callee(caller) == even;
+    char *assembly = NULL;
+    size_t length = 0;
+    valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && length != 0;
+    free(assembly);
+    if (!valid)
+        fprintf(stderr, "mutual recursion failure: arch=%d context=%s\n", arch, anvil_ctx_get_error(ctx));
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+/* A module run marks the functions on cycles of calls once: a chain c1 ->
+ * c2 -> c3 of small functions inlines whole, while no member of the cycle p
+ * -> q -> r -> p, nor the self-recursive s, is inlined, into the cycle or
+ * into a caller outside it (outer).  `allowance`: allocations allowed
+ * before a failure (SIZE_MAX: none fails); a failed run leaves verifiable
+ * IR and no marks. */
+static bool run_cycles(anvil_arch_t arch, size_t allowance, bool *completed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_module_t *module = anvil_module_create(ctx, "cycles");
+    anvil_type_t *integer = anvil_type_i32(ctx);
+    anvil_type_t *type = anvil_type_func(ctx, integer, &integer, 1, false);
+    static const char *const chain_names[] = {"c1", "c2", "c3"}, *const cycle_names[] = {"p", "q", "r"};
+    anvil_func_t *chain[3], *cycle[4];
+    for (int i = 0; i < 3; i++) {
+        chain[i] = anvil_func_create(module, chain_names[i], type, ANVIL_LINK_EXTERNAL);
+        cycle[i] = anvil_func_create(module, cycle_names[i], type, ANVIL_LINK_EXTERNAL);
+    }
+    cycle[3] = anvil_func_create(module, "s", type, ANVIL_LINK_EXTERNAL);
+    for (int i = 0; i < 4; i++) {
+        anvil_value_t *n, *result = NULL;
+        if (i < 3) {
+            n = anvil_func_get_param(chain[i], 0);
+            anvil_set_insert_point(ctx, chain[i]->entry);
+            anvil_value_t *next = anvil_build_add(ctx, n, anvil_const_i32(ctx, i + 1), "next");
+            if (i < 2)
+                anvil_build_call_checked(ctx, anvil_func_get_value(chain[i + 1]), &next, 1, "result", &result);
+            anvil_build_ret(ctx, i < 2 ? result : next);
+        }
+        anvil_block_t *recurse = anvil_block_create(cycle[i], "recurse"), *done = anvil_block_create(cycle[i], "done");
+        n = anvil_func_get_param(cycle[i], 0);
+        anvil_set_insert_point(ctx, cycle[i]->entry);
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, n, anvil_const_i32(ctx, 0), "nonzero"), recurse, done);
+        anvil_set_insert_point(ctx, recurse);
+        anvil_value_t *less = anvil_build_sub(ctx, n, anvil_const_i32(ctx, 1), "less");
+        anvil_build_call_checked(ctx, anvil_func_get_value(cycle[i == 3 ? 3 : (i + 1) % 3]), &less, 1, "result", &result);
+        /* s subtracts from its call's result: no accumulator turns its call into a loop. */
+        anvil_build_ret(ctx, i == 3 ? anvil_build_sub(ctx, result, n, "difference") : result);
+        anvil_set_insert_point(ctx, done);
+        anvil_build_ret(ctx, anvil_const_i32(ctx, i));
+    }
+    anvil_func_t *outer = anvil_func_create(module, "outer", type, ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, outer->entry);
+    anvil_value_t *argument = anvil_func_get_param(outer, 0), *first = NULL, *second = NULL;
+    anvil_build_call_checked(ctx, anvil_func_get_value(cycle[0]), &argument, 1, "first", &first);
+    anvil_build_call_checked(ctx, anvil_func_get_value(cycle[3]), &first, 1, "second", &second);
+    anvil_build_ret(ctx, second);
+
+    anvil_pass_manager_t *manager = anvil_pass_manager_create(ctx);
+    anvil_pass_manager_set_level(manager, ANVIL_OPT_AGGRESSIVE);
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t result = anvil_pass_manager_run_module(manager, module);
+    anvil_test_fail_alloc_after(ctx, SIZE_MAX);
+    anvil_pass_manager_destroy(manager);
+    *completed = result != ANVIL_PASS_RUN_ERROR;
+    bool valid = anvil_module_verify(module, NULL, 0);
+    for (anvil_func_t *func = module->funcs; func; func = func->next)
+        valid &= func->call_cycle == ANVIL_CALL_CYCLE_UNKNOWN;
+    if (*completed) {
+        size_t outer_calls = count_calls(outer), outer_size = 0;
+        for (anvil_block_t *block = outer->blocks; block; block = block->next)
+            for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+                outer_size++;
+        valid &= count_calls(chain[0]) == 0 && only_callee(cycle[0]) == cycle[1] && only_callee(cycle[1]) == cycle[2] &&
+                 only_callee(cycle[2]) == cycle[0] && only_callee(cycle[3]) == cycle[3] && outer_calls == 2 && outer_size <= 4;
+        if (!valid)
+            fprintf(stderr, "call cycles failure: arch=%d calls c1=%zu outer=%zu (%zu instructions) p=%zu q=%zu r=%zu s=%zu\n", arch,
+                    count_calls(chain[0]), outer_calls, outer_size, count_calls(cycle[0]), count_calls(cycle[1]), count_calls(cycle[2]),
+                    count_calls(cycle[3]));
+    } else if (!valid)
+        fprintf(stderr, "call cycles failure: arch=%d allowance=%zu left unverifiable IR or marks\n", arch, allowance);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 int main(void)
 {
+    for (anvil_arch_t arch = ANVIL_ARCH_X86; arch < ANVIL_ARCH_COUNT; arch++)
+    {
+        bool completed = false;
+        if (!run_mutual_recursion(arch) || !run_cycles(arch, SIZE_MAX, &completed) || !completed)
+            return 1;
+    }
+    for (size_t allowance = 0, done = 0; !done; allowance++)
+    {
+        bool completed = false;
+        if (allowance > 5000 || !run_cycles(ANVIL_ARCH_X86_64, allowance, &completed))
+            return 1;
+        done = completed;
+    }
+
     bool completed = false;
     for (size_t allowance = 0; allowance < 500 && !completed; allowance++)
     {

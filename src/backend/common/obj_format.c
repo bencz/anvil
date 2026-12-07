@@ -1,6 +1,7 @@
 #include "obj_format.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 const anvil_obj_format_t anvil_obj_format_elf = {
     .name = "ELF",
@@ -109,4 +110,17 @@ anvil_error_t anvil_obj_finish_module(anvil_strbuf_t *code, anvil_strbuf_t *data
     }
     *output = anvil_strbuf_detach(code, len);
     return *output ? ANVIL_OK : ANVIL_ERR_NOMEM;
+}
+
+bool anvil_obj_emit_block_label(anvil_strbuf_t *out, const char *prefix, const anvil_mir_func_t *mir, anvil_mir_block_t block)
+{
+    anvil_mir_block_info_t info;
+    if (!anvil_mir_get_block_info(mir, block, &info))
+        return false;
+    const char *function = anvil_mir_func_name(mir);
+    anvil_strbuf_appendf(out, "%s.%zu%s_", prefix, strlen(function), function);
+    for (const char *c = info.name && info.name[0] ? info.name : "block"; *c; c++)
+        anvil_strbuf_append_char(out, anvil_symbol_char(*c, false) ? *c : '_');
+    anvil_strbuf_appendf(out, "_%u", (unsigned)block);
+    return true;
 }

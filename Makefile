@@ -196,6 +196,7 @@ EXAMPLES = \
 TESTS = \
 	$(BUILD_DIR)/tests/global_memory_regression \
 	$(BUILD_DIR)/tests/alignment_regression \
+	$(BUILD_DIR)/tests/irreducible_loop_regression \
 	$(BUILD_DIR)/tests/arithmetic_optimization_regression \
 	$(BUILD_DIR)/tests/analysis_regression \
 	$(BUILD_DIR)/tests/atomic_regression \
@@ -291,7 +292,7 @@ TESTS = \
 	smalltalk-runtime smalltalk-app test-win64-abi test-fcmp-i1-runtime test-aggregate-abi \
 	test-sanitize test-valgrind install examples-runtime test-examples \
 	clean-examples-runtime examples-advanced test-examples-advanced \
-	clean-examples-advanced
+	clean-examples-advanced cobcy test-cobcy test-cobcy-cross
 
 all: lib examples
 
@@ -1746,6 +1747,17 @@ clean-examples-advanced:
 	$(MAKE) -C $(EXAMPLES_DIR)/fp_math_lib clean
 	$(MAKE) -C $(EXAMPLES_DIR)/dynamic_array clean
 	$(MAKE) -C $(EXAMPLES_DIR)/base64_lib clean
+
+# The COBOL sample (samples/cobcy): the compiler and its run-time library,
+# the execution corpus on the host, and on every other target.
+cobcy: lib
+	$(MAKE) -C samples/cobcy
+
+test-cobcy: lib
+	$(MAKE) -C samples/cobcy test
+
+test-cobcy-cross: lib
+	$(MAKE) -C samples/cobcy test-cross
 
 clean:
 	rm -rf $(BUILD_DIR) $(LIB_DIR)

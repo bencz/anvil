@@ -794,6 +794,23 @@ void anvil_ctx_clear_error(anvil_ctx_t *ctx)
     ctx->error_msg[0] = '\0';
 }
 
+bool anvil_symbol_char(char c, bool first)
+{
+    bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    return letter || c == '_' || (!first && (c == '.' || c == '$' || (c >= '0' && c <= '9')));
+}
+
+bool anvil_symbol_name_check(anvil_ctx_t *ctx, const char *what, const char *name)
+{
+    bool valid = name && *name;
+    for (const char *c = name; valid && *c; c++)
+        valid = anvil_symbol_char(*c, c == name);
+    if (!valid)
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "%s name '%s' is not an assembler symbol (a letter or '_', then letters, digits, '_', '.', '$')", what,
+                        name ? name : "");
+    return valid;
+}
+
 void anvil_set_error(anvil_ctx_t *ctx, anvil_error_t err, const char *fmt, ...)
 {
     if (!ctx) return;

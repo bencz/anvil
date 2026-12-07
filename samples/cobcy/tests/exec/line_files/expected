@@ -1,0 +1,7 @@
+[exit 0]
+[exit 0]
+read [first line  ] number001
+read [second line ] number002
+read [from extra  ] number003
+sum of numbers:006
+[exit 0]

@@ -1,0 +1,5 @@
+what? "quoted" text
+[yes? {ok} ~ ^ &     ]
+"
+a paragraph name may start with digits
+[exit 0]

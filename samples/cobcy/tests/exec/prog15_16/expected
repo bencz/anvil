@@ -1,0 +1,28 @@
+This program will write a file with indexed organization
+The file will be called 'indexed.dbf'
+Whoever                  Wherever                 0001I don't know   83748 0985
+Whoever                  Wherever                 0002I don't know   83748 0985
+Whoever                  Wherever                 0003I don't know   83748 0985
+Whoever                  Wherever                 0004I don't know   83748 0985
+Whoever                  Wherever                 0005I don't know   83748 0985
+Whoever                  Wherever                 0006I don't know   83748 0985
+Whoever                  Wherever                 0007I don't know   83748 0985
+Whoever                  Wherever                 0008I don't know   83748 0985
+Whoever                  Wherever                 0009I don't know   83748 0985
+Whoever                  Wherever                 0010I don't know   83748 0985
+All done.
+[exit 0]
+This program will read a file with indexed organization
+The file is called 'indexed.dbf'
+Whoever                  Wherever                 0001I don't know   83748 0985
+Whoever                  Wherever                 0002I don't know   83748 0985
+Whoever                  Wherever                 0003I don't know   83748 0985
+Whoever                  Wherever                 0004I don't know   83748 0985
+Whoever                  Wherever                 0005I don't know   83748 0985
+Whoever                  Wherever                 0006I don't know   83748 0985
+Whoever                  Wherever                 0007I don't know   83748 0985
+Whoever                  Wherever                 0008I don't know   83748 0985
+Whoever                  Wherever                 0009I don't know   83748 0985
+Whoever                  Wherever                 0010I don't know   83748 0985
+Read 010 records
+[exit 0]

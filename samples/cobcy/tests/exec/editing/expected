@@ -1,0 +1,34 @@
+[ 1,234.50][ $1,234.50][*1,234.50]
+[+234][ 234][ 234][234  ][234  ]
+[23450][1234][34.50]
+[    42.25][    $42.25][****42.25]
+[- 42][- 42][ -42][ 42CR][ 42DB]
+[04225][  42][42.25]
+[     0.00][     $0.00][*****0.00]
+[+  0][   0][   0][  0  ][  0  ]
+[00000][    ][     ]
+[12/34/56]
+fit high digits:345
+fit fraction:39
+unsigned:007
+signed:-27
+multiply by:030
+divide into:007
+divide by giving:35
+divide into giving:35
+rounded:03
+quotient fraction:34
+large:123456713
+cents:999
+binary error:029
+18 digits:999999999999999999
+[0005]
+[005  ]
+rounded 1.005:101
+rounded 0.285:029
+integer into v:3456700
+[    ]
+[ab0]
+long text:890
+sixteen digits:2000000000000000
+[exit 0]

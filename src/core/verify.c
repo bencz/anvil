@@ -140,6 +140,7 @@ static bool verify_value_ref(const anvil_module_t *mod,
         case ANVIL_VAL_CONST_FLOAT:
         case ANVIL_VAL_CONST_DECIMAL:
         case ANVIL_VAL_CONST_STRING:
+        case ANVIL_VAL_CONST_ZERO:
         case ANVIL_VAL_CONST_NULL:
         case ANVIL_VAL_CONST_ARRAY:
         case ANVIL_VAL_CONST_STRUCT:

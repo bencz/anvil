@@ -1,0 +1,5 @@
+reading a file that was never opened
+
+Runtime error:file is not open!
+
+[exit 1]
