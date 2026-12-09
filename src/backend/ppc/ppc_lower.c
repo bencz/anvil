@@ -700,8 +700,22 @@ static bool target_instr(anvil_ir_lower_t *base, anvil_instr_t *instr)
         return def != ANVIL_MIR_NO_VREG && lower->desc->abi_ops->add_va_start(lower->base.mir, def, &lower->named_args) &&
                anvil_lower_vreg_put(&lower->base.values, instr->result, def);
     }
-    case ANVIL_OP_CALL:
+    case ANVIL_OP_CALL: {
+        /* A decimal routine whose operands the CPU's BCD instructions take is performed in them. */
+        anvil_value_t *called = instr->operands[0];
+        anvil_decimal_routine_t routine = called->kind == ANVIL_VAL_FUNC ? anvil_decimal_routine_of(called->name) : ANVIL_DECIMAL_ROUTINES;
+        anvil_decimal_operand_t operands[DECIMAL_MIR_OPERANDS];
+        anvil_mir_func_t *mir = lower->base.mir;
+        if (routine != ANVIL_DECIMAL_ROUTINES && anvil_decimal_call_operands(instr, routine, operands) &&
+            ppc_decimal_inline(routine, operands, anvil_mir_func_cpu_features(mir), lower->desc->word_size == 8)) {
+            if (!anvil_ir_lower_decimal(&lower->base, instr, routine, operands, DECIMAL_FIELD_BYTES))
+                return false;
+            size_t decimal = anvil_mir_num_instrs(mir) - 1;
+            return anvil_mir_set_instr_scratch(mir, decimal, ANVIL_MIR_REG_GPR, ppc_decimal_scratch_gprs) &&
+                   anvil_mir_set_instr_scratch(mir, decimal, ANVIL_MIR_REG_FPR, ppc_decimal_scratch_fprs);
+        }
         return lower_call(lower, instr);
+    }
     case ANVIL_OP_RET:
         if (instr->num_operands == 0)
             return add_return_copy(lower, NULL);

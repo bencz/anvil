@@ -261,9 +261,11 @@ under `ANVIL_FP_HFP` it is IBM hexadecimal floating point, short (a 24-bit fract
 rounded to nearest from `value` once, ties away from zero: the same encoder gives the HLASM printer
 the images of f32 and f64 constants and data.
 
+A magnitude below HFP's smallest (about 5.4e-79) is its true zero, as the hardware gives an underflow
+with the exponent-underflow mask off.
+
 **Returns:** `ANVIL_OK`; `ANVIL_ERR_INVALID_ARG` for another size or a value the format cannot hold (HFP has
-no infinity or NaN, and its magnitudes run from about 5.4e-79 to 7.2e75); `ANVIL_ERR_NO_TARGET` before a
-target is selected.
+no infinity or NaN, and its magnitudes end near 7.2e75); `ANVIL_ERR_NO_TARGET` before a target is selected.
 
 ## CPU Model API
 
@@ -1432,7 +1434,9 @@ or record type (vector types have no constants): `0`, `0.0`, the null
 pointer or a decimal `0` for a scalar, and for an array or record one
 constant of zero bytes (an initializer, or a member of one), which the
 printers emit as zero fill (`.zero`, or `.bss` for a global it initializes
-whole; `DC nX'00'` in HLASM) instead of one constant per element.
+whole; `DC nX'00'` in HLASM) instead of one constant per element. An array
+or record that holds a decimal is instead the aggregate of its members'
+zeros: a decimal zero has a sign or zones, not zero bytes.
 
 A string constant is a pointer to its NUL-terminated bytes: `i8` from
 `anvil_const_string`, `i8` or `u8` from `anvil_const_string_of` (a

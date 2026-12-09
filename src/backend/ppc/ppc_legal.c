@@ -40,6 +40,14 @@ static bool ppc_legal_hook(const anvil_mir_legal_target_t *target, const anvil_m
     }
     case ANVIL_MIR_OP_VA_START:
         return anvil_mir_legal_pointer(target, mir, instr->def, index, error, error_len);
+    case ANVIL_MIR_OP_DECIMAL: {
+        /* The shapes the BCD instructions take on this CPU (the lowering chose them). */
+        anvil_decimal_operand_t operands[DECIMAL_MIR_OPERANDS];
+        for (unsigned i = 0; i < DECIMAL_MIR_OPERANDS; i++)
+            operands[i] = anvil_decimal_mir_operand(instr->imm, i);
+        return ppc_decimal_inline(anvil_decimal_mir_routine(instr->imm), operands, anvil_mir_func_cpu_features(mir), desc->word_size == 8) ||
+               anvil_format_failure(error, error_len, "PowerPC decimal instruction %zu has a shape this CPU's BCD instructions do not take", index);
+    }
     case ANVIL_MIR_OP_CALL_RESULT: {
         const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, instr->def);
         /* Second result register: r4 (64-bit pair or two-doubleword

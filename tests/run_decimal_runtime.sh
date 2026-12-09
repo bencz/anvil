@@ -4,7 +4,8 @@
 # built with the platform compiler and linked with runtime/anvil_decimal.c.
 # x86_64 runs natively, i386 through cc -m32, Win64 through MinGW-w64 and
 # Wine, other targets through clang, ld.lld and qemu-user as freestanding
-# Linux programs.  A target is skipped when its toolchain or emulator is
+# Linux programs, PowerPC also for POWER8 and POWER9 (their BCD
+# instructions) under qemu's models of them.  A target is skipped when its toolchain or emulator is
 # missing; any failure fails the run.
 #
 # Usage: run_decimal_runtime.sh <build-dir>
@@ -92,9 +93,12 @@ emulated() {    # target triple qemu-name linker clang-flags...
         failed=1
         return
     fi
-    "$qemu" "$tmpdir/$target"
+    "$qemu" ${qemu_cpu[@]+"${qemu_cpu[@]}"} "$tmpdir/$target"
     report "$target" $?
 }
+
+# The CPU qemu emulates for the next emulated targets (none: its default).
+qemu_cpu=()
 
 windows() {
     local mingw=x86_64-w64-mingw32-gcc
@@ -122,4 +126,11 @@ emulated ppc32 powerpc-linux-gnu ppc "$lld"
 # ld.lld does not link the ELFv1 ABI.
 emulated ppc64 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
 emulated ppc64le powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
+# POWER8 and POWER9 perform decimal operations in their BCD instructions.
+qemu_cpu=(-cpu power8)
+emulated ppc64-power8 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
+emulated ppc64le-power8 powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
+qemu_cpu=(-cpu power9)
+emulated ppc64-power9 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
+emulated ppc64le-power9 powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
 exit "$failed"

@@ -526,6 +526,7 @@ src/
     │   ├── ir_lower.c, ir_lower.h   # Shared IR-to-MIR lowering state, values, addresses, control flow
     │   ├── ir_lower_instr.c         # Shared lowering driver and target-independent instructions
     │   ├── ir_lower_pair.c          # SELECT and 64-bit word pairs on 32-bit targets
+    │   ├── decimal_mir.c, decimal_mir.h # Decimal operations a target's instructions take
     │   └── gnu_data.c, gnu_data.h # GAS constants, relocations and aggregate layout
     ├── x86/                    # x86 family: 32-bit and 64-bit modes
     │   ├── x86_32_lower.c, x86_64_lower.c
@@ -542,7 +543,7 @@ src/
     │   ├── abi/                 # Linkage policies
     │   └── asm/                 # HLASM printer
     ├── ppc/
-    │   ├── ppc_lower.c, ppc_legal.c, ppc_emit.c, ppc_codegen.c
+    │   ├── ppc_lower.c, ppc_legal.c, ppc_emit.c, ppc_codegen.c, ppc_decimal.c
     │   ├── targets/             # PPC32, PPC64 and PPC64LE
     │   └── abi/                 # ELF32, ELFv1 and ELFv2 policies
     └── arm64/

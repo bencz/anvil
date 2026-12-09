@@ -2,8 +2,8 @@
  * arithmetic"): signed and unsigned types are distinct; a constant's bytes
  * follow its encoding on every target (GNU data and HLASM); the builder
  * refuses operands past the digits an operation takes; the operations call
- * the run-time routines on every target, and on the SystemZ family are the
- * decimal instructions where they take the operands, the routine
+ * the run-time routines, and on the SystemZ family and on POWER8 and later
+ * are the decimal instructions where they take the operands, the routine
  * otherwise.  tests/run_decimal_runtime.sh runs the operations. */
 #include "anvil/anvil.h"
 
@@ -137,7 +137,8 @@ static void test_builder_limits(void)
     anvil_ctx_destroy(g.ctx);
 }
 
-/* Every target but the SystemZ family calls the routines. */
+/* A target without decimal instructions calls the routines (PowerPC's default 64-bit big-endian CPU has no BCD
+ * instructions; ppc64le's is a POWER8, test_power). */
 static void test_calls(anvil_arch_t arch, const char *name)
 {
     gen_t g = generator(arch);
@@ -146,7 +147,52 @@ static void test_calls(anvil_arch_t arch, const char *name)
     char *assembly = codegen(g.module);
     char message[160];
     snprintf(message, sizeof message, "%s: a decimal sum calls __anvil_decimal_add", name);
-    CHECK(assembly && strstr(assembly, "__anvil_decimal_add"), message);
+    CHECK(assembly && strstr(assembly, "__anvil_decimal_add") && !strstr(assembly, "bcdadd"), message);
+    free(assembly);
+    anvil_module_destroy(g.module);
+    anvil_ctx_destroy(g.ctx);
+}
+
+/* POWER's BCD instructions by the CPU model's features (and 64-bit registers: `isa` 0 for a 32-bit target): none
+ * before POWER8; bcdadd. and bcdsub. (sums, differences, comparisons of packed operands) on POWER8; and the zoned and
+ * integer conversions on POWER9.  A move between packed operands needs none (every 64-bit CPU); products and
+ * quotients call the routines on every one. */
+static void test_power(anvil_arch_t arch, const char *name, const char *cpu_name, int isa)
+{
+    gen_t g = generator(arch);
+    anvil_cpu_model_t cpu;
+    char message[200];
+    snprintf(message, sizeof message, "%s %s: a CPU model", name, cpu_name);
+    CHECK(anvil_cpu_model_lookup(arch, cpu_name, &cpu) && anvil_ctx_set_cpu(g.ctx, cpu) == ANVIL_OK, message);
+    anvil_type_t *packed_7_2 = anvil_type_decimal_packed(g.ctx, 7, 2);
+    anvil_type_t *packed_5_3 = anvil_type_decimal_packed(g.ctx, 5, 3);
+    anvil_type_t *ascii = anvil_type_decimal(g.ctx, ANVIL_DECIMAL_ZONED_ASCII, 6, 1);
+    binary(&g, anvil_build_decimal_add, packed_7_2, packed_7_2, packed_5_3);
+    binary(&g, anvil_build_decimal_sub, packed_5_3, packed_7_2, packed_7_2);
+    binary(&g, anvil_build_decimal_add, ascii, packed_7_2, ascii);
+    binary(&g, anvil_build_decimal_mul, packed_7_2, packed_7_2, packed_5_3);
+    anvil_type_t *params[] = { g.bytes, g.bytes };
+    anvil_func_t *func = function(&g, g.i64, params, 1);
+    anvil_build_ret(g.ctx, anvil_build_decimal_to_int(g.ctx, anvil_func_get_param(func, 0), packed_7_2, "i"));
+    func = function(&g, g.i32, params, 2);
+    anvil_build_ret(g.ctx, anvil_build_decimal_move(g.ctx, anvil_func_get_param(func, 0), packed_5_3, anvil_func_get_param(func, 1), packed_7_2, "m"));
+    char *assembly = codegen(g.module);
+    bool p8 = isa >= 8, p9 = isa >= 9;
+    bool word64 = arch != ANVIL_ARCH_PPC32;
+    snprintf(message, sizeof message, "%s %s: a move between packed decimals %s", name, cpu_name, word64 ? "in registers" : "calls the routine");
+    CHECK(assembly && (strstr(assembly, "bl __anvil_decimal_move") == NULL) == word64, message);
+    snprintf(message, sizeof message, "%s %s: the frame slot is read and written without ldbrx/stdbrx (not every CPU has them)", name, cpu_name);
+    CHECK(assembly && strstr(assembly, "ldbrx") == NULL && strstr(assembly, "stdbrx") == NULL, message);
+    snprintf(message, sizeof message, "%s %s: packed sums and differences %s", name, cpu_name, p8 ? "in bcdadd. and bcdsub." : "call the routines");
+    CHECK(assembly && (strstr(assembly, "bcdadd. %v0, %v0, %v1, 0") != NULL) == p8 && (strstr(assembly, "bcdsub.") != NULL) == p8, message);
+    snprintf(message, sizeof message, "%s %s: zoned operands and integers %s", name, cpu_name, p9 ? "in bcdcfz., bcdctz. and bcdctsq." : "call the routines");
+    CHECK(assembly && (strstr(assembly, "bcdcfz. %v0, %v0, 0") != NULL) == p9 && (strstr(assembly, "bcdctz. %v0, %v0, 0") != NULL) == p9 &&
+              (strstr(assembly, "bcdctsq.") != NULL) == p9 && (strstr(assembly, "bl __anvil_decimal_to_int") == NULL) == p9,
+          message);
+    snprintf(message, sizeof message, "%s %s: a product calls the routine (POWER has no decimal multiply)", name, cpu_name);
+    CHECK(assembly && strstr(assembly, "bl __anvil_decimal_mul"), message);
+    if (failures)
+        fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(g.ctx));
     free(assembly);
     anvil_module_destroy(g.module);
     anvil_ctx_destroy(g.ctx);
@@ -237,17 +283,127 @@ static void test_cvb(void)
     anvil_ctx_destroy(g.ctx);
 }
 
+/* The zero of a record holding a decimal: the decimal's own zero (a sign), not zero bytes. */
+static void test_record_zero(anvil_arch_t arch, const char *name)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_module_t *module = anvil_module_create(ctx, "zero");
+    anvil_type_t *fields[] = { anvil_type_decimal_packed(ctx, 3, 0), anvil_type_i32(ctx) };
+    anvil_type_t *record = anvil_type_struct(ctx, "amount", fields, 2);
+    anvil_value_t *global = anvil_module_add_global(module, "amount", record, ANVIL_LINK_EXTERNAL);
+    char message[160];
+    snprintf(message, sizeof message, "%s: a record's zero holds a decimal zero", name);
+    CHECK(global && anvil_global_set_initializer(global, anvil_const_zero(ctx, record)), message);
+    /* An array of unsigned decimals (each F-signed), a union whose first member is an ASCII zoned decimal, a record
+     * nested in a record, an empty array. */
+    anvil_type_t *magnitudes = anvil_type_array(ctx, anvil_type_decimal_unsigned(ctx, ANVIL_DECIMAL_PACKED, 2, 0), 3);
+    anvil_type_t *members[] = { anvil_type_decimal(ctx, ANVIL_DECIMAL_ZONED_ASCII, 2, 0), anvil_type_i16(ctx) };
+    anvil_type_t *either = anvil_type_named_struct(ctx, "either");
+    CHECK(either && anvil_type_union_set_body(either, members, 2), "a union type");
+    anvil_type_t *outer_fields[] = { record, anvil_type_array(ctx, fields[0], 0) };
+    anvil_type_t *outer = anvil_type_struct(ctx, "outer", outer_fields, 2);
+    anvil_type_t *shapes[] = { magnitudes, either, outer };
+    static const char *const names[] = { "magnitudes", "either", "outer" };
+    for (size_t i = 0; i < 3; i++) {
+        anvil_value_t *g = anvil_module_add_global(module, names[i], shapes[i], ANVIL_LINK_EXTERNAL);
+        CHECK(g && anvil_global_set_initializer(g, anvil_const_zero(ctx, shapes[i])), message);
+    }
+    char *assembly = codegen(module);
+    CHECK(assembly && (mainframe(arch) ? strstr(assembly, "DC    X'000C'") != NULL : strstr(assembly, ".byte 0x0\n\t.byte 0xc") != NULL), message);
+    snprintf(message, sizeof message, "%s: zeros of an array, a union and a nested record holding decimals", name);
+    if (mainframe(arch))
+        CHECK(assembly && strstr(assembly, "DC    X'000F'\n") && strstr(assembly, "DC    X'3030'"), message);
+    else
+        CHECK(assembly && strstr(assembly, ".byte 0x0\n\t.byte 0xf\n\t.byte 0x0\n\t.byte 0xf\n\t.byte 0x0\n\t.byte 0xf") &&
+                  strstr(assembly, ".byte 0x30\n\t.byte 0x30"),
+              message);
+    if (failures)
+        fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(ctx));
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* Moves on S/390 (zoned in and out, PACK and UNPK), a quotient whose dividend shifts right, a zoned receiver past
+ * UNPK's 16 bytes calling the routine; and a function past one base register's reach, whose branches go through R15
+ * while the operation's result stays in R0. */
+static void test_systemz_shapes(void)
+{
+    gen_t g = generator(ANVIL_ARCH_S390);
+    anvil_type_t *packed_7_2 = anvil_type_decimal_packed(g.ctx, 7, 2);
+    anvil_type_t *zoned_6_1 = anvil_type_decimal_zoned(g.ctx, 6, 1);
+    anvil_type_t *zoned_17 = anvil_type_decimal_zoned(g.ctx, 17, 0);
+    anvil_type_t *packed_9_4 = anvil_type_decimal_packed(g.ctx, 9, 4);
+    anvil_type_t *packed_3_0 = anvil_type_decimal_packed(g.ctx, 3, 0);
+    anvil_type_t *params[] = { g.bytes, g.bytes };
+    anvil_func_t *func = function(&g, g.i32, params, 2);
+    anvil_build_ret(g.ctx, anvil_build_decimal_move(g.ctx, anvil_func_get_param(func, 0), packed_7_2, anvil_func_get_param(func, 1), zoned_6_1, "m"));
+    func = function(&g, g.i32, params, 2);
+    anvil_build_ret(g.ctx, anvil_build_decimal_move(g.ctx, anvil_func_get_param(func, 0), zoned_6_1, anvil_func_get_param(func, 1), packed_7_2, "m"));
+    func = function(&g, g.i32, params, 2);
+    anvil_build_ret(g.ctx, anvil_build_decimal_move(g.ctx, anvil_func_get_param(func, 0), zoned_17, anvil_func_get_param(func, 1), packed_7_2, "m"));
+    binary(&g, anvil_build_decimal_div, packed_3_0, packed_9_4, packed_3_0);
+    char *assembly = codegen(g.module);
+    static const char *const moves[] = { "PACK  0(16,R14),0(6,", "UNPK  0(6,", "SRP   0(16,R14),1,0", "SRP   0(16,R14),63,0" };
+    CHECK(has_all(assembly, moves, sizeof moves / sizeof moves[0]), "S/390: moves between zoned and packed in PACK, SRP and UNPK");
+    CHECK(assembly && strstr(assembly, "ALIAS C'__anvil_decimal_move'"), "S/390: a zoned receiver of 17 digits calls the routine");
+    CHECK(assembly && strstr(assembly, "SRP   0(16,R14),60,0") && strstr(assembly, "DP    0(16,R14),16(2,R14)"),
+          "S/390: a quotient whose dividend shifts right by 4 digits");
+    if (failures)
+        fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(g.ctx));
+    free(assembly);
+    anvil_module_destroy(g.module);
+    anvil_ctx_destroy(g.ctx);
+    /* S/370 has no relative branches: a function past one base register's reach branches through R15
+     * (L R15,=A(label); BCR), so the operation's result is gathered in R0. */
+    g = generator(ANVIL_ARCH_S370);
+    anvil_type_t *packed = anvil_type_decimal_packed(g.ctx, 7, 2);
+    anvil_type_t *table = anvil_type_array(g.ctx, g.i32, 4096);
+    anvil_value_t *words = anvil_module_add_global(g.module, "words", table, ANVIL_LINK_EXTERNAL);
+    params[0] = g.bytes;
+    params[1] = g.bytes;
+    func = function(&g, g.i32, params, 2);
+    for (int i = 0; i < 2000; i++) {
+        anvil_value_t *index[] = { anvil_const_i32(g.ctx, 0), anvil_const_i32(g.ctx, i) };
+        anvil_build_store(g.ctx, anvil_const_i32(g.ctx, i), anvil_build_gep(g.ctx, table, words, index, 2, "w"));
+    }
+    anvil_build_ret(g.ctx, anvil_build_decimal_compare(g.ctx, anvil_func_get_param(func, 0), packed, anvil_func_get_param(func, 1), packed, "c"));
+    assembly = codegen(g.module);
+    CHECK(assembly && strstr(assembly, "L     R15,=A(F0#DEC0_L0)") && strstr(assembly, "CP    0(16,R14),16(16,R14)") && strstr(assembly, ",R0\n"),
+          "S/370: a long function's decimal comparison branches through R15, its result in R0");
+    if (failures)
+        fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(g.ctx));
+    free(assembly);
+    anvil_module_destroy(g.module);
+    anvil_ctx_destroy(g.ctx);
+}
+
 int main(void)
 {
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
         test_constants(all[i].arch, all[i].name);
+        test_record_zero(all[i].arch, all[i].name);
         if (mainframe(all[i].arch))
             test_systemz(all[i].arch, all[i].name);
-        else
+        else if (all[i].arch != ANVIL_ARCH_PPC64LE)
             test_calls(all[i].arch, all[i].name);
     }
+    for (int big = 0; big < 2; big++) {
+        anvil_arch_t arch = big ? ANVIL_ARCH_PPC64 : ANVIL_ARCH_PPC64LE;
+        const char *name = big ? "ppc64" : "ppc64le";
+        if (big)
+            test_power(arch, name, "power7", 7);
+        else
+            /* A CPU without ldbrx (ANVIL_FEATURE_PPC_LDBRX), which ppc64le accepts. */
+            test_power(arch, name, "power5", 5);
+        test_power(arch, name, "power8", 8);
+        test_power(arch, name, "power9", 9);
+    }
+    /* A 64-bit CPU running 32-bit code: the operations need 64-bit registers, so they call the routines. */
+    test_power(ANVIL_ARCH_PPC32, "ppc32", "power9", 0);
     test_builder_limits();
     test_cvb();
+    test_systemz_shapes();
     if (failures) {
         fprintf(stderr, "%d decimal regression check(s) failed\n", failures);
         return 1;

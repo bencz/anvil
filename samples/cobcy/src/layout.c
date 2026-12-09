@@ -768,7 +768,15 @@ bool encode_value(const data_item *item, const literal *lit, unsigned char *out,
         target_attr.type = COB_TYPE_ALPHANUMERIC;
         target_attr.picture = NULL;
     }
-    cob_field field = { out, &target_attr, item->size };
+    bool floating = item->usage == USAGE_FLOAT || item->usage == USAGE_DOUBLE;
+    /* A COMP-1 or COMP-2 value goes through a host double, rounded once to the target's format below (hexadecimal
+     * floating point, say). */
+    double value = 0;
+    if (floating) {
+        target_attr.type = COB_TYPE_NUMERIC_DOUBLE;
+        target_attr.flags |= COB_FLAG_SIGNED;
+    }
+    cob_field field = { floating ? (unsigned char *)&value : out, &target_attr, floating ? (int32_t)sizeof value : item->size };
     cob_attr source_attr;
     unsigned char *data;
     int32_t size;
@@ -776,15 +784,7 @@ bool encode_value(const data_item *item, const literal *lit, unsigned char *out,
     cob_field source = { data, &source_attr, size };
     cob_move(&source, &field);
     literal_data_release(lit, data);
-    if (item->usage == USAGE_FLOAT || item->usage == USAGE_DOUBLE) {
-        /* coblib's MOVE stored the host's float; the target's format may be another (hexadecimal floating point). */
-        double value;
-        if (item->usage == USAGE_FLOAT) {
-            float single;
-            memcpy(&single, out, sizeof single);
-            value = single;
-        } else
-            memcpy(&value, out, sizeof value);
+    if (floating) {
         if (anvil_ctx_encode_float(target, value, (size_t)item->size, out) != ANVIL_OK) {
             error_at(item->loc, "'%s': the value %g has no form in this target's floating point", item->name ? item->name : "FILLER", value);
             return false;

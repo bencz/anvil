@@ -92,6 +92,7 @@ anvil_module_codegen(mod, &output, &len);
 | f32 | `anvil_type_f32(ctx)` | 4 |
 | f64 | `anvil_type_f64(ctx)` | 8 |
 | ptr | `anvil_type_ptr(ctx, pointee)` | arch-dependent |
+| decimal | `anvil_type_decimal(ctx, encoding, precision, scale)`, `_unsigned` | packed `(precision + 2) / 2`, zoned `precision` |
 
 ### IR Operations Quick Reference
 
@@ -105,6 +106,7 @@ anvil_module_codegen(mod, &output, &len);
 | Convert | trunc, zext, sext, bitcast, ptrtoint, inttoptr |
 | Float | fadd, fsub, fmul, fdiv, fneg, fabs, fcmp |
 | FP Convert | fptrunc, fpext, fptosi, fptoui, sitofp, uitofp |
+| Decimal | `anvil_build_decimal_add`, `_sub`, `_mul`, `_div`, `_move`, `_compare`, `_to_int`, `_from_int` (decimals in storage; IR.md, "Decimal Arithmetic") |
 
 ## Recent Features
 

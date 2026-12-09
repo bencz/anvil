@@ -725,7 +725,7 @@ static const char *anvil_fp_format_problem(anvil_ctx_t *ctx, anvil_fp_format_t f
     const anvil_arch_info_t *info = &arch_info_table[ctx->arch];
     if (!(info->fp_formats & ANVIL_FP_FORMAT_BIT(format)))
         return "the architecture does not offer this floating-point format";
-    if ((format == ANVIL_FP_IEEE754 || format == ANVIL_FP_HFP_IEEE) && (features & info->ieee_features) != info->ieee_features)
+    if (anvil_fp_format_is_ieee(format) && (features & info->ieee_features) != info->ieee_features)
         return "IEEE floating point needs a CPU model with binary floating point";
     return NULL;
 }
@@ -793,7 +793,13 @@ bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits)
         fraction >>= HEX_DIGIT_BITS;
         exponent++;
     }
-    if (exponent < 0 || exponent > HFP_EXPONENT_MAX)
+    /* Past the smallest magnitude HFP's true zero, as the hardware gives an underflow with the exponent-underflow mask
+     * off. */
+    if (exponent < 0) {
+        *bits = 0;
+        return true;
+    }
+    if (exponent > HFP_EXPONENT_MAX)
         return false;
     *bits = (sign << (size * 8 - 1)) | ((uint64_t)exponent << fraction_bits) | fraction;
     return true;
@@ -801,8 +807,12 @@ bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits)
 
 anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size, unsigned char *out)
 {
-    if (!ctx || !out || (size != 4 && size != 8))
+    if (!ctx || !out)
         return ANVIL_ERR_INVALID_ARG;
+    if (size != 4 && size != 8) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "A floating-point number takes 4 or 8 bytes");
+        return ANVIL_ERR_INVALID_ARG;
+    }
     if (!ctx->target_configured) {
         anvil_set_error(ctx, ANVIL_ERR_NO_TARGET, "Select a target before encoding a floating-point number");
         return ANVIL_ERR_NO_TARGET;

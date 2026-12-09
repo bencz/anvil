@@ -18,9 +18,11 @@
  * is unpacked from such a packed field. */
 #include "../systemz_internal.h"
 
+#include <stdarg.h>
+
 enum {
-    FIELD_BYTES = 16,
-    FIELD_DIGITS = 2 * FIELD_BYTES - 1,
+    FIELD_BYTES = DECIMAL_FIELD_BYTES,
+    FIELD_DIGITS = DECIMAL_FIELD_DIGITS,
     FIELD_A = 0,
     FIELD_B = FIELD_BYTES,
     FIELD_C = 2 * FIELD_BYTES,
@@ -34,15 +36,15 @@ enum {
     CVB_DIGITS = 9,
     CVBG_DIGITS = 18,
     AREA_REG = 14,
-    RESULT_REG = 0
+    RESULT_REG = 0,
+    /* CVB's operand: a doubleword. */
+    CVB_BYTES = 8,
+    /* Masks of a byte's nibbles: the digit nibble (NI keeps it), and the pad one (TM tests it). */
+    LOW_NIBBLE = 0x0F,
+    HIGH_NIBBLE = 0xF0
 };
 
 const size_t systemz_decimal_area_bytes = 3 * FIELD_BYTES;
-
-static unsigned packed_bytes(unsigned precision)
-{
-    return (precision + 2) / 2;
-}
 
 /* An operand a field takes in: packed, or IBM zoned within PACK's reach; and a receiver one is stored to. */
 static bool field_operand(anvil_decimal_operand_t operand)
@@ -51,58 +53,37 @@ static bool field_operand(anvil_decimal_operand_t operand)
            (operand.encoding == ANVIL_DECIMAL_PACKED || (operand.encoding == ANVIL_DECIMAL_ZONED && operand.precision <= ZONED_BYTES));
 }
 
-/* Digits a value of `digits` keeps after a shift left by `shift` (none for a shift right): within a field. */
-static bool shift_fits(unsigned digits, int shift)
-{
-    return shift <= 0 || digits + (unsigned)shift <= FIELD_DIGITS;
-}
-
-static unsigned larger(unsigned a, unsigned b)
-{
-    return a > b ? a : b;
-}
-
 bool systemz_decimal_inline(anvil_decimal_routine_t routine, const anvil_decimal_operand_t *operands, bool has_64bit_gprs)
 {
     switch (routine) {
     case ANVIL_DECIMAL_MOVE: {
         anvil_decimal_operand_t dst = operands[0], src = operands[1];
-        return field_operand(dst) && field_operand(src) && shift_fits(src.precision, (int)dst.scale - (int)src.scale);
+        return field_operand(dst) && field_operand(src) && anvil_decimal_shift_fits(src.precision, (int)dst.scale - (int)src.scale);
     }
     case ANVIL_DECIMAL_ADD:
-    case ANVIL_DECIMAL_SUB: {
-        anvil_decimal_operand_t dst = operands[0], a = operands[1], b = operands[2];
-        unsigned scale = larger(a.scale, b.scale);
-        unsigned a_digits = a.precision + scale - a.scale;
-        unsigned b_digits = b.precision + scale - b.scale;
-        /* A digit of room for the carry. */
-        return field_operand(dst) && field_operand(a) && field_operand(b) && a_digits < FIELD_DIGITS && b_digits < FIELD_DIGITS &&
-               shift_fits(larger(a_digits, b_digits) + 1, (int)dst.scale - (int)scale);
-    }
+    case ANVIL_DECIMAL_SUB:
+        return field_operand(operands[0]) && field_operand(operands[1]) && field_operand(operands[2]) && anvil_decimal_sum_fits(operands);
     case ANVIL_DECIMAL_MUL: {
         anvil_decimal_operand_t dst = operands[0], a = operands[1], b = operands[2];
         /* MP: the multiplier of 8 bytes at most, the multiplicand with as many leading zero bytes as it has. */
-        return field_operand(dst) && field_operand(a) && field_operand(b) && packed_bytes(b.precision) <= MULTIPLIER_BYTES &&
-               packed_bytes(a.precision) + packed_bytes(b.precision) <= FIELD_BYTES &&
-               shift_fits(a.precision + b.precision, (int)dst.scale - (int)(a.scale + b.scale));
+        return field_operand(dst) && field_operand(a) && field_operand(b) && anvil_decimal_operand_bytes(b) <= MULTIPLIER_BYTES &&
+               anvil_decimal_operand_bytes(a) + anvil_decimal_operand_bytes(b) <= FIELD_BYTES &&
+               anvil_decimal_shift_fits(a.precision + b.precision, (int)dst.scale - (int)(a.scale + b.scale));
     }
     case ANVIL_DECIMAL_DIV: {
         anvil_decimal_operand_t dst = operands[0], a = operands[1], b = operands[2];
-        if (!field_operand(dst) || !field_operand(a) || !field_operand(b) || packed_bytes(b.precision) > MULTIPLIER_BYTES)
+        if (!field_operand(dst) || !field_operand(a) || !field_operand(b) || anvil_decimal_operand_bytes(b) > MULTIPLIER_BYTES)
             return false;
         /* DP: the quotient, no longer than the dividend shifted, fits the field's first 16 - L2 bytes with a digit to
          * spare. */
         int shift = (int)dst.scale - (int)a.scale + (int)b.scale;
         unsigned dividend = a.precision + (shift > 0 ? (unsigned)shift : 0);
-        unsigned quotient_bytes = FIELD_BYTES - packed_bytes(b.precision);
+        unsigned quotient_bytes = FIELD_BYTES - anvil_decimal_operand_bytes(b);
         return shift >= -(int)FIELD_DIGITS && dividend + 2 <= 2 * quotient_bytes;
     }
-    case ANVIL_DECIMAL_COMPARE: {
-        anvil_decimal_operand_t a = operands[0], b = operands[1];
-        unsigned scale = larger(a.scale, b.scale);
-        return field_operand(a) && field_operand(b) && shift_fits(a.precision, (int)(scale - a.scale)) &&
-               shift_fits(b.precision, (int)(scale - b.scale));
-    }
+    case ANVIL_DECIMAL_COMPARE:
+        /* CP never overflows: aligned operands of a whole field. */
+        return field_operand(operands[0]) && field_operand(operands[1]) && anvil_decimal_compare_fits(operands, FIELD_DIGITS);
     case ANVIL_DECIMAL_TO_INT:
         return field_operand(operands[0]) && operands[0].precision <= (has_64bit_gprs ? CVBG_DIGITS : CVB_DIGITS);
     case ANVIL_DECIMAL_FROM_INT:
@@ -113,24 +94,9 @@ bool systemz_decimal_inline(anvil_decimal_routine_t routine, const anvil_decimal
     }
 }
 
-unsigned systemz_decimal_operand_count(anvil_decimal_routine_t routine)
-{
-    return routine <= ANVIL_DECIMAL_DIV ? 3 : routine <= ANVIL_DECIMAL_COMPARE ? 2 : 1;
-}
-
 bool systemz_decimal_call_inline(const anvil_instr_t *call, anvil_decimal_routine_t routine, bool has_64bit_gprs, anvil_decimal_operand_t *operands)
 {
-    unsigned count = systemz_decimal_operand_count(routine);
-    bool takes_integer = routine == ANVIL_DECIMAL_FROM_INT;
-    if (call->op != ANVIL_OP_CALL || call->num_operands != 1 + 2 * count + takes_integer || !call->result)
-        return false;
-    for (unsigned i = 0; i < count; i++) {
-        const anvil_value_t *descriptor = call->operands[2 + 2 * i];
-        if (descriptor->kind != ANVIL_VAL_CONST_INT)
-            return false;
-        operands[i] = anvil_decimal_operand_of((uint32_t)descriptor->data.i);
-    }
-    return systemz_decimal_inline(routine, operands, has_64bit_gprs);
+    return anvil_decimal_call_operands(call, routine, operands) && systemz_decimal_inline(routine, operands, has_64bit_gprs);
 }
 
 bool systemz_declaration_referenced(const anvil_module_t *mod, const anvil_func_t *declared, bool has_64bit_gprs)
@@ -154,17 +120,21 @@ typedef struct {
     systemz_emit_t *emit;
     unsigned label;
     unsigned stores;
+    const char *area;
+    const char *result;
 } decimal_emit_t;
 
-static void line(decimal_emit_t *d, const char *text)
-{
-    anvil_strbuf_appendf(&d->emit->code, "         %s\n", text);
-}
+/* One statement: the operation, then its operands as `format` spells them. */
+static void op(decimal_emit_t *d, const char *operation, const char *format, ...) ANVIL_PRINTF_LIKE(3, 4);
 
-static const char *reg_name(int reg)
+static void op(decimal_emit_t *d, const char *operation, const char *format, ...)
 {
-    static const char *const names[] = { "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15" };
-    return names[reg & 15];
+    va_list args;
+    va_start(args, format);
+    anvil_strbuf_appendf(&d->emit->code, "         %-5s ", operation);
+    anvil_strbuf_vappendf(&d->emit->code, format, args);
+    anvil_strbuf_append(&d->emit->code, "\n");
+    va_end(args);
 }
 
 static void label_text(decimal_emit_t *d, const char *role, unsigned number, char *out, size_t size)
@@ -177,39 +147,43 @@ static void place_label(decimal_emit_t *d, const char *label)
     anvil_strbuf_appendf(&d->emit->code, "%-8s DS    0H\n", label);
 }
 
+/* Two fields of the area: `operation` D1(L1,R14),D2(L2,R14). */
+static void fields(decimal_emit_t *d, const char *operation, unsigned first, unsigned first_bytes, unsigned second, unsigned second_bytes)
+{
+    op(d, operation, "%u(%u,%s),%u(%u,%s)", first, first_bytes, d->area, second, second_bytes, d->area);
+}
+
 /* The operand at 0(,reg) into the field at `field` of `bytes`, normalized; the condition code tells its sign. */
 static void load_field(decimal_emit_t *d, unsigned field, unsigned bytes, anvil_decimal_operand_t operand, int reg)
 {
     if (operand.encoding == ANVIL_DECIMAL_ZONED) {
-        anvil_strbuf_appendf(&d->emit->code, "         PACK  %u(%u,R14),0(%u,%s)\n", field, bytes, operand.precision, reg_name(reg));
-        anvil_strbuf_appendf(&d->emit->code, "         ZAP   %u(%u,R14),%u(%u,R14)\n", field, bytes, field, bytes);
+        op(d, "PACK", "%u(%u,%s),0(%u,%s)", field, bytes, d->area, operand.precision, systemz_gpr_name(reg));
+        fields(d, "ZAP", field, bytes, field, bytes);
     } else
-        anvil_strbuf_appendf(&d->emit->code, "         ZAP   %u(%u,R14),0(%u,%s)\n", field, bytes, packed_bytes(operand.precision), reg_name(reg));
+        op(d, "ZAP", "%u(%u,%s),0(%u,%s)", field, bytes, d->area, anvil_decimal_operand_bytes(operand), systemz_gpr_name(reg));
 }
 
 /* An unsigned operand holds a magnitude: its sign made F (plus). */
 static void make_positive(decimal_emit_t *d, unsigned field, unsigned bytes, anvil_decimal_operand_t operand)
 {
     if (!operand.is_signed)
-        anvil_strbuf_appendf(&d->emit->code, "         OI    %u(R14),X'0F'\n", field + bytes - 1);
+        op(d, "OI", "%u(%s),X'%02X'", field + bytes - 1, d->area, ANVIL_DECIMAL_SIGN_UNSIGNED);
 }
 
 static void shift(decimal_emit_t *d, unsigned field, unsigned bytes, int by)
 {
-    if (by > 0)
-        anvil_strbuf_appendf(&d->emit->code, "         SRP   %u(%u,R14),%d,0\n", field, bytes, by);
-    else if (by < 0)
-        anvil_strbuf_appendf(&d->emit->code, "         SRP   %u(%u,R14),%d,0\n", field, bytes, SRP_RIGHT + by);
+    if (by != 0)
+        op(d, "SRP", "%u(%u,%s),%d,0", field, bytes, d->area, by > 0 ? by : SRP_RIGHT + by);
 }
 
 /* The packed value of the field at `field` of `bytes` (at the receiver's scale) stored as a packed receiver of
- * `precision` at `offset` from register `reg`; R0 set to 1 when nonzero digits are dropped. */
+ * `precision` at `offset` from register `reg`; the result register set to 1 when nonzero digits are dropped. */
 static void store_packed(decimal_emit_t *d, unsigned field, unsigned bytes, unsigned precision, bool is_signed, int reg, unsigned offset)
 {
-    unsigned receiver = packed_bytes(precision);
-    const char *base = reg_name(reg);
+    unsigned receiver = (unsigned)anvil_decimal_storage_bytes(ANVIL_DECIMAL_PACKED, precision);
+    const char *base = systemz_gpr_name(reg);
     if (bytes < receiver) {
-        anvil_strbuf_appendf(&d->emit->code, "         ZAP   %u(%u,%s),%u(%u,R14)\n", offset, receiver, base, field, bytes);
+        op(d, "ZAP", "%u(%u,%s),%u(%u,%s)", offset, receiver, base, field, bytes, d->area);
     } else {
         unsigned dropped = bytes - receiver;
         bool pad = precision % 2 == 0;
@@ -221,26 +195,26 @@ static void store_packed(decimal_emit_t *d, unsigned field, unsigned bytes, unsi
             d->stores++;
             if (dropped) {
                 /* Field C is zeroed to compare the dropped bytes with; the field stored is A. */
-                line(d, "XC    32(16,R14),32(R14)");
-                anvil_strbuf_appendf(&d->emit->code, "         CLC   %u(%u,R14),32(R14)\n", field, dropped);
-                anvil_strbuf_appendf(&d->emit->code, "         BNE   %s\n", overflow);
+                op(d, "XC", "%u(%u,%s),%u(%s)", FIELD_C, FIELD_BYTES, d->area, FIELD_C, d->area);
+                op(d, "CLC", "%u(%u,%s),%u(%s)", field, dropped, d->area, FIELD_C, d->area);
+                op(d, "BNE", "%s", overflow);
             }
             if (pad) {
-                anvil_strbuf_appendf(&d->emit->code, "         TM    %u(R14),X'F0'\n", field + dropped);
-                anvil_strbuf_appendf(&d->emit->code, "         BNZ   %s\n", overflow);
+                op(d, "TM", "%u(%s),X'%02X'", field + dropped, d->area, HIGH_NIBBLE);
+                op(d, "BNZ", "%s", overflow);
             }
-            anvil_strbuf_appendf(&d->emit->code, "         B     %s\n", stored);
+            op(d, "B", "%s", stored);
             place_label(d, overflow);
-            line(d, "LA    R0,1");
+            op(d, "LA", "%s,1", d->result);
             place_label(d, stored);
         }
-        anvil_strbuf_appendf(&d->emit->code, "         MVC   %u(%u,%s),%u(R14)\n", offset, receiver, base, field + dropped);
+        op(d, "MVC", "%u(%u,%s),%u(%s)", offset, receiver, base, field + dropped, d->area);
         if (pad)
-            anvil_strbuf_appendf(&d->emit->code, "         NI    %u(%s),X'0F'\n", offset, base);
-        anvil_strbuf_appendf(&d->emit->code, "         ZAP   %u(%u,%s),%u(%u,%s)\n", offset, receiver, base, offset, receiver, base);
+            op(d, "NI", "%u(%s),X'%02X'", offset, base, LOW_NIBBLE);
+        op(d, "ZAP", "%u(%u,%s),%u(%u,%s)", offset, receiver, base, offset, receiver, base);
     }
     if (!is_signed)
-        anvil_strbuf_appendf(&d->emit->code, "         OI    %u(%s),X'0F'\n", offset + receiver - 1, base);
+        op(d, "OI", "%u(%s),X'%02X'", offset + receiver - 1, base, ANVIL_DECIMAL_SIGN_UNSIGNED);
 }
 
 /* The field's value stored into the receiver at 0(,reg): packed directly, IBM zoned unpacked from a packed copy in
@@ -252,15 +226,16 @@ static void store_field(decimal_emit_t *d, unsigned field, unsigned bytes, anvil
         return;
     }
     store_packed(d, field, bytes, receiver.precision, true, AREA_REG, FIELD_C);
-    anvil_strbuf_appendf(&d->emit->code, "         UNPK  0(%u,%s),32(%u,R14)\n", receiver.precision, reg_name(reg), packed_bytes(receiver.precision));
+    op(d, "UNPK", "0(%u,%s),%u(%u,%s)", receiver.precision, systemz_gpr_name(reg), FIELD_C,
+       (unsigned)anvil_decimal_storage_bytes(ANVIL_DECIMAL_PACKED, receiver.precision), d->area);
     if (!receiver.is_signed)
-        anvil_strbuf_appendf(&d->emit->code, "         OI    %u(%s),X'F0'\n", receiver.precision - 1, reg_name(reg));
+        op(d, "OI", "%u(%s),X'%02X'", receiver.precision - 1, systemz_gpr_name(reg), ANVIL_DECIMAL_IBM_ZERO);
 }
 
 /* Both operands in fields A and B of 16 bytes at their larger scale; that scale. */
 static unsigned load_pair(decimal_emit_t *d, anvil_decimal_operand_t a, int a_reg, anvil_decimal_operand_t b, int b_reg)
 {
-    unsigned scale = larger(a.scale, b.scale);
+    unsigned scale = anvil_decimal_larger(a.scale, b.scale);
     load_field(d, FIELD_A, FIELD_BYTES, a, a_reg);
     make_positive(d, FIELD_A, FIELD_BYTES, a);
     load_field(d, FIELD_B, FIELD_BYTES, b, b_reg);
@@ -272,10 +247,10 @@ static unsigned load_pair(decimal_emit_t *d, anvil_decimal_operand_t a, int a_re
 
 void systemz_emit_decimal(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
-    decimal_emit_t d = { emit, emit->label_counter++, 0 };
+    decimal_emit_t d = { emit, emit->label_counter++, 0, systemz_gpr_name(AREA_REG), systemz_gpr_name(RESULT_REG) };
     anvil_decimal_routine_t routine = anvil_decimal_mir_routine(instr.imm);
-    int regs[4] = { 0, 0, 0, 0 };
-    for (size_t u = 0; u < instr.num_uses && u < 4; u++)
+    int regs[DECIMAL_MIR_OPERANDS + 1] = { 0, 0, 0, 0 };
+    for (size_t u = 0; u < instr.num_uses && u < DECIMAL_MIR_OPERANDS + 1; u++)
         regs[u] = systemz_phys_reg(emit, anvil_mir_get_instr_use(emit->mir, index, u));
     anvil_decimal_operand_t first = anvil_decimal_mir_operand(instr.imm, 0);
     anvil_decimal_operand_t second = anvil_decimal_mir_operand(instr.imm, 1);
@@ -283,7 +258,7 @@ void systemz_emit_decimal(systemz_emit_t *emit, anvil_mir_instr_info_t instr, si
     char done[SYSTEMZ_INTERNAL_LABEL_CAP];
     label_text(&d, "E", 0, done, sizeof done);
     systemz_emit_frame_address(emit, AREA_REG, emit->frame_offsets[instr.frame_slot]);
-    line(&d, "LA    R0,0");
+    op(&d, "LA", "%s,0", d.result);
     switch (routine) {
     case ANVIL_DECIMAL_MOVE:
         load_field(&d, FIELD_A, FIELD_BYTES, second, regs[1]);
@@ -294,38 +269,38 @@ void systemz_emit_decimal(systemz_emit_t *emit, anvil_mir_instr_info_t instr, si
     case ANVIL_DECIMAL_ADD:
     case ANVIL_DECIMAL_SUB: {
         unsigned scale = load_pair(&d, second, regs[1], third, regs[2]);
-        line(&d, routine == ANVIL_DECIMAL_ADD ? "AP    0(16,R14),16(16,R14)" : "SP    0(16,R14),16(16,R14)");
+        fields(&d, routine == ANVIL_DECIMAL_ADD ? "AP" : "SP", FIELD_A, FIELD_BYTES, FIELD_B, FIELD_BYTES);
         shift(&d, FIELD_A, FIELD_BYTES, (int)first.scale - (int)scale);
         store_field(&d, FIELD_A, FIELD_BYTES, first, regs[0]);
         break;
     }
     case ANVIL_DECIMAL_MUL: {
-        unsigned multiplier = packed_bytes(third.precision);
+        unsigned multiplier = anvil_decimal_operand_bytes(third);
         load_field(&d, FIELD_A, FIELD_BYTES, second, regs[1]);
         make_positive(&d, FIELD_A, FIELD_BYTES, second);
         load_field(&d, FIELD_B, multiplier, third, regs[2]);
         make_positive(&d, FIELD_B, multiplier, third);
-        anvil_strbuf_appendf(&emit->code, "         MP    0(16,R14),16(%u,R14)\n", multiplier);
+        fields(&d, "MP", FIELD_A, FIELD_BYTES, FIELD_B, multiplier);
         shift(&d, FIELD_A, FIELD_BYTES, (int)first.scale - (int)(second.scale + third.scale));
         store_field(&d, FIELD_A, FIELD_BYTES, first, regs[0]);
         break;
     }
     case ANVIL_DECIMAL_DIV: {
-        unsigned divisor = packed_bytes(third.precision);
+        unsigned divisor = anvil_decimal_operand_bytes(third);
         char zero[SYSTEMZ_INTERNAL_LABEL_CAP];
         label_text(&d, "Z", 0, zero, sizeof zero);
         /* A zero divisor (ZAP's condition code 0) stores nothing. */
         load_field(&d, FIELD_B, divisor, third, regs[2]);
-        anvil_strbuf_appendf(&emit->code, "         BZ    %s\n", zero);
+        op(&d, "BZ", "%s", zero);
         make_positive(&d, FIELD_B, divisor, third);
         load_field(&d, FIELD_A, FIELD_BYTES, second, regs[1]);
         make_positive(&d, FIELD_A, FIELD_BYTES, second);
         shift(&d, FIELD_A, FIELD_BYTES, (int)first.scale - (int)second.scale + (int)third.scale);
-        anvil_strbuf_appendf(&emit->code, "         DP    0(16,R14),16(%u,R14)\n", divisor);
+        fields(&d, "DP", FIELD_A, FIELD_BYTES, FIELD_B, divisor);
         store_field(&d, FIELD_A, FIELD_BYTES - divisor, first, regs[0]);
-        anvil_strbuf_appendf(&emit->code, "         B     %s\n", done);
+        op(&d, "B", "%s", done);
         place_label(&d, zero);
-        line(&d, "LA    R0,1");
+        op(&d, "LA", "%s,1", d.result);
         break;
     }
     case ANVIL_DECIMAL_COMPARE: {
@@ -334,25 +309,28 @@ void systemz_emit_decimal(systemz_emit_t *emit, anvil_mir_instr_info_t instr, si
         label_text(&d, "L", 0, low, sizeof low);
         label_text(&d, "H", 0, high, sizeof high);
         load_pair(&d, first, regs[0], second, regs[1]);
-        line(&d, "CP    0(16,R14),16(16,R14)");
-        anvil_strbuf_appendf(&emit->code, "         BL    %s\n", low);
-        anvil_strbuf_appendf(&emit->code, "         BH    %s\n", high);
-        anvil_strbuf_appendf(&emit->code, "         B     %s\n", done);
+        fields(&d, "CP", FIELD_A, FIELD_BYTES, FIELD_B, FIELD_BYTES);
+        op(&d, "BL", "%s", low);
+        op(&d, "BH", "%s", high);
+        op(&d, "B", "%s", done);
         place_label(&d, low);
         systemz_emit_load_imm(emit, RESULT_REG, -1);
-        anvil_strbuf_appendf(&emit->code, "         B     %s\n", done);
+        op(&d, "B", "%s", done);
         place_label(&d, high);
-        line(&d, "LA    R0,1");
+        op(&d, "LA", "%s,1", d.result);
         break;
     }
     case ANVIL_DECIMAL_TO_INT:
         load_field(&d, FIELD_A, FIELD_BYTES, first, regs[0]);
         make_positive(&d, FIELD_A, FIELD_BYTES, first);
         /* CVBG reads the whole field; CVB its last 8 bytes, which hold 15 digits. */
-        line(&d, emit->desc->has_64bit_gprs ? "CVBG  R0,0(,R14)" : "CVB   R0,8(,R14)");
+        if (emit->desc->has_64bit_gprs)
+            op(&d, "CVBG", "%s,%u(,%s)", d.result, FIELD_A, d.area);
+        else
+            op(&d, "CVB", "%s,%u(,%s)", d.result, FIELD_A + FIELD_BYTES - CVB_BYTES, d.area);
         break;
     case ANVIL_DECIMAL_FROM_INT:
-        anvil_strbuf_appendf(&emit->code, "         CVDG  %s,0(,R14)\n", reg_name(regs[1]));
+        op(&d, "CVDG", "%s,%u(,%s)", systemz_gpr_name(regs[1]), FIELD_A, d.area);
         store_field(&d, FIELD_A, FIELD_BYTES, first, regs[0]);
         break;
     default:
@@ -360,5 +338,5 @@ void systemz_emit_decimal(systemz_emit_t *emit, anvil_mir_instr_info_t instr, si
         return;
     }
     place_label(&d, done);
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,R0\n", emit->desc->has_64bit_gprs ? "LGR" : "LR", reg_name(systemz_phys_reg(emit, instr.def)));
+    op(&d, emit->desc->has_64bit_gprs ? "LGR" : "LR", "%s,%s", systemz_gpr_name(systemz_phys_reg(emit, instr.def)), d.result);
 }

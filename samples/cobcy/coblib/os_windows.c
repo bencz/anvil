@@ -176,7 +176,8 @@ static size_t give_typed(void *buffer, size_t size)
 /* A line typed on the console (its own editing and echo); Ctrl+Z at the start of a line ends the input. */
 static int64_t read_console_line(HANDLE handle, void *buffer, size_t size)
 {
-    if (typed.start == typed.length) {
+    /* A read that brings only the high half of a surrogate pair reads on for the low half. */
+    while (typed.start == typed.length) {
         wchar_t units[UNITS / 2];
         DWORD got = 0;
         if (!ReadConsoleW(handle, units, sizeof units / sizeof units[0], &got, NULL))
@@ -224,9 +225,12 @@ static bool write_console_units(HANDLE handle, const char *bytes, size_t length)
         if (take == 0)
             take = length < UNITS ? length : UNITS;
         int count = MultiByteToWideChar(CP_UTF8, 0, bytes, (int)take, units, UNITS);
-        DWORD put = 0;
-        if (count > 0 && !WriteConsoleW(handle, units, (DWORD)count, &put, NULL))
-            return false;
+        for (int written = 0; written < count;) {
+            DWORD put = 0;
+            if (!WriteConsoleW(handle, units + written, (DWORD)(count - written), &put, NULL) || put == 0)
+                return false;
+            written += (int)put;
+        }
         bytes += take;
         length -= take;
     }
@@ -606,10 +610,11 @@ static void console_close(void *context)
     if (!console.taken)
         return;
     console.taken = false;
-    if (console.shown) {
-        SMALL_RECT region = { console.origin.X, console.origin.Y, (SHORT)(console.origin.X + console.shown_size.X - 1),
-                              (SHORT)(console.origin.Y + console.shown_size.Y - 1) };
-        WriteConsoleOutputW(console.out, console.shown, console.shown_size, (COORD){ 0, 0 }, &region);
+    /* Row by row, as save_window read them: a call takes a limited number of cells. */
+    for (SHORT r = 0; console.shown && r < console.shown_size.Y; r++) {
+        SHORT y = (SHORT)(console.origin.Y + r);
+        SMALL_RECT region = { console.origin.X, y, (SHORT)(console.origin.X + console.shown_size.X - 1), y };
+        WriteConsoleOutputW(console.out, console.shown, console.shown_size, (COORD){ 0, r }, &region);
     }
     SetConsoleMode(console.in, console.in_mode | ENABLE_EXTENDED_FLAGS);
     SetConsoleMode(console.out, console.out_mode);
@@ -652,8 +657,11 @@ static int console_open(void *context)
     console.origin = (COORD){ information.srWindow.Left, information.srWindow.Top };
     console.high = 0;
     save_window(information.srWindow.Bottom - information.srWindow.Top + 1, information.srWindow.Right - information.srWindow.Left + 1);
-    if (!SetConsoleMode(in, ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT | ENABLE_EXTENDED_FLAGS))
+    if (!SetConsoleMode(in, ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT | ENABLE_EXTENDED_FLAGS)) {
+        free(console.shown);
+        console.shown = NULL;
         return -1;
+    }
     console.taken = true;
     return 0;
 }

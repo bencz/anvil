@@ -468,9 +468,10 @@ anvil_fp_format_t anvil_ctx_get_fp_format(anvil_ctx_t *ctx);
  * in the target's format (anvil_ctx_get_fp_format) and byte order, for a
  * front end that lays out data itself: IEEE 754 binary32 (`value` rounded
  * to it) or binary64, or under ANVIL_FP_HFP IBM hexadecimal floating point
- * short or long, rounded to nearest from `value` once.  ANVIL_ERR_INVALID_ARG
- * for another size or a value the format cannot hold (HFP has no infinity
- * or NaN, and its exponent range ends near 7.2e75). */
+ * short or long, rounded to nearest from `value` once (below HFP's smallest
+ * magnitude, about 5.4e-79, its true zero).  ANVIL_ERR_INVALID_ARG for
+ * another size or a value the format cannot hold (HFP has no infinity or
+ * NaN, and its exponent range ends near 7.2e75). */
 anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size, unsigned char *out);
 
 /* Get architecture info */
@@ -846,7 +847,9 @@ const char *anvil_const_decimal_digits(anvil_value_t *value);
 anvil_value_t *anvil_const_null(anvil_ctx_t *ctx, anvil_type_t *ptr_type);
 /* The zero of `type`, a sized scalar, pointer, decimal, array or record
  * type (vectors have no constants): 0, 0.0, null, a decimal 0, or an array
- * or record of zero bytes (an initializer, or a member of one). */
+ * or record of zero bytes (an initializer, or a member of one); an array or
+ * record that holds a decimal is the aggregate of its members' zeros (a
+ * decimal zero has a sign or zones, not zero bytes). */
 anvil_value_t *anvil_const_zero(anvil_ctx_t *ctx, anvil_type_t *type);
 anvil_value_t *anvil_const_string(anvil_ctx_t *ctx, const char *str);
 /* The same, a pointer to bytes of `byte_type` (i8 or u8: a language whose
@@ -1044,11 +1047,6 @@ anvil_value_t *anvil_build_reduce(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t
  * scalars) accepts it; the optimizer contracts a*b + c into it only in
  * functions that permit contraction. */
 anvil_value_t *anvil_build_fma(anvil_ctx_t *ctx, anvil_value_t *a, anvil_value_t *b, anvil_value_t *c, const char *name);
-/* The correctly rounded square root of an FP scalar or vector (NaN for a
- * negative operand, -0 for -0).  Like FMA, only where the target's operation
- * cost accepts it (ANVIL_VECTOR_SHAPE_SCALAR for scalars); a front end
- * whose language routine has further duties (an error report, say) keeps
- * those around it. */
 /* Decimal arithmetic (doc/IR.md, "Decimal arithmetic").  Each operand is
  * a pointer to the storage of a decimal of the type given with it, of 31
  * digits at most; the receiver `dst` may overlap an operand.  The exact
@@ -1081,6 +1079,11 @@ anvil_value_t *anvil_build_decimal_to_int(anvil_ctx_t *ctx, anvil_value_t *src, 
 /* An i64 as the digits of a decimal of 18 digits at most (the value is the
  * integer divided by 10^scale); the i32 result as add's. */
 anvil_value_t *anvil_build_decimal_from_int(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *value, const char *name);
+/* The correctly rounded square root of an FP scalar or vector (NaN for a
+ * negative operand, -0 for -0).  Like FMA, only where the target's operation
+ * cost accepts it (ANVIL_VECTOR_SHAPE_SCALAR for scalars); a front end
+ * whose language routine has further duties (an error report, say) keeps
+ * those around it. */
 anvil_value_t *anvil_build_fsqrt(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
 /* `acc` plus every lane of `lanes`, zero- (ACCUM_ZEXT) or sign-extended
  * (ACCUM_SEXT) to acc's lane width: `lanes` is an integer vector of acc's

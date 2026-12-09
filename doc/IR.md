@@ -1020,8 +1020,9 @@ The arithmetic is exact on the operands' values; the exact result is
 brought to the receiver's scale by dropping the digits past it (toward
 zero), then to its precision by dropping high-order digits, which the
 result reports. An unsigned receiver takes the magnitude; a zero is stored
-positive. Invalid digits or signs give an unspecified result (a data
-exception on SystemZ).
+positive. Invalid digits, signs or zones give an unspecified result (a data
+exception on SystemZ; POWER's `bcdcfz.` rejects a zone the routine would
+ignore).
 
 An operation is a call of a run-time routine, declared in the module on
 first use: `__anvil_decimal_add`, `_sub`, `_mul`, `_div`, `_move`,
@@ -1034,10 +1035,14 @@ operations are calls, so nothing moves memory across them. A target with
 decimal instructions performs the shapes they take itself: the SystemZ
 family uses `ZAP`, `AP`, `SP`, `MP`, `DP`, `CP`, `SRP`, `PACK`, `UNPK`, `CVB`,
 `CVBG` and `CVDG` (doc/MAINFRAME.md, "Decimal arithmetic"), and calls the
-routine for the others. x86 and ARM64 have no packed-decimal instructions;
-POWER8's vector `bcdadd.` and `bcdsub.` are not used yet (doc/REVIEW.md, R87). `tests/decimal_regression.c` checks the bytes and the
+routine for the others. PowerPC chooses by the CPU's features: POWER8
+(`ANVIL_FEATURE_PPC_POWER8_VEC`) adds, subtracts and compares packed operands
+in `bcdadd.`/`bcdsub.`, POWER9 also converts zoned operands and integers,
+and a move between packed operands is shifts in registers on every 64-bit
+CPU (doc/BACKENDS.md, "Decimal arithmetic"). x86 and ARM64 have no packed-decimal
+instructions. `tests/decimal_regression.c` checks the bytes and the
 code on every target; `tests/run_decimal_runtime.sh` runs the operations on
-x86-64, i386, Win64, ARM64 and PowerPC.
+x86-64, i386, Win64, ARM64 and PowerPC (also under qemu's POWER8 and POWER9).
 
 ## Well-Formedness Rules
 
@@ -1472,7 +1477,7 @@ ANVIL IR values can be one of several kinds:
 | `ANVIL_VAL_CONST_NULL` | Null pointer | `null` |
 | `ANVIL_VAL_CONST_STRING` | String constant | `"hello"` |
 | `ANVIL_VAL_CONST_ARRAY` | Array constant | `[1, 2, 3]` |
-| `ANVIL_VAL_CONST_ZERO` | Array or record of zero bytes (`anvil_const_zero`) | `zeroinitializer` |
+| `ANVIL_VAL_CONST_ZERO` | Array or record of zero bytes (`anvil_const_zero`, for one that holds no decimal) | `zeroinitializer` |
 | `ANVIL_VAL_GLOBAL` | Global variable | `@counter` |
 | `ANVIL_VAL_FUNC` | Function reference | `@factorial` |
 | `ANVIL_VAL_PARAM` | Function parameter | `%arg0` |

@@ -7,6 +7,7 @@
 #define ANVIL_INTERNAL_H
 
 #include "anvil.h"
+#include <stdarg.h>
 #include <stdio.h>
 
 #ifdef __cplusplus
@@ -462,6 +463,7 @@ void anvil_strbuf_append(anvil_strbuf_t *sb, const char *str);
 #define ANVIL_PRINTF_LIKE(fmt_index, first_arg)
 #endif
 void anvil_strbuf_appendf(anvil_strbuf_t *sb, const char *fmt, ...) ANVIL_PRINTF_LIKE(2, 3);
+void anvil_strbuf_vappendf(anvil_strbuf_t *sb, const char *fmt, va_list args) ANVIL_PRINTF_LIKE(2, 0);
 
 /* Formats a diagnostic into `error` (when given) and returns false, for
  * verifiers and legalizers that report through a caller buffer. */
@@ -483,9 +485,33 @@ static inline bool anvil_fp_format_is_ieee(anvil_fp_format_t format)
 
 /* `value` as IBM hexadecimal floating point of `size` bytes (4: short, a
  * 24-bit fraction; 8: long, 56 bits), rounded to nearest (ties away from
- * zero); false for a NaN, an infinity or a magnitude past the format's
- * exponent range. */
+ * zero), a magnitude below the smallest the true zero; false for a NaN, an
+ * infinity or a magnitude past the largest. */
 bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits);
+
+/* The decimal encodings' sign nibbles and zones (doc/IR.md, "Decimal
+ * types"): packed C plus, D minus (B too), F unsigned; IBM zoned the digit
+ * zone F, the last zone the sign; ASCII zoned the zone 3, the last one 7 for
+ * minus. */
+enum {
+    ANVIL_DECIMAL_SIGN_PLUS = 0xC,
+    ANVIL_DECIMAL_SIGN_MINUS = 0xD,
+    ANVIL_DECIMAL_SIGN_MINUS_ALTERNATE = 0xB,
+    ANVIL_DECIMAL_SIGN_UNSIGNED = 0xF,
+    ANVIL_DECIMAL_IBM_ZONE = 0xF,
+    ANVIL_DECIMAL_ASCII_ZONE = 0x3,
+    ANVIL_DECIMAL_ASCII_MINUS_ZONE = 0x7,
+    ANVIL_DECIMAL_NIBBLE_BITS = 4,
+    /* The zero digit's byte in each zoned encoding. */
+    ANVIL_DECIMAL_IBM_ZERO = ANVIL_DECIMAL_IBM_ZONE << ANVIL_DECIMAL_NIBBLE_BITS,
+    ANVIL_DECIMAL_ASCII_ZERO = ANVIL_DECIMAL_ASCII_ZONE << ANVIL_DECIMAL_NIBBLE_BITS
+};
+
+/* The bytes a decimal of `precision` digits takes in `encoding`. */
+static inline size_t anvil_decimal_storage_bytes(anvil_decimal_encoding_t encoding, unsigned precision)
+{
+    return encoding == ANVIL_DECIMAL_PACKED ? ((size_t)precision + 2) / 2 : precision;
+}
 
 /* The bytes of decimal literal `literal` (valid for `type`) as `type`
  * stores it: type->size bytes into `out`. */
@@ -521,6 +547,25 @@ typedef enum {
     ANVIL_DECIMAL_ROUTINES
 } anvil_decimal_routine_t;
 extern const char *const anvil_decimal_routine_names[ANVIL_DECIMAL_ROUTINES];
+/* The decimal operands a routine takes, each an address and a descriptor
+ * argument in this order (then the integer of from_int): the receiver and
+ * two operands for the arithmetic, the receiver and the source for a move,
+ * two for a comparison, one for a conversion. */
+static inline unsigned anvil_decimal_operand_count(anvil_decimal_routine_t routine)
+{
+    switch (routine) {
+    case ANVIL_DECIMAL_ADD:
+    case ANVIL_DECIMAL_SUB:
+    case ANVIL_DECIMAL_MUL:
+    case ANVIL_DECIMAL_DIV:
+        return 3;
+    case ANVIL_DECIMAL_MOVE:
+    case ANVIL_DECIMAL_COMPARE:
+        return 2;
+    default:
+        return 1;
+    }
+}
 /* The routine `name` names, or ANVIL_DECIMAL_ROUTINES for any other name. */
 anvil_decimal_routine_t anvil_decimal_routine_of(const char *name);
 

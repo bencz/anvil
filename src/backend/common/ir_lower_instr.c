@@ -255,6 +255,7 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
     lower->mir = anvil_mir_func_create(func->name);
     if (!lower->mir)
         return NULL;
+    lower->decimal_area = -1;
     anvil_mir_func_set_linkage(lower->mir, func->linkage);
     anvil_mir_func_set_cpu_features(lower->mir, anvil_ctx_get_cpu_features(func->owner_ctx));
     anvil_mir_func_set_dump(lower->mir, func->owner_ctx ? func->owner_ctx->mir_dump : NULL);

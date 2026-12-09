@@ -181,8 +181,9 @@ int main(void)
   `fma` through contraction (`anvil_func_set_fp_contraction`).
 * **Decimal**: `anvil_build_decimal_add`/`sub`/`mul`/`div`/`move`/`compare`
   and conversions to and from `i64`, on packed and zoned decimals in storage;
-  calls of `runtime/anvil_decimal.c`, which the program links, or the SystemZ
-  family's decimal instructions where they take the operands.
+  calls of `runtime/anvil_decimal.c`, which the program links, or the decimal
+  instructions where the CPU has them and they take the operands (SystemZ;
+  POWER8's and POWER9's BCD instructions).
 * **Other**: `phi` (with `anvil_phi_add_incoming`), `select`, vectors, atomics
   (8–64 bits: compare/exchange, read-modify-write and fences), `va_arg` /
   `va_copy`.
@@ -343,7 +344,9 @@ Machine: Intel Core i9-11900K. Instruction-count tables: Linux 7.3, Fedora 45,
 clang 23.1.6, qemu 11.1.3 (2026-12-05); the MCC millisecond table on the same
 system (2026-12-05, load average 1.7 to 2.5, best of 10). The `bench/ir`
 millisecond table likewise (load average about 2.5, best of 10); its `rare`
-rows were measured on 2026-12-07 (load average about 1.0). Ratio = ANVIL /
+rows were measured on 2026-12-07 (load average about 1.0); every table's
+`decimal` row on 2026-12-09 (load average about 3.7: two rounds of best of 10
+agreed within 1 ms, but the same kernel measured 114 to 134 ms over the day). Ratio = ANVIL /
 clang, so **below 1.00 means ANVIL is better**.
 
 ### Code generation (`bench/ir`, ANVIL API vs clang -O2)
@@ -364,6 +367,7 @@ kernels this short):
 | bigprime | transform butterflies: 64-bit products modulo a prime | 167 | 181 | 1.08 | 343 | 400 | 1.17 |
 | cells | a tape machine's drain loop (computed in closed form) | 2 | 2 | 1.00 | 2 | 2 | 1.00 |
 | rare | a counted loop with a call on a cold path back into it | 82 | 73 | 0.89 | 90 | 105 | 1.17 |
+| decimal | packed decimal sums and comparisons (both call the run-time routines here) | 114 | 114 | 1.00 | 137 | 137 | 1.00 |
 
 i386 targets `pentium4` (SSE2), the CPU clang assumes for `-m32`.
 
@@ -384,6 +388,7 @@ always follow:
 | bigprime | 2,122,157,947 | 2,640,196,252 | 1.24 | 7,174,401,450 | 8,608,984,035 | 1.20 |
 | cells | 27,335,144 | 28,934,060 | 1.06 | 23,455,913 | 25,055,637 | 1.07 |
 | rare | 1,688,020,612 | 1,686,130,201 | 1.00 | 2,107,250,456 | 2,525,420,481 | 1.20 |
+| decimal | 2,577,474,878 | 2,584,028,289 | 1.00 | 2,507,675,122 | 2,512,918,008 | 1.00 |
 
 Under qemu-user, dynamic instructions executed (exact, the same on every run):
 
@@ -400,6 +405,7 @@ Under qemu-user, dynamic instructions executed (exact, the same on every run):
 | bigprime | 707,783 | 806,497 | 1.14 | 896,547 | 971,599 | 1.08 |
 | cells | 201,973 | 185,617 | 0.92 | 267,726 | 276,192 | 1.03 |
 | rare | 705,306 | 966,482 | 1.37 | 1,115,393 | 1,115,081 | 1.00 |
+| decimal | 2,936,530 | 2,940,642 | 1.00 | 3,534,744 | 409,380 | 0.12 |
 
 | kernel | ppc64 (BE) clang | ppc64 (BE) ANVIL | ratio | ppc32 clang | ppc32 ANVIL | ratio |
 |--------|------------------:|------------------:|------:|-------------:|-------------:|------:|
@@ -414,13 +420,16 @@ Under qemu-user, dynamic instructions executed (exact, the same on every run):
 | bigprime | 963,495 | 1,029,990 | 1.07 | 99,959,258 | 104,579,326 | 1.05 |
 | cells | 271,077 | 271,393 | 1.00 | 271,308 | 271,616 | 1.00 |
 | rare | 1,207,539 | 1,207,243 | 1.00 | 1,338,563 | 1,862,667 | 1.39 |
+| decimal | 3,685,955 | 3,694,165 | 1.00 | 3,588,400 | 3,594,564 | 1.00 |
 
 ANVIL comes out ahead with counter branches and update-form streams on
 PowerPC (`lbzu`/`stbu` + `bdnz`; also for indexes like `2 * i` and `2 * i +
 1`, ARM64 `strb [p], #2`), compile-time tables (crc32), lockstep
 pointers sharing one index on x86, in-place index updates, and vectorized open
 searches (strings). Switches that only choose values become table lookups on
-every target (lexer).
+every target (lexer). ppc64le assumes POWER8, whose BCD instructions add and
+compare the packed fields in place of the run-time routine both compilers call
+elsewhere (decimal; ppc64 BE and ppc32 assume CPUs without them).
 
 ### C compiler sample (`samples/mcc/tests/bench`, MCC -O2 vs clang -O2)
 

@@ -11,6 +11,22 @@ int32_t dec_sub(void *d, const void *a, const void *b);
 int32_t dec_mul(void *d, const void *a, const void *b);
 int32_t dec_div(void *d, const void *a, const void *b);
 int32_t dec_move(void *d, const void *s);
+int32_t dec_add_packed(void *d, const void *a, const void *b);
+int32_t dec_sub_packed(void *d, const void *a, const void *b);
+int32_t dec_add_wide(void *d, const void *a, const void *b);
+int32_t dec_compare_packed(const void *a, const void *b);
+int32_t dec_move_zoned(void *d, const void *s);
+int32_t dec_add_shift_left(void *d, const void *a, const void *b);
+int32_t dec_add_shift_right(void *d, const void *a, const void *b);
+int32_t dec_add_truncate(void *d, const void *a, const void *b);
+int32_t dec_move_from_zoned(void *d, const void *s);
+int32_t dec_move_to_ascii(void *d, const void *s);
+int32_t dec_move_to_zoned_unsigned(void *d, const void *s);
+int32_t dec_move_to_ascii_signed(void *d, const void *s);
+int32_t dec_move_packed_up(void *d, const void *s);
+int32_t dec_move_packed_down(void *d, const void *s);
+int32_t dec_move_packed_unsigned(void *d, const void *s);
+int32_t dec_move_packed_wide(void *d, const void *s);
 int32_t dec_compare(const void *a, const void *b);
 int64_t dec_to_int(const void *s);
 int32_t dec_from_int(void *d, int64_t value);
@@ -80,6 +96,116 @@ static int decimal_check(void)
         return 9;
     if (dec_from_int(from, 1000000000000000LL) == 0)
         return 10;
+    /* Packed operands only (POWER8's bcdadd. and bcdsub. on PowerPC): packed(9,4) = packed(7,2) + packed(5,3), the
+     * scales aligned, and the sum past 9 digits reported with its low digits kept. */
+    unsigned char sum4[5];
+    static const unsigned char sum4_digits[] = { 0x12, 0x34, 0x86, 0x70, 0x0C };
+    if (dec_add_packed(sum4, packed_12345_67, packed_3_000) != 0 || !same(sum4, sum4_digits, 5))
+        return 12;
+    static const unsigned char packed_99999_99[] = { 0x99, 0x99, 0x99, 0x9C };
+    static const unsigned char packed_99_999[] = { 0x99, 0x99, 0x9C };
+    static const unsigned char sum4_low[] = { 0x00, 0x09, 0x99, 0x89, 0x0C };
+    if (dec_add_packed(sum4, packed_99999_99, packed_99_999) == 0 || !same(sum4, sum4_low, 5))
+        return 13;
+    /* unsigned packed(3,0) = packed(7,2) - packed(5,3): 12342.670 is 342 reported; -1.500 truncates to -1, stored 1. */
+    unsigned char magnitude[2];
+    static const unsigned char unsigned_342[] = { 0x34, 0x2F };
+    static const unsigned char packed_0_500[] = { 0x00, 0x50, 0x0C };
+    static const unsigned char unsigned_1[] = { 0x00, 0x1F };
+    if (dec_sub_packed(magnitude, packed_12345_67, packed_3_000) == 0 || !same(magnitude, unsigned_342, 2))
+        return 14;
+    if (dec_sub_packed(magnitude, packed_minus_1_00, packed_0_500) != 0 || !same(magnitude, unsigned_1, 2))
+        return 15;
+    /* packed(18,2) = -123456789012345.67 + 12345.67: digits across both doublewords. */
+    unsigned char wide[10];
+    static const unsigned char wide_digits[] = { 0x00, 0x12, 0x34, 0x56, 0x78, 0x90, 0x00, 0x00, 0x00, 0x0D };
+    if (dec_add_wide(wide, packed_18, packed_12345_67) != 0 || !same(wide, wide_digits, 10))
+        return 16;
+    static const unsigned char packed_3_00[] = { 0x00, 0x00, 0x30, 0x0C };
+    if (dec_compare_packed(packed_minus_1_00, packed_0_500) != -1 || dec_compare_packed(packed_5_00, packed_3_000) != 1 ||
+        dec_compare_packed(packed_3_00, packed_3_000) != 0)
+        return 17;
+    /* IBM zoned(9,3) from packed(7,2). */
+    unsigned char zoned9[9];
+    static const unsigned char zoned_12345_670[] = { 0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xC0 };
+    static const unsigned char zoned_minus_1_000[] = { 0xF0, 0xF0, 0xF0, 0xF0, 0xF0, 0xF1, 0xF0, 0xF0, 0xD0 };
+    if (dec_move_zoned(zoned9, packed_12345_67) != 0 || !same(zoned9, zoned_12345_670, 9))
+        return 18;
+    if (dec_move_zoned(zoned9, packed_minus_1_00) != 0 || !same(zoned9, zoned_minus_1_000, 9))
+        return 19;
+    /* Shifts of 20 digits, left and right (past a doubleword of digits): packed(25,20) = packed(3,0) 123 + -45 is
+     * 78 followed by 20 zeros; packed(5,0) = packed(25,20) 1.5 + 2.75 truncated to 4. */
+    static const unsigned char packed_123[] = { 0x12, 0x3C };
+    static const unsigned char packed_minus_45[] = { 0x04, 0x5D };
+    unsigned char shifted[13];
+    static const unsigned char shifted_78[] = { 0x00, 0x07, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C };
+    if (dec_add_shift_left(shifted, packed_123, packed_minus_45) != 0 || !same(shifted, shifted_78, 13))
+        return 20;
+    static const unsigned char packed_1_5[] = { 0x00, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C };
+    static const unsigned char packed_2_75[] = { 0x00, 0x00, 0x27, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C };
+    unsigned char four[3];
+    static const unsigned char packed_4[] = { 0x00, 0x00, 0x4C };
+    if (dec_add_shift_right(four, packed_1_5, packed_2_75) != 0 || !same(four, packed_4, 3))
+        return 21;
+    /* -0.40 + 0.000 truncated to packed(3,0) is a zero, stored positive; -0 equals +0. */
+    static const unsigned char packed_minus_0_40[] = { 0x00, 0x00, 0x04, 0x0D };
+    static const unsigned char packed_zero_3[] = { 0x00, 0x00, 0x0C };
+    unsigned char zero[2];
+    static const unsigned char packed_plus_0[] = { 0x00, 0x0C };
+    if (dec_add_truncate(zero, packed_minus_0_40, packed_zero_3) != 0 || !same(zero, packed_plus_0, 2))
+        return 22;
+    static const unsigned char packed_minus_0[] = { 0x00, 0x00, 0x00, 0x0D };
+    if (dec_compare_packed(packed_minus_0, packed_zero_3) != 0)
+        return 23;
+    /* IBM zoned(6,1) into packed(7,2): a C and an F sign are both plus, stored C. */
+    unsigned char from_zoned[4];
+    static const unsigned char zoned_plus_c[] = { 0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xC5 };
+    static const unsigned char zoned_plus_f[] = { 0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5 };
+    static const unsigned char zoned_minus[] = { 0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xD5 };
+    static const unsigned char packed_1234_50[] = { 0x01, 0x23, 0x45, 0x0C };
+    static const unsigned char packed_minus_1234_50[] = { 0x01, 0x23, 0x45, 0x0D };
+    if (dec_move_from_zoned(from_zoned, zoned_plus_c) != 0 || !same(from_zoned, packed_1234_50, 4) ||
+        dec_move_from_zoned(from_zoned, zoned_plus_f) != 0 || !same(from_zoned, packed_1234_50, 4) ||
+        dec_move_from_zoned(from_zoned, zoned_minus) != 0 || !same(from_zoned, packed_minus_1234_50, 4))
+        return 24;
+    /* Unsigned zoned receivers of packed(7,2) -1234.56: the magnitude's digits, the last byte's zone the digit's. */
+    static const unsigned char packed_minus_1234_56[] = { 0x01, 0x23, 0x45, 0x6D };
+    unsigned char text[4];
+    static const unsigned char ascii_1234[] = { 0x31, 0x32, 0x33, 0x34 };
+    static const unsigned char ibm_1234[] = { 0xF1, 0xF2, 0xF3, 0xF4 };
+    if (dec_move_to_ascii(text, packed_minus_1234_56) != 0 || !same(text, ascii_1234, 4) ||
+        dec_move_to_zoned_unsigned(text, packed_minus_1234_56) != 0 || !same(text, ibm_1234, 4))
+        return 25;
+    /* A signed ASCII zoned(5,1) receiver: -1234.5, the last byte's zone 7. */
+    unsigned char signed_text[5];
+    static const unsigned char ascii_minus_1234_5[] = { 0x31, 0x32, 0x33, 0x34, 0x75 };
+    if (dec_move_to_ascii_signed(signed_text, packed_minus_1234_56) != 0 || !same(signed_text, ascii_minus_1234_5, 5))
+        return 26;
+    /* Packed(7,2) into packed receivers: the sign made C or D (B is minus, A and F plus), digits dropped above
+     * (overflow) and below (truncated), a negative zero made positive. */
+    static const unsigned char packed_b[] = { 0x01, 0x23, 0x45, 0x6B };
+    static const unsigned char packed_f[] = { 0x01, 0x23, 0x45, 0x6F };
+    static const unsigned char packed_a[] = { 0x00, 0x00, 0x00, 0x7A };
+    static const unsigned char packed_minus_0_01[] = { 0x00, 0x00, 0x00, 0x1D };
+    static const unsigned char up_minus[] = { 0x01, 0x23, 0x45, 0x60, 0x0D };
+    static const unsigned char up_plus[] = { 0x01, 0x23, 0x45, 0x60, 0x0C };
+    static const unsigned char down_minus[] = { 0x02, 0x34, 0x5D };
+    static const unsigned char down_zero[] = { 0x00, 0x00, 0x0C };
+    static const unsigned char unsigned_up[] = { 0x23, 0x45, 0x6F };
+    /* 0.07 at scale 20: a shift of 18 digits, past a doubleword. */
+    static const unsigned char wide_plus[] = { 0x00, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C };
+    unsigned char moved_packed[5];
+    if (dec_move_packed_up(moved_packed, packed_b) != 0 || !same(moved_packed, up_minus, 5) || dec_move_packed_up(moved_packed, packed_f) != 0 ||
+        !same(moved_packed, up_plus, 5))
+        return 27;
+    if (dec_move_packed_down(moved_packed, packed_b) == 0 || !same(moved_packed, down_minus, 3) ||
+        dec_move_packed_down(moved_packed, packed_minus_0_01) != 0 || !same(moved_packed, down_zero, 3))
+        return 28;
+    if (dec_move_packed_unsigned(moved_packed, packed_b) == 0 || !same(moved_packed, unsigned_up, 3))
+        return 29;
+    unsigned char widened[13];
+    if (dec_move_packed_wide(widened, packed_a) != 0 || !same(widened, wide_plus, 13))
+        return 30;
     /* Constants: packed(5,2) -123.45, IBM zoned(4,1) 12.5, ASCII zoned(4,1) -12.5, unsigned packed(4,0) 42. */
     static const unsigned char packed_constant[] = { 0x12, 0x34, 0x5D };
     static const unsigned char zoned_constant[] = { 0xF0, 0xF1, 0xF2, 0xC5 };

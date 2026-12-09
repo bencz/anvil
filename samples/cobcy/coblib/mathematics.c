@@ -50,11 +50,16 @@ double cob_math_frexp(double x, int *exponent)
     return x < 0 ? -magnitude : magnitude;
 }
 
+/* Computed once: coblib is single-threaded. */
 double cob_double_integers(void)
 {
-    double power = 1;
-    for (int i = 0; i < DBL_MANT_DIG; i++)
-        power *= FLT_RADIX;
+    static double power;
+    if (power == 0) {
+        double radix_power = 1;
+        for (int i = 0; i < DBL_MANT_DIG; i++)
+            radix_power *= FLT_RADIX;
+        power = radix_power;
+    }
     return power;
 }
 
@@ -81,9 +86,16 @@ static const double log_margin = 1e-12;
  * double; below the logarithm of the least positive one the result is 0. */
 bool cob_math_exp(double x, double *result)
 {
-    if (x != x || x > cob_math_log(DBL_MAX) * (1 - log_margin))
+    /* The limits, computed once: coblib is single-threaded. */
+    static double largest;
+    static double smallest;
+    if (largest == 0) {
+        largest = cob_math_log(DBL_MAX) * (1 - log_margin);
+        smallest = cob_math_log(DBL_TRUE_MIN);
+    }
+    if (x != x || x > largest)
         return false;
-    if (x < cob_math_log(DBL_TRUE_MIN)) {
+    if (x < smallest) {
         *result = 0;
         return true;
     }

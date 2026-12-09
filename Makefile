@@ -46,6 +46,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/common/gnu_data.c \
 	$(SRC_DIR)/backend/common/abi_layout.c \
 	$(SRC_DIR)/backend/common/aggregate_mir.c \
+	$(SRC_DIR)/backend/common/decimal_mir.c \
 	$(SRC_DIR)/backend/common/wide_mir.c \
 	$(SRC_DIR)/backend/common/runtime_helpers.c \
 	$(SRC_DIR)/backend/common/mir_isel.c \
@@ -103,6 +104,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/systemz/targets/zarch.c \
 	$(SRC_DIR)/backend/ppc/ppc_target.c \
 	$(SRC_DIR)/backend/ppc/ppc_lower.c \
+	$(SRC_DIR)/backend/ppc/ppc_decimal.c \
 	$(SRC_DIR)/backend/ppc/ppc_legal.c \
 	$(SRC_DIR)/backend/ppc/ppc_emit.c \
 	$(SRC_DIR)/backend/ppc/ppc_codegen.c \
@@ -217,6 +219,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/mir_legal_regression \
 	$(BUILD_DIR)/tests/printer_data_regression \
 	$(BUILD_DIR)/tests/decimal_regression \
+	$(BUILD_DIR)/tests/decimal_routine_regression \
 	$(BUILD_DIR)/tests/arch_info_regression \
 	$(BUILD_DIR)/tests/jump_threading_regression \
 	$(BUILD_DIR)/tests/abi_plan_regression \
@@ -369,6 +372,12 @@ test-fcmp-i1-runtime: $(BUILD_DIR)/tests/fcmp_i1_runtime_codegen
 
 test-aggregate-abi: $(BUILD_DIR)/tests/aggregate_abi_codegen
 	bash tests/run_aggregate_abi.sh $(BUILD_DIR)
+
+# The decimal run-time routines (runtime/anvil_decimal.c) against a reference.
+$(BUILD_DIR)/tests/decimal_routine_regression: tests/decimal_routine_regression.c runtime/anvil_decimal.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) tests/decimal_routine_regression.c runtime/anvil_decimal.c -o $@
+	@echo "Built $@"
 
 $(BUILD_DIR)/tests/%: tests/%.c tests/platform/$(HOST_PLATFORM)/host.c tests/platform/host.h tests/asm_text.h $(LIB_PATH)
 	@mkdir -p $(dir $@)

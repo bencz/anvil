@@ -13,10 +13,19 @@ const char *const ppc_fpr_names[32] = {"%f0",  "%f1",  "%f2",  "%f3",  "%f4",  "
 static const char *const ppc_vsr_names[64] = {"%vs0", "%vs1", "%vs2", "%vs3", "%vs4", "%vs5", "%vs6", "%vs7", "%vs8", "%vs9", "%vs10", "%vs11", "%vs12", "%vs13", "%vs14", "%vs15", "%vs16", "%vs17", "%vs18", "%vs19", "%vs20", "%vs21", "%vs22", "%vs23", "%vs24", "%vs25", "%vs26", "%vs27", "%vs28", "%vs29", "%vs30", "%vs31", "%vs32", "%vs33", "%vs34", "%vs35", "%vs36", "%vs37", "%vs38", "%vs39", "%vs40", "%vs41", "%vs42", "%vs43", "%vs44", "%vs45", "%vs46", "%vs47", "%vs48", "%vs49", "%vs50", "%vs51", "%vs52", "%vs53", "%vs54", "%vs55", "%vs56", "%vs57", "%vs58", "%vs59", "%vs60", "%vs61", "%vs62", "%vs63"};
 static const char *const ppc_vr_names[32] = {"%v0", "%v1", "%v2", "%v3", "%v4", "%v5", "%v6", "%v7", "%v8", "%v9", "%v10", "%v11", "%v12", "%v13", "%v14", "%v15", "%v16", "%v17", "%v18", "%v19", "%v20", "%v21", "%v22", "%v23", "%v24", "%v25", "%v26", "%v27", "%v28", "%v29", "%v30", "%v31"};
 
-/* A vector-class register as a VSX instruction names it. */
-static const char *ppc_vector_vsr(int vr)
+const char *ppc_vector_vsr(int vr)
 {
     return ppc_vsr_names[32 + vr];
+}
+
+const char *ppc_vector_vr(int vr)
+{
+    return ppc_vr_names[vr];
+}
+
+const char *ppc_fpr_vsr(int fpr)
+{
+    return ppc_vsr_names[fpr];
 }
 
 static int ppc_mir_size_bytes(uint16_t size_bits)
@@ -102,7 +111,7 @@ static const anvil_mir_vreg_info_t *ppc_vreg_info_checked(ppc_mir_emit_t *emit, 
     return info;
 }
 
-static const anvil_regalloc_assignment_t *ppc_assignment_checked(ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
+const anvil_regalloc_assignment_t *ppc_assignment_checked(ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(emit->mir, vreg);
     if (!assignment || assignment->spilled || assignment->phys_reg < 0 || assignment->phys_reg >= 32) {
@@ -1431,20 +1440,24 @@ static void ppc_emit_unary(ppc_mir_emit_t *emit, size_t instr_index, const anvil
     }
 }
 
-static void ppc_emit_frame_addr(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
+void ppc_emit_frame_slot_address(ppc_mir_emit_t *emit, int dst, int frame_slot)
 {
-    if (!emit->has_frame || info->frame_slot < 0 || (size_t)info->frame_slot >= emit->num_frame_slot_offsets) {
+    if (!emit->has_frame || frame_slot < 0 || (size_t)frame_slot >= emit->num_frame_slot_offsets) {
         emit->failed = true;
         return;
     }
+    if (emit->frame_pointer)
+        ppc_emit_addi_large(emit, dst, 31, -emit->frame_slot_offsets[frame_slot]);
+    else
+        ppc_emit_addi_large(emit, dst, 1, (int64_t)emit->frame_size - emit->frame_slot_offsets[frame_slot]);
+}
 
+static void ppc_emit_frame_addr(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
+{
     const anvil_regalloc_assignment_t *assignment = ppc_assignment_checked(emit, info->def);
     if (!assignment)
         return;
-    if (emit->frame_pointer)
-        ppc_emit_addi_large(emit, assignment->phys_reg, 31, -emit->frame_slot_offsets[info->frame_slot]);
-    else
-        ppc_emit_addi_large(emit, assignment->phys_reg, 1, (int64_t)emit->frame_size - emit->frame_slot_offsets[info->frame_slot]);
+    ppc_emit_frame_slot_address(emit, assignment->phys_reg, info->frame_slot);
 }
 
 static void ppc_emit_dyn_alloca(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
@@ -2523,6 +2536,9 @@ static void ppc_emit_instr_body(ppc_mir_emit_t *emit, size_t instr_index, const 
         break;
     case ANVIL_MIR_OP_SCALAR:
         ppc_emit_scalar(emit, instr_index, info);
+        break;
+    case ANVIL_MIR_OP_DECIMAL:
+        ppc_emit_decimal(emit, instr_index, info);
         break;
     case ANVIL_MIR_OP_ADD:
     case ANVIL_MIR_OP_SUB:

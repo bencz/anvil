@@ -240,8 +240,10 @@ bool anvil_gnu_emit_constant(anvil_strbuf_t *out, const anvil_type_t *type, cons
             const anvil_type_t *field_type = type->data.struc.fields[i];
             if (!field_type || offset < cursor || field_type->size > type->size - offset)
                 return false;
+            /* A member without bytes (an empty array) gives none. */
             if (!anvil_gnu_emit_zero(out, offset - cursor) ||
-                !anvil_gnu_emit_constant(out, field_type, value->data.aggregate.elements[i], pointer_size, symbol_prefix, strings, format_symbol, format_user))
+                (field_type->size > 0 &&
+                 !anvil_gnu_emit_constant(out, field_type, value->data.aggregate.elements[i], pointer_size, symbol_prefix, strings, format_symbol, format_user)))
                 return false;
             cursor = offset + field_type->size;
         }

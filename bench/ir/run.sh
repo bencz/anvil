@@ -45,7 +45,7 @@ case "$ARCH" in
     ppc32) MODE=count; TARGET_CFLAGS="--target=powerpc-linux-gnu"; QEMU=qemu-ppc-static; LD=ld.lld ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
-[ ${#KERNELS[@]} -eq 0 ] && KERNELS=(fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare)
+[ ${#KERNELS[@]} -eq 0 ] && KERNELS=(fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal)
 
 make -s -C "$ROOT" bench-ir >/dev/null
 GEN="$ROOT/build/bench_ir/anvil-bench-gen"
@@ -78,9 +78,9 @@ insns() {
 link() {
     local out=$1; shift
     if [ "$MODE" = time ]; then
-        "$CC" $TARGET_CFLAGS "$@" -lm -o "$out"
+        "$CC" $TARGET_CFLAGS "$@" "$WORK/decimal_runtime.o" -lm -o "$out"
     else
-        "$LD" -static -e _start -o "$out" "$WORK/start.o" "$@" "$WORK/printf.o" "$WORK/rt.o" "$WORK/mem.o"
+        "$LD" -static -e _start -o "$out" "$WORK/start.o" "$@" "$WORK/printf.o" "$WORK/rt.o" "$WORK/mem.o" "$WORK/decimal_runtime.o"
     fi
 }
 
@@ -93,6 +93,9 @@ if [ "$MODE" = count ]; then
     DRIVER_FLAGS+=("${FREESTANDING[@]}" -DBENCH_SMALL)
     REF_FLAGS+=(-ffreestanding)
 fi
+
+# ANVIL's decimal routines, which the decimal kernel and its reference call (runtime/anvil_decimal.c).
+"$CC" $TARGET_CFLAGS -O2 -Wall -Wextra ${FREESTANDING[@]+"${FREESTANDING[@]}"} -c "$ROOT/runtime/anvil_decimal.c" -o "$WORK/decimal_runtime.o"
 
 GEN_FLAGS=(--arch="$ARCH" "$OPT")
 CPU="${CPU:-$DEFAULT_CPU}"

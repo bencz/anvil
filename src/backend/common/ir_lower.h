@@ -9,6 +9,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_machine.h"
 #include "lower_map.h"
+#include "decimal_mir.h"
 #include "wide_mir.h"
 
 #include <stdbool.h>
@@ -86,6 +87,9 @@ struct anvil_ir_lower {
     /* The stack's alignment (the ABI descriptor's): the most a frame
      * object is aligned to. */
     unsigned stack_alignment;
+    /* The frame slot the function's decimal operations share (they never
+     * overlap; -1 until one needs it: anvil_ir_lower_decimal_area). */
+    int decimal_area;
 };
 
 /* Whether values of `type` travel as a word pair. */
@@ -223,5 +227,15 @@ anvil_mir_block_t anvil_mir_block_for(anvil_mir_func_t *mir, const anvil_block_t
 /* A cast whose result is its operand's value in the same register: a
  * pointer reinterpreted as another pointer. */
 bool anvil_cast_keeps_value(const anvil_instr_t *instr);
+
+/* The function's decimal scratch area, a frame slot of `area_bytes` at the stack's alignment made on first use; -1 on
+ * a failure. */
+int anvil_ir_lower_decimal_area(anvil_ir_lower_t *lower, size_t area_bytes);
+/* An ANVIL_MIR_OP_DECIMAL in place of `call`, a call of decimal routine `routine` on `operands` (decimal_mir.h): its
+ * operands' addresses (and from_int's integer) as uses, the decimal area of `area_bytes` and a def of the call's
+ * result, which must take one register.  False on a failure; the caller sets the instruction's scratch registers
+ * after it. */
+bool anvil_ir_lower_decimal(anvil_ir_lower_t *lower, anvil_instr_t *call, anvil_decimal_routine_t routine, const anvil_decimal_operand_t *operands,
+                            size_t area_bytes);
 
 #endif

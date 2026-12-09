@@ -235,16 +235,16 @@ bool systemz_is_call_preparation(const anvil_mir_func_t *mir, size_t index, cons
 void systemz_emit_load_imm(systemz_emit_t *emit, int reg, int64_t imm);
 /* The physical register of an allocated vreg; general register `reg` set to frame byte `offset`'s address. */
 int systemz_phys_reg(systemz_emit_t *emit, anvil_mir_vreg_t vreg);
+/* A general register as HLASM names it (R0-R15). */
+const char *systemz_gpr_name(int reg);
 void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset);
 
 /* Decimal operations in the decimal instructions (asm/hlasm_decimal.c): whether they take `routine` on its
  * operands' types (as anvil_decimal_mir_imm orders them), the frame storage one works in, and its printing. */
 bool systemz_decimal_inline(anvil_decimal_routine_t routine, const anvil_decimal_operand_t *operands, bool has_64bit_gprs);
 extern const size_t systemz_decimal_area_bytes;
-/* The operands a routine takes (decimal_mir.h's order); whether `call` of `routine` is the decimal instructions'
- * (its operands' types into `operands`); whether a declaration is referenced other than by such calls (a decimal
+/* Whether `call` of `routine` is the decimal instructions' (its operands' types into `operands`); whether a declaration is referenced other than by such calls (a decimal
  * routine every call of which the instructions perform needs no external reference). */
-unsigned systemz_decimal_operand_count(anvil_decimal_routine_t routine);
 bool systemz_decimal_call_inline(const anvil_instr_t *call, anvil_decimal_routine_t routine, bool has_64bit_gprs, anvil_decimal_operand_t *operands);
 bool systemz_declaration_referenced(const anvil_module_t *mod, const anvil_func_t *declared, bool has_64bit_gprs);
 void systemz_emit_decimal(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);

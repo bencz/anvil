@@ -7,6 +7,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_analysis.h"
 #include "../common/aggregate_mir.h"
+#include "../common/decimal_mir.h"
 #include "../common/ir_lower.h"
 #include "../common/vector_isa.h"
 
@@ -183,6 +184,11 @@ void ppc_emit_mem_access(ppc_mir_emit_t *emit, const char *op, const char *reg, 
 void ppc_emit_addi_large(ppc_mir_emit_t *emit, int dst, int base, int64_t offset);
 extern const char *const ppc_gpr_names[32];
 extern const char *const ppc_fpr_names[32];
+/* A vector-class register as a VSX instruction names it (vs32 + n) and as an AltiVec one does (v n); an FPR's VSX
+ * register (vs n). */
+const char *ppc_vector_vsr(int vr);
+const char *ppc_vector_vr(int vr);
+const char *ppc_fpr_vsr(int fpr);
 
 /* Variadic callee support (abi/varargs.c). */
 bool ppc_elf64_add_va_start(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const ppc_arg_state_t *named);
@@ -229,6 +235,18 @@ bool ppc_conversion_calls_helper(const anvil_mir_func_t *mir, size_t index, cons
  * floating constant or a dynamic allocation, f0/f13 for an inline
  * integer <-> floating conversion. */
 bool ppc_annotate_printer_scratch(anvil_mir_func_t *mir, anvil_cpu_features_t features);
+/* An allocated vreg's register, or NULL (the printer failed) for a spilled or unassigned one. */
+const anvil_regalloc_assignment_t *ppc_assignment_checked(ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg);
+/* General register `dst` set to frame slot `frame_slot`'s address. */
+void ppc_emit_frame_slot_address(ppc_mir_emit_t *emit, int dst, int frame_slot);
+
+/* Decimal operations in the BCD instructions (ppc_decimal.c): whether the CPU's take `routine` on its operands'
+ * types (anvil_decimal_mir_imm's order) on a target of 64-bit registers, the scratch registers such an operation
+ * writes, and its printing. */
+bool ppc_decimal_inline(anvil_decimal_routine_t routine, const anvil_decimal_operand_t *operands, anvil_cpu_features_t features, bool word64);
+extern const uint64_t ppc_decimal_scratch_gprs;
+extern const uint64_t ppc_decimal_scratch_fprs;
+void ppc_emit_decimal(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info);
 
 /* Backend operations shared by the three variants; the variant comes
  * from the backend's architecture. */

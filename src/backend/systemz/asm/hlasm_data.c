@@ -217,7 +217,8 @@ static bool systemz_emit_global_initializer(anvil_strbuf_t *out, anvil_type_t *t
             if (!field || offset < cursor || field->size > type->size - offset)
                 return false;
             systemz_emit_data_zero(out, offset - cursor);
-            if (!systemz_emit_global_initializer(out, field, init->data.aggregate.elements[i], fp_format, pointer_size, strings))
+            /* A member without bytes (an empty array) gives none. */
+            if (field->size > 0 && !systemz_emit_global_initializer(out, field, init->data.aggregate.elements[i], fp_format, pointer_size, strings))
                 return false;
             cursor = offset + field->size;
         }

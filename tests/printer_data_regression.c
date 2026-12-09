@@ -252,6 +252,8 @@ static void test_encode_float(anvil_arch_t arch, const char *name)
         /* 1/16 + 2^-56: a fraction of 2^52 + 1, exact in HFP long (adding 1/2 to it in a double rounded it to even). */
         check_encoded(ctx, name, 0.0625 + 0x1p-56, 8, UINT64_C(0x4010000000000001), "HFP long keeps an odd last bit");
         check_encoded(ctx, name, 0x1p-260, 8, UINT64_C(0x0010000000000000), "HFP long near the smallest exponent");
+        check_encoded(ctx, name, 1e-100, 8, 0, "HFP long: a magnitude below the smallest is the true zero");
+        check_encoded(ctx, name, -1e-100, 4, 0, "HFP short: a negative one too");
         snprintf(message, sizeof(message), "%s: HFP has no infinity and no 1e300", name);
         CHECK(anvil_ctx_encode_float(ctx, 1e300, 8, bytes) == ANVIL_ERR_INVALID_ARG &&
                   anvil_ctx_encode_float(ctx, 0.0 / 0.0, 4, bytes) == ANVIL_ERR_INVALID_ARG,
@@ -259,11 +261,18 @@ static void test_encode_float(anvil_arch_t arch, const char *name)
         anvil_module_t *module = anvil_module_create(ctx, "hfp");
         anvil_value_t *global = anvil_module_add_global(module, "number", anvil_type_f64(ctx), ANVIL_LINK_EXTERNAL);
         anvil_global_set_initializer(global, anvil_const_f64(ctx, 0.0625 + 0x1p-56));
+        anvil_value_t *tiny = anvil_module_add_global(module, "tiny", anvil_type_f64(ctx), ANVIL_LINK_EXTERNAL);
+        anvil_global_set_initializer(tiny, anvil_const_f64(ctx, 1e-100));
+        anvil_func_t *load_tiny = anvil_func_create(module, "load_tiny", anvil_type_func(ctx, anvil_type_f64(ctx), NULL, 0, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(load_tiny));
+        anvil_build_ret(ctx, anvil_const_f64(ctx, 1e-100));
         char *assembly = NULL;
         size_t length = 0;
         snprintf(message, sizeof(message), "%s: an f64 global's HFP image is exact", name);
         CHECK(anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, "DC    XL8'4010000000000001'"),
               message);
+        snprintf(message, sizeof(message), "%s: 1e-100 is HFP's true zero in data and in code, never the largest number", name);
+        CHECK(assembly && strstr(assembly, "DC    XL8'0000000000000000'") && !strstr(assembly, "7FFFFFFFFFFFFFFF"), message);
         free(assembly);
         anvil_module_destroy(module);
     }

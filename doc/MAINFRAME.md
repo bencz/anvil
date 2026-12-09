@@ -216,7 +216,8 @@ lowering puts `ANVIL_MIR_OP_DECIMAL` in place of the call (its immediate
 packs the routine and the operands' types, `backend/common/decimal_mir.h`)
 and the printer (`asm/hlasm_decimal.c`) emits the instructions, which every
 model from S/370 on has. The operation works in three packed fields of 16
-bytes (31 digits) in a frame slot, addressed from R14; R0 gathers the result
+bytes (31 digits) in a frame slot (one per function, which its decimal
+operations share: they never overlap), addressed from R14; R0 gathers the result
 (not R15, which a function past one base register's reach branches through).
 An operand comes into a field by `ZAP` (an IBM zoned one by `PACK` first,
 then `ZAP` onto itself), an unsigned one made positive (`OI` of the sign

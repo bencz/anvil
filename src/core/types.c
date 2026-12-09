@@ -220,11 +220,7 @@ static anvil_type_t *decimal_type(anvil_ctx_t *ctx, anvil_decimal_encoding_t enc
     type->data.decimal.scale = scale;
     type->data.decimal.is_signed = is_signed;
 
-    if (encoding == ANVIL_DECIMAL_PACKED) {
-        type->size = (precision + 2u) / 2u;
-    } else {
-        type->size = precision;
-    }
+    type->size = anvil_decimal_storage_bytes(encoding, precision);
 
     return type_register(ctx, type);
 }

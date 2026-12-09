@@ -6,11 +6,14 @@
  *
  * An operand is its storage and a descriptor: precision (1 to 31) in bits
  * 0-7, scale in bits 8-15, the encoding in bits 16-23 (0 packed, 1 zoned
- * with IBM's zones, 2 zoned with ASCII's) and bit 24 set for a signed
- * decimal.  The arithmetic is exact on the operands' digits; a result is
- * brought to the receiver's scale by dropping the digits past it (toward
- * zero) and to its precision by dropping the high-order digits, which a
- * nonzero result reports.  A receiver may overlap an operand. */
+ * with IBM's zones, 2 zoned with ASCII's: anvil_decimal_encoding_t) and bit
+ * 24 set for a signed decimal, as anvil_decimal_descriptor builds it
+ * (include/anvil/anvil_internal.h; this file is built for the target and
+ * includes no ANVIL header).  The arithmetic is exact on the operands'
+ * digits; a result is brought to the receiver's scale by dropping the
+ * digits past it (toward zero) and to its precision by dropping the
+ * high-order digits, which a nonzero result reports.  A receiver may
+ * overlap an operand. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

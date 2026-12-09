@@ -76,15 +76,21 @@ void anvil_strbuf_append(anvil_strbuf_t *sb, const char *str)
 
 void anvil_strbuf_appendf(anvil_strbuf_t *sb, const char *fmt, ...)
 {
+    va_list args;
+    va_start(args, fmt);
+    anvil_strbuf_vappendf(sb, fmt, args);
+    va_end(args);
+}
+
+void anvil_strbuf_vappendf(anvil_strbuf_t *sb, const char *fmt, va_list args)
+{
     if (!sb || !fmt) return;
     
-    va_list args, args_copy;
-    va_start(args, fmt);
+    va_list args_copy;
     va_copy(args_copy, args);
     
     /* Calculate needed size */
     int needed = vsnprintf(NULL, 0, fmt, args);
-    va_end(args);
     
     if (needed < 0) {
         va_end(args_copy);

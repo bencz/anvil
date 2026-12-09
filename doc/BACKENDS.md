@@ -36,6 +36,8 @@ order), the CPU model what the *implementation* adds.  Examples:
 | PowerPC `maddld` (a product added in one instruction) | `ANVIL_FEATURE_PPC_ISA300` (POWER9+) | `mullw`/`mulld` + `add` |
 | i386 floating point in SSE2 registers (`asm/gas32_sse2.c`) | `ANVIL_FEATURE_X86_SSE2` (Pentium 4+) | x87 FPU (`asm/gas32_x87.c`): FPR assignments become frame home slots, `fld`/op/`fstp` per instruction |
 | i386 x87 compare with `fucomip` | `ANVIL_FEATURE_X86_CMOV` (P6 family) | `fucompp` + `fnstsw %ax` + `sahf` |
+| PowerPC decimal sums, differences and comparisons of packed operands (`bcdadd.`, `bcdsub.`; `ppc_decimal.c`) | `ANVIL_FEATURE_PPC_POWER8_VEC` (POWER8+), 64-bit registers (ppc64, ppc64le) | the run-time routines (`runtime/anvil_decimal.c`) |
+| PowerPC zoned decimals (IBM and ASCII) and conversions with integers (`bcdcfz.`, `bcdctz.`, `bcdcfsq.`, `bcdctsq.`) | `ANVIL_FEATURE_PPC_POWER9_VEC` (POWER9+) | the run-time routines |
 | SystemZ IEEE (BFP) arithmetic and constants | `ANVIL_FEATURE_ZARCH_BFP` (S/390 G5+, every z) | HFP only; IEEE formats are rejected |
 | SystemZ HFP <-> fixed conversions (`CDFR`, `CFDR`...) | `ANVIL_FEATURE_ZARCH_HFP_EXT` (G5+) | classic unnormalized-add sequence (S/370, G1-G4) |
 | SystemZ `LGFI` / `MSGFI` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) / `ANVIL_FEATURE_ZARCH_GIE` (z10) | `LGF` / `MSG` from a literal |
@@ -44,6 +46,32 @@ order), the CPU model what the *implementation* adds.  Examples:
 | SystemZ `CFI`/`CLFI`, `CGFI`/`CLGFI` (compares with a 32-bit immediate) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `C`/`CL` from a literal (32-bit), a register (64-bit) |
 | Scalar operations priced by table (`ANVIL_MIR_OP_SCALAR`: FMA, FSQRT, UMULH/SMULH) | the same tables, `ANVIL_VECTOR_SHAPE_SCALAR` rows: x86-64 FMA3 `vfmadd231sd`, `sqrtsd`, `mul`/`imul` into RDX:RAX; i386 `sqrtsd` with `ANVIL_FEATURE_X86_SSE2`, else x87 `fsqrt`, `mull`/`imull`; ARM64 `fmadd`, `fsqrt`, `umulh`/`smulh` (`umull`/`smull` + `lsr #32` for words); PowerPC `fmadd`, `fsqrt` with `ANVIL_FEATURE_PPC_FSQRT` (970, POWER), `mulhwu`/`mulhw`, `mulhdu`/`mulhd` in 64-bit mode | priced 0: front ends keep their library call (G3/G4, SystemZ); division by constants stays a division |
 | 128-bit f32/f64 vectors (SLP, loop vectorizer, `splat`) | `vector_operation_cost`: x86-64 and i386 `ANVIL_FEATURE_X86_SSE2` (`addps`, `shufps`/`unpcklpd`; one table, `x86_sse_isa.c`, and one printer, `asm/x86_sse_vector.c`, for both; i386 without 64-bit integer scalars in lanes), ARM64 `ANVIL_FEATURE_ARM64_NEON` (`fadd v.4s`, `dup`), PowerPC `ANVIL_FEATURE_PPC_VSX` (POWER7+: `lxvd2x`/`stxvd2x`, `xvaddsp`, `xxspltw`, `xxpermdi`) | scalar code |
+
+### Decimal arithmetic
+
+The decimal operations (doc/IR.md, "Decimal Arithmetic") are calls of run-time
+routines; a backend whose CPU has decimal instructions lowers the calls they
+take to `ANVIL_MIR_OP_DECIMAL` (`backend/common/decimal_mir.h`: the operands'
+types packed in its immediate and the digit rules of a 16-byte packed field;
+`anvil_ir_lower_decimal` in `decimal_mir.c`, declared in `ir_lower.h`). The SystemZ family uses its storage-to-storage
+instructions on every model (doc/MAINFRAME.md). PowerPC (`ppc_decimal.c`)
+chooses by the CPU's features: an operand is copied right-aligned into a
+16-byte frame slot and loaded into a register pair in big-endian order (on
+ppc64le the bytes are placed reversed within each doubleword, so plain
+`ld`/`std` serve every CPU); scales are aligned by shifting the pair around the sign nibble;
+on POWER8 the pair moves to v0/v1 (`mtvsrd` and `xxpermdi`; `mtvsrdd` on
+POWER9) for `bcdadd.`/`bcdsub.`, whose CR6 also decides a comparison; POWER9
+adds `bcdcfz.`/`bcdctz.` for zoned operands of 16 digits (a zoned operand is
+padded with its zero digit, as `bcdcfz.` requires of every byte) and
+`bcdcfsq.`/`bcdctsq.` for the integer conversions. A move between packed
+decimals needs no BCD instruction: the pair's shifts do it on every 64-bit
+CPU, the source's sign made C or D (D for B). The result is checked for
+the digits its receiver drops, cut, made a positive zero where it is one, and
+its last bytes stored. r5-r12 and f0 are the operation's scratch registers;
+v0 and v1 are the printer's own. Multiplication and division have no BCD
+instruction and call the routines; so does everything on a 32-bit target
+(the field takes four of its registers).
+`tests/run_decimal_runtime.sh` runs them under qemu's POWER8 and POWER9 models.
 
 `anvil_ctx_set_cpu()` accepts a model from the same family when it runs the
 context's architecture (x86-64 CPUs for i386, 64-bit PowerPC CPUs for ppc32 and
@@ -281,7 +309,7 @@ identity, linkage policy and assembler syntax have explicit owners:
 
 ```text
 src/backend/ppc/
-    ppc_lower.c, ppc_legal.c, ppc_emit.c, ppc_codegen.c
+    ppc_lower.c, ppc_legal.c, ppc_emit.c, ppc_codegen.c, ppc_decimal.c
     ppc_target.c, ppc_internal.h
     targets/ppc32.c, targets/ppc64.c, targets/ppc64le.c
     abi/elf32.c, abi/elfv1.c, abi/elfv2.c
@@ -291,7 +319,7 @@ src/backend/systemz/
     systemz_target.c, systemz_internal.h
     targets/s370.c, targets/s370_xa.c, targets/s390.c, targets/zarch.c
     abi/mvs_arena_31.c, abi/mvs_arena_64.c
-    asm/hlasm.c, asm/hlasm_data.c, asm/hlasm_names.c, asm/hlasm_dispatch.c
+    asm/hlasm.c, asm/hlasm_data.c, asm/hlasm_names.c, asm/hlasm_dispatch.c, asm/hlasm_decimal.c
 ```
 
 PPC ABI vtables select ELF32, ELFv1 descriptor entries/calls, or ELFv2 global and

@@ -60,11 +60,14 @@ int main(int argc, char **argv)
         const char *name;
         anvil_arch_t arch;
         anvil_abi_t abi;
+        const char *cpu;
     } targets[] = {
-        { "x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT }, { "i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT },
-        { "aarch64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT }, { "ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT },
-        { "ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT },   { "ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT },
-        { "win64", ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64 },
+        { "x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, NULL },         { "i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, NULL },
+        { "aarch64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, NULL },         { "ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, NULL },
+        { "ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, NULL },           { "ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, NULL },
+        { "win64", ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, NULL },            { "ppc64-power8", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "power8" },
+        { "ppc64le-power8", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "power8" }, { "ppc64-power9", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "power9" },
+        { "ppc64le-power9", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "power9" },
     };
     size_t chosen = sizeof targets / sizeof targets[0];
     for (size_t i = 0; i < sizeof targets / sizeof targets[0]; i++)
@@ -75,6 +78,10 @@ int main(int argc, char **argv)
     gen_t g = { anvil_ctx_create_for_target(targets[chosen].arch), NULL, NULL, NULL, NULL };
     if (!g.ctx || (targets[chosen].abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(g.ctx, targets[chosen].abi) != ANVIL_OK))
         return fail("no context", g.ctx);
+    anvil_cpu_model_t cpu;
+    if (targets[chosen].cpu &&
+        (!anvil_cpu_model_lookup(targets[chosen].arch, targets[chosen].cpu, &cpu) || anvil_ctx_set_cpu(g.ctx, cpu) != ANVIL_OK))
+        return fail("no such CPU", g.ctx);
     g.mod = anvil_module_create(g.ctx, "decimal");
     g.bytes = anvil_type_ptr(g.ctx, anvil_type_i8(g.ctx));
     g.i32 = anvil_type_i32(g.ctx);
@@ -89,10 +96,22 @@ int main(int argc, char **argv)
     anvil_type_t *ascii_6_2 = anvil_type_decimal(g.ctx, ANVIL_DECIMAL_ZONED_ASCII, 6, 2);
     anvil_type_t *unsigned_4_0 = anvil_type_decimal_unsigned(g.ctx, ANVIL_DECIMAL_PACKED, 4, 0);
     anvil_type_t *unsigned_3_0 = anvil_type_decimal_unsigned(g.ctx, ANVIL_DECIMAL_PACKED, 3, 0);
+    anvil_type_t *packed_25_20 = anvil_type_decimal_packed(g.ctx, 25, 20);
+    anvil_type_t *packed_3_0 = anvil_type_decimal_packed(g.ctx, 3, 0);
+    anvil_type_t *packed_5_0 = anvil_type_decimal_packed(g.ctx, 5, 0);
+    anvil_type_t *zoned_6_1 = anvil_type_decimal_zoned(g.ctx, 6, 1);
+    anvil_type_t *unsigned_ascii_4_0 = anvil_type_decimal_unsigned(g.ctx, ANVIL_DECIMAL_ZONED_ASCII, 4, 0);
+    anvil_type_t *unsigned_zoned_4_0 = anvil_type_decimal_unsigned(g.ctx, ANVIL_DECIMAL_ZONED, 4, 0);
     bool ok = g.mod && binary(&g, "dec_add", anvil_build_decimal_add, packed_7_2, ascii_5_1, unsigned_4_0) &&
               binary(&g, "dec_sub", anvil_build_decimal_sub, zoned_9_3, packed_7_2, ascii_5_1) &&
               binary(&g, "dec_mul", anvil_build_decimal_mul, packed_15_3, packed_7_2, ascii_5_1) &&
-              binary(&g, "dec_div", anvil_build_decimal_div, packed_9_4, packed_7_2, packed_5_3);
+              binary(&g, "dec_div", anvil_build_decimal_div, packed_9_4, packed_7_2, packed_5_3) &&
+              binary(&g, "dec_add_packed", anvil_build_decimal_add, packed_9_4, packed_7_2, packed_5_3) &&
+              binary(&g, "dec_sub_packed", anvil_build_decimal_sub, unsigned_3_0, packed_7_2, packed_5_3) &&
+              binary(&g, "dec_add_wide", anvil_build_decimal_add, packed_18_2, packed_18_2, packed_7_2) &&
+              binary(&g, "dec_add_shift_left", anvil_build_decimal_add, packed_25_20, packed_3_0, packed_3_0) &&
+              binary(&g, "dec_add_shift_right", anvil_build_decimal_add, packed_5_0, packed_25_20, packed_25_20) &&
+              binary(&g, "dec_add_truncate", anvil_build_decimal_add, packed_3_0, packed_7_2, packed_5_3);
     if (ok) {
         anvil_type_t *params[] = { g.bytes, g.bytes };
         anvil_func_t *func = function(&g, "dec_move", g.i32, params, 2);
@@ -104,6 +123,38 @@ int main(int argc, char **argv)
         result = func ? anvil_build_decimal_compare(g.ctx, anvil_func_get_param(func, 0), packed_7_2, anvil_func_get_param(func, 1), ascii_5_1, "order")
                       : NULL;
         ok = result && anvil_build_ret(g.ctx, result);
+        func = ok ? function(&g, "dec_compare_packed", g.i32, params, 2) : NULL;
+        result = func ? anvil_build_decimal_compare(g.ctx, anvil_func_get_param(func, 0), packed_7_2, anvil_func_get_param(func, 1), packed_5_3, "order")
+                      : NULL;
+        ok = result && anvil_build_ret(g.ctx, result);
+        func = ok ? function(&g, "dec_move_zoned", g.i32, params, 2) : NULL;
+        result = func ? anvil_build_decimal_move(g.ctx, anvil_func_get_param(func, 0), zoned_9_3, anvil_func_get_param(func, 1), packed_7_2, "overflow")
+                      : NULL;
+        ok = result && anvil_build_ret(g.ctx, result);
+        static const struct {
+            const char *name;
+            int dst;
+            int src;
+        } moves[] = { { "dec_move_from_zoned", 0, 1 },     { "dec_move_to_ascii", 2, 3 },    { "dec_move_to_zoned_unsigned", 4, 3 },
+                      { "dec_move_to_ascii_signed", 5, 3 }, { "dec_move_packed_up", 6, 3 },   { "dec_move_packed_down", 7, 3 },
+                      { "dec_move_packed_unsigned", 8, 3 },  { "dec_move_packed_wide", 9, 3 } };
+        anvil_type_t *move_types[] = { packed_7_2,
+                                       zoned_6_1,
+                                       unsigned_ascii_4_0,
+                                       packed_7_2,
+                                       unsigned_zoned_4_0,
+                                       ascii_5_1,
+                                       anvil_type_decimal_packed(g.ctx, 9, 4),
+                                       anvil_type_decimal_packed(g.ctx, 4, 1),
+                                       anvil_type_decimal_unsigned(g.ctx, ANVIL_DECIMAL_PACKED, 5, 2),
+                                       anvil_type_decimal_packed(g.ctx, 25, 20) };
+        for (size_t m = 0; ok && m < sizeof moves / sizeof moves[0]; m++) {
+            func = function(&g, moves[m].name, g.i32, params, 2);
+            result = func ? anvil_build_decimal_move(g.ctx, anvil_func_get_param(func, 0), move_types[moves[m].dst], anvil_func_get_param(func, 1),
+                                                     move_types[moves[m].src], "overflow")
+                          : NULL;
+            ok = result && anvil_build_ret(g.ctx, result);
+        }
         func = ok ? function(&g, "dec_to_int", g.i64, params, 1) : NULL;
         result = func ? anvil_build_decimal_to_int(g.ctx, anvil_func_get_param(func, 0), packed_18_2, "digits") : NULL;
         ok = result && anvil_build_ret(g.ctx, result);

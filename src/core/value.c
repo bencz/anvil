@@ -450,17 +450,6 @@ static bool decimal_literal_is_valid(const char *digits, unsigned precision,
            integer_digits <= precision - scale;
 }
 
-/* Sign nibbles and zones of the decimal encodings (doc/IR.md, "Decimal types"). */
-enum {
-    DECIMAL_PACKED_PLUS = 0xC,
-    DECIMAL_PACKED_MINUS = 0xD,
-    DECIMAL_UNSIGNED = 0xF,
-    DECIMAL_IBM_ZONE = 0xF,
-    DECIMAL_ASCII_ZONE = 0x3,
-    DECIMAL_ASCII_MINUS_ZONE = 0x7,
-    DECIMAL_NIBBLE_BITS = 4
-};
-
 bool anvil_decimal_constant_bytes(const anvil_type_t *type, const char *literal, unsigned char *out)
 {
     if (!type || type->kind != ANVIL_TYPE_DECIMAL || !literal ||
@@ -493,19 +482,19 @@ bool anvil_decimal_constant_bytes(const anvil_type_t *type, const char *literal,
             digit = (unsigned)(fraction[i - integer_digits] - '0');
         if (type->data.decimal.encoding == ANVIL_DECIMAL_PACKED) {
             size_t nibble = (type->size * 2 - 1 - precision) + i;
-            out[nibble / 2] |= (unsigned char)(nibble % 2 == 0 ? digit << DECIMAL_NIBBLE_BITS : digit);
+            out[nibble / 2] |= (unsigned char)(nibble % 2 == 0 ? digit << ANVIL_DECIMAL_NIBBLE_BITS : digit);
         } else {
-            unsigned zone = type->data.decimal.encoding == ANVIL_DECIMAL_ZONED ? DECIMAL_IBM_ZONE : DECIMAL_ASCII_ZONE;
-            out[i] = (unsigned char)(zone << DECIMAL_NIBBLE_BITS | digit);
+            unsigned zone = type->data.decimal.encoding == ANVIL_DECIMAL_ZONED ? ANVIL_DECIMAL_IBM_ZONE : ANVIL_DECIMAL_ASCII_ZONE;
+            out[i] = (unsigned char)(zone << ANVIL_DECIMAL_NIBBLE_BITS | digit);
         }
     }
     if (type->data.decimal.encoding == ANVIL_DECIMAL_PACKED) {
-        unsigned sign = !type->data.decimal.is_signed ? DECIMAL_UNSIGNED : negative ? DECIMAL_PACKED_MINUS : DECIMAL_PACKED_PLUS;
+        unsigned sign = !type->data.decimal.is_signed ? ANVIL_DECIMAL_SIGN_UNSIGNED : negative ? ANVIL_DECIMAL_SIGN_MINUS : ANVIL_DECIMAL_SIGN_PLUS;
         out[type->size - 1] = (unsigned char)((out[type->size - 1] & 0xF0u) | sign);
     } else if (type->data.decimal.is_signed) {
-        unsigned zone = type->data.decimal.encoding == ANVIL_DECIMAL_ZONED ? (negative ? DECIMAL_PACKED_MINUS : DECIMAL_PACKED_PLUS)
-                                                                         : (negative ? DECIMAL_ASCII_MINUS_ZONE : DECIMAL_ASCII_ZONE);
-        out[precision - 1] = (unsigned char)(zone << DECIMAL_NIBBLE_BITS | (out[precision - 1] & 0x0Fu));
+        unsigned zone = type->data.decimal.encoding == ANVIL_DECIMAL_ZONED ? (negative ? ANVIL_DECIMAL_SIGN_MINUS : ANVIL_DECIMAL_SIGN_PLUS)
+                                                                         : (negative ? ANVIL_DECIMAL_ASCII_MINUS_ZONE : ANVIL_DECIMAL_ASCII_ZONE);
+        out[precision - 1] = (unsigned char)(zone << ANVIL_DECIMAL_NIBBLE_BITS | (out[precision - 1] & 0x0Fu));
     }
     return true;
 }
@@ -884,6 +873,51 @@ bool anvil_value_is_constant_dag(const anvil_value_t *value,
            ANVIL_CONST_DAG_VALID;
 }
 
+/* Whether an aggregate holds a decimal, whose zero is not zero bytes (an empty array holds no bytes). */
+static bool type_holds_decimal(const anvil_type_t *type)
+{
+    if (type->kind == ANVIL_TYPE_DECIMAL)
+        return true;
+    if (type->kind == ANVIL_TYPE_ARRAY)
+        return type->data.array.count > 0 && type_holds_decimal(type->data.array.elem);
+    if (type->kind == ANVIL_TYPE_STRUCT)
+        for (size_t i = 0; i < type->data.struc.num_fields; i++)
+            if (type_holds_decimal(type->data.struc.fields[i]))
+                return true;
+    return false;
+}
+
+/* The zero of an aggregate that holds a decimal: each element's or member's own zero (a union's first member's). */
+static anvil_value_t *aggregate_zero(anvil_ctx_t *ctx, anvil_type_t *type)
+{
+    if (type->kind == ANVIL_TYPE_ARRAY) {
+        size_t count = type->data.array.count;
+        anvil_value_t *element = anvil_const_zero(ctx, type->data.array.elem);
+        anvil_value_t **elements = count ? malloc(count * sizeof *elements) : NULL;
+        if (!element || (count && !elements)) {
+            free(elements);
+            return NULL;
+        }
+        for (size_t i = 0; i < count; i++)
+            elements[i] = element;
+        anvil_value_t *zero = anvil_const_array(ctx, type->data.array.elem, elements, count);
+        free(elements);
+        return zero;
+    }
+    if (type->data.struc.is_union) {
+        anvil_value_t *member = anvil_const_zero(ctx, type->data.struc.fields[0]);
+        return member ? anvil_const_union(ctx, type, 0, member) : NULL;
+    }
+    size_t count = type->data.struc.num_fields;
+    anvil_value_t **fields = malloc(count * sizeof *fields);
+    bool ok = fields != NULL;
+    for (size_t i = 0; ok && i < count; i++)
+        ok = (fields[i] = anvil_const_zero(ctx, type->data.struc.fields[i])) != NULL;
+    anvil_value_t *zero = ok ? anvil_const_struct(ctx, type, fields, count) : NULL;
+    free(fields);
+    return zero;
+}
+
 anvil_value_t *anvil_const_zero(anvil_ctx_t *ctx, anvil_type_t *type)
 {
     if (!ctx)
@@ -896,6 +930,8 @@ anvil_value_t *anvil_const_zero(anvil_ctx_t *ctx, anvil_type_t *type)
         return anvil_const_null(ctx, type);
     if (type->kind == ANVIL_TYPE_DECIMAL)
         return anvil_const_decimal(ctx, type, "0");
+    if ((type->kind == ANVIL_TYPE_ARRAY || type->kind == ANVIL_TYPE_STRUCT) && type_holds_decimal(type))
+        return aggregate_zero(ctx, type);
     anvil_val_kind_t kind = anvil_type_is_integer(type)    ? ANVIL_VAL_CONST_INT
                             : anvil_type_is_floating(type) ? ANVIL_VAL_CONST_FLOAT
                             : type->kind == ANVIL_TYPE_ARRAY || type->kind == ANVIL_TYPE_STRUCT ? ANVIL_VAL_CONST_ZERO
