@@ -524,12 +524,17 @@ const anvil_backend_ops_t anvil_backend_myarch = {
   GC). `make smalltalk-app` builds an application from its manifest and the
   `st-image` sources into a native executable. See
   [samples/smalltalk/README.md](samples/smalltalk/README.md).
-* **cobcy** (`samples/cobcy`): a COBOL compiler that builds ANVIL IR from
-  the program (paragraphs as functions, records as structs) and links with
-  coblib, its portable run-time library (editing, console and file I/O,
-  dBASE III relative and indexed files encoded little-endian on every host).
-  Its execution corpus runs on x86-64 and i386 and, under qemu, ARM64,
-  ppc32, ppc64 and ppc64le; the IBM mainframe targets compile it. See
+* **cobcy** (`samples/cobcy`): a COBOL-85 compiler (hand-written reader for
+  fixed and free format with COPY and REPLACE, recursive-descent parser)
+  that builds ANVIL IR from the program (one function per program, its
+  paragraphs as blocks, PERFORM through a return-point stack; data in COBOL's
+  own byte layout, fixed-point arithmetic on int64 and 128-bit decimals) and
+  links with coblib, its portable run-time library (editing, MOVE,
+  arithmetic, INSPECT/STRING/UNSTRING, intrinsic functions, sequential, line
+  sequential files, relative and indexed files as dBASE III tables with
+  Clipper NTX indexes, SORT and MERGE, and the SCREEN SECTION on a terminal).
+  Its execution corpus runs on x86-64 and i386 and, under qemu, ARM64, ppc32,
+  ppc64 and ppc64le; the IBM mainframe targets compile it. See
   [samples/cobcy/README.md](samples/cobcy/README.md).
 * **Examples** (`examples/`): a runtime example and three libraries generated
   through the API and linked with C test programs (`fp_math_lib`,

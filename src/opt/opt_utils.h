@@ -302,10 +302,14 @@ static inline bool anvil_opt_same_pointer(const anvil_value_t *p1, const anvil_v
 static inline uint64_t anvil_opt_mul_high(uint64_t a, uint64_t b, unsigned bits, bool is_signed)
 {
     uint64_t mask = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+    /* Up to 32 bits the whole product fits: an unsigned one in 64 bits, a
+     * signed one (at most 2^62 in magnitude) in int64_t. */
+    if (bits <= 32 && !is_signed)
+        return (((a & mask) * (b & mask)) >> bits) & mask;
     if (bits <= 32) {
         uint64_t sign = UINT64_C(1) << (bits - 1);
-        int64_t x = is_signed ? (int64_t)(((a & mask) ^ sign) - sign) : (int64_t)(a & mask);
-        int64_t y = is_signed ? (int64_t)(((b & mask) ^ sign) - sign) : (int64_t)(b & mask);
+        int64_t x = (int64_t)(((a & mask) ^ sign) - sign);
+        int64_t y = (int64_t)(((b & mask) ^ sign) - sign);
         return (uint64_t)((x * y) >> bits) & mask;
     }
     uint64_t al = a & 0xffffffffu, ah = a >> 32, bl = b & 0xffffffffu, bh = b >> 32;

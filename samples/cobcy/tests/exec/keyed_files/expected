@@ -1,0 +1,50 @@
+duplicate 22
+read 002bob   rome
+next 002bob   rome
+next 003carl  rome
+by city 003carl  rome
+by city 002bob   rome
+delete 00
+deleted 23
+rewrite 00
+new city 00
+duplicate city 02
+lima in write order 002bob   lima
+lima in write order 003carloslima
+start past the end 23
+final 002bob   lima
+final 003carloslima
+[exit 0]
+occupied 22
+02 two  
+05 five 
+07 seven
+after start 05 five 
+missing 23
+absent open 05
+absent read 23
+[exit 0]
+write i-o sequential 48
+slot 50000 far 
+order 2 00
+order 3 00
+order 1 00
+order 2 00
+order 1 02
+order 3 00
+order 2 00
+order 3 00
+order 1 00
+[exit 0]
+note 01 length 05 short
+note 02 length 17 seventeen letters
+raw K001AB12letter 00
+again K001AB12letter 00
+again K0020042number 00
+as text 39
+[exit 0]
+cust by city C02OSL
+cust1 X01one
+cust.dat D01dat
+cust by id C01ROM
+[exit 0]

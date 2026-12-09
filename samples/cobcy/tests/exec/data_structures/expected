@@ -1,0 +1,24 @@
+row 2: 21222324
+cell(r, c + 1) 33
+cell(r - 1, c) 22
+after set 24
+[HDRAABB             ]
+[HDRAABBCCDD         ]
+length 11
+2026/12/07
+19991207
+AAABBB CCC
+AAABBBxyz
+green
+R
+stop
+valid
+perfect pass
+failing
+[    ab]
+[    ]
+[  42]
+*****
+xy12
+sync size 8
+[exit 0]

@@ -1,0 +1,28 @@
+add size error 95
+add ok 96
+multiply size error
+divide by zero
+compute size error 96
+power 32
+00002500
+00006667
+00006666
+0000666w
+00101
+0010q
+00100
+q 03 r 02
+q 03 r 02
+q 04 money 00150
+18-digit size error
+big 499999999999999999
+big 333333333333333333
+add 18 size error
+1221xx
+1020xx
+giving 1010
+1007
+rounded 03 04
+00070000
+0010000p
+[exit 0]

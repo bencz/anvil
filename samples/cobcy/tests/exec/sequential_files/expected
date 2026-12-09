@@ -1,0 +1,16 @@
+write 00
+close 00
+close again 42
+open again 41
+first  001r    123.45 00
+[abcd]
+third  0003     -0.50
+at end 10
+read after end 46
+write on input 48
+05 [hello               ]
+12 [hello, world        ]
+optional 05
+optional at end 10
+missing 35
+[exit 0]

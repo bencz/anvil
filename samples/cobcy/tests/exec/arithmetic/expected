@@ -1,17 +1,17 @@
-precedence: 00027
-parentheses: 00044
-integer division: 00003
+precedence:00027
+parentheses:00044
+integer division:00003
 integer quotient:00340
 rounded quotient:00340
 float quotient:00333
-unary minus:-00017
-rounded negative:-00003
-after division by zero: 00005
-divide rounded: 00003
+unary minus:0001w
+rounded negative:0000s
+after division by zero:00005
+divide rounded:00003
 size error
-divided: 00003
+divided:00003
 float add:00345
 big:000999999999999000
-giving: 00004
+giving:00004
 [000    0000]
 [exit 0]

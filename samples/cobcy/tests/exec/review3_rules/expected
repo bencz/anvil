@@ -1,0 +1,62 @@
+binary 001r display 003t
+binary 001q display 003s
+into [00123 ] record plus 1 00012r
+[exit 0]
+neither: XYZ
+XYZ after 40 function calls
+[exit 0]
+line [first     ]
+line [second    ]
+lines 2 last [second    ]
+date: no exception
+lines: no exception
+[exit 0]
+write 00
+USE ON OUTPUT: status 34
+close 34
+[exit 0]
+2000 / 3000 0000.666666
+1 / 2 * 10 ** 15, times 10 ** 15 0000.500000
+[exit 0]
+0.5 ** 10 ** 9 00000000000000000
+0.5 ** 9999999999 00000000000000000
+0.999999 ** 123456789012 00000000000000000
+2 ** -2 ** 63 00000000000000000
+0.5 ** -2 ** 63: size error
+[exit 0]
+[exit 0]
+ABCDEFGHIJ|KKLMNOP
+[exit 0]
+in MY.PROG
+in 1ABC
+[exit 0]
+paragraph work
+paragraph work
+paragraph work
+inline
+inline
+work item 0
+[exit 0]
+initial [AB....]
+initial [AB....]
+local [CD....]
+local [CD....]
+[exit 0]
+mod 2
+rem q
+mod with a negative divisor r
+mod (-7, 3) 2
+mod (7.5, 2) 1
+[exit 0]
+OUT-A
+  in-2 
+  in-1 
+OUT-B
+  in-2 
+  in-1 
+OUT-C
+  in-2 
+  in-1 
+[exit 0]
+start by another record's item 00 K02secnd
+[exit 0]

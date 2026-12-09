@@ -1,0 +1,92 @@
+p2
+back from p2
+p1
+p2
+back from first-section
+[exit 0]
+received A
+[exit 0]
+evaluated once
+expression evaluated once
+alphanumeric subject
+[exit 0]
+keeps-open open 00
+keeps-open open 00
+initial-open open 00
+contained call 1
+initial-open open 00
+contained call 1
+[exit 0]
+first E012,50
+second $012.50
+[exit 0]
+second open 61
+second open after close 00
+read AAAA 00
+read BBBB 00
+[exit 0]
+(-1) ** 1001 0000100000000000p
+1.0001 ** 1001 00001105275909142
+0.9999 ** 1001 00000904742410269
+2 ** -1001 00000000000000000
+1 ** 10 ** 11 00001000000000000
+2 ** 1001: size error
+[exit 0]
+scaled 111
+packed 12121
+binary 1212
+edited [777.77]
+spaces [      ]
+[exit 0]
+open of a directory 37
+open of the memory 00
+read of the memory 30
+[exit 0]
+line [first     ]
+line [second    ]
+[exit 0]
+date-to-yyyymmdd, a huge window 00000000
+date-to-yyyymmdd, window 50 from 2000 19991231
+char of the least 64-bit integer, its ordinal 256
+[exit 0]
+before
+
+Runtime error:a compared arithmetic expression has no value (a division by zero or a result past 38 digits)!
+
+[exit 1]
+before
+
+Runtime error:a function argument has no value (a division by zero or a result past 38 digits)!
+
+[exit 1]
+open with no rewind 07
+close with no rewind 07
+read DATA 00
+[exit 0]
+open of the last locked file 38
+[exit 0]
+sequential 37 relative 37
+[exit 0]
+value 000000000000000007
+content CDEF
+once
+once
+once
+flag Y
+flag N
+[exit 0]
+tally of 250 in 9PP 0200
+string [ABC   ] pointer 40
+[exit 0]
+1 right: a <> 1 and a <> 2
+2 right: a > 1 and not a > 3
+3 right: a = 1 or a <> 3
+4 right: not a = 1, or a = 2
+5 right: a is none of 1, 3, 5
+[exit 0]
+30 found: thrty
+50 not found: past the 4 entries held
+[exit 0]
+c   a   d   b    
+a   c   d   b    
+[exit 0]

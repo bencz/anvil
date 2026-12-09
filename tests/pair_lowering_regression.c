@@ -7,7 +7,10 @@
  *   - a select picks each word with the target's SELECT where the CPU
  *     selects in a register (CMOVcc), and branches where it does not (i486);
  *   - a 32-bit value shifted by a 64-bit count shifts by the count's low
- *     word, the count a variable or a constant. */
+ *     word, the count a variable or a constant;
+ *   - a 32-bit value sign-extended to a pair copies its low word, also when
+ *     making the pair grows the function's vreg table (the extension read
+ *     the source's width through a pointer into the table it reallocated). */
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_x86_mir.h"
 #include "anvil/anvil_ppc_mir.h"
@@ -122,6 +125,32 @@ static void test_target(const target_t *target)
     snprintf(message, sizeof(message), "%s: a 32-bit value shifts by a 64-bit count", target->name);
     CHECK(mir && count_op(mir, ANVIL_MIR_OP_SHL, false, 0) == 2, message);
     anvil_mir_func_destroy(mir);
+
+    /* widen_N(a) = sext(a) + sext(a + 1 + ... + 1), N additions: a's
+     * extension comes at every vreg count past several table growths. */
+    anvil_type_t *one_i32[] = {i32};
+    size_t extensions = 0, unverified = 0;
+    for (int adds = 0; adds < 300; adds++) {
+        char name[32];
+        snprintf(name, sizeof(name), "widen_%d", adds);
+        anvil_func_t *widen = new_func(module, name, i64, one_i32, 1);
+        anvil_value_t *a = anvil_func_get_param(widen, 0);
+        anvil_value_t *sum = a;
+        for (int i = 0; i < adds; i++)
+            sum = anvil_build_add(ctx, sum, anvil_const_i32(ctx, 1), "sum");
+        anvil_value_t *wide_a = anvil_build_sext(ctx, a, i64, "wide_a");
+        anvil_build_ret(ctx, anvil_build_add(ctx, wide_a, anvil_build_sext(ctx, sum, i64, "wide_sum"), "total"));
+        mir = lower(target->arch, widen);
+        char error[160];
+        if (!mir || !anvil_mir_verify(mir, error, sizeof(error)))
+            unverified++;
+        else
+            extensions += count_op(mir, ANVIL_MIR_OP_SEXT, false, 0);
+        anvil_mir_func_destroy(mir);
+    }
+    snprintf(message, sizeof(message), "%s: a 32-bit value sign-extends to a pair by a copy (%zu extensions, %zu unverified)", target->name,
+             extensions, unverified);
+    CHECK(extensions == 0 && unverified == 0, message);
 
     anvil_module_destroy(module);
     anvil_ctx_destroy(ctx);

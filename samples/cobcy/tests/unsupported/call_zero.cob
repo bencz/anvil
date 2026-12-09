@@ -1,4 +1,4 @@
-      * expect: ZERO and SPACE can only be passed BY CONTENT
+      * expect: a literal is passed BY CONTENT or BY VALUE, not BY REFERENCE
         identification division.
             program-id. call-zero.
         environment division.

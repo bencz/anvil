@@ -10,20 +10,83 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* util.c: memory and characters without the C library. */
 size_t cob_strlen(const char *text);
 bool cob_in_set(char c, const char *set);
-/* The C locale's isspace. */
-bool cob_is_blank(char c);
 void cob_copy(void *target, const void *source, size_t size);
 void cob_fill(void *target, unsigned char value, size_t size);
+int cob_memcmp(const void *a, const void *b, size_t size);
+/* While a screen driver holds the terminal (term_driver.c): the console's
+ * standard output and input go through the screen, and `end` shows the last
+ * screen and gives the terminal back (cob_finish calls it first, and a
+ * run-time error before its report).  NULL otherwise.  write: text at the
+ * screen's cursor, a '\n' ending its line; read_line: a line typed (echoed
+ * at the cursor) into `out`, its length, -1 once the input has ended. */
+typedef struct cob_terminal_console {
+    void (*end)(void);
+    void (*write)(const char *text, size_t length);
+    int32_t (*read_line)(unsigned char *out, int32_t size);
+} cob_terminal_console;
+extern const cob_terminal_console *cob_terminal;
+/* The buffer of a stream (io.h): of a file, and of the console's input the
+ * screen takes over (cob_console_take_input). */
+enum { COB_STREAM_BUFFER = 4096 };
+/* The console's output buffered so far written out. */
+void cob_console_flush(void);
+/* The console's input read ahead and not used yet, taken out (at most
+ * `size` bytes into `out`): the screen's keys come after it. */
+size_t cob_console_take_input(unsigned char *out, size_t size);
+
+/* UTF-8: the bytes of a character its first byte starts (0 for a byte that starts none: a continuation byte, an
+ * overlong lead 0xC0 or 0xC1, or 0xF5 and above); a character decoded (`used` its bytes; U+FFFD taking one byte for
+ * a byte that starts none, a sequence cut short, an overlong form, a surrogate or a code point past U+10FFFF); a code
+ * point encoded (its byte count). */
+size_t cob_utf8_length(unsigned char first);
+uint32_t cob_utf8_decode(const char *text, size_t length, size_t *used);
+size_t cob_utf8_encode(uint32_t ch, char out[4]);
+/* An integer's decimal text ('-' first when negative), not terminated: its length, at most COB_INTEGER_TEXT. */
+enum { COB_INTEGER_TEXT = 20 };
+size_t cob_integer_text(int64_t value, char *out);
+/* The `width` low decimal digits of a value, zeros first (a date's or a time's fields). */
+void cob_padded_digits(uint64_t value, int32_t width, unsigned char *out);
+/* Sorts `order` (`count` indices) by `compare` (<0, 0 or >0 for the things two indices stand for), equal ones keeping
+ * their order: a bottom-up merge sort, `work` holding `count` indices too. */
+typedef int (*cob_index_compare)(const void *context, uint32_t a, uint32_t b);
+void cob_merge_sort(uint32_t *order, uint32_t *work, uint32_t count, cob_index_compare compare, const void *context);
+
+/* Room for `count` elements of `size` bytes in *buffer (*capacity elements): kept when large enough, else replaced by
+ * one of at least twice the capacity, its first `kept` bytes copied (0: the old buffer is freed first, so that the
+ * freestanding layer's stack of blocks takes it back when it is the last).  Growing by doubling bounds what
+ * replaced buffers leave unused.  False without memory. */
+bool cob_reserve(void **buffer, size_t *capacity, size_t count, size_t size, size_t kept);
+
 /* Allocation that cannot fail: a run-time error ends the program instead. */
 void *cob_alloc(size_t size);
-/* Reports a fatal run-time error on standard error ("Runtime error:" and
- * the message, or before + name + after) and ends the program with status 1. */
+void cob_free(void *memory);
+static inline bool cob_is_digit(int c)
+{
+    return c >= '0' && c <= '9';
+}
+static inline int cob_to_upper(int c)
+{
+    return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c;
+}
+static inline int cob_to_lower(int c)
+{
+    return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c;
+}
+
+/* Whether a file open in `mode` (enum cob_open_mode) is read: INPUT and I-O. */
+static inline bool cob_mode_reads(int32_t mode)
+{
+    return mode == COB_OPEN_INPUT || mode == COB_OPEN_IO;
+}
+
+/* file.c: fatal errors flush the open files first. */
 _Noreturn void cob_runtime_error(const char *message);
 _Noreturn void cob_runtime_error_name(const char *before, const char *name, const char *after);
 
-/* Little-endian encoding of the binary file formats. */
+/* Little-endian and big-endian encoding of binary data. */
 static inline void cob_put_le16(unsigned char *out, uint16_t value)
 {
     out[0] = (unsigned char)value;
@@ -48,80 +111,54 @@ static inline uint32_t cob_get_le32(const unsigned char *in)
     return (uint32_t)in[0] | ((uint32_t)in[1] << 8) | ((uint32_t)in[2] << 16) | ((uint32_t)in[3] << 24);
 }
 
-/* Numeric editing (edit.c).  The output has one character per printed
- * picture character (all but 'v' and 'p'); returns its length.  `out` holds
- * COB_NUMERIC_PICTURE_MAX bytes; a longer picture is a run-time error. */
-int32_t cob_edit_int(char *out, int64_t value, const char *picture);
-int32_t cob_edit_float(char *out, double value, const char *picture);
-/* printf("%*.*f", width, precision, value) into `out` (capacity bytes, the
- * result NUL-terminated); returns its length, or -1 if it does not fit. */
-int32_t cob_format_fixed(char *out, size_t capacity, double value, unsigned width, unsigned precision);
-/* 10^digits, exact up to 10^COB_EXACT_POWER_MAX (5^22 < 2^53). */
-enum { COB_EXACT_POWER_MAX = 22 };
-double cob_power_of_ten(int32_t digits);
-
-/* `value` with the decimal digit `digit` appended, the last
- * COB_INTEGER_DIGITS_MAX digits kept (as an integer item keeps them). */
-static inline uint64_t cob_append_digit(uint64_t value, char digit)
+static inline void cob_put_le64(unsigned char *out, uint64_t value)
 {
-    return (value * 10 + (uint64_t)(digit - '0')) % (uint64_t)cob_power_of_ten(COB_INTEGER_DIGITS_MAX);
+    cob_put_le32(out, (uint32_t)value);
+    cob_put_le32(out + 4, (uint32_t)(value >> 32));
 }
-int64_t cob_parse_int(const char *text, int32_t length);
-double cob_parse_float(const char *text, int32_t length);
 
-/* Days since 1970-01-01 of a proleptic Gregorian date, and back. */
+static inline uint64_t cob_get_le64(const unsigned char *in)
+{
+    return (uint64_t)cob_get_le32(in) | (uint64_t)cob_get_le32(in + 4) << 32;
+}
+
+static inline void cob_put_be32(unsigned char *out, uint32_t value)
+{
+    out[0] = (unsigned char)(value >> 24);
+    out[1] = (unsigned char)(value >> 16);
+    out[2] = (unsigned char)(value >> 8);
+    out[3] = (unsigned char)value;
+}
+
+static inline uint32_t cob_get_be32(const unsigned char *in)
+{
+    return ((uint32_t)in[0] << 24) | ((uint32_t)in[1] << 16) | ((uint32_t)in[2] << 8) | (uint32_t)in[3];
+}
+
+/* Field categories. */
+static inline bool cob_type_is_numeric(int type)
+{
+    return type >= COB_TYPE_NUMERIC_DISPLAY && type <= COB_TYPE_NUMERIC_DECIMAL;
+}
+
+/* numeric.c: numeric text (a MOVE of an alphanumeric item to a numeric one,
+ * a numeric ACCEPT, NUMVAL): leading and trailing blanks, a sign before or
+ * after the digits (+, -, CR, DB), digits with one decimal point ('.', or
+ * ',' when decimal_comma).  Other characters are skipped.  The value is
+ * exact to COB_DECIMAL_PRECISION digits. */
+void cob_decimal_from_text(cob_decimal *d, const unsigned char *text, int32_t length, int32_t decimal_comma);
+/* What DISPLAY prints for a numeric item whose usage is not DISPLAY, a
+ * numeric intermediate (decimal or double) or a pointer: at most
+ * COB_DISPLAY_TEXT_MAX bytes; returns the length. */
+enum { COB_DISPLAY_TEXT_MAX = 64 };
+int32_t cob_display_text(const cob_field *field, unsigned char *out);
+
+/* date.c: the proleptic Gregorian calendar.  Days since 1970-01-01, and back. */
 int64_t cob_days_from_civil(int year, int month, int day);
 void cob_civil_from_days(int64_t days, int *year, int *month, int *day);
 
-/* Relative and indexed data files: dBASE III format (dbf.c). */
+/* The sizes of a dBASE III table's header, of a field descriptor and of a
+ * field name with its NUL (rdd_dbf.c). */
 enum { COB_DBF_HEADER_SIZE = 32, COB_DBF_FIELD_SIZE = 32, COB_DBF_FIELD_NAME = 11 };
-
-typedef struct cob_dbf {
-    int fd;
-    uint32_t records;
-    uint16_t header_length;
-    uint16_t record_length;
-} cob_dbf;
-
-/* The header of a file with `records` records, `fields` fields and the
- * given record length (status byte included), dated year/month/day. */
-void cob_dbf_encode_header(unsigned char *out, uint32_t records, unsigned fields, uint16_t record_length,
-                           int year, int month, int day);
-/* Parses a record signature into 32-byte field descriptors (`out` may be
- * NULL to count them); returns the field count, -1 when malformed, and the
- * record length (status byte included) in *record_length. */
-int cob_dbf_encode_fields(unsigned char *out, const char *signature, uint32_t *record_length);
-bool cob_dbf_create(cob_dbf *dbf, const char *name, const char *signature);
-bool cob_dbf_open(cob_dbf *dbf, const char *name, bool writable);
-bool cob_dbf_read(cob_dbf *dbf, uint32_t index, unsigned char *record);
-/* Writes record `index`; index == records appends one. */
-bool cob_dbf_write(cob_dbf *dbf, uint32_t index, const unsigned char *record);
-void cob_dbf_close(cob_dbf *dbf);
-
-/* The key index of an indexed file (index.c): fixed-length keys mapped to
- * record numbers, sorted by key bytes. */
-typedef struct cob_index {
-    const char *name;
-    int32_t key_length;
-    uint32_t count;
-    uint32_t capacity;
-    unsigned char *entries;
-    bool changed;
-} cob_index;
-
-enum { COB_INDEX_HEADER_SIZE = 16 };
-
-bool cob_index_load(cob_index *index, const char *name);
-void cob_index_create(cob_index *index, const char *name);
-/* The record number of `key`, or -1. */
-int64_t cob_index_lookup(const cob_index *index, const unsigned char *key, int32_t key_length);
-/* false when the key is already present. */
-bool cob_index_insert(cob_index *index, const unsigned char *key, int32_t key_length, uint32_t record);
-bool cob_index_save(cob_index *index);
-void cob_index_free(cob_index *index);
-/* The encoded file image (header and entries): its size, and the bytes in
- * `out` when it is not NULL. */
-size_t cob_index_encode(const cob_index *index, unsigned char *out);
-bool cob_index_decode(cob_index *index, const unsigned char *image, size_t size);
 
 #endif

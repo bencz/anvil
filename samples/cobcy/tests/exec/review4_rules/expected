@@ -1,0 +1,48 @@
+returned [03AAA]
+[exit 0]
+TOTAL 123
+AUBEPR
+with 123 and AU
+[exit 0]
+read back [first     ]
+[exit 0]
+set 1: one  
+sets 1 and 2: three two  
+set 1 again: one  
+a new stack: one  
+after OFF
+[exit 0]
+with a value: B
+without: 
+Runtime error:an arithmetic expression used as an integer has no value (a division by zero or a result past 38 digits)!
+
+[exit 1]
+factorial (40): size error
+unchanged 00007
+sum past 38 digits: size error
+factorial (5) 00120
+variance (1, 1, 5) 3.555555555555555555555555555555555555
+
+Runtime error:a function result has no value (a division by zero or a result past 38 digits)!
+
+[exit 1]
+min of 40 abs 01
+sum 82
+[exit 0]
+index that cannot be made: 37
+the table kept: 00 KEPT    
+index made but not written: 30
+[exit 0]
+the divisor drawn once
+[exit 0]
+decimal point is comma:  12,50
+[exit 0]
+an empty SPECIAL-NAMES
+[exit 0]
+[exit 0]
+-1 ** 1025 -001000
+-1 ** 2000 +001000
+-0.5 ** 2000 +000000
+-2 ** 1025: size error
+unchanged +007000
+[exit 0]

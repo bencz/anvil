@@ -1,0 +1,15 @@
+free format literal           
+text past column 72 counts123
+[exit 0]
+fixed part
+free part
+[exit 0]
+always
+debugging line
+[exit 0]
+always
+debugging line
+another
+[exit 0]
+always
+[exit 0]

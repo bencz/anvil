@@ -1,4 +1,4 @@
-/* cobcy: compiles a COBOL program to assembly for an ANVIL target.  The
+/* cobcy: compiles a COBOL source file to assembly for an ANVIL target.  The
  * program links with coblib, the run-time library. */
 #include "cobcy.h"
 
@@ -48,7 +48,7 @@ static anvil_arch_t host_architecture(void)
 #endif
 }
 
-static void usage(FILE *out)
+static void print_usage(FILE *out)
 {
     fprintf(out, "Usage: cobcy [options] program.cob\n"
                  "Options:\n"
@@ -57,9 +57,15 @@ static void usage(FILE *out)
                  "                        s370, s370_xa, s390, zarch (default: the host)\n"
                  "  -mcpu=<cpu>           CPU model of the target (default: the target's)\n"
                  "  -O0 -O1 -O2 -O3       optimization level (default: -O0)\n"
+                 "  -fixed, -free         source format (default: chosen per file)\n"
+                 "  -I <dir>              a directory COPY searches (after the source's own)\n"
+                 "  -no-main              no main function: the programs are called from others\n"
+                 "  -fdebugging-line      compile the debugging lines (D in column 7)\n"
                  "  -print-spool=<file>   the file PRINTER output goes to (default: /tmp/cobol.prn)\n"
                  "  -print-command=<cmd>  command run on the spool when it closes (default: lpr -h;\n"
                  "                        empty: none, and the spool is kept)\n"
+                 "  -screen=<driver>      the screen's driver: vt, dump (the screen as text, for tests),\n"
+                 "                        stream (plain text) or auto (default: vt on a terminal, else stream)\n"
                  "  -dump-ir              print the ANVIL IR on standard error\n");
 }
 
@@ -73,6 +79,12 @@ static bool parse_architecture(const char *name)
     }
     fprintf(stderr, "cobcy: unknown architecture '%s'\n", name);
     return false;
+}
+
+static void add_copy_path(const char *path)
+{
+    cobcy_options.copy_paths = xrealloc(cobcy_options.copy_paths, (cobcy_options.copy_path_count + 1) * sizeof *cobcy_options.copy_paths);
+    cobcy_options.copy_paths[cobcy_options.copy_path_count++] = path;
 }
 
 static bool parse_arguments(int argc, char **argv)
@@ -95,14 +107,43 @@ static bool parse_arguments(int argc, char **argv)
             cobcy_options.opt_level = ANVIL_OPT_STANDARD;
         else if (strcmp(arg, "-O3") == 0)
             cobcy_options.opt_level = ANVIL_OPT_AGGRESSIVE;
+        else if (strcmp(arg, "-fixed") == 0)
+            cobcy_options.format = FORMAT_FIXED;
+        else if (strcmp(arg, "-free") == 0)
+            cobcy_options.format = FORMAT_FREE;
+        else if (strcmp(arg, "-I") == 0 && i + 1 < argc)
+            add_copy_path(argv[++i]);
+        else if (strncmp(arg, "-I", 2) == 0 && arg[2])
+            add_copy_path(arg + 2);
+        else if (strcmp(arg, "-no-main") == 0)
+            cobcy_options.no_main = true;
+        else if (strcmp(arg, "-fdebugging-line") == 0)
+            cobcy_options.debugging_lines = true;
         else if (strncmp(arg, "-print-spool=", 13) == 0)
             cobcy_options.print_spool = arg + 13;
         else if (strncmp(arg, "-print-command=", 15) == 0)
             cobcy_options.print_command = arg + 15;
         else if (strcmp(arg, "-dump-ir") == 0)
             cobcy_options.dump_ir = true;
+        else if (strncmp(arg, "-screen=", 8) == 0) {
+            static const struct {
+                const char *name;
+                int driver;
+            } drivers[] = {
+                { "auto", COB_SCREEN_DRIVER_AUTO }, { "vt", COB_SCREEN_DRIVER_VT },
+                { "dump", COB_SCREEN_DRIVER_DUMP }, { "stream", COB_SCREEN_DRIVER_STREAM },
+            };
+            size_t d = 0;
+            while (d < sizeof drivers / sizeof drivers[0] && strcmp(drivers[d].name, arg + 8) != 0)
+                d++;
+            if (d == sizeof drivers / sizeof drivers[0]) {
+                fprintf(stderr, "cobcy: unknown screen driver '%s' (vt, dump, stream or auto)\n", arg + 8);
+                exit(EXIT_FAILURE);
+            }
+            cobcy_options.screen_driver = drivers[d].driver;
+        }
         else if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
-            usage(stdout);
+            print_usage(stdout);
             exit(EXIT_SUCCESS);
         } else if (arg[0] == '-') {
             fprintf(stderr, "cobcy: unknown option '%s'\n", arg);
@@ -115,7 +156,7 @@ static bool parse_arguments(int argc, char **argv)
         }
     }
     if (!cobcy_options.source) {
-        usage(stderr);
+        print_usage(stderr);
         return false;
     }
     if (cobcy_options.arch == ANVIL_ARCH_NONE) {
@@ -131,7 +172,7 @@ static char *default_output(const char *source)
     base = base ? base + 1 : source;
     const char *dot = strrchr(base, '.');
     size_t length = dot ? (size_t)(dot - base) : strlen(base);
-    char *output = xcalloc(length + 3, 1);
+    char *output = xmalloc(length + 3);
     memcpy(output, base, length);
     strcpy(output + length, ".s");
     return output;
@@ -141,23 +182,10 @@ int main(int argc, char **argv)
 {
     if (!parse_arguments(argc, argv))
         return EXIT_FAILURE;
-    char *output = NULL;
     if (!cobcy_options.output)
-        cobcy_options.output = output = default_output(cobcy_options.source);
-    yyin = fopen(cobcy_options.source, "r");
-    if (!yyin) {
-        fprintf(stderr, "cobcy: cannot open '%s'\n", cobcy_options.source);
-        free(output);
+        cobcy_options.output = default_output(cobcy_options.source);
+    vec programs = parse_source(cobcy_options.source);
+    if (error_count() || !programs.count)
         return EXIT_FAILURE;
-    }
-    bool ok = codegen_init();
-    if (ok)
-        ok = yyparse() == 0 && !cob_error_occurred();
-    ok = codegen_finish() && ok;
-    fclose(yyin);
-    yylex_destroy();
-    clear_stack();
-    symbols_free();
-    free(output);
-    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+    return codegen_program_set(&programs) && !error_count() ? EXIT_SUCCESS : EXIT_FAILURE;
 }

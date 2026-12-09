@@ -1,4 +1,6 @@
-      * expect: level 88 items are not supported
+      * expect: syntax error near 'exhibit'
+      * EXHIBIT (an IBM extension) is not supported; its screen section and
+      * ACCEPT and DISPLAY of screens compile.
        IDENTIFICATION DIVISION.
        PROGRAM-ID. ACCEPT4 .
        ENVIRONMENT DIVISION.

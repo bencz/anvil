@@ -1,105 +1,178 @@
-/* Numeric editing and conversion between numbers and text. */
-#include "cob_internal.h"
+/* Editing: numeric edited items (editing and de-editing) and alphanumeric
+ * edited items, by the PICTURE clause's editing rules (ISO 1989). */
+#include "numeric.h"
 
-#include <float.h>
+/* A numeric edited picture: its floating insertion string (a '+', '-' or
+ * '$' written at least twice, only insertion characters and the decimal
+ * point between them; the first occurrence holds no digit), and its digit
+ * positions ('9', 'z', '*' and the floating string's other occurrences). */
+typedef struct picture_plan {
+    char floating;
+    int32_t floating_first;
+    int32_t floating_last;
+    int32_t digits;
+    int32_t scale;
+    int32_t scaling_left;
+    int32_t scaling_right;
+    bool has_nine;
+    bool suppresses;
+    char fill;
+} picture_plan;
 
-/* The integer digits of the largest double. */
-enum { DOUBLE_INTEGER_DIGITS_MAX = DBL_MAX_10_EXP + 1 };
-
-static void check_picture(const char *picture)
+static bool is_insertion(char c)
 {
-    if (cob_strlen(picture) > COB_NUMERIC_PICTURE_MAX)
-        cob_runtime_error("numeric picture too long");
+    return c == ',' || c == 'b' || c == '0' || c == '/' || c == '.' || c == 'v';
 }
 
-/* The edited form of a number (COBOL numeric editing, the item's picture):
- * `integer` and `fraction` its digits, `negative` its sign.
- *
- * '9' prints a digit.  'z' and '*' print one too, but a leading zero they
- * hold prints a blank ('*': an asterisk), up to the first nonzero digit, a
- * '9' or the decimal point; a floating '+', '-' or '$' (written twice or
- * more) does the same, its first occurrence holding no digit, and the
- * character takes the last suppressed position before the number.  ',',
- * '/', '0' and 'b' (a blank) insert themselves, or the fill character
- * inside the suppressed zeros.  '.' prints the decimal point, 'v' marks it
- * without printing.  A single '+' prints the sign ('+' or '-'), a single
- * '-' a '-' or a blank, "cr" and "db" themselves for a negative value and
- * blanks otherwise, 's' a '-' or a blank (the sign shown separately).  A
- * zero value under a picture of only suppressing digits prints fill
- * characters only (the decimal point stays with '*'). */
-static int32_t edit_number(char *out, const char *picture, const char *integer, size_t integer_length, const char *fraction, size_t fraction_length,
-                           bool negative)
+static bool is_floating_candidate(char c)
 {
-    check_picture(picture);
-    char floating = cob_picture_floating(picture);
-    cob_picture_digits positions = cob_picture_scan(picture);
-    size_t before = positions.before, after = positions.after;
-    bool has_nine = false;
-    bool suppressing = floating != '\0';
-    char fill = ' ';
-    for (const char *p = picture; *p; p++) {
-        has_nine |= *p == '9';
-        suppressing |= *p == 'z' || *p == '*';
-        if (*p == '*')
-            fill = '*';
-    }
+    return c == '+' || c == '-' || c == '$';
+}
 
-    /* The digit positions' digits: the integer part right-aligned (leading
-     * digits that do not fit are dropped), the fraction left-aligned. */
-    char digits[2 * COB_NUMERIC_PICTURE_MAX + 2];
-    bool zero = true;
-    for (size_t i = 0; i < before; i++) {
-        size_t from_right = before - 1 - i;
-        digits[i] = from_right < integer_length ? integer[integer_length - 1 - from_right] : '0';
-        zero &= digits[i] == '0';
+static picture_plan plan_picture(const char *picture)
+{
+    picture_plan plan = {0, -1, -1, 0, 0, 0, 0, false, false, ' '};
+    int32_t length = (int32_t)cob_strlen(picture);
+    for (int32_t i = 0; i < length && plan.floating == 0; i++) {
+        char c = picture[i];
+        if (!is_floating_candidate(c))
+            continue;
+        int32_t last = i;
+        for (int32_t j = i + 1; j < length && (picture[j] == c || is_insertion(picture[j])); j++)
+            if (picture[j] == c)
+                last = j;
+        if (last > i) {
+            /* Simple insertion characters right after the string are part of it. */
+            while (last + 1 < length && is_insertion(picture[last + 1]))
+                last++;
+            plan.floating = c;
+            plan.floating_first = i;
+            plan.floating_last = last;
+        }
     }
-    for (size_t i = 0; i < after; i++) {
-        digits[before + i] = i < fraction_length ? fraction[i] : '0';
-        zero &= digits[before + i] == '0';
+    bool seen_point = false, seen_digit = false;
+    int32_t after = 0, p_left = 0, p_right = 0;
+    for (int32_t i = 0; i < length; i++) {
+        char c = picture[i];
+        bool digit = c == '9' || c == 'z' || c == '*' || (c == plan.floating && i > plan.floating_first && i <= plan.floating_last);
+        if (digit) {
+            plan.digits++;
+            seen_digit = true;
+            if (seen_point)
+                after++;
+        }
+        plan.has_nine |= c == '9';
+        plan.suppresses |= c == 'z' || c == '*';
+        if (c == '*')
+            plan.fill = '*';
+        if (c == '.' || c == 'v')
+            seen_point = true;
+        if (c == 'p') {
+            if (seen_digit)
+                p_right++;
+            else
+                p_left++;
+        }
+        if ((c == 'c' && picture[i + 1] == 'r') || (c == 'd' && picture[i + 1] == 'b'))
+            i++;
+    }
+    plan.suppresses |= plan.floating != 0;
+    plan.scale = p_left > 0 ? p_left + plan.digits : p_right > 0 ? -p_right : after;
+    plan.scaling_left = p_left;
+    plan.scaling_right = p_right;
+    return plan;
+}
+
+cob_picture_digits cob_picture_scan(const char *picture)
+{
+    picture_plan plan = plan_picture(picture);
+    cob_picture_digits result = {plan.digits, plan.scale, plan.scaling_left, plan.scaling_right};
+    return result;
+}
+
+static unsigned char point_character(const cob_attr *attr, char c)
+{
+    if (attr->flags & COB_FLAG_DECIMAL_COMMA)
+        return c == '.' ? ',' : '.';
+    return (unsigned char)c;
+}
+
+static void store_edited(cob_field *target, const unsigned char *text, int32_t length)
+{
+    int32_t count = length < target->size ? length : target->size;
+    cob_copy(target->data, text, (size_t)count);
+    if (count < target->size)
+        cob_fill(target->data + count, ' ', (size_t)(target->size - count));
+}
+
+void cob_edit_number(cob_field *target, const char *digits, int32_t count, bool negative)
+{
+    const cob_attr *attr = target->attr;
+    const char *picture = attr->picture;
+    picture_plan plan = plan_picture(picture);
+    unsigned char currency = attr->currency ? attr->currency : '$';
+    char positions[COB_PICTURE_MAX];
+    int32_t digit_count = plan.digits < COB_PICTURE_MAX ? plan.digits : COB_PICTURE_MAX;
+    bool zero = true;
+    for (int32_t i = 0; i < digit_count; i++) {
+        int32_t from = count - digit_count + i;
+        positions[i] = from >= 0 ? digits[from] : '0';
+        zero &= positions[i] == '0';
     }
     negative &= !zero;
-    bool all_fill = zero && !has_nine && suppressing;
-
+    unsigned char out[COB_PICTURE_MAX + 2];
     int32_t length = 0;
-    size_t next = 0;
-    bool suppress = suppressing;
-    int32_t floating_first = -1, floating_last_fill = -1;
-    cob_picture_walk walk = cob_picture_walk_start(picture);
-    for (const char *p = picture; *p; p++) {
-        char c = *p;
-        bool floating_position = c == floating && !walk.point;
-        bool digit_position = cob_picture_digit(&walk, c);
-        if (floating_position) {
-            char placed = fill == '*' ? ' ' : fill;
-            if (!digit_position) {
-                floating_first = length;
-                floating_last_fill = length;
-                out[length++] = placed;
+    int32_t picture_length = (int32_t)cob_strlen(picture);
+    if (picture_length > COB_PICTURE_MAX)
+        picture_length = COB_PICTURE_MAX;
+
+    if (zero && ((attr->flags & COB_FLAG_BLANK_ZERO) || (!plan.has_nine && plan.suppresses))) {
+        bool stars = plan.fill == '*' && !(attr->flags & COB_FLAG_BLANK_ZERO);
+        for (int32_t i = 0; i < picture_length; i++) {
+            char c = picture[i];
+            if (c == 'v' || c == 'p')
+                continue;
+            out[length++] = stars ? (c == '.' ? point_character(attr, '.') : '*') : ' ';
+        }
+        store_edited(target, out, length);
+        return;
+    }
+
+    bool suppress = plan.suppresses;
+    int32_t next = 0;
+    int32_t last_fill = -1;
+    for (int32_t i = 0; i < picture_length; i++) {
+        char c = picture[i];
+        bool in_floating = plan.floating && i >= plan.floating_first && i <= plan.floating_last;
+        if (in_floating && c == plan.floating) {
+            if (i == plan.floating_first) {
+                last_fill = length;
+                out[length++] = ' ';
                 continue;
             }
-            char d = digits[next++];
+            char d = next < digit_count ? positions[next++] : '0';
             if (suppress && d == '0') {
-                floating_last_fill = length;
-                out[length++] = placed;
+                last_fill = length;
+                out[length++] = ' ';
             } else {
                 suppress = false;
-                out[length++] = d;
+                out[length++] = (unsigned char)d;
             }
             continue;
         }
         switch (c) {
         case '9':
-            out[length++] = digits[next++];
+            out[length++] = (unsigned char)(next < digit_count ? positions[next++] : '0');
             suppress = false;
             break;
         case 'z':
         case '*': {
-            char d = digits[next++];
-            if ((suppress || all_fill) && d == '0')
+            char d = next < digit_count ? positions[next++] : '0';
+            if (suppress && d == '0')
                 out[length++] = c == '*' ? '*' : ' ';
             else {
                 suppress = false;
-                out[length++] = d;
+                out[length++] = (unsigned char)d;
             }
             break;
         }
@@ -107,19 +180,19 @@ static int32_t edit_number(char *out, const char *picture, const char *integer, 
         case '/':
         case '0':
         case 'b':
-            if (suppress || all_fill) {
-                if (floating_first >= 0 && fill != '*')
-                    floating_last_fill = length;
-                out[length++] = fill;
+            if (suppress) {
+                if (in_floating)
+                    last_fill = length;
+                out[length++] = (unsigned char)plan.fill;
             } else
-                out[length++] = c == 'b' ? ' ' : c;
+                out[length++] = c == 'b' ? ' ' : c == ',' ? point_character(attr, ',') : (unsigned char)c;
             break;
         case '.':
-            out[length++] = all_fill && fill != '*' ? ' ' : '.';
-            suppress = all_fill;
+            out[length++] = point_character(attr, '.');
+            suppress = false;
             break;
         case 'v':
-            suppress = all_fill;
+            suppress = false;
             break;
         case 'p':
             break;
@@ -127,331 +200,79 @@ static int32_t edit_number(char *out, const char *picture, const char *integer, 
             out[length++] = negative ? '-' : '+';
             break;
         case '-':
-            out[length++] = negative ? '-' : ' ';
-            break;
         case 's':
             out[length++] = negative ? '-' : ' ';
             break;
+        case '$':
+            out[length++] = currency;
+            break;
         case 'c':
         case 'd':
-            if (p[1] == (c == 'c' ? 'r' : 'b')) {
-                out[length++] = negative ? (char)(c - 'a' + 'A') : ' ';
+            if (picture[i + 1] == (c == 'c' ? 'r' : 'b')) {
+                out[length++] = negative ? (unsigned char)cob_to_upper(c) : ' ';
                 out[length++] = negative ? (c == 'c' ? 'R' : 'B') : ' ';
-                p++;
+                i++;
             } else
-                out[length++] = c;
+                out[length++] = (unsigned char)c;
             break;
         default:
-            out[length++] = c;
+            out[length++] = (unsigned char)c;
             break;
         }
     }
-
-    /* The floating character on the last suppressed position.  A zero under
-     * blank suppression prints blank throughout, its signs and currency
-     * symbol too. */
-    if (all_fill && fill != '*')
-        cob_fill(out, ' ', (size_t)length);
-    else if (floating_first >= 0 && !all_fill) {
-        char symbol = floating == '$' ? '$' : negative ? '-' : floating == '+' ? '+' : ' ';
-        out[floating_last_fill] = symbol;
+    if (plan.floating && last_fill >= 0) {
+        unsigned char symbol = plan.floating == '$' ? currency : negative ? '-' : plan.floating == '+' ? '+' : ' ';
+        out[last_fill] = symbol;
     }
-    return length;
+    store_edited(target, out, length);
 }
 
-int32_t cob_edit_int(char *out, int64_t value, const char *picture)
+void cob_de_edit(const cob_field *field, cob_decimal *out)
 {
-    uint64_t magnitude = value < 0 ? 0 - (uint64_t)value : (uint64_t)value;
-    char digits[24];
-    size_t count = 0;
-    do {
-        digits[count++] = (char)('0' + magnitude % 10);
-        magnitude /= 10;
-    } while (magnitude);
-    char integer[24];
-    for (size_t i = 0; i < count; i++)
-        integer[i] = digits[count - 1 - i];
-    return edit_number(out, picture, integer, count, "", 0, value < 0);
-}
-
-/* The value rounded to the picture's decimal places (half to even, as the
- * binary value is printed exactly), then edited as cob_edit_int edits. */
-int32_t cob_edit_float(char *out, double value, const char *picture)
-{
-    check_picture(picture);
-    if (value - value != 0)
-        cob_runtime_error("numeric value is not finite");
-    unsigned after = cob_picture_scan(picture).after;
-    char number[DOUBLE_INTEGER_DIGITS_MAX + COB_NUMERIC_PICTURE_MAX + 2];
-    /* The magnitude: -0.0 + 0.0 is +0.0, which prints no sign. */
-    int32_t number_length = cob_format_fixed(number, sizeof number, value < 0 ? -value : value + 0.0, 0, after);
-    if (number_length < 0)
-        cob_runtime_error("numeric value too large to edit");
-    int32_t dot = 0;
-    while (dot < number_length && number[dot] != '.')
-        dot++;
-    const char *fraction = dot < number_length ? number + dot + 1 : "";
-    size_t fraction_length = dot < number_length ? (size_t)(number_length - dot - 1) : 0;
-    return edit_number(out, picture, number, (size_t)dot, fraction, fraction_length, value < 0);
-}
-
-/* Arbitrary-precision unsigned integers for the exact decimal expansion of
- * a double: base 2^32 limbs, least significant first.  A double times
- * 10^precision needs at most 1024 + 53 + 4 * precision bits. */
-enum { BIG_LIMBS = (1100 + 4 * COB_NUMERIC_PICTURE_MAX) / 32 + 2 };
-
-typedef struct big {
-    uint32_t limb[BIG_LIMBS];
-    unsigned used;
-} big;
-
-static void big_multiply_small(big *number, uint32_t factor)
-{
-    uint64_t carry = 0;
-    for (unsigned i = 0; i < number->used; i++) {
-        uint64_t product = (uint64_t)number->limb[i] * factor + carry;
-        number->limb[i] = (uint32_t)product;
-        carry = product >> 32;
-    }
-    if (carry)
-        number->limb[number->used++] = (uint32_t)carry;
-}
-
-static void big_shift_left(big *number, unsigned bits)
-{
-    unsigned limbs = bits / 32;
-    unsigned shift = bits % 32;
-    if (number->used == 0)
-        return;
-    number->limb[number->used] = 0;
-    for (unsigned i = number->used + 1; i-- > 0;) {
-        uint32_t high = number->limb[i] << shift;
-        uint32_t low = shift && i > 0 ? number->limb[i - 1] >> (32 - shift) : 0;
-        number->limb[i + limbs] = high | low;
-    }
-    for (unsigned i = 0; i < limbs; i++)
-        number->limb[i] = 0;
-    number->used += limbs + 1;
-    while (number->used && number->limb[number->used - 1] == 0)
-        number->used--;
-}
-
-static bool big_bit(const big *number, unsigned bit)
-{
-    unsigned limb = bit / 32;
-    return limb < number->used && (number->limb[limb] >> (bit % 32)) & 1;
-}
-
-static bool big_any_below(const big *number, unsigned bits)
-{
-    for (unsigned i = 0; i < bits / 32 && i < number->used; i++)
-        if (number->limb[i])
-            return true;
-    unsigned limb = bits / 32;
-    return bits % 32 && limb < number->used && (number->limb[limb] & ((1u << (bits % 32)) - 1)) != 0;
-}
-
-static void big_shift_right(big *number, unsigned bits)
-{
-    unsigned limbs = bits / 32;
-    unsigned shift = bits % 32;
-    if (limbs >= number->used) {
-        number->used = 0;
-        return;
-    }
-    for (unsigned i = 0; i + limbs < number->used; i++) {
-        uint32_t low = number->limb[i + limbs] >> shift;
-        uint32_t high = shift && i + limbs + 1 < number->used ? number->limb[i + limbs + 1] << (32 - shift) : 0;
-        number->limb[i] = low | high;
-    }
-    number->used -= limbs;
-    while (number->used && number->limb[number->used - 1] == 0)
-        number->used--;
-}
-
-static void big_add_one(big *number)
-{
-    for (unsigned i = 0; i < number->used; i++)
-        if (++number->limb[i] != 0)
-            return;
-    number->limb[number->used++] = 1;
-}
-
-/* Divides by 10^9 and returns the remainder. */
-static uint32_t big_divide_billion(big *number)
-{
-    uint64_t remainder = 0;
-    for (unsigned i = number->used; i-- > 0;) {
-        uint64_t current = (remainder << 32) | number->limb[i];
-        number->limb[i] = (uint32_t)(current / 1000000000u);
-        remainder = current % 1000000000u;
-    }
-    while (number->used && number->limb[number->used - 1] == 0)
-        number->used--;
-    return (uint32_t)remainder;
-}
-
-/* The decimal digits of `number` (consumed), most significant first, into
- * `digits`; returns their count (at least one). */
-static size_t big_to_decimal(big *number, char *digits, size_t capacity)
-{
-    char reversed[BIG_LIMBS * 10 + 10];
-    size_t count = 0;
-    do {
-        uint32_t chunk = big_divide_billion(number);
-        for (int i = 0; i < 9; i++) {
-            reversed[count++] = (char)('0' + chunk % 10);
-            chunk /= 10;
-        }
-    } while (number->used);
-    while (count > 1 && reversed[count - 1] == '0')
-        count--;
-    if (count > capacity)
-        return 0;
-    for (size_t i = 0; i < count; i++)
-        digits[i] = reversed[count - 1 - i];
-    return count;
-}
-
-static int32_t pad_and_finish(char *out, size_t capacity, const char *text, size_t length, unsigned width)
-{
-    size_t padding = width > length ? width - length : 0;
-    if (padding + length + 1 > capacity)
-        return -1;
-    cob_fill(out, ' ', padding);
-    cob_copy(out + padding, text, length);
-    out[padding + length] = '\0';
-    return (int32_t)(padding + length);
-}
-
-/* The exact result of printf("%*.*f"): the binary value scaled by
- * 10^precision, rounded to an integer half to even, then printed. */
-int32_t cob_format_fixed(char *out, size_t capacity, double value, unsigned width, unsigned precision)
-{
-    if (precision > COB_NUMERIC_PICTURE_MAX)
-        return -1;
-    uint64_t bits;
-    cob_copy(&bits, &value, sizeof bits);
-    bool negative = bits >> 63;
-    unsigned exponent = (unsigned)(bits >> 52) & 0x7ff;
-    uint64_t fraction = bits & ((UINT64_C(1) << 52) - 1);
-
-    char text[BIG_LIMBS * 10 + COB_NUMERIC_PICTURE_MAX + 8];
-    size_t length = 0;
-    if (negative)
-        text[length++] = '-';
-    if (exponent == 0x7ff) {
-        const char *word = fraction ? "nan" : "inf";
-        for (int i = 0; i < 3; i++)
-            text[length++] = word[i];
-        return pad_and_finish(out, capacity, text, length, width);
-    }
-
-    uint64_t mantissa = exponent ? fraction | (UINT64_C(1) << 52) : fraction;
-    int binary_exponent = exponent ? (int)exponent - 1075 : -1074;
-    big number = { { (uint32_t)mantissa, (uint32_t)(mantissa >> 32) }, 2 };
-    while (number.used && number.limb[number.used - 1] == 0)
-        number.used--;
-    for (unsigned i = 0; i < precision; i++)
-        big_multiply_small(&number, 10);
-    if (binary_exponent >= 0)
-        big_shift_left(&number, (unsigned)binary_exponent);
-    else {
-        unsigned shift = (unsigned)-binary_exponent;
-        bool half = big_bit(&number, shift - 1);
-        bool sticky = big_any_below(&number, shift - 1);
-        big_shift_right(&number, shift);
-        if (half && (sticky || big_bit(&number, 0)))
-            big_add_one(&number);
-    }
-
-    char digits[BIG_LIMBS * 10 + 10];
-    size_t count = big_to_decimal(&number, digits, sizeof digits);
-    if (count == 0)
-        return -1;
-    size_t integer_digits = count > precision ? count - precision : 0;
-    if (integer_digits == 0)
-        text[length++] = '0';
-    for (size_t i = 0; i < integer_digits; i++)
-        text[length++] = digits[i];
-    if (precision) {
-        text[length++] = '.';
-        for (size_t i = count; i < precision; i++)
-            text[length++] = '0';
-        for (size_t i = integer_digits; i < count; i++)
-            text[length++] = digits[i];
-    }
-    return pad_and_finish(out, capacity, text, length, width);
-}
-
-int64_t cob_parse_int(const char *text, int32_t length)
-{
-    int32_t i = 0;
-    while (i < length && cob_is_blank(text[i]))
-        i++;
+    const char *picture = field->attr->picture;
+    picture_plan plan = plan_picture(picture);
+    unsigned char digits[COB_PICTURE_MAX];
+    int32_t count = 0;
     bool negative = false;
-    if (i < length && (text[i] == '-' || text[i] == '+'))
-        negative = text[i++] == '-';
-    uint64_t value = 0;
-    for (; i < length && text[i] >= '0' && text[i] <= '9'; i++)
-        value = cob_append_digit(value, text[i]);
-    return negative ? -(int64_t)value : (int64_t)value;
-}
-
-/* Decimal text to double.  Up to 19 significant digits are kept; values
- * whose digits fit in 53 bits with a power of ten up to 10^22 convert with
- * one correctly rounded operation, others by repeated scaling. */
-double cob_parse_float(const char *text, int32_t length)
-{
-    int32_t i = 0;
-    while (i < length && cob_is_blank(text[i]))
-        i++;
-    bool negative = false;
-    if (i < length && (text[i] == '-' || text[i] == '+'))
-        negative = text[i++] == '-';
-    uint64_t mantissa = 0;
-    int significant = 0;
-    int exponent = 0;
-    bool point = false;
-    for (; i < length; i++) {
-        char c = text[i];
-        if (c == '.' && !point) {
-            point = true;
+    int32_t at = 0;
+    int32_t picture_length = (int32_t)cob_strlen(picture);
+    for (int32_t i = 0; i < picture_length && at < field->size; i++) {
+        char c = picture[i];
+        if (c == 'v' || c == 'p')
             continue;
-        }
-        if (c < '0' || c > '9')
-            break;
-        if (significant < 19) {
-            if (mantissa || c != '0')
-                significant++;
-            mantissa = mantissa * 10 + (uint64_t)(c - '0');
-            if (point)
-                exponent--;
-        } else if (!point)
-            exponent++;
-    }
-    if (i < length && (text[i] == 'e' || text[i] == 'E')) {
-        int32_t j = i + 1;
-        bool exponent_negative = false;
-        if (j < length && (text[j] == '-' || text[j] == '+'))
-            exponent_negative = text[j++] == '-';
-        if (j < length && text[j] >= '0' && text[j] <= '9') {
-            int written = 0;
-            for (; j < length && text[j] >= '0' && text[j] <= '9'; j++)
-                if (written < 10000)
-                    written = written * 10 + (text[j] - '0');
-            exponent += exponent_negative ? -written : written;
+        unsigned char byte = field->data[at++];
+        bool in_floating = plan.floating && i >= plan.floating_first && i <= plan.floating_last;
+        if (in_floating && byte == '-')
+            negative = true;
+        bool digit = c == '9' || c == 'z' || c == '*' || (in_floating && c == plan.floating && i > plan.floating_first);
+        if (digit && count < COB_PICTURE_MAX)
+            digits[count++] = cob_is_digit(byte) ? byte : '0';
+        else if ((c == '+' || c == '-' || c == 's') && byte == '-')
+            negative = true;
+        else if ((c == 'c' && picture[i + 1] == 'r') || (c == 'd' && picture[i + 1] == 'b')) {
+            negative |= cob_to_upper(byte) == cob_to_upper(c);
+            at++;
+            i++;
         }
     }
+    cob_decimal_from_text(out, digits, count, 0);
+    out->scale = plan.scale;
+    out->negative = negative && !cob_decimal_is_zero(out);
+}
 
-    double result = (double)mantissa;
-    if (mantissa <= (UINT64_C(1) << 53) && exponent >= -COB_EXACT_POWER_MAX && exponent <= COB_EXACT_POWER_MAX)
-        result = exponent < 0 ? result / cob_power_of_ten(-exponent) : result * cob_power_of_ten(exponent);
-    else {
-        for (; exponent > 0; exponent--)
-            result *= 10.0;
-        for (; exponent < 0; exponent++)
-            result /= 10.0;
+void cob_edit_alphanumeric(cob_field *target, const unsigned char *data, int32_t size)
+{
+    const char *picture = target->attr->picture;
+    int32_t length = 0, next = 0;
+    for (const char *p = picture; *p && length < target->size; p++) {
+        char c = *p;
+        if (c == 'a' || c == 'x' || c == '9')
+            target->data[length++] = next < size ? data[next++] : ' ';
+        else if (c == 'b')
+            target->data[length++] = ' ';
+        else
+            target->data[length++] = (unsigned char)c;
     }
-    return negative ? -result : result;
+    if (length < target->size)
+        cob_fill(target->data + length, ' ', (size_t)(target->size - length));
 }

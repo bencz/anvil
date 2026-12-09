@@ -1,0 +1,19 @@
+sizes 48 22
+d-trailing             -123.00
+d-leading              -123.00
+trail-sep               -45.00
+lead-sep                 45.00
+b-short                  -2.00
+b-int             305419896.00
+b-long                   -1.00
+p-odd                -12345.00
+p-even                 1234.00
+v-scaled                 12.50
+p-scaled              12000.00
+p-scaled+1            12000.00
+n-short                  -2.00
+n-long         123456789013.00
+n-float                   1.50
+n-double                 -0.25
+displayed: 12s +045 000r 1234u 000r 1.5 -0.25
+[exit 0]

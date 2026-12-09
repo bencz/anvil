@@ -10,29 +10,35 @@
 #   clean       remove the build
 
 CC = gcc
-BISON = bison
-FLEX = flex
 ANVIL_ROOT = ../..
 ANVIL_LIB = $(ANVIL_ROOT)/lib/libanvil.a
 BUILD_DIR = build
 WARNINGS = -Wall -Wextra
 CFLAGS = -std=c11 $(WARNINGS) -O2 -g -D_POSIX_C_SOURCE=200809L -MMD -MP
-INCLUDES = -I$(ANVIL_ROOT)/include -Isrc -I$(BUILD_DIR)
+INCLUDES = -I$(ANVIL_ROOT)/include -Isrc
 
 COMPILER = cobcy
-COMPILER_SRCS = src/main.c src/util.c src/picture.c src/symbol.c src/codegen.c src/runtime.c \
-	src/value.c src/data.c src/statement.c src/procedure.c src/fileio.c
-COMPILER_OBJS = $(COMPILER_SRCS:src/%.c=$(BUILD_DIR)/%.o) $(BUILD_DIR)/parser.o $(BUILD_DIR)/scanner.o
+COMPILER_SRCS = src/main.c src/util.c src/source.c src/lexer.c src/parse.c src/parse_data.c src/parse_expr.c src/parse_proc.c \
+	src/picture.c src/layout.c src/host.c src/cg.c src/runtime.c src/cg_data.c src/cg_arith.c src/cg_cond.c src/cg_stmt.c \
+	src/cg_proc.c src/cg_file.c src/cg_screen.c
+# The compiler encodes the initial values of the data with coblib's own
+# data routines, so they hold the bytes the run time would store.
+COMPILER_COBLIB = numeric edit move compare mathematics util
+COMPILER_OBJS = $(COMPILER_SRCS:src/%.c=$(BUILD_DIR)/%.o) $(COMPILER_COBLIB:%=$(BUILD_DIR)/host/%.o)
 
 # The run-time library for hosted targets; tests/run_tests.sh builds the
 # freestanding variant (os_linux.c) for each qemu target.
 COBLIB = $(BUILD_DIR)/libcob.a
-COBLIB_SRCS = coblib/data.c coblib/dbf.c coblib/edit.c coblib/file.c coblib/index.c coblib/os_posix.c
+# The sources of the run-time library but its system layer (os_*.c);
+# tests/run_tests.sh reads them with `make coblib-names`.
+COBLIB_NAMES = call compare date edit file inspect intrinsic mathematics move numeric rdd_dbf rdd_file rdd_ntx rdd_record sort \
+	strings term_cobol term_driver term_field term_keys term_screen term_vt term_width util
+COBLIB_SRCS = $(COBLIB_NAMES:%=coblib/%.c) coblib/os_posix.c
 COBLIB_OBJS = $(COBLIB_SRCS:coblib/%.c=$(BUILD_DIR)/coblib/%.o)
 
-UNIT_TEST = $(BUILD_DIR)/coblib_test
+UNIT_TESTS = $(patsubst tests/unit/%.c,$(BUILD_DIR)/%,$(wildcard tests/unit/*_test.c))
 
-.PHONY: all test test-unit test-exec test-cross test-all clean FORCE
+.PHONY: all test test-unit test-exec test-cross test-all clean coblib-names FORCE
 
 all: $(COMPILER) $(COBLIB)
 
@@ -42,20 +48,11 @@ $(ANVIL_LIB): FORCE
 $(COMPILER): $(COMPILER_OBJS) $(ANVIL_LIB)
 	$(CC) -o $@ $(COMPILER_OBJS) $(ANVIL_LIB) -lm
 
-$(BUILD_DIR)/parser.c $(BUILD_DIR)/parser.h: src/parser.y | $(BUILD_DIR)
-	$(BISON) -d -o $(BUILD_DIR)/parser.c $<
-
-$(BUILD_DIR)/scanner.c: src/scanner.l $(BUILD_DIR)/parser.h | $(BUILD_DIR)
-	$(FLEX) -o $@ $<
-
-$(BUILD_DIR)/%.o: src/%.c $(BUILD_DIR)/parser.h | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: src/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
 
-$(BUILD_DIR)/parser.o: $(BUILD_DIR)/parser.c
-	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
-
-$(BUILD_DIR)/scanner.o: $(BUILD_DIR)/scanner.c
-	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+$(BUILD_DIR)/host/%.o: coblib/%.c | $(BUILD_DIR)/host
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(COBLIB): $(COBLIB_OBJS)
 	$(AR) rcs $@ $^
@@ -63,16 +60,19 @@ $(COBLIB): $(COBLIB_OBJS)
 $(BUILD_DIR)/coblib/%.o: coblib/%.c | $(BUILD_DIR)/coblib
 	$(CC) $(CFLAGS) -Wpedantic -c $< -o $@
 
-$(UNIT_TEST): tests/unit/coblib_test.c $(COBLIB)
+$(BUILD_DIR)/%_test: tests/unit/%_test.c $(COBLIB)
 	$(CC) $(CFLAGS) -o $@ $< $(COBLIB)
 
-$(BUILD_DIR) $(BUILD_DIR)/coblib:
+$(BUILD_DIR) $(BUILD_DIR)/coblib $(BUILD_DIR)/host:
 	mkdir -p $@
 
 test: test-unit test-exec
 
-test-unit: $(UNIT_TEST)
-	cd $(BUILD_DIR) && ./coblib_test
+test-unit: $(UNIT_TESTS)
+	cd $(BUILD_DIR) && for unit in $(notdir $(UNIT_TESTS)); do ./$$unit || exit 1; done
+
+coblib-names:
+	@echo $(COBLIB_NAMES)
 
 test-exec: all
 	tests/run_tests.sh

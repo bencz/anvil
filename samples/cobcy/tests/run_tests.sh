@@ -6,8 +6,10 @@
 # the runs (standard output and error, then "[exit N]" for each program) must
 # equal `expected`, and each file under files/ the file of that name the
 # programs left behind.  <program>.stdin, when present, is the program's
-# standard input; helper.c, when present, is compiled for the target and
-# linked into every program of the test (CALL targets).
+# standard input, and <program>.flags more options for the compiler (the
+# screen's -screen=dump); helper.c, when present, is compiled for the target and
+# linked into every program of the test (CALL targets), and so is every
+# program of modules/*.cob, compiled separately with -no-main.
 #
 # x86_64 and x86 (-m32) run on the host with the C library.  arm64, ppc32,
 # ppc64 and ppc64le run under qemu-user as static freestanding programs:
@@ -15,7 +17,7 @@
 # routines and compiler helpers of bench/ir/qemu.  The IBM mainframe
 # targets (zarch, s390, s370, s370_xa) emit HLASM, which cannot be
 # assembled or run here: their programs are only compiled.  Every target
-# that runs also runs the coblib unit checks (tests/unit/coblib_test.c);
+# that runs also runs the coblib unit checks (tests/unit/*_test.c);
 # zarch runs them on s390x Linux under qemu-user, as a big-endian 64-bit
 # check of the library.
 # With the host target, the programs under tests/unsupported must be
@@ -48,7 +50,10 @@ done
 
 # MODE: how programs are built and run (host, qemu or compile only);
 # RUNTIME: how coblib and its unit checks are (host, qemu or none).
+# HEX_FLOAT: the target has hexadecimal floating point only, so a program
+# with COMP-1 or COMP-2 items (marked by <program>.ieee) must be rejected.
 MODE=host
+HEX_FLOAT=0
 TARGET_CFLAGS=()
 QEMU=""
 LINKER=""
@@ -60,7 +65,7 @@ case "$ARCH" in
     ppc64) MODE=qemu; TARGET_CFLAGS=(--target=powerpc64-linux-gnu -mabi=elfv1); QEMU=qemu-ppc64-static; LINKER=powerpc64-linux-gnu-ld ;;
     ppc64le) MODE=qemu; TARGET_CFLAGS=(--target=powerpc64le-linux-gnu); QEMU=qemu-ppc64le-static; LINKER=ld.lld ;;
     zarch) MODE=compile; TARGET_CFLAGS=(--target=s390x-linux-gnu); QEMU=qemu-s390x-static; LINKER=ld.lld ;;
-    s390|s370|s370_xa) MODE=compile ;;
+    s390|s370|s370_xa) MODE=compile; HEX_FLOAT=1 ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
 RUNTIME=$MODE
@@ -89,7 +94,8 @@ is_known_failure() {
 # coblib for the target: hosted (os_posix.c) or freestanding (os_linux.c).
 COBLIB_OBJECTS=()
 build_coblib() {
-    local sources=(data dbf edit file index)
+    local sources
+    read -r -a sources <<< "$(make -s --no-print-directory -C "$SAMPLE" coblib-names)"
     local flags=(-std=c11 -O2 -Wall -Wextra)
     if [ "$RUNTIME" = qemu ]; then
         sources+=(os_linux)
@@ -135,14 +141,16 @@ if [ "$RUNTIME" != none ]; then
         echo "FAIL building coblib for $ARCH"
         exit 1
     fi
-    unit="$OUT/coblib_test"
-    if "$CC" "${TARGET_CFLAGS[@]}" -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-builtin -c \
-            "$SAMPLE/tests/unit/coblib_test.c" -o "$unit.o" && link_program "$unit" "$unit.o" &&
-       (cd "$OUT" && run_program "$unit" > "$unit.log" 2>&1); then
-        passes=$((passes + 1))
-    else
-        fail "coblib unit checks ($ARCH): $(tail -3 "$unit.log" 2>/dev/null | tr '\n' ' ')"
-    fi
+    for unit_source in "$SAMPLE"/tests/unit/*_test.c; do
+        unit="$OUT/$(basename "$unit_source" .c)"
+        if "$CC" "${TARGET_CFLAGS[@]}" -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-builtin -c \
+                "$unit_source" -o "$unit.o" && link_program "$unit" "$unit.o" &&
+           (cd "$OUT" && run_program "$unit" > "$unit.log" 2>&1); then
+            passes=$((passes + 1))
+        else
+            fail "coblib unit checks $(basename "$unit") ($ARCH): $(tail -3 "$unit.log" 2>/dev/null | tr '\n' ' ')"
+        fi
+    done
 fi
 
 run_test() {
@@ -162,12 +170,40 @@ run_test() {
         fi
         helper=("$work/helper.o")
     fi
+    local module
+    for module in "$dir"/modules/*.cob; do
+        [ -f "$module" ] || continue
+        local module_name
+        module_name=$(basename "$module" .cob)
+        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" -no-main -o "$work/module_$module_name.s" "$module" \
+                > "$work/module_$module_name.log" 2>&1; then
+            fail "$name $opt: cobcy failed on module $module_name: $(head -3 "$work/module_$module_name.log" | tr '\n' ' ')"
+            return
+        fi
+        [ "$MODE" = compile ] && continue
+        if ! "$CC" "${TARGET_CFLAGS[@]}" -c "$work/module_$module_name.s" -o "$work/module_$module_name.o" 2> "$work/module_$module_name.as.log"; then
+            fail "$name $opt: module $module_name does not assemble"
+            return
+        fi
+        helper+=("$work/module_$module_name.o")
+    done
     : > "$work/transcript"
     local cob
     for cob in "$dir"/*.cob; do
         local program
         program=$(basename "$cob" .cob)
-        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" -print-spool=printer.out -print-command= -o "$work/$program.s" "$cob" \
+        # <program>.flags: more options for the compiler (-screen=dump).
+        local flags=()
+        [ -f "$dir/$program.flags" ] && read -r -a flags < "$dir/$program.flags"
+        if [ "$HEX_FLOAT" = 1 ] && [ -f "$dir/$program.ieee" ]; then
+            if "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${flags[@]}" -o "$work/$program.s" "$cob" > "$work/$program.log" 2>&1 ||
+               ! grep -q "need IEEE 754 floating point" "$work/$program.log"; then
+                fail "$name $opt: $program has COMP-1 or COMP-2 items and must be rejected on $ARCH"
+                return
+            fi
+            continue
+        fi
+        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${flags[@]}" -print-spool=printer.out -print-command= -o "$work/$program.s" "$cob" \
                 > "$work/$program.log" 2>&1; then
             fail "$name $opt: cobcy failed on $program: $(head -3 "$work/$program.log" | tr '\n' ' ')"
             return

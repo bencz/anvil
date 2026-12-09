@@ -1,4 +1,5 @@
-      * expect: level 88 items are not supported
+      * expect: ACCEPT (line, column) is not supported: write ACCEPT item AT LINE l COLUMN c
+      * Microsoft COBOL's ACCEPT (line, column) form is not supported (nor EXHIBIT).
        IDENTIFICATION DIVISION.
       *
        PROGRAM-ID. PROG901.

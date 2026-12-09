@@ -1,21 +1,29 @@
 # cobcy
 
-cobcy is a COBOL compiler built on ANVIL. It parses a COBOL program, builds ANVIL IR for it with
-the public API and lets ANVIL emit assembly for any ANVIL target; the program then links with
-coblib, cobcy's run-time library. It started as Mike Sharov's 1996 COBOL-to-C compiler (MIT
-license, see `LICENSE`), whose grammar and run-time semantics it keeps.
+cobcy is a COBOL compiler built on ANVIL. It reads a COBOL-85 source file (reference or free
+format, with COPY and REPLACE), parses it into a syntax tree, lays out its data as COBOL lays it out
+and builds ANVIL IR for it with the public API; ANVIL emits assembly for any of its targets, and the
+program links with coblib, cobcy's run-time library. It started as Mike Sharov's 1996 COBOL-to-C
+compiler (MIT license, see `LICENSE`); the front end and the library have since been rewritten.
 
-The supported language is a subset of ANSI COBOL: the four divisions, PICTURE items and group
-items, VALUE, the console and sequential, line sequential, relative and indexed files, MOVE, ADD,
-SUBTRACT, MULTIPLY, DIVIDE (with ROUNDED and ON SIZE ERROR), COMPUTE (with ROUNDED), IF/ELSIF/ELSE, GO TO,
-PERFORM (TIMES, VARYING ... AFTER, UNTIL), INITIALIZE, ACCEPT (also FROM DATE, DAY, DAY-OF-WEEK and
-TIME), DISPLAY, CALL and STOP RUN. [docs/MAPPING.md](docs/MAPPING.md) maps each construct to the
-IR and the run-time routines and lists what is not supported; [docs/RUNTIME.md](docs/RUNTIME.md)
-describes coblib.
+The language is the COBOL-85 nucleus with the common extensions: the four divisions with their
+optional paragraphs, levels 01-49, 66, 77 and 88, OCCURS (DEPENDING ON, INDEXED BY, KEY),
+REDEFINES, every PICTURE and USAGE (DISPLAY, BINARY, COMP-3, COMP-5, COMP-1, COMP-2, INDEX,
+POINTER), sections and paragraphs with the standard PERFORM, nested and separately compiled
+programs, every arithmetic statement with ROUNDED and SIZE ERROR, MOVE, INITIALIZE, INSPECT,
+STRING, UNSTRING, SEARCH, SET, EVALUATE, the intrinsic functions, sequential, line sequential,
+relative and indexed files with FILE STATUS and USE procedures, SORT and MERGE, and the SCREEN
+SECTION with the extended DISPLAY and ACCEPT (AT a line and column, CRT STATUS, CURSOR).
+[docs/MAPPING.md](docs/MAPPING.md) maps each construct to the IR and the run-time routines and lists
+what is not supported; [docs/RUNTIME.md](docs/RUNTIME.md) describes coblib, and
+[docs/FILES.md](docs/FILES.md) its relative and indexed files: dBASE III tables with Clipper NTX
+indexes, which Clipper and xbase programs read and change, and [docs/SCREEN.md](docs/SCREEN.md)
+its screen: the SCREEN SECTION's DISPLAY and ACCEPT on a terminal (VT), as text for tests (Dump)
+or as plain text (Stream).
 
 ## Building
 
-Requires a C11 compiler, bison and flex. From this directory:
+Requires a C11 compiler. From this directory:
 
 ```sh
 make            # ./cobcy and build/libcob.a (coblib for the host); builds libanvil first
@@ -34,13 +42,22 @@ From the repository root, `make cobcy`, `make test-cobcy` and `make test-cobcy-c
 cc -o hello hello.s build/libcob.a && ./hello
 ./cobcy -arch=ppc64 -O2 -o hello.s hello.cob       # another target
 ./cobcy -arch=zarch -o hello.asm hello.cob         # HLASM for z/Architecture
+./cobcy -no-main -o sub.s sub.cob                  # a subprogram linked with its callers
 ```
 
 Options: `-o file`, `-arch=` (`x86_64`, `x86`, `arm64`, `ppc32`, `ppc64`, `ppc64le`, `s370`,
 `s370_xa`, `s390`, `zarch`; the host by default), `-mcpu=` (a CPU model of that target), `-O0` to
-`-O3`, `-print-spool=file` and `-print-command=cmd` (where PRINTER output goes, and the command
-run on it when it closes; `/tmp/cobol.prn` and `lpr -h` by default, an empty command keeps the
-spool), and `-dump-ir` (the ANVIL IR on standard error).
+`-O3`, `-fixed` and `-free` (the source format; by default chosen per file, see MAPPING.md, "Source
+format"), `-I dir` (a directory COPY searches), `-no-main` (no `main`: the programs are only called),
+`-fdebugging-line` (compile the debugging lines), `-print-spool=file` and `-print-command=cmd`
+(where PRINTER output goes, and the command run on it when it closes; `/tmp/cobol.prn` and `lpr -h`
+by default, an empty command keeps the spool), `-screen=vt|dump|stream|auto` (the screen's driver;
+auto, the default, takes the terminal when there is one), and `-dump-ir` (the ANVIL IR on standard
+error).
+
+The first program of a source file is the main program unless `-no-main` is given; every outermost
+program of the file is an external function named after its PROGRAM-ID (lowercase, other characters
+than letters and digits as `_`: `SUB-PROG` is `sub_prog`), which C code can call too.
 
 For a target the host cannot link for, build coblib for it as `tests/run_tests.sh` does (see
 RUNTIME.md, "Building"): freestanding with `coblib/os_linux.c` for Linux targets without a C
@@ -50,19 +67,20 @@ library.
 
 | Path | Contents |
 |------|----------|
-| `src/scanner.l`, `src/parser.y` | the scanner and the grammar |
-| `src/main.c` | options and the driver |
-| `src/util.c` | diagnostics, memory, the token stack the grammar's actions share |
-| `src/picture.c`, `src/symbol.c` | pictures and the symbol table |
-| `src/codegen.c`, `src/runtime.c` | the ANVIL module, functions and constants; coblib's entry points as ANVIL declarations |
-| `src/data.c` | the data division: storage types, globals and VALUE |
-| `src/value.c` | operands, conversions, MOVE, numeric rounding and division, item I/O |
-| `src/statement.c` | ACCEPT, DISPLAY, MOVE, arithmetic, COMPUTE, INITIALIZE |
-| `src/procedure.c` | paragraphs, the dispatcher, GO TO, PERFORM, IF, conditions, CALL, STOP RUN |
-| `src/fileio.c` | SELECT, FD, special names, OPEN, CLOSE, READ, WRITE, REWRITE |
+| `src/source.c`, `src/lexer.c` | the source reader (formats, continuation, comments) and the lexer with COPY and REPLACE |
+| `src/parse.c`, `src/parse_data.c`, `src/parse_expr.c`, `src/parse_proc.c`, `src/parser.h` | the parser: program structure and the environment division, the data division, identifiers, expressions and conditions, the procedure division |
+| `src/cobcy.h` | the syntax tree and the interfaces between the parts |
+| `src/picture.c`, `src/layout.c` | pictures; names, record layout and initial images |
+| `src/host.c` | the operating-system services the compiler's copy of coblib's data routines needs |
+| `src/cg.c`, `src/runtime.c`, `src/codegen.h` | the ANVIL module, constants and temporaries; coblib's entry points as ANVIL declarations |
+| `src/cg_data.c` | storage, addresses, subscripts, reference modification, operands and fields |
+| `src/cg_arith.c`, `src/cg_cond.c` | arithmetic and the arithmetic statements; conditions |
+| `src/cg_stmt.c`, `src/cg_proc.c`, `src/cg_file.c` | the statements; programs, PERFORM, GO TO, ALTER, CALL, CANCEL; files and sorting |
+| `src/cg_screen.c` | the SCREEN SECTION, DISPLAY and ACCEPT of screens and the screen's clauses |
+| `src/main.c`, `src/util.c` | options and the driver; memory and diagnostics |
 | `coblib/` | the run-time library |
 | `tests/exec/` | the execution corpus: one directory per test |
-| `tests/unit/coblib_test.c` | coblib unit checks |
+| `tests/unit/` | coblib unit checks (`numeric_test.c`, `file_test.c`, `strings_test.c`, `rdd_test.c` for the tables and indexes, `term_test.c` for the screen, `os_test.c` for the operating-system layer) |
 | `tests/unsupported/` | programs the compiler must reject |
 | `tests/run_tests.sh` | builds and runs the corpus for one target |
 | `tests/known_failures` | runs that fail because of open ANVIL defects |
@@ -71,14 +89,17 @@ library.
 
 Each directory of `tests/exec` holds one or more programs, run in name order in one fresh
 directory (with a copy of `input/`), the expected transcript (`expected`: standard output and
-error, and `[exit N]` after each program) and the files they must leave (`files/`). Optional
-`<program>.stdin` files feed ACCEPT, and `helper.c` holds the C functions a CALL test calls. The
-expected outputs of the programs inherited from the C-generating version (`test00` to `test13`,
-`prog14` to `prog428`) were that version's outputs, built with the host C compiler, and follow
-COBOL where it departed from it (numeric editing, MULTIPLY and DIVIDE, stores fitted to the
-picture; MAPPING.md, "Differences from the C-generating version"); the other tests check behaviour
-that version did not have. `tests/unsupported` holds programs that must be rejected, each with the
-diagnostic its `* expect:` line names.
+error, and `[exit N]` after each program) and the files they must leave (`files/`, compared byte
+for byte, so they also check that binary and packed data are the same on every target). Optional
+`<program>.stdin` files feed ACCEPT (and the screen's keys), `<program>.flags` gives the compiler
+more options (`-screen=dump`), an empty `<program>.ieee` marks a program with COMP-1 or COMP-2 items, which
+the targets of hexadecimal floating point only (s390, s370, s370_xa) must reject, `helper.c` holds C functions a CALL test calls,
+`modules/*.cob` are programs compiled separately with `-no-main` and linked into every program of
+the test, and `*.cpy` files are copybooks. The expected outputs of the programs inherited from the
+C-generating version (`test00` to `test13`, `prog14` to `prog428`) were that version's outputs and
+follow COBOL where it departed from it (MAPPING.md, "Differences from the C-generating version");
+the other tests check behaviour derived from the standard. `tests/unsupported` holds programs that
+must be rejected, each with the diagnostic its `* expect:` line names.
 
 `tests/run_tests.sh [--arch=ARCH] [--opt=-O2 | --all-opts] [test ...]` compiles each program for
 the target, links it with coblib built for the target and runs it: on the host for x86-64 and
@@ -89,3 +110,6 @@ the coblib checks run on s390x Linux under qemu for zarch).
 At every optimization level the corpus passes on x86-64, i386, ARM64, ppc32, ppc64, ppc64le and
 compiles for zarch, s390, s370 and s370_xa. `tests/known_failures` lists the runs open ANVIL
 defects make fail (none now; see MAPPING.md, "ANVIL limitations met").
+
+The NIST COBOL-85 test suite (CCVS85, `newcob.val`) is not part of the repository; MAPPING.md,
+"Conformance", gives the results of its modules on x86-64 at the last check.

@@ -1,14 +1,14 @@
 This is a cobol program
-000000060 Main st.             000301
+000000060 Main st.             000301                  
 This is a cobol program 10 times
-000000060 Main st.             000301
-000000060 Main st.             000301
-000000060 Main st.             000301
-000000060 Main st.             000301
-000000060 Main st.             000301
-000000060 Main st.             000301
-000000060 Main st.             000301
-000000060 Main st.             000301
-000000060 Main st.             000301
-000000060 Main st.             000301
+000000060 Main st.             000301                  
+000000060 Main st.             000301                  
+000000060 Main st.             000301                  
+000000060 Main st.             000301                  
+000000060 Main st.             000301                  
+000000060 Main st.             000301                  
+000000060 Main st.             000301                  
+000000060 Main st.             000301                  
+000000060 Main st.             000301                  
+000000060 Main st.             000301                  
 [exit 0]

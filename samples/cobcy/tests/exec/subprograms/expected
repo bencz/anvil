@@ -1,0 +1,20 @@
+total 0015 increment 0005
+counter 1
+counter 2
+counter 3
+counter 1
+initial 1
+initial 1
+dynamic total 0020 increment 0000
+no program
+returned 0042
+global shared
+nested outer
+nested inner
+common program
+common program
+sub-prog called
+by value 000000007 000000030
+return-code 000000003
+from modul
+[exit 0]

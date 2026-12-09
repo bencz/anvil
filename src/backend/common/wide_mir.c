@@ -261,12 +261,16 @@ bool anvil_wide_extend(anvil_mir_func_t *mir, anvil_mir_vreg_t src, bool sign_ex
                        anvil_wide_pair_t *out)
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(mir, src);
-    if (!info || info->reg_class != ANVIL_MIR_REG_GPR || info->size_bits > 32 || !anvil_wide_new(mir, is_unsigned, out))
+    if (!info || info->reg_class != ANVIL_MIR_REG_GPR || info->size_bits > 32)
+        return false;
+    /* Read before adding vregs (the array may move). */
+    uint16_t bits = info->size_bits;
+    if (!anvil_wide_new(mir, is_unsigned, out))
         return false;
 
     /* Widen to 32 bits first, then derive the high half. */
-    bool ok = info->size_bits == 32 ? copy(mir, out->lo, src)
-                                    : op1(mir, sign_extend ? ANVIL_MIR_OP_SEXT : ANVIL_MIR_OP_ZEXT, out->lo, src);
+    bool ok = bits == 32 ? copy(mir, out->lo, src)
+                         : op1(mir, sign_extend ? ANVIL_MIR_OP_SEXT : ANVIL_MIR_OP_ZEXT, out->lo, src);
     if (!ok)
         return false;
     if (!sign_extend)

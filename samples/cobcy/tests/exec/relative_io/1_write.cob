@@ -20,14 +20,17 @@
         01 stock-key  picture 9(4).
         procedure division.
             open output stock-file.
+            move 1 to stock-key.
             move "bolts" to item-name.
             move 120 to item-count.
             move 0.25 to item-price.
             write stock-record.
+            move 2 to stock-key.
             move "nuts" to item-name.
             move 80 to item-count.
             move 0.1 to item-price.
             write stock-record.
+            move 3 to stock-key.
             move "washers" to item-name.
             move 1500 to item-count.
             move 0.05 to item-price.

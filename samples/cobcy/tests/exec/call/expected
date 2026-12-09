@@ -2,4 +2,6 @@ twice:0042
 shouted:QUIET
 by content:still
 unchanged:0042
+added:000000095 returned:0000
+added:000000115 return-code:000000001
 [exit 0]

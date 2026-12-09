@@ -1,0 +1,35 @@
+main
+a
+a
+b
+c
+s2-1
+s2-2
+b
+b
+count 1
+count 2
+count 3
+count 4
+i1 j1
+i1 j2
+i2 j1
+i2 j2
+111213222333 triangle
+jump-start
+outside
+back from jump
+outer in
+inner
+outer out
+two
+before exit paragraph
+se-1
+k1k2k3 
+n5n7 
+into para-a by fall-through
+a
+b
+c
+finish
+[exit 0]

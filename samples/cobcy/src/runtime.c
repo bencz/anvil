@@ -1,7 +1,7 @@
-/* The run-time library's entry points as ANVIL declarations.  Each
- * signature mirrors its C prototype in coblib/cob.h: 'v' void, 'i'
- * int32_t, 'l' int64_t, 'd' double, 'p' any pointer. */
-#include "cobcy.h"
+/* coblib's entry points as ANVIL declarations.  Each signature mirrors its
+ * C prototype in coblib/cob.h: 'v' void, 'i' int32_t, 'l' int64_t, 'p'
+ * any pointer. */
+#include "codegen.h"
 
 #include <string.h>
 
@@ -9,50 +9,80 @@ typedef struct runtime_signature {
     const char *name;
     const char *result;
     const char *params;
+    bool no_return;
 } runtime_signature;
 
 static const runtime_signature signatures[RT_COUNT] = {
-    [RT_FINISH] = { "cob_finish", "v", "" },
-    [RT_STOP_RUN] = { "cob_stop_run", "v", "" },
-    [RT_CONSOLE] = { "cob_console", "p", "" },
-    [RT_WRITE_TEXT] = { "cob_write_text", "v", "ppi" },
-    [RT_WRITE_ALNUM] = { "cob_write_alnum", "v", "ppip" },
-    [RT_WRITE_INT] = { "cob_write_int", "v", "plp" },
-    [RT_WRITE_FLOAT] = { "cob_write_float", "v", "pdp" },
-    [RT_READ_ALNUM] = { "cob_read_alnum", "v", "ppip" },
-    [RT_READ_INT] = { "cob_read_int", "v", "ppp" },
-    [RT_READ_FLOAT] = { "cob_read_float", "v", "ppp" },
-    [RT_MOVE_ALNUM] = { "cob_move_alnum", "v", "pipi" },
-    [RT_FIT_INT] = { "cob_fit_int", "l", "lii" },
-    [RT_FIT_FLOAT] = { "cob_fit_float", "d", "diii" },
-    [RT_FIT_FLOAT_INT] = { "cob_fit_float_int", "l", "dii" },
-    [RT_ROUND] = { "cob_round", "d", "di" },
-    [RT_ACCEPT_INT] = { "cob_accept_int", "v", "pp" },
-    [RT_ACCEPT_FLOAT] = { "cob_accept_float", "v", "pp" },
-    [RT_MOVE_INT_ALNUM] = { "cob_move_int_alnum", "v", "pilp" },
-    [RT_MOVE_FLOAT_ALNUM] = { "cob_move_float_alnum", "v", "pidp" },
-    [RT_ALNUM_TO_INT] = { "cob_alnum_to_int", "l", "pi" },
-    [RT_ALNUM_TO_FLOAT] = { "cob_alnum_to_float", "d", "pi" },
-    [RT_COMPARE_ALNUM] = { "cob_compare_alnum", "i", "pipi" },
-    [RT_IS_ALPHABETIC] = { "cob_is_alphabetic", "i", "pii" },
-    [RT_ACCEPT_DATE] = { "cob_accept_date", "l", "" },
-    [RT_ACCEPT_DAY] = { "cob_accept_day", "l", "" },
-    [RT_ACCEPT_TIME] = { "cob_accept_time", "l", "" },
-    [RT_ACCEPT_WEEKDAY] = { "cob_accept_weekday", "l", "" },
-    [RT_OPEN] = { "cob_open", "v", "ppi" },
-    [RT_CLOSE] = { "cob_close", "v", "p" },
-    [RT_SET_KEY_INT] = { "cob_set_key_int", "v", "plp" },
-    [RT_SET_KEY_ALNUM] = { "cob_set_key_alnum", "v", "ppi" },
-    [RT_WRITE_BEGIN] = { "cob_write_begin", "v", "p" },
-    [RT_REWRITE_BEGIN] = { "cob_rewrite_begin", "v", "p" },
-    [RT_WRITE_END] = { "cob_write_end", "v", "p" },
-    [RT_READ_BEGIN] = { "cob_read_begin", "v", "p" },
-    [RT_READ_END] = { "cob_read_end", "v", "p" },
-    [RT_AT_END] = { "cob_at_end", "i", "p" },
+    [RT_FINISH] = { "cob_finish", "v", "", false },
+    [RT_STOP_RUN] = { "cob_stop_run", "v", "i", true },
+    [RT_FATAL] = { "cob_fatal", "v", "p", true },
+    [RT_GET_INT] = { "cob_get_int", "l", "p", false },
+    [RT_SET_INT] = { "cob_set_int", "i", "plii", false },
+    [RT_DECIMAL_SET_FIELD] = { "cob_decimal_set_field", "v", "pp", false },
+    [RT_DECIMAL_SET_INT] = { "cob_decimal_set_int", "v", "pli", false },
+    [RT_DECIMAL_ADD] = { "cob_decimal_add", "v", "pp", false },
+    [RT_DECIMAL_SUBTRACT] = { "cob_decimal_subtract", "v", "pp", false },
+    [RT_DECIMAL_MULTIPLY] = { "cob_decimal_multiply", "v", "pp", false },
+    [RT_DECIMAL_DIVIDE] = { "cob_decimal_divide", "v", "ppi", false },
+    [RT_DECIMAL_POWER] = { "cob_decimal_power", "v", "pp", false },
+    [RT_DECIMAL_RESCALE] = { "cob_decimal_rescale", "v", "pii", false },
+    [RT_DECIMAL_COMPARE] = { "cob_decimal_compare", "i", "pp", false },
+    [RT_DECIMAL_GET_FIELD] = { "cob_decimal_get_field", "i", "ppi", false },
+    [RT_DECIMAL_GET_INTEGER] = { "cob_decimal_get_integer", "l", "p", false },
+    [RT_MOVE] = { "cob_move", "v", "pp", false },
+    [RT_REPLICATE] = { "cob_replicate", "v", "pii", false },
+    [RT_COMPARE] = { "cob_compare", "i", "pp", false },
+    [RT_IS_NUMERIC] = { "cob_is_numeric", "i", "p", false },
+    [RT_IS_ALPHABETIC] = { "cob_is_alphabetic", "i", "pi", false },
+    [RT_IS_CLASS] = { "cob_is_class", "i", "pp", false },
+    [RT_CONSOLE] = { "cob_console", "p", "i", false },
+    [RT_DISPLAY] = { "cob_display", "v", "pp", false },
+    [RT_DISPLAY_END] = { "cob_display_end", "v", "pi", false },
+    [RT_ACCEPT] = { "cob_accept", "i", "p", false },
+    [RT_ACCEPT_FROM] = { "cob_accept_from", "v", "pi", false },
+    [RT_INSPECT_INIT] = { "cob_inspect_init", "v", "p", false },
+    [RT_INSPECT_BEFORE] = { "cob_inspect_before", "v", "p", false },
+    [RT_INSPECT_AFTER] = { "cob_inspect_after", "v", "p", false },
+    [RT_INSPECT_TALLY_TARGET] = { "cob_inspect_tally_target", "v", "p", false },
+    [RT_INSPECT_TALLY] = { "cob_inspect_tally", "v", "ip", false },
+    [RT_INSPECT_REPLACE] = { "cob_inspect_replace", "v", "ipp", false },
+    [RT_INSPECT_CONVERTING] = { "cob_inspect_converting", "v", "pp", false },
+    [RT_INSPECT_FINISH] = { "cob_inspect_finish", "v", "", false },
+    [RT_STRING_INIT] = { "cob_string_init", "v", "pp", false },
+    [RT_STRING_DELIMITED] = { "cob_string_delimited", "v", "p", false },
+    [RT_STRING_APPEND] = { "cob_string_append", "v", "p", false },
+    [RT_STRING_FINISH] = { "cob_string_finish", "i", "", false },
+    [RT_UNSTRING_INIT] = { "cob_unstring_init", "v", "pp", false },
+    [RT_UNSTRING_DELIMITER] = { "cob_unstring_delimiter", "v", "pi", false },
+    [RT_UNSTRING_INTO] = { "cob_unstring_into", "v", "ppp", false },
+    [RT_UNSTRING_FINISH] = { "cob_unstring_finish", "i", "p", false },
+    [RT_LOOKUP_PROGRAM] = { "cob_lookup_program", "i", "ppi", false },
+    [RT_FUNCTION] = { "cob_function", "p", "iip", false },
+    [RT_FUNCTION_RESERVE] = { "cob_function_reserve", "v", "i", false },
+    [RT_OPEN] = { "cob_open", "i", "ppii", false },
+    [RT_CLOSE] = { "cob_close", "i", "ppii", false },
+    [RT_FILE_OPEN_MODE] = { "cob_file_open_mode", "i", "p", false },
+    [RT_SCREEN_DRIVER] = { "cob_screen_driver", "v", "i", false },
+    [RT_SCREEN_DISPLAY] = { "cob_screen_display", "v", "piii", false },
+    [RT_SCREEN_ACCEPT] = { "cob_screen_accept", "i", "piiiipp", false },
+    [RT_SCREEN_KEY] = { "cob_screen_key", "i", "i", false },
+    [RT_SCREEN_STATUS] = { "cob_screen_status", "i", "", false },
+    [RT_SCREEN_LINES] = { "cob_screen_lines", "i", "", false },
+    [RT_SCREEN_COLUMNS] = { "cob_screen_columns", "i", "", false },
+    [RT_READ] = { "cob_read", "i", "ppiii", false },
+    [RT_WRITE] = { "cob_write", "i", "ppiiii", false },
+    [RT_REWRITE] = { "cob_rewrite", "i", "ppii", false },
+    [RT_DELETE] = { "cob_delete", "i", "ppi", false },
+    [RT_START] = { "cob_start", "i", "ppiiii", false },
+    [RT_SORT_INIT] = { "cob_sort_init", "i", "ppipp", false },
+    [RT_SORT_USING] = { "cob_sort_using", "i", "ppp", false },
+    [RT_SORT_RELEASE] = { "cob_sort_release", "i", "p", false },
+    [RT_SORT_RETURN] = { "cob_sort_return", "i", "pi", false },
+    [RT_SORT_GIVING] = { "cob_sort_giving", "i", "pipp", false },
+    [RT_SORT_CLOSE] = { "cob_sort_close", "v", "p", false },
 };
 
 static anvil_func_t *declared[RT_COUNT];
-static anvil_type_t *file_desc_type;
 
 static anvil_type_t *type_for(char code)
 {
@@ -61,12 +91,10 @@ static anvil_type_t *type_for(char code)
         return cg.i32;
     case 'l':
         return cg.i64;
-    case 'd':
-        return cg.f64;
     case 'p':
-        return cg.pointer;
+        return cg.ptr;
     default:
-        return anvil_type_void(cg.ctx);
+        return cg.void_type;
     }
 }
 
@@ -87,28 +115,24 @@ static anvil_func_t *declaration(runtime_function function)
 anvil_value_t *rt_call(runtime_function function, anvil_value_t **args, size_t count)
 {
     const runtime_signature *signature = &signatures[function];
+    if (count != strlen(signature->params))
+        fatal_error("internal error: %s takes %zu arguments", signature->name, strlen(signature->params));
     for (size_t i = 0; i < count; i++)
         if (signature->params[i] == 'p')
             args[i] = cg_byte_pointer(args[i]);
     anvil_value_t *result = NULL;
     if (!anvil_build_call_checked(cg.ctx, anvil_func_get_value(declaration(function)), args, count,
                                   signature->result[0] == 'v' ? NULL : "rt", &result))
-        cob_error("cannot build a call to %s: %s", signature->name, anvil_ctx_get_error(cg.ctx));
-    return result;
-}
-
-/* cob_file_desc: four pointers, then the organization and access mode. */
-anvil_type_t *rt_file_desc_type(void)
-{
-    if (!file_desc_type) {
-        anvil_type_t *fields[] = { cg.pointer, cg.pointer, cg.pointer, cg.pointer, cg.i32, cg.i32 };
-        file_desc_type = anvil_type_literal_struct(cg.ctx, fields, sizeof fields / sizeof fields[0], false);
+        fatal_error("internal error: cannot build a call to %s: %s", signature->name, anvil_ctx_get_error(cg.ctx));
+    if (signature->no_return) {
+        /* Every generated function returns an i32; this return is never reached. */
+        anvil_build_ret(cg.ctx, cg_i32(0));
+        cg_set_block(cg_block("after_no_return"));
     }
-    return file_desc_type;
+    return result;
 }
 
 void runtime_reset(void)
 {
     memset(declared, 0, sizeof declared);
-    file_desc_type = NULL;
 }

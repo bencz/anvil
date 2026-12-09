@@ -11,7 +11,7 @@
 fit high digits:345
 fit fraction:39
 unsigned:007
-signed:-27
+signed:2w
 multiply by:030
 divide into:007
 divide by giving:35
@@ -28,7 +28,7 @@ rounded 1.005:101
 rounded 0.285:029
 integer into v:3456700
 [    ]
-[ab0]
+[ab ]
 long text:890
 sixteen digits:2000000000000000
 [exit 0]

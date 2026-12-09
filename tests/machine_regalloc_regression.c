@@ -1634,6 +1634,8 @@ static void test_reload_into_result_register(void)
     int scratch_regs[] = {8, 9};
     anvil_regalloc_class_config_t scratch_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = scratch_regs}};
     CHECK(anvil_mir_materialize_spills(fn, scratch_configs, 1), "reload-into-result spills materialize");
+    /* Materializing spills adds vregs and moves the assignment table. */
+    result = anvil_mir_get_assignment(fn, sum);
     bool into_result = false;
     for (size_t i = 0; result && i + 1 < anvil_mir_num_instrs(fn); i++) {
         anvil_mir_instr_info_t info, next;

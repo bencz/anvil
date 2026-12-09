@@ -1,50 +1,24 @@
-/* Diagnostics, memory and the token stack. */
+/* Memory, growable arrays and diagnostics. */
 #include "cobcy.h"
 
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
-static bool error_occurred;
-
-static void report(const char *kind, const char *format, va_list args)
-{
-    fprintf(stderr, "%s:%d: %s: ", cobcy_options.source, current_line, kind);
-    vfprintf(stderr, format, args);
-    fputc('\n', stderr);
-}
-
-void cob_error(const char *format, ...)
-{
-    va_list args;
-    va_start(args, format);
-    report("error", format, args);
-    va_end(args);
-    error_occurred = true;
-}
-
-void cob_warning(const char *format, ...)
-{
-    va_list args;
-    va_start(args, format);
-    report("warning", format, args);
-    va_end(args);
-}
-
-void sem_not_implemented(const char *what)
-{
-    cob_warning("%s is not implemented and is ignored", what);
-}
-
-bool cob_error_occurred(void)
-{
-    return error_occurred;
-}
+static int errors;
 
 static void out_of_memory(void)
 {
-    fputs("cobcy: out of memory\n", stderr);
+    fprintf(stderr, "cobcy: out of memory\n");
     exit(EXIT_FAILURE);
+}
+
+void *xmalloc(size_t size)
+{
+    void *memory = malloc(size ? size : 1);
+    if (!memory)
+        out_of_memory();
+    return memory;
 }
 
 void *xcalloc(size_t count, size_t size)
@@ -57,114 +31,85 @@ void *xcalloc(size_t count, size_t size)
 
 void *xrealloc(void *memory, size_t size)
 {
-    memory = realloc(memory, size ? size : 1);
-    if (!memory)
+    void *grown = realloc(memory, size ? size : 1);
+    if (!grown)
         out_of_memory();
-    return memory;
+    return grown;
 }
 
 char *xstrdup(const char *text)
 {
-    size_t length = strlen(text) + 1;
-    char *copy = xcalloc(length, 1);
+    return xstrndup(text, strlen(text));
+}
+
+char *xstrndup(const char *text, size_t length)
+{
+    char *copy = xmalloc(length + 1);
     memcpy(copy, text, length);
+    copy[length] = '\0';
     return copy;
 }
 
-static stack_entry *stack;
-static size_t stack_count;
-static size_t stack_capacity;
-
-static stack_entry *push_entry(stack_kind kind)
+char *xprintf(const char *format, ...)
 {
-    if (stack_count == stack_capacity) {
-        stack_capacity = stack_capacity ? stack_capacity * 2 : 32;
-        stack = xrealloc(stack, stack_capacity * sizeof *stack);
+    va_list args;
+    va_start(args, format);
+    int length = vsnprintf(NULL, 0, format, args);
+    va_end(args);
+    char *text = xmalloc((size_t)length + 1);
+    va_start(args, format);
+    vsnprintf(text, (size_t)length + 1, format, args);
+    va_end(args);
+    return text;
+}
+
+void vec_push(vec *v, void *item)
+{
+    if (v->count == v->capacity) {
+        v->capacity = v->capacity ? v->capacity * 2 : 4;
+        v->items = xrealloc(v->items, v->capacity * sizeof *v->items);
     }
-    stack_entry *entry = &stack[stack_count++];
-    memset(entry, 0, sizeof *entry);
-    entry->kind = kind;
-    return entry;
+    v->items[v->count++] = item;
 }
 
-void push_token(stack_kind kind)
+static void report(location loc, const char *kind, const char *format, va_list args)
 {
-    stack_entry *entry = push_entry(kind);
-    switch (kind) {
-    case SE_INTEGER:
-        entry->ival = scanner_integer;
-        entry->text = xstrdup(scanner_text);
-        break;
-    case SE_FLOAT:
-        entry->fval = scanner_float;
-        entry->text = xstrdup(scanner_text);
-        break;
-    case SE_STRING:
-    case SE_IDENTIFIER:
-    case SE_PICTURE:
-        entry->text = xstrdup(scanner_text);
-        break;
-    default:
-        break;
-    }
+    if (loc.file)
+        fprintf(stderr, "%s:%d: %s: ", loc.file, loc.line, kind);
+    else
+        fprintf(stderr, "cobcy: %s: ", kind);
+    vfprintf(stderr, format, args);
+    fputc('\n', stderr);
 }
 
-void push_text(stack_kind kind, const char *text, int64_t value)
+void error_at(location loc, const char *format, ...)
 {
-    stack_entry *entry = push_entry(kind);
-    entry->text = xstrdup(text);
-    entry->ival = value;
+    va_list args;
+    va_start(args, format);
+    report(loc, "error", format, args);
+    va_end(args);
+    errors++;
 }
 
-void push_operator(operator_kind op)
+void warning_at(location loc, const char *format, ...)
 {
-    push_entry(SE_OPERATOR)->op = op;
+    va_list args;
+    va_start(args, format);
+    report(loc, "warning", format, args);
+    va_end(args);
 }
 
-stack_entry *top_token(void)
+_Noreturn void fatal_error(const char *format, ...)
 {
-    return stack_count ? &stack[stack_count - 1] : NULL;
+    va_list args;
+    va_start(args, format);
+    location nowhere = { NULL, 0 };
+    report(nowhere, "error", format, args);
+    va_end(args);
+    exit(EXIT_FAILURE);
 }
 
-stack_entry pop_token(void)
+int error_count(void)
 {
-    if (!stack_count) {
-        stack_entry error = { .kind = SE_ERROR };
-        return error;
-    }
-    return stack[--stack_count];
-}
-
-stack_entry *pop_list(size_t *count)
-{
-    size_t mark = stack_count;
-    while (mark > 0 && stack[mark - 1].kind != SE_MARK)
-        mark--;
-    *count = stack_count - mark;
-    stack_entry *list = xcalloc(*count, sizeof *list);
-    memcpy(list, stack + mark, *count * sizeof *list);
-    stack_count = mark ? mark - 1 : 0;
-    return list;
-}
-
-void free_token(stack_entry *entry)
-{
-    free(entry->text);
-    entry->text = NULL;
-}
-
-void free_list(stack_entry *list, size_t count)
-{
-    for (size_t i = 0; i < count; i++)
-        free_token(&list[i]);
-    free(list);
-}
-
-void clear_stack(void)
-{
-    while (stack_count)
-        free_token(&stack[--stack_count]);
-    free(stack);
-    stack = NULL;
-    stack_capacity = 0;
+    return errors;
 }

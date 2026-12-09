@@ -1,4 +1,5 @@
-      * expect: syntax error near '00001'
+      * expect: '.' expected near '1'
+      * PROGRAM-ID names a program with one word.
 00001  IDENTIFICATION DIVISION.
 00002  PROGRAM-ID.
 00003      Demo 1.

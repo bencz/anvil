@@ -1,4 +1,5 @@
-      * expect: syntax error near 'copy'
+      * expect: copybook 'test' not found
+      * The copybook (test.cb1) is not part of the test.
        IDENTIFICATION DIVISION.
        PROGRAM-ID. LIB001A .
        ENVIRONMENT DIVISION.

@@ -328,6 +328,56 @@ static bool widened_division(void)
     return valid;
 }
 
+/* The high half of a product of constants folds on every target, at 32 bits
+ * (whose product does not fit a signed 64-bit integer) and at 64:
+ * UMULH(2^32 - 1, 2^32 - 1) is 2^32 - 2, SMULH(-1, -1) is 0,
+ * SMULH(INT32_MIN, INT32_MIN) is 2^30. */
+static bool mul_high_folds(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86, ANVIL_ARCH_X86_64, ANVIL_ARCH_S370, ANVIL_ARCH_S370_XA, ANVIL_ARCH_S390,
+                                          ANVIL_ARCH_ZARCH, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE, ANVIL_ARCH_ARM64};
+    static const struct {
+        bool wide;
+        bool is_signed;
+        uint64_t left;
+        uint64_t right;
+        uint64_t high;
+    } cases[] = {
+        {false, false, 0xffffffffu, 0xffffffffu, 0xfffffffeu},
+        {false, true, 0xffffffffu, 0xffffffffu, 0},
+        {false, true, 0x80000000u, 0x80000000u, 0x40000000u},
+        {false, true, 0xffffffffu, 2, 0xffffffffu},
+        {true, false, UINT64_MAX, UINT64_MAX, UINT64_MAX - 1},
+        {true, true, UINT64_MAX, UINT64_MAX, 0},
+    };
+    bool valid = true;
+    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++)
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+            anvil_module_t *module = anvil_module_create(ctx, "mul_high");
+            anvil_type_t *type = cases[c].wide ? (cases[c].is_signed ? anvil_type_i64(ctx) : anvil_type_u64(ctx))
+                                               : (cases[c].is_signed ? anvil_type_i32(ctx) : anvil_type_u32(ctx));
+            anvil_func_t *function = anvil_func_create(module, "high", anvil_type_func(ctx, type, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+            anvil_value_t *left = cases[c].wide ? (cases[c].is_signed ? anvil_const_i64(ctx, (int64_t)cases[c].left) : anvil_const_u64(ctx, cases[c].left))
+                                                : (cases[c].is_signed ? anvil_const_i32(ctx, (int32_t)cases[c].left) : anvil_const_u32(ctx, (uint32_t)cases[c].left));
+            anvil_value_t *right = cases[c].wide ? (cases[c].is_signed ? anvil_const_i64(ctx, (int64_t)cases[c].right) : anvil_const_u64(ctx, cases[c].right))
+                                                 : (cases[c].is_signed ? anvil_const_i32(ctx, (int32_t)cases[c].right) : anvil_const_u32(ctx, (uint32_t)cases[c].right));
+            anvil_build_ret(ctx, cases[c].is_signed ? anvil_build_smulh(ctx, left, right, "high") : anvil_build_umulh(ctx, left, right, "high"));
+            while (anvil_pass_const_fold(function) == ANVIL_PASS_RUN_CHANGED)
+                ;
+            anvil_value_t *result = function->entry->last->operands[0];
+            uint64_t mask = cases[c].wide ? UINT64_MAX : 0xffffffffu;
+            bool ok = result->kind == ANVIL_VAL_CONST_INT && ((uint64_t)result->data.i & mask) == cases[c].high;
+            if (!ok)
+                fprintf(stderr, "mul high fold: arch %d case %zu\n", (int)arches[a], c);
+            valid &= ok;
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+    return valid;
+}
+
 /* Loads at constant offsets from read-only data fold to its value: a
  * constant global's element (of an array constant, or of anvil_const_zero),
  * a string literal's byte; not a global that
@@ -525,5 +575,9 @@ int main(void)
         }
     }
 
-    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() && widened_division() && constant_loads() && bitcast_folds() && select_folds() && boolean_compares() && widened_carried() ? 0 : 1;
+    return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() &&
+                   widened_division() && mul_high_folds() && constant_loads() && bitcast_folds() && select_folds() && boolean_compares() &&
+                   widened_carried()
+               ? 0
+               : 1;
 }

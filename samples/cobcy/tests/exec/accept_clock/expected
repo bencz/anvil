@@ -2,4 +2,6 @@ date ok
 day ok
 weekday ok
 time ok
+yyyy forms agree
+current-date agrees
 [exit 0]

@@ -1,4 +1,5 @@
-      * expect: syntax error near 'screen'
+      * expect: syntax error near 'chain'
+      * CHAIN (a Microsoft extension) is not supported; its screens compile.
        IDENTIFICATION DIVISION.
        PROGRAM-ID. MAIN01A.
        ENVIRONMENT DIVISION.

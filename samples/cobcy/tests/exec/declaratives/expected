@@ -1,0 +1,12 @@
+input error 35
+output error 41
+reel 07
+output error 38
+[exit 0]
+use procedure: status 35
+after open
+use procedure: status 47
+after read
+other file error
+done
+[exit 0]
