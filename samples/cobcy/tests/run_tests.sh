@@ -14,22 +14,23 @@
 #
 # x86_64 and x86 (-m32) run on the host with the C library; x86_64_windows
 # is built with MinGW-w64 (coblib with coblib/os_windows.c) and runs under
-# Wine (skipped where either is missing).  arm64, ppc32,
-# ppc64 and ppc64le run under qemu-user as static freestanding programs:
-# coblib with its system-call layer (coblib/os_linux.c) and the C memory
-# routines and compiler helpers of bench/ir/qemu.  The IBM mainframe
-# targets (zarch, s390, s370, s370_xa) emit HLASM, which cannot be
-# assembled or run here: their programs are only compiled.  Every target
-# that runs also runs the coblib unit checks (tests/unit/*_test.c) and
-# the fatal-signal check (tests/unit/fatal_signal.c);
-# zarch runs them on s390x Linux under qemu-user, as a big-endian 64-bit
-# check of the library.
+# Wine (skipped where either is missing).  arm64, ppc32, ppc64 and ppc64le
+# are linked statically with the target's C library from --sysroot=DIR
+# (the root of a Linux system for that architecture: DIR/usr/<triple>/lib
+# or DIR/usr/lib) and run under qemu-user; without --sysroot their
+# programs are compiled and assembled only.  The IBM mainframe targets
+# (zarch, s390, s370, s370_xa) emit HLASM, which cannot be assembled or run
+# here: their programs are only compiled.  Every target that runs also runs
+# the coblib unit checks (tests/unit/*_test.c) and the fatal-signal check
+# (tests/unit/fatal_signal.c); zarch runs them on s390x Linux under
+# qemu-user when given an s390x --sysroot, as a big-endian 64-bit check of
+# the library.
 # With the host target, the programs under tests/unsupported must be
 # rejected with the diagnostic their "* expect:" line names.  tests/known_failures lists the runs that fail
 # because of open ANVIL defects: they report XFAIL, and XPASS (a failure)
 # once they pass, so the list stays current.
 #
-# Usage: tests/run_tests.sh [--arch=ARCH] [--cpu=NAME] [--opt=-O0|-O1|-O2|-O3] [--all-opts] [--cc=clang] [test ...]
+# Usage: tests/run_tests.sh [--arch=ARCH] [--cpu=NAME] [--opt=-O0|-O1|-O2|-O3] [--all-opts] [--cc=clang] [--sysroot=DIR] [test ...]
 set -u
 
 SAMPLE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -39,6 +40,7 @@ ARCH=x86_64
 CPU_FLAGS=()
 OPTS=(-O0)
 CC=clang
+SYSROOT=""
 TESTS=()
 for arg in "$@"; do
     case "$arg" in
@@ -47,14 +49,17 @@ for arg in "$@"; do
         --opt=*) OPTS=("${arg#--opt=}") ;;
         --all-opts) OPTS=(-O0 -O1 -O2 -O3) ;;
         --cc=*) CC="${arg#--cc=}" ;;
-        -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+        --sysroot=*) SYSROOT="${arg#--sysroot=}" ;;
+        -h|--help) sed -n '2,/^# Usage/p' "$0"; exit 0 ;;
         *) TESTS+=("$arg") ;;
     esac
 done
 
-# MODE: how programs are built and run (host, qemu, wine or compile only);
-# RUNTIME: how coblib and its unit checks are (host, qemu, wine or none).
-# TARGET_CC: the C compiler and assembler for the target.
+# MODE: how programs are built and run (host, qemu, wine, assemble only or
+# compile only); RUNTIME: how coblib and its unit checks run (host, qemu,
+# wine or none).  TARGET_CC: the C compiler and assembler for the target;
+# LINK_FLAGS: its options to link a static program against --sysroot's C
+# library (ppc64's ELFv1 objects need the GNU linker).
 # HEX_FLOAT: the target has hexadecimal floating point only: the COMP-1 and
 # COMP-2 values a program's <program>.hfp lists (one hexadecimal image a
 # line) must be among the bytes of its records' initial images.
@@ -62,23 +67,37 @@ MODE=host
 HEX_FLOAT=0
 TARGET_CFLAGS=()
 QEMU=""
-LINKER=""
+LINK_FLAGS=()
 TARGET_CC=""
 case "$ARCH" in
     x86_64) ;;
     x86_64_windows) MODE=wine; TARGET_CC=x86_64-w64-mingw32-gcc ;;
     x86) TARGET_CFLAGS=(-m32) ;;
-    arm64) MODE=qemu; TARGET_CFLAGS=(--target=aarch64-linux-gnu); QEMU=qemu-aarch64-static; LINKER=ld.lld ;;
-    ppc32) MODE=qemu; TARGET_CFLAGS=(--target=powerpc-linux-gnu); QEMU=qemu-ppc-static; LINKER=ld.lld ;;
-    ppc64) MODE=qemu; TARGET_CFLAGS=(--target=powerpc64-linux-gnu -mabi=elfv1); QEMU=qemu-ppc64-static; LINKER=powerpc64-linux-gnu-ld ;;
-    ppc64le) MODE=qemu; TARGET_CFLAGS=(--target=powerpc64le-linux-gnu); QEMU=qemu-ppc64le-static; LINKER=ld.lld ;;
-    zarch) MODE=compile; TARGET_CFLAGS=(--target=s390x-linux-gnu); QEMU=qemu-s390x-static; LINKER=ld.lld ;;
+    arm64) MODE=qemu; TARGET_CFLAGS=(--target=aarch64-linux-gnu); QEMU=qemu-aarch64-static; LINK_FLAGS=(-fuse-ld=lld) ;;
+    ppc32) MODE=qemu; TARGET_CFLAGS=(--target=powerpc-linux-gnu); QEMU=qemu-ppc-static; LINK_FLAGS=(-fuse-ld=lld) ;;
+    ppc64) MODE=qemu; TARGET_CFLAGS=(--target=powerpc64-linux-gnu -mabi=elfv1); QEMU=qemu-ppc64-static
+           LINK_FLAGS=(--ld-path="$(command -v powerpc64-linux-gnu-ld)") ;;
+    ppc64le) MODE=qemu; TARGET_CFLAGS=(--target=powerpc64le-linux-gnu); QEMU=qemu-ppc64le-static; LINK_FLAGS=(-fuse-ld=lld) ;;
+    zarch) MODE=compile; TARGET_CFLAGS=(--target=s390x-linux-gnu); QEMU=qemu-s390x-static; LINK_FLAGS=(-fuse-ld=lld) ;;
     s390|s370|s370_xa) MODE=compile; HEX_FLOAT=1 ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
 RUNTIME=$MODE
 [ "$MODE" = compile ] && RUNTIME=none
-[ -n "$QEMU" ] && RUNTIME=qemu
+if [ -n "$QEMU" ]; then
+    if [ -n "$SYSROOT" ] && [ "$ARCH" = ppc64 ] && ! command -v powerpc64-linux-gnu-ld > /dev/null 2>&1; then
+        echo "ppc64: powerpc64-linux-gnu-ld (GNU binutils) is needed to link ELFv1 programs" >&2
+        exit 2
+    fi
+    if [ -n "$SYSROOT" ]; then
+        RUNTIME=qemu
+        TARGET_CFLAGS+=(--sysroot="$SYSROOT")
+        LINK_FLAGS+=(-static)
+    elif [ "$MODE" = qemu ]; then
+        MODE=assemble
+        RUNTIME=none
+    fi
+fi
 [ -n "$TARGET_CC" ] || TARGET_CC=$CC
 if [ "$MODE" = wine ]; then
     if ! command -v "$TARGET_CC" > /dev/null 2>&1 || ! command -v wine > /dev/null 2>&1; then
@@ -110,16 +129,13 @@ is_known_failure() {
         "$SAMPLE/tests/known_failures"
 }
 
-# coblib for the target: hosted (os_posix.c) or freestanding (os_linux.c).
+# coblib for the target: on Windows (os_windows.c) or POSIX (os_posix.c).
 COBLIB_OBJECTS=()
 build_coblib() {
     local sources
     read -r -a sources <<< "$(make -s --no-print-directory -C "$SAMPLE" coblib-names)"
     local flags=(-std=c11 -O2 -Wall -Wextra)
-    if [ "$RUNTIME" = qemu ]; then
-        sources+=(os_linux)
-        flags+=(-ffreestanding -fno-builtin -fno-stack-protector)
-    elif [ "$RUNTIME" = wine ]; then
+    if [ "$RUNTIME" = wine ]; then
         sources+=(os_windows)
     else
         sources+=(os_posix)
@@ -132,24 +148,13 @@ build_coblib() {
     # ANVIL's decimal routines (the decimal operations the compiler emits call them).
     "$TARGET_CC" "${TARGET_CFLAGS[@]}" "${flags[@]}" -c "$ROOT/runtime/anvil_decimal.c" -o "$OUT/coblib/anvil_decimal.o" || return 1
     COBLIB_OBJECTS+=("$OUT/coblib/anvil_decimal.o")
-    if [ "$RUNTIME" = qemu ]; then
-        for helper in mem rt; do
-            "$CC" "${TARGET_CFLAGS[@]}" -O1 -w -ffreestanding -fno-builtin -fno-stack-protector \
-                -c "$ROOT/bench/ir/qemu/$helper.c" -o "$OUT/coblib/qemu_$helper.o" || return 1
-            COBLIB_OBJECTS+=("$OUT/coblib/qemu_$helper.o")
-        done
-    fi
 }
 
 # Links objects into $1 for the target ($1.exe for Windows: MinGW adds the suffix).
 link_program() {
     local binary=$1
     shift
-    if [ "$RUNTIME" = qemu ]; then
-        "$LINKER" -static -e _start -o "$binary" "$@" "${COBLIB_OBJECTS[@]}"
-    else
-        "$TARGET_CC" "${TARGET_CFLAGS[@]}" -o "$binary" "$@" "${COBLIB_OBJECTS[@]}"
-    fi
+    "$TARGET_CC" "${TARGET_CFLAGS[@]}" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} -o "$binary" "$@" "${COBLIB_OBJECTS[@]}"
 }
 
 run_program() {
@@ -169,7 +174,7 @@ run_program() {
 # signal ended it.
 check_fatal_signal() {
     local program="$OUT/fatal_signal"
-    "$TARGET_CC" "${TARGET_CFLAGS[@]}" -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-builtin -c \
+    "$TARGET_CC" "${TARGET_CFLAGS[@]}" -std=c11 -O2 -Wall -Wextra -c \
         "$SAMPLE/tests/unit/fatal_signal.c" -o "$program.o" && link_program "$program" "$program.o" || return 1
     local fifo="$OUT/fatal_signal.fifo"
     rm -f "$fifo"
@@ -198,7 +203,7 @@ if [ "$RUNTIME" != none ]; then
     fi
     for unit_source in "$SAMPLE"/tests/unit/*_test.c; do
         unit="$OUT/$(basename "$unit_source" .c)"
-        if "$TARGET_CC" "${TARGET_CFLAGS[@]}" -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-builtin -c \
+        if "$TARGET_CC" "${TARGET_CFLAGS[@]}" -std=c11 -O2 -Wall -Wextra -c \
                 "$unit_source" -o "$unit.o" && link_program "$unit" "$unit.o" &&
            (cd "$OUT" && run_program "$unit" > "$unit.log" 2>&1); then
             passes=$((passes + 1))
@@ -225,8 +230,8 @@ run_test() {
     mkdir -p "$run"
     [ -d "$dir/input" ] && cp -r "$dir/input/." "$run/"
     local helper=()
-    if [ -f "$dir/helper.c" ] && [ "$MODE" != compile ]; then
-        if ! "$TARGET_CC" "${TARGET_CFLAGS[@]}" -std=c11 -O1 -Wall -Wextra -ffreestanding -fno-builtin -I"$SAMPLE/coblib" \
+    if [ -f "$dir/helper.c" ] && [ "$MODE" != compile ] && [ "$MODE" != assemble ]; then
+        if ! "$TARGET_CC" "${TARGET_CFLAGS[@]}" -std=c11 -O1 -Wall -Wextra -I"$SAMPLE/coblib" \
                 -c "$dir/helper.c" -o "$work/helper.o"; then
             fail "$name $opt: helper.c does not compile"
             return
@@ -263,6 +268,13 @@ run_test() {
             fail "$name $opt: cobcy failed on $program: $(head -3 "$work/$program.log" | tr '\n' ' ')"
             return
         fi
+        if [ "$MODE" = assemble ]; then
+            if ! "$TARGET_CC" "${TARGET_CFLAGS[@]}" -c "$work/$program.s" -o "$work/$program.o" 2> "$work/$program.as.log"; then
+                fail "$name $opt: $program does not assemble: $(head -3 "$work/$program.as.log" | tr '\n' ' ')"
+                return
+            fi
+            continue
+        fi
         if [ "$MODE" = compile ]; then
             if [ ! -s "$work/$program.s" ]; then
                 fail "$name $opt: no output for $program"
@@ -291,7 +303,7 @@ run_test() {
         (cd "$run" && run_program "$work/$program" < "$stdin" >> "$work/transcript" 2>&1
          echo "[exit $?]" >> "$work/transcript")
     done
-    if [ "$MODE" != compile ]; then
+    if [ "$MODE" != compile ] && [ "$MODE" != assemble ]; then
         local expected="$dir/expected"
         [ -f "$dir/expected.$ARCH" ] && expected="$dir/expected.$ARCH"
         if ! diff -u "$expected" "$work/transcript" > "$work/transcript.diff"; then
@@ -324,6 +336,9 @@ for opt in "${OPTS[@]}"; do
             if [ $failures -gt $before ]; then
                 failures=$before
                 echo "XFAIL $name $opt ($ARCH)"
+            elif [ "$MODE" = compile ] || [ "$MODE" = assemble ]; then
+                # Not run here: a failure at run time cannot show.
+                :
             else
                 passes=$((passes - 1))
                 fail "XPASS $name $opt: remove it from tests/known_failures"
@@ -350,5 +365,6 @@ if [ "$ARCH" = x86_64 ]; then
     done
 fi
 
+[ "$MODE" = assemble ] && echo "$ARCH: compiled and assembled only (no --sysroot)"
 echo "$ARCH: $passes passed, $failures failed"
 [ $failures -eq 0 ]

@@ -2,14 +2,11 @@
  * key decoder, the Dump, Stream, VT and Console drivers and the COBOL
  * DISPLAY and ACCEPT, through the API with scripted input and captured
  * output (a fake device installed with cob_term_set_io, a fake console with
- * cob_term_set_console).  It reports through coblib's own console, so the
- * same program runs hosted and freestanding. */
+ * cob_term_set_console).  It reports through coblib's own console. */
 #include "../../coblib/term.h"
 #include "../../coblib/cob_screen.h"
 
-#if __STDC_HOSTED__
 #include <signal.h>
-#endif
 
 static int failures;
 
@@ -107,19 +104,18 @@ static struct {
     int raw_calls;
     int restore_calls;
     /* Whether the terminal's signal handler was installed when the modes were made raw and when they were put
-     * back (hosted only: the freestanding layer installs none). */
+     * back. */
     bool handled_at_raw;
     bool handled_at_restore;
 } fake;
 
+/* Standard C can only read a handler by replacing it; it is put back at once (glibc's signal() reinstalls it without
+ * the mask coblib gave it, which nothing here depends on). */
 static bool fatal_handler_installed(void)
 {
-#if __STDC_HOSTED__
-    struct sigaction action;
-    return sigaction(SIGTERM, NULL, &action) == 0 && action.sa_handler != SIG_DFL && action.sa_handler != SIG_IGN;
-#else
-    return true;
-#endif
+    void (*installed)(int) = signal(SIGTERM, SIG_DFL);
+    signal(SIGTERM, installed);
+    return installed != SIG_DFL && installed != SIG_IGN && installed != SIG_ERR;
 }
 
 static int64_t fake_read(void *context, void *buffer, size_t size, int32_t milliseconds)
@@ -1217,8 +1213,6 @@ static void test_size_unopened(void)
     cob_term_end();
 }
 
-/* A screen resized again and again, each time a little larger, fits the
- * freestanding layer's memory: its storage grows by doubling. */
 /* Positions at the ends of the 32-bit range (LINE and COLUMN PLUS of a large value) are past the screen, nothing
  * shown there, never an overflow. */
 static void test_far_positions(void)
@@ -1237,6 +1231,7 @@ static void test_far_positions(void)
                 "items placed past the screen show nothing");
 }
 
+/* A screen resized again and again, each time a little larger: its storage grows by doubling. */
 static void test_growing_resizes(void)
 {
     start(COB_SCREEN_DRIVER_DUMP, NULL, 0);

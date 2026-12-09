@@ -55,7 +55,6 @@ struct cob_sort {
 };
 
 static size_t chunk_bytes = DEFAULT_CHUNK;
-static cob_file *free_slots;
 /* The sorts open (linked by next_open, which a sort file uses for nothing else). */
 static cob_file *open_sorts;
 static unsigned temporary_counter;
@@ -305,15 +304,9 @@ int32_t cob_sort_init(cob_file **slot, const cob_file_desc *desc, int32_t key_co
         cob_sort_close(slot);
     if (key_count > SORT_KEYS_MAX)
         cob_runtime_error("too many SORT keys");
-    cob_file *file = free_slots;
-    if (file)
-        free_slots = file->next_open;
-    else {
-        file = cob_alloc(sizeof *file);
-        file->sort = cob_alloc(sizeof *file->sort);
-    }
+    cob_file *file = cob_alloc(sizeof *file);
+    file->sort = cob_alloc(sizeof *file->sort);
     cob_sort *sort = file->sort;
-    cob_fill(sort, 0, sizeof *sort);
     file->kind = COB_KIND_SORT;
     file->desc = desc;
     sort->desc = desc;
@@ -439,8 +432,7 @@ void cob_sort_close(cob_file **slot)
     }
     cob_free(sort->runs);
     cob_free(sort->order);
-    sort->order = NULL;
-    file->next_open = free_slots;
-    free_slots = file;
+    cob_free(sort);
+    cob_free(file);
     *slot = NULL;
 }

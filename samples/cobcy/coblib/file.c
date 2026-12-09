@@ -376,26 +376,6 @@ static void resolve_name(const cob_file_desc *desc, char *name)
     name[length] = '\0';
 }
 
-/* Closed files are kept for reuse: the freestanding allocator reclaims only
- * the most recent block. */
-static cob_file *free_files;
-
-static cob_file *new_file(void)
-{
-    cob_file *file = free_files;
-    if (!file)
-        return cob_alloc(sizeof *file);
-    free_files = file->next_open;
-    cob_fill(file, 0, sizeof *file);
-    return file;
-}
-
-static void release_file(cob_file *file)
-{
-    file->next_open = free_files;
-    free_files = file;
-}
-
 static bool is_keyed(const cob_file_desc *desc)
 {
     return desc->organization == COB_ORG_RELATIVE || desc->organization == COB_ORG_INDEXED;
@@ -482,7 +462,7 @@ int32_t cob_open(cob_file **slot, const cob_file_desc *desc, int32_t mode, int32
         return conclude(NULL, desc, COB_STATUS_LOCKED, handled);
     if (mode < COB_OPEN_INPUT || mode > COB_OPEN_IO)
         return conclude(NULL, desc, COB_STATUS_PERMANENT, handled);
-    cob_file *file = new_file();
+    cob_file *file = cob_alloc(sizeof *file);
     file->desc = desc;
     file->mode = mode;
     resolve_name(desc, file->name);
@@ -501,8 +481,9 @@ int32_t cob_open(cob_file **slot, const cob_file_desc *desc, int32_t mode, int32
     } else
         status = open_stream(file, mode, exists, optional);
     if (status >= COB_STATUS_AT_END) {
-        release_file(file);
-        return conclude(file, desc, status, handled);
+        int32_t result = conclude(file, desc, status, handled);
+        cob_free(file);
+        return result;
     }
     file->next_open = open_files;
     open_files = file;
@@ -585,11 +566,12 @@ int32_t cob_close(cob_file **slot, const cob_file_desc *desc, int32_t options, i
     unlink_open(file);
     *slot = NULL;
     int32_t status = close_file(file);
-    release_file(file);
     /* WITH NO REWIND on a medium that has no rewinding (every file here): closed, status 07. */
     if (no_rewind && status == COB_STATUS_OK)
         status = COB_STATUS_NO_REEL;
-    return conclude(file, desc, status, handled);
+    int32_t result = conclude(file, desc, status, handled);
+    cob_free(file);
+    return result;
 }
 
 int32_t cob_file_open_mode(cob_file **slot)

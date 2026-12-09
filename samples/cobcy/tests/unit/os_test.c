@@ -1,14 +1,10 @@
-/* coblib unit checks of the operating-system layer: the memory of the
- * freestanding layer filled to its last byte and given back in any order,
- * files past 2 GiB and their offsets, and (hosted only: a freestanding
- * program has no C library to install a handler of its own) the signal
- * handler run before a handler the program had installed.  fatal_signal.c
- * checks the handler of both layers with a signal from outside. */
+/* coblib unit checks of the operating-system layer: files past 2 GiB and
+ * their offsets, and the fatal-signal handler run before a handler the
+ * program had installed.  fatal_signal.c checks the handler with a signal
+ * from outside. */
 #include "../../coblib/cob_internal.h"
 
-#if __STDC_HOSTED__
 #include <signal.h>
-#endif
 
 static int failures;
 
@@ -27,57 +23,9 @@ static void check(bool condition, const char *what)
     }
 }
 
-/* A memory larger than any fixed arena of the freestanding layer: a layer
- * that gives this much allocates from the system. */
-enum { SEARCH_LIMIT = 64 << 20 };
-
-/* With the largest block that fits taken, the memory is full: one byte more
- * is refused, and freeing the block gives the space back. */
-static void test_memory_full(void)
-{
-    size_t fits = 0;
-    size_t refused = SEARCH_LIMIT;
-    while (refused - fits > 1) {
-        size_t middle = fits + (refused - fits) / 2;
-        void *block = cob_os_alloc(middle);
-        if (block) {
-            cob_os_free(block);
-            fits = middle;
-        } else
-            refused = middle;
-    }
-    if (refused == SEARCH_LIMIT)
-        return;
-    void *largest = cob_os_alloc(fits);
-    check(largest != NULL, "the largest block");
-    check(cob_os_alloc(1) == NULL, "one byte more when the memory is full");
-    cob_os_free(largest);
-    void *again = cob_os_alloc(fits);
-    check(again != NULL, "the largest block again after it was freed");
-    cob_os_free(again);
-
-    /* A block freed under another comes back once the one above it is freed too. */
-    unsigned char *lower = cob_os_alloc(fits / 2);
-    unsigned char *upper = cob_os_alloc(1);
-    check(lower && upper, "two blocks");
-    cob_os_free(lower);
-    check(cob_os_alloc(fits / 2) == NULL, "the lower block's room held while the upper one lives");
-    cob_os_free(upper);
-    unsigned char *reused = cob_os_alloc(fits / 2);
-    check(reused == lower, "both blocks' room back once the upper one is freed");
-    cob_os_free(reused);
-}
-
-/* An offset past 2 GiB: its halves, and a sparse file of that size written, read and measured. */
+/* An offset past 2 GiB: a sparse file of that size written, read and measured. */
 static void test_large_file(void)
 {
-    uint32_t high;
-    uint32_t low;
-    cob_split_offset(INT64_C(0x123456789), &high, &low);
-    check(high == 1 && low == 0x23456789, "an offset's halves");
-    cob_split_offset(-1, &high, &low);
-    check(high == UINT32_MAX && low == UINT32_MAX, "a negative offset's halves");
-
     static const char name[] = "os-large.dat";
     const int64_t far = INT64_C(3) << 30;
     int fd = cob_os_open(name, COB_OS_READ | COB_OS_WRITE | COB_OS_CREATE | COB_OS_TRUNCATE);
@@ -115,7 +63,6 @@ static void test_open_rules(void)
     check(cob_os_file_id(name, &device, &inode) < 0, "no identity for a file that does not exist");
 }
 
-#if __STDC_HOSTED__
 static volatile sig_atomic_t ours_ran;
 static volatile sig_atomic_t previous_ran;
 
@@ -140,16 +87,12 @@ static void test_fatal_signal_chain(void)
     cob_os_on_fatal_signal(NULL);
     signal(SIGTERM, SIG_DFL);
 }
-#endif
 
 int main(void)
 {
-    test_memory_full();
     test_large_file();
     test_open_rules();
-#if __STDC_HOSTED__
     test_fatal_signal_chain();
-#endif
     say(failures ? "os unit checks failed\n" : "os unit checks passed\n");
     return failures != 0;
 }

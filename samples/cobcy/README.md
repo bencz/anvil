@@ -28,8 +28,10 @@ Requires a C11 compiler. From this directory:
 ```sh
 make            # ./cobcy and build/libcob.a (coblib for the host); builds libanvil first
 make test       # coblib unit checks and the execution corpus on the host
-make test-cross # the corpus on i386, Windows x64 (Wine), ARM64, ppc32, ppc64 and ppc64le (qemu-user) and the mainframe targets
-make test-all   # both
+make test-cross SYSROOTS=DIR # the corpus on i386, Windows x64 (Wine), ARM64, ppc32, ppc64 and ppc64le (qemu-user, with the C
+                # library of DIR/<arch>: RUNTIME.md, "Building") and the mainframe targets
+make test-sanitize # coblib unit checks under AddressSanitizer (leaks included) and UndefinedBehaviorSanitizer
+make test-all   # test, test-sanitize and test-cross
 make clean
 ```
 
@@ -61,9 +63,9 @@ The first program of a source file is the main program unless `-no-main` is give
 program of the file is an external function named after its PROGRAM-ID (lowercase, other characters
 than letters and digits as `_`: `SUB-PROG` is `sub_prog`), which C code can call too.
 
-For a target the host cannot link for, build coblib for it as `tests/run_tests.sh` does (see
-RUNTIME.md, "Building"): freestanding with `coblib/os_linux.c` for Linux targets without a C
-library, with `coblib/os_windows.c` and MinGW-w64 for Windows.
+For another target, build coblib for it as `tests/run_tests.sh` does (see RUNTIME.md,
+"Building"): with the target's C library (`coblib/os_posix.c`), or with `coblib/os_windows.c` and
+MinGW-w64 for Windows.
 
 ## Layout
 
@@ -104,12 +106,13 @@ follow COBOL where it departed from it (MAPPING.md, "Differences from the C-gene
 the other tests check behaviour derived from the standard. `tests/unsupported` holds programs that
 must be rejected, each with the diagnostic its `* expect:` line names.
 
-`tests/run_tests.sh [--arch=ARCH] [--opt=-O2 | --all-opts] [test ...]` compiles each program for
-the target, links it with coblib built for the target and runs it: on the host for x86-64 and
-i386, under Wine for Windows x64 (built with MinGW-w64), under qemu-user for ARM64 and PowerPC
-(static, freestanding programs), and not at all for
+`tests/run_tests.sh [--arch=ARCH] [--opt=-O2 | --all-opts] [--sysroot=DIR] [test ...]` compiles
+each program for the target, links it with coblib built for the target and runs it: on the host
+for x86-64 and i386, under Wine for Windows x64 (built with MinGW-w64), under qemu-user for ARM64
+and PowerPC (static programs with the C library of `--sysroot`, the root of a Linux system for the
+architecture; without it they are compiled and assembled only), and not at all for
 the mainframe targets, whose HLASM cannot be assembled here (their programs are compiled, and
-the coblib checks run on s390x Linux under qemu for zarch).
+with an s390x `--sysroot` the coblib checks run on s390x Linux under qemu for zarch).
 
 At every optimization level the corpus passes on x86-64, i386, Windows x64, ARM64, ppc32, ppc64,
 ppc64le and compiles for zarch, s390, s370 and s370_xa. `tests/known_failures` lists the runs open ANVIL

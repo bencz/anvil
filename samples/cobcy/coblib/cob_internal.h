@@ -55,9 +55,8 @@ typedef int (*cob_index_compare)(const void *context, uint32_t a, uint32_t b);
 void cob_merge_sort(uint32_t *order, uint32_t *work, uint32_t count, cob_index_compare compare, const void *context);
 
 /* Room for `count` elements of `size` bytes in *buffer (*capacity elements): kept when large enough, else replaced by
- * one of at least twice the capacity, its first `kept` bytes copied (0: the old buffer is freed first, so that the
- * freestanding layer's stack of blocks takes it back when it is the last).  Growing by doubling bounds what
- * replaced buffers leave unused.  False without memory. */
+ * one of at least twice the capacity, its first `kept` bytes copied (0: the old buffer is freed first).  Growing by
+ * doubling keeps the copies' cost linear in the final size.  False without memory. */
 bool cob_reserve(void **buffer, size_t *capacity, size_t count, size_t size, size_t kept);
 
 /* Allocation that cannot fail: a run-time error ends the program instead. */

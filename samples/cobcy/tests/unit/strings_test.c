@@ -1,7 +1,6 @@
 /* coblib unit checks of INSPECT, STRING, UNSTRING and the lookup of CALL
  * by an identifier, with cases from the standard's rules.  It reports
- * through the operating-system layer only, so it runs hosted and
- * freestanding (under qemu-user). */
+ * through the operating-system layer only. */
 #include "../../coblib/cob_internal.h"
 
 static int failures;

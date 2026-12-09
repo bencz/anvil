@@ -1,8 +1,8 @@
 /* Unit checks of relative and indexed files (coblib/rdd_*.c): the numbers of record items and their table and key
  * forms, the bytes of dBASE III tables and NTX indexes against the formats Clipper and xbase write, the B-tree under
  * thousands of insertions and deletions (its structure checked as it goes), and the COBOL operations with every FILE
- * STATUS they give.  It reports through coblib's console, so the same program runs hosted and freestanding (under
- * qemu-user), where big-endian targets check that the files are byte for byte the same. */
+ * STATUS they give.  It reports through coblib's console; on big-endian targets (under qemu-user) it checks that the
+ * files are byte for byte the same. */
 #include "../../coblib/rdd_internal.h"
 
 static int failures;
@@ -1070,8 +1070,7 @@ static void test_relative(void)
     check_status(cob_rdd_close(&file), COB_STATUS_OK, "CLOSE");
     check_status(cob_rdd_open(&file, &far_items, COB_OPEN_INPUT), COB_STATUS_ATTRIBUTES, "OPEN of it with fixed records");
 
-    /* Two files open at once and memory taken between OPEN and CLOSE, freed in another order than taken: no memory
-     * is kept (freestanding, the arena gives back blocks freed in any order). */
+    /* Two files open at once and memory taken between OPEN and CLOSE, freed in another order than taken. */
     bool kept = true;
     for (int i = 0; i < 400 && kept; i++) {
         cob_rdd_file *other = NULL;
@@ -1434,7 +1433,7 @@ static void test_positions(void)
 
     cob_os_free(x);
 
-    /* Freestanding, memory is an arena that takes back only the block freed last: OPEN and CLOSE give back all. */
+    /* OPEN and CLOSE again and again: each CLOSE gives back what its OPEN took. */
     bool ok = true;
     for (int i = 0; ok && i < 300; i++) {
         ok = cob_rdd_open(&file, &positions, i % 2 ? COB_OPEN_INPUT : COB_OPEN_OUTPUT) == COB_STATUS_OK &&

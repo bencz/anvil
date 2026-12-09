@@ -14,7 +14,7 @@ single-threaded and opens a file once.
 | `coblib/rdd_ntx.c` | NTX indexes: the B-tree, its cursor, the bulk build, a structure check |
 | `coblib/rdd_record.c` | the numbers of zoned, binary and packed items (read and written by `numeric.c`), as table fields and as index keys |
 | `coblib/rdd_file.c` | OPEN, CLOSE, READ, START, WRITE, REWRITE, DELETE and their FILE STATUS |
-| `tests/unit/rdd_test.c` | the unit checks (`make test-unit`; under qemu by `make test-cross`) |
+| `tests/unit/rdd_test.c` | the unit checks (`make test-unit`, `make test-sanitize`; under qemu by `make test-cross SYSROOTS=DIR`) |
 
 `file.c` calls this interface for every relative and indexed file (RUNTIME.md, "Files"); the compiler emits the
 description (MAPPING.md, "Files").
@@ -285,13 +285,10 @@ REWRITE (records written after it included: duplicates of the key deleted from t
 the position on, at, before or after the key, read forward and backward), index entries of deleted records, an index
 made anew, indexes that do not match their keys, a failed OPEN OUTPUT that changes nothing, OPEN EXTEND, relative
 files with empty slots (9,998 of them before one record), hundreds of OPEN and CLOSE of two files at once with memory
-taken between them (none kept), and every status above but 30's write failures. It runs on the host, on i386, on
-Windows x64 under Wine, and under qemu for ARM64, ppc32, ppc64, ppc64le and s390x (big-endian: the same bytes).
+taken between them (none kept: `make test-sanitize` checks for leaks), and every status above but 30's write
+failures. It runs on the host, on i386, on Windows x64 under Wine, and under qemu for ARM64, ppc32, ppc64, ppc64le
+and s390x (big-endian: the same bytes) given their C libraries.
 `tests/unit/file_test.c` checks them through `file.c`, and `tests/exec/keyed_files` from COBOL programs.
-
-Freestanding (`os_linux.c`), memory is a stack of blocks in an arena whose freed blocks give their space back once the
-blocks after them are freed too: an open file allocates one block (and the sort of an index made anew one more, freed
-at once), so CLOSE gives it back whatever was allocated and freed meanwhile.
 
 Compatibility with xbase (its compiler and runtime, outside this repository's tests) was checked by programs on both
 sides: xbase read a table of 3,000 COBOL records written, rewritten and deleted by coblib through its three indexes

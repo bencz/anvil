@@ -4,7 +4,7 @@ coblib's terminal library: the screen a COBOL program shows with the SCREEN SECT
 extended DISPLAY and ACCEPT (X/Open, COBOL 2002), the keys it reads, and the drivers that show the
 screen on a terminal, on the Windows console, in a test's text or as plain text. Its design follows
 the terminal system of the xbase project (the screen model, the decoder of a terminal's keys, the
-VT, Console and Dump drivers), rewritten in coblib's freestanding C: single-threaded, no allocation but
+VT, Console and Dump drivers), rewritten in coblib's C: single-threaded, no allocation but
 `cob_os_alloc`, no C library outside the `os_*.c` layers. The compiler emits its calls for the
 SCREEN SECTION and the extended DISPLAY and ACCEPT (MAPPING.md, "Screen section").
 
@@ -135,7 +135,7 @@ WezTerm, foot, tmux, GNU screen, the Linux console, Windows Terminal through WSL
   insertion.
 * **Size.** The terminal's size (`TIOCGWINSZ`) when it opens and before each wait for input; a
   new one resizes the model, queues `COB_KEY_RESIZE` and draws the screen anew. No signal handler
-  is needed (SIGWINCH is not used), so the freestanding build behaves the same.
+  is needed (SIGWINCH is not used).
 * **Bell.** BEL, at once.
 * **Giving the terminal back.** The last changes shown, then `CSI 0m CSI ?2004l CSI ?1006l
   CSI ?1002l CSI ?1000l CSI ?7h CSI 0 q CSI ?25h CSI ?1049l`, then the saved modes once the
@@ -391,19 +391,6 @@ the layers of systems without one.
   the program does not handle), chained as `os_posix.c` chains them, and the console's events that
   end the program (`SetConsoleCtrlHandler`), which a thread of the system's reports: the handler
   runs once, by whichever comes first.
-* `os_linux.c`: `ioctl` (`TCGETS`, `TCSETSW`, `TIOCGWINSZ`), `ppoll` (AArch64 has no `poll`; the
-  signal set is NULL, so its size argument is not read), `read`, `clock_gettime(CLOCK_MONOTONIC)`.
-  The kernel's `struct termios` and ioctl numbers are asm-generic's on AArch64 and s390x and
-  PowerPC's own there: `c_cc` before `c_line`, the two speeds added (44 bytes), other flag values
-  and `VMIN` 5, `VTIME` 7, and ioctl numbers that encode the size (`0x402c7413`, `0x802c7415`,
-  `0x40087468`). The system-call numbers, the structures' layouts and every constant were checked
-  against the kernel's uapi headers of each target (`asm/unistd.h`, `asm/termbits.h`,
-  `asm/ioctls.h`, `asm/termios.h`, `asm/poll.h`). The same signals as the hosted layer, through
-  `rt_sigaction` with the kernel's `struct sigaction` (handler, flags, restorer, a 64-signal mask in
-  longs: signal n at bit n - 1 from the first long, so two words on 32-bit PowerPC) and no restorer
-  (the kernel returns through its own trampoline): the handler runs, the action the signal had is
-  put back, and the signal is sent again (`kill` to `getpid`) and unblocked (`rt_sigprocmask`), so
-  it acts at once. The signal numbers are the same on AArch64, PowerPC and s390x.
 
 ## Tests
 
@@ -423,9 +410,10 @@ The Console driver runs against a fake console of cells and input records (`cob_
 on every target: the cells written whole, then only those that change, the attributes, wide
 characters, the cursor, a scroll, the keys with their modifiers, the mouse, a resize, the bell
 and the console given back. `tests/unit/fatal_signal.c` waits until `tests/run_tests.sh` ends it
-with SIGTERM from outside, on every target that runs, hosted and freestanding but Windows (Wine
-turns no signal from outside into the console's events): its handler must run and the signal end
-it.
+with SIGTERM from outside, on every target that runs but Windows (Wine turns no signal from
+outside into the console's events): its handler must run and the signal end it. On every target,
+Windows included, `tests/unit/os_test.c` raises SIGTERM in the program: the handler runs before
+the one the program had installed.
 
 ## The console on the screen
 

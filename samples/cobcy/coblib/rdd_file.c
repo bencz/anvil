@@ -100,9 +100,7 @@ struct cob_rdd_file {
     /* The record written, filled with spaces to its full length and its numbers as the table keeps them. */
     unsigned char *record;
     unsigned char *old_record;
-    /* Room for the fields of a new table, or the build of an empty index: freestanding, memory is an arena that takes
-     * back only the block freed last, so nothing is allocated after the file's block while it is open (but the sort of
-     * an index made anew). */
+    /* Room for the fields of a new table, or the build of an empty index. */
     unsigned char *work;
     int32_t reference;
     int32_t position;

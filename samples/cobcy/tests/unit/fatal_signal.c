@@ -1,5 +1,5 @@
-/* The fatal-signal handler of the operating-system layer (os.h), hosted
- * and freestanding: tests/run_tests.sh ends this program with SIGTERM once
+/* The fatal-signal handler of the operating-system layer (os.h):
+ * tests/run_tests.sh ends this program with SIGTERM once
  * it says it waits, and the handler must run before the signal's default
  * action ends the program. */
 #include "../../coblib/cob_internal.h"

@@ -1,8 +1,6 @@
-/* The operating-system services coblib uses, implemented once for hosted C
- * environments (os_posix.c), once for freestanding Linux programs that
- * make system calls directly (os_linux.c) and once for Windows
- * (os_windows.c).  The rest of coblib uses only these and the freestanding
- * C headers. */
+/* The operating-system services coblib uses, implemented once for POSIX
+ * systems (os_posix.c) and once for Windows (os_windows.c).  The rest of
+ * coblib uses only these and the freestanding C headers. */
 #ifndef COB_OS_H
 #define COB_OS_H
 
@@ -62,19 +60,12 @@ int cob_os_remove(const char *path);
 int cob_os_exists(const char *path);
 /* A file's identity, the same for each of its names: its device and inode; -1 when it does not exist. */
 int cob_os_file_id(const char *path, uint64_t *device, uint64_t *inode);
-/* An offset as the high and low 32-bit halves a 32-bit system call takes (two's complement for a negative one). */
-static inline void cob_split_offset(int64_t offset, uint32_t *high, uint32_t *low)
-{
-    *high = (uint32_t)((uint64_t)offset >> 32);
-    *low = (uint32_t)offset;
-}
-/* The command's exit status, or -1 when it cannot run (or the environment
- * runs no commands). */
+/* The command's exit status, or -1 when it cannot run. */
 int cob_os_system(const char *command);
 /* Zero-filled memory, or NULL. */
 void *cob_os_alloc(size_t size);
 void cob_os_free(void *memory);
-/* The current local time (UTC where the environment has no time zone). */
+/* The current local time. */
 void cob_os_local_time(cob_os_time *now);
 _Noreturn void cob_os_exit(int status);
 

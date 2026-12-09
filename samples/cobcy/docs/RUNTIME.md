@@ -4,7 +4,7 @@ coblib is the C11 library every cobcy program links with: the conversions betwee
 formats and the fixed-point values the generated code computes with, 128-bit decimal arithmetic,
 MOVE, comparison and editing, INSPECT, STRING and UNSTRING, the intrinsic functions, the console,
 the files and SORT/MERGE, and the screen ([SCREEN.md](SCREEN.md)). It builds for every target with
-a C compiler, hosted (with the C library) or freestanding (system calls only).
+a C compiler and its C library.
 
 | File | Contents |
 |------|----------|
@@ -23,9 +23,9 @@ a C compiler, hosted (with the C library) or freestanding (system calls only).
 | `cob_rdd.h`, `rdd_internal.h`, `rdd_*.c` | relative and indexed files as dBASE III tables with Clipper NTX indexes ([FILES.md](FILES.md)) |
 | `sort.c` | SORT and MERGE |
 | `util.c` | memory and characters without the C library |
-| `os.h`, `os_posix.c`, `os_linux.c` | the operating-system services the rest uses, hosted and as Linux system calls |
+| `os.h`, `os_posix.c`, `os_windows.c` | the operating-system services the rest uses, on POSIX systems and on Windows |
 
-Everything except the two `os_*.c` files includes only the freestanding C headers and calls no C
+Everything except the `os_*.c` files includes only the freestanding C headers and calls no C
 library function. The compiler links `numeric.c`, `edit.c`, `move.c`, `compare.c`,
 `mathematics.c` and `util.c` too: it builds the initial image of every record with coblib's own
 MOVE, so the bytes are those the run time would store, and takes the digit positions and the scale
@@ -227,18 +227,7 @@ FILES.md) and handle files past 2 GiB.
 * `os_posix.c` uses POSIX (`open`, `fstat`, `stat`, `read`, `write`, `lseek` with a 64-bit `off_t`,
   `unlink`, `access`, `system`, `calloc`, `clock_gettime`, `localtime_r`, `exit`; `isatty`,
   `tcgetattr`, `tcsetattr`, `poll`, `ioctl(TIOCGWINSZ)` and `sigaction` for the screen). It serves
-  the host targets (x86-64, i386).
-* `os_linux.c` makes Linux system calls directly (`openat`, with `O_LARGEFILE` on 32-bit PowerPC,
-  `statx`, `read`, `write`, `lseek`, or `_llseek` on 32-bit PowerPC whose `long` holds no offset of 2
-  GiB, `close`, `unlinkat`, `faccessat`, `clock_gettime`, `exit_group`; `ioctl` and `ppoll` for the
-  screen, with PowerPC's own `struct termios`, whose ioctl numbers are checked against its size)
-  with the convention of each
-  architecture (an error is a negative result; PowerPC's CR0.SO convention is converted), takes
-  memory from an 8 MiB arena (a stack of blocks: a freed block's space is reused once every block
-  after it is freed too, so blocks freed in any order all come back at the top), gives UTC as local
-  time, cannot run commands, and defines `_start`, which calls `main` and exits with its result.
-  A program linked with it also needs `memcpy`, `memset` and `memmove` and the compiler's
-  helpers for 64-bit division on 32-bit targets; the tests take them from `bench/ir/qemu`.
+  x86-64 and i386 on the host, and ARM64, PowerPC and s390x linked statically with their C library.
 * `os_windows.c` uses the Win32 API: `CreateFileW` (shared for reading, writing and deletion, as a
   POSIX file is, so a file can be removed while it is open; a directory does not open without
   `FILE_FLAG_BACKUP_SEMANTICS`), `ReadFile`, `WriteFile` (`ERROR_DISK_FULL`,
@@ -262,15 +251,20 @@ routines (`runtime/anvil_decimal.c`, which the compiler's decimal operations cal
 |--------|----------------|----------|-----|
 | x86-64 | (clang default) | `os_posix.c` | host |
 | i386 | `-m32` | `os_posix.c` | host |
-| ARM64 | `--target=aarch64-linux-gnu -ffreestanding` | `os_linux.c` | `qemu-aarch64` |
-| ppc32 | `--target=powerpc-linux-gnu -ffreestanding` | `os_linux.c` | `qemu-ppc` |
-| ppc64 | `--target=powerpc64-linux-gnu -mabi=elfv1 -ffreestanding` | `os_linux.c` | `qemu-ppc64` |
-| ppc64le | `--target=powerpc64le-linux-gnu -ffreestanding` | `os_linux.c` | `qemu-ppc64le` |
+| ARM64 | `--target=aarch64-linux-gnu --sysroot=DIR` | `os_posix.c` | `qemu-aarch64` |
+| ppc32 | `--target=powerpc-linux-gnu --sysroot=DIR` | `os_posix.c` | `qemu-ppc` |
+| ppc64 | `--target=powerpc64-linux-gnu -mabi=elfv1 --sysroot=DIR`, linked by GNU `ld` (ELFv1) | `os_posix.c` | `qemu-ppc64` |
+| ppc64le | `--target=powerpc64le-linux-gnu --sysroot=DIR` | `os_posix.c` | `qemu-ppc64le` |
 | x86-64 Windows | `x86_64-w64-mingw32-gcc` | `os_windows.c` | Wine |
 
-coblib also compiles for `s390x-linux-gnu` with `os_linux.c`, and its unit checks pass there
-under `qemu-s390x`; programs for the mainframe targets cannot be linked with it, since ANVIL
-emits HLASM for them.
+The qemu targets link statically with the C library of `--sysroot=DIR`, the root of a Linux system
+for the architecture (`make test-cross SYSROOTS=DIR` takes `DIR/<arch>`; the Debian packages
+`libc6-dev-<arch>-cross` and `libgcc-14-dev-<arch>-cross` unpacked into one directory are such a
+root); without one their programs are compiled and assembled only. `make test-sanitize` builds the unit
+checks with clang's AddressSanitizer (leaks included) and UndefinedBehaviorSanitizer on the host. coblib also builds for
+`s390x-linux-gnu`, and its unit checks run there under `qemu-s390x` (`--arch=zarch` with an s390x
+sysroot); programs for the mainframe targets cannot be linked with it, since ANVIL emits HLASM for
+them.
 
 The unit checks (`tests/unit/numeric_test.c`, `file_test.c`, `strings_test.c`) cover the storage
 formats byte by byte, rounding and size errors, the 128-bit arithmetic near its limits, editing,
@@ -278,4 +272,4 @@ every MOVE category pair, comparisons, class tests, the functions, files of ever
 written and read back with their status codes, SORT and MERGE, INSPECT, STRING and UNSTRING.
 `tests/unit/rdd_test.c` checks the tables, NTX indexes and file operations of FILES.md, and
 `tests/unit/term_test.c` the screen ([SCREEN.md](SCREEN.md#tests)). They report through the
-operating-system layer, so the same programs run hosted and freestanding.
+operating-system layer, so the same programs run on every target.

@@ -1,7 +1,6 @@
 /* Unit checks of coblib's numeric half: storage formats, decimal
  * arithmetic, editing, MOVE, comparison, class tests and the intrinsic
- * functions.  Reports through the os layer only, so the same program runs
- * hosted and freestanding. */
+ * functions.  Reports through the os layer only. */
 #include "../../coblib/numeric.h"
 
 static int failures;

@@ -2,9 +2,8 @@
  * print files written and read back byte for byte, relative and indexed
  * files through file.c (their tables are rdd_test.c's), their FILE STATUS
  * codes, and SORT and MERGE.
- * It reports through the operating-system layer only, so the same program
- * runs hosted and freestanding (under qemu-user), and on big-endian targets
- * checks that the files are the same bytes. */
+ * It reports through the operating-system layer only; on big-endian targets
+ * (under qemu-user) it checks that the files are the same bytes. */
 #include "../../coblib/io.h"
 
 static int failures;
