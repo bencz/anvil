@@ -179,6 +179,10 @@ int main(void)
   `fptrunc`, `fpext`, `fptosi`/`fptoui`, `sitofp`/`uitofp`.
 * **Floating point**: `fadd`, `fsub`, `fmul`, `fdiv`, `fneg`, `fabs`, and
   `fma` through contraction (`anvil_func_set_fp_contraction`).
+* **Decimal**: `anvil_build_decimal_add`/`sub`/`mul`/`div`/`move`/`compare`
+  and conversions to and from `i64`, on packed and zoned decimals in storage;
+  calls of `runtime/anvil_decimal.c`, which the program links, or the SystemZ
+  family's decimal instructions where they take the operands.
 * **Other**: `phi` (with `anvil_phi_add_incoming`), `select`, vectors, atomics
   (8–64 bits: compare/exchange, read-modify-write and fences), `va_arg` /
   `va_copy`.
@@ -189,6 +193,8 @@ int main(void)
 * Integers: `i8`, `i16`, `i32`, `i64` (signed) and `u8`, `u16`, `u32`, `u64`
   (unsigned)
 * Floating point: `f32`, `f64`
+* Decimal: packed, IBM zoned and ASCII zoned, signed or unsigned, of a
+  precision and a scale (`anvil_type_decimal*`)
 * Pointers: `anvil_type_ptr(ctx, pointee_type)`
 * Arrays: `anvil_type_array(ctx, elem_type, count)`
 * Structs and unions: `anvil_type_struct(ctx, name, fields, num_fields)`

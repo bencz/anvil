@@ -7,6 +7,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_analysis.h"
 #include "../common/aggregate_mir.h"
+#include "../common/decimal_mir.h"
 #include "../common/mir_isel.h"
 #include "../common/print_flags.h"
 #include "../common/rotate_mask.h"
@@ -232,6 +233,21 @@ void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const cha
  * a call's stack arguments. */
 bool systemz_is_call_preparation(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *instr);
 void systemz_emit_load_imm(systemz_emit_t *emit, int reg, int64_t imm);
+/* The physical register of an allocated vreg; general register `reg` set to frame byte `offset`'s address. */
+int systemz_phys_reg(systemz_emit_t *emit, anvil_mir_vreg_t vreg);
+void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset);
+
+/* Decimal operations in the decimal instructions (asm/hlasm_decimal.c): whether they take `routine` on its
+ * operands' types (as anvil_decimal_mir_imm orders them), the frame storage one works in, and its printing. */
+bool systemz_decimal_inline(anvil_decimal_routine_t routine, const anvil_decimal_operand_t *operands, bool has_64bit_gprs);
+extern const size_t systemz_decimal_area_bytes;
+/* The operands a routine takes (decimal_mir.h's order); whether `call` of `routine` is the decimal instructions'
+ * (its operands' types into `operands`); whether a declaration is referenced other than by such calls (a decimal
+ * routine every call of which the instructions perform needs no external reference). */
+unsigned systemz_decimal_operand_count(anvil_decimal_routine_t routine);
+bool systemz_decimal_call_inline(const anvil_instr_t *call, anvil_decimal_routine_t routine, bool has_64bit_gprs, anvil_decimal_operand_t *operands);
+bool systemz_declaration_referenced(const anvil_module_t *mod, const anvil_func_t *declared, bool has_64bit_gprs);
+void systemz_emit_decimal(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
 bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_fp_format_t fp_format,
                          anvil_cpu_features_t features, char **output, size_t *len);
 bool systemz_emit_globals(anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format, size_t pointer_size);

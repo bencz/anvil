@@ -135,7 +135,7 @@ static const anvil_regalloc_assignment_t *systemz_assignment(systemz_emit_t *emi
     return anvil_mir_get_assignment(emit->mir, vreg);
 }
 
-static int systemz_phys_reg(systemz_emit_t *emit, anvil_mir_vreg_t vreg)
+int systemz_phys_reg(systemz_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_regalloc_assignment_t *a = systemz_assignment(emit, vreg);
     return a ? a->phys_reg : 0;
@@ -1698,7 +1698,7 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
 }
 
 /* Register `reg` = R11 + offset (any offset: LA's displacement is 12 bits). */
-static void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
+void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
 {
     if (offset >= 0 && offset <= 4095) {
         anvil_strbuf_appendf(&emit->code, "         LA    %s,%d(,R11)\n", systemz_gpr_name(reg), offset);
@@ -2164,6 +2164,9 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
     case ANVIL_MIR_OP_VA_START:
     case ANVIL_MIR_OP_SCALAR:
         systemz_emit_scalar(emit, instr, index);
+        break;
+    case ANVIL_MIR_OP_DECIMAL:
+        systemz_emit_decimal(emit, instr, index);
         break;
     case ANVIL_MIR_OP_ATOMIC:
     case ANVIL_MIR_OP_VECTOR:

@@ -36,7 +36,9 @@ COBLIB = $(BUILD_DIR)/libcob.a
 COBLIB_NAMES = call compare date edit file inspect intrinsic mathematics move numeric rdd_dbf rdd_file rdd_ntx rdd_record sort \
 	strings term_cobol term_console term_driver term_field term_keys term_screen term_vt term_width util
 COBLIB_SRCS = $(COBLIB_NAMES:%=coblib/%.c) coblib/os_posix.c
-COBLIB_OBJS = $(COBLIB_SRCS:coblib/%.c=$(BUILD_DIR)/coblib/%.o)
+# ANVIL's decimal routines, which the decimal operations the compiler emits call (anvil_build_decimal_*).
+ANVIL_DECIMAL_RUNTIME = $(ANVIL_ROOT)/runtime/anvil_decimal.c
+COBLIB_OBJS = $(COBLIB_SRCS:coblib/%.c=$(BUILD_DIR)/coblib/%.o) $(BUILD_DIR)/coblib/anvil_decimal.o
 
 UNIT_TESTS = $(patsubst tests/unit/%.c,$(BUILD_DIR)/%,$(wildcard tests/unit/*_test.c))
 
@@ -61,6 +63,9 @@ $(COBLIB): $(COBLIB_OBJS)
 	$(AR) rcs $@ $^
 
 $(BUILD_DIR)/coblib/%.o: coblib/%.c | $(BUILD_DIR)/coblib
+	$(CC) $(CFLAGS) -Wpedantic -c $< -o $@
+
+$(BUILD_DIR)/coblib/anvil_decimal.o: $(ANVIL_DECIMAL_RUNTIME) | $(BUILD_DIR)/coblib
 	$(CC) $(CFLAGS) -Wpedantic -c $< -o $@
 
 $(BUILD_DIR)/%_test: tests/unit/%_test.c $(COBLIB)

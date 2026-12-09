@@ -450,6 +450,88 @@ static bool decimal_literal_is_valid(const char *digits, unsigned precision,
            integer_digits <= precision - scale;
 }
 
+/* Sign nibbles and zones of the decimal encodings (doc/IR.md, "Decimal types"). */
+enum {
+    DECIMAL_PACKED_PLUS = 0xC,
+    DECIMAL_PACKED_MINUS = 0xD,
+    DECIMAL_UNSIGNED = 0xF,
+    DECIMAL_IBM_ZONE = 0xF,
+    DECIMAL_ASCII_ZONE = 0x3,
+    DECIMAL_ASCII_MINUS_ZONE = 0x7,
+    DECIMAL_NIBBLE_BITS = 4
+};
+
+bool anvil_decimal_constant_bytes(const anvil_type_t *type, const char *literal, unsigned char *out)
+{
+    if (!type || type->kind != ANVIL_TYPE_DECIMAL || !literal ||
+        !decimal_literal_is_valid(literal, type->data.decimal.precision, type->data.decimal.scale))
+        return false;
+    unsigned precision = type->data.decimal.precision;
+    unsigned scale = type->data.decimal.scale;
+    bool negative = literal[0] == '-';
+    const char *p = literal + (literal[0] == '-' || literal[0] == '+');
+    const char *dot = strchr(p, '.');
+    size_t integer_length = dot ? (size_t)(dot - p) : strlen(p);
+    const char *fraction = dot ? dot + 1 : "";
+    size_t fraction_length = strlen(fraction);
+    /* Digit i of the value, the most significant first, `precision` of them: the integer part right-aligned before
+     * the point, the fraction left-aligned after it. */
+    bool zero = true;
+    for (const char *c = p; *c; c++)
+        if (*c >= '1' && *c <= '9')
+            zero = false;
+    negative = negative && !zero && type->data.decimal.is_signed;
+    unsigned integer_digits = precision - scale;
+    memset(out, 0, type->size);
+    for (unsigned i = 0; i < precision; i++) {
+        unsigned digit = 0;
+        if (i < integer_digits) {
+            size_t from_end = integer_digits - i;
+            if (from_end <= integer_length)
+                digit = (unsigned)(p[integer_length - from_end] - '0');
+        } else if (i - integer_digits < fraction_length)
+            digit = (unsigned)(fraction[i - integer_digits] - '0');
+        if (type->data.decimal.encoding == ANVIL_DECIMAL_PACKED) {
+            size_t nibble = (type->size * 2 - 1 - precision) + i;
+            out[nibble / 2] |= (unsigned char)(nibble % 2 == 0 ? digit << DECIMAL_NIBBLE_BITS : digit);
+        } else {
+            unsigned zone = type->data.decimal.encoding == ANVIL_DECIMAL_ZONED ? DECIMAL_IBM_ZONE : DECIMAL_ASCII_ZONE;
+            out[i] = (unsigned char)(zone << DECIMAL_NIBBLE_BITS | digit);
+        }
+    }
+    if (type->data.decimal.encoding == ANVIL_DECIMAL_PACKED) {
+        unsigned sign = !type->data.decimal.is_signed ? DECIMAL_UNSIGNED : negative ? DECIMAL_PACKED_MINUS : DECIMAL_PACKED_PLUS;
+        out[type->size - 1] = (unsigned char)((out[type->size - 1] & 0xF0u) | sign);
+    } else if (type->data.decimal.is_signed) {
+        unsigned zone = type->data.decimal.encoding == ANVIL_DECIMAL_ZONED ? (negative ? DECIMAL_PACKED_MINUS : DECIMAL_PACKED_PLUS)
+                                                                         : (negative ? DECIMAL_ASCII_MINUS_ZONE : DECIMAL_ASCII_ZONE);
+        out[precision - 1] = (unsigned char)(zone << DECIMAL_NIBBLE_BITS | (out[precision - 1] & 0x0Fu));
+    }
+    return true;
+}
+
+const char *const anvil_decimal_routine_names[ANVIL_DECIMAL_ROUTINES] = {
+    [ANVIL_DECIMAL_ADD] = "__anvil_decimal_add",         [ANVIL_DECIMAL_SUB] = "__anvil_decimal_sub",
+    [ANVIL_DECIMAL_MUL] = "__anvil_decimal_mul",         [ANVIL_DECIMAL_DIV] = "__anvil_decimal_div",
+    [ANVIL_DECIMAL_MOVE] = "__anvil_decimal_move",       [ANVIL_DECIMAL_COMPARE] = "__anvil_decimal_compare",
+    [ANVIL_DECIMAL_TO_INT] = "__anvil_decimal_to_int",   [ANVIL_DECIMAL_FROM_INT] = "__anvil_decimal_from_int",
+};
+
+anvil_decimal_routine_t anvil_decimal_routine_of(const char *name)
+{
+    for (int routine = 0; name && routine < ANVIL_DECIMAL_ROUTINES; routine++)
+        if (strcmp(name, anvil_decimal_routine_names[routine]) == 0)
+            return (anvil_decimal_routine_t)routine;
+    return ANVIL_DECIMAL_ROUTINES;
+}
+
+uint32_t anvil_decimal_descriptor(const anvil_type_t *type)
+{
+    return type->data.decimal.precision | type->data.decimal.scale << ANVIL_DECIMAL_DESC_SCALE_SHIFT |
+           (uint32_t)type->data.decimal.encoding << ANVIL_DECIMAL_DESC_ENCODING_SHIFT |
+           (type->data.decimal.is_signed ? ANVIL_DECIMAL_DESC_SIGNED : 0u);
+}
+
 typedef struct {
     const anvil_value_t *value;
     unsigned char state; /* 1 = visiting, 2 = complete */
@@ -840,7 +922,8 @@ anvil_value_t *anvil_const_decimal(anvil_ctx_t *ctx, anvil_type_t *type,
         return NULL;
     }
     if (!decimal_literal_is_valid(digits, type->data.decimal.precision,
-                                  type->data.decimal.scale)) {
+                                  type->data.decimal.scale) ||
+        (!type->data.decimal.is_signed && digits[0] == '-')) {
         anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG,
                         "Invalid decimal literal for the requested precision and scale");
         return NULL;

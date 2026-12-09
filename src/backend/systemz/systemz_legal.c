@@ -66,6 +66,14 @@ static bool systemz_legal_hook(const anvil_mir_legal_target_t *target, const anv
     }
     case ANVIL_MIR_OP_RET_VALUE_PART:
         return desc->abi_ops->pair_low_gpr >= 0 || anvil_format_failure(error, error_len, "%s cannot return a word pair", desc->name);
+    case ANVIL_MIR_OP_DECIMAL: {
+        /* The shapes the decimal instructions take (systemz_lower_decimal chose them). */
+        anvil_decimal_operand_t operands[DECIMAL_MIR_OPERANDS];
+        for (unsigned i = 0; i < DECIMAL_MIR_OPERANDS; i++)
+            operands[i] = anvil_decimal_mir_operand(instr->imm, i);
+        return systemz_decimal_inline(anvil_decimal_mir_routine(instr->imm), operands, desc->has_64bit_gprs) ||
+               anvil_format_failure(error, error_len, "%s decimal instruction %zu has a shape the decimal instructions do not take", desc->name, index);
+    }
     case ANVIL_MIR_OP_LOAD:
     case ANVIL_MIR_OP_STORE:
         *decided = false;

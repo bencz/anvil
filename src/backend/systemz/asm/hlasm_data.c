@@ -17,16 +17,22 @@ static void systemz_emit_data_zero(anvil_strbuf_t *out, size_t size)
     anvil_strbuf_appendf(out, "DC    %zuX'00'\n", size);
 }
 
-static void systemz_emit_decimal_initializer(anvil_strbuf_t *out, anvil_type_t *type, anvil_value_t *init)
+/* A decimal as its bytes (the encoding's own zones and signs, which DC's P and Z types would give otherwise for
+ * signed packed and IBM zoned only), DC X a chunk. */
+static bool systemz_emit_decimal_initializer(anvil_strbuf_t *out, anvil_type_t *type, anvil_value_t *init)
 {
-    const char *digits = anvil_const_decimal_digits(init);
-    if (!digits)
-        digits = "0";
-    if (anvil_type_decimal_encoding(type) == ANVIL_DECIMAL_PACKED) {
-        anvil_strbuf_appendf(out, "DC    PL%zu'%s'\n", anvil_type_size(type), digits);
-    } else {
-        anvil_strbuf_appendf(out, "DC    ZL%zu'%s'\n", anvil_type_size(type), digits);
+    enum { CHUNK = 16 };
+    unsigned char *bytes = malloc(type->size);
+    bool ok = bytes && anvil_decimal_constant_bytes(type, anvil_const_decimal_digits(init), bytes);
+    for (size_t offset = 0; ok && offset < type->size; offset += CHUNK) {
+        size_t count = type->size - offset < CHUNK ? type->size - offset : CHUNK;
+        anvil_strbuf_append(out, "DC    X'");
+        for (size_t i = 0; i < count; i++)
+            anvil_strbuf_appendf(out, "%02X", bytes[offset + i]);
+        anvil_strbuf_append(out, "'\n");
     }
+    free(bytes);
+    return ok && !out->failed;
 }
 
 typedef struct {
@@ -148,8 +154,7 @@ static bool systemz_emit_global_initializer(anvil_strbuf_t *out, anvil_type_t *t
     case ANVIL_VAL_CONST_DECIMAL:
         if (type->kind != ANVIL_TYPE_DECIMAL)
             return false;
-        systemz_emit_decimal_initializer(out, type, init);
-        return !out->failed;
+        return systemz_emit_decimal_initializer(out, type, init);
     case ANVIL_VAL_CONST_NULL:
         if (type->kind != ANVIL_TYPE_PTR || type->size != pointer_size)
             return false;

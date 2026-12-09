@@ -716,6 +716,15 @@ bool anvil_mir_outgoing_area(const anvil_mir_func_t *func, uint32_t slot_bytes, 
     return true;
 }
 
+bool anvil_mir_add_decimal(anvil_mir_func_t *func, anvil_mir_vreg_t def, const anvil_mir_vreg_t *uses, size_t count, int64_t imm, int frame_slot)
+{
+    if (!func || frame_slot < 0 || (size_t)frame_slot >= func->num_frame_slots ||
+        !add_instr_full(func, ANVIL_MIR_OP_DECIMAL, def, uses, count, true, imm, NULL, ANVIL_MIR_NO_BLOCK, ANVIL_MIR_NO_BLOCK))
+        return false;
+    func->instrs[func->num_instrs - 1].frame_slot = frame_slot;
+    return true;
+}
+
 bool anvil_mir_add_frame_addr(anvil_mir_func_t *func,
                               anvil_mir_vreg_t def,
                               int frame_slot)
@@ -1739,6 +1748,21 @@ static bool mir_verify_instr(const anvil_mir_func_t *func,
             }
             return true;
         }
+
+        case ANVIL_MIR_OP_DECIMAL:
+            /* Up to three addresses and an integer, all general registers; scratch storage in the frame. */
+            if (!mir_verify_has_def(instr, index, error, error_len) || !instr->has_imm || instr->num_uses == 0 || instr->num_uses > 4 ||
+                instr->frame_slot < 0 || (size_t)instr->frame_slot >= func->num_frame_slots ||
+                func->vregs[instr->def].reg_class != ANVIL_MIR_REG_GPR)
+                return anvil_format_failure(error, error_len, "decimal instruction %zu needs 1-4 general uses, a def and a frame slot", index);
+            for (size_t u = 0; u < instr->num_uses; u++) {
+                const anvil_mir_vreg_info_t *use = mir_verify_vreg_info(func, instr->uses[u], index, error, error_len);
+                if (!use)
+                    return false;
+                if (use->reg_class != ANVIL_MIR_REG_GPR)
+                    return anvil_format_failure(error, error_len, "decimal instruction %zu takes general registers", index);
+            }
+            return true;
 
         case ANVIL_MIR_OP_SCALAR:
             if (!mir_verify_has_def(instr, index, error, error_len) || !instr->has_imm || instr->num_uses == 0 || instr->num_uses > 3 ||

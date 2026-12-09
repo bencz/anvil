@@ -164,12 +164,17 @@ through to the next and a section to the next section.
 ## Arithmetic
 
 A numeric value is an integer and a scale known at compile time. While every intermediate result
-provably fits 18 digits it is an `i64` computed inline (operands read with `cob_get_int`, or a load
-for a COMP-5 item at an aligned address; scales aligned by multiplying by powers of ten); otherwise,
+provably fits 18 digits it is an `i64` computed inline (operands read with `cob_get_int`, a load for
+a COMP-5 item at an aligned address, or ANVIL's `anvil_build_decimal_to_int` for a PACKED-DECIMAL item
+of 18 digits at most without P positions; scales aligned by multiplying by powers of ten); otherwise,
 and for every division and power, the operands become `cob_decimal`s (`cob_decimal_set_field` /
 `set_int`) computed by coblib exactly to 38 digits. COMP-1 and COMP-2 operands and function results
 enter as decimals too. A store is `cob_set_int` / `cob_decimal_get_field` with the ROUNDED and SIZE
-ERROR options, or an inline store into an aligned COMP-5 item. An expression used as an integer (a
+ERROR options, an inline store into an aligned COMP-5 item, or `anvil_build_decimal_from_int` into
+such a PACKED-DECIMAL item at the value's scale without ROUNDED or SIZE ERROR. ANVIL's decimal
+operations call `runtime/anvil_decimal.c`, linked into coblib, and are the SystemZ family's `CVB`,
+`CVBG` and `CVDG` where those take the item (doc/MAINFRAME.md, "Decimal arithmetic");
+`tests/exec/packed_arithmetic` runs them. An expression used as an integer (a
 subscript, a reference modification, a count) is its integer part, truncated: inline, or
 `cob_decimal_get_integer` for a decimal (a run-time error when it has no value or passes 64 bits).
 

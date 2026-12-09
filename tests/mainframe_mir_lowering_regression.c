@@ -1471,12 +1471,13 @@ static void test_decimal_types_and_hlasm_constants_are_first_class(void)
         if (asm_text) {
             check_contains(asm_text, "PAC@",
                            "packed decimal global should be emitted under its HLASM name");
-            check_contains(asm_text, "DC    PL4'-12345'",
-                           "packed decimal global should use HLASM packed decimal constant");
+            /* -12345 at scale 2 is -12345.00 (DC P'-12345' would have ignored the scale). */
+            check_contains(asm_text, "DC    X'1234500D'",
+                           "packed decimal global holds its digits at its scale, sign D");
             check_contains(asm_text, "ZON@",
                            "zoned decimal global should be emitted with uppercase symbol");
-            check_contains(asm_text, "DC    ZL5'67890'",
-                           "zoned decimal global should use HLASM zoned decimal constant");
+            check_contains(asm_text, "DC    X'F6F7F8F9C0'",
+                           "zoned decimal global holds IBM zoned digits, sign C");
             free(asm_text);
         }
     }

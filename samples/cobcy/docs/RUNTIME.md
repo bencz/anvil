@@ -254,8 +254,9 @@ FILES.md) and handle files past 2 GiB.
 
 ## Building
 
-The sample's Makefile builds `build/libcob.a` for the host with `os_posix.c`.
-`tests/run_tests.sh` builds coblib for each target it runs:
+The sample's Makefile builds `build/libcob.a` for the host with `os_posix.c` and ANVIL's decimal
+routines (`runtime/anvil_decimal.c`, which the compiler's decimal operations call).
+`tests/run_tests.sh` builds coblib, those routines included, for each target it runs:
 
 | Target | Compiler flags | os layer | Run |
 |--------|----------------|----------|-----|

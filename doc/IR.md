@@ -11,10 +11,11 @@ This document specifies the ANVIL IR (Intermediate Representation).
 5. [Values](#values)
 6. [Instructions](#instructions)
 7. [Floating-Point Instructions](#floating-point-instructions)
-8. [Well-Formedness Rules](#well-formedness-rules)
-9. [Example IR](#example-ir)
-10. [IR Debug/Dump API](#ir-debugdump-api)
-11. [Lowering to Assembly](#lowering-to-assembly)
+8. [Decimal Arithmetic](#decimal-arithmetic)
+9. [Well-Formedness Rules](#well-formedness-rules)
+10. [Example IR](#example-ir)
+11. [IR Debug/Dump API](#ir-debugdump-api)
+12. [Lowering to Assembly](#lowering-to-assembly)
 
 ## Overview
 
@@ -90,21 +91,34 @@ relational comparison on `i1` are invalid.
 ### Decimal Types
 
 ```
-decimal(packed, precision, scale)
-decimal(zoned,  precision, scale)
+decimal.packed(precision, scale)
+decimal.zoned(precision, scale)
+decimal.zoned_ascii(precision, scale)
+decimal.packed.unsigned(precision, scale)
 ```
 
-Fixed-point decimal types for mainframe-style arithmetic, created with
-`anvil_type_decimal()`, `anvil_type_decimal_packed()`, or
-`anvil_type_decimal_zoned()`.
+Fixed-point decimal types (business data: COBOL's, PL/I's, RPG's), created
+with `anvil_type_decimal()`, `anvil_type_decimal_packed()`,
+`anvil_type_decimal_zoned()` (signed) or `anvil_type_decimal_unsigned()`. The
+value is the digits divided by 10^scale. The bytes are the same on every
+target:
 
-- **Packed** decimal stores two digits per byte plus a sign nibble; size is
-  `(precision + 2) / 2` bytes.
-- **Zoned** decimal stores one digit per byte; size is `precision` bytes.
+- **Packed** (`ANVIL_DECIMAL_PACKED`): two digits a byte, the most significant
+  first, then a sign nibble: C plus, D minus, F for an unsigned decimal
+  (reading takes B as minus and A and E as plus too). The size is
+  `(precision + 2) / 2` bytes; an even precision leaves the first nibble a
+  zero pad.
+- **Zoned** (`ANVIL_DECIMAL_ZONED`): a digit a byte in IBM's zones, `F0` to
+  `F9`, the last byte's zone the sign (C plus, D minus; F unsigned).
+- **ASCII zoned** (`ANVIL_DECIMAL_ZONED_ASCII`): a digit a byte as ASCII's
+  digits (`30` to `39`), the last byte's zone 7 for minus (`70` to `79`).
 
 `scale` must not exceed `precision`. Decimal constants are created with
-`anvil_const_decimal()` and carry their digit string. Two decimal types are
-equal only when encoding, precision, and scale all match.
+`anvil_const_decimal()` from a literal (`"-123.45"`: a sign, digits and a
+point) and are emitted as those bytes on every target (HLASM `DC X`, GNU
+`.byte`); an unsigned decimal has no negative constant, and a zero is
+stored positive. Two decimal types are equal only when encoding, precision,
+scale and signedness all match.
 
 ### Derived Types
 
@@ -985,6 +999,45 @@ entry:
     ret %area
 }
 ```
+
+## Decimal Arithmetic
+
+Decimal operations work on decimals in storage: each operand is a pointer
+to a decimal and the decimal type it holds, of 31 digits at most (18 for a
+conversion to or from an integer), and the receiver may overlap an operand.
+
+| Builder | Result |
+|---------|--------|
+| `anvil_build_decimal_add(ctx, d, dt, a, at, b, bt, name)` | `*d = *a + *b`; an `i32`, nonzero when high-order digits were lost |
+| `anvil_build_decimal_sub`, `anvil_build_decimal_mul` | `*d = *a - *b`, `*d = *a * *b`; the same `i32` |
+| `anvil_build_decimal_div` | `*d = *a / *b`, the quotient truncated at `d`'s scale; nonzero also for a zero divisor, `*d` then unchanged |
+| `anvil_build_decimal_move(ctx, d, dt, s, st, name)` | `*s` stored into `*d` (another encoding, precision or scale); the same `i32` |
+| `anvil_build_decimal_compare(ctx, a, at, b, bt, name)` | an `i32`: -1, 0 or 1 as `*a` is less than, equal to or greater than `*b` |
+| `anvil_build_decimal_to_int(ctx, s, st, name)` | an `i64`: the digits of `*s` as an integer (the value times 10^scale) |
+| `anvil_build_decimal_from_int(ctx, d, dt, v, name)` | the `i64` `v` as the digits of `*d` (the value `v` / 10^scale); the overflow `i32` |
+
+The arithmetic is exact on the operands' values; the exact result is
+brought to the receiver's scale by dropping the digits past it (toward
+zero), then to its precision by dropping high-order digits, which the
+result reports. An unsigned receiver takes the magnitude; a zero is stored
+positive. Invalid digits or signs give an unspecified result (a data
+exception on SystemZ).
+
+An operation is a call of a run-time routine, declared in the module on
+first use: `__anvil_decimal_add`, `_sub`, `_mul`, `_div`, `_move`,
+`_compare`, `_to_int`, `_from_int`. Each operand is passed as its pointer and
+an `i32` descriptor (precision in bits 0-7, scale in bits 8-15, the encoding
+in bits 16-23, bit 24 for a signed decimal), then the `i64` of `from_int`. A
+program links `runtime/anvil_decimal.c` (freestanding C11, built for the
+target), which implements them digit by digit; to every pass the
+operations are calls, so nothing moves memory across them. A target with
+decimal instructions performs the shapes they take itself: the SystemZ
+family uses `ZAP`, `AP`, `SP`, `MP`, `DP`, `CP`, `SRP`, `PACK`, `UNPK`, `CVB`,
+`CVBG` and `CVDG` (doc/MAINFRAME.md, "Decimal arithmetic"), and calls the
+routine for the others. x86 and ARM64 have no packed-decimal instructions;
+POWER8's vector `bcdadd.` and `bcdsub.` are not used yet (doc/REVIEW.md, R87). `tests/decimal_regression.c` checks the bytes and the
+code on every target; `tests/run_decimal_runtime.sh` runs the operations on
+x86-64, i386, Win64, ARM64 and PowerPC.
 
 ## Well-Formedness Rules
 

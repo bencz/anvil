@@ -247,7 +247,16 @@ bool anvil_gnu_emit_constant(anvil_strbuf_t *out, const anvil_type_t *type, cons
         }
         return cursor <= type->size && anvil_gnu_emit_zero(out, type->size - cursor);
     }
-    case ANVIL_VAL_CONST_DECIMAL:
+    case ANVIL_VAL_CONST_DECIMAL: {
+        if (type->kind != ANVIL_TYPE_DECIMAL)
+            return false;
+        unsigned char *bytes = malloc(type->size);
+        bool ok = bytes && anvil_decimal_constant_bytes(type, value->data.decimal, bytes);
+        for (size_t i = 0; ok && i < type->size; i++)
+            ok = anvil_gnu_emit_integer(out, 1, bytes[i]);
+        free(bytes);
+        return ok;
+    }
     case ANVIL_VAL_GLOBAL:
     case ANVIL_VAL_FUNC:
     case ANVIL_VAL_PARAM:

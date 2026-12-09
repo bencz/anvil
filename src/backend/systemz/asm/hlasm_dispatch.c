@@ -2,7 +2,8 @@
 
 /* One named control section for the module, with its addressing modes,
  * the register equates the printer's operands use, ENTRY for every external
- * function defined here and EXTRN for every function only declared. */
+ * function defined here and EXTRN for every function only declared (but a
+ * decimal routine the decimal instructions replace at every call). */
 static void emit_module_begin(anvil_strbuf_t *out, const anvil_module_t *mod, const anvil_mainframe_target_desc_t *desc)
 {
     char section[16];
@@ -18,9 +19,10 @@ static void emit_module_begin(anvil_strbuf_t *out, const anvil_module_t *mod, co
     anvil_strbuf_appendf(out, "%-8s AMODE %s\n", section, desc->amode);
     anvil_strbuf_appendf(out, "%-8s RMODE %s\n", section, desc->rmode);
     for (const anvil_func_t *func = mod ? mod->funcs : NULL; func; func = func->next) {
-        if (func->is_declaration)
-            systemz_emit_external(out, "EXTRN", func->name);
-        else if (func->linkage != ANVIL_LINK_INTERNAL)
+        if (func->is_declaration) {
+            if (systemz_declaration_referenced(mod, func, desc->has_64bit_gprs))
+                systemz_emit_external(out, "EXTRN", func->name);
+        } else if (func->linkage != ANVIL_LINK_INTERNAL)
             systemz_emit_external(out, "ENTRY", func->name);
     }
 }

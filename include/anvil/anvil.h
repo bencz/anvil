@@ -99,10 +99,11 @@ typedef enum {
     ANVIL_FP_HFP_IEEE        /* HFP with IEEE 754 support (z/Architecture, some S/390) */
 } anvil_fp_format_t;
 
-/* Decimal storage format */
+/* Decimal storage format (doc/IR.md, "Decimal types") */
 typedef enum {
-    ANVIL_DECIMAL_PACKED,    /* Packed decimal: two digits per byte plus sign nibble */
-    ANVIL_DECIMAL_ZONED      /* Zoned decimal: one digit per byte */
+    ANVIL_DECIMAL_PACKED,      /* Two digits a byte, then a sign nibble (C plus, D minus; F unsigned) */
+    ANVIL_DECIMAL_ZONED,       /* A digit a byte in IBM's zones (F), the last byte's zone the sign (C, D; F unsigned) */
+    ANVIL_DECIMAL_ZONED_ASCII  /* A digit a byte as ASCII's digits (zone 3), the last byte's zone 7 for minus */
 } anvil_decimal_encoding_t;
 
 /* OS ABI / Platform variant */
@@ -589,6 +590,12 @@ anvil_type_t *anvil_type_decimal_packed(anvil_ctx_t *ctx,
 anvil_type_t *anvil_type_decimal_zoned(anvil_ctx_t *ctx,
                                         unsigned precision,
                                         unsigned scale);
+/* A decimal without a sign: it holds a magnitude (packed sign F, zoned
+ * without a sign zone).  The other constructors make signed decimals. */
+anvil_type_t *anvil_type_decimal_unsigned(anvil_ctx_t *ctx,
+                                          anvil_decimal_encoding_t encoding,
+                                          unsigned precision,
+                                          unsigned scale);
 anvil_type_t *anvil_type_ptr(anvil_ctx_t *ctx, anvil_type_t *pointee);
 
 /* Create struct type */
@@ -705,6 +712,7 @@ size_t anvil_type_preferred_align(anvil_type_t *type);
 anvil_decimal_encoding_t anvil_type_decimal_encoding(anvil_type_t *type);
 unsigned anvil_type_decimal_precision(anvil_type_t *type);
 unsigned anvil_type_decimal_scale(anvil_type_t *type);
+bool anvil_type_decimal_is_signed(anvil_type_t *type);
 
 /* Check if type is boolean (i1) */
 bool anvil_type_is_bool(anvil_type_t *type);
@@ -1041,6 +1049,38 @@ anvil_value_t *anvil_build_fma(anvil_ctx_t *ctx, anvil_value_t *a, anvil_value_t
  * cost accepts it (ANVIL_VECTOR_SHAPE_SCALAR for scalars); a front end
  * whose language routine has further duties (an error report, say) keeps
  * those around it. */
+/* Decimal arithmetic (doc/IR.md, "Decimal arithmetic").  Each operand is
+ * a pointer to the storage of a decimal of the type given with it, of 31
+ * digits at most; the receiver `dst` may overlap an operand.  The exact
+ * result is brought to the receiver's scale by dropping the digits past it
+ * (toward zero) and to its precision by dropping high-order digits; an
+ * unsigned receiver takes the magnitude.  add, sub, mul, div and move
+ * return an i32 that is nonzero when high-order digits were lost, or for
+ * div when the divisor is zero (the receiver then unchanged).  The
+ * operations call ANVIL's decimal run-time routines (runtime/anvil_decimal.c,
+ * which the program links), which a target with decimal instructions
+ * performs in them instead.  NULL for an invalid operand. */
+anvil_value_t *anvil_build_decimal_add(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *a, anvil_type_t *a_type,
+                                       anvil_value_t *b, anvil_type_t *b_type, const char *name);
+anvil_value_t *anvil_build_decimal_sub(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *a, anvil_type_t *a_type,
+                                       anvil_value_t *b, anvil_type_t *b_type, const char *name);
+anvil_value_t *anvil_build_decimal_mul(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *a, anvil_type_t *a_type,
+                                       anvil_value_t *b, anvil_type_t *b_type, const char *name);
+/* The quotient at the receiver's scale, truncated toward zero. */
+anvil_value_t *anvil_build_decimal_div(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *a, anvil_type_t *a_type,
+                                       anvil_value_t *b, anvil_type_t *b_type, const char *name);
+/* `src` stored into `dst`: another encoding, precision or scale. */
+anvil_value_t *anvil_build_decimal_move(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *src, anvil_type_t *src_type,
+                                        const char *name);
+/* An i32 that is -1, 0 or 1 as a is less than, equal to or greater than b. */
+anvil_value_t *anvil_build_decimal_compare(anvil_ctx_t *ctx, anvil_value_t *a, anvil_type_t *a_type, anvil_value_t *b, anvil_type_t *b_type,
+                                           const char *name);
+/* A decimal of 18 digits at most as an i64: its digits as an integer (the
+ * value times 10^scale). */
+anvil_value_t *anvil_build_decimal_to_int(anvil_ctx_t *ctx, anvil_value_t *src, anvil_type_t *src_type, const char *name);
+/* An i64 as the digits of a decimal of 18 digits at most (the value is the
+ * integer divided by 10^scale); the i32 result as add's. */
+anvil_value_t *anvil_build_decimal_from_int(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *value, const char *name);
 anvil_value_t *anvil_build_fsqrt(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
 /* `acc` plus every lane of `lanes`, zero- (ACCUM_ZEXT) or sign-extended
  * (ACCUM_SEXT) to acc's lane width: `lanes` is an integer vector of acc's

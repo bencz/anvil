@@ -112,7 +112,7 @@ Applies throughout this repository. Follow the owner's explicit instructions fir
 - `src/backend/common` (shared lowering, isel facts, layout, vector ISA tables) and one directory per family: `x86`,
   `arm64`, `ppc`, `systemz`, each with `abi/`, `asm/` and `targets/` where it applies.
 - `samples/` (front ends), `examples/` (API examples with runtime tests), `bench/ir` (kernels written against the API,
-  compared with clang), `tests/` (regressions), `doc/`.
+  compared with clang), `tests/` (regressions), `doc/`, `runtime/` (C a generated program links: the decimal routines).
 
 ## Verification
 

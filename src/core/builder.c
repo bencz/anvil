@@ -1315,3 +1315,123 @@ anvil_value_t *anvil_build_select(anvil_ctx_t *ctx, anvil_value_t *cond,
     if (!add_operands(instr, operands, 3)) return builder_discard(ctx, instr);
     return finish_value(ctx, instr);
 }
+
+/* A decimal operand: a pointer (taken as ptr<i8>, a bitcast added when it
+ * is another pointer) and a decimal type of `digits` at most. */
+static bool decimal_operand(anvil_ctx_t *ctx, anvil_value_t **pointer, anvil_type_t *type, unsigned digits)
+{
+    if (!builder_value_is_usable(ctx, *pointer) || (*pointer)->type->kind != ANVIL_TYPE_PTR || !type || type->owner_ctx != ctx ||
+        type->kind != ANVIL_TYPE_DECIMAL || type->data.decimal.precision > digits) {
+        builder_invalid(ctx, "A decimal operand is a pointer with a decimal type of 31 digits at most (18 for an integer conversion)");
+        return false;
+    }
+    anvil_type_t *bytes = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+    if (!anvil_types_equal((*pointer)->type, bytes))
+        *pointer = anvil_build_bitcast(ctx, *pointer, bytes, NULL);
+    return *pointer != NULL;
+}
+
+/* A call of decimal routine `routine`: the pointers and types of `count` operands in order, then `value` (an i64,
+ * when not NULL); the routine declared in the module on first use. */
+static anvil_value_t *decimal_call(anvil_ctx_t *ctx, anvil_decimal_routine_t routine, anvil_value_t **pointers, anvil_type_t **types,
+                                   size_t count, unsigned digits, anvil_value_t *value, const char *name)
+{
+    enum { MOST_ARGUMENTS = 7 };
+    anvil_func_t *func = builder_current_func(ctx);
+    if (!func || !func->parent) {
+        builder_invalid(ctx, "A decimal operation needs an insertion point in a function");
+        return NULL;
+    }
+    anvil_value_t *args[MOST_ARGUMENTS];
+    anvil_type_t *params[MOST_ARGUMENTS];
+    size_t num_args = 0;
+    anvil_type_t *bytes = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *i64 = anvil_type_i64(ctx);
+    for (size_t i = 0; i < count; i++) {
+        anvil_value_t *pointer = pointers[i];
+        if (!decimal_operand(ctx, &pointer, types[i], digits))
+            return NULL;
+        params[num_args] = bytes;
+        args[num_args++] = pointer;
+        params[num_args] = i32;
+        args[num_args++] = anvil_const_i32(ctx, (int32_t)anvil_decimal_descriptor(types[i]));
+    }
+    if (value) {
+        if (!builder_value_is_usable(ctx, value) || !anvil_types_equal(value->type, i64)) {
+            builder_invalid(ctx, "A decimal conversion takes an i64");
+            return NULL;
+        }
+        params[num_args] = i64;
+        args[num_args++] = value;
+    }
+    anvil_type_t *result = routine == ANVIL_DECIMAL_TO_INT ? i64 : i32;
+    anvil_type_t *type = anvil_type_func(ctx, result, params, num_args, false);
+    anvil_func_t *callee = type ? anvil_func_declare(func->parent, anvil_decimal_routine_names[routine], type) : NULL;
+    anvil_value_t *call = NULL;
+    if (!callee || !anvil_build_call_checked(ctx, anvil_func_get_value(callee), args, num_args, name, &call))
+        return NULL;
+    return call;
+}
+
+static anvil_value_t *decimal_binary(anvil_ctx_t *ctx, anvil_decimal_routine_t routine, anvil_value_t *dst, anvil_type_t *dst_type,
+                                     anvil_value_t *a, anvil_type_t *a_type, anvil_value_t *b, anvil_type_t *b_type, const char *name)
+{
+    anvil_value_t *pointers[] = { dst, a, b };
+    anvil_type_t *types[] = { dst_type, a_type, b_type };
+    return decimal_call(ctx, routine, pointers, types, 3, ANVIL_DECIMAL_OPERATION_DIGITS, NULL, name);
+}
+
+anvil_value_t *anvil_build_decimal_add(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *a, anvil_type_t *a_type,
+                                       anvil_value_t *b, anvil_type_t *b_type, const char *name)
+{
+    return decimal_binary(ctx, ANVIL_DECIMAL_ADD, dst, dst_type, a, a_type, b, b_type, name);
+}
+
+anvil_value_t *anvil_build_decimal_sub(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *a, anvil_type_t *a_type,
+                                       anvil_value_t *b, anvil_type_t *b_type, const char *name)
+{
+    return decimal_binary(ctx, ANVIL_DECIMAL_SUB, dst, dst_type, a, a_type, b, b_type, name);
+}
+
+anvil_value_t *anvil_build_decimal_mul(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *a, anvil_type_t *a_type,
+                                       anvil_value_t *b, anvil_type_t *b_type, const char *name)
+{
+    return decimal_binary(ctx, ANVIL_DECIMAL_MUL, dst, dst_type, a, a_type, b, b_type, name);
+}
+
+anvil_value_t *anvil_build_decimal_div(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *a, anvil_type_t *a_type,
+                                       anvil_value_t *b, anvil_type_t *b_type, const char *name)
+{
+    return decimal_binary(ctx, ANVIL_DECIMAL_DIV, dst, dst_type, a, a_type, b, b_type, name);
+}
+
+anvil_value_t *anvil_build_decimal_move(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *src, anvil_type_t *src_type,
+                                        const char *name)
+{
+    anvil_value_t *pointers[] = { dst, src };
+    anvil_type_t *types[] = { dst_type, src_type };
+    return decimal_call(ctx, ANVIL_DECIMAL_MOVE, pointers, types, 2, ANVIL_DECIMAL_OPERATION_DIGITS, NULL, name);
+}
+
+anvil_value_t *anvil_build_decimal_compare(anvil_ctx_t *ctx, anvil_value_t *a, anvil_type_t *a_type, anvil_value_t *b, anvil_type_t *b_type,
+                                           const char *name)
+{
+    anvil_value_t *pointers[] = { a, b };
+    anvil_type_t *types[] = { a_type, b_type };
+    return decimal_call(ctx, ANVIL_DECIMAL_COMPARE, pointers, types, 2, ANVIL_DECIMAL_OPERATION_DIGITS, NULL, name);
+}
+
+anvil_value_t *anvil_build_decimal_to_int(anvil_ctx_t *ctx, anvil_value_t *src, anvil_type_t *src_type, const char *name)
+{
+    return decimal_call(ctx, ANVIL_DECIMAL_TO_INT, &src, &src_type, 1, ANVIL_DECIMAL_INTEGER_DIGITS, NULL, name);
+}
+
+anvil_value_t *anvil_build_decimal_from_int(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *value, const char *name)
+{
+    if (!value) {
+        builder_invalid(ctx, "A decimal conversion takes an i64");
+        return NULL;
+    }
+    return decimal_call(ctx, ANVIL_DECIMAL_FROM_INT, &dst, &dst_type, 1, ANVIL_DECIMAL_INTEGER_DIGITS, value, name);
+}

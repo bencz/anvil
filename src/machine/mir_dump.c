@@ -71,9 +71,10 @@ static const char *const mir_op_names[] = {
     [ANVIL_MIR_OP_ATOMIC] = "ATOMIC",
     [ANVIL_MIR_OP_VECTOR] = "VECTOR",
     [ANVIL_MIR_OP_SCALAR] = "SCALAR",
+    [ANVIL_MIR_OP_DECIMAL] = "DECIMAL",
 };
 
-_Static_assert(sizeof(mir_op_names) / sizeof(mir_op_names[0]) == ANVIL_MIR_OP_SCALAR + 1, "every MIR opcode has a dump name");
+_Static_assert(sizeof(mir_op_names) / sizeof(mir_op_names[0]) == ANVIL_MIR_OP_DECIMAL + 1, "every MIR opcode has a dump name");
 
 static const char *const mir_class_names[ANVIL_MIR_REG_CLASS_COUNT] = {
     [ANVIL_MIR_REG_GPR] = "gpr",

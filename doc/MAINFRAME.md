@@ -208,6 +208,39 @@ register otherwise. The lowering, the MIR address folds and the legality
 verifier all read the facility from the function's CPU features
 (`anvil_mir_func_cpu_features`), so no form a CPU lacks reaches the printer.
 
+## Decimal arithmetic
+
+The decimal operations (doc/IR.md, "Decimal arithmetic") are calls of run-time
+routines; where the decimal instructions take an operation's operands, the
+lowering puts `ANVIL_MIR_OP_DECIMAL` in place of the call (its immediate
+packs the routine and the operands' types, `backend/common/decimal_mir.h`)
+and the printer (`asm/hlasm_decimal.c`) emits the instructions, which every
+model from S/370 on has. The operation works in three packed fields of 16
+bytes (31 digits) in a frame slot, addressed from R14; R0 gathers the result
+(not R15, which a function past one base register's reach branches through).
+An operand comes into a field by `ZAP` (an IBM zoned one by `PACK` first,
+then `ZAP` onto itself), an unsigned one made positive (`OI` of the sign
+nibble), its scale aligned by `SRP` (right with a rounding digit of 0, which
+truncates). Sums and differences are `AP`/`SP` of two fields, a product `MP`
+by a multiplier of 8 bytes at most, a quotient `DP` by such a divisor after
+`ZAP` tested it for zero, a comparison `CP`. A result is stored by `MVC` of
+its low-order bytes once `CLC` (against a zeroed field) and `TM` of an even
+precision's pad nibble have set the overflow result, then `ZAP` of the
+receiver onto itself (a negative zero made positive); an IBM zoned receiver
+is `UNPK` of such a packed copy. To an integer: `CVBG` (z/Architecture, 18
+digits) or `CVB` of the field's last 8 bytes (9 digits, the high word of the
+`i64` its sign); from an integer `CVDG` (z/Architecture). The shapes are
+chosen (`systemz_decimal_inline`, which the legality hook checks again) so
+that no instruction overflows and no division is by zero or too large:
+whatever the program mask's decimal-overflow bit, nothing interrupts. The
+routine stays for ASCII zoned operands, zoned ones past 16 bytes (`PACK`'s
+and `UNPK`'s reach), operands whose aligned digits leave no room in a field,
+multipliers and divisors past 8 bytes, conversions past `CVB`'s 9 digits on
+32-bit registers and from an integer there (a register pair). A routine the
+instructions replace at every call gets no `EXTRN` (`systemz_declaration_referenced`),
+so a program whose decimal operations are all instructions links without the
+routines.
+
 ## Validation boundary
 
 `tests/mainframe_mir_lowering_regression.c` exercises source lowering, variant

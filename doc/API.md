@@ -881,6 +881,24 @@ anvil_type_t *anvil_type_f64(anvil_ctx_t *ctx);   // 64-bit double
 differ for `i1`: size is 1 byte and bit width is 1. The selected
 `anvil_data_layout_t` exposes the same `i1` size/alignment contract explicitly.
 
+### anvil_type_decimal
+
+```c
+anvil_type_t *anvil_type_decimal(anvil_ctx_t *ctx, anvil_decimal_encoding_t encoding, unsigned precision, unsigned scale);
+anvil_type_t *anvil_type_decimal_packed(anvil_ctx_t *ctx, unsigned precision, unsigned scale);
+anvil_type_t *anvil_type_decimal_zoned(anvil_ctx_t *ctx, unsigned precision, unsigned scale);
+anvil_type_t *anvil_type_decimal_unsigned(anvil_ctx_t *ctx, anvil_decimal_encoding_t encoding, unsigned precision, unsigned scale);
+bool anvil_type_decimal_is_signed(anvil_type_t *type);
+```
+
+A fixed-point decimal of `precision` digits, `scale` of them after the point:
+`ANVIL_DECIMAL_PACKED`, `ANVIL_DECIMAL_ZONED` (IBM's zones) or
+`ANVIL_DECIMAL_ZONED_ASCII`; the first three constructors make signed
+decimals, `anvil_type_decimal_unsigned` one that holds a magnitude. Their
+bytes are in IR.md, "Decimal Types"; `anvil_type_decimal_encoding`,
+`_precision`, `_scale` and `_is_signed` read the type back. NULL when `scale`
+exceeds `precision` or before a target is selected.
+
 ### anvil_type_ptr
 
 ```c
@@ -1346,6 +1364,38 @@ anvil_set_insert_point(ctx, loop_header);
 anvil_value_t *i = anvil_build_phi(ctx, anvil_type_i32(ctx), "i");
 anvil_phi_add_incoming(i, anvil_const_i32(ctx, 0), entry_block);
 anvil_phi_add_incoming(i, i_next, loop_body);
+```
+
+### Decimal operations
+
+```c
+anvil_value_t *anvil_build_decimal_add(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *a,
+                                       anvil_type_t *a_type, anvil_value_t *b, anvil_type_t *b_type, const char *name);
+/* and anvil_build_decimal_sub, _mul, _div */
+anvil_value_t *anvil_build_decimal_move(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *src,
+                                        anvil_type_t *src_type, const char *name);
+anvil_value_t *anvil_build_decimal_compare(anvil_ctx_t *ctx, anvil_value_t *a, anvil_type_t *a_type, anvil_value_t *b,
+                                           anvil_type_t *b_type, const char *name);
+anvil_value_t *anvil_build_decimal_to_int(anvil_ctx_t *ctx, anvil_value_t *src, anvil_type_t *src_type, const char *name);
+anvil_value_t *anvil_build_decimal_from_int(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_type_t *dst_type, anvil_value_t *value,
+                                            const char *name);
+```
+Arithmetic, conversion and comparison of decimals in storage: each operand is
+a pointer and the decimal type (`anvil_type_decimal*`) it holds, of 31 digits
+at most (18 for `to_int` and `from_int`). The arithmetic and `move` return an
+`i32` that is nonzero when high-order digits were lost (or `div`'s divisor
+is zero); `compare` returns -1, 0 or 1; `to_int` an `i64` of the digits
+(value × 10^scale), `from_int` takes one. The semantics, the run-time
+routines the operations call (`runtime/anvil_decimal.c`, which the program
+links) and the targets that use decimal instructions instead are in
+IR.md, "Decimal Arithmetic". NULL for an operand of another kind or past
+those digits.
+
+**Example:**
+```c
+anvil_type_t *amount = anvil_type_decimal_packed(ctx, 9, 2);   /* PIC S9(7)V99 COMP-3 */
+anvil_type_t *rate = anvil_type_decimal(ctx, ANVIL_DECIMAL_ZONED_ASCII, 5, 4);
+anvil_value_t *lost = anvil_build_decimal_mul(ctx, total, amount, price, amount, discount, rate, "lost");
 ```
 
 ## Constants API

@@ -195,10 +195,7 @@ anvil_type_t *anvil_type_f64(anvil_ctx_t *ctx)
     return ctx ? ctx->type_f64 : NULL;
 }
 
-anvil_type_t *anvil_type_decimal(anvil_ctx_t *ctx,
-                                  anvil_decimal_encoding_t encoding,
-                                  unsigned precision,
-                                  unsigned scale)
+static anvil_type_t *decimal_type(anvil_ctx_t *ctx, anvil_decimal_encoding_t encoding, unsigned precision, unsigned scale, bool is_signed)
 {
     if (!ctx || !ctx->target_configured || precision == 0 || scale > precision) {
         if (ctx && !ctx->target_configured)
@@ -206,8 +203,7 @@ anvil_type_t *anvil_type_decimal(anvil_ctx_t *ctx,
                             "Select a target before creating types");
         return NULL;
     }
-    if (encoding != ANVIL_DECIMAL_PACKED &&
-        encoding != ANVIL_DECIMAL_ZONED) {
+    if (encoding != ANVIL_DECIMAL_PACKED && encoding != ANVIL_DECIMAL_ZONED && encoding != ANVIL_DECIMAL_ZONED_ASCII) {
         return NULL;
     }
     if (encoding == ANVIL_DECIMAL_PACKED && precision > UINT_MAX - 2u) {
@@ -222,6 +218,7 @@ anvil_type_t *anvil_type_decimal(anvil_ctx_t *ctx,
     type->data.decimal.encoding = encoding;
     type->data.decimal.precision = precision;
     type->data.decimal.scale = scale;
+    type->data.decimal.is_signed = is_signed;
 
     if (encoding == ANVIL_DECIMAL_PACKED) {
         type->size = (precision + 2u) / 2u;
@@ -230,6 +227,19 @@ anvil_type_t *anvil_type_decimal(anvil_ctx_t *ctx,
     }
 
     return type_register(ctx, type);
+}
+
+anvil_type_t *anvil_type_decimal(anvil_ctx_t *ctx,
+                                  anvil_decimal_encoding_t encoding,
+                                  unsigned precision,
+                                  unsigned scale)
+{
+    return decimal_type(ctx, encoding, precision, scale, true);
+}
+
+anvil_type_t *anvil_type_decimal_unsigned(anvil_ctx_t *ctx, anvil_decimal_encoding_t encoding, unsigned precision, unsigned scale)
+{
+    return decimal_type(ctx, encoding, precision, scale, false);
 }
 
 anvil_type_t *anvil_type_decimal_packed(anvil_ctx_t *ctx,
@@ -912,7 +922,8 @@ static bool types_equal_graph(const anvil_type_t *lhs,
         case ANVIL_TYPE_DECIMAL:
             return lhs->data.decimal.encoding == rhs->data.decimal.encoding &&
                    lhs->data.decimal.precision == rhs->data.decimal.precision &&
-                   lhs->data.decimal.scale == rhs->data.decimal.scale;
+                   lhs->data.decimal.scale == rhs->data.decimal.scale &&
+                   lhs->data.decimal.is_signed == rhs->data.decimal.is_signed;
         case ANVIL_TYPE_PTR:
             return types_equal_graph(lhs->data.pointee, rhs->data.pointee,
                                      &pair);
@@ -1140,6 +1151,11 @@ unsigned anvil_type_decimal_scale(anvil_type_t *type)
 {
     if (!type || type->kind != ANVIL_TYPE_DECIMAL) return 0;
     return type->data.decimal.scale;
+}
+
+bool anvil_type_decimal_is_signed(anvil_type_t *type)
+{
+    return type && type->kind == ANVIL_TYPE_DECIMAL && type->data.decimal.is_signed;
 }
 
 bool anvil_type_is_bool(anvil_type_t *type)

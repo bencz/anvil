@@ -94,6 +94,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/systemz/abi/mvs_arena_64.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm_data.c \
+	$(SRC_DIR)/backend/systemz/asm/hlasm_decimal.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm_names.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm_dispatch.c \
 	$(SRC_DIR)/backend/systemz/targets/s370.c \
@@ -215,6 +216,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/pair_lowering_regression \
 	$(BUILD_DIR)/tests/mir_legal_regression \
 	$(BUILD_DIR)/tests/printer_data_regression \
+	$(BUILD_DIR)/tests/decimal_regression \
 	$(BUILD_DIR)/tests/arch_info_regression \
 	$(BUILD_DIR)/tests/jump_threading_regression \
 	$(BUILD_DIR)/tests/abi_plan_regression \
@@ -330,7 +332,7 @@ $(BUILD_DIR)/examples/%: $(EXAMPLES_DIR)/%.c $(LIB_PATH)
 	@echo "Built $@"
 
 tests: lib $(TESTS) $(BUILD_DIR)/tests/win64_abi_codegen $(BUILD_DIR)/tests/fcmp_i1_runtime_codegen \
-		$(BUILD_DIR)/tests/aggregate_abi_codegen
+		$(BUILD_DIR)/tests/aggregate_abi_codegen $(BUILD_DIR)/tests/decimal_runtime_codegen
 	@for test in $(TESTS); do \
 		echo "Running $$test"; \
 		$$test || exit 1; \
@@ -338,6 +340,7 @@ tests: lib $(TESTS) $(BUILD_DIR)/tests/win64_abi_codegen $(BUILD_DIR)/tests/fcmp
 	@BUILD_DIR=$(BUILD_DIR) bash tests/run_win64_abi.sh
 	@BUILD_DIR=$(BUILD_DIR) bash tests/run_fcmp_i1_runtime.sh
 	@bash tests/run_aggregate_abi.sh $(BUILD_DIR)
+	@bash tests/run_decimal_runtime.sh $(BUILD_DIR)
 
 # Build every object in an isolated tree so sanitizer flags cannot be mixed
 # with the normal archive. LeakSanitizer is disabled here because it cannot

@@ -115,7 +115,15 @@ typedef enum {
      * covers in its scalar shape (FMA, FSQRT): ir_op is the IR operation,
      * imm the width in bits; the def and every use are vregs of that width
      * and one class. */
-    ANVIL_MIR_OP_SCALAR
+    ANVIL_MIR_OP_SCALAR,
+    /* A decimal operation (anvil_build_decimal_*) that the target performs
+     * in its own decimal instructions instead of calling its run-time
+     * routine: imm packs the routine and its operands' decimal types
+     * (backend/common/decimal_mir.h); the uses are the operands' addresses
+     * in order, then the integer of a conversion from one; the def the
+     * result; frame_slot the scratch storage it works in.  It reads and
+     * writes memory. */
+    ANVIL_MIR_OP_DECIMAL
 } anvil_mir_opcode_t;
 
 /* Whether the integer or FP operation `op` gives the same result with its
@@ -425,6 +433,9 @@ bool anvil_mir_add_vector(anvil_mir_func_t *func, anvil_op_t operation, anvil_mi
 /* ANVIL_MIR_OP_SCALAR performing `operation` on `bits`-wide values. */
 bool anvil_mir_add_scalar(anvil_mir_func_t *func, anvil_op_t operation, anvil_mir_vreg_t def, const anvil_mir_vreg_t *uses,
                           size_t count, unsigned bits);
+/* ANVIL_MIR_OP_DECIMAL (its imm packed by decimal_mir.h) working in frame
+ * slot `frame_slot`. */
+bool anvil_mir_add_decimal(anvil_mir_func_t *func, anvil_mir_vreg_t def, const anvil_mir_vreg_t *uses, size_t count, int64_t imm, int frame_slot);
 bool anvil_mir_add_instr_imm(anvil_mir_func_t *func, anvil_mir_opcode_t op,
                              anvil_mir_vreg_t def, int64_t imm);
 bool anvil_mir_add_instr_imm_uses(anvil_mir_func_t *func,

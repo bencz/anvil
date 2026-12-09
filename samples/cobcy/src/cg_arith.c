@@ -79,6 +79,18 @@ static value wide_of(anvil_value_t *decimal)
     return r;
 }
 
+/* A packed item that ANVIL's decimal operations read and write (anvil_build_decimal_to_int, _from_int): 18 digits at
+ * most and a scale within them (no P positions); NULL otherwise. */
+static anvil_type_t *packed_type(const data_item *item)
+{
+    if (item->usage != USAGE_PACKED || item->category != CAT_NUMERIC || item->digits > COB_DIGITS_MAX || item->scale < 0 ||
+        item->scale > item->digits)
+        return NULL;
+    unsigned digits = (unsigned)item->digits;
+    unsigned scale = (unsigned)item->scale;
+    return item->is_signed ? anvil_type_decimal_packed(cg.ctx, digits, scale) : anvil_type_decimal_unsigned(cg.ctx, ANVIL_DECIMAL_PACKED, digits, scale);
+}
+
 static value operand_value(operand *op)
 {
     if (op->lit)
@@ -111,8 +123,14 @@ static value operand_value(operand *op)
     if (plain && item->usage == USAGE_COMP5 && cob_binary_digits(item->size, item->is_signed) <= COB_DIGITS_MAX && !op->is_float)
         narrow_ok = true;
     if (narrow_ok) {
-        anvil_value_t *args[] = { cg_field(op) };
-        anvil_value_t *v = rt_call(RT_GET_INT, args, 1);
+        anvil_type_t *packed = packed_type(item);
+        anvil_value_t *v;
+        if (packed)
+            v = anvil_build_decimal_to_int(cg.ctx, op->data, packed, "packed");
+        else {
+            anvil_value_t *args[] = { cg_field(op) };
+            v = rt_call(RT_GET_INT, args, 1);
+        }
         int digits = item->usage == USAGE_COMP5 ? cob_binary_digits(item->size, item->is_signed) : item->digits;
         return narrow(v, item->scale, digits);
     }
@@ -280,6 +298,11 @@ static anvil_value_t *store(value v, operand *target, int options)
         anvil_value_t *args[] = { v.v, cg_field(target), cg_i32(options) };
         return rt_call(RT_DECIMAL_GET_FIELD, args, 3);
     }
+    /* A packed receiver at the value's scale with neither ROUNDED nor SIZE ERROR takes the digits, its high-order
+     * ones dropped where they do not fit. */
+    anvil_type_t *packed = plain && options == 0 && v.scale == item->scale ? packed_type(item) : NULL;
+    if (packed)
+        return anvil_build_decimal_from_int(cg.ctx, target->data, packed, v.v, "packed");
     anvil_value_t *args[] = { cg_field(target), v.v, cg_i32(v.scale), cg_i32(options) };
     return rt_call(RT_SET_INT, args, 4);
 }

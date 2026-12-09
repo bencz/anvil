@@ -145,9 +145,10 @@ void anvil_dump_type(FILE *out, anvil_type_t *type)
             break;
 
         case ANVIL_TYPE_DECIMAL:
-            fprintf(out, "decimal.%s(%u,%u)",
-                    type->data.decimal.encoding == ANVIL_DECIMAL_PACKED
-                        ? "packed" : "zoned",
+            fprintf(out, "decimal.%s%s(%u,%u)",
+                    type->data.decimal.encoding == ANVIL_DECIMAL_PACKED ? "packed"
+                    : type->data.decimal.encoding == ANVIL_DECIMAL_ZONED ? "zoned" : "zoned_ascii",
+                    type->data.decimal.is_signed ? "" : ".unsigned",
                     type->data.decimal.precision,
                     type->data.decimal.scale);
             break;

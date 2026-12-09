@@ -129,6 +129,9 @@ build_coblib() {
         "$TARGET_CC" "${TARGET_CFLAGS[@]}" "${flags[@]}" -c "$SAMPLE/coblib/$source.c" -o "$OUT/coblib/$source.o" || return 1
         COBLIB_OBJECTS+=("$OUT/coblib/$source.o")
     done
+    # ANVIL's decimal routines (the decimal operations the compiler emits call them).
+    "$TARGET_CC" "${TARGET_CFLAGS[@]}" "${flags[@]}" -c "$ROOT/runtime/anvil_decimal.c" -o "$OUT/coblib/anvil_decimal.o" || return 1
+    COBLIB_OBJECTS+=("$OUT/coblib/anvil_decimal.o")
     if [ "$RUNTIME" = qemu ]; then
         for helper in mem rt; do
             "$CC" "${TARGET_CFLAGS[@]}" -O1 -w -ffreestanding -fno-builtin -fno-stack-protector \

@@ -227,12 +227,61 @@ static bool systemz_wide_call_helper(void *ctx, const char *name, const anvil_wi
            systemz_add_call(lower, name, ANVIL_MIR_NO_VREG, info->reg_class, info->size_bits, info->is_signed, result);
 }
 
+/* A call of a decimal run-time routine whose operands' types the decimal instructions take
+ * (systemz_decimal_inline): one ANVIL_MIR_OP_DECIMAL in its place, *done set; otherwise nothing, and the call
+ * stays.  The arguments are each operand's address and descriptor (a constant), then the integer of a conversion
+ * from one. */
+static bool systemz_lower_decimal(systemz_lower_t *lower, anvil_instr_t *instr, anvil_decimal_routine_t routine, bool *done)
+{
+    *done = false;
+    unsigned count = systemz_decimal_operand_count(routine);
+    bool takes_integer = routine == ANVIL_DECIMAL_FROM_INT;
+    anvil_decimal_operand_t operands[DECIMAL_MIR_OPERANDS];
+    if (!systemz_decimal_call_inline(instr, routine, lower->desc->has_64bit_gprs, operands))
+        return true;
+    anvil_mir_vreg_t uses[DECIMAL_MIR_OPERANDS + 1];
+    for (unsigned i = 0; i < count; i++)
+        if ((uses[i] = anvil_ir_lower_value(&lower->base, instr->operands[1 + 2 * i])) == ANVIL_MIR_NO_VREG)
+            return false;
+    if (takes_integer && (uses[count] = anvil_ir_lower_value(&lower->base, instr->operands[1 + 2 * count])) == ANVIL_MIR_NO_VREG)
+        return false;
+    anvil_mir_func_t *mir = lower->base.mir;
+    int slot = anvil_mir_add_frame_slot(mir, systemz_decimal_area_bytes, (uint32_t)lower->desc->stack_alignment);
+    int64_t imm = anvil_decimal_mir_imm(routine, operands, count);
+    anvil_type_t *type = instr->result->type;
+    *done = true;
+    if (!systemz_needs_pair(lower, type)) {
+        anvil_mir_vreg_t result = systemz_add_vreg_for_type(lower, type);
+        return slot >= 0 && result != ANVIL_MIR_NO_VREG && anvil_mir_add_decimal(mir, result, uses, count + takes_integer, imm, slot) &&
+               anvil_lower_vreg_put(&lower->base.values, instr->result, result);
+    }
+    /* A 64-bit integer of 9 digits at most (CVB's) in a register pair: the high word the low word's sign. */
+    anvil_wide_pair_t pair;
+    anvil_mir_vreg_t sign_bits = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, 32, true);
+    anvil_mir_vreg_t shift_uses[2];
+    if (slot < 0 || !anvil_wide_new(mir, false, &pair) || sign_bits == ANVIL_MIR_NO_VREG ||
+        !anvil_mir_add_decimal(mir, pair.lo, uses, count, imm, slot) || !anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, sign_bits, 31))
+        return false;
+    shift_uses[0] = pair.lo;
+    shift_uses[1] = sign_bits;
+    return anvil_mir_add_instr(mir, ANVIL_MIR_OP_SAR, pair.hi, shift_uses, 2) && anvil_lower_wide_put(&lower->base.pairs, instr->result, pair);
+}
+
 static bool systemz_lower_call(systemz_lower_t *lower, anvil_instr_t *instr)
 {
     if (instr->num_operands == 0)
         return false;
     if (instr->call_cc != ANVIL_CC_MVS)
         return false;
+    anvil_value_t *called = instr->operands[0];
+    anvil_decimal_routine_t routine = called->kind == ANVIL_VAL_FUNC ? anvil_decimal_routine_of(called->name) : ANVIL_DECIMAL_ROUTINES;
+    if (routine != ANVIL_DECIMAL_ROUTINES) {
+        bool done = false;
+        if (!systemz_lower_decimal(lower, instr, routine, &done))
+            return false;
+        if (done)
+            return true;
+    }
 
     size_t num_args = instr->num_operands - 1;
     anvil_mir_vreg_t *entries = num_args ? calloc(num_args * 2, sizeof(*entries)) : NULL;

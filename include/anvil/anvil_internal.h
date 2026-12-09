@@ -217,6 +217,7 @@ struct anvil_type {
             anvil_decimal_encoding_t encoding;
             unsigned precision;
             unsigned scale;
+            bool is_signed;
         } decimal;
 
         /* Function type */
@@ -485,6 +486,43 @@ static inline bool anvil_fp_format_is_ieee(anvil_fp_format_t format)
  * zero); false for a NaN, an infinity or a magnitude past the format's
  * exponent range. */
 bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits);
+
+/* The bytes of decimal literal `literal` (valid for `type`) as `type`
+ * stores it: type->size bytes into `out`. */
+bool anvil_decimal_constant_bytes(const anvil_type_t *type, const char *literal, unsigned char *out);
+
+/* A decimal type as the run-time routines and the decimal operations take
+ * it (doc/IR.md, "Decimal arithmetic"): precision in bits 0-7, scale in bits
+ * 8-15, the encoding in bits 16-23, bit 24 for a signed decimal. */
+enum {
+    ANVIL_DECIMAL_DESC_SCALE_SHIFT = 8,
+    ANVIL_DECIMAL_DESC_ENCODING_SHIFT = 16,
+    ANVIL_DECIMAL_DESC_FIELD_MASK = 0xFF,
+    ANVIL_DECIMAL_DESC_SIGNED = 1u << 24,
+    /* The most digits an operand of a decimal operation has (a packed field of 16 bytes), and of one converted to or
+     * from a 64-bit integer. */
+    ANVIL_DECIMAL_OPERATION_DIGITS = 31,
+    ANVIL_DECIMAL_INTEGER_DIGITS = 18
+};
+uint32_t anvil_decimal_descriptor(const anvil_type_t *type);
+
+/* The run-time routines of the decimal operations, which the builder calls
+ * (anvil_build_decimal_*) and a target with decimal instructions may do in
+ * them instead. */
+typedef enum {
+    ANVIL_DECIMAL_ADD,
+    ANVIL_DECIMAL_SUB,
+    ANVIL_DECIMAL_MUL,
+    ANVIL_DECIMAL_DIV,
+    ANVIL_DECIMAL_MOVE,
+    ANVIL_DECIMAL_COMPARE,
+    ANVIL_DECIMAL_TO_INT,
+    ANVIL_DECIMAL_FROM_INT,
+    ANVIL_DECIMAL_ROUTINES
+} anvil_decimal_routine_t;
+extern const char *const anvil_decimal_routine_names[ANVIL_DECIMAL_ROUTINES];
+/* The routine `name` names, or ANVIL_DECIMAL_ROUTINES for any other name. */
+anvil_decimal_routine_t anvil_decimal_routine_of(const char *name);
 
 /* Whether code must take `symbol`'s address from the global offset table
  * (and call it through the PLT) under the context's relocation model: in a
