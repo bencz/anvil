@@ -2,9 +2,9 @@
 
 coblib's terminal library: the screen a COBOL program shows with the SCREEN SECTION and the
 extended DISPLAY and ACCEPT (X/Open, COBOL 2002), the keys it reads, and the drivers that show the
-screen on a terminal, in a test's text or as plain text. Its design follows the terminal system
-of the xbase project (the screen model, the decoder of a terminal's keys, the VT and Dump
-drivers), rewritten in coblib's freestanding C: single-threaded, no allocation but
+screen on a terminal, on the Windows console, in a test's text or as plain text. Its design follows
+the terminal system of the xbase project (the screen model, the decoder of a terminal's keys, the
+VT, Console and Dump drivers), rewritten in coblib's freestanding C: single-threaded, no allocation but
 `cob_os_alloc`, no C library outside the `os_*.c` layers. The compiler emits its calls for the
 SCREEN SECTION and the extended DISPLAY and ACCEPT (MAPPING.md, "Screen section").
 
@@ -17,6 +17,7 @@ SCREEN SECTION and the extended DISPLAY and ACCEPT (MAPPING.md, "Screen section"
 | `term_keys.c` | the decoder of a device's bytes, the event queue, the wait for a key |
 | `term_driver.c` | which driver is in use, when it opens and ends, the device's I/O, the Dump and Stream drivers |
 | `term_vt.c` | the VT driver |
+| `term_console.c` | the Console driver (the Windows console) |
 | `term_cobol.c` | the COBOL screen runtime: layout, DISPLAY, ACCEPT, CRT STATUS |
 | `term_field.c` | fields: what a field shows of its FROM item, what is typed stored into its TO item, through coblib's MOVE |
 
@@ -29,9 +30,10 @@ SCREEN SECTION and the extended DISPLAY and ACCEPT (MAPPING.md, "Screen section"
    the same thing.
 2. **Keys and events** (`term_keys.c`): one queue of events, filled by decoding the driver's input
    while the program waits for a key.
-3. **Drivers** (`term_driver.c`, `term_vt.c`): the only code that does terminal I/O, through the
-   device's I/O functions (`cob_term_io`: the standard input and output by default, a test's
-   fake device with `cob_term_set_io`).
+3. **Drivers** (`term_driver.c`, `term_vt.c`, `term_console.c`): the only code that does terminal
+   I/O, through the device's I/O functions (`cob_term_io`: the standard input and output by
+   default, a test's fake device with `cob_term_set_io`) or a console of cells (`cob_os_console`:
+   the system's by default, a test's fake console with `cob_term_set_console`).
 4. **The COBOL runtime** (`term_cobol.c`, `term_field.c`): screen items laid out, displayed on
    the model, and entered field by field; the console's plain DISPLAY and ACCEPT while the screen
    holds the terminal.
@@ -98,11 +100,12 @@ even with a wait of 0 ms; it returns `COB_KEY_NONE` when no key came in time.
 ## Drivers
 
 `cob_screen_driver(kind)` chooses the driver (meant for a program option such as `-screen=`):
-`COB_SCREEN_DRIVER_VT`, `COB_SCREEN_DRIVER_DUMP`, `COB_SCREEN_DRIVER_STREAM`, or
-`COB_SCREEN_DRIVER_AUTO` (the default): VT when the standard input and output are a terminal,
-Stream otherwise. The driver opens when the screen is first used (a program that never uses the
-screen never touches the terminal); the VT driver falls back to Stream when the device is no
-terminal. The console's buffered output is written out before the driver opens and before each
+`COB_SCREEN_DRIVER_VT`, `COB_SCREEN_DRIVER_CONSOLE`, `COB_SCREEN_DRIVER_DUMP`,
+`COB_SCREEN_DRIVER_STREAM`, or `COB_SCREEN_DRIVER_AUTO` (the default): Console when the standard
+input and output are a console of cells (Windows), else VT when they are a terminal, Stream
+otherwise. The driver opens when the screen is first used (a program that never uses the screen
+never touches the terminal); the VT and Console drivers fall back to Stream when the device is
+not theirs (and AUTO's Console to VT first). The console's buffered output is written out before the driver opens and before each
 of its writes, so plain DISPLAY output and the screen keep their order. `cob_finish` ends the
 driver (also `STOP RUN`, and a run-time error before its report), and a later screen operation
 opens the driver chosen then. No environment variable is read.
@@ -138,6 +141,43 @@ WezTerm, foot, tmux, GNU screen, the Linux console, Windows Terminal through WSL
   CSI ?1002l CSI ?1000l CSI ?7h CSI 0 q CSI ?25h CSI ?1049l`, then the saved modes once the
   output has drained: at `cob_finish` (the generated main's end, `STOP RUN`) and before a run-time
   error's report, which then shows on the terminal's own screen.
+
+### Console
+
+The Windows console, through its own functions (`cob_os_console`, implemented by `os_windows.c`;
+the other layers have none): cells and input records, so it works on every Windows console,
+the old ones without xterm's sequences included. Its design is xbase's Console driver.
+
+* **Taking the console.** Its modes, cursor and what its window shows are saved; the input
+  reports keys, the mouse and the buffer's resizes, with Ctrl+C a key and quick edit off; the
+  window's top left is the screen's origin. There is no alternate screen: giving the console back
+  writes back the cells saved and puts the cursor where it was, as the VT driver's alternate
+  screen does.
+* **Drawing.** It keeps what the console shows (its front) and writes only what changed: in each
+  changed row the cells from the first that differs to the last, in one `WriteConsoleOutputW`.
+  The console's cells stay where they are when the model scrolls, so a scroll compares every row.
+  A cell holds one UTF-16 unit: a character past the Basic Multilingual Plane shows as U+FFFD, a
+  wide character fills its two cells (the leading and the trailing one,
+  `COMMON_LVB_LEADING_BYTE` and `COMMON_LVB_TRAILING_BYTE`), a combining mark is not shown; a
+  control character shows as DOS showed it (`cob_term_shown`).
+* **Colors.** The console's attribute is the PC's: the model's colors as they are; bold the bright
+  foreground, dim the plain one, blink the bright background (as the PC's text modes showed
+  them), reverse the two colors traded, underline `COMMON_LVB_UNDERSCORE`.
+* **The cursor.** Shown at the model's cursor as the VT driver shows it, a quarter of the cell
+  for the normal cursor and the whole cell for insertion; hidden otherwise.
+* **Keys.** Each key press as the decoder makes a terminal's bytes (Keys and events): the named
+  keys by their virtual-key codes with Shift, Alt and Ctrl; a control character as Ctrl with its
+  letter; a character with Alt as Alt with it, but AltGr's (Ctrl with the right Alt) as the
+  character; the others as themselves, repeated as the record counts; a character an Alt+keypad
+  entry makes; the halves of a surrogate pair joined.
+* **Mouse.** A button pressed or let go (each that changed since the last record), a move with a
+  button down, the wheel (away from the user: up).
+* **Size.** The window's size when it opens, before each wait for input and on a buffer resize
+  record; a new one resizes the model, queues `COB_KEY_RESIZE` and draws the screen anew.
+* **Bell.** BEL written to the console.
+* **Signals.** The console's events that end the program (Ctrl+Break, the window closed, the
+  session ending) give the console back, as the C run time's fatal signals do (The
+  operating-system layer).
 
 ### Dump
 
@@ -325,7 +365,10 @@ The four-digit codes of GnuCOBOL's `COB-CRT-STATUS` (`screenio.cpy`), and two of
 `cob_os_terminal_raw` (the modes saved into an opaque `cob_os_terminal_modes` and the input made
 raw, the erase character returned), `cob_os_terminal_restore`, `cob_os_terminal_size`,
 `cob_os_read_wait` (read once input is there, with a timeout), `cob_os_monotonic_ms`, and
-`cob_os_on_fatal_signal`: a function to run when a signal ends the program.
+`cob_os_on_fatal_signal`: a function to run when a signal ends the program; and for the Console
+driver `cob_os_console_device`, the system's console of cells (`cob_os_console`: taken and given
+back, its size, input records read with a timeout, cells written, the cursor, the bell), NULL in
+the layers of systems without one.
 
 * `os_posix.c`: `isatty`, `tcgetattr`, `tcsetattr` (`TCSADRAIN`), `ioctl(TIOCGWINSZ)`, `poll`,
   `read`, `clock_gettime(CLOCK_MONOTONIC)`; `sigaction` for SIGHUP, SIGINT, SIGQUIT, SIGTERM,
@@ -337,6 +380,17 @@ raw, the erase character returned), `cob_os_terminal_restore`, `cob_os_terminal_
   program inherited ignored stays ignored. The VT driver installs the handler before it makes the
   terminal raw and removes it after it puts the modes back, so a signal at any time leaves the
   terminal as it found it.
+* `os_windows.c`: the console's modes (`GetConsoleMode`, `SetConsoleMode`), for the VT driver
+  with `ENABLE_VIRTUAL_TERMINAL_INPUT` (keys as xterm's sequences, read from the key records'
+  characters) and `ENABLE_VIRTUAL_TERMINAL_PROCESSING` (Windows 10 on; a console without them is
+  no VT terminal), the window's size (`GetConsoleScreenBufferInfo`), a pipe looked at with
+  `PeekNamedPipe` while it waits, `GetTickCount64`; the Console driver's console
+  (`ReadConsoleInputW`, `WriteConsoleOutputW`, `ReadConsoleOutputW`, `SetConsoleCursorInfo`,
+  `SetConsoleCursorPosition`). The fatal signals are the C run time's (`signal` for SIGINT,
+  SIGTERM, SIGABRT, and SIGSEGV, SIGFPE and SIGILL, which MinGW-w64's run time raises for a fault
+  the program does not handle), chained as `os_posix.c` chains them, and the console's events that
+  end the program (`SetConsoleCtrlHandler`), which a thread of the system's reports: the handler
+  runs once, by whichever comes first.
 * `os_linux.c`: `ioctl` (`TCGETS`, `TCSETSW`, `TIOCGWINSZ`), `ppoll` (AArch64 has no `poll`; the
   signal set is NULL, so its size argument is not read), `read`, `clock_gettime(CLOCK_MONOTONIC)`.
   The kernel's `struct termios` and ioctl numbers are asm-generic's on AArch64 and s390x and
@@ -344,7 +398,12 @@ raw, the erase character returned), `cob_os_terminal_restore`, `cob_os_terminal_
   and `VMIN` 5, `VTIME` 7, and ioctl numbers that encode the size (`0x402c7413`, `0x802c7415`,
   `0x40087468`). The system-call numbers, the structures' layouts and every constant were checked
   against the kernel's uapi headers of each target (`asm/unistd.h`, `asm/termbits.h`,
-  `asm/ioctls.h`, `asm/termios.h`, `asm/poll.h`).
+  `asm/ioctls.h`, `asm/termios.h`, `asm/poll.h`). The same signals as the hosted layer, through
+  `rt_sigaction` with the kernel's `struct sigaction` (handler, flags, restorer, a 64-signal mask in
+  longs: signal n at bit n - 1 from the first long, so two words on 32-bit PowerPC) and no restorer
+  (the kernel returns through its own trampoline): the handler runs, the action the signal had is
+  put back, and the signal is sent again (`kill` to `getpid`) and unblocked (`rt_sigprocmask`), so
+  it acts at once. The signal numbers are the same on AArch64, PowerPC and s390x.
 
 ## Tests
 
@@ -360,6 +419,13 @@ left as they are, CURSOR IS, every CRT STATUS class, a timeout and a resize; pla
 ACCEPT through the screen; the
 VT driver's exact bytes for a known screen, a one-cell change, held updates, a whole-screen scroll,
 a new size and the bell, and the modes given back; and the operating-system functions on a file.
+The Console driver runs against a fake console of cells and input records (`cob_term_set_console`),
+on every target: the cells written whole, then only those that change, the attributes, wide
+characters, the cursor, a scroll, the keys with their modifiers, the mouse, a resize, the bell
+and the console given back. `tests/unit/fatal_signal.c` waits until `tests/run_tests.sh` ends it
+with SIGTERM from outside, on every target that runs, hosted and freestanding but Windows (Wine
+turns no signal from outside into the console's events): its handler must run and the signal end
+it.
 
 ## The console on the screen
 
@@ -375,12 +441,9 @@ so the two never lose each other's keys. DISPLAY UPON SYSERR still writes to the
 
 ## Not done yet
 
-* **Windows Console**: a driver over the console's own functions (input records, cells), planned
-  as in xbase.
-* Signals: the hosted layer gives the terminal back when a signal ends the program; the
-  freestanding layer (`os_linux.c`) installs no handler, so there such a signal leaves the
-  terminal raw on the alternate screen. SIGTSTP and SIGCONT (Ctrl+Z is a key while the screen is
-  taken) are not handled, and Ctrl+C is a key from the first screen operation until the end, so a
+* The Console driver shows no combining mark and no character past the Basic Multilingual Plane
+  (a console cell holds one UTF-16 unit).
+* Signals: SIGTSTP and SIGCONT (Ctrl+Z is a key while the screen is taken) are not handled, and Ctrl+C is a key from the first screen operation until the end, so a
   program that computes cannot be interrupted from the keyboard meanwhile.
 * A plain DISPLAY's UTF-8 character split between two DISPLAY operands shows as U+FFFD.
 * Escape followed by a character past ASCII is that character, not Alt with it; Escape followed by

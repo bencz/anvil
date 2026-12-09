@@ -759,6 +759,73 @@ anvil_fp_format_t anvil_ctx_get_fp_format(anvil_ctx_t *ctx)
     return ctx->fp_format;
 }
 
+/* HFP: sign, an excess-64 base-16 exponent and a fraction 0.F of 24 or 56
+ * bits.  The magnitude is brought into [1/16, 1) by powers of 16 (exact);
+ * scaled by 2^bits its integer part is exact in a double (2^56 times a
+ * double of at least 1/16 is an integer), and what remains decides the
+ * rounding. */
+bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits)
+{
+    enum { HFP_BIAS = 64, HFP_EXPONENT_MAX = 127, HFP_SHORT_FRACTION = 24, HFP_LONG_FRACTION = 56, HEX_DIGIT_BITS = 4 };
+    unsigned fraction_bits = size == 4 ? HFP_SHORT_FRACTION : HFP_LONG_FRACTION;
+    if (value == 0.0) {
+        *bits = 0;
+        return true;
+    }
+    if (value != value || value - value != 0.0)
+        return false;
+    uint64_t sign = value < 0;
+    double magnitude = value < 0 ? -value : value;
+    int exponent = HFP_BIAS;
+    while (magnitude >= 1.0) {
+        magnitude /= 16.0;
+        exponent++;
+    }
+    while (magnitude < 1.0 / 16.0) {
+        magnitude *= 16.0;
+        exponent--;
+    }
+    double scaled = magnitude * (double)(UINT64_C(1) << fraction_bits);
+    uint64_t fraction = (uint64_t)scaled;
+    if (scaled - (double)fraction >= 0.5)
+        fraction++;
+    if (fraction >> fraction_bits) {
+        fraction >>= HEX_DIGIT_BITS;
+        exponent++;
+    }
+    if (exponent < 0 || exponent > HFP_EXPONENT_MAX)
+        return false;
+    *bits = (sign << (size * 8 - 1)) | ((uint64_t)exponent << fraction_bits) | fraction;
+    return true;
+}
+
+anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size, unsigned char *out)
+{
+    if (!ctx || !out || (size != 4 && size != 8))
+        return ANVIL_ERR_INVALID_ARG;
+    if (!ctx->target_configured) {
+        anvil_set_error(ctx, ANVIL_ERR_NO_TARGET, "Select a target before encoding a floating-point number");
+        return ANVIL_ERR_NO_TARGET;
+    }
+    uint64_t bits;
+    if (anvil_fp_format_is_ieee(ctx->fp_format)) {
+        if (size == 4) {
+            float single = (float)value;
+            uint32_t word;
+            memcpy(&word, &single, sizeof word);
+            bits = word;
+        } else
+            memcpy(&bits, &value, sizeof bits);
+    } else if (!anvil_fp_hfp_bits(value, size, &bits)) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "%g has no hexadecimal floating-point form", value);
+        return ANVIL_ERR_INVALID_ARG;
+    }
+    bool big = arch_info_table[ctx->arch].endian == ANVIL_ENDIAN_BIG;
+    for (size_t i = 0; i < size; i++)
+        out[i] = (unsigned char)(bits >> (8 * (big ? size - 1 - i : i)));
+    return ANVIL_OK;
+}
+
 const anvil_arch_info_t *anvil_ctx_get_arch_info(anvil_ctx_t *ctx)
 {
     if (!ctx || !ctx->target_configured) return NULL;

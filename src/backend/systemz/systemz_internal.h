@@ -228,8 +228,6 @@ void systemz_uppercase(char *dest, const char *src, size_t max_len);
 void systemz_symbol_name(char *dest, size_t max_len, const char *src);
 bool systemz_symbol_is_renamed(const char *src);
 void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const char *src);
-/* IBM hexadecimal floating point encoding of `value` in 4 or 8 bytes. */
-bool systemz_hfp_bits(double value, size_t size, uint64_t *bits);
 /* Reloads and recomputed values that spill materialization may place among
  * a call's stack arguments. */
 bool systemz_is_call_preparation(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *instr);

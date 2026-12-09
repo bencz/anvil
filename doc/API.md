@@ -248,6 +248,23 @@ Gets the current floating-point format.
 
 **Returns:** Current FP format.
 
+### anvil_ctx_encode_float
+
+```c
+anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size, unsigned char *out);
+```
+
+Writes `value` as a floating-point number of `size` bytes (4 or 8) in the target's format and byte
+order, for a front end that lays out data images itself (initial values of records, tables). Under
+`ANVIL_FP_IEEE754` and `ANVIL_FP_HFP_IEEE` it is IEEE 754 binary32 (`value` rounded to it) or binary64;
+under `ANVIL_FP_HFP` it is IBM hexadecimal floating point, short (a 24-bit fraction) or long (56 bits),
+rounded to nearest from `value` once, ties away from zero: the same encoder gives the HLASM printer
+the images of f32 and f64 constants and data.
+
+**Returns:** `ANVIL_OK`; `ANVIL_ERR_INVALID_ARG` for another size or a value the format cannot hold (HFP has
+no infinity or NaN, and its magnitudes run from about 5.4e-79 to 7.2e75); `ANVIL_ERR_NO_TARGET` before a
+target is selected.
+
 ## CPU Model API
 
 The CPU model system allows target-specific code generation by specifying the exact processor model. Each CPU model has a set of features (instruction set extensions) that can be queried and used to generate optimized code.

@@ -473,6 +473,19 @@ static inline int anvil_align_int(int value, int align)
     return align > 1 ? (value + align - 1) & ~(align - 1) : value;
 }
 
+/* Whether f32 and f64 are IEEE 754 under `format` (ANVIL_FP_HFP_IEEE
+ * offers both and uses IEEE), not IBM hexadecimal floating point. */
+static inline bool anvil_fp_format_is_ieee(anvil_fp_format_t format)
+{
+    return format == ANVIL_FP_IEEE754 || format == ANVIL_FP_HFP_IEEE;
+}
+
+/* `value` as IBM hexadecimal floating point of `size` bytes (4: short, a
+ * 24-bit fraction; 8: long, 56 bits), rounded to nearest (ties away from
+ * zero); false for a NaN, an infinity or a magnitude past the format's
+ * exponent range. */
+bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits);
+
 /* Whether code must take `symbol`'s address from the global offset table
  * (and call it through the PLT) under the context's relocation model: in a
  * shared object every symbol another module could preempt (not internal),

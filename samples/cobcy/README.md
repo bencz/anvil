@@ -28,7 +28,7 @@ Requires a C11 compiler. From this directory:
 ```sh
 make            # ./cobcy and build/libcob.a (coblib for the host); builds libanvil first
 make test       # coblib unit checks and the execution corpus on the host
-make test-cross # the corpus on i386, ARM64, ppc32, ppc64 and ppc64le (qemu-user) and the mainframe targets
+make test-cross # the corpus on i386, Windows x64 (Wine), ARM64, ppc32, ppc64 and ppc64le (qemu-user) and the mainframe targets
 make test-all   # both
 make clean
 ```
@@ -42,17 +42,19 @@ From the repository root, `make cobcy`, `make test-cobcy` and `make test-cobcy-c
 cc -o hello hello.s build/libcob.a && ./hello
 ./cobcy -arch=ppc64 -O2 -o hello.s hello.cob       # another target
 ./cobcy -arch=zarch -o hello.asm hello.cob         # HLASM for z/Architecture
+./cobcy -arch=x86_64_windows -o hello.s hello.cob  # Windows x64 (link with coblib built with os_windows.c)
 ./cobcy -no-main -o sub.s sub.cob                  # a subprogram linked with its callers
 ```
 
-Options: `-o file`, `-arch=` (`x86_64`, `x86`, `arm64`, `ppc32`, `ppc64`, `ppc64le`, `s370`,
-`s370_xa`, `s390`, `zarch`; the host by default), `-mcpu=` (a CPU model of that target), `-O0` to
+Options: `-o file`, `-arch=` (`x86_64`, `x86_64_windows`, `x86`, `arm64`, `ppc32`, `ppc64`, `ppc64le`,
+`s370`, `s370_xa`, `s390`, `zarch`; the host by default), `-mcpu=` (a CPU model of that target), `-O0` to
 `-O3`, `-fixed` and `-free` (the source format; by default chosen per file, see MAPPING.md, "Source
 format"), `-I dir` (a directory COPY searches), `-no-main` (no `main`: the programs are only called),
 `-fdebugging-line` (compile the debugging lines), `-print-spool=file` and `-print-command=cmd`
 (where PRINTER output goes, and the command run on it when it closes; `/tmp/cobol.prn` and `lpr -h`
-by default, an empty command keeps the spool), `-screen=vt|dump|stream|auto` (the screen's driver;
-auto, the default, takes the terminal when there is one), and `-dump-ir` (the ANVIL IR on standard
+by default, on Windows `cobol.prn` and none; an empty command keeps the spool),
+`-screen=vt|console|dump|stream|auto` (the screen's driver; auto, the default, takes the Windows
+console or the terminal when there is one), and `-dump-ir` (the ANVIL IR on standard
 error).
 
 The first program of a source file is the main program unless `-no-main` is given; every outermost
@@ -61,7 +63,7 @@ than letters and digits as `_`: `SUB-PROG` is `sub_prog`), which C code can call
 
 For a target the host cannot link for, build coblib for it as `tests/run_tests.sh` does (see
 RUNTIME.md, "Building"): freestanding with `coblib/os_linux.c` for Linux targets without a C
-library.
+library, with `coblib/os_windows.c` and MinGW-w64 for Windows.
 
 ## Layout
 
@@ -92,8 +94,9 @@ directory (with a copy of `input/`), the expected transcript (`expected`: standa
 error, and `[exit N]` after each program) and the files they must leave (`files/`, compared byte
 for byte, so they also check that binary and packed data are the same on every target). Optional
 `<program>.stdin` files feed ACCEPT (and the screen's keys), `<program>.flags` gives the compiler
-more options (`-screen=dump`), an empty `<program>.ieee` marks a program with COMP-1 or COMP-2 items, which
-the targets of hexadecimal floating point only (s390, s370, s370_xa) must reject, `helper.c` holds C functions a CALL test calls,
+more options (`-screen=dump`), `<program>.hfp` lists the images (in hexadecimal) of COMP-1 and COMP-2 VALUE
+clauses the program's records must hold on the targets of hexadecimal floating point (s390, s370, s370_xa),
+`expected.<arch>` replaces `expected` where a target's system differs, `helper.c` holds C functions a CALL test calls,
 `modules/*.cob` are programs compiled separately with `-no-main` and linked into every program of
 the test, and `*.cpy` files are copybooks. The expected outputs of the programs inherited from the
 C-generating version (`test00` to `test13`, `prog14` to `prog428`) were that version's outputs and
@@ -103,12 +106,13 @@ must be rejected, each with the diagnostic its `* expect:` line names.
 
 `tests/run_tests.sh [--arch=ARCH] [--opt=-O2 | --all-opts] [test ...]` compiles each program for
 the target, links it with coblib built for the target and runs it: on the host for x86-64 and
-i386, under qemu-user for ARM64 and PowerPC (static, freestanding programs), and not at all for
+i386, under Wine for Windows x64 (built with MinGW-w64), under qemu-user for ARM64 and PowerPC
+(static, freestanding programs), and not at all for
 the mainframe targets, whose HLASM cannot be assembled here (their programs are compiled, and
 the coblib checks run on s390x Linux under qemu for zarch).
 
-At every optimization level the corpus passes on x86-64, i386, ARM64, ppc32, ppc64, ppc64le and
-compiles for zarch, s390, s370 and s370_xa. `tests/known_failures` lists the runs open ANVIL
+At every optimization level the corpus passes on x86-64, i386, Windows x64, ARM64, ppc32, ppc64,
+ppc64le and compiles for zarch, s390, s370 and s370_xa. `tests/known_failures` lists the runs open ANVIL
 defects make fail (none now; see MAPPING.md, "ANVIL limitations met").
 
 The NIST COBOL-85 test suite (CCVS85, `newcob.val`) is not part of the repository; MAPPING.md,

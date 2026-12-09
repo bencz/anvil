@@ -78,7 +78,7 @@ void data_program_storage(program *prog)
             record->storage = record->redefines->storage;
             continue;
         }
-        unsigned char *image = record_image(record, cg.big_endian);
+        unsigned char *image = record_image(record, cg.ctx);
         record->storage = storage_global(prog, record, image);
         free(image);
     }
@@ -89,7 +89,7 @@ void cg_initial_image(data_item *record, anvil_value_t *storage)
     /* The whole storage: a larger REDEFINES extends it past the record, its tail zeros as in storage_global. */
     int size = storage_size(record);
     unsigned char *image = xcalloc((size_t)size + 1, 1);
-    unsigned char *own = record_image(record, cg.big_endian);
+    unsigned char *own = record_image(record, cg.ctx);
     memcpy(image, own, (size_t)record->size);
     free(own);
     anvil_value_t *initial = cg_bytes(image, (size_t)size, false);

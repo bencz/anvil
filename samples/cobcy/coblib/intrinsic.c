@@ -399,6 +399,9 @@ static cob_field *present_value(int32_t count, cob_field **arguments)
     double factor = 1, sum = 0;
     for (int32_t i = 1; i < count; i++) {
         factor *= 1 + rate;
+        /* A rate of -1 has no present value (a division by zero). */
+        if (factor == 0)
+            return double_result(0);
         sum += argument_double(arguments[i]) / factor;
     }
     return double_result(sum);
@@ -432,7 +435,10 @@ cob_field *cob_function(int32_t function, int32_t count, cob_field **arguments)
         double rate = argument_double(arguments[0]), periods = argument_double(arguments[1]);
         if (rate == 0)
             return double_result(periods == 0 ? 0 : 1 / periods);
-        return double_result(rate / (1 - cob_math_pow(1 + rate, -periods)));
+        double power;
+        if (!cob_math_pow(1 + rate, -periods, &power) || power == 1)
+            return double_result(0);
+        return double_result(rate / (1 - power));
     }
     case COB_FN_ASIN:
         return double_result(arcsine(argument_double(arguments[0])));
@@ -469,10 +475,14 @@ cob_field *cob_function(int32_t function, int32_t count, cob_field **arguments)
     }
     case COB_FN_E:
         return constant("2.7182818284590452353602874713526625");
-    case COB_FN_EXP:
-        return double_result(cob_math_exp(argument_double(arguments[0])));
-    case COB_FN_EXP10:
-        return double_result(cob_math_pow(10, argument_double(arguments[0])));
+    case COB_FN_EXP: {
+        double power;
+        return double_result(cob_math_exp(argument_double(arguments[0]), &power) ? power : 0);
+    }
+    case COB_FN_EXP10: {
+        double power;
+        return double_result(cob_math_pow(10, argument_double(arguments[0]), &power) ? power : 0);
+    }
     case COB_FN_FACTORIAL:
         return factorial(argument_int(arguments[0]));
     case COB_FN_FRACTION_PART: {

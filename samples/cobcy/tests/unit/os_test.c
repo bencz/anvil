@@ -1,8 +1,9 @@
 /* coblib unit checks of the operating-system layer: the memory of the
  * freestanding layer filled to its last byte and given back in any order,
- * files past 2 GiB and their offsets, and (hosted only: the freestanding
- * layer handles no signal) the signal handler run before a handler the
- * program had installed. */
+ * files past 2 GiB and their offsets, and (hosted only: a freestanding
+ * program has no C library to install a handler of its own) the signal
+ * handler run before a handler the program had installed.  fatal_signal.c
+ * checks the handler of both layers with a signal from outside. */
 #include "../../coblib/cob_internal.h"
 
 #if __STDC_HOSTED__

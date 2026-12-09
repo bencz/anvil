@@ -1,8 +1,9 @@
 /* Unit checks of coblib's screen runtime (docs/SCREEN.md): the model, the
- * key decoder, the Dump, Stream and VT drivers and the COBOL DISPLAY and
- * ACCEPT, through the API with scripted input and captured output (a fake
- * device installed with cob_term_set_io).  It reports through coblib's own
- * console, so the same program runs hosted and freestanding. */
+ * key decoder, the Dump, Stream, VT and Console drivers and the COBOL
+ * DISPLAY and ACCEPT, through the API with scripted input and captured
+ * output (a fake device installed with cob_term_set_io, a fake console with
+ * cob_term_set_console).  It reports through coblib's own console, so the
+ * same program runs hosted and freestanding. */
 #include "../../coblib/term.h"
 #include "../../coblib/cob_screen.h"
 
@@ -187,6 +188,124 @@ static int fake_size(void *context, int32_t *rows, int32_t *columns)
 
 static const cob_term_io fake_io = { fake_read, capture, fake_is_terminal, fake_raw, fake_restore, fake_size, NULL };
 
+/* The fake console of cells: whether there is one, its size, its cells and
+ * cursor as the driver set them, the cells each write covered, and input
+ * records (a kind of 0 is a wait that times out; after the last, an error). */
+enum { CONSOLE_ROWS = 4, CONSOLE_COLUMNS = 8, CONSOLE_LOG = 256 };
+
+static struct {
+    bool present;
+    bool taken;
+    int open_calls;
+    int close_calls;
+    bool handled_at_open;
+    bool handled_at_close;
+    int32_t rows;
+    int32_t columns;
+    uint16_t chars[CONSOLE_ROWS][CONSOLE_COLUMNS];
+    uint16_t attrs[CONSOLE_ROWS][CONSOLE_COLUMNS];
+    char log[CONSOLE_LOG];
+    size_t log_length;
+    int32_t cursor_row;
+    int32_t cursor_column;
+    int32_t cursor_size;
+    int bells;
+    const cob_os_console_event *records;
+    int record_count;
+    int next_record;
+} screen;
+
+static int screen_open(void *context)
+{
+    (void)context;
+    screen.open_calls++;
+    screen.handled_at_open = fatal_handler_installed();
+    screen.taken = screen.present;
+    return screen.present ? 0 : -1;
+}
+
+static void screen_close(void *context)
+{
+    (void)context;
+    screen.close_calls++;
+    screen.handled_at_close = fatal_handler_installed();
+    screen.taken = false;
+}
+
+static int screen_size(void *context, int32_t *rows, int32_t *columns)
+{
+    (void)context;
+    if (!screen.present)
+        return -1;
+    *rows = screen.rows;
+    *columns = screen.columns;
+    return 0;
+}
+
+static int64_t screen_read(void *context, cob_os_console_event *events, size_t count, int32_t milliseconds)
+{
+    (void)context;
+    (void)milliseconds;
+    if (screen.next_record >= screen.record_count)
+        return -1;
+    if (screen.records[screen.next_record].kind == 0) {
+        screen.next_record++;
+        return 0;
+    }
+    size_t made = 0;
+    while (made < count && screen.next_record < screen.record_count && screen.records[screen.next_record].kind != 0)
+        events[made++] = screen.records[screen.next_record++];
+    return (int64_t)made;
+}
+
+static void log_number(int64_t value)
+{
+    char digits[COB_INTEGER_TEXT];
+    size_t length = cob_integer_text(value, digits);
+    for (size_t i = 0; i < length && screen.log_length < CONSOLE_LOG; i++)
+        screen.log[screen.log_length++] = digits[i];
+}
+
+static void log_char(char c)
+{
+    if (screen.log_length < CONSOLE_LOG)
+        screen.log[screen.log_length++] = c;
+}
+
+/* Each write logged as "row,column+count;". */
+static void screen_cells(void *context, int32_t row, int32_t column, const uint16_t *chars, const uint16_t *attrs, int32_t count)
+{
+    (void)context;
+    check(screen.taken, "cells written only while the console is taken");
+    log_number(row);
+    log_char(',');
+    log_number(column);
+    log_char('+');
+    log_number(count);
+    log_char(';');
+    for (int32_t i = 0; i < count; i++)
+        if (row >= 0 && row < CONSOLE_ROWS && column + i >= 0 && column + i < CONSOLE_COLUMNS) {
+            screen.chars[row][column + i] = chars[i];
+            screen.attrs[row][column + i] = attrs[i];
+        }
+}
+
+static void screen_cursor(void *context, int32_t row, int32_t column, int32_t size)
+{
+    (void)context;
+    screen.cursor_row = row;
+    screen.cursor_column = column;
+    screen.cursor_size = size;
+}
+
+static void screen_bell(void *context)
+{
+    (void)context;
+    screen.bells++;
+}
+
+static const cob_os_console fake_console = { screen_open, screen_close, screen_size, screen_read, screen_cells, screen_cursor, screen_bell, NULL };
+
 /* A fresh start: the driver ended, the model and the queue as at the
  * program's start, the fake device with `segments` as its input. */
 static void start(int32_t driver, const segment *segments, int count)
@@ -205,6 +324,8 @@ static void start(int32_t driver, const segment *segments, int count)
     fake.raw_calls = 0;
     fake.restore_calls = 0;
     cob_term_set_io(&fake_io);
+    cob_fill(&screen, 0, sizeof screen);
+    cob_term_set_console(&fake_console);
     cob_screen_driver(driver);
 }
 
@@ -900,6 +1021,113 @@ static void test_vt_driver(void)
     check(cob_term_driver_in_use() != &cob_term_vt_driver, "no terminal: the Stream driver instead");
 }
 
+/* The Console driver on a console of cells: the whole screen written at
+ * first, then only the cells that change; the attributes as the console's;
+ * a wide character in two cells; the cursor; the console's input records as
+ * keys, the mouse and a resize; the console given back at the end. */
+static void test_console_driver(void)
+{
+    static const cob_os_console_event records[] = {
+        { COB_OS_CONSOLE_KEY, 'X', 'x', 1, 0, 0, 0, 0, 0 },
+        { COB_OS_CONSOLE_KEY, 0x26, 0, 1, 0, 0, 0, 0, 0x10 },
+        { COB_OS_CONSOLE_KEY, 0x74, 0, 1, 0, 0, 0, 0, 0 },
+        { COB_OS_CONSOLE_KEY, 'A', 1, 1, 0, 0, 0, 0, 0x08 },
+        { COB_OS_CONSOLE_KEY, 'X', 'x', 1, 0, 0, 0, 0, 0x02 },
+        { COB_OS_CONSOLE_KEY, 'Q', '@', 1, 0, 0, 0, 0, 0x01 | 0x08 },
+        { COB_OS_CONSOLE_KEY, 0x0D, '\r', 1, 0, 0, 0, 0, 0 },
+        { COB_OS_CONSOLE_KEY, 0x09, '\t', 1, 0, 0, 0, 0, 0x10 },
+        { COB_OS_CONSOLE_KEY, 0x08, 0x08, 1, 0, 0, 0, 0, 0 },
+        { COB_OS_CONSOLE_KEY, 0x10, 0, 1, 0, 0, 0, 0, 0x10 },
+        { COB_OS_CONSOLE_KEY, 'Z', 'z', 2, 0, 0, 0, 0, 0 },
+        { COB_OS_CONSOLE_KEY, 0, 0x1F600, 1, 0, 0, 0, 0, 0 },
+        { 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        { COB_OS_CONSOLE_MOUSE, 0, 0, 0, 1, 2, 0x1, 0, 0 },
+        { COB_OS_CONSOLE_MOUSE, 0, 0, 0, 1, 3, 0x1, 0x1, 0 },
+        { COB_OS_CONSOLE_MOUSE, 0, 0, 0, 1, 3, 0, 0, 0 },
+        { COB_OS_CONSOLE_MOUSE, 0, 0, 0, 2, 4, 0x00780000u, 0x4, 0 },
+        { COB_OS_CONSOLE_MOUSE, 0, 0, 0, 2, 4, 0, 0x1, 0 },
+        { COB_OS_CONSOLE_SIZE, 0, 0, 0, 0, 0, 0, 0, 0 },
+    };
+    start(COB_SCREEN_DRIVER_AUTO, NULL, 0);
+    screen.present = true;
+    screen.rows = 3;
+    screen.columns = 6;
+    screen.records = records;
+    screen.record_count = (int)(sizeof records / sizeof records[0]);
+    cob_term_open();
+    check(cob_term_driver_in_use() == &cob_term_console_driver, "the Console driver on a console, chosen first");
+    check(screen.open_calls == 1 && screen.handled_at_open, "the console taken, the signal handler installed before");
+    int32_t rows;
+    int32_t columns;
+    cob_term_size(&rows, &columns);
+    check(rows == 3 && columns == 6, "the model takes the console's size");
+    cob_term_write(0, 0, "Hi", 2, 0x1E);
+    cob_term_write(1, 2, "\xE4\xB8\xAD" "a", 4, COB_ATTR_STANDARD | COB_ATTR_BOLD | COB_ATTR_UNDERLINE);
+    cob_term_write(2, 0, "r", 1, 0x1E | COB_ATTR_REVERSE);
+    cob_term_write(2, 1, "b", 1, COB_ATTR_STANDARD | COB_ATTR_BLINK);
+    cob_term_write(2, 2, "d", 1, 0x0F | COB_ATTR_DIM);
+    cob_term_write(2, 3, "\x01", 1, COB_ATTR_STANDARD);
+    cob_term_set_cursor(2, 1);
+    cob_term_refresh(false);
+    check_text(screen.log, screen.log_length, "0,0+6;1,0+6;2,0+6;", "the screen written whole, a row at a time");
+    check(screen.chars[0][0] == 'H' && screen.chars[0][1] == 'i' && screen.chars[0][2] == ' ' && screen.attrs[0][0] == 0x1E &&
+              screen.attrs[0][5] == COB_ATTR_STANDARD,
+          "text and colors in the console's order");
+    check(screen.chars[1][2] == 0x4E2D && screen.chars[1][3] == 0x4E2D && screen.attrs[1][2] == (0x0F | 0x8000 | 0x0100) &&
+              screen.attrs[1][3] == (0x0F | 0x8000 | 0x0200) && screen.chars[1][4] == 'a' && screen.attrs[1][4] == (0x0F | 0x8000),
+          "a wide character in its leading and trailing cells; bold bright, underline the console's");
+    check(screen.attrs[2][0] == 0xE1 && screen.attrs[2][1] == 0x87 && screen.attrs[2][2] == 0x07 && screen.chars[2][3] == 0x263A,
+          "reverse trades the colors, blink is the bright background, dim the plain foreground; a control as DOS showed it");
+    check(screen.cursor_row == 2 && screen.cursor_column == 1 && screen.cursor_size == 25, "the cursor, a quarter of the cell");
+    screen.log_length = 0;
+    cob_term_put(0, 1, 'o', 0x1E);
+    cob_term_cursor_shape(COB_CURSOR_INSERT);
+    cob_term_refresh(false);
+    check_text(screen.log, screen.log_length, "0,1+1;", "one cell changed, one cell written");
+    check(screen.chars[0][1] == 'o' && screen.cursor_size == 100, "the cell, and the insertion cursor a whole cell");
+    screen.log_length = 0;
+    cob_term_refresh(true);
+    check_text(screen.log, screen.log_length, "", "nothing changed: nothing written");
+    cob_term_scroll(0, 0, 2, 5, 1, 0, COB_ATTR_STANDARD);
+    cob_term_cursor_shape(COB_CURSOR_HIDDEN);
+    cob_term_refresh(false);
+    check_text(screen.log, screen.log_length, "0,0+5;1,0+5;2,0+4;", "a scroll: the cells that differ written");
+    check(screen.chars[0][3] == 0x4E2D && screen.chars[1][1] == 'b' && screen.chars[2][0] == ' ' && screen.cursor_size == 0,
+          "the rows moved up, the last blank, the cursor hidden");
+    cob_term_event event;
+    static const int32_t keys[] = {
+        'x', COB_KEY_UP | COB_KEY_SHIFT, COB_KEY_F1 + 4, COB_KEY_CTRL | 'a', COB_KEY_ALT | 'x', '@', COB_KEY_ENTER,
+        COB_KEY_TAB | COB_KEY_SHIFT, COB_KEY_BACKSPACE, 'z', 'z', 0x1F600,
+    };
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++)
+        if (cob_term_wait(-1, &event) != keys[i]) {
+            check(false, "the console's keys as the decoder of a terminal's bytes makes them");
+            break;
+        }
+    check(cob_term_wait(0, &event) == COB_KEY_NONE, "no record in time");
+    check(cob_term_wait(-1, &event) == COB_KEY_MOUSE && event.button == COB_MOUSE_LEFT && event.action == COB_MOUSE_PRESS &&
+              event.row == 1 && event.column == 2,
+          "a click");
+    check(cob_term_wait(-1, &event) == COB_KEY_MOUSE && event.action == COB_MOUSE_MOVE && event.column == 3, "a drag");
+    check(cob_term_wait(-1, &event) == COB_KEY_MOUSE && event.action == COB_MOUSE_RELEASE && event.button == COB_MOUSE_LEFT,
+          "the button let go");
+    check(cob_term_wait(-1, &event) == COB_KEY_MOUSE && event.button == COB_MOUSE_WHEEL_UP, "the wheel turned away");
+    screen.rows = 2;
+    screen.columns = 4;
+    check(cob_term_wait(-1, &event) == COB_KEY_RESIZE, "the console's new size");
+    cob_term_size(&rows, &columns);
+    check(rows == 2 && columns == 4, "the model takes it");
+    check(cob_term_wait(-1, &event) == COB_KEY_ENDED, "an error reading the console ends the input");
+    cob_term_bell();
+    check(screen.bells == 1, "the bell");
+    cob_finish();
+    check(screen.close_calls == 1 && screen.handled_at_close, "the console given back, the signal handler still there");
+    start(COB_SCREEN_DRIVER_CONSOLE, NULL, 0);
+    cob_term_open();
+    check(screen.open_calls == 1 && cob_term_driver_in_use() != &cob_term_console_driver, "no console: the Stream driver instead");
+    cob_term_end();
+}
+
 static void test_os_terminal(void)
 {
     int32_t rows;
@@ -1042,6 +1270,7 @@ int main(void)
     test_cursor_and_resize();
     test_console_on_screen();
     test_vt_driver();
+    test_console_driver();
     test_os_terminal();
     test_size_unopened();
     test_console_line_wraps();
@@ -1049,6 +1278,7 @@ int main(void)
     test_far_positions();
     cob_term_end();
     cob_term_set_io(NULL);
+    cob_term_set_console(NULL);
     say(failures ? "screen unit checks failed\n" : "screen unit checks passed\n");
     cob_finish();
     return failures != 0;

@@ -4,8 +4,9 @@
 #   all         the compiler (./cobcy) and the host run-time library
 #   test        coblib unit checks and the execution corpus on the host
 #   test-cross  the corpus on every other target (i386 on the host,
-#               ARM64 and PowerPC under qemu-user, code generation only for
-#               the IBM mainframe targets) and the coblib checks under qemu
+#               Windows x64 under Wine, ARM64 and PowerPC under qemu-user,
+#               code generation only for the IBM mainframe targets) and the
+#               coblib checks under qemu and Wine
 #   test-all    test and test-cross
 #   clean       remove the build
 
@@ -27,12 +28,13 @@ COMPILER_COBLIB = numeric edit move compare mathematics util
 COMPILER_OBJS = $(COMPILER_SRCS:src/%.c=$(BUILD_DIR)/%.o) $(COMPILER_COBLIB:%=$(BUILD_DIR)/host/%.o)
 
 # The run-time library for hosted targets; tests/run_tests.sh builds the
-# freestanding variant (os_linux.c) for each qemu target.
+# freestanding variant (os_linux.c) for each qemu target and the Windows one
+# (os_windows.c) with MinGW-w64.
 COBLIB = $(BUILD_DIR)/libcob.a
 # The sources of the run-time library but its system layer (os_*.c);
 # tests/run_tests.sh reads them with `make coblib-names`.
 COBLIB_NAMES = call compare date edit file inspect intrinsic mathematics move numeric rdd_dbf rdd_file rdd_ntx rdd_record sort \
-	strings term_cobol term_driver term_field term_keys term_screen term_vt term_width util
+	strings term_cobol term_console term_driver term_field term_keys term_screen term_vt term_width util
 COBLIB_SRCS = $(COBLIB_NAMES:%=coblib/%.c) coblib/os_posix.c
 COBLIB_OBJS = $(COBLIB_SRCS:coblib/%.c=$(BUILD_DIR)/coblib/%.o)
 
@@ -55,6 +57,7 @@ $(BUILD_DIR)/host/%.o: coblib/%.c | $(BUILD_DIR)/host
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(COBLIB): $(COBLIB_OBJS)
+	rm -f $@
 	$(AR) rcs $@ $^
 
 $(BUILD_DIR)/coblib/%.o: coblib/%.c | $(BUILD_DIR)/coblib
@@ -79,6 +82,7 @@ test-exec: all
 
 test-cross: all
 	tests/run_tests.sh --arch=x86
+	tests/run_tests.sh --arch=x86_64_windows
 	tests/run_tests.sh --arch=arm64
 	tests/run_tests.sh --arch=ppc32
 	tests/run_tests.sh --arch=ppc64

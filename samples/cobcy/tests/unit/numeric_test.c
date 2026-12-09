@@ -348,12 +348,45 @@ static void test_doubles(void)
     check_display("COMP-1 1/3 displayed", single, "0.33333334");
     cob_set_double(single, -16777216, 0);
     check_display("COMP-1 -2^24 displayed", single, "-16777216");
-    /* Exponents and angles past int64_t's range (no conversion of them to an integer; UBSan checks that). */
-    check("1.5 ** 10 ** 20 is infinite", cob_math_pow(1.5, 1e20) > 1e308);
-    check("0.5 ** 10 ** 20 is 0", cob_math_pow(0.5, 1e20) == 0);
-    double sine = cob_math_sin(1e20);
-    check("SIN(10 ** 20) is a sine", sine >= -1 && sine <= 1);
-    check("SIN(2 ** 70) is a sine", cob_math_sin(1180591620717411303424.0) >= -1 && cob_math_sin(1180591620717411303424.0) <= 1);
+    /* Exponents and angles past int64_t's range (no conversion of them to an integer; UBSan checks that).  No
+     * function makes an infinity or a NaN, which hexadecimal floating point does not have: a result past DBL_MAX is
+     * false. */
+    double power = -1;
+    check("1.5 ** 10 ** 20 has no double", !cob_math_pow(1.5, 1e20, &power));
+    check("0.5 ** 10 ** 20 is 0", cob_math_pow(0.5, 1e20, &power) && power == 0);
+    check("2 ** 1024 has no double, by squaring", !cob_math_pow(2, 1024, &power));
+    check("2 ** 1023 is one", cob_math_pow(2, 1023, &power) && power == 0x1p1023);
+    check("2 ** -1024: the reciprocal of a power past DBL_MAX is 0", cob_math_pow(2, -1024, &power) && power == 0);
+    check("2 ** -1022 by squaring and a reciprocal", cob_math_pow(2, -1022, &power) && power == 0x1p-1022);
+    check("0.5 ** -1024 has no double", !cob_math_pow(0.5, -1024, &power));
+    check("0 ** -1 has no value", !cob_math_pow(0, -1, &power));
+    check("-8 ** 0.5 has no value", !cob_math_pow(-8, 0.5, &power));
+    check("-2 ** 3.0 by its parity", cob_math_pow(-2, 3, &power) && power == -8);
+    check("10 ** 1e300 has no double (its logarithm has none)", !cob_math_pow(10, 1e300, &power));
+    check("10 ** -1e300 is 0", cob_math_pow(10, -1e300, &power) && power == 0);
+    check("e ** 709 is one", cob_math_exp(709, &power) && power > 8.2e307 && power < 8.3e307);
+    check("e ** 710 has no double", !cob_math_exp(710, &power));
+    check("e ** -800 is 0", cob_math_exp(-800, &power) && power == 0);
+    check("the log of 0 and of -1 is 0, no infinity", cob_math_log(0) == 0 && cob_math_log(-1) == 0);
+    check("the root of -1 is 0, no NaN", cob_math_sqrt(-1) == 0);
+    check("integers are exact to 2^53", cob_double_integers() == 0x1p53);
+    /* Payne and Hanek's reduction from x's fraction and exponent (no bit layout), against the C library's sines. */
+    static const struct {
+        double x;
+        double sine;
+        double cosine;
+    } large[] = {
+        { 1e20, -0.6452512852657808, 0.7639704044417283 },
+        { 1180591620717411303424.0, -0.9981794021933068, 0.060314849224819785 },
+        { 1e300, -0.8178819121159085, -0.5753861119575491 },
+        { 1e22, -0.8522008497671888, 0.523214785395139 },
+        { -1e22, 0.8522008497671888, 0.523214785395139 },
+    };
+    for (size_t i = 0; i < sizeof large / sizeof large[0]; i++) {
+        double sine = cob_math_sin(large[i].x) - large[i].sine;
+        double cosine = cob_math_cos(large[i].x) - large[i].cosine;
+        check("SIN and COS of a large angle", sine < 1e-15 && sine > -1e-15 && cosine < 1e-15 && cosine > -1e-15);
+    }
 }
 
 static void test_editing(void)

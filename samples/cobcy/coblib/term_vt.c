@@ -303,5 +303,5 @@ static void vt_end(void)
 }
 
 const cob_term_driver cob_term_vt_driver = {
-    true, false, vt_open, vt_show, vt_poll, vt_input, NULL, vt_bell, vt_end, vt_abandon,
+    true, false, vt_open, vt_show, vt_poll, vt_input, NULL, NULL, vt_bell, vt_end, vt_abandon,
 };

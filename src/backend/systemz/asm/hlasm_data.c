@@ -93,27 +93,8 @@ static bool systemz_emit_global_strings(anvil_strbuf_t *out, const systemz_globa
     return !out->failed;
 }
 
-/* IBM hexadecimal floating point: sign, excess-64 base-16 exponent and a
- * 24-bit (short) or 56-bit (long) fraction 0.F, rounded to nearest.  HFP
- * data is emitted as exact hex so it never depends on the assembler's
+/* HFP data is emitted as exact hex so it never depends on the assembler's
  * decimal conversion. */
-bool systemz_hfp_bits(double value, size_t size, uint64_t *bits)
-{
-    unsigned fraction_bits = size == 4 ? 24 : 56;
-    if (value == 0.0) { *bits = 0; return true; }
-    if (value != value || value - value != 0.0) return false;
-    uint64_t sign = value < 0;
-    double magnitude = value < 0 ? -value : value;
-    int exponent = 64;
-    while (magnitude >= 1.0) { magnitude /= 16.0; exponent++; }
-    while (magnitude < 1.0 / 16.0) { magnitude *= 16.0; exponent--; }
-    uint64_t fraction = (uint64_t)(magnitude * (double)(UINT64_C(1) << fraction_bits) + 0.5);
-    if (fraction >> fraction_bits) { fraction >>= 4; exponent++; }
-    if (exponent < 0 || exponent > 127) return false;
-    *bits = (sign << (size * 8 - 1)) | ((uint64_t)exponent << fraction_bits) | fraction;
-    return true;
-}
-
 static bool systemz_emit_global_initializer(anvil_strbuf_t *out, anvil_type_t *type, anvil_value_t *init, anvil_fp_format_t fp_format, size_t pointer_size, systemz_global_string_pool_t *strings)
 {
     if (!out || !type || type->size == 0)
@@ -134,12 +115,11 @@ static bool systemz_emit_global_initializer(anvil_strbuf_t *out, anvil_type_t *t
     case ANVIL_VAL_CONST_FLOAT:
         /* %.9g / %.17g are the shortest decimal forms that round-trip a
          * binary32 / binary64 value; %g kept only 6 significant digits. */
-        if (fp_format != ANVIL_FP_IEEE754 && fp_format != ANVIL_FP_HFP_IEEE &&
-            (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64)) {
+        if (!anvil_fp_format_is_ieee(fp_format) && (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64)) {
             uint64_t bits;
             size_t size = type->kind == ANVIL_TYPE_F32 ? 4 : 8;
             double value = size == 4 ? (double)(float)init->data.f : init->data.f;
-            if (!systemz_hfp_bits(value, size, &bits))
+            if (!anvil_fp_hfp_bits(value, size, &bits))
                 return false;
             if (size == 4)
                 anvil_strbuf_appendf(out, "DC    XL4'%08X'\n", (unsigned)bits);

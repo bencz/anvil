@@ -4,20 +4,24 @@
 # target, linked with coblib built for that target and run one after the
 # other in a fresh directory holding a copy of input/.  The transcript of
 # the runs (standard output and error, then "[exit N]" for each program) must
-# equal `expected`, and each file under files/ the file of that name the
+# equal `expected` (`expected.<arch>` where a target's system differs: a
+# device Windows does not have), and each file under files/ the file of that name the
 # programs left behind.  <program>.stdin, when present, is the program's
 # standard input, and <program>.flags more options for the compiler (the
 # screen's -screen=dump); helper.c, when present, is compiled for the target and
 # linked into every program of the test (CALL targets), and so is every
 # program of modules/*.cob, compiled separately with -no-main.
 #
-# x86_64 and x86 (-m32) run on the host with the C library.  arm64, ppc32,
+# x86_64 and x86 (-m32) run on the host with the C library; x86_64_windows
+# is built with MinGW-w64 (coblib with coblib/os_windows.c) and runs under
+# Wine (skipped where either is missing).  arm64, ppc32,
 # ppc64 and ppc64le run under qemu-user as static freestanding programs:
 # coblib with its system-call layer (coblib/os_linux.c) and the C memory
 # routines and compiler helpers of bench/ir/qemu.  The IBM mainframe
 # targets (zarch, s390, s370, s370_xa) emit HLASM, which cannot be
 # assembled or run here: their programs are only compiled.  Every target
-# that runs also runs the coblib unit checks (tests/unit/*_test.c);
+# that runs also runs the coblib unit checks (tests/unit/*_test.c) and
+# the fatal-signal check (tests/unit/fatal_signal.c);
 # zarch runs them on s390x Linux under qemu-user, as a big-endian 64-bit
 # check of the library.
 # With the host target, the programs under tests/unsupported must be
@@ -43,22 +47,26 @@ for arg in "$@"; do
         --opt=*) OPTS=("${arg#--opt=}") ;;
         --all-opts) OPTS=(-O0 -O1 -O2 -O3) ;;
         --cc=*) CC="${arg#--cc=}" ;;
-        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
         *) TESTS+=("$arg") ;;
     esac
 done
 
-# MODE: how programs are built and run (host, qemu or compile only);
-# RUNTIME: how coblib and its unit checks are (host, qemu or none).
-# HEX_FLOAT: the target has hexadecimal floating point only, so a program
-# with COMP-1 or COMP-2 items (marked by <program>.ieee) must be rejected.
+# MODE: how programs are built and run (host, qemu, wine or compile only);
+# RUNTIME: how coblib and its unit checks are (host, qemu, wine or none).
+# TARGET_CC: the C compiler and assembler for the target.
+# HEX_FLOAT: the target has hexadecimal floating point only: the COMP-1 and
+# COMP-2 values a program's <program>.hfp lists (one hexadecimal image a
+# line) must be among the bytes of its records' initial images.
 MODE=host
 HEX_FLOAT=0
 TARGET_CFLAGS=()
 QEMU=""
 LINKER=""
+TARGET_CC=""
 case "$ARCH" in
     x86_64) ;;
+    x86_64_windows) MODE=wine; TARGET_CC=x86_64-w64-mingw32-gcc ;;
     x86) TARGET_CFLAGS=(-m32) ;;
     arm64) MODE=qemu; TARGET_CFLAGS=(--target=aarch64-linux-gnu); QEMU=qemu-aarch64-static; LINKER=ld.lld ;;
     ppc32) MODE=qemu; TARGET_CFLAGS=(--target=powerpc-linux-gnu); QEMU=qemu-ppc-static; LINKER=ld.lld ;;
@@ -71,6 +79,17 @@ esac
 RUNTIME=$MODE
 [ "$MODE" = compile ] && RUNTIME=none
 [ -n "$QEMU" ] && RUNTIME=qemu
+[ -n "$TARGET_CC" ] || TARGET_CC=$CC
+if [ "$MODE" = wine ]; then
+    if ! command -v "$TARGET_CC" > /dev/null 2>&1 || ! command -v wine > /dev/null 2>&1; then
+        echo "$ARCH: skipped (MinGW-w64 or Wine unavailable)"
+        exit 0
+    fi
+    # Wine without a display: no window system's driver loads (nor writes to the standard error).  Its first start
+    # in a session sets the session up, and what that writes is not a program's.
+    export WINEDEBUG=-all WINEDLLOVERRIDES="winex11.drv,winewayland.drv=d"
+    wine cmd.exe /c exit > /dev/null 2>&1
+fi
 
 OUT="$SAMPLE/tests/output/$ARCH"
 rm -rf "$OUT"
@@ -100,12 +119,14 @@ build_coblib() {
     if [ "$RUNTIME" = qemu ]; then
         sources+=(os_linux)
         flags+=(-ffreestanding -fno-builtin -fno-stack-protector)
+    elif [ "$RUNTIME" = wine ]; then
+        sources+=(os_windows)
     else
         sources+=(os_posix)
         flags+=(-D_POSIX_C_SOURCE=200809L)
     fi
     for source in "${sources[@]}"; do
-        "$CC" "${TARGET_CFLAGS[@]}" "${flags[@]}" -c "$SAMPLE/coblib/$source.c" -o "$OUT/coblib/$source.o" || return 1
+        "$TARGET_CC" "${TARGET_CFLAGS[@]}" "${flags[@]}" -c "$SAMPLE/coblib/$source.c" -o "$OUT/coblib/$source.o" || return 1
         COBLIB_OBJECTS+=("$OUT/coblib/$source.o")
     done
     if [ "$RUNTIME" = qemu ]; then
@@ -117,23 +138,54 @@ build_coblib() {
     fi
 }
 
-# Links objects into $1 for the target.
+# Links objects into $1 for the target ($1.exe for Windows: MinGW adds the suffix).
 link_program() {
     local binary=$1
     shift
     if [ "$RUNTIME" = qemu ]; then
         "$LINKER" -static -e _start -o "$binary" "$@" "${COBLIB_OBJECTS[@]}"
     else
-        "$CC" "${TARGET_CFLAGS[@]}" -o "$binary" "$@" "${COBLIB_OBJECTS[@]}"
+        "$TARGET_CC" "${TARGET_CFLAGS[@]}" -o "$binary" "$@" "${COBLIB_OBJECTS[@]}"
     fi
 }
 
 run_program() {
     if [ "$RUNTIME" = qemu ]; then
         timeout 20 "$QEMU" "$@"
+    elif [ "$RUNTIME" = wine ]; then
+        local program=$1
+        shift
+        timeout 20 wine "$program.exe" "$@"
     else
         timeout 20 "$@"
     fi
+}
+
+# tests/unit/fatal_signal.c, ended with SIGTERM from outside once it waits
+# (on an empty pipe that stays open): its handler must have run and the
+# signal ended it.
+check_fatal_signal() {
+    local program="$OUT/fatal_signal"
+    "$TARGET_CC" "${TARGET_CFLAGS[@]}" -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-builtin -c \
+        "$SAMPLE/tests/unit/fatal_signal.c" -o "$program.o" && link_program "$program" "$program.o" || return 1
+    local fifo="$OUT/fatal_signal.fifo"
+    rm -f "$fifo"
+    mkfifo "$fifo" || return 1
+    exec {pipe}<> "$fifo"
+    local runner=()
+    [ "$RUNTIME" = qemu ] && runner=("$QEMU")
+    (cd "$OUT" && exec "${runner[@]}" "$program") < "$fifo" > "$program.log" 2>&1 &
+    local pid=$! tries=0
+    while ! grep -q waiting "$program.log" 2>/dev/null && [ $tries -lt 200 ]; do
+        sleep 0.1
+        tries=$((tries + 1))
+    done
+    kill -TERM "$pid" 2>/dev/null
+    wait "$pid"
+    local status=$?
+    exec {pipe}>&-
+    rm -f "$fifo"
+    [ "$status" -eq $((128 + 15)) ] && grep -q "handler ran" "$program.log"
 }
 
 if [ "$RUNTIME" != none ]; then
@@ -143,7 +195,7 @@ if [ "$RUNTIME" != none ]; then
     fi
     for unit_source in "$SAMPLE"/tests/unit/*_test.c; do
         unit="$OUT/$(basename "$unit_source" .c)"
-        if "$CC" "${TARGET_CFLAGS[@]}" -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-builtin -c \
+        if "$TARGET_CC" "${TARGET_CFLAGS[@]}" -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-builtin -c \
                 "$unit_source" -o "$unit.o" && link_program "$unit" "$unit.o" &&
            (cd "$OUT" && run_program "$unit" > "$unit.log" 2>&1); then
             passes=$((passes + 1))
@@ -151,6 +203,14 @@ if [ "$RUNTIME" != none ]; then
             fail "coblib unit checks $(basename "$unit") ($ARCH): $(tail -3 "$unit.log" 2>/dev/null | tr '\n' ' ')"
         fi
     done
+    # Wine turns no signal sent to it from outside into the console's events.
+    if [ "$RUNTIME" = wine ]; then
+        :
+    elif ! check_fatal_signal; then
+        fail "fatal-signal handler ($ARCH): $(tr '\n' ' ' < "$OUT/fatal_signal.log" 2>/dev/null)"
+    else
+        passes=$((passes + 1))
+    fi
 fi
 
 run_test() {
@@ -163,7 +223,7 @@ run_test() {
     [ -d "$dir/input" ] && cp -r "$dir/input/." "$run/"
     local helper=()
     if [ -f "$dir/helper.c" ] && [ "$MODE" != compile ]; then
-        if ! "$CC" "${TARGET_CFLAGS[@]}" -std=c11 -O1 -Wall -Wextra -ffreestanding -fno-builtin -I"$SAMPLE/coblib" \
+        if ! "$TARGET_CC" "${TARGET_CFLAGS[@]}" -std=c11 -O1 -Wall -Wextra -ffreestanding -fno-builtin -I"$SAMPLE/coblib" \
                 -c "$dir/helper.c" -o "$work/helper.o"; then
             fail "$name $opt: helper.c does not compile"
             return
@@ -181,7 +241,7 @@ run_test() {
             return
         fi
         [ "$MODE" = compile ] && continue
-        if ! "$CC" "${TARGET_CFLAGS[@]}" -c "$work/module_$module_name.s" -o "$work/module_$module_name.o" 2> "$work/module_$module_name.as.log"; then
+        if ! "$TARGET_CC" "${TARGET_CFLAGS[@]}" -c "$work/module_$module_name.s" -o "$work/module_$module_name.o" 2> "$work/module_$module_name.as.log"; then
             fail "$name $opt: module $module_name does not assemble"
             return
         fi
@@ -195,14 +255,6 @@ run_test() {
         # <program>.flags: more options for the compiler (-screen=dump).
         local flags=()
         [ -f "$dir/$program.flags" ] && read -r -a flags < "$dir/$program.flags"
-        if [ "$HEX_FLOAT" = 1 ] && [ -f "$dir/$program.ieee" ]; then
-            if "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${flags[@]}" -o "$work/$program.s" "$cob" > "$work/$program.log" 2>&1 ||
-               ! grep -q "need IEEE 754 floating point" "$work/$program.log"; then
-                fail "$name $opt: $program has COMP-1 or COMP-2 items and must be rejected on $ARCH"
-                return
-            fi
-            continue
-        fi
         if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${flags[@]}" -print-spool=printer.out -print-command= -o "$work/$program.s" "$cob" \
                 > "$work/$program.log" 2>&1; then
             fail "$name $opt: cobcy failed on $program: $(head -3 "$work/$program.log" | tr '\n' ' ')"
@@ -213,9 +265,20 @@ run_test() {
                 fail "$name $opt: no output for $program"
                 return
             fi
+            if [ "$HEX_FLOAT" = 1 ] && [ -f "$dir/$program.hfp" ]; then
+                # The HLASM images are one DC X'hh' a byte.
+                local image image_value
+                image=$(sed -n "s/^ *DC    X'\([0-9A-F][0-9A-F]\)'\$/\1/p" "$work/$program.s" | tr -d '\n')
+                while read -r image_value; do
+                    if [ -n "$image_value" ] && [[ "$image" != *"$image_value"* ]]; then
+                        fail "$name $opt: $program has no initial value $image_value in hexadecimal floating point"
+                        return
+                    fi
+                done < "$dir/$program.hfp"
+            fi
             continue
         fi
-        if ! "$CC" "${TARGET_CFLAGS[@]}" -c "$work/$program.s" -o "$work/$program.o" 2> "$work/$program.as.log" ||
+        if ! "$TARGET_CC" "${TARGET_CFLAGS[@]}" -c "$work/$program.s" -o "$work/$program.o" 2> "$work/$program.as.log" ||
            ! link_program "$work/$program" "$work/$program.o" "${helper[@]}" 2> "$work/$program.ld.log"; then
             fail "$name $opt: $program does not assemble or link: $(head -3 "$work/$program".*.log | tr '\n' ' ')"
             return
@@ -226,7 +289,9 @@ run_test() {
          echo "[exit $?]" >> "$work/transcript")
     done
     if [ "$MODE" != compile ]; then
-        if ! diff -u "$dir/expected" "$work/transcript" > "$work/transcript.diff"; then
+        local expected="$dir/expected"
+        [ -f "$dir/expected.$ARCH" ] && expected="$dir/expected.$ARCH"
+        if ! diff -u "$expected" "$work/transcript" > "$work/transcript.diff"; then
             fail "$name $opt: output differs (see $work/transcript.diff)"
             return
         fi

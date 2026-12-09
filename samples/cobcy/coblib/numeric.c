@@ -579,8 +579,8 @@ void cob_decimal_power(cob_decimal *d, const cob_decimal *other)
         d->state = COB_DECIMAL_OVERFLOW;
         return;
     }
-    double result = cob_math_pow(cob_decimal_get_double(d), cob_decimal_get_double(other));
-    if (!(result - result == 0)) {
+    double result;
+    if (!cob_math_pow(cob_decimal_get_double(d), cob_decimal_get_double(other), &result) || !(result - result == 0)) {
         d->state = COB_DECIMAL_OVERFLOW;
         return;
     }
@@ -667,14 +667,18 @@ void cob_decimal_set_double(cob_decimal *d, double value, int32_t scale, bool ro
     if (x == 0)
         return;
     if (x >= exact_power_of_ten(DOUBLE_DIGITS + 1)) {
+        /* x = integer 2^(exponent - 64), the integer exact for any double of at most 64 bits of precision (its low
+         * bits are zero, so a shift right drops none); a magnitude of 2^127 or more does not fit. */
+        enum { INTEGER_BITS = 64, MAGNITUDE_BITS = 127 };
         int exponent;
         double mantissa = cob_math_frexp(x, &exponent);
-        uint64_t integer = (uint64_t)cob_math_ldexp(mantissa, 53);
-        if (exponent - 53 >= 75) {
+        uint64_t integer = (uint64_t)cob_math_ldexp(mantissa, INTEGER_BITS);
+        if (exponent > MAGNITUDE_BITS) {
             d->state = COB_DECIMAL_OVERFLOW;
             return;
         }
-        set_magnitude(d, u128_shift_left(u128_of(integer), (unsigned)(exponent - 53)));
+        set_magnitude(d, exponent >= INTEGER_BITS ? u128_shift_left(u128_of(integer), (unsigned)(exponent - INTEGER_BITS))
+                                                  : u128_of(integer >> (INTEGER_BITS - exponent)));
         d->negative = negative;
         if (d->scale > scale)
             cob_decimal_rescale(d, scale, rounded);
@@ -701,7 +705,7 @@ void cob_decimal_set_double(cob_decimal *d, double value, int32_t scale, bool ro
         y *= exact_power_of_ten(remaining > EXACT_POWER_MAX ? EXACT_POWER_MAX : remaining);
     for (int32_t remaining = -places; remaining > 0; remaining -= EXACT_POWER_MAX)
         y /= exact_power_of_ten(remaining > EXACT_POWER_MAX ? EXACT_POWER_MAX : remaining);
-    if (y >= COB_TWO_TO_53) {
+    if (y >= cob_double_integers()) {
         y /= 10;
         places--;
     }
@@ -1265,9 +1269,9 @@ int32_t cob_numeric_digit_text(const cob_field *field, unsigned char *out)
     return count;
 }
 
-/* Significant digits DISPLAY prints for a COMP-2 item (a double's DBL_DIG), and at most for a COMP-1 one: the fewest
- * that read back as the same float, 9 at most (FLT_DECIMAL_DIG). */
-enum { DISPLAY_DOUBLE_DIGITS = 15, DISPLAY_FLOAT_DIGITS_MAX = 9 };
+/* Significant digits DISPLAY prints for a COMP-2 item (a double's DBL_DIG: 15 in IEEE and hexadecimal floating
+ * point), and at most for a COMP-1 one: the fewest that read back as the same float, FLT_DECIMAL_DIG at most (9). */
+enum { DISPLAY_DOUBLE_DIGITS = DBL_DIG, DISPLAY_FLOAT_DIGITS_MAX = FLT_DECIMAL_DIG };
 
 static int32_t format_decimal(const cob_decimal *source, unsigned char *out);
 

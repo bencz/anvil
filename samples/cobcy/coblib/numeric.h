@@ -23,7 +23,7 @@ int cob_overpunch_digit(unsigned char c, bool *negative);
 
 /* The digits of a cob_decimal's magnitude: at most 39, plus a NUL. */
 enum { COB_DECIMAL_DIGITS_MAX = 40 };
-/* 2^53, past which a double holds no odd integer, and 2^64. */
+/* 2^53 (the bits of a random number) and 2^64. */
 #define COB_TWO_TO_53 9007199254740992.0
 #define COB_TWO_TO_64 18446744073709551616.0
 
@@ -83,14 +83,26 @@ int32_t cob_numeric_digit_text(const cob_field *field, unsigned char *out);
 bool cob_field_is_numeric(const cob_field *field);
 bool cob_field_is_float(const cob_field *field);
 
-/* mathematics.c: double precision functions without the C library. */
+/* mathematics.c: double precision functions without the C library, in
+ * the target's floating point whatever its format (IEEE 754, or IBM
+ * hexadecimal floating point, which has no infinity or NaN and stops a
+ * program whose result overflows or that divides by zero): none makes an
+ * infinity or a NaN of finite arguments, nor a result past DBL_MAX.  The
+ * square root of a negative number and the logarithm of one that is not
+ * positive are 0 (the callers ask for neither); exp and pow give false
+ * for a result past DBL_MAX, pow also for 0 to a negative power and a
+ * negative base to a power that is not an integer. */
 double cob_math_sqrt(double x);
-double cob_math_exp(double x);
+bool cob_math_exp(double x, double *result);
 double cob_math_log(double x);
 double cob_math_sin(double x);
 double cob_math_cos(double x);
 double cob_math_atan(double x);
-double cob_math_pow(double x, double y);
+bool cob_math_pow(double x, double y, double *result);
+/* The power of the radix from which every double is an integer multiple
+ * of the radix (so even), below which every integer is a double exactly:
+ * 2^53 for IEEE binary64, 16^14 = 2^56 for hexadecimal floating point. */
+double cob_double_integers(void);
 double cob_math_ldexp(double x, int exponent);
 /* x = m * 2^*exponent with m in [0.5, 1). */
 double cob_math_frexp(double x, int *exponent);

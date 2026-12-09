@@ -1215,17 +1215,6 @@ static void generate_main(program *prog)
     anvil_build_br(cg.ctx, cg.body);
 }
 
-/* COMP-1 and COMP-2 items hold IEEE 754 numbers, as coblib reads and writes them: a target of hexadecimal floating
- * point only (S/370, S/390) has none. */
-static void check_floating_items(const data_item *item)
-{
-    if (item->usage == USAGE_FLOAT || item->usage == USAGE_DOUBLE)
-        error_at(item->loc, "'%s': COMP-1 and COMP-2 need IEEE 754 floating point, which this target does not have",
-                 item->name ? item->name : "FILLER");
-    for (const data_item *child = item->first_child; child; child = child->next_sibling)
-        check_floating_items(child);
-}
-
 bool cg_programs(vec *programs)
 {
     all_programs.count = 0;
@@ -1235,11 +1224,6 @@ bool cg_programs(vec *programs)
         collect_programs(VEC_AT(*programs, i));
     for (size_t i = 0; i < all_programs.count; i++) {
         program *prog = VEC_AT(all_programs, i);
-        if (anvil_ctx_get_fp_format(cg.ctx) == ANVIL_FP_HFP)
-            for (size_t r = 0; r < prog->records.count; r++) {
-                data_item *record = VEC_AT(prog->records, r);
-                check_floating_items(record);
-            }
         walk_program(prog, collect_call, prog);
         walk_program(prog, collect_cancel, prog);
         walk_program(prog, collect_alter, prog);

@@ -221,11 +221,15 @@ void cob_term_flush(void);
  * picture DOS showed for it (term_driver.c). */
 uint32_t cob_term_shown(uint32_t ch);
 
-/* A driver (term_driver.c, term_vt.c).  open: whether the device could be
- * had; show: the model's changes shown (force: also while updates are
- * held); poll: before each wait for input, what the device tells besides
- * its bytes (the VT driver's size); input: the device's bytes, as the io's
- * read; snapshot: a form feed in the input reached (the Dump driver's);
+/* A driver (term_driver.c, term_vt.c, term_console.c).  open: whether the
+ * device could be had; show: the model's changes shown (force: also while
+ * updates are held); poll: before each wait for input, what the device
+ * tells besides its input (the size); input: the device's bytes, as the
+ * io's read; events: for a device of input records instead of bytes, the
+ * records that come within `milliseconds` (negative: no limit) posted as
+ * events (cob_term_post), their count returned, 0 when none came in time,
+ * -1 at the end of the input; snapshot: a form feed in the input reached
+ * (the Dump driver's);
  * bell; end: the device given back; abandon: the device given back at once,
  * nothing more shown, with only what a signal handler may do (a signal that
  * ends the program, an error while the driver ends).  A function may be
@@ -237,6 +241,7 @@ typedef struct cob_term_driver {
     void (*show)(bool force);
     void (*poll)(void);
     int64_t (*input)(void *buffer, size_t size, int32_t milliseconds);
+    int64_t (*events)(int32_t milliseconds);
     void (*snapshot)(void);
     void (*bell)(void);
     void (*end)(void);
@@ -244,6 +249,12 @@ typedef struct cob_term_driver {
 } cob_term_driver;
 
 extern const cob_term_driver cob_term_vt_driver;
+extern const cob_term_driver cob_term_console_driver;
+
+/* The console the Console driver uses: the system's (cob_os_console_device)
+ * by default, or a test's (NULL: the system's).  Kept, not copied. */
+void cob_term_set_console(const cob_os_console *console);
+const cob_os_console *cob_term_console_in_use(void);
 
 /* The driver in use, opened on the first use of the screen (cob_term_open)
  * as cob_screen_driver chose it; ended by cob_finish, a run-time error, or
@@ -265,9 +276,11 @@ bool cob_term_resized(int32_t rows, int32_t columns);
 int32_t cob_term_bells(void);
 /* The driver's input (its `input`), after the console's input read ahead
  * before the screen opened (at most COB_TERM_READ_AHEAD bytes, the
- * console's buffer). */
+ * console's buffer); for a driver of events, 0 once those bytes are read. */
 enum { COB_TERM_READ_AHEAD = COB_STREAM_BUFFER };
 int64_t cob_term_input(const cob_term_driver *driver, void *buffer, size_t size, int32_t milliseconds);
+/* Whether bytes read ahead are still to be read. */
+bool cob_term_ahead_waiting(void);
 /* The console while the screen holds the terminal (term_cobol.c): plain
  * DISPLAY at the screen's cursor, plain ACCEPT a line typed there. */
 extern const cob_terminal_console cob_term_console;

@@ -4,8 +4,11 @@
  * assembler reads back the same bytes (the printers' own copies emitted
  * unprintable bytes raw).  A string of u8 bytes (anvil_const_string_of, a
  * language whose character type is unsigned) is emitted the same way, in
- * code and in a global's initializer, on every target, HLASM included. */
+ * code and in a global's initializer, on every target, HLASM included.
+ * Floating-point numbers have the bytes of the target's format and byte
+ * order (anvil_ctx_encode_float, and a global's initializer under HFP). */
 #include "anvil/anvil.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -137,7 +140,7 @@ static bool string_function(anvil_ctx_t *ctx, anvil_module_t *module, const char
     if (!func)
         return false;
     anvil_set_insert_point(ctx, anvil_func_get_entry(func));
-    return anvil_build_ret(ctx, anvil_const_string(ctx, name)) != NULL;
+    return anvil_build_ret(ctx, anvil_const_string(ctx, name));
 }
 
 /* Every label defined in `assembly` (a name and ':' at the start of a line)
@@ -217,6 +220,58 @@ static void test_labels(anvil_arch_t arch, anvil_abi_t abi, const char *name)
     anvil_ctx_destroy(ctx);
 }
 
+/* The expected bytes of a number in the target's order: `ieee` (or `hfp` on a target of hexadecimal floating point)
+ * as a big-endian image. */
+static void check_encoded(anvil_ctx_t *ctx, const char *name, double value, size_t size, uint64_t image, const char *what)
+{
+    unsigned char got[8] = { 0 };
+    unsigned char want[8] = { 0 };
+    bool big = anvil_ctx_get_arch_info(ctx)->endian == ANVIL_ENDIAN_BIG;
+    for (size_t i = 0; i < size; i++)
+        want[i] = (unsigned char)(image >> (8 * (big ? size - 1 - i : i)));
+    char message[160];
+    snprintf(message, sizeof(message), "%s: %s", name, what);
+    CHECK(anvil_ctx_encode_float(ctx, value, size, got) == ANVIL_OK && memcmp(got, want, size) == 0, message);
+}
+
+static void test_encode_float(anvil_arch_t arch, const char *name)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    bool hfp = anvil_ctx_get_fp_format(ctx) == ANVIL_FP_HFP;
+    unsigned char bytes[8];
+    char message[160];
+    if (!hfp) {
+        check_encoded(ctx, name, 1.5, 8, UINT64_C(0x3FF8000000000000), "binary64 in the target's byte order");
+        check_encoded(ctx, name, -0.1, 4, UINT64_C(0xBDCCCCCD), "binary32, rounded to it");
+        snprintf(message, sizeof(message), "%s: IEEE has an infinity", name);
+        CHECK(anvil_ctx_encode_float(ctx, 1e300 * 1e300, 8, bytes) == ANVIL_OK, message);
+    } else {
+        check_encoded(ctx, name, 1.0, 8, UINT64_C(0x4110000000000000), "HFP long 1");
+        check_encoded(ctx, name, -1.5, 8, UINT64_C(0xC118000000000000), "HFP long -1.5");
+        check_encoded(ctx, name, 0.1, 4, UINT64_C(0x4019999A), "HFP short 0.1, rounded to nearest once");
+        /* 1/16 + 2^-56: a fraction of 2^52 + 1, exact in HFP long (adding 1/2 to it in a double rounded it to even). */
+        check_encoded(ctx, name, 0.0625 + 0x1p-56, 8, UINT64_C(0x4010000000000001), "HFP long keeps an odd last bit");
+        check_encoded(ctx, name, 0x1p-260, 8, UINT64_C(0x0010000000000000), "HFP long near the smallest exponent");
+        snprintf(message, sizeof(message), "%s: HFP has no infinity and no 1e300", name);
+        CHECK(anvil_ctx_encode_float(ctx, 1e300, 8, bytes) == ANVIL_ERR_INVALID_ARG &&
+                  anvil_ctx_encode_float(ctx, 0.0 / 0.0, 4, bytes) == ANVIL_ERR_INVALID_ARG,
+              message);
+        anvil_module_t *module = anvil_module_create(ctx, "hfp");
+        anvil_value_t *global = anvil_module_add_global(module, "number", anvil_type_f64(ctx), ANVIL_LINK_EXTERNAL);
+        anvil_global_set_initializer(global, anvil_const_f64(ctx, 0.0625 + 0x1p-56));
+        char *assembly = NULL;
+        size_t length = 0;
+        snprintf(message, sizeof(message), "%s: an f64 global's HFP image is exact", name);
+        CHECK(anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, "DC    XL8'4010000000000001'"),
+              message);
+        free(assembly);
+        anvil_module_destroy(module);
+    }
+    snprintf(message, sizeof(message), "%s: 4 or 8 bytes only", name);
+    CHECK(anvil_ctx_encode_float(ctx, 1.0, 2, bytes) == ANVIL_ERR_INVALID_ARG, message);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     static const struct {
@@ -228,6 +283,7 @@ int main(void)
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
         test_unsigned_bytes(all[i].arch, all[i].name);
         test_zero_constants(all[i].arch, all[i].name);
+        test_encode_float(all[i].arch, all[i].name);
         if (all[i].arch != ANVIL_ARCH_S370 && all[i].arch != ANVIL_ARCH_S370_XA && all[i].arch != ANVIL_ARCH_S390 && all[i].arch != ANVIL_ARCH_ZARCH)
             test_labels(all[i].arch, ANVIL_ABI_DEFAULT, all[i].name);
     }

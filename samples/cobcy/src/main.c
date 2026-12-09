@@ -7,25 +7,34 @@
 
 options cobcy_options = {
     .opt_level = ANVIL_OPT_NONE,
-    .print_spool = "/tmp/cobol.prn",
-    .print_command = "lpr -h",
 };
 
 static const struct {
     const char *name;
     anvil_arch_t arch;
+    anvil_abi_t abi;
 } architectures[] = {
-    { "x86_64", ANVIL_ARCH_X86_64 },
-    { "x86", ANVIL_ARCH_X86 },
-    { "arm64", ANVIL_ARCH_ARM64 },
-    { "ppc32", ANVIL_ARCH_PPC32 },
-    { "ppc64", ANVIL_ARCH_PPC64 },
-    { "ppc64le", ANVIL_ARCH_PPC64LE },
-    { "s370", ANVIL_ARCH_S370 },
-    { "s370_xa", ANVIL_ARCH_S370_XA },
-    { "s390", ANVIL_ARCH_S390 },
-    { "zarch", ANVIL_ARCH_ZARCH },
+    { "x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT },
+    { "x86_64_windows", ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64 },
+    { "x86", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT },
+    { "arm64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT },
+    { "ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT },
+    { "ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT },
+    { "ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT },
+    { "s370", ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT },
+    { "s370_xa", ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT },
+    { "s390", ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT },
+    { "zarch", ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT },
 };
+
+static anvil_abi_t host_abi(void)
+{
+#if defined(_WIN32) && defined(__x86_64__)
+    return ANVIL_ABI_WIN64;
+#else
+    return ANVIL_ABI_DEFAULT;
+#endif
+}
 
 static anvil_arch_t host_architecture(void)
 {
@@ -53,19 +62,21 @@ static void print_usage(FILE *out)
     fprintf(out, "Usage: cobcy [options] program.cob\n"
                  "Options:\n"
                  "  -o <file>             output assembly (default: the source name with .s)\n"
-                 "  -arch=<arch>          target: x86_64, x86, arm64, ppc32, ppc64, ppc64le,\n"
-                 "                        s370, s370_xa, s390, zarch (default: the host)\n"
+                 "  -arch=<arch>          target: x86_64, x86_64_windows, x86, arm64, ppc32, ppc64,\n"
+                 "                        ppc64le, s370, s370_xa, s390, zarch (default: the host)\n"
                  "  -mcpu=<cpu>           CPU model of the target (default: the target's)\n"
                  "  -O0 -O1 -O2 -O3       optimization level (default: -O0)\n"
                  "  -fixed, -free         source format (default: chosen per file)\n"
                  "  -I <dir>              a directory COPY searches (after the source's own)\n"
                  "  -no-main              no main function: the programs are called from others\n"
                  "  -fdebugging-line      compile the debugging lines (D in column 7)\n"
-                 "  -print-spool=<file>   the file PRINTER output goes to (default: /tmp/cobol.prn)\n"
+                 "  -print-spool=<file>   the file PRINTER output goes to (default: /tmp/cobol.prn;\n"
+                 "                        on Windows cobol.prn)\n"
                  "  -print-command=<cmd>  command run on the spool when it closes (default: lpr -h;\n"
-                 "                        empty: none, and the spool is kept)\n"
-                 "  -screen=<driver>      the screen's driver: vt, dump (the screen as text, for tests),\n"
-                 "                        stream (plain text) or auto (default: vt on a terminal, else stream)\n"
+                 "                        on Windows none; empty: none, and the spool is kept)\n"
+                 "  -screen=<driver>      the screen's driver: vt, console (the Windows console), dump (the\n"
+                 "                        screen as text, for tests), stream (plain text) or auto (default:\n"
+                 "                        console on a Windows console, vt on a terminal, else stream)\n"
                  "  -dump-ir              print the ANVIL IR on standard error\n");
 }
 
@@ -74,6 +85,7 @@ static bool parse_architecture(const char *name)
     for (size_t i = 0; i < sizeof architectures / sizeof architectures[0]; i++) {
         if (strcmp(name, architectures[i].name) == 0) {
             cobcy_options.arch = architectures[i].arch;
+            cobcy_options.abi = architectures[i].abi;
             return true;
         }
     }
@@ -90,6 +102,7 @@ static void add_copy_path(const char *path)
 static bool parse_arguments(int argc, char **argv)
 {
     cobcy_options.arch = host_architecture();
+    cobcy_options.abi = host_abi();
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         if (strcmp(arg, "-o") == 0 && i + 1 < argc)
@@ -132,12 +145,13 @@ static bool parse_arguments(int argc, char **argv)
             } drivers[] = {
                 { "auto", COB_SCREEN_DRIVER_AUTO }, { "vt", COB_SCREEN_DRIVER_VT },
                 { "dump", COB_SCREEN_DRIVER_DUMP }, { "stream", COB_SCREEN_DRIVER_STREAM },
+                { "console", COB_SCREEN_DRIVER_CONSOLE },
             };
             size_t d = 0;
             while (d < sizeof drivers / sizeof drivers[0] && strcmp(drivers[d].name, arg + 8) != 0)
                 d++;
             if (d == sizeof drivers / sizeof drivers[0]) {
-                fprintf(stderr, "cobcy: unknown screen driver '%s' (vt, dump, stream or auto)\n", arg + 8);
+                fprintf(stderr, "cobcy: unknown screen driver '%s' (vt, console, dump, stream or auto)\n", arg + 8);
                 exit(EXIT_FAILURE);
             }
             cobcy_options.screen_driver = drivers[d].driver;
@@ -163,6 +177,12 @@ static bool parse_arguments(int argc, char **argv)
         fprintf(stderr, "cobcy: unknown host architecture: give -arch=\n");
         return false;
     }
+    /* Windows has no spool directory or print command every system has: the spool is kept in the current one. */
+    bool windows = cobcy_options.abi == ANVIL_ABI_WIN64;
+    if (!cobcy_options.print_spool)
+        cobcy_options.print_spool = windows ? "cobol.prn" : "/tmp/cobol.prn";
+    if (!cobcy_options.print_command)
+        cobcy_options.print_command = windows ? "" : "lpr -h";
     return true;
 }
 

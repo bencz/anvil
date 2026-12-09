@@ -285,9 +285,9 @@ REWRITE (records written after it included: duplicates of the key deleted from t
 the position on, at, before or after the key, read forward and backward), index entries of deleted records, an index
 made anew, indexes that do not match their keys, a failed OPEN OUTPUT that changes nothing, OPEN EXTEND, relative
 files with empty slots (9,998 of them before one record), hundreds of OPEN and CLOSE of two files at once with memory
-taken between them (none kept), and every status above but 30's write failures. It runs on the host, on i386, and
-under qemu for ARM64, ppc32, ppc64, ppc64le and s390x (big-endian: the same bytes). `tests/unit/file_test.c` checks
-them through `file.c`, and `tests/exec/keyed_files` from COBOL programs.
+taken between them (none kept), and every status above but 30's write failures. It runs on the host, on i386, on
+Windows x64 under Wine, and under qemu for ARM64, ppc32, ppc64, ppc64le and s390x (big-endian: the same bytes).
+`tests/unit/file_test.c` checks them through `file.c`, and `tests/exec/keyed_files` from COBOL programs.
 
 Freestanding (`os_linux.c`), memory is a stack of blocks in an arena whose freed blocks give their space back once the
 blocks after them are freed too: an open file allocates one block (and the sort of an index made anew one more, freed

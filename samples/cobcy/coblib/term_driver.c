@@ -1,6 +1,6 @@
 /* The drivers (term.h, docs/SCREEN.md): which one is in use, when it opens
  * and ends, the device's I/O they share, and the Dump and Stream drivers.
- * The VT driver is term_vt.c's. */
+ * The VT driver is term_vt.c's, the Console driver term_console.c's. */
 #include "term.h"
 #include "cob_screen.h"
 
@@ -54,14 +54,25 @@ static const cob_term_io standard_io = {
 
 static struct {
     const cob_term_io *io;
+    const cob_os_console *console;
     int32_t choice;
     const cob_term_driver *driver;
     int32_t bells;
-} term = { &standard_io, COB_SCREEN_DRIVER_AUTO, NULL, 0 };
+} term = { &standard_io, NULL, COB_SCREEN_DRIVER_AUTO, NULL, 0 };
 
 void cob_term_set_io(const cob_term_io *io)
 {
     term.io = io ? io : &standard_io;
+}
+
+void cob_term_set_console(const cob_os_console *console)
+{
+    term.console = console;
+}
+
+const cob_os_console *cob_term_console_in_use(void)
+{
+    return term.console ? term.console : cob_os_console_device();
 }
 
 const cob_term_io *cob_term_io_in_use(void)
@@ -133,7 +144,14 @@ int64_t cob_term_input(const cob_term_driver *driver, void *buffer, size_t size,
         ahead.start += count;
         return (int64_t)count;
     }
-    return driver->input ? driver->input(buffer, size, milliseconds) : -1;
+    if (driver->input)
+        return driver->input(buffer, size, milliseconds);
+    return driver->events ? 0 : -1;
+}
+
+bool cob_term_ahead_waiting(void)
+{
+    return ahead.start < ahead.length;
 }
 
 static void dump_write(void *context, const char *text, size_t length)
@@ -151,7 +169,7 @@ static void dump_screen(void)
 /* The Dump driver: the model written as text when the program ends and at
  * each form feed of the input; keys from the standard input as a stream. */
 static const cob_term_driver dump_driver = {
-    false, true, NULL, NULL, NULL, device_input, dump_screen, NULL, dump_screen, NULL,
+    false, true, NULL, NULL, NULL, device_input, NULL, dump_screen, NULL, dump_screen, NULL,
 };
 
 /* The Stream driver: before each wait for a key and at the end, the rows
@@ -196,12 +214,19 @@ static void stream_end(void)
 }
 
 static const cob_term_driver stream_driver = {
-    false, false, NULL, stream_show, NULL, device_input, NULL, NULL, stream_end, NULL,
+    false, false, NULL, stream_show, NULL, device_input, NULL, NULL, NULL, stream_end, NULL,
 };
 
 void cob_screen_driver(int32_t kind)
 {
     term.choice = kind;
+}
+
+/* Whether the screen opens on a console of cells (the Console driver): with
+ * AUTO, when there is one (it is tried first). */
+static bool on_console(void)
+{
+    return term.choice == COB_SCREEN_DRIVER_CONSOLE || (term.choice == COB_SCREEN_DRIVER_AUTO && cob_term_console_in_use());
 }
 
 /* Whether the screen opens on a terminal (the VT driver). */
@@ -214,16 +239,23 @@ void cob_term_open(void)
 {
     if (term.driver)
         return;
-    const cob_term_driver *want = &stream_driver;
-    if (on_terminal())
-        want = &cob_term_vt_driver;
-    else if (term.choice == COB_SCREEN_DRIVER_DUMP)
-        want = &dump_driver;
     cob_console_flush();
     ahead.length = cob_console_take_input(ahead.bytes, sizeof ahead.bytes);
     ahead.start = 0;
-    if (want->open && !want->open())
-        want = &stream_driver;
+    /* The drivers wanted, in order: the first that opens is had. */
+    const cob_term_driver *wanted[3];
+    size_t count = 0;
+    if (on_console())
+        wanted[count++] = &cob_term_console_driver;
+    if (on_terminal())
+        wanted[count++] = &cob_term_vt_driver;
+    else if (term.choice == COB_SCREEN_DRIVER_DUMP)
+        wanted[count++] = &dump_driver;
+    wanted[count++] = &stream_driver;
+    const cob_term_driver *want = NULL;
+    for (size_t i = 0; !want; i++)
+        if (!wanted[i]->open || wanted[i]->open())
+            want = wanted[i];
     term.driver = want;
     term.bells = 0;
     cob_terminal = &cob_term_console;
@@ -237,6 +269,9 @@ const cob_term_driver *cob_term_driver_in_use(void)
 
 void cob_term_extent(int32_t *rows, int32_t *columns)
 {
+    const cob_os_console *console = cob_term_console_in_use();
+    if (!term.driver && on_console() && console && console->size(console->context, rows, columns) == 0 && *rows > 0 && *columns > 0)
+        return;
     if (!term.driver && on_terminal() && term.io->size(term.io->context, rows, columns) == 0 && *rows > 0 && *columns > 0)
         return;
     cob_term_size(rows, columns);

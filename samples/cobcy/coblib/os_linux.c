@@ -505,7 +505,106 @@ int64_t cob_os_monotonic_ms(void)
     return (int64_t)clock.seconds * COB_MS_PER_SECOND + clock.nanoseconds / COB_NS_PER_MS;
 }
 
+/* Signals: rt_sigaction with the kernel's struct sigaction (handler, flags,
+ * restorer, then a 64-signal mask as longs, signal n at bit n - 1 counted
+ * from the first long), the same on every architecture here.  No restorer
+ * is given: the kernel returns from a handler through its own trampoline.
+ * The signal numbers are the same on all of them too. */
+#if defined(__aarch64__)
+enum { SYS_KILL = 129, SYS_RT_SIGACTION = 134, SYS_RT_SIGPROCMASK = 135, SYS_GETPID = 172 };
+#elif defined(__powerpc__)
+enum { SYS_GETPID = 20, SYS_KILL = 37, SYS_RT_SIGACTION = 173, SYS_RT_SIGPROCMASK = 174 };
+#elif defined(__s390x__)
+enum { SYS_GETPID = 20, SYS_KILL = 37, SYS_RT_SIGACTION = 174, SYS_RT_SIGPROCMASK = 175 };
+#endif
+
+enum {
+    SIGNAL_HANGUP = 1,
+    SIGNAL_INTERRUPT = 2,
+    SIGNAL_QUIT = 3,
+    SIGNAL_ILLEGAL = 4,
+    SIGNAL_ABORT = 6,
+    SIGNAL_BUS = 7,
+    SIGNAL_FLOATING_POINT = 8,
+    SIGNAL_SEGMENTATION = 11,
+    SIGNAL_TERMINATE = 15,
+    SIGNAL_COUNT = 64,
+    SIGNAL_MASK_BITS = 8 * sizeof(unsigned long),
+    SIGNAL_MASK_WORDS = SIGNAL_COUNT / SIGNAL_MASK_BITS,
+    SIGNAL_UNBLOCK = 1
+};
+
+#define SIGNAL_IGNORE ((void (*)(int))1)
+#define ACTION_RESET_ON_ENTRY 0x80000000ul
+
+typedef struct kernel_sigaction {
+    void (*handler)(int);
+    unsigned long flags;
+    void (*restorer)(void);
+    unsigned long mask[SIGNAL_MASK_WORDS];
+} kernel_sigaction;
+
+static const int fatal_signals[] = { SIGNAL_HANGUP, SIGNAL_INTERRUPT, SIGNAL_QUIT, SIGNAL_TERMINATE, SIGNAL_ILLEGAL,
+                                     SIGNAL_ABORT, SIGNAL_FLOATING_POINT, SIGNAL_SEGMENTATION, SIGNAL_BUS };
+enum { FATAL_SIGNALS = sizeof fatal_signals / sizeof fatal_signals[0] };
+
+static void (*volatile fatal_handler)(void);
+/* The actions the signals had before the handler took them (a signal the
+ * program inherited ignored is left so). */
+static kernel_sigaction previous[FATAL_SIGNALS];
+static volatile int taken[FATAL_SIGNALS];
+
+static void mask_add(unsigned long *mask, int signal_number)
+{
+    mask[(signal_number - 1) / SIGNAL_MASK_BITS] |= 1ul << (signal_number - 1) % SIGNAL_MASK_BITS;
+}
+
+static long set_action(int signal_number, const kernel_sigaction *action, kernel_sigaction *old)
+{
+    return system_call(SYS_RT_SIGACTION, signal_number, (long)action, (long)old, sizeof previous[0].mask);
+}
+
+/* The handler, then the action the signal had before put back and the
+ * signal sent again: the kernel blocks it while this runs, so it is
+ * unblocked for the action (the default one ends the program here). */
+static void on_fatal(int signal_number)
+{
+    void (*handler)(void) = fatal_handler;
+    fatal_handler = 0;
+    if (handler)
+        handler();
+    for (size_t i = 0; i < FATAL_SIGNALS; i++)
+        if (fatal_signals[i] == signal_number && taken[i]) {
+            set_action(signal_number, &previous[i], 0);
+            taken[i] = 0;
+        }
+    unsigned long unblock[SIGNAL_MASK_WORDS] = { 0 };
+    mask_add(unblock, signal_number);
+    system_call(SYS_KILL, system_call(SYS_GETPID, 0, 0, 0, 0), signal_number, 0, 0);
+    system_call(SYS_RT_SIGPROCMASK, SIGNAL_UNBLOCK, (long)unblock, 0, sizeof unblock);
+}
+
 void cob_os_on_fatal_signal(void (*handler)(void))
 {
-    (void)handler;
+    fatal_handler = handler;
+    for (size_t i = 0; i < FATAL_SIGNALS; i++) {
+        if (!handler) {
+            if (taken[i])
+                set_action(fatal_signals[i], &previous[i], 0);
+            taken[i] = 0;
+            continue;
+        }
+        if (taken[i] || set_action(fatal_signals[i], 0, &previous[i]) != 0 || previous[i].handler == SIGNAL_IGNORE)
+            continue;
+        kernel_sigaction action = { on_fatal, ACTION_RESET_ON_ENTRY, 0, { 0 } };
+        /* The other signals wait while the handler runs: it puts the terminal back once. */
+        for (size_t k = 0; k < FATAL_SIGNALS; k++)
+            mask_add(action.mask, fatal_signals[k]);
+        taken[i] = set_action(fatal_signals[i], &action, 0) == 0;
+    }
+}
+
+const cob_os_console *cob_os_console_device(void)
+{
+    return NULL;
 }

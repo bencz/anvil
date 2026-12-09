@@ -2,6 +2,8 @@
  * reduction to a small interval, then a series. */
 #include "numeric.h"
 
+#include <float.h>
+
 const double cob_math_pi = 3.14159265358979323846;
 
 static const double ln2_high = 6.93147180369123816490e-01;
@@ -48,10 +50,18 @@ double cob_math_frexp(double x, int *exponent)
     return x < 0 ? -magnitude : magnitude;
 }
 
+double cob_double_integers(void)
+{
+    double power = 1;
+    for (int i = 0; i < DBL_MANT_DIG; i++)
+        power *= FLT_RADIX;
+    return power;
+}
+
 double cob_math_sqrt(double x)
 {
     if (x <= 0 || x - x != 0)
-        return x == 0 || x - x != 0 ? x : 0.0 / 0.0;
+        return x > 0 ? x : 0;
     int exponent;
     double mantissa = cob_math_frexp(x, &exponent);
     if (exponent & 1) {
@@ -64,15 +74,19 @@ double cob_math_sqrt(double x)
     return cob_math_ldexp(root, exponent / 2);
 }
 
-/* e^x: x = k ln 2 + r with |r| <= ln 2 / 2, e^r by its Taylor series. */
-double cob_math_exp(double x)
+/* The relative error of cob_math_log: an exponent within it of ln DBL_MAX may round past DBL_MAX. */
+static const double log_margin = 1e-12;
+
+/* e^x: x = k ln 2 + r with |r| <= ln 2 / 2, e^r by its Taylor series.  Past ln DBL_MAX (less the margin) there is no
+ * double; below the logarithm of the least positive one the result is 0. */
+bool cob_math_exp(double x, double *result)
 {
-    if (x != x)
-        return x;
-    if (x > 709.8)
-        return 1.0 / 0.0;
-    if (x < -745.2)
-        return 0;
+    if (x != x || x > cob_math_log(DBL_MAX) * (1 - log_margin))
+        return false;
+    if (x < cob_math_log(DBL_TRUE_MIN)) {
+        *result = 0;
+        return true;
+    }
     double k = x / ln2;
     int n = (int)(k < 0 ? k - 0.5 : k + 0.5);
     double r = (x - n * ln2_high) - n * ln2_low;
@@ -80,16 +94,15 @@ double cob_math_exp(double x)
     double tail = 0;
     for (int i = 24; i >= 1; i--)
         tail = r / i * (1 + tail);
-    return cob_math_ldexp(1 + tail, n);
+    *result = cob_math_ldexp(1 + tail, n);
+    return true;
 }
 
 /* ln x: x = m 2^e with m in [sqrt(1/2), sqrt(2)), ln m = 2 atanh((m-1)/(m+1)). */
 double cob_math_log(double x)
 {
-    if (x < 0 || x != x)
-        return 0.0 / 0.0;
-    if (x == 0)
-        return -1.0 / 0.0;
+    if (!(x > 0))
+        return 0;
     if (x - x != 0)
         return x;
     int exponent;
@@ -148,14 +161,17 @@ enum {
 };
 
 /* x - k pi/2 and k mod 4 for any finite x (Payne and Hanek): x = m 2^e, and of m 2^e 2/pi only the bits from 2^1 down
- * count, so m is multiplied by the bits of 2/pi from 2^(e-1) on (from the point when e is below 2). */
+ * count, so m is multiplied by the bits of 2/pi from 2^(e-1) on (from the point when e is below 2).  m is x's
+ * fraction as a 64-bit integer (frexp's, scaled: exact for any double of at most 64 bits of precision). */
+enum { REDUCE_INTEGER_BITS = 64 };
+
 static double reduce_large(double x, int *quadrant)
 {
-    uint64_t bits;
-    cob_copy(&bits, &x, sizeof bits);
-    bool negative = bits >> 63;
-    int32_t e = (int32_t)((bits >> 52) & 0x7FF) - 1075;
-    uint64_t m = (bits & ((UINT64_C(1) << 52) - 1)) | (UINT64_C(1) << 52);
+    bool negative = x < 0;
+    int exponent;
+    double fraction_part = cob_math_frexp(negative ? -x : x, &exponent);
+    uint64_t m = (uint64_t)cob_math_ldexp(fraction_part, REDUCE_INTEGER_BITS);
+    int32_t e = exponent - REDUCE_INTEGER_BITS;
     int32_t first = e - 1 > 1 ? e - 1 : 1;
     uint32_t t[REDUCE_WORDS] = { 0 };
     for (int32_t i = 0; i < REDUCE_BITS; i++) {
@@ -205,7 +221,7 @@ static double reduce_quadrant(double x, int *quadrant)
 double cob_math_sin(double x)
 {
     if (x - x != 0)
-        return 0.0 / 0.0;
+        return x - x;
     int quadrant;
     double r = reduce_quadrant(x, &quadrant);
     switch (quadrant) {
@@ -223,7 +239,7 @@ double cob_math_sin(double x)
 double cob_math_cos(double x)
 {
     if (x - x != 0)
-        return 0.0 / 0.0;
+        return x - x;
     int quadrant;
     double r = reduce_quadrant(x, &quadrant);
     switch (quadrant) {
@@ -270,29 +286,71 @@ double cob_math_atan(double x)
 /* An integer exponent of a double power at most this large: repeated squaring (past it, exp and log, as precise). */
 enum { POWER_BY_SQUARING_MAX = 1024 };
 
-double cob_math_pow(double x, double y)
+/* *a times b, false when the product would be past DBL_MAX. */
+static bool multiply(double *a, double b)
 {
-    if (y == 0)
-        return 1;
-    if (x == 0)
-        return y > 0 ? 0 : 1.0 / 0.0;
+    double magnitude = *a < 0 ? -*a : *a;
+    double factor = b < 0 ? -b : b;
+    if (factor > 1 && magnitude > DBL_MAX / factor)
+        return false;
+    *a *= b;
+    return true;
+}
+
+bool cob_math_pow(double x, double y, double *result)
+{
+    if (y == 0) {
+        *result = 1;
+        return true;
+    }
+    if (x == 0) {
+        *result = 0;
+        return y > 0;
+    }
     if (y >= -POWER_BY_SQUARING_MAX && y <= POWER_BY_SQUARING_MAX && y == (double)(int64_t)y) {
         int64_t n = (int64_t)y;
         uint64_t count = n < 0 ? (uint64_t)-n : (uint64_t)n;
-        double base = x, result = 1;
-        while (count) {
+        double base = x, power = 1;
+        bool fits = true;
+        while (count && fits) {
             if (count & 1)
-                result *= base;
-            base *= base;
+                fits = multiply(&power, base);
             count >>= 1;
+            if (count && fits)
+                fits = multiply(&base, base);
         }
-        return n < 0 ? 1 / result : result;
+        if (n > 0) {
+            *result = power;
+            return fits;
+        }
+        /* The reciprocal of a power past DBL_MAX is 0; of one whose product with DBL_MAX is below 1, past it. */
+        double magnitude = power < 0 ? -power : power;
+        if (!fits) {
+            *result = 0;
+            return true;
+        }
+        if (magnitude * DBL_MAX < 1)
+            return false;
+        *result = 1 / power;
+        return true;
     }
-    /* Past 2^53 a double is an even integer. */
-    bool wide = y >= COB_TWO_TO_53 || y <= -COB_TWO_TO_53;
+    /* From cob_double_integers on a double is an even integer. */
+    double integers = cob_double_integers();
+    bool wide = y >= integers || y <= -integers;
     if (x < 0 && !wide && y != (double)(int64_t)y)
-        return 0.0 / 0.0;
-    double magnitude = cob_math_exp(y * cob_math_log(x < 0 ? -x : x));
+        return false;
+    double logarithm = cob_math_log(x < 0 ? -x : x);
+    double log_magnitude = logarithm < 0 ? -logarithm : logarithm;
+    double y_magnitude = y < 0 ? -y : y;
+    double magnitude;
+    if (log_magnitude > 1 && y_magnitude > DBL_MAX / log_magnitude) {
+        /* y ln |x| is past DBL_MAX itself: e to it has no double, or is 0. */
+        if ((y < 0) == (logarithm < 0))
+            return false;
+        magnitude = 0;
+    } else if (!cob_math_exp(y * logarithm, &magnitude))
+        return false;
     /* A negative base to an integer power: the sign by the exponent's parity. */
-    return x < 0 && !wide && ((int64_t)y & 1) ? -magnitude : magnitude;
+    *result = x < 0 && !wide && ((int64_t)y & 1) ? -magnitude : magnitude;
+    return true;
 }

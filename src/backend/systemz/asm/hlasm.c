@@ -270,7 +270,7 @@ void systemz_emit_load_imm(systemz_emit_t *emit, int reg, int64_t imm)
 
 static bool systemz_use_ieee_fp(systemz_emit_t *emit)
 {
-    return emit->fp_format == ANVIL_FP_IEEE754 || emit->fp_format == ANVIL_FP_HFP_IEEE;
+    return anvil_fp_format_is_ieee(emit->fp_format);
 }
 
 static bool systemz_use_ieee_fp(systemz_emit_t *emit);
@@ -290,7 +290,7 @@ static void systemz_emit_load_fp_imm(systemz_emit_t *emit, int reg, uint16_t siz
         } else {
             memcpy(&value, &bits, sizeof(value));
         }
-        if (!systemz_hfp_bits(value, size_bits == 32 ? 4 : 8, &bits)) {
+        if (!anvil_fp_hfp_bits(value, size_bits == 32 ? 4 : 8, &bits)) {
             /* HFP has no infinities or NaNs: saturate to the largest
              * magnitude (NaN as positive). */
             uint64_t max = size_bits == 32 ? UINT64_C(0x7fffffff) : UINT64_C(0x7fffffffffffffff);

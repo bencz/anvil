@@ -19,13 +19,16 @@
 /* The driver (cob_screen_driver): VT is the terminal's, through ECMA-48 and
  * xterm sequences; Dump keeps the screen in memory and writes it as text at
  * the end and at each form feed of its input, for tests; Stream writes the
- * rows a program changed as plain text before it reads keys.  AUTO: VT when
- * the standard input and output are a terminal, Stream otherwise. */
+ * rows a program changed as plain text before it reads keys; Console is
+ * the Windows console's, through its cells and input records.  AUTO:
+ * Console when the standard input and output are such a console, else VT
+ * when they are a terminal, Stream otherwise. */
 enum cob_screen_driver_kind {
     COB_SCREEN_DRIVER_AUTO = 0,
     COB_SCREEN_DRIVER_VT = 1,
     COB_SCREEN_DRIVER_DUMP = 2,
-    COB_SCREEN_DRIVER_STREAM = 3
+    COB_SCREEN_DRIVER_STREAM = 3,
+    COB_SCREEN_DRIVER_CONSOLE = 4
 };
 
 enum cob_screen_item_kind {

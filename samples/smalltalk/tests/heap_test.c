@@ -1,4 +1,5 @@
 #include "st_heap.h"
+#include "st_send_bridge.h"
 
 #include <stdalign.h>
 #include <stdint.h>
@@ -92,6 +93,7 @@ typedef struct {
     const StClassDescriptor *classes[2];
     const StShapeDescriptor *shapes[2];
     st_runtime_descriptors_t descriptors;
+    st_aot_thread_t thread;
 } fixture_t;
 
 static void fixture_init(fixture_t *fixture)
@@ -199,7 +201,7 @@ static void set_indexed(st_heap_t *heap, st_value_t object, size_t index,
 static StFrame root_frame(fixture_t *fixture, st_value_t *roots)
 {
     return (StFrame){
-        .thread = fixture,
+        .thread = &fixture->thread,
         .method = &fixture->method,
         .receiver = st_value_nil(),
         .roots = roots,
@@ -526,7 +528,7 @@ static void test_failed_collections_are_nondestructive(void)
     frame.thread = NULL;
     CHECK(st_heap_collect(&heap, &frame, NULL, 0u, &stats) ==
           ST_HEAP_ERR_INVALID_FRAME);
-    frame.thread = &fixture;
+    frame.thread = &fixture.thread;
     frame.flags = 1u;
     CHECK(st_heap_collect(&heap, &frame, NULL, 0u, &stats) ==
           ST_HEAP_ERR_INVALID_FRAME);

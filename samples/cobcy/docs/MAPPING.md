@@ -91,9 +91,11 @@ lines past column 72, are read that way.
 
 Sizes follow RUNTIME.md, "Data": DISPLAY one byte per position (a separate sign one more),
 BINARY/COMP/COMP-4 and COMP-5 2, 4 or 8 bytes by digits, PACKED-DECIMAL/COMP-3 `digits / 2 + 1`,
-COMP-1 4, COMP-2 8, INDEX 4, POINTER the target's pointer size. COMP-1 and COMP-2 hold IEEE 754
-numbers, which coblib reads and writes: on the targets of hexadecimal floating point only (s370,
-s370_xa, and s390, whose ANVIL format is HFP) an item of those usages is a compile-time error. A group is the bytes of its items
+COMP-1 4, COMP-2 8, INDEX 4, POINTER the target's pointer size. COMP-1 and COMP-2 hold the target's
+float and double, which coblib reads and writes as C's: IEEE 754 binary32 and binary64, or on the
+targets of hexadecimal floating point only (s370, s370_xa and s390, whose ANVIL format is HFP) IBM's
+short and long hexadecimal forms, as IBM's COBOL keeps them; their VALUE clauses are encoded in that
+format (`anvil_ctx_encode_float`). A group is the bytes of its items
 (REDEFINES overlays them, OCCURS repeats them); SYNCHRONIZED aligns a binary, float, index or
 pointer item to its size (8 at most) from the start of the record, slack bytes before it, and pads
 a table element to that alignment. USAGE and SIGN written on a group apply to its items (SIGN to
@@ -371,8 +373,8 @@ fraction; stores fit the picture; literals keep their written value; PERFORM ret
 its range wherever control went; `UNTIL a OR b` is negated as a whole; alphanumeric items compare
 by content; ROUNDED rounds half away from zero; integers are 64-bit on every target; OPEN and
 CLOSE run every time; parentheses group conditions; a level-77 item belongs to no group; the
-run-time library installs signal handlers only while the screen's VT driver holds the terminal (the
-hosted layer, `os_posix.c`: SCREEN.md), to give it back before the signal acts; the PRINTER spool
+run-time library installs signal handlers only while the screen's VT driver holds the terminal
+(SCREEN.md), to give it back before the signal acts; the PRINTER spool
 and command are options.
 
 ## Conformance

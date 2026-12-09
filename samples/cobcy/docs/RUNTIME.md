@@ -77,8 +77,17 @@ is the same on every target; the compiler declares each one with the matching AN
 * **PACKED-DECIMAL**, **COMP-3**: two digits per byte, the last byte's low nibble the sign (C
   positive, D negative, F unsigned; B and D read as negative); an even digit count leaves the first
   high nibble 0.
-* **COMP-1**, **COMP-2**: IEEE single and double precision in the target's byte order (no such item
-  on the targets of hexadecimal floating point only: MAPPING.md). DISPLAY shows a COMP-1 item with
+* **COMP-1**, **COMP-2**: the target's float and double in its byte order: IEEE single and double
+  precision, or on the targets of hexadecimal floating point only IBM's short and long forms
+  (MAPPING.md). coblib computes with C's `float` and `double` and never with their bits, so the
+  same sources serve both: `mathematics.c` takes a number apart with `frexp`'s arithmetic, draws
+  its limits from `float.h` (`DBL_MAX`, `DBL_TRUE_MIN`, `DBL_MANT_DIG` and `FLT_RADIX`, `DBL_DIG`,
+  `FLT_DECIMAL_DIG`) and makes no infinity or NaN of finite arguments nor a result past `DBL_MAX`
+  (hexadecimal floating point has neither, and its overflows and divisions by zero stop the
+  program): `exp` and `pow` report a result that has no double, which a function result or an
+  exponentiation takes as no value. Its underflows become zero, as hexadecimal floating point gives
+  them with the exponent-underflow mask off. coblib is not built for the mainframe targets here
+  (ANVIL emits HLASM for them), so this is checked on IEEE targets only. DISPLAY shows a COMP-1 item with
   the fewest digits that give its float back (9 at most), a COMP-2 item with 15 significant digits. A double
   stored into a fixed-point item keeps 16 significant digits, a value within four units in its last
   place of an integer counting as that integer (`0.29 * 100` stores 29).
@@ -209,7 +218,8 @@ mode, which handles the file only while it is open in that mode) or the file has
 test a file, run a command, allocate zeroed memory, the local time, and exit; for the screen's VT
 driver, whether a descriptor is a terminal, its modes made raw and put back, its size, a read that
 waits with a timeout, a monotonic clock, and a function to run when a signal ends the program
-([SCREEN.md](SCREEN.md#the-operating-system-layer)). Both layers refuse to open a directory as a
+([SCREEN.md](SCREEN.md#the-operating-system-layer)), and the Windows console's cells and input
+records for the Console driver. Every layer refuses to open a directory as a
 file (status 37), create a file exclusively when asked (SORT's work files: a name another process
 holds is skipped), give a file's identity (device and inode: a table opened twice is refused,
 FILES.md) and handle files past 2 GiB.
@@ -229,6 +239,18 @@ FILES.md) and handle files past 2 GiB.
   time, cannot run commands, and defines `_start`, which calls `main` and exits with its result.
   A program linked with it also needs `memcpy`, `memset` and `memmove` and the compiler's
   helpers for 64-bit division on 32-bit targets; the tests take them from `bench/ir/qemu`.
+* `os_windows.c` uses the Win32 API: `CreateFileW` (shared for reading, writing and deletion, as a
+  POSIX file is, so a file can be removed while it is open; a directory does not open without
+  `FILE_FLAG_BACKUP_SEMANTICS`), `ReadFile`, `WriteFile` (`ERROR_DISK_FULL`,
+  `ERROR_HANDLE_DISK_FULL` and `ERROR_FILE_TOO_LARGE` are a full device), `SetFilePointerEx`
+  (appending seeks to the end before each write), `CloseHandle`, `DeleteFileW`,
+  `GetFileAttributesW`, `GetFileInformationByHandle` (the volume's serial number and the file's
+  index are the identity), `GetLocalTime`; and the C run time's `calloc`, `_wsystem`, `exit`. A
+  descriptor indexes a table of handles, 0 to 2 the standard ones. Paths are UTF-8, converted to
+  UTF-16. A console is read and written as UTF-16 (`ReadConsoleW`, `WriteConsoleW`; a character
+  split between two writes waits for its last byte), so text shows the same whatever its code
+  page; Ctrl+Z at the start of a line ends its input; a file or a pipe takes the bytes as they
+  are, a line ending in LF. It serves `x86_64_windows`, built with MinGW-w64.
 
 ## Building
 
@@ -243,6 +265,7 @@ The sample's Makefile builds `build/libcob.a` for the host with `os_posix.c`.
 | ppc32 | `--target=powerpc-linux-gnu -ffreestanding` | `os_linux.c` | `qemu-ppc` |
 | ppc64 | `--target=powerpc64-linux-gnu -mabi=elfv1 -ffreestanding` | `os_linux.c` | `qemu-ppc64` |
 | ppc64le | `--target=powerpc64le-linux-gnu -ffreestanding` | `os_linux.c` | `qemu-ppc64le` |
+| x86-64 Windows | `x86_64-w64-mingw32-gcc` | `os_windows.c` | Wine |
 
 coblib also compiles for `s390x-linux-gnu` with `os_linux.c`, and its unit checks pass there
 under `qemu-s390x`; programs for the mainframe targets cannot be linked with it, since ANVIL

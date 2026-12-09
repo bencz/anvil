@@ -756,8 +756,9 @@ static void swap_bytes(unsigned char *bytes, int size)
     }
 }
 
-bool encode_value(const data_item *item, const literal *lit, unsigned char *out, bool big_endian)
+bool encode_value(const data_item *item, const literal *lit, unsigned char *out, anvil_ctx_t *target)
 {
+    bool big_endian = anvil_ctx_get_arch_info(target)->endian == ANVIL_ENDIAN_BIG;
     /* An initial value is not justified, edited or blanked: an alphanumeric
      * literal is placed as it is, left-justified. */
     cob_attr target_attr;
@@ -767,14 +768,29 @@ bool encode_value(const data_item *item, const literal *lit, unsigned char *out,
         target_attr.type = COB_TYPE_ALPHANUMERIC;
         target_attr.picture = NULL;
     }
-    cob_field target = { out, &target_attr, item->size };
+    cob_field field = { out, &target_attr, item->size };
     cob_attr source_attr;
     unsigned char *data;
     int32_t size;
     literal_attr(lit, &source_attr, &data, &size);
     cob_field source = { data, &source_attr, size };
-    cob_move(&source, &target);
+    cob_move(&source, &field);
     literal_data_release(lit, data);
+    if (item->usage == USAGE_FLOAT || item->usage == USAGE_DOUBLE) {
+        /* coblib's MOVE stored the host's float; the target's format may be another (hexadecimal floating point). */
+        double value;
+        if (item->usage == USAGE_FLOAT) {
+            float single;
+            memcpy(&single, out, sizeof single);
+            value = single;
+        } else
+            memcpy(&value, out, sizeof value);
+        if (anvil_ctx_encode_float(target, value, (size_t)item->size, out) != ANVIL_OK) {
+            error_at(item->loc, "'%s': the value %g has no form in this target's floating point", item->name ? item->name : "FILLER", value);
+            return false;
+        }
+        return true;
+    }
     if (item_is_native(item) && item->category != CAT_GROUP && big_endian != host_big_endian())
         swap_bytes(out, item->size);
     return true;
@@ -786,7 +802,7 @@ literal initial_fill(const data_item *item)
     return figurative_literal(spaces ? FIG_SPACE : FIG_ZERO, item->loc);
 }
 
-static void initialize_item(const data_item *item, unsigned char *image, int base, bool big_endian, bool parent_valued)
+static void initialize_item(const data_item *item, unsigned char *image, int base, anvil_ctx_t *target, bool parent_valued)
 {
     unsigned char *at = image + base;
     int occurrences = item->occurs_max ? item->occurs_max : 1;
@@ -807,17 +823,17 @@ static void initialize_item(const data_item *item, unsigned char *image, int bas
         for (data_item *c = item->first_child; c; c = c->next_sibling) {
             if (c->level == 88 || c->redefines)
                 continue;
-            initialize_item(c, image, base + (c->offset - item->offset), big_endian, valued);
+            initialize_item(c, image, base + (c->offset - item->offset), target, valued);
         }
     } else if (!parent_valued) {
         if (item->has_value)
-            encode_value(item, &item->value, at, big_endian);
+            encode_value(item, &item->value, at, target);
         else {
             literal fill = initial_fill(item);
             if (item->category == CAT_POINTER || item->category == CAT_INDEX)
                 memset(at, 0, (size_t)item->size);
             else
-                encode_value(item, &fill, at, big_endian);
+                encode_value(item, &fill, at, target);
         }
     }
     /* The other occurrences repeat the first, unless a group VALUE set them. */
@@ -825,14 +841,14 @@ static void initialize_item(const data_item *item, unsigned char *image, int bas
         memcpy(at + i * item->size, at, (size_t)item->size);
 }
 
-unsigned char *record_image(const data_item *record, bool big_endian)
+unsigned char *record_image(const data_item *record, anvil_ctx_t *target)
 {
     unsigned char *image = xcalloc((size_t)record->size + 1, 1);
     if (record->section == SECTION_FILE) {
         memset(image, ' ', (size_t)record->size);
         return image;
     }
-    initialize_item(record, image, 0, big_endian, false);
+    initialize_item(record, image, 0, target, false);
     return image;
 }
 

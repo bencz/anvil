@@ -656,6 +656,7 @@ $(BUILD_DIR)/tests/smalltalk_heap_regression: \
 		samples/smalltalk/include/st_value.h \
 		samples/smalltalk/include/st_runtime.h \
 		samples/smalltalk/include/st_heap.h \
+		samples/smalltalk/include/st_send_bridge.h \
 		samples/smalltalk/include/st_control.h \
 		samples/smalltalk/include/st_control_roots.h
 	@mkdir -p $(dir $@)

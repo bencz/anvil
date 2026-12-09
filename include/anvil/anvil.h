@@ -463,6 +463,15 @@ anvil_error_t anvil_ctx_set_fp_format(anvil_ctx_t *ctx, anvil_fp_format_t fp_for
 /* Get current floating-point format */
 anvil_fp_format_t anvil_ctx_get_fp_format(anvil_ctx_t *ctx);
 
+/* The bytes of `value` as a floating-point number of `size` bytes (4 or 8)
+ * in the target's format (anvil_ctx_get_fp_format) and byte order, for a
+ * front end that lays out data itself: IEEE 754 binary32 (`value` rounded
+ * to it) or binary64, or under ANVIL_FP_HFP IBM hexadecimal floating point
+ * short or long, rounded to nearest from `value` once.  ANVIL_ERR_INVALID_ARG
+ * for another size or a value the format cannot hold (HFP has no infinity
+ * or NaN, and its exponent range ends near 7.2e75). */
+anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size, unsigned char *out);
+
 /* Get architecture info */
 const anvil_arch_info_t *anvil_ctx_get_arch_info(anvil_ctx_t *ctx);
 const anvil_data_layout_t *anvil_ctx_get_data_layout(const anvil_ctx_t *ctx);

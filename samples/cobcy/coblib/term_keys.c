@@ -577,6 +577,15 @@ int32_t cob_term_wait(int32_t milliseconds, cob_term_event *event)
             wait = READ_SLICE_MS;
         queue.decoder.keyboard = driver->keyboard;
         queue.decoder.snapshots = driver->snapshots;
+        if (driver->events && !cob_term_ahead_waiting()) {
+            int64_t records = driver->events((int32_t)wait);
+            read = true;
+            if (records < 0) {
+                queue.ended = true;
+                cob_term_decode_flush(&queue.decoder, emit, NULL);
+            }
+            continue;
+        }
         unsigned char bytes[READ_BYTES];
         int64_t got = cob_term_input(driver, bytes, sizeof bytes, (int32_t)wait);
         read = true;

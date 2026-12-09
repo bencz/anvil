@@ -26,6 +26,7 @@ typedef struct options {
     const char *source;
     const char *output;
     anvil_arch_t arch;
+    anvil_abi_t abi;
     const char *cpu;
     anvil_opt_level_t opt_level;
     bool dump_ir;
@@ -1004,11 +1005,13 @@ bool layout_program(program *prog);
  * categories (alphabetic and alphanumeric edited included), ZERO for the others. */
 literal initial_fill(const data_item *item);
 /* The image of a record's initial content (VALUE clauses, and every other
- * item initialized as INITIALIZE does): `record->size` bytes. */
-unsigned char *record_image(const data_item *record, bool big_endian);
-/* Encodes a literal as the storage of an elementary item, as a MOVE of it
- * would; false when it cannot be done at compile time. */
-bool encode_value(const data_item *item, const literal *lit, unsigned char *out, bool big_endian);
+ * item initialized as INITIALIZE does) for the target of `target`:
+ * `record->size` bytes. */
+unsigned char *record_image(const data_item *record, anvil_ctx_t *target);
+/* Encodes a literal as the storage of an elementary item on the target of
+ * `target` (its byte order and floating-point format), as a MOVE of it
+ * would; false, with an error, when the target cannot hold the value. */
+bool encode_value(const data_item *item, const literal *lit, unsigned char *out, anvil_ctx_t *target);
 /* The run-time attributes of an item, and of a literal as a field (its
  * bytes and size); coblib's own routines encode compile-time images. */
 cob_attr group_attr(void);

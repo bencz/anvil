@@ -239,3 +239,8 @@ void cob_os_on_fatal_signal(void (*handler)(void))
         taken[i] = sigaction(fatal_signals[i], &action, NULL) == 0;
     }
 }
+
+const cob_os_console *cob_os_console_device(void)
+{
+    return NULL;
+}

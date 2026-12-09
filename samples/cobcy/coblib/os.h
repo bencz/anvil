@@ -1,7 +1,8 @@
 /* The operating-system services coblib uses, implemented once for hosted C
- * environments (os_posix.c) and once for freestanding Linux programs that
- * make system calls directly (os_linux.c).  The rest of coblib uses only
- * these and the freestanding C headers. */
+ * environments (os_posix.c), once for freestanding Linux programs that
+ * make system calls directly (os_linux.c) and once for Windows
+ * (os_windows.c).  The rest of coblib uses only these and the freestanding
+ * C headers. */
 #ifndef COB_OS_H
 #define COB_OS_H
 
@@ -105,7 +106,54 @@ int64_t cob_os_monotonic_ms(void);
  * interrupt or termination from outside, a fault), before the action the
  * signal had (a handler installed before, or the default; an ignored
  * signal stays ignored): it may only write and put a terminal's modes
- * back.  The freestanding layer handles no signal. */
+ * back. */
 void cob_os_on_fatal_signal(void (*handler)(void));
+
+/* A console of cells and input records (the Windows console), which the
+ * screen's Console driver uses (term_console.c, docs/SCREEN.md).  An input
+ * record, with the console's own values: a key (COB_OS_CONSOLE_KEY) pressed,
+ * its virtual-key code, the character it types (a code point, 0 for none)
+ * and how many times it repeats; the mouse (COB_OS_CONSOLE_MOUSE), its cell
+ * from the window's top left, the buttons down and what it did (the
+ * console's button state and event flags); both with the modifier keys
+ * down (the console's control-key state); or the console's buffer resized
+ * (COB_OS_CONSOLE_SIZE). */
+enum { COB_OS_CONSOLE_KEY = 1, COB_OS_CONSOLE_MOUSE = 2, COB_OS_CONSOLE_SIZE = 3 };
+
+typedef struct cob_os_console_event {
+    int32_t kind;
+    uint32_t virtual_key;
+    uint32_t ch;
+    uint32_t repeat;
+    int32_t row;
+    int32_t column;
+    uint32_t buttons;
+    uint32_t flags;
+    uint32_t state;
+} cob_os_console_event;
+
+/* open: the console taken (its modes saved, keys, the mouse and resizes
+ * reported, Ctrl+C a key), its window's top left the origin of the cells;
+ * 0 on success, -1 when the standard input and output are no console.
+ * close: the modes and the cursor given back (only what a signal handler
+ * may do).  size: the window's rows and columns (0 on success).  read: up
+ * to `count` records once some are there, waiting up to `milliseconds`
+ * (negative: no limit); 0 for none in time, -1 on an error.  cells: `count`
+ * cells of a row from (row, column), UTF-16 units and the console's
+ * attributes.  cursor: shown at (row, column) as `size` percent of a cell,
+ * hidden for 0.  bell: the console's bell. */
+typedef struct cob_os_console {
+    int (*open)(void *context);
+    void (*close)(void *context);
+    int (*size)(void *context, int32_t *rows, int32_t *columns);
+    int64_t (*read)(void *context, cob_os_console_event *events, size_t count, int32_t milliseconds);
+    void (*cells)(void *context, int32_t row, int32_t column, const uint16_t *chars, const uint16_t *attrs, int32_t count);
+    void (*cursor)(void *context, int32_t row, int32_t column, int32_t size);
+    void (*bell)(void *context);
+    void *context;
+} cob_os_console;
+
+/* The system's console, or NULL where the system has none of this kind. */
+const cob_os_console *cob_os_console_device(void);
 
 #endif
