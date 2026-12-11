@@ -21,7 +21,7 @@ static size_t count_calls(anvil_func_t *func)
  * keeps its call. */
 static bool run_case(anvil_arch_t arch, anvil_linkage_t linkage, bool pic, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     if (pic && anvil_ctx_set_reloc_model(ctx, ANVIL_RELOC_PIC) != ANVIL_OK)
     {
         anvil_ctx_destroy(ctx);
@@ -133,7 +133,7 @@ static anvil_func_t *only_callee(anvil_func_t *func)
  * the cycle back), and the -O3 pipeline converges. */
 static bool run_mutual_recursion(anvil_arch_t arch)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "mutual_recursion");
     anvil_type_t *integer = anvil_type_i32(ctx);
     anvil_type_t *type = anvil_type_func(ctx, integer, &integer, 1, false);
@@ -186,7 +186,7 @@ static bool run_mutual_recursion(anvil_arch_t arch)
  * IR and no marks. */
 static bool run_cycles(anvil_arch_t arch, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "cycles");
     anvil_type_t *integer = anvil_type_i32(ctx);
     anvil_type_t *type = anvil_type_func(ctx, integer, &integer, 1, false);

@@ -4,7 +4,7 @@
 
 int main(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     if (!ctx || anvil_ctx_set_abi(ctx, ANVIL_ABI_WIN64) != ANVIL_OK)
         return 1;
 
@@ -64,7 +64,7 @@ int main(void)
     anvil_module_destroy(module);
 
     anvil_ctx_destroy(ctx);
-    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_type_t *field = anvil_type_i64(ctx);
     anvil_type_t *record = anvil_type_literal_struct(ctx, &field, 1, false);
     if (anvil_abi_classify_value(ctx, record, false, &plan) != ANVIL_ERR_INVALID_TYPE)

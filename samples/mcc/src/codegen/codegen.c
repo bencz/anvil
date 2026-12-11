@@ -53,9 +53,10 @@ mcc_codegen_t *mcc_codegen_create(mcc_context_t *ctx, mcc_symtab_t *symtab,
                   mcc_arch_name(ctx->options.arch));
         return NULL;
     }
-    cg->anvil_ctx = anvil_ctx_create_for_target(target);
+    anvil_error_t error;
+    cg->anvil_ctx = anvil_ctx_create_for_target(target, &error);
     if (!cg->anvil_ctx) {
-        mcc_fatal(ctx, "Failed to create ANVIL context");
+        mcc_fatal(ctx, "Failed to create ANVIL context: %s", anvil_error_string(error));
         return NULL;
     }
     if (ctx->options.dump_mir)

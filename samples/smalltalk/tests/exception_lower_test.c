@@ -210,7 +210,7 @@ static bool lower_for_target(
     char **assembly_out, uint32_t *root_capacity_out,
     uint32_t *safepoint_count_out)
 {
-    anvil_ctx_t *context = anvil_ctx_create_for_target(architecture);
+    anvil_ctx_t *context = anvil_ctx_create_for_target(architecture, NULL);
     st_sema_result_t sema;
     st_lower_result_t result;
     char *assembly = NULL;

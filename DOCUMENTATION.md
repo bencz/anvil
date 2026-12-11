@@ -145,7 +145,7 @@ The context is the root object that manages all ANVIL resources. It holds:
 
 ```c
 // Create a new context
-anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
 
 // Set OS ABI (optional - for platform-specific code generation)
 anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV);
@@ -376,9 +376,16 @@ Optimization levels:
 ### Context Functions
 
 ```c
-// Create/destroy context
+// Create/destroy context (error: the cause when no context is returned; NULL allowed)
 anvil_ctx_t *anvil_ctx_create(void);
+anvil_ctx_t *anvil_ctx_create_for_target(anvil_arch_t arch, anvil_error_t *error);
 void anvil_ctx_destroy(anvil_ctx_t *ctx);
+
+// Errors: the last code and message a context recorded, and a code's description
+anvil_error_t anvil_ctx_get_last_error(anvil_ctx_t *ctx);
+const char *anvil_ctx_get_error(anvil_ctx_t *ctx);
+void anvil_ctx_clear_error(anvil_ctx_t *ctx);
+const char *anvil_error_string(anvil_error_t error);
 
 // Target configuration
 anvil_error_t anvil_ctx_set_target(anvil_ctx_t *ctx, anvil_arch_t arch);
@@ -628,6 +635,7 @@ typedef enum {
     ANVIL_ERR_INVALID_ARG,   // Invalid argument
     ANVIL_ERR_INVALID_TYPE,  // Invalid type
     ANVIL_ERR_INVALID_OP,    // Invalid operation or verifier failure
+    ANVIL_ERR_NO_TARGET,     // No target set on the context
     ANVIL_ERR_NO_BACKEND,    // No backend for target
     ANVIL_ERR_CODEGEN,       // Code generation error
     ANVIL_ERR_IO             // File I/O error
@@ -1554,7 +1562,7 @@ _my_func:
 ```c
 // Create: int add(int a, int b) { return a + b; }
 
-anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S370);
+anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S370, NULL);
 
 anvil_module_t *mod = anvil_module_create(ctx, "example");
 
@@ -2012,7 +2020,7 @@ anvil_pass_result_t anvil_pass_cse(anvil_func_t *func);
 
 int main(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390, NULL);
     
     /* Enable O2 optimization */
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);

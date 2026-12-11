@@ -22,7 +22,7 @@ static int check_arch(mcc_arch_t mcc_arch, anvil_arch_t anvil_arch)
     CHECK(ctx != NULL, 1);
     ctx->options.arch = mcc_arch;
     mcc_type_context_t *types = mcc_type_context_create(ctx);
-    anvil = anvil_ctx_create_for_target(anvil_arch);
+    anvil = anvil_ctx_create_for_target(anvil_arch, NULL);
     CHECK(types && anvil, 2);
     const anvil_data_layout_t *layout = anvil_ctx_get_data_layout(anvil);
     CHECK(layout != NULL, 3);

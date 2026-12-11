@@ -240,9 +240,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(config.arch);
+    anvil_error_t error;
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(config.arch, &error);
     if (!ctx) {
-        fprintf(stderr, "Failed to create context\n");
+        fprintf(stderr, "Failed to create context: %s\n", anvil_error_string(error));
         return 1;
     }
     if (!setup_arch_context(ctx, &config)) {

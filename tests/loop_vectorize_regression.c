@@ -42,7 +42,7 @@ static bool vectorizes(unsigned mode)
 
 static bool run_case(const target_case_t *target, unsigned mode, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
     if (target->cpu)
         anvil_ctx_set_cpu(ctx, target->cpu);
     anvil_module_t *module = anvil_module_create(ctx, "loop_vectorize");
@@ -146,7 +146,7 @@ static const char *const search_expected[][2] = {
 static bool run_search_case(size_t target_index, size_t allowance, bool *completed)
 {
     const target_case_t *target = &targets[target_index];
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
     if (target->cpu)
         anvil_ctx_set_cpu(ctx, target->cpu);
     anvil_module_t *module = anvil_module_create(ctx, "search");
@@ -216,7 +216,7 @@ static const char *const open_search_expected[][2] = {
 static bool run_open_search_case(size_t target_index, size_t allowance, bool *completed)
 {
     const target_case_t *target = &targets[target_index];
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
     if (target->cpu)
         anvil_ctx_set_cpu(ctx, target->cpu);
     anvil_module_t *module = anvil_module_create(ctx, "open_search");
@@ -314,7 +314,7 @@ static anvil_type_t *integer_type(anvil_ctx_t *ctx, unsigned bits, bool sign)
 
 static bool run_accumulate_case(const accumulate_case_t *test, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
     if (test->cpu)
         anvil_ctx_set_cpu(ctx, test->cpu);
     anvil_module_t *module = anvil_module_create(ctx, "accumulate");
@@ -374,7 +374,7 @@ static bool run_count_case(size_t target_index, size_t allowance, bool *complete
 {
     const target_case_t *target = &targets[target_index];
     static const char *const masked[] = {"psubd", "psubd", "sub v", "vsubuwm", "vsubuwm"};
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
     if (target->cpu)
         anvil_ctx_set_cpu(ctx, target->cpu);
     anvil_module_t *module = anvil_module_create(ctx, "count");
@@ -429,7 +429,7 @@ static bool run_count_case(size_t target_index, size_t allowance, bool *complete
  * extension is unchanged: the pass reports nothing done. */
 static bool run_scalar_count_case(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "count");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), i32};
@@ -488,7 +488,7 @@ static const saturate_case_t saturate_cases[] = {
 
 static bool run_saturate_case(const saturate_case_t *test)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
     if (test->cpu)
         anvil_ctx_set_cpu(ctx, test->cpu);
     anvil_module_t *module = anvil_module_create(ctx, "saturate");
@@ -550,7 +550,7 @@ static bool run_saturate_case(const saturate_case_t *test)
  * target has it (x86-64: FMA3; ARM64 and PowerPC always). */
 static bool run_contract_case(anvil_arch_t arch, anvil_cpu_model_t cpu, bool policy, const char *expected)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     if (cpu)
         anvil_ctx_set_cpu(ctx, cpu);
     anvil_module_t *module = anvil_module_create(ctx, "contract");

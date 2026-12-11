@@ -426,8 +426,12 @@ typedef enum {
 /* Create a new anvil context */
 anvil_ctx_t *anvil_ctx_create(void);
 
-/* Atomically create a context configured for the requested target. */
-anvil_ctx_t *anvil_ctx_create_for_target(anvil_arch_t arch);
+/* Atomically create a context configured for the requested target.  NULL
+ * on failure; `error`, when not NULL, receives ANVIL_OK or why it failed
+ * (ANVIL_ERR_INVALID_ARG for an unknown architecture, ANVIL_ERR_NOMEM, or
+ * what anvil_ctx_set_target returned: ANVIL_ERR_NO_BACKEND, ...), since no
+ * context is left to read an error from. */
+anvil_ctx_t *anvil_ctx_create_for_target(anvil_arch_t arch, anvil_error_t *error);
 
 /* Destroy context and free all resources */
 void anvil_ctx_destroy(anvil_ctx_t *ctx);
@@ -489,6 +493,8 @@ const anvil_arch_info_t *anvil_arch_get_info(anvil_arch_t arch);
 
 /* Get last error message */
 const char *anvil_ctx_get_error(anvil_ctx_t *ctx);
+/* A short description of an error code ("out of memory", ...). */
+const char *anvil_error_string(anvil_error_t error);
 anvil_error_t anvil_ctx_get_last_error(anvil_ctx_t *ctx);
 void anvil_ctx_clear_error(anvil_ctx_t *ctx);
 

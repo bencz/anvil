@@ -12,7 +12,7 @@ static int failures;
 static void check_target(anvil_arch_t arch, const char *name)
 {
     char message[160];
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     CHECK(ctx != NULL, "context");
     if (!ctx) return;
     anvil_module_t *mod = anvil_module_create(ctx, "struct_gep_global");

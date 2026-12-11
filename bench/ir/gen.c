@@ -79,7 +79,7 @@ int main(int argc, char **argv)
     if (ctx && anvil_ctx_set_target(ctx, arch) == ANVIL_OK)
         (void)anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV);
     if (!ctx || anvil_ctx_get_arch_info(ctx) == NULL) {
-        fprintf(stderr, "cannot set up the target\n");
+        fprintf(stderr, "cannot set up the target: %s\n", ctx ? anvil_ctx_get_error(ctx) : anvil_error_string(ANVIL_ERR_NOMEM));
         return 1;
     }
     if (cpu_name && (!anvil_cpu_model_lookup(arch, cpu_name, &cpu) || anvil_ctx_set_cpu(ctx, cpu) != ANVIL_OK)) {

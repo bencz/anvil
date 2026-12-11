@@ -96,7 +96,7 @@ static void shared_paragraph(anvil_ctx_t *ctx, anvil_module_t *m)
 
 static void run(anvil_arch_t arch, anvil_opt_level_t level)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *m = ctx ? anvil_module_create(ctx, "irreducible") : NULL;
     if (!m || anvil_ctx_set_opt_level(ctx, level) != ANVIL_OK) {
         fprintf(stderr, "[FAIL] arch %d: cannot create the module\n", arch);

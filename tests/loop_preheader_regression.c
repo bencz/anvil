@@ -5,7 +5,7 @@
 
 static bool run_case(bool multiple_entries, bool invariant, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "loop_preheader");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *parameters[] = { i32, i32, anvil_type_i1(ctx) };

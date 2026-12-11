@@ -148,7 +148,7 @@ static char *build_kernel(anvil_arch_t arch,
 {
     *ctx_out = NULL;
     memset(kernel_out, 0, sizeof(*kernel_out));
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     CHECK(ctx != NULL, "64-bit target context should construct");
     if (!ctx) return NULL;
     if (!st_dispatch_kernel_build(ctx, kernel_out)) {
@@ -272,7 +272,7 @@ static void test_build_fault_injection(void)
 {
     bool reached_success = false;
     for (size_t fail_after = 0; fail_after < 512; fail_after++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         CHECK(ctx != NULL, "fault-injection target context should construct");
         if (!ctx) continue;
         st_dispatch_kernel_t kernel;

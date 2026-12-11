@@ -13,7 +13,12 @@
  *           return 1;
  *       }
  *       
- *       anvil_ctx_t *ctx = anvil_ctx_create_for_target(config.arch);
+ *       anvil_error_t error;
+ *       anvil_ctx_t *ctx = anvil_ctx_create_for_target(config.arch, &error);
+ *       if (!ctx) {
+ *           fprintf(stderr, "anvil: %s\n", anvil_error_string(error));
+ *           return 1;
+ *       }
  *       if (!setup_arch_context(ctx, &config)) {
  *           anvil_ctx_destroy(ctx);
  *           return 1;
@@ -228,9 +233,10 @@ static inline void print_arch_info(anvil_ctx_t *ctx, const arch_config_t *config
         if (!parse_arch_args(argc, argv, &config)) { \
             return 1; \
         } \
-        ctx = anvil_ctx_create_for_target(config.arch); \
+        anvil_error_t setup_error; \
+        ctx = anvil_ctx_create_for_target(config.arch, &setup_error); \
         if (!ctx) { \
-            fprintf(stderr, "Failed to create context\n"); \
+            fprintf(stderr, "Failed to create context: %s\n", anvil_error_string(setup_error)); \
             return 1; \
         } \
         if (!setup_arch_context(ctx, &config)) { \

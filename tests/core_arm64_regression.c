@@ -134,7 +134,7 @@ static void test_context_defaults_and_enum_validation(void)
           "x86-64 should accept and commit GAS syntax");
 
     anvil_ctx_t *mainframe =
-        anvil_ctx_create_for_target(ANVIL_ARCH_S390);
+        anvil_ctx_create_for_target(ANVIL_ARCH_S390, NULL);
     CHECK(mainframe &&
           anvil_ctx_set_syntax(mainframe, ANVIL_SYNTAX_GAS) ==
               ANVIL_ERR_INVALID_ARG &&
@@ -153,12 +153,12 @@ static void test_context_defaults_and_enum_validation(void)
 
     anvil_ctx_destroy(ctx);
 
-    CHECK(anvil_ctx_create_for_target(ANVIL_ARCH_NONE) == NULL &&
-          anvil_ctx_create_for_target(ANVIL_ARCH_COUNT) == NULL,
+    CHECK(anvil_ctx_create_for_target(ANVIL_ARCH_NONE, NULL) == NULL &&
+          anvil_ctx_create_for_target(ANVIL_ARCH_COUNT, NULL) == NULL,
           "atomic target constructor must reject sentinel/invalid targets");
     for (int arch = 0; arch < ANVIL_ARCH_COUNT; arch++) {
         anvil_ctx_t *target_ctx =
-            anvil_ctx_create_for_target((anvil_arch_t)arch);
+            anvil_ctx_create_for_target((anvil_arch_t)arch, NULL);
         CHECK(target_ctx && anvil_ctx_has_target(target_ctx) &&
               anvil_ctx_get_target(target_ctx) == (anvil_arch_t)arch &&
               anvil_ctx_get_arch_info(target_ctx) != NULL &&
@@ -213,7 +213,7 @@ static void test_string_buffer_growth_and_overflow_are_safe(void)
 
 static void test_core_lifetime_and_constant_validation(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     CHECK(ctx != NULL, "context should be created for lifetime tests");
     if (!ctx) return;
 
@@ -265,7 +265,7 @@ static void test_core_lifetime_and_constant_validation(void)
 
 static void test_ir_dump_is_canonical(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *mod = ctx ? anvil_module_create(ctx, "dump") : NULL;
     CHECK(mod != NULL, "module should be created for dump test");
     if (!mod) {

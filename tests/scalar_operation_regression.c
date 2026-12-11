@@ -34,7 +34,7 @@ static const sqrt_case_t cases[] = {
 
 static anvil_ctx_t *target_ctx(const sqrt_case_t *target)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
     if (ctx && target->cpu)
         anvil_ctx_set_cpu(ctx, target->cpu);
     return ctx;
@@ -82,7 +82,7 @@ static bool run_sqrt_case(const sqrt_case_t *target, bool vector)
  * NaN is the target's). */
 static bool run_fold_case(double operand, bool folds, double expected)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "fold");
     anvil_type_t *f64 = anvil_type_f64(ctx);
     anvil_func_t *func = anvil_func_create(module, "constant", anvil_type_func(ctx, f64, NULL, 0, false), ANVIL_LINK_EXTERNAL);
@@ -116,7 +116,7 @@ static bool run_division_case(anvil_type_t *(*make_type)(anvil_ctx_t *), unsigne
     static const uint64_t dividends[] = {0, 1, 2, 6, 7, 9, 10, 99, 1000, 0x7ffffffe, 0x7fffffff, 0x80000000u, 0xfffffffeu, 0xffffffffu,
                                          0x123456789abcdefull, 0x7fffffffffffffffull, 0x8000000000000001ull, 0xfffffffffffffff9ull,
                                          0xffffffffffffffffull};
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "division");
     anvil_type_t *type = make_type(ctx);
     uint64_t mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1, sign = UINT64_C(1) << (bits - 1);
@@ -190,7 +190,7 @@ static const lowering_case_t lowering_cases[] = {
 
 static bool run_lowering_case(const lowering_case_t *test)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
     if (test->cpu)
         anvil_ctx_set_cpu(ctx, test->cpu);
     anvil_module_t *module = anvil_module_create(ctx, "lowering");
@@ -233,7 +233,7 @@ static bool run_lowering_case(const lowering_case_t *test)
  * shifts stay. */
 static bool run_no_rotate_case(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "no_rotate");
     anvil_type_t *u32 = anvil_type_u32(ctx);
     anvil_type_t *params[] = {u32};
@@ -262,7 +262,7 @@ static bool run_no_rotate_case(void)
  * index stays as it is. */
 static bool run_loop_strength_case(anvil_arch_t arch, unsigned fields, bool bounded, bool expect_stream)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "strength");
     anvil_type_t *i64 = anvil_type_i64(ctx), *i32 = anvil_type_i32(ctx);
     anvil_type_t *members[] = {i64, i64, i64};
@@ -316,7 +316,7 @@ static bool run_loop_strength_case(anvil_arch_t arch, unsigned fields, bool boun
  * with an alloca in the function the recursion keeps its frames. */
 static bool run_tail_recursion_case(bool with_alloca)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "recursion");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = {i32};
@@ -367,7 +367,7 @@ static bool run_tail_recursion_case(bool with_alloca)
  * cold block and the block only it leads to are laid out last. */
 static bool run_cold_layout_case(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "cold");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = {i32};

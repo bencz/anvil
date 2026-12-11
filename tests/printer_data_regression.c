@@ -26,7 +26,7 @@ static int failures;
 
 static void test_target(anvil_arch_t arch, const char *name)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "strings");
     anvil_type_t *ptr = anvil_type_ptr(ctx, anvil_type_i8(ctx));
     anvil_func_t *func = anvil_func_create(module, "text", anvil_type_func(ctx, ptr, NULL, 0, false), ANVIL_LINK_EXTERNAL);
@@ -47,7 +47,7 @@ static void test_target(anvil_arch_t arch, const char *name)
 
 static void test_unsigned_bytes(anvil_arch_t arch, const char *name)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "bytes");
     anvil_type_t *u8 = anvil_type_u8(ctx);
     anvil_type_t *ptr = anvil_type_ptr(ctx, u8);
@@ -78,7 +78,7 @@ static void test_unsigned_bytes(anvil_arch_t arch, const char *name)
  * the scalar zeros, on every target. */
 static void test_zero_constants(anvil_arch_t arch, const char *name)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "zeros");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *bytes = anvil_type_array(ctx, anvil_type_i8(ctx), 100);
@@ -187,7 +187,7 @@ static size_t count_block_labels(const char *text, const char *function, const c
  * functions `s.t` and `s_t`. */
 static void test_labels(anvil_arch_t arch, anvil_abi_t abi, const char *name)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     if (abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(ctx, abi) != ANVIL_OK) {
         CHECK(false, name);
         anvil_ctx_destroy(ctx);
@@ -236,7 +236,7 @@ static void check_encoded(anvil_ctx_t *ctx, const char *name, double value, size
 
 static void test_encode_float(anvil_arch_t arch, const char *name)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     bool hfp = anvil_ctx_get_fp_format(ctx) == ANVIL_FP_HFP;
     unsigned char bytes[8];
     char message[160];

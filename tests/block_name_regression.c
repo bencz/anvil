@@ -11,7 +11,7 @@ static int failures;
 
 int main(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *mod = anvil_module_create(ctx, "block_names");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *fn_type = anvil_type_func(ctx, i32, &i32, 1, false);

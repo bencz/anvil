@@ -126,10 +126,16 @@ known defects.
 ```c
 #include <anvil/anvil.h>
 #include <anvil/anvil_opt.h>
+#include <stdio.h>
 
 int main(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_error_t error;
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, &error);
+    if (!ctx) {
+        fprintf(stderr, "anvil: %s\n", anvil_error_string(error));
+        return 1;
+    }
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);   /* O2 */
     anvil_module_t *mod = anvil_module_create(ctx, "my_module");
 

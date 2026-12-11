@@ -11,7 +11,7 @@ static int failures;
 
 static void test_machine_call_effects(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "machine_effects");
     anvil_type_t *type = anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false);
     anvil_func_t *callee = anvil_func_declare(module, "pure_void", type);
@@ -119,7 +119,7 @@ static size_t count_opcode(const anvil_func_t *func, anvil_op_t opcode)
 
 static void test_promotion(anvil_arch_t arch, bool loop, bool initialized, bool escaped)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "promotion");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = { i32 };
@@ -193,7 +193,7 @@ static void test_promotion(anvil_arch_t arch, bool loop, bool initialized, bool 
 
 static void test_memory_contract(anvil_arch_t arch, bool is_volatile)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     check(ctx != NULL, "create target context");
     if (!ctx)
         return;
@@ -251,7 +251,7 @@ static void test_promotion_allocation_failure(void)
     bool succeeded = false;
     for (size_t allowance = 0; allowance < 80 && !succeeded; allowance++)
     {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "promotion_failure");
         anvil_type_t *i32 = anvil_type_i32(ctx);
         anvil_type_t *params[] = { anvil_type_i1(ctx) };
@@ -295,7 +295,7 @@ static void test_promotion_allocation_failure(void)
 
 static void test_global_values(anvil_arch_t arch)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "global_values");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = { i32 };
@@ -329,7 +329,7 @@ static void test_global_values(anvil_arch_t arch)
 
 static void test_call_effects(unsigned effects)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "call_effects");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *callee_type = anvil_type_func(ctx, i32, NULL, 0, false);
@@ -360,7 +360,7 @@ static void test_call_effects(unsigned effects)
 
 static void test_scalar_replacement(anvil_arch_t arch, bool is_volatile)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "scalar_replacement");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *array = anvil_type_array(ctx, i32, 3);
@@ -404,7 +404,7 @@ static void observe_pass(const anvil_func_t *func, const anvil_pass_info_t *pass
 
 static void test_loop_motion(anvil_arch_t arch)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "loop_motion");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = { i32, i32 };
@@ -464,7 +464,7 @@ static void test_loop_motion(anvil_arch_t arch)
 
 static void test_conditional_constants(anvil_arch_t arch)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "conditional_constants");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *type = anvil_type_func(ctx, i32, NULL, 0, false);
@@ -510,7 +510,7 @@ static void test_conditional_constants(anvil_arch_t arch)
 
 static void test_cfg_cache(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "cfg_cache");
     anvil_type_t *params[] = { anvil_type_i1(ctx) };
     anvil_type_t *type = anvil_type_func(ctx, anvil_type_i32(ctx), params, 1, false);
@@ -645,7 +645,7 @@ static void test_spill_slot_reuse(void)
 
 static void test_bit_facts(anvil_arch_t arch)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "bit_facts");
     anvil_type_t *u32 = anvil_type_u32(ctx);
     anvil_type_t *params[] = { u32 };
@@ -771,7 +771,7 @@ static void test_bit_facts(anvil_arch_t arch)
 
 static void test_memory_aliasing(anvil_arch_t arch, bool overwrite)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "memory_aliasing");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *fields[] = { i32, i32 };
@@ -815,7 +815,7 @@ static void test_memory_aliasing(anvil_arch_t arch, bool overwrite)
  * may meet. */
 static void test_identified_objects(anvil_arch_t arch)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "identified");
     anvil_type_t *i32 = anvil_type_i32(ctx), *table = anvil_type_array(ctx, i32, 16);
     anvil_value_t *g1 = anvil_module_add_global(module, "g1", i32, ANVIL_LINK_EXTERNAL);
@@ -848,7 +848,7 @@ static anvil_value_t *marked_no_wrap(anvil_value_t *value)
  * index only without wrap); a load of p[i] survives a store to p[i - 1]. */
 static void test_index_aliasing(anvil_arch_t arch)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "index_aliasing");
     anvil_type_t *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
     anvil_type_t *params[] = { anvil_type_ptr(ctx, i32), i32, i32, anvil_type_ptr(ctx, i64) };
@@ -889,7 +889,7 @@ static void test_index_aliasing(anvil_arch_t arch)
 
 static void test_store_before_trap(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "store_before_trap");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = { anvil_type_ptr(ctx, i32), i32 };
@@ -917,7 +917,7 @@ static void test_store_before_trap(void)
  * Allocation failure at any point leaves valid IR. */
 static bool run_word_copy_case(anvil_arch_t arch, int shape, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "word_copy");
     anvil_type_t *i32 = anvil_type_i32(ctx), *u32 = anvil_type_u32(ctx);
     anvil_type_t *fields[] = { i32, i32, i32, i32 };
@@ -987,7 +987,7 @@ static void test_word_copy(anvil_arch_t arch, bool sweep)
 static void test_shift_speculation(anvil_arch_t arch)
 {
     for (int constant = 0; constant < 2; constant++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "shift_speculation");
         anvil_type_t *i32 = anvil_type_i32(ctx);
         anvil_type_t *params[] = { i32, i32, i32 };
@@ -1021,7 +1021,7 @@ static void test_shift_speculation(anvil_arch_t arch)
  * undefined). */
 static void test_licm_speculation(anvil_arch_t arch)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "licm_speculation");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = { i32, i32, i32, anvil_type_ptr(ctx, i32) };
@@ -1060,7 +1060,7 @@ static void test_inline_external(anvil_arch_t arch)
 {
     for (int variant = 0; variant < 3; variant++) {
         bool weak = variant == 1, pic = variant == 2;
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
         if (pic && anvil_ctx_set_reloc_model(ctx, ANVIL_RELOC_PIC) != ANVIL_OK) {
             anvil_ctx_destroy(ctx);
             continue;
@@ -1103,7 +1103,7 @@ static void test_inline_external(anvil_arch_t arch)
 static void test_read_only_loads(anvil_arch_t arch)
 {
     for (int constant = 0; constant < 2; constant++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "read_only");
         anvil_type_t *i32 = anvil_type_i32(ctx);
         anvil_type_t *array = anvil_type_array(ctx, i32, 16);
@@ -1139,7 +1139,7 @@ static void test_read_only_loads(anvil_arch_t arch)
 static void test_licm_narrow_split(anvil_arch_t arch)
 {
     for (int no_wrap = 0; no_wrap < 2; no_wrap++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "narrow_split");
         anvil_type_t *i32 = anvil_type_i32(ctx);
         anvil_type_t *params[] = { anvil_type_ptr(ctx, i32), i32, i32 };
@@ -1179,7 +1179,7 @@ static void test_licm_narrow_split(anvil_arch_t arch)
  * range keep it in memory.  Allocation failure leaves valid IR. */
 static bool run_promotion_case(anvil_arch_t arch, int variant, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "promotion");
     anvil_type_t *i32 = anvil_type_i32(ctx), *pointer = anvil_type_ptr(ctx, i32);
     anvil_value_t *total = anvil_module_add_global(module, "total", i32, ANVIL_LINK_INTERNAL);
@@ -1251,7 +1251,7 @@ static void test_promotion_of_cells(anvil_arch_t arch, bool sweep)
 static void test_read_only_promotion(anvil_arch_t arch)
 {
     for (int stores = 0; stores < 2; stores++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "read_only_promotion");
         anvil_type_t *i32 = anvil_type_i32(ctx), *pointer = anvil_type_ptr(ctx, i32);
         anvil_type_t *params[] = { pointer, pointer };
@@ -1299,7 +1299,7 @@ static void test_read_only_promotion(anvil_arch_t arch)
 static void test_promotion_shapes(anvil_arch_t arch)
 {
     for (int shape = 0; shape < 3; shape++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "promotion_shapes");
         anvil_type_t *i32 = anvil_type_i32(ctx);
         anvil_value_t *total = anvil_module_add_global(module, "total", i32, ANVIL_LINK_INTERNAL);
@@ -1374,7 +1374,7 @@ static void test_promotion_shapes(anvil_arch_t arch)
  * the loop.  Allocation failure leaves valid IR. */
 static bool run_closed_form_case(anvil_arch_t arch, int variant, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "closed_form");
     anvil_type_t *i32 = anvil_type_i32(ctx), *i8 = anvil_type_i8(ctx);
     anvil_type_t *vt = variant == 10 ? anvil_type_i64(ctx) : variant == 11 ? anvil_type_i16(ctx) : variant == 12 ? anvil_type_u32(ctx) : i32;
@@ -1483,7 +1483,7 @@ static void test_closed_form(anvil_arch_t arch, bool sweep)
 static void test_inline_fp_policy(void)
 {
     for (int policy = 0; policy < 4; policy++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
         anvil_module_t *module = anvil_module_create(ctx, "inline_policy");
         anvil_type_t *f64 = anvil_type_f64(ctx);

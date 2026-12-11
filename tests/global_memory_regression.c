@@ -4,7 +4,7 @@
 
 static bool test_paths(unsigned variant)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "global_memory");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = { anvil_type_ptr(ctx, i32), anvil_type_i1(ctx) };

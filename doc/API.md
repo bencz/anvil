@@ -27,7 +27,7 @@ The context is the root object managing all ANVIL resources.
 
 ```c
 anvil_ctx_t *anvil_ctx_create(void);
-anvil_ctx_t *anvil_ctx_create_for_target(anvil_arch_t arch);
+anvil_ctx_t *anvil_ctx_create_for_target(anvil_arch_t arch, anvil_error_t *error);
 ```
 
 `anvil_ctx_create()` creates a neutral context with `ANVIL_ARCH_NONE`: it has
@@ -38,20 +38,50 @@ atomically and is the preferred constructor when the target is already known.
 Use `anvil_ctx_has_target()` when consuming scalar getters such as ABI/CPU whose
 sentinel values alone cannot distinguish a neutral context.
 
-**Returns:** Pointer to new context, or NULL on failure.
+**Returns:** Pointer to new context, or NULL on failure. A failed
+`anvil_ctx_create_for_target()` leaves no context to read an error from, so it
+stores the cause in `*error` when `error` is not NULL (`ANVIL_OK` on success):
+`ANVIL_ERR_INVALID_ARG` for an architecture outside `anvil_arch_t`,
+`ANVIL_ERR_NOMEM`, or the error `anvil_ctx_set_target()` returned
+(`ANVIL_ERR_NO_BACKEND` when no backend is registered for the architecture, or
+the backend initialization's error).
 
 **Example:**
 ```c
-anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+anvil_error_t error;
+anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, &error);
 if (!ctx) {
-    fprintf(stderr, "Failed to create context\n");
+    fprintf(stderr, "Failed to create context: %s\n", anvil_error_string(error));
     return 1;
 }
 ```
 
-Invalid targets or any allocation/backend initialization failure make the
-atomic constructor return `NULL`. A failed `anvil_ctx_set_target()` leaves a
-neutral context fully retryable and exposes no partial layout or builtin types.
+A failed `anvil_ctx_set_target()` leaves a neutral context fully retryable and
+exposes no partial layout or builtin types; its error and message stay in the
+context (see "Errors").
+
+### Errors
+
+```c
+anvil_error_t anvil_ctx_get_last_error(anvil_ctx_t *ctx);
+const char *anvil_ctx_get_error(anvil_ctx_t *ctx);
+void anvil_ctx_clear_error(anvil_ctx_t *ctx);
+const char *anvil_error_string(anvil_error_t error);
+```
+
+ANVIL reports failures to its caller: it never aborts, exits or prints. A
+function that builds something returns `NULL` (some return `false`), one that
+acts returns an `anvil_error_t`. Most failures also record a code and a message
+in the context (`anvil_ctx_get_last_error`, `anvil_ctx_get_error`); some
+argument checks of the builders and type constructors only return `NULL`. Read
+the context right after the failing call: `anvil_ctx_clear_error`, and the
+library itself at the start of an operation (`anvil_ctx_set_target`, code
+generation, several passes), clear it. A failure deep in code generation
+carries its cause in the message ("IR verification failed before optimization:
+...").
+`anvil_error_string` describes a code ("out of memory", "no backend for the
+target architecture"), for a failure that has no context to hold a message:
+`anvil_ctx_create_for_target`'s `*error`.
 
 ### anvil_ctx_destroy
 
@@ -1636,6 +1666,7 @@ typedef enum {
     ANVIL_ERR_INVALID_ARG,  // Invalid argument
     ANVIL_ERR_INVALID_TYPE, // Invalid/mismatched type
     ANVIL_ERR_INVALID_OP,   // Invalid operation
+    ANVIL_ERR_NO_TARGET,    // No target set on the context
     ANVIL_ERR_NO_BACKEND,   // No backend for target architecture
     ANVIL_ERR_CODEGEN,      // Code generation error
     ANVIL_ERR_IO            // I/O error (e.g. writing output file)

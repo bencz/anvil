@@ -291,7 +291,12 @@ typedef enum {
 } anvil_error_t;
 ```
 
-2. Use consistently:
+2. Give it a case in `anvil_error_string` (`src/core/context.c`; its switch has
+   no `default`, so `-Wswitch` names a missing one), an entry in
+   `tests/context_error_regression.c`'s list of codes, and a line in the code
+   lists of doc/API.md and DOCUMENTATION.md.
+
+3. Use consistently:
 
 ```c
 if (bad_condition) {
@@ -418,7 +423,7 @@ A minimal test skeleton:
 #include <string.h>
 
 int main(void) {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_YOUR_ARCH);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_YOUR_ARCH, NULL);
     anvil_module_t *mod = anvil_module_create(ctx, "test");
 
     /* Build: int add(int a, int b) { return a + b; } */

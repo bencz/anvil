@@ -76,7 +76,7 @@ static anvil_func_t *new_func(anvil_module_t *module, const char *name, anvil_ty
 
 static void test_target(const target_t *target)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
     anvil_ctx_set_cpu(ctx, target->cpu);
     anvil_module_t *module = anvil_module_create(ctx, "pairs");
     anvil_type_t *i1 = anvil_type_i1(ctx), *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);

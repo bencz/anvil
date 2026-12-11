@@ -221,6 +221,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/decimal_regression \
 	$(BUILD_DIR)/tests/decimal_routine_regression \
 	$(BUILD_DIR)/tests/arch_info_regression \
+	$(BUILD_DIR)/tests/context_error_regression \
 	$(BUILD_DIR)/tests/jump_threading_regression \
 	$(BUILD_DIR)/tests/abi_plan_regression \
 	$(BUILD_DIR)/tests/optimization_pipeline_regression \

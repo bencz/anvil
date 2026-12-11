@@ -348,15 +348,18 @@ anvil_ctx_t *anvil_ctx_create(void)
     return ctx;
 }
 
-anvil_ctx_t *anvil_ctx_create_for_target(anvil_arch_t arch)
+anvil_ctx_t *anvil_ctx_create_for_target(anvil_arch_t arch, anvil_error_t *error)
 {
-    if ((unsigned)arch >= (unsigned)ANVIL_ARCH_COUNT) return NULL;
+    anvil_error_t result = ANVIL_OK;
     anvil_ctx_t *ctx = anvil_ctx_create();
-    if (!ctx) return NULL;
-    if (anvil_ctx_set_target(ctx, arch) != ANVIL_OK) {
+    if (!ctx)
+        result = ANVIL_ERR_NOMEM;
+    else if ((result = anvil_ctx_set_target(ctx, arch)) != ANVIL_OK) {
         anvil_ctx_destroy(ctx);
-        return NULL;
+        ctx = NULL;
     }
+    if (error)
+        *error = result;
     return ctx;
 }
 
@@ -422,6 +425,7 @@ anvil_error_t anvil_ctx_set_target(anvil_ctx_t *ctx, anvil_arch_t arch)
 {
     if (!ctx) return ANVIL_ERR_INVALID_ARG;
     if ((unsigned)arch >= (unsigned)ANVIL_ARCH_COUNT) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "Unknown architecture %d", (int)arch);
         return ANVIL_ERR_INVALID_ARG;
     }
 
@@ -857,6 +861,31 @@ const char *anvil_ctx_get_error(anvil_ctx_t *ctx)
 {
     if (!ctx) return "Invalid context";
     return ctx->error_msg;
+}
+
+const char *anvil_error_string(anvil_error_t error)
+{
+    switch (error) {
+    case ANVIL_OK:
+        return "success";
+    case ANVIL_ERR_NOMEM:
+        return "out of memory";
+    case ANVIL_ERR_INVALID_ARG:
+        return "invalid argument";
+    case ANVIL_ERR_INVALID_TYPE:
+        return "invalid or mismatched type";
+    case ANVIL_ERR_INVALID_OP:
+        return "invalid operation";
+    case ANVIL_ERR_NO_TARGET:
+        return "no target set";
+    case ANVIL_ERR_NO_BACKEND:
+        return "no backend for the target architecture";
+    case ANVIL_ERR_CODEGEN:
+        return "code generation error";
+    case ANVIL_ERR_IO:
+        return "I/O error";
+    }
+    return "unknown error";
 }
 
 anvil_error_t anvil_ctx_get_last_error(anvil_ctx_t *ctx)

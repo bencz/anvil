@@ -24,7 +24,7 @@ static int failures = 0;
 
 static anvil_ctx_t *new_ctx(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     CHECK(ctx != NULL, "context should be created");
     return ctx;
 }
@@ -1699,7 +1699,7 @@ static void test_data_layouts_and_target_freeze(void)
     };
 
     for (size_t n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[n].arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[n].arch, NULL);
         CHECK(ctx != NULL, "target-specific layout context should be created");
         if (!ctx) continue;
         if (cases[n].arch == ANVIL_ARCH_X86_64) {
@@ -1750,7 +1750,7 @@ static void test_data_layouts_and_target_freeze(void)
 static void test_identified_recursive_structs(void)
 {
     anvil_ctx_t *table_oom_ctx =
-        anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     if (table_oom_ctx) {
         anvil_test_fail_alloc_after(table_oom_ctx, 2);
         CHECK(anvil_type_named_struct(table_oom_ctx, "TableOOM") == NULL,

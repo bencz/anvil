@@ -253,9 +253,10 @@ anvil_ctx_t *mcc_target_context(mcc_context_t *ctx)
         mcc_error(ctx, "type layout requires an explicit valid target");
         return NULL;
     }
-    anvil_ctx_t *target = anvil_ctx_create_for_target(arch);
+    anvil_error_t error;
+    anvil_ctx_t *target = anvil_ctx_create_for_target(arch, &error);
     if (!target) {
-        mcc_fatal(ctx, "Failed to create the target's ANVIL context");
+        mcc_fatal(ctx, "Failed to create the target's ANVIL context: %s", anvil_error_string(error));
         return NULL;
     }
     anvil_abi_t abi = mcc_target_model(ctx->options.arch)->abi;

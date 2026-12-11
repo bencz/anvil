@@ -28,9 +28,10 @@ static vec attrs;
 static bool codegen_init(void)
 {
     memset(&cg, 0, sizeof cg);
-    cg.ctx = anvil_ctx_create_for_target(cobcy_options.arch);
+    anvil_error_t context_error;
+    cg.ctx = anvil_ctx_create_for_target(cobcy_options.arch, &context_error);
     if (!cg.ctx) {
-        fprintf(stderr, "cobcy: cannot create an ANVIL context for the target\n");
+        fprintf(stderr, "cobcy: cannot create an ANVIL context for the target: %s\n", anvil_error_string(context_error));
         return false;
     }
     if (cobcy_options.abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(cg.ctx, cobcy_options.abi) != ANVIL_OK) {

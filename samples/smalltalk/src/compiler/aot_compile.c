@@ -1422,10 +1422,22 @@ st_aot_compile_status_t st_aot_compile(
         return result->status;
     }
 
-    builder.context = anvil_ctx_create_for_target(options->target);
+    anvil_error_t context_error;
+    builder.context = anvil_ctx_create_for_target(options->target,
+                                                  &context_error);
     if (builder.context == NULL) {
-        publish_failure(result, &builder, implementation,
-                        ST_AOT_COMPILE_ERR_OUT_OF_MEMORY);
+        char detail[128];
+        status = context_error == ANVIL_ERR_NOMEM
+            ? ST_AOT_COMPILE_ERR_OUT_OF_MEMORY
+            : ST_AOT_COMPILE_ERR_UNSUPPORTED_TARGET;
+        snprintf(detail, sizeof(detail),
+                 "cannot create the target's ANVIL context: %s",
+                 anvil_error_string(context_error));
+        if (status == ST_AOT_COMPILE_ERR_UNSUPPORTED_TARGET
+                && !append_c_string_diagnostic(&builder, ST_AOT_DIAG_INPUT,
+                    NULL, NULL, detail, NULL))
+            status = ST_AOT_COMPILE_ERR_OUT_OF_MEMORY;
+        publish_failure(result, &builder, implementation, status);
         return result->status;
     }
     {

@@ -443,7 +443,7 @@ static void test_cross_assemble_arm64(const char *assembly, size_t length)
 
 static void test_target(const image_fixture_t *fixture, anvil_arch_t arch)
 {
-    anvil_ctx_t *context = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *context = anvil_ctx_create_for_target(arch, NULL);
     st_image_emit_options_t options;
     st_image_emit_result_t result;
     char error[256];
@@ -516,7 +516,7 @@ static void test_aot_target(const image_fixture_t *fixture,
                             const artifact_fixture_t *artifacts,
                             anvil_arch_t arch)
 {
-    anvil_ctx_t *context = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *context = anvil_ctx_create_for_target(arch, NULL);
     st_image_emit_options_t options;
     st_image_emit_result_t result;
     char error[256];
@@ -581,7 +581,7 @@ static void test_aot_target(const image_fixture_t *fixture,
 
 static void test_explicit_unavailable_code(const image_fixture_t *fixture)
 {
-    anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     st_image_emit_options_t options;
     st_image_emit_result_t result;
     memset(&options, 0, sizeof(options));
@@ -602,7 +602,7 @@ static void expect_artifact_status(const image_fixture_t *fixture,
                                    size_t count, bool require_code,
                                    st_image_emit_status_t expected)
 {
-    anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     st_image_emit_options_t options;
     st_image_emit_result_t result;
     memset(&options, 0, sizeof(options));
@@ -725,7 +725,7 @@ static st_image_emit_status_t emit_runtime_artifacts_once(
     const st_image_global_artifact_t *globals, size_t global_count,
     st_image_emit_result_t *result_out)
 {
-    anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     st_image_emit_options_t options;
     st_image_emit_status_t status;
     memset(&options, 0, sizeof(options));
@@ -799,7 +799,7 @@ static void test_native_runtime_metadata(
         "&& d->string_literals && d->string_literals[0].literal_id==0"
         "&& d->string_literals[0].method_id!=0 && d->string_literals[0].length==4"
         "&& memcmp(d->string_literals[0].bytes,p,4)==0);}\n";
-    anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     st_image_emit_options_t options;
     st_image_emit_result_t result;
     char *assembly = NULL;
@@ -944,7 +944,7 @@ static void test_fault_injection(const image_fixture_t *fixture,
     methods[0].string_literal_count = 1u;
     for (fail_after = 0u; fail_after < 2048u && !observed_success;
          fail_after++) {
-        anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         failing_allocator_t state;
         st_image_emit_options_t options;
         st_image_emit_result_t result;
@@ -988,7 +988,7 @@ static void test_anvil_fault_transaction(const image_fixture_t *fixture,
     size_t index;
     for (index = 0u; index < sizeof(fail_points) / sizeof(fail_points[0]);
          index++) {
-        anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         st_image_emit_options_t options;
         st_image_emit_result_t result;
         memset(&options, 0, sizeof(options));

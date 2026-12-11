@@ -2079,7 +2079,7 @@ static void test_ir_fault_transactions(
     CHECK(method != NULL);
     for (size_t fail_after = 0u;
          method != NULL && fail_after < 4096u; fail_after++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         st_sema_result_t sema;
         st_lower_result_t result;
         st_lower_options_t options = {
@@ -2123,7 +2123,7 @@ static void test_diagnostics_and_transactions(
     const st_class_graph_result_t *graph,
     const st_selector_table_t *selectors)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     const st_class_graph_method_t *unsupported_method = find_method(
         graph, "Probe", "unsupported");
     const st_class_graph_method_t *huge_method = find_method(
@@ -2216,7 +2216,7 @@ static void test_primitive_fault_transactions(
     CHECK(method != NULL && binding != NULL);
     for (size_t fail_after = 0u;
          method && binding && fail_after < 768u; fail_after++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         st_sema_result_t sema;
         st_lower_result_t result;
         st_lower_options_t options = {
@@ -2257,7 +2257,7 @@ static void test_closure_fault_transactions(
     bool reached_success = false;
     CHECK(method != NULL);
     for (size_t fail_after = 0u; method && fail_after < 32u; fail_after++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         st_sema_result_t sema;
         st_lower_result_t result;
         failing_allocator_t allocator = { fail_after, 0u, 0u };
@@ -2292,7 +2292,7 @@ static void test_closure_fault_transactions(
 
     reached_success = false;
     for (size_t fail_after = 0u; method && fail_after < 1024u; fail_after++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         st_sema_result_t sema;
         st_lower_result_t result;
         st_lower_options_t options = {
@@ -2331,7 +2331,7 @@ static void test_literal_fault_transactions(
     bool reached_success = false;
     CHECK(method != NULL);
     for (size_t fail_after = 0u; method && fail_after < 32u; fail_after++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         st_sema_result_t sema;
         st_lower_result_t result;
         failing_allocator_t allocator = { fail_after, 0u, 0u };
@@ -2616,7 +2616,7 @@ int main(void)
                    "symbol test table is incomplete");
     compiled_t compiled[EXECUTED_METHOD_COUNT];
     memset(compiled, 0, sizeof(compiled));
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     CHECK(ctx != NULL);
     size_t compiled_count = 0u;
     if (ctx) {
@@ -3390,7 +3390,7 @@ int main(void)
     }
     anvil_ctx_destroy(ctx);
 
-    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64);
+    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
     CHECK(ctx != NULL);
     if (ctx) {
         compiled_t arm;
@@ -3620,7 +3620,7 @@ int main(void)
         anvil_ctx_destroy(ctx);
     }
 
-    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH);
+    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
     CHECK(ctx != NULL);
     if (ctx) {
         compiled_t zarch;

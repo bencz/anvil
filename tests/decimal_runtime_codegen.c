@@ -75,7 +75,7 @@ int main(int argc, char **argv)
             chosen = i;
     if (chosen == sizeof targets / sizeof targets[0])
         return fail("unknown target", NULL);
-    gen_t g = { anvil_ctx_create_for_target(targets[chosen].arch), NULL, NULL, NULL, NULL };
+    gen_t g = { anvil_ctx_create_for_target(targets[chosen].arch, NULL), NULL, NULL, NULL, NULL };
     if (!g.ctx || (targets[chosen].abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(g.ctx, targets[chosen].abi) != ANVIL_OK))
         return fail("no context", g.ctx);
     anvil_cpu_model_t cpu;

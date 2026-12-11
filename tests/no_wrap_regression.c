@@ -38,7 +38,7 @@ static bool valid(anvil_func_t *func)
 
 static void test_api_verifier_and_dump(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_type_t *i32 = anvil_type_i32(ctx), *f64 = anvil_type_f64(ctx);
     anvil_type_t *params[] = {i32, i32, f64};
     anvil_module_t *mod = NULL;
@@ -76,7 +76,7 @@ static void test_api_verifier_and_dump(void)
 
 static void test_cse_intersects(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = {i32, i32};
     anvil_module_t *mod = NULL;
@@ -96,7 +96,7 @@ static void test_cse_intersects(void)
 /* ret sext(a op b) (op flagged as given) + optionally another reader. */
 static void distribution_case(anvil_op_t op, bool flagged, bool second_reader, bool signed_type, bool expect)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_type_t *narrow = signed_type ? anvil_type_i32(ctx) : anvil_type_u32(ctx);
     anvil_type_t *wide = signed_type ? anvil_type_i64(ctx) : anvil_type_u64(ctx);
     anvil_type_t *params[] = {narrow, narrow};
@@ -141,7 +141,7 @@ static void distribution_case(anvil_op_t op, bool flagged, bool second_reader, b
  * splits into an invariant base and j. */
 static void test_licm_splits_invariant_index(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_type_t *i64 = anvil_type_i64(ctx), *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), i64, i64};
     anvil_module_t *mod = NULL;
@@ -185,7 +185,7 @@ enum { SPLIT_INVARIANT, SPLIT_CONSTANT, SPLIT_SECOND_READER };
 
 static void test_licm_splits_array_index(int mode)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_type_t *i64 = anvil_type_i64(ctx), *i32 = anvil_type_i32(ctx), *array = anvil_type_array(ctx, i32, 64);
     anvil_type_t *params[] = {i64, i64};
     anvil_module_t *mod = NULL;
@@ -236,7 +236,7 @@ static void test_exact_division(void)
 {
     static const int64_t divisors[] = {12, 8};
     for (size_t d = 0; d < 2; d++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_type_t *i64 = anvil_type_i64(ctx);
         anvil_type_t *params[] = {i64};
         anvil_module_t *mod = NULL;
@@ -275,7 +275,7 @@ typedef enum { PEEL_SUB_ONE, PEEL_ADD_TWO, PEEL_EXACT_TRUNC } peel_shape_t;
  * source. */
 static void gep_peel_case(anvil_arch_t arch, peel_shape_t shape, bool signed_index, bool flagged, bool expect)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *index = shape == PEEL_EXACT_TRUNC ? anvil_type_i64(ctx) : signed_index ? i32 : anvil_type_u32(ctx);
     anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), index};
@@ -317,7 +317,7 @@ static void gep_peel_case(anvil_arch_t arch, peel_shape_t shape, bool signed_ind
  * constant GEP no target can lower. */
 static void test_gep_peel_overflow(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_type_t *f64 = anvil_type_f64(ctx), *i64 = anvil_type_i64(ctx);
     anvil_type_t *params[] = {anvil_type_ptr(ctx, f64), i64};
     anvil_module_t *mod = NULL;

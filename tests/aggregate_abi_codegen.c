@@ -78,7 +78,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], targets[i].name) == 0) arch = targets[i].arch;
     if (arch == ANVIL_ARCH_COUNT) return fail("unknown target", NULL);
 
-    gen_t g = { anvil_ctx_create_for_target(arch), NULL, NULL, NULL, NULL };
+    gen_t g = { anvil_ctx_create_for_target(arch, NULL), NULL, NULL, NULL, NULL };
     if (!g.ctx) return fail("cannot create context", NULL);
     /* The i386 backend lowers floating point to SSE2. */
     if (arch == ANVIL_ARCH_X86 && anvil_ctx_set_cpu(g.ctx, ANVIL_CPU_X86_PENTIUM4) != ANVIL_OK)

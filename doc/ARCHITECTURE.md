@@ -744,13 +744,13 @@ ANVIL is NOT thread-safe. Each thread should use its own context.
 
 ```c
 // WRONG: Sharing context between threads
-anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
 // Thread 1: anvil_build_add(ctx, ...);
 // Thread 2: anvil_build_sub(ctx, ...);  // RACE CONDITION!
 
 // CORRECT: Each thread has its own context
 void *thread_func(void *arg) {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     // Use ctx only in this thread
     anvil_ctx_destroy(ctx);
     return NULL;
@@ -763,18 +763,10 @@ ANVIL uses return codes for error handling:
 
 ```c
 anvil_error_t err = anvil_ctx_set_target(ctx, ANVIL_ARCH_X86_64);
-if (err != ANVIL_OK) {
-    switch (err) {
-        case ANVIL_ERR_NO_BACKEND:
-            fprintf(stderr, "No backend for architecture\n");
-            break;
-        case ANVIL_ERR_INVALID_ARG:
-            fprintf(stderr, "Invalid argument\n");
-            break;
-        default:
-            fprintf(stderr, "Unknown error: %d\n", err);
-    }
-}
+if (err != ANVIL_OK)
+    fprintf(stderr, "%s: %s\n", anvil_error_string(err), anvil_ctx_get_error(ctx));
 ```
 
-Functions that return pointers return NULL on failure.
+Functions that return pointers return NULL on failure. A failure with no
+context to report through (`anvil_ctx_create_for_target`) gives its code
+through an `anvil_error_t *` argument; see doc/API.md, "Errors".

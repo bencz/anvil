@@ -10,7 +10,7 @@ int main(int argc, char **argv)
         return 2;
 
     bool windows = strcmp(argv[2], "win64") == 0;
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_ctx_set_abi(ctx, windows ? ANVIL_ABI_WIN64 : ANVIL_ABI_SYSV);
     anvil_module_t *module = anvil_module_create(ctx, "vector_runtime");
     anvil_type_t *void_type = anvil_type_void(ctx);

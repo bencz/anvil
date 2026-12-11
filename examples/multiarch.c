@@ -127,9 +127,10 @@ int main(void)
         printf("Generating for %s...\n", targets[i].name);
         
         /* Create fresh context for each target */
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[i].arch);
+        anvil_error_t error;
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[i].arch, &error);
         if (!ctx) {
-            fprintf(stderr, "  Failed to create context\n");
+            fprintf(stderr, "  Failed to create context: %s\n", anvil_error_string(error));
             continue;
         }
         

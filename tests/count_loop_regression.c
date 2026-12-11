@@ -70,7 +70,7 @@ static anvil_instr_t *header_test(anvil_func_t *func)
 static void test_transform(void)
 {
     for (loop_shape_t shape = COPY_PLUS_ONE; shape <= UNBOUNDED_STEP; shape++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_module_t *module = NULL;
         anvil_func_t *func = build_loop(ctx, &module, shape, 3);
         anvil_pass_result_t status = anvil_pass_loop_strength(func);
@@ -134,7 +134,7 @@ static bool adjacent(const char *text, const char *first, const char *second)
 static void test_targets(void)
 {
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch, NULL);
         if (targets[t].cpu)
             anvil_ctx_set_cpu(ctx, targets[t].cpu);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
@@ -161,7 +161,7 @@ static void test_constant_address_in_sibling_blocks(void)
 {
     static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC64LE, ANVIL_ARCH_PPC32, ANVIL_ARCH_ZARCH};
     for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a], NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_NONE);
         anvil_module_t *module = anvil_module_create(ctx, "siblings");
         anvil_type_t *i32 = anvil_type_i32(ctx);
@@ -194,7 +194,7 @@ static void test_constant_address_in_sibling_blocks(void)
  * must not compute that start as an unsigned 0 - 1. */
 static void test_unsigned_index_stream(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64, NULL);
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_module_t *module = anvil_module_create(ctx, "unsigned_stream");
     anvil_type_t *u64 = anvil_type_u64(ctx), *u32 = anvil_type_u32(ctx);
@@ -229,7 +229,7 @@ static void test_unsigned_index_stream(void)
  * counts, so the loop ends in BRCTG. */
 static void test_systemz_branch_on_count(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_module_t *module = anvil_module_create(ctx, "brctg");
     anvil_type_t *i64 = anvil_type_i64(ctx);
@@ -270,7 +270,7 @@ static void test_systemz_branch_on_count(void)
  * counting to zero (the index's value at the exit is not n). */
 static void test_header_test_must_leave_the_loop(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "and_merge");
     anvil_type_t *i32 = anvil_type_i32(ctx), *i16 = anvil_type_i16(ctx), *i1 = anvil_type_i1(ctx);
     anvil_type_t *params[] = {anvil_type_ptr(ctx, i16), i32};
@@ -311,7 +311,7 @@ static void test_header_test_must_leave_the_loop(void)
  * keeps its counter in a general register. */
 static void test_helper_call_keeps_ctr_free(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64, NULL);
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_module_t *module = anvil_module_create(ctx, "helper");
     anvil_type_t *i64 = anvil_type_i64(ctx), *u64 = anvil_type_u64(ctx), *f32 = anvil_type_f32(ctx);
@@ -388,7 +388,7 @@ static void test_cold_call_saves_ctr(void)
     static const anvil_arch_t arches[] = {ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE};
     for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
         for (int shape = 0; shape < COLD_SHAPES; shape++) {
-            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a], NULL);
             anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
             anvil_module_t *module = anvil_module_create(ctx, "cold");
             anvil_type_t *index = anvil_ctx_get_arch_info(ctx)->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
@@ -548,7 +548,7 @@ static void test_pointer_walk(void)
         {ANVIL_ARCH_ARM64, ", #1]!", "\tmov w"},
     };
     for (size_t w = 0; w < sizeof(walks) / sizeof(walks[0]); w++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(walks[w].arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(walks[w].arch, NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
         const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
         anvil_type_t *index = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx), *i8 = anvil_type_i8(ctx), *i32 = anvil_type_i32(ctx);
@@ -625,7 +625,7 @@ static void test_counted_stream_frees_counter(void)
 {
     static const anvil_arch_t arches[] = {ANVIL_ARCH_PPC64LE, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC32};
     for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a], NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
         const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
         anvil_type_t *index = arch->ptr_size == 8 ? anvil_type_u64(ctx) : anvil_type_u32(ctx), *i8 = anvil_type_i8(ctx), *i32 = anvil_type_i32(ctx);
@@ -683,7 +683,7 @@ static void test_invariant_step_widens(void)
         {ANVIL_ARCH_ARM64, "\tstrb ", "\tsxtw", "\tmov w"},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
         anvil_type_t *i32 = anvil_type_i32(ctx), *u8 = anvil_type_u8(ctx), *i64 = anvil_type_i64(ctx);
         anvil_module_t *module = anvil_module_create(ctx, "multiples");
@@ -727,7 +727,7 @@ static void test_invariant_step_widens(void)
  * bdnz). */
 static void test_meeting_indexes(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE, NULL);
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_type_t *i8 = anvil_type_i8(ctx), *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
     anvil_module_t *module = anvil_module_create(ctx, "reverse");
@@ -774,7 +774,7 @@ static void test_meeting_indexes(void)
  * offsets (lbzu 4(p), lbz 1..3(p)), then the original loop for the rest. */
 static void test_runtime_unroll(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE, NULL);
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_type_t *u8 = anvil_type_u8(ctx), *u32 = anvil_type_u32(ctx), *u64 = anvil_type_u64(ctx);
     anvil_module_t *module = anvil_module_create(ctx, "fold");
@@ -814,7 +814,7 @@ static void test_runtime_unroll(void)
  * those values. */
 static void test_loop_table(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_type_t *u32 = anvil_type_u32(ctx), *u64 = anvil_type_u64(ctx);
     anvil_module_t *module = anvil_module_create(ctx, "tables");
@@ -860,7 +860,7 @@ static void test_loop_table(void)
  * another name. */
 static void test_loop_table_of_one_value(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_type_t *u32 = anvil_type_u32(ctx), *u64 = anvil_type_u64(ctx);
     anvil_module_t *module = anvil_module_create(ctx, "tables");
@@ -923,7 +923,7 @@ static void test_lockstep_pointers(void)
         {ANVIL_ARCH_ARM64, "\tstrb ", "\tadd ", 0},
     };
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch, NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
         anvil_type_t *i8 = anvil_type_i8(ctx), *p8 = anvil_type_ptr(ctx, i8);
         anvil_module_t *module = anvil_module_create(ctx, "lockstep");
@@ -996,7 +996,7 @@ static void test_branching_counter_loop(void)
         {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, NULL, NULL, NULL},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
         if (cases[c].cpu != ANVIL_CPU_GENERIC)
             anvil_ctx_set_cpu(ctx, cases[c].cpu);
@@ -1058,7 +1058,7 @@ static void test_stream_with_neighbour(void)
     static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC64LE,
                                           ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC32, ANVIL_ARCH_ZARCH};
     for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a], NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
         const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
         anvil_type_t *index = arch->ptr_size == 8 ? anvil_type_u64(ctx) : anvil_type_u32(ctx);
@@ -1123,7 +1123,7 @@ static void test_narrow_counter_width(void)
         {ANVIL_ARCH_ZARCH, true, NULL, "BRCT"},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
         anvil_module_t *module = anvil_module_create(ctx, "wraps");
         anvil_type_t *u32 = cases[c].byte ? anvil_type_u8(ctx) : anvil_type_u32(ctx);
@@ -1190,7 +1190,7 @@ static void test_scaled_index_stream(void)
         {ANVIL_ARCH_ZARCH, "         STC ", ")", "         STC ", "1(", NULL},
     };
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch, NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
         const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
         anvil_type_t *index = arch->ptr_size == 8 ? anvil_type_u64(ctx) : anvil_type_u32(ctx), *u8 = anvil_type_u8(ctx);

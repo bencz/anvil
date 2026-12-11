@@ -744,7 +744,7 @@ typedef anvil_pass_result_t (*anvil_pass_func_t)(anvil_func_t *func);
 
 int main(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390, NULL);
     
     /* Enable O2 optimization */
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);

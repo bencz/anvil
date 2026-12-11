@@ -33,7 +33,7 @@ static bool only_header_tests(anvil_func_t *func)
 
 static bool run_case(size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "thread");
     anvil_type_t *i32 = anvil_type_i32(ctx), *p32 = anvil_type_ptr(ctx, i32);
     anvil_type_t *params[] = {p32, i32};
@@ -128,7 +128,7 @@ static bool one_trip_expected(anvil_func_t *func)
  *   exit:   ret s + n */
 static bool run_one_trip_case(size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "one_trip");
     anvil_type_t *i32 = anvil_type_i32(ctx), *p32 = anvil_type_ptr(ctx, i32);
     anvil_type_t *params[] = {p32, i32};
@@ -170,7 +170,7 @@ static bool any_valid(anvil_func_t *func)
  * Threading entry -> side, `again` reads a and b without join in between. */
 static bool run_swap_case(size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "swap");
     anvil_type_t *i32 = anvil_type_i32(ctx), *p32 = anvil_type_ptr(ctx, i32);
     anvil_type_t *params[] = {p32};

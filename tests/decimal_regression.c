@@ -42,7 +42,7 @@ static char *codegen(anvil_module_t *module)
 /* The constants' bytes: GNU data as .byte lines, HLASM as DC X. */
 static void test_constants(anvil_arch_t arch, const char *name)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "constants");
     anvil_type_t *packed = anvil_type_decimal_packed(ctx, 4, 1);
     anvil_type_t *unsigned_packed = anvil_type_decimal_unsigned(ctx, ANVIL_DECIMAL_PACKED, 4, 1);
@@ -107,7 +107,7 @@ static void binary(gen_t *g, binary_build build, anvil_type_t *d, anvil_type_t *
 
 static gen_t generator(anvil_arch_t arch)
 {
-    gen_t g = { anvil_ctx_create_for_target(arch), NULL, NULL, NULL, NULL, 0 };
+    gen_t g = { anvil_ctx_create_for_target(arch, NULL), NULL, NULL, NULL, NULL, 0 };
     g.module = anvil_module_create(g.ctx, "decimal");
     g.bytes = anvil_type_ptr(g.ctx, anvil_type_i8(g.ctx));
     g.i32 = anvil_type_i32(g.ctx);
@@ -286,7 +286,7 @@ static void test_cvb(void)
 /* The zero of a record holding a decimal: the decimal's own zero (a sign), not zero bytes. */
 static void test_record_zero(anvil_arch_t arch, const char *name)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "zero");
     anvil_type_t *fields[] = { anvil_type_decimal_packed(ctx, 3, 0), anvil_type_i32(ctx) };
     anvil_type_t *record = anvil_type_struct(ctx, "amount", fields, 2);

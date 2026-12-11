@@ -37,7 +37,7 @@ static size_t count_lines(const char *text, const char *prefix)
  * path); allocation failure at any point leaves valid IR. */
 static bool run_table_case(bool code_default, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "table");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = {i32};
@@ -99,7 +99,7 @@ static bool run_table_case(bool code_default, size_t allowance, bool *completed)
  * keeps its own path). */
 static bool run_return_case(bool code_default, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "table");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *params[] = {i32};
@@ -152,7 +152,7 @@ static void test_wide_selector(void)
     static const anvil_arch_t arches[] = {ANVIL_ARCH_X86, ANVIL_ARCH_PPC32, ANVIL_ARCH_S390, ANVIL_ARCH_X86_64, ANVIL_ARCH_ARM64,
                                           ANVIL_ARCH_PPC64, ANVIL_ARCH_ZARCH};
     for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a], NULL);
         anvil_module_t *module = anvil_module_create(ctx, "wide");
         anvil_type_t *i64 = anvil_type_i64(ctx), *i32 = anvil_type_i32(ctx);
         anvil_type_t *params[] = {i64};
@@ -210,7 +210,7 @@ int main(void)
         int target;
     } cases[] = {{2, 0}, {0, 0}, {1, 0}, {3, 0}, {10, 1}, {21, 2}, {20, 2}, {100, 3}, {-5, 4}};
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "SWITCH");
         anvil_type_t *i32 = anvil_type_i32(ctx);
         anvil_type_t *params[] = {i32};

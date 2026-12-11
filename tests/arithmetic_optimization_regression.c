@@ -5,7 +5,7 @@
 
 static bool narrow_case(int value, bool modulo)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "signed_narrow");
     anvil_type_t *type = anvil_type_i8(ctx);
     anvil_type_t *function_type = anvil_type_func(ctx, type, NULL, 0, false);
@@ -30,7 +30,7 @@ static bool allocation_failures(bool modulo)
     bool completed = false;
     for (size_t allowance = 0; allowance < 80 && !completed; allowance++)
     {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "signed_failure");
         anvil_type_t *type = anvil_type_i64(ctx);
         anvil_type_t *function_type = anvil_type_func(ctx, type, &type, 1, false);
@@ -73,7 +73,7 @@ static bool allocation_failures(bool modulo)
  * constant fits the type. */
 static bool chain_case(anvil_arch_t arch, bool is_signed, bool first_sub, int c1, bool second_sub, int c2, bool no_wrap)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "constant_chain");
     anvil_type_t *type = is_signed ? anvil_type_i8(ctx) : anvil_type_u8(ctx);
     anvil_func_t *function = anvil_func_create(module, "chain", anvil_type_func(ctx, type, &type, 1, false), ANVIL_LINK_EXTERNAL);
@@ -165,7 +165,7 @@ static bool cast_chains(void)
                             unsigned w0 = widths[a], w1 = widths[b], w2 = widths[c];
                             if ((ops[inner] == ANVIL_OP_TRUNC ? w1 >= w0 : w1 <= w0) || (ops[outer] == ANVIL_OP_TRUNC ? w2 >= w1 : w2 <= w1))
                                 continue;
-                            anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+                            anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
                             anvil_module_t *module = anvil_module_create(ctx, "casts");
                             anvil_type_t *(*const makers[2][4])(anvil_ctx_t *) = {
                                 { anvil_type_u8, anvil_type_u16, anvil_type_u32, anvil_type_u64 },
@@ -217,7 +217,7 @@ static bool gep_chains(void)
 {
     for (int variable = 0; variable < 2; variable++)
     {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "geps");
         anvil_type_t *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
         anvil_type_t *row = anvil_type_array(ctx, i32, 4);
@@ -254,7 +254,7 @@ static bool quotient_reuse(void)
 {
     bool valid = true;
     for (int shape = 0; shape < 3; shape++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "quotient");
         anvil_type_t *type = anvil_type_u32(ctx);
         anvil_type_t *params[] = {type, type};
@@ -298,7 +298,7 @@ static bool widened_division(void)
         for (size_t d = 0; d < 3; d++)
             for (size_t v = 0; v < sizeof(values) / sizeof(values[0]); v++)
                 for (int modulo = 0; modulo < 2; modulo++) {
-                    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+                    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a], NULL);
                     anvil_module_t *module = anvil_module_create(ctx, "widened");
                     anvil_type_t *type = anvil_type_u32(ctx);
                     anvil_func_t *function = anvil_func_create(module, "calculate", anvil_type_func(ctx, type, NULL, 0, false), ANVIL_LINK_EXTERNAL);
@@ -353,7 +353,7 @@ static bool mul_high_folds(void)
     bool valid = true;
     for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++)
         for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
-            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a]);
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a], NULL);
             anvil_module_t *module = anvil_module_create(ctx, "mul_high");
             anvil_type_t *type = cases[c].wide ? (cases[c].is_signed ? anvil_type_i64(ctx) : anvil_type_u64(ctx))
                                                : (cases[c].is_signed ? anvil_type_i32(ctx) : anvil_type_u32(ctx));
@@ -386,7 +386,7 @@ static bool constant_loads(void)
 {
     bool valid = true;
     for (int shape = 0; shape < 6; shape++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "constant_loads");
         anvil_type_t *i16 = anvil_type_i16(ctx), *i32 = anvil_type_i32(ctx), *i8 = anvil_type_i8(ctx);
         anvil_value_t *elements[] = {anvil_const_i16(ctx, 10), anvil_const_i16(ctx, 20), anvil_const_i16(ctx, 30)};
@@ -429,7 +429,7 @@ static bool constant_loads(void)
  * call is direct. */
 static bool bitcast_folds(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "bitcasts");
     anvil_type_t *i32 = anvil_type_i32(ctx), *byte = anvil_type_ptr(ctx, anvil_type_i8(ctx));
     anvil_type_t *callee_type = anvil_type_func(ctx, i32, &i32, 1, false);
@@ -463,7 +463,7 @@ static bool select_folds(void)
 {
     bool valid = true;
     for (int shape = 0; shape < 5; shape++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "selects");
         anvil_type_t *i32 = anvil_type_i32(ctx), *i1 = anvil_type_i1(ctx), *type = shape == 4 ? i1 : i32;
         anvil_type_t *params[] = {i32, i32};
@@ -495,7 +495,7 @@ static bool boolean_compares(void)
 {
     bool valid = true;
     for (int shape = 0; shape < 3; shape++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "booleans");
         anvil_type_t *operand = shape == 2 ? anvil_type_f64(ctx) : anvil_type_i32(ctx), *i1 = anvil_type_i1(ctx);
         anvil_type_t *params[] = {operand, operand};
@@ -527,7 +527,7 @@ static bool widened_carried(void)
 {
     bool valid = true;
     for (int fits = 0; fits < 2; fits++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_module_t *module = anvil_module_create(ctx, "carried");
         anvil_type_t *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
         anvil_type_t *params[] = {i64, i32};

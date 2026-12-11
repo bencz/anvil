@@ -44,7 +44,7 @@ static const target_t targets[] = {
 
 static anvil_ctx_t *target_context(const target_t *target)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
     if (ctx && target->abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(ctx, target->abi) != ANVIL_OK) {
         anvil_ctx_destroy(ctx);
         return NULL;

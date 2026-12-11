@@ -72,7 +72,7 @@ static bool has_op(const anvil_mir_func_t *mir, anvil_mir_opcode_t op)
 /* f(i64 n): a packed { i8, i32 }, an i64, a <4 x i32> and n bytes. */
 static void test_frame_objects(const target_t *target)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "frame");
     anvil_type_t *i8 = anvil_type_i8(ctx), *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
     anvil_type_t *fields[] = {i8, i32};
@@ -120,7 +120,7 @@ static void test_frame_objects(const target_t *target)
 /* A packed struct global takes no alignment directive. */
 static void test_packed_global(anvil_arch_t arch)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "globals");
     anvil_type_t *fields[] = {anvil_type_i8(ctx), anvil_type_i32(ctx)};
     anvil_module_add_global(module, "wide", anvil_type_i64(ctx), ANVIL_LINK_EXTERNAL);

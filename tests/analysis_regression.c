@@ -38,7 +38,7 @@ static bool verify_frontiers(const anvil_opt_cfg_t *cfg)
 
 static bool test_graph(unsigned seed, bool nested)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "analysis");
     anvil_type_t *boolean = anvil_type_i1(ctx);
     anvil_type_t *type = anvil_type_func(ctx, anvil_type_void(ctx), &boolean, 1, false);

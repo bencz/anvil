@@ -65,7 +65,7 @@ static void cross_assemble_data(const char *assembly, const char *target, const 
 
 static anvil_ctx_t *new_ctx(anvil_arch_t arch)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     CHECK(ctx != NULL, "target context creation should succeed");
     return ctx;
 }

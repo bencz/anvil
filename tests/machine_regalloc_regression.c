@@ -1707,7 +1707,7 @@ static bool stores_to_frame(const char *assembly, const char *frame)
  * the counter, h, b, hi and lo stay in the seven registers: no spill store. */
 static void test_hex_loop_keeps_its_values_in_registers(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86, NULL);
     anvil_cpu_model_t cpu;
     CHECK(anvil_cpu_model_lookup(ANVIL_ARCH_X86, "pentium4", &cpu) && anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK, "pentium4 is an i386 model");
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
@@ -1760,7 +1760,7 @@ static void test_hex_loop_keeps_its_values_in_registers(void)
  * calls: more than the registers calls preserve). */
 static void test_systemz_arguments_survive_calls(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_module_t *module = anvil_module_create(ctx, "zargs");
     anvil_type_t *i32 = anvil_type_i32(ctx);
@@ -1938,7 +1938,7 @@ static void test_select_compares_are_registerless(void)
     } targets[] = {{ANVIL_ARCH_X86_64, NULL}, {ANVIL_ARCH_X86, "pentium4"}, {ANVIL_ARCH_ARM64, NULL},
                    {ANVIL_ARCH_PPC64LE, "power8"}, {ANVIL_ARCH_PPC32, "power8"}, {ANVIL_ARCH_ZARCH, "z196"}};
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch, NULL);
         anvil_cpu_model_t cpu;
         if (targets[t].cpu && anvil_cpu_model_lookup(targets[t].arch, targets[t].cpu, &cpu))
             anvil_ctx_set_cpu(ctx, cpu);

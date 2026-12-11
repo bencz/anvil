@@ -1594,7 +1594,7 @@ Create test cases for each instruction type:
 
 ```c
 void test_add(void) {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_MYARCH);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_MYARCH, NULL);
     
     anvil_module_t *mod = anvil_module_create(ctx, "test");
     // Create add function...
@@ -1872,7 +1872,7 @@ ANVIL supports multiple OS ABIs through the `anvil_ctx_set_abi()` function. This
 ### ARM64 macOS (Apple Silicon) Example
 
 ```c
-anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64);
+anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
 anvil_ctx_set_abi(ctx, ANVIL_ABI_DARWIN);  // Enable macOS mode
 
 // ... build IR ...

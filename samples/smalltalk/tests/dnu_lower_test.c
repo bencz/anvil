@@ -116,7 +116,7 @@ static bool lower_target(
     const st_class_graph_method_t *method,
     const st_selector_table_t *selectors, lowered_t *lowered)
 {
-    anvil_ctx_t *context = anvil_ctx_create_for_target(architecture);
+    anvil_ctx_t *context = anvil_ctx_create_for_target(architecture, NULL);
     st_sema_result_t sema;
     st_lower_result_t result;
     size_t assembly_length = 0u;

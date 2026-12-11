@@ -31,9 +31,10 @@ int main(int argc, char **argv)
         return 1;
     }
     
-    ctx = anvil_ctx_create_for_target(config.arch);
+    anvil_error_t error;
+    ctx = anvil_ctx_create_for_target(config.arch, &error);
     if (!ctx) {
-        fprintf(stderr, "Failed to create context\n");
+        fprintf(stderr, "Failed to create context: %s\n", anvil_error_string(error));
         return 1;
     }
     

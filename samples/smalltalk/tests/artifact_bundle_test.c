@@ -541,7 +541,7 @@ static void test_validation_and_collision(const fixture_t *fixture)
 
     {
         st_aot_compile_result_t fake = compiled;
-        anvil_ctx_t *narrow = anvil_ctx_create_for_target(ANVIL_ARCH_X86);
+        anvil_ctx_t *narrow = anvil_ctx_create_for_target(ANVIL_ARCH_X86, NULL);
         CHECK(narrow != NULL);
         fake.context = narrow;
         fake.provenance.target = ANVIL_ARCH_X86;

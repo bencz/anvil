@@ -22,7 +22,7 @@ static int failures = 0;
 
 static anvil_ctx_t *new_ctx(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     CHECK(ctx != NULL, "context should be created");
     return ctx;
 }
@@ -401,7 +401,7 @@ static void test_const_fold_strict_fp_special_values(void)
     anvil_module_destroy(mod);
     anvil_ctx_destroy(ctx);
 
-    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S370);
+    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S370, NULL);
     CHECK(ctx != NULL, "HFP context should be created");
     if (!ctx) return;
     f64 = anvil_type_f64(ctx);
@@ -1732,7 +1732,7 @@ static void test_pass_manager_errors_verification_and_ownership(void)
 
 static void test_codegen_runs_enabled_optimizer_before_backend_prepare_ir(void)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
     CHECK(ctx != NULL, "ARM64 context should be created");
     if (!ctx) return;
 

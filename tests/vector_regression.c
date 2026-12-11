@@ -6,7 +6,7 @@
 
 static bool run_case(unsigned mode, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "vector_contracts");
     anvil_type_t *element = anvil_type_f32(ctx);
     anvil_type_t *pointer = anvil_type_ptr(ctx, element);

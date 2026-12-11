@@ -6,7 +6,7 @@
 
 static bool check_contracts(anvil_arch_t architecture)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(architecture);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(architecture, NULL);
     bool valid = anvil_ctx_set_abi(ctx, ANVIL_ABI_DEFAULT) == ANVIL_OK && anvil_ctx_get_abi(ctx) == ANVIL_ABI_SYSV;
     anvil_module_t *module = anvil_module_create(ctx, "atomic_contracts");
     anvil_type_t *integer = anvil_type_u64(ctx);

@@ -5,7 +5,7 @@
 
 static bool run_case(anvil_arch_t arch, int count, bool descending, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "unroll_contracts");
     anvil_type_t *integer = anvil_type_i32(ctx);
     anvil_type_t *pointer = anvil_type_ptr(ctx, integer);
@@ -100,7 +100,7 @@ static bool run_case(anvil_arch_t arch, int count, bool descending, size_t allow
  * header's work once more, on the final counter (16, or -10). */
 static bool run_narrow_case(anvil_arch_t arch, bool down, size_t allowance, bool *completed)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "unroll_narrow");
     anvil_type_t *narrow = down ? anvil_type_i8(ctx) : anvil_type_u16(ctx), *i32 = anvil_type_i32(ctx);
     anvil_type_t *pointer = anvil_type_ptr(ctx, i32);

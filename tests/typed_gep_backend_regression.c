@@ -150,7 +150,7 @@ static void check_mir_walk(anvil_mir_func_t *mir, const char *backend,
 
 static void run_arch(anvil_arch_t arch, const char *name)
 {
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     CHECK(ctx != NULL, "typed GEP backend context should be created");
     if (!ctx) return;
     anvil_module_t *mod = NULL;

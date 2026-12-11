@@ -8,7 +8,7 @@ int main(void)
 {
     int failures = 0;
     for (int arch = 0; arch < ANVIL_ARCH_COUNT; arch++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target((anvil_arch_t)arch);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target((anvil_arch_t)arch, NULL);
         const anvil_arch_info_t *core = anvil_ctx_get_arch_info(ctx);
         const anvil_arch_info_t *backend = ctx && ctx->backend && ctx->backend->ops->get_arch_info ? ctx->backend->ops->get_arch_info(ctx->backend) : NULL;
         if (!core || backend != core) {

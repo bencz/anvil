@@ -102,9 +102,10 @@ int main(void)
     printf("==================\n\n");
     
     /* Create context */
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64);
+    anvil_error_t error;
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, &error);
     if (!ctx) {
-        fprintf(stderr, "Failed to create context\n");
+        fprintf(stderr, "Failed to create context: %s\n", anvil_error_string(error));
         return 1;
     }
     
