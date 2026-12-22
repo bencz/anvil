@@ -194,6 +194,8 @@ anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func
 bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
 size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be);
 size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be);
+/* The widest vector the variant's table covers: none, its rows are scalar. */
+size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 
 /* HLASM aligns data to a doubleword at most (DS 0D; a control section
  * starts on one). */
@@ -215,6 +217,7 @@ size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be);
     .select_spreads_constant_adds = anvil_systemz_select_spreads_constant_adds,   \
     .compare_immediate = anvil_systemz_backend_compare_immediate,                  \
     .max_stack_alignment = anvil_systemz_backend_max_stack_alignment,              \
+    .preferred_vector_bytes = anvil_systemz_backend_preferred_vector_bytes,        \
     .max_global_alignment = anvil_systemz_backend_max_global_alignment
 
 extern const anvil_mainframe_target_desc_t s370_target_desc;

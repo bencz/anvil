@@ -12,13 +12,13 @@
 #define INT ANVIL_VECTOR_LANES_INT
 
 const anvil_vector_isa_t x86_scalar_isa[] = {
-    {ANVIL_OP_FSQRT, 32, FP, S, SSE2, 4, "sqrtss"},
-    {ANVIL_OP_FSQRT, 64, FP, S, SSE2, 4, "sqrtsd"},
-    {ANVIL_OP_FSQRT, 0, FP, S, 0, 4, "fsqrt"},
+    {ANVIL_OP_FSQRT, 32, FP, S, SSE2, 4, "sqrtss", 0},
+    {ANVIL_OP_FSQRT, 64, FP, S, SSE2, 4, "sqrtsd", 0},
+    {ANVIL_OP_FSQRT, 0, FP, S, 0, 4, "fsqrt", 0},
     /* High half of a product: one-operand mull/imull into edx:eax. */
-    {ANVIL_OP_UMULH, 32, INT, S, 0, 3, "mull"},
-    {ANVIL_OP_SMULH, 32, INT, S, 0, 3, "imull"},
-    {ANVIL_OP_ROTL, 32, INT, S, 0, 1, "roll"},
+    {ANVIL_OP_UMULH, 32, INT, S, 0, 3, "mull", 0},
+    {ANVIL_OP_SMULH, 32, INT, S, 0, 3, "imull", 0},
+    {ANVIL_OP_ROTL, 32, INT, S, 0, 1, "roll", 0},
 };
 
 const size_t x86_scalar_isa_count = sizeof(x86_scalar_isa) / sizeof(x86_scalar_isa[0]);
@@ -42,8 +42,13 @@ bool x86_has_vectors(anvil_cpu_features_t features)
 unsigned x86_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
 {
     if (shape == ANVIL_VECTOR_SHAPE_SCALAR)
-        return anvil_vector_isa_cost(x86_scalar_isa, x86_scalar_isa_count, 0, be->ctx, operation, type, shape);
+        return anvil_vector_isa_cost(x86_scalar_isa, x86_scalar_isa_count, be->ctx, operation, type, shape);
     if (!x86_has_vectors(anvil_ctx_get_cpu_features(be->ctx)) || needs_wide_scalar(operation, type, shape))
         return 0;
-    return anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, 16, be->ctx, operation, type, shape);
+    return anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, be->ctx, operation, type, shape);
+}
+
+size_t x86_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element)
+{
+    return x86_has_vectors(anvil_ctx_get_cpu_features(be->ctx)) ? anvil_vector_isa_widest_bytes(x86_sse_isa, x86_sse_isa_count, be->ctx, element) : 0;
 }

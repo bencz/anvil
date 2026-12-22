@@ -123,6 +123,10 @@ bool mcc_codegen_set_target(mcc_codegen_t *cg, mcc_arch_t arch)
             return false;
         }
     }
+    if (anvil_ctx_set_vector_width_limit(cg->anvil_ctx, cg->mcc_ctx->options.vector_width_limit) != ANVIL_OK) {
+        mcc_error(cg->mcc_ctx, "cannot limit the vector width to %zu bytes", cg->mcc_ctx->options.vector_width_limit);
+        return false;
+    }
 
     return true;
 }

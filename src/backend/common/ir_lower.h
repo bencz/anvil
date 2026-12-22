@@ -32,7 +32,7 @@ typedef struct {
 } anvil_vector_mir_form_t;
 
 /* False when `instr` is neither a lane-wise vector operation (vector loads
- * and stores lower as plain 128-bit accesses) nor a scalar one the target
+ * and stores lower as plain accesses of the vector's width) nor a scalar one the target
  * prices in the scalar shape (FMA, FSQRT); otherwise its MIR form, with
  * `supported` false when the target cannot run the vector form.  A shift by
  * a scalar amount is the UNIFORM shape: every lane shifts by that one

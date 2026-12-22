@@ -53,7 +53,7 @@ bool anvil_x86_64_verify_mir_legal(const anvil_mir_func_t *mir, char *error, siz
                    [ANVIL_MIR_REG_FPR] = ANVIL_MIR_WIDTH(32) | ANVIL_MIR_WIDTH(64) | ANVIL_MIR_WIDTH(128)},
         .num_regs = {[ANVIL_MIR_REG_GPR] = X64_NUM_GPR, [ANVIL_MIR_REG_FPR] = X64_NUM_FPR},
         .pointer_bits = 64,
-        .fp_vector_bits = 128,
+        .fp_vector_widths = ANVIL_MIR_WIDTH(128),
         .stack_arg_align = 8,
         /* CMOVcc: general registers (FP selects lower to branches). */
         .select_classes = 1u << ANVIL_MIR_REG_GPR,
@@ -150,5 +150,10 @@ bool anvil_x86_64_regalloc_mir(anvil_mir_func_t *mir)
 
 unsigned x64_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
 {
-    return anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, 16, be->ctx, operation, type, shape);
+    return anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, be->ctx, operation, type, shape);
+}
+
+size_t x64_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element)
+{
+    return anvil_vector_isa_widest_bytes(x86_sse_isa, x86_sse_isa_count, be->ctx, element);
 }

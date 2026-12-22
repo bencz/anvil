@@ -281,6 +281,7 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .abi_support = (1u << ANVIL_ABI_SYSV) | (1u << ANVIL_ABI_DARWIN),
     .reloc_model_supported = arm64_reloc_model_supported,
     .vector_operation_cost = arm64_vector_operation_cost,
+    .preferred_vector_bytes = arm64_preferred_vector_bytes,
     .shift_subtract_multiplies = arm64_shift_subtract_multiplies,
     .compare_immediate = arm64_takes_compare_immediate,
     .default_reloc_model = arm64_default_reloc_model,

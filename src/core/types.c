@@ -588,14 +588,21 @@ anvil_type_t *anvil_type_array(anvil_ctx_t *ctx, anvil_type_t *elem, size_t coun
     return type;
 }
 
+/* A vector's lanes are floating-point or integer values but i1. */
+static bool vector_lane_type(anvil_type_t *element)
+{
+    return anvil_type_is_floating(element) || (anvil_type_is_integer(element) && element->kind != ANVIL_TYPE_I1);
+}
+
 anvil_type_t *anvil_type_vector(anvil_ctx_t *ctx, anvil_type_t *element, size_t lanes)
 {
-    bool lane_type = element && (anvil_type_is_floating(element) || (anvil_type_is_integer(element) && element->kind != ANVIL_TYPE_I1));
-    if (!ctx || !ctx->target_configured || !element || element->owner_ctx != ctx || !lane_type ||
-        lanes < 2 || lanes > 64 || (lanes & (lanes - 1)))
+    if (!ctx || !ctx->target_configured || !element || element->owner_ctx != ctx || !vector_lane_type(element) ||
+        lanes < 2 || lanes > ANVIL_VECTOR_MAX_LANES || (lanes & (lanes - 1)))
     {
         if (ctx)
-            anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "Vector requires 2 to 64 (a power of two) floating-point or integer lanes in the current context");
+            anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE,
+                            "Vector requires 2 to %d (a power of two) floating-point or integer lanes in the current context",
+                            ANVIL_VECTOR_MAX_LANES);
 
         return NULL;
     }
@@ -651,6 +658,26 @@ unsigned anvil_vector_shape_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_t
 unsigned anvil_vector_operation_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type)
 {
     return anvil_vector_shape_cost(ctx, operation, type, ANVIL_VECTOR_SHAPE_LANES);
+}
+
+size_t anvil_vector_preferred_bytes(anvil_ctx_t *ctx, anvil_type_t *element)
+{
+    if (!ctx || !element || element->owner_ctx != ctx || !vector_lane_type(element) || !ctx->backend ||
+        !ctx->backend->ops->preferred_vector_bytes)
+        return 0;
+    size_t bytes = ctx->backend->ops->preferred_vector_bytes(ctx->backend, element);
+    return ctx->vector_width_limit && ctx->vector_width_limit < bytes ? ctx->vector_width_limit : bytes;
+}
+
+unsigned anvil_ctx_register_count(anvil_ctx_t *ctx, anvil_register_file_t file)
+{
+    if (!ctx || !ctx->backend)
+        return 0;
+    if (ctx->backend->ops->register_count)
+        return ctx->backend->ops->register_count(ctx->backend, file);
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    int count = !arch ? 0 : file == ANVIL_REGISTERS_GENERAL ? arch->num_gpr : arch->num_fpr;
+    return count > 0 ? (unsigned)count : 0;
 }
 
 anvil_cc_t anvil_ctx_local_call_convention(anvil_ctx_t *ctx)

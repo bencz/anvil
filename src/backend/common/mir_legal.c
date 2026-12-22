@@ -80,7 +80,7 @@ static bool binary(const anvil_mir_legal_target_t *target, const anvil_mir_func_
     const anvil_mir_vreg_info_t *rhs = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, 1));
     if (instr->num_uses != 2 || !same_class_and_size(def, lhs) || !same_class_and_size(lhs, rhs))
         return anvil_format_failure(error, error_len, "%s MIR instruction %zu has incompatible binary operands", target->name, index);
-    if (target->fp_vector_bits && def->reg_class == ANVIL_MIR_REG_FPR && def->size_bits == target->fp_vector_bits)
+    if (def->reg_class == ANVIL_MIR_REG_FPR && (target->fp_vector_widths & ANVIL_MIR_WIDTH(def->size_bits)))
         return anvil_format_failure(error, error_len, "%s MIR scalar opcode at instruction %zu cannot operate on a vector", target->name, index);
     switch (instr->op) {
     case ANVIL_MIR_OP_ADD:
@@ -167,7 +167,7 @@ static bool legal_instr(const anvil_mir_legal_target_t *target, const anvil_mir_
     for (size_t use = 0; use < instr->num_uses; use++)
         if (!anvil_mir_legal_vreg(target, mir, anvil_mir_get_instr_use(mir, index, use), index, error, error_len))
             return false;
-    if (target->fp_vector_bits && !anvil_vector_mir_operands_legal(mir, index, instr, target->fp_vector_bits))
+    if (target->fp_vector_widths && !anvil_vector_mir_operands_legal(mir, index, instr, target->fp_vector_widths))
         return anvil_format_failure(error, error_len, "%s MIR instruction %zu has no legal vector form", target->name, index);
     bool decided = false;
     if (target->hook && !target->hook(target, mir, index, instr, error, error_len, &decided))

@@ -12,6 +12,11 @@ option is forwarded to ANVIL, whose verified IR/MIR passes own optimization:
 | `-O2` | `ANVIL_OPT_STANDARD` |
 | `-O3` | `ANVIL_OPT_AGGRESSIVE` |
 
+Target options forwarded the same way: `-mcpu=NAME` (`anvil_ctx_set_cpu`) and
+`-mprefer-vector-width=BITS|none` (`anvil_ctx_set_vector_width_limit`, the
+widest vectors the vectorizers form: a power of two of 8 bits or more, or
+`none` for the target's preferred width).
+
 This boundary is deliberate. Earlier MCC revisions advertised AST passes for
 constant/copy propagation, CSE, DCE/DSE, LICM, inlining, tail calls, loop
 unrolling, and vectorization. Several were analysis-only no-ops; others lacked

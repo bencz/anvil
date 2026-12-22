@@ -1731,19 +1731,35 @@ static bool mir_verify_instr(const anvil_mir_func_t *func,
                    mir_verify_num_uses(instr, 0, index, error, error_len);
 
         case ANVIL_MIR_OP_VECTOR: {
-            /* A 128-bit def; every use is a vector of the def's class, or
-             * a scalar (broadcast value or uniform count).  Which forms an
+            /* The width is the widest operand's (as anvil_vector_mir_key
+             * reads it), a power of two of two lanes or more: the def
+             * (a reduction's is one lane).  Every other use is a scalar of
+             * at most 64 bits (broadcast value or uniform count); a vector
+             * def's vector uses share its class.  Which widths and forms an
              * operation accepts is the target's legality. */
+            if (!mir_verify_has_def(instr, index, error, error_len))
+                return false;
             bool reduction = anvil_op_is_reduction(instr->ir_op);
-            if (!mir_verify_has_def(instr, index, error, error_len) || !instr->has_imm ||
-                (instr->imm != 8 && instr->imm != 16 && instr->imm != 32 && instr->imm != 64) || instr->num_uses == 0 ||
-                instr->num_uses > 3 || (reduction ? func->vregs[instr->def].size_bits != instr->imm : func->vregs[instr->def].size_bits != 128))
-                return anvil_format_failure(error, error_len, "vector instruction %zu needs a 128-bit def and 8-64 bit lanes", index);
+            uint16_t def_bits = func->vregs[instr->def].size_bits;
+            if (!instr->has_imm || (instr->imm != 8 && instr->imm != 16 && instr->imm != 32 && instr->imm != 64) ||
+                instr->num_uses == 0 || instr->num_uses > 3 || (reduction && def_bits != instr->imm))
+                return anvil_format_failure(error, error_len, "vector instruction %zu needs a vector def and 8-64 bit lanes", index);
+            uint16_t vector_bits = def_bits;
             for (size_t u = 0; u < instr->num_uses; u++) {
                 const anvil_mir_vreg_info_t *use = mir_verify_vreg_info(func, instr->uses[u], index, error, error_len);
                 if (!use)
                     return false;
-                if (use->size_bits == 128 && !reduction && use->reg_class != func->vregs[instr->def].reg_class)
+                if (use->size_bits > vector_bits)
+                    vector_bits = use->size_bits;
+            }
+            if (vector_bits < 2 * instr->imm || (vector_bits & (vector_bits - 1)))
+                return anvil_format_failure(error, error_len, "vector instruction %zu needs a vector of two lanes or more", index);
+            for (size_t u = 0; u < instr->num_uses; u++) {
+                const anvil_mir_vreg_info_t *use = &func->vregs[instr->uses[u]];
+                bool vector = use->size_bits == vector_bits;
+                if (!vector && use->size_bits > 64)
+                    return anvil_format_failure(error, error_len, "vector instruction %zu mixes vector widths", index);
+                if (vector && !reduction && use->reg_class != func->vregs[instr->def].reg_class)
                     return anvil_format_failure(error, error_len, "vector instruction %zu mixes register classes", index);
             }
             return true;

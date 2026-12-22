@@ -683,6 +683,19 @@ anvil_error_t anvil_ctx_set_reloc_model(anvil_ctx_t *ctx, anvil_reloc_model_t mo
     return ANVIL_OK;
 }
 
+anvil_error_t anvil_ctx_set_vector_width_limit(anvil_ctx_t *ctx, size_t bytes)
+{
+    if (!ctx || (bytes & (bytes - 1)))
+        return ANVIL_ERR_INVALID_ARG;
+    ctx->vector_width_limit = bytes;
+    return ANVIL_OK;
+}
+
+size_t anvil_ctx_get_vector_width_limit(anvil_ctx_t *ctx)
+{
+    return ctx ? ctx->vector_width_limit : 0;
+}
+
 anvil_reloc_model_t anvil_ctx_get_reloc_model(anvil_ctx_t *ctx)
 {
     if (!ctx) return ANVIL_RELOC_STATIC;

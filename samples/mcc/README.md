@@ -71,6 +71,10 @@ make clean && make
 # Pick the CPU model (instruction choices follow its features)
 ./mcc -O3 -mcpu=haswell -o output.s input.c
 
+# Cap the vectors the vectorizers form, in bits (a power of two, or none for
+# the target's preferred width; anvil_ctx_set_vector_width_limit)
+./mcc -O3 -mprefer-vector-width=128 -o output.s input.c
+
 # Floating-point policies: FP lanes vectorize by default (results unchanged,
 # -fno-fp-vectorize keeps scalar code); reassociation and contraction are off
 # by default

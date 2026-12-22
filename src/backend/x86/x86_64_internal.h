@@ -163,6 +163,7 @@ anvil_error_t x64_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **o
 
 /* The shared SSE table's cost (x86_sse_isa.c, read in x86_64_legal.c). */
 unsigned x64_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
+size_t x64_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 
 anvil_error_t x64_classify_abi_value(anvil_backend_t *be, anvil_type_t *type, bool is_return, anvil_abi_value_plan_t *plan);
 

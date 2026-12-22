@@ -47,7 +47,12 @@ level is a strict superset of the one below it.
 | O3 | `ANVIL_OPT_AGGRESSIVE` | O2 + larger inlining budgets, vectorize (SLP) |
 
 The two vectorizers create vector operations only where the backend's
-`vector_operation_cost` hook accepts them for the CPU model.  Floating-point
+`vector_operation_cost` hook accepts them for the CPU model, of widths up to
+`anvil_vector_preferred_bytes`: the backend's `preferred_vector_bytes` for
+the lane type, under the context's limit (`anvil_ctx_set_vector_width_limit`,
+MCC `-mprefer-vector-width=`).  They weigh every power-of-two width from two
+lanes up to it (`anvil_opt_next_vector_width`) and take the cheapest; every
+built-in target prefers 16 bytes today (0 without a vector unit).  Floating-point
 vectors follow `anvil_func_set_fp_vectorization`, on by default (MCC:
 `-fno-fp-vectorize` turns it off): lane-wise arithmetic gives the same results
 as the scalar loop, the policy exists for exception-flag and denormal
@@ -539,8 +544,8 @@ header: %i = phi [%start, preheader], [%i + 1, body]
 body:   straight-line lane-wise arithmetic over base[..., %i] accesses
 ```
 
-gets a vector copy (`vec.header`/`vec.body`, 16-byte vectors of the element
-type) that runs while a whole vector of iterations remains; the original loop,
+gets a vector copy (`vec.header`/`vec.body`, vectors of the element type)
+that runs while a whole vector of iterations remains; the original loop,
 entered with the vector index, runs the rest. Accesses are GEPs whose last
 index is the loop index (or its extension) and whose other operands are
 invariant, so consecutive iterations are adjacent. Invariant operands become
@@ -549,7 +554,13 @@ distance is unknown are checked once in the preheader: when two first-iteration
 addresses are closer than one vector (and not equal), the vector loop runs zero
 iterations. The original header is marked `vectorized` so later runs leave the
 remainder loop alone. Every operation's legality and cost come from
-`vector_operation_cost`; the pass knows no target.
+`vector_operation_cost`; the pass knows no target. The width is chosen per
+loop: each width up to the preferred one at which every operation runs is
+priced (`vector_costs`), and the one whose vector loop, setup and scalar
+remainder cost least for the known or assumed trip count wins, the narrower
+on a tie (`choose_width`). The alignment tests of early exits and searches,
+the protection-block check and the displacement folds of body copies use
+the chosen width.
 
 A compare's zero extension in the body (`count += a[i] > 0`, which the
 select folds of constant folding and of if-conversion make of
@@ -565,8 +576,11 @@ vector body per iteration (interleaving), each with its own accumulators,
 combined after the loop: the next copy's additions do not wait for the
 previous one's. It does so when every accumulator starts from its operation's
 identity (not min/max) and the copies' accumulators and temporaries fit the
-target's FP/vector registers (`anvil_arch_info_t.num_fpr`); the vector trip
-count is then a multiple of twice the lanes.
+target's vector registers (`anvil_ctx_register_count`, the backend's
+`register_count` for the CPU, the architecture's `num_fpr` without one); the
+vector trip count is then a multiple of twice the lanes. Loops without
+accumulators interleave where the CPU has 16 general registers or more, or
+where the copies' accesses fold the displacement.
 
 An *open search* has no trip test: its header reads one stream and leaves on
 a comparison of the element, as in a scan for a terminator or a delimiter in
@@ -650,9 +664,10 @@ lower as sorted runs and a balanced tree of compares (see
 ### SLP Vectorization (`ANVIL_PASS_VECTORIZE`) - O3
 
 `src/opt/vectorize.c`. In one block, as many stores of one element type as a
-16-byte vector holds, to consecutive addresses of one root (a *seed*), become
-one vector store when their values form a tree the target computes lane by
-lane. A bundle (one scalar per lane) is a splat (the same value in every
+vector holds, to consecutive addresses of one root (a *seed*), become one
+vector store when their values form a tree the target computes lane by lane.
+Each width up to the preferred one is tried for a seed, and the one saving the
+most per lane is taken (the narrower on a tie). A bundle (one scalar per lane) is a splat (the same value in every
 lane, defined before the seed), a vector load (loads of consecutive addresses
 of one root), or one operation (integer add/sub/mul/and/or/xor, FP
 add/sub/mul/div) on every lane whose operand bundles are again bundles.

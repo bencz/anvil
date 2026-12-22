@@ -423,6 +423,44 @@ Manually disables a specific feature (overrides CPU model defaults).
 anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_PPC_VSX);
 ```
 
+### anvil_ctx_set_vector_width_limit
+
+```c
+anvil_error_t anvil_ctx_set_vector_width_limit(anvil_ctx_t *ctx, size_t bytes);
+size_t anvil_ctx_get_vector_width_limit(anvil_ctx_t *ctx);
+```
+
+Caps the width of the vectors the loop vectorizer and SLP form, in bytes (a
+C compiler's `-mprefer-vector-width`; MCC's `-mprefer-vector-width=BITS`).
+`0`, the default, leaves the width to the target. Vector types a front end
+builds itself are not limited.
+
+**Parameters:**
+- `ctx`: Context
+- `bytes`: `0` or a power of two
+
+**Returns:** `ANVIL_OK`, or `ANVIL_ERR_INVALID_ARG` for another value (the
+limit then stays as it was) or a `NULL` context.
+
+### anvil_vector_preferred_bytes
+
+```c
+size_t anvil_vector_preferred_bytes(anvil_ctx_t *ctx, anvil_type_t *element);
+```
+
+The widest vector, in bytes, the vectorizers form of `element` lanes on the
+configured CPU: the backend's `preferred_vector_bytes` (a tuning choice, which
+may be narrower than the widest vector the CPU runs) under the context's limit.
+The vectorizers price each power-of-two width from two lanes up to it with
+`anvil_vector_operation_cost` and take the cheapest. Every built-in target
+answers 16 where it has a vector unit (x86 with SSE2, ARM64 with NEON,
+PowerPC with VSX) and 0 elsewhere (i386 before SSE2, earlier PowerPC, the
+SystemZ family).
+
+**Returns:** the width, or `0` when the vectorizers form no vectors of the
+type (no target, or an element no vector's lanes may have: `NULL`, `i1`, a
+pointer, a vector or an aggregate).
+
 ### anvil_cpu_model_name
 
 ```c
@@ -2194,6 +2232,9 @@ typedef struct {
 } anvil_arch_info_t;
 ```
 
+`num_gpr` and `num_fpr` are the architecture's; passes weigh register pressure
+against the CPU's counts, the backend's `register_count` hook where it has one.
+
 ### anvil_backend_ops_t
 
 ```c
@@ -2210,6 +2251,11 @@ typedef struct anvil_backend_ops {
     anvil_error_t (*codegen_func)(anvil_backend_t *be, anvil_func_t *func,
                                    char **output, size_t *len);
     const anvil_arch_info_t *(*get_arch_info)(anvil_backend_t *be);
+    // ... ABI, va_arg, atomics, vector costs, address forms (doc/BACKENDS.md) ...
+    unsigned (*vector_operation_cost)(anvil_backend_t *be, anvil_op_t op, anvil_type_t *type, anvil_vector_shape_t shape);
+    size_t (*preferred_vector_bytes)(anvil_backend_t *be, anvil_type_t *element);
+    // ...
+    unsigned (*register_count)(anvil_backend_t *be, anvil_register_file_t file); // optional
     void *priv;             // Private backend data
 } anvil_backend_ops_t;
 ```
@@ -2226,6 +2272,9 @@ typedef struct anvil_backend_ops {
 | `codegen_module` | Generate assembly for entire module |
 | `codegen_func` | Generate assembly for single function |
 | `get_arch_info` | Return architecture information (`anvil_backend_arch_info`: the core table's entry) |
+| `vector_operation_cost` | Cost of a lane operation of a vector type (or a scalar one, in the scalar shape) on the CPU; 0: not available |
+| `preferred_vector_bytes` | The widest vector of a lane type the vectorizers form on the CPU (NULL or 0: none); see `anvil_vector_preferred_bytes` |
+| `register_count` | Optional: the CPU's general or vector registers (NULL: `num_gpr`/`num_fpr`) |
 | `priv` | Private backend data |
 
 **Note:** The `reset` function is called by `anvil_ctx_destroy()` before destroying modules. This ensures that any cached pointers to `anvil_value_t` in backend data structures (like stack slots or string tables) are cleared before the IR values are freed.

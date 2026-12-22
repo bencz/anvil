@@ -89,6 +89,8 @@ struct mcc_options {
     bool dump_mir;              /* -dump-mir: MachineIR after allocation, to stderr */
     const char *cpu;            /* -mcpu=NAME: ANVIL CPU model (NULL: the
                                    architecture's default) */
+    size_t vector_width_limit;  /* -mprefer-vector-width=BITS, in bytes (0:
+                                   the target's preferred width) */
     
     /* Input files (multiple file support) */
     const char **input_files;

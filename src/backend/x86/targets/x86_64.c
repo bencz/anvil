@@ -84,6 +84,7 @@ const anvil_backend_ops_t anvil_backend_x86_64 = {
     .build_va_copy_into = anvil_x64_build_va_copy_into,
     .atomic_is_lock_free = x64_atomic_is_lock_free,
     .vector_operation_cost = x64_vector_operation_cost,
+    .preferred_vector_bytes = x64_preferred_vector_bytes,
     .param_attr_support = (1u << ANVIL_PARAM_BYVAL) | (1u << ANVIL_PARAM_SRET),
     .abi_support = (1u << ANVIL_ABI_SYSV) | (1u << ANVIL_ABI_DARWIN) | (1u << ANVIL_ABI_WIN64),
     .reloc_model_supported = x64_reloc_model_supported,

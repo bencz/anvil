@@ -462,6 +462,19 @@ static inline anvil_type_t *anvil_opt_unsigned_of_width(anvil_ctx_t *ctx, unsign
     return bits == 8 ? anvil_type_u8(ctx) : bits == 16 ? anvil_type_u16(ctx) : bits == 32 ? anvil_type_u32(ctx) : bits == 64 ? anvil_type_u64(ctx) : NULL;
 }
 
+/* The vector widths, in bytes, a vectorizer weighs for `element` lanes,
+ * narrowest first: powers of two holding two lanes or more, up to the
+ * target's preferred width (anvil_vector_preferred_bytes) and the IR's
+ * lane limit.  Start with *bytes at 0; false once past the last. */
+static inline bool anvil_opt_next_vector_width(anvil_ctx_t *ctx, anvil_type_t *element, size_t *bytes)
+{
+    size_t size = element ? element->size : 0;
+    if (!size || (size & (size - 1)))
+        return false;
+    *bytes = *bytes ? *bytes * 2 : 2 * size;
+    return *bytes / size <= ANVIL_VECTOR_MAX_LANES && *bytes <= anvil_vector_preferred_bytes(ctx, element);
+}
+
 /* ---------------------------------------------------------------------------
  * Typed-constant constructors (wrap the context-based builder API).
  * ------------------------------------------------------------------------- */

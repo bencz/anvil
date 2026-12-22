@@ -423,6 +423,7 @@ struct anvil_ctx {
     anvil_cpu_features_t features_disabled; /* Manually disabled features */
     
     anvil_backend_t *backend;
+    size_t vector_width_limit;  /* anvil_ctx_set_vector_width_limit */
     FILE *mir_dump;  /* anvil_ctx_set_mir_dump */
     
     /* Current insertion cursor. New instructions are inserted after it. */
@@ -739,6 +740,9 @@ bool anvil_ctx_shift_subtract_multiplies(anvil_ctx_t *ctx);
 bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx);
 /* anvil_backend_ops_t.compare_immediate for the context's CPU. */
 bool anvil_ctx_compare_immediate(anvil_ctx_t *ctx, int64_t value, unsigned bits, bool is_unsigned);
+/* anvil_backend_ops_t.register_count for the context's CPU (0 without a
+ * target). */
+unsigned anvil_ctx_register_count(anvil_ctx_t *ctx, anvil_register_file_t file);
 /* Takes `func` out of `mod` (its list and symbol table); the context still
  * owns and frees it.  For a function nothing in the module refers to. */
 bool anvil_module_unlink_func(anvil_module_t *mod, anvil_func_t *func);

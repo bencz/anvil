@@ -58,7 +58,7 @@ bool anvil_x86_verify_mir_legal(const anvil_mir_func_t *mir, char *error, size_t
                    [ANVIL_MIR_REG_FPR] = ANVIL_MIR_WIDTH(32) | ANVIL_MIR_WIDTH(64) | ANVIL_MIR_WIDTH(128)},
         .num_regs = {[ANVIL_MIR_REG_GPR] = X86_NUM_GPR, [ANVIL_MIR_REG_FPR] = X86_NUM_FPR},
         .pointer_bits = 32,
-        .fp_vector_bits = 128,
+        .fp_vector_widths = ANVIL_MIR_WIDTH(128),
         .stack_arg_align = 4,
         .scalar_isa = x86_scalar_isa,
         .scalar_isa_count = x86_scalar_isa_count,

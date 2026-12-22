@@ -14,9 +14,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* A width bit of anvil_mir_legal_target_t.widths: 8 << k bits. */
-#define ANVIL_MIR_WIDTH(bits) ((uint8_t)((bits) == 8 ? 1 : (bits) == 16 ? 2 : (bits) == 32 ? 4 : (bits) == 64 ? 8 : (bits) == 128 ? 16 : 0))
-
 typedef struct anvil_mir_legal_target anvil_mir_legal_target_t;
 
 /* The target's own rules for `instr` (index `index`).  Returns false when it
@@ -32,9 +29,10 @@ struct anvil_mir_legal_target {
     uint8_t widths[ANVIL_MIR_REG_CLASS_COUNT];
     int num_regs[ANVIL_MIR_REG_CLASS_COUNT];
     uint16_t pointer_bits;
-    /* A vector held in the FP class at this width (0: none there): only
-     * vector operations, accesses, copies and spill code touch one. */
-    uint16_t fp_vector_bits;
+    /* The widths (ANVIL_MIR_WIDTH bits) of vectors held in the FP class
+     * (0: none there): only vector operations, accesses, copies and spill
+     * code touch one. */
+    uint8_t fp_vector_widths;
     /* Byte alignment of incoming and outgoing stack-argument offsets (0:
      * the value's own size, at most 8; 1: any, as an entry index). */
     unsigned stack_arg_align;

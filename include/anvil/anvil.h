@@ -346,6 +346,8 @@ typedef struct {
     int ptr_size;            /* Pointer size in bytes */
     int addr_bits;           /* Address bits (24, 31, 32, 64) */
     int word_size;           /* Native word size in bytes */
+    /* The architecture's register counts; passes weigh pressure against
+     * the CPU's (anvil_backend_ops_t.register_count). */
     int num_gpr;             /* Number of general purpose registers */
     int num_fpr;             /* Number of floating point registers */
     anvil_endian_t endian;
@@ -514,6 +516,13 @@ bool anvil_ctx_has_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature);
 anvil_error_t anvil_ctx_enable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature);
 anvil_error_t anvil_ctx_disable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature);
 
+/* The widest vectors, in bytes, the vectorizers may form (as a C compiler's
+ * -mprefer-vector-width): 0, the default, leaves the width to the target
+ * (anvil_vector_preferred_bytes); a power of two caps it.  Vector types a
+ * front end builds itself are not limited. */
+anvil_error_t anvil_ctx_set_vector_width_limit(anvil_ctx_t *ctx, size_t bytes);
+size_t anvil_ctx_get_vector_width_limit(anvil_ctx_t *ctx);
+
 /* Get CPU model name as string */
 const char *anvil_cpu_model_name(anvil_cpu_model_t cpu);
 
@@ -640,7 +649,9 @@ size_t anvil_type_struct_field_offset(const anvil_type_t *type,
 
 /* Create array type */
 anvil_type_t *anvil_type_array(anvil_ctx_t *ctx, anvil_type_t *elem, size_t count);
-/* Fixed-width vectors of 2 to 64 FP or integer (not i1) lanes. Operations
+#define ANVIL_VECTOR_MAX_LANES 64
+/* Fixed-width vectors of 2 to ANVIL_VECTOR_MAX_LANES FP or integer (not i1)
+ * lanes, a power of two. Operations
  * are lane-wise: FP without reassociation or contraction, integers wrapping.
  * Storage needs element alignment; preferred alignment is the vector width.
  * Vector calling conventions are not implicit. */
@@ -668,6 +679,11 @@ typedef enum {
  * it on the configured CPU), in units where a scalar operation costs 1. */
 unsigned anvil_vector_operation_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type);
 unsigned anvil_vector_shape_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
+/* The widest vector, in bytes, the vectorizers form of `element` lanes on
+ * the configured CPU: the target's preference (its preferred_vector_bytes)
+ * under the context's limit; 0 when they form none.  They choose by cost
+ * among the power-of-two widths up to it. */
+size_t anvil_vector_preferred_bytes(anvil_ctx_t *ctx, anvil_type_t *element);
 
 /* Create function type */
 anvil_type_t *anvil_type_func_cc(anvil_ctx_t *ctx, anvil_type_t *ret,
@@ -1159,6 +1175,12 @@ typedef struct {
 
 anvil_error_t anvil_abi_classify_value(anvil_ctx_t *ctx, anvil_type_t *type, bool is_return, anvil_abi_value_plan_t *plan);
 
+/* Register files a pass weighs its register pressure against. */
+typedef enum {
+    ANVIL_REGISTERS_GENERAL,   /* integer and address registers */
+    ANVIL_REGISTERS_VECTOR     /* the registers holding vectors (the FP ones where vectors share them) */
+} anvil_register_file_t;
+
 /* Backend interface - for implementing new backends */
 typedef struct anvil_backend_ops {
     const char *name;
@@ -1200,6 +1222,12 @@ typedef struct anvil_backend_ops {
     anvil_value_t *(*build_va_arg)(anvil_backend_t *be, anvil_value_t *cursor_storage, anvil_type_t *type, const char *name);
     bool (*atomic_is_lock_free)(anvil_backend_t *be, anvil_type_t *type);
     unsigned (*vector_operation_cost)(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
+    /* The widest vector, in bytes, the vectorizers should form of
+     * `element` lanes on the current CPU: a tuning choice, which may be
+     * narrower than the widest vector the CPU runs (an FP-only width, a
+     * clock penalty); vector_operation_cost still decides each operation
+     * (NULL or 0: no vectors). */
+    size_t (*preferred_vector_bytes)(anvil_backend_t *be, anvil_type_t *element);
     anvil_value_t *(*build_va_copy)(anvil_backend_t *be, anvil_value_t *cursor, const char *name);
     bool (*build_va_copy_into)(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor);
     /* Bit mask of (1u << anvil_param_attr_t) values the target lowers. */
@@ -1241,6 +1269,10 @@ typedef struct anvil_backend_ops {
      * format places) can have (NULL: the types' natural ones only). */
     size_t (*max_stack_alignment)(anvil_backend_t *be);
     size_t (*max_global_alignment)(anvil_backend_t *be);
+    /* How many registers of `file` the current CPU gives code to work in,
+     * for passes weighing register pressure (NULL: the architecture's
+     * num_gpr and num_fpr). */
+    unsigned (*register_count)(anvil_backend_t *be, anvil_register_file_t file);
 } anvil_backend_ops_t;
 
 /* Register a custom backend */

@@ -18,9 +18,10 @@
  * stream and leaves on a lane condition.  Its vector loop has no end; it
  * reads aligned vectors from the one holding base[start] (lanes before
  * the start masked off) until one holds a leaving lane, and the scalar
- * loop resumes at that vector to find the exact one.  Lane counts and legality
- * come from the backend's vector_operation_cost, so nothing here knows a
- * target.
+ * loop resumes at that vector to find the exact one.  The vector width is
+ * the cheapest of those up to the target's preferred one
+ * (anvil_vector_preferred_bytes); lane counts and legality come from the
+ * backend's vector_operation_cost, so nothing here knows a target.
  */
 #include "anvil/anvil_analysis.h"
 #include "anvil/anvil_opt.h"
@@ -36,7 +37,6 @@ enum {
     LV_REDUCTION_LIMIT = 4,     /* accumulators besides the index */
     LV_STREAM_LIMIT = 6,
     LV_GEP_OPERANDS = 8,
-    LV_VECTOR_BYTES = 16,
     /* Cost model, in the cost hook's units (a scalar operation costs 1). */
     LV_ASSUMED_TRIPS = 64,      /* trip count when it is not a constant */
     LV_LOOP_OVERHEAD = 2,       /* increment, compare and branch per iteration */
@@ -1077,9 +1077,10 @@ static anvil_pass_result_t choose_accumulator(lv_plan *plan, lv_reduction *reduc
                              : bits == 32 ? (scalar->is_signed ? anvil_type_i32(plan->ctx) : anvil_type_u32(plan->ctx))
                              : bits == 16 ? (scalar->is_signed ? anvil_type_i16(plan->ctx) : anvil_type_u16(plan->ctx))
                                           : NULL;
-        if (!lane || (ratio != 2 && ratio != 4 && ratio != 8))
+        size_t lanes = plan->vector->size * 8 / bits;
+        if (!lane || (ratio != 2 && ratio != 4 && ratio != 8) || lanes < 2)
             continue;
-        anvil_type_t *vector = anvil_type_vector(plan->ctx, lane, LV_VECTOR_BYTES * 8 / bits);
+        anvil_type_t *vector = anvil_type_vector(plan->ctx, lane, lanes);
         if (!vector)
             return ANVIL_PASS_RUN_ERROR;
         unsigned cost = anvil_vector_shape_cost(plan->ctx, reduction->accumulate, vector, anvil_vector_widen_shape(ratio));
@@ -1127,19 +1128,26 @@ static bool lane_identity(const lv_plan *plan, size_t index)
            (plan->classes[index] == LV_VECTOR && op == ANVIL_OP_TRUNC);
 }
 
-/* RUN_CHANGED when the target can run every operation on vectors, with the
- * per-iteration costs of both loops in `plan`. */
-static anvil_pass_result_t vector_costs(lv_plan *plan)
+/* RUN_CHANGED when the target can run every operation on vectors of
+ * `bytes`, with the vector type and the per-iteration costs of both loops
+ * at that width in `plan`. */
+static anvil_pass_result_t vector_costs(lv_plan *plan, size_t bytes)
 {
     size_t size = plan->element->size;
-    if (!size || size > LV_VECTOR_BYTES / 2 || LV_VECTOR_BYTES % size)
+    if (!size || size > bytes / 2 || bytes % size)
         return ANVIL_PASS_RUN_UNCHANGED;
     if (anvil_type_is_floating(plan->element) && !plan->func->fp_vectorization)
         return ANVIL_PASS_RUN_UNCHANGED;
-    plan->lanes = LV_VECTOR_BYTES / size;
+    plan->lanes = bytes / size;
     plan->vector = anvil_type_vector(plan->ctx, plan->element, plan->lanes);
     if (!plan->vector)
         return ANVIL_PASS_RUN_ERROR;
+    plan->splat_cost = 0;
+    memset(plan->uniform, 0, sizeof(plan->uniform));
+    for (size_t index = 0; index < plan->num_reductions; index++) {
+        plan->reductions[index].vector = NULL;
+        plan->reductions[index].cost = 0;
+    }
 
     for (size_t index = 0; index < plan->num_reductions; index++) {
         anvil_pass_result_t chosen = plan->reductions[index].accumulate != ANVIL_OP_NOP ? choose_accumulator(plan, &plan->reductions[index])
@@ -1205,7 +1213,7 @@ static anvil_pass_result_t vector_costs(lv_plan *plan)
      * guarantee that an aligned vector cannot fault where one of its bytes
      * is readable (the vector loop runs only on aligned streams). */
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(plan->ctx);
-    if (plan->chain_count > 1 && (!arch || arch->access_fault_granularity < LV_VECTOR_BYTES))
+    if (plan->chain_count > 1 && (!arch || arch->access_fault_granularity < bytes))
         return ANVIL_PASS_RUN_UNCHANGED;
     anvil_type_t *mask = plan->chain_count > 1 ? anvil_type_vector_mask(plan->ctx, plan->vector) : NULL;
     if (plan->chain_count > 1 && !mask)
@@ -1257,24 +1265,58 @@ static bool constant_trips(const lv_plan *plan, uint64_t *trips)
     return true;
 }
 
-/* Whether the vector loop, its setup and the scalar remainder cost less
- * than the scalar loop alone for the (known or assumed) trip count. */
-static bool profitable(const lv_plan *plan)
+/* The (known or assumed) trip count. */
+static uint64_t estimated_trips(const lv_plan *plan)
 {
     uint64_t trips;
-    if (!constant_trips(plan, &trips))
-        trips = LV_ASSUMED_TRIPS;
-    if (trips < plan->lanes)
-        return false;
+    return constant_trips(plan, &trips) ? trips : LV_ASSUMED_TRIPS;
+}
 
+/* The cost of the vector loop, its setup and the scalar remainder for the
+ * estimated trip count, at the width vector_costs priced. */
+static uint64_t vector_total(const lv_plan *plan)
+{
+    uint64_t trips = estimated_trips(plan);
     uint64_t setup = LV_SETUP_COST + plan->splat_cost;
     for (size_t a = 0; a < plan->num_streams; a++) {
         for (size_t b = a + 1; b < plan->num_streams; b++)
             setup += needs_overlap_check(plan, a, b) ? LV_CHECK_COST : 0;
         setup += plan->chain_count > 1 ? LV_CHECK_COST : 0;  /* alignment */
     }
-    uint64_t vector_total = setup + trips / plan->lanes * plan->vector_cost + trips % plan->lanes * plan->scalar_cost;
-    return vector_total < trips * plan->scalar_cost;
+    return setup + trips / plan->lanes * plan->vector_cost + trips % plan->lanes * plan->scalar_cost;
+}
+
+/* The vector width: of those up to the target's preferred one at which
+ * every operation runs, the one whose loops cost least (vector_total; the
+ * narrower on a tie), priced into `plan`.  RUN_UNCHANGED when none runs. */
+static anvil_pass_result_t choose_width(lv_plan *plan)
+{
+    size_t best = 0, priced = 0;
+    uint64_t best_total = 0;
+    for (size_t bytes = 0; anvil_opt_next_vector_width(plan->ctx, plan->element, &bytes);) {
+        anvil_pass_result_t status = vector_costs(plan, bytes);
+        if (status == ANVIL_PASS_RUN_ERROR)
+            return status;
+        priced = status == ANVIL_PASS_RUN_CHANGED ? bytes : 0;
+        if (!priced)
+            continue;
+        uint64_t total = vector_total(plan);
+        if (!best || total < best_total) {
+            best = bytes;
+            best_total = total;
+        }
+    }
+    if (!best)
+        return ANVIL_PASS_RUN_UNCHANGED;
+    return best == priced ? ANVIL_PASS_RUN_CHANGED : vector_costs(plan, best);
+}
+
+/* Whether the vector loop, its setup and the scalar remainder cost less
+ * than the scalar loop alone for the (known or assumed) trip count. */
+static bool profitable(const lv_plan *plan)
+{
+    uint64_t trips = estimated_trips(plan);
+    return trips >= plan->lanes && vector_total(plan) < trips * plan->scalar_cost;
 }
 
 /* How many copies of the vector body one vector iteration runs: more than
@@ -1304,10 +1346,10 @@ static size_t interleave(const lv_plan *plan)
     while ((UINT64_C(1) << log2) < plan->element->size)
         log2++;
     bool same_registers = ((arch->index_scales >> log2) & 1) || arch->index_scale_access;
-    if (!plan->num_reductions && arch->num_gpr < LV_INTERLEAVE_GPRS && !same_registers)
+    if (!plan->num_reductions && anvil_ctx_register_count(plan->ctx, ANVIL_REGISTERS_GENERAL) < LV_INTERLEAVE_GPRS && !same_registers)
         return 1;
     size_t registers = LV_INTERLEAVE * (plan->num_reductions + LV_INTERLEAVE_TEMPS);
-    return arch->num_fpr > 0 && registers <= (size_t)arch->num_fpr ? LV_INTERLEAVE : 1;
+    return registers <= anvil_ctx_register_count(plan->ctx, ANVIL_REGISTERS_VECTOR) ? LV_INTERLEAVE : 1;
 }
 
 /* ------------------------------------------------------------------------
@@ -1454,8 +1496,7 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list)
     for (size_t stream = 0; plan->chain_count > 1 && stream < plan->num_streams; stream++) {
         if (!addresses[stream] && !(addresses[stream] = first_address(plan, list, plan->streams[stream], address_type)))
             return NULL;
-        anvil_value_t *low_ops[] = {addresses[stream], pointer_size == 8 ? anvil_const_i64(ctx, LV_VECTOR_BYTES - 1)
-                                                                         : anvil_const_i32(ctx, LV_VECTOR_BYTES - 1)};
+        anvil_value_t *low_ops[] = {addresses[stream], anvil_opt_make_const_int(ctx, address_type, (int64_t)plan->vector->size - 1)};
         anvil_instr_t *low = make(plan, list, ANVIL_OP_AND, address_type, low_ops, 2);
         anvil_value_t *aligned_ops[] = {low ? low->result : NULL, pointer_size == 8 ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0)};
         anvil_instr_t *aligned = low ? make(plan, list, ANVIL_OP_CMP_EQ, ctx->type_i1, aligned_ops, 2) : NULL;
@@ -1587,7 +1628,7 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
              * for PowerPC's reg+reg vector accesses). */
             const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(plan->ctx);
             bool displaced = arch && (anvil_ctx_indexed_displacement(plan->ctx, (int64_t)(copy * plan->vector->size), plan->vector->size) ||
-                                      arch->address_increment_bytes >= LV_VECTOR_BYTES);
+                                      arch->address_increment_bytes >= plan->vector->size);
             if (copy > 0 && displaced && plan->classes[position] == LV_ADDRESS && map_get(&maps[0], instr->result)) {
                 anvil_value_t *ahead[] = {map_get(&maps[0], instr->result), index_const(plan, (int64_t)copy)};
                 made = make(plan, body, ANVIL_OP_GEP, vector_pointer, ahead, 2);
@@ -2024,13 +2065,17 @@ static anvil_pass_result_t index_pointer_search(anvil_func_t *func, const anvil_
             }
     anvil_ctx_t *ctx = func->owner_ctx;
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
-    size_t size = element->size;
-    if (!read || !arch || arch->access_fault_granularity < LV_VECTOR_BYTES || !size || LV_VECTOR_BYTES % size)
+    if (!read || !arch)
         return ANVIL_PASS_RUN_UNCHANGED;
-    anvil_type_t *vector = anvil_type_vector(ctx, element, LV_VECTOR_BYTES / size);
-    if (!vector)
-        return ANVIL_PASS_RUN_ERROR;
-    if (!anvil_vector_operation_cost(ctx, ANVIL_OP_CMP_EQ, vector) || !anvil_vector_operation_cost(ctx, ANVIL_OP_LOAD, vector))
+    /* Some width the search may read (vector_costs) and compare. */
+    bool searchable = false;
+    for (size_t bytes = 0; !searchable && anvil_opt_next_vector_width(ctx, element, &bytes) && bytes <= arch->access_fault_granularity;) {
+        anvil_type_t *vector = anvil_type_vector(ctx, element, bytes / element->size);
+        if (!vector)
+            return ANVIL_PASS_RUN_ERROR;
+        searchable = anvil_vector_operation_cost(ctx, ANVIL_OP_CMP_EQ, vector) && anvil_vector_operation_cost(ctx, ANVIL_OP_LOAD, vector);
+    }
+    if (!searchable)
         return ANVIL_PASS_RUN_UNCHANGED;
 
     anvil_type_t *index_type = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
@@ -2106,12 +2151,12 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
     unsigned log2 = 0;
     while (((size_t)1 << log2) < size)
         log2++;
-    if (!lane || !mask_pointer || lanes > 64)
+    if (!lane || !mask_pointer || lanes > ANVIL_VECTOR_MAX_LANES)
         goto done;
 
     /* off, the first index and whether the vector loop may run. */
     anvil_value_t *address = first_address(plan, setup, plan->streams[0], address_type);
-    anvil_value_t *low_ops[] = {address, anvil_opt_make_const_int(ctx, address_type, LV_VECTOR_BYTES - 1)};
+    anvil_value_t *low_ops[] = {address, anvil_opt_make_const_int(ctx, address_type, (int64_t)plan->vector->size - 1)};
     anvil_instr_t *low = address ? make(plan, setup, ANVIL_OP_AND, address_type, low_ops, 2) : NULL;
     anvil_value_t *shift_ops[] = {low ? low->result : NULL, anvil_opt_make_const_int(ctx, address_type, log2)};
     anvil_instr_t *off = low && log2 ? make(plan, setup, ANVIL_OP_SHR, address_type, shift_ops, 2) : low;
@@ -2130,7 +2175,7 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
     }
 
     /* The first vector's lanes from off on: lane numbers >= off. */
-    anvil_value_t *numbers[64];
+    anvil_value_t *numbers[ANVIL_VECTOR_MAX_LANES];
     for (size_t k = 0; k < lanes; k++)
         if (!(numbers[k] = anvil_opt_make_const_int(ctx, lane, (int64_t)k)))
             goto done;
@@ -2299,7 +2344,7 @@ anvil_pass_result_t anvil_pass_loop_vectorize(anvil_func_t *func)
             if (matched && !masks_as_selects(plan, selects, &num_selects))
                 status = ANVIL_PASS_RUN_ERROR;
             else if (matched && classify_body(plan) && match_reductions(plan) && plan->num_streams)
-                status = vector_costs(plan);
+                status = choose_width(plan);
             if (status == ANVIL_PASS_RUN_CHANGED) {
                 plan->interleave = plan->open ? 1 : interleave(plan);
                 status = !profitable(plan) ? ANVIL_PASS_RUN_UNCHANGED : plan->open ? vectorize_open(plan) : vectorize_loop(plan);

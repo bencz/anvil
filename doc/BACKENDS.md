@@ -46,6 +46,7 @@ order), the CPU model what the *implementation* adds.  Examples:
 | SystemZ `CFI`/`CLFI`, `CGFI`/`CLGFI` (compares with a 32-bit immediate) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `C`/`CL` from a literal (32-bit), a register (64-bit) |
 | Scalar operations priced by table (`ANVIL_MIR_OP_SCALAR`: FMA, FSQRT, UMULH/SMULH) | the same tables, `ANVIL_VECTOR_SHAPE_SCALAR` rows: x86-64 FMA3 `vfmadd231sd`, `sqrtsd`, `mul`/`imul` into RDX:RAX; i386 `sqrtsd` with `ANVIL_FEATURE_X86_SSE2`, else x87 `fsqrt`, `mull`/`imull`; ARM64 `fmadd`, `fsqrt`, `umulh`/`smulh` (`umull`/`smull` + `lsr #32` for words); PowerPC `fmadd`, `fsqrt` with `ANVIL_FEATURE_PPC_FSQRT` (970, POWER), `mulhwu`/`mulhw`, `mulhdu`/`mulhd` in 64-bit mode | priced 0: front ends keep their library call (G3/G4, SystemZ); division by constants stays a division |
 | 128-bit f32/f64 vectors (SLP, loop vectorizer, `splat`) | `vector_operation_cost`: x86-64 and i386 `ANVIL_FEATURE_X86_SSE2` (`addps`, `shufps`/`unpcklpd`; one table, `x86_sse_isa.c`, and one printer, `asm/x86_sse_vector.c`, for both; i386 without 64-bit integer scalars in lanes), ARM64 `ANVIL_FEATURE_ARM64_NEON` (`fadd v.4s`, `dup`), PowerPC `ANVIL_FEATURE_PPC_VSX` (POWER7+: `lxvd2x`/`stxvd2x`, `xvaddsp`, `xxspltw`, `xxpermdi`) | scalar code |
+| The vectorizers' widest vector (`preferred_vector_bytes`) | the widest load row of the backend's table for the CPU (`anvil_vector_isa_widest_bytes`): 16 bytes on x86 with SSE2, ARM64 with NEON, PowerPC with VSX | 0, no vectors (i386 before SSE2, PowerPC before VSX, the SystemZ family, whose table has scalar rows only) |
 
 ### Decimal arithmetic
 
@@ -589,9 +590,15 @@ materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
 - **Legality verification** (`anvil_<arch>_verify_mir_legal`): one checker for
   every target (`anvil_mir_verify_legal`) fed the target's facts in
   `anvil_mir_legal_target_t`: the widths each register class holds and its
-  physical register count, the pointer width, a vector held in the FP class,
+  physical register count, the pointer width, the widths of vectors held in
+  the FP class (`fp_vector_widths`, `ANVIL_MIR_WIDTH` bits up to 512),
   the alignment of stack-argument offsets, the classes SELECT picks in, the
-  CPU's SCALAR and VECTOR forms (the vector ISA tables), and one hook for
+  CPU's SCALAR and VECTOR forms (the vector ISA tables, `vector_isa.h`: a
+  row names its operation, lane width and kind, operand shape, features,
+  cost, mnemonic and the vector widths its form covers, `widths` in
+  `ANVIL_MIR_WIDTH` bits, 0 on rows for single values; the 128-bit rows say
+  `V128`, wider forms add rows of their own; a VECTOR instruction's width is
+  its widest operand's, and the cost hook's the vector type's size), and one hook for
   what only the target knows (its ABI registers in calls through
   `anvil_mir_legal_call`, VA_START, its call-result and return pseudos, its
   indexed address forms, SystemZ's displacement range and call bundles). It
@@ -853,11 +860,20 @@ typedef struct {
 
     // ... ABI, va_arg, atomics, vector costs, relocation models ...
 
+    // The widest vector, in bytes, the vectorizers should form of `element`
+    // lanes on the current CPU (NULL or 0: no vectors); they choose by
+    // vector_operation_cost among the power-of-two widths up to it.
+    size_t (*preferred_vector_bytes)(anvil_backend_t *be, anvil_type_t *element);
+
     // Optional: the convention an internal function called only directly
     // may take instead of the default (ANVIL_CC_DEFAULT: none).  Codegen
     // preparation then rewrites such functions and their calls (i386:
     // fastcall, the first two integer arguments in ECX/EDX).
     anvil_cc_t (*local_call_convention)(anvil_backend_t *be);
+
+    // Optional: the general or vector registers of the current CPU, for
+    // passes weighing register pressure (NULL: num_gpr and num_fpr).
+    unsigned (*register_count)(anvil_backend_t *be, anvil_register_file_t file);
 } anvil_backend_ops_t;
 ```
 
@@ -922,6 +938,11 @@ kept as they are), which `anvil_cc_resolve`, the data layout and
 `anvil_ctx_set_syntax` read instead of switching on the architecture. What depends on the CPU model, or on a
 value, is a hook of `anvil_backend_ops_t` instead:
 `vector_operation_cost` (lane operations per CPU features),
+`preferred_vector_bytes` (the widest vector of a lane type the vectorizers
+form on the CPU, a tuning choice: today the widest load row of the target's
+vector table, 16 bytes or none), `register_count` (the general and vector
+registers of the CPU, for register-pressure rules; no built-in backend
+implements it, so the architecture's `num_gpr`/`num_fpr` serve),
 `indexed_displacement` (whether base + index + a given displacement is one
 access: x86 any disp32; SystemZ D(X,B) with 12 bits, or signed 20 with the
 long-displacement facility; ARM64 and PowerPC have no such form),

@@ -5,23 +5,29 @@ static bool lane_kind_matches(anvil_vector_lane_kind_t lanes, bool floating)
     return lanes == ANVIL_VECTOR_LANES_ANY || (lanes == ANVIL_VECTOR_LANES_FP) == floating;
 }
 
+static bool width_matches(const anvil_vector_isa_t *isa, unsigned vector_bits)
+{
+    return vector_bits == 0 || (isa->widths & ANVIL_MIR_WIDTH(vector_bits)) != 0;
+}
+
 const anvil_vector_isa_t *anvil_vector_isa_find(const anvil_vector_isa_t *table, size_t count, const anvil_vector_key_t *key,
                                                 anvil_cpu_features_t features)
 {
     for (size_t entry = 0; entry < count; entry++) {
         const anvil_vector_isa_t *isa = &table[entry];
         if (isa->operation == key->operation && (isa->lane_bits == 0 || isa->lane_bits == key->lane_bits) &&
-            lane_kind_matches(isa->lanes, key->floating) && isa->shape == key->shape && (features & isa->features) == isa->features)
+            lane_kind_matches(isa->lanes, key->floating) && isa->shape == key->shape && width_matches(isa, key->vector_bits) &&
+            (features & isa->features) == isa->features)
             return isa;
     }
     return NULL;
 }
 
-unsigned anvil_vector_isa_cost(const anvil_vector_isa_t *table, size_t count, size_t vector_bytes, anvil_ctx_t *ctx, anvil_op_t operation,
-                               anvil_type_t *type, anvil_vector_shape_t shape)
+unsigned anvil_vector_isa_cost(const anvil_vector_isa_t *table, size_t count, anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type,
+                               anvil_vector_shape_t shape)
 {
     bool scalar = shape == ANVIL_VECTOR_SHAPE_SCALAR;
-    if (!type || (scalar ? type->kind == ANVIL_TYPE_VECTOR : type->kind != ANVIL_TYPE_VECTOR || type->size != vector_bytes))
+    if (!type || (scalar ? type->kind == ANVIL_TYPE_VECTOR : type->kind != ANVIL_TYPE_VECTOR))
         return 0;
     anvil_type_t *element = scalar ? type : type->data.vector.element;
     anvil_vector_key_t key = {
@@ -29,9 +35,25 @@ unsigned anvil_vector_isa_cost(const anvil_vector_isa_t *table, size_t count, si
         .lane_bits = (unsigned)element->size * 8,
         .floating = anvil_type_is_floating(element),
         .shape = operation == ANVIL_OP_SPLAT ? ANVIL_VECTOR_SHAPE_LANES : shape,
+        .vector_bits = scalar ? 0 : (unsigned)type->size * 8,
     };
     const anvil_vector_isa_t *isa = anvil_vector_isa_find(table, count, &key, anvil_ctx_get_cpu_features(ctx));
     return isa ? isa->cost : 0;
+}
+
+size_t anvil_vector_isa_widest_bytes(const anvil_vector_isa_t *table, size_t count, anvil_ctx_t *ctx, anvil_type_t *element)
+{
+    if (!element || element->kind == ANVIL_TYPE_VECTOR || !element->size)
+        return 0;
+    anvil_cpu_features_t features = anvil_ctx_get_cpu_features(ctx);
+    unsigned lane_bits = (unsigned)element->size * 8;
+    for (unsigned bits = ANVIL_VECTOR_ISA_MAX_BITS; bits >= 2 * lane_bits; bits /= 2) {
+        anvil_vector_key_t key = {.operation = ANVIL_OP_LOAD, .lane_bits = lane_bits, .floating = anvil_type_is_floating(element),
+                                  .shape = ANVIL_VECTOR_SHAPE_LANES, .vector_bits = bits};
+        if (anvil_vector_isa_find(table, count, &key, features))
+            return bits / 8;
+    }
+    return 0;
 }
 
 static bool is_floating_operation(anvil_op_t operation)
@@ -63,9 +85,16 @@ bool anvil_vector_mir_key(const anvil_mir_func_t *mir, size_t index, const anvil
     if (info->op != ANVIL_MIR_OP_VECTOR || !info->has_imm || info->num_uses == 0)
         return false;
     const anvil_mir_vreg_info_t *last = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, info->num_uses - 1));
-    if (!last)
+    const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info->def);
+    if (!last || !def)
         return false;
-    bool scalar_last = last->size_bits != 128;
+    unsigned vector_bits = def->size_bits;
+    for (size_t operand = 0; operand < info->num_uses; operand++) {
+        const anvil_mir_vreg_info_t *use = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, operand));
+        if (use && use->size_bits > vector_bits)
+            vector_bits = use->size_bits;
+    }
+    bool scalar_last = last->size_bits != vector_bits;
     *key = (anvil_vector_key_t){
         .operation = info->ir_op,
         .lane_bits = (unsigned)info->imm,
@@ -73,6 +102,7 @@ bool anvil_vector_mir_key(const anvil_mir_func_t *mir, size_t index, const anvil
         .shape = info->widening           ? anvil_vector_widen_shape(info->widening)
                  : scalar_last && info->ir_op != ANVIL_OP_SPLAT ? ANVIL_VECTOR_SHAPE_UNIFORM
                                                                  : ANVIL_VECTOR_SHAPE_LANES,
+        .vector_bits = vector_bits,
     };
     return true;
 }
@@ -152,13 +182,13 @@ const anvil_vector_isa_t *anvil_vector_isa_for_mir(const anvil_vector_isa_t *tab
     return anvil_vector_mir_key(mir, index, info, &key) ? anvil_vector_isa_find(table, count, &key, features) : NULL;
 }
 
-bool anvil_vector_mir_operands_legal(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, uint16_t vector_bits)
+bool anvil_vector_mir_operands_legal(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, uint8_t vector_widths)
 {
     const anvil_mir_vreg_info_t *def = info->def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(mir, info->def) : NULL;
-    bool vector = def && def->size_bits == vector_bits;
+    bool vector = def && (vector_widths & ANVIL_MIR_WIDTH(def->size_bits));
     for (size_t operand = 0; operand < info->num_uses && !vector; operand++) {
         const anvil_mir_vreg_info_t *use = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, operand));
-        vector = use && use->size_bits == vector_bits;
+        vector = use && (vector_widths & ANVIL_MIR_WIDTH(use->size_bits));
     }
     if (!vector)
         return true;

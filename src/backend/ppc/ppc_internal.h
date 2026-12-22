@@ -265,6 +265,7 @@ size_t anvil_ppc_backend_max_global_alignment(anvil_backend_t *be);
  * or an unsigned 16-bit field. */
 bool ppc_compare_immediate(int64_t value, bool wide, bool is_unsigned);
 unsigned anvil_ppc_backend_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
+size_t anvil_ppc_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 /* VSX/AltiVec vector instructions (ppc_vector.c). */
 extern const anvil_vector_isa_t ppc_vector_isa[];
 /* The variant descriptor of a PowerPC backend. */
@@ -281,6 +282,7 @@ size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc);
     .get_arch_info = anvil_backend_arch_info,                   \
     .atomic_is_lock_free = anvil_ppc_backend_atomic_is_lock_free,   \
     .vector_operation_cost = anvil_ppc_backend_vector_operation_cost, \
+    .preferred_vector_bytes = anvil_ppc_backend_preferred_vector_bytes, \
     .shift_subtract_multiplies = anvil_ppc_backend_shift_subtract_multiplies, \
     .compare_immediate = anvil_ppc_backend_compare_immediate,       \
     .max_stack_alignment = anvil_ppc_backend_max_stack_alignment,   \

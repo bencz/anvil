@@ -618,7 +618,7 @@ bool anvil_arm64_verify_mir_legal(const anvil_mir_func_t *mir, char *error, size
         /* x0-x30 (31 is SP or XZR), v0-v31. */
         .num_regs = {[ANVIL_MIR_REG_GPR] = 31, [ANVIL_MIR_REG_FPR] = 32},
         .pointer_bits = 64,
-        .fp_vector_bits = 128,
+        .fp_vector_widths = ANVIL_MIR_WIDTH(128),
         /* Naturally aligned for the value (ABIs may pack narrow arguments below a doubleword). */
         .stack_arg_align = 0,
         .select_classes = ANVIL_IR_SELECT_EVERY_CLASS,

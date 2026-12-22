@@ -43,6 +43,7 @@ static void print_usage(const char *prog)
     printf("  -dump-ir-opt      Dump ANVIL IR after optimization\n");
     printf("  -dump-mir         Write each function's MachineIR after register allocation to stderr\n");
     printf("  -mcpu=<cpu>       CPU model (e.g. pentium4, power7, z13); default per architecture\n");
+    printf("  -mprefer-vector-width=<bits|none>  Widest vectors the vectorizers form (a power of two, at least 8)\n");
     printf("  -I<path>          Add include path\n");
     printf("  -D<name>[=value]  Define macro\n");
     printf("  -Wall             Enable all warnings\n");
@@ -761,6 +762,18 @@ int main(int argc, char **argv)
         
         if (strncmp(arg, "-mcpu=", 6) == 0) {
             opts.cpu = arg + 6;
+            continue;
+        }
+
+        if (strncmp(arg, "-mprefer-vector-width=", 22) == 0) {
+            const char *width = arg + 22;
+            char *end = NULL;
+            unsigned long bits = strcmp(width, "none") == 0 ? 0 : strtoul(width, &end, 10);
+            if (end && (*end || bits < 8 || bits % 8 || (bits & (bits - 1)))) {
+                fprintf(stderr, "Error: -mprefer-vector-width needs a power of two of 8 bits or more, or none: %s\n", width);
+                return 1;
+            }
+            opts.vector_width_limit = bits / 8;
             continue;
         }
 

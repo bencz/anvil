@@ -16,7 +16,9 @@
  * removes the rest), and a bundle already built for an earlier seed of the
  * block is reused: its vector holds those scalars lane by lane.  Legality
  * and costs come from vector_operation_cost; floating-point lanes need the
- * function's fp_vectorization.
+ * function's fp_vectorization.  A seed takes the width, up to the target's
+ * preferred one (anvil_vector_preferred_bytes), that saves the most per
+ * lane.
  */
 #include "anvil/anvil_analysis.h"
 #include "anvil/anvil_opt.h"
@@ -26,8 +28,7 @@
 #include <string.h>
 
 enum {
-    SLP_VECTOR_BYTES = 16,
-    SLP_MAX_LANES = 16,
+    SLP_MAX_LANES = ANVIL_VECTOR_MAX_LANES,
     SLP_BUNDLES = 32,   /* per seed */
     SLP_BUILT = 64,     /* reusable bundles per block */
     SLP_DEPTH = 8,
@@ -169,7 +170,7 @@ static bool narrow_stores_into(const slp_tree *tree, const anvil_value_t *root, 
 {
     for (anvil_block_t *block = tree->func->blocks; block; block = block->next) {
         for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
-            if (instr->op != ANVIL_OP_STORE || instr->num_operands != 2 || instr->operands[0]->type->size >= SLP_VECTOR_BYTES)
+            if (instr->op != ANVIL_OP_STORE || instr->num_operands != 2 || instr->operands[0]->type->size >= tree->vector->size)
                 continue;
             bool seed = false;
             for (size_t lane = 0; lane < tree->lanes; lane++)
@@ -178,7 +179,7 @@ static bool narrow_stores_into(const slp_tree *tree, const anvil_value_t *root, 
             int64_t at;
             if (seed || !anvil_memory_offset(instr->operands[1], &base, &at) || !anvil_types_equal(base->type, root->type))
                 continue;
-            if (at + (int64_t)instr->operands[0]->type->size > offset && at < offset + SLP_VECTOR_BYTES)
+            if (at + (int64_t)instr->operands[0]->type->size > offset && at < offset + (int64_t)tree->vector->size)
                 return true;
         }
     }
@@ -294,8 +295,9 @@ static bool lane_freed(const slp_tree *tree, size_t index, const bool *freed)
     return true;
 }
 
-/* Vector cost against the scalar instructions and stores it removes. */
-static bool profitable(slp_tree *tree, size_t root)
+/* Vector cost against the scalar instructions and stores it removes, with
+ * what it saves in *saving. */
+static bool profitable(slp_tree *tree, size_t root, unsigned *saving)
 {
     anvil_ctx_t *ctx = tree->ctx;
     unsigned store = anvil_vector_operation_cost(ctx, ANVIL_OP_STORE, tree->vector);
@@ -336,6 +338,7 @@ static bool profitable(slp_tree *tree, size_t root)
             scalar_cost += (unsigned)tree->lanes;
     }
     /* A tie still trades `lanes` stores for one. */
+    *saving = vector_cost <= scalar_cost ? scalar_cost - vector_cost : 0;
     return operations > 0 && vector_cost <= scalar_cost;
 }
 
@@ -429,25 +432,21 @@ static anvil_pass_result_t replace(slp_tree *tree, size_t root)
     return ANVIL_PASS_RUN_CHANGED;
 }
 
-/* The seed starting at the store at `start`: `lanes` stores of the element
- * to root + offset + k * size, k = 0..lanes-1; every store between the
- * first and a later one's position leaves those moved across it alone. */
+/* The seed starting at the store at `start`: tree->lanes stores of
+ * tree->element to root + offset + k * size; every store
+ * between the first and a later one's position leaves those moved across
+ * it alone. */
 static bool collect_seed(slp_tree *tree, size_t start)
 {
     anvil_instr_t *first = tree->order[start];
-    if (first->op != ANVIL_OP_STORE || first->num_operands != 2 || first->memory_access.is_volatile)
+    if (first->memory_access.is_volatile)
         return false;
-    anvil_type_t *element = first->operands[0]->type;
+    anvil_type_t *element = tree->element;
     size_t size = element->size;
-    if (!size || SLP_VECTOR_BYTES % size || SLP_VECTOR_BYTES / size < 2 || SLP_VECTOR_BYTES / size > SLP_MAX_LANES ||
-        (!anvil_type_is_floating(element) && !anvil_type_is_integer(element)) || element->kind == ANVIL_TYPE_I1)
-        return false;
     const anvil_value_t *root;
     int64_t offset;
     if (!anvil_memory_offset(first->operands[1], &root, &offset))
         return false;
-    tree->element = element;
-    tree->lanes = SLP_VECTOR_BYTES / size;
     memset(tree->stores, 0, sizeof(tree->stores));
     tree->stores[0] = first;
     size_t found = 1, earliest = start, last = start;
@@ -513,10 +512,11 @@ static anvil_pass_result_t vectorize_block(anvil_func_t *func, anvil_block_t *bl
     if (count < 4)
         return ANVIL_PASS_RUN_UNCHANGED;
     anvil_instr_t **order = malloc(count * sizeof(*order));
-    slp_tree *tree = calloc(1, sizeof(*tree));
-    if (!order || !tree) {
+    /* The seed's tree at the width being tried and at the best one yet. */
+    slp_tree *trees = calloc(2, sizeof(*trees));
+    if (!order || !trees) {
         free(order);
-        free(tree);
+        free(trees);
         return ANVIL_PASS_RUN_ERROR;
     }
     size_t at = 0;
@@ -524,31 +524,51 @@ static anvil_pass_result_t vectorize_block(anvil_func_t *func, anvil_block_t *bl
         order[at++] = instr;
 
     anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
-    for (size_t start = 0; start < count; start++) {
-        if (!order[start] || order[start]->op != ANVIL_OP_STORE)
+    for (size_t start = 0; start < count && result != ANVIL_PASS_RUN_ERROR; start++) {
+        if (!order[start] || order[start]->op != ANVIL_OP_STORE || order[start]->num_operands != 2)
             continue;
-        memset(tree, 0, sizeof(*tree));
-        tree->func = func;
-        tree->ctx = func->owner_ctx;
-        tree->block = block;
-        tree->uses = uses;
-        tree->order = order;
-        tree->order_count = count;
-        tree->built = built;
-        tree->built_count = built_count;
-        if (!collect_seed(tree, start))
-            continue;
-        if (!(tree->vector = anvil_type_vector(tree->ctx, tree->element, tree->lanes))) {
-            result = ANVIL_PASS_RUN_ERROR;
-            break;
+        anvil_type_t *element = order[start]->operands[0]->type;
+        slp_tree *best = NULL;
+        size_t best_root = 0;
+        unsigned best_saving = 0;
+        for (size_t bytes = 0; anvil_opt_next_vector_width(func->owner_ctx, element, &bytes);) {
+            slp_tree *tree = best == &trees[0] ? &trees[1] : &trees[0];
+            memset(tree, 0, sizeof(*tree));
+            tree->func = func;
+            tree->ctx = func->owner_ctx;
+            tree->block = block;
+            tree->uses = uses;
+            tree->order = order;
+            tree->order_count = count;
+            tree->built = built;
+            tree->built_count = built_count;
+            tree->element = element;
+            tree->lanes = bytes / element->size;
+            if (!collect_seed(tree, start))
+                continue;
+            if (!(tree->vector = anvil_type_vector(tree->ctx, element, tree->lanes))) {
+                result = ANVIL_PASS_RUN_ERROR;
+                break;
+            }
+            if (!anvil_vector_operation_cost(tree->ctx, ANVIL_OP_STORE, tree->vector))
+                continue;
+            anvil_value_t *values[SLP_MAX_LANES];
+            for (size_t lane = 0; lane < tree->lanes; lane++)
+                values[lane] = tree->stores[lane]->operands[0];
+            size_t root = build_bundle(tree, values, 0);
+            unsigned saving;
+            if (root == SIZE_MAX || !stores_movable(tree) || !profitable(tree, root, &saving))
+                continue;
+            /* The most saved per lane; the narrower on a tie. */
+            if (!best || (uint64_t)saving * best->lanes > (uint64_t)best_saving * tree->lanes) {
+                best = tree;
+                best_root = root;
+                best_saving = saving;
+            }
         }
-        anvil_value_t *values[SLP_MAX_LANES];
-        for (size_t lane = 0; lane < tree->lanes; lane++)
-            values[lane] = tree->stores[lane]->operands[0];
-        size_t root = build_bundle(tree, values, 0);
-        if (root == SIZE_MAX || !stores_movable(tree) || !profitable(tree, root))
+        if (!best || result == ANVIL_PASS_RUN_ERROR)
             continue;
-        result = replace(tree, root);
+        result = replace(best, best_root);
         if (result == ANVIL_PASS_RUN_ERROR)
             break;
         *changed = true;
@@ -557,7 +577,7 @@ static anvil_pass_result_t vectorize_block(anvil_func_t *func, anvil_block_t *bl
         break;
     }
     free(order);
-    free(tree);
+    free(trees);
     return result;
 }
 

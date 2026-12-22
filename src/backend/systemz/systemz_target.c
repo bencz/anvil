@@ -62,6 +62,13 @@ anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func
     return desc ? anvil_mainframe_codegen_func(be, func, desc->variant, output, len) : ANVIL_ERR_NO_BACKEND;
 }
 
+size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element)
+{
+    size_t count;
+    const anvil_vector_isa_t *table = systemz_scalar_table(systemz_backend_desc(be), &count);
+    return anvil_vector_isa_widest_bytes(table, count, be->ctx, element);
+}
+
 size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be)
 {
     const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);

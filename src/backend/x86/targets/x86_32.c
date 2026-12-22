@@ -88,6 +88,7 @@ const anvil_backend_ops_t anvil_backend_x86 = {
     .atomic_is_lock_free = x86_atomic_is_lock_free,
     .reloc_model_supported = x86_reloc_model_supported,
     .vector_operation_cost = x86_operation_cost,
+    .preferred_vector_bytes = x86_preferred_vector_bytes,
     .local_call_convention = x86_local_call_convention,
     .max_stack_alignment = x86_max_stack_alignment,
     .max_global_alignment = x86_max_global_alignment,

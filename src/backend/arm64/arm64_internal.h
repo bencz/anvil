@@ -177,6 +177,7 @@ extern const size_t arm64_vector_isa_count;
  * operand of that width, as its immediate. */
 bool arm64_compare_immediate(int64_t value, unsigned width);
 unsigned arm64_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
+size_t arm64_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 
 extern const char *arm64_xreg_names[33];  /* x0-x30, sp, xzr */
 extern const char *arm64_wreg_names[33];  /* w0-w30, wsp, wzr */
