@@ -788,8 +788,8 @@ anvil_arch_t anvil_cpu_table_info_arch(const void *opaque);
 bool anvil_cpu_arch_runs(anvil_arch_t model_arch, anvil_arch_t arch);
 /* One feature of an architecture family: its name, the features its
  * instructions build on (enabling it enables them, removing one of them
- * removes it), and the name the assembler gives the extension where an
- * `.arch_extension` directive must announce it (NULL: none). */
+ * removes it), and the name under which the target's assembler must be
+ * told of the extension before it takes its instructions (NULL: none). */
 typedef struct {
     const char *name;
     anvil_cpu_features_t feature;

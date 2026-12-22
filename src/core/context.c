@@ -627,8 +627,8 @@ anvil_error_t anvil_ctx_set_syntax(anvil_ctx_t *ctx, anvil_syntax_t syntax)
     return ANVIL_OK;
 }
 
-/* The model the current ABI's platform assumes (Apple's ARM64 starts at
- * the M1), else the architecture's. */
+/* The model the current ABI's platform assumes (the backend's
+ * default_cpu), else the architecture's. */
 static anvil_cpu_model_t ctx_default_cpu(anvil_ctx_t *ctx)
 {
     const anvil_backend_ops_t *ops = ctx->backend ? ctx->backend->ops : NULL;
@@ -1119,8 +1119,7 @@ anvil_error_t anvil_ctx_set_cpu(anvil_ctx_t *ctx, anvil_cpu_model_t cpu)
         return ANVIL_ERR_INVALID_ARG;
     }
 
-    /* The generic model is the platform's baseline, not "no features"
-     * (x86-64 keeps SSE2, Apple's ARM64 is an M1). */
+    /* The generic model is the platform's baseline, not "no features". */
     if (cpu == ANVIL_CPU_GENERIC)
         cpu = ctx_default_cpu(ctx);
 
@@ -1161,19 +1160,23 @@ anvil_error_t anvil_ctx_set_cpu_by_name(anvil_ctx_t *ctx, const char *name)
         anvil_set_error(ctx, ANVIL_ERR_NO_TARGET, "Select a target before setting the CPU model");
         return ANVIL_ERR_NO_TARGET;
     }
-    char model_name[64];
-    size_t length = strcspn(name, "+");
+    /* The model is the longest part before a '+' (or the whole name) that
+     * names one: some model names hold a '+' ("power5+"). */
+    size_t first = strcspn(name, "+");
+    size_t length = 0;
     anvil_cpu_model_t cpu = ctx->cpu_model;
-    if (length) {
-        bool fits = length < sizeof model_name;
-        if (fits) {
-            memcpy(model_name, name, length);
-            model_name[length] = '\0';
-        }
-        if (!fits || !anvil_cpu_model_lookup(ctx->arch, model_name, &cpu)) {
-            anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "Unknown CPU model '%.*s' for %s", (int)length, name, arch_info_table[ctx->arch].name);
-            return ANVIL_ERR_INVALID_ARG;
-        }
+    for (size_t end = strlen(name); first && !length && end >= first; end--) {
+        char model_name[64];
+        if ((name[end] != '\0' && name[end] != '+') || end >= sizeof model_name)
+            continue;
+        memcpy(model_name, name, end);
+        model_name[end] = '\0';
+        if (anvil_cpu_model_lookup(ctx->arch, model_name, &cpu))
+            length = end;
+    }
+    if (first && !length) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "Unknown CPU model '%.*s' for %s", (int)first, name, arch_info_table[ctx->arch].name);
+        return ANVIL_ERR_INVALID_ARG;
     }
     const char *features = name + length;
     for (const char *part = features; *part == '+'; part += length) {

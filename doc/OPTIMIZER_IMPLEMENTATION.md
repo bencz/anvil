@@ -123,19 +123,20 @@ Referências dos contratos: [Intel SDM](https://www.intel.com/content/www/us/en/
 [AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst) e
 [ABI x64 SysV](https://gitlab.com/x86-psABIs/x86-64-ABI/-/raw/master/x86-64-ABI/low-level-sys-info.tex).
 
-O runner `tests/run_arm64.py` usa Clang/LLD, sysroot AArch64 e QEMU sem registrar
-binfmt ou modificar o sistema. Neste workspace, pacotes Debian foram baixados
-e extraídos em `build/cross/root`. Dentro do Debian/WSL, após compilar a
-biblioteca e o MCC para o host:
+The runner `tests/run_arm64.py` uses Clang/LLD, an AArch64 sysroot and QEMU
+without registering binfmt or modifying the system. In this workspace, Debian
+packages were downloaded and extracted into `build/cross/root`. Inside
+Debian/WSL, after building the library and MCC for the host:
 
 ```sh
 python3 tests/run_arm64.py --cc clang-19 --lib build/wsl/lib/libanvil.a --mcc build/wsl/mcc --sysroot build/cross/root/usr/aarch64-linux-gnu --qemu build/cross/root/usr/bin/qemu-aarch64
 ```
 
-`--corpus` acrescenta a comparação do corpus MCC completo contra Clang, ambos
-executados sob QEMU. `--mcc-flags` passes options to every MCC compilation
-(`--mcc-flags=-mcpu=neoverse-v2`) and `--qemu-cpu` QEMU's CPU
-(`--qemu-cpu=max,sve-default-vector-length=16`). O runner grava logs e `results.json` em `build/cross/arm64`.
+`--corpus` adds the comparison of the complete MCC corpus against Clang, both
+run under QEMU. `--mcc-flags` passes options to every MCC compilation
+(`--mcc-flags=-mcpu=neoverse-v2`) and `--qemu-cpu` sets QEMU's CPU
+(`--qemu-cpu=max,sve-default-vector-length=16`). The runner writes its logs
+and `results.json` to `build/cross/arm64`.
 
 Os headers especializados do MCC agora definem o `va_list` nativo: array de
 uma struct de 24 bytes no SysV x64 e struct de 32 bytes no AAPCS64. O serviço

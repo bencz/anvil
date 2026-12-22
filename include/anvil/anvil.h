@@ -504,8 +504,8 @@ void anvil_ctx_clear_error(anvil_ctx_t *ctx);
 anvil_error_t anvil_ctx_set_cpu(anvil_ctx_t *ctx, anvil_cpu_model_t cpu);
 
 /* Set the CPU model and features by name: "model", "model+feature+nofeature..."
- * or "+feature..." (the current model): "haswell+avx512vl", "neoverse-n1+nolse",
- * "power8+nohtm".  Names are those of anvil_cpu_model_lookup and
+ * or "+feature..." (the current model; the model is the longest part before
+ * a '+' that names one).  Names are those of anvil_cpu_model_lookup and
  * anvil_cpu_feature_lookup.  A named model starts from its own feature set
  * (earlier changes are dropped); the features then apply in order, each as
  * anvil_ctx_enable_feature or anvil_ctx_disable_feature.  Nothing
@@ -548,8 +548,8 @@ anvil_cpu_model_t anvil_arch_default_cpu(anvil_arch_t arch);
  * bits anvil_ctx_enable_feature accepts there). */
 anvil_cpu_features_t anvil_cpu_arch_feature_mask(anvil_arch_t arch);
 /* A feature of the family of `arch` by its name (as clang and GCC spell it
- * where they have one: "avx512vl", "sve2", "power8-vector", "vector"),
- * and a feature's name; false / NULL when there is none. */
+ * where they have one), and a feature's name; false / NULL when there is
+ * none. */
 bool anvil_cpu_feature_lookup(anvil_arch_t arch, const char *name, anvil_cpu_features_t *feature);
 const char *anvil_cpu_feature_name(anvil_arch_t arch, anvil_cpu_features_t feature);
 

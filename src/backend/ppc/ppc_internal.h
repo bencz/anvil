@@ -23,6 +23,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* ISA 2.07 vector work whose operands cross between general and vector
+ * registers (mtvsrd, mfvsrd): GPR splats, reductions into a GPR, the BCD
+ * operations' operands. */
+#define PPC_FEATURES_VECTOR_MOVES (ANVIL_FEATURE_PPC_VSX | ANVIL_FEATURE_PPC_POWER8_VEC | ANVIL_FEATURE_PPC_DIRECT_MOVE)
+
 /* ppc_mir_emit_t.update_disps: no update form. */
 #define PPC_NO_UPDATE INT32_MIN
 

@@ -295,7 +295,8 @@ static void test_feature_names(void)
             seen |= entry->feature;
             check(anvil_cpu_feature_lookup(arch, entry->name, &found) && found == entry->feature, "feature found by its name", entry->name);
             check(anvil_cpu_feature_name(arch, entry->feature) == entry->name, "feature's name", entry->name);
-            check(!(present_everywhere & entry->feature) || (arch == ANVIL_ARCH_ARM64 && entry->feature == ANVIL_FEATURE_ARM64_NEON),
+            /* A feature every model has is the family's baseline: its default model has it. */
+            check(!(present_everywhere & entry->feature) || (anvil_cpu_model_features(anvil_arch_default_cpu(arch)) & entry->feature),
                   "some model lacks the feature", entry->name);
         }
         check(seen == anvil_cpu_arch_feature_mask(arch), "the family's mask is its features", anvil_arch_get_info(arch)->name);
@@ -324,6 +325,20 @@ static void test_cpu_by_name(void)
           "an unknown feature changes nothing", NULL);
     check(anvil_ctx_set_cpu_by_name(ctx, "power9") == ANVIL_ERR_INVALID_ARG && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_X86_64_HASWELL,
           "another family's model is refused", NULL);
+    anvil_ctx_destroy(ctx);
+
+    /* A model name that holds a '+'. */
+    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64, NULL);
+    check(anvil_ctx_set_cpu_by_name(ctx, "power5+") == ANVIL_OK && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_PPC64_POWER5P, "power5+", NULL);
+    check(anvil_ctx_set_cpu_by_name(ctx, "power4++altivec") == ANVIL_OK && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_PPC64_POWER4P &&
+              anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_ALTIVEC),
+          "power4+ with a feature", NULL);
+    check(anvil_ctx_set_cpu_by_name(ctx, "power5+altivec") == ANVIL_OK && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_PPC64_POWER5 &&
+              anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_ALTIVEC),
+          "power5 with a feature", NULL);
+    check(anvil_ctx_set_cpu_by_name(ctx, "power3+altivec") == ANVIL_ERR_INVALID_ARG && strstr(anvil_ctx_get_error(ctx), "'power3'") &&
+              anvil_ctx_get_cpu(ctx) == ANVIL_CPU_PPC64_POWER5,
+          "an unknown model is named", NULL);
     anvil_ctx_destroy(ctx);
 }
 
@@ -367,17 +382,22 @@ static void test_arm64_overrides(void)
 static void test_arm64_directives(void)
 {
     static const struct {
+        anvil_abi_t abi;
         anvil_cpu_model_t model;
         const char *present;
         const char *absent;
     } cases[] = {
-        { ANVIL_CPU_ARM64_GENERIC, NULL, "\t.arch_extension" },
-        { ANVIL_CPU_ARM64_NEOVERSE_N1, "\t.arch_extension lse\n", "\t.arch_extension sve" },
-        { ANVIL_CPU_ARM64_NEOVERSE_V2, "\t.arch_extension sve2-bitperm\n", "\t.arch_extension aes" },
-        { ANVIL_CPU_ARM64_APPLE_M4, "\t.arch_extension sme2\n", "\t.arch_extension sve\n" },
+        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_GENERIC, NULL, "\t.arch_extension" },
+        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_NEOVERSE_N1, "\t.arch_extension lse\n", "\t.arch_extension sve" },
+        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_NEOVERSE_V2, "\t.arch_extension sve2-bitperm\n", "\t.arch_extension aes" },
+        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_APPLE_M4, "\t.arch_extension sme2\n", "\t.arch_extension sve\n" },
+        /* Darwin's default model, the M1: SHA-3 but no SVE. */
+        { ANVIL_ABI_DARWIN, ANVIL_CPU_GENERIC, "\t.arch_extension sha3\n", "\t.arch_extension sve" },
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        anvil_ctx_t *ctx = context(ANVIL_ARCH_ARM64, cases[i].model);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+        check(ctx && anvil_ctx_set_abi(ctx, cases[i].abi) == ANVIL_OK && anvil_ctx_set_cpu(ctx, cases[i].model) == ANVIL_OK, "context",
+              anvil_cpu_model_name(cases[i].model));
         anvil_module_t *mod = anvil_module_create(ctx, "m");
         anvil_type_t *type = anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false);
         anvil_func_t *func = anvil_func_create(mod, "f", type, ANVIL_LINK_EXTERNAL);
@@ -448,6 +468,14 @@ static void test_zarch_overrides(void)
     ctx = context(ANVIL_ARCH_S390, ANVIL_CPU_ZARCH_Z17);
     check(anvil_ctx_get_cpu(ctx) == ANVIL_CPU_ZARCH_Z17, "a z/Architecture model on ESA/390 (AMODE 31)", NULL);
     anvil_ctx_destroy(ctx);
+    static const anvil_arch_t s370_archs[] = { ANVIL_ARCH_S370, ANVIL_ARCH_S370_XA };
+    for (size_t i = 0; i < sizeof s370_archs / sizeof s370_archs[0]; i++) {
+        ctx = anvil_ctx_create_for_target(s370_archs[i], NULL);
+        check(ctx && anvil_cpu_arch_feature_mask(s370_archs[i]) == 0 && anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_ZARCH_IMMREL) != ANVIL_OK &&
+                  !anvil_ctx_has_feature(ctx, ANVIL_FEATURE_ZARCH_IMMREL),
+              "S/370 takes none of the ESA/390 and later facilities", NULL);
+        anvil_ctx_destroy(ctx);
+    }
 }
 
 static void test_x86_tuning(void)

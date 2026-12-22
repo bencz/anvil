@@ -87,8 +87,7 @@ static bool field_operand(anvil_decimal_operand_t operand, bool isa300)
 
 bool ppc_decimal_inline(anvil_decimal_routine_t routine, const anvil_decimal_operand_t *operands, anvil_cpu_features_t features, bool word64)
 {
-    const anvil_cpu_features_t isa207_features = ANVIL_FEATURE_PPC_POWER8_VEC | ANVIL_FEATURE_PPC_DIRECT_MOVE;
-    bool isa207 = word64 && (features & isa207_features) == isa207_features;
+    bool isa207 = word64 && (features & PPC_FEATURES_VECTOR_MOVES) == PPC_FEATURES_VECTOR_MOVES;
     bool isa300 = isa207 && (features & ANVIL_FEATURE_PPC_POWER9_VEC);
     switch (routine) {
     case ANVIL_DECIMAL_ADD:

@@ -226,7 +226,7 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_PPC_PARTWORD_ATOMICS (1ULL << 25) /* lbarx/lharx, stbcx./sthcx. (ISA 2.07) */
 #define ANVIL_FEATURE_PPC_PREFIXED      (1ULL << 26)  /* prefixed instructions: pld, paddi (ISA 3.1) */
 #define ANVIL_FEATURE_PPC_POWER10_VEC   (1ULL << 27)  /* ISA 3.1 vector instructions */
-/* Room for 46 more PPC features (bits 18-63) */
+/* Room for 36 more PPC features (bits 28-63) */
 
 /* ----------------------------------------------------------------------------
  * IBM Mainframe Features (bits 0-63, z/Arch namespace)

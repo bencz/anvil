@@ -155,15 +155,14 @@ static void test_calls(anvil_arch_t arch, const char *name)
 
 /* POWER's BCD instructions by the CPU model's features (and 64-bit registers: `isa` 0 for a 32-bit target): none
  * before POWER8; bcdadd. and bcdsub. (sums, differences, comparisons of packed operands) on POWER8; and the zoned and
- * integer conversions on POWER9.  A move between packed operands needs none (every 64-bit CPU); products and
+ * integer conversions on POWER9 (both need the direct moves).  A move between packed operands needs none (every 64-bit CPU); products and
  * quotients call the routines on every one. */
 static void test_power(anvil_arch_t arch, const char *name, const char *cpu_name, int isa)
 {
     gen_t g = generator(arch);
-    anvil_cpu_model_t cpu;
     char message[200];
     snprintf(message, sizeof message, "%s %s: a CPU model", name, cpu_name);
-    CHECK(anvil_cpu_model_lookup(arch, cpu_name, &cpu) && anvil_ctx_set_cpu(g.ctx, cpu) == ANVIL_OK, message);
+    CHECK(anvil_ctx_set_cpu_by_name(g.ctx, cpu_name) == ANVIL_OK, message);
     anvil_type_t *packed_7_2 = anvil_type_decimal_packed(g.ctx, 7, 2);
     anvil_type_t *packed_5_3 = anvil_type_decimal_packed(g.ctx, 5, 3);
     anvil_type_t *ascii = anvil_type_decimal(g.ctx, ANVIL_DECIMAL_ZONED_ASCII, 6, 1);
@@ -398,6 +397,8 @@ int main(void)
             test_power(arch, name, "power5", 5);
         test_power(arch, name, "power8", 8);
         test_power(arch, name, "power9", 9);
+        /* The operands reach the vector registers by direct moves. */
+        test_power(arch, name, "power9+nodirect-move", 7);
     }
     /* A 64-bit CPU running 32-bit code: the operations need 64-bit registers, so they call the routines. */
     test_power(ANVIL_ARCH_PPC32, "ppc32", "power9", 0);

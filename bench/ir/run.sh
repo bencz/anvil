@@ -18,7 +18,8 @@
 # overrides qemu's CPU, --ref-cflags=FLAGS adds flags to the reference's
 # compilation, and --runner=CMD runs each program through CMD (on x86 for
 # instance an emulator for a CPU the host lacks; under qemu, in place of
-# the qemu-user command).  --insns makes x86_64 and x86 report the
+# the qemu-user command, so it must take qemu's tracing options for the
+# counts).  --insns makes x86_64 and x86 report the
 # user-mode instructions they execute (perf stat), which a busy machine
 # does not disturb.
 #
@@ -44,7 +45,7 @@ for arg in "$@"; do
         --cc=*) CC="${arg#--cc=}" ;;
         --asm=*) ASM_DIR="${arg#--asm=}" ;;
         --insns) HOST_INSNS=1 ;;
-        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
         *) KERNELS+=("$arg") ;;
     esac
 done
@@ -61,19 +62,33 @@ esac
 [ ${#KERNELS[@]} -eq 0 ] && KERNELS=(fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails)
 
 # The reference compiler's and qemu's CPU for ANVIL's model MODEL with the
-# feature changes FEATURES ("+avx512vl+nosse4a").
+# feature changes FEATURES ("+avx512vl+nosse4a").  A feature the compiler
+# has no option for is left out of the reference, with a note.
 MODEL="${CPU:-$DEFAULT_CPU}"
 MODEL_BASE="${MODEL%%+*}"
 FEATURES="${MODEL#"$MODEL_BASE"}"
 CPU_CFLAGS=()
+# Whether the reference compiler accepts the flags "$@".
+compiler_takes() {
+    "$CC" $TARGET_CFLAGS "$@" -Werror -E -x c /dev/null > /dev/null 2>&1
+}
+# Adds each feature change as the compiler spells it: -m<feature> and
+# -mno-<feature>, or (ARM64) +feature appended to the -mcpu/-march flag.
 feature_flags() {
-    local f
+    local f flag list
     IFS=+ read -ra list <<< "${FEATURES#+}"
     for f in ${list[@]+"${list[@]}"}; do
-        case "$f" in
-            no*) CPU_CFLAGS+=("-mno-${f#no}") ;;
-            *) CPU_CFLAGS+=("-m$f") ;;
-        esac
+        if [ "$ARCH" = arm64 ]; then
+            flag="${CPU_CFLAGS[0]}+$f"
+            if compiler_takes "$flag"; then CPU_CFLAGS[0]="$flag"; continue; fi
+        else
+            case "$f" in
+                no*) flag="-mno-${f#no}" ;;
+                *) flag="-m$f" ;;
+            esac
+            if compiler_takes ${CPU_CFLAGS[@]+"${CPU_CFLAGS[@]}"} "$flag"; then CPU_CFLAGS+=("$flag"); continue; fi
+        fi
+        echo "note: $CC has no option for feature '$f'; the reference is built without it" >&2
     done
 }
 if [ -n "$MODEL" ]; then
@@ -88,11 +103,11 @@ if [ -n "$MODEL" ]; then
                 icelake) name=icelake-client ;;
                 *) name="$MODEL_BASE" ;;
             esac
-            CPU_CFLAGS=(-march="$name"); feature_flags ;;
+            CPU_CFLAGS=(-march="$name") ;;
         arm64)
             case "$MODEL_BASE" in
-                armv*) CPU_CFLAGS=(-march="$MODEL") ;;
-                *) CPU_CFLAGS=(-mcpu="$MODEL") ;;
+                armv*) CPU_CFLAGS=(-march="$MODEL_BASE") ;;
+                *) CPU_CFLAGS=(-mcpu="$MODEL_BASE") ;;
             esac
             case "$MODEL_BASE" in
                 cortex-a53|cortex-a55|cortex-a57|cortex-a72|cortex-a76|cortex-a710|neoverse-n1|neoverse-n2|neoverse-v1) qemu_model="$MODEL_BASE" ;;
@@ -104,14 +119,17 @@ if [ -n "$MODEL" ]; then
                 g4) name=g4; qemu_model=7400 ;;
                 g3) name=g3; qemu_model=750 ;;
                 970fx|970mp) name=970; qemu_model="$MODEL_BASE" ;;
-                power4|power4+|power5) name="${MODEL_BASE%+}"; qemu_model=power5+ ;;
-                476fp) name=ppc476; qemu_model=power7 ;;  # qemu has no 476; POWER7 executes its instructions
+                power4|power4+|power5) name=power4; qemu_model=power5+ ;;
+                power5+) name=power5x; qemu_model=power5+ ;;
+                # Neither clang nor qemu has the 476: the reference is generic, run on qemu's default CPU.
+                476fp) name=""; qemu_model="" ;;
                 440fp) name=440fp; qemu_model=440epx ;;
                 e6500) name=e5500; CPU_CFLAGS=(-maltivec); qemu_model=e6500 ;;  # clang has no e6500
                 *) name="$MODEL_BASE"; qemu_model="$MODEL_BASE" ;;
             esac
-            CPU_CFLAGS=(-mcpu="$name" ${CPU_CFLAGS[@]+"${CPU_CFLAGS[@]}"}); feature_flags ;;
+            [ -n "$name" ] && CPU_CFLAGS=(-mcpu="$name" ${CPU_CFLAGS[@]+"${CPU_CFLAGS[@]}"}) ;;
     esac
+    feature_flags
 fi
 QEMU_CPU="${QEMU_CPU:-${qemu_model:-}}"
 # The command that runs a program: the runner, qemu-user, or the host.

@@ -428,6 +428,10 @@ static const anvil_cpu_feature_info_t ppc_features[] = {
     { NULL, 0, 0, NULL }
 };
 
+static const anvil_cpu_feature_info_t no_features[] = {
+    { NULL, 0, 0, NULL }
+};
+
 static const anvil_cpu_feature_info_t zarch_features[] = {
     FEATURE(ANVIL_FEATURE_ZARCH_IMMREL, "immediate-relative", 0),
     FEATURE(ANVIL_FEATURE_ZARCH_BFP, "bfp", 0),
@@ -522,7 +526,10 @@ static const struct {
 } cpu_families[] = {
     { (1u << ANVIL_ARCH_X86) | (1u << ANVIL_ARCH_X86_64), x86_features },
     { (1u << ANVIL_ARCH_PPC32) | (1u << ANVIL_ARCH_PPC64) | (1u << ANVIL_ARCH_PPC64LE), ppc_features },
-    { (1u << ANVIL_ARCH_S370) | (1u << ANVIL_ARCH_S370_XA) | (1u << ANVIL_ARCH_S390) | (1u << ANVIL_ARCH_ZARCH), zarch_features },
+    /* The facilities ANVIL models begin with ESA/390: S/370 and S/370-XA
+     * take none. */
+    { (1u << ANVIL_ARCH_S370) | (1u << ANVIL_ARCH_S370_XA), no_features },
+    { (1u << ANVIL_ARCH_S390) | (1u << ANVIL_ARCH_ZARCH), zarch_features },
     { 1u << ANVIL_ARCH_ARM64, arm64_features },
 };
 

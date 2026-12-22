@@ -307,7 +307,10 @@ The CPU model system allows target-specific code generation by specifying the ex
 anvil_error_t anvil_ctx_set_cpu(anvil_ctx_t *ctx, anvil_cpu_model_t cpu);
 ```
 
-Sets the CPU model for target-specific code generation.
+Sets the CPU model for target-specific code generation. Features enabled
+or disabled earlier (`anvil_ctx_enable_feature`, `anvil_ctx_disable_feature`)
+stay applied on top of the new model's set; `anvil_ctx_set_cpu_by_name` with
+a model name clears them.
 
 **Parameters:**
 - `ctx`: Context
@@ -339,8 +342,9 @@ anvil_error_t anvil_ctx_set_cpu_by_name(anvil_ctx_t *ctx, const char *name);
 Sets the model and feature changes from one string: `model`,
 `model+feature+nofeature...`, or `+feature...` for the current model
 (`haswell+avx512vl`, `neoverse-n1+nolse`, `power8+nohtm`). Model and feature
-names are those of `anvil_cpu_model_lookup` and `anvil_cpu_feature_lookup`.
-A named model starts from its own set (earlier changes are dropped); the
+names are those of `anvil_cpu_model_lookup` and `anvil_cpu_feature_lookup`;
+the model is the longest part before a `+` that names one, so `power5+` is
+the POWER5+ and `power5++altivec` the POWER5+ with AltiVec. A named model starts from its own set (earlier changes are dropped); the
 features then apply in order, each as `anvil_ctx_enable_feature` or
 `anvil_ctx_disable_feature`. An unknown part changes nothing and returns
 `ANVIL_ERR_INVALID_ARG` with the part named in the context's error. MCC's
@@ -508,7 +512,8 @@ bool anvil_cpu_model_lookup(anvil_arch_t arch, const char *name, anvil_cpu_model
 ```
 
 Finds a model by its name (as `anvil_cpu_model_name` spells it) or by one
-of its aliases (other compilers' spellings: `icelake`, `znver1`-`znver5`)
+of its aliases (other compilers' spellings: `icelake`, `znver1`-`znver5`;
+`750`, `7400`, `7450`, `603e`, `604e`; `zEC12`, `arch5`-`arch15`)
 among the models that run code for `arch`. Returns `false` when none
 matches.
 
@@ -524,6 +529,8 @@ A feature of the family of `arch` by its name, a feature's name, and every
 bit the family defines. Names follow clang and GCC where they have one
 (the `-m<feature>` and target-feature spellings): `avx512vl`, `sse4.1`,
 `power8-vector`, `vector-enhancements-1`, `sve2`. The tables below list them.
+S/370 and S/370-XA take none (the mainframe facilities begin with
+ESA/390), so their mask is 0.
 
 ### anvil_arch_default_cpu
 

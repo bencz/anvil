@@ -10,9 +10,7 @@
 #define VSX ANVIL_FEATURE_PPC_VSX
 #define FSQRT ANVIL_FEATURE_PPC_FSQRT
 #define P8 (ANVIL_FEATURE_PPC_VSX | ANVIL_FEATURE_PPC_POWER8_VEC)
-/* A general register crosses to or from a vector register (mtvsrd,
- * mfvsrd). */
-#define P8_MOVE (P8 | ANVIL_FEATURE_PPC_DIRECT_MOVE)
+#define P8_MOVE PPC_FEATURES_VECTOR_MOVES
 #define L ANVIL_VECTOR_SHAPE_LANES
 #define INT ANVIL_VECTOR_LANES_INT
 #define FP ANVIL_VECTOR_LANES_FP

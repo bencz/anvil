@@ -85,7 +85,11 @@ names, and one feature table per architecture family: each feature's name
 and the features its instructions build on. The context's feature set is
 always closed under that table (a model's set, the enabled features with
 what they need, less the disabled ones with what needs them), so a backend
-that reads AVX-512 VL may rely on AVX2. Performance facts of a model that
+that reads AVX-512 VL may rely on AVX2. A feature whose instructions the
+assembler takes only once told carries the extension's name in the table:
+the ARM64 module header announces each one the CPU has
+(`.arch_extension sve2` after `.arch armv8-a`), so the header names
+extensions before any instruction reads them. Performance facts of a model that
 are not instruction sets live in the backend, keyed by model: x86's
 `backend/x86/x86_tuning.c` gives the preferred integer and floating-point
 vector widths (never wider than the features allow) and whether PDEP/PEXT
