@@ -10,6 +10,8 @@
 #        ./run_exec_tests.sh --compare-clang    # Compare MCC output size with Clang
 #        ./run_exec_tests.sh --arch=x86 --mcc-flags=-mcpu=pentium4 --target-cflags=-m32
 #                                               # Another target the host runs
+#        ./run_exec_tests.sh -O3 --mcc-flags=-mcpu=sapphirerapids --target-cflags=-march=sapphirerapids --runner="sde64 --"
+#                                               # Both programs through an emulator of a CPU the host lacks
 
 set -e
 
@@ -22,6 +24,7 @@ OPT_LEVEL=""
 MCC_ARCH=""
 MCC_FLAGS=""
 TARGET_CFLAGS=""
+RUNNER=()
 ALL_OPTS=false
 COMPARE_CLANG=false
 
@@ -86,6 +89,10 @@ while [[ $# -gt 0 ]]; do
             TARGET_CFLAGS="${1#--target-cflags=}"
             shift
             ;;
+        --runner=*)
+            read -ra RUNNER <<< "${1#--runner=}"
+            shift
+            ;;
         -h|--help)
             echo "Usage: $0 [options] [test_file.c]"
             echo ""
@@ -96,6 +103,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --arch=ARCH              MCC target (default: the host)"
             echo "  --mcc-flags=FLAGS        Extra MCC flags (e.g. -mcpu=pentium4)"
             echo "  --target-cflags=FLAGS    Reference compiler/link flags for --arch"
+            echo "  --runner=CMD             Run both programs through CMD (an emulator, qemu-user)"
             echo "  -h, --help               Show this help"
             exit 0
             ;;
@@ -197,7 +205,7 @@ run_test() {
         return 1
     fi
 
-    run_with_timeout $TIMEOUT_SEC "$native_bin" > "$native_out" 2>&1
+    run_with_timeout $TIMEOUT_SEC ${RUNNER[@]+"${RUNNER[@]}"} "$native_bin" > "$native_out" 2>&1
     local native_exit=$?
     if [ $native_exit -eq 124 ]; then
         echo -e "${RED}FAIL${NC} (reference binary timed out)"
@@ -231,7 +239,7 @@ run_test() {
     fi
 
     # Step 4: Run MCC binary with timeout
-    run_with_timeout $TIMEOUT_SEC "$mcc_bin" > "$mcc_out" 2>&1
+    run_with_timeout $TIMEOUT_SEC ${RUNNER[@]+"${RUNNER[@]}"} "$mcc_bin" > "$mcc_out" 2>&1
     local mcc_exit=$?
     if [ $mcc_exit -eq 124 ]; then
         echo -e "${RED}FAIL${NC} (timeout)"

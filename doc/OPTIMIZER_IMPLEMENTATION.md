@@ -133,7 +133,9 @@ python3 tests/run_arm64.py --cc clang-19 --lib build/wsl/lib/libanvil.a --mcc bu
 ```
 
 `--corpus` acrescenta a comparação do corpus MCC completo contra Clang, ambos
-executados sob QEMU. O runner grava logs e `results.json` em `build/cross/arm64`.
+executados sob QEMU. `--mcc-flags` passes options to every MCC compilation
+(`--mcc-flags=-mcpu=neoverse-v2`) and `--qemu-cpu` QEMU's CPU
+(`--qemu-cpu=max,sve-default-vector-length=16`). O runner grava logs e `results.json` em `build/cross/arm64`.
 
 Os headers especializados do MCC agora definem o `va_list` nativo: array de
 uma struct de 24 bytes no SysV x64 e struct de 32 bytes no AAPCS64. O serviço

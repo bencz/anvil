@@ -6,6 +6,7 @@ qemu-aarch64. Tools may live in the workspace; no binfmt registration is needed.
 """
 import argparse
 import json
+import shlex
 from pathlib import Path
 import subprocess
 
@@ -23,10 +24,14 @@ def main():
     parser.add_argument("--qemu", type=Path, required=True)
     parser.add_argument("--out", type=Path, default=ROOT / "build/cross/arm64")
     parser.add_argument("--corpus", action="store_true", help="Also compare the complete MCC execution corpus against Clang under QEMU")
+    parser.add_argument("--mcc-flags", default="", help="Extra MCC flags, e.g. -mcpu=neoverse-v2")
+    parser.add_argument("--qemu-cpu", default="", help="QEMU's CPU, e.g. max,sve-default-vector-length=16")
     args = parser.parse_args()
     for name in ("lib", "mcc", "sysroot", "qemu", "out"):
         setattr(args, name, getattr(args, name).resolve())
     args.out.mkdir(parents=True, exist_ok=True)
+    mcc_flags = shlex.split(args.mcc_flags)
+    qemu = [args.qemu, "-L", args.sysroot] + (["-cpu", args.qemu_cpu] if args.qemu_cpu else [])
     results = []
 
     def run(name, stage, command):
@@ -57,7 +62,7 @@ def main():
         return run(name, "link", command)
 
     def execute(name, binary):
-        return run(name, "execute", [args.qemu, "-L", args.sysroot, binary])
+        return run(name, "execute", qemu + [binary])
 
     generator = args.out / "atomic_codegen"
     if run("atomic_generator", "build", [args.host_cc, "-Iinclude", "tests/atomic_runtime_codegen.c", args.lib, "-o", generator]):
@@ -88,7 +93,7 @@ def main():
             source = sources / ("scalar_variadic_" + role + ".c")
             assembly = args.out / (name + ".s")
             generated[role] = args.out / (name + ".o")
-            command = [args.mcc, "-arch=arm64", "-std=c99", "-O" + opt, "-Isamples/mcc/includes", source, "-o", assembly]
+            command = [args.mcc, "-arch=arm64", "-std=c99", "-O" + opt, "-Isamples/mcc/includes", *mcc_flags, source, "-o", assembly]
             if not run(name, "codegen", command) or not run(name, "assemble", compiler + ["-c", assembly, "-o", generated[role]]):
                 generated[role] = None
 
@@ -112,7 +117,7 @@ def main():
             if not link(name + "_reference", ["-std=" + standard, source], reference):
                 continue
             try:
-                expected = subprocess.run([str(args.qemu), "-L", str(args.sysroot), str(reference)], capture_output=True, timeout=30)
+                expected = subprocess.run([str(part) for part in qemu + [reference]], capture_output=True, timeout=30)
             except subprocess.TimeoutExpired:
                 results.append(dict(name=name, stage="reference-timeout", exit=124))
                 continue
@@ -121,11 +126,11 @@ def main():
                 test = name + "_O" + opt
                 assembly = args.out / (test + ".s")
                 binary = args.out / test
-                command = [args.mcc, "-arch=arm64", "-std=" + standard, "-O" + opt, "-Isamples/mcc/includes", source, "-o", assembly]
+                command = [args.mcc, "-arch=arm64", "-std=" + standard, "-O" + opt, "-Isamples/mcc/includes", *mcc_flags, source, "-o", assembly]
                 if not run(test, "codegen", command) or not link(test, [assembly], binary):
                     continue
                 try:
-                    observed = subprocess.run([str(args.qemu), "-L", str(args.sysroot), str(binary)], capture_output=True, timeout=30)
+                    observed = subprocess.run([str(part) for part in qemu + [binary]], capture_output=True, timeout=30)
                     equal = (observed.returncode, observed.stdout, observed.stderr) == (expected.returncode, expected.stdout, expected.stderr)
                     output = observed.stdout + observed.stderr
                 except subprocess.TimeoutExpired:
