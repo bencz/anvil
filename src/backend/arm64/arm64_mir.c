@@ -3358,14 +3358,18 @@ static void mir_emit_gpr_extend(arm64_mir_emit_t *emit,
 
     int src_size = mir_size_bytes(src_info->size_bits);
     int dst_size = mir_size_bytes(dst_info->size_bits);
-    if (mir_fold_extension(emit, instr_index, info, src, src_size, dst_size, sign_extend))
+    bool same = dst_assignment->phys_reg == src_assignment->phys_reg;
+    arm64_extend_form_t form = mir_extend_form(&emit->isel, src, src_info, src_size, dst_size, sign_extend);
+    /* An extension printing nothing (a copy in its own register) saves no
+     * instruction as the reader's extended operand, which some cores run
+     * a cycle slower than a plain one. */
+    if (!(form == ARM64_EXTEND_COPY && same) && mir_fold_extension(emit, instr_index, info, src, src_size, dst_size, sign_extend))
         return;
     const char *dst_w = arm64_wreg_names[dst_assignment->phys_reg];
     const char *src_w = arm64_wreg_names[src_assignment->phys_reg];
     const char *dst_reg = mir_gpr_name_for_size(dst_assignment->phys_reg, dst_size);
-    bool same = dst_assignment->phys_reg == src_assignment->phys_reg;
 
-    switch (mir_extend_form(&emit->isel, src, src_info, src_size, dst_size, sign_extend)) {
+    switch (form) {
     case ARM64_EXTEND_COPY: {
         /* A copy of a sign extended to 64 bits keeps the whole register
          * (a w-register mov would clear the upper half). */

@@ -2394,6 +2394,36 @@ static void test_arm64_extended_operands(void)
     }
 }
 
+/* ARM64: a word a 32-bit add wrote, zero-extended in its own register
+ * (the extension prints nothing), is read by the 64-bit add as a plain
+ * register, not as an extended operand (`uxtw`, a cycle slower on some
+ * cores); its sign extension, an instruction, is still the add's `sxtw`. */
+static void test_arm64_extension_in_place(void)
+{
+    for (int sign = 0; sign < 2; sign++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "extend");
+        anvil_type_t *i64 = anvil_type_i64(ctx), *word = sign ? anvil_type_i32(ctx) : anvil_type_u32(ctx);
+        anvil_type_t *params[] = {i64, word, word};
+        anvil_func_t *func = anvil_func_create(module, "widen", anvil_type_func(ctx, i64, params, 3, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *sum = anvil_build_add(ctx, anvil_func_get_param(func, 1), anvil_func_get_param(func, 2), "sum");
+        anvil_value_t *wide = sign ? anvil_build_sext(ctx, sum, i64, "wide") : anvil_build_zext(ctx, sum, i64, "wide");
+        anvil_build_ret(ctx, anvil_build_add(ctx, anvil_func_get_param(func, 0), wide, "total"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
+                     (sign ? strstr(assembly, ", sxtw\n") != NULL : !strstr(assembly, "uxtw") && strstr(assembly, "\tadd x0, x0, x"));
+        CHECK(valid, sign ? "ARM64: a sign-extended word is the add's sxtw operand" : "ARM64: a word zero-extended in place is a plain add operand");
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* ARM64: x + (a u< b) where x is a widened word or a shifted value, the
  * compare before or after x: the add is either the extended (shifted)
  * operand form or the conditional increment, never both, so x is read. */
@@ -2934,6 +2964,7 @@ int main(void)
     test_wide_carry_allocation_failures();
     test_ppc_carry_step_of_product();
     test_arm64_extended_operands();
+    test_arm64_extension_in_place();
     test_arm64_condition_add_of_folded_operand();
     test_arm64_sign_branch();
     test_arm64_word_load_extended();

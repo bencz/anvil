@@ -202,7 +202,10 @@ pairs keep the compare.  A load the chained add reads stays a load
 (`anvil_mir_isel_load_operand`).  ARM64 spells an extension of an 8-, 16-
 or 32-bit value read by an add, or as a subtract's right operand, as that
 instruction's extended register operand (`add x0, x0, w1, sxtw`; `uxtb`,
-`uxth`, `uxtw`, `sxtb`, `sxth`), and branches on `x < 0` and `x >= 0` by
+`uxth`, `uxtw`, `sxtb`, `sxth`), unless the extension prints nothing (a
+copy in its own register, `mir_extend_form`): the extended form saves no
+instruction there and some cores run it a cycle slower than a plain add.
+It branches on `x < 0` and `x >= 0` by
 the sign bit (`tbnz`/`tbz` #31 or #63).  x86 and PowerPC have no add of an
 extended register, so their extensions stay instructions of their own
 (z/Architecture's zero extension is `ALGFR`/`SLGFR`, MAINFRAME.md); x86
