@@ -1954,15 +1954,21 @@ static void test_zarch_long_displacements_follow_cpu_model(void)
 }
 
 /* x & 1 tested by the branch with a value reloaded between the mask and
- * its compare.  A byte's reload clears the register first (XR), which
- * writes the condition code: the compare is printed after it, the code of
- * the mask (RISBG, or a test under mask) does not decide the branch.  A
- * word's reload (L) leaves the condition code: the mask's decides. */
+ * its compare.  A byte's reload clears the register first (XR), and a
+ * reload from a slot past a displacement adds its address first (AR):
+ * both write the condition code, so the compare is printed after them and
+ * the code of the mask (RISBG, or a test under mask) does not decide the
+ * branch.  A word's reload from a near slot (L) leaves the condition
+ * code: the mask's decides. */
+enum { RELOAD_WORD, RELOAD_BYTE, RELOAD_FAR };
+
 static void test_zarch_condition_code_across_reload(void)
 {
-    enum { LIVE = 20 };
-    for (int narrow = 0; narrow < 2; narrow++) {
-        anvil_mir_func_t *mir = anvil_mir_func_create(narrow ? "tm_narrow" : "tm_wide");
+    enum { LIVE = 20, FAR_FRAME = 8192 };
+    static const char *const names[] = {"tm_word", "tm_byte", "tm_far"};
+    for (int reload_kind = RELOAD_WORD; reload_kind <= RELOAD_FAR; reload_kind++) {
+        bool narrow = reload_kind == RELOAD_BYTE;
+        anvil_mir_func_t *mir = anvil_mir_func_create(names[reload_kind]);
         CHECK(mir != NULL, "test-under-mask MIR should be created");
         if (!mir)
             return;
@@ -1975,6 +1981,8 @@ static void test_zarch_condition_code_across_reload(void)
         anvil_mir_vreg_t zero = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32), set = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8);
         anvil_mir_vreg_t live[LIVE];
         anvil_mir_vreg_t seeds[] = {seed, seed};
+        if (reload_kind == RELOAD_FAR)
+            CHECK(anvil_mir_add_frame_slot(mir, FAR_FRAME, 8) >= 0, "a large frame object places the spill slots past a displacement");
         bool built = anvil_mir_set_current_block(mir, entry) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, seed, 0) &&
                      anvil_mir_add_instr(mir, narrow ? ANVIL_MIR_OP_TRUNC : ANVIL_MIR_OP_ADD, value, seeds, narrow ? 1 : 2);
         for (size_t i = 0; i < LIVE; i++) {
@@ -2021,10 +2029,11 @@ static void test_zarch_condition_code_across_reload(void)
         const char *compare = reload ? strstr(reload, "         CHI   ") : NULL;
         bool compared = compare && compare < branch;
         char message[96];
-        snprintf(message, sizeof(message), "%s reload: the branch %s", narrow ? "byte" : "word",
-                 narrow ? "compares again after the reload" : "reads the mask's condition code");
-        CHECK(branch && compared == (narrow != 0), message);
-        if (!(branch && compared == (narrow != 0)) && text)
+        bool again = reload_kind != RELOAD_WORD;
+        snprintf(message, sizeof(message), "%s reload: the branch %s", names[reload_kind],
+                 again ? "compares again after the reload" : "reads the mask's condition code");
+        CHECK(branch && compared == again, message);
+        if (!(branch && compared == again) && text)
             fprintf(stderr, "%s\n", text);
         free(text);
         anvil_mir_func_destroy(mir);

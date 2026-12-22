@@ -1013,7 +1013,7 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
                 continue;
             size_t printed = emit.base.code.len;
             x86_gas_emit_instr(&emit.base, i, &info);
-            anvil_print_flags_after(&emit.base.flags, mir, i, &info, emit.base.code.len != printed, NULL, NULL);
+            anvil_print_flags_after(&emit.base.flags, mir, &info, emit.base.code.len != printed, NULL, NULL);
         }
     }
     free(loop_headers);

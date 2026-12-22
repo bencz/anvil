@@ -60,6 +60,36 @@ static bool defined_outside(const anvil_opt_cfg_t *cfg, const anvil_loop_analysi
     return !anvil_loop_contains(loops, loop, definition) && anvil_opt_cfg_dominates(cfg, definition, entry);
 }
 
+/* The function's readers, built on first use and dropped at the end of a
+ * sweep over a loop.  Within a sweep, a split or swap only adds readers to
+ * values the reader rules below weigh for profit, never for exactness, and
+ * frees nothing: each reader listed is checked for what it reads now. */
+typedef struct {
+    anvil_func_t *func;
+    anvil_def_use_t graph;
+    bool built;
+    bool failed;
+} readers_t;
+
+/* The snapshot, NULL once its build failed (the context records the
+ * failure, which the pass reports: no later candidate builds again). */
+static const anvil_def_use_t *reader_graph(readers_t *readers)
+{
+    if (!readers->built && !readers->failed)
+    {
+        readers->built = anvil_def_use_build(readers->func, &readers->graph);
+        readers->failed = !readers->built;
+    }
+    return readers->built ? &readers->graph : NULL;
+}
+
+static void readers_drop(readers_t *readers)
+{
+    if (readers->built)
+        anvil_def_use_destroy(&readers->graph);
+    readers->built = false;
+}
+
 /* The side of `gep`'s last index, a sum, that is defined outside the loop
  * (0 or 1), when `gep` has the form that splits (see the header): its base
  * and every other index from outside, the sum's other side from inside;
@@ -97,19 +127,27 @@ static size_t invariant_side(const anvil_opt_cfg_t *cfg, const anvil_loop_analys
  * last split, and the loop keeps one base per GEP instead of each GEP's
  * base and the sum's invariant part. */
 static size_t split_side(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t entry, size_t pointer_bits,
-                         const anvil_instr_t *gep)
+                         readers_t *readers, const anvil_instr_t *gep)
 {
     size_t side = invariant_side(cfg, loops, loop, entry, pointer_bits, gep);
-    if (side == 2)
+    const anvil_def_use_t *graph = side == 2 ? NULL : reader_graph(readers);
+    if (!graph)
         return 2;
     const anvil_value_t *sum = gep->operands[gep->num_operands - 1];
-    for (const anvil_block_t *block = gep->parent->parent->blocks; block; block = block->next)
-        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next)
-            for (size_t operand = 0; operand < instr->num_operands; operand++)
-                if (instr->operands[operand] == sum && instr != gep &&
-                    (operand + 1 != instr->num_operands || !anvil_loop_contains(loops, loop, anvil_opt_cfg_index(cfg, block)) ||
-                     invariant_side(cfg, loops, loop, entry, pointer_bits, instr) == 2))
-                    return 2;
+    size_t definition = anvil_def_use_definition(graph, sum);
+    if (definition == SIZE_MAX)
+        return 2;
+    for (size_t use = graph->use_offsets[definition]; use < graph->use_offsets[definition + 1]; use++)
+    {
+        const anvil_instr_t *instr = graph->instructions[graph->users[use]];
+        if (instr == gep)
+            continue;
+        for (size_t operand = 0; operand < instr->num_operands; operand++)
+            if (instr->operands[operand] == sum &&
+                (operand + 1 != instr->num_operands || !anvil_loop_contains(loops, loop, anvil_opt_cfg_index(cfg, instr->parent)) ||
+                 invariant_side(cfg, loops, loop, entry, pointer_bits, instr) == 2))
+                return 2;
+    }
     return side;
 }
 
@@ -130,7 +168,7 @@ static bool steps_invariantly(const anvil_opt_cfg_t *cfg, const anvil_loop_analy
  * the inner GEP such a step (then the inner GEP leaves the loop's work
  * with the last swap, and each reader keeps one base); NULL otherwise. */
 static anvil_instr_t *swappable_inner(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t entry,
-                                      const anvil_instr_t *gep)
+                                      readers_t *readers, const anvil_instr_t *gep)
 {
     if (gep->op != ANVIL_OP_GEP || gep->num_operands != 2 || gep->operands[0]->kind != ANVIL_VAL_INSTR)
         return NULL;
@@ -139,20 +177,26 @@ static anvil_instr_t *swappable_inner(const anvil_opt_cfg_t *cfg, const anvil_lo
         !anvil_loop_contains(loops, loop, anvil_opt_cfg_index(cfg, inner->parent)) || !defined_outside(cfg, loops, loop, entry, inner->operands[0]) ||
         defined_outside(cfg, loops, loop, entry, inner->operands[1]))
         return NULL;
-    for (const anvil_block_t *block = gep->parent->parent->blocks; block; block = block->next)
-        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next)
-            for (size_t operand = 0; operand < instr->num_operands; operand++)
-                if (instr->operands[operand] == inner->result && (operand != 0 || !steps_invariantly(cfg, loops, loop, entry, instr, inner)))
-                    return NULL;
+    const anvil_def_use_t *graph = reader_graph(readers);
+    size_t definition = graph ? anvil_def_use_definition(graph, inner->result) : SIZE_MAX;
+    if (definition == SIZE_MAX)
+        return NULL;
+    for (size_t use = graph->use_offsets[definition]; use < graph->use_offsets[definition + 1]; use++)
+    {
+        const anvil_instr_t *instr = graph->instructions[graph->users[use]];
+        for (size_t operand = 0; operand < instr->num_operands; operand++)
+            if (instr->operands[operand] == inner->result && (operand != 0 || !steps_invariantly(cfg, loops, loop, entry, instr, inner)))
+                return NULL;
+    }
     return inner;
 }
 
 /* Swaps `gep`'s indexes with its inner GEP's (see the header), the
  * invariant step placed in the preheader; false when they do not swap. */
 static bool swap_invariant_index(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t preheader,
-                                 anvil_instr_t *gep)
+                                 readers_t *readers, anvil_instr_t *gep)
 {
-    anvil_instr_t *inner = swappable_inner(cfg, loops, loop, preheader, gep);
+    anvil_instr_t *inner = swappable_inner(cfg, loops, loop, preheader, readers, gep);
     if (!inner)
         return false;
     /* As `gep T p, b + a` split with a first. */
@@ -167,16 +211,16 @@ static bool swap_invariant_index(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, c
 /* Splits `gep` (see the header) with its invariant part placed in the
  * preheader; false when it has no such form. */
 static bool split_invariant_index(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop,
-                                  size_t preheader, size_t pointer_bits, anvil_instr_t *gep)
+                                  size_t preheader, size_t pointer_bits, readers_t *readers, anvil_instr_t *gep)
 {
-    size_t side = split_side(cfg, loops, loop, preheader, pointer_bits, gep);
+    size_t side = split_side(cfg, loops, loop, preheader, pointer_bits, readers, gep);
     if (side == 2)
         return false;
     anvil_instr_t *sum = gep->operands[gep->num_operands - 1]->data.instr;
     return anvil_opt_split_gep(ctx, gep, cfg->blocks[preheader]->last, sum->operands[side], sum->operands[1 - side]);
 }
 
-static bool has_hoistable_root(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t pointer_bits)
+static bool has_hoistable_root(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t pointer_bits, readers_t *readers)
 {
     size_t header = loops->loops[loop].header;
     if (header == cfg->entry)
@@ -189,7 +233,7 @@ static bool has_hoistable_root(const anvil_opt_cfg_t *cfg, const anvil_loop_anal
 
         for (anvil_instr_t *instr = cfg->blocks[block]->first; instr; instr = instr->next)
         {
-            if (split_side(cfg, loops, loop, header, pointer_bits, instr) != 2 || swappable_inner(cfg, loops, loop, header, instr))
+            if (split_side(cfg, loops, loop, header, pointer_bits, readers, instr) != 2 || swappable_inner(cfg, loops, loop, header, readers, instr))
                 return true;
             if (!instr->result || !anvil_opt_speculatable(instr))
                 continue;
@@ -453,6 +497,7 @@ anvil_pass_result_t anvil_pass_licm(anvil_func_t *func)
     size_t pointer_bits = arch ? arch->ptr_size * 8 : 64;
     anvil_opt_cfg_t cfg;
     anvil_loop_analysis_t loops;
+    readers_t readers = {.func = func};
 
 rebuild:
     if (!anvil_opt_cfg_build(func, &cfg))
@@ -472,7 +517,15 @@ rebuild:
             /* Avoid creating empty preheaders that simplify-cfg would remove
              * again on every fixed-point iteration. */
             promotion_plan plan;
-            if (!has_hoistable_root(&cfg, &loops, loop, pointer_bits) && !plan_promotion(&cfg, &loops, loop, &plan))
+            bool hoistable = has_hoistable_root(&cfg, &loops, loop, pointer_bits, &readers);
+            readers_drop(&readers);
+            if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
+            {
+                anvil_loop_analysis_destroy(&loops);
+                anvil_opt_cfg_destroy(&cfg);
+                return ANVIL_PASS_RUN_ERROR;
+            }
+            if (!hoistable && !plan_promotion(&cfg, &loops, loop, &plan))
                 continue;
 
             anvil_block_t *created = anvil_opt_create_preheader(&cfg, &loops, loop);
@@ -505,8 +558,8 @@ rebuild:
                         moved = true;
                         changed = true;
                     }
-                    else if (split_invariant_index(ctx, &cfg, &loops, loop, preheader, pointer_bits, instr) ||
-                             swap_invariant_index(ctx, &cfg, &loops, loop, preheader, instr))
+                    else if (split_invariant_index(ctx, &cfg, &loops, loop, preheader, pointer_bits, &readers, instr) ||
+                             swap_invariant_index(ctx, &cfg, &loops, loop, preheader, &readers, instr))
                     {
                         /* Another pass over the loop: a GEP seen earlier
                          * may split or swap now, as the sum or the inner
@@ -516,6 +569,7 @@ rebuild:
                     }
                     else if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
                     {
+                        readers_drop(&readers);
                         anvil_loop_analysis_destroy(&loops);
                         anvil_opt_cfg_destroy(&cfg);
                         return ANVIL_PASS_RUN_ERROR;
@@ -524,6 +578,7 @@ rebuild:
                     instr = next;
                 }
             }
+            readers_drop(&readers);
         } while (moved);
 
         anvil_pass_result_t promoted = promote_memory(ctx, func, &cfg, &loops, loop, preheader);

@@ -6,8 +6,9 @@
  *
  * Late loop strength reduction (anvil_opt_loop_strength_late): pointer
  * streams for targets whose accesses advance their own base, once the
- * loop vectorizer, which wants base[i], is done.  LICM runs again on the
- * streams' new addresses where it is enabled, and DCE after it.
+ * loop vectorizer, which wants base[i], is done.  Where streams were made
+ * and LICM is enabled, the whole LICM pass runs again over the function
+ * (hoisting, address splits and swaps, scalar promotion), and DCE after it.
  *
  * Address sinking: a GEP whose loads and stores sit in other blocks than
  * the GEP itself is recomputed in each of those blocks.  A backend folds

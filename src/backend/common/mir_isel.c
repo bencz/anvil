@@ -683,7 +683,7 @@ bool anvil_mir_isel_flags_reach(const anvil_mir_func_t *mir, const anvil_mir_ise
     anvil_mir_instr_info_t between;
     size_t at = anvil_mir_isel_next_printed(mir, facts, from);
     while (at < to) {
-        if (!anvil_mir_get_instr_info(mir, at, &between) || !anvil_mir_isel_moves_data(between.op) || (keeps && !keeps(printer, at, &between)))
+        if (!anvil_mir_get_instr_info(mir, at, &between) || !anvil_mir_isel_moves_data(between.op) || (keeps && !keeps(printer, &between)))
             return false;
         at = anvil_mir_isel_next_printed(mir, facts, at);
     }

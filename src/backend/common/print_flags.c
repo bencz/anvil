@@ -37,10 +37,10 @@ static int moved_into(const anvil_mir_func_t *mir, const anvil_mir_instr_info_t 
     return to && !to->spilled ? to->phys_reg : -2;
 }
 
-void anvil_print_flags_after(anvil_print_flags_t *flags, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info,
-                             bool printed, anvil_mir_isel_move_keeps_flags_t move_keeps, void *printer)
+void anvil_print_flags_after(anvil_print_flags_t *flags, const anvil_mir_func_t *mir, const anvil_mir_instr_info_t *info, bool printed,
+                             anvil_mir_isel_move_keeps_flags_t move_keeps, void *printer)
 {
-    bool move = anvil_mir_isel_moves_data(info->op) && (!move_keeps || move_keeps(printer, index, info));
+    bool move = anvil_mir_isel_moves_data(info->op) && (!move_keeps || move_keeps(printer, info));
     int written = move ? moved_into(mir, info) : -2;
     bool keeps = move && written != -2 && written != flags->phys;
     if (!flags->set && printed && !keeps)

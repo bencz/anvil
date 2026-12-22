@@ -178,10 +178,10 @@ size_t anvil_mir_isel_next_printed(const anvil_mir_func_t *mir, const anvil_mir_
  * writes them, which the printer tells (anvil_mir_isel_move_keeps_flags_t). */
 bool anvil_mir_isel_moves_data(anvil_mir_opcode_t op);
 
-/* The printer's answer for the move at `index`: whether its code leaves the
- * condition flags (a reload that extends a narrow value, or reaches its
- * slot through an address computed first, may write them). */
-typedef bool (*anvil_mir_isel_move_keeps_flags_t)(void *printer, size_t index, const anvil_mir_instr_info_t *info);
+/* The printer's answer for a move: whether its code leaves the condition
+ * flags (a reload that extends a narrow value, or reaches its slot through
+ * an address computed first, may write them). */
+typedef bool (*anvil_mir_isel_move_keeps_flags_t)(void *printer, const anvil_mir_instr_info_t *info);
 
 /* Whether the condition flags set by the code printed for `from` still hold
  * at `to`, later in its block: every instruction printed between is a move

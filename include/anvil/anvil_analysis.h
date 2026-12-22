@@ -119,7 +119,10 @@ bool anvil_opt_cfg_loop_layout(const anvil_opt_cfg_t *cfg, size_t *order);
 bool anvil_opt_cfg_build_layout(anvil_opt_cfg_t *cfg);
 
 /* Def-use snapshot indexed by live instructions, independent of sparse IDs.
- * Rebuild after replacing operands or inserting/removing instructions. */
+ * Rebuild after replacing operands or inserting/removing instructions to
+ * read exact users.  Until then it lists the users as of the build: a
+ * reader added since is missing, and a listed one may no longer read the
+ * value (check its operands); instructions only unlinked stay readable. */
 typedef struct {
     anvil_instr_t **instructions;
     size_t count;

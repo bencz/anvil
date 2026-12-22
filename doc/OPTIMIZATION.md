@@ -359,11 +359,17 @@ invariant swaps into `gep T (gep T p, a), b` when every reader of the inner
 GEP is such a step (each GEP extends its own index, so the steps commute
 exactly): `p + a` is computed once before the loop, as for an inner loop's
 bases `(t + s)` derived from an outer index. The preheader is created for a
-split or a swap too. Codegen preparation runs LICM again after late loop
-strength reduction (when LICM is enabled and streams were made), so that a
-stream's first address in an inner loop's preheader, `gep (gep X, k), start`,
-takes its invariant start once before the outer loop; DCE then drops the
-addresses it leaves unread.
+split or a swap too. The reader rules of splits and swaps read a def-use
+snapshot (`anvil_def_use_build`) built on first use in a sweep and dropped at
+its end: a split or a swap only adds readers to values those rules weigh for
+profit, and each listed reader is checked for what it reads now, so the
+snapshot stays conservative and the pass near linear in the number of
+accesses. Codegen preparation runs the whole LICM pass again after late loop
+strength reduction (when LICM is enabled and streams were made): hoisting of
+every speculatable instruction, splits and swaps, and scalar promotion with
+its mem2reg and copy propagation, so that a stream's first address in an
+inner loop's preheader, `gep (gep X, k), start`, takes its invariant start
+once before the outer loop; DCE then drops what it leaves unread.
 
 Scalar promotion: a cell the loop reaches through one address from outside
 it lives in a register when no other access in the loop may touch it

@@ -2785,7 +2785,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
                 continue;
             size_t printed = emit.code.len;
             ppc_emit_instr(&emit, instr_index, &instr);
-            anvil_print_flags_after(&emit.flags, mir, instr_index, &instr, emit.code.len != printed, NULL, NULL);
+            anvil_print_flags_after(&emit.flags, mir, &instr, emit.code.len != printed, NULL, NULL);
             if (emit.failed || emit.code.failed)
                 break;
         }

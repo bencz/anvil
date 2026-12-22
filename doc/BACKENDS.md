@@ -519,8 +519,11 @@ invariants are checked separately.
 
 Before lowering, `anvil_module_codegen` prepares the optimized IR for every
 backend (`anvil_opt_prepare_codegen`): late loop strength reduction makes
-pointer streams, LICM (where enabled) and DCE run again over the streams'
-first addresses ([OPTIMIZATION.md](OPTIMIZATION.md#loop-invariant-code-motion-anvil_pass_licm---o2)),
+pointer streams; where LICM is enabled and streams were made, the whole LICM
+pass runs again (hoisting, address splits and swaps, scalar promotion with
+mem2reg and copy propagation), so the streams' first addresses take their
+invariant parts before outer loops, and DCE after it
+([OPTIMIZATION.md](OPTIMIZATION.md#loop-invariant-code-motion-anvil_pass_licm---o2)),
 then an address (GEP) loaded or stored
 through in other blocks than its own is recomputed in each of them, an
 integer extension of its index and a base GEP only it reads (an address

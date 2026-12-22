@@ -741,6 +741,7 @@ static void test_bit_test_flags_reach(void)
         {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\tneg", "\tcmov", {"\ttest", "\tcmp"}},
         {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "\tneg", "\tcmov", {"\ttest", "\tcmp"}},
         {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, " LC", "         J", {" TMLL ", " CHI ", " LTR "}},
+        {ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, " LC", "         J", {" TMLL ", " CHI ", " LTR "}},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
@@ -756,7 +757,7 @@ static void test_bit_test_flags_reach(void)
         anvil_value_t *bit = anvil_build_and(ctx, x, anvil_const_i32(ctx, 1), "bit");
         anvil_value_t *negated = anvil_build_neg(ctx, y, "negated");
         anvil_value_t *odd = anvil_build_cmp_ne(ctx, bit, anvil_const_i32(ctx, 0), "odd");
-        if (cases[c].arch == ANVIL_ARCH_ZARCH) {
+        if (cases[c].arch == ANVIL_ARCH_ZARCH || cases[c].arch == ANVIL_ARCH_S390) {
             anvil_block_t *flip = anvil_block_create(func, "flip"), *keep = anvil_block_create(func, "keep");
             anvil_build_br_cond(ctx, odd, flip, keep);
             anvil_set_insert_point(ctx, flip);
@@ -1551,14 +1552,63 @@ static void test_systemz_logical_divide(void)
     }
 }
 
-/* 64-bit products on 32-bit targets: inline where the target computes a
- * word product's high word (i386 `mull`/`imull`, ppc32 `mulhwu`/`mulhw`),
- * one high-word product for two extensions of one kind, a select of an
- * extension and a constant counting as an extension (its high word then
- * enters no product), of zero extensions too; a select of a sign and a
- * zero extension is a full product.  S/390 keeps the run-time helper. */
-enum { WIDE_FULL, WIDE_EXTENDED, WIDE_SELECTED, WIDE_SELECTED_ZERO, WIDE_SELECTED_MIXED };
+enum {
+    WIDE_FULL,
+    WIDE_EXTENDED,
+    WIDE_SELECTED,
+    WIDE_SELECTED_ZERO,
+    WIDE_SELECTED_MIXED,
+    WIDE_CONSTANT_FIRST,
+    WIDE_ZERO_MINUS_ONE,
+    WIDE_WIDTHS,
+    WIDE_NESTED,
+};
 
+/* The factors of each shape over i32 parameters x and y:
+ *   EXTENDED       sext x * sext y
+ *   SELECTED       sext x * (y > 7 ? sext y : 1)
+ *   SELECTED_ZERO  zext x * (y > 7 ? zext y : 1)
+ *   SELECTED_MIXED sext x * (y > 7 ? sext y : zext x)     a full product
+ *   CONSTANT_FIRST sext x * (y > 7 ? 1 : sext y)
+ *   ZERO_MINUS_ONE zext x * (y > 7 ? zext y : -1)         a full product
+ *   WIDTHS         sext (i16) x * (y > 7 ? sext y : 1)
+ *   NESTED         sext x * (y > 7 ? (x > 3 ? sext y : 1) : sext x) */
+static anvil_value_t *wide_factors(anvil_ctx_t *ctx, int shape, anvil_value_t *x, anvil_value_t *y, anvil_value_t **a)
+{
+    anvil_type_t *i64 = anvil_type_i64(ctx);
+    bool zero = shape == WIDE_SELECTED_ZERO || shape == WIDE_ZERO_MINUS_ONE;
+    anvil_value_t *narrow_x = shape == WIDE_WIDTHS ? anvil_build_trunc(ctx, x, anvil_type_i16(ctx), "short_x") : x;
+    *a = zero ? anvil_build_zext(ctx, narrow_x, i64, "wide_x") : anvil_build_sext(ctx, narrow_x, i64, "wide_x");
+    anvil_value_t *wide_y = zero ? anvil_build_zext(ctx, y, i64, "wide_y") : anvil_build_sext(ctx, y, i64, "wide_y");
+    if (shape == WIDE_EXTENDED)
+        return wide_y;
+    anvil_value_t *large = anvil_build_cmp_gt(ctx, y, anvil_const_i32(ctx, 7), "large"), *one = anvil_const_i64(ctx, 1);
+    switch (shape) {
+    case WIDE_SELECTED_MIXED:
+        return anvil_build_select(ctx, large, wide_y, anvil_build_zext(ctx, x, i64, "zero_x"), "factor");
+    case WIDE_CONSTANT_FIRST:
+        return anvil_build_select(ctx, large, one, wide_y, "factor");
+    case WIDE_ZERO_MINUS_ONE:
+        return anvil_build_select(ctx, large, wide_y, anvil_const_i64(ctx, -1), "factor");
+    case WIDE_NESTED: {
+        anvil_value_t *inner = anvil_build_select(ctx, anvil_build_cmp_gt(ctx, x, anvil_const_i32(ctx, 3), "small"), wide_y, one, "inner");
+        return anvil_build_select(ctx, large, inner, anvil_build_sext(ctx, x, i64, "sign_x"), "factor");
+    }
+    default:
+        return anvil_build_select(ctx, large, wide_y, one, "factor");
+    }
+}
+
+/* A 64-bit multiply on 32-bit targets: inline where the target prices a
+ * word product's high word as a scalar (i386 `mull`/`imull`, ppc32
+ * `mulhwu`/`mulhw`), one high-word product for two
+ * extensions of one kind (a select of extensions of one kind, or of one and
+ * a constant that fits it, is one: its high word then enters no product,
+ * and its select goes), a full product otherwise; S/390 keeps the run-time
+ * helper.  On i386 the count of conditional moves tells: one for the low
+ * words' select of an extension, two for a full product's (per select);
+ * zero extensions multiply their low words alone (one `imull`, the high
+ * word's product, and no cross term). */
 static void test_wide_multiply(void)
 {
     static const struct {
@@ -1566,18 +1616,27 @@ static void test_wide_multiply(void)
         int shape;
         const char *expected;
         const char *absent;
+        size_t cmovs;
     } cases[] = {
-        {ANVIL_ARCH_X86, WIDE_FULL, "\tmull ", "__muldi3"},
-        {ANVIL_ARCH_X86, WIDE_EXTENDED, "\timull %", "\tmull "},
-        {ANVIL_ARCH_X86, WIDE_SELECTED, "\timull %", "\tmull "},
-        {ANVIL_ARCH_X86, WIDE_SELECTED_ZERO, "\tmull ", "__muldi3"},
-        {ANVIL_ARCH_X86, WIDE_SELECTED_MIXED, "\tmull ", "__muldi3"},
-        {ANVIL_ARCH_PPC32, WIDE_FULL, "mulhwu ", "__muldi3"},
-        {ANVIL_ARCH_PPC32, WIDE_EXTENDED, "mulhw ", "mulhwu "},
-        {ANVIL_ARCH_PPC32, WIDE_SELECTED, "mulhw ", "mulhwu "},
-        {ANVIL_ARCH_PPC32, WIDE_SELECTED_ZERO, "mulhwu ", "mulhw "},
-        {ANVIL_ARCH_PPC32, WIDE_SELECTED_MIXED, "mulhwu ", "__muldi3"},
-        {ANVIL_ARCH_S390, WIDE_FULL, "__MULDI3", NULL},
+        {ANVIL_ARCH_X86, WIDE_FULL, "\tmull ", "__muldi3", 0},
+        {ANVIL_ARCH_X86, WIDE_EXTENDED, "\timull %", "\tmull ", 0},
+        {ANVIL_ARCH_X86, WIDE_SELECTED, "\timull %", "\tmull ", 1},
+        {ANVIL_ARCH_X86, WIDE_SELECTED_ZERO, "\tmull ", "__muldi3", 1},
+        {ANVIL_ARCH_X86, WIDE_SELECTED_MIXED, "\tmull ", "__muldi3", 2},
+        {ANVIL_ARCH_X86, WIDE_CONSTANT_FIRST, "\timull %", "\tmull ", 1},
+        {ANVIL_ARCH_X86, WIDE_ZERO_MINUS_ONE, "\tmull ", "__muldi3", 2},
+        {ANVIL_ARCH_X86, WIDE_WIDTHS, "\timull %", "\tmull ", 1},
+        {ANVIL_ARCH_X86, WIDE_NESTED, "\timull %", "\tmull ", 2},
+        {ANVIL_ARCH_PPC32, WIDE_FULL, "mulhwu ", "__muldi3", 0},
+        {ANVIL_ARCH_PPC32, WIDE_EXTENDED, "mulhw ", "mulhwu ", 0},
+        {ANVIL_ARCH_PPC32, WIDE_SELECTED, "mulhw ", "mulhwu ", 0},
+        {ANVIL_ARCH_PPC32, WIDE_SELECTED_ZERO, "mulhwu ", "mulhw ", 0},
+        {ANVIL_ARCH_PPC32, WIDE_SELECTED_MIXED, "mulhwu ", "__muldi3", 0},
+        {ANVIL_ARCH_PPC32, WIDE_CONSTANT_FIRST, "mulhw ", "mulhwu ", 0},
+        {ANVIL_ARCH_PPC32, WIDE_ZERO_MINUS_ONE, "mulhwu ", "__muldi3", 0},
+        {ANVIL_ARCH_PPC32, WIDE_WIDTHS, "mulhw ", "mulhwu ", 0},
+        {ANVIL_ARCH_PPC32, WIDE_NESTED, "mulhw ", "mulhwu ", 0},
+        {ANVIL_ARCH_S390, WIDE_FULL, "__MULDI3", NULL, 0},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
@@ -1589,30 +1648,15 @@ static void test_wide_multiply(void)
         anvil_func_t *func = anvil_func_create(module, "product", anvil_type_func(ctx, i64, params, 2, false), ANVIL_LINK_EXTERNAL);
         anvil_set_insert_point(ctx, func->entry);
         anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
-        if (cases[c].shape != WIDE_FULL) {
-            anvil_value_t *narrow = b, *other = a;
-            bool zero = cases[c].shape == WIDE_SELECTED_ZERO;
-            a = zero ? anvil_build_zext(ctx, a, i64, "wide_a") : anvil_build_sext(ctx, a, i64, "wide_a");
-            b = zero ? anvil_build_zext(ctx, b, i64, "wide_b") : anvil_build_sext(ctx, b, i64, "wide_b");
-            anvil_value_t *alternative = cases[c].shape == WIDE_SELECTED_MIXED ? anvil_build_zext(ctx, other, i64, "zero_a") : anvil_const_i64(ctx, 1);
-            if (cases[c].shape != WIDE_EXTENDED)
-                b = anvil_build_select(ctx, anvil_build_cmp_gt(ctx, narrow, anvil_const_i32(ctx, 7), "large"), b, alternative, "factor");
-        }
+        if (cases[c].shape != WIDE_FULL)
+            b = wide_factors(ctx, cases[c].shape, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), &a);
         anvil_build_ret(ctx, anvil_build_mul(ctx, a, b, "product"));
         char *assembly = NULL;
         size_t length = 0;
         bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].expected) &&
-                     (!cases[c].absent || !strstr(assembly, cases[c].absent));
-        /* The selected factor's high word, read by nothing, is no select. */
-        if (valid && cases[c].arch == ANVIL_ARCH_X86 && cases[c].shape == WIDE_SELECTED) {
-            const char *cmov = strstr(assembly, "\tcmov");
-            valid = cmov && !strstr(cmov + 1, "\tcmov");
-        }
-        /* Zero extensions: the low word's product and its high word, no cross term. */
-        if (valid && cases[c].arch == ANVIL_ARCH_X86 && cases[c].shape == WIDE_SELECTED_ZERO) {
-            const char *imull = strstr(assembly, "\timull ");
-            valid = imull && !strstr(imull + 1, "\timull ");
-        }
+                     (!cases[c].absent || !strstr(assembly, cases[c].absent)) && occurrences(assembly, "\tcmov") == cases[c].cmovs;
+        if (valid && cases[c].arch == ANVIL_ARCH_X86 && cases[c].shape == WIDE_SELECTED_ZERO)
+            valid = occurrences(assembly, "\timull ") == 1;
         char message[128];
         snprintf(message, sizeof(message), "arch %d shape %d: 64-bit product %s", (int)cases[c].arch, cases[c].shape, cases[c].expected);
         CHECK(valid, message);
