@@ -115,6 +115,7 @@ static bool arm64_emit_globals(arm64_backend_t *be, anvil_module_t *mod)
         .format = abi->format,
         .symbol_prefix = abi->symbol_prefix,
         .pointer_size = 8,
+        .reserved_name = arm64_register_name,
     };
     return anvil_gnu_emit_globals(&be->data, mod, &config);
 }

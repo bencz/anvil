@@ -579,13 +579,13 @@ const char *x86_gas_literal(x86_gas_t *gas, uint64_t low, uint64_t high, unsigne
 
 const char *x86_gas_sign_mask(x86_gas_t *gas, bool negate, bool single)
 {
-    uint64_t sign = single ? UINT64_C(0x80000000) : UINT64_C(1) << 63;
+    uint64_t sign = anvil_opt_sign_bit(single ? 32 : 64);
     return negate ? x86_gas_literal(gas, sign, 0, 16) : x86_gas_literal(gas, ~sign, ~UINT64_C(0), 16);
 }
 
 void x86_gas_emit_literals(x86_gas_t *gas)
 {
-    if (gas->literals.count && !anvil_gnu_literal_pool_emit(&gas->code, &gas->literals, gas->format, anvil_mir_func_name(gas->mir), false))
+    if (gas->literals.count && !anvil_gnu_literal_pool_emit(&gas->code, &gas->literals, gas->format, anvil_mir_func_name(gas->mir)))
         gas->failed = true;
     anvil_gnu_literal_pool_destroy(&gas->literals);
 }

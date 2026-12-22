@@ -70,6 +70,8 @@ bool anvil_systemz_select_spreads_constant_adds(anvil_backend_t *be);
 /* BRCT decrements and tests 32 bits (BRCTG 64): a narrower counter would
  * count modulo 2^32, not its own width. */
 enum { SYSTEMZ_NARROWEST_COUNTER = 32 };
+/* Every HLASM module equates R0-R15 and F0-F15 to the register numbers. */
+enum { SYSTEMZ_HLASM_EQUATED_REGISTERS = 16 };
 
 typedef struct {
     const anvil_mainframe_target_desc_t *desc;

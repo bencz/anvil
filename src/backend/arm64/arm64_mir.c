@@ -20,6 +20,7 @@
 #include "../common/branch_reach.h"
 #include "../common/gnu_data.h"
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -658,14 +659,14 @@ static unsigned arm64_mov_imm_count(int64_t value, unsigned width);
 static bool arm64_fp_immediate(int64_t value, uint16_t size_bits);
 
 /* An integer takes more than one instruction when arm64_emit_mov_imm needs
- * them; floating constants other than those one FMOV or MOVI builds come
- * from the literal pool. */
+ * them; a floating constant other than those one FMOV or MOVI builds takes
+ * two or more (mir_emit_fp_constant). */
 static bool arm64_expensive_constant(void *user, anvil_mir_reg_class_t reg_class, uint16_t size_bits, int64_t value)
 {
     (void)user;
     /* +0.0 is one MOVI, as an encodable value is one FMOV. */
     if (reg_class != ANVIL_MIR_REG_GPR)
-        return (size_bits <= 32 ? (uint32_t)value != 0 : value != 0) && !arm64_fp_immediate(value, size_bits);
+        return anvil_mir_isel_fp_bits(size_bits, value) != 0 && !arm64_fp_immediate(value, size_bits);
     return arm64_mov_imm_count(value, size_bits > 32 ? 64 : 32) > 1;
 }
 
@@ -1011,7 +1012,7 @@ static uint64_t imm_chunk(uint64_t value, unsigned chunk)
 
 static unsigned arm64_imm_steps(int64_t value, unsigned width, arm64_imm_step_t steps[4])
 {
-    uint64_t bits = width == 32 ? (uint64_t)(uint32_t)value : (uint64_t)value;
+    uint64_t bits = (uint64_t)value & anvil_opt_width_mask(width);
     unsigned chunks = width / 16, count = 0, zeros = 0, ones = 0;
     for (unsigned c = 0; c < chunks; c++) {
         zeros += imm_chunk(bits, c) == 0;
@@ -1060,14 +1061,14 @@ void arm64_emit_mov_imm(anvil_strbuf_t *code,
                         int64_t imm)
 {
     unsigned width = reg[0] == 'w' ? 32 : 64;
-    uint64_t all = width == 32 ? UINT32_MAX : ~UINT64_C(0);
+    uint64_t all = anvil_opt_width_mask(width);
     arm64_imm_step_t steps[4];
     unsigned count = arm64_imm_steps(imm, width, steps);
     for (unsigned i = 0; i < count; i++) {
         /* MOVZ and MOVN as `mov` of the value they leave (the assembler
          * encodes it in one instruction). */
         uint64_t left = steps[i].op == ARM64_IMM_MOVN ? ~(steps[i].imm << steps[i].shift) & all : (steps[i].imm << steps[i].shift) & all;
-        int64_t value = width == 32 ? (int64_t)(int32_t)(uint32_t)left : (int64_t)left;
+        int64_t value = anvil_opt_sign_extend(left, width);
         if (steps[i].op == ARM64_IMM_ORR)
             anvil_strbuf_appendf(code, "\torr %s, %s, #0x%llx\n", reg, width == 32 ? "wzr" : "xzr", (unsigned long long)steps[i].imm);
         else if (steps[i].op != ARM64_IMM_MOVK)
@@ -1220,6 +1221,40 @@ static const char *mir_symbol_ref_prefix(const arm64_mir_emit_t *emit,
     return mir_symbol_is_local(symbol) ? "" : mir_symbol_prefix(emit);
 }
 
+bool arm64_register_name(const char *name)
+{
+    static const char *const special[] = {"sp", "wsp", "xzr", "wzr", "fp", "lr", "ip0", "ip1", "za", "zt0", "ffr", "vg", "nzcv", "fpcr", "fpsr", "fpmr"};
+    char lower[5];
+    size_t length = 0;
+    while (length < sizeof(lower) - 1 && name[length]) {
+        lower[length] = (char)tolower((unsigned char)name[length]);
+        length++;
+    }
+    lower[length] = '\0';
+    for (size_t i = 0; !name[length] && i < sizeof(special) / sizeof(special[0]); i++)
+        if (!strcmp(lower, special[i]))
+            return true;
+    /* b, h, s, d, q (FP and SIMD scalars), v (vectors), w, x (general),
+     * z (scalable vectors) 0-31; p (predicates) 0-15. */
+    char kind = lower[0];
+    if (!kind || !strchr("bhsdqvwxzp", kind) || !name[1] || (name[1] == '0' && name[2]))
+        return false;
+    unsigned number = 0;
+    for (const char *digit = name + 1; *digit; digit++) {
+        if (*digit < '0' || *digit > '9' || number > 31)
+            return false;
+        number = number * 10 + (unsigned)(*digit - '0');
+    }
+    return number < (kind == 'p' ? 16u : 32u);
+}
+
+/* `symbol` as the assembler reads it: the ABI's prefix (not on a local
+ * label), in quotes where it would read as a register. */
+static bool mir_symbol_spelling(const arm64_mir_emit_t *emit, const char *symbol, char *buffer, size_t capacity)
+{
+    return anvil_gnu_symbol_spelling(buffer, capacity, mir_symbol_ref_prefix(emit, symbol), symbol, arm64_register_name);
+}
+
 static const char *mir_cmp_cond(anvil_mir_opcode_t op)
 {
     switch (op) {
@@ -1364,7 +1399,10 @@ static void mir_emit_frame_entry(arm64_mir_emit_t *emit);
 static void mir_emit_prologue(arm64_mir_emit_t *emit)
 {
     char symbol[512];
-    snprintf(symbol, sizeof(symbol), "%s%s", mir_symbol_prefix(emit), anvil_mir_func_name(emit->mir));
+    if (!mir_symbol_spelling(emit, anvil_mir_func_name(emit->mir), symbol, sizeof(symbol))) {
+        emit->failed = true;
+        return;
+    }
     emit->abi->emit_function_header(&emit->code, symbol, anvil_mir_func_linkage(emit->mir));
     bool cfi = emit->abi->format->cfi;
     if (cfi)
@@ -2481,18 +2519,19 @@ static bool arm64_fp_immediate(int64_t value, uint16_t size_bits)
     return (bits & UINT64_C(0xffffffffffff)) == 0 && ((bits >> 54) & 0xffu) == (b ? 0xffu : 0) && ((bits >> 62) & 1u) == !b;
 }
 
-/* +0.0 by MOVI (no load); a value FMOV encodes in place; any other from
- * the function's literal pool, which follows its code (one PC-relative
- * load, no address register). */
-static void mir_emit_fp_constant(arm64_mir_emit_t *emit, anvil_mir_vreg_t def, const anvil_mir_vreg_info_t *info, uint64_t bits)
+/* +0.0 by MOVI (no load); a value FMOV encodes in place; bits one integer
+ * instruction builds through x16 and FMOV (two instructions, no load); any
+ * other from the function's literal pool in a read-only constant section,
+ * through x16: its page, then a load at the page offset (no reach limit,
+ * unlike a PC-relative literal load). */
+static void mir_emit_fp_constant(arm64_mir_emit_t *emit, anvil_mir_vreg_t def, const anvil_mir_vreg_info_t *info, int64_t imm)
 {
     const anvil_regalloc_assignment_t *assignment = mir_assignment_checked(emit, def);
     const char *dst = mir_reg_name(emit, def);
     bool single = mir_size_bytes(info->size_bits) <= 4;
     if (!assignment || emit->failed)
         return;
-    if (single)
-        bits &= UINT32_MAX;
+    uint64_t bits = anvil_mir_isel_fp_bits(info->size_bits, imm);
     if (bits == 0) {
         anvil_strbuf_appendf(&emit->code, "\tmovi d%d, #0\n", assignment->phys_reg);
         return;
@@ -2511,12 +2550,22 @@ static void mir_emit_fp_constant(arm64_mir_emit_t *emit, anvil_mir_vreg_t def, c
         anvil_strbuf_appendf(&emit->code, "\tfmov %s, #%.8f\n", dst, value);
         return;
     }
+    if (arm64_mov_imm_count((int64_t)bits, single ? 32 : 64) == 1) {
+        const char *scratch = single ? "w16" : "x16";
+        arm64_emit_mov_imm(&emit->code, scratch, (int64_t)bits);
+        anvil_strbuf_appendf(&emit->code, "\tfmov %s, %s\n", dst, scratch);
+        return;
+    }
     const char *label = anvil_gnu_literal(&emit->literals, emit->abi->format, anvil_mir_func_name(emit->mir), bits, 0, single ? 4 : 8);
     if (!label) {
         emit->failed = true;
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "\tldr %s, %s\n", dst, label);
+    anvil_strbuf_append(&emit->code, "\tadrp x16, ");
+    anvil_strbuf_appendf(&emit->code, emit->abi->symbol_page, label);
+    anvil_strbuf_appendf(&emit->code, "\n\tldr %s, [x16, ", dst);
+    anvil_strbuf_appendf(&emit->code, emit->abi->symbol_page_offset, label);
+    anvil_strbuf_append(&emit->code, "]\n");
 }
 
 static void mir_emit_mov(arm64_mir_emit_t *emit,
@@ -2533,7 +2582,7 @@ static void mir_emit_mov(arm64_mir_emit_t *emit,
     }
 
     if (def_info->reg_class == ANVIL_MIR_REG_FPR)
-        mir_emit_fp_constant(emit, info->def, def_info, (uint64_t)info->imm);
+        mir_emit_fp_constant(emit, info->def, def_info, info->imm);
     else
         arm64_emit_mov_imm(&emit->code, dst, info->imm);
 }
@@ -2541,11 +2590,16 @@ static void mir_emit_mov(arm64_mir_emit_t *emit,
 /* `symbol` + `offset` as the ABI spells a part of it (`format`). */
 static void mir_symbol_part(arm64_mir_emit_t *emit, const char *format, const char *symbol, int64_t offset)
 {
-    char text[512];
+    char spelled[512];
+    char text[540];
+    if (!mir_symbol_spelling(emit, symbol, spelled, sizeof(spelled))) {
+        emit->failed = true;
+        return;
+    }
     if (offset)
-        snprintf(text, sizeof(text), "%s%s%+lld", mir_symbol_ref_prefix(emit, symbol), symbol, (long long)offset);
+        snprintf(text, sizeof(text), "%s%+lld", spelled, (long long)offset);
     else
-        snprintf(text, sizeof(text), "%s%s", mir_symbol_ref_prefix(emit, symbol), symbol);
+        snprintf(text, sizeof(text), "%s", spelled);
     anvil_strbuf_appendf(&emit->code, format, text);
 }
 
@@ -2566,7 +2620,10 @@ static void mir_emit_symbol_addr(arm64_mir_emit_t *emit,
     int64_t offset = info->has_imm ? info->imm : 0;
     if (info->symbol_got) {
         char symbol[512];
-        snprintf(symbol, sizeof(symbol), "%s%s", mir_symbol_ref_prefix(emit, info->symbol), info->symbol);
+        if (!mir_symbol_spelling(emit, info->symbol, symbol, sizeof(symbol))) {
+            emit->failed = true;
+            return;
+        }
         emit->abi->emit_symbol_got(&emit->code, dst, symbol, offset);
         return;
     }
@@ -3508,9 +3565,12 @@ static void mir_emit_instr(arm64_mir_emit_t *emit,
             break;
         case ANVIL_MIR_OP_CALL:
             if (info->symbol && info->symbol[0]) {
-                anvil_strbuf_appendf(&emit->code, "\tbl %s%s\n",
-                                     mir_symbol_ref_prefix(emit, info->symbol),
-                                     info->symbol);
+                char symbol[512];
+                if (!mir_symbol_spelling(emit, info->symbol, symbol, sizeof(symbol))) {
+                    emit->failed = true;
+                    break;
+                }
+                anvil_strbuf_appendf(&emit->code, "\tbl %s\n", symbol);
                 break;
             }
             if (info->num_uses == 0) {
@@ -3678,13 +3738,15 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
 
     if (!emit.failed && !emit.code.failed) {
         char symbol[512];
-        snprintf(symbol, sizeof(symbol), "%s%s", mir_symbol_prefix(&emit), anvil_mir_func_name(mir));
         if (emit.abi->format->cfi)
             anvil_strbuf_append(&emit.code, "\t.cfi_endproc\n");
-        emit.abi->emit_function_footer(&emit.code, symbol);
+        if (mir_symbol_spelling(&emit, anvil_mir_func_name(mir), symbol, sizeof(symbol)))
+            emit.abi->emit_function_footer(&emit.code, symbol);
+        else
+            emit.failed = true;
     }
     if (!emit.failed && !emit.code.failed && emit.literals.count &&
-        !anvil_gnu_literal_pool_emit(&emit.code, &emit.literals, emit.abi->format, anvil_mir_func_name(mir), true))
+        !anvil_gnu_literal_pool_emit(&emit.code, &emit.literals, emit.abi->format, anvil_mir_func_name(mir)))
         emit.failed = true;
     if (!emit.failed && !emit.code.failed && !anvil_gnu_emit_mir_strings(&emit.code, mir, emit.abi->format))
         emit.failed = true;

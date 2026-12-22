@@ -22,6 +22,13 @@ typedef struct {
 } anvil_gnu_string_pool_t;
 
 typedef bool (*anvil_gnu_format_symbol_fn)(char *buffer, size_t capacity, const anvil_value_t *symbol, const char *default_prefix, void *user);
+/* Whether a target's assembler reads `name`, where a symbol may stand, as
+ * something else (a register). */
+typedef bool (*anvil_gnu_reserved_name_fn)(const char *name);
+/* `prefix` (NULL: none) + `name` as an assembler operand: in double quotes
+ * when `reserved` (NULL: no such names) takes the plain spelling.  False
+ * when it does not fit `capacity` bytes. */
+bool anvil_gnu_symbol_spelling(char *buffer, size_t capacity, const char *prefix, const char *name, anvil_gnu_reserved_name_fn reserved);
 
 void anvil_gnu_string_pool_init(anvil_gnu_string_pool_t *pool, const char *label_prefix);
 void anvil_gnu_string_pool_destroy(anvil_gnu_string_pool_t *pool);
@@ -42,6 +49,8 @@ typedef struct {
     anvil_gnu_literal_t *entries;
     size_t count;
     size_t capacity;
+    size_t *slots; /* open-addressed index of the entries: entry + 1, 0 when free */
+    size_t slot_count; /* a power of two, at least twice count */
     anvil_strbuf_t label; /* the last label anvil_gnu_literal returned */
 } anvil_gnu_literal_pool_t;
 
@@ -54,15 +63,9 @@ void anvil_gnu_literal_pool_destroy(anvil_gnu_literal_pool_t *pool);
 const char *anvil_gnu_literal(anvil_gnu_literal_pool_t *pool, const anvil_obj_format_t *format, const char *function, uint64_t low, uint64_t high,
                               unsigned size);
 /* The entries with their labels, aligned to their sizes, 16-byte ones
- * first, then 8 and 4: in the format's literal sections (mergeable on ELF
- * and Mach-O, so the linker keeps one copy of a value across functions),
- * or with `in_code` in the current section, the code's, for a target
- * reaching them PC-relative within the function's reach. */
-bool anvil_gnu_literal_pool_emit(anvil_strbuf_t *out, const anvil_gnu_literal_pool_t *pool, const anvil_obj_format_t *format, const char *function,
-                                 bool in_code);
-
-bool anvil_gnu_emit_constant(anvil_strbuf_t *out, const anvil_type_t *type, const anvil_value_t *value, size_t pointer_size, const char *symbol_prefix, anvil_gnu_string_pool_t *strings,
-                             anvil_gnu_format_symbol_fn format_symbol, void *format_user);
+ * first, then 8 and 4, in the format's literal sections (mergeable on ELF
+ * and Mach-O, so the linker keeps one copy of a value across functions). */
+bool anvil_gnu_literal_pool_emit(anvil_strbuf_t *out, const anvil_gnu_literal_pool_t *pool, const anvil_obj_format_t *format, const char *function);
 
 /* What a backend supplies to emit a module's global variables. */
 typedef struct {
@@ -71,7 +74,9 @@ typedef struct {
     size_t pointer_size;
     anvil_gnu_format_symbol_fn format_symbol; /* NULL: prefix + name */
     void *format_user;
+    anvil_gnu_reserved_name_fn reserved_name; /* names spelled in quotes (anvil_gnu_symbol_spelling) */
 } anvil_gnu_globals_config_t;
+
 
 /* Every non-function global of `mod`: binding by linkage, uncapped
  * alignment, ELF `.type`/`.size`, zero-initialized objects in the

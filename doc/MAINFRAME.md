@@ -171,7 +171,9 @@ Further open items found during source review:
   target from the pool and branches through R15 (`BCR`). The pool itself
   must stay under 4 KB; a function whose pool would not is refused.
 - Names: one deterministic mapping for every module. A lowercase name of at
-  most 8 characters is uppercased; any other name keeps up to three leading
+  most 8 characters is uppercased, but for a register equate's (`r0`-`r15`,
+  `f0`-`f15`: every module equates `R0`-`R15` and `F0`-`F15`); any other name
+  keeps up to three leading
   characters, then `@` and a hash (8 characters in all, as OBJ externals
   require). `ENTRY`/`EXTRN` of a renamed symbol add `ALIAS C'source-name'`
   (continued in column 16 when it passes column 71). Internal labels use `#`

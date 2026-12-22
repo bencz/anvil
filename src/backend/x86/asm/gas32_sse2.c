@@ -50,12 +50,12 @@ static void copy(x86_mir_emit_t *emit, anvil_mir_vreg_t dst, anvil_mir_vreg_t sr
  * them in the frame. */
 static void constant(x86_mir_emit_t *emit, anvil_mir_vreg_t dst, uint64_t bits)
 {
-    int size = x86_fp_size(emit, dst);
+    const anvil_mir_vreg_info_t *info = x86_vreg_info_checked(emit, dst);
     const char *reg = xmm(emit, dst);
-    if (emit->base.failed)
+    if (!info || emit->base.failed)
         return;
-    if (size <= 4)
-        bits &= UINT32_MAX;
+    int size = x86_size_bytes(info->size_bits);
+    bits = anvil_mir_isel_fp_bits(info->size_bits, (int64_t)bits);
     if (bits == 0) {
         anvil_strbuf_appendf(&emit->base.code, "\txorps %%%s, %%%s\n", reg, reg);
         return;

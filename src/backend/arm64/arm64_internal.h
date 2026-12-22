@@ -159,6 +159,9 @@ size_t arm64_aapcs64_stack_align(size_t align);
  * bitmask immediate, or ORR and one MOVK); a w register takes the low 32
  * bits. */
 void arm64_emit_mov_imm(anvil_strbuf_t *code, const char *reg, int64_t imm);
+/* Whether an assembler reads `name` (case aside) as a register where a
+ * symbol may stand: the printers then quote it (anvil_gnu_symbol_spelling). */
+bool arm64_register_name(const char *name);
 /* reg += imm (64-bit register; x16 holds a large immediate). */
 void arm64_emit_add_imm(anvil_strbuf_t *code, const char *reg, int64_t imm);
 void arm64_emit_frame_access(anvil_strbuf_t *code, const char *op, const char *reg, int offset);

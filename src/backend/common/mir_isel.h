@@ -86,6 +86,9 @@ bool anvil_mir_isel_low_part(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg
 /* What `symbol` + `offset` is a multiple of, the symbol's address being one
  * of `symbol_align` (0: unknown): a power of two, 1 when nothing is known. */
 uint32_t anvil_mir_isel_address_align(uint32_t symbol_align, int64_t offset);
+/* The bits of a floating constant of `size_bits` held in a MOV's immediate:
+ * the low 32 for a single, all 64 for a double.  Zero is +0.0. */
+uint64_t anvil_mir_isel_fp_bits(uint16_t size_bits, int64_t value);
 
 /* The opcode of `vreg`'s definitions, when they all share it
  * (ANVIL_MIR_OP_INVALID when they differ or there is none): a printer that knows what its form of that instruction

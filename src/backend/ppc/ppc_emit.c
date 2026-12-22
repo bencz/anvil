@@ -480,8 +480,7 @@ bool ppc_conversion_calls_helper(const anvil_mir_func_t *mir, size_t index, cons
 
 bool ppc_fp_constant_in_pool(anvil_cpu_features_t features, uint16_t size_bits, int64_t value)
 {
-    uint64_t bits = ppc_mir_size_bytes(size_bits) <= 4 ? (uint64_t)value & UINT32_MAX : (uint64_t)value;
-    return bits != 0 || !(features & ANVIL_FEATURE_PPC_VSX);
+    return anvil_mir_isel_fp_bits(size_bits, value) != 0 || !(features & ANVIL_FEATURE_PPC_VSX);
 }
 
 /* The FPR constant MOV `info` (+0.0 without an immediate), NULL otherwise. */
@@ -1776,7 +1775,7 @@ static void ppc_emit_mov_fpr_imm(ppc_mir_emit_t *emit, const anvil_mir_instr_inf
         return;
     }
     bool single = ppc_mir_size_bytes(def_info->size_bits) <= 4;
-    uint64_t bits = info->has_imm ? (uint64_t)info->imm : 0;
+    uint64_t bits = anvil_mir_isel_fp_bits(def_info->size_bits, info->has_imm ? info->imm : 0);
     const char *label = anvil_gnu_literal(&emit->literals, &anvil_obj_format_elf, anvil_mir_func_name(emit->mir), bits, 0, single ? 4 : 8);
     if (!label) {
         emit->failed = true;
@@ -1793,21 +1792,21 @@ static void ppc_emit_mov_fpr_imm(ppc_mir_emit_t *emit, const anvil_mir_instr_inf
     anvil_strbuf_appendf(&emit->code, "\t%s %s, 0(%%r11)\n", single ? "lfs" : "lfd", dst);
 }
 
-/* Whether every reader of `vreg` reads only the low word of its register:
- * the word forms of multiply and divide (mullw, divw, divwu, the high
- * product's mulhw and mulhwu, the remainder through them) and of compares
- * (cmpw, cmplw).  None of their results takes its width from the operand. */
-static bool ppc_read_as_word(const ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
+/* Marks in read_wide every vreg read beyond the low word of its register,
+ * by anything but the word forms of multiply and divide (mullw, divw,
+ * divwu, the high product's mulhw and mulhwu, the remainder through them)
+ * and of compares (cmpw, cmplw).  None of their results takes its width
+ * from the operand. */
+static bool ppc_word_reads_build(ppc_mir_emit_t *emit)
 {
+    size_t num_vregs = anvil_mir_num_vregs(emit->mir);
+    emit->read_wide = calloc(num_vregs ? num_vregs : 1, sizeof(*emit->read_wide));
+    if (!emit->read_wide)
+        return false;
     for (size_t i = 0; i < anvil_mir_num_instrs(emit->mir); i++) {
         anvil_mir_instr_info_t info;
         if (!anvil_mir_get_instr_info(emit->mir, i, &info))
             return false;
-        bool reads = false;
-        for (size_t u = 0; u < info.num_uses; u++)
-            reads = reads || anvil_mir_get_instr_use(emit->mir, i, u) == vreg;
-        if (!reads)
-            continue;
         anvil_mir_vreg_t operand = info.num_uses > 0 ? anvil_mir_get_instr_use(emit->mir, i, 0) : ANVIL_MIR_NO_VREG;
         const anvil_mir_vreg_info_t *def = info.def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, info.def) : NULL;
         const anvil_mir_vreg_info_t *lhs = operand != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, operand) : NULL;
@@ -1827,10 +1826,20 @@ static bool ppc_read_as_word(const ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
             word = anvil_mir_isel_is_compare(info.op) && lhs && lhs->reg_class == ANVIL_MIR_REG_GPR && lhs->size_bits <= 32;
             break;
         }
-        if (!word)
-            return false;
+        for (size_t u = 0; !word && u < info.num_uses; u++) {
+            anvil_mir_vreg_t use = anvil_mir_get_instr_use(emit->mir, i, u);
+            if (use < num_vregs)
+                emit->read_wide[use] = true;
+        }
     }
     return true;
+}
+
+/* Whether every reader of `vreg` reads only the low word of its register
+ * (ppc_word_reads_build). */
+static bool ppc_read_as_word(const ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
+{
+    return emit->read_wide && vreg < anvil_mir_num_vregs(emit->mir) && !emit->read_wide[vreg];
 }
 
 static void ppc_emit_mov(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
@@ -1857,7 +1866,7 @@ static void ppc_emit_mov(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *inf
      * sign-extended upper half nothing reads (li 0, oris, ori otherwise). */
     int64_t imm = info->imm;
     if (ppc_is_64(emit) && def_info->size_bits <= 32 && imm > INT32_MAX && imm <= (int64_t)UINT32_MAX && ppc_read_as_word(emit, info->def))
-        imm = (int32_t)(uint32_t)imm;
+        imm = anvil_opt_sign_extend((uint64_t)imm, 32);
     ppc_emit_load_imm(emit, assignment->phys_reg, imm);
 }
 
@@ -3097,12 +3106,13 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
      * and keeps CTR (which calls clobber) where a counter loop's cold calls
      * do. */
     if (!emit.counter_roles || !emit.update_disps || !anvil_mir_isel_facts_build(&emit.isel, mir, ppc_takes_immediate, anvil_mir_isel_takes_frame_base, &emit) ||
-        !anvil_mir_isel_low_parts_build(&emit.isel, ppc_takes_low_part, &emit) ||
+        !anvil_mir_isel_low_parts_build(&emit.isel, ppc_takes_low_part, &emit) || !ppc_word_reads_build(&emit) ||
         !anvil_mir_counter_loops(mir, &emit.isel, true, false, 0, emit.counter_roles) || !ppc_prepare_frame(&emit) || !anvil_mir_layout_build(&emit.layout, mir)) {
         anvil_mir_layout_destroy(&emit.layout);
         anvil_branch_reach_destroy(&emit.reach);
         free(emit.counter_roles);
         free(emit.update_disps);
+        free(emit.read_wide);
         anvil_strbuf_destroy(&emit.code);
         free(emit.spill_offsets);
         free(emit.frame_slot_offsets);
@@ -3155,7 +3165,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     anvil_branch_reach_destroy(&emit.reach);
 
     anvil_strbuf_append(&emit.code, "\t.cfi_endproc\n");
-    if (emit.literals.count && !anvil_gnu_literal_pool_emit(&emit.code, &emit.literals, &anvil_obj_format_elf, anvil_mir_func_name(mir), false))
+    if (emit.literals.count && !anvil_gnu_literal_pool_emit(&emit.code, &emit.literals, &anvil_obj_format_elf, anvil_mir_func_name(mir)))
         emit.failed = true;
     if (!anvil_gnu_emit_mir_strings(&emit.code, mir, &anvil_obj_format_elf))
         emit.failed = true;
@@ -3167,6 +3177,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     anvil_mir_layout_destroy(&emit.layout);
     free(emit.counter_roles);
     free(emit.update_disps);
+    free(emit.read_wide);
 
     if (emit.failed || emit.code.failed) {
         anvil_strbuf_destroy(&emit.code);

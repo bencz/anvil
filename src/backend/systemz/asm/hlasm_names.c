@@ -20,11 +20,26 @@ void systemz_uppercase(char *dest, const char *src, size_t max_len)
     dest[i] = '\0';
 }
 
+/* Whether a lowercase name uppercases to a register equate (R0-R15,
+ * F0-F15), which the module defines itself. */
+static bool systemz_register_equate(const char *src, size_t length)
+{
+    if (length < 2 || (src[0] != 'r' && src[0] != 'f') || (src[1] == '0' && length > 2))
+        return false;
+    int number = 0;
+    for (size_t i = 1; i < length; i++) {
+        if (src[i] < '0' || src[i] > '9' || number >= SYSTEMZ_HLASM_EQUATED_REGISTERS)
+            return false;
+        number = number * 10 + (src[i] - '0');
+    }
+    return number < SYSTEMZ_HLASM_EQUATED_REGISTERS;
+}
+
 /* A lowercase C-style name of at most 8 characters, which uppercases to a
  * valid ordinary symbol no other mapped name can produce. */
 static bool systemz_plain_name(const char *src, size_t length)
 {
-    if (length == 0 || length > 8 || (src[0] >= '0' && src[0] <= '9'))
+    if (length == 0 || length > 8 || (src[0] >= '0' && src[0] <= '9') || systemz_register_equate(src, length))
         return false;
     for (size_t i = 0; i < length; i++) {
         char c = src[i];
@@ -36,7 +51,7 @@ static bool systemz_plain_name(const char *src, size_t length)
 
 /* Every source symbol maps to one HLASM name, the same in every module:
  * plain names uppercase, any other name (mixed case, other characters,
- * longer than an OBJ external's 8 characters) keeps up to three leading
+ * longer than an OBJ external's 8 characters, a register equate's) keeps up to three leading
  * characters and gets '@' and a hash of the full name. '@' never occurs in
  * a plain name, and internal labels use '#', so the classes cannot
  * collide. */

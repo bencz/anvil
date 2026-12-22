@@ -447,8 +447,7 @@ static void x64_fp_constant(void *user, anvil_mir_vreg_t dst, uint64_t bits)
         return;
     const char *xmm = x86_gas_xmm(dst_phys);
     bool single = x64_size_bytes(info->size_bits) <= 4;
-    if (single)
-        bits &= UINT32_MAX;
+    bits = anvil_mir_isel_fp_bits(info->size_bits, (int64_t)bits);
     if (bits == 0) {
         anvil_strbuf_appendf(&emit->base.code, "\txorps %%%s, %%%s\n", xmm, xmm);
         return;

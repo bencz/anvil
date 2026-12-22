@@ -354,7 +354,8 @@ static void test_systemz_shapes(void)
     anvil_module_destroy(g.module);
     anvil_ctx_destroy(g.ctx);
     /* S/370 has no relative branches: a function past one base register's reach branches through R15
-     * (L R15,=A(label); BCR), so the operation's result is gathered in R0. */
+     * (L R15,=A(label); BCR), so the operation's result is gathered in R0.  The function f0 is spelled
+     * F0@BFA4K: F0 is a register equate. */
     g = generator(ANVIL_ARCH_S370);
     anvil_type_t *packed = anvil_type_decimal_packed(g.ctx, 7, 2);
     anvil_type_t *table = anvil_type_array(g.ctx, g.i32, 4096);
@@ -368,7 +369,7 @@ static void test_systemz_shapes(void)
     }
     anvil_build_ret(g.ctx, anvil_build_decimal_compare(g.ctx, anvil_func_get_param(func, 0), packed, anvil_func_get_param(func, 1), packed, "c"));
     assembly = codegen(g.module);
-    CHECK(assembly && strstr(assembly, "L     R15,=A(F0#DEC0_L0)") && strstr(assembly, "CP    0(16,R14),16(16,R14)") && strstr(assembly, ",R0\n"),
+    CHECK(assembly && strstr(assembly, "L     R15,=A(F0@BFA4K#DEC0_L0)") && strstr(assembly, "CP    0(16,R14),16(16,R14)") && strstr(assembly, ",R0\n"),
           "S/370: a long function's decimal comparison branches through R15, its result in R0");
     if (failures)
         fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(g.ctx));

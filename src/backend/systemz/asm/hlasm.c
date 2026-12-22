@@ -281,7 +281,7 @@ static bool systemz_use_ieee_fp(systemz_emit_t *emit);
  * re-encoded for HFP targets (no decimal round trip, NaN/Inf intact). */
 static void systemz_emit_load_fp_imm(systemz_emit_t *emit, int reg, uint16_t size_bits, int64_t imm)
 {
-    uint64_t bits = (uint64_t)imm;
+    uint64_t bits = anvil_mir_isel_fp_bits(size_bits, imm);
     if (!systemz_use_ieee_fp(emit)) {
         double value;
         if (size_bits == 32) {

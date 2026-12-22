@@ -1,4 +1,5 @@
 #include "mir_isel.h"
+#include "anvil/anvil_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -383,6 +384,11 @@ uint32_t anvil_mir_isel_address_align(uint32_t symbol_align, int64_t offset)
     while (align > 1 && ((uint64_t)offset & (align - 1)))
         align >>= 1;
     return (uint32_t)align;
+}
+
+uint64_t anvil_mir_isel_fp_bits(uint16_t size_bits, int64_t value)
+{
+    return (uint64_t)value & anvil_opt_width_mask(size_bits <= 32 ? 32 : 64);
 }
 
 bool anvil_mir_isel_low_parts_build(anvil_mir_isel_facts_t *facts, anvil_mir_isel_takes_symbol_fn takes_low_part, void *ctx)

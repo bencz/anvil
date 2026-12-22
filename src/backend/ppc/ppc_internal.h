@@ -95,6 +95,8 @@ typedef struct {
     bool fused_select_negated;
     /* FP constants the code loads from memory, emitted after it. */
     anvil_gnu_literal_pool_t literals;
+    /* Per vreg: some instruction reads more than its low word. */
+    bool *read_wide;
     bool failed;
 } ppc_mir_emit_t;
 

@@ -498,29 +498,46 @@ and `gnu_data.c`. The header declares the string pool and initializer interface;
 the implementation handles integer/FP bit patterns, relocations, nested aggregate
 layout, padding and string literals. Each backend chooses its sections and symbol
 spelling through the existing callback. HLASM data emission remains in SystemZ.
+`anvil_gnu_symbol_spelling` spells a symbol for the assembler: its prefix and
+name, in double quotes when the target's `reserved_name` predicate says the
+assembler would read the plain name as a register. ARM64 gives
+`arm64_register_name` (`w0`, `x1`, `q0`, `sp`, `lr`, ... in any case), so a
+function named `w0` is defined as `"w0":` and called as `bl "w0"`; its
+printer spells every symbol it references through the same function, and its
+global data through `anvil_gnu_globals_config_t.reserved_name`. Darwin's `_`
+prefix leaves no register-like name. x86 (AT&T registers start with `%`) and
+PowerPC (the printer writes `%r3`, so a bare `r3` is a symbol) have no such
+names.
 
 The same files hold the per-function literal pool (`anvil_gnu_literal_pool_t`)
 of the x86-64, i386, ARM64 and PowerPC printers: constants of 4, 8 or 16 bytes
 (floating constants, the x86 sign masks, the limits of FP-to-unsigned
-conversions), each value once, numbered in the order the printer first asks
-for it, labelled `<local prefix><function>_lit<n>` and emitted by size in the
-object format's mergeable literal sections (`literal4_section`,
+conversions), each value once (an open-addressed index on size and bits finds
+it), numbered in the order the printer first asks for it, labelled
+`<local prefix><function>_lit<n>` and emitted by size after the function in
+the object format's mergeable literal sections (`literal4_section`,
 `literal8_section`, `literal16_section` of `anvil_obj_format_t`: ELF
-`.rodata.cst4/8/16`, Mach-O `__literal4/8/16`, COFF `.rdata`). ARM64 emits its
-pool in the text section after the function instead (`ldr d0, label` reaches
-1 MiB around the instruction, no page address needed; a function past that
-size does not assemble). A floating constant
-that no instruction builds is read from the pool: x86-64 `movsd label(%rip)`,
+`.rodata.cst4/8/16`, Mach-O `__literal4/8/16`, COFF `.rdata`). Every target
+reaches the pool with a 32-bit or wider displacement, so no function size
+limits it (an in-text ARM64 pool read by `ldr d0, label` would reach only
+1 MiB). `anvil_mir_isel_fp_bits` gives a floating constant's bits at its
+size (the low 32 for a single): every printer reads a constant's bits
+through it, to test for +0.0, to fill the pool or (SystemZ) to re-encode
+them. A floating constant that no instruction builds is read from the
+pool: x86-64 `movsd label(%rip)`,
 i386 SSE2 the absolute label in position-dependent code (position-independent
 code still builds it in the frame: no free register for the GOT pointer; the
-x87 unit too), ARM64 `ldr d0, label`, PowerPC `addis r11, r2, label@toc@ha;
+x87 unit too), ARM64 `adrp x16, label; ldr d0, [x16, :lo12:label]` (Darwin
+`label@PAGE`, `label@PAGEOFF`), PowerPC `addis r11, r2, label@toc@ha;
 lfd f1, label@toc@l(r11)` (ppc64), `lis r11, label@ha; lfd f1, label@l(r11)`
 (position-dependent ppc32; position-independent ppc32 forms the label's
 address as it forms any symbol's). +0.0 takes no memory: `xorps` (x86),
 `movi d0, #0` (ARM64), `xxlxor` (PowerPC with VSX; without it, the pool).
 ARM64 builds the values `fmov` encodes (±n/16 × 2^e, n in 16..31, e in
--3..4) with `fmov d0, #imm`. SystemZ keeps its HLASM literals
-(`LD F2,=XL8'...'`) in the function's `LTORG`.
+-3..4) with `fmov d0, #imm`, and bits one integer instruction builds (100.0,
+-0.0, denormals with one 16-bit chunk set) with `mov x16, #bits; fmov d0, x16`
+(as many instructions as the pool's `adrp` and `ldr`, no load). SystemZ
+keeps its HLASM literals (`LD F2,=XL8'...'`) in the function's `LTORG`.
 
 Integer constants take no memory on ARM64 and PowerPC. ARM64
 (`arm64_imm_steps`) picks the shortest of `movz` or `movn` (whichever starts
@@ -529,7 +546,9 @@ from more matching 16-bit chunks) followed by a `movk` per remaining chunk, an
 `movk`; `arm64_mov_imm_count` gives the count the spill and hoisting
 rules read. PowerPC 64-bit builds a word above `INT32_MAX` that only word
 operations read (`mullw`, `divw`/`divwu`, `mulhw`/`mulhwu`, `cmpw`/`cmplw`) as
-the sign-extended word, `lis`+`ori`, instead of `li 0`+`oris`+`ori`.
+the sign-extended word, `lis`+`ori`, instead of `li 0`+`oris`+`ori`; one pass
+over the function before printing marks the values something else reads
+(`ppc_word_reads_build`).
 
 **Example: ARM64 Backend Organization**
 
