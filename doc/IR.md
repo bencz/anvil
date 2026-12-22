@@ -207,6 +207,11 @@ Global variables are referenced by name:
 
 ## Instructions
 
+Each operation has a fixed operand count, a minimum (`call`, `gep`, `phi`, `switch`) or none or one (`alloca`, `ret`),
+and either always defines a value or never does (a `call` defines one when its callee returns one). The verifier checks
+those, and that every operand is a value of the function's module (a constant, a global or function of the module, a
+parameter of the function, or a result of one of its instructions), before the operation's own type rules.
+
 ### Arithmetic Instructions
 
 #### Normative scalar semantics
@@ -561,7 +566,7 @@ Computes the address of a sub-element of an aggregate type.
 
 Control flow instructions are **terminator instructions** - they end a basic block. Each basic block must end with exactly one terminator instruction.
 
-**Terminator Instructions** (per the verifier, `op_is_terminator`):
+**Terminator Instructions** (`ANVIL_OPF_TERMINATOR` in `src/core/op_info.c`):
 - `br` - Unconditional branch (`ANVIL_OP_BR`)
 - `br_cond` - Conditional branch (`ANVIL_OP_BR_COND`)
 - `switch` - Multi-way branch (`ANVIL_OP_SWITCH`)

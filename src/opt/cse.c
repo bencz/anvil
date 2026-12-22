@@ -60,17 +60,11 @@ static bool is_cse_candidate(anvil_op_t op)
     return anvil_op_has(op, ANVIL_OPF_PURE);
 }
 
-static bool is_unary(anvil_op_t op)
-{
-    return anvil_op_has(op, ANVIL_OPF_UNARY);
-}
-
 /* The key of a candidate; false when it has no result or another shape. */
 static bool expr_key(const anvil_instr_t *instr, expr_key_t *key)
 {
-    size_t arity = is_unary(instr->op) ? 1 : instr->op == ANVIL_OP_SELECT ? 3 : 2;
     bool walk = instr->op == ANVIL_OP_GEP || instr->op == ANVIL_OP_STRUCT_GEP;
-    if (!instr->result || (walk ? instr->num_operands < 2 || instr->num_operands > EXPR_OPERANDS : instr->num_operands != arity))
+    if (!instr->result || instr->num_operands > EXPR_OPERANDS || !anvil_op_operand_count_valid(instr->op, instr->num_operands))
         return false;
     *key = (expr_key_t){
         .op = instr->op,

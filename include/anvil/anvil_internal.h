@@ -7,6 +7,7 @@
 #define ANVIL_INTERNAL_H
 
 #include "anvil.h"
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -25,15 +26,21 @@ enum {
     ANVIL_OPF_MEMORY = 1u << 3,      /* reads or writes memory or the stack */
     ANVIL_OPF_FP_ENV = 1u << 4,      /* reads or changes the floating-point environment */
     ANVIL_OPF_PURE = 1u << 5,        /* its result depends on its operands alone: two alike compute one value */
-    ANVIL_OPF_UNARY = 1u << 6,       /* one value operand */
+    ANVIL_OPF_RESULT = 1u << 6,      /* defines a value (a call's callee type decides instead) */
+    ANVIL_OPF_LANES = 1u << 7,       /* has a lane-wise vector form (anvil_vector_mir_form); a fixed operand count */
 };
+
+#define ANVIL_OP_OPERANDS_UNBOUNDED UCHAR_MAX
 
 typedef struct {
     const char *name; /* in dumps; NULL for none */
     unsigned flags;
+    unsigned char min_operands;
+    unsigned char max_operands; /* ANVIL_OP_OPERANDS_UNBOUNDED: no limit */
 } anvil_op_info_t;
 
 const anvil_op_info_t *anvil_op_info(anvil_op_t op);
+bool anvil_op_operand_count_valid(anvil_op_t op, size_t count);
 
 static inline bool anvil_op_has(anvil_op_t op, unsigned flags)
 {

@@ -10,54 +10,7 @@
 
 static size_t lane_operation_arity(anvil_op_t operation)
 {
-    switch (operation) {
-    case ANVIL_OP_FADD:
-    case ANVIL_OP_FSUB:
-    case ANVIL_OP_FMUL:
-    case ANVIL_OP_FDIV:
-    case ANVIL_OP_ADD:
-    case ANVIL_OP_SUB:
-    case ANVIL_OP_MUL:
-    case ANVIL_OP_AND:
-    case ANVIL_OP_OR:
-    case ANVIL_OP_XOR:
-    case ANVIL_OP_SHL:
-    case ANVIL_OP_SHR:
-    case ANVIL_OP_SAR:
-    case ANVIL_OP_CMP_EQ:
-    case ANVIL_OP_CMP_NE:
-    case ANVIL_OP_CMP_LT:
-    case ANVIL_OP_CMP_LE:
-    case ANVIL_OP_CMP_GT:
-    case ANVIL_OP_CMP_GE:
-    case ANVIL_OP_CMP_ULT:
-    case ANVIL_OP_CMP_ULE:
-    case ANVIL_OP_CMP_UGT:
-    case ANVIL_OP_CMP_UGE:
-    case ANVIL_OP_FCMP:
-    case ANVIL_OP_UMULH:
-    case ANVIL_OP_SMULH:
-    case ANVIL_OP_ACCUM_ZEXT:
-    case ANVIL_OP_ACCUM_SEXT:
-    case ANVIL_OP_ADD_SAT_U:
-    case ANVIL_OP_ADD_SAT_S:
-    case ANVIL_OP_SUB_SAT_U:
-    case ANVIL_OP_SUB_SAT_S:
-    case ANVIL_OP_ROTL:
-        return 2;
-    case ANVIL_OP_SELECT:
-    case ANVIL_OP_FMA:
-        return 3;
-    case ANVIL_OP_SPLAT:
-    case ANVIL_OP_NEG:
-    case ANVIL_OP_NOT:
-    case ANVIL_OP_FNEG:
-    case ANVIL_OP_FABS:
-    case ANVIL_OP_FSQRT:
-        return 1;
-    default:
-        return anvil_op_is_reduction(operation) ? 1 : 0;
-    }
+    return anvil_op_has(operation, ANVIL_OPF_LANES) ? anvil_op_info(operation)->min_operands : 0;
 }
 
 bool anvil_vector_mir_form(anvil_ctx_t *ctx, const anvil_instr_t *instr, anvil_vector_mir_form_t *form)

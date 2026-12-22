@@ -2134,6 +2134,130 @@ static void test_ir_builder_rejects_global_as_value(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* Every operation has an entry; an operation with a lane-wise vector form
+ * has a fixed operand count, which the shared vector lowering reads. */
+static void test_operation_table_is_complete(void)
+{
+    for (int op = 0; op < ANVIL_OP_COUNT; op++) {
+        const anvil_op_info_t *info = anvil_op_info((anvil_op_t)op);
+        if (!info->name || info->min_operands > info->max_operands ||
+            (anvil_op_has((anvil_op_t)op, ANVIL_OPF_LANES) && info->min_operands != info->max_operands)) {
+            fprintf(stderr, "[FAIL] operation %d has no table entry or a malformed one\n", op);
+            failures++;
+        }
+    }
+}
+
+static bool verify_fails_with(anvil_func_t *fn, const char *expected)
+{
+    char error[256] = {0};
+    return !anvil_func_verify(fn, error, sizeof(error)) && strstr(error, expected) != NULL;
+}
+
+/* Every operand of every operation is checked before the operation's own
+ * rules read its type: a vector operation given a NULL operand, a parameter
+ * of another function or a result of another module is rejected, not read. */
+static void test_ir_verifier_checks_every_operand(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+    CHECK(ctx != NULL, "ARM64 context should be created");
+    if (!ctx)
+        return;
+    anvil_type_t *f32 = anvil_type_f32(ctx);
+    anvil_type_t *v4f32 = anvil_type_vector(ctx, f32, 4);
+    anvil_type_t *v4i32 = anvil_type_vector(ctx, anvil_type_i32(ctx), 4);
+    anvil_type_t *v16u8 = anvil_type_vector(ctx, anvil_type_u8(ctx), 16);
+    anvil_type_t *params[] = {f32, v4f32, v4i32, v16u8};
+    anvil_type_t *fn_type = anvil_type_func(ctx, anvil_type_void(ctx), params, 4, false);
+    anvil_module_t *mod = anvil_module_create(ctx, "operands");
+    anvil_module_t *other_mod = anvil_module_create(ctx, "other_operands");
+    anvil_func_t *fn = anvil_func_create(mod, "vector_ops", fn_type, ANVIL_LINK_EXTERNAL);
+    anvil_func_t *other_fn = anvil_func_create(mod, "other_params", fn_type, ANVIL_LINK_EXTERNAL);
+    anvil_func_t *foreign_fn = anvil_func_create(other_mod, "foreign", fn_type, ANVIL_LINK_EXTERNAL);
+    CHECK(fn && other_fn && foreign_fn, "functions should be created");
+    if (!fn || !other_fn || !foreign_fn) {
+        anvil_module_destroy(other_mod);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+        return;
+    }
+
+    anvil_set_insert_point(ctx, anvil_func_get_entry(other_fn));
+    anvil_build_ret_void(ctx);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(foreign_fn));
+    anvil_value_t *foreign_sum = anvil_build_fadd(ctx, anvil_func_get_param(foreign_fn, 0), anvil_func_get_param(foreign_fn, 0), "foreign_sum");
+    anvil_build_ret_void(ctx);
+
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *scalar = anvil_func_get_param(fn, 0);
+    anvil_value_t *vector = anvil_func_get_param(fn, 1);
+    anvil_value_t *results[] = {
+        anvil_build_splat(ctx, scalar, v4f32, "splat"),
+        anvil_build_reduce(ctx, ANVIL_OP_REDUCE_FADD, vector, "sum"),
+        anvil_build_fma(ctx, vector, vector, vector, "fma"),
+        anvil_build_accumulate(ctx, ANVIL_OP_ACCUM_ZEXT, anvil_func_get_param(fn, 2), anvil_func_get_param(fn, 3), "accum"),
+        anvil_build_fadd(ctx, scalar, scalar, "add"),
+    };
+    anvil_build_ret_void(ctx);
+    size_t count = sizeof(results) / sizeof(results[0]);
+    bool built = true;
+    for (size_t i = 0; i < count; i++)
+        built = built && results[i] != NULL;
+    CHECK(built, "the vector operations should be built for ARM64");
+    char error[256] = {0};
+    CHECK(built && anvil_func_verify(fn, error, sizeof(error)), "the vector operations should verify");
+
+    for (size_t i = 0; built && i < count; i++) {
+        anvil_instr_t *instr = results[i]->data.instr;
+        const char *name = anvil_op_info(instr->op)->name;
+        for (size_t operand = 0; operand < instr->num_operands; operand++) {
+            anvil_value_t *kept = instr->operands[operand];
+            anvil_value_t *replacements[] = {NULL, anvil_func_get_param(other_fn, operand), foreign_sum};
+            const char *expected[] = {"null value", "parameter outside the function", "instruction result outside the function"};
+            for (size_t r = 0; r < 3; r++) {
+                instr->operands[operand] = replacements[r];
+                if (!verify_fails_with(fn, expected[r])) {
+                    fprintf(stderr, "[FAIL] %s operand %zu: %s not rejected\n", name, operand, expected[r]);
+                    failures++;
+                }
+            }
+            instr->operands[operand] = kept;
+        }
+        instr->num_operands--;
+        CHECK(verify_fails_with(fn, "operands"), "an operation with an operand missing should be rejected");
+        instr->num_operands++;
+        anvil_value_t *result = instr->result;
+        instr->result = NULL;
+        CHECK(verify_fails_with(fn, "without a result"), "an operation without its result should be rejected");
+        instr->result = result;
+    }
+    CHECK(built && anvil_func_verify(fn, error, sizeof(error)), "the restored function should verify again");
+
+    anvil_instr_t *add = results[4]->data.instr;
+    add->num_operands++;
+    CHECK(verify_fails_with(fn, "fadd with 3 operands"), "an operation with an operand too many should be rejected");
+    add->num_operands--;
+    anvil_value_t **operands = add->operands;
+    add->operands = NULL;
+    CHECK(verify_fails_with(fn, "fadd with 2 operands"), "operands without their array should be rejected");
+    add->operands = operands;
+
+    anvil_instr_t *ret = anvil_func_get_entry(fn)->last;
+    anvil_value_t ret_result = *results[4];
+    ret_result.data.instr = ret;
+    ret->result = &ret_result;
+    CHECK(verify_fails_with(fn, "ret with a result"), "a return with a result should be rejected");
+    ret->result = NULL;
+    ret->num_operands = 2;
+    CHECK(verify_fails_with(fn, "ret with 2 operands"), "a return of two values should be rejected");
+    ret->num_operands = 0;
+    CHECK(anvil_func_verify(fn, error, sizeof(error)), "the restored function should verify at the end");
+
+    anvil_module_destroy(other_mod);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     test_ir_verifier_accepts_valid_function();
@@ -2174,6 +2298,8 @@ int main(void)
     test_identified_recursive_structs();
     test_typed_gep_walk_and_struct_gep_contract();
     test_module_symbol_table_and_redeclarations();
+    test_operation_table_is_complete();
+    test_ir_verifier_checks_every_operand();
 
     if (failures) {
         fprintf(stderr, "IR verifier regression tests failed: %d\n", failures);

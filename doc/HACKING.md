@@ -205,46 +205,51 @@ anvil_error_t anvil_func(anvil_ctx_t *ctx);
 
 ### Adding a New IR Operation
 
-1. Add to `anvil_op_t` enum in `anvil.h`:
+1. Add the operation to `anvil_op_t` in `anvil.h`, before `ANVIL_OP_COUNT`:
 
 ```c
 typedef enum {
     // ...existing ops...
     ANVIL_OP_NEW_OP,
-    // ...
+    ANVIL_OP_COUNT
 } anvil_op_t;
 ```
 
-2. Add builder function declaration in `anvil.h`:
+2. Describe it in `src/core/op_info.c`: its dump name, its flags (`ANVIL_OPF_RESULT` when it defines a value, `PURE`,
+   `COMMUTATIVE`, `TRAPS`, `MEMORY`, `FP_ENV`, `TERMINATOR`, `LANES` when the shared lowering gives it a lane-wise vector
+   form) and its operand counts (`FIXED(n)`, `AT_LEAST(n)` or `RANGE(least, most)`). The verifier checks the operand count, the result's
+   presence and every operand's owner from this entry before the operation's own rules; CSE and the vector lowering
+   read the counts too.
 
 ```c
-anvil_value_t *anvil_build_new_op(anvil_ctx_t *ctx,
-                                   anvil_value_t *operand,
-                                   const char *name);
+    [ANVIL_OP_NEW_OP] = {"new_op", ANVIL_OPF_PURE | ANVIL_OPF_RESULT, FIXED(1)},
 ```
 
-3. Implement in `builder.c`:
+3. Write its type rule once, as an `anvil_sem_*` predicate in `src/core/types.c`, and call it from the operation's case
+   in `verify_instr` (`src/core/verify.c`) and from the builder.
+
+4. Declare the builder in `anvil.h` and implement it in `builder.c`, rejecting what the type rule refuses with a
+   message in the context, as `build_unop` does:
 
 ```c
-anvil_value_t *anvil_build_new_op(anvil_ctx_t *ctx,
-                                   anvil_value_t *operand,
-                                   const char *name)
+anvil_value_t *anvil_build_new_op(anvil_ctx_t *ctx, anvil_value_t *val, const char *name)
 {
-    if (!ctx || !operand) return NULL;
-    
-    anvil_value_t *operands[] = { operand };
-    return anvil_build_instr(ctx, ANVIL_OP_NEW_OP, operands, 1,
-                              operand->type, name);
+    if (!ctx || !builder_value_is_usable(ctx, val) || !anvil_sem_new_op_types(val->type)) {
+        if (ctx)
+            builder_invalid(ctx, "new_op needs ...");
+        return NULL;
+    }
+    anvil_instr_t *instr = anvil_instr_create(ctx, ANVIL_OP_NEW_OP, val->type, name);
+    if (!instr)
+        return NULL;
+    if (!anvil_instr_add_operand(instr, val))
+        return builder_discard(ctx, instr);
+    return finish_value(ctx, instr);
 }
 ```
 
-4. Add handling in each backend's `emit_instr` function:
-
-```c
-case ANVIL_OP_NEW_OP:
-    // Emit target-specific code
-    break;
-```
+5. Lower it to MachineIR in the shared lowering (`src/backend/common/ir_lower.c`) and give it each backend's form
+   ([BACKENDS.md](BACKENDS.md)), on every target in the same change.
 
 ### Adding a New Type
 

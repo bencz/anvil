@@ -611,25 +611,14 @@ static bool verify_ssa_dominance(const anvil_func_t *func,
     return true;
 }
 
-static bool verify_same_type_operands(const anvil_module_t *mod,
-                                      const anvil_func_t *func,
+static bool verify_same_type_operands(const anvil_func_t *func,
                                       const anvil_instr_t *instr,
                                       const char *kind,
                                       char *error,
                                       size_t error_len)
 {
-    if (instr->num_operands != 2 || !instr->result) {
-        return anvil_format_failure(error, error_len,
-                           "%s in function %s must have two operands and a result",
-                           kind, func_name(func));
-    }
-
     anvil_value_t *lhs = instr->operands[0];
     anvil_value_t *rhs = instr->operands[1];
-    if (!verify_value_ref(mod, func, lhs, error, error_len) ||
-        !verify_value_ref(mod, func, rhs, error, error_len)) {
-        return false;
-    }
     if (!type_equal(lhs->type, rhs->type) ||
         !type_equal(instr->result->type, lhs->type)) {
         return anvil_format_failure(error, error_len,
@@ -639,13 +628,12 @@ static bool verify_same_type_operands(const anvil_module_t *mod,
     return true;
 }
 
-static bool verify_binop(const anvil_module_t *mod,
-                         const anvil_func_t *func,
+static bool verify_binop(const anvil_func_t *func,
                          const anvil_instr_t *instr,
                          char *error,
                          size_t error_len)
 {
-    if (!verify_same_type_operands(mod, func, instr, "binary instruction",
+    if (!verify_same_type_operands(func, instr, "binary instruction",
                                    error, error_len)) {
         return false;
     }
@@ -660,23 +648,13 @@ static bool verify_binop(const anvil_module_t *mod,
                        func_name(func));
 }
 
-static bool verify_shift(const anvil_module_t *mod,
-                         const anvil_func_t *func,
+static bool verify_shift(const anvil_func_t *func,
                          const anvil_instr_t *instr,
                          char *error,
                          size_t error_len)
 {
-    if (instr->num_operands != 2 || !instr->result) {
-        return anvil_format_failure(error, error_len,
-                           "shift in function %s must have two operands and a result",
-                           func_name(func));
-    }
     anvil_value_t *value = instr->operands[0];
     anvil_value_t *amount = instr->operands[1];
-    if (!verify_value_ref(mod, func, value, error, error_len) ||
-        !verify_value_ref(mod, func, amount, error, error_len)) {
-        return false;
-    }
     if (!anvil_sem_shift_types(value->type, amount->type, instr->result->type)) {
         return anvil_format_failure(error, error_len,
                            "shift in function %s has invalid operand type",
@@ -685,23 +663,13 @@ static bool verify_shift(const anvil_module_t *mod,
     return true;
 }
 
-static bool verify_cmp(const anvil_module_t *mod,
-                       const anvil_func_t *func,
+static bool verify_cmp(const anvil_func_t *func,
                        const anvil_instr_t *instr,
                        char *error,
                        size_t error_len)
 {
-    if (instr->num_operands != 2 || !instr->result) {
-        return anvil_format_failure(error, error_len,
-                           "comparison in function %s must have two operands and a result",
-                           func_name(func));
-    }
     anvil_value_t *lhs = instr->operands[0];
     anvil_value_t *rhs = instr->operands[1];
-    if (!verify_value_ref(mod, func, lhs, error, error_len) ||
-        !verify_value_ref(mod, func, rhs, error, error_len)) {
-        return false;
-    }
     if (!anvil_sem_cmp_types(instr->op, lhs->type, rhs->type,
                              instr->result->type)) {
         return anvil_format_failure(error, error_len,
@@ -717,19 +685,12 @@ static bool verify_cmp(const anvil_module_t *mod,
     return true;
 }
 
-static bool verify_unop(const anvil_module_t *mod,
-                        const anvil_func_t *func,
+static bool verify_unop(const anvil_func_t *func,
                         const anvil_instr_t *instr,
                         char *error,
                         size_t error_len)
 {
-    if (instr->num_operands != 1 || !instr->result) {
-        return anvil_format_failure(error, error_len,
-                           "unary instruction in function %s must have one operand and a result",
-                           func_name(func));
-    }
     anvil_value_t *src = instr->operands[0];
-    if (!verify_value_ref(mod, func, src, error, error_len)) return false;
     if (!type_equal(src->type, instr->result->type)) {
         return anvil_format_failure(error, error_len,
                            "unary instruction in function %s has result type mismatch",
@@ -744,20 +705,13 @@ static bool verify_unop(const anvil_module_t *mod,
                        func_name(func));
 }
 
-static bool verify_cast(const anvil_module_t *mod,
-                        const anvil_func_t *func,
+static bool verify_cast(const anvil_func_t *func,
                         const anvil_instr_t *instr,
                         char *error,
                         size_t error_len)
 {
-    if (instr->num_operands != 1 || !instr->result) {
-        return anvil_format_failure(error, error_len,
-                           "cast in function %s must have one operand and a result",
-                           func_name(func));
-    }
     anvil_value_t *src = instr->operands[0];
     anvil_type_t *dst_type = instr->result->type;
-    if (!verify_value_ref(mod, func, src, error, error_len)) return false;
 
     if (anvil_sem_cast_types(instr->op, src->type, dst_type)) return true;
 
@@ -766,20 +720,13 @@ static bool verify_cast(const anvil_module_t *mod,
                        func_name(func));
 }
 
-static bool verify_memory(const anvil_module_t *mod,
-                          const anvil_func_t *func,
+static bool verify_memory(const anvil_func_t *func,
                           const anvil_instr_t *instr,
                           char *error,
                           size_t error_len)
 {
     if (instr->op == ANVIL_OP_LOAD) {
-        if (instr->num_operands != 1 || !instr->result) {
-            return anvil_format_failure(error, error_len,
-                               "load in function %s must have one address and a result",
-                               func_name(func));
-        }
         anvil_value_t *addr = instr->operands[0];
-        if (!verify_value_ref(mod, func, addr, error, error_len)) return false;
         anvil_type_t *object_type = memory_object_type(addr);
         if (!object_type || !type_equal(object_type, instr->result->type)) {
             return anvil_format_failure(error, error_len,
@@ -795,17 +742,8 @@ static bool verify_memory(const anvil_module_t *mod,
     }
 
     if (instr->op == ANVIL_OP_STORE) {
-        if (instr->num_operands != 2 || instr->result) {
-            return anvil_format_failure(error, error_len,
-                               "store in function %s must have value/address operands and no result",
-                               func_name(func));
-        }
         anvil_value_t *value = instr->operands[0];
         anvil_value_t *addr = instr->operands[1];
-        if (!verify_value_ref(mod, func, value, error, error_len) ||
-            !verify_value_ref(mod, func, addr, error, error_len)) {
-            return false;
-        }
         anvil_type_t *object_type = memory_object_type(addr);
         if (!object_type || !type_equal(object_type, value->type)) {
             return anvil_format_failure(error, error_len,
@@ -825,20 +763,15 @@ static bool verify_memory(const anvil_module_t *mod,
                        func_name(func));
 }
 
-static bool verify_gep(const anvil_module_t *mod,
-                       const anvil_func_t *func,
+static bool verify_gep(const anvil_func_t *func,
                        const anvil_instr_t *instr,
                        char *error,
                        size_t error_len)
 {
-    if (instr->num_operands < 2 || !instr->result ||
-        instr->result->type->kind != ANVIL_TYPE_PTR || !instr->aux_type) {
+    if (instr->result->type->kind != ANVIL_TYPE_PTR || !instr->aux_type) {
         return anvil_format_failure(error, error_len,
                            "GEP in function %s must have source type, base, index, and pointer result",
                            func_name(func));
-    }
-    if (!verify_value_ref(mod, func, instr->operands[0], error, error_len)) {
-        return false;
     }
     anvil_type_t *base_type = memory_object_type(instr->operands[0]);
     if (!base_type || !type_equal(base_type, instr->aux_type)) {
@@ -850,7 +783,6 @@ static bool verify_gep(const anvil_module_t *mod,
     int64_t constant_offset = 0;
     for (size_t i = 1; i < instr->num_operands; i++) {
         anvil_value_t *index = instr->operands[i];
-        if (!verify_value_ref(mod, func, index, error, error_len)) return false;
         anvil_gep_step_t step;
         if (!type_is_integer(index->type) ||
             !anvil_gep_analyze_step(&current, index, i - 1, &step)) {
@@ -880,14 +812,12 @@ static bool verify_gep(const anvil_module_t *mod,
     return true;
 }
 
-static bool verify_struct_gep(const anvil_module_t *mod,
-                              const anvil_func_t *func,
+static bool verify_struct_gep(const anvil_func_t *func,
                               const anvil_instr_t *instr,
                               char *error,
                               size_t error_len)
 {
-    if (instr->num_operands != 2 || !instr->result ||
-        instr->result->type->kind != ANVIL_TYPE_PTR ||
+    if (instr->result->type->kind != ANVIL_TYPE_PTR ||
         !instr->aux_type || instr->aux_type->kind != ANVIL_TYPE_STRUCT ||
         !instr->aux_type->data.struc.complete) {
         return anvil_format_failure(error, error_len,
@@ -897,10 +827,6 @@ static bool verify_struct_gep(const anvil_module_t *mod,
 
     anvil_value_t *base = instr->operands[0];
     anvil_value_t *index = instr->operands[1];
-    if (!verify_value_ref(mod, func, base, error, error_len) ||
-        !verify_value_ref(mod, func, index, error, error_len)) {
-        return false;
-    }
     if (!type_equal(anvil_sem_memory_object_type(base), instr->aux_type) ||
         index->kind != ANVIL_VAL_CONST_INT ||
         index->data.i < 0 ||
@@ -926,13 +852,7 @@ static bool verify_call(const anvil_module_t *mod,
                         char *error,
                         size_t error_len)
 {
-    if (instr->num_operands < 1) {
-        return anvil_format_failure(error, error_len,
-                           "call in function %s must have a callee operand",
-                           func_name(func));
-    }
     anvil_value_t *callee = instr->operands[0];
-    if (!verify_value_ref(mod, func, callee, error, error_len)) return false;
 
     anvil_type_t *fn_type = callee_func_type(callee);
     if (!fn_type || fn_type->owner_ctx != mod->ctx ||
@@ -962,8 +882,8 @@ static bool verify_call(const anvil_module_t *mod,
      * sized aggregates. */
     for (size_t i = num_fixed; instr->call_arg_attrs && i < num_args; i++) {
         anvil_param_attr_t attr = (anvil_param_attr_t)instr->call_arg_attrs[i];
-        const anvil_type_t *type = instr->operands[i + 1] ? instr->operands[i + 1]->type : NULL;
-        const anvil_type_t *pointee = type && type->kind == ANVIL_TYPE_PTR ? type->data.pointee : NULL;
+        const anvil_type_t *type = instr->operands[i + 1]->type;
+        const anvil_type_t *pointee = type->kind == ANVIL_TYPE_PTR ? type->data.pointee : NULL;
         if (attr != ANVIL_PARAM_PLAIN &&
             (attr != ANVIL_PARAM_BYVAL || !pointee || !anvil_sem_type_is_sized(pointee) ||
              (pointee->kind != ANVIL_TYPE_STRUCT && pointee->kind != ANVIL_TYPE_ARRAY)))
@@ -978,7 +898,6 @@ static bool verify_call(const anvil_module_t *mod,
 
     for (size_t i = 0; i < num_args; i++) {
         anvil_value_t *arg = instr->operands[i + 1];
-        if (!verify_value_ref(mod, func, arg, error, error_len)) return false;
         if (i < num_fixed &&
             (!fn_type->data.func.params[i] ||
              fn_type->data.func.params[i]->owner_ctx != mod->ctx ||
@@ -1002,25 +921,14 @@ static bool verify_call(const anvil_module_t *mod,
                        func_name(func));
 }
 
-static bool verify_select(const anvil_module_t *mod,
-                          const anvil_func_t *func,
+static bool verify_select(const anvil_func_t *func,
                           const anvil_instr_t *instr,
                           char *error,
                           size_t error_len)
 {
-    if (instr->num_operands != 3 || !instr->result) {
-        return anvil_format_failure(error, error_len,
-                           "select in function %s must have cond/then/else operands and a result",
-                           func_name(func));
-    }
     anvil_value_t *cond = instr->operands[0];
     anvil_value_t *then_val = instr->operands[1];
     anvil_value_t *else_val = instr->operands[2];
-    if (!verify_value_ref(mod, func, cond, error, error_len) ||
-        !verify_value_ref(mod, func, then_val, error, error_len) ||
-        !verify_value_ref(mod, func, else_val, error, error_len)) {
-        return false;
-    }
     if (!anvil_sem_select_types(cond->type, then_val->type, else_val->type, instr->result->type)) {
         return anvil_format_failure(error, error_len,
                            "select in function %s has operand/result type mismatch",
@@ -1029,14 +937,12 @@ static bool verify_select(const anvil_module_t *mod,
     return true;
 }
 
-static bool verify_phi(const anvil_module_t *mod,
-                       const anvil_func_t *func,
+static bool verify_phi(const anvil_func_t *func,
                        const anvil_instr_t *instr,
                        char *error,
                        size_t error_len)
 {
-    if (!instr->result || instr->num_phi_incoming == 0 ||
-        instr->num_operands != instr->num_phi_incoming ||
+    if (instr->num_operands != instr->num_phi_incoming ||
         !instr->phi_blocks) {
         return anvil_format_failure(error, error_len,
                            "PHI in function %s is malformed",
@@ -1046,9 +952,6 @@ static bool verify_phi(const anvil_module_t *mod,
     for (size_t i = 0; i < instr->num_phi_incoming; i++) {
         anvil_value_t *incoming = instr->operands[i];
         anvil_block_t *incoming_block = instr->phi_blocks[i];
-        if (!verify_value_ref(mod, func, incoming, error, error_len)) {
-            return false;
-        }
         if (!type_equal(incoming->type, instr->result->type)) {
             return anvil_format_failure(error, error_len,
                                "PHI in function %s has incoming value type mismatch",
@@ -1087,26 +990,14 @@ static bool verify_branch(const anvil_func_t *func,
                           size_t error_len)
 {
     if (instr->op == ANVIL_OP_BR) {
-        if (instr->num_operands == 0 &&
-            !instr->result &&
-            block_belongs_to_func(func, instr->true_block)) {
-            return true;
-        }
+        if (block_belongs_to_func(func, instr->true_block)) return true;
         return anvil_format_failure(error, error_len,
                            "branch in function %s has invalid target",
                            func_name(func));
     }
 
     if (instr->op == ANVIL_OP_BR_COND) {
-        if (instr->num_operands != 1 || instr->result) {
-            return anvil_format_failure(error, error_len,
-                               "conditional branch in function %s is malformed",
-                               func_name(func));
-        }
         anvil_value_t *cond = instr->operands[0];
-        if (!verify_value_ref(func->parent, func, cond, error, error_len)) {
-            return false;
-        }
         if (!type_is_bool_like(cond->type)) {
             return anvil_format_failure(error, error_len,
                                "conditional branch in function %s requires a boolean condition",
@@ -1126,15 +1017,12 @@ static bool verify_branch(const anvil_func_t *func,
                        func_name(func));
 }
 
-static bool verify_switch(const anvil_module_t *mod,
-                          const anvil_func_t *func,
+static bool verify_switch(const anvil_func_t *func,
                           const anvil_instr_t *instr,
                           char *error,
                           size_t error_len)
 {
     if (instr->num_operands != instr->num_switch_cases + 1 ||
-        instr->num_operands < 1 ||
-        instr->result ||
         instr->false_block ||
         !block_belongs_to_func(func, instr->true_block)) {
         return anvil_format_failure(error, error_len,
@@ -1143,7 +1031,6 @@ static bool verify_switch(const anvil_module_t *mod,
     }
 
     anvil_value_t *selector = instr->operands[0];
-    if (!verify_value_ref(mod, func, selector, error, error_len)) return false;
     if (!type_is_integer(selector->type) ||
         selector->type->kind == ANVIL_TYPE_I1) {
         return anvil_format_failure(error, error_len,
@@ -1156,9 +1043,6 @@ static bool verify_switch(const anvil_module_t *mod,
         anvil_block_t *case_block = instr->switch_blocks
             ? instr->switch_blocks[i]
             : NULL;
-        if (!verify_value_ref(mod, func, case_value, error, error_len)) {
-            return false;
-        }
         if (case_value->kind != ANVIL_VAL_CONST_INT ||
             !type_equal(case_value->type, selector->type)) {
             return anvil_format_failure(error, error_len,
@@ -1171,8 +1055,7 @@ static bool verify_switch(const anvil_module_t *mod,
                                func_name(func));
         }
         for (size_t j = 0; j < i; j++) {
-            if (instr->operands[j + 1] &&
-                instr->operands[j + 1]->data.u == case_value->data.u) {
+            if (instr->operands[j + 1]->data.u == case_value->data.u) {
                 return anvil_format_failure(error, error_len,
                                    "switch in function %s has duplicate case value",
                                    func_name(func));
@@ -1190,22 +1073,19 @@ static bool verify_ret(const anvil_func_t *func,
 {
     anvil_type_t *ret_type = func->type->data.func.ret;
     if (type_is_void(ret_type)) {
-        if (instr->num_operands == 0 && !instr->result) return true;
+        if (instr->num_operands == 0) return true;
         return anvil_format_failure(error, error_len,
                            "return in function %s returns a value from void function",
                            func_name(func));
     }
 
-    if (instr->num_operands != 1 || instr->result) {
+    if (instr->num_operands != 1) {
         return anvil_format_failure(error, error_len,
                            "return in function %s must return one value",
                            func_name(func));
     }
     anvil_value_t *value = instr->operands[0];
-    if (!verify_value_ref(func->parent, func, value, error, error_len)) {
-        return false;
-    }
-    if (!value || !type_equal(value->type, ret_type)) {
+    if (!type_equal(value->type, ret_type)) {
         return anvil_format_failure(error, error_len,
                            "return in function %s has result type mismatch",
                            func_name(func));
@@ -1213,13 +1093,12 @@ static bool verify_ret(const anvil_func_t *func,
     return true;
 }
 
-static bool verify_alloca(const anvil_module_t *mod,
-                          const anvil_func_t *func,
+static bool verify_alloca(const anvil_func_t *func,
                           const anvil_instr_t *instr,
                           char *error,
                           size_t error_len)
 {
-    if (!instr->result || instr->result->type->kind != ANVIL_TYPE_PTR ||
+    if (instr->result->type->kind != ANVIL_TYPE_PTR ||
         !anvil_sem_type_is_sized(instr->result->type->data.pointee)) {
         return anvil_format_failure(error, error_len,
                            "alloca in function %s must produce a pointer",
@@ -1229,50 +1108,20 @@ static bool verify_alloca(const anvil_module_t *mod,
         return anvil_format_failure(error, error_len, "alloca in function %s has an alignment that is not a power of two at least its type's",
                                     func_name(func));
     if (instr->num_operands == 0) return true;
-    if (instr->num_operands == 1) {
-        if (!verify_value_ref(mod, func, instr->operands[0], error, error_len)) {
-            return false;
-        }
-        if (type_is_integer(instr->operands[0]->type) &&
-            instr->operands[0]->type->kind != ANVIL_TYPE_I1) return true;
-    }
+    if (type_is_integer(instr->operands[0]->type) && instr->operands[0]->type->kind != ANVIL_TYPE_I1)
+        return true;
     return anvil_format_failure(error, error_len,
                        "dynamic alloca in function %s requires one integer count",
                        func_name(func));
 }
 
-static bool verify_atomic(const anvil_module_t *mod, const anvil_func_t *func, const anvil_instr_t *instr, char *error, size_t error_len)
+static bool verify_atomic(const anvil_instr_t *instr, char *error, size_t error_len)
 {
     if (!anvil_atomic_info_valid(instr->op, &instr->atomic))
         return anvil_format_failure(error, error_len, "invalid atomic memory ordering");
 
-    size_t count = 0;
-    switch (instr->op)
-    {
-        case ANVIL_OP_ATOMIC_LOAD:
-            count = 1;
-            break;
-        case ANVIL_OP_ATOMIC_STORE:
-        case ANVIL_OP_ATOMIC_RMW:
-            count = 2;
-            break;
-        case ANVIL_OP_ATOMIC_CMPXCHG:
-            count = 3;
-            break;
-        default:
-            break;
-    }
-
-    bool has_result = instr->op != ANVIL_OP_ATOMIC_STORE && instr->op != ANVIL_OP_ATOMIC_FENCE;
-    if (instr->num_operands != count || (instr->result != NULL) != has_result)
-        return anvil_format_failure(error, error_len, "invalid atomic operands or result");
-
-    for (size_t index = 0; index < count; index++)
-    {
-        if (!verify_value_ref(mod, func, instr->operands[index], error, error_len))
-            return false;
-    }
-
+    size_t count = instr->num_operands;
+    bool has_result = instr->result != NULL;
     if (!count)
         return true;
 
@@ -1328,14 +1177,23 @@ static bool verify_instr(const anvil_module_t *mod,
         }
     }
 
+    const anvil_op_info_t *info = anvil_op_info(instr->op);
+    if (!anvil_op_operand_count_valid(instr->op, instr->num_operands) || (instr->num_operands && !instr->operands))
+        return anvil_format_failure(error, error_len, "function %s has a %s with %zu operands", func_name(func), info->name, instr->num_operands);
+    if (instr->op != ANVIL_OP_CALL && (instr->result != NULL) != anvil_op_has(instr->op, ANVIL_OPF_RESULT))
+        return anvil_format_failure(error, error_len, "function %s has a %s %s a result", func_name(func), info->name,
+                                    instr->result ? "with" : "without");
+
     for (size_t i = 0; i < instr->num_operands; i++) {
+        if (!verify_value_ref(mod, func, instr->operands[i], error, error_len))
+            return false;
         if (!anvil_sem_global_operand_allowed(instr->operands[i], instr->op, i))
             return anvil_format_failure(error, error_len, "function %s uses global %s as a value (a global names its storage)", func_name(func),
                                instr->operands[i]->name ? instr->operands[i]->name : "<anon>");
     }
 
     if (anvil_op_is_atomic(instr->op))
-        return verify_atomic(mod, func, instr, error, error_len);
+        return verify_atomic(instr, error, error_len);
 
     if (instr->atomic.order || instr->atomic.failure_order || instr->atomic.rmw)
         return anvil_format_failure(error, error_len, "atomic metadata requires an atomic instruction");
@@ -1363,13 +1221,13 @@ static bool verify_instr(const anvil_module_t *mod,
         case ANVIL_OP_FSUB:
         case ANVIL_OP_FMUL:
         case ANVIL_OP_FDIV:
-            return verify_binop(mod, func, instr, error, error_len);
+            return verify_binop(func, instr, error, error_len);
 
         case ANVIL_OP_SHL:
         case ANVIL_OP_SHR:
         case ANVIL_OP_SAR:
         case ANVIL_OP_ROTL:
-            return verify_shift(mod, func, instr, error, error_len);
+            return verify_shift(func, instr, error, error_len);
 
         case ANVIL_OP_CMP_EQ:
         case ANVIL_OP_CMP_NE:
@@ -1382,14 +1240,14 @@ static bool verify_instr(const anvil_module_t *mod,
         case ANVIL_OP_CMP_UGT:
         case ANVIL_OP_CMP_UGE:
         case ANVIL_OP_FCMP:
-            return verify_cmp(mod, func, instr, error, error_len);
+            return verify_cmp(func, instr, error, error_len);
 
         case ANVIL_OP_NEG:
         case ANVIL_OP_NOT:
         case ANVIL_OP_FNEG:
         case ANVIL_OP_FABS:
         case ANVIL_OP_FSQRT:
-            return verify_unop(mod, func, instr, error, error_len);
+            return verify_unop(func, instr, error, error_len);
 
         case ANVIL_OP_TRUNC:
         case ANVIL_OP_ZEXT:
@@ -1403,46 +1261,48 @@ static bool verify_instr(const anvil_module_t *mod,
         case ANVIL_OP_PTRTOINT:
         case ANVIL_OP_INTTOPTR:
         case ANVIL_OP_BITCAST:
-            return verify_cast(mod, func, instr, error, error_len);
+            return verify_cast(func, instr, error, error_len);
 
         case ANVIL_OP_LOAD:
         case ANVIL_OP_STORE:
-            return verify_memory(mod, func, instr, error, error_len);
+            return verify_memory(func, instr, error, error_len);
 
         case ANVIL_OP_ALLOCA:
-            return verify_alloca(mod, func, instr, error, error_len);
+            return verify_alloca(func, instr, error, error_len);
 
         case ANVIL_OP_GEP:
-            return verify_gep(mod, func, instr, error, error_len);
+            return verify_gep(func, instr, error, error_len);
 
         case ANVIL_OP_STRUCT_GEP:
-            return verify_struct_gep(mod, func, instr, error, error_len);
+            return verify_struct_gep(func, instr, error, error_len);
 
         case ANVIL_OP_CALL:
             return verify_call(mod, func, instr, error, error_len);
 
         case ANVIL_OP_SELECT:
-            return verify_select(mod, func, instr, error, error_len);
+            return verify_select(func, instr, error, error_len);
 
         case ANVIL_OP_PHI:
-            return verify_phi(mod, func, instr, error, error_len);
+            return verify_phi(func, instr, error, error_len);
 
         case ANVIL_OP_BR:
         case ANVIL_OP_BR_COND:
             return verify_branch(func, instr, error, error_len);
 
         case ANVIL_OP_SWITCH:
-            return verify_switch(mod, func, instr, error, error_len);
+            return verify_switch(func, instr, error, error_len);
 
         case ANVIL_OP_RET:
             return verify_ret(func, instr, error, error_len);
 
         case ANVIL_OP_NOP:
-            return instr->num_operands == 0 && !instr->result;
+            return true;
 
         case ANVIL_OP_VA_START:
-            return func->type->data.func.variadic && instr->num_operands == 0 && instr->result &&
-                   instr->result->type == anvil_type_ptr(mod->ctx, anvil_type_i8(mod->ctx));
+            if (func->type->data.func.variadic && instr->result->type == anvil_type_ptr(mod->ctx, anvil_type_i8(mod->ctx)))
+                return true;
+            return anvil_format_failure(error, error_len, "function %s has a va_start outside a variadic function or not of type i8*",
+                                        func_name(func));
 
         case ANVIL_OP_ATOMIC_LOAD:
         case ANVIL_OP_ATOMIC_STORE:
@@ -1450,7 +1310,7 @@ static bool verify_instr(const anvil_module_t *mod,
         case ANVIL_OP_ATOMIC_CMPXCHG:
         case ANVIL_OP_ATOMIC_FENCE:
             /* Dispatched to verify_atomic before this switch. */
-            return verify_atomic(mod, func, instr, error, error_len);
+            return verify_atomic(instr, error, error_len);
 
         case ANVIL_OP_REDUCE_OR:
         case ANVIL_OP_REDUCE_ADD:
@@ -1461,29 +1321,26 @@ static bool verify_instr(const anvil_module_t *mod,
         case ANVIL_OP_REDUCE_UMIN:
         case ANVIL_OP_REDUCE_UMAX:
         case ANVIL_OP_REDUCE_FADD:
-            if (instr->num_operands == 1 && instr->result &&
-                anvil_sem_reduce_types(instr->op, instr->operands[0]->type, instr->result->type))
+            if (anvil_sem_reduce_types(instr->op, instr->operands[0]->type, instr->result->type))
                 return true;
             return anvil_format_failure(error, error_len, "function %s has a reduction of a vector it does not accept",
                                         func_name(func));
 
         case ANVIL_OP_FMA:
-            if (instr->num_operands == 3 && instr->result &&
-                anvil_sem_fma_types(instr->operands[0]->type, instr->operands[1]->type, instr->operands[2]->type, instr->result->type))
+            if (anvil_sem_fma_types(instr->operands[0]->type, instr->operands[1]->type, instr->operands[2]->type, instr->result->type))
                 return true;
             return anvil_format_failure(error, error_len, "function %s has an FMA whose operands are not one FP type",
                                         func_name(func));
 
         case ANVIL_OP_ACCUM_ZEXT:
         case ANVIL_OP_ACCUM_SEXT:
-            if (instr->num_operands == 2 && instr->result &&
-                anvil_sem_accumulate_types(instr->op, instr->operands[0]->type, instr->operands[1]->type, instr->result->type))
+            if (anvil_sem_accumulate_types(instr->op, instr->operands[0]->type, instr->operands[1]->type, instr->result->type))
                 return true;
             return anvil_format_failure(error, error_len, "function %s accumulates lanes that do not widen into its vector",
                                         func_name(func));
 
         case ANVIL_OP_SPLAT:
-            if (instr->num_operands == 1 && instr->result && instr->result->type->kind == ANVIL_TYPE_VECTOR &&
+            if (instr->result->type->kind == ANVIL_TYPE_VECTOR &&
                 anvil_types_equal(instr->operands[0]->type, instr->result->type->data.vector.element))
                 return true;
             return anvil_format_failure(error, error_len, "function %s has a splat whose scalar is not the vector's element",
