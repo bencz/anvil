@@ -84,6 +84,39 @@ typedef enum {
     ANVIL_CPU_ARM64_APPLE_M2,        /* Apple M2 */
     ANVIL_CPU_ARM64_APPLE_M3,        /* Apple M3 */
     ANVIL_CPU_ARM64_APPLE_M4,        /* Apple M4 */
+    ANVIL_CPU_ARM64_CORTEX_A510,     /* Cortex-A510 */
+    ANVIL_CPU_ARM64_CORTEX_A520,     /* Cortex-A520 */
+    ANVIL_CPU_ARM64_CORTEX_A710,     /* Cortex-A710 */
+    ANVIL_CPU_ARM64_CORTEX_A715,     /* Cortex-A715 */
+    ANVIL_CPU_ARM64_CORTEX_A720,     /* Cortex-A720 */
+    ANVIL_CPU_ARM64_CORTEX_A725,     /* Cortex-A725 */
+    ANVIL_CPU_ARM64_CORTEX_X3,       /* Cortex-X3 */
+    ANVIL_CPU_ARM64_CORTEX_X4,       /* Cortex-X4 */
+    ANVIL_CPU_ARM64_CORTEX_X925,     /* Cortex-X925 */
+    ANVIL_CPU_ARM64_NEOVERSE_N2,     /* Neoverse N2 */
+    ANVIL_CPU_ARM64_NEOVERSE_N3,     /* Neoverse N3 */
+    ANVIL_CPU_ARM64_NEOVERSE_V2,     /* Neoverse V2 */
+    ANVIL_CPU_ARM64_NEOVERSE_V3,     /* Neoverse V3 */
+    ANVIL_CPU_ARM64_AMPERE1,         /* AmpereOne */
+    ANVIL_CPU_ARM64_AMPERE1A,        /* AmpereOne A */
+    ANVIL_CPU_ARM64_AMPERE1B,        /* AmpereOne B */
+    ANVIL_CPU_ARM64_ORYON1,          /* Qualcomm Oryon */
+    ANVIL_CPU_ARM64_V8_1A,           /* Armv8.1-A level (LLVM's defaults, no cryptography) */
+    ANVIL_CPU_ARM64_V8_2A,           /* Armv8.2-A level */
+    ANVIL_CPU_ARM64_V8_3A,           /* Armv8.3-A level */
+    ANVIL_CPU_ARM64_V8_4A,           /* Armv8.4-A level */
+    ANVIL_CPU_ARM64_V8_5A,           /* Armv8.5-A level */
+    ANVIL_CPU_ARM64_V8_6A,           /* Armv8.6-A level */
+    ANVIL_CPU_ARM64_V8_7A,           /* Armv8.7-A level */
+    ANVIL_CPU_ARM64_V8_8A,           /* Armv8.8-A level */
+    ANVIL_CPU_ARM64_V8_9A,           /* Armv8.9-A level */
+    ANVIL_CPU_ARM64_V9A,             /* Armv9-A level */
+    ANVIL_CPU_ARM64_V9_1A,           /* Armv9.1-A level */
+    ANVIL_CPU_ARM64_V9_2A,           /* Armv9.2-A level */
+    ANVIL_CPU_ARM64_V9_3A,           /* Armv9.3-A level */
+    ANVIL_CPU_ARM64_V9_4A,           /* Armv9.4-A level */
+    ANVIL_CPU_ARM64_V9_5A,           /* Armv9.5-A level */
+    ANVIL_CPU_ARM64_V9_6A,           /* Armv9.6-A level */
     
     /* x86 models (4000-4499 range) */
     ANVIL_CPU_X86_I386 = 4000,       /* Intel 386 */
@@ -220,7 +253,25 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_ARM64_JSCVT       (1ULL << 13)  /* JavaScript conversion */
 #define ANVIL_FEATURE_ARM64_FCMA        (1ULL << 14)  /* Complex number multiply-add */
 #define ANVIL_FEATURE_ARM64_SME         (1ULL << 15)  /* Scalable Matrix Extension */
-/* Room for 48 more ARM64 features (bits 16-63) */
+#define ANVIL_FEATURE_ARM64_LSE2        (1ULL << 16)  /* LSE2: single-copy atomic 16-byte LDP/STP, unaligned atomicity */
+#define ANVIL_FEATURE_ARM64_RCPC2       (1ULL << 17)  /* LDAPUR/STLUR with immediate offsets */
+#define ANVIL_FEATURE_ARM64_RCPC3       (1ULL << 18)  /* LDAP1/STL1, LDIAPP/STILP */
+#define ANVIL_FEATURE_ARM64_SHA3        (1ULL << 19)  /* SHA-3 and SHA-512 (EOR3, RAX1, XAR, BCAX) */
+#define ANVIL_FEATURE_ARM64_SM4         (1ULL << 20)  /* SM3/SM4 */
+#define ANVIL_FEATURE_ARM64_FHM         (1ULL << 21)  /* FMLAL/FMLSL half-precision widening multiply-add */
+#define ANVIL_FEATURE_ARM64_SVE2P1      (1ULL << 22)  /* SVE2.1 */
+#define ANVIL_FEATURE_ARM64_SVE_BITPERM (1ULL << 23)  /* SVE BDEP/BEXT/BGRP */
+#define ANVIL_FEATURE_ARM64_SME2        (1ULL << 24)  /* SME2 */
+#define ANVIL_FEATURE_ARM64_FLAGM       (1ULL << 25)  /* CFINV, RMIF, SETF8/16 */
+#define ANVIL_FEATURE_ARM64_CSSC        (1ULL << 26)  /* scalar ABS, CNT, CTZ, SMAX/SMIN/UMAX/UMIN */
+#define ANVIL_FEATURE_ARM64_MOPS        (1ULL << 27)  /* CPYF, CPY and SET memory copy and set sequences */
+#define ANVIL_FEATURE_ARM64_FRINTTS     (1ULL << 28)  /* FRINT32/64 Z/X */
+#define ANVIL_FEATURE_ARM64_PAUTH       (1ULL << 29)  /* pointer authentication */
+#define ANVIL_FEATURE_ARM64_BTI         (1ULL << 30)  /* branch target identification */
+#define ANVIL_FEATURE_ARM64_LS64        (1ULL << 31)  /* LD64B/ST64B 64-byte loads and stores */
+#define ANVIL_FEATURE_ARM64_CPA         (1ULL << 32)  /* checked pointer arithmetic (ADDPT, MADDPT) */
+#define ANVIL_FEATURE_ARM64_RDM         (1ULL << 33)  /* SQRDMLAH/SQRDMLSH */
+/* Room for 30 more ARM64 features (bits 34-63) */
 
 /* ----------------------------------------------------------------------------
  * x86/x86-64 Features (bits 0-63, x86 namespace)

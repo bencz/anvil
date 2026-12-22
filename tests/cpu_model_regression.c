@@ -8,6 +8,7 @@
 #include "../src/backend/x86/x86_tuning.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures;
@@ -131,6 +132,45 @@ static void test_x86_sets(void)
     check(anvil_cpu_model_features(ANVIL_CPU_X86_64_ZEN5) == (zen4 | ANVIL_FEATURE_X86_AVXVNNI), "zen5 is zen4 and AVX-VNNI", NULL);
 }
 
+/* clang 23 --print-enabled-extensions for -mcpu=X / -march=X. */
+static void test_arm64_sets(void)
+{
+    const anvil_cpu_features_t v9_core = ANVIL_FEATURE_ARM64_NEON | ANVIL_FEATURE_ARM64_ATOMICS | ANVIL_FEATURE_ARM64_LSE2 | ANVIL_FEATURE_ARM64_RCPC |
+                                         ANVIL_FEATURE_ARM64_RCPC2 | ANVIL_FEATURE_ARM64_CRC32 | ANVIL_FEATURE_ARM64_DOTPROD | ANVIL_FEATURE_ARM64_I8MM |
+                                         ANVIL_FEATURE_ARM64_BF16 | ANVIL_FEATURE_ARM64_FP16 | ANVIL_FEATURE_ARM64_FHM | ANVIL_FEATURE_ARM64_SVE |
+                                         ANVIL_FEATURE_ARM64_SVE2 | ANVIL_FEATURE_ARM64_SVE_BITPERM | ANVIL_FEATURE_ARM64_FLAGM | ANVIL_FEATURE_ARM64_JSCVT |
+                                         ANVIL_FEATURE_ARM64_FCMA | ANVIL_FEATURE_ARM64_FRINTTS | ANVIL_FEATURE_ARM64_PAUTH | ANVIL_FEATURE_ARM64_BTI |
+                                         ANVIL_FEATURE_ARM64_RDM;
+    static const anvil_cpu_model_t v9_cores[] = {
+        ANVIL_CPU_ARM64_CORTEX_A510, ANVIL_CPU_ARM64_CORTEX_A520, ANVIL_CPU_ARM64_CORTEX_A710, ANVIL_CPU_ARM64_CORTEX_A715,
+        ANVIL_CPU_ARM64_CORTEX_A720, ANVIL_CPU_ARM64_CORTEX_A725, ANVIL_CPU_ARM64_CORTEX_X2,   ANVIL_CPU_ARM64_CORTEX_X3,
+        ANVIL_CPU_ARM64_CORTEX_X4,   ANVIL_CPU_ARM64_CORTEX_X925, ANVIL_CPU_ARM64_NEOVERSE_N2, ANVIL_CPU_ARM64_NEOVERSE_N3,
+        ANVIL_CPU_ARM64_NEOVERSE_V2,
+    };
+    for (size_t i = 0; i < sizeof v9_cores / sizeof v9_cores[0]; i++)
+        check(anvil_cpu_model_features(v9_cores[i]) == v9_core, "the Armv9.0 core set, no cryptography", anvil_cpu_model_name(v9_cores[i]));
+    check(anvil_cpu_model_features(ANVIL_CPU_ARM64_NEOVERSE_V3) == (v9_core | ANVIL_FEATURE_ARM64_LS64), "neoverse-v3", NULL);
+    check(!(anvil_cpu_model_features(ANVIL_CPU_ARM64_CORTEX_A76) & (ANVIL_FEATURE_ARM64_JSCVT | ANVIL_FEATURE_ARM64_FCMA)), "cortex-a76 is v8.2: no JSCVT/FCMA", NULL);
+    anvil_cpu_features_t v1 = anvil_cpu_model_features(ANVIL_CPU_ARM64_NEOVERSE_V1);
+    check(has(v1, ANVIL_FEATURE_ARM64_SVE | ANVIL_FEATURE_ARM64_JSCVT | ANVIL_FEATURE_ARM64_FCMA | ANVIL_FEATURE_ARM64_SHA3 | ANVIL_FEATURE_ARM64_SM4) &&
+              !(v1 & ANVIL_FEATURE_ARM64_SVE2),
+          "neoverse-v1", NULL);
+    anvil_cpu_features_t m1 = anvil_cpu_model_features(ANVIL_CPU_ARM64_APPLE_M1);
+    check(has(m1, ANVIL_FEATURE_ARM64_SHA3 | ANVIL_FEATURE_ARM64_FHM | ANVIL_FEATURE_ARM64_FRINTTS | ANVIL_FEATURE_ARM64_PAUTH | ANVIL_FEATURE_ARM64_LSE2) &&
+              !(m1 & (ANVIL_FEATURE_ARM64_BTI | ANVIL_FEATURE_ARM64_I8MM | ANVIL_FEATURE_ARM64_BF16)),
+          "apple-m1", NULL);
+    anvil_cpu_features_t m2 = m1 | ANVIL_FEATURE_ARM64_I8MM | ANVIL_FEATURE_ARM64_BF16 | ANVIL_FEATURE_ARM64_BTI;
+    check(anvil_cpu_model_features(ANVIL_CPU_ARM64_APPLE_M2) == m2 && anvil_cpu_model_features(ANVIL_CPU_ARM64_APPLE_M3) == m2, "apple-m2/m3", NULL);
+    check(anvil_cpu_model_features(ANVIL_CPU_ARM64_APPLE_M4) == (m2 | ANVIL_FEATURE_ARM64_SME | ANVIL_FEATURE_ARM64_SME2), "apple-m4: SME2, no SVE", NULL);
+    check(anvil_cpu_model_features(ANVIL_CPU_ARM64_AMPERE1) == m2, "ampere1", NULL);
+    check(anvil_cpu_model_features(ANVIL_CPU_ARM64_AMPERE1B) == (m2 | ANVIL_FEATURE_ARM64_SM4 | ANVIL_FEATURE_ARM64_CSSC), "ampere1b", NULL);
+    check(anvil_cpu_model_features(ANVIL_CPU_ARM64_ORYON1) == (m2 | ANVIL_FEATURE_ARM64_SM4), "oryon-1", NULL);
+    anvil_cpu_features_t v8_1 = anvil_cpu_model_features(ANVIL_CPU_ARM64_V8_1A);
+    check(v8_1 == (ANVIL_FEATURE_ARM64_NEON | ANVIL_FEATURE_ARM64_CRC32 | ANVIL_FEATURE_ARM64_ATOMICS | ANVIL_FEATURE_ARM64_RDM), "armv8.1-a", NULL);
+    check(!(anvil_cpu_model_features(ANVIL_CPU_ARM64_V9_6A) & (ANVIL_FEATURE_ARM64_AES | ANVIL_FEATURE_ARM64_SHA256)), "levels carry no cryptography", NULL);
+    check(has(anvil_cpu_model_features(ANVIL_CPU_ARM64_V9_4A), ANVIL_FEATURE_ARM64_SVE2P1 | ANVIL_FEATURE_ARM64_CSSC | ANVIL_FEATURE_ARM64_MOPS), "armv9.4-a", NULL);
+}
+
 static anvil_ctx_t *context(anvil_arch_t arch, anvil_cpu_model_t cpu)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -242,6 +282,60 @@ static void test_default_cpu_per_abi(void)
     anvil_ctx_destroy(ctx);
 }
 
+static void test_arm64_overrides(void)
+{
+    anvil_ctx_t *ctx = context(ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_GENERIC);
+    check(anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_ARM64_SVE2P1) == ANVIL_OK &&
+              has(anvil_ctx_get_cpu_features(ctx), ANVIL_FEATURE_ARM64_SVE2 | ANVIL_FEATURE_ARM64_SVE | ANVIL_FEATURE_ARM64_FP16),
+          "SVE2.1 brings SVE2, SVE and FP16", NULL);
+    check(anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_ARM64_RCPC3) == ANVIL_OK &&
+              has(anvil_ctx_get_cpu_features(ctx), ANVIL_FEATURE_ARM64_RCPC2 | ANVIL_FEATURE_ARM64_RCPC),
+          "RCPC3 brings RCPC2 and RCPC, a feature no model carries", NULL);
+    check(anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_ARM64_SVE) == ANVIL_OK &&
+              !(anvil_ctx_get_cpu_features(ctx) & (ANVIL_FEATURE_ARM64_SVE2 | ANVIL_FEATURE_ARM64_SVE2P1)),
+          "disabling SVE removes SVE2 and SVE2.1", NULL);
+    anvil_ctx_destroy(ctx);
+    ctx = context(ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_APPLE_M4);
+    check(anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_ARM64_SME) == ANVIL_OK && !anvil_ctx_has_feature(ctx, ANVIL_FEATURE_ARM64_SME2) &&
+              anvil_ctx_has_feature(ctx, ANVIL_FEATURE_ARM64_BF16),
+          "disabling SME removes SME2, keeps BF16", NULL);
+    anvil_ctx_destroy(ctx);
+}
+
+/* The module announces each extension the CPU has to the assembler. */
+static void test_arm64_directives(void)
+{
+    static const struct {
+        anvil_cpu_model_t model;
+        const char *present;
+        const char *absent;
+    } cases[] = {
+        { ANVIL_CPU_ARM64_GENERIC, NULL, "\t.arch_extension" },
+        { ANVIL_CPU_ARM64_NEOVERSE_N1, "\t.arch_extension lse\n", "\t.arch_extension sve" },
+        { ANVIL_CPU_ARM64_NEOVERSE_V2, "\t.arch_extension sve2-bitperm\n", "\t.arch_extension aes" },
+        { ANVIL_CPU_ARM64_APPLE_M4, "\t.arch_extension sme2\n", "\t.arch_extension sve\n" },
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        anvil_ctx_t *ctx = context(ANVIL_ARCH_ARM64, cases[i].model);
+        anvil_module_t *mod = anvil_module_create(ctx, "m");
+        anvil_type_t *type = anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false);
+        anvil_func_t *func = anvil_func_create(mod, "f", type, ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_build_ret_void(ctx);
+        char *text = NULL;
+        size_t len = 0;
+        const char *name = anvil_cpu_model_name(cases[i].model);
+        check(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "codegen", name);
+        if (text) {
+            check(!cases[i].present || strstr(text, cases[i].present), "extension announced", name);
+            check(!strstr(text, cases[i].absent), "no extension the CPU lacks", name);
+        }
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 static void test_x86_tuning(void)
 {
     static const struct {
@@ -280,7 +374,10 @@ int main(void)
     test_models();
     test_aliases();
     test_x86_sets();
+    test_arm64_sets();
     test_x86_overrides();
+    test_arm64_overrides();
+    test_arm64_directives();
     test_feature_names();
     test_cpu_by_name();
     test_default_cpu_per_abi();

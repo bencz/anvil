@@ -585,15 +585,36 @@ Gets the features for a specific CPU model (without context overrides).
 - `ANVIL_CPU_ZARCH_Z16` - z16
 
 #### ARM64
-- `ANVIL_CPU_ARM64_GENERIC` - Generic ARMv8-A
-- `ANVIL_CPU_ARM64_CORTEX_A53` - Cortex-A53
-- `ANVIL_CPU_ARM64_CORTEX_A72` - Cortex-A72
-- `ANVIL_CPU_ARM64_CORTEX_A76` - Cortex-A76
-- `ANVIL_CPU_ARM64_NEOVERSE_N1` - Neoverse N1
-- `ANVIL_CPU_ARM64_NEOVERSE_V1` - Neoverse V1
-- `ANVIL_CPU_ARM64_APPLE_M1` - Apple M1
-- `ANVIL_CPU_ARM64_APPLE_M2` - Apple M2
-- `ANVIL_CPU_ARM64_APPLE_M3` - Apple M3
+
+Feature sets follow clang 23 (`clang --target=aarch64-linux-gnu -mcpu=X
+--print-enabled-extensions`; `-march=X` for the architecture levels),
+restricted to the bits ANVIL defines. Darwin starts at `apple-m1`.
+
+| Name | Enum | Features |
+|---|---|---|
+| `generic` | `ANVIL_CPU_ARM64_GENERIC` | SIMD (Armv8.0-A) |
+| `cortex-a53`, `cortex-a57`, `cortex-a72`, `cortex-a73` | `_CORTEX_A53` ... | SIMD, CRC, AES, SHA1, SHA2 |
+| `cortex-a55`, `cortex-a75`, `cortex-a76`, `cortex-a77`, `cortex-a78`, `cortex-x1`, `neoverse-n1` | `_CORTEX_A55` ... `_NEOVERSE_N1` | the above + LSE, RCPC, FP16, DOTPROD, RDM (Armv8.2-A cores) |
+| `neoverse-v1` | `ANVIL_CPU_ARM64_NEOVERSE_V1` | neoverse-n1 + LSE2, RCPC2, FLAGM, JSCVT, FCMA, PAUTH, FHM, SHA3, SM4, BF16, I8MM, SVE |
+| `cortex-a510`, `-a520`, `-a710`, `-a715`, `-a720`, `-a725`, `cortex-x2`, `-x3`, `-x4`, `-x925`, `neoverse-n2`, `-n3`, `-v2` | `_CORTEX_A510` ... `_NEOVERSE_V2` | the Armv9.0 core set: LSE, LSE2, RCPC, RCPC2, CRC, DOTPROD, I8MM, BF16, FP16, FHM, SVE, SVE2, SVE2-BitPerm, FLAGM, JSCVT, FCMA, FRINTTS, PAUTH, BTI, RDM (cryptography is optional on these cores; LLVM leaves it off) |
+| `neoverse-v3` | `ANVIL_CPU_ARM64_NEOVERSE_V3` | the Armv9.0 core set + LS64 |
+| `apple-m1` | `ANVIL_CPU_ARM64_APPLE_M1` | neoverse-n1 + LSE2, RCPC2, FLAGM, JSCVT, FCMA, PAUTH, FRINTTS, FHM, SHA3 |
+| `apple-m2`, `apple-m3`, `ampere1` | `_APPLE_M2`, `_APPLE_M3`, `_AMPERE1` | apple-m1 + I8MM, BF16, BTI |
+| `apple-m4` | `ANVIL_CPU_ARM64_APPLE_M4` | apple-m3 + SME, SME2 (no SVE) |
+| `ampere1a`, `oryon-1` | `_AMPERE1A`, `_ORYON1` | ampere1 + SM4 |
+| `ampere1b` | `ANVIL_CPU_ARM64_AMPERE1B` | ampere1a + CSSC |
+| `armv8.1-a`, `armv8.2-a` | `_V8_1A`, `_V8_2A` | SIMD, CRC, LSE, RDM (no cryptography in any level) |
+| `armv8.3-a` | `ANVIL_CPU_ARM64_V8_3A` | + RCPC, JSCVT, FCMA, PAUTH |
+| `armv8.4-a` | `ANVIL_CPU_ARM64_V8_4A` | + DOTPROD, LSE2, RCPC2, FLAGM |
+| `armv8.5-a` | `ANVIL_CPU_ARM64_V8_5A` | + FRINTTS, BTI |
+| `armv8.6-a`, `armv8.7-a` | `_V8_6A`, `_V8_7A` | + BF16, I8MM |
+| `armv8.8-a` | `ANVIL_CPU_ARM64_V8_8A` | + MOPS |
+| `armv8.9-a` | `ANVIL_CPU_ARM64_V8_9A` | + CSSC |
+| `armv9-a` | `ANVIL_CPU_ARM64_V9A` | armv8.5-a + FP16, SVE, SVE2 |
+| `armv9.1-a`, `armv9.2-a` | `_V9_1A`, `_V9_2A` | + BF16, I8MM |
+| `armv9.3-a` | `ANVIL_CPU_ARM64_V9_3A` | + MOPS |
+| `armv9.4-a` | `ANVIL_CPU_ARM64_V9_4A` | + SVE2.1, CSSC |
+| `armv9.5-a`, `armv9.6-a` | `_V9_5A`, `_V9_6A` | + CPA |
 
 #### x86 and x86-64
 
@@ -652,12 +673,40 @@ The i386 models are `i386`, `i486`, `pentium`, `pentium-mmx`, `pentium-pro`,
 - `ANVIL_FEATURE_ZARCH_NNPA` - Neural Network Processing Assist
 
 #### ARM64 Features
-- `ANVIL_FEATURE_ARM64_NEON` - NEON SIMD
-- `ANVIL_FEATURE_ARM64_SVE` - Scalable Vector Extension
-- `ANVIL_FEATURE_ARM64_SVE2` - SVE2
-- `ANVIL_FEATURE_ARM64_ATOMICS` - LSE atomics
-- `ANVIL_FEATURE_ARM64_DOTPROD` - Dot product instructions
-- `ANVIL_FEATURE_ARM64_BF16` - BFloat16
+
+The module header announces each feature with an assembler extension name
+(`.arch_extension NAME` after `.arch armv8-a`), as clang's assembler needs
+before it takes the extension's instructions; the names are those clang
+and GNU as share.
+
+| Feature | Name | Needs | `.arch_extension` | Read by |
+|---|---|---|---|---|
+| `ANVIL_FEATURE_ARM64_NEON` | `simd` | | (in the base) | vector lowering (`arm64_vector.c`) |
+| `ANVIL_FEATURE_ARM64_CRC32` | `crc` | | `crc` | planned (V13) |
+| `ANVIL_FEATURE_ARM64_AES`, `_SHA1` | `aes`, `sha1` | simd | `aes`, - | planned (V13) |
+| `ANVIL_FEATURE_ARM64_SHA256` | `sha2` | sha1 | `sha2` | planned (V13) |
+| `ANVIL_FEATURE_ARM64_SHA3` | `sha3` | sha2 | `sha3` | planned (V13; EOR3/BCAX are three-input logic) |
+| `ANVIL_FEATURE_ARM64_SM4` | `sm4` | simd | `sm4` | planned (V13) |
+| `ANVIL_FEATURE_ARM64_ATOMICS` | `lse` | | `lse` | planned (LSE atomics) |
+| `ANVIL_FEATURE_ARM64_LSE2` | `lse2` | | - | planned: 16-byte atomic LDP/STP |
+| `ANVIL_FEATURE_ARM64_RCPC` | `rcpc` | | `rcpc` | planned (`ldapr` acquire loads) |
+| `ANVIL_FEATURE_ARM64_RCPC2`, `_RCPC3` | `rcpc2`, `rcpc3` | rcpc, rcpc2 | -, `rcpc3` | planned: acquire/release with offsets |
+| `ANVIL_FEATURE_ARM64_RDM` | `rdm` | simd | `rdma` | planned (V10 rounding multiply-accumulate) |
+| `ANVIL_FEATURE_ARM64_FP16` | `fp16` | | `fp16` | planned (half-precision lanes) |
+| `ANVIL_FEATURE_ARM64_FHM` | `fp16fml` | fp16, simd | `fp16fml` | planned (half-precision widening sums) |
+| `ANVIL_FEATURE_ARM64_DOTPROD` | `dotprod` | simd | `dotprod` | planned (V10 narrow dot products) |
+| `ANVIL_FEATURE_ARM64_I8MM`, `_BF16` | `i8mm`, `bf16` | simd | `i8mm`, `bf16` | planned (V10 dot products) |
+| `ANVIL_FEATURE_ARM64_JSCVT`, `_FCMA` | `jscvt`, `fcma` | FCMA: simd | - | (no reader; no shared assembler name) |
+| `ANVIL_FEATURE_ARM64_FLAGM` | `flagm` | | `flagm` | planned (V12 flag manipulation) |
+| `ANVIL_FEATURE_ARM64_FRINTTS` | `frintts` | | - | planned (FP to integer conversions) |
+| `ANVIL_FEATURE_ARM64_PAUTH`, `_BTI` | `pauth`, `bti` | | `pauth`, - | planned (branch protection at function entries) |
+| `ANVIL_FEATURE_ARM64_CSSC` | `cssc` | | `cssc` | planned (V12 scalar abs/min/max/cnt/ctz) |
+| `ANVIL_FEATURE_ARM64_MOPS` | `mops` | | `mops` | planned (memory copy and set) |
+| `ANVIL_FEATURE_ARM64_LS64` | `ls64` | | `ls64` | (no reader) |
+| `ANVIL_FEATURE_ARM64_CPA` | `cpa` | | `cpa` | (no reader) |
+| `ANVIL_FEATURE_ARM64_SVE` | `sve` | fp16 | `sve` | planned (V14) |
+| `ANVIL_FEATURE_ARM64_SVE2`, `_SVE2P1`, `_SVE_BITPERM` | `sve2`, `sve2p1`, `sve2-bitperm` | sve, sve2, sve2 | `sve2`, `sve2p1`, `sve2-bitperm` | planned (V14) |
+| `ANVIL_FEATURE_ARM64_SME`, `_SME2` | `sme`, `sme2` | bf16 and fp16, sme | `sme`, `sme2` | (no reader) |
 
 #### x86/x86-64 Features
 
