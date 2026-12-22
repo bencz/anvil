@@ -72,6 +72,13 @@ anvil_mir_cond_t anvil_mir_cond_nonzero(void)
     return cond;
 }
 
+anvil_mir_cond_t anvil_mir_cond_of_compare(anvil_mir_opcode_t op)
+{
+    anvil_mir_cond_t cond = anvil_mir_cond_nonzero();
+    anvil_mir_cond_of(op, 0, &cond);
+    return cond;
+}
+
 uint8_t anvil_mir_cond_all(anvil_mir_order_t order)
 {
     return order == ANVIL_MIR_ORDER_FP ? MIR_LT | MIR_GT | MIR_EQ | MIR_UN : MIR_LT | MIR_GT | MIR_EQ;

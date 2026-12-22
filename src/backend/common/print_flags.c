@@ -1,5 +1,4 @@
 #include "print_flags.h"
-#include "mir_isel.h"
 
 #include <string.h>
 

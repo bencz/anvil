@@ -463,6 +463,7 @@ void anvil_mir_isel_carry_took_chained(anvil_mir_isel_carry_state_t *state);
 /* Whether instruction `index` prints as part of the chain being printed
  * (another fold must not take it). */
 bool anvil_mir_isel_carry_claims(const anvil_mir_isel_carry_state_t *state, size_t index);
+
 /* -(a cmp b): the integer compare at `index`, of general registers, read
  * only by the ZEXT right after it, read only by the NEG after that
  * (*extension, *negate).  A target whose instruction writes all ones where

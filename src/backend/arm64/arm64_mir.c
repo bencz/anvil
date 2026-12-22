@@ -1367,9 +1367,7 @@ static const anvil_mir_cond_table_t conditions = {condition_codes, sizeof(condit
 /* The code of an integer compare's condition. */
 static const char *mir_cmp_cond(anvil_mir_opcode_t op)
 {
-    anvil_mir_cond_t cond = anvil_mir_cond_nonzero();
-    anvil_mir_cond_of(op, 0, &cond);
-    const anvil_mir_cond_code_t *code = anvil_mir_cond_code(&conditions, cond);
+    const anvil_mir_cond_code_t *code = anvil_mir_cond_code(&conditions, anvil_mir_cond_of_compare(op));
     return code ? code->name : "ne";
 }
 
@@ -1951,13 +1949,14 @@ static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const an
 static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info);
 
 /* Whether instruction `index` prints as part of another (a folded shift,
- * extension, product or bitfield, cinc, csetm, a select's arm, an access's
- * writeback), or of a carry chain as well (mir_claimed: every fold asks it
- * before taking an instruction). */
+ * extension, product or bitfield, cinc, csetm, a select's arm, an AND's
+ * test, an access's writeback), or of a carry chain as well (mir_claimed:
+ * every fold asks it before taking an instruction). */
 static bool mir_folded(const arm64_mir_emit_t *emit, size_t index)
 {
     return index == emit->shift_target || index == emit->madd_target || index == emit->field_target || index == emit->cinc_at ||
-           index == emit->csetm_at || index == emit->arm_at || (emit->skip && emit->skip[index]);
+           index == emit->csetm_at || index == emit->arm_at || index == emit->test_at || index == emit->bit_test_at ||
+           (emit->skip && emit->skip[index]);
 }
 
 static bool mir_claimed(const arm64_mir_emit_t *emit, size_t index)
@@ -2094,7 +2093,7 @@ static bool mir_and_test(arm64_mir_emit_t *emit, size_t instr_index, anvil_mir_v
     if (emit->bit_test_at != SIZE_MAX || emit->test_at != SIZE_MAX)
         return false;
     size_t reader = anvil_mir_isel_and_test(emit->mir, &emit->isel, instr_index, mir_keeps_flags, NULL, &mask);
-    if (reader == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, reader, &next))
+    if (reader == SIZE_MAX || mir_claimed(emit, reader) || !anvil_mir_get_instr_info(emit->mir, reader, &next))
         return false;
     uint64_t bits = width == 32 ? (uint64_t)(uint32_t)mask : (uint64_t)mask;
     if (bits && !(bits & (bits - 1)) && anvil_mir_isel_feeds_next_branch(&emit->isel, reader, &next)) {

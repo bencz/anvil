@@ -993,13 +993,6 @@ static void fuse(x86_gas_t *gas, size_t index, anvil_mir_cond_t cond)
         emit_setcc(gas, index, cond, x86_gas_gpr(phys, 1), x86_gas_gpr(phys, 4));
 }
 
-static anvil_mir_cond_t opcode_condition(anvil_mir_opcode_t op)
-{
-    anvil_mir_cond_t cond = anvil_mir_cond_nonzero();
-    anvil_mir_cond_of(op, 0, &cond);
-    return cond;
-}
-
 /* Whether the condition of `op` reads CF together with ZF (a, be).  Intel
  * cores rename CF apart from the other flags, so a cmov or set of these
  * takes a micro-op more than one of b or ae, which read CF alone. */
@@ -1114,7 +1107,7 @@ static void emit_carry_flags(x86_gas_t *gas, size_t index, const anvil_mir_instr
     if (gas->failed || compare.op == ANVIL_MIR_OP_CMP_ULT)
         return;
     anvil_mir_isel_carry_drop(&gas->carry);
-    emit_setcc(gas, index, opcode_condition(compare.op), x86_gas_gpr(dst_phys, 1), x86_gas_gpr(dst_phys, 4));
+    emit_setcc(gas, index, anvil_mir_cond_of_compare(compare.op), x86_gas_gpr(dst_phys, 1), x86_gas_gpr(dst_phys, 4));
 }
 
 void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
@@ -1122,7 +1115,7 @@ void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t
     if (index == gas->test_at) {
         /* The test before it set the flags. */
         gas->test_at = SIZE_MAX;
-        fuse(gas, index, opcode_condition(info->op));
+        fuse(gas, index, anvil_mir_cond_of_compare(info->op));
         return;
     }
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(gas->mir, index, 0), rhs = anvil_mir_get_instr_use(gas->mir, index, 1);
@@ -1164,12 +1157,12 @@ void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t
     if (!integer_compare(gas, index, lhs_info, fuses, &compare.op) || fuses) {
         /* Consumed only by the branch or select right after it: the flags. */
         if (!gas->failed)
-            fuse(gas, index, opcode_condition(compare.op));
+            fuse(gas, index, anvil_mir_cond_of_compare(compare.op));
         return;
     }
     if (gas->failed)
         return;
-    emit_setcc(gas, index, opcode_condition(compare.op), dst8, dst32);
+    emit_setcc(gas, index, anvil_mir_cond_of_compare(compare.op), dst8, dst32);
 }
 
 /* The instruction a load folded into: its other operand first, then the

@@ -730,7 +730,7 @@ static const char *last_before(const char *text, const char *end, const char *ne
  * the flags the select or branch reads are a test's or compare's printed
  * after the negation (x86 neg, SystemZ load complement), which writes them
  * too; the mask is a test only where nothing between writes them. */
-static void test_bit_test_flags_reach(void)
+static void test_bit_test_flags_kept(void)
 {
     static const struct {
         anvil_arch_t arch;
@@ -2980,7 +2980,7 @@ int main(void)
     test_condition_add();
     test_record_of_narrow_and();
     test_bit_branch();
-    test_bit_test_flags_reach();
+    test_bit_test_flags_kept();
     test_early_return_before_frame();
     test_systemz_compare_value();
     test_systemz_compare_select();

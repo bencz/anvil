@@ -49,6 +49,9 @@ bool anvil_mir_cond_of_instr(const anvil_mir_func_t *mir, size_t index, const an
 /* The condition != 0 of a boolean or integer in a register, as a compare
  * with zero leaves it. */
 anvil_mir_cond_t anvil_mir_cond_nonzero(void);
+/* The condition of the integer compare `op` (anvil_mir_cond_of), != 0 for
+ * any other opcode. */
+anvil_mir_cond_t anvil_mir_cond_of_compare(anvil_mir_opcode_t op);
 /* Every outcome of `order`. */
 uint8_t anvil_mir_cond_all(anvil_mir_order_t order);
 anvil_mir_cond_t anvil_mir_cond_inverse(anvil_mir_cond_t cond);

@@ -1685,7 +1685,6 @@ bool anvil_mir_isel_carry_claims(const anvil_mir_isel_carry_state_t *state, size
                              index == state->carry.chained);
 }
 
-
 bool anvil_mir_isel_condition_mask(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t *extension, size_t *negate)
 {
     anvil_mir_instr_info_t widen, neg;
