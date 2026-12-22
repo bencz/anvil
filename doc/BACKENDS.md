@@ -132,7 +132,29 @@ the high word's select, read by nothing, goes.  A product of two registers read 
 another value, shortly after is one multiply-add where the target has it
 (`anvil_mir_isel_multiply_add`; ARM64 `madd`/`msub`, PowerPC `maddld` with
 `ANVIL_FEATURE_PPC_ISA300`, which has no subtracting form; one product pending
-at a time); x86 and SystemZ have no integer multiply-add.  The printers also
+at a time); x86 and SystemZ have no integer multiply-add.  An add whose
+unsigned overflow (`s u< a`, the instruction after it) is extended, added to
+x and the sum added to y, or a subtract whose borrow (`a u< b` or `b u> a`,
+the instruction before it) is subtracted the same way, all consecutive, is
+one carry chain (`anvil_mir_isel_carry_chain`): the add or subtract sets the
+carry and x + carry + y is one add with carry, on values as wide as the
+registers: x86 `add`/`sub`/`neg` then `adc`/`sbb` (an immediate x as the
+`mov` of one, and 0 - y - borrow as `adc $0; neg`), PowerPC `addc`/`addic`/
+`subfc`/`subfic` then `adde`/`subfe`, `addze`/`addme` (y = 0 or -1) and
+`subfze` (x = 0; another immediate x goes into r0 by `li`), ARM64 `adds`/`subs` then `adc`/`sbc` (after `subs` the
+carry flag is the absence of a borrow, which `sbc` reads; a constant c
+added is `subs` of -c, whose carry is the same), and z/Architecture's
+logical adds and subtracts (`ALR`/`SLR`, their G, K and storage forms; not
+`AHI`, whose condition code tells no carry) then `ALCR`/`SLBR`; on ARM64
+and SystemZ x is in a register, and the step reads no folded product
+or shift on any target.  S/390 has
+no add with carry before z/Architecture (`ALCR` and `SLBR` came with it and
+the CPU models stop at G6), so its pairs keep the compare.  A load the
+chained add reads stays a load (`anvil_mir_isel_load_operand`).  ARM64
+spells an extension of an 8-, 16- or 32-bit value read by an add, or as a
+subtract's right operand, as that instruction's extended register operand
+(`add x0, x0, w1, sxtw`; `uxtb`, `uxth`, `uxtw`, `sxtb`, `sxth`), and
+branches on `x < 0` and `x >= 0` by the sign bit (`tbnz`/`tbz` #31 or #63).  The printers also
 branch on the condition flags when a compare's only use is the following
 `BR_COND`, select on them when it is the following `SELECT` (x86 `cmov`, ARM64
 `csel`, PowerPC `isel`, SystemZ `LOCGR` under the compare's mask, or, where
@@ -256,10 +278,16 @@ so its hash order never reaches the output.
 
 **64-bit integers on 32-bit targets.** `src/backend/common/wide_mir.c` legalizes
 64-bit operations into pairs of 32-bit virtual registers with target-independent
-MachineIR (carries through unsigned compares, constant shifts inline; a sum's
-high halves add first, so that its carry's compare, extension and add are
-consecutive and print as one add with carry where the target has it: x86
-`adc`, whose compare the printer drops after the low halves' `add`).  A target
+MachineIR (carries through unsigned compares, constant shifts inline).  A sum
+or difference (`anvil_wide_add_sub`) is the low halves' operation with the
+compare its carry or borrow answers (a borrow's compare first, so that the
+minuend may end at the subtract), then that compare's extension, its add
+(subtract) to the high word and the other high word's, consecutive: the
+printers spell them as one add (subtract) setting the carry and one add
+(subtract) with carry (`anvil_mir_isel_carry_chain`, above).  A high half
+the operands' origins show to be zero is not added, and a negation is 0 - a
+through the same rule, its borrow `a.lo u> 0` with the constant on the
+right: i386 `negl; adcl $0; negl`, PPC32 `subfic; subfze`.  A target
 supplies one hook, `anvil_wide_target_t.call_helper`, to call the run-time
 helpers (multiply, divide, variable shifts, floating conversions) in its
 calling convention, and its ABI's helper names (`anvil_runtime_helpers_t`,

@@ -120,6 +120,12 @@ typedef struct {
      * carry, which the add at carry_add_at adds (ALCR); SIZE_MAX: none. */
     size_t carry_add_at;
     anvil_mir_vreg_t carry_other;
+    /* An add or subtract whose carry (no borrow) the add (subtract) at
+     * carry.step reads (anvil_mir_isel_carry_chain): ALCR or SLBR there,
+     * and the chained add or subtract at carry_chained printed with it;
+     * carry.step SIZE_MAX: none. */
+    anvil_mir_isel_carry_t carry;
+    size_t carry_chained;
     bool load_is_lhs;
     bool load_long;
     char load_address[64];

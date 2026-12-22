@@ -102,6 +102,11 @@ bool anvil_wide_constant(anvil_mir_func_t *mir, int64_t value, bool is_unsigned,
 bool anvil_wide_binary(anvil_mir_func_t *mir, const anvil_wide_target_t *target, anvil_op_t op,
                        anvil_wide_pair_t a, anvil_wide_pair_t b, bool is_unsigned, anvil_wide_pair_t *out);
 
+/* a + b or (`subtract`) a - b, a high half that the operands' origins
+ * show to be zero not added. */
+bool anvil_wide_add_sub(anvil_mir_func_t *mir, bool subtract, anvil_wide_pair_t a, anvil_wide_origin_t a_origin, anvil_wide_pair_t b,
+                        anvil_wide_origin_t b_origin, bool is_unsigned, anvil_wide_pair_t *out);
+
 /* a * b without a run-time call where the target computes the high word of
  * a word product (`multiply_high`: ANVIL_OP_UMULH and ANVIL_OP_SMULH priced
  * as scalars): lo = a.lo * b.lo, hi = umulh(a.lo, b.lo) + a.lo * b.hi +

@@ -42,17 +42,19 @@ typedef struct {
     anvil_mir_layout_t layout; /* blocks printed, and where branches land */
     anvil_mir_block_t block;   /* being emitted (blocks print in order) */
     const char *fused_jcc;     /* set by a compare folded into the next BR_COND or SELECT */
-    /* x + (a u< b): the extension at adc_skip prints nothing, the add at
-     * adc_at is adc $0 on the compare's carry (SIZE_MAX: none). */
-    size_t adc_skip, adc_at;
-    /* The last ADD printed as add (not lea): its carry is its unsigned
-     * overflow, which a compare of its result with an operand right after
-     * reads without a cmp of its own (SIZE_MAX: none). */
+    /* x + (a u< b), x - (a u< b) (anvil_mir_isel_carry_t): the extension
+     * prints nothing, the step is adc $0 (sbb $0) on the compare's carry,
+     * or adc y (sbb y) into the chained instruction's register, which then
+     * prints nothing (adc_chained, SIZE_MAX: none pending). */
+    anvil_mir_isel_carry_t adc;
+    size_t adc_chained;
+    /* The last ADD or SUB printed as add or sub (not lea): its carry
+     * (borrow), which the compare of its chain reads without a cmp of its
+     * own (SIZE_MAX: none). */
     size_t carry_from;
     /* x & c read only by `== 0` / `!= 0` feeding the branch: printed as
      * test, the compare at test_at prints nothing (SIZE_MAX: none). */
     size_t test_at;
-    anvil_mir_vreg_t adc_other;
     anvil_print_flags_t flags; /* what the flags tell */
     /* A load folded into a later instruction as its memory operand: that
      * instruction's index and the address. */

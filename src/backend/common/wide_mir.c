@@ -48,22 +48,45 @@ bool anvil_wide_constant(anvil_mir_func_t *mir, int64_t value, bool is_unsigned,
            anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, out->lo, (int32_t)(uint32_t)bits);
 }
 
-/* lo = a.lo +/- b.lo; hi = a.hi +/- b.hi +/- carry, the carry (borrow)
- * being the unsigned overflow of the low halves.  The high halves' sum
- * comes first, so that the carry's compare, its extension and the add
- * reading it are consecutive (anvil_mir_isel_condition_add: one add with
- * carry where the target has it). */
-static bool add_sub(anvil_mir_func_t *mir, bool subtract, anvil_wide_pair_t a, anvil_wide_pair_t b, anvil_wide_pair_t *out)
+/* lo = a.lo +/- b.lo; hi = (a.hi +/- carry) +/- b.hi, the carry (borrow)
+ * being the unsigned overflow of the low halves: the low halves' operation
+ * and the compare its carry answers (a borrow's compare first), the
+ * compare's extension, its add or subtract and then b.hi's, consecutive
+ * (anvil_mir_isel_carry_chain: an add with carry where the target has it).
+ * An add's carry is lo u< b.lo and a borrow's compare comes before the
+ * subtract, so that a.lo (an accumulator) ends at the operation and lo can
+ * take its register; the borrow is a.lo u< b.lo, or b.lo u> a.lo for a
+ * constant minuend (`constant_minuend`: a negation), which then sits where
+ * immediates go.  b.hi is not added when b was zero-extended; an add takes
+ * that operand as b. */
+static bool add_sub(anvil_mir_func_t *mir, bool subtract, anvil_wide_pair_t a, anvil_wide_origin_t a_origin, anvil_wide_pair_t b,
+                    anvil_wide_origin_t b_origin, bool constant_minuend, bool is_unsigned, anvil_wide_pair_t *out)
 {
+    if (!subtract && a_origin == ANVIL_WIDE_ZEXT && b_origin != ANVIL_WIDE_ZEXT) {
+        anvil_wide_pair_t swap = a;
+        a = b;
+        b = swap;
+        b_origin = a_origin;
+    }
+    if (!anvil_wide_new(mir, is_unsigned, out))
+        return false;
     anvil_mir_vreg_t carry = boolean(mir);
     anvil_mir_vreg_t carry_word = word(mir, false);
-    anvil_mir_vreg_t partial = word(mir, false);
     anvil_mir_opcode_t op = subtract ? ANVIL_MIR_OP_SUB : ANVIL_MIR_OP_ADD;
-    if (!op2(mir, op, partial, a.hi, b.hi) || !op2(mir, op, out->lo, a.lo, b.lo))
+    bool borrow_ok = !subtract || (constant_minuend ? op2(mir, ANVIL_MIR_OP_CMP_UGT, carry, b.lo, a.lo) : op2(mir, ANVIL_MIR_OP_CMP_ULT, carry, a.lo, b.lo));
+    bool low_ok = borrow_ok && op2(mir, op, out->lo, a.lo, b.lo) && (subtract || op2(mir, ANVIL_MIR_OP_CMP_ULT, carry, out->lo, b.lo));
+    if (!low_ok || !op1(mir, ANVIL_MIR_OP_ZEXT, carry_word, carry))
         return false;
-    bool carry_ok = subtract ? op2(mir, ANVIL_MIR_OP_CMP_ULT, carry, a.lo, b.lo)
-                             : op2(mir, ANVIL_MIR_OP_CMP_ULT, carry, out->lo, a.lo);
-    return carry_ok && op1(mir, ANVIL_MIR_OP_ZEXT, carry_word, carry) && op2(mir, op, out->hi, partial, carry_word);
+    if (b_origin == ANVIL_WIDE_ZEXT)
+        return op2(mir, op, out->hi, a.hi, carry_word);
+    anvil_mir_vreg_t partial = word(mir, false);
+    return op2(mir, op, partial, a.hi, carry_word) && op2(mir, op, out->hi, partial, b.hi);
+}
+
+bool anvil_wide_add_sub(anvil_mir_func_t *mir, bool subtract, anvil_wide_pair_t a, anvil_wide_origin_t a_origin, anvil_wide_pair_t b,
+                        anvil_wide_origin_t b_origin, bool is_unsigned, anvil_wide_pair_t *out)
+{
+    return add_sub(mir, subtract, a, a_origin, b, b_origin, false, is_unsigned, out);
 }
 
 static const char *binary_helper(const anvil_runtime_helpers_t *helpers, anvil_op_t op)
@@ -81,13 +104,11 @@ static const char *binary_helper(const anvil_runtime_helpers_t *helpers, anvil_o
 bool anvil_wide_binary(anvil_mir_func_t *mir, const anvil_wide_target_t *target, anvil_op_t op,
                        anvil_wide_pair_t a, anvil_wide_pair_t b, bool is_unsigned, anvil_wide_pair_t *out)
 {
+    if (op == ANVIL_OP_ADD || op == ANVIL_OP_SUB)
+        return anvil_wide_add_sub(mir, op == ANVIL_OP_SUB, a, ANVIL_WIDE_FULL, b, ANVIL_WIDE_FULL, is_unsigned, out);
     if (!anvil_wide_new(mir, is_unsigned, out))
         return false;
     switch (op) {
-    case ANVIL_OP_ADD:
-        return add_sub(mir, false, a, b, out);
-    case ANVIL_OP_SUB:
-        return add_sub(mir, true, a, b, out);
     case ANVIL_OP_AND:
     case ANVIL_OP_OR:
     case ANVIL_OP_XOR: {
@@ -195,8 +216,8 @@ bool anvil_wide_shift(anvil_mir_func_t *mir, const anvil_wide_target_t *target, 
 bool anvil_wide_neg(anvil_mir_func_t *mir, anvil_wide_pair_t a, bool is_unsigned, anvil_wide_pair_t *out)
 {
     anvil_wide_pair_t zero;
-    return anvil_wide_constant(mir, 0, is_unsigned, &zero) && anvil_wide_new(mir, is_unsigned, out) &&
-           add_sub(mir, true, zero, a, out);
+    return anvil_wide_constant(mir, 0, is_unsigned, &zero) &&
+           add_sub(mir, true, zero, ANVIL_WIDE_ZEXT, a, ANVIL_WIDE_FULL, true, is_unsigned, out);
 }
 
 bool anvil_wide_not(anvil_mir_func_t *mir, anvil_wide_pair_t a, bool is_unsigned, anvil_wide_pair_t *out)

@@ -72,6 +72,13 @@ typedef struct {
      * its factors and the add's other operand. */
     size_t madd_target;
     anvil_mir_vreg_t madd_factors[2], madd_addend;
+    /* A carry chain whose add or subtract printed as addc, subfc or addic
+     * (CA its carry, or for a subtract 1 when nothing is borrowed): the
+     * compare and its extension print nothing, the step reads CA
+     * (carry.step SIZE_MAX: none pending); carry_chained, the chained
+     * instruction the step printed (SIZE_MAX: none). */
+    anvil_mir_isel_carry_t carry;
+    size_t carry_chained;
     /* Set by a compare folded into the next SELECT (isel): the CR0 bit
      * (LT 0, GT 1, EQ 2) and whether the condition is its negation. */
     int fused_select_bit;

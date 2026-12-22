@@ -844,11 +844,14 @@ size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_
     bool commutes = anvil_mir_op_commutes(next.op);
     if (lhs == rhs || (rhs != load.def && !(commutes && lhs == load.def)))
         return SIZE_MAX;
-    /* The add of x + (a cmp b) prints from the compare's flags (x86 adc,
-     * SystemZ ALCR), reading x from its register. */
+    /* The add of x + (a cmp b) prints from the compare's flags (an add
+     * with carry), reading x from its register; so may the add or subtract
+     * chained to it (anvil_mir_isel_carry_chain), reading y. */
     size_t extension, add;
     anvil_mir_vreg_t addend;
     if (next.op == ANVIL_MIR_OP_ADD && reader >= 2 && anvil_mir_isel_condition_add(mir, facts, reader - 2, &extension, &add, &addend) && add == reader)
+        return SIZE_MAX;
+    if (anvil_mir_isel_carry_chained_at(mir, facts, reader))
         return SIZE_MAX;
     *other = rhs == load.def ? lhs : rhs;
     int dst = fold_phys(mir, next.def), keep = fold_phys(mir, *other);
@@ -1197,30 +1200,113 @@ bool anvil_mir_isel_frameless_prefix(const anvil_mir_func_t *mir, const anvil_mi
     return true;
 }
 
-bool anvil_mir_isel_condition_add(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t *extension, size_t *add,
-                                  anvil_mir_vreg_t *other)
+/* x + (a cmp b), or with `subtract` x - (a cmp b): the compare at `index`,
+ * its extension at `widen_at` (right after it, or after the subtract whose
+ * borrow it is) and the add or subtract right after that, each the only
+ * reader of the one before (the subtract reading the extension on its
+ * right). */
+static bool condition_step(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t widen_at, bool subtract,
+                           anvil_mir_vreg_t *other)
 {
     anvil_mir_instr_info_t compare, widen, sum;
+    anvil_mir_opcode_t op = subtract ? ANVIL_MIR_OP_SUB : ANVIL_MIR_OP_ADD;
     if (!anvil_mir_get_instr_info(mir, index, &compare) || !anvil_mir_isel_is_compare(compare.op) || compare.op == ANVIL_MIR_OP_FCMP ||
         compare.op == ANVIL_MIR_OP_CMP || compare.def == ANVIL_MIR_NO_VREG || compare.def >= facts->num_vregs || facts->use_count[compare.def] != 1 ||
-        !anvil_mir_get_instr_info(mir, index + 1, &widen) || widen.block != compare.block || widen.op != ANVIL_MIR_OP_ZEXT ||
-        widen.num_uses != 1 || anvil_mir_get_instr_use(mir, index + 1, 0) != compare.def || widen.def == ANVIL_MIR_NO_VREG ||
-        widen.def >= facts->num_vregs || facts->use_count[widen.def] != 1 || !anvil_mir_get_instr_info(mir, index + 2, &sum) ||
-        sum.block != compare.block || sum.op != ANVIL_MIR_OP_ADD || sum.num_uses != 2 || sum.def == ANVIL_MIR_NO_VREG)
+        !anvil_mir_get_instr_info(mir, widen_at, &widen) || widen.block != compare.block || widen.op != ANVIL_MIR_OP_ZEXT ||
+        widen.num_uses != 1 || anvil_mir_get_instr_use(mir, widen_at, 0) != compare.def || widen.def == ANVIL_MIR_NO_VREG ||
+        widen.def >= facts->num_vregs || facts->use_count[widen.def] != 1 || !anvil_mir_get_instr_info(mir, widen_at + 1, &sum) ||
+        sum.block != compare.block || sum.op != op || sum.num_uses != 2 || sum.def == ANVIL_MIR_NO_VREG)
         return false;
     const anvil_mir_vreg_info_t *lhs = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, 0));
     if (!lhs || lhs->reg_class != ANVIL_MIR_REG_GPR)
         return false;
-    anvil_mir_vreg_t a = anvil_mir_get_instr_use(mir, index + 2, 0), b = anvil_mir_get_instr_use(mir, index + 2, 1);
-    if ((a == widen.def) == (b == widen.def))
+    anvil_mir_vreg_t a = anvil_mir_get_instr_use(mir, widen_at + 1, 0), b = anvil_mir_get_instr_use(mir, widen_at + 1, 1);
+    if ((a == widen.def) == (b == widen.def) || (subtract && b != widen.def))
         return false;
     *other = a == widen.def ? b : a;
     const anvil_mir_vreg_info_t *o = anvil_mir_get_vreg_info(mir, *other), *d = anvil_mir_get_vreg_info(mir, sum.def);
-    if (!o || !d || o->reg_class != ANVIL_MIR_REG_GPR || d->reg_class != ANVIL_MIR_REG_GPR)
+    return o && d && o->reg_class == ANVIL_MIR_REG_GPR && d->reg_class == ANVIL_MIR_REG_GPR;
+}
+
+bool anvil_mir_isel_condition_add(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t *extension, size_t *add,
+                                  anvil_mir_vreg_t *other)
+{
+    if (!condition_step(mir, facts, index, index + 1, false, other))
         return false;
     *extension = index + 1;
     *add = index + 2;
     return true;
+}
+
+/* Fills `out` from the compare at `compare`, its extension at `widen_at`
+ * and what is chained to the step after it: the step's only reader right
+ * after it, adding a value to it (subtracting one from it), of the step's
+ * width and class. */
+static bool carry_fill(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t compare, size_t widen_at, bool subtract,
+                       anvil_mir_isel_carry_t *out)
+{
+    if (!condition_step(mir, facts, compare, widen_at, subtract, &out->incoming))
+        return false;
+    out->compare = compare;
+    out->extension = widen_at;
+    out->step = widen_at + 1;
+    out->subtract = subtract;
+    out->chained = SIZE_MAX;
+    out->addend = ANVIL_MIR_NO_VREG;
+    anvil_mir_instr_info_t info, next;
+    if (!anvil_mir_get_instr_info(mir, out->step, &info) || info.def >= facts->num_vregs || facts->use_count[info.def] != 1 ||
+        !anvil_mir_get_instr_info(mir, out->step + 1, &next) || next.block != info.block || next.op != info.op || next.num_uses != 2 ||
+        next.def == ANVIL_MIR_NO_VREG)
+        return true;
+    anvil_mir_vreg_t a = anvil_mir_get_instr_use(mir, out->step + 1, 0), b = anvil_mir_get_instr_use(mir, out->step + 1, 1);
+    if ((a == info.def) == (b == info.def) || (subtract && a != info.def))
+        return true;
+    const anvil_mir_vreg_info_t *from = anvil_mir_get_vreg_info(mir, info.def), *to = anvil_mir_get_vreg_info(mir, next.def);
+    const anvil_mir_vreg_info_t *other = anvil_mir_get_vreg_info(mir, a == info.def ? b : a);
+    if (from && to && other && to->reg_class == ANVIL_MIR_REG_GPR && to->size_bits == from->size_bits && other->reg_class == ANVIL_MIR_REG_GPR) {
+        out->chained = out->step + 1;
+        out->addend = a == info.def ? b : a;
+    }
+    return true;
+}
+
+bool anvil_mir_isel_carry_chain(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_isel_carry_t *out)
+{
+    anvil_mir_instr_info_t sum, compare;
+    if (!anvil_mir_get_instr_info(mir, index, &sum) || (sum.op != ANVIL_MIR_OP_ADD && sum.op != ANVIL_MIR_OP_SUB) || sum.num_uses != 2 ||
+        sum.def == ANVIL_MIR_NO_VREG)
+        return false;
+    const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, sum.def);
+    if (!def || def->reg_class != ANVIL_MIR_REG_GPR)
+        return false;
+    bool subtract = sum.op == ANVIL_MIR_OP_SUB;
+    anvil_mir_vreg_t a = anvil_mir_get_instr_use(mir, index, 0), b = anvil_mir_get_instr_use(mir, index, 1);
+    /* An add carries exactly when its result is below either operand (the
+     * compare after it); a subtract borrows when its minuend is below its
+     * subtrahend (the compare right before it, so that the minuend may end
+     * at the subtract; either way round). */
+    size_t at = subtract ? (index > 0 ? index - 1 : SIZE_MAX) : anvil_mir_isel_next_printed(mir, facts, index);
+    if (at == SIZE_MAX || !anvil_mir_get_instr_info(mir, at, &compare) || compare.block != sum.block || compare.num_uses != 2)
+        return false;
+    anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(mir, at, 0), rhs = anvil_mir_get_instr_use(mir, at, 1);
+    bool borrows = (compare.op == ANVIL_MIR_OP_CMP_ULT && lhs == a && rhs == b) || (compare.op == ANVIL_MIR_OP_CMP_UGT && lhs == b && rhs == a);
+    bool answers = subtract ? borrows : compare.op == ANVIL_MIR_OP_CMP_ULT && lhs == sum.def && (rhs == a || rhs == b);
+    const anvil_mir_vreg_info_t *operand = anvil_mir_get_vreg_info(mir, lhs);
+    return answers && operand && operand->size_bits == def->size_bits && carry_fill(mir, facts, at, subtract ? index + 1 : at + 1, subtract, out);
+}
+
+bool anvil_mir_isel_carry_step(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t compare, bool subtract, anvil_mir_isel_carry_t *out)
+{
+    return carry_fill(mir, facts, compare, compare + 1, subtract, out);
+}
+
+bool anvil_mir_isel_carry_chained_at(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index)
+{
+    anvil_mir_isel_carry_t carry;
+    for (int subtract = 0; subtract < 2; subtract++)
+        if (index >= 3 && anvil_mir_isel_carry_step(mir, facts, index - 3, subtract, &carry) && carry.chained == index)
+            return true;
+    return index >= 3 && anvil_mir_isel_carry_chain(mir, facts, index - 3, &carry) && carry.chained == index;
 }
 
 bool anvil_mir_isel_already_extended(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t src, const anvil_mir_vreg_info_t *src_info, int src_bytes,

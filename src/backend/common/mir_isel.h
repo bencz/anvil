@@ -162,7 +162,9 @@ size_t anvil_mir_isel_only_reader(const anvil_mir_func_t *mir, const anvil_mir_i
  * operand before the memory is read) nor, for a commutative operation, the
  * load's (no copy is needed then without the fold); not the add of
  * x + (a cmp b) (anvil_mir_isel_condition_add), which targets print from the
- * compare's flags.  SIZE_MAX when there is none. */
+ * compare's flags, nor the chained instruction of a carry chain
+ * (anvil_mir_isel_carry_chained_at), which they print with its step.
+ * SIZE_MAX when there is none. */
 size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_vreg_t *other);
 
 /* Whether instruction `reader` compares the general-register value `load`
@@ -291,5 +293,33 @@ bool anvil_mir_isel_frameless_prefix(const anvil_mir_func_t *mir, const anvil_mi
  * carry) and prints nothing for the extension. */
 bool anvil_mir_isel_condition_add(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t *extension, size_t *add,
                                   anvil_mir_vreg_t *other);
+
+/* A carry chain, as the word pairs of a 64-bit add or subtract on a 32-bit
+ * target compute it (anvil_wide_add_sub): an unsigned compare at `compare` read as
+ * x + (a u< b) or x - (a u< b) (`step`, the shape of
+ * anvil_mir_isel_condition_add, `incoming` being x); `chained`, when the
+ * step's only reader right after it adds y to its result or subtracts y
+ * from it (`addend`), else SIZE_MAX: x + y + carry, x - y - borrow, one add
+ * or subtract with carry where the target has it. */
+typedef struct {
+    size_t compare, extension, step, chained;
+    anvil_mir_vreg_t incoming, addend;
+    bool subtract;
+} anvil_mir_isel_carry_t;
+
+/* The chain of the ADD or SUB at `index` (s = a + b, s = a - b): the
+ * compare its carry answers is the next printed instruction (s u< b or
+ * s u< a), the one of its borrow (a u< b or b u> a) the instruction right
+ * before it, its extension then coming right after the subtract; the step
+ * is the same operation.  A printer whose add or subtract leaves the carry (borrow)
+ * prints nothing for the compare and its extension. */
+bool anvil_mir_isel_carry_chain(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_isel_carry_t *out);
+/* The step at the compare `compare` (x + (a u< b), with `subtract`
+ * x - (a u< b), the extension right after the compare) and what is
+ * chained to it, the compare's own flags being the carry (borrow). */
+bool anvil_mir_isel_carry_step(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t compare, bool subtract, anvil_mir_isel_carry_t *out);
+/* Whether instruction `index` is the chained instruction of a carry chain
+ * or step (a printer may compute it in the step, reading y's register). */
+bool anvil_mir_isel_carry_chained_at(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index);
 
 #endif

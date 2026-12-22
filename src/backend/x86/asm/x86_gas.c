@@ -404,6 +404,8 @@ bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_
         /* The right operand when constant, else a constant left one. */
         return use == 1 || !x86_gas_known_imm(gas, anvil_mir_get_instr_use(gas->mir, index, 1), &other);
     case ANVIL_MIR_OP_SUB:
+        /* The right operand when constant, else a zero left one (neg). */
+        return use == 1 || (value == 0 && !x86_gas_known_imm(gas, anvil_mir_get_instr_use(gas->mir, index, 1), &other));
     case ANVIL_MIR_OP_SHL:
     case ANVIL_MIR_OP_SHR:
     case ANVIL_MIR_OP_SAR:
@@ -687,8 +689,23 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
     const char *a = x86_gas_gpr(a_phys, width), *b = x86_gas_gpr(b_phys, width), *dst = x86_gas_gpr(dst_phys, width);
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(gas->mir, index, 0), rhs = anvil_mir_get_instr_use(gas->mir, index, 1);
     bool commutative = info->op != ANVIL_MIR_OP_SUB;
+    /* The carry (borrow) a chain's compare reads: the add or sub form, not
+     * lea, which sets no flags. */
+    anvil_mir_isel_carry_t chain;
+    bool carries = (info->op == ANVIL_MIR_OP_ADD || info->op == ANVIL_MIR_OP_SUB) && size == width &&
+                   anvil_mir_isel_carry_chain(gas->mir, &gas->isel, index, &chain);
     int64_t imm = 0;
     bool b_imm = x86_gas_known_imm(gas, rhs, &imm);
+    if (!b_imm && !commutative && x86_gas_known_imm(gas, lhs, &imm) && imm == 0) {
+        /* 0 - x (x86_gas_use_takes_immediate): neg, whose CF is the borrow. */
+        if (dst_phys != b_phys)
+            anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, b, dst);
+        anvil_strbuf_appendf(&gas->code, "\tneg%s %%%s\n", suffix, dst);
+        anvil_print_flags_set(&gas->flags, dst_phys, width);
+        if (carries)
+            gas->carry_from = index;
+        return true;
+    }
     if (!b_imm && commutative && x86_gas_known_imm(gas, lhs, &imm)) {
         /* x OP c == c OP x */
         b_imm = true;
@@ -723,7 +740,7 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
             int bytes = width >= 2 ? width : 2;
             anvil_strbuf_appendf(&gas->code, "\timul%s $%lld, %%%s, %%%s\n", x86_gas_size_suffix(bytes), (long long)imm, x86_gas_gpr(a_phys, bytes),
                                  x86_gas_gpr(dst_phys, bytes));
-        } else if (dst_phys != a_phys && wide && (info->op == ANVIL_MIR_OP_ADD || (info->op == ANVIL_MIR_OP_SUB && imm != INT32_MIN))) {
+        } else if (dst_phys != a_phys && wide && (info->op == ANVIL_MIR_OP_ADD || (info->op == ANVIL_MIR_OP_SUB && imm != INT32_MIN)) && !carries) {
             long long offset = info->op == ANVIL_MIR_OP_ADD ? (long long)imm : -(long long)imm;
             anvil_strbuf_appendf(&gas->code, "\tlea%s %lld(%%%s), %%%s\n", suffix, offset, x86_gas_gpr(a_phys, pointer), dst);
         } else {
@@ -731,10 +748,12 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
                 anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, a, dst);
             anvil_strbuf_appendf(&gas->code, "\t%s%s $%lld, %%%s\n", mnemonic, suffix, (long long)imm, dst);
             anvil_print_flags_set(&gas->flags, dst_phys, width);
+            if (carries)
+                gas->carry_from = index;
         }
         return true;
     }
-    bool lea = dst_phys != a_phys && dst_phys != b_phys && info->op == ANVIL_MIR_OP_ADD && wide;
+    bool lea = dst_phys != a_phys && dst_phys != b_phys && info->op == ANVIL_MIR_OP_ADD && wide && !carries;
     if (dst_phys == a_phys)
         anvil_strbuf_appendf(&gas->code, "\t%s%s %%%s, %%%s\n", mnemonic, suffix, b, dst);
     else if (lea)
@@ -750,7 +769,8 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
      * which sets ZF from the result (and an add CF from its overflow). */
     if (!lea && info->op != ANVIL_MIR_OP_MUL)
         anvil_print_flags_set(&gas->flags, dst_phys, width);
-    if (!lea && info->op == ANVIL_MIR_OP_ADD && size == width)
+    /* neg + add leaves no borrow of a - b. */
+    if (carries && !lea && (commutative || dst_phys == a_phys || dst_phys != b_phys))
         gas->carry_from = index;
     return true;
 }
@@ -849,6 +869,34 @@ static bool integer_compare(x86_gas_t *gas, size_t index, const anvil_mir_vreg_i
     return true;
 }
 
+/* adc and sbb read x from an immediate or a register at least as wide as
+ * operations compute at. */
+static bool carry_step_in_register(const x86_gas_t *gas, const anvil_mir_isel_carry_t *carry)
+{
+    int64_t imm;
+    const anvil_mir_vreg_info_t *incoming = anvil_mir_get_vreg_info(gas->mir, carry->incoming);
+    return incoming && (x86_gas_known_imm(gas, carry->incoming, &imm) || incoming->size_bits >= gas->min_operation_bytes * 8);
+}
+
+/* Whether the subtract at `index` prints as sub, its borrow in CF
+ * (x86_gas_emit_gpr_arith): not as neg and add, which a result in the
+ * subtrahend's register takes. */
+static bool sub_keeps_borrow(x86_gas_t *gas, size_t index)
+{
+    anvil_mir_instr_info_t sub;
+    int64_t imm;
+    if (index == gas->fold_target || !anvil_mir_get_instr_info(gas->mir, index, &sub))
+        return false;
+    const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(gas->mir, sub.def);
+    anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(gas->mir, index, 0), rhs = anvil_mir_get_instr_use(gas->mir, index, 1);
+    if (!def || (def->size_bits + 7) / 8 < gas->min_operation_bytes)
+        return false;
+    if (x86_gas_known_imm(gas, rhs, &imm) || (x86_gas_known_imm(gas, lhs, &imm) && imm == 0))
+        return true;
+    int dst = x86_gas_phys_of(gas, sub.def);
+    return !gas->failed && (dst == x86_gas_phys_of(gas, lhs) || dst != x86_gas_phys_of(gas, rhs));
+}
+
 void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
 {
     if (index == gas->test_at) {
@@ -893,21 +941,19 @@ void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t
             emit_setcc(gas, index, info, dst8, dst32);
         return;
     }
-    /* x + (s u< a) right after s = a + b printed as add: its carry is
-     * the condition, no compare (the low halves of a 64-bit sum). */
-    size_t extension = SIZE_MAX, add = SIZE_MAX;
-    anvil_mir_vreg_t other = ANVIL_MIR_NO_VREG;
-    int64_t constant;
-    const anvil_mir_vreg_info_t *other_info = NULL;
-    anvil_mir_instr_info_t sum;
+    /* The compare of the chain of s = a + b right after it, printed as
+     * add, or of s = a - b right before it, printed as sub: its carry
+     * (borrow) is the condition, no compare (the low halves of a 64-bit
+     * sum). */
+    anvil_mir_isel_carry_t carry;
+    if (!fuses && anvil_mir_isel_carry_chain(gas->mir, &gas->isel, index + 1, &carry) && carry.compare == index &&
+        sub_keeps_borrow(gas, index + 1) && carry_step_in_register(gas, &carry)) {
+        gas->adc = carry;
+        return;
+    }
     if (info->op == ANVIL_MIR_OP_CMP_ULT && gas->carry_from != SIZE_MAX && !fuses &&
-        anvil_mir_isel_next_printed(gas->mir, &gas->isel, gas->carry_from) == index && anvil_mir_get_instr_info(gas->mir, gas->carry_from, &sum) &&
-        sum.def == lhs && (anvil_mir_get_instr_use(gas->mir, gas->carry_from, 0) == rhs || anvil_mir_get_instr_use(gas->mir, gas->carry_from, 1) == rhs) &&
-        anvil_mir_isel_condition_add(gas->mir, &gas->isel, index, &extension, &add, &other) && !anvil_mir_isel_constant(&gas->isel, other, &constant) &&
-        (other_info = anvil_mir_get_vreg_info(gas->mir, other)) && other_info->size_bits >= gas->min_operation_bytes * 8) {
-        gas->adc_skip = extension;
-        gas->adc_at = add;
-        gas->adc_other = other;
+        anvil_mir_isel_carry_chain(gas->mir, &gas->isel, gas->carry_from, &carry) && carry.compare == index && carry_step_in_register(gas, &carry)) {
+        gas->adc = carry;
         return;
     }
     anvil_mir_instr_info_t compare = *info;
@@ -919,22 +965,20 @@ void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t
     }
     if (gas->failed)
         return;
-    /* x + (a u< b): the carry of the compare is the condition (an add at
-     * least the width operations compute at). */
-    if (compare.op == ANVIL_MIR_OP_CMP_ULT && anvil_mir_isel_condition_add(gas->mir, &gas->isel, index, &extension, &add, &other) &&
-        !anvil_mir_isel_constant(&gas->isel, other, &constant) && (other_info = anvil_mir_get_vreg_info(gas->mir, other)) &&
-        other_info->size_bits >= gas->min_operation_bytes * 8) {
-        gas->adc_skip = extension;
-        gas->adc_at = add;
-        gas->adc_other = other;
+    /* x + (a u< b), x - (a u< b): the carry of the compare is the
+     * condition. */
+    if (compare.op == ANVIL_MIR_OP_CMP_ULT &&
+        (anvil_mir_isel_carry_step(gas->mir, &gas->isel, index, false, &carry) || anvil_mir_isel_carry_step(gas->mir, &gas->isel, index, true, &carry)) &&
+        carry_step_in_register(gas, &carry)) {
+        gas->adc = carry;
         return;
     }
     emit_setcc(gas, index, &compare, dst8, dst32);
 }
 
 /* The instruction a load folded into: its other operand first, then the
- * operation from memory. */
-static void emit_folded_binary(x86_gas_t *gas, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs,
+ * operation from memory (an add's carry as add from registers leaves it). */
+static void emit_folded_binary(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs,
                                const anvil_mir_vreg_info_t *def_info)
 {
     gas->fold_target = SIZE_MAX;
@@ -960,6 +1004,9 @@ static void emit_folded_binary(x86_gas_t *gas, const anvil_mir_instr_info_t *inf
     anvil_strbuf_appendf(&gas->code, "\t%s%s %s, %%%s\n", op, suffix, gas->fold_address, dst);
     if (!fpr && info->op != ANVIL_MIR_OP_MUL)
         anvil_print_flags_set(&gas->flags, dst_phys, width);
+    anvil_mir_isel_carry_t carry;
+    if (!fpr && info->op == ANVIL_MIR_OP_ADD && size == width && anvil_mir_isel_carry_chain(gas->mir, &gas->isel, index, &carry))
+        gas->carry_from = index;
 }
 
 /* x & c only tested against zero by the next branch: test, which keeps x
@@ -991,7 +1038,7 @@ void x86_gas_emit_binary(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
         return;
     }
     if (index == gas->fold_target) {
-        emit_folded_binary(gas, info, lhs, rhs, def_info);
+        emit_folded_binary(gas, index, info, lhs, rhs, def_info);
         return;
     }
     if (def_info->reg_class == ANVIL_MIR_REG_FPR) {
@@ -1183,19 +1230,62 @@ void x86_gas_emit_gpr_extend(x86_gas_t *gas, size_t index, const anvil_mir_instr
     }
 }
 
-/* The add of a compare's carry (x + (a u< b)): mov keeps the carry. */
+/* An operand of adc or sbb: an immediate or a register. */
+static void carry_operand(x86_gas_t *gas, anvil_mir_vreg_t vreg, int bytes, char *out, size_t size)
+{
+    int64_t imm;
+    if (x86_gas_known_imm(gas, vreg, &imm))
+        snprintf(out, size, "$%lld", (long long)imm);
+    else
+        snprintf(out, size, "%%%s", x86_gas_gpr(x86_gas_phys_of(gas, vreg), bytes));
+}
+
+/* The add (subtract) of a compare's carry, x + (a u< b) (x - (a u< b)),
+ * and of y chained to it, into the chained instruction's register: mov
+ * keeps the carry.  y in that register is added as x would be, or for
+ * 0 - y - borrow negated after adc $0 (a pair's negation); a subtrahend
+ * there otherwise, or a load folded into the chained instruction, leaves it
+ * to print on its own. */
 static void emit_add_carry(x86_gas_t *gas, const anvil_mir_instr_info_t *info)
 {
-    const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(gas->mir, info->def);
-    int to = x86_gas_phys_of(gas, info->def), from = x86_gas_phys_of(gas, gas->adc_other);
-    if (!def || gas->failed) {
+    const anvil_mir_isel_carry_t *carry = &gas->adc;
+    anvil_mir_vreg_t def = info->def, from = carry->incoming, addend = ANVIL_MIR_NO_VREG;
+    int64_t imm;
+    bool zero_from = x86_gas_known_imm(gas, from, &imm) && imm == 0, negate = false;
+    anvil_mir_instr_info_t chained;
+    if (carry->chained != SIZE_MAX && carry->chained != gas->fold_target && anvil_mir_get_instr_info(gas->mir, carry->chained, &chained)) {
+        int to = x86_gas_phys_of(gas, chained.def);
+        int y = x86_gas_known_imm(gas, carry->addend, &imm) ? -1 : x86_gas_phys_of(gas, carry->addend);
+        bool taken = to != y || !carry->subtract || zero_from;
+        if (taken) {
+            def = chained.def;
+            addend = to == y && !carry->subtract ? from : carry->addend;
+            from = to == y && !carry->subtract ? carry->addend : from;
+            negate = to == y && carry->subtract;
+            gas->adc_chained = carry->chained;
+        }
+    }
+    const anvil_mir_vreg_info_t *def_info = anvil_mir_get_vreg_info(gas->mir, def);
+    int to = x86_gas_phys_of(gas, def);
+    if (!def_info || gas->failed) {
         gas->failed = true;
         return;
     }
-    int bytes = (def->size_bits + 7) / 8 < 4 ? 4 : (def->size_bits + 7) / 8;
-    if (to != from)
-        anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", x86_gas_size_suffix(bytes), x86_gas_gpr(from, bytes), x86_gas_gpr(to, bytes));
-    anvil_strbuf_appendf(&gas->code, "\tadc%s $0, %%%s\n", x86_gas_size_suffix(bytes), x86_gas_gpr(to, bytes));
+    int bytes = (def_info->size_bits + 7) / 8 < 4 ? 4 : (def_info->size_bits + 7) / 8;
+    const char *suffix = x86_gas_size_suffix(bytes), *reg = x86_gas_gpr(to, bytes);
+    if (negate) {
+        anvil_strbuf_appendf(&gas->code, "\tadc%s $0, %%%s\n\tneg%s %%%s\n", suffix, reg, suffix, reg);
+        return;
+    }
+    char source[64], operand[64] = "$0";
+    carry_operand(gas, from, bytes, source, sizeof(source));
+    if (addend != ANVIL_MIR_NO_VREG)
+        carry_operand(gas, addend, bytes, operand, sizeof(operand));
+    if (gas->failed)
+        return;
+    if (strcmp(source + 1, reg) != 0)
+        anvil_strbuf_appendf(&gas->code, "\tmov%s %s, %%%s\n", suffix, source, reg);
+    anvil_strbuf_appendf(&gas->code, "\t%s%s %s, %%%s\n", carry->subtract ? "sbb" : "adc", suffix, operand, reg);
 }
 
 static void emit_cond_branch(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
@@ -1221,12 +1311,13 @@ static void emit_cond_branch(x86_gas_t *gas, size_t index, const anvil_mir_instr
 
 void x86_gas_emit_instr(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
 {
-    if (index == gas->adc_skip) {
-        gas->adc_skip = SIZE_MAX;
+    if (index == gas->adc.extension || index == gas->adc_chained) {
+        gas->adc.extension = index == gas->adc.extension ? SIZE_MAX : gas->adc.extension;
+        gas->adc_chained = index == gas->adc_chained ? SIZE_MAX : gas->adc_chained;
         return;
     }
-    if (index == gas->adc_at) {
-        gas->adc_at = SIZE_MAX;
+    if (index == gas->adc.step) {
+        gas->adc.step = SIZE_MAX;
         emit_add_carry(gas, info);
         return;
     }

@@ -860,8 +860,9 @@ static void test_arm64_module_codegen_routes_memory_cast_select_function_through
               "MIR memory lowering should emit stack-backed stores and loads");
         CHECK(strstr(asm_text, "\tcsel ") != NULL,
               "MIR select lowering should emit conditional select");
-        CHECK(strstr(asm_text, "\tsxtb ") != NULL &&
-              strstr(asm_text, "\tuxtb ") != NULL,
+        /* On their own, or as an add's extended register operand. */
+        CHECK((strstr(asm_text, "\tsxtb ") != NULL || strstr(asm_text, ", sxtb\n") != NULL) &&
+              (strstr(asm_text, "\tuxtb ") != NULL || strstr(asm_text, ", uxtb\n") != NULL),
               "MIR cast lowering should emit byte sign and zero extensions");
         CHECK(strstr(asm_text, "\tfabs ") != NULL &&
               strstr(asm_text, "\tfcvtzs ") != NULL,

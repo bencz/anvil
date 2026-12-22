@@ -135,6 +135,11 @@ static bool pair_binary(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anv
         return anvil_wide_multiply(lower->mir, &lower->wide, a, a_origin, b, b_origin, multiply_high, is_unsigned, &out) &&
                record_pair(lower, instr->result, out);
     }
+    if (instr->op == ANVIL_OP_ADD || instr->op == ANVIL_OP_SUB) {
+        return anvil_wide_add_sub(lower->mir, instr->op == ANVIL_OP_SUB, a, pair_origin(instr->operands[0], ANVIL_WIDE_FULL, PAIR_ORIGIN_SELECT_DEPTH), b,
+                                  pair_origin(count, ANVIL_WIDE_FULL, PAIR_ORIGIN_SELECT_DEPTH), is_unsigned, &out) &&
+               record_pair(lower, instr->result, out);
+    }
     bool ok = shift ? anvil_wide_shift(lower->mir, &lower->wide, instr->op, a, b.lo, known, known ? count->data.i : 0, is_unsigned, &out)
                     : anvil_wide_binary(lower->mir, &lower->wide, instr->op, a, b, is_unsigned, &out);
     return ok && record_pair(lower, instr->result, out);
