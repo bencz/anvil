@@ -1,11 +1,12 @@
 /* The no-wrap flag on integer add/sub/mul: API and verifier, preservation
  * and intersection, the extension distribution it enables, and the loop
- * address split that exposes base[i] streams; on sdiv/udiv (exact): a
+ * address split and swap that expose base[i] streams; on sdiv/udiv (exact): a
  * shift and a multiply by the divisor's odd part's inverse. */
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_debug.h"
 #include "anvil/anvil_opt.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -230,6 +231,129 @@ static void test_licm_splits_array_index(int mode)
     anvil_ctx_destroy(ctx);
 }
 
+/* for (j = 0; j < n; j++) { x = in[k + j]; out[k + j] = x; } in a loop the
+ * entry reaches through a test (no preheader yet): the sum k + j feeds two
+ * addresses, and both split into an invariant base and j, so that the sum
+ * leaves the loop.  With the sum read by anything else (a value the loop
+ * carries), neither splits. */
+/* With `allowance` (SIZE_MAX: none) allocations before one fails: the IR
+ * verifies whether LICM completes or not; true when it completed. */
+static bool test_licm_splits_shared_index(bool other_reader, size_t allowance)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_type_t *i64 = anvil_type_i64(ctx), *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), anvil_type_ptr(ctx, i32), i64, i64};
+    anvil_module_t *mod = NULL;
+    anvil_func_t *fn = new_func(ctx, &mod, "shared", i64, params, 4);
+    anvil_block_t *entry = anvil_func_get_entry(fn);
+    anvil_block_t *header = anvil_block_create(fn, "header"), *body = anvil_block_create(fn, "body"), *exit = anvil_block_create(fn, "exit");
+    anvil_value_t *in = anvil_func_get_param(fn, 0), *out = anvil_func_get_param(fn, 1), *k = anvil_func_get_param(fn, 2);
+    anvil_value_t *n = anvil_func_get_param(fn, 3);
+    anvil_set_insert_point(ctx, entry);
+    anvil_build_br_cond(ctx, anvil_build_cmp_gt(ctx, n, anvil_const_i64(ctx, 0), "some"), header, exit);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *j = anvil_build_phi(ctx, i64, "j"), *last = anvil_build_phi(ctx, i64, "last");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, j, n, "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *index = anvil_build_add(ctx, k, j, "index");
+    anvil_value_t *source = anvil_build_gep(ctx, i32, in, &index, 1, "source");
+    anvil_value_t *target = anvil_build_gep(ctx, i32, out, &index, 1, "target");
+    anvil_build_store(ctx, anvil_build_load(ctx, i32, source, "x"), target);
+    anvil_value_t *next = anvil_build_add(ctx, j, anvil_const_i64(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(j, anvil_const_i64(ctx, 0), entry);
+    anvil_phi_add_incoming(j, next, body);
+    anvil_phi_add_incoming(last, anvil_const_i64(ctx, 0), entry);
+    anvil_phi_add_incoming(last, other_reader ? index : j, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, anvil_build_phi(ctx, i64, "result"));
+    anvil_value_t *result = exit->last->operands[0];
+    anvil_phi_add_incoming(result, anvil_const_i64(ctx, 0), entry);
+    anvil_phi_add_incoming(result, last, header);
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_licm(fn);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+    bool completed = status != ANVIL_PASS_RUN_ERROR;
+    anvil_value_t *addresses[] = {source, target}, *bases[] = {in, out};
+    for (size_t a = 0; a < 2 && completed; a++) {
+        anvil_instr_t *gep = addresses[a]->data.instr;
+        anvil_value_t *base = gep->operands[0];
+        if (other_reader)
+            CHECK(gep->operands[0] == bases[a] && gep->operands[1] == index, "a sum the loop reads again stays both addresses' index");
+        else
+            CHECK(status == ANVIL_PASS_RUN_CHANGED && gep->parent == body && gep->operands[1] == j && base->kind == ANVIL_VAL_INSTR &&
+                      base->data.instr->op == ANVIL_OP_GEP && base->data.instr->parent != body && base->data.instr->parent != header &&
+                      base->data.instr->operands[0] == bases[a] && base->data.instr->operands[1] == k,
+                  "each address of a shared sum indexes its invariant base, computed before the loop, by j alone");
+    }
+    CHECK(valid(fn), "the shared split keeps valid IR");
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+    return completed;
+}
+
+/* for (j = 0; j < n; j++) out[j][s] = 0, out[j] read for nothing else
+ * (gep (gep out, j), s) with s invariant: the steps swap into
+ * gep (gep out, s), j, the invariant one before the loop.  A constant s
+ * (a displacement of the access) or out[j] read again keeps the order. */
+enum { SWAP_INVARIANT, SWAP_CONSTANT, SWAP_SECOND_READER };
+
+static bool test_licm_swaps_invariant_step(int mode, size_t allowance)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_type_t *i64 = anvil_type_i64(ctx), *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), i64, i64};
+    anvil_module_t *mod = NULL;
+    anvil_func_t *fn = new_func(ctx, &mod, "swap", anvil_type_void(ctx), params, 3);
+    anvil_block_t *entry = anvil_func_get_entry(fn);
+    anvil_block_t *header = anvil_block_create(fn, "header"), *body = anvil_block_create(fn, "body"), *exit = anvil_block_create(fn, "exit");
+    anvil_value_t *out = anvil_func_get_param(fn, 0), *n = anvil_func_get_param(fn, 2);
+    anvil_value_t *s = mode == SWAP_CONSTANT ? anvil_const_i64(ctx, 3) : anvil_func_get_param(fn, 1);
+    anvil_set_insert_point(ctx, entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *j = anvil_build_phi(ctx, i64, "j");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, j, n, "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *row = anvil_build_gep(ctx, i32, out, &j, 1, "row");
+    anvil_value_t *address = anvil_build_gep(ctx, i32, row, &s, 1, "address");
+    anvil_build_store(ctx, anvil_const_i32(ctx, 0), address);
+    if (mode == SWAP_SECOND_READER)
+        anvil_build_store(ctx, anvil_const_i32(ctx, 1), row);
+    anvil_value_t *next = anvil_build_add(ctx, j, anvil_const_i64(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(j, anvil_const_i64(ctx, 0), entry);
+    anvil_phi_add_incoming(j, next, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_licm(fn);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+    bool completed = status != ANVIL_PASS_RUN_ERROR;
+    anvil_instr_t *gep = address->data.instr;
+    anvil_value_t *base = gep->operands[0];
+    if (!completed)
+        CHECK(gep->operands[0] == row || base->data.instr->operands[0] == out, "a failed swap leaves an address of out");
+    else if (mode == SWAP_INVARIANT)
+        CHECK(status == ANVIL_PASS_RUN_CHANGED && gep->parent == body && gep->operands[1] == j && base->kind == ANVIL_VAL_INSTR &&
+                  base->data.instr->op == ANVIL_OP_GEP && base->data.instr->parent == entry && base->data.instr->operands[0] == out &&
+                  base->data.instr->operands[1] == s,
+              "an invariant step of a loop address moves before the loop, the loop's step last");
+    else
+        CHECK(gep->operands[0] == row && gep->operands[1] == s,
+              mode == SWAP_CONSTANT ? "a constant step stays the access's displacement" : "an inner address read again keeps the order");
+    CHECK(valid(fn), "the swap keeps valid IR");
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+    return completed;
+}
+
 /* (p - q) / 12 known exact: sar 2, then multiply by 3's inverse (no
  * rounding fix, no high multiply); x / 8 exact: one arithmetic shift. */
 static void test_exact_division(void)
@@ -369,6 +493,15 @@ int main(void)
     test_licm_splits_array_index(SPLIT_INVARIANT);
     test_licm_splits_array_index(SPLIT_CONSTANT);
     test_licm_splits_array_index(SPLIT_SECOND_READER);
+    test_licm_splits_shared_index(false, SIZE_MAX);
+    test_licm_splits_shared_index(true, SIZE_MAX);
+    test_licm_swaps_invariant_step(SWAP_INVARIANT, SIZE_MAX);
+    test_licm_swaps_invariant_step(SWAP_CONSTANT, SIZE_MAX);
+    test_licm_swaps_invariant_step(SWAP_SECOND_READER, SIZE_MAX);
+    for (size_t allowance = 0; !test_licm_splits_shared_index(false, allowance); allowance++)
+        ;
+    for (size_t allowance = 0; !test_licm_swaps_invariant_step(SWAP_INVARIANT, allowance); allowance++)
+        ;
     if (failures) {
         fprintf(stderr, "no_wrap_regression: %d failure(s)\n", failures);
         return 1;

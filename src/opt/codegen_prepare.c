@@ -6,7 +6,8 @@
  *
  * Late loop strength reduction (anvil_opt_loop_strength_late): pointer
  * streams for targets whose accesses advance their own base, once the
- * loop vectorizer, which wants base[i], is done.
+ * loop vectorizer, which wants base[i], is done.  LICM runs again on the
+ * streams' new addresses where it is enabled, and DCE after it.
  *
  * Address sinking: a GEP whose loads and stores sit in other blocks than
  * the GEP itself is recomputed in each of those blocks.  A backend folds
@@ -672,8 +673,19 @@ bool anvil_opt_prepare_codegen(anvil_module_t *mod)
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
         if (func->is_declaration)
             continue;
-        if (anvil_opt_loop_strength_late(func) == ANVIL_PASS_RUN_ERROR || !sink_addresses(func) || !decompose_multiplies(func) ||
-            !spread_constant_adds(func) || !compare_unshifted(func))
+        anvil_pass_result_t streams = anvil_opt_loop_strength_late(func);
+        if (streams == ANVIL_PASS_RUN_ERROR)
+            return false;
+        /* A stream's start in an inner loop's preheader may depend on an
+         * outer loop's index through an invariant step, which LICM moves
+         * out of the outer loop (its reassociation of GEPs); the addresses
+         * it leaves unread go. */
+        if (streams == ANVIL_PASS_RUN_CHANGED && anvil_pass_manager_is_enabled(anvil_ctx_get_pass_manager(mod->ctx), ANVIL_PASS_LICM)) {
+            anvil_pass_result_t hoisted = anvil_pass_licm(func);
+            if (hoisted == ANVIL_PASS_RUN_ERROR || (hoisted == ANVIL_PASS_RUN_CHANGED && anvil_pass_dce(func) == ANVIL_PASS_RUN_ERROR))
+                return false;
+        }
+        if (!sink_addresses(func) || !decompose_multiplies(func) || !spread_constant_adds(func) || !compare_unshifted(func))
             return false;
         mark_sign_unobserved(func);
     }

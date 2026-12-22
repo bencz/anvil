@@ -1953,8 +1953,87 @@ static void test_zarch_long_displacements_follow_cpu_model(void)
     }
 }
 
+/* x & 1 tested by the branch with a value reloaded between the mask and
+ * its compare.  A byte's reload clears the register first (XR), which
+ * writes the condition code: the compare is printed after it, the code of
+ * the mask (RISBG, or a test under mask) does not decide the branch.  A
+ * word's reload (L) leaves the condition code: the mask's decides. */
+static void test_zarch_condition_code_across_reload(void)
+{
+    enum { LIVE = 20 };
+    for (int narrow = 0; narrow < 2; narrow++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create(narrow ? "tm_narrow" : "tm_wide");
+        CHECK(mir != NULL, "test-under-mask MIR should be created");
+        if (!mir)
+            return;
+        anvil_mir_block_t entry = anvil_mir_current_block(mir);
+        anvil_mir_block_t odd = anvil_mir_add_block(mir, "odd"), even = anvil_mir_add_block(mir, "even");
+        anvil_mir_vreg_t seed = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t value = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, narrow ? 8 : 32, false);
+        anvil_mir_vreg_t copy = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, narrow ? 8 : 32, false);
+        anvil_mir_vreg_t bit = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32), one = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t zero = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32), set = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t live[LIVE];
+        anvil_mir_vreg_t seeds[] = {seed, seed};
+        bool built = anvil_mir_set_current_block(mir, entry) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, seed, 0) &&
+                     anvil_mir_add_instr(mir, narrow ? ANVIL_MIR_OP_TRUNC : ANVIL_MIR_OP_ADD, value, seeds, narrow ? 1 : 2);
+        for (size_t i = 0; i < LIVE; i++) {
+            live[i] = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32);
+            anvil_mir_vreg_t uses[] = {i ? live[i - 1] : seed, seed};
+            built = built && anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, live[i], uses, 2);
+        }
+        anvil_mir_vreg_t source = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t summed[] = {live[0], seed}, masked[] = {source, one}, tested[] = {bit, zero};
+        built = built && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, zero, 0) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, source, summed, 2) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_AND, bit, masked, 2) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_COPY, copy, &value, 1) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_CMP_NE, set, tested, 2) && anvil_mir_add_cond_branch(mir, set, odd, even) &&
+                anvil_mir_set_current_block(mir, odd);
+        for (size_t i = 0; i < LIVE; i++)
+            built = built && anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &live[i], 1, (int64_t)i);
+        built = built && anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &copy, 1, LIVE) &&
+                anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &value, 1, LIVE + 1) &&
+                anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "sink", ANVIL_CC_MVS, false, 0) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_current_block(mir, even) &&
+                anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &copy, 1, 0) &&
+                anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "sink", ANVIL_CC_MVS, false, 0) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        CHECK(built, "test-under-mask MIR should build");
+        anvil_cpu_features_t features = anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z196);
+        char *text = NULL;
+        size_t len = 0;
+        bool emitted = built && anvil_mainframe_regalloc_mir_features(mir, ANVIL_MAINFRAME_VARIANT_ZARCH, features) &&
+                       anvil_mainframe_emit_mir_features(mir, ANVIL_MAINFRAME_VARIANT_ZARCH, features, &text, &len) && text;
+        CHECK(emitted, "test-under-mask MIR should allocate and emit");
+        bool reloaded = false;
+        for (size_t i = 0; emitted && i + 1 < anvil_mir_num_instrs(mir); i++) {
+            anvil_mir_instr_info_t info;
+            if (anvil_mir_get_instr_info(mir, i, &info) && info.op == ANVIL_MIR_OP_AND)
+                for (size_t at = i + 1; at < anvil_mir_num_instrs(mir) && anvil_mir_get_instr_info(mir, at, &info) && info.op != ANVIL_MIR_OP_CMP_NE; at++)
+                    reloaded = reloaded || info.op == ANVIL_MIR_OP_SPILL_LOAD;
+        }
+        CHECK(reloaded, "a reload lies between the mask and its compare");
+        const char *mask = text ? strstr(text, "         RISBG ") : NULL;
+        if (!mask && text)
+            mask = strstr(text, "         TMLL  ");
+        const char *reload = mask ? strstr(mask, narrow ? "         IC    " : "         L     ") : NULL;
+        const char *branch = reload ? strstr(reload, "         J") : NULL;
+        const char *compare = reload ? strstr(reload, "         CHI   ") : NULL;
+        bool compared = compare && compare < branch;
+        char message[96];
+        snprintf(message, sizeof(message), "%s reload: the branch %s", narrow ? "byte" : "word",
+                 narrow ? "compares again after the reload" : "reads the mask's condition code");
+        CHECK(branch && compared == (narrow != 0), message);
+        if (!(branch && compared == (narrow != 0)) && text)
+            fprintf(stderr, "%s\n", text);
+        free(text);
+        anvil_mir_func_destroy(mir);
+    }
+}
+
 int main(void)
 {
+    test_zarch_condition_code_across_reload();
     test_zarch_long_displacements_follow_cpu_model();
     test_mainframe_frame_allocation_separates_nested_calls();
     test_mainframe_materializes_call_values_before_bundle();

@@ -345,12 +345,25 @@ leaves the loop: exactly when the index is pointer-wide, or narrower and
 without wrap (the GEP extends each index in its signedness, and then
 `ext(a + b) = ext(a) + ext(b)`). The sum is the last index; the other indices
 must be invariant too (an array global's element, `gep [N x T] @g, 0, a + b`,
-becomes `gep T (gep [N x T] @g, 0, a), b`). The split is not made when the
-GEP is not the sum's only reader (the add stays in the loop, and the split
-would only keep one more register live across it), nor when the base is a
-global with constant indices and `a` is a constant (a constant address, which
-the access folds or rematerializes). A C matrix indexed `i * n + j` in `int`
-then reaches the loop vectorizer as `row[j]`.
+becomes `gep T (gep [N x T] @g, 0, a), b`). The split is not made when a
+reader of the sum other than such GEPs keeps it (the add stays in the loop,
+and the split would only keep one more register live across it); when every
+reader is a GEP of the loop that splits over it (`t[k + j]` and
+`(t + s)[k + j]`), each splits, and the loop keeps one base per GEP instead of
+the bases, `a` and the sum. Nor is it made when the base is a global with
+constant indices and `a` is a constant (a constant address, which the access
+folds or rematerializes). A C matrix indexed `i * n + j` in `int` then reaches
+the loop vectorizer as `row[j]`. Likewise `gep T (gep T p, b), a` with `p` and
+`a` invariant, `a` no constant (a displacement the access takes) and `b` not
+invariant swaps into `gep T (gep T p, a), b` when every reader of the inner
+GEP is such a step (each GEP extends its own index, so the steps commute
+exactly): `p + a` is computed once before the loop, as for an inner loop's
+bases `(t + s)` derived from an outer index. The preheader is created for a
+split or a swap too. Codegen preparation runs LICM again after late loop
+strength reduction (when LICM is enabled and streams were made), so that a
+stream's first address in an inner loop's preheader, `gep (gep X, k), start`,
+takes its invariant start once before the outer loop; DCE then drops the
+addresses it leaves unread.
 
 Scalar promotion: a cell the loop reaches through one address from outside
 it lives in a register when no other access in the loop may touch it

@@ -869,7 +869,7 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
                 continue;
             size_t printed = emit.base.code.len;
             x86_gas_emit_instr(&emit.base, i, &info);
-            anvil_print_flags_after(&emit.base.flags, mir, i, &info, emit.base.code.len != printed);
+            anvil_print_flags_after(&emit.base.flags, mir, i, &info, emit.base.code.len != printed, NULL, NULL);
         }
     }
 

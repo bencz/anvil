@@ -6404,6 +6404,7 @@ static bool mir_pure_operation(const anvil_mir_instr_t *instr)
     case ANVIL_MIR_OP_SEXT:
     case ANVIL_MIR_OP_TRUNC:
     case ANVIL_MIR_OP_BITCAST:
+    case ANVIL_MIR_OP_SELECT:
         break;
     default:
         return false;

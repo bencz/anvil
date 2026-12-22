@@ -672,6 +672,24 @@ size_t anvil_mir_isel_next_printed(const anvil_mir_func_t *mir, const anvil_mir_
     return SIZE_MAX;
 }
 
+bool anvil_mir_isel_moves_data(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_COPY || op == ANVIL_MIR_OP_SPILL_LOAD || op == ANVIL_MIR_OP_SPILL_STORE;
+}
+
+bool anvil_mir_isel_flags_reach(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to,
+                                anvil_mir_isel_move_keeps_flags_t keeps, void *printer)
+{
+    anvil_mir_instr_info_t between;
+    size_t at = anvil_mir_isel_next_printed(mir, facts, from);
+    while (at < to) {
+        if (!anvil_mir_get_instr_info(mir, at, &between) || !anvil_mir_isel_moves_data(between.op) || (keeps && !keeps(printer, at, &between)))
+            return false;
+        at = anvil_mir_isel_next_printed(mir, facts, at);
+    }
+    return at == to;
+}
+
 /* The register `vreg` is in (-1: none, spilled or unassigned). */
 static int fold_phys(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg)
 {

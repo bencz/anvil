@@ -124,7 +124,10 @@ PowerPC (`mulli`) and SystemZ (`MHI`/`MGHI`) keep their one-instruction
 multiply; by 2^k - 1 (k >= 3), codegen preparation writes (x << k) - x
 (below).  On 32-bit targets a 64-bit multiply by a
 constant whose high word is zero, or the low word's sign, multiplies no
-cross term by that word (`pair_origin`).  A product of two registers read only by an add, or subtracted from
+cross term by that word (`pair_origin`), and a select of two such operands of
+one kind (an extension and a constant that fits it, as `h ? (long long)c : 1`)
+is one too: it picks a whole pair, so its high word follows its low word, and
+the high word's select, read by nothing, goes.  A product of two registers read only by an add, or subtracted from
 another value, shortly after is one multiply-add where the target has it
 (`anvil_mir_isel_multiply_add`; ARM64 `madd`/`msub`, PowerPC `maddld` with
 `ANVIL_FEATURE_PPC_ISA300`, which has no subtracting form; one product pending
@@ -133,6 +136,14 @@ branch on the condition flags when a compare's only use is the following
 `BR_COND`, select on them when it is the following `SELECT` (x86 `cmov`, ARM64
 `csel`, PowerPC `isel`, SystemZ `LOCGR` under the compare's mask, or, where
 the CPU has no conditional move, one branch on the flags around one copy).
+Flags set earlier reach that compare's reader only across moves whose code
+keeps them (`anvil_mir_isel_flags_reach`; the printer's
+`anvil_mir_isel_move_keeps_flags_t` names the exceptions: a SystemZ reload
+that extends a byte or halfword, or reaches its slot through an address
+added first, sets the condition code): x86 prints `x & c` tested against
+zero as `test $c, x` and SystemZ as `TMLL`/`TMLH` only then, and the flags
+an arithmetic result left stand for a compare with zero (`print_flags.h`)
+only then.
 x86's conditions `a` and `be` read CF and ZF, which Intel cores rename
 apart, so their `cmov` and `set` take a micro-op more than those of `b` and
 `ae`, which read CF alone: an unsigned order that would need them compares
@@ -507,7 +518,10 @@ invariants are checked separately.
 ### MachineIR Pipeline (shared)
 
 Before lowering, `anvil_module_codegen` prepares the optimized IR for every
-backend (`anvil_opt_prepare_codegen`): an address (GEP) loaded or stored
+backend (`anvil_opt_prepare_codegen`): late loop strength reduction makes
+pointer streams, LICM (where enabled) and DCE run again over the streams'
+first addresses ([OPTIMIZATION.md](OPTIMIZATION.md#loop-invariant-code-motion-anvil_pass_licm---o2)),
+then an address (GEP) loaded or stored
 through in other blocks than its own is recomputed in each of them, an
 integer extension of its index and a base GEP only it reads (an address
 split in two) along with it, so the per-block address folding below
@@ -623,8 +637,10 @@ materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
   again later in its block, with no call or clobber between and not read by
   a copy (copying a register costs what loading the constant does), reads
   the first register that holds it; symbol addresses alike. Pure values
-  nothing reads (a call's unused result copied out of its register) go
-  before allocation (`mir_remove_dead_values`).
+  nothing reads (a call's unused result copied out of its register, a
+  select whose result went unused, as a 64-bit select's high word
+  on a 32-bit target when only its low word is multiplied) go before
+  allocation (`mir_remove_dead_values`).
 - **Registerless marking** (`anvil_mir_isel_mark_registerless`, called by
   each printer right before allocation with its own immediate rules, which
   may read the constants already known): constants every reader takes as

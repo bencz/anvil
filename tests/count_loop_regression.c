@@ -2,6 +2,7 @@
  * zero (ANVIL_PASS_LOOP_STRENGTH), and every target branches on the
  * increment's own result: no compare is left in the loop. */
 #include "anvil/anvil_internal.h"
+#include "anvil/anvil_analysis.h"
 #include "anvil/anvil_debug.h"
 #include "anvil/anvil_opt.h"
 #include "anvil/anvil_ppc_mir.h"
@@ -1235,8 +1236,108 @@ static void test_scaled_index_stream(void)
     }
 }
 
+/* for (k = 0; k < n; k += 2 * s) for (j = 0, c = 1; j < s; j++) t[k + j] = t[k + j] * c + t[k + j + s], c ^= t[k + j]
+ * on every target: after the optimizer and codegen preparation (streams
+ * where accesses advance their base), no address in the outer loop, outside
+ * the inner one, steps by a value the outer loop does not change: that step
+ * is taken once before the outer loop (LICM's split and swap of GEPs, run
+ * again after late loop strength reduction), and the code generates. */
+static void test_nested_streams_hoist_invariant_steps(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC64LE,
+                                          ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC32, ANVIL_ARCH_ZARCH};
+    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a], NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+        anvil_type_t *index = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx), *i32 = anvil_type_i32(ctx);
+        anvil_module_t *module = anvil_module_create(ctx, "nested");
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), index, index};
+        anvil_func_t *func = anvil_func_create(module, "nested", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
+        anvil_block_t *outer = anvil_block_create(func, "outer"), *inner_entry = anvil_block_create(func, "inner.entry");
+        anvil_block_t *inner = anvil_block_create(func, "inner"), *body = anvil_block_create(func, "body");
+        anvil_block_t *latch = anvil_block_create(func, "latch"), *exit = anvil_block_create(func, "exit");
+        anvil_value_t *t = anvil_func_get_param(func, 0), *n = anvil_func_get_param(func, 1), *s = anvil_func_get_param(func, 2);
+        anvil_value_t *zero = arch->ptr_size == 8 ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0);
+        anvil_value_t *one = arch->ptr_size == 8 ? anvil_const_i64(ctx, 1) : anvil_const_i32(ctx, 1);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *step = anvil_build_add(ctx, s, s, "step");
+        anvil_build_br(ctx, outer);
+        anvil_set_insert_point(ctx, outer);
+        anvil_value_t *k = anvil_build_phi(ctx, index, "k");
+        anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, k, n, "more.k"), inner_entry, exit);
+        anvil_set_insert_point(ctx, inner_entry);
+        anvil_build_br(ctx, inner);
+        anvil_set_insert_point(ctx, inner);
+        anvil_value_t *j = anvil_build_phi(ctx, index, "j"), *c = anvil_build_phi(ctx, i32, "c");
+        anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, j, s, "more.j"), body, latch);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *at = anvil_build_add(ctx, k, j, "at");
+        anvil_value_t *far = anvil_build_add(ctx, at, s, "far");
+        anvil_value_t *low = anvil_build_gep(ctx, i32, t, &at, 1, "low"), *high = anvil_build_gep(ctx, i32, t, &far, 1, "high");
+        anvil_value_t *x = anvil_build_load(ctx, i32, low, "x"), *y = anvil_build_load(ctx, i32, high, "y");
+        anvil_value_t *sum = anvil_build_add(ctx, anvil_build_mul(ctx, x, c, "scaled"), y, "sum");
+        anvil_build_store(ctx, sum, low);
+        anvil_value_t *c_next = anvil_build_xor(ctx, c, sum, "c.next");
+        anvil_value_t *j_next = anvil_build_add(ctx, j, one, "j.next");
+        anvil_build_br(ctx, inner);
+        anvil_set_insert_point(ctx, latch);
+        anvil_value_t *k_next = anvil_build_add(ctx, k, step, "k.next");
+        anvil_build_br(ctx, outer);
+        anvil_phi_add_incoming(k, zero, func->entry);
+        anvil_phi_add_incoming(k, k_next, latch);
+        anvil_phi_add_incoming(j, zero, inner_entry);
+        anvil_phi_add_incoming(j, j_next, body);
+        anvil_phi_add_incoming(c, anvil_const_i32(ctx, 1), inner_entry);
+        anvil_phi_add_incoming(c, c_next, body);
+        anvil_set_insert_point(ctx, exit);
+        anvil_build_ret_void(ctx);
+
+        bool ok = anvil_module_optimize(module) == ANVIL_OK && anvil_opt_prepare_codegen(module);
+        anvil_opt_cfg_t cfg;
+        anvil_loop_analysis_t loops;
+        bool analysed = ok && anvil_opt_cfg_build(func, &cfg);
+        if (analysed && !anvil_loop_analysis_build(&cfg, &loops)) {
+            anvil_opt_cfg_destroy(&cfg);
+            analysed = false;
+        }
+        size_t outer_loops = 0, stray = 0;
+        for (size_t loop = 0; analysed && loop < loops.count; loop++) {
+            if (loops.loops[loop].parent != SIZE_MAX)
+                continue;
+            outer_loops++;
+            for (size_t block = 0; block < cfg.count; block++) {
+                if (!anvil_loop_contains(&loops, loop, block) || loops.innermost[block] != loop)
+                    continue;
+                for (const anvil_instr_t *instr = cfg.blocks[block]->first; instr; instr = instr->next) {
+                    const anvil_value_t *last = instr->op == ANVIL_OP_GEP ? instr->operands[instr->num_operands - 1] : NULL;
+                    bool outside = last && (last->kind == ANVIL_VAL_PARAM ||
+                                            (last->kind == ANVIL_VAL_INSTR && !anvil_loop_contains(&loops, loop, anvil_opt_cfg_index(&cfg, last->data.instr->parent))));
+                    stray += outside;
+                }
+            }
+        }
+        if (analysed) {
+            anvil_loop_analysis_destroy(&loops);
+            anvil_opt_cfg_destroy(&cfg);
+        }
+        char *assembly = NULL;
+        size_t length = 0;
+        ok = ok && analysed && outer_loops == 1 && stray == 0 && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        char message[160];
+        snprintf(message, sizeof(message), "arch %d: the outer loop steps no address by an invariant (%zu left)", (int)arches[a], stray);
+        CHECK(ok, message);
+        if (!ok)
+            anvil_dump_module(stderr, module);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 int main(void)
 {
+    test_nested_streams_hoist_invariant_steps();
     test_scaled_index_stream();
     test_stream_with_neighbour();
     test_branching_counter_loop();

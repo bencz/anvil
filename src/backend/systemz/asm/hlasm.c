@@ -384,6 +384,34 @@ static void systemz_emit_narrow_load_suffix(systemz_emit_t *emit, const anvil_mi
         anvil_strbuf_appendf(&emit->code, "         %s %s,%s\n", info->is_signed ? "LGFR " : "LLGFR", reg, reg);
 }
 
+/* Whether frame byte `offset` is a displacement from R11 (no address to
+ * compute first). */
+static bool systemz_frame_displacement(int offset)
+{
+    return offset >= 0 && offset <= SYSTEMZ_SHORT_DISP_MAX;
+}
+
+/* The frame offset of a spill or reload's slot. */
+static int systemz_spill_offset(const systemz_emit_t *emit, const anvil_mir_instr_info_t *instr)
+{
+    return instr->spill_slot >= 0 ? emit->spill_offsets[instr->spill_slot] : 0;
+}
+
+/* Whether the move at `index` leaves the condition code
+ * (anvil_mir_isel_move_keeps_flags_t): a register copy does; a spill or
+ * reload does unless its slot lies past a displacement (the address is
+ * added first) or the reload extends a narrow value (XR, SRA or N). */
+static bool systemz_move_keeps_cc(void *printer, size_t index, const anvil_mir_instr_info_t *info)
+{
+    (void)index;
+    systemz_emit_t *emit = printer;
+    if (info->op == ANVIL_MIR_OP_COPY)
+        return true;
+    if (!systemz_frame_displacement(systemz_spill_offset(emit, info)))
+        return false;
+    return info->op != ANVIL_MIR_OP_SPILL_LOAD || !systemz_narrow_needs_extension(emit, systemz_emit_vreg_info(emit, info->def), info->def);
+}
+
 /* The z/Architecture load that extends a narrow value to 64 bits itself,
  * or NULL: LLGC, LGH and LLGH on every model, LGB with the
  * long-displacement facility (z990). */
@@ -729,7 +757,8 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
         anvil_mir_instr_info_t next;
         int64_t zero = 1;
         if (reader != SIZE_MAX && anvil_mir_get_instr_info(emit->mir, reader, &next) && (next.op == ANVIL_MIR_OP_CMP_EQ || next.op == ANVIL_MIR_OP_CMP_NE) &&
-            systemz_rhs_immediate(emit, reader, &next, &zero) && zero == 0 && anvil_mir_isel_feeds_next_branch(&emit->isel, reader, &next)) {
+            systemz_rhs_immediate(emit, reader, &next, &zero) && zero == 0 && anvil_mir_isel_feeds_next_branch(&emit->isel, reader, &next) &&
+            anvil_mir_isel_flags_reach(emit->mir, &emit->isel, index, reader, systemz_move_keeps_cc, emit)) {
             bool low = (bits & ~UINT64_C(0xFFFF)) == 0;
             anvil_strbuf_appendf(&emit->code, "         %-5s %s,X'%04llX'\n", low ? "TMLL" : "TMLH", systemz_vreg_reg_name(emit, lhs),
                                  (unsigned long long)(low ? bits : bits >> 16));
@@ -1700,7 +1729,7 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
 /* Register `reg` = R11 + offset (any offset: LA's displacement is 12 bits). */
 void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
 {
-    if (offset >= 0 && offset <= 4095) {
+    if (systemz_frame_displacement(offset)) {
         anvil_strbuf_appendf(&emit->code, "         LA    %s,%d(,R11)\n", systemz_gpr_name(reg), offset);
         return;
     }
@@ -1712,7 +1741,7 @@ void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
  * fits, otherwise based on emitter temporary `temp`. */
 static const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len)
 {
-    if (offset >= 0 && offset <= 4095) {
+    if (systemz_frame_displacement(offset)) {
         snprintf(buf, len, "%d(,R11)", offset);
         return buf;
     }
@@ -2087,7 +2116,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         break;
     case ANVIL_MIR_OP_SPILL_LOAD: {
         const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, instr.def);
-        int off = instr.spill_slot >= 0 ? emit->spill_offsets[instr.spill_slot] : 0;
+        int off = systemz_spill_offset(emit, &instr);
         if (info) {
             char operand[32];
             const char *mem = systemz_frame_operand(emit, off, 14, operand, sizeof(operand));
@@ -2099,7 +2128,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
     }
     case ANVIL_MIR_OP_SPILL_STORE: {
         const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, u0);
-        int off = instr.spill_slot >= 0 ? emit->spill_offsets[instr.spill_slot] : 0;
+        int off = systemz_spill_offset(emit, &instr);
         if (info) {
             char operand[32];
             const char *mem = systemz_frame_operand(emit, off, 14, operand, sizeof(operand));
@@ -2519,7 +2548,7 @@ bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t 
                     continue;
                 size_t printed = emit.code.len;
                 systemz_emit_instr(&emit, instr, instr_index);
-                anvil_print_flags_after(&emit.flags, mir, instr_index, &instr, emit.code.len != printed);
+                anvil_print_flags_after(&emit.flags, mir, instr_index, &instr, emit.code.len != printed, systemz_move_keeps_cc, &emit);
             }
             if (!ok || emit.code.failed)
                 break;

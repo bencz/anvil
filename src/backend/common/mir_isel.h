@@ -173,6 +173,25 @@ size_t anvil_mir_isel_multiply_add(const anvil_mir_func_t *mir, const anvil_mir_
  * none. */
 size_t anvil_mir_isel_next_printed(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index);
 
+/* Whether `op` only moves data (a register copy, a spill store or reload).
+ * Such a move leaves the condition flags unless the printer's code for it
+ * writes them, which the printer tells (anvil_mir_isel_move_keeps_flags_t). */
+bool anvil_mir_isel_moves_data(anvil_mir_opcode_t op);
+
+/* The printer's answer for the move at `index`: whether its code leaves the
+ * condition flags (a reload that extends a narrow value, or reaches its
+ * slot through an address computed first, may write them). */
+typedef bool (*anvil_mir_isel_move_keeps_flags_t)(void *printer, size_t index, const anvil_mir_instr_info_t *info);
+
+/* Whether the condition flags set by the code printed for `from` still hold
+ * at `to`, later in its block: every instruction printed between is a move
+ * whose code keeps them (`keeps`, NULL when every move's does).  An
+ * instruction the printer folds into a compare that comes later (a mask
+ * printed as a test) needs it, since the code of whatever lies between may
+ * write the flags (a negation, a zero by exclusive or). */
+bool anvil_mir_isel_flags_reach(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to,
+                                anvil_mir_isel_move_keeps_flags_t keeps, void *printer);
+
 /* The extension (SEXT or ZEXT into a wider general register) right after
  * `index` that is the only reader of its general-register result, in
  * *extension; SIZE_MAX when there is none.  A load followed by it is one

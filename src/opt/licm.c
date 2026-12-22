@@ -6,7 +6,11 @@
  * and the access left inside indexes an invariant base by b alone (the form
  * loop passes and indexed address modes take).  The split is exact when the
  * index is pointer-wide, or narrower and without wrap: the GEP extends each
- * index in its signedness, and ext(a + b) = ext(a) + ext(b) then. */
+ * index in its signedness, and ext(a + b) = ext(a) + ext(b) then.
+ *
+ * Likewise `gep T (gep T p, b), a`, with p and a invariant, b not, and the
+ * inner GEP read only by such steps, becomes `gep T (gep T p, a), b`: each
+ * GEP extends its own index, so the two steps commute exactly. */
 #include "anvil/anvil_analysis.h"
 #include "anvil/anvil_opt.h"
 #include "opt_utils.h"
@@ -46,7 +50,133 @@ static void move_before_terminator(anvil_instr_t *instr, anvil_block_t *preheade
     terminator->prev = instr;
 }
 
-static bool has_hoistable_root(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop)
+/* Whether `value` is defined outside the loop, where it dominates block
+ * `entry` (the preheader, or the header while the loop has none). */
+static bool defined_outside(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t entry, const anvil_value_t *value)
+{
+    if (value->kind != ANVIL_VAL_INSTR)
+        return true;
+    size_t definition = anvil_opt_cfg_index(cfg, value->data.instr->parent);
+    return !anvil_loop_contains(loops, loop, definition) && anvil_opt_cfg_dominates(cfg, definition, entry);
+}
+
+/* The side of `gep`'s last index, a sum, that is defined outside the loop
+ * (0 or 1), when `gep` has the form that splits (see the header): its base
+ * and every other index from outside, the sum's other side from inside;
+ * 2 otherwise. */
+static size_t invariant_side(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t entry, size_t pointer_bits,
+                             const anvil_instr_t *gep)
+{
+    if (gep->op != ANVIL_OP_GEP || gep->num_operands < 2 || !gep->result)
+        return 2;
+    /* The base and every index but the last from outside (an array's
+     * element reached through `0, a + b`, say). */
+    for (size_t operand = 0; operand + 1 < gep->num_operands; operand++)
+        if (!defined_outside(cfg, loops, loop, entry, gep->operands[operand]))
+            return 2;
+    anvil_value_t *index = gep->operands[gep->num_operands - 1];
+    anvil_instr_t *sum = index->kind == ANVIL_VAL_INSTR ? index->data.instr : NULL;
+    if (!sum || sum->op != ANVIL_OP_ADD || sum->num_operands != 2 || !anvil_memory_index_distributes(sum, pointer_bits / 8))
+        return 2;
+    size_t side = defined_outside(cfg, loops, loop, entry, sum->operands[0]) ? 0 : defined_outside(cfg, loops, loop, entry, sum->operands[1]) ? 1 : 2;
+    if (side == 2 || defined_outside(cfg, loops, loop, entry, sum->operands[1 - side]))
+        return 2;
+    /* A global's address plus a constant is a constant address, which the
+     * access folds or rematerializes; it gains nothing from a split. */
+    bool constant_part = sum->operands[side]->kind == ANVIL_VAL_CONST_INT;
+    for (size_t operand = 0; constant_part && operand + 1 < gep->num_operands; operand++)
+        constant_part = gep->operands[operand]->kind != ANVIL_VAL_INSTR && gep->operands[operand]->kind != ANVIL_VAL_PARAM;
+    return constant_part ? 2 : side;
+}
+
+/* The invariant side of `gep`'s last index when the split pays (see
+ * invariant_side), 2 otherwise.  A reader of the sum that does not split
+ * the same way keeps the sum in the loop, and the split would only add a
+ * register live across it.  When every reader is a GEP of the loop that
+ * splits over the sum as its last index, the sum leaves the loop with the
+ * last split, and the loop keeps one base per GEP instead of each GEP's
+ * base and the sum's invariant part. */
+static size_t split_side(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t entry, size_t pointer_bits,
+                         const anvil_instr_t *gep)
+{
+    size_t side = invariant_side(cfg, loops, loop, entry, pointer_bits, gep);
+    if (side == 2)
+        return 2;
+    const anvil_value_t *sum = gep->operands[gep->num_operands - 1];
+    for (const anvil_block_t *block = gep->parent->parent->blocks; block; block = block->next)
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            for (size_t operand = 0; operand < instr->num_operands; operand++)
+                if (instr->operands[operand] == sum && instr != gep &&
+                    (operand + 1 != instr->num_operands || !anvil_loop_contains(loops, loop, anvil_opt_cfg_index(cfg, block)) ||
+                     invariant_side(cfg, loops, loop, entry, pointer_bits, instr) == 2))
+                    return 2;
+    return side;
+}
+
+/* Whether `gep` steps from an address of the loop by an invariant that is
+ * not a constant (which the access takes as a displacement): one index over
+ * the element type of `inner`, its base. */
+static bool steps_invariantly(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t entry, const anvil_instr_t *gep,
+                              const anvil_instr_t *inner)
+{
+    return gep->op == ANVIL_OP_GEP && gep->num_operands == 2 && gep->result && gep->operands[0] == inner->result && gep->aux_type == inner->aux_type &&
+           gep->operands[1]->kind != ANVIL_VAL_CONST_INT && defined_outside(cfg, loops, loop, entry, gep->operands[1]) &&
+           anvil_loop_contains(loops, loop, anvil_opt_cfg_index(cfg, gep->parent));
+}
+
+/* The inner GEP of `gep` when the two swap (see the header): one index
+ * each over one element type, `gep`'s index invariant and not a constant,
+ * the inner GEP's base invariant and its index not, and every reader of
+ * the inner GEP such a step (then the inner GEP leaves the loop's work
+ * with the last swap, and each reader keeps one base); NULL otherwise. */
+static anvil_instr_t *swappable_inner(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t entry,
+                                      const anvil_instr_t *gep)
+{
+    if (gep->op != ANVIL_OP_GEP || gep->num_operands != 2 || gep->operands[0]->kind != ANVIL_VAL_INSTR)
+        return NULL;
+    anvil_instr_t *inner = gep->operands[0]->data.instr;
+    if (inner->op != ANVIL_OP_GEP || inner->num_operands != 2 || !inner->result || !steps_invariantly(cfg, loops, loop, entry, gep, inner) ||
+        !anvil_loop_contains(loops, loop, anvil_opt_cfg_index(cfg, inner->parent)) || !defined_outside(cfg, loops, loop, entry, inner->operands[0]) ||
+        defined_outside(cfg, loops, loop, entry, inner->operands[1]))
+        return NULL;
+    for (const anvil_block_t *block = gep->parent->parent->blocks; block; block = block->next)
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            for (size_t operand = 0; operand < instr->num_operands; operand++)
+                if (instr->operands[operand] == inner->result && (operand != 0 || !steps_invariantly(cfg, loops, loop, entry, instr, inner)))
+                    return NULL;
+    return inner;
+}
+
+/* Swaps `gep`'s indexes with its inner GEP's (see the header), the
+ * invariant step placed in the preheader; false when they do not swap. */
+static bool swap_invariant_index(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t preheader,
+                                 anvil_instr_t *gep)
+{
+    anvil_instr_t *inner = swappable_inner(cfg, loops, loop, preheader, gep);
+    if (!inner)
+        return false;
+    /* As `gep T p, b + a` split with a first. */
+    anvil_value_t *stepped = gep->operands[0];
+    gep->operands[0] = inner->operands[0];
+    if (anvil_opt_split_gep(ctx, gep, cfg->blocks[preheader]->last, gep->operands[1], inner->operands[1]))
+        return true;
+    gep->operands[0] = stepped;
+    return false;
+}
+
+/* Splits `gep` (see the header) with its invariant part placed in the
+ * preheader; false when it has no such form. */
+static bool split_invariant_index(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop,
+                                  size_t preheader, size_t pointer_bits, anvil_instr_t *gep)
+{
+    size_t side = split_side(cfg, loops, loop, preheader, pointer_bits, gep);
+    if (side == 2)
+        return false;
+    anvil_instr_t *sum = gep->operands[gep->num_operands - 1]->data.instr;
+    return anvil_opt_split_gep(ctx, gep, cfg->blocks[preheader]->last, sum->operands[side], sum->operands[1 - side]);
+}
+
+static bool has_hoistable_root(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t pointer_bits)
 {
     size_t header = loops->loops[loop].header;
     if (header == cfg->entry)
@@ -59,71 +189,20 @@ static bool has_hoistable_root(const anvil_opt_cfg_t *cfg, const anvil_loop_anal
 
         for (anvil_instr_t *instr = cfg->blocks[block]->first; instr; instr = instr->next)
         {
+            if (split_side(cfg, loops, loop, header, pointer_bits, instr) != 2 || swappable_inner(cfg, loops, loop, header, instr))
+                return true;
             if (!instr->result || !anvil_opt_speculatable(instr))
                 continue;
 
             bool available = true;
-            for (size_t operand = 0; operand < instr->num_operands; operand++)
-            {
-                const anvil_value_t *value = instr->operands[operand];
-                if (value->kind != ANVIL_VAL_INSTR)
-                    continue;
-
-                size_t definition = anvil_opt_cfg_index(cfg, value->data.instr->parent);
-                if (anvil_loop_contains(loops, loop, definition) || !anvil_opt_cfg_dominates(cfg, definition, header))
-                {
-                    available = false;
-                    break;
-                }
-            }
-
+            for (size_t operand = 0; operand < instr->num_operands && available; operand++)
+                available = defined_outside(cfg, loops, loop, header, instr->operands[operand]);
             if (available)
                 return true;
         }
     }
 
     return false;
-}
-
-static bool defined_outside(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t preheader,
-                            const anvil_value_t *value)
-{
-    if (value->kind != ANVIL_VAL_INSTR)
-        return true;
-    size_t definition = anvil_opt_cfg_index(cfg, value->data.instr->parent);
-    return !anvil_loop_contains(loops, loop, definition) && anvil_opt_cfg_dominates(cfg, definition, preheader);
-}
-
-/* Splits `gep` (see the header) with its invariant part placed in the
- * preheader; false when it has no such form. */
-static bool split_invariant_index(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop,
-                                  size_t preheader, size_t pointer_bits, anvil_instr_t *gep)
-{
-    if (gep->op != ANVIL_OP_GEP || gep->num_operands < 2 || !gep->result)
-        return false;
-    /* The base and every index but the last from outside (an array's
-     * element reached through `0, a + b`, say). */
-    for (size_t operand = 0; operand + 1 < gep->num_operands; operand++)
-        if (!defined_outside(cfg, loops, loop, preheader, gep->operands[operand]))
-            return false;
-    anvil_value_t *index = gep->operands[gep->num_operands - 1];
-    anvil_instr_t *sum = index->kind == ANVIL_VAL_INSTR ? index->data.instr : NULL;
-    if (!sum || sum->op != ANVIL_OP_ADD || sum->num_operands != 2 || !anvil_memory_index_distributes(sum, pointer_bits / 8))
-        return false;
-    size_t side = defined_outside(cfg, loops, loop, preheader, sum->operands[0]) ? 0
-                : defined_outside(cfg, loops, loop, preheader, sum->operands[1]) ? 1 : 2;
-    /* Another reader keeps the sum in the loop: the split would only add a
-     * register live across it. */
-    if (side == 2 || defined_outside(cfg, loops, loop, preheader, sum->operands[1 - side]) || anvil_opt_count_readers(gep->parent->parent, index, 2) > 1)
-        return false;
-    /* A global's address plus a constant is a constant address, which the
-     * access folds or rematerializes; it gains nothing from a split. */
-    bool constant_part = sum->operands[side]->kind == ANVIL_VAL_CONST_INT;
-    for (size_t operand = 0; constant_part && operand + 1 < gep->num_operands; operand++)
-        constant_part = gep->operands[operand]->kind != ANVIL_VAL_INSTR && gep->operands[operand]->kind != ANVIL_VAL_PARAM;
-    if (constant_part)
-        return false;
-    return anvil_opt_split_gep(ctx, gep, cfg->blocks[preheader]->last, sum->operands[side], sum->operands[1 - side]);
 }
 
 enum { PROMOTE_ACCESS_LIMIT = 64, PROMOTE_EXIT_LIMIT = 4 };
@@ -393,7 +472,7 @@ rebuild:
             /* Avoid creating empty preheaders that simplify-cfg would remove
              * again on every fixed-point iteration. */
             promotion_plan plan;
-            if (!has_hoistable_root(&cfg, &loops, loop) && !plan_promotion(&cfg, &loops, loop, &plan))
+            if (!has_hoistable_root(&cfg, &loops, loop, pointer_bits) && !plan_promotion(&cfg, &loops, loop, &plan))
                 continue;
 
             anvil_block_t *created = anvil_opt_create_preheader(&cfg, &loops, loop);
@@ -426,8 +505,13 @@ rebuild:
                         moved = true;
                         changed = true;
                     }
-                    else if (split_invariant_index(ctx, &cfg, &loops, loop, preheader, pointer_bits, instr))
+                    else if (split_invariant_index(ctx, &cfg, &loops, loop, preheader, pointer_bits, instr) ||
+                             swap_invariant_index(ctx, &cfg, &loops, loop, preheader, instr))
                     {
+                        /* Another pass over the loop: a GEP seen earlier
+                         * may split or swap now, as the sum or the inner
+                         * GEP it reads has lost this reader. */
+                        moved = true;
                         changed = true;
                     }
                     else if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)

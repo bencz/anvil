@@ -940,7 +940,8 @@ static bool emit_and_as_test(x86_gas_t *gas, size_t index, const anvil_mir_instr
     size_t reader = anvil_mir_isel_fold_reader(gas->mir, &gas->isel, index, 4, false);
     anvil_mir_instr_info_t next;
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(gas->mir, reader, &next) || (next.op != ANVIL_MIR_OP_CMP_EQ && next.op != ANVIL_MIR_OP_CMP_NE) ||
-        next.num_uses != 2 || !x86_gas_known_imm(gas, anvil_mir_get_instr_use(gas->mir, reader, 1), &zero) || zero != 0 || !x86_gas_fuses(gas, reader, &next))
+        next.num_uses != 2 || !x86_gas_known_imm(gas, anvil_mir_get_instr_use(gas->mir, reader, 1), &zero) || zero != 0 || !x86_gas_fuses(gas, reader, &next) ||
+        !anvil_mir_isel_flags_reach(gas->mir, &gas->isel, index, reader, NULL, NULL))
         return false;
     anvil_strbuf_appendf(&gas->code, "\ttest%s $%lld, %%%s\n", x86_gas_size_suffix(width), (long long)mask, x86_gas_gpr(a_phys, width));
     gas->test_at = reader;

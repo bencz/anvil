@@ -69,11 +69,15 @@ static bool record_pair(anvil_ir_lower_t *lower, const anvil_value_t *value, anv
     return anvil_lower_wide_put(&lower->pairs, value, pair);
 }
 
+enum { PAIR_ORIGIN_SELECT_DEPTH = 4 };
+
 /* A 64-bit operand extended from at most 32 bits: its high half is known.
  * A constant is an extension of its low word when its high word is zero
  * or that word's sign; one both ways takes `other`'s kind where that is
- * an extension, so that the two operands share it. */
-static anvil_wide_origin_t pair_origin(const anvil_value_t *value, anvil_wide_origin_t other)
+ * an extension, so that the two operands share it.  A select of two
+ * extensions of one kind is one too: it picks a whole pair, whose high
+ * word follows its low word (nested selects up to `depth`). */
+static anvil_wide_origin_t pair_origin(const anvil_value_t *value, anvil_wide_origin_t other, unsigned depth)
 {
     if (value && value->kind == ANVIL_VAL_CONST_INT) {
         int64_t constant = value->data.i;
@@ -83,6 +87,14 @@ static anvil_wide_origin_t pair_origin(const anvil_value_t *value, anvil_wide_or
         return zero_extended ? ANVIL_WIDE_ZEXT : sign_extended ? ANVIL_WIDE_SEXT : ANVIL_WIDE_FULL;
     }
     const anvil_instr_t *def = value && value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (def && def->op == ANVIL_OP_SELECT && def->num_operands == 3 && depth > 0) {
+        /* Each arm's kind decided with the other's, so that a constant arm
+         * takes the kind of the extension beside it. */
+        anvil_wide_origin_t second = pair_origin(def->operands[2], other, depth - 1);
+        anvil_wide_origin_t first = pair_origin(def->operands[1], second == ANVIL_WIDE_FULL ? other : second, depth - 1);
+        second = pair_origin(def->operands[2], first == ANVIL_WIDE_FULL ? other : first, depth - 1);
+        return first == second ? first : ANVIL_WIDE_FULL;
+    }
     if (!def || (def->op != ANVIL_OP_SEXT && def->op != ANVIL_OP_ZEXT) || def->num_operands != 1 || !def->operands[0]->type ||
         def->operands[0]->type->size > 4)
         return ANVIL_WIDE_FULL;
@@ -118,8 +130,9 @@ static bool pair_binary(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anv
         anvil_ctx_t *ctx = lower->func->owner_ctx;
         bool multiply_high = anvil_vector_shape_cost(ctx, ANVIL_OP_UMULH, anvil_type_u32(ctx), ANVIL_VECTOR_SHAPE_SCALAR) &&
                              anvil_vector_shape_cost(ctx, ANVIL_OP_SMULH, anvil_type_i32(ctx), ANVIL_VECTOR_SHAPE_SCALAR);
-        anvil_wide_origin_t a_origin = pair_origin(instr->operands[0], ANVIL_WIDE_FULL);
-        return anvil_wide_multiply(lower->mir, &lower->wide, a, a_origin, b, pair_origin(count, a_origin), multiply_high, is_unsigned, &out) &&
+        anvil_wide_origin_t a_origin = pair_origin(instr->operands[0], ANVIL_WIDE_FULL, PAIR_ORIGIN_SELECT_DEPTH);
+        anvil_wide_origin_t b_origin = pair_origin(count, a_origin, PAIR_ORIGIN_SELECT_DEPTH);
+        return anvil_wide_multiply(lower->mir, &lower->wide, a, a_origin, b, b_origin, multiply_high, is_unsigned, &out) &&
                record_pair(lower, instr->result, out);
     }
     bool ok = shift ? anvil_wide_shift(lower->mir, &lower->wide, instr->op, a, b.lo, known, known ? count->data.i : 0, is_unsigned, &out)
