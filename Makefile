@@ -65,7 +65,6 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/common/rotate_mask.c \
 	$(SRC_DIR)/backend/x86/x86_sse_isa.c \
 	$(SRC_DIR)/backend/x86/x86_32_scalar.c \
-	$(SRC_DIR)/backend/x86/x86_tuning.c \
 	$(SRC_DIR)/backend/arm64/arm64_vector.c \
 	$(SRC_DIR)/backend/ppc/ppc_vector.c \
 	$(SRC_DIR)/backend/common/obj_format.c \

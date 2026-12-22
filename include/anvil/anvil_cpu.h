@@ -329,7 +329,7 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_X86_CMOV          (1ULL << 16)  /* CMOVcc, FCOMI/FUCOMI (P6 family) */
 #define ANVIL_FEATURE_X86_I486          (1ULL << 17)  /* CMPXCHG, XADD, BSWAP (i486 and later) */
 #define ANVIL_FEATURE_X86_CX8           (1ULL << 18)  /* CMPXCHG8B (Pentium and later) */
-#define ANVIL_FEATURE_X86_CX16          (1ULL << 19)  /* CMPXCHG16B */
+#define ANVIL_FEATURE_X86_CX16          (1ULL << 19)  /* CMPXCHG16B (64-bit mode only) */
 #define ANVIL_FEATURE_X86_SSE4A         (1ULL << 20)  /* AMD SSE4a: EXTRQ/INSERTQ, MOVNTSS/SD */
 #define ANVIL_FEATURE_X86_F16C          (1ULL << 21)  /* VCVTPH2PS/VCVTPS2PH half-precision conversions */
 #define ANVIL_FEATURE_X86_ADX           (1ULL << 22)  /* ADCX/ADOX */
@@ -357,7 +357,7 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_X86_AVX10_1       (1ULL << 44)  /* AVX10.1: the Sapphire Rapids AVX-512 set */
 #define ANVIL_FEATURE_X86_AVX10_2       (1ULL << 45)  /* AVX10.2 */
 #define ANVIL_FEATURE_X86_APX           (1ULL << 46)  /* APX_F: 32 GPRs, NDD, NF (64-bit mode only) */
-#define ANVIL_FEATURE_X86_CMPCCXADD     (1ULL << 47)  /* CMPccXADD */
+#define ANVIL_FEATURE_X86_CMPCCXADD     (1ULL << 47)  /* CMPccXADD (64-bit mode only) */
 /* Room for 16 more x86 features (bits 48-63) */
 
 /* ============================================================================

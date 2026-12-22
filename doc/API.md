@@ -413,8 +413,10 @@ Manually enables a specific feature (overrides CPU model defaults). The
 feature comes with every feature it builds on (enabling AVX-512 VL enables
 AVX-512 F, AVX2, AVX, FMA, F16C and the SSE levels; see "Feature
 dependencies" below), and none of them stays disabled. Any bit the
-architecture's family defines is accepted (`anvil_cpu_arch_feature_mask`),
-whether or not a model carries it.
+architecture has is accepted (`anvil_cpu_arch_feature_mask`), whether or
+not a model carries it. Another family's bit, and a bit of the family that
+this architecture lacks (a 64-bit-only x86 feature on i386), is refused
+with `ANVIL_ERR_INVALID_ARG`.
 
 **Parameters:**
 - `ctx`: Context
@@ -513,7 +515,7 @@ bool anvil_cpu_model_lookup(anvil_arch_t arch, const char *name, anvil_cpu_model
 
 Finds a model by its name (as `anvil_cpu_model_name` spells it) or by one
 of its aliases (other compilers' spellings: `icelake`, `znver1`-`znver5`;
-`750`, `7400`, `7450`, `603e`, `604e`; `zEC12`, `arch5`-`arch15`)
+`armv8-a`; `750`, `7400`, `7450`, `603e`, `604e`; `zEC12`, `arch5`-`arch15`)
 among the models that run code for `arch`. Returns `false` when none
 matches.
 
@@ -525,10 +527,14 @@ const char *anvil_cpu_feature_name(anvil_arch_t arch, anvil_cpu_features_t featu
 anvil_cpu_features_t anvil_cpu_arch_feature_mask(anvil_arch_t arch);
 ```
 
-A feature of the family of `arch` by its name, a feature's name, and every
-bit the family defines. Names follow clang and GCC where they have one
-(the `-m<feature>` and target-feature spellings): `avx512vl`, `sse4.1`,
-`power8-vector`, `vector-enhancements-1`, `sve2`. The tables below list them.
+A feature `arch` has by its name, a feature's name, and every bit `arch`
+has: its family's, less those some modes of the family lack. CMPXCHG16B,
+APX and CMPccXADD exist in 64-bit mode only, so i386 has none of them
+(`cx16` is refused there, though clang and GCC take `-mcx16` with `-m32`),
+and an x86-64 model selected for i386 drops them. Names follow clang and
+GCC where they have one (the `-m<feature>` and target-feature spellings):
+`avx512vl`, `sse4.1`, `power8-vector`, `vector-enhancements-1`, `sve2`.
+The tables below list them.
 S/370 and S/370-XA take none (the mainframe facilities begin with
 ESA/390), so their mask is 0.
 
@@ -608,7 +614,7 @@ restricted to the bits ANVIL defines. Darwin starts at `apple-m1`.
 
 | Name | Enum | Features |
 |---|---|---|
-| `generic` | `ANVIL_CPU_ARM64_GENERIC` | SIMD (Armv8.0-A) |
+| `generic`, `armv8-a` | `ANVIL_CPU_ARM64_GENERIC` | SIMD (Armv8.0-A) |
 | `cortex-a53`, `cortex-a57`, `cortex-a72`, `cortex-a73` | `_CORTEX_A53` ... | SIMD, CRC, AES, SHA1, SHA2 |
 | `cortex-a55`, `cortex-a75`, `cortex-a76`, `cortex-a77`, `cortex-a78`, `cortex-x1`, `neoverse-n1` | `_CORTEX_A55` ... `_NEOVERSE_N1` | the above + LSE, RCPC, FP16, DOTPROD, RDM (Armv8.2-A cores) |
 | `neoverse-v1` | `ANVIL_CPU_ARM64_NEOVERSE_V1` | neoverse-n1 + LSE2, RCPC2, FLAGM, JSCVT, FCMA, PAUTH, FHM, SHA3, SM4, BF16, I8MM, SVE |
@@ -726,10 +732,15 @@ Bits 19 and 20 are reserved for POPCNTB and ISA 3.1.
 
 #### ARM64 Features
 
-The module header announces each feature with an assembler extension name
-(`.arch_extension NAME` after `.arch armv8-a`), as clang's assembler needs
-before it takes the extension's instructions; the names are those clang
-and GNU as share.
+The `.arch_extension` column is the name clang and GNU as share for the
+extension, which the assembler must be told (`.arch_extension NAME` after
+`.arch armv8-a`) before it takes the extension's instructions. A row whose
+instructions the printer emits is marked `printed` in the feature table
+(`src/core/cpu_table.c`), and the module header announces each such
+extension the CPU has. No row is printed today: the printer emits the
+Armv8.0 base and NEON, so every model's header is `.arch armv8-a` alone;
+the step that first prints an extension's instructions (LSE atomics, the
+V13 CRC and crypto forms) marks its row.
 
 | Feature | Name | Needs | `.arch_extension` | Read by |
 |---|---|---|---|---|
@@ -774,7 +785,7 @@ and GNU as share.
 | `ANVIL_FEATURE_X86_BMI1`, `_BMI2` | `bmi`, `bmi2` | | planned (doc/REVIEW.md C9) |
 | `ANVIL_FEATURE_X86_MOVBE` | `movbe` | | (no reader) |
 | `ANVIL_FEATURE_X86_AVX`, `_AVX2`, `_FMA` | `avx`, `avx2`, `fma` | AVX: sse4.2; AVX2, FMA: avx | VEX forms, FMA3 (`x86_sse_isa.c`) |
-| `ANVIL_FEATURE_X86_CX16` | `cx16` | cx8 | planned (C9) |
+| `ANVIL_FEATURE_X86_CX16` | `cx16` | cx8 | planned (C9); 64-bit mode only |
 | `ANVIL_FEATURE_X86_SSE4A` | `sse4a` | sse3 | planned (C9) |
 | `ANVIL_FEATURE_X86_F16C` | `f16c` | avx | planned (C9) |
 | `ANVIL_FEATURE_X86_ADX` | `adx` | | planned (C9) |
@@ -789,7 +800,7 @@ and GNU as share.
 | `ANVIL_FEATURE_X86_AVX10_1` | `avx10.1` | the Sapphire Rapids AVX-512 set (F, CD, BW, DQ, VL, VNNI, BF16, FP16, VBMI, VBMI2, BITALG, VPOPCNTDQ, IFMA) | planned (C9) |
 | `ANVIL_FEATURE_X86_AVX10_2` | `avx10.2` | avx10.1 | planned (C9) |
 | `ANVIL_FEATURE_X86_APX` | `apxf` | | planned (C9); 64-bit mode only |
-| `ANVIL_FEATURE_X86_CMPCCXADD` | `cmpccxadd` | | planned (C9) |
+| `ANVIL_FEATURE_X86_CMPCCXADD` | `cmpccxadd` | | planned (C9); 64-bit mode only |
 
 The dependencies are those clang and GCC apply to `-m<feature>`, restricted
 to instruction-set ones (SSE4.2 does not bring POPCNT here: it is a CPUID

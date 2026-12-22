@@ -544,12 +544,12 @@ bool anvil_cpu_model_lookup(anvil_arch_t arch, const char *name, anvil_cpu_model
 
 /* Get default CPU model for an architecture */
 anvil_cpu_model_t anvil_arch_default_cpu(anvil_arch_t arch);
-/* Every feature bit defined for the architecture family of `arch` (the
- * bits anvil_ctx_enable_feature accepts there). */
+/* Every feature bit of the architecture family of `arch` that `arch` has
+ * (a feature some modes of the family lack is left out of theirs): the
+ * bits anvil_ctx_enable_feature accepts there. */
 anvil_cpu_features_t anvil_cpu_arch_feature_mask(anvil_arch_t arch);
-/* A feature of the family of `arch` by its name (as clang and GCC spell it
- * where they have one), and a feature's name; false / NULL when there is
- * none. */
+/* A feature `arch` has by its name (as clang and GCC spell it where they
+ * have one), and a feature's name; false / NULL when there is none. */
 bool anvil_cpu_feature_lookup(anvil_arch_t arch, const char *name, anvil_cpu_features_t *feature);
 const char *anvil_cpu_feature_name(anvil_arch_t arch, anvil_cpu_features_t feature);
 

@@ -320,6 +320,7 @@ static const struct {
     { ANVIL_CPU_X86_64_ZEN3, "znver3" },
     { ANVIL_CPU_X86_64_ZEN4, "znver4" },
     { ANVIL_CPU_X86_64_ZEN5, "znver5" },
+    { ANVIL_CPU_ARM64_GENERIC, "armv8-a" },
     { ANVIL_CPU_PPC_G3, "750" },
     { ANVIL_CPU_PPC_G4, "7400" },
     { ANVIL_CPU_PPC_G4E, "7450" },
@@ -341,15 +342,17 @@ static const struct {
 };
 
 /* Every feature of a family: its name (as clang and GCC spell it where
- * they have one), the features it needs (the instructions extend theirs),
- * and the assembler's name for the extension where the assembler must be
- * told of it. */
-#define FEATURE(bit, spelling, base) { spelling, bit, base, NULL }
+ * they have one) and the features it needs (the instructions extend
+ * theirs); FEATURE_IN for one only some modes of the family have. */
+#define FEATURE(bit, spelling, base) { .name = spelling, .feature = bit, .needs = base }
+#define FEATURE_IN(bit, spelling, base, modes) { .name = spelling, .feature = bit, .needs = base, .archs = modes }
+/* Encodings that exist in 64-bit mode only. */
+#define X86_64_ONLY (1u << ANVIL_ARCH_X86_64)
 
 static const anvil_cpu_feature_info_t x86_features[] = {
     FEATURE(ANVIL_FEATURE_X86_I486, "i486", 0),
     FEATURE(ANVIL_FEATURE_X86_CX8, "cx8", ANVIL_FEATURE_X86_I486),
-    FEATURE(ANVIL_FEATURE_X86_CX16, "cx16", ANVIL_FEATURE_X86_CX8),
+    FEATURE_IN(ANVIL_FEATURE_X86_CX16, "cx16", ANVIL_FEATURE_X86_CX8, X86_64_ONLY),
     FEATURE(ANVIL_FEATURE_X86_CMOV, "cmov", 0),
     FEATURE(ANVIL_FEATURE_X86_MMX, "mmx", 0),
     FEATURE(ANVIL_FEATURE_X86_SSE, "sse", 0),
@@ -393,9 +396,9 @@ static const anvil_cpu_feature_info_t x86_features[] = {
     FEATURE(ANVIL_FEATURE_X86_AVX512BITALG, "avx512bitalg", ANVIL_FEATURE_X86_AVX512BW),
     FEATURE(ANVIL_FEATURE_X86_AVX10_1, "avx10.1", X86_AVX512_SAPPHIRERAPIDS),
     FEATURE(ANVIL_FEATURE_X86_AVX10_2, "avx10.2", ANVIL_FEATURE_X86_AVX10_1),
-    FEATURE(ANVIL_FEATURE_X86_APX, "apxf", 0),
-    FEATURE(ANVIL_FEATURE_X86_CMPCCXADD, "cmpccxadd", 0),
-    { NULL, 0, 0, NULL }
+    FEATURE_IN(ANVIL_FEATURE_X86_APX, "apxf", 0, X86_64_ONLY),
+    FEATURE_IN(ANVIL_FEATURE_X86_CMPCCXADD, "cmpccxadd", 0, X86_64_ONLY),
+    { .name = NULL }
 };
 
 static const anvil_cpu_feature_info_t ppc_features[] = {
@@ -425,11 +428,11 @@ static const anvil_cpu_feature_info_t ppc_features[] = {
     FEATURE(ANVIL_FEATURE_PPC_MMA, "mma", ANVIL_FEATURE_PPC_POWER10_VEC),
     FEATURE(ANVIL_FEATURE_PPC_PREFIXED, "prefixed", 0),
     FEATURE(ANVIL_FEATURE_PPC_PCREL, "pcrel", ANVIL_FEATURE_PPC_PREFIXED),
-    { NULL, 0, 0, NULL }
+    { .name = NULL }
 };
 
 static const anvil_cpu_feature_info_t no_features[] = {
-    { NULL, 0, 0, NULL }
+    { .name = NULL }
 };
 
 static const anvil_cpu_feature_info_t zarch_features[] = {
@@ -468,14 +471,15 @@ static const anvil_cpu_feature_info_t zarch_features[] = {
     FEATURE(ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH3, "vector-packed-decimal-enhancement-3", ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH2),
     FEATURE(ANVIL_FEATURE_ZARCH_VECTOR_ENH3, "vector-enhancements-3", ANVIL_FEATURE_ZARCH_VECTOR_ENH2),
     FEATURE(ANVIL_FEATURE_ZARCH_MISCEXT4, "miscellaneous-extensions-4", 0),
-    { NULL, 0, 0, NULL }
+    { .name = NULL }
 };
 
 /* ARM64 features the assembler must be told of carry the name clang's
  * and GNU as's `.arch_extension` take (`.arch armv8-a` is the base); the
  * others have no instructions of their own (LSE2, BTI's hints), or no
- * name both assemblers accept. */
-#define ARM64_FEATURE(bit, spelling, base, extension) { spelling, bit, base, extension }
+ * name both assemblers accept. A row whose instructions the printer emits
+ * is marked printed: the module header then announces its extension. */
+#define ARM64_FEATURE(bit, spelling, base, extension) { .name = spelling, .feature = bit, .needs = base, .assembler_extension = extension }
 
 static const anvil_cpu_feature_info_t arm64_features[] = {
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_NEON, "simd", 0, NULL),
@@ -512,12 +516,14 @@ static const anvil_cpu_feature_info_t arm64_features[] = {
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_SVE_BITPERM, "sve2-bitperm", ANVIL_FEATURE_ARM64_SVE2, "sve2-bitperm"),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_SME, "sme", ANVIL_FEATURE_ARM64_BF16 | ANVIL_FEATURE_ARM64_FP16, "sme"),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_SME2, "sme2", ANVIL_FEATURE_ARM64_SME, "sme2"),
-    { NULL, 0, 0, NULL }
+    { .name = NULL }
 };
 
 #undef ARM64_FEATURE
 
 #undef FEATURE
+#undef FEATURE_IN
+#undef X86_64_ONLY
 
 /* The architectures sharing one feature namespace, and its features. */
 static const struct {
@@ -533,10 +539,16 @@ static const struct {
     { 1u << ANVIL_ARCH_ARM64, arm64_features },
 };
 
+/* `arch` as a bit of an architecture mask (0: no architecture). */
+static unsigned cpu_arch_bit(anvil_arch_t arch)
+{
+    return (unsigned)arch < ANVIL_ARCH_COUNT ? 1u << arch : 0;
+}
+
 const anvil_cpu_feature_info_t *anvil_cpu_feature_table(anvil_arch_t arch)
 {
     for (size_t i = 0; i < sizeof cpu_families / sizeof cpu_families[0]; i++) {
-        if ((unsigned)arch < ANVIL_ARCH_COUNT && (cpu_families[i].archs & (1u << arch)))
+        if (cpu_families[i].archs & cpu_arch_bit(arch))
             return cpu_families[i].features;
     }
     return NULL;
@@ -584,6 +596,18 @@ anvil_cpu_features_t anvil_cpu_features_dependent(anvil_arch_t arch, anvil_cpu_f
     return cpu_features_closed_down(anvil_cpu_feature_table(arch), features);
 }
 
+/* The features of the family that one of the architectures in `modes` (a
+ * mask of their bits) has; a row naming no architecture is in every mode. */
+static anvil_cpu_features_t cpu_features_in_modes(const anvil_cpu_feature_info_t *table, unsigned modes)
+{
+    anvil_cpu_features_t mask = 0;
+    for (; table && table->name; table++) {
+        if (!table->archs || (table->archs & modes))
+            mask |= table->feature;
+    }
+    return mask;
+}
+
 /* The model's features and the enabled ones with everything they need,
  * less the disabled ones and everything that needs them: removing a
  * feature removes the extensions built on it, whichever list named them. */
@@ -592,7 +616,9 @@ void anvil_update_cpu_features(anvil_ctx_t *ctx)
     const cpu_model_info_t *info = find_cpu_model_info(ctx->cpu_model);
     const anvil_cpu_feature_info_t *table = anvil_cpu_feature_table(ctx->arch);
     anvil_cpu_features_t wanted = cpu_features_closed_up(table, (info ? info->features : 0) | ctx->features_enabled);
-    ctx->cpu_features = wanted & ~cpu_features_closed_down(table, ctx->features_disabled);
+    /* A model of a wider mode keeps only what the context's mode has. */
+    anvil_cpu_features_t absent = cpu_features_in_modes(table, ~0u) & ~cpu_features_in_modes(table, cpu_arch_bit(ctx->arch));
+    ctx->cpu_features = wanted & ~cpu_features_closed_down(table, ctx->features_disabled | absent);
 }
 
 /* ============================================================================
@@ -645,7 +671,7 @@ bool anvil_cpu_feature_lookup(anvil_arch_t arch, const char *name, anvil_cpu_fea
     if (!table || !name || !feature)
         return false;
     for (; table->name; table++) {
-        if (strcmp(table->name, name) == 0) {
+        if (strcmp(table->name, name) == 0 && (table->feature & anvil_cpu_arch_feature_mask(arch))) {
             *feature = table->feature;
             return true;
         }
@@ -657,7 +683,7 @@ const char *anvil_cpu_feature_name(anvil_arch_t arch, anvil_cpu_features_t featu
 {
     const anvil_cpu_feature_info_t *table = anvil_cpu_feature_table(arch);
     for (; table && table->name; table++) {
-        if (table->feature == feature)
+        if (table->feature == feature && (feature & anvil_cpu_arch_feature_mask(arch)))
             return table->name;
     }
     return NULL;
@@ -671,10 +697,7 @@ const char *anvil_cpu_model_name(anvil_cpu_model_t cpu)
 
 anvil_cpu_features_t anvil_cpu_arch_feature_mask(anvil_arch_t arch)
 {
-    anvil_cpu_features_t mask = 0;
-    for (const anvil_cpu_feature_info_t *table = anvil_cpu_feature_table(arch); table && table->name; table++)
-        mask |= table->feature;
-    return mask;
+    return cpu_features_in_modes(anvil_cpu_feature_table(arch), cpu_arch_bit(arch));
 }
 
 anvil_cpu_model_t anvil_arch_default_cpu(anvil_arch_t arch)

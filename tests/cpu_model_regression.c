@@ -3,9 +3,8 @@
  * features' dependencies and inside its family's mask, the sets of
  * representative models match clang's and GCC's, enabling a feature brings
  * what it builds on, disabling one removes what builds on it, every
- * feature has a name and a model lacking it, and the x86 tuning facts. */
+ * feature has a name and a model lacking it. */
 #include "anvil/anvil_internal.h"
-#include "../src/backend/x86/x86_tuning.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,6 +91,7 @@ static void test_aliases(void)
         { ANVIL_ARCH_ZARCH, "arch5", ANVIL_CPU_ZARCH_Z900 },
         { ANVIL_ARCH_ZARCH, "arch11", ANVIL_CPU_ZARCH_Z13 },
         { ANVIL_ARCH_S390, "arch15", ANVIL_CPU_ZARCH_Z17 },
+        { ANVIL_ARCH_ARM64, "armv8-a", ANVIL_CPU_ARM64_GENERIC },
     };
     for (size_t i = 0; i < sizeof aliases / sizeof aliases[0]; i++) {
         anvil_cpu_model_t found = ANVIL_CPU_GENERIC;
@@ -273,6 +273,33 @@ static void test_x86_overrides(void)
           "enabling AVX2 again brings AVX back", NULL);
     check(anvil_ctx_enable_feature(ctx, 1ULL << 63) == ANVIL_ERR_INVALID_ARG, "an undefined bit is refused", NULL);
     anvil_ctx_destroy(ctx);
+
+    /* CMPXCHG16B, APX and CMPccXADD exist in 64-bit mode only: i386 has
+     * none of them, even on a 64-bit core that has them in 64-bit mode. */
+    const anvil_cpu_features_t long_mode_only = ANVIL_FEATURE_X86_CX16 | ANVIL_FEATURE_X86_APX | ANVIL_FEATURE_X86_CMPCCXADD;
+    anvil_cpu_features_t found = 0;
+    check(!(anvil_cpu_arch_feature_mask(ANVIL_ARCH_X86) & long_mode_only), "i386's mask has no 64-bit-only feature", NULL);
+    check(has(anvil_cpu_arch_feature_mask(ANVIL_ARCH_X86_64), long_mode_only), "x86-64's mask has them", NULL);
+    check(anvil_cpu_arch_feature_mask(ANVIL_ARCH_NONE) == 0 && !anvil_cpu_feature_name(ANVIL_ARCH_NONE, ANVIL_FEATURE_X86_CX8),
+          "no architecture has no feature", NULL);
+    ctx = context(ANVIL_ARCH_X86, ANVIL_CPU_X86_64_DIAMONDRAPIDS);
+    check(!(anvil_ctx_get_cpu_features(ctx) & long_mode_only), "a 64-bit core keeps no 64-bit-only feature on i386", NULL);
+    check(has(anvil_ctx_get_cpu_features(ctx), ANVIL_FEATURE_X86_AVX10_2 | ANVIL_FEATURE_X86_CX8), "it keeps the others", NULL);
+    for (anvil_cpu_features_t bits = long_mode_only; bits; bits &= bits - 1) {
+        anvil_cpu_features_t bit = bits & -bits;
+        const char *name = anvil_cpu_feature_name(ANVIL_ARCH_X86_64, bit);
+        check(name && anvil_cpu_feature_lookup(ANVIL_ARCH_X86_64, name, &found) && found == bit, "a 64-bit-only feature is named in 64-bit mode", name);
+        check(!anvil_cpu_feature_lookup(ANVIL_ARCH_X86, name, &found) && !anvil_cpu_feature_name(ANVIL_ARCH_X86, bit), "and not in i386", name);
+        check(anvil_ctx_enable_feature(ctx, bit) == ANVIL_ERR_INVALID_ARG && !anvil_ctx_has_feature(ctx, bit), "i386 refuses a 64-bit-only feature", name);
+    }
+    anvil_cpu_features_t before = anvil_ctx_get_cpu_features(ctx);
+    check(anvil_ctx_set_cpu_by_name(ctx, "haswell+apxf") != ANVIL_OK && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_X86_64_DIAMONDRAPIDS &&
+              anvil_ctx_get_cpu_features(ctx) == before,
+          "i386 refuses apxf by name and keeps its CPU", NULL);
+    check(anvil_ctx_set_cpu_by_name(ctx, "haswell+avx512f") == ANVIL_OK && anvil_ctx_has_feature(ctx, ANVIL_FEATURE_X86_AVX512F) &&
+              !(anvil_ctx_get_cpu_features(ctx) & long_mode_only),
+          "i386 takes the other features by name", NULL);
+    anvil_ctx_destroy(ctx);
 }
 
 /* Every feature has a unique name that finds it, and a model of its
@@ -300,6 +327,13 @@ static void test_feature_names(void)
                   "some model lacks the feature", entry->name);
         }
         check(seen == anvil_cpu_arch_feature_mask(arch), "the family's mask is its features", anvil_arch_get_info(arch)->name);
+    }
+    /* What a mode has needs nothing the mode lacks: enabling a feature never
+     * yields a set the mode then drops. */
+    for (int arch = 0; arch < ANVIL_ARCH_COUNT; arch++) {
+        anvil_cpu_features_t mask = anvil_cpu_arch_feature_mask((anvil_arch_t)arch);
+        check(!(anvil_cpu_features_needed((anvil_arch_t)arch, mask) & ~mask), "a mode's features need only its features",
+              anvil_arch_get_info((anvil_arch_t)arch)->name);
     }
     anvil_cpu_features_t feature = 0;
     check(!anvil_cpu_feature_lookup(ANVIL_ARCH_X86_64, "altivec", &feature), "another family's feature is not found", NULL);
@@ -378,21 +412,20 @@ static void test_arm64_overrides(void)
     anvil_ctx_destroy(ctx);
 }
 
-/* The module announces each extension the CPU has to the assembler. */
+/* The module announces to the assembler each extension the printer emits
+ * instructions of and the CPU has, and no other: a model with every
+ * extension announces nothing the printer does not use. */
 static void test_arm64_directives(void)
 {
     static const struct {
         anvil_abi_t abi;
         anvil_cpu_model_t model;
-        const char *present;
-        const char *absent;
     } cases[] = {
-        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_GENERIC, NULL, "\t.arch_extension" },
-        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_NEOVERSE_N1, "\t.arch_extension lse\n", "\t.arch_extension sve" },
-        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_NEOVERSE_V2, "\t.arch_extension sve2-bitperm\n", "\t.arch_extension aes" },
-        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_APPLE_M4, "\t.arch_extension sme2\n", "\t.arch_extension sve\n" },
-        /* Darwin's default model, the M1: SHA-3 but no SVE. */
-        { ANVIL_ABI_DARWIN, ANVIL_CPU_GENERIC, "\t.arch_extension sha3\n", "\t.arch_extension sve" },
+        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_GENERIC },
+        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_NEOVERSE_N1 },
+        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_NEOVERSE_V2 },
+        { ANVIL_ABI_SYSV, ANVIL_CPU_ARM64_APPLE_M4 },
+        { ANVIL_ABI_DARWIN, ANVIL_CPU_GENERIC },
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
@@ -405,12 +438,22 @@ static void test_arm64_directives(void)
         anvil_build_ret_void(ctx);
         char *text = NULL;
         size_t len = 0;
-        const char *name = anvil_cpu_model_name(cases[i].model);
+        const char *name = anvil_cpu_model_name(anvil_ctx_get_cpu(ctx));
         check(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "codegen", name);
-        if (text) {
-            check(!cases[i].present || strstr(text, cases[i].present), "extension announced", name);
-            check(!strstr(text, cases[i].absent), "no extension the CPU lacks", name);
+        size_t announced = 0;
+        for (const char *at = text; at && (at = strstr(at, "\t.arch_extension ")); at++)
+            announced++;
+        size_t expected = 0;
+        for (const anvil_cpu_feature_info_t *feature = anvil_cpu_feature_table(ANVIL_ARCH_ARM64); text && feature->name; feature++) {
+            if (!feature->assembler_extension)
+                continue;
+            char line[64];
+            snprintf(line, sizeof line, "\t.arch_extension %s\n", feature->assembler_extension);
+            bool wanted = feature->printed && anvil_ctx_has_feature(ctx, feature->feature);
+            expected += wanted;
+            check(!strstr(text, line) == !wanted, "an extension is announced exactly when printed and present", feature->name);
         }
+        check(announced == expected, "no other extension is announced", name);
         free(text);
         anvil_module_destroy(mod);
         anvil_ctx_destroy(ctx);
@@ -478,39 +521,6 @@ static void test_zarch_overrides(void)
     }
 }
 
-static void test_x86_tuning(void)
-{
-    static const struct {
-        anvil_cpu_model_t model;
-        unsigned int_bits;
-        unsigned fp_bits;
-    } widths[] = {
-        { ANVIL_CPU_X86_I386, 0, 0 },
-        { ANVIL_CPU_X86_PENTIUM3, 0, 128 },
-        { ANVIL_CPU_X86_64_GENERIC, 128, 128 },
-        { ANVIL_CPU_X86_64_SANDYBRIDGE, 128, 256 },
-        { ANVIL_CPU_X86_64_HASWELL, 256, 256 },
-        { ANVIL_CPU_X86_64_ZEN, 128, 128 },
-        { ANVIL_CPU_X86_64_ZEN3, 256, 256 },
-        { ANVIL_CPU_X86_64_V4, 256, 256 },
-        { ANVIL_CPU_X86_64_SKYLAKE_AVX512, 256, 256 },
-        { ANVIL_CPU_X86_64_ROCKETLAKE, 256, 256 },
-        { ANVIL_CPU_X86_64_DIAMONDRAPIDS, 256, 256 },
-        { ANVIL_CPU_X86_64_ZEN4, 512, 512 },
-        { ANVIL_CPU_X86_64_ZEN5, 512, 512 },
-    };
-    for (size_t i = 0; i < sizeof widths / sizeof widths[0]; i++) {
-        anvil_cpu_features_t features = anvil_cpu_model_features(widths[i].model);
-        const char *name = anvil_cpu_model_name(widths[i].model);
-        check(anvil_x86_preferred_vector_bits(widths[i].model, features, false) == widths[i].int_bits, "integer vector width", name);
-        check(anvil_x86_preferred_vector_bits(widths[i].model, features, true) == widths[i].fp_bits, "FP vector width", name);
-    }
-    anvil_cpu_features_t no_avx512 = anvil_cpu_model_features(ANVIL_CPU_X86_64_ZEN4) & ~ANVIL_FEATURE_X86_AVX512F;
-    check(anvil_x86_preferred_vector_bits(ANVIL_CPU_X86_64_ZEN4, no_avx512, true) == 256, "the width never exceeds the features", NULL);
-    check(anvil_x86_slow_pdep_pext(ANVIL_CPU_X86_64_ZEN) && anvil_x86_slow_pdep_pext(ANVIL_CPU_X86_64_ZEN2), "Zen 1/2 PDEP/PEXT are microcoded", NULL);
-    check(!anvil_x86_slow_pdep_pext(ANVIL_CPU_X86_64_ZEN3) && !anvil_x86_slow_pdep_pext(ANVIL_CPU_X86_64_HASWELL), "PDEP/PEXT are fast elsewhere", NULL);
-}
-
 int main(void)
 {
     test_models();
@@ -527,7 +537,6 @@ int main(void)
     test_feature_names();
     test_cpu_by_name();
     test_default_cpu_per_abi();
-    test_x86_tuning();
     if (failures)
         return 1;
     printf("cpu model regression tests passed\n");

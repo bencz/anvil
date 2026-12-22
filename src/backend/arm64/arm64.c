@@ -147,10 +147,10 @@ static anvil_error_t arm64_codegen_module(anvil_backend_t *be, anvil_module_t *m
         return ANVIL_ERR_CODEGEN;
     }
     anvil_strbuf_append(&priv->code, abi->module_header);
-    /* The assembler accepts the CPU's optional instructions only once told
-     * their extension is there. */
+    /* The assembler accepts an extension's instructions only once told it
+     * is there: each one the printer emits and the CPU has. */
     for (const anvil_cpu_feature_info_t *feature = anvil_cpu_feature_table(ANVIL_ARCH_ARM64); feature->name; feature++) {
-        if (feature->assembler_extension && anvil_ctx_has_feature(be->ctx, feature->feature))
+        if (feature->printed && feature->assembler_extension && anvil_ctx_has_feature(be->ctx, feature->feature))
             anvil_strbuf_appendf(&priv->code, "\t.arch_extension %s\n", feature->assembler_extension);
     }
 

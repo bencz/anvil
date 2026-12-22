@@ -1246,7 +1246,8 @@ anvil_error_t anvil_ctx_enable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t fe
                         "Select a target before enabling CPU features");
         return ANVIL_ERR_NO_TARGET;
     }
-    /* Feature bits are per architecture family: reject another family's. */
+    /* Feature bits are per architecture family: reject another family's,
+     * and one this mode of the family lacks. */
     if (feature & ~anvil_cpu_arch_feature_mask(ctx->arch)) {
         anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "CPU feature is not defined for the current architecture");
         return ANVIL_ERR_INVALID_ARG;

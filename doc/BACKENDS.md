@@ -86,16 +86,21 @@ and the features its instructions build on. The context's feature set is
 always closed under that table (a model's set, the enabled features with
 what they need, less the disabled ones with what needs them), so a backend
 that reads AVX-512 VL may rely on AVX2. A feature whose instructions the
-assembler takes only once told carries the extension's name in the table:
-the ARM64 module header announces each one the CPU has
-(`.arch_extension sve2` after `.arch armv8-a`), so the header names
-extensions before any instruction reads them. Performance facts of a model that
-are not instruction sets live in the backend, keyed by model: x86's
-`backend/x86/x86_tuning.c` gives the preferred integer and floating-point
-vector widths (never wider than the features allow) and whether PDEP/PEXT
-are microcoded; PowerPC's `ppc_codegen.c` lists the cores whose multiply is
-slower than a shift and a subtract (POWER8 and later), whatever their vector
-features.
+assembler takes only once told carries the extension's name in the table,
+and a row whose instructions the printer emits is marked `printed`: the
+ARM64 module header announces each printed extension the CPU has
+(`.arch_extension lse` after `.arch armv8-a`), and no other, so the
+header names an extension in the one place its instructions are added.
+No ARM64 row is printed yet (the printer emits the Armv8.0 base and NEON).
+A feature some modes of a family lack names those that have it (`archs`):
+CMPXCHG16B, APX and CMPccXADD are x86-64 only, so i386's mask, names and
+model sets leave them out. The other families have no such feature: a
+64-bit PowerPC runs every instruction in 32-bit mode, and a z/Architecture
+model on the S/390 target runs in z/Architecture mode (AMODE 31). Performance facts of a model that are
+not instruction sets live in the backend, keyed by model, with the code
+that reads them: PowerPC's `ppc_codegen.c` lists the cores whose multiply
+is slower than a shift and a subtract (POWER8 and later), whatever their
+vector features.
 
 The PowerPC catalogue covers the classic cores (601, 603, 604, 750, 7400,
 7450), the 970 and POWER4 to Power11, and the Book E cores with a classic
