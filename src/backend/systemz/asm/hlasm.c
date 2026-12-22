@@ -1495,17 +1495,13 @@ static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir
 }
 
 /* Before allocation (anvil_mir_isel_mark_registerless): whether the
- * extension at `index` prints as a copy.  The rule reads the facts through
- * the printer state, which must hold them. */
-static bool systemz_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info)
+ * extension `op` of `src` prints as a copy.  The rule reads the facts
+ * through the printer state, which must hold them. */
+static bool systemz_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+                                     const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info)
 {
     systemz_emit_t *emit = ctx;
-    if (facts != &emit->isel)
-        return false;
-    anvil_mir_vreg_t src = anvil_mir_get_instr_use(emit->mir, index, 0);
-    const anvil_mir_vreg_info_t *dst_info = anvil_mir_get_vreg_info(emit->mir, info->def);
-    const anvil_mir_vreg_info_t *src_info = src == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(emit->mir, src);
-    return dst_info && src_info && dst_info->reg_class == src_info->reg_class && systemz_extend_form(emit, info->op, src, src_info, dst_info) == SYSTEMZ_EXTEND_COPY;
+    return facts == &emit->isel && systemz_extend_form(emit, op, src, src_info, dst_info) == SYSTEMZ_EXTEND_COPY;
 }
 
 static void systemz_emit_cast(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t src)

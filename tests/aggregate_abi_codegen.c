@@ -1,7 +1,8 @@
 /* Generates functions that pass and return structs and unions by value
- * (BYVAL / SRET parameters) for one target; tests/aggregate_abi_shim.c,
- * compiled by the platform C compiler, calls them and is called by them.
- * Integers are pointer-sized so the same harness serves every target. */
+ * (BYVAL / SRET parameters), and narrow integers, for one target;
+ * tests/aggregate_abi_shim.c, compiled by the platform C compiler, calls
+ * them and is called by them.  Integers are pointer-sized, besides the
+ * narrow ones, so the same harness serves every target. */
 #include <anvil/anvil.h>
 
 #include <stdio.h>
@@ -49,6 +50,18 @@ static anvil_func_t *function(gen_t *g, const char *name, anvil_type_t *ret,
     if (func && define)
         anvil_set_insert_point(g->ctx, anvil_func_get_entry(func));
     return func;
+}
+
+/* An integer converted to `type` as C converts it: extended by its own
+ * signedness, truncated, or kept. */
+static anvil_value_t *convert(gen_t *g, anvil_value_t *value, anvil_type_t *from, anvil_type_t *type)
+{
+    size_t from_size = anvil_type_size(from), size = anvil_type_size(type);
+    if (from_size < size)
+        return anvil_type_is_signed(from) ? anvil_build_sext(g->ctx, value, type, "wide") : anvil_build_zext(g->ctx, value, type, "wide");
+    if (from_size > size)
+        return anvil_build_trunc(g->ctx, value, type, "narrow");
+    return from == type ? value : anvil_build_bitcast(g->ctx, value, type, "same");
 }
 
 static anvil_value_t *field(gen_t *g, anvil_type_t *rec, anvil_value_t *ptr,
@@ -562,6 +575,60 @@ int main(int argc, char **argv)
         anvil_value_t *split_result = NULL;
         if (!anvil_build_call_checked(g.ctx, anvil_func_get_value(c_split), split_args, 14, "r", &split_result) || !anvil_build_ret(g.ctx, split_result))
             return fail("anvil_call_split", g.ctx);
+    }
+
+    /* Narrow integers, whose extension some ABIs leave to the caller (the
+     * PowerPC ELF ABIs, to the register) and some to nobody:
+     *   long anvil_narrow_params(signed char a, unsigned char b, short c,
+     *                            unsigned short d, int e, unsigned f)
+     *   { return a + 3 * b + 5 * c + 7 * d + 9 * e + 11 * f; }
+     *   T anvil_narrow_T(long x) { return (T)x; }   for each of the six
+     *   long anvil_call_narrow(long x)
+     *   { return c_narrow_params((signed char)x, ..., (unsigned)x)
+     *          + 1 * c_narrow_s8(x) + 3 * c_narrow_u8(x) + ... + 11 * c_narrow_u32(x); }
+     * all in wrapping pointer-sized arithmetic. */
+    {
+        anvil_type_t *narrow[] = { i8, anvil_type_u8(g.ctx), anvil_type_i16(g.ctx), anvil_type_u16(g.ctx), anvil_type_i32(g.ctx), anvil_type_u32(g.ctx) };
+        static const char *const names[] = { "s8", "u8", "s16", "u16", "s32", "u32" };
+        enum { NARROW_TYPES = 6 };
+        anvil_type_t *word_ps[] = { g.word };
+        anvil_func_t *c_params = function(&g, "c_narrow_params", g.word, narrow, NULL, NARROW_TYPES, false);
+        anvil_func_t *params = function(&g, "anvil_narrow_params", g.word, narrow, NULL, NARROW_TYPES, true);
+        if (!c_params || !params)
+            return fail("anvil_narrow_params", g.ctx);
+        anvil_value_t *sum = word_const(&g, 0);
+        for (unsigned i = 0; i < NARROW_TYPES; i++) {
+            anvil_value_t *wide = convert(&g, anvil_func_get_param(params, i), narrow[i], g.word);
+            sum = anvil_build_add(g.ctx, sum, anvil_build_mul(g.ctx, wide, word_const(&g, 2 * i + 1), "term"), "sum");
+        }
+        if (!anvil_build_ret(g.ctx, sum))
+            return fail("anvil_narrow_params", g.ctx);
+        anvil_func_t *c_results[NARROW_TYPES];
+        for (unsigned i = 0; i < NARROW_TYPES; i++) {
+            char name[32];
+            snprintf(name, sizeof(name), "c_narrow_%s", names[i]);
+            c_results[i] = function(&g, name, narrow[i], word_ps, NULL, 1, false);
+            snprintf(name, sizeof(name), "anvil_narrow_%s", names[i]);
+            anvil_func_t *result = function(&g, name, narrow[i], word_ps, NULL, 1, true);
+            if (!c_results[i] || !result || !anvil_build_ret(g.ctx, convert(&g, anvil_func_get_param(result, 0), g.word, narrow[i])))
+                return fail("anvil_narrow results", g.ctx);
+        }
+        anvil_func_t *call = function(&g, "anvil_call_narrow", g.word, word_ps, NULL, 1, true);
+        anvil_value_t *x = call ? anvil_func_get_param(call, 0) : NULL;
+        anvil_value_t *args[NARROW_TYPES], *total = NULL;
+        for (unsigned i = 0; x && i < NARROW_TYPES; i++)
+            args[i] = convert(&g, x, g.word, narrow[i]);
+        if (!x || !anvil_build_call_checked(g.ctx, anvil_func_get_value(c_params), args, NARROW_TYPES, "params", &total))
+            return fail("anvil_call_narrow", g.ctx);
+        for (unsigned i = 0; i < NARROW_TYPES; i++) {
+            anvil_value_t *one[] = { x }, *result = NULL;
+            if (!anvil_build_call_checked(g.ctx, anvil_func_get_value(c_results[i]), one, 1, "result", &result))
+                return fail("anvil_call_narrow", g.ctx);
+            anvil_value_t *wide = convert(&g, result, narrow[i], g.word);
+            total = anvil_build_add(g.ctx, total, anvil_build_mul(g.ctx, wide, word_const(&g, 2 * i + 1), "term"), "total");
+        }
+        if (!anvil_build_ret(g.ctx, total))
+            return fail("anvil_call_narrow", g.ctx);
     }
 
     char *output = NULL;

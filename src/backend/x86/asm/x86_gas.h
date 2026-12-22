@@ -151,7 +151,9 @@ bool x86_gas_known_imm(const x86_gas_t *gas, anvil_mir_vreg_t vreg, int64_t *out
  * result in before copying it out (anvil_mir_set_instr_result_reg): a
  * quotient in EAX/RAX, a remainder and a high half in EDX/RDX; with
  * `byte_division` (a printer dividing bytes in AX) a byte remainder in AL,
- * shifted down from AH.  -1 for other instructions. */
+ * shifted down from AH.  -1 for other instructions.  The annotation before
+ * allocation records it; the emitters read it back from the instruction
+ * (anvil_mir_instr_info_t.result_reg). */
 int x86_gas_result_register(const anvil_mir_func_t *mir, const anvil_mir_instr_info_t *info, bool byte_division);
 /* A shift or rotation whose `gpr_scratch` (its printer scratch) holds CL
  * reads its count from there: marks that operand so

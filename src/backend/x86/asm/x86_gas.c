@@ -596,7 +596,8 @@ bool x86_gas_takes_address(void *ctx, size_t index, const anvil_mir_instr_info_t
     return gas->symbol_operands == X86_GAS_SYMBOL_ABSOLUTE || (gas->symbol_operands == X86_GAS_SYMBOL_PC_RELATIVE && !info->index_scale);
 }
 
-static bool x86_gas_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info);
+static bool x86_gas_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+                                     const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info);
 
 bool x86_gas_mark_registerless(anvil_mir_func_t *mir, void (*mode)(x86_gas_t *gas, const void *user), const void *user)
 {
@@ -1119,17 +1120,13 @@ static void extend_sizes(const x86_gas_t *gas, const anvil_mir_vreg_info_t *src_
         *dst_size = gas->min_operation_bytes;
 }
 
-static bool x86_gas_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info)
+static bool x86_gas_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+                                     const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info)
 {
     const x86_gas_t *gas = ctx;
-    anvil_mir_vreg_t src = anvil_mir_get_instr_use(gas->mir, index, 0);
-    const anvil_mir_vreg_info_t *dst_info = anvil_mir_get_vreg_info(gas->mir, info->def);
-    const anvil_mir_vreg_info_t *src_info = src == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(gas->mir, src);
-    if (!dst_info || !src_info)
-        return false;
     int src_size, dst_size;
     extend_sizes(gas, src_info, dst_info, &src_size, &dst_size);
-    x86_extend_form_t form = extend_form(gas, facts, src, src_info, src_size, dst_size, info->op == ANVIL_MIR_OP_SEXT);
+    x86_extend_form_t form = extend_form(gas, facts, src, src_info, src_size, dst_size, op == ANVIL_MIR_OP_SEXT);
     return form == X86_EXTEND_COPY || form == X86_EXTEND_COPY32;
 }
 

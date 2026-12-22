@@ -112,10 +112,11 @@ bool anvil_mir_isel_is_compare(anvil_mir_opcode_t op);
  * there is none.  Needs the register assignment. */
 size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window, bool memory);
 
-/* Whether the printer prints the ZEXT or SEXT at `index` as a copy of its
- * operand (nothing when both share a register), by the same rule its
- * extension emitter follows. */
-typedef bool (*anvil_mir_isel_extension_copy_fn)(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info);
+/* Whether the printer prints a ZEXT or SEXT (`op`) of `src` as a copy of
+ * it (nothing when both share a register), by the same rule its extension
+ * emitter follows. */
+typedef bool (*anvil_mir_isel_extension_copy_fn)(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+                                                 const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info);
 
 /* Before allocation: sinks compares to their branches
  * (anvil_mir_sink_compares), then, with facts built in `facts` by the

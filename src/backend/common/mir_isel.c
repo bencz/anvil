@@ -1029,10 +1029,10 @@ static bool mark_copy_extensions(anvil_mir_func_t *mir, const anvil_mir_isel_fac
             return false;
         if ((info.op != ANVIL_MIR_OP_ZEXT && info.op != ANVIL_MIR_OP_SEXT) || info.num_uses != 1 || info.def == ANVIL_MIR_NO_VREG)
             continue;
-        const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info.def);
-        const anvil_mir_vreg_info_t *source = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, at, 0));
-        if (def && source && def->reg_class == ANVIL_MIR_REG_GPR && source->reg_class == ANVIL_MIR_REG_GPR && extension_copy(ctx, facts, at, &info) &&
-            !anvil_mir_set_instr_prints_copy(mir, at, true))
+        anvil_mir_vreg_t src = anvil_mir_get_instr_use(mir, at, 0);
+        const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info.def), *source = anvil_mir_get_vreg_info(mir, src);
+        if (def && source && def->reg_class == ANVIL_MIR_REG_GPR && source->reg_class == ANVIL_MIR_REG_GPR &&
+            extension_copy(ctx, facts, info.op, src, source, def) && !anvil_mir_set_instr_prints_copy(mir, at, true))
             return false;
     }
     return true;

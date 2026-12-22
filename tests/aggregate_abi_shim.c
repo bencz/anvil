@@ -1,7 +1,8 @@
-/* Platform-compiler side of the aggregate ABI conformance test: calls the
- * ANVIL-generated functions from tests/aggregate_abi_codegen.c and provides
- * the C functions they call.  Freestanding-friendly: only an exit status
- * reports the result, so it also runs without a C library. */
+/* Platform-compiler side of the aggregate and narrow-integer ABI
+ * conformance test: calls the ANVIL-generated functions from
+ * tests/aggregate_abi_codegen.c and provides the C functions they
+ * call.  Freestanding-friendly: only an exit status reports the result,
+ * so it also runs without a C library. */
 struct pair { long a; double b; };
 struct small { signed char a, b, c; };
 struct big { long a, b, c; };
@@ -93,6 +94,54 @@ struct hfa c_make_hfa(float v) { struct hfa h = { v, v * 2, v * 3 }; return h; }
 double c_hfa_sum(struct hfa h) { return h.x + h.y + h.z; }
 struct pair c_make_pair(long seed) { struct pair p = { seed, seed * 0.5 }; return p; }
 
+long anvil_narrow_params(signed char a, unsigned char b, short c, unsigned short d, int e, unsigned f);
+signed char anvil_narrow_s8(long x);
+unsigned char anvil_narrow_u8(long x);
+short anvil_narrow_s16(long x);
+unsigned short anvil_narrow_u16(long x);
+int anvil_narrow_s32(long x);
+unsigned anvil_narrow_u32(long x);
+long anvil_call_narrow(long x);
+/* Wrapping pointer-sized arithmetic, as the ANVIL side computes. */
+long c_narrow_params(signed char a, unsigned char b, short c, unsigned short d, int e, unsigned f)
+{
+    return (long)((unsigned long)a + 3UL * b + 5UL * (unsigned long)c + 7UL * d + 9UL * (unsigned long)e + 11UL * f);
+}
+signed char c_narrow_s8(long x) { return (signed char)x; }
+unsigned char c_narrow_u8(long x) { return (unsigned char)x; }
+short c_narrow_s16(long x) { return (short)x; }
+unsigned short c_narrow_u16(long x) { return (unsigned short)x; }
+int c_narrow_s32(long x) { return (int)x; }
+unsigned c_narrow_u32(long x) { return (unsigned)x; }
+
+/* Narrow arguments and results both ways, from inputs the compiler cannot
+ * see: each side must extend what its ABI leaves to it and may rely on
+ * what the ABI leaves to the other. */
+static int narrow_abi_check(void)
+{
+    static volatile unsigned long inputs[] = { 0, 1, 0x7f, 0x80, 0xff, 0x100, 0x7fff, 0x8000, 0xffff, 0x7fffffff, 0x80000000UL, 0xffffffffUL,
+                                               0x89abcdefUL, (unsigned long)-1, (unsigned long)-129, (unsigned long)-32769 };
+    for (unsigned i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+        long x = (long)inputs[i];
+        signed char a = (signed char)x;
+        unsigned char b = (unsigned char)x;
+        short c = (short)x;
+        unsigned short d = (unsigned short)x;
+        int e = (int)x;
+        unsigned f = (unsigned)x;
+        long params = c_narrow_params(a, b, c, d, e, f);
+        if (anvil_narrow_params(a, b, c, d, e, f) != params)
+            return 21;
+        if ((long)anvil_narrow_s8(x) != a || (long)anvil_narrow_u8(x) != b || (long)anvil_narrow_s16(x) != c || (long)anvil_narrow_u16(x) != d ||
+            (long)anvil_narrow_s32(x) != e || (unsigned long)anvil_narrow_u32(x) != f)
+            return 22;
+        unsigned long results = (unsigned long)a + 3UL * b + 5UL * (unsigned long)c + 7UL * d + 9UL * (unsigned long)e + 11UL * f;
+        if (anvil_call_narrow(x) != (long)((unsigned long)params + results))
+            return 23;
+    }
+    return 0;
+}
+
 int aggregate_abi_check(void)
 {
     struct pair p = { 7, 2.5 };
@@ -143,7 +192,7 @@ int aggregate_abi_check(void)
     struct hf4 h4 = { { 1, 2, 3, 4 } };
     long split = c_split(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, h4, 5);
     if (split != 3 + 43210 + 500000 || anvil_split(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, h4, 5) != split || anvil_call_split() != split) return 20;
-    return 0;
+    return narrow_abi_check();
 }
 
 #ifdef AGGREGATE_ABI_FREESTANDING

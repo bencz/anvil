@@ -1,10 +1,13 @@
 /* Values at call boundaries: narrow arguments and results extended by the
  * ABI (and those it leaves to the callee), an argument kept across calls
  * and passed again, locals whose addresses calls receive (in loops, in a
- * frame larger than the short displacements reach), extensions of loaded
- * values, quotients, remainders and high products used after calls, and
- * shift and rotate counts computed once and read again after the shift. */
+ * frame larger than the short displacements reach), locals accessed at
+ * every width at no multiple of their size and beyond the short
+ * displacements, extensions of loaded values, quotients, remainders and
+ * high products used after calls, and shift and rotate counts computed
+ * once and read again after the shift. */
 #include <stdio.h>
+#include <string.h>
 
 static int (*volatile id_ptr)(int);
 static unsigned long long counter;
@@ -92,6 +95,35 @@ static long big_frame(int seed)
     return sum * 7 + near + big[65000] + big[12];
 }
 
+static long long unaligned_frame(long long seed)
+{
+    unsigned char small[24];
+    char big[70000];
+    long long sum = 0, q;
+    int w;
+    short h;
+    for (int i = 0; i < 24; i++)
+        small[i] = (unsigned char)(seed + i * 37);
+    fill(big, (int)sizeof(big), (char)seed);
+    memcpy(&q, small + 2, 8);
+    memcpy(&w, small + 6, 4);
+    memcpy(&h, small + 11, 2);
+    sum += q ^ w ^ h;
+    memcpy(small + 10, &seed, 8);
+    memcpy(&q, small + 10, 8);
+    sum += q + small[9] + small[18];
+    memcpy(big + 69990, &seed, 8);
+    memcpy(&q, big + 69990, 8);
+    memcpy(&w, big + 40001, 4);
+    memcpy(&h, big + 32769, 2);
+    w ^= (int)seed;
+    memcpy(big + 50003, &w, 4);
+    h = (short)(h + 3);
+    memcpy(big + 60001, &h, 2);
+    sum += q + w + h + big[69989] + big[69998] + big[50003] + big[50006] + big[60002];
+    return sum;
+}
+
 static long long loaded(const int *p, const short *q, const unsigned char *r)
 {
     long long a = p[3];
@@ -138,6 +170,7 @@ int main(void)
     }
     printf("frame %d %d\n", frame_calls(4), frame_calls(0));
     printf("big %ld %ld\n", big_frame(3), big_frame(-100));
+    printf("unaligned %lld %lld\n", unaligned_frame(0x0123456789abcdefLL), unaligned_frame(-77));
     int ints[] = { -5, 6, -7, -2147483647 - 1 };
     short shorts[] = { 1, -2, -32768 };
     unsigned char bytes[] = { 9, 250 };

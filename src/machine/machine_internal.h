@@ -253,6 +253,52 @@ bool anvil_mir_extension_view(const anvil_mir_func_t *func, const anvil_mir_inst
  * (anvil_mir_set_instr_operand_reg: the printer writes it with the value it
  * holds). */
 uint64_t anvil_mir_instr_overwrites(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, anvil_mir_reg_class_t reg_class);
+/* The register a value is allocated to (anvil_mir_register_key), or
+ * SIZE_MAX for a value in no register: spilled, unassigned or registerless. */
+size_t anvil_mir_assigned_register(const anvil_mir_func_t *func, anvil_mir_vreg_t value);
+/* After allocation, the contents of the registers through a block: the one
+ * model the allocation verifier (anvil_mir_verify_registers) checks and the
+ * held-register reuse (anvil_regalloc_allocate) rewrites by.  Each register
+ * holds contents (a number; 0: unknown) and each value in a register the
+ * contents it was given.  A definition gives its register new contents,
+ * except a copy, truncation or extension view (anvil_mir_extension_view) in
+ * the register of its operand, which keeps them (the register is
+ * unchanged); clobbers and printer scratch (anvil_mir_instr_overwrites)
+ * give their registers new contents.  Values live into the block start with
+ * the contents of their register, those sharing one alike.  Each value in a
+ * register also has an equal-value number: a copy of one class and width
+ * takes its operand's, any other value its register's contents.  A value
+ * holds the low bits of the contents its number names, so two values of one
+ * width with the same number hold the same bits. */
+typedef struct {
+    const anvil_mir_func_t *func;
+    anvil_mir_liveness_t liveness;
+    const anvil_mir_instr_t **defs;
+    /* Per register key: its contents, and the value they were last given to
+     * (ANVIL_MIR_NO_VREG once something else writes the register). */
+    size_t *holds;
+    anvil_mir_vreg_t *owner;
+    /* Per value, counting in `block` only when stamp is block + 1. */
+    size_t *contents;
+    size_t *equal;
+    size_t *stamp;
+    size_t block, next;
+} anvil_mir_register_walk_t;
+/* False without memory (nothing to destroy then). */
+bool anvil_mir_register_walk_init(anvil_mir_register_walk_t *walk, const anvil_mir_func_t *func);
+void anvil_mir_register_walk_destroy(anvil_mir_register_walk_t *walk);
+/* Starts `block`, which has instructions: seeds its live-in values. */
+void anvil_mir_register_walk_enter(anvil_mir_register_walk_t *walk, size_t block);
+/* Applies `instr`, the block's next instruction: its overwrites, then its
+ * definition. */
+void anvil_mir_register_walk_step(anvil_mir_register_walk_t *walk, const anvil_mir_instr_t *instr);
+/* A value's contents and equal-value number in the current block; 0 when it
+ * has none there. */
+size_t anvil_mir_register_walk_contents(const anvil_mir_register_walk_t *walk, anvil_mir_vreg_t value);
+size_t anvil_mir_register_walk_equal(const anvil_mir_register_walk_t *walk, anvil_mir_vreg_t value);
+/* Whether the register of a value with contents in the current block holds
+ * other contents now. */
+bool anvil_mir_register_walk_lost(const anvil_mir_register_walk_t *walk, anvil_mir_vreg_t value);
 bool anvil_mir_split_spilled_intervals(anvil_mir_func_t *func, bool *changed);
 /* After allocation: a spilled value a loop refers to moves, inside the
  * loop, into a copy in a register nothing occupies there (the scratch

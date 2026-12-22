@@ -128,9 +128,7 @@ done:
     return valid;
 }
 
-/* The register a value is allocated to (anvil_mir_register_key), or SIZE_MAX for a value in no register: spilled, unassigned or
- * registerless. */
-static size_t register_key(const anvil_mir_func_t *func, anvil_mir_vreg_t value)
+size_t anvil_mir_assigned_register(const anvil_mir_func_t *func, anvil_mir_vreg_t value)
 {
     if (value >= func->num_vregs || func->vregs[value].registerless)
         return SIZE_MAX;
@@ -140,93 +138,146 @@ static size_t register_key(const anvil_mir_func_t *func, anvil_mir_vreg_t value)
     return anvil_mir_register_key(func->vregs[value].reg_class, assignment->phys_reg);
 }
 
-/* Each register holds some contents (a number; 0: unknown) and each value
- * the contents it was given.  Within a block, a definition gives its
- * register new contents, except a copy, truncation or extension view in
- * the register of its operand, which keeps them (both values hold the same
- * bits); clobbers and printer scratch give their registers new contents.
- * Values live into a block start with the contents of their register,
- * those sharing one alike: each predecessor's end checks they hold them. */
+bool anvil_mir_register_walk_init(anvil_mir_register_walk_t *walk, const anvil_mir_func_t *func)
+{
+    memset(walk, 0, sizeof(*walk));
+    walk->func = func;
+    walk->next = 1;
+    if (!anvil_mir_compute_liveness(func, &walk->liveness))
+        return false;
+    walk->holds = calloc(ANVIL_MIR_REGISTER_KEYS, sizeof(*walk->holds));
+    walk->owner = malloc(ANVIL_MIR_REGISTER_KEYS * sizeof(*walk->owner));
+    walk->contents = calloc(func->num_vregs ? func->num_vregs : 1, sizeof(*walk->contents));
+    walk->equal = calloc(func->num_vregs ? func->num_vregs : 1, sizeof(*walk->equal));
+    walk->stamp = calloc(func->num_vregs ? func->num_vregs : 1, sizeof(*walk->stamp));
+    walk->defs = anvil_mir_single_definitions(func);
+    if (walk->holds && walk->owner && walk->contents && walk->equal && walk->stamp && walk->defs)
+        return true;
+    anvil_mir_register_walk_destroy(walk);
+    return false;
+}
+
+void anvil_mir_register_walk_destroy(anvil_mir_register_walk_t *walk)
+{
+    free(walk->holds);
+    free(walk->owner);
+    free(walk->contents);
+    free(walk->equal);
+    free(walk->stamp);
+    free(walk->defs);
+    anvil_mir_liveness_destroy(&walk->liveness);
+    memset(walk, 0, sizeof(*walk));
+}
+
+size_t anvil_mir_register_walk_contents(const anvil_mir_register_walk_t *walk, anvil_mir_vreg_t value)
+{
+    return value < walk->func->num_vregs && walk->stamp[value] == walk->block + 1 ? walk->contents[value] : 0;
+}
+
+size_t anvil_mir_register_walk_equal(const anvil_mir_register_walk_t *walk, anvil_mir_vreg_t value)
+{
+    return value < walk->func->num_vregs && walk->stamp[value] == walk->block + 1 ? walk->equal[value] : 0;
+}
+
+bool anvil_mir_register_walk_lost(const anvil_mir_register_walk_t *walk, anvil_mir_vreg_t value)
+{
+    size_t key = anvil_mir_assigned_register(walk->func, value), held = anvil_mir_register_walk_contents(walk, value);
+    return key != SIZE_MAX && held && walk->holds[key] != held;
+}
+
+static void walk_give(anvil_mir_register_walk_t *walk, anvil_mir_vreg_t value, size_t key, size_t equal)
+{
+    walk->owner[key] = value;
+    walk->contents[value] = walk->holds[key];
+    walk->equal[value] = equal ? equal : walk->holds[key];
+    walk->stamp[value] = walk->block + 1;
+}
+
+void anvil_mir_register_walk_enter(anvil_mir_register_walk_t *walk, size_t block)
+{
+    walk->block = block;
+    memset(walk->holds, 0, ANVIL_MIR_REGISTER_KEYS * sizeof(*walk->holds));
+    for (size_t key = 0; key < ANVIL_MIR_REGISTER_KEYS; key++)
+        walk->owner[key] = ANVIL_MIR_NO_VREG;
+    size_t words = walk->liveness.words_per_block;
+    const uint64_t *live_in = &walk->liveness.live_in[block * words];
+    for (size_t word = 0; word < words; word++) {
+        for (size_t bit = 0; bit < 64 && live_in[word] >> bit; bit++) {
+            size_t value = word * 64 + bit;
+            size_t key = live_in[word] >> bit & 1 ? anvil_mir_assigned_register(walk->func, (anvil_mir_vreg_t)value) : SIZE_MAX;
+            if (key == SIZE_MAX)
+                continue;
+            if (!walk->holds[key])
+                walk->holds[key] = walk->next++;
+            walk_give(walk, (anvil_mir_vreg_t)value, key, 0);
+        }
+    }
+}
+
+void anvil_mir_register_walk_step(anvil_mir_register_walk_t *walk, const anvil_mir_instr_t *instr)
+{
+    const anvil_mir_func_t *func = walk->func;
+    for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++) {
+        uint64_t written = anvil_mir_instr_overwrites(func, instr, (anvil_mir_reg_class_t)reg_class);
+        for (size_t reg = 0; written; reg++, written >>= 1) {
+            if (!(written & 1))
+                continue;
+            size_t key = anvil_mir_register_key((anvil_mir_reg_class_t)reg_class, (int)reg);
+            walk->holds[key] = walk->next++;
+            walk->owner[key] = ANVIL_MIR_NO_VREG;
+        }
+    }
+    size_t key = instr->def == ANVIL_MIR_NO_VREG ? SIZE_MAX : anvil_mir_assigned_register(func, instr->def);
+    if (key == SIZE_MAX)
+        return;
+    anvil_mir_vreg_t source = instr->num_uses == 1 ? instr->uses[0] : ANVIL_MIR_NO_VREG;
+    size_t held = anvil_mir_register_walk_contents(walk, source);
+    bool view = (instr->op == ANVIL_MIR_OP_COPY || instr->op == ANVIL_MIR_OP_TRUNC || anvil_mir_extension_view(func, walk->defs, instr)) && held &&
+                anvil_mir_assigned_register(func, source) == key && walk->holds[key] == held;
+    bool same_width = instr->op == ANVIL_MIR_OP_COPY && held && func->vregs[source].reg_class == func->vregs[instr->def].reg_class &&
+                      func->vregs[source].size_bits == func->vregs[instr->def].size_bits;
+    if (!view)
+        walk->holds[key] = walk->next++;
+    walk_give(walk, instr->def, key, same_width ? walk->equal[source] : 0);
+}
+
 bool anvil_mir_verify_registers(const anvil_mir_func_t *func, char *error, size_t error_len)
 {
     if (!func->assignments || !func->num_vregs || !func->num_instrs)
         return true;
 
-    anvil_mir_liveness_t liveness;
-    if (!anvil_mir_compute_liveness(func, &liveness))
+    anvil_mir_register_walk_t walk;
+    if (!anvil_mir_register_walk_init(&walk, func))
         return anvil_format_failure(error, error_len, "out of memory verifying registers");
-    size_t *holds = calloc(ANVIL_MIR_REGISTER_KEYS, sizeof(*holds));
-    /* contents[v] counts in block b only when stamp[v] is b + 1. */
-    size_t *contents = calloc(func->num_vregs, sizeof(*contents));
-    size_t *stamp = calloc(func->num_vregs, sizeof(*stamp));
-    const anvil_mir_instr_t **defs = anvil_mir_single_definitions(func);
-    bool valid = holds && contents && stamp && defs;
-    if (!valid)
-        anvil_format_failure(error, error_len, "out of memory verifying registers");
-    size_t next = 1, words = liveness.words_per_block;
-#define HELD(v) (stamp[(v)] == block + 1 ? contents[(v)] : 0)
+    bool valid = true;
+    size_t words = walk.liveness.words_per_block;
     for (size_t block = 0; valid && block < func->num_blocks; block++) {
-        size_t first = liveness.first_instr[block], last = liveness.last_instr[block];
+        size_t first = walk.liveness.first_instr[block], last = walk.liveness.last_instr[block];
         if (first == SIZE_MAX)
             continue;
-        const uint64_t *live_in = &liveness.live_in[block * words];
-        const uint64_t *live_out = &liveness.live_out[block * words];
-        memset(holds, 0, ANVIL_MIR_REGISTER_KEYS * sizeof(*holds));
-        for (size_t word = 0; word < words; word++) {
-            for (size_t bit = 0; bit < 64 && live_in[word] >> bit; bit++) {
-                size_t value = word * 64 + bit;
-                size_t key = live_in[word] >> bit & 1 ? register_key(func, (anvil_mir_vreg_t)value) : SIZE_MAX;
-                if (key == SIZE_MAX)
-                    continue;
-                if (!holds[key])
-                    holds[key] = next++;
-                contents[value] = holds[key];
-                stamp[value] = block + 1;
-            }
-        }
+        anvil_mir_register_walk_enter(&walk, block);
         for (size_t index = first; valid && index <= last; index++) {
             const anvil_mir_instr_t *instr = &func->instrs[index];
             if (instr->block != block)
                 continue;
             for (size_t use = 0; valid && use < instr->num_uses; use++) {
                 anvil_mir_vreg_t value = instr->uses[use];
-                size_t key = register_key(func, value);
-                if (key != SIZE_MAX && HELD(value) && holds[key] != HELD(value))
+                if (anvil_mir_register_walk_lost(&walk, value))
                     valid = anvil_format_failure(error, error_len, "instruction %zu reads vreg %u from register %d, which holds another value", index,
                                                  (unsigned)value, func->assignments[value].phys_reg);
             }
-            for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++) {
-                uint64_t written = anvil_mir_instr_overwrites(func, instr, (anvil_mir_reg_class_t)reg_class);
-                for (size_t reg = 0; written; reg++, written >>= 1)
-                    if (written & 1)
-                        holds[anvil_mir_register_key((anvil_mir_reg_class_t)reg_class, (int)reg)] = next++;
-            }
-            size_t key = instr->def == ANVIL_MIR_NO_VREG ? SIZE_MAX : register_key(func, instr->def);
-            if (key == SIZE_MAX)
-                continue;
-            anvil_mir_vreg_t source = instr->num_uses == 1 ? instr->uses[0] : ANVIL_MIR_NO_VREG;
-            bool view = (instr->op == ANVIL_MIR_OP_COPY || instr->op == ANVIL_MIR_OP_TRUNC || anvil_mir_extension_view(func, defs, instr)) &&
-                        source != ANVIL_MIR_NO_VREG && register_key(func, source) == key && HELD(source) && holds[key] == HELD(source);
-            if (!view)
-                holds[key] = next++;
-            contents[instr->def] = holds[key];
-            stamp[instr->def] = block + 1;
+            anvil_mir_register_walk_step(&walk, instr);
         }
+        const uint64_t *live_out = &walk.liveness.live_out[block * words];
         for (size_t word = 0; valid && word < words; word++) {
             for (size_t bit = 0; valid && bit < 64 && live_out[word] >> bit; bit++) {
                 size_t value = word * 64 + bit;
-                size_t key = live_out[word] >> bit & 1 ? register_key(func, (anvil_mir_vreg_t)value) : SIZE_MAX;
-                if (key != SIZE_MAX && HELD(value) && holds[key] != HELD(value))
+                if (live_out[word] >> bit & 1 && anvil_mir_register_walk_lost(&walk, (anvil_mir_vreg_t)value))
                     valid = anvil_format_failure(error, error_len, "vreg %zu, live out of block %zu, no longer holds register %d", value, block,
                                                  func->assignments[value].phys_reg);
             }
         }
     }
-#undef HELD
-    free(holds);
-    free(contents);
-    free(stamp);
-    free(defs);
-    anvil_mir_liveness_destroy(&liveness);
+    anvil_mir_register_walk_destroy(&walk);
     return valid;
 }

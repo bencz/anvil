@@ -266,12 +266,6 @@ typedef struct {
     /* The register of the result's class the printer forms the result in
      * (anvil_mir_set_instr_result_reg); -1: none. */
     int result_reg;
-    /* The register of its class the printer reads operand operand_reg_index
-     * from (anvil_mir_set_instr_operand_reg); -1: none. */
-    int operand_reg;
-    uint8_t operand_reg_index;
-    /* A ZEXT/SEXT the printer prints as a copy (anvil_mir_set_instr_prints_copy). */
-    bool prints_copy;
 } anvil_mir_instr_info_t;
 
 /* An index register narrower than the address, widened as part of it. */
@@ -311,11 +305,13 @@ typedef bool (*anvil_mir_expensive_constant_fn)(void *user, anvil_mir_reg_class_
 void anvil_mir_func_set_recompute_costs(anvil_mir_func_t *func, anvil_mir_expensive_constant_fn expensive, void *user, bool symbol_addresses_expensive);
 
 /* A frame slot's address live across a call (an instruction that changes
- * general registers) is recomputed just before each of its readers, which
- * then need no register the calls preserve; anvil_mir_merge_block_constants
- * shares it again between calls, anvil_mir_hoist_materialized_constants out
- * of loops without them.  Before the registerless marking: a target that
- * takes such an address in place still does. */
+ * general registers it does not define) is recomputed just before each of
+ * its readers, which then need no register the calls preserve;
+ * anvil_mir_merge_block_constants shares it again between calls,
+ * anvil_mir_hoist_materialized_constants out of loops without them.  After
+ * the printer's annotations (anvil_mir_set_instr_clobbers), so that both see
+ * the same calls, and before the registerless marking: a target that takes
+ * such an address in place still does. */
 bool anvil_mir_materialize_frame_addresses(anvil_mir_func_t *func);
 /* Moves the MOV of each expensive constant (with no other definition) out
  * of the loops containing it, into the loops' outside predecessors. */

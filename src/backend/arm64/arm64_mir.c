@@ -664,7 +664,8 @@ static bool arm64_expensive_constant(void *user, anvil_mir_reg_class_t reg_class
 }
 
 static bool mir_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);
-static bool mir_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info);
+static bool mir_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+                                 const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info);
 
 static bool arm64_allocation_verify(const anvil_mir_func_t *mir, const void *user)
 {
@@ -2449,7 +2450,7 @@ static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_
         next.op != info->op || next.index_scale || emit->skip[next_index] || (emit->pre_disp && emit->pre_disp[next_index]) ||
         next.clobbers[ANVIL_MIR_REG_GPR] || next.scratch[ANVIL_MIR_REG_GPR] || (next.has_imm ? next.imm : 0) != offset + size)
         return false;
-    anvil_mir_vreg_t next_base = anvil_mir_get_instr_use(emit->mir, next_index, load ? 0 : 1);
+    anvil_mir_vreg_t next_base = anvil_mir_get_instr_use(emit->mir, next_index, anvil_mir_op_address_operand(next.op));
     anvil_mir_vreg_t next_value = load ? next.def : anvil_mir_get_instr_use(emit->mir, next_index, 0);
     if (!anvil_mir_isel_materialize(&emit->isel, next_base))
         return false;
@@ -2668,15 +2669,12 @@ static arm64_extend_form_t mir_extend_form(const anvil_mir_isel_facts_t *facts, 
     return anvil_mir_isel_writes_zero_extended(src_op) && !(src_op == ANVIL_MIR_OP_LOAD && src_info->is_signed) ? ARM64_EXTEND_COPY : ARM64_EXTEND_MOV_W;
 }
 
-static bool mir_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info)
+static bool mir_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+                                 const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info)
 {
-    const anvil_mir_func_t *mir = ctx;
-    anvil_mir_vreg_t src = anvil_mir_get_instr_use(mir, index, 0);
-    const anvil_mir_vreg_info_t *dst_info = anvil_mir_get_vreg_info(mir, info->def);
-    const anvil_mir_vreg_info_t *src_info = src == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, src);
-    return dst_info && src_info &&
-           mir_extend_form(facts, src, src_info, mir_size_bytes(src_info->size_bits), mir_size_bytes(dst_info->size_bits), info->op == ANVIL_MIR_OP_SEXT) ==
-               ARM64_EXTEND_COPY;
+    (void)ctx;
+    return mir_extend_form(facts, src, src_info, mir_size_bytes(src_info->size_bits), mir_size_bytes(dst_info->size_bits), op == ANVIL_MIR_OP_SEXT) ==
+           ARM64_EXTEND_COPY;
 }
 
 static void mir_emit_gpr_extend(arm64_mir_emit_t *emit,

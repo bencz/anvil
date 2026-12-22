@@ -581,8 +581,8 @@ verify-legal  ->  call and instruction clobbers  ->
 anvil_mir_optimize_before_allocation (order_blocks, local_cse,
 fold_address_arithmetic, hoist_loop_constants, coalescing,
 duplicate_branch_targets, exit-copy sinking, dead pure values)  ->
-order_blocks  ->  coalesce_copies  ->  split_early_return  ->  frame addresses
-across calls  ->  printer scratch  ->  verify-legal  ->  registerless operands
+order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
+->  frame addresses across calls  ->  verify-legal  ->  registerless operands
 and extension copies  ->  hoist materialized constants  ->  merge block
 constants  ->  regalloc, splitting around loops, materialize_spills and
 held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
@@ -609,7 +609,9 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   every read of a value in a register must find it there (no other value's
   write, call clobber or printer scratch in between; a copy, truncation or
   extension view in its operand's register keeps the contents), and every
-  value live out of a block must still be in its register at the end.
+  value live out of a block must still be in its register at the end. The
+  walk of register contents is one (`anvil_mir_register_walk_t`), shared
+  with the held-register reuse below.
 - **Branch-target duplication** (`anvil_mir_duplicate_branch_targets`): a jump
   to a small test block (pure instructions and a conditional branch) becomes a
   copy of it, keeping one incoming edge, so top-tested loops branch back from
@@ -645,9 +647,12 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   earlier instructions leaving it in the same round (a base plus a constant
   that leaves), leaves its innermost hot loop the same way (equal values merged,
   by the rule the block merge below uses); a frame slot's address only from
-  a loop where no instruction changes general registers it does not define
-  (a call; in other loops it is recomputed, below; SystemZ calls change
-  none, so there it leaves every loop). Then
+  a loop without a call, an instruction that changes general registers it
+  does not define as the printer annotations leave them
+  (`mir_changes_general_registers`, the definition the recomputation below
+  uses too: an i386 division, which changes EDX:EAX, counts); in other
+  loops it is recomputed. SystemZ calls change none, so there it leaves
+  every loop. Then
   `anvil_mir_merge_block_constants`: a constant materialized
   again later in its block, with no call or clobber between and not read by
   a copy (copying a register costs what loading the constant does), reads
@@ -657,9 +662,10 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   on a 32-bit target when only its low word is multiplied) go before
   allocation (`mir_remove_dead_values`).
 - **Frame addresses across calls** (`anvil_mir_materialize_frame_addresses`,
-  before the printer annotations): a frame slot's address (one FRAME_ADDR,
-  not fixed) live across an instruction that changes general registers (a
-  call) would need a register the calls preserve, saved and restored by the
+  after the printer annotations, before the registerless marking): a frame
+  slot's address (one FRAME_ADDR, not fixed) live across a call (as the
+  hoisting above defines it) would need a register the calls preserve,
+  saved and restored by the
   function, or a spill slot; instead each instruction reading it gets its
   own FRAME_ADDR right before it, and the first goes. The block merge and
   the loop hoisting above share it again where no call comes between, and
@@ -697,7 +703,7 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   `disp(%rbp)` operands and a global's `sym+disp` (i386 position-dependent)
   or `sym+disp(%rip)` (x86-64, no index), with no `lea`. ARM64 and PowerPC
   take a frame slot's address as the base of a plain (not indexed) access
-  (`mir_takes_frame_address`, `ppc_takes_frame_address`): `[x29, #-off]`
+  (`anvil_mir_isel_takes_frame_base`, their shared hook): `[x29, #-off]`
   (`ldur`/`stur` below zero; past the immediate forms through x16, as any
   large displacement), `off(%r31)` or `off(%r1)` (past 16 bits through r0);
   such an access takes neither a pair, a post-index nor an update form. They
@@ -705,8 +711,9 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   frame addresses in registers: its displacements are 12 or 20 bits and its
   calls cost a held address nothing (above).
   The same marking asks the printer which extensions it prints as copies
-  (the `extension_copy` hook, the very rule each printer's extension emitter
-  follows: `x86_gas_extension_copies`, `mir_extension_copies`,
+  (the `extension_copy` hook, given the operand and both values' facts, the
+  very rule each printer's extension emitter follows:
+  `x86_gas_extension_copies`, `mir_extension_copies`,
   `ppc_extension_copies`, `systemz_extension_copies`), a source a load or
   the ABI already extended (`anvil_mir_isel_already_extended`), and records
   it on the instruction (`anvil_mir_set_instr_prints_copy`): the allocator
@@ -749,11 +756,13 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   either; elsewhere it is an ordinary pool register. The exceptions are
   the register an instruction forms its result in
   (`anvil_mir_set_instr_result_reg`): the result may take it, the allocator
-  hints it there, and the printer then copies nothing out (x86-64: a
-  quotient in RAX, a remainder in RDX, AL for the byte forms, the high half
-  of a product in RDX, `x64_result_register`; i386: EAX, EDX and EDX,
-  `x86_result_register`, whose division and high products clobber those
-  registers rather than use them as scratch), and the register it reads an
+  hints it there, and the printer then copies nothing out (one rule for
+  both x86 widths, `x86_gas_result_register`, recorded by the annotation
+  and read back by the emitters from `anvil_mir_instr_info_t.result_reg`:
+  a quotient in RAX/EAX, a remainder in RDX/EDX, AL for the x86-64 byte
+  forms, the high half of a product in RDX/EDX; i386 division and high
+  products clobber EDX:EAX rather than use them as scratch), and the
+  register it reads an
   operand from (`anvil_mir_set_instr_operand_reg`): that operand alone may
   live there, across the instruction too, the allocator hints it there, and
   the printer copies nothing in (x86's variable shift and rotate counts in
@@ -853,15 +862,20 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   loop is left as it is. A value recomputed in one instruction stays as it
   is (a target may fold a frame or symbol address into the access).
 - **Held-register reuse** (end of `anvil_regalloc_allocate`): following
-  each block with registers' contents numbered as the allocation verifier
-  numbers them (a copy of one width gives its destination its source's
-  contents), a copy into a register that already holds its source's value
-  reads the value that register holds instead and prints nothing: an
+  each block by the allocation verifier's own walk of register contents
+  (`anvil_mir_register_walk_t`), which also numbers equal values (a copy of
+  one class and width takes its operand's number, any other value its
+  register's contents; a value holds the low bits of the contents its
+  number names, so two values of one width with one number hold the same
+  bits), a copy into a register that already holds a value of its width
+  equal to its source reads that value instead and prints nothing: an
   argument copied out of its register to survive calls is not copied back
   into it for the first call (`movl %edi, %ebx; call h` with no `movl
   %ebx, %edi`). A copy of an extension printed as a copy (above) whose
-  source that register still holds, unchanged since the extension, becomes
-  the extension itself, in place. Only
+  operand that register still holds, equal to what the extension read,
+  becomes the extension itself, in place. The verifier then checks each read
+  the rewrite introduced as it checks any other; the equality of values the
+  rewrite relies on is the walk's own, which no second model checks. Only
   values live into the block or defined in it are read so, before anything
   writes their register: their lives grow within the block.
 - **Spill choice**: when no register is free, a value recomputable from

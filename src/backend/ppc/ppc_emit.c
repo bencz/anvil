@@ -1958,15 +1958,11 @@ static bool ppc_extension_is_copy(const ppc_mir_emit_t *emit, const anvil_mir_is
     return src_size > 2 && !(ppc_is_64(emit) && dst_size > 4 && src_size <= 4);
 }
 
-static bool ppc_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info)
+static bool ppc_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+                                 const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info)
 {
-    const ppc_mir_emit_t *emit = ctx;
-    anvil_mir_vreg_t src = anvil_mir_get_instr_use(emit->mir, index, 0);
-    const anvil_mir_vreg_info_t *dst_info = anvil_mir_get_vreg_info(emit->mir, info->def);
-    const anvil_mir_vreg_info_t *src_info = src == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(emit->mir, src);
-    return dst_info && src_info &&
-           ppc_extension_is_copy(emit, facts, src, src_info, ppc_mir_size_bytes(src_info->size_bits), ppc_mir_size_bytes(dst_info->size_bits),
-                                 info->op == ANVIL_MIR_OP_SEXT);
+    return ppc_extension_is_copy(ctx, facts, src, src_info, ppc_mir_size_bytes(src_info->size_bits), ppc_mir_size_bytes(dst_info->size_bits),
+                                 op == ANVIL_MIR_OP_SEXT);
 }
 
 static void ppc_emit_gpr_extend(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info, bool sign_extend)

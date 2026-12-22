@@ -351,6 +351,10 @@ static void x86_gpr_divide(void *user, size_t index, const anvil_mir_instr_info_
     case ANVIL_MIR_OP_UDIV:
     case ANVIL_MIR_OP_SMOD:
     case ANVIL_MIR_OP_UMOD: {
+        if (info->result_reg < 0) {
+            emit->base.failed = true;
+            return;
+        }
         bool is_signed = info->op == ANVIL_MIR_OP_SDIV || info->op == ANVIL_MIR_OP_SMOD;
         /* A divisor in EAX or EDX, which the dividend overwrites, divides
          * from a stack copy. */
@@ -364,9 +368,8 @@ static void x86_gpr_divide(void *user, size_t index, const anvil_mir_instr_info_
             anvil_strbuf_appendf(&emit->base.code, "\t%sl (%%esp)\n\taddl $4, %%esp\n", is_signed ? "idiv" : "div");
         else
             anvil_strbuf_appendf(&emit->base.code, "\t%sl %%%s\n", is_signed ? "idiv" : "div", b);
-        int result = x86_gas_result_register(emit->base.mir, info, false);
-        if (dst_phys != result)
-            anvil_strbuf_appendf(&emit->base.code, "\tmovl %%%s, %%%s\n", x86_gas_gpr(result, 4), dst);
+        if (dst_phys != info->result_reg)
+            anvil_strbuf_appendf(&emit->base.code, "\tmovl %%%s, %%%s\n", x86_gas_gpr(info->result_reg, 4), dst);
         break;
     }
     default:
@@ -412,7 +415,7 @@ static void x86_emit_scalar(x86_mir_emit_t *emit, size_t instr_index, const anvi
     int a_phys = x86_gas_phys_of(&emit->base, a);
     int b_phys = b == ANVIL_MIR_NO_VREG ? -1 : x86_gas_phys_of(&emit->base, b);
     int dst_phys = x86_gas_phys_of(&emit->base, info->def);
-    if (b_phys < 0 || emit->base.failed) {
+    if (b_phys < 0 || info->result_reg < 0 || emit->base.failed) {
         emit->base.failed = true;
         return;
     }
@@ -425,8 +428,8 @@ static void x86_emit_scalar(x86_mir_emit_t *emit, size_t instr_index, const anvi
     if (a_phys != X86_EAX)
         anvil_strbuf_appendf(&emit->base.code, "\tmovl %%%s, %%eax\n", x86_gas_gpr(a_phys, 4));
     anvil_strbuf_appendf(&emit->base.code, "\t%s %%%s\n", isa->mnemonic, x86_gas_gpr(b_phys, 4));
-    if (dst_phys != x86_gas_result_register(emit->base.mir, info, false))
-        anvil_strbuf_appendf(&emit->base.code, "\tmovl %%edx, %%%s\n", x86_gas_gpr(dst_phys, 4));
+    if (dst_phys != info->result_reg)
+        anvil_strbuf_appendf(&emit->base.code, "\tmovl %%%s, %%%s\n", x86_gas_gpr(info->result_reg, 4), x86_gas_gpr(dst_phys, 4));
 }
 
 
