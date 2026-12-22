@@ -31,6 +31,7 @@ mcc_sema_t *mcc_sema_create(mcc_context_t *ctx)
     sema->current_return_type = NULL;
     sema->loop_depth = 0;
     sema->switch_depth = 0;
+    sema->callee = NULL;
     return sema;
 }
 

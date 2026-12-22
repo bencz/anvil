@@ -8,6 +8,11 @@
  * failures in the passes that rewrite them and in code generation. */
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_machine.h>
+#include <anvil/anvil_arm64_mir.h>
+#include <anvil/anvil_mainframe_mir.h>
+#include <anvil/anvil_ppc_mir.h>
+#include <anvil/anvil_x86_64_mir.h>
+#include <anvil/anvil_x86_mir.h>
 #include <anvil/anvil_opt.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -194,9 +199,10 @@ static const target_case_t target_cases[] = {
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, ANVIL_OP_CTLZ, 64, "cntlzd", NULL},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, ANVIL_OP_CTPOP, 64, "mulld", "popcnt"},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, ANVIL_OP_CTTZ, 32, "cntlzw", "cnttz"},
-    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5P, ANVIL_OP_CTPOP, 64, "popcntb", NULL},
-    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5P, ANVIL_OP_CTPOP, 32, ", 26\n", "popcntw"},
-    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5P, ANVIL_OP_CTPOP, 64, ", 57\n", "popcntd"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5, ANVIL_OP_CTPOP, 64, "popcntb", NULL},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5, ANVIL_OP_CTPOP, 32, ", 26\n", "popcntw"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5, ANVIL_OP_CTPOP, 64, ", 57\n", "popcntd"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, ANVIL_OP_CTPOP, 64, NULL, "popcnt"},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, ANVIL_OP_CTPOP, 32, "popcntw", "popcntb"},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, ANVIL_OP_CTPOP, 64, "popcntd", NULL},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, ANVIL_OP_CTTZ, 64, "cnttzd", NULL},
@@ -318,6 +324,99 @@ static void access_case(const access_case_t *target)
     anvil_ctx_destroy(ctx);
 }
 
+static anvil_func_t *unary_function(anvil_ctx_t *ctx, anvil_module_t *module, anvil_type_t *param, anvil_type_t *result)
+{
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, result, &param, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    return func;
+}
+
+/* Whether every PowerPC byte-reversed access of `assembly` (an X-form:
+ * "lwbrx rT, rA, rB", rA 0 for none) addresses the frame through its stack
+ * or frame pointer, and there is one at least. */
+static bool reversed_accesses_on_frame(const char *assembly)
+{
+    size_t count = 0;
+    for (const char *line = strstr(assembly, "brx "); line; line = strstr(line + 1, "brx ")) {
+        const char *first = strchr(line, ',');
+        const char *second = first ? strchr(first + 1, ',') : NULL;
+        const char *end = second ? strchr(second, '\n') : NULL;
+        if (!end)
+            return false;
+        const char *base = strncmp(first + 2, "0,", 2) == 0 ? second + 2 : first + 2;
+        size_t length = (size_t)(strchr(base, ',') && strchr(base, ',') < end ? strchr(base, ',') - base : end - base);
+        if (!((length == 3 && strncmp(base, "%r1", 3) == 0) || (length == 4 && strncmp(base, "%r31", 4) == 0)))
+            return false;
+        count++;
+    }
+    return count > 0;
+}
+
+/* u f(u x) { u slot[2]; slot[1] = bswap(x); return bswap(slot[1]); } at
+ * O0, which keeps the store and the load: both reversed accesses address
+ * the frame slot. */
+static void frame_access_case(anvil_arch_t arch, anvil_cpu_model_t cpu, unsigned bits)
+{
+    anvil_ctx_t *ctx = target_ctx(arch, cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "frame");
+    anvil_type_t *type = unsigned_type(ctx, bits);
+    anvil_func_t *func = unary_function(ctx, module, type, type);
+    anvil_value_t *slot = anvil_build_alloca(ctx, anvil_type_array(ctx, type, 2), "slot");
+    anvil_value_t *index = anvil_const_i64(ctx, 1);
+    anvil_value_t *element = anvil_build_gep(ctx, type, anvil_build_bitcast(ctx, slot, anvil_type_ptr(ctx, type), "first"), &index, 1, "element");
+    anvil_build_store(ctx, anvil_build_bswap(ctx, anvil_func_get_param(func, 0), "swapped"), element);
+    anvil_build_ret(ctx, anvil_build_bswap(ctx, anvil_build_load(ctx, type, element, "loaded"), "back"));
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_func_verify(func, NULL, 0) && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK &&
+                 reversed_accesses_on_frame(assembly);
+    if (!valid)
+        fprintf(stderr, "frame access: arch=%d bits=%u\n%s\n", (int)arch, bits, assembly ? assembly : "");
+    check(valid, "a byte-reversed access of a frame slot addresses the frame");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* u g[4]; u get(void) { return bswap(g[1]); } void put(u v) { g[1] =
+ * bswap(v); }: the address of g[1] has reversed accesses alone.  A
+ * PowerPC printer folds a global's low part into the displacement of the
+ * accesses based on it, and a SystemZ one addresses a global relative to
+ * the instruction, but neither byte-reversed form (an X-form, LRV and
+ * STRV) takes that operand: both functions put the whole address in a
+ * register (`whole`, the instruction adding the low part or the one
+ * loading the address) for their `reversed` access.  x86's movbe takes
+ * any memory operand: `whole` is then the symbol operand itself. */
+static void global_access_case(anvil_arch_t arch, anvil_cpu_model_t cpu, unsigned bits, const char *whole, const char *reversed)
+{
+    anvil_ctx_t *ctx = target_ctx(arch, cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "global");
+    anvil_type_t *type = unsigned_type(ctx, bits);
+    anvil_value_t *global = anvil_module_add_global(module, "g", anvil_type_array(ctx, type, 4), ANVIL_LINK_EXTERNAL);
+    anvil_value_t *indices[] = {anvil_const_i64(ctx, 0), anvil_const_i64(ctx, 1)};
+    anvil_func_t *get = anvil_func_create(module, "get", anvil_type_func(ctx, type, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, get->entry);
+    anvil_value_t *element = anvil_build_gep(ctx, anvil_type_array(ctx, type, 4), global, indices, 2, "element");
+    anvil_build_ret(ctx, anvil_build_bswap(ctx, anvil_build_load(ctx, type, element, "loaded"), "swapped"));
+    anvil_func_t *put = anvil_func_create(module, "put", anvil_type_func(ctx, anvil_type_void(ctx), &type, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, put->entry);
+    element = anvil_build_gep(ctx, anvil_type_array(ctx, type, 4), global, indices, 2, "element");
+    anvil_build_store(ctx, anvil_build_bswap(ctx, anvil_func_get_param(put, 0), "swapped"), element);
+    anvil_build_ret_void(ctx);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_func_verify(get, NULL, 0) && anvil_func_verify(put, NULL, 0) && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK &&
+                 assembly_matches(assembly, reversed, NULL);
+    const char *first = valid ? strstr(assembly, whole) : NULL;
+    valid = first && strstr(first + 1, whole);
+    if (!valid)
+        fprintf(stderr, "global access: arch=%d bits=%u whole=%s\n%s\n", (int)arch, bits, whole, assembly ? assembly : "");
+    check(valid, "a byte-reversed access of a global has its whole address");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 typedef struct {
     anvil_arch_t arch;
     anvil_cpu_model_t cpu;
@@ -376,13 +475,6 @@ static anvil_op_t returned_op(anvil_func_t *func)
             return last->operands[0]->kind == ANVIL_VAL_INSTR ? last->operands[0]->data.instr->op : ANVIL_OP_NOP;
     }
     return ANVIL_OP_NOP;
-}
-
-static anvil_func_t *unary_function(anvil_ctx_t *ctx, anvil_module_t *module, anvil_type_t *param, anvil_type_t *result)
-{
-    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, result, &param, 1, false), ANVIL_LINK_EXTERNAL);
-    anvil_set_insert_point(ctx, func->entry);
-    return func;
 }
 
 /* The idioms, and near misses that are not the operation. */
@@ -485,6 +577,28 @@ static void select_case(anvil_op_t op, bool equal, int64_t at_zero, bool folds)
     anvil_ctx_destroy(ctx);
 }
 
+/* x != 0 ? count(x) + INT32_MAX : the sum wrapped at zero: the add no-wrap
+ * does not hold at zero, so the select stays; without the mark it folds. */
+static void select_no_wrap_case(bool no_wrap)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "select");
+    anvil_type_t *u64 = anvil_type_u64(ctx), *i32 = anvil_type_i32(ctx);
+    anvil_func_t *func = unary_function(ctx, module, u64, i32);
+    anvil_value_t *x = anvil_func_get_param(func, 0);
+    anvil_value_t *count = anvil_build_trunc(ctx, build_bit(ctx, ANVIL_OP_CTLZ, x), i32, "count");
+    anvil_value_t *sum = anvil_build_add(ctx, count, anvil_const_i32(ctx, INT32_MAX), "sum");
+    anvil_value_t *wrapped = anvil_const_i32(ctx, (int32_t)((uint32_t)INT32_MAX + 64u));
+    anvil_value_t *test = anvil_build_cmp_ne(ctx, x, anvil_const_u64(ctx, 0), "set");
+    bool valid = anvil_set_no_wrap(sum, no_wrap);
+    anvil_build_ret(ctx, anvil_build_select(ctx, test, sum, wrapped, "chosen"));
+    valid = valid && anvil_pass_const_fold(func) != ANVIL_PASS_RUN_ERROR && anvil_func_verify(func, NULL, 0) &&
+            (returned_op(func) == ANVIL_OP_ADD) == !no_wrap;
+    check(valid, "select of a no-wrap operation of a count at zero");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* u f(u x) { u c = 0; while (x) { x = step(x); c += 3; } return c; } with
  * step x & (x - amount), x >> amount (logical or arithmetic) or x << amount;
  * amount 1 empties x, 2 is a near miss. */
@@ -561,14 +675,23 @@ typedef struct {
 static const model_case_t model_cases[] = {
     {ANVIL_ARCH_X86, "athlon", ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_MMX, ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2},
     {ANVIL_ARCH_X86, "athlon-xp", ANVIL_FEATURE_X86_SSE, ANVIL_FEATURE_X86_SSE2},
-    {ANVIL_ARCH_X86_64, "k8", ANVIL_FEATURE_X86_SSE2, ANVIL_FEATURE_X86_SSE3},
-    {ANVIL_ARCH_X86_64, "k8-sse3", ANVIL_FEATURE_X86_SSE3, ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_POPCNT},
-    {ANVIL_ARCH_X86_64, "k10", ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_LZCNT,
+    {ANVIL_ARCH_X86_64, "k8", ANVIL_FEATURE_X86_SSE2, ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_CX16},
+    {ANVIL_ARCH_X86_64, "k8-sse3", ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_CX16, ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_POPCNT},
+    {ANVIL_ARCH_X86_64, "k10", ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSE4A | ANVIL_FEATURE_X86_CX16 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_LZCNT,
      ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 | ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_BMI1},
-    {ANVIL_ARCH_X86_64, "bulldozer", ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_LZCNT,
-     ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 | ANVIL_FEATURE_X86_MOVBE | ANVIL_FEATURE_X86_AVX2},
-    {ANVIL_ARCH_X86_64, "piledriver", ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 | ANVIL_FEATURE_X86_LZCNT,
+    {ANVIL_ARCH_X86_64, "bulldozer",
+     ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_SSE4A | ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_AES | ANVIL_FEATURE_X86_PCLMUL,
+     ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 | ANVIL_FEATURE_X86_F16C | ANVIL_FEATURE_X86_MOVBE | ANVIL_FEATURE_X86_AVX2},
+    {ANVIL_ARCH_X86_64, "piledriver", ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 | ANVIL_FEATURE_X86_F16C | ANVIL_FEATURE_X86_SSE4A | ANVIL_FEATURE_X86_LZCNT,
      ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_MOVBE | ANVIL_FEATURE_X86_AVX2},
+    {ANVIL_ARCH_PPC64, "power4", 0, ANVIL_FEATURE_PPC_POPCNTB | ANVIL_FEATURE_PPC_POPCNTD},
+    {ANVIL_ARCH_PPC64, "power5", ANVIL_FEATURE_PPC_POPCNTB, ANVIL_FEATURE_PPC_POPCNTD | ANVIL_FEATURE_PPC_FPRND},
+    {ANVIL_ARCH_PPC64, "power5+", ANVIL_FEATURE_PPC_POPCNTB | ANVIL_FEATURE_PPC_FPRND, ANVIL_FEATURE_PPC_POPCNTD},
+    {ANVIL_ARCH_PPC64, "power9", ANVIL_FEATURE_PPC_POPCNTB | ANVIL_FEATURE_PPC_POPCNTD | ANVIL_FEATURE_PPC_ISA300, ANVIL_FEATURE_PPC_ISA310},
+    {ANVIL_ARCH_PPC64, "power10", ANVIL_FEATURE_PPC_ISA300 | ANVIL_FEATURE_PPC_ISA310, 0},
+    {ANVIL_ARCH_PPC64, "power11", ANVIL_FEATURE_PPC_ISA310, 0},
+    {ANVIL_ARCH_PPC32, "476fp", ANVIL_FEATURE_PPC_POPCNTB, ANVIL_FEATURE_PPC_POPCNTD},
+    {ANVIL_ARCH_PPC32, "g4", 0, ANVIL_FEATURE_PPC_POPCNTB},
 };
 
 static anvil_ctx_t *model_ctx(anvil_arch_t arch, const char *name)
@@ -592,6 +715,24 @@ static void model_case(const model_case_t *model)
         fprintf(stderr, "model: %s\n", model->name);
     check(valid, "CPU model features");
     anvil_ctx_destroy(ctx);
+}
+
+/* The bit-count features and what they build on: enabling one brings
+ * what it needs, disabling one removes what needs it. */
+static void feature_dependency_case(void)
+{
+    anvil_ctx_t *ctx = model_ctx(ANVIL_ARCH_PPC64, "power4");
+    bool valid = ctx && anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_PPC_POPCNTD) == ANVIL_OK &&
+                 anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_POPCNTB) &&
+                 anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_PPC_POPCNTB) == ANVIL_OK &&
+                 !anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_POPCNTD) &&
+                 anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_PPC_ISA310) == ANVIL_OK &&
+                 anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_ISA300) &&
+                 anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_PPC_ISA300) == ANVIL_OK &&
+                 !anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_ISA310);
+    check(valid, "bit-count feature dependencies");
+    if (ctx)
+        anvil_ctx_destroy(ctx);
 }
 
 typedef enum {
@@ -898,6 +1039,67 @@ static void stale_nonzero_case(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* Code generation, then a change that leaves the count unguarded (the
+ * branch's targets exchanged: the count runs for zero), then the function
+ * lowered alone through a per-function entry point: no stale mark drops
+ * the zero case. */
+typedef enum { LOWER_X86_64, LOWER_X86, LOWER_ARM64, LOWER_PPC64, LOWER_ZARCH, LOWER_BACKEND } lower_entry_t;
+
+static anvil_mir_func_t *lower_alone(lower_entry_t entry, anvil_func_t *func)
+{
+    switch (entry) {
+    case LOWER_X86_64:
+        return anvil_x86_64_lower_func_to_mir(func);
+    case LOWER_X86:
+        return anvil_x86_lower_func_to_mir(func);
+    case LOWER_ARM64:
+        return anvil_arm64_lower_func_to_mir(func);
+    case LOWER_PPC64:
+        return anvil_ppc_lower_func_to_mir(func, ANVIL_PPC_VARIANT_PPC64);
+    case LOWER_ZARCH:
+        return anvil_mainframe_lower_func_to_mir(func, ANVIL_MAINFRAME_VARIANT_ZARCH);
+    default:
+        return NULL;
+    }
+}
+
+static void changed_after_codegen(anvil_arch_t arch, anvil_cpu_model_t cpu, lower_entry_t entry)
+{
+    anvil_ctx_t *ctx = target_ctx(arch, cpu);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+    anvil_module_t *module = anvil_module_create(ctx, "changed");
+    anvil_func_t *func = build_nonzero(ctx, module, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 64);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK;
+    free(assembly);
+    assembly = NULL;
+    anvil_instr_t *branch = func->entry->last;
+    valid = valid && branch && branch->op == ANVIL_OP_BR_COND && !find_op(func, ANVIL_OP_CTTZ)->operand_nonzero;
+    if (valid) {
+        anvil_block_t *taken = branch->true_block;
+        branch->true_block = branch->false_block;
+        branch->false_block = taken;
+    }
+    if (valid && entry == LOWER_BACKEND) {
+        valid = ctx->backend->ops->codegen_func(ctx->backend, func, &assembly, &length) == ANVIL_OK && assembly_matches(assembly, "cmoveq", NULL);
+    } else if (valid) {
+        anvil_mir_func_t *mir = lower_alone(entry, func);
+        valid = mir != NULL;
+        for (size_t index = 0; valid && index < anvil_mir_num_instrs(mir); index++) {
+            anvil_mir_instr_info_t info;
+            valid = anvil_mir_get_instr_info(mir, index, &info) && !info.no_zero_case;
+        }
+        anvil_mir_func_destroy(mir);
+    }
+    if (!valid)
+        fprintf(stderr, "changed after code generation: arch=%d entry=%d\n%s\n", (int)arch, (int)entry, assembly ? assembly : "");
+    check(valid, "a count unguarded after code generation keeps its zero case");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* Only a leading or trailing count can drop its zero case. */
 static void no_zero_case_setter(void)
 {
@@ -1045,6 +1247,17 @@ int main(void)
         target_case(&target_cases[i]);
     for (size_t i = 0; i < sizeof(access_cases) / sizeof(access_cases[0]); i++)
         access_case(&access_cases[i]);
+    frame_access_case(ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, 32);
+    frame_access_case(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, 64);
+    frame_access_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 32);
+    frame_access_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 64);
+    global_access_case(ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, 32, ", g@l\n", "lwbrx");
+    global_access_case(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, 64, ", g@toc@l\n", "stdbrx");
+    global_access_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 32, ", g@toc@l\n", "stwbrx");
+    global_access_case(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, 32, ",G\n", "LRV ");
+    global_access_case(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, 64, ",G\n", "STRVG");
+    global_access_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, "g+4(%rip)", "movbel");
+    global_access_case(ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, "g+4", "movbel");
     for (size_t i = 0; i < sizeof(lanes_cases) / sizeof(lanes_cases[0]); i++)
         lanes_case(&lanes_cases[i]);
 
@@ -1072,6 +1285,8 @@ int main(void)
     select_case(ANVIL_OP_CTPOP, false, 0, true);
     select_case(ANVIL_OP_CTLZ, false, 63, false);
     select_case(ANVIL_OP_CTTZ, true, 32, false);
+    select_no_wrap_case(true);
+    select_no_wrap_case(false);
 
     loop_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, 32, ANVIL_OP_AND, 1, ANVIL_OP_CTPOP, true);
     loop_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC, 32, ANVIL_OP_AND, 1, ANVIL_OP_CTPOP, false);
@@ -1093,6 +1308,12 @@ int main(void)
     allocation_failures();
     no_zero_case_setter();
     stale_nonzero_case();
+    changed_after_codegen(ANVIL_ARCH_X86_64, 0, LOWER_BACKEND);
+    changed_after_codegen(ANVIL_ARCH_X86_64, 0, LOWER_X86_64);
+    changed_after_codegen(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, LOWER_X86);
+    changed_after_codegen(ANVIL_ARCH_ARM64, 0, LOWER_ARM64);
+    changed_after_codegen(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, LOWER_PPC64);
+    changed_after_codegen(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, LOWER_ZARCH);
     zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTTZ, "tzcntl", "movl ");
     zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTPOP, "popcntl", "movl ");
     zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC, ANVIL_OP_BSWAP, "bswapl", "movl ");
@@ -1108,6 +1329,7 @@ int main(void)
     codegen_allocation_failures(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9);
     codegen_allocation_failures(ANVIL_ARCH_S390, 0);
     codegen_allocation_failures(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900);
+    feature_dependency_case();
     for (size_t i = 0; i < sizeof(model_cases) / sizeof(model_cases[0]); i++)
         model_case(&model_cases[i]);
     for (size_t i = 0; i < sizeof(model_code_cases) / sizeof(model_code_cases[0]); i++)

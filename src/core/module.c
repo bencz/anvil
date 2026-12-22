@@ -400,8 +400,10 @@ anvil_value_t *anvil_module_add_extern(anvil_module_t *mod, const char *name,
     return anvil_module_declare_global(mod, name, type, ANVIL_LINK_EXTERNAL);
 }
 
-/* Without codegen preparation, no mark it set on an earlier generation
- * holds: the IR may have changed since. */
+/* The marks of codegen preparation hold for the IR it prepared while this
+ * code generation lowers it: they are cleared after it, and before it where
+ * no preparation runs, so a later lowering of changed IR (through a
+ * per-function entry point) never reads one. */
 static void clear_codegen_marks(anvil_module_t *mod)
 {
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
@@ -438,26 +440,24 @@ anvil_error_t anvil_module_codegen(anvil_module_t *mod, char **output, size_t *l
 
     anvil_error_t opt_err = anvil_module_optimize(mod);
     if (opt_err != ANVIL_OK) return opt_err;
+    anvil_error_t result = ANVIL_OK;
     if (anvil_ctx_get_opt_level(ctx) < ANVIL_OPT_BASIC) {
         clear_codegen_marks(mod);
     } else if (!anvil_opt_prepare_codegen(mod)) {
         anvil_set_error(ctx, ANVIL_ERR_NOMEM, "out of memory preparing IR for code generation");
-        return ANVIL_ERR_NOMEM;
+        result = ANVIL_ERR_NOMEM;
     }
-
-    verify_err = verify_codegen_stage(mod, "after optimization");
-    if (verify_err != ANVIL_OK) return verify_err;
-    
-    /* Call prepare_ir if the backend provides it */
-    if (ctx->backend->ops->prepare_ir) {
-        anvil_error_t err = ctx->backend->ops->prepare_ir(ctx->backend, mod);
-        if (err != ANVIL_OK) return err;
-
-        verify_err = verify_codegen_stage(mod, "after backend preparation");
-        if (verify_err != ANVIL_OK) return verify_err;
+    if (result == ANVIL_OK)
+        result = verify_codegen_stage(mod, "after optimization");
+    if (result == ANVIL_OK && ctx->backend->ops->prepare_ir) {
+        result = ctx->backend->ops->prepare_ir(ctx->backend, mod);
+        if (result == ANVIL_OK)
+            result = verify_codegen_stage(mod, "after backend preparation");
     }
-    
-    return ctx->backend->ops->codegen_module(ctx->backend, mod, output, len);
+    if (result == ANVIL_OK)
+        result = ctx->backend->ops->codegen_module(ctx->backend, mod, output, len);
+    clear_codegen_marks(mod);
+    return result;
 }
 
 anvil_error_t anvil_module_write(anvil_module_t *mod, const char *filename)

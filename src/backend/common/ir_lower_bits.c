@@ -161,7 +161,7 @@ static anvil_mir_vreg_t reversed(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, un
     /* The halves exchanged, then each half's halves, down to bytes. */
     anvil_mir_vreg_t value = rotated(lower, x, bits, bits / 2);
     for (unsigned width = bits / 4; width >= 8; width /= 2) {
-        anvil_mir_vreg_t mask = constant(lower, bits, anvil_repeated_pattern((UINT64_C(1) << width) - 1, 2 * width, bits));
+        anvil_mir_vreg_t mask = constant(lower, bits, anvil_repeated_pattern(anvil_opt_width_mask(width), 2 * width, bits));
         anvil_mir_vreg_t shift = constant(lower, bits, width);
         anvil_mir_vreg_t up = instr(lower, ANVIL_MIR_OP_SHL, bits, instr(lower, ANVIL_MIR_OP_AND, bits, value, mask), shift);
         anvil_mir_vreg_t down = instr(lower, ANVIL_MIR_OP_AND, bits, instr(lower, ANVIL_MIR_OP_SHR, bits, value, shift), mask);

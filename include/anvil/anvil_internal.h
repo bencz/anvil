@@ -107,13 +107,13 @@ typedef struct anvil_instr {
      * its signedness; TRUNC: exact, the source is the result extended
      * (anvil_set_no_wrap). */
     bool no_wrap;
-    /* LOAD of a signed integer narrower than 64 bits whose sign no reader
-     * observes (anvil_opt_prepare_codegen): a backend may load it
-     * zero-extended instead. */
+    /* The marks of anvil_opt_prepare_codegen, set and cleared there and
+     * cleared when anvil_module_codegen ends.  sign_unobserved: a LOAD of a
+     * signed integer narrower than 64 bits whose sign no reader observes,
+     * which a backend may load zero-extended.  operand_nonzero: a CTLZ or
+     * CTTZ whose count of a zero operand is never read, which a backend may
+     * count without the zero case. */
     bool sign_unobserved;
-    /* CTLZ/CTTZ: the count of a zero operand is never read (set by
-     * anvil_opt_prepare_codegen, reset when it runs): a backend may count
-     * without the zero case. */
     bool operand_nonzero;
     anvil_value_t *result;
     anvil_value_t **operands;

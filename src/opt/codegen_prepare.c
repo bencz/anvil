@@ -37,7 +37,7 @@
  * reader is a select taking the count only for a nonzero operand) for the
  * backends to count without the zero case.  These
  * marks are computed here, after the optimizer, because a pass that
- * hoisted or if-converted a count past its test would void them.
+ * rewrote or removed the guarding test or select would void them.
  */
 
 #include "anvil/anvil_internal.h"

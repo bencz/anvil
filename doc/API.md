@@ -588,9 +588,10 @@ ppc32 only; 64-bit models on every PowerPC architecture.
 | `e500mc` | `ANVIL_CPU_PPC_E500MC` | GFXOPT, MFTB, ISEL |
 | `e5500` | `ANVIL_CPU_PPC64_E5500` | 64BIT, GFXOPT, MFTB, ISEL, MFOCRF |
 | `e6500` | `ANVIL_CPU_PPC64_E6500` | e5500 + ALTIVEC |
-| `power4`, `power4+`, `power5` | `_PPC64_POWER4` ... | 64BIT, FSQRT, GFXOPT, MFTB, MFOCRF |
+| `power4`, `power4+` | `_PPC64_POWER4`, `_PPC64_POWER4P` | 64BIT, FSQRT, GFXOPT, MFTB, MFOCRF |
+| `power5` | `ANVIL_CPU_PPC64_POWER5` | power4 + POPCNTB |
 | `970`, `970fx`, `970mp` | `_PPC64_970` ... | power4 + ALTIVEC |
-| `power5+` | `ANVIL_CPU_PPC64_POWER5P` | power4 + FPRND, POPCNTB |
+| `power5+` | `ANVIL_CPU_PPC64_POWER5P` | power5 + FPRND |
 | `power6` | `ANVIL_CPU_PPC64_POWER6` | power5+ + ALTIVEC, CMPB, DFP, FCPSGN, LFIWAX |
 | `power7` | `ANVIL_CPU_PPC64_POWER7` | power6 + VSX, FPCVT, POPCNTD, ISEL, LDBRX |
 | `power8` | `ANVIL_CPU_PPC64_POWER8` | power7 + POWER8_VEC, DIRECT_MOVE, PARTWORD_ATOMICS, HTM |
@@ -679,7 +680,7 @@ ANVIL defines; every model also has i486, CX8, CMOV, MMX, SSE and SSE2.
 
 The i386 models are `i386`, `i486`, `pentium`, `pentium-mmx`, `pentium-pro`,
 `pentium2`, `pentium3`, `pentium4`, `k6`, `athlon` (the K7 before the
-Athlon XP: CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
+Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 
 ### CPU Feature Flags
 

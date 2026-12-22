@@ -22,7 +22,10 @@ struct mcc_sema {
     /* Loop/switch nesting for break/continue */
     int loop_depth;
     int switch_depth;
-    
+
+    /* The callee of the call being analyzed while it is: a builtin's name
+     * may stand only there. */
+    mcc_ast_node_t *callee;
 };
 
 /* Semantic analyzer lifecycle */

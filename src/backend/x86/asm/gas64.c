@@ -49,7 +49,7 @@ static uint64_t x64_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
     case ANVIL_MIR_OP_SCALAR:
         if (info->ir_op == ANVIL_OP_ROTL)
             return x86_gas_facts_imm(mir, facts, false, anvil_mir_get_instr_use(mir, index, 1), &count) ? 0 : rcx;
-        if (x86_gas_bit_scan(anvil_vector_isa_for_mir(x86_sse_isa, x86_sse_isa_count, mir, index, info, anvil_mir_func_cpu_features(mir)), info))
+        if (x86_gas_bit_scan_at(mir, index, info, x86_sse_isa, x86_sse_isa_count))
             return r11;
         return info->ir_op == ANVIL_OP_UMULH || info->ir_op == ANVIL_OP_SMULH ? rax | rdx : 0;
     case ANVIL_MIR_OP_UITOFP:

@@ -2192,30 +2192,6 @@ static void ppc_emit_indexed_access(ppc_mir_emit_t *emit, size_t instr_index, si
     anvil_strbuf_appendf(&emit->code, "\t%s%s %s, %s, %s\n", op, suffix, reg, base, index_name);
 }
 
-/* A byte-reversed access (lwbrx, ldbrx, stwbrx, stdbrx): an X-form, whose
- * first address register reads as zero when it is r0; a displacement
- * goes to r0 as the second. */
-static void ppc_emit_reversed_access(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info, const char *reg,
-                                     const char *base, size_t index_use)
-{
-    const anvil_vector_isa_t *isa =
-        anvil_vector_isa_for_mir(ppc_vector_isa, ppc_vector_isa_count(emit->desc), emit->mir, instr_index, info, anvil_mir_func_cpu_features(emit->mir));
-    if (!isa || emit->failed) {
-        emit->failed = true;
-        return;
-    }
-    if (info->index_scale) {
-        ppc_emit_indexed_access(emit, instr_index, index_use, isa->mnemonic, "", reg, base);
-        return;
-    }
-    if (info->has_imm && info->imm != 0) {
-        ppc_emit_load_imm(emit, 0, info->imm);
-        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %%r0\n", isa->mnemonic, reg, base);
-        return;
-    }
-    anvil_strbuf_appendf(&emit->code, "\t%s %s, 0, %s\n", isa->mnemonic, reg, base);
-}
-
 /* An access base held in no register (anvil_mir_isel_takes_frame_base):
  * a frame slot's address, `*reg` plus `*offset` (ppc_frame_offset_base). */
 static bool ppc_frame_base(ppc_mir_emit_t *emit, anvil_mir_vreg_t base, const char **reg, int64_t *offset)
@@ -2234,6 +2210,34 @@ static bool ppc_frame_base(ppc_mir_emit_t *emit, anvil_mir_vreg_t base, const ch
     return true;
 }
 
+/* A byte-reversed access (lwbrx, ldbrx, stwbrx, stdbrx) through `ptr`: an
+ * X-form, whose first address register reads as zero when it is r0; a
+ * displacement (a frame slot's included) goes to r0 as the second. */
+static void ppc_emit_reversed_access(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info, const char *reg,
+                                     anvil_mir_vreg_t ptr, size_t index_use)
+{
+    const anvil_vector_isa_t *isa =
+        anvil_vector_isa_for_mir(ppc_vector_isa, ppc_vector_isa_count(emit->desc), emit->mir, instr_index, info, anvil_mir_func_cpu_features(emit->mir));
+    const char *base = ppc_reg_name(emit, ptr);
+    int64_t frame = 0;
+    bool on_frame = ppc_frame_base(emit, ptr, &base, &frame);
+    if (!isa || emit->failed) {
+        emit->failed = true;
+        return;
+    }
+    if (info->index_scale && !on_frame) {
+        ppc_emit_indexed_access(emit, instr_index, index_use, isa->mnemonic, "", reg, base);
+        return;
+    }
+    int64_t displacement = frame + (info->has_imm ? info->imm : 0);
+    if (displacement != 0) {
+        ppc_emit_load_imm(emit, 0, displacement);
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %%r0\n", isa->mnemonic, reg, base);
+        return;
+    }
+    anvil_strbuf_appendf(&emit->code, "\t%s %s, 0, %s\n", isa->mnemonic, reg, base);
+}
+
 static void ppc_emit_load(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     anvil_mir_vreg_t ptr = anvil_mir_get_instr_use(emit->mir, instr_index, 0);
@@ -2249,7 +2253,7 @@ static void ppc_emit_load(ppc_mir_emit_t *emit, size_t instr_index, const anvil_
         return;
 
     if (info->byte_reversed) {
-        ppc_emit_reversed_access(emit, instr_index, info, dst, base, 1);
+        ppc_emit_reversed_access(emit, instr_index, info, dst, ptr, 1);
         return;
     }
     int size = ppc_mir_size_bytes(def_info->size_bits);
@@ -2291,7 +2295,7 @@ static void ppc_emit_store(ppc_mir_emit_t *emit, size_t instr_index)
     }
 
     if (info.byte_reversed) {
-        ppc_emit_reversed_access(emit, instr_index, &info, src, base, 2);
+        ppc_emit_reversed_access(emit, instr_index, &info, src, ptr, 2);
         return;
     }
     int size = ppc_mir_size_bytes(value_info->size_bits);

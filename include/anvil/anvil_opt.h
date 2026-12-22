@@ -227,7 +227,10 @@ anvil_pass_result_t anvil_pass_closed_form(anvil_func_t *func);
 
 /* After optimization, before a backend lowers the module: recomputes each
  * address (GEP) in the other blocks that load or store through it, so the
- * backend can fold it into those accesses (codegen_prepare.c). */
+ * backend can fold it into those accesses, among other rewrites, and marks
+ * instructions for the backends (codegen_prepare.c).  The marks hold for
+ * the IR as prepared: lower it before changing it.  anvil_module_codegen
+ * prepares the module itself and clears the marks when it is done. */
 bool anvil_opt_prepare_codegen(anvil_module_t *mod);
 
 /* Propagate integer constants using executable edges and sparse SSA uses. */

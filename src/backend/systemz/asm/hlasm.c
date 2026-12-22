@@ -1841,12 +1841,12 @@ static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, instr.def);
     if (!info)
         return;
-    char address[128];
-    bool overlaps;
     if (instr.byte_reversed) {
         systemz_emit_reversed_access(emit, instr, index, instr.def, 0);
         return;
     }
+    char address[128];
+    bool overlaps;
     bool relative = systemz_relative_operand(emit, instr, index, 0, address, sizeof(address));
     /* Read only by its extension: one load extending into the extension's
      * register (LGF/LLGF for a word, systemz_narrow_extending_load below). */

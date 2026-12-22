@@ -134,7 +134,7 @@ anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_PPC_VSX);
 - **x86-64**: Generic, x86-64-v2/v3/v4, Core2 to Diamond Rapids and Panther Lake, Zen to Zen 5 (doc/API.md)
 
 **CPU-Specific Optimizations (PPC64):**
-- `popcntb`: byte population counts on POWER5+ and 476FP, `popcntw`/`popcntd` on POWER7+; a generic count before them
+- `popcntb`: byte population counts on POWER5 and later and 476FP, `popcntw`/`popcntd` on POWER7+; a generic count before them
 - `isel`: Conditional select on POWER7+, branch-based fallback
 - `ldbrx/stdbrx`: Byte reversal on POWER7+
 - `cmpb`: Byte comparison on POWER6+

@@ -80,7 +80,7 @@ Evaluates constant expressions at compile time.
 | `select c, x, x` | `x` |
 | `select c, 1, 0` / `select c, -1, 0` (integers) | `zext c` / `sext c` (`c` itself for a boolean result) |
 | `select c, x + 1, x` / `select c, x - 1, x` | `x + zext c` / `x - zext c` (a counted condition is a sum) |
-| `select x != 0, e, k` / `select x == 0, k, e` (`x` integer) | `e`, when `e` evaluated at `x = 0` folds to `k`: `select x != 0, ctlz x, 32` (u32) is `ctlz x` |
+| `select x != 0, e, k` / `select x == 0, k, e` (`x` integer) | `e`, when `e` evaluated at `x = 0` folds to `k` through operations none of them no-wrap (the fold wraps): `select x != 0, ctlz x, 32` (u32) is `ctlz x` |
 | `ctpop`/`ctlz`/`cttz`/`bswap` of a constant | the count (zero counts its width) or the swapped constant |
 | `bitcast T (bitcast U x)` | `bitcast T x`, or `x` when `x` has type `T` (a function pointer cast back is the function: its call is direct and may be inlined) |
 
@@ -672,8 +672,12 @@ select taking it only when such a compare proves the operand nonzero
 without their `cmov` or branch, a cheaper `CTTZ` where it comes from
 `CTLZ`, a word-pair count as a select).  The marks are computed here rather
 than by a pass of the pipeline because a later pass could hoist or
-if-convert the count past the test that proves them; code generation at O0,
-which skips the preparation, clears both marks.
+if-convert the count past the test that proves them.  They hold for the IR
+as prepared, only while one code generation lowers it: `anvil_module_codegen`
+clears both marks when it is done (and before lowering at O0, which skips
+the preparation), so a function changed afterwards and lowered alone through
+a per-function entry point (`anvil_*_lower_func_to_mir`, the backend's
+`codegen_func`) reads none.
 
 ### Scalar Replacement of Aggregates (`ANVIL_PASS_SROA`) - O2
 

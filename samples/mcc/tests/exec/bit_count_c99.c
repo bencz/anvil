@@ -127,6 +127,21 @@ static void store_swapped64(u64 *p, u64 value)
     *p = __builtin_bswap64(value);
 }
 
+/* Swapped through a local array: a frame slot as the access base. */
+static u32 frame_swapped32(u32 x)
+{
+    u32 slot[2];
+    slot[1] = __builtin_bswap32(x);
+    return __builtin_bswap32(slot[1]) ^ slot[1];
+}
+
+static u64 frame_swapped64(u64 x)
+{
+    u64 slot[2];
+    slot[1] = __builtin_bswap64(x);
+    return __builtin_bswap64(slot[1]) ^ slot[1];
+}
+
 static void check32(u32 x)
 {
     printf("%08x: pop %d %d %d clz %d %d ctz %d %d %d swap %08x %08x %04x %04x\n", x, __builtin_popcount(x), swar_popcount32(x), kernighan32(x),
@@ -196,5 +211,6 @@ int main(void)
         folded64 = folded64 * 33u + load_swapped64(&doublewords[i]) + doublewords[i];
     }
     printf("memory %08x %016llx\n", folded32, folded64);
+    printf("frame %08x %016llx\n", frame_swapped32(0x12345678u), frame_swapped64(0x0123456789abcdefull));
     return 0;
 }

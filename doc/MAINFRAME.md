@@ -256,9 +256,10 @@ instruction (`systemz_takes_symbol`, the shared `takes_symbol` hook). They
 raise a specification exception unless the address is a multiple of the
 access size, so they are taken only when the global's alignment
 (`anvil_global_alignment`, the `DS 0H`/`0F`/`0D` the data section aligns it
-with) and the displacement make it one; bytes, FP registers and indexed
-accesses keep `LARL` and the RX/RXY forms. Every use must take the symbol
-so; one that does not keeps the address in a register for all. The
+with) and the displacement make it one; bytes, FP registers, indexed and
+byte-reversed accesses (`LRV`, `STRV`) keep `LARL` and the RX/RXY forms.
+Every use must take the symbol so; one that does not keeps the address in a
+register for all. The
 lowering, the MIR address folds and the legality
 verifier all read the facility from the function's CPU features
 (`anvil_mir_func_cpu_features`), so no form a CPU lacks reaches the printer.

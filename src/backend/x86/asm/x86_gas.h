@@ -225,10 +225,10 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
 /* A SCALAR ROTL with `mnemonic` (roll, rolq): by an immediate count, or
  * by CL (the printer's temporary). */
 void x86_gas_emit_rotate(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const char *mnemonic);
-/* Whether table entry `isa` of SCALAR CTLZ or CTTZ is bsr or bsf, which
- * leave zero's count to a fix-up, and the instruction counts a zero (not
- * no_zero_case). */
-bool x86_gas_bit_scan(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info);
+/* Whether instruction `index` of `mir`, a SCALAR CTLZ or CTTZ whose entry
+ * of `table` the function's CPU features choose, is bsr or bsf, which leave
+ * zero's count to a fix-up, and counts a zero (not no_zero_case). */
+bool x86_gas_bit_scan_at(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, const anvil_vector_isa_t *table, size_t count);
 /* A SCALAR CTPOP, CTLZ, CTTZ or BSWAP by table entry `isa`.  bsr and bsf
  * take zero's count from `temp` by cmov (it holds no operand), or branch
  * around it when `temp` is negative. */

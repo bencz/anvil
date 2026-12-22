@@ -16,9 +16,7 @@
  * cmov (P6 family and later) rather than a branch. */
 static bool x86_bit_scan_cmov(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
-    uint64_t features = anvil_mir_func_cpu_features(mir);
-    return (features & ANVIL_FEATURE_X86_CMOV) &&
-           x86_gas_bit_scan(anvil_vector_isa_for_mir(x86_scalar_isa, x86_scalar_isa_count, mir, index, info, features), info);
+    return (anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_X86_CMOV) && x86_gas_bit_scan_at(mir, index, info, x86_scalar_isa, x86_scalar_isa_count);
 }
 
 /* GPRs the emitters below write before reading all of an instruction's

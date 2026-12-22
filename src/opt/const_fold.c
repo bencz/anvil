@@ -703,7 +703,8 @@ static bool steps_by_one(const anvil_value_t *value, anvil_op_t op, anvil_value_
 }
 
 /* The constant integer `value` is when `x` is zero, through integer
- * operations of x and constants (NULL: not one). */
+ * operations of x and constants (NULL: not one).  A no-wrap operation is
+ * not one: the fold wraps, where at zero the operation may not hold. */
 static anvil_value_t *value_at_zero(anvil_ctx_t *ctx, anvil_value_t *value, const anvil_value_t *x, unsigned depth)
 {
     if (value == x)
@@ -711,7 +712,7 @@ static anvil_value_t *value_at_zero(anvil_ctx_t *ctx, anvil_value_t *value, cons
     if (value->kind == ANVIL_VAL_CONST_INT)
         return value;
     const anvil_instr_t *instr = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
-    if (!instr || !depth || instr->num_operands < 1 || instr->num_operands > 2 || !anvil_type_is_integer(value->type))
+    if (!instr || !depth || instr->no_wrap || instr->num_operands < 1 || instr->num_operands > 2 || !anvil_type_is_integer(value->type))
         return NULL;
     anvil_value_t *left = value_at_zero(ctx, instr->operands[0], x, depth - 1);
     anvil_value_t *right = instr->num_operands == 2 ? value_at_zero(ctx, instr->operands[1], x, depth - 1) : NULL;

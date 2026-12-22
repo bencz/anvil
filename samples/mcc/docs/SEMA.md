@@ -43,6 +43,9 @@ struct mcc_sema {
     int loop_depth;
     int switch_depth;
 
+    /* The callee of the call being analyzed (a builtin is only called) */
+    mcc_ast_node_t *callee;
+
     /* Label tracking (forward goto resolution) */
     mcc_symbol_t **pending_gotos;
     size_t num_pending_gotos;

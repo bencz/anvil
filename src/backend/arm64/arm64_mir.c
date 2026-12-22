@@ -857,7 +857,7 @@ static bool mir_logical_imm(int64_t value, unsigned width)
     unsigned size = width;
     while (size > 2) {
         unsigned half = size / 2;
-        uint64_t mask = (UINT64_C(1) << half) - 1;
+        uint64_t mask = anvil_opt_width_mask(half);
         if ((bits & mask) != ((bits >> half) & mask))
             break;
         size = half;

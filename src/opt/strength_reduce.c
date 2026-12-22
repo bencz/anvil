@@ -1157,10 +1157,7 @@ static bool reduce_range_check(anvil_ctx_t *ctx, anvil_instr_t *instr)
         if (!inside || !anvil_instr_add_operand(inside, distance) || !anvil_instr_add_operand(inside, span))
             return false;
         anvil_opt_insert_before(instr, inside);
-        instr->op = ANVIL_OP_ZEXT;
-        instr->operands[0] = inside->result;
-        instr->num_operands = 1;
-        instr->no_wrap = false;
+        become_unary(instr, ANVIL_OP_ZEXT, inside->result);
         return true;
     }
     instr->op = ANVIL_OP_CMP_ULE;

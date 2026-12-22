@@ -173,8 +173,8 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
             anvil_mir_isel_facts_destroy(facts);
             return false;
         }
-        /* A byte-reversed load extends its value as no plain load does:
-         * nothing about it holds but its width. */
+        /* A byte-reversed access extends a loaded value as no plain load
+         * does: nothing about it holds but its width. */
         if (info.byte_reversed)
             info.op = ANVIL_MIR_OP_SCALAR;
         if (info.def != ANVIL_MIR_NO_VREG && info.def < facts->num_vregs) {

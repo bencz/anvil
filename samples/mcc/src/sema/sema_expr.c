@@ -169,6 +169,10 @@ static mcc_type_t *analyze_ident_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
             return NULL;
         }
     }
+    if (sym->kind == SYM_FUNC && mcc_bit_builtin_find(name) && expr != sema->callee) {
+        mcc_error_at(sema->ctx, expr->location, "'%s' can only be called", name);
+        return NULL;
+    }
     expr->data.ident_expr.symbol = sym;
     sym->is_used = true;
     expr->type = sym->type;
@@ -362,7 +366,9 @@ mcc_type_t *sema_analyze_ternary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
 
 mcc_type_t *sema_analyze_call_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
 {
+    sema->callee = expr->data.call_expr.func;
     mcc_type_t *func_type = sema_analyze_expr(sema, expr->data.call_expr.func);
+    sema->callee = NULL;
     if (!func_type) return NULL;
     
     /* Handle pointer to function */

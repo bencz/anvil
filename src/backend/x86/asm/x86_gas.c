@@ -1619,9 +1619,16 @@ static bool bit_scan_form(const anvil_vector_isa_t *isa, const anvil_mir_instr_i
            !(isa->features & (ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_BMI1));
 }
 
-bool x86_gas_bit_scan(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info)
+/* Whether table entry `isa` of the count is bsr or bsf and the count
+ * reads a zero (x86_gas_bit_scan_at). */
+static bool bit_scan_with_zero(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info)
 {
     return bit_scan_form(isa, info) && !info->no_zero_case;
+}
+
+bool x86_gas_bit_scan_at(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, const anvil_vector_isa_t *table, size_t count)
+{
+    return bit_scan_with_zero(anvil_vector_isa_for_mir(table, count, mir, index, info, anvil_mir_func_cpu_features(mir)), info);
 }
 
 void x86_gas_emit_bit_operation(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const anvil_vector_isa_t *isa, int temp)
@@ -1649,7 +1656,7 @@ void x86_gas_emit_bit_operation(x86_gas_t *gas, size_t index, const anvil_mir_in
      * the xor turns into it. */
     bool leading = info->ir_op == ANVIL_OP_CTLZ && bit_scan_form(isa, info);
     int zero = leading ? 2 * bits - 1 : bits;
-    if (!x86_gas_bit_scan(isa, info)) {
+    if (!bit_scan_with_zero(isa, info)) {
         anvil_strbuf_appendf(&gas->code, "\t%s %%%s, %%%s\n", isa->mnemonic, s, d);
     } else if (temp >= 0) {
         anvil_strbuf_appendf(&gas->code, "\tmovl $%d, %%%s\n\t%s %%%s, %%%s\n\tcmove%s %%%s, %%%s\n", zero, x86_gas_gpr(temp, 4), isa->mnemonic, s, d,
