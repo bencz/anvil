@@ -204,6 +204,44 @@ static void test_feature_names(void)
     check(anvil_cpu_feature_lookup(ANVIL_ARCH_X86, "avx512vl", &feature) && feature == ANVIL_FEATURE_X86_AVX512VL, "i386 shares the x86 names", NULL);
 }
 
+static void test_cpu_by_name(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    check(anvil_ctx_set_cpu_by_name(ctx, "haswell+avx512vl+noavx2") == ANVIL_OK && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_X86_64_HASWELL,
+          "model with features", NULL);
+    anvil_cpu_features_t features = anvil_ctx_get_cpu_features(ctx);
+    check(has(features, ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_FMA) && !(features & (ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_AVX512F)),
+          "features apply in order: +noavx2 after +avx512vl removes both", NULL);
+    check(anvil_ctx_set_cpu_by_name(ctx, "+sse4a") == ANVIL_OK && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_X86_64_HASWELL &&
+              anvil_ctx_has_feature(ctx, ANVIL_FEATURE_X86_SSE4A) && !anvil_ctx_has_feature(ctx, ANVIL_FEATURE_X86_AVX2),
+          "features alone keep the model and the earlier changes", NULL);
+    check(anvil_ctx_set_cpu_by_name(ctx, "haswell") == ANVIL_OK && anvil_ctx_has_feature(ctx, ANVIL_FEATURE_X86_AVX2) &&
+              !anvil_ctx_has_feature(ctx, ANVIL_FEATURE_X86_SSE4A),
+          "a named model starts from its own set", NULL);
+    check(anvil_ctx_set_cpu_by_name(ctx, "znver4+nosuch") == ANVIL_ERR_INVALID_ARG && strstr(anvil_ctx_get_error(ctx), "nosuch") &&
+              anvil_ctx_get_cpu(ctx) == ANVIL_CPU_X86_64_HASWELL,
+          "an unknown feature changes nothing", NULL);
+    check(anvil_ctx_set_cpu_by_name(ctx, "power9") == ANVIL_ERR_INVALID_ARG && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_X86_64_HASWELL,
+          "another family's model is refused", NULL);
+    anvil_ctx_destroy(ctx);
+}
+
+/* The platform's default model: Apple's ARM64 machines start at the M1. */
+static void test_default_cpu_per_abi(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+    check(anvil_ctx_get_cpu(ctx) == ANVIL_CPU_ARM64_GENERIC, "Linux ARM64 starts at the generic ARMv8-A", NULL);
+    check(anvil_ctx_set_abi(ctx, ANVIL_ABI_DARWIN) == ANVIL_OK && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_ARM64_APPLE_M1 &&
+              anvil_ctx_has_feature(ctx, ANVIL_FEATURE_ARM64_ATOMICS),
+          "Darwin ARM64 defaults to the M1", NULL);
+    check(anvil_ctx_set_cpu(ctx, ANVIL_CPU_GENERIC) == ANVIL_OK && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_ARM64_APPLE_M1, "generic on Darwin is the M1", NULL);
+    check(anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV) == ANVIL_OK && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_ARM64_GENERIC, "back to Linux, back to ARMv8-A", NULL);
+    check(anvil_ctx_set_cpu(ctx, ANVIL_CPU_ARM64_CORTEX_A53) == ANVIL_OK && anvil_ctx_set_abi(ctx, ANVIL_ABI_DARWIN) == ANVIL_OK &&
+              anvil_ctx_get_cpu(ctx) == ANVIL_CPU_ARM64_CORTEX_A53,
+          "a chosen model stays when the ABI changes", NULL);
+    anvil_ctx_destroy(ctx);
+}
+
 static void test_x86_tuning(void)
 {
     static const struct {
@@ -244,6 +282,8 @@ int main(void)
     test_x86_sets();
     test_x86_overrides();
     test_feature_names();
+    test_cpu_by_name();
+    test_default_cpu_per_abi();
     test_x86_tuning();
     if (failures)
         return 1;

@@ -112,16 +112,9 @@ bool mcc_codegen_set_target(mcc_codegen_t *cg, mcc_arch_t arch)
 
     /* The CPU model decides which instructions the backend may use. */
     const char *cpu_name = cg->mcc_ctx->options.cpu;
-    if (cpu_name) {
-        anvil_cpu_model_t cpu;
-        if (!anvil_cpu_model_lookup(target, cpu_name, &cpu)) {
-            mcc_error(cg->mcc_ctx, "unknown CPU model '%s' for %s", cpu_name, mcc_arch_name(arch));
-            return false;
-        }
-        if (anvil_ctx_set_cpu(cg->anvil_ctx, cpu) != ANVIL_OK) {
-            mcc_error(cg->mcc_ctx, "cannot use CPU model '%s': %s", cpu_name, anvil_ctx_get_error(cg->anvil_ctx));
-            return false;
-        }
+    if (cpu_name && anvil_ctx_set_cpu_by_name(cg->anvil_ctx, cpu_name) != ANVIL_OK) {
+        mcc_error(cg->mcc_ctx, "cannot use CPU '%s' for %s: %s", cpu_name, mcc_arch_name(arch), anvil_ctx_get_error(cg->anvil_ctx));
+        return false;
     }
     if (anvil_ctx_set_vector_width_limit(cg->anvil_ctx, cg->mcc_ctx->options.vector_width_limit) != ANVIL_OK) {
         mcc_error(cg->mcc_ctx, "cannot limit the vector width to %zu bytes", cg->mcc_ctx->options.vector_width_limit);

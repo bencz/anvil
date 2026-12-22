@@ -103,6 +103,8 @@ typedef struct arm64_abi_desc {
     unsigned result_extend_bits;
     /* Alignment SP keeps (bytes): the most a frame object can rely on. */
     unsigned stack_alignment;
+    /* The CPU every machine of the platform has (anvil_backend_ops_t.default_cpu). */
+    anvil_cpu_model_t default_cpu;
 } arm64_abi_desc_t;
 
 const arm64_abi_desc_t *arm64_get_abi_desc(anvil_abi_t abi);

@@ -42,7 +42,8 @@ static void print_usage(const char *prog)
     printf("  -dump-ir          Dump ANVIL IR (for debugging)\n");
     printf("  -dump-ir-opt      Dump ANVIL IR after optimization\n");
     printf("  -dump-mir         Write each function's MachineIR after register allocation to stderr\n");
-    printf("  -mcpu=<cpu>       CPU model (e.g. pentium4, power7, z13); default per architecture\n");
+    printf("  -mcpu=<cpu>[+<feature>|+no<feature>...]\n");
+    printf("                    CPU model and feature changes (e.g. pentium4, haswell+avx512vl, power9+nohtm); default per architecture\n");
     printf("  -mprefer-vector-width=<bits|none>  Widest vectors the vectorizers form (a power of two, at least 8)\n");
     printf("  -I<path>          Add include path\n");
     printf("  -D<name>[=value]  Define macro\n");

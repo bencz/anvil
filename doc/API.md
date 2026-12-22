@@ -330,6 +330,22 @@ anvil_ctx_set_target(ctx, ANVIL_ARCH_ZARCH);
 anvil_ctx_set_cpu(ctx, ANVIL_CPU_ZARCH_Z15);
 ```
 
+### anvil_ctx_set_cpu_by_name
+
+```c
+anvil_error_t anvil_ctx_set_cpu_by_name(anvil_ctx_t *ctx, const char *name);
+```
+
+Sets the model and feature changes from one string: `model`,
+`model+feature+nofeature...`, or `+feature...` for the current model
+(`haswell+avx512vl`, `neoverse-n1+nolse`, `power8+nohtm`). Model and feature
+names are those of `anvil_cpu_model_lookup` and `anvil_cpu_feature_lookup`.
+A named model starts from its own set (earlier changes are dropped); the
+features then apply in order, each as `anvil_ctx_enable_feature` or
+`anvil_ctx_disable_feature`. An unknown part changes nothing and returns
+`ANVIL_ERR_INVALID_ARG` with the part named in the context's error. MCC's
+`-mcpu=`, cobcy's `-mcpu=` and `anvil-bench-gen --cpu=` take this form.
+
 ### anvil_ctx_get_cpu
 
 ```c
@@ -515,7 +531,12 @@ bit the family defines. Names follow clang and GCC where they have one
 anvil_cpu_model_t anvil_arch_default_cpu(anvil_arch_t arch);
 ```
 
-Gets the default CPU model for an architecture.
+Gets the default CPU model for an architecture. A context starts on the
+model its ABI's platform assumes, which is this one except where the
+backend's `default_cpu` hook names another (Darwin ARM64: `apple-m1`, the
+first Apple Silicon core). Changing the ABI moves a context still on the
+old ABI's default to the new one's; a model the client chose stays.
+`anvil_ctx_set_cpu(ctx, ANVIL_CPU_GENERIC)` selects the platform's default.
 
 **Parameters:**
 - `arch`: Architecture enum value

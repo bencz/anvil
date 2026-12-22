@@ -38,12 +38,9 @@ static bool codegen_init(void)
         fprintf(stderr, "cobcy: the target does not take this ABI\n");
         return false;
     }
-    if (cobcy_options.cpu) {
-        anvil_cpu_model_t cpu;
-        if (!anvil_cpu_model_lookup(cobcy_options.arch, cobcy_options.cpu, &cpu) || anvil_ctx_set_cpu(cg.ctx, cpu) != ANVIL_OK) {
-            fprintf(stderr, "cobcy: unknown CPU model '%s' for the target\n", cobcy_options.cpu);
-            return false;
-        }
+    if (cobcy_options.cpu && anvil_ctx_set_cpu_by_name(cg.ctx, cobcy_options.cpu) != ANVIL_OK) {
+        fprintf(stderr, "cobcy: %s\n", anvil_ctx_get_error(cg.ctx));
+        return false;
     }
     anvil_ctx_set_opt_level(cg.ctx, cobcy_options.opt_level);
     cg.module = anvil_module_create(cg.ctx, "cobol_program");

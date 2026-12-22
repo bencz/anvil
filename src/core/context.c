@@ -627,6 +627,15 @@ anvil_error_t anvil_ctx_set_syntax(anvil_ctx_t *ctx, anvil_syntax_t syntax)
     return ANVIL_OK;
 }
 
+/* The model the current ABI's platform assumes (Apple's ARM64 starts at
+ * the M1), else the architecture's. */
+static anvil_cpu_model_t ctx_default_cpu(anvil_ctx_t *ctx)
+{
+    const anvil_backend_ops_t *ops = ctx->backend ? ctx->backend->ops : NULL;
+    anvil_cpu_model_t cpu = ops && ops->default_cpu ? ops->default_cpu(ctx->backend) : ANVIL_CPU_GENERIC;
+    return cpu != ANVIL_CPU_GENERIC ? cpu : anvil_arch_default_cpu(ctx->arch);
+}
+
 anvil_error_t anvil_ctx_set_abi(anvil_ctx_t *ctx, anvil_abi_t abi)
 {
     if (!ctx) return ANVIL_ERR_INVALID_ARG;
@@ -651,9 +660,16 @@ anvil_error_t anvil_ctx_set_abi(anvil_ctx_t *ctx, anvil_abi_t abi)
                         ctx->backend->ops->name ? ctx->backend->ops->name : "selected");
         return ANVIL_ERR_INVALID_ARG;
     }
+    /* A context still on the old ABI's default model moves to the new
+     * one's; a model the client chose stays. */
+    anvil_cpu_model_t old_default = ctx_default_cpu(ctx);
     ctx->abi = abi;
     ctx->data_layout = data_layout_for(ctx->arch, abi);
     anvil_type_init_sizes(ctx);
+    if (ctx->cpu_model == old_default) {
+        ctx->cpu_model = ctx_default_cpu(ctx);
+        anvil_update_cpu_features(ctx);
+    }
     return ANVIL_OK;
 }
 
@@ -1103,10 +1119,10 @@ anvil_error_t anvil_ctx_set_cpu(anvil_ctx_t *ctx, anvil_cpu_model_t cpu)
         return ANVIL_ERR_INVALID_ARG;
     }
 
-    /* The generic model is the architecture's baseline, not "no features"
-     * (x86-64 keeps SSE2). */
+    /* The generic model is the platform's baseline, not "no features"
+     * (x86-64 keeps SSE2, Apple's ARM64 is an M1). */
     if (cpu == ANVIL_CPU_GENERIC)
-        cpu = anvil_arch_default_cpu(ctx->arch);
+        cpu = ctx_default_cpu(ctx);
 
     /* The selected floating-point format must stay usable. */
     const char *problem = anvil_fp_format_problem(ctx, ctx->fp_format, anvil_cpu_model_features(cpu));
@@ -1118,6 +1134,81 @@ anvil_error_t anvil_ctx_set_cpu(anvil_ctx_t *ctx, anvil_cpu_model_t cpu)
     anvil_update_cpu_features(ctx);
 
     return ANVIL_OK;
+}
+
+/* The feature a "+name" or "+noname" part of a CPU name names. */
+static bool cpu_name_feature(anvil_ctx_t *ctx, const char *part, size_t length, anvil_cpu_features_t *feature, bool *removed)
+{
+    char name[64];
+    if (length >= sizeof name)
+        return false;
+    memcpy(name, part, length);
+    name[length] = '\0';
+    *removed = false;
+    if (anvil_cpu_feature_lookup(ctx->arch, name, feature))
+        return true;
+    *removed = strncmp(name, "no", 2) == 0;
+    return *removed && anvil_cpu_feature_lookup(ctx->arch, name + 2, feature);
+}
+
+/* "model+feature+nofeature...": every part is checked before any applies,
+ * then the features apply in order (a later part wins). */
+anvil_error_t anvil_ctx_set_cpu_by_name(anvil_ctx_t *ctx, const char *name)
+{
+    if (!ctx || !name)
+        return ANVIL_ERR_INVALID_ARG;
+    if (!ctx->target_configured) {
+        anvil_set_error(ctx, ANVIL_ERR_NO_TARGET, "Select a target before setting the CPU model");
+        return ANVIL_ERR_NO_TARGET;
+    }
+    char model_name[64];
+    size_t length = strcspn(name, "+");
+    anvil_cpu_model_t cpu = ctx->cpu_model;
+    if (length) {
+        bool fits = length < sizeof model_name;
+        if (fits) {
+            memcpy(model_name, name, length);
+            model_name[length] = '\0';
+        }
+        if (!fits || !anvil_cpu_model_lookup(ctx->arch, model_name, &cpu)) {
+            anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "Unknown CPU model '%.*s' for %s", (int)length, name, arch_info_table[ctx->arch].name);
+            return ANVIL_ERR_INVALID_ARG;
+        }
+    }
+    const char *features = name + length;
+    for (const char *part = features; *part == '+'; part += length) {
+        part++;
+        length = strcspn(part, "+");
+        anvil_cpu_features_t feature;
+        bool removed;
+        if (!cpu_name_feature(ctx, part, length, &feature, &removed)) {
+            anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "Unknown CPU feature '%.*s' for %s", (int)length, part, arch_info_table[ctx->arch].name);
+            return ANVIL_ERR_INVALID_ARG;
+        }
+    }
+    /* A named model starts from its own set; features alone add to the
+     * current overrides. */
+    anvil_cpu_features_t old_enabled = ctx->features_enabled;
+    anvil_cpu_features_t old_disabled = ctx->features_disabled;
+    if (features != name) {
+        ctx->features_enabled = 0;
+        ctx->features_disabled = 0;
+    }
+    anvil_error_t error = anvil_ctx_set_cpu(ctx, cpu);
+    if (error != ANVIL_OK) {
+        ctx->features_enabled = old_enabled;
+        ctx->features_disabled = old_disabled;
+        anvil_update_cpu_features(ctx);
+    }
+    for (const char *part = features; error == ANVIL_OK && *part == '+'; part += length) {
+        part++;
+        length = strcspn(part, "+");
+        anvil_cpu_features_t feature;
+        bool removed;
+        cpu_name_feature(ctx, part, length, &feature, &removed);
+        error = removed ? anvil_ctx_disable_feature(ctx, feature) : anvil_ctx_enable_feature(ctx, feature);
+    }
+    return error;
 }
 
 anvil_cpu_model_t anvil_ctx_get_cpu(anvil_ctx_t *ctx)

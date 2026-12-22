@@ -503,6 +503,16 @@ void anvil_ctx_clear_error(anvil_ctx_t *ctx);
 /* Set CPU model for target-specific code generation */
 anvil_error_t anvil_ctx_set_cpu(anvil_ctx_t *ctx, anvil_cpu_model_t cpu);
 
+/* Set the CPU model and features by name: "model", "model+feature+nofeature..."
+ * or "+feature..." (the current model): "haswell+avx512vl", "neoverse-n1+nolse",
+ * "power8+nohtm".  Names are those of anvil_cpu_model_lookup and
+ * anvil_cpu_feature_lookup.  A named model starts from its own feature set
+ * (earlier changes are dropped); the features then apply in order, each as
+ * anvil_ctx_enable_feature or anvil_ctx_disable_feature.  Nothing
+ * changes when a part is unknown (ANVIL_ERR_INVALID_ARG, the context's
+ * error names it). */
+anvil_error_t anvil_ctx_set_cpu_by_name(anvil_ctx_t *ctx, const char *name);
+
 /* Get current CPU model */
 anvil_cpu_model_t anvil_ctx_get_cpu(anvil_ctx_t *ctx);
 
@@ -1279,6 +1289,9 @@ typedef struct anvil_backend_ops {
      * for passes weighing register pressure (NULL: the architecture's
      * num_gpr and num_fpr). */
     unsigned (*register_count)(anvil_backend_t *be, anvil_register_file_t file);
+    /* The CPU model the current ABI's platform assumes when the client
+     * names none (NULL or ANVIL_CPU_GENERIC: anvil_arch_default_cpu). */
+    anvil_cpu_model_t (*default_cpu)(anvil_backend_t *be);
 } anvil_backend_ops_t;
 
 /* Register a custom backend */

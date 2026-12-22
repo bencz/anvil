@@ -310,6 +310,7 @@ static void emit_symbol_got(anvil_strbuf_t *code, const char *dst, const char *s
 const arm64_abi_desc_t arm64_linux_abi = {
     .abi = ANVIL_ABI_SYSV,
     .name = "aapcs64-linux",
+    .default_cpu = ANVIL_CPU_ARM64_GENERIC,
     .num_gpr_args = 8,
     .num_fpr_args = 8,
     .indirect_result_reg = ARM64_X8,

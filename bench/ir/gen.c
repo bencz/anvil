@@ -1,4 +1,4 @@
-/* anvil-bench-gen KERNEL OUT.s [--arch=NAME] [--cpu=NAME] [-O0|-O1|-O2|-O3]
+/* anvil-bench-gen KERNEL OUT.s [--arch=NAME] [--cpu=NAME[+feature|+nofeature...]] [-O0|-O1|-O2|-O3]
  * Builds one benchmark kernel with the ANVIL API and writes its assembly
  * for a Linux (System V) target. */
 #include "kit.h"
@@ -21,7 +21,7 @@ static const struct {
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: anvil-bench-gen KERNEL OUT.s [--arch=NAME] [--cpu=NAME] [-O0|-O1|-O2|-O3] [--ir] [--mir]\n"
+    fprintf(stderr, "usage: anvil-bench-gen KERNEL OUT.s [--arch=NAME] [--cpu=NAME[+feature|+nofeature...]] [-O0|-O1|-O2|-O3] [--ir] [--mir]\n"
                     "--ir prints the optimized IR, --mir each function's MachineIR after allocation, to stderr\nkernels:");
     for (size_t i = 0; i < bench_num_kernels; i++)
         fprintf(stderr, " %s", bench_kernels[i].name);
@@ -73,7 +73,6 @@ int main(int argc, char **argv)
     }
 
     anvil_ctx_t *ctx = anvil_ctx_create();
-    anvil_cpu_model_t cpu;
     /* SysV where the target has it (the C references' convention), the
      * target's own ABI otherwise. */
     if (ctx && anvil_ctx_set_target(ctx, arch) == ANVIL_OK)
@@ -82,8 +81,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "cannot set up the target: %s\n", ctx ? anvil_ctx_get_error(ctx) : anvil_error_string(ANVIL_ERR_NOMEM));
         return 1;
     }
-    if (cpu_name && (!anvil_cpu_model_lookup(arch, cpu_name, &cpu) || anvil_ctx_set_cpu(ctx, cpu) != ANVIL_OK)) {
-        fprintf(stderr, "unknown CPU model '%s'\n", cpu_name);
+    if (cpu_name && anvil_ctx_set_cpu_by_name(ctx, cpu_name) != ANVIL_OK) {
+        fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
         return 1;
     }
     anvil_ctx_set_opt_level(ctx, level);

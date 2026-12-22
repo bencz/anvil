@@ -258,6 +258,12 @@ static bool arm64_takes_compare_immediate(anvil_backend_t *be, int64_t value, un
     return arm64_compare_immediate(value, bits > 32 ? 64 : 32);
 }
 
+static anvil_cpu_model_t arm64_default_cpu(anvil_backend_t *be)
+{
+    const arm64_abi_desc_t *abi = arm64_backend_abi(be->priv);
+    return abi ? abi->default_cpu : ANVIL_CPU_GENERIC;
+}
+
 static anvil_reloc_model_t arm64_default_reloc_model(anvil_backend_t *be)
 {
     const arm64_abi_desc_t *abi = arm64_backend_abi(be->priv);
@@ -287,4 +293,5 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .default_reloc_model = arm64_default_reloc_model,
     .max_stack_alignment = arm64_max_stack_alignment,
     .max_global_alignment = arm64_max_global_alignment,
+    .default_cpu = arm64_default_cpu,
 };
