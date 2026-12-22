@@ -68,30 +68,9 @@ static unsigned type_int_bits(const anvil_type_t *type)
     return (unsigned)bits;
 }
 
-static uint64_t mask_for_bits(unsigned bits)
-{
-    return bits >= 64 ? UINT64_MAX : ((UINT64_C(1) << bits) - 1);
-}
-
 static bool valid_shift_amount(int64_t amount, unsigned bits)
 {
     return amount >= 0 && (uint64_t)amount < bits;
-}
-
-static int64_t signed_min_for_bits(unsigned bits)
-{
-    if (bits >= 64) return INT64_MIN;
-    return -(INT64_C(1) << (bits - 1));
-}
-
-static int64_t sign_extend_to_bits(uint64_t value, unsigned bits)
-{
-    uint64_t mask = mask_for_bits(bits);
-    value &= mask;
-    if (bits < 64 && (value & (UINT64_C(1) << (bits - 1)))) {
-        value |= ~mask;
-    }
-    return (int64_t)value;
 }
 
 static anvil_value_t *fold_shift(anvil_ctx_t *ctx, anvil_op_t op,
@@ -102,7 +81,7 @@ static anvil_value_t *fold_shift(anvil_ctx_t *ctx, anvil_op_t op,
     if (!valid_shift_amount(rhs, bits)) return NULL;
 
     unsigned amount = (unsigned)rhs;
-    uint64_t mask = mask_for_bits(bits);
+    uint64_t mask = anvil_opt_width_mask(bits);
     uint64_t value = ((uint64_t)lhs) & mask;
     uint64_t result;
 
@@ -138,7 +117,9 @@ static anvil_value_t *try_fold_binop_int(anvil_ctx_t *ctx, anvil_op_t op,
         int64_t b = get_const_int(rhs);
         int64_t result;
         unsigned bits = type_int_bits(type);
-        uint64_t mask = mask_for_bits(bits);
+        uint64_t mask = anvil_opt_width_mask(bits);
+        int64_t smin, smax;
+        anvil_opt_int_limits(bits, false, &smin, &smax);
         
         switch (op) {
             case ANVIL_OP_ADD:
@@ -155,9 +136,9 @@ static anvil_value_t *try_fold_binop_int(anvil_ctx_t *ctx, anvil_op_t op,
                 result = (int64_t)anvil_opt_mul_high((uint64_t)a, (uint64_t)b, bits, op == ANVIL_OP_SMULH);
                 break;
             case ANVIL_OP_SDIV:
-                a = sign_extend_to_bits((uint64_t)a, bits);
-                b = sign_extend_to_bits((uint64_t)b, bits);
-                if (b == 0 || (a == signed_min_for_bits(bits) && b == -1)) return NULL;
+                a = anvil_opt_sign_extend((uint64_t)a, bits);
+                b = anvil_opt_sign_extend((uint64_t)b, bits);
+                if (b == 0 || (a == smin && b == -1)) return NULL;
                 result = a / b;
                 break;
             case ANVIL_OP_UDIV:
@@ -165,9 +146,9 @@ static anvil_value_t *try_fold_binop_int(anvil_ctx_t *ctx, anvil_op_t op,
                 result = (int64_t)((((uint64_t)a) & mask) / (((uint64_t)b) & mask));
                 break;
             case ANVIL_OP_SMOD:
-                a = sign_extend_to_bits((uint64_t)a, bits);
-                b = sign_extend_to_bits((uint64_t)b, bits);
-                if (b == 0 || (a == signed_min_for_bits(bits) && b == -1)) return NULL;
+                a = anvil_opt_sign_extend((uint64_t)a, bits);
+                b = anvil_opt_sign_extend((uint64_t)b, bits);
+                if (b == 0 || (a == smin && b == -1)) return NULL;
                 result = a % b;
                 break;
             case ANVIL_OP_UMOD:
@@ -410,7 +391,7 @@ static anvil_value_t *try_fold_unop(anvil_ctx_t *ctx, anvil_op_t op,
             case ANVIL_OP_NEG: {
                 unsigned bits = type_int_bits(type);
                 uint64_t result = (UINT64_C(0) - (uint64_t)v) &
-                                  mask_for_bits(bits);
+                                  anvil_opt_width_mask(bits);
                 return make_const_int(ctx, type, (int64_t)result);
             }
             case ANVIL_OP_NOT: return make_const_int(ctx, type, ~v);
@@ -486,11 +467,11 @@ anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *ins
             if (!source_bits || !target_bits)
                 return NULL;
 
-            uint64_t bits = left->data.u & mask_for_bits(source_bits);
+            uint64_t bits = left->data.u & anvil_opt_width_mask(source_bits);
             if (instr->op == ANVIL_OP_SEXT)
-                bits = (uint64_t)sign_extend_to_bits(bits, source_bits);
+                bits = (uint64_t)anvil_opt_sign_extend(bits, source_bits);
 
-            bits &= mask_for_bits(target_bits);
+            bits &= anvil_opt_width_mask(target_bits);
             if (target_bits == 1)
                 return anvil_const_i1(ctx, bits != 0);
 
@@ -506,8 +487,8 @@ anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *ins
  * (ADD or SUB) and the constant's value in the type's signedness. */
 static void constant_term(anvil_op_t op, const anvil_value_t *constant, unsigned bits, bool is_signed, bool *negative, uint64_t *magnitude)
 {
-    uint64_t value = (uint64_t)constant->data.i & mask_for_bits(bits);
-    int64_t signed_value = sign_extend_to_bits(value, bits);
+    uint64_t value = (uint64_t)constant->data.i & anvil_opt_width_mask(bits);
+    int64_t signed_value = anvil_opt_sign_extend(value, bits);
     bool below_zero = is_signed && signed_value < 0;
     *magnitude = below_zero ? UINT64_C(0) - (uint64_t)signed_value : value;
     *negative = below_zero != (op == ANVIL_OP_SUB);
@@ -544,10 +525,10 @@ static bool fold_constant_chain(anvil_ctx_t *ctx, anvil_instr_t *instr, anvil_va
         magnitude = second - first;
         negative = second_negative;
     }
-    uint64_t limit = is_signed ? mask_for_bits(bits) >> 1 : mask_for_bits(bits);
+    uint64_t limit = is_signed ? anvil_opt_width_mask(bits) >> 1 : anvil_opt_width_mask(bits);
     bool fits = exact && magnitude <= limit;
     if (!fits) {
-        uint64_t wrapped = (negative ? UINT64_C(0) - magnitude : magnitude) & mask_for_bits(bits);
+        uint64_t wrapped = (negative ? UINT64_C(0) - magnitude : magnitude) & anvil_opt_width_mask(bits);
         negative = false;
         magnitude = wrapped;
     }

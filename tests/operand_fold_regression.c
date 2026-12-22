@@ -891,6 +891,141 @@ static void test_range_check(void)
     }
 }
 
+/* A clamp's second test reads the first select, so x's last reader is the
+ * first select (strength reduction, chain_clamp); forms the rule must
+ * leave alone keep the test on x. */
+typedef enum { CLAMP_I32, CLAMP_U32, CLAMP_U64, CLAMP_I8 } clamp_type_t;
+
+typedef struct {
+    const char *name;
+    clamp_type_t type;
+    anvil_op_t outer_op;    /* outer = select(v outer_op outer_k, outer_value, inner) */
+    int64_t outer_k, outer_value;
+    bool constant_first;    /* the outer test written outer_k op' v */
+    bool inner_on_true;     /* outer = select(test, inner, outer_value) */
+    anvil_op_t inner_op;    /* inner = select(v inner_op inner_k, inner_value, v) */
+    int64_t inner_k, inner_value;
+    bool x_on_true;         /* inner = select(test, v, inner_value) */
+    bool shared;            /* the outer test has another reader */
+    bool chained;
+} clamp_case_t;
+
+static const clamp_case_t clamp_cases[] = {
+    {"v < -1000 ? -1000 : v > 1000 ? 1000 : v", CLAMP_I32, ANVIL_OP_CMP_LT, -1000, -1000, false, false, ANVIL_OP_CMP_GT, 1000, 1000, false, false, true},
+    {"v > 1000 ? 1000 : v < -1000 ? -1000 : v", CLAMP_I32, ANVIL_OP_CMP_GT, 1000, 1000, false, false, ANVIL_OP_CMP_LT, -1000, -1000, false, false, true},
+    {"v u< 10 ? 10 : v u> 200 ? 200 : v", CLAMP_U32, ANVIL_OP_CMP_ULT, 10, 10, false, false, ANVIL_OP_CMP_UGT, 200, 200, false, false, true},
+    {"v < -1000 ? -1000 : (v <= 1000 ? v : 1000)", CLAMP_I32, ANVIL_OP_CMP_LT, -1000, -1000, false, false, ANVIL_OP_CMP_LE, 1000, 1000, true, false, true},
+    {"-1000 > v ? -1000 : v > 1000 ? 1000 : v", CLAMP_I32, ANVIL_OP_CMP_GT, -1000, -1000, true, false, ANVIL_OP_CMP_GT, 1000, 1000, false, false, true},
+    {"v >= -1000 ? (v > 1000 ? 1000 : v) : -1000", CLAMP_I32, ANVIL_OP_CMP_GE, -1000, -1000, false, true, ANVIL_OP_CMP_GT, 1000, 1000, false, false, true},
+    {"v > 500 ? 500 : v > 1000 ? 1000 : v (inside)", CLAMP_I32, ANVIL_OP_CMP_GT, 500, 500, false, false, ANVIL_OP_CMP_GT, 1000, 1000, false, false, true},
+    {"u64 v u< 10 ? 10 : v u> 2^64-16 ? 2^64-16 : v", CLAMP_U64, ANVIL_OP_CMP_ULT, 10, 10, false, false, ANVIL_OP_CMP_UGT, -16, -16, false, false, true},
+    {"i8 v < -100 ? -100 : v > 100 ? 100 : v", CLAMP_I8, ANVIL_OP_CMP_LT, -100, -100, false, false, ANVIL_OP_CMP_GT, 100, 100, false, false, true},
+    {"v < 10 ? 10 : v > 5 ? 5 : v (overlap)", CLAMP_I32, ANVIL_OP_CMP_LT, 10, 10, false, false, ANVIL_OP_CMP_GT, 5, 5, false, false, false},
+    {"v < -1000 ? -1000 : v > 1000 ? -2000 : v (constant inside)", CLAMP_I32, ANVIL_OP_CMP_LT, -1000, -1000, false, false, ANVIL_OP_CMP_GT, 1000, -2000, false,
+     false, false},
+    {"v > 500 ? 500 : v > 1000 ? 7 : v (constant outside)", CLAMP_I32, ANVIL_OP_CMP_GT, 500, 500, false, false, ANVIL_OP_CMP_GT, 1000, 7, false, false, false},
+    {"the clamp with a shared outer test", CLAMP_I32, ANVIL_OP_CMP_LT, -1000, -1000, false, false, ANVIL_OP_CMP_GT, 1000, 1000, false, true, false},
+};
+
+static anvil_value_t *clamp_compare(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *a, anvil_value_t *b, const char *name)
+{
+    switch (op) {
+    case ANVIL_OP_CMP_LT: return anvil_build_cmp_lt(ctx, a, b, name);
+    case ANVIL_OP_CMP_LE: return anvil_build_cmp_le(ctx, a, b, name);
+    case ANVIL_OP_CMP_GT: return anvil_build_cmp_gt(ctx, a, b, name);
+    case ANVIL_OP_CMP_GE: return anvil_build_cmp_ge(ctx, a, b, name);
+    case ANVIL_OP_CMP_ULT: return anvil_build_cmp_ult(ctx, a, b, name);
+    default: return anvil_build_cmp_ugt(ctx, a, b, name);
+    }
+}
+
+static anvil_value_t *clamp_constant(anvil_ctx_t *ctx, clamp_type_t type, int64_t value)
+{
+    switch (type) {
+    case CLAMP_U32: return anvil_const_u32(ctx, (uint32_t)value);
+    case CLAMP_U64: return anvil_const_u64(ctx, (uint64_t)value);
+    case CLAMP_I8: return anvil_const_i8(ctx, (int8_t)value);
+    default: return anvil_const_i32(ctx, (int32_t)value);
+    }
+}
+
+/* The function of a case, optimized (or, with an allocation allowance,
+ * strength reduction alone); whether the outer test reads the inner select. */
+static bool clamp_case(anvil_arch_t arch, const clamp_case_t *test, size_t allowance, bool *completed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *module = anvil_module_create(ctx, "clamp");
+    anvil_type_t *type = test->type == CLAMP_U32 ? anvil_type_u32(ctx) : test->type == CLAMP_U64 ? anvil_type_u64(ctx)
+                       : test->type == CLAMP_I8 ? anvil_type_i8(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *params[] = {type};
+    anvil_func_t *func = anvil_func_create(module, "clamp", anvil_type_func(ctx, type, params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *v = anvil_func_get_param(func, 0);
+    anvil_value_t *outer_k = clamp_constant(ctx, test->type, test->outer_k), *inner_k = clamp_constant(ctx, test->type, test->inner_k);
+    anvil_value_t *outer_test = test->constant_first ? clamp_compare(ctx, test->outer_op, outer_k, v, "outer.test")
+                                                     : clamp_compare(ctx, test->outer_op, v, outer_k, "outer.test");
+    anvil_value_t *inner_test = clamp_compare(ctx, test->inner_op, v, inner_k, "inner.test");
+    anvil_value_t *inner_value = clamp_constant(ctx, test->type, test->inner_value), *outer_value = clamp_constant(ctx, test->type, test->outer_value);
+    anvil_value_t *inner = test->x_on_true ? anvil_build_select(ctx, inner_test, v, inner_value, "inner")
+                                           : anvil_build_select(ctx, inner_test, inner_value, v, "inner");
+    anvil_value_t *result = test->inner_on_true ? anvil_build_select(ctx, outer_test, inner, outer_value, "outer")
+                                                : anvil_build_select(ctx, outer_test, outer_value, inner, "outer");
+    if (test->shared)
+        result = anvil_build_add(ctx, result, anvil_build_zext(ctx, outer_test, type, "flag"), "sum");
+    anvil_build_ret(ctx, result);
+    bool ok;
+    if (allowance == SIZE_MAX) {
+        ok = anvil_module_optimize(module) == ANVIL_OK;
+        *completed = true;
+    } else {
+        anvil_test_fail_alloc_after(ctx, allowance);
+        *completed = anvil_pass_strength_reduce(func) != ANVIL_PASS_RUN_ERROR;
+        anvil_test_disable_alloc_fail(ctx);
+        anvil_ctx_clear_error(ctx);
+        char error[256] = {0};
+        ok = anvil_func_verify(func, error, sizeof(error));
+    }
+    size_t chained = 0, selects = 0;
+    for (anvil_block_t *b = func->blocks; b; b = b->next)
+        for (anvil_instr_t *instr = b->first; instr; instr = instr->next) {
+            if (instr->op != ANVIL_OP_SELECT || instr->num_operands != 3)
+                continue;
+            selects++;
+            const anvil_value_t *condition = instr->operands[0];
+            for (size_t operand = 0; condition->kind == ANVIL_VAL_INSTR && operand < condition->data.instr->num_operands; operand++) {
+                const anvil_value_t *read = condition->data.instr->operands[operand];
+                chained += read->kind == ANVIL_VAL_INSTR && read->data.instr->op == ANVIL_OP_SELECT;
+            }
+        }
+    if (allowance == SIZE_MAX) {
+        char *assembly = NULL;
+        size_t length = 0;
+        ok = ok && selects == 2 && chained == (test->chained ? 1u : 0u) && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        free(assembly);
+    }
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return ok;
+}
+
+static void test_clamp_chain(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64,
+                                          ANVIL_ARCH_PPC64LE, ANVIL_ARCH_S370, ANVIL_ARCH_S390, ANVIL_ARCH_ZARCH};
+    bool completed = false;
+    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++)
+        for (size_t c = 0; c < sizeof(clamp_cases) / sizeof(clamp_cases[0]); c++) {
+            char message[160];
+            snprintf(message, sizeof(message), "clamp %s on arch %d: the outer test reads the inner select only when sound", clamp_cases[c].name, (int)arches[a]);
+            CHECK(clamp_case(arches[a], &clamp_cases[c], SIZE_MAX, &completed), message);
+        }
+    completed = false;
+    for (size_t allowance = 0; !completed && allowance < 1000; allowance++)
+        CHECK(clamp_case(ANVIL_ARCH_X86_64, &clamp_cases[0], allowance, &completed), "clamp chaining leaves valid IR when an allocation fails");
+    CHECK(completed, "clamp chaining completes once allocations succeed");
+}
+
 /* A 32-bit operation takes any 32-bit constant as its immediate (modulo
  * 2^32) on x86-64 as on i386: x + 0xFFFFFFF0 and x * 0x92492493 need no
  * register for the constant. */
@@ -2089,6 +2224,7 @@ int main(void)
     test_systemz_byte_zero_test();
     test_narrow_extended_compare();
     test_range_check();
+    test_clamp_chain();
     test_wide_32bit_immediates();
     test_free_zero_extension();
     test_known_index_extension();

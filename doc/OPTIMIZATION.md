@@ -181,11 +181,21 @@ Replaces expensive operations with cheaper equivalents.
 | `a % b` with `a / b` in its block | `a - q * b`, `q` the division's | Divisor not constant; a division after the remainder moves up when no call lies between (the remainder traps for the same divisors) |
 | `a * b + c` (FP) | `fma(a, b, c)` | `anvil_func_set_fp_contraction` and a target FMA |
 | `lo <= x && x <= hi` | `(x - lo) u<= hi - lo` | Constants `lo <= hi` (an i1 `and` or the select forms) |
+| `select(x < lo, lo, select(x > hi, hi, x))` | `select(m < lo, lo, m)`, `m` the inner select | See below |
 | `ext(a) == ext(b)`, `sext(c) != C` | `a == b`, `c != C` | Extensions of one narrow type; a constant the narrow type represents |
 | `sext(a) < sext(b)` / `zext(a) u< zext(b)` | `a < b` / `a u< b` | The extension's kind matches the order |
 | `zext(a) < zext(b)` (signed) | `a u< b` | Unsigned narrow values |
 | `gep T p, x + c` | `gep T (gep T p, c), x` | One index, exact at its width: pointer-wide or no-wrap (`anvil_memory_index_term`, shared with alias analysis); the bytes of `c` fit |
 | `gep T p, trunc w` | `gep T p, w` | No-wrap (exact) truncation; `w` pointer-wide, or narrower with the index's signedness |
+
+The select row (`chain_clamp`) takes two selects on one value x, each
+testing x against a constant of x's type and signedness (either way round),
+the inner choosing between x and a constant B (on either arm), the outer
+holding the inner on either arm. Where the outer test has no other reader
+and answers alike for B and for every x the inner select replaces (those x
+all inside its range, B too, or all outside it, B too), it tests the inner
+select instead: x's last reader is then the inner select, and a clamp is
+two compares and two conditional moves without a copy of x.
 
 The GEP rows give accesses at constant distances from one index the same
 index (`t[k]`, `t[k - 1]`), the constant in a base of its own as LICM splits

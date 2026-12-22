@@ -792,7 +792,7 @@ static bool narrow_extended_compare(anvil_ctx_t *ctx, anvil_instr_t *instr)
     return true;
 }
 
-/* Strength reduction pass *//* Strength reduction pass */
+/* Strength reduction pass */
 /* One side of a range test on x: x >= lo (lower) or x <= hi, from x op c
  * or c op x with a constant c, in the signedness of the compare. */
 typedef struct {
@@ -800,6 +800,18 @@ typedef struct {
     int64_t bound;
     bool lower, is_unsigned;
 } range_side_t;
+
+/* An integer constant as a value of `bits` bits, signed or not. */
+static int64_t range_constant(const anvil_value_t *constant, unsigned bits, bool is_unsigned)
+{
+    return is_unsigned ? (int64_t)(constant->data.u & anvil_opt_width_mask(bits)) : anvil_opt_sign_extend(constant->data.u, bits);
+}
+
+/* A bound in an order that compares unsigned and signed values alike. */
+static int64_t range_key(int64_t value, bool is_unsigned)
+{
+    return is_unsigned ? (int64_t)((uint64_t)value ^ (UINT64_C(1) << 63)) : value;
+}
 
 static bool range_side(const anvil_value_t *value, range_side_t *side)
 {
@@ -836,24 +848,90 @@ static bool range_side(const anvil_value_t *value, range_side_t *side)
     if (side->is_unsigned == a->type->is_signed)
         return false;
     /* The constant as a value of x's width and signedness. */
-    uint64_t mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
-    int64_t c = side->is_unsigned ? (int64_t)(b->data.u & mask)
-                                  : bits == 64 ? b->data.i : (int64_t)(((b->data.u & mask) ^ (UINT64_C(1) << (bits - 1))) - (UINT64_C(1) << (bits - 1)));
-    int64_t smin = bits == 64 ? INT64_MIN : -(INT64_C(1) << (bits - 1)), smax = bits == 64 ? INT64_MAX : (INT64_C(1) << (bits - 1)) - 1;
+    int64_t c = range_constant(b, bits, side->is_unsigned);
+    int64_t min, max;
+    anvil_opt_int_limits(bits, side->is_unsigned, &min, &max);
     switch (op) {
     case ANVIL_OP_CMP_GE: case ANVIL_OP_CMP_UGE: side->lower = true; side->bound = c; return true;
     case ANVIL_OP_CMP_LE: case ANVIL_OP_CMP_ULE: side->lower = false; side->bound = c; return true;
     case ANVIL_OP_CMP_GT:
-        side->lower = true; side->bound = c + 1; return c < smax;
+        side->lower = true; side->bound = (int64_t)((uint64_t)c + 1); return c < max;
     case ANVIL_OP_CMP_LT:
-        side->lower = false; side->bound = c - 1; return c > smin;
+        side->lower = false; side->bound = (int64_t)((uint64_t)c - 1); return c > min;
     case ANVIL_OP_CMP_UGT:
-        side->lower = true; side->bound = c + 1; return (uint64_t)c < mask;
+        side->lower = true; side->bound = (int64_t)((uint64_t)c + 1); return (uint64_t)c < (uint64_t)max;
     case ANVIL_OP_CMP_ULT:
-        side->lower = false; side->bound = c - 1; return c != 0;
+        side->lower = false; side->bound = (int64_t)((uint64_t)c - 1); return c != 0;
     default:
         return false;
     }
+}
+
+/* The values a range side holds for, [*low, *high] as order keys
+ * (range_key), or, with `negate`, those it fails for.  False when that set
+ * is empty. */
+static bool range_interval(const range_side_t *side, bool negate, int64_t *low, int64_t *high)
+{
+    int64_t min, max;
+    anvil_opt_int_limits(anvil_type_bit_width(side->x->type), side->is_unsigned, &min, &max);
+    bool lower = side->lower != negate;
+    int64_t bound = side->bound;
+    if (negate) {
+        if (range_key(bound, side->is_unsigned) == range_key(side->lower ? min : max, side->is_unsigned))
+            return false;
+        bound = side->lower ? (int64_t)((uint64_t)bound - 1) : (int64_t)((uint64_t)bound + 1);
+    }
+    *low = range_key(lower ? bound : min, side->is_unsigned);
+    *high = range_key(lower ? max : bound, side->is_unsigned);
+    return true;
+}
+
+/* A select on x nested in another on x, as a clamp
+ * (v < lo ? lo : v > hi ? hi : v):
+ *     inner = select(c_in(x), B, x)    (or select(c_in(x), x, B))
+ *     outer = select(c_out(x), P, Q)   (inner one of P, Q)
+ * Where inner is not x it is B, and if c_out takes one value over all
+ * those x and at B, c_out(inner) is c_out(x): the outer test reads inner,
+ * so x's last reader can be the inner select and the clamp needs no copy
+ * of x.  The outer test must have no other reader (it is replaced). */
+static anvil_pass_result_t chain_clamp(anvil_ctx_t *ctx, anvil_func_t *func, anvil_instr_t *outer)
+{
+    if (outer->op != ANVIL_OP_SELECT || outer->num_operands != 3 || outer->operands[0]->kind != ANVIL_VAL_INSTR)
+        return ANVIL_PASS_RUN_UNCHANGED;
+    anvil_instr_t *test = outer->operands[0]->data.instr;
+    range_side_t out_side;
+    if (!range_side(outer->operands[0], &out_side))
+        return ANVIL_PASS_RUN_UNCHANGED;
+    for (size_t arm = 1; arm < 3; arm++) {
+        const anvil_value_t *candidate = outer->operands[arm];
+        const anvil_instr_t *inner = candidate->kind == ANVIL_VAL_INSTR ? candidate->data.instr : NULL;
+        if (!inner || inner->op != ANVIL_OP_SELECT || inner->num_operands != 3)
+            continue;
+        range_side_t in_side;
+        bool keeps_on_true = inner->operands[1] == out_side.x;
+        const anvil_value_t *replacement = inner->operands[keeps_on_true ? 2 : 1];
+        if (inner->operands[keeps_on_true ? 1 : 2] != out_side.x || replacement->kind != ANVIL_VAL_CONST_INT ||
+            !range_side(inner->operands[0], &in_side) || in_side.x != out_side.x)
+            continue;
+        int64_t replaced_low, replaced_high, true_low, true_high;
+        if (!range_interval(&in_side, keeps_on_true, &replaced_low, &replaced_high) || !range_interval(&out_side, false, &true_low, &true_high))
+            continue;
+        int64_t constant = range_key(range_constant(replacement, anvil_type_bit_width(out_side.x->type), out_side.is_unsigned), out_side.is_unsigned);
+        bool inside = true_low <= replaced_low && replaced_high <= true_high;
+        bool apart = replaced_high < true_low || true_high < replaced_low;
+        bool constant_inside = true_low <= constant && constant <= true_high;
+        if ((!(inside && constant_inside) && !(apart && !constant_inside)) || anvil_opt_count_readers(func, test->result, 2) != 1)
+            continue;
+        anvil_value_t *x = out_side.x;
+        anvil_instr_t *moved = anvil_opt_make_instr(ctx, test->op, test->result->type, test->operands[0] == x ? inner->result : test->operands[0],
+                                                    test->operands[1] == x ? inner->result : test->operands[1], test->result->name);
+        if (!moved)
+            return ANVIL_PASS_RUN_ERROR;
+        anvil_opt_insert_before(outer, moved);
+        outer->operands[0] = moved->result;
+        return ANVIL_PASS_RUN_CHANGED;
+    }
+    return ANVIL_PASS_RUN_UNCHANGED;
 }
 
 /* lo <= x && x <= hi (an `and` of the two tests, or select(t1, t2, false))
@@ -957,6 +1035,12 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
             anvil_value_t *lhs = instr->operands[0];
             anvil_value_t *rhs = instr->operands[1];
             int shift;
+            if (instr->op == ANVIL_OP_SELECT) {
+                anvil_pass_result_t chained = chain_clamp(ctx, func, instr);
+                if (chained == ANVIL_PASS_RUN_ERROR)
+                    return chained;
+                changed |= chained == ANVIL_PASS_RUN_CHANGED;
+            }
             if ((instr->op == ANVIL_OP_AND || instr->op == ANVIL_OP_SELECT) && reduce_range_check(ctx, instr)) {
                 changed = true;
                 continue;

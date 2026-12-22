@@ -436,8 +436,8 @@ static bool match_clamp(lv_plan *plan, size_t index, const anvil_instr_t *select
         return false;
 
     unsigned bits = (unsigned)plan->element->size * 8;
-    int64_t high = plan->element->is_signed ? (INT64_C(1) << (bits - 1)) - 1 : (INT64_C(1) << bits) - 1;
-    int64_t low = plan->element->is_signed ? -(INT64_C(1) << (bits - 1)) : 0;
+    int64_t low, high;
+    anvil_opt_int_limits(bits, !plan->element->is_signed, &low, &high);
     uint8_t bound;
     if (on_false == value && on_true->kind == ANVIL_VAL_CONST_INT && on_true->data.i == high && (k == high - 1 || k == high))
         bound = LV_CLAMP_HIGH;
