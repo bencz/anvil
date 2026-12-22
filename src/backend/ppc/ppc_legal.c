@@ -181,11 +181,13 @@ bool anvil_ppc_regalloc_mir_features(anvil_mir_func_t *mir, anvil_ppc_variant_t 
 
     /* f14-f31 are nonvolatile only as FPRs: the VSX upper halves are not.
      * Vectors live in the AltiVec registers (vs32-vs63), volatile ones only;
-     * v0 and v1 are the printer's temporaries. */
+     * v0 and v1 are the printer's temporaries.  Selects copy an arm and
+     * branch around the other, isel aside (ppc_emit_select). */
     anvil_regalloc_class_config_t configs[] = {
-        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)desc->num_alloc_gpr_regs, .phys_regs = desc->alloc_gpr_regs},
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)desc->num_alloc_gpr_regs, .phys_regs = desc->alloc_gpr_regs,
+         .select_copies = !(features & ANVIL_FEATURE_PPC_ISEL)},
         {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = (int)desc->num_alloc_fpr_regs, .phys_regs = desc->alloc_fpr_regs,
-         .partially_preserved = ~UINT64_C(0) << 14 & UINT64_C(0xFFFFFFFF), .preserved_bits = 64},
+         .partially_preserved = ~UINT64_C(0) << 14 & UINT64_C(0xFFFFFFFF), .preserved_bits = 64, .select_copies = true},
         {.reg_class = ANVIL_MIR_REG_VECTOR, .num_phys_regs = PPC_NUM_ALLOC_VECTOR_REGS, .phys_regs = ppc_alloc_vector_regs},
     };
     /* ppc_emit.c declares every write to the GPR and FPR scratch registers

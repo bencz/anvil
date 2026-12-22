@@ -25,6 +25,7 @@ bool bench_build_bits(bench_t *b);
 bool bench_build_edges(bench_t *b);
 bool bench_build_states(bench_t *b);
 bool bench_build_threshold(bench_t *b);
+bool bench_build_conditions(bench_t *b);
 
 const bench_kernel_t bench_kernels[] = {
     {"fib", bench_build_fib},       {"crc32", bench_build_crc32},     {"sieve", bench_build_sieve},
@@ -36,6 +37,7 @@ const bench_kernel_t bench_kernels[] = {
     {"fpconst", bench_build_fpconst},     {"bits", bench_build_bits},       {"edges", bench_build_edges},
     {"states", bench_build_states},
     {"threshold", bench_build_threshold},
+    {"conditions", bench_build_conditions},
 };
 
 const size_t bench_num_kernels = sizeof(bench_kernels) / sizeof(bench_kernels[0]);

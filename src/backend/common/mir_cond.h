@@ -87,6 +87,24 @@ bool anvil_mir_cond_union(const anvil_mir_cond_table_t *table, anvil_mir_cond_t 
  * round.  False when neither is. */
 bool anvil_mir_cond_decide(const anvil_mir_cond_table_t *table, anvil_mir_cond_t cond, anvil_mir_cond_union_t *out, bool *inverted);
 
+/* A select of arm `taken` (1: then, 2: else) where one of `codes` holds,
+ * of the other arm elsewhere, as conditional moves into the destination:
+ * the first `skips` codes branch past the rest (the destination already
+ * holds `taken`), then each remaining code is one conditional move
+ * (destination = code ? taken : the other arm for the first, itself
+ * after), or with none remaining the destination takes the other arm.
+ * `dst_arms`: the arms in the destination's register (bit 0 then, bit 1
+ * else); `avoid`: an arm that is never `taken` (an immediate a conditional
+ * move cannot read; 0: none).  Two codes with the destination holding
+ * `taken` alone: a branch on the first, a move on the second. */
+typedef struct {
+    unsigned taken;
+    const anvil_mir_cond_code_t *codes[2];
+    size_t count;
+    size_t skips;
+} anvil_mir_select_plan_t;
+bool anvil_mir_select_plan(const anvil_mir_cond_table_t *table, anvil_mir_cond_t cond, unsigned dst_arms, unsigned avoid, anvil_mir_select_plan_t *plan);
+
 /* Whether a compare should exchange its operands so that the table decides
  * its condition in fewer codes. */
 bool anvil_mir_cond_prefers_swap(const anvil_mir_cond_table_t *table, anvil_mir_cond_t cond);
@@ -117,10 +135,10 @@ typedef struct {
 void anvil_mir_layout_branch(const anvil_mir_layout_t *layout, anvil_mir_block_t current, anvil_mir_block_t true_block, anvil_mir_block_t false_block,
                              anvil_mir_layout_branch_t *branch);
 
-/* A lane-wise FP compare from the target's ordered lane compares
- * (`compares`: false on NaN, operands swapped where a code's value is
- * nonzero): one or two of them, combined by OR, the result complemented
- * when `invert`. */
+/* A lane-wise FP compare from the target's lane compares (`compares`,
+ * operands swapped where a code's value is nonzero): one or two of them,
+ * combined by OR, the result complemented when `invert` (where that takes
+ * fewer instructions, or the compares hold no unordered outcome). */
 typedef struct {
     anvil_mir_cond_union_t compares;
     bool invert;

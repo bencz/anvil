@@ -3368,17 +3368,18 @@ bool anvil_mir_sink_compares(anvil_mir_func_t *func)
     return true;
 }
 
+static bool mir_pure_opcode(anvil_mir_opcode_t op);
 static bool mir_pure_operation(const anvil_mir_instr_t *instr);
 
-/* Whether instruction `at` may move to just before `to` (< at), past the
- * instructions in [to, at) whose `moving` is false: none of them writes
- * what it reads, or reads or writes what it writes. */
-static bool mir_may_hoist(const anvil_mir_func_t *func, size_t to, size_t at, const bool *moving)
+/* Whether instruction `at` may move past the instructions in [first, end)
+ * (all before it or all after it) whose `moving[i - base]` is false: none
+ * of them writes what it reads, or reads or writes what it writes. */
+static bool mir_may_cross(const anvil_mir_func_t *func, size_t base, size_t first, size_t end, size_t at, const bool *moving)
 {
     const anvil_mir_instr_t *moved = &func->instrs[at];
-    for (size_t i = to; i < at; i++) {
+    for (size_t i = first; i < end; i++) {
         const anvil_mir_instr_t *between = &func->instrs[i];
-        if (moving[i - to])
+        if (moving[i - base])
             continue;
         if (between->def == moved->def)
             return false;
@@ -3394,34 +3395,107 @@ static bool mir_may_hoist(const anvil_mir_func_t *func, size_t to, size_t at, co
     return true;
 }
 
-/* The instructions between the compare at `index` and its last flag
- * reader `last` that move before it (`moving`): every one the target's
- * flags do not survive, with the pure values in the window they read.
- * False when one of them cannot move. */
-static bool mir_plan_flag_gather(const anvil_mir_func_t *func, size_t index, size_t last, anvil_mir_keeps_flags_fn keeps, void *user, bool *moving)
+/* An instruction computing its result from its operands alone, which the
+ * gathering may move before allocation: a pure operation, selects
+ * included (its scratch registers move with it), or a compare, clobbering
+ * nothing. */
+static bool mir_gather_movable(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
+{
+    if (instr->def == ANVIL_MIR_NO_VREG || instr->def >= func->num_vregs || func->vregs[instr->def].has_fixed_reg)
+        return false;
+    if (!mir_pure_opcode(instr->op) && !mir_op_is_compare(instr->op))
+        return false;
+    for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
+        if (instr->clobbers[c])
+            return false;
+    }
+    return true;
+}
+
+/* The instructions moving with instruction `at` of the window (index,
+ * last) of the compare at `index` (`group`, by offset from `index`): up,
+ * the values in the window it reads and, for a compare, the readers of its
+ * result there; down, the instructions in the window reading its result.
+ * False when one of them is a reader of the compare's flags or cannot
+ * move. */
+static bool mir_gather_group(const anvil_mir_func_t *func, size_t index, size_t last, size_t at, bool up, bool *group)
 {
     anvil_mir_vreg_t result = func->instrs[index].def;
-    moving[0] = false;
+    memset(group, 0, (last - index + 1) * sizeof(*group));
+    group[at - index] = true;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t t = index + 1; t < last; t++) {
+            const anvil_mir_instr_t *member = &func->instrs[t];
+            if (!group[t - index])
+                continue;
+            if ((member->num_uses && member->uses[0] == result) || !mir_gather_movable(func, member))
+                return false;
+            for (size_t other = index + 1; other <= last; other++) {
+                const anvil_mir_instr_t *peer = &func->instrs[other];
+                bool joins = false;
+                if (up && other < t) {
+                    for (size_t u = 0; u < member->num_uses; u++)
+                        joins |= peer->def == member->uses[u];
+                } else if (other > t && (!up || mir_op_is_compare(member->op))) {
+                    for (size_t u = 0; u < peer->num_uses; u++)
+                        joins |= peer->uses[u] == member->def;
+                }
+                if (joins && !group[other - index]) {
+                    if (other == last)
+                        return false;
+                    group[other - index] = true;
+                    changed = true;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/* Windows longer than this are not gathered. */
+enum { MIR_GATHER_WINDOW = 64 };
+
+/* The instructions between the compare at `index` and its last flag
+ * reader `last` that the target's flags do not survive (`keeps` false):
+ * each moves before the compare with the values it reads there (`up`),
+ * else after `last` with the instructions there reading it (`down`).
+ * False when one of them can do neither. */
+static bool mir_plan_flag_gather(const anvil_mir_func_t *func, size_t index, size_t last, anvil_mir_keeps_flags_fn keeps, void *user, bool *up,
+                                 bool *down, bool *group)
+{
+    anvil_mir_vreg_t result = func->instrs[index].def;
+    size_t span = last - index + 1;
+    if (last - index > MIR_GATHER_WINDOW)
+        return false;
+    memset(up, 0, span * sizeof(*up));
+    memset(down, 0, span * sizeof(*down));
+    bool sinks = func->instrs[last].op != ANVIL_MIR_OP_BR_COND;
     for (size_t at = index + 1; at < last; at++) {
         const anvil_mir_instr_t *instr = &func->instrs[at];
         anvil_mir_instr_info_t info;
-        bool reader = instr->num_uses && instr->uses[0] == result;
-        moving[at - index] = !reader && (!anvil_mir_get_instr_info(func, at, &info) || !keeps(user, func, at, &info));
-    }
-    /* Latest first: what a moving instruction reads from the window moves too. */
-    for (size_t at = last; at-- > index + 1;) {
-        const anvil_mir_instr_t *instr = &func->instrs[at];
-        if (!moving[at - index])
+        if (up[at - index] || down[at - index] || (instr->num_uses && instr->uses[0] == result) ||
+            (anvil_mir_get_instr_info(func, at, &info) && keeps(user, func, at, &info)))
             continue;
-        if (!mir_pure_operation(instr) || instr->def == ANVIL_MIR_NO_VREG || instr->def >= func->num_vregs || func->vregs[instr->def].has_fixed_reg)
-            return false;
-        for (size_t before = index + 1; before < at; before++) {
-            for (size_t u = 0; u < instr->num_uses; u++)
-                moving[before - index] |= func->instrs[before].def == instr->uses[u];
+        bool placed = false;
+        for (int direction = 0; direction < 2 && !placed; direction++) {
+            bool upward = direction == 0;
+            bool *into = upward ? up : down, *against = upward ? down : up;
+            if (!upward && !sinks)
+                break;
+            if (!mir_gather_group(func, index, last, at, upward, group))
+                continue;
+            placed = true;
+            for (size_t i = 0; i < span && placed; i++)
+                placed = !(group[i] && against[i]);
+            for (size_t i = 0; i < span && placed; i++)
+                into[i] |= group[i];
         }
+        if (!placed)
+            return false;
     }
     for (size_t at = index + 1; at < last; at++) {
-        if (moving[at - index] && !mir_may_hoist(func, index, at, moving))
+        if ((up[at - index] && !mir_may_cross(func, index, index, at, at, up)) || (down[at - index] && !mir_may_cross(func, index, at + 1, last + 1, at, down)))
             return false;
     }
     return true;
@@ -3440,7 +3514,8 @@ size_t anvil_mir_flag_readers_last(const anvil_mir_func_t *func, size_t index, s
         for (size_t u = 0; u < reader->num_uses; u++) {
             if (reader->uses[u] != compare->def)
                 continue;
-            if (u != 0 || (reader->op != ANVIL_MIR_OP_SELECT && reader->op != ANVIL_MIR_OP_BR_COND))
+            bool condition = reader->op == ANVIL_MIR_OP_SELECT || reader->op == ANVIL_MIR_OP_BR_COND;
+            if (u != 0 || !(condition || (uses > 1 && reader->op == ANVIL_MIR_OP_ZEXT && reader->num_uses == 1)))
                 return SIZE_MAX;
             found++;
             last = at;
@@ -3448,7 +3523,8 @@ size_t anvil_mir_flag_readers_last(const anvil_mir_func_t *func, size_t index, s
         if (reader->def == compare->def)
             return SIZE_MAX;
     }
-    return found == uses ? last : SIZE_MAX;
+    /* The last reads the flags last: a select or a branch. */
+    return found == uses && func->instrs[last].op != ANVIL_MIR_OP_ZEXT ? last : SIZE_MAX;
 }
 
 bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags_fn keeps, void *user)
@@ -3456,11 +3532,15 @@ bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags
     if (!func || !keeps || !func->num_vregs)
         return func != NULL;
     uint8_t *uses = calloc(func->num_vregs, 1);
-    bool *moving = calloc(func->num_instrs + 1, sizeof(*moving));
+    bool *up = calloc(func->num_instrs + 1, sizeof(*up));
+    bool *down = calloc(func->num_instrs + 1, sizeof(*down));
+    bool *group = calloc(func->num_instrs + 1, sizeof(*group));
     anvil_mir_instr_t *moved = calloc(func->num_instrs + 1, sizeof(*moved));
-    if (!uses || !moving || !moved) {
+    if (!uses || !up || !down || !group || !moved) {
         free(uses);
-        free(moving);
+        free(up);
+        free(down);
+        free(group);
         free(moved);
         return false;
     }
@@ -3477,23 +3557,31 @@ bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags
         if (!mir_op_is_compare(compare->op) || result == ANVIL_MIR_NO_VREG || result >= func->num_vregs || uses[result] < 2 || uses[result] == UINT8_MAX)
             continue;
         size_t last = anvil_mir_flag_readers_last(func, index, uses[result]);
-        if (last == SIZE_MAX || !mir_plan_flag_gather(func, index, last, keeps, user, moving))
+        if (last == SIZE_MAX || !mir_plan_flag_gather(func, index, last, keeps, user, up, down, group))
             continue;
-        /* The moving instructions, in order, then the compare and the rest. */
-        size_t count = 0, kept = index;
+        /* The instructions moving up, in order, then the compare and those
+         * staying, then those moving down. */
+        size_t count = 0, raised = 0;
         for (size_t at = index + 1; at < last; at++) {
-            if (moving[at - index])
+            if (up[at - index])
                 moved[count++] = func->instrs[at];
         }
-        for (size_t at = last; at-- > index;) {
-            if (at == index || !moving[at - index])
-                func->instrs[--last] = func->instrs[at];
+        raised = count;
+        for (size_t at = index; at <= last; at++) {
+            if (at == index || (!up[at - index] && !down[at - index]))
+                moved[count++] = func->instrs[at];
         }
-        memcpy(&func->instrs[kept], moved, count * sizeof(*moved));
-        index = kept + count;
+        for (size_t at = index + 1; at < last; at++) {
+            if (down[at - index])
+                moved[count++] = func->instrs[at];
+        }
+        memcpy(&func->instrs[index], moved, count * sizeof(*moved));
+        index += raised;
     }
     free(uses);
-    free(moving);
+    free(up);
+    free(down);
+    free(group);
     free(moved);
     return true;
 }
@@ -6820,9 +6908,9 @@ static void mir_bitcasts_to_copies(anvil_mir_func_t *func)
 }
 
 /* An operation with no effect but its result, which cannot trap. */
-static bool mir_pure_operation(const anvil_mir_instr_t *instr)
+static bool mir_pure_opcode(anvil_mir_opcode_t op)
 {
-    switch (instr->op) {
+    switch (op) {
     case ANVIL_MIR_OP_MOV:
     case ANVIL_MIR_OP_COPY:
     case ANVIL_MIR_OP_SYMBOL_ADDR:
@@ -6843,10 +6931,17 @@ static bool mir_pure_operation(const anvil_mir_instr_t *instr)
     case ANVIL_MIR_OP_TRUNC:
     case ANVIL_MIR_OP_BITCAST:
     case ANVIL_MIR_OP_SELECT:
-        break;
+        return true;
     default:
         return false;
     }
+}
+
+/* A pure operation needing no register of its own besides its result. */
+static bool mir_pure_operation(const anvil_mir_instr_t *instr)
+{
+    if (!mir_pure_opcode(instr->op))
+        return false;
     for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
         if (instr->clobbers[c] || instr->scratch[c])
             return false;

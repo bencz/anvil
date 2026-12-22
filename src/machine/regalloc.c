@@ -1138,13 +1138,15 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
             }
             continue;
         }
-        /* A select on a two-address class copies one arm into its result
-         * and moves the other in conditionally (either way round): an arm's
-         * register saves the copy. */
+        /* A select on a two-address class, or one whose selects copy,
+         * copies one arm into its result and moves the other in
+         * conditionally (either way round): an arm's register saves the
+         * copy. */
         if (instr->op == ANVIL_MIR_OP_SELECT && instr->def != ANVIL_MIR_NO_VREG && instr->num_uses == 3) {
             anvil_mir_vreg_t def = instr->def;
             const anvil_regalloc_class_config_t *config = config_for_class(configs, num_configs, func->vregs[def].reg_class);
-            for (size_t arm = 3; config && config->two_address && !func->vregs[def].has_fixed_reg && arm-- > 1;) {
+            bool copies = config && (config->two_address || config->select_copies);
+            for (size_t arm = 3; copies && !func->vregs[def].has_fixed_reg && arm-- > 1;) {
                 anvil_mir_vreg_t value = instr->uses[arm];
                 if (func->vregs[value].reg_class != func->vregs[def].reg_class || func->vregs[value].registerless)
                     continue;

@@ -256,7 +256,13 @@ integer or FP compare (`CR`, `CDBR`, `CER`...), every select and the branch
 of the block reading one compare's condition code
 (`anvil_mir_isel_flag_readers`); copies, stores, general-register constants,
 symbol addresses and spill accesses within a 12-bit displacement (a reload
-without extension) keep it (`systemz_keeps_flags`), and a narrow reload's
+without extension) keep it (`systemz_keeps_flags`, the moves by
+`systemz_move_keeps_cc`), and so does an
+extension printed as a copy, `LGFR` or `LLGFR` (`systemz_extend_form`:
+not a narrow value masked with `N` or shifted with `SLL`/`SRA`); a ZEXT
+reader of the compare then reads the 0/1 value the printer sets right
+after it (`LOCGR`, or `LA` around a branch), the selects the condition
+code. A narrow reload's
 extension (`XR`, `N`, `SRA`) or a far slot's address (`AR`/`AGR`) ends what
 the printer knows of it.  `x & c` with `c` within one halfword of the low
 word, tested against zero, is `TMLL`/`TMLH` (`ANVIL_FEATURE_ZARCH_IMMREL`,

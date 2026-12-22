@@ -36,13 +36,21 @@ static const char *sse_gpr(x86_sse_printer_t *p, int phys, unsigned bits)
     return x86_gas_gpr(phys, bits > 32 ? 8 : 4);
 }
 
+/* Whether `def`'s register holds the right operand `rhs` alone, which a
+ * destructive form would overwrite before reading it. */
+static bool sse_overlaps_rhs(x86_sse_printer_t *p, anvil_mir_vreg_t def, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
+{
+    const char *dst = sse_xmm(p, def), *a = sse_xmm(p, lhs), *b = sse_xmm(p, rhs);
+    return !p->failed && strcmp(dst, b) == 0 && strcmp(a, b) != 0;
+}
+
 void x86_sse_emit_destructive(x86_sse_printer_t *p, const char *mnemonic, anvil_mir_vreg_t def, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs,
                               bool commutative)
 {
     const char *dst = sse_xmm(p, def), *a = sse_xmm(p, lhs), *b = sse_xmm(p, rhs);
     if (p->failed)
         return;
-    bool overlaps_rhs = strcmp(dst, b) == 0 && strcmp(a, b) != 0;
+    bool overlaps_rhs = sse_overlaps_rhs(p, def, lhs, rhs);
     if (overlaps_rhs && commutative) {
         anvil_strbuf_appendf(p->code, "\t%s %%%s, %%%s\n", mnemonic, a, dst);
         return;
@@ -153,47 +161,77 @@ static void sse_int_compare(x86_sse_printer_t *p, const anvil_vector_isa_t *isa,
         sse_not(p, sse_xmm(p, info->def));
 }
 
-/* cmpps/cmppd predicate immediates: eq lt le unord neq nlt nle ord. */
+/* cmpps/cmppd predicates by their immediate (the code's name): eq lt le
+ * unord neq nlt nle ord, the unordered outcome included in neq, nlt and
+ * nle; value 1: operands swapped (b < a is a > b). */
+static const anvil_mir_cond_code_t sse_fp_compares[] = {
+    {"0", MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
+    {"1", MIR_LT, ANVIL_MIR_ORDERS_FP, 0},
+    {"2", MIR_LT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
+    {"3", MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"4", MIR_LT | MIR_GT | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"5", MIR_GT | MIR_EQ | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"6", MIR_GT | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"7", MIR_LT | MIR_GT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
+    {"1", MIR_GT, ANVIL_MIR_ORDERS_FP, 1},
+    {"2", MIR_GT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 1},
+    {"5", MIR_LT | MIR_EQ | MIR_UN, ANVIL_MIR_ORDERS_FP, 1},
+    {"6", MIR_LT | MIR_UN, ANVIL_MIR_ORDERS_FP, 1},
+};
+
+/* Whether a compare's operands may be exchanged: its outcomes hold less
+ * exactly when they hold greater. */
+static bool sse_symmetric(const anvil_mir_cond_code_t *code)
+{
+    return !(code->outcomes & MIR_LT) == !(code->outcomes & MIR_GT);
+}
+
+/* Whether the compare `code` into the destination `def` needs the
+ * temporary (x86_sse_emit_destructive: dst holds its right operand). */
+static bool sse_needs_temp(x86_sse_printer_t *p, const anvil_mir_cond_code_t *code, anvil_mir_vreg_t def, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
+{
+    anvil_mir_vreg_t left = code->value ? rhs : lhs, right = code->value ? lhs : rhs;
+    return !sse_symmetric(code) && sse_overlaps_rhs(p, def, left, right);
+}
+
+/* Planned by anvil_mir_vector_fcmp: of two compares, the first into the
+ * temporary, the second (one that does not need it) into dst. */
 static void sse_fcmp(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t lhs,
                      anvil_mir_vreg_t rhs)
 {
-    static const struct {
-        int imm;      /* -1: two compares or a constant */
-        bool swap;
-    } forms[] = {
-        [ANVIL_FCMP_OEQ] = {0, false}, [ANVIL_FCMP_OLT] = {1, false}, [ANVIL_FCMP_OLE] = {2, false},
-        [ANVIL_FCMP_OGT] = {1, true},  [ANVIL_FCMP_OGE] = {2, true},  [ANVIL_FCMP_UNO] = {3, false},
-        [ANVIL_FCMP_UNE] = {4, false}, [ANVIL_FCMP_UGE] = {5, false}, [ANVIL_FCMP_UGT] = {6, false},
-        [ANVIL_FCMP_ULT] = {6, true},  [ANVIL_FCMP_ULE] = {5, true},  [ANVIL_FCMP_ORD] = {7, false},
-        [ANVIL_FCMP_ONE] = {-1, false}, [ANVIL_FCMP_UEQ] = {-1, false}, [ANVIL_FCMP_FALSE] = {-1, false},
-        [ANVIL_FCMP_TRUE] = {-1, false},
-    };
+    static const anvil_mir_cond_table_t compares = {sse_fp_compares, sizeof(sse_fp_compares) / sizeof(sse_fp_compares[0])};
+    anvil_mir_vector_fcmp_t plan;
     const char *dst = sse_xmm(p, info->def);
-    if (p->failed || (unsigned)info->fcmp_pred > (unsigned)ANVIL_FCMP_TRUE) {
+    if (p->failed || !anvil_mir_vector_fcmp(&compares, info->fcmp_pred, &plan)) {
+        p->failed = true;
+        return;
+    }
+    if (plan.constant) {
+        anvil_strbuf_appendf(p->code, "\t%s %%%s, %%%s\n", plan.invert ? "pcmpeqd" : "pxor", dst, dst);
+        return;
+    }
+    const anvil_mir_cond_code_t *codes[2] = {plan.compares.code[0], plan.compares.code[1]};
+    if (plan.compares.count == 2 && sse_needs_temp(p, codes[1], info->def, lhs, rhs)) {
+        codes[0] = plan.compares.code[1];
+        codes[1] = plan.compares.code[0];
+    }
+    if (plan.compares.count == 2 && sse_needs_temp(p, codes[1], info->def, lhs, rhs)) {
         p->failed = true;
         return;
     }
     char mnemonic[24];
-    if (info->fcmp_pred == ANVIL_FCMP_FALSE || info->fcmp_pred == ANVIL_FCMP_TRUE) {
-        anvil_strbuf_appendf(p->code, "\t%s %%%s, %%%s\n", info->fcmp_pred == ANVIL_FCMP_TRUE ? "pcmpeqd" : "pxor", dst, dst);
-        return;
+    for (size_t i = 0; i < plan.compares.count; i++) {
+        snprintf(mnemonic, sizeof(mnemonic), "%s $%s,", isa->mnemonic, codes[i]->name);
+        anvil_mir_vreg_t left = codes[i]->value ? rhs : lhs, right = codes[i]->value ? lhs : rhs;
+        if (i + 1 < plan.compares.count)
+            anvil_strbuf_appendf(p->code, "\tmovaps %%%s, %%%s\n\t%s %%%s, %%%s\n", sse_xmm(p, left), p->temp, mnemonic, sse_xmm(p, right), p->temp);
+        else
+            x86_sse_emit_destructive(p, mnemonic, info->def, left, right, sse_symmetric(codes[i]));
     }
-    int imm = forms[info->fcmp_pred].imm;
-    if (imm >= 0) {
-        /* eq, unord, neq and ord are symmetric. */
-        snprintf(mnemonic, sizeof(mnemonic), "%s $%d,", isa->mnemonic, imm);
-        bool swap = forms[info->fcmp_pred].swap;
-        x86_sse_emit_destructive(p, mnemonic, info->def, swap ? rhs : lhs, swap ? lhs : rhs, imm == 0 || imm == 3 || imm == 4 || imm == 7);
-        return;
-    }
-    /* one = ord & neq, ueq = unord | eq: the first half in the temp, the
-     * second (symmetric) in dst. */
-    bool one = info->fcmp_pred == ANVIL_FCMP_ONE;
-    const char *a = sse_xmm(p, lhs), *b = sse_xmm(p, rhs);
-    anvil_strbuf_appendf(p->code, "\tmovaps %%%s, %%%s\n\t%s $%d, %%%s, %%%s\n", a, p->temp, isa->mnemonic, one ? 7 : 3, b, p->temp);
-    snprintf(mnemonic, sizeof(mnemonic), "%s $%d,", isa->mnemonic, one ? 4 : 0);
-    x86_sse_emit_destructive(p, mnemonic, info->def, lhs, rhs, true);
-    anvil_strbuf_appendf(p->code, "\t%s %%%s, %%%s\n", one ? "andps" : "orps", p->temp, dst);
+    if (plan.compares.count == 2)
+        anvil_strbuf_appendf(p->code, "\torps %%%s, %%%s\n", p->temp, dst);
+    if (plan.invert)
+        sse_not(p, dst);
 }
 
 /* Lane select: (mask & then) | (~mask & else), the second half in the

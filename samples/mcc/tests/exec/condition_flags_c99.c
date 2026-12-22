@@ -1,8 +1,10 @@
 /* Conditions read from the flags: every floating-point comparison, NaN
  * included, as a value, a branch and a select; one comparison read by
- * several selects and a branch; x & c tested against zero; selects of
- * x + 1, ~x and -x; the all-ones mask of a condition; integer constants
- * converted to floating point.  The C values on every target. */
+ * several selects and a branch, by a count and a select (a clamp's second
+ * comparison between them), by seven selects with sums between; a select
+ * of a constant; a comparison stored as a byte; x & c tested against zero;
+ * selects of x + 1, ~x and -x; the all-ones mask of a condition; integer
+ * constants converted to floating point.  The C values on every target. */
 #include <stdio.h>
 
 typedef long long i64;
@@ -73,6 +75,43 @@ static int mask_of_unsigned(unsigned a, unsigned b) { return -(int)(a > b); }
 static i64 zero_of_difference(i64 a, i64 b, i64 x, i64 y) { i64 s = a - b; return s == 0 ? x : y; }
 static int both(int a, int b, int c, int d) { return a < b && c < d; }
 
+static i64 count_clamp(double x, double lo, double hi, i64 count, double *out)
+{
+    count += x > hi;
+    *out = x > hi ? hi : x < lo ? lo : x;
+    return count;
+}
+
+static i64 count_select(i64 a, i64 b, i64 x, i64 y, i64 *out)
+{
+    i64 n = x + (a < b);
+    *out = a < b ? x : y;
+    return n;
+}
+
+static int select_chain(int a, int b, int x, int y)
+{
+    int c = a < b, acc = 0;
+    acc = acc * 3 + (c ? x + 1 : y);
+    acc = acc * 3 + (c ? x + 2 : y);
+    acc = acc * 3 + (c ? x + 3 : y);
+    acc = acc * 3 + (c ? x + 4 : y);
+    acc = acc * 3 + (c ? x + 5 : y);
+    acc = acc * 3 + (c ? x + 6 : y);
+    acc = acc * 3 + (c ? x + 7 : y);
+    return acc;
+}
+
+static int constant_arm(int a, int b, int x) { return a < b ? x : 5; }
+static int constant_arm_first(i64 a, i64 b, int x) { return a >= b ? -9 : x; }
+
+static unsigned char stored_flag(i64 a, i64 b, unsigned char *out)
+{
+    unsigned char c = a < b;
+    *out = c;
+    return (unsigned char)(c + (a == b));
+}
+
 static double converted(void)
 {
     volatile int lost = 0;
@@ -113,6 +152,18 @@ int main(void)
             s = s * 7 + inc_select_ordered_ne((double)a, j == 1 ? nan : (double)b, a, b) + not_select_unordered_eq(i == 2 ? nan : (double)a, (double)b, a, b);
         }
     printf("int %llu\n", s);
+
+    unsigned long long r = 0;
+    for (int i = 0; i < 6; i++)
+        for (int j = 0; j < 6; j++) {
+            i64 a = ints[i], b = ints[j], out = 0;
+            double fout = 0;
+            unsigned char flag = 0;
+            r = r * 11 + count_clamp(i == 5 ? nan : (double)a, -3.0, (double)b, i, &fout) + (i64)fout;
+            r = r * 7 + count_select(a, b, a, b, &out) + out + select_chain((int)a, (int)b, i, j);
+            r = r * 5 + constant_arm((int)a, (int)b, (int)b) + constant_arm_first(a, b, i) + stored_flag(a, b, &flag) + flag;
+        }
+    printf("readers %llu\n", r);
 
     unsigned t = 0;
     for (unsigned x = 0; x < 300; x += 7) {

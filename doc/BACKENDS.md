@@ -232,26 +232,44 @@ whose union it is (`anvil_mir_cond_decide`), the conditional branches with
 the layout's fall-through (`anvil_mir_cond_branch_plan`: up to two
 conditional branches and a jump; `anvil_mir_layout_branch` for register,
 bit and counter tests) and the vector FCMP plan (`anvil_mir_vector_fcmp`
-over the target's table of ordered lane compares: equal, greater or
-greater-or-equal, operands swapped, two compares or'ed, the result
-inverted for an unordered predicate; ARM64 `fcm*`, PowerPC `xvcmp*`).
+over the target's table of lane compares as outcome sets: one compare or
+two or'ed, operands swapped, the complement taken where that needs fewer
+compares or where the lane compares hold no unordered outcome; x86
+`cmpps`/`cmppd` by predicate immediate, ARM64 `fcm*`, PowerPC `xvcmp*`).
 A floating-point condition two codes decide (OEQ and UNE on x86,
 ONE and UEQ on ARM64, the two-bit sets on PowerPC) is two conditional
-branches, two conditional selects (one branch around one when the
-destination already holds the taken value), a `set` behind a branch on x86,
-`cset` and `csinc` on ARM64, and on PowerPC one `cror` (`creqv`, `crxor` for
-always and never) into a spare CR bit that `bc`, `isel` and `mfcr` read.
+branches, two conditional selects or one branch around one
+(`anvil_mir_select_plan`, shared by x86 and ARM64: a branch over a code
+where the destination already holds the taken value, or over every code
+where the taken arm cannot be a conditional move's source), a `set`
+behind a branch on x86, `cset` and `csinc` on ARM64, and on PowerPC one
+`cror` (`creqv`, `crxor` for always and never) into a spare CR bit that
+`bc`, `isel` and `mfcr` read.
 
 The printers read the flags of a compare wherever its result is only a
-condition: every reader a `BR_COND` or `SELECT` of its block with nothing
-between that changes the flags (`anvil_mir_isel_flag_readers`, integer and
-FP compares alike; what changes them is the target's
-`anvil_mir_keeps_flags_fn`: x86 keeps them across moves, loads, stores,
-frame addresses and non-zero constants (a symbol's address adds the GOT's
-offset in i386 PIC); ARM64 across every arithmetic operation;
+condition: every reader a `BR_COND` or `SELECT` of its block, or with
+several readers a `ZEXT` before the last, with nothing between that
+changes the flags (`anvil_mir_isel_flag_readers`, integer and FP compares
+alike; what changes them is the target's `anvil_mir_keeps_flags_fn`: x86
+keeps them across moves, loads (incoming stack arguments too), stores,
+frame addresses, non-zero constants, extensions, floating-point arithmetic
+(not `NEG` and `FABS`, which i386 PIC computes on the stack) and, once
+allocated, an integer add, subtract or multiply its printer writes as
+`lea` (`arith_lea`, the printer's own choice); a symbol's address adds the
+GOT's offset in i386 PIC; ARM64 across every arithmetic operation;
 PowerPC across those without a record form, `and` excluded; SystemZ across
 copies, stores, general-register constants, symbol addresses and spill
-accesses a 12-bit displacement reaches, reloads needing no extension).
+accesses a 12-bit displacement reaches, reloads needing no extension, and
+extensions printed with no mask or shift, `systemz_extend_form`).  A `ZEXT` reader reads the compare's
+0/1 value, which the printer sets from the flags right after the compare,
+keeping them (x86 `setcc`, ARM64 `cset`, PowerPC `isel` or `mfcr`,
+SystemZ `LOCGR` or a branch); on ARM64 a single one whose only reader is
+an add before the last reader is `cinc` there instead
+(`anvil_mir_isel_flag_reader_add`).  Every ARM64 fold takes an instruction
+only where no other prints it (`mir_claimed`: a folded shift, extension,
+product or bitfield, a `cinc`, `csetm` or select arm, a carry chain), so
+`cinc` never takes an add printed with a folded operand, nor a fold an
+add printed as `cinc`.
 The compare is printed once and every reader branches
 (x86 `j<cc>`, ARM64 `b.<cc>`, PowerPC `b<cc>`/`bc`, SystemZ `BRC` under the
 compare's mask) or selects (x86 `cmov`, ARM64 `csel`/`fcsel`, PowerPC `isel`
@@ -260,10 +278,15 @@ with `ANVIL_FEATURE_PPC_ISEL`, SystemZ `LOCGR` with
 one branch on the flags around one copy) on its flags; a 0/1 value is
 `setcc` (x86), `cset` (ARM64), `isel` or `mfcr` and `rlwinm` (PowerPC),
 `LOCGR` or a branch around `LA` (SystemZ).  Before allocation
-`anvil_mir_gather_flag_readers` moves the pure computations between a
-compare and its readers that the target says change the flags to before the
-compare (a zero constant on x86, an add on SystemZ), with the values in
-that span they read.  `x & c` tested against
+`anvil_mir_gather_flag_readers` moves each instruction between a compare
+and its last reader that the target says changes the flags (a zero
+constant on x86, an add on SystemZ, another compare): to before the
+compare with the values in that span it reads (a compare with its own
+readers there), else after the last reader when that is not a branch,
+with what reads it in the span.  x86 selects move a constant arm into the
+destination (`x86_gas_use_takes_immediate`: the other arm a register, an
+integer condition, whose one code a `cmov` from the register arm then
+reads).  `x & c` tested against
 zero (`anvil_mir_isel_and_test`: its only reader the == 0 or != 0 compare,
 whose readers read its flags, the flags kept from the AND on) is a test that
 writes no allocated register: x86 `test $c`, ARM64 `tst` (a bitmask
@@ -890,9 +913,13 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   so nothing there is live across one.
 - **Flag-reader gathering** (`anvil_mir_gather_flag_readers`, called by
   each printer before the registerless marking with its
-  `anvil_mir_keeps_flags_fn`): the pure instructions between a compare and
-  its last BR_COND or SELECT reader that change the flags move before the
-  compare, so that every reader reads its flags.
+  `anvil_mir_keeps_flags_fn`): each instruction between a compare and its
+  last BR_COND or SELECT reader that changes the flags moves before the
+  compare with the values in that span it reads (a compare with its
+  readers), or after the last reader (not a branch) with the instructions
+  in the span that read it; pure operations, compares and selects that
+  clobber nothing move, all of them or none, so that every reader reads
+  the compare's flags.
 - **Registerless marking** (`anvil_mir_isel_mark_registerless`, called by
   each printer right before allocation with its own immediate rules, which
   may read the constants already known): constants every reader takes as
@@ -1045,7 +1072,9 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   operand's register, then, for an integer operation that commutes, its
   second operand's (the printers swap the operands); a select's result
   either arm's (the printers move the other in under the condition or its
-  complement); a value whose register
+  complement), also in a class whose selects copy (`select_copies`:
+  PowerPC FPRs, and GPRs without `isel`, branch around one copy); a value
+  whose register
   such a result wants prefers, among the free registers, one that survives
   that result's clobbers too, and, when it is the result's first operand,
   the register the result is fixed to (a returned value: `movl %edi, %eax;

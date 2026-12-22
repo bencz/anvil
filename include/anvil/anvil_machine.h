@@ -182,6 +182,10 @@ typedef struct {
      * prefers the register of a first operand that dies there, which saves
      * the copy into the destination. */
     bool two_address;
+    /* A select copies one arm into its result and moves the other in
+     * conditionally (no conditional select into a third register; implied
+     * by two_address): its result prefers an arm's register. */
+    bool select_copies;
     /* Values of at most `narrow_bits` bits live only in `narrow_regs`, the
      * registers with a form of that width; 0: no restriction. */
     uint16_t narrow_bits;
@@ -353,16 +357,19 @@ bool anvil_mir_sink_compares(anvil_mir_func_t *func);
 typedef bool (*anvil_mir_keeps_flags_fn)(void *user, const anvil_mir_func_t *func, size_t index, const anvil_mir_instr_info_t *info);
 /* The last reader of the result of instruction `index`, read `uses` times
  * in all, when every read is the condition of a BR_COND or SELECT of its
- * block and no instruction before the last defines it again; SIZE_MAX
- * otherwise. */
+ * block, or with several reads also the operand of a ZEXT before the last
+ * (the boolean materialized from the flags), and no instruction before the
+ * last defines it again; SIZE_MAX otherwise. */
 size_t anvil_mir_flag_readers_last(const anvil_mir_func_t *func, size_t index, size_t uses);
-/* Where every reader of a compare's result is a BR_COND or SELECT of its
- * block reading it as the condition, and there are several, the
- * instructions between the compare and its last reader that change the
- * flags (`keeps` false) move to just before the compare, with the values
- * in that span they read, when all of them are pure operations without
- * clobbers or fixed registers: the readers can then all read the compare's
- * flags. */
+/* Where a compare's result has several readers of its block that read its
+ * flags (anvil_mir_flag_readers_last), each instruction between the
+ * compare and its last reader that changes the flags (`keeps` false)
+ * moves: to just before the compare, with the values in that span it reads
+ * (a compare with its readers there), else to just after the last reader
+ * (not a branch), with the instructions in that span that read it.  Only
+ * pure operations, compares and selects without clobbers or fixed
+ * registers move, and only when every such instruction can: the readers
+ * can then all read the compare's flags. */
 bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags_fn keeps, void *user);
 /* An entry block of incoming-register copies ending in a compare and a
  * branch to a block that only returns splits into the test, an early

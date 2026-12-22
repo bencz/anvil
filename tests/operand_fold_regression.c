@@ -1190,6 +1190,20 @@ static size_t occurrences(const char *text, const char *needle)
     return count;
 }
 
+/* The selects an x86 printer wrote: conditional moves, and branches over
+ * the move of a constant arm (to a `_skip_` label, one per select). */
+static size_t x86_selects(const char *text)
+{
+    size_t labels = 0;
+    for (const char *at = text ? strstr(text, "_skip_") : NULL; at; at = strstr(at + 1, "_skip_")) {
+        const char *end = at + strlen("_skip_");
+        while (*end >= '0' && *end <= '9')
+            end++;
+        labels += *end == ':';
+    }
+    return occurrences(text, "\tcmov") + labels;
+}
+
 static bool pair_branch_case(anvil_arch_t arch, const char *absent, size_t most)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -1752,10 +1766,10 @@ static anvil_value_t *wide_factors(anvil_ctx_t *ctx, int shape, anvil_value_t *x
  * extensions of one kind (a select of extensions of one kind, or of one and
  * a constant that fits it, is one: its high word then enters no product,
  * and its select goes), a full product otherwise; S/390 keeps the run-time
- * helper.  On i386 the count of conditional moves tells: one for the low
- * words' select of an extension, two for a full product's (per select);
- * zero extensions multiply their low words alone (one `imull`, the high
- * word's product, and no cross term). */
+ * helper.  On i386 the count of printed selects tells (x86_selects): one
+ * for the low words' select of an extension, two for a full product's (per
+ * select); zero extensions multiply their low words alone (one `imull`, the
+ * high word's product, and no cross term). */
 static void test_wide_multiply(void)
 {
     static const struct {
@@ -1763,7 +1777,7 @@ static void test_wide_multiply(void)
         int shape;
         const char *expected;
         const char *absent;
-        size_t cmovs;
+        size_t selects;
     } cases[] = {
         {ANVIL_ARCH_X86, WIDE_FULL, "\tmull ", "__muldi3", 0},
         {ANVIL_ARCH_X86, WIDE_EXTENDED, "\timull %", "\tmull ", 0},
@@ -1801,7 +1815,7 @@ static void test_wide_multiply(void)
         char *assembly = NULL;
         size_t length = 0;
         bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].expected) &&
-                     (!cases[c].absent || !strstr(assembly, cases[c].absent)) && occurrences(assembly, "\tcmov") == cases[c].cmovs;
+                     (!cases[c].absent || !strstr(assembly, cases[c].absent)) && x86_selects(assembly) == cases[c].selects;
         if (valid && cases[c].arch == ANVIL_ARCH_X86 && cases[c].shape == WIDE_SELECTED_ZERO)
             valid = occurrences(assembly, "\timull ") == 1;
         char message[128];

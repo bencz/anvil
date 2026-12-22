@@ -60,13 +60,10 @@ enum {
     SIGN_BIT = DOUBLEWORD_BITS - 1,
     LAST_BYTE = DECIMAL_FIELD_BYTES - 1,
     SECOND_DOUBLEWORD = DOUBLEWORD_BITS / 8,
-    /* CR6's LT and GT bits (4 * 6 + 0, + 1) and CR0's EQ (2); bc's BO for a branch when the bit is set and when it
-     * is clear. */
+    /* CR6's LT and GT bits (4 * 6 + 0, + 1) and CR0's EQ (2). */
     CR6_LT = 24,
     CR6_GT = 25,
-    CR0_EQ = 2,
-    BRANCH_TRUE = 12,
-    BRANCH_FALSE = 4
+    CR0_EQ = 2
 };
 
 const uint64_t ppc_decimal_scratch_gprs = (UINT64_C(1) << RESULT) | (UINT64_C(1) << TEMP) | (UINT64_C(1) << SIGN) | (UINT64_C(1) << B_LO) |
@@ -214,9 +211,9 @@ static void normalize_sign(decimal_emit_t *d, int lo)
     line(d, "rldicl %s, %s, 0, %d", r(SIGN), r(lo), SIGN_FIRST);
     line(d, "rldicr %s, %s, 0, %d", r(lo), r(lo), DIGITS_LAST);
     line(d, "cmpldi %s, %d", r(SIGN), SIGN_MINUS);
-    branch(d, BRANCH_TRUE, CR0_EQ, minus);
+    branch(d, PPC_BO_BIT_SET, CR0_EQ, minus);
     line(d, "cmpldi %s, %d", r(SIGN), SIGN_MINUS_ALTERNATE);
-    branch(d, BRANCH_TRUE, CR0_EQ, minus);
+    branch(d, PPC_BO_BIT_SET, CR0_EQ, minus);
     line(d, "ori %s, %s, %d", r(lo), r(lo), SIGN_PLUS);
     branch(d, -1, 0, done);
     place_label(d, minus);
@@ -293,7 +290,7 @@ static void positive_zero(decimal_emit_t *d, int hi, int lo)
     unsigned nonzero = new_label(d);
     line(d, "srdi %s, %s, %d", r(BYTE), r(lo), NIBBLE_BITS);
     line(d, "or. %s, %s, %s", r(BYTE), r(BYTE), r(hi));
-    branch(d, BRANCH_FALSE, CR0_EQ, nonzero);
+    branch(d, PPC_BO_BIT_CLEAR, CR0_EQ, nonzero);
     line(d, "li %s, %d", r(lo), SIGN_PLUS);
     place_label(d, nonzero);
 }
@@ -410,8 +407,8 @@ void ppc_emit_decimal(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_
         unsigned done = new_label(&d);
         load_pair(&d, first, regs[0], second, regs[1], true);
         arithmetic(&d, "bcdsub.");
-        branch(&d, BRANCH_TRUE, CR6_LT, low);
-        branch(&d, BRANCH_TRUE, CR6_GT, high);
+        branch(&d, PPC_BO_BIT_SET, CR6_LT, low);
+        branch(&d, PPC_BO_BIT_SET, CR6_GT, high);
         branch(&d, -1, 0, done);
         place_label(&d, low);
         line(&d, "li %s, -1", r(RESULT));

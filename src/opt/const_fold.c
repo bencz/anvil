@@ -425,7 +425,6 @@ static anvil_value_t *try_fold_unop(anvil_ctx_t *ctx, anvil_op_t op,
     return NULL;
 }
 
-
 /* SITOFP or UITOFP of a constant.  An IEEE 754 type rounds to nearest as
  * the host does; an HFP one takes the value only when it is exact there:
  * below 2^24 in a short HFP, and up to 2^53 in a long one (exact in 14 hex

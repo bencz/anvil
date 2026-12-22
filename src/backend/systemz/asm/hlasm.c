@@ -776,10 +776,40 @@ static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t i
     return true;
 }
 
-/* anvil_mir_keeps_flags_fn: stores, loads of constants and addresses, and
- * the moves systemz_move_keeps_cc names leave the condition code (most
- * arithmetic sets it).  `user`: the printer, NULL before allocation (no
- * spill exists then). */
+/* How a conversion between registers of one class prints: a word extended
+ * into the 64-bit register by LGFR/LLGFR (from any register), a copy, or a
+ * copy normalized in its destination. */
+typedef enum { SYSTEMZ_EXTEND_WORD, SYSTEMZ_EXTEND_COPY, SYSTEMZ_EXTEND_NORMALIZE } systemz_extend_form_t;
+
+static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir_opcode_t op, anvil_mir_vreg_t src, const anvil_mir_vreg_info_t *src_info,
+                                                 const anvil_mir_vreg_info_t *dst_info)
+{
+    bool extension = dst_info->reg_class == ANVIL_MIR_REG_GPR && (op == ANVIL_MIR_OP_SEXT || op == ANVIL_MIR_OP_ZEXT);
+    if (extension && emit->desc->has_64bit_gprs && src_info->size_bits == 32 && dst_info->size_bits > 32)
+        return SYSTEMZ_EXTEND_WORD;
+    /* Extensions define every bit of the result (TRUNC needs none: a
+     * narrow value's high bits are ignored by its users). */
+    if (!extension || src_info->size_bits >= dst_info->size_bits)
+        return SYSTEMZ_EXTEND_COPY;
+    /* A value already zero above its width needs none, within the 32 bits
+     * whose operations here leave the rest zero (the 64-bit models' 32-bit
+     * forms keep the upper half). */
+    if (op == ANVIL_MIR_OP_ZEXT && (!emit->desc->has_64bit_gprs || dst_info->size_bits <= 32) && anvil_mir_isel_zero_extended(&emit->isel, src) &&
+        !systemz_load_left_unextended(emit, src))
+        return SYSTEMZ_EXTEND_COPY;
+    /* A narrow load printed extended by its signedness (an extending load,
+     * or its suffix: to the whole register) needs no other. */
+    if (src_info->size_bits <= 16 && src_info->is_signed == (op == ANVIL_MIR_OP_SEXT) && anvil_mir_isel_def_op(&emit->isel, src) == ANVIL_MIR_OP_LOAD &&
+        !systemz_load_left_unextended(emit, src))
+        return SYSTEMZ_EXTEND_COPY;
+    return SYSTEMZ_EXTEND_NORMALIZE;
+}
+
+/* anvil_mir_keeps_flags_fn: stores, loads of constants and addresses, the
+ * moves systemz_move_keeps_cc names and general-register extensions
+ * printed with no mask or shift (systemz_extend_form: a copy, LGFR or
+ * LLGFR) leave the condition code (most arithmetic sets it).  `user`: the
+ * printer, NULL before allocation (no spill exists then). */
 static bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     systemz_emit_t *emit = user;
@@ -793,6 +823,13 @@ static bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t 
         return true;
     case ANVIL_MIR_OP_MOV:
         return def && def->reg_class == ANVIL_MIR_REG_GPR;
+    case ANVIL_MIR_OP_ZEXT:
+    case ANVIL_MIR_OP_SEXT: {
+        anvil_mir_vreg_t src = anvil_mir_get_instr_use(mir, index, 0);
+        const anvil_mir_vreg_info_t *source = src == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, src);
+        return emit && def && source && def->reg_class == ANVIL_MIR_REG_GPR && source->reg_class == ANVIL_MIR_REG_GPR &&
+               (source->size_bits >= 32 || systemz_extend_form(emit, info->op, src, source, def) != SYSTEMZ_EXTEND_NORMALIZE);
+    }
     default:
         return false;
     }
@@ -1041,17 +1078,44 @@ static unsigned systemz_compare_mask(systemz_emit_t *emit, size_t index, const a
     return systemz_cond_mask(cond);
 }
 
+/* The result of the compare at `index` (`instr`) from the condition code,
+ * which it keeps (LA and LOCGR leave it): 1 where the compare's mask
+ * holds, else 0. */
+static void systemz_emit_compare_value(systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instr)
+{
+    const char *dst = systemz_vreg_reg_name(emit, instr->def);
+    unsigned mask = systemz_compare_mask(emit, index, instr);
+    /* With load on condition, no branch: 0, then 1 where the condition
+     * holds (the branch's mask). */
+    if ((emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE) && emit->desc->has_64bit_gprs) {
+        anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n         LA    R1,1\n         LOCGR %s,R1,%u\n", dst, dst, mask);
+        return;
+    }
+    char end_label[SYSTEMZ_INTERNAL_LABEL_CAP];
+    snprintf(end_label, sizeof(end_label), "%s#CMP_E_%u", emit->func_label, emit->label_counter++);
+    anvil_strbuf_appendf(&emit->code, "         LA    %s,1\n", dst);
+    if (systemz_branch_names[mask])
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s\n", systemz_branch_names[mask], end_label);
+    else if (mask)
+        anvil_strbuf_appendf(&emit->code, "         BC    %u,%s\n", mask, end_label);
+    anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n", dst);
+    anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", end_label);
+}
+
 /* The compare at `index` (`instr`) leaves the condition code for every
  * reader of its result (anvil_mir_isel_flag_readers), which then reads it
- * under its mask: false when they do not all. */
+ * under its mask: false when they do not all.  For ZEXT readers its result
+ * is set from it too. */
 static bool systemz_fuse(systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instr)
 {
-    size_t last = anvil_mir_isel_flag_readers(emit->mir, &emit->isel, index, systemz_keeps_flags, emit);
+    size_t last = anvil_mir_isel_flag_readers(emit->mir, &emit->isel, index, systemz_keeps_flags, emit), extension;
     if (last == SIZE_MAX)
         return false;
     emit->fused = true;
     emit->fused_mask = systemz_compare_mask(emit, index, instr);
     emit->fused_last = last;
+    if (anvil_mir_isel_flag_extensions(emit->mir, index, last, &extension))
+        systemz_emit_compare_value(emit, index, instr);
     return true;
 }
 
@@ -1161,9 +1225,6 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
     if (!lhs_info || !dst_info)
         return;
 
-    char end_label[SYSTEMZ_INTERNAL_LABEL_CAP];
-    snprintf(end_label, sizeof(end_label), "%s#CMP_E_%u", emit->func_label, emit->label_counter++);
-
     /* Compare before writing the result, which may share a register with an
      * operand; LA leaves the condition code alone. */
     if (lhs_info->reg_class == ANVIL_MIR_REG_FPR) {
@@ -1223,21 +1284,7 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
         if (systemz_fuse(emit, index, &instr))
             return;
     }
-    const char *dst = systemz_vreg_reg_name(emit, instr.def);
-    unsigned mask = systemz_compare_mask(emit, index, &instr);
-    /* With load on condition, no branch: 0, then 1 where the condition
-     * holds (the branch's mask). */
-    if ((emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE) && emit->desc->has_64bit_gprs) {
-        anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n         LA    R1,1\n         LOCGR %s,R1,%u\n", dst, dst, mask);
-        return;
-    }
-    anvil_strbuf_appendf(&emit->code, "         LA    %s,1\n", dst);
-    if (systemz_branch_names[mask])
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s\n", systemz_branch_names[mask], end_label);
-    else if (mask)
-        anvil_strbuf_appendf(&emit->code, "         BC    %u,%s\n", mask, end_label);
-    anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n", dst);
-    anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", end_label);
+    systemz_emit_compare_value(emit, index, &instr);
 }
 
 static void systemz_emit_branch_target(systemz_emit_t *emit, anvil_mir_block_t block);
@@ -1543,35 +1590,6 @@ static void systemz_emit_numeric_cast(systemz_emit_t *emit, anvil_mir_instr_info
     anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", low_label);
     systemz_emit_fp_to_signed_int(emit, dst, source, src_info->size_bits, dst_info->size_bits);
     anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", end_label);
-}
-
-/* How a conversion between registers of one class prints: a word extended
- * into the 64-bit register by LGFR/LLGFR (from any register), a copy, or a
- * copy normalized in its destination. */
-typedef enum { SYSTEMZ_EXTEND_WORD, SYSTEMZ_EXTEND_COPY, SYSTEMZ_EXTEND_NORMALIZE } systemz_extend_form_t;
-
-static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir_opcode_t op, anvil_mir_vreg_t src, const anvil_mir_vreg_info_t *src_info,
-                                                 const anvil_mir_vreg_info_t *dst_info)
-{
-    bool extension = dst_info->reg_class == ANVIL_MIR_REG_GPR && (op == ANVIL_MIR_OP_SEXT || op == ANVIL_MIR_OP_ZEXT);
-    if (extension && emit->desc->has_64bit_gprs && src_info->size_bits == 32 && dst_info->size_bits > 32)
-        return SYSTEMZ_EXTEND_WORD;
-    /* Extensions define every bit of the result (TRUNC needs none: a
-     * narrow value's high bits are ignored by its users). */
-    if (!extension || src_info->size_bits >= dst_info->size_bits)
-        return SYSTEMZ_EXTEND_COPY;
-    /* A value already zero above its width needs none, within the 32 bits
-     * whose operations here leave the rest zero (the 64-bit models' 32-bit
-     * forms keep the upper half). */
-    if (op == ANVIL_MIR_OP_ZEXT && (!emit->desc->has_64bit_gprs || dst_info->size_bits <= 32) && anvil_mir_isel_zero_extended(&emit->isel, src) &&
-        !systemz_load_left_unextended(emit, src))
-        return SYSTEMZ_EXTEND_COPY;
-    /* A narrow load printed extended by its signedness (an extending load,
-     * or its suffix: to the whole register) needs no other. */
-    if (src_info->size_bits <= 16 && src_info->is_signed == (op == ANVIL_MIR_OP_SEXT) && anvil_mir_isel_def_op(&emit->isel, src) == ANVIL_MIR_OP_LOAD &&
-        !systemz_load_left_unextended(emit, src))
-        return SYSTEMZ_EXTEND_COPY;
-    return SYSTEMZ_EXTEND_NORMALIZE;
 }
 
 /* Before allocation (anvil_mir_isel_mark_registerless): whether the

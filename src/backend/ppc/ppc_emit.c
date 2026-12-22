@@ -1213,13 +1213,18 @@ static void ppc_emit_carry_step(ppc_mir_emit_t *emit, const anvil_mir_instr_info
 static bool ppc_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     (void)user;
-    (void)mir;
     (void)index;
     if (anvil_mir_isel_moves_data(info->op))
         return true;
+    const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
     switch (info->op) {
+    case ANVIL_MIR_OP_DIV:
+    case ANVIL_MIR_OP_FDIV:
+    case ANVIL_MIR_OP_FABS:
+        return def && def->reg_class == ANVIL_MIR_REG_FPR;
     case ANVIL_MIR_OP_MOV:
     case ANVIL_MIR_OP_LOAD:
+    case ANVIL_MIR_OP_INCOMING_STACK_ARG:
     case ANVIL_MIR_OP_STORE:
     case ANVIL_MIR_OP_FRAME_ADDR:
     case ANVIL_MIR_OP_SYMBOL_ADDR:
@@ -1529,7 +1534,7 @@ static void ppc_bit_branch(int bit, bool negated, char *text, size_t size)
     if (code)
         snprintf(text, size, "b%s ", code->name);
     else
-        snprintf(text, size, "bc %d, %d, ", negated ? 4 : 12, bit);
+        snprintf(text, size, "bc %d, %d, ", negated ? PPC_BO_BIT_CLEAR : PPC_BO_BIT_SET, bit);
 }
 
 static bool ppc_cmp_is_unsigned(anvil_mir_opcode_t op)
@@ -1585,16 +1590,19 @@ static void ppc_emit_cmp(ppc_mir_emit_t *emit, size_t instr_index, const anvil_m
         emit->failed = true;
         return;
     }
-    /* Consumed by the branch or select right after: the CR bit. */
+    /* Consumed by the branches and selects after: the CR bit; ZEXT
+     * readers among them read the result too. */
+    size_t extension;
     if (fused) {
         emit->fused_bit = bit;
         emit->fused_negated = negated;
         emit->fused_last = last;
-        return;
+        if (!anvil_mir_isel_flag_extensions(emit->mir, instr_index, last, &extension))
+            return;
     }
-    /* The result itself, without branches: isel between 1 and 0 (r0 as
-     * isel's first source reads as zero), or the CR bit moved down from
-     * the condition register. */
+    /* The result itself, without branches and keeping the condition
+     * register: isel between 1 and 0 (r0 as isel's first source reads as
+     * zero), or the CR bit moved down from the condition register. */
     if (emit->features & ANVIL_FEATURE_PPC_ISEL) {
         anvil_strbuf_appendf(&emit->code, "\tli %s, 1\n", dst);
         if (negated)
@@ -2577,7 +2585,7 @@ static void ppc_emit_select(ppc_mir_emit_t *emit, size_t instr_index, const anvi
                                       *no = ppc_assignment_checked(emit, else_v);
     if (!to || !yes || !no)
         return;
-    int fails = negated ? 12 : 4, holds = negated ? 4 : 12;
+    int fails = negated ? PPC_BO_BIT_SET : PPC_BO_BIT_CLEAR, holds = negated ? PPC_BO_BIT_CLEAR : PPC_BO_BIT_SET;
     size_t id = emit->label_counter++;
     bool keep_then = to->phys_reg == yes->phys_reg && to->phys_reg != no->phys_reg;
     if (!keep_then && to->phys_reg != no->phys_reg)

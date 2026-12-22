@@ -372,6 +372,10 @@ extern const int ppc_alloc_gpr_regs[27];
 extern const int ppc_alloc_fpr_regs[32];
 extern const int ppc_scratch_gpr_regs[3];
 extern const int ppc_scratch_fpr_regs[2];
+/* bc's BO operand for a branch where its CR bit is set, and where it is
+ * clear (the counter ignored). */
+enum { PPC_BO_BIT_SET = 12, PPC_BO_BIT_CLEAR = 4 };
+
 /* AltiVec registers (v n = VSX register 32 + n): allocatable, spill
  * scratch, and the printer's temporaries v0/v1, all volatile. */
 enum { PPC_NUM_ALLOC_VECTOR_REGS = 16, PPC_NUM_SCRATCH_VECTOR_REGS = 2, PPC_VECTOR_TEMP = 0, PPC_VECTOR_TEMP2 = 1 };

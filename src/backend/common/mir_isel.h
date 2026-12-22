@@ -157,19 +157,34 @@ bool anvil_mir_isel_is_compare(anvil_mir_opcode_t op);
  * leaves the condition flags: it prints nothing (a constant never
  * materialized), reads `skip`'s value as a BR_COND's or SELECT's
  * condition (the readers of the flags being kept; ANVIL_MIR_NO_VREG:
- * none), or the target's `keeps` says so. */
+ * none), or the target's `keeps` says so (for a ZEXT reader too). */
 bool anvil_mir_isel_flags_kept(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to, anvil_mir_vreg_t skip,
                                anvil_mir_keeps_flags_fn keeps, void *ctx);
 
 /* The readers of the flags of the compare (integer or FP) at `index`: its
  * result, defined there alone, is read only as the condition of BR_COND
- * and SELECT instructions later in its block, at least one, and the flags
- * survive from the compare to the last of them (anvil_mir_isel_flags_kept).
- * The last reader's index; SIZE_MAX when that is not so.  A printer then
- * sets the flags once, every reader reads them, and nothing needs the
- * result in its register. */
+ * and SELECT instructions later in its block, at least one, or with
+ * several readers also by ZEXT instructions before the last
+ * (anvil_mir_flag_readers_last), and the flags survive from the compare to
+ * the last of them (anvil_mir_isel_flags_kept).  The last reader's index;
+ * SIZE_MAX when that is not so.  A printer then sets the flags once, every
+ * select and branch reads them, and the result needs its register only for
+ * the ZEXT readers (anvil_mir_isel_flag_extensions): the printer
+ * materializes it there from the flags, keeping them. */
 size_t anvil_mir_isel_flag_readers(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_keeps_flags_fn keeps,
                                    void *ctx);
+
+/* The ZEXT readers of the compare at `index` before its last flag reader
+ * `last` (anvil_mir_isel_flag_readers): how many (*extension: the first). */
+size_t anvil_mir_isel_flag_extensions(const anvil_mir_func_t *mir, size_t index, size_t last, size_t *extension);
+
+/* x + (a cmp b) among flag readers: of the flag readers of the compare at
+ * `index` up to `last`, one ZEXT (*extension) whose result only an ADD
+ * before `last` reads (*add, its other operand *other; general
+ * registers).  A target that adds a condition to a register prints the ADD
+ * so on the kept flags and nothing for the extension. */
+bool anvil_mir_isel_flag_reader_add(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t last, size_t *extension,
+                                    size_t *add, anvil_mir_vreg_t *other);
 
 /* x & c tested against zero: the AND at `index` of a general register
  * with a constant (*mask) whose only reader shortly after
@@ -373,8 +388,8 @@ bool anvil_mir_isel_frameless_prefix(const anvil_mir_func_t *mir, const anvil_mi
 /* x + (a cmp b): an integer compare at `index` (not feeding a branch or
  * select) read only by a zero extension right after it, read only by an
  * add right after that.  Fills the two indexes and the add's other
- * operand: a printer adds the condition itself (ARM64 cinc, x86 adc on the
- * carry) and prints nothing for the extension. */
+ * operand: a printer adds the condition itself (a conditional increment,
+ * or an add of the carry) and prints nothing for the extension. */
 bool anvil_mir_isel_condition_add(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t *extension, size_t *add,
                                   anvil_mir_vreg_t *other);
 

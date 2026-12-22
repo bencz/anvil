@@ -729,13 +729,18 @@ static bool arm64_allocation_clobbers(anvil_mir_func_t *mir, const void *user)
 static bool mir_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     (void)user;
-    (void)mir;
     (void)index;
     if (anvil_mir_isel_moves_data(info->op))
         return true;
+    const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
     switch (info->op) {
+    case ANVIL_MIR_OP_DIV:
+    case ANVIL_MIR_OP_FDIV:
+    case ANVIL_MIR_OP_FABS:
+        return def && def->reg_class == ANVIL_MIR_REG_FPR;
     case ANVIL_MIR_OP_MOV:
     case ANVIL_MIR_OP_LOAD:
+    case ANVIL_MIR_OP_INCOMING_STACK_ARG:
     case ANVIL_MIR_OP_STORE:
     case ANVIL_MIR_OP_FRAME_ADDR:
     case ANVIL_MIR_OP_SYMBOL_ADDR:
@@ -805,6 +810,10 @@ bool anvil_arm64_regalloc_mir(anvil_mir_func_t *mir)
     return anvil_mir_allocate(mir, &allocation);
 }
 
+/* The operation a conditional select applies to one arm
+ * (anvil_mir_isel_select_arm): x + 1, ~x or -x. */
+typedef enum { MIR_ARM_INCREMENT, MIR_ARM_INVERT, MIR_ARM_NEGATE } mir_arm_op_t;
+
 typedef struct {
     const anvil_mir_func_t *mir;
     anvil_strbuf_t code;
@@ -854,7 +863,7 @@ typedef struct {
     /* x + 1, ~x or -x as an arm of the SELECT at arm_at
      * (anvil_mir_isel_select_arm): csinc, csinv or csneg there of x. */
     size_t arm_at;
-    const char *arm_op;
+    mir_arm_op_t arm_op;
     anvil_mir_vreg_t arm_source;
     unsigned arm;
     const char *cinc_cond;
@@ -1942,12 +1951,13 @@ static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const an
 static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info);
 
 /* Whether instruction `index` prints as part of another (a folded shift,
- * extension, product or bitfield, cinc, an access's writeback), or of a
- * carry chain as well (mir_claimed). */
+ * extension, product or bitfield, cinc, csetm, a select's arm, an access's
+ * writeback), or of a carry chain as well (mir_claimed: every fold asks it
+ * before taking an instruction). */
 static bool mir_folded(const arm64_mir_emit_t *emit, size_t index)
 {
     return index == emit->shift_target || index == emit->madd_target || index == emit->field_target || index == emit->cinc_at ||
-           (emit->skip && emit->skip[index]);
+           index == emit->csetm_at || index == emit->arm_at || (emit->skip && emit->skip[index]);
 }
 
 static bool mir_claimed(const arm64_mir_emit_t *emit, size_t index)
@@ -2031,13 +2041,12 @@ static bool mir_fold_field(arm64_mir_emit_t *emit, size_t instr_index, const anv
     size_t reader, between;
     anvil_mir_vreg_t source;
     const char *op;
-    unsigned lsb, width;
+    unsigned lsb, width, bits;
     if (anvil_mir_rotate_mask_pair(emit->mir, &emit->isel, instr_index, 32, &rm, &reader, &between, &source) && mir_unsigned_field(&rm, &op, &lsb, &width)) {
-        if (between != SIZE_MAX)
-            emit->skip[between] = true;
-        emit->field_bits = rm.width;
+        bits = rm.width;
     } else {
-        unsigned bits = mir_gpr_width(emit->mir, info->def);
+        between = SIZE_MAX;
+        bits = mir_gpr_width(emit->mir, info->def);
         anvil_mir_instr_info_t next;
         int64_t right;
         reader = info->op == ANVIL_MIR_OP_SHL ? anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, 8, false) : SIZE_MAX;
@@ -2050,8 +2059,12 @@ static bool mir_fold_field(arm64_mir_emit_t *emit, size_t instr_index, const anv
         op = shift >= left ? "sbfx" : "sbfiz";
         lsb = shift >= left ? shift - left : left - shift;
         width = bits - (shift >= left ? shift : left);
-        emit->field_bits = bits;
     }
+    if (mir_claimed(emit, reader) || (between != SIZE_MAX && mir_claimed(emit, between)))
+        return false;
+    if (between != SIZE_MAX)
+        emit->skip[between] = true;
+    emit->field_bits = bits;
     emit->field_target = reader;
     emit->field_source = source;
     emit->field_op = op;
@@ -2106,16 +2119,28 @@ static bool mir_and_test(arm64_mir_emit_t *emit, size_t instr_index, anvil_mir_v
 /* Instructions an arm may stand before the SELECT that reads it. */
 enum { MIR_SELECT_ARM_WINDOW = 8 };
 
-/* x + 1, ~x or -x (`op`: the conditional select applying it) read only as
- * an arm of a SELECT shortly after: printed there (anvil_mir_isel_select_arm). */
-static bool mir_select_arm(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t source, const char *op)
+/* An arm operation's conditional select, and the instruction computing it
+ * alone (then `operand`). */
+static const struct {
+    const char *select;
+    const char *alone;
+    const char *operand;
+} mir_arm_forms[] = {
+    [MIR_ARM_INCREMENT] = {"csinc", "add", ", #1"},
+    [MIR_ARM_INVERT] = {"csinv", "mvn", ""},
+    [MIR_ARM_NEGATE] = {"csneg", "neg", ""},
+};
+
+/* x + 1, ~x or -x (`op`) read only as an arm of a SELECT shortly after:
+ * printed there (anvil_mir_isel_select_arm). */
+static bool mir_select_arm(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t source, mir_arm_op_t op)
 {
     const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(emit->mir, info->def);
     unsigned arm;
     if (!def || def->reg_class != ANVIL_MIR_REG_GPR || emit->arm_at != SIZE_MAX)
         return false;
     size_t reader = anvil_mir_isel_select_arm(emit->mir, &emit->isel, instr_index, MIR_SELECT_ARM_WINDOW, &arm);
-    if (reader == SIZE_MAX)
+    if (reader == SIZE_MAX || mir_claimed(emit, reader))
         return false;
     emit->arm_at = reader;
     emit->arm_op = op;
@@ -2336,7 +2361,7 @@ static void mir_emit_binary(arm64_mir_emit_t *emit,
             return;
         if (info->op == ANVIL_MIR_OP_ADD && mir_pre_index(emit, instr_index, info))
             return;
-        if (((info->op == ANVIL_MIR_OP_ADD && imm == 1) || (info->op == ANVIL_MIR_OP_SUB && imm == -1)) && mir_select_arm(emit, instr_index, info, lhs, "csinc"))
+        if (((info->op == ANVIL_MIR_OP_ADD && imm == 1) || (info->op == ANVIL_MIR_OP_SUB && imm == -1)) && mir_select_arm(emit, instr_index, info, lhs, MIR_ARM_INCREMENT))
             return;
         switch (info->op) {
             case ANVIL_MIR_OP_ADD:
@@ -2446,11 +2471,16 @@ static void mir_emit_skip_label(arm64_mir_emit_t *emit, size_t index)
     anvil_strbuf_appendf(&emit->code, "%s%s_skip_%zu:\n", emit->abi->format->local_label_prefix, anvil_mir_func_name(emit->mir), index);
 }
 
-/* The boolean of the flags' condition: cset, or for a union of two codes
- * the first's cset, then 1 (csinc of wzr) where the second holds; an
- * inverted union is the inverses' intersection (csel of wzr). */
-static void mir_emit_cset(arm64_mir_emit_t *emit, anvil_mir_cond_t cond, const char *dst)
+/* The boolean of the flags' condition into `value`: cset, or for a union
+ * of two codes the first's cset, then 1 (csinc of the zero register) where
+ * the second holds; an inverted union is the inverses' intersection (csel
+ * of the zero register). */
+static void mir_emit_cset(arm64_mir_emit_t *emit, anvil_mir_cond_t cond, anvil_mir_vreg_t value)
 {
+    const char *dst = mir_reg_name(emit, value);
+    const char *zero = mir_gpr_width(emit->mir, value) > 32 ? "xzr" : "wzr";
+    if (emit->failed)
+        return;
     if (anvil_mir_cond_always(cond) || anvil_mir_cond_never(cond)) {
         anvil_strbuf_appendf(&emit->code, "\tmov %s, #%d\n", dst, anvil_mir_cond_always(cond));
         return;
@@ -2477,20 +2507,47 @@ static void mir_emit_cset(arm64_mir_emit_t *emit, anvil_mir_cond_t cond, const c
         emit->failed = true;
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "\tcset %s, %s\n\t%s %s, %s, wzr, %s\n", dst, first->name, inverted ? "csel" : "csinc", dst, dst, second->name);
+    anvil_strbuf_appendf(&emit->code, "\tcset %s, %s\n\t%s %s, %s, %s, %s\n", dst, first->name, inverted ? "csel" : "csinc", dst, dst, zero, second->name);
+}
+
+/* x + (a cmp b) found (anvil_mir_isel_condition_add,
+ * anvil_mir_isel_flag_reader_add): the add at `add` prints cinc of `other`
+ * under `code` and the extension nothing, unless another fold already
+ * prints the add (mir_claimed), a cinc is pending, or `other` is a
+ * constant. */
+static bool mir_plan_cinc(arm64_mir_emit_t *emit, size_t extension, size_t add, anvil_mir_vreg_t other, const char *code)
+{
+    int64_t constant;
+    if (!emit->skip || emit->cinc_at != SIZE_MAX || mir_claimed(emit, add) || mir_claimed(emit, extension) ||
+        anvil_mir_isel_constant(&emit->isel, other, &constant))
+        return false;
+    emit->skip[extension] = true;
+    emit->cinc_at = add;
+    emit->cinc_cond = code;
+    emit->cinc_other = other;
+    return true;
 }
 
 /* The flags of the compare at `index` hold `cond` for every reader of its
  * result (anvil_mir_isel_flag_readers), which then read them: false when
- * they do not all. */
+ * they do not all.  For ZEXT readers its boolean is set from them too, or
+ * for one read only by an add, cinc there on them (no extension). */
 static bool mir_fuse(arm64_mir_emit_t *emit, size_t index, anvil_mir_cond_t cond)
 {
     size_t last = anvil_mir_isel_flag_readers(emit->mir, &emit->isel, index, mir_keeps_flags, NULL);
-    if (last == SIZE_MAX)
+    anvil_mir_instr_info_t compare;
+    if (last == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, index, &compare))
         return false;
     emit->fused = true;
     emit->fused_cond = cond;
     emit->fused_last = last;
+    size_t extension = SIZE_MAX, add = SIZE_MAX;
+    anvil_mir_vreg_t other = ANVIL_MIR_NO_VREG;
+    const anvil_mir_cond_code_t *code = anvil_mir_cond_code(&conditions, cond);
+    bool counted = code && anvil_mir_isel_flag_reader_add(emit->mir, &emit->isel, index, last, &extension, &add, &other) &&
+                   mir_plan_cinc(emit, extension, add, other, code->name);
+    if (!counted && anvil_mir_isel_flag_extensions(emit->mir, index, last, &extension))
+        mir_emit_cset(emit, cond, compare.def);
     return true;
 }
 
@@ -2508,7 +2565,6 @@ static void mir_emit_cmp(arm64_mir_emit_t *emit,
     const anvil_mir_vreg_info_t *lhs_info = mir_vreg_info_checked(emit, lhs);
     const char *a = mir_reg_name(emit, lhs);
     const char *b = mir_reg_name(emit, rhs);
-    const char *dst = mir_reg_name(emit, info->def);
     if (!lhs_info || emit->failed) return;
 
     anvil_mir_cond_t cond;
@@ -2569,25 +2625,20 @@ static void mir_emit_cmp(arm64_mir_emit_t *emit,
         /* x + (a cmp b): cinc adds the condition (no cset, no extension). */
         size_t extension = SIZE_MAX, add = SIZE_MAX;
         anvil_mir_vreg_t other = ANVIL_MIR_NO_VREG;
-        int64_t constant;
-        if (emit->skip && anvil_mir_isel_condition_add(emit->mir, &emit->isel, instr_index, &extension, &add, &other) &&
-            !mir_claimed(emit, add) && !anvil_mir_isel_constant(&emit->isel, other, &constant)) {
-            emit->skip[extension] = true;
-            emit->cinc_at = add;
-            emit->cinc_cond = mir_cmp_cond(info->op);
-            emit->cinc_other = other;
+        if (anvil_mir_isel_condition_add(emit->mir, &emit->isel, instr_index, &extension, &add, &other) &&
+            mir_plan_cinc(emit, extension, add, other, mir_cmp_cond(info->op)))
             return;
-        }
         /* -(a cmp b): csetm writes all ones where it holds. */
         size_t negate;
-        if (emit->skip && anvil_mir_isel_condition_mask(emit->mir, &emit->isel, instr_index, &extension, &negate)) {
+        if (emit->skip && anvil_mir_isel_condition_mask(emit->mir, &emit->isel, instr_index, &extension, &negate) && !mir_claimed(emit, extension) &&
+            !mir_claimed(emit, negate)) {
             emit->skip[extension] = true;
             emit->csetm_at = negate;
             emit->csetm_cond = mir_cmp_cond(info->op);
             return;
         }
     }
-    mir_emit_cset(emit, cond, dst);
+    mir_emit_cset(emit, cond, info->def);
 }
 
 /* The test (`test`, e.g. "b.lt " or "cbnz w0, ") of the branch at `index`
@@ -2669,7 +2720,7 @@ static void mir_emit_unary(arm64_mir_emit_t *emit,
         return;
     }
     if ((info->op == ANVIL_MIR_OP_NEG || info->op == ANVIL_MIR_OP_NOT) &&
-        mir_select_arm(emit, instr_index, info, src, info->op == ANVIL_MIR_OP_NEG ? "csneg" : "csinv"))
+        mir_select_arm(emit, instr_index, info, src, info->op == ANVIL_MIR_OP_NEG ? MIR_ARM_NEGATE : MIR_ARM_INVERT))
         return;
     if (info->op == ANVIL_MIR_OP_NEG) {
         if (def_info->reg_class == ANVIL_MIR_REG_FPR) {
@@ -2954,7 +3005,7 @@ static bool mir_post_index(arm64_mir_emit_t *emit, size_t instr_index, anvil_mir
         !mir_rhs_immediate(emit, at, &next, disp) || *disp < low || *disp > high || *disp % multiple)
         return false;
     const anvil_regalloc_assignment_t *l = anvil_mir_get_assignment(emit->mir, anvil_mir_get_instr_use(emit->mir, at, 0));
-    if (!l || l->spilled || l->phys_reg != b->phys_reg || !emit->skip || emit->skip[at])
+    if (!l || l->spilled || l->phys_reg != b->phys_reg || !emit->skip || mir_claimed(emit, at))
         return false;
     emit->skip[at] = true;
     return true;
@@ -3019,7 +3070,7 @@ static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_
     anvil_mir_instr_info_t next;
     if (!emit->skip || (size != 4 && size != 8 && size != 16) || offset % size || offset / size < -64 || offset / size > 62 ||
         next_index == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, next_index, &next) || next.block != info->block ||
-        next.op != info->op || next.index_scale || emit->skip[next_index] || (emit->pre_disp && emit->pre_disp[next_index]) ||
+        next.op != info->op || next.index_scale || mir_claimed(emit, next_index) || (emit->pre_disp && emit->pre_disp[next_index]) ||
         next.clobbers[ANVIL_MIR_REG_GPR] || next.scratch[ANVIL_MIR_REG_GPR] || (next.has_imm ? next.imm : 0) != offset + size)
         return false;
     anvil_mir_vreg_t next_base = anvil_mir_get_instr_use(emit->mir, next_index, anvil_mir_op_address_operand(next.op));
@@ -3100,7 +3151,7 @@ static void mir_emit_load(arm64_mir_emit_t *emit,
     bool pre_index = emit->pre_disp && emit->pre_disp[instr_index];
     anvil_mir_instr_info_t extension;
     size_t reader = emit->skip && !pre_index ? anvil_mir_isel_extending_reader(emit->mir, &emit->isel, instr_index, &extension) : SIZE_MAX;
-    if (reader != SIZE_MAX) {
+    if (reader != SIZE_MAX && !mir_claimed(emit, reader)) {
         const anvil_mir_vreg_info_t *wide = anvil_mir_get_vreg_info(emit->mir, extension.def);
         const anvil_regalloc_assignment_t *wide_assignment = anvil_mir_get_assignment(emit->mir, extension.def);
         if (wide_assignment && wide_assignment->phys_reg >= 0 && wide_assignment->phys_reg < ARM64_GENERAL_REGISTERS) {
@@ -3438,12 +3489,12 @@ static void mir_emit_select(arm64_mir_emit_t *emit,
         anvil_strbuf_appendf(&emit->code, "\tcmp %s, #0\n", cond_reg);
     emit->fused = emit->fused && instr_index < emit->fused_last;
     const char *op = def_info->reg_class == ANVIL_MIR_REG_FPR ? "fcsel" : "csel";
-    anvil_mir_cond_union_t decided;
-    bool inverted = false, decides = anvil_mir_cond_decide(&conditions, cond, &decided, &inverted);
     if (instr_index == emit->arm_at) {
         /* One arm is x + 1, ~x or -x: csinc, csinv or csneg on one code;
          * else computed into x16 first. */
         emit->arm_at = SIZE_MAX;
+        anvil_mir_cond_union_t decided;
+        bool inverted = false, decides = anvil_mir_cond_decide(&conditions, cond, &decided, &inverted);
         const char *source = mir_reg_name(emit, emit->arm_source);
         bool folded_taken = (emit->arm == 1) != inverted;
         const anvil_mir_cond_code_t *code = decides && decided.count == 1 ? decided.code[0] : NULL;
@@ -3453,14 +3504,11 @@ static void mir_emit_select(arm64_mir_emit_t *emit,
             return;
         if (code) {
             const char *kept = folded_taken ? (inverted ? then_reg : else_reg) : (inverted ? else_reg : then_reg);
-            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", emit->arm_op, dst, kept, source, code->name);
+            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", mir_arm_forms[emit->arm_op].select, dst, kept, source, code->name);
             return;
         }
         const char *scratch = mir_gpr_scratch_name(def_info->size_bits, 16);
-        if (strcmp(emit->arm_op, "csinc") == 0)
-            anvil_strbuf_appendf(&emit->code, "\tadd %s, %s, #1\n", scratch, source);
-        else
-            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", strcmp(emit->arm_op, "csneg") == 0 ? "neg" : "mvn", scratch, source);
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s%s\n", mir_arm_forms[emit->arm_op].alone, scratch, source, mir_arm_forms[emit->arm_op].operand);
         if (emit->arm == 1)
             then_reg = scratch;
         else
@@ -3471,25 +3519,20 @@ static void mir_emit_select(arm64_mir_emit_t *emit,
                              anvil_mir_cond_always(cond) ? then_reg : else_reg);
         return;
     }
-    if (!decides) {
+    const char *arms[3] = {NULL, then_reg, else_reg};
+    unsigned dst_arms = (strcmp(dst, then_reg) == 0 ? 1u : 0u) | (strcmp(dst, else_reg) == 0 ? 2u : 0u);
+    anvil_mir_select_plan_t plan;
+    if (!anvil_mir_select_plan(&conditions, cond, dst_arms, 0, &plan) || plan.skips == plan.count) {
         emit->failed = true;
         return;
     }
-    /* dst = (one of the codes holds) ? taken : other. */
-    const char *taken = inverted ? else_reg : then_reg, *other = inverted ? then_reg : else_reg;
-    if (decided.count == 1) {
-        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", op, dst, taken, other, decided.code[0]->name);
-        return;
-    }
-    if (strcmp(dst, taken) == 0 && strcmp(dst, other) != 0) {
-        /* dst keeps `taken` where the first code holds. */
-        mir_emit_skip_branch(emit, decided.code[0], instr_index);
-        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", op, dst, taken, other, decided.code[1]->name);
+    for (size_t i = 0; i < plan.skips; i++)
+        mir_emit_skip_branch(emit, plan.codes[i], instr_index);
+    for (size_t i = plan.skips; i < plan.count; i++)
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", op, dst, arms[plan.taken], i == plan.skips ? arms[3 - plan.taken] : dst,
+                             plan.codes[i]->name);
+    if (plan.skips)
         mir_emit_skip_label(emit, instr_index);
-        return;
-    }
-    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n\t%s %s, %s, %s, %s\n", op, dst, taken, other, decided.code[0]->name, op, dst, taken,
-                         dst, decided.code[1]->name);
 }
 
 static void mir_emit_call_stack_arg(arm64_mir_emit_t *emit,

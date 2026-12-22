@@ -945,6 +945,20 @@ size_t anvil_mir_isel_flag_readers(const anvil_mir_func_t *mir, const anvil_mir_
     return last;
 }
 
+size_t anvil_mir_isel_flag_extensions(const anvil_mir_func_t *mir, size_t index, size_t last, size_t *extension)
+{
+    size_t count = 0;
+    anvil_mir_instr_info_t info;
+    if (!anvil_mir_get_instr_info(mir, index, &info) || info.def == ANVIL_MIR_NO_VREG)
+        return 0;
+    anvil_mir_vreg_t result = info.def;
+    for (size_t at = index + 1; at < last; at++) {
+        if (anvil_mir_get_instr_info(mir, at, &info) && info.op == ANVIL_MIR_OP_ZEXT && anvil_mir_get_instr_use(mir, at, 0) == result && !count++)
+            *extension = at;
+    }
+    return count;
+}
+
 /* Instructions an AND may stand before the compare it is tested by. */
 enum { AND_TEST_WINDOW = 8 };
 
@@ -1413,6 +1427,22 @@ static bool condition_extension(const anvil_mir_func_t *mir, const anvil_mir_ise
     return lhs && lhs->reg_class == ANVIL_MIR_REG_GPR;
 }
 
+/* The instruction at `at`, in `block`, adds `value` to a general register
+ * (*other), or with `subtract` subtracts `value` from it. */
+static bool steps_value(const anvil_mir_func_t *mir, size_t at, anvil_mir_block_t block, anvil_mir_vreg_t value, bool subtract, anvil_mir_vreg_t *other)
+{
+    anvil_mir_instr_info_t sum;
+    anvil_mir_opcode_t op = subtract ? ANVIL_MIR_OP_SUB : ANVIL_MIR_OP_ADD;
+    if (!anvil_mir_get_instr_info(mir, at, &sum) || sum.block != block || sum.op != op || sum.num_uses != 2 || sum.def == ANVIL_MIR_NO_VREG)
+        return false;
+    anvil_mir_vreg_t a = anvil_mir_get_instr_use(mir, at, 0), b = anvil_mir_get_instr_use(mir, at, 1);
+    if ((a == value) == (b == value) || (subtract && b != value))
+        return false;
+    *other = a == value ? b : a;
+    const anvil_mir_vreg_info_t *o = anvil_mir_get_vreg_info(mir, *other), *d = anvil_mir_get_vreg_info(mir, sum.def);
+    return o && d && o->reg_class == ANVIL_MIR_REG_GPR && d->reg_class == ANVIL_MIR_REG_GPR;
+}
+
 /* x + (a cmp b), or with `subtract` x - (a cmp b): the compare at `index`,
  * its extension at `widen_at` and the add or subtract at `step_at`, all in
  * one block, each the only reader of the one before (the subtract reading
@@ -1420,17 +1450,8 @@ static bool condition_extension(const anvil_mir_func_t *mir, const anvil_mir_ise
 static bool condition_step(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t widen_at, size_t step_at, bool subtract,
                            anvil_mir_vreg_t *other)
 {
-    anvil_mir_instr_info_t widen, sum;
-    anvil_mir_opcode_t op = subtract ? ANVIL_MIR_OP_SUB : ANVIL_MIR_OP_ADD;
-    if (!condition_extension(mir, facts, index, widen_at, &widen) || !anvil_mir_get_instr_info(mir, step_at, &sum) || sum.block != widen.block ||
-        sum.op != op || sum.num_uses != 2 || sum.def == ANVIL_MIR_NO_VREG)
-        return false;
-    anvil_mir_vreg_t a = anvil_mir_get_instr_use(mir, step_at, 0), b = anvil_mir_get_instr_use(mir, step_at, 1);
-    if ((a == widen.def) == (b == widen.def) || (subtract && b != widen.def))
-        return false;
-    *other = a == widen.def ? b : a;
-    const anvil_mir_vreg_info_t *o = anvil_mir_get_vreg_info(mir, *other), *d = anvil_mir_get_vreg_info(mir, sum.def);
-    return o && d && o->reg_class == ANVIL_MIR_REG_GPR && d->reg_class == ANVIL_MIR_REG_GPR;
+    anvil_mir_instr_info_t widen;
+    return condition_extension(mir, facts, index, widen_at, &widen) && steps_value(mir, step_at, widen.block, widen.def, subtract, other);
 }
 
 bool anvil_mir_isel_condition_add(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t *extension, size_t *add,
@@ -1526,6 +1547,22 @@ bool anvil_mir_isel_carry_chain(const anvil_mir_func_t *mir, const anvil_mir_ise
         const anvil_mir_vreg_info_t *operand = anvil_mir_get_vreg_info(mir, lhs);
         if (answers && operand && operand->size_bits == def->size_bits && carry_fill(mir, facts, at, widen_at, step_at, subtract, out))
             return true;
+    }
+    return false;
+}
+
+bool anvil_mir_isel_flag_reader_add(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t last, size_t *extension,
+                                    size_t *add, anvil_mir_vreg_t *other)
+{
+    anvil_mir_instr_info_t widen;
+    if (anvil_mir_isel_flag_extensions(mir, index, last, extension) != 1 || !anvil_mir_get_instr_info(mir, *extension, &widen) ||
+        widen.def == ANVIL_MIR_NO_VREG || widen.def >= facts->num_vregs || facts->use_count[widen.def] != 1)
+        return false;
+    for (size_t at = *extension + 1; at < last; at++) {
+        if (steps_value(mir, at, widen.block, widen.def, false, other)) {
+            *add = at;
+            return true;
+        }
     }
     return false;
 }
@@ -1647,6 +1684,7 @@ bool anvil_mir_isel_carry_claims(const anvil_mir_isel_carry_state_t *state, size
     return state->active && (index == state->source || index == state->carry.compare || index == state->carry.extension || index == state->carry.step ||
                              index == state->carry.chained);
 }
+
 
 bool anvil_mir_isel_condition_mask(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t *extension, size_t *negate)
 {

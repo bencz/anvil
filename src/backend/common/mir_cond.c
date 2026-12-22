@@ -145,15 +145,39 @@ bool anvil_mir_cond_union(const anvil_mir_cond_table_t *table, anvil_mir_cond_t 
     return false;
 }
 
-bool anvil_mir_cond_decide(const anvil_mir_cond_table_t *table, anvil_mir_cond_t cond, anvil_mir_cond_union_t *out, bool *inverted)
+/* anvil_mir_cond_decide, the inverse costing `inverse_cost` codes more. */
+static bool decide(const anvil_mir_cond_table_t *table, anvil_mir_cond_t cond, size_t inverse_cost, anvil_mir_cond_union_t *out, bool *inverted)
 {
     anvil_mir_cond_union_t direct, inverse;
     bool has_direct = anvil_mir_cond_union(table, cond, &direct);
     bool has_inverse = anvil_mir_cond_union(table, anvil_mir_cond_inverse(cond), &inverse);
     if (!has_direct && !has_inverse)
         return false;
-    *inverted = !has_direct || (has_inverse && inverse.count < direct.count);
+    *inverted = !has_direct || (has_inverse && inverse.count + inverse_cost < direct.count);
     *out = *inverted ? inverse : direct;
+    return true;
+}
+
+bool anvil_mir_cond_decide(const anvil_mir_cond_table_t *table, anvil_mir_cond_t cond, anvil_mir_cond_union_t *out, bool *inverted)
+{
+    return decide(table, cond, 0, out, inverted);
+}
+
+bool anvil_mir_select_plan(const anvil_mir_cond_table_t *table, anvil_mir_cond_t cond, unsigned dst_arms, unsigned avoid, anvil_mir_select_plan_t *plan)
+{
+    anvil_mir_cond_union_t decided;
+    bool inverted = avoid == 1;
+    if (avoid ? !anvil_mir_cond_union(table, inverted ? anvil_mir_cond_inverse(cond) : cond, &decided)
+              : !anvil_mir_cond_decide(table, cond, &decided, &inverted))
+        return false;
+    plan->taken = inverted ? 2 : 1;
+    plan->codes[0] = decided.code[0];
+    plan->codes[1] = decided.code[1];
+    plan->count = decided.count;
+    plan->skips = 0;
+    unsigned other = 3 - plan->taken;
+    if ((dst_arms & plan->taken) && !(dst_arms & other))
+        plan->skips = avoid ? plan->count : plan->count - 1;
     return true;
 }
 
@@ -244,9 +268,9 @@ bool anvil_mir_vector_fcmp(const anvil_mir_cond_table_t *compares, anvil_fcmp_pr
         return false;
     plan->compares.count = 0;
     plan->constant = anvil_mir_cond_always(cond) || anvil_mir_cond_never(cond);
-    plan->invert = anvil_mir_cond_always(cond) || (cond.outcomes & MIR_UN) != 0;
+    plan->invert = anvil_mir_cond_always(cond);
     if (plan->constant)
         return true;
-    /* An unordered predicate complements the ordered one opposite. */
-    return anvil_mir_cond_union(compares, plan->invert ? anvil_mir_cond_inverse(cond) : cond, &plan->compares);
+    /* The complement is one instruction more. */
+    return decide(compares, cond, 1, &plan->compares, &plan->invert);
 }

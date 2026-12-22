@@ -243,57 +243,77 @@ static anvil_mir_cond_t reader_condition(x86_gas_t *gas, size_t index)
     return anvil_mir_cond_nonzero();
 }
 
+/* An arm of the SELECT at `index` (use 1 or 2) as an operand (*phys: its
+ * register): its constant when that is never materialized
+ * (x86_gas_use_takes_immediate), else its register. */
+static const char *select_arm(x86_gas_t *gas, size_t index, size_t use, int bytes, char *text, size_t size, int *phys)
+{
+    anvil_mir_vreg_t arm = anvil_mir_get_instr_use(gas->mir, index, use);
+    int64_t imm;
+    *phys = -1;
+    if (x86_gas_known_imm(gas, arm, &imm) && !anvil_mir_isel_materialize(&gas->isel, arm)) {
+        snprintf(text, size, "$%lld", (long long)(bytes == 4 ? (int32_t)imm : imm));
+        return text;
+    }
+    *phys = x86_gas_phys_of(gas, arm);
+    snprintf(text, size, "%%%s", gas->failed ? "?" : x86_gas_gpr(*phys, bytes));
+    return text;
+}
+
 void x86_gas_emit_select(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
 {
-    anvil_mir_vreg_t then_value = anvil_mir_get_instr_use(gas->mir, index, 1);
-    anvil_mir_vreg_t else_value = anvil_mir_get_instr_use(gas->mir, index, 2);
     const anvil_mir_vreg_info_t *def_info = anvil_mir_get_vreg_info(gas->mir, info->def);
-    if (then_value == ANVIL_MIR_NO_VREG || else_value == ANVIL_MIR_NO_VREG || !def_info) {
+    if (info->num_uses != 3 || !def_info) {
         gas->failed = true;
         return;
     }
     int bytes = def_info->size_bits > 32 ? 8 : 4;
     const char *suffix = x86_gas_size_suffix(bytes);
-    int dst = x86_gas_phys_of(gas, info->def), then_reg = x86_gas_phys_of(gas, then_value), else_reg = x86_gas_phys_of(gas, else_value);
+    char then_text[32], else_text[32];
+    int arms[3];
+    const char *texts[3] = { NULL, select_arm(gas, index, 1, bytes, then_text, sizeof(then_text), &arms[1]),
+                             select_arm(gas, index, 2, bytes, else_text, sizeof(else_text), &arms[2]) };
+    int dst = x86_gas_phys_of(gas, info->def);
     anvil_mir_cond_t cond = reader_condition(gas, index);
-    anvil_mir_cond_union_t decided;
-    bool inverted = false;
     if (gas->failed)
         return;
+    const char *dst_text = x86_gas_gpr(dst, bytes);
+    /* mov leaves the flags (an immediate zero too, unlike xor). */
     if (anvil_mir_cond_always(cond) || anvil_mir_cond_never(cond)) {
-        int from = anvil_mir_cond_always(cond) ? then_reg : else_reg;
-        if (from != dst)
-            anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, x86_gas_gpr(from, bytes), x86_gas_gpr(dst, bytes));
+        unsigned from = anvil_mir_cond_always(cond) ? 1 : 2;
+        if (arms[from] != dst)
+            anvil_strbuf_appendf(&gas->code, "\tmov%s %s, %%%s\n", suffix, texts[from], dst_text);
         return;
     }
-    if (!anvil_mir_cond_decide(&conditions, cond, &decided, &inverted)) {
+    unsigned dst_arms = (arms[1] == dst ? 1u : 0u) | (arms[2] == dst ? 2u : 0u);
+    unsigned avoid = arms[1] < 0 ? 1 : arms[2] < 0 ? 2 : 0;
+    anvil_mir_select_plan_t plan;
+    if ((arms[1] < 0 && arms[2] < 0) || !anvil_mir_select_plan(&conditions, cond, dst_arms, avoid, &plan)) {
         gas->failed = true;
         return;
     }
-    /* dst = (one of the codes holds) ? taken : other, the condition read
-     * the way round anvil_mir_cond_decide says. */
-    int taken = inverted ? else_reg : then_reg, other = inverted ? then_reg : else_reg;
-    const anvil_mir_cond_code_t *last = decided.code[decided.count - 1];
-    const anvil_mir_cond_code_t *last_inverse = anvil_mir_cond_code_inverse(&conditions, last, (anvil_mir_order_t)cond.order);
-    if (!last_inverse) {
-        gas->failed = true;
-        return;
+    unsigned other = 3 - plan.taken;
+    for (size_t i = 0; i < plan.skips; i++)
+        emit_skip_branch(gas, plan.codes[i], index);
+    if (plan.skips == plan.count) {
+        anvil_strbuf_appendf(&gas->code, "\tmov%s %s, %%%s\n", suffix, texts[other], dst_text);
+    } else if (arms[plan.taken] == dst) {
+        /* dst keeps `taken` where the code holds: the other arm under its
+         * inverse. */
+        const anvil_mir_cond_code_t *inverse = anvil_mir_cond_code_inverse(&conditions, plan.codes[plan.skips], (anvil_mir_order_t)cond.order);
+        if (!inverse || arms[other] < 0) {
+            gas->failed = true;
+            return;
+        }
+        anvil_strbuf_appendf(&gas->code, "\tcmov%s%s %s, %%%s\n", inverse->name, suffix, texts[other], dst_text);
+    } else {
+        if (arms[other] != dst)
+            anvil_strbuf_appendf(&gas->code, "\tmov%s %s, %%%s\n", suffix, texts[other], dst_text);
+        for (size_t i = plan.skips; i < plan.count; i++)
+            anvil_strbuf_appendf(&gas->code, "\tcmov%s%s %s, %%%s\n", plan.codes[i]->name, suffix, texts[plan.taken], dst_text);
     }
-    if (dst == taken && dst != other) {
-        /* dst keeps `taken` where a code holds: the second code's inverse
-         * past a skip on the first. */
-        if (decided.count == 2)
-            emit_skip_branch(gas, decided.code[0], index);
-        anvil_strbuf_appendf(&gas->code, "\tcmov%s%s %%%s, %%%s\n", last_inverse->name, suffix, x86_gas_gpr(other, bytes), x86_gas_gpr(dst, bytes));
-        if (decided.count == 2)
-            emit_skip_label(gas, index);
-        return;
-    }
-    /* mov leaves the flags. */
-    if (dst != other)
-        anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, x86_gas_gpr(other, bytes), x86_gas_gpr(dst, bytes));
-    for (size_t i = 0; i < decided.count; i++)
-        anvil_strbuf_appendf(&gas->code, "\tcmov%s%s %%%s, %%%s\n", decided.code[i]->name, suffix, x86_gas_gpr(taken, bytes), x86_gas_gpr(dst, bytes));
+    if (plan.skips)
+        emit_skip_label(gas, index);
 }
 
 void x86_gas_emit_call_stack_arg(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
@@ -355,7 +375,28 @@ bool x86_gas_known_imm(const x86_gas_t *gas, anvil_mir_vreg_t vreg, int64_t *out
     return x86_gas_facts_imm(gas->mir, &gas->isel, gas->wraps_imm32, vreg, out);
 }
 
-/* Mirrors the binary-operation and compare printers. */
+/* Whether the condition of the SELECT at `index` (`info`) is one condition
+ * code either way round: a register tested against zero, or an integer
+ * compare's, not a floating-point one's.  An arm that is a constant then
+ * needs no register (x86_gas_emit_select, anvil_mir_select_plan). */
+static bool select_reads_one_code(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+{
+    anvil_mir_vreg_t cond = anvil_mir_get_instr_use(mir, index, 0);
+    anvil_mir_instr_info_t at;
+    for (size_t i = index; i-- > 0;) {
+        if (!anvil_mir_get_instr_info(mir, i, &at) || at.block != info->block)
+            return true;
+        if (at.def != cond)
+            continue;
+        if (!anvil_mir_isel_is_compare(at.op))
+            return true;
+        const anvil_mir_vreg_info_t *lhs = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, i, 0));
+        return at.op != ANVIL_MIR_OP_FCMP && lhs && lhs->reg_class == ANVIL_MIR_REG_GPR;
+    }
+    return true;
+}
+
+/* Mirrors the binary-operation, compare and select printers. */
 bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value)
 {
     const x86_gas_t *gas = ctx;
@@ -371,7 +412,13 @@ bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_
         const anvil_mir_vreg_info_t *stored = anvil_mir_get_vreg_info(gas->mir, anvil_mir_get_instr_use(gas->mir, index, 0));
         return stored && stored->reg_class == ANVIL_MIR_REG_GPR && stored->size_bits <= gas->pointer_bytes * 8 && (stored->size_bits <= 32 || fits);
     }
-    if (!def || def->reg_class != ANVIL_MIR_REG_GPR || info->num_uses != 2 || !fits)
+    if (!def || def->reg_class != ANVIL_MIR_REG_GPR || !fits)
+        return false;
+    /* One constant arm of a select: mov $imm into the destination. */
+    if (info->op == ANVIL_MIR_OP_SELECT)
+        return info->num_uses == 3 && (use == 1 || use == 2) && !x86_gas_known_imm(gas, anvil_mir_get_instr_use(gas->mir, index, 3 - use), &other) &&
+               select_reads_one_code(gas->mir, index, info);
+    if (info->num_uses != 2)
         return false;
     switch (info->op) {
     case ANVIL_MIR_OP_ADD:
@@ -604,24 +651,102 @@ bool x86_gas_takes_address(void *ctx, size_t index, const anvil_mir_instr_info_t
 
 static bool x86_gas_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
                                      const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info);
-/* anvil_mir_keeps_flags_fn: moves, loads, stores, frame addresses (lea)
- * and constants but a general register's zero (xor).  Not a symbol's
- * address: i386 position-independent code adds the GOT's offset. */
+/* Whether the ADD, SUB or MUL `info` prints as lea, which keeps the flags,
+ * into `dst` (the right operand the constant `imm` when `b_imm`): a
+ * constant added into another register, x * (2^k + 1) (*shift: k), two
+ * registers added into a third; not the add or subtract of a carry chain
+ * (`carries`), whose carry the chain reads. */
+static bool arith_lea(const anvil_mir_instr_info_t *info, int dst, int a, int b, bool b_imm, int64_t imm, int width, bool carries, unsigned *shift)
+{
+    if (width < 4 || carries)
+        return false;
+    if (b_imm && info->op == ANVIL_MIR_OP_MUL)
+        return anvil_mir_isel_mul_form(imm, (unsigned)width * 8, shift) == ANVIL_MIR_MUL_SHIFT_ADD &&
+               x86_address_mode(NULL, 1u << *shift, 0, 0, ANVIL_MIR_INDEX_PLAIN);
+    if (b_imm)
+        return dst != a && (info->op == ANVIL_MIR_OP_ADD || (info->op == ANVIL_MIR_OP_SUB && imm != INT32_MIN));
+    return info->op == ANVIL_MIR_OP_ADD && dst != a && dst != b;
+}
+
+/* The register of `vreg`, -1 without one (a constant in place). */
+static int assigned_register(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg)
+{
+    const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(mir, vreg);
+    return assignment && !assignment->spilled ? assignment->phys_reg : -1;
+}
+
+/* The operands of the GPR binary operation at `index` as
+ * x86_gas_emit_gpr_arith reads them: a constant on the right (*imm) when
+ * either is one and the operation commutes. */
+static bool arith_operands(const x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, int *a, int *b, int64_t *imm)
+{
+    anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(gas->mir, index, 0), rhs = anvil_mir_get_instr_use(gas->mir, index, 1);
+    *a = assigned_register(gas->mir, lhs);
+    *b = assigned_register(gas->mir, rhs);
+    if (x86_gas_known_imm(gas, rhs, imm))
+        return true;
+    if (info->op != ANVIL_MIR_OP_SUB && x86_gas_known_imm(gas, lhs, imm)) {
+        *a = *b;
+        return true;
+    }
+    return false;
+}
+
+/* After allocation (`gas`): an ADD, SUB or MUL x86_gas_emit_gpr_arith
+ * prints as lea, its operands not loads it could take from memory, nor
+ * one a carry chain could start at (anvil_mir_isel_carry_chain: whether
+ * the printer takes the chain is decided when it reaches it). */
+static bool arith_keeps_flags(const x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
+{
+    const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(gas->mir, info->def);
+    if (!def || def->reg_class != ANVIL_MIR_REG_GPR || info->num_uses != 2 || index == gas->fold_target)
+        return false;
+    for (size_t u = 0; u < 2; u++) {
+        if (anvil_mir_isel_def_op(&gas->isel, anvil_mir_get_instr_use(gas->mir, index, u)) == ANVIL_MIR_OP_LOAD)
+            return false;
+    }
+    int size = (def->size_bits + 7) / 8, width = size < gas->min_operation_bytes ? gas->min_operation_bytes : size, a, b;
+    int64_t imm = 0;
+    unsigned shift = 0;
+    bool b_imm = arith_operands(gas, index, info, &a, &b, &imm);
+    int dst = assigned_register(gas->mir, info->def);
+    anvil_mir_isel_carry_t chain;
+    bool carries = anvil_mir_isel_carry_chain(gas->mir, &gas->isel, index, &chain);
+    return dst >= 0 && a >= 0 && (b_imm || b >= 0) && arith_lea(info, dst, a, b, b_imm, imm, width, carries, &shift);
+}
+
+/* anvil_mir_keeps_flags_fn: moves, loads (of incoming arguments too),
+ * stores, frame addresses (lea), constants but a general register's zero
+ * (xor), extensions (movz, movs), floating-point arithmetic (SSE and x87
+ * leave EFLAGS; not NEG and FABS, which i386 position-independent code
+ * computes on the stack), and after allocation (`user`: the printer) an
+ * integer one printed as lea.  Not a symbol's address: i386
+ * position-independent code adds the GOT's offset. */
 static bool keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
-    (void)user;
-    (void)index;
     if (anvil_mir_isel_moves_data(info->op))
         return true;
+    const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
+    bool fp = def && def->reg_class == ANVIL_MIR_REG_FPR;
     switch (info->op) {
     case ANVIL_MIR_OP_LOAD:
+    case ANVIL_MIR_OP_INCOMING_STACK_ARG:
     case ANVIL_MIR_OP_STORE:
     case ANVIL_MIR_OP_FRAME_ADDR:
         return true;
+    case ANVIL_MIR_OP_DIV:
+    case ANVIL_MIR_OP_FDIV:
+        return fp;
+    case ANVIL_MIR_OP_ZEXT:
+    case ANVIL_MIR_OP_SEXT:
+        return def && !fp;
+    case ANVIL_MIR_OP_ADD:
+    case ANVIL_MIR_OP_SUB:
+    case ANVIL_MIR_OP_MUL:
+        return fp || (user && arith_keeps_flags(user, index, info));
     case ANVIL_MIR_OP_MOV: {
-        const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info->def);
         int64_t value = info->has_imm ? info->imm : 0;
-        return def && (def->reg_class == ANVIL_MIR_REG_FPR || (def->size_bits <= 32 ? (int32_t)value : value) != 0);
+        return def && (fp || (def->size_bits <= 32 ? (int32_t)value : value) != 0);
     }
     default:
         return false;
@@ -717,6 +842,7 @@ static bool subtract_negates(x86_gas_t *gas, const anvil_mir_instr_info_t *info,
 
 bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, int dst_phys, int a_phys, int b_phys, int size)
 {
+    unsigned shift = 0;
     int width = size < gas->min_operation_bytes ? gas->min_operation_bytes : size, pointer = gas->pointer_bytes;
     if (info->op == ANVIL_MIR_OP_SHL || info->op == ANVIL_MIR_OP_SHR || info->op == ANVIL_MIR_OP_SAR)
         return gas->failed || emit_shift(gas, index, info, dst_phys, a_phys, b_phys, size, width);
@@ -762,14 +888,14 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
         return true;
     }
     if (b_imm) {
-        unsigned shift = 0;
         anvil_mir_mul_form_t form = info->op == ANVIL_MIR_OP_MUL ? anvil_mir_isel_mul_form(imm, (unsigned)width * 8, &shift) : ANVIL_MIR_MUL_MULTIPLY;
+        bool lea = arith_lea(info, dst_phys, a_phys, b_phys, true, imm, width, carries, &shift);
         if (form == ANVIL_MIR_MUL_SHIFT) {
             if (dst_phys != a_phys)
                 anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, a, dst);
             if (shift != 0)
                 anvil_strbuf_appendf(&gas->code, "\tshl%s $%u, %%%s\n", suffix, shift, dst);
-        } else if (form == ANVIL_MIR_MUL_SHIFT_ADD && wide && x86_address_mode(NULL, 1u << shift, 0, 0, ANVIL_MIR_INDEX_PLAIN)) {
+        } else if (lea && info->op == ANVIL_MIR_OP_MUL) {
             /* x * (2^k + 1): x + x * 2^k, one lea for scales 2, 4, 8. */
             anvil_strbuf_appendf(&gas->code, "\tlea%s (%%%s,%%%s,%u), %%%s\n", suffix, x86_gas_gpr(a_phys, pointer), x86_gas_gpr(a_phys, pointer), 1u << shift, dst);
         } else if (info->op == ANVIL_MIR_OP_MUL) {
@@ -777,7 +903,7 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
             int bytes = width >= 2 ? width : 2;
             anvil_strbuf_appendf(&gas->code, "\timul%s $%lld, %%%s, %%%s\n", x86_gas_size_suffix(bytes), (long long)imm, x86_gas_gpr(a_phys, bytes),
                                  x86_gas_gpr(dst_phys, bytes));
-        } else if (dst_phys != a_phys && wide && (info->op == ANVIL_MIR_OP_ADD || (info->op == ANVIL_MIR_OP_SUB && imm != INT32_MIN)) && !carries) {
+        } else if (lea) {
             long long offset = info->op == ANVIL_MIR_OP_ADD ? (long long)imm : -(long long)imm;
             anvil_strbuf_appendf(&gas->code, "\tlea%s %lld(%%%s), %%%s\n", suffix, offset, x86_gas_gpr(a_phys, pointer), dst);
         } else {
@@ -788,7 +914,7 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
         }
         return true;
     }
-    bool lea = dst_phys != a_phys && dst_phys != b_phys && info->op == ANVIL_MIR_OP_ADD && wide && !carries;
+    bool lea = arith_lea(info, dst_phys, a_phys, b_phys, false, 0, width, carries, &shift);
     if (dst_phys == a_phys)
         anvil_strbuf_appendf(&gas->code, "\t%s%s %%%s, %%%s\n", mnemonic, suffix, b, dst);
     else if (lea)
@@ -809,7 +935,7 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
 
 bool x86_gas_fuses(const x86_gas_t *gas, size_t index)
 {
-    return anvil_mir_isel_flag_readers(gas->mir, &gas->isel, index, keeps_flags, NULL) != SIZE_MAX;
+    return anvil_mir_isel_flag_readers(gas->mir, &gas->isel, index, keeps_flags, (void *)gas) != SIZE_MAX;
 }
 
 /* The boolean of the condition the flags hold, in 32 bits: setcc and its
@@ -848,13 +974,23 @@ static void emit_setcc(x86_gas_t *gas, size_t index, anvil_mir_cond_t cond, cons
     emit_skip_label(gas, index);
 }
 
-/* The flags of the compare at `index` hold `cond` for its readers. */
+/* The flags of the compare at `index` hold `cond` for its readers; for
+ * ZEXT readers its boolean is set from them too (setcc keeps them). */
 static void fuse(x86_gas_t *gas, size_t index, anvil_mir_cond_t cond)
 {
-    gas->fused_last = anvil_mir_isel_flag_readers(gas->mir, &gas->isel, index, keeps_flags, NULL);
+    gas->fused_last = anvil_mir_isel_flag_readers(gas->mir, &gas->isel, index, keeps_flags, gas);
     gas->fused = gas->fused_last != SIZE_MAX;
     gas->failed |= !gas->fused;
     gas->fused_cond = cond;
+    size_t extension;
+    anvil_mir_instr_info_t compare;
+    if (!gas->fused || !anvil_mir_isel_flag_extensions(gas->mir, index, gas->fused_last, &extension) || !anvil_mir_get_instr_info(gas->mir, index, &compare))
+        return;
+    int phys = x86_gas_phys_of(gas, compare.def);
+    if (!gas->failed && !byte_register(gas, phys))
+        gas->failed = true;
+    if (!gas->failed)
+        emit_setcc(gas, index, cond, x86_gas_gpr(phys, 1), x86_gas_gpr(phys, 4));
 }
 
 static anvil_mir_cond_t opcode_condition(anvil_mir_opcode_t op)
@@ -1074,7 +1210,7 @@ static bool emit_and_as_test(x86_gas_t *gas, size_t index, const anvil_mir_instr
     int64_t mask;
     if (info->op != ANVIL_MIR_OP_AND || gas->test_at != SIZE_MAX)
         return false;
-    size_t reader = anvil_mir_isel_and_test(gas->mir, &gas->isel, index, keeps_flags, NULL, &mask);
+    size_t reader = anvil_mir_isel_and_test(gas->mir, &gas->isel, index, keeps_flags, gas, &mask);
     if (reader == SIZE_MAX || (size < width && ((uint64_t)mask >> (8 * size)) != 0) || (width == 8 && (mask < INT32_MIN || mask > INT32_MAX)))
         return false;
     if (width < 8)
@@ -1145,10 +1281,10 @@ void x86_gas_emit_mov(x86_gas_t *gas, const anvil_mir_instr_info_t *info)
         gas->fp_constant(gas, info->def, (uint64_t)imm);
         return;
     }
-    /* The shortest form: xor for zero (no flag reader follows: zero is
-     * not among the constants keeps_flags keeps them across), movl for a value of 32
-     * bits or one that fits 32 unsigned bits (it zero-extends), movq for a
-     * signed 32-bit immediate, movabsq otherwise. */
+    /* The shortest form: xor for zero (keeps_flags keeps no flags across
+     * it), movl for a value of 32 bits or one that fits 32 unsigned bits
+     * (it zero-extends), movq for a signed 32-bit immediate, movabsq
+     * otherwise. */
     const char *dst32 = x86_gas_gpr(dst_phys, 4);
     if (def_info->size_bits <= 32)
         imm = (int32_t)imm;
