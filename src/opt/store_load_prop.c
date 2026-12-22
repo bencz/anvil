@@ -69,7 +69,7 @@ static bool opt_store_load_propagate(anvil_instr_t *store, anvil_instr_t *load)
 
 /* Main store-load propagation pass.
  * The pass manager runs a global fixpoint across all passes, so we only do one
- * sweep here — the former internal do-while loop duplicated that work. */
+ * sweep here. */
 anvil_pass_result_t anvil_pass_store_load_prop(anvil_func_t *func)
 {
     if (!func || !func->parent || !func->parent->ctx)

@@ -1,5 +1,5 @@
 /* Pass a struct by value and return a struct by value. Small structs only
- * — the ABI for large structs varies and isn't the point of this test. */
+ * (the ABI for large structs varies and isn't the point of this test). */
 
 int putchar(int c);
 

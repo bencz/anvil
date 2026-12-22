@@ -193,7 +193,7 @@ O estado completo e os limites das otimizações estão em
 Win64 não equivale a legalização geral de valores agregados no MIR nem a
 conformidade C de todos os alvos.
 
-### P1 — Produto Smalltalk ainda dependente de POSIX
+### P1: Produto Smalltalk ainda dependente de POSIX
 
 Fontes que não compilaram no Windows:
 
@@ -213,7 +213,7 @@ remover verificações de segurança fariam os testes perderem seu significado.
 O arquivo Smalltalk produzido pelo runner completo é **parcial**, destinado
 aos testes linkáveis; não é uma biblioteca de produto Windows completa.
 
-### P2 — Headers e identidade de arquivos
+### P2: Headers e identidade de arquivos
 
 Os headers C do MCC ainda têm constantes presumindo 64 bits (`stdint.h`) e
 outros contratos simplificados. Corrigir o tamanho do ponteiro não certifica a
@@ -221,7 +221,7 @@ libc inteira para cada alvo. `#pragma once` também deve evoluir de comparação
 nomes para identidade/canonicalização de arquivos, incluindo aliases e diferenças
 de caixa no Windows. A correção de separadores desta revisão não resolve isso.
 
-### P2 — Alcance real dos testes
+### P2: Alcance real dos testes
 
 Scripts históricos podem tratar ausência de toolchain como sucesso e alguns
 testes negativos aceitavam qualquer código não zero. O runner Windows distingue

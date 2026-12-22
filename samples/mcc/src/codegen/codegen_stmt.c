@@ -142,8 +142,8 @@ void codegen_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
             /* VLA: dimensions use runtime expressions. Emit
              * anvil_build_alloca_dyn with the count so the backend bumps
              * sp at runtime. The alloca is typed with the element type
-             * — indexing still works because arrays decay to pointers
-             * and codegen_lvalue walks the stack slot directly. */
+             * (indexing still works because arrays decay to pointers
+             * and codegen_lvalue walks the stack slot directly). */
             if (mcc_type_has_vla(var_type)) {
                 /* One contiguous run of innermost elements; every runtime
                  * dimension is evaluated once, here. */

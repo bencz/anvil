@@ -191,7 +191,7 @@ int main(void)
   instructions where the CPU has them and they take the operands (SystemZ;
   POWER8's and POWER9's BCD instructions).
 * **Other**: `phi` (with `anvil_phi_add_incoming`), `select`, vectors, atomics
-  (8–64 bits: compare/exchange, read-modify-write and fences), `va_arg` /
+  (8 to 64 bits: compare/exchange, read-modify-write and fences), `va_arg` /
   `va_copy`.
 
 ## Supported Types
@@ -533,7 +533,7 @@ const anvil_backend_ops_t anvil_backend_myarch = {
 
 ## Samples
 
-* **MCC** (`samples/mcc`): a C89–C23 compiler (with GNU extensions) on ANVIL,
+* **MCC** (`samples/mcc`): a C89 to C23 compiler (with GNU extensions) on ANVIL,
   and the integration stress test for the IR, verifier, optimizer and every
   backend. Its 121 execution tests are checked against clang on x86-64
   (all opt levels, haswell with and without FP vectorization), i386 (i486 and

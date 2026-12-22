@@ -1562,7 +1562,7 @@ anvil_value_t *codegen_to_bool(mcc_codegen_t *cg, anvil_value_t *val)
         return val;
     }
 
-    /* Not a boolean — compare with zero of the same Anvil type so the
+    /* Not a boolean; compare with zero of the same Anvil type so the
      * backend isn't handed a cmp_ne(i64, i32) or cmp_ne(ptr, i32). */
     anvil_type_t *t = anvil_value_get_type(val);
     if (anvil_type_is_floating(t)) {

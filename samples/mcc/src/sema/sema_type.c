@@ -299,7 +299,7 @@ bool sema_check_assignment_compat(mcc_sema_t *sema, mcc_type_t *lhs, mcc_type_t 
     /* Null pointer constant (integer 0) can be assigned to pointer */
     if (mcc_type_is_pointer(lhs) && mcc_type_is_integer(rhs)) {
         /* Without access to the expression we can't verify it's the
-         * literal 0 — assume it is and return true quietly to match
+         * literal 0; assume it is and return true quietly to match
          * common code that assigns 0 to pointers. */
         return true;
     }
@@ -325,7 +325,7 @@ bool sema_check_assignment_compat(mcc_sema_t *sema, mcc_type_t *lhs, mcc_type_t 
     }
 
     /* Array initialization from compatible array (e.g. char[] = "str") or
-     * from pointer-to-compatible (rare) — accept silently. Arrays vs
+     * from pointer-to-compatible (rare); accept silently. Arrays vs
      * pointers with same element decay-equivalent also fine. */
     if (lhs->kind == TYPE_ARRAY && rhs->kind == TYPE_ARRAY) {
         if (mcc_type_is_compatible(lhs->data.array.element,

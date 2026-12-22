@@ -772,8 +772,7 @@ const char *mcc_type_kind_name(mcc_type_kind_t kind)
 /* Writes the printable form of `type` into `buf`, appending at `*pos`.
  * `cap` is the total capacity. Handles nested types safely by recursing on
  * `buf`+`*pos`. The public mcc_type_to_string wraps this with a per-call
- * buffer — the old version shared a single static buffer and called itself
- * recursively, which corrupted output for anything like `int**`. */
+ * buffer, so nested types such as `int**` print correctly. */
 static void type_append(mcc_type_t *type, char *buf, size_t cap, size_t *pos)
 {
     if (!type || *pos + 1 >= cap) return;
@@ -880,7 +879,7 @@ mcc_struct_field_t *mcc_type_find_field(mcc_type_t *type, const char *name)
             }
             continue;
         }
-        /* Anonymous field: C11 anonymous struct/union — recurse into it so
+        /* Anonymous field: C11 anonymous struct/union; recurse into it so
          * `o.x` finds `x` declared inside `struct outer { struct { int x; }; }`.
          * Bitfield-padding unnamed fields have a non-record type and the
          * recursion bails out quickly. */

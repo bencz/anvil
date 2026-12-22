@@ -327,7 +327,7 @@ typedef enum {
 ```
 
 Note: `BINOP_AND`/`BINOP_OR` denote the **logical** `&&`/`||` operators; the bitwise
-operators are `BINOP_BIT_AND`/`BINOP_BIT_OR`/`BINOP_BIT_XOR`. There is no `BINOP_COMMA` —
+operators are `BINOP_BIT_AND`/`BINOP_BIT_OR`/`BINOP_BIT_XOR`. There is no `BINOP_COMMA`:
 the comma operator has its own node, `AST_COMMA_EXPR`.
 
 ## Unary Operators

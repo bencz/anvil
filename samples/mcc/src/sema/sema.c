@@ -145,7 +145,7 @@ bool mcc_sema_check_call(mcc_sema_t *sema, mcc_type_t *func_type,
     size_t expected = ft->data.function.num_params;
     bool variadic = ft->data.function.is_variadic;
 
-    /* Old-style (no prototype) declaration — expected==0 and !variadic — is
+    /* An old-style declaration (no prototype: expected==0 and !variadic) is
      * treated as "any number of args"; the parser records this via num_params=0. */
     if (expected == 0 && !variadic) {
         return true;

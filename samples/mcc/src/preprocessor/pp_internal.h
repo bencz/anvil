@@ -38,10 +38,7 @@ void pp_process_define(mcc_preprocessor_t *pp);
 /* Stringify a token list (for # operator) */
 mcc_token_t *pp_stringify_tokens(mcc_preprocessor_t *pp, mcc_token_t *tokens);
 
-/* Append `tok` to a singly-linked token list tracked by {head, tail}.
- * Previously this idiom was duplicated in 6+ places — this inline helper
- * keeps the semantics in one spot. Uses static inline so each caller
- * inlines to the same code as before. */
+/* Append `tok` to a singly-linked token list tracked by {head, tail}. */
 static inline void pp_token_list_append(mcc_token_t **head, mcc_token_t **tail,
                                         mcc_token_t *tok)
 {

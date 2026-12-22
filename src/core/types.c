@@ -93,10 +93,9 @@ void anvil_type_init_sizes(anvil_ctx_t *ctx)
 
 #undef INIT_SCALAR
 
-    /* Cache i8* and void* pointer types — they dominate composite usage
+    /* Cache i8* and void* pointer types; they dominate composite usage
      * (every string constant, every alloca-derived address, every byte
-     * buffer). Caching avoids a calloc+free cycle per call and eliminates
-     * what used to be the biggest composite-type leak. */
+     * buffer); caching avoids a calloc+free cycle per call. */
     if (!ctx->type_ptr_i8) {
         anvil_type_t *type = anvil_type_create(ctx, ANVIL_TYPE_PTR);
         if (type && ctx->type_i8) {

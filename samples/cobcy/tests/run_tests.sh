@@ -157,15 +157,21 @@ link_program() {
     "$TARGET_CC" "${TARGET_CFLAGS[@]}" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} -o "$binary" "$@" "${COBLIB_OBJECTS[@]}"
 }
 
+# Seconds a program may run: a COBOL test's, and a coblib unit check's (whole
+# files written and read through every organization, slow under qemu-user).
+PROGRAM_SECONDS=20
+UNIT_CHECK_SECONDS=120
+RUN_SECONDS=$PROGRAM_SECONDS
+
 run_program() {
     if [ "$RUNTIME" = qemu ]; then
-        timeout 20 "$QEMU" "$@"
+        timeout "$RUN_SECONDS" "$QEMU" "$@"
     elif [ "$RUNTIME" = wine ]; then
         local program=$1
         shift
-        timeout 20 wine "$program.exe" "$@"
+        timeout "$RUN_SECONDS" wine "$program.exe" "$@"
     else
-        timeout 20 "$@"
+        timeout "$RUN_SECONDS" "$@"
     fi
 }
 
@@ -205,7 +211,7 @@ if [ "$RUNTIME" != none ]; then
         unit="$OUT/$(basename "$unit_source" .c)"
         if "$TARGET_CC" "${TARGET_CFLAGS[@]}" -std=c11 -O2 -Wall -Wextra -c \
                 "$unit_source" -o "$unit.o" && link_program "$unit" "$unit.o" &&
-           (cd "$OUT" && run_program "$unit" > "$unit.log" 2>&1); then
+           (cd "$OUT" && RUN_SECONDS=$UNIT_CHECK_SECONDS && run_program "$unit" > "$unit.log" 2>&1); then
             passes=$((passes + 1))
         else
             fail "coblib unit checks $(basename "$unit") ($ARCH): $(tail -3 "$unit.log" 2>/dev/null | tr '\n' ' ')"

@@ -115,7 +115,7 @@ static uint64_t type_identity(const anvil_type_t *type)
     return type ? ((uint64_t)type->kind << 32 | (uint64_t)type->size) * 0xC2B2AE3D27D4EB4FULL : 0;
 }
 
-/* Mix function — good enough for pointer+small-integer inputs. */
+/* Mix function; good enough for pointer+small-integer inputs. */
 static uint64_t expr_hash(const expr_key_t *key)
 {
     uint64_t h = (uint64_t)key->op * 0x9E3779B185EBCA87ULL;

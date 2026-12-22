@@ -250,7 +250,7 @@ Tokens are allocated from the compiler context's **chunked, non-relocating arena
 - `lex_make_token()` and `mcc_token_create()` simply bump-allocate a token in the arena.
 - `mcc_token_copy()` arena-duplicates the token and its `text`/`raw_text` strings
   (with `mcc_strdup`) and clears `next`.
-- `mcc_token_list_free()` is effectively a **no-op** — the arena owns the memory and
+- `mcc_token_list_free()` is effectively a **no-op**; the arena owns the memory and
   reclaims it all at once when the context is destroyed.
 
 ## Token Type Enumeration
@@ -407,11 +407,6 @@ static inline bool lex_has_line_comments(mcc_lexer_t *lex)
     return lex_has_feature(lex, MCC_FEAT_LINE_COMMENT);
 }
 
-static inline bool lex_has_long_long(mcc_lexer_t *lex)
-{
-    return lex_has_feature(lex, MCC_FEAT_LONG_LONG);
-}
-
 static inline bool lex_has_hex_floats(mcc_lexer_t *lex)
 {
     return lex_has_feature(lex, MCC_FEAT_HEX_FLOAT);
@@ -422,22 +417,24 @@ static inline bool lex_has_hex_floats(mcc_lexer_t *lex)
 
 | Feature | C89 | C99 | C11 | C23 | GNU |
 |---------|-----|-----|-----|-----|-----|
-| `//` comments | ⚠️ | ✅ | ✅ | ✅ | ✅ |
-| `long long` suffix | ⚠️ | ✅ | ✅ | ✅ | ✅ |
-| Hex floats (`0x1.0p0`) | ⚠️ | ✅ | ✅ | ✅ | ✅ |
-| Binary literals (`0b`) | ⚠️ | ⚠️ | ⚠️ | ✅ | ⚠️ |
-| Universal char (`\u`) | ❌ | ✅ | ✅ | ✅ | ✅ |
-| Digraphs (`<%`, `%>`) | ❌ | ✅ | ✅ | ✅ | ✅ |
-| `inline` keyword | ❌ | ✅ | ✅ | ✅ | ✅ |
-| `restrict` keyword | ❌ | ✅ | ✅ | ✅ | ✅ |
-| `_Bool` keyword | ❌ | ✅ | ✅ | ✅ | ✅ |
-| `_Alignas` keyword | ❌ | ❌ | ✅ | ✅ | ❌ |
-| `_Atomic` keyword | ❌ | ❌ | ✅ | ✅ | ❌ |
-| `true`/`false` keywords | ❌ | ❌ | ❌ | ✅ | ❌ |
-| `nullptr` keyword | ❌ | ❌ | ❌ | ✅ | ❌ |
-| `bool` keyword | ❌ | ❌ | ❌ | ✅ | ❌ |
+| `//` comments | warn | yes | yes | yes | yes |
+| Hex floats (`0x1.0p0`) | warn | yes | yes | yes | yes |
+| Binary literals (`0b`) | warn | warn | warn | yes | warn |
+| Universal char (`\u`) | no | yes | yes | yes | yes |
+| Digraphs (`<%`, `%>`) | no | yes | yes | yes | yes |
+| `inline` keyword | no | yes | yes | yes | yes |
+| `restrict` keyword | no | yes | yes | yes | yes |
+| `_Bool` keyword | no | yes | yes | yes | yes |
+| `_Alignas` keyword | no | no | yes | yes | no |
+| `_Atomic` keyword | no | no | yes | yes | no |
+| `true`/`false` keywords | no | no | no | yes | no |
+| `nullptr` keyword | no | no | no | yes | no |
+| `bool` keyword | no | no | no | yes | no |
 
-Legend: ✅ = supported, ⚠️ = warning + supported, ❌ = not available
+Legend: yes = supported, warn = supported with a warning, no = not available
+
+The lexer accepts the `LL` suffix in every mode; semantic analysis warns about `long long` and its suffix in C89 where
+they are used, so skipped `#if` groups and unused macro bodies stay silent.
 
 ### Keyword Table with Features
 

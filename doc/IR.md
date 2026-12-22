@@ -222,7 +222,7 @@ parameter of the function, or a result of one of its instructions), before the o
 - An integer `add`, `sub` or `mul` may carry the **no-wrap** flag
   (`anvil_set_no_wrap`, dumped as `nowrap`): the frontend guarantees that
   the exact mathematical result (per lane, for vectors) lies in the range
-  of the result type under its signedness — no signed overflow for a
+  of the result type under its signedness: no signed overflow for a
   signed type, no unsigned carry or borrow for an unsigned one. When the
   guarantee fails the operation does not trap, but its result is
   undefined, and so is every computation that depends on it; the
@@ -573,7 +573,7 @@ Control flow instructions are **terminator instructions** - they end a basic blo
 - `ret` / `ret_void` - Return from function (both are `ANVIL_OP_RET`; `ret_void`
   is simply a `ret` with no operand)
 
-`call` is **not** a terminator — a block may contain calls followed by more
+`call` is **not** a terminator; a block may contain calls followed by more
 instructions and must still end with one of the terminators above.
 
 #### br

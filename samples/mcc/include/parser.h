@@ -20,7 +20,7 @@ typedef struct mcc_struct_entry {
     struct mcc_struct_entry *next;
 } mcc_struct_entry_t;
 
-/* Typedef entry — linked-list LIFO with a depth so we can pop entries
+/* Typedef entry: a linked-list LIFO with a depth so we can pop entries
  * registered inside a block when the block closes. */
 typedef struct mcc_typedef_entry {
     const char *name;

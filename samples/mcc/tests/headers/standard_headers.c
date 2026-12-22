@@ -15,6 +15,13 @@
 #include <stdbool.h>
 #endif
 
+#if ULONG_MAX / 2 != LONG_MAX || LONG_MIN + LONG_MAX != -1
+#error "LONG_MAX, LONG_MIN and ULONG_MAX do not describe one type"
+#endif
+#if (__SIZEOF_LONG__ == 4 && LONG_MAX != 2147483647L) || (__SIZEOF_LONG__ == 8 && LONG_MAX == 2147483647L)
+#error "LONG_MAX does not follow the width of long"
+#endif
+
 static jmp_buf saved;
 
 static int sum(int count, ...)

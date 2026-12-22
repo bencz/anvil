@@ -28,6 +28,9 @@ Applies throughout this repository. Follow the owner's explicit instructions fir
 - Write readable C11: lines at most 180 characters, one statement per line, clear names, the surrounding file's brace
   style. Comments only for non-obvious invariants, external contracts (ABIs, object formats, instruction semantics) or
   formulas; no section banners, implementation history or commented-out code.
+- Hard rule: no emojis and no em or en dashes (U+2014, U+2013) anywhere: code, comments, docs, tables, test output,
+  commit messages and reports to the owner. Use a colon, semicolon, comma or parentheses instead; write ranges as
+  "8 to 64" and table marks as words ("yes", "no").
 - Verify claims against the current implementation. Preserve the owner's changes and stay within the task. Inspect
   `git status` and `git diff`; do not run `git add`, `git commit` or `git push` unless the owner asks for it.
 - When the owner asks for a commit, never add a `Co-Authored-By` trailer or any other co-author or attribution line to
@@ -130,7 +133,9 @@ so rebuild it (`make -C samples/mcc`) after a library change, and never rebuild 
 - `samples/mcc/tests/exec/run_exec_tests.sh --all-opts`; `-O3 --mcc-flags=-mcpu=haswell` with and without
   `-fno-fp-vectorize`; `--all-opts --arch=x86 --mcc-flags=-mcpu=i486 --target-cflags=-m32` and the same with
   `-mcpu=pentium4`.
-- Other targets under qemu-user: `tests/run_arm64.py --corpus` for ARM64; PowerPC and every target's kernels through
+- Other targets under qemu-user: `tests/run_arm64.py --corpus` for ARM64 (`--lib lib/libanvil.a --mcc samples/mcc/mcc
+  --qemu /usr/bin/qemu-aarch64-static`; `--sysroot` is the directory holding the C library's `include/` and `lib/`,
+  `usr/aarch64-linux-gnu` of extracted Debian cross packages); PowerPC and every target's kernels through
   `bench/ir/run.sh --arch=...`, which compares the outputs with clang's. SystemZ (HLASM) cannot run here: its changes
   are checked by unit tests and by reading the emitted code.
 - For documentation-only changes, check facts, links, line length and the diff; avoid unrelated suites.

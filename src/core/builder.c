@@ -998,7 +998,7 @@ bool anvil_build_ret_void(anvil_ctx_t *ctx)
     return anvil_build_ret(ctx, NULL);
 }
 
-/* Type conversions — all reduce to build_cast(op, val, type, name). */
+/* Type conversions: all reduce to build_cast(op, val, type, name). */
 anvil_value_t *anvil_build_trunc(anvil_ctx_t *ctx, anvil_value_t *val, anvil_type_t *type, const char *name)
 {
     return build_cast(ctx, ANVIL_OP_TRUNC, val, type, name);

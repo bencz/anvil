@@ -22,7 +22,7 @@ Each target provides its own `anvil_<arch>_lower_func_to_mir`,
 `anvil_<arch>_emit_mir_abi`; the coalescing, linear-scan allocation, and
 spill-materialization passes are target-independent and live in `src/machine/`
 (`machine_ir.c`, `regalloc.c`). ARM64 remains the canonical example of the
-contract — see the `x86_32_lower.c` / `x86_64_lower.c` and `asm/gas32.c` / `asm/gas64.c` components under `src/backend/x86/`
+contract; see the `x86_32_lower.c` / `x86_64_lower.c` and `asm/gas32.c` / `asm/gas64.c` components under `src/backend/x86/`
 for the x86 implementations that mirror it.
 
 ## Current implementation notes
@@ -75,7 +75,7 @@ below it has been removed.
 
 - **x19-x28 / v8-v15**: allocatable pools handed to
   `anvil_regalloc_linear_scan_classes` (callee-saved only, so allocated values
-  survive calls — the allocator has no call-clobber model).
+  survive calls; the allocator has no call-clobber model).
 - **x12-x15 / v16-v19**: scratch pools used by spill materialization.
 - **x0-x7 / v0-v7**: ABI argument/return registers, modeled as fixed MachineIR
   vregs and copied into allocatable vregs before allocation.
@@ -133,7 +133,7 @@ are materialized by MachineIR, and final assembly is emitted from allocated MIR.
 - No callee-saved register preservation when needed
 - Limited floating-point register usage
 
-## Proposed Architecture (Historical — superseded)
+## Proposed Architecture (Historical, superseded)
 
 > **Note:** The sections below were the original refactoring plan. They have been
 > realized differently from the sketch: instead of an ARM64-private allocator with

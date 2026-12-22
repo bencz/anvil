@@ -16,7 +16,7 @@ int main(void) {
 
     int r0 = ops[0](3, 4);   /* 7 */
     int r1 = ops[1](10, 4);  /* 6 */
-    int r2 = ops[2](5, 6);   /* 30 — two digits */
+    int r2 = ops[2](5, 6);   /* 30 (two digits) */
 
     putchar('0' + r0);
     putchar('0' + r1);

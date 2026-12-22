@@ -92,11 +92,6 @@ static inline bool lex_has_line_comments(mcc_lexer_t *lex)
     return lex_has_feature(lex, MCC_FEAT_LINE_COMMENT);
 }
 
-static inline bool lex_has_long_long(mcc_lexer_t *lex)
-{
-    return lex_has_feature(lex, MCC_FEAT_LONG_LONG);
-}
-
 static inline bool lex_has_hex_floats(mcc_lexer_t *lex)
 {
     return lex_has_feature(lex, MCC_FEAT_HEX_FLOAT);

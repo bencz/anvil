@@ -122,7 +122,7 @@ struct mcc_symbol {
 ```
 
 The symbol table is **scope-chain based**, not a single global hash table. Each scope
-owns three separate namespaces — ordinary symbols, tags (struct/union/enum), and labels:
+owns three separate namespaces: ordinary symbols, tags (struct/union/enum), and labels:
 
 ```c
 struct mcc_scope {

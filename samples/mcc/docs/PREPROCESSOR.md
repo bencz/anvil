@@ -52,7 +52,7 @@ The public `mcc_macro_t`, `mcc_include_file_t`, `mcc_cond_stack_t` and
 
 | Directive | Description | Standard |
 |-----------|-------------|----------|
-| `_Pragma()` | Unsupported: diagnosed and rejected (never silently dropped) | — |
+| `_Pragma()` | Unsupported: diagnosed and rejected (never silently dropped) | none |
 | Variadic macros | `__VA_ARGS__` | C99 |
 | `__has_include` | Usable in `#if`/`#elif` expressions to probe the include path | C23/GNU |
 
@@ -134,7 +134,7 @@ hide-set ("blue paint") rule.
 macros (`__STDC__`, `__STDC_VERSION__`, `__STDC_HOSTED__`, `__GNUC__`, …) are
 registered by `pp_define_standard_macros()` in `pp_macro.c`; the exact set
 depends on the selected standard (see *Standard-Specific Predefined Macros*).
-`__FILE__` and `__LINE__` are not stored in the macro table — they are
+`__FILE__` and `__LINE__` are not stored in the macro table; they are
 substituted on the fly by `pp_predefined_token` so each use reflects the current
 location: in the source text (`pp_process_token`), in `#if` (through
 `pp_expand_tokens`) and in a macro's replacement or argument (`expand_token_list`), where they name
@@ -546,14 +546,14 @@ This produces the standard semantics:
 
 ```c
 #define x (4 + x)
-x                 /* -> (4 + x)   — inner x is painted, not re-expanded */
+x                 /* -> (4 + x): inner x is painted, not re-expanded */
 
 #define FOO FOO
 FOO               /* -> FOO */
 
 #define A B
 #define B A
-A                 /* -> A   — mutual recursion terminates */
+A                 /* -> A: mutual recursion terminates */
 B                 /* -> B */
 ```
 
@@ -645,16 +645,18 @@ static inline bool pp_has_elifdef(mcc_preprocessor_t *pp)
 
 | Feature | C89 | C99 | C11 | C23 | GNU |
 |---------|-----|-----|-----|-----|-----|
-| `#` (stringification) | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `##` (token pasting) | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `__VA_ARGS__` | ❌ | ✅ | ✅ | ✅ | ✅ |
-| `_Pragma()` | ❌ | ❌ | ❌ | ❌ | ❌ |
-| `#elifdef` | ❌ | ❌ | ❌ | ✅ | ❌ |
-| `#elifndef` | ❌ | ❌ | ❌ | ✅ | ❌ |
-| `__VA_OPT__` | ❌ | ❌ | ❌ | ✅ | ❌ |
-| `#warning` | ❌ | ❌ | ❌ | ❌ | ✅ |
-| `#include_next` | ❌ | ❌ | ❌ | ❌ | ✅ |
-| `//` comments | ❌ | ✅ | ✅ | ✅ | ✅ |
+| `#` (stringification) | yes | yes | yes | yes | yes |
+| `##` (token pasting) | yes | yes | yes | yes | yes |
+| `__VA_ARGS__` | no | yes | yes | yes | yes |
+| `_Pragma()` | no | no | no | no | no |
+| `#elifdef` | no | no | no | yes | no |
+| `#elifndef` | no | no | no | yes | no |
+| `__VA_OPT__` | no | no | no | yes | no |
+| `#warning` | no | no | no | no | yes |
+| `#include_next` | no | no | no | no | yes |
+| `//` comments | no | yes | yes | yes | yes |
+
+Legend: yes = supported, no = not available
 
 ### Standard-Specific Predefined Macros
 

@@ -52,7 +52,7 @@ def main():
         # Explicit CRT objects also support extracted Debian cross sysroots,
         # whose libc linker script refers to the original installation paths.
         command = compiler + ["-fuse-ld=lld", "-nostdlib", "-no-pie", "-Wl,-dynamic-linker,/lib/ld-linux-aarch64.so.1",
-                              runtime / "crt1.o", runtime / "crti.o", *objects, runtime / "libc.so.6",
+                              runtime / "crt1.o", runtime / "crti.o", *objects, runtime / "libm.so.6", runtime / "libc.so.6",
                               runtime / "libc_nonshared.a", runtime / "crtn.o", "-o", binary]
         return run(name, "link", command)
 

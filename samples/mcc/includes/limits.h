@@ -39,12 +39,22 @@
 /* Maximum value for unsigned int */
 #define UINT_MAX    4294967295U
 
-/* Minimum and maximum values for long */
-#define LONG_MIN    (-2147483647L - 1)
+/* Minimum and maximum values for long: the target's width */
+#if __SIZEOF_LONG__ == 8
+#define LONG_MAX    9223372036854775807L
+#define ULONG_MAX   18446744073709551615UL
+#else
 #define LONG_MAX    2147483647L
-
-/* Maximum value for unsigned long */
 #define ULONG_MAX   4294967295UL
+#endif
+#define LONG_MIN    (-LONG_MAX - 1L)
+
+/* Minimum and maximum values for long long (C99) */
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
+#define LLONG_MAX   9223372036854775807LL
+#define LLONG_MIN   (-LLONG_MAX - 1LL)
+#define ULLONG_MAX  18446744073709551615ULL
+#endif
 
 /* Minimum and maximum values for multibyte character */
 #define MB_LEN_MAX  1

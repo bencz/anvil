@@ -349,7 +349,7 @@ All of these are declared in `include/anvil/anvil_machine.h`. The driver in
 wrong):
 
 - The **allocatable pools** passed to `anvil_regalloc_linear_scan_classes` must be
-  **callee-saved registers only**. The allocator has *no call-clobber model* — it does
+  **callee-saved registers only**. The allocator has *no call-clobber model*; it does
   not know a `CALL` destroys caller-saved registers, so any value it places in a
   caller-saved register that is live across a call would be corrupted. Reference
   backends therefore hand the allocator only callee-saved GPR/FPR pools (see the
@@ -454,7 +454,7 @@ int main(void) {
 
 **2. Execution tests** (`examples/basic_runtime`, via `test-examples`). These generate
 assembly, assemble and link it with a C driver, run the result, and check its exit
-status/output — i.e. they confirm the emitted code actually *runs* correctly on the
+status/output, so they confirm the emitted code actually *runs* correctly on the
 host. Build/run them with:
 
 ```bash

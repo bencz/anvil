@@ -135,7 +135,7 @@ static mcc_type_t *analyze_ident_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
         }
         /* __func__ is equivalent to a static const char array */
         /* containing the function name, decays to const char*.
-         * Never mutate the shared 'char' singleton — use
+         * Never mutate the shared 'char' singleton; use
          * mcc_type_qualified to get a fresh const-qualified copy. */
         mcc_type_t *char_type = mcc_type_char(sema->types);
         mcc_type_t *const_char = mcc_type_qualified(sema->types, char_type, QUAL_CONST);

@@ -22,7 +22,7 @@ static void print_llong(long long v) {
 int main(void) {
     long long a = 1000000LL;
     long long b = 1000000LL;
-    long long p = a * b;  /* 1,000,000,000,000 — doesn't fit in i32 */
+    long long p = a * b;  /* 1,000,000,000,000 (does not fit in i32) */
     print_llong(p);
     putchar('\n');
     return 0;

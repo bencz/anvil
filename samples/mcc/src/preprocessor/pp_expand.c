@@ -405,7 +405,7 @@ static mcc_token_t *substitute(mcc_preprocessor_t *pp, mcc_macro_t *macro,
             
             /* Check for __VA_OPT__(content): expands to `content` when
              * the call has extra variadic arguments, otherwise to nothing.
-             * Introduced in C23 — we implement it here so the new
+             * Introduced in C23; we implement it here so the new
              * expansion path works the same as the legacy pp_macro.c
              * implementation. */
             if (macro->is_variadic && strcmp(body->text, "__VA_OPT__") == 0) {

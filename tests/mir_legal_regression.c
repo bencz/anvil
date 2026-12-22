@@ -71,7 +71,7 @@ static const target_t targets[] = {
 
 typedef enum { CASE_LEGAL_LOAD, CASE_FP_AND, CASE_NARROW_BASE, CASE_FOREIGN_OPCODE } case_t;
 
-/* value = load base; ret value — with the base, the operands or the opcode
+/* Builds `value = load base; ret value` with the base, the operands or the opcode
  * the case asks for. */
 static anvil_mir_func_t *build(const target_t *target, case_t kind)
 {

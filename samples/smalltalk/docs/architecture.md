@@ -48,7 +48,7 @@ image class or method by load-order accident. The image is source input, not a
 serialized heap: its descriptors, method tables, symbols and literals become
 ordinary relocatable data in the final AOT objects.
 The loader also enforces independent manifest, per-file, total-byte and
-file-count budgets while reading—not only the initial file size—and tears down
+file-count budgets while reading, not only the initial file size, and tears down
 the entire partially parsed bundle on any I/O, parse, allocation or limit
 failure.
 

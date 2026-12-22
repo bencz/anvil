@@ -29,7 +29,7 @@ struct anvil_pass_manager {
 #define ANVIL_DEFAULT_PASS_ITERATION_LIMIT 10u
 
 /* Execution order of the built-in passes. The order here is independent of
- * the enum values — run passes that expose opportunities first and let DCE
+ * the enum values; run passes that expose opportunities first and let DCE
  * sweep up at the end of each fixpoint iteration. Without this explicit
  * ordering the passes ran alphabetically by enum, which meant strength
  * reduction ran before copy propagation and missed pow-of-2 simplifications,
@@ -39,12 +39,12 @@ static const int pass_exec_order[ANVIL_PASS_COUNT] = {
     ANVIL_PASS_MEM2REG,
     ANVIL_PASS_SCCP,
     ANVIL_PASS_KNOWN_BITS,
-    ANVIL_PASS_COPY_PROP,          /* 1. Propagate copies — exposes constants */
+    ANVIL_PASS_COPY_PROP,          /* 1. Propagate copies; exposes constants */
     ANVIL_PASS_CONST_FOLD,         /* 2. Fold with freshly propagated constants */
     ANVIL_PASS_COMMON_SUBEXPR,     /* 3. CSE exposes further dead/copy patterns */
     ANVIL_PASS_GVN,
     ANVIL_PASS_STRENGTH_REDUCE,    /* 4. Strength reduction sees post-fold consts */
-    ANVIL_PASS_STORE_LOAD_PROP,    /* 5. Memory passes — do them together */
+    ANVIL_PASS_STORE_LOAD_PROP,    /* 5. Memory passes; do them together */
     ANVIL_PASS_DEAD_STORE,
     ANVIL_PASS_LOAD_ELIM,
     ANVIL_PASS_SIMPLIFY_CFG,       /* 6. Clean up CFG after the rewrites */

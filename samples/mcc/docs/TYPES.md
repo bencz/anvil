@@ -505,7 +505,7 @@ mcc_type_t *int_ptr = mcc_type_pointer(types, int_type);
 /* Array of 10 ints */
 mcc_type_t *int_array = mcc_type_array(types, int_type, 10);
 
-/* Function: int(void) — parameters are passed as an mcc_func_param_t list */
+/* Function: int(void); parameters are passed as an mcc_func_param_t list */
 mcc_type_t *func_type = mcc_type_function(types, int_type, NULL, 0, false);
 
 /* Check properties (returns size_t) */

@@ -1444,7 +1444,7 @@ Platform decoration is selected from `ctx->abi`. See the ABI/CC descriptor table
 `src/backend/x86/abi/x86_32_abi.c` (`anvil_x86_cc_desc_t x86_cc_descs[]` /
 `anvil_x86_plat_desc_t x86_plat_descs[]`).
 
-**x86 (32-bit) — cdecl / stdcall / fastcall:**
+**x86 (32-bit) cdecl / stdcall / fastcall:**
 - **cdecl**: all integer args on stack, caller cleans up (`ret`).
 - **stdcall**: all integer args on stack, callee cleans up (`ret $N`).
 - **fastcall**: first two integer args in ECX, EDX (`x86_fastcall_int_args`),
@@ -1453,7 +1453,7 @@ Platform decoration is selected from `ctx->abi`. See the ABI/CC descriptor table
 - Platform decoration: ELF (no prefix), Mach-O (`_` prefix), Win32 COFF
   (`_name@N` for stdcall, `@name@N` for fastcall, applied at call sites).
 
-**x86-64 — SysV / Darwin / Win64 (selected via descriptor table):**
+**x86-64 SysV / Darwin / Win64 (selected via descriptor table):**
 - **SysV / Darwin** integer args: RDI, RSI, RDX, RCX, R8, R9; float args:
   XMM0-XMM7; integer return RAX (high half RDX), float return XMM0. Darwin adds
   a `_` symbol prefix.

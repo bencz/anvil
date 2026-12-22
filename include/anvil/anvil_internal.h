@@ -443,7 +443,7 @@ struct anvil_ctx {
     anvil_type_t *type_u64;
     anvil_type_t *type_f32;
     anvil_type_t *type_f64;
-    anvil_type_t *type_ptr_i8;   /* Cached i8* — most common composite type. */
+    anvil_type_t *type_ptr_i8;   /* Cached i8*; most common composite type. */
     anvil_type_t *type_ptr_void; /* Cached void*. */
 
     /* Head of the linked list of fully initialized types owned by this

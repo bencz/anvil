@@ -144,10 +144,6 @@ mcc_token_t *lex_number(mcc_lexer_t *lex)
                 lex_advance(lex);
             } else if ((lex->current == 'l' || lex->current == 'L') && !has_ll) {
                 if (has_l) {
-                    /* Check for long long (C99) */
-                    if (!lex_has_long_long(lex)) {
-                        mcc_warning(lex->ctx, "long long is a C99 feature");
-                    }
                     has_ll = true;
                     has_l = false;
                 } else {

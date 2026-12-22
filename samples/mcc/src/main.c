@@ -188,7 +188,7 @@ static mcc_ast_node_t *parse_file(mcc_context_t *ctx, const char *filename,
 
 /* Extract Anvil IR from the codegen and write it to `<output>.ir` (or
  * `output.ir` if no -o was given). Called by both compile_file and
- * compile_files — previously this block was copy-pasted. */
+ * compile_files. */
 static void dump_ir_if_requested(mcc_context_t *ctx, mcc_codegen_t *cg)
 {
     if ((!ctx->options.dump_ir && !ctx->options.dump_ir_optimized) || !cg->anvil_mod) return;
