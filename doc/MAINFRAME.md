@@ -57,6 +57,30 @@ in each family implements all of the profile's facilities.
 | S/390 | 4 bytes | 31 | 32 | 16 registers | HFP | 31 / ANY |
 | z/Architecture | 8 bytes | 64 | 64 | 16 registers | HFP / IEEE | 64 / ANY |
 
+A z/Architecture CPU model (`z900` to `z17`) also runs the S/390 target: the
+code is then AMODE 31 in z/Architecture mode, with 32-bit pointers and the
+model's facilities, as z/OS runs AMODE 31 programs on current machines.
+
+The CPU catalogue gives each model its facilities as the Principles of
+Operation (SA22-7832) lists them, checked against LLVM's
+`SystemZProcessors.td` (`llvm-mc -mcpu=X`) where LLVM models them: the
+ESA/390 G1-G4 have the relative-and-immediate, string (`CLST`, `MVST`,
+`SRST`) and compare-and-move-extended (`CLCLE`, `MVCLE`) facilities; the G5
+and G6 add BFP and the HFP extensions (the z900 has the same set); the z990
+long displacements and HFP multiply-add; the z9 extended immediates and DFP;
+the z10 the general-instructions extension and `EXRL`; the z196
+distinct operands, high word, interlocked access 1, load/store on condition,
+population count and the floating-point extension; the zEC12
+miscellaneous extensions, interlocked access 2 and DFP zoned conversion; the
+z13 the vector facility, load/store on condition 2, DFP packed conversion
+and load-and-zero-rightmost-byte; the z14 vector enhancements 1, vector
+packed decimal and miscellaneous extensions 2; the z15 vector enhancements 2,
+the packed-decimal enhancement and miscellaneous extensions 3; the z16 NNPA
+and packed-decimal enhancement 2; the z17 (arch15) vector enhancements 3,
+packed-decimal enhancement 3 and miscellaneous extensions 4. GCC's level
+names (`arch5` for the z900 to `arch15` for the z17) and `zEC12` name the
+same models.
+
 All four have real lowering, legality checking, allocation, spilling and text
 emission. Their validation is materially weaker than the execution coverage for
 x86-64 and AArch64. Atomics, SIMD and native variadic ABI support are not supplied
@@ -137,8 +161,8 @@ Further open items found during source review:
   (base-field zero means no base; see [IBM's register-zero addressing rules](https://www.ibm.com/docs/en/hla-and-tf/1.6.0?topic=instruction-using-general-register-zero)):
   parameter addresses go through R14, dynamic allocation through R1. This is
   checked by assembly substring tests only; execution tests are still missing.
-- Base register: with the relative-branch facility (S/390 G2 and later,
-  `ANVIL_FEATURE_ZARCH_IMMREL`) R12 addresses the function's literal pool
+- Base register: with the relative-and-immediate facility (S/390 G1 and later,
+  APAR PN91458; `ANVIL_FEATURE_ZARCH_IMMREL`) R12 addresses the function's literal pool
   (`LARL R12,name#LIT` on z/Architecture; on S/390 a `BRAS` over an `AL4`
   constant), so a function may be as long as `J`/`BRC` reach (64 KB). On
   S/370 and S/370-XA a function that fits one base register keeps the

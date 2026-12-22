@@ -584,16 +584,14 @@ ppc32 only; 64-bit models on every PowerPC architecture.
 | `power9` | `ANVIL_CPU_PPC64_POWER9` | power8 + POWER9_VEC, ISA300 |
 | `power10`, `power11` | `_PPC64_POWER10`, `_PPC64_POWER11` | power9 without HTM + POWER10_VEC, PREFIXED, PCREL, MMA |
 
-#### IBM Mainframe (z/Architecture)
-- `ANVIL_CPU_ZARCH_Z900` - z900
-- `ANVIL_CPU_ZARCH_Z9` - z9 EC/BC
-- `ANVIL_CPU_ZARCH_Z10` - z10 EC/BC
-- `ANVIL_CPU_ZARCH_Z196` - z196
-- `ANVIL_CPU_ZARCH_ZEC12` - zEC12
-- `ANVIL_CPU_ZARCH_Z13` - z13
-- `ANVIL_CPU_ZARCH_Z14` - z14
-- `ANVIL_CPU_ZARCH_Z15` - z15
-- `ANVIL_CPU_ZARCH_Z16` - z16
+#### IBM Mainframe
+
+`s370`, `s370-xa`, the ESA/390 `g1`-`g6`, and the z/Architecture models
+`z900`, `z990`, `z9`, `z10`, `z196`, `zec12` (also `zEC12`), `z13`, `z14`,
+`z15`, `z16`, `z17` (`ANVIL_CPU_ZARCH_Z900` ... `ANVIL_CPU_ZARCH_Z17`), also
+named by GCC's levels `arch5` (z900) to `arch15` (z17). Their facilities are
+listed in doc/MAINFRAME.md. A z/Architecture model runs the S/390 target in
+AMODE 31.
 
 #### ARM64
 
@@ -694,11 +692,30 @@ The i386 models are `i386`, `i486`, `pentium`, `pentium-mmx`, `pentium-pro`,
 Bits 19 and 20 are reserved for POPCNTB and ISA 3.1.
 
 #### z/Architecture Features
-- `ANVIL_FEATURE_ZARCH_DFP` - Decimal Floating Point
-- `ANVIL_FEATURE_ZARCH_VECTOR` - Vector facility
-- `ANVIL_FEATURE_ZARCH_VECTOR_ENH1` - Vector enhancements 1
-- `ANVIL_FEATURE_ZARCH_VECTOR_ENH2` - Vector enhancements 2
-- `ANVIL_FEATURE_ZARCH_NNPA` - Neural Network Processing Assist
+
+| Feature | Name | Needs | Read by |
+|---|---|---|---|
+| `ANVIL_FEATURE_ZARCH_IMMREL` | `immediate-relative` | | relative branches, `AHI`/`CHI`/`MHI`, the literal-pool base |
+| `ANVIL_FEATURE_ZARCH_BFP` | `bfp` | | the FPR pools, IEEE floating point |
+| `ANVIL_FEATURE_ZARCH_HFP_EXT` | `hfp-extensions` | | HFP conversions (`CDFR`, `CFDR`) |
+| `ANVIL_FEATURE_ZARCH_LONGDISP` | `long-displacement` | | 20-bit displacements |
+| `ANVIL_FEATURE_ZARCH_EIMM` | `extended-immediate` | | 32-bit immediates |
+| `ANVIL_FEATURE_ZARCH_GIE` | `general-instructions-extension` | | storage-immediate moves and compares |
+| `ANVIL_FEATURE_ZARCH_DISTINCT` | `distinct-ops` | | three-operand forms |
+| `ANVIL_FEATURE_ZARCH_LOADSTORE` | `load-store-on-cond` | | `LOCGR` selects |
+| `ANVIL_FEATURE_ZARCH_DFP`, `_HIGHWORD`, `_INTERLOCKED`, `_POPCOUNT`, `_MISCEXT`, `_MISCEXT2`, `_MISCEXT3`, `_NNPA` | `dfp`, `high-word`, `interlocked-access1`, `population-count`, `miscellaneous-extensions(-2, -3)`, `nnp-assist` | | (no reader yet) |
+| `ANVIL_FEATURE_ZARCH_VECTOR` | `vector` | | planned (V1 on SystemZ) |
+| `ANVIL_FEATURE_ZARCH_VECTOR_ENH1`, `_ENH2`, `_ENH3` | `vector-enhancements-1`, `-2`, `-3` | vector, enh. 1, enh. 2 | planned (V1, V14) |
+| `ANVIL_FEATURE_ZARCH_FPEXT` | `fp-extension` | bfp | planned (unsigned conversions `CELFBR`, `CLFDBR`...) |
+| `ANVIL_FEATURE_ZARCH_LOADSTORE2` | `load-store-on-cond-2` | load-store-on-cond | planned (`LOCHI` selects of constants) |
+| `ANVIL_FEATURE_ZARCH_INTERLOCKED2` | `interlocked-access2` | interlocked-access1 | planned (atomics) |
+| `ANVIL_FEATURE_ZARCH_HFPM` | `hfp-multiply-add` | | planned (V9 under HFP) |
+| `ANVIL_FEATURE_ZARCH_EXECUTE_EXT` | `execute-extensions` | | planned (`EXRL` moves of a variable length) |
+| `ANVIL_FEATURE_ZARCH_STRING`, `_CMPMVE` | `string`, `compare-and-move-extended` | | planned (V5 memory and string idioms) |
+| `ANVIL_FEATURE_ZARCH_DFP_ZONED`, `_DFP_PACKED` | `dfp-zoned-conversion`, `dfp-packed-conversion` | dfp | planned (decimal conversions) |
+| `ANVIL_FEATURE_ZARCH_LZRB` | `load-and-zero-rightmost-byte` | | planned (string scans) |
+| `ANVIL_FEATURE_ZARCH_VECTOR_PD`, `_ENH`, `_ENH2`, `_ENH3` | `vector-packed-decimal`, `-enhancement`, `-enhancement-2`, `-enhancement-3` | vector, then each the previous | planned (decimal arithmetic in vector registers) |
+| `ANVIL_FEATURE_ZARCH_MISCEXT4` | `miscellaneous-extensions-4` | | planned (V12 `BDEPG`/`BEXTG`/`CLZG`) |
 
 #### ARM64 Features
 

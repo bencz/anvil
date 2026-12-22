@@ -73,6 +73,7 @@ typedef enum {
     ANVIL_CPU_ZARCH_Z14,             /* z14 */
     ANVIL_CPU_ZARCH_Z15,             /* z15 */
     ANVIL_CPU_ZARCH_Z16,             /* z16 */
+    ANVIL_CPU_ZARCH_Z17,             /* z17 (arch15) */
     
     /* ARM64 models (3000-3499 range) */
     ANVIL_CPU_ARM64_GENERIC = 3000,  /* Generic ARMv8-A */
@@ -249,7 +250,23 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_ZARCH_IMMREL      (1ULL << 16)  /* Relative-and-immediate: AHI/CHI/MHI/LHI, BRC (ESA/390 G1+) */
 #define ANVIL_FEATURE_ZARCH_DISTINCT    (1ULL << 17)  /* Distinct operands: ARK/AHIK/SLLK... (z196) */
 #define ANVIL_FEATURE_ZARCH_LONGDISP    (1ULL << 18)  /* Long displacement: signed 20-bit D(X,B), LY/STY... (z990) */
-/* Room for 45 more z/Arch features (bits 19-63) */
+#define ANVIL_FEATURE_ZARCH_FPEXT       (1ULL << 19)  /* Floating-point extension: CELFBR, CLFDBR... unsigned conversions (z196) */
+#define ANVIL_FEATURE_ZARCH_LOADSTORE2  (1ULL << 20)  /* Load/store on condition 2: LOCHI, LOCGHI, STOCFH (z13) */
+#define ANVIL_FEATURE_ZARCH_INTERLOCKED2 (1ULL << 21) /* Interlocked access 2: NI/OI/XI and NIY... interlocked (zEC12) */
+#define ANVIL_FEATURE_ZARCH_HFPM        (1ULL << 22)  /* HFP multiply-add/subtract: MAER, MADR... (z990) */
+#define ANVIL_FEATURE_ZARCH_EXECUTE_EXT (1ULL << 23)  /* Execute extensions: EXRL (z10) */
+#define ANVIL_FEATURE_ZARCH_STRING      (1ULL << 24)  /* String instructions: CLST, MVST, SRST (ESA/390) */
+#define ANVIL_FEATURE_ZARCH_CMPMVE      (1ULL << 25)  /* Compare and move extended: CLCLE, MVCLE (ESA/390) */
+#define ANVIL_FEATURE_ZARCH_DFP_ZONED   (1ULL << 26)  /* DFP zoned conversion: CDZT, CZDT (zEC12) */
+#define ANVIL_FEATURE_ZARCH_DFP_PACKED  (1ULL << 27)  /* DFP packed conversion: CDPT, CPDT (z13) */
+#define ANVIL_FEATURE_ZARCH_LZRB        (1ULL << 28)  /* Load and zero rightmost byte: LZRG, LLZRGF (z13) */
+#define ANVIL_FEATURE_ZARCH_VECTOR_PD   (1ULL << 29)  /* Vector packed decimal: VAP, VSP, VMP, VDP (z14) */
+#define ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH (1ULL << 30) /* Vector packed decimal enhancement (z15) */
+#define ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH2 (1ULL << 31) /* Vector packed decimal enhancement 2: VSRPR, VUPKZH (z16) */
+#define ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH3 (1ULL << 32) /* Vector packed decimal enhancement 3: VTZ, 128-bit conversions (z17) */
+#define ANVIL_FEATURE_ZARCH_VECTOR_ENH3 (1ULL << 33)  /* Vector enhancements 3: VGEM, 128-bit lanes (z17) */
+#define ANVIL_FEATURE_ZARCH_MISCEXT4    (1ULL << 34)  /* Miscellaneous extensions 4: BDEPG, BEXTG, CLZG (z17) */
+/* Room for 29 more z/Arch features (bits 35-63) */
 
 /* ----------------------------------------------------------------------------
  * ARM64 Features (bits 0-63, ARM64 namespace)

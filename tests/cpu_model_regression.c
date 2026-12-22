@@ -87,6 +87,11 @@ static void test_aliases(void)
         { ANVIL_ARCH_PPC32, "7450", ANVIL_CPU_PPC_G4E },
         { ANVIL_ARCH_PPC32, "603e", ANVIL_CPU_PPC_603 },
         { ANVIL_ARCH_PPC32, "604e", ANVIL_CPU_PPC_604 },
+        { ANVIL_ARCH_ZARCH, "zEC12", ANVIL_CPU_ZARCH_ZEC12 },
+        { ANVIL_ARCH_ZARCH, "zec12", ANVIL_CPU_ZARCH_ZEC12 },
+        { ANVIL_ARCH_ZARCH, "arch5", ANVIL_CPU_ZARCH_Z900 },
+        { ANVIL_ARCH_ZARCH, "arch11", ANVIL_CPU_ZARCH_Z13 },
+        { ANVIL_ARCH_S390, "arch15", ANVIL_CPU_ZARCH_Z17 },
     };
     for (size_t i = 0; i < sizeof aliases / sizeof aliases[0]; i++) {
         anvil_cpu_model_t found = ANVIL_CPU_GENERIC;
@@ -198,6 +203,33 @@ static void test_ppc_sets(void)
               !(power10 & ANVIL_FEATURE_PPC_HTM),
           "power10: prefixed instructions, no transactional memory", NULL);
     check(anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER11) == power10, "power11 = power10", NULL);
+}
+
+/* The Principles of Operation's facilities per machine; LLVM agrees
+ * where it models them (llvm-mc -mcpu=X accepts CELFBR from z196, CDZT
+ * from zEC12, CDPT, LZRG and LOCHI from z13, VAP from z14, VSRPR from
+ * z16, VCVBQ, VGEM and BDEPG from z17). */
+static void test_zarch_sets(void)
+{
+    anvil_cpu_features_t g1 = anvil_cpu_model_features(ANVIL_CPU_S390_G1);
+    check(has(g1, ANVIL_FEATURE_ZARCH_STRING | ANVIL_FEATURE_ZARCH_CMPMVE) && !(g1 & ANVIL_FEATURE_ZARCH_BFP), "ESA/390 G1: string and MVCLE, no BFP", NULL);
+    check(!(anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z900) & ANVIL_FEATURE_ZARCH_HFPM), "z900: no HFP multiply-add", NULL);
+    check(has(anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z990), ANVIL_FEATURE_ZARCH_HFPM | ANVIL_FEATURE_ZARCH_LONGDISP), "z990", NULL);
+    anvil_cpu_features_t z10 = anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z10);
+    check(has(z10, ANVIL_FEATURE_ZARCH_EXECUTE_EXT) && !(z10 & ANVIL_FEATURE_ZARCH_FPEXT), "z10: EXRL, no unsigned BFP conversions", NULL);
+    check(has(anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z196), ANVIL_FEATURE_ZARCH_FPEXT), "z196: unsigned BFP conversions", NULL);
+    anvil_cpu_features_t zec12 = anvil_cpu_model_features(ANVIL_CPU_ZARCH_ZEC12);
+    check(has(zec12, ANVIL_FEATURE_ZARCH_INTERLOCKED2 | ANVIL_FEATURE_ZARCH_DFP_ZONED) && !(zec12 & ANVIL_FEATURE_ZARCH_DFP_PACKED), "zEC12", NULL);
+    anvil_cpu_features_t z13 = anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z13);
+    check(has(z13, ANVIL_FEATURE_ZARCH_LOADSTORE2 | ANVIL_FEATURE_ZARCH_DFP_PACKED | ANVIL_FEATURE_ZARCH_LZRB) && !(z13 & ANVIL_FEATURE_ZARCH_VECTOR_PD),
+          "z13: no vector packed decimal", NULL);
+    check(has(anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z14), ANVIL_FEATURE_ZARCH_VECTOR_PD), "z14", NULL);
+    check(has(anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z15), ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH), "z15", NULL);
+    anvil_cpu_features_t z16 = anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z16);
+    check(has(z16, ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH2 | ANVIL_FEATURE_ZARCH_NNPA) && !(z16 & ANVIL_FEATURE_ZARCH_VECTOR_ENH3), "z16", NULL);
+    check(anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z17) ==
+              (z16 | ANVIL_FEATURE_ZARCH_VECTOR_ENH3 | ANVIL_FEATURE_ZARCH_MISCEXT4 | ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH3),
+          "z17 = z16 + vector enhancements 3, miscellaneous extensions 4, packed decimal enhancement 3", NULL);
 }
 
 static anvil_ctx_t *context(anvil_arch_t arch, anvil_cpu_model_t cpu)
@@ -399,6 +431,25 @@ static void test_ppc_overrides(void)
     }
 }
 
+static void test_zarch_overrides(void)
+{
+    anvil_ctx_t *ctx = context(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13);
+    check(anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH3) == ANVIL_OK &&
+              has(anvil_ctx_get_cpu_features(ctx), ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH2 | ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH | ANVIL_FEATURE_ZARCH_VECTOR_PD),
+          "packed decimal enhancement 3 brings the earlier ones", NULL);
+    anvil_ctx_destroy(ctx);
+    ctx = context(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z17);
+    check(anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_ZARCH_VECTOR) == ANVIL_OK &&
+              !(anvil_ctx_get_cpu_features(ctx) & (ANVIL_FEATURE_ZARCH_VECTOR_ENH1 | ANVIL_FEATURE_ZARCH_VECTOR_ENH3 | ANVIL_FEATURE_ZARCH_VECTOR_PD |
+                                                    ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH3)) &&
+              anvil_ctx_has_feature(ctx, ANVIL_FEATURE_ZARCH_MISCEXT4),
+          "disabling the vector facility removes what builds on it", NULL);
+    anvil_ctx_destroy(ctx);
+    ctx = context(ANVIL_ARCH_S390, ANVIL_CPU_ZARCH_Z17);
+    check(anvil_ctx_get_cpu(ctx) == ANVIL_CPU_ZARCH_Z17, "a z/Architecture model on ESA/390 (AMODE 31)", NULL);
+    anvil_ctx_destroy(ctx);
+}
+
 static void test_x86_tuning(void)
 {
     static const struct {
@@ -439,10 +490,12 @@ int main(void)
     test_x86_sets();
     test_arm64_sets();
     test_ppc_sets();
+    test_zarch_sets();
     test_x86_overrides();
     test_arm64_overrides();
     test_arm64_directives();
     test_ppc_overrides();
+    test_zarch_overrides();
     test_feature_names();
     test_cpu_by_name();
     test_default_cpu_per_abi();
