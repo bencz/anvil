@@ -1821,6 +1821,8 @@ typedef enum {
     PAIR_NEG,          /* -a */
     PAIR_ADD_WORD,     /* a + zext(w) */
     PAIR_SUB_CONSTANT, /* a - 5 */
+    PAIR_ADD_SELECT,   /* a + (c ? zext(w) : 5): no high word either way */
+    PAIR_SUB_SELECT,   /* a - (c ? zext(w) : 5) */
     PAIR_SHAPES
 } pair_shape_t;
 
@@ -1836,12 +1838,16 @@ static void test_wide_carry_chains(void)
         const char *absent;
     } cases[] = {
         {ANVIL_ARCH_X86,
-         {{"\taddl ", "\tadcl %"}, {"\tsubl ", "\tsbbl %"}, {"\tnegl ", "\tadcl $0, %"}, {"\taddl ", "\tadcl $0, %"}, {"\tsubl $5, %", "\tsbbl $0, %"}},
+         {{"\taddl ", "\tadcl %"}, {"\tsubl ", "\tsbbl %"}, {"\tnegl ", "\tadcl $0, %"}, {"\taddl ", "\tadcl $0, %"}, {"\tsubl $5, %", "\tsbbl $0, %"},
+          {"\taddl ", "\tadcl $0, %"}, {"\tsubl ", "\tsbbl $0, %"}},
          "\tset"},
         {ANVIL_ARCH_PPC32,
-         {{"\taddc ", "\tadde "}, {"\tsubfc ", "\tsubfe "}, {"\tsubfic ", "\tsubfze "}, {"\taddc ", "\taddze "}, {"\taddic ", "\taddme "}},
+         {{"\taddc ", "\tadde "}, {"\tsubfc ", "\tsubfe "}, {"\tsubfic ", "\tsubfze "}, {"\taddc ", "\taddze "}, {"\taddic ", "\taddme "},
+          {"\taddc ", "\taddze "}, {"\tsubfc ", "\taddme "}},
          "\tmfcr"},
-        {ANVIL_ARCH_S390, {{" ALR ", " CLR "}, {" SLR ", " CLR "}, {" SLR ", " CL"}, {" ALR ", " CLR "}, {" SLR ", " CL"}}, " ALCR "},
+        {ANVIL_ARCH_S390,
+         {{" ALR ", " CLR "}, {" SLR ", " CLR "}, {" SLR ", " CL"}, {" ALR ", " CLR "}, {" SLR ", " CL"}, {" ALR ", " CLR "}, {" SLR ", " CLR "}},
+         " ALCR "},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         for (int shape = 0; shape < PAIR_SHAPES; shape++) {
@@ -1849,8 +1855,9 @@ static void test_wide_carry_chains(void)
             anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
             anvil_module_t *module = anvil_module_create(ctx, "PAIRS");
             anvil_type_t *u64 = anvil_type_u64(ctx), *u32 = anvil_type_u32(ctx);
-            anvil_type_t *params[] = {u64, shape == PAIR_ADD_WORD ? u32 : u64};
-            anvil_func_t *func = anvil_func_create(module, "PAIR", anvil_type_func(ctx, u64, params, 2, false), ANVIL_LINK_EXTERNAL);
+            bool word = shape == PAIR_ADD_WORD || shape == PAIR_ADD_SELECT || shape == PAIR_SUB_SELECT;
+            anvil_type_t *params[] = {u64, word ? u32 : u64, u32};
+            anvil_func_t *func = anvil_func_create(module, "PAIR", anvil_type_func(ctx, u64, params, 3, false), ANVIL_LINK_EXTERNAL);
             anvil_set_insert_point(ctx, func->entry);
             anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1), *result = NULL;
             switch ((pair_shape_t)shape) {
@@ -1866,6 +1873,13 @@ static void test_wide_carry_chains(void)
             case PAIR_ADD_WORD:
                 result = anvil_build_add(ctx, a, anvil_build_zext(ctx, b, u64, "word"), "sum");
                 break;
+            case PAIR_ADD_SELECT:
+            case PAIR_SUB_SELECT: {
+                anvil_value_t *taken = anvil_build_cmp_ne(ctx, anvil_func_get_param(func, 2), anvil_const_u32(ctx, 0), "taken");
+                anvil_value_t *chosen = anvil_build_select(ctx, taken, anvil_build_zext(ctx, b, u64, "word"), anvil_const_u64(ctx, 5), "chosen");
+                result = shape == PAIR_ADD_SELECT ? anvil_build_add(ctx, a, chosen, "sum") : anvil_build_sub(ctx, a, chosen, "difference");
+                break;
+            }
             default:
                 result = anvil_build_sub(ctx, a, anvil_const_u64(ctx, 5), "difference");
                 break;
@@ -2127,6 +2141,38 @@ static void test_carry_constant_forms(void)
         bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].forms[0]) &&
                      strstr(assembly, cases[c].forms[1]) && !strstr(assembly, cases[c].absent);
         CHECK(valid, cases[c].what);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* z/Architecture x - (*p u< b) - y and x + (*p u< b) + y: the load stays
+ * a load, so the step reads the borrow (carry) of its own subtract
+ * (compare) instead of a compare from storage. */
+static void test_systemz_carry_step_keeps_its_load(void)
+{
+    for (int subtract = 0; subtract < 2; subtract++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "LOADSTEP");
+        anvil_type_t *u64 = anvil_type_u64(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, u64), u64, u64, u64};
+        anvil_func_t *func = anvil_func_create(module, "LOADSTEP", anvil_type_func(ctx, u64, params, 4, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_build_load(ctx, u64, anvil_func_get_param(func, 0), "a");
+        anvil_value_t *b = anvil_func_get_param(func, 1), *x = anvil_func_get_param(func, 2), *y = anvil_func_get_param(func, 3);
+        anvil_value_t *carry = anvil_build_zext(ctx, anvil_build_cmp_ult(ctx, a, b, "below"), u64, "carry");
+        anvil_value_t *high = subtract ? anvil_build_sub(ctx, anvil_build_sub(ctx, x, carry, "partial"), y, "high")
+                                       : anvil_build_add(ctx, anvil_build_add(ctx, x, carry, "partial"), y, "high");
+        anvil_build_ret(ctx, high);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, subtract ? " SLBGR " : " ALCGR ") &&
+                     !strstr(assembly, " CLG ");
+        CHECK(valid, subtract ? "z/Architecture: x - (*p u< b) - y keeps the load for SLBGR" : "z/Architecture: x + (*p u< b) + y keeps the load for ALCGR");
         if (!valid && assembly)
             fprintf(stderr, "%s\n", assembly);
         free(assembly);
@@ -2868,6 +2914,7 @@ int main(void)
     test_negation_carry_chains();
     test_carry_steps();
     test_carry_constant_forms();
+    test_systemz_carry_step_keeps_its_load();
     test_systemz_widened_operands();
     test_carry_chain_exclusions();
     test_wide_carry_allocation_failures();

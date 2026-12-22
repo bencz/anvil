@@ -196,9 +196,10 @@ a loaded word or doubleword with a register reads it from storage as well
 (`C`/`CL`/`CG`/`CLG`, `CY`/`CLY`; `anvil_mir_isel_compare_reads`, the rule x86
 uses): the register is the first operand, so a load on the left swaps the
 condition (`anvil_mir_isel_swapped_compare`). A compare with a constant keeps its
-immediate forms, and one whose carry an add reads keeps its registers. On
-z/Architecture `x + (a u< b) + y` and `x + (a u> b) + y` add the carry a
-logical compare leaves (condition code 2, its leftmost bit, when the first
+immediate forms, and one whose carry an add or subtract reads
+(`anvil_mir_isel_carry_step`) keeps its registers. On z/Architecture
+`x + (a u< b) + y` and `x + (a u> b) + y` add the carry a logical compare
+leaves (condition code 2, its leftmost bit, when the first
 operand is the higher): `CLR`/`CLGR` then `ALCR`/`ALCGR` of y, or of R0
 loaded with `LHI R0,0` (no y), new in z/Architecture (marked N3: added to
 ESA/390 later); `x - (a u< b) - y` subtracts the borrow of a logical
