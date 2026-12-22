@@ -558,20 +558,31 @@ Gets the features for a specific CPU model (without context overrides).
 
 ### Supported CPU Models
 
-#### PowerPC 32-bit
-- `ANVIL_CPU_PPC_G3` - PowerPC 750 (G3)
-- `ANVIL_CPU_PPC_G4` - PowerPC 7400/7450 (G4) with AltiVec
-- `ANVIL_CPU_PPC_G4E` - PowerPC 7450 (G4e) with AltiVec
+#### PowerPC
 
-#### PowerPC 64-bit
-- `ANVIL_CPU_PPC64_970` - PowerPC 970 (G5)
-- `ANVIL_CPU_PPC64_POWER4` - IBM POWER4
-- `ANVIL_CPU_PPC64_POWER5` - IBM POWER5
-- `ANVIL_CPU_PPC64_POWER6` - IBM POWER6
-- `ANVIL_CPU_PPC64_POWER7` - IBM POWER7
-- `ANVIL_CPU_PPC64_POWER8` - IBM POWER8
-- `ANVIL_CPU_PPC64_POWER9` - IBM POWER9
-- `ANVIL_CPU_PPC64_POWER10` - IBM POWER10
+Feature sets follow clang 23 (`-mcpu=X -E -dM`), GCC's `rs6000-cpus.def`
+and LLVM's `PPC.td`; e6500 and 476FP are GCC's only. LLVM gives the 440
+`isel`, which the 440 core lacks (GCC does not). 32-bit models run on
+ppc32 only; 64-bit models on every PowerPC architecture.
+
+| Name | Enum | Features |
+|---|---|---|
+| `601` | `ANVIL_CPU_PPC_601` | none (no time base, no graphics group) |
+| `603` (`603e`), `604` (`604e`), `g3` (`750`) | `_PPC_603`, `_PPC_604`, `_PPC_G3` | GFXOPT, MFTB |
+| `g4` (`7400`), `g4e` (`7450`) | `_PPC_G4` (7400/7410), `_PPC_G4E` (7450/7455/7447/7448) | + ALTIVEC |
+| `440fp` | `ANVIL_CPU_PPC_440FP` | MFTB (no fsqrt, no isel) |
+| `476fp` | `ANVIL_CPU_PPC_476FP` | GFXOPT, MFTB, MFOCRF, FPRND, CMPB |
+| `e500mc` | `ANVIL_CPU_PPC_E500MC` | GFXOPT, MFTB, ISEL |
+| `e5500` | `ANVIL_CPU_PPC64_E5500` | 64BIT, GFXOPT, MFTB, ISEL, MFOCRF |
+| `e6500` | `ANVIL_CPU_PPC64_E6500` | e5500 + ALTIVEC |
+| `power4`, `power4+`, `power5` | `_PPC64_POWER4` ... | 64BIT, FSQRT, GFXOPT, MFTB, MFOCRF |
+| `970`, `970fx`, `970mp` | `_PPC64_970` ... | power4 + ALTIVEC |
+| `power5+` | `ANVIL_CPU_PPC64_POWER5P` | power4 + FPRND |
+| `power6` | `ANVIL_CPU_PPC64_POWER6` | power5+ + ALTIVEC, CMPB, DFP, FCPSGN, LFIWAX |
+| `power7` | `ANVIL_CPU_PPC64_POWER7` | power6 + VSX, FPCVT, POPCNTD, ISEL, LDBRX |
+| `power8` | `ANVIL_CPU_PPC64_POWER8` | power7 + POWER8_VEC, DIRECT_MOVE, PARTWORD_ATOMICS, HTM |
+| `power9` | `ANVIL_CPU_PPC64_POWER9` | power8 + POWER9_VEC, ISA300 |
+| `power10`, `power11` | `_PPC64_POWER10`, `_PPC64_POWER11` | power9 without HTM + POWER10_VEC, PREFIXED, PCREL, MMA |
 
 #### IBM Mainframe (z/Architecture)
 - `ANVIL_CPU_ZARCH_Z900` - z900
@@ -657,13 +668,30 @@ The i386 models are `i386`, `i486`, `pentium`, `pentium-mmx`, `pentium-pro`,
 ### CPU Feature Flags
 
 #### PowerPC Features
-- `ANVIL_FEATURE_PPC_ALTIVEC` - AltiVec/VMX SIMD
-- `ANVIL_FEATURE_PPC_VSX` - VSX (Vector-Scalar)
-- `ANVIL_FEATURE_PPC_DFP` - Decimal Floating Point
-- `ANVIL_FEATURE_PPC_POPCNTD` - popcntd instruction
-- `ANVIL_FEATURE_PPC_HTM` - Hardware Transactional Memory
-- `ANVIL_FEATURE_PPC_MMA` - Matrix-Multiply Assist (POWER10)
-- `ANVIL_FEATURE_PPC_PCREL` - PC-relative addressing (POWER10)
+
+| Feature | Name | Needs | Read by |
+|---|---|---|---|
+| `ANVIL_FEATURE_PPC_64BIT` | `64bit` | | `fcfid`/`fctidz` (`ppc_emit.c`) |
+| `ANVIL_FEATURE_PPC_FPCVT` | `fpcvt` | | `fcfids`/`fcfidu`/`fctiwuz`/`fctiduz` |
+| `ANVIL_FEATURE_PPC_FSQRT` | `fsqrt` | | `fsqrt(s)` (`ppc_vector.c`) |
+| `ANVIL_FEATURE_PPC_ISEL` | `isel` | | `isel` selects |
+| `ANVIL_FEATURE_PPC_ISA300` | `isa-v30-instructions` | | `maddld` |
+| `ANVIL_FEATURE_PPC_ALTIVEC` | `altivec` | | vector lowering |
+| `ANVIL_FEATURE_PPC_VSX` | `vsx` | altivec | vector lowering |
+| `ANVIL_FEATURE_PPC_POWER8_VEC` | `power8-vector` | vsx | vector lowering, BCD sums |
+| `ANVIL_FEATURE_PPC_POWER9_VEC` | `power9-vector` | power8-vector | zoned BCD, BCD conversions |
+| `ANVIL_FEATURE_PPC_DIRECT_MOVE` | `direct-move` | vsx | GPR splats and reductions into a GPR (`mtvsrd`/`mfvsrd`), BCD operands |
+| `ANVIL_FEATURE_PPC_POWER10_VEC` | `power10-vector` | power9-vector | planned (V14) |
+| `ANVIL_FEATURE_PPC_GFXOPT` | `gfxopt` | | planned (`fsel` selects, `stfiwx` conversions) |
+| `ANVIL_FEATURE_PPC_MFOCRF` | `mfocrf` | | planned (one-field condition register moves) |
+| `ANVIL_FEATURE_PPC_LFIWAX` | `lfiwax` | | planned (word to FP conversions without a store-and-load of the sign) |
+| `ANVIL_FEATURE_PPC_PARTWORD_ATOMICS` | `partword-atomics` | | planned (byte/halfword atomics without the masked word loop) |
+| `ANVIL_FEATURE_PPC_PREFIXED` | `prefixed` | | planned (34-bit displacements and constants) |
+| `ANVIL_FEATURE_PPC_MFTB`, `_FPRND`, `_CMPB`, `_POPCNTD`, `_LDBRX`, `_FCPSGN`, `_DFP`, `_HTM` | `mftb`, `fprnd`, `cmpb`, `popcntd`, `ldbrx`, `fcpsgn`, `dfp`, `htm` | | (no reader yet) |
+| `ANVIL_FEATURE_PPC_MMA` | `mma` | power10-vector | not used yet |
+| `ANVIL_FEATURE_PPC_PCREL` | `pcrel` | prefixed | not used yet (PC-relative addressing) |
+
+Bits 19 and 20 are reserved for POPCNTB and ISA 3.1.
 
 #### z/Architecture Features
 - `ANVIL_FEATURE_ZARCH_DFP` - Decimal Floating Point

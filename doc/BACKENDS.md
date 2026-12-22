@@ -36,7 +36,7 @@ order), the CPU model what the *implementation* adds.  Examples:
 | PowerPC `maddld` (a product added in one instruction) | `ANVIL_FEATURE_PPC_ISA300` (POWER9+) | `mullw`/`mulld` + `add` |
 | i386 floating point in SSE2 registers (`asm/gas32_sse2.c`) | `ANVIL_FEATURE_X86_SSE2` (Pentium 4+) | x87 FPU (`asm/gas32_x87.c`): FPR assignments become frame home slots, `fld`/op/`fstp` per instruction |
 | i386 x87 compare with `fucomip` | `ANVIL_FEATURE_X86_CMOV` (P6 family) | `fucompp` + `fnstsw %ax` + `sahf` |
-| PowerPC decimal sums, differences and comparisons of packed operands (`bcdadd.`, `bcdsub.`; `ppc_decimal.c`) | `ANVIL_FEATURE_PPC_POWER8_VEC` (POWER8+), 64-bit registers (ppc64, ppc64le) | the run-time routines (`runtime/anvil_decimal.c`) |
+| PowerPC decimal sums, differences and comparisons of packed operands (`bcdadd.`, `bcdsub.`; `ppc_decimal.c`) | `ANVIL_FEATURE_PPC_POWER8_VEC` and `ANVIL_FEATURE_PPC_DIRECT_MOVE` (POWER8+), 64-bit registers (ppc64, ppc64le) | the run-time routines (`runtime/anvil_decimal.c`) |
 | PowerPC zoned decimals (IBM and ASCII) and conversions with integers (`bcdcfz.`, `bcdctz.`, `bcdcfsq.`, `bcdctsq.`) | `ANVIL_FEATURE_PPC_POWER9_VEC` (POWER9+) | the run-time routines |
 | SystemZ IEEE (BFP) arithmetic and constants | `ANVIL_FEATURE_ZARCH_BFP` (S/390 G5+, every z) | HFP only; IEEE formats are rejected |
 | SystemZ HFP <-> fixed conversions (`CDFR`, `CFDR`...) | `ANVIL_FEATURE_ZARCH_HFP_EXT` (G5+) | classic unnormalized-add sequence (S/370, G1-G4) |
@@ -89,7 +89,15 @@ that reads AVX-512 VL may rely on AVX2. Performance facts of a model that
 are not instruction sets live in the backend, keyed by model: x86's
 `backend/x86/x86_tuning.c` gives the preferred integer and floating-point
 vector widths (never wider than the features allow) and whether PDEP/PEXT
-are microcoded.
+are microcoded; PowerPC's `ppc_codegen.c` lists the cores whose multiply is
+slower than a shift and a subtract (POWER8 and later), whatever their vector
+features.
+
+The PowerPC catalogue covers the classic cores (601, 603, 604, 750, 7400,
+7450), the 970 and POWER4 to Power11, and the Book E cores with a classic
+FPU (440FP, 476FP, e500mc, e5500, e6500). The e500v1/e500v2 cores (MPC85xx)
+are not modeled: their floating point is the SPE's, in the general
+registers, an ISA no ANVIL backend emits.
 
 **Instruction selection facts.** `src/backend/common/mir_isel.c` gives every
 MachineIR printer the same facts: which GPR vregs hold a known constant (their
@@ -602,7 +610,7 @@ reaches every access; a base other addresses share stays one register.
 Where the CPU runs a shift and a subtract sooner than a multiply
 (`anvil_backend_ops_t.shift_subtract_multiplies`, through
 `anvil_ctx_shift_subtract_multiplies`: every x86 core, whose `imul` takes
-three cycles or more; ARM64; POWER8 and later, while earlier PowerPC keeps
+three cycles or more; ARM64; the POWER8 to Power11 cores, while earlier PowerPC keeps
 `mulli` and SystemZ `MHI`), x * (2^k - 1) with k >= 3 becomes (x << k) - x,
 and a product read only by an add of a value c that is neither a constant
 nor a PHI becomes (c - x) + (x << k): x reaches the sum in two steps, not

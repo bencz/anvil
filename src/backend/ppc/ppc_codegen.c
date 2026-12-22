@@ -196,12 +196,26 @@ bool anvil_ppc_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *ty
     return desc && anvil_atomic_type_valid(type) && type->size <= desc->word_size;
 }
 
-/* POWER8 and later cores (those with its vector facility) multiply in four
- * or more cycles and shift or subtract in one or two; earlier cores keep
- * mulli. */
+/* The cores that multiply in four or more cycles and shift or subtract in
+ * one or two (POWER8 and later, IBM's POWER8/9 user manuals); earlier cores
+ * keep mulli.  A tuning fact of the core, not of its instruction set. */
+static const anvil_cpu_model_t ppc_slow_multiply_cores[] = {
+    ANVIL_CPU_PPC64_POWER8,
+    ANVIL_CPU_PPC64_POWER9,
+    ANVIL_CPU_PPC64_POWER10,
+    ANVIL_CPU_PPC64_POWER11,
+};
+
 bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be)
 {
-    return be && (anvil_ctx_get_cpu_features(be->ctx) & ANVIL_FEATURE_PPC_POWER8_VEC) != 0;
+    if (!be)
+        return false;
+    anvil_cpu_model_t model = anvil_ctx_get_cpu(be->ctx);
+    for (size_t i = 0; i < sizeof ppc_slow_multiply_cores / sizeof ppc_slow_multiply_cores[0]; i++) {
+        if (ppc_slow_multiply_cores[i] == model)
+            return true;
+    }
+    return false;
 }
 
 /* An operand wider than the registers compares in two word compares. */

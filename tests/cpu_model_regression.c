@@ -82,6 +82,11 @@ static void test_aliases(void)
         { ANVIL_ARCH_X86_64, "znver1", ANVIL_CPU_X86_64_ZEN },
         { ANVIL_ARCH_X86_64, "znver4", ANVIL_CPU_X86_64_ZEN4 },
         { ANVIL_ARCH_X86, "znver5", ANVIL_CPU_X86_64_ZEN5 },
+        { ANVIL_ARCH_PPC32, "750", ANVIL_CPU_PPC_G3 },
+        { ANVIL_ARCH_PPC32, "7400", ANVIL_CPU_PPC_G4 },
+        { ANVIL_ARCH_PPC32, "7450", ANVIL_CPU_PPC_G4E },
+        { ANVIL_ARCH_PPC32, "603e", ANVIL_CPU_PPC_603 },
+        { ANVIL_ARCH_PPC32, "604e", ANVIL_CPU_PPC_604 },
     };
     for (size_t i = 0; i < sizeof aliases / sizeof aliases[0]; i++) {
         anvil_cpu_model_t found = ANVIL_CPU_GENERIC;
@@ -169,6 +174,30 @@ static void test_arm64_sets(void)
     check(v8_1 == (ANVIL_FEATURE_ARM64_NEON | ANVIL_FEATURE_ARM64_CRC32 | ANVIL_FEATURE_ARM64_ATOMICS | ANVIL_FEATURE_ARM64_RDM), "armv8.1-a", NULL);
     check(!(anvil_cpu_model_features(ANVIL_CPU_ARM64_V9_6A) & (ANVIL_FEATURE_ARM64_AES | ANVIL_FEATURE_ARM64_SHA256)), "levels carry no cryptography", NULL);
     check(has(anvil_cpu_model_features(ANVIL_CPU_ARM64_V9_4A), ANVIL_FEATURE_ARM64_SVE2P1 | ANVIL_FEATURE_ARM64_CSSC | ANVIL_FEATURE_ARM64_MOPS), "armv9.4-a", NULL);
+}
+
+/* clang 23 -mcpu=X -E -dM, GCC's rs6000-cpus.def and LLVM's PPC.td. */
+static void test_ppc_sets(void)
+{
+    check(anvil_cpu_model_features(ANVIL_CPU_PPC_601) == 0, "601: no time base, no graphics group", NULL);
+    anvil_cpu_features_t g4 = anvil_cpu_model_features(ANVIL_CPU_PPC_G4);
+    check(g4 == (ANVIL_FEATURE_PPC_GFXOPT | ANVIL_FEATURE_PPC_MFTB | ANVIL_FEATURE_PPC_ALTIVEC) && anvil_cpu_model_features(ANVIL_CPU_PPC_G4E) == g4,
+          "7400/7450: graphics group, time base, AltiVec, no fsqrt", NULL);
+    check(anvil_cpu_model_features(ANVIL_CPU_PPC_440FP) == ANVIL_FEATURE_PPC_MFTB, "440fp: no fsqrt, no isel", NULL);
+    check(has(anvil_cpu_model_features(ANVIL_CPU_PPC_476FP), ANVIL_FEATURE_PPC_MFOCRF | ANVIL_FEATURE_PPC_FPRND | ANVIL_FEATURE_PPC_CMPB), "476fp", NULL);
+    anvil_cpu_features_t e6500 = anvil_cpu_model_features(ANVIL_CPU_PPC64_E6500);
+    check(has(e6500, ANVIL_FEATURE_PPC_64BIT | ANVIL_FEATURE_PPC_ISEL | ANVIL_FEATURE_PPC_ALTIVEC) && !(e6500 & (ANVIL_FEATURE_PPC_VSX | ANVIL_FEATURE_PPC_FSQRT)),
+          "e6500: AltiVec without VSX", NULL);
+    anvil_cpu_features_t power6 = anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER6);
+    check(has(power6, ANVIL_FEATURE_PPC_FCPSGN | ANVIL_FEATURE_PPC_LFIWAX | ANVIL_FEATURE_PPC_MFOCRF) && !(power6 & ANVIL_FEATURE_PPC_VSX), "power6", NULL);
+    check(has(anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER8), ANVIL_FEATURE_PPC_DIRECT_MOVE | ANVIL_FEATURE_PPC_PARTWORD_ATOMICS | ANVIL_FEATURE_PPC_HTM),
+          "power8", NULL);
+    check(has(anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER9), ANVIL_FEATURE_PPC_HTM), "power9 keeps transactional memory", NULL);
+    anvil_cpu_features_t power10 = anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER10);
+    check(has(power10, ANVIL_FEATURE_PPC_PREFIXED | ANVIL_FEATURE_PPC_PCREL | ANVIL_FEATURE_PPC_POWER10_VEC | ANVIL_FEATURE_PPC_MMA) &&
+              !(power10 & ANVIL_FEATURE_PPC_HTM),
+          "power10: prefixed instructions, no transactional memory", NULL);
+    check(anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER11) == power10, "power11 = power10", NULL);
 }
 
 static anvil_ctx_t *context(anvil_arch_t arch, anvil_cpu_model_t cpu)
@@ -336,6 +365,40 @@ static void test_arm64_directives(void)
     }
 }
 
+/* PowerPC: the dependencies, the direct-move reader (a GPR splats into a
+ * vector register with mtvsrd) and the multiply tuning, which follows the
+ * core, not its vector facility. */
+static void test_ppc_overrides(void)
+{
+    anvil_ctx_t *ctx = context(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9);
+    check(anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_PPC_PCREL) == ANVIL_OK && anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_PREFIXED),
+          "pc-relative addressing brings prefixed instructions", NULL);
+    check(anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_PPC_VSX) == ANVIL_OK &&
+              !(anvil_ctx_get_cpu_features(ctx) & (ANVIL_FEATURE_PPC_DIRECT_MOVE | ANVIL_FEATURE_PPC_POWER8_VEC | ANVIL_FEATURE_PPC_POWER9_VEC)) &&
+              anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_ALTIVEC),
+          "disabling VSX removes direct moves and the POWER8/9 vector facilities, keeps AltiVec", NULL);
+    anvil_ctx_destroy(ctx);
+
+    ctx = context(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8);
+    anvil_type_t *words = anvil_type_vector(ctx, anvil_type_i32(ctx), 4);
+    check(anvil_vector_operation_cost(ctx, ANVIL_OP_SPLAT, words) != 0, "power8 splats a GPR", NULL);
+    check(anvil_vector_operation_cost(ctx, ANVIL_OP_REDUCE_ADD, words) != 0, "power8 reduces into a GPR", NULL);
+    check(anvil_ctx_shift_subtract_multiplies(ctx), "power8 multiplies by shifts and subtractions", NULL);
+    check(anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_PPC_DIRECT_MOVE) == ANVIL_OK, "disable direct moves", NULL);
+    check(anvil_vector_operation_cost(ctx, ANVIL_OP_SPLAT, words) == 0, "no GPR splat without direct moves", NULL);
+    check(anvil_vector_operation_cost(ctx, ANVIL_OP_REDUCE_ADD, words) == 0, "no reduction into a GPR without direct moves", NULL);
+    check(anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_PPC_POWER8_VEC) == ANVIL_OK && anvil_ctx_shift_subtract_multiplies(ctx),
+          "the multiply tuning is the core's", NULL);
+    anvil_ctx_destroy(ctx);
+
+    static const anvil_cpu_model_t mulli_cores[] = { ANVIL_CPU_PPC64_970, ANVIL_CPU_PPC64_POWER7, ANVIL_CPU_PPC64_E6500 };
+    for (size_t i = 0; i < sizeof mulli_cores / sizeof mulli_cores[0]; i++) {
+        ctx = context(ANVIL_ARCH_PPC64, mulli_cores[i]);
+        check(!anvil_ctx_shift_subtract_multiplies(ctx), "an earlier core keeps mulli", anvil_cpu_model_name(mulli_cores[i]));
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 static void test_x86_tuning(void)
 {
     static const struct {
@@ -375,9 +438,11 @@ int main(void)
     test_aliases();
     test_x86_sets();
     test_arm64_sets();
+    test_ppc_sets();
     test_x86_overrides();
     test_arm64_overrides();
     test_arm64_directives();
+    test_ppc_overrides();
     test_feature_names();
     test_cpu_by_name();
     test_default_cpu_per_abi();

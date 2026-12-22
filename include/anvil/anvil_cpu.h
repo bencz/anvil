@@ -28,8 +28,14 @@ typedef enum {
     
     /* PowerPC 32-bit models (600-999 range) */
     ANVIL_CPU_PPC_G3 = 600,          /* PowerPC 750 (G3) */
-    ANVIL_CPU_PPC_G4,                /* PowerPC 7400/7450 (G4) */
-    ANVIL_CPU_PPC_G4E,               /* PowerPC 7450 (G4e) with AltiVec */
+    ANVIL_CPU_PPC_G4,                /* PowerPC 7400/7410 (G4) */
+    ANVIL_CPU_PPC_G4E,               /* PowerPC 7450/7455/7447/7448 (G4e) */
+    ANVIL_CPU_PPC_601,               /* PowerPC 601 */
+    ANVIL_CPU_PPC_603,               /* PowerPC 603/603e */
+    ANVIL_CPU_PPC_604,               /* PowerPC 604/604e */
+    ANVIL_CPU_PPC_E500MC,            /* Freescale e500mc (Book E, classic FPU) */
+    ANVIL_CPU_PPC_440FP,             /* IBM PowerPC 440 with its FPU */
+    ANVIL_CPU_PPC_476FP,             /* IBM PowerPC 476 with its FPU */
     
     /* PowerPC 64-bit models (1000-1499 range) */
     ANVIL_CPU_PPC64_970 = 1000,      /* PowerPC 970 (G5) */
@@ -44,6 +50,9 @@ typedef enum {
     ANVIL_CPU_PPC64_POWER8,          /* IBM POWER8 */
     ANVIL_CPU_PPC64_POWER9,          /* IBM POWER9 */
     ANVIL_CPU_PPC64_POWER10,         /* IBM POWER10 */
+    ANVIL_CPU_PPC64_POWER11,         /* IBM Power11 */
+    ANVIL_CPU_PPC64_E5500,           /* Freescale e5500 */
+    ANVIL_CPU_PPC64_E6500,           /* Freescale e6500 (AltiVec) */
     
     /* IBM Mainframe models (2000-2499 range) */
     ANVIL_CPU_S370_BASE = 2000,      /* S/370 base */
@@ -208,6 +217,14 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_PPC_FPCVT         (1ULL << 16)  /* ISA 2.06 fcfids/fcfidu(s), fctiwuz/fctiduz */
 #define ANVIL_FEATURE_PPC_FSQRT         (1ULL << 17)  /* optional fsqrt/fsqrts (970, POWER3 and later) */
 #define ANVIL_FEATURE_PPC_ISA300        (1ULL << 18)  /* ISA 3.0 fixed point: maddld (POWER9 and later) */
+/* Bits 19-20 are reserved for POPCNTB and ISA310. */
+#define ANVIL_FEATURE_PPC_GFXOPT        (1ULL << 21)  /* graphics group: fsel, fres, frsqrte, stfiwx */
+#define ANVIL_FEATURE_PPC_MFOCRF        (1ULL << 22)  /* one-field mfocrf/mtocrf */
+#define ANVIL_FEATURE_PPC_LFIWAX        (1ULL << 23)  /* lfiwax (ISA 2.05) */
+#define ANVIL_FEATURE_PPC_DIRECT_MOVE   (1ULL << 24)  /* GPR-VSR moves: mtvsrd, mfvsrd (ISA 2.07) */
+#define ANVIL_FEATURE_PPC_PARTWORD_ATOMICS (1ULL << 25) /* lbarx/lharx, stbcx./sthcx. (ISA 2.07) */
+#define ANVIL_FEATURE_PPC_PREFIXED      (1ULL << 26)  /* prefixed instructions: pld, paddi (ISA 3.1) */
+#define ANVIL_FEATURE_PPC_POWER10_VEC   (1ULL << 27)  /* ISA 3.1 vector instructions */
 /* Room for 46 more PPC features (bits 18-63) */
 
 /* ----------------------------------------------------------------------------

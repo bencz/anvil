@@ -2,7 +2,8 @@
  * arithmetic"): ANVIL_MIR_OP_DECIMAL, which the lowering puts in place of a
  * decimal run-time routine's call when the CPU's instructions take its
  * operands (ppc_decimal_inline).  ISA 2.07 (POWER8,
- * ANVIL_FEATURE_PPC_POWER8_VEC) adds and subtracts signed packed decimals
+ * ANVIL_FEATURE_PPC_POWER8_VEC, with ANVIL_FEATURE_PPC_DIRECT_MOVE to bring
+ * the operands in) adds and subtracts signed packed decimals
  * of 31 digits in vector registers (bcdadd., bcdsub., which also compares
  * through CR6); ISA 3.0 (POWER9, ANVIL_FEATURE_PPC_POWER9_VEC) converts
  * zoned decimals of 16 digits, IBM's and ASCII's (bcdcfz., bcdctz.), and
@@ -86,7 +87,8 @@ static bool field_operand(anvil_decimal_operand_t operand, bool isa300)
 
 bool ppc_decimal_inline(anvil_decimal_routine_t routine, const anvil_decimal_operand_t *operands, anvil_cpu_features_t features, bool word64)
 {
-    bool isa207 = word64 && (features & ANVIL_FEATURE_PPC_POWER8_VEC);
+    const anvil_cpu_features_t isa207_features = ANVIL_FEATURE_PPC_POWER8_VEC | ANVIL_FEATURE_PPC_DIRECT_MOVE;
+    bool isa207 = word64 && (features & isa207_features) == isa207_features;
     bool isa300 = isa207 && (features & ANVIL_FEATURE_PPC_POWER9_VEC);
     switch (routine) {
     case ANVIL_DECIMAL_ADD:

@@ -10,6 +10,9 @@
 #define VSX ANVIL_FEATURE_PPC_VSX
 #define FSQRT ANVIL_FEATURE_PPC_FSQRT
 #define P8 (ANVIL_FEATURE_PPC_VSX | ANVIL_FEATURE_PPC_POWER8_VEC)
+/* A general register crosses to or from a vector register (mtvsrd,
+ * mfvsrd). */
+#define P8_MOVE (P8 | ANVIL_FEATURE_PPC_DIRECT_MOVE)
 #define L ANVIL_VECTOR_SHAPE_LANES
 #define INT ANVIL_VECTOR_LANES_INT
 #define FP ANVIL_VECTOR_LANES_FP
@@ -51,9 +54,9 @@ const anvil_vector_isa_t ppc_vector_isa[] = {
      * format; a GPR moves in directly (POWER8) and splats from v0. */
     {ANVIL_OP_SPLAT, 32, FP, L, VSX, 2, "xxspltw", V128},
     {ANVIL_OP_SPLAT, 64, FP, L, VSX, 1, "xxpermdi", V128},
-    {ANVIL_OP_SPLAT, 8, INT, L, P8, 2, "vspltb", V128},
-    {ANVIL_OP_SPLAT, 16, INT, L, P8, 2, "vsplth", V128},
-    {ANVIL_OP_SPLAT, 32, INT, L, P8, 2, "xxspltw", V128},
+    {ANVIL_OP_SPLAT, 8, INT, L, P8_MOVE, 2, "vspltb", V128},
+    {ANVIL_OP_SPLAT, 16, INT, L, P8_MOVE, 2, "vsplth", V128},
+    {ANVIL_OP_SPLAT, 32, INT, L, P8_MOVE, 2, "xxspltw", V128},
 
     {ANVIL_OP_ADD, 8, INT, L, VSX, 1, "vaddubm", V128},
     {ANVIL_OP_ADD, 16, INT, L, VSX, 1, "vadduhm", V128},
@@ -154,42 +157,42 @@ const anvil_vector_isa_t ppc_vector_isa[] = {
 
     /* 64-bit mode only: these work on whole doubleword general registers
      * (a 32-bit ABI keeps only their low words).  ppc32 stops before. */
-    {ANVIL_OP_SPLAT, 64, INT, L, P8, 2, "xxpermdi", V128},
+    {ANVIL_OP_SPLAT, 64, INT, L, P8_MOVE, 2, "xxpermdi", V128},
     /* Doublewords folded with xxlor, moved out (mfvsrd), then folded in a
      * general register.  Cost of the lane-mask form every vectorized test
      * uses. */
-    {ANVIL_OP_REDUCE_OR, 0, INT, L, P8, 2, "xxlor", V128},
+    {ANVIL_OP_REDUCE_OR, 0, INT, L, P8_MOVE, 2, "xxlor", V128},
     /* Reductions rotate the whole vector and combine (xxpermdi, then
      * vsldoi by 4, 2, 1 bytes), so every lane ends with the result and the
      * moved-out doubleword holds it on either endianness. */
-    {ANVIL_OP_REDUCE_ADD, 8, INT, L, P8, 5, "vaddubm", V128},
-    {ANVIL_OP_REDUCE_ADD, 16, INT, L, P8, 4, "vadduhm", V128},
-    {ANVIL_OP_REDUCE_ADD, 32, INT, L, P8, 3, "vadduwm", V128},
-    {ANVIL_OP_REDUCE_ADD, 64, INT, L, P8, 2, "vaddudm", V128},
-    {ANVIL_OP_REDUCE_SMAX, 8, INT, L, P8, 5, "vmaxsb", V128},
-    {ANVIL_OP_REDUCE_SMAX, 16, INT, L, P8, 4, "vmaxsh", V128},
-    {ANVIL_OP_REDUCE_SMAX, 32, INT, L, P8, 3, "vmaxsw", V128},
-    {ANVIL_OP_REDUCE_SMAX, 64, INT, L, P8, 2, "vmaxsd", V128},
-    {ANVIL_OP_REDUCE_SMIN, 8, INT, L, P8, 5, "vminsb", V128},
-    {ANVIL_OP_REDUCE_SMIN, 16, INT, L, P8, 4, "vminsh", V128},
-    {ANVIL_OP_REDUCE_SMIN, 32, INT, L, P8, 3, "vminsw", V128},
-    {ANVIL_OP_REDUCE_SMIN, 64, INT, L, P8, 2, "vminsd", V128},
-    {ANVIL_OP_REDUCE_UMAX, 8, INT, L, P8, 5, "vmaxub", V128},
-    {ANVIL_OP_REDUCE_UMAX, 16, INT, L, P8, 4, "vmaxuh", V128},
-    {ANVIL_OP_REDUCE_UMAX, 32, INT, L, P8, 3, "vmaxuw", V128},
-    {ANVIL_OP_REDUCE_UMAX, 64, INT, L, P8, 2, "vmaxud", V128},
-    {ANVIL_OP_REDUCE_UMIN, 8, INT, L, P8, 5, "vminub", V128},
-    {ANVIL_OP_REDUCE_UMIN, 16, INT, L, P8, 4, "vminuh", V128},
-    {ANVIL_OP_REDUCE_UMIN, 32, INT, L, P8, 3, "vminuw", V128},
-    {ANVIL_OP_REDUCE_UMIN, 64, INT, L, P8, 2, "vminud", V128},
-    {ANVIL_OP_REDUCE_AND, 8, INT, L, P8, 5, "vand", V128},
-    {ANVIL_OP_REDUCE_AND, 16, INT, L, P8, 4, "vand", V128},
-    {ANVIL_OP_REDUCE_AND, 32, INT, L, P8, 3, "vand", V128},
-    {ANVIL_OP_REDUCE_AND, 64, INT, L, P8, 2, "vand", V128},
-    {ANVIL_OP_REDUCE_XOR, 8, INT, L, P8, 5, "vxor", V128},
-    {ANVIL_OP_REDUCE_XOR, 16, INT, L, P8, 4, "vxor", V128},
-    {ANVIL_OP_REDUCE_XOR, 32, INT, L, P8, 3, "vxor", V128},
-    {ANVIL_OP_REDUCE_XOR, 64, INT, L, P8, 2, "vxor", V128},
+    {ANVIL_OP_REDUCE_ADD, 8, INT, L, P8_MOVE, 5, "vaddubm", V128},
+    {ANVIL_OP_REDUCE_ADD, 16, INT, L, P8_MOVE, 4, "vadduhm", V128},
+    {ANVIL_OP_REDUCE_ADD, 32, INT, L, P8_MOVE, 3, "vadduwm", V128},
+    {ANVIL_OP_REDUCE_ADD, 64, INT, L, P8_MOVE, 2, "vaddudm", V128},
+    {ANVIL_OP_REDUCE_SMAX, 8, INT, L, P8_MOVE, 5, "vmaxsb", V128},
+    {ANVIL_OP_REDUCE_SMAX, 16, INT, L, P8_MOVE, 4, "vmaxsh", V128},
+    {ANVIL_OP_REDUCE_SMAX, 32, INT, L, P8_MOVE, 3, "vmaxsw", V128},
+    {ANVIL_OP_REDUCE_SMAX, 64, INT, L, P8_MOVE, 2, "vmaxsd", V128},
+    {ANVIL_OP_REDUCE_SMIN, 8, INT, L, P8_MOVE, 5, "vminsb", V128},
+    {ANVIL_OP_REDUCE_SMIN, 16, INT, L, P8_MOVE, 4, "vminsh", V128},
+    {ANVIL_OP_REDUCE_SMIN, 32, INT, L, P8_MOVE, 3, "vminsw", V128},
+    {ANVIL_OP_REDUCE_SMIN, 64, INT, L, P8_MOVE, 2, "vminsd", V128},
+    {ANVIL_OP_REDUCE_UMAX, 8, INT, L, P8_MOVE, 5, "vmaxub", V128},
+    {ANVIL_OP_REDUCE_UMAX, 16, INT, L, P8_MOVE, 4, "vmaxuh", V128},
+    {ANVIL_OP_REDUCE_UMAX, 32, INT, L, P8_MOVE, 3, "vmaxuw", V128},
+    {ANVIL_OP_REDUCE_UMAX, 64, INT, L, P8_MOVE, 2, "vmaxud", V128},
+    {ANVIL_OP_REDUCE_UMIN, 8, INT, L, P8_MOVE, 5, "vminub", V128},
+    {ANVIL_OP_REDUCE_UMIN, 16, INT, L, P8_MOVE, 4, "vminuh", V128},
+    {ANVIL_OP_REDUCE_UMIN, 32, INT, L, P8_MOVE, 3, "vminuw", V128},
+    {ANVIL_OP_REDUCE_UMIN, 64, INT, L, P8_MOVE, 2, "vminud", V128},
+    {ANVIL_OP_REDUCE_AND, 8, INT, L, P8_MOVE, 5, "vand", V128},
+    {ANVIL_OP_REDUCE_AND, 16, INT, L, P8_MOVE, 4, "vand", V128},
+    {ANVIL_OP_REDUCE_AND, 32, INT, L, P8_MOVE, 3, "vand", V128},
+    {ANVIL_OP_REDUCE_AND, 64, INT, L, P8_MOVE, 2, "vand", V128},
+    {ANVIL_OP_REDUCE_XOR, 8, INT, L, P8_MOVE, 5, "vxor", V128},
+    {ANVIL_OP_REDUCE_XOR, 16, INT, L, P8_MOVE, 4, "vxor", V128},
+    {ANVIL_OP_REDUCE_XOR, 32, INT, L, P8_MOVE, 3, "vxor", V128},
+    {ANVIL_OP_REDUCE_XOR, 64, INT, L, P8_MOVE, 2, "vxor", V128},
     {ANVIL_OP_REDUCE_FADD, 32, FP, L, P8, 3, "xvaddsp", V128},
     {ANVIL_OP_REDUCE_FADD, 64, FP, L, P8, 2, "xvadddp", V128},
     {ANVIL_OP_UMULH, 64, INT, S, 0, 2, "mulhdu", 0},

@@ -128,10 +128,10 @@ anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_PPC_VSX);
 ```
 
 **Supported CPU Models:**
-- **PowerPC**: G3, G4, 970 (G5), POWER4-POWER10
+- **PowerPC**: 601, 603, 604, G3 (750), G4 (7400), G4e (7450), 440FP, 476FP, e500mc, e5500, e6500, 970 (G5), POWER4-Power11
 - **z/Architecture**: z900, z9, z10, z196, zEC12, z13-z16
-- **ARM64**: Generic, Cortex-A53/A72/A76, Neoverse N1/V1, Apple M1/M2/M3
-- **x86-64**: Generic, Core2, Nehalem, Sandy Bridge, Haswell, Skylake, Ice Lake, Zen/Zen3/Zen4
+- **ARM64**: Generic, Cortex-A53 to A725 and X1 to X925, Neoverse N1-N3/V1-V3, Apple M1-M4, AmpereOne, Oryon, the levels armv8.1-a to armv9.6-a
+- **x86-64**: Generic, x86-64-v2/v3/v4, Core2 to Diamond Rapids and Panther Lake, Zen to Zen 5 (doc/API.md)
 
 **CPU-Specific Optimizations (PPC64):**
 - `popcntd`: Native on POWER5+, emulated on older CPUs
