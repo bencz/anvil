@@ -692,25 +692,25 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | `ANVIL_FEATURE_PPC_FPCVT` | `fpcvt` | | `fcfids`/`fcfidu`/`fctiwuz`/`fctiduz` |
 | `ANVIL_FEATURE_PPC_FSQRT` | `fsqrt` | | `fsqrt(s)` (`ppc_vector.c`) |
 | `ANVIL_FEATURE_PPC_ISEL` | `isel` | | `isel` selects |
-| `ANVIL_FEATURE_PPC_ISA300` | `isa-v30-instructions` | | `maddld`, `cnttzw`/`cnttzd` |
-| `ANVIL_FEATURE_PPC_ISA310` | `isa-v31-instructions` | isa-v30-instructions | `brw`/`brd` |
+| `ANVIL_FEATURE_PPC_ISA300` | `isa-v30-instructions` | | `maddld`, `cnttzw`/`cnttzd`, `modsw`/`modsd`/`moduw`/`modud`, `extswsli` |
+| `ANVIL_FEATURE_PPC_ISA310` | `isa-v31-instructions` | isa-v30-instructions | `brw`/`brd`, `setbc`/`setbcr` |
 | `ANVIL_FEATURE_PPC_POPCNTB` | `popcntb` | | `popcntb` population counts |
 | `ANVIL_FEATURE_PPC_POPCNTD` | `popcntd` | popcntb | `popcntw`/`popcntd` |
 | `ANVIL_FEATURE_PPC_LDBRX` | `ldbrx` | | `ldbrx`/`stdbrx` |
 | `ANVIL_FEATURE_PPC_ALTIVEC` | `altivec` | | vector lowering |
 | `ANVIL_FEATURE_PPC_VSX` | `vsx` | altivec | vector lowering |
 | `ANVIL_FEATURE_PPC_POWER8_VEC` | `power8-vector` | vsx | vector lowering, BCD sums |
-| `ANVIL_FEATURE_PPC_POWER9_VEC` | `power9-vector` | power8-vector | zoned BCD, BCD conversions |
-| `ANVIL_FEATURE_PPC_DIRECT_MOVE` | `direct-move` | vsx | GPR splats and reductions into a GPR (`mtvsrd`/`mfvsrd`), BCD operands |
-| `ANVIL_FEATURE_PPC_POWER10_VEC` | `power10-vector` | power9-vector | planned (V14) |
-| `ANVIL_FEATURE_PPC_GFXOPT` | `gfxopt` | | planned (`fsel` selects, `stfiwx` conversions) |
-| `ANVIL_FEATURE_PPC_MFOCRF` | `mfocrf` | | planned (one-field condition register moves) |
-| `ANVIL_FEATURE_PPC_LFIWAX` | `lfiwax` | | planned (word to FP conversions without a store-and-load of the sign) |
+| `ANVIL_FEATURE_PPC_POWER9_VEC` | `power9-vector` | power8-vector | zoned BCD, BCD conversions, FP selects (`xscmp*dp` + `xxsel`), `mtvsrws` |
+| `ANVIL_FEATURE_PPC_DIRECT_MOVE` | `direct-move` | vsx | GPR splats and reductions into a GPR (`mtvsrd`/`mfvsrd`), BCD operands, int/FP conversions and bit casts (`mtfprd`, `mffprwz`...) |
+| `ANVIL_FEATURE_PPC_POWER10_VEC` | `power10-vector` | power9-vector | FP constants (`xxspltidp`, `xxsplti32dx`, with PREFIXED); vectors planned (V14) |
+| `ANVIL_FEATURE_PPC_GFXOPT` | `gfxopt` | | `fsel` selects (`stfiwx` not read: see LFIWAX) |
+| `ANVIL_FEATURE_PPC_MFOCRF` | `mfocrf` | | a condition bit as 0/1 without isel |
+| `ANVIL_FEATURE_PPC_LFIWAX` | `lfiwax` | | not read: `lfiwax`/`lfiwzx`/`stfiwx` are X-form only, so a conversion through memory would build the slot's address in a register first, no shorter than the store and doubleword load it replaces; POWER8 and later move directly |
 | `ANVIL_FEATURE_PPC_PARTWORD_ATOMICS` | `partword-atomics` | | planned (byte/halfword atomics without the masked word loop) |
-| `ANVIL_FEATURE_PPC_PREFIXED` | `prefixed` | | planned (34-bit displacements and constants) |
+| `ANVIL_FEATURE_PPC_PREFIXED` | `prefixed` | | `pli`, `paddi`, prefixed loads and stores (34-bit constants and displacements) |
 | `ANVIL_FEATURE_PPC_MFTB`, `_FPRND`, `_CMPB`, `_FCPSGN`, `_DFP`, `_HTM` | `mftb`, `fprnd`, `cmpb`, `fcpsgn`, `dfp`, `htm` | | (no reader yet) |
 | `ANVIL_FEATURE_PPC_MMA` | `mma` | power10-vector | not used yet |
-| `ANVIL_FEATURE_PPC_PCREL` | `pcrel` | prefixed | not used yet (PC-relative addressing) |
+| `ANVIL_FEATURE_PPC_PCREL` | `pcrel` | prefixed | PC-relative ELFv2 code on ppc64le (`plwz sym@pcrel`, `pla`, `bl sym@notoc`, no TOC) |
 
 #### z/Architecture Features
 

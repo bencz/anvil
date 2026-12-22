@@ -247,6 +247,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/x86_64_mir_lowering_regression \
 	$(BUILD_DIR)/tests/x86_mir_lowering_regression \
 	$(BUILD_DIR)/tests/ppc_mir_lowering_regression \
+	$(BUILD_DIR)/tests/ppc_isa_forms_regression \
 	$(BUILD_DIR)/tests/backend_dispatch_regression \
 	$(BUILD_DIR)/tests/mainframe_mir_lowering_regression \
 	$(BUILD_DIR)/tests/fcmp_backend_regression \

@@ -33,9 +33,18 @@
 /* ppc_mir_emit_t.update_disps: no update form. */
 #define PPC_NO_UPDATE INT32_MIN
 
-/* Every instruction is 4 bytes; bc reaches +-32 KiB (BD, 14 bits of words).
- * r0 is the printer's scratch register, never allocated. */
-enum { PPC_INSTRUCTION_BYTES = 4, PPC_CONDITIONAL_BRANCH_RANGE = 32 * 1024, PPC_SCRATCH_GPR = 0 };
+/* Every instruction is 4 bytes, a prefixed one 8, with the nop the
+ * assembler may put before it so that it does not cross a 64-byte boundary
+ * 12; bc reaches +-32 KiB (BD, 14 bits of words).  r0 is the printer's
+ * scratch register, never allocated.  mfocrf's FXM names CR field n by bit
+ * 0x80 >> n. */
+enum {
+    PPC_INSTRUCTION_BYTES = 4,
+    PPC_PREFIXED_MOST_BYTES = 3 * PPC_INSTRUCTION_BYTES,
+    PPC_CONDITIONAL_BRANCH_RANGE = 32 * 1024,
+    PPC_SCRATCH_GPR = 0,
+    PPC_CR_FIELD_MASK = 0x80
+};
 /* Each register file holds 32 (r0 to r31, f0 to f31, v0 to v31); the
  * nonvolatile general and floating registers start at r14 and f14, the
  * nonvolatile vector registers at v20; r1 is the stack pointer and r31 the
@@ -47,6 +56,16 @@ enum {
     PPC_STACK_POINTER = 1,
     PPC_FRAME_POINTER = 31
 };
+
+/* An FP select printed without a branch at `select` from the FP compare
+ * before it (ppc_fp_select_plan): `op` on left and right giving the mask
+ * xxsel reads, or fsel testing left; `yes` where the condition holds, else
+ * `no`. */
+typedef struct {
+    size_t select;
+    char op[16];
+    anvil_mir_vreg_t left, right, yes, no;
+} ppc_fp_select_t;
 
 typedef struct {
     const anvil_ppc_target_desc_t *desc;
@@ -86,9 +105,13 @@ typedef struct {
     int32_t *update_disps;
     /* anvil_mir_counter_loops roles: counters kept in CTR. */
     uint8_t *counter_roles;
-    /* Whether the code reads r2 (the TOC): calls, runtime helpers and symbol
-     * addresses; the ELFv2 global entry sets it up only then. */
+    /* Whether the code reads r2 (the TOC): calls, runtime helpers, symbol
+     * addresses and pooled constants; the ELFv2 global entry sets it up
+     * only then (PC-relative code reads no TOC: there only `calls` marks
+     * the entry). */
     bool uses_toc;
+    /* Whether it calls (a function or a runtime helper). */
+    bool calls;
     /* A shift or mask folded into the one reading it, which prints both
      * as one rotate-and-mask of `rotate_source`. */
     size_t rotate_target, rotate_skip;  /* rotate_skip: a zero extension between */
@@ -98,6 +121,10 @@ typedef struct {
      * its factors and the add's other operand. */
     size_t madd_target;
     anvil_mir_vreg_t madd_factors[2], madd_addend;
+    /* A word sign extension folded into the shift left at extswsli_target
+     * (`extswsli d, source, n`). */
+    size_t extswsli_target;
+    anvil_mir_vreg_t extswsli_source;
     /* Carry chains and steps (anvil_mir_isel_carry_next): CA is the carry
      * of addc, addic or subfc (for a subtract: 1 when nothing is
      * borrowed), which the step reads. */
@@ -112,6 +139,7 @@ typedef struct {
     /* An AND printed as andi. or andis. into r0 (anvil_mir_isel_and_test):
      * the compare at test_at prints nothing. */
     size_t test_at;
+    ppc_fp_select_t fp_select;
     /* FP constants the code loads from memory, emitted after it. */
     anvil_gnu_literal_pool_t literals;
     /* Per vreg: some instruction reads more than its low word. */
@@ -190,6 +218,10 @@ typedef struct anvil_ppc_abi_ops {
     const char *symbol_high;
     const char *symbol_low;
     bool split_static_only;
+    /* Where the CPU has all of these features (none: never), symbol
+     * addresses are PC-relative instead (ppc_pc_relative): no split, no
+     * TOC pointer. */
+    anvil_cpu_features_t pc_relative_features;
     void (*emit_indirect_call)(ppc_mir_emit_t *emit, const char *target_reg);
     bool (*classify_aggregate)(anvil_type_t *type, bool is_return, ppc_agg_plan_t *plan);
 
@@ -278,6 +310,11 @@ bool anvil_ppc_backend_build_va_copy_into(anvil_backend_t *be, anvil_value_t *de
 ppc_arg_loc_t ppc_elf64_assign_word(const anvil_ppc_target_desc_t *desc, ppc_arg_state_t *state);
 /* TOC-relative address, or the TOC-addressed GOT entry. */
 void ppc_elf64_emit_symbol_address(ppc_mir_emit_t *emit, int dst, const char *symbol, int64_t addend, bool got);
+/* `symbol`, `+addend` when nonzero, then `suffix` (a relocation operator). */
+void ppc_symbol_operand(ppc_mir_emit_t *emit, const char *symbol, int64_t addend, const char *suffix);
+/* Whether the ABI addresses symbols from the instruction on a CPU with
+ * `features` (ppc_abi_ops_t.pc_relative_features). */
+bool ppc_pc_relative(const anvil_ppc_target_desc_t *desc, anvil_cpu_features_t features);
 /* Whether the ABI and the relocation model build symbol addresses in two
  * parts (ppc_abi_ops_t.symbol_high), and both parts into dst. */
 bool ppc_symbol_splits(const ppc_mir_emit_t *emit);
@@ -305,13 +342,19 @@ static inline anvil_agg_target_t ppc_agg_target_of(const anvil_ppc_target_desc_t
 bool ppc_conversion_calls_helper(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, anvil_cpu_features_t features);
 /* Records on each instruction the registers the printer overwrites before
  * it has read every operand (anvil_mir_set_instr_scratch): r11 for a
- * floating constant or a dynamic allocation, f0/f13 for an inline
- * integer <-> floating conversion. */
-bool ppc_annotate_printer_scratch(anvil_mir_func_t *mir, anvil_cpu_features_t features);
-/* Whether an FP constant of `size_bits` bits `value` is read from the
- * function's literal pool (through r11): any but +0.0, which VSX's xxlxor
- * builds in place. */
-bool ppc_fp_constant_in_pool(anvil_cpu_features_t features, uint16_t size_bits, int64_t value);
+ * floating constant read from the literal pool or a dynamic allocation,
+ * f0 (and f13 through memory) for an inline integer <-> floating
+ * conversion. */
+bool ppc_annotate_printer_scratch(anvil_mir_func_t *mir, const anvil_ppc_target_desc_t *desc, anvil_cpu_features_t features);
+/* How a floating constant reaches its register. */
+typedef enum {
+    PPC_FP_CONSTANT_ZERO,    /* +0.0: xxlxor (VSX) */
+    PPC_FP_CONSTANT_SPLAT,   /* xxspltidp of its single-precision bits (ISA 3.1) */
+    PPC_FP_CONSTANT_WORDS,   /* xxsplti32dx of each word (ISA 3.1) */
+    PPC_FP_CONSTANT_POOL,    /* a load from the function's literal pool */
+} ppc_fp_constant_t;
+/* The form of the FP constant of `size_bits` bits a MOV's immediate `value` holds. */
+ppc_fp_constant_t ppc_fp_constant_form(anvil_cpu_features_t features, uint16_t size_bits, int64_t value);
 /* An allocated vreg's register, or NULL (the printer failed) for a spilled or unassigned one. */
 const anvil_regalloc_assignment_t *ppc_assignment_checked(ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg);
 /* General register `dst` set to frame slot `frame_slot`'s address. */

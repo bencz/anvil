@@ -68,6 +68,9 @@ void anvil_mir_isel_facts_destroy(anvil_mir_isel_facts_t *facts);
 
 /* The constant a GPR vreg holds. */
 bool anvil_mir_isel_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, int64_t *out);
+/* The bits of the floating-point constant an FPR vreg holds (its one
+ * definition a MOV of them). */
+bool anvil_mir_isel_fp_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, uint64_t *bits);
 /* The symbol address (plus offset) a GPR vreg holds. */
 bool anvil_mir_isel_symbol(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, const char **symbol, int64_t *offset);
 /* The frame slot whose address (plus offset) a GPR vreg holds. */

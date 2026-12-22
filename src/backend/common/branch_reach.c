@@ -81,12 +81,12 @@ void anvil_branch_reach_add_site(anvil_branch_reach_t *reach, const anvil_strbuf
 }
 
 /* The most bytes a printed line assembles to. */
-static size_t line_bytes(const char *line, size_t length, unsigned width)
+static size_t line_bytes(const anvil_branch_reach_t *reach, const char *line, size_t length, unsigned width)
 {
     if (length < 2 || line[0] != '\t')
         return 0;  /* a label, a comment or an empty line */
     if (line[1] != '.')
-        return width;
+        return reach->instruction_bytes ? reach->instruction_bytes(line, length, width) : width;
     static const char align[] = "\t.p2align ";
     if (length > sizeof(align) - 1 && memcmp(line, align, sizeof(align) - 1) == 0) {
         unsigned power = (unsigned)strtoul(line + sizeof(align) - 1, NULL, 10);
@@ -107,7 +107,7 @@ static void measure(anvil_branch_reach_t *reach, const anvil_strbuf_t *code, uns
         while (offset < at) {
             const char *end = memchr(code->data + offset, '\n', code->len - offset);
             size_t length = end ? (size_t)(end - (code->data + offset)) : code->len - offset;
-            bytes += line_bytes(code->data + offset, length, width);
+            bytes += line_bytes(reach, code->data + offset, length, width);
             offset += length + 1;
         }
         if (take_site)

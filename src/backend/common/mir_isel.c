@@ -444,13 +444,18 @@ bool anvil_mir_isel_low_bits_only(const anvil_mir_isel_facts_t *facts, anvil_mir
     return facts && facts->low_bits && vreg < facts->num_vregs && facts->low_bits[vreg];
 }
 
-/* A single-definition GPR value whose definition the facts recorded. */
-static bool known_value(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg)
+/* A single-definition value of `reg_class` whose definition the facts recorded. */
+static bool known_value_of(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, anvil_mir_reg_class_t reg_class)
 {
     if (!facts || !facts->def_count || vreg >= facts->num_vregs || facts->def_count[vreg] != 1)
         return false;
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(facts->mir, vreg);
-    return info && info->reg_class == ANVIL_MIR_REG_GPR;
+    return info && info->reg_class == reg_class;
+}
+
+static bool known_value(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg)
+{
+    return known_value_of(facts, vreg, ANVIL_MIR_REG_GPR);
 }
 
 bool anvil_mir_isel_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, int64_t *out)
@@ -458,6 +463,14 @@ bool anvil_mir_isel_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg
     if (!known_value(facts, vreg) || facts->symbol[vreg] || facts->frame_slot[vreg])
         return false;
     *out = facts->constant[vreg];
+    return true;
+}
+
+bool anvil_mir_isel_fp_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, uint64_t *bits)
+{
+    if (!known_value_of(facts, vreg, ANVIL_MIR_REG_FPR))
+        return false;
+    *bits = (uint64_t)facts->constant[vreg];
     return true;
 }
 

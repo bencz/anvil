@@ -34,6 +34,12 @@ order), the CPU model what the *implementation* adds.  Examples:
 | PowerPC `fcfid`/`fctidz` | `ANVIL_FEATURE_PPC_64BIT` (970, POWER4+) | magic-number sequence or run-time helper |
 | PowerPC `fcfids`/`fcfidu`/`fctiwuz`/`fctiduz` | `ANVIL_FEATURE_PPC_FPCVT` (POWER7+) | `fcfid`+`frsp`, helpers |
 | PowerPC `maddld` (a product added in one instruction) | `ANVIL_FEATURE_PPC_ISA300` (POWER9+) | `mullw`/`mulld` + `add` |
+| PowerPC `modsw`/`modsd`/`moduw`/`modud`, `extswsli` (a sign extension shifted left, or multiplied by 2^k) | `ANVIL_FEATURE_PPC_ISA300` (POWER9+; the doubleword forms in 64-bit mode) | `divw`/`mullw`/`subf` through r0; `extsw` + `sldi` |
+| PowerPC moves between general and floating-point registers for int/FP conversions and bit casts (`mtfprd`/`mffprd`, `mtfprwa`/`mtfprwz`/`mffprwz`; singles by `xscvspdpn`/`xscvdpspn`, with `mtvsrws` on POWER9) | `ANVIL_FEATURE_PPC_DIRECT_MOVE` (POWER8+); doublewords in 64-bit mode only, a 32-bit ABI keeping no doubleword in one register | a store and a load through the frame's scratch slot (which a leaf that converts directly does not need) |
+| PowerPC FP constants without memory (`ppc_fp_constant_form`): `xxlxor` for +0.0, `xxspltidp` for a value a normal single represents, two `xxsplti32dx` otherwise | `ANVIL_FEATURE_PPC_VSX` (zero); `ANVIL_FEATURE_PPC_PREFIXED` and `ANVIL_FEATURE_PPC_POWER10_VEC` (POWER10+) | a load from the function's literal pool (below): `plfd`/`plfs` PC-relative, else the address's high part in r11 and the load at its low part |
+| PowerPC 0/1 of a condition register bit (`ppc_emit_cr_bit_value`) | `setbc`/`setbcr`: `ANVIL_FEATURE_PPC_ISA310` (POWER10+); `isel`: `ANVIL_FEATURE_PPC_ISEL`; `mfocrf` of the field: `ANVIL_FEATURE_PPC_MFOCRF` | `mfcr` + `rlwinm` |
+| PowerPC FP select on the FP compare before it, without a branch | `xscmpeqdp`/`xscmpgtdp`/`xscmpgedp` + `xxsel`: `ANVIL_FEATURE_PPC_POWER9_VEC` (every predicate but ONE, UEQ, ORD, UNO); `fsel` for x >= 0 (and x < 0 or unordered) against a zero, which raises no invalid-operation flag for a quiet NaN (the values selected are the same): `ANVIL_FEATURE_PPC_GFXOPT` | a compare, a 0/1 value and a branch around one copy |
+| PowerPC prefixed forms: `pli` (34-bit constants, or `pli`/`sldi`/`paddi` for 64 bits), `paddi` (adds of a 34-bit constant, frame offsets), `plwz`/`pld`/`pstw`/`plfd`... (34-bit displacements) | `ANVIL_FEATURE_PPC_PREFIXED` (POWER10+) | `lis`/`ori`/`sldi`/`oris`/`ori`; the constant built in r0 and `add`; the offset in r0 and the indexed form |
 | i386 floating point in SSE2 registers (`asm/gas32_sse2.c`) | `ANVIL_FEATURE_X86_SSE2` (Pentium 4+) | x87 FPU (`asm/gas32_x87.c`): FPR assignments become frame home slots, `fld`/op/`fstp` per instruction |
 | i386 x87 compare with `fucomip` | `ANVIL_FEATURE_X86_CMOV` (P6 family) | `fucompp` + `fnstsw %ax` + `sahf` |
 | PowerPC decimal sums, differences and comparisons of packed operands (`bcdadd.`, `bcdsub.`; `ppc_decimal.c`) | `ANVIL_FEATURE_PPC_POWER8_VEC` and `ANVIL_FEATURE_PPC_DIRECT_MOVE` (POWER8+), 64-bit registers (ppc64, ppc64le) | the run-time routines (`runtime/anvil_decimal.c`) |
@@ -219,7 +225,10 @@ with zero and branch being no longer.  A conditional branch reaches
 `b.cond` and `cbz`: the ARM64 and PowerPC printers record each one with
 its reach and the block labels (`anvil_branch_reach`,
 src/backend/common/branch_reach.h), measure the printed text (an
-instruction per line, alignment padding at its largest), and spell a
+instruction per line, alignment padding at its largest; a printer's
+`instruction_bytes` hook sizes lines of other widths: a PowerPC prefixed
+instruction counts 12 bytes, its 8 and the nop the assembler inserts so
+that it does not cross a 64-byte boundary), and spell a
 branch whose target lies farther as the opposite branch over an
 unconditional one, repeating until no distance grows past its reach.  x86
 assemblers choose the branch width themselves, and a SystemZ function is
@@ -536,6 +545,31 @@ src/backend/systemz/
 PPC ABI vtables select ELF32, ELFv1 descriptor entries/calls, or ELFv2 global and
 local entry conventions. PPC currently emits GAS. The descriptor still supplies
 word width, endianness, frame offsets and register pools to common lowering.
+A module for a CPU of ISA 2.06 or later starts with `.machine power7` to
+`.machine power10` (`ppc_machine_name`, by the features first present at each
+level): GNU as otherwise takes no VSX on big-endian or 32-bit targets and
+nothing past POWER8 on little-endian ones, and with it rejects instructions
+of a later level; LLVM's assembler takes every instruction and the directive.
+Earlier CPUs get no directive, so plain GNU as still rejects `isel` for the
+e500mc, e5500 and e6500 and, on ppc32, `fcfid`/`fctidz` for the 970 and
+POWER4 to POWER6 (doc/REVIEW.md R100).
+With `ANVIL_FEATURE_PPC_PCREL` (POWER10) the ELFv2 ABI ops (`abi/elfv2.c`)
+print PC-relative code as the ELFv2 ABI 1.5 defines it: no TOC pointer is
+set up at the global entry; a function that calls says `.localentry name,
+1` (r2 not preserved: a TOC-based caller reaches it through the linker's
+stub that saves r2); a load or store of a symbol the module defines spells
+it in the prefixed form (`plwz reg, sym+off@pcrel`, `pstd`, `plfd`, ...;
+`ppc_takes_symbol`, the isel facts' takes-symbol hook, so the address
+takes no register), other symbol addresses are `pla reg, sym@pcrel`, or
+`pld reg, sym@got@pcrel` for a symbol another module may define; direct calls
+are `bl sym@notoc` with no nop (the linker's stub sets r12 for a callee
+that needs its TOC); indirect calls neither save nor reload r2.  The ABI
+ops name the features that switch it on (`pc_relative_features`, read by
+`ppc_pc_relative`); symbol addresses then never split into high and low
+parts.  GNU ld
+2.47 and ld.lld 23 link it, statically and into shared objects.  ELFv1
+(ppc64) and ppc32 have no PC-relative ABI and keep the TOC or absolute
+addresses.
 
 SystemZ descriptors select a linkage vtable and a printer vtable. The family
 name groups the S/370 lineage; it does not collapse four ISAs into one target.
@@ -996,7 +1030,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   PowerPC's DS forms `ld`/`std`/`lwa` a multiple of 4
   (`ppc_form_encodes_multiple`, the rule the printer's own displacements
   and update forms follow), its X-only forms and byte-reversed accesses
-  never, and ppc32 only in position-dependent code). SystemZ keeps frame
+  never, and ppc32 only in position-dependent code; PC-relative ELFv2 code
+  on POWER10 takes the symbol in place instead, above). SystemZ keeps frame
   addresses in registers: its displacements are 12 or 20 bits and its calls
   cost a held address nothing (above). With the general-instructions
   extension (z10) it takes a global in place (`systemz_takes_symbol`): 16-,

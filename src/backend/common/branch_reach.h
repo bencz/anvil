@@ -2,8 +2,9 @@
  * function can span, on targets with fixed-width instructions.  A printer
  * records where it prints each block label and each such branch; once the
  * function is printed, anvil_branch_reach_apply measures every recorded
- * distance over the text (an instruction line is `width` bytes, an
- * alignment directive its largest padding, any other line nothing) and
+ * distance over the text (an instruction line is `width` bytes, or what
+ * the printer's `instruction_bytes` says, an alignment directive its
+ * largest padding, any other line nothing) and
  * prints each branch that may miss its target as the opposite test over an
  * unconditional branch to it, until every recorded branch reaches. */
 #ifndef ANVIL_BACKEND_BRANCH_REACH_H
@@ -22,6 +23,11 @@ typedef struct {
     size_t num_labels, labels_cap;
     anvil_strbuf_t far;  /* the replacement text of every site */
     size_t *label_shift;  /* per label: the bytes replaced sites before it add */
+    /* The most bytes the instruction line `line` (`length` characters,
+     * from its tab) assembles to, padding the assembler may insert before
+     * it included, for a target whose instructions are not all `width`
+     * bytes; NULL: every one is. */
+    size_t (*instruction_bytes)(const char *line, size_t length, unsigned width);
     bool failed;
 } anvil_branch_reach_t;
 

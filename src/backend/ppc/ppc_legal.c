@@ -124,13 +124,17 @@ static bool ppc_address_mode(void *user, unsigned scale, int64_t disp, uint16_t 
 }
 
 /* li takes a signed 16-bit value, lis one whose low half is zero within
- * 32 signed bits; a floating constant is the address of its literal and a
- * load, but for +0.0 with VSX. */
+ * 32 signed bits; a floating constant but +0.0 with VSX takes one or two
+ * instructions and, without ISA 3.1, a load (ppc_fp_constant_form).  ISA
+ * 3.1's pli builds 34 signed bits in one instruction, but rebuilding such
+ * a constant at each use runs it in every iteration of an outer loop the
+ * value could stay in a register across (bench/ir bigprime on POWER10:
+ * 1.9% more instructions), so it stays expensive, as do xxspltidp's. */
 static bool ppc_expensive_constant(void *user, anvil_mir_reg_class_t reg_class, uint16_t size_bits, int64_t value)
 {
     const anvil_mir_func_t *mir = user;
     if (reg_class == ANVIL_MIR_REG_FPR)
-        return ppc_fp_constant_in_pool(anvil_mir_func_cpu_features(mir), size_bits, value);
+        return ppc_fp_constant_form(anvil_mir_func_cpu_features(mir), size_bits, value) != PPC_FP_CONSTANT_ZERO;
     if (reg_class != ANVIL_MIR_REG_GPR)
         return true;
     return !ppc_simm16(value) && !((value & 0xffff) == 0 && value >= INT32_MIN && value <= INT32_MAX);
@@ -163,7 +167,7 @@ static bool ppc_allocation_clobbers(anvil_mir_func_t *mir, const void *user)
 static bool ppc_allocation_printer(anvil_mir_func_t *mir, const void *user)
 {
     const ppc_allocation_t *target = user;
-    return ppc_annotate_printer_scratch(mir, target->features);
+    return ppc_annotate_printer_scratch(mir, target->desc, target->features);
 }
 
 static bool ppc_allocation_registerless(anvil_mir_func_t *mir, const void *user)
