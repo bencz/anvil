@@ -1042,7 +1042,10 @@ static void test_arm64_backend_preserves_cmp_result_store_before_branch(void)
         const char *global_ref = strstr(asm_text, ":lo12:observed_cmp");
         CHECK(global_ref != NULL,
               "observable comparison store should retain its global address");
-        CHECK(global_ref && strstr(global_ref, "\tstrb ") != NULL,
+        /* The store adds the page offset itself: strb w, [x, :lo12:observed_cmp]. */
+        const char *store = strstr(asm_text, "\tstrb ");
+        const char *store_end = store ? strchr(store, '\n') : NULL;
+        CHECK(store && store_end && global_ref > store && global_ref < store_end,
               "observable comparison result should still be stored to memory");
         free(asm_text);
     }

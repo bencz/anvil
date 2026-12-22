@@ -397,7 +397,16 @@ static anvil_mir_vreg_t symbol_address(anvil_ir_lower_t *lower, const char *symb
     anvil_mir_vreg_t vreg = anvil_mir_add_vreg_typed(lower->mir, ANVIL_MIR_REG_GPR, (uint16_t)lower->pointer_bits, false);
     bool made = vreg != ANVIL_MIR_NO_VREG && (relocated ? anvil_mir_add_instr_symbol_imm(lower->mir, ANVIL_MIR_OP_SYMBOL_ADDR, vreg, NULL, 0, symbol, addend)
                                                         : anvil_mir_add_instr_symbol(lower->mir, ANVIL_MIR_OP_SYMBOL_ADDR, vreg, NULL, 0, symbol));
-    return made && anvil_ir_mark_symbol(lower, source) ? vreg : ANVIL_MIR_NO_VREG;
+    if (!made || !anvil_ir_mark_symbol(lower, source))
+        return ANVIL_MIR_NO_VREG;
+    /* A global's alignment, which its definition (here or in another
+     * module, by the ABI of its type) gives it. */
+    size_t align = source && source->kind == ANVIL_VAL_GLOBAL ? anvil_global_alignment(source) : 0;
+    if (align > UINT32_MAX || (align & (align - 1)))
+        align = 0;
+    if (!anvil_mir_set_instr_symbol_align(lower->mir, anvil_mir_num_instrs(lower->mir) - 1, (uint32_t)align))
+        return ANVIL_MIR_NO_VREG;
+    return vreg;
 }
 
 anvil_mir_vreg_t anvil_ir_symbol_address(anvil_ir_lower_t *lower, const char *symbol, const anvil_value_t *source)

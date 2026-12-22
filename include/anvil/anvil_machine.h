@@ -258,6 +258,9 @@ typedef struct {
     /* SYMBOL_ADDR: the address comes from the global offset table; CALL to
      * a symbol: through the PLT (see anvil_symbol_uses_got). */
     bool symbol_got;
+    /* SYMBOL_ADDR: what the symbol's address (without the immediate) is a
+     * multiple of, a power of two; 0 when unknown. */
+    uint32_t symbol_align;
     /* VECTOR FCMP: the predicate (the immediate is the lane width). */
     anvil_fcmp_pred_t fcmp_pred;
     /* VECTOR widening (ACCUM_*): the last use has this many times the lanes
@@ -591,6 +594,7 @@ bool anvil_mir_set_instr_operand_reg(anvil_mir_func_t *func, size_t index, size_
  * prints nothing.  Before allocation only. */
 bool anvil_mir_set_instr_prints_copy(anvil_mir_func_t *func, size_t index, bool prints_copy);
 bool anvil_mir_set_instr_symbol_got(anvil_mir_func_t *func, size_t index, bool got);
+bool anvil_mir_set_instr_symbol_align(anvil_mir_func_t *func, size_t index, uint32_t align);
 bool anvil_mir_set_instr_fcmp_pred(anvil_mir_func_t *func, size_t index, anvil_fcmp_pred_t predicate);
 bool anvil_mir_set_instr_widening(anvil_mir_func_t *func, size_t index, unsigned ratio);
 anvil_mir_vreg_t anvil_mir_get_instr_use(const anvil_mir_func_t *func,

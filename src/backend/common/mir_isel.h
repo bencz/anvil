@@ -18,9 +18,12 @@
 typedef bool (*anvil_mir_isel_takes_imm_fn)(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);
 /* The same for an address: `symbol` + `offset`, or (symbol NULL) the frame
  * slot's address + `offset`, which the printer spells in the instruction
- * (as a memory operand's displacement and base). */
+ * (as a memory operand's displacement and base).  For a load's or store's
+ * base, `address_align` is what the address it reads (with the
+ * instruction's displacement) is known to be a multiple of: a power of two,
+ * 1 when nothing is known. */
 typedef bool (*anvil_mir_isel_takes_symbol_fn)(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol,
-                                               int64_t offset);
+                                               int64_t offset, uint32_t address_align);
 
 typedef struct {
     const anvil_mir_func_t *mir;
@@ -29,6 +32,7 @@ typedef struct {
     uint8_t *use_count;  /* saturating */
     int64_t *constant;   /* the immediate, or the offset from `symbol` */
     const char **symbol; /* a known symbol address, else NULL */
+    uint32_t *symbol_align; /* what that symbol's address is a multiple of (0: unknown) */
     int32_t *frame_slot; /* a known frame slot's address: the slot + 1, else 0 */
     bool *materialize;   /* false: no use needs the register */
     anvil_mir_opcode_t *def_op;  /* of the only definition (INVALID: several) */
@@ -37,12 +41,18 @@ typedef struct {
     /* The value whose ABI extension (anvil_mir_set_vreg_extended) the
      * register still holds: itself or what a copy copied; NO_VREG: none. */
     anvil_mir_vreg_t *extended_as;
+    /* anvil_mir_isel_low_parts_build: the register holds only the high
+     * part of symbol + low_offset. */
+    bool *low_part;
+    int64_t *low_offset;
 } anvil_mir_isel_facts_t;
 
 /* A takes-symbol hook for printers whose plain (not indexed) loads and
  * stores take a frame slot's address as their base and displacement, and
- * that keep every symbol's address in a register. */
-bool anvil_mir_isel_takes_frame_base(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset);
+ * that keep every symbol's address (or its high part,
+ * anvil_mir_isel_low_parts_build) in a register. */
+bool anvil_mir_isel_takes_frame_base(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset,
+                                     uint32_t address_align);
 
 /* Either hook may be NULL: nothing is encoded in place then. */
 bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_func_t *mir, anvil_mir_isel_takes_imm_fn takes_imm,
@@ -55,6 +65,27 @@ bool anvil_mir_isel_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg
 bool anvil_mir_isel_symbol(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, const char **symbol, int64_t *offset);
 /* The frame slot whose address (plus offset) a GPR vreg holds. */
 bool anvil_mir_isel_frame_address(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, int *slot, int64_t *offset);
+
+/* The value a load defines or a store writes when use `use` of the access
+ * at `index` is its base address (anvil_mir_op_address_operand), else
+ * ANVIL_MIR_NO_VREG. */
+anvil_mir_vreg_t anvil_mir_isel_accessed_value(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, size_t use);
+/* Targets that build a symbol's address in two parts (a high part in a
+ * register, a low part added to it) can spell the low part as the
+ * displacement of the accesses based on it.  After the facts: a vreg holds only the high part of symbol + offset
+ * + d when its definitions are all SYMBOL_ADDR (not through the GOT) and
+ * every reader is a load or store based on it with no index and the same
+ * displacement d, which `takes_low_part` accepts (it gets symbol, offset +
+ * d and the alignment of that address).  Its definition then prints the
+ * high part alone and every access the low part, with no displacement of
+ * its own.  A copy, a spill or any other reader keeps the whole address. */
+bool anvil_mir_isel_low_parts_build(anvil_mir_isel_facts_t *facts, anvil_mir_isel_takes_symbol_fn takes_low_part, void *ctx);
+/* Whether `vreg` holds only the high part of `symbol` + `offset` (the
+ * address every access based on it reads). */
+bool anvil_mir_isel_low_part(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, const char **symbol, int64_t *offset);
+/* What `symbol` + `offset` is a multiple of, the symbol's address being one
+ * of `symbol_align` (0: unknown): a power of two, 1 when nothing is known. */
+uint32_t anvil_mir_isel_address_align(uint32_t symbol_align, int64_t offset);
 
 /* The opcode of `vreg`'s definitions, when they all share it
  * (ANVIL_MIR_OP_INVALID when they differ or there is none): a printer that knows what its form of that instruction

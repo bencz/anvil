@@ -189,7 +189,7 @@ Example: `examples/cpu_model_test.c`
 - **AHI/AGHI**: Immediate addition (S/390, z/Architecture)
 - **Relative branches**: J/JNZ for better performance
 - **Direct stack access**: No intermediate registers for locals
-- **Direct global access**: L/ST for S/370-S/390, LGRL/STGRL for z/Architecture
+- **Direct global access**: `LARL` and the RX forms; with the general-instructions extension (z10) the relative-long `LRL`/`LGRL`/`STRL`/`STGRL`... for aligned globals
 - **Native FP conversion**: CFDBR for IEEE float→int (z/Architecture)
 - **Stack-based code**: Faster than GETMAIN/FREEMAIN
 

@@ -90,7 +90,12 @@ typedef struct arm64_abi_desc {
     const char *module_header;
     void (*emit_function_header)(anvil_strbuf_t *code, const char *symbol, anvil_linkage_t linkage);
     void (*emit_function_footer)(anvil_strbuf_t *code, const char *symbol);
-    void (*emit_symbol_address)(anvil_strbuf_t *code, const char *dst, const char *symbol, int64_t addend);
+    /* A symbol's 4 KB page, adrp's operand, and its offset in the page, an
+     * add's or a load's or store's displacement (scaled by the access: the
+     * address must be a multiple of its size): printf formats of the
+     * symbol (with its addend). */
+    const char *symbol_page;
+    const char *symbol_page_offset;
     /* A symbol's address from its GOT entry, plus `addend`. */
     void (*emit_symbol_got)(anvil_strbuf_t *code, const char *dst, const char *symbol, int64_t addend);
     /* Relocation models the ABI can produce (bit per anvil_reloc_model_t)
@@ -150,6 +155,9 @@ int64_t arm64_aapcs64_aggregate_stack(arm64_arg_state_t *state, const arm64_agg_
 size_t arm64_aapcs64_stack_align(size_t align);
 
 /* Emission helpers shared with the ABI modules. */
+/* reg = imm in the fewest instructions (MOVZ/MOVN with MOVKs, ORR of a
+ * bitmask immediate, or ORR and one MOVK); a w register takes the low 32
+ * bits. */
 void arm64_emit_mov_imm(anvil_strbuf_t *code, const char *reg, int64_t imm);
 /* reg += imm (64-bit register; x16 holds a large immediate). */
 void arm64_emit_add_imm(anvil_strbuf_t *code, const char *reg, int64_t imm);

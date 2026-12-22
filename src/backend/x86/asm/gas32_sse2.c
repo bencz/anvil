@@ -45,26 +45,6 @@ static void copy(x86_mir_emit_t *emit, anvil_mir_vreg_t dst, anvil_mir_vreg_t sr
     }
 }
 
-/* The literal-pool entry holding `bits` (added when new); -1 without
- * memory. */
-static long pool_entry(x86_mir_emit_t *emit, uint64_t bits, int size)
-{
-    for (size_t i = 0; i < emit->fp_pool_count; i++)
-        if (emit->fp_pool[i].bits == bits && emit->fp_pool[i].size == size)
-            return (long)i;
-    if (emit->fp_pool_count == emit->fp_pool_cap) {
-        size_t cap = emit->fp_pool_cap ? emit->fp_pool_cap * 2 : 8;
-        void *grown = realloc(emit->fp_pool, cap * sizeof(*emit->fp_pool));
-        if (!grown)
-            return -1;
-        emit->fp_pool = grown;
-        emit->fp_pool_cap = cap;
-    }
-    emit->fp_pool[emit->fp_pool_count].bits = bits;
-    emit->fp_pool[emit->fp_pool_count].size = size;
-    return (long)emit->fp_pool_count++;
-}
-
 /* +0.0 by xorps; position-dependent code loads others from the literal
  * pool, position-independent code (no register for the GOT pointer) builds
  * them in the frame. */
@@ -81,13 +61,9 @@ static void constant(x86_mir_emit_t *emit, anvil_mir_vreg_t dst, uint64_t bits)
         return;
     }
     if (emit->reloc == ANVIL_RELOC_STATIC) {
-        long entry = pool_entry(emit, bits, size);
-        if (entry < 0) {
-            emit->base.failed = true;
-            return;
-        }
-        anvil_strbuf_appendf(&emit->base.code, "\t%s %s%s_fpc%ld, %%%s\n", mov_op(size), emit->plat->format->local_label_prefix,
-                             anvil_mir_func_name(emit->base.mir), entry, reg);
+        const char *label = x86_gas_literal(&emit->base, bits, 0, size <= 4 ? 4 : 8);
+        if (label)
+            anvil_strbuf_appendf(&emit->base.code, "\t%s %s, %%%s\n", mov_op(size), label, reg);
         return;
     }
     if (size <= 4) {
@@ -142,15 +118,13 @@ static void unary(x86_mir_emit_t *emit, anvil_mir_opcode_t op, anvil_mir_vreg_t 
         anvil_strbuf_appendf(&emit->base.code, "\t%s (%%esp), %%%s\n\taddl $8, %%esp\n", mov_op(size), d);
         return;
     }
-    if (op == ANVIL_MIR_OP_NEG) {
-        anvil_strbuf_appendf(&emit->base.code, "\t%s %s%s_fneg_mask%s, %%%s\n", size <= 4 ? "xorps" : "xorpd", emit->plat->format->local_label_prefix, anvil_mir_func_name(emit->base.mir), size <= 4 ? "32" : "64", d);
-        emit->base.emitted_fneg_mask = true;
-    } else if (op == ANVIL_MIR_OP_FABS) {
-        anvil_strbuf_appendf(&emit->base.code, "\t%s %s%s_fabs_mask%s, %%%s\n", size <= 4 ? "andps" : "andpd", emit->plat->format->local_label_prefix, anvil_mir_func_name(emit->base.mir), size <= 4 ? "32" : "64", d);
-        emit->base.emitted_fabs_mask = true;
-    } else {
+    if (op != ANVIL_MIR_OP_NEG && op != ANVIL_MIR_OP_FABS) {
         emit->base.failed = true;
+        return;
     }
+    const char *mask = x86_gas_sign_mask(&emit->base, op == ANVIL_MIR_OP_NEG, size <= 4);
+    if (mask)
+        anvil_strbuf_appendf(&emit->base.code, "\t%s %s, %%%s\n", op == ANVIL_MIR_OP_NEG ? (size <= 4 ? "xorps" : "xorpd") : (size <= 4 ? "andps" : "andpd"), mask, d);
 }
 
 static void apply(x86_mir_emit_t *emit, const char *mnemonic, anvil_mir_vreg_t dst, anvil_mir_vreg_t src)

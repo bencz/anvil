@@ -561,7 +561,7 @@ static void x86_mode(x86_gas_t *gas, const void *user)
     gas->fp_unary = x86_fp_unary;
     gas->fp_convert = x86_fp_convert;
     gas->target_instr = x86_target_instr;
-    gas->local_label_prefix = plat ? plat->format->local_label_prefix : "";
+    gas->format = plat ? plat->format : NULL;
 }
 
 bool anvil_x86_mark_registerless(anvil_mir_func_t *mir)
@@ -753,27 +753,9 @@ static bool x86_target_instr(void *user, size_t instr_index, const anvil_mir_ins
 
 static void x86_emit_rodata(x86_mir_emit_t *emit)
 {
-    const anvil_obj_format_t *format = emit->plat->format;
-    const char *name = anvil_mir_func_name(emit->base.mir);
-    if (!anvil_gnu_emit_mir_strings(&emit->base.code, emit->base.mir, format)) {
+    if (!anvil_gnu_emit_mir_strings(&emit->base.code, emit->base.mir, emit->plat->format))
         emit->base.failed = true;
-        return;
-    }
-
-    /* The floating literal pool. */
-    if (emit->fp_pool_count) {
-        anvil_strbuf_append(&emit->base.code, format->rodata_section);
-        anvil_obj_emit_align(&emit->base.code, 8);
-    }
-    for (size_t i = 0; i < emit->fp_pool_count; i++) {
-        uint64_t bits = emit->fp_pool[i].bits;
-        anvil_strbuf_appendf(&emit->base.code, "%s%s_fpc%zu:\n\t.long %u", format->local_label_prefix, name, i, (uint32_t)bits);
-        if (emit->fp_pool[i].size > 4)
-            anvil_strbuf_appendf(&emit->base.code, ", %u", (uint32_t)(bits >> 32));
-        anvil_strbuf_append(&emit->base.code, "\n");
-    }
-
-    x86_gas_emit_sign_masks(&emit->base, format);
+    x86_gas_emit_literals(&emit->base);
 }
 
 bool anvil_x86_emit_mir_features(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_abi_t abi, anvil_syntax_t syntax,
@@ -891,7 +873,7 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
     }
 
     free(loop_headers);
-    free(emit.fp_pool);
+    anvil_gnu_literal_pool_destroy(&emit.base.literals);
     anvil_mir_isel_facts_destroy(&emit.base.isel);
     anvil_mir_layout_destroy(&emit.base.layout);
     free(emit.base.spill_offsets);

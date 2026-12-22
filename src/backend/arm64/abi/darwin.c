@@ -126,17 +126,6 @@ static void emit_function_footer(anvil_strbuf_t *code, const char *symbol)
     (void)symbol;
 }
 
-static void emit_symbol_address(anvil_strbuf_t *code, const char *dst, const char *symbol, int64_t addend)
-{
-    if (addend) {
-        anvil_strbuf_appendf(code, "\tadrp %s, %s%+lld@PAGE\n", dst, symbol, (long long)addend);
-        anvil_strbuf_appendf(code, "\tadd %s, %s, %s%+lld@PAGEOFF\n", dst, dst, symbol, (long long)addend);
-    } else {
-        anvil_strbuf_appendf(code, "\tadrp %s, %s@PAGE\n", dst, symbol);
-        anvil_strbuf_appendf(code, "\tadd %s, %s, %s@PAGEOFF\n", dst, dst, symbol);
-    }
-}
-
 static void emit_symbol_got(anvil_strbuf_t *code, const char *dst, const char *symbol, int64_t addend)
 {
     anvil_strbuf_appendf(code, "\tadrp %s, %s@GOTPAGE\n\tldr %s, [%s, %s@GOTPAGEOFF]\n", dst, symbol, dst, dst, symbol);
@@ -168,7 +157,8 @@ const arm64_abi_desc_t arm64_darwin_abi = {
                      "\t.section __TEXT,__text,regular,pure_instructions\n\n",
     .emit_function_header = emit_function_header,
     .emit_function_footer = emit_function_footer,
-    .emit_symbol_address = emit_symbol_address,
+    .symbol_page = "%s@PAGE",
+    .symbol_page_offset = "%s@PAGEOFF",
     .emit_symbol_got = emit_symbol_got,
     .reloc_models = (1u << ANVIL_RELOC_PIE) | (1u << ANVIL_RELOC_PIC),
     .default_reloc = ANVIL_RELOC_PIE,

@@ -569,27 +569,32 @@ void x86_gas_emit_store(x86_gas_t *gas, size_t index, const anvil_mir_instr_info
     anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %s\n", x86_gas_size_suffix(bytes), x86_gas_gpr(src, bytes), address);
 }
 
-void x86_gas_emit_sign_masks(x86_gas_t *gas, const anvil_obj_format_t *format)
+const char *x86_gas_literal(x86_gas_t *gas, uint64_t low, uint64_t high, unsigned size)
 {
-    if (!gas->emitted_fneg_mask && !gas->emitted_fabs_mask)
-        return;
-    const char *name = anvil_mir_func_name(gas->mir);
-    anvil_strbuf_append(&gas->code, format->literal16_section);
-    anvil_obj_emit_align(&gas->code, 16);
-    if (gas->emitted_fneg_mask) {
-        anvil_strbuf_appendf(&gas->code, "%s%s_fneg_mask32:\n\t.long 0x80000000, 0, 0, 0\n", format->local_label_prefix, name);
-        anvil_strbuf_appendf(&gas->code, "%s%s_fneg_mask64:\n\t.long 0, 0x80000000, 0, 0\n", format->local_label_prefix, name);
-    }
-    if (gas->emitted_fabs_mask) {
-        anvil_strbuf_appendf(&gas->code, "%s%s_fabs_mask32:\n\t.long 0x7fffffff, 0xffffffff, 0xffffffff, 0xffffffff\n", format->local_label_prefix, name);
-        anvil_strbuf_appendf(&gas->code, "%s%s_fabs_mask64:\n\t.long 0xffffffff, 0x7fffffff, 0xffffffff, 0xffffffff\n", format->local_label_prefix, name);
-    }
+    const char *label = anvil_gnu_literal(&gas->literals, gas->format, anvil_mir_func_name(gas->mir), low, high, size);
+    if (!label)
+        gas->failed = true;
+    return label;
 }
 
-bool x86_gas_takes_address(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset)
+const char *x86_gas_sign_mask(x86_gas_t *gas, bool negate, bool single)
+{
+    uint64_t sign = single ? UINT64_C(0x80000000) : UINT64_C(1) << 63;
+    return negate ? x86_gas_literal(gas, sign, 0, 16) : x86_gas_literal(gas, ~sign, ~UINT64_C(0), 16);
+}
+
+void x86_gas_emit_literals(x86_gas_t *gas)
+{
+    if (gas->literals.count && !anvil_gnu_literal_pool_emit(&gas->code, &gas->literals, gas->format, anvil_mir_func_name(gas->mir), false))
+        gas->failed = true;
+    anvil_gnu_literal_pool_destroy(&gas->literals);
+}
+
+bool x86_gas_takes_address(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset, uint32_t address_align)
 {
     const x86_gas_t *gas = ctx;
     (void)index;
+    (void)address_align;
     bool base = use == anvil_mir_op_address_operand(info->op);
     if (!base || offset < INT32_MIN || offset > INT32_MAX)
         return false;
@@ -787,7 +792,7 @@ bool x86_gas_fuses(const x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
 static void emit_setcc(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const char *dst8, const char *dst32)
 {
     if (info->op == ANVIL_MIR_OP_FCMP)
-        x86_gas_emit_fcmp_bool(&gas->code, gas->local_label_prefix, anvil_mir_func_name(gas->mir), index, (anvil_fcmp_pred_t)info->imm, dst8);
+        x86_gas_emit_fcmp_bool(&gas->code, gas->format->local_label_prefix, anvil_mir_func_name(gas->mir), index, (anvil_fcmp_pred_t)info->imm, dst8);
     else
         anvil_strbuf_appendf(&gas->code, "\t%s %%%s\n", x86_gas_setcc(info->op), dst8);
     anvil_strbuf_appendf(&gas->code, "\tmovzbl %%%s, %%%s\n", dst8, dst32);
@@ -1298,7 +1303,7 @@ static void emit_cond_branch(x86_gas_t *gas, size_t index, const anvil_mir_instr
         anvil_strbuf_appendf(&gas->code, "\ttest%s %%%s, %%%s\n", x86_gas_size_suffix(bytes), reg, reg);
         cc = "ne";
     }
-    gas->failed |= !x86_gas_emit_cond_branch(&gas->code, gas->local_label_prefix, gas->mir, &gas->layout, gas->block, cc, info->true_block, info->false_block);
+    gas->failed |= !x86_gas_emit_cond_branch(&gas->code, gas->format->local_label_prefix, gas->mir, &gas->layout, gas->block, cc, info->true_block, info->false_block);
 }
 
 void x86_gas_emit_instr(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
@@ -1381,7 +1386,7 @@ void x86_gas_emit_instr(x86_gas_t *gas, size_t index, const anvil_mir_instr_info
         x86_gas_emit_call_stack_arg(gas, index, info);
         break;
     case ANVIL_MIR_OP_BR:
-        gas->failed |= !x86_gas_emit_jump(&gas->code, gas->local_label_prefix, gas->mir, &gas->layout, gas->block, info->true_block);
+        gas->failed |= !x86_gas_emit_jump(&gas->code, gas->format->local_label_prefix, gas->mir, &gas->layout, gas->block, info->true_block);
         break;
     case ANVIL_MIR_OP_SELECT:
         x86_gas_emit_select(gas, index, info);
@@ -1556,10 +1561,10 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
             const char *function = anvil_mir_func_name(gas->mir);
             if (gas->atomic_temp_saved)
                 anvil_strbuf_appendf(&gas->code, "\tpush%s %%%s\n", pointer, x86_gas_gpr(gas->atomic_temp, gas->pointer_bytes));
-            anvil_strbuf_appendf(&gas->code, "\tmov%s (%%%s), %%%s\n%s%s_atomic_%zu:\n", suffix, address, accumulator, gas->local_label_prefix, function, index);
+            anvil_strbuf_appendf(&gas->code, "\tmov%s (%%%s), %%%s\n%s%s_atomic_%zu:\n", suffix, address, accumulator, gas->format->local_label_prefix, function, index);
             anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n\t%s%s %%%s, %%%s\n", x86_gas_size_suffix(width), x86_gas_gpr(X86_GAS_AX, width),
                                  x86_gas_gpr(gas->atomic_temp, width), operation, suffix, operand, temporary);
-            anvil_strbuf_appendf(&gas->code, "\tlock cmpxchg%s %%%s, (%%%s)\n\tjne %s%s_atomic_%zu\n", suffix, temporary, address, gas->local_label_prefix, function,
+            anvil_strbuf_appendf(&gas->code, "\tlock cmpxchg%s %%%s, (%%%s)\n\tjne %s%s_atomic_%zu\n", suffix, temporary, address, gas->format->local_label_prefix, function,
                                  index);
             if (gas->atomic_temp_saved)
                 anvil_strbuf_appendf(&gas->code, "\tpop%s %%%s\n", pointer, x86_gas_gpr(gas->atomic_temp, gas->pointer_bytes));

@@ -1,6 +1,7 @@
 #include "gnu_data.h"
 
 #include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +104,82 @@ bool anvil_gnu_emit_mir_strings(anvil_strbuf_t *out, const anvil_mir_func_t *mir
         if (!anvil_mir_get_string_literal_info(mir, i, &info) || !info.label)
             return false;
         emit_asciz(out, info.label, info.value);
+    }
+    return !out->failed;
+}
+
+static bool anvil_gnu_emit_integer(anvil_strbuf_t *out, size_t size, uint64_t bits);
+
+void anvil_gnu_literal_pool_destroy(anvil_gnu_literal_pool_t *pool)
+{
+    if (!pool)
+        return;
+    free(pool->entries);
+    anvil_strbuf_destroy(&pool->label);
+    memset(pool, 0, sizeof(*pool));
+}
+
+static void literal_label(anvil_strbuf_t *out, const anvil_obj_format_t *format, const char *function, size_t index)
+{
+    anvil_strbuf_appendf(out, "%s%s_lit%zu", format->local_label_prefix, function, index);
+}
+
+static long literal_pool_add(anvil_gnu_literal_pool_t *pool, uint64_t low, uint64_t high, unsigned size)
+{
+    if (!pool || (size != 4 && size != 8 && size != 16))
+        return -1;
+    if (size == 4)
+        low &= UINT32_MAX;
+    if (size <= 8)
+        high = 0;
+    for (size_t i = 0; i < pool->count; i++)
+        if (pool->entries[i].size == size && pool->entries[i].words[0] == low && pool->entries[i].words[1] == high)
+            return (long)i;
+    if (pool->count == pool->capacity) {
+        size_t capacity = pool->capacity ? pool->capacity * 2 : 8;
+        if (capacity > SIZE_MAX / sizeof(*pool->entries) || capacity > (size_t)LONG_MAX)
+            return -1;
+        anvil_gnu_literal_t *entries = realloc(pool->entries, capacity * sizeof(*entries));
+        if (!entries)
+            return -1;
+        pool->entries = entries;
+        pool->capacity = capacity;
+    }
+    pool->entries[pool->count] = (anvil_gnu_literal_t){{low, high}, (uint8_t)size};
+    return (long)pool->count++;
+}
+
+const char *anvil_gnu_literal(anvil_gnu_literal_pool_t *pool, const anvil_obj_format_t *format, const char *function, uint64_t low, uint64_t high,
+                              unsigned size)
+{
+    long entry = format && function ? literal_pool_add(pool, low, high, size) : -1;
+    if (entry < 0)
+        return NULL;
+    pool->label.len = 0;
+    literal_label(&pool->label, format, function, (size_t)entry);
+    return pool->label.failed || !pool->label.data ? NULL : pool->label.data;
+}
+
+bool anvil_gnu_literal_pool_emit(anvil_strbuf_t *out, const anvil_gnu_literal_pool_t *pool, const anvil_obj_format_t *format, const char *function,
+                                 bool in_code)
+{
+    static const unsigned sizes[] = {16, 8, 4};
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        bool started = false;
+        for (size_t i = 0; i < pool->count; i++) {
+            const anvil_gnu_literal_t *entry = &pool->entries[i];
+            if (entry->size != sizes[s])
+                continue;
+            if (!started && !in_code)
+                anvil_strbuf_append(out, sizes[s] == 16 ? format->literal16_section : sizes[s] == 8 ? format->literal8_section : format->literal4_section);
+            if (!started)
+                anvil_obj_emit_align(out, sizes[s]);
+            started = true;
+            literal_label(out, format, function, i);
+            anvil_strbuf_append(out, ":\n");
+            if (!anvil_gnu_emit_integer(out, sizes[s] == 4 ? 4 : 8, entry->words[0]) || (sizes[s] == 16 && !anvil_gnu_emit_integer(out, 8, entry->words[1])))
+                return false;
+        }
     }
     return !out->failed;
 }

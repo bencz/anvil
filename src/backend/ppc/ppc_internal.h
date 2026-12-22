@@ -8,6 +8,7 @@
 #include "anvil/anvil_analysis.h"
 #include "../common/aggregate_mir.h"
 #include "../common/decimal_mir.h"
+#include "../common/gnu_data.h"
 #include "../common/ir_lower.h"
 #include "../common/vector_isa.h"
 
@@ -49,7 +50,8 @@ typedef struct {
     int fpr_save_offsets[32];
     int outgoing_size;
     int frame_size;
-    int fp_const_scratch_offset;
+    /* The slot a move between a GPR and an FPR goes through (-1: none). */
+    int fp_move_scratch_offset;
     /* Where a counter loop's cold calls keep CTR (-1: no such call). */
     int counter_save_offset;
     size_t label_counter;
@@ -91,6 +93,8 @@ typedef struct {
      * (LT 0, GT 1, EQ 2) and whether the condition is its negation. */
     int fused_select_bit;
     bool fused_select_negated;
+    /* FP constants the code loads from memory, emitted after it. */
+    anvil_gnu_literal_pool_t literals;
     bool failed;
 } ppc_mir_emit_t;
 
@@ -155,6 +159,15 @@ typedef struct anvil_ppc_abi_ops {
     void (*emit_direct_call)(ppc_mir_emit_t *emit, const char *symbol, bool via_got);
     /* dst = &symbol + addend, from the GOT when `got`. */
     void (*emit_symbol_address)(ppc_mir_emit_t *emit, const char *dst, const char *symbol, int64_t addend, bool got);
+    /* A symbol's address in two parts (ppc_symbol_splits): `addis dst,
+     * symbol_high_base, S<symbol_high>` (`lis dst, S<symbol_high>` without
+     * a base), then the low part `S<symbol_low>`, an addi's immediate or a
+     * D-form access's displacement from dst.  Only in position-dependent
+     * code when `split_static_only` (elsewhere PC-relative). */
+    const char *symbol_high_base;
+    const char *symbol_high;
+    const char *symbol_low;
+    bool split_static_only;
     void (*emit_indirect_call)(ppc_mir_emit_t *emit, const char *target_reg);
     bool (*classify_aggregate)(anvil_type_t *type, bool is_return, ppc_agg_plan_t *plan);
 
@@ -236,6 +249,10 @@ bool anvil_ppc_backend_build_va_copy_into(anvil_backend_t *be, anvil_value_t *de
 ppc_arg_loc_t ppc_elf64_assign_word(const anvil_ppc_target_desc_t *desc, ppc_arg_state_t *state);
 /* TOC-relative address, or the TOC-addressed GOT entry. */
 void ppc_elf64_emit_symbol_address(ppc_mir_emit_t *emit, const char *dst, const char *symbol, int64_t addend, bool got);
+/* Whether the ABI and the relocation model build symbol addresses in two
+ * parts (ppc_abi_ops_t.symbol_high), and both parts into dst. */
+bool ppc_symbol_splits(const ppc_mir_emit_t *emit);
+void ppc_emit_symbol_parts(ppc_mir_emit_t *emit, const char *dst, const char *symbol, int64_t addend);
 /* Emits the code for one function at the given relocation model. */
 bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant, anvil_cpu_features_t features,
                         anvil_reloc_model_t reloc, char **output, size_t *len);
@@ -255,6 +272,10 @@ bool ppc_conversion_calls_helper(const anvil_mir_func_t *mir, size_t index, cons
  * floating constant or a dynamic allocation, f0/f13 for an inline
  * integer <-> floating conversion. */
 bool ppc_annotate_printer_scratch(anvil_mir_func_t *mir, anvil_cpu_features_t features);
+/* Whether an FP constant of `size_bits` bits `value` is read from the
+ * function's literal pool (through r11): any but +0.0, which VSX's xxlxor
+ * builds in place. */
+bool ppc_fp_constant_in_pool(anvil_cpu_features_t features, uint16_t size_bits, int64_t value);
 /* An allocated vreg's register, or NULL (the printer failed) for a spilled or unassigned one. */
 const anvil_regalloc_assignment_t *ppc_assignment_checked(ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg);
 /* General register `dst` set to frame slot `frame_slot`'s address. */

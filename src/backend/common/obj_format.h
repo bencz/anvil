@@ -16,6 +16,8 @@ typedef struct anvil_obj_format {
     const char *rodata_section;    /* read-only data */
     const char *relro_section;     /* read-only data the loader relocates */
     const char *cstring_section;   /* NUL-terminated string literals */
+    const char *literal4_section;  /* 4-byte constants (literal pools) */
+    const char *literal8_section;  /* 8-byte constants */
     const char *literal16_section; /* 16-byte constants (SIMD masks) */
     const char *data_section;
     const char *bss_section;

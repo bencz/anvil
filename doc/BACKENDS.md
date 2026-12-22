@@ -499,6 +499,38 @@ the implementation handles integer/FP bit patterns, relocations, nested aggregat
 layout, padding and string literals. Each backend chooses its sections and symbol
 spelling through the existing callback. HLASM data emission remains in SystemZ.
 
+The same files hold the per-function literal pool (`anvil_gnu_literal_pool_t`)
+of the x86-64, i386, ARM64 and PowerPC printers: constants of 4, 8 or 16 bytes
+(floating constants, the x86 sign masks, the limits of FP-to-unsigned
+conversions), each value once, numbered in the order the printer first asks
+for it, labelled `<local prefix><function>_lit<n>` and emitted by size in the
+object format's mergeable literal sections (`literal4_section`,
+`literal8_section`, `literal16_section` of `anvil_obj_format_t`: ELF
+`.rodata.cst4/8/16`, Mach-O `__literal4/8/16`, COFF `.rdata`). ARM64 emits its
+pool in the text section after the function instead (`ldr d0, label` reaches
+1 MiB around the instruction, no page address needed; a function past that
+size does not assemble). A floating constant
+that no instruction builds is read from the pool: x86-64 `movsd label(%rip)`,
+i386 SSE2 the absolute label in position-dependent code (position-independent
+code still builds it in the frame: no free register for the GOT pointer; the
+x87 unit too), ARM64 `ldr d0, label`, PowerPC `addis r11, r2, label@toc@ha;
+lfd f1, label@toc@l(r11)` (ppc64), `lis r11, label@ha; lfd f1, label@l(r11)`
+(position-dependent ppc32; position-independent ppc32 forms the label's
+address as it forms any symbol's). +0.0 takes no memory: `xorps` (x86),
+`movi d0, #0` (ARM64), `xxlxor` (PowerPC with VSX; without it, the pool).
+ARM64 builds the values `fmov` encodes (±n/16 × 2^e, n in 16..31, e in
+-3..4) with `fmov d0, #imm`. SystemZ keeps its HLASM literals
+(`LD F2,=XL8'...'`) in the function's `LTORG`.
+
+Integer constants take no memory on ARM64 and PowerPC. ARM64
+(`arm64_imm_steps`) picks the shortest of `movz` or `movn` (whichever starts
+from more matching 16-bit chunks) followed by a `movk` per remaining chunk, an
+`orr` of a logical (bitmask) immediate, and such an `orr` followed by one
+`movk`; `arm64_mov_imm_count` gives the count the spill and hoisting
+rules read. PowerPC 64-bit builds a word above `INT32_MAX` that only word
+operations read (`mullw`, `divw`/`divwu`, `mulhw`/`mulhwu`, `cmpw`/`cmplw`) as
+the sign-extended word, `lis`+`ori`, instead of `li 0`+`oris`+`ori`.
+
 **Example: ARM64 Backend Organization**
 
 The ARM64 backend is the stable reference implementation for the MachineIR path:
@@ -784,7 +816,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   can be spelled in place too: the isel facts know a frame slot's address
   as they know a symbol's (`anvil_mir_isel_frame_address`), and the
   target's address hook (the `takes_symbol` argument, symbol NULL for a
-  frame slot) says which loads and stores take it as their base. x86 does
+  frame slot, with the alignment the address is known to have) says which
+  loads and stores take it as their base. x86 does
   (`x86_gas_takes_address`): a local's elements are `disp(%esp)`/
   `disp(%rbp)` operands and a global's `sym+disp` (i386 position-dependent)
   or `sym+disp(%rip)` (x86-64, no index), with no `lea`. ARM64 and PowerPC
@@ -792,10 +825,28 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   (`anvil_mir_isel_takes_frame_base`, their shared hook): `[x29, #-off]`
   (`ldur`/`stur` below zero; past the immediate forms through x16, as any
   large displacement), `off(%r31)` or `off(%r1)` (past 16 bits through r0);
-  such an access takes neither a pair, a post-index nor an update form. They
-  keep symbol addresses in registers (two instructions each). SystemZ keeps
-  frame addresses in registers: its displacements are 12 or 20 bits and its
-  calls cost a held address nothing (above).
+  such an access takes neither a pair, a post-index nor an update form.
+  They build a global's address in two parts, a high part (`adrp`; `addis`
+  on the TOC pointer or `lis`) and a low part (`add ..., :lo12:`;
+  `addi ...@toc@l` or `@l`). When every use of the address is a plain
+  access (base, no index) at one symbol offset whose form takes the low
+  part as its displacement, the low part goes into the access and only the
+  high part is printed (`anvil_mir_isel_low_parts_build`,
+  `anvil_mir_isel_low_part`; the target's hook decides the forms: ARM64
+  needs the address aligned to the access size, its scaled offset;
+  PowerPC's DS forms `ld`/`std`/`lwa` a multiple of 4, its X-only forms
+  never, and ppc32 only in position-dependent code). SystemZ keeps frame
+  addresses in registers: its displacements are 12 or 20 bits and its calls
+  cost a held address nothing (above). With the general-instructions
+  extension (z10) it takes a global in place (`systemz_takes_symbol`): 16-,
+  32- and 64-bit general-register loads and stores with no index become
+  `LRL`, `LGRL`, `LGFRL`, `LLGFRL`, `LHRL`, `LGHRL`, `LLHRL`, `LLGHRL`,
+  `STRL`, `STGRL`, `STHRL` when the address is a multiple of the access
+  size (the forms' specification exception otherwise). A global's
+  alignment reaches the facts from the IR
+  (`anvil_mir_set_instr_symbol_align` on its SYMBOL_ADDR, from
+  `anvil_global_alignment`), combined with the displacement
+  (`anvil_mir_isel_address_align`).
   The same marking asks the printer which extensions it prints as copies
   (the `extension_copy` hook, given the operand and both values' facts, the
   very rule each printer's extension emitter follows:
@@ -833,7 +884,7 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
 - **Printer scratch** (`anvil_mir_set_instr_scratch`): registers the printer
   overwrites while printing an instruction, before it has read its operands
   (x86-64: CL for a variable shift or rotate count, RDX:RAX for division and
-  the high half of a product, R11/RAX for conversions, floating constants and
+  the high half of a product, R11/RAX for conversions to floating point and
   dynamic allocation; `x64_annotate_printer_scratch`, next to the emitters;
   i386: CL for a variable shift, `x86_annotate_printer_registers`, which also
   marks EDX:EAX of division and high products and EAX of dynamic allocation
@@ -973,8 +1024,9 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   (`anvil_mir_density_compare`). What one
   instruction means is the target's (`anvil_mir_func_set_recompute_costs`,
   from `anvil_mir_allocation_t`): its `expensive_constant` rule (PowerPC
-  `lis`+`ori`, ARM64 `movz`+`movk`, SystemZ constants beyond the immediate
-  forms; none on x86) and `symbol_addresses_expensive` (ARM64 `adrp`+`add`,
+  `lis`+`ori`, ARM64 more than one `movz`/`movn`/`movk`/`orr` or a
+  floating constant `fmov` does not encode, SystemZ constants beyond the
+  immediate forms; none on x86) and `symbol_addresses_expensive` (ARM64 `adrp`+`add`,
   PowerPC `addis`+`addi`; x86 and SystemZ take one instruction, i386
   assuming position-dependent code, as its registerless marking does). An
   expensive value competes by its weight like any other, so a division
@@ -1577,7 +1629,7 @@ The ARM64 backend includes several important features for robust code generation
 
 4. **Very Large Stack Frames (>4095 bytes)**: Materializes the frame size before adjusting `sp`:
    ```asm
-   ldr x16, =5920          ; Load large frame size
+   mov x16, #5920          ; Load large frame size
    sub sp, sp, x16         ; Allocate stack space
    ```
 
@@ -1867,7 +1919,7 @@ argument, or memory offsets, the emitter materializes an address through a
 scratch register:
 
 ```c
-ldr x16, =8192
+mov x16, #8192
 sub x16, x29, x16
 ldr x19, [x16]
 ```
@@ -1969,16 +2021,11 @@ ldr w0, [x9, _counter@PAGEOFF]
 str w9, [x10, _counter@PAGEOFF]
 ```
 
-Implementation:
-```c
-if (arm64_is_darwin(be)) {
-    emit("\tadrp x9, %s%s@PAGE\n", prefix, name);
-    emit("\tldr w0, [x9, %s%s@PAGEOFF]\n", prefix, name);
-} else {
-    emit("\tadrp x9, %s\n", name);
-    emit("\tldr w0, [x9, :lo12:%s]\n", name);
-}
-```
+The ABI descriptor spells both parts (`arm64_abi_desc_t.symbol_page`,
+`symbol_page_offset`: `"%s"`/`":lo12:%s"` on Linux, `"%s@PAGE"`/`"%s@PAGEOFF"`
+on Darwin); `mir_emit_symbol_addr` prints the page and, unless every access
+takes the page offset itself (`anvil_mir_isel_low_part`), the `add`. A symbol
+reached through the GOT goes through the ABI's `emit_symbol_got` hook.
 
 ## x86 / x86-64 Backend Implementation Notes
 

@@ -1936,15 +1936,15 @@ COUNTER  DS    F                  Global variable
          ST    R2,COUNTER            Store to global
 ```
 
-**Generated Code Example (z/Architecture):**
+**Generated Code Example (z/Architecture, z10 and later):**
 ```hlasm
 *        Global variables (static)
 COUNTER  DS    F                  Global variable
 
 *        In function code:
-         LGRL  R15,COUNTER            Load from global (relative long)
+         LRL   R15,COUNTER            Load from global (relative long)
          ...
-         STGRL R2,COUNTER            Store to global (relative long)
+         STRL  R2,COUNTER             Store to global (relative long)
 ```
 
 ## Enumerations

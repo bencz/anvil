@@ -246,7 +246,18 @@ into another register is one `SLLG` (or `SLLK` with distinct operands)
 from its source. A
 constant address (a GEP of constant indices) becomes base + displacement
 where the CPU's forms reach it, and the displacement goes into an index
-register otherwise. The lowering, the MIR address folds and the legality
+register otherwise. With the general-instructions extension (z10) a global
+read or written with no index needs no `LARL`: the relative-long forms
+(marked GE) `LRL`, `LGRL`, `LGFRL`, `LLGFRL`, `LHRL`, `LGHRL`, `LLHRL`,
+`LLGHRL`, `STRL`, `STGRL` and `STHRL` address `SYMBOL+offset` from the
+instruction (`systemz_takes_symbol`, the shared `takes_symbol` hook). They
+raise a specification exception unless the address is a multiple of the
+access size, so they are taken only when the global's alignment
+(`anvil_global_alignment`, the `DS 0H`/`0F`/`0D` the data section aligns it
+with) and the displacement make it one; bytes, FP registers and indexed
+accesses keep `LARL` and the RX/RXY forms. Every use must take the symbol
+so; one that does not keeps the address in a register for all. The
+lowering, the MIR address folds and the legality
 verifier all read the facility from the function's CPU features
 (`anvil_mir_func_cpu_features`), so no form a CPU lacks reaches the printer.
 

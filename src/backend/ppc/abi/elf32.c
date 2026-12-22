@@ -38,14 +38,16 @@ static void emit_direct_call(ppc_mir_emit_t *emit, const char *symbol, bool via_
  * its own symbols PC-relatively and the others through the GOT. */
 static void emit_symbol_address(ppc_mir_emit_t *emit, const char *dst, const char *symbol, int64_t addend, bool got)
 {
+    if (ppc_symbol_splits(emit)) {
+        ppc_emit_symbol_parts(emit, dst, symbol, addend);
+        return;
+    }
     char target[512];
     if (addend)
         snprintf(target, sizeof(target), "%s%+lld", symbol, (long long)addend);
     else
         snprintf(target, sizeof(target), "%s", symbol);
-    if (emit->reloc == ANVIL_RELOC_STATIC) {
-        anvil_strbuf_appendf(&emit->code, "\tlis %s, %s@ha\n\taddi %s, %s, %s@l\n", dst, target, dst, dst, target);
-    } else if (!got) {
+    if (!got) {
         elf32_pc_relative(emit, dst, target);
     } else {
         elf32_pc_relative(emit, dst, "_GLOBAL_OFFSET_TABLE_");
@@ -142,6 +144,9 @@ const ppc_abi_ops_t ppc_elf32_abi_ops = {
     .emit_function_header = emit_function_header,
     .emit_direct_call = emit_direct_call,
     .emit_symbol_address = emit_symbol_address,
+    .symbol_high = "@ha",
+    .symbol_low = "@l",
+    .split_static_only = true,
     .emit_indirect_call = emit_indirect_call,
     .classify_aggregate = classify_aggregate,
     .assign_word = assign_word,

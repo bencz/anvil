@@ -6,6 +6,7 @@
 
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_machine.h"
+#include "../../common/gnu_data.h"
 #include "../../common/mir_isel.h"
 #include "../../common/obj_format.h"
 #include "../../common/print_flags.h"
@@ -35,9 +36,10 @@ typedef struct {
     int frame_size;
     /* The prologue at the MIR's frame block (anvil_mir_isel_frameless_prefix). */
     bool wrapped;
-    bool emitted_fneg_mask;
-    bool emitted_fabs_mask;
     bool failed;
+    /* The constants the function's code loads from memory (FP values, sign
+     * masks), emitted after it, and the label of the last one asked for. */
+    anvil_gnu_literal_pool_t literals;
     anvil_mir_isel_facts_t isel;
     anvil_mir_layout_t layout; /* blocks printed, and where branches land */
     anvil_mir_block_t block;   /* being emitted (blocks print in order) */
@@ -112,7 +114,9 @@ typedef struct {
     /* Touches each page a stack allocation of the size in alloca_scratch
      * crosses (NULL: the system grows the stack on any access). */
     void (*stack_probe)(void *gas, size_t index);
-    const char *local_label_prefix;
+    /* The object format (NULL in the registerless marking, which prints
+     * nothing). */
+    const anvil_obj_format_t *format;
     /* Frame operands formatted for the instruction being printed. */
     char frame_text[8][24];
     unsigned frame_next;
@@ -130,17 +134,22 @@ int x86_gas_phys_of(x86_gas_t *gas, anvil_mir_vreg_t vreg);
 
 /* The prefix a reference to `symbol` takes (none for a local label). */
 const char *x86_gas_symbol_ref_prefix(const x86_gas_t *gas, const char *symbol);
-/* A vreg the isel facts know as a constant that fits an instruction's
- * immediate: a value of 32 bits or less (or any, when `wraps_imm32`)
- * modulo 2^32, a wider one when it fits a sign-extended imm32. */
+/* The label of the function's literal holding `size` bytes (4, 8 or 16,
+ * anvil_gnu_literal); NULL, the printing failed, when memory runs out.
+ * The label stays valid until the next literal is asked for. */
+const char *x86_gas_literal(x86_gas_t *gas, uint64_t low, uint64_t high, unsigned size);
+/* The 16-byte mask that flips (`negate`) or clears the sign bit of the low
+ * single or double lane: xorps/andps and their pd forms read it. */
+const char *x86_gas_sign_mask(x86_gas_t *gas, bool negate, bool single);
+/* The function's literals, after its code; frees the pool. */
+void x86_gas_emit_literals(x86_gas_t *gas);
 /* The isel facts' address hook: a load's or store's base that is a frame
  * slot's address, or a symbol's as symbol_operands allows, needs no
  * register (x86_gas_memory_operand spells it). */
-/* The FP sign masks the function's code referred to (emitted_fneg_mask,
- * emitted_fabs_mask): 16-byte constants per function, single precision
- * then double, in `format`'s literal section. */
-void x86_gas_emit_sign_masks(x86_gas_t *gas, const anvil_obj_format_t *format);
-bool x86_gas_takes_address(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset);
+bool x86_gas_takes_address(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset, uint32_t address_align);
+/* A vreg the isel facts know as a constant that fits an instruction's
+ * immediate: a value of 32 bits or less (or any, when `wraps_imm32`)
+ * modulo 2^32, a wider one when it fits a sign-extended imm32. */
 bool x86_gas_facts_imm(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, bool wraps_imm32, anvil_mir_vreg_t vreg, int64_t *out);
 bool x86_gas_known_imm(const x86_gas_t *gas, anvil_mir_vreg_t vreg, int64_t *out);
 /* The register a division or a high product forms its general-register

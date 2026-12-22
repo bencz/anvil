@@ -26,7 +26,7 @@ typedef struct {
 /* The GPRs the emitters below overwrite before they have read all of an
  * instruction's operands or written its result: CL for a variable count,
  * RDX:RAX for division and the high half of a product, and the temporaries
- * of conversions, floating constants and dynamic allocation. */
+ * of conversions to floating point and of dynamic allocation. */
 static uint64_t x64_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, const anvil_x64_abi_desc_t *desc,
                                         size_t index, const anvil_mir_instr_info_t *info)
 {
@@ -51,10 +51,6 @@ static uint64_t x64_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
         return info->ir_op == ANVIL_OP_UMULH || info->ir_op == ANVIL_OP_SMULH ? rax | rdx : 0;
     case ANVIL_MIR_OP_UITOFP:
         return source && source->size_bits > 32 ? r11 | rax : r11;
-    case ANVIL_MIR_OP_FPTOUI:
-        return def && def->size_bits > 32 ? rax : 0;
-    case ANVIL_MIR_OP_MOV:
-        return def && def->reg_class == ANVIL_MIR_REG_FPR && info->has_imm && info->imm != 0 ? r11 : 0;
     case ANVIL_MIR_OP_DYN_ALLOCA:
         return desc->is_win64 ? r11 | rax | r10 : r11;
     default:
@@ -440,7 +436,8 @@ static void x64_fp_copy(void *user, anvil_mir_vreg_t dst, anvil_mir_vreg_t src)
     }
 }
 
-/* An FP constant through R11 (the printer's temporary). */
+/* +0.0 by xorps (no load, no dependency on the register's old value);
+ * any other FP constant from the function's literal pool. */
 static void x64_fp_constant(void *user, anvil_mir_vreg_t dst, uint64_t bits)
 {
     x64_mir_emit_t *emit = user;
@@ -449,12 +446,16 @@ static void x64_fp_constant(void *user, anvil_mir_vreg_t dst, uint64_t bits)
     if (!info || emit->base.failed)
         return;
     const char *xmm = x86_gas_xmm(dst_phys);
-    if (bits == 0)
+    bool single = x64_size_bytes(info->size_bits) <= 4;
+    if (single)
+        bits &= UINT32_MAX;
+    if (bits == 0) {
         anvil_strbuf_appendf(&emit->base.code, "\txorps %%%s, %%%s\n", xmm, xmm);
-    else if (x64_size_bytes(info->size_bits) <= 4)
-        anvil_strbuf_appendf(&emit->base.code, "\tmovl $%u, %%r11d\n\tmovd %%r11d, %%%s\n", (uint32_t)bits, xmm);
-    else
-        anvil_strbuf_appendf(&emit->base.code, "\tmovabsq $%llu, %%r11\n\tmovq %%r11, %%%s\n", (unsigned long long)bits, xmm);
+        return;
+    }
+    const char *label = x86_gas_literal(&emit->base, bits, 0, single ? 4 : 8);
+    if (label)
+        anvil_strbuf_appendf(&emit->base.code, "\t%s %s(%%rip), %%%s\n", single ? "movss" : "movsd", label, xmm);
 }
 
 /* Division in RDX:RAX, which are this instruction's scratch: no operand
@@ -600,12 +601,9 @@ static void x64_fp_unary(void *user, anvil_mir_opcode_t op, anvil_mir_vreg_t def
     bool single = x64_size_bytes(info->size_bits) <= 4, neg = op == ANVIL_MIR_OP_NEG;
     const char *dst = x86_gas_xmm(dst_phys);
     anvil_strbuf_appendf(&emit->base.code, "\t%s %%%s, %%%s\n", x64_fp_copy_op(), x86_gas_xmm(src_phys), dst);
-    anvil_strbuf_appendf(&emit->base.code, "\t%s %s%s_%s_mask%s(%%rip), %%%s\n", neg ? (single ? "xorps" : "xorpd") : (single ? "andps" : "andpd"),
-                         emit->desc->format->local_label_prefix, anvil_mir_func_name(emit->base.mir), neg ? "fneg" : "fabs", single ? "32" : "64", dst);
-    if (neg)
-        emit->base.emitted_fneg_mask = true;
-    else
-        emit->base.emitted_fabs_mask = true;
+    const char *mask = x86_gas_sign_mask(&emit->base, neg, single);
+    if (mask)
+        anvil_strbuf_appendf(&emit->base.code, "\t%s %s(%%rip), %%%s\n", neg ? (single ? "xorps" : "xorpd") : (single ? "andps" : "andpd"), mask, dst);
 }
 
 /* SSE conversions; into an XMM register they merge into its upper bits,
@@ -687,10 +685,10 @@ static void x64_fp_convert(void *user, anvil_mir_opcode_t op, anvil_mir_vreg_t d
         /* From 2^63 up: convert x - 2^63 and set bit 63.  Both steps are
          * exact in that range, so the source is restored afterwards. */
         const char *limit = x64_sse_temp(emit);
-        if (src_size <= 4)
-            anvil_strbuf_appendf(&emit->base.code, "\tmovl $0x5f000000, %%eax\n\tmovd %%eax, %%%s\n", limit);
-        else
-            anvil_strbuf_appendf(&emit->base.code, "\tmovabsq $0x43e0000000000000, %%rax\n\tmovq %%rax, %%%s\n", limit);
+        const char *limit_label = x86_gas_literal(&emit->base, src_size <= 4 ? UINT64_C(0x5f000000) : UINT64_C(0x43e0000000000000), 0, src_size <= 4 ? 4 : 8);
+        if (!limit_label)
+            return;
+        anvil_strbuf_appendf(&emit->base.code, "\tmovs%s %s(%%rip), %%%s\n", sd, limit_label, limit);
         anvil_strbuf_appendf(&emit->base.code, "\tucomis%s %%%s, %%%s\n\tjae 1f\n", sd, limit, s);
         anvil_strbuf_appendf(&emit->base.code, "\tcvtts%s2si %%%s, %%%s\n\tjmp 2f\n", sd, s, dst);
         anvil_strbuf_appendf(&emit->base.code, "1:\tsubs%s %%%s, %%%s\n\tcvtts%s2si %%%s, %%%s\n", sd, limit, s, sd, s, dst);
@@ -783,7 +781,7 @@ static void x64_mode(x86_gas_t *gas, const void *user)
     gas->fp_unary = x64_fp_unary;
     gas->fp_convert = x64_fp_convert;
     gas->target_instr = x64_target_instr;
-    gas->local_label_prefix = desc ? desc->format->local_label_prefix : "";
+    gas->format = desc ? desc->format : NULL;
 }
 
 bool anvil_x64_mark_registerless(anvil_mir_func_t *mir)
@@ -941,17 +939,9 @@ static bool x64_target_instr(void *user, size_t instr_index, const anvil_mir_ins
 
 static void x64_emit_rodata(x64_mir_emit_t *emit)
 {
-    size_t count = anvil_mir_num_string_literals(emit->base.mir);
-    if (count == 0 && !emit->base.emitted_fneg_mask && !emit->base.emitted_fabs_mask) {
-        return;
-    }
-
-    if (!anvil_gnu_emit_mir_strings(&emit->base.code, emit->base.mir, emit->desc->format)) {
+    if (!anvil_gnu_emit_mir_strings(&emit->base.code, emit->base.mir, emit->desc->format))
         emit->base.failed = true;
-        return;
-    }
-
-    x86_gas_emit_sign_masks(&emit->base, emit->desc->format);
+    x86_gas_emit_literals(&emit->base);
 }
 
 bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anvil_syntax_t syntax, char **output, size_t *len)
@@ -1050,6 +1040,7 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
     free(emit.base.frame_slot_offsets);
     anvil_mir_isel_facts_destroy(&emit.base.isel);
     anvil_mir_layout_destroy(&emit.base.layout);
+    anvil_gnu_literal_pool_destroy(&emit.base.literals);
     if (emit.base.failed || emit.base.code.failed) {
         anvil_strbuf_destroy(&emit.base.code);
         return false;

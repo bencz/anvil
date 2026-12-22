@@ -124,11 +124,13 @@ static bool ppc_address_mode(void *user, unsigned scale, int64_t disp, uint16_t 
 }
 
 /* li takes a signed 16-bit value, lis one whose low half is zero within
- * 32 signed bits; floating constants go through r11 and the frame. */
+ * 32 signed bits; a floating constant is the address of its literal and a
+ * load, but for +0.0 with VSX. */
 static bool ppc_expensive_constant(void *user, anvil_mir_reg_class_t reg_class, uint16_t size_bits, int64_t value)
 {
-    (void)user;
-    (void)size_bits;
+    const anvil_mir_func_t *mir = user;
+    if (reg_class == ANVIL_MIR_REG_FPR)
+        return ppc_fp_constant_in_pool(anvil_mir_func_cpu_features(mir), size_bits, value);
     if (reg_class != ANVIL_MIR_REG_GPR)
         return true;
     return !(value >= -32768 && value <= 32767) && !((value & 0xffff) == 0 && value >= INT32_MIN && value <= INT32_MAX);
@@ -200,6 +202,7 @@ bool anvil_ppc_regalloc_mir_features(anvil_mir_func_t *mir, anvil_ppc_variant_t 
         .annotate_clobbers = ppc_allocation_clobbers,
         .address_mode = ppc_address_mode,
         .expensive_constant = ppc_expensive_constant,
+        .mir_user = mir,
         .annotate_printer = ppc_allocation_printer,
         .mark_registerless = ppc_allocation_registerless,
         .configs = configs,

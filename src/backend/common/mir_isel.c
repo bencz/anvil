@@ -37,6 +37,9 @@ void anvil_mir_isel_facts_destroy(anvil_mir_isel_facts_t *facts)
     free(facts->use_count);
     free(facts->constant);
     free(facts->symbol);
+    free(facts->symbol_align);
+    free(facts->low_part);
+    free(facts->low_offset);
     free(facts->frame_slot);
     free(facts->materialize);
     free(facts->def_op);
@@ -146,14 +149,15 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
     facts->use_count = calloc(n, sizeof(*facts->use_count));
     facts->constant = calloc(n, sizeof(*facts->constant));
     facts->symbol = calloc(n, sizeof(*facts->symbol));
+    facts->symbol_align = calloc(n, sizeof(*facts->symbol_align));
     facts->frame_slot = calloc(n, sizeof(*facts->frame_slot));
     facts->materialize = calloc(n, sizeof(*facts->materialize));
     facts->def_op = calloc(n, sizeof(*facts->def_op));
     facts->width = calloc(n, sizeof(*facts->width));
     anvil_mir_vreg_t *copy_of = malloc(n * sizeof(*copy_of));
     uint8_t *definitions = calloc(n, sizeof(*definitions));
-    if (!facts->def_count || !facts->use_count || !facts->constant || !facts->symbol || !facts->frame_slot || !facts->materialize || !facts->def_op || !facts->width ||
-        !copy_of || !definitions) {
+    if (!facts->def_count || !facts->use_count || !facts->constant || !facts->symbol || !facts->symbol_align || !facts->frame_slot || !facts->materialize ||
+        !facts->def_op || !facts->width || !copy_of || !definitions) {
         free(copy_of);
         free(definitions);
         anvil_mir_isel_facts_destroy(facts);
@@ -188,6 +192,7 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
                 facts->constant[info.def] = info.imm;
             else if (info.op == ANVIL_MIR_OP_SYMBOL_ADDR && info.symbol && !info.symbol_got && info.num_uses == 0) {
                 facts->symbol[info.def] = info.symbol;
+                facts->symbol_align[info.def] = info.symbol_align;
                 facts->constant[info.def] = info.has_imm ? info.imm : 0;
             } else if (info.op == ANVIL_MIR_OP_FRAME_ADDR && info.frame_slot >= 0 && info.num_uses == 0) {
                 facts->frame_slot[info.def] = info.frame_slot + 1;
@@ -223,6 +228,7 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
             from->reg_class == to->reg_class && from->size_bits == to->size_bits) {
             facts->constant[v] = facts->constant[source];
             facts->symbol[v] = facts->symbol[source];
+            facts->symbol_align[v] = facts->symbol_align[source];
             facts->frame_slot[v] = facts->frame_slot[source];
         } else
             copy_of[v] = v;
@@ -301,9 +307,11 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
             int slot;
             if (use >= facts->num_vregs)
                 continue;
-            bool in_place = anvil_mir_isel_constant(facts, use, &value)            ? takes_imm && takes_imm(ctx, i, &info, u, value)
-                          : anvil_mir_isel_symbol(facts, use, &symbol, &value)       ? takes_symbol && takes_symbol(ctx, i, &info, u, symbol, value)
-                          : anvil_mir_isel_frame_address(facts, use, &slot, &value) ? takes_symbol && takes_symbol(ctx, i, &info, u, NULL, value)
+            int64_t disp = (info.op == ANVIL_MIR_OP_LOAD || info.op == ANVIL_MIR_OP_STORE) && info.has_imm ? info.imm : 0;
+            bool in_place = anvil_mir_isel_constant(facts, use, &value) ? takes_imm && takes_imm(ctx, i, &info, u, value)
+                          : anvil_mir_isel_symbol(facts, use, &symbol, &value)
+                              ? takes_symbol && takes_symbol(ctx, i, &info, u, symbol, value, anvil_mir_isel_address_align(facts->symbol_align[use], value + disp))
+                          : anvil_mir_isel_frame_address(facts, use, &slot, &value) ? takes_symbol && takes_symbol(ctx, i, &info, u, NULL, value, 1)
                                                                                      : false;
             if (!in_place)
                 facts->materialize[use] = true;
@@ -369,6 +377,79 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
     return true;
 }
 
+uint32_t anvil_mir_isel_address_align(uint32_t symbol_align, int64_t offset)
+{
+    uint64_t align = symbol_align && !(symbol_align & (symbol_align - 1)) ? symbol_align : 1;
+    while (align > 1 && ((uint64_t)offset & (align - 1)))
+        align >>= 1;
+    return (uint32_t)align;
+}
+
+bool anvil_mir_isel_low_parts_build(anvil_mir_isel_facts_t *facts, anvil_mir_isel_takes_symbol_fn takes_low_part, void *ctx)
+{
+    size_t n = facts->num_vregs ? facts->num_vregs : 1;
+    bool *seen = calloc(n, sizeof(*seen));
+    facts->low_part = calloc(n, sizeof(*facts->low_part));
+    facts->low_offset = calloc(n, sizeof(*facts->low_offset));
+    if (!seen || !facts->low_part || !facts->low_offset) {
+        free(seen);
+        free(facts->low_part);
+        free(facts->low_offset);
+        facts->low_part = NULL;
+        facts->low_offset = NULL;
+        return false;
+    }
+    for (size_t v = 0; v < facts->num_vregs; v++) {
+        const char *symbol;
+        int64_t offset;
+        facts->low_part[v] = facts->def_op[v] == ANVIL_MIR_OP_SYMBOL_ADDR && anvil_mir_isel_symbol(facts, (anvil_mir_vreg_t)v, &symbol, &offset);
+    }
+    size_t instrs = anvil_mir_num_instrs(facts->mir);
+    for (size_t i = 0; i < instrs; i++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(facts->mir, i, &info)) {
+            free(seen);
+            return false;
+        }
+        for (size_t u = 0; u < info.num_uses; u++) {
+            anvil_mir_vreg_t use = anvil_mir_get_instr_use(facts->mir, i, u);
+            if (use >= facts->num_vregs || !facts->low_part[use])
+                continue;
+            const char *symbol = facts->symbol[use];
+            int64_t disp = info.has_imm ? info.imm : 0;
+            int64_t offset = facts->constant[use] + disp;
+            bool base = u == anvil_mir_op_address_operand(info.op) && !info.index_scale;
+            /* Every access at one displacement: the high part is that of
+             * the one address they all read. */
+            bool same = !seen[use] || facts->low_offset[use] == offset;
+            facts->low_part[use] = base && same && takes_low_part &&
+                                   takes_low_part(ctx, i, &info, u, symbol, offset, anvil_mir_isel_address_align(facts->symbol_align[use], offset));
+            facts->low_offset[use] = offset;
+            seen[use] = true;
+        }
+    }
+    for (size_t v = 0; v < facts->num_vregs; v++)
+        facts->low_part[v] = facts->low_part[v] && seen[v];
+    free(seen);
+    return true;
+}
+
+anvil_mir_vreg_t anvil_mir_isel_accessed_value(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, size_t use)
+{
+    if (use != anvil_mir_op_address_operand(info->op))
+        return ANVIL_MIR_NO_VREG;
+    return info->op == ANVIL_MIR_OP_LOAD ? info->def : anvil_mir_get_instr_use(mir, index, 0);
+}
+
+bool anvil_mir_isel_low_part(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, const char **symbol, int64_t *offset)
+{
+    if (!facts || !facts->low_part || vreg >= facts->num_vregs || !facts->low_part[vreg])
+        return false;
+    *symbol = facts->symbol[vreg];
+    *offset = facts->low_offset[vreg];
+    return true;
+}
+
 bool anvil_mir_isel_low_bits_only(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg)
 {
     return facts && facts->low_bits && vreg < facts->num_vregs && facts->low_bits[vreg];
@@ -391,11 +472,13 @@ bool anvil_mir_isel_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg
     return true;
 }
 
-bool anvil_mir_isel_takes_frame_base(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset)
+bool anvil_mir_isel_takes_frame_base(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset,
+                                     uint32_t address_align)
 {
     (void)ctx;
     (void)index;
     (void)offset;
+    (void)address_align;
     return !symbol && !info->index_scale && use == anvil_mir_op_address_operand(info->op);
 }
 

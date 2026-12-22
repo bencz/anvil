@@ -855,6 +855,7 @@ bool anvil_mir_get_instr_info(const anvil_mir_func_t *func, size_t index,
     out_info->index_scale = instr->index_scale;
     out_info->index_extend = instr->index_extend;
     out_info->symbol_got = instr->symbol_got;
+    out_info->symbol_align = instr->symbol_align;
     out_info->fcmp_pred = instr->fcmp_pred;
     out_info->widening = instr->widening;
     out_info->call_cc = instr->call_cc;
@@ -5715,6 +5716,14 @@ bool anvil_mir_set_instr_symbol_got(anvil_mir_func_t *func, size_t index, bool g
     if (!func || index >= func->num_instrs || !func->instrs[index].symbol)
         return false;
     func->instrs[index].symbol_got = got;
+    return true;
+}
+
+bool anvil_mir_set_instr_symbol_align(anvil_mir_func_t *func, size_t index, uint32_t align)
+{
+    if (!func || index >= func->num_instrs || func->instrs[index].op != ANVIL_MIR_OP_SYMBOL_ADDR || (align & (align - 1)))
+        return false;
+    func->instrs[index].symbol_align = align;
     return true;
 }
 

@@ -34,6 +34,7 @@ typedef struct anvil_mir_instr {
     uint8_t index_scale;
     uint8_t index_extend;
     bool symbol_got;
+    uint32_t symbol_align;
     anvil_fcmp_pred_t fcmp_pred;
     uint8_t widening;
     /* anvil_mir_set_instr_result_reg: the printer forms the result in

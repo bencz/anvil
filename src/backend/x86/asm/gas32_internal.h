@@ -38,13 +38,6 @@ typedef struct {
     int ret_hi_phys;
     /* The CALL already moved EDX into the following CALL_RESULT. */
     bool call_hi_moved;
-    /* Floating constants the function reads from its literal pool
-     * (position-dependent code), `size` bytes of `bits` each. */
-    struct {
-        uint64_t bits;
-        int size;
-    } *fp_pool;
-    size_t fp_pool_count, fp_pool_cap;
 } x86_mir_emit_t;
 
 /* Every operation names FPR vregs by their assignment; `mem` is an AT&T
