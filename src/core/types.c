@@ -293,16 +293,6 @@ static bool checked_align_up(size_t value, size_t align, size_t *result)
     return true;
 }
 
-static uint64_t struct_name_hash(const char *name)
-{
-    uint64_t hash = UINT64_C(1469598103934665603);
-    while (*name) {
-        hash ^= (unsigned char)*name++;
-        hash *= UINT64_C(1099511628211);
-    }
-    return hash;
-}
-
 static bool named_table_reserve(anvil_ctx_t *ctx, size_t needed)
 {
     size_t old_cap = ctx->named_struct_bucket_count;
@@ -322,7 +312,7 @@ static bool named_table_reserve(anvil_ctx_t *ctx, size_t needed)
         anvil_type_t *cur = ctx->named_struct_buckets[i];
         while (cur) {
             anvil_type_t *next = cur->data.struc.symbol_next;
-            size_t slot = (size_t)(struct_name_hash(cur->data.struc.name) &
+            size_t slot = (size_t)(anvil_hash_bytes(cur->data.struc.name, strlen(cur->data.struc.name)) &
                                    (uint64_t)(new_cap - 1));
             cur->data.struc.symbol_next = buckets[slot];
             buckets[slot] = cur;
@@ -348,7 +338,7 @@ anvil_type_t *anvil_type_named_struct(anvil_ctx_t *ctx, const char *name)
         return NULL;
     }
     if (ctx->named_struct_bucket_count) {
-        size_t slot = (size_t)(struct_name_hash(name) &
+        size_t slot = (size_t)(anvil_hash_bytes(name, strlen(name)) &
                                (uint64_t)(ctx->named_struct_bucket_count - 1));
         for (anvil_type_t *cur = ctx->named_struct_buckets[slot]; cur;
              cur = cur->data.struc.symbol_next) {
@@ -369,7 +359,7 @@ anvil_type_t *anvil_type_named_struct(anvil_ctx_t *ctx, const char *name)
     }
     type->data.struc.identified = true;
     type->data.struc.complete = false;
-    size_t slot = (size_t)(struct_name_hash(name) &
+    size_t slot = (size_t)(anvil_hash_bytes(name, strlen(name)) &
                            (uint64_t)(ctx->named_struct_bucket_count - 1));
     type->data.struc.symbol_next = ctx->named_struct_buckets[slot];
     ctx->named_struct_buckets[slot] = type;

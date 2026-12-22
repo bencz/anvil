@@ -7,9 +7,7 @@ enum { LOWER_MAP_INITIAL = 64 };
 
 static size_t slot_of(const anvil_lower_map_t *map, const void *key)
 {
-    /* Fibonacci hashing of the address (its low bits are alignment). */
-    uint64_t bits = (uint64_t)(uintptr_t)key * UINT64_C(0x9E3779B97F4A7C15);
-    return (size_t)(bits >> 32) & (map->capacity - 1);
+    return (size_t)anvil_hash_mix64((uint64_t)(uintptr_t)key) & (map->capacity - 1);
 }
 
 static anvil_lower_map_entry_t *probe(const anvil_lower_map_t *map, const void *key)

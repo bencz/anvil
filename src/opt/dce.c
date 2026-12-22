@@ -25,20 +25,11 @@ typedef struct {
     size_t cap;
 } dce_map_t;
 
-static size_t dce_ptr_hash(const void *ptr)
-{
-    uintptr_t value = (uintptr_t)ptr;
-    value ^= value >> 17;
-    value *= UINT64_C(0xed5ad4bb);
-    value ^= value >> 11;
-    return (size_t)value;
-}
-
 static bool dce_map_find(const dce_map_t *map, anvil_value_t *key,
                          size_t *result)
 {
     if (!map || !key || map->cap == 0) return false;
-    size_t slot = dce_ptr_hash(key) & (map->cap - 1);
+    size_t slot = (size_t)anvil_hash_mix64((uintptr_t)key) & (map->cap - 1);
     for (size_t probe = 0; probe < map->cap; probe++) {
         if (!map->keys[slot]) return false;
         if (map->keys[slot] == key) {
@@ -53,7 +44,7 @@ static bool dce_map_find(const dce_map_t *map, anvil_value_t *key,
 static bool dce_map_insert(anvil_ctx_t *ctx, dce_map_t *map,
                            anvil_value_t *key, size_t value)
 {
-    size_t slot = dce_ptr_hash(key) & (map->cap - 1);
+    size_t slot = (size_t)anvil_hash_mix64((uintptr_t)key) & (map->cap - 1);
     for (size_t probe = 0; probe < map->cap; probe++) {
         if (!map->keys[slot]) {
             map->keys[slot] = key;

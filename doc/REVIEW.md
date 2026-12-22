@@ -58,7 +58,7 @@ global dead stores (R34), and capture analysis with index reasoning in alias
 analysis (P7, R31). The last one is what nbody's cross-body vectorization
 needs (P57).
 
-**E. Backend structure.** R60-R73, S5, S8, S10 and R51, R56, R57, A17: each item is
+**E. Backend structure.** R60-R73, S5, S8, S10 and R51, R56, R57: each item is
 independent. R64's shared condition type comes before R15 (flag reuse on ARM64
 and PowerPC) and R3's flag-chain compare.
 
@@ -86,6 +86,7 @@ E's R64), R20, R21, R22, R23, P69. Jump tables for switches that choose code
 - [x] O2 Hitting the pass iteration limit fails compilation instead of keeping the verified IR (opt.c:476). Kept by design: a regression test requires the error (it exposes oscillating passes); the limit is configurable (`anvil_pass_manager_set_iteration_limit`).
 - [x] O3 SCCP calls simplify-cfg even when that pass is disabled (sccp.c:313). Kept by design: the cleanup is part of SCCP's result (dead edges and PHI inputs it creates); documented in sccp.c.
 - [x] O4 The vectorizer dereferences a NULL backend (vectorize.c:227). Fixed: checks the backend before its ops.
+- [x] O5 CSE's merges of memory-reading calls depended on where values live in memory: forgetting a call a store may change emptied its slot in the open-addressed expression table, which ended the probe chains through it, so a later lookup of an unchanged call could miss (its slot follows the pointer hash), the more often the fuller the table. Fixed: removal shifts the later entries of the run back (`expr_table_remove`), and every library hash table takes its slots from one mixer (`anvil_hash_mix64`; names through `anvil_hash_bytes`, one FNV-1a for the symbol, struct and block name tables and HLASM's renamed symbols, two of which used a truncated offset basis). An add after a failed resize no longer fills the table past its limit (once full, the next add probed forever). Tests: `call_effects_regression` (up to 22 calls, every other one's global stored to, which failed 2 to 4 of its 4 cases on every run before; 40 distinct calls with each allocation failing in turn, which hung before).
 
 ### MachineIR and register allocation
 - [x] M1 Frame slots are capped at 8191 bytes (uint16 size_bits); larger locals overwrite saved registers and the return address. Fixed: frame slots sized in bytes (`size_t`); `anvil_mir_layout_frame_slots` shared by all printers.
@@ -127,7 +128,6 @@ E's R64), R20, R21, R22, R23, P69. Jump tables for switches that choose code
 - [x] A14 PPC has no atomics and no variadic callee support. Fixed: atomics as lwarx/stwcx. (ldarx/stdcx. for 64-bit) reservation loops, 8/16-bit through a shifted mask on the containing word (both endians), sync/lwsync/isync by order; variadic callees through ABI hooks: ELF64 homes r3-r10 into the parameter save area (va_list = cursor), SVR4 ppc32 fills the native 12-byte state with a 96-byte register save area. Verified under qemu (ppc32, ppc64, ppc64le), including va_list passed to a clang-built vprintf.
 - [x] A15 SVR4 ppc32 float stack arguments and ELFv2 partially-FPR HFAs differ from GCC. Fixed: ppc32 floats past f8 take 4-byte stack words (doubles 8-aligned); an ELFv2 HFA that only partly fits passes its leading members in FPRs and the rest in their own parameter doublewords. Both cross-checked with clang under qemu, in both call directions.
 - [x] A16 Symbols named like registers did not assemble on ARM64 (`bl w0`, a function `x1`) or HLASM (a function `f15` or `r3` against the `F15`/`R3` equates). Fixed: `anvil_gnu_symbol_spelling` quotes a name the target's `reserved_name` predicate takes for a register (`arm64_register_name`: `bl "w0"`, `"x1":`, `.quad "w0"`), and the HLASM mapping renames a register equate's name like any other non-plain name (`F15@...` with `ALIAS C'f15'`). x86 and PowerPC registers carry `%`. Tests: `constant_materialization_regression` (every target), exec `register_names_c99`.
-- [ ] A17 A conditional branch past its reach does not assemble: ARM64 `tbz`/`tbnz` reach 32 KiB, `b.cond`/`cbz`/`cbnz` 1 MiB, PowerPC `bc` 32 KiB; `if (x & 4) { 4000 volatile stores }` fails on ARM64 and PowerPC (GNU and LLVM assemblers do not relax them). Needs a size estimate per block and the inverted short branch over an unconditional one (`tbnz x0, #2, 1f; b target; 1:`) where the target may be out of reach.
 
 ### SystemZ (HLASM)
 - [x] Z1 Operands are padded with blanks (`L R2  ,0(,R14)`): HLASM ends the operand field at the blank. Nothing assembles. Fixed: operands are no longer padded.

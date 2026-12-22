@@ -103,7 +103,7 @@ static bool same_operand(const anvil_value_t *left, const anvil_value_t *right)
 static uint64_t operand_identity(const anvil_value_t *value)
 {
     if (anvil_opt_is_const_int(value))
-        return ((uint64_t)value->data.i * 0xFF51AFD7ED558CCDULL) ^ (value->type ? (uint64_t)value->type->size << 56 : 0) ^ 1;
+        return anvil_hash_mix64((uint64_t)value->data.i) ^ (value->type ? (uint64_t)value->type->size << 56 : 0) ^ 1;
     return (uintptr_t)value;
 }
 
@@ -112,18 +112,16 @@ static uint64_t operand_identity(const anvil_value_t *value)
  * keep equal expressions apart depending on where their types live. */
 static uint64_t type_identity(const anvil_type_t *type)
 {
-    return type ? ((uint64_t)type->kind << 32 | (uint64_t)type->size) * 0xC2B2AE3D27D4EB4FULL : 0;
+    return type ? (uint64_t)type->kind << 32 | (uint64_t)type->size : 0;
 }
 
-/* Mix function; good enough for pointer+small-integer inputs. */
 static uint64_t expr_hash(const expr_key_t *key)
 {
-    uint64_t h = (uint64_t)key->op * 0x9E3779B185EBCA87ULL;
-    h ^= type_identity(key->type);
-    h ^= (uint64_t)(unsigned)key->fcmp_pred * 0xD6E8FEB86659FD93ULL;
-    h ^= type_identity(key->aux_type) + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+    uint64_t h = anvil_hash_mix64((uint64_t)key->op << 32 | (uint64_t)(unsigned)key->fcmp_pred);
+    h = anvil_hash_mix64(h ^ type_identity(key->type));
+    h = anvil_hash_mix64(h ^ type_identity(key->aux_type));
     for (size_t operand = 0; operand < key->count; operand++)
-        h ^= operand_identity(key->operands[operand]) + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+        h = anvil_hash_mix64(h ^ operand_identity(key->operands[operand]));
     return h;
 }
 
@@ -157,19 +155,38 @@ static void expr_table_free(expr_table_t *table)
     table->cap = 0;
 }
 
-/* Forgets the calls whose memory `instr` may change.  An emptied slot
- * ends the probe chains through it, so lookups may miss entries past it:
- * fewer merges, never a wrong one. */
+/* Empties slot `index` and moves each later entry of its probe run whose
+ * home slot is not cyclically in (hole, entry] back into the hole, so every
+ * lookup still reaches every entry: an emptied slot would end the probe
+ * chains through it, and which merges happen would follow where values
+ * live in memory, which the hash takes. */
+static void expr_table_remove(expr_table_t *table, size_t index)
+{
+    size_t mask = table->cap - 1;
+    size_t hole = index;
+    for (size_t next = (hole + 1) & mask; table->entries[next].result; next = (next + 1) & mask) {
+        size_t home = (size_t)expr_hash(&table->entries[next].key) & mask;
+        if (((next - home) & mask) < ((next - hole) & mask))
+            continue;
+        table->entries[hole] = table->entries[next];
+        hole = next;
+    }
+    table->entries[hole].result = NULL;
+    table->size--;
+}
+
+/* Forgets the calls whose memory `instr` may change.  A removal may move a
+ * later entry into the slot it emptied, so that slot is examined again. */
 static void expr_table_forget(expr_table_t *table, const anvil_instr_t *instr)
 {
     if (!table->size || !anvil_opt_may_change_memory(instr))
         return;
-    for (size_t index = 0; table->size && index < table->cap; index++) {
+    for (size_t index = 0; table->size && index < table->cap;) {
         expr_entry_t *entry = &table->entries[index];
-        if (entry->result && anvil_opt_changes_call_memory(instr, entry->result->data.instr)) {
-            entry->result = NULL;
-            table->size--;
-        }
+        if (entry->result && anvil_opt_changes_call_memory(instr, entry->result->data.instr))
+            expr_table_remove(table, index);
+        else
+            index++;
     }
 }
 
@@ -211,7 +228,10 @@ static void expr_table_add(expr_table_t *table, expr_key_t key, anvil_value_t *r
     /* Grow at 70% load factor (allocate a table made empty). */
     if ((table->size + 1) * 10 > table->cap * 7) {
         expr_table_resize(table);
-        if (!table->entries) return;
+        /* A failed resize (an error set) adds nothing: removal and probes
+         * need an empty slot. */
+        if (!table->entries || (table->size + 1) * 10 > table->cap * 7)
+            return;
     }
 
     normalise_operands(&key);

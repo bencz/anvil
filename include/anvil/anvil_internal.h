@@ -506,6 +506,28 @@ static inline int anvil_align_int(int value, int align)
     return align > 1 ? (value + align - 1) & ~(align - 1) : value;
 }
 
+/* `key` with every bit spread over the result (a Fibonacci multiply, its
+ * high half folded into the low), for the library's hash tables, which
+ * index by the low bits. Fold several words by mixing each into the
+ * previous result: anvil_hash_mix64(anvil_hash_mix64(a) ^ b). Tables are
+ * only looked up: no output follows the order of their slots. */
+static inline uint64_t anvil_hash_mix64(uint64_t key)
+{
+    uint64_t mixed = key * UINT64_C(0x9E3779B97F4A7C15);
+    return mixed ^ mixed >> 32;
+}
+
+/* The 64-bit FNV-1a hash of `length` bytes, for keys that are names: the
+ * library's name tables and the names a printer derives from one. */
+static inline uint64_t anvil_hash_bytes(const void *data, size_t length)
+{
+    const unsigned char *bytes = data;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < length; i++)
+        hash = (hash ^ bytes[i]) * UINT64_C(1099511628211);
+    return hash;
+}
+
 /* Integers `bits` wide, for every pass and lowering: `bits` counts from 0
  * (no bits: an empty mask, the value 0, limits 0) and 64 or more means 64. */
 

@@ -55,7 +55,7 @@ typedef struct {
 
 static size_t gep_slot(const gep_table_t *table, const anvil_value_t *value)
 {
-    size_t slot = ((uintptr_t)value >> 4) & (table->capacity - 1);
+    size_t slot = (size_t)anvil_hash_mix64((uintptr_t)value) & (table->capacity - 1);
     while (table->keys[slot] && table->keys[slot] != value)
         slot = (slot + 1) & (table->capacity - 1);
     return slot;

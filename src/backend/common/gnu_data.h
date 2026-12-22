@@ -77,7 +77,6 @@ typedef struct {
     anvil_gnu_reserved_name_fn reserved_name; /* names spelled in quotes (anvil_gnu_symbol_spelling) */
 } anvil_gnu_globals_config_t;
 
-
 /* Every non-function global of `mod`: binding by linkage, uncapped
  * alignment, ELF `.type`/`.size`, zero-initialized objects in the
  * zero-fill section where the format has a plain one, then the pooled string

@@ -67,9 +67,7 @@ void systemz_symbol_name(char *dest, size_t max_len, const char *src)
         return;
     }
 
-    uint64_t hash = UINT64_C(14695981039346656037);
-    for (size_t i = 0; i < length; i++)
-        hash = (hash ^ (unsigned char)src[i]) * UINT64_C(1099511628211);
+    uint64_t hash = anvil_hash_bytes(src, length);
 
     static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
     size_t out = 0;

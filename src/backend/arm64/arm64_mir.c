@@ -2820,7 +2820,9 @@ static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_
         return false;
     anvil_mir_vreg_t next_base = anvil_mir_get_instr_use(emit->mir, next_index, anvil_mir_op_address_operand(next.op));
     anvil_mir_vreg_t next_value = load ? next.def : anvil_mir_get_instr_use(emit->mir, next_index, 0);
-    if (!anvil_mir_isel_materialize(&emit->isel, next_base))
+    const char *low_symbol;
+    int64_t low_offset;
+    if (!anvil_mir_isel_materialize(&emit->isel, next_base) || anvil_mir_isel_low_part(&emit->isel, next_base, &low_symbol, &low_offset))
         return false;
     const anvil_regalloc_assignment_t *b = anvil_mir_get_assignment(emit->mir, base), *nb = anvil_mir_get_assignment(emit->mir, next_base);
     const anvil_regalloc_assignment_t *v = anvil_mir_get_assignment(emit->mir, value), *nv = anvil_mir_get_assignment(emit->mir, next_value);

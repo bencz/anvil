@@ -828,7 +828,7 @@ static bool reuse_spill_slots(anvil_mir_func_t *func, const live_interval_t *int
 
         const anvil_mir_vreg_info_t *info = &func->vregs[vreg];
         unsigned key = ((unsigned)info->reg_class << 16) | info->size_bits;
-        size_t bucket = ((size_t)key * UINT32_C(0x9e3779b1)) & (capacity - 1);
+        size_t bucket = (size_t)anvil_hash_mix64(key) & (capacity - 1);
         while (groups[bucket].key && groups[bucket].key != key)
             bucket = (bucket + 1) & (capacity - 1);
 

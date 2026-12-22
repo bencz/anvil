@@ -533,20 +533,11 @@ typedef struct {
     bool entered;
 } constant_frame_t;
 
-static size_t constant_hash(const anvil_value_t *value)
-{
-    uintptr_t bits = (uintptr_t)value;
-    bits ^= bits >> 17;
-    bits *= (uintptr_t)0xed5ad4bbU;
-    bits ^= bits >> 11;
-    return (size_t)bits;
-}
-
 static constant_mark_t *constant_mark_find(constant_mark_t *table,
                                            size_t capacity,
                                            const anvil_value_t *value)
 {
-    size_t index = constant_hash(value) & (capacity - 1);
+    size_t index = (size_t)anvil_hash_mix64((uintptr_t)value) & (capacity - 1);
     while (table[index].value && table[index].value != value) {
         index = (index + 1) & (capacity - 1);
     }

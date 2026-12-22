@@ -3,21 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-static size_t value_hash(const anvil_value_t *value)
-{
-    uintptr_t bits = (uintptr_t)value;
-    bits ^= bits >> 17;
-    bits *= UINT32_C(0xed5ad4bb);
-    bits ^= bits >> 11;
-    return (size_t)bits;
-}
-
 size_t anvil_def_use_definition(const anvil_def_use_t *graph, const anvil_value_t *value)
 {
     if (!graph || !graph->map_capacity || !value)
         return SIZE_MAX;
 
-    size_t slot = value_hash(value) & (graph->map_capacity - 1);
+    size_t slot = (size_t)anvil_hash_mix64((uintptr_t)value) & (graph->map_capacity - 1);
     while (graph->value_map[slot])
     {
         size_t index = graph->value_map[slot] - 1;
@@ -97,7 +88,7 @@ bool anvil_def_use_build(anvil_func_t *func, anvil_def_use_t *graph)
             graph->instructions[index] = instr;
             if (instr->result)
             {
-                size_t slot = value_hash(instr->result) & (graph->map_capacity - 1);
+                size_t slot = (size_t)anvil_hash_mix64((uintptr_t)instr->result) & (graph->map_capacity - 1);
                 while (graph->value_map[slot])
                     slot = (slot + 1) & (graph->map_capacity - 1);
 

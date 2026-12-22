@@ -357,7 +357,11 @@ result = a * a;
   reused within its block until something may change memory it reads
   (`anvil_opt_changes_call_memory`: a store there, an atomic or volatile
   access, a call that writes or is observable); GVN reuses across blocks
-  only calls that read no memory
+  only calls that read no memory. Forgetting such a call moves the entries
+  after it in the expression table back over its slot (backward-shift
+  deletion) instead of leaving a hole that ends later lookups, so which
+  calls merge never follows the table's slots, which come from where
+  values live in memory
 
 **Supported Operations** (from `src/opt/cse.c`):
 - Arithmetic: `ADD`, `SUB`, `MUL`, `SDIV`, `UDIV`, `SMOD`, `UMOD`

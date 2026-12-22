@@ -332,7 +332,11 @@ displacement), a block's MachineIR block (`anvil_lower_create_blocks`,
 `anvil_lower_block_get`), and on word-pair targets a 64-bit value's pair and
 a 64-bit constant (`anvil_lower_pair_*`, `anvil_lower_constant_*` in
 `wide_mir.h`).  It is keyed by pointer and only looked up, never iterated,
-so its hash order never reaches the output.
+so its hash order never reaches the output. Every hash table of the library
+(this map, the literal pool below, the optimizer's, the analyses' and the
+allocator's) takes its slots from one mixer, `anvil_hash_mix64`
+(`anvil_internal.h`), or from `anvil_hash_bytes` (64-bit FNV-1a) when its
+keys are names; HLASM's renamed symbols take their suffix from the latter.
 
 **64-bit integers on 32-bit targets.** `src/backend/common/wide_mir.c` legalizes
 64-bit operations into pairs of 32-bit virtual registers with target-independent

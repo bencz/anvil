@@ -24,15 +24,6 @@ typedef struct {
     size_t hash_cap;
 } block_index_t;
 
-static size_t ptr_hash(const void *ptr)
-{
-    uintptr_t value = (uintptr_t)ptr;
-    value ^= value >> 17;
-    value *= UINT64_C(0xed5ad4bb);
-    value ^= value >> 11;
-    return (size_t)value;
-}
-
 static void block_index_destroy(block_index_t *index)
 {
     if (!index) return;
@@ -89,7 +80,7 @@ static bool block_index_build(anvil_func_t *func, block_index_t *index)
     size_t i = 0;
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
         index->blocks[i] = block;
-        size_t slot = ptr_hash(block) & (cap - 1);
+        size_t slot = (size_t)anvil_hash_mix64((uintptr_t)block) & (cap - 1);
         while (index->hash_keys[slot]) slot = (slot + 1) & (cap - 1);
         index->hash_keys[slot] = block;
         index->hash_values[slot] = i++;
@@ -101,7 +92,7 @@ static bool block_index_find(const block_index_t *index,
                              anvil_block_t *block, size_t *result)
 {
     if (!index || !block || index->hash_cap == 0) return false;
-    size_t slot = ptr_hash(block) & (index->hash_cap - 1);
+    size_t slot = (size_t)anvil_hash_mix64((uintptr_t)block) & (index->hash_cap - 1);
     for (size_t probe = 0; probe < index->hash_cap; probe++) {
         if (!index->hash_keys[slot]) return false;
         if (index->hash_keys[slot] == block) {

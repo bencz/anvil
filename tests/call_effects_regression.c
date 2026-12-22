@@ -581,6 +581,69 @@ static void test_call_cse(void)
     }
 }
 
+/* Many calls callee(&h[i]), stores to every other h[i], then each call
+ * again, the unchanged ones first: CSE merges exactly the calls whose
+ * global no store changed.  Forgetting the changed ones from CSE's table
+ * must leave every other entry reachable (its slots follow pointer values,
+ * so a lookup that a removal cut off made the merges depend on where
+ * values live). */
+static void test_call_cse_forget(void)
+{
+    enum { MAX_GLOBALS = 22 };
+    static const size_t counts[] = { 8, 16, 20, MAX_GLOBALS };
+    for (size_t index = 0; index < sizeof(counts) / sizeof(counts[0]); index++) {
+        size_t count = counts[index];
+        pass_case_t test;
+        pass_case_begin(&test, ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP | ARGUMENTS_ONLY, true);
+        anvil_value_t *addresses[MAX_GLOBALS];
+        anvil_value_t *sum = anvil_const_i32(test.ctx, 0);
+        for (size_t global = 0; global < count; global++) {
+            char name[16];
+            snprintf(name, sizeof(name), "h%zu", global);
+            addresses[global] = address_of(test.ctx, test.i32, anvil_module_add_global(test.module, name, test.i32, ANVIL_LINK_INTERNAL));
+        }
+        for (size_t global = 0; global < count; global++)
+            sum = anvil_build_add(test.ctx, sum, call(test.ctx, test.callee, &addresses[global], 1), "sum");
+        for (size_t global = 0; global < count; global += 2)
+            anvil_build_store(test.ctx, anvil_const_i32(test.ctx, 3), addresses[global]);
+        for (size_t global = 1; global < count; global += 2)
+            sum = anvil_build_add(test.ctx, sum, call(test.ctx, test.callee, &addresses[global], 1), "sum");
+        for (size_t global = 0; global < count; global += 2)
+            sum = anvil_build_add(test.ctx, sum, call(test.ctx, test.callee, &addresses[global], 1), "sum");
+        anvil_build_ret(test.ctx, sum);
+        anvil_pass_cse(test.func);
+        check(count_op(test.func, ANVIL_OP_CALL) == count + (count + 1) / 2, "CSE keeps every call no store changed reachable");
+        pass_case_end(&test, "call CSE after forgetting leaves valid IR");
+    }
+}
+
+/* More distinct memory-reading calls than CSE's first table holds, with
+ * each of its allocations failing in turn: a table that cannot grow takes
+ * no more entries (adding past full never found an empty slot), and the
+ * IR stays valid. */
+static void test_call_cse_no_memory(void)
+{
+    enum { CALLS = 40, ALLOWANCES = 8 };
+    for (size_t allowance = 0; allowance < ALLOWANCES; allowance++) {
+        pass_case_t test;
+        pass_case_begin(&test, ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP | ARGUMENTS_ONLY, true);
+        anvil_value_t *sum = anvil_const_i32(test.ctx, 0);
+        for (size_t global = 0; global < CALLS; global++) {
+            char name[16];
+            snprintf(name, sizeof(name), "h%zu", global);
+            anvil_value_t *address = address_of(test.ctx, test.i32, anvil_module_add_global(test.module, name, test.i32, ANVIL_LINK_INTERNAL));
+            sum = anvil_build_add(test.ctx, sum, call(test.ctx, test.callee, &address, 1), "sum");
+        }
+        anvil_build_ret(test.ctx, sum);
+        anvil_test_fail_alloc_after(test.ctx, allowance);
+        anvil_pass_cse(test.func);
+        anvil_test_disable_alloc_fail(test.ctx);
+        anvil_ctx_clear_error(test.ctx);
+        check(count_op(test.func, ANVIL_OP_CALL) == CALLS, "CSE keeps distinct calls when its tables cannot grow");
+        pass_case_end(&test, "call CSE after a failed allocation leaves valid IR");
+    }
+}
+
 /* A call in the entry block and its copy in a successor: GVN merges them
  * only when the call reads no memory (memory may change on the way). */
 static void test_call_gvn(void)
@@ -863,6 +926,8 @@ int main(void)
     test_load_forwarding();
     test_dead_store();
     test_call_cse();
+    test_call_cse_forget();
+    test_call_cse_no_memory();
     test_call_gvn();
     test_loop_motion();
     test_header_call_motion();

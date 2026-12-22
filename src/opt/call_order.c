@@ -215,7 +215,7 @@ typedef struct {
 
 static void reached_place(const anvil_func_t **slots, size_t capacity, const anvil_func_t *func)
 {
-    size_t slot = func->id & (capacity - 1);
+    size_t slot = (size_t)anvil_hash_mix64(func->id) & (capacity - 1);
     while (slots[slot])
         slot = (slot + 1) & (capacity - 1);
     slots[slot] = func;
@@ -238,7 +238,7 @@ static bool reached_add(anvil_ctx_t *ctx, reached_set *set, const anvil_func_t *
         set->slots = slots;
         set->capacity = capacity;
     }
-    size_t slot = func->id & (set->capacity - 1);
+    size_t slot = (size_t)anvil_hash_mix64(func->id) & (set->capacity - 1);
     while (set->slots[slot] && set->slots[slot] != func)
         slot = (slot + 1) & (set->capacity - 1);
     *added = !set->slots[slot];

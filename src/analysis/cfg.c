@@ -3,21 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-static size_t block_hash(const anvil_block_t *block)
-{
-    uintptr_t value = (uintptr_t)block;
-    value ^= value >> 17;
-    value *= UINT32_C(0xed5ad4bb);
-    value ^= value >> 11;
-    return (size_t)value;
-}
-
 size_t anvil_opt_cfg_index(const anvil_opt_cfg_t *cfg, const anvil_block_t *block)
 {
     if (!cfg || !block || !cfg->map_capacity)
         return SIZE_MAX;
 
-    size_t slot = block_hash(block) & (cfg->map_capacity - 1);
+    size_t slot = (size_t)anvil_hash_mix64((uintptr_t)block) & (cfg->map_capacity - 1);
     while (cfg->block_map[slot])
     {
         size_t index = cfg->block_map[slot] - 1;
@@ -327,7 +318,7 @@ bool anvil_opt_cfg_build(anvil_func_t *func, anvil_opt_cfg_t *cfg)
         cfg->blocks[index] = block;
         cfg->rpo_rank[index] = SIZE_MAX;
         cfg->idom[index] = SIZE_MAX;
-        size_t slot = block_hash(block) & (cfg->map_capacity - 1);
+        size_t slot = (size_t)anvil_hash_mix64((uintptr_t)block) & (cfg->map_capacity - 1);
         while (cfg->block_map[slot])
             slot = (slot + 1) & (cfg->map_capacity - 1);
 

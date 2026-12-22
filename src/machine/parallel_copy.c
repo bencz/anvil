@@ -13,7 +13,7 @@ typedef struct {
 
 static size_t destination_slot(const copy_node_t *nodes, const size_t *map, size_t capacity, anvil_mir_vreg_t destination)
 {
-    size_t slot = ((size_t)destination * UINT32_C(0x9e3779b1)) & (capacity - 1);
+    size_t slot = (size_t)anvil_hash_mix64(destination) & (capacity - 1);
     while (map[slot] && nodes[map[slot] - 1].copy.dst != destination)
         slot = (slot + 1) & (capacity - 1);
 

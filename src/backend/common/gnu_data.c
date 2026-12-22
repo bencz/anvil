@@ -128,8 +128,8 @@ static void literal_label(anvil_strbuf_t *out, const anvil_obj_format_t *format,
 /* The first slot to probe for an entry (slot_count a power of two). */
 static size_t literal_slot(const anvil_gnu_literal_t *entry, size_t slot_count)
 {
-    uint64_t mixed = (entry->words[0] ^ entry->words[1] * UINT64_C(0x9E3779B97F4A7C15) ^ entry->size) * UINT64_C(0xC2B2AE3D27D4EB4F);
-    return (size_t)(mixed ^ mixed >> 32) & (slot_count - 1);
+    uint64_t hash = anvil_hash_mix64(anvil_hash_mix64(entry->size) ^ entry->words[0]);
+    return (size_t)anvil_hash_mix64(hash ^ entry->words[1]) & (slot_count - 1);
 }
 
 static bool literal_equal(const anvil_gnu_literal_t *a, const anvil_gnu_literal_t *b)

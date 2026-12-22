@@ -7,16 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint64_t symbol_hash(const char *name)
-{
-    uint64_t hash = UINT64_C(14695981039346656037);
-    while (*name) {
-        hash ^= (unsigned char)*name++;
-        hash *= UINT64_C(1099511628211);
-    }
-    return hash;
-}
-
 bool anvil_symbol_linkage_compatible(anvil_linkage_t existing,
                                      bool existing_is_declaration,
                                      anvil_linkage_t incoming,
@@ -42,7 +32,7 @@ anvil_value_t *anvil_module_lookup_symbol(const anvil_module_t *mod,
                                            const char *name)
 {
     if (!mod || !name || !mod->symbol_bucket_count) return NULL;
-    size_t slot = (size_t)(symbol_hash(name) &
+    size_t slot = (size_t)(anvil_hash_bytes(name, strlen(name)) &
                            (uint64_t)(mod->symbol_bucket_count - 1));
     for (anvil_value_t *value = mod->symbol_buckets[slot]; value;
          value = value->symbol_next) {
@@ -100,7 +90,7 @@ bool anvil_module_symbol_prepare(anvil_module_t *mod, size_t additional)
         if (!new_buckets) { free(allocated_symbols); return false; }
         for (size_t i = 0; i < mod->num_symbols; i++) {
             anvil_value_t *value = new_symbols[i];
-            size_t slot = (size_t)(symbol_hash(value->name) &
+            size_t slot = (size_t)(anvil_hash_bytes(value->name, strlen(value->name)) &
                                    (uint64_t)(bucket_cap - 1));
             value->symbol_next = new_buckets[slot];
             new_buckets[slot] = value;
@@ -122,7 +112,7 @@ bool anvil_module_symbol_prepare(anvil_module_t *mod, size_t additional)
 
 void anvil_module_symbol_register(anvil_module_t *mod, anvil_value_t *value)
 {
-    size_t slot = (size_t)(symbol_hash(value->name) &
+    size_t slot = (size_t)(anvil_hash_bytes(value->name, strlen(value->name)) &
                            (uint64_t)(mod->symbol_bucket_count - 1));
     value->symbol_next = mod->symbol_buckets[slot];
     mod->symbol_buckets[slot] = value;
@@ -141,7 +131,7 @@ bool anvil_module_unlink_func(anvil_module_t *mod, anvil_func_t *func)
         mod->num_funcs--;
         anvil_value_t *value = func->value;
         if (value && value->name && mod->symbol_bucket_count) {
-            size_t slot = (size_t)(symbol_hash(value->name) & (uint64_t)(mod->symbol_bucket_count - 1));
+            size_t slot = (size_t)(anvil_hash_bytes(value->name, strlen(value->name)) & (uint64_t)(mod->symbol_bucket_count - 1));
             for (anvil_value_t **chain = &mod->symbol_buckets[slot]; *chain; chain = &(*chain)->symbol_next)
                 if (*chain == value) {
                     *chain = value->symbol_next;

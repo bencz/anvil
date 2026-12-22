@@ -433,10 +433,7 @@ anvil_block_t *anvil_func_get_entry(anvil_func_t *func)
 
 static size_t block_name_slot(const char *name, size_t capacity)
 {
-    uint64_t hash = UINT64_C(1469598103934665603);
-    for (const unsigned char *c = (const unsigned char *)name; *c; c++)
-        hash = (hash ^ *c) * UINT64_C(1099511628211);
-    return (size_t)hash & (capacity - 1);
+    return (size_t)anvil_hash_bytes(name, strlen(name)) & (capacity - 1);
 }
 
 static struct anvil_block_name *block_name_find(const anvil_func_t *func,
