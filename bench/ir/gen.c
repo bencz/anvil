@@ -96,6 +96,7 @@ int main(int argc, char **argv)
     b.i8 = anvil_type_i8(ctx);
     b.u8 = anvil_type_u8(ctx);
     b.i16 = anvil_type_i16(ctx);
+    b.u16 = anvil_type_u16(ctx);
     b.i32 = anvil_type_i32(ctx);
     b.u32 = anvil_type_u32(ctx);
     b.i64 = anvil_type_i64(ctx);
