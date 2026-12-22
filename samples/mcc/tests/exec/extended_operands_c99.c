@@ -11,13 +11,15 @@ typedef unsigned long long u64;
 static volatile i64 bases[COUNT] = {0, 1, -1, 0x7fffffffffffffffll, -0x7fffffffffffffffll - 1, 0x100000000ll, -0x100000000ll, 255, -256, 0x12345678};
 static volatile int words[COUNT] = {0, 1, -1, 0x7fffffff, -0x7fffffff - 1, 65535, -65536, 128, -129, 0x40000000};
 
-static i64 add_int(i64 a, int b) { return a + b; }
-static i64 sub_int(i64 a, int b) { return a - b; }
+/* Wrapping sums: the operand is still sign- or zero-extended, and no
+ * signed overflow is undefined. */
+static i64 add_int(i64 a, int b) { return (i64)((u64)a + (u64)(i64)b); }
+static i64 sub_int(i64 a, int b) { return (i64)((u64)a - (u64)(i64)b); }
 static u64 add_unsigned(u64 a, unsigned b) { return a + b; }
-static i64 add_short(i64 a, short b) { return a + b; }
-static i64 sub_ushort(i64 a, unsigned short b) { return a - b; }
-static i64 add_char(i64 a, signed char b) { return b + a; }
-static i64 sub_uchar(i64 a, unsigned char b) { return a - b; }
+static i64 add_short(i64 a, short b) { return (i64)((u64)a + (u64)(i64)b); }
+static i64 sub_ushort(i64 a, unsigned short b) { return (i64)((u64)a - (u64)b); }
+static i64 add_char(i64 a, signed char b) { return (i64)((u64)(i64)b + (u64)a); }
+static i64 sub_uchar(i64 a, unsigned char b) { return (i64)((u64)a - (u64)b); }
 
 static int sign_word(int x)
 {

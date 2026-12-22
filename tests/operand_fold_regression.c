@@ -1891,7 +1891,8 @@ static void test_wide_carry_chains(void)
 }
 
 /* s = a + b, then x + (s u< b) + y (x - (a u< b) - y for the subtract,
- * whose borrow compare comes first): one add (subtract) with carry after
+ * whose borrow compare comes first, its extension after the subtract or
+ * before it as C code orders them): one add (subtract) with carry after
  * the full-register add or subtract, on every target with one. */
 static void test_full_register_carry_chains(void)
 {
@@ -1914,7 +1915,8 @@ static void test_full_register_carry_chains(void)
         {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, {" ALG", " ALCGR "}, {" SLG", " SLBGR "}, " CLGR "},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
-        for (int subtract = 0; subtract < 2; subtract++) {
+        for (int shape = 0; shape < 3; shape++) {
+            bool subtract = shape > 0;
             anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
             if (cases[c].cpu != ANVIL_CPU_GENERIC)
                 anvil_ctx_set_cpu(ctx, cases[c].cpu);
@@ -1929,8 +1931,10 @@ static void test_full_register_carry_chains(void)
             anvil_value_t *low, *high;
             if (subtract) {
                 anvil_value_t *below = anvil_build_cmp_ult(ctx, a, b, "below");
+                anvil_value_t *borrow = shape == 2 ? anvil_build_zext(ctx, below, word, "borrow") : NULL;
                 low = anvil_build_sub(ctx, a, b, "low");
-                anvil_value_t *borrow = anvil_build_zext(ctx, below, word, "borrow");
+                if (!borrow)
+                    borrow = anvil_build_zext(ctx, below, word, "borrow");
                 high = anvil_build_sub(ctx, anvil_build_sub(ctx, x, borrow, "partial"), y, "high");
             } else {
                 low = anvil_build_add(ctx, a, b, "low");
@@ -1946,7 +1950,7 @@ static void test_full_register_carry_chains(void)
                          strstr(assembly, forms[1]) && !strstr(assembly, cases[c].absent);
             char message[160];
             snprintf(message, sizeof(message), "arch %d: a full-register %d-bit %s chains its carry (%s, %s)", (int)cases[c].arch,
-                     cases[c].word ? 32 : 64, subtract ? "subtract" : "add", forms[0], forms[1]);
+                     cases[c].word ? 32 : 64, shape == 2 ? "subtract (extension first)" : subtract ? "subtract" : "add", forms[0], forms[1]);
             CHECK(valid, message);
             if (!valid && assembly)
                 fprintf(stderr, "%s\n", assembly);
@@ -1954,6 +1958,304 @@ static void test_full_register_carry_chains(void)
             anvil_module_destroy(module);
             anvil_ctx_destroy(ctx);
         }
+    }
+}
+
+/* n = 0 - a, then 0 - (0 u< a) - y: the compare's 0 and the subtracts'
+ * are constants of their own, and the members are apart by the moves of
+ * those constants, which print nothing; still one negation setting the
+ * borrow and one subtract with borrow on every 64-bit target. */
+static void test_negation_carry_chains(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *forms[2], *absent;
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, {"\tnegq ", "\tsbbq %"}, "\tset"},
+        {ANVIL_ARCH_ARM64, {"\tsubs x", "\tsbc x"}, "\tcset"},
+        {ANVIL_ARCH_PPC64, {"\tsubfic ", "\tsubfze "}, "\tmfcr"},
+        {ANVIL_ARCH_PPC64LE, {"\tsubfic ", "\tsubfze "}, "\tmfcr"},
+        {ANVIL_ARCH_ZARCH, {" SLGR ", " SLBGR "}, " CLGR "},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "NEGATE");
+        anvil_type_t *u64 = anvil_type_u64(ctx);
+        anvil_type_t *params[] = {u64, u64, anvil_type_ptr(ctx, u64)};
+        anvil_func_t *func = anvil_func_create(module, "NEGATE", anvil_type_func(ctx, u64, params, 3, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *y = anvil_func_get_param(func, 1);
+        anvil_value_t *borrow = anvil_build_zext(ctx, anvil_build_cmp_ult(ctx, anvil_const_u64(ctx, 0), a, "below"), u64, "borrow");
+        anvil_value_t *negation = anvil_build_sub(ctx, anvil_const_u64(ctx, 0), a, "negation");
+        anvil_value_t *high = anvil_build_sub(ctx, anvil_build_sub(ctx, anvil_const_u64(ctx, 0), borrow, "partial"), y, "high");
+        anvil_build_store(ctx, negation, anvil_func_get_param(func, 2));
+        anvil_build_ret(ctx, high);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].forms[0]) &&
+                     strstr(assembly, cases[c].forms[1]) && !strstr(assembly, cases[c].absent);
+        char message[160];
+        snprintf(message, sizeof(message), "arch %d: a 64-bit negation chains its borrow (%s, %s)", (int)cases[c].arch, cases[c].forms[0], cases[c].forms[1]);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* x - (a u< b) - y and x + (a u< b) + y with no subtract or add before:
+ * the compare's own flags are the borrow (carry) where a compare leaves
+ * it, read by one subtract (add) with carry.  ARM64 and PowerPC have no
+ * compare whose carry is a u< b (an add of the condition is cinc there, or
+ * the condition as a value). */
+static void test_carry_steps(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        bool subtract;
+        const char *forms[2], *absent;
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, true, {"\tcmpq ", "\tsbbq %"}, "\tset"},
+        {ANVIL_ARCH_X86_64, false, {"\tcmpq ", "\tadcq %"}, "\tset"},
+        {ANVIL_ARCH_X86, true, {"\tcmpl ", "\tsbbl %"}, "\tset"},
+        {ANVIL_ARCH_ARM64, true, {"\tcmp x", "\tsbc x"}, "\tcset"},
+        {ANVIL_ARCH_PPC64, true, {"\tsubfc %r0, ", "\tsubfe "}, "\tmfcr"},
+        {ANVIL_ARCH_PPC64LE, true, {"\tsubfc %r0, ", "\tsubfe "}, "\tmfcr"},
+        {ANVIL_ARCH_ZARCH, true, {" SLGR  R0,", " SLBGR "}, " CLGR "},
+        {ANVIL_ARCH_ZARCH, false, {" CLGR  ", " ALCGR "}, " SLBGR "},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "STEP");
+        anvil_type_t *word = cases[c].arch == ANVIL_ARCH_X86 ? anvil_type_u32(ctx) : anvil_type_u64(ctx);
+        anvil_type_t *params[] = {word, word, word, word};
+        anvil_func_t *func = anvil_func_create(module, "STEP", anvil_type_func(ctx, word, params, 4, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+        anvil_value_t *x = anvil_func_get_param(func, 2), *y = anvil_func_get_param(func, 3);
+        anvil_value_t *carry = anvil_build_zext(ctx, anvil_build_cmp_ult(ctx, a, b, "below"), word, "carry");
+        anvil_value_t *high = cases[c].subtract ? anvil_build_sub(ctx, anvil_build_sub(ctx, x, carry, "partial"), y, "high")
+                                                : anvil_build_add(ctx, anvil_build_add(ctx, x, carry, "partial"), y, "high");
+        anvil_build_ret(ctx, high);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].forms[0]) &&
+                     strstr(assembly, cases[c].forms[1]) && !strstr(assembly, cases[c].absent);
+        char message[160];
+        snprintf(message, sizeof(message), "arch %d: x %s (a u< b) %s y reads the compare's carry (%s, %s)", (int)cases[c].arch,
+                 cases[c].subtract ? "-" : "+", cases[c].subtract ? "-" : "+", cases[c].forms[0], cases[c].forms[1]);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* Chains and steps with constants, each target's form for them:
+ * x86 x + (a u> 5) + y compares a u>= 6, whose carry is not the condition,
+ * so it is set and added; ARM64 a chain from a + 5 (adds #5), from a - 5
+ * (subs #5, the same carry as adding -5) and a step on a u< -5 (cmn #5);
+ * PowerPC 5 - (a u< b) - y (5 in r0), x + carry (addze) and x + carry - 1
+ * (addme). */
+static void test_carry_constant_forms(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *forms[2], *absent, *what;
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, {"\tset", "\taddq "}, "\tadc", "x86-64: x + (a u> 5) + y sets the condition (its compare's carry is a u< 6)"},
+        {ANVIL_ARCH_ARM64, {"\tadds x", "\tadc x"}, "\tcset", "ARM64: a chain from a + 5 is adds #5 then adc"},
+        {ANVIL_ARCH_ARM64, {"\tsubs x", "\tadc x"}, "\tcset", "ARM64: a chain from a - 5 is subs #5 then adc"},
+        {ANVIL_ARCH_ARM64, {"\tcmn x", "\tsbc x"}, "\tcset", "ARM64: x - (a u< -5) - y is cmn #5 then sbc"},
+        {ANVIL_ARCH_PPC64, {"\tli %r0, 5", "\tsubfe "}, "\tmfcr", "PPC64: 5 - (a u< b) - y takes 5 in r0 for subfe"},
+        {ANVIL_ARCH_PPC64, {"\taddc ", "\taddze "}, "\tmfcr", "PPC64: x + carry is addze"},
+        {ANVIL_ARCH_PPC64, {"\taddc ", "\taddme "}, "\tmfcr", "PPC64: x + carry - 1 is addme"},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "CONSTANTS");
+        anvil_type_t *u64 = anvil_type_u64(ctx);
+        anvil_type_t *params[] = {u64, u64, u64, u64, anvil_type_ptr(ctx, u64)};
+        anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, u64, params, 5, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+        anvil_value_t *x = anvil_func_get_param(func, 2), *y = anvil_func_get_param(func, 3), *low = NULL, *high = NULL;
+        anvil_value_t *five = anvil_const_u64(ctx, 5), *minus_five = anvil_const_u64(ctx, (uint64_t)-5);
+        switch (c) {
+        case 0: {
+            anvil_value_t *flag = anvil_build_zext(ctx, anvil_build_cmp_ugt(ctx, a, five, "above"), u64, "flag");
+            high = anvil_build_add(ctx, anvil_build_add(ctx, x, flag, "partial"), y, "high");
+            break;
+        }
+        case 1:
+        case 2: {
+            anvil_value_t *c_value = c == 1 ? five : minus_five;
+            low = anvil_build_add(ctx, a, c_value, "low");
+            anvil_value_t *carry = anvil_build_zext(ctx, anvil_build_cmp_ult(ctx, low, c == 1 ? anvil_const_u64(ctx, 5) : anvil_const_u64(ctx, (uint64_t)-5),
+                                                                             "carried"), u64, "carry");
+            high = anvil_build_add(ctx, anvil_build_add(ctx, x, carry, "partial"), y, "high");
+            break;
+        }
+        case 3:
+        case 4: {
+            anvil_value_t *below = c == 3 ? anvil_build_cmp_ult(ctx, a, minus_five, "below") : anvil_build_cmp_ult(ctx, a, b, "below");
+            anvil_value_t *borrow = anvil_build_zext(ctx, below, u64, "borrow");
+            high = anvil_build_sub(ctx, anvil_build_sub(ctx, c == 3 ? x : five, borrow, "partial"), y, "high");
+            break;
+        }
+        default: {
+            low = anvil_build_add(ctx, a, b, "low");
+            anvil_value_t *carry = anvil_build_zext(ctx, anvil_build_cmp_ult(ctx, low, b, "carried"), u64, "carry");
+            high = anvil_build_add(ctx, x, carry, "partial");
+            if (c == 6)
+                high = anvil_build_add(ctx, high, anvil_const_u64(ctx, (uint64_t)-1), "high");
+            break;
+        }
+        }
+        if (low)
+            anvil_build_store(ctx, low, anvil_func_get_param(func, 4));
+        anvil_build_ret(ctx, high);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].forms[0]) &&
+                     strstr(assembly, cases[c].forms[1]) && !strstr(assembly, cases[c].absent);
+        CHECK(valid, cases[c].what);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* z/Architecture: a word zero-extended for a 64-bit add (either operand)
+ * or subtract (the right one) is ALGFR or SLGFR of its 32-bit register,
+ * no LLGFR of its own. */
+static void test_systemz_widened_operands(void)
+{
+    for (int shape = 0; shape < 3; shape++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "WIDEN");
+        anvil_type_t *u64 = anvil_type_u64(ctx), *u32 = anvil_type_u32(ctx);
+        anvil_type_t *params[] = {u64, u32, anvil_type_ptr(ctx, u32)};
+        anvil_func_t *func = anvil_func_create(module, "WIDEN", anvil_type_func(ctx, u64, params, 3, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *wide = anvil_build_zext(ctx, anvil_func_get_param(func, 1), u64, "wide");
+        anvil_value_t *result = shape == 0 ? anvil_build_add(ctx, a, wide, "sum") : shape == 1 ? anvil_build_add(ctx, wide, a, "sum")
+                                                                                             : anvil_build_sub(ctx, a, wide, "difference");
+        /* The word stays live past the add, so the sum has a register of its own. */
+        if (shape == 1)
+            anvil_build_store(ctx, anvil_func_get_param(func, 1), anvil_func_get_param(func, 2));
+        anvil_build_ret(ctx, result);
+        char *assembly = NULL;
+        size_t length = 0;
+        const char *form = shape == 2 ? " SLGFR " : " ALGFR ";
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, form) && !strstr(assembly, " LLGFR ");
+        char message[128];
+        snprintf(message, sizeof(message), "z/Architecture: a widened word is the%s operand of%s", shape == 1 ? " left" : "", form);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* What a chain must not take: a step that is ARM64's multiply-add or
+ * shifted-operand add still computes its product or shift; PowerPC's
+ * a - 0 borrows nothing, which addic 0 (CA clear: a borrow) would not
+ * tell. */
+static void test_carry_chain_exclusions(void)
+{
+    for (int shape = 0; shape < 3; shape++) {
+        anvil_arch_t arch = shape == 2 ? ANVIL_ARCH_PPC64 : ANVIL_ARCH_ARM64;
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_ctx_set_opt_level(ctx, shape == 2 ? ANVIL_OPT_NONE : ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "EXCLUDE");
+        anvil_type_t *u64 = anvil_type_u64(ctx);
+        anvil_type_t *params[] = {u64, u64, u64, u64, anvil_type_ptr(ctx, u64)};
+        anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, u64, params, 5, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+        anvil_value_t *p = anvil_func_get_param(func, 2), *q = anvil_func_get_param(func, 3);
+        anvil_value_t *high, *low;
+        if (shape < 2) {
+            anvil_value_t *x = shape == 0 ? anvil_build_mul(ctx, p, q, "product") : anvil_build_shl(ctx, p, anvil_const_u64(ctx, 3), "scaled");
+            low = anvil_build_add(ctx, a, b, "low");
+            high = anvil_build_add(ctx, x, anvil_build_zext(ctx, anvil_build_cmp_ult(ctx, low, b, "carried"), u64, "carry"), "high");
+        } else {
+            anvil_value_t *zero = anvil_const_u64(ctx, 0);
+            anvil_value_t *below = anvil_build_cmp_ult(ctx, a, zero, "below");
+            low = anvil_build_sub(ctx, a, zero, "low");
+            anvil_value_t *borrow = anvil_build_zext(ctx, below, u64, "borrow");
+            high = anvil_build_sub(ctx, anvil_build_sub(ctx, p, borrow, "partial"), q, "high");
+        }
+        anvil_build_store(ctx, low, anvil_func_get_param(func, 4));
+        anvil_build_ret(ctx, high);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        if (shape == 0)
+            valid = valid && (strstr(assembly, "\tmul x") || strstr(assembly, "\tmadd x"));
+        else if (shape == 1)
+            valid = valid && strstr(assembly, "lsl");
+        else
+            valid = valid && !strstr(assembly, ", 0\n\tsubfe") && !strstr(assembly, "\taddic %r3, %r3, 0\n");
+        static const char *const what[] = {"ARM64: a step that is a multiply-add computes the product",
+                                           "ARM64: a step reading a shifted operand computes the shift", "PPC64: a - 0 starts no chain (addic 0)"};
+        CHECK(valid, what[shape]);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* i386 and PPC32 64-bit adds, subtracts and negations under allocation
+ * failures: codegen fails cleanly (an error, no output) or succeeds with
+ * the chain. */
+static void test_wide_carry_allocation_failures(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86, ANVIL_ARCH_PPC32};
+    for (size_t c = 0; c < sizeof(arches) / sizeof(arches[0]); c++) {
+        bool succeeded = false, clean = true;
+        for (size_t successes = 0; successes < 4096 && !succeeded && clean; successes++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[c], NULL);
+            anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+            anvil_module_t *module = anvil_module_create(ctx, "PAIRS");
+            anvil_type_t *u64 = anvil_type_u64(ctx);
+            anvil_type_t *params[] = {u64, u64};
+            anvil_func_t *func = anvil_func_create(module, "PAIRS", anvil_type_func(ctx, u64, params, 2, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+            anvil_value_t *mixed = anvil_build_xor(ctx, anvil_build_add(ctx, a, b, "sum"), anvil_build_sub(ctx, a, b, "difference"), "mixed");
+            anvil_build_ret(ctx, anvil_build_xor(ctx, mixed, anvil_build_neg(ctx, b, "negation"), "result"));
+            anvil_test_fail_alloc_after(ctx, successes);
+            char *assembly = NULL;
+            size_t length = 0;
+            anvil_error_t error = anvil_module_codegen(module, &assembly, &length);
+            anvil_test_disable_alloc_fail(ctx);
+            if (error == ANVIL_OK)
+                succeeded = assembly && (strstr(assembly, "\tadcl ") || strstr(assembly, "\tadde "));
+            else
+                clean = assembly == NULL;
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d: 64-bit pairs fail cleanly under allocation failures, then chain", (int)arches[c]);
+        CHECK(succeeded && clean, message);
     }
 }
 
@@ -2029,6 +2331,49 @@ static void test_arm64_extended_operands(void)
         free(assembly);
         anvil_module_destroy(module);
         anvil_ctx_destroy(ctx);
+    }
+}
+
+/* ARM64: x + (a u< b) where x is a widened word or a shifted value, the
+ * compare before or after x: the add is either the extended (shifted)
+ * operand form or the conditional increment, never both, so x is read. */
+static void test_arm64_condition_add_of_folded_operand(void)
+{
+    for (int form = 0; form < 3; form++) {
+        for (int compare_first = 0; compare_first < 2; compare_first++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+            anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+            anvil_module_t *module = anvil_module_create(ctx, "cinc");
+            anvil_type_t *u64 = anvil_type_u64(ctx);
+            anvil_type_t *params[] = {u64, u64, u64};
+            anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, u64, params, 3, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1), *x = anvil_func_get_param(func, 2);
+            anvil_value_t *below = compare_first ? anvil_build_cmp_ult(ctx, a, b, "below") : NULL;
+            anvil_value_t *operand;
+            if (form == 0)
+                operand = anvil_build_zext(ctx, anvil_build_trunc(ctx, x, anvil_type_u32(ctx), "word"), u64, "wide");
+            else if (form == 1)
+                operand = anvil_build_sext(ctx, anvil_build_trunc(ctx, x, anvil_type_i32(ctx), "word"), u64, "wide");
+            else
+                operand = anvil_build_shl(ctx, x, anvil_const_u64(ctx, 3), "scaled");
+            if (!below)
+                below = anvil_build_cmp_ult(ctx, a, b, "below");
+            anvil_build_ret(ctx, anvil_build_add(ctx, operand, anvil_build_zext(ctx, below, u64, "carry"), "sum"));
+            char *assembly = NULL;
+            size_t length = 0;
+            bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
+                         (strstr(assembly, ", x2") || strstr(assembly, ", w2"));
+            char message[128];
+            snprintf(message, sizeof(message), "ARM64: %s + (a u< b), compare %s: the operand is read",
+                     form == 0 ? "zext" : form == 1 ? "sext" : "shl", compare_first ? "first" : "last");
+            CHECK(valid, message);
+            if (!valid && assembly)
+                fprintf(stderr, "%s\n", assembly);
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
     }
 }
 
@@ -2520,8 +2865,15 @@ int main(void)
     test_wide_multiply();
     test_wide_carry_chains();
     test_full_register_carry_chains();
+    test_negation_carry_chains();
+    test_carry_steps();
+    test_carry_constant_forms();
+    test_systemz_widened_operands();
+    test_carry_chain_exclusions();
+    test_wide_carry_allocation_failures();
     test_ppc_carry_step_of_product();
     test_arm64_extended_operands();
+    test_arm64_condition_add_of_folded_operand();
     test_arm64_sign_branch();
     test_arm64_word_load_extended();
     test_ppc_doubleword_constants();

@@ -116,16 +116,15 @@ typedef struct {
      * it needs a 20-bit displacement. */
     size_t load_target;
     anvil_mir_vreg_t load_other;
-    /* x + (a u< b) or x + (a u> b): the compare left the outcome in the
-     * carry, which the add at carry_add_at adds (ALCR); SIZE_MAX: none. */
-    size_t carry_add_at;
-    anvil_mir_vreg_t carry_other;
-    /* An add or subtract whose carry (no borrow) the add (subtract) at
-     * carry.step reads (anvil_mir_isel_carry_chain): ALCR or SLBR there,
-     * and the chained add or subtract at carry_chained printed with it;
-     * carry.step SIZE_MAX: none. */
-    anvil_mir_isel_carry_t carry;
-    size_t carry_chained;
+    /* A zero-extended word the add or subtract at widen_target adds
+     * (subtracts) from its 32-bit register (ALGFR, SLGFR) to widen_other:
+     * the extension prints nothing (SIZE_MAX: none). */
+    size_t widen_target;
+    anvil_mir_vreg_t widen_other, widen_source;
+    /* Carry chains and steps (anvil_mir_isel_carry_next): the condition
+     * code of a logical add, subtract or compare holds the carry (a
+     * subtract's: no borrow), which ALCR or SLBR at the step reads. */
+    anvil_mir_isel_carry_state_t carry;
     bool load_is_lhs;
     bool load_long;
     char load_address[64];

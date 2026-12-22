@@ -1013,72 +1013,57 @@ static bool systemz_fuse_select(systemz_emit_t *emit, size_t index, const anvil_
     return true;
 }
 
-/* x + (a u> b) and x + (a u< b) on z/Architecture: a logical compare
- * leaves condition code 2 (the carry, its leftmost bit) exactly when its
- * first operand is the higher, and ADD LOGICAL WITH CARRY adds it
- * (anvil_mir_isel_condition_add; ALCR is new in z/Architecture). */
-static bool systemz_emit_carry_compare(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
+/* What prints a chain found at `source` (anvil_mir_isel_carry_next) on
+ * z/Architecture, whose ALCR and SLBR read the carry (a subtract's: no
+ * borrow) from the condition code: at a chain, the logical add or subtract
+ * of registers or of storage, which leaves it (AHI's arithmetic condition
+ * code tells none, so an immediate operand does not start one); at a
+ * step's compare of registers, a logical compare for an add of the
+ * condition (CLR b,a: condition code 2, the carry, when a u< b) and a
+ * logical subtract into R0 for a subtract (SLR: a borrow exactly when
+ * a u< b).  The instructions involved count no loop and fold into nothing
+ * else, but for a load into a chain's add or subtract (`AL`, `ALG`), and
+ * x, what the step adds the carry to, is in a register. */
+static bool systemz_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind, size_t source, const anvil_mir_isel_carry_t *carry)
 {
-    size_t extension, add;
-    anvil_mir_vreg_t other;
-    int64_t constant;
-    if (!emit->desc->has_64bit_gprs || (instr.op != ANVIL_MIR_OP_CMP_ULT && instr.op != ANVIL_MIR_OP_CMP_UGT) || emit->carry_add_at != SIZE_MAX ||
-        emit->extension_skip != SIZE_MAX || !anvil_mir_isel_condition_add(emit->mir, &emit->isel, index, &extension, &add, &other) ||
-        anvil_mir_isel_constant(&emit->isel, other, &constant) || anvil_mir_isel_constant(&emit->isel, rhs, &constant) ||
-        (emit->counter_roles && emit->counter_roles[add] != ANVIL_MIR_COUNTER_NONE))
-        return false;
-    bool wide = systemz_operand_wide(emit, lhs);
-    anvil_mir_vreg_t higher = instr.op == ANVIL_MIR_OP_CMP_UGT ? lhs : rhs, lower = higher == lhs ? rhs : lhs;
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_COMPARE_LOGICAL, wide), systemz_vreg_reg_name(emit, higher), systemz_vreg_reg_name(emit, lower));
-    emit->extension_skip = extension;
-    emit->carry_add_at = add;
-    emit->carry_other = other;
-    return true;
-}
-
-static void systemz_emit_carry_add(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
-{
-    emit->carry_add_at = SIZE_MAX;
-    const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, instr.def);
-    if (!info)
-        return;
-    bool wide = info->size_bits > 32;
-    /* Neither LGHI nor a copy changes the condition code. */
-    anvil_strbuf_appendf(&emit->code, "         %-5s R0,0\n", systemz_form(SYSTEMZ_LOAD_IMMEDIATE, wide));
-    if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, emit->carry_other))
-        systemz_emit_copy(emit, instr.def, emit->carry_other);
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,R0\n", systemz_form(SYSTEMZ_ADD_CARRY, wide), systemz_vreg_reg_name(emit, instr.def));
-}
-
-/* The chain of the add or subtract at `index` when it prints as its
- * source (anvil_mir_isel_carry_chain) on z/Architecture: a logical add or
- * subtract of registers or of storage leaves the carry (a subtract: no
- * borrow) in the condition code, which ALCR and SLBR (new in
- * z/Architecture) read; AHI's arithmetic condition code tells none, so an
- * immediate operand does not start one.  The instructions involved count
- * no loop and fold into nothing else, but for a load into the source (`AL`,
- * `ALG`), and x, what the step adds the carry to, is in a register. */
-static bool systemz_carry_source(const systemz_emit_t *emit, size_t index, anvil_mir_isel_carry_t *out)
-{
+    const systemz_emit_t *emit = printer;
     anvil_mir_instr_info_t info;
-    anvil_mir_isel_carry_t carry;
     int64_t imm;
-    const anvil_mir_vreg_info_t *def = anvil_mir_get_instr_info(emit->mir, index, &info) ? anvil_mir_get_vreg_info(emit->mir, info.def) : NULL;
-    if (!emit->desc->has_64bit_gprs || !def || def->reg_class != ANVIL_MIR_REG_GPR || (def->size_bits != 32 && def->size_bits != 64) ||
-        systemz_rhs_immediate(emit, index, &info, &imm) || !anvil_mir_isel_carry_chain(emit->mir, &emit->isel, index, &carry))
+    if (!emit->desc->has_64bit_gprs || !anvil_mir_get_instr_info(emit->mir, source, &info) || systemz_rhs_immediate(emit, source, &info, &imm))
         return false;
-    const anvil_mir_vreg_info_t *incoming = anvil_mir_get_vreg_info(emit->mir, carry.incoming);
-    if (!incoming || incoming->registerless)
+    anvil_mir_vreg_t operand = kind == ANVIL_MIR_CARRY_CHAIN ? info.def : anvil_mir_get_instr_use(emit->mir, source, 0);
+    const anvil_mir_vreg_info_t *sized = anvil_mir_get_vreg_info(emit->mir, operand), *incoming = anvil_mir_get_vreg_info(emit->mir, carry->incoming);
+    if (!sized || sized->reg_class != ANVIL_MIR_REG_GPR || (sized->size_bits != 32 && sized->size_bits != 64) || !incoming || incoming->registerless)
         return false;
-    size_t involved[] = {index, carry.compare, carry.extension, carry.step, carry.chained};
+    size_t involved[] = {source, carry->compare, carry->extension, carry->step, carry->chained};
     for (size_t i = 0; i < sizeof(involved) / sizeof(involved[0]); i++) {
         size_t at = involved[i];
-        if (at != SIZE_MAX && (at == emit->rotate_target || (at == emit->load_target && at != index) || at == emit->carry_add_at ||
+        bool storage = at == source && kind == ANVIL_MIR_CARRY_CHAIN;
+        if (at != SIZE_MAX && (at == emit->rotate_target || (at == emit->load_target && !storage) ||
                                (emit->counter_roles && emit->counter_roles[at] != ANVIL_MIR_COUNTER_NONE)))
             return false;
     }
-    *out = carry;
-    return true;
+    return kind == ANVIL_MIR_CARRY_CHAIN || info.op == ANVIL_MIR_OP_CMP_ULT || info.op == ANVIL_MIR_OP_CMP_UGT;
+}
+
+/* The compare of a step (a u< b, b u> a): CLR b,a for an add, a - b into
+ * R0 for a subtract (systemz_carry_accept). */
+static void systemz_emit_carry_flags(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
+{
+    anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, index, 0), rhs = anvil_mir_get_instr_use(emit->mir, index, 1);
+    anvil_mir_vreg_t below = instr.op == ANVIL_MIR_OP_CMP_UGT ? rhs : lhs, above = below == lhs ? rhs : lhs;
+    bool wide = systemz_operand_wide(emit, lhs);
+    const char *low = systemz_vreg_reg_name(emit, below), *high = systemz_vreg_reg_name(emit, above);
+    if (!emit->carry.carry.subtract) {
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_COMPARE_LOGICAL, wide), high, low);
+        return;
+    }
+    if (emit->features & ANVIL_FEATURE_ZARCH_DISTINCT) {
+        anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s,%s\n", systemz_form(SYSTEMZ_SUB_DISTINCT, wide), low, high);
+        return;
+    }
+    anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", systemz_form(SYSTEMZ_COPY, wide), low);
+    anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", systemz_form(SYSTEMZ_SUB, wide), high);
 }
 
 /* x + carry, x - borrow, and y added (subtracted) as well when chained,
@@ -1087,8 +1072,7 @@ static bool systemz_carry_source(const systemz_emit_t *emit, size_t index, anvil
  * LHI nor a copy changes the condition code. */
 static void systemz_emit_carry_step(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
 {
-    anvil_mir_isel_carry_t carry = emit->carry;
-    emit->carry.step = SIZE_MAX;
+    anvil_mir_isel_carry_t carry = emit->carry.carry;
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, instr.def);
     if (!info)
         return;
@@ -1101,7 +1085,7 @@ static void systemz_emit_carry_step(systemz_emit_t *emit, anvil_mir_instr_info_t
     bool immediate = anvil_mir_isel_constant(&emit->isel, carry.addend, &y) && !anvil_mir_isel_materialize(&emit->isel, carry.addend);
     if (carry.chained != SIZE_MAX && (!immediate || systemz_simm16(y)) && anvil_mir_get_instr_info(emit->mir, carry.chained, &chained)) {
         def = chained.def;
-        emit->carry_chained = carry.chained;
+        anvil_mir_isel_carry_took_chained(&emit->carry);
         int to = systemz_phys_reg(emit, def), x = systemz_phys_reg(emit, carry.incoming);
         if (!immediate && to == systemz_phys_reg(emit, carry.addend) && to != x) {
             if (!carry.subtract) {
@@ -1124,15 +1108,6 @@ static void systemz_emit_carry_step(systemz_emit_t *emit, anvil_mir_instr_info_t
 
 static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
 {
-    anvil_mir_isel_carry_t carry;
-    if (emit->carry.step == SIZE_MAX && systemz_carry_source(emit, index + 1, &carry) && carry.compare == index) {
-        /* A borrow's compare, before its subtract: the subtract's condition
-         * code is the borrow. */
-        emit->carry = carry;
-        return;
-    }
-    if (systemz_emit_carry_compare(emit, instr, index, lhs, rhs))
-        return;
     if (index == emit->tm_at) {
         /* The test under mask before it set the condition code. */
         emit->tm_at = SIZE_MAX;
@@ -1585,6 +1560,52 @@ static bool systemz_extension_copies(void *ctx, const anvil_mir_isel_facts_t *fa
     return facts == &emit->isel && systemz_extend_form(emit, op, src, src_info, dst_info) == SYSTEMZ_EXTEND_COPY;
 }
 
+/* A word zero-extended for the 64-bit add or subtract reading it shortly
+ * after (either operand of the add, the right one of the subtract):
+ * z/Architecture's ALGFR and SLGFR add (subtract) the zero-extended word
+ * of their second register, so the extension prints nothing (a sign
+ * extension's AGFR and SGFR are arithmetic forms, which the printer
+ * avoids).  Not into an instruction another fold or a carry chain prints,
+ * nor when the result's register holds the word but not the other operand
+ * (receiving that first would destroy the word). */
+static bool systemz_fold_widening(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t source)
+{
+    const anvil_mir_vreg_info_t *from = anvil_mir_get_vreg_info(emit->mir, source), *to = anvil_mir_get_vreg_info(emit->mir, instr.def);
+    if (!emit->desc->has_64bit_gprs || instr.op != ANVIL_MIR_OP_ZEXT || emit->widen_target != SIZE_MAX || !from || !to ||
+        from->reg_class != ANVIL_MIR_REG_GPR || from->size_bits != 32 || to->size_bits != 64)
+        return false;
+    size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, 8, false);
+    anvil_mir_instr_info_t next;
+    if (reader == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, reader, &next) || (next.op != ANVIL_MIR_OP_ADD && next.op != ANVIL_MIR_OP_SUB) ||
+        next.num_uses != 2 || reader == emit->rotate_target || reader == emit->load_target ||
+        (emit->counter_roles && emit->counter_roles[reader] != ANVIL_MIR_COUNTER_NONE) || anvil_mir_isel_carry_claims(&emit->carry, reader) ||
+        anvil_mir_isel_reads_carry(emit->mir, &emit->isel, reader))
+        return false;
+    anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, reader, 0), rhs = anvil_mir_get_instr_use(emit->mir, reader, 1);
+    if (lhs == rhs || (rhs != instr.def && !(next.op == ANVIL_MIR_OP_ADD && lhs == instr.def)))
+        return false;
+    anvil_mir_vreg_t other = rhs == instr.def ? lhs : rhs;
+    const anvil_mir_vreg_info_t *result = anvil_mir_get_vreg_info(emit->mir, next.def), *kept = anvil_mir_get_vreg_info(emit->mir, other);
+    if (!result || !kept || result->reg_class != ANVIL_MIR_REG_GPR || result->size_bits != 64 || kept->registerless)
+        return false;
+    int dst = systemz_phys_reg(emit, next.def);
+    if (dst == systemz_phys_reg(emit, source) && dst != systemz_phys_reg(emit, other))
+        return false;
+    emit->widen_target = reader;
+    emit->widen_other = other;
+    emit->widen_source = source;
+    return true;
+}
+
+static void systemz_emit_widened(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
+{
+    emit->widen_target = SIZE_MAX;
+    if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, emit->widen_other))
+        systemz_emit_copy(emit, instr.def, emit->widen_other);
+    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", instr.op == ANVIL_MIR_OP_ADD ? "ALGFR" : "SLGFR", systemz_vreg_reg_name(emit, instr.def),
+                         systemz_vreg_reg_name(emit, emit->widen_source));
+}
+
 static void systemz_emit_cast(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t src)
 {
     const anvil_mir_vreg_info_t *dst_info = systemz_emit_vreg_info(emit, instr.def);
@@ -1675,7 +1696,7 @@ static void systemz_memory_operand(systemz_emit_t *emit, anvil_mir_instr_info_t 
  * RXE forms with short displacements only).  The reader prints it
  * (systemz_emit_load_operation, systemz_emit_cmp).  Not a compare with a
  * constant, which has its immediate forms, nor one whose condition code
- * carries into an add (systemz_emit_carry_compare). */
+ * carries into an add (systemz_carry_accept). */
 static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, const anvil_mir_vreg_info_t *info)
 {
     anvil_mir_vreg_t other;
@@ -2092,26 +2113,23 @@ static void systemz_emit_scalar(systemz_emit_t *emit, anvil_mir_instr_info_t ins
 
 static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
-    if (emit->carry.step != SIZE_MAX && (index == emit->carry.compare || index == emit->carry.extension))
+    /* A chain's add or subtract prints as itself, from registers or
+     * storage. */
+    switch (anvil_mir_isel_carry_next(&emit->carry, emit->mir, &emit->isel, index, systemz_carry_accept, emit)) {
+    case ANVIL_MIR_CARRY_PRINT:
+    case ANVIL_MIR_CARRY_SOURCE:
+        break;
+    case ANVIL_MIR_CARRY_NOTHING:
         return;
-    if (index == emit->carry.step) {
+    case ANVIL_MIR_CARRY_FLAGS:
+        systemz_emit_carry_flags(emit, instr, index);
+        return;
+    case ANVIL_MIR_CARRY_STEP:
         systemz_emit_carry_step(emit, instr);
         return;
     }
-    if (index == emit->carry_chained) {
-        emit->carry_chained = SIZE_MAX;
-        return;
-    }
-    /* An add starting a chain prints as itself, from registers or storage. */
-    anvil_mir_isel_carry_t carry;
-    if (instr.op == ANVIL_MIR_OP_ADD && emit->carry.step == SIZE_MAX && systemz_carry_source(emit, index, &carry))
-        emit->carry = carry;
     if (index == emit->load_target && !anvil_mir_isel_is_compare(instr.op)) {
         systemz_emit_load_operation(emit, instr);
-        return;
-    }
-    if (index == emit->carry_add_at) {
-        systemz_emit_carry_add(emit, instr);
         return;
     }
     anvil_mir_vreg_t u0 = ANVIL_MIR_NO_VREG;
@@ -2142,7 +2160,9 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
     case ANVIL_MIR_OP_SHR:
     case ANVIL_MIR_OP_SAR:
     case ANVIL_MIR_OP_FDIV:
-        if (!systemz_emit_rotate_mask(emit, instr, index, u0) && !systemz_emit_distinct(emit, instr, index, u0, u1) &&
+        if (index == emit->widen_target)
+            systemz_emit_widened(emit, instr);
+        else if (!systemz_emit_rotate_mask(emit, instr, index, u0) && !systemz_emit_distinct(emit, instr, index, u0, u1) &&
             !systemz_emit_binary_imm(emit, instr, index, u0))
             systemz_emit_binary(emit, instr, u0, u1);
         break;
@@ -2174,7 +2194,8 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
     case ANVIL_MIR_OP_FPTOUI:
     case ANVIL_MIR_OP_FPEXT:
     case ANVIL_MIR_OP_FPTRUNC:
-        systemz_emit_cast(emit, instr, u0);
+        if (!systemz_fold_widening(emit, instr, index, u0))
+            systemz_emit_cast(emit, instr, u0);
         break;
     case ANVIL_MIR_OP_SYMBOL_ADDR:
         systemz_emit_symbol_addr(emit, instr);
@@ -2614,8 +2635,8 @@ bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t 
 
     systemz_emit_t emit;
     memset(&emit, 0, sizeof(emit));
-    emit.rotate_target = emit.rotate_skip = emit.extension_skip = emit.load_target = emit.carry_add_at = emit.tm_at = SIZE_MAX;
-    emit.carry.step = emit.carry_chained = SIZE_MAX;
+    emit.rotate_target = emit.rotate_skip = emit.extension_skip = emit.load_target = emit.widen_target = emit.tm_at = SIZE_MAX;
+    anvil_mir_isel_carry_state_init(&emit.carry);
     emit.desc = desc;
     emit.ret_low_word = ANVIL_MIR_NO_VREG;
     emit.mir = mir;

@@ -342,6 +342,7 @@ static void ppc_emit_base_offset_access(ppc_mir_emit_t *emit, const char *op, co
 
 static bool ppc_emit_label(ppc_mir_emit_t *emit, anvil_mir_block_t block)
 {
+    anvil_branch_reach_add_label(&emit->reach, block, emit->code.len);
     if (!anvil_obj_emit_block_label(&emit->code, anvil_obj_format_elf.local_label_prefix, emit->mir, block))
         return false;
     anvil_strbuf_append(&emit->code, ":\n");
@@ -1030,57 +1031,48 @@ static bool ppc_incoming_immediate(const ppc_mir_emit_t *emit, const anvil_mir_i
     return true;
 }
 
-/* The chain of the add or subtract at `index` when it prints as its
- * source (anvil_mir_isel_carry_chain) on full-register values, CA being
- * the carry out of the whole register: addc or addic (subfc, subfic, or
- * addic of the negated constant: a - c borrows exactly when a + -c does
- * not carry, for c != 0).  The instructions involved count nothing and
- * the source and step fold into nothing else; x, what the step adds the
- * carry to, is in a register, is zero (0 - borrow, 0 - y - borrow,
- * 0 + y + carry) or is an immediate li puts in r0 (li leaves CA). */
-static bool ppc_carry_source(const ppc_mir_emit_t *emit, size_t index, anvil_mir_isel_carry_t *carry)
+/* What prints a chain found at `source` (anvil_mir_isel_carry_next), on
+ * full-register values, CA being the carry out of the whole register: at
+ * a chain, addc or addic (subfc, subfic, or addic of the negated constant:
+ * a - c borrows exactly when a + -c does not carry, for c != 0); at a
+ * step's compare, for a subtract of the condition, the same subtract into
+ * r0 (no compare leaves CA as a u< b, what an add with carry reads).  The
+ * instructions involved count nothing and the source and step fold into
+ * nothing else; x, what the step adds the carry to, is in a register, is
+ * zero (0 - borrow, 0 - y - borrow, 0 + y + carry) or is an immediate li
+ * puts in r0 (li leaves CA). */
+static bool ppc_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind, size_t source, const anvil_mir_isel_carry_t *carry)
 {
+    const ppc_mir_emit_t *emit = printer;
     anvil_mir_instr_info_t info;
     int64_t imm, constant;
-    const anvil_mir_vreg_info_t *def = anvil_mir_get_instr_info(emit->mir, index, &info) ? anvil_mir_get_vreg_info(emit->mir, info.def) : NULL;
-    if (!def || def->size_bits != (ppc_is_64(emit) ? 64u : 32u) || index == emit->rotate_target || index == emit->madd_target ||
-        !ppc_counter_free(emit, index) || !anvil_mir_isel_carry_chain(emit->mir, &emit->isel, index, carry) || !ppc_counter_free(emit, carry->compare) ||
-        !ppc_counter_free(emit, carry->step) || !ppc_counter_free(emit, carry->chained) || carry->step == emit->madd_target ||
-        carry->step == emit->rotate_target)
+    if (!anvil_mir_get_instr_info(emit->mir, source, &info))
+        return false;
+    anvil_mir_vreg_t operand = kind == ANVIL_MIR_CARRY_CHAIN ? info.def : anvil_mir_get_instr_use(emit->mir, source, 0);
+    const anvil_mir_vreg_info_t *sized = anvil_mir_get_vreg_info(emit->mir, operand);
+    if (!sized || sized->size_bits != (ppc_is_64(emit) ? 64u : 32u) || source == emit->rotate_target || source == emit->madd_target ||
+        !ppc_counter_free(emit, source) || !ppc_counter_free(emit, carry->compare) || !ppc_counter_free(emit, carry->step) ||
+        !ppc_counter_free(emit, carry->chained) || carry->step == emit->madd_target || carry->step == emit->rotate_target)
         return false;
     if (ppc_incoming_immediate(emit, carry, &constant) &&
         (!ppc_simm16(constant) || (constant == 0 && !carry->subtract && !ppc_addend_in_register(emit, carry))))
         return false;
-    return info.op == ANVIL_MIR_OP_ADD || !ppc_rhs_immediate(emit, index, &info, &imm) || imm != 0;
+    bool immediate = ppc_rhs_immediate(emit, source, &info, &imm);
+    if (kind == ANVIL_MIR_CARRY_CHAIN)
+        return info.op == ANVIL_MIR_OP_ADD || !immediate || imm != 0;
+    return carry->subtract && ((info.op == ANVIL_MIR_OP_CMP_ULT && (!immediate || (imm != 0 && imm != INT64_MIN && ppc_simm16(-imm)))) ||
+                               (info.op == ANVIL_MIR_OP_CMP_UGT && !immediate));
 }
 
-/* The compare of a borrow, before its subtract: nothing when the subtract
- * prints as the chain's source. */
-static bool ppc_borrow_compare(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info)
+static void ppc_emit_carry_source(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info)
 {
-    anvil_mir_isel_carry_t carry;
-    if (!anvil_mir_isel_is_compare(info->op) || emit->carry.step != SIZE_MAX || !ppc_carry_source(emit, index + 1, &carry) || carry.compare != index)
-        return false;
-    emit->carry = carry;
-    return true;
-}
-
-static bool ppc_emit_carry_source(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info)
-{
-    anvil_mir_isel_carry_t carry;
     bool subtract = info->op == ANVIL_MIR_OP_SUB;
-    /* A subtract's compare, before it, already decided. */
-    bool pending = subtract && emit->carry.step != SIZE_MAX && emit->carry.compare + 1 == index;
-    if (!pending && (emit->carry.step != SIZE_MAX || subtract || !ppc_carry_source(emit, index, &carry)))
-        return false;
     int64_t imm;
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, index, 0), rhs = anvil_mir_get_instr_use(emit->mir, index, 1);
     const char *dst = ppc_reg_name(emit, info->def);
     if (ppc_lhs_immediate(emit, index, info, &imm)) {
         anvil_strbuf_appendf(&emit->code, "\tsubfic %s, %s, %lld\n", dst, ppc_reg_name(emit, rhs), (long long)imm);
-        if (!pending)
-            emit->carry = carry;
-        return true;
+        return;
     }
     const char *a = ppc_reg_name(emit, lhs);
     if (ppc_rhs_immediate(emit, index, info, &imm))
@@ -1089,9 +1081,20 @@ static bool ppc_emit_carry_source(ppc_mir_emit_t *emit, size_t index, const anvi
         anvil_strbuf_appendf(&emit->code, "\tsubfc %s, %s, %s\n", dst, ppc_reg_name(emit, rhs), a);
     else
         anvil_strbuf_appendf(&emit->code, "\taddc %s, %s, %s\n", dst, a, ppc_reg_name(emit, rhs));
-    if (!pending)
-        emit->carry = carry;
-    return true;
+}
+
+/* The compare of a step (a u< b, b u> a) as a - b into r0: CA is 1 when
+ * nothing is borrowed. */
+static void ppc_emit_carry_flags(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info)
+{
+    anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, index, 0), rhs = anvil_mir_get_instr_use(emit->mir, index, 1);
+    anvil_mir_vreg_t below = info->op == ANVIL_MIR_OP_CMP_UGT ? rhs : lhs, above = below == lhs ? rhs : lhs;
+    const char *scratch = ppc_gpr_names[PPC_SCRATCH_GPR], *a = ppc_reg_name(emit, below);
+    int64_t imm;
+    if (below == lhs && ppc_rhs_immediate(emit, index, info, &imm))
+        anvil_strbuf_appendf(&emit->code, "\taddic %s, %s, %lld\n", scratch, a, (long long)-imm);
+    else
+        anvil_strbuf_appendf(&emit->code, "\tsubfc %s, %s, %s\n", scratch, ppc_reg_name(emit, above), a);
 }
 
 /* x + CA, x - borrow (x + CA - 1), and y added (subtracted) as well when
@@ -1101,11 +1104,10 @@ static bool ppc_emit_carry_source(ppc_mir_emit_t *emit, size_t index, const anvi
  * of a register from itself; another such constant goes into r0 first. */
 static void ppc_emit_carry_step(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
 {
-    anvil_mir_isel_carry_t carry = emit->carry;
-    emit->carry.step = SIZE_MAX;
+    anvil_mir_isel_carry_t carry = emit->carry.carry;
     int64_t y, constant = 0;
     bool immediate = ppc_incoming_immediate(emit, &carry, &constant), zero = immediate && constant == 0;
-    const char *x = zero ? NULL : immediate ? ppc_gpr_names[0] : ppc_reg_name(emit, carry.incoming);
+    const char *x = zero ? NULL : immediate ? ppc_gpr_names[PPC_SCRATCH_GPR] : ppc_reg_name(emit, carry.incoming);
     if (immediate && !zero)
         anvil_strbuf_appendf(&emit->code, "\tli %s, %lld\n", x, (long long)constant);
     anvil_mir_instr_info_t chained;
@@ -1116,7 +1118,7 @@ static void ppc_emit_carry_step(ppc_mir_emit_t *emit, const anvil_mir_instr_info
         if (!zero && known && (y == 0 || y == -1)) {
             /* x + 0 + CA, x + -1 + CA; x - 0 - borrow, x - -1 - borrow. */
             anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", (y == 0) != carry.subtract ? "addze" : "addme", dst, x);
-            emit->carry_chained = carry.chained;
+            anvil_mir_isel_carry_took_chained(&emit->carry);
             return;
         }
         if (ppc_addend_in_register(emit, &carry)) {
@@ -1127,7 +1129,7 @@ static void ppc_emit_carry_step(ppc_mir_emit_t *emit, const anvil_mir_instr_info
                 anvil_strbuf_appendf(&emit->code, "\tsubfe %s, %s, %s\n", dst, addend, x);
             else
                 anvil_strbuf_appendf(&emit->code, "\tadde %s, %s, %s\n", dst, x, addend);
-            emit->carry_chained = carry.chained;
+            anvil_mir_isel_carry_took_chained(&emit->carry);
             return;
         }
     }
@@ -1233,8 +1235,6 @@ static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         return;
     }
 
-    if ((info->op == ANVIL_MIR_OP_ADD || info->op == ANVIL_MIR_OP_SUB) && ppc_emit_carry_source(emit, instr_index, info))
-        return;
     bool wide = ppc_is_64(emit) && def_info->size_bits > 32;
     int64_t imm;
     if (ppc_lhs_immediate(emit, instr_index, info, &imm)) {
@@ -1545,20 +1545,31 @@ static const char *ppc_inverse_branch(const char *branch)
     return NULL;
 }
 
-/* Conditional branch on CR0 (`taken`, e.g. "blt"); a target that is the next
- * block falls through. */
-static void ppc_emit_cond_branch(ppc_mir_emit_t *emit, const char *taken, anvil_mir_block_t true_block, anvil_mir_block_t false_block)
+/* The branch at `index` to `target` on `test` (e.g. "blt"), whose opposite
+ * anvil_branch_reach_apply prints over a b when the target is beyond a
+ * conditional branch's reach. */
+static void ppc_emit_test_branch(ppc_mir_emit_t *emit, size_t index, const char *test, const char *opposite, anvil_mir_block_t target)
+{
+    size_t at = emit->code.len;
+    anvil_strbuf_appendf(&emit->code, "\t%s ", test);
+    emit->failed |= !ppc_emit_branch_target(emit, target);
+    anvil_strbuf_append(&emit->code, "\n");
+    char opposite_test[16];
+    snprintf(opposite_test, sizeof(opposite_test), "%s ", opposite ? opposite : "");
+    anvil_branch_reach_add_site(&emit->reach, &emit->code, at, strlen(test) + 1, anvil_mir_layout_target(&emit->layout, target), PPC_CONDITIONAL_BRANCH_RANGE,
+                                opposite ? opposite_test : NULL, "b ", anvil_obj_format_elf.local_label_prefix, anvil_mir_func_name(emit->mir), index);
+}
+
+/* Conditional branch on CR0 (`taken`, e.g. "blt") at `index`; a target
+ * that is the next block falls through. */
+static void ppc_emit_cond_branch(ppc_mir_emit_t *emit, size_t index, const char *taken, anvil_mir_block_t true_block, anvil_mir_block_t false_block)
 {
     const char *inverse = ppc_inverse_branch(taken);
     if (anvil_mir_layout_falls_into(&emit->layout, emit->block, true_block) && inverse) {
-        anvil_strbuf_appendf(&emit->code, "\t%s ", inverse);
-        emit->failed |= !ppc_emit_branch_target(emit, false_block);
-        anvil_strbuf_append(&emit->code, "\n");
+        ppc_emit_test_branch(emit, index, inverse, taken, false_block);
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "\t%s ", taken);
-    emit->failed |= !ppc_emit_branch_target(emit, true_block);
-    anvil_strbuf_append(&emit->code, "\n");
+    ppc_emit_test_branch(emit, index, taken, inverse, true_block);
     if (!anvil_mir_layout_falls_into(&emit->layout, emit->block, false_block)) {
         anvil_strbuf_append(&emit->code, "\tb ");
         emit->failed |= !ppc_emit_branch_target(emit, false_block);
@@ -2668,14 +2679,18 @@ static void ppc_emit_instr(ppc_mir_emit_t *emit, size_t instr_index, const anvil
     uint8_t role = emit->counter_roles ? emit->counter_roles[instr_index] : ANVIL_MIR_COUNTER_NONE;
     if (role == ANVIL_MIR_COUNTER_STEP)
         return;
-    if ((emit->carry.step != SIZE_MAX && (instr_index == emit->carry.compare || instr_index == emit->carry.extension)) ||
-        ppc_borrow_compare(emit, instr_index, info))
+    switch (anvil_mir_isel_carry_next(&emit->carry, emit->mir, &emit->isel, instr_index, ppc_carry_accept, emit)) {
+    case ANVIL_MIR_CARRY_PRINT:
+        break;
+    case ANVIL_MIR_CARRY_NOTHING:
         return;
-    if (instr_index == emit->carry_chained) {
-        emit->carry_chained = SIZE_MAX;
+    case ANVIL_MIR_CARRY_SOURCE:
+        ppc_emit_carry_source(emit, instr_index, info);
         return;
-    }
-    if (instr_index == emit->carry.step) {
+    case ANVIL_MIR_CARRY_FLAGS:
+        ppc_emit_carry_flags(emit, instr_index, info);
+        return;
+    case ANVIL_MIR_CARRY_STEP:
         ppc_emit_carry_step(emit, info);
         return;
     }
@@ -2860,7 +2875,7 @@ static void ppc_emit_instr_body(ppc_mir_emit_t *emit, size_t instr_index, const 
             anvil_strbuf_appendf(&emit->code, "\tcmpwi 0, %s, 0\n", cond_reg);
             taken = "bne";
         }
-        ppc_emit_cond_branch(emit, taken, info->true_block, info->false_block);
+        ppc_emit_cond_branch(emit, instr_index, taken, info->true_block, info->false_block);
         break;
     }
     case ANVIL_MIR_OP_RET:
@@ -2923,7 +2938,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     ppc_mir_emit_t emit;
     memset(&emit, 0, sizeof(emit));
     emit.rotate_target = emit.rotate_skip = emit.madd_target = SIZE_MAX;
-    emit.carry.compare = emit.carry.extension = emit.carry.step = emit.carry_chained = SIZE_MAX;
+    anvil_mir_isel_carry_state_init(&emit.carry);
     for (size_t i = 0; i < anvil_mir_num_instrs(mir) && !emit.uses_toc; i++) {
         anvil_mir_instr_info_t info;
         if (!anvil_mir_get_instr_info(mir, i, &info)) {
@@ -2939,6 +2954,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     emit.fused_select_bit = -1;
     emit.mir = mir;
     anvil_strbuf_init(&emit.code);
+    anvil_branch_reach_init(&emit.reach);
 
     size_t num_instrs = anvil_mir_num_instrs(mir) ? anvil_mir_num_instrs(mir) : 1;
     emit.counter_roles = malloc(num_instrs);
@@ -2951,6 +2967,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     if (!emit.counter_roles || !emit.update_disps || !anvil_mir_isel_facts_build(&emit.isel, mir, ppc_takes_immediate, anvil_mir_isel_takes_frame_base, &emit) ||
         !anvil_mir_counter_loops(mir, &emit.isel, true, false, 0, emit.counter_roles) || !ppc_prepare_frame(&emit) || !anvil_mir_layout_build(&emit.layout, mir)) {
         anvil_mir_layout_destroy(&emit.layout);
+        anvil_branch_reach_destroy(&emit.reach);
         free(emit.counter_roles);
         free(emit.update_disps);
         anvil_strbuf_destroy(&emit.code);
@@ -3000,6 +3017,9 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
             break;
     }
     free(loop_headers);
+    if (!emit.failed && !anvil_branch_reach_apply(&emit.reach, &emit.code, PPC_INSTRUCTION_BYTES))
+        emit.failed = true;
+    anvil_branch_reach_destroy(&emit.reach);
 
     anvil_strbuf_append(&emit.code, "\t.cfi_endproc\n");
     if (!anvil_gnu_emit_mir_strings(&emit.code, mir, &anvil_obj_format_elf))

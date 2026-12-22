@@ -802,7 +802,8 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
 
     x86_mir_emit_t emit;
     memset(&emit, 0, sizeof(emit));
-    emit.base.adc.extension = emit.base.adc.step = emit.base.adc_chained = emit.base.test_at = emit.base.carry_from = SIZE_MAX;
+    emit.base.test_at = SIZE_MAX;
+    anvil_mir_isel_carry_state_init(&emit.base.carry);
     emit.base.fold_target = SIZE_MAX;
     emit.base.mir = mir;
     emit.source_func = func;

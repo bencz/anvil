@@ -14,6 +14,7 @@
 #include "../common/mir_isel.h"
 #include "../common/print_flags.h"
 #include "../common/rotate_mask.h"
+#include "../common/branch_reach.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -24,6 +25,10 @@
 
 /* ppc_mir_emit_t.update_disps: no update form. */
 #define PPC_NO_UPDATE INT32_MIN
+
+/* Every instruction is 4 bytes; bc reaches +-32 KiB (BD, 14 bits of words).
+ * r0 is the printer's scratch register, never allocated. */
+enum { PPC_INSTRUCTION_BYTES = 4, PPC_CONDITIONAL_BRANCH_RANGE = 32 * 1024, PPC_SCRATCH_GPR = 0 };
 
 typedef struct {
     const anvil_ppc_target_desc_t *desc;
@@ -51,6 +56,7 @@ typedef struct {
     bool wrapped;
     anvil_mir_isel_facts_t isel;
     anvil_mir_layout_t layout;    /* blocks printed, and where branches land */
+    anvil_branch_reach_t reach;   /* conditional branches and the labels they reach */
     anvil_mir_block_t block;  /* being emitted (blocks print in order) */
     const char *fused_branch; /* set by a compare folded into the next BR_COND */
     anvil_print_flags_t flags; /* what CR0 tells (record forms offered by arithmetic) */
@@ -72,13 +78,10 @@ typedef struct {
      * its factors and the add's other operand. */
     size_t madd_target;
     anvil_mir_vreg_t madd_factors[2], madd_addend;
-    /* A carry chain whose add or subtract printed as addc, subfc or addic
-     * (CA its carry, or for a subtract 1 when nothing is borrowed): the
-     * compare and its extension print nothing, the step reads CA
-     * (carry.step SIZE_MAX: none pending); carry_chained, the chained
-     * instruction the step printed (SIZE_MAX: none). */
-    anvil_mir_isel_carry_t carry;
-    size_t carry_chained;
+    /* Carry chains and steps (anvil_mir_isel_carry_next): CA is the carry
+     * of addc, addic or subfc (for a subtract: 1 when nothing is
+     * borrowed), which the step reads. */
+    anvil_mir_isel_carry_state_t carry;
     /* Set by a compare folded into the next SELECT (isel): the CR0 bit
      * (LT 0, GT 1, EQ 2) and whether the condition is its negation. */
     int fused_select_bit;

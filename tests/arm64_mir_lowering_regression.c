@@ -1151,6 +1151,74 @@ static bool arm64_pool_gpr(int reg)
     return (reg >= 0 && reg <= 15) || (reg >= 19 && reg <= 28);
 }
 
+/* s = a + b; h = x + (s u< b) + y (the subtract alike) after more live
+ * values than registers: its operands are spilled and reloaded where the
+ * chain reads them, between its members, so the compare prints (cset) and
+ * an adc or sbc only ever right after the instruction setting its carry. */
+static void test_arm64_carry_chain_around_spills(void)
+{
+    for (int subtract = 0; subtract < 2; subtract++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("arm64_carry_spills");
+        CHECK(mir != NULL, "ARM64 carry spill MIR function should be created");
+        if (!mir)
+            return;
+        enum { NUM_OPERANDS = 4, NUM_VALUES = 32 };
+        anvil_mir_vreg_t operand_regs[NUM_OPERANDS], values[NUM_VALUES];
+        for (size_t i = 0; i < NUM_OPERANDS; i++) {
+            operand_regs[i] = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+            CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, operand_regs[i], NULL, 0), "ARM64 carry spill operand should be defined");
+        }
+        for (size_t i = 0; i < NUM_VALUES; i++) {
+            values[i] = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+            CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, values[i], NULL, 0), "ARM64 carry spill value should be defined");
+        }
+        for (size_t i = 0; i < NUM_VALUES; i++) {
+            anvil_mir_vreg_t kept[] = {values[i]};
+            CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 1), "ARM64 carry spill value kept");
+        }
+        anvil_mir_vreg_t a = operand_regs[0], b = operand_regs[1], x = operand_regs[2], y = operand_regs[3];
+        anvil_mir_vreg_t low = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), flag = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t carry = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), partial = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t high = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t operands[] = {a, b}, sum_check[] = {low, b}, flag_use[] = {flag}, step[] = {x, carry}, chained[] = {partial, y};
+        anvil_mir_opcode_t op = subtract ? ANVIL_MIR_OP_SUB : ANVIL_MIR_OP_ADD;
+        if (subtract)
+            CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_CMP_ULT, flag, operands, 2), "ARM64 carry spill borrow compare");
+        CHECK(anvil_mir_add_instr(mir, op, low, operands, 2), "ARM64 carry spill source");
+        if (!subtract)
+            CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_CMP_ULT, flag, sum_check, 2), "ARM64 carry spill carry compare");
+        CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_ZEXT, carry, flag_use, 1), "ARM64 carry spill extension");
+        CHECK(anvil_mir_add_instr(mir, op, partial, step, 2), "ARM64 carry spill step");
+        CHECK(anvil_mir_add_instr(mir, op, high, chained, 2), "ARM64 carry spill chained");
+        anvil_mir_vreg_t results[] = {low, high};
+        CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, results, 2), "ARM64 carry spill results kept");
+        anvil_mir_vreg_t ret_uses[] = {high};
+        CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, ret_uses, 1), "ARM64 carry spill return");
+        char mir_error[256] = {0};
+        bool legal = anvil_arm64_verify_mir_legal(mir, mir_error, sizeof(mir_error));
+        if (!legal)
+            fprintf(stderr, "[DIAG] %s\n", mir_error);
+        CHECK(legal && anvil_arm64_regalloc_mir(mir) && anvil_mir_num_spills(mir) > 0, "ARM64 carry spill MIR should allocate with spills");
+        char *asm_text = NULL;
+        size_t asm_len = 0;
+        CHECK(anvil_arm64_emit_mir(mir, &asm_text, &asm_len) && asm_text, "ARM64 carry spill MIR should print");
+        bool ordered = asm_text != NULL && strstr(asm_text, "\tcset ") != NULL;
+        const char *setter = subtract ? "\tsubs " : "\tadds ", *reader = subtract ? "\tsbc " : "\tadc ";
+        for (const char *line = asm_text ? strstr(asm_text, reader) : NULL; line; line = strstr(line + 1, reader)) {
+            const char *previous = line - 1;
+            while (previous > asm_text && previous[-1] != '\n')
+                previous--;
+            ordered = ordered && strncmp(previous, setter, strlen(setter)) == 0;
+        }
+        CHECK(ordered, subtract ? "ARM64: sbc only right after the subs setting its borrow, spills around"
+                                : "ARM64: adc only right after the adds setting its carry, spills around");
+        if (!ordered && asm_text)
+            fprintf(stderr, "%s\n", asm_text);
+        free(asm_text);
+        anvil_mir_func_destroy(mir);
+    }
+}
+
 static void test_arm64_regalloc_materializes_machineir_spills(void)
 {
     anvil_mir_func_t *mir = anvil_mir_func_create("arm64_mir_spill_pressure");
@@ -1575,6 +1643,7 @@ int main(void)
     test_arm64_splits_conditional_phi_edges();
     test_arm64_lowers_phi_swap_with_parallel_edge_copy();
     test_arm64_regalloc_materializes_machineir_spills();
+    test_arm64_carry_chain_around_spills();
     test_arm64_emits_allocated_mir_with_integer_fp_memory_call_and_cfg();
     test_arm64_emits_materialized_spills_with_frame_slots();
     test_arm64_mir_legalizer_rejects_target_illegal_pointer_load();

@@ -14,16 +14,19 @@ static volatile int words[COUNT] = {0, 1, -1, 2, -2, 0x7fffffff, -0x7fffffff - 1
 
 static u64 add(u64 a, u64 b) { return a + b; }
 static u64 sub(u64 a, u64 b) { return a - b; }
-static i64 add_signed(i64 a, int b) { return a + b; }
-static i64 sub_signed(i64 a, int b) { return a - b; }
+/* Wrapping: no signed overflow is undefined. */
+static i64 add_signed(i64 a, int b) { return (i64)((u64)a + (u64)(i64)b); }
+static i64 sub_signed(i64 a, int b) { return (i64)((u64)a - (u64)(i64)b); }
 static u64 add_unsigned(u64 a, unsigned b) { return a + b; }
 static u64 sub_unsigned(u64 a, unsigned b) { return a - b; }
-static i64 negate(i64 a) { return -a; }
+static i64 negate(i64 a) { return (i64)(0 - (u64)a); }
 static u64 plus_constants(u64 a) { return (a + 5) ^ (a - 7) ^ (a + 0x100000003ull) ^ (a - 0xfffffffffull); }
 static u64 from_constants(u64 a) { return (5 - a) ^ (0x100000000ull - a) ^ (0 - a); }
 
 /* Two-word arithmetic written out, the low word stored last: on 64-bit
- * targets one add (subtract) with carry after the low words'. */
+ * targets one add (subtract) with carry after the low words' (a borrow's
+ * extension comes before the subtract, as C orders it).  Called through
+ * volatile pointers, so that these bodies run as written. */
 static u64 add_words(u64 a, u64 b, u64 x, u64 y, u64 *low)
 {
     u64 sum = a + b;
@@ -68,6 +71,10 @@ static u64 chain(const volatile u64 *p, int n)
     return total;
 }
 
+static u64 (*volatile add_words_p)(u64, u64, u64, u64, u64 *) = add_words;
+static u64 (*volatile sub_words_p)(u64, u64, u64, u64, u64 *) = sub_words;
+static u64 (*volatile negate_words_p)(u64, u64, u64 *) = negate_words;
+
 int main(void)
 {
     u64 hash = 0;
@@ -80,11 +87,11 @@ int main(void)
             hash = hash * 31 + add_unsigned(values[x], (unsigned)words[y]);
             hash = hash * 31 + sub_unsigned(values[x], (unsigned)words[y]);
             u64 low = 0;
-            hash = hash * 31 + add_words(values[x], values[y], values[(x + y) % COUNT], values[(x + 3) % COUNT], &low);
+            hash = hash * 31 + add_words_p(values[x], values[y], values[(x + y) % COUNT], values[(x + 3) % COUNT], &low);
             hash = hash * 31 + low;
-            hash = hash * 31 + sub_words(values[x], values[y], values[(x + y) % COUNT], values[(x + 3) % COUNT], &low);
+            hash = hash * 31 + sub_words_p(values[x], values[y], values[(x + y) % COUNT], values[(x + 3) % COUNT], &low);
             hash = hash * 31 + low;
-            hash = hash * 31 + negate_words(values[x], values[y], &low);
+            hash = hash * 31 + negate_words_p(values[x], values[y], &low);
             hash = hash * 31 + low;
         }
         hash = hash * 31 + (u64)negate((i64)values[x]);

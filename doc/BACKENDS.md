@@ -133,28 +133,58 @@ another value, shortly after is one multiply-add where the target has it
 (`anvil_mir_isel_multiply_add`; ARM64 `madd`/`msub`, PowerPC `maddld` with
 `ANVIL_FEATURE_PPC_ISA300`, which has no subtracting form; one product pending
 at a time); x86 and SystemZ have no integer multiply-add.  An add whose
-unsigned overflow (`s u< a`, the instruction after it) is extended, added to
-x and the sum added to y, or a subtract whose borrow (`a u< b` or `b u> a`,
-the instruction before it) is subtracted the same way, all consecutive, is
-one carry chain (`anvil_mir_isel_carry_chain`): the add or subtract sets the
-carry and x + carry + y is one add with carry, on values as wide as the
+unsigned overflow (`s u< a`, after it) is extended, added to x and the sum
+added to y, or a subtract whose borrow (`a u< b` or `b u> a`, before it,
+its extension before or after the subtract) is subtracted the same way,
+consecutive in printed instructions (moves of constants that print nothing
+may sit between; two vregs of one constant are one operand), is one carry
+chain (`anvil_mir_isel_carry_chain`): the add or subtract sets the carry
+and x + carry + y is one add with carry, on values as wide as the
 registers: x86 `add`/`sub`/`neg` then `adc`/`sbb` (an immediate x as the
-`mov` of one, and 0 - y - borrow as `adc $0; neg`), PowerPC `addc`/`addic`/
-`subfc`/`subfic` then `adde`/`subfe`, `addze`/`addme` (y = 0 or -1) and
-`subfze` (x = 0; another immediate x goes into r0 by `li`), ARM64 `adds`/`subs` then `adc`/`sbc` (after `subs` the
-carry flag is the absence of a borrow, which `sbc` reads; a constant c
-added is `subs` of -c, whose carry is the same), and z/Architecture's
-logical adds and subtracts (`ALR`/`SLR`, their G, K and storage forms; not
-`AHI`, whose condition code tells no carry) then `ALCR`/`SLBR`; on ARM64
-and SystemZ x is in a register, and the step reads no folded product
-or shift on any target.  S/390 has
-no add with carry before z/Architecture (`ALCR` and `SLBR` came with it and
-the CPU models stop at G6), so its pairs keep the compare.  A load the
-chained add reads stays a load (`anvil_mir_isel_load_operand`).  ARM64
-spells an extension of an 8-, 16- or 32-bit value read by an add, or as a
-subtract's right operand, as that instruction's extended register operand
-(`add x0, x0, w1, sxtw`; `uxtb`, `uxth`, `uxtw`, `sxtb`, `sxth`), and
-branches on `x < 0` and `x >= 0` by the sign bit (`tbnz`/`tbz` #31 or #63).  The printers also
+`mov` of one, and 0 - y - borrow as `adc $0; neg`), PowerPC `addc`/
+`addic`/`subfc`/`subfic` then `adde`/`subfe`, `addze`/`addme` (y = 0 or
+-1) and `subfze` (x = 0; another immediate x goes into r0 by `li`), ARM64
+`adds`/`subs` then `adc`/`sbc` (after `subs` the carry flag is the absence
+of a borrow, which `sbc` reads; a constant c added is `subs` of -c, whose
+carry is the same), and z/Architecture's logical adds and subtracts
+(`ALR`/`SLR`, their G, K and storage forms; not `AHI`, whose condition
+code tells no carry) then `ALCR`/`SLBR`; on ARM64 and SystemZ x is in a
+register, and the step reads no folded product or shift on any target.  A
+compare that no such add or subtract precedes, extended and added to x
+(subtracted from it), is a step whose carry is the compare's own where a
+compare leaves it (`anvil_mir_isel_carry_step`): x86 `cmp` then `adc`/
+`sbb`, z/Architecture `CLGR b,a` (condition code 2, the carry, when a u<
+b) then `ALCGR`, or a logical subtract into R0 then `SLBGR`, ARM64 `cmp`
+then `sbc`, PowerPC `subfc` into r0 (or `addic` of -c into r0) then
+`subfe`/`addme`/`subfze`.  ARM64 and PowerPC have no compare whose carry
+is a u< b, so an added condition stays `cinc` there and the condition as
+a value on PowerPC; PowerPC 64 takes no 32-bit chain, whose carry is the
+register's.  One state machine finds chains and steps in printing order
+for the four printers (`anvil_mir_isel_carry_next`), each telling by a
+callback which it prints: not one whose members another fold (a product,
+a shift, a counted loop's instruction) prints, nor one whose operand
+holds no register.  S/390 has no add with carry before z/Architecture
+(`ALCR` and `SLBR` came with it and the CPU models stop at G6), so its
+pairs keep the compare.  A load the chained add reads stays a load
+(`anvil_mir_isel_load_operand`).  ARM64 spells an extension of an 8-, 16-
+or 32-bit value read by an add, or as a subtract's right operand, as that
+instruction's extended register operand (`add x0, x0, w1, sxtw`; `uxtb`,
+`uxth`, `uxtw`, `sxtb`, `sxth`), and branches on `x < 0` and `x >= 0` by
+the sign bit (`tbnz`/`tbz` #31 or #63).  x86 and PowerPC have no add of an
+extended register, so their extensions stay instructions of their own
+(z/Architecture's zero extension is `ALGFR`/`SLGFR`, MAINFRAME.md); x86
+already tests a register against zero with `test` (then `jl`/`jge`), and
+PowerPC and SystemZ have no branch on one bit of a register, their compare
+with zero and branch being no longer.  A conditional branch reaches
+±32 KiB on PowerPC (`bc`) and as ARM64's `tbz`/`tbnz`, ±1 MiB as ARM64's
+`b.cond` and `cbz`: the ARM64 and PowerPC printers record each one with
+its reach and the block labels (`anvil_branch_reach`,
+src/backend/common/branch_reach.h), measure the printed text (an
+instruction per line, alignment padding at its largest), and spell a
+branch whose target lies farther as the opposite branch over an
+unconditional one, repeating until no distance grows past its reach.  x86
+assemblers choose the branch width themselves, and a SystemZ function is
+as long as its relative branches reach (64 KB, MAINFRAME.md).  The printers also
 branch on the condition flags when a compare's only use is the following
 `BR_COND`, select on them when it is the following `SELECT` (x86 `cmov`, ARM64
 `csel`, PowerPC `isel`, SystemZ `LOCGR` under the compare's mask, or, where

@@ -197,18 +197,28 @@ a loaded word or doubleword with a register reads it from storage as well
 uses): the register is the first operand, so a load on the left swaps the
 condition (`anvil_mir_isel_swapped_compare`). A compare with a constant keeps its
 immediate forms, and one whose carry an add reads keeps its registers. On
-z/Architecture `x + (a u< b)` and `x + (a u> b)` add the carry a logical
-compare leaves (condition code 2, its leftmost bit, when the first operand is
-the higher): `CLR`/`CLGR`, `LHI R0,0`, `ALCR`/`ALCGR` (new in z/Architecture,
-marked N3: added to ESA/390 later). An add or subtract whose carry or borrow
+z/Architecture `x + (a u< b) + y` and `x + (a u> b) + y` add the carry a
+logical compare leaves (condition code 2, its leftmost bit, when the first
+operand is the higher): `CLR`/`CLGR` then `ALCR`/`ALCGR` of y, or of R0
+loaded with `LHI R0,0` (no y), new in z/Architecture (marked N3: added to
+ESA/390 later); `x - (a u< b) - y` subtracts the borrow of a logical
+subtract into R0 (`SLRK`/`SLGRK R0,a,b` with the distinct-operands
+facility, else `LR`/`LGR R0,a` and `SLR`/`SLGR R0,b`) with `SLBR`/`SLBGR`
+(`anvil_mir_isel_carry_step`). An add or subtract whose carry or borrow
 the next add reads (`anvil_mir_isel_carry_chain`) prints as itself, a
 logical `ALR`/`SLR` (`ALGR`, `ALRK`, `AL`... forms) whose condition code
 holds the carry (a subtract's: no borrow), with no compare, then `ALCR` or
 `SLBR` (`ALCGR`/`SLBGR`) of the chained operand, or of R0 loaded with
 `LHI` (an immediate operand, or none); an immediate operand of the first
 (`AHI`, arithmetic) starts no chain. The S/390 models (G1 to G6) predate
-these instructions, so S/390 word pairs keep `CLR` and the separate add. A multiply by 2^k into another register
-is one `SLLG` (or `SLLK` with distinct operands) from its source. A
+these instructions, so S/390 word pairs keep `CLR` and the separate add.
+On z/Architecture a word zero-extended for a 64-bit add (either operand)
+or subtract (its right operand) is that instruction's `ALGFR`/`SLGFR`,
+with no `LLGFR` (a sign extension has only the arithmetic `AGFR`/`SGFR`,
+which the printer avoids as it does `AGR`); not where the result's
+register holds the word but not the other operand. A multiply by 2^k
+into another register is one `SLLG` (or `SLLK` with distinct operands)
+from its source. A
 constant address (a GEP of constant indices) becomes base + displacement
 where the CPU's forms reach it, and the displacement goes into an index
 register otherwise. The lowering, the MIR address folds and the legality
