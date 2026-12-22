@@ -31,6 +31,9 @@
 #define WORDS PPC_FORM_WORDS
 #define W2 ANVIL_VECTOR_SHAPE_WIDEN2
 #define W4 ANVIL_VECTOR_SHAPE_WIDEN4
+#define WL ANVIL_VECTOR_SHAPE_WIDEN_LOW
+#define WH ANVIL_VECTOR_SHAPE_WIDEN_HIGH
+#define N ANVIL_VECTOR_SHAPE_NARROW
 #define V128 ANVIL_MIR_WIDTH(128)
 #define W8 ANVIL_VECTOR_SHAPE_WIDEN8
 
@@ -207,6 +210,76 @@ const anvil_vector_isa_t ppc_vector_isa[] = {
     {ANVIL_OP_ACCUM_SEXT, 64, INT, W4, P8, 6, "vsum4shs", V128, GROUPS},
     {ANVIL_OP_ACCUM_ZEXT, 64, INT, W8, P8, 6, "vsum4ubs", V128, GROUPS},
     {ANVIL_OP_ACCUM_SEXT, 64, INT, W8, P8, 6, "vsum4sbs", V128, GROUPS},
+
+    {ANVIL_OP_FNEG, 32, FP, L, VSX, 1, "xvnegsp", V128, VSR},
+    {ANVIL_OP_FNEG, 64, FP, L, VSX, 1, "xvnegdp", V128, VSR},
+    {ANVIL_OP_FABS, 32, FP, L, VSX, 1, "xvabssp", V128, VSR},
+    {ANVIL_OP_FABS, 64, FP, L, VSX, 1, "xvabsdp", V128, VSR},
+    /* Integer minimum and maximum; doublewords since POWER8. */
+    {ANVIL_OP_SMIN, 8, INT, L, VSX, 1, "vminsb", V128, PLAIN},
+    {ANVIL_OP_SMIN, 16, INT, L, VSX, 1, "vminsh", V128, PLAIN},
+    {ANVIL_OP_SMIN, 32, INT, L, VSX, 1, "vminsw", V128, PLAIN},
+    {ANVIL_OP_SMIN, 64, INT, L, P8, 1, "vminsd", V128, PLAIN},
+    {ANVIL_OP_SMAX, 8, INT, L, VSX, 1, "vmaxsb", V128, PLAIN},
+    {ANVIL_OP_SMAX, 16, INT, L, VSX, 1, "vmaxsh", V128, PLAIN},
+    {ANVIL_OP_SMAX, 32, INT, L, VSX, 1, "vmaxsw", V128, PLAIN},
+    {ANVIL_OP_SMAX, 64, INT, L, P8, 1, "vmaxsd", V128, PLAIN},
+    {ANVIL_OP_UMIN, 8, INT, L, VSX, 1, "vminub", V128, PLAIN},
+    {ANVIL_OP_UMIN, 16, INT, L, VSX, 1, "vminuh", V128, PLAIN},
+    {ANVIL_OP_UMIN, 32, INT, L, VSX, 1, "vminuw", V128, PLAIN},
+    {ANVIL_OP_UMIN, 64, INT, L, P8, 1, "vminud", V128, PLAIN},
+    {ANVIL_OP_UMAX, 8, INT, L, VSX, 1, "vmaxub", V128, PLAIN},
+    {ANVIL_OP_UMAX, 16, INT, L, VSX, 1, "vmaxuh", V128, PLAIN},
+    {ANVIL_OP_UMAX, 32, INT, L, VSX, 1, "vmaxuw", V128, PLAIN},
+    {ANVIL_OP_UMAX, 64, INT, L, P8, 1, "vmaxud", V128, PLAIN},
+
+    /* Lane conversions (the lane width is the result's), in place between
+     * lanes of one width. */
+    {ANVIL_OP_SITOFP, 32, FP, L, VSX, 1, "xvcvsxwsp", V128, VSR},
+    {ANVIL_OP_SITOFP, 64, FP, L, VSX, 1, "xvcvsxddp", V128, VSR},
+    {ANVIL_OP_UITOFP, 32, FP, L, VSX, 1, "xvcvuxwsp", V128, VSR},
+    {ANVIL_OP_UITOFP, 64, FP, L, VSX, 1, "xvcvuxddp", V128, VSR},
+    {ANVIL_OP_FPTOSI, 32, INT, L, VSX, 1, "xvcvspsxws", V128, VSR},
+    {ANVIL_OP_FPTOSI, 64, INT, L, VSX, 1, "xvcvdpsxds", V128, VSR},
+    {ANVIL_OP_FPTOUI, 32, INT, L, VSX, 1, "xvcvspuxws", V128, VSR},
+    {ANVIL_OP_FPTOUI, 64, INT, L, VSX, 1, "xvcvdpuxds", V128, VSR},
+    /* Widening, in big-endian element order (the first half is the high
+     * one): integers unpack (signed) or merge with zero (unsigned); word
+     * conversions read words 0 and 2, which a merge of the half with
+     * itself provides.  Little-endian swaps the result's doublewords. */
+    {ANVIL_OP_SEXT, 16, INT, WL, VSX, 1, "vupkhsb", V128, PLAIN},
+    {ANVIL_OP_SEXT, 16, INT, WH, VSX, 1, "vupklsb", V128, PLAIN},
+    {ANVIL_OP_SEXT, 32, INT, WL, VSX, 1, "vupkhsh", V128, PLAIN},
+    {ANVIL_OP_SEXT, 32, INT, WH, VSX, 1, "vupklsh", V128, PLAIN},
+    {ANVIL_OP_SEXT, 64, INT, WL, P8, 1, "vupkhsw", V128, PLAIN},
+    {ANVIL_OP_SEXT, 64, INT, WH, P8, 1, "vupklsw", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 16, INT, WL, VSX, 2, "vmrghb", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 16, INT, WH, VSX, 2, "vmrglb", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 32, INT, WL, VSX, 2, "vmrghh", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 32, INT, WH, VSX, 2, "vmrglh", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 64, INT, WL, VSX, 2, "vmrghw", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 64, INT, WH, VSX, 2, "vmrglw", V128, PLAIN},
+    {ANVIL_OP_FPEXT, 64, FP, WL, VSX, 2, "xvcvspdp", V128, VSR},
+    {ANVIL_OP_FPEXT, 64, FP, WH, VSX, 2, "xvcvspdp", V128, VSR},
+    {ANVIL_OP_SITOFP, 64, FP, WL, VSX, 2, "xvcvsxwdp", V128, VSR},
+    {ANVIL_OP_SITOFP, 64, FP, WH, VSX, 2, "xvcvsxwdp", V128, VSR},
+    {ANVIL_OP_UITOFP, 64, FP, WL, VSX, 2, "xvcvuxwdp", V128, VSR},
+    {ANVIL_OP_UITOFP, 64, FP, WH, VSX, 2, "xvcvuxwdp", V128, VSR},
+    {ANVIL_OP_FPTOSI, 64, INT, WL, VSX, 2, "xvcvspsxds", V128, VSR},
+    {ANVIL_OP_FPTOSI, 64, INT, WH, VSX, 2, "xvcvspsxds", V128, VSR},
+    {ANVIL_OP_FPTOUI, 64, INT, WL, VSX, 2, "xvcvspuxds", V128, VSR},
+    {ANVIL_OP_FPTOUI, 64, INT, WH, VSX, 2, "xvcvspuxds", V128, VSR},
+    /* Narrowing: the modular packs (little-endian swaps each input's
+     * doublewords first); doublewords to words convert into words 0 and 2
+     * of the even and odd doublewords' vectors, which vmrgew joins. */
+    {ANVIL_OP_TRUNC, 8, INT, N, VSX, 1, "vpkuhum", V128, PLAIN},
+    {ANVIL_OP_TRUNC, 16, INT, N, VSX, 1, "vpkuwum", V128, PLAIN},
+    {ANVIL_OP_TRUNC, 32, INT, N, P8, 1, "vpkudum", V128, PLAIN},
+    {ANVIL_OP_FPTRUNC, 32, FP, N, P8, 5, "xvcvdpsp", V128, VSR},
+    {ANVIL_OP_SITOFP, 32, FP, N, P8, 5, "xvcvsxdsp", V128, VSR},
+    {ANVIL_OP_UITOFP, 32, FP, N, P8, 5, "xvcvuxdsp", V128, VSR},
+    {ANVIL_OP_FPTOSI, 32, INT, N, P8, 5, "xvcvdpsxws", V128, VSR},
+    {ANVIL_OP_FPTOUI, 32, INT, N, P8, 5, "xvcvdpuxws", V128, VSR},
 
     /* 64-bit mode only: these work on whole doubleword general registers
      * (a 32-bit ABI keeps only their low words).  ppc32 stops before. */

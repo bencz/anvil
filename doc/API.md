@@ -1891,6 +1891,39 @@ anvil_value_t *anvil_build_inttoptr(anvil_ctx_t *ctx, anvil_value_t *val,
 ```
 Converts integer to pointer.
 
+The integer and floating-point conversions also take vectors, converting
+lane by lane into a vector of as many lanes (doc/IR.md "Conversions").
+
+### Lane Operations
+
+```c
+anvil_value_t *anvil_build_widen(anvil_ctx_t *ctx, anvil_op_t cast, anvil_value_t *vector, bool high, anvil_type_t *type, const char *name);
+anvil_value_t *anvil_build_narrow(anvil_ctx_t *ctx, anvil_op_t cast, anvil_value_t *low, anvil_value_t *high, anvil_type_t *type,
+                                  const char *name);
+```
+`anvil_build_widen` converts the low half of `vector`'s lanes (or the high
+half when `high`) by `cast` into lanes twice as wide: `type` is a vector of
+the same size with half the lanes. `cast` is `ANVIL_OP_ZEXT`, `SEXT`,
+`FPEXT`, `SITOFP`, `UITOFP`, `FPTOSI` or `FPTOUI`. `anvil_build_narrow`
+converts the lanes of `low` then those of `high` (one vector type) into
+lanes half as wide: `type` has the same size and twice the lanes, and `cast`
+is `ANVIL_OP_TRUNC`, `FPTRUNC`, `FPTOSI`, `FPTOUI`, `SITOFP` or `UITOFP`.
+Each lane follows the scalar cast's rules for the two lane types; other
+shapes fail before inserting IR. They are legal where the target prices
+`cast` on `type` in the shape `ANVIL_VECTOR_SHAPE_WIDEN_LOW`, `WIDEN_HIGH`
+or `NARROW` (`anvil_vector_shape_cost`); the operations are
+`ANVIL_OP_WIDEN_LOW`, `ANVIL_OP_WIDEN_HIGH` and `ANVIL_OP_NARROW`
+(doc/IR.md).
+
+```c
+anvil_value_t *anvil_build_min_max(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *lhs, anvil_value_t *rhs, const char *name);
+```
+The smaller or larger of two integers of one type, scalar or vector, signed
+or unsigned (`op`: `ANVIL_OP_SMIN`, `SMAX`, `UMIN`, `UMAX`). Legal where the
+target prices it (`ANVIL_VECTOR_SHAPE_SCALAR` for a scalar); a front end
+that cannot rely on that writes the select of a comparison, which the
+optimizer turns into the operation where the target has it.
+
 ### PHI and Select
 
 ```c
@@ -2359,6 +2392,17 @@ typedef enum {
     ANVIL_OP_PHI,
     ANVIL_OP_SELECT,
     ANVIL_OP_NOP,
+
+    // Lanes changing width (doc/IR.md)
+    ANVIL_OP_WIDEN_LOW,
+    ANVIL_OP_WIDEN_HIGH,
+    ANVIL_OP_NARROW,
+
+    // Integer minimum and maximum
+    ANVIL_OP_SMIN,
+    ANVIL_OP_SMAX,
+    ANVIL_OP_UMIN,
+    ANVIL_OP_UMAX,
 
     ANVIL_OP_COUNT
 } anvil_op_t;

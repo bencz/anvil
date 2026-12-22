@@ -1193,6 +1193,48 @@ anvil_value_t *anvil_build_accumulate(anvil_ctx_t *ctx, anvil_op_t op, anvil_val
     return finish_value(ctx, instr);
 }
 
+anvil_value_t *anvil_build_widen(anvil_ctx_t *ctx, anvil_op_t cast, anvil_value_t *vector, bool high, anvil_type_t *type, const char *name)
+{
+    if (!ctx || !builder_value_is_usable(ctx, vector) || !anvil_sem_widen_types(cast, vector->type, type)) {
+        builder_invalid(ctx, "Widening needs a vector whose half converts to the result's lanes");
+        return NULL;
+    }
+    anvil_instr_t *instr = anvil_instr_create(ctx, high ? ANVIL_OP_WIDEN_HIGH : ANVIL_OP_WIDEN_LOW, type, name);
+    if (!instr)
+        return NULL;
+    instr->lane_cast = cast;
+    if (!anvil_instr_add_operand(instr, vector))
+        return builder_discard(ctx, instr);
+    return finish_value(ctx, instr);
+}
+
+anvil_value_t *anvil_build_narrow(anvil_ctx_t *ctx, anvil_op_t cast, anvil_value_t *low, anvil_value_t *high, anvil_type_t *type,
+                                  const char *name)
+{
+    if (!ctx || !builder_value_is_usable(ctx, low) || !builder_value_is_usable(ctx, high) ||
+        !anvil_sem_narrow_types(cast, low->type, high->type, type)) {
+        builder_invalid(ctx, "Narrowing needs two vectors whose lanes convert to half the result's");
+        return NULL;
+    }
+    anvil_instr_t *instr = anvil_instr_create(ctx, ANVIL_OP_NARROW, type, name);
+    if (!instr)
+        return NULL;
+    instr->lane_cast = cast;
+    anvil_value_t *operands[] = {low, high};
+    if (!add_operands(instr, operands, 2))
+        return builder_discard(ctx, instr);
+    return finish_value(ctx, instr);
+}
+
+anvil_value_t *anvil_build_min_max(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *lhs, anvil_value_t *rhs, const char *name)
+{
+    if (op != ANVIL_OP_SMIN && op != ANVIL_OP_SMAX && op != ANVIL_OP_UMIN && op != ANVIL_OP_UMAX) {
+        builder_invalid(ctx, "A minimum or maximum needs SMIN, SMAX, UMIN or UMAX");
+        return NULL;
+    }
+    return build_binop(ctx, op, lhs, rhs, name);
+}
+
 anvil_value_t *anvil_build_reduce(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *vector, const char *name)
 {
     if (!ctx || !builder_value_is_usable(ctx, vector) || !anvil_sem_reduce_types(op, vector->type, anvil_type_vector_element(vector->type))) {

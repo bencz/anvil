@@ -15,11 +15,13 @@ enum { ANVIL_CSE_OPERANDS = 6 };
 enum { ANVIL_CSE_INITIAL_CAP = 32 };
 
 /* What makes two pure instructions compute the same value: opcode, FCMP
- * predicate, GEP source type, operands (a call's callee among them) and
- * result type (casts of one value differ by it). */
+ * predicate, lane cast (of WIDEN_LOW, WIDEN_HIGH, NARROW), GEP source type,
+ * operands (a call's callee among them) and result type (casts of one value
+ * differ by it). */
 typedef struct {
     anvil_op_t op;
     anvil_fcmp_pred_t fcmp_pred;
+    anvil_op_t lane_cast;
     const anvil_type_t *aux_type;
     anvil_value_t *operands[ANVIL_CSE_OPERANDS];
     size_t count;

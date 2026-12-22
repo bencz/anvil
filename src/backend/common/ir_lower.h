@@ -30,6 +30,7 @@ typedef struct {
     bool supported;         /* the target's vector costs accept it */
     bool scalar;            /* MIR SCALAR: the operation on single values */
     unsigned widening;      /* ACCUM_*: lanes of the last operand per result lane */
+    anvil_vector_shape_t shape;  /* a lane conversion's: LANES, WIDEN_LOW, WIDEN_HIGH or NARROW */
 } anvil_vector_mir_form_t;
 
 /* False when `instr` is neither a lane-wise vector operation (vector loads
@@ -37,7 +38,9 @@ typedef struct {
  * prices in the scalar shape (FMA, FSQRT); otherwise its MIR form, with
  * `supported` false when the target cannot run the vector form.  A shift by
  * a scalar amount is the UNIFORM shape: every lane shifts by that one
- * count. */
+ * count.  A lane conversion (a cast between vectors, WIDEN_LOW/HIGH,
+ * NARROW) is a VECTOR instruction of the cast's operation with the
+ * result's lane width. */
 bool anvil_vector_mir_form(anvil_ctx_t *ctx, const anvil_instr_t *instr, anvil_vector_mir_form_t *form);
 
 /* Appends the form's instruction defining `def` from the lowered operands

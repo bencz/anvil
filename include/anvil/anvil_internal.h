@@ -180,6 +180,9 @@ typedef enum {
 typedef struct anvil_instr {
     anvil_op_t op;
     anvil_fcmp_pred_t fcmp_pred;
+    /* WIDEN_LOW/HIGH, NARROW: the conversion applied to each lane (an
+     * integer or FP cast, ANVIL_OP_ZEXT to ANVIL_OP_UITOFP). */
+    anvil_op_t lane_cast;
     anvil_cc_t call_cc;
     anvil_memory_access_t memory_access;
     /* A block memory operation: what its second pointer is known to be a
@@ -1123,6 +1126,11 @@ bool anvil_sem_cmp_types(anvil_op_t op, const anvil_type_t *lhs,
                          const anvil_type_t *result);
 bool anvil_sem_cast_types(anvil_op_t op, const anvil_type_t *source,
                           const anvil_type_t *result);
+/* WIDEN_LOW/HIGH of `source` into `result`, NARROW of `low` and `high`
+ * into `result`, each lane converted by `cast` (anvil_build_widen,
+ * anvil_build_narrow). */
+bool anvil_sem_widen_types(anvil_op_t cast, const anvil_type_t *source, const anvil_type_t *result);
+bool anvil_sem_narrow_types(anvil_op_t cast, const anvil_type_t *low, const anvil_type_t *high, const anvil_type_t *result);
 bool anvil_sem_bool_type(const anvil_type_t *type);
 bool anvil_sem_type_is_sized(const anvil_type_t *type);
 anvil_type_t *anvil_sem_memory_object_type(const anvil_value_t *value);

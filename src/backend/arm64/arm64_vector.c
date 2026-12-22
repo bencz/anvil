@@ -4,6 +4,7 @@
 #include "arm64_internal.h"
 
 #define NEON ANVIL_FEATURE_ARM64_NEON
+#define CSSC ANVIL_FEATURE_ARM64_CSSC
 #define L ANVIL_VECTOR_SHAPE_LANES
 #define U ANVIL_VECTOR_SHAPE_UNIFORM
 #define INT ANVIL_VECTOR_LANES_INT
@@ -14,6 +15,9 @@
 #define W2 ANVIL_VECTOR_SHAPE_WIDEN2
 #define W4 ANVIL_VECTOR_SHAPE_WIDEN4
 #define W8 ANVIL_VECTOR_SHAPE_WIDEN8
+#define WL ANVIL_VECTOR_SHAPE_WIDEN_LOW
+#define WH ANVIL_VECTOR_SHAPE_WIDEN_HIGH
+#define N ANVIL_VECTOR_SHAPE_NARROW
 #define V128 ANVIL_MIR_WIDTH(128)
 #define ACROSS ARM64_FORM_ACROSS
 #define HALVES ARM64_FORM_HALVES
@@ -59,6 +63,15 @@ const anvil_vector_isa_t arm64_vector_isa[] = {
     {ANVIL_OP_CTPOP, 64, INT, S, NEON, 4, "cnt", 0, PLAIN},
     {ANVIL_OP_BSWAP, 32, INT, S, 0, 1, "rev", 0, PLAIN},
     {ANVIL_OP_BSWAP, 64, INT, S, 0, 1, "rev", 0, PLAIN},
+    /* Integer minimum and maximum of two registers (CSSC). */
+    {ANVIL_OP_SMIN, 32, INT, S, CSSC, 1, "smin", 0, PLAIN},
+    {ANVIL_OP_SMIN, 64, INT, S, CSSC, 1, "smin", 0, PLAIN},
+    {ANVIL_OP_SMAX, 32, INT, S, CSSC, 1, "smax", 0, PLAIN},
+    {ANVIL_OP_SMAX, 64, INT, S, CSSC, 1, "smax", 0, PLAIN},
+    {ANVIL_OP_UMIN, 32, INT, S, CSSC, 1, "umin", 0, PLAIN},
+    {ANVIL_OP_UMIN, 64, INT, S, CSSC, 1, "umin", 0, PLAIN},
+    {ANVIL_OP_UMAX, 32, INT, S, CSSC, 1, "umax", 0, PLAIN},
+    {ANVIL_OP_UMAX, 64, INT, S, CSSC, 1, "umax", 0, PLAIN},
 
     /* dup: lane 0 of an FP register, or a general register. */
     {ANVIL_OP_SPLAT, 32, FP, L, NEON, 1, "dup", V128, PLAIN},
@@ -169,6 +182,70 @@ const anvil_vector_isa_t arm64_vector_isa[] = {
     {ANVIL_OP_ACCUM_SEXT, 32, INT, W4, NEON, 2, "sadalp", V128, PLAIN},
     {ANVIL_OP_ACCUM_SEXT, 64, INT, W4, NEON, 2, "sadalp", V128, PLAIN},
     {ANVIL_OP_ACCUM_SEXT, 64, INT, W8, NEON, 3, "sadalp", V128, PLAIN},
+
+    {ANVIL_OP_FNEG, 32, FP, L, NEON, 1, "fneg", V128, PLAIN},
+    {ANVIL_OP_FNEG, 64, FP, L, NEON, 1, "fneg", V128, PLAIN},
+    {ANVIL_OP_FABS, 32, FP, L, NEON, 1, "fabs", V128, PLAIN},
+    {ANVIL_OP_FABS, 64, FP, L, NEON, 1, "fabs", V128, PLAIN},
+    /* Integer minimum and maximum (no doubleword form). */
+    {ANVIL_OP_SMIN, 8, INT, L, NEON, 1, "smin", V128, PLAIN},
+    {ANVIL_OP_SMIN, 16, INT, L, NEON, 1, "smin", V128, PLAIN},
+    {ANVIL_OP_SMIN, 32, INT, L, NEON, 1, "smin", V128, PLAIN},
+    {ANVIL_OP_SMAX, 8, INT, L, NEON, 1, "smax", V128, PLAIN},
+    {ANVIL_OP_SMAX, 16, INT, L, NEON, 1, "smax", V128, PLAIN},
+    {ANVIL_OP_SMAX, 32, INT, L, NEON, 1, "smax", V128, PLAIN},
+    {ANVIL_OP_UMIN, 8, INT, L, NEON, 1, "umin", V128, PLAIN},
+    {ANVIL_OP_UMIN, 16, INT, L, NEON, 1, "umin", V128, PLAIN},
+    {ANVIL_OP_UMIN, 32, INT, L, NEON, 1, "umin", V128, PLAIN},
+    {ANVIL_OP_UMAX, 8, INT, L, NEON, 1, "umax", V128, PLAIN},
+    {ANVIL_OP_UMAX, 16, INT, L, NEON, 1, "umax", V128, PLAIN},
+    {ANVIL_OP_UMAX, 32, INT, L, NEON, 1, "umax", V128, PLAIN},
+
+    /* Lane conversions (the lane width is the result's).  Same-width ones
+     * convert in place, rounding toward zero into integers. */
+    {ANVIL_OP_SITOFP, 32, FP, L, NEON, 1, "scvtf", V128, PLAIN},
+    {ANVIL_OP_SITOFP, 64, FP, L, NEON, 1, "scvtf", V128, PLAIN},
+    {ANVIL_OP_UITOFP, 32, FP, L, NEON, 1, "ucvtf", V128, PLAIN},
+    {ANVIL_OP_UITOFP, 64, FP, L, NEON, 1, "ucvtf", V128, PLAIN},
+    {ANVIL_OP_FPTOSI, 32, INT, L, NEON, 1, "fcvtzs", V128, PLAIN},
+    {ANVIL_OP_FPTOSI, 64, INT, L, NEON, 1, "fcvtzs", V128, PLAIN},
+    {ANVIL_OP_FPTOUI, 32, INT, L, NEON, 1, "fcvtzu", V128, PLAIN},
+    {ANVIL_OP_FPTOUI, 64, INT, L, NEON, 1, "fcvtzu", V128, PLAIN},
+    /* Widening: the low half (the "2" form: the high one) extended
+     * (sxtl, uxtl) or lengthened (fcvtl); a conversion across kinds
+     * converts the widened lanes in place after it. */
+    {ANVIL_OP_SEXT, 16, INT, WL, NEON, 1, "sxtl", V128, PLAIN},
+    {ANVIL_OP_SEXT, 32, INT, WL, NEON, 1, "sxtl", V128, PLAIN},
+    {ANVIL_OP_SEXT, 64, INT, WL, NEON, 1, "sxtl", V128, PLAIN},
+    {ANVIL_OP_SEXT, 16, INT, WH, NEON, 1, "sxtl", V128, PLAIN},
+    {ANVIL_OP_SEXT, 32, INT, WH, NEON, 1, "sxtl", V128, PLAIN},
+    {ANVIL_OP_SEXT, 64, INT, WH, NEON, 1, "sxtl", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 16, INT, WL, NEON, 1, "uxtl", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 32, INT, WL, NEON, 1, "uxtl", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 64, INT, WL, NEON, 1, "uxtl", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 16, INT, WH, NEON, 1, "uxtl", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 32, INT, WH, NEON, 1, "uxtl", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 64, INT, WH, NEON, 1, "uxtl", V128, PLAIN},
+    {ANVIL_OP_FPEXT, 64, FP, WL, NEON, 1, "fcvtl", V128, PLAIN},
+    {ANVIL_OP_FPEXT, 64, FP, WH, NEON, 1, "fcvtl", V128, PLAIN},
+    {ANVIL_OP_SITOFP, 64, FP, WL, NEON, 2, "sxtl", V128, PLAIN},
+    {ANVIL_OP_SITOFP, 64, FP, WH, NEON, 2, "sxtl", V128, PLAIN},
+    {ANVIL_OP_UITOFP, 64, FP, WL, NEON, 2, "uxtl", V128, PLAIN},
+    {ANVIL_OP_UITOFP, 64, FP, WH, NEON, 2, "uxtl", V128, PLAIN},
+    {ANVIL_OP_FPTOSI, 64, INT, WL, NEON, 2, "fcvtl", V128, PLAIN},
+    {ANVIL_OP_FPTOSI, 64, INT, WH, NEON, 2, "fcvtl", V128, PLAIN},
+    {ANVIL_OP_FPTOUI, 64, INT, WL, NEON, 2, "fcvtl", V128, PLAIN},
+    {ANVIL_OP_FPTOUI, 64, INT, WH, NEON, 2, "fcvtl", V128, PLAIN},
+    /* Narrowing: uzp1 keeps the low half of every lane of both inputs;
+     * fcvtn/fcvtn2 shorten doubles; doubles to words convert in place to
+     * doublewords first.  An integer to a narrower FP lane would round
+     * twice, so it has no row. */
+    {ANVIL_OP_TRUNC, 8, INT, N, NEON, 1, "uzp1", V128, PLAIN},
+    {ANVIL_OP_TRUNC, 16, INT, N, NEON, 1, "uzp1", V128, PLAIN},
+    {ANVIL_OP_TRUNC, 32, INT, N, NEON, 1, "uzp1", V128, PLAIN},
+    {ANVIL_OP_FPTRUNC, 32, FP, N, NEON, 2, "fcvtn", V128, PLAIN},
+    {ANVIL_OP_FPTOSI, 32, INT, N, NEON, 3, "fcvtzs", V128, PLAIN},
+    {ANVIL_OP_FPTOUI, 32, INT, N, NEON, 3, "fcvtzu", V128, PLAIN},
 };
 
 const size_t arm64_vector_isa_count = sizeof(arm64_vector_isa) / sizeof(arm64_vector_isa[0]);

@@ -499,8 +499,8 @@ static bool run_scalar_count_case(void)
 }
 
 /* c[i] = clamp(ext(a[i]) op ext(b[i])) to the lanes' range becomes one
- * saturating lane operation; a clamp to another bound is no saturation and
- * stays scalar. */
+ * saturating lane operation; a clamp to another bound is no saturation:
+ * the lanes widen, add, compare and narrow back (mixed widths). */
 typedef struct {
     anvil_arch_t arch;
     anvil_cpu_model_t cpu;
@@ -514,7 +514,7 @@ static const saturate_case_t saturate_cases[] = {
     {ANVIL_ARCH_X86_64, 0, 8, false, false, 255, "paddusb"},
     {ANVIL_ARCH_X86_64, 0, 16, false, true, 0, "psubusw"},
     {ANVIL_ARCH_X86_64, 0, 16, true, false, 32767, "paddsw"},
-    {ANVIL_ARCH_X86_64, 0, 8, false, false, 254, NULL},
+    {ANVIL_ARCH_X86_64, 0, 8, false, false, 254, "packuswb"},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 16, false, true, 0, "psubusw"},
     {ANVIL_ARCH_ARM64, 0, 8, true, true, 127, "sqsub v"},
     {ANVIL_ARCH_ARM64, 0, 16, false, false, 65535, "uqadd v"},

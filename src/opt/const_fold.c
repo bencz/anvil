@@ -169,6 +169,16 @@ static anvil_value_t *try_fold_binop_int(anvil_ctx_t *ctx, anvil_op_t op,
                 result = (int64_t)((amount ? (value << amount) | (value >> (bits - amount)) : value) & mask);
                 break;
             }
+            case ANVIL_OP_SMIN:
+            case ANVIL_OP_SMAX: {
+                int64_t left = anvil_opt_sign_extend((uint64_t)a, bits), right = anvil_opt_sign_extend((uint64_t)b, bits);
+                result = (op == ANVIL_OP_SMIN) == (left < right) ? a : b;
+                break;
+            }
+            case ANVIL_OP_UMIN:
+            case ANVIL_OP_UMAX:
+                result = (op == ANVIL_OP_UMIN) == (((uint64_t)a & mask) < ((uint64_t)b & mask)) ? a : b;
+                break;
             default: return NULL;
         }
         
@@ -529,6 +539,10 @@ anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *ins
         case ANVIL_OP_SHR:
         case ANVIL_OP_SAR:
         case ANVIL_OP_ROTL:
+        case ANVIL_OP_SMIN:
+        case ANVIL_OP_SMAX:
+        case ANVIL_OP_UMIN:
+        case ANVIL_OP_UMAX:
             return try_fold_binop_int(ctx, instr->op, left, right, instr->result->type);
         case ANVIL_OP_CMP_EQ:
         case ANVIL_OP_CMP_NE:
@@ -801,7 +815,65 @@ static anvil_value_t *value_at_zero(anvil_ctx_t *ctx, anvil_value_t *value, cons
     return left && (instr->num_operands == 1 || right) ? anvil_opt_fold_integer(ctx, instr, left, right) : NULL;
 }
 
-/* Scalar integer selects on a boolean only (opt_utils.h). */
+anvil_op_t anvil_opt_min_max_of(anvil_op_t compare, const anvil_value_t *p, const anvil_value_t *q, const anvil_value_t *chosen,
+                                const anvil_value_t *other)
+{
+    if (!((chosen == p && other == q) || (chosen == q && other == p)))
+        return ANVIL_OP_NOP;
+    bool greater, unsigned_order;
+    switch (compare) {
+    case ANVIL_OP_CMP_GT:
+    case ANVIL_OP_CMP_GE:
+        greater = true;
+        unsigned_order = false;
+        break;
+    case ANVIL_OP_CMP_LT:
+    case ANVIL_OP_CMP_LE:
+        greater = false;
+        unsigned_order = false;
+        break;
+    case ANVIL_OP_CMP_UGT:
+    case ANVIL_OP_CMP_UGE:
+        greater = true;
+        unsigned_order = true;
+        break;
+    case ANVIL_OP_CMP_ULT:
+    case ANVIL_OP_CMP_ULE:
+        greater = false;
+        unsigned_order = true;
+        break;
+    default:
+        return ANVIL_OP_NOP;
+    }
+    if (greater == (chosen == p))
+        return unsigned_order ? ANVIL_OP_UMAX : ANVIL_OP_SMAX;
+    return unsigned_order ? ANVIL_OP_UMIN : ANVIL_OP_SMIN;
+}
+
+/* A select of a comparison of its arms as their minimum or maximum, in
+ * place, where the target prices it: on vectors, or on two scalar
+ * variables (a bound against a constant stays a select, the clamp and
+ * saturation recognizers' form). */
+static bool select_min_max(anvil_ctx_t *ctx, anvil_instr_t *instr)
+{
+    anvil_value_t *condition = instr->operands[0], *then = instr->operands[1], *otherwise = instr->operands[2];
+    anvil_type_t *type = instr->result->type;
+    const anvil_instr_t *compare = condition->kind == ANVIL_VAL_INSTR ? condition->data.instr : NULL;
+    bool lanes = type->kind == ANVIL_TYPE_VECTOR;
+    if (!compare || compare->num_operands != 2 || (!lanes && (anvil_opt_is_const_int(then) || anvil_opt_is_const_int(otherwise))))
+        return false;
+    anvil_op_t extreme = anvil_opt_min_max_of(compare->op, compare->operands[0], compare->operands[1], then, otherwise);
+    if (extreme == ANVIL_OP_NOP || !anvil_vector_shape_cost(ctx, extreme, type, lanes ? ANVIL_VECTOR_SHAPE_LANES : ANVIL_VECTOR_SHAPE_SCALAR))
+        return false;
+    instr->op = extreme;
+    instr->operands[0] = then;
+    instr->operands[1] = otherwise;
+    instr->num_operands = 2;
+    return true;
+}
+
+/* Scalar integer selects on a boolean only, and minimum/maximum selects
+ * (opt_utils.h). */
 anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, bool *changed)
 {
     anvil_value_t *condition = instr->operands[0], *then = instr->operands[1], *otherwise = instr->operands[2];
@@ -810,6 +882,10 @@ anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, boo
         return then;
     if (condition->kind == ANVIL_VAL_CONST_INT)
         return condition->data.i ? then : otherwise;
+    if (select_min_max(ctx, instr)) {
+        *changed = true;
+        return NULL;
+    }
     if (!anvil_type_is_integer(type) || !condition->type || condition->type->kind != ANVIL_TYPE_I1)
         return NULL;
     /* A boolean result: select(c, true, false) is c. */
@@ -988,6 +1064,10 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                     case ANVIL_OP_SHR:
                     case ANVIL_OP_SAR:
                     case ANVIL_OP_ROTL:
+                    case ANVIL_OP_SMIN:
+                    case ANVIL_OP_SMAX:
+                    case ANVIL_OP_UMIN:
+                    case ANVIL_OP_UMAX:
                         folded = try_fold_binop_int(ctx, instr->op, lhs, rhs, instr->result->type);
                         break;
                         

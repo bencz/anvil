@@ -104,6 +104,7 @@ Evaluates constant expressions at compile time.
 | `select x != 0, e, k` / `select x == 0, k, e` (`x` integer) | `e`, when `e` evaluated at `x = 0` folds to `k` through operations none of them no-wrap (the fold wraps): `select x != 0, ctlz x, 32` (u32) is `ctlz x` |
 | `ctpop`/`ctlz`/`cttz`/`bswap` of a constant | the count (zero counts its width) or the swapped constant |
 | `sitofp 7` / `uitofp 7` | `7.0`, rounded to nearest on IEEE 754 targets; under HFP only an exact value (a magnitude below 2^24 for `f32`, up to 2^53 for `f64`) |
+| `select (a < b), a, b` and the other orders and predicates of an integer compare of the two arms | `smin a, b` (`smax`, `umin`, `umax`), where the target prices it: always on vectors, on scalars when neither arm is a constant (a clamp keeps its compare for the saturation and range recognizers); `anvil_opt_min_max_of` is the one reader, which the loop vectorizer's min/max reductions share |
 | `bitcast T (bitcast U x)` | `bitcast T x`, or `x` when `x` has type `T` (a function pointer cast back is the function: its call is direct and may be inlined) |
 | `fcmp olt v, c` / `fcmp uge v, c` (IEEE 754, `c <= 0`, `v` never ordered below zero) | `false` / `true`, the operands either way round (`fcmp ogt c, v`, `fcmp ule c, v`) |
 
@@ -666,6 +667,31 @@ mask itself, and an add of `mask & 1` subtracts the mask instead (a mask lane
 is 0 or -1), so a conditional count is a compare and a subtract per vector.
 A select between two invariants of the lanes' own type is a lane.
 
+A loop whose lanes change width (`int32 c[i] = a8[i] * 3 + b16[i]`,
+`c16[i] = (short)(a32[i] + b64[i])`, `f[i] = (float)d[i]`), which the
+single-width plan refuses, is planned again with mixed widths
+(`choose_mixed`): one block, no accumulators, no early exit. Each iteration
+of the vector loop runs `lanes` of the narrowest lane type. A value whose
+lane type is k times as wide is k vectors (parts) of `lanes / k` lanes, part
+p holding lanes `p * lanes / k` onwards; each access loads or stores its
+parts at consecutive addresses. Streams of one element size are checked as
+in a single-width plan, over the widest stream's bytes; two of different
+sizes move apart or together every iteration, so the check asks that their
+whole ranges, from the first address to the one at the limit, do not meet.
+A cast of an invariant left in the body keeps the loop scalar. A cast
+becomes the lane conversion steps the target prices (`plan_conversion`): a conversion at one width (`LANES`), each part's low
+and high halves into lanes twice as wide (`WIDEN_LOW`/`WIDEN_HIGH`), or two
+parts into lanes half as wide (`NARROW`). Integer resizes go one width at a
+time; a conversion between integers and FP of different widths is priced
+both ways (resize the integers, then convert at one width; or convert while
+widening or narrowing one step) and the cheaper is taken. The width is
+chosen as for one lane type, with every part holding at least two lanes.
+Integer minimum/maximum (`smin`...), `fneg` and `fabs` are lane operations
+in both plans; a minimum or maximum of operands extended the same way runs
+in the narrow lanes, as C's promoted comparisons do (signed becoming
+unsigned for zero extensions), so narrow min/max reductions keep their
+lanes where the target forms scalar `smin`.
+
 A loop with accumulators whose body is one small block runs two copies of the
 vector body per iteration (interleaving), each with its own accumulators,
 combined after the loop: the next copy's additions do not wait for the
@@ -886,8 +912,11 @@ vector store when their values form a tree the target computes lane by lane.
 Each width up to the preferred one is tried for a seed, and the one saving the
 most per lane is taken (the narrower on a tie). A bundle (one scalar per lane) is a splat (the same value in every
 lane, defined before the seed), a vector load (loads of consecutive addresses
-of one root), or one operation (integer add/sub/mul/and/or/xor, FP
-add/sub/mul/div) on every lane whose operand bundles are again bundles.
+of one root), or one operation (integer add/sub/mul/and/or/xor and
+smin/smax/umin/umax, FP add/sub/mul/div, fneg and fabs, conversions between
+integers and FP of one size) on every lane whose operand bundles are again
+bundles; a conversion's operand bundle has the operand's lane type, so every
+bundle of a tree is one vector size.
 Addresses are a root plus a constant offset (`anvil_memory_offset`: GEPs with
 constant indices, struct fields, bitcasts; a variable index makes the root).
 The tree is computed at the seed's first store. Loads and stores moved there

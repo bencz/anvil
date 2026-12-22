@@ -71,6 +71,7 @@ uint8_t anvil_vector_isa_load_widths(const anvil_vector_isa_t *table, size_t cou
     return widths;
 }
 
+/* Whether the operation's lanes are FP: for a conversion, its result's. */
 static bool is_floating_operation(anvil_op_t operation)
 {
     switch (operation) {
@@ -84,6 +85,10 @@ static bool is_floating_operation(anvil_op_t operation)
     case ANVIL_OP_REDUCE_FADD:
     case ANVIL_OP_FMA:
     case ANVIL_OP_FSQRT:
+    case ANVIL_OP_SITOFP:
+    case ANVIL_OP_UITOFP:
+    case ANVIL_OP_FPEXT:
+    case ANVIL_OP_FPTRUNC:
         return true;
     default:
         return false;
@@ -123,7 +128,8 @@ bool anvil_vector_mir_key(const anvil_mir_func_t *mir, size_t index, const anvil
         .operation = info->ir_op,
         .lane_bits = (unsigned)info->imm,
         .floating = info->ir_op == ANVIL_OP_SPLAT ? last->reg_class == ANVIL_MIR_REG_FPR : is_floating_operation(info->ir_op),
-        .shape = info->widening           ? anvil_vector_widen_shape(info->widening)
+        .shape = info->vector_shape       ? (anvil_vector_shape_t)info->vector_shape
+                 : info->widening           ? anvil_vector_widen_shape(info->widening)
                  : scalar_last && info->ir_op != ANVIL_OP_SPLAT ? ANVIL_VECTOR_SHAPE_UNIFORM
                                                                  : ANVIL_VECTOR_SHAPE_LANES,
         .vector_bits = vector_bits,

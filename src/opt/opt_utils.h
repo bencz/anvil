@@ -154,12 +154,22 @@ static inline bool anvil_opt_is_int_constant(const anvil_value_t *value, int64_t
 
 /* The simpler form of SELECT `instr` (in a block): equal arms are that
  * arm, a known condition picks one, x != 0 ? e(x) : e(0) is e(x) (e integer
- * operations of x, such as a bit count), select(c, 1, 0) is zext(c),
+ * operations of x, such as a bit count), a select of a comparison of its
+ * arms becomes their minimum or maximum in place (*changed) where the
+ * target prices it (vectors; scalars of two variables), select(c, 1, 0) is
+ * zext(c),
  * select(c, -1, 0) sext(c) (both inserted before it), and select(c, x +/- 1,
  * x) becomes x +/- zext(c) in place (*changed).  NULL when nothing folds
  * or an allocation fails.  Constant folding and the if-conversion of
  * simplify_cfg apply it (const_fold.c). */
 anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, bool *changed);
+
+/* The minimum or maximum select(compare(p, q), chosen, other) computes
+ * when its arms are p and q in either order (an integer order compare, its
+ * signedness the result's): ANVIL_OP_SMIN, SMAX, UMIN or UMAX; NOP
+ * otherwise.  Where p equals q both arms agree. */
+anvil_op_t anvil_opt_min_max_of(anvil_op_t compare, const anvil_value_t *p, const anvil_value_t *q, const anvil_value_t *chosen,
+                                const anvil_value_t *other);
 
 /* A detached PHI with room for `capacity` incoming values (appended with
  * anvil_opt_phi_append); NULL when an allocation fails. */
@@ -515,6 +525,10 @@ static inline bool anvil_opt_pure(const anvil_instr_t *instr)
     case ANVIL_OP_CTLZ:
     case ANVIL_OP_CTTZ:
     case ANVIL_OP_BSWAP:
+    case ANVIL_OP_SMIN:
+    case ANVIL_OP_SMAX:
+    case ANVIL_OP_UMIN:
+    case ANVIL_OP_UMAX:
     case ANVIL_OP_CMP_EQ:
     case ANVIL_OP_CMP_NE:
     case ANVIL_OP_CMP_LT:
@@ -597,7 +611,6 @@ static inline bool anvil_opt_power_of_two(anvil_value_t *value, int *shift)
     return anvil_opt_power_of_two_bits(anvil_const_int_unsigned_value(value) & anvil_opt_width_mask(bits), shift);
 }
 
-/* The unsigned integer type `bits` wide (8, 16, 32 or 64), or NULL. */
 /* The vector widths, in bytes, a vectorizer weighs for `element` lanes,
  * narrowest first: powers of two holding two lanes or more, up to the
  * target's preferred width (anvil_vector_preferred_bytes) and the IR's

@@ -1855,6 +1855,66 @@ static void mir_emit_scalar(arm64_mir_emit_t *emit, size_t instr_index, const an
         emit->failed = true;
 }
 
+/* The arrangement of the low 64 bits holding lanes of `lane_bits`. */
+static const char *neon_half_arrangement(int64_t lane_bits)
+{
+    return lane_bits == 8 ? "8b" : lane_bits == 16 ? "4h" : "2s";
+}
+
+/* The in-place conversion that follows a widening or precedes a
+ * narrowing across lane kinds; NULL for none. */
+static const char *neon_lane_convert(anvil_op_t operation)
+{
+    switch (operation) {
+    case ANVIL_OP_SITOFP:
+        return "scvtf";
+    case ANVIL_OP_UITOFP:
+        return "ucvtf";
+    case ANVIL_OP_FPTOSI:
+        return "fcvtzs";
+    case ANVIL_OP_FPTOUI:
+        return "fcvtzu";
+    default:
+        return NULL;
+    }
+}
+
+/* WIDEN_LOW/HIGH of `a`, or NARROW of `a` and `b`, into d, lanes of the
+ * result's width (info->imm).  The second narrowing step reads the high
+ * input after d is written, so it moves to the temp first when d holds
+ * it. */
+static void neon_convert(arm64_mir_emit_t *emit, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, int d, int a, int b)
+{
+    int64_t bits = info->imm;
+    const char *wide = neon_arrangement(bits), *convert = neon_lane_convert(info->ir_op);
+    if (info->vector_shape != ANVIL_VECTOR_SHAPE_NARROW) {
+        bool high = info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_HIGH;
+        anvil_strbuf_appendf(&emit->code, "\t%s%s v%d.%s, v%d.%s\n", isa->mnemonic, high ? "2" : "", d, wide, a,
+                             high ? neon_arrangement(bits / 2) : neon_half_arrangement(bits / 2));
+        if (convert)
+            anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s\n", convert, d, wide, d, wide);
+        return;
+    }
+    const char *source = neon_arrangement(bits * 2);
+    if (info->ir_op == ANVIL_OP_TRUNC) {
+        neon_three(emit, isa->mnemonic, d, a, b, wide);
+        return;
+    }
+    if (info->ir_op == ANVIL_OP_FPTRUNC) {
+        int high = b;
+        if (d == b && d != a) {
+            anvil_strbuf_appendf(&emit->code, "\tmov v%d.16b, v%d.16b\n", NEON_TEMP, b);
+            high = NEON_TEMP;
+        }
+        anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s\n\t%s2 v%d.%s, v%d.%s\n", isa->mnemonic, d, neon_half_arrangement(bits), a, source,
+                             isa->mnemonic, d, wide, high, source);
+        return;
+    }
+    anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s\n\t%s v%d.%s, v%d.%s\n", isa->mnemonic, NEON_TEMP, source, b, source, isa->mnemonic, d,
+                         source, a, source);
+    neon_three(emit, "uzp1", d, d, NEON_TEMP, wide);
+}
+
 /* A lane-wise operation, as the NEON table names it for this CPU. */
 static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
@@ -1889,6 +1949,10 @@ static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const an
                                  neon_arrangement(bits / 2));
         return;
     }
+    if (info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_LOW || info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_HIGH) {
+        neon_convert(emit, isa, info, d->phys_reg, a->phys_reg, -1);
+        return;
+    }
     if (info->num_uses == 1) {
         anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s\n", isa->mnemonic, d->phys_reg, t, a->phys_reg, t);
         return;
@@ -1912,6 +1976,10 @@ static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const an
     }
     if (info->widening) {
         neon_accumulate(emit, isa, info, d->phys_reg, a->phys_reg, b->phys_reg);
+        return;
+    }
+    if (info->vector_shape == ANVIL_VECTOR_SHAPE_NARROW) {
+        neon_convert(emit, isa, info, d->phys_reg, a->phys_reg, b->phys_reg);
         return;
     }
     if (info->ir_op == ANVIL_OP_FCMP) {

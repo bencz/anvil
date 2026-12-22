@@ -312,6 +312,9 @@ typedef struct {
     /* VECTOR widening (ACCUM_*): the last use has this many times the lanes
      * of the result (2, 4, 8; 0 otherwise). */
     uint8_t widening;
+    /* VECTOR lane conversion: ANVIL_VECTOR_SHAPE_WIDEN_LOW, WIDEN_HIGH or
+     * NARROW (anvil_mir_set_instr_vector_shape); LANES otherwise. */
+    uint8_t vector_shape;
     /* The register of the result's class the printer forms the result in
      * (anvil_mir_set_instr_result_reg); -1: none. */
     int result_reg;
@@ -864,6 +867,7 @@ bool anvil_mir_set_instr_fcmp_pred(anvil_mir_func_t *func, size_t index, anvil_f
 bool anvil_mir_set_instr_widening(anvil_mir_func_t *func, size_t index, unsigned ratio);
 bool anvil_mir_set_instr_byte_reversed(anvil_mir_func_t *func, size_t index, bool reversed);
 bool anvil_mir_set_instr_no_zero_case(anvil_mir_func_t *func, size_t index, bool no_zero_case);
+bool anvil_mir_set_instr_vector_shape(anvil_mir_func_t *func, size_t index, anvil_vector_shape_t shape);
 anvil_mir_vreg_t anvil_mir_get_instr_use(const anvil_mir_func_t *func,
                                          size_t instr_index,
                                          size_t use_index);

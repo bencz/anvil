@@ -75,6 +75,7 @@ static bool simulated(anvil_op_t op)
     case ANVIL_OP_ADD: case ANVIL_OP_SUB: case ANVIL_OP_MUL: case ANVIL_OP_UMULH: case ANVIL_OP_SMULH:
     case ANVIL_OP_SDIV: case ANVIL_OP_UDIV: case ANVIL_OP_SMOD: case ANVIL_OP_UMOD:
     case ANVIL_OP_AND: case ANVIL_OP_OR: case ANVIL_OP_XOR: case ANVIL_OP_SHL: case ANVIL_OP_SHR: case ANVIL_OP_SAR: case ANVIL_OP_ROTL:
+    case ANVIL_OP_SMIN: case ANVIL_OP_SMAX: case ANVIL_OP_UMIN: case ANVIL_OP_UMAX:
     case ANVIL_OP_CMP_EQ: case ANVIL_OP_CMP_NE: case ANVIL_OP_CMP_LT: case ANVIL_OP_CMP_LE: case ANVIL_OP_CMP_GT: case ANVIL_OP_CMP_GE:
     case ANVIL_OP_CMP_ULT: case ANVIL_OP_CMP_ULE: case ANVIL_OP_CMP_UGT: case ANVIL_OP_CMP_UGE:
     case ANVIL_OP_NEG: case ANVIL_OP_NOT: case ANVIL_OP_CTPOP: case ANVIL_OP_CTLZ: case ANVIL_OP_CTTZ: case ANVIL_OP_BSWAP:

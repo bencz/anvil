@@ -951,6 +951,45 @@ of `%acc` is the target's choice: only the sum of all of the result's lanes
 is defined, which is what a reduction needs. Legal only where the backend
 prices it for `%acc`'s type and the shape `ANVIL_VECTOR_SHAPE_WIDEN2/4/8`.
 
+#### smin / smax / umin / umax
+
+```
+%result = smin <4 x i32> %a, %b
+```
+
+The smaller or larger of two integers, compared as signed or unsigned
+(`anvil_build_min_max`). Integer scalars or vectors of one type; legal only
+where the backend prices the operation (`ANVIL_VECTOR_SHAPE_SCALAR` for a
+scalar). Constant folding forms it from `select (cmp a, b), a, b` and its
+mirrored forms (see doc/OPTIMIZATION.md).
+
+#### widen_low / widen_high / narrow
+
+```
+%low  = widen_low sext <8 x i16> %bytes          ; %bytes: <16 x i8>
+%high = widen_high sext <8 x i16> %bytes
+%back = narrow trunc <16 x i8> %low, %high
+```
+
+Lanes changing width; the instruction carries a lane cast (`lane_cast`, the
+operation named after the opcode in the text form).
+
+- `widen_low` / `widen_high` (`anvil_build_widen`): the low or high half of
+  the operand's lanes, each converted to a lane twice as wide. The result is
+  a vector of the operand's size with half its lanes. The cast is `zext`,
+  `sext`, `fpext`, `sitofp`, `uitofp`, `fptosi` or `fptoui`.
+- `narrow` (`anvil_build_narrow`): the lanes of the first operand then those
+  of the second (one vector type), each converted to a lane half as wide.
+  The result is a vector of the same size with twice the lanes. The cast is
+  `trunc` (the low bits), `fptrunc`, `fptosi`, `fptoui`, `sitofp` or
+  `uitofp`.
+
+Each lane follows the scalar cast's rules for the two lane types. Legal only
+where the backend prices the cast on the result type in the shape
+`ANVIL_VECTOR_SHAPE_WIDEN_LOW`, `ANVIL_VECTOR_SHAPE_WIDEN_HIGH` or
+`ANVIL_VECTOR_SHAPE_NARROW`. The loop vectorizer builds them for loops whose
+lanes change width.
+
 #### splat
 
 ```
@@ -1120,6 +1159,13 @@ Converts signed integer to floating-point.
 ```
 
 Converts unsigned integer to floating-point.
+
+Every conversion above, and `trunc`, `zext` and `sext`, also converts a
+vector lane by lane into a vector of as many lanes (`sitofp <4 x f32>` of a
+`<4 x i32>`); `bitcast` of a vector needs only an equal size. Like every
+vector operation, a lane conversion is legal where the backend prices it
+(`ANVIL_VECTOR_SHAPE_LANES` for vectors of one lane width); lanes changing
+width otherwise go through `widen_low`, `widen_high` and `narrow`.
 
 ### Floating-Point Example
 
@@ -1693,7 +1739,8 @@ ANVIL IR values can be one of several kinds:
 | **Floating-Point** | fadd, fsub, fmul, fdiv, fneg, fabs, fsqrt, fma, fcmp |
 | **FP Conversion** | fptrunc, fpext, fptosi, fptoui, sitofp, uitofp |
 | **Miscellaneous** | phi, select, nop |
-| **Vector** | splat; fadd/fsub/fmul/fdiv, load and store on `<N x T>` |
+| **Vector** | splat, widen_low, widen_high, narrow; arithmetic, conversions, load and store on `<N x T>` |
+| **Minimum/maximum** | smin, smax, umin, umax |
 
 `ANVIL_OP_NOP` is the canonical zero-operand, zero-result semantic no-op. Passes
 normally erase instructions directly; NOP exists for explicit padding/testing

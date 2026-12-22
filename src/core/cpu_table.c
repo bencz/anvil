@@ -666,7 +666,7 @@ static const anvil_cpu_feature_info_t arm64_features[] = {
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_FRINTTS, "frintts", 0, NULL, false),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_PAUTH, "pauth", 0, "pauth", false),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_BTI, "bti", 0, NULL, false),
-    ARM64_FEATURE(ANVIL_FEATURE_ARM64_CSSC, "cssc", 0, "cssc", false),
+    ARM64_FEATURE(ANVIL_FEATURE_ARM64_CSSC, "cssc", 0, "cssc", true),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_MOPS, "mops", 0, "mops", false),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_LS64, "ls64", 0, "ls64", false),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_CPA, "cpa", 0, "cpa", false),

@@ -13,8 +13,37 @@ static size_t lane_operation_arity(anvil_op_t operation)
     return anvil_op_has(operation, ANVIL_OPF_LANES) ? anvil_op_info(operation)->min_operands : 0;
 }
 
+/* The cast and shape of a conversion between vectors, or false. */
+static bool lane_conversion(const anvil_instr_t *instr, anvil_op_t *cast, anvil_vector_shape_t *shape)
+{
+    anvil_mir_opcode_t unused;
+    if (instr->op == ANVIL_OP_WIDEN_LOW || instr->op == ANVIL_OP_WIDEN_HIGH || instr->op == ANVIL_OP_NARROW) {
+        *cast = instr->lane_cast;
+        *shape = instr->op == ANVIL_OP_NARROW      ? ANVIL_VECTOR_SHAPE_NARROW
+                 : instr->op == ANVIL_OP_WIDEN_LOW ? ANVIL_VECTOR_SHAPE_WIDEN_LOW
+                                                   : ANVIL_VECTOR_SHAPE_WIDEN_HIGH;
+        return true;
+    }
+    *cast = instr->op;
+    *shape = ANVIL_VECTOR_SHAPE_LANES;
+    return instr->op != ANVIL_OP_BITCAST && anvil_ir_cast_op(instr->op, &unused) && instr->num_operands == 1 &&
+           instr->operands[0]->type->kind == ANVIL_TYPE_VECTOR;
+}
+
 bool anvil_vector_mir_form(anvil_ctx_t *ctx, const anvil_instr_t *instr, anvil_vector_mir_form_t *form)
 {
+    anvil_op_t cast;
+    anvil_vector_shape_t conversion;
+    if (instr->result && instr->result->type->kind == ANVIL_TYPE_VECTOR && lane_conversion(instr, &cast, &conversion)) {
+        anvil_type_t *type = instr->result->type;
+        /* The rows describe a conversion by its result: lanes of one width
+         * only (a vector of another size changes width through WIDEN/NARROW). */
+        bool sized = conversion != ANVIL_VECTOR_SHAPE_LANES || instr->operands[0]->type->size == type->size;
+        *form = (anvil_vector_mir_form_t){.operation = cast, .lane_bits = (unsigned)type->data.vector.element->size * 8,
+                                          .num_uses = instr->num_operands, .shape = conversion,
+                                          .supported = sized && anvil_vector_shape_cost(ctx, cast, type, conversion) != 0};
+        return true;
+    }
     size_t arity = lane_operation_arity(instr->op);
     bool reduction = anvil_op_is_reduction(instr->op);
     if (!instr->result || !arity)
@@ -69,7 +98,8 @@ bool anvil_vector_mir_emit(anvil_mir_func_t *mir, const anvil_vector_mir_form_t 
         return anvil_mir_add_scalar(mir, form->operation, def, uses, form->num_uses, form->lane_bits);
     return anvil_mir_add_vector(mir, form->operation, def, uses, form->num_uses, form->lane_bits) &&
            (form->operation != ANVIL_OP_FCMP || anvil_mir_set_instr_fcmp_pred(mir, anvil_mir_num_instrs(mir) - 1, form->predicate)) &&
-           (!form->widening || anvil_mir_set_instr_widening(mir, anvil_mir_num_instrs(mir) - 1, form->widening));
+           (!form->widening || anvil_mir_set_instr_widening(mir, anvil_mir_num_instrs(mir) - 1, form->widening)) &&
+           (form->shape == ANVIL_VECTOR_SHAPE_LANES || anvil_mir_set_instr_vector_shape(mir, anvil_mir_num_instrs(mir) - 1, form->shape));
 }
 
 bool anvil_cast_keeps_value(const anvil_instr_t *instr)

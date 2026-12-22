@@ -1563,6 +1563,7 @@ bool anvil_instr_copy_attributes(anvil_instr_t *copy, const anvil_instr_t *origi
     if (weights && !anvil_branch_set_weights(NULL, copy, weights, original->branch_weight_count))
         return false;
     copy->fcmp_pred = original->fcmp_pred;
+    copy->lane_cast = original->lane_cast;
     copy->call_cc = original->call_cc;
     copy->memory_access = original->memory_access;
     copy->source_alignment = original->source_alignment;

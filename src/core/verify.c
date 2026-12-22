@@ -1342,6 +1342,23 @@ static bool verify_instr(const anvil_module_t *mod,
             return anvil_format_failure(error, error_len, "function %s has an FMA whose operands are not one FP type",
                                         func_name(func));
 
+        case ANVIL_OP_SMIN:
+        case ANVIL_OP_SMAX:
+        case ANVIL_OP_UMIN:
+        case ANVIL_OP_UMAX:
+            return verify_binop(func, instr, error, error_len);
+
+        case ANVIL_OP_WIDEN_LOW:
+        case ANVIL_OP_WIDEN_HIGH:
+            if (anvil_sem_widen_types(instr->lane_cast, instr->operands[0]->type, instr->result->type))
+                return true;
+            return anvil_format_failure(error, error_len, "function %s widens lanes that do not convert to its result's", func_name(func));
+
+        case ANVIL_OP_NARROW:
+            if (anvil_sem_narrow_types(instr->lane_cast, instr->operands[0]->type, instr->operands[1]->type, instr->result->type))
+                return true;
+            return anvil_format_failure(error, error_len, "function %s narrows lanes that do not convert to its result's", func_name(func));
+
         case ANVIL_OP_ACCUM_ZEXT:
         case ANVIL_OP_ACCUM_SEXT:
             if (anvil_sem_accumulate_types(instr->op, instr->operands[0]->type, instr->operands[1]->type, instr->result->type))

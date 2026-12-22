@@ -380,6 +380,11 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
             fprintf(out, " <invalid-predicate>");
     }
 
+    if (instr->op == ANVIL_OP_WIDEN_LOW || instr->op == ANVIL_OP_WIDEN_HIGH || instr->op == ANVIL_OP_NARROW) {
+        const char *cast = anvil_op_info(instr->lane_cast)->name;
+        fprintf(out, " %s", cast ? cast : "<invalid-cast>");
+    }
+
     if (instr->op == ANVIL_OP_SWITCH) {
         anvil_value_t *selector =
             instr->num_operands > 0 ? instr->operands[0] : NULL;

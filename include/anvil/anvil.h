@@ -292,6 +292,18 @@ typedef enum {
     ANVIL_OP_MEM_MOVE,       /* Copies a range to one it may overlap */
     ANVIL_OP_MEM_FILL,       /* Sets every byte of a range to one value */
     ANVIL_OP_MEM_COMPARE,    /* Orders two ranges by their first differing byte */
+    /* Lanes changing width (anvil_build_widen, anvil_build_narrow): each
+     * lane converted by the instruction's lane_cast.  WIDEN_LOW/HIGH take
+     * the low or high half of a vector's lanes into lanes twice as wide;
+     * NARROW joins two vectors' lanes into lanes half as wide. */
+    ANVIL_OP_WIDEN_LOW,
+    ANVIL_OP_WIDEN_HIGH,
+    ANVIL_OP_NARROW,
+    /* Integer minimum and maximum, signed or unsigned (anvil_build_min_max). */
+    ANVIL_OP_SMIN,
+    ANVIL_OP_SMAX,
+    ANVIL_OP_UMIN,
+    ANVIL_OP_UMAX,
 
     ANVIL_OP_COUNT
 } anvil_op_t;
@@ -926,7 +938,15 @@ typedef enum {
      * or the store of its result: `type` is the scalar accessed (BSWAP: a
      * byte-reversed access). */
     ANVIL_VECTOR_SHAPE_LOAD,
-    ANVIL_VECTOR_SHAPE_STORE
+    ANVIL_VECTOR_SHAPE_STORE,
+    /* A lane conversion (the cast's operation, `type` the result) of the
+     * low or high half of a vector's lanes into lanes twice as wide, or of
+     * two vectors' lanes into one of lanes half as wide (anvil_build_widen,
+     * anvil_build_narrow).  A conversion between vectors of one lane count
+     * and lane width is the LANES shape. */
+    ANVIL_VECTOR_SHAPE_WIDEN_LOW,
+    ANVIL_VECTOR_SHAPE_WIDEN_HIGH,
+    ANVIL_VECTOR_SHAPE_NARROW
 } anvil_vector_shape_t;
 
 /* Whether a shape asks about single values (SCALAR, LOAD, STORE) rather
@@ -1491,6 +1511,26 @@ anvil_value_t *anvil_build_cttz(anvil_ctx_t *ctx, anvil_value_t *value, const ch
 /* The bytes of a 16-, 32- or 64-bit integer in reverse order; every target
  * computes it, vectors only where the target prices the lane form. */
 anvil_value_t *anvil_build_bswap(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
+/* Half of `vector`'s lanes (the low ones, or the high ones when `high`),
+ * each converted by `cast` to a lane twice as wide: a vector `type` of the
+ * same size (cast: ZEXT, SEXT, FPEXT, SITOFP, UITOFP, FPTOSI or FPTOUI, with
+ * the scalar cast's rules for the lane types).  <16 x i8> becomes
+ * <8 x i16>, the low half lanes 0 to 7. */
+anvil_value_t *anvil_build_widen(anvil_ctx_t *ctx, anvil_op_t cast, anvil_value_t *vector, bool high, anvil_type_t *type, const char *name);
+/* The lanes of `low` then those of `high` (one vector type), each
+ * converted by `cast` to a lane half as wide: a vector `type` of the same
+ * size with twice the lanes (cast: TRUNC, FPTRUNC, FPTOSI, FPTOUI, SITOFP or
+ * UITOFP; a truncation keeps the low bits).  Like every vector operation,
+ * legal where the target's cost (ANVIL_VECTOR_SHAPE_WIDEN_LOW/HIGH,
+ * ANVIL_VECTOR_SHAPE_NARROW, asked of `cast` and the result type) accepts
+ * it. */
+anvil_value_t *anvil_build_narrow(anvil_ctx_t *ctx, anvil_op_t cast, anvil_value_t *low, anvil_value_t *high, anvil_type_t *type,
+                                  const char *name);
+/* The smaller or larger of two integers (scalars or vectors of one type),
+ * signed or unsigned (op: ANVIL_OP_SMIN, SMAX, UMIN, UMAX).  Only where the
+ * target prices it (ANVIL_VECTOR_SHAPE_SCALAR for scalars); the optimizer
+ * forms it from a select of a comparison of its arms. */
+anvil_value_t *anvil_build_min_max(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *lhs, anvil_value_t *rhs, const char *name);
 /* The widening shape of `ratio` (2, 4 or 8), and the ratio of a widening
  * from `narrow` to `wide` (0: none). */
 anvil_vector_shape_t anvil_vector_widen_shape(unsigned ratio);

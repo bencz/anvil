@@ -52,6 +52,7 @@ static bool expr_key(const anvil_instr_t *instr, anvil_cse_key_t *key)
     *key = (anvil_cse_key_t){
         .op = instr->op,
         .fcmp_pred = instr->fcmp_pred,
+        .lane_cast = instr->lane_cast,
         .aux_type = walk ? instr->aux_type : NULL,
         .count = instr->num_operands,
         .type = instr->result->type,
@@ -80,6 +81,7 @@ static uint64_t type_identity(const anvil_type_t *type)
 uint64_t anvil_cse_key_hash(const anvil_cse_key_t *key)
 {
     uint64_t h = anvil_hash_mix64((uint64_t)key->op << 32 | (uint64_t)(unsigned)key->fcmp_pred);
+    h = anvil_hash_mix64(h ^ (uint64_t)(unsigned)key->lane_cast);
     h = anvil_hash_mix64(h ^ type_identity(key->type));
     h = anvil_hash_mix64(h ^ type_identity(key->aux_type));
     for (size_t operand = 0; operand < key->count; operand++)
@@ -89,7 +91,7 @@ uint64_t anvil_cse_key_hash(const anvil_cse_key_t *key)
 
 static bool expr_equal(const anvil_cse_key_t *left, const anvil_cse_key_t *right)
 {
-    if (left->op != right->op || left->fcmp_pred != right->fcmp_pred || left->count != right->count ||
+    if (left->op != right->op || left->fcmp_pred != right->fcmp_pred || left->lane_cast != right->lane_cast || left->count != right->count ||
         !anvil_types_equal(left->type, right->type) ||
         (left->aux_type != right->aux_type && !anvil_types_equal(left->aux_type, right->aux_type)))
         return false;

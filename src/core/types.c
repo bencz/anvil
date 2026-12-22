@@ -1333,6 +1333,8 @@ bool anvil_sem_binary_types(anvil_op_t op, const anvil_type_t *lhs,
         case ANVIL_OP_UMULH: case ANVIL_OP_SMULH:
         case ANVIL_OP_ADD_SAT_U: case ANVIL_OP_ADD_SAT_S:
         case ANVIL_OP_SUB_SAT_U: case ANVIL_OP_SUB_SAT_S:
+        case ANVIL_OP_SMIN: case ANVIL_OP_SMAX:
+        case ANVIL_OP_UMIN: case ANVIL_OP_UMAX:
             return sem_arithmetic_integer(lhs);
         case ANVIL_OP_AND: case ANVIL_OP_OR: case ANVIL_OP_XOR:
             return anvil_type_is_integer((anvil_type_t *)sem_lane_type(lhs));
@@ -1450,10 +1452,45 @@ bool anvil_sem_select_types(const anvil_type_t *cond, const anvil_type_t *then_t
            (anvil_sem_bool_type(cond) || anvil_sem_mask_of(cond, then_type));
 }
 
+/* Whether `op` converts one lane of `source` to one of `result`: the
+ * scalar cast, for the widening and narrowing lane operations. */
+static bool sem_lane_cast(anvil_op_t op, const anvil_type_t *source, const anvil_type_t *result)
+{
+    return op != ANVIL_OP_BITCAST && op != ANVIL_OP_PTRTOINT && op != ANVIL_OP_INTTOPTR && source->kind != ANVIL_TYPE_I1 &&
+           result->kind != ANVIL_TYPE_I1 && anvil_sem_cast_types(op, source, result);
+}
+
+bool anvil_sem_widen_types(anvil_op_t cast, const anvil_type_t *source, const anvil_type_t *result)
+{
+    if (!source || !result || source->kind != ANVIL_TYPE_VECTOR || result->kind != ANVIL_TYPE_VECTOR || source->size != result->size)
+        return false;
+    const anvil_type_t *from = source->data.vector.element, *to = result->data.vector.element;
+    return source->data.vector.lanes == 2 * result->data.vector.lanes && to->size == 2 * from->size && sem_lane_cast(cast, from, to);
+}
+
+bool anvil_sem_narrow_types(anvil_op_t cast, const anvil_type_t *low, const anvil_type_t *high, const anvil_type_t *result)
+{
+    if (!low || !result || !anvil_types_equal(low, high) || low->kind != ANVIL_TYPE_VECTOR || result->kind != ANVIL_TYPE_VECTOR ||
+        low->size != result->size)
+        return false;
+    const anvil_type_t *from = low->data.vector.element, *to = result->data.vector.element;
+    return result->data.vector.lanes == 2 * low->data.vector.lanes && from->size == 2 * to->size && sem_lane_cast(cast, from, to);
+}
+
 bool anvil_sem_cast_types(anvil_op_t op, const anvil_type_t *source,
                           const anvil_type_t *result)
 {
     if (!source || !result) return false;
+    /* Vectors: lane by lane between equal lane counts; a bitcast between
+     * vectors of one size. */
+    if (source->kind == ANVIL_TYPE_VECTOR || result->kind == ANVIL_TYPE_VECTOR) {
+        if (source->kind != ANVIL_TYPE_VECTOR || result->kind != ANVIL_TYPE_VECTOR)
+            return false;
+        if (op == ANVIL_OP_BITCAST)
+            return source->size == result->size;
+        return source->data.vector.lanes == result->data.vector.lanes &&
+               sem_lane_cast(op, source->data.vector.element, result->data.vector.element);
+    }
     bool src_int = anvil_type_is_integer((anvil_type_t *)source);
     bool dst_int = anvil_type_is_integer((anvil_type_t *)result);
     bool src_fp = anvil_type_is_floating((anvil_type_t *)source);

@@ -578,6 +578,88 @@ static void sse_accumulate(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, 
     sse_op3(p, add, t1, a, dst);
 }
 
+/* FNEG and FABS: the sign bits flipped (xor) or cleared (and) against a
+ * mask built in the temp from all ones. */
+static void sse_sign(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t source)
+{
+    unsigned bytes = sse_bytes(p, info->def);
+    const char *dst = sse_reg(p, info->def), *x = sse_reg(p, source), *t = sse_temp(p, bytes);
+    if (p->failed)
+        return;
+    bool neg = info->ir_op == ANVIL_OP_FNEG;
+    char shift[24];
+    snprintf(shift, sizeof(shift), "%s%c $%d,", neg ? "psll" : "psrl", info->imm == 64 ? 'q' : 'd', neg ? (int)info->imm - 1 : 1);
+    sse_op3(p, "pcmpeqd", t, t, t);
+    sse_shift_imm(p, shift, t, t);
+    sse_op3(p, isa->mnemonic, t, x, dst);
+}
+
+/* WIDEN_LOW/HIGH: SSE4.1's extensions and the FP conversions read the low
+ * half (pshufd brings the high one down); SSE2 interleaves the half with
+ * zero, or with itself and shifts right arithmetically, dwords with their
+ * sign mask (0 > x). */
+static void sse_widen(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t source)
+{
+    const char *dst = sse_reg(p, info->def), *x = sse_reg(p, source), *t = sse_temp(p, 16);
+    if (p->failed)
+        return;
+    bool extension = info->ir_op == ANVIL_OP_SEXT || info->ir_op == ANVIL_OP_ZEXT;
+    if (!extension || (isa->features & ANVIL_FEATURE_X86_SSE41)) {
+        if (info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_HIGH) {
+            sse_op2(p, "pshufd $0xee,", x, dst);
+            x = dst;
+        }
+        sse_op2(p, isa->mnemonic, x, dst);
+        return;
+    }
+    bool sign = info->ir_op == ANVIL_OP_SEXT;
+    if (sign && info->imm < 64) {
+        char shift[24];
+        snprintf(shift, sizeof(shift), "psra%c $%d,", info->imm == 16 ? 'w' : 'd', (int)info->imm / 2);
+        sse_op3(p, isa->mnemonic, x, x, dst);
+        sse_shift_imm(p, shift, dst, dst);
+        return;
+    }
+    sse_op3(p, "pxor", t, t, t);
+    if (sign)
+        sse_op3(p, "pcmpgtd", x, t, t);
+    sse_op3(p, isa->mnemonic, t, x, dst);
+}
+
+/* NARROW: the high input's lanes formed in the temp, the low one's in dst,
+ * then joined.  Doubles convert into the low half of each (movlhps or
+ * punpcklqdq joins them); integers shift each lane's low half up and back
+ * into a range the saturating pack keeps; shufps picks the even dwords of
+ * both. */
+static void sse_narrow(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t low,
+                       anvil_mir_vreg_t high)
+{
+    const char *dst = sse_reg(p, info->def), *lo = sse_reg(p, low), *hi = sse_reg(p, high), *t = sse_temp(p, 16);
+    if (p->failed)
+        return;
+    if (info->ir_op == ANVIL_OP_TRUNC && info->imm == 32) {
+        char pick[24];
+        snprintf(pick, sizeof(pick), "%s $0x88,", isa->mnemonic);
+        sse_op3(p, pick, hi, lo, t);
+        sse_copy(p, t, dst);
+        return;
+    }
+    if (info->ir_op != ANVIL_OP_TRUNC) {
+        sse_op2(p, isa->mnemonic, hi, t);
+        sse_op2(p, isa->mnemonic, lo, dst);
+        sse_op3(p, info->ir_op == ANVIL_OP_FPTRUNC ? "movlhps" : "punpcklqdq", t, dst, dst);
+        return;
+    }
+    char up[24], down[24];
+    snprintf(up, sizeof(up), "psll%c $%d,", info->imm == 8 ? 'w' : 'd', (int)info->imm);
+    snprintf(down, sizeof(down), "%s%c $%d,", info->imm == 8 ? "psrl" : "psra", info->imm == 8 ? 'w' : 'd', (int)info->imm);
+    sse_shift_imm(p, up, hi, t);
+    sse_shift_imm(p, down, t, t);
+    sse_shift_imm(p, up, lo, dst);
+    sse_shift_imm(p, down, dst, dst);
+    sse_op3(p, isa->mnemonic, t, dst, dst);
+}
+
 /* dst = a * b + c in one FMA3 instruction (X86_FORM_FMA3) whichever input
  * dst holds: the 231 form (`OP b, a, dst` computes a * b + dst) when it
  * holds c or none (c copied in first), the 213 form (`OP c, b, dst`
@@ -662,6 +744,21 @@ void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, si
     }
     if (info->widening) {
         sse_accumulate(p, isa, info, lhs, rhs);
+        return;
+    }
+    if (info->ir_op == ANVIL_OP_FNEG || info->ir_op == ANVIL_OP_FABS) {
+        sse_sign(p, isa, info, lhs);
+        return;
+    }
+    if (info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_LOW || info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_HIGH) {
+        sse_widen(p, isa, info, lhs);
+        return;
+    }
+    if (info->vector_shape == ANVIL_VECTOR_SHAPE_NARROW) {
+        if (rhs == ANVIL_MIR_NO_VREG)
+            p->failed = true;
+        else
+            sse_narrow(p, isa, info, lhs, rhs);
         return;
     }
     if (info->num_uses == 1) {

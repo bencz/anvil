@@ -8,7 +8,9 @@
  *
  *   - a splat: the same value in every lane, available before the seed;
  *   - a vector load: loads of consecutive addresses of one root;
- *   - one operation on every lane, its operand bundles again bundles.
+ *   - one operation on every lane, its operand bundles again bundles; a
+ *     conversion between lane types of one size (int to FP, FP to int)
+ *     reads a bundle of the operand's type.
  *
  * The vector tree is computed at the seed's first store: loads moved there
  * and stores moved there must not pass an access that may overlap them, a
@@ -42,6 +44,7 @@ typedef struct {
     anvil_value_t *scalars[SLP_MAX_LANES];
     size_t operands[2];
     size_t num_operands;
+    anvil_type_t *type;         /* the bundle's vector type */
     anvil_value_t *vector;      /* SLP_BUILT_ALREADY: the earlier vector */
 } slp_bundle;
 
@@ -144,23 +147,37 @@ static bool consecutive(const slp_tree *tree, anvil_value_t *const *addresses, c
     return (*root)->type && (*root)->type->kind == ANVIL_TYPE_PTR;
 }
 
-static bool lane_operation(anvil_op_t op, bool floating)
+/* The operand count of `op` as an SLP lane operation with `floating` or
+ * integer results, 0 when it is none. */
+static size_t lane_operation(anvil_op_t op, bool floating)
 {
     switch (op) {
     case ANVIL_OP_FADD:
     case ANVIL_OP_FSUB:
     case ANVIL_OP_FMUL:
     case ANVIL_OP_FDIV:
-        return floating;
+        return floating ? 2 : 0;
+    case ANVIL_OP_FNEG:
+    case ANVIL_OP_FABS:
+    case ANVIL_OP_UITOFP:
+    case ANVIL_OP_SITOFP:
+        return floating ? 1 : 0;
+    case ANVIL_OP_FPTOSI:
+    case ANVIL_OP_FPTOUI:
+        return floating ? 0 : 1;
     case ANVIL_OP_ADD:
     case ANVIL_OP_SUB:
     case ANVIL_OP_MUL:
     case ANVIL_OP_AND:
     case ANVIL_OP_OR:
     case ANVIL_OP_XOR:
-        return !floating;
+    case ANVIL_OP_SMIN:
+    case ANVIL_OP_SMAX:
+    case ANVIL_OP_UMIN:
+    case ANVIL_OP_UMAX:
+        return floating ? 0 : 2;
     default:
-        return false;
+        return 0;
     }
 }
 
@@ -204,18 +221,21 @@ static anvil_value_t *built_vector(const slp_tree *tree, anvil_value_t *const *s
     return NULL;
 }
 
-/* The bundle of `scalars`, built bottom-up; SIZE_MAX when it cannot be. */
-static size_t build_bundle(slp_tree *tree, anvil_value_t *const *scalars, unsigned depth)
+/* The bundle of `scalars` (of `element`, the seed's size), built
+ * bottom-up; SIZE_MAX when it cannot be. */
+static size_t build_bundle(slp_tree *tree, anvil_value_t *const *scalars, anvil_type_t *element, unsigned depth)
 {
     size_t known = find_bundle(tree, scalars);
     if (known != SIZE_MAX)
         return known;
-    if (tree->count == SLP_BUNDLES || depth > SLP_DEPTH)
+    if (tree->count == SLP_BUNDLES || depth > SLP_DEPTH || element->size != tree->element->size)
         return SIZE_MAX;
     for (size_t lane = 0; lane < tree->lanes; lane++)
-        if (!anvil_types_equal(scalars[lane]->type, tree->element))
+        if (!anvil_types_equal(scalars[lane]->type, element))
             return SIZE_MAX;
-    slp_bundle bundle = {.kind = SLP_SPLAT};
+    slp_bundle bundle = {.kind = SLP_SPLAT, .type = element == tree->element ? tree->vector : anvil_type_vector(tree->ctx, element, tree->lanes)};
+    if (!bundle.type)
+        return SIZE_MAX;
     memcpy(bundle.scalars, scalars, tree->lanes * sizeof(*scalars));
 
     bool same = true;
@@ -263,16 +283,18 @@ static size_t build_bundle(slp_tree *tree, anvil_value_t *const *scalars, unsign
             }
             bundle.kind = SLP_LOAD;
         } else {
-            bool floating = anvil_type_is_floating(tree->element);
-            if (first->num_operands != 2 || !lane_operation(first->op, floating) || (floating && !tree->func->fp_vectorization))
+            size_t operands = lane_operation(first->op, anvil_type_is_floating(element));
+            anvil_type_t *source = operands ? first->operands[0]->type : NULL;
+            bool floating = source && (anvil_type_is_floating(element) || anvil_type_is_floating(source));
+            if (!operands || first->num_operands != operands || (floating && !tree->func->fp_vectorization))
                 return SIZE_MAX;
             bundle.kind = SLP_OP;
-            bundle.num_operands = 2;
-            for (size_t operand = 0; operand < 2; operand++) {
+            bundle.num_operands = operands;
+            for (size_t operand = 0; operand < operands; operand++) {
                 anvil_value_t *children[SLP_MAX_LANES];
                 for (size_t lane = 0; lane < tree->lanes; lane++)
                     children[lane] = scalars[lane]->data.instr->operands[operand];
-                size_t child = build_bundle(tree, children, depth + 1);
+                size_t child = build_bundle(tree, children, source, depth + 1);
                 if (child == SIZE_MAX)
                     return SIZE_MAX;
                 bundle.operands[operand] = child;
@@ -303,8 +325,6 @@ static bool profitable(slp_tree *tree, size_t root, unsigned *saving)
 {
     anvil_ctx_t *ctx = tree->ctx;
     unsigned store = anvil_vector_operation_cost(ctx, ANVIL_OP_STORE, tree->vector);
-    unsigned load = anvil_vector_operation_cost(ctx, ANVIL_OP_LOAD, tree->vector);
-    unsigned splat = anvil_vector_operation_cost(ctx, ANVIL_OP_SPLAT, tree->vector);
     if (!store)
         return false;
     /* Freed scalars, from the root down: a bundle's scalars die when each is
@@ -317,7 +337,7 @@ static bool profitable(slp_tree *tree, size_t root, unsigned *saving)
         const slp_bundle *bundle = &tree->bundles[index];
         if (bundle->kind == SLP_OP) {
             const anvil_instr_t *first = bundle->scalars[0]->data.instr;
-            unsigned cost = anvil_vector_operation_cost(ctx, first->op, tree->vector);
+            unsigned cost = anvil_vector_operation_cost(ctx, first->op, bundle->type);
             if (!cost)
                 return false;
             vector_cost += cost;
@@ -327,14 +347,11 @@ static bool profitable(slp_tree *tree, size_t root, unsigned *saving)
                 if (freed[index] && tree->bundles[child].kind != SLP_SPLAT && tree->bundles[child].kind != SLP_BUILT_ALREADY)
                     freed[child] = lane_freed(tree, child, freed);
             }
-        } else if (bundle->kind == SLP_LOAD) {
-            if (!load)
+        } else if (bundle->kind == SLP_LOAD || bundle->kind == SLP_SPLAT) {
+            unsigned cost = anvil_vector_operation_cost(ctx, bundle->kind == SLP_LOAD ? ANVIL_OP_LOAD : ANVIL_OP_SPLAT, bundle->type);
+            if (!cost)
                 return false;
-            vector_cost += load;
-        } else if (bundle->kind == SLP_SPLAT) {
-            if (!splat)
-                return false;
-            vector_cost += splat;
+            vector_cost += cost;
         }
         if (freed[index] && (bundle->kind == SLP_OP || bundle->kind == SLP_LOAD))
             scalar_cost += (unsigned)tree->lanes;
@@ -353,10 +370,11 @@ static anvil_instr_t *emit(slp_tree *tree, anvil_instr_t *before, anvil_op_t op,
     return instr;
 }
 
-/* A pointer to the vector at `root` + `offset` (bytes), before `anchor`. */
-static anvil_value_t *vector_address(slp_tree *tree, anvil_instr_t *anchor, anvil_value_t *lane0, const anvil_value_t *root, int64_t offset)
+/* A pointer to the `vector` at `root` + `offset` (bytes), before `anchor`. */
+static anvil_value_t *vector_address(slp_tree *tree, anvil_instr_t *anchor, anvil_type_t *vector, anvil_value_t *lane0, const anvil_value_t *root,
+                                     int64_t offset)
 {
-    anvil_type_t *pointer = anvil_type_ptr(tree->ctx, tree->vector);
+    anvil_type_t *pointer = anvil_type_ptr(tree->ctx, vector);
     if (!pointer)
         return NULL;
     anvil_value_t *address = lane0;
@@ -391,7 +409,7 @@ static anvil_pass_result_t replace(slp_tree *tree, size_t root)
         case SLP_BUILT_ALREADY:
             continue;
         case SLP_SPLAT:
-            made = emit(tree, anchor, ANVIL_OP_SPLAT, tree->vector, &bundle->scalars[0], 1);
+            made = emit(tree, anchor, ANVIL_OP_SPLAT, bundle->type, &bundle->scalars[0], 1);
             break;
         case SLP_LOAD: {
             anvil_value_t *addresses[SLP_MAX_LANES];
@@ -399,13 +417,16 @@ static anvil_pass_result_t replace(slp_tree *tree, size_t root)
                 addresses[lane] = bundle->scalars[lane]->data.instr->operands[0];
             const anvil_value_t *base;
             int64_t offset;
-            anvil_value_t *address = consecutive(tree, addresses, &base, &offset) ? vector_address(tree, anchor, addresses[0], base, offset) : NULL;
-            made = address ? emit(tree, anchor, ANVIL_OP_LOAD, tree->vector, &address, 1) : NULL;
+            anvil_value_t *address =
+                consecutive(tree, addresses, &base, &offset) ? vector_address(tree, anchor, bundle->type, addresses[0], base, offset) : NULL;
+            made = address ? emit(tree, anchor, ANVIL_OP_LOAD, bundle->type, &address, 1) : NULL;
             break;
         }
         case SLP_OP: {
-            anvil_value_t *operands[] = {tree->bundles[bundle->operands[0]].vector, tree->bundles[bundle->operands[1]].vector};
-            made = emit(tree, anchor, bundle->scalars[0]->data.instr->op, tree->vector, operands, 2);
+            anvil_value_t *operands[2];
+            for (size_t operand = 0; operand < bundle->num_operands; operand++)
+                operands[operand] = tree->bundles[bundle->operands[operand]].vector;
+            made = emit(tree, anchor, bundle->scalars[0]->data.instr->op, bundle->type, operands, bundle->num_operands);
             break;
         }
         }
@@ -418,7 +439,7 @@ static anvil_pass_result_t replace(slp_tree *tree, size_t root)
         addresses[lane] = tree->stores[lane]->operands[1];
     const anvil_value_t *base;
     int64_t offset;
-    anvil_value_t *address = consecutive(tree, addresses, &base, &offset) ? vector_address(tree, anchor, addresses[0], base, offset) : NULL;
+    anvil_value_t *address = consecutive(tree, addresses, &base, &offset) ? vector_address(tree, anchor, tree->vector, addresses[0], base, offset) : NULL;
     anvil_value_t *store_ops[] = {tree->bundles[root].vector, address};
     if (!address || !emit(tree, anchor, ANVIL_OP_STORE, NULL, store_ops, 2))
         return ANVIL_PASS_RUN_ERROR;
@@ -557,7 +578,7 @@ static anvil_pass_result_t vectorize_block(anvil_func_t *func, anvil_block_t *bl
             anvil_value_t *values[SLP_MAX_LANES];
             for (size_t lane = 0; lane < tree->lanes; lane++)
                 values[lane] = tree->stores[lane]->operands[0];
-            size_t root = build_bundle(tree, values, 0);
+            size_t root = build_bundle(tree, values, element, 0);
             unsigned saving;
             if (root == SIZE_MAX || !stores_movable(tree) || !profitable(tree, root, &saving))
                 continue;

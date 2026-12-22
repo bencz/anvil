@@ -1112,6 +1112,7 @@ bool anvil_mir_get_instr_info(const anvil_mir_func_t *func, size_t index,
     out_info->byte_reversed = instr->byte_reversed;
     out_info->memory_update = instr->memory_update;
     out_info->no_zero_case = instr->no_zero_case;
+    out_info->vector_shape = instr->vector_shape;
     out_info->call_cc = instr->call_cc;
     out_info->memory_access = instr->memory_access;
     out_info->ir_op = instr->ir_op;
@@ -7160,6 +7161,15 @@ bool anvil_mir_set_instr_tail(anvil_mir_func_t *func, size_t index)
         return false;
     instr->tail = true;
     func->writes_incoming_args |= instr->op == ANVIL_MIR_OP_CALL_STACK_ARG;
+    return true;
+}
+
+bool anvil_mir_set_instr_vector_shape(anvil_mir_func_t *func, size_t index, anvil_vector_shape_t shape)
+{
+    if (!func || index >= func->num_instrs || func->instrs[index].op != ANVIL_MIR_OP_VECTOR ||
+        (shape != ANVIL_VECTOR_SHAPE_WIDEN_LOW && shape != ANVIL_VECTOR_SHAPE_WIDEN_HIGH && shape != ANVIL_VECTOR_SHAPE_NARROW))
+        return false;
+    func->instrs[index].vector_shape = (uint8_t)shape;
     return true;
 }
 

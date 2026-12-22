@@ -39,6 +39,7 @@ typedef struct anvil_mir_instr {
     bool tail;
     anvil_fcmp_pred_t fcmp_pred;
     uint8_t widening;
+    uint8_t vector_shape;
     /* anvil_mir_set_instr_result_reg: the printer forms the result in
      * result_reg of its class. */
     bool has_result_reg;

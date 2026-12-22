@@ -2721,6 +2721,58 @@ static void ppc_emit_scalar(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         emit->failed = true;
 }
 
+/* xxpermdi t, a, b, selector: doubleword (selector >> 1) of a, then
+ * doubleword (selector & 1) of b. */
+static void ppc_vector_permdi(ppc_mir_emit_t *emit, int t, int a, int b, int selector)
+{
+    anvil_strbuf_appendf(&emit->code, "\txxpermdi %s, %s, %s, %d\n", ppc_vector_vsr(t), ppc_vector_vsr(a), ppc_vector_vsr(b), selector);
+}
+
+/* WIDEN_LOW/HIGH of a, or NARROW of a and b, into d.  The table's rows are
+ * big-endian forms, where the first lanes are the high (left) half.  On
+ * little-endian (lxvd2x keeps each doubleword's lanes in reverse) the same
+ * forms hold the result's doublewords swapped: a widening swaps them after,
+ * a pack swaps each input's before.  Conversions of doublewords to words
+ * pair the even and odd doublewords (in each endianness' order), convert
+ * each pair into words 0 and 2, and merge those. */
+static void ppc_vector_convert(ppc_mir_emit_t *emit, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, int d, int a, int b)
+{
+    const char *m = isa->mnemonic;
+    int t = PPC_VECTOR_TEMP, t2 = PPC_VECTOR_TEMP2;
+    bool little = emit->desc->little_endian;
+    bool integer = info->ir_op == ANVIL_OP_SEXT || info->ir_op == ANVIL_OP_ZEXT || info->ir_op == ANVIL_OP_TRUNC;
+    if (info->vector_shape == ANVIL_VECTOR_SHAPE_NARROW) {
+        if (integer && !little) {
+            ppc_vector_three(emit, ppc_row_vsx(isa), m, d, a, b);
+            return;
+        }
+        if (integer) {
+            ppc_vector_permdi(emit, t, a, a, 2);
+            ppc_vector_permdi(emit, t2, b, b, 2);
+            ppc_vector_three(emit, ppc_row_vsx(isa), m, d, t, t2);
+            return;
+        }
+        ppc_vector_permdi(emit, t, a, b, little ? 3 : 0);
+        ppc_vector_permdi(emit, t2, a, b, little ? 0 : 3);
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n\t%s %s, %s\n", m, ppc_vector_vsr(t), ppc_vector_vsr(t), m, ppc_vector_vsr(t2),
+                             ppc_vector_vsr(t2));
+        ppc_vector_three(emit, false, "vmrgew", d, t, t2);
+        return;
+    }
+    bool high = info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_HIGH;
+    if (info->ir_op == ANVIL_OP_SEXT) {
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", m, ppc_vr_names[d], ppc_vr_names[a]);
+    } else if (info->ir_op == ANVIL_OP_ZEXT) {
+        ppc_vector_three(emit, false, "vxor", t, t, t);
+        ppc_vector_three(emit, ppc_row_vsx(isa), m, d, t, a);
+    } else {
+        ppc_vector_three(emit, true, high ? "xxmrglw" : "xxmrghw", t, a, a);
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", m, ppc_vector_vsr(d), ppc_vector_vsr(t));
+    }
+    if (little)
+        ppc_vector_permdi(emit, d, d, d, 2);
+}
+
 /* A lane-wise operation, as the VSX/AltiVec table names it for this CPU. */
 static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
@@ -2744,6 +2796,10 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     const anvil_regalloc_assignment_t *a = ppc_assignment_checked(emit, lhs);
     const anvil_regalloc_assignment_t *b = rhs == ANVIL_MIR_NO_VREG ? NULL : ppc_assignment_checked(emit, rhs);
     const char *m = isa->mnemonic;
+    if (d && a && (info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_LOW || info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_HIGH)) {
+        ppc_vector_convert(emit, isa, info, d->phys_reg, a->phys_reg, -1);
+        return;
+    }
     if (d && a && info->num_uses == 1) {
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", m, ppc_vector_operand(ppc_row_vsx(isa), d->phys_reg), ppc_vector_operand(ppc_row_vsx(isa), a->phys_reg));
         return;
@@ -2766,6 +2822,10 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     }
     if (info->ir_op == ANVIL_OP_FCMP) {
         ppc_vector_fcmp(emit, info, d->phys_reg, a->phys_reg, b->phys_reg);
+        return;
+    }
+    if (info->vector_shape == ANVIL_VECTOR_SHAPE_NARROW) {
+        ppc_vector_convert(emit, isa, info, d->phys_reg, a->phys_reg, b->phys_reg);
         return;
     }
     if (info->widening) {

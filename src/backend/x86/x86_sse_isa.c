@@ -35,6 +35,9 @@
 #define W2 ANVIL_VECTOR_SHAPE_WIDEN2
 #define W4 ANVIL_VECTOR_SHAPE_WIDEN4
 #define W8 ANVIL_VECTOR_SHAPE_WIDEN8
+#define WL ANVIL_VECTOR_SHAPE_WIDEN_LOW
+#define WH ANVIL_VECTOR_SHAPE_WIDEN_HIGH
+#define N ANVIL_VECTOR_SHAPE_NARROW
 #define INT ANVIL_VECTOR_LANES_INT
 #define FP ANVIL_VECTOR_LANES_FP
 #define ANY ANVIL_VECTOR_LANES_ANY
@@ -280,6 +283,74 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     INT_FORM_ROWS(ANVIL_OP_ACCUM_ZEXT, 64, W4, SSE2, 8, "psrld", HALVES),
     INT_FORM_ROWS(ANVIL_OP_ACCUM_SEXT, 64, W4, SSE2, 7, "pmaddwd", MADD_WORDS),
     INT_FORM_ROWS(ANVIL_OP_ACCUM_SEXT, 64, W8, SSSE3, 9, "pmaddubsw", MADD_BYTES),
+
+    /* Sign operations against a mask the printer builds in the temp (with
+     * integer instructions: AVX2 at 256 bits). */
+    {ANVIL_OP_FNEG, 32, FP, L, SSE2, 2, "xorps", V128, PLAIN},
+    {ANVIL_OP_FNEG, 64, FP, L, SSE2, 2, "xorpd", V128, PLAIN},
+    {ANVIL_OP_FABS, 32, FP, L, SSE2, 2, "andps", V128, PLAIN},
+    {ANVIL_OP_FABS, 64, FP, L, SSE2, 2, "andpd", V128, PLAIN},
+    {ANVIL_OP_FNEG, 32, FP, L, SSE2 | AVX2, 2, "xorps", V256, PLAIN},
+    {ANVIL_OP_FNEG, 64, FP, L, SSE2 | AVX2, 2, "xorpd", V256, PLAIN},
+    {ANVIL_OP_FABS, 32, FP, L, SSE2 | AVX2, 2, "andps", V256, PLAIN},
+    {ANVIL_OP_FABS, 64, FP, L, SSE2 | AVX2, 2, "andpd", V256, PLAIN},
+
+    /* Integer minimum and maximum: words signed and bytes unsigned since
+     * SSE2, the rest SSE4.1 (no quadword form before AVX-512). */
+    INT_ROWS(ANVIL_OP_SMIN, 16, L, SSE2, 1, "pminsw"),
+    INT_ROWS(ANVIL_OP_SMAX, 16, L, SSE2, 1, "pmaxsw"),
+    INT_ROWS(ANVIL_OP_UMIN, 8, L, SSE2, 1, "pminub"),
+    INT_ROWS(ANVIL_OP_UMAX, 8, L, SSE2, 1, "pmaxub"),
+    INT_ROWS(ANVIL_OP_SMIN, 8, L, SSE41, 1, "pminsb"),
+    INT_ROWS(ANVIL_OP_SMAX, 8, L, SSE41, 1, "pmaxsb"),
+    INT_ROWS(ANVIL_OP_SMIN, 32, L, SSE41, 1, "pminsd"),
+    INT_ROWS(ANVIL_OP_SMAX, 32, L, SSE41, 1, "pmaxsd"),
+    INT_ROWS(ANVIL_OP_UMIN, 16, L, SSE41, 1, "pminuw"),
+    INT_ROWS(ANVIL_OP_UMAX, 16, L, SSE41, 1, "pmaxuw"),
+    INT_ROWS(ANVIL_OP_UMIN, 32, L, SSE41, 1, "pminud"),
+    INT_ROWS(ANVIL_OP_UMAX, 32, L, SSE41, 1, "pmaxud"),
+
+    /* Lane conversions (the lane width is the result's).  Dwords and
+     * singles convert in place; the doubles of two lanes come from the low
+     * half (the high one after pshufd) and narrow two at a time, the
+     * second pair moved up with movlhps or punpcklqdq, at 128 bits only.
+     * No unsigned or quadword conversion exists before AVX-512. */
+    FP_ROWS(ANVIL_OP_SITOFP, 32, SSE2, 1, "cvtdq2ps"),
+    {ANVIL_OP_FPTOSI, 32, INT, L, SSE2, 1, "cvttps2dq", V128, PLAIN},
+    {ANVIL_OP_FPTOSI, 32, INT, L, SSE2 | AVX, 1, "cvttps2dq", V256, PLAIN},
+    {ANVIL_OP_FPEXT, 64, FP, WL, SSE2, 1, "cvtps2pd", V128, PLAIN},
+    {ANVIL_OP_FPEXT, 64, FP, WH, SSE2, 2, "cvtps2pd", V128, PLAIN},
+    {ANVIL_OP_SITOFP, 64, FP, WL, SSE2, 1, "cvtdq2pd", V128, PLAIN},
+    {ANVIL_OP_SITOFP, 64, FP, WH, SSE2, 2, "cvtdq2pd", V128, PLAIN},
+    {ANVIL_OP_FPTRUNC, 32, FP, N, SSE2, 3, "cvtpd2ps", V128, PLAIN},
+    {ANVIL_OP_FPTOSI, 32, INT, N, SSE2, 3, "cvttpd2dq", V128, PLAIN},
+    /* Widening: SSE4.1 extends the low half in one instruction; otherwise
+     * the half interleaves with zero, or with itself and shifts right
+     * arithmetically (dwords with their sign mask from pcmpgtd). */
+    {ANVIL_OP_SEXT, 16, INT, WL, SSE41, 1, "pmovsxbw", V128, PLAIN},
+    {ANVIL_OP_SEXT, 32, INT, WL, SSE41, 1, "pmovsxwd", V128, PLAIN},
+    {ANVIL_OP_SEXT, 64, INT, WL, SSE41, 1, "pmovsxdq", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 16, INT, WL, SSE41, 1, "pmovzxbw", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 32, INT, WL, SSE41, 1, "pmovzxwd", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 64, INT, WL, SSE41, 1, "pmovzxdq", V128, PLAIN},
+    {ANVIL_OP_SEXT, 16, INT, WL, SSE2, 2, "punpcklbw", V128, PLAIN},
+    {ANVIL_OP_SEXT, 32, INT, WL, SSE2, 2, "punpcklwd", V128, PLAIN},
+    {ANVIL_OP_SEXT, 64, INT, WL, SSE2, 3, "punpckldq", V128, PLAIN},
+    {ANVIL_OP_SEXT, 16, INT, WH, SSE2, 2, "punpckhbw", V128, PLAIN},
+    {ANVIL_OP_SEXT, 32, INT, WH, SSE2, 2, "punpckhwd", V128, PLAIN},
+    {ANVIL_OP_SEXT, 64, INT, WH, SSE2, 3, "punpckhdq", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 16, INT, WL, SSE2, 2, "punpcklbw", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 32, INT, WL, SSE2, 2, "punpcklwd", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 64, INT, WL, SSE2, 2, "punpckldq", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 16, INT, WH, SSE2, 2, "punpckhbw", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 32, INT, WH, SSE2, 2, "punpckhwd", V128, PLAIN},
+    {ANVIL_OP_ZEXT, 64, INT, WH, SSE2, 2, "punpckhdq", V128, PLAIN},
+    /* Truncation: each wide lane's low half extended in place by shifting
+     * it up and back (zero-extended bytes, sign-extended words), which the
+     * saturating pack keeps; or the even dwords picked by shufps. */
+    {ANVIL_OP_TRUNC, 8, INT, N, SSE2, 5, "packuswb", V128, PLAIN},
+    {ANVIL_OP_TRUNC, 16, INT, N, SSE2, 5, "packssdw", V128, PLAIN},
+    {ANVIL_OP_TRUNC, 32, INT, N, SSE2, 1, "shufps", V128, PLAIN},
 };
 
 const size_t x86_sse_isa_count = sizeof(x86_sse_isa) / sizeof(x86_sse_isa[0]);
