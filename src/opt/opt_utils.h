@@ -342,13 +342,22 @@ static inline bool anvil_opt_same_pointer(const anvil_value_t *p1, const anvil_v
     return false;
 }
 
+/* The value the two-way branch ending `from` gives its condition on the
+ * edge into `to`: 1 or 0, -1 when `from` ends in no such branch to `to`. */
+static inline int anvil_opt_branch_outcome(const anvil_block_t *from, const anvil_block_t *to)
+{
+    const anvil_instr_t *term = from ? from->last : NULL;
+    if (!term || term->op != ANVIL_OP_BR_COND || !term->num_operands || term->true_block == term->false_block)
+        return -1;
+    return term->true_block == to ? 1 : term->false_block == to ? 0 : -1;
+}
+
 /* What CTPOP, CTLZ, CTTZ and BSWAP compute on the low `bits` of `value`
  * (bits <= 64; BSWAP 16, 32 or 64): a zero counts its width. */
 static inline uint64_t anvil_opt_bit_operation(anvil_op_t op, uint64_t value, unsigned bits)
 {
-    uint64_t mask = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
     uint64_t result = 0;
-    value &= mask;
+    value &= anvil_opt_width_mask(bits);
     switch (op) {
     case ANVIL_OP_CTPOP:
         for (; value; value &= value - 1)
@@ -608,6 +617,19 @@ static inline bool anvil_opt_definition_final(const anvil_func_t *func)
     return (func->linkage == ANVIL_LINK_INTERNAL || func->linkage == ANVIL_LINK_EXTERNAL) && !func->is_declaration &&
            !anvil_symbol_uses_got(func->owner_ctx, func->value);
 }
+
+/* Bits of an integer known zero or one (known_bits.c). */
+typedef struct {
+    uint64_t zero;
+    uint64_t one;
+} anvil_known_bits_t;
+
+/* The known bits of each instruction of `uses`' function, indexed as
+ * uses->instructions (free() it); NULL when out of memory. */
+anvil_known_bits_t *anvil_opt_known_bits(anvil_ctx_t *ctx, const anvil_def_use_t *uses);
+/* `value`'s known bits from `facts`: a constant's all, a value the
+ * function does not define none. */
+anvil_known_bits_t anvil_opt_value_known_bits(const anvil_def_use_t *uses, const anvil_known_bits_t *facts, const anvil_value_t *value);
 
 anvil_func_t **anvil_opt_call_order(anvil_module_t *module);
 /* Sets each function's call_cycle: a member of a cycle of direct calls (a

@@ -16,6 +16,8 @@
  * the LOAD or STORE shape: a byte-reversed access (MIR byte_reversed). */
 #include "ir_lower.h"
 
+enum { PAIR_WORD_BITS = ANVIL_IR_PAIR_WORD_BYTES * 8 };
+
 static bool priced(anvil_ir_lower_t *lower, anvil_op_t op, unsigned bits)
 {
     return anvil_bit_form_priced(lower->func->owner_ctx, op, bits);
@@ -53,17 +55,25 @@ static anvil_mir_vreg_t with_constant(anvil_ir_lower_t *lower, anvil_mir_opcode_
     return a == ANVIL_MIR_NO_VREG ? ANVIL_MIR_NO_VREG : instr(lower, op, bits, a, constant(lower, bits, value));
 }
 
-static anvil_mir_vreg_t scalar(anvil_ir_lower_t *lower, anvil_op_t op, unsigned bits, anvil_mir_vreg_t value)
+/* The target's form of `op`; a count without its zero case where
+ * `nonzero` (a zero operand's count is never read). */
+static bool scalar_into(anvil_ir_lower_t *lower, anvil_op_t op, unsigned bits, anvil_mir_vreg_t def, anvil_mir_vreg_t value, bool nonzero)
+{
+    anvil_mir_vreg_t uses[] = {value};
+    return value != ANVIL_MIR_NO_VREG && def != ANVIL_MIR_NO_VREG && anvil_mir_add_scalar(lower->mir, op, def, uses, 1, bits) &&
+           (!nonzero || anvil_mir_set_instr_no_zero_case(lower->mir, anvil_mir_num_instrs(lower->mir) - 1, true));
+}
+
+static anvil_mir_vreg_t scalar(anvil_ir_lower_t *lower, anvil_op_t op, unsigned bits, anvil_mir_vreg_t value, bool nonzero)
 {
     anvil_mir_vreg_t def = value != ANVIL_MIR_NO_VREG ? new_word(lower, bits) : ANVIL_MIR_NO_VREG;
-    anvil_mir_vreg_t uses[] = {value};
-    return def != ANVIL_MIR_NO_VREG && anvil_mir_add_scalar(lower->mir, op, def, uses, 1, bits) ? def : ANVIL_MIR_NO_VREG;
+    return scalar_into(lower, op, bits, def, value, nonzero) ? def : ANVIL_MIR_NO_VREG;
 }
 
 static anvil_mir_vreg_t population(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, unsigned bits)
 {
     if (priced(lower, ANVIL_OP_CTPOP, bits))
-        return scalar(lower, ANVIL_OP_CTPOP, bits, x);
+        return scalar(lower, ANVIL_OP_CTPOP, bits, x, false);
     /* Pairs, nibbles, then bytes hold their counts; the multiply sums the
      * bytes into the top one. */
     anvil_mir_vreg_t one = constant(lower, bits, 1), two = constant(lower, bits, 2), four = constant(lower, bits, 4);
@@ -80,34 +90,48 @@ static anvil_mir_vreg_t population(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, 
     return with_constant(lower, ANVIL_MIR_OP_SHR, bits, summed, bits - 8);
 }
 
-static anvil_mir_vreg_t leading(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, unsigned bits)
+/* The leading zeros of x at `bits`, less `less` (those a narrow value's
+ * extension adds); `nonzero` as for scalar(). */
+static anvil_mir_vreg_t leading(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, unsigned bits, unsigned less, bool nonzero)
 {
     anvil_bit_route_t how = route(lower, ANVIL_OP_CTLZ, bits);
-    if (how == ANVIL_BIT_ROUTE_PRICED)
-        return scalar(lower, ANVIL_OP_CTLZ, bits, x);
+    anvil_mir_vreg_t count;
     if (how == ANVIL_BIT_ROUTE_WIDER) {
-        anvil_mir_vreg_t wide = scalar(lower, ANVIL_OP_CTLZ, 64, instr(lower, ANVIL_MIR_OP_ZEXT, 64, x, ANVIL_MIR_NO_VREG));
-        return with_constant(lower, ANVIL_MIR_OP_SUB, 32, instr(lower, ANVIL_MIR_OP_TRUNC, 32, wide, ANVIL_MIR_NO_VREG), 32);
+        /* The zero extension's count less every zero it adds, in one
+         * subtraction. */
+        anvil_mir_vreg_t wide = scalar(lower, ANVIL_OP_CTLZ, 64, instr(lower, ANVIL_MIR_OP_ZEXT, 64, x, ANVIL_MIR_NO_VREG), nonzero);
+        return with_constant(lower, ANVIL_MIR_OP_SUB, bits, instr(lower, ANVIL_MIR_OP_TRUNC, bits, wide, ANVIL_MIR_NO_VREG), 64 - bits + less);
     }
-    /* Every bit below the highest one set: its complement's ones are the
-     * leading zeros. */
-    anvil_mir_vreg_t smeared = x;
-    for (unsigned shift = 1; shift < bits; shift *= 2)
-        smeared = instr(lower, ANVIL_MIR_OP_OR, bits, smeared, with_constant(lower, ANVIL_MIR_OP_SHR, bits, smeared, shift));
-    return population(lower, instr(lower, ANVIL_MIR_OP_NOT, bits, smeared, ANVIL_MIR_NO_VREG), bits);
+    if (how == ANVIL_BIT_ROUTE_PRICED) {
+        count = scalar(lower, ANVIL_OP_CTLZ, bits, x, nonzero);
+    } else {
+        /* Every bit below the highest one set: its complement's ones are
+         * the leading zeros. */
+        anvil_mir_vreg_t smeared = x;
+        for (unsigned shift = 1; shift < bits; shift *= 2)
+            smeared = instr(lower, ANVIL_MIR_OP_OR, bits, smeared, with_constant(lower, ANVIL_MIR_OP_SHR, bits, smeared, shift));
+        count = population(lower, instr(lower, ANVIL_MIR_OP_NOT, bits, smeared, ANVIL_MIR_NO_VREG), bits);
+    }
+    return less ? with_constant(lower, ANVIL_MIR_OP_SUB, bits, count, less) : count;
 }
 
-static anvil_mir_vreg_t trailing(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, unsigned bits)
+static anvil_mir_vreg_t trailing(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, unsigned bits, bool nonzero)
 {
     anvil_bit_route_t how = route(lower, ANVIL_OP_CTTZ, bits);
     if (how == ANVIL_BIT_ROUTE_PRICED)
-        return scalar(lower, ANVIL_OP_CTTZ, bits, x);
+        return scalar(lower, ANVIL_OP_CTTZ, bits, x, nonzero);
+    if (how == ANVIL_BIT_ROUTE_LEADING && nonzero) {
+        /* x & -x keeps the lowest one alone: its index is bits - 1 less
+         * its leading zeros. */
+        anvil_mir_vreg_t lowest = instr(lower, ANVIL_MIR_OP_AND, bits, x, instr(lower, ANVIL_MIR_OP_NEG, bits, x, ANVIL_MIR_NO_VREG));
+        return instr(lower, ANVIL_MIR_OP_SUB, bits, constant(lower, bits, bits - 1), leading(lower, lowest, bits, 0, true));
+    }
     /* ~x & (x - 1): ones exactly where x has its trailing zeros. */
     anvil_mir_vreg_t below = instr(lower, ANVIL_MIR_OP_AND, bits, instr(lower, ANVIL_MIR_OP_NOT, bits, x, ANVIL_MIR_NO_VREG),
                                    with_constant(lower, ANVIL_MIR_OP_SUB, bits, x, 1));
     if (how != ANVIL_BIT_ROUTE_LEADING)
         return population(lower, below, bits);
-    return instr(lower, ANVIL_MIR_OP_SUB, bits, constant(lower, bits, bits), leading(lower, below, bits));
+    return instr(lower, ANVIL_MIR_OP_SUB, bits, constant(lower, bits, bits), leading(lower, below, bits, 0, false));
 }
 
 /* x rotated left by `count` (a rotate where the target has one). */
@@ -127,7 +151,7 @@ static anvil_mir_vreg_t reversed(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, un
 {
     anvil_bit_route_t how = route(lower, ANVIL_OP_BSWAP, bits);
     if (how == ANVIL_BIT_ROUTE_PRICED)
-        return scalar(lower, ANVIL_OP_BSWAP, bits, x);
+        return scalar(lower, ANVIL_OP_BSWAP, bits, x, false);
     if (how == ANVIL_BIT_ROUTE_HALVES) {
         anvil_mir_vreg_t low = reversed(lower, instr(lower, ANVIL_MIR_OP_TRUNC, 32, x, ANVIL_MIR_NO_VREG), 32);
         anvil_mir_vreg_t high = reversed(lower, instr(lower, ANVIL_MIR_OP_TRUNC, 32, with_constant(lower, ANVIL_MIR_OP_SHR, 64, x, 32), ANVIL_MIR_NO_VREG), 32);
@@ -146,32 +170,33 @@ static anvil_mir_vreg_t reversed(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, un
     return value;
 }
 
-static anvil_mir_vreg_t word_operation(anvil_ir_lower_t *lower, anvil_op_t op, anvil_mir_vreg_t x, unsigned bits)
+static anvil_mir_vreg_t word_operation(anvil_ir_lower_t *lower, anvil_op_t op, anvil_mir_vreg_t x, unsigned bits, bool nonzero)
 {
     switch (op) {
     case ANVIL_OP_CTPOP:
         return population(lower, x, bits);
     case ANVIL_OP_CTLZ:
-        return leading(lower, x, bits);
+        return leading(lower, x, bits, 0, nonzero);
     case ANVIL_OP_CTTZ:
-        return trailing(lower, x, bits);
+        return trailing(lower, x, bits, nonzero);
     default:
         return reversed(lower, x, bits);
     }
 }
 
 /* A narrow integer's operation on its 32-bit zero extension. */
-static anvil_mir_vreg_t narrow_operation(anvil_ir_lower_t *lower, anvil_op_t op, anvil_mir_vreg_t x, unsigned bits)
+static anvil_mir_vreg_t narrow_operation(anvil_ir_lower_t *lower, anvil_op_t op, anvil_mir_vreg_t x, unsigned bits, bool nonzero)
 {
     anvil_mir_vreg_t wide = instr(lower, ANVIL_MIR_OP_ZEXT, 32, x, ANVIL_MIR_NO_VREG);
     anvil_mir_vreg_t result;
     switch (op) {
     case ANVIL_OP_CTLZ:
-        result = with_constant(lower, ANVIL_MIR_OP_SUB, 32, leading(lower, wide, 32), 32 - bits);
+        result = leading(lower, wide, 32, 32 - bits, nonzero);
         break;
     case ANVIL_OP_CTTZ:
-        /* A one just above the value stops the count at its width. */
-        result = trailing(lower, with_constant(lower, ANVIL_MIR_OP_OR, 32, wide, UINT64_C(1) << bits), 32);
+        /* A one just above the value stops the count at its width (and
+         * leaves no zero to count). */
+        result = trailing(lower, with_constant(lower, ANVIL_MIR_OP_OR, 32, wide, UINT64_C(1) << bits), 32, true);
         break;
     case ANVIL_OP_BSWAP:
         result = with_constant(lower, ANVIL_MIR_OP_SHR, 32, reversed(lower, wide, 32), 32 - bits);
@@ -183,8 +208,39 @@ static anvil_mir_vreg_t narrow_operation(anvil_ir_lower_t *lower, anvil_op_t op,
     return instr(lower, ANVIL_MIR_OP_TRUNC, bits, result, ANVIL_MIR_NO_VREG);
 }
 
-/* A count of a word pair: of one word, plus the other's where the first
- * is all zeros (its count 32, so bit 5 set). */
+/* A leading or trailing count of a word pair: of its first word (high
+ * for leading, low for trailing), plus the second's where the first is
+ * all zeros.  For an operand never zero (`nonzero`), where the target
+ * selects registers, a select between the first word's count and the
+ * word size plus the second's, neither with a zero case.  Otherwise the
+ * first count has the word size's bit set only for a zero word, which
+ * masks the second count in; that one needs no zero case when the pair
+ * is never zero. */
+static anvil_mir_vreg_t pair_count(anvil_ir_lower_t *lower, const anvil_instr_t *bit, anvil_wide_pair_t pair, bool nonzero)
+{
+    bool lead = bit->op == ANVIL_OP_CTLZ;
+    anvil_mir_vreg_t first_word = lead ? pair.hi : pair.lo, second_word = lead ? pair.lo : pair.hi;
+    if (nonzero && (lower->select_classes & (1u << ANVIL_MIR_REG_GPR))) {
+        anvil_mir_vreg_t first = word_operation(lower, bit->op, first_word, PAIR_WORD_BITS, true);
+        anvil_mir_vreg_t second = with_constant(lower, ANVIL_MIR_OP_ADD, PAIR_WORD_BITS, word_operation(lower, bit->op, second_word, PAIR_WORD_BITS, true), PAIR_WORD_BITS);
+        anvil_mir_vreg_t zero = constant(lower, PAIR_WORD_BITS, 0), test = anvil_ir_bool_vreg(lower);
+        anvil_mir_vreg_t count = new_word(lower, PAIR_WORD_BITS);
+        anvil_mir_vreg_t uses[] = {first_word, zero};
+        if (first == ANVIL_MIR_NO_VREG || second == ANVIL_MIR_NO_VREG || zero == ANVIL_MIR_NO_VREG || test == ANVIL_MIR_NO_VREG || count == ANVIL_MIR_NO_VREG ||
+            !anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_CMP_NE, test, uses, 2) ||
+            !anvil_ir_select_words(lower, bit->parent, test, &first, &second, &count, 1))
+            return ANVIL_MIR_NO_VREG;
+        return count;
+    }
+    anvil_mir_vreg_t first = word_operation(lower, bit->op, first_word, PAIR_WORD_BITS, false);
+    anvil_mir_vreg_t second = word_operation(lower, bit->op, second_word, PAIR_WORD_BITS, nonzero);
+    anvil_mir_vreg_t empty = instr(lower, ANVIL_MIR_OP_NEG, PAIR_WORD_BITS,
+                                   with_constant(lower, ANVIL_MIR_OP_SHR, PAIR_WORD_BITS, first, anvil_bit_length(PAIR_WORD_BITS) - 1), ANVIL_MIR_NO_VREG);
+    return instr(lower, ANVIL_MIR_OP_ADD, PAIR_WORD_BITS, first, instr(lower, ANVIL_MIR_OP_AND, PAIR_WORD_BITS, second, empty));
+}
+
+/* An operation on a word pair: a byte swap exchanges the words' swaps, a
+ * population count adds the words'. */
 static bool pair_operation(anvil_ir_lower_t *lower, const anvil_instr_t *bit, anvil_mir_vreg_t defs[2])
 {
     anvil_wide_pair_t pair;
@@ -193,22 +249,17 @@ static bool pair_operation(anvil_ir_lower_t *lower, const anvil_instr_t *bit, an
     anvil_mir_vreg_t high, low;
     switch (bit->op) {
     case ANVIL_OP_BSWAP:
-        high = reversed(lower, pair.lo, 32);
-        low = reversed(lower, pair.hi, 32);
+        high = reversed(lower, pair.lo, PAIR_WORD_BITS);
+        low = reversed(lower, pair.hi, PAIR_WORD_BITS);
         break;
     case ANVIL_OP_CTPOP:
-        high = constant(lower, 32, 0);
-        low = instr(lower, ANVIL_MIR_OP_ADD, 32, population(lower, pair.hi, 32), population(lower, pair.lo, 32));
+        high = constant(lower, PAIR_WORD_BITS, 0);
+        low = instr(lower, ANVIL_MIR_OP_ADD, PAIR_WORD_BITS, population(lower, pair.hi, PAIR_WORD_BITS), population(lower, pair.lo, PAIR_WORD_BITS));
         break;
-    default: {
-        bool lead = bit->op == ANVIL_OP_CTLZ;
-        anvil_mir_vreg_t first = word_operation(lower, bit->op, lead ? pair.hi : pair.lo, 32);
-        anvil_mir_vreg_t second = word_operation(lower, bit->op, lead ? pair.lo : pair.hi, 32);
-        anvil_mir_vreg_t empty = instr(lower, ANVIL_MIR_OP_NEG, 32, with_constant(lower, ANVIL_MIR_OP_SHR, 32, first, 5), ANVIL_MIR_NO_VREG);
-        high = constant(lower, 32, 0);
-        low = instr(lower, ANVIL_MIR_OP_ADD, 32, first, instr(lower, ANVIL_MIR_OP_AND, 32, second, empty));
+    default:
+        high = constant(lower, PAIR_WORD_BITS, 0);
+        low = pair_count(lower, bit, pair, bit->operand_nonzero);
         break;
-    }
     }
     anvil_mir_vreg_t uses[2][1] = {{high}, {low}};
     return high != ANVIL_MIR_NO_VREG && low != ANVIL_MIR_NO_VREG && anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_COPY, defs[0], uses[0], 1) &&
@@ -235,7 +286,12 @@ bool anvil_ir_lower_bit_instr(anvil_ir_lower_t *lower, const anvil_instr_t *bit)
         return pair_operation(lower, bit, defs) && anvil_ir_record_regs(lower, bit->result, defs, count);
     anvil_mir_vreg_t value = anvil_ir_lower_value(lower, bit->operands[0]);
     unsigned bits = anvil_type_bit_width(bit->result->type);
-    anvil_mir_vreg_t result = bits < 32 ? narrow_operation(lower, bit->op, value, bits) : word_operation(lower, bit->op, value, bits);
+    /* The instruction defines the value itself, so what its form leaves in
+     * the register (a 32-bit write's zero upper half) stays known. */
+    if (bits >= 32 && route(lower, bit->op, bits) == ANVIL_BIT_ROUTE_PRICED)
+        return scalar_into(lower, bit->op, bits, defs[0], value, bit->operand_nonzero) && anvil_ir_record_regs(lower, bit->result, defs, count);
+    anvil_mir_vreg_t result = bits < 32 ? narrow_operation(lower, bit->op, value, bits, bit->operand_nonzero)
+                                        : word_operation(lower, bit->op, value, bits, bit->operand_nonzero);
     anvil_mir_vreg_t uses[] = {result};
     return result != ANVIL_MIR_NO_VREG && anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_COPY, defs[0], uses, 1) &&
            anvil_ir_record_regs(lower, bit->result, defs, count);

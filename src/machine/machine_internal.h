@@ -49,6 +49,7 @@ typedef struct anvil_mir_instr {
     /* anvil_mir_set_instr_prints_copy: an extension printed as a copy. */
     bool prints_copy;
     bool byte_reversed;
+    bool no_zero_case;
 } anvil_mir_instr_t;
 
 typedef struct anvil_mir_block {

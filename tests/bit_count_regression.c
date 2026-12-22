@@ -3,9 +3,11 @@
  * model has (and the fallback on a model without it), byte-reversed loads
  * and stores, lane-wise forms; the idioms the optimizer recognizes (byte
  * swaps by shifts, the SWAR population count, a select of a count at zero,
- * loops clearing or shifting out bits) and allocation failures in the
- * passes that rewrite them. */
+ * loops clearing or shifting out bits); counts of operands known nonzero,
+ * without the zero case; the x86 CPU models' features; and allocation
+ * failures in the passes that rewrite them and in code generation. */
 #include <anvil/anvil_internal.h>
+#include <anvil/anvil_machine.h>
 #include <anvil/anvil_opt.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,6 +164,11 @@ static const target_case_t target_cases[] = {
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, ANVIL_OP_CTPOP, 64, "popcntq", NULL},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, ANVIL_OP_CTTZ, 16, "bsfl", "tzcnt"},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_K10, ANVIL_OP_CTLZ, 32, "lzcntl", "bsr"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_K10, ANVIL_OP_CTTZ, 32, "bsfl", "tzcnt"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_BULLDOZER, ANVIL_OP_CTLZ, 64, "lzcntq", "bsr"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_BULLDOZER, ANVIL_OP_CTTZ, 64, "bsfq", "tzcnt"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_PILEDRIVER, ANVIL_OP_CTTZ, 64, "tzcntq", "bsf"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_PILEDRIVER, ANVIL_OP_BSWAP, 32, "bswapl", "movbe"},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTLZ, 64, "lzcntq", "bsr"},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTLZ, 8, "lzcntl", NULL},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTTZ, 32, "tzcntl", "bsf"},
@@ -188,6 +195,8 @@ static const target_case_t target_cases[] = {
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, ANVIL_OP_CTPOP, 64, "mulld", "popcnt"},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, ANVIL_OP_CTTZ, 32, "cntlzw", "cnttz"},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5P, ANVIL_OP_CTPOP, 64, "popcntb", NULL},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5P, ANVIL_OP_CTPOP, 32, ", 26\n", "popcntw"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5P, ANVIL_OP_CTPOP, 64, ", 57\n", "popcntd"},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, ANVIL_OP_CTPOP, 32, "popcntw", "popcntb"},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, ANVIL_OP_CTPOP, 64, "popcntd", NULL},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, ANVIL_OP_CTTZ, 64, "cnttzd", NULL},
@@ -270,6 +279,8 @@ static const access_case_t access_cases[] = {
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, 64, 0, true, false, false, "rlwimi", "ldbrx"},
     {ANVIL_ARCH_ZARCH, 0, 32, 1, true, false, false, "LRV ", "LRVR"},
     {ANVIL_ARCH_ZARCH, 0, 64, 0, false, false, false, "STRVG", "LRVGR"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 32, 1100, true, false, false, "LRV ", "LRVR"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 64, 600, false, false, false, "STRVG", "LRVGR"},
 };
 
 /* u f(u *p) { return bswap(p[i]); } or void f(u *p, u v) { p[i] = bswap(v); },
@@ -536,6 +547,465 @@ static void loop_case(anvil_arch_t arch, anvil_cpu_model_t cpu, unsigned bits, a
     anvil_ctx_destroy(ctx);
 }
 
+/* What the models claim, against the vendors' documentation: the K7
+ * before the Athlon XP has no SSE, the first K8 revisions no SSE3, family
+ * 10h no SSSE3 or SSE4.1/4.2 (SSE4a and ABM), Bulldozer FMA4 but not FMA3
+ * (Piledriver added FMA3 and BMI1). */
+typedef struct {
+    anvil_arch_t arch;
+    const char *name;
+    anvil_cpu_features_t has;
+    anvil_cpu_features_t lacks;
+} model_case_t;
+
+static const model_case_t model_cases[] = {
+    {ANVIL_ARCH_X86, "athlon", ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_MMX, ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2},
+    {ANVIL_ARCH_X86, "athlon-xp", ANVIL_FEATURE_X86_SSE, ANVIL_FEATURE_X86_SSE2},
+    {ANVIL_ARCH_X86_64, "k8", ANVIL_FEATURE_X86_SSE2, ANVIL_FEATURE_X86_SSE3},
+    {ANVIL_ARCH_X86_64, "k8-sse3", ANVIL_FEATURE_X86_SSE3, ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_POPCNT},
+    {ANVIL_ARCH_X86_64, "k10", ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_LZCNT,
+     ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 | ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_BMI1},
+    {ANVIL_ARCH_X86_64, "bulldozer", ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_LZCNT,
+     ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 | ANVIL_FEATURE_X86_MOVBE | ANVIL_FEATURE_X86_AVX2},
+    {ANVIL_ARCH_X86_64, "piledriver", ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 | ANVIL_FEATURE_X86_LZCNT,
+     ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_MOVBE | ANVIL_FEATURE_X86_AVX2},
+};
+
+static anvil_ctx_t *model_ctx(anvil_arch_t arch, const char *name)
+{
+    anvil_cpu_model_t cpu;
+    if (!anvil_cpu_model_lookup(arch, name, &cpu))
+        return NULL;
+    return target_ctx(arch, cpu);
+}
+
+static void model_case(const model_case_t *model)
+{
+    anvil_ctx_t *ctx = model_ctx(model->arch, model->name);
+    bool valid = ctx != NULL;
+    for (unsigned bit = 0; valid && bit < 64; bit++) {
+        anvil_cpu_features_t feature = UINT64_C(1) << bit;
+        if (((model->has | model->lacks) & feature) && anvil_ctx_has_feature(ctx, feature) != ((model->has & feature) != 0))
+            valid = false;
+    }
+    if (!valid)
+        fprintf(stderr, "model: %s\n", model->name);
+    check(valid, "CPU model features");
+    anvil_ctx_destroy(ctx);
+}
+
+typedef enum {
+    EMITS_FLOAT_ADD,  /* float f(float a, float b) { return a + b; } */
+    EMITS_VECTOR_MUL, /* void f(<4 x u32> *p) { *p = *p * *p; } (SSE4.1 pmulld) */
+    EMITS_FMA,        /* double f(double a, double b, double c) { return fma(a, b, c); } (FMA3) */
+} emits_t;
+
+typedef struct {
+    anvil_arch_t arch;
+    const char *name;
+    emits_t shape;
+    const char *expect; /* NULL: the model has no price for it */
+    const char *reject;
+} model_code_case_t;
+
+/* No instruction of a feature the model lacks is emitted: the code of
+ * an operation the model has, and no price (so no vectorizer or front end
+ * forms it) for one it lacks. */
+static const model_code_case_t model_code_cases[] = {
+    {ANVIL_ARCH_X86, "athlon", EMITS_FLOAT_ADD, "fadd", "xmm"},
+    {ANVIL_ARCH_X86_64, "k10", EMITS_VECTOR_MUL, NULL, NULL},
+    {ANVIL_ARCH_X86_64, "bulldozer", EMITS_VECTOR_MUL, "pmulld", NULL},
+    {ANVIL_ARCH_X86_64, "bulldozer", EMITS_FMA, NULL, NULL},
+    {ANVIL_ARCH_X86_64, "piledriver", EMITS_FMA, "vfmadd", NULL},
+    {ANVIL_ARCH_X86_64, "k8", EMITS_FMA, NULL, NULL},
+};
+
+static void model_code_case(const model_code_case_t *target)
+{
+    anvil_ctx_t *ctx = model_ctx(target->arch, target->name);
+    anvil_module_t *module = ctx ? anvil_module_create(ctx, "model") : NULL;
+    bool valid = module != NULL;
+    char *assembly = NULL;
+    size_t length = 0;
+    if (valid) {
+        anvil_type_t *f32 = anvil_type_f32(ctx), *f64 = anvil_type_f64(ctx);
+        anvil_type_t *lanes = anvil_type_vector(ctx, anvil_type_u32(ctx), 4), *pointer = anvil_type_ptr(ctx, lanes);
+        anvil_type_t *floats[] = {f32, f32}, *doubles[] = {f64, f64, f64};
+        bool priced = target->shape == EMITS_FLOAT_ADD ||
+                      (target->shape == EMITS_FMA ? anvil_vector_shape_cost(ctx, ANVIL_OP_FMA, f64, ANVIL_VECTOR_SHAPE_SCALAR)
+                                                  : anvil_vector_operation_cost(ctx, ANVIL_OP_MUL, lanes)) != 0;
+        valid = priced == (target->expect != NULL);
+        anvil_type_t *type = target->shape == EMITS_FLOAT_ADD ? anvil_type_func(ctx, f32, floats, 2, false)
+                             : target->shape == EMITS_FMA     ? anvil_type_func(ctx, f64, doubles, 3, false)
+                                                              : anvil_type_func(ctx, anvil_type_void(ctx), &pointer, 1, false);
+        anvil_func_t *func = anvil_func_create(module, "f", type, ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        if (target->shape == EMITS_FLOAT_ADD) {
+            anvil_build_ret(ctx, anvil_build_fadd(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "sum"));
+        } else if (target->shape == EMITS_FMA) {
+            anvil_build_ret(ctx, anvil_build_fma(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), anvil_func_get_param(func, 2), "fused"));
+        } else {
+            anvil_value_t *loaded = anvil_build_load(ctx, lanes, anvil_func_get_param(func, 0), "lanes");
+            anvil_build_store(ctx, anvil_build_mul(ctx, loaded, loaded, "squares"), anvil_func_get_param(func, 0));
+            anvil_build_ret_void(ctx);
+        }
+        if (valid && priced)
+            valid = anvil_func_verify(func, NULL, 0) && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK &&
+                    assembly_matches(assembly, target->expect, target->reject);
+    }
+    if (!valid)
+        fprintf(stderr, "model code: %s shape=%d expect=%s reject=%s\n%s\n", target->name, (int)target->shape, target->expect ? target->expect : "-",
+                target->reject ? target->reject : "-", assembly ? assembly : "");
+    check(valid, "CPU model code");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* Where a count's operand is known nonzero (operand_nonzero, set by
+ * anvil_opt_prepare_codegen), and where it is not. */
+typedef enum {
+    NONZERO_DOMINATED,   /* if (x != 0) return count(x); return 99; */
+    NONZERO_FALSE_EDGE,  /* if (x == 0) return 99; return count(x); */
+    NONZERO_KNOWN_BIT,   /* return count(x | 0x100); */
+    NONZERO_ROTATED,     /* sum = 0; if (x) do { sum += count(x); x &= x - 1; } while (x); return sum; */
+    NONZERO_SELECT,      /* return x != 0 ? count(x) : 7; */
+    NONZERO_SELECT_CAST, /* return (unsigned)(x != 0 ? (signed)count(x) : 7); */
+    NONZERO_GUARDED_PHI, /* if (x) { pre: rest = x; do { sum += count(rest); rest &= rest - 1; } while (rest); } (the guard on pre's edge) */
+    NONZERO_UNTESTED,    /* return count(x); */
+    NONZERO_OTHER_TEST,  /* if (x + 1 != 0) return count(x); return 99; */
+    NONZERO_JOINED,      /* if (x != 0) goto join; join: return count(x); */
+    NONZERO_ENTRY_LOOP,  /* entry: c = count(x); if (x != 0) goto entry; return c; (the call enters too) */
+    NONZERO_SELECT_ZERO, /* return x == 0 ? count(x) : 7; */
+    NONZERO_SELECT_ALSO, /* c = count(x); return (x != 0 ? c : 7) + c; */
+    NONZERO_PHI_OPEN,    /* rest = x; do { sum += count(rest); rest &= rest - 1; } while (rest); (no guard on entry) */
+} nonzero_shape_t;
+
+typedef struct {
+    anvil_arch_t arch;
+    anvil_cpu_model_t cpu;
+    nonzero_shape_t shape;
+    anvil_op_t op;
+    unsigned bits;
+    const char *expect;
+    const char *reject;
+} nonzero_case_t;
+
+static const nonzero_case_t nonzero_cases[] = {
+    {ANVIL_ARCH_X86_64, 0, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 64, "bsfq", "cmov"},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_FALSE_EDGE, ANVIL_OP_CTLZ, 32, "bsrl", "cmov"},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_KNOWN_BIT, ANVIL_OP_CTTZ, 32, "bsfl", "cmov"},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_ROTATED, ANVIL_OP_CTTZ, 64, "bsfq", "cmov"},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_SELECT, ANVIL_OP_CTTZ, 32, "bsfl", "$32"},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_UNTESTED, ANVIL_OP_CTTZ, 64, "cmoveq", NULL},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_OTHER_TEST, ANVIL_OP_CTTZ, 64, "cmoveq", NULL},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_JOINED, ANVIL_OP_CTLZ, 64, "cmoveq", NULL},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_SELECT_CAST, ANVIL_OP_CTTZ, 32, "bsfl", "$32"},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_GUARDED_PHI, ANVIL_OP_CTLZ, 64, "bsrq", "cmov"},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_ENTRY_LOOP, ANVIL_OP_CTTZ, 64, "cmoveq", NULL},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_SELECT_ZERO, ANVIL_OP_CTTZ, 64, "cmoveq", NULL},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_SELECT_ALSO, ANVIL_OP_CTLZ, 64, "cmoveq", NULL},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_PHI_OPEN, ANVIL_OP_CTTZ, 64, "cmoveq", NULL},
+    {ANVIL_ARCH_X86_64, 0, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 16, "bsfl", "cmov"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 32, "bsfl", "cmovel"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, NONZERO_DOMINATED, ANVIL_OP_CTLZ, 32, "bsrl", "jnz 1f"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 64, "cmovne", "$32, %ecx"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, NONZERO_ROTATED, ANVIL_OP_CTLZ, 64, "cmovne", "$63, %ecx"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, NONZERO_UNTESTED, ANVIL_OP_CTTZ, 64, "$32, %ecx", NULL},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 64, "bsfl", NULL},
+    {ANVIL_ARCH_ARM64, 0, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 64, "rbit x", NULL},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 32, "neg", "addi"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, NONZERO_UNTESTED, ANVIL_OP_CTTZ, 32, "cntlzw", "neg"},
+    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 64, "neg", NULL},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 64, "cnttzd", NULL},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 64, "LCGR", NULL},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, NONZERO_UNTESTED, ANVIL_OP_CTTZ, 64, "FLOGR", "LCGR"},
+    {ANVIL_ARCH_S390, 0, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 64, " MR ", NULL},
+};
+
+static anvil_instr_t *find_op(anvil_func_t *func, anvil_op_t op)
+{
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (instr->op == op)
+                return instr;
+        }
+    }
+    return NULL;
+}
+
+static anvil_func_t *build_nonzero(anvil_ctx_t *ctx, anvil_module_t *module, nonzero_shape_t shape, anvil_op_t op, unsigned bits)
+{
+    anvil_type_t *type = unsigned_type(ctx, bits);
+    anvil_func_t *func = unary_function(ctx, module, type, type);
+    anvil_value_t *x = anvil_func_get_param(func, 0), *zero = unsigned_constant(ctx, bits, 0), *other = unsigned_constant(ctx, bits, 99);
+    bool single = shape == NONZERO_KNOWN_BIT || shape == NONZERO_SELECT || shape == NONZERO_UNTESTED || shape == NONZERO_SELECT_ZERO ||
+                  shape == NONZERO_SELECT_ALSO || shape == NONZERO_SELECT_CAST;
+    anvil_block_t *entry = func->entry, *then = single ? NULL : anvil_block_create(func, "then");
+    anvil_block_t *otherwise = single || shape == NONZERO_ENTRY_LOOP ? NULL : anvil_block_create(func, "otherwise");
+    switch (shape) {
+    case NONZERO_DOMINATED:
+    case NONZERO_OTHER_TEST: {
+        anvil_value_t *tested = shape == NONZERO_DOMINATED ? x : anvil_build_add(ctx, x, unsigned_constant(ctx, bits, 1), "next");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, tested, zero, "set"), then, otherwise);
+        break;
+    }
+    case NONZERO_FALSE_EDGE:
+        anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, x, zero, "empty"), otherwise, then);
+        break;
+    case NONZERO_JOINED:
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, x, zero, "set"), otherwise, then);
+        anvil_set_insert_point(ctx, otherwise);
+        anvil_build_br(ctx, then);
+        anvil_set_insert_point(ctx, then);
+        anvil_build_ret(ctx, build_bit(ctx, op, x));
+        return func;
+    case NONZERO_ROTATED: {
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, x, zero, "set"), then, otherwise);
+        anvil_set_insert_point(ctx, then);
+        anvil_value_t *rest = anvil_build_phi(ctx, type, "rest"), *sum = anvil_build_phi(ctx, type, "sum");
+        anvil_value_t *total = anvil_build_add(ctx, sum, build_bit(ctx, op, rest), "total");
+        anvil_value_t *next = anvil_build_and(ctx, rest, anvil_build_sub(ctx, rest, unsigned_constant(ctx, bits, 1), "below"), "next");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, next, zero, "more"), then, otherwise);
+        anvil_phi_add_incoming(rest, x, entry);
+        anvil_phi_add_incoming(rest, next, then);
+        anvil_phi_add_incoming(sum, zero, entry);
+        anvil_phi_add_incoming(sum, total, then);
+        anvil_set_insert_point(ctx, otherwise);
+        anvil_value_t *result = anvil_build_phi(ctx, type, "result");
+        anvil_phi_add_incoming(result, zero, entry);
+        anvil_phi_add_incoming(result, total, then);
+        anvil_build_ret(ctx, result);
+        return func;
+    }
+    case NONZERO_KNOWN_BIT:
+        anvil_build_ret(ctx, build_bit(ctx, op, anvil_build_or(ctx, x, unsigned_constant(ctx, bits, 0x10), "marked")));
+        return func;
+    case NONZERO_SELECT:
+        anvil_build_ret(ctx, anvil_build_select(ctx, anvil_build_cmp_ne(ctx, x, zero, "set"), build_bit(ctx, op, x), unsigned_constant(ctx, bits, 7),
+                                                "chosen"));
+        return func;
+    case NONZERO_UNTESTED:
+        anvil_build_ret(ctx, build_bit(ctx, op, x));
+        return func;
+    case NONZERO_ENTRY_LOOP: {
+        anvil_value_t *count = build_bit(ctx, op, x);
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, x, zero, "set"), entry, then);
+        anvil_set_insert_point(ctx, then);
+        anvil_build_ret(ctx, count);
+        return func;
+    }
+    case NONZERO_SELECT_CAST: {
+        anvil_type_t *signed_type = bits == 64 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+        anvil_value_t *count = anvil_build_bitcast(ctx, build_bit(ctx, op, x), signed_type, "signed");
+        anvil_value_t *seven = bits == 64 ? anvil_const_i64(ctx, 7) : anvil_const_i32(ctx, 7);
+        anvil_value_t *chosen = anvil_build_select(ctx, anvil_build_cmp_ne(ctx, x, zero, "set"), count, seven, "chosen");
+        anvil_build_ret(ctx, anvil_build_bitcast(ctx, chosen, type, "result"));
+        return func;
+    }
+    case NONZERO_GUARDED_PHI: {
+        anvil_block_t *pre = anvil_block_create(func, "pre");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, x, zero, "set"), pre, otherwise);
+        anvil_set_insert_point(ctx, pre);
+        anvil_build_br(ctx, then);
+        anvil_set_insert_point(ctx, then);
+        anvil_value_t *rest = anvil_build_phi(ctx, type, "rest"), *sum = anvil_build_phi(ctx, type, "sum");
+        anvil_value_t *total = anvil_build_add(ctx, sum, build_bit(ctx, op, rest), "total");
+        anvil_value_t *next = anvil_build_and(ctx, rest, anvil_build_sub(ctx, rest, unsigned_constant(ctx, bits, 1), "below"), "next");
+        anvil_block_t *done = anvil_block_create(func, "done");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, next, zero, "more"), then, done);
+        anvil_phi_add_incoming(rest, x, pre);
+        anvil_phi_add_incoming(rest, next, then);
+        anvil_phi_add_incoming(sum, zero, pre);
+        anvil_phi_add_incoming(sum, total, then);
+        anvil_set_insert_point(ctx, done);
+        anvil_build_ret(ctx, total);
+        anvil_set_insert_point(ctx, otherwise);
+        anvil_build_ret(ctx, other);
+        return func;
+    }
+    case NONZERO_SELECT_ZERO:
+        anvil_build_ret(ctx, anvil_build_select(ctx, anvil_build_cmp_eq(ctx, x, zero, "empty"), build_bit(ctx, op, x), unsigned_constant(ctx, bits, 7),
+                                                "chosen"));
+        return func;
+    case NONZERO_SELECT_ALSO: {
+        anvil_value_t *count = build_bit(ctx, op, x);
+        anvil_value_t *chosen = anvil_build_select(ctx, anvil_build_cmp_ne(ctx, x, zero, "set"), count, unsigned_constant(ctx, bits, 7), "chosen");
+        anvil_build_ret(ctx, anvil_build_add(ctx, chosen, count, "both"));
+        return func;
+    }
+    case NONZERO_PHI_OPEN: {
+        anvil_build_br(ctx, then);
+        anvil_set_insert_point(ctx, then);
+        anvil_value_t *rest = anvil_build_phi(ctx, type, "rest"), *sum = anvil_build_phi(ctx, type, "sum");
+        anvil_value_t *total = anvil_build_add(ctx, sum, build_bit(ctx, op, rest), "total");
+        anvil_value_t *next = anvil_build_and(ctx, rest, anvil_build_sub(ctx, rest, unsigned_constant(ctx, bits, 1), "below"), "next");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, next, zero, "more"), then, otherwise);
+        anvil_phi_add_incoming(rest, x, entry);
+        anvil_phi_add_incoming(rest, next, then);
+        anvil_phi_add_incoming(sum, zero, entry);
+        anvil_phi_add_incoming(sum, total, then);
+        anvil_set_insert_point(ctx, otherwise);
+        anvil_build_ret(ctx, total);
+        return func;
+    }
+    }
+    anvil_set_insert_point(ctx, then);
+    anvil_build_ret(ctx, build_bit(ctx, op, x));
+    anvil_set_insert_point(ctx, otherwise);
+    anvil_build_ret(ctx, other);
+    return func;
+}
+
+static void nonzero_case(const nonzero_case_t *target)
+{
+    anvil_ctx_t *ctx = target_ctx(target->arch, target->cpu);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+    anvil_module_t *module = anvil_module_create(ctx, "nonzero");
+    anvil_func_t *func = build_nonzero(ctx, module, target->shape, target->op, target->bits);
+    bool nonzero = target->shape < NONZERO_UNTESTED;
+    bool valid = anvil_func_verify(func, NULL, 0) && anvil_opt_prepare_codegen(module);
+    anvil_instr_t *count = find_op(func, target->op);
+    valid &= count && count->operand_nonzero == nonzero;
+    char *assembly = NULL;
+    size_t length = 0;
+    anvil_error_t status = valid ? anvil_module_codegen(module, &assembly, &length) : ANVIL_ERR_INVALID_ARG;
+    valid = valid && status == ANVIL_OK && assembly_matches(assembly, target->expect, target->reject);
+    if (!valid)
+        fprintf(stderr, "nonzero: arch=%d cpu=%d shape=%d op=%d bits=%u expect=%s reject=%s\n%s\n", (int)target->arch, (int)target->cpu,
+                (int)target->shape, (int)target->op, target->bits, target->expect, target->reject ? target->reject : "-", assembly ? assembly : "");
+    check(valid, "count of a nonzero operand");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* Code generation without its preparation (O0) keeps no mark an earlier
+ * preparation set. */
+static void stale_nonzero_case(void)
+{
+    anvil_ctx_t *ctx = target_ctx(ANVIL_ARCH_X86_64, 0);
+    anvil_module_t *module = anvil_module_create(ctx, "stale");
+    anvil_func_t *func = build_nonzero(ctx, module, NONZERO_DOMINATED, ANVIL_OP_CTTZ, 64);
+    bool valid = anvil_opt_prepare_codegen(module) && find_op(func, ANVIL_OP_CTTZ)->operand_nonzero;
+    char *assembly = NULL;
+    size_t length = 0;
+    valid = valid && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly_matches(assembly, "cmoveq", NULL) &&
+            !find_op(func, ANVIL_OP_CTTZ)->operand_nonzero;
+    check(valid, "code generation at O0 clears the nonzero marks");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* Only a leading or trailing count can drop its zero case. */
+static void no_zero_case_setter(void)
+{
+    anvil_mir_func_t *func = anvil_mir_func_create("counts");
+    anvil_mir_vreg_t value = anvil_mir_add_vreg_typed(func, ANVIL_MIR_REG_GPR, 64, false);
+    anvil_mir_vreg_t population = anvil_mir_add_vreg_typed(func, ANVIL_MIR_REG_GPR, 64, false);
+    anvil_mir_vreg_t trailing = anvil_mir_add_vreg_typed(func, ANVIL_MIR_REG_GPR, 64, false);
+    anvil_mir_add_instr_imm(func, ANVIL_MIR_OP_MOV, value, 12);
+    anvil_mir_add_scalar(func, ANVIL_OP_CTPOP, population, &value, 1, 64);
+    anvil_mir_add_scalar(func, ANVIL_OP_CTTZ, trailing, &value, 1, 64);
+    anvil_mir_vreg_t kept[] = {population, trailing};
+    anvil_mir_add_instr(func, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 2);
+    anvil_mir_add_instr(func, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    check(!anvil_mir_set_instr_no_zero_case(func, 0, true), "a constant has no zero case to drop");
+    check(!anvil_mir_set_instr_no_zero_case(func, 1, true), "a population count has no zero case to drop");
+    check(anvil_mir_set_instr_no_zero_case(func, 2, true), "a trailing count drops its zero case");
+    anvil_mir_instr_info_t info;
+    check(anvil_mir_get_instr_info(func, 2, &info) && info.no_zero_case, "the count reports no zero case");
+    char error[256] = {0};
+    check(anvil_mir_verify(func, error, sizeof(error)), error);
+    anvil_mir_func_destroy(func);
+}
+
+/* Whether a line of `assembly` moves a register to itself: `mnemonic`, then
+ * one operand twice ("movl %r8d, %r8d", "mov w9, w9"). */
+static bool moves_to_itself(const char *assembly, const char *mnemonic)
+{
+    size_t length = strlen(mnemonic);
+    for (const char *line = assembly; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+        while (*line == '\t' || *line == ' ')
+            line++;
+        if (strncmp(line, mnemonic, length) != 0)
+            continue;
+        const char *source = line + length, *comma = strchr(source, ',');
+        const char *end = strchr(source, '\n');
+        if (!comma || (end && comma > end))
+            continue;
+        size_t source_length = (size_t)(comma - source);
+        const char *target = comma + 2;
+        size_t target_length = end ? (size_t)(end - target) : strlen(target);
+        if (source_length == target_length && strncmp(source, target, source_length) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* A 32-bit count or byte swap clears the upper half of its register: its
+ * zero extension to 64 bits in the same register prints nothing. */
+static void zero_extended_count(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_op_t op, const char *expect, const char *move)
+{
+    anvil_ctx_t *ctx = target_ctx(arch, cpu);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+    anvil_module_t *module = anvil_module_create(ctx, "extend");
+    anvil_type_t *u64 = anvil_type_u64(ctx), *params[] = {anvil_type_u32(ctx), anvil_type_ptr(ctx, u64)};
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_store(ctx, anvil_build_zext(ctx, build_bit(ctx, op, anvil_func_get_param(func, 0)), u64, "wide"), anvil_func_get_param(func, 1));
+    anvil_build_ret_void(ctx);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly_matches(assembly, expect, NULL) &&
+                 !moves_to_itself(assembly, move);
+    if (!valid)
+        fprintf(stderr, "zero-extended count: arch=%d op=%d\n%s\n", (int)arch, (int)op, assembly ? assembly : "");
+    check(valid, "a 32-bit count needs no zero extension");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* Code generation of counts, byte swaps and reversed accesses on every
+ * target with each context allocation failing in turn: an error or the
+ * code, never a crash or unverifiable IR. */
+static void codegen_allocation_failures(anvil_arch_t arch, anvil_cpu_model_t cpu)
+{
+    bool completed = false;
+    for (size_t allowance = 0; allowance < 4000 && !completed; allowance++) {
+        anvil_ctx_t *ctx = target_ctx(arch, cpu);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "failure");
+        anvil_type_t *u64 = anvil_type_u64(ctx), *pointer = anvil_type_ptr(ctx, u64);
+        anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, u64, &pointer, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *p = anvil_func_get_param(func, 0);
+        anvil_value_t *loaded = anvil_build_bswap(ctx, anvil_build_load(ctx, u64, p, "loaded"), "swapped");
+        anvil_value_t *counts = anvil_build_add(ctx, anvil_build_cttz(ctx, anvil_build_or(ctx, loaded, anvil_const_u64(ctx, 1), "odd"), "trailing"),
+                                                anvil_build_ctpop(ctx, loaded, "population"), "counts");
+        anvil_build_store(ctx, anvil_build_bswap(ctx, counts, "stored"), p);
+        anvil_build_ret(ctx, anvil_build_ctlz(ctx, counts, "leading"));
+        anvil_test_fail_alloc_after(ctx, allowance);
+        char *assembly = NULL;
+        size_t length = 0;
+        anvil_error_t status = anvil_module_codegen(module, &assembly, &length);
+        anvil_test_disable_alloc_fail(ctx);
+        anvil_ctx_clear_error(ctx);
+        char error[256] = {0};
+        bool valid = anvil_func_verify(func, error, sizeof(error)) && (status != ANVIL_OK || assembly);
+        completed = status == ANVIL_OK;
+        if (!valid)
+            fprintf(stderr, "codegen allocation failure: arch=%d allowance=%zu status=%d error=%s\n", (int)arch, allowance, (int)status, error);
+        check(valid, "code generation after an allocation failure");
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    check(completed, "code generation allocation failure run completed");
+}
+
 /* Every allocation failing in turn leaves verifiable IR. */
 static void allocation_failures(void)
 {
@@ -621,6 +1091,29 @@ int main(void)
     loop_case(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 64, ANVIL_OP_AND, 1, ANVIL_OP_CTPOP, false);
 
     allocation_failures();
+    no_zero_case_setter();
+    stale_nonzero_case();
+    zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTTZ, "tzcntl", "movl ");
+    zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTPOP, "popcntl", "movl ");
+    zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC, ANVIL_OP_BSWAP, "bswapl", "movl ");
+    zero_extended_count(ANVIL_ARCH_ARM64, 0, ANVIL_OP_BSWAP, "rev w", "mov ");
+    zero_extended_count(ANVIL_ARCH_ARM64, 0, ANVIL_OP_CTLZ, "clz w", "mov ");
+    zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC, ANVIL_OP_CTTZ, "bsfl", "movl %e");
+    codegen_allocation_failures(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL);
+    codegen_allocation_failures(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC);
+    codegen_allocation_failures(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4);
+    codegen_allocation_failures(ANVIL_ARCH_ARM64, 0);
+    codegen_allocation_failures(ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3);
+    codegen_allocation_failures(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4);
+    codegen_allocation_failures(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9);
+    codegen_allocation_failures(ANVIL_ARCH_S390, 0);
+    codegen_allocation_failures(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900);
+    for (size_t i = 0; i < sizeof(model_cases) / sizeof(model_cases[0]); i++)
+        model_case(&model_cases[i]);
+    for (size_t i = 0; i < sizeof(model_code_cases) / sizeof(model_code_cases[0]); i++)
+        model_code_case(&model_code_cases[i]);
+    for (size_t i = 0; i < sizeof(nonzero_cases) / sizeof(nonzero_cases[0]); i++)
+        nonzero_case(&nonzero_cases[i]);
 
     if (failures) {
         fprintf(stderr, "bit_count_regression: %d failure(s)\n", failures);

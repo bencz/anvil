@@ -2031,8 +2031,8 @@ static bool ppc_emit_bit_operation(ppc_mir_emit_t *emit, const anvil_vector_isa_
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", isa->mnemonic, d, a);
         for (int shift = 8; shift < info->imm; shift *= 2)
             anvil_strbuf_appendf(&emit->code, "\t%s %%r0, %s, %d\n\tadd %s, %s, %%r0\n", wide ? "srdi" : "srwi", d, shift, d, d);
-        /* The count needs log2(width) + 1 bits. */
-        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %d\n", wide ? "clrldi" : "clrlwi", d, d, wide ? 57 : 26);
+        /* The count needs the bits of the width itself: clear those above. */
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %d\n", wide ? "clrldi" : "clrlwi", d, d, (int)(info->imm - anvil_bit_length((uint64_t)info->imm)));
         return true;
     }
     if (info->ir_op == ANVIL_OP_BSWAP && !(isa->features & ANVIL_FEATURE_PPC_ISA310)) {

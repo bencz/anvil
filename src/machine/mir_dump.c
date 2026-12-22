@@ -149,6 +149,8 @@ void anvil_mir_dump_func(FILE *out, const anvil_mir_func_t *func)
                 fprintf(out, " scale %u", (unsigned)instr->index_scale);
             if (instr->byte_reversed)
                 fprintf(out, " reversed");
+            if (instr->no_zero_case)
+                fprintf(out, " no_zero_case");
             if (instr->symbol)
                 fprintf(out, " @%s", instr->symbol);
             if (instr->spill_slot >= 0)

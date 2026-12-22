@@ -95,6 +95,9 @@ struct anvil_ir_lower {
     anvil_lower_map_t reversed;
 };
 
+/* The bytes of each word of a pair. */
+enum { ANVIL_IR_PAIR_WORD_BYTES = 4 };
+
 /* Whether values of `type` travel as a word pair. */
 bool anvil_ir_is_pair(const anvil_ir_lower_t *lower, anvil_type_t *type);
 /* A pair-type value's pair where the code being emitted reads it (a
@@ -130,6 +133,11 @@ bool anvil_ir_add_access(anvil_ir_lower_t *lower, anvil_mir_opcode_t op, anvil_m
 /* SELECT: per word, the target's MIR SELECT in the classes it selects in
  * a register, a branch to copies in either arm otherwise. */
 bool anvil_ir_lower_select(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
+/* defs[w] = cond ? then_regs[w] : else_regs[w] for `words` words, by the
+ * target's MIR SELECT, or by branching (lowering then continues in a new
+ * block of IR block `parent`). */
+bool anvil_ir_select_words(anvil_ir_lower_t *lower, const anvil_block_t *parent, anvil_mir_vreg_t cond, const anvil_mir_vreg_t *then_regs,
+                           const anvil_mir_vreg_t *else_regs, const anvil_mir_vreg_t *defs, size_t words);
 /* Whether `instr` is an operation, conversion, load or store on word
  * pairs, which anvil_ir_lower_pair_instr lowers through the 64-bit
  * legalizer (wide_mir.h), loads and stores word by word in the target's

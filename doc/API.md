@@ -667,14 +667,19 @@ ANVIL defines; every model also has i486, CX8, CMOV, MMX, SSE and SSE2.
 | `sapphirerapids`, `emeraldrapids` | `_SAPPHIRERAPIDS`, `_EMERALDRAPIDS` | icelake + AVX-512 BF16, FP16, AVX-VNNI |
 | `graniterapids` | `ANVIL_CPU_X86_64_GRANITERAPIDS` | sapphirerapids + AVX10.1 (as GCC and Intel list it; clang 23 does not set the bit) |
 | `diamondrapids` | `ANVIL_CPU_X86_64_DIAMONDRAPIDS` | graniterapids + AVX10.2, AVX-IFMA, AVX-VNNI-INT8, CMPCCXADD, APX |
-| `k8`, `k10`, `bulldozer` | `_K8`, `_K10`, `_BULLDOZER` | AMD families 0Fh, 10h, 15h |
+| `k8` | `ANVIL_CPU_X86_64_K8` | SSE2 (the first K8 revisions) |
+| `k8-sse3` | `ANVIL_CPU_X86_64_K8_SSE3` | k8 + SSE3, CX16 (revision E and later) |
+| `k10` (alias `amdfam10`) | `ANVIL_CPU_X86_64_K10` | k8-sse3 + SSE4a, POPCNT, LZCNT (family 10h: no SSSE3 or SSE4.1/4.2) |
+| `bulldozer` (`bdver1`) | `ANVIL_CPU_X86_64_BULLDOZER` | k10 + SSSE3, SSE4.1, SSE4.2, AVX, AES, PCLMUL (FMA4 only: no FMA3; no MOVBE) |
+| `piledriver` (`bdver2`) | `ANVIL_CPU_X86_64_PILEDRIVER` | bulldozer + FMA, BMI1, F16C (no MOVBE or BMI2) |
 | `zen` (alias `znver1`), `zen2` (`znver2`) | `_ZEN`, `_ZEN2` | skylake + SHA, SSE4a |
 | `zen3` (`znver3`) | `ANVIL_CPU_X86_64_ZEN3` | zen + VAES, VPCLMULQDQ |
 | `zen4` (`znver4`) | `ANVIL_CPU_X86_64_ZEN4` | zen3 + GFNI, AVX-512 F, CD, BW, DQ, VL, VNNI, BF16, VBMI, VBMI2, BITALG, VPOPCNTDQ, IFMA (no FP16) |
 | `zen5` (`znver5`) | `ANVIL_CPU_X86_64_ZEN5` | zen4 + AVX-VNNI |
 
 The i386 models are `i386`, `i486`, `pentium`, `pentium-mmx`, `pentium-pro`,
-`pentium2`, `pentium3`, `pentium4`, `k6` and `athlon`.
+`pentium2`, `pentium3`, `pentium4`, `k6`, `athlon` (the K7 before the
+Athlon XP: CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 
 ### CPU Feature Flags
 

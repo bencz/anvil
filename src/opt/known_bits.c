@@ -5,29 +5,24 @@
 
 #include <stdlib.h>
 
-typedef struct {
-    uint64_t zero;
-    uint64_t one;
-} known_bits_t;
-
-static known_bits_t constant_bits(uint64_t value, unsigned width)
+static anvil_known_bits_t constant_bits(uint64_t value, unsigned width)
 {
     uint64_t mask = anvil_opt_width_mask(width);
-    return (known_bits_t){ .zero = ~value & mask, .one = value & mask };
+    return (anvil_known_bits_t){ .zero = ~value & mask, .one = value & mask };
 }
 
-static known_bits_t operand_bits(const anvil_def_use_t *uses, const known_bits_t *facts, const anvil_value_t *value)
+static anvil_known_bits_t operand_bits(const anvil_def_use_t *uses, const anvil_known_bits_t *facts, const anvil_value_t *value)
 {
     if (!anvil_type_is_integer(value->type))
-        return (known_bits_t){ 0 };
+        return (anvil_known_bits_t){ 0 };
     if (value->kind == ANVIL_VAL_CONST_INT)
         return constant_bits(value->data.u, anvil_type_bit_width(value->type));
 
     size_t definition = anvil_def_use_definition(uses, value);
-    return definition == SIZE_MAX ? (known_bits_t){ 0 } : facts[definition];
+    return definition == SIZE_MAX ? (anvil_known_bits_t){ 0 } : facts[definition];
 }
 
-static unsigned possible_bit(known_bits_t bits, uint64_t bit)
+static unsigned possible_bit(anvil_known_bits_t bits, uint64_t bit)
 {
     if (bits.zero & bit)
         return 1;
@@ -37,12 +32,12 @@ static unsigned possible_bit(known_bits_t bits, uint64_t bit)
     return 3;
 }
 
-static known_bits_t add_bits(known_bits_t left, known_bits_t right, unsigned width, bool subtract)
+static anvil_known_bits_t add_bits(anvil_known_bits_t left, anvil_known_bits_t right, unsigned width, bool subtract)
 {
-    known_bits_t result = { 0 };
+    anvil_known_bits_t result = { 0 };
     unsigned carry = subtract ? 2 : 1;
     if (subtract)
-        right = (known_bits_t){ .zero = right.one, .one = right.zero };
+        right = (anvil_known_bits_t){ .zero = right.one, .one = right.zero };
 
     for (unsigned position = 0; position < width; position++)
     {
@@ -78,15 +73,15 @@ static known_bits_t add_bits(known_bits_t left, known_bits_t right, unsigned wid
     return result;
 }
 
-static known_bits_t compare_bits(anvil_op_t op, known_bits_t left, known_bits_t right, unsigned width, bool identical)
+static anvil_known_bits_t compare_bits(anvil_op_t op, anvil_known_bits_t left, anvil_known_bits_t right, unsigned width, bool identical)
 {
     if (op == ANVIL_OP_CMP_LT || op == ANVIL_OP_CMP_LE || op == ANVIL_OP_CMP_GT || op == ANVIL_OP_CMP_GE)
     {
         /* Flipping the sign bit maps signed order to unsigned order, including
          * ranges that contain both signs, without host signed overflow. */
         uint64_t sign = anvil_opt_sign_bit(width);
-        left = (known_bits_t){ .zero = (left.zero & ~sign) | (left.one & sign), .one = (left.one & ~sign) | (left.zero & sign) };
-        right = (known_bits_t){ .zero = (right.zero & ~sign) | (right.one & sign), .one = (right.one & ~sign) | (right.zero & sign) };
+        left = (anvil_known_bits_t){ .zero = (left.zero & ~sign) | (left.one & sign), .one = (left.one & ~sign) | (left.zero & sign) };
+        right = (anvil_known_bits_t){ .zero = (right.zero & ~sign) | (right.one & sign), .one = (right.one & ~sign) | (right.zero & sign) };
         switch (op)
         {
         case ANVIL_OP_CMP_LT:
@@ -121,7 +116,7 @@ static known_bits_t compare_bits(anvil_op_t op, known_bits_t left, known_bits_t 
 
     if (op == ANVIL_OP_CMP_UGT || op == ANVIL_OP_CMP_UGE)
     {
-        known_bits_t swap = left;
+        anvil_known_bits_t swap = left;
         left = right;
         right = swap;
         return compare_bits(op == ANVIL_OP_CMP_UGT ? ANVIL_OP_CMP_ULT : ANVIL_OP_CMP_ULE, left, right, width, identical);
@@ -142,7 +137,7 @@ static known_bits_t compare_bits(anvil_op_t op, known_bits_t left, known_bits_t 
             return constant_bits(false, 1);
     }
 
-    return (known_bits_t){ 0 };
+    return (anvil_known_bits_t){ 0 };
 }
 
 enum { TABLE_ELEMENT_LIMIT = 4096 };
@@ -159,7 +154,7 @@ static bool steps_over(anvil_type_t *type, const anvil_type_t *element)
 /* Narrows `bits` to those every integer of `init` shares (elements an
  * aggregate leaves out are zero, and anvil_const_zero is zero throughout);
  * false for other content or past the budget. */
-static bool initializer_bits(const anvil_value_t *init, uint64_t mask, known_bits_t *bits, size_t *budget)
+static bool initializer_bits(const anvil_value_t *init, uint64_t mask, anvil_known_bits_t *bits, size_t *budget)
 {
     if (init->kind == ANVIL_VAL_CONST_ZERO)
     {
@@ -189,9 +184,9 @@ static bool initializer_bits(const anvil_value_t *init, uint64_t mask, known_bit
  * step over whole elements of the loaded type: whatever the indices (an
  * access in bounds), it reads one element, so the bits every element
  * shares (a table of nibbles reads values below 16). */
-static known_bits_t table_bits(const anvil_instr_t *load, uint64_t mask)
+static anvil_known_bits_t table_bits(const anvil_instr_t *load, uint64_t mask)
 {
-    known_bits_t unknown = { 0 };
+    anvil_known_bits_t unknown = { 0 };
     const anvil_type_t *type = load->result->type;
     const anvil_value_t *pointer = load->operands[0];
     if (load->memory_access.is_volatile)
@@ -203,23 +198,22 @@ static known_bits_t table_bits(const anvil_instr_t *load, uint64_t mask)
         pointer->data.global.linkage == ANVIL_LINK_WEAK || pointer->data.global.linkage == ANVIL_LINK_COMMON ||
         !steps_over(pointer->data.global.init->type, type))
         return unknown;
-    known_bits_t bits = { .zero = mask, .one = mask };
+    anvil_known_bits_t bits = { .zero = mask, .one = mask };
     size_t budget = TABLE_ELEMENT_LIMIT;
     return initializer_bits(pointer->data.global.init, mask, &bits, &budget) ? bits : unknown;
 }
 
 /* The bits of a count that is at most `most`: every bit above its
  * highest one is zero. */
-static known_bits_t count_bits(unsigned most, uint64_t mask)
+static anvil_known_bits_t count_bits(unsigned most, uint64_t mask)
 {
-    unsigned length = 64 - (unsigned)anvil_opt_bit_operation(ANVIL_OP_CTLZ, most, 64);
-    return (known_bits_t){ .zero = mask & ~anvil_opt_width_mask(length), .one = 0 };
+    return (anvil_known_bits_t){ .zero = mask & ~anvil_opt_width_mask(anvil_bit_length(most)), .one = 0 };
 }
 
 /* CTPOP, CTLZ and CTTZ count at most the bits the operand may have set
  * (CTPOP), or the zeros before a known one bit (CTLZ, CTTZ); BSWAP moves
  * each byte's facts with it. */
-static known_bits_t bit_operation_bits(anvil_op_t op, known_bits_t left, unsigned width, uint64_t mask)
+static anvil_known_bits_t bit_operation_bits(anvil_op_t op, anvil_known_bits_t left, unsigned width, uint64_t mask)
 {
     uint64_t maybe = mask & ~left.zero;
     switch (op)
@@ -231,16 +225,16 @@ static known_bits_t bit_operation_bits(anvil_op_t op, known_bits_t left, unsigne
         case ANVIL_OP_CTTZ:
             return count_bits(left.one ? (unsigned)anvil_opt_bit_operation(ANVIL_OP_CTTZ, left.one, width) : width, mask);
         case ANVIL_OP_BSWAP:
-            return (known_bits_t){ .zero = anvil_opt_bit_operation(ANVIL_OP_BSWAP, left.zero, width),
+            return (anvil_known_bits_t){ .zero = anvil_opt_bit_operation(ANVIL_OP_BSWAP, left.zero, width),
                                   .one = anvil_opt_bit_operation(ANVIL_OP_BSWAP, left.one, width) };
         default:
-            return (known_bits_t){ 0 };
+            return (anvil_known_bits_t){ 0 };
     }
 }
 
-static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_t *facts, const anvil_instr_t *instr)
+static anvil_known_bits_t evaluate_bits(const anvil_def_use_t *uses, const anvil_known_bits_t *facts, const anvil_instr_t *instr)
 {
-    known_bits_t unknown = { 0 };
+    anvil_known_bits_t unknown = { 0 };
     if (!instr->result || !anvil_type_is_integer(instr->result->type))
         return unknown;
 
@@ -248,14 +242,14 @@ static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_
     uint64_t mask = anvil_opt_width_mask(width);
     if (instr->op == ANVIL_OP_PHI || instr->op == ANVIL_OP_SELECT)
     {
-        known_bits_t result = { .zero = mask, .one = mask };
+        anvil_known_bits_t result = { .zero = mask, .one = mask };
         size_t first = instr->op == ANVIL_OP_SELECT ? 1 : 0;
         if (instr->num_operands <= first)
             return unknown;
 
         for (size_t operand = first; operand < instr->num_operands; operand++)
         {
-            known_bits_t incoming = operand_bits(uses, facts, instr->operands[operand]);
+            anvil_known_bits_t incoming = operand_bits(uses, facts, instr->operands[operand]);
             result.zero &= incoming.zero;
             result.one &= incoming.one;
         }
@@ -266,21 +260,21 @@ static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_
     if (!instr->num_operands)
         return unknown;
 
-    known_bits_t left = operand_bits(uses, facts, instr->operands[0]);
-    known_bits_t right = instr->num_operands > 1 ? operand_bits(uses, facts, instr->operands[1]) : unknown;
+    anvil_known_bits_t left = operand_bits(uses, facts, instr->operands[0]);
+    anvil_known_bits_t right = instr->num_operands > 1 ? operand_bits(uses, facts, instr->operands[1]) : unknown;
     switch (instr->op)
     {
         case ANVIL_OP_LOAD:
             return table_bits(instr, mask);
         case ANVIL_OP_AND:
-            return (known_bits_t){ .zero = left.zero | right.zero, .one = left.one & right.one };
+            return (anvil_known_bits_t){ .zero = left.zero | right.zero, .one = left.one & right.one };
         case ANVIL_OP_OR:
-            return (known_bits_t){ .zero = left.zero & right.zero, .one = left.one | right.one };
+            return (anvil_known_bits_t){ .zero = left.zero & right.zero, .one = left.one | right.one };
         case ANVIL_OP_XOR:
-            return (known_bits_t){ .zero = (left.zero & right.zero) | (left.one & right.one),
+            return (anvil_known_bits_t){ .zero = (left.zero & right.zero) | (left.one & right.one),
                                   .one = (left.zero & right.one) | (left.one & right.zero) };
         case ANVIL_OP_NOT:
-            return (known_bits_t){ .zero = left.one, .one = left.zero };
+            return (anvil_known_bits_t){ .zero = left.one, .one = left.zero };
         case ANVIL_OP_CTPOP:
         case ANVIL_OP_CTLZ:
         case ANVIL_OP_CTTZ:
@@ -290,7 +284,7 @@ static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_
         case ANVIL_OP_SUB:
             return add_bits(left, right, width, instr->op == ANVIL_OP_SUB);
         case ANVIL_OP_TRUNC:
-            return (known_bits_t){ .zero = left.zero & mask, .one = left.one & mask };
+            return (anvil_known_bits_t){ .zero = left.zero & mask, .one = left.one & mask };
         case ANVIL_OP_BITCAST:
             /* Between integers of one width (signed and unsigned): the same bits. */
             if (anvil_type_is_integer(instr->operands[0]->type) && anvil_type_bit_width(instr->operands[0]->type) == width)
@@ -321,10 +315,10 @@ static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_
             if (!shift)
                 return left;
             if (instr->op == ANVIL_OP_SHL)
-                return (known_bits_t){ .zero = ((left.zero << shift) | anvil_opt_width_mask(shift)) & mask, .one = (left.one << shift) & mask };
+                return (anvil_known_bits_t){ .zero = ((left.zero << shift) | anvil_opt_width_mask(shift)) & mask, .one = (left.one << shift) & mask };
 
             uint64_t upper = mask & ~anvil_opt_width_mask(width - shift);
-            known_bits_t result = { .zero = left.zero >> shift, .one = left.one >> shift };
+            anvil_known_bits_t result = { .zero = left.zero >> shift, .one = left.one >> shift };
             if (instr->op == ANVIL_OP_SHR || (left.zero & anvil_opt_sign_bit(width)))
                 result.zero |= upper;
             else if (left.one & anvil_opt_sign_bit(width))
@@ -366,11 +360,11 @@ static void replace_result(const anvil_def_use_t *uses, size_t index, anvil_valu
  * zero is its operand, and so is an extension of its own truncation when
  * the bits the truncation dropped (and, for sext, its sign bit) are known
  * zero.  The constant is made before anything changes. */
-static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const known_bits_t *facts, size_t index)
+static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const anvil_known_bits_t *facts, size_t index)
 {
     anvil_instr_t *instr = uses->instructions[index];
     unsigned width = anvil_type_bit_width(instr->result->type);
-    known_bits_t left = operand_bits(uses, facts, instr->operands[0]);
+    anvil_known_bits_t left = operand_bits(uses, facts, instr->operands[0]);
     bool sign_zero = (left.zero & anvil_opt_sign_bit(width)) != 0;
     int shift;
     switch (instr->op)
@@ -426,7 +420,7 @@ static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const
                 const anvil_value_t *constant = instr->operands[1 - side];
                 if (constant->kind != ANVIL_VAL_CONST_INT)
                     continue;
-                known_bits_t value = operand_bits(uses, facts, instr->operands[side]);
+                anvil_known_bits_t value = operand_bits(uses, facts, instr->operands[side]);
                 if (~(uint64_t)constant->data.i & mask & ~value.zero)
                     continue;
                 replace_result(uses, index, instr->operands[side]);
@@ -437,6 +431,62 @@ static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const
         default:
             return false;
     }
+}
+
+anvil_known_bits_t anvil_opt_value_known_bits(const anvil_def_use_t *uses, const anvil_known_bits_t *facts, const anvil_value_t *value)
+{
+    return operand_bits(uses, facts, value);
+}
+
+anvil_known_bits_t *anvil_opt_known_bits(anvil_ctx_t *ctx, const anvil_def_use_t *uses)
+{
+    size_t count = uses->count ? uses->count : 1;
+    anvil_known_bits_t *facts = anvil_ctx_calloc(ctx, count, sizeof(*facts));
+    size_t *worklist = anvil_ctx_calloc(ctx, count, sizeof(*worklist));
+    bool *queued = anvil_ctx_calloc(ctx, count, sizeof(*queued));
+    if (!facts || !worklist || !queued)
+    {
+        free(facts);
+        free(worklist);
+        free(queued);
+        return NULL;
+    }
+
+    for (size_t index = 0; index < uses->count; index++)
+    {
+        worklist[index] = index;
+        queued[index] = true;
+    }
+
+    size_t head = 0;
+    size_t tail = 0;
+    size_t pending = uses->count;
+    while (pending)
+    {
+        size_t index = worklist[head];
+        head = (head + 1) % uses->count;
+        pending--;
+        queued[index] = false;
+        anvil_known_bits_t next = evaluate_bits(uses, facts, uses->instructions[index]);
+        if (next.zero == facts[index].zero && next.one == facts[index].one)
+            continue;
+
+        facts[index] = next;
+        for (size_t use = uses->use_offsets[index]; use < uses->use_offsets[index + 1]; use++)
+        {
+            size_t user = uses->users[use];
+            if (!queued[user])
+            {
+                queued[user] = true;
+                worklist[tail] = user;
+                tail = (tail + 1) % uses->count;
+                pending++;
+            }
+        }
+    }
+    free(worklist);
+    free(queued);
+    return facts;
 }
 
 anvil_pass_result_t anvil_pass_known_bits(anvil_func_t *func)
@@ -453,49 +503,11 @@ anvil_pass_result_t anvil_pass_known_bits(anvil_func_t *func)
     if (!anvil_def_use_build(func, &uses))
         return ANVIL_PASS_RUN_ERROR;
 
-    known_bits_t *facts = anvil_ctx_calloc(ctx, uses.count, sizeof(*facts));
-    size_t *worklist = anvil_ctx_calloc(ctx, uses.count, sizeof(*worklist));
-    bool *queued = anvil_ctx_calloc(ctx, uses.count, sizeof(*queued));
-    if (!facts || !worklist || !queued)
+    anvil_known_bits_t *facts = anvil_opt_known_bits(ctx, &uses);
+    if (!facts)
     {
-        free(facts);
-        free(worklist);
-        free(queued);
         anvil_def_use_destroy(&uses);
         return ANVIL_PASS_RUN_ERROR;
-    }
-
-    for (size_t index = 0; index < uses.count; index++)
-    {
-        worklist[index] = index;
-        queued[index] = true;
-    }
-
-    size_t head = 0;
-    size_t tail = 0;
-    size_t pending = uses.count;
-    while (pending)
-    {
-        size_t index = worklist[head];
-        head = (head + 1) % uses.count;
-        pending--;
-        queued[index] = false;
-        known_bits_t next = evaluate_bits(&uses, facts, uses.instructions[index]);
-        if (next.zero == facts[index].zero && next.one == facts[index].one)
-            continue;
-
-        facts[index] = next;
-        for (size_t use = uses.use_offsets[index]; use < uses.use_offsets[index + 1]; use++)
-        {
-            size_t user = uses.users[use];
-            if (!queued[user])
-            {
-                queued[user] = true;
-                worklist[tail] = user;
-                tail = (tail + 1) % uses.count;
-                pending++;
-            }
-        }
     }
 
     /* Values fully known become constants below; rewriting one here could
@@ -539,8 +551,6 @@ anvil_pass_result_t anvil_pass_known_bits(anvil_func_t *func)
     }
 
     free(facts);
-    free(worklist);
-    free(queued);
     anvil_def_use_destroy(&uses);
     if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
         return ANVIL_PASS_RUN_ERROR;

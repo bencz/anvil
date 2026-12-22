@@ -16,12 +16,12 @@ static bool copy(anvil_ir_lower_t *lower, anvil_mir_vreg_t def, anvil_mir_vreg_t
 
 /* Each word picks between `then_regs` and `else_regs` by branching: the
  * arms copy into `defs`, and lowering continues in the join block. */
-static bool select_by_branch(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anvil_mir_vreg_t cond, const anvil_mir_vreg_t *then_regs,
+static bool select_by_branch(anvil_ir_lower_t *lower, const anvil_block_t *parent, anvil_mir_vreg_t cond, const anvil_mir_vreg_t *then_regs,
                              const anvil_mir_vreg_t *else_regs, const anvil_mir_vreg_t *defs, size_t words)
 {
     anvil_mir_block_t source = anvil_mir_current_block(lower->mir);
-    anvil_mir_block_t arms[2] = {anvil_ir_new_block(lower, instr->parent, "select"), anvil_ir_new_block(lower, instr->parent, "select")};
-    anvil_mir_block_t join = anvil_ir_new_block(lower, instr->parent, "select");
+    anvil_mir_block_t arms[2] = {anvil_ir_new_block(lower, parent, "select"), anvil_ir_new_block(lower, parent, "select")};
+    anvil_mir_block_t join = anvil_ir_new_block(lower, parent, "select");
     if (arms[0] == ANVIL_MIR_NO_BLOCK || arms[1] == ANVIL_MIR_NO_BLOCK || join == ANVIL_MIR_NO_BLOCK || !anvil_mir_set_current_block(lower->mir, source) ||
         !anvil_mir_add_cond_branch(lower->mir, cond, arms[0], arms[1]))
         return false;
@@ -49,19 +49,23 @@ bool anvil_ir_lower_select(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
         !anvil_ir_value_regs(lower, instr->operands[2], else_regs, &else_words) || !anvil_ir_result_regs(lower, instr->result, defs, &def_words) ||
         words != else_words || words != def_words)
         return false;
+    return anvil_ir_select_words(lower, instr->parent, cond, then_regs, else_regs, defs, words) && anvil_ir_record_regs(lower, instr->result, defs, words);
+}
+
+bool anvil_ir_select_words(anvil_ir_lower_t *lower, const anvil_block_t *parent, anvil_mir_vreg_t cond, const anvil_mir_vreg_t *then_regs,
+                           const anvil_mir_vreg_t *else_regs, const anvil_mir_vreg_t *defs, size_t words)
+{
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(lower->mir, defs[0]);
     if (!info)
         return false;
-    if (lower->select_classes & (1u << info->reg_class)) {
-        for (size_t word = 0; word < words; word++) {
-            anvil_mir_vreg_t uses[] = {cond, then_regs[word], else_regs[word]};
-            if (!anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_SELECT, defs[word], uses, 3))
-                return false;
-        }
-    } else if (!select_by_branch(lower, instr, cond, then_regs, else_regs, defs, words)) {
-        return false;
+    if (!(lower->select_classes & (1u << info->reg_class)))
+        return select_by_branch(lower, parent, cond, then_regs, else_regs, defs, words);
+    for (size_t word = 0; word < words; word++) {
+        anvil_mir_vreg_t uses[] = {cond, then_regs[word], else_regs[word]};
+        if (!anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_SELECT, defs[word], uses, 3))
+            return false;
     }
-    return anvil_ir_record_regs(lower, instr->result, defs, words);
+    return true;
 }
 
 static bool record_pair(anvil_ir_lower_t *lower, const anvil_value_t *value, anvil_wide_pair_t pair)
@@ -223,20 +227,18 @@ static void memory_order(const anvil_ir_lower_t *lower, anvil_wide_pair_t pair, 
     words[1] = high_first ? pair.lo : pair.hi;
 }
 
-enum { PAIR_WORD_BYTES = 4 };
-
 static bool pair_load(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 {
     anvil_mir_vreg_t base, words[2];
     int64_t displacement;
     anvil_wide_pair_t pair;
-    if (!anvil_ir_access_address(lower, instr->operands[0], PAIR_WORD_BYTES, &base, &displacement) ||
+    if (!anvil_ir_access_address(lower, instr->operands[0], ANVIL_IR_PAIR_WORD_BYTES, &base, &displacement) ||
         !anvil_wide_new(lower->mir, anvil_wide_value_unsigned(instr->result), &pair))
         return false;
     memory_order(lower, pair, words);
     for (int word = 0; word < 2; word++) {
         anvil_mir_vreg_t uses[] = {base};
-        if (!anvil_ir_add_access(lower, ANVIL_MIR_OP_LOAD, words[word], uses, 1, displacement + word * PAIR_WORD_BYTES))
+        if (!anvil_ir_add_access(lower, ANVIL_MIR_OP_LOAD, words[word], uses, 1, displacement + word * ANVIL_IR_PAIR_WORD_BYTES))
             return false;
     }
     return record_pair(lower, instr->result, pair);
@@ -247,12 +249,12 @@ static bool pair_store(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
     anvil_mir_vreg_t base, words[2];
     int64_t displacement;
     anvil_wide_pair_t pair;
-    if (!anvil_ir_access_address(lower, instr->operands[1], PAIR_WORD_BYTES, &base, &displacement) || !anvil_ir_value_pair(lower, instr->operands[0], &pair))
+    if (!anvil_ir_access_address(lower, instr->operands[1], ANVIL_IR_PAIR_WORD_BYTES, &base, &displacement) || !anvil_ir_value_pair(lower, instr->operands[0], &pair))
         return false;
     memory_order(lower, pair, words);
     for (int word = 0; word < 2; word++) {
         anvil_mir_vreg_t uses[] = {words[word], base};
-        if (!anvil_ir_add_access(lower, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, uses, 2, displacement + word * PAIR_WORD_BYTES))
+        if (!anvil_ir_add_access(lower, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, uses, 2, displacement + word * ANVIL_IR_PAIR_WORD_BYTES))
             return false;
     }
     return true;

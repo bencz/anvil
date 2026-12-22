@@ -184,13 +184,14 @@ bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
 {
     if (instr->op == ANVIL_OP_NOP || instr->op == ANVIL_OP_PHI)
         return true;
+    /* Bit counts and byte swaps of single values, in every form. */
+    if (anvil_ir_bit_instr(instr))
+        return anvil_ir_lower_bit_instr(lower, instr);
     /* Vector arithmetic and broadcasts, and the scalar operations the
      * target's table prices (FMA, FSQRT), where the target has them. */
     anvil_vector_mir_form_t vector;
-    if (anvil_vector_mir_form(lower->func->owner_ctx, instr, &vector) && !anvil_lower_map_find(&lower->reversed, instr))
+    if (anvil_vector_mir_form(lower->func->owner_ctx, instr, &vector))
         return lower_vector(lower, instr, &vector);
-    if (anvil_ir_bit_instr(instr))
-        return anvil_ir_lower_bit_instr(lower, instr);
     if (anvil_ir_pair_instr(lower, instr))
         return anvil_ir_lower_pair_instr(lower, instr);
     anvil_mir_opcode_t mir_op;

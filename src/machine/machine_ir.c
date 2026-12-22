@@ -859,6 +859,7 @@ bool anvil_mir_get_instr_info(const anvil_mir_func_t *func, size_t index,
     out_info->fcmp_pred = instr->fcmp_pred;
     out_info->widening = instr->widening;
     out_info->byte_reversed = instr->byte_reversed;
+    out_info->no_zero_case = instr->no_zero_case;
     out_info->call_cc = instr->call_cc;
     out_info->memory_access = instr->memory_access;
     out_info->ir_op = instr->ir_op;
@@ -1733,6 +1734,12 @@ static bool mir_verify_atomic(const anvil_mir_func_t *func, const anvil_mir_inst
     return true;
 }
 
+/* A bit count whose zero case an instruction may leave out. */
+static bool mir_leaves_zero_count(const anvil_mir_instr_t *instr)
+{
+    return instr->op == ANVIL_MIR_OP_SCALAR && (instr->ir_op == ANVIL_OP_CTLZ || instr->ir_op == ANVIL_OP_CTTZ);
+}
+
 static bool mir_verify_instr(const anvil_mir_func_t *func,
                              const anvil_mir_instr_t *instr,
                              size_t index,
@@ -1754,6 +1761,9 @@ static bool mir_verify_instr(const anvil_mir_func_t *func,
 
     if (instr->byte_reversed && instr->op != ANVIL_MIR_OP_LOAD && instr->op != ANVIL_MIR_OP_STORE)
         return anvil_format_failure(error, error_len, "instruction %zu reverses the bytes of no memory access", index);
+
+    if (instr->no_zero_case && !mir_leaves_zero_count(instr))
+        return anvil_format_failure(error, error_len, "instruction %zu drops the zero case of no bit count", index);
 
     if (!mir_valid_block(func, instr->block)) {
         return anvil_format_failure(error, error_len,
@@ -5712,6 +5722,14 @@ bool anvil_mir_set_instr_widening(anvil_mir_func_t *func, size_t index, unsigned
     if (!func || index >= func->num_instrs || func->instrs[index].op != ANVIL_MIR_OP_VECTOR || (ratio != 2 && ratio != 4 && ratio != 8))
         return false;
     func->instrs[index].widening = (uint8_t)ratio;
+    return true;
+}
+
+bool anvil_mir_set_instr_no_zero_case(anvil_mir_func_t *func, size_t index, bool no_zero_case)
+{
+    if (!func || index >= func->num_instrs || !mir_leaves_zero_count(&func->instrs[index]))
+        return false;
+    func->instrs[index].no_zero_case = no_zero_case;
     return true;
 }
 

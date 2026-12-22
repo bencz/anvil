@@ -30,7 +30,14 @@
  * (compare_unshifted).
  *
  * Last, narrow signed loads whose sign no reader observes are marked
- * (sign_unobserved) for the backends to load zero-extended.
+ * (sign_unobserved) for the backends to load zero-extended, and leading
+ * and trailing counts whose count of zero is never read (operand_nonzero:
+ * the operand has a known one bit, a dominating test of it against zero,
+ * or is a phi whose every incoming value is nonzero on its edge; or every
+ * reader is a select taking the count only for a nonzero operand) for the
+ * backends to count without the zero case.  These
+ * marks are computed here, after the optimizer, because a pass that
+ * hoisted or if-converted a count past its test would void them.
  */
 
 #include "anvil/anvil_internal.h"
@@ -663,6 +670,138 @@ static bool compare_unshifted(anvil_func_t *func)
     return true;
 }
 
+/* Whether `condition` being `outcome` proves `value` nonzero: it is a
+ * compare of `value` with zero whose outcome for zero differs. */
+static bool condition_excludes_zero(const anvil_value_t *condition, bool outcome, const anvil_value_t *value)
+{
+    const anvil_instr_t *test = condition->kind == ANVIL_VAL_INSTR ? condition->data.instr : NULL;
+    if (!test || test->num_operands != 2 || !((test->operands[0] == value && anvil_opt_is_zero(test->operands[1])) ||
+                                              (test->operands[1] == value && anvil_opt_is_zero(test->operands[0]))))
+        return false;
+    bool holds_at_zero;
+    switch (test->op) {
+    case ANVIL_OP_CMP_EQ:
+    case ANVIL_OP_CMP_LE:
+    case ANVIL_OP_CMP_GE:
+    case ANVIL_OP_CMP_ULE:
+    case ANVIL_OP_CMP_UGE:
+        holds_at_zero = true;
+        break;
+    case ANVIL_OP_CMP_NE:
+    case ANVIL_OP_CMP_LT:
+    case ANVIL_OP_CMP_GT:
+    case ANVIL_OP_CMP_ULT:
+    case ANVIL_OP_CMP_UGT:
+        holds_at_zero = false;
+        break;
+    default:
+        return false;
+    }
+    return outcome != holds_at_zero;
+}
+
+/* Whether the edge from the branch ending `from` to `to` proves `value`
+ * nonzero. */
+static bool edge_excludes_zero(const anvil_block_t *from, const anvil_block_t *to, const anvil_value_t *value)
+{
+    int outcome = anvil_opt_branch_outcome(from, to);
+    return outcome >= 0 && from->last->num_operands == 1 && condition_excludes_zero(from->last->operands[0], outcome == 1, value);
+}
+
+/* Whether `value` is nonzero wherever block `index` runs: an edge into a
+ * block that dominates it, the edge its block's only way in, proves it.
+ * The entry block is also entered by the call, through no edge. */
+static bool nonzero_in(const anvil_opt_cfg_t *cfg, size_t index, const anvil_value_t *value)
+{
+    while (index < cfg->count && cfg->idom[index] != SIZE_MAX && cfg->idom[index] != index) {
+        size_t first = cfg->predecessor_offsets[index];
+        if (cfg->predecessor_offsets[index + 1] == first + 1 &&
+            edge_excludes_zero(cfg->blocks[cfg->predecessors[first]], cfg->blocks[index], value))
+            return true;
+        index = cfg->idom[index];
+    }
+    return false;
+}
+
+static bool known_nonzero(const anvil_def_use_t *uses, const anvil_known_bits_t *facts, const anvil_value_t *value)
+{
+    return anvil_opt_value_known_bits(uses, facts, value).one != 0;
+}
+
+/* Whether every reader of `count` (a count of `operand`, or a bitcast of
+ * one) is a select that takes it only when a compare proves `operand`
+ * nonzero (x ? ctz(x) : k), or such a bitcast. */
+static bool read_only_when_nonzero(const anvil_def_use_t *uses, const anvil_value_t *count, const anvil_value_t *operand)
+{
+    size_t index = anvil_def_use_definition(uses, count);
+    if (index == SIZE_MAX || uses->use_offsets[index] == uses->use_offsets[index + 1])
+        return false;
+    for (size_t use = uses->use_offsets[index]; use < uses->use_offsets[index + 1]; use++) {
+        const anvil_instr_t *reader = uses->instructions[uses->users[use]];
+        if (reader->op == ANVIL_OP_BITCAST && reader->result && read_only_when_nonzero(uses, reader->result, operand))
+            continue;
+        if (reader->op != ANVIL_OP_SELECT || reader->num_operands != 3 || reader->operands[0] == count ||
+            (reader->operands[1] == count) == (reader->operands[2] == count) ||
+            !condition_excludes_zero(reader->operands[0], reader->operands[1] == count, operand))
+            return false;
+    }
+    return true;
+}
+
+/* Whether the operand of count `instr` is never zero where its count is
+ * read: a known one bit, a dominating test, a phi of values each nonzero
+ * on its edge (a rotated loop's header: its entry guarded, its latch
+ * testing the next value), or selects reading the count only for a
+ * nonzero operand. */
+static bool count_operand_nonzero(const anvil_opt_cfg_t *cfg, const anvil_def_use_t *uses, const anvil_known_bits_t *facts, const anvil_instr_t *instr)
+{
+    const anvil_value_t *value = instr->operands[0];
+    if (known_nonzero(uses, facts, value) || nonzero_in(cfg, anvil_opt_cfg_index(cfg, instr->parent), value) || read_only_when_nonzero(uses, instr->result, value))
+        return true;
+    const anvil_instr_t *phi = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!phi || phi->op != ANVIL_OP_PHI || phi->num_phi_incoming != phi->num_operands || !phi->num_operands || phi->parent == phi->parent->parent->entry)
+        return false;
+    for (size_t i = 0; i < phi->num_operands; i++) {
+        const anvil_value_t *incoming = phi->operands[i];
+        if (!known_nonzero(uses, facts, incoming) && !edge_excludes_zero(phi->phi_blocks[i], phi->parent, incoming) &&
+            !nonzero_in(cfg, anvil_opt_cfg_index(cfg, phi->phi_blocks[i]), incoming))
+            return false;
+    }
+    return true;
+}
+
+static bool is_count(const anvil_instr_t *instr)
+{
+    return (instr->op == ANVIL_OP_CTLZ || instr->op == ANVIL_OP_CTTZ) && instr->num_operands == 1;
+}
+
+static bool mark_nonzero_counts(anvil_func_t *func)
+{
+    bool any = false;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            instr->operand_nonzero = false;
+            any |= is_count(instr);
+        }
+    }
+    if (!any)
+        return true;
+    anvil_def_use_t uses;
+    if (!anvil_def_use_build(func, &uses))
+        return false;
+    anvil_known_bits_t *facts = anvil_opt_known_bits(func->parent->ctx, &uses);
+    anvil_opt_cfg_t cfg;
+    bool built = facts && anvil_opt_cfg_build(func, &cfg);
+    for (anvil_block_t *block = func->blocks; built && block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            instr->operand_nonzero = is_count(instr) && count_operand_nonzero(&cfg, &uses, facts, instr);
+    if (built)
+        anvil_opt_cfg_destroy(&cfg);
+    free(facts);
+    anvil_def_use_destroy(&uses);
+    return built;
+}
+
 bool anvil_opt_prepare_codegen(anvil_module_t *mod)
 {
     if (!mod)
@@ -689,6 +828,8 @@ bool anvil_opt_prepare_codegen(anvil_module_t *mod)
         if (!sink_addresses(func) || !decompose_multiplies(func) || !spread_constant_adds(func) || !compare_unshifted(func))
             return false;
         mark_sign_unobserved(func);
+        if (!mark_nonzero_counts(func))
+            return false;
     }
     return true;
 }

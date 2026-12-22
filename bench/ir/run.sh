@@ -25,6 +25,8 @@
 #
 # --asm=DIR keeps both compilers' assembly of each kernel, side by side
 # (DIR/<arch>/<kernel>.clang.s and .anvil.s), for reading the differences.
+# --qemu-cpu=NAME runs the qemu-user targets on that CPU model (qemu's
+# -cpu), for instructions its default model lacks (power10).
 #
 # Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32] [--cpu=NAME] [--qemu-cpu=NAME] [--ref-cflags=FLAGS] [--runner=CMD]
 #                        [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [kernel ...]
@@ -59,7 +61,7 @@ case "$ARCH" in
     ppc32) MODE=count; TARGET_CFLAGS="--target=powerpc-linux-gnu"; QEMU=qemu-ppc-static; LD=ld.lld ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
-[ ${#KERNELS[@]} -eq 0 ] && KERNELS=(fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails fpconst bits)
+[ ${#KERNELS[@]} -eq 0 ] && KERNELS=(fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails fpconst bits edges)
 
 # The reference compiler's and qemu's CPU for ANVIL's model MODEL with the
 # feature changes FEATURES ("+avx512vl+nosse4a").  A feature the compiler
@@ -98,6 +100,7 @@ if [ -n "$MODEL" ]; then
                 pentium-pro) name=pentiumpro ;;
                 k10) name=amdfam10 ;;
                 bulldozer) name=bdver1 ;;
+                piledriver) name=bdver2 ;;
                 zen) name=znver1 ;;
                 zen[2-5]) name="znver${MODEL_BASE#zen}" ;;
                 icelake) name=icelake-client ;;

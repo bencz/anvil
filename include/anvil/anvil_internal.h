@@ -111,6 +111,10 @@ typedef struct anvil_instr {
      * observes (anvil_opt_prepare_codegen): a backend may load it
      * zero-extended instead. */
     bool sign_unobserved;
+    /* CTLZ/CTTZ: the count of a zero operand is never read (set by
+     * anvil_opt_prepare_codegen, reset when it runs): a backend may count
+     * without the zero case. */
+    bool operand_nonzero;
     anvil_value_t *result;
     anvil_value_t **operands;
     size_t num_operands;
@@ -412,7 +416,11 @@ bool anvil_bit_form_priced(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
  * word (32 or 64 bits): the target's form, a 32-bit leading count from the
  * 64-bit one, a trailing count from the population or the leading count of
  * the zeros below the lowest one bit, a 64-bit byte swap from the 32-bit
- * ones of its halves, or the generic sequence. */
+ * ones of its halves, or the generic sequence.  It lives in the core, not
+ * the backends' shared lowering, because the optimizer asks it too
+ * (anvil_bit_operation_native: an idiom becomes CTPOP, CTLZ, CTTZ or BSWAP
+ * only where that is not the generic sequence), and the optimizer does
+ * not depend on the backends; it reads only the target's cost hook. */
 typedef enum {
     ANVIL_BIT_ROUTE_GENERIC,
     ANVIL_BIT_ROUTE_PRICED,
@@ -431,6 +439,15 @@ bool anvil_bit_operation_native(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
  * the SWAR population count are 0x5, 0x3 (period 4), 0x0f and 0x01 (period
  * 8). */
 uint64_t anvil_repeated_pattern(uint64_t pattern, unsigned period, unsigned bits);
+/* The bits `value` occupies: the position above its highest one (0 for
+ * zero). */
+static inline unsigned anvil_bit_length(uint64_t value)
+{
+    unsigned bits = 0;
+    for (; value; value >>= 1)
+        bits++;
+    return bits;
+}
 
 /* Context structure */
 struct anvil_ctx {

@@ -139,6 +139,7 @@ typedef enum {
     ANVIL_CPU_X86_PENTIUM4,          /* Pentium 4 */
     ANVIL_CPU_X86_K6,                /* AMD K6 */
     ANVIL_CPU_X86_ATHLON,            /* AMD Athlon */
+    ANVIL_CPU_X86_ATHLON_XP,         /* AMD Athlon XP (K7 with SSE) */
     
     /* x86-64 models (4500-4999 range) */
     ANVIL_CPU_X86_64_GENERIC = 4500, /* Generic x86-64 */
@@ -160,6 +161,8 @@ typedef enum {
     ANVIL_CPU_X86_64_ZEN2,           /* AMD Zen 2 */
     ANVIL_CPU_X86_64_ZEN3,           /* AMD Zen 3 */
     ANVIL_CPU_X86_64_ZEN4,           /* AMD Zen 4 */
+    ANVIL_CPU_X86_64_K8_SSE3,        /* AMD K8 revision E and later (SSE3) */
+    ANVIL_CPU_X86_64_PILEDRIVER,     /* AMD Piledriver (Bulldozer with FMA3, BMI1) */
     ANVIL_CPU_X86_64_V2 = 4540,      /* x86-64-v2 level (SSE4.2, POPCNT, CMPXCHG16B) */
     ANVIL_CPU_X86_64_V3,             /* x86-64-v3 level (AVX2, FMA, BMI1/2, F16C, LZCNT, MOVBE) */
     ANVIL_CPU_X86_64_V4,             /* x86-64-v4 level (AVX-512 F/CD/BW/DQ/VL) */

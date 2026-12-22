@@ -50,13 +50,10 @@ void anvil_mir_isel_facts_destroy(anvil_mir_isel_facts_t *facts)
     memset(facts, 0, sizeof(*facts));
 }
 
+/* The bits a known value occupies, at least one. */
 static unsigned bit_length(uint64_t value)
 {
-    unsigned bits = 0;
-    while (value) {
-        bits++;
-        value >>= 1;
-    }
+    unsigned bits = anvil_bit_length(value);
     return bits ? bits : 1;
 }
 
@@ -1579,6 +1576,7 @@ bool anvil_mir_isel_writes_zero_extended(anvil_mir_opcode_t op)
     case ANVIL_MIR_OP_UMOD:
     case ANVIL_MIR_OP_LOAD:
     case ANVIL_MIR_OP_MOV:
+    case ANVIL_MIR_OP_SCALAR:
         return true;
     default:
         return false;

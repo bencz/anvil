@@ -649,6 +649,32 @@ For a value that is not fully known:
 C code that promotes a byte or a masked value to `int` and divides, reduces
 or shifts it then needs no sign fix-up.
 
+The analysis itself is `anvil_opt_known_bits` (`opt_utils.h`), which codegen
+preparation also reads.
+
+### Codegen Preparation (`anvil_opt_prepare_codegen`)
+
+`src/opt/codegen_prepare.c` runs once after the pipeline, at O1 and above,
+before a backend lowers the module; its rewrites are described with the
+MachineIR pipeline in doc/BACKENDS.md.  It ends with marks the backends
+read: a narrow signed load whose sign nothing observes (`sign_unobserved`,
+doc/BACKENDS.md), and a `CTLZ` or `CTTZ` whose
+operand is never zero where its count is read (`operand_nonzero`): the
+operand has a known one bit (`anvil_opt_known_bits`); an edge into a
+dominating block other than the entry (which the call also enters), the
+only edge into it, leaves a branch on a compare of the operand with zero
+that fails for zero (the body of `while (x)`, the false arm of
+`if (x == 0)`); the operand is a phi outside the entry block whose every
+incoming value is nonzero on its edge (a rotated loop: its guard on entry,
+its latch's test of the next value); or every reader of the count is a
+select taking it only when such a compare proves the operand nonzero
+(`x ? ctz(x) : k`), through bitcasts.  The backends then count without the zero case (x86 `bsf`/`bsr`
+without their `cmov` or branch, a cheaper `CTTZ` where it comes from
+`CTLZ`, a word-pair count as a select).  The marks are computed here rather
+than by a pass of the pipeline because a later pass could hoist or
+if-convert the count past the test that proves them; code generation at O0,
+which skips the preparation, clears both marks.
+
 ### Scalar Replacement of Aggregates (`ANVIL_PASS_SROA`) - O2
 
 `src/opt/sroa.c`. A struct or array allocated in the entry block splits into
@@ -1071,6 +1097,7 @@ The pass manager is **not** thread-safe. Each thread should have its own context
 | `src/opt/closed_form.c` | Closed forms of counting loops |
 | `src/opt/known_bits.c` | Known bits |
 | `src/opt/sroa.c` | Scalar replacement of aggregates |
+| `src/opt/codegen_prepare.c` | Codegen preparation and the marks the backends read |
 
 ## Not Implemented
 

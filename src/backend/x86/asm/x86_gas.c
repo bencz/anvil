@@ -1146,9 +1146,13 @@ void x86_gas_emit_unary(x86_gas_t *gas, size_t index, const anvil_mir_instr_info
     if (bytes < gas->min_operation_bytes)
         bytes = gas->min_operation_bytes;
     const char *suffix = x86_gas_size_suffix(bytes);
-    const char *dst = x86_gas_gpr(x86_gas_phys_of(gas, info->def), bytes), *value = x86_gas_gpr(x86_gas_phys_of(gas, src), bytes);
-    if (!gas->failed)
-        anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n\t%s%s %%%s\n", suffix, value, dst, info->op == ANVIL_MIR_OP_NEG ? "neg" : "not", suffix, dst);
+    int dst_phys = x86_gas_phys_of(gas, info->def), src_phys = x86_gas_phys_of(gas, src);
+    const char *dst = x86_gas_gpr(dst_phys, bytes);
+    if (gas->failed)
+        return;
+    if (src_phys != dst_phys)
+        anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, x86_gas_gpr(src_phys, bytes), dst);
+    anvil_strbuf_appendf(&gas->code, "\t%s%s %%%s\n", info->op == ANVIL_MIR_OP_NEG ? "neg" : "not", suffix, dst);
 }
 
 /* How an extension of `src` prints: a copy of the whole register (one
@@ -1608,10 +1612,16 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
         anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, accumulator, x86_gas_gpr(def, size));
 }
 
-bool x86_gas_bit_scan(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info)
+/* bsr or bsf, rather than lzcnt or tzcnt. */
+static bool bit_scan_form(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info)
 {
     return isa && (info->ir_op == ANVIL_OP_CTLZ || info->ir_op == ANVIL_OP_CTTZ) &&
            !(isa->features & (ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_BMI1));
+}
+
+bool x86_gas_bit_scan(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info)
+{
+    return bit_scan_form(isa, info) && !info->no_zero_case;
 }
 
 void x86_gas_emit_bit_operation(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const anvil_vector_isa_t *isa, int temp)
@@ -1632,17 +1642,16 @@ void x86_gas_emit_bit_operation(x86_gas_t *gas, size_t index, const anvil_mir_in
         anvil_strbuf_appendf(&gas->code, "\t%s %%%s\n", isa->mnemonic, d);
         return;
     }
-    if (!x86_gas_bit_scan(isa, info)) {
-        anvil_strbuf_appendf(&gas->code, "\t%s %%%s, %%%s\n", isa->mnemonic, s, d);
-        return;
-    }
     /* bsr gives the highest one's index, whose complement within the
      * width is the count (xor with width - 1), bsf the lowest one's; zero
      * sets ZF and leaves the result undefined, so its count arrives
-     * separately: the width, or for bsr what the xor turns into it. */
-    bool leading = info->ir_op == ANVIL_OP_CTLZ;
+     * separately (unless no zero is counted): the width, or for bsr what
+     * the xor turns into it. */
+    bool leading = info->ir_op == ANVIL_OP_CTLZ && bit_scan_form(isa, info);
     int zero = leading ? 2 * bits - 1 : bits;
-    if (temp >= 0) {
+    if (!x86_gas_bit_scan(isa, info)) {
+        anvil_strbuf_appendf(&gas->code, "\t%s %%%s, %%%s\n", isa->mnemonic, s, d);
+    } else if (temp >= 0) {
         anvil_strbuf_appendf(&gas->code, "\tmovl $%d, %%%s\n\t%s %%%s, %%%s\n\tcmove%s %%%s, %%%s\n", zero, x86_gas_gpr(temp, 4), isa->mnemonic, s, d,
                              suffix, x86_gas_gpr(temp, bytes), d);
     } else {

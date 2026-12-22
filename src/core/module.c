@@ -400,6 +400,20 @@ anvil_value_t *anvil_module_add_extern(anvil_module_t *mod, const char *name,
     return anvil_module_declare_global(mod, name, type, ANVIL_LINK_EXTERNAL);
 }
 
+/* Without codegen preparation, no mark it set on an earlier generation
+ * holds: the IR may have changed since. */
+static void clear_codegen_marks(anvil_module_t *mod)
+{
+    for (anvil_func_t *func = mod->funcs; func; func = func->next) {
+        for (anvil_block_t *block = func->blocks; block; block = block->next) {
+            for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+                instr->sign_unobserved = false;
+                instr->operand_nonzero = false;
+            }
+        }
+    }
+}
+
 anvil_error_t anvil_module_codegen(anvil_module_t *mod, char **output, size_t *len)
 {
     if (!mod || !output) return ANVIL_ERR_INVALID_ARG;
@@ -424,7 +438,9 @@ anvil_error_t anvil_module_codegen(anvil_module_t *mod, char **output, size_t *l
 
     anvil_error_t opt_err = anvil_module_optimize(mod);
     if (opt_err != ANVIL_OK) return opt_err;
-    if (anvil_ctx_get_opt_level(ctx) >= ANVIL_OPT_BASIC && !anvil_opt_prepare_codegen(mod)) {
+    if (anvil_ctx_get_opt_level(ctx) < ANVIL_OPT_BASIC) {
+        clear_codegen_marks(mod);
+    } else if (!anvil_opt_prepare_codegen(mod)) {
         anvil_set_error(ctx, ANVIL_ERR_NOMEM, "out of memory preparing IR for code generation");
         return ANVIL_ERR_NOMEM;
     }

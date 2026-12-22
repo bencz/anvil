@@ -274,6 +274,10 @@ typedef struct {
      * LOAD or STORE shape).  Never folded into another instruction's
      * memory operand. */
     bool byte_reversed;
+    /* SCALAR CTLZ/CTTZ: the count of a zero operand is never read (the
+     * operand is nonzero, or a select discards that count), so the
+     * instruction needs no zero case. */
+    bool no_zero_case;
 } anvil_mir_instr_info_t;
 
 /* An index register narrower than the address, widened as part of it. */
@@ -603,6 +607,7 @@ bool anvil_mir_set_instr_symbol_align(anvil_mir_func_t *func, size_t index, uint
 bool anvil_mir_set_instr_fcmp_pred(anvil_mir_func_t *func, size_t index, anvil_fcmp_pred_t predicate);
 bool anvil_mir_set_instr_widening(anvil_mir_func_t *func, size_t index, unsigned ratio);
 bool anvil_mir_set_instr_byte_reversed(anvil_mir_func_t *func, size_t index, bool reversed);
+bool anvil_mir_set_instr_no_zero_case(anvil_mir_func_t *func, size_t index, bool no_zero_case);
 anvil_mir_vreg_t anvil_mir_get_instr_use(const anvil_mir_func_t *func,
                                          size_t instr_index,
                                          size_t use_index);

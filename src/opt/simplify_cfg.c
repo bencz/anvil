@@ -1217,8 +1217,8 @@ static int edge_implies(const anvil_value_t *cond, const anvil_block_t *from, co
     const anvil_block_t *into = join, *block = from;
     for (unsigned depth = 0; block && depth < 8; depth++) {
         const anvil_instr_t *term = block->last;
-        if (term && term->op == ANVIL_OP_BR_COND && term->num_operands && term->operands[0] == cond && term->true_block != term->false_block)
-            return term->true_block == into ? 1 : term->false_block == into ? 0 : -1;
+        if (term && term->op == ANVIL_OP_BR_COND && term->num_operands && term->operands[0] == cond)
+            return anvil_opt_branch_outcome(block, into);
         if (block->num_preds != 1 || !block->preds)
             return -1;
         into = block;
