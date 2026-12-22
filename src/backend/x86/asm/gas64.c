@@ -26,7 +26,8 @@ typedef struct {
 /* The GPRs the emitters below overwrite before they have read all of an
  * instruction's operands or written its result: CL for a variable count,
  * RDX:RAX for division and the high half of a product, and the temporaries
- * of conversions to floating point and of dynamic allocation. */
+ * of conversions to floating point, of dynamic allocation and of bsr/bsf's
+ * count of zero. */
 static uint64_t x64_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, const anvil_x64_abi_desc_t *desc,
                                         size_t index, const anvil_mir_instr_info_t *info)
 {
@@ -48,6 +49,8 @@ static uint64_t x64_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
     case ANVIL_MIR_OP_SCALAR:
         if (info->ir_op == ANVIL_OP_ROTL)
             return x86_gas_facts_imm(mir, facts, false, anvil_mir_get_instr_use(mir, index, 1), &count) ? 0 : rcx;
+        if (x86_gas_bit_scan(anvil_vector_isa_for_mir(x86_sse_isa, x86_sse_isa_count, mir, index, info, anvil_mir_func_cpu_features(mir)), info))
+            return r11;
         return info->ir_op == ANVIL_OP_UMULH || info->ir_op == ANVIL_OP_SMULH ? rax | rdx : 0;
     case ANVIL_MIR_OP_UITOFP:
         return source && source->size_bits > 32 ? r11 | rax : r11;
@@ -553,6 +556,10 @@ static void x64_emit_vector(x64_mir_emit_t *emit, size_t instr_index, const anvi
         x86_gas_emit_rotate(&emit->base, instr_index, info, isa->mnemonic);
         return;
     }
+    if (info->ir_op == ANVIL_OP_CTPOP || info->ir_op == ANVIL_OP_CTLZ || info->ir_op == ANVIL_OP_CTTZ || info->ir_op == ANVIL_OP_BSWAP) {
+        x86_gas_emit_bit_operation(&emit->base, instr_index, info, isa, X64_R11);
+        return;
+    }
     if (info->ir_op == ANVIL_OP_UMULH || info->ir_op == ANVIL_OP_SMULH) {
         /* RAX and RDX are emitter temporaries: a into RAX, the high half
          * from RDX, where the result may be. */
@@ -756,6 +763,8 @@ static void x64_mode(x86_gas_t *gas, const void *user)
 {
     const anvil_x64_abi_desc_t *desc = user;
     gas->pointer_bytes = 8;
+    gas->scalar_isa = x86_sse_isa;
+    gas->scalar_isa_count = x86_sse_isa_count;
     gas->symbol_prefix = desc ? desc->sym_prefix : "";
     gas->symbol_operands = X86_GAS_SYMBOL_PC_RELATIVE;
     gas->wraps_imm32 = false;

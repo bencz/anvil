@@ -11,7 +11,15 @@
 #define FSQRT ANVIL_FEATURE_PPC_FSQRT
 #define P8 (ANVIL_FEATURE_PPC_VSX | ANVIL_FEATURE_PPC_POWER8_VEC)
 #define P8_MOVE PPC_FEATURES_VECTOR_MOVES
+#define P9 (ANVIL_FEATURE_PPC_VSX | ANVIL_FEATURE_PPC_POWER9_VEC)
+#define POPCNTB ANVIL_FEATURE_PPC_POPCNTB
+#define POPCNTD ANVIL_FEATURE_PPC_POPCNTD
+#define ISA300 ANVIL_FEATURE_PPC_ISA300
+#define ISA310 ANVIL_FEATURE_PPC_ISA310
+#define LDBRX ANVIL_FEATURE_PPC_LDBRX
 #define L ANVIL_VECTOR_SHAPE_LANES
+#define LD ANVIL_VECTOR_SHAPE_LOAD
+#define ST ANVIL_VECTOR_SHAPE_STORE
 #define INT ANVIL_VECTOR_LANES_INT
 #define FP ANVIL_VECTOR_LANES_FP
 #define ANY ANVIL_VECTOR_LANES_ANY
@@ -47,6 +55,18 @@ const anvil_vector_isa_t ppc_vector_isa[] = {
     {ANVIL_OP_ROTL, 32, INT, S, 0, 1, "rotlw", 0},
     {ANVIL_OP_UMULH, 32, INT, S, 0, 2, "mulhwu", 0},
     {ANVIL_OP_SMULH, 32, INT, S, 0, 2, "mulhw", 0},
+    /* Bit counts (zero's is the width): popcntb leaves each byte's count,
+     * which the printer sums (ppc_emit_bit_operation); without brw, a
+     * rotate and two inserts swap a word's bytes.  The byte-reversed
+     * accesses are X-forms. */
+    {ANVIL_OP_CTLZ, 32, INT, S, 0, 1, "cntlzw", 0},
+    {ANVIL_OP_CTTZ, 32, INT, S, ISA300, 1, "cnttzw", 0},
+    {ANVIL_OP_CTPOP, 32, INT, S, POPCNTD, 1, "popcntw", 0},
+    {ANVIL_OP_CTPOP, 32, INT, S, POPCNTB, 4, "popcntb", 0},
+    {ANVIL_OP_BSWAP, 32, INT, S, ISA310, 1, "brw", 0},
+    {ANVIL_OP_BSWAP, 32, INT, S, 0, 3, "rlwimi", 0},
+    {ANVIL_OP_BSWAP, 32, INT, LD, 0, 1, "lwbrx", 0},
+    {ANVIL_OP_BSWAP, 32, INT, ST, 0, 1, "stwbrx", 0},
 
     /* Broadcasts: an FPR scalar is doubleword 0 of its VSR in double
      * format; a GPR moves in directly (POWER8) and splats from v0. */
@@ -80,6 +100,23 @@ const anvil_vector_isa_t ppc_vector_isa[] = {
     {ANVIL_OP_SUB_SAT_S, 8, INT, L, VSX, 1, "vsubsbs", V128},
     {ANVIL_OP_SUB_SAT_S, 16, INT, L, VSX, 1, "vsubshs", V128},
     {ANVIL_OP_SUB_SAT_S, 32, INT, L, VSX, 1, "vsubsws", V128},
+    /* Bit counts per lane (zero's is the lane width), byte swaps within
+     * each lane. */
+    {ANVIL_OP_CTPOP, 8, INT, L, P8, 1, "vpopcntb", V128},
+    {ANVIL_OP_CTPOP, 16, INT, L, P8, 1, "vpopcnth", V128},
+    {ANVIL_OP_CTPOP, 32, INT, L, P8, 1, "vpopcntw", V128},
+    {ANVIL_OP_CTPOP, 64, INT, L, P8, 1, "vpopcntd", V128},
+    {ANVIL_OP_CTLZ, 8, INT, L, P8, 1, "vclzb", V128},
+    {ANVIL_OP_CTLZ, 16, INT, L, P8, 1, "vclzh", V128},
+    {ANVIL_OP_CTLZ, 32, INT, L, P8, 1, "vclzw", V128},
+    {ANVIL_OP_CTLZ, 64, INT, L, P8, 1, "vclzd", V128},
+    {ANVIL_OP_CTTZ, 8, INT, L, P9, 1, "vctzb", V128},
+    {ANVIL_OP_CTTZ, 16, INT, L, P9, 1, "vctzh", V128},
+    {ANVIL_OP_CTTZ, 32, INT, L, P9, 1, "vctzw", V128},
+    {ANVIL_OP_CTTZ, 64, INT, L, P9, 1, "vctzd", V128},
+    {ANVIL_OP_BSWAP, 16, INT, L, P9, 1, "xxbrh", V128},
+    {ANVIL_OP_BSWAP, 32, INT, L, P9, 1, "xxbrw", V128},
+    {ANVIL_OP_BSWAP, 64, INT, L, P9, 1, "xxbrd", V128},
     {ANVIL_OP_AND, 0, INT, L, VSX, 1, "vand", V128},
     {ANVIL_OP_OR, 0, INT, L, VSX, 1, "vor", V128},
     {ANVIL_OP_XOR, 0, INT, L, VSX, 1, "vxor", V128},
@@ -196,11 +233,18 @@ const anvil_vector_isa_t ppc_vector_isa[] = {
     {ANVIL_OP_UMULH, 64, INT, S, 0, 2, "mulhdu", 0},
     {ANVIL_OP_SMULH, 64, INT, S, 0, 2, "mulhd", 0},
     {ANVIL_OP_ROTL, 64, INT, S, 0, 1, "rotld", 0},
+    {ANVIL_OP_CTLZ, 64, INT, S, 0, 1, "cntlzd", 0},
+    {ANVIL_OP_CTTZ, 64, INT, S, ISA300, 1, "cnttzd", 0},
+    {ANVIL_OP_CTPOP, 64, INT, S, POPCNTD, 1, "popcntd", 0},
+    {ANVIL_OP_CTPOP, 64, INT, S, POPCNTB, 5, "popcntb", 0},
+    {ANVIL_OP_BSWAP, 64, INT, S, ISA310, 1, "brd", 0},
+    {ANVIL_OP_BSWAP, 64, INT, LD, LDBRX, 1, "ldbrx", 0},
+    {ANVIL_OP_BSWAP, 64, INT, ST, LDBRX, 1, "stdbrx", 0},
 };
 
-/* Splat, REDUCE_OR, the 30 reductions, the two doubleword products and
- * the doubleword rotate. */
-enum { PPC_VECTOR_64BIT_ENTRIES = 2 + 30 + 2 + 1 };
+/* Splat, REDUCE_OR, the 30 reductions, the two doubleword products, the
+ * doubleword rotate and the seven doubleword bit counts and byte swaps. */
+enum { PPC_VECTOR_64BIT_ENTRIES = 2 + 30 + 2 + 1 + 7 };
 
 size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc)
 {

@@ -808,6 +808,32 @@ Selects between two values based on a condition. Like the ternary operator (`con
 operand types as for the shifts). Legal where the backend prices it in the
 scalar shape; strength reduction forms it from `(x << k) | (x >> (w - k))`.
 
+#### ctpop / ctlz / cttz
+
+```
+%result = ctlz u64 %value
+```
+
+The number of set bits, of leading zero bits or of trailing zero bits of an
+integer, in its type (`anvil_build_ctpop`, `anvil_build_ctlz`,
+`anvil_build_cttz`). Zero counts its width: `ctlz u32 0` is 32 (the
+operations have no undefined input). Every target computes them, with its
+instructions where the CPU has them and a generic sequence otherwise; an
+integer vector counts each lane, legal only where the backend prices the lane
+form.
+
+#### bswap
+
+```
+%result = bswap u32 %value
+```
+
+The bytes of a 16-, 32- or 64-bit integer in reverse order
+(`anvil_build_bswap`); a vector reverses each lane's bytes where the backend
+prices the lane form. A 32- or 64-bit load whose only reader is a byte swap,
+or a store of one, becomes a byte-reversed access where the target prices it
+(`ANVIL_VECTOR_SHAPE_LOAD`/`STORE`); volatile accesses stay as written.
+
 #### add_sat_u / add_sat_s / sub_sat_u / sub_sat_s
 
 ```

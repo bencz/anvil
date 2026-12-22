@@ -280,6 +280,12 @@ typedef enum {
     ANVIL_OP_SUB_SAT_U,
     ANVIL_OP_SUB_SAT_S,
     ANVIL_OP_ROTL,           /* Rotate left by an amount taken modulo the width */
+    /* Bit counting and byte order (integers; the counts of a zero operand
+     * are its width). */
+    ANVIL_OP_CTPOP,          /* Number of one bits */
+    ANVIL_OP_CTLZ,           /* Number of zero bits above the highest one bit */
+    ANVIL_OP_CTTZ,           /* Number of zero bits below the lowest one bit */
+    ANVIL_OP_BSWAP,          /* Bytes in reverse order (16, 32 or 64 bits) */
     
     ANVIL_OP_COUNT
 } anvil_op_t;
@@ -688,8 +694,17 @@ typedef enum {
      * or 8 times its lanes, each 1/2, 1/4 or 1/8 as wide. */
     ANVIL_VECTOR_SHAPE_WIDEN2,
     ANVIL_VECTOR_SHAPE_WIDEN4,
-    ANVIL_VECTOR_SHAPE_WIDEN8
+    ANVIL_VECTOR_SHAPE_WIDEN8,
+    /* The operation on a single value folded into the load of its operand
+     * or the store of its result: `type` is the scalar accessed (BSWAP: a
+     * byte-reversed access). */
+    ANVIL_VECTOR_SHAPE_LOAD,
+    ANVIL_VECTOR_SHAPE_STORE
 } anvil_vector_shape_t;
+
+/* Whether a shape asks about single values (SCALAR, LOAD, STORE) rather
+ * than vectors. */
+bool anvil_vector_shape_is_scalar(anvil_vector_shape_t shape);
 
 /* The target's cost of `operation` on vector `type` (0: no instruction for
  * it on the configured CPU), in units where a scalar operation costs 1. */
@@ -1153,6 +1168,17 @@ anvil_value_t *anvil_build_saturating(anvil_ctx_t *ctx, anvil_op_t op, anvil_val
  * Only where the target prices it (ANVIL_VECTOR_SHAPE_SCALAR); the
  * optimizer forms it from (x << k) | (x >> (width - k)). */
 anvil_value_t *anvil_build_rotl(anvil_ctx_t *ctx, anvil_value_t *value, anvil_value_t *amount, const char *name);
+/* Bit counts of an integer (not i1), of its type: the one bits (ctpop),
+ * the zero bits above the highest one bit (ctlz) and below the lowest one
+ * bit (cttz); a zero operand counts its width.  Every target computes them
+ * (with its instructions where the CPU has them); vectors only where the
+ * target prices the lane form. */
+anvil_value_t *anvil_build_ctpop(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
+anvil_value_t *anvil_build_ctlz(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
+anvil_value_t *anvil_build_cttz(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
+/* The bytes of a 16-, 32- or 64-bit integer in reverse order; every target
+ * computes it, vectors only where the target prices the lane form. */
+anvil_value_t *anvil_build_bswap(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
 /* The widening shape of `ratio` (2, 4 or 8), and the ratio of a widening
  * from `narrow` to `wide` (0: none). */
 anvil_vector_shape_t anvil_vector_widen_shape(unsigned ratio);

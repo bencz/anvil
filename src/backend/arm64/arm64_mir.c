@@ -1673,7 +1673,8 @@ static void neon_accumulate(arm64_mir_emit_t *emit, const anvil_vector_isa_t *is
     anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s\n", isa->mnemonic, d, neon_arrangement(acc_bits), source, neon_arrangement(bits));
 }
 
-/* A scalar operation the table prices: fmadd d, a, b, c; fsqrt d, a. */
+/* A scalar operation the table prices: fmadd d, a, b, c; fsqrt d, a; the
+ * bit counts and byte swaps. */
 static void mir_emit_scalar(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     const anvil_vector_isa_t *isa =
@@ -1705,6 +1706,22 @@ static void mir_emit_scalar(arm64_mir_emit_t *emit, size_t instr_index, const an
         }
         anvil_strbuf_appendf(&emit->code, "\tneg %s, %s\n\tror %s, %s, %s\n", wide ? "x16" : "w16",
                              wide ? arm64_xreg_names[count->phys_reg] : arm64_wreg_names[count->phys_reg], names[0], names[1], wide ? "x16" : "w16");
+        return;
+    }
+    if (info->ir_op == ANVIL_OP_CTTZ && names[0] && names[1]) {
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n\tclz %s, %s\n", isa->mnemonic, names[0], names[1], names[0], names[0]);
+        return;
+    }
+    if (info->ir_op == ANVIL_OP_CTPOP && names[1]) {
+        /* The bytes' counts summed across the vector temporary; the sum
+         * reaches the result zero-extended. */
+        const anvil_regalloc_assignment_t *d = mir_assignment_checked(emit, info->def);
+        if (!d) {
+            emit->failed = true;
+            return;
+        }
+        anvil_strbuf_appendf(&emit->code, "\tfmov %c%d, %s\n\t%s v%d.8b, v%d.8b\n\taddv b%d, v%d.8b\n\tfmov %s, s%d\n", info->imm == 64 ? 'd' : 's',
+                             NEON_TEMP, names[1], isa->mnemonic, NEON_TEMP, NEON_TEMP, NEON_TEMP, NEON_TEMP, arm64_wreg_names[d->phys_reg], NEON_TEMP);
         return;
     }
     if ((info->ir_op == ANVIL_OP_UMULH || info->ir_op == ANVIL_OP_SMULH) && info->imm == 32) {
@@ -1749,6 +1766,13 @@ static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const an
         return;
     }
 
+    if (info->ir_op == ANVIL_OP_BSWAP || info->ir_op == ANVIL_OP_CTPOP) {
+        anvil_strbuf_appendf(&emit->code, "\t%s v%d.16b, v%d.16b\n", isa->mnemonic, d->phys_reg, a->phys_reg);
+        for (int64_t bits = 16; info->ir_op == ANVIL_OP_CTPOP && bits <= info->imm; bits *= 2)
+            anvil_strbuf_appendf(&emit->code, "\tuaddlp v%d.%s, v%d.%s\n", d->phys_reg, neon_arrangement(bits), d->phys_reg,
+                                 neon_arrangement(bits / 2));
+        return;
+    }
     if (info->num_uses == 1) {
         anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s\n", isa->mnemonic, d->phys_reg, t, a->phys_reg, t);
         return;

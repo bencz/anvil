@@ -45,6 +45,17 @@ const anvil_vector_isa_t arm64_vector_isa[] = {
     {ANVIL_OP_UMULH, 64, INT, S, 0, 2, "umulh", 0},
     {ANVIL_OP_SMULH, 32, INT, S, 0, 2, "smull", 0},
     {ANVIL_OP_SMULH, 64, INT, S, 0, 2, "smulh", 0},
+    /* Bit counts and byte swaps on general registers: clz counts zero's
+     * width; trailing zeros as clz of the bit-reversed value (rbit, clz);
+     * the population through a SIMD register (fmov, cnt, addv, fmov). */
+    {ANVIL_OP_CTLZ, 32, INT, S, 0, 1, "clz", 0},
+    {ANVIL_OP_CTLZ, 64, INT, S, 0, 1, "clz", 0},
+    {ANVIL_OP_CTTZ, 32, INT, S, 0, 2, "rbit", 0},
+    {ANVIL_OP_CTTZ, 64, INT, S, 0, 2, "rbit", 0},
+    {ANVIL_OP_CTPOP, 32, INT, S, NEON, 4, "cnt", 0},
+    {ANVIL_OP_CTPOP, 64, INT, S, NEON, 4, "cnt", 0},
+    {ANVIL_OP_BSWAP, 32, INT, S, 0, 1, "rev", 0},
+    {ANVIL_OP_BSWAP, 64, INT, S, 0, 1, "rev", 0},
 
     /* dup: lane 0 of an FP register, or a general register. */
     {ANVIL_OP_SPLAT, 32, FP, L, NEON, 1, "dup", V128},
@@ -53,6 +64,19 @@ const anvil_vector_isa_t arm64_vector_isa[] = {
 
     {ANVIL_OP_ADD, 0, INT, L, NEON, 1, "add", V128},
     {ANVIL_OP_SUB, 0, INT, L, NEON, 1, "sub", V128},
+    /* Bit counts: cnt counts bytes, which uaddlp sums pairwise into each
+     * wider lane; byte swaps within each lane (the printer arranges the
+     * bytes). */
+    {ANVIL_OP_CTPOP, 8, INT, L, NEON, 1, "cnt", V128},
+    {ANVIL_OP_CTPOP, 16, INT, L, NEON, 2, "cnt", V128},
+    {ANVIL_OP_CTPOP, 32, INT, L, NEON, 3, "cnt", V128},
+    {ANVIL_OP_CTPOP, 64, INT, L, NEON, 4, "cnt", V128},
+    {ANVIL_OP_CTLZ, 8, INT, L, NEON, 1, "clz", V128},
+    {ANVIL_OP_CTLZ, 16, INT, L, NEON, 1, "clz", V128},
+    {ANVIL_OP_CTLZ, 32, INT, L, NEON, 1, "clz", V128},
+    {ANVIL_OP_BSWAP, 16, INT, L, NEON, 1, "rev16", V128},
+    {ANVIL_OP_BSWAP, 32, INT, L, NEON, 1, "rev32", V128},
+    {ANVIL_OP_BSWAP, 64, INT, L, NEON, 1, "rev64", V128},
     {ANVIL_OP_MUL, 8, INT, L, NEON, 1, "mul", V128},
     {ANVIL_OP_MUL, 16, INT, L, NEON, 1, "mul", V128},
     {ANVIL_OP_MUL, 32, INT, L, NEON, 1, "mul", V128},

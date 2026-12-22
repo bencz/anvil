@@ -635,9 +635,14 @@ size_t anvil_type_vector_lanes(anvil_type_t *type)
     return type && type->kind == ANVIL_TYPE_VECTOR ? type->data.vector.lanes : 0;
 }
 
+bool anvil_vector_shape_is_scalar(anvil_vector_shape_t shape)
+{
+    return shape == ANVIL_VECTOR_SHAPE_SCALAR || shape == ANVIL_VECTOR_SHAPE_LOAD || shape == ANVIL_VECTOR_SHAPE_STORE;
+}
+
 unsigned anvil_vector_shape_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
 {
-    if (!ctx || !type || type->owner_ctx != ctx || (type->kind == ANVIL_TYPE_VECTOR) == (shape == ANVIL_VECTOR_SHAPE_SCALAR) ||
+    if (!ctx || !type || type->owner_ctx != ctx || (type->kind == ANVIL_TYPE_VECTOR) == anvil_vector_shape_is_scalar(shape) ||
         !ctx->backend || !ctx->backend->ops->vector_operation_cost)
         return 0;
 
@@ -667,6 +672,47 @@ unsigned anvil_ctx_register_count(anvil_ctx_t *ctx, anvil_register_file_t file)
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
     int count = !arch ? 0 : file == ANVIL_REGISTERS_GENERAL ? arch->num_gpr : arch->num_fpr;
     return count > 0 ? (unsigned)count : 0;
+}
+
+bool anvil_bit_form_priced(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits)
+{
+    return ctx && (bits == 32 || bits == 64) &&
+           anvil_vector_shape_cost(ctx, op, bits == 64 ? anvil_type_u64(ctx) : anvil_type_u32(ctx), ANVIL_VECTOR_SHAPE_SCALAR) != 0;
+}
+
+anvil_bit_route_t anvil_bit_route(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits)
+{
+    if (anvil_bit_form_priced(ctx, op, bits))
+        return ANVIL_BIT_ROUTE_PRICED;
+    switch (op) {
+    case ANVIL_OP_CTLZ:
+        return bits == 32 && anvil_bit_form_priced(ctx, op, 64) ? ANVIL_BIT_ROUTE_WIDER : ANVIL_BIT_ROUTE_GENERIC;
+    case ANVIL_OP_CTTZ:
+        if (anvil_bit_form_priced(ctx, ANVIL_OP_CTPOP, bits))
+            return ANVIL_BIT_ROUTE_POPULATION;
+        return anvil_bit_route(ctx, ANVIL_OP_CTLZ, bits) != ANVIL_BIT_ROUTE_GENERIC ? ANVIL_BIT_ROUTE_LEADING : ANVIL_BIT_ROUTE_GENERIC;
+    case ANVIL_OP_BSWAP:
+        return bits == 64 && anvil_bit_form_priced(ctx, op, 32) ? ANVIL_BIT_ROUTE_HALVES : ANVIL_BIT_ROUTE_GENERIC;
+    default:
+        return ANVIL_BIT_ROUTE_GENERIC;
+    }
+}
+
+bool anvil_bit_operation_native(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits)
+{
+    const anvil_arch_info_t *arch = ctx ? anvil_ctx_get_arch_info(ctx) : NULL;
+    if (!arch || bits == 0 || bits > 64)
+        return false;
+    unsigned word = bits <= 32 || arch->word_size < 8 ? 32 : 64;
+    return anvil_bit_route(ctx, op, word) != ANVIL_BIT_ROUTE_GENERIC;
+}
+
+uint64_t anvil_repeated_pattern(uint64_t pattern, unsigned period, unsigned bits)
+{
+    uint64_t value = 0;
+    for (unsigned at = 0; at < bits; at += period)
+        value |= pattern << at;
+    return value;
 }
 
 anvil_cc_t anvil_ctx_local_call_convention(anvil_ctx_t *ctx)
@@ -1285,6 +1331,12 @@ bool anvil_sem_unary_types(anvil_op_t op, const anvil_type_t *operand,
         return anvil_type_is_integer((anvil_type_t *)sem_lane_type(operand));
     if (op == ANVIL_OP_FNEG || op == ANVIL_OP_FABS || op == ANVIL_OP_FSQRT)
         return anvil_type_is_floating((anvil_type_t *)sem_lane_type(operand));
+    if (op == ANVIL_OP_CTPOP || op == ANVIL_OP_CTLZ || op == ANVIL_OP_CTTZ)
+        return sem_arithmetic_integer(operand);
+    if (op == ANVIL_OP_BSWAP) {
+        unsigned bits = sem_arithmetic_integer(operand) ? anvil_type_bit_width((anvil_type_t *)sem_lane_type(operand)) : 0;
+        return bits == 16 || bits == 32 || bits == 64;
+    }
     return false;
 }
 

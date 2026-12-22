@@ -395,6 +395,11 @@ static anvil_value_t *try_fold_unop(anvil_ctx_t *ctx, anvil_op_t op,
                 return make_const_int(ctx, type, (int64_t)result);
             }
             case ANVIL_OP_NOT: return make_const_int(ctx, type, ~v);
+            case ANVIL_OP_CTPOP:
+            case ANVIL_OP_CTLZ:
+            case ANVIL_OP_CTTZ:
+            case ANVIL_OP_BSWAP:
+                return make_const_int(ctx, type, (int64_t)anvil_opt_bit_operation(op, (uint64_t)v, type_int_bits(type)));
             default: break;
         }
     }
@@ -456,6 +461,10 @@ anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *ins
             return try_fold_cmp(ctx, instr->op, left, right);
         case ANVIL_OP_NEG:
         case ANVIL_OP_NOT:
+        case ANVIL_OP_CTPOP:
+        case ANVIL_OP_CTLZ:
+        case ANVIL_OP_CTTZ:
+        case ANVIL_OP_BSWAP:
             return try_fold_unop(ctx, instr->op, left, instr->result->type);
         case ANVIL_OP_TRUNC:
         case ANVIL_OP_ZEXT:
@@ -693,6 +702,22 @@ static bool steps_by_one(const anvil_value_t *value, anvil_op_t op, anvil_value_
     return true;
 }
 
+/* The constant integer `value` is when `x` is zero, through integer
+ * operations of x and constants (NULL: not one). */
+static anvil_value_t *value_at_zero(anvil_ctx_t *ctx, anvil_value_t *value, const anvil_value_t *x, unsigned depth)
+{
+    if (value == x)
+        return anvil_opt_make_const_int(ctx, x->type, 0);
+    if (value->kind == ANVIL_VAL_CONST_INT)
+        return value;
+    const anvil_instr_t *instr = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!instr || !depth || instr->num_operands < 1 || instr->num_operands > 2 || !anvil_type_is_integer(value->type))
+        return NULL;
+    anvil_value_t *left = value_at_zero(ctx, instr->operands[0], x, depth - 1);
+    anvil_value_t *right = instr->num_operands == 2 ? value_at_zero(ctx, instr->operands[1], x, depth - 1) : NULL;
+    return left && (instr->num_operands == 1 || right) ? anvil_opt_fold_integer(ctx, instr, left, right) : NULL;
+}
+
 /* Scalar integer selects on a boolean only (opt_utils.h). */
 anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, bool *changed)
 {
@@ -707,6 +732,18 @@ anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, boo
     /* A boolean result: select(c, true, false) is c. */
     if (type->kind == ANVIL_TYPE_I1)
         return anvil_opt_is_int_constant(then, 1) && anvil_opt_is_int_constant(otherwise, 0) ? condition : NULL;
+    /* x != 0 ? e(x) : e(0) is e(x), e integer operations (a bit count of x
+     * at zero is its width). */
+    const anvil_instr_t *test = condition->kind == ANVIL_VAL_INSTR ? condition->data.instr : NULL;
+    if (test && (test->op == ANVIL_OP_CMP_NE || test->op == ANVIL_OP_CMP_EQ) && test->num_operands == 2) {
+        anvil_value_t *arm = test->op == ANVIL_OP_CMP_NE ? then : otherwise, *at_zero = test->op == ANVIL_OP_CMP_NE ? otherwise : then;
+        for (int side = 0; side < 2 && at_zero->kind == ANVIL_VAL_CONST_INT; side++) {
+            anvil_value_t *x = test->operands[side];
+            anvil_value_t *value = anvil_opt_is_zero(test->operands[1 - side]) && anvil_type_is_integer(x->type) ? value_at_zero(ctx, arm, x, 6) : NULL;
+            if (value && value->kind == ANVIL_VAL_CONST_INT && value->data.i == at_zero->data.i)
+                return arm;
+        }
+    }
     anvil_op_t extension = anvil_opt_is_int_constant(otherwise, 0) && anvil_opt_is_int_constant(then, 1) ? ANVIL_OP_ZEXT
                          : anvil_opt_is_int_constant(otherwise, 0) && anvil_opt_is_int_constant(then, -1) ? ANVIL_OP_SEXT : ANVIL_OP_NOP;
     anvil_value_t *base = NULL;
@@ -887,6 +924,10 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                 switch (instr->op) {
                     case ANVIL_OP_NEG:
                     case ANVIL_OP_NOT:
+                    case ANVIL_OP_CTPOP:
+                    case ANVIL_OP_CTLZ:
+                    case ANVIL_OP_CTTZ:
+                    case ANVIL_OP_BSWAP:
                     case ANVIL_OP_FNEG:
                     case ANVIL_OP_FABS:
                     case ANVIL_OP_FSQRT:

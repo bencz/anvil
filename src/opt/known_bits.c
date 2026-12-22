@@ -208,6 +208,36 @@ static known_bits_t table_bits(const anvil_instr_t *load, uint64_t mask)
     return initializer_bits(pointer->data.global.init, mask, &bits, &budget) ? bits : unknown;
 }
 
+/* The bits of a count that is at most `most`: every bit above its
+ * highest one is zero. */
+static known_bits_t count_bits(unsigned most, uint64_t mask)
+{
+    unsigned length = 64 - (unsigned)anvil_opt_bit_operation(ANVIL_OP_CTLZ, most, 64);
+    return (known_bits_t){ .zero = mask & ~anvil_opt_width_mask(length), .one = 0 };
+}
+
+/* CTPOP, CTLZ and CTTZ count at most the bits the operand may have set
+ * (CTPOP), or the zeros before a known one bit (CTLZ, CTTZ); BSWAP moves
+ * each byte's facts with it. */
+static known_bits_t bit_operation_bits(anvil_op_t op, known_bits_t left, unsigned width, uint64_t mask)
+{
+    uint64_t maybe = mask & ~left.zero;
+    switch (op)
+    {
+        case ANVIL_OP_CTPOP:
+            return count_bits((unsigned)anvil_opt_bit_operation(ANVIL_OP_CTPOP, maybe, width), mask);
+        case ANVIL_OP_CTLZ:
+            return count_bits(left.one ? (unsigned)anvil_opt_bit_operation(ANVIL_OP_CTLZ, left.one, width) : width, mask);
+        case ANVIL_OP_CTTZ:
+            return count_bits(left.one ? (unsigned)anvil_opt_bit_operation(ANVIL_OP_CTTZ, left.one, width) : width, mask);
+        case ANVIL_OP_BSWAP:
+            return (known_bits_t){ .zero = anvil_opt_bit_operation(ANVIL_OP_BSWAP, left.zero, width),
+                                  .one = anvil_opt_bit_operation(ANVIL_OP_BSWAP, left.one, width) };
+        default:
+            return (known_bits_t){ 0 };
+    }
+}
+
 static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_t *facts, const anvil_instr_t *instr)
 {
     known_bits_t unknown = { 0 };
@@ -251,6 +281,11 @@ static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_
                                   .one = (left.zero & right.one) | (left.one & right.zero) };
         case ANVIL_OP_NOT:
             return (known_bits_t){ .zero = left.one, .one = left.zero };
+        case ANVIL_OP_CTPOP:
+        case ANVIL_OP_CTLZ:
+        case ANVIL_OP_CTTZ:
+        case ANVIL_OP_BSWAP:
+            return bit_operation_bits(instr->op, left, width, mask);
         case ANVIL_OP_ADD:
         case ANVIL_OP_SUB:
             return add_bits(left, right, width, instr->op == ANVIL_OP_SUB);

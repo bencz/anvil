@@ -150,7 +150,8 @@ static inline bool anvil_opt_is_int_constant(const anvil_value_t *value, int64_t
 }
 
 /* The simpler form of SELECT `instr` (in a block): equal arms are that
- * arm, a known condition picks one, select(c, 1, 0) is zext(c),
+ * arm, a known condition picks one, x != 0 ? e(x) : e(0) is e(x) (e integer
+ * operations of x, such as a bit count), select(c, 1, 0) is zext(c),
  * select(c, -1, 0) sext(c) (both inserted before it), and select(c, x +/- 1,
  * x) becomes x +/- zext(c) in place (*changed).  NULL when nothing folds
  * or an allocation fails.  Constant folding and the if-conversion of
@@ -341,6 +342,35 @@ static inline bool anvil_opt_same_pointer(const anvil_value_t *p1, const anvil_v
     return false;
 }
 
+/* What CTPOP, CTLZ, CTTZ and BSWAP compute on the low `bits` of `value`
+ * (bits <= 64; BSWAP 16, 32 or 64): a zero counts its width. */
+static inline uint64_t anvil_opt_bit_operation(anvil_op_t op, uint64_t value, unsigned bits)
+{
+    uint64_t mask = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+    uint64_t result = 0;
+    value &= mask;
+    switch (op) {
+    case ANVIL_OP_CTPOP:
+        for (; value; value &= value - 1)
+            result++;
+        return result;
+    case ANVIL_OP_CTLZ:
+        for (unsigned bit = bits; bit-- > 0 && !(value >> bit & 1);)
+            result++;
+        return result;
+    case ANVIL_OP_CTTZ:
+        for (unsigned bit = 0; bit < bits && !(value >> bit & 1); bit++)
+            result++;
+        return result;
+    case ANVIL_OP_BSWAP:
+        for (unsigned byte = 0; byte < bits / 8; byte++)
+            result |= (value >> (8 * byte) & 0xff) << (bits - 8 - 8 * byte);
+        return result;
+    default:
+        return value;
+    }
+}
+
 /* The high half of the 2*bits-bit product of a and b (their low `bits`,
  * bits <= 64; signed or unsigned): what UMULH/SMULH compute. */
 static inline uint64_t anvil_opt_mul_high(uint64_t a, uint64_t b, unsigned bits, bool is_signed)
@@ -382,6 +412,10 @@ static inline bool anvil_opt_pure(const anvil_instr_t *instr)
     case ANVIL_OP_SHR:
     case ANVIL_OP_SAR:
     case ANVIL_OP_ROTL:
+    case ANVIL_OP_CTPOP:
+    case ANVIL_OP_CTLZ:
+    case ANVIL_OP_CTTZ:
+    case ANVIL_OP_BSWAP:
     case ANVIL_OP_CMP_EQ:
     case ANVIL_OP_CMP_NE:
     case ANVIL_OP_CMP_LT:

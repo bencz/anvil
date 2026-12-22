@@ -80,6 +80,8 @@ Evaluates constant expressions at compile time.
 | `select c, x, x` | `x` |
 | `select c, 1, 0` / `select c, -1, 0` (integers) | `zext c` / `sext c` (`c` itself for a boolean result) |
 | `select c, x + 1, x` / `select c, x - 1, x` | `x + zext c` / `x - zext c` (a counted condition is a sum) |
+| `select x != 0, e, k` / `select x == 0, k, e` (`x` integer) | `e`, when `e` evaluated at `x = 0` folds to `k`: `select x != 0, ctlz x, 32` (u32) is `ctlz x` |
+| `ctpop`/`ctlz`/`cttz`/`bswap` of a constant | the count (zero counts its width) or the swapped constant |
 | `bitcast T (bitcast U x)` | `bitcast T x`, or `x` when `x` has type `T` (a function pointer cast back is the function: its call is direct and may be inlined) |
 
 A load at a constant offset from a read-only global the module defines (not
@@ -192,6 +194,8 @@ Replaces expensive operations with cheaper equivalents.
 | `zext(a) < zext(b)` (signed) | `a u< b` | Unsigned narrow values |
 | `gep T p, x + c` | `gep T (gep T p, c), x` | One index, exact at its width: pointer-wide or no-wrap (`anvil_memory_index_term`, shared with alias analysis); the bytes of `c` fit |
 | `gep T p, trunc w` | `gep T p, w` | No-wrap (exact) truncation; `w` pointer-wide, or narrower with the index's signedness |
+| `(x >> 24) \| ((x >> 8) & 0xff00) \| ((x << 8) & 0xff0000) \| (x << 24)` | `bswap x` | An `or` (or a `trunc` of one) whose bytes are each one byte of a 2-, 4- or 8-byte source, in reverse order: shifts by whole bytes, whole-byte masks, disjoint ors and extensions (a 16-bit swap computed in `int`); the target computes the swap natively (`anvil_bit_operation_native`) |
+| `(((x - ((x >> 1) & m1)) ...) * 0x01..01) >> (w - 8)` | `ctpop x` | The SWAR population count at 32 or 64 bits, its masks derived from the width; where `ctpop` is native |
 
 The select row (`chain_clamp`) takes two selects on one value x, each
 testing x against a constant of x's type and signedness (either way round),
@@ -458,6 +462,13 @@ same final value. It runs after LICM, whose scalar promotion has turned the
 cells the loop tests into PHIs. A tape machine's `while (t[k]) { t[k - 1] +=
 3; t[k]--; }` becomes `t[k - 1] += 3 * t[k]; t[k] = 0`.
 
+The counter may also step by a bit operation that empties it: `c & (c - 1)`
+clears its lowest set bit (T = `ctpop c`), `c >> 1` (logical) shifts out its
+highest (T = w - `ctlz c`), `c << 1` its lowest (T = w - `cttz c`). These
+forms apply where the target computes the count natively
+(`anvil_bit_operation_native`); elsewhere the loop is cheaper than the
+generic count. `for (n = 0; x; x &= x - 1) n++` becomes `n = ctpop x`.
+
 ### Complete Unrolling (`ANVIL_PASS_UNROLL`) - O2
 
 `src/opt/unroll.c`. A loop of one header and one body block becomes straight
@@ -616,7 +627,9 @@ Only one read-only stream, no stores and no accumulators.
 `src/opt/known_bits.c`. For every integer value, it records which bits are
 known zero and which are known one. The facts come from AND, OR, XOR, NOT,
 ADD and SUB, truncations and extensions, shifts by constants, compares, PHIs
-and selects, bitcasts between integers of one width, and loads from a
+and selects, bit counts (at most the bits that may be set, or the zeros
+before a known one bit: the bits above the count's bit length are zero),
+byte swaps (each byte's facts move with it), bitcasts between integers of one width, and loads from a
 read-only global the module defines (not weak or common) through GEPs that
 step over whole elements of the loaded type: such a load reads one element,
 whatever its indices, so it has the bits every element of the initializer

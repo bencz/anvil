@@ -129,7 +129,14 @@ static bool lower_cast(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anvi
     return anvil_mir_add_instr(lower->mir, mir_op, def, uses, 1) && anvil_lower_vreg_put(&lower->values, instr->result, def);
 }
 
-/* An i1 is loaded and stored as a byte holding 0 or 1. */
+/* A byte-reversed access: the last instruction added. */
+static bool reverse_access(anvil_ir_lower_t *lower)
+{
+    return anvil_mir_set_instr_byte_reversed(lower->mir, anvil_mir_num_instrs(lower->mir) - 1, true);
+}
+
+/* An i1 is loaded and stored as a byte holding 0 or 1.  A load whose BSWAP
+ * folds into it gives that BSWAP's result. */
 static bool lower_load(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 {
     anvil_mir_vreg_t base;
@@ -139,6 +146,12 @@ static bool lower_load(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
     anvil_mir_vreg_t def = lower->vreg_for_type(lower, instr->result->type);
     if (def == ANVIL_MIR_NO_VREG)
         return false;
+    const anvil_instr_t *bswap = anvil_ir_reversed_access(lower, instr);
+    if (bswap) {
+        anvil_mir_vreg_t address[] = {base};
+        return anvil_ir_add_access(lower, ANVIL_MIR_OP_LOAD, def, address, 1, displacement) && reverse_access(lower) &&
+               anvil_lower_vreg_put(&lower->values, bswap->result, def);
+    }
     /* Its sign unobserved: loaded zero-extended. */
     if (instr->sign_unobserved && !anvil_mir_set_vreg_signed(lower->mir, def, false))
         return false;
@@ -151,7 +164,8 @@ static bool lower_load(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 
 static bool lower_store(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 {
-    anvil_mir_vreg_t value = anvil_ir_lower_value(lower, instr->operands[0]);
+    const anvil_instr_t *bswap = anvil_ir_reversed_access(lower, instr);
+    anvil_mir_vreg_t value = anvil_ir_lower_value(lower, bswap ? bswap->operands[0] : instr->operands[0]);
     anvil_mir_vreg_t base;
     int64_t displacement;
     if (value == ANVIL_MIR_NO_VREG || !anvil_ir_lower_memory_address(lower, instr->operands[1], &base, &displacement))
@@ -163,7 +177,7 @@ static bool lower_store(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
         value = bit;
     }
     anvil_mir_vreg_t uses[] = {value, base};
-    return anvil_ir_add_access(lower, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, uses, 2, displacement);
+    return anvil_ir_add_access(lower, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, uses, 2, displacement) && (!bswap || reverse_access(lower));
 }
 
 bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
@@ -173,8 +187,10 @@ bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
     /* Vector arithmetic and broadcasts, and the scalar operations the
      * target's table prices (FMA, FSQRT), where the target has them. */
     anvil_vector_mir_form_t vector;
-    if (anvil_vector_mir_form(lower->func->owner_ctx, instr, &vector))
+    if (anvil_vector_mir_form(lower->func->owner_ctx, instr, &vector) && !anvil_lower_map_find(&lower->reversed, instr))
         return lower_vector(lower, instr, &vector);
+    if (anvil_ir_bit_instr(instr))
+        return anvil_ir_lower_bit_instr(lower, instr);
     if (anvil_ir_pair_instr(lower, instr))
         return anvil_ir_lower_pair_instr(lower, instr);
     anvil_mir_opcode_t mir_op;
@@ -263,7 +279,7 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
     bool built = anvil_opt_cfg_build(func, &cfg);
     bool ok = built && values_fit_stack(lower) && anvil_opt_cfg_build_layout(&cfg) && anvil_lower_create_blocks(lower->mir, func, &lower->blocks) &&
               anvil_mir_set_current_block(lower->mir, anvil_lower_block_get(&lower->blocks, func->entry)) && lower->lower_params(lower) &&
-              anvil_ir_prepare_phis(lower);
+              anvil_ir_prepare_phis(lower) && anvil_ir_plan_reversed_accesses(lower);
     for (size_t rank = 0; ok && rank < cfg.count; rank++) {
         anvil_block_t *block = cfg.blocks[cfg.layout[rank]];
         anvil_mir_block_t mir_block = anvil_lower_block_get(&lower->blocks, block);

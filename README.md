@@ -173,7 +173,8 @@ int main(void)
 * **Arithmetic**: `add`, `sub`, `mul`, `sdiv`/`udiv`, `smod`/`umod`, `neg`;
   `anvil_set_no_wrap` marks exact results.
 * **Bitwise**: `and`, `or`, `xor`, `not`, `shl`, `shr` (logical), `sar`
-  (arithmetic).
+  (arithmetic), `rotl`, `ctpop`, `ctlz`, `cttz` (zero counts its width) and
+  `bswap`.
 * **Comparison**: `cmp_eq`/`cmp_ne`, `cmp_lt`/`le`/`gt`/`ge` and unsigned
   `_ult`/`_ule`/`_ugt`/`_uge`. An ordered compare's signedness must match its
   operand type. `fcmp` takes a predicate.

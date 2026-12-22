@@ -73,8 +73,9 @@ size_t anvil_vector_isa_widest_bytes(const anvil_vector_isa_t *table, size_t cou
 
 /* The key of MIR VECTOR or SCALAR instruction `index`: FP lanes for FP
  * operations and splats of an FPR scalar; UNIFORM when a non-splat's last
- * use is scalar; SCALAR for the scalar opcode.  A VECTOR instruction's
- * vectors are its widest operands. */
+ * use is scalar; SCALAR for the scalar opcode; BSWAP in the LOAD or STORE
+ * shape for a byte-reversed access.  A VECTOR instruction's vectors are its
+ * widest operands. */
 bool anvil_vector_mir_key(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, anvil_vector_key_t *key);
 
 /* Whether `vreg`, used by instruction `index`, is a lane mask (each lane
@@ -93,7 +94,8 @@ bool anvil_vector_mir_operands_legal(const anvil_mir_func_t *mir, size_t index, 
  * destination first; false when an operand name is missing (count <= 4). */
 bool anvil_vector_isa_print(anvil_strbuf_t *code, const char *mnemonic, const char *const *operands, size_t count);
 
-/* The table entry MIR VECTOR or SCALAR instruction `index` needs, or NULL. */
+/* The table entry MIR VECTOR, SCALAR or byte-reversed access `index` needs,
+ * or NULL. */
 const anvil_vector_isa_t *anvil_vector_isa_for_mir(const anvil_vector_isa_t *table, size_t count, const anvil_mir_func_t *mir, size_t index,
                                                    const anvil_mir_instr_info_t *info, anvil_cpu_features_t features);
 

@@ -389,7 +389,7 @@ bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_
         return true;
     /* A stored integer, or one passed on the stack: mov $imm, mem (64-bit:
      * a sign-extended imm32). */
-    if ((info->op == ANVIL_MIR_OP_STORE || info->op == ANVIL_MIR_OP_CALL_STACK_ARG) && use == 0) {
+    if ((info->op == ANVIL_MIR_OP_STORE || info->op == ANVIL_MIR_OP_CALL_STACK_ARG) && use == 0 && !info->byte_reversed) {
         const anvil_mir_vreg_info_t *stored = anvil_mir_get_vreg_info(gas->mir, anvil_mir_get_instr_use(gas->mir, index, 0));
         return stored && stored->reg_class == ANVIL_MIR_REG_GPR && stored->size_bits <= gas->pointer_bytes * 8 && (stored->size_bits <= 32 || fits);
     }
@@ -477,7 +477,7 @@ bool x86_gas_fold_load(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_
     bool fpr = def_info->reg_class == ANVIL_MIR_REG_FPR;
     /* One fold at a time: a pending one keeps its operand. */
     if (gas->fold_target != SIZE_MAX || (fpr && !gas->fp_memory_operands) || (!fpr && def_info->reg_class != ANVIL_MIR_REG_GPR) ||
-        def_info->size_bits > gas->pointer_bytes * 8 || info->memory_access.is_volatile || gas->isel.use_count[info->def] != 1)
+        def_info->size_bits > gas->pointer_bytes * 8 || info->memory_access.is_volatile || info->byte_reversed || gas->isel.use_count[info->def] != 1)
         return false;
     /* The reader, a few instructions on in the block: nothing between may
      * write memory or the address's registers. */
@@ -523,6 +523,20 @@ static void emit_gpr_load(x86_gas_t *gas, const char *mem, const anvil_mir_vreg_
         anvil_strbuf_appendf(&gas->code, "\tmov%s %s, %%%s\n", x86_gas_size_suffix(bytes), mem, x86_gas_gpr(phys, bytes));
 }
 
+/* movbe between a register and memory (`load`: into the register). */
+static bool emit_reversed_access(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, int phys, int bytes, const char *address, bool load)
+{
+    const anvil_vector_isa_t *isa =
+        anvil_vector_isa_for_mir(gas->scalar_isa, gas->scalar_isa_count, gas->mir, index, info, anvil_mir_func_cpu_features(gas->mir));
+    if (!isa || gas->failed)
+        return false;
+    if (load)
+        anvil_strbuf_appendf(&gas->code, "\t%s %s, %%%s\n", isa->mnemonic, address, x86_gas_gpr(phys, bytes));
+    else
+        anvil_strbuf_appendf(&gas->code, "\t%s %%%s, %s\n", isa->mnemonic, x86_gas_gpr(phys, bytes), address);
+    return true;
+}
+
 void x86_gas_emit_load(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
 {
     const anvil_mir_vreg_info_t *def_info = anvil_mir_get_vreg_info(gas->mir, info->def);
@@ -534,6 +548,10 @@ void x86_gas_emit_load(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_
     int def = x86_gas_phys_of(gas, info->def);
     if (gas->failed || x86_gas_fold_load(gas, index, info, def_info) || !x86_gas_memory_operand(gas, index, info, 0, address, sizeof(address)))
         return;
+    if (info->byte_reversed) {
+        gas->failed |= !emit_reversed_access(gas, index, info, def, (def_info->size_bits + 7) / 8, address, true);
+        return;
+    }
     if (def_info->reg_class == ANVIL_MIR_REG_FPR) {
         gas->fp_load(gas, info->def, address);
         return;
@@ -555,6 +573,10 @@ void x86_gas_emit_store(x86_gas_t *gas, size_t index, const anvil_mir_instr_info
         return;
     }
     int bytes = (value_info->size_bits + 7) / 8;
+    if (info->byte_reversed) {
+        gas->failed |= !emit_reversed_access(gas, index, info, x86_gas_phys_of(gas, value), bytes, address, false);
+        return;
+    }
     int64_t imm;
     if (anvil_mir_isel_constant(&gas->isel, value, &imm) && x86_gas_use_takes_immediate(gas, index, info, 0, imm)) {
         long long shown = bytes == 1 ? (long long)(uint8_t)imm : bytes == 2 ? (long long)(uint16_t)imm : bytes == 4 ? (long long)(uint32_t)imm : (long long)imm;
@@ -1584,6 +1606,50 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
         anvil_strbuf_appendf(&gas->code, "\tmov%c%cl %%%s, %%%s\n", type->is_signed ? 's' : 'z', size == 1 ? 'b' : 'w', accumulator, x86_gas_gpr(def, 4));
     else if (def != X86_GAS_AX)
         anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, accumulator, x86_gas_gpr(def, size));
+}
+
+bool x86_gas_bit_scan(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info)
+{
+    return isa && (info->ir_op == ANVIL_OP_CTLZ || info->ir_op == ANVIL_OP_CTTZ) &&
+           !(isa->features & (ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_BMI1));
+}
+
+void x86_gas_emit_bit_operation(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const anvil_vector_isa_t *isa, int temp)
+{
+    anvil_mir_vreg_t value = anvil_mir_get_instr_use(gas->mir, index, 0);
+    if (value == ANVIL_MIR_NO_VREG) {
+        gas->failed = true;
+        return;
+    }
+    int bytes = info->imm == 64 ? 8 : 4, bits = bytes * 8;
+    int src = x86_gas_phys_of(gas, value), dst = x86_gas_phys_of(gas, info->def);
+    if (gas->failed)
+        return;
+    const char *s = x86_gas_gpr(src, bytes), *d = x86_gas_gpr(dst, bytes), *suffix = x86_gas_size_suffix(bytes);
+    if (info->ir_op == ANVIL_OP_BSWAP) {
+        if (src != dst)
+            anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, s, d);
+        anvil_strbuf_appendf(&gas->code, "\t%s %%%s\n", isa->mnemonic, d);
+        return;
+    }
+    if (!x86_gas_bit_scan(isa, info)) {
+        anvil_strbuf_appendf(&gas->code, "\t%s %%%s, %%%s\n", isa->mnemonic, s, d);
+        return;
+    }
+    /* bsr gives the highest one's index, whose complement within the
+     * width is the count (xor with width - 1), bsf the lowest one's; zero
+     * sets ZF and leaves the result undefined, so its count arrives
+     * separately: the width, or for bsr what the xor turns into it. */
+    bool leading = info->ir_op == ANVIL_OP_CTLZ;
+    int zero = leading ? 2 * bits - 1 : bits;
+    if (temp >= 0) {
+        anvil_strbuf_appendf(&gas->code, "\tmovl $%d, %%%s\n\t%s %%%s, %%%s\n\tcmove%s %%%s, %%%s\n", zero, x86_gas_gpr(temp, 4), isa->mnemonic, s, d,
+                             suffix, x86_gas_gpr(temp, bytes), d);
+    } else {
+        anvil_strbuf_appendf(&gas->code, "\t%s %%%s, %%%s\n\tjnz 1f\n\tmovl $%d, %%%s\n1:\n", isa->mnemonic, s, d, zero, x86_gas_gpr(dst, 4));
+    }
+    if (leading)
+        anvil_strbuf_appendf(&gas->code, "\txor%s $%d, %%%s\n", suffix, bits - 1, d);
 }
 
 void x86_gas_emit_rotate(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const char *mnemonic)

@@ -6,6 +6,7 @@
  */
 
 #include "sema_internal.h"
+#include "builtins.h"
 #include <string.h>
 
 /* ============================================================
@@ -145,7 +146,13 @@ static mcc_type_t *analyze_ident_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
     }
     
     mcc_symbol_t *sym = mcc_symtab_lookup(sema->symtab, name);
-    if (!sym) {
+    const mcc_bit_builtin_t *builtin = sym ? NULL : mcc_bit_builtin_find(name);
+    if (builtin) {
+        mcc_type_t *func_type = mcc_bit_builtin_function_type(sema->ctx, sema->types, builtin);
+        sym = func_type ? mcc_symtab_define(sema->symtab, name, SYM_FUNC, func_type, expr->location) : NULL;
+        if (!sym)
+            return NULL;
+    } else if (!sym) {
         /* C89 allows implicit function declarations */
         if (sema_has_implicit_func_decl(sema)) {
             mcc_warning_at(sema->ctx, expr->location,

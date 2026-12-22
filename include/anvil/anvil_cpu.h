@@ -217,8 +217,9 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_PPC_64BIT         (1ULL << 15)  /* 64-bit implementation: fcfid, fctidz */
 #define ANVIL_FEATURE_PPC_FPCVT         (1ULL << 16)  /* ISA 2.06 fcfids/fcfidu(s), fctiwuz/fctiduz */
 #define ANVIL_FEATURE_PPC_FSQRT         (1ULL << 17)  /* optional fsqrt/fsqrts (970, POWER3 and later) */
-#define ANVIL_FEATURE_PPC_ISA300        (1ULL << 18)  /* ISA 3.0 fixed point: maddld (POWER9 and later) */
-/* Bits 19-20 are reserved for POPCNTB and ISA310. */
+#define ANVIL_FEATURE_PPC_ISA300        (1ULL << 18)  /* ISA 3.0 fixed point: maddld, cnttzw/cnttzd (POWER9 and later) */
+#define ANVIL_FEATURE_PPC_POPCNTB       (1ULL << 19)  /* ISA 2.02 popcntb: bytes' population counts (POWER5+ and later) */
+#define ANVIL_FEATURE_PPC_ISA310        (1ULL << 20)  /* ISA 3.1 fixed point: brh/brw/brd byte reversal (POWER10) */
 #define ANVIL_FEATURE_PPC_GFXOPT        (1ULL << 21)  /* graphics group: fsel, fres, frsqrte, stfiwx */
 #define ANVIL_FEATURE_PPC_MFOCRF        (1ULL << 22)  /* one-field mfocrf/mtocrf */
 #define ANVIL_FEATURE_PPC_LFIWAX        (1ULL << 23)  /* lfiwax (ISA 2.05) */

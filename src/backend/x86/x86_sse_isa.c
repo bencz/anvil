@@ -1,8 +1,8 @@
 /* x86 128-bit vector instructions (SSE through SSE4.2, FMA3) as data: the
  * i386 and x86-64 cost hooks, MIR legality and the shared printer
  * (asm/x86_sse_vector.c) all read this table.  The scalar rows on general
- * registers (rotates, MULH) are x86-64's; i386 prices its scalar operations
- * in x86_32_scalar.c. */
+ * registers (rotates, MULH, bit counts, byte swaps) are x86-64's; i386
+ * prices its scalar operations in x86_32_scalar.c. */
 #include "asm/x86_sse_vector.h"
 
 #define SSE ANVIL_FEATURE_X86_SSE
@@ -11,7 +11,13 @@
 #define SSE41 ANVIL_FEATURE_X86_SSE41
 #define SSE42 ANVIL_FEATURE_X86_SSE42
 #define FMA3 (ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_AVX)
+#define POPCNT ANVIL_FEATURE_X86_POPCNT
+#define LZCNT ANVIL_FEATURE_X86_LZCNT
+#define BMI1 ANVIL_FEATURE_X86_BMI1
+#define MOVBE ANVIL_FEATURE_X86_MOVBE
 #define S ANVIL_VECTOR_SHAPE_SCALAR
+#define LD ANVIL_VECTOR_SHAPE_LOAD
+#define ST ANVIL_VECTOR_SHAPE_STORE
 #define L ANVIL_VECTOR_SHAPE_LANES
 #define U ANVIL_VECTOR_SHAPE_UNIFORM
 #define W2 ANVIL_VECTOR_SHAPE_WIDEN2
@@ -52,6 +58,26 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     {ANVIL_OP_UMULH, 64, INT, S, 0, 3, "mulq", 0},
     {ANVIL_OP_SMULH, 32, INT, S, 0, 3, "imull", 0},
     {ANVIL_OP_SMULH, 64, INT, S, 0, 3, "imulq", 0},
+    /* Bit counts: popcnt, lzcnt and tzcnt where the CPU has them, else bsr
+     * and bsf with zero's count moved in by cmov from a printer temporary
+     * (x86_gas_emit_bit_operation).  Byte swaps in a register or, with
+     * movbe, folded into a load or a store. */
+    {ANVIL_OP_CTPOP, 32, INT, S, POPCNT, 1, "popcntl", 0},
+    {ANVIL_OP_CTPOP, 64, INT, S, POPCNT, 1, "popcntq", 0},
+    {ANVIL_OP_CTLZ, 32, INT, S, LZCNT, 1, "lzcntl", 0},
+    {ANVIL_OP_CTLZ, 64, INT, S, LZCNT, 1, "lzcntq", 0},
+    {ANVIL_OP_CTLZ, 32, INT, S, 0, 4, "bsrl", 0},
+    {ANVIL_OP_CTLZ, 64, INT, S, 0, 4, "bsrq", 0},
+    {ANVIL_OP_CTTZ, 32, INT, S, BMI1, 1, "tzcntl", 0},
+    {ANVIL_OP_CTTZ, 64, INT, S, BMI1, 1, "tzcntq", 0},
+    {ANVIL_OP_CTTZ, 32, INT, S, 0, 3, "bsfl", 0},
+    {ANVIL_OP_CTTZ, 64, INT, S, 0, 3, "bsfq", 0},
+    {ANVIL_OP_BSWAP, 32, INT, S, 0, 1, "bswapl", 0},
+    {ANVIL_OP_BSWAP, 64, INT, S, 0, 1, "bswapq", 0},
+    {ANVIL_OP_BSWAP, 32, INT, LD, MOVBE, 1, "movbel", 0},
+    {ANVIL_OP_BSWAP, 64, INT, LD, MOVBE, 1, "movbeq", 0},
+    {ANVIL_OP_BSWAP, 32, INT, ST, MOVBE, 1, "movbel", 0},
+    {ANVIL_OP_BSWAP, 64, INT, ST, MOVBE, 1, "movbeq", 0},
 
     /* Broadcasts; the printer expands the integer ones from a GPR. */
     {ANVIL_OP_SPLAT, 32, FP, L, SSE, 1, "shufps", V128},

@@ -12,8 +12,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Whether the bsr or bsf of a count takes zero's count from ECX by a
+ * cmov (P6 family and later) rather than a branch. */
+static bool x86_bit_scan_cmov(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+{
+    uint64_t features = anvil_mir_func_cpu_features(mir);
+    return (features & ANVIL_FEATURE_X86_CMOV) &&
+           x86_gas_bit_scan(anvil_vector_isa_for_mir(x86_scalar_isa, x86_scalar_isa_count, mir, index, info, features), info);
+}
+
 /* GPRs the emitters below write before reading all of an instruction's
- * operands: CL for a variable shift count. */
+ * operands: CL for a variable shift count, ECX for zero's count of a bit
+ * scan. */
 static uint64_t x86_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index,
                                         const anvil_mir_instr_info_t *info)
 {
@@ -28,7 +38,9 @@ static uint64_t x86_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
                    : 0;
     case ANVIL_MIR_OP_SCALAR:
         /* A rotation by a variable count reads it from CL. */
-        return info->ir_op == ANVIL_OP_ROTL && !x86_gas_facts_imm(mir, facts, true, anvil_mir_get_instr_use(mir, index, 1), &count) ? UINT64_C(1) << X86_ECX : 0;
+        if (info->ir_op == ANVIL_OP_ROTL)
+            return !x86_gas_facts_imm(mir, facts, true, anvil_mir_get_instr_use(mir, index, 1), &count) ? UINT64_C(1) << X86_ECX : 0;
+        return x86_bit_scan_cmov(mir, index, info) ? UINT64_C(1) << X86_ECX : 0;
     default:
         return 0;
     }
@@ -407,6 +419,10 @@ static void x86_emit_scalar(x86_mir_emit_t *emit, size_t instr_index, const anvi
         x86_gas_emit_rotate(&emit->base, instr_index, info, isa->mnemonic);
         return;
     }
+    if (info->ir_op == ANVIL_OP_CTPOP || info->ir_op == ANVIL_OP_CTLZ || info->ir_op == ANVIL_OP_CTTZ || info->ir_op == ANVIL_OP_BSWAP) {
+        x86_gas_emit_bit_operation(&emit->base, instr_index, info, isa, x86_bit_scan_cmov(emit->base.mir, instr_index, info) ? X86_ECX : -1);
+        return;
+    }
     if (info->ir_op != ANVIL_OP_UMULH && info->ir_op != ANVIL_OP_SMULH) {
         emit->fp->apply(emit, isa->mnemonic, info->def, a);
         return;
@@ -535,6 +551,8 @@ static void x86_mode(x86_gas_t *gas, const void *user)
 {
     const anvil_x86_plat_desc_t *plat = user;
     gas->pointer_bytes = 4;
+    gas->scalar_isa = x86_scalar_isa;
+    gas->scalar_isa_count = x86_scalar_isa_count;
     gas->symbol_prefix = plat ? plat->sym_prefix : "";
     /* Known only when printing (the relocation model): absolute when
      * position-dependent. */

@@ -280,6 +280,26 @@ anvil_value_t *anvil_build_rotl(anvil_ctx_t *ctx, anvil_value_t *value, anvil_va
     return build_binop(ctx, ANVIL_OP_ROTL, value, amount, name);
 }
 
+anvil_value_t *anvil_build_ctpop(anvil_ctx_t *ctx, anvil_value_t *value, const char *name)
+{
+    return build_unop(ctx, ANVIL_OP_CTPOP, value, name);
+}
+
+anvil_value_t *anvil_build_ctlz(anvil_ctx_t *ctx, anvil_value_t *value, const char *name)
+{
+    return build_unop(ctx, ANVIL_OP_CTLZ, value, name);
+}
+
+anvil_value_t *anvil_build_cttz(anvil_ctx_t *ctx, anvil_value_t *value, const char *name)
+{
+    return build_unop(ctx, ANVIL_OP_CTTZ, value, name);
+}
+
+anvil_value_t *anvil_build_bswap(anvil_ctx_t *ctx, anvil_value_t *value, const char *name)
+{
+    return build_unop(ctx, ANVIL_OP_BSWAP, value, name);
+}
+
 anvil_value_t *anvil_build_shr(anvil_ctx_t *ctx, anvil_value_t *val, anvil_value_t *amt, const char *name)
 {
     return build_binop(ctx, ANVIL_OP_SHR, val, amt, name);

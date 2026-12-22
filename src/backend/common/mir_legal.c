@@ -133,6 +133,9 @@ static bool access(const anvil_mir_legal_target_t *target, const anvil_mir_func_
     size_t base = anvil_mir_op_address_operand(instr->op);
     if (!anvil_mir_legal_pointer(target, mir, anvil_mir_get_instr_use(mir, index, base), index, error, error_len))
         return false;
+    if (instr->byte_reversed &&
+        !anvil_vector_isa_for_mir(target->scalar_isa, target->scalar_isa_count, mir, index, instr, anvil_mir_func_cpu_features(mir)))
+        return anvil_format_failure(error, error_len, "%s MIR byte-reversed access %zu has no form on this CPU", target->name, index);
     if (!instr->index_scale)
         return true;
     /* An index is pointer-wide, or a 32-bit register the access extends. */

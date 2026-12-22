@@ -584,18 +584,18 @@ ppc32 only; 64-bit models on every PowerPC architecture.
 | `603` (`603e`), `604` (`604e`), `g3` (`750`) | `_PPC_603`, `_PPC_604`, `_PPC_G3` | GFXOPT, MFTB |
 | `g4` (`7400`), `g4e` (`7450`) | `_PPC_G4` (7400/7410), `_PPC_G4E` (7450/7455/7447/7448) | + ALTIVEC |
 | `440fp` | `ANVIL_CPU_PPC_440FP` | MFTB (no fsqrt, no isel) |
-| `476fp` | `ANVIL_CPU_PPC_476FP` | GFXOPT, MFTB, MFOCRF, FPRND, CMPB |
+| `476fp` | `ANVIL_CPU_PPC_476FP` | GFXOPT, MFTB, MFOCRF, FPRND, CMPB, POPCNTB |
 | `e500mc` | `ANVIL_CPU_PPC_E500MC` | GFXOPT, MFTB, ISEL |
 | `e5500` | `ANVIL_CPU_PPC64_E5500` | 64BIT, GFXOPT, MFTB, ISEL, MFOCRF |
 | `e6500` | `ANVIL_CPU_PPC64_E6500` | e5500 + ALTIVEC |
 | `power4`, `power4+`, `power5` | `_PPC64_POWER4` ... | 64BIT, FSQRT, GFXOPT, MFTB, MFOCRF |
 | `970`, `970fx`, `970mp` | `_PPC64_970` ... | power4 + ALTIVEC |
-| `power5+` | `ANVIL_CPU_PPC64_POWER5P` | power4 + FPRND |
+| `power5+` | `ANVIL_CPU_PPC64_POWER5P` | power4 + FPRND, POPCNTB |
 | `power6` | `ANVIL_CPU_PPC64_POWER6` | power5+ + ALTIVEC, CMPB, DFP, FCPSGN, LFIWAX |
 | `power7` | `ANVIL_CPU_PPC64_POWER7` | power6 + VSX, FPCVT, POPCNTD, ISEL, LDBRX |
 | `power8` | `ANVIL_CPU_PPC64_POWER8` | power7 + POWER8_VEC, DIRECT_MOVE, PARTWORD_ATOMICS, HTM |
 | `power9` | `ANVIL_CPU_PPC64_POWER9` | power8 + POWER9_VEC, ISA300 |
-| `power10`, `power11` | `_PPC64_POWER10`, `_PPC64_POWER11` | power9 without HTM + POWER10_VEC, PREFIXED, PCREL, MMA |
+| `power10`, `power11` | `_PPC64_POWER10`, `_PPC64_POWER11` | power9 without HTM + POWER10_VEC, PREFIXED, PCREL, MMA, ISA310 |
 
 #### IBM Mainframe
 
@@ -686,7 +686,11 @@ The i386 models are `i386`, `i486`, `pentium`, `pentium-mmx`, `pentium-pro`,
 | `ANVIL_FEATURE_PPC_FPCVT` | `fpcvt` | | `fcfids`/`fcfidu`/`fctiwuz`/`fctiduz` |
 | `ANVIL_FEATURE_PPC_FSQRT` | `fsqrt` | | `fsqrt(s)` (`ppc_vector.c`) |
 | `ANVIL_FEATURE_PPC_ISEL` | `isel` | | `isel` selects |
-| `ANVIL_FEATURE_PPC_ISA300` | `isa-v30-instructions` | | `maddld` |
+| `ANVIL_FEATURE_PPC_ISA300` | `isa-v30-instructions` | | `maddld`, `cnttzw`/`cnttzd` |
+| `ANVIL_FEATURE_PPC_ISA310` | `isa-v31-instructions` | isa-v30-instructions | `brw`/`brd` |
+| `ANVIL_FEATURE_PPC_POPCNTB` | `popcntb` | | `popcntb` population counts |
+| `ANVIL_FEATURE_PPC_POPCNTD` | `popcntd` | popcntb | `popcntw`/`popcntd` |
+| `ANVIL_FEATURE_PPC_LDBRX` | `ldbrx` | | `ldbrx`/`stdbrx` |
 | `ANVIL_FEATURE_PPC_ALTIVEC` | `altivec` | | vector lowering |
 | `ANVIL_FEATURE_PPC_VSX` | `vsx` | altivec | vector lowering |
 | `ANVIL_FEATURE_PPC_POWER8_VEC` | `power8-vector` | vsx | vector lowering, BCD sums |
@@ -698,11 +702,9 @@ The i386 models are `i386`, `i486`, `pentium`, `pentium-mmx`, `pentium-pro`,
 | `ANVIL_FEATURE_PPC_LFIWAX` | `lfiwax` | | planned (word to FP conversions without a store-and-load of the sign) |
 | `ANVIL_FEATURE_PPC_PARTWORD_ATOMICS` | `partword-atomics` | | planned (byte/halfword atomics without the masked word loop) |
 | `ANVIL_FEATURE_PPC_PREFIXED` | `prefixed` | | planned (34-bit displacements and constants) |
-| `ANVIL_FEATURE_PPC_MFTB`, `_FPRND`, `_CMPB`, `_POPCNTD`, `_LDBRX`, `_FCPSGN`, `_DFP`, `_HTM` | `mftb`, `fprnd`, `cmpb`, `popcntd`, `ldbrx`, `fcpsgn`, `dfp`, `htm` | | (no reader yet) |
+| `ANVIL_FEATURE_PPC_MFTB`, `_FPRND`, `_CMPB`, `_FCPSGN`, `_DFP`, `_HTM` | `mftb`, `fprnd`, `cmpb`, `fcpsgn`, `dfp`, `htm` | | (no reader yet) |
 | `ANVIL_FEATURE_PPC_MMA` | `mma` | power10-vector | not used yet |
 | `ANVIL_FEATURE_PPC_PCREL` | `pcrel` | prefixed | not used yet (PC-relative addressing) |
-
-Bits 19 and 20 are reserved for POPCNTB and ISA 3.1.
 
 #### z/Architecture Features
 
@@ -781,9 +783,10 @@ V13 CRC and crypto forms) marks its row.
 | `ANVIL_FEATURE_X86_MMX` | `mmx` | | (no reader) |
 | `ANVIL_FEATURE_X86_SSE`, `_SSE2` | `sse`, `sse2` | SSE2: sse | i386 SSE FP and vectors |
 | `ANVIL_FEATURE_X86_SSE3`, `_SSSE3`, `_SSE41`, `_SSE42` | `sse3`, `ssse3`, `sse4.1`, `sse4.2` | each the previous one | vector instruction table (`x86_sse_isa.c`) |
-| `ANVIL_FEATURE_X86_POPCNT`, `_LZCNT` | `popcnt`, `lzcnt` | | (no reader yet: V12) |
-| `ANVIL_FEATURE_X86_BMI1`, `_BMI2` | `bmi`, `bmi2` | | planned (doc/REVIEW.md C9) |
-| `ANVIL_FEATURE_X86_MOVBE` | `movbe` | | (no reader) |
+| `ANVIL_FEATURE_X86_POPCNT`, `_LZCNT` | `popcnt`, `lzcnt` | | `popcnt`, `lzcnt` bit counts (V12) |
+| `ANVIL_FEATURE_X86_BMI1` | `bmi` | | `tzcnt` (V12); the other BMI1 forms planned (doc/REVIEW.md C9) |
+| `ANVIL_FEATURE_X86_BMI2` | `bmi2` | | planned (doc/REVIEW.md C9) |
+| `ANVIL_FEATURE_X86_MOVBE` | `movbe` | | `movbe` byte-reversed loads and stores |
 | `ANVIL_FEATURE_X86_AVX`, `_AVX2`, `_FMA` | `avx`, `avx2`, `fma` | AVX: sse4.2; AVX2, FMA: avx | VEX forms, FMA3 (`x86_sse_isa.c`) |
 | `ANVIL_FEATURE_X86_CX16` | `cx16` | cx8 | planned (C9); 64-bit mode only |
 | `ANVIL_FEATURE_X86_SSE4A` | `sse4a` | sse3 | planned (C9) |
@@ -1479,6 +1482,26 @@ anvil_value_t *anvil_build_sar(anvil_ctx_t *ctx, anvil_value_t *val,
                                 anvil_value_t *amt, const char *name);
 ```
 Arithmetic shift right (sign-extend).
+
+```c
+anvil_value_t *anvil_build_ctpop(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
+anvil_value_t *anvil_build_ctlz(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
+anvil_value_t *anvil_build_cttz(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
+```
+The number of set bits, leading zero bits or trailing zero bits of an integer
+(or of each lane of an integer vector), in its type. Zero counts its width:
+`anvil_build_ctlz` of a `u32` 0 is 32.
+
+```c
+anvil_value_t *anvil_build_bswap(anvil_ctx_t *ctx, anvil_value_t *value, const char *name);
+```
+The bytes of a 16-, 32- or 64-bit integer (or of each lane) in reverse order.
+Other widths and floating values are refused. Scalars work on every target;
+a vector only where `anvil_vector_operation_cost` prices its lane form.
+`anvil_vector_shape_cost(ctx, ANVIL_OP_BSWAP, type, ANVIL_VECTOR_SHAPE_LOAD)`
+(or `ANVIL_VECTOR_SHAPE_STORE`) tells whether the target loads (stores) a
+`type` with its bytes reversed; `anvil_vector_shape_is_scalar` is true for
+the shapes of single values (`SCALAR`, `LOAD`, `STORE`).
 
 ### Comparison Operations
 

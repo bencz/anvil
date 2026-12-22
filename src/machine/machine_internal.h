@@ -48,6 +48,7 @@ typedef struct anvil_mir_instr {
     uint8_t operand_reg_index;
     /* anvil_mir_set_instr_prints_copy: an extension printed as a copy. */
     bool prints_copy;
+    bool byte_reversed;
 } anvil_mir_instr_t;
 
 typedef struct anvil_mir_block {

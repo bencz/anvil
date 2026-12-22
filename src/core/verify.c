@@ -1247,6 +1247,10 @@ static bool verify_instr(const anvil_module_t *mod,
         case ANVIL_OP_FNEG:
         case ANVIL_OP_FABS:
         case ANVIL_OP_FSQRT:
+        case ANVIL_OP_CTPOP:
+        case ANVIL_OP_CTLZ:
+        case ANVIL_OP_CTTZ:
+        case ANVIL_OP_BSWAP:
             return verify_unop(func, instr, error, error_len);
 
         case ANVIL_OP_TRUNC:

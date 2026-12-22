@@ -6,6 +6,7 @@
  */
 
 #include "codegen_internal.h"
+#include "builtins.h"
 
 static anvil_memory_access_t codegen_memory_access(mcc_type_t *type)
 {
@@ -160,6 +161,47 @@ static bool codegen_math_routine(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_
         return true;
     codegen_set_current_block(cg, end);
     *result = anvil_build_load(cg->anvil_ctx, type, slot, "math.result");
+    return true;
+}
+
+/* A call of one of GCC's bit builtins (builtins.h): the ANVIL operation on
+ * its operand converted to the operand type, then converted to the result
+ * type.  C leaves __builtin_clz and __builtin_ctz of zero undefined; ANVIL
+ * defines them (the width).  False when `expr` is not such a call; *result
+ * is NULL on error. */
+static bool codegen_bit_builtin(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_value_t **result)
+{
+    mcc_ast_node_t *callee = expr->data.call_expr.func;
+    const mcc_symbol_t *symbol = callee && callee->kind == AST_IDENT_EXPR ? callee->data.ident_expr.symbol : NULL;
+    const mcc_bit_builtin_t *builtin = symbol && symbol->kind == SYM_FUNC ? mcc_bit_builtin_find(symbol->name) : NULL;
+    if (!builtin)
+        return false;
+    *result = NULL;
+    if (expr->data.call_expr.num_args != 1) {
+        mcc_error_at(cg->mcc_ctx, expr->location, "%s takes one operand", builtin->name);
+        return true;
+    }
+    mcc_type_t *operand_type = mcc_bit_builtin_operand_type(cg->types, builtin);
+    mcc_ast_node_t *argument_node = expr->data.call_expr.args[0];
+    anvil_value_t *operand = codegen_convert_value(cg, codegen_expr(cg, argument_node), argument_node->type, operand_type, "bits.operand");
+    anvil_value_t *value = NULL;
+    if (operand) {
+        switch (builtin->kind) {
+        case MCC_BUILTIN_POPCOUNT:
+            value = anvil_build_ctpop(cg->anvil_ctx, operand, "bits.ctpop");
+            break;
+        case MCC_BUILTIN_CLZ:
+            value = anvil_build_ctlz(cg->anvil_ctx, operand, "bits.ctlz");
+            break;
+        case MCC_BUILTIN_CTZ:
+            value = anvil_build_cttz(cg->anvil_ctx, operand, "bits.cttz");
+            break;
+        case MCC_BUILTIN_BSWAP:
+            value = anvil_build_bswap(cg->anvil_ctx, operand, "bits.bswap");
+            break;
+        }
+    }
+    *result = value ? codegen_convert_value(cg, value, operand_type, expr->type, "bits.result") : NULL;
     return true;
 }
 
@@ -1236,7 +1278,7 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             }
 
             anvil_value_t *routine_result;
-            if (codegen_math_routine(cg, expr, &routine_result))
+            if (codegen_math_routine(cg, expr, &routine_result) || codegen_bit_builtin(cg, expr, &routine_result))
                 return routine_result;
 
             anvil_value_t *func = codegen_expr(cg, expr->data.call_expr.func);

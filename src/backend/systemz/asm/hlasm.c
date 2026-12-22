@@ -563,13 +563,13 @@ static bool systemz_stores_immediate(const systemz_emit_t *emit, unsigned bits, 
  * facility (z10) address a symbol from the instruction itself, as x86's
  * RIP-relative operands do: a 16-, 32- or 64-bit general-register access
  * with no index, its address a multiple of the access size (a
- * specification exception otherwise). */
+ * specification exception otherwise).  LRV and STRV have no such form. */
 static bool systemz_takes_symbol(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset,
                                  uint32_t address_align)
 {
     const systemz_emit_t *emit = ctx;
     (void)offset;
-    if (!symbol || !(emit->features & ANVIL_FEATURE_ZARCH_GIE) || !emit->desc->has_64bit_gprs || info->index_scale)
+    if (!symbol || !(emit->features & ANVIL_FEATURE_ZARCH_GIE) || !emit->desc->has_64bit_gprs || info->index_scale || info->byte_reversed)
         return false;
     const anvil_mir_vreg_info_t *value = anvil_mir_get_vreg_info(emit->mir, anvil_mir_isel_accessed_value(emit->mir, index, info, use));
     return value && value->reg_class == ANVIL_MIR_REG_GPR && (value->size_bits == 16 || value->size_bits == 32 || value->size_bits == 64) &&
@@ -615,7 +615,8 @@ static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_ins
 {
     const systemz_emit_t *emit = ctx;
     if (info->op == ANVIL_MIR_OP_STORE) {
-        const anvil_mir_vreg_info_t *stored = use == 0 ? anvil_mir_get_vreg_info(emit->mir, anvil_mir_get_instr_use(emit->mir, index, 0)) : NULL;
+        const anvil_mir_vreg_info_t *stored =
+            use == 0 && !info->byte_reversed ? anvil_mir_get_vreg_info(emit->mir, anvil_mir_get_instr_use(emit->mir, index, 0)) : NULL;
         return stored && stored->reg_class == ANVIL_MIR_REG_GPR && systemz_stores_immediate(emit, stored->size_bits, value);
     }
     const anvil_mir_vreg_info_t *def = info->def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, info->def) : NULL;
@@ -1818,6 +1819,23 @@ static void systemz_emit_load_operation(systemz_emit_t *emit, anvil_mir_instr_in
         anvil_print_flags_set(&emit->flags, systemz_phys_reg(emit, instr.def), info->size_bits > 32 ? 8 : 4);
 }
 
+/* LRV, LRVG, STRV or STRVG (RXY: their displacement reaches as far as the
+ * long-displacement facility lets LY and STY reach). */
+static void systemz_emit_reversed_access(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t value, size_t base_use)
+{
+    size_t count;
+    const anvil_vector_isa_t *table = systemz_scalar_table(emit->desc, &count);
+    const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(table, count, emit->mir, index, &instr, emit->features);
+    if (!isa) {
+        emit->code.failed = true;
+        return;
+    }
+    char address[64];
+    bool overlaps;
+    systemz_memory_operand(emit, instr, index, base_use, -1, &overlaps, address, sizeof(address));
+    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", isa->mnemonic, systemz_vreg_reg_name(emit, value), address);
+}
+
 static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, instr.def);
@@ -1825,6 +1843,10 @@ static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
         return;
     char address[128];
     bool overlaps;
+    if (instr.byte_reversed) {
+        systemz_emit_reversed_access(emit, instr, index, instr.def, 0);
+        return;
+    }
     bool relative = systemz_relative_operand(emit, instr, index, 0, address, sizeof(address));
     /* Read only by its extension: one load extending into the extension's
      * register (LGF/LLGF for a word, systemz_narrow_extending_load below). */
@@ -1883,6 +1905,10 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, value);
     if (!info)
         return;
+    if (instr.byte_reversed) {
+        systemz_emit_reversed_access(emit, instr, index, value, 1);
+        return;
+    }
     char address[128];
     bool overlaps;
     bool relative = systemz_relative_operand(emit, instr, index, 1, address, sizeof(address));
@@ -2162,19 +2188,58 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
     }
 }
 
+/* A bit count or byte swap: FLOGR into R0:R1, then the count from R0;
+ * POPCNT's byte counts summed by shifted adds (R0 and R1) into the top byte
+ * of a doubleword, or the low byte of a word; with M3 = 8 POPCNT sums them
+ * itself, from a word zero-extended in R1. */
+static void systemz_emit_bit_operation(systemz_emit_t *emit, const anvil_vector_isa_t *isa, anvil_mir_instr_info_t instr, const char *dst,
+                                       const char *src)
+{
+    bool wide = instr.imm == 64;
+    if (instr.ir_op == ANVIL_OP_CTLZ) {
+        anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n         LGR   %s,R0\n", isa->mnemonic, src, dst);
+        return;
+    }
+    if (instr.ir_op != ANVIL_OP_CTPOP) {
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", isa->mnemonic, dst, src);
+        return;
+    }
+    if (isa->features & ANVIL_FEATURE_ZARCH_MISCEXT3) {
+        if (!wide)
+            anvil_strbuf_appendf(&emit->code, "         LLGFR R1,%s\n", src);
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,8\n", isa->mnemonic, dst, wide ? src : "R1");
+        return;
+    }
+    anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", isa->mnemonic, src);
+    if (wide) {
+        for (int shift = 32; shift >= 8; shift /= 2)
+            anvil_strbuf_appendf(&emit->code, "         SLLG  R1,R0,%d\n         AGR   R0,R1\n", shift);
+        anvil_strbuf_appendf(&emit->code, "         SRLG  %s,R0,56\n", dst);
+        return;
+    }
+    for (int shift = 16; shift >= 8; shift /= 2)
+        anvil_strbuf_appendf(&emit->code, "         LR    R1,R0\n         SRL   R1,%d\n         AR    R0,R1\n", shift);
+    anvil_strbuf_appendf(&emit->code, "         LLGCR %s,R0\n", dst);
+}
+
 /* A SCALAR operation of the variant's table: RLL/RLLG, the count an
- * immediate displacement or a base register (never R0, outside the pools). */
+ * immediate displacement or a base register (never R0, outside the pools);
+ * the bit counts and byte swaps. */
 static void systemz_emit_scalar(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     size_t count;
     const anvil_vector_isa_t *table = systemz_scalar_table(emit->desc, &count);
     const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(table, count, emit->mir, index, &instr, emit->features);
     anvil_mir_vreg_t value = anvil_mir_get_instr_use(emit->mir, index, 0), amount = anvil_mir_get_instr_use(emit->mir, index, 1);
-    if (!isa || instr.ir_op != ANVIL_OP_ROTL || value == ANVIL_MIR_NO_VREG || amount == ANVIL_MIR_NO_VREG) {
+    if (!isa || value == ANVIL_MIR_NO_VREG || (instr.ir_op == ANVIL_OP_ROTL && amount == ANVIL_MIR_NO_VREG)) {
         emit->code.failed = true;
         return;
     }
     const char *dst = systemz_vreg_reg_name(emit, instr.def), *src = systemz_vreg_reg_name(emit, value);
+    if (instr.ir_op != ANVIL_OP_ROTL) {
+        systemz_emit_bit_operation(emit, isa, instr, dst, src);
+        return;
+    }
     int64_t imm;
     if (systemz_rhs_immediate(emit, index, &instr, &imm)) {
         anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%d\n", isa->mnemonic, dst, src, (int)(imm & (instr.imm == 64 ? 63 : 31)));

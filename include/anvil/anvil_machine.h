@@ -269,6 +269,11 @@ typedef struct {
     /* The register of the result's class the printer forms the result in
      * (anvil_mir_set_instr_result_reg); -1: none. */
     int result_reg;
+    /* LOAD/STORE: the value's bytes in reverse order of memory's (a BSWAP
+     * folded into the access, priced in the target's table as BSWAP in the
+     * LOAD or STORE shape).  Never folded into another instruction's
+     * memory operand. */
+    bool byte_reversed;
 } anvil_mir_instr_info_t;
 
 /* An index register narrower than the address, widened as part of it. */
@@ -597,6 +602,7 @@ bool anvil_mir_set_instr_symbol_got(anvil_mir_func_t *func, size_t index, bool g
 bool anvil_mir_set_instr_symbol_align(anvil_mir_func_t *func, size_t index, uint32_t align);
 bool anvil_mir_set_instr_fcmp_pred(anvil_mir_func_t *func, size_t index, anvil_fcmp_pred_t predicate);
 bool anvil_mir_set_instr_widening(anvil_mir_func_t *func, size_t index, unsigned ratio);
+bool anvil_mir_set_instr_byte_reversed(anvil_mir_func_t *func, size_t index, bool reversed);
 anvil_mir_vreg_t anvil_mir_get_instr_use(const anvil_mir_func_t *func,
                                          size_t instr_index,
                                          size_t use_index);

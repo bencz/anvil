@@ -404,6 +404,34 @@ struct anvil_backend {
  * core table, anvil_arch_get_info). */
 const anvil_arch_info_t *anvil_backend_arch_info(anvil_backend_t *be);
 
+/* Whether CTPOP, CTLZ, CTTZ or BSWAP (`op`) on a `bits`-wide word (32 or
+ * 64) is one instruction the target prices in the scalar shape. */
+bool anvil_bit_form_priced(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
+
+/* How the shared lowering (ir_lower_bits.c) computes a bit operation on a
+ * word (32 or 64 bits): the target's form, a 32-bit leading count from the
+ * 64-bit one, a trailing count from the population or the leading count of
+ * the zeros below the lowest one bit, a 64-bit byte swap from the 32-bit
+ * ones of its halves, or the generic sequence. */
+typedef enum {
+    ANVIL_BIT_ROUTE_GENERIC,
+    ANVIL_BIT_ROUTE_PRICED,
+    ANVIL_BIT_ROUTE_WIDER,
+    ANVIL_BIT_ROUTE_POPULATION,
+    ANVIL_BIT_ROUTE_LEADING,
+    ANVIL_BIT_ROUTE_HALVES,
+} anvil_bit_route_t;
+
+anvil_bit_route_t anvil_bit_route(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
+/* Whether `op` on a `bits`-wide integer avoids the generic sequence: its
+ * word's route (a narrow integer through its 32-bit extension, a value of
+ * two words through its words) is not ANVIL_BIT_ROUTE_GENERIC. */
+bool anvil_bit_operation_native(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
+/* The `bits`-bit value repeating the `period`-bit `pattern`: the masks of
+ * the SWAR population count are 0x5, 0x3 (period 4), 0x0f and 0x01 (period
+ * 8). */
+uint64_t anvil_repeated_pattern(uint64_t pattern, unsigned period, unsigned bits);
+
 /* Context structure */
 struct anvil_ctx {
     anvil_arch_t arch;

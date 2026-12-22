@@ -93,6 +93,10 @@ static const anvil_op_info_t op_infos[ANVIL_OP_COUNT] = {
     [ANVIL_OP_SUB_SAT_U] = {"sub_sat_u", ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(2)},
     [ANVIL_OP_SUB_SAT_S] = {"sub_sat_s", ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(2)},
     [ANVIL_OP_ROTL] = {"rotl", ANVIL_OPF_PURE | ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(2)},
+    [ANVIL_OP_CTPOP] = {"ctpop", ANVIL_OPF_PURE | ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(1)},
+    [ANVIL_OP_CTLZ] = {"ctlz", ANVIL_OPF_PURE | ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(1)},
+    [ANVIL_OP_CTTZ] = {"cttz", ANVIL_OPF_PURE | ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(1)},
+    [ANVIL_OP_BSWAP] = {"bswap", ANVIL_OPF_PURE | ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(1)},
 };
 
 const anvil_op_info_t *anvil_op_info(anvil_op_t op)

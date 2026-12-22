@@ -147,6 +147,8 @@ void anvil_mir_dump_func(FILE *out, const anvil_mir_func_t *func)
                 fprintf(out, " #%" PRId64, instr->imm);
             if (instr->index_scale)
                 fprintf(out, " scale %u", (unsigned)instr->index_scale);
+            if (instr->byte_reversed)
+                fprintf(out, " reversed");
             if (instr->symbol)
                 fprintf(out, " @%s", instr->symbol);
             if (instr->spill_slot >= 0)

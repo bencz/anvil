@@ -90,6 +90,9 @@ struct anvil_ir_lower {
     /* The frame slot the function's decimal operations share (they never
      * overlap; -1 until one needs it: anvil_ir_lower_decimal_area). */
     int decimal_area;
+    /* BSWAPs folded into loads and stores (anvil_ir_plan_reversed_accesses):
+     * each access with its BSWAP, and each such BSWAP. */
+    anvil_lower_map_t reversed;
 };
 
 /* Whether values of `type` travel as a word pair. */
@@ -172,6 +175,19 @@ anvil_mir_block_t anvil_ir_new_block(anvil_ir_lower_t *lower, const anvil_block_
 bool anvil_ir_lower_branch(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
 bool anvil_ir_lower_cond_branch(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
 bool anvil_ir_lower_switch(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
+
+/* CTPOP, CTLZ, CTTZ and BSWAP of an integer (one register or a word
+ * pair), in the target's SCALAR forms where its table prices the width,
+ * built from other forms and the generic sequences otherwise
+ * (ir_lower_bits.c). */
+bool anvil_ir_bit_instr(const anvil_instr_t *instr);
+bool anvil_ir_lower_bit_instr(anvil_ir_lower_t *lower, const anvil_instr_t *bit);
+/* Records which BSWAPs fold into accesses: one of a 32- or 64-bit load
+ * nothing else reads, or whose result is read only by a store writing it,
+ * where the target prices BSWAP in the LOAD or STORE shape. */
+bool anvil_ir_plan_reversed_accesses(anvil_ir_lower_t *lower);
+/* The BSWAP a load or store performs as a byte-reversed access, or NULL. */
+const anvil_instr_t *anvil_ir_reversed_access(const anvil_ir_lower_t *lower, const anvil_instr_t *access);
 
 /* Frees what anvil_ir_lower_t owns (the maps). */
 void anvil_ir_lower_destroy(anvil_ir_lower_t *lower);

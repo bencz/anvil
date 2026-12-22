@@ -26,7 +26,7 @@ const anvil_vector_isa_t *anvil_vector_isa_find(const anvil_vector_isa_t *table,
 unsigned anvil_vector_isa_cost(const anvil_vector_isa_t *table, size_t count, anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type,
                                anvil_vector_shape_t shape)
 {
-    bool scalar = shape == ANVIL_VECTOR_SHAPE_SCALAR;
+    bool scalar = anvil_vector_shape_is_scalar(shape);
     if (!type || (scalar ? type->kind == ANVIL_TYPE_VECTOR : type->kind != ANVIL_TYPE_VECTOR))
         return 0;
     anvil_type_t *element = scalar ? type : type->data.vector.element;
@@ -80,6 +80,15 @@ bool anvil_vector_mir_key(const anvil_mir_func_t *mir, size_t index, const anvil
     if (info->op == ANVIL_MIR_OP_SCALAR && info->has_imm) {
         *key = (anvil_vector_key_t){.operation = info->ir_op, .lane_bits = (unsigned)info->imm,
                                     .floating = is_floating_operation(info->ir_op), .shape = ANVIL_VECTOR_SHAPE_SCALAR};
+        return true;
+    }
+    if ((info->op == ANVIL_MIR_OP_LOAD || info->op == ANVIL_MIR_OP_STORE) && info->byte_reversed) {
+        const anvil_mir_vreg_info_t *value =
+            anvil_mir_get_vreg_info(mir, info->op == ANVIL_MIR_OP_LOAD ? info->def : anvil_mir_get_instr_use(mir, index, 0));
+        if (!value)
+            return false;
+        *key = (anvil_vector_key_t){.operation = ANVIL_OP_BSWAP, .lane_bits = value->size_bits,
+                                    .shape = info->op == ANVIL_MIR_OP_LOAD ? ANVIL_VECTOR_SHAPE_LOAD : ANVIL_VECTOR_SHAPE_STORE};
         return true;
     }
     if (info->op != ANVIL_MIR_OP_VECTOR || !info->has_imm || info->num_uses == 0)

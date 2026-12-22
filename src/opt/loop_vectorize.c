@@ -585,6 +585,10 @@ static bool classify_block(lv_plan *plan, size_t block)
             break;
         case ANVIL_OP_FMA:
         case ANVIL_OP_FSQRT:
+        case ANVIL_OP_CTPOP:
+        case ANVIL_OP_CTLZ:
+        case ANVIL_OP_CTTZ:
+        case ANVIL_OP_BSWAP:
             if (!set_element(plan, instr->result->type))
                 return false;
             for (size_t operand = 0; operand < instr->num_operands; operand++) {
@@ -1025,7 +1029,8 @@ static bool match_open_loop(lv_plan *plan, const anvil_opt_cfg_t *cfg, const anv
 }
 
 /* The cost of one scalar operation in the cost hook's units: the target's
- * price for the operations it prices on single values (FMA, FSQRT). */
+ * price for the operations it prices on single values (FMA, FSQRT, the bit
+ * counts). */
 static unsigned scalar_cost(lv_plan *plan, const anvil_instr_t *instr)
 {
     unsigned target = instr->result ? anvil_vector_shape_cost(plan->ctx, instr->op, instr->result->type, ANVIL_VECTOR_SHAPE_SCALAR) : 0;
@@ -1702,7 +1707,7 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
                 made = operands[0] && operands[1] && operands[2] ? make(plan, body, ANVIL_OP_SELECT, plan->vector, operands, 3) : NULL;
                 break;
             }
-            if (instr->op == ANVIL_OP_FMA || instr->op == ANVIL_OP_FSQRT) {
+            if (instr->num_operands != 2) {
                 bool mapped = true;
                 for (size_t operand = 0; operand < instr->num_operands; operand++)
                     mapped = (operands[operand] = lane_value(plan, map, preheader, instr->operands[operand])) && mapped;

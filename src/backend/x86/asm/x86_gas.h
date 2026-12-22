@@ -10,6 +10,7 @@
 #include "../../common/mir_isel.h"
 #include "../../common/obj_format.h"
 #include "../../common/print_flags.h"
+#include "../../common/vector_isa.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -117,6 +118,9 @@ typedef struct {
     /* The object format (NULL in the registerless marking, which prints
      * nothing). */
     const anvil_obj_format_t *format;
+    /* The table of the mode's scalar forms (byte-reversed accesses). */
+    const anvil_vector_isa_t *scalar_isa;
+    size_t scalar_isa_count;
     /* Frame operands formatted for the instruction being printed. */
     char frame_text[8][24];
     unsigned frame_next;
@@ -221,8 +225,15 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
 /* A SCALAR ROTL with `mnemonic` (roll, rolq): by an immediate count, or
  * by CL (the printer's temporary). */
 void x86_gas_emit_rotate(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const char *mnemonic);
+/* Whether table entry `isa` of SCALAR CTLZ or CTTZ is bsr or bsf, which
+ * leave zero's count to a fix-up. */
+bool x86_gas_bit_scan(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info);
+/* A SCALAR CTPOP, CTLZ, CTTZ or BSWAP by table entry `isa`.  bsr and bsf
+ * take zero's count from `temp` by cmov (it holds no operand), or branch
+ * around it when `temp` is negative. */
+void x86_gas_emit_bit_operation(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const anvil_vector_isa_t *isa, int temp);
 /* LOAD (narrow integers extended to 32 bits) and STORE (an immediate
- * where it takes one). */
+ * where it takes one); byte-reversed ones by movbe. */
 void x86_gas_emit_load(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 void x86_gas_emit_store(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 

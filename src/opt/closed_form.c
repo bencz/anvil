@@ -11,7 +11,12 @@
  * the loop is entered, and the cells written, exactly when it was before.
  * The cells' updates keep their order, so equal addresses accumulate alike;
  * addresses that may partly overlap are rejected.  The arithmetic wraps:
- * no-wrap steps stay exact, and the closed form has the same final value. */
+ * no-wrap steps stay exact, and the closed form has the same final value.
+ *
+ * The counter may instead clear its lowest one bit (c & (c - 1): T is its
+ * population count) or shift by one (c >> 1, logical: T is the width less
+ * its leading zeros; c << 1: less its trailing zeros), where the target
+ * counts bits without the generic sequence (anvil_bit_operation_native). */
 #include "anvil/anvil_analysis.h"
 #include "anvil/anvil_opt.h"
 #include "opt_utils.h"
@@ -32,6 +37,8 @@ typedef struct {
     anvil_block_t *header, *body;
     anvil_instr_t *counter, *step;
     bool down;                  /* c - 1: T = c; c + 1: T = -c */
+    anvil_op_t count;           /* else CTPOP, CTLZ or CTTZ of c gives T */
+    anvil_instr_t *step_inner;  /* c - 1 of c & (c - 1) */
     closed_term_t terms[CLOSED_FORM_LIMIT];
     size_t term_count;
 } closed_loop_t;
@@ -56,10 +63,11 @@ static bool adds_invariant(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
     return true;
 }
 
-/* Whether, inside the loop, only `first` and `second` read `value` (what
- * the loop leaves to the code after it is the PHI's final value). */
+/* Whether, inside the loop, only `first`, `second` and `third` read
+ * `value` (what the loop leaves to the code after it is the PHI's final
+ * value). */
 static bool read_inside_only_by(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_def_use_t *uses, size_t loop,
-                                const anvil_value_t *value, const anvil_instr_t *first, const anvil_instr_t *second)
+                                const anvil_value_t *value, const anvil_instr_t *first, const anvil_instr_t *second, const anvil_instr_t *third)
 {
     size_t definition = anvil_def_use_definition(uses, value);
     if (definition == SIZE_MAX)
@@ -67,13 +75,44 @@ static bool read_inside_only_by(const anvil_opt_cfg_t *cfg, const anvil_loop_ana
     for (size_t use = uses->use_offsets[definition]; use < uses->use_offsets[definition + 1]; use++)
     {
         const anvil_instr_t *user = uses->instructions[uses->users[use]];
-        if (user != first && user != second && anvil_loop_contains(loops, loop, anvil_opt_cfg_index(cfg, user->parent)))
+        if (user != first && user != second && user != third && anvil_loop_contains(loops, loop, anvil_opt_cfg_index(cfg, user->parent)))
             return false;
     }
     return true;
 }
 
-static bool recognize(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_def_use_t *uses, size_t loop, closed_loop_t *plan)
+/* The counter's step `update` of `counter` as one whose trip count a bit
+ * count gives: c & (c - 1) (the c - 1 read only there), c >> 1 or c << 1. */
+static bool counts_bits(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const anvil_instr_t *counter, anvil_instr_t *update, closed_loop_t *plan)
+{
+    anvil_type_t *type = counter->result->type;
+    if (!anvil_type_is_integer(type) || type->kind == ANVIL_TYPE_I1 || update->num_operands != 2 || update->parent != plan->body)
+        return false;
+    anvil_instr_t *inner = NULL;
+    anvil_op_t count = ANVIL_OP_NOP;
+    if (update->op == ANVIL_OP_AND) {
+        for (int side = 0; side < 2 && !inner; side++) {
+            anvil_value_t *other = update->operands[1 - side];
+            anvil_instr_t *less = other->kind == ANVIL_VAL_INSTR ? other->data.instr : NULL;
+            bool decrement = less && less->parent == plan->body && less->num_operands == 2 && less->operands[0] == counter->result &&
+                             ((less->op == ANVIL_OP_SUB && anvil_opt_is_one(less->operands[1])) ||
+                              (less->op == ANVIL_OP_ADD && anvil_opt_is_all_ones(less->operands[1])));
+            if (update->operands[side] == counter->result && decrement && anvil_def_use_count(uses, less->result) == 1)
+                inner = less;
+        }
+        count = inner ? ANVIL_OP_CTPOP : ANVIL_OP_NOP;
+    } else if ((update->op == ANVIL_OP_SHR || update->op == ANVIL_OP_SHL) && update->operands[0] == counter->result && anvil_opt_is_one(update->operands[1])) {
+        count = update->op == ANVIL_OP_SHR ? ANVIL_OP_CTLZ : ANVIL_OP_CTTZ;
+    }
+    if (count == ANVIL_OP_NOP || !anvil_bit_operation_native(ctx, count, anvil_type_bit_width(type)))
+        return false;
+    plan->count = count;
+    plan->step_inner = inner;
+    return true;
+}
+
+static bool recognize(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_def_use_t *uses, size_t loop,
+                      closed_loop_t *plan)
 {
     if (loops->loops[loop].member_count != 2 || loops->loops[loop].latch_count != 1)
         return false;
@@ -100,6 +139,8 @@ static bool recognize(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *l
      * from outside and from the body. */
     plan->term_count = 0;
     plan->step = NULL;
+    plan->step_inner = NULL;
+    plan->count = ANVIL_OP_NOP;
     for (anvil_instr_t *instr = header->first; instr != test; instr = instr->next)
     {
         if (instr->op != ANVIL_OP_PHI || instr->num_phi_incoming != 2)
@@ -115,6 +156,10 @@ static bool recognize(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *l
             return false;
         anvil_instr_t *update = instr->operands[back]->data.instr;
         size_t addend;
+        if (instr == plan->counter && anvil_def_use_count(uses, update->result) == 1 && counts_bits(ctx, uses, instr, update, plan)) {
+            plan->step = update;
+            continue;
+        }
         if (!adds_invariant(cfg, loops, loop, update, instr->result, &addend) || anvil_def_use_count(uses, update->result) != 1)
             return false;
         if (instr == plan->counter)
@@ -126,17 +171,17 @@ static bool recognize(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *l
             plan->down = anvil_opt_is_one(step) == (update->op == ANVIL_OP_SUB);
             continue;
         }
-        if (plan->term_count == CLOSED_FORM_LIMIT || !read_inside_only_by(cfg, loops, uses, loop, instr->result, update, update))
+        if (plan->term_count == CLOSED_FORM_LIMIT || !read_inside_only_by(cfg, loops, uses, loop, instr->result, update, update, NULL))
             return false;
         plan->terms[plan->term_count++] = (closed_term_t){ .update = update, .phi = instr, .addend = addend };
     }
-    if (!plan->step || !read_inside_only_by(cfg, loops, uses, loop, plan->counter->result, test, plan->step))
+    if (!plan->step || !read_inside_only_by(cfg, loops, uses, loop, plan->counter->result, test, plan->step, plan->step_inner))
         return false;
 
     /* The body: the PHIs' updates and cells' load-add-store, nothing else. */
     for (anvil_instr_t *instr = plan->body->first; instr != plan->body->last; instr = instr->next)
     {
-        bool known = instr == plan->step;
+        bool known = instr == plan->step || instr == plan->step_inner;
         for (size_t index = 0; index < plan->term_count && !known; index++)
             known = instr == plan->terms[index].update;
         if (known)
@@ -180,7 +225,26 @@ static bool rewrite(anvil_ctx_t *ctx, closed_loop_t *plan)
     anvil_value_t *trips = plan->counter->result;
     if (!zero)
         return false;
-    if (!plan->down)
+    if (plan->count != ANVIL_OP_NOP)
+    {
+        /* Ones cleared one at a time, or shifts out of the width past the
+         * highest (lowest) one. */
+        anvil_instr_t *count = anvil_opt_make_instr(ctx, plan->count, count_type, trips, NULL, "closed");
+        if (!count)
+            return false;
+        made[made_count++] = count;
+        trips = count->result;
+        if (plan->count != ANVIL_OP_CTPOP)
+        {
+            anvil_value_t *width = anvil_opt_make_const_int(ctx, count_type, (int64_t)anvil_type_bit_width(count_type));
+            anvil_instr_t *rest = width ? anvil_opt_make_instr(ctx, ANVIL_OP_SUB, count_type, width, trips, "closed") : NULL;
+            if (!rest)
+                return false;
+            made[made_count++] = rest;
+            trips = rest->result;
+        }
+    }
+    else if (!plan->down)
     {
         anvil_instr_t *negate = anvil_opt_make_instr(ctx, ANVIL_OP_SUB, count_type, zero, trips, "closed");
         if (!negate)
@@ -266,6 +330,8 @@ static bool rewrite(anvil_ctx_t *ctx, closed_loop_t *plan)
         if (plan->counter->phi_blocks[incoming] == plan->body)
             plan->counter->operands[incoming] = zero;
     anvil_opt_erase_instr(plan->step);
+    if (plan->step_inner)
+        anvil_opt_erase_instr(plan->step_inner);
     return true;
 }
 
@@ -301,7 +367,7 @@ anvil_pass_result_t anvil_pass_closed_form(anvil_func_t *func)
         for (size_t loop = 0; loop < loops.count && !rewritten; loop++)
         {
             closed_loop_t plan;
-            if (!recognize(&cfg, &loops, &uses, loop, &plan))
+            if (!recognize(ctx, &cfg, &loops, &uses, loop, &plan))
                 continue;
             failed = !rewrite(ctx, &plan);
             rewritten = !failed;

@@ -57,6 +57,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/common/va_cursor.c \
 	$(SRC_DIR)/backend/common/ir_lower.c \
 	$(SRC_DIR)/backend/common/ir_lower_pair.c \
+	$(SRC_DIR)/backend/common/ir_lower_bits.c \
 	$(SRC_DIR)/backend/common/ir_lower_instr.c \
 	$(SRC_DIR)/backend/common/mir_legal.c \
 	$(SRC_DIR)/backend/common/lower_map.c \
@@ -212,6 +213,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/loop_vectorize_regression \
 	$(BUILD_DIR)/tests/vector_width_regression \
 	$(BUILD_DIR)/tests/scalar_operation_regression \
+	$(BUILD_DIR)/tests/bit_count_regression \
 	$(BUILD_DIR)/tests/loop_preheader_regression \
 	$(BUILD_DIR)/tests/no_wrap_regression \
 	$(BUILD_DIR)/tests/count_loop_regression \

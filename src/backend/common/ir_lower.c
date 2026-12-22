@@ -177,6 +177,7 @@ void anvil_ir_lower_destroy(anvil_ir_lower_t *lower)
     anvil_lower_map_destroy(&lower->blocks);
     anvil_lower_map_destroy(&lower->pairs);
     anvil_lower_map_destroy(&lower->constants);
+    anvil_lower_map_destroy(&lower->reversed);
 }
 
 static bool starts_with_phi(const anvil_block_t *block)

@@ -8,6 +8,10 @@
  * - Division and modulo by other constants -> multiply-high by the
  *   reciprocal, where the target has it
  * - (x << k) | (x >> (width - k)) -> rotate left, where the target has it
+ * - the bytes of a value reversed by shifts, masks and ORs -> byte swap,
+ *   and the SWAR population count (pairs, nibbles, bytes summed by a
+ *   multiply) -> CTPOP, where the target computes them without the
+ *   generic sequence (anvil_bit_operation_native)
  * - a*b + c -> fused multiply-add, where the function permits contraction
  *   and the target has it
  * - ext(a op b) -> ext(a) op ext(b) for a no-wrap add, sub or mul whose
@@ -400,6 +404,167 @@ static bool reduce_rotate(anvil_ctx_t *ctx, anvil_instr_t *instr)
         return true;
     }
     return false;
+}
+
+/* A byte of a value made of another's bytes (byte_sources) that is zero. */
+enum { BYTE_ZERO = 0xff, BYTE_SEARCH_DEPTH = 12 };
+
+/* The bytes of integer `value` (at most 8), least significant first, as
+ * the bytes of one source value (*source: the first leaf met) or zero,
+ * through what a byte swap is written with: shifts by whole bytes, masks
+ * of whole bytes, ORs of disjoint bytes, zero extensions and truncations.
+ * Any other value is the source of its own bytes. */
+static bool byte_sources(const anvil_value_t *value, unsigned depth, const anvil_value_t **source, uint8_t map[8])
+{
+    unsigned bytes = (unsigned)value->type->size;
+    const anvil_instr_t *instr = value->kind == ANVIL_VAL_INSTR && depth ? value->data.instr : NULL;
+    uint8_t inner[8], other[8];
+    switch (instr ? instr->op : ANVIL_OP_NOP) {
+    case ANVIL_OP_SHL:
+    case ANVIL_OP_SHR: {
+        anvil_value_t *amount = instr->operands[1];
+        uint64_t count = anvil_const_int_unsigned_value(amount);
+        if (amount->kind != ANVIL_VAL_CONST_INT || count % 8 || count >= bytes * 8u)
+            break;
+        if (!byte_sources(instr->operands[0], depth - 1, source, inner))
+            return false;
+        unsigned shift = (unsigned)count / 8;
+        for (unsigned i = 0; i < bytes; i++)
+            map[i] = instr->op == ANVIL_OP_SHL ? (i >= shift ? inner[i - shift] : BYTE_ZERO) : (i + shift < bytes ? inner[i + shift] : BYTE_ZERO);
+        return true;
+    }
+    case ANVIL_OP_AND: {
+        int side = instr->operands[1]->kind == ANVIL_VAL_CONST_INT ? 1 : instr->operands[0]->kind == ANVIL_VAL_CONST_INT ? 0 : -1;
+        uint64_t mask = side < 0 ? 0 : anvil_const_int_unsigned_value(instr->operands[side]);
+        bool whole = side >= 0;
+        for (unsigned i = 0; i < bytes && whole; i++)
+            whole = ((mask >> (8 * i)) & 0xff) == 0 || ((mask >> (8 * i)) & 0xff) == 0xff;
+        if (!whole)
+            break;
+        if (!byte_sources(instr->operands[1 - side], depth - 1, source, inner))
+            return false;
+        for (unsigned i = 0; i < bytes; i++)
+            map[i] = (mask >> (8 * i)) & 0xff ? inner[i] : BYTE_ZERO;
+        return true;
+    }
+    case ANVIL_OP_OR:
+        if (!byte_sources(instr->operands[0], depth - 1, source, inner) || !byte_sources(instr->operands[1], depth - 1, source, other))
+            return false;
+        for (unsigned i = 0; i < bytes; i++) {
+            if (inner[i] != BYTE_ZERO && other[i] != BYTE_ZERO)
+                return false;
+            map[i] = inner[i] == BYTE_ZERO ? other[i] : inner[i];
+        }
+        return true;
+    case ANVIL_OP_ZEXT:
+    case ANVIL_OP_TRUNC: {
+        const anvil_value_t *operand = instr->operands[0];
+        unsigned narrow = (unsigned)operand->type->size;
+        if (!anvil_type_is_integer(operand->type) || operand->type->kind == ANVIL_TYPE_I1 || narrow > 8)
+            break;
+        if (!byte_sources(operand, depth - 1, source, inner))
+            return false;
+        for (unsigned i = 0; i < bytes; i++)
+            map[i] = i < narrow ? inner[i] : BYTE_ZERO;
+        return true;
+    }
+    default:
+        break;
+    }
+    if (*source && *source != value)
+        return false;
+    *source = value;
+    for (unsigned i = 0; i < bytes; i++)
+        map[i] = (uint8_t)i;
+    return true;
+}
+
+/* Rewrites `instr` in place as the single-operand `op` of `operand`. */
+static void become_unary(anvil_instr_t *instr, anvil_op_t op, anvil_value_t *operand)
+{
+    instr->op = op;
+    instr->no_wrap = false;
+    instr->num_operands = 1;
+    instr->operands[0] = operand;
+}
+
+/* An OR or truncation whose bytes are those of one 2-, 4- or 8-byte value
+ * in reverse order, zero above them: that value's BSWAP (extended or
+ * reinterpreted to the result's type). */
+static bool reduce_byte_swap(anvil_ctx_t *ctx, anvil_instr_t *instr)
+{
+    anvil_type_t *type = instr->result ? instr->result->type : NULL;
+    const anvil_value_t *source = NULL;
+    uint8_t map[8];
+    if (!type || !anvil_type_is_integer(type) || type->kind == ANVIL_TYPE_I1 || type->size < 2 || type->size > 8 ||
+        !byte_sources(instr->result, BYTE_SEARCH_DEPTH, &source, map) || source == instr->result)
+        return false;
+    unsigned bytes = (unsigned)source->type->size;
+    if (!anvil_type_is_integer(source->type) || (bytes != 2 && bytes != 4 && bytes != 8) || bytes > type->size ||
+        !anvil_bit_operation_native(ctx, ANVIL_OP_BSWAP, bytes * 8))
+        return false;
+    for (unsigned i = 0; i < type->size; i++) {
+        if (map[i] != (i < bytes ? bytes - 1 - i : BYTE_ZERO))
+            return false;
+    }
+    anvil_value_t *swapped = (anvil_value_t *)source;
+    if (!anvil_types_equal(source->type, type)) {
+        anvil_instr_t *swap = anvil_opt_make_instr(ctx, ANVIL_OP_BSWAP, source->type, swapped, NULL, "bswap");
+        if (!swap)
+            return false;
+        anvil_opt_insert_before(instr, swap);
+        become_unary(instr, bytes == type->size ? ANVIL_OP_BITCAST : ANVIL_OP_ZEXT, swap->result);
+        return true;
+    }
+    become_unary(instr, ANVIL_OP_BSWAP, swapped);
+    return true;
+}
+
+/* `value` as op(a, `constant`), the constant on either side of a
+ * commutative op: a, else NULL. */
+static anvil_value_t *with_constant(const anvil_value_t *value, anvil_op_t op, uint64_t constant)
+{
+    const anvil_instr_t *instr = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!instr || instr->op != op || instr->num_operands != 2)
+        return NULL;
+    for (int side = 1; side >= (anvil_opt_commutative(op) ? 0 : 1); side--) {
+        if (instr->operands[side]->kind == ANVIL_VAL_CONST_INT && anvil_const_int_unsigned_value(instr->operands[side]) == constant)
+            return instr->operands[1 - side];
+    }
+    return NULL;
+}
+
+/* (t * 0x0101...) >> (width - 8) of the SWAR population count of x: t the
+ * bytes' counts (u + (u >> 4)) & 0x0f0f..., u the nibbles' (v & 0x3333...)
+ * + ((v >> 2) & 0x3333...), v the pairs' x - ((x >> 1) & 0x5555...), each
+ * sum and mask in either order: CTPOP of x. */
+static bool reduce_population(anvil_ctx_t *ctx, anvil_instr_t *instr)
+{
+    anvil_type_t *type = instr->result->type;
+    unsigned bits = anvil_type_is_integer(type) ? anvil_type_bit_width(type) : 0;
+    if ((bits != 32 && bits != 64) || !anvil_opt_is_int_constant(instr->operands[1], bits - 8))
+        return false;
+    anvil_value_t *bytes = with_constant(instr->operands[0], ANVIL_OP_MUL, anvil_repeated_pattern(0x01, 8, bits));
+    anvil_value_t *sum = bytes ? with_constant(bytes, ANVIL_OP_AND, anvil_repeated_pattern(0x0f, 8, bits)) : NULL;
+    const anvil_instr_t *add = sum && sum->kind == ANVIL_VAL_INSTR && sum->data.instr->op == ANVIL_OP_ADD ? sum->data.instr : NULL;
+    anvil_value_t *nibbles = NULL;
+    for (int side = 0; add && side < 2 && !nibbles; side++)
+        nibbles = with_constant(add->operands[1 - side], ANVIL_OP_SHR, 4) == add->operands[side] ? add->operands[side] : NULL;
+    add = nibbles && nibbles->kind == ANVIL_VAL_INSTR && nibbles->data.instr->op == ANVIL_OP_ADD ? nibbles->data.instr : NULL;
+    anvil_value_t *pairs = NULL;
+    for (int side = 0; add && side < 2 && !pairs; side++) {
+        uint64_t mask = anvil_repeated_pattern(0x3, 4, bits);
+        anvil_value_t *low = with_constant(add->operands[side], ANVIL_OP_AND, mask), *high = with_constant(add->operands[1 - side], ANVIL_OP_AND, mask);
+        pairs = low && high && with_constant(high, ANVIL_OP_SHR, 2) == low ? low : NULL;
+    }
+    const anvil_instr_t *difference = pairs && pairs->kind == ANVIL_VAL_INSTR && pairs->data.instr->op == ANVIL_OP_SUB ? pairs->data.instr : NULL;
+    anvil_value_t *x = difference ? difference->operands[0] : NULL;
+    anvil_value_t *halves = difference ? with_constant(difference->operands[1], ANVIL_OP_AND, anvil_repeated_pattern(0x5, 4, bits)) : NULL;
+    if (!x || !halves || with_constant(halves, ANVIL_OP_SHR, 1) != x || !anvil_types_equal(x->type, type) ||
+        !anvil_bit_operation_native(ctx, ANVIL_OP_CTPOP, bits))
+        return false;
+    become_unary(instr, ANVIL_OP_CTPOP, x);
+    return true;
 }
 
 /* The product operand of fadd(fmul(a, b), c) (either order) used only
@@ -1031,6 +1196,10 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
             if (instr->op == ANVIL_OP_NOP) continue;
+            if (instr->op == ANVIL_OP_TRUNC && reduce_byte_swap(ctx, instr)) {
+                changed = true;
+                continue;
+            }
             if (instr->num_operands < 2) continue;
             
             anvil_value_t *lhs = instr->operands[0];
@@ -1108,7 +1277,12 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
                     break;
                     
                 case ANVIL_OP_OR:
-                    if (reduce_rotate(ctx, instr))
+                    if (reduce_rotate(ctx, instr) || reduce_byte_swap(ctx, instr))
+                        changed = true;
+                    break;
+
+                case ANVIL_OP_SHR:
+                    if (reduce_population(ctx, instr))
                         changed = true;
                     break;
 

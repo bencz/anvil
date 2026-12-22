@@ -176,6 +176,10 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
             anvil_mir_isel_facts_destroy(facts);
             return false;
         }
+        /* A byte-reversed load extends its value as no plain load does:
+         * nothing about it holds but its width. */
+        if (info.byte_reversed)
+            info.op = ANVIL_MIR_OP_SCALAR;
         if (info.def != ANVIL_MIR_NO_VREG && info.def < facts->num_vregs) {
             /* The same constant again (a test block copied into a loop
              * latch defines its constants twice alike): still one value. */
@@ -287,6 +291,8 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
         anvil_mir_instr_info_t info;
         if (!anvil_mir_get_instr_info(mir, i, &info) || info.def == ANVIL_MIR_NO_VREG || info.def >= facts->num_vregs)
             continue;
+        if (info.byte_reversed)
+            info.op = ANVIL_MIR_OP_SCALAR;
         uint8_t width = facts->def_op[info.def] == ANVIL_MIR_OP_INVALID ? 0 : value_width(facts, mir, i, &info, copy_of, definitions);
         facts->width[info.def] = !seen[info.def] ? width : (width && facts->width[info.def] ? (width > facts->width[info.def] ? width : facts->width[info.def]) : 0);
         seen[info.def] = 1;
@@ -913,7 +919,7 @@ bool anvil_mir_isel_keeps(const anvil_mir_func_t *mir, const anvil_mir_isel_fact
 size_t anvil_mir_isel_extending_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_instr_info_t *extension)
 {
     anvil_mir_instr_info_t info;
-    if (!anvil_mir_get_instr_info(mir, index, &info) || info.def == ANVIL_MIR_NO_VREG)
+    if (!anvil_mir_get_instr_info(mir, index, &info) || info.def == ANVIL_MIR_NO_VREG || info.byte_reversed)
         return SIZE_MAX;
     const anvil_mir_vreg_info_t *narrow = anvil_mir_get_vreg_info(mir, info.def);
     size_t reader = narrow && narrow->reg_class == ANVIL_MIR_REG_GPR ? anvil_mir_isel_only_reader(mir, facts, index, 1) : SIZE_MAX;
@@ -928,6 +934,7 @@ size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_
 {
     anvil_mir_instr_info_t load, next;
     if (!anvil_mir_get_instr_info(mir, index, &load) || load.op != ANVIL_MIR_OP_LOAD || load.def >= facts->num_vregs || load.memory_access.is_volatile ||
+        load.byte_reversed ||
         facts->use_count[load.def] != 1)
         return SIZE_MAX;
     const anvil_mir_vreg_info_t *loaded = anvil_mir_get_vreg_info(mir, load.def);

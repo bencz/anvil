@@ -22,6 +22,9 @@ MCC is a small C compiler sample built on ANVIL. Its main purpose in this reposi
   - Nested structs and unions
   - Arrays in struct fields (`int data[10]`) and local VLAs through ANVIL dynamic alloca
   - Struct/union with embedded anonymous unions/structs
+  - `__builtin_popcount`, `__builtin_clz`, `__builtin_ctz` (with their `l` and
+    `ll` forms) and `__builtin_bswap16/32/64`, as ANVIL's bit counts and byte
+    swaps
 - **Code generation through ANVIL**:
   - MCC emits architecture-independent ANVIL source IR.
   - ANVIL verifies and optimizes that IR before invoking a selected backend.
