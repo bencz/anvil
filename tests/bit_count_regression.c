@@ -1043,7 +1043,12 @@ static void stale_nonzero_case(void)
  * branch's targets exchanged: the count runs for zero), then the function
  * lowered alone through a per-function entry point: no stale mark drops
  * the zero case. */
-typedef enum { LOWER_X86_64, LOWER_X86, LOWER_ARM64, LOWER_PPC64, LOWER_ZARCH, LOWER_BACKEND } lower_entry_t;
+typedef enum { LOWER_X86_64, LOWER_X86, LOWER_ARM64, LOWER_PPC32, LOWER_PPC64, LOWER_PPC64LE, LOWER_ZARCH, LOWER_BACKEND } lower_entry_t;
+
+static anvil_ppc_variant_t ppc_variant(lower_entry_t entry)
+{
+    return entry == LOWER_PPC32 ? ANVIL_PPC_VARIANT_PPC32 : entry == LOWER_PPC64LE ? ANVIL_PPC_VARIANT_PPC64LE : ANVIL_PPC_VARIANT_PPC64;
+}
 
 static anvil_mir_func_t *lower_alone(lower_entry_t entry, anvil_func_t *func)
 {
@@ -1054,8 +1059,10 @@ static anvil_mir_func_t *lower_alone(lower_entry_t entry, anvil_func_t *func)
         return anvil_x86_lower_func_to_mir(func);
     case LOWER_ARM64:
         return anvil_arm64_lower_func_to_mir(func);
+    case LOWER_PPC32:
     case LOWER_PPC64:
-        return anvil_ppc_lower_func_to_mir(func, ANVIL_PPC_VARIANT_PPC64);
+    case LOWER_PPC64LE:
+        return anvil_ppc_lower_func_to_mir(func, ppc_variant(entry));
     case LOWER_ZARCH:
         return anvil_mainframe_lower_func_to_mir(func, ANVIL_MAINFRAME_VARIANT_ZARCH);
     default:
@@ -1098,6 +1105,106 @@ static void changed_after_codegen(anvil_arch_t arch, anvil_cpu_model_t cpu, lowe
     free(assembly);
     anvil_module_destroy(module);
     anvil_ctx_destroy(ctx);
+}
+
+/* Allocates and prints `mir` for `entry` on a CPU with `features`: the
+ * text, which the caller frees, or NULL. */
+static char *print_mir(lower_entry_t entry, anvil_cpu_features_t features, anvil_mir_func_t *mir)
+{
+    char *assembly = NULL;
+    size_t length = 0;
+    bool printed = false;
+    anvil_mir_func_set_cpu_features(mir, features);
+    switch (entry) {
+    case LOWER_X86_64:
+        printed = anvil_x86_64_regalloc_mir(mir) && anvil_x86_64_emit_mir(mir, &assembly, &length);
+        break;
+    case LOWER_X86:
+        printed = anvil_x86_regalloc_mir(mir) && anvil_x86_emit_mir(mir, &assembly, &length);
+        break;
+    case LOWER_PPC32:
+    case LOWER_PPC64:
+    case LOWER_PPC64LE:
+        printed = anvil_ppc_regalloc_mir_features(mir, ppc_variant(entry), features) &&
+                  anvil_ppc_emit_mir_features(mir, ppc_variant(entry), features, &assembly, &length);
+        break;
+    case LOWER_ZARCH:
+        printed = anvil_mainframe_regalloc_mir_features(mir, ANVIL_MAINFRAME_VARIANT_ZARCH, features) &&
+                  anvil_mainframe_emit_mir_features(mir, ANVIL_MAINFRAME_VARIANT_ZARCH, features, &assembly, &length);
+        break;
+    default:
+        break;
+    }
+    if (!printed) {
+        free(assembly);
+        return NULL;
+    }
+    return assembly;
+}
+
+typedef struct {
+    anvil_arch_t arch;
+    anvil_cpu_model_t cpu;
+    lower_entry_t entry;
+    unsigned bits;
+    const char *load;     /* the constant's move into a register, as printed */
+    const char *reversed; /* the store's mnemonic */
+} constant_store_case_t;
+
+static const constant_store_case_t constant_store_cases[] = {
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, LOWER_X86_64, 32, "$4660, %", "movbel"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, LOWER_X86_64, 64, "$4660, %", "movbeq"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, LOWER_X86, 32, "$4660, %", "movbel"},
+    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, LOWER_PPC32, 32, ", 4660\n", "stwbrx"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, LOWER_PPC64, 64, ", 4660\n", "stdbrx"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, LOWER_PPC64LE, 32, ", 4660\n", "stwbrx"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, LOWER_ZARCH, 32, ",4660\n", "STRV "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, LOWER_ZARCH, 64, ",4660\n", "STRVG"},
+};
+
+/* u g; void put(void) { g = bswap(0x1234); } at O0 (the swap of a constant
+ * folds from O1 on), and the MachineIR it lowers to, a constant moved to a
+ * register and stored byte-reversed, built directly.  No byte-reversed form
+ * takes an immediate, and a plain store of one would drop the swap: the
+ * constant stays in a register, which the reversed store writes. */
+static void constant_store_case(const constant_store_case_t *target)
+{
+    anvil_ctx_t *ctx = target_ctx(target->arch, target->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "constant");
+    anvil_type_t *type = unsigned_type(ctx, target->bits);
+    anvil_value_t *global = anvil_module_add_global(module, "g", type, ANVIL_LINK_EXTERNAL);
+    anvil_func_t *func = anvil_func_create(module, "put", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_store(ctx, anvil_build_bswap(ctx, unsigned_constant(ctx, target->bits, 0x1234), "swapped"), global);
+    anvil_build_ret_void(ctx);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_func_verify(func, NULL, 0) && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK &&
+                 assembly_matches(assembly, target->load, NULL) && assembly_matches(assembly, target->reversed, NULL);
+    if (!valid)
+        fprintf(stderr, "constant store: arch=%d bits=%u expect=%s, %s\n%s\n", (int)target->arch, target->bits, target->load, target->reversed,
+                assembly ? assembly : "");
+    check(valid, "a byte-reversed store of a constant stores it from a register");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+
+    anvil_mir_func_t *mir = anvil_mir_func_create("put");
+    anvil_mir_vreg_t value = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, (uint16_t)target->bits);
+    anvil_mir_vreg_t address = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, target->entry == LOWER_X86 || target->entry == LOWER_PPC32 ? 32 : 64);
+    anvil_mir_vreg_t stored[] = {value, address};
+    bool built = mir && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, value, 0x1234) &&
+                 anvil_mir_add_instr_symbol(mir, ANVIL_MIR_OP_SYMBOL_ADDR, address, NULL, 0, "g") &&
+                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, stored, 2) &&
+                 anvil_mir_set_instr_byte_reversed(mir, anvil_mir_num_instrs(mir) - 1, true) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    assembly = built ? print_mir(target->entry, anvil_cpu_model_features(target->cpu), mir) : NULL;
+    valid = assembly_matches(assembly, target->load, NULL) && assembly_matches(assembly, target->reversed, NULL);
+    if (!valid)
+        fprintf(stderr, "constant store, MachineIR: entry=%d bits=%u expect=%s, %s\n%s\n", (int)target->entry, target->bits, target->load, target->reversed,
+                assembly ? assembly : "");
+    check(valid, "a byte-reversed MachineIR store of a constant stores it from a register");
+    free(assembly);
+    anvil_mir_func_destroy(mir);
 }
 
 /* Only a leading or trailing count can drop its zero case. */
@@ -1258,6 +1365,8 @@ int main(void)
     global_access_case(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, 64, ",G\n", "STRVG");
     global_access_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, "g+4(%rip)", "movbel");
     global_access_case(ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, "g+4", "movbel");
+    for (size_t i = 0; i < sizeof(constant_store_cases) / sizeof(constant_store_cases[0]); i++)
+        constant_store_case(&constant_store_cases[i]);
     for (size_t i = 0; i < sizeof(lanes_cases) / sizeof(lanes_cases[0]); i++)
         lanes_case(&lanes_cases[i]);
 
