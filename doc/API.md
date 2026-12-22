@@ -2481,12 +2481,13 @@ typedef struct anvil_backend_ops {
     anvil_error_t (*codegen_func)(anvil_backend_t *be, anvil_func_t *func,
                                    char **output, size_t *len);
     const anvil_arch_info_t *(*get_arch_info)(anvil_backend_t *be);
+    void *priv;             // Private backend data
     // ... ABI, va_arg, atomics, vector costs, address forms (doc/BACKENDS.md) ...
     unsigned (*vector_operation_cost)(anvil_backend_t *be, anvil_op_t op, anvil_type_t *type, anvil_vector_shape_t shape);
     size_t (*preferred_vector_bytes)(anvil_backend_t *be, anvil_type_t *element);
     // ...
     unsigned (*register_count)(anvil_backend_t *be, anvil_register_file_t file); // optional
-    void *priv;             // Private backend data
+    anvil_cpu_model_t (*default_cpu)(anvil_backend_t *be); // optional
 } anvil_backend_ops_t;
 ```
 
@@ -2505,6 +2506,7 @@ typedef struct anvil_backend_ops {
 | `vector_operation_cost` | Cost of a lane operation of a vector type (or a scalar one, in the scalar shape) on the CPU; 0: not available |
 | `preferred_vector_bytes` | The widest vector of a lane type the vectorizers form on the CPU (NULL or 0: none); see `anvil_vector_preferred_bytes` |
 | `register_count` | Optional: the CPU's general or vector registers (NULL: `num_gpr`/`num_fpr`) |
+| `default_cpu` | Optional: the CPU model the current ABI's platform assumes when the client names none (NULL or `ANVIL_CPU_GENERIC`: `anvil_arch_default_cpu`) |
 | `priv` | Private backend data |
 
 **Note:** The `reset` function is called by `anvil_ctx_destroy()` before destroying modules. This ensures that any cached pointers to `anvil_value_t` in backend data structures (like stack slots or string tables) are cleared before the IR values are freed.

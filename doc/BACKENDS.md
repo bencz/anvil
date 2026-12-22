@@ -619,8 +619,8 @@ reaches every access; a base other addresses share stays one register.
 Where the CPU runs a shift and a subtract sooner than a multiply
 (`anvil_backend_ops_t.shift_subtract_multiplies`, through
 `anvil_ctx_shift_subtract_multiplies`: every x86 core, whose `imul` takes
-three cycles or more; ARM64; the POWER8 to Power11 cores, while earlier PowerPC keeps
-`mulli` and SystemZ `MHI`), x * (2^k - 1) with k >= 3 becomes (x << k) - x,
+three cycles or more; ARM64; the POWER8 to Power11 cores, while earlier
+PowerPC keeps `mulli` and SystemZ `MHI`), x * (2^k - 1) with k >= 3 becomes (x << k) - x,
 and a product read only by an add of a value c that is neither a constant
 nor a PHI becomes (c - x) + (x << k): x reaches the sum in two steps, not
 three (a hash's `h * 31 + byte`), and ARM64 adds the shift in place
@@ -1034,6 +1034,10 @@ typedef struct {
     // Optional: the general or vector registers of the current CPU, for
     // passes weighing register pressure (NULL: num_gpr and num_fpr).
     unsigned (*register_count)(anvil_backend_t *be, anvil_register_file_t file);
+
+    // Optional: the CPU model the current ABI's platform assumes when the
+    // client names none (NULL or ANVIL_CPU_GENERIC: anvil_arch_default_cpu).
+    anvil_cpu_model_t (*default_cpu)(anvil_backend_t *be);
 } anvil_backend_ops_t;
 ```
 
@@ -1107,11 +1111,12 @@ implements it, so the architecture's `num_gpr`/`num_fpr` serve),
 access: x86 any disp32; SystemZ D(X,B) with 12 bits, or signed 20 with the
 long-displacement facility; ARM64 and PowerPC have no such form),
 `local_call_convention`, `shift_subtract_multiplies` (whether x * (2^k - 1)
-runs sooner as (x << k) - x: x86, ARM64, PowerPC with the POWER8 vector
-facility as the mark of a POWER8 or later core),
-`select_spreads_constant_adds` (x86; SystemZ with distinct operands) and
+runs sooner as (x << k) - x: x86, ARM64, and the PowerPC cores whose
+multiply takes four or more cycles, POWER8 to Power11),
+`select_spreads_constant_adds` (x86; SystemZ with distinct operands),
 `compare_immediate` (the constants a compare holds in the instruction, per
-target and CPU facility).
+target and CPU facility) and `default_cpu` (the model the ABI's platform
+assumes: ARM64 Darwin `apple-m1`; no other backend implements it).
 
 ## Implementing a New Backend
 
