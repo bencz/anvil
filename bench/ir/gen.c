@@ -95,9 +95,11 @@ int main(int argc, char **argv)
     b.i1 = anvil_type_i1(ctx);
     b.i8 = anvil_type_i8(ctx);
     b.u8 = anvil_type_u8(ctx);
+    b.i16 = anvil_type_i16(ctx);
     b.i32 = anvil_type_i32(ctx);
     b.u32 = anvil_type_u32(ctx);
     b.i64 = anvil_type_i64(ctx);
+    b.f32 = anvil_type_f32(ctx);
     b.f64 = anvil_type_f64(ctx);
     const anvil_arch_info_t *info = anvil_ctx_get_arch_info(ctx);
     bool wide = info && info->ptr_size == 8;

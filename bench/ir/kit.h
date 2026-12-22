@@ -15,7 +15,7 @@
 typedef struct {
     anvil_ctx_t *ctx;
     anvil_module_t *mod;
-    anvil_type_t *void_type, *i1, *i8, *u8, *i32, *u32, *i64, *f64;
+    anvil_type_t *void_type, *i1, *i8, *u8, *i16, *i32, *u32, *i64, *f32, *f64;
     anvil_type_t *index;   /* the pointer-width signed integer (array indices) */
     anvil_type_t *uindex;  /* its unsigned twin (size_t) */
 } bench_t;
