@@ -668,21 +668,14 @@ static bool arith_lea(const anvil_mir_instr_info_t *info, int dst, int a, int b,
     return info->op == ANVIL_MIR_OP_ADD && dst != a && dst != b;
 }
 
-/* The register of `vreg`, -1 without one (a constant in place). */
-static int assigned_register(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg)
-{
-    const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(mir, vreg);
-    return assignment && !assignment->spilled ? assignment->phys_reg : -1;
-}
-
 /* The operands of the GPR binary operation at `index` as
  * x86_gas_emit_gpr_arith reads them: a constant on the right (*imm) when
  * either is one and the operation commutes. */
 static bool arith_operands(const x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, int *a, int *b, int64_t *imm)
 {
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(gas->mir, index, 0), rhs = anvil_mir_get_instr_use(gas->mir, index, 1);
-    *a = assigned_register(gas->mir, lhs);
-    *b = assigned_register(gas->mir, rhs);
+    *a = anvil_mir_isel_register(gas->mir, lhs);
+    *b = anvil_mir_isel_register(gas->mir, rhs);
     if (x86_gas_known_imm(gas, rhs, imm))
         return true;
     if (info->op != ANVIL_MIR_OP_SUB && x86_gas_known_imm(gas, lhs, imm)) {
@@ -709,7 +702,7 @@ static bool arith_keeps_flags(const x86_gas_t *gas, size_t index, const anvil_mi
     int64_t imm = 0;
     unsigned shift = 0;
     bool b_imm = arith_operands(gas, index, info, &a, &b, &imm);
-    int dst = assigned_register(gas->mir, info->def);
+    int dst = anvil_mir_isel_register(gas->mir, info->def);
     anvil_mir_isel_carry_t chain;
     bool carries = anvil_mir_isel_carry_chain(gas->mir, &gas->isel, index, &chain);
     return dst >= 0 && a >= 0 && (b_imm || b >= 0) && arith_lea(info, dst, a, b, b_imm, imm, width, carries, &shift);

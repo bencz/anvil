@@ -292,6 +292,9 @@ size_t anvil_mir_isel_multiply_add(const anvil_mir_func_t *mir, const anvil_mir_
  * none. */
 size_t anvil_mir_isel_next_printed(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index);
 
+/* The register allocation gave `vreg` (-1: none, spilled, or no vreg). */
+int anvil_mir_isel_register(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg);
+
 /* Whether `op` only moves data (a register copy, a spill store or reload).
  * Such a move leaves the condition flags unless the printer's code for it
  * writes them, which the target's anvil_mir_keeps_flags_fn tells (a reload

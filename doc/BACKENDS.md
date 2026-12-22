@@ -259,8 +259,9 @@ frame addresses, non-zero constants, extensions, floating-point arithmetic
 (not `NEG` and `FABS`, which i386 PIC computes on the stack) and, once
 allocated, an integer add, subtract or multiply its printer writes as
 `lea` (`arith_lea`, the printer's own choice); a symbol's address adds the
-GOT's offset in i386 PIC; ARM64 across every arithmetic operation, which
-sets the flags only in its explicit forms
+GOT's offset in i386 PIC; ARM64 across every arithmetic operation but a
+carry chain's add or subtract (`adds`, `subs`), as it sets the flags only
+in its explicit forms
 (`anvil_mir_isel_leaves_explicit_flags`); PowerPC across the same but
 `and` (`andi.` records) and integer division and remainder; SystemZ across
 copies, stores, general-register constants, symbol addresses and spill

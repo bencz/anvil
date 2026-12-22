@@ -723,13 +723,21 @@ static bool arm64_allocation_clobbers(anvil_mir_func_t *mir, const void *user)
     return true;
 }
 
-/* anvil_mir_keeps_flags_fn: only compares, selects, branches on a
- * register and atomics among the operations set NZCV (cmp, tst, fcmp), so
- * the explicit-flags rule holds. */
+/* anvil_mir_keeps_flags_fn: only compares and tests, selects, branches on
+ * a register, atomics, a carry chain's add or subtract (adds, subs) and
+ * the S forms a compare with zero takes over (adds, subs, ands, through
+ * anvil_print_flags_take: the flags then are that compare's) set NZCV, so
+ * the explicit-flags rule holds for the rest.
+ * After allocation (`user`: the printer's isel facts) an add or subtract
+ * a carry chain can start at (anvil_mir_isel_carry_chain) does not keep
+ * them; before it, none sits between a compare and its flag readers, its
+ * carry's compare being next to it and changing the flags. */
 static bool mir_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
-    (void)user;
-    (void)index;
+    const anvil_mir_isel_facts_t *facts = user;
+    anvil_mir_isel_carry_t chain;
+    if (facts && (info->op == ANVIL_MIR_OP_ADD || info->op == ANVIL_MIR_OP_SUB) && anvil_mir_isel_carry_chain(mir, facts, index, &chain))
+        return false;
     return anvil_mir_isel_leaves_explicit_flags(mir, info);
 }
 
@@ -2069,7 +2077,7 @@ static bool mir_and_test(arm64_mir_emit_t *emit, size_t instr_index, anvil_mir_v
     anvil_mir_instr_info_t next;
     if (emit->bit_test_at != SIZE_MAX || emit->test_at != SIZE_MAX)
         return false;
-    size_t reader = anvil_mir_isel_and_test(emit->mir, &emit->isel, instr_index, mir_keeps_flags, NULL, &mask);
+    size_t reader = anvil_mir_isel_and_test(emit->mir, &emit->isel, instr_index, mir_keeps_flags, &emit->isel, &mask);
     if (reader == SIZE_MAX || mir_claimed(emit, reader) || !anvil_mir_get_instr_info(emit->mir, reader, &next))
         return false;
     uint64_t bits = width == 32 ? (uint64_t)(uint32_t)mask : (uint64_t)mask;
@@ -2510,7 +2518,7 @@ static bool mir_plan_cinc(arm64_mir_emit_t *emit, size_t extension, size_t add, 
  * for one read only by an add, cinc there on them (no extension). */
 static bool mir_fuse(arm64_mir_emit_t *emit, size_t index, anvil_mir_cond_t cond)
 {
-    size_t last = anvil_mir_isel_flag_readers(emit->mir, &emit->isel, index, mir_keeps_flags, NULL);
+    size_t last = anvil_mir_isel_flag_readers(emit->mir, &emit->isel, index, mir_keeps_flags, &emit->isel);
     anvil_mir_instr_info_t compare;
     if (last == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, index, &compare))
         return false;
@@ -2587,7 +2595,7 @@ static void mir_emit_cmp(arm64_mir_emit_t *emit,
          * instruction sets the flags (adds, subs, ands). */
         const anvil_regalloc_assignment_t *left = anvil_mir_get_assignment(emit->mir, lhs);
         if (immediate && imm == 0 && (info->op == ANVIL_MIR_OP_CMP_EQ || info->op == ANVIL_MIR_OP_CMP_NE) && left && !left->spilled &&
-            anvil_mir_isel_flag_readers(emit->mir, &emit->isel, instr_index, mir_keeps_flags, NULL) != SIZE_MAX &&
+            anvil_mir_isel_flag_readers(emit->mir, &emit->isel, instr_index, mir_keeps_flags, &emit->isel) != SIZE_MAX &&
             anvil_print_flags_take(&emit->flags, &emit->code, left->phys_reg, (int)mir_gpr_width(emit->mir, lhs) / 8)) {
             mir_fuse(emit, instr_index, cond);
             return;
@@ -4073,7 +4081,7 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
             if (info.block != (anvil_mir_block_t)b) continue;
             size_t printed = emit.code.len;
             mir_emit_instr(&emit, i, &info);
-            anvil_print_flags_after(&emit.flags, mir, i, &info, emit.code.len != printed, mir_keeps_flags, &emit);
+            anvil_print_flags_after(&emit.flags, mir, i, &info, emit.code.len != printed, mir_keeps_flags, &emit.isel);
         }
     }
     free(loop_headers);

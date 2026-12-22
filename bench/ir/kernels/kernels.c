@@ -35,9 +35,7 @@ const bench_kernel_t bench_kernels[] = {
     {"decimal", bench_build_decimal},     {"clamp", bench_build_clamp},     {"saxpy", bench_build_saxpy},
     {"dot8", bench_build_dot8},           {"dot16", bench_build_dot16},     {"tails", bench_build_tails},
     {"fpconst", bench_build_fpconst},     {"bits", bench_build_bits},       {"edges", bench_build_edges},
-    {"states", bench_build_states},
-    {"threshold", bench_build_threshold},
-    {"conditions", bench_build_conditions},
+    {"states", bench_build_states},       {"threshold", bench_build_threshold}, {"conditions", bench_build_conditions},
 };
 
 const size_t bench_num_kernels = sizeof(bench_kernels) / sizeof(bench_kernels[0]);

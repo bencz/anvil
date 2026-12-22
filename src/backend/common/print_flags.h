@@ -42,8 +42,8 @@ void anvil_print_flags_offer(anvil_print_flags_t *flags, int phys, int bytes, si
 
 /* After MIR instruction `info` at `index` (`printed`: whether it emitted
  * anything).  Moves (register copies, spill stores and reloads) leave the
- * flags unless the target's `keeps` (given `user`, the printer) says their
- * code writes them; they end what the flags tell only when they write its
+ * flags unless the target's `keeps` (given `user`, what that hook takes)
+ * says their code writes them; they end what the flags tell only when they write its
  * general register. */
 void anvil_print_flags_after(anvil_print_flags_t *flags, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, bool printed,
                              anvil_mir_keeps_flags_fn keeps, void *user);

@@ -857,15 +857,20 @@ static size_t previous_printed(const anvil_mir_func_t *mir, const anvil_mir_isel
     return SIZE_MAX;
 }
 
+int anvil_mir_isel_register(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg)
+{
+    const anvil_regalloc_assignment_t *at = vreg == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_assignment(mir, vreg);
+    return at && !at->spilled ? at->phys_reg : -1;
+}
+
 /* The register `vreg` is in (-1: none, spilled or unassigned). */
 static int fold_phys(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg)
 {
-    const anvil_regalloc_assignment_t *at = vreg == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_assignment(mir, vreg);
     const anvil_mir_vreg_info_t *info = vreg == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, vreg);
     /* A registerless value holds no register: -2, read or written by none. */
     if (info && info->registerless)
         return -2;
-    return at && !at->spilled ? at->phys_reg : -1;
+    return anvil_mir_isel_register(mir, vreg);
 }
 
 size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window, bool memory)
