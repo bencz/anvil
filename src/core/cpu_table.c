@@ -494,6 +494,8 @@ static const anvil_cpu_feature_info_t zarch_features[] = {
  * name both assemblers accept. A row whose instructions the printer emits
  * is marked printed: the module header then announces its extension. */
 #define ARM64_FEATURE(bit, spelling, base, extension) { .name = spelling, .feature = bit, .needs = base, .assembler_extension = extension }
+#define ARM64_PRINTED_FEATURE(bit, spelling, base, extension) \
+    { .name = spelling, .feature = bit, .needs = base, .assembler_extension = extension, .printed = true }
 
 static const anvil_cpu_feature_info_t arm64_features[] = {
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_NEON, "simd", 0, NULL),
@@ -503,9 +505,9 @@ static const anvil_cpu_feature_info_t arm64_features[] = {
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_SHA256, "sha2", ANVIL_FEATURE_ARM64_SHA1, "sha2"),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_SHA3, "sha3", ANVIL_FEATURE_ARM64_SHA256, "sha3"),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_SM4, "sm4", ANVIL_FEATURE_ARM64_NEON, "sm4"),
-    ARM64_FEATURE(ANVIL_FEATURE_ARM64_ATOMICS, "lse", 0, "lse"),
+    ARM64_PRINTED_FEATURE(ANVIL_FEATURE_ARM64_ATOMICS, "lse", 0, "lse"),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_LSE2, "lse2", 0, NULL),
-    ARM64_FEATURE(ANVIL_FEATURE_ARM64_RCPC, "rcpc", 0, "rcpc"),
+    ARM64_PRINTED_FEATURE(ANVIL_FEATURE_ARM64_RCPC, "rcpc", 0, "rcpc"),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_RCPC2, "rcpc2", ANVIL_FEATURE_ARM64_RCPC, NULL),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_RCPC3, "rcpc3", ANVIL_FEATURE_ARM64_RCPC2, "rcpc3"),
     ARM64_FEATURE(ANVIL_FEATURE_ARM64_RDM, "rdm", ANVIL_FEATURE_ARM64_NEON, "rdma"),

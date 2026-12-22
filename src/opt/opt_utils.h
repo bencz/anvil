@@ -179,6 +179,48 @@ static inline void anvil_opt_phi_append(anvil_instr_t *phi, anvil_value_t *value
     phi->num_operands = phi->num_phi_incoming;
 }
 
+/* Whether `pred`'s terminator names `target`. */
+static inline bool anvil_opt_branches_to(const anvil_block_t *pred, const anvil_block_t *target)
+{
+    const anvil_instr_t *term = pred ? pred->last : NULL;
+    if (!term || !target || (term->op != ANVIL_OP_BR && term->op != ANVIL_OP_BR_COND && term->op != ANVIL_OP_SWITCH))
+        return false;
+    if (term->true_block == target || (term->op == ANVIL_OP_BR_COND && term->false_block == target))
+        return true;
+    for (size_t i = 0; term->op == ANVIL_OP_SWITCH && term->switch_blocks && i < term->num_switch_cases; i++)
+        if (term->switch_blocks[i] == target)
+            return true;
+    return false;
+}
+
+/* Whether the terminator of a block of `func` other than `except` (NULL:
+ * none excepted) names `target`. */
+static inline bool anvil_opt_entered_from_other(const anvil_func_t *func, const anvil_block_t *target, const anvil_block_t *except)
+{
+    for (const anvil_block_t *block = func->blocks; block; block = block->next)
+        if (block != except && anvil_opt_branches_to(block, target))
+            return true;
+    return false;
+}
+
+/* Removes the PHI's incoming entry from the first edge of `block`; false
+ * when it has none. */
+static inline bool anvil_opt_phi_remove_incoming(anvil_instr_t *phi, const anvil_block_t *block)
+{
+    for (size_t item = 0; item < phi->num_phi_incoming; item++) {
+        if (phi->phi_blocks[item] != block)
+            continue;
+        for (size_t next = item + 1; next < phi->num_phi_incoming; next++) {
+            phi->operands[next - 1] = phi->operands[next];
+            phi->phi_blocks[next - 1] = phi->phi_blocks[next];
+        }
+        phi->num_phi_incoming--;
+        phi->num_operands--;
+        return true;
+    }
+    return false;
+}
+
 /* Both operands are required: a missing one (a constant that could not be
  * made) fails like an allocation. */
 static inline anvil_instr_t *anvil_opt_make_binary(anvil_ctx_t *ctx, anvil_op_t op, anvil_type_t *type, anvil_value_t *left, anvil_value_t *right,
@@ -608,14 +650,10 @@ static inline int anvil_opt_replace_uses_in_func(anvil_func_t *func,
     return count;
 }
 
-/* Whether every call of `func` runs this body: a definition that is
- * internal, or external and not preemptible (a weak one may be replaced at
- * link time, and under PIC a default-visibility one at load time,
- * anvil_symbol_uses_got). */
+/* Whether every call of `func` runs this body (anvil_symbol_binds_locally). */
 static inline bool anvil_opt_definition_final(const anvil_func_t *func)
 {
-    return (func->linkage == ANVIL_LINK_INTERNAL || func->linkage == ANVIL_LINK_EXTERNAL) && !func->is_declaration &&
-           !anvil_symbol_uses_got(func->owner_ctx, func->value);
+    return anvil_symbol_binds_locally(func->owner_ctx, func->value);
 }
 
 /* Bits of an integer known zero or one (known_bits.c). */

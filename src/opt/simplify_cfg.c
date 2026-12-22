@@ -312,34 +312,6 @@ static void replace_branch_target(anvil_func_t *func,
         replace_branch_target_in(block->last, old_block, new_block);
 }
 
-/* Return true when pred already has an edge to target.  Redirecting another
- * edge from pred through an empty block to target would collapse two distinct
- * control-flow paths into the same predecessor.  A PHI can attach different
- * values to those paths before the redirect, but ANVIL's PHIs and backends key
- * incoming values by predecessor block, so that rewrite is not representable
- * without first materialising a select or splitting an edge. */
-static bool block_targets(anvil_block_t *pred, anvil_block_t *target)
-{
-    anvil_instr_t *term = pred ? pred->last : NULL;
-    if (!term || !target) return false;
-
-    if (term->op == ANVIL_OP_BR) {
-        return term->true_block == target;
-    }
-    if (term->op == ANVIL_OP_BR_COND) {
-        return term->true_block == target || term->false_block == target;
-    }
-    if (term->op == ANVIL_OP_SWITCH) {
-        if (term->true_block == target) return true;
-        for (size_t i = 0; i < term->num_switch_cases; i++) {
-            if (term->switch_blocks && term->switch_blocks[i] == target) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 static bool copy_block_preds(anvil_block_t *block,
                              anvil_block_t ***out_preds,
                              size_t *out_count)
@@ -357,19 +329,6 @@ static bool copy_block_preds(anvil_block_t *block,
     memcpy(preds, block->preds, block->num_preds * sizeof(*preds));
     *out_preds = preds;
     return true;
-}
-
-static void remove_phi_incoming(anvil_instr_t *instr, size_t index)
-{
-    if (!instr || index >= instr->num_phi_incoming) return;
-
-    for (size_t i = index + 1; i < instr->num_phi_incoming; i++) {
-        instr->operands[i - 1] = instr->operands[i];
-        instr->phi_blocks[i - 1] = instr->phi_blocks[i];
-    }
-
-    instr->num_operands--;
-    instr->num_phi_incoming--;
 }
 
 typedef struct {
@@ -392,14 +351,11 @@ static bool rewrite_phi_predecessor(anvil_block_t *block,
     if (num_new_preds <= 1) {
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
             if (instr->op != ANVIL_OP_PHI) break;
-            for (size_t i = 0; i < instr->num_phi_incoming; ) {
-                if (instr->phi_blocks[i] != old_pred) {
-                    i++;
-                } else if (num_new_preds == 0) {
-                    remove_phi_incoming(instr, i);
-                } else {
-                    instr->phi_blocks[i++] = new_preds[0];
-                }
+            while (num_new_preds == 0 && anvil_opt_phi_remove_incoming(instr, old_pred))
+                continue;
+            for (size_t i = 0; i < instr->num_phi_incoming; i++) {
+                if (instr->phi_blocks[i] == old_pred)
+                    instr->phi_blocks[i] = new_preds[0];
             }
         }
         return true;
@@ -838,14 +794,8 @@ static bool redirect_through(anvil_ctx_t *ctx, anvil_block_t *join, anvil_block_
         phi->num_operands = phi->num_phi_incoming;
     }
     replace_branch_target_in(from->last, join, target);
-    for (anvil_instr_t *phi = join->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next) {
-        for (size_t entry = 0; entry < phi->num_phi_incoming; entry++) {
-            if (phi->phi_blocks[entry] == from) {
-                remove_phi_incoming(phi, entry);
-                break;
-            }
-        }
-    }
+    for (anvil_instr_t *phi = join->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
+        anvil_opt_phi_remove_incoming(phi, from);
     return true;
 }
 
@@ -1126,8 +1076,13 @@ static bool thread_known_branch(anvil_func_t *func, anvil_block_t *join, bool *t
             taken = value->data.i != 0;
         }
         anvil_block_t *target = taken ? term->true_block : term->false_block;
-        if (target == join || block_targets(from, target))
-            continue;  /* the edge would collide with one `from` has */
+        /* A predecessor that already has an edge to the target gets no
+         * second one: the two paths would collapse into one predecessor,
+         * and ANVIL's PHIs and backends key incoming values by predecessor
+         * block, so that is not representable without a select or a split
+         * edge. */
+        if (target == join || anvil_opt_branches_to(from, target))
+            continue;
         ok = try_thread(func, &state, join, from, target, threaded);  /* threaded: predecessor lists are stale */
     }
     thread_state_destroy(&state);
@@ -1271,7 +1226,7 @@ static bool thread_implied_branch(anvil_func_t *func, anvil_block_t *join, bool 
         if (known < 0)
             continue;
         anvil_block_t *target = known ? term->true_block : term->false_block;
-        if (target == join || block_targets(from, target))
+        if (target == join || anvil_opt_branches_to(from, target))
             continue;
         ok = try_thread(func, &state, join, from, target, threaded);
         if (*threaded && contained && join->num_preds == 1 && join != func->entry) {
@@ -1451,7 +1406,7 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
                     bool edge_collision = false;
                     bool target_phis = target->first && target->first->op == ANVIL_OP_PHI;
                     for (size_t i = 0; i < num_old_preds && target_phis; i++) {
-                        if (block_targets(old_preds[i], target)) {
+                        if (anvil_opt_branches_to(old_preds[i], target)) {
                             edge_collision = true;
                             break;
                         }

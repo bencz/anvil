@@ -1520,3 +1520,14 @@ anvil_param_attr_t anvil_call_arg_attr(const anvil_instr_t *call, const anvil_ty
         return (anvil_param_attr_t)call->call_arg_attrs[index];
     return ANVIL_PARAM_PLAIN;
 }
+
+bool anvil_call_args_plain(const anvil_instr_t *call)
+{
+    anvil_type_t *fn_type = call && call->op == ANVIL_OP_CALL && call->num_operands ? anvil_sem_callee_func_type(call->operands[0]) : NULL;
+    if (!fn_type)
+        return false;
+    for (size_t i = 0; i + 1 < call->num_operands; i++)
+        if (anvil_call_arg_attr(call, fn_type, i) != ANVIL_PARAM_PLAIN)
+            return false;
+    return true;
+}

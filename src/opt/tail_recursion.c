@@ -11,8 +11,9 @@
  *     fib(n) = n < 2 ? n : fib(n - 1) + fib(n - 2)
  *  becomes  acc = 0; while (n >= 2) { acc += fib(n - 1); n -= 2; } return acc + n
  *
- * A function with allocas (whose frame the recursion would share) or
- * variadic or by-value arguments is left alone.
+ * A function whose frame a call may still need (anvil_func_frame_reusable:
+ * allocas the recursion would share, variadic or by-value arguments, tail
+ * calls disabled) is left alone.
  */
 
 #include "anvil/anvil_internal.h"
@@ -89,21 +90,6 @@ static bool match_site(const anvil_func_t *func, const anvil_def_use_t *uses, an
     return false;
 }
 
-static void remove_incoming(anvil_instr_t *phi, const anvil_block_t *block)
-{
-    for (size_t item = 0; item < phi->num_phi_incoming; item++) {
-        if (phi->phi_blocks[item] != block)
-            continue;
-        for (size_t next = item + 1; next < phi->num_phi_incoming; next++) {
-            phi->operands[next - 1] = phi->operands[next];
-            phi->phi_blocks[next - 1] = phi->phi_blocks[next];
-        }
-        phi->num_phi_incoming--;
-        phi->num_operands--;
-        return;
-    }
-}
-
 static size_t find_sites(anvil_func_t *func, const anvil_def_use_t *uses, tr_site_t *sites)
 {
     size_t count = 0;
@@ -139,24 +125,11 @@ static size_t find_sites(anvil_func_t *func, const anvil_def_use_t *uses, tr_sit
     return count;
 }
 
-static bool eligible(const anvil_func_t *func)
-{
-    if (func->is_declaration || !func->entry || !func->value || !func->type || func->type->data.func.variadic || func->type->data.func.param_attrs)
-        return false;
-    for (anvil_block_t *block = func->blocks; block; block = block->next) {
-        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
-            if (instr->op == ANVIL_OP_ALLOCA || instr->op == ANVIL_OP_VA_START)
-                return false;
-        }
-    }
-    return true;
-}
-
 anvil_pass_result_t anvil_pass_tail_recursion(anvil_func_t *func)
 {
     if (!func || !func->owner_ctx)
         return ANVIL_PASS_RUN_ERROR;
-    if (!eligible(func))
+    if (!func->entry || !func->value || !anvil_func_frame_reusable(func))
         return ANVIL_PASS_RUN_UNCHANGED;
     anvil_ctx_t *ctx = func->owner_ctx;
     anvil_def_use_t uses;
@@ -283,7 +256,7 @@ anvil_pass_result_t anvil_pass_tail_recursion(anvil_func_t *func)
             return ANVIL_PASS_RUN_ERROR;
         }
         if (site->phi)
-            remove_incoming(site->phi, site->block);
+            anvil_opt_phi_remove_incoming(site->phi, site->block);
         terminator->op = ANVIL_OP_BR;
         terminator->num_operands = 0;
         terminator->true_block = header;

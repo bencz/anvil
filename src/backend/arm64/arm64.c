@@ -230,6 +230,12 @@ static bool arm64_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type)
     return anvil_atomic_type_valid(type);
 }
 
+static bool arm64_sibling_calls(anvil_backend_t *be)
+{
+    const arm64_abi_desc_t *abi = arm64_backend_abi(be->priv);
+    return abi && abi->sibling_calls;
+}
+
 static size_t arm64_max_stack_alignment(anvil_backend_t *be)
 {
     const arm64_abi_desc_t *abi = arm64_backend_abi(be->priv);
@@ -298,6 +304,7 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .shift_subtract_multiplies = arm64_shift_subtract_multiplies,
     .compare_immediate = arm64_takes_compare_immediate,
     .default_reloc_model = arm64_default_reloc_model,
+    .sibling_calls = arm64_sibling_calls,
     .max_stack_alignment = arm64_max_stack_alignment,
     .max_global_alignment = arm64_max_global_alignment,
     .default_cpu = arm64_default_cpu,

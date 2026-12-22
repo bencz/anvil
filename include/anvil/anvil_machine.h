@@ -261,6 +261,10 @@ typedef struct {
     /* SYMBOL_ADDR: what the symbol's address (without the immediate) is a
      * multiple of, a power of two; 0 when unknown. */
     uint32_t symbol_align;
+    /* CALL: a sibling call (anvil_mir_set_instr_tail); CALL_STACK_ARG: an
+     * argument of one, at its offset in the function's own incoming
+     * stack-argument area. */
+    bool tail;
     /* VECTOR FCMP: the predicate (the immediate is the lane width). */
     anvil_fcmp_pred_t fcmp_pred;
     /* VECTOR widening (ACCUM_*): the last use has this many times the lanes
@@ -405,9 +409,10 @@ size_t anvil_mir_num_blocks(const anvil_mir_func_t *func);
 bool anvil_mir_set_block_cold(anvil_mir_func_t *func, anvil_mir_block_t block, bool cold);
 /* Whether the function needs a frame record (return address and frame
  * pointer saved, stack pointer moved) even with no frame bytes of its own:
- * it calls, allocates dynamically, reads stack-passed arguments or starts a
- * variadic cursor.  A function needing none and owning no frame bytes may
- * omit its prologue and epilogue. */
+ * it calls (a sibling call aside), allocates dynamically, reads or writes
+ * its stack-passed arguments or starts a variadic cursor.  A function
+ * needing none and owning no frame bytes may omit its prologue and
+ * epilogue. */
 bool anvil_mir_needs_frame_record(const anvil_mir_func_t *func);
 /* Marks in `headers` (one per block) the headers of the natural loops a
  * branch from a block that is not cold repeats, which printers align (a
@@ -547,12 +552,16 @@ bool anvil_mir_layout_slots(const anvil_mir_func_t *func, int start, const anvil
                             int **spill_offsets, size_t *num_spill, int *end);
 /* The bytes the outgoing stack arguments of the function's calls reach:
  * each CALL_STACK_ARG at its offset, the value rounded up to whole slots of
- * `slot_bytes`.  False for a malformed argument. */
+ * `slot_bytes` (a sibling call's in the incoming area aside).  False for a
+ * malformed argument. */
 bool anvil_mir_outgoing_stack_bytes(const anvil_mir_func_t *func, uint32_t slot_bytes, int *bytes);
+/* The bytes the stack arguments from instruction `first` on reach, as
+ * above, sibling calls' included. */
+bool anvil_mir_stack_args_reach(const anvil_mir_func_t *func, size_t first, uint32_t slot_bytes, int *bytes);
 /* The outgoing argument area a frame reserves: the stack arguments' bytes
  * (above), plus `home_bytes` (the callee's register home area, Win64) when
- * the function calls anything, rounded up to `align`.  False for a
- * malformed argument or stack arguments with no call. */
+ * the function calls anything but sibling calls, rounded up to `align`.
+ * False for a malformed argument or stack arguments with no call. */
 bool anvil_mir_outgoing_area(const anvil_mir_func_t *func, uint32_t slot_bytes, int home_bytes, uint32_t align, int *bytes);
 bool anvil_mir_add_frame_addr(anvil_mir_func_t *func,
                               anvil_mir_vreg_t def,
@@ -604,6 +613,14 @@ bool anvil_mir_set_instr_operand_reg(anvil_mir_func_t *func, size_t index, size_
 bool anvil_mir_set_instr_prints_copy(anvil_mir_func_t *func, size_t index, bool prints_copy);
 bool anvil_mir_set_instr_symbol_got(anvil_mir_func_t *func, size_t index, bool got);
 bool anvil_mir_set_instr_symbol_align(anvil_mir_func_t *func, size_t index, uint32_t align);
+/* Makes a CALL without a result a sibling call: the printer releases the
+ * frame (callee-saved registers restored) and jumps to the callee, which
+ * returns to this function's caller; a RET without operands follows it in
+ * its block and prints nothing.  On a CALL_STACK_ARG of such a call: the
+ * argument goes to the function's own incoming stack-argument area, which
+ * the function then never reads again (no incoming argument is reloaded
+ * from it). */
+bool anvil_mir_set_instr_tail(anvil_mir_func_t *func, size_t index);
 bool anvil_mir_set_instr_fcmp_pred(anvil_mir_func_t *func, size_t index, anvil_fcmp_pred_t predicate);
 bool anvil_mir_set_instr_widening(anvil_mir_func_t *func, size_t index, unsigned ratio);
 bool anvil_mir_set_instr_byte_reversed(anvil_mir_func_t *func, size_t index, bool reversed);

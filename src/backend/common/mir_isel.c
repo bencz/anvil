@@ -527,6 +527,13 @@ bool anvil_mir_isel_materialize(const anvil_mir_isel_facts_t *facts, anvil_mir_v
     return !facts || !facts->materialize || vreg >= facts->num_vregs || facts->materialize[vreg];
 }
 
+bool anvil_mir_isel_whole_address(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg)
+{
+    const char *symbol;
+    int64_t offset;
+    return anvil_mir_isel_materialize(facts, vreg) && !anvil_mir_isel_low_part(facts, vreg, &symbol, &offset);
+}
+
 static bool feeds_next(const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info, anvil_mir_opcode_t consumer)
 {
     anvil_mir_instr_info_t next;
@@ -593,6 +600,27 @@ bool anvil_mir_isel_calls(const anvil_mir_instr_info_t *info)
     for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
         clobbers |= info->clobbers[c] != 0;
     return clobbers;
+}
+
+bool anvil_mir_isel_sibling_return(const anvil_mir_func_t *mir, size_t index)
+{
+    anvil_mir_instr_info_t ret, call;
+    return index > 0 && anvil_mir_get_instr_info(mir, index, &ret) && ret.op == ANVIL_MIR_OP_RET && anvil_mir_get_instr_info(mir, index - 1, &call) &&
+           call.op == ANVIL_MIR_OP_CALL && call.tail && call.block == ret.block;
+}
+
+bool anvil_mir_isel_stack_arg_in_place(const anvil_mir_isel_facts_t *facts, size_t index)
+{
+    anvil_mir_instr_info_t arg, def;
+    if (!anvil_mir_get_instr_info(facts->mir, index, &arg) || arg.op != ANVIL_MIR_OP_CALL_STACK_ARG || !arg.tail || arg.num_uses != 1)
+        return false;
+    anvil_mir_vreg_t value = anvil_mir_get_instr_use(facts->mir, index, 0);
+    if (value >= facts->num_vregs || facts->def_op[value] != ANVIL_MIR_OP_INCOMING_STACK_ARG)
+        return false;
+    for (size_t at = 0; at < anvil_mir_num_instrs(facts->mir); at++)
+        if (!anvil_mir_get_instr_info(facts->mir, at, &def) || (def.def == value && (def.op != ANVIL_MIR_OP_INCOMING_STACK_ARG || def.imm != arg.imm)))
+            return false;
+    return true;
 }
 
 static bool block_cold(const anvil_mir_func_t *mir, anvil_mir_block_t block)
@@ -911,6 +939,31 @@ bool anvil_mir_isel_keeps(const anvil_mir_func_t *mir, const anvil_mir_isel_fact
             return false;
     }
     return true;
+}
+
+size_t anvil_mir_isel_next_gpr_access(const anvil_mir_func_t *mir, size_t index, int phys, bool *writes)
+{
+    anvil_mir_instr_info_t info, next;
+    if (phys < 0 || !anvil_mir_get_instr_info(mir, index, &info))
+        return SIZE_MAX;
+    for (size_t at = index + 1; at < anvil_mir_num_instrs(mir); at++) {
+        if (!anvil_mir_get_instr_info(mir, at, &next) || next.block != info.block || next.op == ANVIL_MIR_OP_CALL ||
+            next.clobbers[ANVIL_MIR_REG_GPR] || next.scratch[ANVIL_MIR_REG_GPR])
+            return SIZE_MAX;
+        bool reads = false;
+        for (size_t use = 0; use < next.num_uses && !reads; use++) {
+            anvil_mir_vreg_t vreg = anvil_mir_get_instr_use(mir, at, use);
+            const anvil_mir_vreg_info_t *held = vreg == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, vreg);
+            reads = held && held->reg_class == ANVIL_MIR_REG_GPR && fold_phys(mir, vreg) == phys;
+        }
+        const anvil_mir_vreg_info_t *def = next.def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, next.def);
+        bool written = def && def->reg_class == ANVIL_MIR_REG_GPR && fold_phys(mir, next.def) == phys;
+        if (reads || written) {
+            *writes = written;
+            return at;
+        }
+    }
+    return SIZE_MAX;
 }
 
 size_t anvil_mir_isel_extending_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_instr_info_t *extension)

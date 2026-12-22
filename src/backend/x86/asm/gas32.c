@@ -146,7 +146,7 @@ static bool x86_prepare_frame(x86_mir_emit_t *emit)
         anvil_mir_instr_info_t info;
         if (!anvil_mir_get_instr_info(emit->base.mir, i, &info))
             return false;
-        calls |= info.op == ANVIL_MIR_OP_CALL || info.clobbers[ANVIL_MIR_REG_GPR] != 0;
+        calls |= !info.tail && (info.op == ANVIL_MIR_OP_CALL || info.clobbers[ANVIL_MIR_REG_GPR] != 0);
     }
     for (size_t i = 0; i < anvil_mir_num_vregs(emit->base.mir); i++) {
         const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->base.mir, (anvil_mir_vreg_t)i);
@@ -274,10 +274,14 @@ static void x86_emit_frame_entry(x86_mir_emit_t *emit)
     }
 }
 
-/* `pop_bytes`: what the function drops from the caller's stack, as the
- * lowering recorded on RET. */
-static void x86_emit_epilogue(x86_mir_emit_t *emit, int64_t pop_bytes)
+/* The epilogue, leaving through `exit`: a return, or a sibling call's
+ * jump.  Before the frame block (nothing saved) only the exit. */
+static void x86_emit_epilogue(x86_mir_emit_t *emit, const char *exit)
 {
+    if (emit->base.wrapped && emit->base.block < anvil_mir_frame_block(emit->base.mir)) {
+        anvil_strbuf_append(&emit->base.code, exit);
+        return;
+    }
     bool cfi = emit->plat->format->cfi;
     if (cfi)
         anvil_strbuf_append(&emit->base.code, "\t.cfi_remember_state\n");
@@ -301,27 +305,21 @@ static void x86_emit_epilogue(x86_mir_emit_t *emit, int64_t pop_bytes)
     }
     if (cfi)
         anvil_strbuf_append(&emit->base.code, "\t.cfi_def_cfa %esp, 4\n");
-    if (pop_bytes > 0) {
-        anvil_strbuf_appendf(&emit->base.code, "\tret $%lld\n", (long long)pop_bytes);
-    } else {
-        anvil_strbuf_append(&emit->base.code, "\tret\n");
-    }
+    anvil_strbuf_append(&emit->base.code, exit);
     if (cfi)
         anvil_strbuf_append(&emit->base.code, "\t.cfi_restore_state\n");
 }
 
-/* The epilogue, or before the frame block (nothing saved) only the
- * return. */
+/* The return, dropping `pop_bytes` (as the lowering recorded on RET) from
+ * the caller's stack. */
 static void x86_emit_return(x86_mir_emit_t *emit, int64_t pop_bytes)
 {
-    if (emit->base.wrapped && emit->base.block < anvil_mir_frame_block(emit->base.mir)) {
-        if (pop_bytes > 0)
-            anvil_strbuf_appendf(&emit->base.code, "\tret $%lld\n", (long long)pop_bytes);
-        else
-            anvil_strbuf_append(&emit->base.code, "\tret\n");
-        return;
-    }
-    x86_emit_epilogue(emit, pop_bytes);
+    char exit[48];
+    if (pop_bytes > 0)
+        snprintf(exit, sizeof(exit), "\tret $%lld\n", (long long)pop_bytes);
+    else
+        snprintf(exit, sizeof(exit), "\tret\n");
+    x86_emit_epilogue(emit, exit);
 }
 
 /* EAX <- lo, EDX <- hi as one parallel move; the sources may sit in
@@ -448,12 +446,20 @@ static void x86_emit_scalar(x86_mir_emit_t *emit, size_t instr_index, const anvi
 }
 
 
-void x86_emit_got_pointer(x86_mir_emit_t *emit, const char *reg)
+void x86_emit_got_pointer(x86_mir_emit_t *emit, anvil_strbuf_t *out, const char *reg, bool cfa_on_stack)
 {
     const char *function = anvil_mir_func_name(emit->base.mir);
     unsigned label = emit->pic_labels++;
-    anvil_strbuf_appendf(&emit->base.code, "\tcall .L%s_pic%u\n.L%s_pic%u:\n\tpopl %%%s\n", function, label, function, label, reg);
-    anvil_strbuf_appendf(&emit->base.code, "\taddl $_GLOBAL_OFFSET_TABLE_+(.-.L%s_pic%u), %%%s\n", function, label, reg);
+    /* The call pushes the label's address and the pop takes it back: a CFA
+     * computed from ESP follows both. */
+    bool cfi = cfa_on_stack && emit->plat->format->cfi;
+    anvil_strbuf_appendf(out, "\tcall .L%s_pic%u\n.L%s_pic%u:\n", function, label, function, label);
+    if (cfi)
+        anvil_strbuf_append(out, "\t.cfi_adjust_cfa_offset 4\n");
+    anvil_strbuf_appendf(out, "\tpopl %%%s\n", reg);
+    if (cfi)
+        anvil_strbuf_append(out, "\t.cfi_adjust_cfa_offset -4\n");
+    anvil_strbuf_appendf(out, "\taddl $_GLOBAL_OFFSET_TABLE_+(.-.L%s_pic%u), %%%s\n", function, label, reg);
 }
 
 static void x86_emit_symbol_addr(x86_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
@@ -475,7 +481,7 @@ static void x86_emit_symbol_addr(x86_mir_emit_t *emit, const anvil_mir_instr_inf
     char addend[ANVIL_ASM_ADDEND_SIZE];
     if (emit->reloc != ANVIL_RELOC_STATIC) {
         /* From the GOT, or GOT-relative for this module's own symbols. */
-        x86_emit_got_pointer(emit, dst);
+        x86_emit_got_pointer(emit, &emit->base.code, dst, !emit->frame_pointer);
         if (info->symbol_got) {
             anvil_strbuf_appendf(&emit->base.code, "\tmovl %s%s@GOT(%%%s), %%%s\n", prefix, info->symbol, dst, dst);
             if (imm)
@@ -620,20 +626,38 @@ static void x86_emit_call(x86_mir_emit_t *emit, size_t instr_index, const anvil_
         return;
     x86_gas_parallel_moves(&emit->base, move_dst, move_src, num_moves);
 
+    /* A sibling call jumps after the epilogue, an indirect target in EAX,
+     * which the epilogue keeps. */
+    if (info->tail && target_phys >= 0 && target_phys != X86_EAX) {
+        anvil_strbuf_appendf(&emit->base.code, "\tmovl %%%s, %%eax\n", x86_gas_gpr(target_phys, 4));
+        target_phys = X86_EAX;
+    }
+    const char *op = info->tail ? "jmp" : "call";
+    anvil_strbuf_t text;
+    anvil_strbuf_init(&text);
     if (direct) {
         /* Lowering already spelled COFF stdcall/fastcall names in full. */
         bool decorated = emit->plat->is_coff && call_desc->decor != X86_DECOR_NONE;
         const char *prefix = decorated ? "" : x86_gas_symbol_ref_prefix(&emit->base, info->symbol);
         if (info->symbol_got && emit->reloc != ANVIL_RELOC_STATIC) {
             /* Through the GOT entry (EAX carries no argument here). */
-            x86_emit_got_pointer(emit, "eax");
-            anvil_strbuf_appendf(&emit->base.code, "\tcall *%s%s@GOT(%%eax)\n", prefix, info->symbol);
+            x86_emit_got_pointer(emit, &text, "eax", info->tail || !emit->frame_pointer);
+            anvil_strbuf_appendf(&text, "\t%s *%s%s@GOT(%%eax)\n", op, prefix, info->symbol);
         } else {
-            anvil_strbuf_appendf(&emit->base.code, "\tcall %s%s\n", prefix, info->symbol);
+            anvil_strbuf_appendf(&text, "\t%s %s%s\n", op, prefix, info->symbol);
         }
     } else {
-        anvil_strbuf_appendf(&emit->base.code, "\tcall *%%%s\n", x86_gas_gpr(target_phys, 4));
+        anvil_strbuf_appendf(&text, "\t%s *%%%s\n", op, x86_gas_gpr(target_phys, 4));
     }
+    if (text.failed)
+        emit->base.failed = true;
+    else if (info->tail)
+        x86_emit_epilogue(emit, text.data);
+    else
+        anvil_strbuf_append(&emit->base.code, text.data);
+    anvil_strbuf_destroy(&text);
+    if (info->tail)
+        return;
 
     /* A callee that dropped stack bytes leaves ESP above the outgoing
      * argument area the frame reserved. */
@@ -659,6 +683,8 @@ static void x86_emit_call(x86_mir_emit_t *emit, size_t instr_index, const anvil_
 
 static void x86_emit_ret(x86_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
+    if (anvil_mir_isel_sibling_return(emit->base.mir, instr_index))
+        return;
     if (info->num_uses == 1) {
         anvil_mir_vreg_t ret = anvil_mir_get_instr_use(emit->base.mir, instr_index, 0);
         const anvil_mir_vreg_info_t *ret_info = x86_vreg_info_checked(emit, ret);

@@ -138,6 +138,11 @@ bool anvil_mir_isel_low_bits_only(const anvil_mir_isel_facts_t *facts, anvil_mir
 
 /* Whether the MOV or SYMBOL_ADDR defining `vreg` must still be emitted. */
 bool anvil_mir_isel_materialize(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg);
+/* Whether the register of `vreg`, an access's base, holds its whole address:
+ * materialized, and not only a symbol's high part whose low part the access
+ * adds (anvil_mir_isel_low_part).  Only such a base may be paired with
+ * another access or written back (pre- and post-indexed, update forms). */
+bool anvil_mir_isel_whole_address(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg);
 
 /* Whether the compare at `index` is consumed only by the BR_COND right after
  * it, so the printer can branch on the condition flags instead. */
@@ -254,6 +259,15 @@ typedef bool (*anvil_mir_isel_move_keeps_flags_t)(void *printer, const anvil_mir
 bool anvil_mir_isel_flags_reach(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to,
                                 anvil_mir_isel_move_keeps_flags_t keeps, void *printer);
 
+/* After allocation: the first instruction after `index` in its block that
+ * reads or writes general register `phys` (a registerless value holds
+ * none), *writes telling whether it defines it; SIZE_MAX when the block
+ * ends, or a call, a general-register clobber or printer scratch comes,
+ * first.  Writeback addressing (an add of a constant to a base register
+ * folded into the next access through it, or an access folded into the
+ * next add to its base) starts from it. */
+size_t anvil_mir_isel_next_gpr_access(const anvil_mir_func_t *mir, size_t index, int phys, bool *writes);
+
 /* The extension (SEXT or ZEXT into a wider general register) right after
  * `index` that is the only reader of its general-register result, in
  * *extension; SIZE_MAX when there is none.  A load followed by it is one
@@ -276,6 +290,14 @@ anvil_mir_mul_form_t anvil_mir_isel_mul_form(int64_t value, unsigned width, unsi
  * (its printed form calls a helper or, as an atomic sequence, writes
  * registers a call would). */
 bool anvil_mir_isel_calls(const anvil_mir_instr_info_t *info);
+/* Whether the RET at `index` ends a sibling call (anvil_mir_set_instr_tail):
+ * the call's jump left the function already, the RET prints nothing. */
+bool anvil_mir_isel_sibling_return(const anvil_mir_func_t *mir, size_t index);
+/* Whether the sibling call's stack argument at `index` passes on the
+ * function's own incoming argument from the slot it goes to (one
+ * INCOMING_STACK_ARG at the same offset defines it): the slot holds it
+ * already, nothing is stored. */
+bool anvil_mir_isel_stack_arg_in_place(const anvil_mir_isel_facts_t *facts, size_t index);
 
 /* Counter loops: a natural loop holding no other loop, not headed by the
  * entry and closed by one branch back, whose counter j only counts up to

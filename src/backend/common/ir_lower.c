@@ -159,14 +159,42 @@ bool anvil_ir_call_is_direct(const anvil_value_t *callee)
     return callee && (callee->kind == ANVIL_VAL_FUNC || (callee->kind == ANVIL_VAL_GLOBAL && callee->type && callee->type->kind == ANVIL_TYPE_FUNC));
 }
 
-anvil_type_t *anvil_ir_call_type(const anvil_value_t *callee)
+static const anvil_instr_t *skip_nops(const anvil_instr_t *instr)
 {
-    if (!callee || !callee->type)
+    while (instr && instr->op == ANVIL_OP_NOP)
+        instr = instr->next;
+    return instr;
+}
+
+const anvil_instr_t *anvil_ir_sibling_exit(const anvil_ir_lower_t *lower, const anvil_instr_t *call)
+{
+    if (!lower->sibling_calls || !anvil_call_args_plain(call))
         return NULL;
-    if (callee->type->kind == ANVIL_TYPE_FUNC)
-        return callee->type;
-    anvil_type_t *pointee = callee->type->kind == ANVIL_TYPE_PTR ? callee->type->data.pointee : NULL;
-    return pointee && pointee->kind == ANVIL_TYPE_FUNC ? pointee : NULL;
+    const anvil_instr_t *ret = skip_nops(call->next);
+    if (!ret || ret->op != ANVIL_OP_RET)
+        return NULL;
+    return !ret->num_operands || (call->result && ret->operands[0] == call->result) ? ret : NULL;
+}
+
+bool anvil_ir_sibling_args_fit(const anvil_ir_lower_t *lower, size_t first, int64_t reserved)
+{
+    int reach = 0;
+    return anvil_mir_stack_args_reach(lower->mir, first, 1, &reach) && reach <= lower->incoming_stack_bytes &&
+           reserved <= lower->incoming_stack_bytes;
+}
+
+bool anvil_ir_finish_sibling_call(anvil_ir_lower_t *lower, const anvil_instr_t *exit, size_t first, bool has_ret_imm, int64_t ret_imm)
+{
+    size_t call = anvil_mir_num_instrs(lower->mir) - 1;
+    for (size_t index = first; index < call; index++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(lower->mir, index, &info) || (info.op == ANVIL_MIR_OP_CALL_STACK_ARG && !anvil_mir_set_instr_tail(lower->mir, index)))
+            return false;
+    }
+    lower->sibling_exit = exit;
+    return anvil_mir_set_instr_tail(lower->mir, call) &&
+           (has_ret_imm ? anvil_mir_add_instr_imm_uses(lower->mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0, ret_imm)
+                        : anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0));
 }
 
 void anvil_ir_lower_destroy(anvil_ir_lower_t *lower)

@@ -644,6 +644,15 @@ only memory based on its pointer arguments
 (`anvil_func_set_argument_memory_only`); for a defined function, also what
 the module's optimization ruled out of its body.
 
+A call the function returns the result of (`ret` of the call's value, directly
+or through a return block's PHI, or `ret void` after it) is in return
+position. There is no per-call tail flag: in a function with tail calls
+enabled (`anvil_func_set_tail_calls`, the default) code generation may make
+such a call a jump that reuses the frame (a sibling call), and the
+tail-recursion pass may make a call to the function itself a loop. A front
+end whose semantics need the frame kept (a callee that returns twice, frames
+walked at run time) disables them for the function.
+
 #### ret
 
 ```

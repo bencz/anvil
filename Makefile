@@ -207,6 +207,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/arithmetic_optimization_regression \
 	$(BUILD_DIR)/tests/analysis_regression \
 	$(BUILD_DIR)/tests/atomic_regression \
+	$(BUILD_DIR)/tests/sibling_call_regression \
 	$(BUILD_DIR)/tests/inline_regression \
 	$(BUILD_DIR)/tests/unroll_regression \
 	$(BUILD_DIR)/tests/interval_split_regression \

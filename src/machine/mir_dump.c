@@ -153,6 +153,8 @@ void anvil_mir_dump_func(FILE *out, const anvil_mir_func_t *func)
                 fprintf(out, " no_zero_case");
             if (instr->symbol)
                 fprintf(out, " @%s", instr->symbol);
+            if (instr->tail)
+                fprintf(out, " tail");
             if (instr->spill_slot >= 0)
                 fprintf(out, " slot %d", instr->spill_slot);
             if (instr->frame_slot >= 0)

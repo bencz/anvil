@@ -320,11 +320,14 @@ static void x64_emit_frame_entry(x64_mir_emit_t *emit)
     }
 }
 
-static void x64_emit_epilogue(x64_mir_emit_t *emit)
+/* The epilogue, leaving through `exit` (a return, or a sibling call's
+ * jump). */
+static void x64_emit_epilogue(x64_mir_emit_t *emit, const char *exit)
 {
     bool cfi = emit->desc->format->cfi;
-    if (!emit->has_frame) {
-        anvil_strbuf_append(&emit->base.code, "\tret\n");
+    /* Before the frame block nothing was saved. */
+    if (!emit->has_frame || (emit->base.wrapped && emit->base.block < anvil_mir_frame_block(emit->base.mir))) {
+        anvil_strbuf_append(&emit->base.code, exit);
         return;
     }
     if (cfi)
@@ -346,7 +349,7 @@ static void x64_emit_epilogue(x64_mir_emit_t *emit)
     anvil_strbuf_append(&emit->base.code, "\tpopq %rbp\n");
     if (cfi)
         anvil_strbuf_append(&emit->base.code, "\t.cfi_def_cfa %rsp, 8\n");
-    anvil_strbuf_append(&emit->base.code, "\tret\n");
+    anvil_strbuf_append(&emit->base.code, exit);
     if (cfi)
         anvil_strbuf_append(&emit->base.code, "\t.cfi_restore_state\n");
 }
@@ -797,6 +800,7 @@ bool anvil_x64_mark_registerless(anvil_mir_func_t *mir)
     return x86_gas_mark_registerless(mir, x64_mode, NULL);
 }
 
+/* A call, or a sibling call: the epilogue, then a jump. */
 static void x64_emit_call(x64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     if ((info->call_cc == ANVIL_CC_WIN64 && !emit->desc->is_win64) || (info->call_cc == ANVIL_CC_SYSV && emit->desc->is_win64) || (info->call_cc != ANVIL_CC_SYSV && info->call_cc != ANVIL_CC_WIN64)) {
@@ -812,25 +816,31 @@ static void x64_emit_call(x64_mir_emit_t *emit, size_t instr_index, const anvil_
         anvil_strbuf_appendf(&emit->base.code, "\tmovb $%lld, %%al\n", (long long)info->imm);
     }
 
+    const char *op = info->tail ? "jmp" : "call";
+    anvil_strbuf_t text;
+    anvil_strbuf_init(&text);
     if (direct) {
-        anvil_strbuf_appendf(&emit->base.code, "\tcall %s%s%s\n", x86_gas_symbol_ref_prefix(&emit->base, info->symbol), info->symbol,
+        anvil_strbuf_appendf(&text, "\t%s %s%s%s\n", op, x86_gas_symbol_ref_prefix(&emit->base, info->symbol), info->symbol,
                              info->symbol_got && emit->desc->plt_suffix ? emit->desc->plt_suffix : "");
-        return;
+    } else {
+        anvil_mir_vreg_t target = anvil_mir_get_instr_use(emit->base.mir, instr_index, 0);
+        int phys = target == ANVIL_MIR_NO_VREG ? -1 : x86_gas_phys_of(&emit->base, target);
+        if (phys >= 0)
+            anvil_strbuf_appendf(&text, "\t%s%s *%%%s\n", info->tail ? emit->desc->tail_jump_prefix : "", op, x86_gas_gpr(phys, 8));
     }
-
-    anvil_mir_vreg_t target = anvil_mir_get_instr_use(emit->base.mir, instr_index, 0);
-    if (target == ANVIL_MIR_NO_VREG) {
+    if (text.failed || !text.len)
         emit->base.failed = true;
-        return;
-    }
-    const char *target_reg = x86_gas_gpr(x86_gas_phys_of(&emit->base, target), 8);
-    if (emit->base.failed)
-        return;
-    anvil_strbuf_appendf(&emit->base.code, "\tcall *%%%s\n", target_reg);
+    else if (info->tail)
+        x64_emit_epilogue(emit, text.data);
+    else
+        anvil_strbuf_append(&emit->base.code, text.data);
+    anvil_strbuf_destroy(&text);
 }
 
 static void x64_emit_ret(x64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
+    if (anvil_mir_isel_sibling_return(emit->base.mir, instr_index))
+        return;
     if (info->num_uses > 0) {
         anvil_mir_vreg_t ret = anvil_mir_get_instr_use(emit->base.mir, instr_index, 0);
         const anvil_mir_vreg_info_t *ret_info = x64_vreg_info_checked(emit, ret);
@@ -851,14 +861,8 @@ static void x64_emit_ret(x64_mir_emit_t *emit, size_t instr_index, const anvil_m
             }
         }
     }
-    if (emit->base.failed)
-        return;
-    /* Before the frame block nothing was saved: a plain return. */
-    if (emit->base.wrapped && emit->base.block < anvil_mir_frame_block(emit->base.mir)) {
-        anvil_strbuf_append(&emit->base.code, "\tret\n");
-        return;
-    }
-    x64_emit_epilogue(emit);
+    if (!emit->base.failed)
+        x64_emit_epilogue(emit, "\tret\n");
 }
 
 /* Pointer -> RDX, operand -> RCX, expected -> RAX (CMPXCHG: expected in

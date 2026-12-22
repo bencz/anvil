@@ -154,5 +154,7 @@ const ppc_abi_ops_t ppc_elf32_abi_ops = {
     .unnamed_fp_in_gprs = false,
     .variadic_save_area = 0,
     .emit_variadic_call_setup = emit_variadic_call_setup,
+    .sibling_calls = true,
+    .sibling_shares_toc = false,
     .runtime_helpers = &anvil_libgcc_helpers,
 };

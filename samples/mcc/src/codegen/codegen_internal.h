@@ -93,6 +93,9 @@ const char *codegen_library_routine_name(mcc_codegen_t *cg, const mcc_symbol_t *
 /* False when `callee` names a function that never returns (declared
  * _Noreturn, or a standard routine such as exit). */
 bool codegen_call_returns(mcc_codegen_t *cg, mcc_ast_node_t *callee);
+/* Whether `callee` returns twice (setjmp and its kin): its caller's frame
+ * must stay while the caller's other calls run (no tail calls). */
+bool codegen_call_returns_twice(mcc_ast_node_t *callee);
 
 /* ============================================================
  * Type Conversion (codegen_type.c)

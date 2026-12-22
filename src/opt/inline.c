@@ -299,11 +299,12 @@ done:
 }
 
 /* Inlined code keeps its own floating-point policy: the caller's must be
- * the same. */
-static bool same_fp_policy(const anvil_func_t *caller, const anvil_func_t *callee)
+ * the same.  Code whose calls must keep its frame goes only into a caller
+ * whose calls keep theirs. */
+static bool same_policy(const anvil_func_t *caller, const anvil_func_t *callee)
 {
     return caller->fp_vectorization == callee->fp_vectorization && caller->fp_reassociation == callee->fp_reassociation &&
-           caller->fp_contraction == callee->fp_contraction;
+           caller->fp_contraction == callee->fp_contraction && (callee->tail_calls || !caller->tail_calls);
 }
 
 anvil_pass_result_t anvil_pass_inline(anvil_func_t *func)
@@ -326,7 +327,7 @@ anvil_pass_result_t anvil_pass_inline(anvil_func_t *func)
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
         {
             anvil_func_t *callee = anvil_instr_direct_callee(instr);
-            if (!callee || callee == func || callee->parent != func->parent || !same_fp_policy(func, callee) || !instr->next)
+            if (!callee || callee == func || callee->parent != func->parent || !same_policy(func, callee) || !instr->next)
                 continue;
 
             size_t instructions;

@@ -153,6 +153,12 @@ typedef struct anvil_systemz_abi_ops {
      * contiguous in the value area); a result returns its high word in the
      * result GPR and its low word in pair_low_gpr (-1: no word pairs). */
     int pair_low_gpr;
+    /* A call whose result the function returns may release the frame and
+     * jump to the callee (doc/BACKENDS.md, "Sibling Calls").  None under
+     * the MVS linkage: the parameter list R1 addresses lies in the caller's
+     * storage, and a callee reusing the caller's save area (R13) would
+     * overwrite the registers the caller's own caller left there. */
+    bool sibling_calls;
     void (*emit_prologue)(systemz_emit_t *emit);
     void (*emit_epilogue)(systemz_emit_t *emit);
     /* The run-time library's helper names. */
@@ -199,6 +205,7 @@ void anvil_systemz_backend_reset(anvil_backend_t *be);
 anvil_error_t anvil_systemz_backend_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len);
 anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len);
 bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
+bool anvil_systemz_backend_sibling_calls(anvil_backend_t *be);
 size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be);
 size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be);
 /* The widest vector the variant's table covers: none, its rows are scalar. */
@@ -223,6 +230,7 @@ size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_t
     .indexed_displacement = anvil_systemz_indexed_displacement,                    \
     .select_spreads_constant_adds = anvil_systemz_select_spreads_constant_adds,   \
     .compare_immediate = anvil_systemz_backend_compare_immediate,                  \
+    .sibling_calls = anvil_systemz_backend_sibling_calls,                          \
     .max_stack_alignment = anvil_systemz_backend_max_stack_alignment,              \
     .preferred_vector_bytes = anvil_systemz_backend_preferred_vector_bytes,        \
     .max_global_alignment = anvil_systemz_backend_max_global_alignment

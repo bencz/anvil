@@ -71,6 +71,9 @@ typedef struct {
     /* The convention internal functions called only directly take: the
      * first integer arguments in ECX and EDX instead of the stack. */
     anvil_cc_t local_cc;
+    /* A call whose result the function returns may release the frame and
+     * jump to the callee (doc/BACKENDS.md, "Sibling Calls"). */
+    bool sibling_calls;
     const anvil_obj_format_t *format;
     /* The run-time library's helper names. */
     const anvil_runtime_helpers_t *runtime_helpers;

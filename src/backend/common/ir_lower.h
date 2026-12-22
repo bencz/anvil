@@ -93,6 +93,14 @@ struct anvil_ir_lower {
     /* BSWAPs folded into loads and stores (anvil_ir_plan_reversed_accesses):
      * each access with its BSWAP, and each such BSWAP. */
     anvil_lower_map_t reversed;
+    /* Sibling calls: whether the function may make them
+     * (anvil_func_makes_sibling_calls), the bytes of its incoming
+     * stack-argument area (lower_params records them; a callee's stack
+     * arguments must fit there), and the return the last one replaced,
+     * which is not lowered. */
+    bool sibling_calls;
+    int64_t incoming_stack_bytes;
+    const anvil_instr_t *sibling_exit;
 };
 
 /* The bytes of each word of a pair. */
@@ -238,11 +246,31 @@ bool anvil_ir_cast_op(anvil_op_t op, anvil_mir_opcode_t *mir_op);
 bool anvil_ir_compare_op(anvil_mir_opcode_t op);
 
 /* A call's direct target: the function's or function global's symbol
- * (NULL: an indirect call), whether there is one, and the callee's
- * function type (through a function pointer too). */
+ * (NULL: an indirect call), and whether there is one (the callee's
+ * function type: anvil_sem_callee_func_type). */
 const char *anvil_ir_call_symbol(const anvil_value_t *callee);
 bool anvil_ir_call_is_direct(const anvil_value_t *callee);
-anvil_type_t *anvil_ir_call_type(const anvil_value_t *callee);
+
+/* Sibling calls, decided while a call is lowered.  The return a sibling
+ * call of `call` replaces, or NULL when the call cannot be one: the
+ * function may make them (sibling_calls), the call passes no argument by
+ * value or result pointer, and the return right after it (NOPs aside)
+ * returns its result, or nothing (a result the callee leaves is then
+ * ignored).  Codegen preparation moved returns reached by a branch into
+ * such calls' blocks (anvil_opt_prepare_codegen).  The target adds its ABI's rules: the
+ * conventions agree, the stack arguments fit (anvil_ir_sibling_args_fit),
+ * the callee can be reached without this frame, a result left for a
+ * function returning nothing is harmless. */
+const anvil_instr_t *anvil_ir_sibling_exit(const anvil_ir_lower_t *lower, const anvil_instr_t *call);
+/* Whether the bytes the stack arguments added from instruction `first`
+ * store, and `reserved` bytes from the area's start the callee may use
+ * besides them, fit the function's incoming stack-argument area. */
+bool anvil_ir_sibling_args_fit(const anvil_ir_lower_t *lower, size_t first, int64_t reserved);
+/* Ends the CALL just added (without a result) as a sibling call replacing
+ * `exit`: it and the stack arguments from instruction `first` are marked
+ * (anvil_mir_set_instr_tail) and the RET follows, with `ret_imm` when
+ * `has_ret_imm` (the target's return immediate). */
+bool anvil_ir_finish_sibling_call(anvil_ir_lower_t *lower, const anvil_instr_t *exit, size_t first, bool has_ret_imm, int64_t ret_imm);
 
 /* The MIR block lowering IR `block` (the function's first block reuses the
  * MIR entry), cold like it. */

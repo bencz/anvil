@@ -29,6 +29,10 @@
  * holds that constant and the shift has no other readers
  * (compare_unshifted).
  *
+ * A call in return position whose block branches to a block that only
+ * returns gets a return of its own (return_after_calls), for the back end
+ * to make it a sibling call.
+ *
  * Last, narrow signed loads whose sign no reader observes are marked
  * (sign_unobserved) for the backends to load zero-extended, and leading
  * and trailing counts whose count of zero is never read (operand_nonzero:
@@ -413,6 +417,65 @@ static bool remove_dead_functions(anvil_module_t *mod)
     free(funcs);
     free(live);
     free(work);
+    return true;
+}
+
+/* The value block `target` (PHIs, then a return) returns when entered from
+ * `from` after `call`: the call's result, directly or through a PHI, or
+ * nothing.  False when it is something else, or the block more than that. */
+static bool returns_call(const anvil_block_t *target, const anvil_block_t *from, const anvil_instr_t *call, anvil_value_t **value)
+{
+    const anvil_instr_t *ret = target->first;
+    while (ret && (ret->op == ANVIL_OP_PHI || ret->op == ANVIL_OP_NOP))
+        ret = ret->next;
+    if (!ret || ret->op != ANVIL_OP_RET)
+        return false;
+    *value = ret->num_operands ? ret->operands[0] : NULL;
+    const anvil_instr_t *phi = *value && (*value)->kind == ANVIL_VAL_INSTR ? (*value)->data.instr : NULL;
+    if (phi && phi->op == ANVIL_OP_PHI && phi->parent == target) {
+        for (size_t i = 0; i < phi->num_phi_incoming; i++)
+            if (phi->phi_blocks[i] == from)
+                *value = phi->operands[i];
+    }
+    return !*value || *value == call->result;
+}
+
+/* A block ending in a call and a branch to a block that only returns (the
+ * merge of `return c ? f(x) : g(x)`) returns itself, so that the call can
+ * be a sibling call (anvil_func_makes_sibling_calls); the merge block goes
+ * once nothing branches to it. */
+static bool return_after_calls(anvil_func_t *func)
+{
+    if (!anvil_func_makes_sibling_calls(func))
+        return true;
+    anvil_ctx_t *ctx = func->owner_ctx;
+    bool changed = false;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        anvil_instr_t *branch = block->last, *call = branch ? branch->prev : NULL;
+        while (call && call->op == ANVIL_OP_NOP)
+            call = call->prev;
+        anvil_block_t *target = branch && branch->op == ANVIL_OP_BR ? branch->true_block : NULL;
+        anvil_value_t *value;
+        if (!target || target == block || !anvil_call_args_plain(call) || !returns_call(target, block, call, &value))
+            continue;
+        anvil_instr_t *ret = anvil_instr_create(ctx, ANVIL_OP_RET, ctx->type_void, NULL);
+        if (!ret || (value && !anvil_instr_add_operand(ret, value))) {
+            if (ret)
+                anvil_instr_discard_new(ctx, ret);
+            if (changed)
+                anvil_func_invalidate_cfg(func);
+            return false;
+        }
+        anvil_opt_insert_before(branch, ret);
+        anvil_opt_erase_instr(branch);
+        for (anvil_instr_t *phi = target->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
+            anvil_opt_phi_remove_incoming(phi, block);
+        if (!anvil_opt_entered_from_other(func, target, NULL))
+            anvil_func_unlink_block(func, target);
+        changed = true;
+    }
+    if (changed)
+        anvil_func_invalidate_cfg(func);
     return true;
 }
 
@@ -825,7 +888,7 @@ bool anvil_opt_prepare_codegen(anvil_module_t *mod)
             if (hoisted == ANVIL_PASS_RUN_ERROR || (hoisted == ANVIL_PASS_RUN_CHANGED && anvil_pass_dce(func) == ANVIL_PASS_RUN_ERROR))
                 return false;
         }
-        if (!sink_addresses(func) || !decompose_multiplies(func) || !spread_constant_adds(func) || !compare_unshifted(func))
+        if (!sink_addresses(func) || !decompose_multiplies(func) || !spread_constant_adds(func) || !compare_unshifted(func) || !return_after_calls(func))
             return false;
         mark_sign_unobserved(func);
         if (!mark_nonzero_counts(func))

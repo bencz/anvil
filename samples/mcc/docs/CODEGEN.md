@@ -737,6 +737,12 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   `abort`, `longjmp`), the block is cold (`anvil_block_set_cold`,
   `codegen_call_returns`): back ends lay it out after the rest of the
   function. The NaN fallback of `sqrt` is cold too.
+- **Routines that return twice.** A function calling `setjmp`, `_setjmp`,
+  `__setjmp`, `sigsetjmp`, `__sigsetjmp`, `savectx`, `vfork` or
+  `getcontext` (declared, not defined by the program:
+  `codegen_call_returns_twice`) keeps its frame and its calls:
+  `anvil_func_set_tail_calls(func, false)`, so none of its calls becomes a
+  jump that releases the frame the second return comes back to.
 
 `tests/exec/library_facts_c11.c`, `tests/exec/qualified_views_c23.c` and
 `tests/exec/const_records_c11.c` run these against clang.

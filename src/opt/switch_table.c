@@ -47,27 +47,11 @@ static anvil_value_t *incoming(const anvil_instr_t *phi, const anvil_block_t *bl
     return NULL;
 }
 
-/* Whether no terminator but `from`'s names `block`. */
-static bool entered_only_from(const anvil_func_t *func, const anvil_block_t *block, const anvil_block_t *from)
-{
-    for (const anvil_block_t *other = func->blocks; other; other = other->next) {
-        const anvil_instr_t *term = other->last;
-        if (!term || other == from)
-            continue;
-        if (term->true_block == block || term->false_block == block)
-            return false;
-        for (size_t c = 0; c < term->num_switch_cases; c++)
-            if (term->switch_blocks[c] == block)
-                return false;
-    }
-    return true;
-}
-
 /* Whether `block` only branches on to `merge`, entered from `from` alone. */
 static bool forwards(const anvil_func_t *func, const anvil_block_t *block, const anvil_block_t *merge, const anvil_block_t *from)
 {
     return block->first && block->first == block->last && block->first->op == ANVIL_OP_BR && block->first->true_block == merge &&
-           entered_only_from(func, block, from);
+           !anvil_opt_entered_from_other(func, block, from);
 }
 
 typedef struct {
@@ -94,7 +78,7 @@ static bool returns_constant(const anvil_func_t *func, const anvil_block_t *bloc
 {
     const anvil_instr_t *ret = block->first;
     return ret && ret == block->last && ret->op == ANVIL_OP_RET && ret->num_operands == 1 && ret->operands[0]->kind == ANVIL_VAL_CONST_INT &&
-           entered_only_from(func, block, from);
+           !anvil_opt_entered_from_other(func, block, from);
 }
 
 static bool recognize(anvil_func_t *func, anvil_block_t *block, table_plan_t *plan)

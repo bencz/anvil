@@ -243,6 +243,12 @@ bool anvil_ppc_backend_build_va_copy_into(anvil_backend_t *be, anvil_value_t *de
     return desc && desc->abi_ops->build_va_copy_into(be, destination, cursor);
 }
 
+bool anvil_ppc_backend_sibling_calls(anvil_backend_t *be)
+{
+    const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);
+    return desc && desc->abi_ops->sibling_calls;
+}
+
 size_t anvil_ppc_backend_max_stack_alignment(anvil_backend_t *be)
 {
     const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);

@@ -51,6 +51,13 @@ typedef struct {
     unsigned reloc_models;
     anvil_reloc_model_t default_reloc;
     const char *plt_suffix;
+    /* A call whose result the function returns may release the frame and
+     * jump to the callee (doc/BACKENDS.md, "Sibling Calls"). */
+    bool sibling_calls;
+    /* Before an epilogue's indirect jump (a sibling call): Win64's unwinder
+     * takes `jmp` through a register for an epilogue's end only with a
+     * REX.W prefix ("rex64 "); "" elsewhere. */
+    const char *tail_jump_prefix;
     /* Callers widen i1/i8/i16 arguments to 32 bits (what Clang-built and
      * Apple callees assume). */
     bool caller_extends_narrow_args;

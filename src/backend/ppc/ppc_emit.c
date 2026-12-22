@@ -582,7 +582,7 @@ static bool ppc_scan_outgoing_stack_args(ppc_mir_emit_t *emit)
             return false;
         /* A variadic callee may dump its argument registers into the
          * caller's parameter save area. */
-        if (info.op == ANVIL_MIR_OP_CALL && info.has_imm && outgoing_size < (int)emit->desc->abi_ops->variadic_save_area)
+        if (info.op == ANVIL_MIR_OP_CALL && !info.tail && info.has_imm && outgoing_size < (int)emit->desc->abi_ops->variadic_save_area)
             outgoing_size = (int)emit->desc->abi_ops->variadic_save_area;
     }
     int arguments = 0;
@@ -754,11 +754,12 @@ static void ppc_emit_frame_entry(ppc_mir_emit_t *emit)
     }
 }
 
-static void ppc_emit_epilogue(ppc_mir_emit_t *emit)
+/* The epilogue, leaving through `exit`: a return, or a sibling call's
+ * branch.  Before the frame block (nothing saved) only the exit. */
+static void ppc_emit_epilogue(ppc_mir_emit_t *emit, const char *exit)
 {
-    /* Before the frame block nothing was saved: a plain return. */
     if (emit->wrapped && emit->block < anvil_mir_frame_block(emit->mir)) {
-        anvil_strbuf_append(&emit->code, "\tblr\n");
+        anvil_strbuf_append(&emit->code, exit);
         return;
     }
     if (emit->has_frame)
@@ -795,7 +796,7 @@ static void ppc_emit_epilogue(ppc_mir_emit_t *emit)
             anvil_strbuf_append(&emit->code, "\t.cfi_def_cfa_offset 0\n");
         }
     }
-    anvil_strbuf_append(&emit->code, "\tblr\n");
+    anvil_strbuf_append(&emit->code, exit);
     if (emit->has_frame)
         anvil_strbuf_append(&emit->code, "\t.cfi_restore_state\n");
 }
@@ -1015,41 +1016,25 @@ static bool ppc_fuse_update(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     if (!d || !a || d->spilled || a->spilled || d->phys_reg != a->phys_reg)
         return false;
     int reg = d->phys_reg;
-    for (size_t at = instr_index + 1; at < anvil_mir_num_instrs(emit->mir); at++) {
-        anvil_mir_instr_info_t next;
-        if (!anvil_mir_get_instr_info(emit->mir, at, &next) || next.block != info->block || next.op == ANVIL_MIR_OP_CALL ||
-            next.clobbers[ANVIL_MIR_REG_GPR] || next.scratch[ANVIL_MIR_REG_GPR])
-            return false;
-        bool touches = false;
-        for (size_t u = 0; u < next.num_uses && !touches; u++) {
-            anvil_mir_vreg_t use = anvil_mir_get_instr_use(emit->mir, at, u);
-            const anvil_regalloc_assignment_t *x = anvil_mir_get_assignment(emit->mir, use);
-            touches = x && !x->spilled && x->phys_reg == reg && anvil_mir_get_vreg_info(emit->mir, use)->reg_class == ANVIL_MIR_REG_GPR;
-        }
-        const anvil_regalloc_assignment_t *w = next.def != ANVIL_MIR_NO_VREG ? anvil_mir_get_assignment(emit->mir, next.def) : NULL;
-        bool writes = w && !w->spilled && w->phys_reg == reg && anvil_mir_get_vreg_info(emit->mir, next.def)->reg_class == ANVIL_MIR_REG_GPR;
-        if (!touches && !writes)
-            continue;
-        if (next.index_scale || (next.has_imm && next.imm != 0) || (next.op != ANVIL_MIR_OP_LOAD && next.op != ANVIL_MIR_OP_STORE) || next.byte_reversed)
-            return false;
-        anvil_mir_vreg_t base = anvil_mir_get_instr_use(emit->mir, at, anvil_mir_op_address_operand(next.op));
-        anvil_mir_vreg_t value = next.op == ANVIL_MIR_OP_LOAD ? next.def : anvil_mir_get_instr_use(emit->mir, at, 0);
-        const anvil_regalloc_assignment_t *b = anvil_mir_get_assignment(emit->mir, base), *v = anvil_mir_get_assignment(emit->mir, value);
-        const anvil_mir_vreg_info_t *vi = anvil_mir_get_vreg_info(emit->mir, value);
-        if (!b || !v || !vi || b->spilled || v->spilled || b->phys_reg != reg || (vi->reg_class == ANVIL_MIR_REG_GPR && v->phys_reg == reg) ||
-            !anvil_mir_isel_materialize(&emit->isel, base))
-            return false;
-        int size = ppc_mir_size_bytes(vi->size_bits);
-        const char *op = next.op == ANVIL_MIR_OP_LOAD ? ppc_load_op(emit->desc, vi->reg_class, size, vi->is_signed)
-                                                      : ppc_store_op(emit->desc, vi->reg_class, size);
-        if (!ppc_has_update_form(op, disp))
-            return false;
-        if (emit->update_disps[at] != PPC_NO_UPDATE)
-            return false;
-        emit->update_disps[at] = (int32_t)disp;
-        return true;
-    }
-    return false;
+    bool writes;
+    anvil_mir_instr_info_t next;
+    size_t at = anvil_mir_isel_next_gpr_access(emit->mir, instr_index, reg, &writes);
+    if (at == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, at, &next) || next.index_scale || (next.has_imm && next.imm != 0) ||
+        (next.op != ANVIL_MIR_OP_LOAD && next.op != ANVIL_MIR_OP_STORE) || next.byte_reversed)
+        return false;
+    anvil_mir_vreg_t base = anvil_mir_get_instr_use(emit->mir, at, anvil_mir_op_address_operand(next.op));
+    anvil_mir_vreg_t value = next.op == ANVIL_MIR_OP_LOAD ? next.def : anvil_mir_get_instr_use(emit->mir, at, 0);
+    const anvil_regalloc_assignment_t *b = anvil_mir_get_assignment(emit->mir, base), *v = anvil_mir_get_assignment(emit->mir, value);
+    const anvil_mir_vreg_info_t *vi = anvil_mir_get_vreg_info(emit->mir, value);
+    if (!b || !v || !vi || b->spilled || v->spilled || b->phys_reg != reg || (vi->reg_class == ANVIL_MIR_REG_GPR && v->phys_reg == reg) ||
+        !anvil_mir_isel_whole_address(&emit->isel, base))
+        return false;
+    int size = ppc_mir_size_bytes(vi->size_bits);
+    const char *op = next.op == ANVIL_MIR_OP_LOAD ? ppc_load_op(emit->desc, vi->reg_class, size, vi->is_signed) : ppc_store_op(emit->desc, vi->reg_class, size);
+    if (!ppc_has_update_form(op, disp) || emit->update_disps[at] != PPC_NO_UPDATE)
+        return false;
+    emit->update_disps[at] = (int32_t)disp;
+    return true;
 }
 
 /* The integer operation just printed (its mnemonic at `at`, `length`
@@ -2636,6 +2621,12 @@ static void ppc_emit_call_stack_arg(ppc_mir_emit_t *emit, size_t instr_index, co
         return;
 
     int size = ppc_mir_size_bytes(value_info->size_bits);
+    /* A sibling call's argument: where the function's own arrived. */
+    if (info->tail) {
+        if (!anvil_mir_isel_stack_arg_in_place(&emit->isel, instr_index))
+            ppc_emit_incoming_stack_access(emit, ppc_store_op(emit->desc, value_info->reg_class, size), src, (int)emit->desc->incoming_arg_offset + (int)info->imm);
+        return;
+    }
     int offset = (int)emit->desc->outgoing_arg_offset + (int)info->imm;
     ppc_emit_sp_access(emit, ppc_store_op(emit->desc, value_info->reg_class, size), src, offset);
 }
@@ -2688,6 +2679,8 @@ static void ppc_emit_spill_store(ppc_mir_emit_t *emit, size_t instr_index, const
 
 static void ppc_emit_ret(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
+    if (anvil_mir_isel_sibling_return(emit->mir, instr_index))
+        return;
     if (info->num_uses > 0) {
         anvil_mir_vreg_t ret = anvil_mir_get_instr_use(emit->mir, instr_index, 0);
         const anvil_mir_vreg_info_t *ret_info = ppc_vreg_info_checked(emit, ret);
@@ -2705,7 +2698,7 @@ static void ppc_emit_ret(ppc_mir_emit_t *emit, size_t instr_index, const anvil_m
         }
     }
     if (!emit->failed)
-        ppc_emit_epilogue(emit);
+        ppc_emit_epilogue(emit, "\tblr\n");
 }
 
 static void ppc_emit_indirect_call(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
@@ -2726,6 +2719,30 @@ static void ppc_emit_indirect_call(ppc_mir_emit_t *emit, size_t instr_index, con
         return;
 
     emit->desc->abi_ops->emit_indirect_call(emit, target_reg);
+}
+
+/* The epilogue, then a branch to the callee: to its symbol (its local
+ * entry, the TOC shared: ppc_abi_ops_t.sibling_shares_toc), or through CTR,
+ * loaded before the epilogue, which keeps it. */
+static void ppc_emit_sibling_call(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
+{
+    anvil_strbuf_t text;
+    anvil_strbuf_init(&text);
+    if (info->symbol && info->symbol[0]) {
+        anvil_strbuf_appendf(&text, "\tb %s\n", info->symbol);
+    } else {
+        anvil_mir_vreg_t target = info->num_uses ? anvil_mir_get_instr_use(emit->mir, instr_index, 0) : ANVIL_MIR_NO_VREG;
+        const char *target_reg = target != ANVIL_MIR_NO_VREG ? ppc_reg_name(emit, target) : NULL;
+        if (target_reg && !emit->failed) {
+            anvil_strbuf_appendf(&emit->code, "\tmtctr %s\n", target_reg);
+            anvil_strbuf_append(&text, "\tbctr\n");
+        }
+    }
+    if (text.failed || !text.len)
+        emit->failed = true;
+    else
+        ppc_emit_epilogue(emit, text.data);
+    anvil_strbuf_destroy(&text);
 }
 
 static void ppc_parallel_move_reg(void *user, int dst, int src)
@@ -3052,11 +3069,12 @@ static void ppc_emit_instr_body(ppc_mir_emit_t *emit, size_t instr_index, const 
     case ANVIL_MIR_OP_CALL:
         if (info->has_imm && emit->desc->abi_ops->emit_variadic_call_setup)
             emit->desc->abi_ops->emit_variadic_call_setup(emit, info->imm != 0);
-        if (info->symbol && info->symbol[0]) {
+        if (info->tail)
+            ppc_emit_sibling_call(emit, instr_index, info);
+        else if (info->symbol && info->symbol[0])
             emit->desc->abi_ops->emit_direct_call(emit, info->symbol, info->symbol_got);
-        } else {
+        else
             ppc_emit_indirect_call(emit, instr_index, info);
-        }
         break;
     case ANVIL_MIR_OP_CALL_STACK_ARG:
         ppc_emit_call_stack_arg(emit, instr_index, info);

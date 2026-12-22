@@ -223,6 +223,10 @@ bool anvil_mir_needs_frame_record(const anvil_mir_func_t *func)
     for (size_t index = 0; index < func->num_instrs; index++) {
         switch (func->instrs[index].op) {
         case ANVIL_MIR_OP_CALL:
+            if (!func->instrs[index].tail)
+                return true;
+            break;
+        case ANVIL_MIR_OP_CALL_STACK_ARG:
         case ANVIL_MIR_OP_DYN_ALLOCA:
         case ANVIL_MIR_OP_INCOMING_STACK_ARG:
         case ANVIL_MIR_OP_VA_START:
@@ -681,14 +685,16 @@ bool anvil_mir_layout_slots(const anvil_mir_func_t *func, int start, const anvil
     return true;
 }
 
-bool anvil_mir_outgoing_stack_bytes(const anvil_mir_func_t *func, uint32_t slot_bytes, int *bytes)
+/* The bytes the stack arguments from `first` on reach (sibling calls'
+ * included when `tail`). */
+static bool mir_stack_args_reach(const anvil_mir_func_t *func, size_t first, bool tail, uint32_t slot_bytes, int *bytes)
 {
     if (!func || !bytes || !slot_bytes)
         return false;
     int64_t reach = 0;
-    for (size_t i = 0; i < func->num_instrs; i++) {
+    for (size_t i = first; i < func->num_instrs; i++) {
         const anvil_mir_instr_t *instr = &func->instrs[i];
-        if (instr->op != ANVIL_MIR_OP_CALL_STACK_ARG)
+        if (instr->op != ANVIL_MIR_OP_CALL_STACK_ARG || (instr->tail && !tail))
             continue;
         if (!instr->has_imm || instr->imm < 0 || instr->imm > INT_MAX || instr->num_uses != 1)
             return false;
@@ -706,6 +712,16 @@ bool anvil_mir_outgoing_stack_bytes(const anvil_mir_func_t *func, uint32_t slot_
     return true;
 }
 
+bool anvil_mir_outgoing_stack_bytes(const anvil_mir_func_t *func, uint32_t slot_bytes, int *bytes)
+{
+    return mir_stack_args_reach(func, 0, false, slot_bytes, bytes);
+}
+
+bool anvil_mir_stack_args_reach(const anvil_mir_func_t *func, size_t first, uint32_t slot_bytes, int *bytes)
+{
+    return mir_stack_args_reach(func, first, true, slot_bytes, bytes);
+}
+
 bool anvil_mir_outgoing_area(const anvil_mir_func_t *func, uint32_t slot_bytes, int home_bytes, uint32_t align, int *bytes)
 {
     int size = 0;
@@ -713,7 +729,7 @@ bool anvil_mir_outgoing_area(const anvil_mir_func_t *func, uint32_t slot_bytes, 
         return false;
     bool calls = false;
     for (size_t i = 0; i < func->num_instrs && !calls; i++)
-        calls = func->instrs[i].op == ANVIL_MIR_OP_CALL;
+        calls = func->instrs[i].op == ANVIL_MIR_OP_CALL && !func->instrs[i].tail;
     if (!calls && size > 0)
         return false;
     if (calls) {
@@ -856,6 +872,7 @@ bool anvil_mir_get_instr_info(const anvil_mir_func_t *func, size_t index,
     out_info->index_extend = instr->index_extend;
     out_info->symbol_got = instr->symbol_got;
     out_info->symbol_align = instr->symbol_align;
+    out_info->tail = instr->tail;
     out_info->fcmp_pred = instr->fcmp_pred;
     out_info->widening = instr->widening;
     out_info->byte_reversed = instr->byte_reversed;
@@ -2046,6 +2063,11 @@ static bool mir_verify_instr(const anvil_mir_func_t *func,
                     "instruction %zu has a negative call ABI payload",
                     index);
             }
+            /* A sibling call: the function's return comes next. */
+            if (instr->tail && (instr->def != ANVIL_MIR_NO_VREG || index + 1 >= func->num_instrs ||
+                                func->instrs[index + 1].block != instr->block || func->instrs[index + 1].op != ANVIL_MIR_OP_RET ||
+                                func->instrs[index + 1].num_uses != 0))
+                return anvil_format_failure(error, error_len, "instruction %zu: a sibling call has no result and the return follows it", index);
             if (instr->symbol && instr->symbol[0]) {
                 return mir_verify_num_uses(instr, instr->num_uses, index,
                                            error, error_len);
@@ -2054,10 +2076,20 @@ static bool mir_verify_instr(const anvil_mir_func_t *func,
                    mir_verify_use_class(func, instr, index, 0,
                                         ANVIL_MIR_REG_GPR, error, error_len);
 
-        case ANVIL_MIR_OP_CALL_STACK_ARG:
+        case ANVIL_MIR_OP_CALL_STACK_ARG: {
+            /* A sibling call's arguments (stored into the incoming area)
+             * belong to the block's next call, a sibling call; others to
+             * an ordinary one. */
+            size_t call = index + 1;
+            while (call < func->num_instrs && func->instrs[call].block == instr->block && func->instrs[call].op != ANVIL_MIR_OP_CALL)
+                call++;
+            bool reaches = call < func->num_instrs && func->instrs[call].block == instr->block;
+            if (instr->tail ? !reaches || !func->instrs[call].tail : reaches && func->instrs[call].tail)
+                return anvil_format_failure(error, error_len, "instruction %zu: a stack argument and its call disagree on being a sibling call", index);
             return mir_verify_no_def(instr, index, error, error_len) &&
                    mir_verify_num_uses(instr, 1, index, error, error_len) &&
                    instr->has_imm && instr->imm >= 0;
+        }
 
         case ANVIL_MIR_OP_RET:
             return mir_verify_no_def(instr, index, error, error_len) &&
@@ -3142,7 +3174,7 @@ static bool rematerializable(const anvil_mir_func_t *func, const anvil_mir_instr
     case ANVIL_MIR_OP_FRAME_ADDR:
         return true;
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:
-        return func->incoming_args_reloadable;
+        return func->incoming_args_reloadable && !func->writes_incoming_args;
     default:
         return false;
     }
@@ -5738,6 +5770,18 @@ bool anvil_mir_set_instr_byte_reversed(anvil_mir_func_t *func, size_t index, boo
     if (!func || index >= func->num_instrs || (func->instrs[index].op != ANVIL_MIR_OP_LOAD && func->instrs[index].op != ANVIL_MIR_OP_STORE))
         return false;
     func->instrs[index].byte_reversed = reversed;
+    return true;
+}
+
+bool anvil_mir_set_instr_tail(anvil_mir_func_t *func, size_t index)
+{
+    if (!func || index >= func->num_instrs)
+        return false;
+    anvil_mir_instr_t *instr = &func->instrs[index];
+    if ((instr->op != ANVIL_MIR_OP_CALL || instr->def != ANVIL_MIR_NO_VREG) && instr->op != ANVIL_MIR_OP_CALL_STACK_ARG)
+        return false;
+    instr->tail = true;
+    func->writes_incoming_args |= instr->op == ANVIL_MIR_OP_CALL_STACK_ARG;
     return true;
 }
 

@@ -182,7 +182,7 @@ static bool lower_store(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 
 bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
 {
-    if (instr->op == ANVIL_OP_NOP || instr->op == ANVIL_OP_PHI)
+    if (instr->op == ANVIL_OP_NOP || instr->op == ANVIL_OP_PHI || instr == lower->sibling_exit)
         return true;
     /* Bit counts and byte swaps of single values, in every form. */
     if (anvil_ir_bit_instr(instr))
@@ -273,6 +273,9 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
     if (!lower->mir)
         return NULL;
     lower->decimal_area = -1;
+    lower->sibling_calls = anvil_func_makes_sibling_calls(func);
+    lower->incoming_stack_bytes = 0;
+    lower->sibling_exit = NULL;
     anvil_mir_func_set_linkage(lower->mir, func->linkage);
     anvil_mir_func_set_cpu_features(lower->mir, anvil_ctx_get_cpu_features(func->owner_ctx));
     anvil_mir_func_set_dump(lower->mir, func->owner_ctx ? func->owner_ctx->mir_dump : NULL);

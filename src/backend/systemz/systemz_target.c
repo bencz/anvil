@@ -69,6 +69,12 @@ size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_t
     return anvil_vector_isa_widest_bytes(table, count, be->ctx, element);
 }
 
+bool anvil_systemz_backend_sibling_calls(anvil_backend_t *be)
+{
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
+    return desc && desc->abi_ops->sibling_calls;
+}
+
 size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be)
 {
     const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);

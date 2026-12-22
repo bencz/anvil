@@ -186,6 +186,13 @@ typedef struct anvil_ppc_abi_ops {
     bool unnamed_fp_in_gprs;
     unsigned variadic_save_area;
     void (*emit_variadic_call_setup)(ppc_mir_emit_t *emit, bool fp_in_regs);
+    /* A call whose result the function returns may release the frame and
+     * jump to the callee (doc/BACKENDS.md, "Sibling Calls"). */
+    bool sibling_calls;
+    /* Sibling calls: whether the callee must share the caller's TOC (r2,
+     * which nothing restores after the jump): a direct call of a function
+     * the module defines (anvil_symbol_binds_locally). */
+    bool sibling_shares_toc;
     /* The callee extends integer results narrower than this (bits) to it,
      * and the caller its integer arguments, by their type's signedness:
      * every PowerPC ELF ABI requires both (the 64-bit ones to 64 bits, `int`
@@ -308,6 +315,7 @@ anvil_error_t anvil_ppc_backend_codegen_func(anvil_backend_t *be, anvil_func_t *
 bool anvil_ppc_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type);
 bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be);
 bool anvil_ppc_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
+bool anvil_ppc_backend_sibling_calls(anvil_backend_t *be);
 size_t anvil_ppc_backend_max_stack_alignment(anvil_backend_t *be);
 size_t anvil_ppc_backend_max_global_alignment(anvil_backend_t *be);
 /* Whether cmpwi/cmpdi (signed) or cmplwi/cmpldi (unsigned) on 32-bit or
@@ -335,6 +343,7 @@ size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc);
     .preferred_vector_bytes = anvil_ppc_backend_preferred_vector_bytes, \
     .shift_subtract_multiplies = anvil_ppc_backend_shift_subtract_multiplies, \
     .compare_immediate = anvil_ppc_backend_compare_immediate,       \
+    .sibling_calls = anvil_ppc_backend_sibling_calls,               \
     .max_stack_alignment = anvil_ppc_backend_max_stack_alignment,   \
     .max_global_alignment = anvil_ppc_backend_max_global_alignment, \
     .build_va_arg = anvil_ppc_backend_build_va_arg,                 \

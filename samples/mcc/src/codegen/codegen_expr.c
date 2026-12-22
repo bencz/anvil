@@ -1350,6 +1350,8 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
              * path: lay it out of the way. */
             if (!codegen_call_returns(cg, callee_node))
                 anvil_block_set_cold(cg->current_block, true);
+            if (codegen_call_returns_twice(callee_node))
+                anvil_func_set_tail_calls(cg->current_func, false);
             if (hidden)
                 return result_pointer;
 

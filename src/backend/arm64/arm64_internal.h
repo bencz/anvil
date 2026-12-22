@@ -115,6 +115,9 @@ typedef struct arm64_abi_desc {
     unsigned result_extend_bits;
     /* Alignment SP keeps (bytes): the most a frame object can rely on. */
     unsigned stack_alignment;
+    /* A call whose result the function returns may release the frame and
+     * jump to the callee (doc/BACKENDS.md, "Sibling Calls"). */
+    bool sibling_calls;
     /* The CPU every machine of the platform has (anvil_backend_ops_t.default_cpu). */
     anvil_cpu_model_t default_cpu;
 } arm64_abi_desc_t;

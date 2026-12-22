@@ -54,6 +54,12 @@ static bool x86_reloc_model_supported(anvil_backend_t *be, anvil_reloc_model_t m
     return plat && plat->format->got_relocations && (model == ANVIL_RELOC_PIE || model == ANVIL_RELOC_PIC);
 }
 
+static bool x86_sibling_calls(anvil_backend_t *be)
+{
+    const anvil_x86_plat_desc_t *plat = anvil_x86_get_plat_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
+    return plat && plat->sibling_calls;
+}
+
 static size_t x86_max_stack_alignment(anvil_backend_t *be)
 {
     const anvil_x86_plat_desc_t *plat = anvil_x86_get_plat_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
@@ -90,6 +96,7 @@ const anvil_backend_ops_t anvil_backend_x86 = {
     .vector_operation_cost = x86_operation_cost,
     .preferred_vector_bytes = x86_preferred_vector_bytes,
     .local_call_convention = x86_local_call_convention,
+    .sibling_calls = x86_sibling_calls,
     .max_stack_alignment = x86_max_stack_alignment,
     .max_global_alignment = x86_max_global_alignment,
     .indexed_displacement = x86_indexed_displacement,

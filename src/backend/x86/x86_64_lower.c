@@ -195,6 +195,7 @@ static bool lower_params(x64_mir_lower_t *lower)
     }
 
     lower->named_args = state;
+    lower->base.incoming_stack_bytes = state.stack;
     return true;
 }
 
@@ -299,7 +300,7 @@ static bool lower_call(x64_mir_lower_t *lower, anvil_instr_t *instr)
         return false;
 
     anvil_value_t *callee = instr->operands[0];
-    anvil_type_t *fn_type = anvil_ir_call_type(callee);
+    anvil_type_t *fn_type = anvil_sem_callee_func_type(callee);
     if (!fn_type)
         return false;
     if (fn_type->data.func.ret->kind == ANVIL_TYPE_VECTOR)
@@ -317,6 +318,8 @@ static bool lower_call(x64_mir_lower_t *lower, anvil_instr_t *instr)
 
     bool is_variadic = fn_type->data.func.variadic;
     int vector_args = is_variadic ? x64_call_num_vector_args(fn_type, instr) : 0;
+    const anvil_instr_t *sibling_exit = anvil_ir_sibling_exit(&lower->base, instr);
+    size_t first_instr = anvil_mir_num_instrs(lower->base.mir);
 
     size_t num_args = instr->num_operands - 1;
     if (num_args > (SIZE_MAX - (direct_call ? 0u : 1u)) / 2)
@@ -464,6 +467,9 @@ static bool lower_call(x64_mir_lower_t *lower, anvil_instr_t *instr)
     if (is_variadic && !desc->is_win64)
         vector_args = state.fpr < 8 ? (int)state.fpr : 8;
 
+    /* A sibling call: the callee's stack arguments go where this
+     * function's own arrived, R11 holds the target through the epilogue. */
+    bool sibling = sibling_exit && anvil_ir_sibling_args_fit(&lower->base, first_instr, 0);
     anvil_mir_vreg_t call_def = ANVIL_MIR_NO_VREG;
     anvil_mir_vreg_t sret_second = ANVIL_MIR_NO_VREG;
     if (sret_in_regs) {
@@ -473,7 +479,7 @@ static bool lower_call(x64_mir_lower_t *lower, anvil_instr_t *instr)
             free(call_uses);
             return false;
         }
-    } else if (instr->result && !x64_type_is_void(instr->result->type)) {
+    } else if (!sibling && instr->result && !x64_type_is_void(instr->result->type)) {
         call_def = x64_add_vreg_for_type(lower, instr->result->type);
         int ret_reg = x64_type_is_fp(instr->result->type) ? desc->fp_ret_reg : desc->int_ret_reg;
         if (call_def == ANVIL_MIR_NO_VREG || !anvil_mir_set_fixed_reg(lower->base.mir, call_def, ret_reg)) {
@@ -492,6 +498,8 @@ static bool lower_call(x64_mir_lower_t *lower, anvil_instr_t *instr)
     if (!anvil_mir_set_instr_clobbers(lower->base.mir, call_index, ANVIL_MIR_REG_GPR, desc->call_gpr_clobbers) ||
         !anvil_mir_set_instr_clobbers(lower->base.mir, call_index, ANVIL_MIR_REG_FPR, desc->call_fpr_clobbers))
         return false;
+    if (sibling)
+        return anvil_ir_finish_sibling_call(&lower->base, sibling_exit, first_instr, false, 0);
 
     if (sret_in_regs) {
         /* The second result register is defined by the same call. */

@@ -9,8 +9,12 @@ int main(int argc, char **argv)
     if (argc != 5)
         return 1;
 
-    bool arm64 = strcmp(argv[3], "arm64") == 0;
+    /* arm64-lse: a CPU with the LSE atomics and RCpc loads. */
+    bool lse = strcmp(argv[3], "arm64-lse") == 0;
+    bool arm64 = lse || strcmp(argv[3], "arm64") == 0;
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arm64 ? ANVIL_ARCH_ARM64 : ANVIL_ARCH_X86_64, NULL);
+    if (lse && anvil_ctx_set_cpu(ctx, ANVIL_CPU_ARM64_NEOVERSE_N1) != ANVIL_OK)
+        return 1;
     anvil_ctx_set_abi(ctx, strcmp(argv[3], "win64") == 0 ? ANVIL_ABI_WIN64 : ANVIL_ABI_SYSV);
     anvil_module_t *module = anvil_module_create(ctx, "atomic_runtime");
     anvil_type_t *types[] = { anvil_type_u8(ctx), anvil_type_u16(ctx), anvil_type_u32(ctx), anvil_type_u64(ctx) };

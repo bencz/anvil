@@ -4,6 +4,7 @@
 
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_analysis.h"
+#include "anvil/anvil_opt.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -280,6 +281,7 @@ anvil_func_t *anvil_func_create(anvil_module_t *mod, const char *name,
     /* Lane-wise FP vectors compute what the scalar code does (see
      * anvil_func_set_fp_vectorization). */
     func->fp_vectorization = true;
+    func->tail_calls = true;
     
     /* Add to module's function list */
     func->next = mod->funcs;
@@ -380,6 +382,7 @@ anvil_func_t *anvil_func_declare_linkage(anvil_module_t *mod,
     /* Lane-wise FP vectors compute what the scalar code does (see
      * anvil_func_set_fp_vectorization). */
     func->fp_vectorization = true;
+    func->tail_calls = true;
     
     /* Add to module's function list */
     func->next = mod->funcs;
@@ -418,6 +421,33 @@ void anvil_func_set_fp_contraction(anvil_func_t *func, bool enabled)
 {
     if (func)
         func->fp_contraction = enabled;
+}
+
+void anvil_func_set_tail_calls(anvil_func_t *func, bool enabled)
+{
+    if (func)
+        func->tail_calls = enabled;
+}
+
+bool anvil_func_frame_reusable(const anvil_func_t *func)
+{
+    if (!func || !func->tail_calls || func->is_declaration || !func->type || func->type->data.func.variadic || func->type->data.func.param_attrs)
+        return false;
+    for (const anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (instr->op == ANVIL_OP_ALLOCA || instr->op == ANVIL_OP_VA_START)
+                return false;
+        }
+    }
+    return true;
+}
+
+bool anvil_func_makes_sibling_calls(const anvil_func_t *func)
+{
+    anvil_ctx_t *ctx = func ? func->owner_ctx : NULL;
+    anvil_backend_t *backend = ctx ? ctx->backend : NULL;
+    return backend && backend->ops->sibling_calls && backend->ops->sibling_calls(backend) && anvil_ctx_get_opt_level(ctx) >= ANVIL_OPT_BASIC &&
+           anvil_func_frame_reusable(func);
 }
 
 anvil_value_t *anvil_func_get_param(anvil_func_t *func, size_t index)

@@ -329,12 +329,18 @@ void x86_gas_emit_call_stack_arg(x86_gas_t *gas, size_t index, const anvil_mir_i
 {
     anvil_mir_vreg_t value = anvil_mir_get_instr_use(gas->mir, index, 0);
     const anvil_mir_vreg_info_t *value_info = anvil_mir_get_vreg_info(gas->mir, value);
-    if (!info->has_imm || info->imm < 0 || info->num_uses != 1 || info->imm > INT32_MAX - gas->outgoing_base || !value_info) {
+    if (!info->has_imm || info->imm < 0 || info->num_uses != 1 || info->imm > INT32_MAX - (info->tail ? gas->incoming_base : gas->outgoing_base) || !value_info) {
         gas->failed = true;
         return;
     }
+    /* A sibling call's argument: where the function's own arrived. */
+    if (anvil_mir_isel_stack_arg_in_place(&gas->isel, index))
+        return;
     char mem[32];
-    snprintf(mem, sizeof(mem), "%d(%%%s)", gas->outgoing_base + (int)info->imm, gas->stack_reg);
+    if (info->tail)
+        snprintf(mem, sizeof(mem), "%s", x86_gas_frame(gas, gas->incoming_base + (int)info->imm));
+    else
+        snprintf(mem, sizeof(mem), "%d(%%%s)", gas->outgoing_base + (int)info->imm, gas->stack_reg);
     if (value_info->reg_class == ANVIL_MIR_REG_FPR) {
         gas->fp_store(gas, value, mem);
         return;
@@ -1574,7 +1580,16 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
     case ANVIL_OP_ATOMIC_CMPXCHG:
         anvil_strbuf_appendf(&gas->code, "\tlock cmpxchg%s %%%s, (%%%s)\n", suffix, operand, address);
         break;
-    case ANVIL_OP_ATOMIC_RMW:
+    case ANVIL_OP_ATOMIC_RMW: {
+        static const char *const operations[] = {
+            [ANVIL_ATOMIC_ADD] = "add", [ANVIL_ATOMIC_SUB] = "sub", [ANVIL_ATOMIC_AND] = "and", [ANVIL_ATOMIC_OR] = "or", [ANVIL_ATOMIC_XOR] = "xor",
+        };
+        if (info->atomic.rmw != ANVIL_ATOMIC_EXCHANGE && (info->def == ANVIL_MIR_NO_VREG || !gas->isel.use_count[info->def])) {
+            /* Nothing reads the previous value: the locked operation on
+             * memory itself (a full barrier like the loop it replaces). */
+            anvil_strbuf_appendf(&gas->code, "\tlock %s%s %%%s, (%%%s)\n", operations[info->atomic.rmw], suffix, operand, address);
+            return;
+        }
         if (info->atomic.rmw <= ANVIL_ATOMIC_SUB) {
             if (info->atomic.rmw == ANVIL_ATOMIC_SUB)
                 anvil_strbuf_appendf(&gas->code, "\tneg%s %%%s\n", suffix, operand);
@@ -1582,7 +1597,7 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
             anvil_strbuf_appendf(&gas->code, "\t%s%s %%%s, (%%%s)\n\tmov%s %%%s, %%%s\n", operation, suffix, operand, address, x86_gas_size_suffix(width),
                                  x86_gas_gpr(X86_GAS_CX, width), x86_gas_gpr(X86_GAS_AX, width));
         } else {
-            const char *operation = info->atomic.rmw == ANVIL_ATOMIC_AND ? "and" : (info->atomic.rmw == ANVIL_ATOMIC_OR ? "or" : "xor");
+            const char *operation = operations[info->atomic.rmw];
             const char *temporary = x86_gas_gpr(gas->atomic_temp, size), *pointer = x86_gas_size_suffix(gas->pointer_bytes);
             const char *function = anvil_mir_func_name(gas->mir);
             if (gas->atomic_temp_saved)
@@ -1596,6 +1611,7 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
                 anvil_strbuf_appendf(&gas->code, "\tpop%s %%%s\n", pointer, x86_gas_gpr(gas->atomic_temp, gas->pointer_bytes));
         }
         break;
+    }
     default:
         gas->failed = true;
         return;

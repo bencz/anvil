@@ -11,11 +11,13 @@
 #endif
 
 #ifndef EXPECT_PROBE_SIZE
+/* 64-bit scalars 8-byte aligned; the pointer follows the 8 bytes of tag
+ * and lanes, so its own size (4 on PowerPC 32) ends the struct. */
 #define EXPECT_PROBE_SIZE 24
 #define EXPECT_PROBE_ALIGN 8
 #define EXPECT_LL_OFFSET 8
 #define EXPECT_DOUBLE_OFFSET 16
-#define EXPECT_ARRAY_SIZE 16
+#define EXPECT_ARRAY_SIZE (8 + __SIZEOF_POINTER__)
 #define EXPECT_PTR_OFFSET 8
 #endif
 

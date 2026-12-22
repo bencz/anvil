@@ -133,9 +133,10 @@ so rebuild it (`make -C samples/mcc`) after a library change, and never rebuild 
 - `samples/mcc/tests/exec/run_exec_tests.sh --all-opts`; `-O3 --mcc-flags=-mcpu=haswell` with and without
   `-fno-fp-vectorize`; `--all-opts --arch=x86 --mcc-flags=-mcpu=i486 --target-cflags=-m32` and the same with
   `-mcpu=pentium4`.
-- Other targets under qemu-user: `tests/run_arm64.py --corpus` for ARM64 (`--lib lib/libanvil.a --mcc samples/mcc/mcc
-  --qemu /usr/bin/qemu-aarch64-static`; `--sysroot` is the directory holding the C library's `include/` and `lib/`,
-  `usr/aarch64-linux-gnu` of extracted Debian cross packages); PowerPC and every target's kernels through
-  `bench/ir/run.sh --arch=...`, which compares the outputs with clang's. SystemZ (HLASM) cannot run here: its changes
+- Other targets under qemu-user: `tests/run_qemu.py --corpus --arch=...` for ARM64 (the default), PPC32, PPC64 and
+  PPC64LE (`--lib lib/libanvil.a --mcc samples/mcc/mcc`; `--sysroot` is the directory holding the C library's `include/`
+  and `lib/`, `usr/<triple>` of extracted Debian cross packages, such as `usr/aarch64-linux-gnu`; `--qemu` when the
+  target's `qemu-*-static` is not on the path); every target's kernels through `bench/ir/run.sh --arch=...`, which
+  compares the outputs with clang's. SystemZ (HLASM) cannot run here: its changes
   are checked by unit tests and by reading the emitted code.
 - For documentation-only changes, check facts, links, line length and the diff; avoid unrelated suites.

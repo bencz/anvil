@@ -93,7 +93,8 @@ and a row whose instructions the printer emits is marked `printed`: the
 ARM64 module header announces each printed extension the CPU has
 (`.arch_extension lse` after `.arch armv8-a`), and no other, so the
 header names an extension in the one place its instructions are added.
-No ARM64 row is printed yet (the printer emits the Armv8.0 base and NEON).
+The printed ARM64 rows are LSE (`ldadd`, `cas`, ...) and RCPC (`ldapr`);
+the rest of what the printer emits is the Armv8.0 base and NEON.
 A feature some modes of a family lack names those that have it (`archs`):
 CMPXCHG16B, APX and CMPccXADD are x86-64 only, so i386's mask, names and
 model sets leave them out. The other families have no such feature: a
@@ -318,7 +319,7 @@ at most the object format's (`anvil_obj_format_t.max_alignment`), and
 HLASM at most a doubleword (`SYSTEMZ_HLASM_MAX_DATA_ALIGN`: `DS 0D`).  The IR-to-MIR operation tables
 (`anvil_ir_binary_op`, `anvil_ir_unary_op`, `anvil_ir_cast_op`,
 `anvil_ir_compare_op`) and a call's direct target (`anvil_ir_call_symbol`,
-`anvil_ir_call_type`) are shared too. Block labels have one rule
+`anvil_sem_callee_func_type`, from the core) are shared too. Block labels have one rule
 (`anvil_obj_emit_block_label`, x86, ARM64 and PowerPC): the format's local
 prefix, `.`, the function name's length and the name, `_`, the block name
 made of symbol characters, `_` and the block index; a MachineIR string
@@ -403,7 +404,8 @@ aligned boundary, `X86_32_FRAME_BASE_MISALIGN`), spill slots
 (`anvil_mir_layout_spill_slots`: whole 8-byte units on x86-64 and ARM64, 4-byte
 units on i386, natural alignment on PowerPC and SystemZ, each slot aligned
 where it starts) and the outgoing argument area (`anvil_mir_outgoing_stack_bytes`,
-each argument rounded up to whole slots of the ABI's width). String literals
+each argument rounded up to whole slots of the ABI's width; a sibling call's
+arguments go to the incoming area instead). String literals
 a function uses go out through `anvil_gnu_emit_mir_strings` (`gnu_data.c`) in
 the object format's string section, escaped so the assembler reads back the
 same bytes.
@@ -928,8 +930,10 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   dynamic allocation; `x64_annotate_printer_scratch`, next to the emitters;
   i386: CL for a variable shift, `x86_annotate_printer_registers`, which also
   marks EDX:EAX of division and high products and EAX of dynamic allocation
-  as clobbers, since those read their operands first). Unlike a clobber, a
-  scratch register holds none of the instruction's operands or its result
+  as clobbers, since those read their operands first; ARM64: x9 and x10 for
+  an atomic read-modify-write or compare-and-swap, x11 too for the exclusive
+  loop without the ARMv8.1 atomics, `arm64_allocation_clobbers`). Unlike a
+  clobber, a scratch register holds none of the instruction's operands or its result
   either; elsewhere it is an ordinary pool register. The exceptions are
   the register an instruction forms its result in
   (`anvil_mir_set_instr_result_reg`): the result may take it, the allocator
@@ -1076,8 +1080,10 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   body (`anvil_mir_allocation_t.incoming_args_reloadable`: x86-64, i386,
   ARM64 and PowerPC read the caller's area through the frame): spilled, it
   is read again from its own slot at each use, with no store and no slot
-  of its own. SystemZ reads arguments through the parameter list in R1,
-  which a call replaces, so a spilled argument keeps a spill slot there.
+  of its own, unless the function stores a sibling call's arguments into
+  that area (`writes_incoming_args`, "Sibling Calls"). SystemZ reads
+  arguments through the parameter list in R1, which a call replaces, so a
+  spilled argument keeps a spill slot there.
 
 ### Backend Interface
 
@@ -1122,6 +1128,11 @@ typedef struct {
     // preparation then rewrites such functions and their calls (i386:
     // fastcall, the first two integer arguments in ECX/EDX).
     anvil_cc_t (*local_call_convention)(anvil_backend_t *be);
+
+    // Optional: whether, under the current ABI, a call whose result the
+    // function returns may release the frame and jump to the callee
+    // (NULL: never; "Sibling Calls").
+    bool (*sibling_calls)(anvil_backend_t *be);
 
     // Optional: the general or vector registers of the current CPU, for
     // passes weighing register pressure (NULL: num_gpr and num_fpr).
@@ -1183,8 +1194,8 @@ stack direction, the floating-point formats, and the address and loop forms
 the passes shape code for: `index_scales` and `index_scale_access` (scaled
 indexes the accesses fold), `address_increments` and
 `address_increment_bytes` (pre/post-increment accesses), `counter_branches`
-(decrement-and-branch counters), `small_loop_unroll` (body copies per
-iteration for small counted loops) and `narrow_results_zero_extended` (a
+(decrement-and-branch counters), `small_loop_unroll`
+(body copies per iteration for small counted loops) and `narrow_results_zero_extended` (a
 32-bit operation leaves the 64-bit register zero above it: x86-64, ARM64),
 and the core's own target policy:
 `syntax` (the one assembly syntax printed), `wide_scalar_align` (the ABI
@@ -1202,7 +1213,9 @@ implements it, so the architecture's `num_gpr`/`num_fpr` serve),
 `indexed_displacement` (whether base + index + a given displacement is one
 access: x86 any disp32; SystemZ D(X,B) with 12 bits, or signed 20 with the
 long-displacement facility; ARM64 and PowerPC have no such form),
-`local_call_convention`, `shift_subtract_multiplies` (whether x * (2^k - 1)
+`local_call_convention`, `sibling_calls` (whether the ABI lets a call in
+return position become a jump: the `sibling_calls` field of each ABI
+descriptor, false for the SystemZ MVS linkage), `shift_subtract_multiplies` (whether x * (2^k - 1)
 runs sooner as (x << k) - x: x86, ARM64, and the PowerPC cores whose
 multiply takes four or more cycles, POWER8 to Power11),
 `select_spreads_constant_adds` (x86; SystemZ with distinct operands),
@@ -1901,6 +1914,107 @@ LA    R1,72(,R13)   ; R1 -> param list
 L     R15,=V(FUNC)  ; Load function address
 BALR  R14,R15       ; Call
 ```
+
+### Sibling Calls
+
+From `ANVIL_OPT_BASIC`, in a function whose frame a call may reuse
+(`anvil_func_frame_reusable`: tail calls enabled with
+`anvil_func_set_tail_calls`, not variadic, no parameter attributes, no alloca
+or `va_start`), under an ABI whose descriptor says `sibling_calls` (the
+backend's `anvil_backend_ops_t.sibling_calls` reads it;
+`anvil_func_makes_sibling_calls`), a call whose result the function
+returns unchanged becomes a jump after the epilogue. The shared lowering
+decides the shape and each call lowering its convention:
+
+- `anvil_ir_sibling_exit` (`src/backend/common/ir_lower.c`): the call passes
+  no by-value or result-pointer aggregate, and the next instruction returns
+  its result (or nothing). Codegen preparation (`return_after_calls`,
+  `src/opt/codegen_prepare.c`) gave a block ending in such a call and a
+  branch to a block of PHIs and a return a return of its own, dropping the
+  merge block once nothing branches to it (`return c ? f(x) : g(x)`).
+- `anvil_ir_sibling_args_fit`: the bytes its stack arguments store, plus what
+  the callee may use besides them (`reserved`), fit the area the function's
+  own caller provided (`incoming_stack_bytes`, recorded by the target's
+  parameter lowering).
+- `anvil_ir_finish_sibling_call`: marks the stack arguments and the call
+  (`anvil_mir_set_instr_tail`) and adds the return (with the callee-popped
+  bytes on i386), which the printers skip
+  (`anvil_mir_isel_sibling_return`).
+
+A sibling CALL defines nothing; the MIR verifier requires the return right
+after it. Its stack arguments store into the function's own incoming area,
+not an outgoing one (`anvil_mir_stack_args_reach` counts them; the outgoing
+area does not): an argument already in its slot (`INCOMING_STACK_ARG` of the
+same offset, `anvil_mir_isel_stack_arg_in_place`) is not stored, and since the
+area is written, incoming stack arguments are reloaded from spill slots, not
+from the caller's area (`writes_incoming_args`). A function whose only call is
+a sibling call needs no frame record of its own; stack arguments still do.
+The printers restore the callee-saved registers and the frame, then jump:
+
+- x86-64 (SysV, Darwin, Win64): `jmp f` (`f@PLT` under PIC), indirect
+  `jmp *%r11`; Win64 prints `rex64 jmp *%r11`, as its unwinder takes a
+  register jump for the end of an epilogue only with REX.W
+  (`tail_jump_prefix` in the ABI descriptor). A call's convention is always
+  the ABI's own (the printer refuses SysV under Win64 and the reverse).
+- i386: `jmp f`; under PIC the GOT pointer is computed into `%eax` after the
+  epilogue, then `jmp *f@GOT(%eax)` (the `call`/`pop` that find the GOT
+  carry `.cfi_adjust_cfa_offset` wherever the CFA is ESP-based: there, and
+  in every function without a frame pointer); an indirect target moves to `%eax`
+  before the epilogue (`jmp *%eax`). The callee must pop as many bytes as the
+  caller (`ret $n`), and a floating result (x87) is never left unreturned.
+- ARM64 (AAPCS64, Darwin): `b f`, indirect `br x16`.
+- PowerPC 32 (SysV): `b f` when the callee needs no GOT pointer (computing
+  it clobbers LR); indirect `mtctr` before the epilogue, then `bctr`.
+- PowerPC 64 (ELFv1, ELFv2): `b f` to a function of the module that binds
+  locally (`anvil_symbol_binds_locally`: not weak, not preemptible); a
+  callee elsewhere needs the TOC restored after it (`bl f; nop`), so it
+  keeps its call, as in GCC and clang, and so does an indirect one. A
+  variadic callee writes its 64-byte save area: only where the function's
+  own stack arguments show the caller provided that much (ANVIL's callers
+  give ELFv1's parameter save area to variadic calls and calls with stack
+  arguments only).
+
+The policy follows the ABI, not the architecture. The SystemZ MVS linkage
+makes none (`sibling_calls` false in `mvs_arena_31` and `mvs_arena_64`): it
+passes parameters through a list addressed by R1 in the caller's storage and
+chains save areas (R13), so a callee reusing the caller's save area would
+overwrite the one the caller's own caller left. The Linux s390x ELF ABI
+passes arguments in registers and a caller-provided area as the other ELF
+ABIs do and can make them (as GCC does); it is not implemented here yet.
+O0 and Og keep every call.
+
+### Atomics
+
+- x86-64, i386: `lock xadd`, `xchg`, `lock cmpxchg` (a loop for and/or/xor
+  whose old value is read); a read-modify-write whose result nothing reads is
+  one `lock add/sub/and/or/xor`.
+- ARM64: with `ANVIL_FEATURE_ARM64_ATOMICS` (ARMv8.1 LSE) `ldadd`, `ldclr`
+  (and of the complement), `ldeor`, `ldset`, `swp` and `cas`, a subtract as
+  `ldadd` of the negation, with the `a`/`l`/`al` suffix the order asks;
+  acquire loads are `ldapr` with `ANVIL_FEATURE_ARM64_RCPC`, else `ldar`.
+  Without LSE, `ldaxr`/`stlxr` loops.
+- PowerPC: `lwarx`/`stwcx.` (`ldarx`/`stdcx.` on 64-bit) loops with
+  `sync`/`lwsync`/`isync`.
+- SystemZ: no atomic operation is printed yet (the HLASM printer fails on
+  one); compare-and-swap (`CS`/`CSG`) and the z196 interlocked-access
+  facility (`LAA`, `LAN`, `LAO`, `LAX`) are open.
+
+### Writeback Addressing
+
+PowerPC's update forms (`lwzu`, `stdu`, ...) and ARM64's pre- and
+post-indexed accesses (`ldr x, [p, #k]!`, `ldr x, [p], #k`) fold an add of a
+constant to a base register into the next access through it, or an access
+into the next add to its base. Both printers find that access with one scan,
+`anvil_mir_isel_next_gpr_access` (`src/backend/common/mir_isel.c`): the next
+instruction reading or writing a general register in the block, stopping at
+calls, clobbers and printer scratch. The base must hold its whole address
+(`anvil_mir_isel_whole_address`): a register holding only a global's high
+part, whose accesses add the low part as their displacement
+(`anvil_mir_isel_low_part`), is never written back, and ARM64's `ldp`/`stp`
+pairing asks the same. For the writebacks the check is defensive: a value
+holding a low part has only accesses as readers, so no in-place add of its
+register can follow or precede them while it is live. x86 and SystemZ have no base-register writeback
+addressing, so they do not use it.
 
 ## Testing Your Backend
 

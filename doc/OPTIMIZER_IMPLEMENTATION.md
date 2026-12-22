@@ -123,20 +123,33 @@ Referências dos contratos: [Intel SDM](https://www.intel.com/content/www/us/en/
 [AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst) e
 [ABI x64 SysV](https://gitlab.com/x86-psABIs/x86-64-ABI/-/raw/master/x86-64-ABI/low-level-sys-info.tex).
 
-The runner `tests/run_arm64.py` uses Clang/LLD, an AArch64 sysroot and QEMU
-without registering binfmt or modifying the system. In this workspace, Debian
-packages were downloaded and extracted into `build/cross/root`. Inside
-Debian/WSL, after building the library and MCC for the host:
+The runner `tests/run_qemu.py` uses Clang, a linker for the target, the
+target's Linux sysroot and QEMU user mode, without registering binfmt or
+modifying the system. `--arch` picks the target (`arm64`, the default,
+`ppc32`, `ppc64`, `ppc64le`), and with it MCC's `-arch`, Clang's `--target`
+and ABI flags, the dynamic loader, the linker (LLD; the GNU linker for
+PowerPC64 ELFv1, which LLD does not link) and the QEMU binary on the path;
+`--target`, `--linker` and `--qemu` override them. `--sysroot` is the
+directory holding the C library's `include/` and `lib/` (`usr/<triple>` of
+extracted Debian cross packages); GCC's `libgcc.a` beside it
+(`usr/lib/gcc-cross/<triple>/<version>`) supplies the support routines a
+32-bit target's C needs. The atomics runtimes run where the generator has a
+variant (ARM64, plain and LSE); the scalar variadic interoperability with
+Clang runs on every target. In this workspace, Debian packages were
+downloaded and extracted into `build/cross/root`. Inside Debian/WSL, after
+building the library and MCC for the host:
 
 ```sh
-python3 tests/run_arm64.py --cc clang-19 --lib build/wsl/lib/libanvil.a --mcc build/wsl/mcc --sysroot build/cross/root/usr/aarch64-linux-gnu --qemu build/cross/root/usr/bin/qemu-aarch64
+python3 tests/run_qemu.py --cc clang-19 --lib build/wsl/lib/libanvil.a --mcc build/wsl/mcc --sysroot build/cross/root/usr/aarch64-linux-gnu --qemu build/cross/root/usr/bin/qemu-aarch64
 ```
 
 `--corpus` adds the comparison of the complete MCC corpus against Clang, both
-run under QEMU. `--mcc-flags` passes options to every MCC compilation
+run under QEMU; a program whose Clang build for the target is known wrong
+(`HOST_REFERENCE`, with the reason) is compared with Clang's host build
+instead. `--mcc-flags` passes options to every MCC compilation
 (`--mcc-flags=-mcpu=neoverse-v2`) and `--qemu-cpu` sets QEMU's CPU
 (`--qemu-cpu=max,sve-default-vector-length=16`). The runner writes its logs
-and `results.json` to `build/cross/arm64`.
+and `results.json` to `build/cross/<arch>` (`--out`).
 
 Os headers especializados do MCC agora definem o `va_list` nativo: array de
 uma struct de 24 bytes no SysV x64 e struct de 32 bytes no AAPCS64. O serviço

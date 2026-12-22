@@ -255,6 +255,7 @@ static bool lower_params(arm64_mir_lower_t *lower)
     }
 
     lower->named_args = state;
+    lower->base.incoming_stack_bytes = state.stack;
     return true;
 }
 
@@ -322,7 +323,7 @@ static bool lower_call(arm64_mir_lower_t *lower, anvil_instr_t *instr)
     if (instr->call_cc != ANVIL_CC_SYSV) return false;
 
     anvil_value_t *callee = instr->operands[0];
-    anvil_type_t *fn_type = anvil_ir_call_type(callee);
+    anvil_type_t *fn_type = anvil_sem_callee_func_type(callee);
     if (!fn_type) return false;
 
     bool direct_call = anvil_ir_call_is_direct(callee);
@@ -332,6 +333,8 @@ static bool lower_call(arm64_mir_lower_t *lower, anvil_instr_t *instr)
     const arm64_abi_desc_t *abi = lower->abi;
     bool is_variadic = fn_type->data.func.variadic;
     size_t num_named = fn_type->data.func.num_params;
+    const anvil_instr_t *sibling_exit = anvil_ir_sibling_exit(&lower->base, instr);
+    size_t first_instr = anvil_mir_num_instrs(lower->base.mir);
 
     /* An aggregate argument takes up to four registers. */
     size_t num_args = instr->num_operands - 1;
@@ -416,6 +419,10 @@ static bool lower_call(arm64_mir_lower_t *lower, anvil_instr_t *instr)
         return false;
     }
 
+    /* A sibling call: the callee's stack arguments go where this
+     * function's own arrived; x16 keeps an indirect target through the
+     * epilogue. */
+    bool sibling = sibling_exit && anvil_ir_sibling_args_fit(&lower->base, first_instr, 0);
     anvil_mir_vreg_t call_def = ANVIL_MIR_NO_VREG;
     if (sret_in_regs) {
         call_def = agg_part_vreg(lower, &sret_plan.parts[0]);
@@ -424,7 +431,7 @@ static bool lower_call(arm64_mir_lower_t *lower, anvil_instr_t *instr)
             free(call_uses);
             return false;
         }
-    } else if (instr->result && !arm64_type_is_void(instr->result->type)) {
+    } else if (!sibling && instr->result && !arm64_type_is_void(instr->result->type)) {
         call_def = arm64_add_vreg_for_type(lower, instr->result->type);
         /* The callee extended a narrower integer result (Darwin). */
         const anvil_mir_vreg_info_t *result = call_def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(lower->base.mir, call_def);
@@ -443,6 +450,8 @@ static bool lower_call(arm64_mir_lower_t *lower, anvil_instr_t *instr)
                             symbol, instr->call_cc, false, 0);
     free(call_uses);
     if (!ok) return false;
+    if (sibling)
+        return anvil_ir_finish_sibling_call(&lower->base, sibling_exit, first_instr, false, 0);
 
     if (sret_in_regs) {
         /* The other result registers are defined by the call too. */
@@ -689,9 +698,14 @@ static bool arm64_allocation_clobbers(anvil_mir_func_t *mir, const void *user)
             return false;
 
         /* The exclusive loop rereads its operands after writing x9-x11
-         * (mir_emit_atomic): printer scratch, not merely clobbers. */
-        if (instruction.op == ANVIL_MIR_OP_ATOMIC &&
-            !anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_GPR, (UINT64_C(1) << 9) | (UINT64_C(1) << 10) | (UINT64_C(1) << 11)))
+         * (mir_emit_atomic), an LSE operation after writing x9 or x10:
+         * printer scratch, not merely clobbers.  Loads, stores and fences
+         * write no temporary. */
+        bool read_modify_write = instruction.ir_op == ANVIL_OP_ATOMIC_RMW || instruction.ir_op == ANVIL_OP_ATOMIC_CMPXCHG;
+        uint64_t atomic_scratch = (UINT64_C(1) << 9) | (UINT64_C(1) << 10);
+        if (!(anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_ARM64_ATOMICS))
+            atomic_scratch |= UINT64_C(1) << 11;
+        if (instruction.op == ANVIL_MIR_OP_ATOMIC && read_modify_write && !anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_GPR, atomic_scratch))
             return false;
 
         if (instruction.op == ANVIL_MIR_OP_VA_START &&
@@ -1113,13 +1127,19 @@ static void mir_emit_sp_access(anvil_strbuf_t *code,
     }
 }
 
-static void mir_emit_incoming_stack_access(anvil_strbuf_t *code,
+/* An access of the caller's stack argument at byte `argument` of its area,
+ * which starts above the frame record (x29, x30) that x29 addresses; false
+ * when the offset does not fit.  A far offset goes through x16, the
+ * indirect call register: a sibling call's stack arguments may be stored
+ * so, since its lowering copies the target into x16 after them. */
+static bool mir_emit_incoming_stack_access(anvil_strbuf_t *code,
                                            const char *op,
                                            const char *reg,
-                                           int offset)
+                                           int64_t argument)
 {
-    if (offset < 0) return;
-
+    if (argument < 0 || argument > INT32_MAX - 16)
+        return false;
+    int offset = 16 + (int)argument;
     if (offset <= 4095) {
         anvil_strbuf_appendf(code, "\t%s %s, [x29, #%d]\n", op, reg, offset);
     } else {
@@ -1127,6 +1147,7 @@ static void mir_emit_incoming_stack_access(anvil_strbuf_t *code,
         anvil_strbuf_append(code, "\tadd x16, x29, x16\n");
         anvil_strbuf_appendf(code, "\t%s %s, [x16]\n", op, reg);
     }
+    return true;
 }
 
 static const char *mir_load_op(anvil_mir_reg_class_t reg_class,
@@ -1442,8 +1463,14 @@ static void mir_emit_frame_entry(arm64_mir_emit_t *emit)
     mir_emit_saves(emit, emit->fpr_save_offsets, arm64_dreg_names, 8, 15, true, cfi);
 }
 
-static void mir_emit_epilogue(arm64_mir_emit_t *emit)
+/* The epilogue, leaving through `exit`: a return, or a sibling call's
+ * branch.  Before the frame block (nothing saved) only the exit. */
+static void mir_emit_epilogue(arm64_mir_emit_t *emit, const char *exit)
 {
+    if (emit->wrapped && emit->block < anvil_mir_frame_block(emit->mir)) {
+        anvil_strbuf_append(&emit->code, exit);
+        return;
+    }
     bool cfi = emit->abi->format->cfi && emit->has_frame;
     if (cfi)
         anvil_strbuf_append(&emit->code, "\t.cfi_remember_state\n");
@@ -1465,7 +1492,7 @@ static void mir_emit_epilogue(arm64_mir_emit_t *emit)
         if (cfi)
             anvil_strbuf_append(&emit->code, "\t.cfi_def_cfa_offset 0\n\t.cfi_restore x29\n\t.cfi_restore x30\n");
     }
-    anvil_strbuf_append(&emit->code, "\tret\n");
+    anvil_strbuf_append(&emit->code, exit);
     if (cfi)
         anvil_strbuf_append(&emit->code, "\t.cfi_restore_state\n");
 }
@@ -2710,15 +2737,6 @@ static void mir_emit_indexed_access(arm64_mir_emit_t *emit, size_t instr_index, 
 
 static bool mir_rhs_immediate(arm64_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, int64_t *out);
 
-/* Whether `vreg` occupies general register `phys` (a registerless value,
- * printed as an immediate, holds none whatever the allocator named). */
-static bool mir_holds_gpr(const arm64_mir_emit_t *emit, anvil_mir_vreg_t vreg, int phys)
-{
-    const anvil_regalloc_assignment_t *a = vreg != ANVIL_MIR_NO_VREG ? anvil_mir_get_assignment(emit->mir, vreg) : NULL;
-    const anvil_mir_vreg_info_t *info = a ? anvil_mir_get_vreg_info(emit->mir, vreg) : NULL;
-    return info && !a->spilled && a->phys_reg == phys && info->reg_class == ANVIL_MIR_REG_GPR && !info->registerless;
-}
-
 /* An access at [base] whose register's next use in the block is
  * `add base, base, #k` (k a `multiple` in low..high): the post-indexed
  * form does both; a load's target is not the base.  Returns k and marks
@@ -2729,33 +2747,21 @@ static bool mir_post_index(arm64_mir_emit_t *emit, size_t instr_index, anvil_mir
     const anvil_regalloc_assignment_t *b = anvil_mir_get_assignment(emit->mir, base);
     const anvil_regalloc_assignment_t *v = anvil_mir_get_assignment(emit->mir, value);
     const anvil_mir_vreg_info_t *vi = anvil_mir_get_vreg_info(emit->mir, value);
-    if (!b || !v || !vi || b->spilled || v->spilled || (vi->reg_class == ANVIL_MIR_REG_GPR && v->phys_reg == b->phys_reg))
+    if (!b || !v || !vi || b->spilled || v->spilled || (vi->reg_class == ANVIL_MIR_REG_GPR && v->phys_reg == b->phys_reg) ||
+        !anvil_mir_isel_whole_address(&emit->isel, base))
         return false;
-    for (size_t at = instr_index + 1; at < anvil_mir_num_instrs(emit->mir); at++) {
-        anvil_mir_instr_info_t next;
-        if (!anvil_mir_get_instr_info(emit->mir, at, &next) || next.block != emit->block)
-            return false;
-        bool touches = false;
-        for (size_t u = 0; u < next.num_uses && !touches; u++)
-            touches = mir_holds_gpr(emit, anvil_mir_get_instr_use(emit->mir, at, u), b->phys_reg);
-        bool writes = mir_holds_gpr(emit, next.def, b->phys_reg);
-        if (next.op == ANVIL_MIR_OP_CALL || next.clobbers[ANVIL_MIR_REG_GPR] || next.scratch[ANVIL_MIR_REG_GPR])
-            return false;
-        if (!touches && !writes)
-            continue;
-        /* The first instruction to touch the register: the in-place add. */
-        if (next.op != ANVIL_MIR_OP_ADD || next.num_uses != 2 || !writes || !mir_rhs_immediate(emit, at, &next, disp) || *disp < low || *disp > high ||
-            *disp % multiple)
-            return false;
-        const anvil_regalloc_assignment_t *l = anvil_mir_get_assignment(emit->mir, anvil_mir_get_instr_use(emit->mir, at, 0));
-        if (!l || l->spilled || l->phys_reg != b->phys_reg)
-            return false;
-        if (!emit->skip || emit->skip[at])
-            return false;
-        emit->skip[at] = true;
-        return true;
-    }
-    return false;
+    bool writes;
+    anvil_mir_instr_info_t next;
+    size_t at = anvil_mir_isel_next_gpr_access(emit->mir, instr_index, b->phys_reg, &writes);
+    /* The first instruction to touch the register: the in-place add. */
+    if (at == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, at, &next) || next.op != ANVIL_MIR_OP_ADD || next.num_uses != 2 || !writes ||
+        !mir_rhs_immediate(emit, at, &next, disp) || *disp < low || *disp > high || *disp % multiple)
+        return false;
+    const anvil_regalloc_assignment_t *l = anvil_mir_get_assignment(emit->mir, anvil_mir_get_instr_use(emit->mir, at, 0));
+    if (!l || l->spilled || l->phys_reg != b->phys_reg || !emit->skip || emit->skip[at])
+        return false;
+    emit->skip[at] = true;
+    return true;
 }
 
 /* An in-place `add p, p, #k` (-256..255) whose next reader or writer of
@@ -2770,40 +2776,28 @@ static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvi
     if (!emit->pre_disp || !b || !l || b->spilled || l->spilled || b->phys_reg != l->phys_reg || !bi || bi->reg_class != ANVIL_MIR_REG_GPR ||
         bi->size_bits != 64 || !mir_rhs_immediate(emit, instr_index, info, &disp) || disp < -256 || disp > 255)
         return false;
-    for (size_t at = instr_index + 1; at < anvil_mir_num_instrs(emit->mir); at++) {
-        anvil_mir_instr_info_t next;
-        if (!anvil_mir_get_instr_info(emit->mir, at, &next) || next.block != emit->block || next.op == ANVIL_MIR_OP_CALL ||
-            next.clobbers[ANVIL_MIR_REG_GPR] || next.scratch[ANVIL_MIR_REG_GPR])
+    bool writes;
+    anvil_mir_instr_info_t next;
+    size_t at = anvil_mir_isel_next_gpr_access(emit->mir, instr_index, b->phys_reg, &writes);
+    /* The first to touch it (accesses another base writes back and adds
+     * printed as nothing leave it alone): an access through it alone. */
+    if (at == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, at, &next) || (next.op != ANVIL_MIR_OP_LOAD && next.op != ANVIL_MIR_OP_STORE) ||
+        next.index_scale || (next.has_imm && next.imm) || writes || (emit->skip && emit->skip[at]) || emit->pre_disp[at])
+        return false;
+    anvil_mir_vreg_t accessed = anvil_mir_get_instr_use(emit->mir, at, anvil_mir_op_address_operand(next.op));
+    const anvil_regalloc_assignment_t *p = anvil_mir_get_assignment(emit->mir, accessed);
+    if (!p || p->spilled || p->phys_reg != b->phys_reg || !anvil_mir_isel_whole_address(&emit->isel, accessed))
+        return false;
+    if (next.op == ANVIL_MIR_OP_STORE) {
+        anvil_mir_vreg_t value = anvil_mir_get_instr_use(emit->mir, at, 0);
+        const anvil_regalloc_assignment_t *v = anvil_mir_get_assignment(emit->mir, value);
+        const anvil_mir_vreg_info_t *vi = anvil_mir_get_vreg_info(emit->mir, value);
+        /* The stored register is not the base (writeback over it). */
+        if (!v || !vi || (vi->reg_class == ANVIL_MIR_REG_GPR && v->phys_reg == b->phys_reg))
             return false;
-        bool touches = false;
-        for (size_t u = 0; u < next.num_uses && !touches; u++)
-            touches = mir_holds_gpr(emit, anvil_mir_get_instr_use(emit->mir, at, u), b->phys_reg);
-        bool writes = mir_holds_gpr(emit, next.def, b->phys_reg);
-        /* Accesses another base writes back, adds printed as nothing:
-         * passed over when they leave the register alone. */
-        if (!touches && !writes)
-            continue;
-        /* The first to touch it: an access through it alone. */
-        if ((next.op != ANVIL_MIR_OP_LOAD && next.op != ANVIL_MIR_OP_STORE) || next.index_scale || (next.has_imm && next.imm) || writes ||
-            (emit->skip && emit->skip[at]) || emit->pre_disp[at])
-            return false;
-        size_t pointer = anvil_mir_op_address_operand(next.op);
-        anvil_mir_vreg_t accessed = anvil_mir_get_instr_use(emit->mir, at, pointer);
-        const anvil_regalloc_assignment_t *p = anvil_mir_get_assignment(emit->mir, accessed);
-        if (!p || p->spilled || p->phys_reg != b->phys_reg || !anvil_mir_isel_materialize(&emit->isel, accessed))
-            return false;
-        if (next.op == ANVIL_MIR_OP_STORE) {
-            anvil_mir_vreg_t value = anvil_mir_get_instr_use(emit->mir, at, 0);
-            const anvil_regalloc_assignment_t *v = anvil_mir_get_assignment(emit->mir, value);
-            const anvil_mir_vreg_info_t *vi = anvil_mir_get_vreg_info(emit->mir, value);
-            /* The stored register is not the base (writeback over it). */
-            if (!v || !vi || (vi->reg_class == ANVIL_MIR_REG_GPR && v->phys_reg == b->phys_reg))
-                return false;
-        }
-        emit->pre_disp[at] = (int16_t)disp;
-        return true;
     }
-    return false;
+    emit->pre_disp[at] = (int16_t)disp;
+    return true;
 }
 
 /* The register a store reads `value` from: the zero register for a
@@ -2834,9 +2828,7 @@ static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_
         return false;
     anvil_mir_vreg_t next_base = anvil_mir_get_instr_use(emit->mir, next_index, anvil_mir_op_address_operand(next.op));
     anvil_mir_vreg_t next_value = load ? next.def : anvil_mir_get_instr_use(emit->mir, next_index, 0);
-    const char *low_symbol;
-    int64_t low_offset;
-    if (!anvil_mir_isel_materialize(&emit->isel, next_base) || anvil_mir_isel_low_part(&emit->isel, next_base, &low_symbol, &low_offset))
+    if (!anvil_mir_isel_whole_address(&emit->isel, next_base))
         return false;
     const anvil_regalloc_assignment_t *b = anvil_mir_get_assignment(emit->mir, base), *nb = anvil_mir_get_assignment(emit->mir, next_base);
     const anvil_regalloc_assignment_t *v = anvil_mir_get_assignment(emit->mir, value), *nv = anvil_mir_get_assignment(emit->mir, next_value);
@@ -3007,8 +2999,7 @@ static void mir_emit_store(arm64_mir_emit_t *emit, size_t instr_index)
 static void mir_emit_incoming_stack_arg(arm64_mir_emit_t *emit,
                                         const anvil_mir_instr_info_t *info)
 {
-    if (!emit->has_frame || !info->has_imm || info->imm < 0 ||
-        info->imm > INT32_MAX - 16) {
+    if (!emit->has_frame || !info->has_imm) {
         emit->failed = true;
         return;
     }
@@ -3025,12 +3016,8 @@ static void mir_emit_incoming_stack_arg(arm64_mir_emit_t *emit,
         dst = arm64_xreg_names[def_assignment->phys_reg];
     }
 
-    int frame_offset = 16 + (int)info->imm;
-    mir_emit_incoming_stack_access(
-        &emit->code,
-        mir_load_op(def_info->reg_class, size, def_info->is_signed),
-        dst,
-        frame_offset);
+    if (!mir_emit_incoming_stack_access(&emit->code, mir_load_op(def_info->reg_class, size, def_info->is_signed), dst, info->imm))
+        emit->failed = true;
 }
 
 /* How an extension prints: a copy (one register prints nothing; a sign
@@ -3278,9 +3265,11 @@ static void mir_emit_call_stack_arg(arm64_mir_emit_t *emit,
     if (!value_info || emit->failed) return;
 
     int size = mir_size_bytes(value_info->size_bits);
-    mir_emit_sp_access(&emit->code,
-                       mir_store_op(value_info->reg_class, size),
-                       src, (int)info->imm);
+    /* A sibling call's argument: where the function's own arrived. */
+    if (info->tail && !anvil_mir_isel_stack_arg_in_place(&emit->isel, instr_index))
+        emit->failed |= !mir_emit_incoming_stack_access(&emit->code, mir_store_op(value_info->reg_class, size), src, info->imm);
+    else if (!info->tail)
+        mir_emit_sp_access(&emit->code, mir_store_op(value_info->reg_class, size), src, (int)info->imm);
 }
 
 static void mir_emit_spill_load(arm64_mir_emit_t *emit,
@@ -3338,6 +3327,8 @@ static void mir_emit_ret(arm64_mir_emit_t *emit,
                          size_t instr_index,
                          const anvil_mir_instr_info_t *info)
 {
+    if (anvil_mir_isel_sibling_return(emit->mir, instr_index))
+        return;
     if (info->num_uses > 0) {
         anvil_mir_vreg_t ret = anvil_mir_get_instr_use(emit->mir, instr_index, 0);
         const anvil_mir_vreg_info_t *ret_info = mir_vreg_info_checked(emit, ret);
@@ -3359,14 +3350,32 @@ static void mir_emit_ret(arm64_mir_emit_t *emit,
             }
         }
     }
-    if (emit->failed)
-        return;
-    /* Before the frame block nothing was saved: a plain return. */
-    if (emit->wrapped && emit->block < anvil_mir_frame_block(emit->mir)) {
-        anvil_strbuf_append(&emit->code, "\tret\n");
-        return;
+    if (!emit->failed)
+        mir_emit_epilogue(emit, "\tret\n");
+}
+
+/* A call, or a sibling call: the epilogue, then a branch. */
+static void mir_emit_call(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
+{
+    anvil_strbuf_t text;
+    anvil_strbuf_init(&text);
+    if (info->symbol && info->symbol[0]) {
+        char symbol[512];
+        if (mir_symbol_spelling(emit, info->symbol, symbol, sizeof(symbol)))
+            anvil_strbuf_appendf(&text, "\t%s %s\n", info->tail ? "b" : "bl", symbol);
+    } else {
+        anvil_mir_vreg_t target = info->num_uses ? anvil_mir_get_instr_use(emit->mir, instr_index, 0) : ANVIL_MIR_NO_VREG;
+        const char *target_reg = target != ANVIL_MIR_NO_VREG ? mir_reg_name(emit, target) : NULL;
+        if (target_reg && !emit->failed)
+            anvil_strbuf_appendf(&text, "\t%s %s\n", info->tail ? "br" : "blr", target_reg);
     }
-    mir_emit_epilogue(emit);
+    if (text.failed || !text.len)
+        emit->failed = true;
+    else if (info->tail)
+        mir_emit_epilogue(emit, text.data);
+    else
+        anvil_strbuf_append(&emit->code, text.data);
+    anvil_strbuf_destroy(&text);
 }
 
 static void mir_emit_va_start(arm64_mir_emit_t *emit, const anvil_mir_instr_info_t *instruction)
@@ -3375,6 +3384,60 @@ static void mir_emit_va_start(arm64_mir_emit_t *emit, const anvil_mir_instr_info
     int frame_offset = instruction->frame_slot >= 0 ? emit->frame_slot_offsets[instruction->frame_slot] : 0;
     if (!emit->failed)
         emit->abi->emit_va_start(&emit->code, destination, frame_offset, instruction);
+}
+
+/* A read-modify-write or compare-and-swap in one LSE instruction (ARMv8.1
+ * atomics): SWP, LDADD (a subtraction adds the negated operand), LDCLR (an
+ * AND clears the complement), LDSET, LDEOR and CAS, each with A (acquire)
+ * and L (release) as the order asks.  The previous value lands in the
+ * result's register, never the zero register, whose acquire forms would
+ * not order later loads; a CAS compares and returns in one register, the
+ * result's when it is neither the address nor the desired value, x9
+ * otherwise. */
+static void mir_emit_lse_atomic(arm64_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instruction, bool acquire, bool release)
+{
+    anvil_mir_vreg_t typed = instruction->def;
+    const anvil_mir_vreg_info_t *type = mir_vreg_info_checked(emit, typed);
+    const anvil_regalloc_assignment_t *result = mir_assignment_checked(emit, typed);
+    const char *address = mir_reg_name(emit, anvil_mir_get_instr_use(emit->mir, index, 0));
+    const char *operand = mir_reg_name(emit, anvil_mir_get_instr_use(emit->mir, index, 1));
+    const char *destination = mir_reg_name(emit, typed);
+    if (!type || !result || emit->failed)
+        return;
+    bool wide = type->size_bits == 64;
+    const char *suffix = type->size_bits == 8 ? "b" : (type->size_bits == 16 ? "h" : "");
+    const char *ordering = acquire && release ? "al" : acquire ? "a" : release ? "l" : "";
+    if (instruction->ir_op == ANVIL_OP_ATOMIC_CMPXCHG) {
+        anvil_mir_vreg_t desired_vreg = anvil_mir_get_instr_use(emit->mir, index, 2);
+        const char *desired = mir_reg_name(emit, desired_vreg);
+        const anvil_regalloc_assignment_t *pointer = mir_assignment_checked(emit, anvil_mir_get_instr_use(emit->mir, index, 0));
+        const anvil_regalloc_assignment_t *replacement = mir_assignment_checked(emit, desired_vreg);
+        if (!pointer || !replacement || emit->failed)
+            return;
+        bool in_place = result->phys_reg != pointer->phys_reg && result->phys_reg != replacement->phys_reg;
+        const char *swapped = in_place ? destination : wide ? "x9" : "w9";
+        if (strcmp(swapped, operand) != 0)
+            anvil_strbuf_appendf(&emit->code, "\tmov %s, %s\n", swapped, operand);
+        anvil_strbuf_appendf(&emit->code, "\tcas%s%s %s, %s, [%s]\n", ordering, suffix, swapped, desired, address);
+        if (!in_place)
+            anvil_strbuf_appendf(&emit->code, "\tmov %s, %s\n", destination, swapped);
+        return;
+    }
+    static const char *const operations[] = {
+        [ANVIL_ATOMIC_EXCHANGE] = "swp", [ANVIL_ATOMIC_ADD] = "ldadd", [ANVIL_ATOMIC_SUB] = "ldadd",
+        [ANVIL_ATOMIC_AND] = "ldclr", [ANVIL_ATOMIC_OR] = "ldset", [ANVIL_ATOMIC_XOR] = "ldeor",
+    };
+    anvil_atomic_rmw_t rmw = instruction->atomic.rmw;
+    if ((unsigned)rmw >= sizeof(operations) / sizeof(operations[0])) {
+        emit->failed = true;
+        return;
+    }
+    if (rmw == ANVIL_ATOMIC_SUB || rmw == ANVIL_ATOMIC_AND) {
+        const char *temporary = wide ? "x10" : "w10";
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", rmw == ANVIL_ATOMIC_SUB ? "neg" : "mvn", temporary, operand);
+        operand = temporary;
+    }
+    anvil_strbuf_appendf(&emit->code, "\t%s%s%s %s, %s, [%s]\n", operations[rmw], ordering, suffix, operand, destination, address);
 }
 
 static void mir_emit_atomic(arm64_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instruction)
@@ -3400,56 +3463,67 @@ static void mir_emit_atomic(arm64_mir_emit_t *emit, size_t index, const anvil_mi
     const char *suffix = bits == 8 ? "b" : (bits == 16 ? "h" : "");
     const char *old = bits == 64 ? "x9" : "w9";
     const char *temporary = bits == 64 ? "x10" : "w10";
-    bool acquire = instruction->atomic.order == ANVIL_ORDER_ACQUIRE || instruction->atomic.order == ANVIL_ORDER_ACQ_REL ||
-                   instruction->atomic.order == ANVIL_ORDER_SEQ_CST;
-    bool release = instruction->atomic.order == ANVIL_ORDER_RELEASE || instruction->atomic.order == ANVIL_ORDER_ACQ_REL ||
-                   instruction->atomic.order == ANVIL_ORDER_SEQ_CST;
+    anvil_memory_order_t order = instruction->atomic.order, failure = instruction->atomic.failure_order;
+    bool compare = instruction->ir_op == ANVIL_OP_ATOMIC_CMPXCHG;
+    bool acquire = order == ANVIL_ORDER_ACQUIRE || order == ANVIL_ORDER_ACQ_REL || order == ANVIL_ORDER_SEQ_CST ||
+                   (compare && (failure == ANVIL_ORDER_ACQUIRE || failure == ANVIL_ORDER_SEQ_CST));
+    bool release = order == ANVIL_ORDER_RELEASE || order == ANVIL_ORDER_ACQ_REL || order == ANVIL_ORDER_SEQ_CST;
+    anvil_cpu_features_t features = anvil_mir_func_cpu_features(emit->mir);
 
     if (instruction->ir_op == ANVIL_OP_ATOMIC_LOAD)
     {
-        anvil_strbuf_appendf(&emit->code, "\t%s%s %s, [%s]\n", acquire ? "ldar" : "ldr", suffix, old, address);
+        /* RCpc: an acquire load need not wait for earlier release stores
+         * (ldapr); sequential consistency keeps ldar. */
+        const char *load = !acquire ? "ldr" : order != ANVIL_ORDER_SEQ_CST && (features & ANVIL_FEATURE_ARM64_RCPC) ? "ldapr" : "ldar";
+        const char *destination = mir_reg_name(emit, instruction->def);
+        if (!emit->failed)
+            anvil_strbuf_appendf(&emit->code, "\t%s%s %s, [%s]\n", load, suffix, destination, address);
+        return;
     }
-    else if (instruction->ir_op == ANVIL_OP_ATOMIC_STORE)
+    if (instruction->ir_op == ANVIL_OP_ATOMIC_STORE)
     {
         anvil_strbuf_appendf(&emit->code, "\t%s%s %s, [%s]\n", release ? "stlr" : "str", suffix, operand, address);
         return;
     }
-    else
+    if (features & ANVIL_FEATURE_ARM64_ATOMICS)
     {
-        const char *name = anvil_mir_func_name(emit->mir);
-        bool compare = instruction->ir_op == ANVIL_OP_ATOMIC_CMPXCHG;
-        if (compare)
-        {
-            if (bits < 32)
-                anvil_strbuf_appendf(&emit->code, "\t%s w10, %s\n", bits == 8 ? "uxtb" : "uxth", operand);
-            else
-                anvil_strbuf_appendf(&emit->code, "\tmov %s, %s\n", temporary, operand);
+        mir_emit_lse_atomic(emit, index, instruction, acquire, release);
+        return;
+    }
 
-            operand = mir_reg_name(emit, anvil_mir_get_instr_use(emit->mir, index, 2));
-        }
+    const char *name = anvil_mir_func_name(emit->mir);
+    if (compare)
+    {
+        if (bits < 32)
+            anvil_strbuf_appendf(&emit->code, "\t%s w10, %s\n", bits == 8 ? "uxtb" : "uxth", operand);
+        else
+            anvil_strbuf_appendf(&emit->code, "\tmov %s, %s\n", temporary, operand);
 
-        anvil_strbuf_appendf(&emit->code, "%s%s_atomic_%zu_retry:\n\t%s%s %s, [%s]\n", emit->abi->format->local_label_prefix, name, index, acquire ? "ldaxr" : "ldxr", suffix, old, address);
-        const char *replacement = operand;
-        if (compare)
-        {
-            anvil_strbuf_appendf(&emit->code, "\tcmp %s, %s\n\tb.ne %s%s_atomic_%zu_mismatch\n", old, temporary, emit->abi->format->local_label_prefix, name, index);
-        }
-        else if (instruction->atomic.rmw != ANVIL_ATOMIC_EXCHANGE)
-        {
-            static const char *operations[] = { NULL, "add", "sub", "and", "orr", "eor" };
-            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", operations[instruction->atomic.rmw], temporary, old, operand);
-            replacement = temporary;
-        }
+        operand = mir_reg_name(emit, anvil_mir_get_instr_use(emit->mir, index, 2));
+    }
 
-        /* The status register is distinct from the address and stored value;
-         * retrying the exclusive pair implements strong compare/exchange. */
-        anvil_strbuf_appendf(&emit->code, "\t%s%s w11, %s, [%s]\n\tcbnz w11, %s%s_atomic_%zu_retry\n",
-                             release ? "stlxr" : "stxr", suffix, replacement, address, emit->abi->format->local_label_prefix, name, index);
-        if (compare)
-        {
-            anvil_strbuf_appendf(&emit->code, "\tb %s%s_atomic_%zu_done\n%s%s_atomic_%zu_mismatch:\n\tclrex\n%s%s_atomic_%zu_done:\n", emit->abi->format->local_label_prefix,
-                                 name, index, emit->abi->format->local_label_prefix, name, index, emit->abi->format->local_label_prefix, name, index);
-        }
+    anvil_strbuf_appendf(&emit->code, "%s%s_atomic_%zu_retry:\n\t%s%s %s, [%s]\n", emit->abi->format->local_label_prefix, name, index,
+                         acquire ? "ldaxr" : "ldxr", suffix, old, address);
+    const char *replacement = operand;
+    if (compare)
+    {
+        anvil_strbuf_appendf(&emit->code, "\tcmp %s, %s\n\tb.ne %s%s_atomic_%zu_mismatch\n", old, temporary, emit->abi->format->local_label_prefix, name, index);
+    }
+    else if (instruction->atomic.rmw != ANVIL_ATOMIC_EXCHANGE)
+    {
+        static const char *operations[] = { NULL, "add", "sub", "and", "orr", "eor" };
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", operations[instruction->atomic.rmw], temporary, old, operand);
+        replacement = temporary;
+    }
+
+    /* The status register is distinct from the address and stored value;
+     * retrying the exclusive pair implements strong compare/exchange. */
+    anvil_strbuf_appendf(&emit->code, "\t%s%s w11, %s, [%s]\n\tcbnz w11, %s%s_atomic_%zu_retry\n",
+                         release ? "stlxr" : "stxr", suffix, replacement, address, emit->abi->format->local_label_prefix, name, index);
+    if (compare)
+    {
+        anvil_strbuf_appendf(&emit->code, "\tb %s%s_atomic_%zu_done\n%s%s_atomic_%zu_mismatch:\n\tclrex\n%s%s_atomic_%zu_done:\n", emit->abi->format->local_label_prefix,
+                             name, index, emit->abi->format->local_label_prefix, name, index, emit->abi->format->local_label_prefix, name, index);
     }
 
     const char *destination = mir_reg_name(emit, instruction->def);
@@ -3580,27 +3654,7 @@ static void mir_emit_instr(arm64_mir_emit_t *emit,
             mir_emit_incoming_stack_arg(emit, info);
             break;
         case ANVIL_MIR_OP_CALL:
-            if (info->symbol && info->symbol[0]) {
-                char symbol[512];
-                if (!mir_symbol_spelling(emit, info->symbol, symbol, sizeof(symbol))) {
-                    emit->failed = true;
-                    break;
-                }
-                anvil_strbuf_appendf(&emit->code, "\tbl %s\n", symbol);
-                break;
-            }
-            if (info->num_uses == 0) {
-                emit->failed = true;
-                break;
-            }
-            anvil_mir_vreg_t target =
-                anvil_mir_get_instr_use(emit->mir, instr_index, 0);
-            if (target == ANVIL_MIR_NO_VREG) {
-                emit->failed = true;
-                break;
-            }
-            anvil_strbuf_appendf(&emit->code, "\tblr %s\n",
-                                 mir_reg_name(emit, target));
+            mir_emit_call(emit, instr_index, info);
             break;
         case ANVIL_MIR_OP_CALL_STACK_ARG:
             mir_emit_call_stack_arg(emit, instr_index, info);

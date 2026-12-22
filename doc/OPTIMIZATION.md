@@ -42,8 +42,8 @@ level is a strict superset of the one below it.
 |-------|----------|-----------------------------|
 | O0 | `ANVIL_OPT_NONE` | None (default) |
 | Og | `ANVIL_OPT_DEBUG` | copy_prop, store_load_prop |
-| O1 | `ANVIL_OPT_BASIC` | Og + const_fold, dce |
-| O2 | `ANVIL_OPT_STANDARD` | O1 + simplify_cfg, strength_reduce, dead_store, load_elim, cse, switch-table, inline (small bodies, internal or external and not preemptible, and internal single call sites), licm, closed-form, loop-vectorize; unrolling |
+| O1 | `ANVIL_OPT_BASIC` | Og + const_fold, dce; code generation makes sibling calls |
+| O2 | `ANVIL_OPT_STANDARD` | O1 + simplify_cfg, strength_reduce, dead_store, load_elim, cse, switch-table, tail recursion, inline (small bodies, internal or external and not preemptible, and internal single call sites), licm, closed-form, loop-vectorize; unrolling |
 | O3 | `ANVIL_OPT_AGGRESSIVE` | O2 + larger inlining budgets, vectorize (SLP) |
 
 The two vectorizers create vector operations only where the backend's
@@ -708,6 +708,42 @@ then removes the forwarding blocks with their PHI entries. Other switches
 lower as sorted runs and a balanced tree of compares (see
 [BACKENDS.md](BACKENDS.md)).
 
+### Tail Recursion (`ANVIL_PASS_TAIL_RECURSION`) - O2
+
+`src/opt/tail_recursion.c`. Returns of `f(args)` or `x + f(args)` of the
+function itself (a wrapping integer add, `x` computed before the call;
+directly or through the return block's PHI; also `f(args); ret void`) become
+jumps to a header after the entry whose PHIs take the parameters and an
+accumulator from zero; the other returns add the accumulator. Only a function
+whose frame a call in return position may reuse is rewritten
+(`anvil_func_frame_reusable`: tail calls enabled, defined, not variadic, no
+parameter attributes such as by-value aggregates, no alloca or `va_start`).
+
+### Sibling Calls (code generation) - O1
+
+A call to another function whose result the function returns unchanged (or a
+call followed by `ret void`), in a function whose frame may be reused (as for
+tail recursion above), becomes a jump after the epilogue where the ABI has
+sibling calls (`anvil_backend_ops_t.sibling_calls`) and the call's
+convention allows it. Codegen preparation first gives a block that ends in such a call
+and a branch to a block of PHIs and a return its own return
+(`return_after_calls`; the merge block goes once nothing branches to it).
+It moves the return only for a call passing plain arguments
+(`anvil_call_args_plain`, the rule the lowering applies too); a call the
+target's convention then refuses (on 64-bit PowerPC a callee outside the
+module, on i386 one popping other bytes, stack arguments that do not fit)
+keeps its call and gets an epilogue of its own instead of a branch to the
+shared one.
+The shared lowering (`anvil_ir_sibling_exit`,
+`anvil_ir_sibling_args_fit`, `anvil_ir_finish_sibling_call` in
+`src/backend/common/ir_lower.c`) finds the shape, each backend's call lowering
+checks its convention (see [BACKENDS.md](BACKENDS.md), "Sibling Calls"). The
+call must pass no by-value or result-pointer aggregate, and its stack
+arguments must fit the area the function's own caller provided. O0 and Og keep
+every call. `anvil_func_set_tail_calls(func, false)` keeps the function's
+calls and frames: no sibling calls, no tail recursion, and the inliner does
+not copy such a function into one that makes them.
+
 ### SLP Vectorization (`ANVIL_PASS_VECTORIZE`) - O3
 
 `src/opt/vectorize.c`. In one block, as many stores of one element type as a
@@ -1103,9 +1139,3 @@ The pass manager is **not** thread-safe. Each thread should have its own context
 | `src/opt/known_bits.c` | Known bits |
 | `src/opt/sroa.c` | Scalar replacement of aggregates |
 | `src/opt/codegen_prepare.c` | Codegen preparation and the marks the backends read |
-
-## Not Implemented
-
-- **Tail calls to other functions** (sibling calls): a recursive tail call
-  becomes a loop (`ANVIL_PASS_TAIL_RECURSION`), but a call in tail position to
-  another function keeps its call and return.

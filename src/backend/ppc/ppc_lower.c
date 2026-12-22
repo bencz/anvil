@@ -247,6 +247,17 @@ static bool lower_params(ppc_mir_lower_t *lower)
     }
 
     lower->named_args = state;
+    /* The area the caller gave: all the parameters' words once one lies in
+     * memory.  ELFv1 callers owe a parameter save area to every call, but
+     * this back end gives one only to variadic calls and calls with stack
+     * arguments, and a callee in the module writes it only as a variadic
+     * function: no area is counted on. */
+    bool in_memory = false;
+    for (size_t index = 0; index < anvil_mir_num_instrs(lower->base.mir); index++) {
+        anvil_mir_instr_info_t info;
+        in_memory |= anvil_mir_get_instr_info(lower->base.mir, index, &info) && info.op == ANVIL_MIR_OP_INCOMING_STACK_ARG;
+    }
+    lower->base.incoming_stack_bytes = in_memory ? state.stack : 0;
     return true;
 }
 
@@ -410,7 +421,7 @@ static bool lower_call(ppc_mir_lower_t *lower, anvil_instr_t *instr)
         return false;
 
     anvil_value_t *callee = instr->operands[0];
-    anvil_type_t *fn_type = anvil_ir_call_type(callee);
+    anvil_type_t *fn_type = anvil_sem_callee_func_type(callee);
     if (!fn_type)
         return false;
 
@@ -426,6 +437,8 @@ static bool lower_call(ppc_mir_lower_t *lower, anvil_instr_t *instr)
     size_t num_args = instr->num_operands - 1;
     ppc_call_args_t args = {{0}, direct_call ? 0 : 1, false};   /* [0]: target */
     ppc_arg_state_t state = {0, 0, 0};
+    const anvil_instr_t *sibling_exit = anvil_ir_sibling_exit(&lower->base, instr);
+    size_t first_instr = anvil_mir_num_instrs(lower->base.mir);
     bool sret_in_regs = false;
     ppc_agg_plan_t sret_plan;
     anvil_mir_vreg_t sret_object = ANVIL_MIR_NO_VREG;
@@ -527,7 +540,19 @@ static bool lower_call(ppc_mir_lower_t *lower, anvil_instr_t *instr)
         args.uses[0] = target_fixed;
     }
 
-    bool wide_result = instr->result && ppc_needs_i64_pair(lower, instr->result->type);
+    /* A sibling call: the callee's stack arguments go where this
+     * function's own arrived (and a variadic callee may write its save
+     * area there), the TOC stays valid (on ABIs with one, a function this
+     * module defines), and the branch needs no LR (no GOT address computed
+     * after the epilogue); the printer loads an indirect target into CTR
+     * before the epilogue. */
+    const ppc_abi_ops_t *abi = desc->abi_ops;
+    anvil_ctx_t *ctx = lower->base.func->owner_ctx;
+    int64_t reserved = variadic ? abi->variadic_save_area : 0;
+    bool reachable = direct_call ? (abi->sibling_shares_toc ? anvil_symbol_binds_locally(ctx, callee) : !anvil_symbol_uses_got(ctx, callee))
+                                 : !abi->sibling_shares_toc;
+    bool sibling = sibling_exit && reachable && anvil_ir_sibling_args_fit(&lower->base, first_instr, reserved);
+    bool wide_result = !sibling && instr->result && ppc_needs_i64_pair(lower, instr->result->type);
     anvil_mir_vreg_t call_def = ANVIL_MIR_NO_VREG;
     if (sret_in_regs) {
         const anvil_agg_part_t *p = &sret_plan.parts[0];
@@ -538,7 +563,7 @@ static bool lower_call(ppc_mir_lower_t *lower, anvil_instr_t *instr)
         call_def = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, 32, instr->result->type->kind != ANVIL_TYPE_U64);
         if (call_def == ANVIL_MIR_NO_VREG || !anvil_mir_set_fixed_reg(lower->base.mir, call_def, desc->gpr_return_reg))
             return false;
-    } else if (instr->result && !ppc_type_is_void(instr->result->type)) {
+    } else if (!sibling && instr->result && !ppc_type_is_void(instr->result->type)) {
         call_def = ppc_add_vreg_for_type(lower, instr->result->type);
         if (call_def == ANVIL_MIR_NO_VREG ||
             !anvil_mir_set_fixed_reg(lower->base.mir, call_def, ppc_type_is_fp(instr->result->type) ? desc->fpr_return_reg : desc->gpr_return_reg))
@@ -556,6 +581,8 @@ static bool lower_call(ppc_mir_lower_t *lower, anvil_instr_t *instr)
     if (!anvil_mir_add_call(lower->base.mir, call_def, args.uses, args.num_uses, symbol, instr->call_cc, variadic, args.fp_in_regs ? 1 : 0) ||
         (symbol && !anvil_ir_mark_symbol(&lower->base, callee)))
         return false;
+    if (sibling)
+        return anvil_ir_finish_sibling_call(&lower->base, sibling_exit, first_instr, false, 0);
 
     if (sret_in_regs) {
         anvil_mir_vreg_t results[8] = {call_def};

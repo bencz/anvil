@@ -265,7 +265,7 @@ the one below it:
 |-------|----------|--------|
 | O0 | `ANVIL_OPT_NONE` | none (default) |
 | Og | `ANVIL_OPT_DEBUG` | copy propagation, store-load propagation |
-| O1 | `ANVIL_OPT_BASIC` | Og + mem2reg, constant folding, DCE; codegen preparation |
+| O1 | `ANVIL_OPT_BASIC` | Og + mem2reg, constant folding, DCE; codegen preparation; sibling calls |
 | O2 | `ANVIL_OPT_STANDARD` | O1 + SROA, SCCP, known bits, GVN, CSE, strength reduction, dead stores, load elimination, CFG simplification, switch tables, LICM with scalar promotion, closed forms of counting loops, tail recursion, inlining (small bodies, single call sites), complete unrolling, loop strength reduction, runtime unrolling, loop tables, loop vectorization |
 | O3 | `ANVIL_OPT_AGGRESSIVE` | O2 + larger inlining budgets, SLP vectorization |
 
@@ -294,8 +294,13 @@ Highlights (details in [doc/OPTIMIZATION.md](doc/OPTIMIZATION.md)):
   `-fno-fp-vectorize`) keeps them scalar. Reductions also need
   `anvil_func_set_fp_reassociation`.
 * **Codegen preparation (O1+)**: late loop strength rounds, address sinking,
-  loads whose sign no reader observes, local calling conventions, and removal
-  of internal functions nothing alive refers to.
+  loads whose sign no reader observes, local calling conventions, returns
+  moved into the blocks of calls in return position, and removal of internal
+  functions nothing alive refers to.
+* **Sibling calls (O1+)**: a call whose result the function returns becomes
+  a jump after the epilogue on x86, ARM64 and PowerPC where the calling
+  convention allows it; `anvil_func_set_tail_calls(func, false)` keeps a
+  function's frames (MCC does for callers of `setjmp`).
 
 Custom passes, per-pass enabling, statistics and a pass observer are
 available through `anvil_opt.h`:

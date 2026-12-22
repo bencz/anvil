@@ -721,23 +721,31 @@ anvil_reloc_model_t anvil_ctx_get_reloc_model(anvil_ctx_t *ctx)
     return ops && ops->default_reloc_model ? ops->default_reloc_model(ctx->backend) : ANVIL_RELOC_STATIC;
 }
 
+/* The linkage of `symbol` (a global or function, or an address of one) and
+ * whether the module defines it; false for anything else. */
+static bool symbol_linkage(const anvil_value_t *symbol, anvil_linkage_t *linkage, bool *defined)
+{
+    if (symbol && symbol->kind == ANVIL_VAL_CONST_SYMBOL_ADDR)
+        symbol = symbol->data.reloc.symbol;
+    if (symbol && symbol->kind == ANVIL_VAL_GLOBAL) {
+        *linkage = symbol->data.global.linkage;
+        *defined = !symbol->data.global.is_declaration;
+        return true;
+    }
+    if (symbol && symbol->kind == ANVIL_VAL_FUNC && symbol->data.func) {
+        *linkage = symbol->data.func->linkage;
+        *defined = !symbol->data.func->is_declaration;
+        return true;
+    }
+    return false;
+}
+
 bool anvil_symbol_uses_got(anvil_ctx_t *ctx, const anvil_value_t *symbol)
 {
-    if (!ctx || !symbol)
-        return false;
-    if (symbol->kind == ANVIL_VAL_CONST_SYMBOL_ADDR)
-        return anvil_symbol_uses_got(ctx, symbol->data.reloc.symbol);
     anvil_linkage_t linkage;
     bool defined;
-    if (symbol->kind == ANVIL_VAL_GLOBAL) {
-        linkage = symbol->data.global.linkage;
-        defined = !symbol->data.global.is_declaration;
-    } else if (symbol->kind == ANVIL_VAL_FUNC && symbol->data.func) {
-        linkage = symbol->data.func->linkage;
-        defined = !symbol->data.func->is_declaration;
-    } else {
+    if (!ctx || !symbol_linkage(symbol, &linkage, &defined))
         return false;
-    }
     if (linkage == ANVIL_LINK_INTERNAL)
         return false;
     switch (anvil_ctx_get_reloc_model(ctx)) {
@@ -748,6 +756,14 @@ bool anvil_symbol_uses_got(anvil_ctx_t *ctx, const anvil_value_t *symbol)
     default:
         return false;
     }
+}
+
+bool anvil_symbol_binds_locally(anvil_ctx_t *ctx, const anvil_value_t *symbol)
+{
+    anvil_linkage_t linkage;
+    bool defined;
+    return symbol_linkage(symbol, &linkage, &defined) && defined && (linkage == ANVIL_LINK_INTERNAL || linkage == ANVIL_LINK_EXTERNAL) &&
+           !anvil_symbol_uses_got(ctx, symbol);
 }
 
 /* Why `format` is not usable on the selected architecture with `features`,

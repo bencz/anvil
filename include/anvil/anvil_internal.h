@@ -340,6 +340,8 @@ struct anvil_func {
     bool fp_vectorization;
     bool fp_reassociation;
     bool fp_contraction;
+    /* anvil_func_set_tail_calls */
+    bool tail_calls;
     struct anvil_cfg *cfg_cache;
 
     /* Open-addressing table of the names of every block created for this
@@ -721,6 +723,12 @@ anvil_decimal_routine_t anvil_decimal_routine_of(const char *name);
  * in a position-independent executable every symbol it does not define (or
  * defines weakly). Globals and functions only; local labels never. */
 bool anvil_symbol_uses_got(anvil_ctx_t *ctx, const anvil_value_t *symbol);
+/* Whether the module being compiled defines `symbol` (a global or function)
+ * and the program uses that definition: internal or external, not weak or
+ * common (another object may replace those at link time), and not
+ * preemptible under the context's relocation model (anvil_symbol_uses_got),
+ * so it lands in the same linked module as the code referring to it. */
+bool anvil_symbol_binds_locally(anvil_ctx_t *ctx, const anvil_value_t *symbol);
 void anvil_strbuf_append_char(anvil_strbuf_t *sb, char c);
 char *anvil_strbuf_detach(anvil_strbuf_t *sb, size_t *len);
 
@@ -759,6 +767,9 @@ bool anvil_instr_no_wrap_valid(const anvil_instr_t *instr);
 /* Attribute of a call's argument `index`: the callee type's for declared
  * parameters, the call site's for unnamed (variadic) arguments. */
 anvil_param_attr_t anvil_call_arg_attr(const anvil_instr_t *call, const anvil_type_t *fn_type, size_t index);
+/* Whether every argument of `call` is a plain value (no aggregate by value,
+ * no result pointer): what a call reusing the caller's frame passes. */
+bool anvil_call_args_plain(const anvil_instr_t *call);
 void anvil_ir_free_all(anvil_ctx_t *ctx);
 void anvil_func_free_all(anvil_ctx_t *ctx);
 
@@ -821,6 +832,16 @@ bool anvil_module_unlink_func(anvil_module_t *mod, anvil_func_t *func);
 /* Takes `block` out of `func`'s block list (the context still owns it).
  * Callers first drop the PHI entries naming it. */
 void anvil_func_unlink_block(anvil_func_t *func, anvil_block_t *block);
+/* Whether a call in return position may reuse the frame of `func`: tail calls
+ * are enabled for it (anvil_func_set_tail_calls), it is defined and not
+ * variadic, takes no by-value or result-pointer parameters (they may lie in
+ * the frame's argument area) and has no stack object or va_start a callee
+ * could still reach. */
+bool anvil_func_frame_reusable(const anvil_func_t *func);
+/* Whether code generation makes sibling calls in `func`: from
+ * ANVIL_OPT_BASIC, under an ABI that has them (anvil_backend_ops_t
+ * sibling_calls), where its frame is reusable. */
+bool anvil_func_makes_sibling_calls(const anvil_func_t *func);
 bool anvil_cc_resolve(const anvil_ctx_t *ctx, anvil_cc_t requested,
                       anvil_cc_t *effective);
 typedef enum {

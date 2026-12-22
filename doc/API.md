@@ -745,10 +745,10 @@ extension, which the assembler must be told (`.arch_extension NAME` after
 `.arch armv8-a`) before it takes the extension's instructions. A row whose
 instructions the printer emits is marked `printed` in the feature table
 (`src/core/cpu_table.c`), and the module header announces each such
-extension the CPU has. No row is printed today: the printer emits the
-Armv8.0 base and NEON, so every model's header is `.arch armv8-a` alone;
-the step that first prints an extension's instructions (LSE atomics, the
-V13 CRC and crypto forms) marks its row.
+extension the CPU has. The printed rows are `lse` and `rcpc` (the atomics
+of doc/BACKENDS.md, "Atomics"); the rest of what the printer emits is the
+Armv8.0 base and NEON, and the step that first prints another extension's
+instructions (the V13 CRC and crypto forms) marks its row.
 
 | Feature | Name | Needs | `.arch_extension` | Read by |
 |---|---|---|---|---|
@@ -758,9 +758,9 @@ V13 CRC and crypto forms) marks its row.
 | `ANVIL_FEATURE_ARM64_SHA256` | `sha2` | sha1 | `sha2` | planned (V13) |
 | `ANVIL_FEATURE_ARM64_SHA3` | `sha3` | sha2 | `sha3` | planned (V13; EOR3/BCAX are three-input logic) |
 | `ANVIL_FEATURE_ARM64_SM4` | `sm4` | simd | `sm4` | planned (V13) |
-| `ANVIL_FEATURE_ARM64_ATOMICS` | `lse` | | `lse` | planned (LSE atomics) |
+| `ANVIL_FEATURE_ARM64_ATOMICS` | `lse` | | `lse` | atomics: `ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`, `cas` (`arm64_mir.c`) |
 | `ANVIL_FEATURE_ARM64_LSE2` | `lse2` | | - | planned: 16-byte atomic LDP/STP |
-| `ANVIL_FEATURE_ARM64_RCPC` | `rcpc` | | `rcpc` | planned (`ldapr` acquire loads) |
+| `ANVIL_FEATURE_ARM64_RCPC` | `rcpc` | | `rcpc` | acquire loads as `ldapr` (`arm64_mir.c`) |
 | `ANVIL_FEATURE_ARM64_RCPC2`, `_RCPC3` | `rcpc2`, `rcpc3` | rcpc, rcpc2 | -, `rcpc3` | planned: acquire/release with offsets |
 | `ANVIL_FEATURE_ARM64_RDM` | `rdm` | simd | `rdma` | planned (V10 rounding multiply-accumulate) |
 | `ANVIL_FEATURE_ARM64_FP16` | `fp16` | | `fp16` | planned (half-precision lanes) |
@@ -1137,6 +1137,25 @@ objects its arguments point into, and a call of it passes a store or load
 elsewhere. A routine that reads or writes globals, `errno` or tables of its
 own must not set it. Returns `ANVIL_ERR_INVALID_ARG` for a function not in
 a module.
+
+### anvil_func_set_tail_calls
+
+```c
+void anvil_func_set_tail_calls(anvil_func_t *func, bool enabled);
+```
+
+Permits tail calls in `func` (enabled by default). From `ANVIL_OPT_BASIC` a
+call whose result the function returns unchanged may release the frame first
+and jump to the callee (a sibling call, where the ABI and the call's convention
+allow it: see [BACKENDS.md](BACKENDS.md)); from `ANVIL_OPT_STANDARD` a
+self-recursive call in return position becomes a loop. Disable it for a
+function whose frame must stay while its calls run: one calling a routine
+that returns twice into it, or whose frames a debugger or a run-time walks.
+A function with tail calls disabled is not inlined into one that has them.
+
+**Parameters:**
+- `func`: Function
+- `enabled`: Whether calls may reuse the frame
 
 ## Block API
 

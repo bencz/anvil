@@ -101,7 +101,9 @@ static inline int x86_fp_size(x86_mir_emit_t *emit, anvil_mir_vreg_t vreg)
     return info ? x86_size_bytes(info->size_bits) : 0;
 }
 
-/* reg = the GOT address (position-independent ELF code). */
-void x86_emit_got_pointer(x86_mir_emit_t *emit, const char *reg);
+/* reg = the GOT address (position-independent ELF code), into `out`;
+ * `cfa_on_stack`: the CFA is ESP plus an offset (no frame pointer, or after
+ * an epilogue), which the call and pop move. */
+void x86_emit_got_pointer(x86_mir_emit_t *emit, anvil_strbuf_t *out, const char *reg, bool cfa_on_stack);
 
 #endif

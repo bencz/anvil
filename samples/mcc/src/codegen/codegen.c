@@ -531,6 +531,20 @@ bool codegen_call_returns(mcc_codegen_t *cg, mcc_ast_node_t *callee)
     return routine < 0 || library_routines[routine].returns;
 }
 
+bool codegen_call_returns_twice(mcc_ast_node_t *callee)
+{
+    /* The C library's functions that return a second time into their
+     * caller's frame (as GCC and clang recognize them by name). */
+    static const char *const names[] = {"setjmp", "_setjmp", "__setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext"};
+    const mcc_symbol_t *sym = callee && callee->kind == AST_IDENT_EXPR ? callee->data.ident_expr.symbol : NULL;
+    if (!sym || sym->kind != SYM_FUNC || sym->is_defined || !sym->name)
+        return false;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (strcmp(sym->name, names[i]) == 0)
+            return true;
+    return false;
+}
+
 anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym)
 {
     /* Check if already declared */

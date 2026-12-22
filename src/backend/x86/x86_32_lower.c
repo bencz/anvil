@@ -19,8 +19,6 @@ typedef struct {
     /* Bytes RET drops from the stack (callee-cleanup conventions and
      * popped hidden result pointers). */
     int64_t ret_pop;
-    /* Stack bytes of the named parameters (va_start). */
-    int64_t named_stack_bytes;
     /* SRET result: in registers (RET loads it from sret_object) or written
      * through the hidden pointer, which RET returns in EAX. */
     bool sret_in_regs;
@@ -176,7 +174,7 @@ static bool lower_params(x86_mir_lower_t *lower)
     }
 
     lower->ret_pop = x86_callee_pop_bytes(desc, lower->plat, stack_offset, hidden_result_pointer);
-    lower->named_stack_bytes = stack_offset;
+    lower->base.incoming_stack_bytes = stack_offset;
     return true;
 }
 
@@ -294,7 +292,7 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
         return false;
 
     anvil_value_t *callee = instr->operands[0];
-    anvil_type_t *fn_type = anvil_ir_call_type(callee);
+    anvil_type_t *fn_type = anvil_sem_callee_func_type(callee);
     if (!fn_type)
         return false;
 
@@ -321,6 +319,8 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
     size_t num_call_uses = 0;
     int64_t stack_offset = 0;
     bool ok = true;
+    const anvil_instr_t *sibling_exit = anvil_ir_sibling_exit(&lower->base, instr);
+    size_t first_instr = anvil_mir_num_instrs(lower->base.mir);
     /* Where each register argument sits among the call's uses. */
     enum { X86_MAX_REG_ARGS = 4 };
     size_t reg_arg_at[X86_MAX_REG_ARGS];
@@ -432,6 +432,16 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
     bool result_is_pair = instr->result && x86_needs_pair(instr->result->type);
     bool result_is_fp = instr->result && x86_type_is_float(instr->result->type);
     bool result_is_int = instr->result && !x86_type_is_void(instr->result->type) && !result_is_pair && !result_is_fp;
+    /* A sibling call: the callee drops what this function would from the
+     * caller's stack, its stack arguments go where this function's own
+     * arrived, and an x87 result is returned, never left on the x87 stack;
+     * the printer moves an indirect target into EAX, which the epilogue
+     * keeps. */
+    int64_t callee_pop = x86_callee_pop_bytes(desc, plat, stack_offset, hidden_result_pointer);
+    bool sibling = sibling_exit && callee_pop == lower->ret_pop && (!result_is_fp || x86_type_is_float(lower->base.func->type->data.func.ret)) &&
+                   anvil_ir_sibling_args_fit(&lower->base, first_instr, 0);
+    if (sibling)
+        result_is_pair = result_is_fp = result_is_int = false;
 
     anvil_mir_vreg_t call_def = ANVIL_MIR_NO_VREG;
     if (sret_in_regs && !sret_plan.parts[0].fp) {
@@ -452,7 +462,6 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
 
     /* The immediate records the bytes the callee drops from the stack, so
      * the caller can restore its outgoing argument area. */
-    int64_t callee_pop = x86_callee_pop_bytes(desc, plat, stack_offset, hidden_result_pointer);
     char decorated[512];
     if (symbol && x86_decorated_symbol(plat, desc, fn_type, symbol, decorated, sizeof(decorated)))
         symbol = decorated;
@@ -461,6 +470,8 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
     free(call_uses);
     if (!emit_ok)
         return false;
+    if (sibling)
+        return anvil_ir_finish_sibling_call(&lower->base, sibling_exit, first_instr, lower->ret_pop > 0, lower->ret_pop);
 
     if (sret_in_regs) {
         anvil_mir_vreg_t parts[2] = {call_def, ANVIL_MIR_NO_VREG};
@@ -555,7 +566,7 @@ static bool target_instr(anvil_ir_lower_t *base, anvil_instr_t *instr)
         /* The first unnamed argument follows the named stack arguments. */
         anvil_mir_vreg_t def = instr->result ? x86_add_vreg_for_type(lower, instr->result->type) : ANVIL_MIR_NO_VREG;
         return def != ANVIL_MIR_NO_VREG && lower->base.func->type->data.func.variadic &&
-               anvil_mir_add_instr_imm(lower->base.mir, ANVIL_MIR_OP_VA_START, def, lower->named_stack_bytes) &&
+               anvil_mir_add_instr_imm(lower->base.mir, ANVIL_MIR_OP_VA_START, def, lower->base.incoming_stack_bytes) &&
                anvil_lower_vreg_put(&lower->base.values, instr->result, def);
     }
     case ANVIL_OP_CALL:

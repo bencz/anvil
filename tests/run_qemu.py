@@ -1,32 +1,61 @@
 #!/usr/bin/env python3
-"""Execute AArch64 atomics and scalar variadic C ABI interoperability under QEMU.
+"""Execute MCC-built code for a Linux target under QEMU user mode: atomics (where
+the target has a runtime variant), scalar variadic C ABI interoperability with
+Clang, and with --corpus the MCC execution corpus compared with Clang's build.
 
-Requires a host ANVIL archive/MCC, Clang with LLD, a Linux AArch64 sysroot and
-qemu-aarch64. Tools may live in the workspace; no binfmt registration is needed.
+Requires a host ANVIL archive/MCC, Clang, a linker for the target (LLD, or the
+GNU linker where LLD lacks the ABI), the target's Linux sysroot and its QEMU.
+Tools may live in the workspace; no binfmt registration is needed.
 """
 import argparse
 import json
 import shlex
+import shutil
 from pathlib import Path
 import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# MCC's -arch, Clang's target and ABI flags, the dynamic loader, the linker
+# (LLD links no PowerPC64 ELFv1), QEMU and the atomics runtime's variants.
+TARGETS = {
+    "arm64": dict(mcc="arm64", target="aarch64-linux-gnu", flags=[], loader="/lib/ld-linux-aarch64.so.1", linker="lld",
+                  qemu="qemu-aarch64-static", atomics=("arm64", "arm64-lse")),
+    "ppc32": dict(mcc="ppc32", target="powerpc-linux-gnu", flags=[], loader="/lib/ld.so.1", linker="lld", qemu="qemu-ppc-static",
+                  atomics=()),
+    "ppc64": dict(mcc="ppc64", target="powerpc64-linux-gnu", flags=["-mabi=elfv1"], loader="/lib64/ld64.so.1",
+                  linker="powerpc64-linux-gnu-ld", qemu="qemu-ppc64-static", atomics=()),
+    "ppc64le": dict(mcc="ppc64le", target="powerpc64le-linux-gnu", flags=[], loader="/lib64/ld64.so.2", linker="lld",
+                    qemu="qemu-ppc64le-static", atomics=()),
+}
+
+# Corpus programs whose Clang build for the target is wrong, with the reason:
+# their output (the same on every target) is compared with Clang's host build.
+HOST_REFERENCE = {
+    ("ppc32", "variadic_aggregates_c99"): "Clang's va_arg of an aggregate over 8 bytes from the overflow area faults (clang 23.1.8)",
+}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", default="arm64", choices=sorted(TARGETS))
+    parser.add_argument("--target", default="", help="Clang's --target (default: the architecture's Linux triple)")
+    parser.add_argument("--linker", default="", help="Clang's linker: lld or a linker's path (default: per architecture)")
     parser.add_argument("--cc", default="clang")
     parser.add_argument("--host-cc", default="cc")
     parser.add_argument("--lib", type=Path, required=True)
     parser.add_argument("--mcc", type=Path, required=True)
     parser.add_argument("--sysroot", type=Path, required=True)
-    parser.add_argument("--qemu", type=Path, required=True)
-    parser.add_argument("--out", type=Path, default=ROOT / "build/cross/arm64")
+    parser.add_argument("--qemu", type=Path, default=None, help="QEMU user-mode binary (default: the architecture's on the path)")
+    parser.add_argument("--out", type=Path, default=None, help="Logs and binaries (default: build/cross/<arch>)")
     parser.add_argument("--corpus", action="store_true", help="Also compare the complete MCC execution corpus against Clang under QEMU")
     parser.add_argument("--mcc-flags", default="", help="Extra MCC flags, e.g. -mcpu=neoverse-v2")
     parser.add_argument("--qemu-cpu", default="", help="QEMU's CPU, e.g. max,sve-default-vector-length=16")
     args = parser.parse_args()
+    target = TARGETS[args.arch]
+    args.qemu = args.qemu or Path(shutil.which(target["qemu"]) or target["qemu"])
+    args.out = args.out or ROOT / "build/cross" / args.arch
     for name in ("lib", "mcc", "sysroot", "qemu", "out"):
         setattr(args, name, getattr(args, name).resolve())
     args.out.mkdir(parents=True, exist_ok=True)
@@ -50,29 +79,34 @@ def main():
         print(name, stage, code, flush=True)
         return code == 0
 
-    compiler = [args.cc, "--target=aarch64-linux-gnu", "--sysroot=" + str(args.sysroot)]
+    compiler = [args.cc, "--target=" + (args.target or target["target"]), *target["flags"], "--sysroot=" + str(args.sysroot)]
+    linker = args.linker or target["linker"]
     runtime = args.sysroot / "lib"
+    # The C compiler's support routines (64-bit conversions on 32-bit
+    # targets): GCC's from the cross packages beside the sysroot.
+    support = sorted(args.sysroot.parent.glob("lib/gcc-cross/" + target["target"] + "/*/libgcc.a"))
 
     def link(name, objects, binary):
         # Explicit CRT objects also support extracted Debian cross sysroots,
         # whose libc linker script refers to the original installation paths.
-        command = compiler + ["-fuse-ld=lld", "-nostdlib", "-no-pie", "-Wl,-dynamic-linker,/lib/ld-linux-aarch64.so.1",
+        command = compiler + ["-fuse-ld=lld" if linker == "lld" else "--ld-path=" + linker, "-nostdlib", "-no-pie",
+                              "-Wl,-dynamic-linker," + target["loader"],
                               runtime / "crt1.o", runtime / "crti.o", *objects, runtime / "libm.so.6", runtime / "libc.so.6",
-                              runtime / "libc_nonshared.a", runtime / "crtn.o", "-o", binary]
+                              runtime / "libc_nonshared.a", *support[-1:], runtime / "crtn.o", "-o", binary]
         return run(name, "link", command)
 
     def execute(name, binary):
         return run(name, "execute", qemu + [binary])
 
     generator = args.out / "atomic_codegen"
-    if run("atomic_generator", "build", [args.host_cc, "-Iinclude", "tests/atomic_runtime_codegen.c", args.lib, "-o", generator]):
-        for opt in ("0", "3"):
-            name = "atomics_O" + opt
+    if target["atomics"] and run("atomic_generator", "build", [args.host_cc, "-Iinclude", "tests/atomic_runtime_codegen.c", args.lib, "-o", generator]):
+        for variant, opt in ((variant, opt) for variant in target["atomics"] for opt in ("0", "3")):
+            name = "atomics_" + variant + "_O" + opt
             folder = args.out / name
             folder.mkdir(exist_ok=True)
             assembly = folder / "generated.s"
             binary = folder / "runtime"
-            if not run(name, "codegen", [generator, assembly, folder / "atomic_cases.h", "arm64", opt]):
+            if not run(name, "codegen", [generator, assembly, folder / "atomic_cases.h", variant, opt]):
                 continue
             objects = ["-I" + str(folder), "tests/atomic_runtime_shim.c", "tests/platform/posix/threads.c", assembly]
             if link(name, objects, binary):
@@ -93,7 +127,7 @@ def main():
             source = sources / ("scalar_variadic_" + role + ".c")
             assembly = args.out / (name + ".s")
             generated[role] = args.out / (name + ".o")
-            command = [args.mcc, "-arch=arm64", "-std=c99", "-O" + opt, "-Isamples/mcc/includes", *mcc_flags, source, "-o", assembly]
+            command = [args.mcc, "-arch=" + target["mcc"], "-std=c99", "-O" + opt, "-Isamples/mcc/includes", *mcc_flags, source, "-o", assembly]
             if not run(name, "codegen", command) or not run(name, "assemble", compiler + ["-c", assembly, "-o", generated[role]]):
                 generated[role] = None
 
@@ -114,10 +148,16 @@ def main():
                 standard = "gnu99"
             name = "corpus_" + source.stem
             reference = args.out / (name + "_reference")
-            if not link(name + "_reference", ["-std=" + standard, source], reference):
+            host = (args.arch, source.stem) in HOST_REFERENCE
+            if host:
+                print(name, "reference built for the host:", HOST_REFERENCE[(args.arch, source.stem)], flush=True)
+                built = run(name + "_reference", "build", [args.cc, "-w", "-std=" + standard, source, "-lm", "-o", reference])
+            else:
+                built = link(name + "_reference", ["-std=" + standard, source], reference)
+            if not built:
                 continue
             try:
-                expected = subprocess.run([str(part) for part in qemu + [reference]], capture_output=True, timeout=30)
+                expected = subprocess.run([str(part) for part in ([] if host else qemu) + [reference]], capture_output=True, timeout=30)
             except subprocess.TimeoutExpired:
                 results.append(dict(name=name, stage="reference-timeout", exit=124))
                 continue
@@ -126,7 +166,7 @@ def main():
                 test = name + "_O" + opt
                 assembly = args.out / (test + ".s")
                 binary = args.out / test
-                command = [args.mcc, "-arch=arm64", "-std=" + standard, "-O" + opt, "-Isamples/mcc/includes", *mcc_flags, source, "-o", assembly]
+                command = [args.mcc, "-arch=" + target["mcc"], "-std=" + standard, "-O" + opt, "-Isamples/mcc/includes", *mcc_flags, source, "-o", assembly]
                 if not run(test, "codegen", command) or not link(test, [assembly], binary):
                     continue
                 try:
@@ -143,7 +183,7 @@ def main():
 
     (args.out / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     failures = sum(result["exit"] != 0 for result in results)
-    print("%d AArch64 stages, %d failures" % (len(results), failures))
+    print("%d %s stages, %d failures" % (len(results), args.arch, failures))
     return bool(failures)
 
 

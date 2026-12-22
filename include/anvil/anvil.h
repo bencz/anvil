@@ -823,6 +823,13 @@ void anvil_func_set_fp_reassociation(anvil_func_t *func, bool enabled);
 /* Permit contracting a*b + c into one fused multiply-add (one rounding
  * instead of two).  Disabled by default. */
 void anvil_func_set_fp_contraction(anvil_func_t *func, bool enabled);
+/* Permit tail calls: from ANVIL_OPT_BASIC, a call whose result the function
+ * returns unchanged may release the frame first and jump to the callee (a
+ * sibling call), and a self-recursive one may become a loop (from
+ * ANVIL_OPT_STANDARD).  Enabled by default; disable it for a function whose
+ * frame must stay while its calls run: one calling a routine that returns
+ * twice into it, or whose frames a debugger or a run-time walks. */
+void anvil_func_set_tail_calls(anvil_func_t *func, bool enabled);
 
 /* Get function parameter */
 anvil_value_t *anvil_func_get_param(anvil_func_t *func, size_t index);
@@ -1286,6 +1293,10 @@ typedef struct anvil_backend_ops {
      * instead of the default one, for the current ABI (NULL or
      * ANVIL_CC_DEFAULT: none). */
     anvil_cc_t (*local_call_convention)(anvil_backend_t *be);
+    /* Whether, under the current ABI, a call whose result the function
+     * returns may release the frame and jump to the callee, a sibling call
+     * (doc/BACKENDS.md, "Sibling Calls"; NULL: never). */
+    bool (*sibling_calls)(anvil_backend_t *be);
     /* Whether a load or store of `access_bytes` at base + index +
      * `displacement` (bytes) is one instruction on the current CPU, the
      * index scaled by the access's size where the target scales indexes

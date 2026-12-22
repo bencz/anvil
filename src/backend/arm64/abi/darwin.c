@@ -142,6 +142,7 @@ const arm64_abi_desc_t arm64_darwin_abi = {
     .indirect_result_reg = ARM64_X8,
     .indirect_call_reg = ARM64_X16,
     .stack_alignment = 16,
+    .sibling_calls = true,
     .arg_extend_bits = 32,
     .classify_aggregate = arm64_aapcs64_classify_aggregate,
     .assign_scalar = assign_scalar,
