@@ -48,7 +48,9 @@ bool anvil_mir_verify_clobbers(const anvil_mir_func_t *func, char *error, size_t
         {
             const anvil_mir_instr_t *instr = &func->instrs[index];
             /* Printer scratch holds no value live across the instruction,
-             * nor its operands or result. */
+             * nor its operands or result (but in the register the printer
+             * forms the result in, or reads an operand from: that operand
+             * alone). */
             bool has_scratch = false;
             for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++)
                 has_scratch |= instr->scratch[reg_class] != 0;
@@ -60,6 +62,15 @@ bool anvil_mir_verify_clobbers(const anvil_mir_func_t *func, char *error, size_t
                 const anvil_regalloc_assignment_t *assignment = &func->assignments[value];
                 /* A registerless value names a register it never holds. */
                 if (!touched || assignment->spilled || assignment->phys_reg < 0 || assignment->phys_reg >= 64 || func->vregs[value].registerless)
+                    continue;
+                bool result = instr->def == value && instr->has_result_reg && instr->result_reg == assignment->phys_reg;
+                for (size_t operand = 0; operand < instr->num_uses && result; operand++)
+                    result = instr->uses[operand] != value;
+                bool in_place = instr->has_operand_reg && instr->operand_reg == assignment->phys_reg && instr->uses[instr->operand_reg_index] == value &&
+                                instr->def != value;
+                for (size_t operand = 0; operand < instr->num_uses && in_place; operand++)
+                    in_place = operand == instr->operand_reg_index || instr->uses[operand] != value;
+                if (result || in_place)
                     continue;
                 if (instr->scratch[func->vregs[value].reg_class] >> assignment->phys_reg & 1)
                 {
@@ -185,7 +196,7 @@ bool anvil_mir_verify_registers(const anvil_mir_func_t *func, char *error, size_
                                                  (unsigned)value, func->assignments[value].phys_reg);
             }
             for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++) {
-                uint64_t written = instr->clobbers[reg_class] | instr->scratch[reg_class];
+                uint64_t written = anvil_mir_instr_overwrites(func, instr, (anvil_mir_reg_class_t)reg_class);
                 for (size_t reg = 0; written; reg++, written >>= 1)
                     if (written & 1)
                         holds[anvil_mir_register_key((anvil_mir_reg_class_t)reg_class, (int)reg)] = next++;

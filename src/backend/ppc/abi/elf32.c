@@ -136,6 +136,7 @@ const ppc_abi_ops_t ppc_elf32_abi_ops = {
     .build_va_copy_into = ppc_elf32_build_va_copy_into,
     .name = "PowerPC ELF32",
     .result_extend_bits = 32,
+    .arg_extend_bits = 32,
     .abi = ANVIL_ABI_SYSV,
     .syntax = ANVIL_SYNTAX_GAS,
     .emit_function_header = emit_function_header,

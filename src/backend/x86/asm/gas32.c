@@ -72,9 +72,12 @@ bool x86_annotate_printer_registers(anvil_mir_func_t *mir)
         uint64_t clobbers = ok ? x86_printer_gpr_clobbers(&info) : 0;
         /* Reductions and accumulations fold through a second XMM temp. */
         bool second_temp = ok && info.op == ANVIL_MIR_OP_VECTOR && (anvil_op_is_reduction(info.ir_op) || info.widening);
+        uint64_t scratch = ok ? x86_printer_gpr_scratch(mir, &facts, index, &info) : 0;
         ok = ok && (!second_temp || anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_FPR, UINT64_C(1) << X86_SSE_TEMP2)) &&
-             anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_GPR, x86_printer_gpr_scratch(mir, &facts, index, &info)) &&
+             anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_GPR, scratch) && x86_gas_annotate_count(mir, index, &info, scratch) &&
              (!clobbers || anvil_mir_set_instr_clobbers(mir, index, ANVIL_MIR_REG_GPR, info.clobbers[ANVIL_MIR_REG_GPR] | clobbers));
+        int result = ok ? x86_gas_result_register(mir, &info, false) : -1;
+        ok = ok && (result < 0 || anvil_mir_set_instr_result_reg(mir, index, result));
     }
     anvil_mir_isel_facts_destroy(&facts);
     return ok;
@@ -349,7 +352,6 @@ static void x86_gpr_divide(void *user, size_t index, const anvil_mir_instr_info_
     case ANVIL_MIR_OP_SMOD:
     case ANVIL_MIR_OP_UMOD: {
         bool is_signed = info->op == ANVIL_MIR_OP_SDIV || info->op == ANVIL_MIR_OP_SMOD;
-        bool is_mod = info->op == ANVIL_MIR_OP_SMOD || info->op == ANVIL_MIR_OP_UMOD;
         /* A divisor in EAX or EDX, which the dividend overwrites, divides
          * from a stack copy. */
         bool divisor_in_pair = b_phys == X86_EAX || b_phys == X86_EDX;
@@ -362,7 +364,7 @@ static void x86_gpr_divide(void *user, size_t index, const anvil_mir_instr_info_
             anvil_strbuf_appendf(&emit->base.code, "\t%sl (%%esp)\n\taddl $4, %%esp\n", is_signed ? "idiv" : "div");
         else
             anvil_strbuf_appendf(&emit->base.code, "\t%sl %%%s\n", is_signed ? "idiv" : "div", b);
-        int result = is_mod ? X86_EDX : X86_EAX;
+        int result = x86_gas_result_register(emit->base.mir, info, false);
         if (dst_phys != result)
             anvil_strbuf_appendf(&emit->base.code, "\tmovl %%%s, %%%s\n", x86_gas_gpr(result, 4), dst);
         break;
@@ -423,7 +425,7 @@ static void x86_emit_scalar(x86_mir_emit_t *emit, size_t instr_index, const anvi
     if (a_phys != X86_EAX)
         anvil_strbuf_appendf(&emit->base.code, "\tmovl %%%s, %%eax\n", x86_gas_gpr(a_phys, 4));
     anvil_strbuf_appendf(&emit->base.code, "\t%s %%%s\n", isa->mnemonic, x86_gas_gpr(b_phys, 4));
-    if (dst_phys != X86_EDX)
+    if (dst_phys != x86_gas_result_register(emit->base.mir, info, false))
         anvil_strbuf_appendf(&emit->base.code, "\tmovl %%edx, %%%s\n", x86_gas_gpr(dst_phys, 4));
 }
 

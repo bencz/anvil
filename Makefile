@@ -241,6 +241,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/mainframe_mir_lowering_regression \
 	$(BUILD_DIR)/tests/fcmp_backend_regression \
 	$(BUILD_DIR)/tests/isel_immediates_regression \
+	$(BUILD_DIR)/tests/call_boundary_regression \
 	$(BUILD_DIR)/tests/narrow_int_regression \
 	$(BUILD_DIR)/tests/reloc_model_regression \
 	$(BUILD_DIR)/tests/variadic_aggregate_regression \

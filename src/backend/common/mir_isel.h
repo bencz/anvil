@@ -34,7 +34,15 @@ typedef struct {
     anvil_mir_opcode_t *def_op;  /* of the only definition (INVALID: several) */
     uint8_t *width;      /* low bits that can be nonzero in the register (0: unknown) */
     bool *low_bits;      /* every reader needs only the value's own bits */
+    /* The value whose ABI extension (anvil_mir_set_vreg_extended) the
+     * register still holds: itself or what a copy copied; NO_VREG: none. */
+    anvil_mir_vreg_t *extended_as;
 } anvil_mir_isel_facts_t;
+
+/* A takes-symbol hook for printers whose plain (not indexed) loads and
+ * stores take a frame slot's address as their base and displacement, and
+ * that keep every symbol's address in a register. */
+bool anvil_mir_isel_takes_frame_base(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset);
 
 /* Either hook may be NULL: nothing is encoded in place then. */
 bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_func_t *mir, anvil_mir_isel_takes_imm_fn takes_imm,
@@ -70,8 +78,10 @@ bool anvil_mir_isel_writes_zero_extended(anvil_mir_opcode_t op);
  * `dst_bytes` by `sign_extend` needs only a copy: a narrow load of the same
  * signedness already extended it (a printer's loads extend narrow integers
  * by their signedness to `load_bytes`, and zero-extended ones to the whole
- * register), or the value is zero above its width (anvil_mir_isel_zero_extended),
- * for a sign extension a width below the source's (its sign bit clear). */
+ * register), the ABI handed it over so extended (an argument or a call's
+ * result, anvil_mir_set_vreg_extended, and copies of them), or the value is
+ * zero above its width (anvil_mir_isel_zero_extended), for a sign extension
+ * a width below the source's (its sign bit clear). */
 bool anvil_mir_isel_already_extended(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t src, const anvil_mir_vreg_info_t *src_info, int src_bytes,
                                      int dst_bytes, bool sign_extend, int load_bytes);
 
@@ -102,6 +112,11 @@ bool anvil_mir_isel_is_compare(anvil_mir_opcode_t op);
  * there is none.  Needs the register assignment. */
 size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window, bool memory);
 
+/* Whether the printer prints the ZEXT or SEXT at `index` as a copy of its
+ * operand (nothing when both share a register), by the same rule its
+ * extension emitter follows. */
+typedef bool (*anvil_mir_isel_extension_copy_fn)(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info);
+
 /* Before allocation: sinks compares to their branches
  * (anvil_mir_sink_compares), then, with facts built in `facts` by the
  * printer's own rules (as anvil_mir_isel_facts_build: the rules may read
@@ -109,9 +124,11 @@ size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_i
  * registerless (anvil_mir_set_registerless) the constants no printed
  * instruction materializes and the integer compares whose only reader is
  * the branch right after (the printer branches on the flags).  The printer
- * must then never need their registers. */
+ * must then never need their registers.  The extensions `extension_copy`
+ * prints as copies are marked so (anvil_mir_set_instr_prints_copy), for the
+ * allocator's copy hints. */
 bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, anvil_mir_isel_facts_t *facts, anvil_mir_isel_takes_imm_fn takes_imm,
-                                      anvil_mir_isel_takes_symbol_fn takes_symbol, void *ctx);
+                                      anvil_mir_isel_takes_symbol_fn takes_symbol, anvil_mir_isel_extension_copy_fn extension_copy, void *ctx);
 /* Whether instruction `index` respects its registerless result (prints it
  * as nothing, or as flags for the next branch): printers fail otherwise
  * rather than write a register that holds something else. */

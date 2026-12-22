@@ -129,6 +129,9 @@ typedef enum {
 /* Whether the integer or FP operation `op` gives the same result with its
  * two operands swapped (ADD, MUL, AND, OR, XOR). */
 bool anvil_mir_op_commutes(anvil_mir_opcode_t op);
+/* The operand holding the address a LOAD (0) or a STORE (1) accesses;
+ * SIZE_MAX for other operations. */
+size_t anvil_mir_op_address_operand(anvil_mir_opcode_t op);
 
 typedef struct anvil_mir_func anvil_mir_func_t;
 
@@ -153,6 +156,11 @@ typedef struct {
      * reader takes, a compare whose flags only the next branch or select
      * reads): the allocator names a register for it without reserving it. */
     bool registerless;
+    /* An incoming argument or a call's result the ABI hands over extended
+     * to `extended_bits` (0: unknown), by sign (extended_signed) or with
+     * zeros (anvil_mir_set_vreg_extended). */
+    uint16_t extended_bits;
+    bool extended_signed;
 } anvil_mir_vreg_info_t;
 
 typedef struct {
@@ -255,6 +263,15 @@ typedef struct {
     /* VECTOR widening (ACCUM_*): the last use has this many times the lanes
      * of the result (2, 4, 8; 0 otherwise). */
     uint8_t widening;
+    /* The register of the result's class the printer forms the result in
+     * (anvil_mir_set_instr_result_reg); -1: none. */
+    int result_reg;
+    /* The register of its class the printer reads operand operand_reg_index
+     * from (anvil_mir_set_instr_operand_reg); -1: none. */
+    int operand_reg;
+    uint8_t operand_reg_index;
+    /* A ZEXT/SEXT the printer prints as a copy (anvil_mir_set_instr_prints_copy). */
+    bool prints_copy;
 } anvil_mir_instr_info_t;
 
 /* An index register narrower than the address, widened as part of it. */
@@ -293,6 +310,13 @@ typedef bool (*anvil_mir_expensive_constant_fn)(void *user, anvil_mir_reg_class_
  * competes by its weight like any value. */
 void anvil_mir_func_set_recompute_costs(anvil_mir_func_t *func, anvil_mir_expensive_constant_fn expensive, void *user, bool symbol_addresses_expensive);
 
+/* A frame slot's address live across a call (an instruction that changes
+ * general registers) is recomputed just before each of its readers, which
+ * then need no register the calls preserve; anvil_mir_merge_block_constants
+ * shares it again between calls, anvil_mir_hoist_materialized_constants out
+ * of loops without them.  Before the registerless marking: a target that
+ * takes such an address in place still does. */
+bool anvil_mir_materialize_frame_addresses(anvil_mir_func_t *func);
 /* Moves the MOV of each expensive constant (with no other definition) out
  * of the loops containing it, into the loops' outside predecessors. */
 bool anvil_mir_hoist_loop_constants(anvil_mir_func_t *func, anvil_mir_expensive_constant_fn expensive, void *user);
@@ -302,8 +326,8 @@ bool anvil_mir_hoist_loop_constants(anvil_mir_func_t *func, anvil_mir_expensive_
  * register kept through the loop is the cost; under pressure the
  * allocator spills it and rematerializes it where it is read. */
 bool anvil_mir_hoist_materialized_constants(anvil_mir_func_t *func);
-/* After the hoisting: a constant or a symbol's address materialized again
- * later in its block, with no call or clobber between and not read by a
+/* After the hoisting: a constant, a symbol's or a frame slot's address
+ * materialized again later in its block, with no call or clobber between and not read by a
  * copy, is read from the first register that holds it (the later
  * definition goes).  The allocator rematerializes it where pressure spills
  * it. */
@@ -418,6 +442,12 @@ bool anvil_mir_set_vreg_signed(anvil_mir_func_t *func,
 bool anvil_mir_set_live_in(anvil_mir_func_t *func, anvil_mir_vreg_t vreg,
                            bool is_live_in);
 bool anvil_mir_set_registerless(anvil_mir_func_t *func, anvil_mir_vreg_t vreg, bool registerless);
+/* The register of `vreg`, an incoming argument (live in) or the result of
+ * the call defining it, arrives holding the value extended to `bits` (sign
+ * extended when `sign`, else with zeros), as the ABI guarantees: an
+ * extension of it, or of a copy of it, to at most `bits` is then a copy
+ * (the target's copies move at least those bits). */
+bool anvil_mir_set_vreg_extended(anvil_mir_func_t *func, anvil_mir_vreg_t vreg, uint16_t bits, bool sign);
 bool anvil_mir_set_fixed_reg(anvil_mir_func_t *func, anvil_mir_vreg_t vreg,
                              int phys_reg);
 bool anvil_mir_clear_fixed_reg(anvil_mir_func_t *func, anvil_mir_vreg_t vreg);
@@ -543,6 +573,27 @@ bool anvil_mir_annotate_memory(anvil_mir_func_t *func, size_t first, const anvil
 bool anvil_mir_annotate_call_effects(anvil_mir_func_t *func, size_t first, unsigned effects);
 bool anvil_mir_set_instr_clobbers(anvil_mir_func_t *func, size_t index, anvil_mir_reg_class_t reg_class, uint64_t mask);
 bool anvil_mir_set_instr_scratch(anvil_mir_func_t *func, size_t index, anvil_mir_reg_class_t reg_class, uint64_t mask);
+/* The printer forms the result of instruction `index` in register `reg` of
+ * the result's class (the one register a division or a high product
+ * leaves it in) and copies it from there into the result's register
+ * unless the two are one.  The register may be among the instruction's
+ * printer scratch: it still holds no operand and no value live across the
+ * instruction, but it may hold the result, which the allocator prefers to
+ * place there.  -1 clears it.  Before allocation only. */
+bool anvil_mir_set_instr_result_reg(anvil_mir_func_t *func, size_t index, int reg);
+/* The printer reads operand `operand` of instruction `index` from register
+ * `reg` of its class (a shift count), copying it there first unless it is
+ * there already.  The register may be among the instruction's printer
+ * scratch: the operand may still be placed in it, the allocator prefers
+ * that, and it may stay live across the instruction there, as long as it is
+ * no other operand and not the result.  -1 clears it.  Before allocation
+ * only. */
+bool anvil_mir_set_instr_operand_reg(anvil_mir_func_t *func, size_t index, size_t operand, int reg);
+/* A ZEXT or SEXT that the printer prints as a copy of its operand (the
+ * operand's register already holds the extended value), so the allocator
+ * takes it for a copy when it chooses registers: one register for both
+ * prints nothing.  Before allocation only. */
+bool anvil_mir_set_instr_prints_copy(anvil_mir_func_t *func, size_t index, bool prints_copy);
 bool anvil_mir_set_instr_symbol_got(anvil_mir_func_t *func, size_t index, bool got);
 bool anvil_mir_set_instr_fcmp_pred(anvil_mir_func_t *func, size_t index, anvil_fcmp_pred_t predicate);
 bool anvil_mir_set_instr_widening(anvil_mir_func_t *func, size_t index, unsigned ratio);

@@ -278,7 +278,9 @@ static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t re
     }
 
     /* Printer scratch at instruction i also excludes its operands (read
-     * at 2i) and its result (written at 2i + 1). */
+     * at 2i) and its result (written at 2i + 1), but for the register the
+     * printer forms that result in, and the one it reads an operand from
+     * (which then holds that operand alone, live across or not). */
     first = map->scratch_offsets[key];
     end = map->scratch_offsets[key + 1];
     while (first < end)
@@ -292,12 +294,13 @@ static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t re
     for (; first < map->scratch_offsets[key + 1] && map->scratch[first] * 2 <= interval->end; first++) {
         size_t index = map->scratch[first];
         const anvil_mir_instr_t *instr = &map->func->instrs[index];
-        if (instr->def == interval->vreg)
+        if (instr->def == interval->vreg && !(instr->has_result_reg && instr->result_reg == reg))
             return false;
+        bool in_place = instr->has_operand_reg && instr->operand_reg == reg && instr->uses[instr->operand_reg_index] == interval->vreg;
         for (size_t use = 0; use < instr->num_uses; use++)
-            if (instr->uses[use] == interval->vreg)
+            if (instr->uses[use] == interval->vreg && !(in_place && use == instr->operand_reg_index))
                 return false;
-        if (index * 2 + 1 > interval->start && index * 2 + 1 < interval->end && clobber_hits(map, index * 2 + 1, interval))
+        if (!in_place && index * 2 + 1 > interval->start && index * 2 + 1 < interval->end && clobber_hits(map, index * 2 + 1, interval))
             return false;
     }
     return true;
@@ -1005,7 +1008,9 @@ config_for_class(const anvil_regalloc_class_config_t *configs,
  * returns) or between two values (PHI moves) disappear when both sides get
  * one register, so each value remembers the register or the partner its
  * copies want.  In a two-address class an arithmetic result also wants its
- * first operand's register (free once that operand dies there). */
+ * first operand's register (free once that operand dies there), and a
+ * result the printer forms in a register of its own, or an operand it
+ * reads from one, wants that one. */
 enum { COPY_PARTNERS = 4 };
 
 typedef struct {
@@ -1080,6 +1085,16 @@ bool anvil_mir_extension_view(const anvil_mir_func_t *func, const anvil_mir_inst
     return compare || load;
 }
 
+uint64_t anvil_mir_instr_overwrites(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, anvil_mir_reg_class_t reg_class)
+{
+    uint64_t scratch = instr->scratch[reg_class];
+    anvil_mir_vreg_t operand = instr->has_operand_reg ? instr->uses[instr->operand_reg_index] : ANVIL_MIR_NO_VREG;
+    if (operand < func->num_vregs && func->vregs[operand].reg_class == reg_class && !func->vregs[operand].registerless &&
+        !func->assignments[operand].spilled && func->assignments[operand].phys_reg == instr->operand_reg)
+        scratch &= ~(UINT64_C(1) << instr->operand_reg);
+    return instr->clobbers[reg_class] | scratch;
+}
+
 static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs)
 {
     copy_hint_t *hints = malloc(func->num_vregs * sizeof(*hints));
@@ -1094,6 +1109,11 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
     }
     for (size_t index = 0; index < func->num_instrs; index++) {
         const anvil_mir_instr_t *instr = &func->instrs[index];
+        if (instr->has_result_reg && instr->def < func->num_vregs && !func->vregs[instr->def].has_fixed_reg && hints[instr->def].fixed < 0)
+            hints[instr->def].fixed = instr->result_reg;
+        anvil_mir_vreg_t operand = instr->has_operand_reg ? instr->uses[instr->operand_reg_index] : ANVIL_MIR_NO_VREG;
+        if (operand < func->num_vregs && !func->vregs[operand].has_fixed_reg && hints[operand].fixed < 0)
+            hints[operand].fixed = instr->operand_reg;
         if (instr->def != ANVIL_MIR_NO_VREG && instr->num_uses >= 1 && anvil_mir_op_overwrites_first(instr->op)) {
             anvil_mir_vreg_t def = instr->def, first = instr->uses[0];
             const anvil_regalloc_class_config_t *config = config_for_class(configs, num_configs, func->vregs[def].reg_class);
@@ -1146,10 +1166,11 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
             continue;
         }
         /* A truncation defines only the low bits, which the source's
-         * register already holds (readers needing more extend explicitly). */
+         * register already holds (readers needing more extend explicitly);
+         * an extension the printer prints as a copy is one. */
         bool truncation = (instr->op == ANVIL_MIR_OP_TRUNC && instr->def != ANVIL_MIR_NO_VREG && instr->num_uses == 1 &&
                            func->vregs[instr->def].reg_class == ANVIL_MIR_REG_GPR) ||
-                          anvil_mir_extension_view(func, defs, instr);
+                          anvil_mir_extension_view(func, defs, instr) || instr->prints_copy;
         if ((instr->op != ANVIL_MIR_OP_COPY && !truncation) || instr->def == ANVIL_MIR_NO_VREG || instr->num_uses != 1)
             continue;
         anvil_mir_vreg_t def = instr->def, use = instr->uses[0];
@@ -1805,17 +1826,138 @@ static bool allocate_once(anvil_mir_func_t *func, const anvil_regalloc_class_con
     return ok && allocated;
 }
 
+/* The physical register of a value in one (anvil_mir_register_key), or
+ * SIZE_MAX: spilled, unassigned or registerless. */
+static size_t held_register(const anvil_mir_func_t *func, anvil_mir_vreg_t value)
+{
+    if (value >= func->num_vregs || func->vregs[value].registerless)
+        return SIZE_MAX;
+    const anvil_regalloc_assignment_t *assignment = &func->assignments[value];
+    if (assignment->spilled || assignment->phys_reg < 0 || assignment->phys_reg >= ANVIL_MIR_CLASS_REGISTERS)
+        return SIZE_MAX;
+    return anvil_mir_register_key(func->vregs[value].reg_class, assignment->phys_reg);
+}
+
+/* After allocation: a copy into a register that already holds its source's
+ * value (an argument copied out of its register to survive calls, then back
+ * into it for the first one) reads the value that register holds instead,
+ * so it prints nothing; one whose source is an extension printed as a copy
+ * (anvil_mir_set_instr_prints_copy) of the value that register holds, the
+ * operand unchanged since the extension, becomes that extension, in
+ * place.  Within a block, registers' contents
+ * are numbered as anvil_mir_verify_registers numbers them, and a copy of
+ * one width into another register gives it its source's contents too.  The
+ * value read instead is live into the block or defined in it, and nothing
+ * writes its register before the copy: its life grows within the block
+ * only. */
+static bool reuse_held_registers(anvil_mir_func_t *func)
+{
+    if (!func->num_vregs || !func->num_instrs)
+        return true;
+    anvil_mir_liveness_t liveness;
+    if (!anvil_mir_compute_liveness(func, &liveness))
+        return false;
+    size_t *holds = calloc(ANVIL_MIR_REGISTER_KEYS, sizeof(*holds));
+    anvil_mir_vreg_t *owner = malloc(ANVIL_MIR_REGISTER_KEYS * sizeof(*owner));
+    /* contents[v] counts in block b only when stamp[v] is b + 1. */
+    size_t *contents = calloc(func->num_vregs, sizeof(*contents));
+    size_t *stamp = calloc(func->num_vregs, sizeof(*stamp));
+    /* The instruction defining each value in the block (with stamp). */
+    size_t *defined_at = malloc(func->num_vregs * sizeof(*defined_at));
+    /* For a value an extension printed as a copy defined in the block: the
+     * contents its operand held there. */
+    size_t *operand_held = malloc(func->num_vregs * sizeof(*operand_held));
+    bool ok = holds && owner && contents && stamp && defined_at && operand_held;
+    size_t next = 1, words = liveness.words_per_block;
+#define HELD(v) (stamp[(v)] == block + 1 ? contents[(v)] : 0)
+    for (size_t block = 0; ok && block < func->num_blocks; block++) {
+        size_t first = liveness.first_instr[block], last = liveness.last_instr[block];
+        if (first == SIZE_MAX)
+            continue;
+        memset(holds, 0, ANVIL_MIR_REGISTER_KEYS * sizeof(*holds));
+        for (size_t key = 0; key < ANVIL_MIR_REGISTER_KEYS; key++)
+            owner[key] = ANVIL_MIR_NO_VREG;
+        const uint64_t *live_in = &liveness.live_in[block * words];
+        for (size_t value = 0; value < func->num_vregs; value++) {
+            if (!live_in[value / 64]) {
+                value |= 63;
+                continue;
+            }
+            size_t key = live_in[value / 64] >> (value % 64) & 1 ? held_register(func, (anvil_mir_vreg_t)value) : SIZE_MAX;
+            if (key == SIZE_MAX)
+                continue;
+            if (!holds[key])
+                holds[key] = next++;
+            owner[key] = (anvil_mir_vreg_t)value;
+            contents[value] = holds[key];
+            stamp[value] = block + 1;
+            defined_at[value] = SIZE_MAX;
+        }
+        for (size_t index = first; index <= last; index++) {
+            anvil_mir_instr_t *instr = &func->instrs[index];
+            if (instr->block != block)
+                continue;
+            anvil_mir_vreg_t source = instr->op == ANVIL_MIR_OP_COPY && instr->num_uses == 1 ? instr->uses[0] : ANVIL_MIR_NO_VREG;
+            size_t key = instr->def == ANVIL_MIR_NO_VREG ? SIZE_MAX : held_register(func, instr->def);
+            bool same_width = source != ANVIL_MIR_NO_VREG && key != SIZE_MAX && held_register(func, source) != SIZE_MAX && HELD(source) &&
+                              func->vregs[source].reg_class == func->vregs[instr->def].reg_class &&
+                              func->vregs[source].size_bits == func->vregs[instr->def].size_bits;
+            anvil_mir_vreg_t held = same_width ? owner[key] : ANVIL_MIR_NO_VREG;
+            const anvil_mir_instr_t *extension = same_width && defined_at[source] != SIZE_MAX ? &func->instrs[defined_at[source]] : NULL;
+            anvil_mir_vreg_t extended = extension && extension->prints_copy ? extension->uses[0] : ANVIL_MIR_NO_VREG;
+            if (held != ANVIL_MIR_NO_VREG && held != instr->def && held != source && holds[key] == HELD(source) &&
+                func->vregs[held].size_bits == func->vregs[instr->def].size_bits) {
+                instr->uses[0] = held;
+            } else if (extended != ANVIL_MIR_NO_VREG && held_register(func, extended) == key && HELD(extended) && holds[key] == HELD(extended) &&
+                       operand_held[source] == HELD(extended)) {
+                instr->op = extension->op;
+                instr->prints_copy = true;
+                instr->uses[0] = extended;
+                same_width = false;
+            }
+            size_t extension_operand = instr->prints_copy && instr->num_uses == 1 ? HELD(instr->uses[0]) : 0;
+            for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++) {
+                uint64_t written = anvil_mir_instr_overwrites(func, instr, (anvil_mir_reg_class_t)reg_class);
+                for (size_t reg = 0; written; reg++, written >>= 1) {
+                    if (!(written & 1))
+                        continue;
+                    size_t clobbered = anvil_mir_register_key((anvil_mir_reg_class_t)reg_class, (int)reg);
+                    holds[clobbered] = next++;
+                    owner[clobbered] = ANVIL_MIR_NO_VREG;
+                }
+            }
+            if (key == SIZE_MAX)
+                continue;
+            holds[key] = same_width ? HELD(source) : next++;
+            owner[key] = instr->def;
+            contents[instr->def] = holds[key];
+            stamp[instr->def] = block + 1;
+            defined_at[instr->def] = index;
+            operand_held[instr->def] = instr->prints_copy ? extension_operand : 0;
+        }
+    }
+#undef HELD
+    free(holds);
+    free(owner);
+    free(contents);
+    free(stamp);
+    free(defined_at);
+    free(operand_held);
+    anvil_mir_liveness_destroy(&liveness);
+    return ok;
+}
+
 bool anvil_regalloc_allocate(anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs,
                              const anvil_regalloc_class_config_t *scratch_configs, size_t num_scratch_configs)
 {
     if (allocate_once(func, configs, num_configs, scratch_configs, num_scratch_configs))
-        return true;
+        return reuse_held_registers(func);
     /* The reloads of a compare and its select together may not fit the
      * scratch registers: apart, they always do (the fusion is lost). */
     if (!func || func->unbundled_selects)
         return false;
     anvil_mir_unbundle_selects(func);
-    return allocate_once(func, configs, num_configs, scratch_configs, num_scratch_configs);
+    return allocate_once(func, configs, num_configs, scratch_configs, num_scratch_configs) && reuse_held_registers(func);
 }
 
 bool anvil_regalloc_linear_scan(anvil_mir_func_t *func, int num_phys_regs)

@@ -304,6 +304,8 @@ anvil_mir_vreg_t anvil_mir_add_vreg_typed(anvil_mir_func_t *func,
     func->vregs[vreg].has_fixed_reg = false;
     func->vregs[vreg].fixed_phys_reg = -1;
     func->vregs[vreg].registerless = false;
+    func->vregs[vreg].extended_bits = 0;
+    func->vregs[vreg].extended_signed = false;
     return vreg;
 }
 
@@ -341,6 +343,15 @@ bool anvil_mir_set_live_in(anvil_mir_func_t *func, anvil_mir_vreg_t vreg,
     if (!anvil_mir_valid_vreg(func, vreg)) return false;
     anvil_mir_clear_allocations(func);
     func->vregs[vreg].is_live_in = is_live_in;
+    return true;
+}
+
+bool anvil_mir_set_vreg_extended(anvil_mir_func_t *func, anvil_mir_vreg_t vreg, uint16_t bits, bool sign)
+{
+    if (!anvil_mir_valid_vreg(func, vreg) || func->vregs[vreg].reg_class != ANVIL_MIR_REG_GPR)
+        return false;
+    func->vregs[vreg].extended_bits = bits;
+    func->vregs[vreg].extended_signed = sign;
     return true;
 }
 
@@ -859,6 +870,10 @@ bool anvil_mir_get_instr_info(const anvil_mir_func_t *func, size_t index,
     out_info->symbol = instr->symbol;
     out_info->spill_slot = instr->spill_slot;
     out_info->frame_slot = instr->frame_slot;
+    out_info->result_reg = instr->has_result_reg ? instr->result_reg : -1;
+    out_info->operand_reg = instr->has_operand_reg ? instr->operand_reg : -1;
+    out_info->operand_reg_index = instr->operand_reg_index;
+    out_info->prints_copy = instr->prints_copy;
     return true;
 }
 
@@ -938,6 +953,36 @@ bool anvil_mir_set_instr_scratch(anvil_mir_func_t *func, size_t index, anvil_mir
         return false;
 
     func->instrs[index].scratch[reg_class] = mask;
+    return true;
+}
+
+bool anvil_mir_set_instr_result_reg(anvil_mir_func_t *func, size_t index, int reg)
+{
+    if (!func || index >= func->num_instrs || reg >= ANVIL_MIR_CLASS_REGISTERS || func->assignments || func->instrs[index].def == ANVIL_MIR_NO_VREG)
+        return false;
+    func->instrs[index].has_result_reg = reg >= 0;
+    func->instrs[index].result_reg = reg >= 0 ? (uint8_t)reg : 0;
+    return true;
+}
+
+bool anvil_mir_set_instr_operand_reg(anvil_mir_func_t *func, size_t index, size_t operand, int reg)
+{
+    if (!func || index >= func->num_instrs || reg >= ANVIL_MIR_CLASS_REGISTERS || func->assignments || operand >= func->instrs[index].num_uses || operand > UINT8_MAX)
+        return false;
+    func->instrs[index].has_operand_reg = reg >= 0;
+    func->instrs[index].operand_reg = reg >= 0 ? (uint8_t)reg : 0;
+    func->instrs[index].operand_reg_index = reg >= 0 ? (uint8_t)operand : 0;
+    return true;
+}
+
+bool anvil_mir_set_instr_prints_copy(anvil_mir_func_t *func, size_t index, bool prints_copy)
+{
+    if (!func || index >= func->num_instrs || func->assignments)
+        return false;
+    const anvil_mir_instr_t *instr = &func->instrs[index];
+    if (prints_copy && ((instr->op != ANVIL_MIR_OP_ZEXT && instr->op != ANVIL_MIR_OP_SEXT) || instr->num_uses != 1 || instr->def == ANVIL_MIR_NO_VREG))
+        return false;
+    func->instrs[index].prints_copy = prints_copy;
     return true;
 }
 
@@ -4908,7 +4953,7 @@ static bool mir_address_all_take(const anvil_mir_func_t *func, const mir_address
     bool redefined = false;
     for (size_t j = from + 1; j < end && j < func->num_instrs; j++) {
         const anvil_mir_instr_t *access = &func->instrs[j];
-        size_t pointer = access->op == ANVIL_MIR_OP_LOAD ? 0 : 1;
+        size_t pointer = anvil_mir_op_address_operand(access->op);
         if ((access->op == ANVIL_MIR_OP_LOAD || access->op == ANVIL_MIR_OP_STORE) && !access->index_scale && access->num_uses == pointer + 1 &&
             mir_address_single(func, facts, access->uses[pointer]) && mir_address_root(func, facts, accesses, access->uses[pointer], block) == address) {
             anvil_mir_vreg_t accessed = access->op == ANVIL_MIR_OP_LOAD ? access->def : access->uses[0];
@@ -4965,7 +5010,7 @@ bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address
     ok = ok && accesses && decided && copied;
     for (size_t i = 0; ok && i < func->num_instrs; i++) {
         const anvil_mir_instr_t *access = &func->instrs[i];
-        size_t pointer = access->op == ANVIL_MIR_OP_LOAD ? 0 : 1;
+        size_t pointer = anvil_mir_op_address_operand(access->op);
         if ((access->op != ANVIL_MIR_OP_LOAD && access->op != ANVIL_MIR_OP_STORE) || access->index_scale || access->num_uses != pointer + 1)
             continue;
         anvil_mir_vreg_t address = access->uses[pointer];
@@ -4994,7 +5039,7 @@ bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address
         anvil_mir_instr_t *access = &func->instrs[i];
         if ((access->op != ANVIL_MIR_OP_LOAD && access->op != ANVIL_MIR_OP_STORE) || access->index_scale)
             continue;
-        size_t pointer = access->op == ANVIL_MIR_OP_LOAD ? 0 : 1;
+        size_t pointer = anvil_mir_op_address_operand(access->op);
         if (access->num_uses != pointer + 1)
             continue;
         anvil_mir_vreg_t through = access->uses[pointer];
@@ -5201,6 +5246,11 @@ bool anvil_mir_op_overwrites_first(anvil_mir_opcode_t op)
     default:
         return false;
     }
+}
+
+size_t anvil_mir_op_address_operand(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_LOAD ? 0 : op == ANVIL_MIR_OP_STORE ? 1 : SIZE_MAX;
 }
 
 bool anvil_mir_op_commutes(anvil_mir_opcode_t op)
@@ -5734,18 +5784,21 @@ static bool mir_operands_outside(const anvil_mir_func_t *func, const anvil_mir_i
     return true;
 }
 
-/* Whether two constants or symbol addresses put the same value in
- * registers of one kind. */
+/* Whether two constants, symbol or frame slot addresses put the same value
+ * in registers of one kind. */
 static bool mir_same_materialized(const anvil_mir_func_t *func, const anvil_mir_instr_t *a, const anvil_mir_instr_t *b)
 {
     const anvil_mir_vreg_info_t *x = &func->vregs[a->def], *y = &func->vregs[b->def];
     bool same_symbol = a->symbol ? b->symbol && strcmp(a->symbol, b->symbol) == 0 && a->symbol_got == b->symbol_got : !b->symbol;
-    return a->op == b->op && same_symbol && (a->has_imm ? a->imm : 0) == (b->has_imm ? b->imm : 0) && x->reg_class == y->reg_class &&
-           x->size_bits == y->size_bits && x->is_signed == y->is_signed;
+    return a->op == b->op && same_symbol && (a->has_imm ? a->imm : 0) == (b->has_imm ? b->imm : 0) && a->frame_slot == b->frame_slot &&
+           x->reg_class == y->reg_class && x->size_bits == y->size_bits && x->is_signed == y->is_signed;
 }
 
 /* One round: each MOV of an `expensive` constant (NULL: of any constant
- * printed into a register, one not registerless) whose value has no other
+ * printed into a register, one not registerless, and a frame slot's
+ * address in a loop no instruction of which changes general registers it
+ * does not define, where it is not recomputed: see
+ * anvil_mir_materialize_frame_addresses) whose value has no other
  * definition, inside the innermost hot natural loop around it, moves to
  * the end of the loop's outside predecessors (ahead of a compare feeding
  * their branch), which run before every block of the loop.  Constants
@@ -5794,6 +5847,16 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
         size_t loop = anvil_mir_hot_loop_of(&loops, b);
         inner[b] = loop == SIZE_MAX ? SIZE_MAX : loops.loops.loops[loop].header;
     }
+    /* The loops some instruction of which changes general registers it does
+     * not define (a call). */
+    bool *calls = ok && !expensive ? calloc(loops.loops.count ? loops.loops.count : 1, sizeof(*calls)) : NULL;
+    ok = ok && (expensive || calls);
+    for (size_t i = 0; calls && i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        size_t loop = instr->clobbers[ANVIL_MIR_REG_GPR] && mir_valid_block(func, instr->block) ? loops.loops.innermost[instr->block] : SIZE_MAX;
+        for (; loop != SIZE_MAX && !calls[loop]; loop = loops.loops.loops[loop].parent)
+            calls[loop] = true;
+    }
     /* Where a block's hoisted constants go: before its terminator, or
      * before the compare that feeds it.  A block's instructions need not
      * be contiguous: its last two are found by their block. */
@@ -5827,7 +5890,8 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
         /* Without `expensive`, also a symbol's address and a pure integer
          * operation of values defined only outside the loop. */
         bool constant = (instr->op == ANVIL_MIR_OP_MOV && instr->has_imm && !instr->num_uses && !instr->symbol) ||
-                        (!expensive && instr->op == ANVIL_MIR_OP_SYMBOL_ADDR && instr->symbol && !instr->num_uses);
+                        (!expensive && instr->op == ANVIL_MIR_OP_SYMBOL_ADDR && instr->symbol && !instr->num_uses) ||
+                        (!expensive && instr->op == ANVIL_MIR_OP_FRAME_ADDR && h != SIZE_MAX && !calls[loops.loops.loop_of_header[h]]);
         bool invariant = !expensive && !constant && h != SIZE_MAX && mir_hoistable_operation(func, instr) &&
                          mir_operands_outside(func, instr, def_offsets, def_at, hoist_to, inner, insert_at, &loops, loops.loops.loop_of_header[h], h);
         if (h == SIZE_MAX || !(constant || invariant) || instr->def == ANVIL_MIR_NO_VREG || defs[instr->def] != 1 ||
@@ -5921,6 +5985,7 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
     if (built)
         anvil_mir_loops_destroy(&loops);
     free(inner);
+    free(calls);
     free(insert_at);
     free(last_of);
     free(before_last);
@@ -5953,17 +6018,164 @@ bool anvil_mir_hoist_materialized_constants(anvil_mir_func_t *func)
     return func && mir_hoist_constants_once(func, NULL, NULL, &changed);
 }
 
-/* A constant or a symbol's address put in a register that a block may
- * share: defined once, not fixed, live-in or registerless, and not copied
- * (a copy of a shared register costs what materializing it again does). */
+/* A constant, a symbol's or a frame slot's address put in a register that a
+ * block may share: defined once, not fixed, live-in or registerless, and
+ * not copied (a copy of a shared register costs what materializing it
+ * again does). */
 static bool mir_shareable_constant(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, const size_t *defs, const bool *copied)
 {
     bool constant = instr->op == ANVIL_MIR_OP_MOV && instr->has_imm && !instr->symbol;
-    bool address = instr->op == ANVIL_MIR_OP_SYMBOL_ADDR && instr->symbol;
+    bool address = (instr->op == ANVIL_MIR_OP_SYMBOL_ADDR && instr->symbol) || (instr->op == ANVIL_MIR_OP_FRAME_ADDR && !instr->symbol);
     if (!(constant || address) || instr->num_uses || instr->def >= func->num_vregs || defs[instr->def] != 1 || copied[instr->def])
         return false;
     const anvil_mir_vreg_info_t *info = &func->vregs[instr->def];
     return !info->has_fixed_reg && !info->registerless && !info->is_live_in;
+}
+
+/* A frame slot's address to recompute at its readers: defined once, by
+ * itself, in a general register the allocator picks. */
+static bool mir_frame_address(const anvil_mir_func_t *func, anvil_mir_vreg_t value, const size_t *defs, const size_t *def_index)
+{
+    if (defs[value] != 1)
+        return false;
+    const anvil_mir_instr_t *instr = &func->instrs[def_index[value]];
+    const anvil_mir_vreg_info_t *info = &func->vregs[value];
+    return instr->op == ANVIL_MIR_OP_FRAME_ADDR && !instr->num_uses && !instr->symbol && info->reg_class == ANVIL_MIR_REG_GPR && !info->has_fixed_reg &&
+           !info->is_live_in && !info->registerless;
+}
+
+/* Whether uses[use] is the first operand of `instr` reading its value. */
+static bool mir_first_use_of(const anvil_mir_instr_t *instr, size_t use)
+{
+    for (size_t earlier = 0; earlier < use; earlier++)
+        if (instr->uses[earlier] == instr->uses[use])
+            return false;
+    return true;
+}
+
+bool anvil_mir_materialize_frame_addresses(anvil_mir_func_t *func)
+{
+    if (!func)
+        return false;
+    if (!func->num_instrs || !func->num_vregs)
+        return true;
+    size_t original_vregs = func->num_vregs;
+    size_t *defs = calloc(original_vregs, sizeof(*defs));
+    size_t *def_index = malloc(original_vregs * sizeof(*def_index));
+    bool *crosses = calloc(original_vregs, sizeof(*crosses));
+    bool ok = defs && def_index && crosses;
+    bool clobbering = false;
+    for (size_t i = 0; ok && i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        clobbering |= instr->clobbers[ANVIL_MIR_REG_GPR] != 0;
+        if (instr->def < original_vregs) {
+            defs[instr->def]++;
+            def_index[instr->def] = i;
+        }
+    }
+    anvil_mir_liveness_t liveness = { 0 };
+    bool live = ok && clobbering && anvil_mir_compute_liveness(func, &liveness);
+    ok = ok && (!clobbering || live);
+    size_t words = live ? liveness.words_per_block : 0;
+    uint64_t *after = live ? malloc((words ? words : 1) * sizeof(*after)) : NULL;
+    uint64_t *candidates = live ? calloc(words ? words : 1, sizeof(*candidates)) : NULL;
+    ok = ok && (!live || (after && candidates));
+    for (size_t v = 0; ok && live && v < original_vregs; v++)
+        if (mir_frame_address(func, (anvil_mir_vreg_t)v, defs, def_index))
+            candidates[v / 64] |= UINT64_C(1) << (v % 64);
+    /* Which of them are live across an instruction that changes general
+     * registers: in a register they would take one the calls preserve. */
+    for (size_t b = 0; ok && live && b < func->num_blocks; b++) {
+        size_t first = liveness.first_instr[b], last = liveness.last_instr[b];
+        if (first == SIZE_MAX)
+            continue;
+        memcpy(after, &liveness.live_out[b * words], words * sizeof(*after));
+        for (size_t index = last + 1; index-- > first;) {
+            const anvil_mir_instr_t *instr = &func->instrs[index];
+            if (instr->block != b)
+                continue;
+            if (instr->def < original_vregs)
+                after[instr->def / 64] &= ~(UINT64_C(1) << (instr->def % 64));
+            for (size_t w = 0; instr->clobbers[ANVIL_MIR_REG_GPR] && w < words; w++) {
+                uint64_t bits = after[w] & candidates[w];
+                for (size_t bit = 0; bits; bit++, bits >>= 1)
+                    if (bits & 1)
+                        crosses[w * 64 + bit] = true;
+            }
+            for (size_t u = 0; u < instr->num_uses; u++)
+                if (instr->uses[u] < original_vregs)
+                    after[instr->uses[u] / 64] |= UINT64_C(1) << (instr->uses[u] % 64);
+        }
+    }
+    size_t inserted = 0;
+    for (size_t i = 0; ok && live && i < func->num_instrs; i++)
+        for (size_t u = 0; u < func->instrs[i].num_uses; u++)
+            if (func->instrs[i].uses[u] < original_vregs && crosses[func->instrs[i].uses[u]] && mir_first_use_of(&func->instrs[i], u))
+                inserted++;
+    /* Everything is allocated first: the values, then the instructions. */
+    anvil_mir_vreg_t *fresh = inserted ? malloc(inserted * sizeof(*fresh)) : NULL;
+    anvil_mir_instr_t *rebuilt = inserted ? malloc((func->num_instrs + inserted) * sizeof(*rebuilt)) : NULL;
+    ok = ok && (!inserted || (fresh && rebuilt));
+    size_t made = 0;
+    for (size_t i = 0; ok && inserted && i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        for (size_t u = 0; ok && u < instr->num_uses; u++) {
+            anvil_mir_vreg_t value = instr->uses[u];
+            if (value >= original_vregs || !crosses[value] || !mir_first_use_of(instr, u))
+                continue;
+            const anvil_mir_vreg_info_t info = func->vregs[value];
+            fresh[made] = anvil_mir_add_vreg_typed(func, info.reg_class, info.size_bits, info.is_signed);
+            ok = fresh[made++] != ANVIL_MIR_NO_VREG;
+        }
+    }
+    if (ok && inserted) {
+        /* Each reader of such an address gets its own, just before it; the
+         * definition goes. */
+        size_t count = 0, next = 0;
+        for (size_t i = 0; i < func->num_instrs; i++) {
+            anvil_mir_instr_t *instr = &func->instrs[i];
+            if (instr->def < original_vregs && crosses[instr->def]) {
+                free_instr_contents(instr);
+                continue;
+            }
+            for (size_t u = 0; u < instr->num_uses; u++) {
+                anvil_mir_vreg_t value = instr->uses[u];
+                if (value >= original_vregs || !crosses[value])
+                    continue;
+                /* Without operands or a symbol: the copy owns nothing. */
+                anvil_mir_instr_t address = func->instrs[def_index[value]];
+                address.uses = NULL;
+                address.symbol = NULL;
+                address.def = fresh[next];
+                address.block = instr->block;
+                rebuilt[count++] = address;
+                for (size_t same = u; same < instr->num_uses; same++)
+                    if (instr->uses[same] == value)
+                        instr->uses[same] = fresh[next];
+                next++;
+            }
+            rebuilt[count++] = *instr;
+        }
+        free(func->instrs);
+        func->instrs = rebuilt;
+        func->num_instrs = count;
+        func->cap_instrs = count;
+        rebuilt = NULL;
+        recompute_block_instr_ranges(func);
+        anvil_mir_clear_allocations(func);
+    } else if (!ok) {
+        func->num_vregs = original_vregs;
+    }
+    free(rebuilt);
+    free(fresh);
+    free(after);
+    free(candidates);
+    if (live)
+        anvil_mir_liveness_destroy(&liveness);
+    free(defs);
+    free(def_index);
+    free(crosses);
+    return ok;
 }
 
 bool anvil_mir_merge_block_constants(anvil_mir_func_t *func)

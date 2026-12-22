@@ -63,8 +63,10 @@ typedef struct arm64_abi_desc {
     unsigned num_fpr_args;
     int indirect_result_reg;        /* address of a result in memory */
     int indirect_call_reg;          /* target of an indirect call */
-    bool caller_extends_small_ints; /* 8/16-bit integer arguments in
-                                       registers arrive extended to 32 bits */
+    /* The caller extends integer arguments in registers narrower than this
+     * (bits) to it, by their signedness; 0 when the ABI leaves the upper
+     * bits unspecified. */
+    unsigned arg_extend_bits;
     bool (*classify_aggregate)(anvil_type_t *type, bool is_return, arm64_agg_plan_t *plan);
     arm64_arg_loc_t (*assign_scalar)(const struct arm64_abi_desc *desc, arm64_arg_state_t *state,
                                      bool fp, unsigned size, bool unnamed);

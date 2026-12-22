@@ -147,6 +147,16 @@ void x86_gas_emit_sign_masks(x86_gas_t *gas, const anvil_obj_format_t *format);
 bool x86_gas_takes_address(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset);
 bool x86_gas_facts_imm(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, bool wraps_imm32, anvil_mir_vreg_t vreg, int64_t *out);
 bool x86_gas_known_imm(const x86_gas_t *gas, anvil_mir_vreg_t vreg, int64_t *out);
+/* The register a division or a high product forms its general-register
+ * result in before copying it out (anvil_mir_set_instr_result_reg): a
+ * quotient in EAX/RAX, a remainder and a high half in EDX/RDX; with
+ * `byte_division` (a printer dividing bytes in AX) a byte remainder in AL,
+ * shifted down from AH.  -1 for other instructions. */
+int x86_gas_result_register(const anvil_mir_func_t *mir, const anvil_mir_instr_info_t *info, bool byte_division);
+/* A shift or rotation whose `gpr_scratch` (its printer scratch) holds CL
+ * reads its count from there: marks that operand so
+ * (anvil_mir_set_instr_operand_reg). */
+bool x86_gas_annotate_count(anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, uint64_t gpr_scratch);
 /* The isel facts' callback: whether the printers encode operand `use` of
  * the instruction as an immediate (`ctx` is the printer state). */
 bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);

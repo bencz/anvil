@@ -42,6 +42,7 @@ void anvil_mir_isel_facts_destroy(anvil_mir_isel_facts_t *facts)
     free(facts->def_op);
     free(facts->width);
     free(facts->low_bits);
+    free(facts->extended_as);
     memset(facts, 0, sizeof(*facts));
 }
 
@@ -242,6 +243,35 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
             copy_of[info.def] = source;
     }
 
+    /* ABI extensions: an incoming argument never defined in the body, a
+     * call's result defined only by its call, and copies of them defined
+     * once, alike in class and size. */
+    facts->extended_as = malloc(n * sizeof(*facts->extended_as));
+    if (!facts->extended_as) {
+        free(copy_of);
+        free(definitions);
+        anvil_mir_isel_facts_destroy(facts);
+        return false;
+    }
+    for (size_t v = 0; v < n; v++) {
+        const anvil_mir_vreg_info_t *info = v < facts->num_vregs ? anvil_mir_get_vreg_info(mir, (anvil_mir_vreg_t)v) : NULL;
+        bool handed = info && info->extended_bits &&
+                      ((info->is_live_in && !definitions[v]) ||
+                       (definitions[v] == 1 && (facts->def_op[v] == ANVIL_MIR_OP_CALL || facts->def_op[v] == ANVIL_MIR_OP_CALL_RESULT)));
+        facts->extended_as[v] = handed ? (anvil_mir_vreg_t)v : ANVIL_MIR_NO_VREG;
+    }
+    for (size_t i = 0; i < instrs; i++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(mir, i, &info) || info.op != ANVIL_MIR_OP_COPY || info.num_uses != 1 || info.def >= facts->num_vregs ||
+            definitions[info.def] != 1)
+            continue;
+        anvil_mir_vreg_t source = anvil_mir_get_instr_use(mir, i, 0);
+        const anvil_mir_vreg_info_t *from = anvil_mir_get_vreg_info(mir, source), *to = anvil_mir_get_vreg_info(mir, info.def);
+        if (source < facts->num_vregs && facts->extended_as[source] != ANVIL_MIR_NO_VREG && from && to && from->reg_class == to->reg_class &&
+            from->size_bits == to->size_bits)
+            facts->extended_as[info.def] = facts->extended_as[source];
+    }
+
     /* Known-zero upper bits: the widest over every definition, unknown if
      * any is (in instruction order: an operand defined later is still
      * unknown, which is safe). */
@@ -359,6 +389,14 @@ bool anvil_mir_isel_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg
         return false;
     *out = facts->constant[vreg];
     return true;
+}
+
+bool anvil_mir_isel_takes_frame_base(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset)
+{
+    (void)ctx;
+    (void)index;
+    (void)offset;
+    return !symbol && !info->index_scale && use == anvil_mir_op_address_operand(info->op);
 }
 
 bool anvil_mir_isel_frame_address(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, int *slot, int64_t *offset)
@@ -983,12 +1021,29 @@ static bool mark_registerless(anvil_mir_func_t *mir, const anvil_mir_isel_facts_
     return ok;
 }
 
+static bool mark_copy_extensions(anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, anvil_mir_isel_extension_copy_fn extension_copy, void *ctx)
+{
+    for (size_t at = 0; extension_copy && at < anvil_mir_num_instrs(mir); at++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(mir, at, &info))
+            return false;
+        if ((info.op != ANVIL_MIR_OP_ZEXT && info.op != ANVIL_MIR_OP_SEXT) || info.num_uses != 1 || info.def == ANVIL_MIR_NO_VREG)
+            continue;
+        const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info.def);
+        const anvil_mir_vreg_info_t *source = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, at, 0));
+        if (def && source && def->reg_class == ANVIL_MIR_REG_GPR && source->reg_class == ANVIL_MIR_REG_GPR && extension_copy(ctx, facts, at, &info) &&
+            !anvil_mir_set_instr_prints_copy(mir, at, true))
+            return false;
+    }
+    return true;
+}
+
 bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, anvil_mir_isel_facts_t *facts, anvil_mir_isel_takes_imm_fn takes_imm,
-                                      anvil_mir_isel_takes_symbol_fn takes_symbol, void *ctx)
+                                      anvil_mir_isel_takes_symbol_fn takes_symbol, anvil_mir_isel_extension_copy_fn extension_copy, void *ctx)
 {
     if (!anvil_mir_sink_compares(mir) || !anvil_mir_isel_facts_build(facts, mir, takes_imm, takes_symbol, ctx))
         return false;
-    bool ok = mark_registerless(mir, facts);
+    bool ok = mark_copy_extensions(mir, facts, extension_copy, ctx) && mark_registerless(mir, facts);
     anvil_mir_isel_facts_destroy(facts);
     return ok;
 }
@@ -1173,6 +1228,11 @@ bool anvil_mir_isel_already_extended(const anvil_mir_isel_facts_t *facts, anvil_
 {
     if (src_bytes < load_bytes && src_info->is_signed == sign_extend && (!sign_extend || dst_bytes <= load_bytes) &&
         anvil_mir_isel_def_op(facts, src) == ANVIL_MIR_OP_LOAD)
+        return true;
+    const anvil_mir_vreg_info_t *handed = facts && facts->extended_as && src < facts->num_vregs && facts->extended_as[src] != ANVIL_MIR_NO_VREG
+                                              ? anvil_mir_get_vreg_info(facts->mir, facts->extended_as[src])
+                                              : NULL;
+    if (handed && handed->extended_signed == sign_extend && (unsigned)dst_bytes * 8 <= handed->extended_bits)
         return true;
     /* Zero above a width below the source's: its sign bit is clear too. */
     return src_bytes <= 4 && anvil_mir_isel_zero_extended(facts, src) && (!sign_extend || facts->width[src] < (unsigned)src_bytes * 8);

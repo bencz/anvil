@@ -522,10 +522,10 @@ static void test_arm64_fp_call_uses_fp_registers_and_spills_d0_result(void)
     if (asm_text) {
         CHECK(find_block_label(asm_text, "fp_call", "entry") != NULL,
               "ARM64 FP call should be emitted through MIR");
-        CHECK(strstr(asm_text, "\tfmov d0,") != NULL,
-              "ARM64 MIR should copy f64 call arguments into d0");
-        CHECK(strstr(asm_text, "\tfmov d8, d0\n") != NULL && strstr(asm_text, "\tstr d8") != NULL &&
-              strstr(asm_text, "\tbl _fp_ext\n\tfadd d0, d0, d8\n") != NULL,
+        /* The argument is still in d0, where the call reads it. */
+        CHECK(strstr(asm_text, "\tfmov d0,") == NULL && strstr(asm_text, "\tfmov d8, d0\n\tbl _fp_ext\n") != NULL,
+              "ARM64 MIR should not copy an f64 argument back into the d0 it still holds");
+        CHECK(strstr(asm_text, "\tstr d8") != NULL && strstr(asm_text, "\tbl _fp_ext\n\tfadd d0, d0, d8\n") != NULL,
               "an f64 live across a call stays in a saved callee-saved FPR; the result is used from d0");
         free(asm_text);
     }
@@ -908,11 +908,11 @@ static void test_arm64_module_codegen_folds_constant_gep_into_load_store_offsets
               "constant GEP offset function should be emitted through MIR");
         CHECK(strstr(asm_text, "\tmul ") == NULL,
               "constant GEP offset should not emit runtime scaling");
-        CHECK(strstr(asm_text, "\tstr x") != NULL &&
-              strstr(asm_text, ", #16]\n") != NULL,
+        /* The element's address is the frame slot's plus 16: both
+         * accesses take it in place, from the frame register. */
+        CHECK(has_line(asm_text, "\tstur x", "[x29, #-16]") && strstr(asm_text, "\tsub x") == NULL,
               "constant GEP store should use an immediate memory offset");
-        CHECK(strstr(asm_text, "\tldr x") != NULL &&
-              strstr(asm_text, ", #16]\n") != NULL,
+        CHECK(has_line(asm_text, "\tldur x0, [x29, #-16]", NULL),
               "constant GEP load should use an immediate memory offset");
         free(asm_text);
     }

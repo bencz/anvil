@@ -156,8 +156,13 @@ typedef struct anvil_ppc_abi_ops {
     bool unnamed_fp_in_gprs;
     unsigned variadic_save_area;
     void (*emit_variadic_call_setup)(ppc_mir_emit_t *emit, bool fp_in_regs);
-    /* The callee extends integer results narrower than this (bits) to it. */
+    /* The callee extends integer results narrower than this (bits) to it,
+     * and the caller its integer arguments, by their type's signedness:
+     * every PowerPC ELF ABI requires both (the 64-bit ones to 64 bits, `int`
+     * included; ELF32 to the 32-bit word), so the other side relies on them
+     * (anvil_mir_set_vreg_extended). */
     unsigned result_extend_bits;
+    unsigned arg_extend_bits;
     /* Registers a call may change (volatile in every PowerPC ELF ABI:
      * r0, r3-r12, f0-f13, v0-v19). */
     uint64_t call_gpr_clobbers;

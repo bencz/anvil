@@ -36,6 +36,17 @@ typedef struct anvil_mir_instr {
     bool symbol_got;
     anvil_fcmp_pred_t fcmp_pred;
     uint8_t widening;
+    /* anvil_mir_set_instr_result_reg: the printer forms the result in
+     * result_reg of its class. */
+    bool has_result_reg;
+    uint8_t result_reg;
+    /* anvil_mir_set_instr_operand_reg: the printer reads operand
+     * operand_reg_index from operand_reg of its class. */
+    bool has_operand_reg;
+    uint8_t operand_reg;
+    uint8_t operand_reg_index;
+    /* anvil_mir_set_instr_prints_copy: an extension printed as a copy. */
+    bool prints_copy;
 } anvil_mir_instr_t;
 
 typedef struct anvil_mir_block {
@@ -236,6 +247,12 @@ const anvil_mir_instr_t **anvil_mir_single_definitions(const anvil_mir_func_t *f
 /* Whether `instr` is a ZEXT/SEXT the register of its operand already holds
  * (`defs` from anvil_mir_single_definitions): a view, like a copy's. */
 bool anvil_mir_extension_view(const anvil_mir_func_t *func, const anvil_mir_instr_t *const *defs, const anvil_mir_instr_t *instr);
+/* After allocation: the registers of `reg_class` instruction `instr` gives
+ * new contents besides its result (clobbers and printer scratch), less the
+ * scratch register it reads an operand from when that operand is there
+ * (anvil_mir_set_instr_operand_reg: the printer writes it with the value it
+ * holds). */
+uint64_t anvil_mir_instr_overwrites(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, anvil_mir_reg_class_t reg_class);
 bool anvil_mir_split_spilled_intervals(anvil_mir_func_t *func, bool *changed);
 /* After allocation: a spilled value a loop refers to moves, inside the
  * loop, into a copy in a register nothing occupies there (the scratch

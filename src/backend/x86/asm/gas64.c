@@ -70,8 +70,11 @@ bool x64_annotate_printer_scratch(anvil_mir_func_t *mir, const anvil_x64_abi_des
     bool ok = true;
     for (size_t index = 0; ok && index < anvil_mir_num_instrs(mir); index++) {
         anvil_mir_instr_info_t info;
-        ok = anvil_mir_get_instr_info(mir, index, &info) &&
-             anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_GPR, x64_printer_gpr_scratch(mir, &facts, desc, index, &info));
+        ok = anvil_mir_get_instr_info(mir, index, &info);
+        uint64_t scratch = ok ? x64_printer_gpr_scratch(mir, &facts, desc, index, &info) : 0;
+        ok = ok && anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_GPR, scratch) && x86_gas_annotate_count(mir, index, &info, scratch);
+        int result = ok ? x86_gas_result_register(mir, &info, true) : -1;
+        ok = ok && (result < 0 || anvil_mir_set_instr_result_reg(mir, index, result));
     }
     anvil_mir_isel_facts_destroy(&facts);
     return ok;
@@ -486,7 +489,8 @@ static void x64_gpr_divide(void *user, size_t index, const anvil_mir_instr_info_
             if (is_mod) {
                 anvil_strbuf_append(&emit->base.code, "\tshrw $8, %ax\n");
             }
-            anvil_strbuf_appendf(&emit->base.code, "\tmovb %%al, %%%s\n", dst);
+            if (dst_phys != x86_gas_result_register(emit->base.mir, info, true))
+                anvil_strbuf_appendf(&emit->base.code, "\tmovb %%al, %%%s\n", dst);
         } else {
             if (is_signed) {
                 const char *ext = size == 2 ? "\tcwtd\n" : size == 4 ? "\tcltd\n" : "\tcqto\n";
@@ -496,7 +500,8 @@ static void x64_gpr_divide(void *user, size_t index, const anvil_mir_instr_info_
                 anvil_strbuf_appendf(&emit->base.code, "\txorl %%edx, %%edx\n");
                 anvil_strbuf_appendf(&emit->base.code, "\tdiv%s %%%s\n", suf, b);
             }
-            anvil_strbuf_appendf(&emit->base.code, "\tmov%s %%%s, %%%s\n", suf, is_mod ? rdx : rax, dst);
+            if (dst_phys != x86_gas_result_register(emit->base.mir, info, true))
+                anvil_strbuf_appendf(&emit->base.code, "\tmov%s %%%s, %%%s\n", suf, is_mod ? rdx : rax, dst);
         }
         break;
     }
@@ -545,13 +550,14 @@ static void x64_emit_vector(x64_mir_emit_t *emit, size_t instr_index, const anvi
     }
     if (info->ir_op == ANVIL_OP_UMULH || info->ir_op == ANVIL_OP_SMULH) {
         /* RAX and RDX are emitter temporaries: a into RAX, the high half
-         * from RDX. */
-        int size = info->imm == 64 ? 8 : 4;
+         * from RDX, where the result may be. */
+        int size = info->imm == 64 ? 8 : 4, dst_phys = x86_gas_phys_of(&emit->base, info->def);
         const char *a = x86_gas_gpr(x86_gas_phys_of(&emit->base, lhs), size), *b = x86_gas_gpr(x86_gas_phys_of(&emit->base, rhs), size);
-        const char *dst = x86_gas_gpr(x86_gas_phys_of(&emit->base, info->def), size);
-        if (!emit->base.failed)
-            anvil_strbuf_appendf(&emit->base.code, "\tmov%s %%%s, %%%s\n\t%s %%%s\n\tmov%s %%%s, %%%s\n", x86_gas_size_suffix(size), a,
-                                 x86_gas_gpr(X64_RAX, size), isa->mnemonic, b, x86_gas_size_suffix(size), x86_gas_gpr(X64_RDX, size), dst);
+        if (emit->base.failed)
+            return;
+        anvil_strbuf_appendf(&emit->base.code, "\tmov%s %%%s, %%%s\n\t%s %%%s\n", x86_gas_size_suffix(size), a, x86_gas_gpr(X64_RAX, size), isa->mnemonic, b);
+        if (dst_phys != x86_gas_result_register(emit->base.mir, info, true))
+            anvil_strbuf_appendf(&emit->base.code, "\tmov%s %%%s, %%%s\n", x86_gas_size_suffix(size), x86_gas_gpr(X64_RDX, size), x86_gas_gpr(dst_phys, size));
         return;
     }
     x86_sse_printer_t printer = x64_sse_printer(emit);

@@ -130,6 +130,11 @@ static anvil_mir_vreg_t ppc_incoming_value(ppc_mir_lower_t *lower, ppc_arg_loc_t
         if (incoming == ANVIL_MIR_NO_VREG || !anvil_mir_set_fixed_reg(lower->base.mir, incoming, loc.reg) || !anvil_mir_set_live_in(lower->base.mir, incoming, true) ||
             !anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_COPY, value, uses, 1))
             return ANVIL_MIR_NO_VREG;
+        /* A narrower integer (a scalar: aggregate images and the halves of
+         * a pair are whole words) arrives extended by the caller. */
+        unsigned extend_bits = lower->desc->abi_ops->arg_extend_bits;
+        if (cls == ANVIL_MIR_REG_GPR && bits < extend_bits && !anvil_mir_set_vreg_extended(lower->base.mir, incoming, (uint16_t)extend_bits, is_signed))
+            return ANVIL_MIR_NO_VREG;
         return value;
     }
 
@@ -303,7 +308,7 @@ static bool add_return_copy(ppc_mir_lower_t *lower, anvil_value_t *value)
     const anvil_mir_vreg_info_t *src_info = anvil_mir_get_vreg_info(lower->base.mir, src);
     bool extend = !ppc_type_is_fp(value->type) && src_info && src_info->reg_class == ANVIL_MIR_REG_GPR && src_info->size_bits < extend_bits;
     if (extend) {
-        src = anvil_mir_extend_gpr(lower->base.mir, src, (uint16_t)extend_bits, value->type->is_signed && value->type->kind != ANVIL_TYPE_I1);
+        src = anvil_mir_extend_gpr(lower->base.mir, src, (uint16_t)extend_bits, ppc_type_is_signed(value->type));
         if (src == ANVIL_MIR_NO_VREG)
             return false;
     }
@@ -501,8 +506,12 @@ static bool lower_call(ppc_mir_lower_t *lower, anvil_instr_t *instr)
             continue;
         }
 
-        /* Integers travel as whole words, extended according to their type. */
-        src = anvil_ir_pointer_width(&lower->base, src, ppc_type_is_signed(arg->type));
+        /* Integers travel as whole words, extended according to their type
+         * (a vector argument has no word: it is refused). */
+        const anvil_mir_vreg_info_t *word = anvil_mir_get_vreg_info(lower->base.mir, src);
+        if (!word || word->reg_class != ANVIL_MIR_REG_GPR)
+            return false;
+        src = anvil_mir_extend_gpr(lower->base.mir, src, (uint16_t)desc->abi_ops->arg_extend_bits, ppc_type_is_signed(arg->type));
         if (src == ANVIL_MIR_NO_VREG || !ppc_outgoing_value(lower, ppc_assign_word(lower, &state), src, &args))
             return false;
     }
@@ -533,6 +542,12 @@ static bool lower_call(ppc_mir_lower_t *lower, anvil_instr_t *instr)
         call_def = ppc_add_vreg_for_type(lower, instr->result->type);
         if (call_def == ANVIL_MIR_NO_VREG ||
             !anvil_mir_set_fixed_reg(lower->base.mir, call_def, ppc_type_is_fp(instr->result->type) ? desc->fpr_return_reg : desc->gpr_return_reg))
+            return false;
+        /* The callee extended a narrower integer result. */
+        const anvil_mir_vreg_info_t *result = anvil_mir_get_vreg_info(lower->base.mir, call_def);
+        unsigned extend_bits = desc->abi_ops->result_extend_bits;
+        if (result && result->reg_class == ANVIL_MIR_REG_GPR && result->size_bits < extend_bits &&
+            !anvil_mir_set_vreg_extended(lower->base.mir, call_def, (uint16_t)extend_bits, ppc_type_is_signed(instr->result->type)))
             return false;
     }
 

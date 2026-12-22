@@ -1465,6 +1465,49 @@ static void systemz_emit_numeric_cast(systemz_emit_t *emit, anvil_mir_instr_info
     anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", end_label);
 }
 
+/* How a conversion between registers of one class prints: a word extended
+ * into the 64-bit register by LGFR/LLGFR (from any register), a copy, or a
+ * copy normalized in its destination. */
+typedef enum { SYSTEMZ_EXTEND_WORD, SYSTEMZ_EXTEND_COPY, SYSTEMZ_EXTEND_NORMALIZE } systemz_extend_form_t;
+
+static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir_opcode_t op, anvil_mir_vreg_t src, const anvil_mir_vreg_info_t *src_info,
+                                                 const anvil_mir_vreg_info_t *dst_info)
+{
+    bool extension = dst_info->reg_class == ANVIL_MIR_REG_GPR && (op == ANVIL_MIR_OP_SEXT || op == ANVIL_MIR_OP_ZEXT);
+    if (extension && emit->desc->has_64bit_gprs && src_info->size_bits == 32 && dst_info->size_bits > 32)
+        return SYSTEMZ_EXTEND_WORD;
+    /* Extensions define every bit of the result (TRUNC needs none: a
+     * narrow value's high bits are ignored by its users). */
+    if (!extension || src_info->size_bits >= dst_info->size_bits)
+        return SYSTEMZ_EXTEND_COPY;
+    /* A value already zero above its width needs none, within the 32 bits
+     * whose operations here leave the rest zero (the 64-bit models' 32-bit
+     * forms keep the upper half). */
+    if (op == ANVIL_MIR_OP_ZEXT && (!emit->desc->has_64bit_gprs || dst_info->size_bits <= 32) && anvil_mir_isel_zero_extended(&emit->isel, src) &&
+        !systemz_load_left_unextended(emit, src))
+        return SYSTEMZ_EXTEND_COPY;
+    /* A narrow load printed extended by its signedness (an extending load,
+     * or its suffix: to the whole register) needs no other. */
+    if (src_info->size_bits <= 16 && src_info->is_signed == (op == ANVIL_MIR_OP_SEXT) && anvil_mir_isel_def_op(&emit->isel, src) == ANVIL_MIR_OP_LOAD &&
+        !systemz_load_left_unextended(emit, src))
+        return SYSTEMZ_EXTEND_COPY;
+    return SYSTEMZ_EXTEND_NORMALIZE;
+}
+
+/* Before allocation (anvil_mir_isel_mark_registerless): whether the
+ * extension at `index` prints as a copy.  The rule reads the facts through
+ * the printer state, which must hold them. */
+static bool systemz_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info)
+{
+    systemz_emit_t *emit = ctx;
+    if (facts != &emit->isel)
+        return false;
+    anvil_mir_vreg_t src = anvil_mir_get_instr_use(emit->mir, index, 0);
+    const anvil_mir_vreg_info_t *dst_info = anvil_mir_get_vreg_info(emit->mir, info->def);
+    const anvil_mir_vreg_info_t *src_info = src == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(emit->mir, src);
+    return dst_info && src_info && dst_info->reg_class == src_info->reg_class && systemz_extend_form(emit, info->op, src, src_info, dst_info) == SYSTEMZ_EXTEND_COPY;
+}
+
 static void systemz_emit_cast(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t src)
 {
     const anvil_mir_vreg_info_t *dst_info = systemz_emit_vreg_info(emit, instr.def);
@@ -1474,31 +1517,14 @@ static void systemz_emit_cast(systemz_emit_t *emit, anvil_mir_instr_info_t instr
     bool numeric_fp_cast = instr.op == ANVIL_MIR_OP_SITOFP || instr.op == ANVIL_MIR_OP_UITOFP || instr.op == ANVIL_MIR_OP_FPTOSI || instr.op == ANVIL_MIR_OP_FPTOUI || instr.op == ANVIL_MIR_OP_FPEXT ||
                            instr.op == ANVIL_MIR_OP_FPTRUNC;
     if (!numeric_fp_cast && dst_info->reg_class == src_info->reg_class) {
-        /* A word extended to the 64-bit register: LGFR/LLGFR read the
-         * source directly. */
-        if (emit->desc->has_64bit_gprs && dst_info->reg_class == ANVIL_MIR_REG_GPR && src_info->size_bits == 32 && dst_info->size_bits > 32 &&
-            (instr.op == ANVIL_MIR_OP_SEXT || instr.op == ANVIL_MIR_OP_ZEXT)) {
+        systemz_extend_form_t form = systemz_extend_form(emit, instr.op, src, src_info, dst_info);
+        if (form == SYSTEMZ_EXTEND_WORD) {
             anvil_strbuf_appendf(&emit->code, "         %s %s,%s\n", instr.op == ANVIL_MIR_OP_SEXT ? "LGFR " : "LLGFR", systemz_vreg_reg_name(emit, instr.def),
                                  systemz_vreg_reg_name(emit, src));
             return;
         }
         systemz_emit_copy(emit, instr.def, src);
-        /* Extensions define every bit of the result (TRUNC needs none: a
-         * narrow value's high bits are ignored by its users). */
-        bool extend = dst_info->reg_class == ANVIL_MIR_REG_GPR && (instr.op == ANVIL_MIR_OP_SEXT || instr.op == ANVIL_MIR_OP_ZEXT) &&
-                      src_info->size_bits < dst_info->size_bits;
-        /* A value already zero above its width needs none, within the 32
-         * bits whose operations here leave the rest zero (the 64-bit
-         * models' 32-bit forms keep the upper half). */
-        if (extend && instr.op == ANVIL_MIR_OP_ZEXT && (!emit->desc->has_64bit_gprs || dst_info->size_bits <= 32) &&
-            anvil_mir_isel_zero_extended(&emit->isel, src) && !systemz_load_left_unextended(emit, src))
-            extend = false;
-        /* A narrow load printed extended by its signedness (an extending
-         * load, or its suffix: to the whole register) needs no other. */
-        if (extend && src_info->size_bits <= 16 && src_info->is_signed == (instr.op == ANVIL_MIR_OP_SEXT) &&
-            anvil_mir_isel_def_op(&emit->isel, src) == ANVIL_MIR_OP_LOAD && !systemz_load_left_unextended(emit, src))
-            extend = false;
-        if (extend) {
+        if (form == SYSTEMZ_EXTEND_NORMALIZE) {
             const char *dst = systemz_vreg_reg_name(emit, instr.def);
             bool sign = instr.op == ANVIL_MIR_OP_SEXT;
             if (src_info->size_bits < 32)
@@ -1908,7 +1934,7 @@ bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainfram
     probe.mir = mir;
     probe.desc = desc;
     probe.features = features;
-    return anvil_mir_isel_mark_registerless(mir, &probe.isel, systemz_takes_immediate, NULL, &probe);
+    return anvil_mir_isel_mark_registerless(mir, &probe.isel, systemz_takes_immediate, NULL, systemz_extension_copies, &probe);
 }
 
 /* A counter loop (anvil_mir_counter_loops) counts -j down in j's own

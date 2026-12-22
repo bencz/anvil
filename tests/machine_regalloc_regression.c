@@ -2883,6 +2883,263 @@ static void test_machine_ir_rejects_non_boolean_compare_and_conditions(void)
     }
 }
 
+/* x = &slot; *x = 5; call; return *x: an address live across a call that
+ * changes registers is recomputed before each reader (the first goes);
+ * without the clobber it stays one value. */
+static void test_frame_addresses_recomputed_across_calls(void)
+{
+    for (int clobbered = 0; clobbered <= 1; clobbered++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_frame_addresses");
+        int slot = anvil_mir_add_frame_slot(fn, 4, 4);
+        anvil_mir_vreg_t x = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t v = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t y = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t stored[] = { v, x }, loaded[] = { x }, returned[] = { y };
+        bool ok = slot >= 0 && anvil_mir_add_frame_addr(fn, x, slot) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, v, 5) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, stored, 2) &&
+                  anvil_mir_add_call(fn, ANVIL_MIR_NO_VREG, NULL, 0, "callee", ANVIL_CC_SYSV, false, 0) &&
+                  (!clobbered || anvil_mir_set_instr_clobbers(fn, 3, ANVIL_MIR_REG_GPR, 0x3)) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, y, loaded, 1) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, returned, 1);
+        CHECK(ok, "frame-address MIR should build");
+        char error[256] = { 0 };
+        bool valid = anvil_mir_materialize_frame_addresses(fn) && anvil_mir_verify(fn, error, sizeof(error));
+        if (!valid)
+            fprintf(stderr, "frame addresses: %s\n", error);
+        CHECK(valid, "recomputing frame addresses keeps valid MachineIR");
+        size_t addresses = 0;
+        bool before_readers = true;
+        for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+            anvil_mir_instr_info_t info, next;
+            if (!anvil_mir_get_instr_info(fn, i, &info) || info.op != ANVIL_MIR_OP_FRAME_ADDR)
+                continue;
+            addresses++;
+            size_t reader = i + 1;
+            bool read = anvil_mir_get_instr_info(fn, reader, &next) && (next.op == ANVIL_MIR_OP_LOAD || next.op == ANVIL_MIR_OP_STORE) &&
+                        anvil_mir_get_instr_use(fn, reader, next.op == ANVIL_MIR_OP_LOAD ? 0 : 1) == info.def;
+            before_readers = before_readers && read && info.frame_slot == slot;
+        }
+        if (clobbered)
+            CHECK(addresses == 2 && before_readers, "each reader of an address live across a call gets its own, just before it");
+        else
+            CHECK(addresses == 1 && anvil_mir_num_instrs(fn) == 6, "an address no call crosses stays one value");
+        anvil_mir_func_destroy(fn);
+    }
+}
+
+/* a = p (p arrives in register 0); call(a in register 0); call(a in
+ * register 0): the first copy into register 0 reads p, which register 0
+ * still holds, and prints nothing; the second, after a call clobbering it,
+ * copies a back. */
+static void test_copies_into_registers_holding_the_value_reuse_them(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_held_registers");
+    anvil_mir_vreg_t p = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t first = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t second = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t p_use[] = { p }, a_use[] = { a }, first_use[] = { first }, second_use[] = { second };
+    int regs[] = { 0, 1, 2 };
+    anvil_regalloc_class_config_t configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = regs } };
+    bool ok = anvil_mir_set_fixed_reg(fn, p, 0) && anvil_mir_set_live_in(fn, p, true) && anvil_mir_set_fixed_reg(fn, first, 0) &&
+              anvil_mir_set_fixed_reg(fn, second, 0) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_COPY, a, p_use, 1) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_COPY, first, a_use, 1) &&
+              anvil_mir_add_call(fn, ANVIL_MIR_NO_VREG, first_use, 1, "callee", ANVIL_CC_SYSV, false, 0) &&
+              anvil_mir_set_instr_clobbers(fn, 2, ANVIL_MIR_REG_GPR, 0x3) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_COPY, second, a_use, 1) &&
+              anvil_mir_add_call(fn, ANVIL_MIR_NO_VREG, second_use, 1, "callee", ANVIL_CC_SYSV, false, 0) &&
+              anvil_mir_set_instr_clobbers(fn, 4, ANVIL_MIR_REG_GPR, 0x3) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    CHECK(ok, "held-register MIR should build");
+    char error[256] = { 0 };
+    bool valid = anvil_regalloc_allocate(fn, configs, 1, configs, 0) && anvil_mir_verify(fn, error, sizeof(error));
+    if (!valid)
+        fprintf(stderr, "held registers: %s\n", error);
+    CHECK(valid, "allocation reusing held registers keeps valid MachineIR");
+    const anvil_regalloc_assignment_t *kept = anvil_mir_get_assignment(fn, a);
+    CHECK(kept && !kept->spilled && kept->phys_reg == 2, "the copy surviving the calls takes the register they keep");
+    CHECK(anvil_mir_get_instr_use(fn, 1, 0) == p, "the copy into the register still holding the argument reads it");
+    CHECK(anvil_mir_get_instr_use(fn, 3, 0) == a, "after a clobbering call the value is copied back");
+    anvil_mir_func_destroy(fn);
+}
+
+/* w = sext(v), printed as a copy, v arriving in register 0; then v read
+ * for the last time (y = v + v), or redefined in place (v = v + v); then
+ * d = w with d in register 0.  Where register 0 still holds the v that w
+ * extends, the copy becomes that extension in place; once v changed, it
+ * stays a copy of w. */
+static void test_copies_of_extensions_reuse_only_their_operand(void)
+{
+    for (int redefined = 0; redefined <= 1; redefined++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_held_extension");
+        anvil_mir_vreg_t v = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t w = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t y = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t d = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t v_use[] = { v }, vv[] = { v, v }, w_use[] = { w }, y_use[] = { y }, d_use[] = { d };
+        int regs[] = { 0, 1, 2, 3 };
+        anvil_regalloc_class_config_t configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 4, .phys_regs = regs } };
+        bool ok = anvil_mir_set_fixed_reg(fn, v, 0) && anvil_mir_set_live_in(fn, v, true) && anvil_mir_set_fixed_reg(fn, y, 2) &&
+                  anvil_mir_set_fixed_reg(fn, d, 0) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SEXT, w, v_use, 1) &&
+                  anvil_mir_set_instr_prints_copy(fn, 0, true) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, redefined ? v : y, vv, 2) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_COPY, d, w_use, 1) &&
+                  (redefined || anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, y_use, 1)) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, d_use, 1);
+        CHECK(ok, "held-extension MIR should build");
+        char error[256] = { 0 };
+        bool valid = anvil_regalloc_allocate(fn, configs, 1, configs, 0) && anvil_mir_verify(fn, error, sizeof(error));
+        if (!valid)
+            fprintf(stderr, "held extension: %s\n", error);
+        CHECK(valid, "allocation reusing a held extension operand keeps valid MachineIR");
+        const anvil_regalloc_assignment_t *wide = anvil_mir_get_assignment(fn, w);
+        CHECK(wide && !wide->spilled && wide->phys_reg != 0, "the extension lives beside its operand");
+        anvil_mir_instr_info_t info;
+        bool extension = anvil_mir_get_instr_info(fn, 2, &info) && info.op == ANVIL_MIR_OP_SEXT && info.prints_copy && anvil_mir_get_instr_use(fn, 2, 0) == v;
+        bool copy = anvil_mir_get_instr_info(fn, 2, &info) && info.op == ANVIL_MIR_OP_COPY && anvil_mir_get_instr_use(fn, 2, 0) == w;
+        if (redefined)
+            CHECK(copy, "a copy of an extension whose operand changed since stays a copy");
+        else
+            CHECK(extension, "a copy of an extension into its operand's register becomes the extension");
+        anvil_mir_func_destroy(fn);
+    }
+}
+
+/* A frame slot's address read in a loop leaves it like a constant where
+ * no instruction of the loop changes general registers; a loop with a call
+ * recomputes it instead (anvil_mir_materialize_frame_addresses). */
+static void test_frame_addresses_leave_loops_without_calls(void)
+{
+    for (int call = 0; call <= 1; call++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_frame_hoist");
+        int slot = anvil_mir_add_frame_slot(fn, 4, 4);
+        anvil_mir_block_t entry = anvil_mir_current_block(fn);
+        anvil_mir_block_t loop = anvil_mir_add_block(fn, "loop");
+        anvil_mir_block_t exit = anvil_mir_add_block(fn, "exit");
+        anvil_mir_vreg_t n = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t address = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), value = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t more = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t load_uses[] = { address }, keep[] = { value }, step[] = { n, one };
+        bool ok = slot >= 0 && anvil_mir_set_current_block(fn, entry) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, n, 10) &&
+                  anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_branch(fn, loop) && anvil_mir_set_current_block(fn, loop) &&
+                  anvil_mir_add_frame_addr(fn, address, slot) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, value, load_uses, 1) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, keep, 1);
+        size_t at = anvil_mir_num_instrs(fn);
+        ok = ok && (!call || (anvil_mir_add_call(fn, ANVIL_MIR_NO_VREG, NULL, 0, "callee", ANVIL_CC_SYSV, false, 0) &&
+                              anvil_mir_set_instr_clobbers(fn, at, ANVIL_MIR_REG_GPR, 0x3))) &&
+             anvil_mir_add_instr(fn, ANVIL_MIR_OP_SUB, n, step, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more, step, 2) &&
+             anvil_mir_add_cond_branch(fn, more, loop, exit) && anvil_mir_set_current_block(fn, exit) &&
+             anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        CHECK(ok, "frame hoist MIR should build");
+        char error[256] = { 0 };
+        bool valid = anvil_mir_materialize_frame_addresses(fn) && anvil_mir_hoist_materialized_constants(fn) && anvil_mir_verify(fn, error, sizeof(error));
+        if (!valid)
+            fprintf(stderr, "frame hoist: %s\n", error);
+        CHECK(valid, "hoisting frame addresses keeps valid MachineIR");
+        size_t in_loop = 0, outside = 0;
+        for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+            anvil_mir_instr_info_t info;
+            if (anvil_mir_get_instr_info(fn, i, &info) && info.op == ANVIL_MIR_OP_FRAME_ADDR) {
+                in_loop += info.block == loop;
+                outside += info.block == entry;
+            }
+        }
+        if (call)
+            CHECK(in_loop == 1 && outside == 0, "a frame slot's address stays in a loop with a call");
+        else
+            CHECK(in_loop == 0 && outside == 1, "a frame slot's address leaves a loop without calls");
+        anvil_mir_func_destroy(fn);
+    }
+}
+
+/* q = a / b with the printer's result in register 3 (among its scratch
+ * registers): the allocator gives q register 3, which saves the copy out. */
+static void test_results_born_in_a_fixed_register_take_it(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_result_register");
+    anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t q = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t ab[] = { a, b }, q_use[] = { q };
+    int regs[] = { 0, 1, 2, 3, 4 };
+    anvil_regalloc_class_config_t configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 5, .phys_regs = regs } };
+    bool ok = anvil_mir_set_fixed_reg(fn, a, 0) && anvil_mir_set_live_in(fn, a, true) && anvil_mir_set_fixed_reg(fn, b, 1) &&
+              anvil_mir_set_live_in(fn, b, true) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SDIV, q, ab, 2) &&
+              anvil_mir_set_instr_scratch(fn, 0, ANVIL_MIR_REG_GPR, (1u << 3) | (1u << 4)) && anvil_mir_set_instr_result_reg(fn, 0, 3) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, q_use, 1);
+    CHECK(ok, "result-register MIR should build");
+    anvil_mir_instr_info_t info;
+    CHECK(anvil_mir_get_instr_info(fn, 0, &info) && info.result_reg == 3, "the instruction names its result register");
+    char error[256] = { 0 };
+    bool valid = anvil_regalloc_allocate(fn, configs, 1, configs, 0) && anvil_mir_verify(fn, error, sizeof(error));
+    if (!valid)
+        fprintf(stderr, "result register: %s\n", error);
+    CHECK(valid, "a result in its printer scratch register is a valid assignment");
+    const anvil_regalloc_assignment_t *assigned = anvil_mir_get_assignment(fn, q);
+    CHECK(assigned && !assigned->spilled && assigned->phys_reg == 3, "the result takes the register the instruction leaves it in");
+    CHECK(!anvil_mir_set_instr_result_reg(fn, 1, 0), "an instruction without a result names no result register");
+    anvil_mir_func_destroy(fn);
+}
+
+/* d = a << c, the count read from register 3 (the printer's scratch), c
+ * still read after: named as the operand's register, c lives in 3 through
+ * the shift; otherwise the scratch keeps it out. */
+static void test_operands_read_from_a_fixed_register_live_there(void)
+{
+    for (int named = 0; named <= 1; named++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_operand_register");
+        anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t c = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t d = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t e = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t ab[] = { a, b }, ac[] = { a, c }, dc[] = { d, c }, e_use[] = { e };
+        int regs[] = { 0, 1, 2, 3, 4 };
+        anvil_regalloc_class_config_t configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 5, .phys_regs = regs } };
+        bool ok = anvil_mir_set_fixed_reg(fn, a, 0) && anvil_mir_set_live_in(fn, a, true) && anvil_mir_set_fixed_reg(fn, b, 1) &&
+                  anvil_mir_set_live_in(fn, b, true) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, c, ab, 2) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_SHL, d, ac, 2) && anvil_mir_set_instr_scratch(fn, 1, ANVIL_MIR_REG_GPR, 1u << 3) &&
+                  (!named || anvil_mir_set_instr_operand_reg(fn, 1, 1, 3)) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, e, dc, 2) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, e_use, 1);
+        CHECK(ok, "operand-register MIR should build");
+        CHECK(!anvil_mir_set_instr_operand_reg(fn, 1, 2, 3), "an operand register names an operand the instruction has");
+        anvil_mir_instr_info_t info;
+        CHECK(anvil_mir_get_instr_info(fn, 1, &info) && info.operand_reg == (named ? 3 : -1) && (!named || info.operand_reg_index == 1),
+              "the instruction names the register it reads its operand from");
+        char error[256] = { 0 };
+        bool valid = anvil_regalloc_allocate(fn, configs, 1, configs, 0) && anvil_mir_verify(fn, error, sizeof(error));
+        if (!valid)
+            fprintf(stderr, "operand register: %s\n", error);
+        CHECK(valid, "an operand living in the register its reader takes it from is a valid assignment");
+        const anvil_regalloc_assignment_t *count = anvil_mir_get_assignment(fn, c);
+        CHECK(count && !count->spilled && (count->phys_reg == 3) == (named == 1), "only the named operand lives in its reader's scratch register");
+        anvil_mir_func_destroy(fn);
+    }
+}
+
+/* w = sext(v), v arriving in register 2, printed as a copy (the printer's
+ * facts say v is already extended): a copy hint, so w takes register 2
+ * too; printed as an extension it takes the first free one. */
+static void test_extensions_printed_as_copies_share_registers(void)
+{
+    for (int copy = 0; copy <= 1; copy++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_extension_copy");
+        anvil_mir_vreg_t v = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t w = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t v_use[] = { v }, w_use[] = { w };
+        int regs[] = { 0, 1, 2 };
+        anvil_regalloc_class_config_t configs[] = { { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = regs } };
+        bool ok = anvil_mir_set_fixed_reg(fn, v, 2) && anvil_mir_set_live_in(fn, v, true) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SEXT, w, v_use, 1) &&
+                  (!copy || anvil_mir_set_instr_prints_copy(fn, 0, true)) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, w_use, 1);
+        CHECK(ok, "extension-copy MIR should build");
+        CHECK(!anvil_mir_set_instr_prints_copy(fn, 1, true), "only an extension prints as a copy");
+        anvil_mir_instr_info_t info;
+        CHECK(anvil_mir_get_instr_info(fn, 0, &info) && info.prints_copy == (copy == 1), "the extension reports whether it prints as a copy");
+        char error[256] = { 0 };
+        bool valid = anvil_regalloc_allocate(fn, configs, 1, configs, 0) && anvil_mir_verify(fn, error, sizeof(error));
+        CHECK(valid, "allocation with an extension copy hint keeps valid MachineIR");
+        const anvil_regalloc_assignment_t *wide = anvil_mir_get_assignment(fn, w);
+        CHECK(wide && !wide->spilled && (wide->phys_reg == 2) == (copy == 1), "only the extension printed as a copy takes its source's register");
+        anvil_mir_func_destroy(fn);
+    }
+}
+
 int main(void)
 {
     test_linear_scan_shares_registers_in_lifetime_holes();
@@ -2915,6 +3172,13 @@ int main(void)
     test_local_cse_reuses_pure_values_until_redefinition();
     test_local_cse_folds_conversions_of_constants();
     test_block_constants_merge();
+    test_frame_addresses_recomputed_across_calls();
+    test_copies_into_registers_holding_the_value_reuse_them();
+    test_copies_of_extensions_reuse_only_their_operand();
+    test_frame_addresses_leave_loops_without_calls();
+    test_results_born_in_a_fixed_register_take_it();
+    test_operands_read_from_a_fixed_register_live_there();
+    test_extensions_printed_as_copies_share_registers();
     test_dead_values_removed();
     test_address_offset_joins_displacement();
     test_address_folds_through_copies();

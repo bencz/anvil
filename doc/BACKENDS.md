@@ -581,10 +581,11 @@ verify-legal  ->  call and instruction clobbers  ->
 anvil_mir_optimize_before_allocation (order_blocks, local_cse,
 fold_address_arithmetic, hoist_loop_constants, coalescing,
 duplicate_branch_targets, exit-copy sinking, dead pure values)  ->
-order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
-->  verify-legal  ->  registerless operands  ->  hoist materialized constants
-->  merge block constants  ->  regalloc, splitting around loops and
-materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
+order_blocks  ->  coalesce_copies  ->  split_early_return  ->  frame addresses
+across calls  ->  printer scratch  ->  verify-legal  ->  registerless operands
+and extension copies  ->  hoist materialized constants  ->  merge block
+constants  ->  regalloc, splitting around loops, materialize_spills and
+held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
 ```
 
 - **Legality verification** (`anvil_<arch>_verify_mir_legal`): one checker for
@@ -643,14 +644,31 @@ materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
   any pure integer operation of values defined only outside the loop or by
   earlier instructions leaving it in the same round (a base plus a constant
   that leaves), leaves its innermost hot loop the same way (equal values merged,
-  by the rule the block merge below uses). Then `anvil_mir_merge_block_constants`: a constant materialized
+  by the rule the block merge below uses); a frame slot's address only from
+  a loop where no instruction changes general registers it does not define
+  (a call; in other loops it is recomputed, below; SystemZ calls change
+  none, so there it leaves every loop). Then
+  `anvil_mir_merge_block_constants`: a constant materialized
   again later in its block, with no call or clobber between and not read by
   a copy (copying a register costs what loading the constant does), reads
-  the first register that holds it; symbol addresses alike. Pure values
+  the first register that holds it; symbol and frame slot addresses alike. Pure values
   nothing reads (a call's unused result copied out of its register, a
   select whose result went unused, as a 64-bit select's high word
   on a 32-bit target when only its low word is multiplied) go before
   allocation (`mir_remove_dead_values`).
+- **Frame addresses across calls** (`anvil_mir_materialize_frame_addresses`,
+  before the printer annotations): a frame slot's address (one FRAME_ADDR,
+  not fixed) live across an instruction that changes general registers (a
+  call) would need a register the calls preserve, saved and restored by the
+  function, or a spill slot; instead each instruction reading it gets its
+  own FRAME_ADDR right before it, and the first goes. The block merge and
+  the loop hoisting above share it again where no call comes between, and
+  a target that takes the address in place (below) prints no instruction
+  for it at all: `leaq -4(%rbp), %rdi` before each call and `movl -4(%rbp),
+  %eax` after the last on x86-64, `sub x0, x29, #4` and `ldur w0, [x29,
+  #-4]` on ARM64, `addi %r3, %r1, 44` and `lwz %r3, 44(%r1)` on PowerPC.
+  SystemZ calls change no allocatable register (the callee saves them all),
+  so nothing there is live across one.
 - **Registerless marking** (`anvil_mir_isel_mark_registerless`, called by
   each printer right before allocation with its own immediate rules, which
   may read the constants already known): constants every reader takes as
@@ -677,10 +695,23 @@ materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
   frame slot) says which loads and stores take it as their base. x86 does
   (`x86_gas_takes_address`): a local's elements are `disp(%esp)`/
   `disp(%rbp)` operands and a global's `sym+disp` (i386 position-dependent)
-  or `sym+disp(%rip)` (x86-64, no index), with no `lea`. ARM64, PowerPC and
-  SystemZ keep the address in a register: their displacements are short
-  (scaled 12 bits, 16 bits, 12 or 20 bits) and a frame slot's offset is
-  known only after allocation lays the frame out.
+  or `sym+disp(%rip)` (x86-64, no index), with no `lea`. ARM64 and PowerPC
+  take a frame slot's address as the base of a plain (not indexed) access
+  (`mir_takes_frame_address`, `ppc_takes_frame_address`): `[x29, #-off]`
+  (`ldur`/`stur` below zero; past the immediate forms through x16, as any
+  large displacement), `off(%r31)` or `off(%r1)` (past 16 bits through r0);
+  such an access takes neither a pair, a post-index nor an update form. They
+  keep symbol addresses in registers (two instructions each). SystemZ keeps
+  frame addresses in registers: its displacements are 12 or 20 bits and its
+  calls cost a held address nothing (above).
+  The same marking asks the printer which extensions it prints as copies
+  (the `extension_copy` hook, the very rule each printer's extension emitter
+  follows: `x86_gas_extension_copies`, `mir_extension_copies`,
+  `ppc_extension_copies`, `systemz_extension_copies`), a source a load or
+  the ABI already extended (`anvil_mir_isel_already_extended`), and records
+  it on the instruction (`anvil_mir_set_instr_prints_copy`): the allocator
+  then hints both sides into one register, as for a copy (`lwa %r3, 12(%r3)`
+  with no `mr` after it).
 - **Address folding** (`anvil_mir_fold_address_arithmetic`): `ADD(base,
   index * 1|2|4|8)` (the index scaled by a multiply, a shift, or added to
   itself, `x + x` being how the IR spells `2 * x`) feeding loads/stores
@@ -715,7 +746,22 @@ materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
   marks EDX:EAX of division and high products and EAX of dynamic allocation
   as clobbers, since those read their operands first). Unlike a clobber, a
   scratch register holds none of the instruction's operands or its result
-  either; elsewhere it is an ordinary pool register.
+  either; elsewhere it is an ordinary pool register. The exceptions are
+  the register an instruction forms its result in
+  (`anvil_mir_set_instr_result_reg`): the result may take it, the allocator
+  hints it there, and the printer then copies nothing out (x86-64: a
+  quotient in RAX, a remainder in RDX, AL for the byte forms, the high half
+  of a product in RDX, `x64_result_register`; i386: EAX, EDX and EDX,
+  `x86_result_register`, whose division and high products clobber those
+  registers rather than use them as scratch), and the register it reads an
+  operand from (`anvil_mir_set_instr_operand_reg`): that operand alone may
+  live there, across the instruction too, the allocator hints it there, and
+  the printer copies nothing in (x86's variable shift and rotate counts in
+  CL, `x86_gas_annotate_count`). The allocation verifier and the
+  held-register reuse take the scratch write of that register as keeping
+  the operand (`anvil_mir_instr_overwrites`). ARM64 and PowerPC have no
+  instruction with an operand or a result in a fixed register; SystemZ's
+  division and multiplication pair R0:R1 is outside the pool.
 - **Copy coalescing** (`anvil_mir_coalesce_copies`): removes copies between
   single-definition values within a block, and folds PHI moves (`t = op;
   x = COPY t`) by letting `op` write `x` when nothing in between touches it,
@@ -729,7 +775,9 @@ materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
   per-class pools (`anvil_regalloc_class_config_t`). Pools list caller-saved
   registers first, so values that do not cross a call need no save. Copy
   hints place a value copied to or from a fixed register (arguments, results)
-  in that register, and the two sides of a plain copy in one register. A
+  in that register, and the two sides of a plain copy in one register, as
+  those of a truncation and of an extension the printer prints as a copy
+  (above). A
   fixed-register interval that displaces an allocated value moves it to a free
   register before spilling it; spilled single-definition values are split at
   clobbers and allocation reruns. Values keep their per-block live ranges
@@ -804,6 +852,18 @@ materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
   from and to the slot into the reload and the store. A function with no
   loop is left as it is. A value recomputed in one instruction stays as it
   is (a target may fold a frame or symbol address into the access).
+- **Held-register reuse** (end of `anvil_regalloc_allocate`): following
+  each block with registers' contents numbered as the allocation verifier
+  numbers them (a copy of one width gives its destination its source's
+  contents), a copy into a register that already holds its source's value
+  reads the value that register holds instead and prints nothing: an
+  argument copied out of its register to survive calls is not copied back
+  into it for the first call (`movl %edi, %ebx; call h` with no `movl
+  %ebx, %edi`). A copy of an extension printed as a copy (above) whose
+  source that register still holds, unchanged since the extension, becomes
+  the extension itself, in place. Only
+  values live into the block or defined in it are read so, before anything
+  writes their register: their lives grow within the block.
 - **Spill choice**: when no register is free, a value recomputable from
   nothing in one instruction (constant, symbol or frame address) is given
   up first: it costs a recomputation per use, no memory traffic (one rule
@@ -1506,10 +1566,29 @@ Key design points to keep in mind when wiring up a new backend:
   values are pinned to the physical ABI registers via `anvil_mir_set_fixed_reg`,
   then copied into ordinary allocatable vregs (`ANVIL_MIR_OP_COPY`) before
   allocation. The allocator honors fixed assignments.
+- **ABI extensions are facts.** An incoming integer argument or a call's
+  result the ABI hands over extended carries it
+  (`anvil_mir_set_vreg_extended`: the width and the sign), set by the
+  lowering from the ABI descriptor, and an extension of it (or of a copy of
+  it) to at most that width prints as a copy
+  (`anvil_mir_isel_already_extended`). PowerPC: every ELF ABI extends
+  integer arguments and results by their type's signedness, to 64 bits on
+  ELFv1 and ELFv2 and to the word on ELF32 (`arg_extend_bits`,
+  `result_extend_bits` in the ABI ops; the caller's extension of arguments
+  and the callee's of results follow the same fields). ARM64: Darwin
+  extends 8- and 16-bit arguments and results to 32 bits
+  (`arg_extend_bits`, `result_extend_bits` in the ABI descriptor); AAPCS64 leaves the
+  upper bits unspecified. x86 and x86-64: the psABIs leave them unspecified
+  (compilers extend narrow arguments to 32 bits, but no rule requires it),
+  so nothing is assumed. SystemZ: the MVS linkage passes arguments by
+  address in a parameter list.
 - **Printer temporaries are per instruction.** Registers a printer needs while
   expanding one instruction are declared on it (`anvil_mir_set_instr_scratch`)
   instead of being withheld from the pool: the allocator keeps that
-  instruction's operands, result and the values live across it out of them.
+  instruction's operands, result and the values live across it out of them,
+  but for the register it forms its result in and the one it reads an
+  operand from (`anvil_mir_set_instr_result_reg`,
+  `anvil_mir_set_instr_operand_reg`, below).
 - **Loops keep spilled values in free registers.** After the linear scan,
   `anvil_mir_split_around_loops` gives a value spilled for its whole life a
   register inside each loop with one free, copied on the loop's edges (see
