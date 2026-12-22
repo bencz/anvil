@@ -217,19 +217,73 @@ instruction per line, alignment padding at its largest), and spell a
 branch whose target lies farther as the opposite branch over an
 unconditional one, repeating until no distance grows past its reach.  x86
 assemblers choose the branch width themselves, and a SystemZ function is
-as long as its relative branches reach (64 KB, MAINFRAME.md).  The printers also
-branch on the condition flags when a compare's only use is the following
-`BR_COND`, select on them when it is the following `SELECT` (x86 `cmov`, ARM64
-`csel`, PowerPC `isel`, SystemZ `LOCGR` under the compare's mask, or, where
-the CPU has no conditional move, one branch on the flags around one copy).
-Flags set earlier reach that compare's reader only across moves whose code
-keeps them (`anvil_mir_isel_flags_reach`; the printer's
-`anvil_mir_isel_move_keeps_flags_t` names the exceptions: a SystemZ reload
-that extends a byte or halfword, or reaches its slot through an address
-added first, sets the condition code): x86 prints `x & c` tested against
-zero as `test $c, x` and SystemZ as `TMLL`/`TMLH` only then, and the flags
-an arithmetic result left stand for a compare with zero (`print_flags.h`)
-only then.
+as long as its relative branches reach (64 KB, MAINFRAME.md).
+
+Conditions are one shared description (`src/backend/common/mir_cond.h`): a
+condition is the set of outcomes a compare may have (less, greater, equal,
+unordered) under an order (signed, unsigned, floating point), its inverse
+the complement within that order, its swap the exchange of less and greater.
+`anvil_mir_cond_of` reads it from an integer compare or one of the 16 FCMP
+predicates.  Each printer lists its condition codes once, as outcome sets
+(x86 `e`, `p`, `a`...; ARM64 `eq`, `mi`, `vs`...; PowerPC CR0's four bits;
+SystemZ a mask of condition codes 0-3, HFP never setting 3), and the shared
+helpers choose a code for a condition or its inverse, or the two codes
+whose union it is (`anvil_mir_cond_decide`), the conditional branches with
+the layout's fall-through (`anvil_mir_cond_branch_plan`: up to two
+conditional branches and a jump; `anvil_mir_layout_branch` for register,
+bit and counter tests) and the vector FCMP plan (`anvil_mir_vector_fcmp`
+over the target's table of ordered lane compares: equal, greater or
+greater-or-equal, operands swapped, two compares or'ed, the result
+inverted for an unordered predicate; ARM64 `fcm*`, PowerPC `xvcmp*`).
+A floating-point condition two codes decide (OEQ and UNE on x86,
+ONE and UEQ on ARM64, the two-bit sets on PowerPC) is two conditional
+branches, two conditional selects (one branch around one when the
+destination already holds the taken value), a `set` behind a branch on x86,
+`cset` and `csinc` on ARM64, and on PowerPC one `cror` (`creqv`, `crxor` for
+always and never) into a spare CR bit that `bc`, `isel` and `mfcr` read.
+
+The printers read the flags of a compare wherever its result is only a
+condition: every reader a `BR_COND` or `SELECT` of its block with nothing
+between that changes the flags (`anvil_mir_isel_flag_readers`, integer and
+FP compares alike; what changes them is the target's
+`anvil_mir_keeps_flags_fn`: x86 keeps them across moves, loads, stores,
+frame addresses and non-zero constants (a symbol's address adds the GOT's
+offset in i386 PIC); ARM64 across every arithmetic operation;
+PowerPC across those without a record form, `and` excluded; SystemZ across
+copies, stores, general-register constants, symbol addresses and spill
+accesses a 12-bit displacement reaches, reloads needing no extension).
+The compare is printed once and every reader branches
+(x86 `j<cc>`, ARM64 `b.<cc>`, PowerPC `b<cc>`/`bc`, SystemZ `BRC` under the
+compare's mask) or selects (x86 `cmov`, ARM64 `csel`/`fcsel`, PowerPC `isel`
+with `ANVIL_FEATURE_PPC_ISEL`, SystemZ `LOCGR` with
+`ANVIL_FEATURE_ZARCH_LOADSTORE`, or, where the CPU has no conditional move,
+one branch on the flags around one copy) on its flags; a 0/1 value is
+`setcc` (x86), `cset` (ARM64), `isel` or `mfcr` and `rlwinm` (PowerPC),
+`LOCGR` or a branch around `LA` (SystemZ).  Before allocation
+`anvil_mir_gather_flag_readers` moves the pure computations between a
+compare and its readers that the target says change the flags to before the
+compare (a zero constant on x86, an add on SystemZ), with the values in
+that span they read.  `x & c` tested against
+zero (`anvil_mir_isel_and_test`: its only reader the == 0 or != 0 compare,
+whose readers read its flags, the flags kept from the AND on) is a test that
+writes no allocated register: x86 `test $c`, ARM64 `tst` (a bitmask
+immediate) or, for one bit read by the branch right after, `tbz`/`tbnz`,
+PowerPC `andi.`/`andis.` into r0, SystemZ `TMLL`/`TMLH`
+(`ANVIL_FEATURE_ZARCH_IMMREL`); the compare prints nothing.  An `== 0` or
+`!= 0` compare of a value just computed reads the flags of the instruction
+that computed it, across moves whose code keeps them (`print_flags.h`:
+x86 and SystemZ arithmetic; the record forms PowerPC `add.`, `and.`... and
+ARM64 `adds`, `subs`, `ands` replace the mnemonic when the compare takes
+them; the printer's `anvil_mir_isel_move_keeps_flags_t` names the moves
+that do not: a SystemZ reload that extends a byte or halfword, or reaches
+its slot through an address added first, sets the condition code).  ARM64 also prints a select of
+`x + 1`, `~x` or `-x` as `csinc`, `csinv` or `csneg`
+(`anvil_mir_isel_select_arm`) and `-(a cmp b)` as `csetm`
+(`anvil_mir_isel_condition_mask`); x86, PowerPC and SystemZ have no
+conditional select that applies an operation to an arm, and no
+condition-to-mask instruction for every condition: the unsigned less's
+mask through the borrow (x86 `cmp; sbb r, r`, PowerPC `subfc; subfe`) is
+open (doc/REVIEW.md P69).
 x86's conditions `a` and `be` read CF and ZF, which Intel cores rename
 apart, so their `cmov` and `set` take a micro-op more than those of `b` and
 `ae`, which read CF alone: an unsigned order that would need them compares
@@ -637,11 +691,14 @@ All five MachineIR emitter families implement `i1` as a normalized 0/1 value
 with one-byte memory storage. Loads and stores mask the low bit, casts (including
 `FPTOUI` to `i1`) normalize explicitly, and comparisons, branches, selects,
 PHIs, parameters, and returns use the GPR8 boolean contract. `FCMP` carries one
-of the 16 explicit ordered/unordered predicates through MachineIR. The native
-x86-64 conformance gate executes every predicate over ordered values, NaNs,
-infinities, and signed zero; ARM64 and PowerPC comparison sequences are
-cross-assembled, while S/370 HFP and z/Architecture BFP mnemonic/condition-code
-invariants are checked separately.
+of the 16 explicit ordered/unordered predicates through MachineIR, as the
+outcome set of `mir_cond.h`, read as a value, a branch and a select from the
+flags on every target (`condition_flags_regression`). The native x86-64
+conformance gate executes every predicate over ordered values, NaNs,
+infinities, and signed zero, and the MCC test `condition_flags_c99` runs them
+as values, branches and selects against clang on x86, ARM64 and PowerPC;
+S/370 HFP and z/Architecture BFP mnemonic/condition-code invariants are
+checked separately.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -831,12 +888,17 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   #-4]` on ARM64, `addi %r3, %r1, 44` and `lwz %r3, 44(%r1)` on PowerPC.
   SystemZ calls change no allocatable register (the callee saves them all),
   so nothing there is live across one.
+- **Flag-reader gathering** (`anvil_mir_gather_flag_readers`, called by
+  each printer before the registerless marking with its
+  `anvil_mir_keeps_flags_fn`): the pure instructions between a compare and
+  its last BR_COND or SELECT reader that change the flags move before the
+  compare, so that every reader reads its flags.
 - **Registerless marking** (`anvil_mir_isel_mark_registerless`, called by
   each printer right before allocation with its own immediate rules, which
   may read the constants already known): constants every reader takes as
-  an immediate and integer compares only the next branch or select reads
-  (`anvil_mir_sink_compares` first; every printer branches or selects on
-  their flags) get a nominal register the allocator never reserves;
+  an immediate and compares (integer or FP) only the next branch or select
+  reads (`anvil_mir_sink_compares` first; every printer branches or selects
+  on their flags) get a nominal register the allocator never reserves;
   printers fail rather than write one. A compare a select reads takes no
   register at the point where the select's arms are live (i386 hex: the
   counter, the hash, the byte and both digits then fit the seven

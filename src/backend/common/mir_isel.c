@@ -4,6 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* An integer or FP compare: its result is 0 or 1, and every printer
+ * branches or selects on the flags it sets. */
+static bool any_compare(anvil_mir_opcode_t op)
+{
+    return anvil_mir_isel_is_compare(op) || op == ANVIL_MIR_OP_FCMP;
+}
+
 static void count(uint8_t *counter, anvil_mir_vreg_t vreg)
 {
     if (counter[vreg] < UINT8_MAX)
@@ -132,7 +139,7 @@ static uint8_t value_width(const anvil_mir_isel_facts_t *facts, const anvil_mir_
                    ? facts->width[copy_of[info->def]]
                    : 0;
     default:
-        return anvil_mir_isel_is_compare(info->op) ? 1 : 0;
+        return any_compare(info->op) ? 1 : 0;
     }
 }
 
@@ -835,19 +842,6 @@ bool anvil_mir_isel_moves_data(anvil_mir_opcode_t op)
     return op == ANVIL_MIR_OP_COPY || op == ANVIL_MIR_OP_SPILL_LOAD || op == ANVIL_MIR_OP_SPILL_STORE;
 }
 
-bool anvil_mir_isel_flags_reach(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to,
-                                anvil_mir_isel_move_keeps_flags_t keeps, void *printer)
-{
-    anvil_mir_instr_info_t between;
-    size_t at = anvil_mir_isel_next_printed(mir, facts, from);
-    while (at < to) {
-        if (!anvil_mir_get_instr_info(mir, at, &between) || !anvil_mir_isel_moves_data(between.op) || (keeps && !keeps(printer, &between)))
-            return false;
-        at = anvil_mir_isel_next_printed(mir, facts, at);
-    }
-    return at == to;
-}
-
 /* The printed instruction before `index` in its block (SIZE_MAX: none). */
 static size_t previous_printed(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index)
 {
@@ -916,6 +910,61 @@ size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_i
         }
     }
     return SIZE_MAX;
+}
+
+bool anvil_mir_isel_flags_kept(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to, anvil_mir_vreg_t skip,
+                               anvil_mir_keeps_flags_fn keeps, void *ctx)
+{
+    anvil_mir_instr_info_t info, next;
+    if (!anvil_mir_get_instr_info(mir, from, &info))
+        return false;
+    for (size_t at = from + 1; at < to; at++) {
+        if (!anvil_mir_get_instr_info(mir, at, &next) || next.block != info.block)
+            return false;
+        bool reader = skip != ANVIL_MIR_NO_VREG && (next.op == ANVIL_MIR_OP_BR_COND || next.op == ANVIL_MIR_OP_SELECT) &&
+                      anvil_mir_get_instr_use(mir, at, 0) == skip;
+        if (!reader && !silent(facts, &next) && !keeps(ctx, mir, at, &next))
+            return false;
+    }
+    return true;
+}
+
+size_t anvil_mir_isel_flag_readers(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_keeps_flags_fn keeps,
+                                   void *ctx)
+{
+    anvil_mir_instr_info_t compare;
+    if (!anvil_mir_get_instr_info(mir, index, &compare) || !any_compare(compare.op) || compare.def == ANVIL_MIR_NO_VREG ||
+        compare.def >= facts->num_vregs || !facts->use_count[compare.def] || facts->use_count[compare.def] == UINT8_MAX)
+        return SIZE_MAX;
+    /* Single readers right after need no hook. */
+    if (anvil_mir_isel_feeds_next_branch(facts, index, &compare) || anvil_mir_isel_feeds_next_select(facts, index, &compare))
+        return index + 1;
+    size_t last = anvil_mir_flag_readers_last(mir, index, facts->use_count[compare.def]);
+    if (last == SIZE_MAX || !anvil_mir_isel_flags_kept(mir, facts, index, last, compare.def, keeps, ctx))
+        return SIZE_MAX;
+    return last;
+}
+
+/* Instructions an AND may stand before the compare it is tested by. */
+enum { AND_TEST_WINDOW = 8 };
+
+size_t anvil_mir_isel_and_test(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_keeps_flags_fn keeps,
+                               void *ctx, int64_t *mask)
+{
+    anvil_mir_instr_info_t info, test;
+    int64_t zero = 1;
+    if (!anvil_mir_get_instr_info(mir, index, &info) || info.op != ANVIL_MIR_OP_AND || info.num_uses != 2 ||
+        !anvil_mir_isel_constant(facts, anvil_mir_get_instr_use(mir, index, 1), mask))
+        return SIZE_MAX;
+    const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info.def);
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, AND_TEST_WINDOW, false);
+    if (!def || def->reg_class != ANVIL_MIR_REG_GPR || reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, reader, &test) ||
+        (test.op != ANVIL_MIR_OP_CMP_EQ && test.op != ANVIL_MIR_OP_CMP_NE) || test.num_uses != 2 || anvil_mir_get_instr_use(mir, reader, 0) != info.def ||
+        !anvil_mir_isel_constant(facts, anvil_mir_get_instr_use(mir, reader, 1), &zero) || zero != 0 ||
+        anvil_mir_isel_flag_readers(mir, facts, reader, keeps, ctx) == SIZE_MAX ||
+        !anvil_mir_isel_flags_kept(mir, facts, index, reader, ANVIL_MIR_NO_VREG, keeps, ctx))
+        return SIZE_MAX;
+    return reader;
 }
 
 bool anvil_mir_isel_keeps(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to, anvil_mir_vreg_t vreg)
@@ -1164,13 +1213,8 @@ static bool mark_registerless(anvil_mir_func_t *mir, const anvil_mir_isel_facts_
         /* Every printer branches or selects on the flags of a compare
          * right before its only reader (anvil_mir_unbundle_selects gives a
          * select's compare its register back where they come apart). */
-        bool flags = anvil_mir_isel_is_compare(info.op) && info.op != ANVIL_MIR_OP_FCMP && definitions[info.def] == 1 &&
-                     facts->use_count[info.def] == 1 &&
+        bool flags = any_compare(info.op) && definitions[info.def] == 1 && facts->use_count[info.def] == 1 &&
                      (anvil_mir_isel_feeds_next_branch(facts, at, &info) || anvil_mir_isel_feeds_next_select(facts, at, &info));
-        if (flags) {
-            const anvil_mir_vreg_info_t *lhs = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, at, 0));
-            flags = lhs && lhs->reg_class == ANVIL_MIR_REG_GPR;
-        }
         if ((constant || flags) && !anvil_mir_set_registerless(mir, info.def, true))
             ok = false;
     }
@@ -1210,7 +1254,7 @@ bool anvil_mir_isel_registerless_ok(const anvil_mir_func_t *mir, const anvil_mir
     const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
     if (!def || !def->registerless)
         return true;
-    return silent(facts, info) || (anvil_mir_isel_is_compare(info->op) &&
+    return silent(facts, info) || (any_compare(info->op) &&
                                    (anvil_mir_isel_feeds_next_branch(facts, index, info) || anvil_mir_isel_feeds_next_select(facts, index, info)));
 }
 
@@ -1354,6 +1398,21 @@ bool anvil_mir_isel_frameless_prefix(const anvil_mir_func_t *mir, const anvil_mi
     return true;
 }
 
+/* The integer compare at `index`, of general registers, read only by the
+ * ZEXT at `widen_at` (`widen`) in its block, itself read only once. */
+static bool condition_extension(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t widen_at, anvil_mir_instr_info_t *widen)
+{
+    anvil_mir_instr_info_t compare;
+    if (!anvil_mir_get_instr_info(mir, index, &compare) || !anvil_mir_isel_is_compare(compare.op) || compare.op == ANVIL_MIR_OP_FCMP ||
+        compare.op == ANVIL_MIR_OP_CMP || compare.def == ANVIL_MIR_NO_VREG || compare.def >= facts->num_vregs || facts->use_count[compare.def] != 1 ||
+        !anvil_mir_get_instr_info(mir, widen_at, widen) || widen->block != compare.block || widen->op != ANVIL_MIR_OP_ZEXT || widen->num_uses != 1 ||
+        anvil_mir_get_instr_use(mir, widen_at, 0) != compare.def || widen->def == ANVIL_MIR_NO_VREG || widen->def >= facts->num_vregs ||
+        facts->use_count[widen->def] != 1)
+        return false;
+    const anvil_mir_vreg_info_t *lhs = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, 0));
+    return lhs && lhs->reg_class == ANVIL_MIR_REG_GPR;
+}
+
 /* x + (a cmp b), or with `subtract` x - (a cmp b): the compare at `index`,
  * its extension at `widen_at` and the add or subtract at `step_at`, all in
  * one block, each the only reader of the one before (the subtract reading
@@ -1361,17 +1420,10 @@ bool anvil_mir_isel_frameless_prefix(const anvil_mir_func_t *mir, const anvil_mi
 static bool condition_step(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t widen_at, size_t step_at, bool subtract,
                            anvil_mir_vreg_t *other)
 {
-    anvil_mir_instr_info_t compare, widen, sum;
+    anvil_mir_instr_info_t widen, sum;
     anvil_mir_opcode_t op = subtract ? ANVIL_MIR_OP_SUB : ANVIL_MIR_OP_ADD;
-    if (!anvil_mir_get_instr_info(mir, index, &compare) || !anvil_mir_isel_is_compare(compare.op) || compare.op == ANVIL_MIR_OP_FCMP ||
-        compare.op == ANVIL_MIR_OP_CMP || compare.def == ANVIL_MIR_NO_VREG || compare.def >= facts->num_vregs || facts->use_count[compare.def] != 1 ||
-        !anvil_mir_get_instr_info(mir, widen_at, &widen) || widen.block != compare.block || widen.op != ANVIL_MIR_OP_ZEXT ||
-        widen.num_uses != 1 || anvil_mir_get_instr_use(mir, widen_at, 0) != compare.def || widen.def == ANVIL_MIR_NO_VREG ||
-        widen.def >= facts->num_vregs || facts->use_count[widen.def] != 1 || !anvil_mir_get_instr_info(mir, step_at, &sum) ||
-        sum.block != compare.block || sum.op != op || sum.num_uses != 2 || sum.def == ANVIL_MIR_NO_VREG)
-        return false;
-    const anvil_mir_vreg_info_t *lhs = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, 0));
-    if (!lhs || lhs->reg_class != ANVIL_MIR_REG_GPR)
+    if (!condition_extension(mir, facts, index, widen_at, &widen) || !anvil_mir_get_instr_info(mir, step_at, &sum) || sum.block != widen.block ||
+        sum.op != op || sum.num_uses != 2 || sum.def == ANVIL_MIR_NO_VREG)
         return false;
     anvil_mir_vreg_t a = anvil_mir_get_instr_use(mir, step_at, 0), b = anvil_mir_get_instr_use(mir, step_at, 1);
     if ((a == widen.def) == (b == widen.def) || (subtract && b != widen.def))
@@ -1594,6 +1646,34 @@ bool anvil_mir_isel_carry_claims(const anvil_mir_isel_carry_state_t *state, size
         return true;
     return state->active && (index == state->source || index == state->carry.compare || index == state->carry.extension || index == state->carry.step ||
                              index == state->carry.chained);
+}
+
+bool anvil_mir_isel_condition_mask(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t *extension, size_t *negate)
+{
+    anvil_mir_instr_info_t widen, neg;
+    if (!condition_extension(mir, facts, index, index + 1, &widen) || !anvil_mir_get_instr_info(mir, index + 2, &neg) || neg.block != widen.block ||
+        neg.op != ANVIL_MIR_OP_NEG || neg.num_uses != 1 || anvil_mir_get_instr_use(mir, index + 2, 0) != widen.def || neg.def == ANVIL_MIR_NO_VREG)
+        return false;
+    const anvil_mir_vreg_info_t *d = anvil_mir_get_vreg_info(mir, neg.def);
+    if (!d || d->reg_class != ANVIL_MIR_REG_GPR)
+        return false;
+    *extension = index + 1;
+    *negate = index + 2;
+    return true;
+}
+
+size_t anvil_mir_isel_select_arm(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window, unsigned *arm)
+{
+    anvil_mir_instr_info_t info, select;
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, window, false);
+    if (!anvil_mir_get_instr_info(mir, index, &info) || reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, reader, &select) ||
+        select.op != ANVIL_MIR_OP_SELECT || select.num_uses != 3 || anvil_mir_get_instr_use(mir, reader, 0) == info.def)
+        return SIZE_MAX;
+    bool then_arm = anvil_mir_get_instr_use(mir, reader, 1) == info.def, else_arm = anvil_mir_get_instr_use(mir, reader, 2) == info.def;
+    if (then_arm == else_arm)
+        return SIZE_MAX;
+    *arm = then_arm ? 1 : 2;
+    return reader;
 }
 
 bool anvil_mir_isel_already_extended(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t src, const anvil_mir_vreg_info_t *src_info, int src_bytes,

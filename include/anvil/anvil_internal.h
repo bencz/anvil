@@ -618,6 +618,9 @@ static inline void anvil_opt_int_limits(unsigned bits, bool is_unsigned, int64_t
     *min = bits >= 64 ? INT64_MIN : -(INT64_C(1) << (bits - 1));
     *max = bits >= 64 ? INT64_MAX : (INT64_C(1) << (bits - 1)) - 1;
 }
+/* Fraction bits of a short and a long hexadecimal float (6 and 14 hex
+ * digits). */
+enum { ANVIL_HFP_SHORT_FRACTION_BITS = 24, ANVIL_HFP_LONG_FRACTION_BITS = 56 };
 
 /* Whether f32 and f64 are IEEE 754 under `format` (ANVIL_FP_HFP_IEEE
  * offers both and uses IEEE), not IBM hexadecimal floating point. */

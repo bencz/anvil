@@ -153,6 +153,35 @@ bool anvil_mir_isel_feeds_next_select(const anvil_mir_isel_facts_t *facts, size_
 
 bool anvil_mir_isel_is_compare(anvil_mir_opcode_t op);
 
+/* Whether every instruction strictly between `from` and `to` (one block)
+ * leaves the condition flags: it prints nothing (a constant never
+ * materialized), reads `skip`'s value as a BR_COND's or SELECT's
+ * condition (the readers of the flags being kept; ANVIL_MIR_NO_VREG:
+ * none), or the target's `keeps` says so. */
+bool anvil_mir_isel_flags_kept(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to, anvil_mir_vreg_t skip,
+                               anvil_mir_keeps_flags_fn keeps, void *ctx);
+
+/* The readers of the flags of the compare (integer or FP) at `index`: its
+ * result, defined there alone, is read only as the condition of BR_COND
+ * and SELECT instructions later in its block, at least one, and the flags
+ * survive from the compare to the last of them (anvil_mir_isel_flags_kept).
+ * The last reader's index; SIZE_MAX when that is not so.  A printer then
+ * sets the flags once, every reader reads them, and nothing needs the
+ * result in its register. */
+size_t anvil_mir_isel_flag_readers(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_keeps_flags_fn keeps,
+                                   void *ctx);
+
+/* x & c tested against zero: the AND at `index` of a general register
+ * with a constant (*mask) whose only reader shortly after
+ * (anvil_mir_isel_fold_reader) is its == 0 or != 0 compare with flag
+ * readers (anvil_mir_isel_flag_readers), the flags surviving from the AND
+ * to that compare.  The AND then prints as a test of its operand under the
+ * mask that writes no allocated register, the compare as nothing.  The
+ * compare's index; SIZE_MAX when there is none.  The target checks that
+ * its test encodes the mask. */
+size_t anvil_mir_isel_and_test(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_keeps_flags_fn keeps,
+                               void *ctx, int64_t *mask);
+
 /* Folding an instruction into its reader (a load as a memory operand, a
  * shift as a shifted operand): the instruction reading `index`'s result,
  * its only reader, at most `window` instructions on in the same block,
@@ -249,15 +278,6 @@ bool anvil_mir_isel_moves_data(anvil_mir_opcode_t op);
  * flags (a reload that extends a narrow value, or reaches its slot through
  * an address computed first, may write them). */
 typedef bool (*anvil_mir_isel_move_keeps_flags_t)(void *printer, const anvil_mir_instr_info_t *info);
-
-/* Whether the condition flags set by the code printed for `from` still hold
- * at `to`, later in its block: every instruction printed between is a move
- * whose code keeps them (`keeps`, NULL when every move's does).  An
- * instruction the printer folds into a compare that comes later (a mask
- * printed as a test) needs it, since the code of whatever lies between may
- * write the flags (a negation, a zero by exclusive or). */
-bool anvil_mir_isel_flags_reach(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to,
-                                anvil_mir_isel_move_keeps_flags_t keeps, void *printer);
 
 /* After allocation: the first instruction after `index` in its block that
  * reads or writes general register `phys` (a registerless value holds
@@ -428,5 +448,19 @@ void anvil_mir_isel_carry_took_chained(anvil_mir_isel_carry_state_t *state);
 /* Whether instruction `index` prints as part of the chain being printed
  * (another fold must not take it). */
 bool anvil_mir_isel_carry_claims(const anvil_mir_isel_carry_state_t *state, size_t index);
+/* -(a cmp b): the integer compare at `index`, of general registers, read
+ * only by the ZEXT right after it, read only by the NEG after that
+ * (*extension, *negate).  A target whose instruction writes all ones where
+ * a condition holds prints it at the NEG on the compare's flags, the
+ * extension as nothing. */
+bool anvil_mir_isel_condition_mask(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t *extension, size_t *negate);
+
+/* The instruction at `index` computes one arm of the SELECT that alone
+ * reads it, within `window` instructions, its operands' registers kept
+ * until then (anvil_mir_isel_fold_reader): the SELECT's index and *arm,
+ * 1 (then) or 2 (else); SIZE_MAX otherwise.  A target whose conditional
+ * select applies the operation to one arm prints it there, the instruction
+ * as nothing. */
+size_t anvil_mir_isel_select_arm(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window, unsigned *arm);
 
 #endif

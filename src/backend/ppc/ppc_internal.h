@@ -12,6 +12,7 @@
 #include "../common/ir_lower.h"
 #include "../common/vector_isa.h"
 
+#include "../common/mir_cond.h"
 #include "../common/mir_isel.h"
 #include "../common/print_flags.h"
 #include "../common/rotate_mask.h"
@@ -65,7 +66,8 @@ typedef struct {
     anvil_mir_layout_t layout;    /* blocks printed, and where branches land */
     anvil_branch_reach_t reach;   /* conditional branches and the labels they reach */
     anvil_mir_block_t block;  /* being emitted (blocks print in order) */
-    const char *fused_branch; /* set by a compare folded into the next BR_COND */
+    /* A counter loop's test folded into its branch (bdnz). */
+    bool fused_counter;
     anvil_print_flags_t flags; /* what CR0 tells (record forms offered by arithmetic) */
     /* Per instruction: an access printed in its update form, the base
      * advanced by this displacement first (PPC_NO_UPDATE: none); the add
@@ -89,10 +91,16 @@ typedef struct {
      * of addc, addic or subfc (for a subtract: 1 when nothing is
      * borrowed), which the step reads. */
     anvil_mir_isel_carry_state_t carry;
-    /* Set by a compare folded into the next SELECT (isel): the CR0 bit
-     * (LT 0, GT 1, EQ 2) and whether the condition is its negation. */
-    int fused_select_bit;
-    bool fused_select_negated;
+    /* Set by a compare whose flags the BR_COND and SELECT instructions
+     * after it read (anvil_mir_isel_flag_readers): the CR bit holding its
+     * condition (-1: none) and whether the condition is that bit clear,
+     * until the reader at fused_last. */
+    int fused_bit;
+    bool fused_negated;
+    size_t fused_last;
+    /* An AND printed as andi. or andis. into r0 (anvil_mir_isel_and_test):
+     * the compare at test_at prints nothing. */
+    size_t test_at;
     /* FP constants the code loads from memory, emitted after it. */
     anvil_gnu_literal_pool_t literals;
     /* Per vreg: some instruction reads more than its low word. */

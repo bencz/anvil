@@ -7,6 +7,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_machine.h"
 #include "../../common/gnu_data.h"
+#include "../../common/mir_cond.h"
 #include "../../common/mir_isel.h"
 #include "../../common/obj_format.h"
 #include "../../common/print_flags.h"
@@ -44,7 +45,12 @@ typedef struct {
     anvil_mir_isel_facts_t isel;
     anvil_mir_layout_t layout; /* blocks printed, and where branches land */
     anvil_mir_block_t block;   /* being emitted (blocks print in order) */
-    const char *fused_jcc;     /* set by a compare folded into the next BR_COND or SELECT */
+    /* A compare whose flags the BR_COND and SELECT instructions after it
+     * read (anvil_mir_isel_flag_readers): its condition, until the reader
+     * at fused_last. */
+    bool fused;
+    anvil_mir_cond_t fused_cond;
+    size_t fused_last;
     /* Carry chains and steps (anvil_mir_isel_carry_next): CF of an add,
      * sub or cmp is the carry (borrow); the step is adc $0 (sbb $0), or
      * adc y (sbb y) into the chained instruction's register. */
@@ -186,9 +192,9 @@ bool x86_gas_mark_registerless(anvil_mir_func_t *mir, void (*mode)(x86_gas_t *ga
  * immediate where the facts give one; false for any other operation (the
  * printer's division). */
 bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, int dst_phys, int a_phys, int b_phys, int size);
-/* Whether the compare at `index` only feeds the branch or select right
- * after it (which then reads the flags). */
-bool x86_gas_fuses(const x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
+/* Whether the BR_COND and SELECT instructions reading the compare at
+ * `index` read its flags (anvil_mir_isel_flag_readers). */
+bool x86_gas_fuses(const x86_gas_t *gas, size_t index);
 /* An integer or FP compare: the flags for a fused branch or select, a
  * carry for an add of the condition (adc), or a 0/1 register. */
 void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
@@ -258,39 +264,9 @@ void x86_gas_emit_spill_store(x86_gas_t *gas, size_t index, const anvil_mir_inst
 void x86_gas_emit_select(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 void x86_gas_emit_call_stack_arg(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 
-/* The setcc mnemonic of an integer compare; the jcc suffix is the text
- * after "set". */
-const char *x86_gas_setcc(anvil_mir_opcode_t op);
-const char *x86_gas_jcc(anvil_mir_opcode_t op);
-
-/* The jcc suffix of the opposite condition (NULL: none). */
-const char *x86_gas_inverse_jcc(const char *cc);
-
-/* After `ucomis b, a` (or fucomip with ST(0) = a, ST(1) = b) unordered sets
- * ZF, PF and CF, a < b CF, a == b ZF.  The predicates one condition decides,
- * some on the swapped compare; OEQ and UNE need two. */
-bool x86_gas_fcmp_branch(anvil_fcmp_pred_t pred, const char **cc, bool *swap);
-
-/* dst8 = pred on those flags (not swapped), through local branches named
- * after instruction `index`. */
-void x86_gas_emit_fcmp_bool(anvil_strbuf_t *code, const char *label_prefix, const char *function, size_t index,
-                            anvil_fcmp_pred_t pred, const char *dst8);
-
-/* dst = cc ? then : else on the flags already set, through `cmov<cc>`
- * with the mov suffix `suffix` (registers named without %): `else` moves in
- * first (mov leaves the flags), or a dst already holding `then` takes
- * `else` on the inverse condition.  False for a condition without one. */
-bool x86_gas_emit_cmov(anvil_strbuf_t *code, const char *cc, const char *suffix, const char *dst, const char *then_reg, const char *else_reg);
-
 /* "<prefix><function>_<block name>", as a definition or a reference. */
 bool x86_gas_emit_label(anvil_strbuf_t *code, const char *label_prefix, const anvil_mir_func_t *mir, anvil_mir_block_t block);
 bool x86_gas_emit_branch_target(anvil_strbuf_t *code, const char *label_prefix, const anvil_mir_func_t *mir, anvil_mir_block_t block);
-
-/* Jumps to true_block on `cc` and to false_block otherwise, from code in
- * block `current`: a target that is the next printed block falls through;
- * targets land where `layout` forwards them. */
-bool x86_gas_emit_cond_branch(anvil_strbuf_t *code, const char *label_prefix, const anvil_mir_func_t *mir, const anvil_mir_layout_t *layout,
-                              anvil_mir_block_t current, const char *cc, anvil_mir_block_t true_block, anvil_mir_block_t false_block);
 
 /* An unconditional jump, omitted to the next printed block. */
 bool x86_gas_emit_jump(anvil_strbuf_t *code, const char *label_prefix, const anvil_mir_func_t *mir, const anvil_mir_layout_t *layout,

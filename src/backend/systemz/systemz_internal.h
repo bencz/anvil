@@ -8,6 +8,7 @@
 #include "anvil/anvil_analysis.h"
 #include "../common/aggregate_mir.h"
 #include "../common/decimal_mir.h"
+#include "../common/mir_cond.h"
 #include "../common/mir_isel.h"
 #include "../common/print_flags.h"
 #include "../common/rotate_mask.h"
@@ -96,11 +97,12 @@ typedef struct {
     anvil_mir_isel_facts_t isel;
     anvil_mir_layout_t layout;   /* blocks printed, and where branches land */
     anvil_mir_block_t block;     /* being emitted (blocks print in order) */
-    const char *fused_branch;    /* set by a compare folded into the next BR_COND */
-    /* A compare folded into the next SELECT: the condition-code mask under
-     * which the select takes `then`. */
-    bool select_fused;
-    unsigned select_mask;
+    /* A compare whose condition code the BR_COND and SELECT instructions
+     * after it read (anvil_mir_isel_flag_readers): the mask under which
+     * its condition holds, until the reader at fused_last. */
+    bool fused;
+    unsigned fused_mask;
+    size_t fused_last;
     anvil_print_flags_t flags;   /* what the condition code tells */
     /* anvil_mir_counter_loops roles: counters for BRCT/BRCTG, and the
      * counter register of the branch being printed. */

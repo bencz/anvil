@@ -50,6 +50,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/common/decimal_mir.c \
 	$(SRC_DIR)/backend/common/wide_mir.c \
 	$(SRC_DIR)/backend/common/runtime_helpers.c \
+	$(SRC_DIR)/backend/common/mir_cond.c \
 	$(SRC_DIR)/backend/common/mir_isel.c \
 	$(SRC_DIR)/backend/common/branch_reach.c \
 	$(SRC_DIR)/backend/common/switch_lower.c \
@@ -221,6 +222,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/count_loop_regression \
 	$(BUILD_DIR)/tests/operand_fold_regression \
 	$(BUILD_DIR)/tests/branch_reach_regression \
+	$(BUILD_DIR)/tests/condition_flags_regression \
 	$(BUILD_DIR)/tests/switch_lowering_regression \
 	$(BUILD_DIR)/tests/frame_object_regression \
 	$(BUILD_DIR)/tests/pair_lowering_regression \

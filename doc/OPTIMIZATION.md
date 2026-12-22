@@ -82,6 +82,7 @@ Evaluates constant expressions at compile time.
 | `select c, x + 1, x` / `select c, x - 1, x` | `x + zext c` / `x - zext c` (a counted condition is a sum) |
 | `select x != 0, e, k` / `select x == 0, k, e` (`x` integer) | `e`, when `e` evaluated at `x = 0` folds to `k` through operations none of them no-wrap (the fold wraps): `select x != 0, ctlz x, 32` (u32) is `ctlz x` |
 | `ctpop`/`ctlz`/`cttz`/`bswap` of a constant | the count (zero counts its width) or the swapped constant |
+| `sitofp 7` / `uitofp 7` | `7.0`, rounded to nearest on IEEE 754 targets; under HFP only an exact value (a magnitude below 2^24 for `f32`, up to 2^53 for `f64`) |
 | `bitcast T (bitcast U x)` | `bitcast T x`, or `x` when `x` has type `T` (a function pointer cast back is the function: its call is direct and may be inlined) |
 
 A load at a constant offset from a read-only global the module defines (not

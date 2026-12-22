@@ -1208,6 +1208,59 @@ static void ppc_emit_carry_step(ppc_mir_emit_t *emit, const anvil_mir_instr_info
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", carry.subtract ? "addme" : "addze", step, x);
 }
 
+/* anvil_mir_keeps_flags_fn: what prints without a record form or a compare
+ * (andi. records CR0: AND is not among them). */
+static bool ppc_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+{
+    (void)user;
+    (void)mir;
+    (void)index;
+    if (anvil_mir_isel_moves_data(info->op))
+        return true;
+    switch (info->op) {
+    case ANVIL_MIR_OP_MOV:
+    case ANVIL_MIR_OP_LOAD:
+    case ANVIL_MIR_OP_STORE:
+    case ANVIL_MIR_OP_FRAME_ADDR:
+    case ANVIL_MIR_OP_SYMBOL_ADDR:
+    case ANVIL_MIR_OP_ADD:
+    case ANVIL_MIR_OP_SUB:
+    case ANVIL_MIR_OP_MUL:
+    case ANVIL_MIR_OP_OR:
+    case ANVIL_MIR_OP_XOR:
+    case ANVIL_MIR_OP_SHL:
+    case ANVIL_MIR_OP_SHR:
+    case ANVIL_MIR_OP_SAR:
+    case ANVIL_MIR_OP_NEG:
+    case ANVIL_MIR_OP_NOT:
+    case ANVIL_MIR_OP_ZEXT:
+    case ANVIL_MIR_OP_SEXT:
+    case ANVIL_MIR_OP_TRUNC:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* x & c tested against zero (anvil_mir_isel_and_test) with c within one
+ * halfword of the low word: andi. or andis. into r0 (never allocated)
+ * records CR0, EQ exactly when the bits are all zero. */
+static bool ppc_and_test(ppc_mir_emit_t *emit, size_t instr_index, const char *source, bool wide)
+{
+    int64_t mask;
+    if (emit->test_at != SIZE_MAX)
+        return false;
+    size_t reader = anvil_mir_isel_and_test(emit->mir, &emit->isel, instr_index, ppc_keeps_flags, NULL, &mask);
+    uint64_t bits = wide ? (uint64_t)mask : (uint32_t)mask;
+    if (reader == SIZE_MAX || !bits || ((bits & ~UINT64_C(0xFFFF)) && (bits & ~UINT64_C(0xFFFF0000))))
+        return false;
+    bool low = (bits & ~UINT64_C(0xFFFF)) == 0;
+    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %llu\n", low ? "andi." : "andis.", ppc_gpr_names[0], source,
+                         (unsigned long long)(low ? bits : bits >> 16));
+    emit->test_at = reader;
+    return true;
+}
+
 static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     anvil_mir_vreg_t lhs;
@@ -1333,6 +1386,8 @@ static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvi
             return;
         }
         case ANVIL_MIR_OP_AND:
+            if (ppc_and_test(emit, instr_index, a, operand_wide))
+                return;
             if (!ppc_uimm16(imm)) {
                 /* A contiguous mask: rotate by 0 and mask. */
                 if (!anvil_rotate_mask_of(info->op, imm, (unsigned)bits, (unsigned)bits, &rm) || !ppc_emit_rotate_mask(emit, info, dst, a, &rm))
@@ -1420,43 +1475,61 @@ static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     }
 }
 
-static const char *ppc_cmp_branch(anvil_mir_opcode_t op)
+/* A compare into CR0 sets its LT, GT and EQ bits (0, 1, 2), fcmpu its
+ * unordered bit (3) too: a code is one bit set or clear (value: bit * 2,
+ * plus 1 for clear), the text after "b" of its branch. */
+static const anvil_mir_cond_code_t condition_codes[] = {
+    {"lt", MIR_LT, ANVIL_MIR_ORDERS_INTEGER, 0},     {"ge", MIR_GT | MIR_EQ, ANVIL_MIR_ORDERS_INTEGER, 1},
+    {"gt", MIR_GT, ANVIL_MIR_ORDERS_INTEGER, 2},     {"le", MIR_LT | MIR_EQ, ANVIL_MIR_ORDERS_INTEGER, 3},
+    {"eq", MIR_EQ, ANVIL_MIR_ORDERS_INTEGER, 4},     {"ne", MIR_LT | MIR_GT, ANVIL_MIR_ORDERS_INTEGER, 5},
+    {"lt", MIR_LT, ANVIL_MIR_ORDERS_FP, 0},          {"ge", MIR_GT | MIR_EQ | MIR_UN, ANVIL_MIR_ORDERS_FP, 1},
+    {"gt", MIR_GT, ANVIL_MIR_ORDERS_FP, 2},          {"le", MIR_LT | MIR_EQ | MIR_UN, ANVIL_MIR_ORDERS_FP, 3},
+    {"eq", MIR_EQ, ANVIL_MIR_ORDERS_FP, 4},          {"ne", MIR_LT | MIR_GT | MIR_UN, ANVIL_MIR_ORDERS_FP, 5},
+    {"un", MIR_UN, ANVIL_MIR_ORDERS_FP, 6},          {"nu", MIR_LT | MIR_GT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 7},
+};
+
+static const anvil_mir_cond_table_t conditions = {condition_codes, sizeof(condition_codes) / sizeof(condition_codes[0])};
+
+/* The CR bit a condition of two outcomes is combined into (CR5's first,
+ * volatile in every PowerPC ABI). */
+enum { PPC_CR_COMBINED = 20 };
+
+/* The CR bit holding `cond` after a compare into CR0, and whether the
+ * condition is that bit clear: one of CR0's, or PPC_CR_COMBINED set to the
+ * OR of two of them (cror), to one (creqv) or to zero (crxor). */
+static bool ppc_cond_bit(ppc_mir_emit_t *emit, anvil_mir_cond_t cond, int *bit, bool *negated)
 {
-    switch (op) {
-    case ANVIL_MIR_OP_CMP_EQ:
-        return "beq";
-    case ANVIL_MIR_OP_CMP_NE:
-    case ANVIL_MIR_OP_CMP:
-        return "bne";
-    case ANVIL_MIR_OP_CMP_LT:
-    case ANVIL_MIR_OP_CMP_ULT:
-        return "blt";
-    case ANVIL_MIR_OP_CMP_LE:
-    case ANVIL_MIR_OP_CMP_ULE:
-        return "ble";
-    case ANVIL_MIR_OP_CMP_GT:
-    case ANVIL_MIR_OP_CMP_UGT:
-        return "bgt";
-    case ANVIL_MIR_OP_CMP_GE:
-    case ANVIL_MIR_OP_CMP_UGE:
-        return "bge";
-    default:
-        return "bne";
+    const anvil_mir_cond_code_t *code = anvil_mir_cond_code(&conditions, cond);
+    anvil_mir_cond_union_t decided;
+    *bit = PPC_CR_COMBINED;
+    *negated = false;
+    if (code) {
+        *bit = code->value / 2;
+        *negated = code->value % 2;
+    } else if (anvil_mir_cond_always(cond) || anvil_mir_cond_never(cond)) {
+        anvil_strbuf_appendf(&emit->code, "\t%s %d, %d, %d\n", anvil_mir_cond_always(cond) ? "creqv" : "crxor", PPC_CR_COMBINED, PPC_CR_COMBINED,
+                             PPC_CR_COMBINED);
+    } else if (anvil_mir_cond_union(&conditions, cond, &decided) && decided.count == 2 && decided.code[0]->value % 2 == 0 &&
+               decided.code[1]->value % 2 == 0) {
+        anvil_strbuf_appendf(&emit->code, "\tcror %d, %d, %d\n", PPC_CR_COMBINED, decided.code[0]->value / 2, decided.code[1]->value / 2);
+    } else {
+        return false;
     }
+    return true;
 }
 
-/* The CR0 bit a compare's condition reads (LT 0, GT 1, EQ 2), and whether
- * the condition is that bit clear. */
-static void ppc_cmp_select_bit(anvil_mir_opcode_t op, int *bit, bool *negated)
+/* The branch on CR bit `bit` set (clear where `negated`), up to its
+ * target: CR0's by its extended mnemonic. */
+static void ppc_bit_branch(int bit, bool negated, char *text, size_t size)
 {
-    switch (op) {
-    case ANVIL_MIR_OP_CMP_LT: case ANVIL_MIR_OP_CMP_ULT: *bit = 0; *negated = false; break;
-    case ANVIL_MIR_OP_CMP_GE: case ANVIL_MIR_OP_CMP_UGE: *bit = 0; *negated = true; break;
-    case ANVIL_MIR_OP_CMP_GT: case ANVIL_MIR_OP_CMP_UGT: *bit = 1; *negated = false; break;
-    case ANVIL_MIR_OP_CMP_LE: case ANVIL_MIR_OP_CMP_ULE: *bit = 1; *negated = true; break;
-    case ANVIL_MIR_OP_CMP_EQ: *bit = 2; *negated = false; break;
-    default: *bit = 2; *negated = true; break;
-    }
+    const anvil_mir_cond_code_t *code = NULL;
+    for (size_t i = 0; bit < 4 && i < conditions.count && !code; i++)
+        if (condition_codes[i].orders == ANVIL_MIR_ORDERS_FP && condition_codes[i].value == bit * 2 + negated)
+            code = &condition_codes[i];
+    if (code)
+        snprintf(text, size, "b%s ", code->name);
+    else
+        snprintf(text, size, "bc %d, %d, ", negated ? 4 : 12, bit);
 }
 
 static bool ppc_cmp_is_unsigned(anvil_mir_opcode_t op)
@@ -1468,7 +1541,8 @@ static void ppc_emit_cmp(ppc_mir_emit_t *emit, size_t instr_index, const anvil_m
 {
     anvil_mir_vreg_t lhs;
     anvil_mir_vreg_t rhs;
-    if (!ppc_get_uses2(emit->mir, instr_index, &lhs, &rhs)) {
+    anvil_mir_cond_t cond;
+    if (!ppc_get_uses2(emit->mir, instr_index, &lhs, &rhs) || !anvil_mir_cond_of_instr(emit->mir, instr_index, info, &cond)) {
         emit->failed = true;
         return;
     }
@@ -1480,167 +1554,85 @@ static void ppc_emit_cmp(ppc_mir_emit_t *emit, size_t instr_index, const anvil_m
     if (!lhs_info || emit->failed)
         return;
 
-    if (lhs_info->reg_class == ANVIL_MIR_REG_FPR) {
+    size_t last = anvil_mir_isel_flag_readers(emit->mir, &emit->isel, instr_index, ppc_keeps_flags, NULL);
+    bool fused = last != SIZE_MAX, tested = instr_index == emit->test_at;
+    if (tested)
+        emit->test_at = SIZE_MAX;
+    const anvil_regalloc_assignment_t *left = anvil_mir_get_assignment(emit->mir, lhs);
+    int64_t imm;
+    bool immediate = lhs_info->reg_class != ANVIL_MIR_REG_FPR && ppc_rhs_immediate(emit, instr_index, info, &imm);
+    if (tested) {
+        /* The andi. before it recorded CR0. */
+        emit->failed |= !fused;
+    } else if (lhs_info->reg_class == ANVIL_MIR_REG_FPR) {
         anvil_strbuf_appendf(&emit->code, "\tfcmpu 0, %s, %s\n", a, b);
-    } else {
-        bool wide = ppc_is_64(emit) && lhs_info->size_bits > 32;
-        bool unsigned_cmp = ppc_cmp_is_unsigned(info->op);
-        const char *op = unsigned_cmp ? (ppc_form(PPC_COMPARE_LOGICAL, wide)) : (ppc_form(PPC_COMPARE, wide));
-        int64_t imm;
-        bool immediate = ppc_rhs_immediate(emit, instr_index, info, &imm);
+    } else if (immediate && imm == 0 && (info->op == ANVIL_MIR_OP_CMP_EQ || info->op == ANVIL_MIR_OP_CMP_NE) && fused && left && !left->spilled &&
+               (lhs_info->size_bits == (ppc_is_64(emit) ? 64 : 32) || anvil_mir_isel_zero_extended(&emit->isel, lhs)) &&
+               anvil_print_flags_take(&emit->flags, &emit->code, left->phys_reg, ppc_is_64(emit) ? 8 : 4)) {
         /* == 0 or != 0 of the value just computed: CR0 from its record
          * form tells. */
-        const anvil_regalloc_assignment_t *left = anvil_mir_get_assignment(emit->mir, lhs);
-        if (immediate && imm == 0 && (info->op == ANVIL_MIR_OP_CMP_EQ || info->op == ANVIL_MIR_OP_CMP_NE) && left && !left->spilled &&
-            (lhs_info->size_bits == (ppc_is_64(emit) ? 64 : 32) || anvil_mir_isel_zero_extended(&emit->isel, lhs)) &&
-            (anvil_mir_isel_feeds_next_branch(&emit->isel, instr_index, info) || anvil_mir_isel_feeds_next_select(&emit->isel, instr_index, info)) &&
-            anvil_print_flags_take(&emit->flags, &emit->code, left->phys_reg, ppc_is_64(emit) ? 8 : 4)) {
-            if (anvil_mir_isel_feeds_next_branch(&emit->isel, instr_index, info))
-                emit->fused_branch = ppc_cmp_branch(info->op);
-            else
-                ppc_cmp_select_bit(info->op, &emit->fused_select_bit, &emit->fused_select_negated);
-            return;
-        }
+    } else {
+        bool wide = ppc_is_64(emit) && lhs_info->size_bits > 32;
+        const char *op = ppc_cmp_is_unsigned(info->op) ? ppc_form(PPC_COMPARE_LOGICAL, wide) : ppc_form(PPC_COMPARE, wide);
         if (immediate)
             anvil_strbuf_appendf(&emit->code, "\t%si 0, %s, %lld\n", op, a, (long long)imm);
         else
             anvil_strbuf_appendf(&emit->code, "\t%s 0, %s, %s\n", op, a, b);
-        if (anvil_mir_isel_feeds_next_branch(&emit->isel, instr_index, info)) {
-            emit->fused_branch = ppc_cmp_branch(info->op);
-            return;
-        }
-        /* A select on the flags: isel, or a branch on the CR bit. */
-        if (anvil_mir_isel_feeds_next_select(&emit->isel, instr_index, info)) {
-            ppc_cmp_select_bit(info->op, &emit->fused_select_bit, &emit->fused_select_negated);
-            return;
-        }
-        /* The result itself, without branches: isel between 1 and 0 (r0
-         * as isel's first source reads as zero), or CR0's bit moved down
-         * from the condition register. */
-        int bit = 0;
-        bool negated = false;
-        ppc_cmp_select_bit(info->op, &bit, &negated);
-        if (emit->features & ANVIL_FEATURE_PPC_ISEL) {
-            anvil_strbuf_appendf(&emit->code, "\tli %s, 1\n", dst);
-            if (negated)
-                anvil_strbuf_appendf(&emit->code, "\tisel %s, 0, %s, %d\n", dst, dst, bit);
-            else
-                anvil_strbuf_appendf(&emit->code, "\tli %%r0, 0\n\tisel %s, %s, %%r0, %d\n", dst, dst, bit);
-        } else {
-            anvil_strbuf_appendf(&emit->code, "\tmfcr %%r0\n\trlwinm %s, %%r0, %d, 31, 31\n", dst, bit + 1);
-            if (negated)
-                anvil_strbuf_appendf(&emit->code, "\txori %s, %s, 1\n", dst, dst);
-        }
+    }
+    int bit = 0;
+    bool negated = false;
+    if (!ppc_cond_bit(emit, cond, &bit, &negated)) {
+        emit->failed = true;
         return;
     }
-
-    size_t id = emit->label_counter++;
-    anvil_strbuf_appendf(&emit->code, "\tli %s, 0\n", dst);
-    if (info->op == ANVIL_MIR_OP_FCMP) {
-        unsigned mask = 0;
-        switch ((anvil_fcmp_pred_t)info->imm) {
-        case ANVIL_FCMP_FALSE:
-            mask = 0;
-            break;
-        case ANVIL_FCMP_OEQ:
-            mask = 4;
-            break;
-        case ANVIL_FCMP_OGT:
-            mask = 2;
-            break;
-        case ANVIL_FCMP_OGE:
-            mask = 2 | 4;
-            break;
-        case ANVIL_FCMP_OLT:
-            mask = 1;
-            break;
-        case ANVIL_FCMP_OLE:
-            mask = 1 | 4;
-            break;
-        case ANVIL_FCMP_ONE:
-            mask = 1 | 2;
-            break;
-        case ANVIL_FCMP_ORD:
-            mask = 1 | 2 | 4;
-            break;
-        case ANVIL_FCMP_UEQ:
-            mask = 4 | 8;
-            break;
-        case ANVIL_FCMP_UGT:
-            mask = 2 | 8;
-            break;
-        case ANVIL_FCMP_UGE:
-            mask = 2 | 4 | 8;
-            break;
-        case ANVIL_FCMP_ULT:
-            mask = 1 | 8;
-            break;
-        case ANVIL_FCMP_ULE:
-            mask = 1 | 4 | 8;
-            break;
-        case ANVIL_FCMP_UNE:
-            mask = 1 | 2 | 8;
-            break;
-        case ANVIL_FCMP_UNO:
-            mask = 8;
-            break;
-        case ANVIL_FCMP_TRUE:
-            mask = 15;
-            break;
-        }
-        const char *branches[] = {"blt", "bgt", "beq", "bun"};
-        for (unsigned bit = 0; bit < 4; bit++)
-            if (mask & (1u << bit))
-                anvil_strbuf_appendf(&emit->code, "\t%s .L%s_cmp_true_%zu\n", branches[bit], anvil_mir_func_name(emit->mir), id);
+    /* Consumed by the branch or select right after: the CR bit. */
+    if (fused) {
+        emit->fused_bit = bit;
+        emit->fused_negated = negated;
+        emit->fused_last = last;
+        return;
+    }
+    /* The result itself, without branches: isel between 1 and 0 (r0 as
+     * isel's first source reads as zero), or the CR bit moved down from
+     * the condition register. */
+    if (emit->features & ANVIL_FEATURE_PPC_ISEL) {
+        anvil_strbuf_appendf(&emit->code, "\tli %s, 1\n", dst);
+        if (negated)
+            anvil_strbuf_appendf(&emit->code, "\tisel %s, 0, %s, %d\n", dst, dst, bit);
+        else
+            anvil_strbuf_appendf(&emit->code, "\tli %%r0, 0\n\tisel %s, %s, %%r0, %d\n", dst, dst, bit);
     } else {
-        anvil_strbuf_appendf(&emit->code, "\t%s .L%s_cmp_true_%zu\n", ppc_cmp_branch(info->op), anvil_mir_func_name(emit->mir), id);
+        anvil_strbuf_appendf(&emit->code, "\tmfcr %%r0\n\trlwinm %s, %%r0, %d, 31, 31\n", dst, bit + 1);
+        if (negated)
+            anvil_strbuf_appendf(&emit->code, "\txori %s, %s, 1\n", dst, dst);
     }
-    anvil_strbuf_appendf(&emit->code, "\tb .L%s_cmp_done_%zu\n", anvil_mir_func_name(emit->mir), id);
-    anvil_strbuf_appendf(&emit->code, ".L%s_cmp_true_%zu:\n", anvil_mir_func_name(emit->mir), id);
-    anvil_strbuf_appendf(&emit->code, "\tli %s, 1\n", dst);
-    anvil_strbuf_appendf(&emit->code, ".L%s_cmp_done_%zu:\n", anvil_mir_func_name(emit->mir), id);
 }
 
-static const char *ppc_inverse_branch(const char *branch)
-{
-    static const char *const pairs[][2] = {{"beq", "bne"}, {"blt", "bge"}, {"ble", "bgt"}, {"bdnz", "bdz"}};
-    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
-        if (strcmp(branch, pairs[i][0]) == 0)
-            return pairs[i][1];
-        if (strcmp(branch, pairs[i][1]) == 0)
-            return pairs[i][0];
-    }
-    return NULL;
-}
-
-/* The branch at `index` to `target` on `test` (e.g. "blt"), whose opposite
- * anvil_branch_reach_apply prints over a b when the target is beyond a
- * conditional branch's reach. */
+/* The branch at `index` to `target` on `test`, the branch up to its target
+ * ("blt ", "bc 12, 5, "), whose `opposite` anvil_branch_reach_apply prints
+ * over a b when the target is beyond a conditional branch's reach. */
 static void ppc_emit_test_branch(ppc_mir_emit_t *emit, size_t index, const char *test, const char *opposite, anvil_mir_block_t target)
 {
     size_t at = emit->code.len;
-    anvil_strbuf_appendf(&emit->code, "\t%s ", test);
+    anvil_strbuf_appendf(&emit->code, "\t%s", test);
     emit->failed |= !ppc_emit_branch_target(emit, target);
     anvil_strbuf_append(&emit->code, "\n");
-    char opposite_test[16];
-    snprintf(opposite_test, sizeof(opposite_test), "%s ", opposite ? opposite : "");
-    anvil_branch_reach_add_site(&emit->reach, &emit->code, at, strlen(test) + 1, anvil_mir_layout_target(&emit->layout, target), PPC_CONDITIONAL_BRANCH_RANGE,
-                                opposite ? opposite_test : NULL, "b ", anvil_obj_format_elf.local_label_prefix, anvil_mir_func_name(emit->mir), index);
+    anvil_branch_reach_add_site(&emit->reach, &emit->code, at, strlen(test), anvil_mir_layout_target(&emit->layout, target), PPC_CONDITIONAL_BRANCH_RANGE,
+                                opposite, "b ", anvil_obj_format_elf.local_label_prefix, anvil_mir_func_name(emit->mir), index);
 }
 
-/* Conditional branch on CR0 (`taken`, e.g. "blt") at `index`; a target
- * that is the next block falls through. */
-static void ppc_emit_cond_branch(ppc_mir_emit_t *emit, size_t index, const char *taken, anvil_mir_block_t true_block, anvil_mir_block_t false_block)
+/* The branch at `index` to true_block on `test` (the branch up to its
+ * target), else to false_block (`inverse`: the branch on the opposite); a
+ * target that is the next block falls through. */
+static void ppc_emit_cond_branch(ppc_mir_emit_t *emit, size_t index, const char *test, const char *inverse, anvil_mir_block_t true_block,
+                                 anvil_mir_block_t false_block)
 {
-    const char *inverse = ppc_inverse_branch(taken);
-    if (anvil_mir_layout_falls_into(&emit->layout, emit->block, true_block) && inverse) {
-        ppc_emit_test_branch(emit, index, inverse, taken, false_block);
-        return;
-    }
-    ppc_emit_test_branch(emit, index, taken, inverse, true_block);
-    if (!anvil_mir_layout_falls_into(&emit->layout, emit->block, false_block)) {
+    anvil_mir_layout_branch_t branch;
+    anvil_mir_layout_branch(&emit->layout, emit->block, true_block, false_block, &branch);
+    ppc_emit_test_branch(emit, index, branch.inverted ? inverse : test, branch.inverted ? test : inverse, branch.target);
+    if (branch.jump != ANVIL_MIR_NO_BLOCK) {
         anvil_strbuf_append(&emit->code, "\tb ");
-        emit->failed |= !ppc_emit_branch_target(emit, false_block);
+        emit->failed |= !ppc_emit_branch_target(emit, branch.jump);
         anvil_strbuf_append(&emit->code, "\n");
     }
 }
@@ -1927,45 +1919,37 @@ static void ppc_vector_int_compare(ppc_mir_emit_t *emit, const anvil_vector_isa_
         ppc_vector_not(emit, dst);
 }
 
-/* FP compares from the ordered xvcmpeq/xvcmpge/xvcmpgt (false on NaN), as
- * on every IEEE vector unit: an unordered predicate complements the
- * opposite ordered one; ord is a >= b or b > a, one is a > b or b > a. */
+/* FP compares from the ordered xvcmpeq/xvcmpge/xvcmpgt (false on NaN; the
+ * lane width's sp or dp follows), planned by anvil_mir_vector_fcmp; value
+ * 1: operands swapped (b >= a is a <= b). */
+static const anvil_mir_cond_code_t ppc_vector_fp_compares[] = {
+    {"xvcmpeq", MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},     {"xvcmpge", MIR_GT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 0}, {"xvcmpgt", MIR_GT, ANVIL_MIR_ORDERS_FP, 0},
+    {"xvcmpge", MIR_LT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 1}, {"xvcmpgt", MIR_LT, ANVIL_MIR_ORDERS_FP, 1},
+};
+
 static void ppc_vector_fcmp(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info, int dst, int a, int b)
 {
-    const char *sfx = info->imm == 32 ? "sp" : "dp";
-    char eq[16], ge[16], gt[16];
-    snprintf(eq, sizeof(eq), "xvcmpeq%s", sfx);
-    snprintf(ge, sizeof(ge), "xvcmpge%s", sfx);
-    snprintf(gt, sizeof(gt), "xvcmpgt%s", sfx);
-    switch (info->fcmp_pred) {
-    case ANVIL_FCMP_OEQ: ppc_vector_three(emit, eq, dst, a, b); return;
-    case ANVIL_FCMP_OGT: ppc_vector_three(emit, gt, dst, a, b); return;
-    case ANVIL_FCMP_OGE: ppc_vector_three(emit, ge, dst, a, b); return;
-    case ANVIL_FCMP_OLT: ppc_vector_three(emit, gt, dst, b, a); return;
-    case ANVIL_FCMP_OLE: ppc_vector_three(emit, ge, dst, b, a); return;
-    case ANVIL_FCMP_UNE: ppc_vector_three(emit, eq, dst, a, b); ppc_vector_not(emit, dst); return;
-    case ANVIL_FCMP_ULE: ppc_vector_three(emit, gt, dst, a, b); ppc_vector_not(emit, dst); return;
-    case ANVIL_FCMP_ULT: ppc_vector_three(emit, ge, dst, a, b); ppc_vector_not(emit, dst); return;
-    case ANVIL_FCMP_UGE: ppc_vector_three(emit, gt, dst, b, a); ppc_vector_not(emit, dst); return;
-    case ANVIL_FCMP_UGT: ppc_vector_three(emit, ge, dst, b, a); ppc_vector_not(emit, dst); return;
-    case ANVIL_FCMP_ORD:
-    case ANVIL_FCMP_UNO:
-    case ANVIL_FCMP_ONE:
-    case ANVIL_FCMP_UEQ: {
-        bool ordered = info->fcmp_pred == ANVIL_FCMP_ORD || info->fcmp_pred == ANVIL_FCMP_UNO;
-        ppc_vector_three(emit, ordered ? ge : gt, PPC_VECTOR_TEMP, a, b);
-        ppc_vector_three(emit, gt, dst, b, a);
+    static const anvil_mir_cond_table_t compares = {ppc_vector_fp_compares, sizeof(ppc_vector_fp_compares) / sizeof(ppc_vector_fp_compares[0])};
+    anvil_mir_vector_fcmp_t plan;
+    if (!anvil_mir_vector_fcmp(&compares, info->fcmp_pred, &plan)) {
+        emit->failed = true;
+        return;
+    }
+    if (plan.constant) {
+        ppc_vector_three(emit, plan.invert ? "vcmpequb" : "xxlxor", dst, dst, dst);
+        return;
+    }
+    /* The first of two compares into the temporary: both read a and b. */
+    for (size_t i = 0; i < plan.compares.count; i++) {
+        const anvil_mir_cond_code_t *code = plan.compares.code[i];
+        char op[16];
+        snprintf(op, sizeof(op), "%s%s", code->name, info->imm == 32 ? "sp" : "dp");
+        ppc_vector_three(emit, op, i + 1 < plan.compares.count ? PPC_VECTOR_TEMP : dst, code->value ? b : a, code->value ? a : b);
+    }
+    if (plan.compares.count == 2)
         ppc_vector_three(emit, "xxlor", dst, dst, PPC_VECTOR_TEMP);
-        if (info->fcmp_pred == ANVIL_FCMP_UNO || info->fcmp_pred == ANVIL_FCMP_UEQ)
-            ppc_vector_not(emit, dst);
-        return;
-    }
-    case ANVIL_FCMP_FALSE:
-    case ANVIL_FCMP_TRUE:
-        ppc_vector_three(emit, info->fcmp_pred == ANVIL_FCMP_TRUE ? "vcmpequb" : "xxlxor", dst, dst, dst);
-        return;
-    }
-    emit->failed = true;
+    if (plan.invert)
+        ppc_vector_not(emit, dst);
 }
 
 /* A reduction: the whole vector rotated and combined with the table's lane
@@ -2564,9 +2548,10 @@ static void ppc_emit_select(ppc_mir_emit_t *emit, size_t instr_index, const anvi
 
     /* isel rD, rA, rB, bit picks rA when the CR0 bit is set (rA = r0 reads
      * as zero, so that order falls back to the branches). */
-    int bit = emit->fused_select_bit;
-    bool negated = emit->fused_select_negated, fused = bit >= 0;
-    emit->fused_select_bit = -1;
+    int bit = emit->fused_bit;
+    bool negated = emit->fused_negated, fused = bit >= 0;
+    if (instr_index >= emit->fused_last)
+        emit->fused_bit = -1;
     if (!fused) {
         bit = 2;          /* EQ after comparing the boolean with zero */
         negated = true;
@@ -2891,7 +2876,8 @@ bool anvil_ppc_mark_registerless(anvil_mir_func_t *mir, const anvil_ppc_target_d
     probe.mir = mir;
     probe.desc = desc;
     probe.features = features;
-    return anvil_mir_isel_mark_registerless(mir, &probe.isel, ppc_takes_immediate, anvil_mir_isel_takes_frame_base, ppc_extension_copies, &probe);
+    return anvil_mir_gather_flag_readers(mir, ppc_keeps_flags, NULL) &&
+           anvil_mir_isel_mark_registerless(mir, &probe.isel, ppc_takes_immediate, anvil_mir_isel_takes_frame_base, ppc_extension_copies, &probe);
 }
 
 /* A counter loop (anvil_mir_counter_loops) counts in CTR: -j goes there
@@ -2928,7 +2914,7 @@ static void ppc_emit_instr(ppc_mir_emit_t *emit, size_t instr_index, const anvil
         return;
     }
     if (role == ANVIL_MIR_COUNTER_TEST) {
-        emit->fused_branch = "bdnz";
+        emit->fused_counter = true;
         return;
     }
     /* A call on a counter loop's cold path keeps CTR in the frame across
@@ -3095,16 +3081,27 @@ static void ppc_emit_instr_body(ppc_mir_emit_t *emit, size_t instr_index, const 
             emit->failed = true;
             break;
         }
-        const char *taken = emit->fused_branch;
-        emit->fused_branch = NULL;
-        if (!taken) {
+        if (emit->fused_counter) {
+            emit->fused_counter = false;
+            ppc_emit_cond_branch(emit, instr_index, "bdnz ", "bdz ", info->true_block, info->false_block);
+            break;
+        }
+        int bit = emit->fused_bit;
+        bool negated = emit->fused_negated;
+        emit->fused_bit = -1;
+        if (bit < 0) {
+            /* A boolean: its EQ bit with zero clear. */
             const char *cond_reg = ppc_reg_name(emit, cond);
             if (emit->failed)
                 break;
             anvil_strbuf_appendf(&emit->code, "\tcmpwi 0, %s, 0\n", cond_reg);
-            taken = "bne";
+            bit = 2;
+            negated = true;
         }
-        ppc_emit_cond_branch(emit, instr_index, taken, info->true_block, info->false_block);
+        char test[32], inverse[32];
+        ppc_bit_branch(bit, negated, test, sizeof(test));
+        ppc_bit_branch(bit, !negated, inverse, sizeof(inverse));
+        ppc_emit_cond_branch(emit, instr_index, test, inverse, info->true_block, info->false_block);
         break;
     }
     case ANVIL_MIR_OP_RET:
@@ -3171,7 +3168,8 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     emit.desc = desc;
     emit.features = features;
     emit.reloc = reloc == ANVIL_RELOC_DEFAULT ? ANVIL_RELOC_STATIC : reloc;
-    emit.fused_select_bit = -1;
+    emit.fused_bit = -1;
+    emit.test_at = SIZE_MAX;
     emit.mir = mir;
     for (size_t i = 0; i < anvil_mir_num_instrs(mir) && !emit.uses_toc; i++) {
         anvil_mir_instr_info_t info;

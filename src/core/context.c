@@ -841,8 +841,8 @@ double anvil_fp_ieee_value(uint64_t bits, size_t size)
  * rounding. */
 bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits)
 {
-    enum { HFP_BIAS = 64, HFP_EXPONENT_MAX = 127, HFP_SHORT_FRACTION = 24, HFP_LONG_FRACTION = 56, HEX_DIGIT_BITS = 4 };
-    unsigned fraction_bits = size == 4 ? HFP_SHORT_FRACTION : HFP_LONG_FRACTION;
+    enum { HFP_BIAS = 64, HFP_EXPONENT_MAX = 127, HEX_DIGIT_BITS = 4 };
+    unsigned fraction_bits = size == 4 ? ANVIL_HFP_SHORT_FRACTION_BITS : ANVIL_HFP_LONG_FRACTION_BITS;
     if (value == 0.0) {
         *bits = 0;
         return true;

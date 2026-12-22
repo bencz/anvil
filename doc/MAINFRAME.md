@@ -245,7 +245,23 @@ with no `LLGFR` (a sign extension has only the arithmetic `AGFR`/`SGFR`,
 which the printer avoids as it does `AGR`); not where the result's
 register holds the word but not the other operand. A multiply by 2^k
 into another register is one `SLLG` (or `SLLK` with distinct operands)
-from its source. A
+from its source.
+Conditions are branch masks over condition codes 0 (equal), 1 (low), 2
+(high) and 3 (unordered, BFP only: an HFP compare never sets it, so the
+unordered predicates of an HFP compare hold exactly where their ordered
+part does): a compare's mask is its outcome set (`systemz_cond_mask`), an
+integer one widened with code 3 where that names a mnemonic (`BNE` 7,
+`BNH` 13, `BNL` 11).  `BRC`/`BC` and `LOCGR` read it directly after an
+integer or FP compare (`CR`, `CDBR`, `CER`...), every select and the branch
+of the block reading one compare's condition code
+(`anvil_mir_isel_flag_readers`); copies, stores, general-register constants,
+symbol addresses and spill accesses within a 12-bit displacement (a reload
+without extension) keep it (`systemz_keeps_flags`), and a narrow reload's
+extension (`XR`, `N`, `SRA`) or a far slot's address (`AR`/`AGR`) ends what
+the printer knows of it.  `x & c` with `c` within one halfword of the low
+word, tested against zero, is `TMLL`/`TMLH` (`ANVIL_FEATURE_ZARCH_IMMREL`,
+`anvil_mir_isel_and_test`): condition code 0 when the selected bits are
+zero, else 1-3. A
 constant address (a GEP of constant indices) becomes base + displacement
 where the CPU's forms reach it, and the displacement goes into an index
 register otherwise. With the general-instructions extension (z10) a global

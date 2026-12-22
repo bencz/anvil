@@ -348,6 +348,22 @@ bool anvil_mir_merge_block_constants(anvil_mir_func_t *func);
  * block down to just before it (the allocator does so first; a backend
  * marking registerless compares runs it before). */
 bool anvil_mir_sink_compares(anvil_mir_func_t *func);
+/* Whether the target prints instruction `index` (`info`) without changing
+ * its condition flags (condition register field, condition code). */
+typedef bool (*anvil_mir_keeps_flags_fn)(void *user, const anvil_mir_func_t *func, size_t index, const anvil_mir_instr_info_t *info);
+/* The last reader of the result of instruction `index`, read `uses` times
+ * in all, when every read is the condition of a BR_COND or SELECT of its
+ * block and no instruction before the last defines it again; SIZE_MAX
+ * otherwise. */
+size_t anvil_mir_flag_readers_last(const anvil_mir_func_t *func, size_t index, size_t uses);
+/* Where every reader of a compare's result is a BR_COND or SELECT of its
+ * block reading it as the condition, and there are several, the
+ * instructions between the compare and its last reader that change the
+ * flags (`keeps` false) move to just before the compare, with the values
+ * in that span they read, when all of them are pure operations without
+ * clobbers or fixed registers: the readers can then all read the compare's
+ * flags. */
+bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags_fn keeps, void *user);
 /* An entry block of incoming-register copies ending in a compare and a
  * branch to a block that only returns splits into the test, an early
  * return and a frame block (the copies); anvil_mir_frame_block names that

@@ -776,6 +776,28 @@ static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t i
     return true;
 }
 
+/* anvil_mir_keeps_flags_fn: stores, loads of constants and addresses, and
+ * the moves systemz_move_keeps_cc names leave the condition code (most
+ * arithmetic sets it).  `user`: the printer, NULL before allocation (no
+ * spill exists then). */
+static bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+{
+    systemz_emit_t *emit = user;
+    const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
+    (void)index;
+    if (anvil_mir_isel_moves_data(info->op))
+        return info->op == ANVIL_MIR_OP_COPY || (emit && systemz_move_keeps_cc(emit, info));
+    switch (info->op) {
+    case ANVIL_MIR_OP_STORE:
+    case ANVIL_MIR_OP_SYMBOL_ADDR:
+        return true;
+    case ANVIL_MIR_OP_MOV:
+        return def && def->reg_class == ANVIL_MIR_REG_GPR;
+    default:
+        return false;
+    }
+}
+
 /* dst = lhs OP imm, two-address. */
 static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t lhs)
 {
@@ -783,18 +805,15 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
     if (!systemz_rhs_immediate(emit, index, &instr, &imm))
         return false;
     bool wide = systemz_operand_wide(emit, lhs);
-    /* x & c (within one halfword of the low word) only tested against zero
-     * by the next branch: test under mask, no copy and no write; condition
-     * code 0 when the bits are all zero. */
+    /* x & c tested against zero (anvil_mir_isel_and_test), c within one
+     * halfword of the low word: test under mask, no copy and no write;
+     * condition code 0 when the bits are all zero. */
     uint64_t bits = (uint64_t)imm;
+    int64_t mask;
     if (instr.op == ANVIL_MIR_OP_AND && (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) && emit->tm_at == SIZE_MAX && bits != 0 &&
         ((bits & ~UINT64_C(0xFFFF)) == 0 || (bits & ~UINT64_C(0xFFFF0000)) == 0)) {
-        size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, 4, false);
-        anvil_mir_instr_info_t next;
-        int64_t zero = 1;
-        if (reader != SIZE_MAX && anvil_mir_get_instr_info(emit->mir, reader, &next) && (next.op == ANVIL_MIR_OP_CMP_EQ || next.op == ANVIL_MIR_OP_CMP_NE) &&
-            systemz_rhs_immediate(emit, reader, &next, &zero) && zero == 0 && anvil_mir_isel_feeds_next_branch(&emit->isel, reader, &next) &&
-            anvil_mir_isel_flags_reach(emit->mir, &emit->isel, index, reader, systemz_move_keeps_cc, emit)) {
+        size_t reader = anvil_mir_isel_and_test(emit->mir, &emit->isel, index, systemz_keeps_flags, emit, &mask);
+        if (reader != SIZE_MAX) {
             bool low = (bits & ~UINT64_C(0xFFFF)) == 0;
             anvil_strbuf_appendf(&emit->code, "         %-5s %s,X'%04llX'\n", low ? "TMLL" : "TMLH", systemz_vreg_reg_name(emit, lhs),
                                  (unsigned long long)(low ? bits : bits >> 16));
@@ -990,69 +1009,49 @@ static void systemz_emit_binary(systemz_emit_t *emit, anvil_mir_instr_info_t ins
     }
 }
 
-/* The condition-code mask of systemz_cmp_branch's branch. */
-static unsigned systemz_cmp_mask(anvil_mir_opcode_t op)
-{
-    switch (op) {
-    case ANVIL_MIR_OP_CMP_EQ:
-        return 8;
-    case ANVIL_MIR_OP_CMP_LT:
-    case ANVIL_MIR_OP_CMP_ULT:
-        return 4;
-    case ANVIL_MIR_OP_CMP_LE:
-    case ANVIL_MIR_OP_CMP_ULE:
-        return 13;
-    case ANVIL_MIR_OP_CMP_GT:
-    case ANVIL_MIR_OP_CMP_UGT:
-        return 2;
-    case ANVIL_MIR_OP_CMP_GE:
-    case ANVIL_MIR_OP_CMP_UGE:
-        return 11;
-    default:
-        return 7;
-    }
-}
-
-static const char *systemz_cmp_branch(anvil_mir_opcode_t op)
-{
-    switch (op) {
-    case ANVIL_MIR_OP_CMP_EQ:
-        return "BE";
-    case ANVIL_MIR_OP_CMP_NE:
-    case ANVIL_MIR_OP_CMP:
-        return "BNE";
-    case ANVIL_MIR_OP_CMP_LT:
-    case ANVIL_MIR_OP_CMP_ULT:
-        return "BL";
-    case ANVIL_MIR_OP_CMP_LE:
-    case ANVIL_MIR_OP_CMP_ULE:
-        return "BNH";
-    case ANVIL_MIR_OP_CMP_GT:
-    case ANVIL_MIR_OP_CMP_UGT:
-        return "BH";
-    case ANVIL_MIR_OP_CMP_GE:
-    case ANVIL_MIR_OP_CMP_UGE:
-        return "BNL";
-    default:
-        return "BNE";
-    }
-}
-
-/* Branch masks of the FCMP predicates: condition code 0 equal, 1 low,
- * 2 high, 3 unordered. */
-static const unsigned fcmp_masks[] = {0, 8, 2, 10, 4, 12, 6, 14, 9, 3, 11, 5, 13, 7, 1, 15};
-
 /* Every condition code: a mask's complement is SYSTEMZ_CC_ANY ^ mask. */
 enum { SYSTEMZ_CC_ANY = 15 };
 
-/* A compare read only by the SELECT after it leaves its condition code:
- * the select loads on condition under `mask`. */
-static bool systemz_fuse_select(systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instr, unsigned mask)
+/* The branches on a condition-code mask that have an extended mnemonic. */
+static const char *const systemz_branch_names[SYSTEMZ_CC_ANY + 1] = {
+    [1] = "BO", [2] = "BH", [4] = "BL", [7] = "BNE", [8] = "BE", [11] = "BNL", [13] = "BNH", [14] = "BNO",
+};
+
+/* A compare leaves condition code 0 equal, 1 low, 2 high, 3 unordered (an
+ * FP compare's; HFP compares never set it): the mask takes code c where
+ * its bit 8 >> c is set.  An integer condition takes code 3 as well where
+ * that gives an extended mnemonic (BNE, BNL, BNH). */
+static unsigned systemz_cond_mask(anvil_mir_cond_t cond)
 {
-    if (!anvil_mir_isel_feeds_next_select(&emit->isel, index, instr))
+    unsigned mask = (cond.outcomes & ANVIL_MIR_OUTCOME_EQ ? 8u : 0u) | (cond.outcomes & ANVIL_MIR_OUTCOME_LT ? 4u : 0u) |
+                    (cond.outcomes & ANVIL_MIR_OUTCOME_GT ? 2u : 0u) | (cond.outcomes & ANVIL_MIR_OUTCOME_UN ? 1u : 0u);
+    if (cond.order != ANVIL_MIR_ORDER_FP && !systemz_branch_names[mask] && systemz_branch_names[mask | 1])
+        mask |= 1;
+    return mask;
+}
+
+/* The mask of compare `instr` (at `index`; its opcode may have been swapped). */
+static unsigned systemz_compare_mask(systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instr)
+{
+    anvil_mir_cond_t cond;
+    if (!anvil_mir_cond_of_instr(emit->mir, index, instr, &cond)) {
+        emit->code.failed = true;
+        return 0;
+    }
+    return systemz_cond_mask(cond);
+}
+
+/* The compare at `index` (`instr`) leaves the condition code for every
+ * reader of its result (anvil_mir_isel_flag_readers), which then reads it
+ * under its mask: false when they do not all. */
+static bool systemz_fuse(systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instr)
+{
+    size_t last = anvil_mir_isel_flag_readers(emit->mir, &emit->isel, index, systemz_keeps_flags, emit);
+    if (last == SIZE_MAX)
         return false;
-    emit->select_fused = true;
-    emit->select_mask = mask;
+    emit->fused = true;
+    emit->fused_mask = systemz_compare_mask(emit, index, instr);
+    emit->fused_last = last;
     return true;
 }
 
@@ -1154,7 +1153,7 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
     if (index == emit->tm_at) {
         /* The test under mask before it set the condition code. */
         emit->tm_at = SIZE_MAX;
-        emit->fused_branch = systemz_cmp_branch(instr.op);
+        emit->code.failed |= !systemz_fuse(emit, index, &instr);
         return;
     }
     const anvil_mir_vreg_info_t *lhs_info = systemz_emit_vreg_info(emit, lhs);
@@ -1171,7 +1170,7 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
         bool ieee = systemz_use_ieee_fp(emit);
         anvil_strbuf_appendf(&emit->code, "         %s   %s,%s\n", lhs_info->size_bits == 32 ? (ieee ? "CEBR" : "CER") : (ieee ? "CDBR" : "CDR"), systemz_vreg_reg_name(emit, lhs),
                              systemz_vreg_reg_name(emit, rhs));
-        if ((unsigned)instr.imm <= ANVIL_FCMP_TRUE && systemz_fuse_select(emit, index, &instr, fcmp_masks[(unsigned)instr.imm]))
+        if (systemz_fuse(emit, index, &instr))
             return;
     } else {
         bool wide = lhs_info->size_bits > 32 && emit->desc->has_64bit_gprs;
@@ -1182,15 +1181,11 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
         bool immediate = systemz_rhs_immediate(emit, index, &instr, &imm);
         /* == 0 or != 0 of the value just computed: its condition code
          * tells. */
-        bool next_branch = anvil_mir_isel_feeds_next_branch(&emit->isel, index, &instr);
+        bool fusable = anvil_mir_isel_flag_readers(emit->mir, &emit->isel, index, systemz_keeps_flags, emit) != SIZE_MAX;
         bool storage = index == emit->load_target;
-        if (!storage && immediate && imm == 0 && (instr.op == ANVIL_MIR_OP_CMP_EQ || instr.op == ANVIL_MIR_OP_CMP_NE) &&
-            (next_branch || anvil_mir_isel_feeds_next_select(&emit->isel, index, &instr)) &&
+        if (!storage && immediate && imm == 0 && (instr.op == ANVIL_MIR_OP_CMP_EQ || instr.op == ANVIL_MIR_OP_CMP_NE) && fusable &&
             anvil_print_flags_take(&emit->flags, &emit->code, systemz_phys_reg(emit, lhs), wide ? 8 : 4)) {
-            if (next_branch)
-                emit->fused_branch = systemz_cmp_branch(instr.op);
-            else
-                systemz_fuse_select(emit, index, &instr, systemz_cmp_mask(instr.op));
+            systemz_fuse(emit, index, &instr);
             return;
         }
         /* A narrow value tested against zero: its own bits alone, which a
@@ -1225,68 +1220,54 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
         } else {
             anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", cmp, a, systemz_vreg_reg_name(emit, rhs));
         }
-        if (next_branch) {
-            emit->fused_branch = systemz_cmp_branch(instr.op);
-            return;
-        }
-        if (systemz_fuse_select(emit, index, &instr, systemz_cmp_mask(instr.op)))
+        if (systemz_fuse(emit, index, &instr))
             return;
     }
     const char *dst = systemz_vreg_reg_name(emit, instr.def);
+    unsigned mask = systemz_compare_mask(emit, index, &instr);
     /* With load on condition, no branch: 0, then 1 where the condition
      * holds (the branch's mask). */
-    if ((emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE) && emit->desc->has_64bit_gprs &&
-        (instr.op != ANVIL_MIR_OP_FCMP || (unsigned)instr.imm <= ANVIL_FCMP_TRUE)) {
-        unsigned mask = instr.op == ANVIL_MIR_OP_FCMP ? fcmp_masks[(unsigned)instr.imm] : systemz_cmp_mask(instr.op);
+    if ((emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE) && emit->desc->has_64bit_gprs) {
         anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n         LA    R1,1\n         LOCGR %s,R1,%u\n", dst, dst, mask);
         return;
     }
     anvil_strbuf_appendf(&emit->code, "         LA    %s,1\n", dst);
-    if (instr.op == ANVIL_MIR_OP_FCMP) {
-        const unsigned *masks = fcmp_masks;
-        unsigned pred = (unsigned)instr.imm;
-        if (pred > ANVIL_FCMP_TRUE)
-            return;
-        if (masks[pred])
-            anvil_strbuf_appendf(&emit->code, "         BC    %u,%s\n", masks[pred], end_label);
-    } else {
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s\n", systemz_cmp_branch(instr.op), end_label);
-    }
+    if (systemz_branch_names[mask])
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s\n", systemz_branch_names[mask], end_label);
+    else if (mask)
+        anvil_strbuf_appendf(&emit->code, "         BC    %u,%s\n", mask, end_label);
     anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n", dst);
     anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", end_label);
 }
 
 static void systemz_emit_branch_target(systemz_emit_t *emit, anvil_mir_block_t block);
 
-static const char *systemz_inverse_branch(const char *branch)
+/* A branch on condition-code mask `mask` to `block`. */
+static void systemz_emit_mask_branch(systemz_emit_t *emit, unsigned mask, anvil_mir_block_t block)
 {
-    static const char *const pairs[][2] = {{"BE", "BNE"}, {"BL", "BNL"}, {"BH", "BNH"}};
-    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
-        if (strcmp(branch, pairs[i][0]) == 0)
-            return pairs[i][1];
-        if (strcmp(branch, pairs[i][1]) == 0)
-            return pairs[i][0];
-    }
-    return NULL;
+    if (systemz_branch_names[mask])
+        anvil_strbuf_appendf(&emit->code, "         %-5s ", systemz_branch_names[mask]);
+    else
+        anvil_strbuf_appendf(&emit->code, "         BC    %u,", mask);
+    systemz_emit_branch_target(emit, block);
+    anvil_strbuf_append(&emit->code, "\n");
 }
 
-/* Branch on the condition code; a target that is the next block falls
- * through. */
-static void systemz_emit_cond_branch(systemz_emit_t *emit, const char *taken, anvil_mir_block_t true_block, anvil_mir_block_t false_block)
+/* Branch on the condition code under `mask`; a target that is the next
+ * block falls through. */
+static void systemz_emit_cond_branch(systemz_emit_t *emit, unsigned mask, anvil_mir_block_t true_block, anvil_mir_block_t false_block)
 {
-    const char *inverse = systemz_inverse_branch(taken);
-    if (anvil_mir_layout_falls_into(&emit->layout, emit->block, true_block) && inverse) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s ", inverse);
-        systemz_emit_branch_target(emit, false_block);
-        anvil_strbuf_append(&emit->code, "\n");
-        return;
-    }
-    anvil_strbuf_appendf(&emit->code, "         %-5s ", taken);
-    systemz_emit_branch_target(emit, true_block);
-    anvil_strbuf_append(&emit->code, "\n");
-    if (!anvil_mir_layout_falls_into(&emit->layout, emit->block, false_block)) {
+    anvil_mir_layout_branch_t branch;
+    anvil_mir_layout_branch(&emit->layout, emit->block, true_block, false_block, &branch);
+    unsigned taken = branch.inverted ? SYSTEMZ_CC_ANY ^ mask : mask;
+    anvil_mir_block_t jump = branch.jump;
+    if (taken == SYSTEMZ_CC_ANY)
+        jump = branch.target;
+    else if (taken != 0)
+        systemz_emit_mask_branch(emit, taken, branch.target);
+    if (jump != ANVIL_MIR_NO_BLOCK && !anvil_mir_layout_falls_into(&emit->layout, emit->block, jump)) {
         anvil_strbuf_append(&emit->code, "         B     ");
-        systemz_emit_branch_target(emit, false_block);
+        systemz_emit_branch_target(emit, jump);
         anvil_strbuf_append(&emit->code, "\n");
     }
 }
@@ -1946,7 +1927,8 @@ void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
 }
 
 /* Frame byte `offset` as a storage operand: a displacement from R11 when it
- * fits, otherwise based on emitter temporary `temp`. */
+ * fits, otherwise based on emitter temporary `temp` (its address an add,
+ * which sets the condition code). */
 static const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len)
 {
     if (systemz_short_displacement(offset)) {
@@ -2125,7 +2107,8 @@ bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainfram
     probe.mir = mir;
     probe.desc = desc;
     probe.features = features;
-    return anvil_mir_isel_mark_registerless(mir, &probe.isel, systemz_takes_immediate, systemz_takes_symbol, systemz_extension_copies, &probe);
+    return anvil_mir_gather_flag_readers(mir, systemz_keeps_flags, NULL) &&
+           anvil_mir_isel_mark_registerless(mir, &probe.isel, systemz_takes_immediate, systemz_takes_symbol, systemz_extension_copies, &probe);
 }
 
 /* A counter loop (anvil_mir_counter_loops) counts -j down in j's own
@@ -2169,7 +2152,7 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
             anvil_strbuf_append(&emit->code, "\n");
         }
         emit->counter_branch = NULL;
-        emit->fused_branch = NULL;
+        emit->fused = false;
         return;
     }
     systemz_emit_instr_body(emit, instr, index);
@@ -2358,14 +2341,14 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         anvil_strbuf_append(&emit->code, "\n");
         break;
     case ANVIL_MIR_OP_BR_COND: {
-        const char *taken = emit->fused_branch;
-        emit->fused_branch = NULL;
-        if (!taken) {
+        unsigned mask = emit->fused_mask;
+        if (!emit->fused) {
             const char *cond = systemz_vreg_reg_name(emit, u0);
             anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_TEST, systemz_operand_wide(emit, u0)), cond, cond);
-            taken = "BNE";
+            mask = systemz_cond_mask(anvil_mir_cond_nonzero());
         }
-        systemz_emit_cond_branch(emit, taken, instr.true_block, instr.false_block);
+        emit->fused = false;
+        systemz_emit_cond_branch(emit, mask, instr.true_block, instr.false_block);
         break;
     }
     case ANVIL_MIR_OP_RET_VALUE_PART:
@@ -2384,6 +2367,10 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
             systemz_emit_narrow_load_prefix(emit, info, instr.def);
             anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_load_op(emit, info->size_bits, info->reg_class, false), systemz_vreg_reg_name(emit, instr.def), mem);
             systemz_emit_narrow_load_suffix(emit, info, instr.def);
+            /* The extension's XR, N or SRA and a far slot's add set the
+             * condition code. */
+            if (systemz_narrow_needs_extension(emit, info, instr.def) || !systemz_short_displacement(off))
+                anvil_print_flags_reset(&emit->flags);
         }
         break;
     }
@@ -2394,6 +2381,9 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
             char operand[32];
             const char *mem = systemz_frame_operand(emit, off, 14, operand, sizeof(operand));
             anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_store_op(emit, info->size_bits, info->reg_class, false), systemz_vreg_reg_name(emit, u0), mem);
+            /* A far slot's address is added: the condition code changes. */
+            if (!systemz_short_displacement(off))
+                anvil_print_flags_reset(&emit->flags);
         }
         break;
     }
@@ -2406,9 +2396,9 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
          * condition (z196): take `else`, then `then` under the mask; a
          * destination already holding `then` takes `else` under the
          * complement. */
-        unsigned mask = emit->select_fused ? emit->select_mask : systemz_cmp_mask(ANVIL_MIR_OP_CMP_NE);
-        bool fused = emit->select_fused;
-        emit->select_fused = false;
+        unsigned mask = emit->fused ? emit->fused_mask : systemz_cond_mask(anvil_mir_cond_nonzero());
+        bool fused = emit->fused;
+        emit->fused = fused && index < emit->fused_last;
         const anvil_mir_vreg_info_t *def_info = systemz_emit_vreg_info(emit, instr.def);
         if (def_info && def_info->reg_class == ANVIL_MIR_REG_GPR && emit->desc->has_64bit_gprs &&
             (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE)) {

@@ -14,6 +14,7 @@
 #include "opt_utils.h"
 #include "anvil/anvil_analysis.h"
 #include <limits.h>
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -422,6 +423,29 @@ static anvil_value_t *try_fold_unop(anvil_ctx_t *ctx, anvil_op_t op,
     }
     
     return NULL;
+}
+
+
+/* SITOFP or UITOFP of a constant.  An IEEE 754 type rounds to nearest as
+ * the host does; an HFP one takes the value only when it is exact there:
+ * below 2^24 in a short HFP, and up to 2^53 in a long one (exact in 14 hex
+ * digits; the value passes through a host double). */
+static anvil_value_t *try_fold_int_to_fp(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *val, anvil_type_t *type)
+{
+    unsigned bits = type_int_bits(val->type);
+    if (!bits || !type || (type->kind != ANVIL_TYPE_F32 && type->kind != ANVIL_TYPE_F64))
+        return NULL;
+    uint64_t raw = val->data.u & anvil_opt_width_mask(bits);
+    bool is_signed = op == ANVIL_OP_SITOFP;
+    int64_t value = is_signed ? anvil_opt_sign_extend(raw, bits) : 0;
+    bool single = type->kind == ANVIL_TYPE_F32;
+    double converted = single ? (is_signed ? (double)(float)value : (double)(float)raw) : (is_signed ? (double)value : (double)raw);
+    if (!anvil_fp_format_is_ieee(anvil_ctx_get_fp_format(ctx))) {
+        uint64_t magnitude = is_signed ? (value < 0 ? UINT64_C(0) - (uint64_t)value : (uint64_t)value) : raw;
+        if (single ? magnitude >= (UINT64_C(1) << ANVIL_HFP_SHORT_FRACTION_BITS) : magnitude > (UINT64_C(1) << DBL_MANT_DIG))
+            return NULL;
+    }
+    return make_const_float(ctx, type, converted);
 }
 
 anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *instr, anvil_value_t *left, anvil_value_t *right)
@@ -940,6 +964,10 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                         folded = anvil_opt_fold_integer(ctx, instr, val, NULL);
                         if (!folded && fold_cast_chain(instr, &folded))
                             changed = true;
+                        break;
+                    case ANVIL_OP_SITOFP:
+                    case ANVIL_OP_UITOFP:
+                        folded = is_const_int(val) ? try_fold_int_to_fp(ctx, instr->op, val, instr->result->type) : NULL;
                         break;
                     case ANVIL_OP_BITCAST:
                         folded = anvil_opt_fold_integer(ctx, instr, val, NULL);
