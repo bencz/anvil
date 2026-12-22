@@ -116,15 +116,22 @@ static inline bool anvil_opt_call_repeatable(const anvil_instr_t *call)
     return call->result && !(anvil_opt_call_effects(call) & ANVIL_OPT_CALL_CHANGES);
 }
 
-/* Whether `instr` may change memory `call` reads: a store there, an atomic
- * or volatile access, a call that writes memory or is observable. */
-static inline bool anvil_opt_changes_call_memory(const anvil_instr_t *instr, const anvil_instr_t *call)
+/* Whether `instr` may change memory a call reads: a store, an atomic or
+ * volatile access, a call that writes memory or is observable. */
+static inline bool anvil_opt_may_change_memory(const anvil_instr_t *instr)
 {
     if (instr->op == ANVIL_OP_CALL)
         return (anvil_opt_call_effects(instr) & ANVIL_OPT_CALL_CHANGES) != 0;
-    if (instr->op == ANVIL_OP_STORE)
-        return instr->num_operands != 2 || anvil_memory_call_touches(call, instr->operands[1], false);
-    return anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile;
+    return instr->op == ANVIL_OP_STORE || anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile;
+}
+
+/* Whether `instr` may change memory `call` reads: as above, a store only
+ * where the call may read. */
+static inline bool anvil_opt_changes_call_memory(const anvil_instr_t *instr, const anvil_instr_t *call)
+{
+    if (instr->op == ANVIL_OP_STORE && instr->num_operands == 2)
+        return anvil_memory_call_touches(call, instr->operands[1], false);
+    return anvil_opt_may_change_memory(instr);
 }
 
 /* A detached instruction of `op` on one or two operands (NULL: none). */
@@ -314,8 +321,7 @@ static inline bool anvil_opt_is_all_ones(const anvil_value_t *val)
 
     uint64_t value = val->type->is_signed ? (uint64_t)val->data.i
                                           : val->data.u;
-    uint64_t mask = bits == 64 ? UINT64_MAX
-                               : ((UINT64_C(1) << bits) - 1);
+    uint64_t mask = anvil_opt_width_mask(bits);
     return (value & mask) == mask;
 }
 
@@ -335,50 +341,17 @@ static inline bool anvil_opt_same_pointer(const anvil_value_t *p1, const anvil_v
     return false;
 }
 
-/* The low `bits` bits (1..64) set. */
-static inline uint64_t anvil_opt_width_mask(unsigned bits)
-{
-    return bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
-}
-
-/* The low `bits` bits of `value` read as a signed number. */
-static inline int64_t anvil_opt_sign_extend(uint64_t value, unsigned bits)
-{
-    uint64_t mask = anvil_opt_width_mask(bits);
-    value &= mask;
-    if (bits < 64 && (value & (UINT64_C(1) << (bits - 1))))
-        value |= ~mask;
-    return (int64_t)value;
-}
-
-/* The least and greatest values of `bits` bits, signed or not (unsigned
- * 64-bit: the greatest is UINT64_MAX's bits). */
-static inline void anvil_opt_int_limits(unsigned bits, bool is_unsigned, int64_t *min, int64_t *max)
-{
-    if (is_unsigned) {
-        *min = 0;
-        *max = (int64_t)anvil_opt_width_mask(bits);
-        return;
-    }
-    *min = bits >= 64 ? INT64_MIN : -(INT64_C(1) << (bits - 1));
-    *max = bits >= 64 ? INT64_MAX : (INT64_C(1) << (bits - 1)) - 1;
-}
-
 /* The high half of the 2*bits-bit product of a and b (their low `bits`,
  * bits <= 64; signed or unsigned): what UMULH/SMULH compute. */
 static inline uint64_t anvil_opt_mul_high(uint64_t a, uint64_t b, unsigned bits, bool is_signed)
 {
-    uint64_t mask = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+    uint64_t mask = anvil_opt_width_mask(bits);
     /* Up to 32 bits the whole product fits: an unsigned one in 64 bits, a
      * signed one (at most 2^62 in magnitude) in int64_t. */
     if (bits <= 32 && !is_signed)
         return (((a & mask) * (b & mask)) >> bits) & mask;
-    if (bits <= 32) {
-        uint64_t sign = UINT64_C(1) << (bits - 1);
-        int64_t x = (int64_t)(((a & mask) ^ sign) - sign);
-        int64_t y = (int64_t)(((b & mask) ^ sign) - sign);
-        return (uint64_t)((x * y) >> bits) & mask;
-    }
+    if (bits <= 32)
+        return (uint64_t)((anvil_opt_sign_extend(a, bits) * anvil_opt_sign_extend(b, bits)) >> bits) & mask;
     uint64_t al = a & 0xffffffffu, ah = a >> 32, bl = b & 0xffffffffu, bh = b >> 32;
     uint64_t low = al * bl, middle1 = ah * bl, middle2 = al * bh;
     uint64_t carry = ((low >> 32) + (middle1 & 0xffffffffu) + (middle2 & 0xffffffffu)) >> 32;
@@ -480,8 +453,7 @@ static inline bool anvil_opt_power_of_two(anvil_value_t *value, int *shift)
         case ANVIL_TYPE_U64: bits = 64; break;
         default: return false;
     }
-    uint64_t mask = bits == 64 ? UINT64_MAX : ((UINT64_C(1) << bits) - 1);
-    return anvil_opt_power_of_two_bits(anvil_const_int_unsigned_value(value) & mask, shift);
+    return anvil_opt_power_of_two_bits(anvil_const_int_unsigned_value(value) & anvil_opt_width_mask(bits), shift);
 }
 
 /* The unsigned integer type `bits` wide (8, 16, 32 or 64), or NULL. */

@@ -666,7 +666,7 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
      * zero-extending move, into any register (no flags, unlike and). */
     int64_t raw = 0;
     bool masked = info->op == ANVIL_MIR_OP_AND && wide && anvil_mir_isel_constant(&gas->isel, rhs, &raw);
-    uint64_t mask = width >= 8 ? (uint64_t)raw : (uint64_t)raw & ((UINT64_C(1) << (8 * width)) - 1);
+    uint64_t mask = (uint64_t)raw & anvil_opt_width_mask(8 * (unsigned)width);
     if (masked && (mask == 0xff || mask == 0xffff || (width == 8 && mask == UINT32_MAX)) && (mask != 0xff || !gas->has_byte || gas->has_byte(a_phys))) {
         const char *move = mask == 0xff ? "movzbl" : mask == 0xffff ? "movzwl" : "movl";
         int from = mask == 0xff ? 1 : mask == 0xffff ? 2 : 4;
@@ -783,7 +783,7 @@ static bool integer_compare(x86_gas_t *gas, size_t index, const anvil_mir_vreg_i
     }
     if (x86_gas_known_imm(gas, rhs, &imm)) {
         imm = size == 1 ? (int8_t)imm : size == 2 ? (int16_t)imm : imm;
-        uint64_t mask = size == 8 ? UINT64_MAX : (UINT64_C(1) << (8 * size)) - 1, next = ((uint64_t)imm & mask) + 1;
+        uint64_t mask = anvil_opt_width_mask(8 * (unsigned)size), next = ((uint64_t)imm & mask) + 1;
         if (swap && next == 1) {
             /* x u> 0 is x != 0, x u<= 0 x == 0. */
             *op = *op == ANVIL_MIR_OP_CMP_UGT ? ANVIL_MIR_OP_CMP_NE : ANVIL_MIR_OP_CMP_EQ;

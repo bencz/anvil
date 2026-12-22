@@ -13,7 +13,7 @@
 
 /* Where an access lands, as the function's callers see it. */
 typedef enum {
-    MEMORY_OWN,       /* the function's own stack: gone when it returns */
+    MEMORY_OWN,       /* the function's own stack and variable arguments: gone when it returns */
     MEMORY_ARGUMENT,  /* based on a pointer parameter */
     MEMORY_READ_ONLY, /* memory nothing writes */
     MEMORY_OTHER,
@@ -22,7 +22,9 @@ typedef enum {
 static memory_kind_t memory_kind(const anvil_value_t *pointer)
 {
     const anvil_value_t *root = anvil_memory_root(pointer);
-    if (root->kind == ANVIL_VAL_INSTR && root->data.instr->op == ANVIL_OP_ALLOCA)
+    /* The variable arguments and their cursor are the call's copies, which
+     * no caller's IR addresses. */
+    if (root->kind == ANVIL_VAL_INSTR && (root->data.instr->op == ANVIL_OP_ALLOCA || root->data.instr->op == ANVIL_OP_VA_START))
         return MEMORY_OWN;
     if (root->kind == ANVIL_VAL_PARAM)
         return MEMORY_ARGUMENT;
@@ -127,6 +129,6 @@ bool anvil_opt_infer_call_effects(anvil_func_t *func)
         pointers |= func->params[param]->type->kind == ANVIL_TYPE_PTR;
     if (pointers)
         effects |= ANVIL_EFFECT_CAPTURE_POINTERS;
-    func->effects_ruled_out = ANVIL_EFFECT_ALL & ~effects;
+    func->effects_ruled_out = ANVIL_CALL_EFFECTS_ALL & ~effects;
     return true;
 }

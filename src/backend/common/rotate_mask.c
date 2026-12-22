@@ -1,22 +1,18 @@
 #include "rotate_mask.h"
-
-static uint64_t low_bits(unsigned bits)
-{
-    return bits >= 64 ? ~UINT64_C(0) : (UINT64_C(1) << bits) - 1;
-}
+#include "anvil/anvil_internal.h"
 
 static uint64_t rotate_left(uint64_t value, unsigned amount, unsigned width)
 {
-    value &= low_bits(width);
+    value &= anvil_opt_width_mask(width);
     amount %= width;
-    return amount ? ((value << amount) | (value >> (width - amount))) & low_bits(width) : value;
+    return amount ? ((value << amount) | (value >> (width - amount))) & anvil_opt_width_mask(width) : value;
 }
 
 bool anvil_rotate_mask_of(anvil_mir_opcode_t op, int64_t imm, unsigned bits, unsigned width, anvil_rotate_mask_t *out)
 {
     if ((bits != 32 && bits != 64) || (width != 32 && width != 64) || bits > width)
         return false;
-    uint64_t operand = low_bits(bits);
+    uint64_t operand = anvil_opt_width_mask(bits);
     out->width = width;
     switch (op) {
     case ANVIL_MIR_OP_MUL: {
@@ -35,13 +31,13 @@ bool anvil_rotate_mask_of(anvil_mir_opcode_t op, int64_t imm, unsigned bits, uns
         /* The bits rotated in at the bottom are masked off; with bits <
          * width the register's upper bits rotate in there too. */
         out->rotate = (unsigned)imm;
-        out->mask = operand & ~low_bits((unsigned)imm);
+        out->mask = operand & ~anvil_opt_width_mask((unsigned)imm);
         return true;
     case ANVIL_MIR_OP_SHR:
         if (imm < 0 || (uint64_t)imm >= bits)
             return false;
         out->rotate = (width - (unsigned)imm) % width;
-        out->mask = low_bits(bits - (unsigned)imm);
+        out->mask = anvil_opt_width_mask(bits - (unsigned)imm);
         return true;
     case ANVIL_MIR_OP_AND:
         out->rotate = 0;
@@ -64,7 +60,7 @@ anvil_rotate_mask_t anvil_rotate_mask_then(const anvil_rotate_mask_t *first, con
 
 bool anvil_rotate_mask_run(const anvil_rotate_mask_t *rm, unsigned *begin, unsigned *end)
 {
-    uint64_t mask = rm->mask & low_bits(rm->width);
+    uint64_t mask = rm->mask & anvil_opt_width_mask(rm->width);
     if (!mask)
         return false;
     unsigned low = 0, high = rm->width - 1;
@@ -73,7 +69,7 @@ bool anvil_rotate_mask_run(const anvil_rotate_mask_t *rm, unsigned *begin, unsig
     while (!((mask >> high) & 1))
         high--;
     /* One run: every bit from the lowest set one to the highest is set. */
-    if (mask != (low_bits(high + 1) & ~low_bits(low)))
+    if (mask != (anvil_opt_width_mask(high + 1) & ~anvil_opt_width_mask(low)))
         return false;
     *begin = rm->width - 1 - high;
     *end = rm->width - 1 - low;

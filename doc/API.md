@@ -832,22 +832,34 @@ every effect).
 |-----|--------------|
 | `ANVIL_EFFECT_READ_MEMORY` | read memory |
 | `ANVIL_EFFECT_WRITE_MEMORY` | write memory |
-| `ANVIL_EFFECT_OTHER_MEMORY` | read or write memory not based on its pointer arguments |
 | `ANVIL_EFFECT_CAPTURE_POINTERS` | keep a pointer argument beyond the call |
 | `ANVIL_EFFECT_MAY_TRAP` | trap, or do what is undefined for some operands (a faulting access, a division by zero, a shift by the width) |
 | `ANVIL_EFFECT_MAY_UNWIND` | unwind |
 | `ANVIL_EFFECT_MAY_NOT_RETURN` | not return: a nonlocal transfer, an exit, nontermination |
 | `ANVIL_EFFECT_OBSERVABLE` | do what others observe (a volatile or atomic access) |
 
-Without `OTHER_MEMORY`, the memory a call reads or writes is based on its
-pointer arguments (any offset from one), as `strlen` reads its string: a
-routine that reads or writes globals, `errno` or tables of its own keeps the
-bit.
+`READ_MEMORY` and `WRITE_MEMORY` cover any memory unless
+`anvil_func_set_argument_memory_only` narrows them.
 Memory nothing writes (a read-only global) and the function's own stack
-frame never count. A defined function needs no mask: from O2 on, while the
+frame (its variable arguments included) never count. A defined function needs no mask: from O2 on, while the
 pass manager runs the module, the optimizer rules out the effects its body
 cannot have ([OPTIMIZATION.md](OPTIMIZATION.md), "Call Effects"), and a call
 assumes both.
+
+### anvil_func_set_argument_memory_only / anvil_func_get_argument_memory_only
+
+```c
+anvil_error_t anvil_func_set_argument_memory_only(anvil_func_t *func, bool only);
+bool anvil_func_get_argument_memory_only(const anvil_func_t *func);
+```
+
+Asserts (off by default) that every memory access of `func` and its callees
+is based on its pointer arguments (any offset from one), as `strlen` reads
+its string: the reads and writes its effects allow then reach only the
+objects its arguments point into, and a call of it passes a store or load
+elsewhere. A routine that reads or writes globals, `errno` or tables of its
+own must not set it. Returns `ANVIL_ERR_INVALID_ARG` for a function not in
+a module.
 
 ## Block API
 

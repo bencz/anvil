@@ -66,7 +66,7 @@ anvil_type_t *anvil_abi_homogeneous_float(anvil_type_t *type, size_t *count)
     if (!anvil_abi_visit_leaves(type, 0, homogeneous_leaf, &state) || !state.base || type->size % state.base->size != 0)
         return NULL;
     size_t slots = type->size / state.base->size;
-    if (slots > HOMOGENEOUS_MAX_SLOTS || state.covered != (slots == HOMOGENEOUS_MAX_SLOTS ? UINT64_MAX : ((uint64_t)1 << slots) - 1))
+    if (slots > HOMOGENEOUS_MAX_SLOTS || state.covered != anvil_opt_width_mask((unsigned)slots))
         return NULL;
     if (count)
         *count = slots;

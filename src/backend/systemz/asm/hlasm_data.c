@@ -4,9 +4,7 @@ static void systemz_emit_data_int(anvil_strbuf_t *out, size_t size, int64_t valu
 {
     if (size != 1 && size != 2 && size != 4 && size != 8)
         return;
-    uint64_t bits = (uint64_t)value;
-    if (size < 8)
-        bits &= (UINT64_C(1) << (size * 8)) - 1;
+    uint64_t bits = (uint64_t)value & anvil_opt_width_mask((unsigned)size * 8);
     anvil_strbuf_appendf(out, "DC    X'%0*llX'\n", (int)(size * 2), (unsigned long long)bits);
 }
 

@@ -639,8 +639,10 @@ Calls a function.
 
 What the call may do is its callee's effects (`anvil_func_set_effects`,
 doc/API.md): every effect for an indirect call or a declaration without a
-mask; for a defined function, also what the module's optimization ruled out
-of its body.
+mask; the memory it reads or writes is any memory unless the callee touches
+only memory based on its pointer arguments
+(`anvil_func_set_argument_memory_only`); for a defined function, also what
+the module's optimization ruled out of its body.
 
 #### ret
 

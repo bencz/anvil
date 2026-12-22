@@ -295,9 +295,9 @@ static bool fits_lanes(const lv_plan *plan, anvil_op_t extend, int64_t value)
     unsigned bits = (unsigned)plan->element->size * 8;
     if (bits >= 64)
         return true;
-    if (extend == ANVIL_OP_ZEXT)
-        return value >= 0 && (uint64_t)value < (UINT64_C(1) << bits);
-    return value >= -(INT64_C(1) << (bits - 1)) && value < (INT64_C(1) << (bits - 1));
+    int64_t min, max;
+    anvil_opt_int_limits(bits, extend == ANVIL_OP_ZEXT, &min, &max);
+    return value >= min && value <= max;
 }
 
 /* A comparison of lanes widened the same way (C compares promoted narrow

@@ -1231,9 +1231,9 @@ static bool reloc_addend_fits_target(const anvil_ctx_t *ctx, int64_t addend)
     const anvil_arch_info_t *info = ctx ? anvil_arch_get_info(ctx->arch) : NULL;
     unsigned bits = info ? (unsigned)info->addr_bits : 0;
     if (bits == 0 || bits > 64) return false;
-    if (bits == 64) return true;
-    int64_t limit = INT64_C(1) << (bits - 1);
-    return addend >= -limit && addend < limit;
+    int64_t min, max;
+    anvil_opt_int_limits(bits, false, &min, &max);
+    return addend >= min && addend <= max;
 }
 
 anvil_value_t *anvil_const_gep(anvil_value_t *base,

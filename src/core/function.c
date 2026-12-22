@@ -38,6 +38,25 @@ anvil_error_t anvil_func_set_effects(anvil_func_t *func, unsigned effects)
     return ANVIL_OK;
 }
 
+anvil_error_t anvil_func_set_argument_memory_only(anvil_func_t *func, bool only)
+{
+    if (!func || !func->parent)
+    {
+        if (func && func->owner_ctx)
+            anvil_set_error(func->owner_ctx, ANVIL_ERR_INVALID_ARG, "Invalid function");
+
+        return ANVIL_ERR_INVALID_ARG;
+    }
+
+    func->argument_memory_only = only;
+    return ANVIL_OK;
+}
+
+bool anvil_func_get_argument_memory_only(const anvil_func_t *func)
+{
+    return func && func->argument_memory_only;
+}
+
 anvil_func_t *anvil_instr_direct_callee(const anvil_instr_t *instr)
 {
     if (!instr || instr->op != ANVIL_OP_CALL || !instr->num_operands)
@@ -54,8 +73,11 @@ unsigned anvil_instr_call_effects(const anvil_instr_t *instr)
 {
     const anvil_func_t *callee = anvil_instr_direct_callee(instr);
     if (!callee)
-        return ANVIL_EFFECT_ALL;
-    unsigned effects = anvil_func_get_effects(callee) & ~callee->effects_ruled_out;
+        return ANVIL_CALL_EFFECTS_ALL;
+    unsigned contract = anvil_func_get_effects(callee);
+    if ((contract & (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY)) && !callee->argument_memory_only)
+        contract |= ANVIL_EFFECT_OTHER_MEMORY;
+    unsigned effects = contract & ~callee->effects_ruled_out;
     /* The call itself may copy a by-value argument, whatever the callee
      * reads of it. */
     for (size_t operand = 1; operand < instr->num_operands; operand++) {

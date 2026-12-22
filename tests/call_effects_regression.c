@@ -42,11 +42,16 @@ static anvil_value_t *address_of(anvil_ctx_t *ctx, anvil_type_t *type, anvil_val
     return anvil_build_gep(ctx, type, global, zero, 1, "address");
 }
 
-static anvil_value_t *call(anvil_ctx_t *ctx, anvil_func_t *callee, anvil_value_t **args, size_t count)
+static anvil_value_t *call_value(anvil_ctx_t *ctx, anvil_value_t *callee, anvil_value_t **args, size_t count)
 {
     anvil_value_t *result = NULL;
-    check(anvil_build_call_checked(ctx, anvil_func_get_value(callee), args, count, "call", &result), "build call");
+    check(anvil_build_call_checked(ctx, callee, args, count, "call", &result), "build call");
     return result;
+}
+
+static anvil_value_t *call(anvil_ctx_t *ctx, anvil_func_t *callee, anvil_value_t **args, size_t count)
+{
+    return call_value(ctx, anvil_func_get_value(callee), args, count);
 }
 
 /* The shapes of the callee `g`, with the effects its body has. */
@@ -68,6 +73,9 @@ typedef enum {
     SHAPE_READ_ONLY,     /* passes a read-only table to a callee reading through it */
     SHAPE_FORWARD,       /* g(p) passes p to a callee writing through it */
     SHAPE_PREEMPTIBLE,   /* SHAPE_PURE's body, external in position-independent code */
+    SHAPE_GLOBAL_ARGUMENT, /* passes a global's address to callees writing and reading through it */
+    SHAPE_VARIADIC,      /* g(a, ...) reads through the pointer it takes from its list */
+    SHAPE_INDIRECT,      /* calls through a function pointer */
     SHAPE_COUNT
 } shape_t;
 
@@ -87,11 +95,18 @@ static unsigned expected_effects(shape_t shape)
         return ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OTHER_MEMORY | ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_OBSERVABLE;
     case SHAPE_READ_ONLY: return ANVIL_EFFECT_MAY_TRAP;
     case SHAPE_FORWARD: return ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_CAPTURE_POINTERS;
+    case SHAPE_GLOBAL_ARGUMENT:
+        return ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OTHER_MEMORY | ANVIL_EFFECT_MAY_TRAP;
+    /* A pointer in the list is captured; the cursor's own updates are not
+     * the callers' memory. */
+    case SHAPE_VARIADIC:
+        return ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_OTHER_MEMORY | ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_CAPTURE_POINTERS;
     /* Without pointer parameters g has nothing to capture. */
     case SHAPE_RECURSIVE:
     case SHAPE_CYCLE:
-    case SHAPE_UNKNOWN_CALL: return ANVIL_EFFECT_ALL & ~(unsigned)ANVIL_EFFECT_CAPTURE_POINTERS;
-    default: return ANVIL_EFFECT_ALL;
+    case SHAPE_INDIRECT:
+    case SHAPE_UNKNOWN_CALL: return ANVIL_CALL_EFFECTS_ALL & ~(unsigned)ANVIL_EFFECT_CAPTURE_POINTERS;
+    default: return ANVIL_CALL_EFFECTS_ALL;
     }
 }
 
@@ -108,12 +123,13 @@ static anvil_func_t *build_callee(anvil_ctx_t *ctx, anvil_module_t *module, shap
     anvil_type_t *params[] = { i32, i32 };
     anvil_type_t *argument_params[] = { pointer };
     anvil_type_t *type = writes_argument(shape) ? anvil_type_func(ctx, anvil_type_void(ctx), argument_params, 1, false)
-                                                : anvil_type_func(ctx, i32, params, 2, false);
+                         : shape == SHAPE_VARIADIC ? anvil_type_func(ctx, i32, params, 1, true)
+                                                   : anvil_type_func(ctx, i32, params, 2, false);
     anvil_linkage_t linkage = shape == SHAPE_WEAK ? ANVIL_LINK_WEAK : shape == SHAPE_PREEMPTIBLE ? ANVIL_LINK_EXTERNAL : ANVIL_LINK_INTERNAL;
     anvil_func_t *g = anvil_func_create(module, "g", type, linkage);
     anvil_block_t *entry = anvil_func_get_entry(g);
     anvil_set_insert_point(ctx, entry);
-    anvil_value_t *a = anvil_func_get_param(g, 0), *b = writes_argument(shape) ? NULL : anvil_func_get_param(g, 1);
+    anvil_value_t *a = anvil_func_get_param(g, 0), *b = writes_argument(shape) || shape == SHAPE_VARIADIC ? NULL : anvil_func_get_param(g, 1);
     switch (shape) {
     case SHAPE_PURE:
     case SHAPE_WEAK:
@@ -187,6 +203,7 @@ static anvil_func_t *build_callee(anvil_ctx_t *ctx, anvil_module_t *module, shap
     case SHAPE_OWN_BUFFER: {
         anvil_func_t *fill = anvil_func_declare(module, "fill", anvil_type_func(ctx, anvil_type_void(ctx), argument_params, 1, false));
         anvil_func_set_effects(fill, ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP);
+        anvil_func_set_argument_memory_only(fill, true);
         anvil_type_t *buffer_type = anvil_type_array(ctx, i32, 4);
         anvil_value_t *buffer = anvil_build_alloca(ctx, buffer_type, "buffer");
         anvil_value_t *indices[] = { anvil_const_i32(ctx, 0), anvil_const_i32(ctx, 0) };
@@ -219,6 +236,7 @@ static anvil_func_t *build_callee(anvil_ctx_t *ctx, anvil_module_t *module, shap
     case SHAPE_READ_ONLY: {
         anvil_func_t *lookup = anvil_func_declare(module, "lookup", anvil_type_func(ctx, i32, argument_params, 1, false));
         anvil_func_set_effects(lookup, ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP);
+        anvil_func_set_argument_memory_only(lookup, true);
         anvil_value_t *table = anvil_module_add_global(module, "table", i32, ANVIL_LINK_INTERNAL);
         anvil_global_set_initializer(table, anvil_const_i32(ctx, 11));
         anvil_global_set_constant(table, true);
@@ -229,9 +247,38 @@ static anvil_func_t *build_callee(anvil_ctx_t *ctx, anvil_module_t *module, shap
     case SHAPE_FORWARD: {
         anvil_func_t *fill = anvil_func_declare(module, "fill", anvil_type_func(ctx, anvil_type_void(ctx), argument_params, 1, false));
         anvil_func_set_effects(fill, ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_MAY_TRAP);
+        anvil_func_set_argument_memory_only(fill, true);
         anvil_value_t *args[] = { a };
         call(ctx, fill, args, 1);
         anvil_build_ret_void(ctx);
+        break;
+    }
+    case SHAPE_GLOBAL_ARGUMENT: {
+        anvil_func_t *fill = anvil_func_declare(module, "fill", anvil_type_func(ctx, anvil_type_void(ctx), argument_params, 1, false));
+        anvil_func_t *lookup = anvil_func_declare(module, "lookup", anvil_type_func(ctx, i32, argument_params, 1, false));
+        anvil_func_set_effects(fill, ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_MAY_TRAP);
+        anvil_func_set_argument_memory_only(fill, true);
+        anvil_func_set_effects(lookup, ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP);
+        anvil_func_set_argument_memory_only(lookup, true);
+        anvil_value_t *args[] = { address_of(ctx, i32, counter) };
+        call(ctx, fill, args, 1);
+        anvil_build_ret(ctx, anvil_build_add(ctx, call(ctx, lookup, args, 1), a, "result"));
+        break;
+    }
+    case SHAPE_VARIADIC: {
+        anvil_type_t *cursor_type = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+        anvil_value_t *cursor = anvil_build_alloca(ctx, cursor_type, "cursor");
+        anvil_build_store(ctx, anvil_build_va_start(ctx, "list"), cursor);
+        anvil_value_t *element = anvil_build_va_arg(ctx, cursor, pointer, "element");
+        anvil_value_t *target = anvil_build_load(ctx, pointer, element, "target");
+        anvil_build_ret(ctx, anvil_build_add(ctx, anvil_build_load(ctx, i32, target, "value"), a, "result"));
+        break;
+    }
+    case SHAPE_INDIRECT: {
+        anvil_type_t *handler_type = anvil_type_ptr(ctx, anvil_type_func(ctx, i32, params, 2, false));
+        anvil_value_t *handler = anvil_module_add_global(module, "handler", handler_type, ANVIL_LINK_EXTERNAL);
+        anvil_value_t *args[] = { a, b };
+        anvil_build_ret(ctx, call_value(ctx, anvil_build_load(ctx, handler_type, handler, "target"), args, 2));
         break;
     }
     default:
@@ -246,6 +293,7 @@ typedef enum {
     USE_UNUSED,         /* g(a, b); return a */
     USE_LOOP,           /* for (i < n) s += g(a, b): the call is invariant */
     USE_STORE_BETWEEN,  /* g(a, b) + (counter = 5, g(a, b)) */
+    USE_BY_ADDRESS,     /* USE_TWICE through g's constant address */
     USE_COUNT
 } use_t;
 
@@ -289,16 +337,21 @@ static bool run_inference_case(anvil_arch_t arch, shape_t shape, use_t use, size
         args[0] = address_of(ctx, i32, other);
         count = 1;
     }
+    if (shape == SHAPE_VARIADIC)
+        args[1] = address_of(ctx, i32, counter);
+    /* A call through g's constant address names g as directly. */
+    anvil_value_t *callee = use == USE_BY_ADDRESS ? anvil_const_symbol_addr(anvil_func_get_value(g)) : anvil_func_get_value(g);
     /* A callee writing through its argument returns nothing: f reads the
      * cell it wrote instead. */
     anvil_value_t *first, *second = NULL;
     switch (use) {
     case USE_TWICE:
     case USE_STORE_BETWEEN:
-        first = call(ctx, g, args, count);
+    case USE_BY_ADDRESS:
+        first = call_value(ctx, callee, args, count);
         if (use == USE_STORE_BETWEEN)
             anvil_build_store(ctx, anvil_const_i32(ctx, 5), counter);
-        second = call(ctx, g, args, count);
+        second = call_value(ctx, callee, args, count);
         if (writes_argument(shape))
             anvil_build_ret(ctx, anvil_build_load(ctx, i32, other, "cell"));
         else
@@ -359,6 +412,7 @@ static bool run_inference_case(anvil_arch_t arch, shape_t shape, use_t use, size
         valid &= observed.seen && observed.effects == effects;
         switch (use) {
         case USE_TWICE:
+        case USE_BY_ADDRESS:
             valid &= calls == (repeatable ? 1u : 2u);
             break;
         case USE_STORE_BETWEEN:
@@ -404,9 +458,16 @@ static void test_inference(anvil_arch_t arch, bool sweep)
         }
 }
 
-/* Passes alone, the callee a declaration with an explicit contract:
- * `writer(p)` writes, `reader(p)` reads, through p only unless the contract
- * keeps OTHER_MEMORY. */
+/* Passes alone, the callee a declaration with an explicit contract: its
+ * effects, through p only with ARGUMENTS_ONLY. */
+#define ARGUMENTS_ONLY (1u << 16)
+
+/* Whether a case's callee may touch memory its argument does not reach. */
+static bool touches_other_memory(unsigned effects)
+{
+    return (effects & (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY)) && !(effects & ARGUMENTS_ONLY);
+}
+
 typedef struct {
     anvil_ctx_t *ctx;
     anvil_module_t *module;
@@ -425,7 +486,8 @@ static void pass_case_begin(pass_case_t *test, unsigned effects, bool returns)
     test->g2 = anvil_module_add_global(test->module, "g2", test->i32, ANVIL_LINK_INTERNAL);
     anvil_type_t *params[] = { anvil_type_ptr(test->ctx, test->i32) };
     test->callee = anvil_func_declare(test->module, "callee", anvil_type_func(test->ctx, returns ? test->i32 : anvil_type_void(test->ctx), params, 1, false));
-    anvil_func_set_effects(test->callee, effects);
+    anvil_func_set_effects(test->callee, effects & ~ARGUMENTS_ONLY);
+    anvil_func_set_argument_memory_only(test->callee, (effects & ARGUMENTS_ONLY) != 0);
     anvil_type_t *func_params[] = { test->i32 };
     test->func = anvil_func_create(test->module, "f", anvil_type_func(test->ctx, test->i32, func_params, 1, false), ANVIL_LINK_EXTERNAL);
     anvil_set_insert_point(test->ctx, anvil_func_get_entry(test->func));
@@ -444,11 +506,11 @@ static void pass_case_end(pass_case_t *test, const char *message)
 static void test_load_forwarding(void)
 {
     static const struct { unsigned effects; bool same; bool forwarded; } cases[] = {
-        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_MAY_TRAP, false, true },
-        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_MAY_TRAP, true, false },
-        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OTHER_MEMORY, false, false },
-        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_OTHER_MEMORY | ANVIL_EFFECT_MAY_TRAP, true, true },
-        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OBSERVABLE, false, false },
+        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_MAY_TRAP | ARGUMENTS_ONLY, false, true },
+        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_MAY_TRAP | ARGUMENTS_ONLY, true, false },
+        { ANVIL_EFFECT_WRITE_MEMORY, false, false },
+        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP, true, true },
+        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OBSERVABLE | ARGUMENTS_ONLY, false, false },
     };
     for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
         pass_case_t test;
@@ -464,14 +526,15 @@ static void test_load_forwarding(void)
 }
 
 /* g1 = 1; callee(&target); g1 = 2: the first store dies unless the callee
- * may read g1 or control may leave through it. */
+ * may read g1 or control may leave through it.  READ_MEMORY alone means
+ * any memory, g1 included. */
 static void test_dead_store(void)
 {
     static const struct { unsigned effects; bool same; bool dead; } cases[] = {
-        { ANVIL_EFFECT_READ_MEMORY, false, true },
-        { ANVIL_EFFECT_READ_MEMORY, true, false },
-        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_OTHER_MEMORY, false, false },
-        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP, false, false },
+        { ANVIL_EFFECT_READ_MEMORY | ARGUMENTS_ONLY, false, true },
+        { ANVIL_EFFECT_READ_MEMORY | ARGUMENTS_ONLY, true, false },
+        { ANVIL_EFFECT_READ_MEMORY, false, false },
+        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP | ARGUMENTS_ONLY, false, false },
         { ANVIL_EFFECT_MAY_NOT_RETURN, false, false },
         { 0, true, true },
     };
@@ -495,10 +558,10 @@ static void test_dead_store(void)
 static void test_call_cse(void)
 {
     static const struct { unsigned effects; int store; size_t calls; } cases[] = {
-        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP, 0, 1 },
-        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP, 1, 1 },
-        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_OTHER_MEMORY | ANVIL_EFFECT_MAY_TRAP, 1, 2 },
-        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP, 2, 2 },
+        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP | ARGUMENTS_ONLY, 0, 1 },
+        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP | ARGUMENTS_ONLY, 1, 1 },
+        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP, 1, 2 },
+        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP | ARGUMENTS_ONLY, 2, 2 },
         { ANVIL_EFFECT_MAY_TRAP, 2, 1 },
         { ANVIL_EFFECT_WRITE_MEMORY, 0, 2 },
         { ANVIL_EFFECT_OBSERVABLE, 0, 2 },
@@ -524,7 +587,7 @@ static void test_call_gvn(void)
 {
     for (int reads = 0; reads < 2; reads++) {
         pass_case_t test;
-        pass_case_begin(&test, reads ? ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_OTHER_MEMORY : ANVIL_EFFECT_MAY_TRAP, true);
+        pass_case_begin(&test, reads ? ANVIL_EFFECT_READ_MEMORY : ANVIL_EFFECT_MAY_TRAP, true);
         anvil_block_t *next = anvil_block_create(test.func, "next");
         anvil_value_t *args[] = { address_of(test.ctx, test.i32, test.g2) };
         anvil_value_t *x = call(test.ctx, test.callee, args, 1);
@@ -546,9 +609,9 @@ static void test_loop_motion(void)
 {
     static const struct { unsigned effects; bool store; bool hoisted; } cases[] = {
         { 0, true, true },
-        { ANVIL_EFFECT_READ_MEMORY, true, true },
-        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_OTHER_MEMORY, true, false },
-        { ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_OTHER_MEMORY, false, true },
+        { ANVIL_EFFECT_READ_MEMORY | ARGUMENTS_ONLY, true, true },
+        { ANVIL_EFFECT_READ_MEMORY, true, false },
+        { ANVIL_EFFECT_READ_MEMORY, false, true },
         { ANVIL_EFFECT_MAY_TRAP, false, false },
         { ANVIL_EFFECT_MAY_NOT_RETURN, false, false },
         { ANVIL_EFFECT_WRITE_MEMORY, false, false },
@@ -593,7 +656,7 @@ static void test_loop_motion(void)
             check(anvil_pass_licm(test.func) != ANVIL_PASS_RUN_ERROR, "LICM runs");
             /* The store to total also keeps in the loop a call that may
              * read it. */
-            bool hoisted = cases[index].hoisted && !(promote && (effects & ANVIL_EFFECT_OTHER_MEMORY));
+            bool hoisted = cases[index].hoisted && !(promote && touches_other_memory(effects));
             check((calls_in_loop(header, body) == 0) == hoisted, "LICM hoists a call only when it need not run in the loop");
             if (promote) {
                 /* total stays in memory where control may leave through
@@ -602,7 +665,7 @@ static void test_loop_motion(void)
                 for (anvil_instr_t *instr = body->first; instr; instr = instr->next)
                     inside += (instr->op == ANVIL_OP_LOAD && instr->operands[0] == total) || (instr->op == ANVIL_OP_STORE && instr->operands[1] == total);
                 bool blocked = (effects & (ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_MAY_UNWIND | ANVIL_EFFECT_MAY_NOT_RETURN | ANVIL_EFFECT_OBSERVABLE)) ||
-                               ((effects & ANVIL_EFFECT_OTHER_MEMORY) && (effects & (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY)));
+                               touches_other_memory(effects);
                 check((inside == 0) == !blocked, "LICM promotes a cell the loop's calls cannot touch");
             }
             pass_case_end(&test, "call motion leaves valid IR");
@@ -617,10 +680,10 @@ static void test_loop_motion(void)
 static void test_header_call_motion(void)
 {
     static const struct { unsigned effects; bool store_before; bool hoisted; } cases[] = {
-        { ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_READ_MEMORY, false, true },
+        { ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_READ_MEMORY | ARGUMENTS_ONLY, false, true },
         { ANVIL_EFFECT_MAY_NOT_RETURN | ANVIL_EFFECT_MAY_UNWIND, false, true },
         { ANVIL_EFFECT_MAY_TRAP, true, false },
-        { ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_OTHER_MEMORY, true, false },
+        { ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_READ_MEMORY, true, false },
         { ANVIL_EFFECT_OBSERVABLE, false, false },
         { ANVIL_EFFECT_WRITE_MEMORY, false, false },
     };
@@ -663,9 +726,9 @@ static void test_header_call_motion(void)
 static void test_slp_across_call(void)
 {
     static const struct { unsigned effects; bool local; size_t stores; } cases[] = {
-        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_READ_MEMORY, false, 1 },
-        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_READ_MEMORY, true, 4 },
-        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OTHER_MEMORY, false, 4 },
+        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_READ_MEMORY | ARGUMENTS_ONLY, false, 1 },
+        { ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_READ_MEMORY | ARGUMENTS_ONLY, true, 4 },
+        { ANVIL_EFFECT_WRITE_MEMORY, false, 4 },
         { ANVIL_EFFECT_MAY_TRAP, false, 4 },
     };
     for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
@@ -720,6 +783,75 @@ static void test_by_value_copy(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* The argument-only assertion is a separate opt-in: the effect masks keep
+ * their meaning (READ_MEMORY, WRITE_MEMORY: any memory). */
+static void test_contract_api(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "contract");
+    anvil_func_t *callee = anvil_func_declare(module, "callee", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+    check(ANVIL_EFFECT_ALL == 0x7F, "ANVIL_EFFECT_ALL keeps its value");
+    check(anvil_func_get_effects(callee) == ANVIL_EFFECT_ALL && !anvil_func_get_argument_memory_only(callee), "a declaration has every effect");
+    check(anvil_func_set_effects(callee, ANVIL_EFFECT_ALL + 1) == ANVIL_ERR_INVALID_ARG, "a mask beyond ANVIL_EFFECT_ALL is refused");
+    check(anvil_func_set_argument_memory_only(callee, true) == ANVIL_OK && anvil_func_get_argument_memory_only(callee), "argument memory only");
+    check(anvil_func_set_argument_memory_only(NULL, true) == ANVIL_ERR_INVALID_ARG && !anvil_func_get_argument_memory_only(NULL),
+          "no function, no assertion");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+static size_t added_functions;
+
+/* Adds functions to the module the first time it runs, more than the
+ * module had: the run goes on over the functions it ordered. */
+static anvil_pass_result_t add_functions(anvil_func_t *func)
+{
+    anvil_module_t *module = func->parent;
+    anvil_ctx_t *ctx = module->ctx;
+    for (; added_functions < 8; added_functions++) {
+        char name[32];
+        snprintf(name, sizeof(name), "added%zu", added_functions);
+        anvil_func_t *added = anvil_func_create(module, name, anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false), ANVIL_LINK_EXTERNAL);
+        if (!added)
+            return ANVIL_PASS_RUN_ERROR;
+        anvil_set_insert_point(ctx, anvil_func_get_entry(added));
+        anvil_build_ret_void(ctx);
+    }
+    return ANVIL_PASS_RUN_UNCHANGED;
+}
+
+static void test_custom_pass_adds_functions(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "custom");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = { i32 };
+    anvil_type_t *type = anvil_type_func(ctx, i32, params, 1, false);
+    anvil_func_t *leaf = anvil_func_create(module, "leaf", type, ANVIL_LINK_INTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(leaf));
+    anvil_build_ret(ctx, anvil_build_mul(ctx, anvil_func_get_param(leaf, 0), anvil_const_i32(ctx, 3), "triple"));
+    anvil_func_t *root = anvil_func_create(module, "root", type, ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(root));
+    anvil_value_t *args[] = { anvil_func_get_param(root, 0) };
+    anvil_build_ret(ctx, call(ctx, leaf, args, 1));
+
+    anvil_pass_manager_t *manager = anvil_pass_manager_create(ctx);
+    anvil_pass_manager_set_level(manager, ANVIL_OPT_STANDARD);
+    anvil_pass_manager_disable(manager, ANVIL_PASS_INLINE);
+    anvil_pass_info_t pass = { ANVIL_PASS_CUSTOM, "add_functions", "adds functions to the module", add_functions, ANVIL_OPT_STANDARD };
+    check(anvil_pass_manager_register(manager, &pass) == ANVIL_OK, "register the custom pass");
+    added_functions = 0;
+    check(anvil_pass_manager_run_module(manager, module) != ANVIL_PASS_RUN_ERROR, "a module run survives functions added by a pass");
+    char error[256] = { 0 };
+    check(added_functions == 8 && module->num_funcs == 10, "the pass added its functions");
+    check(anvil_module_verify(module, error, sizeof(error)), "the module stays valid");
+    for (anvil_func_t *func = module->funcs; func; func = func->next)
+        check(func->effects_ruled_out == 0, "the run clears its facts");
+    anvil_pass_manager_destroy(manager);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     static const anvil_arch_t archs[] = {
@@ -736,6 +868,8 @@ int main(void)
     test_header_call_motion();
     test_slp_across_call();
     test_by_value_copy();
+    test_contract_api();
+    test_custom_pass_adds_functions();
     if (failures) {
         fprintf(stderr, "call effects regression: %d failure(s)\n", failures);
         return 1;

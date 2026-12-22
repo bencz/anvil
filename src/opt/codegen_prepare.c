@@ -447,7 +447,7 @@ static bool decompose_multiplies(anvil_func_t *func)
                 type->size > (size_t)arch->word_size || instr->operands[1]->kind != ANVIL_VAL_CONST_INT)
                 continue;
             unsigned bits = (unsigned)type->size * 8;
-            uint64_t mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+            uint64_t mask = anvil_opt_width_mask(bits);
             uint64_t factor = (uint64_t)instr->operands[1]->data.i & mask;
             int shift = 0;
             if (factor < 7 || factor == mask || !anvil_opt_power_of_two_bits(factor + 1, &shift))
@@ -590,16 +590,16 @@ static anvil_instr_t *unshifted_compare(anvil_ctx_t *ctx, const anvil_instr_t *c
     bool logical = shift->op == ANVIL_OP_SHR, is_unsigned = compare->op >= ANVIL_OP_CMP_ULT;
     if (bits == 0 || bits > 64 || amount == 0 || amount >= bits || (is_unsigned && !logical))
         return NULL;
-    uint64_t mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1, sign = UINT64_C(1) << (bits - 1);
+    uint64_t mask = anvil_opt_width_mask(bits), sign = anvil_opt_sign_bit(bits);
     uint64_t raw = anvil_const_int_unsigned_value(compare->operands[1]) & mask;
     /* The shift's results run from low to high; c is read in the
      * compare's order. */
     int64_t low = logical ? 0 : -(int64_t)(sign >> amount), high = (int64_t)((logical ? mask : mask >> 1) >> amount);
-    int64_t c = is_unsigned ? (int64_t)raw : (int64_t)((raw ^ sign) - sign);
+    int64_t c = is_unsigned ? (int64_t)raw : anvil_opt_sign_extend(raw, bits);
     if (is_unsigned ? raw > (uint64_t)high : c < low || c > high)
         return NULL;
     bool upper = compare->op == ANVIL_OP_CMP_LE || compare->op == ANVIL_OP_CMP_GT || compare->op == ANVIL_OP_CMP_ULE || compare->op == ANVIL_OP_CMP_UGT;
-    plan->moved = ((uint64_t)c << amount) + (upper ? (UINT64_C(1) << amount) - 1 : 0);
+    plan->moved = ((uint64_t)c << amount) + (upper ? anvil_opt_width_mask((unsigned)amount) : 0);
     plan->op = logical && !is_unsigned ? (anvil_op_t)(compare->op - ANVIL_OP_CMP_LT + ANVIL_OP_CMP_ULT) : compare->op;
     plan->compared = logical ? anvil_opt_unsigned_of_width(ctx, bits) : type;
     if (!plan->compared || !anvil_ctx_compare_immediate(ctx, logical ? (int64_t)(plan->moved & mask) : (int64_t)plan->moved, bits, logical))

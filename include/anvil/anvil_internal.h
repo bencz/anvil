@@ -15,11 +15,20 @@
 extern "C" {
 #endif
 
-/* The effects a call may have: its direct callee's contract
- * (anvil_func_get_effects) less what the module run ruled out of the
- * callee's body; ANVIL_EFFECT_ALL for an indirect call.  A by-value
- * argument adds the read of its object, which the call may copy, and a trap
- * unless that object is known to be there (anvil_memory_cannot_fault). */
+/* An effect public masks do not carry: the call may read or write memory
+ * not based on its pointer arguments.  A callee's contract that reads or
+ * writes memory has it unless anvil_func_set_argument_memory_only says
+ * otherwise. */
+#define ANVIL_EFFECT_OTHER_MEMORY (1u << 7)
+#define ANVIL_CALL_EFFECTS_ALL (ANVIL_EFFECT_ALL | ANVIL_EFFECT_OTHER_MEMORY)
+_Static_assert((ANVIL_EFFECT_ALL & ANVIL_EFFECT_OTHER_MEMORY) == 0, "the internal effect bit lies outside the public masks");
+
+/* The effects a call may have, OTHER_MEMORY included: its direct callee's
+ * contract (anvil_func_get_effects, anvil_func_get_argument_memory_only)
+ * less what the module run ruled out of the callee's body;
+ * ANVIL_CALL_EFFECTS_ALL for an indirect call.  A by-value argument adds
+ * the read of its object, which the call may copy, and a trap unless that
+ * object is known to be there (anvil_memory_cannot_fault). */
 unsigned anvil_instr_call_effects(const anvil_instr_t *instr);
 /* The function a call names directly (through its constant address too),
  * or NULL for an indirect call or another instruction. */
@@ -319,6 +328,7 @@ struct anvil_func {
     anvil_value_t *value;
     unsigned effects;
     bool effects_explicit;
+    bool argument_memory_only;
     /* While the pass manager runs a module: the effects its body was
      * shown not to have once its own optimization finished
      * (anvil_opt_infer_call_effects); zero otherwise. */
@@ -493,6 +503,50 @@ bool anvil_format_failure(char *error, size_t error_len, const char *fmt, ...) A
 static inline int anvil_align_int(int value, int align)
 {
     return align > 1 ? (value + align - 1) & ~(align - 1) : value;
+}
+
+/* Integers `bits` wide, for every pass and lowering: `bits` counts from 0
+ * (no bits: an empty mask, the value 0, limits 0) and 64 or more means 64. */
+
+/* The low `bits` bits set. */
+static inline uint64_t anvil_opt_width_mask(unsigned bits)
+{
+    return bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+}
+
+/* The sign bit of `bits` bits. */
+static inline uint64_t anvil_opt_sign_bit(unsigned bits)
+{
+    return bits ? UINT64_C(1) << ((bits >= 64 ? 64 : bits) - 1) : 0;
+}
+
+/* The low `bits` bits of `value` read as a signed number. */
+static inline int64_t anvil_opt_sign_extend(uint64_t value, unsigned bits)
+{
+    uint64_t mask = anvil_opt_width_mask(bits);
+    value &= mask;
+    if (value & anvil_opt_sign_bit(bits))
+        value |= ~mask;
+    return (int64_t)value;
+}
+
+/* The low `bits` bits of `value` extended, by their sign or with zeros. */
+static inline int64_t anvil_opt_extend(uint64_t value, unsigned bits, bool is_signed)
+{
+    return is_signed ? anvil_opt_sign_extend(value, bits) : (int64_t)(value & anvil_opt_width_mask(bits));
+}
+
+/* The least and greatest values of `bits` bits, signed or not (unsigned
+ * 64-bit: the greatest is UINT64_MAX's bits). */
+static inline void anvil_opt_int_limits(unsigned bits, bool is_unsigned, int64_t *min, int64_t *max)
+{
+    if (is_unsigned || !bits) {
+        *min = 0;
+        *max = (int64_t)anvil_opt_width_mask(bits);
+        return;
+    }
+    *min = bits >= 64 ? INT64_MIN : -(INT64_C(1) << (bits - 1));
+    *max = bits >= 64 ? INT64_MAX : (INT64_C(1) << (bits - 1)) - 1;
 }
 
 /* Whether f32 and f64 are IEEE 754 under `format` (ANVIL_FP_HFP_IEEE

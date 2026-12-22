@@ -134,8 +134,7 @@ static bool anvil_gnu_emit_integer(anvil_strbuf_t *out, size_t size, uint64_t bi
     default:
         return false;
     }
-    if (size < 8)
-        bits &= (UINT64_C(1) << (size * 8)) - 1;
+    bits &= anvil_opt_width_mask((unsigned)size * 8);
     anvil_strbuf_appendf(out, "\t%s 0x%" PRIx64 "\n", directive, bits);
     return !out->failed;
 }

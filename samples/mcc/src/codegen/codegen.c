@@ -369,11 +369,12 @@ void codegen_add_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_func_t *func)
  * result, then each parameter: v void, i integer, p pointer, d double,
  * f float.  Clearing an effect asserts it of every call; a read an
  * invalid argument can send astray keeps MAY_TRAP, returning a pointer
- * into an argument keeps CAPTURE_POINTERS, and memory not reached through
- * a pointer argument (the locale's tables, errno) OTHER_MEMORY. */
+ * into an argument keeps CAPTURE_POINTERS.  `arguments_only` asserts that
+ * the routine touches no memory but what its pointer arguments point into
+ * (the string routines; the character classes read the locale's tables,
+ * and the routines setting errno write it). */
 #define LIBRARY_READS (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP)
 #define LIBRARY_FINDS (LIBRARY_READS | ANVIL_EFFECT_CAPTURE_POINTERS)
-#define LIBRARY_LOCALE (LIBRARY_READS | ANVIL_EFFECT_OTHER_MEMORY)
 
 static const struct {
     const char *name;
@@ -381,94 +382,94 @@ static const struct {
     unsigned effects;
     bool sets_errno;
     bool returns;
+    bool arguments_only;
 } library_routines[] = {
-    {"abs", "ii", 0, false, true},
-    {"labs", "ii", 0, false, true},
-    {"llabs", "ii", 0, false, true},
-    {"fabs", "dd", 0, false, true},
-    {"fabsf", "ff", 0, false, true},
-    {"floor", "dd", 0, false, true},
-    {"floorf", "ff", 0, false, true},
-    {"ceil", "dd", 0, false, true},
-    {"ceilf", "ff", 0, false, true},
-    {"trunc", "dd", 0, false, true},
-    {"truncf", "ff", 0, false, true},
-    {"round", "dd", 0, false, true},
-    {"roundf", "ff", 0, false, true},
-    {"copysign", "ddd", 0, false, true},
-    {"copysignf", "fff", 0, false, true},
-    {"fmin", "ddd", 0, false, true},
-    {"fminf", "fff", 0, false, true},
-    {"fmax", "ddd", 0, false, true},
-    {"fmaxf", "fff", 0, false, true},
-    {"sqrt", "dd", 0, true, true},
-    {"sqrtf", "ff", 0, true, true},
-    {"cbrt", "dd", 0, true, true},
-    {"hypot", "ddd", 0, true, true},
-    {"exp", "dd", 0, true, true},
-    {"expf", "ff", 0, true, true},
-    {"exp2", "dd", 0, true, true},
-    {"log", "dd", 0, true, true},
-    {"logf", "ff", 0, true, true},
-    {"log2", "dd", 0, true, true},
-    {"log10", "dd", 0, true, true},
-    {"pow", "ddd", 0, true, true},
-    {"powf", "fff", 0, true, true},
-    {"fmod", "ddd", 0, true, true},
-    {"fmodf", "fff", 0, true, true},
-    {"sin", "dd", 0, true, true},
-    {"sinf", "ff", 0, true, true},
-    {"cos", "dd", 0, true, true},
-    {"cosf", "ff", 0, true, true},
-    {"tan", "dd", 0, true, true},
-    {"tanf", "ff", 0, true, true},
-    {"asin", "dd", 0, true, true},
-    {"asinf", "ff", 0, true, true},
-    {"acos", "dd", 0, true, true},
-    {"acosf", "ff", 0, true, true},
-    {"atan", "dd", 0, true, true},
-    {"atanf", "ff", 0, true, true},
-    {"atan2", "ddd", 0, true, true},
-    {"atan2f", "fff", 0, true, true},
-    {"sinh", "dd", 0, true, true},
-    {"cosh", "dd", 0, true, true},
-    {"tanh", "dd", 0, true, true},
+    {"abs", "ii", 0, false, true, false},
+    {"labs", "ii", 0, false, true, false},
+    {"llabs", "ii", 0, false, true, false},
+    {"fabs", "dd", 0, false, true, false},
+    {"fabsf", "ff", 0, false, true, false},
+    {"floor", "dd", 0, false, true, false},
+    {"floorf", "ff", 0, false, true, false},
+    {"ceil", "dd", 0, false, true, false},
+    {"ceilf", "ff", 0, false, true, false},
+    {"trunc", "dd", 0, false, true, false},
+    {"truncf", "ff", 0, false, true, false},
+    {"round", "dd", 0, false, true, false},
+    {"roundf", "ff", 0, false, true, false},
+    {"copysign", "ddd", 0, false, true, false},
+    {"copysignf", "fff", 0, false, true, false},
+    {"fmin", "ddd", 0, false, true, false},
+    {"fminf", "fff", 0, false, true, false},
+    {"fmax", "ddd", 0, false, true, false},
+    {"fmaxf", "fff", 0, false, true, false},
+    {"sqrt", "dd", 0, true, true, false},
+    {"sqrtf", "ff", 0, true, true, false},
+    {"cbrt", "dd", 0, true, true, false},
+    {"hypot", "ddd", 0, true, true, false},
+    {"exp", "dd", 0, true, true, false},
+    {"expf", "ff", 0, true, true, false},
+    {"exp2", "dd", 0, true, true, false},
+    {"log", "dd", 0, true, true, false},
+    {"logf", "ff", 0, true, true, false},
+    {"log2", "dd", 0, true, true, false},
+    {"log10", "dd", 0, true, true, false},
+    {"pow", "ddd", 0, true, true, false},
+    {"powf", "fff", 0, true, true, false},
+    {"fmod", "ddd", 0, true, true, false},
+    {"fmodf", "fff", 0, true, true, false},
+    {"sin", "dd", 0, true, true, false},
+    {"sinf", "ff", 0, true, true, false},
+    {"cos", "dd", 0, true, true, false},
+    {"cosf", "ff", 0, true, true, false},
+    {"tan", "dd", 0, true, true, false},
+    {"tanf", "ff", 0, true, true, false},
+    {"asin", "dd", 0, true, true, false},
+    {"asinf", "ff", 0, true, true, false},
+    {"acos", "dd", 0, true, true, false},
+    {"acosf", "ff", 0, true, true, false},
+    {"atan", "dd", 0, true, true, false},
+    {"atanf", "ff", 0, true, true, false},
+    {"atan2", "ddd", 0, true, true, false},
+    {"atan2f", "fff", 0, true, true, false},
+    {"sinh", "dd", 0, true, true, false},
+    {"cosh", "dd", 0, true, true, false},
+    {"tanh", "dd", 0, true, true, false},
     /* The character classes read the current locale's tables (and index
      * them with the argument). */
-    {"isalnum", "ii", LIBRARY_LOCALE, false, true},
-    {"isalpha", "ii", LIBRARY_LOCALE, false, true},
-    {"iscntrl", "ii", LIBRARY_LOCALE, false, true},
-    {"isdigit", "ii", LIBRARY_LOCALE, false, true},
-    {"isgraph", "ii", LIBRARY_LOCALE, false, true},
-    {"islower", "ii", LIBRARY_LOCALE, false, true},
-    {"isprint", "ii", LIBRARY_LOCALE, false, true},
-    {"ispunct", "ii", LIBRARY_LOCALE, false, true},
-    {"isspace", "ii", LIBRARY_LOCALE, false, true},
-    {"isupper", "ii", LIBRARY_LOCALE, false, true},
-    {"isxdigit", "ii", LIBRARY_LOCALE, false, true},
-    {"tolower", "ii", LIBRARY_LOCALE, false, true},
-    {"toupper", "ii", LIBRARY_LOCALE, false, true},
-    {"strlen", "ip", LIBRARY_READS, false, true},
-    {"strcmp", "ipp", LIBRARY_READS, false, true},
-    {"strncmp", "ippi", LIBRARY_READS, false, true},
-    {"memcmp", "ippi", LIBRARY_READS, false, true},
-    {"strspn", "ipp", LIBRARY_READS, false, true},
-    {"strcspn", "ipp", LIBRARY_READS, false, true},
-    {"strchr", "ppi", LIBRARY_FINDS, false, true},
-    {"strrchr", "ppi", LIBRARY_FINDS, false, true},
-    {"memchr", "ppii", LIBRARY_FINDS, false, true},
-    {"strstr", "ppp", LIBRARY_FINDS, false, true},
-    {"strpbrk", "ppp", LIBRARY_FINDS, false, true},
-    {"abort", "v", ANVIL_EFFECT_ALL, false, false},
-    {"exit", "vi", ANVIL_EFFECT_ALL, false, false},
-    {"_Exit", "vi", ANVIL_EFFECT_ALL, false, false},
-    {"quick_exit", "vi", ANVIL_EFFECT_ALL, false, false},
-    {"longjmp", "vpi", ANVIL_EFFECT_ALL, false, false},
+    {"isalnum", "ii", LIBRARY_READS, false, true, false},
+    {"isalpha", "ii", LIBRARY_READS, false, true, false},
+    {"iscntrl", "ii", LIBRARY_READS, false, true, false},
+    {"isdigit", "ii", LIBRARY_READS, false, true, false},
+    {"isgraph", "ii", LIBRARY_READS, false, true, false},
+    {"islower", "ii", LIBRARY_READS, false, true, false},
+    {"isprint", "ii", LIBRARY_READS, false, true, false},
+    {"ispunct", "ii", LIBRARY_READS, false, true, false},
+    {"isspace", "ii", LIBRARY_READS, false, true, false},
+    {"isupper", "ii", LIBRARY_READS, false, true, false},
+    {"isxdigit", "ii", LIBRARY_READS, false, true, false},
+    {"tolower", "ii", LIBRARY_READS, false, true, false},
+    {"toupper", "ii", LIBRARY_READS, false, true, false},
+    {"strlen", "ip", LIBRARY_READS, false, true, true},
+    {"strcmp", "ipp", LIBRARY_READS, false, true, true},
+    {"strncmp", "ippi", LIBRARY_READS, false, true, true},
+    {"memcmp", "ippi", LIBRARY_READS, false, true, true},
+    {"strspn", "ipp", LIBRARY_READS, false, true, true},
+    {"strcspn", "ipp", LIBRARY_READS, false, true, true},
+    {"strchr", "ppi", LIBRARY_FINDS, false, true, true},
+    {"strrchr", "ppi", LIBRARY_FINDS, false, true, true},
+    {"memchr", "ppii", LIBRARY_FINDS, false, true, true},
+    {"strstr", "ppp", LIBRARY_FINDS, false, true, true},
+    {"strpbrk", "ppp", LIBRARY_FINDS, false, true, true},
+    {"abort", "v", ANVIL_EFFECT_ALL, false, false, false},
+    {"exit", "vi", ANVIL_EFFECT_ALL, false, false, false},
+    {"_Exit", "vi", ANVIL_EFFECT_ALL, false, false, false},
+    {"quick_exit", "vi", ANVIL_EFFECT_ALL, false, false, false},
+    {"longjmp", "vpi", ANVIL_EFFECT_ALL, false, false, false},
 };
 
 #undef LIBRARY_READS
 #undef LIBRARY_FINDS
-#undef LIBRARY_LOCALE
 
 static bool codegen_signature_letter_matches(char letter, mcc_type_t *type)
 {
@@ -552,8 +553,9 @@ anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym)
     {
         unsigned effects = library_routines[routine].effects;
         if (library_routines[routine].sets_errno && !cg->mcc_ctx->options.no_math_errno)
-            effects |= ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OTHER_MEMORY;
+            effects |= ANVIL_EFFECT_WRITE_MEMORY;
         anvil_func_set_effects(func, effects);
+        anvil_func_set_argument_memory_only(func, library_routines[routine].arguments_only);
     }
     codegen_add_func(cg, sym, func);
 

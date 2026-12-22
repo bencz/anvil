@@ -162,6 +162,8 @@ static void expr_table_free(expr_table_t *table)
  * fewer merges, never a wrong one. */
 static void expr_table_forget(expr_table_t *table, const anvil_instr_t *instr)
 {
+    if (!table->size || !anvil_opt_may_change_memory(instr))
+        return;
     for (size_t index = 0; table->size && index < table->cap; index++) {
         expr_entry_t *entry = &table->entries[index];
         if (entry->result && anvil_opt_changes_call_memory(instr, entry->result->data.instr)) {

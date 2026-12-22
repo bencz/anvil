@@ -10,14 +10,9 @@ typedef struct {
     uint64_t one;
 } known_bits_t;
 
-static uint64_t width_mask(unsigned width)
-{
-    return width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - 1;
-}
-
 static known_bits_t constant_bits(uint64_t value, unsigned width)
 {
-    uint64_t mask = width_mask(width);
+    uint64_t mask = anvil_opt_width_mask(width);
     return (known_bits_t){ .zero = ~value & mask, .one = value & mask };
 }
 
@@ -89,7 +84,7 @@ static known_bits_t compare_bits(anvil_op_t op, known_bits_t left, known_bits_t 
     {
         /* Flipping the sign bit maps signed order to unsigned order, including
          * ranges that contain both signs, without host signed overflow. */
-        uint64_t sign = UINT64_C(1) << (width - 1);
+        uint64_t sign = anvil_opt_sign_bit(width);
         left = (known_bits_t){ .zero = (left.zero & ~sign) | (left.one & sign), .one = (left.one & ~sign) | (left.zero & sign) };
         right = (known_bits_t){ .zero = (right.zero & ~sign) | (right.one & sign), .one = (right.one & ~sign) | (right.zero & sign) };
         switch (op)
@@ -111,7 +106,7 @@ static known_bits_t compare_bits(anvil_op_t op, known_bits_t left, known_bits_t 
         }
     }
 
-    uint64_t mask = width_mask(width);
+    uint64_t mask = anvil_opt_width_mask(width);
     uint64_t minimum_left = left.one;
     uint64_t maximum_left = ~left.zero & mask;
     uint64_t minimum_right = right.one;
@@ -220,7 +215,7 @@ static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_
         return unknown;
 
     unsigned width = anvil_type_bit_width(instr->result->type);
-    uint64_t mask = width_mask(width);
+    uint64_t mask = anvil_opt_width_mask(width);
     if (instr->op == ANVIL_OP_PHI || instr->op == ANVIL_OP_SELECT)
     {
         known_bits_t result = { .zero = mask, .one = mask };
@@ -270,8 +265,8 @@ static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_
         case ANVIL_OP_SEXT:
         {
             unsigned source_width = anvil_type_bit_width(instr->operands[0]->type);
-            uint64_t upper = mask & ~width_mask(source_width);
-            uint64_t sign = UINT64_C(1) << (source_width - 1);
+            uint64_t upper = mask & ~anvil_opt_width_mask(source_width);
+            uint64_t sign = anvil_opt_sign_bit(source_width);
             if (instr->op == ANVIL_OP_ZEXT || (left.zero & sign))
                 left.zero |= upper;
             else if (left.one & sign)
@@ -284,20 +279,20 @@ static known_bits_t evaluate_bits(const anvil_def_use_t *uses, const known_bits_
         case ANVIL_OP_SAR:
         {
             unsigned shift_width = anvil_type_bit_width(instr->operands[1]->type);
-            if ((right.zero | right.one) != width_mask(shift_width) || right.one >= width)
+            if ((right.zero | right.one) != anvil_opt_width_mask(shift_width) || right.one >= width)
                 return unknown;
 
             unsigned shift = (unsigned)right.one;
             if (!shift)
                 return left;
             if (instr->op == ANVIL_OP_SHL)
-                return (known_bits_t){ .zero = ((left.zero << shift) | width_mask(shift)) & mask, .one = (left.one << shift) & mask };
+                return (known_bits_t){ .zero = ((left.zero << shift) | anvil_opt_width_mask(shift)) & mask, .one = (left.one << shift) & mask };
 
-            uint64_t upper = mask & ~width_mask(width - shift);
+            uint64_t upper = mask & ~anvil_opt_width_mask(width - shift);
             known_bits_t result = { .zero = left.zero >> shift, .one = left.one >> shift };
-            if (instr->op == ANVIL_OP_SHR || (left.zero & (UINT64_C(1) << (width - 1))))
+            if (instr->op == ANVIL_OP_SHR || (left.zero & anvil_opt_sign_bit(width)))
                 result.zero |= upper;
-            else if (left.one & (UINT64_C(1) << (width - 1)))
+            else if (left.one & anvil_opt_sign_bit(width))
                 result.one |= upper;
 
             return result;
@@ -341,7 +336,7 @@ static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const
     anvil_instr_t *instr = uses->instructions[index];
     unsigned width = anvil_type_bit_width(instr->result->type);
     known_bits_t left = operand_bits(uses, facts, instr->operands[0]);
-    bool sign_zero = width && (left.zero >> (width - 1)) & 1;
+    bool sign_zero = (left.zero & anvil_opt_sign_bit(width)) != 0;
     int shift;
     switch (instr->op)
     {
@@ -355,7 +350,7 @@ static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const
             anvil_instr_t *trunc = narrow->kind == ANVIL_VAL_INSTR && narrow->data.instr->op == ANVIL_OP_TRUNC ? narrow->data.instr : NULL;
             if (trunc && anvil_types_equal(trunc->operands[0]->type, instr->result->type))
             {
-                uint64_t dropped = width_mask(width) & ~width_mask(instr->op == ANVIL_OP_SEXT ? source - 1 : source);
+                uint64_t dropped = anvil_opt_width_mask(width) & ~anvil_opt_width_mask(instr->op == ANVIL_OP_SEXT ? source - 1 : source);
                 if ((operand_bits(uses, facts, trunc->operands[0]).zero & dropped) == dropped)
                 {
                     replace_result(uses, index, trunc->operands[0]);
@@ -378,7 +373,7 @@ static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const
             if (!sign_zero || instr->num_operands != 2 || !anvil_opt_power_of_two(instr->operands[1], &shift))
                 return false;
             bool divide = instr->op == ANVIL_OP_SDIV;
-            int64_t value = divide ? shift : (int64_t)(width_mask((unsigned)shift));
+            int64_t value = divide ? shift : (int64_t)(anvil_opt_width_mask((unsigned)shift));
             anvil_value_t *operand = anvil_opt_make_const_int(ctx, instr->result->type, value);
             if (!operand)
                 return false;
@@ -390,7 +385,7 @@ static bool rewrite_partial(anvil_ctx_t *ctx, const anvil_def_use_t *uses, const
         {
             if (instr->num_operands != 2)
                 return false;
-            uint64_t mask = width_mask(width);
+            uint64_t mask = anvil_opt_width_mask(width);
             for (size_t side = 0; side < 2; side++)
             {
                 const anvil_value_t *constant = instr->operands[1 - side];
@@ -475,7 +470,7 @@ anvil_pass_result_t anvil_pass_known_bits(anvil_func_t *func)
     {
         anvil_instr_t *instr = uses.instructions[index];
         if (instr->result && anvil_type_is_integer(instr->result->type) && instr->num_operands &&
-            (facts[index].zero | facts[index].one) != width_mask(anvil_type_bit_width(instr->result->type)))
+            (facts[index].zero | facts[index].one) != anvil_opt_width_mask(anvil_type_bit_width(instr->result->type)))
             changed |= rewrite_partial(ctx, &uses, facts, index);
     }
 
@@ -486,7 +481,7 @@ anvil_pass_result_t anvil_pass_known_bits(anvil_func_t *func)
             continue;
 
         unsigned width = anvil_type_bit_width(instr->result->type);
-        if ((facts[index].zero | facts[index].one) != width_mask(width))
+        if ((facts[index].zero | facts[index].one) != anvil_opt_width_mask(width))
             continue;
 
         anvil_value_t *constant = width == 1 ? anvil_const_i1(ctx, facts[index].one != 0) :

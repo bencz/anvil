@@ -1,4 +1,5 @@
 #include "switch_lower.h"
+#include "anvil/anvil_internal.h"
 
 #include <stdlib.h>
 
@@ -15,17 +16,12 @@ typedef struct {
     bool ok;
 } switch_sort_t;
 
-static uint64_t width_mask(unsigned bits)
-{
-    return bits >= 64 ? ~UINT64_C(0) : (UINT64_C(1) << bits) - 1;
-}
-
 /* Case values as the selector's order sees them. */
 static bool before(const anvil_switch_lowering_t *lowering, int64_t a, int64_t b)
 {
     if (lowering->is_signed)
         return a < b;
-    uint64_t mask = width_mask(lowering->bits);
+    uint64_t mask = anvil_opt_width_mask(lowering->bits);
     return ((uint64_t)a & mask) < ((uint64_t)b & mask);
 }
 
@@ -48,7 +44,7 @@ static anvil_mir_vreg_t run_test(const anvil_switch_lowering_t *lowering, const 
         return value != ANVIL_MIR_NO_VREG && anvil_mir_add_instr(lowering->mir, ANVIL_MIR_OP_CMP_EQ, cond, uses, 2) ? cond : ANVIL_MIR_NO_VREG;
     }
     anvil_mir_vreg_t low = constant(lowering, run->low);
-    anvil_mir_vreg_t span = constant(lowering, (int64_t)(((uint64_t)run->high - (uint64_t)run->low) & width_mask(lowering->bits)));
+    anvil_mir_vreg_t span = constant(lowering, (int64_t)(((uint64_t)run->high - (uint64_t)run->low) & anvil_opt_width_mask(lowering->bits)));
     anvil_mir_vreg_t offset = anvil_mir_add_vreg_typed(lowering->mir, ANVIL_MIR_REG_GPR, (uint16_t)lowering->bits, false);
     if (low == ANVIL_MIR_NO_VREG || span == ANVIL_MIR_NO_VREG || offset == ANVIL_MIR_NO_VREG)
         return ANVIL_MIR_NO_VREG;
@@ -111,7 +107,7 @@ bool anvil_mir_lower_switch_tree(const anvil_switch_lowering_t *lowering, const 
         order[at] = i;
     }
     size_t num_runs = 0;
-    uint64_t mask = width_mask(lowering->bits);
+    uint64_t mask = anvil_opt_width_mask(lowering->bits);
     for (size_t k = 0; k < count; k++) {
         size_t c = order[k];
         /* A repeated value: the earlier case (first in the stable order)

@@ -1,4 +1,5 @@
 #include "narrow_mir.h"
+#include "anvil/anvil_internal.h"
 
 /* Extension an operand needs: 1 sign, 0 zero, -1 none. */
 static int operand_extension(anvil_mir_opcode_t op, size_t operand)
@@ -70,8 +71,7 @@ anvil_mir_vreg_t anvil_mir_extend_gpr(anvil_mir_func_t *mir, anvil_mir_vreg_t sr
     int64_t value;
     uint16_t narrow = info->size_bits;
     if (narrow && narrow < 64 && recent_constant(mir, src, &value)) {
-        uint64_t low = (uint64_t)value & ((UINT64_C(1) << narrow) - 1);
-        int64_t extended = sign && (low >> (narrow - 1)) & 1 ? (int64_t)(low | ~((UINT64_C(1) << narrow) - 1)) : (int64_t)low;
+        int64_t extended = anvil_opt_extend((uint64_t)value, narrow, sign);
         anvil_mir_vreg_t constant = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, bits, sign);
         if (constant == ANVIL_MIR_NO_VREG || !anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, constant, extended))
             return ANVIL_MIR_NO_VREG;

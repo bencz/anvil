@@ -559,7 +559,9 @@ anvil_pass_result_t anvil_pass_manager_run_module(anvil_pass_manager_t *pm,
      * over, serve the callers optimized after it. */
     bool infer_effects = pm->level >= ANVIL_OPT_STANDARD;
     anvil_func_t **order = NULL;
-    if ((pm->enabled[ANVIL_PASS_INLINE] || infer_effects) && mod->num_funcs)
+    /* The functions the order holds: a pass may add one to the module. */
+    size_t ordered = mod->num_funcs;
+    if ((pm->enabled[ANVIL_PASS_INLINE] || infer_effects) && ordered)
     {
         order = anvil_opt_call_order(mod);
         if (!order || !anvil_opt_call_cycles(mod))
@@ -586,7 +588,7 @@ anvil_pass_result_t anvil_pass_manager_run_module(anvil_pass_manager_t *pm,
             changed = true;
 
         index++;
-        func = order ? (index < mod->num_funcs ? order[index] : NULL) : func->next;
+        func = order ? (index < ordered ? order[index] : NULL) : func->next;
     }
 
     free(order);

@@ -25,7 +25,7 @@ static bool compare_induction(anvil_op_t operation, uint64_t value, uint64_t lim
 {
     if (operation == ANVIL_OP_CMP_LT || operation == ANVIL_OP_CMP_LE || operation == ANVIL_OP_CMP_GT || operation == ANVIL_OP_CMP_GE)
     {
-        uint64_t sign = UINT64_C(1) << (bits - 1);
+        uint64_t sign = anvil_opt_sign_bit(bits);
         value ^= sign;
         limit ^= sign;
     }
@@ -102,7 +102,7 @@ static bool trip_count(unroll_plan *plan, anvil_instr_t *comparison)
     if (!bits || bits > 64 || comparison->operands[0]->type->kind == ANVIL_TYPE_I1)
         return false;
 
-    uint64_t mask = UINT64_MAX >> (64 - bits);
+    uint64_t mask = anvil_opt_width_mask(bits);
     uint64_t value = (uint64_t)plan->initial[induction]->data.i & mask;
     uint64_t limit = (uint64_t)comparison->operands[1]->data.i & mask;
 

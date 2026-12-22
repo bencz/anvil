@@ -894,7 +894,7 @@ static void test_range_check(void)
 /* A clamp's second test reads the first select, so x's last reader is the
  * first select (strength reduction, chain_clamp); forms the rule must
  * leave alone keep the test on x. */
-typedef enum { CLAMP_I32, CLAMP_U32, CLAMP_U64, CLAMP_I8 } clamp_type_t;
+typedef enum { CLAMP_I32, CLAMP_U32, CLAMP_U64, CLAMP_I8, CLAMP_U8, CLAMP_F64 } clamp_type_t;
 
 typedef struct {
     const char *name;
@@ -925,10 +925,19 @@ static const clamp_case_t clamp_cases[] = {
      false, false},
     {"v > 500 ? 500 : v > 1000 ? 7 : v (constant outside)", CLAMP_I32, ANVIL_OP_CMP_GT, 500, 500, false, false, ANVIL_OP_CMP_GT, 1000, 7, false, false, false},
     {"the clamp with a shared outer test", CLAMP_I32, ANVIL_OP_CMP_LT, -1000, -1000, false, false, ANVIL_OP_CMP_GT, 1000, 1000, false, true, false},
+    {"i8 v < 5 ? 5 : v > 5 ? 5 : v (lo == hi)", CLAMP_I8, ANVIL_OP_CMP_LT, 5, 5, false, false, ANVIL_OP_CMP_GT, 5, 5, false, false, true},
+    {"u8 v u< 10 ? 10 : v u> 200 ? 200 : v", CLAMP_U8, ANVIL_OP_CMP_ULT, 10, 10, false, false, ANVIL_OP_CMP_UGT, 200, 200, false, false, true},
+    {"u8 v u< 200 ? 200 : v u> 200 ? 200 : v (lo == hi)", CLAMP_U8, ANVIL_OP_CMP_ULT, 200, 200, false, false, ANVIL_OP_CMP_UGT, 200, 200, false, false, true},
+    /* As signed bytes 200 is -56: v < -56 and v > 100 would be apart. */
+    {"u8 v u< 200 ? 200 : v u> 100 ? 100 : v (overlap)", CLAMP_U8, ANVIL_OP_CMP_ULT, 200, 200, false, false, ANVIL_OP_CMP_UGT, 100, 100, false, false,
+     false},
+    {"f64 v < -1000 ? -1000 : v > 1000 ? 1000 : v", CLAMP_F64, ANVIL_OP_CMP_LT, -1000, -1000, false, false, ANVIL_OP_CMP_GT, 1000, 1000, false, false, false},
 };
 
 static anvil_value_t *clamp_compare(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *a, anvil_value_t *b, const char *name)
 {
+    if (anvil_type_is_floating(a->type))
+        return anvil_build_fcmp(ctx, op == ANVIL_OP_CMP_LT ? ANVIL_FCMP_OLT : ANVIL_FCMP_OGT, a, b, name);
     switch (op) {
     case ANVIL_OP_CMP_LT: return anvil_build_cmp_lt(ctx, a, b, name);
     case ANVIL_OP_CMP_LE: return anvil_build_cmp_le(ctx, a, b, name);
@@ -945,6 +954,8 @@ static anvil_value_t *clamp_constant(anvil_ctx_t *ctx, clamp_type_t type, int64_
     case CLAMP_U32: return anvil_const_u32(ctx, (uint32_t)value);
     case CLAMP_U64: return anvil_const_u64(ctx, (uint64_t)value);
     case CLAMP_I8: return anvil_const_i8(ctx, (int8_t)value);
+    case CLAMP_U8: return anvil_const_u8(ctx, (uint8_t)value);
+    case CLAMP_F64: return anvil_const_f64(ctx, (double)value);
     default: return anvil_const_i32(ctx, (int32_t)value);
     }
 }
@@ -957,7 +968,8 @@ static bool clamp_case(anvil_arch_t arch, const clamp_case_t *test, size_t allow
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_module_t *module = anvil_module_create(ctx, "clamp");
     anvil_type_t *type = test->type == CLAMP_U32 ? anvil_type_u32(ctx) : test->type == CLAMP_U64 ? anvil_type_u64(ctx)
-                       : test->type == CLAMP_I8 ? anvil_type_i8(ctx) : anvil_type_i32(ctx);
+                       : test->type == CLAMP_I8 ? anvil_type_i8(ctx) : test->type == CLAMP_U8 ? anvil_type_u8(ctx)
+                       : test->type == CLAMP_F64 ? anvil_type_f64(ctx) : anvil_type_i32(ctx);
     anvil_type_t *params[] = {type};
     anvil_func_t *func = anvil_func_create(module, "clamp", anvil_type_func(ctx, type, params, 1, false), ANVIL_LINK_EXTERNAL);
     anvil_set_insert_point(ctx, func->entry);
@@ -2218,6 +2230,36 @@ static void test_narrow_extended_compare(void)
     }
 }
 
+/* The integer width helpers every pass and lowering shares, at the edges:
+ * no bits, one bit, a byte, 63 bits and the full 64. */
+static void test_integer_width_helpers(void)
+{
+    static const struct {
+        unsigned bits;
+        uint64_t mask, sign;
+        int64_t signed_min, signed_max;
+    } widths[] = {
+        {0, 0, 0, 0, 0},
+        {1, 1, 1, -1, 0},
+        {8, 0xff, 0x80, -128, 127},
+        {63, UINT64_MAX >> 1, UINT64_C(1) << 62, -(INT64_C(1) << 62), (INT64_C(1) << 62) - 1},
+        {64, UINT64_MAX, UINT64_C(1) << 63, INT64_MIN, INT64_MAX},
+    };
+    for (size_t index = 0; index < sizeof(widths) / sizeof(widths[0]); index++) {
+        unsigned bits = widths[index].bits;
+        int64_t min, max;
+        CHECK(anvil_opt_width_mask(bits) == widths[index].mask && anvil_opt_sign_bit(bits) == widths[index].sign, "width mask and sign bit");
+        anvil_opt_int_limits(bits, false, &min, &max);
+        CHECK(min == widths[index].signed_min && max == widths[index].signed_max, "signed limits");
+        anvil_opt_int_limits(bits, true, &min, &max);
+        CHECK(min == 0 && max == (int64_t)widths[index].mask, "unsigned limits");
+        CHECK(anvil_opt_sign_extend(UINT64_MAX, bits) == (bits ? -1 : 0), "all ones read as signed");
+        CHECK(anvil_opt_sign_extend(widths[index].mask >> 1, bits) == widths[index].signed_max, "the greatest signed value stays");
+        CHECK(anvil_opt_sign_extend(widths[index].sign, bits) == widths[index].signed_min, "the sign bit alone is the least value");
+        CHECK(anvil_opt_extend(UINT64_MAX, bits, false) == (int64_t)widths[index].mask, "zero extension keeps the low bits");
+    }
+}
+
 int main(void)
 {
     test_local_convention();
@@ -2225,6 +2267,7 @@ int main(void)
     test_narrow_extended_compare();
     test_range_check();
     test_clamp_chain();
+    test_integer_width_helpers();
     test_wide_32bit_immediates();
     test_free_zero_extension();
     test_known_index_extension();

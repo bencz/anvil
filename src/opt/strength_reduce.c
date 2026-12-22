@@ -38,8 +38,7 @@ static anvil_value_t *make_shift_const(anvil_ctx_t *ctx, anvil_type_t *type,
 /* Create a mask constant for modulo (2^n - 1) */
 static anvil_value_t *make_mask_const(anvil_ctx_t *ctx, anvil_type_t *type, int shift)
 {
-    uint64_t mask = (UINT64_C(1) << (unsigned)shift) - 1;
-    return anvil_opt_make_const_int(ctx, type, (int64_t)mask);
+    return anvil_opt_make_const_int(ctx, type, (int64_t)anvil_opt_width_mask((unsigned)shift));
 }
 
 /* An exact division (no-wrap: no remainder) by a constant d = 2^k * o,
@@ -52,11 +51,11 @@ static bool reduce_exact_division(anvil_ctx_t *ctx, anvil_instr_t *instr)
     unsigned bits = type && anvil_type_is_integer(type) ? anvil_type_bit_width(type) : 0;
     if (!instr->no_wrap || divisor->kind != ANVIL_VAL_CONST_INT || bits < 8 || bits > 64)
         return false;
-    uint64_t mask = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+    uint64_t mask = anvil_opt_width_mask(bits);
     uint64_t d = anvil_const_int_unsigned_value(divisor) & mask;
     bool is_signed = instr->op == ANVIL_OP_SDIV;
     /* Negative divisors keep the general forms. */
-    if (d == 0 || (is_signed && (d >> (bits - 1)) & 1))
+    if (d == 0 || (is_signed && (d & anvil_opt_sign_bit(bits))))
         return false;
     unsigned k = 0;
     while (!((d >> k) & 1))
@@ -169,7 +168,7 @@ typedef struct {
 
 static division_magic_t unsigned_magic(uint64_t d, unsigned bits)
 {
-    uint64_t mask = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+    uint64_t mask = anvil_opt_width_mask(bits);
     uint64_t signed_max = mask >> 1, signed_min = signed_max + 1;
     division_magic_t magic = {0};
     unsigned p = bits - 1;
@@ -198,8 +197,8 @@ static division_magic_t unsigned_magic(uint64_t d, unsigned bits)
  * by s, plus one when negative (C truncates toward zero). */
 static division_magic_t signed_magic(int64_t d, unsigned bits)
 {
-    uint64_t mask = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
-    uint64_t two = UINT64_C(1) << (bits - 1);
+    uint64_t mask = anvil_opt_width_mask(bits);
+    uint64_t two = anvil_opt_sign_bit(bits);
     uint64_t ad = d < 0 ? 0 - (uint64_t)d : (uint64_t)d;
     uint64_t t = two + (d < 0);
     uint64_t anc = t - 1 - t % ad;
@@ -266,10 +265,10 @@ static bool reduce_constant_division(anvil_ctx_t *ctx, anvil_instr_t *instr)
     if (!type || type->kind == ANVIL_TYPE_VECTOR || instr->operands[1]->kind != ANVIL_VAL_CONST_INT || bits < 8 || bits > 64 ||
         !anvil_vector_shape_cost(ctx, is_signed ? ANVIL_OP_SMULH : ANVIL_OP_UMULH, type, ANVIL_VECTOR_SHAPE_SCALAR))
         return false;
-    uint64_t mask = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
-    uint64_t sign = UINT64_C(1) << (bits - 1);
+    uint64_t mask = anvil_opt_width_mask(bits);
+    uint64_t sign = anvil_opt_sign_bit(bits);
     uint64_t d = anvil_const_int_unsigned_value(instr->operands[1]) & mask;
-    int64_t signed_d = (int64_t)(d & sign ? d | ~mask : d);
+    int64_t signed_d = anvil_opt_sign_extend(d, bits);
     if (is_signed ? signed_d >= -1 && signed_d <= 1 : d <= 1)
         return false;
 
@@ -600,7 +599,9 @@ static bool remainder_fits(const anvil_value_t *value, const anvil_type_t *narro
     unsigned bits = anvil_type_bit_width(narrow);
     if (!bits || bits >= 64)
         return false;
-    uint64_t limit = UINT64_C(1) << (narrow->is_signed ? bits - 1 : bits);
+    int64_t min, max;
+    anvil_opt_int_limits(bits, !narrow->is_signed, &min, &max);
+    uint64_t limit = (uint64_t)max + 1;
     if (rem->op == ANVIL_OP_UMOD)
         return anvil_const_int_unsigned_value(rem->operands[1]) <= limit;
     int64_t divisor = rem->operands[1]->data.i;
@@ -780,9 +781,9 @@ static bool narrow_extended_compare(anvil_ctx_t *ctx, anvil_instr_t *instr)
         anvil_value_t *operand = instr->operands[side];
         if (operand->kind != ANVIL_VAL_CONST_INT || bits >= 64)
             return false;
-        int64_t value = operand->data.i;
-        bool fits = kind == ANVIL_OP_SEXT ? value >= -(INT64_C(1) << (bits - 1)) && value < (INT64_C(1) << (bits - 1))
-                                          : (uint64_t)anvil_const_int_unsigned_value(operand) < (UINT64_C(1) << bits);
+        int64_t value = operand->data.i, min, max;
+        anvil_opt_int_limits(bits, kind != ANVIL_OP_SEXT, &min, &max);
+        bool fits = kind == ANVIL_OP_SEXT ? value >= min && value <= max : anvil_const_int_unsigned_value(operand) <= (uint64_t)max;
         if (!fits || !(sides[side] = anvil_opt_make_const_int(ctx, narrow, value)))
             return false;
     }

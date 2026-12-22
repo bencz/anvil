@@ -4,8 +4,10 @@
  * trap, its table index unproven, and stays), a call reading a global sees
  * a store made between two calls, a callee writing through its pointer
  * argument leaves other globals' values in registers and changes its own
- * target, a division that would trap stays in a loop that never runs, and a
- * store a callee reads is not dead. */
+ * target, a division that would trap stays in a loop that never runs, a
+ * store a callee reads is not dead, and a variadic callee reads and writes
+ * through the pointers it takes from its list. */
+#include <stdarg.h>
 #include <stdio.h>
 
 static const unsigned table[16] = { 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3 };
@@ -52,6 +54,28 @@ unsigned read_ticks(unsigned h)
     STEPS(h);
     STEPS(h);
     return h;
+}
+
+unsigned read_listed(unsigned h, ...)
+{
+    va_list list;
+    va_start(list, h);
+    const unsigned *p = va_arg(list, const unsigned *);
+    h += *p;
+    va_end(list);
+    STEPS(h);
+    STEPS(h);
+    return h;
+}
+
+void write_listed(unsigned h, ...)
+{
+    va_list list;
+    va_start(list, h);
+    unsigned *p = va_arg(list, unsigned *);
+    STEPS(h);
+    *p = h;
+    va_end(list);
 }
 
 int main(void)
@@ -105,5 +129,13 @@ int main(void)
         scatter(other, second);
     }
     printf("cell %u %u\n", second, other[0]);
+
+    counter = 5;
+    unsigned listed = read_listed(2, &counter);
+    counter = 6;
+    printf("listed %u %u\n", listed, read_listed(2, &counter));
+    second = 1;
+    write_listed(9, &second);
+    printf("written %u\n", second);
     return 0;
 }

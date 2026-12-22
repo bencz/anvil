@@ -309,9 +309,11 @@ through any address arithmetic), so stores and calls never invalidate a load
 of one.
 
 What a call may touch (`anvil_memory_call_touches`) follows its effects
-(Call Effects, below): nothing it neither reads nor writes, and without
-`ANVIL_EFFECT_OTHER_MEMORY` only the objects its pointer arguments point
-into, so `fill(&a)` leaves a global `b` and another stack object alone (two
+(Call Effects, below): nothing it neither reads nor writes, and when its
+callee touches only memory based on its arguments
+(`anvil_func_set_argument_memory_only`, or inferred) only the objects its
+pointer arguments point into, so `fill(&a)` leaves a global `b` and another
+stack object alone (two
 different global variables or allocas never overlap; an argument based on a
 parameter or a loaded pointer may point anywhere).
 
@@ -673,17 +675,24 @@ optimizes callees first (`anvil_opt_call_order`, the order the inliner needs
 as well) and, once a function's own optimization is over, reads its body for
 the effects a call of it may have (`anvil_effect_t`, doc/API.md). What the
 body cannot do goes to `effects_ruled_out`; `anvil_instr_call_effects`, the one
-query every pass asks, takes the callee's contract (`anvil_func_set_effects`)
-less those, so the callers optimized after it see the facts:
+query every pass asks, takes the callee's contract (`anvil_func_set_effects`,
+`anvil_func_set_argument_memory_only`) less those, so the callers optimized
+after it see the facts. Besides the public bits, the facts say whether the
+function's memory accesses are all based on its pointer arguments, as
+`anvil_func_set_argument_memory_only` asserts of a declaration (the internal
+bit `ANVIL_EFFECT_OTHER_MEMORY` is set when they may not be).
 
 The body has an effect when it holds:
 
 - read / write memory: a load / store whose address is not based on the
-  function's own alloca (nor, for a read, on a read-only global); a call that
-  reads / writes, unless each pointer argument points into the function's
-  own allocas;
-- other memory: such an access, or call argument, not based on a pointer
-  parameter;
+  function's own memory (an alloca, or its variable arguments: the call's
+  copies, through `va_start`) nor, for a read, on a read-only global; a call
+  that reads / writes, unless its callee touches only memory based on its
+  arguments and each pointer argument points into the function's own memory
+  (or, for a read, into a read-only global);
+- memory not based on its pointer arguments: such an access, or such a call
+  argument, not based on a pointer parameter; a call whose callee may touch
+  memory other than its arguments';
 - may trap: a load or store whose range is not inside a known object
   (`anvil_memory_cannot_fault`), a division by a variable, by zero or
   (signed) by -1, an operation undefined for some operands (a shift by a
@@ -925,6 +934,11 @@ anvil_pass_info_t my_pass = {
 anvil_pass_manager_t *pm = anvil_ctx_get_pass_manager(ctx);
 anvil_pass_manager_register(pm, &my_pass);
 ```
+
+A custom pass changes only the function it receives. A module run records
+facts about the functions it has optimized (call effects, above) that a
+change to another function would make stale; a function the pass adds to
+the module is not optimized by the run that is under way.
 
 ## Generated Code Examples
 

@@ -119,7 +119,7 @@ static bool mask_value(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg, unsig
             anvil_mir_vreg_t lane = anvil_mir_get_instr_use(mir, at, 0);
             const anvil_mir_vreg_info_t *lane_info = anvil_mir_get_vreg_info(mir, lane);
             unsigned bits = lane_info ? lane_info->size_bits : 0;
-            uint64_t ones = bits >= 64 ? ~UINT64_C(0) : (UINT64_C(1) << bits) - 1;
+            uint64_t ones = anvil_opt_width_mask(bits);
             size_t constants = 0;
             bool all_or_none = bits > 0;
             for (size_t def = 0; def < count && all_or_none; def++) {

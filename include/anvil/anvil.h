@@ -788,12 +788,11 @@ anvil_block_t *anvil_func_get_entry(anvil_func_t *func);
  * indirect calls default to ALL. Volatile/atomic accesses require OBSERVABLE.
  * MAY_NOT_RETURN includes nonlocal transfers and nontermination.
  * READ_MEMORY and WRITE_MEMORY say whether the function reads or writes
- * memory at all; without OTHER_MEMORY every such access is based on its
- * pointer arguments (any offset from one).  Memory nothing writes (a
- * read-only global) and the function's own stack never count.  While the
- * pass manager runs a module, the optimizer also rules out effects a
- * defined function's body cannot have (doc/OPTIMIZATION.md, "Call
- * effects"); a call assumes both. */
+ * memory at all, any memory unless anvil_func_set_argument_memory_only
+ * narrows them.  Memory nothing writes (a read-only global) and the
+ * function's own stack never count.  While the pass manager runs a module,
+ * the optimizer also rules out effects a defined function's body cannot
+ * have (doc/OPTIMIZATION.md, "Call effects"); a call assumes both. */
 typedef enum {
     ANVIL_EFFECT_READ_MEMORY = 1u << 0,
     ANVIL_EFFECT_WRITE_MEMORY = 1u << 1,
@@ -802,12 +801,17 @@ typedef enum {
     ANVIL_EFFECT_MAY_UNWIND = 1u << 4,
     ANVIL_EFFECT_MAY_NOT_RETURN = 1u << 5,
     ANVIL_EFFECT_OBSERVABLE = 1u << 6,
-    ANVIL_EFFECT_OTHER_MEMORY = 1u << 7,
-    ANVIL_EFFECT_ALL = (1u << 8) - 1,
+    ANVIL_EFFECT_ALL = (1u << 7) - 1,
 } anvil_effect_t;
 
 anvil_error_t anvil_func_set_effects(anvil_func_t *func, unsigned effects);
 unsigned anvil_func_get_effects(const anvil_func_t *func);
+/* A frontend assertion (off by default) that every memory access of the
+ * function, its callees' included, is based on its pointer arguments (any
+ * offset from one), as strlen reads its string: its READ_MEMORY and
+ * WRITE_MEMORY then name only memory its arguments point into. */
+anvil_error_t anvil_func_set_argument_memory_only(anvil_func_t *func, bool only);
+bool anvil_func_get_argument_memory_only(const anvil_func_t *func);
 
 /* ============================================================================
  * Basic Block API

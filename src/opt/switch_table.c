@@ -80,11 +80,6 @@ typedef struct {
     uint64_t low, span;          /* in the selector's width */
 } table_plan_t;
 
-static uint64_t width_mask(unsigned bits)
-{
-    return bits >= 64 ? ~UINT64_C(0) : (UINT64_C(1) << bits) - 1;
-}
-
 /* The value destination `target` gives `phi`: through its forwarding block
  * (or directly from the switch's block when it is the merge block). */
 static anvil_value_t *chosen(const table_plan_t *plan, const anvil_instr_t *phi, anvil_block_t *target)
@@ -150,7 +145,7 @@ static bool recognize(anvil_func_t *func, anvil_block_t *block, table_plan_t *pl
     }
     /* A dense range of case values. */
     unsigned bits = anvil_type_bit_width(dispatch->operands[0]->type);
-    uint64_t mask = width_mask(bits), sign = UINT64_C(1) << (bits - 1);
+    uint64_t mask = anvil_opt_width_mask(bits), sign = anvil_opt_sign_bit(bits);
     bool is_signed = dispatch->operands[0]->type->is_signed;
     uint64_t low = 0, high = 0;
     for (size_t c = 0; c < dispatch->num_switch_cases; c++) {
@@ -264,7 +259,7 @@ static anvil_pass_result_t rewrite(anvil_func_t *func, table_plan_t *plan)
             return ANVIL_PASS_RUN_ERROR;
         }
         for (size_t c = 0; c < dispatch->num_switch_cases; c++) {
-            uint64_t k = ((uint64_t)dispatch->operands[c + 1]->data.i - plan->low) & width_mask(bits_mask);
+            uint64_t k = ((uint64_t)dispatch->operands[c + 1]->data.i - plan->low) & anvil_opt_width_mask(bits_mask);
             if (k < plan->span && !set[k]) {
                 entries[k] = chosen(plan, phi, dispatch->switch_blocks[c]);
                 set[k] = true;

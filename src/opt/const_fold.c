@@ -94,7 +94,7 @@ static anvil_value_t *fold_shift(anvil_ctx_t *ctx, anvil_op_t op,
             break;
         case ANVIL_OP_SAR:
             result = value >> amount;
-            if (amount > 0 && (value & (UINT64_C(1) << (bits - 1)))) {
+            if (amount > 0 && (value & anvil_opt_sign_bit(bits))) {
                 result |= mask ^ (mask >> amount);
             }
             result &= mask;

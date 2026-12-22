@@ -1024,17 +1024,10 @@ bool anvil_gep_const_step_offset(const anvil_gep_step_t *step,
     unsigned ptr_bits = index->owner_ctx
         ? (unsigned)(index->owner_ctx->data_layout.pointer.size * 8) : 64;
     if (ptr_bits == 0 || ptr_bits > 64) return false;
-    uint64_t bits = index->data.u;
-    if (ptr_bits < 64) bits &= (UINT64_C(1) << ptr_bits) - 1;
-    int64_t signed_index;
-    if (index->type && !index->type->is_signed) {
-        if (bits > (uint64_t)INT64_MAX) return false;
-        signed_index = (int64_t)bits;
-    } else {
-        if (ptr_bits < 64 && (bits & (UINT64_C(1) << (ptr_bits - 1))))
-            bits |= ~((UINT64_C(1) << ptr_bits) - 1);
-        signed_index = (int64_t)bits;
-    }
+    uint64_t bits = index->data.u & anvil_opt_width_mask(ptr_bits);
+    bool is_unsigned = index->type && !index->type->is_signed;
+    if (is_unsigned && bits > (uint64_t)INT64_MAX) return false;
+    int64_t signed_index = anvil_opt_extend(bits, ptr_bits, !is_unsigned);
     return !__builtin_mul_overflow(signed_index, (int64_t)step->amount,
                                    offset);
 }

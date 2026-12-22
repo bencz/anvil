@@ -65,14 +65,10 @@ bool anvil_memory_index_term(const anvil_instr_t *term, size_t scale, size_t poi
     unsigned bits = (unsigned)term->result->type->size * 8;
     if (!bits || bits > 64)
         return false;
-    uint64_t raw = bits == 64 ? constant->data.u : constant->data.u & ((UINT64_C(1) << bits) - 1);
-    int64_t value;
-    if (term->result->type->is_signed && bits < 64 && (raw >> (bits - 1)) & 1)
-        value = (int64_t)(raw | ~((UINT64_C(1) << bits) - 1));
-    else if (!term->result->type->is_signed && raw > (uint64_t)INT64_MAX)
+    uint64_t raw = constant->data.u & anvil_opt_width_mask(bits);
+    if (!term->result->type->is_signed && raw > (uint64_t)INT64_MAX)
         return false;
-    else
-        value = (int64_t)raw;
+    int64_t value = term->result->type->is_signed ? anvil_opt_sign_extend(raw, bits) : (int64_t)raw;
     if (value == INT64_MIN || (value < 0 ? -value : value) > INT64_MAX / (int64_t)scale)
         return false;
     *amount = term->op == ANVIL_OP_SUB ? -value : value;
@@ -155,8 +151,10 @@ static bool describe_location(const anvil_value_t *pointer, size_t size, bool pe
         return true;
     anvil_type_t *object = anvil_sem_memory_object_type(base);
     const anvil_arch_info_t *architecture = anvil_ctx_get_arch_info(pointer->owner_ctx);
-    uint64_t maximum_object = architecture && architecture->addr_bits > 1 && architecture->addr_bits <= 64 ?
-                              (UINT64_MAX >> (65 - architecture->addr_bits)) : 0;
+    int64_t least = 0, greatest = 0;
+    if (architecture && architecture->addr_bits > 1 && architecture->addr_bits <= 64)
+        anvil_opt_int_limits((unsigned)architecture->addr_bits, false, &least, &greatest);
+    uint64_t maximum_object = (uint64_t)greatest;
     if ((location->local || base->kind == ANVIL_VAL_GLOBAL) && object && location->offset >= 0 &&
         object->size <= maximum_object && (uint64_t)location->offset <= object->size && size <= object->size - (size_t)location->offset)
         location->bounded = true;

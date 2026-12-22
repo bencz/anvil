@@ -5217,12 +5217,7 @@ static bool mir_cse_same(const anvil_mir_func_t *func, const anvil_mir_instr_t *
 static int64_t mir_convert_constant(anvil_mir_opcode_t op, int64_t value, uint16_t from, uint16_t to)
 {
     uint16_t bits = op == ANVIL_MIR_OP_TRUNC ? to : from;
-    if (bits >= 64)
-        return value;
-    uint64_t low = (uint64_t)value & ((UINT64_C(1) << bits) - 1);
-    if (op == ANVIL_MIR_OP_SEXT && (low >> (bits - 1) & 1))
-        low |= ~((UINT64_C(1) << bits) - 1);
-    return (int64_t)low;
+    return anvil_opt_extend((uint64_t)value, bits, op == ANVIL_MIR_OP_SEXT);
 }
 
 bool anvil_mir_local_cse(anvil_mir_func_t *func)

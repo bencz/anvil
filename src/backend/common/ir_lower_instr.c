@@ -271,7 +271,7 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
         for (anvil_instr_t *instr = block->first; ok && instr; instr = instr->next) {
             size_t first = anvil_mir_num_instrs(lower->mir);
             ok = anvil_ir_lower_instr(lower, instr) && anvil_mir_annotate_memory(lower->mir, first, &instr->memory_access) &&
-                 (instr->op != ANVIL_OP_CALL || anvil_mir_annotate_call_effects(lower->mir, first, anvil_instr_call_effects(instr)));
+                 (instr->op != ANVIL_OP_CALL || anvil_mir_annotate_call_effects(lower->mir, first, anvil_instr_call_effects(instr) & ANVIL_EFFECT_ALL));
         }
     }
     if (built)

@@ -180,8 +180,9 @@ bool anvil_memory_bounded_range(const anvil_value_t *pointer, size_t size, const
 bool anvil_memory_cannot_fault(const anvil_value_t *pointer, size_t size);
 /* Whether `call` may read (`write`: write) the memory at `pointer`, by its
  * effects (anvil_instr_call_effects): not without READ_MEMORY (WRITE_MEMORY;
- * nothing writes read-only memory), and without OTHER_MEMORY only through
- * a pointer argument that may point into the same object. */
+ * nothing writes read-only memory), and when the callee touches only
+ * memory based on its pointer arguments (its contract or the module run
+ * says so) only through an argument that may point into the same object. */
 bool anvil_memory_call_touches(const anvil_instr_t *call, const anvil_value_t *pointer, bool write);
 
 #endif
