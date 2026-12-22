@@ -2792,12 +2792,6 @@ static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvi
     return false;
 }
 
-/* The access right after instruction `index` (base `base`, the loaded or
- * stored `value`, `size` bytes at `offset`) when the two make one ldp/stp:
- * the same kind, plain, through the same base register at offset + size,
- * of the same class and width, and for loads into distinct registers
- * other than the base.  Marks it printed and prints the pair, written back
- * when it starts at [base] and an in-place add of the base follows. */
 /* The register a store reads `value` from: the zero register for a
  * constant zero held in none (mir_takes_immediate). */
 static const char *mir_stored_name(arm64_mir_emit_t *emit, anvil_mir_vreg_t value, int size)
@@ -2808,6 +2802,12 @@ static const char *mir_stored_name(arm64_mir_emit_t *emit, anvil_mir_vreg_t valu
     return mir_reg_name(emit, value);
 }
 
+/* The access right after instruction `index` (base `base`, the loaded or
+ * stored `value`, `size` bytes at `offset`) when the two make one ldp/stp:
+ * the same kind, plain, through the same base register at offset + size,
+ * of the same class and width, and for loads into distinct registers
+ * other than the base.  Marks it printed and prints the pair, written back
+ * when it starts at [base] and an in-place add of the base follows. */
 static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t base, anvil_mir_vreg_t value,
                           int size, int64_t offset, bool load)
 {
@@ -3671,17 +3671,17 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
     emit.bit_test_at = SIZE_MAX;
     emit.cinc_at = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.carry);
-    emit.pre_disp = calloc(anvil_mir_num_instrs(mir) ? anvil_mir_num_instrs(mir) : 1, sizeof(*emit.pre_disp));
-    emit.skip = calloc(anvil_mir_num_instrs(mir) ? anvil_mir_num_instrs(mir) : 1, sizeof(*emit.skip));
     emit.mir = mir;
     emit.abi = arm64_get_abi_desc(abi);
     if (!emit.abi) return false;
+    emit.pre_disp = calloc(anvil_mir_num_instrs(mir) ? anvil_mir_num_instrs(mir) : 1, sizeof(*emit.pre_disp));
+    emit.skip = calloc(anvil_mir_num_instrs(mir) ? anvil_mir_num_instrs(mir) : 1, sizeof(*emit.skip));
     anvil_strbuf_init(&emit.code);
     anvil_branch_reach_init(&emit.reach);
-    if (!emit.code.data || !emit.skip) {
+    if (!emit.code.data || !emit.skip || !emit.pre_disp) {
         anvil_branch_reach_destroy(&emit.reach);
         free(emit.skip);
-    free(emit.pre_disp);
+        free(emit.pre_disp);
         anvil_strbuf_destroy(&emit.code);
         return false;
     }
@@ -3695,7 +3695,7 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
         anvil_branch_reach_destroy(&emit.reach);
         anvil_strbuf_destroy(&emit.code);
         free(emit.skip);
-    free(emit.pre_disp);
+        free(emit.pre_disp);
         free(emit.spill_offsets);
         free(emit.frame_slot_offsets);
         anvil_mir_isel_facts_destroy(&emit.isel);
