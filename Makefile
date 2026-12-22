@@ -65,6 +65,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/common/rotate_mask.c \
 	$(SRC_DIR)/backend/x86/x86_sse_isa.c \
 	$(SRC_DIR)/backend/x86/x86_32_scalar.c \
+	$(SRC_DIR)/backend/x86/x86_tuning.c \
 	$(SRC_DIR)/backend/arm64/arm64_vector.c \
 	$(SRC_DIR)/backend/ppc/ppc_vector.c \
 	$(SRC_DIR)/backend/common/obj_format.c \
@@ -226,6 +227,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/decimal_routine_regression \
 	$(BUILD_DIR)/tests/arch_info_regression \
 	$(BUILD_DIR)/tests/context_error_regression \
+	$(BUILD_DIR)/tests/cpu_model_regression \
 	$(BUILD_DIR)/tests/jump_threading_regression \
 	$(BUILD_DIR)/tests/abi_plan_regression \
 	$(BUILD_DIR)/tests/optimization_pipeline_regression \

@@ -1,0 +1,252 @@
+/* The CPU catalogue: every model resolves by its name (and its aliases) on
+ * the architectures it runs, every model's feature set is closed under the
+ * features' dependencies and inside its family's mask, the sets of
+ * representative models match clang's and GCC's, enabling a feature brings
+ * what it builds on, disabling one removes what builds on it, every
+ * feature has a name and a model lacking it, and the x86 tuning facts. */
+#include "anvil/anvil_internal.h"
+#include "../src/backend/x86/x86_tuning.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+
+static void check(bool condition, const char *what, const char *detail)
+{
+    if (!condition) {
+        fprintf(stderr, "[FAIL] %s%s%s\n", what, detail ? ": " : "", detail ? detail : "");
+        failures++;
+    }
+}
+
+/* The architecture a model is defined for (ANVIL_ARCH_COUNT: none). */
+static anvil_arch_t model_arch(anvil_cpu_model_t model)
+{
+    return anvil_cpu_table_info_arch(anvil_cpu_table_find(model));
+}
+
+static bool has(anvil_cpu_features_t features, anvil_cpu_features_t wanted)
+{
+    return (features & wanted) == wanted;
+}
+
+static anvil_cpu_features_t closed(const anvil_cpu_feature_info_t *table, anvil_cpu_features_t features)
+{
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const anvil_cpu_feature_info_t *entry = table; entry && entry->name; entry++) {
+            if ((features & entry->feature) && !has(features, entry->needs)) {
+                features |= entry->needs;
+                grew = true;
+            }
+        }
+    }
+    return features;
+}
+
+/* Every model by its own name, closed, in its family's mask. */
+static void test_models(void)
+{
+    for (int model = 1; model < 6000; model++) {
+        const void *info = anvil_cpu_table_find((anvil_cpu_model_t)model);
+        if (!info)
+            continue;
+        const char *name = anvil_cpu_model_name((anvil_cpu_model_t)model);
+        anvil_arch_t arch = model_arch((anvil_cpu_model_t)model);
+        for (int runs = 0; runs < ANVIL_ARCH_COUNT; runs++) {
+            if (!anvil_cpu_arch_runs(arch, (anvil_arch_t)runs))
+                continue;
+            anvil_cpu_model_t found = ANVIL_CPU_GENERIC;
+            check(anvil_cpu_model_lookup((anvil_arch_t)runs, name, &found) && found == (anvil_cpu_model_t)model, "model found by its name", name);
+        }
+        anvil_cpu_features_t features = anvil_cpu_model_features((anvil_cpu_model_t)model);
+        check(closed(anvil_cpu_feature_table(arch), features) == features, "model lists every feature its features need", name);
+        check((features & ~anvil_cpu_arch_feature_mask(arch)) == 0, "model's features are its family's", name);
+    }
+    anvil_cpu_model_t cpu = ANVIL_CPU_GENERIC;
+    check(!anvil_cpu_model_lookup(ANVIL_ARCH_X86_64, "power9", &cpu), "another family's model is not found", "power9 on x86-64");
+    check(!anvil_cpu_model_lookup(ANVIL_ARCH_X86_64, "no-such-cpu", &cpu), "an unknown name is not found", NULL);
+}
+
+static void test_aliases(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *name;
+        anvil_cpu_model_t model;
+    } aliases[] = {
+        { ANVIL_ARCH_X86_64, "icelake", ANVIL_CPU_X86_64_ICELAKE },
+        { ANVIL_ARCH_X86_64, "icelake-client", ANVIL_CPU_X86_64_ICELAKE },
+        { ANVIL_ARCH_X86_64, "znver1", ANVIL_CPU_X86_64_ZEN },
+        { ANVIL_ARCH_X86_64, "znver4", ANVIL_CPU_X86_64_ZEN4 },
+        { ANVIL_ARCH_X86, "znver5", ANVIL_CPU_X86_64_ZEN5 },
+    };
+    for (size_t i = 0; i < sizeof aliases / sizeof aliases[0]; i++) {
+        anvil_cpu_model_t found = ANVIL_CPU_GENERIC;
+        check(anvil_cpu_model_lookup(aliases[i].arch, aliases[i].name, &found) && found == aliases[i].model, "alias", aliases[i].name);
+    }
+}
+
+/* Representative sets, as clang 23 -march=X -E -dM and GCC 16 define them. */
+static void test_x86_sets(void)
+{
+    const anvil_cpu_features_t avx512_v4 = ANVIL_FEATURE_X86_AVX512F | ANVIL_FEATURE_X86_AVX512CD | ANVIL_FEATURE_X86_AVX512BW |
+                                           ANVIL_FEATURE_X86_AVX512DQ | ANVIL_FEATURE_X86_AVX512VL;
+    anvil_cpu_features_t v3 = anvil_cpu_model_features(ANVIL_CPU_X86_64_V3);
+    check(has(v3, ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_F16C | ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_MOVBE |
+                      ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_CX16),
+          "x86-64-v3", NULL);
+    check(!(v3 & (ANVIL_FEATURE_X86_AES | ANVIL_FEATURE_X86_PCLMUL | ANVIL_FEATURE_X86_AVX512F)), "x86-64-v3 has no AES, PCLMUL or AVX-512", NULL);
+    check(anvil_cpu_model_features(ANVIL_CPU_X86_64_V4) == (v3 | avx512_v4), "x86-64-v4 is v3 and AVX-512 F/CD/BW/DQ/VL", NULL);
+    check(!(anvil_cpu_model_features(ANVIL_CPU_X86_64_HASWELL) & ANVIL_FEATURE_X86_AES), "haswell has no AES (clang, GCC)", NULL);
+    check(has(anvil_cpu_model_features(ANVIL_CPU_X86_64_SKYLAKE), ANVIL_FEATURE_X86_AES | ANVIL_FEATURE_X86_ADX), "skylake", NULL);
+
+    anvil_cpu_features_t rocket = anvil_cpu_model_features(ANVIL_CPU_X86_64_ROCKETLAKE);
+    check(has(rocket, avx512_v4 | ANVIL_FEATURE_X86_AVX512VNNI | ANVIL_FEATURE_X86_AVX512IFMA | ANVIL_FEATURE_X86_AVX512VBMI |
+                          ANVIL_FEATURE_X86_AVX512VBMI2 | ANVIL_FEATURE_X86_AVX512BITALG | ANVIL_FEATURE_X86_AVX512VPOPCNTDQ |
+                          ANVIL_FEATURE_X86_GFNI | ANVIL_FEATURE_X86_VAES | ANVIL_FEATURE_X86_ADX),
+          "rocketlake", NULL);
+    check(!(rocket & (ANVIL_FEATURE_X86_AVX512BF16 | ANVIL_FEATURE_X86_AVX512FP16 | ANVIL_FEATURE_X86_AVXVNNI | ANVIL_FEATURE_X86_AVX10_1)),
+          "rocketlake has no BF16, FP16, AVX-VNNI or AVX10", NULL);
+    check(anvil_cpu_model_features(ANVIL_CPU_X86_64_ICELAKE_SERVER) == rocket, "icelake-server is the Ice Lake set", NULL);
+
+    anvil_cpu_features_t spr = anvil_cpu_model_features(ANVIL_CPU_X86_64_SAPPHIRERAPIDS);
+    check(has(spr, ANVIL_FEATURE_X86_AVX512FP16 | ANVIL_FEATURE_X86_AVX512BF16 | ANVIL_FEATURE_X86_AVXVNNI), "sapphirerapids", NULL);
+    check(!(spr & (ANVIL_FEATURE_X86_AVX10_1 | ANVIL_FEATURE_X86_APX)), "sapphirerapids has no AVX10 or APX", NULL);
+    anvil_cpu_features_t dmr = anvil_cpu_model_features(ANVIL_CPU_X86_64_DIAMONDRAPIDS);
+    check(has(dmr, spr | ANVIL_FEATURE_X86_AVX10_2 | ANVIL_FEATURE_X86_APX | ANVIL_FEATURE_X86_CMPCCXADD | ANVIL_FEATURE_X86_AVXVNNIINT8),
+          "diamondrapids", NULL);
+
+    anvil_cpu_features_t arrow = anvil_cpu_model_features(ANVIL_CPU_X86_64_ARROWLAKE);
+    check(has(arrow, ANVIL_FEATURE_X86_AVXVNNI | ANVIL_FEATURE_X86_AVXIFMA | ANVIL_FEATURE_X86_AVXVNNIINT8 | ANVIL_FEATURE_X86_CMPCCXADD),
+          "arrowlake", NULL);
+    check(!(arrow & ANVIL_FEATURE_X86_AVX512F), "arrowlake has no AVX-512", NULL);
+
+    anvil_cpu_features_t zen4 = anvil_cpu_model_features(ANVIL_CPU_X86_64_ZEN4);
+    check(has(zen4, avx512_v4 | ANVIL_FEATURE_X86_AVX512BF16 | ANVIL_FEATURE_X86_AVX512VNNI | ANVIL_FEATURE_X86_GFNI | ANVIL_FEATURE_X86_VAES |
+                        ANVIL_FEATURE_X86_VPCLMULQDQ | ANVIL_FEATURE_X86_SHA | ANVIL_FEATURE_X86_ADX | ANVIL_FEATURE_X86_SSE4A),
+          "zen4", NULL);
+    check(!(zen4 & (ANVIL_FEATURE_X86_AVX512FP16 | ANVIL_FEATURE_X86_AVXVNNI)), "zen4 has no FP16 or AVX-VNNI", NULL);
+    check(anvil_cpu_model_features(ANVIL_CPU_X86_64_ZEN5) == (zen4 | ANVIL_FEATURE_X86_AVXVNNI), "zen5 is zen4 and AVX-VNNI", NULL);
+}
+
+static anvil_ctx_t *context(anvil_arch_t arch, anvil_cpu_model_t cpu)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    check(ctx && anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK, "context", anvil_cpu_model_name(cpu));
+    return ctx;
+}
+
+static void test_x86_overrides(void)
+{
+    anvil_ctx_t *ctx = context(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC);
+    check(anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_X86_AVX512VL) == ANVIL_OK, "enable avx512vl", NULL);
+    check(has(anvil_ctx_get_cpu_features(ctx), ANVIL_FEATURE_X86_AVX512F | ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_F16C |
+                                                   ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_SSSE3),
+          "AVX512VL brings AVX512F, AVX2, FMA, F16C and the SSE levels", NULL);
+    check(!anvil_ctx_has_feature(ctx, ANVIL_FEATURE_X86_AVX512BW), "AVX512VL brings no BW", NULL);
+    check(anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_X86_SSE41) == ANVIL_OK, "disable sse4.1", NULL);
+    check(!(anvil_ctx_get_cpu_features(ctx) & (ANVIL_FEATURE_X86_SSE41 | ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_AVX512VL)),
+          "disabling SSE4.1 removes what builds on it, even an enabled feature", NULL);
+    check(has(anvil_ctx_get_cpu_features(ctx), ANVIL_FEATURE_X86_SSSE3), "disabling SSE4.1 keeps SSSE3", NULL);
+    anvil_ctx_destroy(ctx);
+
+    ctx = context(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC);
+    check(anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_X86_AVX10_2) == ANVIL_OK, "enable avx10.2", NULL);
+    check(has(anvil_ctx_get_cpu_features(ctx), ANVIL_FEATURE_X86_AVX10_1 | ANVIL_FEATURE_X86_AVX512FP16 | ANVIL_FEATURE_X86_AVX512BF16 |
+                                                   ANVIL_FEATURE_X86_AVX512VBMI2 | ANVIL_FEATURE_X86_AVX512VL),
+          "AVX10.2 brings AVX10.1 and the Sapphire Rapids AVX-512 set", NULL);
+    anvil_ctx_destroy(ctx);
+
+    ctx = context(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SAPPHIRERAPIDS);
+    check(anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_X86_AVX) == ANVIL_OK, "disable avx", NULL);
+    anvil_cpu_features_t left = anvil_ctx_get_cpu_features(ctx);
+    check(!(left & (ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_F16C | ANVIL_FEATURE_X86_AVX512F | ANVIL_FEATURE_X86_AVX512FP16 |
+                    ANVIL_FEATURE_X86_VAES | ANVIL_FEATURE_X86_VPCLMULQDQ | ANVIL_FEATURE_X86_AVXVNNI)),
+          "disabling AVX removes every AVX-based extension", NULL);
+    check(has(left, ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_AES | ANVIL_FEATURE_X86_PCLMUL | ANVIL_FEATURE_X86_GFNI | ANVIL_FEATURE_X86_SHA |
+                        ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_POPCNT),
+          "disabling AVX keeps the SSE and scalar extensions", NULL);
+    check(anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_X86_AVX2) == ANVIL_OK && has(anvil_ctx_get_cpu_features(ctx), ANVIL_FEATURE_X86_AVX),
+          "enabling AVX2 again brings AVX back", NULL);
+    check(anvil_ctx_enable_feature(ctx, 1ULL << 63) == ANVIL_ERR_INVALID_ARG, "an undefined bit is refused", NULL);
+    anvil_ctx_destroy(ctx);
+}
+
+/* Every feature has a unique name that finds it, and a model of its
+ * family lacks it (a gate that is never closed is never tested). */
+static void test_feature_names(void)
+{
+    static const anvil_arch_t families[] = { ANVIL_ARCH_X86_64, ANVIL_ARCH_PPC64, ANVIL_ARCH_ZARCH, ANVIL_ARCH_ARM64 };
+    for (size_t f = 0; f < sizeof families / sizeof families[0]; f++) {
+        anvil_arch_t arch = families[f];
+        anvil_cpu_features_t seen = 0;
+        anvil_cpu_features_t present_everywhere = ~0ULL;
+        for (int model = 1; model < 6000; model++) {
+            if (anvil_cpu_table_find((anvil_cpu_model_t)model) && anvil_cpu_feature_table(model_arch((anvil_cpu_model_t)model)) == anvil_cpu_feature_table(arch))
+                present_everywhere &= anvil_cpu_model_features((anvil_cpu_model_t)model);
+        }
+        for (const anvil_cpu_feature_info_t *entry = anvil_cpu_feature_table(arch); entry && entry->name; entry++) {
+            anvil_cpu_features_t found = 0;
+            check(entry->feature && !(entry->feature & (entry->feature - 1)), "a feature is one bit", entry->name);
+            check(!(seen & entry->feature), "a feature is listed once", entry->name);
+            seen |= entry->feature;
+            check(anvil_cpu_feature_lookup(arch, entry->name, &found) && found == entry->feature, "feature found by its name", entry->name);
+            check(anvil_cpu_feature_name(arch, entry->feature) == entry->name, "feature's name", entry->name);
+            check(!(present_everywhere & entry->feature) || (arch == ANVIL_ARCH_ARM64 && entry->feature == ANVIL_FEATURE_ARM64_NEON),
+                  "some model lacks the feature", entry->name);
+        }
+        check(seen == anvil_cpu_arch_feature_mask(arch), "the family's mask is its features", anvil_arch_get_info(arch)->name);
+    }
+    anvil_cpu_features_t feature = 0;
+    check(!anvil_cpu_feature_lookup(ANVIL_ARCH_X86_64, "altivec", &feature), "another family's feature is not found", NULL);
+    check(anvil_cpu_feature_lookup(ANVIL_ARCH_X86, "avx512vl", &feature) && feature == ANVIL_FEATURE_X86_AVX512VL, "i386 shares the x86 names", NULL);
+}
+
+static void test_x86_tuning(void)
+{
+    static const struct {
+        anvil_cpu_model_t model;
+        unsigned int_bits;
+        unsigned fp_bits;
+    } widths[] = {
+        { ANVIL_CPU_X86_I386, 0, 0 },
+        { ANVIL_CPU_X86_PENTIUM3, 0, 128 },
+        { ANVIL_CPU_X86_64_GENERIC, 128, 128 },
+        { ANVIL_CPU_X86_64_SANDYBRIDGE, 128, 256 },
+        { ANVIL_CPU_X86_64_HASWELL, 256, 256 },
+        { ANVIL_CPU_X86_64_ZEN, 128, 128 },
+        { ANVIL_CPU_X86_64_ZEN3, 256, 256 },
+        { ANVIL_CPU_X86_64_V4, 256, 256 },
+        { ANVIL_CPU_X86_64_SKYLAKE_AVX512, 256, 256 },
+        { ANVIL_CPU_X86_64_ROCKETLAKE, 256, 256 },
+        { ANVIL_CPU_X86_64_DIAMONDRAPIDS, 256, 256 },
+        { ANVIL_CPU_X86_64_ZEN4, 512, 512 },
+        { ANVIL_CPU_X86_64_ZEN5, 512, 512 },
+    };
+    for (size_t i = 0; i < sizeof widths / sizeof widths[0]; i++) {
+        anvil_cpu_features_t features = anvil_cpu_model_features(widths[i].model);
+        const char *name = anvil_cpu_model_name(widths[i].model);
+        check(anvil_x86_preferred_vector_bits(widths[i].model, features, false) == widths[i].int_bits, "integer vector width", name);
+        check(anvil_x86_preferred_vector_bits(widths[i].model, features, true) == widths[i].fp_bits, "FP vector width", name);
+    }
+    anvil_cpu_features_t no_avx512 = anvil_cpu_model_features(ANVIL_CPU_X86_64_ZEN4) & ~ANVIL_FEATURE_X86_AVX512F;
+    check(anvil_x86_preferred_vector_bits(ANVIL_CPU_X86_64_ZEN4, no_avx512, true) == 256, "the width never exceeds the features", NULL);
+    check(anvil_x86_slow_pdep_pext(ANVIL_CPU_X86_64_ZEN) && anvil_x86_slow_pdep_pext(ANVIL_CPU_X86_64_ZEN2), "Zen 1/2 PDEP/PEXT are microcoded", NULL);
+    check(!anvil_x86_slow_pdep_pext(ANVIL_CPU_X86_64_ZEN3) && !anvil_x86_slow_pdep_pext(ANVIL_CPU_X86_64_HASWELL), "PDEP/PEXT are fast elsewhere", NULL);
+}
+
+int main(void)
+{
+    test_models();
+    test_aliases();
+    test_x86_sets();
+    test_x86_overrides();
+    test_feature_names();
+    test_x86_tuning();
+    if (failures)
+        return 1;
+    printf("cpu model regression tests passed\n");
+    return 0;
+}

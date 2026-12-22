@@ -786,6 +786,23 @@ anvil_arch_t anvil_cpu_table_info_arch(const void *opaque);
 /* Whether a model of `model_arch` runs code for `arch` (same architecture,
  * or a narrower / other-endian mode of the same family). */
 bool anvil_cpu_arch_runs(anvil_arch_t model_arch, anvil_arch_t arch);
+/* One feature of an architecture family: its name, the features its
+ * instructions build on (enabling it enables them, removing one of them
+ * removes it), and the name the assembler gives the extension where an
+ * `.arch_extension` directive must announce it (NULL: none). */
+typedef struct {
+    const char *name;
+    anvil_cpu_features_t feature;
+    anvil_cpu_features_t needs;
+    const char *assembler_extension;
+} anvil_cpu_feature_info_t;
+/* The features of the family `arch` belongs to, ended by a NULL name (NULL:
+ * a family without features). */
+const anvil_cpu_feature_info_t *anvil_cpu_feature_table(anvil_arch_t arch);
+/* `features` with every feature they need, and with every feature that
+ * needs one of them, in the family of `arch`. */
+anvil_cpu_features_t anvil_cpu_features_needed(anvil_arch_t arch, anvil_cpu_features_t features);
+anvil_cpu_features_t anvil_cpu_features_dependent(anvil_arch_t arch, anvil_cpu_features_t features);
 
 /* Whether an object of `type` may be aligned to `align` (0: its own): a
  * power of two at least the type's alignment. */

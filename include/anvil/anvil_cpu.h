@@ -108,7 +108,7 @@ typedef enum {
     ANVIL_CPU_X86_64_HASWELL,        /* Intel Haswell */
     ANVIL_CPU_X86_64_BROADWELL,      /* Intel Broadwell */
     ANVIL_CPU_X86_64_SKYLAKE,        /* Intel Skylake */
-    ANVIL_CPU_X86_64_ICELAKE,        /* Intel Ice Lake */
+    ANVIL_CPU_X86_64_ICELAKE,        /* Intel Ice Lake (client) */
     ANVIL_CPU_X86_64_ALDERLAKE,      /* Intel Alder Lake */
     ANVIL_CPU_X86_64_K8,             /* AMD K8 (Opteron/Athlon64) */
     ANVIL_CPU_X86_64_K10,            /* AMD K10 (Barcelona) */
@@ -117,6 +117,28 @@ typedef enum {
     ANVIL_CPU_X86_64_ZEN2,           /* AMD Zen 2 */
     ANVIL_CPU_X86_64_ZEN3,           /* AMD Zen 3 */
     ANVIL_CPU_X86_64_ZEN4,           /* AMD Zen 4 */
+    ANVIL_CPU_X86_64_V2 = 4540,      /* x86-64-v2 level (SSE4.2, POPCNT, CMPXCHG16B) */
+    ANVIL_CPU_X86_64_V3,             /* x86-64-v3 level (AVX2, FMA, BMI1/2, F16C, LZCNT, MOVBE) */
+    ANVIL_CPU_X86_64_V4,             /* x86-64-v4 level (AVX-512 F/CD/BW/DQ/VL) */
+    ANVIL_CPU_X86_64_SKYLAKE_AVX512, /* Intel Skylake-SP/X */
+    ANVIL_CPU_X86_64_CASCADELAKE,    /* Intel Cascade Lake */
+    ANVIL_CPU_X86_64_COOPERLAKE,     /* Intel Cooper Lake */
+    ANVIL_CPU_X86_64_ICELAKE_SERVER, /* Intel Ice Lake-SP */
+    ANVIL_CPU_X86_64_TIGERLAKE,      /* Intel Tiger Lake */
+    ANVIL_CPU_X86_64_ROCKETLAKE,     /* Intel Rocket Lake */
+    ANVIL_CPU_X86_64_SAPPHIRERAPIDS, /* Intel Sapphire Rapids */
+    ANVIL_CPU_X86_64_EMERALDRAPIDS,  /* Intel Emerald Rapids */
+    ANVIL_CPU_X86_64_GRANITERAPIDS,  /* Intel Granite Rapids */
+    ANVIL_CPU_X86_64_DIAMONDRAPIDS,  /* Intel Diamond Rapids */
+    ANVIL_CPU_X86_64_RAPTORLAKE,     /* Intel Raptor Lake */
+    ANVIL_CPU_X86_64_METEORLAKE,     /* Intel Meteor Lake */
+    ANVIL_CPU_X86_64_ARROWLAKE,      /* Intel Arrow Lake */
+    ANVIL_CPU_X86_64_ARROWLAKE_S,    /* Intel Arrow Lake-S */
+    ANVIL_CPU_X86_64_LUNARLAKE,      /* Intel Lunar Lake */
+    ANVIL_CPU_X86_64_PANTHERLAKE,    /* Intel Panther Lake */
+    ANVIL_CPU_X86_64_SIERRAFOREST,   /* Intel Sierra Forest */
+    ANVIL_CPU_X86_64_CLEARWATERFOREST, /* Intel Clearwater Forest */
+    ANVIL_CPU_X86_64_ZEN5,           /* AMD Zen 5 */
     
     ANVIL_CPU_COUNT
 } anvil_cpu_model_t;
@@ -222,7 +244,36 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_X86_CMOV          (1ULL << 16)  /* CMOVcc, FCOMI/FUCOMI (P6 family) */
 #define ANVIL_FEATURE_X86_I486          (1ULL << 17)  /* CMPXCHG, XADD, BSWAP (i486 and later) */
 #define ANVIL_FEATURE_X86_CX8           (1ULL << 18)  /* CMPXCHG8B (Pentium and later) */
-/* Room for 45 more x86 features (bits 19-63) */
+#define ANVIL_FEATURE_X86_CX16          (1ULL << 19)  /* CMPXCHG16B */
+#define ANVIL_FEATURE_X86_SSE4A         (1ULL << 20)  /* AMD SSE4a: EXTRQ/INSERTQ, MOVNTSS/SD */
+#define ANVIL_FEATURE_X86_F16C          (1ULL << 21)  /* VCVTPH2PS/VCVTPS2PH half-precision conversions */
+#define ANVIL_FEATURE_X86_ADX           (1ULL << 22)  /* ADCX/ADOX */
+#define ANVIL_FEATURE_X86_AES           (1ULL << 23)  /* AES-NI */
+#define ANVIL_FEATURE_X86_PCLMUL        (1ULL << 24)  /* PCLMULQDQ carry-less multiply */
+#define ANVIL_FEATURE_X86_SHA           (1ULL << 25)  /* SHA-1/SHA-256 extensions */
+#define ANVIL_FEATURE_X86_VAES          (1ULL << 26)  /* VEX/EVEX 256/512-bit AES */
+#define ANVIL_FEATURE_X86_VPCLMULQDQ    (1ULL << 27)  /* VEX/EVEX 256/512-bit carry-less multiply */
+#define ANVIL_FEATURE_X86_GFNI          (1ULL << 28)  /* Galois-field affine and multiply instructions */
+#define ANVIL_FEATURE_X86_AVX512CD      (1ULL << 29)  /* AVX-512 conflict detection */
+#define ANVIL_FEATURE_X86_AVX512BW      (1ULL << 30)  /* AVX-512 byte and word lanes */
+#define ANVIL_FEATURE_X86_AVX512DQ      (1ULL << 31)  /* AVX-512 doubleword and quadword extensions */
+#define ANVIL_FEATURE_X86_AVX512VL      (1ULL << 32)  /* AVX-512 forms on 128/256-bit registers */
+#define ANVIL_FEATURE_X86_AVX512VNNI    (1ULL << 33)  /* AVX-512 VPDPBUSD/VPDPWSSD dot products */
+#define ANVIL_FEATURE_X86_AVX512BF16    (1ULL << 34)  /* AVX-512 bfloat16 conversions and dot product */
+#define ANVIL_FEATURE_X86_AVX512FP16    (1ULL << 35)  /* AVX-512 half-precision arithmetic */
+#define ANVIL_FEATURE_X86_AVX512VBMI    (1ULL << 36)  /* AVX-512 byte permutes (VPERMB, VPMULTISHIFTQB) */
+#define ANVIL_FEATURE_X86_AVX512VBMI2   (1ULL << 37)  /* AVX-512 compress/expand of bytes and words, double shifts */
+#define ANVIL_FEATURE_X86_AVX512BITALG  (1ULL << 38)  /* AVX-512 byte/word population count, bit shuffle */
+#define ANVIL_FEATURE_X86_AVX512VPOPCNTDQ (1ULL << 39) /* AVX-512 doubleword/quadword population count */
+#define ANVIL_FEATURE_X86_AVX512IFMA    (1ULL << 40)  /* AVX-512 52-bit integer multiply-add */
+#define ANVIL_FEATURE_X86_AVXVNNI       (1ULL << 41)  /* VEX-encoded VPDPBUSD/VPDPWSSD */
+#define ANVIL_FEATURE_X86_AVXIFMA       (1ULL << 42)  /* VEX-encoded 52-bit integer multiply-add */
+#define ANVIL_FEATURE_X86_AVXVNNIINT8   (1ULL << 43)  /* VEX-encoded signed/unsigned byte dot products */
+#define ANVIL_FEATURE_X86_AVX10_1       (1ULL << 44)  /* AVX10.1: the Sapphire Rapids AVX-512 set */
+#define ANVIL_FEATURE_X86_AVX10_2       (1ULL << 45)  /* AVX10.2 */
+#define ANVIL_FEATURE_X86_APX           (1ULL << 46)  /* APX_F: 32 GPRs, NDD, NF (64-bit mode only) */
+#define ANVIL_FEATURE_X86_CMPCCXADD     (1ULL << 47)  /* CMPccXADD */
+/* Room for 16 more x86 features (bits 48-63) */
 
 /* ============================================================================
  * Feature Helper Macros

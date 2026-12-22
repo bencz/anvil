@@ -389,13 +389,19 @@ if (anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_HTM)) {
 anvil_error_t anvil_ctx_enable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature);
 ```
 
-Manually enables a specific feature (overrides CPU model defaults).
+Manually enables a specific feature (overrides CPU model defaults). The
+feature comes with every feature it builds on (enabling AVX-512 VL enables
+AVX-512 F, AVX2, AVX, FMA, F16C and the SSE levels; see "Feature
+dependencies" below), and none of them stays disabled. Any bit the
+architecture's family defines is accepted (`anvil_cpu_arch_feature_mask`),
+whether or not a model carries it.
 
 **Parameters:**
 - `ctx`: Context
 - `feature`: Feature flag to enable
 
-**Returns:** `ANVIL_OK` on success.
+**Returns:** `ANVIL_OK` on success; `ANVIL_ERR_INVALID_ARG` for a bit the
+family does not define; `ANVIL_ERR_NO_TARGET` before a target is selected.
 
 **Example:**
 ```c
@@ -410,6 +416,11 @@ anvil_error_t anvil_ctx_disable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t f
 ```
 
 Manually disables a specific feature (overrides CPU model defaults).
+Every feature that builds on it goes too, whether the model or an
+enabled feature brought it: disabling AVX removes AVX2, FMA, F16C, VAES,
+VPCLMULQDQ, AVX-VNNI and AVX-512, and keeps SSE4.2, AES, PCLMUL and the
+scalar extensions. A later `anvil_ctx_enable_feature` of one of them
+enables it again with what it needs.
 
 **Parameters:**
 - `ctx`: Context
@@ -473,6 +484,30 @@ Gets the name of a CPU model as a string.
 - `cpu`: CPU model enum value
 
 **Returns:** CPU model name string.
+
+### anvil_cpu_model_lookup
+
+```c
+bool anvil_cpu_model_lookup(anvil_arch_t arch, const char *name, anvil_cpu_model_t *cpu);
+```
+
+Finds a model by its name (as `anvil_cpu_model_name` spells it) or by one
+of its aliases (other compilers' spellings: `icelake`, `znver1`-`znver5`)
+among the models that run code for `arch`. Returns `false` when none
+matches.
+
+### anvil_cpu_feature_lookup / anvil_cpu_feature_name / anvil_cpu_arch_feature_mask
+
+```c
+bool anvil_cpu_feature_lookup(anvil_arch_t arch, const char *name, anvil_cpu_features_t *feature);
+const char *anvil_cpu_feature_name(anvil_arch_t arch, anvil_cpu_features_t feature);
+anvil_cpu_features_t anvil_cpu_arch_feature_mask(anvil_arch_t arch);
+```
+
+A feature of the family of `arch` by its name, a feature's name, and every
+bit the family defines. Names follow clang and GCC where they have one
+(the `-m<feature>` and target-feature spellings): `avx512vl`, `sse4.1`,
+`power8-vector`, `vector-enhancements-1`, `sve2`. The tables below list them.
 
 ### anvil_arch_default_cpu
 
@@ -539,17 +574,43 @@ Gets the features for a specific CPU model (without context overrides).
 - `ANVIL_CPU_ARM64_APPLE_M2` - Apple M2
 - `ANVIL_CPU_ARM64_APPLE_M3` - Apple M3
 
-#### x86-64
-- `ANVIL_CPU_X86_64_GENERIC` - Generic x86-64
-- `ANVIL_CPU_X86_64_CORE2` - Intel Core 2
-- `ANVIL_CPU_X86_64_NEHALEM` - Intel Nehalem
-- `ANVIL_CPU_X86_64_SANDYBRIDGE` - Intel Sandy Bridge
-- `ANVIL_CPU_X86_64_HASWELL` - Intel Haswell
-- `ANVIL_CPU_X86_64_SKYLAKE` - Intel Skylake
-- `ANVIL_CPU_X86_64_ICELAKE` - Intel Ice Lake
-- `ANVIL_CPU_X86_64_ZEN` - AMD Zen
-- `ANVIL_CPU_X86_64_ZEN3` - AMD Zen 3
-- `ANVIL_CPU_X86_64_ZEN4` - AMD Zen 4
+#### x86 and x86-64
+
+The x86-64 models also run i386 code. Feature sets follow clang 23 and
+GCC 16 (`clang -march=X -E -dM -x c /dev/null`), restricted to the bits
+ANVIL defines; every model also has i486, CX8, CMOV, MMX, SSE and SSE2.
+
+| Name | Enum | Features (beyond the row it builds on) |
+|---|---|---|
+| `x86-64` | `ANVIL_CPU_X86_64_GENERIC` | SSE2 |
+| `nocona` | `ANVIL_CPU_X86_64_NOCONA` | SSE3, CX16 |
+| `core2` | `ANVIL_CPU_X86_64_CORE2` | nocona + SSSE3 |
+| `x86-64-v2`, `nehalem` | `ANVIL_CPU_X86_64_V2`, `_NEHALEM` | core2 + SSE4.1, SSE4.2, POPCNT |
+| `westmere` | `ANVIL_CPU_X86_64_WESTMERE` | v2 + PCLMUL |
+| `sandybridge` | `ANVIL_CPU_X86_64_SANDYBRIDGE` | westmere + AVX |
+| `ivybridge` | `ANVIL_CPU_X86_64_IVYBRIDGE` | sandybridge + F16C |
+| `x86-64-v3` | `ANVIL_CPU_X86_64_V3` | v2 + AVX, AVX2, FMA, F16C, BMI1, BMI2, LZCNT, MOVBE |
+| `haswell` | `ANVIL_CPU_X86_64_HASWELL` | v3 + PCLMUL (no AES: clang and GCC leave it to Skylake) |
+| `broadwell` | `ANVIL_CPU_X86_64_BROADWELL` | haswell + ADX |
+| `skylake` | `ANVIL_CPU_X86_64_SKYLAKE` | broadwell + AES |
+| `alderlake`, `raptorlake`, `meteorlake` | `_ALDERLAKE`, `_RAPTORLAKE`, `_METEORLAKE` | skylake + SHA, VAES, VPCLMULQDQ, GFNI, AVX-VNNI |
+| `arrowlake`, `arrowlake-s`, `lunarlake`, `pantherlake`, `sierraforest`, `clearwaterforest` | `_ARROWLAKE`, `_ARROWLAKE_S`, `_LUNARLAKE`, `_PANTHERLAKE`, `_SIERRAFOREST`, `_CLEARWATERFOREST` | alderlake + AVX-IFMA, AVX-VNNI-INT8, CMPCCXADD |
+| `x86-64-v4` | `ANVIL_CPU_X86_64_V4` | v3 + AVX-512 F, CD, BW, DQ, VL |
+| `skylake-avx512` | `ANVIL_CPU_X86_64_SKYLAKE_AVX512` | skylake + AVX-512 F, CD, BW, DQ, VL |
+| `cascadelake` | `ANVIL_CPU_X86_64_CASCADELAKE` | skylake-avx512 + AVX-512 VNNI |
+| `cooperlake` | `ANVIL_CPU_X86_64_COOPERLAKE` | cascadelake + AVX-512 BF16 |
+| `icelake-client` (alias `icelake`), `icelake-server`, `tigerlake`, `rocketlake` | `_ICELAKE`, `_ICELAKE_SERVER`, `_TIGERLAKE`, `_ROCKETLAKE` | cascadelake + AVX-512 VBMI, VBMI2, BITALG, VPOPCNTDQ, IFMA, SHA, VAES, VPCLMULQDQ, GFNI |
+| `sapphirerapids`, `emeraldrapids` | `_SAPPHIRERAPIDS`, `_EMERALDRAPIDS` | icelake + AVX-512 BF16, FP16, AVX-VNNI |
+| `graniterapids` | `ANVIL_CPU_X86_64_GRANITERAPIDS` | sapphirerapids + AVX10.1 (as GCC and Intel list it; clang 23 does not set the bit) |
+| `diamondrapids` | `ANVIL_CPU_X86_64_DIAMONDRAPIDS` | graniterapids + AVX10.2, AVX-IFMA, AVX-VNNI-INT8, CMPCCXADD, APX |
+| `k8`, `k10`, `bulldozer` | `_K8`, `_K10`, `_BULLDOZER` | AMD families 0Fh, 10h, 15h |
+| `zen` (alias `znver1`), `zen2` (`znver2`) | `_ZEN`, `_ZEN2` | skylake + SHA, SSE4a |
+| `zen3` (`znver3`) | `ANVIL_CPU_X86_64_ZEN3` | zen + VAES, VPCLMULQDQ |
+| `zen4` (`znver4`) | `ANVIL_CPU_X86_64_ZEN4` | zen3 + GFNI, AVX-512 F, CD, BW, DQ, VL, VNNI, BF16, VBMI, VBMI2, BITALG, VPOPCNTDQ, IFMA (no FP16) |
+| `zen5` (`znver5`) | `ANVIL_CPU_X86_64_ZEN5` | zen4 + AVX-VNNI |
+
+The i386 models are `i386`, `i486`, `pentium`, `pentium-mmx`, `pentium-pro`,
+`pentium2`, `pentium3`, `pentium4`, `k6` and `athlon`.
 
 ### CPU Feature Flags
 
@@ -578,12 +639,48 @@ Gets the features for a specific CPU model (without context overrides).
 - `ANVIL_FEATURE_ARM64_BF16` - BFloat16
 
 #### x86/x86-64 Features
-- `ANVIL_FEATURE_X86_SSE` - SSE
-- `ANVIL_FEATURE_X86_SSE2` - SSE2
-- `ANVIL_FEATURE_X86_AVX` - AVX
-- `ANVIL_FEATURE_X86_AVX2` - AVX2
-- `ANVIL_FEATURE_X86_AVX512F` - AVX-512 Foundation
-- `ANVIL_FEATURE_X86_FMA` - FMA3
+
+| Feature | Name | Needs | Read by |
+|---|---|---|---|
+| `ANVIL_FEATURE_X86_I486` | `i486` | | CMPXCHG/XADD atomics, BSWAP |
+| `ANVIL_FEATURE_X86_CX8` | `cx8` | i486 | (CMPXCHG8B; no reader yet) |
+| `ANVIL_FEATURE_X86_CMOV` | `cmov` | | i386 `cmov`, `fucomip` |
+| `ANVIL_FEATURE_X86_MMX` | `mmx` | | (no reader) |
+| `ANVIL_FEATURE_X86_SSE`, `_SSE2` | `sse`, `sse2` | SSE2: sse | i386 SSE FP and vectors |
+| `ANVIL_FEATURE_X86_SSE3`, `_SSSE3`, `_SSE41`, `_SSE42` | `sse3`, `ssse3`, `sse4.1`, `sse4.2` | each the previous one | vector instruction table (`x86_sse_isa.c`) |
+| `ANVIL_FEATURE_X86_POPCNT`, `_LZCNT` | `popcnt`, `lzcnt` | | (no reader yet: V12) |
+| `ANVIL_FEATURE_X86_BMI1`, `_BMI2` | `bmi`, `bmi2` | | planned (doc/REVIEW.md C9) |
+| `ANVIL_FEATURE_X86_MOVBE` | `movbe` | | (no reader) |
+| `ANVIL_FEATURE_X86_AVX`, `_AVX2`, `_FMA` | `avx`, `avx2`, `fma` | AVX: sse4.2; AVX2, FMA: avx | VEX forms, FMA3 (`x86_sse_isa.c`) |
+| `ANVIL_FEATURE_X86_CX16` | `cx16` | cx8 | planned (C9) |
+| `ANVIL_FEATURE_X86_SSE4A` | `sse4a` | sse3 | planned (C9) |
+| `ANVIL_FEATURE_X86_F16C` | `f16c` | avx | planned (C9) |
+| `ANVIL_FEATURE_X86_ADX` | `adx` | | planned (C9) |
+| `ANVIL_FEATURE_X86_AES`, `_PCLMUL`, `_SHA`, `_GFNI` | `aes`, `pclmul`, `sha`, `gfni` | sse2 | planned (C9) |
+| `ANVIL_FEATURE_X86_VAES` | `vaes` | avx2, aes | planned (C9) |
+| `ANVIL_FEATURE_X86_VPCLMULQDQ` | `vpclmulqdq` | avx, pclmul | planned (C9) |
+| `ANVIL_FEATURE_X86_AVX512F` | `avx512f` | avx2, fma, f16c | planned (C9) |
+| `ANVIL_FEATURE_X86_AVX512CD`, `_DQ`, `_VL`, `_VNNI`, `_IFMA`, `_VPOPCNTDQ` | `avx512cd`, `avx512dq`, `avx512vl`, `avx512vnni`, `avx512ifma`, `avx512vpopcntdq` | avx512f | planned (C9) |
+| `ANVIL_FEATURE_X86_AVX512BW` | `avx512bw` | avx512f | planned (C9) |
+| `ANVIL_FEATURE_X86_AVX512BF16`, `_FP16`, `_VBMI`, `_VBMI2`, `_BITALG` | `avx512bf16`, `avx512fp16`, `avx512vbmi`, `avx512vbmi2`, `avx512bitalg` | avx512bw | planned (C9) |
+| `ANVIL_FEATURE_X86_AVXVNNI`, `_AVXIFMA`, `_AVXVNNIINT8` | `avxvnni`, `avxifma`, `avxvnniint8` | avx2 | planned (C9) |
+| `ANVIL_FEATURE_X86_AVX10_1` | `avx10.1` | the Sapphire Rapids AVX-512 set (F, CD, BW, DQ, VL, VNNI, BF16, FP16, VBMI, VBMI2, BITALG, VPOPCNTDQ, IFMA) | planned (C9) |
+| `ANVIL_FEATURE_X86_AVX10_2` | `avx10.2` | avx10.1 | planned (C9) |
+| `ANVIL_FEATURE_X86_APX` | `apxf` | | planned (C9); 64-bit mode only |
+| `ANVIL_FEATURE_X86_CMPCCXADD` | `cmpccxadd` | | planned (C9) |
+
+The dependencies are those clang and GCC apply to `-m<feature>`, restricted
+to instruction-set ones (SSE4.2 does not bring POPCNT here: it is a CPUID
+bit of its own, and both compilers keep SSE4.2 under `-mno-popcnt`).
+
+#### Feature dependencies
+
+A feature's instructions extend those of the features it needs (the
+"Needs" columns). Selecting a model applies its whole set;
+`anvil_ctx_enable_feature` adds a feature with everything it needs, and
+`anvil_ctx_disable_feature` removes a feature with everything that needs
+it, so the effective set is always closed: a backend that reads one
+feature may rely on the ones it needs.
 
 ## Value API
 

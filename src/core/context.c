@@ -1158,8 +1158,11 @@ anvil_error_t anvil_ctx_enable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t fe
         return ANVIL_ERR_INVALID_ARG;
     }
     
-    ctx->features_enabled |= feature;
-    ctx->features_disabled &= ~feature;  /* Remove from disabled if present */
+    /* The feature comes with what it needs, and the latest request wins:
+     * none of them stays disabled. */
+    anvil_cpu_features_t needed = anvil_cpu_features_needed(ctx->arch, feature);
+    ctx->features_enabled |= needed;
+    ctx->features_disabled &= ~needed;
     anvil_update_cpu_features(ctx);
     
     return ANVIL_OK;
@@ -1174,8 +1177,9 @@ anvil_error_t anvil_ctx_disable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t f
         return ANVIL_ERR_NO_TARGET;
     }
     
+    /* The latest request wins: what needs the feature is no longer enabled. */
     ctx->features_disabled |= feature;
-    ctx->features_enabled &= ~feature;  /* Remove from enabled if present */
+    ctx->features_enabled &= ~anvil_cpu_features_dependent(ctx->arch, feature);
     anvil_update_cpu_features(ctx);
     
     return ANVIL_OK;

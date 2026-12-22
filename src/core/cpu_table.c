@@ -26,6 +26,30 @@ typedef struct {
     anvil_cpu_features_t features;
 } cpu_model_info_t;
 
+#define X86_BASE (ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2)
+#define X86_V2 (X86_BASE | ANVIL_FEATURE_X86_CX16 | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 | ANVIL_FEATURE_X86_SSE42 | \
+                ANVIL_FEATURE_X86_POPCNT)
+#define X86_V3 (X86_V2 | ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_BMI1 | ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_F16C | \
+                ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE)
+#define X86_AVX512_V4 (ANVIL_FEATURE_X86_AVX512F | ANVIL_FEATURE_X86_AVX512CD | ANVIL_FEATURE_X86_AVX512BW | ANVIL_FEATURE_X86_AVX512DQ | \
+                       ANVIL_FEATURE_X86_AVX512VL)
+#define X86_V4 (X86_V3 | X86_AVX512_V4)
+#define X86_AVX512_ICELAKE (X86_AVX512_V4 | ANVIL_FEATURE_X86_AVX512VNNI | ANVIL_FEATURE_X86_AVX512VBMI | ANVIL_FEATURE_X86_AVX512VBMI2 | \
+                            ANVIL_FEATURE_X86_AVX512BITALG | ANVIL_FEATURE_X86_AVX512VPOPCNTDQ | ANVIL_FEATURE_X86_AVX512IFMA)
+#define X86_AVX512_SAPPHIRERAPIDS (X86_AVX512_ICELAKE | ANVIL_FEATURE_X86_AVX512BF16 | ANVIL_FEATURE_X86_AVX512FP16)
+#define X86_GF_CRYPTO (ANVIL_FEATURE_X86_SHA | ANVIL_FEATURE_X86_VAES | ANVIL_FEATURE_X86_VPCLMULQDQ | ANVIL_FEATURE_X86_GFNI)
+#define X86_HASWELL (X86_V3 | ANVIL_FEATURE_X86_PCLMUL)
+#define X86_SKYLAKE (X86_HASWELL | ANVIL_FEATURE_X86_ADX | ANVIL_FEATURE_X86_AES)
+#define X86_SKYLAKE_AVX512 (X86_SKYLAKE | X86_AVX512_V4)
+#define X86_ICELAKE (X86_SKYLAKE | X86_AVX512_ICELAKE | X86_GF_CRYPTO)
+#define X86_SAPPHIRERAPIDS (X86_SKYLAKE | X86_AVX512_SAPPHIRERAPIDS | X86_GF_CRYPTO | ANVIL_FEATURE_X86_AVXVNNI)
+#define X86_ALDERLAKE (X86_SKYLAKE | X86_GF_CRYPTO | ANVIL_FEATURE_X86_AVXVNNI)
+#define X86_ARROWLAKE (X86_ALDERLAKE | ANVIL_FEATURE_X86_AVXIFMA | ANVIL_FEATURE_X86_AVXVNNIINT8 | ANVIL_FEATURE_X86_CMPCCXADD)
+#define X86_ZEN (X86_SKYLAKE | ANVIL_FEATURE_X86_SHA | ANVIL_FEATURE_X86_SSE4A)
+#define X86_ZEN3 (X86_ZEN | ANVIL_FEATURE_X86_VAES | ANVIL_FEATURE_X86_VPCLMULQDQ)
+/* Zen 4 has the Sapphire Rapids AVX-512 set but FP16. */
+#define X86_ZEN4 (X86_ZEN3 | ANVIL_FEATURE_X86_GFNI | X86_AVX512_ICELAKE | ANVIL_FEATURE_X86_AVX512BF16)
+
 static const cpu_model_info_t cpu_model_table[] = {
     /* Generic */
     { ANVIL_CPU_GENERIC, "generic", ANVIL_ARCH_COUNT, 0 },
@@ -236,99 +260,65 @@ static const cpu_model_info_t cpu_model_table[] = {
     { ANVIL_CPU_X86_ATHLON, "athlon", ANVIL_ARCH_X86, 
         ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE },
     
-    /* x86-64 */
-    { ANVIL_CPU_X86_64_GENERIC, "x86-64", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 },
-    { ANVIL_CPU_X86_64_NOCONA, "nocona", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 },
-    { ANVIL_CPU_X86_64_CORE2, "core2", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 },
-    { ANVIL_CPU_X86_64_NEHALEM, "nehalem", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT },
-    { ANVIL_CPU_X86_64_WESTMERE, "westmere", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT },
-    { ANVIL_CPU_X86_64_SANDYBRIDGE, "sandybridge", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX },
-    { ANVIL_CPU_X86_64_IVYBRIDGE, "ivybridge", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX },
-    { ANVIL_CPU_X86_64_HASWELL, "haswell", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX |
-        ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 |
-        ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE },
-    { ANVIL_CPU_X86_64_BROADWELL, "broadwell", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX |
-        ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 |
-        ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE },
-    { ANVIL_CPU_X86_64_SKYLAKE, "skylake", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX |
-        ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 |
-        ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE },
-    { ANVIL_CPU_X86_64_ICELAKE, "icelake", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX |
-        ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 |
-        ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE |
-        ANVIL_FEATURE_X86_AVX512F },
-    { ANVIL_CPU_X86_64_ALDERLAKE, "alderlake", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX |
-        ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 |
-        ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE },
+    /* x86-64: the -march feature sets of clang 23 and GCC 16 (the X86_*
+     * groups above are the levels and generations they build on). */
+    { ANVIL_CPU_X86_64_GENERIC, "x86-64", ANVIL_ARCH_X86_64, X86_BASE },
+    { ANVIL_CPU_X86_64_NOCONA, "nocona", ANVIL_ARCH_X86_64, X86_BASE | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_CX16 },
+    { ANVIL_CPU_X86_64_CORE2, "core2", ANVIL_ARCH_X86_64,
+        X86_BASE | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_CX16 },
+    { ANVIL_CPU_X86_64_NEHALEM, "nehalem", ANVIL_ARCH_X86_64, X86_V2 },
+    { ANVIL_CPU_X86_64_WESTMERE, "westmere", ANVIL_ARCH_X86_64, X86_V2 | ANVIL_FEATURE_X86_PCLMUL },
+    { ANVIL_CPU_X86_64_SANDYBRIDGE, "sandybridge", ANVIL_ARCH_X86_64, X86_V2 | ANVIL_FEATURE_X86_PCLMUL | ANVIL_FEATURE_X86_AVX },
+    { ANVIL_CPU_X86_64_IVYBRIDGE, "ivybridge", ANVIL_ARCH_X86_64,
+        X86_V2 | ANVIL_FEATURE_X86_PCLMUL | ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_F16C },
+    { ANVIL_CPU_X86_64_HASWELL, "haswell", ANVIL_ARCH_X86_64, X86_HASWELL },
+    { ANVIL_CPU_X86_64_BROADWELL, "broadwell", ANVIL_ARCH_X86_64, X86_HASWELL | ANVIL_FEATURE_X86_ADX },
+    { ANVIL_CPU_X86_64_SKYLAKE, "skylake", ANVIL_ARCH_X86_64, X86_SKYLAKE },
+    { ANVIL_CPU_X86_64_ICELAKE, "icelake-client", ANVIL_ARCH_X86_64, X86_ICELAKE },
+    { ANVIL_CPU_X86_64_ALDERLAKE, "alderlake", ANVIL_ARCH_X86_64, X86_ALDERLAKE },
     { ANVIL_CPU_X86_64_K8, "k8", ANVIL_ARCH_X86_64, 
         ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
         ANVIL_FEATURE_X86_SSE3 },
-    { ANVIL_CPU_X86_64_K10, "k10", ANVIL_ARCH_X86_64, 
+    /* Family 10h: SSE4a and ABM (popcnt, lzcnt), no SSSE3 or SSE4.1/4.2. */
+    { ANVIL_CPU_X86_64_K10, "k10", ANVIL_ARCH_X86_64,
         ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSE41 | ANVIL_FEATURE_X86_SSE42 |
-        ANVIL_FEATURE_X86_POPCNT },
+        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_LZCNT },
     { ANVIL_CPU_X86_64_BULLDOZER, "bulldozer", ANVIL_ARCH_X86_64, 
         ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
         ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
         ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX |
         ANVIL_FEATURE_X86_FMA },
-    { ANVIL_CPU_X86_64_ZEN, "zen", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX |
-        ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 |
-        ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE },
-    { ANVIL_CPU_X86_64_ZEN2, "zen2", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX |
-        ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 |
-        ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE },
-    { ANVIL_CPU_X86_64_ZEN3, "zen3", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX |
-        ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 |
-        ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE },
-    { ANVIL_CPU_X86_64_ZEN4, "zen4", ANVIL_ARCH_X86_64, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 |
-        ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 |
-        ANVIL_FEATURE_X86_SSE42 | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_AVX |
-        ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 |
-        ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE |
-        ANVIL_FEATURE_X86_AVX512F },
+    { ANVIL_CPU_X86_64_ZEN, "zen", ANVIL_ARCH_X86_64, X86_ZEN },
+    { ANVIL_CPU_X86_64_ZEN2, "zen2", ANVIL_ARCH_X86_64, X86_ZEN },
+    { ANVIL_CPU_X86_64_ZEN3, "zen3", ANVIL_ARCH_X86_64, X86_ZEN3 },
+    { ANVIL_CPU_X86_64_ZEN4, "zen4", ANVIL_ARCH_X86_64, X86_ZEN4 },
+    { ANVIL_CPU_X86_64_V2, "x86-64-v2", ANVIL_ARCH_X86_64, X86_V2 },
+    { ANVIL_CPU_X86_64_V3, "x86-64-v3", ANVIL_ARCH_X86_64, X86_V3 },
+    { ANVIL_CPU_X86_64_V4, "x86-64-v4", ANVIL_ARCH_X86_64, X86_V4 },
+    { ANVIL_CPU_X86_64_SKYLAKE_AVX512, "skylake-avx512", ANVIL_ARCH_X86_64, X86_SKYLAKE_AVX512 },
+    { ANVIL_CPU_X86_64_CASCADELAKE, "cascadelake", ANVIL_ARCH_X86_64, X86_SKYLAKE_AVX512 | ANVIL_FEATURE_X86_AVX512VNNI },
+    { ANVIL_CPU_X86_64_COOPERLAKE, "cooperlake", ANVIL_ARCH_X86_64,
+        X86_SKYLAKE_AVX512 | ANVIL_FEATURE_X86_AVX512VNNI | ANVIL_FEATURE_X86_AVX512BF16 },
+    { ANVIL_CPU_X86_64_ICELAKE_SERVER, "icelake-server", ANVIL_ARCH_X86_64, X86_ICELAKE },
+    { ANVIL_CPU_X86_64_TIGERLAKE, "tigerlake", ANVIL_ARCH_X86_64, X86_ICELAKE },
+    { ANVIL_CPU_X86_64_ROCKETLAKE, "rocketlake", ANVIL_ARCH_X86_64, X86_ICELAKE },
+    { ANVIL_CPU_X86_64_SAPPHIRERAPIDS, "sapphirerapids", ANVIL_ARCH_X86_64, X86_SAPPHIRERAPIDS },
+    { ANVIL_CPU_X86_64_EMERALDRAPIDS, "emeraldrapids", ANVIL_ARCH_X86_64, X86_SAPPHIRERAPIDS },
+    /* AVX10.1 as GCC 16 and Intel list it; clang 23 leaves the bit off
+     * (the instructions are the Sapphire Rapids set either way). */
+    { ANVIL_CPU_X86_64_GRANITERAPIDS, "graniterapids", ANVIL_ARCH_X86_64, X86_SAPPHIRERAPIDS | ANVIL_FEATURE_X86_AVX10_1 },
+    { ANVIL_CPU_X86_64_DIAMONDRAPIDS, "diamondrapids", ANVIL_ARCH_X86_64,
+        X86_SAPPHIRERAPIDS | ANVIL_FEATURE_X86_AVX10_2 | ANVIL_FEATURE_X86_AVX10_1 | ANVIL_FEATURE_X86_AVXIFMA |
+        ANVIL_FEATURE_X86_AVXVNNIINT8 | ANVIL_FEATURE_X86_CMPCCXADD | ANVIL_FEATURE_X86_APX },
+    { ANVIL_CPU_X86_64_RAPTORLAKE, "raptorlake", ANVIL_ARCH_X86_64, X86_ALDERLAKE },
+    { ANVIL_CPU_X86_64_METEORLAKE, "meteorlake", ANVIL_ARCH_X86_64, X86_ALDERLAKE },
+    { ANVIL_CPU_X86_64_ARROWLAKE, "arrowlake", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
+    { ANVIL_CPU_X86_64_ARROWLAKE_S, "arrowlake-s", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
+    { ANVIL_CPU_X86_64_LUNARLAKE, "lunarlake", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
+    { ANVIL_CPU_X86_64_PANTHERLAKE, "pantherlake", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
+    { ANVIL_CPU_X86_64_SIERRAFOREST, "sierraforest", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
+    { ANVIL_CPU_X86_64_CLEARWATERFOREST, "clearwaterforest", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
+    { ANVIL_CPU_X86_64_ZEN5, "zen5", ANVIL_ARCH_X86_64, X86_ZEN4 | ANVIL_FEATURE_X86_AVXVNNI },
     
     /* Sentinel */
     { 0, NULL, 0, 0 }
@@ -345,18 +335,216 @@ static const cpu_model_info_t *find_cpu_model_info(anvil_cpu_model_t model)
     return NULL;
 }
 
-/* Update effective CPU features based on model and overrides */
+/* Other names of models, as other compilers spell them. */
+static const struct {
+    anvil_cpu_model_t model;
+    const char *name;
+} cpu_model_aliases[] = {
+    { ANVIL_CPU_X86_64_ICELAKE, "icelake" },
+    { ANVIL_CPU_X86_64_ZEN, "znver1" },
+    { ANVIL_CPU_X86_64_ZEN2, "znver2" },
+    { ANVIL_CPU_X86_64_ZEN3, "znver3" },
+    { ANVIL_CPU_X86_64_ZEN4, "znver4" },
+    { ANVIL_CPU_X86_64_ZEN5, "znver5" },
+};
+
+/* Every feature of a family: its name (as clang and GCC spell it where
+ * they have one), the features it needs (the instructions extend theirs),
+ * and the assembler's name for the extension where the assembler must be
+ * told of it. */
+#define FEATURE(bit, spelling, base) { spelling, bit, base, NULL }
+
+static const anvil_cpu_feature_info_t x86_features[] = {
+    FEATURE(ANVIL_FEATURE_X86_I486, "i486", 0),
+    FEATURE(ANVIL_FEATURE_X86_CX8, "cx8", ANVIL_FEATURE_X86_I486),
+    FEATURE(ANVIL_FEATURE_X86_CX16, "cx16", ANVIL_FEATURE_X86_CX8),
+    FEATURE(ANVIL_FEATURE_X86_CMOV, "cmov", 0),
+    FEATURE(ANVIL_FEATURE_X86_MMX, "mmx", 0),
+    FEATURE(ANVIL_FEATURE_X86_SSE, "sse", 0),
+    FEATURE(ANVIL_FEATURE_X86_SSE2, "sse2", ANVIL_FEATURE_X86_SSE),
+    FEATURE(ANVIL_FEATURE_X86_SSE3, "sse3", ANVIL_FEATURE_X86_SSE2),
+    FEATURE(ANVIL_FEATURE_X86_SSSE3, "ssse3", ANVIL_FEATURE_X86_SSE3),
+    FEATURE(ANVIL_FEATURE_X86_SSE41, "sse4.1", ANVIL_FEATURE_X86_SSSE3),
+    FEATURE(ANVIL_FEATURE_X86_SSE42, "sse4.2", ANVIL_FEATURE_X86_SSE41),
+    FEATURE(ANVIL_FEATURE_X86_SSE4A, "sse4a", ANVIL_FEATURE_X86_SSE3),
+    FEATURE(ANVIL_FEATURE_X86_POPCNT, "popcnt", 0),
+    FEATURE(ANVIL_FEATURE_X86_LZCNT, "lzcnt", 0),
+    FEATURE(ANVIL_FEATURE_X86_BMI1, "bmi", 0),
+    FEATURE(ANVIL_FEATURE_X86_BMI2, "bmi2", 0),
+    FEATURE(ANVIL_FEATURE_X86_MOVBE, "movbe", 0),
+    FEATURE(ANVIL_FEATURE_X86_ADX, "adx", 0),
+    FEATURE(ANVIL_FEATURE_X86_AES, "aes", ANVIL_FEATURE_X86_SSE2),
+    FEATURE(ANVIL_FEATURE_X86_PCLMUL, "pclmul", ANVIL_FEATURE_X86_SSE2),
+    FEATURE(ANVIL_FEATURE_X86_SHA, "sha", ANVIL_FEATURE_X86_SSE2),
+    FEATURE(ANVIL_FEATURE_X86_GFNI, "gfni", ANVIL_FEATURE_X86_SSE2),
+    FEATURE(ANVIL_FEATURE_X86_AVX, "avx", ANVIL_FEATURE_X86_SSE42),
+    FEATURE(ANVIL_FEATURE_X86_AVX2, "avx2", ANVIL_FEATURE_X86_AVX),
+    FEATURE(ANVIL_FEATURE_X86_FMA, "fma", ANVIL_FEATURE_X86_AVX),
+    FEATURE(ANVIL_FEATURE_X86_F16C, "f16c", ANVIL_FEATURE_X86_AVX),
+    FEATURE(ANVIL_FEATURE_X86_VAES, "vaes", ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_AES),
+    FEATURE(ANVIL_FEATURE_X86_VPCLMULQDQ, "vpclmulqdq", ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_PCLMUL),
+    FEATURE(ANVIL_FEATURE_X86_AVXVNNI, "avxvnni", ANVIL_FEATURE_X86_AVX2),
+    FEATURE(ANVIL_FEATURE_X86_AVXIFMA, "avxifma", ANVIL_FEATURE_X86_AVX2),
+    FEATURE(ANVIL_FEATURE_X86_AVXVNNIINT8, "avxvnniint8", ANVIL_FEATURE_X86_AVX2),
+    FEATURE(ANVIL_FEATURE_X86_AVX512F, "avx512f", ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_F16C),
+    FEATURE(ANVIL_FEATURE_X86_AVX512CD, "avx512cd", ANVIL_FEATURE_X86_AVX512F),
+    FEATURE(ANVIL_FEATURE_X86_AVX512BW, "avx512bw", ANVIL_FEATURE_X86_AVX512F),
+    FEATURE(ANVIL_FEATURE_X86_AVX512DQ, "avx512dq", ANVIL_FEATURE_X86_AVX512F),
+    FEATURE(ANVIL_FEATURE_X86_AVX512VL, "avx512vl", ANVIL_FEATURE_X86_AVX512F),
+    FEATURE(ANVIL_FEATURE_X86_AVX512VNNI, "avx512vnni", ANVIL_FEATURE_X86_AVX512F),
+    FEATURE(ANVIL_FEATURE_X86_AVX512IFMA, "avx512ifma", ANVIL_FEATURE_X86_AVX512F),
+    FEATURE(ANVIL_FEATURE_X86_AVX512VPOPCNTDQ, "avx512vpopcntdq", ANVIL_FEATURE_X86_AVX512F),
+    FEATURE(ANVIL_FEATURE_X86_AVX512BF16, "avx512bf16", ANVIL_FEATURE_X86_AVX512BW),
+    FEATURE(ANVIL_FEATURE_X86_AVX512FP16, "avx512fp16", ANVIL_FEATURE_X86_AVX512BW),
+    FEATURE(ANVIL_FEATURE_X86_AVX512VBMI, "avx512vbmi", ANVIL_FEATURE_X86_AVX512BW),
+    FEATURE(ANVIL_FEATURE_X86_AVX512VBMI2, "avx512vbmi2", ANVIL_FEATURE_X86_AVX512BW),
+    FEATURE(ANVIL_FEATURE_X86_AVX512BITALG, "avx512bitalg", ANVIL_FEATURE_X86_AVX512BW),
+    FEATURE(ANVIL_FEATURE_X86_AVX10_1, "avx10.1", X86_AVX512_SAPPHIRERAPIDS),
+    FEATURE(ANVIL_FEATURE_X86_AVX10_2, "avx10.2", ANVIL_FEATURE_X86_AVX10_1),
+    FEATURE(ANVIL_FEATURE_X86_APX, "apxf", 0),
+    FEATURE(ANVIL_FEATURE_X86_CMPCCXADD, "cmpccxadd", 0),
+    { NULL, 0, 0, NULL }
+};
+
+static const anvil_cpu_feature_info_t ppc_features[] = {
+    FEATURE(ANVIL_FEATURE_PPC_64BIT, "64bit", 0),
+    FEATURE(ANVIL_FEATURE_PPC_FSQRT, "fsqrt", 0),
+    FEATURE(ANVIL_FEATURE_PPC_FPCVT, "fpcvt", 0),
+    FEATURE(ANVIL_FEATURE_PPC_MFTB, "mftb", 0),
+    FEATURE(ANVIL_FEATURE_PPC_FPRND, "fprnd", 0),
+    FEATURE(ANVIL_FEATURE_PPC_CMPB, "cmpb", 0),
+    FEATURE(ANVIL_FEATURE_PPC_POPCNTD, "popcntd", 0),
+    FEATURE(ANVIL_FEATURE_PPC_ISEL, "isel", 0),
+    FEATURE(ANVIL_FEATURE_PPC_LDBRX, "ldbrx", 0),
+    FEATURE(ANVIL_FEATURE_PPC_FCPSGN, "fcpsgn", 0),
+    FEATURE(ANVIL_FEATURE_PPC_DFP, "dfp", 0),
+    FEATURE(ANVIL_FEATURE_PPC_HTM, "htm", 0),
+    FEATURE(ANVIL_FEATURE_PPC_ISA300, "isa-v30-instructions", 0),
+    FEATURE(ANVIL_FEATURE_PPC_ALTIVEC, "altivec", 0),
+    FEATURE(ANVIL_FEATURE_PPC_VSX, "vsx", ANVIL_FEATURE_PPC_ALTIVEC),
+    FEATURE(ANVIL_FEATURE_PPC_POWER8_VEC, "power8-vector", ANVIL_FEATURE_PPC_VSX),
+    FEATURE(ANVIL_FEATURE_PPC_POWER9_VEC, "power9-vector", ANVIL_FEATURE_PPC_POWER8_VEC),
+    FEATURE(ANVIL_FEATURE_PPC_MMA, "mma", 0),
+    FEATURE(ANVIL_FEATURE_PPC_PCREL, "pcrel", 0),
+    { NULL, 0, 0, NULL }
+};
+
+static const anvil_cpu_feature_info_t zarch_features[] = {
+    FEATURE(ANVIL_FEATURE_ZARCH_IMMREL, "immediate-relative", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_BFP, "bfp", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_LONGDISP, "long-displacement", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_HFP_EXT, "hfp-extensions", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_EIMM, "extended-immediate", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_DFP, "dfp", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_GIE, "general-instructions-extension", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_DISTINCT, "distinct-ops", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_HIGHWORD, "high-word", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_INTERLOCKED, "interlocked-access1", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_LOADSTORE, "load-store-on-cond", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_POPCOUNT, "population-count", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_MISCEXT, "miscellaneous-extensions", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_MISCEXT2, "miscellaneous-extensions-2", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_MISCEXT3, "miscellaneous-extensions-3", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_VECTOR, "vector", 0),
+    FEATURE(ANVIL_FEATURE_ZARCH_VECTOR_ENH1, "vector-enhancements-1", ANVIL_FEATURE_ZARCH_VECTOR),
+    FEATURE(ANVIL_FEATURE_ZARCH_VECTOR_ENH2, "vector-enhancements-2", ANVIL_FEATURE_ZARCH_VECTOR_ENH1),
+    FEATURE(ANVIL_FEATURE_ZARCH_NNPA, "nnp-assist", 0),
+    { NULL, 0, 0, NULL }
+};
+
+static const anvil_cpu_feature_info_t arm64_features[] = {
+    FEATURE(ANVIL_FEATURE_ARM64_NEON, "simd", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_CRC32, "crc", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_AES, "aes", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_SHA1, "sha1", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_SHA256, "sha2", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_ATOMICS, "lse", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_RCPC, "rcpc", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_FP16, "fp16", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_DOTPROD, "dotprod", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_JSCVT, "jscvt", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_FCMA, "fcma", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_BF16, "bf16", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_I8MM, "i8mm", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_SVE, "sve", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_SVE2, "sve2", 0),
+    FEATURE(ANVIL_FEATURE_ARM64_SME, "sme", 0),
+    { NULL, 0, 0, NULL }
+};
+
+#undef FEATURE
+
+/* The architectures sharing one feature namespace, and its features. */
+static const struct {
+    unsigned archs;
+    const anvil_cpu_feature_info_t *features;
+} cpu_families[] = {
+    { (1u << ANVIL_ARCH_X86) | (1u << ANVIL_ARCH_X86_64), x86_features },
+    { (1u << ANVIL_ARCH_PPC32) | (1u << ANVIL_ARCH_PPC64) | (1u << ANVIL_ARCH_PPC64LE), ppc_features },
+    { (1u << ANVIL_ARCH_S370) | (1u << ANVIL_ARCH_S370_XA) | (1u << ANVIL_ARCH_S390) | (1u << ANVIL_ARCH_ZARCH), zarch_features },
+    { 1u << ANVIL_ARCH_ARM64, arm64_features },
+};
+
+const anvil_cpu_feature_info_t *anvil_cpu_feature_table(anvil_arch_t arch)
+{
+    for (size_t i = 0; i < sizeof cpu_families / sizeof cpu_families[0]; i++) {
+        if ((unsigned)arch < ANVIL_ARCH_COUNT && (cpu_families[i].archs & (1u << arch)))
+            return cpu_families[i].features;
+    }
+    return NULL;
+}
+
+/* With every feature the ones in `features` need. */
+static anvil_cpu_features_t cpu_features_closed_up(const anvil_cpu_feature_info_t *table, anvil_cpu_features_t features)
+{
+    bool grew = table != NULL;
+    while (grew) {
+        grew = false;
+        for (const anvil_cpu_feature_info_t *entry = table; entry->name; entry++) {
+            if ((features & entry->feature) && (entry->needs & ~features)) {
+                features |= entry->needs;
+                grew = true;
+            }
+        }
+    }
+    return features;
+}
+
+/* With every feature that needs one in `features`. */
+static anvil_cpu_features_t cpu_features_closed_down(const anvil_cpu_feature_info_t *table, anvil_cpu_features_t features)
+{
+    bool grew = table != NULL;
+    while (grew) {
+        grew = false;
+        for (const anvil_cpu_feature_info_t *entry = table; entry->name; entry++) {
+            if ((entry->needs & features) && !(features & entry->feature)) {
+                features |= entry->feature;
+                grew = true;
+            }
+        }
+    }
+    return features;
+}
+
+anvil_cpu_features_t anvil_cpu_features_needed(anvil_arch_t arch, anvil_cpu_features_t features)
+{
+    return cpu_features_closed_up(anvil_cpu_feature_table(arch), features);
+}
+
+anvil_cpu_features_t anvil_cpu_features_dependent(anvil_arch_t arch, anvil_cpu_features_t features)
+{
+    return cpu_features_closed_down(anvil_cpu_feature_table(arch), features);
+}
+
+/* The model's features and the enabled ones with everything they need,
+ * less the disabled ones and everything that needs them: removing a
+ * feature removes the extensions built on it, whichever list named them. */
 void anvil_update_cpu_features(anvil_ctx_t *ctx)
 {
-    anvil_cpu_features_t base_features = 0;
-    
     const cpu_model_info_t *info = find_cpu_model_info(ctx->cpu_model);
-    if (info) {
-        base_features = info->features;
-    }
-    
-    /* Apply overrides: enable first, then disable */
-    ctx->cpu_features = (base_features | ctx->features_enabled) & ~ctx->features_disabled;
+    const anvil_cpu_feature_info_t *table = anvil_cpu_feature_table(ctx->arch);
+    anvil_cpu_features_t wanted = cpu_features_closed_up(table, (info ? info->features : 0) | ctx->features_enabled);
+    ctx->cpu_features = wanted & ~cpu_features_closed_down(table, ctx->features_disabled);
 }
 
 /* ============================================================================
@@ -393,7 +581,38 @@ bool anvil_cpu_model_lookup(anvil_arch_t arch, const char *name, anvil_cpu_model
             return true;
         }
     }
+    for (size_t i = 0; i < sizeof cpu_model_aliases / sizeof cpu_model_aliases[0]; i++) {
+        const cpu_model_info_t *info = find_cpu_model_info(cpu_model_aliases[i].model);
+        if (strcmp(cpu_model_aliases[i].name, name) == 0 && info && anvil_cpu_arch_runs(info->arch, arch)) {
+            *cpu = info->model;
+            return true;
+        }
+    }
     return false;
+}
+
+bool anvil_cpu_feature_lookup(anvil_arch_t arch, const char *name, anvil_cpu_features_t *feature)
+{
+    const anvil_cpu_feature_info_t *table = anvil_cpu_feature_table(arch);
+    if (!table || !name || !feature)
+        return false;
+    for (; table->name; table++) {
+        if (strcmp(table->name, name) == 0) {
+            *feature = table->feature;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *anvil_cpu_feature_name(anvil_arch_t arch, anvil_cpu_features_t feature)
+{
+    const anvil_cpu_feature_info_t *table = anvil_cpu_feature_table(arch);
+    for (; table && table->name; table++) {
+        if (table->feature == feature)
+            return table->name;
+    }
+    return NULL;
 }
 
 const char *anvil_cpu_model_name(anvil_cpu_model_t cpu)
@@ -405,10 +624,8 @@ const char *anvil_cpu_model_name(anvil_cpu_model_t cpu)
 anvil_cpu_features_t anvil_cpu_arch_feature_mask(anvil_arch_t arch)
 {
     anvil_cpu_features_t mask = 0;
-    for (size_t i = 0; cpu_model_table[i].name != NULL; i++) {
-        if (anvil_cpu_arch_runs(cpu_model_table[i].arch, arch))
-            mask |= cpu_model_table[i].features;
-    }
+    for (const anvil_cpu_feature_info_t *table = anvil_cpu_feature_table(arch); table && table->name; table++)
+        mask |= table->feature;
     return mask;
 }
 

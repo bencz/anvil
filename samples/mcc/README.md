@@ -68,7 +68,9 @@ make clean && make
 # Set optimization level
 ./mcc -O2 -o output.asm input.c
 
-# Pick the CPU model (instruction choices follow its features)
+# Pick the CPU model (instruction choices follow its features): any name or
+# alias of ANVIL's catalogue (doc/API.md, "Supported CPU Models"), such as
+# x86-64-v3, sapphirerapids, znver4, power9, z15
 ./mcc -O3 -mcpu=haswell -o output.s input.c
 
 # Cap the vectors the vectorizers form, in bits (a power of two, or none for

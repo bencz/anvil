@@ -80,6 +80,17 @@ ppc64le, z/Architecture CPUs for ESA/390); `anvil_cpu_model_lookup(arch, name)`
 finds a model by name among those that run the architecture (names such as
 "g4" exist in both the PowerPC and S/390 families; e.g. MCC's `-mcpu=power7`).
 
+The CPU catalogue (`src/core/cpu_table.c`) holds the models, their other
+names, and one feature table per architecture family: each feature's name
+and the features its instructions build on. The context's feature set is
+always closed under that table (a model's set, the enabled features with
+what they need, less the disabled ones with what needs them), so a backend
+that reads AVX-512 VL may rely on AVX2. Performance facts of a model that
+are not instruction sets live in the backend, keyed by model: x86's
+`backend/x86/x86_tuning.c` gives the preferred integer and floating-point
+vector widths (never wider than the features allow) and whether PDEP/PEXT
+are microcoded.
+
 **Instruction selection facts.** `src/backend/common/mir_isel.c` gives every
 MachineIR printer the same facts: which GPR vregs hold a known constant (their
 only definition is a `MOV` of an immediate), how often each vreg is used, and
