@@ -368,10 +368,12 @@ void codegen_add_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_func_t *func)
  * with the standard shape is that routine.  `signature` classifies the
  * result, then each parameter: v void, i integer, p pointer, d double,
  * f float.  Clearing an effect asserts it of every call; a read an
- * invalid argument can send astray keeps MAY_TRAP, and returning a pointer
- * into an argument keeps CAPTURE_POINTERS. */
+ * invalid argument can send astray keeps MAY_TRAP, returning a pointer
+ * into an argument keeps CAPTURE_POINTERS, and memory not reached through
+ * a pointer argument (the locale's tables, errno) OTHER_MEMORY. */
 #define LIBRARY_READS (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP)
 #define LIBRARY_FINDS (LIBRARY_READS | ANVIL_EFFECT_CAPTURE_POINTERS)
+#define LIBRARY_LOCALE (LIBRARY_READS | ANVIL_EFFECT_OTHER_MEMORY)
 
 static const struct {
     const char *name;
@@ -433,19 +435,19 @@ static const struct {
     {"tanh", "dd", 0, true, true},
     /* The character classes read the current locale's tables (and index
      * them with the argument). */
-    {"isalnum", "ii", LIBRARY_READS, false, true},
-    {"isalpha", "ii", LIBRARY_READS, false, true},
-    {"iscntrl", "ii", LIBRARY_READS, false, true},
-    {"isdigit", "ii", LIBRARY_READS, false, true},
-    {"isgraph", "ii", LIBRARY_READS, false, true},
-    {"islower", "ii", LIBRARY_READS, false, true},
-    {"isprint", "ii", LIBRARY_READS, false, true},
-    {"ispunct", "ii", LIBRARY_READS, false, true},
-    {"isspace", "ii", LIBRARY_READS, false, true},
-    {"isupper", "ii", LIBRARY_READS, false, true},
-    {"isxdigit", "ii", LIBRARY_READS, false, true},
-    {"tolower", "ii", LIBRARY_READS, false, true},
-    {"toupper", "ii", LIBRARY_READS, false, true},
+    {"isalnum", "ii", LIBRARY_LOCALE, false, true},
+    {"isalpha", "ii", LIBRARY_LOCALE, false, true},
+    {"iscntrl", "ii", LIBRARY_LOCALE, false, true},
+    {"isdigit", "ii", LIBRARY_LOCALE, false, true},
+    {"isgraph", "ii", LIBRARY_LOCALE, false, true},
+    {"islower", "ii", LIBRARY_LOCALE, false, true},
+    {"isprint", "ii", LIBRARY_LOCALE, false, true},
+    {"ispunct", "ii", LIBRARY_LOCALE, false, true},
+    {"isspace", "ii", LIBRARY_LOCALE, false, true},
+    {"isupper", "ii", LIBRARY_LOCALE, false, true},
+    {"isxdigit", "ii", LIBRARY_LOCALE, false, true},
+    {"tolower", "ii", LIBRARY_LOCALE, false, true},
+    {"toupper", "ii", LIBRARY_LOCALE, false, true},
     {"strlen", "ip", LIBRARY_READS, false, true},
     {"strcmp", "ipp", LIBRARY_READS, false, true},
     {"strncmp", "ippi", LIBRARY_READS, false, true},
@@ -466,6 +468,7 @@ static const struct {
 
 #undef LIBRARY_READS
 #undef LIBRARY_FINDS
+#undef LIBRARY_LOCALE
 
 static bool codegen_signature_letter_matches(char letter, mcc_type_t *type)
 {
@@ -549,7 +552,7 @@ anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym)
     {
         unsigned effects = library_routines[routine].effects;
         if (library_routines[routine].sets_errno && !cg->mcc_ctx->options.no_math_errno)
-            effects |= ANVIL_EFFECT_WRITE_MEMORY;
+            effects |= ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OTHER_MEMORY;
         anvil_func_set_effects(func, effects);
     }
     codegen_add_func(cg, sym, func);

@@ -79,22 +79,16 @@ static bool has_side_effects(const anvil_instr_t *instr)
         return true;
 
     if (instr->op == ANVIL_OP_CALL)
-        return anvil_opt_call_effects(instr) != 0;
+        return anvil_opt_call_kept(instr);
 
     /* A trap, memory, control flow or the floating-point environment. */
     return anvil_op_has(instr->op, ANVIL_OPF_TRAPS | ANVIL_OPF_MEMORY | ANVIL_OPF_TERMINATOR | ANVIL_OPF_FP_ENV);
 }
 
-/* A load that cannot fault: its whole range lies inside a stack object or a
- * global that exists (a weak declaration may resolve to nothing). */
 static bool load_cannot_fault(const anvil_instr_t *instr)
 {
-    const anvil_value_t *object;
-    size_t offset;
-    if (instr->op != ANVIL_OP_LOAD || instr->memory_access.is_volatile || !instr->result || !instr->result->type || !instr->result->type->size ||
-        !anvil_memory_bounded_range(instr->operands[0], instr->result->type->size, &object, &offset))
-        return false;
-    return object->kind != ANVIL_VAL_GLOBAL || !object->data.global.is_declaration || object->data.global.linkage != ANVIL_LINK_WEAK;
+    return instr->op == ANVIL_OP_LOAD && !instr->memory_access.is_volatile && instr->result && instr->result->type &&
+           anvil_memory_cannot_fault(instr->operands[0], instr->result->type->size);
 }
 
 /* Whether the instruction runs whatever reads its result: effects, control

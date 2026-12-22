@@ -220,6 +220,46 @@ static bool split_invariant_index(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, 
     return anvil_opt_split_gep(ctx, gep, cfg->blocks[preheader]->last, sum->operands[side], sum->operands[1 - side]);
 }
 
+/* Whether an instruction of the loop may write memory `call` reads. */
+static bool loop_writes_read_memory(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, const anvil_instr_t *call)
+{
+    for (size_t block = 0; block < cfg->count; block++)
+    {
+        if (!anvil_loop_contains(loops, loop, block))
+            continue;
+        for (const anvil_instr_t *instr = cfg->blocks[block]->first; instr; instr = instr->next)
+            if (anvil_opt_changes_call_memory(instr, call))
+                return true;
+    }
+    return false;
+}
+
+/* Whether `instr` may run in the preheader once its operands are there:
+ * speculatable; or a call that returns the same value each time
+ * (anvil_opt_call_repeatable: the loop writes nothing it reads) and either
+ * need not run where it is (anvil_opt_call_kept) or runs first on entry:
+ * in the header after nothing but PHIs and speculatable instructions, so
+ * the preheader (whose one successor is the header) runs it where the
+ * first iteration did, and it would trap or not return there alike. */
+static bool hoistable(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, const anvil_instr_t *instr)
+{
+    if (!instr->result)
+        return false;
+    if (instr->op != ANVIL_OP_CALL)
+        return anvil_opt_speculatable(instr);
+    if (!anvil_opt_call_repeatable(instr) ||
+        ((anvil_opt_call_effects(instr) & ANVIL_EFFECT_READ_MEMORY) && loop_writes_read_memory(cfg, loops, loop, instr)))
+        return false;
+    if (!anvil_opt_call_kept(instr))
+        return true;
+    if (instr->parent != cfg->blocks[loops->loops[loop].header])
+        return false;
+    for (const anvil_instr_t *before = instr->prev; before; before = before->prev)
+        if (before->op != ANVIL_OP_PHI && !anvil_opt_speculatable(before))
+            return false;
+    return true;
+}
+
 static bool has_hoistable_root(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t pointer_bits, readers_t *readers)
 {
     size_t header = loops->loops[loop].header;
@@ -235,7 +275,7 @@ static bool has_hoistable_root(const anvil_opt_cfg_t *cfg, const anvil_loop_anal
         {
             if (split_side(cfg, loops, loop, header, pointer_bits, readers, instr) != 2 || swappable_inner(cfg, loops, loop, header, readers, instr))
                 return true;
-            if (!instr->result || !anvil_opt_speculatable(instr))
+            if (!hoistable(cfg, loops, loop, instr))
                 continue;
 
             bool available = true;
@@ -273,8 +313,10 @@ static anvil_value_t *access_address(const anvil_instr_t *access)
  * goes to a stack slot, loaded before the loop and, if the loop stores it,
  * written back on each exit where a store happened (a flag slot: a store
  * the program did not make would be a data race); mem2reg then makes the
- * slots values.  The loop calls nothing that touches memory and has no
- * atomic or volatile access; the load before the loop cannot fault, as the
+ * slots values.  The loop's calls have no escaping effect
+ * (ANVIL_OPT_CALL_ESCAPES), and none may write the cell, nor read it when
+ * the loop stores it (anvil_memory_call_touches); the loop has no atomic or
+ * volatile access; the load before the loop cannot fault, as the
  * header (run on every entry) accesses the cell or its range is a known
  * object's. */
 typedef struct {
@@ -306,9 +348,10 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
         for (anvil_instr_t *instr = cfg->blocks[block]->first; instr; instr = instr->next)
         {
             if (anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile || instr->op == ANVIL_OP_VA_START ||
-                (instr->op == ANVIL_OP_CALL && (anvil_opt_call_observes_memory(instr) || (anvil_opt_call_effects(instr) & ANVIL_EFFECT_WRITE_MEMORY))))
+                (instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & ANVIL_OPT_CALL_ESCAPES)))
                 return false;
-            if (instr->op != ANVIL_OP_LOAD && (instr->op != ANVIL_OP_STORE || instr->num_operands != 2))
+            bool touches = instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY));
+            if (!touches && instr->op != ANVIL_OP_LOAD && (instr->op != ANVIL_OP_STORE || instr->num_operands != 2))
                 continue;
             if (plan->count == PROMOTE_ACCESS_LIMIT)
                 return false;
@@ -319,6 +362,8 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
     for (size_t candidate = 0; candidate < plan->count; candidate++)
     {
         anvil_instr_t *first = plan->accesses[candidate];
+        if (first->op == ANVIL_OP_CALL)
+            continue;
         anvil_value_t *address = access_address(first);
         anvil_type_t *type = access_type(first);
         size_t size = access_size(first);
@@ -336,6 +381,9 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
         for (size_t other = 0; other < plan->count; other++)
         {
             anvil_instr_t *access = plan->accesses[other];
+            plan->group[other] = false;
+            if (access->op == ANVIL_OP_CALL)
+                continue;
             aliases[other] = anvil_memory_alias(access_address(access), access_size(access), address, size);
             plan->group[other] = aliases[other] == ANVIL_ALIAS_MUST && anvil_types_equal(access_type(access), type);
             if (plan->group[other])
@@ -351,7 +399,13 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
         /* Another access that may overlap the cell conflicts when one side
          * writes: two reads of the same memory never do. */
         for (size_t other = 0; other < plan->count && valid; other++)
-            valid = plan->group[other] || aliases[other] == ANVIL_ALIAS_NO || (!plan->stored && plan->accesses[other]->op == ANVIL_OP_LOAD);
+        {
+            anvil_instr_t *access = plan->accesses[other];
+            if (access->op == ANVIL_OP_CALL)
+                valid = !anvil_memory_call_touches(access, address, true) && (!plan->stored || !anvil_memory_call_touches(access, address, false));
+            else
+                valid = plan->group[other] || aliases[other] == ANVIL_ALIAS_NO || (!plan->stored && access->op == ANVIL_OP_LOAD);
+        }
         const anvil_value_t *object;
         size_t offset;
         if (!valid || (!safe && !anvil_memory_bounded_range(address, size, &object, &offset)))
@@ -517,7 +571,7 @@ rebuild:
             /* Avoid creating empty preheaders that simplify-cfg would remove
              * again on every fixed-point iteration. */
             promotion_plan plan;
-            bool hoistable = has_hoistable_root(&cfg, &loops, loop, pointer_bits, &readers);
+            bool has_root = has_hoistable_root(&cfg, &loops, loop, pointer_bits, &readers);
             readers_drop(&readers);
             if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
             {
@@ -525,7 +579,7 @@ rebuild:
                 anvil_opt_cfg_destroy(&cfg);
                 return ANVIL_PASS_RUN_ERROR;
             }
-            if (!hoistable && !plan_promotion(&cfg, &loops, loop, &plan))
+            if (!has_root && !plan_promotion(&cfg, &loops, loop, &plan))
                 continue;
 
             anvil_block_t *created = anvil_opt_create_preheader(&cfg, &loops, loop);
@@ -552,7 +606,7 @@ rebuild:
                 while (instr)
                 {
                     anvil_instr_t *next = instr->next;
-                    if (instr->result && anvil_opt_speculatable(instr) && operands_available(&cfg, instr, preheader))
+                    if (operands_available(&cfg, instr, preheader) && hoistable(&cfg, &loops, loop, instr))
                     {
                         move_before_terminator(instr, cfg.blocks[preheader]);
                         moved = true;

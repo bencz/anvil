@@ -721,12 +721,16 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   (`library_routines` in `codegen.c`, `anvil_func_set_effects`): `abs`,
   `fabs`, `floor`, `ceil`, `trunc`, `round`, `copysign`, `fmin`, `fmax` have
   none; the other math routines (`sqrt`, `sin`, `exp`, `pow`, ...) only write
-  `errno`, which `-fno-math-errno` drops; the `<ctype.h>` classes read the
-  locale's tables (and may fault on an argument out of their range); `strlen`,
-  `strcmp`, `memcmp`, `strchr`, `strstr` and the other reading `<string.h>`
-  routines read memory and may fault on a bad pointer, and those returning a
-  pointer into their argument keep it captured. Load elimination keeps values across such calls and DCE drops an
-  unused call without effects. The `sqrt`/`sqrtf` instruction lowering
+  `errno` (memory no argument reaches, `ANVIL_EFFECT_OTHER_MEMORY`), which
+  `-fno-math-errno` drops; the `<ctype.h>` classes read the locale's tables
+  (other memory too, and may fault on an argument out of their range);
+  `strlen`, `strcmp`, `memcmp`, `strchr`, `strstr` and the other reading
+  `<string.h>` routines read memory through their arguments only and may
+  fault on a bad pointer, and those returning a pointer into their argument
+  keep it captured. Load elimination keeps values across such calls, CSE
+  reuses the result of an equal earlier call, and DCE drops an unused call
+  that writes nothing and cannot trap. Functions the program defines need no
+  table: ANVIL infers their effects. The `sqrt`/`sqrtf` instruction lowering
   (`codegen_math_routine`) recognizes the routine through the same table.
 - **Paths that end the program.** After a call of a function that never
   returns (declared `_Noreturn` in C11, or `exit`, `_Exit`, `quick_exit`,

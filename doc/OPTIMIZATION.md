@@ -130,8 +130,10 @@ removed. Cycles die too: a PHI that only its own update reads, such as a
 loop-carried sum nobody uses after the loop.
 
 **Rules:**
-- Roots: instructions without a result (stores, branches, returns), calls with
-  effects, divisions (they may trap), floating-point operations, atomics, and
+- Roots: instructions without a result (stores, branches, returns), calls that
+  may write memory, trap, unwind, not return or be observable
+  (`anvil_opt_call_kept`; one that only reads memory goes when unused),
+  divisions (they may trap), floating-point operations, atomics, and
   loads, unless the load is not volatile and its whole range lies inside a
   static alloca or a global that exists (not a weak declaration), so it
   cannot fault
@@ -262,9 +264,13 @@ Removes store instructions that are overwritten before being read.
 *p = 2;
 ```
 
+A call between the two stores keeps the first when it may read the stored
+memory (`anvil_memory_call_touches`, below) or control may leave through it
+(a trap, an unwind, no return) or it is observable (`anvil_opt_call_observes`).
+
 **Limitations:**
 - Only analyzes within a single basic block
-- Conservative with function calls (assumes they may read memory)
+- Any load between the two stores keeps the first
 - Does not track aliasing across different pointers
 
 ### Redundant Load Elimination (`ANVIL_PASS_LOAD_ELIM`)
@@ -287,10 +293,17 @@ z = x + x;
 `src/opt/load_elim.c`. A load takes the value of a load or store of the same
 address (`anvil_memory_alias` says MUST) earlier in its block or in a
 dominating one, when every path between them preserves it: no volatile
-access, no store that may alias, no call that may write memory or be
+access, no store that may alias, no call that may write it or is
 observable. Nothing writes a read-only global (`anvil_memory_read_only`,
 through any address arithmetic), so stores and calls never invalidate a load
 of one.
+
+What a call may touch (`anvil_memory_call_touches`) follows its effects
+(Call Effects, below): nothing it neither reads nor writes, and without
+`ANVIL_EFFECT_OTHER_MEMORY` only the objects its pointer arguments point
+into, so `fill(&a)` leaves a global `b` and another stack object alone (two
+different global variables or allocas never overlap; an argument based on a
+parameter or a loaded pointer may point anywhere).
 
 The alias facts every pass asks (`anvil_memory_alias`, `src/analysis/alias.c`)
 describe an address as a root object plus a constant offset and at most one
@@ -321,7 +334,13 @@ result = a * a;
 - Tracks binary arithmetic and bitwise operations
 - Recognizes commutative operations (`x + y` == `y + x`)
 - Local CSE within basic blocks
-- Invalidates expressions on stores and calls
+- Calls that write nothing and are not observable
+  (`anvil_opt_call_repeatable`), up to five arguments: the same callee with
+  the same arguments returns the same value again. One that reads memory is
+  reused within its block until something may change memory it reads
+  (`anvil_opt_changes_call_memory`: a store there, an atomic or volatile
+  access, a call that writes or is observable); GVN reuses across blocks
+  only calls that read no memory
 
 **Supported Operations** (from `src/opt/cse.c`):
 - Arithmetic: `ADD`, `SUB`, `MUL`, `SDIV`, `UDIV`, `SMOD`, `UMOD`
@@ -338,8 +357,15 @@ Commutative operations recognized for normalization: `ADD`, `MUL`, `AND`, `OR`,
 outside it moves to the loop's preheader (created when one is missing and
 something can move) when it is speculatable (`anvil_opt_speculatable`):
 integer arithmetic, compares, selects, casts, address arithmetic, rotates and
-shifts by a constant below the width. Divisions, loads, calls and
-floating-point operations stay in the loop. An address `gep p, a + b` with
+shifts by a constant below the width. Divisions, loads and floating-point
+operations stay in the loop. A call with invariant arguments leaves it when it
+returns the same value each time (it writes nothing, is not observable, and
+the loop writes nothing it may read) and either need not run where it is
+(`anvil_opt_call_kept`: it cannot trap, unwind or fail to return) or runs first
+on entry: in the header, after nothing but PHIs and speculatable
+instructions, so the preheader runs it where the first iteration did. A call
+that may trap in the body of a loop tested at the top stays (that needs the
+loop rotated, P4). An address `gep p, a + b` with
 `p` and `a` invariant splits into `gep (gep p, a), b`, so the invariant part
 leaves the loop: exactly when the index is pointer-wide, or narrower and
 without wrap (the GEP extends each index in its signedness, and then
@@ -376,9 +402,10 @@ it lives in a register when no other access in the loop may touch it
 (`anvil_memory_alias` says NO), or, for a cell the loop only reads, when the
 others that may touch it only read too (`for (i = 0; i < *n; i++) s += a[i]`
 loads `*n` once). Its type is one mem2reg keeps in values
-(`anvil_opt_scalar_type`). The loop must call nothing that may observe memory
-(`anvil_opt_call_observes_memory`: reads, traps, unwinds, calls that do not
-return) or write it, and have no atomic or volatile access; the entry block
+(`anvil_opt_scalar_type`). The loop's calls may not trap, unwind, fail to
+return or be observable (`ANVIL_OPT_CALL_ESCAPES`), none may write the cell,
+nor read it when the loop stores it (`anvil_memory_call_touches`); the loop
+has no atomic or volatile access; the entry block
 must have no predecessors (mem2reg's condition) and not head the loop. Loading the cell
 before the loop must not fault, so the header (run on every entry) accesses
 it, or its range lies inside a known object. Its value goes to a stack slot:
@@ -621,12 +648,64 @@ Addresses are a root plus a constant offset (`anvil_memory_offset`: GEPs with
 constant indices, struct fields, bitcasts; a variable index makes the root).
 The tree is computed at the seed's first store. Loads and stores moved there
 must not pass an access that may overlap them (`anvil_memory_alias`), a call
-with memory effects or a volatile access. Scalars read outside the tree stay,
+that may touch them or has an escaping effect (`anvil_opt_call_observes`), or a
+volatile access. Scalars read outside the tree stay,
 and a bundle built for an earlier seed of the block is reused. A vector load
 is refused where the function stores narrower values into its range through
 another path: the load could not take their data forwarded. The cost compares
 the vector operations, loads and splats with the scalar instructions and
 stores that go away.
+
+### Call Effects (module run) - O2
+
+`src/opt/call_effects.c`. From O2 on, `anvil_pass_manager_run_module`
+optimizes callees first (`anvil_opt_call_order`, the order the inliner needs
+as well) and, once a function's own optimization is over, reads its body for
+the effects a call of it may have (`anvil_effect_t`, doc/API.md). What the
+body cannot do goes to `effects_ruled_out`; `anvil_instr_call_effects`, the one
+query every pass asks, takes the callee's contract (`anvil_func_set_effects`)
+less those, so the callers optimized after it see the facts:
+
+The body has an effect when it holds:
+
+- read / write memory: a load / store whose address is not based on the
+  function's own alloca (nor, for a read, on a read-only global); a call that
+  reads / writes, unless each pointer argument points into the function's
+  own allocas;
+- other memory: such an access, or call argument, not based on a pointer
+  parameter;
+- may trap: a load or store whose range is not inside a known object
+  (`anvil_memory_cannot_fault`), a division by a variable, by zero or
+  (signed) by -1, an operation undefined for some operands (a shift by a
+  variable count: `anvil_opt_speculatable`), a call that may trap;
+- may not return: a cycle in its CFG (no loop is proven to end yet), a call
+  that may not return;
+- may unwind: a call that may unwind;
+- observable: a volatile access, an atomic, a call that is observable;
+- capture pointers: pointer parameters, or a variable argument list.
+
+Atomics count as reading and writing any memory and trapping. A call with
+a by-value argument reads its object (the call may copy it), and may trap
+unless the object is known to be there, whatever its callee does. A call through
+a pointer, or to a declaration without a contract, has every effect; a
+function that calls one inherits them. Floating-point operations have none
+(doc/IR.md: the exception flags are not IR state).
+
+Only definitions whose calls run this body get facts
+(`anvil_opt_definition_final`: internal, or external and not preemptible;
+not weak). A callee not optimized yet has none: a function calling itself,
+or on a cycle of calls, keeps every effect its body reaches through them.
+The facts hold only for the bodies the run optimized: the run clears them
+when it ends (`anvil_opt_call_facts_clear`), on errors too, so IR changed
+afterwards never meets stale facts, and a pass run alone, outside a module
+run, sees only contracts.
+
+Who uses them: DCE drops an unused call that only reads; CSE and GVN reuse
+the result of an earlier equal call; LICM moves invariant calls to the
+preheader and keeps cells in registers across calls that cannot touch them;
+load elimination keeps values, and dead-store elimination removes stores,
+across calls that cannot write or read them; the SLP vectorizer moves loads
+and stores across such calls.
 
 ### CFG Simplification (`ANVIL_PASS_SIMPLIFY_CFG`)
 
@@ -931,6 +1010,8 @@ The pass manager is **not** thread-safe. Each thread should have its own context
 | `src/opt/load_elim.c` | Redundant load elimination |
 | `src/opt/ctx_opt.c` | Context integration |
 | `src/opt/cse.c` | Common subexpression elimination |
+| `src/opt/call_order.c` | Callee-first order of a module, cycles of calls |
+| `src/opt/call_effects.c` | Call effects of defined functions |
 | `src/opt/closed_form.c` | Closed forms of counting loops |
 | `src/opt/known_bits.c` | Known bits |
 | `src/opt/sroa.c` | Scalar replacement of aggregates |

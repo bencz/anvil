@@ -553,15 +553,19 @@ anvil_pass_result_t anvil_pass_manager_run_module(anvil_pass_manager_t *pm,
     }
     
     bool changed = false;
-    
+
+    /* Callees first: the inliner copies optimized bodies, and from O2 on
+     * each function's call effects, inferred once its optimization is
+     * over, serve the callers optimized after it. */
+    bool infer_effects = pm->level >= ANVIL_OPT_STANDARD;
     anvil_func_t **order = NULL;
-    if (pm->enabled[ANVIL_PASS_INLINE] && mod->num_funcs)
+    if ((pm->enabled[ANVIL_PASS_INLINE] || infer_effects) && mod->num_funcs)
     {
         order = anvil_opt_call_order(mod);
         if (!order || !anvil_opt_call_cycles(mod))
         {
             free(order);
-            anvil_opt_call_cycles_clear(mod);
+            anvil_opt_call_facts_clear(mod);
             return ANVIL_PASS_RUN_ERROR;
         }
     }
@@ -570,10 +574,12 @@ anvil_pass_result_t anvil_pass_manager_run_module(anvil_pass_manager_t *pm,
     for (anvil_func_t *func = order ? order[0] : mod->funcs; func;)
     {
         anvil_pass_result_t result = anvil_pass_manager_run_func(pm, func);
+        if (result != ANVIL_PASS_RUN_ERROR && infer_effects && !anvil_opt_infer_call_effects(func))
+            result = ANVIL_PASS_RUN_ERROR;
         if (result == ANVIL_PASS_RUN_ERROR)
         {
             free(order);
-            anvil_opt_call_cycles_clear(mod);
+            anvil_opt_call_facts_clear(mod);
             return ANVIL_PASS_RUN_ERROR;
         }
         if (result == ANVIL_PASS_RUN_CHANGED)
@@ -584,7 +590,7 @@ anvil_pass_result_t anvil_pass_manager_run_module(anvil_pass_manager_t *pm,
     }
 
     free(order);
-    anvil_opt_call_cycles_clear(mod);
+    anvil_opt_call_facts_clear(mod);
     return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }
 

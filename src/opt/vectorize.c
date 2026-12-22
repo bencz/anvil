@@ -110,7 +110,8 @@ static bool reads_memory(const anvil_instr_t *instr)
 }
 
 /* `instr`, an access between two points the tree moves something across,
- * leaves `address` (size bytes) alone. */
+ * leaves `address` (size bytes) alone; a call also has no escaping effect
+ * (anvil_opt_call_observes), so nothing moves across a trap. */
 static bool apart(const anvil_instr_t *instr, const anvil_value_t *address, size_t size)
 {
     if (instr->op == ANVIL_OP_STORE && !instr->memory_access.is_volatile && instr->num_operands == 2)
@@ -118,7 +119,7 @@ static bool apart(const anvil_instr_t *instr, const anvil_value_t *address, size
     if (instr->op == ANVIL_OP_LOAD && !instr->memory_access.is_volatile && instr->num_operands == 1)
         return anvil_memory_alias(instr->operands[0], instr->result->type->size, address, size) == ANVIL_ALIAS_NO;
     if (instr->op == ANVIL_OP_CALL)
-        return (anvil_opt_call_effects(instr) & (ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_OBSERVABLE)) == 0;
+        return !anvil_opt_call_observes(instr, address) && !anvil_memory_call_touches(instr, address, true);
     return false;
 }
 

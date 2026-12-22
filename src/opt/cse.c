@@ -12,7 +12,10 @@
  *   b = a      // Reuse previous result
  * 
  * anvil_pass_cse works within basic blocks; anvil_pass_gvn across blocks,
- * replacing an expression by an equal one in a dominating block.
+ * replacing an expression by an equal one in a dominating block.  A call
+ * that writes nothing and is not observable (anvil_opt_call_repeatable) is
+ * an expression too: within a block until something may write memory when
+ * it reads memory, across blocks only when it reads none.
  */
 
 #include "anvil/anvil_internal.h"
@@ -23,11 +26,12 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { EXPR_OPERANDS = 3 };
+/* A call's callee and up to five arguments. */
+enum { EXPR_OPERANDS = 6 };
 
 /* What makes two pure instructions compute the same value: opcode, FCMP
- * predicate, GEP source type, operands and result type (casts of one value
- * differ by it). */
+ * predicate, GEP source type, operands (a call's callee among them) and
+ * result type (casts of one value differ by it). */
 typedef struct {
     anvil_op_t op;
     anvil_fcmp_pred_t fcmp_pred;
@@ -54,10 +58,19 @@ typedef struct {
 #define EXPR_INITIAL_CAP 32
 
 /* Pure operations (integer and pointer conversions included; FP
- * conversions depend on the floating-point environment). */
-static bool is_cse_candidate(anvil_op_t op)
+ * conversions depend on the floating-point environment), and calls that
+ * return the same value again (anvil_opt_call_repeatable). */
+static bool is_cse_candidate(const anvil_instr_t *instr)
 {
-    return anvil_op_has(op, ANVIL_OPF_PURE);
+    if (instr->op == ANVIL_OP_CALL)
+        return !instr->call_arg_attrs && anvil_opt_call_repeatable(instr);
+    return anvil_op_has(instr->op, ANVIL_OPF_PURE);
+}
+
+/* A candidate whose value depends on memory as well. */
+static bool reads_memory(const anvil_instr_t *instr)
+{
+    return instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & ANVIL_EFFECT_READ_MEMORY);
 }
 
 /* The key of a candidate; false when it has no result or another shape. */
@@ -144,11 +157,18 @@ static void expr_table_free(expr_table_t *table)
     table->cap = 0;
 }
 
-static void expr_table_clear(expr_table_t *table)
+/* Forgets the calls whose memory `instr` may change.  An emptied slot
+ * ends the probe chains through it, so lookups may miss entries past it:
+ * fewer merges, never a wrong one. */
+static void expr_table_forget(expr_table_t *table, const anvil_instr_t *instr)
 {
-    if (!table->entries) return;
-    memset(table->entries, 0, table->cap * sizeof(expr_entry_t));
-    table->size = 0;
+    for (size_t index = 0; table->size && index < table->cap; index++) {
+        expr_entry_t *entry = &table->entries[index];
+        if (entry->result && anvil_opt_changes_call_memory(instr, entry->result->data.instr)) {
+            entry->result = NULL;
+            table->size--;
+        }
+    }
 }
 
 /* Normalise operand order for commutative ops so both orderings hash/match
@@ -185,9 +205,8 @@ static void expr_table_resize(expr_table_t *table);
 static void expr_table_add(expr_table_t *table, expr_key_t key, anvil_value_t *result)
 {
     if (!result) return;
-    if (!table->entries) return;
 
-    /* Grow at 70% load factor. */
+    /* Grow at 70% load factor (allocate a table made empty). */
     if ((table->size + 1) * 10 > table->cap * 7) {
         expr_table_resize(table);
         if (!table->entries) return;
@@ -238,7 +257,9 @@ static void expr_table_resize(expr_table_t *table)
     free(old);
 }
 
-/* Process a single basic block for CSE */
+/* Process a single basic block for CSE.  `table` holds the expressions of
+ * operands alone, `memory` the calls that read memory, each forgotten where
+ * something may write memory it reads. */
 static bool cse_block(anvil_block_t *block)
 {
     bool changed = false;
@@ -246,27 +267,16 @@ static bool cse_block(anvil_block_t *block)
     anvil_ctx_t *ctx = block && block->parent && block->parent->parent
         ? block->parent->parent->ctx : NULL;
     expr_table_init(&table, ctx);
-    
+    expr_table_t memory = {.ctx = ctx};
+
     for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
-        /* Skip non-CSE candidates */
-        if (!is_cse_candidate(instr->op)) {
-            /* Stores and calls may invalidate memory-dependent cached
-             * expressions. Only pure arithmetic/compares are cached today,
-             * so nothing in the table can actually alias memory — but we
-             * clear conservatively to stay correct if the candidate set
-             * grows. expr_table_clear preserves the allocation (old code
-             * called expr_table_init here, which leaked the existing
-             * heap-allocated buffer). */
-            if (instr->op == ANVIL_OP_STORE || instr->op == ANVIL_OP_CALL) {
-                expr_table_clear(&table);
-            }
-            continue;
-        }
-
+        expr_table_forget(&memory, instr);
         expr_key_t key;
-        if (!expr_key(instr, &key)) continue;
+        if (!is_cse_candidate(instr) || !expr_key(instr, &key))
+            continue;
 
-        anvil_value_t *existing = expr_table_lookup(&table, key);
+        expr_table_t *home = reads_memory(instr) ? &memory : &table;
+        anvil_value_t *existing = expr_table_lookup(home, key);
 
         if (existing && instr->result) {
             /* The earlier expression dominates this instruction, and a valid
@@ -284,11 +294,12 @@ static bool cse_block(anvil_block_t *block)
                 changed = true;
             }
         } else if (instr->result) {
-            expr_table_add(&table, key, instr->result);
+            expr_table_add(home, key, instr->result);
         }
     }
 
     expr_table_free(&table);
+    expr_table_free(&memory);
     return changed;
 }
 
@@ -315,8 +326,9 @@ anvil_pass_result_t anvil_pass_cse(anvil_func_t *func)
     return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }
 
-/* Dominance-based value numbering for integer expressions. Memory and FP
- * environment effects are deliberately outside this expression domain. */
+/* Dominance-based value numbering for integer expressions and calls that
+ * read no memory. Memory and FP environment effects are deliberately
+ * outside this expression domain. */
 anvil_pass_result_t anvil_pass_gvn(anvil_func_t *func)
 {
     if (!func || !func->parent)
@@ -341,7 +353,7 @@ anvil_pass_result_t anvil_pass_gvn(anvil_func_t *func)
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
         {
             expr_key_t key;
-            if (!is_cse_candidate(instr->op) || instr->op == ANVIL_OP_FCMP || !expr_key(instr, &key))
+            if (!is_cse_candidate(instr) || instr->op == ANVIL_OP_FCMP || reads_memory(instr) || !expr_key(instr, &key))
                 continue;
 
             anvil_value_t *existing = expr_table_lookup(&table, key);

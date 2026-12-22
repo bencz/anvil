@@ -815,6 +815,40 @@ Gets the function name.
 
 **Returns:** Function name string.
 
+### anvil_func_set_effects / anvil_func_get_effects
+
+```c
+anvil_error_t anvil_func_set_effects(anvil_func_t *func, unsigned effects);
+unsigned anvil_func_get_effects(const anvil_func_t *func);
+```
+
+The effects every call of `func` may have, a mask of `anvil_effect_t`.
+Clearing a bit asserts, for every execution of the function and its
+callees, that it never has that effect; `get` returns the mask set, or
+`ANVIL_EFFECT_ALL` when none was (declarations and indirect calls assume
+every effect).
+
+| Bit | The call may |
+|-----|--------------|
+| `ANVIL_EFFECT_READ_MEMORY` | read memory |
+| `ANVIL_EFFECT_WRITE_MEMORY` | write memory |
+| `ANVIL_EFFECT_OTHER_MEMORY` | read or write memory not based on its pointer arguments |
+| `ANVIL_EFFECT_CAPTURE_POINTERS` | keep a pointer argument beyond the call |
+| `ANVIL_EFFECT_MAY_TRAP` | trap, or do what is undefined for some operands (a faulting access, a division by zero, a shift by the width) |
+| `ANVIL_EFFECT_MAY_UNWIND` | unwind |
+| `ANVIL_EFFECT_MAY_NOT_RETURN` | not return: a nonlocal transfer, an exit, nontermination |
+| `ANVIL_EFFECT_OBSERVABLE` | do what others observe (a volatile or atomic access) |
+
+Without `OTHER_MEMORY`, the memory a call reads or writes is based on its
+pointer arguments (any offset from one), as `strlen` reads its string: a
+routine that reads or writes globals, `errno` or tables of its own keeps the
+bit.
+Memory nothing writes (a read-only global) and the function's own stack
+frame never count. A defined function needs no mask: from O2 on, while the
+pass manager runs the module, the optimizer rules out the effects its body
+cannot have ([OPTIMIZATION.md](OPTIMIZATION.md), "Call Effects"), and a call
+assumes both.
+
 ## Block API
 
 Basic blocks are sequences of instructions.

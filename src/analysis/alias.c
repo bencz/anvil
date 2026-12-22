@@ -170,6 +170,14 @@ static bool identified_object(const anvil_value_t *base)
     return base->kind == ANVIL_VAL_GLOBAL || (base->kind == ANVIL_VAL_INSTR && base->data.instr->op == ANVIL_OP_ALLOCA);
 }
 
+/* Two different objects, each a global variable or an alloca: pointers
+ * keep their object's provenance through address arithmetic (doc/IR.md),
+ * so no index reaches the other one. */
+static bool distinct_objects(const anvil_value_t *first, const anvil_value_t *second)
+{
+    return first != second && identified_object(first) && identified_object(second);
+}
+
 bool anvil_memory_offset(const anvil_value_t *pointer, const anvil_value_t **root, int64_t *offset)
 {
     memory_location_t location;
@@ -180,11 +188,41 @@ bool anvil_memory_offset(const anvil_value_t *pointer, const anvil_value_t **roo
     return true;
 }
 
-bool anvil_memory_read_only(const anvil_value_t *pointer)
+const anvil_value_t *anvil_memory_root(const anvil_value_t *pointer)
 {
     for (const anvil_value_t *source; pointer && (source = address_source(pointer));)
         pointer = source;
-    return anvil_global_is_constant(pointer);
+    return pointer;
+}
+
+bool anvil_memory_read_only(const anvil_value_t *pointer)
+{
+    return anvil_global_is_constant(anvil_memory_root(pointer));
+}
+
+bool anvil_memory_cannot_fault(const anvil_value_t *pointer, size_t size)
+{
+    const anvil_value_t *object;
+    size_t offset;
+    if (!anvil_memory_bounded_range(pointer, size, &object, &offset))
+        return false;
+    return object->kind != ANVIL_VAL_GLOBAL || !object->data.global.is_declaration || object->data.global.linkage != ANVIL_LINK_WEAK;
+}
+
+bool anvil_memory_call_touches(const anvil_instr_t *call, const anvil_value_t *pointer, bool write)
+{
+    unsigned effects = anvil_instr_call_effects(call);
+    if (!(effects & (write ? ANVIL_EFFECT_WRITE_MEMORY : ANVIL_EFFECT_READ_MEMORY)) || (write && anvil_memory_read_only(pointer)))
+        return false;
+    if (effects & ANVIL_EFFECT_OTHER_MEMORY)
+        return true;
+    const anvil_value_t *root = anvil_memory_root(pointer);
+    for (size_t operand = 1; operand < call->num_operands; operand++) {
+        const anvil_value_t *argument = call->operands[operand];
+        if (argument->type && argument->type->kind == ANVIL_TYPE_PTR && !distinct_objects(root, anvil_memory_root(argument)))
+            return true;
+    }
+    return false;
 }
 
 bool anvil_memory_bounded_range(const anvil_value_t *pointer, size_t size, const anvil_value_t **object, size_t *offset)
@@ -219,10 +257,7 @@ anvil_alias_result_t anvil_memory_alias(const anvil_value_t *left, size_t left_s
         int64_t first_end = first.offset + (int64_t)first.size, second_end = second.offset + (int64_t)second.size;
         return first_end <= second.offset || second_end <= first.offset ? ANVIL_ALIAS_NO : ANVIL_ALIAS_MAY;
     }
-    /* Two different objects, each a global variable or an alloca: pointers
-     * keep their object's provenance through address arithmetic
-     * (doc/IR.md), so no index reaches the other one. */
-    if (first.base != second.base && identified_object(first.base) && identified_object(second.base))
+    if (distinct_objects(first.base, second.base))
         return ANVIL_ALIAS_NO;
     if (!first.bounded || !second.bounded || first.index || second.index)
         return ANVIL_ALIAS_MAY;

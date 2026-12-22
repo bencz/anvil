@@ -38,16 +38,35 @@ anvil_error_t anvil_func_set_effects(anvil_func_t *func, unsigned effects)
     return ANVIL_OK;
 }
 
-unsigned anvil_instr_call_effects(const anvil_instr_t *instr)
+anvil_func_t *anvil_instr_direct_callee(const anvil_instr_t *instr)
 {
     if (!instr || instr->op != ANVIL_OP_CALL || !instr->num_operands)
-        return ANVIL_EFFECT_ALL;
+        return NULL;
 
-    const anvil_value_t *callee = instr->operands[0];
-    if (!callee || callee->kind != ANVIL_VAL_FUNC)
-        return ANVIL_EFFECT_ALL;
+    const anvil_value_t *value = instr->operands[0];
+    if (value && value->kind == ANVIL_VAL_CONST_SYMBOL_ADDR)
+        value = value->data.reloc.symbol;
 
-    return anvil_func_get_effects(callee->data.func);
+    return value && value->kind == ANVIL_VAL_FUNC ? value->data.func : NULL;
+}
+
+unsigned anvil_instr_call_effects(const anvil_instr_t *instr)
+{
+    const anvil_func_t *callee = anvil_instr_direct_callee(instr);
+    if (!callee)
+        return ANVIL_EFFECT_ALL;
+    unsigned effects = anvil_func_get_effects(callee) & ~callee->effects_ruled_out;
+    /* The call itself may copy a by-value argument, whatever the callee
+     * reads of it. */
+    for (size_t operand = 1; operand < instr->num_operands; operand++) {
+        const anvil_value_t *object = instr->operands[operand];
+        if (anvil_call_arg_attr(instr, callee->type, operand - 1) != ANVIL_PARAM_BYVAL)
+            continue;
+        effects |= ANVIL_EFFECT_READ_MEMORY;
+        if (!anvil_memory_cannot_fault(object, object->type->data.pointee->size))
+            effects |= ANVIL_EFFECT_MAY_TRAP;
+    }
+    return effects;
 }
 
 unsigned anvil_func_get_effects(const anvil_func_t *func)

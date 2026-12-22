@@ -15,7 +15,15 @@
 extern "C" {
 #endif
 
+/* The effects a call may have: its direct callee's contract
+ * (anvil_func_get_effects) less what the module run ruled out of the
+ * callee's body; ANVIL_EFFECT_ALL for an indirect call.  A by-value
+ * argument adds the read of its object, which the call may copy, and a trap
+ * unless that object is known to be there (anvil_memory_cannot_fault). */
 unsigned anvil_instr_call_effects(const anvil_instr_t *instr);
+/* The function a call names directly (through its constant address too),
+ * or NULL for an indirect call or another instruction. */
+anvil_func_t *anvil_instr_direct_callee(const anvil_instr_t *instr);
 bool anvil_op_is_atomic(anvil_op_t op);
 
 /* What an operation is, one table for every pass (src/core/op_info.c). */
@@ -311,6 +319,10 @@ struct anvil_func {
     anvil_value_t *value;
     unsigned effects;
     bool effects_explicit;
+    /* While the pass manager runs a module: the effects its body was
+     * shown not to have once its own optimization finished
+     * (anvil_opt_infer_call_effects); zero otherwise. */
+    unsigned effects_ruled_out;
     bool fp_vectorization;
     bool fp_reassociation;
     bool fp_contraction;

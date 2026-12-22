@@ -26,15 +26,16 @@
  * that the locations are disjoint: function parameters, GEPs and bitcasts may
  * still alias.  A later overwrite may kill the store only after every
  * intervening potential read has been ruled out, so conservatively treat every
- * load and call as a read barrier. */
-static bool may_read_memory(anvil_instr_t *instr)
+ * load as a read barrier, and a call that may read the stored memory
+ * (anvil_opt_call_observes). */
+static bool may_read_memory(anvil_instr_t *instr, const anvil_value_t *ptr)
 {
     if (!instr) return false;
     if (anvil_op_is_atomic(instr->op))
         return true;
 
     if (instr->op == ANVIL_OP_CALL)
-        return anvil_opt_call_observes_memory(instr);
+        return anvil_opt_call_observes(instr, ptr);
 
     return instr->op == ANVIL_OP_LOAD;
 }
@@ -82,7 +83,7 @@ static bool is_dead_store(anvil_instr_t *store)
             return false;
 
         /* Any potentially aliasing read observes the first store. */
-        if (may_read_memory(instr)) {
+        if (may_read_memory(instr, ptr)) {
             return false;
         }
         

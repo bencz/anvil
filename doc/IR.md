@@ -637,6 +637,11 @@ Calls a function.
 
 **Result:** Return value of function (void if function returns void)
 
+What the call may do is its callee's effects (`anvil_func_set_effects`,
+doc/API.md): every effect for an indirect call or a declaration without a
+mask; for a defined function, also what the module's optimization ruled out
+of its body.
+
 #### ret
 
 ```

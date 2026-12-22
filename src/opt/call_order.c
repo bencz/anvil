@@ -47,15 +47,9 @@ static anvil_func_t *next_callee(call_frame *frame)
         {
             anvil_instr_t *instruction = frame->instruction;
             frame->instruction = instruction->next;
-            if (instruction->op != ANVIL_OP_CALL || !instruction->num_operands)
-                continue;
-
-            anvil_value_t *value = instruction->operands[0];
-            if (value->kind == ANVIL_VAL_CONST_SYMBOL_ADDR)
-                value = value->data.reloc.symbol;
-
-            if (value && value->kind == ANVIL_VAL_FUNC)
-                return value->data.func;
+            anvil_func_t *callee = anvil_instr_direct_callee(instruction);
+            if (callee)
+                return callee;
         }
 
         frame->block = frame->block->next;
@@ -203,10 +197,12 @@ bool anvil_opt_call_cycles(anvil_module_t *module)
     return ok;
 }
 
-void anvil_opt_call_cycles_clear(anvil_module_t *module)
+void anvil_opt_call_facts_clear(anvil_module_t *module)
 {
-    for (anvil_func_t *func = module->funcs; func; func = func->next)
+    for (anvil_func_t *func = module->funcs; func; func = func->next) {
         func->call_cycle = ANVIL_CALL_CYCLE_UNKNOWN;
+        func->effects_ruled_out = 0;
+    }
 }
 
 /* The functions a walk has reached: open addressing on the function id, at

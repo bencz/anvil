@@ -5,12 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Callees within a size budget: at O2 small bodies, internal or external
- * ones nothing can replace (an external one stays for other callers; a weak
- * one may be replaced at link time, and under PIC a default-visibility one
- * at load time, anvil_symbol_uses_got), or larger internal ones with a
- * single call site (the copy replaces the original, which dead code removal
- * then drops); at O3 twice those.  Conversions do not count toward the
+/* Callees within a size budget: at O2 small bodies whose definition nothing
+ * can replace (anvil_opt_definition_final; an external one stays for other
+ * callers), or larger internal ones with a single call site (the copy
+ * replaces the original, which dead code removal then drops); at O3 twice
+ * those.  Conversions do not count toward the
  * budget, as they mostly fold into a load, a register view or their user;
  * the caller's growth counts every instruction.  Calls inside the callee are
  * copied too; a callee on a cycle of calls is not inlined (one that calls
@@ -30,24 +29,11 @@ typedef struct {
     anvil_instr_t *call;
 } inline_plan;
 
-static anvil_func_t *direct_callee(anvil_instr_t *call)
-{
-    if (call->op != ANVIL_OP_CALL || !call->num_operands)
-        return NULL;
-
-    anvil_value_t *value = call->operands[0];
-    if (value->kind == ANVIL_VAL_CONST_SYMBOL_ADDR)
-        value = value->data.reloc.symbol;
-
-    return value && value->kind == ANVIL_VAL_FUNC ? value->data.func : NULL;
-}
-
 /* The budget cost of `callee` (SIZE_MAX: not inlinable) and, in
  * *instructions, how many instructions a copy adds. */
 static size_t body_cost(const anvil_func_t *callee, size_t *instructions)
 {
-    if ((callee->linkage != ANVIL_LINK_INTERNAL && callee->linkage != ANVIL_LINK_EXTERNAL) || callee->is_declaration ||
-        callee->type->data.func.variadic || anvil_symbol_uses_got(callee->owner_ctx, callee->value))
+    if (!anvil_opt_definition_final(callee) || callee->type->data.func.variadic)
         return SIZE_MAX;
 
     size_t cost = 0;
@@ -57,7 +43,7 @@ static size_t body_cost(const anvil_func_t *callee, size_t *instructions)
     {
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
         {
-            if (instr->op == ANVIL_OP_VA_START || (instr->op == ANVIL_OP_CALL && direct_callee(instr) == callee) ||
+            if (instr->op == ANVIL_OP_VA_START || (instr->op == ANVIL_OP_CALL && anvil_instr_direct_callee(instr) == callee) ||
                 (instr->op == ANVIL_OP_ALLOCA && (instr->num_operands || block != callee->entry)))
                 return SIZE_MAX;
 
@@ -339,7 +325,7 @@ anvil_pass_result_t anvil_pass_inline(anvil_func_t *func)
     {
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
         {
-            anvil_func_t *callee = direct_callee(instr);
+            anvil_func_t *callee = anvil_instr_direct_callee(instr);
             if (!callee || callee == func || callee->parent != func->parent || !same_fp_policy(func, callee) || !instr->next)
                 continue;
 

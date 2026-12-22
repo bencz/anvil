@@ -10,6 +10,7 @@
 #define ANVIL_OPT_UTILS_H
 
 #include "anvil/anvil_internal.h"
+#include "anvil/anvil_analysis.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -80,13 +81,50 @@ static inline bool anvil_opt_scalar_type(const anvil_type_t *type)
     return type && ((type->kind >= ANVIL_TYPE_I1 && type->kind <= ANVIL_TYPE_F64) || type->kind == ANVIL_TYPE_PTR);
 }
 
-/* Whether a call may observe memory as it stands when it runs: it reads
- * memory, or control may leave through it (a trap, an unwind, a call that
- * does not return) and the state there is visible. */
-static inline bool anvil_opt_call_observes_memory(const anvil_instr_t *call)
+/* Effects through which memory as it stands at a call may be seen
+ * whatever the call reads: control may leave through it (a trap, an
+ * unwind, a nonlocal transfer, a call that never ends), or others observe
+ * what it does. */
+enum {
+    ANVIL_OPT_CALL_ESCAPES = ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_MAY_UNWIND | ANVIL_EFFECT_MAY_NOT_RETURN | ANVIL_EFFECT_OBSERVABLE,
+    /* A call with none of these leaves memory and what others see as they were. */
+    ANVIL_OPT_CALL_CHANGES = ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OBSERVABLE,
+};
+
+/* Whether a call may observe the memory at `pointer` as it stands when the
+ * call runs: it may read it (anvil_memory_call_touches), or the state there
+ * may be seen through an escaping effect. */
+static inline bool anvil_opt_call_observes(const anvil_instr_t *call, const anvil_value_t *pointer)
 {
-    unsigned barriers = ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_MAY_UNWIND | ANVIL_EFFECT_MAY_NOT_RETURN | ANVIL_EFFECT_OBSERVABLE;
-    return (anvil_opt_call_effects(call) & barriers) != 0;
+    return (anvil_opt_call_effects(call) & ANVIL_OPT_CALL_ESCAPES) || anvil_memory_call_touches(call, pointer, false);
+}
+
+/* Whether a call must run where the program runs it: it writes memory or
+ * has an escaping effect.  Any other call computes its result from its
+ * arguments and the memory it reads, without faulting: unused it may go,
+ * and it may run ahead of where it was (speculated). */
+static inline bool anvil_opt_call_kept(const anvil_instr_t *call)
+{
+    return (anvil_opt_call_effects(call) & (ANVIL_EFFECT_WRITE_MEMORY | ANVIL_OPT_CALL_ESCAPES)) != 0;
+}
+
+/* Whether a second call with the callee and arguments of an earlier one,
+ * which returned, returns the same value when no memory it may read changed
+ * in between: it writes nothing and nothing observes it. */
+static inline bool anvil_opt_call_repeatable(const anvil_instr_t *call)
+{
+    return call->result && !(anvil_opt_call_effects(call) & ANVIL_OPT_CALL_CHANGES);
+}
+
+/* Whether `instr` may change memory `call` reads: a store there, an atomic
+ * or volatile access, a call that writes memory or is observable. */
+static inline bool anvil_opt_changes_call_memory(const anvil_instr_t *instr, const anvil_instr_t *call)
+{
+    if (instr->op == ANVIL_OP_CALL)
+        return (anvil_opt_call_effects(instr) & ANVIL_OPT_CALL_CHANGES) != 0;
+    if (instr->op == ANVIL_OP_STORE)
+        return instr->num_operands != 2 || anvil_memory_call_touches(call, instr->operands[1], false);
+    return anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile;
 }
 
 /* A detached instruction of `op` on one or two operands (NULL: none). */
@@ -513,6 +551,16 @@ static inline int anvil_opt_replace_uses_in_func(anvil_func_t *func,
     return count;
 }
 
+/* Whether every call of `func` runs this body: a definition that is
+ * internal, or external and not preemptible (a weak one may be replaced at
+ * link time, and under PIC a default-visibility one at load time,
+ * anvil_symbol_uses_got). */
+static inline bool anvil_opt_definition_final(const anvil_func_t *func)
+{
+    return (func->linkage == ANVIL_LINK_INTERNAL || func->linkage == ANVIL_LINK_EXTERNAL) && !func->is_declaration &&
+           !anvil_symbol_uses_got(func->owner_ctx, func->value);
+}
+
 anvil_func_t **anvil_opt_call_order(anvil_module_t *module);
 /* Sets each function's call_cycle: a member of a cycle of direct calls (a
  * strongly connected component of more than one function, or one calling
@@ -521,9 +569,15 @@ anvil_func_t **anvil_opt_call_order(anvil_module_t *module);
  * run that turns an indirect call direct (a constant function pointer
  * folded) may close a cycle the marks miss, and the inliner then expands
  * it until its size limit, once: the next run marks it.
- * anvil_opt_call_cycles_clear resets the marks to unknown. */
+ * anvil_opt_call_facts_clear resets the marks to unknown. */
 bool anvil_opt_call_cycles(anvil_module_t *module);
-void anvil_opt_call_cycles_clear(anvil_module_t *module);
+/* Sets `func`'s effects_ruled_out to the effects its body cannot have
+ * (call_effects.c), none for a definition another may replace; false when
+ * it cannot allocate (the facts stay none). */
+bool anvil_opt_infer_call_effects(anvil_func_t *func);
+/* Forgets what a module run learnt of its functions: the cycle marks and
+ * the effects ruled out, which hold only for the bodies it optimized. */
+void anvil_opt_call_facts_clear(anvil_module_t *module);
 /* Sets `*reaches` to whether `from` calls `to`, directly or through other
  * direct calls (`from` == `to`: whether it lies on a cycle); false when the
  * analysis cannot allocate. */

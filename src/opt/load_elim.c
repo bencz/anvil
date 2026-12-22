@@ -40,11 +40,9 @@ static bool may_modify_ptr(anvil_instr_t *instr, anvil_value_t *ptr)
         }
     }
     
-    /* Unknown calls remain full barriers, including external/volatile effects. */
-    if (instr->op == ANVIL_OP_CALL) {
-        unsigned barriers = ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OBSERVABLE;
-        return (anvil_opt_call_effects(instr) & barriers) != 0;
-    }
+    /* An observable call may synchronize with what changes any memory. */
+    if (instr->op == ANVIL_OP_CALL)
+        return (anvil_opt_call_effects(instr) & ANVIL_EFFECT_OBSERVABLE) || anvil_memory_call_touches(instr, ptr, true);
     
     return false;
 }

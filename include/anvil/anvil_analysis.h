@@ -164,10 +164,24 @@ bool anvil_memory_index_distributes(const anvil_instr_t *term, size_t pointer_si
  * adds to its other operand, in elements of `scale` bytes, when the index
  * distributes and the constant's bytes fit an int64_t. */
 bool anvil_memory_index_term(const anvil_instr_t *term, size_t scale, size_t pointer_size, int64_t *amount);
+/* The value `pointer` is based on through any address arithmetic (GEPs
+ * with any indices, struct field addresses, pointer bitcasts, constant
+ * addresses): the first value that is none of those.  Every address
+ * computed from it stays inside that object (doc/IR.md). */
+const anvil_value_t *anvil_memory_root(const anvil_value_t *pointer);
 /* Whether `pointer` addresses a read-only global (anvil_global_set_constant)
  * through any address arithmetic: nothing writes the memory it reads. */
 bool anvil_memory_read_only(const anvil_value_t *pointer);
 /* Succeeds only for a complete range inside a known stack/global object. */
 bool anvil_memory_bounded_range(const anvil_value_t *pointer, size_t size, const anvil_value_t **object, size_t *offset);
+/* Whether an access of `size` bytes at `pointer` cannot fault: its range
+ * lies inside a stack object or a global that exists (a weak declaration
+ * may resolve to nothing). */
+bool anvil_memory_cannot_fault(const anvil_value_t *pointer, size_t size);
+/* Whether `call` may read (`write`: write) the memory at `pointer`, by its
+ * effects (anvil_instr_call_effects): not without READ_MEMORY (WRITE_MEMORY;
+ * nothing writes read-only memory), and without OTHER_MEMORY only through
+ * a pointer argument that may point into the same object. */
+bool anvil_memory_call_touches(const anvil_instr_t *call, const anvil_value_t *pointer, bool write);
 
 #endif
