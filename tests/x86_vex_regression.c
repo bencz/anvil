@@ -234,14 +234,6 @@ static char *wide_then_tail_call(anvil_arch_t arch, anvil_abi_t abi)
     return assembly;
 }
 
-static size_t count_lines(const char *text, const char *line)
-{
-    size_t count = 0;
-    for (const char *at = text; at && (at = strstr(at, line)) != NULL; at += strlen(line))
-        count++;
-    return count;
-}
-
 static void test_scalar(void)
 {
     char *assembly = reverse_subtract(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL);
@@ -268,7 +260,7 @@ static void test_wide(anvil_arch_t arch, anvil_abi_t abi, const char *label)
     snprintf(message, sizeof(message), "%s: 256-bit lanes in YMM registers", label);
     check(assembly && has_line(assembly, "\tvaddps", "%ymm") && has_line(assembly, "\tvmovups", "%ymm"), message, assembly);
     snprintf(message, sizeof(message), "%s: vzeroupper before the call and the return", label);
-    check(assembly && strstr(assembly, "\tvzeroupper\n\tcall") && count_lines(assembly, "\tvzeroupper\n") == 2, message, assembly);
+    check(assembly && strstr(assembly, "\tvzeroupper\n\tcall") && count_lines(assembly, "\tvzeroupper", NULL) == 2, message, assembly);
     /* The sum lives across the call in its spill slot: a reload follows. */
     snprintf(message, sizeof(message), "%s: the YMM value reloaded after the call", label);
     check(call && has_line(call, "\tvmovups", "), %ymm"), message, assembly);
@@ -381,7 +373,7 @@ static void test_lanes(anvil_arch_t arch, const char *label)
         snprintf(blend, sizeof(blend), ", %s, %s, ", a, b);
         snprintf(message, sizeof(message), "%s AVX: FCMP predicate %d as one vcmpps $%d of a and b, a blend choosing a where it holds", label,
                  (int)predicates[i].predicate, predicates[i].immediate);
-        check(assembly && loaded && has_line(assembly, expected, "%ymm") && count_lines(assembly, "\tvcmpps") == 1 && has_line(assembly, "\tvpblendvb", blend),
+        check(assembly && loaded && has_line(assembly, expected, "%ymm") && count_lines(assembly, "\tvcmpps", NULL) == 1 && has_line(assembly, "\tvpblendvb", blend),
               message, assembly);
         free(assembly);
     }

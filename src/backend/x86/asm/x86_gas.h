@@ -18,6 +18,19 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* Integer operations, copies and reloads narrower than this compute and
+ * write at this width (the low bytes are the same): writing a byte or a
+ * word register merges into the register's old value, a dependency on its
+ * last writer (and a merge micro-op), where a 32-bit write replaces the
+ * whole register.  Right shifts keep their own width. */
+enum { X86_GAS_OPERATION_BYTES = 4 };
+
+/* The bytes an integer operation of `bytes` computes and writes at. */
+static inline int x86_gas_operation_bytes(int bytes)
+{
+    return bytes < X86_GAS_OPERATION_BYTES ? X86_GAS_OPERATION_BYTES : bytes;
+}
+
 /* What both printers keep while they print a function, the first member of
  * each one's own state: the allocated function, the text, the frame
  * layout, the blocks' layout and the compare, carry and load folds in
@@ -103,9 +116,6 @@ typedef struct {
     unsigned frame_dwarf_register; /* frame_reg's number in the psABI's DWARF register mapping */
     int frame_bias;
     int min_gpr_move;
-    /* Integer operations narrower than this compute at this width (the
-     * low bytes are the same); shifts keep their own width. */
-    int min_operation_bytes;
     int outgoing_base;
     /* Where the incoming stack arguments start from the frame base, and
      * the register a dynamic allocation computes its size in. */
@@ -247,10 +257,14 @@ void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t
  * next branch (x & c compared with zero), on the FP unit, or on general
  * registers. */
 void x86_gas_emit_binary(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
-/* COPY (a general register at least min_operation_bytes wide; the FP
+/* COPY (a general register at least 32 bits wide; the FP
  * unit's otherwise) and MOV of a constant (xor for zero, the shortest
  * move otherwise). */
 void x86_gas_emit_copy(x86_gas_t *gas, anvil_mir_vreg_t dst, anvil_mir_vreg_t src);
+/* anvil_mir_isel_load_zero_extends_fn (`ctx` the printer or its probe):
+ * an unsigned load, and an unsigned reload that extends or moves exactly
+ * the value's width. */
+bool x86_gas_load_zero_extends(void *ctx, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def);
 void x86_gas_emit_mov(x86_gas_t *gas, const anvil_mir_instr_info_t *info);
 /* NEG, NOT and FABS. */
 void x86_gas_emit_unary(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);

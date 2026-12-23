@@ -80,7 +80,7 @@ x86_sse_printer_t x86_sse_unit_printer(x86_mir_emit_t *emit)
 bool x86_annotate_printer_registers(anvil_mir_func_t *mir)
 {
     anvil_mir_isel_facts_t facts;
-    if (!anvil_mir_isel_facts_build(&facts, mir, NULL, NULL, NULL))
+    if (!anvil_mir_isel_facts_build(&facts, mir, NULL, NULL, NULL, NULL))
         return false;
     bool ok = true;
     for (size_t index = 0; ok && index < anvil_mir_num_instrs(mir); index++) {
@@ -587,7 +587,6 @@ static void x86_mode(x86_gas_t *gas, const void *user)
     /* EBX (callee-saved, allocatable) is borrowed around the loop. */
     gas->atomic_temp = X86_EBX;
     gas->atomic_temp_saved = true;
-    gas->min_operation_bytes = 4;
     gas->has_byte = x86_reg_has_byte;
     gas->fp_load = x86_fp_load;
     gas->fp_store = x86_fp_store;
@@ -871,7 +870,7 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
         return false;
 
     /* The facts first: the frame saves the registers printed code writes. */
-    if (!anvil_mir_isel_facts_build(&emit.base.isel, mir, x86_gas_use_takes_immediate, x86_gas_takes_address, &emit.base)) {
+    if (!anvil_mir_isel_facts_build(&emit.base.isel, mir, x86_gas_use_takes_immediate, x86_gas_takes_address, x86_gas_load_zero_extends, &emit.base)) {
         anvil_strbuf_destroy(&emit.base.code);
         return false;
     }

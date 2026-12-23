@@ -239,16 +239,6 @@ static void build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t shape)
     }
 }
 
-/* Lines starting with `start`. */
-static int count_lines(const char *text, const char *start)
-{
-    int count = 0;
-    size_t length = strlen(start);
-    for (const char *line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
-        count += strncmp(line, start, length) == 0;
-    return count;
-}
-
 typedef struct {
     anvil_arch_t arch;
     anvil_cpu_model_t cpu;
@@ -401,7 +391,7 @@ static void test_cases(void)
         const condition_case_t *test = &cases[c];
         char *assembly = generate(test->arch, test->cpu, test->pic, test->shape);
         bool generated = assembly != NULL;
-        int times = generated ? count_lines(assembly, test->line) : 0;
+        int times = generated ? (int)count_lines(assembly, test->line, NULL) : 0;
         bool ok = generated && (test->times ? times == test->times : times > 0);
         for (int a = 0; a < 2 && ok; a++)
             ok = !test->absent[a] || !has_line(assembly, test->absent[a], NULL);
@@ -743,7 +733,7 @@ static void test_writeback_between_readers(const writeback_case_t *test)
     int forms = 0;
     bool between = false;
     int readers = printed ? flag_readers_hold(assembly, flag_rules(test->arch), test->form, &forms, &between) : -1;
-    bool ok = readers == 2 && forms == 1 && between == test->between && count_lines(assembly, "\tcmp") == 1;
+    bool ok = readers == 2 && forms == 1 && between == test->between && count_lines(assembly, "\tcmp", NULL) == 1;
     char message[200];
     snprintf(message, sizeof(message), "writeback case (arch %d, cpu %d, %s, %s, %u bits): `%s` with two readers of one compare", (int)test->arch,
              (int)test->cpu, test->pre ? "add first" : "add after", test->load ? "load" : "store", (unsigned)bits, test->form);
@@ -985,8 +975,8 @@ static void test_vector_fcmp(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_fcm
     anvil_build_ret_void(ctx);
     char *assembly = NULL;
     size_t length = 0;
-    bool ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && count_lines(assembly, first) == 1 + (second && !strcmp(first, second)) &&
-              (!second || count_lines(assembly, second) >= 1) && (!second || count_combining(assembly, or_line) >= 1);
+    bool ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && count_lines(assembly, first, NULL) == 1u + (second && !strcmp(first, second)) &&
+              (!second || count_lines(assembly, second, NULL) >= 1) && (!second || count_combining(assembly, or_line) >= 1);
     char message[160];
     snprintf(message, sizeof(message), "arch %d: vector FCMP %d as `%s` `%s`", (int)arch, (int)pred, first + 1, second ? second + 1 : "");
     CHECK(ok, message);

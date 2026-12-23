@@ -62,7 +62,7 @@ static bool operand_width(const anvil_mir_isel_facts_t *facts, const uint8_t *de
 /* Low bits of a GPR vreg's register that can be nonzero, from what its
  * single definition at `index` is (0: unknown). */
 static uint8_t value_width(const anvil_mir_isel_facts_t *facts, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info,
-                           const anvil_mir_vreg_t *copy_of, const uint8_t *definitions)
+                           const anvil_mir_vreg_t *copy_of, const uint8_t *definitions, anvil_mir_isel_load_zero_extends_fn zero_extends, void *ctx)
 {
     const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info->def);
     if (!def || def->reg_class != ANVIL_MIR_REG_GPR)
@@ -103,7 +103,8 @@ static uint8_t value_width(const anvil_mir_isel_facts_t *facts, const anvil_mir_
     case ANVIL_MIR_OP_ZEXT:
         return source ? (uint8_t)source->size_bits : 0;
     case ANVIL_MIR_OP_LOAD:
-        return def->is_signed ? 0 : (uint8_t)def->size_bits;
+    case ANVIL_MIR_OP_SPILL_LOAD:
+        return zero_extends && zero_extends(ctx, info, def) ? (uint8_t)def->size_bits : 0;
     case ANVIL_MIR_OP_SHR:
         return source && anvil_mir_isel_constant(facts, b, &value) && value > 0 && value < source->size_bits ? (uint8_t)(source->size_bits - value) : 0;
     case ANVIL_MIR_OP_COPY:
@@ -117,8 +118,61 @@ static uint8_t value_width(const anvil_mir_isel_facts_t *facts, const anvil_mir_
     }
 }
 
+/* Readers that need only a value's own bits: stores of it, truncations,
+ * == / != compares with zero, and extensions whose result is only compared
+ * with zero that way (an extension keeps zero-ness, whether or not it
+ * extends).  From the constants: before the widths, whose load hook may ask. */
+static bool build_low_bits(anvil_mir_isel_facts_t *facts, const anvil_mir_func_t *mir, size_t instrs)
+{
+    size_t n = facts->num_vregs ? facts->num_vregs : 1;
+    facts->low_bits = malloc(n * sizeof(*facts->low_bits));
+    bool *zero_only = malloc(n * sizeof(*zero_only));
+    uint8_t *defined = calloc(n, sizeof(*defined));
+    if (!facts->low_bits || !zero_only || !defined) {
+        free(zero_only);
+        free(defined);
+        return false;
+    }
+    for (size_t v = 0; v < n; v++)
+        facts->low_bits[v] = zero_only[v] = true;
+    for (bool narrowed = true; narrowed;) {
+        narrowed = false;
+        for (size_t i = 0; i < instrs; i++) {
+            anvil_mir_instr_info_t info;
+            if (!anvil_mir_get_instr_info(mir, i, &info))
+                continue;
+            if (info.def != ANVIL_MIR_NO_VREG && info.def < facts->num_vregs && defined[info.def] < 2)
+                defined[info.def] = 1;
+            for (size_t u = 0; u < info.num_uses; u++) {
+                anvil_mir_vreg_t use = anvil_mir_get_instr_use(mir, i, u);
+                if (use >= facts->num_vregs)
+                    continue;
+                int64_t other = 1;
+                bool zero_test = (info.op == ANVIL_MIR_OP_CMP_EQ || info.op == ANVIL_MIR_OP_CMP_NE) && info.num_uses == 2 &&
+                                 anvil_mir_isel_constant(facts, anvil_mir_get_instr_use(mir, i, 1 - u), &other) && other == 0;
+                bool extension = (info.op == ANVIL_MIR_OP_SEXT || info.op == ANVIL_MIR_OP_ZEXT) && info.def != ANVIL_MIR_NO_VREG &&
+                                 info.def < facts->num_vregs && zero_only[info.def];
+                bool zero = zero_test || extension;
+                bool low = zero || (info.op == ANVIL_MIR_OP_STORE && u == 0) || info.op == ANVIL_MIR_OP_TRUNC;
+                if (!zero && zero_only[use]) {
+                    zero_only[use] = false;
+                    narrowed = true;
+                }
+                facts->low_bits[use] = facts->low_bits[use] && low;
+            }
+        }
+    }
+    /* About readers only: every definition may leave the upper bits as
+     * they come. */
+    for (size_t v = 0; v < facts->num_vregs; v++)
+        facts->low_bits[v] = facts->low_bits[v] && defined[v] > 0;
+    free(zero_only);
+    free(defined);
+    return true;
+}
+
 bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_func_t *mir, anvil_mir_isel_takes_imm_fn takes_imm,
-                                anvil_mir_isel_takes_symbol_fn takes_symbol, void *ctx)
+                                anvil_mir_isel_takes_symbol_fn takes_symbol, anvil_mir_isel_load_zero_extends_fn zero_extends, void *ctx)
 {
     memset(facts, 0, sizeof(*facts));
     facts->mir = mir;
@@ -219,6 +273,12 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
     for (size_t v = 0; v < facts->num_vregs; v++)
         if (copy_of[v] == v)
             facts->def_count[v] = UINT8_MAX;
+    if (!build_low_bits(facts, mir, instrs)) {
+        free(copy_of);
+        free(definitions);
+        anvil_mir_isel_facts_destroy(facts);
+        return false;
+    }
     /* For widths: a copy defined once of a value defined once, alike in
      * class and size. */
     for (size_t i = 0; i < instrs; i++) {
@@ -271,7 +331,7 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
             continue;
         if (info.byte_reversed)
             info.op = ANVIL_MIR_OP_SCALAR;
-        uint8_t width = facts->def_op[info.def] == ANVIL_MIR_OP_INVALID ? 0 : value_width(facts, mir, i, &info, copy_of, definitions);
+        uint8_t width = facts->def_op[info.def] == ANVIL_MIR_OP_INVALID ? 0 : value_width(facts, mir, i, &info, copy_of, definitions, zero_extends, ctx);
         facts->width[info.def] = !seen[info.def] ? width : (width && facts->width[info.def] ? (width > facts->width[info.def] ? width : facts->width[info.def]) : 0);
         seen[info.def] = 1;
     }
@@ -311,55 +371,15 @@ bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_f
             facts->materialize[v] = true;
     }
 
-    /* Readers that need only a value's own bits: stores of it,
-     * truncations, == / != compares with zero, and extensions whose result
-     * is only compared with zero that way (an extension keeps zero-ness,
-     * whether or not it extends). */
-    facts->low_bits = malloc(n * sizeof(*facts->low_bits));
-    bool *zero_only = malloc(n * sizeof(*zero_only));
-    uint8_t *defined = calloc(n, sizeof(*defined));
-    if (!facts->low_bits || !zero_only || !defined) {
-        free(zero_only);
-        free(defined);
-        anvil_mir_isel_facts_destroy(facts);
-        return false;
-    }
-    for (size_t v = 0; v < n; v++)
-        facts->low_bits[v] = zero_only[v] = true;
-    for (bool narrowed = true; narrowed;) {
-        narrowed = false;
-        for (size_t i = 0; i < instrs; i++) {
-            anvil_mir_instr_info_t info;
-            if (!anvil_mir_get_instr_info(mir, i, &info))
-                continue;
-            if (info.def != ANVIL_MIR_NO_VREG && info.def < facts->num_vregs && defined[info.def] < 2)
-                defined[info.def] = 1;
-            for (size_t u = 0; u < info.num_uses; u++) {
-                anvil_mir_vreg_t use = anvil_mir_get_instr_use(mir, i, u);
-                if (use >= facts->num_vregs)
-                    continue;
-                int64_t other = 1;
-                bool zero_test = (info.op == ANVIL_MIR_OP_CMP_EQ || info.op == ANVIL_MIR_OP_CMP_NE) && info.num_uses == 2 &&
-                                 anvil_mir_isel_constant(facts, anvil_mir_get_instr_use(mir, i, 1 - u), &other) && other == 0;
-                bool extension = (info.op == ANVIL_MIR_OP_SEXT || info.op == ANVIL_MIR_OP_ZEXT) && info.def != ANVIL_MIR_NO_VREG &&
-                                 info.def < facts->num_vregs && zero_only[info.def];
-                bool zero = zero_test || extension;
-                bool low = zero || (info.op == ANVIL_MIR_OP_STORE && u == 0) || info.op == ANVIL_MIR_OP_TRUNC;
-                if (!zero && zero_only[use]) {
-                    zero_only[use] = false;
-                    narrowed = true;
-                }
-                facts->low_bits[use] = facts->low_bits[use] && low;
-            }
-        }
-    }
-    /* About readers only: every definition may leave the upper bits as
-     * they come. */
-    for (size_t v = 0; v < facts->num_vregs; v++)
-        facts->low_bits[v] = facts->low_bits[v] && defined[v] > 0;
-    free(zero_only);
-    free(defined);
     return true;
+}
+
+bool anvil_mir_isel_unsigned_loads_zero_extend(const anvil_mir_func_t *mir, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def)
+{
+    if (info->op == ANVIL_MIR_OP_LOAD)
+        return !def->is_signed;
+    anvil_mir_spill_slot_info_t slot;
+    return info->spill_slot >= 0 && anvil_mir_get_spill_slot_info(mir, info->spill_slot, &slot) && slot.size_bits <= def->size_bits;
 }
 
 uint32_t anvil_mir_isel_address_align(uint32_t symbol_align, int64_t offset)
@@ -1388,9 +1408,10 @@ static bool mark_copy_extensions(anvil_mir_func_t *mir, const anvil_mir_isel_fac
 }
 
 bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, anvil_mir_isel_facts_t *facts, anvil_mir_isel_takes_imm_fn takes_imm,
-                                      anvil_mir_isel_takes_symbol_fn takes_symbol, anvil_mir_isel_extension_copy_fn extension_copy, void *ctx)
+                                      anvil_mir_isel_takes_symbol_fn takes_symbol, anvil_mir_isel_load_zero_extends_fn zero_extends,
+                                      anvil_mir_isel_extension_copy_fn extension_copy, void *ctx)
 {
-    if (!anvil_mir_sink_compares(mir) || !anvil_mir_isel_facts_build(facts, mir, takes_imm, takes_symbol, ctx))
+    if (!anvil_mir_sink_compares(mir) || !anvil_mir_isel_facts_build(facts, mir, takes_imm, takes_symbol, zero_extends, ctx))
         return false;
     bool ok = mark_copy_extensions(mir, facts, extension_copy, ctx) && mark_registerless(mir, facts);
     anvil_mir_isel_facts_destroy(facts);

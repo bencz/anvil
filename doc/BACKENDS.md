@@ -142,8 +142,8 @@ x86-64 and ARM64; their scalar forms too, bit counts, byte swaps and
 byte-reversed loads, rotates, high multiplies, all ending in a 32-bit register
 write).  The isel facts also bound how many low bits a value
 defined once may occupy (`anvil_mir_isel_zero_extended`: a non-negative
-constant, an AND with one, a ZEXT, a narrow unsigned load, a logical shift
-right, a compare's 0 or 1, integer or FP
+constant, an AND with one, a ZEXT, a load or reload the target prints
+zero-extending, a logical shift right, a compare's 0 or 1, integer or FP
 (`anvil_mir_op_is_any_compare`:
 every printer leaves the whole register 0 or 1;
 `condition_flags_regression` widens and stores each FP predicate's value
@@ -1199,7 +1199,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   byte-reversed accesses stay as they are. A narrow update computed wide (C's
   promotions: an extended narrow load, the operation, a truncation) is the
   narrow operation on the operands' low bits: the truncation then narrows
-  `other` (or becomes the narrow constant). The target's hook
+  `other` (or becomes the narrow constant), or reads the value `other` only
+  extends when that value is at least as wide as the update. The target's hook
   (`anvil_mir_allocation_t.memory_update`, `anvil_mir_memory_update_t`: the
   operation, the width, a constant operand, an index, the displacement)
   says whether it has the form; a memory update sets the flags, so no
@@ -2785,6 +2786,60 @@ shared `common/wide_mir` legalizer: arithmetic, shifts, compares, conversions,
 PHIs and selects. Multiplication, division, variable shifts and floating
 conversions call the libgcc helpers with cdecl; results come back in EDX:EAX
 (`RET_VALUE_PART` / `CALL_RESULT` carry the high word).
+
+### Narrow integers on x86 (both widths)
+
+Writing a byte or word register merges into the register's old value: the
+instruction depends on the register's last writer (and some models add a
+merge micro-op), where a 32-bit write replaces the whole register (zeroing
+the upper half on x86-64). So both printers compute integer operations,
+copies and left shifts narrower than 32 bits at 32 bits
+(`X86_GAS_OPERATION_BYTES`, `x86_gas_operation_bytes`; the low bytes are
+the same); right shifts keep their own width, which brings the upper bits
+down. On x86-64 a narrow value reloads extended (`movzbl`/`movsbl` from its
+own-sized spill slot; i386's slots are 4 bytes, reloaded by `movl`),
+x86-64's byte and word division moves its dividend at 32 bits (`movsbl`/
+`movzbl` into EAX, which is AX for `idivb`/`divb`; `movl` before `cwtd`),
+takes a byte remainder out of AH (`movzbl %ah, %eax`) and copies its result
+at 32 bits, and a variadic call's count of vector registers is
+`xorl %eax, %eax` when zero. A narrow atomic loads extended (`movzbl`,
+`movsbl`), extends its result from the locked instruction's own register
+(`xaddb %cl` then `movsbl %cl`) and computes the compare-exchange loop's
+operation at 32 bits; only `xaddb`, `xchgb` and `cmpxchgb` themselves
+write byte registers. Stores and compares keep the narrow width
+(they write no register); an AND read only by a test is `testl` with its
+mask, which lies within the narrow bits. A narrow operation computed at 32
+bits leaves flags about 32 bits: a narrow compare with zero after it stays,
+and a carry chain (`adc`, `sbb`) takes only operations of 32 bits or more,
+on both widths. Open:
+an extension whose upper bits nothing reads stays (`zext`, `zext`, `add`,
+`trunc` of two bytes is two `movzbl` and an `addl`, where one `leal` does:
+demanded bits, REVIEW R43).
+
+### Loads that zero-extend (every target)
+
+Which loads and reloads leave a register zero above the value's width is a
+fact of the forms each printer prints, so each states it in the hook it
+passes to `anvil_mir_isel_facts_build` and `anvil_mir_isel_mark_registerless`
+(`anvil_mir_isel_load_zero_extends_fn`); the shared known-zero widths read
+it, and an extension of such a value prints as a copy.  The hook is asked
+after the facts' readers (`anvil_mir_isel_low_bits_only`) are known.
+
+| Target | Loads | Reloads |
+| --- | --- | --- |
+| x86-64 | unsigned: `movzbl`, `movzwl`, `movl`, `movq` | unsigned, at the slot's width: narrow ones by `movzbl`/`movzwl` |
+| i386 | unsigned: `movzbl`, `movzwl`, `movl` | 32 bits only: a narrow value's 4-byte slot reloads with the bits above it |
+| ARM64 | unsigned: `ldrb`, `ldrh`, `ldr w` | every slot no wider than the value (`ldrb`, `ldrh`, `ldr` of the slot's size) |
+| PowerPC | unsigned: `lbz`, `lhz`, `lwz` | every slot no wider than the value (`lbz`, `lhz`, `lwz`) |
+| SystemZ | unsigned: `L`, `LG`, `LLGC`, `LLGH`, or `IC` into a cleared register, `LH` then `N` (see below) | as loads: the same clearing and mask |
+
+A signed load is never claimed (it sign-extends); on ARM64 and PowerPC a
+reload is, whatever the value's sign, as it zero-extends.  SystemZ
+prints a narrow load or reload without its clearing `XR` or its `N` when
+every reader needs only the value's bits, and claims nothing then; its
+widths count within the low 32 bits (`systemz_extend_form`: the 64-bit
+models' 32-bit forms keep the upper half, so a word's extension to 64 bits
+always prints).
 
 ### Byte registers on x86 (32-bit)
 

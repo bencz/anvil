@@ -5,6 +5,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_opt.h"
 #include "anvil/anvil_debug.h"
+#include "asm_text.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,20 +18,6 @@ static int failures;
             failures++;                          \
         }                                        \
     } while (0)
-
-static size_t count_lines(const char *text, const char *prefix)
-{
-    size_t count = 0, length = strlen(prefix);
-    for (const char *line = text; line; line = strchr(line, '\n')) {
-        if (*line == '\n')
-            line++;
-        if (strncmp(line, prefix, length) == 0)
-            count++;
-        if (!*line)
-            break;
-    }
-    return count;
-}
 
 /* switch x [0..5 -> e0..e5], default d; e*: br merge; merge: phi of constants.
  * The switch becomes a table lookup (a default that is code keeps its own
@@ -234,7 +221,7 @@ int main(void)
         char *assembly = NULL;
         size_t length = 0;
         bool built = dispatch && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
-        size_t compares = built && targets[t].compare ? count_lines(assembly, targets[t].compare) : 0;
+        size_t compares = built && targets[t].compare ? count_lines(assembly, targets[t].compare, NULL) : 0;
         char message[128];
         snprintf(message, sizeof(message), "arch %d: nine cases in five runs take at most six compares (%zu)", (int)targets[t].arch, compares);
         bool ok = built && (!targets[t].compare || (compares >= 1 && compares <= 6));

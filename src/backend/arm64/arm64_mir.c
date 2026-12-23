@@ -727,6 +727,14 @@ static bool arm64_allocation_clobbers(anvil_mir_func_t *mir, const void *user)
     return true;
 }
 
+/* anvil_mir_isel_load_zero_extends_fn (`ctx` the MIR function): ldrb,
+ * ldrh and a w register's ldr zero-extend, and a reload is one of them or
+ * ldr x of its slot's size (mir_emit_spill_load). */
+static bool mir_load_zero_extends(void *ctx, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def)
+{
+    return anvil_mir_isel_unsigned_loads_zero_extend(ctx, info, def);
+}
+
 /* anvil_mir_keeps_flags_fn: only compares and tests, selects, branches on
  * a register, atomics, a carry chain's add or subtract (adds, subs) and
  * the S forms a compare with zero takes over (adds, subs, ands, through
@@ -751,7 +759,7 @@ static bool arm64_allocation_registerless(anvil_mir_func_t *mir, const void *use
     if (!anvil_mir_gather_flag_readers(mir, mir_keeps_flags, NULL))
         return false;
     anvil_mir_isel_facts_t facts;
-    return anvil_mir_isel_mark_registerless(mir, &facts, mir_takes_immediate, anvil_mir_isel_takes_frame_base, mir_extension_copies, mir);
+    return anvil_mir_isel_mark_registerless(mir, &facts, mir_takes_immediate, anvil_mir_isel_takes_frame_base, mir_load_zero_extends, mir_extension_copies, mir);
 }
 
 bool anvil_arm64_regalloc_mir(anvil_mir_func_t *mir)
@@ -4068,7 +4076,7 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
     }
 
     /* The facts first: the frame saves the registers printed code writes. */
-    if (!anvil_mir_isel_facts_build(&emit.isel, mir, mir_takes_immediate, anvil_mir_isel_takes_frame_base, (void *)mir) ||
+    if (!anvil_mir_isel_facts_build(&emit.isel, mir, mir_takes_immediate, anvil_mir_isel_takes_frame_base, mir_load_zero_extends, (void *)mir) ||
         !anvil_mir_isel_low_parts_build(&emit.isel, mir_takes_low_part, (void *)mir) || !mir_prepare_frame(&emit) ||
         !anvil_mir_layout_build(&emit.layout, mir) ||
         !((emit.wrapped = emit.has_frame && anvil_mir_isel_frameless_prefix(mir, &emit.isel, anvil_mir_frame_block(mir))), true)) {

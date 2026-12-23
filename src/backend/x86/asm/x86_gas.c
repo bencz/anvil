@@ -205,6 +205,13 @@ void x86_gas_emit_frame_addr(x86_gas_t *gas, const anvil_mir_instr_info_t *info)
                          x86_gas_gpr(dst, gas->pointer_bytes));
 }
 
+/* The bytes a general register moves to and from spill slot `slot`. */
+static int spill_bytes(const x86_gas_t *gas, const anvil_mir_spill_slot_info_t *slot)
+{
+    int bytes = anvil_mir_size_bytes(slot->size_bits);
+    return bytes < gas->min_gpr_move ? gas->min_gpr_move : bytes;
+}
+
 /* A spill slot's frame operand and the bytes a general register moves. */
 static bool spill_slot(x86_gas_t *gas, const anvil_mir_instr_info_t *info, anvil_mir_spill_slot_info_t *slot, const char **mem, int *bytes)
 {
@@ -213,10 +220,34 @@ static bool spill_slot(x86_gas_t *gas, const anvil_mir_instr_info_t *info, anvil
         return false;
     }
     *mem = x86_gas_frame(gas, -gas->spill_offsets[info->spill_slot]);
-    *bytes = anvil_mir_size_bytes(slot->size_bits);
-    if (*bytes < gas->min_gpr_move)
-        *bytes = gas->min_gpr_move;
+    *bytes = spill_bytes(gas, slot);
     return true;
+}
+
+static void emit_gpr_load(x86_gas_t *gas, const char *mem, const anvil_mir_vreg_info_t *info, int phys);
+
+/* Whether a reload of `bytes` (spill_slot's) prints extending. */
+static bool reload_extends(int bytes)
+{
+    return bytes < X86_GAS_OPERATION_BYTES;
+}
+
+bool x86_gas_load_zero_extends(void *ctx, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def)
+{
+    /* emit_gpr_load: movz of a narrow value, movl (zeroing the upper half)
+     * or movq of a wider one. */
+    if (def->is_signed)
+        return false;
+    if (info->op == ANVIL_MIR_OP_LOAD)
+        return true;
+    const x86_gas_t *gas = ctx;
+    anvil_mir_spill_slot_info_t slot;
+    if (info->spill_slot < 0 || !anvil_mir_get_spill_slot_info(gas->mir, info->spill_slot, &slot))
+        return false;
+    /* A reload moving more than the value (a narrow value in i386's 4-byte
+     * slots) brings the bits above it that the spilled register held. */
+    int bytes = spill_bytes(gas, &slot);
+    return reload_extends(bytes) || bytes * 8 == def->size_bits;
 }
 
 void x86_gas_emit_spill_load(x86_gas_t *gas, const anvil_mir_instr_info_t *info)
@@ -233,7 +264,13 @@ void x86_gas_emit_spill_load(x86_gas_t *gas, const anvil_mir_instr_info_t *info)
         return;
     }
     int def = x86_gas_phys_of(gas, info->def);
-    if (!gas->failed)
+    if (gas->failed)
+        return;
+    /* A narrow value reloads extended to 32 bits (emit_gpr_load), which
+     * writes the whole register. */
+    if (reload_extends(bytes))
+        emit_gpr_load(gas, mem, anvil_mir_get_vreg_info(gas->mir, info->def), def);
+    else
         anvil_strbuf_appendf(&gas->code, "\tmov%s %s, %%%s\n", x86_gas_size_suffix(bytes), mem, x86_gas_gpr(def, bytes));
 }
 
@@ -668,7 +705,7 @@ static void emit_gpr_load(x86_gas_t *gas, const char *mem, const anvil_mir_vreg_
     int bytes = anvil_mir_size_bytes(info->size_bits);
     const char *op = bytes == 1 ? (info->is_signed ? "movsbl" : "movzbl") : bytes == 2 ? (info->is_signed ? "movswl" : "movzwl") : NULL;
     if (op)
-        anvil_strbuf_appendf(&gas->code, "\t%s %s, %%%s\n", op, mem, x86_gas_gpr(phys, 4));
+        anvil_strbuf_appendf(&gas->code, "\t%s %s, %%%s\n", op, mem, x86_gas_gpr(phys, X86_GAS_OPERATION_BYTES));
     else
         anvil_strbuf_appendf(&gas->code, "\tmov%s %s, %%%s\n", x86_gas_size_suffix(bytes), mem, x86_gas_gpr(phys, bytes));
 }
@@ -812,7 +849,7 @@ static bool x86_gas_extension_copies(void *ctx, const anvil_mir_isel_facts_t *fa
  * (`carries`), whose carry the chain reads. */
 static bool arith_lea(const anvil_mir_instr_info_t *info, int dst, int a, int b, bool b_imm, int64_t imm, int width, bool carries, unsigned *shift)
 {
-    if (width < 4 || carries)
+    if (carries)
         return false;
     if (b_imm && info->op == ANVIL_MIR_OP_MUL)
         return anvil_mir_isel_mul_form(imm, (unsigned)width * 8, shift) == ANVIL_MIR_MUL_SHIFT_ADD &&
@@ -851,7 +888,7 @@ static bool arith_keeps_flags(const x86_gas_t *gas, size_t index, const anvil_mi
         return false;
     if (anvil_mir_isel_reads_folded_load(gas->mir, &gas->isel, index))
         return false;
-    int size = anvil_mir_size_bytes(def->size_bits), width = size < gas->min_operation_bytes ? gas->min_operation_bytes : size, a, b;
+    int size = anvil_mir_size_bytes(def->size_bits), width = x86_gas_operation_bytes(size), a, b;
     int64_t imm = 0;
     unsigned shift = 0;
     bool b_imm = arith_operands(gas, index, info, &a, &b, &imm);
@@ -908,7 +945,7 @@ bool x86_gas_mark_registerless(anvil_mir_func_t *mir, void (*mode)(x86_gas_t *ga
     memset(&probe, 0, sizeof(probe));
     probe.mir = mir;
     mode(&probe, user);
-    return anvil_mir_isel_mark_registerless(mir, &probe.isel, x86_gas_use_takes_immediate, x86_gas_takes_address, x86_gas_extension_copies, &probe);
+    return anvil_mir_isel_mark_registerless(mir, &probe.isel, x86_gas_use_takes_immediate, x86_gas_takes_address, x86_gas_load_zero_extends, x86_gas_extension_copies, &probe);
 }
 
 const char *x86_gas_symbol_ref_prefix(const x86_gas_t *gas, const char *symbol)
@@ -956,6 +993,11 @@ bool x86_gas_shift_count_in_cl(const anvil_mir_func_t *mir, const anvil_mir_vreg
 
 static bool emit_shift(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, int dst_phys, int a_phys, int b_phys, int size, int width)
 {
+    /* A left shift's low bytes do not depend on the width it computes at
+     * (the count is masked to 5 bits at 8 to 32 bits alike); a right shift
+     * brings the upper bits down. */
+    if (info->op == ANVIL_MIR_OP_SHL)
+        size = width;
     const char *sh = info->op == ANVIL_MIR_OP_SHL ? "shl" : info->op == ANVIL_MIR_OP_SHR ? "shr" : "sar";
     const char *move = x86_gas_size_suffix(width), *suffix = x86_gas_size_suffix(size);
     const char *a = x86_gas_gpr(a_phys, width), *dst = x86_gas_gpr(dst_phys, width);
@@ -1060,7 +1102,7 @@ static bool emit_scaled_add(x86_gas_t *gas, size_t index, int dst_phys, int widt
 bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, int dst_phys, int a_phys, int b_phys, int size)
 {
     unsigned shift = 0;
-    int width = size < gas->min_operation_bytes ? gas->min_operation_bytes : size, pointer = gas->pointer_bytes;
+    int width = x86_gas_operation_bytes(size), pointer = gas->pointer_bytes;
     if (info->op == ANVIL_MIR_OP_SHL || info->op == ANVIL_MIR_OP_SHR || info->op == ANVIL_MIR_OP_SAR)
         return gas->failed || emit_shift(gas, index, info, dst_phys, a_phys, b_phys, size, width);
     const char *mnemonic = integer_mnemonic(info->op);
@@ -1093,11 +1135,10 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
         a_phys = b_phys;
         a = b;
     }
-    bool wide = width >= 4;
     /* x & 0xff, 0xffff or (64-bit) 0xffffffff, the last no imm32: one
      * zero-extending move, into any register (no flags, unlike and). */
     int64_t raw = 0;
-    bool masked = info->op == ANVIL_MIR_OP_AND && wide && anvil_mir_isel_constant(&gas->isel, rhs, &raw);
+    bool masked = info->op == ANVIL_MIR_OP_AND && anvil_mir_isel_constant(&gas->isel, rhs, &raw);
     uint64_t mask = (uint64_t)raw & anvil_opt_width_mask(8 * (unsigned)width);
     if (masked && (mask == 0xff || mask == 0xffff || (width == 8 && mask == UINT32_MAX)) && (mask != 0xff || !gas->has_byte || gas->has_byte(a_phys))) {
         const char *move = mask == 0xff ? "movzbl" : mask == 0xffff ? "movzwl" : "movl";
@@ -1117,10 +1158,7 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
             /* x * (2^k + 1): x + x * 2^k, one lea for scales 2, 4, 8. */
             anvil_strbuf_appendf(&gas->code, "\tlea%s (%%%s,%%%s,%u), %%%s\n", suffix, x86_gas_gpr(a_phys, pointer), x86_gas_gpr(a_phys, pointer), 1u << shift, dst);
         } else if (info->op == ANVIL_MIR_OP_MUL) {
-            /* Bytes multiply in 16 bits: the low byte is the same. */
-            int bytes = width >= 2 ? width : 2;
-            anvil_strbuf_appendf(&gas->code, "\timul%s $%lld, %%%s, %%%s\n", x86_gas_size_suffix(bytes), (long long)imm, x86_gas_gpr(a_phys, bytes),
-                                 x86_gas_gpr(dst_phys, bytes));
+            anvil_strbuf_appendf(&gas->code, "\timul%s $%lld, %%%s, %%%s\n", suffix, (long long)imm, x86_gas_gpr(a_phys, width), dst);
         } else if (lea) {
             long long offset = info->op == ANVIL_MIR_OP_ADD ? (long long)imm : -(long long)imm;
             anvil_strbuf_appendf(&gas->code, "\tlea%s %lld(%%%s), %%%s\n", suffix, offset, x86_gas_gpr(a_phys, pointer), dst);
@@ -1321,14 +1359,14 @@ static bool carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind, size_t
     anvil_mir_instr_info_t info;
     int64_t imm;
     const anvil_mir_vreg_info_t *incoming = anvil_mir_get_vreg_info(gas->mir, carry->incoming);
-    if (!incoming || !(x86_gas_known_imm(gas, carry->incoming, &imm) || incoming->size_bits >= gas->min_operation_bytes * 8) ||
+    if (!incoming || !(x86_gas_known_imm(gas, carry->incoming, &imm) || incoming->size_bits >= X86_GAS_OPERATION_BYTES * 8) ||
         !anvil_mir_get_instr_info(gas->mir, source, &info))
         return false;
     if (kind == ANVIL_MIR_CARRY_COMPARE)
         return (info.op == ANVIL_MIR_OP_CMP_ULT || info.op == ANVIL_MIR_OP_CMP_UGT) && !x86_gas_fuses(gas, source);
     const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(gas->mir, info.def);
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(gas->mir, source, 0), rhs = anvil_mir_get_instr_use(gas->mir, source, 1);
-    return def && def->reg_class == ANVIL_MIR_REG_GPR && anvil_mir_size_bytes(def->size_bits) >= gas->min_operation_bytes &&
+    return def && def->reg_class == ANVIL_MIR_REG_GPR && anvil_mir_size_bytes(def->size_bits) >= X86_GAS_OPERATION_BYTES &&
            source != gas->scaled_add && (source == gas->fold_target || !subtract_negates(gas, &info, lhs, rhs)) && !gas->failed;
 }
 
@@ -1420,7 +1458,7 @@ static void emit_folded_binary(x86_gas_t *gas, size_t index, const anvil_mir_ins
     anvil_mir_vreg_t other = rhs == loaded ? lhs : rhs;
     bool fpr = def_info->reg_class == ANVIL_MIR_REG_FPR;
     int size = anvil_mir_size_bytes(def_info->size_bits);
-    int width = fpr || size >= gas->min_operation_bytes ? size : gas->min_operation_bytes;
+    int width = fpr ? size : x86_gas_operation_bytes(size);
     const char *op = fpr && info->op == ANVIL_MIR_OP_MUL ? "mul" : integer_mnemonic(info->op);
     if (!op)
         op = "div";
@@ -1454,7 +1492,7 @@ static bool emit_and_as_test(x86_gas_t *gas, size_t index, const anvil_mir_instr
     if (reader == SIZE_MAX || (size < width && ((uint64_t)mask >> (8 * size)) != 0) || (width == 8 && !anvil_mir_isel_fits_int32(mask)))
         return false;
     if (width < 8)
-        mask = width == 4 ? (int32_t)mask : width == 2 ? (int16_t)mask : (int8_t)mask;
+        mask = (int32_t)mask;
     anvil_strbuf_appendf(&gas->code, "\ttest%s $%lld, %%%s\n", x86_gas_size_suffix(width), (long long)mask, x86_gas_gpr(a_phys, width));
     gas->test_at = reader;
     return true;
@@ -1477,7 +1515,7 @@ void x86_gas_emit_binary(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
         return;
     }
     int size = anvil_mir_size_bytes(def_info->size_bits);
-    int width = size < gas->min_operation_bytes ? gas->min_operation_bytes : size;
+    int width = x86_gas_operation_bytes(size);
     int dst_phys = x86_gas_phys_of(gas, info->def), a_phys = x86_gas_phys_of(gas, lhs), b_phys = x86_gas_phys_of(gas, rhs);
     if (gas->failed || emit_and_as_test(gas, index, info, a_phys, size, width) || fold_scaled_index(gas, index, info, def_info) ||
         x86_gas_emit_gpr_arith(gas, index, info, dst_phys, a_phys, b_phys, size))
@@ -1500,8 +1538,7 @@ void x86_gas_emit_copy(x86_gas_t *gas, anvil_mir_vreg_t dst, anvil_mir_vreg_t sr
     if (gas->failed || dst_phys == src_phys)
         return;
     int bytes = anvil_mir_size_bytes(dst_info->size_bits);
-    if (bytes < gas->min_operation_bytes)
-        bytes = gas->min_operation_bytes;
+    bytes = x86_gas_operation_bytes(bytes);
     anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", x86_gas_size_suffix(bytes), x86_gas_gpr(src_phys, bytes), x86_gas_gpr(dst_phys, bytes));
 }
 
@@ -1556,8 +1593,7 @@ void x86_gas_emit_unary(x86_gas_t *gas, size_t index, const anvil_mir_instr_info
         return;
     }
     int bytes = anvil_mir_size_bytes(def_info->size_bits);
-    if (bytes < gas->min_operation_bytes)
-        bytes = gas->min_operation_bytes;
+    bytes = x86_gas_operation_bytes(bytes);
     const char *suffix = x86_gas_size_suffix(bytes);
     int dst_phys = x86_gas_phys_of(gas, info->def), src_phys = x86_gas_phys_of(gas, src);
     const char *dst = x86_gas_gpr(dst_phys, bytes);
@@ -1581,11 +1617,11 @@ static x86_extend_form_t extend_form(const x86_gas_t *gas, const anvil_mir_isel_
         return X86_EXTEND_COPY;
     /* x86_gas_emit_load extends narrow integers to 32 bits (movs*l, movz*l
      * zero-extending to 64). */
-    if (anvil_mir_isel_already_extended(facts, src, src_info, src_size, dst_size, sign_extend, 4))
+    if (anvil_mir_isel_already_extended(facts, src, src_info, src_size, dst_size, sign_extend, X86_GAS_OPERATION_BYTES))
         return X86_EXTEND_COPY32;
     if (sign_extend)
         return src_size == dst_size ? X86_EXTEND_COPY : X86_EXTEND_MOVS;
-    if (src_size < 4)
+    if (src_size < X86_GAS_OPERATION_BYTES)
         return X86_EXTEND_MOVZ;
     /* A 32-bit operation already zeroed the upper half (an omitted TRUNC or
      * COPY in the same register did not). */
@@ -1593,14 +1629,13 @@ static x86_extend_form_t extend_form(const x86_gas_t *gas, const anvil_mir_isel_
 }
 
 /* The operand and result widths an extension prints at. */
-static void extend_sizes(const x86_gas_t *gas, const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info, int *src_size, int *dst_size)
+static void extend_sizes(const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info, int *src_size, int *dst_size)
 {
     *src_size = anvil_mir_size_bytes(src_info->size_bits);
     *dst_size = anvil_mir_size_bytes(dst_info->size_bits);
     if (*dst_size < *src_size)
         *dst_size = *src_size;
-    if (*dst_size < gas->min_operation_bytes)
-        *dst_size = gas->min_operation_bytes;
+    *dst_size = x86_gas_operation_bytes(*dst_size);
 }
 
 static bool x86_gas_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
@@ -1608,7 +1643,7 @@ static bool x86_gas_extension_copies(void *ctx, const anvil_mir_isel_facts_t *fa
 {
     const x86_gas_t *gas = ctx;
     int src_size, dst_size;
-    extend_sizes(gas, src_info, dst_info, &src_size, &dst_size);
+    extend_sizes(src_info, dst_info, &src_size, &dst_size);
     x86_extend_form_t form = extend_form(gas, facts, src, src_info, src_size, dst_size, op == ANVIL_MIR_OP_SEXT);
     return form == X86_EXTEND_COPY || form == X86_EXTEND_COPY32;
 }
@@ -1624,7 +1659,7 @@ void x86_gas_emit_gpr_extend(x86_gas_t *gas, size_t index, const anvil_mir_instr
         return;
     }
     int src_size, dst_size;
-    extend_sizes(gas, src_info, dst_info, &src_size, &dst_size);
+    extend_sizes(src_info, dst_info, &src_size, &dst_size);
     anvil_mir_vreg_t loaded;
     const char *memory = x86_gas_take_fold(gas, index, &loaded);
     if (memory) {
@@ -1709,9 +1744,7 @@ static void emit_add_carry(x86_gas_t *gas, const anvil_mir_instr_info_t *info)
         gas->failed = true;
         return;
     }
-    int bytes = anvil_mir_size_bytes(def_info->size_bits);
-    if (bytes < 4)
-        bytes = 4;
+    int bytes = x86_gas_operation_bytes(anvil_mir_size_bytes(def_info->size_bits));
     const char *suffix = x86_gas_size_suffix(bytes), *reg = x86_gas_gpr(to, bytes);
     if (negate) {
         anvil_strbuf_appendf(&gas->code, "\tadc%s $0, %%%s\n\tneg%s %%%s\n", suffix, reg, suffix, reg);
@@ -1976,12 +2009,23 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
         return;
     x86_gas_parallel_moves(gas, dst, src, count);
 
-    int size = anvil_mir_size_bytes(type->size_bits), width = size < gas->min_operation_bytes ? gas->min_operation_bytes : size;
-    const char *suffix = x86_gas_size_suffix(size), *address = x86_gas_gpr(X86_GAS_DX, gas->pointer_bytes);
-    const char *accumulator = x86_gas_gpr(X86_GAS_AX, size), *operand = x86_gas_gpr(X86_GAS_CX, size);
+    int size = anvil_mir_size_bytes(type->size_bits), width = x86_gas_operation_bytes(size);
+    const char *suffix = x86_gas_size_suffix(size), *wide = x86_gas_size_suffix(width), *address = x86_gas_gpr(X86_GAS_DX, gas->pointer_bytes);
+    const char *operand = x86_gas_gpr(X86_GAS_CX, size);
+    /* A narrow value moves into a register extended to `width`, written
+     * whole (emit_gpr_load); only the locked instructions' own operands are
+     * byte or word registers. */
+    char extend[8];
+    snprintf(extend, sizeof(extend), "mov%c%cl", type->is_signed ? 's' : 'z', size == 1 ? 'b' : 'w');
+    const char *load = size < X86_GAS_OPERATION_BYTES ? extend : "mov";
+    const char *load_suffix = size < X86_GAS_OPERATION_BYTES ? "" : suffix;
+    /* The register the result is left in, and whether it is extended there. */
+    int result = X86_GAS_AX;
+    bool extended = false;
     switch (info->ir_op) {
     case ANVIL_OP_ATOMIC_LOAD:
-        anvil_strbuf_appendf(&gas->code, "\tmov%s (%%%s), %%%s\n", suffix, address, accumulator);
+        anvil_strbuf_appendf(&gas->code, "\t%s%s (%%%s), %%%s\n", load, load_suffix, address, x86_gas_gpr(X86_GAS_AX, width));
+        extended = true;
         break;
     case ANVIL_OP_ATOMIC_STORE:
         anvil_strbuf_appendf(&gas->code, "\t%s%s %%%s, (%%%s)\n", info->atomic.order == ANVIL_ORDER_SEQ_CST ? "xchg" : "mov", suffix, operand, address);
@@ -2001,19 +2045,20 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
         }
         if (info->atomic.rmw <= ANVIL_ATOMIC_SUB) {
             if (info->atomic.rmw == ANVIL_ATOMIC_SUB)
-                anvil_strbuf_appendf(&gas->code, "\tneg%s %%%s\n", suffix, operand);
+                anvil_strbuf_appendf(&gas->code, "\tneg%s %%%s\n", wide, x86_gas_gpr(X86_GAS_CX, width));
             const char *operation = info->atomic.rmw == ANVIL_ATOMIC_EXCHANGE ? "xchg" : "lock xadd";
-            anvil_strbuf_appendf(&gas->code, "\t%s%s %%%s, (%%%s)\n\tmov%s %%%s, %%%s\n", operation, suffix, operand, address, x86_gas_size_suffix(width),
-                                 x86_gas_gpr(X86_GAS_CX, width), x86_gas_gpr(X86_GAS_AX, width));
+            anvil_strbuf_appendf(&gas->code, "\t%s%s %%%s, (%%%s)\n", operation, suffix, operand, address);
+            result = X86_GAS_CX;
         } else {
             const char *operation = operations[info->atomic.rmw];
             const char *temporary = x86_gas_gpr(gas->atomic_temp, size), *pointer = x86_gas_size_suffix(gas->pointer_bytes);
             const char *function = anvil_mir_func_name(gas->mir);
             if (gas->atomic_temp_saved)
                 anvil_strbuf_appendf(&gas->code, "\tpush%s %%%s\n", pointer, x86_gas_gpr(gas->atomic_temp, gas->pointer_bytes));
-            anvil_strbuf_appendf(&gas->code, "\tmov%s (%%%s), %%%s\n%s%s_atomic_%zu:\n", suffix, address, accumulator, gas->format->local_label_prefix, function, index);
-            anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n\t%s%s %%%s, %%%s\n", x86_gas_size_suffix(width), x86_gas_gpr(X86_GAS_AX, width),
-                                 x86_gas_gpr(gas->atomic_temp, width), operation, suffix, operand, temporary);
+            anvil_strbuf_appendf(&gas->code, "\t%s%s (%%%s), %%%s\n%s%s_atomic_%zu:\n", load, load_suffix, address, x86_gas_gpr(X86_GAS_AX, width),
+                                 gas->format->local_label_prefix, function, index);
+            anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n\t%s%s %%%s, %%%s\n", wide, x86_gas_gpr(X86_GAS_AX, width), x86_gas_gpr(gas->atomic_temp, width),
+                                 operation, wide, x86_gas_gpr(X86_GAS_CX, width), x86_gas_gpr(gas->atomic_temp, width));
             anvil_strbuf_appendf(&gas->code, "\tlock cmpxchg%s %%%s, (%%%s)\n\tjne %s%s_atomic_%zu\n", suffix, temporary, address, gas->format->local_label_prefix, function,
                                  index);
             if (gas->atomic_temp_saved)
@@ -2031,10 +2076,10 @@ void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_inf
     int def = x86_gas_phys_of(gas, info->def);
     if (gas->failed)
         return;
-    if (size < 4)
-        anvil_strbuf_appendf(&gas->code, "\tmov%c%cl %%%s, %%%s\n", type->is_signed ? 's' : 'z', size == 1 ? 'b' : 'w', accumulator, x86_gas_gpr(def, 4));
-    else if (def != X86_GAS_AX)
-        anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, accumulator, x86_gas_gpr(def, size));
+    if (size < X86_GAS_OPERATION_BYTES && !extended)
+        anvil_strbuf_appendf(&gas->code, "\t%s %%%s, %%%s\n", extend, x86_gas_gpr(result, size), x86_gas_gpr(def, width));
+    else if (def != result)
+        anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", wide, x86_gas_gpr(result, width), x86_gas_gpr(def, width));
 }
 
 /* bsr or bsf, rather than lzcnt or tzcnt. */

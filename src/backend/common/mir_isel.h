@@ -38,6 +38,13 @@ typedef bool (*anvil_mir_isel_takes_imm_fn)(void *ctx, size_t index, const anvil
 typedef bool (*anvil_mir_isel_takes_symbol_fn)(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol,
                                                int64_t offset, uint32_t address_align);
 
+/* Whether the LOAD or SPILL_LOAD `info`, of the general register value
+ * `def`, leaves the register zero above the value's width as the target
+ * prints that form (a zero-extending load, or one into a cleared register);
+ * the facts' known-zero widths (anvil_mir_isel_zero_extended) read it.  The
+ * facts' readers (low_bits) are known when it is asked. */
+typedef bool (*anvil_mir_isel_load_zero_extends_fn)(void *ctx, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def);
+
 typedef struct {
     const anvil_mir_func_t *mir;
     size_t num_vregs;
@@ -67,9 +74,15 @@ typedef struct {
 bool anvil_mir_isel_takes_frame_base(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset,
                                      uint32_t address_align);
 
-/* Either hook may be NULL: nothing is encoded in place then. */
+/* The rule of a target whose unsigned loads zero-extend into the whole
+ * register and whose reloads are the unsigned load of the slot's size,
+ * whatever the value's sign: a reload from a slot no wider than the value. */
+bool anvil_mir_isel_unsigned_loads_zero_extend(const anvil_mir_func_t *mir, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def);
+
+/* Any hook may be NULL: nothing is encoded in place then, and no load is
+ * known to zero-extend. */
 bool anvil_mir_isel_facts_build(anvil_mir_isel_facts_t *facts, const anvil_mir_func_t *mir, anvil_mir_isel_takes_imm_fn takes_imm,
-                                anvil_mir_isel_takes_symbol_fn takes_symbol, void *ctx);
+                                anvil_mir_isel_takes_symbol_fn takes_symbol, anvil_mir_isel_load_zero_extends_fn zero_extends, void *ctx);
 void anvil_mir_isel_facts_destroy(anvil_mir_isel_facts_t *facts);
 
 /* The constant a GPR vreg holds. */
@@ -117,8 +130,9 @@ anvil_mir_opcode_t anvil_mir_isel_def_op(const anvil_mir_isel_facts_t *facts, an
 
 /* Whether the register holding `vreg` is zero above the value's own width:
  * its only definition is a non-negative constant, an AND with one, a ZEXT,
- * a narrow unsigned load (printers leave narrow loads extended by their
- * signedness), a logical right shift by a constant, a compare, or a copy of
+ * a load or reload the printer's anvil_mir_isel_load_zero_extends_fn says
+ * it prints zero-extending, a logical right shift by a constant, a
+ * compare, or a copy of
  * such a value.  It holds for a printer whose forms of those operations
  * leave the register's upper bits zero; there a ZEXT of the value is a
  * copy. */
@@ -240,7 +254,8 @@ typedef bool (*anvil_mir_isel_extension_copy_fn)(void *ctx, const anvil_mir_isel
  * prints as copies are marked so (anvil_mir_set_instr_prints_copy), for the
  * allocator's copy hints. */
 bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, anvil_mir_isel_facts_t *facts, anvil_mir_isel_takes_imm_fn takes_imm,
-                                      anvil_mir_isel_takes_symbol_fn takes_symbol, anvil_mir_isel_extension_copy_fn extension_copy, void *ctx);
+                                      anvil_mir_isel_takes_symbol_fn takes_symbol, anvil_mir_isel_load_zero_extends_fn zero_extends,
+                                      anvil_mir_isel_extension_copy_fn extension_copy, void *ctx);
 /* Whether instruction `index` respects its registerless result (prints it
  * as nothing, or as flags for the next branch): printers fail otherwise
  * rather than write a register that holds something else. */

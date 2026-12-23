@@ -426,9 +426,25 @@ static const char *systemz_extending_load(systemz_emit_t *emit, const anvil_mir_
     return info && info->reg_class == ANVIL_MIR_REG_GPR ? systemz_narrow_extending_load(emit, info->size_bits, info->is_signed) : NULL;
 }
 
+/* anvil_mir_isel_load_zero_extends_fn (`ctx` the printer): an unsigned
+ * load or reload of a word or wider (the facts' widths here count within
+ * the low 32 bits, systemz_extend_form), an unsigned narrow load with an
+ * extending form (LLGC, LLGH), and otherwise IC into a cleared register or
+ * LH then N, which systemz_emit_narrow_load_prefix and _suffix print unless
+ * every reader needs only the value's bits. */
+static bool systemz_load_zero_extends(void *ctx, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def)
+{
+    systemz_emit_t *emit = ctx;
+    if (def->is_signed)
+        return false;
+    if (def->size_bits > 16 || (info->op == ANVIL_MIR_OP_LOAD && systemz_extending_load(emit, def)))
+        return true;
+    return systemz_narrow_needs_extension(emit, def, info->def);
+}
+
 /* A narrow load printed without its extension (IC into an uncleared
- * register: every reader needs only the value's bits), whatever the facts'
- * width says of loads. */
+ * register, LH alone: every reader needs only the value's bits); the
+ * facts claim no width for it (systemz_load_zero_extends). */
 static bool systemz_load_left_unextended(systemz_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->mir, vreg);
@@ -815,8 +831,7 @@ static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir
     /* A value already zero above its width needs none, within the 32 bits
      * whose operations here leave the rest zero (the 64-bit models' 32-bit
      * forms keep the upper half). */
-    if (op == ANVIL_MIR_OP_ZEXT && (!emit->desc->has_64bit_gprs || dst_info->size_bits <= 32) && anvil_mir_isel_zero_extended(&emit->isel, src) &&
-        !systemz_load_left_unextended(emit, src))
+    if (op == ANVIL_MIR_OP_ZEXT && (!emit->desc->has_64bit_gprs || dst_info->size_bits <= 32) && anvil_mir_isel_zero_extended(&emit->isel, src))
         return SYSTEMZ_EXTEND_COPY;
     /* A compare's 0 or 1 fills the register (systemz_emit_compare_value: LA,
      * which writes all 64 bits only in AMODE 64, LOCGHI, LOCGR), and a
@@ -2342,7 +2357,7 @@ bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainfram
     probe.desc = desc;
     probe.features = features;
     return anvil_mir_gather_flag_readers(mir, systemz_keeps_flags, NULL) &&
-           anvil_mir_isel_mark_registerless(mir, &probe.isel, systemz_takes_immediate, systemz_takes_symbol, systemz_extension_copies, &probe);
+           anvil_mir_isel_mark_registerless(mir, &probe.isel, systemz_takes_immediate, systemz_takes_symbol, systemz_load_zero_extends, systemz_extension_copies, &probe);
 }
 
 /* A counter loop (anvil_mir_counter_loops) counts -j down in j's own
@@ -3042,7 +3057,8 @@ bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t 
     systemz_symbol_name(emit.func_label, sizeof(emit.func_label), mir_name);
 
     emit.counter_roles = malloc(anvil_mir_num_instrs(mir) ? anvil_mir_num_instrs(mir) : 1);
-    bool ok = emit.counter_roles && systemz_prepare_frame(&emit) && anvil_mir_isel_facts_build(&emit.isel, mir, systemz_takes_immediate, systemz_takes_symbol, &emit) &&
+    bool ok = emit.counter_roles && systemz_prepare_frame(&emit) &&
+              anvil_mir_isel_facts_build(&emit.isel, mir, systemz_takes_immediate, systemz_takes_symbol, systemz_load_zero_extends, &emit) &&
               anvil_mir_counter_loops(mir, &emit.isel, false, true, SYSTEMZ_NARROWEST_COUNTER, emit.counter_roles) && anvil_mir_layout_build(&emit.layout, mir);
     if (ok) {
         systemz_emit_header(&emit);

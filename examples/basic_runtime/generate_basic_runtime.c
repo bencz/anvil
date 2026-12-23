@@ -233,6 +233,72 @@ static bool create_incoming_stack_arg_funcs(anvil_ctx_t *ctx, anvil_module_t *mo
     return true;
 }
 
+/* anvil_rt_{s,u}{div,mod}{8,16}(a, c, b) = (a + c) OP b at the narrow
+ * width: the sum, computed in a wider register, may carry bits above it,
+ * which the division must not see. */
+static bool create_narrow_divide_funcs(anvil_ctx_t *ctx, anvil_module_t *mod)
+{
+    static const struct {
+        const char *name;
+        int bits;
+        bool is_signed;
+        anvil_value_t *(*build)(anvil_ctx_t *, anvil_value_t *, anvil_value_t *, const char *);
+    } funcs[] = {
+        {"anvil_rt_sdiv8", 8, true, anvil_build_sdiv},     {"anvil_rt_udiv8", 8, false, anvil_build_udiv},
+        {"anvil_rt_smod8", 8, true, anvil_build_smod},     {"anvil_rt_umod8", 8, false, anvil_build_umod},
+        {"anvil_rt_sdiv16", 16, true, anvil_build_sdiv},   {"anvil_rt_udiv16", 16, false, anvil_build_udiv},
+        {"anvil_rt_smod16", 16, true, anvil_build_smod},   {"anvil_rt_umod16", 16, false, anvil_build_umod},
+    };
+    for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
+        anvil_type_t *type = funcs[i].bits == 8 ? (funcs[i].is_signed ? anvil_type_i8(ctx) : anvil_type_u8(ctx))
+                                                : (funcs[i].is_signed ? anvil_type_i16(ctx) : anvil_type_u16(ctx));
+        anvil_type_t *params[] = {type, type, type};
+        anvil_func_t *fn = anvil_func_create(mod, funcs[i].name, anvil_type_func(ctx, type, params, 3, false), ANVIL_LINK_EXTERNAL);
+        if (!fn)
+            return false;
+        anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+        anvil_value_t *sum = anvil_build_add(ctx, anvil_func_get_param(fn, 0), anvil_func_get_param(fn, 1), "sum");
+        anvil_build_ret(ctx, funcs[i].build(ctx, sum, anvil_func_get_param(fn, 2), "result"));
+    }
+    return true;
+}
+
+/* anvil_rt_atomic_<op><8|16>(p, v, desired): the previous value of *p,
+ * extended to 32 bits, of an i8 or u16 atomic operation (compare-exchange
+ * of v by desired). */
+static bool create_narrow_atomic_funcs(anvil_ctx_t *ctx, anvil_module_t *mod)
+{
+    enum { LOAD = -2, CMPXCHG = -1 };
+    static const struct {
+        const char *name;
+        int operation;
+    } ops[] = {
+        {"load", LOAD}, {"exchange", ANVIL_ATOMIC_EXCHANGE}, {"add", ANVIL_ATOMIC_ADD}, {"sub", ANVIL_ATOMIC_SUB},
+        {"and", ANVIL_ATOMIC_AND}, {"or", ANVIL_ATOMIC_OR}, {"xor", ANVIL_ATOMIC_XOR}, {"cmpxchg", CMPXCHG},
+    };
+    for (int bits = 8; bits <= 16; bits += 8) {
+        anvil_type_t *type = bits == 8 ? anvil_type_i8(ctx) : anvil_type_u16(ctx), *i32 = anvil_type_i32(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, type), type, type};
+        for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+            char name[64];
+            snprintf(name, sizeof(name), "anvil_rt_atomic_%s%d", ops[i].name, bits);
+            anvil_func_t *fn = anvil_func_create(mod, name, anvil_type_func(ctx, i32, params, 3, false), ANVIL_LINK_EXTERNAL);
+            if (!fn)
+                return false;
+            anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+            anvil_value_t *p = anvil_func_get_param(fn, 0), *v = anvil_func_get_param(fn, 1), *desired = anvil_func_get_param(fn, 2), *old;
+            if (ops[i].operation == LOAD)
+                old = anvil_build_atomic_load(ctx, p, ANVIL_ORDER_SEQ_CST, "old");
+            else if (ops[i].operation == CMPXCHG)
+                old = anvil_build_atomic_cmpxchg(ctx, p, v, desired, ANVIL_ORDER_SEQ_CST, ANVIL_ORDER_SEQ_CST, "old");
+            else
+                old = anvil_build_atomic_rmw(ctx, (anvil_atomic_rmw_t)ops[i].operation, p, v, ANVIL_ORDER_SEQ_CST, "old");
+            anvil_build_ret(ctx, (bits == 8 ? anvil_build_sext : anvil_build_zext)(ctx, old, i32, "wide"));
+        }
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     arch_config_t config;
@@ -262,7 +328,9 @@ int main(int argc, char **argv)
         !create_dynamic_alloca_func(ctx, mod) ||
         !create_global_string_funcs(ctx, mod) ||
         !create_switch_func(ctx, mod) ||
-        !create_incoming_stack_arg_funcs(ctx, mod)) {
+        !create_incoming_stack_arg_funcs(ctx, mod) ||
+        !create_narrow_divide_funcs(ctx, mod) ||
+        !create_narrow_atomic_funcs(ctx, mod)) {
         fprintf(stderr, "Failed to create runtime functions\n");
         anvil_module_destroy(mod);
         anvil_ctx_destroy(ctx);

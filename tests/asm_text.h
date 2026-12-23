@@ -7,22 +7,28 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Whether a line of `text` starts with `start` and holds `holding` (NULL:
+/* How many lines of `text` start with `start` and hold `holding` (NULL:
  * any line starting so). */
-static inline bool has_line(const char *text, const char *start, const char *holding)
+static inline size_t count_lines(const char *text, const char *start, const char *holding)
 {
+    size_t count = 0;
     for (const char *line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
         const char *end = strchr(line, '\n');
         size_t length = end ? (size_t)(end - line) : strlen(line);
         if (strncmp(line, start, strlen(start)) != 0)
             continue;
-        if (!holding)
-            return true;
-        for (size_t at = 0; at + strlen(holding) <= length; at++)
-            if (strncmp(line + at, holding, strlen(holding)) == 0)
-                return true;
+        bool holds = !holding;
+        for (size_t at = 0; !holds && at + strlen(holding) <= length; at++)
+            holds = strncmp(line + at, holding, strlen(holding)) == 0;
+        count += holds;
     }
-    return false;
+    return count;
+}
+
+/* Whether a line of `text` starts with `start` and holds `holding`. */
+static inline bool has_line(const char *text, const char *start, const char *holding)
+{
+    return count_lines(text, start, holding) != 0;
 }
 
 /* The definition of the label of block `block` in function `function`

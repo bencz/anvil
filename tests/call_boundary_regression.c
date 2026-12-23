@@ -310,11 +310,12 @@ int main(void)
         { ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "x86-64 load", SHAPE_LOAD_EXT, 32, 64,
           .present = { "\tmovslq 12(%rdi), %rax" }, .absent = { "\tmovq %r" } },
         /* The remainder stays in the register the division leaves it in
-         * (AL for x86-64's byte division). */
+         * (AH extended into EAX for x86-64's byte division, which then
+         * computes at 32 bits). */
         { ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "x86-64 mod", SHAPE_MOD, 64, 64,
           .present = { "\tidivq", "(%rdx), %rax" }, .absent = { "\tmovq %rdx," } },
-        { ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "x86-64 byte mod", SHAPE_MOD, 8, 8, .present = { "\tidivb", "\taddb $1, %al" },
-          .absent = { "\tmovb %al," } },
+        { ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "x86-64 byte mod", SHAPE_MOD, 8, 8, .present = { "\tidivb", "\tmovzbl %ah, %eax", "\taddl $1, %eax" },
+          .absent = { "\tmovl %eax,", "\tmovb " } },
         { ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "i386 mod", SHAPE_MOD, 32, 32, .present = { "\tidivl", "(%edx), %eax" }, .absent = { "\tmovl %edx," } },
         /* The shift count is computed in CL's register. */
         { ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "x86-64 shift", SHAPE_SHIFT, 64, 64, .present = { "\tshlq %cl" }, .copy_back = ", %rcx" },

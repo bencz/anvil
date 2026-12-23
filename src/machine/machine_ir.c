@@ -5714,7 +5714,25 @@ bool anvil_mir_fold_memory_updates(anvil_mir_func_t *func, anvil_mir_memory_upda
                 if (--uses[other] == 0)
                     dead[def_at[other]] = true;
             } else {
-                func->instrs[trunc_at].uses[0] = other;
+                /* An operand that only extends a value at least as wide
+                 * as the update: the truncation reads that value (a copy at
+                 * its width) and the extension goes.  The value then lives
+                 * on to the truncation: not in a fixed register, as `other`. */
+                anvil_mir_instr_t *narrow = &func->instrs[trunc_at];
+                const anvil_mir_instr_t *widen = &func->instrs[def_at[other]];
+                anvil_mir_vreg_t inner = defs[other] == 1 && uses[other] == 1 && (widen->op == ANVIL_MIR_OP_SEXT || widen->op == ANVIL_MIR_OP_ZEXT) &&
+                                                 widen->num_uses == 1
+                                             ? widen->uses[0]
+                                             : ANVIL_MIR_NO_VREG;
+                if (inner < func->num_vregs && defs[inner] == 1 && func->vregs[inner].reg_class == ANVIL_MIR_REG_GPR && !func->vregs[inner].has_fixed_reg &&
+                    func->vregs[inner].size_bits >= bits) {
+                    dead[def_at[other]] = true;
+                    narrow->uses[0] = inner;
+                    if (func->vregs[inner].size_bits == bits)
+                        narrow->op = ANVIL_MIR_OP_COPY;
+                } else {
+                    narrow->uses[0] = other;
+                }
             }
             dead[load_at] = true;
             dead[op_at] = true;

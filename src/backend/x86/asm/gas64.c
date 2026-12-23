@@ -80,7 +80,7 @@ static uint64_t x64_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
 bool x64_annotate_printer_scratch(anvil_mir_func_t *mir, const anvil_x64_abi_desc_t *desc)
 {
     anvil_mir_isel_facts_t facts;
-    if (!anvil_mir_isel_facts_build(&facts, mir, NULL, NULL, NULL))
+    if (!anvil_mir_isel_facts_build(&facts, mir, NULL, NULL, NULL, NULL))
         return false;
     bool ok = true;
     for (size_t index = 0; ok && index < anvil_mir_num_instrs(mir); index++) {
@@ -470,39 +470,34 @@ static void x64_gpr_divide(void *user, size_t index, const anvil_mir_instr_info_
     x64_mir_emit_t *emit = user;
     (void)index;
     const char *suf = x86_gas_size_suffix(size);
-    const char *rax = x86_gas_gpr(X64_RAX, size);
     const char *a = x86_gas_gpr(a_phys, size);
     const char *b = x86_gas_gpr(b_phys, size);
-    const char *dst = x86_gas_gpr(dst_phys, size);
     /* The register the division leaves the result in (annotated). */
-    const char *result = info->result_reg >= 0 ? x86_gas_gpr(info->result_reg, size) : NULL;
+    bool annotated = info->result_reg >= 0;
     switch (info->op) {
     case ANVIL_MIR_OP_SDIV:
     case ANVIL_MIR_OP_UDIV:
     case ANVIL_MIR_OP_SMOD:
     case ANVIL_MIR_OP_UMOD: {
-        if (!result) {
+        if (!annotated) {
             emit->base.failed = true;
             return;
         }
         bool is_signed = info->op == ANVIL_MIR_OP_SDIV || info->op == ANVIL_MIR_OP_SMOD;
         bool is_mod = info->op == ANVIL_MIR_OP_SMOD || info->op == ANVIL_MIR_OP_UMOD;
-        /* RDX:RAX are this instruction's scratch: no operand is there. */
-        anvil_strbuf_appendf(&emit->base.code, "\tmov%s %%%s, %%%s\n", suf, a, rax);
+        /* RDX:RAX are this instruction's scratch: no operand is there.
+         * Narrow operands move and results leave at the operation width,
+         * whole registers: a byte dividend extended into EAX is AX for
+         * idivb/divb, a remainder in AH is extended into EAX. */
+        int moved = x86_gas_operation_bytes(size);
+        const char *moved_suffix = x86_gas_size_suffix(moved), *rax_moved = x86_gas_gpr(X64_RAX, moved);
         if (size == 1) {
-            if (is_signed) {
-                anvil_strbuf_append(&emit->base.code, "\tcbtw\n");
-                anvil_strbuf_appendf(&emit->base.code, "\tidivb %%%s\n", b);
-            } else {
-                anvil_strbuf_append(&emit->base.code, "\tmovzbw %al, %ax\n");
-                anvil_strbuf_appendf(&emit->base.code, "\tdivb %%%s\n", b);
-            }
-            if (is_mod) {
-                anvil_strbuf_append(&emit->base.code, "\tshrw $8, %ax\n");
-            }
-            if (dst_phys != info->result_reg)
-                anvil_strbuf_appendf(&emit->base.code, "\tmovb %%%s, %%%s\n", result, dst);
+            anvil_strbuf_appendf(&emit->base.code, "\tmov%sbl %%%s, %%%s\n", is_signed ? "s" : "z", a, rax_moved);
+            anvil_strbuf_appendf(&emit->base.code, "\t%sb %%%s\n", is_signed ? "idiv" : "div", b);
+            if (is_mod)
+                anvil_strbuf_append(&emit->base.code, "\tmovzbl %ah, %eax\n");
         } else {
+            anvil_strbuf_appendf(&emit->base.code, "\tmov%s %%%s, %%%s\n", moved_suffix, x86_gas_gpr(a_phys, moved), rax_moved);
             if (is_signed) {
                 const char *ext = size == 2 ? "\tcwtd\n" : size == 4 ? "\tcltd\n" : "\tcqto\n";
                 anvil_strbuf_append(&emit->base.code, ext);
@@ -511,9 +506,9 @@ static void x64_gpr_divide(void *user, size_t index, const anvil_mir_instr_info_
                 anvil_strbuf_appendf(&emit->base.code, "\txorl %%edx, %%edx\n");
                 anvil_strbuf_appendf(&emit->base.code, "\tdiv%s %%%s\n", suf, b);
             }
-            if (dst_phys != info->result_reg)
-                anvil_strbuf_appendf(&emit->base.code, "\tmov%s %%%s, %%%s\n", suf, result, dst);
         }
+        if (dst_phys != info->result_reg)
+            anvil_strbuf_appendf(&emit->base.code, "\tmov%s %%%s, %%%s\n", moved_suffix, x86_gas_gpr(info->result_reg, moved), x86_gas_gpr(dst_phys, moved));
         break;
     }
     default:
@@ -777,7 +772,6 @@ static void x64_mode(x86_gas_t *gas, const void *user)
     gas->frame_reg = "rbp";
     gas->frame_dwarf_register = X86_64_DWARF_RBP;
     gas->min_gpr_move = 1;
-    gas->min_operation_bytes = 1;
     gas->outgoing_base = desc ? desc->shadow_space : 0;
     /* Above the saved RBP and the return address, and the callee's home area. */
     gas->incoming_base = 16 + gas->outgoing_base;
@@ -815,7 +809,12 @@ static void x64_emit_call(x64_mir_emit_t *emit, size_t instr_index, const anvil_
             emit->base.failed = true;
             return;
         }
-        anvil_strbuf_appendf(&emit->base.code, "\tmovb $%lld, %%al\n", (long long)info->imm);
+        /* The vector registers a variadic callee may read, in AL: zero by
+         * xorl, which writes the whole register (movb merges into RAX). */
+        if (info->imm == 0)
+            anvil_strbuf_append(&emit->base.code, "\txorl %eax, %eax\n");
+        else
+            anvil_strbuf_appendf(&emit->base.code, "\tmovb $%lld, %%al\n", (long long)info->imm);
     }
 
     x86_gas_clear_upper_vectors(&emit->base);
@@ -857,9 +856,7 @@ static void x64_emit_ret(x64_mir_emit_t *emit, size_t instr_index, const anvil_m
                                x86_gas_vector_operand(emit->desc->fp_ret_reg, 16));
             }
         } else {
-            int size = anvil_mir_size_bytes(ret_info->size_bits);
-            if (size < 4)
-                size = 4;
+            int size = x86_gas_operation_bytes(anvil_mir_size_bytes(ret_info->size_bits));
             if (ret_phys != emit->desc->int_ret_reg) {
                 anvil_strbuf_appendf(&emit->base.code, "\tmov%s %%%s, %%%s\n", x86_gas_size_suffix(size), x86_gas_gpr(ret_phys, size), x86_gas_gpr(emit->desc->int_ret_reg, size));
             }
@@ -991,7 +988,7 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
         return false;
 
     /* The facts first: the frame saves the registers printed code writes. */
-    if (!anvil_mir_isel_facts_build(&emit.base.isel, mir, x86_gas_use_takes_immediate, x86_gas_takes_address, &emit.base) || !x64_prepare_frame(&emit) ||
+    if (!anvil_mir_isel_facts_build(&emit.base.isel, mir, x86_gas_use_takes_immediate, x86_gas_takes_address, x86_gas_load_zero_extends, &emit.base) || !x64_prepare_frame(&emit) ||
         !anvil_mir_layout_build(&emit.base.layout, mir)) {
         emit.base.wrapped = false;
         anvil_mir_layout_destroy(&emit.base.layout);

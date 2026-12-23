@@ -3283,6 +3283,15 @@ static void ppc_emit_call_stack_arg(ppc_mir_emit_t *emit, size_t instr_index, co
     ppc_emit_sp_access(emit, ppc_store_op(emit->desc, value_info->reg_class, size), src, offset);
 }
 
+/* anvil_mir_isel_load_zero_extends_fn (`ctx` the printer): lbz, lhz and
+ * lwz zero-extend, and a reload is one of them or ld of its slot's size
+ * (ppc_emit_spill_load). */
+static bool ppc_load_zero_extends(void *ctx, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def)
+{
+    const ppc_mir_emit_t *emit = ctx;
+    return anvil_mir_isel_unsigned_loads_zero_extend(emit->mir, info, def);
+}
+
 static void ppc_emit_spill_load(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
 {
     if (info->spill_slot < 0 || (size_t)info->spill_slot >= emit->num_spill_offsets) {
@@ -3545,7 +3554,7 @@ bool anvil_ppc_mark_registerless(anvil_mir_func_t *mir, const anvil_ppc_target_d
     probe.desc = desc;
     probe.features = features;
     return anvil_mir_gather_flag_readers(mir, ppc_keeps_flags, NULL) &&
-           anvil_mir_isel_mark_registerless(mir, &probe.isel, ppc_takes_immediate, ppc_takes_symbol, ppc_extension_copies, &probe);
+           anvil_mir_isel_mark_registerless(mir, &probe.isel, ppc_takes_immediate, ppc_takes_symbol, ppc_load_zero_extends, ppc_extension_copies, &probe);
 }
 
 /* A counter loop (anvil_mir_counter_loops) counts in CTR: -j goes there
@@ -3861,7 +3870,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     /* The facts first: the frame saves the registers printed code writes,
      * and keeps CTR (which calls clobber) where a counter loop's cold calls
      * do. */
-    if (!emit.counter_roles || !emit.update_disps || !anvil_mir_isel_facts_build(&emit.isel, mir, ppc_takes_immediate, ppc_takes_symbol, &emit) ||
+    if (!emit.counter_roles || !emit.update_disps || !anvil_mir_isel_facts_build(&emit.isel, mir, ppc_takes_immediate, ppc_takes_symbol, ppc_load_zero_extends, &emit) ||
         !anvil_mir_isel_low_parts_build(&emit.isel, ppc_takes_low_part, &emit) || !ppc_word_reads_build(&emit) ||
         !anvil_mir_counter_loops(mir, &emit.isel, true, false, 0, emit.counter_roles) || !ppc_prepare_frame(&emit) || !anvil_mir_layout_build(&emit.layout, mir)) {
         anvil_mir_layout_destroy(&emit.layout);
