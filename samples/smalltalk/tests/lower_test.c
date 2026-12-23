@@ -2238,7 +2238,10 @@ static void test_debug_info(const st_class_graph_result_t *graph)
             bool file = strstr(assembly, "\t.file 0 \".\" \"Probe.st\"\n") != NULL;
             bool line = strstr(assembly, "\t.loc 0 1 ") != NULL;
             bool functions = strstr(assembly, "anvil_debug_function1:") != NULL;
+            /* No DWARF code for Smalltalk: no language, the producer names it. */
+            bool producer = strstr(assembly, "\t.uleb128 2\n\t.asciz \"Smalltalk (ANVIL sample)\"\n") != NULL;
             CHECK(file == (debug != 0));
+            CHECK(producer == (debug != 0));
             CHECK(line == (debug != 0));
             CHECK(functions == (debug != 0));
         } else {

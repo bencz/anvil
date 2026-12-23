@@ -1593,8 +1593,9 @@ variables"):
   members (bit-fields as `DW_AT_data_bit_offset`, unnamed bit-fields left
   out), and enumerations their constants (`DW_FORM_sdata` for a signed one,
   `DW_FORM_udata` of its size for an unsigned one).
-- The unit's language is the module's `DW_LANG` code; a DWARF 4 unit names
-  C99 for C11, whose code DWARF 5 added.
+- The unit's language is the module's `DW_LANG` code (none for `NONE` and
+  `OTHER`); a DWARF 4 unit names a language DWARF 5 added by its
+  predecessor, or none (doc/API.md, "Debug types and variables").
 - A function without a source line (no declaration and no located
   instruction) or a variable without a source file has no `DW_AT_decl_file`
   and `DW_AT_decl_line`: each abbreviation declaring an entry is printed a

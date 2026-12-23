@@ -119,6 +119,8 @@ make smalltalk-aotc
 
 # -g (before the directories) adds DWARF debug information: each method and
 # escaping block as a function at its source line, each statement at its line.
+# DWARF has no language code for Smalltalk: the unit names none, and its
+# producer is "Smalltalk (ANVIL sample)" (gdb shows the language as minimal).
 ./build/samples/smalltalk/st-aotc \
     samples/smalltalk/st-image \
     samples/smalltalk/examples/my_hello \

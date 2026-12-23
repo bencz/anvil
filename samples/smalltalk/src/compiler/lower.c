@@ -170,11 +170,18 @@ static bool declare_at(const lowerer_t *lowerer, anvil_func_t *function,
             == ANVIL_OK;
 }
 
-/* The method's source as the module's debug file; false when memory runs
- * out. */
-static bool add_debug_file(lowerer_t *lowerer,
-                           const st_lower_allocator_t *allocator)
+/* The module's language and producer (DWARF has no code for Smalltalk: the
+ * producer names it), and the method's source as its debug file; false when
+ * memory runs out. */
+static bool begin_debug_info(lowerer_t *lowerer,
+                             const st_lower_allocator_t *allocator)
 {
+    if (anvil_module_set_debug_language(lowerer->module,
+                                        ANVIL_DEBUG_LANG_OTHER) != ANVIL_OK
+        || anvil_module_set_debug_producer(lowerer->module,
+                                           "Smalltalk (ANVIL sample)")
+               != ANVIL_OK)
+        return false;
     const st_ast_string_t *name = &lowerer->graph_method->origin.source_name;
     if (name->data == NULL || name->length == 0u || name->length == SIZE_MAX)
         return true;
@@ -4624,10 +4631,10 @@ st_lower_status_t st_lower_method(
         goto done;
     }
     lowerer.module = module;
-    if (options->debug_info && !add_debug_file(&lowerer, &allocator)) {
+    if (options->debug_info && !begin_debug_info(&lowerer, &allocator)) {
         set_diagnostic(result, ST_LOWER_ERR_OUT_OF_MEMORY,
                        ST_LOWER_DIAG_IR_BUILD, graph_method->node,
-                       static_string("cannot add the debug file"));
+                       static_string("cannot describe the method for debugging"));
         goto done;
     }
     if (flight.uses_image_runtime && !build_image_runtime_abi(&lowerer)) {

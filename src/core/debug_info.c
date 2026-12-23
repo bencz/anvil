@@ -115,7 +115,7 @@ static anvil_error_t rejected(const anvil_module_t *mod, const char *call)
 
 anvil_error_t anvil_module_set_debug_language(anvil_module_t *mod, anvil_debug_language_t language)
 {
-    if (!mod || mod->destroyed || language < ANVIL_DEBUG_LANG_NONE || language > ANVIL_DEBUG_LANG_COBOL85)
+    if (!mod || mod->destroyed || language < ANVIL_DEBUG_LANG_NONE || language >= ANVIL_DEBUG_LANG_COUNT)
         return rejected(mod, __func__);
     mod->debug_language = language;
     return ANVIL_OK;

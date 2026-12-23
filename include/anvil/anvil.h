@@ -668,15 +668,48 @@ anvil_debug_loc_t anvil_value_get_debug_loc(const anvil_value_t *value);
 anvil_error_t anvil_func_set_debug_loc(anvil_func_t *func, unsigned file, unsigned line, unsigned column);
 anvil_debug_loc_t anvil_func_get_debug_loc(const anvil_func_t *func);
 
-/* The source language a module's debug information names (NONE: not
- * named), and the producer it records (NULL: "ANVIL"). */
+/* The source language a module's debug information names, and the producer
+ * it records (NULL: "ANVIL").  NONE names no language; OTHER is a language
+ * with no DWARF code: the unit names none, and the front end names the
+ * language in its producer (anvil_module_set_debug_producer).  A language
+ * DWARF 5 added is named in an older unit by its predecessor (C11 as C99,
+ * the C++ revisions as C++, Fortran 2003 and 2008 as Fortran 95), or not at
+ * all. */
 typedef enum {
     ANVIL_DEBUG_LANG_NONE,
     ANVIL_DEBUG_LANG_C89,
     ANVIL_DEBUG_LANG_C99,
     ANVIL_DEBUG_LANG_C11,
     ANVIL_DEBUG_LANG_COBOL74,
-    ANVIL_DEBUG_LANG_COBOL85
+    ANVIL_DEBUG_LANG_COBOL85,
+    ANVIL_DEBUG_LANG_OTHER,
+    ANVIL_DEBUG_LANG_CPP,
+    ANVIL_DEBUG_LANG_CPP03,
+    ANVIL_DEBUG_LANG_CPP11,
+    ANVIL_DEBUG_LANG_CPP14,
+    ANVIL_DEBUG_LANG_OBJC,
+    ANVIL_DEBUG_LANG_OBJCPP,
+    ANVIL_DEBUG_LANG_ADA83,
+    ANVIL_DEBUG_LANG_ADA95,
+    ANVIL_DEBUG_LANG_FORTRAN77,
+    ANVIL_DEBUG_LANG_FORTRAN90,
+    ANVIL_DEBUG_LANG_FORTRAN95,
+    ANVIL_DEBUG_LANG_FORTRAN03,
+    ANVIL_DEBUG_LANG_FORTRAN08,
+    ANVIL_DEBUG_LANG_PASCAL83,
+    ANVIL_DEBUG_LANG_MODULA2,
+    ANVIL_DEBUG_LANG_MODULA3,
+    ANVIL_DEBUG_LANG_PLI,
+    ANVIL_DEBUG_LANG_JAVA,
+    ANVIL_DEBUG_LANG_D,
+    ANVIL_DEBUG_LANG_PYTHON,
+    ANVIL_DEBUG_LANG_GO,
+    ANVIL_DEBUG_LANG_RUST,
+    ANVIL_DEBUG_LANG_SWIFT,
+    ANVIL_DEBUG_LANG_OCAML,
+    ANVIL_DEBUG_LANG_HASKELL,
+    ANVIL_DEBUG_LANG_JULIA,
+    ANVIL_DEBUG_LANG_COUNT
 } anvil_debug_language_t;
 
 anvil_error_t anvil_module_set_debug_language(anvil_module_t *mod, anvil_debug_language_t language);

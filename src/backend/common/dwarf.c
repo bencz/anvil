@@ -255,17 +255,44 @@ static const unsigned char encodings[] = {
 };
 
 /* DW_LANG_* of each anvil_debug_language_t (0: none), and the code a DWARF
- * 4 unit names for one DWARF 5 added. */
+ * 4 unit names for one DWARF 5 added (0: none). */
 static const struct {
     unsigned short code;
     unsigned short before_5;
-} languages[] = {
+} languages[ANVIL_DEBUG_LANG_COUNT] = {
     [ANVIL_DEBUG_LANG_NONE] = {0, 0},
     [ANVIL_DEBUG_LANG_C89] = {0x0001, 0x0001},
     [ANVIL_DEBUG_LANG_C99] = {0x000c, 0x000c},
     [ANVIL_DEBUG_LANG_C11] = {0x001d, 0x000c},
     [ANVIL_DEBUG_LANG_COBOL74] = {0x0005, 0x0005},
     [ANVIL_DEBUG_LANG_COBOL85] = {0x0006, 0x0006},
+    [ANVIL_DEBUG_LANG_OTHER] = {0, 0},
+    [ANVIL_DEBUG_LANG_CPP] = {0x0004, 0x0004},
+    [ANVIL_DEBUG_LANG_CPP03] = {0x0019, 0x0004},
+    [ANVIL_DEBUG_LANG_CPP11] = {0x001a, 0x0004},
+    [ANVIL_DEBUG_LANG_CPP14] = {0x0021, 0x0004},
+    [ANVIL_DEBUG_LANG_OBJC] = {0x0010, 0x0010},
+    [ANVIL_DEBUG_LANG_OBJCPP] = {0x0011, 0x0011},
+    [ANVIL_DEBUG_LANG_ADA83] = {0x0003, 0x0003},
+    [ANVIL_DEBUG_LANG_ADA95] = {0x000d, 0x000d},
+    [ANVIL_DEBUG_LANG_FORTRAN77] = {0x0007, 0x0007},
+    [ANVIL_DEBUG_LANG_FORTRAN90] = {0x0008, 0x0008},
+    [ANVIL_DEBUG_LANG_FORTRAN95] = {0x000e, 0x000e},
+    [ANVIL_DEBUG_LANG_FORTRAN03] = {0x0022, 0x000e},
+    [ANVIL_DEBUG_LANG_FORTRAN08] = {0x0023, 0x000e},
+    [ANVIL_DEBUG_LANG_PASCAL83] = {0x0009, 0x0009},
+    [ANVIL_DEBUG_LANG_MODULA2] = {0x000a, 0x000a},
+    [ANVIL_DEBUG_LANG_MODULA3] = {0x0017, 0},
+    [ANVIL_DEBUG_LANG_PLI] = {0x000f, 0x000f},
+    [ANVIL_DEBUG_LANG_JAVA] = {0x000b, 0x000b},
+    [ANVIL_DEBUG_LANG_D] = {0x0013, 0x0013},
+    [ANVIL_DEBUG_LANG_PYTHON] = {0x0014, 0x0014},
+    [ANVIL_DEBUG_LANG_GO] = {0x0016, 0},
+    [ANVIL_DEBUG_LANG_RUST] = {0x001c, 0},
+    [ANVIL_DEBUG_LANG_SWIFT] = {0x001e, 0},
+    [ANVIL_DEBUG_LANG_OCAML] = {0x001b, 0},
+    [ANVIL_DEBUG_LANG_HASKELL] = {0x0018, 0},
+    [ANVIL_DEBUG_LANG_JULIA] = {0x001f, 0},
 };
 
 static void emit_byte(anvil_strbuf_t *out, unsigned value)

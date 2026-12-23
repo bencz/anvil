@@ -2514,9 +2514,17 @@ runs out; the setters return `ANVIL_ERR_INVALID_ARG` or `ANVIL_ERR_NOMEM` and
 leave the type unchanged. A refused argument sets the context's error
 (`ANVIL_ERR_INVALID_ARG`, naming the call), as running out of memory does.
 
-- The language (`ANVIL_DEBUG_LANG_C89`, `C99`, `C11`, `COBOL74`, `COBOL85`;
-  `NONE` by default: not named) and the producer (NULL: "ANVIL") are the
-  compile unit's.
+- The language and the producer (NULL: "ANVIL") are the compile unit's.
+  The languages (`ANVIL_DEBUG_LANG_*` in `anvil.h`) are the common ones
+  DWARF names: C89, C99, C11, C++ and its 2003, 2011 and 2014 revisions,
+  Objective-C and Objective-C++, Ada 83 and 95, Fortran 77, 90, 95, 2003 and
+  2008, Pascal 83, Modula-2 and 3, COBOL 74 and 85, PL/I, Java, D, Python,
+  Go, Rust, Swift, OCaml, Haskell and Julia. `NONE` (the default) names
+  none; `OTHER` is a language DWARF has no code for: the unit names none,
+  and the front end names the language in its producer
+  (`anvil_module_set_debug_producer`). A unit of DWARF 4 (Mach-O, COFF)
+  names a language DWARF 5 added by its predecessor (C11 as C99, the C++
+  revisions as C++, Fortran 2003 and 2008 as Fortran 95), or none.
 - A base type has a name, a size and an encoding: signed, unsigned, signed
   and unsigned character, boolean, binary floating point, complex (two binary
   floating-point parts of half the size, which is even), and the decimal encodings: packed

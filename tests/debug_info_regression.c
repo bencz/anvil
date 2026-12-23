@@ -432,6 +432,58 @@ static void test_allocation_failure(const entry_target_t *target)
     CHECK(completed, "arch %d abi %d: code generation completes once allocations succeed", (int)target->arch, (int)target->abi);
 }
 
+/* The unit's language: DWARF 5's code (ELF), and in a DWARF 4 unit (Mach-O,
+ * COFF) the predecessor of one DWARF 5 added or none; none for a language
+ * without a code. The codes are the DWARF standards' tables. */
+static void test_languages(void)
+{
+    const struct {
+        anvil_debug_language_t language;
+        unsigned dwarf5;
+        unsigned dwarf4; /* 0: no DW_AT_language */
+    } cases[] = {
+        {ANVIL_DEBUG_LANG_NONE, 0, 0},            {ANVIL_DEBUG_LANG_C89, 0x01, 0x01},       {ANVIL_DEBUG_LANG_C99, 0x0c, 0x0c},
+        {ANVIL_DEBUG_LANG_C11, 0x1d, 0x0c},       {ANVIL_DEBUG_LANG_COBOL74, 0x05, 0x05},   {ANVIL_DEBUG_LANG_COBOL85, 0x06, 0x06},
+        {ANVIL_DEBUG_LANG_OTHER, 0, 0},           {ANVIL_DEBUG_LANG_CPP, 0x04, 0x04},       {ANVIL_DEBUG_LANG_CPP03, 0x19, 0x04},
+        {ANVIL_DEBUG_LANG_CPP11, 0x1a, 0x04},     {ANVIL_DEBUG_LANG_CPP14, 0x21, 0x04},     {ANVIL_DEBUG_LANG_OBJC, 0x10, 0x10},
+        {ANVIL_DEBUG_LANG_OBJCPP, 0x11, 0x11},    {ANVIL_DEBUG_LANG_ADA83, 0x03, 0x03},     {ANVIL_DEBUG_LANG_ADA95, 0x0d, 0x0d},
+        {ANVIL_DEBUG_LANG_FORTRAN77, 0x07, 0x07}, {ANVIL_DEBUG_LANG_FORTRAN90, 0x08, 0x08}, {ANVIL_DEBUG_LANG_FORTRAN95, 0x0e, 0x0e},
+        {ANVIL_DEBUG_LANG_FORTRAN03, 0x22, 0x0e}, {ANVIL_DEBUG_LANG_FORTRAN08, 0x23, 0x0e}, {ANVIL_DEBUG_LANG_PASCAL83, 0x09, 0x09},
+        {ANVIL_DEBUG_LANG_MODULA2, 0x0a, 0x0a},   {ANVIL_DEBUG_LANG_MODULA3, 0x17, 0},      {ANVIL_DEBUG_LANG_PLI, 0x0f, 0x0f},
+        {ANVIL_DEBUG_LANG_JAVA, 0x0b, 0x0b},      {ANVIL_DEBUG_LANG_D, 0x13, 0x13},         {ANVIL_DEBUG_LANG_PYTHON, 0x14, 0x14},
+        {ANVIL_DEBUG_LANG_GO, 0x16, 0},           {ANVIL_DEBUG_LANG_RUST, 0x1c, 0},         {ANVIL_DEBUG_LANG_SWIFT, 0x1e, 0},
+        {ANVIL_DEBUG_LANG_OCAML, 0x1b, 0},        {ANVIL_DEBUG_LANG_HASKELL, 0x18, 0},      {ANVIL_DEBUG_LANG_JULIA, 0x1f, 0},
+    };
+    CHECK(sizeof(cases) / sizeof(cases[0]) == ANVIL_DEBUG_LANG_COUNT, "every language checked");
+    const anvil_abi_t abis[] = {ANVIL_ABI_SYSV, ANVIL_ABI_DARWIN, ANVIL_ABI_WIN64};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (size_t i = 0; i < sizeof(abis) / sizeof(abis[0]); i++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+            CHECK(anvil_ctx_set_abi(ctx, abis[i]) == ANVIL_OK, "abi %d", (int)abis[i]);
+            anvil_module_t *mod = anvil_module_create(ctx, "language");
+            CHECK(anvil_module_add_debug_file(mod, "unit.src", "/src") == 1, "abi %d: a unit", (int)abis[i]);
+            CHECK(anvil_module_set_debug_language(mod, cases[c].language) == ANVIL_OK && anvil_module_set_debug_producer(mod, "front end") == ANVIL_OK,
+                  "language %d", (int)cases[c].language);
+            char *text = NULL;
+            size_t length = 0;
+            CHECK(anvil_module_codegen(mod, &text, &length) == ANVIL_OK && text, "language %d abi %d", (int)cases[c].language, (int)abis[i]);
+            unsigned code = abis[i] == ANVIL_ABI_SYSV ? cases[c].dwarf5 : cases[c].dwarf4;
+            char unit[160];
+            if (code)
+                snprintf(unit, sizeof(unit), "\t.uleb128 1\n\t.asciz \"front end\"\n\t.short %u\n\t.asciz \"unit.src\"\n", code);
+            else
+                snprintf(unit, sizeof(unit), "\t.uleb128 2\n\t.asciz \"front end\"\n\t.asciz \"unit.src\"\n");
+            CHECK(text && strstr(text, unit), "language %d abi %d: code 0x%x", (int)cases[c].language, (int)abis[i], code);
+            free(text);
+            anvil_ctx_destroy(ctx);
+        }
+    }
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_module_t *mod = anvil_module_create(ctx, "language");
+    CHECK(anvil_module_set_debug_language(mod, ANVIL_DEBUG_LANG_COUNT) == ANVIL_ERR_INVALID_ARG, "a known language");
+    anvil_ctx_destroy(ctx);
+}
+
 /* A DWARF 4 unit names C11 as C99 (DW_LANG_C11 is DWARF 5's); a unit
  * without functions has an empty range; a function without a source line
  * has no declaration. */
@@ -481,6 +533,7 @@ int main(void)
         if (entry_targets[target].info_section)
             test_allocation_failure(&entry_targets[target]);
     test_unit_forms();
+    test_languages();
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
