@@ -674,7 +674,7 @@ static anvil_instr_t *unshifted_compare(anvil_ctx_t *ctx, const anvil_instr_t *c
         return NULL;
     bool upper = compare->op == ANVIL_OP_CMP_LE || compare->op == ANVIL_OP_CMP_GT || compare->op == ANVIL_OP_CMP_ULE || compare->op == ANVIL_OP_CMP_UGT;
     plan->moved = ((uint64_t)c << amount) + (upper ? anvil_opt_width_mask((unsigned)amount) : 0);
-    plan->op = logical && !is_unsigned ? (anvil_op_t)(compare->op - ANVIL_OP_CMP_LT + ANVIL_OP_CMP_ULT) : compare->op;
+    plan->op = logical ? anvil_op_unsigned_order(compare->op) : compare->op;
     plan->compared = logical ? anvil_type_int_of_width(ctx, bits, false) : type;
     if (!plan->compared || !anvil_ctx_compare_immediate(ctx, logical ? (int64_t)(plan->moved & mask) : (int64_t)plan->moved, bits, logical))
         return NULL;
@@ -745,26 +745,7 @@ static bool condition_excludes_zero(const anvil_value_t *condition, bool outcome
     if (!test || test->num_operands != 2 || !((test->operands[0] == value && anvil_opt_is_zero(test->operands[1])) ||
                                               (test->operands[1] == value && anvil_opt_is_zero(test->operands[0]))))
         return false;
-    bool holds_at_zero;
-    switch (test->op) {
-    case ANVIL_OP_CMP_EQ:
-    case ANVIL_OP_CMP_LE:
-    case ANVIL_OP_CMP_GE:
-    case ANVIL_OP_CMP_ULE:
-    case ANVIL_OP_CMP_UGE:
-        holds_at_zero = true;
-        break;
-    case ANVIL_OP_CMP_NE:
-    case ANVIL_OP_CMP_LT:
-    case ANVIL_OP_CMP_GT:
-    case ANVIL_OP_CMP_ULT:
-    case ANVIL_OP_CMP_UGT:
-        holds_at_zero = false;
-        break;
-    default:
-        return false;
-    }
-    return outcome != holds_at_zero;
+    return anvil_op_is_compare(test->op) && outcome != anvil_op_holds_for_equal(test->op);
 }
 
 /* Whether the edge from the branch ending `from` to `to` proves `value`

@@ -75,30 +75,14 @@ static anvil_known_bits_t add_bits(anvil_known_bits_t left, anvil_known_bits_t r
 
 static anvil_known_bits_t compare_bits(anvil_op_t op, anvil_known_bits_t left, anvil_known_bits_t right, unsigned width, bool identical)
 {
-    if (op == ANVIL_OP_CMP_LT || op == ANVIL_OP_CMP_LE || op == ANVIL_OP_CMP_GT || op == ANVIL_OP_CMP_GE)
+    if (anvil_op_is_signed_compare(op))
     {
         /* Flipping the sign bit maps signed order to unsigned order, including
          * ranges that contain both signs, without host signed overflow. */
         uint64_t sign = anvil_opt_sign_bit(width);
         left = (anvil_known_bits_t){ .zero = (left.zero & ~sign) | (left.one & sign), .one = (left.one & ~sign) | (left.zero & sign) };
         right = (anvil_known_bits_t){ .zero = (right.zero & ~sign) | (right.one & sign), .one = (right.one & ~sign) | (right.zero & sign) };
-        switch (op)
-        {
-        case ANVIL_OP_CMP_LT:
-            op = ANVIL_OP_CMP_ULT;
-            break;
-        case ANVIL_OP_CMP_LE:
-            op = ANVIL_OP_CMP_ULE;
-            break;
-        case ANVIL_OP_CMP_GT:
-            op = ANVIL_OP_CMP_UGT;
-            break;
-        case ANVIL_OP_CMP_GE:
-            op = ANVIL_OP_CMP_UGE;
-            break;
-        default:
-            break;
-        }
+        op = anvil_op_unsigned_order(op);
     }
 
     uint64_t mask = anvil_opt_width_mask(width);
@@ -119,7 +103,7 @@ static anvil_known_bits_t compare_bits(anvil_op_t op, anvil_known_bits_t left, a
         anvil_known_bits_t swap = left;
         left = right;
         right = swap;
-        return compare_bits(op == ANVIL_OP_CMP_UGT ? ANVIL_OP_CMP_ULT : ANVIL_OP_CMP_ULE, left, right, width, identical);
+        return compare_bits(anvil_op_swapped_compare(op), left, right, width, identical);
     }
 
     if (op == ANVIL_OP_CMP_ULT)

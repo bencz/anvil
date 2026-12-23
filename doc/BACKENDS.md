@@ -574,11 +574,13 @@ call's direct target (`anvil_ir_call_symbol`,
 `anvil_sem_callee_func_type`, from the core) are shared too; so are the
 compare predicates, for MachineIR (`anvil_mir_op_is_compare` for
 integers, `anvil_mir_op_is_any_compare` with FCMP, in `anvil_machine.h`)
-and for the IR (`anvil_op_is_compare` for integers, of the same name's
-meaning, `anvil_op_is_order_compare`, `anvil_op_is_unsigned_compare`,
-`anvil_op_is_any_compare` with FCMP, in `anvil_internal.h`, which rely on
-the integer compares staying contiguous from CMP_EQ to CMP_UGE in
-`anvil_op_t`). Block labels have one rule
+and for the IR, one set in `anvil_internal.h` the passes use too
+(`anvil_op_is_compare` for integers, of the same name's meaning,
+`anvil_op_is_order_compare`, `anvil_op_is_signed_compare`,
+`anvil_op_is_unsigned_compare`, `anvil_op_is_any_compare` with FCMP,
+`anvil_op_unsigned_order`, `anvil_op_swapped_compare` and
+`anvil_op_holds_for_equal`, which rely on the integer compares staying
+contiguous from CMP_EQ to CMP_UGE in `anvil_op_t`). Block labels have one rule
 (`anvil_obj_emit_block_label`, x86, ARM64 and PowerPC): the format's local
 prefix, `.`, the function name's length and the name, `_`, the block name
 made of symbol characters, `_` and the block index; a MachineIR string

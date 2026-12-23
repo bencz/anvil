@@ -434,16 +434,9 @@ static bool narrow_compare(const lv_plan *plan, const anvil_instr_t *instr, anvi
     anvil_op_t extend = instr->op == ANVIL_OP_FCMP ? ANVIL_OP_NOP : narrow_extension(plan, instr);
     if (extend == ANVIL_OP_NOP)
         return false;
-    static const anvil_op_t unsigned_order[] = {
-        [ANVIL_OP_CMP_LT] = ANVIL_OP_CMP_ULT, [ANVIL_OP_CMP_LE] = ANVIL_OP_CMP_ULE,
-        [ANVIL_OP_CMP_GT] = ANVIL_OP_CMP_UGT, [ANVIL_OP_CMP_GE] = ANVIL_OP_CMP_UGE,
-    };
-    bool order = anvil_op_is_order_compare(instr->op);
-    bool signed_order = instr->op >= ANVIL_OP_CMP_LT && instr->op <= ANVIL_OP_CMP_GE;
-    *op = extend == ANVIL_OP_ZEXT && signed_order ? unsigned_order[instr->op] : instr->op;
+    *op = extend == ANVIL_OP_ZEXT ? anvil_op_unsigned_order(instr->op) : instr->op;
     /* The lane type's signedness must match the order compared. */
-    bool unsigned_lanes = anvil_op_is_unsigned_compare(*op);
-    return !order || unsigned_lanes == !plan->element->is_signed;
+    return !anvil_op_is_order_compare(instr->op) || anvil_op_is_unsigned_compare(*op) == !plan->element->is_signed;
 }
 
 /* ext(x) * ext(y) of two lanes extended to one type (see LV_DOT). */
@@ -548,15 +541,8 @@ static bool match_clamp(lv_plan *plan, size_t index, const anvil_instr_t *select
     /* `v op k` (or `k op v`, mirrored) as v > k', swapping the arms of a
      * negation. */
     anvil_op_t op = compare->op;
-    if (side == 1) {
-        static const anvil_op_t mirror[] = {[ANVIL_OP_CMP_LT] = ANVIL_OP_CMP_GT, [ANVIL_OP_CMP_LE] = ANVIL_OP_CMP_GE,
-                                            [ANVIL_OP_CMP_GT] = ANVIL_OP_CMP_LT, [ANVIL_OP_CMP_GE] = ANVIL_OP_CMP_LE,
-                                            [ANVIL_OP_CMP_ULT] = ANVIL_OP_CMP_UGT, [ANVIL_OP_CMP_ULE] = ANVIL_OP_CMP_UGE,
-                                            [ANVIL_OP_CMP_UGT] = ANVIL_OP_CMP_ULT, [ANVIL_OP_CMP_UGE] = ANVIL_OP_CMP_ULE};
-        if (!anvil_op_is_order_compare(op))
-            return false;
-        op = mirror[op];
-    }
+    if (side == 1)
+        op = anvil_op_swapped_compare(op);
     switch (op) {
     case ANVIL_OP_CMP_GT: case ANVIL_OP_CMP_UGT: break;
     case ANVIL_OP_CMP_GE: case ANVIL_OP_CMP_UGE: k--; break;
@@ -1817,7 +1803,7 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list)
 
     anvil_value_t *safe = NULL;
     if (plan->bounded) {
-        bool is_unsigned = plan->compare->op == ANVIL_OP_CMP_ULT || plan->compare->op == ANVIL_OP_CMP_UGT;
+        bool is_unsigned = anvil_op_is_unsigned_compare(plan->compare->op);
         anvil_value_t *ops[] = {plan->start, plan->limit};
         anvil_instr_t *nonempty = make(plan, list, is_unsigned ? ANVIL_OP_CMP_ULT : ANVIL_OP_CMP_LT, ctx->type_i1, ops, 2);
         if (!nonempty)
@@ -2340,7 +2326,7 @@ static bool classify_mixed(lv_plan *plan)
             if (instr->memory_access.is_volatile || !gep || !mixed_operand(plan, instr->operands[0], type) || !note_stream(plan, gep, true))
                 return false;
             class = LV_STORE;
-        } else if (instr->op == ANVIL_OP_FCMP || (instr->op >= ANVIL_OP_CMP_EQ && instr->op <= ANVIL_OP_CMP_UGE)) {
+        } else if (anvil_op_is_any_compare(instr->op)) {
             type = instr->operands[0]->type;
             if (!mixed_operand(plan, instr->operands[0], type) || !mixed_operand(plan, instr->operands[1], type))
                 return false;

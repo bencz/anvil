@@ -1052,7 +1052,7 @@ static bool narrow_extended_compare(anvil_ctx_t *ctx, anvil_instr_t *instr)
 {
     if (!anvil_op_is_compare(instr->op) || instr->num_operands != 2)
         return false;
-    bool equality = instr->op == ANVIL_OP_CMP_EQ || instr->op == ANVIL_OP_CMP_NE;
+    bool equality = !anvil_op_is_order_compare(instr->op);
     bool unsigned_order = anvil_op_is_unsigned_compare(instr->op);
     anvil_op_t kind = ANVIL_OP_NOP;
     anvil_type_t *narrow = NULL;
@@ -1084,7 +1084,7 @@ static bool narrow_extended_compare(anvil_ctx_t *ctx, anvil_instr_t *instr)
         return false;
     anvil_op_t op = instr->op;
     if (!equality && narrow_unsigned && !unsigned_order)
-        op = (anvil_op_t)(ANVIL_OP_CMP_ULT + (op - ANVIL_OP_CMP_LT));
+        op = anvil_op_unsigned_order(op);
     for (size_t side = 0; side < 2; side++) {
         if (sides[side])
             continue;
@@ -1132,17 +1132,9 @@ static bool range_side(const anvil_value_t *value, range_side_t *side)
     bool constant_left = a->kind == ANVIL_VAL_CONST_INT && b->kind != ANVIL_VAL_CONST_INT;
     if (constant_left) {
         /* c op x is x op' c. */
-        switch (op) {
-        case ANVIL_OP_CMP_LT: op = ANVIL_OP_CMP_GT; break;
-        case ANVIL_OP_CMP_LE: op = ANVIL_OP_CMP_GE; break;
-        case ANVIL_OP_CMP_GT: op = ANVIL_OP_CMP_LT; break;
-        case ANVIL_OP_CMP_GE: op = ANVIL_OP_CMP_LE; break;
-        case ANVIL_OP_CMP_ULT: op = ANVIL_OP_CMP_UGT; break;
-        case ANVIL_OP_CMP_ULE: op = ANVIL_OP_CMP_UGE; break;
-        case ANVIL_OP_CMP_UGT: op = ANVIL_OP_CMP_ULT; break;
-        case ANVIL_OP_CMP_UGE: op = ANVIL_OP_CMP_ULE; break;
-        default: return false;
-        }
+        if (!anvil_op_is_order_compare(op))
+            return false;
+        op = anvil_op_swapped_compare(op);
         anvil_value_t *t = a;
         a = b;
         b = t;

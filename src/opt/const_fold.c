@@ -306,26 +306,8 @@ static anvil_value_t *try_fold_cmp(anvil_ctx_t *ctx, anvil_op_t op,
     }
 
     /* x cmp x */
-    if (lhs == rhs) {
-        switch (op) {
-            case ANVIL_OP_CMP_EQ:
-            case ANVIL_OP_CMP_LE:
-            case ANVIL_OP_CMP_GE:
-            case ANVIL_OP_CMP_ULE:
-            case ANVIL_OP_CMP_UGE:
-                return anvil_const_i1(ctx, true);
-                
-            case ANVIL_OP_CMP_NE:
-            case ANVIL_OP_CMP_LT:
-            case ANVIL_OP_CMP_GT:
-            case ANVIL_OP_CMP_ULT:
-            case ANVIL_OP_CMP_UGT:
-                return anvil_const_i1(ctx, false);
-                
-            default:
-                break;
-        }
-    }
+    if (lhs == rhs && anvil_op_is_compare(op))
+        return anvil_const_i1(ctx, anvil_op_holds_for_equal(op));
     
     /* Constant comparison */
     if (is_const_int(lhs) && is_const_int(rhs)) {
@@ -818,33 +800,10 @@ static anvil_value_t *value_at_zero(anvil_ctx_t *ctx, anvil_value_t *value, cons
 anvil_op_t anvil_opt_min_max_of(anvil_op_t compare, const anvil_value_t *p, const anvil_value_t *q, const anvil_value_t *chosen,
                                 const anvil_value_t *other)
 {
-    if (!((chosen == p && other == q) || (chosen == q && other == p)))
+    if (!anvil_op_is_order_compare(compare) || !((chosen == p && other == q) || (chosen == q && other == p)))
         return ANVIL_OP_NOP;
-    bool greater, unsigned_order;
-    switch (compare) {
-    case ANVIL_OP_CMP_GT:
-    case ANVIL_OP_CMP_GE:
-        greater = true;
-        unsigned_order = false;
-        break;
-    case ANVIL_OP_CMP_LT:
-    case ANVIL_OP_CMP_LE:
-        greater = false;
-        unsigned_order = false;
-        break;
-    case ANVIL_OP_CMP_UGT:
-    case ANVIL_OP_CMP_UGE:
-        greater = true;
-        unsigned_order = true;
-        break;
-    case ANVIL_OP_CMP_ULT:
-    case ANVIL_OP_CMP_ULE:
-        greater = false;
-        unsigned_order = true;
-        break;
-    default:
-        return ANVIL_OP_NOP;
-    }
+    bool greater = compare == ANVIL_OP_CMP_GT || compare == ANVIL_OP_CMP_GE || compare == ANVIL_OP_CMP_UGT || compare == ANVIL_OP_CMP_UGE;
+    bool unsigned_order = anvil_op_is_unsigned_compare(compare);
     if (greater == (chosen == p))
         return unsigned_order ? ANVIL_OP_UMAX : ANVIL_OP_SMAX;
     return unsigned_order ? ANVIL_OP_UMIN : ANVIL_OP_SMIN;

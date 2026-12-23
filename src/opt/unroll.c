@@ -23,7 +23,7 @@ typedef struct {
 
 static bool compare_induction(anvil_op_t operation, uint64_t value, uint64_t limit, unsigned bits, bool *result)
 {
-    if (operation == ANVIL_OP_CMP_LT || operation == ANVIL_OP_CMP_LE || operation == ANVIL_OP_CMP_GT || operation == ANVIL_OP_CMP_GE)
+    if (anvil_op_is_signed_compare(operation))
     {
         uint64_t sign = anvil_opt_sign_bit(bits);
         value ^= sign;

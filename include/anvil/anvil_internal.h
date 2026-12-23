@@ -96,10 +96,11 @@ static inline bool anvil_op_has(anvil_op_t op, unsigned flags)
     return (anvil_op_info(op)->flags & flags) != 0;
 }
 
-/* An integer compare (CMP_EQ to CMP_UGE), one of order (CMP_LT to
+/* The IR's compare predicates, one set (the MachineIR names,
+ * anvil_mir_op_is_compare and anvil_mir_op_is_any_compare, mean the same):
+ * an integer compare (CMP_EQ to CMP_UGE), one of order (CMP_LT to
  * CMP_UGE), one of unsigned order (CMP_ULT to CMP_UGE), and an integer or
- * FP compare (FCMP too); the MachineIR names (anvil_mir_op_is_compare,
- * anvil_mir_op_is_any_compare) mean the same. */
+ * FP compare (FCMP too). */
 static inline bool anvil_op_is_compare(anvil_op_t op)
 {
     return op >= ANVIL_OP_CMP_EQ && op <= ANVIL_OP_CMP_UGE;
@@ -137,6 +138,45 @@ bool anvil_narrow_compare_order(unsigned bits, anvil_op_t extension, bool equali
  * range (which makes the outcome constant) gives false. */
 bool anvil_narrow_compare_constant(unsigned bits, anvil_op_t extension, bool equality, bool is_unsigned, unsigned compare_bits, int64_t value,
                                    int64_t *narrow, bool *narrow_unsigned);
+/* A signed order (CMP_LT to CMP_GE). */
+static inline bool anvil_op_is_signed_compare(anvil_op_t op)
+{
+    return op >= ANVIL_OP_CMP_LT && op <= ANVIL_OP_CMP_GE;
+}
+
+/* The unsigned order of the signed order `op` (< to u<, ...); any other
+ * opcode itself. */
+static inline anvil_op_t anvil_op_unsigned_order(anvil_op_t op)
+{
+    return anvil_op_is_signed_compare(op) ? (anvil_op_t)(op - ANVIL_OP_CMP_LT + ANVIL_OP_CMP_ULT) : op;
+}
+
+/* The integer compare holding for (b, a) where `op` holds for (a, b)
+ * (< and >, <= and >= exchange; == and != stay); NOP for another opcode. */
+static inline anvil_op_t anvil_op_swapped_compare(anvil_op_t op)
+{
+    switch (op) {
+    case ANVIL_OP_CMP_EQ: return ANVIL_OP_CMP_EQ;
+    case ANVIL_OP_CMP_NE: return ANVIL_OP_CMP_NE;
+    case ANVIL_OP_CMP_LT: return ANVIL_OP_CMP_GT;
+    case ANVIL_OP_CMP_LE: return ANVIL_OP_CMP_GE;
+    case ANVIL_OP_CMP_GT: return ANVIL_OP_CMP_LT;
+    case ANVIL_OP_CMP_GE: return ANVIL_OP_CMP_LE;
+    case ANVIL_OP_CMP_ULT: return ANVIL_OP_CMP_UGT;
+    case ANVIL_OP_CMP_ULE: return ANVIL_OP_CMP_UGE;
+    case ANVIL_OP_CMP_UGT: return ANVIL_OP_CMP_ULT;
+    case ANVIL_OP_CMP_UGE: return ANVIL_OP_CMP_ULE;
+    default: return ANVIL_OP_NOP;
+    }
+}
+
+/* Whether the integer compare `op` holds for two equal operands (==, <=,
+ * >=, u<=, u>=). */
+static inline bool anvil_op_holds_for_equal(anvil_op_t op)
+{
+    return op == ANVIL_OP_CMP_EQ || op == ANVIL_OP_CMP_LE || op == ANVIL_OP_CMP_GE || op == ANVIL_OP_CMP_ULE || op == ANVIL_OP_CMP_UGE;
+}
+
 bool anvil_atomic_info_valid(anvil_op_t op, const anvil_atomic_info_t *info);
 bool anvil_atomic_type_valid(const anvil_type_t *type);
 anvil_block_t *anvil_block_prepare(anvil_func_t *func, const char *name);
