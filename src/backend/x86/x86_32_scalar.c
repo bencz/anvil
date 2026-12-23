@@ -61,7 +61,7 @@ unsigned x86_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_typ
     return anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, be->ctx, operation, type, shape);
 }
 
-size_t x86_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element)
+size_t x86_widest_vector_bytes(anvil_backend_t *be, anvil_type_t *element)
 {
     return x86_has_vectors(anvil_ctx_get_cpu_features(be->ctx)) ? anvil_vector_isa_widest_bytes(x86_sse_isa, x86_sse_isa_count, be->ctx, element) : 0;
 }

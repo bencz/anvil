@@ -49,11 +49,14 @@ level is a strict superset of the one below it.
 The two vectorizers create vector operations only where the backend's
 `vector_operation_cost` hook accepts them for the CPU model, of widths up to
 `anvil_vector_preferred_bytes`: the backend's `preferred_vector_bytes` for
-the lane type, under the context's limit (`anvil_ctx_set_vector_width_limit`,
-MCC `-mprefer-vector-width=`).  They weigh every power-of-two width from two
-lanes up to it (`anvil_opt_next_vector_width`) and take the cheapest; every
-built-in target prefers 16 bytes today (0 without a vector unit).  Floating-point
-vectors follow `anvil_func_set_fp_vectorization`, on by default (MCC:
+the lane type, or the context's limit where one is set
+(`anvil_ctx_set_vector_width_limit`, MCC `-mprefer-vector-width=`), up to the
+widest vector the CPU runs.  They weigh every power-of-two width from two lanes
+up to it (`anvil_opt_next_vector_width`) and take the cheapest: 32 bytes on x86
+with AVX2 (FP lanes with AVX) unless the CPU model's tuning prefers 16, 16
+bytes on x86 with SSE2, ARM64 and PowerPC (128-bit vector registers), 0
+without a vector unit.  Floating-point vectors follow
+`anvil_func_set_fp_vectorization`, on by default (MCC:
 `-fno-fp-vectorize` turns it off): lane-wise arithmetic gives the same results
 as the scalar loop, the policy exists for exception-flag and denormal
 behaviour.  Reductions (a vectorized sum) also need

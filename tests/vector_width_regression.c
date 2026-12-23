@@ -3,10 +3,10 @@
  * register counts passes weigh pressure against, the cost tables answering
  * only the widths their rows cover, the generic MIR verifier taking any
  * vector width, spill slots of wide vectors, and the loop vectorizer and
- * SLP choosing a width by cost.  No built-in target prefers more than 16
- * bytes yet, so the choice runs against a copy of x86-64's backend whose
- * hooks prefer 32 bytes and price a 32-byte operation as the 16-byte one
- * times a factor; allocation fails at every point of both passes once. */
+ * SLP choosing a width by cost.  The choice runs against a copy of
+ * x86-64's backend whose hooks prefer 32 bytes and price a 32-byte
+ * operation as the 16-byte one times a factor; allocation fails at every
+ * point of both passes once. */
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_machine.h>
 #include <anvil/anvil_opt.h>
@@ -28,29 +28,41 @@ static void check(bool condition, const char *message)
 typedef struct {
     anvil_arch_t arch;
     anvil_cpu_model_t cpu;  /* 0: the architecture's default */
-    size_t bytes;           /* for every lane type */
+    size_t bytes;           /* for integer lanes */
+    size_t fp_bytes;        /* for FP lanes */
+    size_t int_rows;        /* the widest integer rows, whatever the tuning prefers */
 } preferred_case_t;
 
 static const preferred_case_t preferred_cases[] = {
-    {ANVIL_ARCH_X86_64, 0, 16},
-    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 16},
-    {ANVIL_ARCH_X86, 0, 16},                      /* pentium4, as clang -m32 */
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I386, 0},
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, 0},
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM3, 0},  /* SSE without SSE2: the FP class is x87 */
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 16},
-    {ANVIL_ARCH_ARM64, 0, 16},
-    {ANVIL_ARCH_PPC32, 0, 0},
-    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G4, 0},      /* AltiVec without VSX accesses */
-    {ANVIL_ARCH_PPC64, 0, 0},
-    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, 16},
-    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 16},
-    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 16},
-    {ANVIL_ARCH_ZARCH, 0, 0},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, 0},
-    {ANVIL_ARCH_S390, 0, 0},
-    {ANVIL_ARCH_S370_XA, 0, 0},
-    {ANVIL_ARCH_S370, 0, 0},
+    {ANVIL_ARCH_X86_64, 0, 16, 16, 16},
+    /* AVX: 256-bit FP rows, integer ones at 128 bits. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SANDYBRIDGE, 16, 32, 16},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, 32, 32},
+    /* Bulldozer and Piledriver (AVX) and Zen 1 (AVX2) split 256-bit operations. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_BULLDOZER, 16, 16, 16},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_PILEDRIVER, 16, 16, 16},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_ZEN, 16, 16, 32},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_ZEN2, 32, 32, 32},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SKYLAKE_AVX512, 32, 32, 32},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_ICELAKE_SERVER, 32, 32, 32},
+    {ANVIL_ARCH_X86, 0, 16, 16, 16},  /* pentium4, as clang -m32 */
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I386, 0, 0, 0},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, 0, 0, 0},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM3, 0, 0, 0},  /* SSE without SSE2: the FP class is x87 */
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 16, 16, 16},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, 32, 32},
+    {ANVIL_ARCH_ARM64, 0, 16, 16, 16},
+    {ANVIL_ARCH_PPC32, 0, 0, 0, 0},
+    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G4, 0, 0, 0},      /* AltiVec without VSX accesses */
+    {ANVIL_ARCH_PPC64, 0, 0, 0, 0},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, 16, 16, 16},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 16, 16, 16},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 16, 16, 16},
+    {ANVIL_ARCH_ZARCH, 0, 0, 0, 0},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, 0, 0, 0},
+    {ANVIL_ARCH_S390, 0, 0, 0, 0},
+    {ANVIL_ARCH_S370_XA, 0, 0, 0, 0},
+    {ANVIL_ARCH_S370, 0, 0, 0, 0},
 };
 
 static anvil_ctx_t *context_for(anvil_arch_t arch, anvil_cpu_model_t cpu)
@@ -75,12 +87,15 @@ static void test_preferred_bytes(void)
             continue;
         anvil_type_t *lanes[] = {anvil_type_i8(ctx), anvil_type_i16(ctx), anvil_type_u32(ctx), anvil_type_i64(ctx), anvil_type_f32(ctx), anvil_type_f64(ctx)};
         for (size_t lane = 0; lane < sizeof(lanes) / sizeof(lanes[0]); lane++)
-            check(anvil_vector_preferred_bytes(ctx, lanes[lane]) == test->bytes, message);
+            check(anvil_vector_preferred_bytes(ctx, lanes[lane]) == (anvil_type_is_floating(lanes[lane]) ? test->fp_bytes : test->bytes), message);
         anvil_type_t *i32 = anvil_type_i32(ctx);
         anvil_type_t *quad = anvil_type_vector(ctx, i32, 4), *octet = anvil_type_vector(ctx, i32, 8);
+        anvil_type_t *sixteen = anvil_type_vector(ctx, i32, 16);
         /* The table rows cover their own widths only. */
-        check((anvil_vector_operation_cost(ctx, ANVIL_OP_ADD, quad) != 0) == (test->bytes >= 16), message);
-        check(anvil_vector_operation_cost(ctx, ANVIL_OP_ADD, octet) == 0 && anvil_vector_operation_cost(ctx, ANVIL_OP_LOAD, octet) == 0, message);
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_ADD, quad) != 0) == (test->int_rows >= 16), message);
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_ADD, octet) != 0) == (test->int_rows >= 32), message);
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_LOAD, octet) != 0) == (test->int_rows >= 32), message);
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_ADD, sixteen) != 0) == (test->int_rows >= 64), message);
         /* Only types a vector's lanes may have. */
         check(anvil_vector_preferred_bytes(ctx, quad) == 0 && anvil_vector_preferred_bytes(ctx, NULL) == 0, message);
         check(anvil_vector_preferred_bytes(ctx, anvil_type_i1(ctx)) == 0 && anvil_vector_preferred_bytes(ctx, anvil_type_ptr(ctx, i32)) == 0, message);
@@ -88,7 +103,8 @@ static void test_preferred_bytes(void)
             check(anvil_ctx_set_vector_width_limit(ctx, 8) == ANVIL_OK && anvil_ctx_get_vector_width_limit(ctx) == 8, message);
             check(anvil_vector_preferred_bytes(ctx, i32) == 8, message);
             check(anvil_ctx_set_vector_width_limit(ctx, 12) == ANVIL_ERR_INVALID_ARG && anvil_ctx_get_vector_width_limit(ctx) == 8, message);
-            check(anvil_ctx_set_vector_width_limit(ctx, 64) == ANVIL_OK && anvil_vector_preferred_bytes(ctx, i32) == test->bytes, message);
+            /* A width set past the tuning reaches the widest the CPU runs. */
+            check(anvil_ctx_set_vector_width_limit(ctx, 64) == ANVIL_OK && anvil_vector_preferred_bytes(ctx, i32) == test->int_rows, message);
             check(anvil_ctx_set_vector_width_limit(ctx, 0) == ANVIL_OK && anvil_vector_preferred_bytes(ctx, i32) == test->bytes, message);
         }
         anvil_ctx_destroy(ctx);
@@ -361,11 +377,11 @@ static bool run_choice(const preferred_case_t *target, const choice_case_t *test
 
 /* Every target family with vectors. */
 static const preferred_case_t choice_targets[] = {
-    {ANVIL_ARCH_X86_64, 0, 16},
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 16},
-    {ANVIL_ARCH_ARM64, 0, 16},
-    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, 16},
-    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 16},
+    {ANVIL_ARCH_X86_64, 0, 16, 16, 16},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 16, 16, 16},
+    {ANVIL_ARCH_ARM64, 0, 16, 16, 16},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, 16, 16, 16},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 16, 16, 16},
 };
 
 static void test_width_choice(void)

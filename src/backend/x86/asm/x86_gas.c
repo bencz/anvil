@@ -1,5 +1,6 @@
 #include "x86_gas.h"
 #include "../../common/asm_addend.h"
+#include "x86_sse_vector.h"
 #include "../x86_address.h"
 #include "../../common/parallel_move.h"
 
@@ -71,26 +72,62 @@ static void emit_memory_compare(anvil_strbuf_t *code, const char *suffix, const 
         anvil_strbuf_appendf(code, "\tcmp%s %s, %%%s\n", suffix, address, other_reg);
 }
 
-static const char *const gpr_names[4][16] = {
-    {"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"},
-    {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"},
-    {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"},
-    {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"},
-};
+/* AT&T register operands: the general registers by width (1, 2, 4, 8
+ * bytes) and the vector registers by width (xmm, ymm, zmm); a register's
+ * name is its operand without the %. */
+#define X86_VECTOR_NAMES(p)                                                                                                         \
+    {p "0",  p "1",  p "2",  p "3",  p "4",  p "5",  p "6",  p "7",  p "8",  p "9",  p "10", p "11", p "12", p "13", p "14", p "15", \
+     p "16", p "17", p "18", p "19", p "20", p "21", p "22", p "23", p "24", p "25", p "26", p "27", p "28", p "29", p "30", p "31"}
 
-static const char *const xmm_names[16] = {"xmm0", "xmm1", "xmm2",  "xmm3",  "xmm4",  "xmm5",  "xmm6",  "xmm7",
-                                          "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"};
+static const char *const vector_operands[3][X86_GAS_VECTOR_REGS] = {X86_VECTOR_NAMES("%xmm"), X86_VECTOR_NAMES("%ymm"), X86_VECTOR_NAMES("%zmm")};
+static const char *const gpr_operands[4][16] = {
+    {"%al", "%cl", "%dl", "%bl", "%spl", "%bpl", "%sil", "%dil", "%r8b", "%r9b", "%r10b", "%r11b", "%r12b", "%r13b", "%r14b", "%r15b"},
+    {"%ax", "%cx", "%dx", "%bx", "%sp", "%bp", "%si", "%di", "%r8w", "%r9w", "%r10w", "%r11w", "%r12w", "%r13w", "%r14w", "%r15w"},
+    {"%eax", "%ecx", "%edx", "%ebx", "%esp", "%ebp", "%esi", "%edi", "%r8d", "%r9d", "%r10d", "%r11d", "%r12d", "%r13d", "%r14d", "%r15d"},
+    {"%rax", "%rcx", "%rdx", "%rbx", "%rsp", "%rbp", "%rsi", "%rdi", "%r8", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15"},
+};
 
 const char *x86_gas_gpr(int phys, int bytes)
 {
     if (phys < 0 || phys >= 16)
         return "?";
-    return gpr_names[bytes == 1 ? 0 : bytes == 2 ? 1 : bytes == 4 ? 2 : 3][phys];
+    return x86_gas_gpr_operand(phys, bytes) + 1;
 }
 
-const char *x86_gas_xmm(int phys)
+const char *x86_gas_vector_operand(int phys, unsigned bytes)
 {
-    return phys >= 0 && phys < 16 ? xmm_names[phys] : "?";
+    if (phys < 0 || phys >= X86_GAS_VECTOR_REGS)
+        return "?";
+    return vector_operands[x86_sse_register_bytes(bytes * 8) / 32][phys];
+}
+
+const char *x86_gas_gpr_operand(int phys, int bytes)
+{
+    if (phys < 0 || phys >= 16)
+        return "?";
+    return gpr_operands[bytes == 1 ? 0 : bytes == 2 ? 1 : bytes == 4 ? 2 : 3][phys];
+}
+
+void x86_gas_init_vectors(x86_gas_t *gas, anvil_cpu_features_t features)
+{
+    gas->vex = x86_sse_vex(features);
+    gas->upper_vectors = false;
+    for (anvil_mir_vreg_t vreg = 0; vreg < anvil_mir_num_vregs(gas->mir); vreg++) {
+        const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(gas->mir, vreg);
+        gas->upper_vectors |= info && info->reg_class == ANVIL_MIR_REG_FPR && x86_sse_register_bytes(info->size_bits) > 16;
+    }
+}
+
+void x86_gas_clear_upper_vectors(x86_gas_t *gas)
+{
+    if (gas->upper_vectors)
+        anvil_strbuf_append(&gas->code, "\tvzeroupper\n");
+}
+
+void x86_gas_print3(x86_gas_t *gas, const char *mnemonic, const char *src, const char *src1, const char *dst)
+{
+    if (!x86_sse_print3(&gas->code, gas->vex, mnemonic, src, src1, dst))
+        gas->failed = true;
 }
 
 const char *x86_gas_size_suffix(int bytes)
@@ -1192,14 +1229,19 @@ static void emit_folded_binary(x86_gas_t *gas, const anvil_mir_instr_info_t *inf
                    : info->op == ANVIL_MIR_OP_AND ? "and" : info->op == ANVIL_MIR_OP_OR ? "or" : info->op == ANVIL_MIR_OP_XOR ? "xor" : "div";
     const char *suffix = fpr ? (size <= 4 ? "ss" : "sd") : x86_gas_size_suffix(width);
     int dst_phys = x86_gas_phys_of(gas, info->def), keep_phys = x86_gas_phys_of(gas, other);
-    const char *dst = fpr ? x86_gas_xmm(dst_phys) : x86_gas_gpr(dst_phys, width);
-    const char *keep = fpr ? x86_gas_xmm(keep_phys) : x86_gas_gpr(keep_phys, width);
     if (gas->failed)
         return;
+    if (fpr) {
+        char mnemonic[8];
+        snprintf(mnemonic, sizeof(mnemonic), "%s%s", op, suffix);
+        x86_gas_print3(gas, mnemonic, gas->fold_address, x86_gas_vector_operand(keep_phys, 16), x86_gas_vector_operand(dst_phys, 16));
+        return;
+    }
+    const char *dst = x86_gas_gpr(dst_phys, width);
     if (dst_phys != keep_phys)
-        anvil_strbuf_appendf(&gas->code, "\t%s%s %%%s, %%%s\n", fpr ? "movaps" : "mov", fpr ? "" : suffix, keep, dst);
+        anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, x86_gas_gpr(keep_phys, width), dst);
     anvil_strbuf_appendf(&gas->code, "\t%s%s %s, %%%s\n", op, suffix, gas->fold_address, dst);
-    if (!fpr && info->op != ANVIL_MIR_OP_MUL)
+    if (info->op != ANVIL_MIR_OP_MUL)
         anvil_print_flags_set(&gas->flags, dst_phys, width);
 }
 

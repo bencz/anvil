@@ -138,7 +138,7 @@ extern const size_t x86_scalar_isa_count;
 /* The cost hook: scalar operations from x86_scalar_isa, lane operations
  * from the shared SSE table where the CPU has vector registers. */
 unsigned x86_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
-size_t x86_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
+size_t x86_widest_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 bool x86_has_vectors(anvil_cpu_features_t features);
 /* Whether a function keeps EBP as its frame pointer: only where ESP moves
  * within the body (dynamic allocations); elsewhere EBP is allocated. */

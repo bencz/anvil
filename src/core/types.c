@@ -673,8 +673,13 @@ size_t anvil_vector_preferred_bytes(anvil_ctx_t *ctx, anvil_type_t *element)
     if (!ctx || !element || element->owner_ctx != ctx || !vector_lane_type(element) || !ctx->backend ||
         !ctx->backend->ops->preferred_vector_bytes)
         return 0;
-    size_t bytes = ctx->backend->ops->preferred_vector_bytes(ctx->backend, element);
-    return ctx->vector_width_limit && ctx->vector_width_limit < bytes ? ctx->vector_width_limit : bytes;
+    const anvil_backend_ops_t *ops = ctx->backend->ops;
+    size_t bytes = ops->preferred_vector_bytes(ctx->backend, element);
+    if (!ctx->vector_width_limit)
+        return bytes;
+    /* A width the user sets replaces the tuning, within what the CPU runs. */
+    size_t widest = ops->widest_vector_bytes ? ops->widest_vector_bytes(ctx->backend, element) : bytes;
+    return ctx->vector_width_limit < widest ? ctx->vector_width_limit : widest;
 }
 
 unsigned anvil_ctx_register_count(anvil_ctx_t *ctx, anvil_register_file_t file)

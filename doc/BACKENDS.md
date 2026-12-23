@@ -41,6 +41,7 @@ order), the CPU model what the *implementation* adds.  Examples:
 | PowerPC FP select on the FP compare before it, without a branch | `xscmpeqdp`/`xscmpgtdp`/`xscmpgedp` + `xxsel`: `ANVIL_FEATURE_PPC_POWER9_VEC` (every predicate but ONE, UEQ, ORD, UNO); a bound by a nonzero constant (`x > c ? x : c` and the other arm orders) one `xsmaxcdp`/`xsmincdp`, whose NaN result is the select's (zeros against each other excluded); `fsel` for x >= 0 (and x < 0 or unordered) against a zero, which raises no invalid-operation flag for a quiet NaN (the values selected are the same): `ANVIL_FEATURE_PPC_GFXOPT` | a compare, a 0/1 value and a branch around one copy |
 | PowerPC prefixed forms: `pli` (34-bit constants, or `pli`/`sldi`/`paddi` for 64 bits), `paddi` (adds of a 34-bit constant, frame offsets), `plwz`/`pld`/`pstw`/`plfd`... (34-bit displacements) | `ANVIL_FEATURE_PPC_PREFIXED` (POWER10+), 64-bit ABIs only: the 32-bit ABI clears it (`ppc_abi_ops_t.unusable_features`, read by `ppc_usable_features` for lowering, allocation and the printer), as GCC and LLVM enable prefixed instructions for 64-bit code only | `lis`/`ori`/`sldi`/`oris`/`ori`; the constant built in r0 and `add`; the offset in r0 and the indexed form |
 | i386 floating point in SSE2 registers (`asm/gas32_sse2.c`) | `ANVIL_FEATURE_X86_SSE2` (Pentium 4+, the default model, as clang `-m32`) | x87 FPU (`asm/gas32_x87.c`): FPR assignments become frame home slots, `fld`/op/`fstp` per instruction |
+| x86 SSE instructions in their VEX forms (`asm/x86_sse_vector.c`: `x86_sse_print2`/`x86_sse_print3`, every SSE instruction both x86 printers print): three operands (`vsubsd %xmm1, %xmm0, %xmm2` computes `xmm2 = xmm0 - xmm1`, no copy into the destination), so the FPR class is not two-address; one `vcmpps`/`vcmppd` for every FCMP predicate; `vpblendvb` for a lane select; FMA3 in its 213 form when the result shares a multiplicand's register, else 231 | `ANVIL_FEATURE_X86_AVX` (Sandy Bridge, Bulldozer and later; never mixed with legacy forms in one function) | the legacy two-operand forms: a copy or a temporary when the result does not share the first operand's register, two compares for `one`/`ueq`, `pand`/`pandn`/`por` selects |
 | i386 x87 compare with `fucomip` | `ANVIL_FEATURE_X86_CMOV` (P6 family) | `fucompp` + `fnstsw %ax` + `sahf` |
 | PowerPC decimal sums, differences and comparisons of packed operands (`bcdadd.`, `bcdsub.`; `ppc_decimal.c`) | `ANVIL_FEATURE_PPC_POWER8_VEC` and `ANVIL_FEATURE_PPC_DIRECT_MOVE` (POWER8+), 64-bit registers (ppc64, ppc64le) | the run-time routines (`runtime/anvil_decimal.c`) |
 | PowerPC zoned decimals (IBM and ASCII) and conversions with integers (`bcdcfz.`, `bcdctz.`, `bcdcfsq.`, `bcdctsq.`) | `ANVIL_FEATURE_PPC_POWER9_VEC` (POWER9+) | the run-time routines |
@@ -50,11 +51,13 @@ order), the CPU model what the *implementation* adds.  Examples:
 | SystemZ `AHI`/`CHI`/`MHI` immediates | `ANVIL_FEATURE_ZARCH_IMMREL` (S/390 G1+, every z) | register forms or `C`/`CL` from a literal (S/370) |
 | SystemZ `NILF`/`OILF`/`XILF` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `N`/`O`/`X` from a literal |
 | SystemZ `CFI`/`CLFI`, `CGFI`/`CLGFI` (compares with a 32-bit immediate) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `C`/`CL` from a literal (32-bit), a register (64-bit) |
-| Scalar operations priced by table (`ANVIL_MIR_OP_SCALAR`: FMA, FSQRT, UMULH/SMULH) | the same tables, `ANVIL_VECTOR_SHAPE_SCALAR` rows: x86-64 FMA3 `vfmadd231sd`, `sqrtsd`, `mul`/`imul` into RDX:RAX; i386 `sqrtsd` with `ANVIL_FEATURE_X86_SSE2`, else x87 `fsqrt`, `mull`/`imull`; ARM64 `fmadd`, `fsqrt`, `umulh`/`smulh` (`umull`/`smull` + `lsr #32` for words); PowerPC `fmadd`, `fsqrt` with `ANVIL_FEATURE_PPC_FSQRT` (970, POWER), `mulhwu`/`mulhw`, `mulhdu`/`mulhd` in 64-bit mode | priced 0: front ends keep their library call (G3/G4, SystemZ); division by constants stays a division |
+| Scalar operations priced by table (`ANVIL_MIR_OP_SCALAR`: FMA, FSQRT, UMULH/SMULH) | the same tables, `ANVIL_VECTOR_SHAPE_SCALAR` rows: x86-64 FMA3 `vfmadd213sd`/`vfmadd231sd`, `sqrtsd`, `mul`/`imul` into RDX:RAX; i386 `sqrtsd` with `ANVIL_FEATURE_X86_SSE2`, else x87 `fsqrt`, `mull`/`imull`; ARM64 `fmadd`, `fsqrt`, `umulh`/`smulh` (`umull`/`smull` + `lsr #32` for words); PowerPC `fmadd`, `fsqrt` with `ANVIL_FEATURE_PPC_FSQRT` (970, POWER), `mulhwu`/`mulhw`, `mulhdu`/`mulhd` in 64-bit mode | priced 0: front ends keep their library call (G3/G4, SystemZ); division by constants stays a division |
 | Bit counts and byte swaps (`CTPOP`, `CTLZ`, `CTTZ`, `BSWAP`; scalar rows of the same tables) | x86 `popcnt` (`ANVIL_FEATURE_X86_POPCNT`), `lzcnt` (`ANVIL_FEATURE_X86_LZCNT`: AMD K10+, Haswell+), `tzcnt` (`ANVIL_FEATURE_X86_BMI1`), `bswap` (`ANVIL_FEATURE_X86_I486`), 64-bit forms on x86-64 only; ARM64 `clz`, `rbit`+`clz`, `cnt`+`addv` (NEON), `rev`; PowerPC `cntlzw`/`cntlzd`, `popcntb` (`ANVIL_FEATURE_PPC_POPCNTB`, POWER5, with an add of its byte counts), `popcntw`/`popcntd` (`ANVIL_FEATURE_PPC_POPCNTD`), `cnttzw`/`cnttzd` (`ANVIL_FEATURE_PPC_ISA300`), `brw`/`brd` (`ANVIL_FEATURE_PPC_ISA310`, POWER10), `rotlwi`+`rlwimi` swap; SystemZ `FLOGR` (`ANVIL_FEATURE_ZARCH_EIMM`, z9+), `POPCNT` byte counts (`ANVIL_FEATURE_ZARCH_POPCOUNT`, z196) or full (`ANVIL_FEATURE_ZARCH_MISCEXT3`, z15), `LRVR`/`LRVGR` (every z) | x86 `bsr`/`bsf` with a zero fix-up (a `cmov` from R11 on x86-64 and from ECX on i386 with `ANVIL_FEATURE_X86_CMOV`, a branch before the P6), none for a count marked `no_zero_case`; otherwise `ir_lower_bits.c`: the SWAR count and a multiply, `CTLZ` as the count of the complement of the value smeared right (or a 32-bit count as the 64-bit count of its zero extension less 32 and the zeros a narrower type adds, one subtraction), `CTTZ` as a count of the zeros below the lowest one bit (`~x & (x - 1)`; for an operand never zero, `bits - 1` less the leading zeros of `x & -x`, one instruction fewer where `CTTZ` comes from `CTLZ`), `BSWAP` by exchanging halves then bytes; values narrower than 32 bits zero-extended (a narrow `CTTZ` with a one above the value, so never of zero), a 64-bit value on a 32-bit target word by word (a leading or trailing count of a value never zero selects between the first word's count and 32 plus the other's, neither with a zero case, where the target selects registers); S/390 and S/370 always generic.  A count's zero case goes (MIR `no_zero_case`) where codegen preparation marked its operand nonzero (`operand_nonzero`, doc/OPTIMIZATION.md); only x86 prints one. Lane forms: ARM64 `cnt` (summed with `uaddlp` above 8 bits), `clz` (8 to 32-bit lanes), `rev16`/`rev32`/`rev64`; POWER8 `vpopcnt*`/`vclz*`; POWER9 `vctz*`/`xxbr*`. Without them, and so scalar (open in doc/REVIEW.md V12): x86 (no lane instruction for any of the four; SSSE3 `pshufb` byte swaps and nibble-table counts are not priced yet), ARM64 `CTTZ` lanes and 64-bit `CTLZ` lanes (no instruction; `rbit` and `clz` per byte, then widened, are not priced yet), PowerPC `BSWAP` lanes before POWER9 (`vperm` not priced yet), SystemZ (its tables have scalar rows only: the z vector unit is not modelled, V5) |
 | Byte-reversed loads and stores (a load read only by `BSWAP`, a store of one; MIR `byte_reversed`) | `ANVIL_VECTOR_SHAPE_LOAD`/`STORE` rows: x86 `movbe` (`ANVIL_FEATURE_X86_MOVBE`), PowerPC `lwbrx`/`stwbrx` (every model), `ldbrx`/`stdbrx` (`ANVIL_FEATURE_PPC_LDBRX`, POWER7+), SystemZ `LRV`/`LRVG`/`STRV`/`STRVG`; 32 and 64 bits (a 16-bit swap stays in a register: `movbew`, `lhbrx`/`sthbrx` and `LRVH`/`STRVH` are not priced); not volatile accesses | the access and a register swap (ARM64 `rev`) |
 | 128-bit f32/f64 vectors (SLP, loop vectorizer, `splat`) | `vector_operation_cost`: x86-64 and i386 `ANVIL_FEATURE_X86_SSE2` (`addps`, `shufps`/`unpcklpd`; one table, `x86_sse_isa.c`, and one printer, `asm/x86_sse_vector.c`, for both; i386 without 64-bit integer scalars in lanes), ARM64 `ANVIL_FEATURE_ARM64_NEON` (`fadd v.4s`, `dup`), PowerPC `ANVIL_FEATURE_PPC_VSX` (POWER7+: `lxvd2x`/`stxvd2x`, `xvaddsp`, `xxspltw`, `xxpermdi`) | scalar code |
-| The vectorizers' widest vector (`preferred_vector_bytes`) | the widest load row of the backend's table for the CPU (`anvil_vector_isa_widest_bytes`): 16 bytes on x86 with SSE2, ARM64 with NEON, PowerPC with VSX | 0, no vectors (i386 before SSE2, PowerPC before VSX, the SystemZ family, whose table has scalar rows only) |
+| 256-bit vectors in YMM registers (x86-64 and i386; the same rows as 128 bits, `x86_sse_isa.c`) | `ANVIL_FEATURE_X86_AVX` for FP lanes, `ANVIL_FEATURE_X86_AVX2` for integer lanes, broadcasts from a register and selects (Sandy Bridge and Ivy Bridge: FP lanes only; an FP compare's mask and a select's are integer lanes, so 256-bit compares and selects need AVX2); reductions extract the upper half first (`vextractf128`/`vextracti128`); AVX2 shifts each lane by its own count (`vpsllvd`/`vpsllvq`, `vpsrlvd`/`vpsrlvq`, `vpsravd`) | 128-bit vectors. ARM64 (NEON), PowerPC (VSX, AltiVec) and the SystemZ vector facility have 128-bit vector registers only: they take no wider rows |
+| The vectorizers' widest vector (`preferred_vector_bytes`) | the widest load row of the backend's table for the CPU (`anvil_vector_isa_widest_bytes`), on x86 narrowed by the CPU model's tuning (`x86_tuning.c`: 16 bytes on Bulldozer, Piledriver and Zen 1, which split 256-bit operations; 32 on the Intel AVX-512 cores and x86-64-v4); `widest_vector_bytes` gives the rows' width for a limit the user sets. 32 bytes on x86 with AVX2, 16 on x86 with SSE2, ARM64 with NEON, PowerPC with VSX | 0, no vectors (i386 before SSE2, PowerPC before VSX, the SystemZ family, whose table has scalar rows only) |
+| vzeroupper before every call, sibling-call jump and return (`x86_gas_clear_upper_vectors`) | a function holding vector vregs above 128 bits (both x86 printers) | none: a function without them leaves the upper halves clean |
 
 ### Decimal arithmetic
 
@@ -250,7 +253,9 @@ bit and counter tests) and the vector FCMP plan (`anvil_mir_vector_fcmp`
 over the target's table of lane compares as outcome sets: one compare or
 two or'ed, operands swapped, the complement taken where that needs fewer
 compares or where the lane compares hold no unordered outcome; x86
-`cmpps`/`cmppd` by predicate immediate, ARM64 `fcm*`, PowerPC `xvcmp*`).
+`cmpps`/`cmppd` by predicate immediate, with AVX the VEX table, whose
+immediates up to 15 give every predicate one compare; ARM64 `fcm*`,
+PowerPC `xvcmp*`).
 A floating-point condition two codes decide (OEQ and UNE on x86,
 ONE and UEQ on ARM64, the two-bit sets on PowerPC) is two conditional
 branches, two conditional selects or one branch around one
@@ -1324,6 +1329,10 @@ typedef struct {
     // lanes on the current CPU (NULL or 0: no vectors); they choose by
     // vector_operation_cost among the power-of-two widths up to it.
     size_t (*preferred_vector_bytes)(anvil_backend_t *be, anvil_type_t *element);
+    // Optional: the widest vector of `element` lanes the CPU runs, which a
+    // width limit the user sets may reach past the tuning (NULL:
+    // preferred_vector_bytes).
+    size_t (*widest_vector_bytes)(anvil_backend_t *be, anvil_type_t *element);
 
     // Optional: the convention an internal function called only directly
     // may take instead of the default (ANVIL_CC_DEFAULT: none).  Codegen
@@ -1413,8 +1422,9 @@ kept as they are), which `anvil_cc_resolve`, the data layout and
 value, is a hook of `anvil_backend_ops_t` instead:
 `vector_operation_cost` (lane operations per CPU features),
 `preferred_vector_bytes` (the widest vector of a lane type the vectorizers
-form on the CPU, a tuning choice: today the widest load row of the target's
-vector table, 16 bytes or none), `register_count` (the general and vector
+form on the CPU, a tuning choice: the widest load row of the target's vector
+table, on x86 narrowed by the model's tuning), `widest_vector_bytes` (optional:
+the rows' widest, which a width limit the user sets may reach), `register_count` (the general and vector
 registers of the CPU, for register-pressure rules; no built-in backend
 implements it, so the architecture's `num_gpr`/`num_fpr` serve),
 `indexed_displacement` (whether base + index + a given displacement is one
@@ -2071,11 +2081,18 @@ Key design points to keep in mind when wiring up a new backend:
   across the clobber: the allocator records, from per-block liveness, the
   values live across each clobbering instruction, so a value redefined after a
   call (a hole in its interval) still uses a caller-saved register. Calls in
-  cold blocks are split around first (`anvil_mir_split_around_cold_calls`): a
-  value live across them is copied to a fresh vreg at the block's start and
-  back after the last call, so its store and reload stay on the rare path.
+  cold blocks are split around first (`anvil_mir_split_around_cold_calls`), in
+  the classes where no allocatable register survives them (a register the ABI
+  preserves only in its low bits counts for a class whose values all fit
+  them: Win64 xmm6 to xmm15 without 256-bit values, AAPCS64 v8 to v15
+  without 128-bit ones, PowerPC f14 to f31 always, its vectors having their
+  own class; one wider value anywhere in the function makes the class a split
+  one): a value live across them is copied to a fresh vreg at the block's
+  start and back after the last call, so its store and reload stay on the
+  rare path.
 - **Two-address classes.** A class config with `two_address` (a backend whose
-  arithmetic overwrites its first operand: x86 GPR and SSE) makes a result prefer the
+  arithmetic overwrites its first operand: x86 GPR, and SSE without AVX; the
+  VEX forms take a separate destination) makes a result prefer the
   register of a first operand that dies there and avoid the second operand's,
   which saves the printer's copy or temporary.
 - **ABI registers are modeled as fixed vregs.** Incoming arguments and return
@@ -2126,7 +2143,10 @@ Key design points to keep in mind when wiring up a new backend:
 
 > The x86-64 printer keeps two XMM temporaries outside the pool
 > (`sse_temps`: xmm14/xmm15 SysV, xmm4/xmm5 Win64), the i386 SSE2 unit one
-> (xmm4). The emitter saves and
+> (xmm4). Win64's callee-saved xmm6 to xmm15 keep only their low 128 bits across
+> a call (`fpr_partially_preserved`, `fpr_preserved_bits` in the ABI
+> descriptor): a YMM value live across a call takes another register or its
+> spill slot, and the prologue saves 16 bytes of each. The emitter saves and
 > restores every callee-saved register the function actually uses, spill
 > reloads included.
 

@@ -5,6 +5,11 @@ static bool lane_kind_matches(anvil_vector_lane_kind_t lanes, bool floating)
     return lanes == ANVIL_VECTOR_LANES_ANY || (lanes == ANVIL_VECTOR_LANES_FP) == floating;
 }
 
+static bool features_satisfy(const anvil_vector_isa_t *isa, anvil_cpu_features_t features)
+{
+    return (features & isa->features) == isa->features;
+}
+
 static bool width_matches(const anvil_vector_isa_t *isa, unsigned vector_bits)
 {
     return vector_bits == 0 || (isa->widths & ANVIL_MIR_WIDTH(vector_bits)) != 0;
@@ -17,7 +22,7 @@ const anvil_vector_isa_t *anvil_vector_isa_find(const anvil_vector_isa_t *table,
         const anvil_vector_isa_t *isa = &table[entry];
         if (isa->operation == key->operation && (isa->lane_bits == 0 || isa->lane_bits == key->lane_bits) &&
             lane_kind_matches(isa->lanes, key->floating) && isa->shape == key->shape && width_matches(isa, key->vector_bits) &&
-            (features & isa->features) == isa->features)
+            features_satisfy(isa, features))
             return isa;
     }
     return NULL;
@@ -54,6 +59,16 @@ size_t anvil_vector_isa_widest_bytes(const anvil_vector_isa_t *table, size_t cou
             return bits / 8;
     }
     return 0;
+}
+
+uint8_t anvil_vector_isa_load_widths(const anvil_vector_isa_t *table, size_t count, anvil_cpu_features_t features)
+{
+    uint8_t widths = 0;
+    for (size_t entry = 0; entry < count; entry++) {
+        if (table[entry].operation == ANVIL_OP_LOAD && features_satisfy(&table[entry], features))
+            widths |= table[entry].widths;
+    }
+    return widths;
 }
 
 static bool is_floating_operation(anvil_op_t operation)

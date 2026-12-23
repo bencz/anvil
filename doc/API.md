@@ -464,10 +464,12 @@ anvil_error_t anvil_ctx_set_vector_width_limit(anvil_ctx_t *ctx, size_t bytes);
 size_t anvil_ctx_get_vector_width_limit(anvil_ctx_t *ctx);
 ```
 
-Caps the width of the vectors the loop vectorizer and SLP form, in bytes (a
-C compiler's `-mprefer-vector-width`; MCC's `-mprefer-vector-width=BITS`).
-`0`, the default, leaves the width to the target. Vector types a front end
-builds itself are not limited.
+Sets the widest vectors the loop vectorizer and SLP form, in bytes (a C
+compiler's `-mprefer-vector-width`; MCC's `-mprefer-vector-width=BITS`): it
+replaces the target's tuning, up to the widest vector the CPU runs (Skylake-AVX512
+prefers 32 bytes; a limit of 64 gives 64 once 512-bit rows exist, a limit of 16
+gives 16). `0`, the default, leaves the width to the target's tuning. Vector
+types a front end builds itself are not limited.
 
 **Parameters:**
 - `ctx`: Context
@@ -484,12 +486,14 @@ size_t anvil_vector_preferred_bytes(anvil_ctx_t *ctx, anvil_type_t *element);
 
 The widest vector, in bytes, the vectorizers form of `element` lanes on the
 configured CPU: the backend's `preferred_vector_bytes` (a tuning choice, which
-may be narrower than the widest vector the CPU runs) under the context's limit.
-The vectorizers price each power-of-two width from two lanes up to it with
-`anvil_vector_operation_cost` and take the cheapest. Every built-in target
-answers 16 where it has a vector unit (x86 with SSE2, ARM64 with NEON,
-PowerPC with VSX) and 0 elsewhere (i386 before SSE2, earlier PowerPC, the
-SystemZ family).
+may be narrower than the widest vector the CPU runs), or the context's limit
+where one is set, up to the backend's `widest_vector_bytes`. The vectorizers
+price each power-of-two width from two lanes up to it with
+`anvil_vector_operation_cost` and take the cheapest. x86 answers 32 with AVX2
+(FP lanes with AVX alone), narrowed by the CPU model's tuning (16 on
+Bulldozer, Piledriver and Zen 1, which split 256-bit operations), 16 with SSE2;
+ARM64 with NEON and PowerPC with VSX answer 16 (their vector registers are 128
+bits); 0 elsewhere (i386 before SSE2, earlier PowerPC, the SystemZ family).
 
 **Returns:** the width, or `0` when the vectorizers form no vectors of the
 type (no target, or an element no vector's lanes may have: `NULL`, `i1`, a
@@ -2657,6 +2661,7 @@ typedef struct anvil_backend_ops {
     // ... ABI, va_arg, atomics, vector costs, address forms (doc/BACKENDS.md) ...
     unsigned (*vector_operation_cost)(anvil_backend_t *be, anvil_op_t op, anvil_type_t *type, anvil_vector_shape_t shape);
     size_t (*preferred_vector_bytes)(anvil_backend_t *be, anvil_type_t *element);
+    size_t (*widest_vector_bytes)(anvil_backend_t *be, anvil_type_t *element); // optional
     // ...
     unsigned (*register_count)(anvil_backend_t *be, anvil_register_file_t file); // optional
     anvil_cpu_model_t (*default_cpu)(anvil_backend_t *be); // optional
@@ -2677,6 +2682,7 @@ typedef struct anvil_backend_ops {
 | `get_arch_info` | Return architecture information (`anvil_backend_arch_info`: the core table's entry) |
 | `vector_operation_cost` | Cost of a lane operation of a vector type (or a scalar one, in the scalar shape) on the CPU; 0: not available |
 | `preferred_vector_bytes` | The widest vector of a lane type the vectorizers form on the CPU (NULL or 0: none); see `anvil_vector_preferred_bytes` |
+| `widest_vector_bytes` | Optional: the widest vector of a lane type the CPU runs, which a width limit the user sets may reach past the tuning (NULL: `preferred_vector_bytes`) |
 | `register_count` | Optional: the CPU's general or vector registers (NULL: `num_gpr`/`num_fpr`) |
 | `default_cpu` | Optional: the CPU model the current ABI's platform assumes when the client names none (NULL or `ANVIL_CPU_GENERIC`: `anvil_arch_default_cpu`) |
 | `priv` | Private backend data |

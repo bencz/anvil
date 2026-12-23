@@ -6,6 +6,7 @@
 
 #include "../x86_32_internal.h"
 #include "x86_gas.h"
+#include "x86_sse_vector.h"
 #include "../../common/print_flags.h"
 #include "../../common/mir_isel.h"
 
@@ -21,6 +22,10 @@ typedef struct {
     const anvil_x86_cc_desc_t *desc;
     const anvil_x86_plat_desc_t *plat;
     const x86_fp_unit_t *fp;
+    /* The caller's CPU features: they choose the FP unit (SSE2 or x87),
+     * its scalar rows and the x87 compare.  Everything else follows the
+     * MIR's: SSE encodings (VEX), vector rows, and the general-register
+     * forms (bit counts, byte swaps, cmov selects, movbe, fences). */
     anvil_cpu_features_t features;
     anvil_reloc_model_t reloc;      /* STATIC, or position-independent (ELF) */
     unsigned pic_labels;
@@ -39,6 +44,16 @@ typedef struct {
     /* The CALL already moved EDX into the following CALL_RESULT. */
     bool call_hi_moved;
 } x86_mir_emit_t;
+
+/* XMM registers of the shared SSE printer: XMM4, never allocated, and
+ * XMM7, the scratch that reductions and accumulations declare
+ * (x86_annotate_printer_registers). */
+#define X86_SSE_TEMP 4
+#define X86_SSE_TEMP2 7
+
+/* The shared SSE printer over the function's XMM registers, for the
+ * MIR's CPU features. */
+x86_sse_printer_t x86_sse_unit_printer(x86_mir_emit_t *emit);
 
 /* Every operation names FPR vregs by their assignment; `mem` is an AT&T
  * memory operand such as "8(%ebp)" or "(%eax)". */
@@ -79,7 +94,7 @@ static inline const anvil_mir_vreg_info_t *x86_vreg_info_checked(x86_mir_emit_t 
     return info;
 }
 
-/* Width in bytes of an FPR vreg (4, 8, or 16 for a vector), or 0 after
+/* Width in bytes of an FPR vreg (4, 8, or 16 to 64 for a vector), or 0 after
  * marking failure. */
 static inline int x86_fp_size(x86_mir_emit_t *emit, anvil_mir_vreg_t vreg)
 {

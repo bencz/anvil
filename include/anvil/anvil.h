@@ -539,9 +539,11 @@ anvil_error_t anvil_ctx_enable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t fe
 anvil_error_t anvil_ctx_disable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature);
 
 /* The widest vectors, in bytes, the vectorizers may form (as a C compiler's
- * -mprefer-vector-width): 0, the default, leaves the width to the target
- * (anvil_vector_preferred_bytes); a power of two caps it.  Vector types a
- * front end builds itself are not limited. */
+ * -mprefer-vector-width): 0, the default, leaves the width to the target's
+ * tuning (preferred_vector_bytes); a power of two replaces the tuning, up
+ * to the widest vector the CPU runs (widest_vector_bytes), so it may widen
+ * as well as narrow (anvil_vector_preferred_bytes).  Vector types a front
+ * end builds itself are not limited. */
 anvil_error_t anvil_ctx_set_vector_width_limit(anvil_ctx_t *ctx, size_t bytes);
 size_t anvil_ctx_get_vector_width_limit(anvil_ctx_t *ctx);
 
@@ -775,9 +777,10 @@ bool anvil_vector_shape_is_scalar(anvil_vector_shape_t shape);
 unsigned anvil_vector_operation_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type);
 unsigned anvil_vector_shape_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 /* The widest vector, in bytes, the vectorizers form of `element` lanes on
- * the configured CPU: the target's preference (its preferred_vector_bytes)
- * under the context's limit; 0 when they form none.  They choose by cost
- * among the power-of-two widths up to it. */
+ * the configured CPU: the target's preference (its preferred_vector_bytes),
+ * or the context's width limit where one is set, up to the widest vector
+ * the CPU runs; 0 when they form none.  They choose by cost among the
+ * power-of-two widths up to it. */
 size_t anvil_vector_preferred_bytes(anvil_ctx_t *ctx, anvil_type_t *element);
 
 /* Create function type */
@@ -1402,6 +1405,10 @@ typedef struct anvil_backend_ops {
      * clock penalty); vector_operation_cost still decides each operation
      * (NULL or 0: no vectors). */
     size_t (*preferred_vector_bytes)(anvil_backend_t *be, anvil_type_t *element);
+    /* Optional: the widest vector of `element` lanes the CPU runs, which a
+     * width the user sets (anvil_ctx_set_vector_width_limit) may reach past
+     * the tuning (NULL: preferred_vector_bytes). */
+    size_t (*widest_vector_bytes)(anvil_backend_t *be, anvil_type_t *element);
     anvil_value_t *(*build_va_copy)(anvil_backend_t *be, anvil_value_t *cursor, const char *name);
     bool (*build_va_copy_into)(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor);
     /* Bit mask of (1u << anvil_param_attr_t) values the target lowers. */

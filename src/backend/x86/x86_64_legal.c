@@ -63,6 +63,7 @@ bool anvil_x86_64_verify_mir_legal(const anvil_mir_func_t *mir, char *error, siz
     };
     anvil_mir_legal_target_t sized = target;
     sized.scalar_isa_count = sized.vector_isa_count = x86_sse_isa_count;
+    x86_sse_legal_widths(&sized, mir);
     return anvil_mir_verify_legal(&sized, mir, error, error_len);
 }
 
@@ -116,7 +117,9 @@ bool anvil_x86_64_regalloc_mir_abi(anvil_mir_func_t *mir, anvil_abi_t abi)
         return false;
     anvil_regalloc_class_config_t configs[] = {
         {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = desc->num_alloc_gpr_regs, .phys_regs = desc->alloc_gpr_regs, .two_address = true},
-        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = desc->num_alloc_fpr_regs, .phys_regs = desc->alloc_fpr_regs, .two_address = true},
+        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = desc->num_alloc_fpr_regs, .phys_regs = desc->alloc_fpr_regs,
+         .two_address = x86_sse_two_address(mir), .partially_preserved = desc->fpr_partially_preserved,
+         .preserved_bits = desc->fpr_preserved_bits},
     };
     /* gas64.c declares every write to them (x64_annotate_printer_scratch,
      * the clobbers). */
@@ -153,7 +156,7 @@ unsigned x64_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, an
     return anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, be->ctx, operation, type, shape);
 }
 
-size_t x64_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element)
+size_t x64_widest_vector_bytes(anvil_backend_t *be, anvil_type_t *element)
 {
     return anvil_vector_isa_widest_bytes(x86_sse_isa, x86_sse_isa_count, be->ctx, element);
 }

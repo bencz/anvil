@@ -4,7 +4,6 @@
 #include "../../common/parallel_move.h"
 #include "x86_gas.h"
 #include "../../common/gnu_data.h"
-#include "x86_sse_vector.h"
 #include "anvil/anvil_analysis.h"
 
 #include <limits.h>
@@ -65,11 +64,30 @@ static uint64_t x86_printer_gpr_clobbers(const anvil_mir_instr_info_t *info)
     }
 }
 
-/* XMM registers of the shared SSE printer: XMM4, never allocated, and
- * XMM7, the scratch that reductions and accumulations declare
- * (x86_annotate_printer_registers). */
-#define X86_SSE_TEMP 4
-#define X86_SSE_TEMP2 7
+/* Whether an FPR vreg holds a vector: the x87 unit moves and spills only
+ * scalars, so such a function prints only with the SSE2 unit. */
+static bool x86_has_vector_vregs(const anvil_mir_func_t *mir)
+{
+    for (anvil_mir_vreg_t vreg = 0; vreg < anvil_mir_num_vregs(mir); vreg++) {
+        const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(mir, vreg);
+        if (info && info->reg_class == ANVIL_MIR_REG_FPR && info->size_bits > 64)
+            return true;
+    }
+    return false;
+}
+
+x86_sse_printer_t x86_sse_unit_printer(x86_mir_emit_t *emit)
+{
+    return (x86_sse_printer_t){
+        .code = &emit->base.code,
+        .mir = emit->base.mir,
+        .num_xmm = X86_NUM_FPR,
+        .features = anvil_mir_func_cpu_features(emit->base.mir),
+        .vex = emit->base.vex,
+        .temp = X86_SSE_TEMP,
+        .temp2 = X86_SSE_TEMP2,
+    };
+}
 
 bool x86_annotate_printer_registers(anvil_mir_func_t *mir)
 {
@@ -315,6 +333,7 @@ static void x86_emit_epilogue(x86_mir_emit_t *emit, const char *exit)
  * the caller's stack. */
 static void x86_emit_return(x86_mir_emit_t *emit, int64_t pop_bytes)
 {
+    x86_gas_clear_upper_vectors(&emit->base);
     char exit[48];
     if (pop_bytes > 0)
         snprintf(exit, sizeof(exit), "\tret $%lld\n", (long long)pop_bytes);
@@ -391,25 +410,23 @@ static void x86_gpr_divide(void *user, size_t index, const anvil_mir_instr_info_
 /* A lane-wise operation (SSE2 CPUs), through the printer x86-64 shares. */
 static void x86_emit_vector(x86_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
-    x86_sse_printer_t printer = {
-        .code = &emit->base.code,
-        .mir = emit->base.mir,
-        .num_xmm = X86_NUM_FPR,
-        .temp = x86_gas_xmm(X86_SSE_TEMP),
-        .temp2 = x86_gas_xmm(X86_SSE_TEMP2),
-    };
-    x86_sse_emit_vector(&printer, anvil_vector_isa_for_mir(x86_sse_isa, x86_sse_isa_count, emit->base.mir, instr_index, info, emit->features),
+    x86_sse_printer_t printer = x86_sse_unit_printer(emit);
+    x86_sse_emit_vector(&printer, anvil_vector_isa_for_mir(x86_sse_isa, x86_sse_isa_count, emit->base.mir, instr_index, info, printer.features),
                         instr_index, info);
     emit->base.failed |= printer.failed;
 }
 
 /* A scalar operation the table prices: an FP unit instruction, or the high
- * half of a product (EDX:EAX, which the instruction clobbers). */
+ * half of a product (EDX:EAX, which the instruction clobbers).  FP rows
+ * follow the FP unit the caller's features chose; the general-register
+ * rows follow the MIR's features, as its lowering did. */
 static void x86_emit_scalar(x86_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
-    const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(x86_scalar_isa, x86_scalar_isa_count, emit->base.mir, instr_index, info, emit->features);
     anvil_mir_vreg_t a = anvil_mir_get_instr_use(emit->base.mir, instr_index, 0);
-    if (!isa || a == ANVIL_MIR_NO_VREG) {
+    const anvil_mir_vreg_info_t *a_info = a == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(emit->base.mir, a);
+    anvil_cpu_features_t features = a_info && a_info->reg_class == ANVIL_MIR_REG_FPR ? emit->features : anvil_mir_func_cpu_features(emit->base.mir);
+    const anvil_vector_isa_t *isa = a_info ? anvil_vector_isa_for_mir(x86_scalar_isa, x86_scalar_isa_count, emit->base.mir, instr_index, info, features) : NULL;
+    if (!isa) {
         emit->base.failed = true;
         return;
     }
@@ -626,6 +643,7 @@ static void x86_emit_call(x86_mir_emit_t *emit, size_t instr_index, const anvil_
     if (emit->base.failed)
         return;
     x86_gas_parallel_moves(&emit->base, move_dst, move_src, num_moves);
+    x86_gas_clear_upper_vectors(&emit->base);
 
     /* A sibling call jumps after the epilogue, an indirect target in EAX,
      * which the epilogue keeps. */
@@ -837,7 +855,12 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
     /* Floating point in SSE2 registers where the CPU model has them,
      * otherwise on the x87 FPU. */
     emit.fp = (features & ANVIL_FEATURE_X86_SSE2) ? &x86_fp_sse2_unit : &x86_fp_x87_unit;
+    if (emit.fp == &x86_fp_x87_unit && x86_has_vector_vregs(mir))
+        return false;
     x86_mode(&emit.base, plat);
+    /* The SSE encoding and the vector rows follow the MIR's features, as
+     * its legality and allocation did (two-address SSE only without AVX). */
+    x86_gas_init_vectors(&emit.base, anvil_mir_func_cpu_features(mir));
     emit.base.symbol_operands = emit.reloc == ANVIL_RELOC_STATIC ? X86_GAS_SYMBOL_ABSOLUTE : X86_GAS_SYMBOL_IN_REGISTER;
     emit.ret_hi_phys = -1;
     anvil_strbuf_init(&emit.base.code);

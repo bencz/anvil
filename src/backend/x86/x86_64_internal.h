@@ -74,6 +74,10 @@ typedef struct {
     int indirect_call_reg;
     uint64_t call_gpr_clobbers;
     uint64_t call_fpr_clobbers;
+    /* Win64: xmm6 to xmm15 keep only their low 128 bits across a call (the
+     * upper bits of ymm and zmm registers are volatile). */
+    uint64_t fpr_partially_preserved;
+    uint16_t fpr_preserved_bits;
     const int *alloc_gpr_regs;
     int num_alloc_gpr_regs;
     const int *alloc_fpr_regs;
@@ -170,7 +174,7 @@ anvil_error_t x64_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **o
 
 /* The shared SSE table's cost (x86_sse_isa.c, read in x86_64_legal.c). */
 unsigned x64_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
-size_t x64_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
+size_t x64_widest_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 
 anvil_error_t x64_classify_abi_value(anvil_backend_t *be, anvil_type_t *type, bool is_return, anvil_abi_value_plan_t *plan);
 

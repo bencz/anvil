@@ -53,7 +53,8 @@ bool anvil_x86_verify_mir_legal(const anvil_mir_func_t *mir, char *error, size_t
 {
     anvil_mir_legal_target_t target = {
         .name = "x86",
-        /* 128-bit FP values: vectors in XMM registers (SSE2 CPUs). */
+        /* 128-bit FP values: vectors in XMM registers (SSE2 CPUs); wider
+         * ones as the CPU's vector rows allow (below). */
         .widths = {[ANVIL_MIR_REG_GPR] = ANVIL_MIR_WIDTH(8) | ANVIL_MIR_WIDTH(16) | ANVIL_MIR_WIDTH(32),
                    [ANVIL_MIR_REG_FPR] = ANVIL_MIR_WIDTH(32) | ANVIL_MIR_WIDTH(64) | ANVIL_MIR_WIDTH(128)},
         .num_regs = {[ANVIL_MIR_REG_GPR] = X86_NUM_GPR, [ANVIL_MIR_REG_FPR] = X86_NUM_FPR},
@@ -69,6 +70,7 @@ bool anvil_x86_verify_mir_legal(const anvil_mir_func_t *mir, char *error, size_t
     /* CMOVcc (P6 and later) selects general registers; otherwise a select branches. */
     if (mir && (anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_X86_CMOV))
         target.select_classes = 1u << ANVIL_MIR_REG_GPR;
+    x86_sse_legal_widths(&target, mir);
     return anvil_mir_verify_legal(&target, mir, error, error_len);
 }
 
@@ -151,7 +153,8 @@ bool anvil_x86_regalloc_mir(anvil_mir_func_t *mir)
     anvil_regalloc_class_config_t configs[] = {
         {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = num_gprs, .phys_regs = gprs,
          .two_address = true, .narrow_bits = 8, .narrow_regs = byte_regs},
-        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = desc->num_alloc_fpr_regs, .phys_regs = desc->alloc_fpr_regs, .two_address = true},
+        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = desc->num_alloc_fpr_regs, .phys_regs = desc->alloc_fpr_regs,
+         .two_address = x86_sse_two_address(mir)},
     };
     /* gas32.c declares every write to them (x86_annotate_printer_registers,
      * the clobbers); its FP units use only XMM4 and the frame. */

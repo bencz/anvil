@@ -30,6 +30,11 @@ static const target_case_t targets[] = {
     {ANVIL_ARCH_X86_64, 0, {{"mulps", "shufps"}, {"pxor", "paddd"}, {"psrad", "movd"}, {"pcmpgtd", "pandn"}, {"paddd", "pshufd $0x4e"}}},
     /* i386 shares the SSE table and printer with x86-64 (SSE2 CPUs). */
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, {{"mulps", "shufps"}, {"pxor", "paddd"}, {"psrad", "movd"}, {"pcmpgtd", "pandn"}, {"paddd", "pshufd $0x4e"}}},
+    /* AVX2: 256-bit lanes, VEX forms. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL,
+     {{"vbroadcastss", "%ymm"}, {"vpxor %ymm", "vpaddd"}, {"vpsrad %xmm", "vmovd"}, {"vpcmpgtd %ymm", "vpblendvb %ymm"}, {"vextracti128", "vpaddd"}}},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL,
+     {{"vbroadcastss", "%ymm"}, {"vpxor %ymm", "vpaddd"}, {"vpsrad %xmm", "vmovd"}, {"vpcmpgtd %ymm", "vpblendvb %ymm"}, {"vextracti128", "vpaddd"}}},
     {ANVIL_ARCH_ARM64, 0, {{"fmul v", "dup v"}, {"eor v", "add v"}, {"sshl v", "neg v"}, {"cmgt v", ".16b"}, {"add v", "addv"}}},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, {{"xvmulsp", "xxspltw"}, {"vxor", "vadduwm"}, {"vsraw", "mtvsrwz"}, {"vcmpgtsw", "xxsel"}, {"vadduwm", "vsldoi"}}},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, {{"xvmulsp", "xxspltw"}, {"vxor", "vadduwm"}, {"vsraw", "mtvsrwz"}, {"vcmpgtsw", "xxsel"}, {"vadduwm", "vsldoi"}}},
@@ -140,7 +145,7 @@ static bool run_case(const target_case_t *target, unsigned mode, size_t allowanc
  * loop finds the element. */
 /* In the order of targets[]. */
 static const char *const search_expected[][2] = {
-    {"pcmpeqd", "pmovmskb"}, {"pcmpeqd", "pmovmskb"}, {"cmeq v", "umaxv"}, {"vcmpequw", "sradi"}, {"vcmpequw", "sradi"},
+    {"pcmpeqd", "pmovmskb"}, {"pcmpeqd", "pmovmskb"}, {"vpcmpeqd", "vpmovmskb"}, {"vpcmpeqd", "vpmovmskb"}, {"cmeq v", "umaxv"}, {"vcmpequw", "sradi"}, {"vcmpequw", "sradi"},
 };
 
 static bool run_search_case(size_t target_index, size_t allowance, bool *completed)
@@ -210,7 +215,7 @@ static bool run_search_case(size_t target_index, size_t allowance, bool *complet
  * off) until one holds the terminator.  Allocation failure at any point
  * leaves valid IR. */
 static const char *const open_search_expected[][2] = {
-    {"pcmpeqb", "pmovmskb"}, {"pcmpeqb", "pmovmskb"}, {"cmeq v", "umaxv"}, {"vcmpequb", "vand"}, {"vcmpequb", "vand"},
+    {"pcmpeqb", "pmovmskb"}, {"pcmpeqb", "pmovmskb"}, {"vpcmpeqb", "vpmovmskb"}, {"vpcmpeqb", "vpmovmskb"}, {"cmeq v", "umaxv"}, {"vcmpequb", "vand"}, {"vcmpequb", "vand"},
 };
 
 static bool run_open_search_case(size_t target_index, size_t allowance, bool *completed)
@@ -373,7 +378,7 @@ static bool run_accumulate_case(const accumulate_case_t *test, size_t allowance,
 static bool run_count_case(size_t target_index, size_t allowance, bool *completed)
 {
     const target_case_t *target = &targets[target_index];
-    static const char *const masked[] = {"psubd", "psubd", "sub v", "vsubuwm", "vsubuwm"};
+    static const char *const masked[] = {"psubd", "psubd", "vpsubd", "vpsubd", "sub v", "vsubuwm", "vsubuwm"};
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
     if (target->cpu)
         anvil_ctx_set_cpu(ctx, target->cpu);
@@ -594,7 +599,7 @@ int main(void)
         if (!completed)
             return 1;
     }
-    if (!run_contract_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, true, "vfmadd231sd") ||
+    if (!run_contract_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, true, "vfmadd213sd %xmm2, %xmm1, %xmm0") ||
         !run_contract_case(ANVIL_ARCH_X86_64, 0, true, NULL) || !run_contract_case(ANVIL_ARCH_ARM64, 0, true, "fmadd d") ||
         !run_contract_case(ANVIL_ARCH_ARM64, 0, false, NULL) || !run_contract_case(ANVIL_ARCH_PPC64, 0, true, "fmadd %f"))
         return 1;

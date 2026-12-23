@@ -33,7 +33,13 @@ bool anvil_x86_emit_mir_abi(const anvil_mir_func_t *mir,
                             char **output,
                             size_t *len);
 /* As anvil_x86_emit_mir_abi for a CPU model's features: floating point uses
- * SSE2 when ANVIL_FEATURE_X86_SSE2 is present, the x87 FPU otherwise. */
+ * SSE2 when ANVIL_FEATURE_X86_SSE2 is present, the x87 FPU otherwise (which
+ * fails for a function holding vectors).  SSE encodings (VEX with AVX) and
+ * vector instructions follow the features the MIR was lowered for
+ * (anvil_mir_func_cpu_features), as its allocation did, and so do the
+ * general-register instructions (bit counts, byte swaps, cmov); `features`
+ * choose only the FP unit and its scalar instructions.  The entry points
+ * without features pass pentium4's. */
 bool anvil_x86_emit_mir_features(const anvil_mir_func_t *mir,
                                  anvil_func_t *func,
                                  anvil_abi_t abi,

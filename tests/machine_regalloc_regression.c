@@ -2750,6 +2750,55 @@ static void test_cold_calls_split_values_around_them(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* Registers 2 and 3 survive the cold call only in their low 32 bits: a
+ * 32-bit value stays in one of them across it with no copy, a 64-bit one is
+ * saved and restored around the call in a register the call clobbers. */
+static void cold_call_partial_case(uint16_t value_bits, bool split)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_cold_partial");
+    CHECK(fn != NULL, "MachineIR function should be created for the partial cold split test");
+    if (!fn) return;
+
+    anvil_mir_block_t entry = anvil_mir_current_block(fn);
+    anvil_mir_block_t rare = anvil_mir_add_block(fn, "rare");
+    anvil_mir_block_t merge = anvil_mir_add_block(fn, "merge");
+    anvil_mir_vreg_t cond = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+    anvil_mir_vreg_t value = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, value_bits);
+    anvil_mir_vreg_t value_use[] = { value };
+    CHECK(anvil_mir_set_block_cold(fn, rare, true) && anvil_mir_set_current_block(fn, entry) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, value, 1) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, cond, 1) && anvil_mir_add_cond_branch(fn, cond, rare, merge) &&
+              anvil_mir_set_current_block(fn, rare) && anvil_mir_add_call(fn, ANVIL_MIR_NO_VREG, NULL, 0, "clobbering", ANVIL_CC_CDECL, false, 0) &&
+              anvil_mir_set_instr_clobbers(fn, anvil_mir_num_instrs(fn) - 1, ANVIL_MIR_REG_GPR, 3) && anvil_mir_add_branch(fn, merge) &&
+              anvil_mir_set_current_block(fn, merge) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, value_use, 1),
+          "the partial cold split function builds");
+
+    anvil_regalloc_class_config_t configs[] = {
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 4, .phys_regs = NULL, .partially_preserved = UINT64_C(0xc), .preserved_bits = 32 },
+    };
+    CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 1), "partial cold split allocation should succeed");
+    const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(fn, value);
+    CHECK(assignment && !assignment->spilled, "a value live across a cold call keeps a register");
+    size_t copies = 0;
+    for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+        anvil_mir_instr_info_t info;
+        if (anvil_mir_get_instr_info(fn, i, &info) && info.op == ANVIL_MIR_OP_COPY && info.block == rare)
+            copies++;
+    }
+    if (split)
+        CHECK(copies == 2, "a value wider than the preserved bits is saved and restored around the cold call");
+    else
+        CHECK(copies == 0 && assignment && assignment->phys_reg >= 2, "a value the preserved bits hold stays in a preserved register");
+    char error[192] = { 0 };
+    CHECK(anvil_mir_verify(fn, error, sizeof(error)), "partial cold split function should still verify");
+    anvil_mir_func_destroy(fn);
+}
+
+static void test_cold_calls_keep_partially_preserved_values(void)
+{
+    cold_call_partial_case(32, false);
+    cold_call_partial_case(64, true);
+}
+
 static void test_machine_ir_invalidates_allocations_after_new_vreg(void)
 {
     anvil_mir_func_t *fn = anvil_mir_func_create("mir_invalidate");
@@ -3435,6 +3484,7 @@ int main(void)
     test_linear_scan_keeps_registers_across_clobbers_in_holes();
     test_linear_scan_keeps_operands_out_of_printer_scratch();
     test_cold_calls_split_values_around_them();
+    test_cold_calls_keep_partially_preserved_values();
     test_machine_ir_invalidates_allocations_after_new_vreg();
     test_materialize_spills_inserts_loads_stores_and_scratch_temps();
     test_materialize_spills_rejects_insufficient_scratch_registers();

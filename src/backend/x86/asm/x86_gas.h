@@ -81,6 +81,10 @@ typedef struct {
     bool wraps_imm32;
     /* SSE arithmetic takes a folded load as its memory operand. */
     bool fp_memory_operands;
+    /* SSE instructions print in their VEX forms (AVX), and the function
+     * writes vector registers above 128 bits (x86_gas_init_vectors). */
+    bool vex;
+    bool upper_vectors;
     const char *stack_reg;
     const char *frame_reg;
     int frame_bias;
@@ -134,10 +138,26 @@ typedef struct {
     unsigned frame_next;
 } x86_gas_t;
 
-/* A general register's name at `bytes` (1, 2, 4 or 8) and an XMM
- * register's ("?" out of range); i386 uses the first eight. */
+/* The vector registers x86 names (xmm0 to xmm31). */
+#define X86_GAS_VECTOR_REGS 32
+
+/* A general register's name at `bytes` (1, 2, 4 or 8; "?" out of range). */
 const char *x86_gas_gpr(int phys, int bytes);
-const char *x86_gas_xmm(int phys);
+/* The same as AT&T operands (with their %): a general register, and the
+ * vector register `phys` at `bytes` (16 or less: xmm, 32: ymm, 64: zmm). */
+const char *x86_gas_gpr_operand(int phys, int bytes);
+const char *x86_gas_vector_operand(int phys, unsigned bytes);
+/* Sets `vex` and `upper_vectors` for the function's CPU `features` and
+ * its vregs. */
+void x86_gas_init_vectors(x86_gas_t *gas, anvil_cpu_features_t features);
+/* vzeroupper where the function wrote vector registers above 128 bits:
+ * before every call (a sibling call's jump too) and return, so neither the
+ * callee's nor the caller's legacy SSE code pays for their dirty upper
+ * halves (the ABIs keep them clean at function boundaries). */
+void x86_gas_clear_upper_vectors(x86_gas_t *gas);
+/* x86_sse_print3 in the function's encoding; printing fails when the
+ * legacy form cannot keep src (it shares dst's register, not src1's). */
+void x86_gas_print3(x86_gas_t *gas, const char *mnemonic, const char *src, const char *src1, const char *dst);
 /* The AT&T operand-size suffix of `bytes` (1, 2, 4 or 8). */
 const char *x86_gas_size_suffix(int bytes);
 /* The register an allocated vreg holds (-1, marking the printing failed,

@@ -71,6 +71,10 @@ unsigned anvil_vector_isa_cost(const anvil_vector_isa_t *table, size_t count, an
  * is the cost hook's answer. */
 size_t anvil_vector_isa_widest_bytes(const anvil_vector_isa_t *table, size_t count, anvil_ctx_t *ctx, anvil_type_t *element);
 
+/* The vector widths (ANVIL_MIR_WIDTH bits) the table's load rows cover with
+ * `features`: the widths of vector registers MIR may hold. */
+uint8_t anvil_vector_isa_load_widths(const anvil_vector_isa_t *table, size_t count, anvil_cpu_features_t features);
+
 /* The key of MIR VECTOR or SCALAR instruction `index`: FP lanes for FP
  * operations and splats of an FPR scalar; UNIFORM when a non-splat's last
  * use is scalar; SCALAR for the scalar opcode; BSWAP in the LOAD or STORE

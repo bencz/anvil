@@ -1,15 +1,20 @@
-/* x86 128-bit vector instructions (SSE through SSE4.2, FMA3) as data: the
- * i386 and x86-64 cost hooks, MIR legality and the shared printer
- * (asm/x86_sse_vector.c) all read this table.  The scalar rows on general
- * registers (rotates, MULH, bit counts, byte swaps) are x86-64's; i386
- * prices its scalar operations in x86_32_scalar.c. */
+/* x86 vector instructions (SSE through SSE4.2, AVX, AVX2, FMA3) as data:
+ * the i386 and x86-64 cost hooks, MIR legality and the shared printer
+ * (asm/x86_sse_vector.c) all read this table.  A lane row covers 128-bit
+ * vectors with its SSE features and 256-bit ones with AVX (FP lanes) or
+ * AVX2 (integer lanes); with AVX every row prints in its VEX form.  The
+ * scalar rows on general registers (rotates, MULH, bit counts, byte swaps)
+ * are x86-64's; i386 prices its scalar operations in x86_32_scalar.c. */
 #include "asm/x86_sse_vector.h"
+#include "../common/mir_legal.h"
 
 #define SSE ANVIL_FEATURE_X86_SSE
 #define SSE2 ANVIL_FEATURE_X86_SSE2
 #define SSSE3 ANVIL_FEATURE_X86_SSSE3
 #define SSE41 ANVIL_FEATURE_X86_SSE41
 #define SSE42 ANVIL_FEATURE_X86_SSE42
+#define AVX ANVIL_FEATURE_X86_AVX
+#define AVX2 ANVIL_FEATURE_X86_AVX2
 #define FMA3 (ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_AVX)
 #define POPCNT ANVIL_FEATURE_X86_POPCNT
 #define LZCNT ANVIL_FEATURE_X86_LZCNT
@@ -27,27 +32,46 @@
 #define FP ANVIL_VECTOR_LANES_FP
 #define ANY ANVIL_VECTOR_LANES_ANY
 #define V128 ANVIL_MIR_WIDTH(128)
+#define V256 ANVIL_MIR_WIDTH(256)
+
+/* An FP lane row at 128 bits, and its VEX.256 form (AVX). */
+#define FP_ROWS(op, bits, features, cost, mnemonic) \
+    {op, bits, FP, L, features, cost, mnemonic, V128}, {op, bits, FP, L, (features) | AVX, cost, mnemonic, V256}
+/* An integer lane row at 128 bits, and its VEX.256 form (AVX2). */
+#define INT_ROWS(op, bits, shape, features, cost, mnemonic) \
+    {op, bits, INT, shape, features, cost, mnemonic, V128}, {op, bits, INT, shape, (features) | AVX2, cost, mnemonic, V256}
+/* Reductions: at 256 bits the upper half is extracted and folded first. */
+#define FP_REDUCE_ROWS(op, bits, features, cost, mnemonic) \
+    {op, bits, FP, L, features, cost, mnemonic, V128}, {op, bits, FP, L, (features) | AVX, (cost) + 1, mnemonic, V256}
+#define INT_REDUCE_ROWS(op, bits, features, cost, mnemonic) \
+    {op, bits, INT, L, features, cost, mnemonic, V128}, {op, bits, INT, L, (features) | AVX2, (cost) + 1, mnemonic, V256}
 
 const anvil_vector_isa_t x86_sse_isa[] = {
     {ANVIL_OP_LOAD, 0, ANY, L, SSE2, 1, "movups", V128},
+    {ANVIL_OP_LOAD, 0, FP, L, AVX, 1, "movups", V256},
+    {ANVIL_OP_LOAD, 0, INT, L, AVX2, 1, "movups", V256},
     {ANVIL_OP_STORE, 0, ANY, L, SSE2, 1, "movups", V128},
+    {ANVIL_OP_STORE, 0, FP, L, AVX, 1, "movups", V256},
+    {ANVIL_OP_STORE, 0, INT, L, AVX2, 1, "movups", V256},
 
-    {ANVIL_OP_FADD, 32, FP, L, SSE, 1, "addps", V128},
-    {ANVIL_OP_FADD, 64, FP, L, SSE2, 1, "addpd", V128},
-    {ANVIL_OP_FSUB, 32, FP, L, SSE, 1, "subps", V128},
-    {ANVIL_OP_FSUB, 64, FP, L, SSE2, 1, "subpd", V128},
-    {ANVIL_OP_FMUL, 32, FP, L, SSE, 1, "mulps", V128},
-    {ANVIL_OP_FMUL, 64, FP, L, SSE2, 1, "mulpd", V128},
-    {ANVIL_OP_FDIV, 32, FP, L, SSE, 4, "divps", V128},
-    {ANVIL_OP_FDIV, 64, FP, L, SSE2, 4, "divpd", V128},
-    /* dst = a * b + dst (VEX encoded; the printer puts c in dst). */
-    {ANVIL_OP_FMA, 32, FP, L, FMA3, 1, "vfmadd231ps", V128},
-    {ANVIL_OP_FMA, 64, FP, L, FMA3, 1, "vfmadd231pd", V128},
+    FP_ROWS(ANVIL_OP_FADD, 32, SSE, 1, "addps"),
+    FP_ROWS(ANVIL_OP_FADD, 64, SSE2, 1, "addpd"),
+    FP_ROWS(ANVIL_OP_FSUB, 32, SSE, 1, "subps"),
+    FP_ROWS(ANVIL_OP_FSUB, 64, SSE2, 1, "subpd"),
+    FP_ROWS(ANVIL_OP_FMUL, 32, SSE, 1, "mulps"),
+    FP_ROWS(ANVIL_OP_FMUL, 64, SSE2, 1, "mulpd"),
+    FP_ROWS(ANVIL_OP_FDIV, 32, SSE, 4, "divps"),
+    FP_ROWS(ANVIL_OP_FDIV, 64, SSE2, 4, "divpd"),
+    /* a * b + c, VEX encoded only.  The printer spells it (sse_fma: the 213
+     * form when dst shares a multiplicand's register, else the 231 one);
+     * the names here say which instruction the row prices. */
+    {ANVIL_OP_FMA, 32, FP, L, FMA3, 1, "vfmadd231ps", V128 | V256},
+    {ANVIL_OP_FMA, 64, FP, L, FMA3, 1, "vfmadd231pd", V128 | V256},
     {ANVIL_OP_FMA, 32, FP, S, FMA3, 1, "vfmadd231ss", 0},
     {ANVIL_OP_FMA, 64, FP, S, FMA3, 1, "vfmadd231sd", 0},
     /* Square roots cost about a divide. */
-    {ANVIL_OP_FSQRT, 32, FP, L, SSE, 4, "sqrtps", V128},
-    {ANVIL_OP_FSQRT, 64, FP, L, SSE2, 4, "sqrtpd", V128},
+    FP_ROWS(ANVIL_OP_FSQRT, 32, SSE, 4, "sqrtps"),
+    FP_ROWS(ANVIL_OP_FSQRT, 64, SSE2, 4, "sqrtpd"),
     {ANVIL_OP_FSQRT, 32, FP, S, SSE, 4, "sqrtss", 0},
     {ANVIL_OP_FSQRT, 64, FP, S, SSE2, 4, "sqrtsd", 0},
     /* Rotates: by an immediate, or by CL (an emitter temporary). */
@@ -79,7 +103,19 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     {ANVIL_OP_BSWAP, 32, INT, ST, MOVBE, 1, "movbel", 0},
     {ANVIL_OP_BSWAP, 64, INT, ST, MOVBE, 1, "movbeq", 0},
 
-    /* Broadcasts; the printer expands the integer ones from a GPR. */
+    /* Broadcasts; an integer lane moves from its GPR first.  AVX2
+     * broadcasts from a register; AVX shuffles the low half and copies it
+     * into the upper one; SSE shuffles, narrow integer lanes widened to a
+     * dword first.  The printer spells the VEX ones for the lane and vector
+     * width (sse_splat); their names here say what the row prices. */
+    {ANVIL_OP_SPLAT, 32, FP, L, AVX2, 1, "vbroadcastss", V128 | V256},
+    {ANVIL_OP_SPLAT, 64, FP, L, AVX2, 1, "vbroadcastsd", V128 | V256},
+    {ANVIL_OP_SPLAT, 32, FP, L, AVX, 2, "vpermilps", V256},
+    {ANVIL_OP_SPLAT, 64, FP, L, AVX, 2, "vmovddup", V256},
+    {ANVIL_OP_SPLAT, 8, INT, L, AVX2, 2, "vpbroadcastb", V128 | V256},
+    {ANVIL_OP_SPLAT, 16, INT, L, AVX2, 2, "vpbroadcastw", V128 | V256},
+    {ANVIL_OP_SPLAT, 32, INT, L, AVX2, 2, "vpbroadcastd", V128 | V256},
+    {ANVIL_OP_SPLAT, 64, INT, L, AVX2, 2, "vpbroadcastq", V128 | V256},
     {ANVIL_OP_SPLAT, 32, FP, L, SSE, 1, "shufps", V128},
     {ANVIL_OP_SPLAT, 64, FP, L, SSE2, 1, "unpcklpd", V128},
     {ANVIL_OP_SPLAT, 8, INT, L, SSE2, 3, "punpcklbw", V128},
@@ -87,117 +123,134 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     {ANVIL_OP_SPLAT, 32, INT, L, SSE2, 2, "pshufd", V128},
     {ANVIL_OP_SPLAT, 64, INT, L, SSE2, 2, "punpcklqdq", V128},
 
-    {ANVIL_OP_ADD, 8, INT, L, SSE2, 1, "paddb", V128},
-    {ANVIL_OP_ADD, 16, INT, L, SSE2, 1, "paddw", V128},
-    {ANVIL_OP_ADD, 32, INT, L, SSE2, 1, "paddd", V128},
-    {ANVIL_OP_ADD, 64, INT, L, SSE2, 1, "paddq", V128},
-    {ANVIL_OP_SUB, 8, INT, L, SSE2, 1, "psubb", V128},
-    {ANVIL_OP_SUB, 16, INT, L, SSE2, 1, "psubw", V128},
-    {ANVIL_OP_SUB, 32, INT, L, SSE2, 1, "psubd", V128},
-    {ANVIL_OP_SUB, 64, INT, L, SSE2, 1, "psubq", V128},
-    {ANVIL_OP_MUL, 16, INT, L, SSE2, 1, "pmullw", V128},
-    {ANVIL_OP_MUL, 32, INT, L, SSE41, 2, "pmulld", V128},
+    INT_ROWS(ANVIL_OP_ADD, 8, L, SSE2, 1, "paddb"),
+    INT_ROWS(ANVIL_OP_ADD, 16, L, SSE2, 1, "paddw"),
+    INT_ROWS(ANVIL_OP_ADD, 32, L, SSE2, 1, "paddd"),
+    INT_ROWS(ANVIL_OP_ADD, 64, L, SSE2, 1, "paddq"),
+    INT_ROWS(ANVIL_OP_SUB, 8, L, SSE2, 1, "psubb"),
+    INT_ROWS(ANVIL_OP_SUB, 16, L, SSE2, 1, "psubw"),
+    INT_ROWS(ANVIL_OP_SUB, 32, L, SSE2, 1, "psubd"),
+    INT_ROWS(ANVIL_OP_SUB, 64, L, SSE2, 1, "psubq"),
+    INT_ROWS(ANVIL_OP_MUL, 16, L, SSE2, 1, "pmullw"),
+    INT_ROWS(ANVIL_OP_MUL, 32, L, SSE41, 2, "pmulld"),
     /* Saturating byte and word arithmetic. */
-    {ANVIL_OP_ADD_SAT_U, 8, INT, L, SSE2, 1, "paddusb", V128},
-    {ANVIL_OP_ADD_SAT_U, 16, INT, L, SSE2, 1, "paddusw", V128},
-    {ANVIL_OP_ADD_SAT_S, 8, INT, L, SSE2, 1, "paddsb", V128},
-    {ANVIL_OP_ADD_SAT_S, 16, INT, L, SSE2, 1, "paddsw", V128},
-    {ANVIL_OP_SUB_SAT_U, 8, INT, L, SSE2, 1, "psubusb", V128},
-    {ANVIL_OP_SUB_SAT_U, 16, INT, L, SSE2, 1, "psubusw", V128},
-    {ANVIL_OP_SUB_SAT_S, 8, INT, L, SSE2, 1, "psubsb", V128},
-    {ANVIL_OP_SUB_SAT_S, 16, INT, L, SSE2, 1, "psubsw", V128},
-    {ANVIL_OP_AND, 0, INT, L, SSE2, 1, "pand", V128},
-    {ANVIL_OP_OR, 0, INT, L, SSE2, 1, "por", V128},
-    {ANVIL_OP_XOR, 0, INT, L, SSE2, 1, "pxor", V128},
+    INT_ROWS(ANVIL_OP_ADD_SAT_U, 8, L, SSE2, 1, "paddusb"),
+    INT_ROWS(ANVIL_OP_ADD_SAT_U, 16, L, SSE2, 1, "paddusw"),
+    INT_ROWS(ANVIL_OP_ADD_SAT_S, 8, L, SSE2, 1, "paddsb"),
+    INT_ROWS(ANVIL_OP_ADD_SAT_S, 16, L, SSE2, 1, "paddsw"),
+    INT_ROWS(ANVIL_OP_SUB_SAT_U, 8, L, SSE2, 1, "psubusb"),
+    INT_ROWS(ANVIL_OP_SUB_SAT_U, 16, L, SSE2, 1, "psubusw"),
+    INT_ROWS(ANVIL_OP_SUB_SAT_S, 8, L, SSE2, 1, "psubsb"),
+    INT_ROWS(ANVIL_OP_SUB_SAT_S, 16, L, SSE2, 1, "psubsw"),
+    INT_ROWS(ANVIL_OP_AND, 0, L, SSE2, 1, "pand"),
+    INT_ROWS(ANVIL_OP_OR, 0, L, SSE2, 1, "por"),
+    INT_ROWS(ANVIL_OP_XOR, 0, L, SSE2, 1, "pxor"),
+
+    /* AVX2 shifts each lane by its own count (VEX only: the printer adds
+     * the v); a count of the lane width or more is undefined in the IR. */
+    {ANVIL_OP_SHL, 32, INT, L, AVX2, 1, "psllvd", V128 | V256},
+    {ANVIL_OP_SHL, 64, INT, L, AVX2, 1, "psllvq", V128 | V256},
+    {ANVIL_OP_SHR, 32, INT, L, AVX2, 1, "psrlvd", V128 | V256},
+    {ANVIL_OP_SHR, 64, INT, L, AVX2, 1, "psrlvq", V128 | V256},
+    {ANVIL_OP_SAR, 32, INT, L, AVX2, 1, "psravd", V128 | V256},
 
     /* SSE shifts take one count for every lane (no byte shifts, no 64-bit
      * arithmetic shift before AVX-512). */
-    {ANVIL_OP_SHL, 16, INT, U, SSE2, 1, "psllw", V128},
-    {ANVIL_OP_SHL, 32, INT, U, SSE2, 1, "pslld", V128},
-    {ANVIL_OP_SHL, 64, INT, U, SSE2, 1, "psllq", V128},
-    {ANVIL_OP_SHR, 16, INT, U, SSE2, 1, "psrlw", V128},
-    {ANVIL_OP_SHR, 32, INT, U, SSE2, 1, "psrld", V128},
-    {ANVIL_OP_SHR, 64, INT, U, SSE2, 1, "psrlq", V128},
-    {ANVIL_OP_SAR, 16, INT, U, SSE2, 1, "psraw", V128},
-    {ANVIL_OP_SAR, 32, INT, U, SSE2, 1, "psrad", V128},
+    INT_ROWS(ANVIL_OP_SHL, 16, U, SSE2, 1, "psllw"),
+    INT_ROWS(ANVIL_OP_SHL, 32, U, SSE2, 1, "pslld"),
+    INT_ROWS(ANVIL_OP_SHL, 64, U, SSE2, 1, "psllq"),
+    INT_ROWS(ANVIL_OP_SHR, 16, U, SSE2, 1, "psrlw"),
+    INT_ROWS(ANVIL_OP_SHR, 32, U, SSE2, 1, "psrld"),
+    INT_ROWS(ANVIL_OP_SHR, 64, U, SSE2, 1, "psrlq"),
+    INT_ROWS(ANVIL_OP_SAR, 16, U, SSE2, 1, "psraw"),
+    INT_ROWS(ANVIL_OP_SAR, 32, U, SSE2, 1, "psrad"),
 
     /* Lane compares produce all-ones / zero masks.  The printer swaps
      * operands for < and <=, and complements (pxor with all ones) for !=,
      * >= and <=.  Unsigned order compares a lane with the unsigned max/min
      * of both: a <=u b is max(a, b) == b. */
-    {ANVIL_OP_CMP_EQ, 8, INT, L, SSE2, 1, "pcmpeqb", V128},
-    {ANVIL_OP_CMP_EQ, 16, INT, L, SSE2, 1, "pcmpeqw", V128},
-    {ANVIL_OP_CMP_EQ, 32, INT, L, SSE2, 1, "pcmpeqd", V128},
-    {ANVIL_OP_CMP_EQ, 64, INT, L, SSE41, 1, "pcmpeqq", V128},
-    {ANVIL_OP_CMP_NE, 8, INT, L, SSE2, 2, "pcmpeqb", V128},
-    {ANVIL_OP_CMP_NE, 16, INT, L, SSE2, 2, "pcmpeqw", V128},
-    {ANVIL_OP_CMP_NE, 32, INT, L, SSE2, 2, "pcmpeqd", V128},
-    {ANVIL_OP_CMP_NE, 64, INT, L, SSE41, 2, "pcmpeqq", V128},
-    {ANVIL_OP_CMP_GT, 8, INT, L, SSE2, 1, "pcmpgtb", V128},
-    {ANVIL_OP_CMP_GT, 16, INT, L, SSE2, 1, "pcmpgtw", V128},
-    {ANVIL_OP_CMP_GT, 32, INT, L, SSE2, 1, "pcmpgtd", V128},
-    {ANVIL_OP_CMP_GT, 64, INT, L, SSE42, 1, "pcmpgtq", V128},
-    {ANVIL_OP_CMP_LT, 8, INT, L, SSE2, 1, "pcmpgtb", V128},
-    {ANVIL_OP_CMP_LT, 16, INT, L, SSE2, 1, "pcmpgtw", V128},
-    {ANVIL_OP_CMP_LT, 32, INT, L, SSE2, 1, "pcmpgtd", V128},
-    {ANVIL_OP_CMP_LT, 64, INT, L, SSE42, 1, "pcmpgtq", V128},
-    {ANVIL_OP_CMP_GE, 8, INT, L, SSE2, 2, "pcmpgtb", V128},
-    {ANVIL_OP_CMP_GE, 16, INT, L, SSE2, 2, "pcmpgtw", V128},
-    {ANVIL_OP_CMP_GE, 32, INT, L, SSE2, 2, "pcmpgtd", V128},
-    {ANVIL_OP_CMP_GE, 64, INT, L, SSE42, 2, "pcmpgtq", V128},
-    {ANVIL_OP_CMP_LE, 8, INT, L, SSE2, 2, "pcmpgtb", V128},
-    {ANVIL_OP_CMP_LE, 16, INT, L, SSE2, 2, "pcmpgtw", V128},
-    {ANVIL_OP_CMP_LE, 32, INT, L, SSE2, 2, "pcmpgtd", V128},
-    {ANVIL_OP_CMP_LE, 64, INT, L, SSE42, 2, "pcmpgtq", V128},
-    {ANVIL_OP_CMP_ULE, 8, INT, L, SSE2, 2, "pmaxub", V128},
-    {ANVIL_OP_CMP_ULE, 16, INT, L, SSE41, 2, "pmaxuw", V128},
-    {ANVIL_OP_CMP_ULE, 32, INT, L, SSE41, 2, "pmaxud", V128},
-    {ANVIL_OP_CMP_UGE, 8, INT, L, SSE2, 2, "pminub", V128},
-    {ANVIL_OP_CMP_UGE, 16, INT, L, SSE41, 2, "pminuw", V128},
-    {ANVIL_OP_CMP_UGE, 32, INT, L, SSE41, 2, "pminud", V128},
-    {ANVIL_OP_CMP_UGT, 8, INT, L, SSE2, 3, "pmaxub", V128},
-    {ANVIL_OP_CMP_UGT, 16, INT, L, SSE41, 3, "pmaxuw", V128},
-    {ANVIL_OP_CMP_UGT, 32, INT, L, SSE41, 3, "pmaxud", V128},
-    {ANVIL_OP_CMP_ULT, 8, INT, L, SSE2, 3, "pminub", V128},
-    {ANVIL_OP_CMP_ULT, 16, INT, L, SSE41, 3, "pminuw", V128},
-    {ANVIL_OP_CMP_ULT, 32, INT, L, SSE41, 3, "pminud", V128},
-    /* Every predicate: one cmpps/cmppd, or two for one/ueq. */
+    INT_ROWS(ANVIL_OP_CMP_EQ, 8, L, SSE2, 1, "pcmpeqb"),
+    INT_ROWS(ANVIL_OP_CMP_EQ, 16, L, SSE2, 1, "pcmpeqw"),
+    INT_ROWS(ANVIL_OP_CMP_EQ, 32, L, SSE2, 1, "pcmpeqd"),
+    INT_ROWS(ANVIL_OP_CMP_EQ, 64, L, SSE41, 1, "pcmpeqq"),
+    INT_ROWS(ANVIL_OP_CMP_NE, 8, L, SSE2, 2, "pcmpeqb"),
+    INT_ROWS(ANVIL_OP_CMP_NE, 16, L, SSE2, 2, "pcmpeqw"),
+    INT_ROWS(ANVIL_OP_CMP_NE, 32, L, SSE2, 2, "pcmpeqd"),
+    INT_ROWS(ANVIL_OP_CMP_NE, 64, L, SSE41, 2, "pcmpeqq"),
+    INT_ROWS(ANVIL_OP_CMP_GT, 8, L, SSE2, 1, "pcmpgtb"),
+    INT_ROWS(ANVIL_OP_CMP_GT, 16, L, SSE2, 1, "pcmpgtw"),
+    INT_ROWS(ANVIL_OP_CMP_GT, 32, L, SSE2, 1, "pcmpgtd"),
+    INT_ROWS(ANVIL_OP_CMP_GT, 64, L, SSE42, 1, "pcmpgtq"),
+    INT_ROWS(ANVIL_OP_CMP_LT, 8, L, SSE2, 1, "pcmpgtb"),
+    INT_ROWS(ANVIL_OP_CMP_LT, 16, L, SSE2, 1, "pcmpgtw"),
+    INT_ROWS(ANVIL_OP_CMP_LT, 32, L, SSE2, 1, "pcmpgtd"),
+    INT_ROWS(ANVIL_OP_CMP_LT, 64, L, SSE42, 1, "pcmpgtq"),
+    INT_ROWS(ANVIL_OP_CMP_GE, 8, L, SSE2, 2, "pcmpgtb"),
+    INT_ROWS(ANVIL_OP_CMP_GE, 16, L, SSE2, 2, "pcmpgtw"),
+    INT_ROWS(ANVIL_OP_CMP_GE, 32, L, SSE2, 2, "pcmpgtd"),
+    INT_ROWS(ANVIL_OP_CMP_GE, 64, L, SSE42, 2, "pcmpgtq"),
+    INT_ROWS(ANVIL_OP_CMP_LE, 8, L, SSE2, 2, "pcmpgtb"),
+    INT_ROWS(ANVIL_OP_CMP_LE, 16, L, SSE2, 2, "pcmpgtw"),
+    INT_ROWS(ANVIL_OP_CMP_LE, 32, L, SSE2, 2, "pcmpgtd"),
+    INT_ROWS(ANVIL_OP_CMP_LE, 64, L, SSE42, 2, "pcmpgtq"),
+    INT_ROWS(ANVIL_OP_CMP_ULE, 8, L, SSE2, 2, "pmaxub"),
+    INT_ROWS(ANVIL_OP_CMP_ULE, 16, L, SSE41, 2, "pmaxuw"),
+    INT_ROWS(ANVIL_OP_CMP_ULE, 32, L, SSE41, 2, "pmaxud"),
+    INT_ROWS(ANVIL_OP_CMP_UGE, 8, L, SSE2, 2, "pminub"),
+    INT_ROWS(ANVIL_OP_CMP_UGE, 16, L, SSE41, 2, "pminuw"),
+    INT_ROWS(ANVIL_OP_CMP_UGE, 32, L, SSE41, 2, "pminud"),
+    INT_ROWS(ANVIL_OP_CMP_UGT, 8, L, SSE2, 3, "pmaxub"),
+    INT_ROWS(ANVIL_OP_CMP_UGT, 16, L, SSE41, 3, "pmaxuw"),
+    INT_ROWS(ANVIL_OP_CMP_UGT, 32, L, SSE41, 3, "pmaxud"),
+    INT_ROWS(ANVIL_OP_CMP_ULT, 8, L, SSE2, 3, "pminub"),
+    INT_ROWS(ANVIL_OP_CMP_ULT, 16, L, SSE41, 3, "pminuw"),
+    INT_ROWS(ANVIL_OP_CMP_ULT, 32, L, SSE41, 3, "pminud"),
+    /* Every predicate: one cmpps/cmppd, or two for one/ueq; the VEX form
+     * has all 32 predicates.  The result is an integer lane mask, so the
+     * 256-bit form needs AVX2 (integer YMM values). */
+    {ANVIL_OP_FCMP, 32, FP, L, AVX, 1, "cmpps", V128},
+    {ANVIL_OP_FCMP, 64, FP, L, AVX, 1, "cmppd", V128},
+    {ANVIL_OP_FCMP, 32, FP, L, AVX2, 1, "cmpps", V256},
+    {ANVIL_OP_FCMP, 64, FP, L, AVX2, 1, "cmppd", V256},
     {ANVIL_OP_FCMP, 32, FP, L, SSE, 2, "cmpps", V128},
     {ANVIL_OP_FCMP, 64, FP, L, SSE2, 2, "cmppd", V128},
 
-    /* (mask & then) | (~mask & else). */
+    /* One vpblendvb by the mask's bytes (VEX.256 needs AVX2), else
+     * (mask & then) | (~mask & else). */
+    {ANVIL_OP_SELECT, 0, ANY, L, AVX, 2, "vpblendvb", V128},
+    {ANVIL_OP_SELECT, 0, ANY, L, AVX2, 2, "vpblendvb", V256},
     {ANVIL_OP_SELECT, 0, ANY, L, SSE2, 3, "pand", V128},
 
     /* Reductions fold halves (64, 32, 16, 8 bits) with the lane operation
      * named here.  REDUCE_OR's cost is that of a lane mask
      * (pmovmskb), the form every vectorized exit test uses. */
-    {ANVIL_OP_REDUCE_OR, 0, INT, L, SSE2, 2, "por", V128},
-    {ANVIL_OP_REDUCE_ADD, 8, INT, L, SSE2, 6, "paddb", V128},
-    {ANVIL_OP_REDUCE_ADD, 16, INT, L, SSE2, 5, "paddw", V128},
-    {ANVIL_OP_REDUCE_ADD, 32, INT, L, SSE2, 4, "paddd", V128},
-    {ANVIL_OP_REDUCE_ADD, 64, INT, L, SSE2, 3, "paddq", V128},
-    {ANVIL_OP_REDUCE_AND, 8, INT, L, SSE2, 6, "pand", V128},
-    {ANVIL_OP_REDUCE_AND, 16, INT, L, SSE2, 5, "pand", V128},
-    {ANVIL_OP_REDUCE_AND, 32, INT, L, SSE2, 4, "pand", V128},
-    {ANVIL_OP_REDUCE_AND, 64, INT, L, SSE2, 3, "pand", V128},
-    {ANVIL_OP_REDUCE_XOR, 8, INT, L, SSE2, 6, "pxor", V128},
-    {ANVIL_OP_REDUCE_XOR, 16, INT, L, SSE2, 5, "pxor", V128},
-    {ANVIL_OP_REDUCE_XOR, 32, INT, L, SSE2, 4, "pxor", V128},
-    {ANVIL_OP_REDUCE_XOR, 64, INT, L, SSE2, 3, "pxor", V128},
-    {ANVIL_OP_REDUCE_SMAX, 8, INT, L, SSE41, 6, "pmaxsb", V128},
-    {ANVIL_OP_REDUCE_SMAX, 16, INT, L, SSE2, 5, "pmaxsw", V128},
-    {ANVIL_OP_REDUCE_SMAX, 32, INT, L, SSE41, 4, "pmaxsd", V128},
-    {ANVIL_OP_REDUCE_SMIN, 8, INT, L, SSE41, 6, "pminsb", V128},
-    {ANVIL_OP_REDUCE_SMIN, 16, INT, L, SSE2, 5, "pminsw", V128},
-    {ANVIL_OP_REDUCE_SMIN, 32, INT, L, SSE41, 4, "pminsd", V128},
-    {ANVIL_OP_REDUCE_UMAX, 8, INT, L, SSE2, 6, "pmaxub", V128},
-    {ANVIL_OP_REDUCE_UMAX, 16, INT, L, SSE41, 5, "pmaxuw", V128},
-    {ANVIL_OP_REDUCE_UMAX, 32, INT, L, SSE41, 4, "pmaxud", V128},
-    {ANVIL_OP_REDUCE_UMIN, 8, INT, L, SSE2, 6, "pminub", V128},
-    {ANVIL_OP_REDUCE_UMIN, 16, INT, L, SSE41, 5, "pminuw", V128},
-    {ANVIL_OP_REDUCE_UMIN, 32, INT, L, SSE41, 4, "pminud", V128},
-    {ANVIL_OP_REDUCE_FADD, 32, FP, L, SSE, 4, "addps", V128},
-    {ANVIL_OP_REDUCE_FADD, 64, FP, L, SSE2, 3, "addpd", V128},
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_OR, 0, SSE2, 2, "por"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_ADD, 8, SSE2, 6, "paddb"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_ADD, 16, SSE2, 5, "paddw"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_ADD, 32, SSE2, 4, "paddd"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_ADD, 64, SSE2, 3, "paddq"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_AND, 8, SSE2, 6, "pand"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_AND, 16, SSE2, 5, "pand"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_AND, 32, SSE2, 4, "pand"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_AND, 64, SSE2, 3, "pand"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_XOR, 8, SSE2, 6, "pxor"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_XOR, 16, SSE2, 5, "pxor"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_XOR, 32, SSE2, 4, "pxor"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_XOR, 64, SSE2, 3, "pxor"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMAX, 8, SSE41, 6, "pmaxsb"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMAX, 16, SSE2, 5, "pmaxsw"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMAX, 32, SSE41, 4, "pmaxsd"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMIN, 8, SSE41, 6, "pminsb"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMIN, 16, SSE2, 5, "pminsw"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMIN, 32, SSE41, 4, "pminsd"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_UMAX, 8, SSE2, 6, "pmaxub"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_UMAX, 16, SSE41, 5, "pmaxuw"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_UMAX, 32, SSE41, 4, "pmaxud"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_UMIN, 8, SSE2, 6, "pminub"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_UMIN, 16, SSE41, 5, "pminuw"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_UMIN, 32, SSE41, 4, "pminud"),
+    FP_REDUCE_ROWS(ANVIL_OP_REDUCE_FADD, 32, SSE, 4, "addps"),
+    FP_REDUCE_ROWS(ANVIL_OP_REDUCE_FADD, 64, SSE2, 3, "addpd"),
 
     /* Narrow lanes summed into wider accumulator lanes (lane width is the
      * accumulator's).  The printer forms the partial sums in a temporary,
@@ -205,11 +258,23 @@ const anvil_vector_isa_t x86_sse_isa[] = {
      * its low dword), signed words through pmaddwd by ones, unsigned words
      * as the two halves of each dword, signed bytes through pmaddubsw by
      * ones and pmaddwd. */
-    {ANVIL_OP_ACCUM_ZEXT, 32, INT, W4, SSE2, 2, "psadbw", V128},
-    {ANVIL_OP_ACCUM_ZEXT, 64, INT, W8, SSE2, 2, "psadbw", V128},
-    {ANVIL_OP_ACCUM_ZEXT, 32, INT, W2, SSE2, 5, "psrld", V128},
-    {ANVIL_OP_ACCUM_SEXT, 32, INT, W2, SSE2, 3, "pmaddwd", V128},
-    {ANVIL_OP_ACCUM_SEXT, 32, INT, W4, SSSE3, 5, "pmaddubsw", V128},
+    INT_ROWS(ANVIL_OP_ACCUM_ZEXT, 32, W4, SSE2, 2, "psadbw"),
+    INT_ROWS(ANVIL_OP_ACCUM_ZEXT, 64, W8, SSE2, 2, "psadbw"),
+    INT_ROWS(ANVIL_OP_ACCUM_ZEXT, 32, W2, SSE2, 5, "psrld"),
+    INT_ROWS(ANVIL_OP_ACCUM_SEXT, 32, W2, SSE2, 3, "pmaddwd"),
+    INT_ROWS(ANVIL_OP_ACCUM_SEXT, 32, W4, SSSE3, 5, "pmaddubsw"),
 };
 
 const size_t x86_sse_isa_count = sizeof(x86_sse_isa) / sizeof(x86_sse_isa[0]);
+
+bool x86_sse_two_address(const anvil_mir_func_t *mir)
+{
+    return !x86_sse_vex(anvil_mir_func_cpu_features(mir));
+}
+
+void x86_sse_legal_widths(struct anvil_mir_legal_target *target, const anvil_mir_func_t *mir)
+{
+    uint8_t widths = mir ? anvil_vector_isa_load_widths(x86_sse_isa, x86_sse_isa_count, anvil_mir_func_cpu_features(mir)) : 0;
+    target->widths[ANVIL_MIR_REG_FPR] |= widths;
+    target->fp_vector_widths |= widths;
+}

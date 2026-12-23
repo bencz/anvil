@@ -77,8 +77,8 @@ make clean && make
 # x86-64-v3, sapphirerapids, znver4, power9, z15
 ./mcc -O3 -mcpu=haswell -o output.s input.c
 
-# Cap the vectors the vectorizers form, in bits (a power of two, or none for
-# the target's preferred width; anvil_ctx_set_vector_width_limit)
+# The widest vectors the vectorizers form, in bits (a power of two, or none for
+# the target's preferred width, up to what the CPU runs; anvil_ctx_set_vector_width_limit)
 ./mcc -O3 -mprefer-vector-width=128 -o output.s input.c
 
 # Floating-point policies: FP lanes vectorize by default (results unchanged,
