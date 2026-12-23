@@ -2,6 +2,7 @@
 #include "x86_address.h"
 #include "asm/x86_sse_vector.h"
 #include "anvil/anvil_analysis.h"
+#include "asm/x86_gas.h"
 #include "../common/mir_legal.h"
 
 #include <limits.h>
@@ -179,6 +180,9 @@ bool anvil_x86_regalloc_mir(anvil_mir_func_t *mir)
         .incoming_args_reloadable = true,
         /* lea's 32-bit displacement. */
         .frame_reach = INT32_MAX,
+        .keeps_flags = x86_gas_keeps_flags,
+        .unsaved_registers = {[ANVIL_MIR_REG_GPR] = desc->call_gpr_clobbers, [ANVIL_MIR_REG_FPR] = desc->call_fpr_clobbers},
+        .schedule_folds = ANVIL_MIR_GLUE_LOAD_OPERAND,
         .user = desc,
     };
     return anvil_mir_allocate(mir, &allocation);

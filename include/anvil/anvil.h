@@ -569,6 +569,22 @@ const char *anvil_cpu_feature_name(anvil_arch_t arch, anvil_cpu_features_t featu
 
 /* Get features for a specific CPU model */
 anvil_cpu_features_t anvil_cpu_model_features(anvil_cpu_model_t cpu);
+/* The scheduling model of a CPU model (anvil_cpu.h); NULL for the generic
+ * models and the architecture levels, which are never scheduled. */
+const anvil_sched_model_t *anvil_cpu_sched_model(anvil_cpu_model_t cpu);
+
+/* Instruction scheduling of the MachineIR before register allocation
+ * (doc/BACKENDS.md, "Instruction Scheduling"). */
+typedef enum {
+    /* From ANVIL_OPT_STANDARD (-O2), for a CPU model that issues in order. */
+    ANVIL_SCHEDULE_DEFAULT = 0,
+    /* Never: every block keeps the order the lowering gave it. */
+    ANVIL_SCHEDULE_OFF,
+    /* For every CPU model with a scheduling model, at every level. */
+    ANVIL_SCHEDULE_ALWAYS
+} anvil_schedule_mode_t;
+anvil_error_t anvil_ctx_set_scheduling(anvil_ctx_t *ctx, anvil_schedule_mode_t mode);
+anvil_schedule_mode_t anvil_ctx_get_scheduling(anvil_ctx_t *ctx);
 
 /* ============================================================================
  * Module API

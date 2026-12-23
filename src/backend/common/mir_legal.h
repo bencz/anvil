@@ -103,12 +103,23 @@ typedef struct {
     bool symbol_addresses_expensive;
     /* anvil_mir_func_set_frame_reach */
     int64_t frame_reach;
+    /* For scheduling (anvil_mir_schedule): which instructions keep the
+     * condition flags (NULL: none but the branches), and the printer's
+     * folds beyond the shared ones (ANVIL_MIR_GLUE_*). */
+    anvil_mir_keeps_flags_fn keeps_flags;
+    /* Per class, the registers the function writes without saving them
+     * (those its convention lets a call change; every one where the
+     * prologue saves them all anyway): scheduling raises pressure up to
+     * how many of them the pool has. */
+    uint64_t unsaved_registers[ANVIL_MIR_REG_CLASS_COUNT];
+    unsigned schedule_folds;
     const void *user;
 } anvil_mir_allocation_t;
 
 /* The pipeline every target allocates by: verified, the clobbers annotated,
  * optimized (anvil_mir_optimize_before_allocation), blocks ordered, copies
- * coalesced, early returns split, the printer's temporaries annotated,
+ * coalesced, early returns split, scheduled by the function's model
+ * (anvil_mir_schedule, nothing without one), the printer's temporaries annotated,
  * verified, registerless operands marked, materialized constants hoisted
  * and merged within their blocks, allocated and verified again. */
 bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target);

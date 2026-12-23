@@ -364,6 +364,55 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_X86_CMPCCXADD     (1ULL << 47)  /* CMPccXADD (64-bit mode only) */
 /* Room for 16 more x86 features (bits 48-63) */
 
+/* How a CPU model runs instructions, for instruction scheduling: each
+ * instruction class has a latency (cycles from its issue until an
+ * instruction reading its result may issue) and an occupancy (cycles its
+ * unit accepts nothing else: 1 for a pipelined unit, more for a divider
+ * that is not), on the unit its class names (anvil_sched_class_unit).  A
+ * model gives the issue width, how many units of each kind the core has,
+ * and whether it issues in program order.  Numbers are coarse (within a
+ * cycle or two of the vendors' optimization manuals and LLVM's scheduling
+ * models); a CPU model without one (the generic models and the
+ * architecture levels) is never scheduled. */
+
+typedef enum {
+    ANVIL_SCHED_UNIT_INTEGER,    /* integer arithmetic, logic, shifts, multiplies, divides */
+    ANVIL_SCHED_UNIT_MEMORY,     /* loads and stores */
+    ANVIL_SCHED_UNIT_FP_VECTOR,  /* floating point and vectors */
+    ANVIL_SCHED_UNIT_BRANCH,     /* branches */
+    ANVIL_SCHED_UNIT_COUNT
+} anvil_sched_unit_t;
+
+typedef enum {
+    ANVIL_SCHED_ALU,      /* integer add, logic, shifts, moves, compares, extensions, selects, addresses */
+    ANVIL_SCHED_MUL,      /* integer multiply */
+    ANVIL_SCHED_DIV,      /* integer divide and remainder */
+    ANVIL_SCHED_LOAD,     /* load (latency to an integer reader) */
+    ANVIL_SCHED_STORE,
+    ANVIL_SCHED_FP_ADD,   /* FP add, subtract, compare, conversions, absolute value */
+    ANVIL_SCHED_FP_MUL,   /* FP multiply and fused multiply-add */
+    ANVIL_SCHED_FP_DIV,   /* FP divide and square root */
+    ANVIL_SCHED_VECTOR,   /* integer lanes, shuffles, splats, reductions */
+    ANVIL_SCHED_BRANCH,
+    ANVIL_SCHED_CLASS_COUNT
+} anvil_sched_class_t;
+
+typedef struct {
+    uint8_t latency;
+    uint8_t occupancy;
+} anvil_sched_timing_t;
+
+typedef struct {
+    const char *name;
+    uint8_t issue_width;     /* instructions issued per cycle */
+    bool in_order;           /* issues in program order: a stall waits for its operands */
+    uint8_t units[ANVIL_SCHED_UNIT_COUNT];
+    anvil_sched_timing_t timing[ANVIL_SCHED_CLASS_COUNT];
+} anvil_sched_model_t;
+
+/* The unit an instruction class runs on. */
+anvil_sched_unit_t anvil_sched_class_unit(anvil_sched_class_t sched_class);
+
 /* ============================================================================
  * Feature Helper Macros
  * ============================================================================ */

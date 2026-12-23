@@ -125,7 +125,7 @@ bool anvil_mir_rotate_mask_pair(const anvil_mir_func_t *mir, const anvil_mir_ise
     anvil_mir_vreg_t operand;
     if (!anvil_mir_get_instr_info(mir, index, &info) || !instr_operand(mir, facts, index, &info, &first_imm, source, &first_bits))
         return false;
-    size_t at = anvil_mir_isel_fold_reader(mir, facts, index, 8, false);
+    size_t at = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
     if (at == SIZE_MAX || !anvil_mir_get_instr_info(mir, at, &next))
         return false;
     *between = SIZE_MAX;
@@ -135,7 +135,7 @@ bool anvil_mir_rotate_mask_pair(const anvil_mir_func_t *mir, const anvil_mir_ise
          * still holding it there. */
         size_t extension = at;
         read = next.def;
-        at = anvil_mir_isel_only_reader(mir, facts, extension, 8);
+        at = anvil_mir_isel_only_reader(mir, facts, extension, ANVIL_MIR_ISEL_FOLD_WINDOW);
         if (at == SIZE_MAX || !anvil_mir_isel_keeps(mir, facts, extension, at, *source) || !anvil_mir_get_instr_info(mir, at, &next))
             return false;
         *between = extension;

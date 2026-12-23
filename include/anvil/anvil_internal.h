@@ -687,6 +687,7 @@ struct anvil_ctx {
     
     anvil_backend_t *backend;
     size_t vector_width_limit;  /* anvil_ctx_set_vector_width_limit */
+    anvil_schedule_mode_t schedule_mode;  /* anvil_ctx_set_scheduling */
     FILE *mir_dump;  /* anvil_ctx_set_mir_dump */
     
     /* Current insertion cursor. New instructions are inserted after it. */
@@ -1049,7 +1050,8 @@ char *anvil_ctx_strdup(anvil_ctx_t *ctx, const char *str);
 void anvil_test_fail_alloc_after(anvil_ctx_t *ctx, size_t successes);
 void anvil_test_disable_alloc_fail(anvil_ctx_t *ctx);
 /* The same for a MachineIR function's passes (those allocating through
- * anvil_mir_calloc: the flag-reader gathering). */
+ * anvil_mir_calloc and anvil_mir_realloc: the flag-reader gathering and
+ * the scheduler). */
 struct anvil_mir_func;
 void anvil_mir_test_fail_alloc_after(struct anvil_mir_func *func, size_t successes);
 
@@ -1118,6 +1120,10 @@ unsigned anvil_division_cost_multiplying_back(anvil_op_t operation, unsigned quo
 bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx);
 /* anvil_backend_ops_t.compare_immediate for the context's CPU. */
 bool anvil_ctx_compare_immediate(anvil_ctx_t *ctx, int64_t value, unsigned bits, bool is_unsigned);
+/* The scheduling model code generation schedules the context's functions
+ * by (anvil_ctx_set_scheduling, the optimization level and the CPU model's
+ * anvil_cpu_sched_model), NULL for none. */
+const anvil_sched_model_t *anvil_ctx_schedule_model(anvil_ctx_t *ctx);
 /* anvil_backend_ops_t.register_count for the context's CPU (0 without a
  * target). */
 unsigned anvil_ctx_register_count(anvil_ctx_t *ctx, anvil_register_file_t file);

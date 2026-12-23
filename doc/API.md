@@ -478,6 +478,24 @@ types a front end builds itself are not limited.
 **Returns:** `ANVIL_OK`, or `ANVIL_ERR_INVALID_ARG` for another value (the
 limit then stays as it was) or a `NULL` context.
 
+### anvil_ctx_set_scheduling
+
+```c
+anvil_error_t anvil_ctx_set_scheduling(anvil_ctx_t *ctx, anvil_schedule_mode_t mode);
+anvil_schedule_mode_t anvil_ctx_get_scheduling(anvil_ctx_t *ctx);
+```
+
+Whether code generation reorders each block's instructions by the CPU
+model's scheduling model (`anvil_cpu_sched_model`, doc/BACKENDS.md "Scheduling
+models"). `ANVIL_SCHEDULE_DEFAULT`: for a model that issues in order, from
+`ANVIL_OPT_STANDARD` on; `ANVIL_SCHEDULE_ALWAYS`: for every model that has a
+scheduling model, at every level (MCC `-fschedule-insns`);
+`ANVIL_SCHEDULE_OFF`: never (`-fno-schedule-insns`). The generic models and
+the architecture levels have no scheduling model.
+
+**Returns:** `ANVIL_OK`, or `ANVIL_ERR_INVALID_ARG` for another mode (the
+mode then stays as it was) or a `NULL` context.
+
 ### anvil_vector_preferred_bytes
 
 ```c
@@ -577,6 +595,18 @@ Gets the features for a specific CPU model (without context overrides).
 - `cpu`: CPU model enum value
 
 **Returns:** Bitfield of CPU features.
+
+### anvil_cpu_sched_model
+
+```c
+const anvil_sched_model_t *anvil_cpu_sched_model(anvil_cpu_model_t cpu);
+anvil_sched_unit_t anvil_sched_class_unit(anvil_sched_class_t sched_class);
+```
+
+The scheduling model of a CPU model (issue width, in-order issue, units per
+kind, a latency and a busy time per instruction class), NULL for the generic
+models, the architecture levels and an unknown model; and the unit kind an
+instruction class runs on.
 
 ### Supported CPU Models
 

@@ -1616,7 +1616,7 @@ static void ppc_emit_carry_step(ppc_mir_emit_t *emit, const anvil_mir_instr_info
 /* anvil_mir_keeps_flags_fn: what prints without a record form or a compare
  * (the explicit-flags rule), but AND (andi. records CR0) and the integer
  * divisions and remainders. */
-static bool ppc_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+bool ppc_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     (void)user;
     (void)index;
@@ -3017,7 +3017,7 @@ static void ppc_emit_gpr_extend(ppc_mir_emit_t *emit, size_t instr_index, const 
     anvil_mir_instr_info_t shift;
     if (sign_extend && src_size == 4 && dst_size == 8 && (emit->features & ANVIL_FEATURE_PPC_ISA300) && emit->extswsli_target == SIZE_MAX &&
         ppc_counter_free(emit, instr_index))
-        reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, 8, false);
+        reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
     if (reader != SIZE_MAX && anvil_mir_get_instr_info(emit->mir, reader, &shift) && anvil_mir_get_instr_use(emit->mir, reader, 0) == info->def &&
         ppc_left_shift_count(emit, reader, &shift) >= 0 && ppc_counter_free(emit, reader) && reader != emit->rotate_target &&
         reader != emit->madd_target) {

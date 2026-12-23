@@ -1036,9 +1036,6 @@ size_t anvil_mir_isel_flag_extensions(const anvil_mir_func_t *mir, size_t index,
     return count;
 }
 
-/* Instructions an AND may stand before the compare it is tested by. */
-enum { AND_TEST_WINDOW = 8 };
-
 size_t anvil_mir_isel_and_test(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_keeps_flags_fn keeps,
                                void *ctx, int64_t *mask)
 {
@@ -1048,7 +1045,7 @@ size_t anvil_mir_isel_and_test(const anvil_mir_func_t *mir, const anvil_mir_isel
         !anvil_mir_isel_constant(facts, anvil_mir_get_instr_use(mir, index, 1), mask))
         return SIZE_MAX;
     const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info.def);
-    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, AND_TEST_WINDOW, false);
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
     if (!def || def->reg_class != ANVIL_MIR_REG_GPR || reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, reader, &test) ||
         (test.op != ANVIL_MIR_OP_CMP_EQ && test.op != ANVIL_MIR_OP_CMP_NE) || test.num_uses != 2 || anvil_mir_get_instr_use(mir, reader, 0) != info.def ||
         !anvil_mir_isel_constant(facts, anvil_mir_get_instr_use(mir, reader, 1), &zero) || zero != 0 ||
@@ -1133,7 +1130,7 @@ size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_
     const anvil_mir_vreg_info_t *loaded = anvil_mir_get_vreg_info(mir, load.def);
     if (!loaded || (loaded->reg_class != ANVIL_MIR_REG_GPR && loaded->reg_class != ANVIL_MIR_REG_FPR))
         return SIZE_MAX;
-    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW, true);
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_FOLD_WINDOW, true);
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, reader, &next) || next.num_uses != 2 || next.def == ANVIL_MIR_NO_VREG)
         return SIZE_MAX;
     bool fpr = loaded->reg_class == ANVIL_MIR_REG_FPR;
@@ -1172,7 +1169,7 @@ bool anvil_mir_isel_reads_folded_load(const anvil_mir_func_t *mir, const anvil_m
         anvil_mir_vreg_t operand = anvil_mir_get_instr_use(mir, index, u), other;
         if (!reads_from_storage(anvil_mir_isel_def_op(facts, operand)))
             continue;
-        for (size_t back = 1; back <= ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW && back <= index; back++) {
+        for (size_t back = 1; back <= ANVIL_MIR_ISEL_FOLD_WINDOW && back <= index; back++) {
             if (!anvil_mir_get_instr_info(mir, index - back, &def) || def.def != operand)
                 continue;
             if (anvil_mir_isel_load_operand(mir, facts, index - back, &other) == index)
@@ -1224,7 +1221,7 @@ size_t anvil_mir_isel_storage_compare_reader(const anvil_mir_func_t *mir, const 
                                              size_t *extension, anvil_mir_vreg_t *other)
 {
     anvil_mir_instr_info_t load, next;
-    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW, true), compare = reader;
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_FOLD_WINDOW, true), compare = reader;
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, index, &load) || !reads_from_storage(load.op) ||
         load.memory_access.is_volatile || load.byte_reversed || !anvil_mir_get_instr_info(mir, reader, &next))
         return SIZE_MAX;
@@ -1233,7 +1230,7 @@ size_t anvil_mir_isel_storage_compare_reader(const anvil_mir_func_t *mir, const 
     *extension = SIZE_MAX;
     if (next.op == ANVIL_MIR_OP_SEXT || next.op == ANVIL_MIR_OP_ZEXT) {
         compared = anvil_mir_get_vreg_info(mir, next.def);
-        compare = compared && loaded && compared->size_bits > loaded->size_bits ? anvil_mir_isel_fold_reader(mir, facts, reader, ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW, true) : SIZE_MAX;
+        compare = compared && loaded && compared->size_bits > loaded->size_bits ? anvil_mir_isel_fold_reader(mir, facts, reader, ANVIL_MIR_ISEL_FOLD_WINDOW, true) : SIZE_MAX;
         if (compare == SIZE_MAX)
             return SIZE_MAX;
         for (size_t use = 0; use < load.num_uses; use++) {
@@ -1284,7 +1281,7 @@ size_t anvil_mir_isel_multiply_add(const anvil_mir_func_t *mir, const anvil_mir_
     for (size_t u = 0; u < 2; u++)
         if (anvil_mir_isel_in_place(facts, anvil_mir_get_instr_use(mir, index, u)))
             return SIZE_MAX;
-    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, 8, false);
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
     if (!product || product->reg_class != ANVIL_MIR_REG_GPR || reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, reader, &next) ||
         (next.op != ANVIL_MIR_OP_ADD && next.op != ANVIL_MIR_OP_SUB) || next.num_uses != 2 || next.has_imm || next.def == ANVIL_MIR_NO_VREG)
         return SIZE_MAX;
@@ -1941,4 +1938,169 @@ bool anvil_mir_isel_writes_zero_extended(anvil_mir_opcode_t op)
     default:
         return false;
     }
+}
+
+static void glue_span(bool *glued, size_t first, size_t last)
+{
+    for (size_t at = first; at < last; at++)
+        glued[at] = true;
+}
+
+/* The next instruction of `index`'s block within the fold window that
+ * reads `vreg`, or with `writes` writes it too (SIZE_MAX: none). */
+static size_t next_touch(const anvil_mir_func_t *mir, size_t index, anvil_mir_vreg_t vreg, bool writes)
+{
+    anvil_mir_instr_info_t info, next;
+    if (vreg == ANVIL_MIR_NO_VREG || !anvil_mir_get_instr_info(mir, index, &info))
+        return SIZE_MAX;
+    size_t count = anvil_mir_num_instrs(mir);
+    for (size_t at = index + 1; at < count && at <= index + ANVIL_MIR_ISEL_FOLD_WINDOW; at++) {
+        if (!anvil_mir_get_instr_info(mir, at, &next) || next.block != info.block)
+            return SIZE_MAX;
+        for (size_t u = 0; u < next.num_uses; u++) {
+            if (anvil_mir_get_instr_use(mir, at, u) == vreg)
+                return at;
+        }
+        if (writes && next.def == vreg)
+            return at;
+    }
+    return SIZE_MAX;
+}
+
+static bool is_access(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_LOAD || op == ANVIL_MIR_OP_STORE;
+}
+
+static bool is_shift(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_SHL || op == ANVIL_MIR_OP_SHR || op == ANVIL_MIR_OP_SAR;
+}
+
+static bool is_extension(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_ZEXT || op == ANVIL_MIR_OP_SEXT;
+}
+
+static bool is_add_or_logic(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_ADD || op == ANVIL_MIR_OP_SUB || op == ANVIL_MIR_OP_AND || op == ANVIL_MIR_OP_OR || op == ANVIL_MIR_OP_XOR;
+}
+
+/* Whether the value `producer` defines, read by `reader` alone, folds
+ * into it by one of `folds`, or by the mask test every printer makes;
+ * beyond a load, only general registers fold. */
+static bool value_folds(unsigned folds, anvil_mir_opcode_t producer, anvil_mir_opcode_t reader, bool gpr)
+{
+    if (producer == ANVIL_MIR_OP_LOAD)
+        return (folds & ANVIL_MIR_GLUE_LOAD_OPERAND) || ((folds & ANVIL_MIR_GLUE_EXTENDING_LOAD) && gpr && is_extension(reader));
+    if (!gpr)
+        return false;
+    if (producer == ANVIL_MIR_OP_AND && anvil_mir_op_is_any_compare(reader))
+        return true;
+    if ((folds & ANVIL_MIR_GLUE_SHIFTED_OPERAND) && (is_shift(producer) || is_extension(producer) || producer == ANVIL_MIR_OP_MUL) &&
+        is_add_or_logic(reader))
+        return true;
+    if ((folds & ANVIL_MIR_GLUE_MULTIPLY_ADD) && producer == ANVIL_MIR_OP_MUL && (reader == ANVIL_MIR_OP_ADD || reader == ANVIL_MIR_OP_SUB))
+        return true;
+    /* A multiply may be by a power of two: a shift. */
+    bool rotates = is_shift(producer) || is_extension(producer) || producer == ANVIL_MIR_OP_AND || producer == ANVIL_MIR_OP_OR || producer == ANVIL_MIR_OP_MUL;
+    if ((folds & ANVIL_MIR_GLUE_ROTATE_MASK) && rotates &&
+        (is_shift(reader) || is_extension(reader) || reader == ANVIL_MIR_OP_AND || reader == ANVIL_MIR_OP_OR || reader == ANVIL_MIR_OP_MUL))
+        return true;
+    return (folds & ANVIL_MIR_GLUE_SELECT_ARM) && reader == ANVIL_MIR_OP_SELECT;
+}
+
+/* Whether two addresses are one value: one vreg or constant, or one
+ * symbol's or frame slot's address (each use may have its own copy until
+ * the block's constants merge). */
+static bool same_address(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t a, anvil_mir_vreg_t b)
+{
+    const char *symbol, *other;
+    int64_t offset, other_offset;
+    int slot, other_slot;
+    if (same_operand(facts, a, b))
+        return true;
+    if (anvil_mir_isel_symbol(facts, a, &symbol, &offset) && anvil_mir_isel_symbol(facts, b, &other, &other_offset))
+        return offset == other_offset && strcmp(symbol, other) == 0;
+    return anvil_mir_isel_frame_address(facts, a, &slot, &offset) && anvil_mir_isel_frame_address(facts, b, &other_slot, &other_offset) &&
+           slot == other_slot && offset == other_offset;
+}
+
+bool anvil_mir_isel_schedule_glue(const anvil_mir_func_t *mir, unsigned folds, bool *glued)
+{
+    size_t count = anvil_mir_num_instrs(mir);
+    memset(glued, 0, count * sizeof(*glued));
+    anvil_mir_isel_facts_t facts;
+    if (!anvil_mir_isel_facts_build(&facts, mir, NULL, NULL, NULL, NULL))
+        return false;
+    for (size_t index = 0; index < count; index++) {
+        anvil_mir_instr_info_t info, next;
+        if (!anvil_mir_get_instr_info(mir, index, &info))
+            continue;
+        anvil_mir_isel_carry_t carry;
+        if (anvil_mir_isel_carry_chain(mir, &facts, index, &carry)) {
+            size_t first = carry.compare < index ? carry.compare : index, last = carry.chained != SIZE_MAX ? carry.chained : carry.step;
+            glue_span(glued, first, last > index ? last : index);
+        }
+        if (anvil_mir_op_is_any_compare(info.op)) {
+            for (int subtract = 0; subtract < 2; subtract++) {
+                if (anvil_mir_isel_carry_step(mir, &facts, index, subtract, &carry))
+                    glue_span(glued, index, carry.chained != SIZE_MAX ? carry.chained : carry.step);
+            }
+            size_t extension, add, negate;
+            anvil_mir_vreg_t other;
+            if (anvil_mir_isel_condition_add(mir, &facts, index, &extension, &add, &other))
+                glue_span(glued, index, add);
+            if (anvil_mir_isel_condition_mask(mir, &facts, index, &extension, &negate))
+                glue_span(glued, index, negate);
+        }
+        /* A value and a compare of it after nothing but moves and
+         * constants, which may keep the flags the value's operation set. */
+        size_t compare = index + 1;
+        while (info.def != ANVIL_MIR_NO_VREG && compare <= index + ANVIL_MIR_ISEL_FOLD_WINDOW && anvil_mir_get_instr_info(mir, compare, &next) &&
+               next.block == info.block && (anvil_mir_isel_moves_data(next.op) || anvil_mir_instr_recomputable(mir, compare)) && next.def != info.def)
+            compare++;
+        if (info.def != ANVIL_MIR_NO_VREG && anvil_mir_get_instr_info(mir, compare, &next) && next.block == info.block && anvil_mir_op_is_any_compare(next.op)) {
+            for (size_t u = 0; u < next.num_uses; u++) {
+                if (anvil_mir_get_instr_use(mir, compare, u) == info.def)
+                    glue_span(glued, index, compare);
+            }
+        }
+        size_t reader = anvil_mir_isel_only_reader(mir, &facts, index, ANVIL_MIR_ISEL_FOLD_WINDOW);
+        const anvil_mir_vreg_info_t *def = info.def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info.def);
+        bool gpr = def && def->reg_class == ANVIL_MIR_REG_GPR;
+        /* A value only a copy reads stays with it: the allocator joins
+         * the two in one register. */
+        if (reader != SIZE_MAX && anvil_mir_get_instr_info(mir, reader, &next) &&
+            (anvil_mir_op_is_any_compare(info.op) || next.op == ANVIL_MIR_OP_COPY ||
+             (!info.memory_access.is_volatile && value_folds(folds, info.op, next.op, gpr))))
+            glue_span(glued, index, reader);
+        /* An add in place (coalescing has run) and the access through it
+         * next: a pre-indexed or update form. */
+        if ((folds & ANVIL_MIR_GLUE_WRITEBACK) && info.op == ANVIL_MIR_OP_ADD && gpr && anvil_mir_get_instr_use(mir, index, 0) == info.def) {
+            size_t access = next_touch(mir, index, info.def, false);
+            if (access != SIZE_MAX && anvil_mir_get_instr_info(mir, access, &next) && is_access(next.op))
+                glue_span(glued, index, access);
+        }
+        if (!is_access(info.op))
+            continue;
+        /* The access and the add in place of its base next: post-indexed. */
+        anvil_mir_vreg_t base = anvil_mir_get_instr_use(mir, index, anvil_mir_op_address_operand(info.op));
+        size_t touch = (folds & ANVIL_MIR_GLUE_WRITEBACK) ? next_touch(mir, index, base, true) : SIZE_MAX;
+        if (touch != SIZE_MAX && anvil_mir_get_instr_info(mir, touch, &next) && next.op == ANVIL_MIR_OP_ADD && next.def == base &&
+            anvil_mir_get_instr_use(mir, touch, 0) == base)
+            glue_span(glued, index, touch);
+        /* The next access past constants (which may print nothing), of
+         * the same kind through the same base: a pair. */
+        size_t partner = index + 1;
+        while (partner < count && partner <= index + ANVIL_MIR_ISEL_FOLD_WINDOW && anvil_mir_get_instr_info(mir, partner, &next) &&
+               next.block == info.block && anvil_mir_instr_recomputable(mir, partner))
+            partner++;
+        if ((folds & ANVIL_MIR_GLUE_PAIRS) && anvil_mir_get_instr_info(mir, partner, &next) && next.block == info.block && next.op == info.op &&
+            same_address(&facts, anvil_mir_get_instr_use(mir, partner, anvil_mir_op_address_operand(next.op)), base))
+            glue_span(glued, index, partner);
+    }
+    anvil_mir_isel_facts_destroy(&facts);
+    return true;
 }

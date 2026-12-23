@@ -880,7 +880,7 @@ static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir
  * printed with no mask or shift (systemz_extend_form: a copy, LGFR or
  * LLGFR) leave the condition code (most arithmetic sets it).  `user`: the
  * printer, NULL before allocation (no spill exists then). */
-static bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     systemz_emit_t *emit = user;
     const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
@@ -1740,7 +1740,7 @@ static bool systemz_fold_widening(systemz_emit_t *emit, anvil_mir_instr_info_t i
     if (!emit->desc->has_64bit_gprs || instr.op != ANVIL_MIR_OP_ZEXT || emit->widen_target != SIZE_MAX || !from || !to ||
         from->reg_class != ANVIL_MIR_REG_GPR || from->size_bits != 32 || to->size_bits != 64)
         return false;
-    size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, 8, false);
+    size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
     anvil_mir_instr_info_t next;
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, reader, &next) || (next.op != ANVIL_MIR_OP_ADD && next.op != ANVIL_MIR_OP_SUB) ||
         next.num_uses != 2 || reader == emit->rotate_target || reader == emit->load_target ||
@@ -1906,7 +1906,7 @@ static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
         return false;
     bool load_is_lhs = false;
     anvil_mir_isel_carry_t step;
-    size_t reader = gpr && !instr.memory_access.is_volatile ? anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW, true) : SIZE_MAX;
+    size_t reader = gpr && !instr.memory_access.is_volatile ? anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, ANVIL_MIR_ISEL_FOLD_WINDOW, true) : SIZE_MAX;
     if (reader == SIZE_MAX || !anvil_mir_isel_compare_reads(emit->mir, reader, instr.def, info->size_bits, &load_is_lhs, &other) ||
         anvil_mir_isel_carry_step(emit->mir, &emit->isel, reader, false, &step) || anvil_mir_isel_carry_step(emit->mir, &emit->isel, reader, true, &step))
         reader = anvil_mir_isel_load_operand(emit->mir, &emit->isel, index, &other);

@@ -798,6 +798,10 @@ bool anvil_arm64_regalloc_mir(anvil_mir_func_t *mir)
         .symbol_addresses_expensive = true,
         /* add or sub of an unshifted field (arm64_emit_add_offset). */
         .frame_reach = ARM64_ARITH_IMM_MAX,
+        .keeps_flags = mir_keeps_flags,
+        .unsaved_registers = {[ANVIL_MIR_REG_GPR] = registers->call_gpr_clobbers, [ANVIL_MIR_REG_FPR] = registers->call_fpr_clobbers},
+        .schedule_folds = ANVIL_MIR_GLUE_EXTENDING_LOAD | ANVIL_MIR_GLUE_SHIFTED_OPERAND | ANVIL_MIR_GLUE_MULTIPLY_ADD | ANVIL_MIR_GLUE_ROTATE_MASK |
+                          ANVIL_MIR_GLUE_SELECT_ARM | ANVIL_MIR_GLUE_PAIRS | ANVIL_MIR_GLUE_WRITEBACK,
         .user = registers,
     };
     return anvil_mir_allocate(mir, &allocation);
@@ -1981,7 +1985,7 @@ static bool mir_fold_shift(arm64_mir_emit_t *emit, size_t instr_index, const anv
         return false;
     if (!kind || emit->shift_target != SIZE_MAX || !def_info || mir_gpr_width(emit->mir, info->def) != width)
         return false;
-    size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, 8, false);
+    size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
     anvil_mir_instr_info_t next;
     if (reader == SIZE_MAX || mir_claimed(emit, reader) || !anvil_mir_get_instr_info(emit->mir, reader, &next) || next.num_uses != 2 ||
         next.def == ANVIL_MIR_NO_VREG)
@@ -2061,7 +2065,7 @@ static bool mir_fold_field(arm64_mir_emit_t *emit, size_t instr_index, const anv
         bits = mir_gpr_width(emit->mir, info->def);
         anvil_mir_instr_info_t next;
         int64_t right;
-        reader = info->op == ANVIL_MIR_OP_SHL ? anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, 8, false) : SIZE_MAX;
+        reader = info->op == ANVIL_MIR_OP_SHL ? anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, ANVIL_MIR_ISEL_FOLD_WINDOW, false) : SIZE_MAX;
         if (reader == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, reader, &next) || next.op != ANVIL_MIR_OP_SAR ||
             anvil_mir_get_instr_use(emit->mir, reader, 0) != info->def || !mir_rhs_immediate(emit, reader, &next, &right) ||
             mir_gpr_width(emit->mir, next.def) != bits)
@@ -2123,9 +2127,6 @@ static bool mir_and_test(arm64_mir_emit_t *emit, size_t instr_index, anvil_mir_v
     return true;
 }
 
-/* Instructions an arm may stand before the SELECT that reads it. */
-enum { MIR_SELECT_ARM_WINDOW = 8 };
-
 /* An arm operation's conditional select, and the instruction computing it
  * alone (then `operand`). */
 static const struct {
@@ -2146,7 +2147,7 @@ static bool mir_select_arm(arm64_mir_emit_t *emit, size_t instr_index, const anv
     unsigned arm;
     if (!def || def->reg_class != ANVIL_MIR_REG_GPR || emit->arm_at != SIZE_MAX)
         return false;
-    size_t reader = anvil_mir_isel_select_arm(emit->mir, &emit->isel, instr_index, MIR_SELECT_ARM_WINDOW, &arm);
+    size_t reader = anvil_mir_isel_select_arm(emit->mir, &emit->isel, instr_index, ANVIL_MIR_ISEL_FOLD_WINDOW, &arm);
     if (reader == SIZE_MAX || mir_claimed(emit, reader))
         return false;
     emit->arm_at = reader;
@@ -3343,7 +3344,7 @@ static bool mir_fold_extension(arm64_mir_emit_t *emit, size_t instr_index, const
     static const char *const kinds[2][3] = {{"uxtb", "uxth", "uxtw"}, {"sxtb", "sxth", "sxtw"}};
     if (emit->shift_target != SIZE_MAX || src_size >= dst_size || (src_size != 1 && src_size != 2 && src_size != 4))
         return false;
-    size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, 8, false);
+    size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
     anvil_mir_instr_info_t next;
     if (reader == SIZE_MAX || mir_claimed(emit, reader) || !anvil_mir_get_instr_info(emit->mir, reader, &next) ||
         (next.op != ANVIL_MIR_OP_ADD && next.op != ANVIL_MIR_OP_SUB) || next.num_uses != 2 ||
@@ -3375,7 +3376,7 @@ static bool mir_fold_sign_extension_shift(arm64_mir_emit_t *emit, size_t instr_i
 {
     if (emit->field_target != SIZE_MAX || !emit->skip || (src_size != 1 && src_size != 2 && src_size != 4))
         return false;
-    size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, 8, false);
+    size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
     anvil_mir_instr_info_t next;
     int64_t amount;
     if (reader == SIZE_MAX || mir_claimed(emit, reader) || !anvil_mir_get_instr_info(emit->mir, reader, &next) || next.op != ANVIL_MIR_OP_SHL ||

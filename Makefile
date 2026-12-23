@@ -177,7 +177,8 @@ MACHINE_SRCS = \
 	$(SRC_DIR)/machine/verify_alloc.c \
 	$(SRC_DIR)/machine/machine_ir.c \
 	$(SRC_DIR)/machine/mir_dump.c \
-	$(SRC_DIR)/machine/regalloc.c
+	$(SRC_DIR)/machine/regalloc.c \
+	$(SRC_DIR)/machine/schedule.c
 
 PLATFORM_SRCS = \
 	$(SRC_DIR)/platform/$(HOST_PLATFORM)/registry.c \
@@ -252,6 +253,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/length_changing_prefix_regression \
 	$(BUILD_DIR)/tests/branch_reach_regression \
 	$(BUILD_DIR)/tests/condition_flags_regression \
+	$(BUILD_DIR)/tests/schedule_regression \
 	$(BUILD_DIR)/tests/switch_lowering_regression \
 	$(BUILD_DIR)/tests/frame_object_regression \
 	$(BUILD_DIR)/tests/pair_lowering_regression \

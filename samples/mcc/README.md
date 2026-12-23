@@ -88,6 +88,12 @@ make clean && make
 ./mcc -O3 -fassociative-math -ffp-contract=fast -o output.s input.c
 ./mcc -O2 -fno-fp-vectorize -o output.s input.c
 
+# Instruction scheduling by the CPU model: on for in-order cores (Cortex-A53,
+# G3, POWER6, z10, the 486..., and so the default CPUs of PowerPC 32 and
+# SystemZ) from -O2; -fschedule-insns turns it on for every model,
+# -fno-schedule-insns off (anvil_ctx_set_scheduling)
+./mcc -O2 -mcpu=cortex-a53 -fno-schedule-insns -o output.s input.c
+
 # sqrt/sqrtf run as the target's square-root instruction; the library is
 # called only for a NaN result (errno).  Other standard routines (math,
 # <ctype.h>, the reading <string.h> routines, abs) carry the effects C fixes

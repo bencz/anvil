@@ -125,6 +125,10 @@ bool mcc_codegen_set_target(mcc_codegen_t *cg, mcc_arch_t arch)
         mcc_error(cg->mcc_ctx, "cannot limit the vector width to %zu bytes", cg->mcc_ctx->options.vector_width_limit);
         return false;
     }
+    if (anvil_ctx_set_scheduling(cg->anvil_ctx, (anvil_schedule_mode_t)cg->mcc_ctx->options.scheduling) != ANVIL_OK) {
+        mcc_error(cg->mcc_ctx, "cannot set the scheduling mode: %s", anvil_ctx_get_error(cg->anvil_ctx));
+        return false;
+    }
 
     return true;
 }

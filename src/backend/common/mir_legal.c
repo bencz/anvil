@@ -1,4 +1,8 @@
 #include "mir_legal.h"
+#include "mir_isel.h"
+
+#include <limits.h>
+#include <stdlib.h>
 
 
 const anvil_mir_vreg_info_t *anvil_mir_legal_vreg(const anvil_mir_legal_target_t *target, const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg, size_t index,
@@ -291,6 +295,38 @@ static bool mir_dump_allocated(const anvil_mir_func_t *mir)
     return true;
 }
 
+/* Compares sunk to their readers first, so that each stands by its
+ * branch; the pool registers the function need not save bound the
+ * pressure. */
+static bool mir_schedule(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target)
+{
+    if (!anvil_mir_func_sched_model(mir))
+        return true;
+    size_t count = anvil_mir_num_instrs(mir);
+    bool *glued = calloc(count ? count : 1, sizeof(*glued));
+    if (!glued)
+        return false;
+    if (!anvil_mir_sink_compares(mir)) {
+        free(glued);
+        return false;
+    }
+    anvil_mir_schedule_target_t schedule = {.keeps_flags = target->keeps_flags, .glued = glued, .num_instrs = count};
+    for (size_t c = 0; c < target->num_configs; c++) {
+        const anvil_regalloc_class_config_t *config = &target->configs[c];
+        if ((size_t)config->reg_class >= ANVIL_MIR_REG_CLASS_COUNT)
+            continue;
+        uint64_t unsaved = target->unsaved_registers[config->reg_class];
+        schedule.allocatable[config->reg_class] = config->num_phys_regs;
+        for (int r = 0; r < config->num_phys_regs; r++) {
+            int reg = config->phys_regs[r];
+            schedule.registers[config->reg_class] += reg >= 0 && (unsigned)reg < sizeof(unsaved) * CHAR_BIT && ((unsaved >> reg) & 1);
+        }
+    }
+    bool ok = anvil_mir_isel_schedule_glue(mir, target->schedule_folds, glued) && anvil_mir_schedule(mir, &schedule);
+    free(glued);
+    return ok;
+}
+
 bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target)
 {
     const void *user = target->user;
@@ -300,7 +336,7 @@ bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *tar
     return mir && target->verify(mir, user) && (!target->annotate_clobbers || target->annotate_clobbers(mir, user)) &&
            anvil_mir_optimize_before_allocation(mir, target->address_mode, target->expensive_constant, target->mir_user) &&
            anvil_mir_fold_memory_updates(mir, target->memory_update, target->mir_user) && anvil_mir_order_blocks(mir) &&
-           anvil_mir_coalesce_copies(mir) && anvil_mir_split_early_return(mir) &&
+           anvil_mir_coalesce_copies(mir) && anvil_mir_split_early_return(mir) && mir_schedule(mir, target) &&
            (!target->annotate_printer || target->annotate_printer(mir, user)) && anvil_mir_materialize_frame_addresses(mir) &&
            target->verify(mir, user) && target->mark_registerless(mir, user) && anvil_mir_hoist_materialized_constants(mir) && anvil_mir_merge_block_constants(mir) &&
            anvil_regalloc_allocate(mir, target->configs, target->num_configs, target->scratch_configs, target->num_scratch_configs) && target->verify(mir, user) &&

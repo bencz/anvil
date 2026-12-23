@@ -33,6 +33,8 @@ static void print_usage(const char *prog)
     printf("  -fassociative-math  Allow reordering FP additions (vectorized FP sums)\n");
     printf("  -ffp-contract=fast  Allow fusing a*b+c into one multiply-add (one rounding)\n");
     printf("  -fno-builtin, -ffreestanding  Treat standard library names as ordinary functions\n");
+    printf("  -fschedule-insns  Schedule instructions by the CPU model on every model (default: in-order models from -O2)\n");
+    printf("  -fno-schedule-insns  Keep the instructions in their generated order\n");
     printf("  -fno-math-errno   Math routines need not set errno (sqrt becomes one instruction)\n");
     printf("  -fwrapv           Signed integer overflow wraps (otherwise undefined, as in ISO C)\n");
     printf("  -g, -g0           Source-level debug information (DWARF lines, functions, types, variables), or none\n");
@@ -701,6 +703,12 @@ int main(int argc, char **argv)
         if (strcmp(arg, "-g") == 0 || strcmp(arg, "-g0") == 0)
         {
             opts.debug_info = strcmp(arg, "-g") == 0;
+            continue;
+        }
+
+        if (strcmp(arg, "-fschedule-insns") == 0 || strcmp(arg, "-fno-schedule-insns") == 0)
+        {
+            opts.scheduling = strcmp(arg, "-fschedule-insns") == 0 ? ANVIL_SCHEDULE_ALWAYS : ANVIL_SCHEDULE_OFF;
             continue;
         }
 

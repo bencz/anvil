@@ -311,6 +311,9 @@ bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t 
 bool systemz_emit_globals(anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format, size_t pointer_size);
 
 bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainframe_target_desc_t *desc, anvil_cpu_features_t features);
+/* anvil_mir_keeps_flags_fn of the printer (`user`: the printer, or NULL
+ * before allocation). */
+bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
 
 /* How the printer writes a scalar row (anvil_vector_isa_t.form): a high
  * half through the R0/R1 pair (the multiplicand copied into R1), or into

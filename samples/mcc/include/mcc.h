@@ -77,6 +77,7 @@ struct mcc_options {
     bool debug_info;               /* Source-level debug information (-g). */
     const char *debug_directory;   /* -g: the working directory relative names start from (NULL: unknown). */
     int reloc_model;               /* anvil_reloc_model_t: -fPIC, -fPIE, -fno-pic (0: target default) */
+    int scheduling;                /* anvil_schedule_mode_t: -fschedule-insns, -fno-schedule-insns (0: ANVIL's default) */
     mcc_c_std_t c_std;              /* C language standard (-std=) */
     
     /* Output control */

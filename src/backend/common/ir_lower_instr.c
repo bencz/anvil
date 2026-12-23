@@ -271,6 +271,58 @@ static bool values_fit_stack(const anvil_ir_lower_t *lower)
     return true;
 }
 
+static bool lower_memory_disjoint(const void *location, size_t bytes, const void *other, size_t other_bytes)
+{
+    return anvil_memory_alias(location, bytes, other, other_bytes) == ANVIL_ALIAS_NO;
+}
+
+/* The IR address an IR load or store's MIR accesses lie within, for
+ * scheduling (anvil_mir_set_instr_memory_location): only when its lowering
+ * from `first` on made plain accesses of its own kind and nothing else
+ * touching memory or the stack (a helper call, a copy through a frame
+ * slot, a decimal or atomic sequence keeps every access unlabeled). */
+static bool lower_memory_location(anvil_mir_func_t *mir, size_t first, const anvil_instr_t *instr)
+{
+    if ((instr->op != ANVIL_OP_LOAD && instr->op != ANVIL_OP_STORE) || instr->num_operands < (instr->op == ANVIL_OP_LOAD ? 1u : 2u))
+        return true;
+    const anvil_value_t *address = instr->op == ANVIL_OP_LOAD ? instr->operands[0] : instr->operands[1];
+    const anvil_type_t *type = instr->op == ANVIL_OP_LOAD ? (instr->result ? instr->result->type : NULL) : instr->operands[0]->type;
+    anvil_mir_opcode_t kind = instr->op == ANVIL_OP_LOAD ? ANVIL_MIR_OP_LOAD : ANVIL_MIR_OP_STORE;
+    if (!address || !type || !type->size)
+        return true;
+    size_t end = anvil_mir_num_instrs(mir);
+    anvil_mir_instr_info_t info;
+    for (size_t index = first; index < end; index++) {
+        if (!anvil_mir_get_instr_info(mir, index, &info))
+            return false;
+        switch (info.op) {
+        case ANVIL_MIR_OP_LOAD:
+        case ANVIL_MIR_OP_STORE:
+            if (info.op != kind)
+                return true;
+            break;
+        case ANVIL_MIR_OP_FRAME_ADDR:
+        case ANVIL_MIR_OP_DYN_ALLOCA:
+        case ANVIL_MIR_OP_INCOMING_STACK_ARG:
+        case ANVIL_MIR_OP_CALL:
+        case ANVIL_MIR_OP_CALL_STACK_ARG:
+        case ANVIL_MIR_OP_SPILL_LOAD:
+        case ANVIL_MIR_OP_SPILL_STORE:
+        case ANVIL_MIR_OP_VA_START:
+        case ANVIL_MIR_OP_ATOMIC:
+        case ANVIL_MIR_OP_DECIMAL:
+            return true;
+        default:
+            break;
+        }
+    }
+    for (size_t index = first; index < end; index++) {
+        if (anvil_mir_get_instr_info(mir, index, &info) && info.op == kind && !anvil_mir_set_instr_memory_location(mir, index, address, type->size))
+            return false;
+    }
+    return true;
+}
+
 anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
 {
     anvil_func_t *func = lower->func;
@@ -285,6 +337,8 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
     anvil_mir_func_set_cpu_features(lower->mir, anvil_ctx_get_cpu_features(func->owner_ctx));
     anvil_mir_func_set_cpu_model(lower->mir, anvil_ctx_get_cpu(func->owner_ctx));
     anvil_mir_func_set_dump(lower->mir, func->owner_ctx ? func->owner_ctx->mir_dump : NULL);
+    anvil_mir_func_set_sched_model(lower->mir, anvil_ctx_schedule_model(func->owner_ctx));
+    anvil_mir_func_set_memory_disjoint(lower->mir, lower_memory_disjoint);
     anvil_opt_cfg_t cfg;
     bool built = anvil_opt_cfg_build(func, &cfg);
     bool ok = built && values_fit_stack(lower) && anvil_opt_cfg_build_layout(&cfg) && anvil_lower_create_blocks(lower->mir, func, &lower->blocks) &&
@@ -298,6 +352,7 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
             size_t first = anvil_mir_num_instrs(lower->mir);
             anvil_mir_func_set_debug_loc(lower->mir, instr->loc);
             ok = anvil_ir_lower_instr(lower, instr) && anvil_mir_annotate_memory(lower->mir, first, &instr->memory_access) &&
+                 lower_memory_location(lower->mir, first, instr) &&
                  (instr->op != ANVIL_OP_CALL || anvil_mir_annotate_call_effects(lower->mir, first, anvil_instr_call_effects(instr) & ANVIL_EFFECT_ALL));
         }
     }

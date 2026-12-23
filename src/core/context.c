@@ -712,6 +712,29 @@ size_t anvil_ctx_get_vector_width_limit(anvil_ctx_t *ctx)
     return ctx ? ctx->vector_width_limit : 0;
 }
 
+anvil_error_t anvil_ctx_set_scheduling(anvil_ctx_t *ctx, anvil_schedule_mode_t mode)
+{
+    if (!ctx || (mode != ANVIL_SCHEDULE_DEFAULT && mode != ANVIL_SCHEDULE_OFF && mode != ANVIL_SCHEDULE_ALWAYS))
+        return ANVIL_ERR_INVALID_ARG;
+    ctx->schedule_mode = mode;
+    return ANVIL_OK;
+}
+
+anvil_schedule_mode_t anvil_ctx_get_scheduling(anvil_ctx_t *ctx)
+{
+    return ctx ? ctx->schedule_mode : ANVIL_SCHEDULE_DEFAULT;
+}
+
+const anvil_sched_model_t *anvil_ctx_schedule_model(anvil_ctx_t *ctx)
+{
+    if (!ctx || ctx->schedule_mode == ANVIL_SCHEDULE_OFF)
+        return NULL;
+    const anvil_sched_model_t *model = anvil_cpu_sched_model(ctx->cpu_model);
+    if (!model || ctx->schedule_mode == ANVIL_SCHEDULE_ALWAYS)
+        return model;
+    return model->in_order && ctx->opt_level >= ANVIL_OPT_STANDARD ? model : NULL;
+}
+
 anvil_reloc_model_t anvil_ctx_get_reloc_model(anvil_ctx_t *ctx)
 {
     if (!ctx) return ANVIL_RELOC_STATIC;

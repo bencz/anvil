@@ -54,6 +54,10 @@ typedef struct anvil_mir_instr {
     bool no_zero_case;
     anvil_debug_loc_t loc;
     anvil_mir_opcode_t memory_update;
+    /* anvil_mir_set_instr_memory_location: what a LOAD or STORE touches
+     * lies within `memory_bytes` at `memory_location`; NULL: unknown. */
+    const void *memory_location;
+    size_t memory_bytes;
 } anvil_mir_instr_t;
 
 typedef struct anvil_mir_block {
@@ -75,6 +79,8 @@ struct anvil_mir_func {
     anvil_cpu_model_t cpu_model;        /* the model it is tuned for */
     anvil_debug_loc_t current_loc;      /* anvil_mir_func_set_debug_loc */
     const anvil_func_t *debug_source;   /* anvil_mir_func_set_debug_source */
+    const anvil_sched_model_t *sched_model;  /* anvil_mir_func_set_sched_model */
+    anvil_mir_disjoint_fn memory_disjoint;   /* anvil_mir_func_set_memory_disjoint */
 
     anvil_mir_block_data_t *blocks;
     size_t num_blocks;
@@ -130,10 +136,14 @@ struct anvil_mir_func {
     anvil_alloc_fail_t alloc_fail;
 };
 
-/* calloc for the passes, failing on request (anvil_mir_test_fail_alloc_after). */
+/* calloc and realloc for the passes, failing on request (anvil_mir_test_fail_alloc_after). */
 void *anvil_mir_calloc(anvil_mir_func_t *func, size_t count, size_t size);
+void *anvil_mir_realloc(anvil_mir_func_t *func, void *ptr, size_t size);
 
 bool anvil_mir_valid_vreg(const anvil_mir_func_t *func, anvil_mir_vreg_t vreg);
+/* Per vreg, how many operands read it (saturating at UINT8_MAX); NULL
+ * without memory.  The caller frees it. */
+uint8_t *anvil_mir_use_counts(anvil_mir_func_t *func);
 
 /* A class's physical registers fit a 64-bit mask; a register's key among
  * every class's registers numbers them all at once. */

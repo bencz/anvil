@@ -442,6 +442,58 @@ bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags
 bool anvil_mir_split_early_return(anvil_mir_func_t *func);
 anvil_mir_block_t anvil_mir_frame_block(const anvil_mir_func_t *func);
 
+/* Instruction scheduling (src/machine/schedule.c).  The model the
+ * function is scheduled by (NULL, the default: it is not); lowering sets
+ * it from the context (anvil_ctx_set_scheduling). */
+void anvil_mir_func_set_sched_model(anvil_mir_func_t *func, const anvil_sched_model_t *model);
+const anvil_sched_model_t *anvil_mir_func_sched_model(const anvil_mir_func_t *func);
+/* The class an instruction runs as (its latency and unit in a model):
+ * from its opcode, its result's register class and, for VECTOR and
+ * SCALAR, its IR operation. */
+anvil_sched_class_t anvil_mir_sched_class(const anvil_mir_func_t *func, size_t index);
+/* Where a load or store reads or writes: an opaque location of `bytes`
+ * bytes the access lies within (the lowering gives the IR address it came
+ * from), and the function's rule telling two locations apart: true only
+ * when they never overlap.  Accesses without a location, or of a function
+ * without the rule, may touch anything. */
+typedef bool (*anvil_mir_disjoint_fn)(const void *location, size_t bytes, const void *other, size_t other_bytes);
+void anvil_mir_func_set_memory_disjoint(anvil_mir_func_t *func, anvil_mir_disjoint_fn disjoint);
+bool anvil_mir_set_instr_memory_location(anvil_mir_func_t *func, size_t index, const void *location, size_t bytes);
+/* An instruction's location (NULL: none) and its bytes in *bytes. */
+const void *anvil_mir_get_instr_memory_location(const anvil_mir_func_t *func, size_t index, size_t *bytes);
+/* What the scheduler takes from a target: the registers of each class
+ * allocation gives and the function writes without saving them (a new
+ * order raises a class's pressure up to their count, or the source
+ * order's peak where that is higher), whether an instruction keeps the
+ * condition flags (asked with a NULL user, as before allocation; NULL:
+ * every instruction but a branch changes them), and
+ * per instruction (`num_instrs` of them) whether it must stay right before
+ * the next one: a fold of the printer that needs the two adjacent. */
+typedef struct {
+    int registers[ANVIL_MIR_REG_CLASS_COUNT];
+    /* The registers allocation has in each class (0: unknown): a region
+     * whose source order needs more keeps that order. */
+    int allocatable[ANVIL_MIR_REG_CLASS_COUNT];
+    anvil_mir_keeps_flags_fn keeps_flags;
+    const bool *glued;
+    size_t num_instrs;
+} anvil_mir_schedule_target_t;
+/* Before allocation, by the function's model (nothing without one): each
+ * block's instructions between barriers (calls, returns, branches,
+ * incoming stack arguments, atomics, anything that clobbers registers or
+ * reads or writes a fixed
+ * register, and what is glued to them) are reordered by a list scheduler
+ * that keeps every register, memory and flag dependence, takes the source
+ * order unless another instruction issues sooner, and only adds registers
+ * where pressure stays below the class's count.  A region's new order is
+ * kept only when the model says it runs in fewer cycles.  False without
+ * memory, with the function unchanged. */
+bool anvil_mir_schedule(anvil_mir_func_t *func, const anvil_mir_schedule_target_t *target);
+/* The cycles `block` takes to issue and complete in its current order
+ * under the function's model, from its first instruction to its last
+ * result (0 without a model). */
+size_t anvil_mir_block_cycles(anvil_mir_func_t *func, anvil_mir_block_t block);
+
 /* The optional passes every backend runs before allocation, in order:
  * local value numbering (which also folds conversions of constants),
  * address folding with the target's `legal` modes (NULL: none), hoisting

@@ -272,11 +272,11 @@ size_t anvil_mir_isel_saved_registers(const anvil_mir_func_t *mir, const anvil_m
  * in the same block with no call between; SIZE_MAX when there is none. */
 size_t anvil_mir_isel_only_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window);
 
-/* The instructions after a load (or an incoming stack argument) that the
- * folds of it into its reader look through: anvil_mir_isel_load_operand,
- * anvil_mir_isel_storage_compare_reader and the printers' compares of a
- * value in memory. */
-enum { ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW = 8 };
+/* The instructions apart a fold may still join, after a load (or an
+ * incoming stack argument) too: the printers' folds,
+ * anvil_mir_isel_load_operand, anvil_mir_isel_storage_compare_reader, the
+ * printers' compares of a value in memory and anvil_mir_isel_schedule_glue. */
+enum { ANVIL_MIR_ISEL_FOLD_WINDOW = 8 };
 
 /* The two-address operation that may read the load (or the incoming stack
  * argument) at `index` from memory (an RX-style operand): its only reader
@@ -552,5 +552,29 @@ bool anvil_mir_isel_condition_mask(const anvil_mir_func_t *mir, const anvil_mir_
  * select applies the operation to one arm prints it there, the instruction
  * as nothing. */
 size_t anvil_mir_isel_select_arm(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window, unsigned *arm);
+
+/* The folds a target's printer makes beyond those every printer shares,
+ * as scheduling must keep them (anvil_mir_isel_schedule_glue). */
+enum {
+    ANVIL_MIR_GLUE_LOAD_OPERAND = 1u << 0,     /* a load into its only reader (a memory operand) */
+    ANVIL_MIR_GLUE_EXTENDING_LOAD = 1u << 1,   /* a load into the extension reading it alone */
+    ANVIL_MIR_GLUE_SHIFTED_OPERAND = 1u << 2,  /* a shift or extension into the add, subtract or logic operation reading it */
+    ANVIL_MIR_GLUE_MULTIPLY_ADD = 1u << 3,     /* a product into the add or subtract reading it */
+    ANVIL_MIR_GLUE_ROTATE_MASK = 1u << 4,      /* shifts, masks and extensions into each other (anvil_mir_rotate_mask_pair) */
+    ANVIL_MIR_GLUE_SELECT_ARM = 1u << 5,       /* an operation into the select reading it as an arm */
+    ANVIL_MIR_GLUE_PAIRS = 1u << 6,            /* neighbouring accesses of one kind through one base */
+    ANVIL_MIR_GLUE_WRITEBACK = 1u << 7,        /* an access and the add of its base next to it, either way */
+};
+
+/* What scheduling (anvil_mir_schedule) keeps together, `glued[i]` telling
+ * that instruction i stays right before i + 1: the folds every printer
+ * shares (carry chains and steps, conditions added or masked, a compare
+ * and its single reader, a value and a compare reading it after nothing
+ * but copies and constants, a value and the copy that is its only reader,
+ * a mask tested against zero) and the `folds` (ANVIL_MIR_GLUE_*) of the
+ * target, a value with its reader within ANVIL_MIR_ISEL_FOLD_WINDOW and
+ * what lies between.  Judged before allocation, so wider than the
+ * printers' own rules.  False without memory. */
+bool anvil_mir_isel_schedule_glue(const anvil_mir_func_t *mir, unsigned folds, bool *glued);
 
 #endif

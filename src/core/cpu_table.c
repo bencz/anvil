@@ -24,7 +24,104 @@ typedef struct {
     const char *name;
     anvil_arch_t arch;
     anvil_cpu_features_t features;
+    const anvil_sched_model_t *sched;  /* NULL: never scheduled */
 } cpu_model_info_t;
+
+/* Scheduling models (anvil_sched_model_t).  Latencies in cycles; a unit
+ * that is not pipelined stays busy `busy` cycles.  Sources: the vendors'
+ * optimization manuals and timing tables (Intel, AMD, the Arm Software
+ * Optimization Guides, IBM's POWER and z/Architecture processor guides,
+ * the Freescale and IBM PowerPC core manuals), checked against LLVM's
+ * scheduling models where it has them; coarse, as a scheduler needs. */
+#define SCHED_MODEL(id, label, width, ordered, integer_units, memory_units, fp_units, branch_units, alu, mul, mul_busy, div, div_busy, load, fadd, fmul, \
+                    fdiv, fdiv_busy, vector)                                                                                                         \
+    static const anvil_sched_model_t id = {                                                                                                         \
+        .name = label,                                                                                                                              \
+        .issue_width = width,                                                                                                                       \
+        .in_order = ordered,                                                                                                                        \
+        .units = {[ANVIL_SCHED_UNIT_INTEGER] = integer_units, [ANVIL_SCHED_UNIT_MEMORY] = memory_units, [ANVIL_SCHED_UNIT_FP_VECTOR] = fp_units,    \
+                  [ANVIL_SCHED_UNIT_BRANCH] = branch_units},                                                                                        \
+        .timing = {[ANVIL_SCHED_ALU] = {alu, 1}, [ANVIL_SCHED_MUL] = {mul, mul_busy}, [ANVIL_SCHED_DIV] = {div, div_busy},                         \
+                   [ANVIL_SCHED_LOAD] = {load, 1}, [ANVIL_SCHED_STORE] = {1, 1}, [ANVIL_SCHED_FP_ADD] = {fadd, 1},                                \
+                   [ANVIL_SCHED_FP_MUL] = {fmul, 1}, [ANVIL_SCHED_FP_DIV] = {fdiv, fdiv_busy}, [ANVIL_SCHED_VECTOR] = {vector, 1},                \
+                   [ANVIL_SCHED_BRANCH] = {1, 1}},                                                                                                  \
+    }
+#define IN_ORDER true
+#define OUT_OF_ORDER false
+
+/*          id                 name            width order        int mem fp br  alu mul busy div busy load fadd fmul fdiv busy vector
+ *
+ * x86: the 386 and 486 run one instruction at a time (their multiplier and
+ * divider hold the pipeline), the Pentium pairs two in its U and V pipes;
+ * from the Pentium Pro on, out of order. */
+SCHED_MODEL(sched_i386,        "i386",          1, IN_ORDER,     1, 1, 1, 1,  1, 12, 12, 38, 38, 1, 20, 25, 88, 88, 1);
+SCHED_MODEL(sched_i486,        "i486",          1, IN_ORDER,     1, 1, 1, 1,  1, 13, 13, 40, 40, 1, 10, 16, 73, 73, 1);
+SCHED_MODEL(sched_p5,          "pentium",       2, IN_ORDER,     2, 2, 1, 1,  1, 10, 10, 41, 41, 1, 3, 3, 39, 39, 1);
+SCHED_MODEL(sched_p6,          "pentium-pro",   3, OUT_OF_ORDER, 2, 2, 1, 1,  1, 4, 1, 39, 39, 3, 3, 5, 38, 38, 2);
+SCHED_MODEL(sched_netburst,    "pentium4",      3, OUT_OF_ORDER, 3, 2, 2, 1,  1, 14, 3, 70, 30, 4, 5, 7, 38, 38, 2);
+SCHED_MODEL(sched_k6,          "k6",            2, OUT_OF_ORDER, 2, 2, 1, 1,  1, 3, 1, 20, 20, 2, 2, 2, 21, 21, 2);
+SCHED_MODEL(sched_k7,          "athlon",        3, OUT_OF_ORDER, 3, 2, 3, 1,  1, 4, 1, 40, 40, 3, 4, 4, 20, 17, 2);
+SCHED_MODEL(sched_k8,          "k8",            3, OUT_OF_ORDER, 3, 2, 3, 1,  1, 3, 1, 40, 40, 3, 4, 4, 20, 17, 2);
+SCHED_MODEL(sched_core2,       "core2",         4, OUT_OF_ORDER, 3, 2, 3, 1,  1, 3, 1, 40, 22, 3, 3, 5, 32, 31, 1);
+SCHED_MODEL(sched_nehalem,     "nehalem",       4, OUT_OF_ORDER, 3, 2, 3, 1,  1, 3, 1, 40, 26, 4, 3, 5, 22, 22, 1);
+SCHED_MODEL(sched_sandybridge, "sandybridge",   4, OUT_OF_ORDER, 3, 3, 3, 1,  1, 3, 1, 40, 25, 5, 3, 5, 22, 22, 1);
+SCHED_MODEL(sched_haswell,     "haswell",       4, OUT_OF_ORDER, 4, 3, 3, 2,  1, 3, 1, 40, 24, 5, 3, 5, 20, 14, 1);
+SCHED_MODEL(sched_skylake,     "skylake",       4, OUT_OF_ORDER, 4, 3, 3, 2,  1, 3, 1, 42, 24, 5, 4, 4, 14, 4, 1);
+SCHED_MODEL(sched_icelake,     "icelake",       5, OUT_OF_ORDER, 4, 4, 3, 2,  1, 3, 1, 18, 6, 5, 4, 4, 14, 4, 1);
+SCHED_MODEL(sched_goldencove,  "alderlake",     6, OUT_OF_ORDER, 5, 5, 3, 2,  1, 3, 1, 15, 8, 5, 3, 4, 13, 4, 1);
+SCHED_MODEL(sched_crestmont,   "sierraforest",  6, OUT_OF_ORDER, 4, 3, 3, 2,  1, 3, 1, 20, 10, 4, 3, 4, 14, 7, 1);
+SCHED_MODEL(sched_bulldozer,   "bulldozer",     4, OUT_OF_ORDER, 2, 2, 2, 1,  1, 4, 2, 40, 40, 4, 5, 5, 27, 20, 2);
+SCHED_MODEL(sched_zen,         "zen",           5, OUT_OF_ORDER, 4, 2, 4, 2,  1, 3, 1, 30, 14, 4, 3, 3, 13, 4, 1);
+SCHED_MODEL(sched_zen3,        "zen3",          6, OUT_OF_ORDER, 4, 3, 4, 2,  1, 3, 1, 18, 7, 4, 3, 3, 13, 5, 1);
+SCHED_MODEL(sched_zen5,        "zen5",          8, OUT_OF_ORDER, 6, 4, 4, 2,  1, 3, 1, 14, 7, 4, 2, 3, 13, 5, 1);
+/* ARM64: the Cortex-A53, A55, A510 and A520 issue in order; the others
+ * rename and run out of order. */
+SCHED_MODEL(sched_cortex_a53,  "cortex-a53",    2, IN_ORDER,     2, 1, 2, 1,  1, 3, 1, 12, 12, 3, 4, 4, 18, 18, 3);
+SCHED_MODEL(sched_cortex_a55,  "cortex-a55",    2, IN_ORDER,     2, 2, 2, 1,  1, 3, 1, 12, 12, 3, 4, 4, 22, 22, 3);
+SCHED_MODEL(sched_cortex_a510, "cortex-a510",   3, IN_ORDER,     3, 2, 2, 1,  1, 3, 1, 12, 12, 3, 4, 4, 22, 22, 3);
+SCHED_MODEL(sched_cortex_a57,  "cortex-a57",    3, OUT_OF_ORDER, 2, 2, 2, 1,  1, 3, 1, 12, 12, 4, 5, 5, 17, 17, 3);
+SCHED_MODEL(sched_cortex_a72,  "cortex-a72",    3, OUT_OF_ORDER, 2, 2, 2, 1,  1, 3, 1, 12, 12, 4, 3, 3, 11, 11, 3);
+SCHED_MODEL(sched_cortex_a73,  "cortex-a73",    2, OUT_OF_ORDER, 2, 2, 2, 1,  1, 3, 1, 12, 12, 4, 3, 3, 11, 11, 3);
+SCHED_MODEL(sched_cortex_a76,  "cortex-a76",    4, OUT_OF_ORDER, 3, 2, 2, 1,  1, 2, 1, 12, 12, 4, 2, 3, 10, 7, 2);
+SCHED_MODEL(sched_cortex_x1,   "cortex-x1",     5, OUT_OF_ORDER, 4, 3, 4, 2,  1, 2, 1, 12, 12, 4, 2, 3, 10, 7, 2);
+SCHED_MODEL(sched_cortex_a710, "cortex-a710",   5, OUT_OF_ORDER, 4, 3, 2, 2,  1, 2, 1, 12, 12, 4, 2, 3, 10, 7, 2);
+SCHED_MODEL(sched_cortex_x2,   "cortex-x2",     6, OUT_OF_ORDER, 6, 3, 4, 2,  1, 2, 1, 12, 12, 4, 2, 3, 10, 5, 2);
+SCHED_MODEL(sched_apple_m1,    "apple-m1",      8, OUT_OF_ORDER, 6, 3, 4, 2,  1, 3, 1, 9, 9, 4, 3, 4, 10, 5, 2);
+SCHED_MODEL(sched_ampere1,     "ampere1",       4, OUT_OF_ORDER, 4, 3, 2, 1,  1, 3, 1, 18, 18, 4, 3, 4, 12, 12, 2);
+SCHED_MODEL(sched_oryon,       "oryon-1",       8, OUT_OF_ORDER, 6, 4, 4, 2,  1, 3, 1, 9, 9, 4, 2, 3, 10, 5, 2);
+/* PowerPC: the 601, 603, 750 (G3), 7400 (G4) and 440 dispatch in order to
+ * units holding one instruction each, POWER6 issues in order; the 604,
+ * 7450, e500mc, e5500, 476 and the POWER4 line run out of order.  Integer
+ * results take two cycles from POWER4 to POWER10. */
+SCHED_MODEL(sched_ppc601,      "601",           3, IN_ORDER,     1, 1, 1, 1,  1, 5, 5, 36, 36, 2, 4, 5, 31, 31, 1);
+SCHED_MODEL(sched_ppc603,      "603",           2, IN_ORDER,     1, 1, 1, 1,  1, 5, 2, 37, 37, 2, 3, 4, 33, 33, 1);
+SCHED_MODEL(sched_ppc604,      "604",           4, OUT_OF_ORDER, 3, 1, 1, 1,  1, 4, 2, 20, 20, 2, 3, 3, 32, 32, 1);
+SCHED_MODEL(sched_ppc750,      "g3",            2, IN_ORDER,     2, 1, 1, 1,  1, 4, 2, 19, 19, 2, 3, 4, 31, 31, 1);
+SCHED_MODEL(sched_ppc7400,     "g4",            2, IN_ORDER,     2, 1, 1, 1,  1, 4, 2, 19, 19, 2, 3, 4, 31, 31, 2);
+SCHED_MODEL(sched_ppc7450,     "g4e",           3, OUT_OF_ORDER, 4, 1, 1, 1,  1, 4, 2, 23, 23, 3, 5, 5, 35, 35, 2);
+SCHED_MODEL(sched_ppc440,      "440fp",         2, IN_ORDER,     2, 1, 1, 1,  1, 4, 1, 33, 33, 3, 5, 5, 33, 33, 1);
+SCHED_MODEL(sched_ppc476,      "476fp",         5, OUT_OF_ORDER, 2, 1, 1, 1,  1, 4, 1, 21, 21, 4, 6, 6, 32, 32, 1);
+SCHED_MODEL(sched_e500mc,      "e500mc",        2, OUT_OF_ORDER, 2, 1, 1, 1,  1, 4, 1, 15, 15, 3, 6, 6, 32, 32, 1);
+SCHED_MODEL(sched_e5500,       "e5500",         2, OUT_OF_ORDER, 2, 1, 1, 1,  1, 4, 1, 15, 15, 3, 7, 7, 32, 32, 2);
+SCHED_MODEL(sched_power4,      "power4",        5, OUT_OF_ORDER, 2, 2, 2, 1,  2, 6, 2, 36, 33, 4, 6, 6, 33, 28, 2);
+SCHED_MODEL(sched_power6,      "power6",        4, IN_ORDER,     2, 2, 2, 1,  1, 6, 1, 40, 40, 4, 6, 6, 32, 32, 3);
+SCHED_MODEL(sched_power7,      "power7",        6, OUT_OF_ORDER, 2, 2, 4, 1,  2, 4, 1, 36, 36, 3, 6, 6, 33, 26, 2);
+SCHED_MODEL(sched_power8,      "power8",        8, OUT_OF_ORDER, 2, 4, 4, 2,  2, 4, 1, 23, 23, 3, 6, 6, 33, 29, 2);
+SCHED_MODEL(sched_power9,      "power9",        6, OUT_OF_ORDER, 4, 4, 4, 1,  2, 5, 1, 26, 26, 4, 7, 7, 33, 27, 2);
+SCHED_MODEL(sched_power10,     "power10",       8, OUT_OF_ORDER, 4, 4, 4, 2,  2, 4, 1, 19, 19, 4, 5, 5, 24, 18, 2);
+/* IBM mainframes: in order up to the z10 (one instruction a cycle before
+ * the z990's two pipes), out of order from the z196. */
+SCHED_MODEL(sched_s390_g1,     "g1",            1, IN_ORDER,     1, 1, 1, 1,  1, 8, 8, 40, 40, 2, 4, 5, 30, 30, 1);
+SCHED_MODEL(sched_s390_g5,     "g5",            1, IN_ORDER,     1, 1, 1, 1,  1, 6, 2, 40, 40, 2, 4, 5, 30, 30, 1);
+SCHED_MODEL(sched_z900,        "z900",          1, IN_ORDER,     1, 1, 1, 1,  1, 6, 2, 40, 40, 3, 6, 6, 30, 30, 1);
+SCHED_MODEL(sched_z990,        "z990",          2, IN_ORDER,     2, 2, 1, 1,  1, 6, 2, 40, 40, 3, 6, 6, 30, 30, 1);
+SCHED_MODEL(sched_z10,         "z10",           2, IN_ORDER,     2, 2, 1, 1,  1, 8, 2, 40, 40, 4, 8, 8, 30, 30, 1);
+SCHED_MODEL(sched_z196,        "z196",          3, OUT_OF_ORDER, 2, 2, 1, 1,  1, 6, 1, 30, 30, 4, 8, 8, 30, 30, 3);
+SCHED_MODEL(sched_z13,         "z13",           6, OUT_OF_ORDER, 4, 2, 2, 2,  1, 6, 1, 20, 20, 4, 7, 7, 30, 30, 3);
+
+#undef IN_ORDER
+#undef OUT_OF_ORDER
+#undef SCHED_MODEL
 
 #define X86_BASE (ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2)
 #define X86_V2 (X86_BASE | ANVIL_FEATURE_X86_CX16 | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_SSE41 | ANVIL_FEATURE_X86_SSE42 | \
@@ -98,213 +195,213 @@ typedef struct {
 
 static const cpu_model_info_t cpu_model_table[] = {
     /* Generic */
-    { ANVIL_CPU_GENERIC, "generic", ANVIL_ARCH_COUNT, 0 },
+    { ANVIL_CPU_GENERIC, "generic", ANVIL_ARCH_COUNT, 0, NULL },
     
     /* PowerPC 32-bit: GCC's rs6000-cpus.def and LLVM's PPC.td.  The 601
      * has no time base (its RTC registers) and no graphics group; the 603,
      * 604 and 750 have both, the 7400 and 7450 add AltiVec.  Book E cores
      * have a classic FPU (the e500v1/v2 SPE cores, which have none, are not
      * modeled). */
-    { ANVIL_CPU_PPC_G3, "g3", ANVIL_ARCH_PPC32, PPC_CLASSIC },
-    { ANVIL_CPU_PPC_G4, "g4", ANVIL_ARCH_PPC32, PPC_CLASSIC | ANVIL_FEATURE_PPC_ALTIVEC },
-    { ANVIL_CPU_PPC_G4E, "g4e", ANVIL_ARCH_PPC32, PPC_CLASSIC | ANVIL_FEATURE_PPC_ALTIVEC },
-    { ANVIL_CPU_PPC_601, "601", ANVIL_ARCH_PPC32, 0 },
-    { ANVIL_CPU_PPC_603, "603", ANVIL_ARCH_PPC32, PPC_CLASSIC },
-    { ANVIL_CPU_PPC_604, "604", ANVIL_ARCH_PPC32, PPC_CLASSIC },
-    { ANVIL_CPU_PPC_E500MC, "e500mc", ANVIL_ARCH_PPC32, PPC_CLASSIC | ANVIL_FEATURE_PPC_ISEL },
+    { ANVIL_CPU_PPC_G3, "g3", ANVIL_ARCH_PPC32, PPC_CLASSIC, &sched_ppc750 },
+    { ANVIL_CPU_PPC_G4, "g4", ANVIL_ARCH_PPC32, PPC_CLASSIC | ANVIL_FEATURE_PPC_ALTIVEC, &sched_ppc7400 },
+    { ANVIL_CPU_PPC_G4E, "g4e", ANVIL_ARCH_PPC32, PPC_CLASSIC | ANVIL_FEATURE_PPC_ALTIVEC, &sched_ppc7450 },
+    { ANVIL_CPU_PPC_601, "601", ANVIL_ARCH_PPC32, 0, &sched_ppc601 },
+    { ANVIL_CPU_PPC_603, "603", ANVIL_ARCH_PPC32, PPC_CLASSIC, &sched_ppc603 },
+    { ANVIL_CPU_PPC_604, "604", ANVIL_ARCH_PPC32, PPC_CLASSIC, &sched_ppc604 },
+    { ANVIL_CPU_PPC_E500MC, "e500mc", ANVIL_ARCH_PPC32, PPC_CLASSIC | ANVIL_FEATURE_PPC_ISEL, &sched_e500mc },
     /* No fsqrt, no isel. */
-    { ANVIL_CPU_PPC_440FP, "440fp", ANVIL_ARCH_PPC32, ANVIL_FEATURE_PPC_MFTB },
+    { ANVIL_CPU_PPC_440FP, "440fp", ANVIL_ARCH_PPC32, ANVIL_FEATURE_PPC_MFTB, &sched_ppc440 },
     { ANVIL_CPU_PPC_476FP, "476fp", ANVIL_ARCH_PPC32,
-        PPC_CLASSIC | ANVIL_FEATURE_PPC_MFOCRF | ANVIL_FEATURE_PPC_FPRND | ANVIL_FEATURE_PPC_CMPB | ANVIL_FEATURE_PPC_POPCNTB },
+        PPC_CLASSIC | ANVIL_FEATURE_PPC_MFOCRF | ANVIL_FEATURE_PPC_FPRND | ANVIL_FEATURE_PPC_CMPB | ANVIL_FEATURE_PPC_POPCNTB, &sched_ppc476 },
 
     /* PowerPC 64-bit */
-    { ANVIL_CPU_PPC64_970, "970", ANVIL_ARCH_PPC64, PPC_POWER4 | ANVIL_FEATURE_PPC_ALTIVEC },
-    { ANVIL_CPU_PPC64_970FX, "970fx", ANVIL_ARCH_PPC64, PPC_POWER4 | ANVIL_FEATURE_PPC_ALTIVEC },
-    { ANVIL_CPU_PPC64_970MP, "970mp", ANVIL_ARCH_PPC64, PPC_POWER4 | ANVIL_FEATURE_PPC_ALTIVEC },
-    { ANVIL_CPU_PPC64_POWER4, "power4", ANVIL_ARCH_PPC64, PPC_POWER4 },
-    { ANVIL_CPU_PPC64_POWER4P, "power4+", ANVIL_ARCH_PPC64, PPC_POWER4 },
+    { ANVIL_CPU_PPC64_970, "970", ANVIL_ARCH_PPC64, PPC_POWER4 | ANVIL_FEATURE_PPC_ALTIVEC, &sched_power4 },
+    { ANVIL_CPU_PPC64_970FX, "970fx", ANVIL_ARCH_PPC64, PPC_POWER4 | ANVIL_FEATURE_PPC_ALTIVEC, &sched_power4 },
+    { ANVIL_CPU_PPC64_970MP, "970mp", ANVIL_ARCH_PPC64, PPC_POWER4 | ANVIL_FEATURE_PPC_ALTIVEC, &sched_power4 },
+    { ANVIL_CPU_PPC64_POWER4, "power4", ANVIL_ARCH_PPC64, PPC_POWER4, &sched_power4 },
+    { ANVIL_CPU_PPC64_POWER4P, "power4+", ANVIL_ARCH_PPC64, PPC_POWER4, &sched_power4 },
     /* popcntb (ISA 2.02) from POWER5, popcntd (ISA 2.06) from POWER7. */
-    { ANVIL_CPU_PPC64_POWER5, "power5", ANVIL_ARCH_PPC64, PPC_POWER5 },
-    { ANVIL_CPU_PPC64_POWER5P, "power5+", ANVIL_ARCH_PPC64, PPC_POWER5X },
-    { ANVIL_CPU_PPC64_POWER6, "power6", ANVIL_ARCH_PPC64, PPC_POWER6 },
-    { ANVIL_CPU_PPC64_POWER7, "power7", ANVIL_ARCH_PPC64, PPC_POWER7 },
-    { ANVIL_CPU_PPC64_POWER8, "power8", ANVIL_ARCH_PPC64, PPC_POWER8 },
-    { ANVIL_CPU_PPC64_POWER9, "power9", ANVIL_ARCH_PPC64, PPC_POWER9 },
-    { ANVIL_CPU_PPC64_POWER10, "power10", ANVIL_ARCH_PPC64, PPC_POWER10 },
+    { ANVIL_CPU_PPC64_POWER5, "power5", ANVIL_ARCH_PPC64, PPC_POWER5, &sched_power4 },
+    { ANVIL_CPU_PPC64_POWER5P, "power5+", ANVIL_ARCH_PPC64, PPC_POWER5X, &sched_power4 },
+    { ANVIL_CPU_PPC64_POWER6, "power6", ANVIL_ARCH_PPC64, PPC_POWER6, &sched_power6 },
+    { ANVIL_CPU_PPC64_POWER7, "power7", ANVIL_ARCH_PPC64, PPC_POWER7, &sched_power7 },
+    { ANVIL_CPU_PPC64_POWER8, "power8", ANVIL_ARCH_PPC64, PPC_POWER8, &sched_power8 },
+    { ANVIL_CPU_PPC64_POWER9, "power9", ANVIL_ARCH_PPC64, PPC_POWER9, &sched_power9 },
+    { ANVIL_CPU_PPC64_POWER10, "power10", ANVIL_ARCH_PPC64, PPC_POWER10, &sched_power10 },
     /* Nothing compiler-visible beyond POWER10 (GCC and LLVM agree). */
-    { ANVIL_CPU_PPC64_POWER11, "power11", ANVIL_ARCH_PPC64, PPC_POWER10 },
+    { ANVIL_CPU_PPC64_POWER11, "power11", ANVIL_ARCH_PPC64, PPC_POWER10, &sched_power10 },
     { ANVIL_CPU_PPC64_E5500, "e5500", ANVIL_ARCH_PPC64,
-        ANVIL_FEATURE_PPC_64BIT | PPC_CLASSIC | ANVIL_FEATURE_PPC_ISEL | ANVIL_FEATURE_PPC_MFOCRF },
+        ANVIL_FEATURE_PPC_64BIT | PPC_CLASSIC | ANVIL_FEATURE_PPC_ISEL | ANVIL_FEATURE_PPC_MFOCRF, &sched_e5500 },
     { ANVIL_CPU_PPC64_E6500, "e6500", ANVIL_ARCH_PPC64,
-        ANVIL_FEATURE_PPC_64BIT | PPC_CLASSIC | ANVIL_FEATURE_PPC_ISEL | ANVIL_FEATURE_PPC_MFOCRF | ANVIL_FEATURE_PPC_ALTIVEC },
+        ANVIL_FEATURE_PPC_64BIT | PPC_CLASSIC | ANVIL_FEATURE_PPC_ISEL | ANVIL_FEATURE_PPC_MFOCRF | ANVIL_FEATURE_PPC_ALTIVEC, &sched_e5500 },
 
     /* IBM mainframes: the facilities the Principles of Operation
      * (SA22-7832) lists for each machine, checked against LLVM's
      * SystemZProcessors.td (llvm-mc -mcpu=X) where LLVM models them. */
-    { ANVIL_CPU_S370_BASE, "s370", ANVIL_ARCH_S370, 0 },
-    { ANVIL_CPU_S370_XA, "s370-xa", ANVIL_ARCH_S370_XA, 0 },
-    { ANVIL_CPU_S390_G1, "g1", ANVIL_ARCH_S390, ZARCH_ESA390 },
-    { ANVIL_CPU_S390_G2, "g2", ANVIL_ARCH_S390, ZARCH_ESA390 },
-    { ANVIL_CPU_S390_G3, "g3", ANVIL_ARCH_S390, ZARCH_ESA390 },
-    { ANVIL_CPU_S390_G4, "g4", ANVIL_ARCH_S390, ZARCH_ESA390 },
+    { ANVIL_CPU_S370_BASE, "s370", ANVIL_ARCH_S370, 0, &sched_s390_g1 },
+    { ANVIL_CPU_S370_XA, "s370-xa", ANVIL_ARCH_S370_XA, 0, &sched_s390_g1 },
+    { ANVIL_CPU_S390_G1, "g1", ANVIL_ARCH_S390, ZARCH_ESA390, &sched_s390_g1 },
+    { ANVIL_CPU_S390_G2, "g2", ANVIL_ARCH_S390, ZARCH_ESA390, &sched_s390_g1 },
+    { ANVIL_CPU_S390_G3, "g3", ANVIL_ARCH_S390, ZARCH_ESA390, &sched_s390_g1 },
+    { ANVIL_CPU_S390_G4, "g4", ANVIL_ARCH_S390, ZARCH_ESA390, &sched_s390_g1 },
     /* G5 brought the BFP and HFP-extension facilities. */
-    { ANVIL_CPU_S390_G5, "g5", ANVIL_ARCH_S390, ZARCH_G5 },
-    { ANVIL_CPU_S390_G6, "g6", ANVIL_ARCH_S390, ZARCH_G5 },
-    { ANVIL_CPU_ZARCH_Z900, "z900", ANVIL_ARCH_ZARCH, ZARCH_G5 },
-    { ANVIL_CPU_ZARCH_Z990, "z990", ANVIL_ARCH_ZARCH, ZARCH_Z990 },
-    { ANVIL_CPU_ZARCH_Z9, "z9", ANVIL_ARCH_ZARCH, ZARCH_Z9 },
-    { ANVIL_CPU_ZARCH_Z10, "z10", ANVIL_ARCH_ZARCH, ZARCH_Z10 },
-    { ANVIL_CPU_ZARCH_Z196, "z196", ANVIL_ARCH_ZARCH, ZARCH_Z196 },
-    { ANVIL_CPU_ZARCH_ZEC12, "zec12", ANVIL_ARCH_ZARCH, ZARCH_ZEC12 },
-    { ANVIL_CPU_ZARCH_Z13, "z13", ANVIL_ARCH_ZARCH, ZARCH_Z13 },
-    { ANVIL_CPU_ZARCH_Z14, "z14", ANVIL_ARCH_ZARCH, ZARCH_Z14 },
-    { ANVIL_CPU_ZARCH_Z15, "z15", ANVIL_ARCH_ZARCH, ZARCH_Z15 },
-    { ANVIL_CPU_ZARCH_Z16, "z16", ANVIL_ARCH_ZARCH, ZARCH_Z16 },
+    { ANVIL_CPU_S390_G5, "g5", ANVIL_ARCH_S390, ZARCH_G5, &sched_s390_g5 },
+    { ANVIL_CPU_S390_G6, "g6", ANVIL_ARCH_S390, ZARCH_G5, &sched_s390_g5 },
+    { ANVIL_CPU_ZARCH_Z900, "z900", ANVIL_ARCH_ZARCH, ZARCH_G5, &sched_z900 },
+    { ANVIL_CPU_ZARCH_Z990, "z990", ANVIL_ARCH_ZARCH, ZARCH_Z990, &sched_z990 },
+    { ANVIL_CPU_ZARCH_Z9, "z9", ANVIL_ARCH_ZARCH, ZARCH_Z9, &sched_z990 },
+    { ANVIL_CPU_ZARCH_Z10, "z10", ANVIL_ARCH_ZARCH, ZARCH_Z10, &sched_z10 },
+    { ANVIL_CPU_ZARCH_Z196, "z196", ANVIL_ARCH_ZARCH, ZARCH_Z196, &sched_z196 },
+    { ANVIL_CPU_ZARCH_ZEC12, "zec12", ANVIL_ARCH_ZARCH, ZARCH_ZEC12, &sched_z196 },
+    { ANVIL_CPU_ZARCH_Z13, "z13", ANVIL_ARCH_ZARCH, ZARCH_Z13, &sched_z13 },
+    { ANVIL_CPU_ZARCH_Z14, "z14", ANVIL_ARCH_ZARCH, ZARCH_Z14, &sched_z13 },
+    { ANVIL_CPU_ZARCH_Z15, "z15", ANVIL_ARCH_ZARCH, ZARCH_Z15, &sched_z13 },
+    { ANVIL_CPU_ZARCH_Z16, "z16", ANVIL_ARCH_ZARCH, ZARCH_Z16, &sched_z13 },
     { ANVIL_CPU_ZARCH_Z17, "z17", ANVIL_ARCH_ZARCH,
-        ZARCH_Z16 | ANVIL_FEATURE_ZARCH_VECTOR_ENH3 | ANVIL_FEATURE_ZARCH_MISCEXT4 | ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH3 },
+        ZARCH_Z16 | ANVIL_FEATURE_ZARCH_VECTOR_ENH3 | ANVIL_FEATURE_ZARCH_MISCEXT4 | ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH3, &sched_z13 },
 
     /* ARM64: the sets clang 23 lists (--print-enabled-extensions for
      * -mcpu=X, and -march=X for the levels), restricted to the bits ANVIL
      * defines. */
-    { ANVIL_CPU_ARM64_GENERIC, "generic", ANVIL_ARCH_ARM64, ANVIL_FEATURE_ARM64_NEON },
-    { ANVIL_CPU_ARM64_CORTEX_A53, "cortex-a53", ANVIL_ARCH_ARM64, ARM64_V8_CRYPTO },
-    { ANVIL_CPU_ARM64_CORTEX_A55, "cortex-a55", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_A57, "cortex-a57", ANVIL_ARCH_ARM64, ARM64_V8_CRYPTO },
-    { ANVIL_CPU_ARM64_CORTEX_A72, "cortex-a72", ANVIL_ARCH_ARM64, ARM64_V8_CRYPTO },
-    { ANVIL_CPU_ARM64_CORTEX_A73, "cortex-a73", ANVIL_ARCH_ARM64, ARM64_V8_CRYPTO },
-    { ANVIL_CPU_ARM64_CORTEX_A75, "cortex-a75", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_A76, "cortex-a76", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_A77, "cortex-a77", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_A78, "cortex-a78", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_X1, "cortex-x1", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE },
+    { ANVIL_CPU_ARM64_GENERIC, "generic", ANVIL_ARCH_ARM64, ANVIL_FEATURE_ARM64_NEON, NULL },
+    { ANVIL_CPU_ARM64_CORTEX_A53, "cortex-a53", ANVIL_ARCH_ARM64, ARM64_V8_CRYPTO, &sched_cortex_a53 },
+    { ANVIL_CPU_ARM64_CORTEX_A55, "cortex-a55", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE, &sched_cortex_a55 },
+    { ANVIL_CPU_ARM64_CORTEX_A57, "cortex-a57", ANVIL_ARCH_ARM64, ARM64_V8_CRYPTO, &sched_cortex_a57 },
+    { ANVIL_CPU_ARM64_CORTEX_A72, "cortex-a72", ANVIL_ARCH_ARM64, ARM64_V8_CRYPTO, &sched_cortex_a72 },
+    { ANVIL_CPU_ARM64_CORTEX_A73, "cortex-a73", ANVIL_ARCH_ARM64, ARM64_V8_CRYPTO, &sched_cortex_a73 },
+    { ANVIL_CPU_ARM64_CORTEX_A75, "cortex-a75", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE, &sched_cortex_a73 },
+    { ANVIL_CPU_ARM64_CORTEX_A76, "cortex-a76", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE, &sched_cortex_a76 },
+    { ANVIL_CPU_ARM64_CORTEX_A77, "cortex-a77", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE, &sched_cortex_a76 },
+    { ANVIL_CPU_ARM64_CORTEX_A78, "cortex-a78", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE, &sched_cortex_a76 },
+    { ANVIL_CPU_ARM64_CORTEX_X1, "cortex-x1", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE, &sched_cortex_x1 },
     /* Cryptography is optional on the Armv9 cores; LLVM leaves it off. */
-    { ANVIL_CPU_ARM64_CORTEX_X2, "cortex-x2", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_NEOVERSE_N1, "neoverse-n1", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE },
+    { ANVIL_CPU_ARM64_CORTEX_X2, "cortex-x2", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_x2 },
+    { ANVIL_CPU_ARM64_NEOVERSE_N1, "neoverse-n1", ANVIL_ARCH_ARM64, ARM64_V8_2_CORE, &sched_cortex_a76 },
     { ANVIL_CPU_ARM64_NEOVERSE_V1, "neoverse-v1", ANVIL_ARCH_ARM64,
         ARM64_V8_2_CORE | ARM64_V8_4 | ANVIL_FEATURE_ARM64_JSCVT | ANVIL_FEATURE_ARM64_FCMA | ANVIL_FEATURE_ARM64_PAUTH |
         ANVIL_FEATURE_ARM64_FHM | ANVIL_FEATURE_ARM64_SHA3 | ANVIL_FEATURE_ARM64_SM4 | ANVIL_FEATURE_ARM64_BF16 |
-        ANVIL_FEATURE_ARM64_I8MM | ANVIL_FEATURE_ARM64_SVE },
-    { ANVIL_CPU_ARM64_APPLE_M1, "apple-m1", ANVIL_ARCH_ARM64, ARM64_APPLE_M1 },
-    { ANVIL_CPU_ARM64_APPLE_M2, "apple-m2", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 },
-    { ANVIL_CPU_ARM64_APPLE_M3, "apple-m3", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 },
+        ANVIL_FEATURE_ARM64_I8MM | ANVIL_FEATURE_ARM64_SVE, &sched_cortex_x1 },
+    { ANVIL_CPU_ARM64_APPLE_M1, "apple-m1", ANVIL_ARCH_ARM64, ARM64_APPLE_M1, &sched_apple_m1 },
+    { ANVIL_CPU_ARM64_APPLE_M2, "apple-m2", ANVIL_ARCH_ARM64, ARM64_APPLE_M2, &sched_apple_m1 },
+    { ANVIL_CPU_ARM64_APPLE_M3, "apple-m3", ANVIL_ARCH_ARM64, ARM64_APPLE_M2, &sched_apple_m1 },
     /* SME and SME2 without SVE outside streaming mode. */
-    { ANVIL_CPU_ARM64_APPLE_M4, "apple-m4", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 | ANVIL_FEATURE_ARM64_SME | ANVIL_FEATURE_ARM64_SME2 },
-    { ANVIL_CPU_ARM64_CORTEX_A510, "cortex-a510", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_A520, "cortex-a520", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_A710, "cortex-a710", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_A715, "cortex-a715", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_A720, "cortex-a720", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_A725, "cortex-a725", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_X3, "cortex-x3", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_X4, "cortex-x4", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_CORTEX_X925, "cortex-x925", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_NEOVERSE_N2, "neoverse-n2", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_NEOVERSE_N3, "neoverse-n3", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_NEOVERSE_V2, "neoverse-v2", ANVIL_ARCH_ARM64, ARM64_V9_CORE },
-    { ANVIL_CPU_ARM64_NEOVERSE_V3, "neoverse-v3", ANVIL_ARCH_ARM64, ARM64_V9_CORE | ANVIL_FEATURE_ARM64_LS64 },
-    { ANVIL_CPU_ARM64_AMPERE1, "ampere1", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 },
-    { ANVIL_CPU_ARM64_AMPERE1A, "ampere1a", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 | ANVIL_FEATURE_ARM64_SM4 },
-    { ANVIL_CPU_ARM64_AMPERE1B, "ampere1b", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 | ANVIL_FEATURE_ARM64_SM4 | ANVIL_FEATURE_ARM64_CSSC },
-    { ANVIL_CPU_ARM64_ORYON1, "oryon-1", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 | ANVIL_FEATURE_ARM64_SM4 },
-    { ANVIL_CPU_ARM64_V8_1A, "armv8.1-a", ANVIL_ARCH_ARM64, ARM64_V8_1 },
-    { ANVIL_CPU_ARM64_V8_2A, "armv8.2-a", ANVIL_ARCH_ARM64, ARM64_V8_1 },
-    { ANVIL_CPU_ARM64_V8_3A, "armv8.3-a", ANVIL_ARCH_ARM64, ARM64_V8_3 },
-    { ANVIL_CPU_ARM64_V8_4A, "armv8.4-a", ANVIL_ARCH_ARM64, ARM64_V8_3 | ARM64_V8_4 },
-    { ANVIL_CPU_ARM64_V8_5A, "armv8.5-a", ANVIL_ARCH_ARM64, ARM64_V8_5 },
-    { ANVIL_CPU_ARM64_V8_6A, "armv8.6-a", ANVIL_ARCH_ARM64, ARM64_V8_6 },
-    { ANVIL_CPU_ARM64_V8_7A, "armv8.7-a", ANVIL_ARCH_ARM64, ARM64_V8_6 },
-    { ANVIL_CPU_ARM64_V8_8A, "armv8.8-a", ANVIL_ARCH_ARM64, ARM64_V8_6 | ANVIL_FEATURE_ARM64_MOPS },
-    { ANVIL_CPU_ARM64_V8_9A, "armv8.9-a", ANVIL_ARCH_ARM64, ARM64_V8_6 | ANVIL_FEATURE_ARM64_MOPS | ANVIL_FEATURE_ARM64_CSSC },
-    { ANVIL_CPU_ARM64_V9A, "armv9-a", ANVIL_ARCH_ARM64, ARM64_V9 },
-    { ANVIL_CPU_ARM64_V9_1A, "armv9.1-a", ANVIL_ARCH_ARM64, ARM64_V9 | ARM64_V8_6 },
-    { ANVIL_CPU_ARM64_V9_2A, "armv9.2-a", ANVIL_ARCH_ARM64, ARM64_V9 | ARM64_V8_6 },
-    { ANVIL_CPU_ARM64_V9_3A, "armv9.3-a", ANVIL_ARCH_ARM64, ARM64_V9 | ARM64_V8_6 | ANVIL_FEATURE_ARM64_MOPS },
-    { ANVIL_CPU_ARM64_V9_4A, "armv9.4-a", ANVIL_ARCH_ARM64, ARM64_V9_4 },
-    { ANVIL_CPU_ARM64_V9_5A, "armv9.5-a", ANVIL_ARCH_ARM64, ARM64_V9_4 | ANVIL_FEATURE_ARM64_CPA },
-    { ANVIL_CPU_ARM64_V9_6A, "armv9.6-a", ANVIL_ARCH_ARM64, ARM64_V9_4 | ANVIL_FEATURE_ARM64_CPA },
+    { ANVIL_CPU_ARM64_APPLE_M4, "apple-m4", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 | ANVIL_FEATURE_ARM64_SME | ANVIL_FEATURE_ARM64_SME2, &sched_apple_m1 },
+    { ANVIL_CPU_ARM64_CORTEX_A510, "cortex-a510", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_a510 },
+    { ANVIL_CPU_ARM64_CORTEX_A520, "cortex-a520", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_a510 },
+    { ANVIL_CPU_ARM64_CORTEX_A710, "cortex-a710", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_a710 },
+    { ANVIL_CPU_ARM64_CORTEX_A715, "cortex-a715", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_a710 },
+    { ANVIL_CPU_ARM64_CORTEX_A720, "cortex-a720", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_a710 },
+    { ANVIL_CPU_ARM64_CORTEX_A725, "cortex-a725", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_a710 },
+    { ANVIL_CPU_ARM64_CORTEX_X3, "cortex-x3", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_x2 },
+    { ANVIL_CPU_ARM64_CORTEX_X4, "cortex-x4", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_x2 },
+    { ANVIL_CPU_ARM64_CORTEX_X925, "cortex-x925", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_x2 },
+    { ANVIL_CPU_ARM64_NEOVERSE_N2, "neoverse-n2", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_a710 },
+    { ANVIL_CPU_ARM64_NEOVERSE_N3, "neoverse-n3", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_a710 },
+    { ANVIL_CPU_ARM64_NEOVERSE_V2, "neoverse-v2", ANVIL_ARCH_ARM64, ARM64_V9_CORE, &sched_cortex_x2 },
+    { ANVIL_CPU_ARM64_NEOVERSE_V3, "neoverse-v3", ANVIL_ARCH_ARM64, ARM64_V9_CORE | ANVIL_FEATURE_ARM64_LS64, &sched_cortex_x2 },
+    { ANVIL_CPU_ARM64_AMPERE1, "ampere1", ANVIL_ARCH_ARM64, ARM64_APPLE_M2, &sched_ampere1 },
+    { ANVIL_CPU_ARM64_AMPERE1A, "ampere1a", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 | ANVIL_FEATURE_ARM64_SM4, &sched_ampere1 },
+    { ANVIL_CPU_ARM64_AMPERE1B, "ampere1b", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 | ANVIL_FEATURE_ARM64_SM4 | ANVIL_FEATURE_ARM64_CSSC, &sched_ampere1 },
+    { ANVIL_CPU_ARM64_ORYON1, "oryon-1", ANVIL_ARCH_ARM64, ARM64_APPLE_M2 | ANVIL_FEATURE_ARM64_SM4, &sched_oryon },
+    { ANVIL_CPU_ARM64_V8_1A, "armv8.1-a", ANVIL_ARCH_ARM64, ARM64_V8_1, NULL },
+    { ANVIL_CPU_ARM64_V8_2A, "armv8.2-a", ANVIL_ARCH_ARM64, ARM64_V8_1, NULL },
+    { ANVIL_CPU_ARM64_V8_3A, "armv8.3-a", ANVIL_ARCH_ARM64, ARM64_V8_3, NULL },
+    { ANVIL_CPU_ARM64_V8_4A, "armv8.4-a", ANVIL_ARCH_ARM64, ARM64_V8_3 | ARM64_V8_4, NULL },
+    { ANVIL_CPU_ARM64_V8_5A, "armv8.5-a", ANVIL_ARCH_ARM64, ARM64_V8_5, NULL },
+    { ANVIL_CPU_ARM64_V8_6A, "armv8.6-a", ANVIL_ARCH_ARM64, ARM64_V8_6, NULL },
+    { ANVIL_CPU_ARM64_V8_7A, "armv8.7-a", ANVIL_ARCH_ARM64, ARM64_V8_6, NULL },
+    { ANVIL_CPU_ARM64_V8_8A, "armv8.8-a", ANVIL_ARCH_ARM64, ARM64_V8_6 | ANVIL_FEATURE_ARM64_MOPS, NULL },
+    { ANVIL_CPU_ARM64_V8_9A, "armv8.9-a", ANVIL_ARCH_ARM64, ARM64_V8_6 | ANVIL_FEATURE_ARM64_MOPS | ANVIL_FEATURE_ARM64_CSSC, NULL },
+    { ANVIL_CPU_ARM64_V9A, "armv9-a", ANVIL_ARCH_ARM64, ARM64_V9, NULL },
+    { ANVIL_CPU_ARM64_V9_1A, "armv9.1-a", ANVIL_ARCH_ARM64, ARM64_V9 | ARM64_V8_6, NULL },
+    { ANVIL_CPU_ARM64_V9_2A, "armv9.2-a", ANVIL_ARCH_ARM64, ARM64_V9 | ARM64_V8_6, NULL },
+    { ANVIL_CPU_ARM64_V9_3A, "armv9.3-a", ANVIL_ARCH_ARM64, ARM64_V9 | ARM64_V8_6 | ANVIL_FEATURE_ARM64_MOPS, NULL },
+    { ANVIL_CPU_ARM64_V9_4A, "armv9.4-a", ANVIL_ARCH_ARM64, ARM64_V9_4, NULL },
+    { ANVIL_CPU_ARM64_V9_5A, "armv9.5-a", ANVIL_ARCH_ARM64, ARM64_V9_4 | ANVIL_FEATURE_ARM64_CPA, NULL },
+    { ANVIL_CPU_ARM64_V9_6A, "armv9.6-a", ANVIL_ARCH_ARM64, ARM64_V9_4 | ANVIL_FEATURE_ARM64_CPA, NULL },
     
     /* x86 32-bit */
-    { ANVIL_CPU_X86_I386, "i386", ANVIL_ARCH_X86, 0 },
-    { ANVIL_CPU_X86_I486, "i486", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 },
-    { ANVIL_CPU_X86_PENTIUM, "pentium", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 },
-    { ANVIL_CPU_X86_PENTIUM_MMX, "pentium-mmx", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX },
-    { ANVIL_CPU_X86_PENTIUM_PRO, "pentium-pro", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_CMOV },
-    { ANVIL_CPU_X86_PENTIUM2, "pentium2", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV },
+    { ANVIL_CPU_X86_I386, "i386", ANVIL_ARCH_X86, 0, &sched_i386 },
+    { ANVIL_CPU_X86_I486, "i486", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486, &sched_i486 },
+    { ANVIL_CPU_X86_PENTIUM, "pentium", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8, &sched_p5 },
+    { ANVIL_CPU_X86_PENTIUM_MMX, "pentium-mmx", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX, &sched_p5 },
+    { ANVIL_CPU_X86_PENTIUM_PRO, "pentium-pro", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_CMOV, &sched_p6 },
+    { ANVIL_CPU_X86_PENTIUM2, "pentium2", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV, &sched_p6 },
     { ANVIL_CPU_X86_PENTIUM3, "pentium3", ANVIL_ARCH_X86, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE },
+        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE, &sched_p6 },
     { ANVIL_CPU_X86_PENTIUM4, "pentium4", ANVIL_ARCH_X86, 
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 },
-    { ANVIL_CPU_X86_K6, "k6", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX },
+        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2, &sched_netburst },
+    { ANVIL_CPU_X86_K6, "k6", ANVIL_ARCH_X86, ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX, &sched_k6 },
     /* The K7 before the Athlon XP: 3DNow!, no SSE. */
     { ANVIL_CPU_X86_ATHLON, "athlon", ANVIL_ARCH_X86,
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV },
+        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV, &sched_k7 },
     { ANVIL_CPU_X86_ATHLON_XP, "athlon-xp", ANVIL_ARCH_X86,
-        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE },
+        ANVIL_FEATURE_X86_I486 | ANVIL_FEATURE_X86_CX8 | ANVIL_FEATURE_X86_MMX | ANVIL_FEATURE_X86_CMOV | ANVIL_FEATURE_X86_SSE, &sched_k7 },
     
     /* x86-64: the -march feature sets of clang 23 and GCC 16 (the X86_*
      * groups above are the levels and generations they build on). */
-    { ANVIL_CPU_X86_64_GENERIC, "x86-64", ANVIL_ARCH_X86_64, X86_BASE },
-    { ANVIL_CPU_X86_64_NOCONA, "nocona", ANVIL_ARCH_X86_64, X86_BASE | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_CX16 },
+    { ANVIL_CPU_X86_64_GENERIC, "x86-64", ANVIL_ARCH_X86_64, X86_BASE, NULL },
+    { ANVIL_CPU_X86_64_NOCONA, "nocona", ANVIL_ARCH_X86_64, X86_BASE | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_CX16, &sched_netburst },
     { ANVIL_CPU_X86_64_CORE2, "core2", ANVIL_ARCH_X86_64,
-        X86_BASE | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_CX16 },
-    { ANVIL_CPU_X86_64_NEHALEM, "nehalem", ANVIL_ARCH_X86_64, X86_V2 },
-    { ANVIL_CPU_X86_64_WESTMERE, "westmere", ANVIL_ARCH_X86_64, X86_V2 | ANVIL_FEATURE_X86_PCLMUL },
-    { ANVIL_CPU_X86_64_SANDYBRIDGE, "sandybridge", ANVIL_ARCH_X86_64, X86_V2 | ANVIL_FEATURE_X86_PCLMUL | ANVIL_FEATURE_X86_AVX },
+        X86_BASE | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_SSSE3 | ANVIL_FEATURE_X86_CX16, &sched_core2 },
+    { ANVIL_CPU_X86_64_NEHALEM, "nehalem", ANVIL_ARCH_X86_64, X86_V2, &sched_nehalem },
+    { ANVIL_CPU_X86_64_WESTMERE, "westmere", ANVIL_ARCH_X86_64, X86_V2 | ANVIL_FEATURE_X86_PCLMUL, &sched_nehalem },
+    { ANVIL_CPU_X86_64_SANDYBRIDGE, "sandybridge", ANVIL_ARCH_X86_64, X86_V2 | ANVIL_FEATURE_X86_PCLMUL | ANVIL_FEATURE_X86_AVX, &sched_sandybridge },
     { ANVIL_CPU_X86_64_IVYBRIDGE, "ivybridge", ANVIL_ARCH_X86_64,
-        X86_V2 | ANVIL_FEATURE_X86_PCLMUL | ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_F16C },
-    { ANVIL_CPU_X86_64_HASWELL, "haswell", ANVIL_ARCH_X86_64, X86_HASWELL },
-    { ANVIL_CPU_X86_64_BROADWELL, "broadwell", ANVIL_ARCH_X86_64, X86_HASWELL | ANVIL_FEATURE_X86_ADX },
-    { ANVIL_CPU_X86_64_SKYLAKE, "skylake", ANVIL_ARCH_X86_64, X86_SKYLAKE },
-    { ANVIL_CPU_X86_64_ICELAKE, "icelake-client", ANVIL_ARCH_X86_64, X86_ICELAKE },
-    { ANVIL_CPU_X86_64_ALDERLAKE, "alderlake", ANVIL_ARCH_X86_64, X86_ALDERLAKE },
+        X86_V2 | ANVIL_FEATURE_X86_PCLMUL | ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_F16C, &sched_sandybridge },
+    { ANVIL_CPU_X86_64_HASWELL, "haswell", ANVIL_ARCH_X86_64, X86_HASWELL, &sched_haswell },
+    { ANVIL_CPU_X86_64_BROADWELL, "broadwell", ANVIL_ARCH_X86_64, X86_HASWELL | ANVIL_FEATURE_X86_ADX, &sched_haswell },
+    { ANVIL_CPU_X86_64_SKYLAKE, "skylake", ANVIL_ARCH_X86_64, X86_SKYLAKE, &sched_skylake },
+    { ANVIL_CPU_X86_64_ICELAKE, "icelake-client", ANVIL_ARCH_X86_64, X86_ICELAKE, &sched_icelake },
+    { ANVIL_CPU_X86_64_ALDERLAKE, "alderlake", ANVIL_ARCH_X86_64, X86_ALDERLAKE, &sched_goldencove },
     /* AMD as clang 23 and GCC 16 have them (k8, k8-sse3, amdfam10, bdver1,
      * bdver2).  The first K8 revisions: SSE3 and CMPXCHG16B came with
      * revision E (CX16 as clang lists it; GCC's k8-sse3 leaves it out). */
-    { ANVIL_CPU_X86_64_K8, "k8", ANVIL_ARCH_X86_64, X86_BASE },
-    { ANVIL_CPU_X86_64_K8_SSE3, "k8-sse3", ANVIL_ARCH_X86_64, X86_BASE | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_CX16 },
+    { ANVIL_CPU_X86_64_K8, "k8", ANVIL_ARCH_X86_64, X86_BASE, &sched_k8 },
+    { ANVIL_CPU_X86_64_K8_SSE3, "k8-sse3", ANVIL_ARCH_X86_64, X86_BASE | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_CX16, &sched_k8 },
     /* Family 10h: SSE4a and ABM (popcnt, lzcnt), no SSSE3 or SSE4.1/4.2. */
     { ANVIL_CPU_X86_64_K10, "k10", ANVIL_ARCH_X86_64,
-        X86_BASE | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_CX16 | ANVIL_FEATURE_X86_SSE4A | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_LZCNT },
+        X86_BASE | ANVIL_FEATURE_X86_SSE3 | ANVIL_FEATURE_X86_CX16 | ANVIL_FEATURE_X86_SSE4A | ANVIL_FEATURE_X86_POPCNT | ANVIL_FEATURE_X86_LZCNT, &sched_k8 },
     /* Family 15h models 00h to 0Fh: FMA4 only (FMA3, BMI1 and F16C came with
      * Piledriver), no MOVBE. */
-    { ANVIL_CPU_X86_64_BULLDOZER, "bulldozer", ANVIL_ARCH_X86_64, X86_BULLDOZER },
+    { ANVIL_CPU_X86_64_BULLDOZER, "bulldozer", ANVIL_ARCH_X86_64, X86_BULLDOZER, &sched_bulldozer },
     /* Family 15h models 10h to 1Fh; still no MOVBE or BMI2. */
     { ANVIL_CPU_X86_64_PILEDRIVER, "piledriver", ANVIL_ARCH_X86_64,
-        X86_BULLDOZER | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 | ANVIL_FEATURE_X86_F16C },
-    { ANVIL_CPU_X86_64_ZEN, "zen", ANVIL_ARCH_X86_64, X86_ZEN },
-    { ANVIL_CPU_X86_64_ZEN2, "zen2", ANVIL_ARCH_X86_64, X86_ZEN },
-    { ANVIL_CPU_X86_64_ZEN3, "zen3", ANVIL_ARCH_X86_64, X86_ZEN3 },
-    { ANVIL_CPU_X86_64_ZEN4, "zen4", ANVIL_ARCH_X86_64, X86_ZEN4 },
-    { ANVIL_CPU_X86_64_V2, "x86-64-v2", ANVIL_ARCH_X86_64, X86_V2 },
-    { ANVIL_CPU_X86_64_V3, "x86-64-v3", ANVIL_ARCH_X86_64, X86_V3 },
-    { ANVIL_CPU_X86_64_V4, "x86-64-v4", ANVIL_ARCH_X86_64, X86_V4 },
-    { ANVIL_CPU_X86_64_SKYLAKE_AVX512, "skylake-avx512", ANVIL_ARCH_X86_64, X86_SKYLAKE_AVX512 },
-    { ANVIL_CPU_X86_64_CASCADELAKE, "cascadelake", ANVIL_ARCH_X86_64, X86_SKYLAKE_AVX512 | ANVIL_FEATURE_X86_AVX512VNNI },
+        X86_BULLDOZER | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 | ANVIL_FEATURE_X86_F16C, &sched_bulldozer },
+    { ANVIL_CPU_X86_64_ZEN, "zen", ANVIL_ARCH_X86_64, X86_ZEN, &sched_zen },
+    { ANVIL_CPU_X86_64_ZEN2, "zen2", ANVIL_ARCH_X86_64, X86_ZEN, &sched_zen },
+    { ANVIL_CPU_X86_64_ZEN3, "zen3", ANVIL_ARCH_X86_64, X86_ZEN3, &sched_zen3 },
+    { ANVIL_CPU_X86_64_ZEN4, "zen4", ANVIL_ARCH_X86_64, X86_ZEN4, &sched_zen3 },
+    { ANVIL_CPU_X86_64_V2, "x86-64-v2", ANVIL_ARCH_X86_64, X86_V2, NULL },
+    { ANVIL_CPU_X86_64_V3, "x86-64-v3", ANVIL_ARCH_X86_64, X86_V3, NULL },
+    { ANVIL_CPU_X86_64_V4, "x86-64-v4", ANVIL_ARCH_X86_64, X86_V4, NULL },
+    { ANVIL_CPU_X86_64_SKYLAKE_AVX512, "skylake-avx512", ANVIL_ARCH_X86_64, X86_SKYLAKE_AVX512, &sched_skylake },
+    { ANVIL_CPU_X86_64_CASCADELAKE, "cascadelake", ANVIL_ARCH_X86_64, X86_SKYLAKE_AVX512 | ANVIL_FEATURE_X86_AVX512VNNI, &sched_skylake },
     { ANVIL_CPU_X86_64_COOPERLAKE, "cooperlake", ANVIL_ARCH_X86_64,
-        X86_SKYLAKE_AVX512 | ANVIL_FEATURE_X86_AVX512VNNI | ANVIL_FEATURE_X86_AVX512BF16 },
-    { ANVIL_CPU_X86_64_ICELAKE_SERVER, "icelake-server", ANVIL_ARCH_X86_64, X86_ICELAKE },
-    { ANVIL_CPU_X86_64_TIGERLAKE, "tigerlake", ANVIL_ARCH_X86_64, X86_ICELAKE },
-    { ANVIL_CPU_X86_64_ROCKETLAKE, "rocketlake", ANVIL_ARCH_X86_64, X86_ICELAKE },
-    { ANVIL_CPU_X86_64_SAPPHIRERAPIDS, "sapphirerapids", ANVIL_ARCH_X86_64, X86_SAPPHIRERAPIDS },
-    { ANVIL_CPU_X86_64_EMERALDRAPIDS, "emeraldrapids", ANVIL_ARCH_X86_64, X86_SAPPHIRERAPIDS },
+        X86_SKYLAKE_AVX512 | ANVIL_FEATURE_X86_AVX512VNNI | ANVIL_FEATURE_X86_AVX512BF16, &sched_skylake },
+    { ANVIL_CPU_X86_64_ICELAKE_SERVER, "icelake-server", ANVIL_ARCH_X86_64, X86_ICELAKE, &sched_icelake },
+    { ANVIL_CPU_X86_64_TIGERLAKE, "tigerlake", ANVIL_ARCH_X86_64, X86_ICELAKE, &sched_icelake },
+    { ANVIL_CPU_X86_64_ROCKETLAKE, "rocketlake", ANVIL_ARCH_X86_64, X86_ICELAKE, &sched_icelake },
+    { ANVIL_CPU_X86_64_SAPPHIRERAPIDS, "sapphirerapids", ANVIL_ARCH_X86_64, X86_SAPPHIRERAPIDS, &sched_goldencove },
+    { ANVIL_CPU_X86_64_EMERALDRAPIDS, "emeraldrapids", ANVIL_ARCH_X86_64, X86_SAPPHIRERAPIDS, &sched_goldencove },
     /* AVX10.1 as GCC 16 and Intel list it; clang 23 leaves the bit off
      * (the instructions are the Sapphire Rapids set either way). */
-    { ANVIL_CPU_X86_64_GRANITERAPIDS, "graniterapids", ANVIL_ARCH_X86_64, X86_SAPPHIRERAPIDS | ANVIL_FEATURE_X86_AVX10_1 },
+    { ANVIL_CPU_X86_64_GRANITERAPIDS, "graniterapids", ANVIL_ARCH_X86_64, X86_SAPPHIRERAPIDS | ANVIL_FEATURE_X86_AVX10_1, &sched_goldencove },
     { ANVIL_CPU_X86_64_DIAMONDRAPIDS, "diamondrapids", ANVIL_ARCH_X86_64,
         X86_SAPPHIRERAPIDS | ANVIL_FEATURE_X86_AVX10_2 | ANVIL_FEATURE_X86_AVX10_1 | ANVIL_FEATURE_X86_AVXIFMA |
-        ANVIL_FEATURE_X86_AVXVNNIINT8 | ANVIL_FEATURE_X86_CMPCCXADD | ANVIL_FEATURE_X86_APX },
-    { ANVIL_CPU_X86_64_RAPTORLAKE, "raptorlake", ANVIL_ARCH_X86_64, X86_ALDERLAKE },
-    { ANVIL_CPU_X86_64_METEORLAKE, "meteorlake", ANVIL_ARCH_X86_64, X86_ALDERLAKE },
-    { ANVIL_CPU_X86_64_ARROWLAKE, "arrowlake", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
-    { ANVIL_CPU_X86_64_ARROWLAKE_S, "arrowlake-s", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
-    { ANVIL_CPU_X86_64_LUNARLAKE, "lunarlake", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
-    { ANVIL_CPU_X86_64_PANTHERLAKE, "pantherlake", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
-    { ANVIL_CPU_X86_64_SIERRAFOREST, "sierraforest", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
-    { ANVIL_CPU_X86_64_CLEARWATERFOREST, "clearwaterforest", ANVIL_ARCH_X86_64, X86_ARROWLAKE },
-    { ANVIL_CPU_X86_64_ZEN5, "zen5", ANVIL_ARCH_X86_64, X86_ZEN4 | ANVIL_FEATURE_X86_AVXVNNI },
+        ANVIL_FEATURE_X86_AVXVNNIINT8 | ANVIL_FEATURE_X86_CMPCCXADD | ANVIL_FEATURE_X86_APX, &sched_goldencove },
+    { ANVIL_CPU_X86_64_RAPTORLAKE, "raptorlake", ANVIL_ARCH_X86_64, X86_ALDERLAKE, &sched_goldencove },
+    { ANVIL_CPU_X86_64_METEORLAKE, "meteorlake", ANVIL_ARCH_X86_64, X86_ALDERLAKE, &sched_goldencove },
+    { ANVIL_CPU_X86_64_ARROWLAKE, "arrowlake", ANVIL_ARCH_X86_64, X86_ARROWLAKE, &sched_goldencove },
+    { ANVIL_CPU_X86_64_ARROWLAKE_S, "arrowlake-s", ANVIL_ARCH_X86_64, X86_ARROWLAKE, &sched_goldencove },
+    { ANVIL_CPU_X86_64_LUNARLAKE, "lunarlake", ANVIL_ARCH_X86_64, X86_ARROWLAKE, &sched_goldencove },
+    { ANVIL_CPU_X86_64_PANTHERLAKE, "pantherlake", ANVIL_ARCH_X86_64, X86_ARROWLAKE, &sched_goldencove },
+    { ANVIL_CPU_X86_64_SIERRAFOREST, "sierraforest", ANVIL_ARCH_X86_64, X86_ARROWLAKE, &sched_crestmont },
+    { ANVIL_CPU_X86_64_CLEARWATERFOREST, "clearwaterforest", ANVIL_ARCH_X86_64, X86_ARROWLAKE, &sched_crestmont },
+    { ANVIL_CPU_X86_64_ZEN5, "zen5", ANVIL_ARCH_X86_64, X86_ZEN4 | ANVIL_FEATURE_X86_AVXVNNI, &sched_zen5 },
     
     /* Sentinel */
-    { 0, NULL, 0, 0 }
+    { 0, NULL, 0, 0, NULL }
 };
 
 /* Find CPU model info */
@@ -737,6 +834,30 @@ anvil_cpu_features_t anvil_cpu_model_features(anvil_cpu_model_t cpu)
 {
     const cpu_model_info_t *info = find_cpu_model_info(cpu);
     return info ? info->features : 0;
+}
+
+const anvil_sched_model_t *anvil_cpu_sched_model(anvil_cpu_model_t cpu)
+{
+    const cpu_model_info_t *info = find_cpu_model_info(cpu);
+    return info ? info->sched : NULL;
+}
+
+anvil_sched_unit_t anvil_sched_class_unit(anvil_sched_class_t sched_class)
+{
+    switch (sched_class) {
+    case ANVIL_SCHED_LOAD:
+    case ANVIL_SCHED_STORE:
+        return ANVIL_SCHED_UNIT_MEMORY;
+    case ANVIL_SCHED_FP_ADD:
+    case ANVIL_SCHED_FP_MUL:
+    case ANVIL_SCHED_FP_DIV:
+    case ANVIL_SCHED_VECTOR:
+        return ANVIL_SCHED_UNIT_FP_VECTOR;
+    case ANVIL_SCHED_BRANCH:
+        return ANVIL_SCHED_UNIT_BRANCH;
+    default:
+        return ANVIL_SCHED_UNIT_INTEGER;
+    }
 }
 
 /* Opaque accessors so context.c can validate a candidate CPU without

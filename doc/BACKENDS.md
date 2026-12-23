@@ -24,6 +24,45 @@ if (anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_VSX)) {
 anvil_cpu_model_t cpu = anvil_ctx_get_cpu(ctx);
 ```
 
+#### Scheduling models
+
+Each CPU model row in `src/core/cpu_table.c` names a scheduling model
+(`anvil_sched_model_t`, `include/anvil/anvil_cpu.h`; `anvil_cpu_sched_model`):
+the instructions issued per cycle, whether the core issues in order, the
+units of each kind (integer, load/store, FP and vector, branch) and, per
+instruction class (`anvil_sched_class_t`: ALU, multiply, divide, load,
+store, FP add, FP multiply, FP divide, vector, branch), a latency and the
+cycles the unit stays busy (more than one only where it is not pipelined).
+The class of a MachineIR instruction comes from its opcode, its result's
+register class and, for VECTOR and SCALAR, its IR operation
+(`anvil_mir_sched_class`); the unit from the class
+(`anvil_sched_class_unit`). The figures are coarse, from the vendors'
+optimization manuals and timing tables, checked against LLVM's
+scheduling models where it has them. The generic rows and the
+architecture levels (`generic`, `x86-64-v2` to `v4`, `armv8.1-a` to
+`armv9.6-a`) have none, so code for them keeps the lowered order. A new
+target or CPU adds one row (a new family, m68k or Linux s390x, one
+`SCHED_MODEL` entry for each core it names).
+
+| Target | Models (rows sharing one model) | In order |
+|---|---|---|
+| x86 | i386, i486, Pentium (MMX), P6 (Pentium Pro to III), NetBurst (Pentium 4, Nocona), K6, K7 (Athlon, XP), K8 (K8, K8 SSE3, K10), Core 2, Nehalem (Westmere), Sandy Bridge (Ivy Bridge), Haswell (Broadwell), Skylake (Skylake-AVX512, Cascade Lake, Cooper Lake), Ice Lake (server, Tiger Lake, Rocket Lake), Golden Cove (Alder Lake to Panther Lake, Sapphire to Diamond Rapids), Crestmont (Sierra Forest, Clearwater Forest), Bulldozer (Piledriver), Zen (Zen 2), Zen 3 (Zen 4), Zen 5 | i386, i486, Pentium |
+| ARM64 | Cortex-A53, A55, A510 (A520), A57, A72, A73 (A75), A76 (A77, A78, Neoverse N1), X1 (Neoverse V1), A710 (A715 to A725, Neoverse N2, N3), X2 (X3, X4, X925, Neoverse V2, V3), Apple M1 (M2 to M4), AmpereOne (1A, 1B), Oryon | A53, A55, A510, A520 |
+| PowerPC | 601, 603, 604, 750 (G3), 7400 (G4), 7450 (G4e), 440FP, 476FP, e500mc, e5500 (e6500), POWER4 (970, 970FX, 970MP, POWER4+, POWER5, POWER5+), POWER6, POWER7, POWER8, POWER9, POWER10 (Power11) | 601, 603, G3, G4, 440FP, POWER6 |
+| SystemZ | G1 (S/370, S/370-XA, G1 to G4), G5 (G6), z900, z990 (z9), z10, z196 (zEC12), z13 (z14 to z17) | up to z10 |
+
+`anvil_ctx_schedule_model` decides whether lowering hands the model to
+the function: with the default mode (`ANVIL_SCHEDULE_DEFAULT`) only an
+in-order model from `ANVIL_OPT_STANDARD` (-O2) on; `ANVIL_SCHEDULE_ALWAYS`
+(MCC `-fschedule-insns`) every model at every level;
+`ANVIL_SCHEDULE_OFF` (`-fno-schedule-insns`) never
+(`anvil_ctx_set_scheduling`). The default CPUs of PowerPC 32 (`g3`),
+S/370 and S/370-XA (`s370`), S/390 (`g5`) and z/Architecture (`z900`)
+issue in order, so those targets schedule at -O2 without `-mcpu`;
+x86-64, i386 (`pentium4`), ARM64 and the 64-bit PowerPC targets default
+to models that do not. Out-of-order models stay off by default
+until an A/B measurement shows a gain on them (doc/REVIEW.md R163).
+
 Every instruction choice that depends on the processor generation must come
 from these features, never from the architecture alone: the target
 descriptor states what the *architecture* defines (register width, byte
@@ -1020,7 +1059,8 @@ anvil_mir_optimize_before_allocation (order_blocks, address constants,
 local_cse, dead values, frame offsets, fold_address_arithmetic,
 hoist_loop_constants, coalescing,
 duplicate_branch_targets, exit-copy sinking, dead pure values)  ->
-fold_memory_updates  ->  order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
+fold_memory_updates  ->  order_blocks  ->  coalesce_copies  ->  split_early_return
+->  scheduling (anvil_mir_schedule, by the function's model only)  ->  printer scratch
 ->  frame addresses across calls  ->  verify-legal  ->  registerless operands
 and extension copies  ->  hoist materialized constants  ->  merge block
 constants  ->  regalloc, splitting around loops, materialize_spills and
@@ -1145,6 +1185,85 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   #-4]` on ARM64, `addi %r3, %r1, 44` and `lwz %r3, 44(%r1)` on PowerPC.
   SystemZ calls change no allocatable register (the callee saves them all),
   so nothing there is live across one.
+- **Instruction scheduling** (`anvil_mir_schedule`, `src/machine/schedule.c`,
+  through `mir_schedule` in the driver): one list scheduler for every
+  target, run only when the function carries a scheduling model
+  (`anvil_mir_func_set_sched_model`; lowering sets it from
+  `anvil_ctx_schedule_model`, see "Scheduling models" above). Compares are
+  sunk to their readers first (`anvil_mir_sink_compares`). A region is a
+  run of one block's instructions between barriers: calls and their
+  pseudos (stack arguments, which SystemZ's parameter list wants in one
+  run up to the call, and results), incoming stack arguments (read through
+  whatever addresses the incoming area: on SystemZ R1, the parameter list's
+  address, which holds it on entry only and which the HLASM printer then
+  takes as a temporary), returns, branches, VA_START, atomics, dynamic
+  allocation, KEEPALIVE, decimal sequences, spill code, copies (where a
+  copy stands decides which values the allocator joins), anything with
+  clobbers or scratch registers (lowering's; the printers' are annotated
+  after scheduling), anything reading or writing a fixed register or with
+  a fixed result or operand register; at most 256 instructions. Its
+  dependence graph has the register edges (a use after its definition at
+  the producer's latency; a redefinition after the reads and the
+  definition before it; and an instruction after every earlier reader of
+  its operands and of the value it overwrites, a reader of a copy or
+  extension of one included, so that a result can still take the register
+  of an operand dying there and no loop-carried value outlives its next
+  definition), the memory edges (every store against every
+  earlier access and every access against an earlier store, a load after
+  a store at the store's latency, unless both carry locations the
+  function's rule tells apart; volatile accesses keep their order with
+  every access; an access a loop rotation copies
+  (`anvil_mir_duplicate_branch_targets`) loses its location, since the
+  copy runs where the loop has moved on),
+  and the flag edges: for a compare with several flag readers
+  (`anvil_mir_flag_readers_last`), each instruction the target's
+  `keeps_flags` hook (in `anvil_mir_allocation_t`) does not keep stays on
+  its side of the compare, of the last reader and of each reader between.
+  The lowering gives the MIR accesses of an IR load or store the IR
+  address and size (`anvil_mir_set_instr_memory_location`) when its
+  lowering made plain accesses of that kind alone, and the rule
+  (`anvil_mir_func_set_memory_disjoint`) is `anvil_memory_alias` saying
+  `ANVIL_ALIAS_NO`. Glued instructions (`anvil_mir_isel_schedule_glue`)
+  move as one node, the range between a value and its fold's reader
+  included: carry chains and steps, conditions added or masked, a compare
+  and its single reader within `ANVIL_MIR_ISEL_FOLD_WINDOW`, a value and a
+  compare reading it after nothing but copies and constants (the printers'
+  record forms and flags reuse), a value and the copy that is its only
+  reader, a mask read by a compare, and the target's folds (`schedule_folds`, `ANVIL_MIR_GLUE_*`): x86 a load into
+  its reader (memory operands); ARM64 extending loads, shifted and
+  extended operands, multiply-adds, bitfield pairs, select arms, `ldp`/`stp`
+  pairs (past constants between them, the address one vreg or one
+  symbol's or frame slot's) and pre- and post-indexed accesses; PowerPC
+  multiply-adds, rotate-and-mask chains (multiplies by a power of two
+  among them) and update forms; SystemZ loads into their readers,
+  widenings and rotate-and-mask chains. A constant
+  (`anvil_mir_instr_recomputable`) moves with the instruction after it,
+  where the later hoisting, merging and immediate folds expect it. A
+  barrier glued to an instruction fixes it too. The list scheduler simulates the model's
+  in-order issue (issue width, units per kind, a unit busy for an
+  unpipelined operation's occupancy) and places, at each step, the first
+  ready node in source order unless another ready node issues sooner, the
+  longest latency path to the region's end deciding among those. A class's
+  live values may rise up to the pool registers the function writes
+  without saving them (`unsaved_registers` in `anvil_mir_allocation_t`,
+  from each ABI's call clobbers; on SystemZ every register, the prologue
+  saving all general registers and no floating one) and one short of the
+  class's pool (room for a reload), or to the source order's peak where
+  that is higher; a node that would pass the limit waits. A region whose
+  source order already needs more registers than the pool keeps that
+  order: the allocator spills there, and another order only moves the
+  spills. A region keeps its new order only when the model counts fewer
+  cycles for it and no class's peak passes the limit;
+  otherwise, and for every function without a model, the order stays as
+  lowered. Ties go to the earlier instruction, so the order is
+  deterministic. The values live past each region come from one backward
+  walk through its block, the regions taken from the last. Every region's order is decided before any is committed,
+  and a failed allocation (`anvil_mir_calloc`, `anvil_mir_realloc`) leaves
+  the function as it was.
+  `anvil_mir_block_cycles` gives the model's count for a block in its
+  current order (the static measure of doc/REVIEW.md R161). The
+  post-allocation scheduler (anti and output dependences on physical
+  registers and spill slots, for in-order cores) is open (R162).
 - **Flag-reader gathering** (`anvil_mir_gather_flag_readers`, called by
   each printer before the registerless marking with its
   `anvil_mir_keeps_flags_fn`): each instruction between a compare and its

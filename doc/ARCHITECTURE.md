@@ -454,6 +454,9 @@ For each source function:
     2. Pin ABI/fixed registers (params, returns, call args/results)
        with anvil_mir_set_fixed_reg.
     3. anvil_mir_coalesce_copies   - remove redundant copies.
+       anvil_mir_schedule - reorder each block's instructions by the
+       function's scheduling model, when it has one (in-order CPU
+       models from -O2 by default; doc/BACKENDS.md).
     4. anvil_regalloc_linear_scan_classes - per-class linear-scan
        allocation (GPR/FPR), producing phys-reg or spill-slot assignments.
     5. anvil_mir_materialize_spills - insert spill load/store using
@@ -517,6 +520,7 @@ src/
 ├── machine/           # Target-independent MachineIR + register allocation
 │   ├── machine_ir.c   # MachineIR container (vregs, blocks, slots, coalesce)
 │   ├── regalloc.c     # Linear-scan allocation + spill materialization
+│   ├── schedule.c     # Instruction scheduling by the CPU's model
 │   └── machine_internal.h
 │
 ├── opt/               # Optimization passes (see OPTIMIZATION.md)

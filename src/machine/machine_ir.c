@@ -58,6 +58,11 @@ void *anvil_mir_calloc(anvil_mir_func_t *func, size_t count, size_t size)
     return anvil_alloc_fail_next(&func->alloc_fail) ? NULL : calloc(count, size);
 }
 
+void *anvil_mir_realloc(anvil_mir_func_t *func, void *ptr, size_t size)
+{
+    return anvil_alloc_fail_next(&func->alloc_fail) ? NULL : realloc(ptr, size);
+}
+
 void anvil_mir_func_destroy(anvil_mir_func_t *func)
 {
     if (!func) return;
@@ -167,6 +172,42 @@ void anvil_mir_func_set_debug_source(anvil_mir_func_t *func, const anvil_func_t 
 const anvil_func_t *anvil_mir_func_debug_source(const anvil_mir_func_t *func)
 {
     return func ? func->debug_source : NULL;
+}
+
+void anvil_mir_func_set_sched_model(anvil_mir_func_t *func, const anvil_sched_model_t *model)
+{
+    if (func)
+        func->sched_model = model;
+}
+
+const anvil_sched_model_t *anvil_mir_func_sched_model(const anvil_mir_func_t *func)
+{
+    return func ? func->sched_model : NULL;
+}
+
+void anvil_mir_func_set_memory_disjoint(anvil_mir_func_t *func, anvil_mir_disjoint_fn disjoint)
+{
+    if (func)
+        func->memory_disjoint = disjoint;
+}
+
+const void *anvil_mir_get_instr_memory_location(const anvil_mir_func_t *func, size_t index, size_t *bytes)
+{
+    if (!func || index >= func->num_instrs)
+        return NULL;
+    if (bytes)
+        *bytes = func->instrs[index].memory_bytes;
+    return func->instrs[index].memory_location;
+}
+
+bool anvil_mir_set_instr_memory_location(anvil_mir_func_t *func, size_t index, const void *location, size_t bytes)
+{
+    if (!func || index >= func->num_instrs || (func->instrs[index].op != ANVIL_MIR_OP_LOAD && func->instrs[index].op != ANVIL_MIR_OP_STORE) ||
+        (location && !bytes))
+        return false;
+    func->instrs[index].memory_location = location;
+    func->instrs[index].memory_bytes = location ? bytes : 0;
+    return true;
 }
 
 anvil_cpu_features_t anvil_mir_func_cpu_features(const anvil_mir_func_t *func)
@@ -3405,6 +3446,19 @@ static bool compare_may_pass(const anvil_mir_instr_t *compare, const anvil_mir_i
     return true;
 }
 
+uint8_t *anvil_mir_use_counts(anvil_mir_func_t *func)
+{
+    uint8_t *uses = anvil_mir_calloc(func, func->num_vregs ? func->num_vregs : 1, 1);
+    for (size_t index = 0; uses && index < func->num_instrs; index++) {
+        const anvil_mir_instr_t *instr = &func->instrs[index];
+        for (size_t use = 0; use < instr->num_uses; use++) {
+            if (instr->uses[use] < func->num_vregs && uses[instr->uses[use]] < UINT8_MAX)
+                uses[instr->uses[use]]++;
+        }
+    }
+    return uses;
+}
+
 /* A compare whose only use is the condition of a later BR_COND or SELECT in
  * its block moves down to just before it (past what it may pass), so the
  * printer can branch or select on the flags instead of materializing the
@@ -3413,7 +3467,7 @@ bool anvil_mir_sink_compares(anvil_mir_func_t *func)
 {
     if (!func || !func->num_vregs || func->num_instrs < 2)
         return func != NULL;
-    uint8_t *uses = calloc(func->num_vregs, 1), *defs = calloc(func->num_vregs, 1);
+    uint8_t *uses = anvil_mir_use_counts(func), *defs = anvil_mir_calloc(func, func->num_vregs ? func->num_vregs : 1, 1);
     if (!uses || !defs) {
         free(uses);
         free(defs);
@@ -3423,10 +3477,6 @@ bool anvil_mir_sink_compares(anvil_mir_func_t *func)
         const anvil_mir_instr_t *instr = &func->instrs[index];
         if (instr->def != ANVIL_MIR_NO_VREG && instr->def < func->num_vregs && defs[instr->def] < UINT8_MAX)
             defs[instr->def]++;
-        for (size_t use = 0; use < instr->num_uses; use++) {
-            if (instr->uses[use] < func->num_vregs && uses[instr->uses[use]] < UINT8_MAX)
-                uses[instr->uses[use]]++;
-        }
     }
     for (size_t index = 0; index + 1 < func->num_instrs; index++) {
         anvil_mir_instr_t compare = func->instrs[index];
@@ -3621,7 +3671,7 @@ bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags
 {
     if (!func || !keeps || !func->num_vregs)
         return func != NULL;
-    uint8_t *uses = anvil_mir_calloc(func, func->num_vregs, 1);
+    uint8_t *uses = anvil_mir_use_counts(func);
     bool *up = anvil_mir_calloc(func, func->num_instrs + 1, sizeof(*up));
     bool *down = anvil_mir_calloc(func, func->num_instrs + 1, sizeof(*down));
     bool *group = anvil_mir_calloc(func, func->num_instrs + 1, sizeof(*group));
@@ -3633,13 +3683,6 @@ bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags
         free(group);
         free(moved);
         return false;
-    }
-    for (size_t index = 0; index < func->num_instrs; index++) {
-        const anvil_mir_instr_t *instr = &func->instrs[index];
-        for (size_t use = 0; use < instr->num_uses; use++) {
-            if (instr->uses[use] < func->num_vregs && uses[instr->uses[use]] < UINT8_MAX)
-                uses[instr->uses[use]]++;
-        }
     }
     for (size_t index = 0; index < func->num_instrs; index++) {
         const anvil_mir_instr_t *compare = &func->instrs[index];
@@ -6450,6 +6493,10 @@ bool anvil_mir_duplicate_branch_targets(anvil_mir_func_t *func, size_t max_instr
                         break;
                     }
                     copy.block = jump->block;
+                    /* A location names an address within one run of the
+                     * IR block; the copy runs where the loop has moved on. */
+                    copy.memory_location = NULL;
+                    copy.memory_bytes = 0;
                     for (size_t u = 0; u < copy.num_uses; u++)
                         for (size_t r = 0; r < num_renamed; r++)
                             if (copy.uses[u] == renamed_from[r])
