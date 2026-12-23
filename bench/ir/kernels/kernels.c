@@ -20,6 +20,7 @@ bool bench_build_saxpy(bench_t *b);
 bool bench_build_dot8(bench_t *b);
 bool bench_build_dot16(bench_t *b);
 bool bench_build_tails(bench_t *b);
+bool bench_build_blocks(bench_t *b);
 bool bench_build_fpmix(bench_t *b);
 bool bench_build_fpconst(bench_t *b);
 bool bench_build_bits(bench_t *b);
@@ -37,7 +38,7 @@ const bench_kernel_t bench_kernels[] = {
     {"dot8", bench_build_dot8},           {"dot16", bench_build_dot16},     {"tails", bench_build_tails},
     {"fpmix", bench_build_fpmix},         {"fpconst", bench_build_fpconst}, {"bits", bench_build_bits},
     {"edges", bench_build_edges},         {"states", bench_build_states},   {"threshold", bench_build_threshold},
-    {"conditions", bench_build_conditions},
+    {"conditions", bench_build_conditions}, {"blocks", bench_build_blocks},
 };
 
 const size_t bench_num_kernels = sizeof(bench_kernels) / sizeof(bench_kernels[0]);

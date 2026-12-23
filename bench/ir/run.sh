@@ -60,7 +60,7 @@ case "$ARCH" in
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
 [ ${#KERNELS[@]} -eq 0 ] && KERNELS=(fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails fpmix fpconst bits edges
-                                     states threshold conditions)
+                                     states threshold conditions blocks)
 
 # The reference compiler's and qemu's CPU for ANVIL's model MODEL with the
 # feature changes FEATURES ("+avx512vl+nosse4a").  A feature the compiler
