@@ -225,6 +225,10 @@ typedef struct {
 /* The register at `index` of `config`'s pool (`phys_regs` NULL: the
  * register numbered `index`). */
 int anvil_regalloc_config_register(const anvil_regalloc_class_config_t *config, int index);
+/* Whether `reg` is in `config`'s pool (NULL: no pool, false). */
+bool anvil_regalloc_config_has_register(const anvil_regalloc_class_config_t *config, int reg);
+/* The registers of `config`'s pool numbered below 64, as a mask. */
+uint64_t anvil_regalloc_config_mask(const anvil_regalloc_class_config_t *config);
 
 typedef struct {
     anvil_mir_reg_class_t reg_class;

@@ -1,7 +1,6 @@
 #include "mir_legal.h"
 #include "mir_isel.h"
 
-#include <limits.h>
 #include <stdlib.h>
 
 
@@ -295,25 +294,13 @@ static bool mir_dump_allocated(const anvil_mir_func_t *mir)
     return true;
 }
 
-/* The registers of `config`'s pool, as a mask over register numbers. */
-static uint64_t mir_pool_mask(const anvil_regalloc_class_config_t *config)
-{
-    uint64_t mask = 0;
-    for (int r = 0; r < config->num_phys_regs; r++) {
-        int reg = anvil_regalloc_config_register(config, r);
-        if (reg >= 0 && (unsigned)reg < sizeof(mask) * CHAR_BIT)
-            mask |= UINT64_C(1) << reg;
-    }
-    return mask;
-}
-
 /* Schedules `mir` for `schedule`, over the printers' glue of its current
  * order, before allocation or after it (`changed` reports a new order). */
 static bool mir_schedule_glued(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target, anvil_mir_schedule_target_t *schedule, bool allocated,
                                bool *changed)
 {
     size_t count = anvil_mir_num_instrs(mir);
-    bool *glued = calloc(count ? count : 1, sizeof(*glued));
+    bool *glued = anvil_mir_calloc(mir, count ? count : 1, sizeof(*glued));
     if (!glued)
         return false;
     schedule->keeps_flags = target->keeps_flags;
@@ -339,7 +326,7 @@ static bool mir_schedule(anvil_mir_func_t *mir, const anvil_mir_allocation_t *ta
         const anvil_regalloc_class_config_t *config = &target->configs[c];
         if ((size_t)config->reg_class >= ANVIL_MIR_REG_CLASS_COUNT)
             continue;
-        uint64_t unsaved = target->unsaved_registers[config->reg_class] & mir_pool_mask(config);
+        uint64_t unsaved = target->unsaved_registers[config->reg_class] & anvil_regalloc_config_mask(config);
         schedule.allocatable[config->reg_class] = config->num_phys_regs;
         for (; unsaved; unsaved &= unsaved - 1)
             schedule.registers[config->reg_class]++;
@@ -360,7 +347,7 @@ static bool mir_schedule_allocated(anvil_mir_func_t *mir, const anvil_mir_alloca
         bool pool = c < target->num_configs;
         const anvil_regalloc_class_config_t *config = pool ? &target->configs[c] : &target->scratch_configs[c - target->num_configs];
         if ((size_t)config->reg_class < ANVIL_MIR_REG_CLASS_COUNT && (pool || config->printer_declares_writes))
-            schedule.declared[config->reg_class] |= mir_pool_mask(config);
+            schedule.declared[config->reg_class] |= anvil_regalloc_config_mask(config);
     }
     bool changed = false;
     return mir_schedule_glued(mir, target, &schedule, true, &changed) && (!changed || target->verify(mir, target->user));

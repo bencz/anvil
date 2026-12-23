@@ -3422,8 +3422,32 @@ static void test_extensions_printed_as_copies_share_registers(void)
     }
 }
 
+/* A pool's registers: listed, or 0 to n - 1 without a list; membership
+ * and the mask read the same set. */
+static void test_pool_registers(void)
+{
+    static const int listed[] = {9, 3, 63};
+    anvil_regalloc_class_config_t explicit_pool = {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = listed};
+    anvil_regalloc_class_config_t implicit_pool = {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 4, .phys_regs = NULL};
+    CHECK(anvil_regalloc_config_register(&explicit_pool, 1) == 3 && anvil_regalloc_config_register(&implicit_pool, 2) == 2,
+          "a pool's registers come from its list, or are numbered by index without one");
+    CHECK(anvil_regalloc_config_has_register(&explicit_pool, 63) && !anvil_regalloc_config_has_register(&explicit_pool, 0) &&
+              anvil_regalloc_config_has_register(&implicit_pool, 3) && !anvil_regalloc_config_has_register(&implicit_pool, 4) &&
+              !anvil_regalloc_config_has_register(NULL, 0) && !anvil_regalloc_config_has_register(&implicit_pool, -1),
+          "pool membership reads the list, the implicit numbering and no pool");
+    CHECK(anvil_regalloc_config_mask(&explicit_pool) == ((UINT64_C(1) << 9) | (UINT64_C(1) << 3) | (UINT64_C(1) << 63)) &&
+              anvil_regalloc_config_mask(&implicit_pool) == UINT64_C(0xF) && anvil_regalloc_config_mask(NULL) == 0,
+          "a pool's mask holds exactly its members");
+    static const int bounds[] = {-1, 64, 70, 5};
+    anvil_regalloc_class_config_t bounded_pool = {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 4, .phys_regs = bounds};
+    CHECK(anvil_regalloc_config_mask(&bounded_pool) == (UINT64_C(1) << 5) && anvil_regalloc_config_has_register(&bounded_pool, 70) &&
+              !anvil_regalloc_config_has_register(&bounded_pool, -1),
+          "a mask leaves out listed registers beyond its width, and no negative number is a member");
+}
+
 int main(void)
 {
+    test_pool_registers();
     test_aliased_registers_share_storage();
     test_aliased_registers_and_reloads();
     test_aliased_registers_in_loop_splits();

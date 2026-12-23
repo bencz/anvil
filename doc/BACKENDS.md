@@ -1260,8 +1260,16 @@ model only)  ->  verify-legal (when an order changed)
   lowered. Ties go to the earlier instruction, so the order is
   deterministic. The values live past each region come from one backward
   walk through its block, the regions taken from the last. Every region's order is decided before any is committed,
-  and a failed allocation (`anvil_mir_calloc`, `anvil_mir_realloc`) leaves
-  the function as it was.
+  and a failed allocation (`anvil_mir_calloc`, `anvil_mir_realloc`, the
+  driver's glue included) leaves the function as it was. Those two fail on
+  the function's own countdown (`anvil_mir_test_fail_alloc_after`) or on
+  the context's, which the lowering shares with the function
+  (`anvil_mir_func_share_alloc_fail`), so `anvil_test_fail_alloc_after`
+  reaches the MachineIR passes that allocate through them. A function
+  lowered from IR (the targets' `*_lower_func_to_mir`) therefore holds a
+  pointer into its context and is destroyed before it. Such a failure
+  records no error in the context; code generation returns
+  `ANVIL_ERR_CODEGEN`.
   `anvil_mir_block_cycles` gives the model's count for a block in its
   current order (the static measure of doc/REVIEW.md R161).
 - **Scheduling after allocation** (`anvil_mir_schedule_allocated`, the
@@ -2512,7 +2520,10 @@ virtual registers, `anvil_regalloc_linear_scan_classes()` in
 pools (`anvil_regalloc_class_config_t`) plus separate scratch pools used by spill
 materialization. A pool with `phys_regs` NULL is the registers 0 to
 `num_phys_regs - 1`; every reader of a pool goes through
-`anvil_regalloc_config_register`.
+`anvil_regalloc_config_register`, and a test of membership in a whole pool
+through `anvil_regalloc_config_has_register` (the allocator, the spill
+materialization, the loop splitter, and `anvil_regalloc_config_mask`, the
+set the scheduler's driver hands the scheduler).
 
 Key design points to keep in mind when wiring up a new backend:
 

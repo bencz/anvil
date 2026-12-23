@@ -14,8 +14,13 @@
  * and modules
  * compile on every target with scheduling forced on and off, an in-order
  * ARM64 core reordering a load. */
+#include "anvil/anvil_arm64_mir.h"
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_machine.h"
+#include "anvil/anvil_mainframe_mir.h"
+#include "anvil/anvil_ppc_mir.h"
+#include "anvil/anvil_x86_64_mir.h"
+#include "anvil/anvil_x86_mir.h"
 #include "anvil/anvil_opt.h"
 
 #include <stdio.h>
@@ -431,9 +436,11 @@ static void determinism(void)
 }
 
 /* sum(i) a[i] * 3 + b[i] over n, after two independent loads and adds,
- * then a call of ten arguments, loaded and scaled or constants:
- * code for `arch` (`cpu`, GENERIC: the default) in `mode`. */
-static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_schedule_mode_t mode)
+ * then a call of ten arguments, loaded and scaled or constants: code for
+ * `arch` (`cpu`, GENERIC: the default) in `mode`, the context's
+ * allocations failing after `successes` from code generation on (SIZE_MAX:
+ * none fails); NULL when code generation fails. */
+static char *compile_failing(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_schedule_mode_t mode, size_t successes)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     if (!ctx)
@@ -482,13 +489,112 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_schedule_mo
     anvil_build_ret(ctx, result ? anvil_build_add(ctx, result, next_sum, "total") : next_sum);
     char *assembly = NULL;
     size_t length = 0;
+    if (successes != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, successes);
     if (anvil_module_codegen(module, &assembly, &length) != ANVIL_OK) {
         free(assembly);
         assembly = NULL;
     }
+    anvil_test_disable_alloc_fail(ctx);
     anvil_module_destroy(module);
     anvil_ctx_destroy(ctx);
     return assembly;
+}
+
+static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_schedule_mode_t mode)
+{
+    return compile_failing(arch, cpu, mode, SIZE_MAX);
+}
+
+static anvil_mir_func_t *lower_for(anvil_arch_t arch, anvil_func_t *func)
+{
+    switch (arch) {
+    case ANVIL_ARCH_X86_64:
+        return anvil_x86_64_lower_func_to_mir(func);
+    case ANVIL_ARCH_X86:
+        return anvil_x86_lower_func_to_mir(func);
+    case ANVIL_ARCH_ARM64:
+        return anvil_arm64_lower_func_to_mir(func);
+    case ANVIL_ARCH_PPC32:
+        return anvil_ppc_lower_func_to_mir(func, ANVIL_PPC_VARIANT_PPC32);
+    case ANVIL_ARCH_PPC64:
+        return anvil_ppc_lower_func_to_mir(func, ANVIL_PPC_VARIANT_PPC64);
+    case ANVIL_ARCH_PPC64LE:
+        return anvil_ppc_lower_func_to_mir(func, ANVIL_PPC_VARIANT_PPC64LE);
+    case ANVIL_ARCH_S370:
+        return anvil_mainframe_lower_func_to_mir(func, ANVIL_MAINFRAME_VARIANT_S370);
+    case ANVIL_ARCH_ZARCH:
+        return anvil_mainframe_lower_func_to_mir(func, ANVIL_MAINFRAME_VARIANT_ZARCH);
+    default:
+        return NULL;
+    }
+}
+
+/* A function lowered from IR shares its context's countdown: with the
+ * context failing every allocation, a MachineIR pass allocating through
+ * anvil_mir_calloc fails (the compare sinking), and succeeds once the
+ * countdown is off; on every target family. */
+static void shared_countdown(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32,
+                                          ANVIL_ARCH_PPC64,  ANVIL_ARCH_PPC64LE, ANVIL_ARCH_S370, ANVIL_ARCH_ZARCH};
+    for (size_t k = 0; k < sizeof(arches) / sizeof(arches[0]); k++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[k], NULL);
+        bool ok = ctx != NULL;
+        anvil_mir_func_t *mir = NULL;
+        if (ctx) {
+            anvil_type_t *i32 = anvil_type_i32(ctx);
+            anvil_type_t *params[2] = {i32, i32};
+            anvil_module_t *module = anvil_module_create(ctx, "shared");
+            anvil_func_t *func = anvil_func_create(module, "pick", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *less = anvil_build_cmp_lt(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "less");
+            anvil_build_ret(ctx, anvil_build_select(ctx, less, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "picked"));
+            mir = lower_for(arches[k], func);
+            anvil_test_fail_alloc_after(ctx, 0);
+            ok = mir && !anvil_mir_sink_compares(mir);
+            anvil_test_disable_alloc_fail(ctx);
+            ok = ok && anvil_mir_sink_compares(mir);
+            anvil_mir_func_destroy(mir);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+        char message[96];
+        snprintf(message, sizeof(message), "a lowered function fails on its context's countdown (arch %d)", (int)arches[k]);
+        CHECK(ok, message);
+    }
+}
+
+/* The context's allocation countdown reaches the MachineIR passes (the
+ * scheduler, its driver's glue, the flag-reader gathering): code
+ * generation for an in-order default, failed at each allocation in turn,
+ * reports the failure or gives the code it gives without one. */
+static void context_failure(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+    } cases[] = {
+        {ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_CORTEX_A53}, {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3}, {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900},
+    };
+    enum { MAX_SUCCESSES = 20000 };
+    for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+        char *reference = compile(cases[k].arch, cases[k].cpu, ANVIL_SCHEDULE_DEFAULT);
+        bool ok = reference != NULL, finished = false;
+        size_t failed = 0;
+        for (size_t successes = 0; ok && !finished && successes < MAX_SUCCESSES; successes++) {
+            char *assembly = compile_failing(cases[k].arch, cases[k].cpu, ANVIL_SCHEDULE_DEFAULT, successes);
+            finished = assembly != NULL;
+            ok = !assembly || strcmp(assembly, reference) == 0;
+            failed += !assembly;
+            free(assembly);
+        }
+        char message[112];
+        snprintf(message, sizeof(message), "code generation failed at each allocation reports it or gives the same code (%s)", anvil_cpu_model_name(cases[k].cpu));
+        CHECK(ok && finished && failed > 0, message);
+        free(reference);
+    }
 }
 
 /* *p = v * 3; x = *q; return x + v, on an in-order ARM64 core: the
@@ -857,6 +963,8 @@ int main(void)
     allocation_failure(true);
     incoming_arguments();
     targets();
+    context_failure();
+    shared_countdown();
     if (failures) {
         fprintf(stderr, "schedule_regression: %d failure(s)\n", failures);
         return 1;

@@ -132,13 +132,11 @@ struct anvil_mir_func {
     size_t cap_string_literals;
 
     /* anvil_mir_test_fail_alloc_after: anvil_mir_calloc fails once this
-     * many have succeeded. */
+     * many have succeeded, or once the countdown shared with the function
+     * runs out (NULL: none); both count every allocation. */
     anvil_alloc_fail_t alloc_fail;
+    anvil_alloc_fail_t *shared_alloc_fail;
 };
-
-/* calloc and realloc for the passes, failing on request (anvil_mir_test_fail_alloc_after). */
-void *anvil_mir_calloc(anvil_mir_func_t *func, size_t count, size_t size);
-void *anvil_mir_realloc(anvil_mir_func_t *func, void *ptr, size_t size);
 
 bool anvil_mir_valid_vreg(const anvil_mir_func_t *func, anvil_mir_vreg_t vreg);
 /* Per vreg, how many operands read it (saturating at UINT8_MAX); NULL

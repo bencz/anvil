@@ -336,6 +336,27 @@ int anvil_regalloc_config_register(const anvil_regalloc_class_config_t *config, 
     return config->phys_regs ? config->phys_regs[index] : index;
 }
 
+bool anvil_regalloc_config_has_register(const anvil_regalloc_class_config_t *config, int reg)
+{
+    for (int index = 0; config && reg >= 0 && index < config->num_phys_regs; index++) {
+        if (anvil_regalloc_config_register(config, index) == reg)
+            return true;
+    }
+    return false;
+}
+
+_Static_assert(ANVIL_MIR_CLASS_REGISTERS <= 64, "a class's registers fit a 64-bit mask");
+
+uint64_t anvil_regalloc_config_mask(const anvil_regalloc_class_config_t *config)
+{
+    uint64_t mask = 0;
+    for (int reg = 0; reg < ANVIL_MIR_CLASS_REGISTERS; reg++) {
+        if (anvil_regalloc_config_has_register(config, reg))
+            mask |= UINT64_C(1) << reg;
+    }
+    return mask;
+}
+
 static void note_live_range(live_interval_t *intervals,
                             anvil_mir_vreg_t vreg,
                             size_t index)
@@ -1232,12 +1253,7 @@ static bool phys_reg_available(const anvil_mir_func_t *func, const anvil_mir_vre
                                const anvil_regalloc_class_config_t *config, const clobber_map_t *clobbers,
                                const live_interval_t *interval, int candidate)
 {
-    if (!config || candidate < 0)
-        return false;
-    bool in_pool = false;
-    for (int i = 0; i < config->num_phys_regs && !in_pool; i++)
-        in_pool = anvil_regalloc_config_register(config, i) == candidate;
-    if (!in_pool || !register_survives(clobbers, config->reg_class, candidate, interval))
+    if (!anvil_regalloc_config_has_register(config, candidate) || !register_survives(clobbers, config->reg_class, candidate, interval))
         return false;
     return !register_held(func, active, num_active, segments, config->reg_class, candidate, interval->vreg, ANVIL_MIR_NO_VREG);
 }
