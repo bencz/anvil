@@ -250,9 +250,9 @@ void systemz_emit_load_imm(systemz_emit_t *emit, int reg, int64_t imm)
     if (emit->desc->has_64bit_gprs) {
         if (systemz_simm16(imm)) {
             anvil_strbuf_appendf(&emit->code, "         LGHI  %s,%lld\n", systemz_gpr_name(reg), (long long)imm);
-        } else if (imm >= -2147483648LL && imm <= 2147483647LL && (emit->features & ANVIL_FEATURE_ZARCH_EIMM)) {
+        } else if (anvil_mir_isel_fits_int32(imm) && (emit->features & ANVIL_FEATURE_ZARCH_EIMM)) {
             anvil_strbuf_appendf(&emit->code, "         LGFI  %s,%lld\n", systemz_gpr_name(reg), (long long)imm);
-        } else if (imm >= -2147483648LL && imm <= 2147483647LL) {
+        } else if (anvil_mir_isel_fits_int32(imm)) {
             /* No extended immediates before the z9-109. */
             anvil_strbuf_appendf(&emit->code, "         LGF   %s,=F'%lld'\n", systemz_gpr_name(reg), (long long)imm);
         } else {

@@ -709,9 +709,9 @@ printer's add of a known offset, which frame offsets use as well. On
 PowerPC that is `ppc_emit_addi_large`: `addi` within 16 signed bits,
 `paddi` within 34 on a CPU with prefixed instructions (POWER10), otherwise
 `addis` with the high half (rounded up when the low half is
-negative) and `addi` with the low half, any 32-bit offset in two
-instructions (PPC32 adds modulo 2^32, so every offset), and through r0 only
-for a 64-bit offset beyond that pair.  It takes neither register as r0,
+negative) and `addi` with the low half, an offset from -0x80008000 to
+0x7fff7fff in two instructions (PPC32 adds modulo 2^32, so every offset), and
+through r0 only for a PPC64 offset beyond that pair.  It takes neither register as r0,
 which `addi` and `addis` read as zero. On ARM64 it is
 `arm64_emit_add_offset`: one `add` or `sub` when the unsigned 12-bit field
 holds the magnitude, plain or shifted left 12, two (shifted, then plain)
