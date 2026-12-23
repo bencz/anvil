@@ -712,9 +712,29 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   them in read-only storage and the optimizer folds loads at constant offsets
   from their initializers, `const` struct and union objects included (their
   qualifiers live on a variant of the type, docs/TYPES.md). A struct or union
-  is copied unit by unit from and to its address (`codegen_copy_object`); a
-  global's address is a zero GEP of it (`codegen_object_address`), as for
-  `&global`.
+  is copied unit by unit from and to its address (`codegen_copy_object`), and
+  zeroed the same way (`codegen_zero_object`), up to 64 units; a larger one is
+  an ANVIL block copy or fill (`anvil_build_mem_copy`, `anvil_build_mem_fill`;
+  a copy of a volatile object stays a loop of its units), which ANVIL expands
+  or sends to `memcpy` and `memset`. A struct assigned to itself is a copy
+  onto itself, which ANVIL's copy allows. A global's address is a zero GEP of
+  it (`codegen_object_address`), as for `&global`.
+- **Block memory routines.** The module registers `memcpy`, `memmove`,
+  `memset` and `memcmp` as ANVIL's routines for the block operations it does
+  not expand (`anvil_module_set_mem_routine`, `memory_routines` in
+  `codegen.c`), with or without `-fno-builtin` (GCC and clang call them
+  for large copies even freestanding). Unless `-fno-builtin`/
+  `-ffreestanding`, a direct call of one of them with its standard shape is
+  the matching block operation (`codegen_memory_routine`): small and
+  constant sizes become inline loads and stores, the others call the routine;
+  `memset` stores its value converted to `unsigned char`, `memcpy`,
+  `memmove` and `memset` return their first argument. `__builtin_memcpy`,
+  `__builtin_memmove`, `__builtin_memset` and `__builtin_memcmp` (declared
+  on their first use with the routines' prototypes, `builtins.c`) are the
+  same operations whatever `-fno-builtin` says
+  (`tests/run_builtin_tests.sh`, in `make test-all`, checks both on every
+  target, and that a builtin declared with another prototype is an error).
+  A call through a pointer stays a call.
 - **Library routine effects.** Unless `-fno-builtin`/`-ffreestanding`, an
   external declaration of a standard routine with its standard shape (the
   name is reserved, C11 7.1.3) gets the effects C fixes for it
@@ -724,7 +744,8 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   `errno`, which `-fno-math-errno` drops; the `<ctype.h>` classes read the
   locale's tables (and may fault on an argument out of their range);
   `strlen`, `strcmp`, `memcmp`, `strchr`, `strstr` and the other reading
-  `<string.h>` routines read memory through their arguments only
+  `<string.h>` routines read memory through their arguments only, and
+  `memcpy`, `memmove` and `memset` write through them
   (`arguments_only`, `anvil_func_set_argument_memory_only`) and may fault on
   a bad pointer, and those returning a pointer into their argument keep it
   captured. Load elimination keeps values across such calls, CSE
@@ -744,8 +765,9 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   `anvil_func_set_tail_calls(func, false)`, so none of its calls becomes a
   jump that releases the frame the second return comes back to.
 
-`tests/exec/library_facts_c11.c`, `tests/exec/qualified_views_c23.c` and
-`tests/exec/const_records_c11.c` run these against clang.
+`tests/exec/library_facts_c11.c`, `tests/exec/qualified_views_c23.c`,
+`tests/exec/const_records_c11.c` and `tests/exec/block_memory_c99.c` run
+these against clang.
 
 ### Debug-Friendly Optimization (-Og)
 

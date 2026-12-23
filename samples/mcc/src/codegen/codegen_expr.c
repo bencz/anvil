@@ -164,6 +164,77 @@ static bool codegen_math_routine(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_
     return true;
 }
 
+/* A call of memcpy, memmove, memset or memcmp (with the standard shape,
+ * builtins on), or of their __builtin_ forms (always): ANVIL's block memory
+ * operation, which expands small and known sizes inline and calls the
+ * routine for the others.  False when `expr` is not such a call; *result is
+ * NULL on error. */
+static bool codegen_memory_routine(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_value_t **result)
+{
+    enum { MEMORY_ARGUMENTS = 3 };
+    mcc_ast_node_t *callee = expr->data.call_expr.func;
+    const mcc_symbol_t *symbol = callee && callee->kind == AST_IDENT_EXPR ? callee->data.ident_expr.symbol : NULL;
+    if (!symbol || symbol->kind != SYM_FUNC)
+        return false;
+    bool mismatch;
+    anvil_op_t operation = codegen_memory_operation(codegen_memory_routine_of(cg, symbol, &mismatch));
+    mcc_type_t *function = codegen_callee_function_type(callee);
+    if (mismatch) {
+        *result = NULL;
+        mcc_error_at(cg->mcc_ctx, expr->location, "%s is declared with another prototype than the builtin's", symbol->name);
+        return true;
+    }
+    if (operation == ANVIL_OP_NOP || !function)
+        return false;
+    *result = NULL;
+    if (expr->data.call_expr.num_args != MEMORY_ARGUMENTS || function->data.function.num_params != MEMORY_ARGUMENTS) {
+        mcc_error_at(cg->mcc_ctx, expr->location, "%s takes three operands", symbol->name);
+        return true;
+    }
+
+    anvil_value_t *arguments[MEMORY_ARGUMENTS];
+    mcc_type_t *types[MEMORY_ARGUMENTS];
+    mcc_func_param_t *param = function->data.function.params;
+    for (size_t i = 0; i < MEMORY_ARGUMENTS; i++, param = param->next) {
+        mcc_ast_node_t *node = expr->data.call_expr.args[i];
+        types[i] = param->type;
+        arguments[i] = codegen_convert_value(cg, codegen_expr(cg, node), node->type, types[i], "memory.arg");
+        if (!arguments[i])
+            return true;
+    }
+    anvil_ctx_t *ctx = cg->anvil_ctx;
+    mcc_type_t *returned = function->data.function.return_type;
+    bool built = false;
+    switch (operation) {
+    case ANVIL_OP_MEM_COPY:
+        built = anvil_build_mem_copy(ctx, arguments[0], arguments[1], arguments[2], NULL);
+        break;
+    case ANVIL_OP_MEM_MOVE:
+        built = anvil_build_mem_move(ctx, arguments[0], arguments[1], arguments[2], NULL);
+        break;
+    case ANVIL_OP_MEM_FILL: {
+        /* memset stores the value converted to unsigned char (C11 7.24.6.1). */
+        anvil_value_t *byte = codegen_convert_value(cg, arguments[1], types[1], mcc_type_uchar(cg->types), "memory.byte");
+        built = byte && anvil_build_mem_fill(ctx, arguments[0], byte, arguments[2], NULL);
+        break;
+    }
+    default: {
+        anvil_value_t *order = anvil_build_mem_compare(ctx, arguments[0], arguments[1], arguments[2], NULL, "memory.order");
+        if (!order)
+            mcc_error_at(cg->mcc_ctx, expr->location, "%s: %s", symbol->name, anvil_ctx_get_error(ctx));
+        *result = order ? codegen_convert_value(cg, order, mcc_type_int(cg->types), returned, "memory.result") : NULL;
+        return true;
+    }
+    }
+    if (!built) {
+        mcc_error_at(cg->mcc_ctx, expr->location, "%s: %s", symbol->name, anvil_ctx_get_error(ctx));
+        return true;
+    }
+    /* memcpy, memmove and memset return their first argument. */
+    *result = codegen_convert_value(cg, arguments[0], types[0], returned, "memory.result");
+    return true;
+}
+
 /* A call of one of GCC's bit builtins (builtins.h): the ANVIL operation on
  * its operand converted to the operand type, then converted to the result
  * type.  C leaves __builtin_clz and __builtin_ctz of zero undefined; ANVIL
@@ -1294,7 +1365,8 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             }
 
             anvil_value_t *routine_result;
-            if (codegen_math_routine(cg, expr, &routine_result) || codegen_bit_builtin(cg, expr, &routine_result))
+            if (codegen_math_routine(cg, expr, &routine_result) || codegen_bit_builtin(cg, expr, &routine_result) ||
+                codegen_memory_routine(cg, expr, &routine_result))
                 return routine_result;
 
             anvil_value_t *func = codegen_expr(cg, expr->data.call_expr.func);

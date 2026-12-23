@@ -959,7 +959,8 @@ performed inline.  The routine's convention:
 
 Pointers are `i8` pointers and the size an unsigned integer of the pointer's
 width; this is the shape of the C library's `memcpy`, `memmove`, `memset`
-and `memcmp`, which a C front end registers.  ANVIL declares the routine
+and `memcmp`, which a C front end registers.  A copy routine must take
+equal ranges, a copy of a range onto itself, which a copy may be.  ANVIL declares the routine
 when the module has no symbol of that name; a function the module already
 declares keeps its own type when it has three parameters of that shape
 (otherwise the expansion stands in), and a routine is never called from
@@ -1673,13 +1674,13 @@ bool anvil_build_mem_fill(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *v
 anvil_value_t *anvil_build_mem_compare(anvil_ctx_t *ctx, anvil_value_t *a, anvil_value_t *b, anvil_value_t *size,
                                        const anvil_mem_op_attrs_t *attrs, const char *name);
 ```
-Block memory operations on `size` bytes (an integer, constant or not): a copy
-of ranges that do not overlap, a move of ranges that may, a fill with an
-`i8`/`u8` value, and a compare whose `i32` result has the sign of the first
-differing byte read unsigned (zero for equal ranges).  The pointers are
-pointer values or data globals; `attrs` may be NULL.  The builders refuse
-other operand types and alignments that are not powers of two, and insert
-nothing then.  [IR.md](IR.md#block-memory-operations) gives the semantics and
+Block memory operations on `size` bytes (an integer, constant or not): a
+copy of ranges that are the same or do not overlap, a move of ranges that
+may, a fill with an `i8`/`u8` value, and a compare whose `i32` result has the
+sign of the first differing byte read unsigned (zero for equal ranges).  The
+pointers are pointer values or data globals; `attrs` may be NULL.  The
+builders refuse other operand types and alignments that are not powers of
+two, and insert nothing then.  [IR.md](IR.md#block-memory-operations) gives the semantics and
 how code generation lowers them.
 
 **Example:**

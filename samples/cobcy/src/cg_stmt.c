@@ -6,8 +6,53 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The bytes of an operand known at compile time (its static size, or a constant size value: an INITIALIZE target, whose
+ * address may be computed), or -1. */
+static int known_size(const operand *op)
+{
+    if (op->static_size >= 0)
+        return op->static_size;
+    return op->size && anvil_value_is_const_int(op->size) ? (int)anvil_const_int_signed_value(op->size) : -1;
+}
+
+/* A MOVE whose bytes cob_move would copy, with sizes known: the sender's bytes, cut or padded with spaces on the
+ * right, as ANVIL's block operations (a move: the items may share storage through REDEFINES).  A group receiver takes
+ * any sender's bytes but a figurative constant's or a pointer's; another takes a group, alphanumeric or alphabetic
+ * sender's unless it is JUSTIFIED.  A figurative constant of one character fills a group, alphanumeric or alphabetic
+ * receiver with it (cob_move's fill_pattern). */
+static bool move_bytes(operand *source, operand *target)
+{
+    int from = source->attr.type, to = target->attr.type;
+    int from_size = known_size(source), to_size = known_size(target);
+    if (from == COB_TYPE_ALL && cg_byte_type(to) && source->lit && to_size >= 0 && target->data) {
+        cob_attr attr;
+        unsigned char *pattern;
+        int32_t length;
+        literal_attr(source->lit, &attr, &pattern, &length);
+        unsigned char byte = length > 0 ? pattern[0] : ' ';
+        literal_data_release(source->lit, pattern);
+        if (length > 1)
+            return false;
+        if (to_size > 0)
+            anvil_build_mem_fill(cg.ctx, target->data, anvil_const_u8(cg.ctx, byte), cg_i32(to_size), NULL);
+        return true;
+    }
+    bool bytes = to == COB_TYPE_GROUP ? from != COB_TYPE_ALL && from != COB_TYPE_POINTER
+                                      : cg_byte_type(from) && cg_byte_type(to) && !(target->attr.flags & COB_FLAG_JUSTIFIED);
+    if (!bytes || from_size < 0 || to_size < 0 || !source->data || !target->data)
+        return false;
+    int count = from_size < to_size ? from_size : to_size;
+    if (count > 0)
+        anvil_build_mem_move(cg.ctx, target->data, source->data, cg_i32(count), NULL);
+    if (to_size > count)
+        anvil_build_mem_fill(cg.ctx, cg_offset_const(target->data, count), anvil_const_u8(cg.ctx, ' '), cg_i32(to_size - count), NULL);
+    return true;
+}
+
 void cg_move(operand *source, operand *target)
 {
+    if (move_bytes(source, target))
+        return;
     anvil_value_t *args[] = { cg_field(source), cg_field(target) };
     rt_call(RT_MOVE, args, 2);
 }

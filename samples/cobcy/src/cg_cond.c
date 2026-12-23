@@ -11,6 +11,24 @@ bool cg_is_alphanumeric_operand(const expr *e)
     return e->kind == EXPR_OPERAND && !ref_is_numeric(e->operand);
 }
 
+bool cg_byte_type(int type)
+{
+    return type == COB_TYPE_GROUP || type == COB_TYPE_ALPHANUMERIC || type == COB_TYPE_ALPHABETIC;
+}
+
+/* The order of two nonnumeric operands, an i32 of its sign.  Operands of bytes and of one known size compare as their
+ * bytes (cob_compare pads only a shorter one, and the program has the native collating sequence): ANVIL's block
+ * compare. */
+static anvil_value_t *character_order(const ref *left, const ref *right)
+{
+    operand a = cg_operand(left);
+    operand b = cg_operand(right);
+    if (cg_byte_type(a.attr.type) && cg_byte_type(b.attr.type) && a.static_size >= 0 && a.static_size == b.static_size && a.data && b.data)
+        return anvil_build_mem_compare(cg.ctx, a.data, b.data, cg_i32(a.static_size), NULL, "order");
+    anvil_value_t *args[] = { cg_field(&a), cg_field(&b) };
+    return rt_call(RT_COMPARE, args, 2);
+}
+
 anvil_value_t *cg_compare(const expr *left, relation rel, const expr *right)
 {
     if (!cg_is_alphanumeric_operand(left) && !cg_is_alphanumeric_operand(right))
@@ -19,11 +37,10 @@ anvil_value_t *cg_compare(const expr *left, relation rel, const expr *right)
         error_at(left->loc, "an arithmetic expression is compared with a nonnumeric operand");
         return anvil_const_i1(cg.ctx, false);
     }
-    anvil_value_t *args[] = { cg_ref_field(left->operand), cg_ref_field(right->operand) };
-    return cg_relation_of(rt_call(RT_COMPARE, args, 2), rel);
+    return cg_relation_of(character_order(left->operand, right->operand), rel);
 }
 
-/* -1, 0 or 1 (i32): the order of two operands. */
+/* The order of two operands: an i32 negative, zero or positive. */
 anvil_value_t *cg_order(const expr *left, const expr *right)
 {
     if (!cg_is_alphanumeric_operand(left) && !cg_is_alphanumeric_operand(right)) {
@@ -34,8 +51,7 @@ anvil_value_t *cg_order(const expr *left, const expr *right)
         error_at(left->loc, "an arithmetic expression is compared with a nonnumeric operand");
         return cg_i32(0);
     }
-    anvil_value_t *args[] = { cg_ref_field(left->operand), cg_ref_field(right->operand) };
-    return rt_call(RT_COMPARE, args, 2);
+    return character_order(left->operand, right->operand);
 }
 
 /* An operand made for one comparison: its reference and expression held by the caller. */

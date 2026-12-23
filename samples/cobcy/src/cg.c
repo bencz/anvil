@@ -46,6 +46,16 @@ static bool codegen_init(void)
     cg.module = anvil_module_create(cg.ctx, "cobol_program");
     if (!cg.module)
         return false;
+    /* The C library's routines for the block memory operations ANVIL does not expand (the runtime links the C
+     * library on every target that calls one). */
+    static const struct {
+        anvil_op_t operation;
+        const char *name;
+    } memory_routines[] = { { ANVIL_OP_MEM_COPY, "memcpy" }, { ANVIL_OP_MEM_MOVE, "memmove" }, { ANVIL_OP_MEM_FILL, "memset" },
+                            { ANVIL_OP_MEM_COMPARE, "memcmp" } };
+    for (size_t i = 0; i < sizeof memory_routines / sizeof memory_routines[0]; i++)
+        if (!anvil_module_set_mem_routine(cg.module, memory_routines[i].operation, memory_routines[i].name))
+            return false;
     const anvil_arch_info_t *info = anvil_ctx_get_arch_info(cg.ctx);
     cg.big_endian = info->endian == ANVIL_ENDIAN_BIG;
     cg.pointer_size = info->ptr_size;

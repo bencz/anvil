@@ -153,7 +153,7 @@ through to the next and a section to the next section.
 | An arithmetic expression without a value in a relation (a division by zero, a result past 38 digits: ISO 1989's EC-SIZE) | a run-time error |
 | `EVALUATE` | each subject evaluated once before the WHEN phrases (a function or arithmetic expression into a temporary: a decimal, or the function's result field), each WHEN object compared with it |
 | Relation of two numeric operands (items, literals, ZERO, numeric functions, arithmetic expressions) | by value: `i64` compares after aligning the scales when 18 digits hold both, else `cob_decimal_compare` |
-| Any other relation | `cob_compare` (alphanumeric, padded with spaces; a numeric integer as its digits; groups; figurative constants); an arithmetic expression compared with a nonnumeric operand is an error |
+| Any other relation | `cob_compare` (alphanumeric, padded with spaces; a numeric integer as its digits; groups; figurative constants); two group, alphanumeric or alphabetic operands of one size known at compile time compare as their bytes, ANVIL's block compare (`character_order`: the native collating sequence, no padding); an arithmetic expression compared with a nonnumeric operand is an error |
 | `[NOT] =, <, >, <=, >=, <>, EQUAL TO, GREATER THAN [OR EQUAL TO], LESS THAN [OR EQUAL TO]` | |
 | Abbreviated combined relations (`a = 1 OR 2`, `a > b AND NOT < c`) | the last subject and operator carried over |
 | `IS [NOT] NUMERIC / ALPHABETIC / ALPHABETIC-LOWER / ALPHABETIC-UPPER / class-name` | `cob_is_numeric`, `cob_is_alphabetic`, `cob_is_class` (CLASS clauses of SPECIAL-NAMES: literals, ranges, ordinal numbers) |
@@ -197,7 +197,7 @@ subscript, a reference modification, a count) is its integer part, truncated: in
 
 | Statement | IR / run time |
 |-----------|---------------|
-| `MOVE a TO x y` | `cob_move` for each receiver (RUNTIME.md, "Editing and MOVE"); a numeric literal is sent as its digits (a negative one with a separate leading sign) |
+| `MOVE a TO x y` | `cob_move` for each receiver (RUNTIME.md, "Editing and MOVE"); a numeric literal is sent as its digits (a negative one with a separate leading sign). A move of bytes with both sizes known at compile time (a group receiver from any sender but a figurative constant or a pointer, or an alphanumeric or alphabetic receiver, not JUSTIFIED, from a group, alphanumeric or alphabetic sender) is ANVIL's block move of the shorter size and a fill of spaces, and a one-character figurative constant (SPACE, ZERO, QUOTE, HIGH-VALUE, LOW-VALUE, ALL of one character) into such a receiver is a block fill (`move_bytes`); the module registers `memcpy`, `memmove`, `memset` and `memcmp` for the sizes ANVIL does not expand |
 | `MOVE CORRESPONDING a TO b` | each pair of corresponding items (one of them elementary), addressed inside the groups as written (subscripts included) |
 | `INITIALIZE x [WITH FILLER] [REPLACING category [DATA] BY v ...]` | every elementary item but FILLER (unless WITH FILLER), REDEFINES and index items: spaces into alphabetic, alphanumeric and alphanumeric edited items, zero into numeric and numeric edited ones, or the REPLACING value for the categories named (the others unchanged); a table's other occurrences are copies of its first (`cob_replicate`) |
 | `SET i TO v`, `SET x TO i` | the occurrence number stored (`i64` arithmetic) |

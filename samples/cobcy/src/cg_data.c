@@ -498,7 +498,10 @@ operand cg_operand(const ref *r)
     data_item *item = r->item;
     if (!item || item->level == 88) {
         error_at(r->loc, "a condition name is not a data item");
-        return cg_literal_operand(&(literal){ LIT_FIGURATIVE, false, FIG_SPACE, " ", 1, false, 0, 0, " ", r->loc });
+        /* The operand points at its literal, which outlives this call. */
+        static literal space;
+        space = (literal){ LIT_FIGURATIVE, false, FIG_SPACE, " ", 1, false, 0, 0, " ", r->loc };
+        return cg_literal_operand(&space);
     }
     if (!r->subscripts.count) {
         op = cg_item_operand(item);

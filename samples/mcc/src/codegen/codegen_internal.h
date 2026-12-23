@@ -12,6 +12,7 @@
 #include "anvil/anvil.h"
 #include "anvil/anvil_opt.h"
 #include "mcc.h"
+#include "builtins.h"
 
 /* ============================================================
  * Architecture Mapping (codegen.c)
@@ -97,6 +98,14 @@ anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym);
 /* The standard routine an external function symbol declares (with its
  * standard shape, builtins on), or NULL. */
 const char *codegen_library_routine_name(mcc_codegen_t *cg, const mcc_symbol_t *sym);
+
+/* The memory routine a call of `sym` runs (builtins.h): a standard one
+ * with its standard shape (builtins on), or a __builtin_ form, which must
+ * have the routine's shape (*mismatch set otherwise); MCC_MEMORY_NONE for
+ * any other function. */
+mcc_memory_routine_t codegen_memory_routine_of(mcc_codegen_t *cg, const mcc_symbol_t *sym, bool *mismatch);
+/* The block memory operation `routine` runs as, ANVIL_OP_NOP for none. */
+anvil_op_t codegen_memory_operation(mcc_memory_routine_t routine);
 
 /* False when `callee` names a function that never returns (declared
  * _Noreturn, or a standard routine such as exit). */

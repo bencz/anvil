@@ -577,8 +577,9 @@ may be a constant or a value known only when the code runs; a zero size
 touches nothing.  Each pointer operand is a pointer of any pointee type or a
 data global (the global itself, as for a load or a store).
 
-- `mem_copy` copies the bytes at `%src` to `%dst`; the ranges must not
-  overlap.
+- `mem_copy` copies the bytes at `%src` to `%dst`; the ranges are the same
+  (a copy of an object onto itself) or do not overlap.  A routine registered
+  for it must take equal ranges too.
 - `mem_move` does the same for ranges that may overlap: `%dst` receives the
   bytes `%src` held before the operation.
 - `mem_fill` stores `%value`, an `i8` or `u8` (not a global), in every byte.

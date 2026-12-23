@@ -1,0 +1,49 @@
+[abc     ]
+[a much l]
+[a much l                                ]
+[     abc]
+[hello ]
+[wxyz42  ]
+[wxyz42    ]
+[abc   ]
+[abcdeabcdefghijklmno]
+xyxyxy xytail
+big differ
+big equal
+equal
+less
+greater
+not equal
+evaluate right
+[     000      ]
+[00000000]
+[qqqqqqqq]
+[      ]
+["""]
+[exit 0]
+[one two thr two five]
+subscripts equal
+subscripts differ
+[bcd]
+[abcXYZghijkl]
+refmod equal
+[001r  ]
+[345   ]
+[-7    ]
+[abcdef]
+[abcdefghij]
+[12AABBBBBB  ]
+[Q   99Q  ]
+high
+low
+high above low
+literal equal
+literal less
+group equal
+group less
+[   grp]
+[kkkkkk]
+padded equal
+shorter greater
+longer less
+[exit 0]

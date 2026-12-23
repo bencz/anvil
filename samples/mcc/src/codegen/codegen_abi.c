@@ -81,6 +81,10 @@ static anvil_type_t *index_type(mcc_codegen_t *cg)
 typedef bool (*object_unit_fn)(mcc_codegen_t *cg, anvil_type_t *unit,
                                anvil_value_t *index, void *user);
 
+/* The most units an object walk unrolls; a larger copy or zeroing is a block
+ * memory operation (a copy of a volatile object stays a loop of its units). */
+enum { OBJECT_UNROLLED_UNITS = 64 };
+
 /* Applies `fn` to every `unit`-typed slot of an object of `count` units:
  * unrolled for small objects, otherwise as one counted loop. */
 static bool for_each_object_unit(mcc_codegen_t *cg, anvil_type_t *unit,
@@ -88,7 +92,7 @@ static bool for_each_object_unit(mcc_codegen_t *cg, anvil_type_t *unit,
                                  object_unit_fn fn, void *user)
 {
     anvil_type_t *integer = index_type(cg);
-    if (count <= 64)
+    if (count <= OBJECT_UNROLLED_UNITS)
     {
         for (size_t offset = 0; offset < count; offset++)
             if (!fn(cg, unit, codegen_const_int_for_type(cg, integer, (int64_t)offset), user))
@@ -175,8 +179,13 @@ bool codegen_copy_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *sou
 
     size_t width;
     anvil_type_t *unit = object_unit(cg, type, &width);
+    size_t size = mcc_type_sizeof(type);
+    if (size / width > OBJECT_UNROLLED_UNITS && !(access && access->is_volatile)) {
+        anvil_mem_op_attrs_t attrs = {.dst_align = mcc_type_alignof(type), .src_align = mcc_type_alignof(type)};
+        return anvil_build_mem_copy(cg->anvil_ctx, destination, source, codegen_const_int_for_type(cg, index_type(cg), (int64_t)size), &attrs);
+    }
     copy_state_t state = { source, destination, access };
-    return for_each_object_unit(cg, unit, mcc_type_sizeof(type) / width, "copy", copy_unit, &state);
+    return for_each_object_unit(cg, unit, size / width, "copy", copy_unit, &state);
 }
 
 static bool zero_unit(mcc_codegen_t *cg, anvil_type_t *unit, anvil_value_t *index, void *user)
@@ -193,7 +202,13 @@ bool codegen_zero_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *des
 
     size_t width;
     anvil_type_t *unit = object_unit(cg, type, &width);
-    return for_each_object_unit(cg, unit, mcc_type_sizeof(type) / width, "zero", zero_unit, destination);
+    size_t size = mcc_type_sizeof(type);
+    if (size / width > OBJECT_UNROLLED_UNITS) {
+        anvil_mem_op_attrs_t attrs = {.dst_align = mcc_type_alignof(type)};
+        return anvil_build_mem_fill(cg->anvil_ctx, destination, anvil_const_u8(cg->anvil_ctx, 0), codegen_const_int_for_type(cg, index_type(cg), (int64_t)size),
+                                    &attrs);
+    }
+    return for_each_object_unit(cg, unit, size / width, "zero", zero_unit, destination);
 }
 
 anvil_value_t *codegen_abi_pack(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const anvil_abi_value_plan_t *plan)

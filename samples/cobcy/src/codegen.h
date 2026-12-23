@@ -232,6 +232,9 @@ void cg_store_integer(operand *target, anvil_value_t *value);
 anvil_value_t *cg_compare(const expr *left, relation rel, const expr *right);
 /* An operand compared as characters: a nonnumeric item, literal or function. */
 bool cg_is_alphanumeric_operand(const expr *e);
+/* Whether an operand of `type` is its bytes for MOVE and comparison (ISO 1989: group, alphanumeric and alphabetic
+ * items compare and move character by character, no conversion). */
+bool cg_byte_type(int type);
 anvil_value_t *cg_order(const expr *left, const expr *right);
 anvil_value_t *cg_condition(const cond *c);
 void cg_set_condition(const ref *name, bool truth);

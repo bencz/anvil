@@ -288,7 +288,7 @@ typedef enum {
     ANVIL_OP_BSWAP,          /* Bytes in reverse order (16, 32 or 64 bits) */
     /* Operations on ranges of bytes (anvil_build_mem_copy...; doc/IR.md,
      * "Block Memory Operations"). */
-    ANVIL_OP_MEM_COPY,       /* Copies a range to one it does not overlap */
+    ANVIL_OP_MEM_COPY,       /* Copies a range to itself or one it does not overlap */
     ANVIL_OP_MEM_MOVE,       /* Copies a range to one it may overlap */
     ANVIL_OP_MEM_FILL,       /* Sets every byte of a range to one value */
     ANVIL_OP_MEM_COMPARE,    /* Orders two ranges by their first differing byte */
@@ -608,7 +608,8 @@ anvil_value_t *anvil_module_symbol_at(const anvil_module_t *mod, size_t index);
  * byte value zero-extended to an i32 and the size, compare routines both
  * pointers and the size and return an i32 ordered as anvil_build_mem_compare's
  * result; each pointer an i8 pointer and the size an unsigned integer of the
- * pointer's width; a copy, move or fill routine's result is ignored.  A
+ * pointer's width; a copy, move or fill routine's result is ignored, and a
+ * copy routine takes a range copied onto itself (anvil_build_mem_copy).  A
  * function of that name the module declares keeps its own type when it has
  * that shape, and none is called from the function of its own name.  False
  * for another operation, a name that is no assembler symbol or no memory. */
@@ -1138,7 +1139,7 @@ typedef struct
     bool is_volatile;
 } anvil_mem_op_attrs_t;
 
-/* The `size` bytes at `src` copied to `dst`; the ranges must not overlap. */
+/* The `size` bytes at `src` copied to `dst`; the ranges are the same or do not overlap. */
 bool anvil_build_mem_copy(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size, const anvil_mem_op_attrs_t *attrs);
 /* The same, the ranges possibly overlapping: `dst` receives the bytes `src`
  * held before the operation. */

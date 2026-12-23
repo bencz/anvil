@@ -186,9 +186,18 @@ static int failed(const prefix_t *prefix, int check, size_t size, size_t detail)
     return prefix->base + check;
 }
 
-/* A copy of `size` bytes, from and to unaligned addresses and aligned ones. */
+/* A copy of `size` bytes, from and to unaligned addresses and aligned ones, and onto itself (IR.md: the ranges of a
+ * copy are the same or do not overlap). */
 static bool check_copy(transfer_n_t variable, transfer_t constant, size_t size)
 {
+    prepare(buffer, 1);
+    prepare(expected, 1);
+    if (variable)
+        variable(buffer + GUARD + 1, buffer + GUARD + 1, size);
+    else
+        constant(buffer + GUARD + 1, buffer + GUARD + 1);
+    if (!same(buffer, expected, AREA))
+        return false;
     for (size_t shift = 0; shift < 4; shift++) {
         prepare(buffer, 1);
         prepare(other, 2);

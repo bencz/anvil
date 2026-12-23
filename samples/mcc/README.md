@@ -24,7 +24,8 @@ MCC is a small C compiler sample built on ANVIL. Its main purpose in this reposi
   - Struct/union with embedded anonymous unions/structs
   - `__builtin_popcount`, `__builtin_clz`, `__builtin_ctz` (with their `l` and
     `ll` forms) and `__builtin_bswap16/32/64`, as ANVIL's bit counts and byte
-    swaps
+    swaps; `__builtin_memcpy`, `__builtin_memmove`, `__builtin_memset` and
+    `__builtin_memcmp`, as ANVIL's block memory operations
 - **Code generation through ANVIL**:
   - MCC emits architecture-independent ANVIL source IR.
   - ANVIL verifies and optimizes that IR before invoking a selected backend.
@@ -91,6 +92,9 @@ make clean && make
 # called only for a NaN result (errno).  Other standard routines (math,
 # <ctype.h>, the reading <string.h> routines, abs) carry the effects C fixes
 # for them, so ANVIL keeps loads across them and drops unused pure calls;
+# memcpy, memmove, memset and memcmp run as ANVIL's block operations
+# (inline for small constant sizes), as do copies and zeroing of large
+# structs;
 # a call that never returns (exit, abort, a _Noreturn function) is laid out
 # as a cold path.  -fno-math-errno also clears the math routines' errno
 # write; -fno-builtin / -ffreestanding keep every library call as written.

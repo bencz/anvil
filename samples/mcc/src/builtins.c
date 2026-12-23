@@ -1,6 +1,6 @@
 /*
  * MCC - Micro C Compiler
- * GCC's bit builtins (builtins.h).
+ * GCC's bit and memory builtins (builtins.h).
  */
 #include "mcc.h"
 #include "builtins.h"
@@ -45,14 +45,55 @@ mcc_type_t *mcc_bit_builtin_operand_type(mcc_type_context_t *types, const mcc_bi
     }
 }
 
-mcc_type_t *mcc_bit_builtin_function_type(mcc_context_t *ctx, mcc_type_context_t *types, const mcc_bit_builtin_t *builtin)
+static mcc_func_param_t *builtin_parameter(mcc_context_t *ctx, mcc_type_t *type, mcc_func_param_t *next)
 {
     mcc_func_param_t *param = mcc_alloc(ctx, sizeof(*param));
+    if (param) {
+        param->name = NULL;
+        param->type = type;
+        param->next = next;
+    }
+    return param;
+}
+
+mcc_type_t *mcc_bit_builtin_function_type(mcc_context_t *ctx, mcc_type_context_t *types, const mcc_bit_builtin_t *builtin)
+{
+    mcc_func_param_t *param = builtin_parameter(ctx, mcc_bit_builtin_operand_type(types, builtin), NULL);
     if (!param)
         return NULL;
-    param->name = NULL;
-    param->type = mcc_bit_builtin_operand_type(types, builtin);
-    param->next = NULL;
     mcc_type_t *result = builtin->kind == MCC_BUILTIN_BSWAP ? param->type : mcc_type_int(types);
     return mcc_type_function(types, result, param, 1, false);
+}
+
+static const char *const memory_routines[MCC_MEMORY_NONE] = {"memcpy", "memmove", "memset", "memcmp"};
+
+const char *mcc_memory_routine_name(mcc_memory_routine_t routine)
+{
+    return routine < MCC_MEMORY_NONE ? memory_routines[routine] : NULL;
+}
+
+mcc_memory_routine_t mcc_memory_routine_find(const char *name, bool builtin)
+{
+    static const char prefix[] = "__builtin_";
+    if (builtin && name && strncmp(name, prefix, sizeof(prefix) - 1) == 0)
+        name += sizeof(prefix) - 1;
+    else if (builtin)
+        return MCC_MEMORY_NONE;
+    for (int routine = 0; name && routine < MCC_MEMORY_NONE; routine++)
+        if (strcmp(memory_routines[routine], name) == 0)
+            return (mcc_memory_routine_t)routine;
+    return MCC_MEMORY_NONE;
+}
+
+mcc_type_t *mcc_memory_routine_function_type(mcc_context_t *ctx, mcc_type_context_t *types, mcc_memory_routine_t routine)
+{
+    if (routine >= MCC_MEMORY_NONE)
+        return NULL;
+    mcc_type_t *bytes = mcc_type_pointer(types, mcc_type_void(types));
+    mcc_type_t *source = mcc_type_pointer(types, mcc_type_qualified(types, mcc_type_void(types), QUAL_CONST));
+    bool compare = routine == MCC_MEMORY_COMPARE;
+    mcc_func_param_t *size = builtin_parameter(ctx, mcc_type_size_t(types), NULL);
+    mcc_func_param_t *second = size ? builtin_parameter(ctx, routine == MCC_MEMORY_FILL ? mcc_type_int(types) : source, size) : NULL;
+    mcc_func_param_t *first = second ? builtin_parameter(ctx, compare ? source : bytes, second) : NULL;
+    return first ? mcc_type_function(types, compare ? mcc_type_int(types) : bytes, first, 3, false) : NULL;
 }

@@ -41,7 +41,7 @@ install: $(TARGET)
 # ============================================================
 
 # Run all tests (syntax + codegen + cross-standard)
-test-all: test-unit test-build-deps test-syntax test-headers test-negative test-codegen test-cross test-layout-matrix test-debug-info
+test-all: test-unit test-build-deps test-syntax test-headers test-negative test-codegen test-cross test-layout-matrix test-debug-info test-builtins
 	@echo ""
 	@echo "=========================================="
 	@echo "All tests complete!"
@@ -90,6 +90,7 @@ help:
 	@echo "  test-codegen-s370      S/370 code generation"
 	@echo "  test-codegen-all-arch  All architecture tests"
 	@echo "  test-debug-info        -g changes no instruction"
+	@echo "  test-builtins          -fno-builtin keeps the memory routine calls"
 	@echo "  test-run         Compile and run tests (host only)"
 	@echo ""
 	@echo "Combined Test Targets:"
@@ -106,4 +107,4 @@ help:
 .PHONY: test-codegen-x86_64 test-codegen-arm64 test-codegen-arm64-macos
 .PHONY: test-codegen-ppc32 test-codegen-ppc64 test-codegen-ppc64le test-codegen-s370 test-codegen-all-arch
 .PHONY: test-run clean-tests
-.PHONY: test-layout-matrix test-debug-info
+.PHONY: test-layout-matrix test-debug-info test-builtins

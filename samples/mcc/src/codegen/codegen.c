@@ -395,6 +395,7 @@ void codegen_add_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_func_t *func)
  * and the routines setting errno write it). */
 #define LIBRARY_READS (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP)
 #define LIBRARY_FINDS (LIBRARY_READS | ANVIL_EFFECT_CAPTURE_POINTERS)
+#define LIBRARY_WRITES (LIBRARY_FINDS | ANVIL_EFFECT_WRITE_MEMORY)
 
 static const struct {
     const char *name;
@@ -474,6 +475,9 @@ static const struct {
     {"strcmp", "ipp", LIBRARY_READS, false, true, true},
     {"strncmp", "ippi", LIBRARY_READS, false, true, true},
     {"memcmp", "ippi", LIBRARY_READS, false, true, true},
+    {"memcpy", "pppi", LIBRARY_WRITES, false, true, true},
+    {"memmove", "pppi", LIBRARY_WRITES, false, true, true},
+    {"memset", "ppii", LIBRARY_WRITES, false, true, true},
     {"strspn", "ipp", LIBRARY_READS, false, true, true},
     {"strcspn", "ipp", LIBRARY_READS, false, true, true},
     {"strchr", "ppi", LIBRARY_FINDS, false, true, true},
@@ -490,6 +494,39 @@ static const struct {
 
 #undef LIBRARY_READS
 #undef LIBRARY_FINDS
+#undef LIBRARY_WRITES
+
+anvil_op_t codegen_memory_operation(mcc_memory_routine_t routine)
+{
+    switch (routine) {
+    case MCC_MEMORY_COPY:
+        return ANVIL_OP_MEM_COPY;
+    case MCC_MEMORY_MOVE:
+        return ANVIL_OP_MEM_MOVE;
+    case MCC_MEMORY_FILL:
+        return ANVIL_OP_MEM_FILL;
+    case MCC_MEMORY_COMPARE:
+        return ANVIL_OP_MEM_COMPARE;
+    default:
+        return ANVIL_OP_NOP;
+    }
+}
+
+/* The module: with -g its first debug file is the first input, the unit's
+ * primary source file; the C library's routines are its block operations'. */
+static bool codegen_create_module(mcc_codegen_t *cg)
+{
+    cg->anvil_mod = anvil_module_create(cg->anvil_ctx, "mcc_output");
+    const mcc_options_t *options = &cg->mcc_ctx->options;
+    if (cg->anvil_mod && options->debug_info && options->num_input_files)
+        anvil_module_add_debug_file(cg->anvil_mod, options->input_files[0], options->debug_directory);
+    /* The C library provides the memory routines even freestanding, as GCC and clang assume. */
+    for (int routine = 0; cg->anvil_mod && routine < MCC_MEMORY_NONE; routine++)
+        if (!anvil_module_set_mem_routine(cg->anvil_mod, codegen_memory_operation((mcc_memory_routine_t)routine),
+                                          mcc_memory_routine_name((mcc_memory_routine_t)routine)))
+            return false;
+    return cg->anvil_mod != NULL;
+}
 
 static bool codegen_signature_letter_matches(char letter, mcc_type_t *type)
 {
@@ -513,6 +550,29 @@ static bool codegen_signature_letter_matches(char letter, mcc_type_t *type)
     }
 }
 
+/* The row of library_routines named `name`, or -1. */
+static int codegen_library_routine_index(const char *name)
+{
+    for (size_t routine = 0; name && routine < sizeof(library_routines) / sizeof(library_routines[0]); routine++)
+        if (strcmp(library_routines[routine].name, name) == 0)
+            return (int)routine;
+    return -1;
+}
+
+/* Whether `function` has the shape `letter` classifies (library_routines). */
+static bool codegen_signature_matches(const char *letter, mcc_type_t *function)
+{
+    if (!codegen_signature_letter_matches(*letter++, function->data.function.return_type))
+        return false;
+    mcc_func_param_t *param = function->data.function.params;
+    while (*letter && param && codegen_signature_letter_matches(*letter, param->type))
+    {
+        letter++;
+        param = param->next;
+    }
+    return !*letter && !param;
+}
+
 /* The library routine an external function symbol declares, or -1. */
 static int codegen_library_routine(mcc_codegen_t *cg, const mcc_symbol_t *sym)
 {
@@ -520,21 +580,21 @@ static int codegen_library_routine(mcc_codegen_t *cg, const mcc_symbol_t *sym)
     if (cg->mcc_ctx->options.no_builtin || !function || function->kind != TYPE_FUNCTION || function->data.function.is_variadic ||
         codegen_symbol_linkage(sym) != ANVIL_LINK_EXTERNAL || sym->is_defined)
         return -1;
-    for (size_t routine = 0; routine < sizeof(library_routines) / sizeof(library_routines[0]); routine++)
-    {
-        const char *letter = library_routines[routine].signature;
-        if (strcmp(library_routines[routine].name, sym->name) != 0 ||
-            !codegen_signature_letter_matches(*letter++, function->data.function.return_type))
-            continue;
-        mcc_func_param_t *param = function->data.function.params;
-        while (*letter && param && codegen_signature_letter_matches(*letter, param->type))
-        {
-            letter++;
-            param = param->next;
-        }
-        return *letter || param ? -1 : (int)routine;
-    }
-    return -1;
+    int routine = codegen_library_routine_index(sym->name);
+    return routine >= 0 && codegen_signature_matches(library_routines[routine].signature, function) ? routine : -1;
+}
+
+mcc_memory_routine_t codegen_memory_routine_of(mcc_codegen_t *cg, const mcc_symbol_t *sym, bool *mismatch)
+{
+    *mismatch = false;
+    mcc_memory_routine_t builtin = sym ? mcc_memory_routine_find(sym->name, true) : MCC_MEMORY_NONE;
+    if (builtin == MCC_MEMORY_NONE)
+        return mcc_memory_routine_find(codegen_library_routine_name(cg, sym), false);
+    mcc_type_t *function = mcc_type_through_typedefs(sym->type);
+    int routine = codegen_library_routine_index(mcc_memory_routine_name(builtin));
+    *mismatch = !function || function->kind != TYPE_FUNCTION || function->data.function.is_variadic || routine < 0 ||
+                !codegen_signature_matches(library_routines[routine].signature, function);
+    return *mismatch ? MCC_MEMORY_NONE : builtin;
 }
 
 const char *codegen_library_routine_name(mcc_codegen_t *cg, const mcc_symbol_t *sym)
@@ -611,23 +671,16 @@ void codegen_debug_loc(mcc_codegen_t *cg, mcc_location_t loc)
     anvil_set_debug_loc(cg->anvil_ctx, cg->debug_file, loc.line > 0 ? (unsigned)loc.line : 0, loc.column > 0 ? (unsigned)loc.column : 0);
 }
 
-/* The module; with -g its first debug file is the first input, the unit's
- * primary source file. */
-static void create_module(mcc_codegen_t *cg)
-{
-    cg->anvil_mod = anvil_module_create(cg->anvil_ctx, "mcc_output");
-    const mcc_options_t *options = &cg->mcc_ctx->options;
-    if (cg->anvil_mod && options->debug_info && options->num_input_files)
-        anvil_module_add_debug_file(cg->anvil_mod, options->input_files[0], options->debug_directory);
-}
-
 bool mcc_codegen_generate(mcc_codegen_t *cg, mcc_ast_node_t *ast)
 {
     if (!ast || ast->kind != AST_TRANSLATION_UNIT) {
         return false;
     }
 
-    create_module(cg);
+    if (!codegen_create_module(cg)) {
+        mcc_error(cg->mcc_ctx, "cannot create the ANVIL module: %s", anvil_ctx_get_error(cg->anvil_ctx));
+        return false;
+    }
 
     /* Generate code for all declarations */
     for (size_t i = 0; i < ast->data.translation_unit.num_decls; i++) {
@@ -644,8 +697,9 @@ bool mcc_codegen_add_ast(mcc_codegen_t *cg, mcc_ast_node_t *ast)
     }
     
     /* Create module if not already created */
-    if (!cg->anvil_mod) {
-        create_module(cg);
+    if (!cg->anvil_mod && !codegen_create_module(cg)) {
+        mcc_error(cg->mcc_ctx, "cannot create the ANVIL module: %s", anvil_ctx_get_error(cg->anvil_ctx));
+        return false;
     }
     
     /* Generate code for all declarations in this AST */

@@ -691,6 +691,33 @@ static void alias_facts(void)
     release(&f);
 }
 
+/* A copy onto itself (doc/IR.md: a copy's ranges are the same or do not overlap) reads what the store before it wrote:
+ * dead store elimination keeps the store, and a load after it sees the stored value; the lowering stays verifiable. */
+static void copy_onto_itself(void)
+{
+    for (int lowered = 0; lowered < 2; lowered++) {
+        fixture_t f = fixture(ANVIL_ARCH_X86_64, anvil_type_i32, "itself");
+        anvil_value_t *slot = anvil_build_alloca(f.ctx, anvil_type_i32(f.ctx), "slot");
+        anvil_value_t *bytes = anvil_build_bitcast(f.ctx, slot, f.bytes, "bytes");
+        anvil_build_store(f.ctx, anvil_const_i32(f.ctx, 5), slot);
+        anvil_build_mem_copy(f.ctx, bytes, bytes, size_constant(&f, 4), NULL);
+        anvil_build_mem_copy(f.ctx, param(&f, 0), param(&f, 0), param(&f, 2), NULL);
+        anvil_build_ret(f.ctx, anvil_build_load(f.ctx, anvil_type_i32(f.ctx), slot, "value"));
+        CHECK(count_ops(f.func, ANVIL_OP_MEM_COPY) == 2 && verified(f.mod), "a copy onto itself is valid IR");
+        anvil_pass_dead_store(f.func);
+        CHECK(count_ops(f.func, ANVIL_OP_STORE) == 1, "the store a copy onto itself reads stays");
+        anvil_pass_load_elim(f.func);
+        anvil_pass_store_load_prop(f.func);
+        const anvil_value_t *returned = f.func->entry->last->operands[0];
+        CHECK((returned->kind == ANVIL_VAL_INSTR && returned->data.instr->op == ANVIL_OP_LOAD) ||
+                  (returned->kind == ANVIL_VAL_CONST_INT && returned->data.u == 5),
+              "the load sees the stored value");
+        if (lowered)
+            CHECK(lower(&f, NULL), "a copy onto itself lowers");
+        release(&f);
+    }
+}
+
 /* The destination half: a covering write at a parameter (which may fault) keeps a store under it, unless it writes
  * exactly the bytes already written. */
 static void dse_covering_destination(void)
@@ -788,6 +815,7 @@ int main(void)
     lowering_locations();
     dse_trapping_cover();
     dse_covering_destination();
+    copy_onto_itself();
     volatile_ignores_hook();
     passes_respect_blocks();
     licm_calls();
