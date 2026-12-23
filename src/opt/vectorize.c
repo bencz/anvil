@@ -102,12 +102,14 @@ static size_t use_count(const slp_tree *tree, const anvil_value_t *value)
 
 static bool writes_memory(const anvil_instr_t *instr)
 {
-    return instr->op == ANVIL_OP_STORE || instr->op == ANVIL_OP_CALL || anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile;
+    return instr->op == ANVIL_OP_STORE || instr->op == ANVIL_OP_CALL || anvil_mem_op_writes(instr->op) || anvil_op_is_atomic(instr->op) ||
+           instr->memory_access.is_volatile;
 }
 
 static bool reads_memory(const anvil_instr_t *instr)
 {
-    return instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_CALL || anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile;
+    return instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_CALL || anvil_op_is_mem(instr->op) || anvil_op_is_atomic(instr->op) ||
+           instr->memory_access.is_volatile;
 }
 
 /* `instr`, an access between two points the tree moves something across,

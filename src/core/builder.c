@@ -633,6 +633,55 @@ bool anvil_build_store_ex(anvil_ctx_t *ctx, anvil_value_t *val, anvil_value_t *p
     return builder_insert(ctx, instr);
 }
 
+/* A block memory operation `op` on `dst`, `src` (a fill's value) and `size`, with a result of `result_type` (NULL:
+ * none): the instruction inserted, or NULL. */
+static anvil_instr_t *build_mem_op(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size,
+                                   const anvil_mem_op_attrs_t *attrs, anvil_type_t *result_type, const char *name)
+{
+    anvil_mem_op_attrs_t none = {0, 0, false};
+    if (!attrs)
+        attrs = &none;
+    if (!ctx || !builder_value_is_usable(ctx, dst) || !builder_value_is_usable(ctx, src) || !builder_value_is_usable(ctx, size) ||
+        !anvil_sem_mem_op_valid(op, dst, src, size, attrs->dst_align, attrs->src_align)) {
+        builder_invalid(ctx, "A block memory operation takes pointers (a fill an 8-bit value), an integer size and power-of-two alignments");
+        return NULL;
+    }
+    anvil_instr_t *instr = anvil_instr_create(ctx, op, result_type ? result_type : ctx->type_void, name);
+    if (!instr)
+        return NULL;
+    instr->memory_access.alignment = attrs->dst_align;
+    instr->memory_access.is_volatile = attrs->is_volatile;
+    instr->source_alignment = attrs->src_align;
+    anvil_value_t *operands[] = { dst, src, size };
+    if (!add_operands(instr, operands, 3)) {
+        builder_discard(ctx, instr);
+        return NULL;
+    }
+    return builder_insert(ctx, instr) ? instr : NULL;
+}
+
+bool anvil_build_mem_copy(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size, const anvil_mem_op_attrs_t *attrs)
+{
+    return build_mem_op(ctx, ANVIL_OP_MEM_COPY, dst, src, size, attrs, NULL, NULL) != NULL;
+}
+
+bool anvil_build_mem_move(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size, const anvil_mem_op_attrs_t *attrs)
+{
+    return build_mem_op(ctx, ANVIL_OP_MEM_MOVE, dst, src, size, attrs, NULL, NULL) != NULL;
+}
+
+bool anvil_build_mem_fill(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *value, anvil_value_t *size, const anvil_mem_op_attrs_t *attrs)
+{
+    return build_mem_op(ctx, ANVIL_OP_MEM_FILL, dst, value, size, attrs, NULL, NULL) != NULL;
+}
+
+anvil_value_t *anvil_build_mem_compare(anvil_ctx_t *ctx, anvil_value_t *a, anvil_value_t *b, anvil_value_t *size, const anvil_mem_op_attrs_t *attrs,
+                                       const char *name)
+{
+    anvil_instr_t *instr = build_mem_op(ctx, ANVIL_OP_MEM_COMPARE, a, b, size, attrs, ctx ? ctx->type_i32 : NULL, name);
+    return instr ? instr->result : NULL;
+}
+
 anvil_value_t *anvil_build_gep(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *ptr,
                                 anvil_value_t **indices, size_t num_indices, const char *name)
 {

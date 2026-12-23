@@ -932,6 +932,35 @@ if (err == ANVIL_OK) {
 }
 ```
 
+### anvil_module_set_mem_routine / anvil_module_get_mem_routine
+
+```c
+bool anvil_module_set_mem_routine(anvil_module_t *mod, anvil_op_t operation, const char *name);
+const char *anvil_module_get_mem_routine(const anvil_module_t *mod, anvil_op_t operation);
+```
+
+Registers the out-of-line routine code generation calls for a block memory
+operation (`ANVIL_OP_MEM_COPY`, `_MOVE`, `_FILL` or `_COMPARE`) where the
+target prefers a call: by default, a size known only at run time or a
+constant size the straight expansion would need more than 8 accesses for.
+With no routine (the default; `NULL` removes one) the operation is always
+performed inline.  The routine's convention:
+
+| Operation | Parameters | Result |
+|-----------|------------|--------|
+| copy, move | destination, source, size | ignored |
+| fill | destination, the byte zero-extended to an `i32`, size | ignored |
+| compare | first, second, size | `i32` with the sign of the order |
+
+Pointers are `i8` pointers and the size an unsigned integer of the pointer's
+width; this is the shape of the C library's `memcpy`, `memmove`, `memset`
+and `memcmp`, which a C front end registers.  ANVIL declares the routine
+when the module has no symbol of that name; a function the module already
+declares keeps its own type when it has three parameters of that shape
+(otherwise the expansion stands in), and a routine is never called from
+the function of its own name.  Returns false for another operation, a name
+that is not an assembler symbol, or no memory.
+
 ### Module symbol lookup and enumeration
 
 ```c
@@ -1622,6 +1651,31 @@ anvil_value_t *anvil_build_struct_gep(anvil_ctx_t *ctx, anvil_type_t *struct_typ
 ```
 Computes the address of struct field `field_idx` (fixed offset). `ptr` must have
 type `ptr<struct_type>` and the result is `ptr<field_type>`.
+
+```c
+typedef struct {
+    size_t dst_align;   /* what the first pointer is a multiple of: a power of two, 0 or 1 for nothing known */
+    size_t src_align;   /* the second pointer's (unused by a fill) */
+    bool is_volatile;
+} anvil_mem_op_attrs_t;
+
+bool anvil_build_mem_copy(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size,
+                          const anvil_mem_op_attrs_t *attrs);
+bool anvil_build_mem_move(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size,
+                          const anvil_mem_op_attrs_t *attrs);
+bool anvil_build_mem_fill(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *value, anvil_value_t *size,
+                          const anvil_mem_op_attrs_t *attrs);
+anvil_value_t *anvil_build_mem_compare(anvil_ctx_t *ctx, anvil_value_t *a, anvil_value_t *b, anvil_value_t *size,
+                                       const anvil_mem_op_attrs_t *attrs, const char *name);
+```
+Block memory operations on `size` bytes (an integer, constant or not): a copy
+of ranges that do not overlap, a move of ranges that may, a fill with an
+`i8`/`u8` value, and a compare whose `i32` result has the sign of the first
+differing byte read unsigned (zero for equal ranges).  The pointers are
+pointer values or data globals; `attrs` may be NULL.  The builders refuse
+other operand types and alignments that are not powers of two, and insert
+nothing then.  [IR.md](IR.md#block-memory-operations) gives the semantics and
+how code generation lowers them.
 
 **Example:**
 ```c

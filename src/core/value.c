@@ -1499,6 +1499,7 @@ bool anvil_instr_copy_attributes(anvil_instr_t *copy, const anvil_instr_t *origi
     copy->fcmp_pred = original->fcmp_pred;
     copy->call_cc = original->call_cc;
     copy->memory_access = original->memory_access;
+    copy->source_alignment = original->source_alignment;
     copy->atomic = original->atomic;
     copy->no_wrap = original->no_wrap;
     copy->aux_type = original->aux_type;

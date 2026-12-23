@@ -244,35 +244,10 @@ static bool inline_call(anvil_func_t *caller, anvil_func_t *callee, anvil_instr_
 
     /* Commit only after every block, operand array and return join exists. */
     anvil_block_t *original = call->parent;
-    anvil_instr_t *tail = call->next;
-    anvil_instr_t *last = original->last;
-    if (result)
-        result->next = tail;
-    else
-        continuation->first = tail;
-
-    tail->prev = result;
-    continuation->last = last;
-    for (anvil_instr_t *instr = tail; instr; instr = instr->next)
-        instr->parent = continuation;
-
-    original->last = call;
-    call->next = NULL;
+    anvil_block_split_after(original, call, continuation);
     anvil_opt_erase_instr(call);
     branch->true_block = plan.blocks[plan.cfg.entry];
     anvil_block_append_prepared(original, branch);
-
-    for (anvil_block_t *block = caller->blocks; block; block = block->next)
-    {
-        for (anvil_instr_t *phi = block->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
-        {
-            for (size_t incoming = 0; incoming < phi->num_phi_incoming; incoming++)
-            {
-                if (phi->phi_blocks[incoming] == original)
-                    phi->phi_blocks[incoming] = continuation;
-            }
-        }
-    }
 
     for (size_t block = 0; block < plan.cfg.count; block++)
         anvil_func_append_block(caller, plan.blocks[block]);

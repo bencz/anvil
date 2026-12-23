@@ -1,7 +1,8 @@
 /*
  * ANVIL - Dead Store Elimination Pass
  * 
- * Removes store instructions that are overwritten before being read.
+ * Removes stores and block writes (copies, moves, fills of a constant size)
+ * that are overwritten before being read.
  * 
  * Example:
  *   *p = 1
@@ -36,6 +37,8 @@ static bool may_read_memory(anvil_instr_t *instr, const anvil_value_t *ptr)
 
     if (instr->op == ANVIL_OP_CALL)
         return anvil_opt_call_observes(instr, ptr);
+    if (anvil_op_is_mem(instr->op))
+        return anvil_memory_block_touches(instr, ptr, 0, false);
 
     return instr->op == ANVIL_OP_LOAD;
 }
@@ -49,6 +52,10 @@ static bool may_exit_before_overwrite(const anvil_instr_t *instr)
         case ANVIL_OP_SMOD:
         case ANVIL_OP_UMOD:
         case ANVIL_OP_STORE:
+        case ANVIL_OP_MEM_COPY:
+        case ANVIL_OP_MEM_MOVE:
+        case ANVIL_OP_MEM_FILL:
+        case ANVIL_OP_MEM_COMPARE:
         case ANVIL_OP_ALLOCA:
         case ANVIL_OP_FADD:
         case ANVIL_OP_FSUB:
@@ -67,42 +74,53 @@ static bool may_exit_before_overwrite(const anvil_instr_t *instr)
     }
 }
 
-/* Check if a store is dead (overwritten before read) within the same block */
-static bool is_dead_store(anvil_instr_t *store)
+/* The bytes `instr` writes, when they are known: a store's, a block
+ * operation's of a constant size; neither volatile. */
+static bool written_range(const anvil_instr_t *instr, const anvil_value_t **ptr, size_t *size)
 {
-    if (!store || store->op != ANVIL_OP_STORE) return false;
-    if (store->memory_access.is_volatile)
+    if (instr->memory_access.is_volatile)
         return false;
-    if (store->num_operands < 2) return false;
-    
-    anvil_value_t *ptr = store->operands[1];
-    
-    /* Look at subsequent instructions in the same block */
-    for (anvil_instr_t *instr = store->next; instr; instr = instr->next) {
+    if (instr->op == ANVIL_OP_STORE && instr->num_operands == 2) {
+        *ptr = instr->operands[1];
+        *size = instr->operands[0]->type->size;
+        return true;
+    }
+    return anvil_mem_op_writes(instr->op) && anvil_memory_block_range(instr, ANVIL_MEM_OPERAND_DST, ptr, size) && *size != ANVIL_MEMORY_SIZE_UNKNOWN;
+}
+
+/* Whether a store or a block write is overwritten before anything reads it, within its block. */
+static bool is_dead_write(anvil_instr_t *write)
+{
+    const anvil_value_t *ptr;
+    size_t size;
+    if (!written_range(write, &ptr, &size))
+        return false;
+
+    for (anvil_instr_t *instr = write->next; instr; instr = instr->next) {
         if (instr->memory_access.is_volatile)
             return false;
 
-        /* Any potentially aliasing read observes the first store. */
+        /* Any potentially aliasing read observes the first write. */
         if (may_read_memory(instr, ptr)) {
             return false;
         }
-        
-        /* If we write to this pointer again, original store is dead */
-        if (instr->op == ANVIL_OP_STORE && 
-            instr->num_operands > 1 && 
-            same_pointer(instr->operands[1], ptr)) {
-            return true;
-        }
 
-        /* A handler reached before the overwrite may observe the first store. */
+        /* A later write of the same bytes or more kills it. */
+        const anvil_value_t *later;
+        size_t later_size;
+        if (written_range(instr, &later, &later_size) &&
+            ((instr->op == ANVIL_OP_STORE && write->op == ANVIL_OP_STORE && same_pointer(later, ptr)) || anvil_memory_covers(later, later_size, ptr, size)))
+            return true;
+
+        /* A handler reached before the overwrite may observe the first write. */
         if (may_exit_before_overwrite(instr))
             return false;
-        
+
         /* If we hit a branch, stop (cross-block analysis not done here) */
         if (anvil_op_has(instr->op, ANVIL_OPF_TERMINATOR))
             return false;
     }
-    
+
     return false;
 }
 
@@ -124,7 +142,7 @@ anvil_pass_result_t anvil_pass_dead_store(anvil_func_t *func)
         while (instr) {
             anvil_instr_t *next = instr->next;
             
-            if (instr->op == ANVIL_OP_STORE && is_dead_store(instr)) {
+            if ((instr->op == ANVIL_OP_STORE || anvil_mem_op_writes(instr->op)) && is_dead_write(instr)) {
                 anvil_opt_erase_instr(instr);
                 changed = true;
             }

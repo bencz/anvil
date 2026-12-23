@@ -276,6 +276,9 @@ void anvil_module_destroy(anvil_module_t *mod)
         global = next;
     }
     
+    for (size_t op = 0; op < ANVIL_MEM_OPS; op++)
+        free(mod->mem_routines[op]);
+
     /* Destroy string table */
     free(mod->strings.strings);
     free(mod->symbol_buckets);
@@ -292,6 +295,23 @@ void anvil_module_destroy(anvil_module_t *mod)
     mod->destroyed = true;
     mod->next = ctx->destroyed_modules;
     ctx->destroyed_modules = mod;
+}
+
+bool anvil_module_set_mem_routine(anvil_module_t *mod, anvil_op_t operation, const char *name)
+{
+    if (!mod || mod->destroyed || !anvil_op_is_mem(operation) || (name && !anvil_symbol_name_check(mod->ctx, "Block memory routine", name)))
+        return false;
+    char *copy = NULL;
+    if (name && !(copy = anvil_ctx_strdup(mod->ctx, name)))
+        return false;
+    free(mod->mem_routines[anvil_mem_op_index(operation)]);
+    mod->mem_routines[anvil_mem_op_index(operation)] = copy;
+    return true;
+}
+
+const char *anvil_module_get_mem_routine(const anvil_module_t *mod, anvil_op_t operation)
+{
+    return mod && !mod->destroyed && anvil_op_is_mem(operation) ? mod->mem_routines[anvil_mem_op_index(operation)] : NULL;
 }
 
 static anvil_value_t *module_add_global_impl(anvil_module_t *mod,
@@ -440,10 +460,11 @@ anvil_error_t anvil_module_codegen(anvil_module_t *mod, char **output, size_t *l
 
     anvil_error_t opt_err = anvil_module_optimize(mod);
     if (opt_err != ANVIL_OK) return opt_err;
-    anvil_error_t result = ANVIL_OK;
-    if (anvil_ctx_get_opt_level(ctx) < ANVIL_OPT_BASIC) {
+    /* Block memory operations first: the preparation sees their code, and a routine they call is no dead function. */
+    anvil_error_t result = anvil_lower_mem_ops(mod);
+    if (result == ANVIL_OK && anvil_ctx_get_opt_level(ctx) < ANVIL_OPT_BASIC) {
         clear_codegen_marks(mod);
-    } else if (!anvil_opt_prepare_codegen(mod)) {
+    } else if (result == ANVIL_OK && !anvil_opt_prepare_codegen(mod)) {
         anvil_set_error(ctx, ANVIL_ERR_NOMEM, "out of memory preparing IR for code generation");
         result = ANVIL_ERR_NOMEM;
     }

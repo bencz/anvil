@@ -350,7 +350,8 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
             if (anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile || instr->op == ANVIL_OP_VA_START ||
                 (instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & ANVIL_OPT_CALL_ESCAPES)))
                 return false;
-            bool touches = instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY));
+            bool touches = (instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY))) ||
+                           anvil_op_is_mem(instr->op);
             if (!touches && instr->op != ANVIL_OP_LOAD && (instr->op != ANVIL_OP_STORE || instr->num_operands != 2))
                 continue;
             if (plan->count == PROMOTE_ACCESS_LIMIT)
@@ -362,7 +363,7 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
     for (size_t candidate = 0; candidate < plan->count; candidate++)
     {
         anvil_instr_t *first = plan->accesses[candidate];
-        if (first->op == ANVIL_OP_CALL)
+        if (first->op == ANVIL_OP_CALL || anvil_op_is_mem(first->op))
             continue;
         anvil_value_t *address = access_address(first);
         anvil_type_t *type = access_type(first);
@@ -382,7 +383,7 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
         {
             anvil_instr_t *access = plan->accesses[other];
             plan->group[other] = false;
-            if (access->op == ANVIL_OP_CALL)
+            if (access->op == ANVIL_OP_CALL || anvil_op_is_mem(access->op))
                 continue;
             aliases[other] = anvil_memory_alias(access_address(access), access_size(access), address, size);
             plan->group[other] = aliases[other] == ANVIL_ALIAS_MUST && anvil_types_equal(access_type(access), type);
@@ -403,6 +404,8 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
             anvil_instr_t *access = plan->accesses[other];
             if (access->op == ANVIL_OP_CALL)
                 valid = !anvil_memory_call_touches(access, address, true) && (!plan->stored || !anvil_memory_call_touches(access, address, false));
+            else if (anvil_op_is_mem(access->op))
+                valid = !anvil_memory_block_touches(access, address, size, true) && (!plan->stored || !anvil_memory_block_touches(access, address, size, false));
             else
                 valid = plan->group[other] || aliases[other] == ANVIL_ALIAS_NO || (!plan->stored && access->op == ANVIL_OP_LOAD);
         }

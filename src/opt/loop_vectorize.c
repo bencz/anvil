@@ -1825,15 +1825,6 @@ static anvil_value_t *accumulator_identity(lv_plan *plan, const lv_reduction *re
     }
 }
 
-static void insert_block_after(anvil_func_t *func, anvil_block_t *anchor, anvil_block_t *block)
-{
-    block->next = anchor->next;
-    anchor->next = block;
-    if (func->last_block == anchor)
-        func->last_block = block;
-    func->num_blocks++;
-}
-
 /* Builds, in front of the scalar loop:
  *     vec.header: i = phi [start, preheader], [i + lanes, last vec.body]
  *                 br i != end, vec.body.0, vec.exit
@@ -2007,13 +1998,13 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     }
 
     anvil_block_t *anchor = plan->preheader;
-    insert_block_after(plan->func, anchor, vector_header);
+    anvil_func_insert_block_after(plan->func, anchor, vector_header);
     anchor = vector_header;
     for (size_t block = 0; block < blocks; block++) {
-        insert_block_after(plan->func, anchor, vector_bodies[block]);
+        anvil_func_insert_block_after(plan->func, anchor, vector_bodies[block]);
         anchor = vector_bodies[block];
     }
-    insert_block_after(plan->func, anchor, vector_exit);
+    anvil_func_insert_block_after(plan->func, anchor, vector_exit);
     plan->header->vectorized = true;
     anvil_func_invalidate_cfg(plan->func);
     result = ANVIL_PASS_RUN_CHANGED;
@@ -2280,10 +2271,10 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
         anvil_block_append_prepared(vector_exit, tail->items[item]);
 
     anvil_block_t *anchor = plan->preheader;
-    insert_block_after(plan->func, anchor, vector_header);
-    insert_block_after(plan->func, vector_header, vector_bodies[0]);
-    insert_block_after(plan->func, vector_bodies[0], vector_bodies[1]);
-    insert_block_after(plan->func, vector_bodies[1], vector_exit);
+    anvil_func_insert_block_after(plan->func, anchor, vector_header);
+    anvil_func_insert_block_after(plan->func, vector_header, vector_bodies[0]);
+    anvil_func_insert_block_after(plan->func, vector_bodies[0], vector_bodies[1]);
+    anvil_func_insert_block_after(plan->func, vector_bodies[1], vector_exit);
     /* The scalar loop: from the preheader as before, or resumed (room
      * reserved above). */
     scalar->operands[scalar->num_operands++] = resume->result;

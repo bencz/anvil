@@ -116,15 +116,6 @@ static bool recognize(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *l
     return plan->count > 0;
 }
 
-static void insert_block_after(anvil_func_t *func, anvil_block_t *anchor, anvil_block_t *block)
-{
-    block->next = anchor->next;
-    anchor->next = block;
-    if (func->last_block == anchor)
-        func->last_block = block;
-    func->num_blocks++;
-}
-
 /* `instr` at the end of the preheader. */
 static anvil_value_t *before_loop(const ru_plan *plan, anvil_instr_t *instr)
 {
@@ -283,8 +274,8 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
 
     /* Commit: the new loop's blocks and PHIs, the original loop entered
      * from it. */
-    insert_block_after(func, plan->preheader, head);
-    insert_block_after(func, head, work);
+    anvil_func_insert_block_after(func, plan->preheader, head);
+    anvil_func_insert_block_after(func, head, work);
     anvil_block_append_prepared(head, counter);
     if (!anvil_phi_add_incoming(counter->result, first, plan->preheader) || !anvil_phi_add_incoming(counter->result, advance->result, work))
         return false;

@@ -150,6 +150,22 @@ typedef enum {
  * offsets, escaping pointer values and unsupported address expressions stay
  * MAY. */
 anvil_alias_result_t anvil_memory_alias(const anvil_value_t *left, size_t left_size, const anvil_value_t *right, size_t right_size);
+/* A size not known at compile time: a range from its pointer to as far as
+ * its object reaches (anvil_memory_alias then never answers MUST). */
+#define ANVIL_MEMORY_SIZE_UNKNOWN SIZE_MAX
+/* The range block memory operation `instr` accesses through `operand`
+ * (ANVIL_MEM_OPERAND_DST, or _SRC but for a fill): its pointer and its
+ * bytes (ANVIL_MEMORY_SIZE_UNKNOWN for a variable size).  False for any
+ * other instruction or operand. */
+bool anvil_memory_block_range(const anvil_instr_t *instr, size_t operand, const anvil_value_t **pointer, size_t *size);
+/* Whether block memory operation `instr` may write (`write`; copy, move
+ * and fill write their first range, never read-only memory) or read (copy
+ * and move their second range, compare both) the `size` bytes at `pointer`
+ * (0: an unknown size). */
+bool anvil_memory_block_touches(const anvil_instr_t *instr, const anvil_value_t *pointer, size_t size, bool write);
+/* Whether the `outer_size` bytes at `outer` include every one of the
+ * `inner_size` bytes at `inner`: one root, constant offsets. */
+bool anvil_memory_covers(const anvil_value_t *outer, size_t outer_size, const anvil_value_t *inner, size_t inner_size);
 /* `pointer` as `root` plus a constant byte offset, through GEPs with
  * constant indices, struct field addresses and pointer bitcasts; the root
  * is the first value that is none of those.  Two accesses through one root

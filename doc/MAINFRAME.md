@@ -320,6 +320,20 @@ instructions replace at every call gets no `EXTRN` (`systemz_declaration_referen
 so a program whose decimal operations are all instructions links without the
 routines.
 
+## Block memory operations
+
+Copies, moves, fills and compares (doc/IR.md, "Block Memory Operations") are
+performed inline on every model: the backend's `mem_lowering` hook
+(`anvil_systemz_backend_mem_lowering`) answers the shared expansion whatever
+routine the module registers, so an HLASM program calls none.  The expansion
+uses general registers (the family has no vector unit modelled): straight
+loads and stores up to 8 accesses, otherwise a loop, a compare reading words
+in their big-endian order unswapped.  Not done yet (doc/REVIEW.md R216): the
+storage-to-storage forms `MVC`/`XC`/`CLC` up to 256 bytes, `MVCLE`/`CLCLE`
+(`ANVIL_FEATURE_ZARCH_CMPMVE`) or `MVCL`/`CLCL` on S/370 above, and `EXRL`
+(`ANVIL_FEATURE_ZARCH_EXECUTE_EXT`) or `EX` for short lengths known at run
+time.
+
 ## Validation boundary
 
 `tests/mainframe_mir_lowering_regression.c` exercises source lowering, variant

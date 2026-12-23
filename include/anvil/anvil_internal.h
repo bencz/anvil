@@ -35,6 +35,38 @@ unsigned anvil_instr_call_effects(const anvil_instr_t *instr);
 anvil_func_t *anvil_instr_direct_callee(const anvil_instr_t *instr);
 bool anvil_op_is_atomic(anvil_op_t op);
 
+/* The block memory operations, ANVIL_OP_MEM_COPY to ANVIL_OP_MEM_COMPARE,
+ * and an operation's index among them. */
+enum { ANVIL_MEM_OPS = ANVIL_OP_MEM_COMPARE - ANVIL_OP_MEM_COPY + 1 };
+static inline bool anvil_op_is_mem(anvil_op_t op)
+{
+    return op >= ANVIL_OP_MEM_COPY && op <= ANVIL_OP_MEM_COMPARE;
+}
+static inline size_t anvil_mem_op_index(anvil_op_t op)
+{
+    return (size_t)(op - ANVIL_OP_MEM_COPY);
+}
+/* A block memory operation's operands: the first pointer, the second
+ * pointer or a fill's value, and the size. */
+enum { ANVIL_MEM_OPERAND_DST = 0, ANVIL_MEM_OPERAND_SRC = 1, ANVIL_MEM_OPERAND_SIZE = 2 };
+/* Whether a block memory operation writes memory (all but COMPARE) and
+ * reads it through its second operand (COPY, MOVE, COMPARE; COMPARE also
+ * reads through its first). */
+static inline bool anvil_mem_op_writes(anvil_op_t op)
+{
+    return anvil_op_is_mem(op) && op != ANVIL_OP_MEM_COMPARE;
+}
+static inline bool anvil_mem_op_reads_source(anvil_op_t op)
+{
+    return anvil_op_is_mem(op) && op != ANVIL_OP_MEM_FILL;
+}
+/* Rewrites every block memory operation of `mod` the backend does not
+ * perform natively (anvil_backend_ops_t.mem_lowering) into the shared
+ * expansion or a call of the module's routine (src/opt/mem_lower.c); code
+ * generation runs it at every optimization level.  A failure (no memory)
+ * leaves every function verifiable, each operation lowered or as it was. */
+anvil_error_t anvil_lower_mem_ops(anvil_module_t *mod);
+
 /* What an operation is, one table for every pass (src/core/op_info.c). */
 enum {
     ANVIL_OPF_TERMINATOR = 1u << 0,  /* ends its block */
@@ -67,6 +99,12 @@ bool anvil_atomic_info_valid(anvil_op_t op, const anvil_atomic_info_t *info);
 bool anvil_atomic_type_valid(const anvil_type_t *type);
 anvil_block_t *anvil_block_prepare(anvil_func_t *func, const char *name);
 void anvil_func_append_block(anvil_func_t *func, anvil_block_t *block);
+/* Ends `block` at `at`: the instructions after it move to the end of
+ * prepared block `rest`, which also takes `block`'s place as the incoming
+ * block of the PHIs of the function's blocks. */
+void anvil_block_split_after(anvil_block_t *block, anvil_instr_t *at, anvil_block_t *rest);
+/* Links prepared `block` into the function right after `anchor`. */
+void anvil_func_insert_block_after(anvil_func_t *func, anvil_block_t *anchor, anvil_block_t *block);
 void anvil_block_append_prepared(anvil_block_t *block, anvil_instr_t *instr);
 
 /* String buffer for code generation */
@@ -102,6 +140,9 @@ typedef struct anvil_instr {
     anvil_fcmp_pred_t fcmp_pred;
     anvil_cc_t call_cc;
     anvil_memory_access_t memory_access;
+    /* A block memory operation: what its second pointer is known to be a
+     * multiple of (memory_access.alignment is the first's; 0: nothing). */
+    size_t source_alignment;
     anvil_atomic_info_t atomic;
     /* ADD/SUB/MUL on integers: the exact result fits the result type under
      * its signedness; TRUNC: exact, the source is the result extended
@@ -392,6 +433,10 @@ struct anvil_module {
     
     struct anvil_module *next;
 
+    /* The routines of the block memory operations, indexed by
+     * anvil_mem_op_index (NULL: none). */
+    char *mem_routines[ANVIL_MEM_OPS];
+
     /* A destroyed module stays as an empty tombstone until its context is
      * destroyed, so objects that still name it never alias a new module and
      * destruction need not visit every object of the context. */
@@ -594,6 +639,13 @@ static inline uint64_t anvil_opt_width_mask(unsigned bits)
 static inline uint64_t anvil_opt_sign_bit(unsigned bits)
 {
     return bits ? UINT64_C(1) << ((bits >= 64 ? 64 : bits) - 1) : 0;
+}
+
+/* An integer constant's bits, those above its type's width clear (a
+ * narrow signed constant holds its value sign-extended). */
+static inline uint64_t anvil_const_int_bits(const anvil_value_t *constant)
+{
+    return constant->data.u & anvil_opt_width_mask(anvil_type_bit_width(constant->type));
 }
 
 /* The low `bits` bits of `value` read as a signed number. */
@@ -820,6 +872,12 @@ anvil_type_t *anvil_sem_memory_object_type(const anvil_value_t *value);
  * base).  Its address as a first-class pointer comes from a GEP. */
 bool anvil_sem_operand_is_address(anvil_op_t op, size_t index);
 bool anvil_sem_global_operand_allowed(const anvil_value_t *value, anvil_op_t op, size_t index);
+/* Whether block memory operation `op` takes these operands (a pointer or
+ * a data global for each pointer, an 8-bit integer as a fill's value, an
+ * integer size) and alignments (0 or a power of two; none for a fill's
+ * value): the builder's and the verifier's one rule. */
+bool anvil_sem_mem_op_valid(anvil_op_t op, const anvil_value_t *dst, const anvil_value_t *src, const anvil_value_t *size, size_t dst_align,
+                            size_t src_align);
 anvil_type_t *anvil_sem_callee_func_type(const anvil_value_t *callee);
 /* The target's convention for internal functions called only directly
  * (anvil_backend_ops_t.local_call_convention), ANVIL_CC_DEFAULT if none. */
@@ -914,6 +972,8 @@ anvil_cpu_features_t anvil_cpu_features_dependent(anvil_arch_t arch, anvil_cpu_f
 /* Whether an object of `type` may be aligned to `align` (0: its own): a
  * power of two at least the type's alignment. */
 bool anvil_alignment_fits(size_t align, const anvil_type_t *type);
+/* Whether `align` is 0 (none given) or a power of two. */
+bool anvil_alignment_valid(size_t align);
 /* The alignment an object of `type` asked to `align` (0: none) takes: the
  * larger of the two. */
 size_t anvil_object_alignment(const anvil_type_t *type, size_t align);

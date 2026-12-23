@@ -148,6 +148,7 @@ OPT_SRCS = \
 	$(SRC_DIR)/opt/loop_table.c \
 	$(SRC_DIR)/opt/switch_table.c \
 	$(SRC_DIR)/opt/codegen_prepare.c \
+	$(SRC_DIR)/opt/mem_lower.c \
 	$(SRC_DIR)/opt/mem2reg.c \
 	$(SRC_DIR)/opt/sroa.c \
 	$(SRC_DIR)/opt/licm.c \
@@ -229,6 +230,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/mir_legal_regression \
 	$(BUILD_DIR)/tests/printer_data_regression \
 	$(BUILD_DIR)/tests/decimal_regression \
+	$(BUILD_DIR)/tests/mem_ops_regression \
 	$(BUILD_DIR)/tests/decimal_routine_regression \
 	$(BUILD_DIR)/tests/arch_info_regression \
 	$(BUILD_DIR)/tests/context_error_regression \
@@ -311,7 +313,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/smalltalk_dispatch_regression
 
 .PHONY: all clean lib examples tests bench-ir smalltalk-aotc smalltalk-aot-link \
-	smalltalk-runtime smalltalk-app test-win64-abi test-fcmp-i1-runtime test-aggregate-abi \
+	smalltalk-runtime smalltalk-app test-win64-abi test-fcmp-i1-runtime test-aggregate-abi test-mem-runtime \
 	test-sanitize test-valgrind install examples-runtime test-examples \
 	clean-examples-runtime examples-advanced test-examples-advanced \
 	clean-examples-advanced cobcy test-cobcy test-cobcy-cross
@@ -352,7 +354,7 @@ $(BUILD_DIR)/examples/%: $(EXAMPLES_DIR)/%.c $(LIB_PATH)
 	@echo "Built $@"
 
 tests: lib $(TESTS) $(BUILD_DIR)/tests/win64_abi_codegen $(BUILD_DIR)/tests/fcmp_i1_runtime_codegen \
-		$(BUILD_DIR)/tests/aggregate_abi_codegen $(BUILD_DIR)/tests/decimal_runtime_codegen
+		$(BUILD_DIR)/tests/aggregate_abi_codegen $(BUILD_DIR)/tests/decimal_runtime_codegen $(BUILD_DIR)/tests/mem_runtime_codegen
 	@for test in $(TESTS); do \
 		echo "Running $$test"; \
 		$$test || exit 1; \
@@ -361,6 +363,7 @@ tests: lib $(TESTS) $(BUILD_DIR)/tests/win64_abi_codegen $(BUILD_DIR)/tests/fcmp
 	@BUILD_DIR=$(BUILD_DIR) bash tests/run_fcmp_i1_runtime.sh
 	@bash tests/run_aggregate_abi.sh $(BUILD_DIR)
 	@bash tests/run_decimal_runtime.sh $(BUILD_DIR)
+	@bash tests/run_mem_runtime.sh $(BUILD_DIR)
 
 # Build every object in an isolated tree so sanitizer flags cannot be mixed
 # with the normal archive. LeakSanitizer is disabled here because it cannot
@@ -389,6 +392,11 @@ test-fcmp-i1-runtime: $(BUILD_DIR)/tests/fcmp_i1_runtime_codegen
 
 test-aggregate-abi: $(BUILD_DIR)/tests/aggregate_abi_codegen
 	bash tests/run_aggregate_abi.sh $(BUILD_DIR)
+
+test-mem-runtime: $(BUILD_DIR)/tests/mem_runtime_codegen
+	bash tests/run_mem_runtime.sh $(BUILD_DIR)
+
+$(BUILD_DIR)/tests/mem_runtime_codegen: tests/mem_runtime_sizes.h
 
 # The decimal run-time routines (runtime/anvil_decimal.c) against a reference.
 $(BUILD_DIR)/tests/decimal_routine_regression: tests/decimal_routine_regression.c runtime/anvil_decimal.c

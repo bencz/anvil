@@ -369,9 +369,14 @@ anvil_type_t *anvil_type_named_struct(anvil_ctx_t *ctx, const char *name)
     return type;
 }
 
+bool anvil_alignment_valid(size_t align)
+{
+    return !(align & (align - 1));
+}
+
 bool anvil_alignment_fits(size_t align, const anvil_type_t *type)
 {
-    return !align || (type && !(align & (align - 1)) && align >= type->align);
+    return !align || (type && anvil_alignment_valid(align) && align >= type->align);
 }
 
 size_t anvil_object_alignment(const anvil_type_t *type, size_t align)
@@ -1483,9 +1488,35 @@ bool anvil_sem_operand_is_address(anvil_op_t op, size_t index)
         return index == 0;
     case ANVIL_OP_STORE:
         return index == 1;
+    case ANVIL_OP_MEM_COPY:
+    case ANVIL_OP_MEM_MOVE:
+    case ANVIL_OP_MEM_COMPARE:
+        return index == ANVIL_MEM_OPERAND_DST || index == ANVIL_MEM_OPERAND_SRC;
+    case ANVIL_OP_MEM_FILL:
+        return index == ANVIL_MEM_OPERAND_DST;
     default:
         return false;
     }
+}
+
+static bool mem_op_pointer(const anvil_value_t *value)
+{
+    if (!value || !value->type)
+        return false;
+    if (value->kind == ANVIL_VAL_GLOBAL)
+        return value->type->kind != ANVIL_TYPE_FUNC;
+    return value->type->kind == ANVIL_TYPE_PTR;
+}
+
+bool anvil_sem_mem_op_valid(anvil_op_t op, const anvil_value_t *dst, const anvil_value_t *src, const anvil_value_t *size, size_t dst_align,
+                            size_t src_align)
+{
+    if (!anvil_op_is_mem(op) || !mem_op_pointer(dst) || !src || !src->type || !size || !size->type ||
+        !anvil_type_is_integer(size->type) || size->type->kind == ANVIL_TYPE_I1 || !anvil_alignment_valid(dst_align) || !anvil_alignment_valid(src_align))
+        return false;
+    if (op == ANVIL_OP_MEM_FILL)
+        return (src->type->kind == ANVIL_TYPE_I8 || src->type->kind == ANVIL_TYPE_U8) && src->kind != ANVIL_VAL_GLOBAL && !src_align;
+    return mem_op_pointer(src);
 }
 
 bool anvil_sem_global_operand_allowed(const anvil_value_t *value, anvil_op_t op, size_t index)

@@ -87,6 +87,15 @@ size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be)
     return SYSTEMZ_HLASM_MAX_DATA_ALIGN;
 }
 
+/* Block memory operations are performed inline on every model, whatever
+ * the module registers: HLASM programs need no run-time routine. */
+anvil_mem_lowering_t anvil_systemz_backend_mem_lowering(anvil_backend_t *be, const anvil_mem_request_t *request)
+{
+    (void)be;
+    (void)request;
+    return ANVIL_MEM_LOWER_EXPAND;
+}
+
 /* Without 64-bit registers a 64-bit operand compares in two word compares. */
 bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
 {

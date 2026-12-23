@@ -85,10 +85,29 @@ static bool division_may_trap(const anvil_instr_t *instr)
     return !anvil_opt_is_const_int(divisor) || anvil_opt_is_zero(divisor) || (is_signed && anvil_opt_is_all_ones(divisor));
 }
 
+/* A block memory operation's: its ranges' reads and writes, a trap unless both ranges are known objects. */
+static unsigned block_effects(const anvil_instr_t *instr)
+{
+    unsigned effects = instr->memory_access.is_volatile ? ANVIL_EFFECT_OBSERVABLE : 0;
+    for (size_t operand = ANVIL_MEM_OPERAND_DST; operand <= ANVIL_MEM_OPERAND_SRC; operand++) {
+        const anvil_value_t *pointer;
+        size_t size;
+        if (!anvil_memory_block_range(instr, operand, &pointer, &size))
+            continue;
+        bool write = operand == ANVIL_MEM_OPERAND_DST && anvil_mem_op_writes(instr->op);
+        effects |= memory_effects(memory_kind(pointer), write ? ANVIL_EFFECT_WRITE_MEMORY : ANVIL_EFFECT_READ_MEMORY);
+        if (size == ANVIL_MEMORY_SIZE_UNKNOWN || (size && !anvil_memory_cannot_fault(pointer, size)))
+            effects |= ANVIL_EFFECT_MAY_TRAP;
+    }
+    return effects;
+}
+
 static unsigned instruction_effects(const anvil_instr_t *instr)
 {
     if (instr->op == ANVIL_OP_CALL)
         return call_effects(instr);
+    if (anvil_op_is_mem(instr->op))
+        return block_effects(instr);
     if (anvil_op_is_atomic(instr->op))
         return ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OTHER_MEMORY | ANVIL_EFFECT_MAY_TRAP | ANVIL_EFFECT_OBSERVABLE;
     if ((instr->op == ANVIL_OP_LOAD && instr->num_operands == 1 && instr->result) || (instr->op == ANVIL_OP_STORE && instr->num_operands == 2))

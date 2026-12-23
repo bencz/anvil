@@ -234,9 +234,18 @@ bool anvil_memory_bounded_range(const anvil_value_t *pointer, size_t size, const
     return true;
 }
 
+/* Where a range of `size` bytes from `offset` ends (an unknown size: as far as anything reaches). */
+static int64_t range_end(int64_t offset, size_t size)
+{
+    if (size == ANVIL_MEMORY_SIZE_UNKNOWN || size > (size_t)INT64_MAX || offset > INT64_MAX - (int64_t)size)
+        return INT64_MAX;
+    return offset + (int64_t)size;
+}
+
 anvil_alias_result_t anvil_memory_alias(const anvil_value_t *left, size_t left_size, const anvil_value_t *right, size_t right_size)
 {
-    if (left && left == right && left_size && left_size == right_size)
+    bool known = left_size != ANVIL_MEMORY_SIZE_UNKNOWN && right_size != ANVIL_MEMORY_SIZE_UNKNOWN;
+    if (left && left == right && left_size && left_size == right_size && known)
         return ANVIL_ALIAS_MUST;
 
     memory_location_t first;
@@ -245,14 +254,14 @@ anvil_alias_result_t anvil_memory_alias(const anvil_value_t *left, size_t left_s
         return ANVIL_ALIAS_MAY;
 
     bool same = first.base == second.base && first.index == second.index && first.scale == second.scale;
-    if (same && first.offset == second.offset && first.size == second.size)
+    if (same && first.offset == second.offset && first.size == second.size && known)
         return ANVIL_ALIAS_MUST;
     /* Constant offsets from one pointer value, or from one base and one
      * index value: the ranges decide, whatever it points into.  (One value:
      * compared where one access dominates the other, it holds the same
      * address at both.) */
     if (same) {
-        int64_t first_end = first.offset + (int64_t)first.size, second_end = second.offset + (int64_t)second.size;
+        int64_t first_end = range_end(first.offset, first.size), second_end = range_end(second.offset, second.size);
         return first_end <= second.offset || second_end <= first.offset ? ANVIL_ALIAS_NO : ANVIL_ALIAS_MAY;
     }
     if (distinct_objects(first.base, second.base))
@@ -269,4 +278,44 @@ anvil_alias_result_t anvil_memory_alias(const anvil_value_t *left, size_t left_s
         return first.size <= second_start - first_start ? ANVIL_ALIAS_NO : ANVIL_ALIAS_MAY;
 
     return second.size <= first_start - second_start ? ANVIL_ALIAS_NO : ANVIL_ALIAS_MAY;
+}
+
+bool anvil_memory_block_range(const anvil_instr_t *instr, size_t operand, const anvil_value_t **pointer, size_t *size)
+{
+    if (!anvil_op_is_mem(instr->op) || instr->num_operands != 3 || operand > ANVIL_MEM_OPERAND_SRC ||
+        (operand == ANVIL_MEM_OPERAND_SRC && !anvil_mem_op_reads_source(instr->op)))
+        return false;
+    const anvil_value_t *bytes = instr->operands[ANVIL_MEM_OPERAND_SIZE];
+    *pointer = instr->operands[operand];
+    *size = ANVIL_MEMORY_SIZE_UNKNOWN;
+    if (bytes->kind == ANVIL_VAL_CONST_INT && anvil_const_int_bits(bytes) < ANVIL_MEMORY_SIZE_UNKNOWN)
+        *size = (size_t)anvil_const_int_bits(bytes);
+    return true;
+}
+
+bool anvil_memory_block_touches(const anvil_instr_t *instr, const anvil_value_t *pointer, size_t size, bool write)
+{
+    if (!anvil_op_is_mem(instr->op) || (write && (!anvil_mem_op_writes(instr->op) || anvil_memory_read_only(pointer))))
+        return false;
+    for (size_t operand = ANVIL_MEM_OPERAND_DST; operand <= ANVIL_MEM_OPERAND_SRC; operand++) {
+        bool written = operand == ANVIL_MEM_OPERAND_DST && anvil_mem_op_writes(instr->op);
+        const anvil_value_t *range;
+        size_t bytes;
+        if (written != write || !anvil_memory_block_range(instr, operand, &range, &bytes))
+            continue;
+        if (bytes && anvil_memory_alias(range, bytes, pointer, size ? size : ANVIL_MEMORY_SIZE_UNKNOWN) != ANVIL_ALIAS_NO)
+            return true;
+    }
+    return false;
+}
+
+bool anvil_memory_covers(const anvil_value_t *outer, size_t outer_size, const anvil_value_t *inner, size_t inner_size)
+{
+    const anvil_value_t *outer_root, *inner_root;
+    int64_t outer_offset, inner_offset;
+    if (outer_size == ANVIL_MEMORY_SIZE_UNKNOWN || inner_size == ANVIL_MEMORY_SIZE_UNKNOWN || !anvil_memory_offset(outer, &outer_root, &outer_offset) ||
+        !anvil_memory_offset(inner, &inner_root, &inner_offset) || outer_root != inner_root)
+        return false;
+    int64_t outer_end = range_end(outer_offset, outer_size), inner_end = range_end(inner_offset, inner_size);
+    return outer_end != INT64_MAX && inner_end != INT64_MAX && outer_offset <= inner_offset && inner_end <= outer_end;
 }

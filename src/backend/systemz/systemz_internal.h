@@ -208,6 +208,7 @@ anvil_error_t anvil_systemz_backend_codegen_module(anvil_backend_t *be, anvil_mo
 anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len);
 bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
 bool anvil_systemz_backend_sibling_calls(anvil_backend_t *be);
+anvil_mem_lowering_t anvil_systemz_backend_mem_lowering(anvil_backend_t *be, const anvil_mem_request_t *request);
 size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be);
 size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be);
 /* The widest vector the variant's table covers: none, its rows are scalar. */
@@ -235,6 +236,7 @@ size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_t
     .sibling_calls = anvil_systemz_backend_sibling_calls,                          \
     .max_stack_alignment = anvil_systemz_backend_max_stack_alignment,              \
     .preferred_vector_bytes = anvil_systemz_backend_preferred_vector_bytes,        \
+    .mem_lowering = anvil_systemz_backend_mem_lowering,                            \
     .max_global_alignment = anvil_systemz_backend_max_global_alignment
 
 extern const anvil_mainframe_target_desc_t s370_target_desc;

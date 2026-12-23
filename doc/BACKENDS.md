@@ -1343,6 +1343,11 @@ typedef struct {
     // Optional: the CPU model the current ABI's platform assumes when the
     // client names none (NULL or ANVIL_CPU_GENERIC: anvil_arch_default_cpu).
     anvil_cpu_model_t (*default_cpu)(anvil_backend_t *be);
+
+    // Optional: how a block memory operation is performed (doc/IR.md,
+    // "Block Memory Operations"): the shared expansion, the module's
+    // routine, or natively by the backend (NULL: anvil_mem_default_lowering).
+    anvil_mem_lowering_t (*mem_lowering)(anvil_backend_t *be, const anvil_mem_request_t *request);
 } anvil_backend_ops_t;
 ```
 
@@ -1422,8 +1427,14 @@ runs sooner as (x << k) - x: x86, ARM64, and the PowerPC cores whose
 multiply takes four or more cycles, POWER8 to Power11),
 `select_spreads_constant_adds` (x86; SystemZ with distinct operands),
 `compare_immediate` (the constants a compare holds in the instruction, per
-target and CPU facility) and `default_cpu` (the model the ABI's platform
-assumes: ARM64 Darwin `apple-m1`; no other backend implements it).
+target and CPU facility), `default_cpu` (the model the ABI's platform
+assumes: ARM64 Darwin `apple-m1`; no other backend implements it) and
+`mem_lowering` (whether a block memory operation is expanded, called or kept
+for the backend's own instructions: the SystemZ family always expands, so
+HLASM code calls no routine; the other targets take
+`anvil_mem_default_lowering`, straight code up to 8 accesses, otherwise the
+routine when the module registers one, else a loop; no target performs one
+natively yet, doc/REVIEW.md R213 to R216).
 
 ## Implementing a New Backend
 

@@ -1159,10 +1159,12 @@ static bool verify_instr(const anvil_module_t *mod,
     }
     /* An alloca's alignment is the object's (anvil_build_alloca_aligned). */
     size_t alignment = instr->memory_access.alignment;
-    if ((alignment && instr->op != ANVIL_OP_LOAD && instr->op != ANVIL_OP_STORE && instr->op != ANVIL_OP_ALLOCA) ||
-        (instr->memory_access.is_volatile && instr->op != ANVIL_OP_LOAD && instr->op != ANVIL_OP_STORE))
+    bool access = instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_STORE || anvil_op_is_mem(instr->op);
+    if ((alignment && !access && instr->op != ANVIL_OP_ALLOCA) || (instr->memory_access.is_volatile && !access) ||
+        (instr->source_alignment && !anvil_op_is_mem(instr->op)))
     {
-        return anvil_format_failure(error, error_len, "memory access attributes require a load or store (an alignment, also an alloca)");
+        return anvil_format_failure(error, error_len,
+                                    "memory access attributes require a load, a store or a block memory operation (an alignment, also an alloca)");
     }
 
     if (instr->result) {
@@ -1349,6 +1351,17 @@ static bool verify_instr(const anvil_module_t *mod,
                 return true;
             return anvil_format_failure(error, error_len, "function %s has a splat whose scalar is not the vector's element",
                                         func_name(func));
+
+        case ANVIL_OP_MEM_COPY:
+        case ANVIL_OP_MEM_MOVE:
+        case ANVIL_OP_MEM_FILL:
+        case ANVIL_OP_MEM_COMPARE:
+            if (anvil_sem_mem_op_valid(instr->op, instr->operands[ANVIL_MEM_OPERAND_DST], instr->operands[ANVIL_MEM_OPERAND_SRC],
+                                       instr->operands[ANVIL_MEM_OPERAND_SIZE], instr->memory_access.alignment, instr->source_alignment) &&
+                (instr->op != ANVIL_OP_MEM_COMPARE || instr->result->type->kind == ANVIL_TYPE_I32))
+                return true;
+            return anvil_format_failure(error, error_len, "function %s has a %s whose operands or alignments it does not take", func_name(func),
+                                        info->name);
 
         case ANVIL_OP_COUNT:
             break;

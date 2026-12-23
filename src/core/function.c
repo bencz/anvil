@@ -570,6 +570,30 @@ void anvil_func_append_block(anvil_func_t *func, anvil_block_t *block)
     func->num_blocks++;
 }
 
+void anvil_block_split_after(anvil_block_t *block, anvil_instr_t *at, anvil_block_t *rest)
+{
+    for (anvil_instr_t *instr = at->next, *following; instr; instr = following) {
+        following = instr->next;
+        anvil_block_append_prepared(rest, instr);
+    }
+    at->next = NULL;
+    block->last = at;
+    for (anvil_block_t *other = block->parent->blocks; other; other = other->next)
+        for (anvil_instr_t *phi = other->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
+            for (size_t incoming = 0; incoming < phi->num_phi_incoming; incoming++)
+                if (phi->phi_blocks[incoming] == block)
+                    phi->phi_blocks[incoming] = rest;
+}
+
+void anvil_func_insert_block_after(anvil_func_t *func, anvil_block_t *anchor, anvil_block_t *block)
+{
+    block->next = anchor->next;
+    anchor->next = block;
+    if (func->last_block == anchor)
+        func->last_block = block;
+    func->num_blocks++;
+}
+
 anvil_block_t *anvil_block_create(anvil_func_t *func, const char *name)
 {
     anvil_block_t *block = anvil_block_prepare(func, name);

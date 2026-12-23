@@ -562,6 +562,85 @@ Computes the address of a sub-element of an aggregate type.
 %y_ptr = gep %p, 0, 1    // First 0 dereferences p, 1 selects field y
 ```
 
+### Block Memory Operations
+
+```
+mem_copy %dst, %src, %size        // anvil_build_mem_copy
+mem_move %dst, %src, %size        // anvil_build_mem_move
+mem_fill %dst, %value, %size      // anvil_build_mem_fill
+%order = mem_compare %a, %b, %size  // anvil_build_mem_compare
+```
+
+Operations on `%size` bytes of memory, `%size` an integer (not `i1`) that
+may be a constant or a value known only when the code runs; a zero size
+touches nothing.  Each pointer operand is a pointer of any pointee type or a
+data global (the global itself, as for a load or a store).
+
+- `mem_copy` copies the bytes at `%src` to `%dst`; the ranges must not
+  overlap.
+- `mem_move` does the same for ranges that may overlap: `%dst` receives the
+  bytes `%src` held before the operation.
+- `mem_fill` stores `%value`, an `i8` or `u8` (not a global), in every byte.
+- `mem_compare` orders the ranges by their first differing byte, read
+  unsigned: its `i32` result is negative when `%a`'s byte is the smaller,
+  positive when it is the larger, zero when the ranges are equal.  Only the
+  sign is defined.
+
+**Attributes** (`anvil_mem_op_attrs_t`, NULL for none): `dst_align` is what
+the first pointer is known to be a multiple of and `src_align` the second's
+(a power of two; 0 or 1 when nothing is known; a fill has no `src_align`).
+The dump prints them as `align(N)` and `src_align(N)`.  `is_volatile` makes
+every byte of the destination written exactly once and every byte read at
+most once (a compare stops at the first difference), by accesses that never
+overlap, always inline (never by a routine, which promises no access
+pattern), and keeps the operation from being removed, merged or forwarded.
+
+The optimizer treats an operation as a read (copy and move: the source;
+compare: both ranges) and a write (copy, move and fill: the destination) of
+its ranges, of an unknown length when the size is not constant
+(`anvil_memory_block_range`, `anvil_memory_block_touches`).
+
+**Lowering.**  Code generation (`anvil_lower_mem_ops`, `src/opt/mem_lower.c`)
+runs at every optimization level after the optimizer and before codegen
+preparation (doc/OPTIMIZATION.md), so the preparation works on its loops and
+a routine it calls is no dead function.  A function lowered alone through a
+per-function entry point (`anvil_*_lower_func_to_mir`, a backend's
+`codegen_func`) must hold no block memory operation.  For each operation it
+asks the backend (`anvil_backend_ops_t.mem_lowering`, default
+`anvil_mem_default_lowering`) for one of three strategies, given the
+operation, its size when constant, the alignments, volatility, whether a
+compare's readers only test it against zero, and how many accesses the
+straight expansion takes (0 when it takes more than 8):
+
+- **expand**: straight loads and stores for a constant size, in the widest
+  unit the target loads and stores (16-byte vectors when the cost hooks
+  accept `<16 x i8>` loads and stores, and for a fill a splat; otherwise the
+  widest scalar up to 8 bytes), then narrower powers of two; unless the
+  operation is volatile the last chunk ends at the end and overlaps the one
+  before.  A copy pairs its loads before its stores, a move loads every chunk
+  before storing any.  A compare whose readers only test it against zero ORs
+  the XORs of its chunks; a three-way compare tests chunk by chunk, read as
+  big-endian numbers (byte-reversed on a little-endian target), and orders
+  the first that differs.  A size known only at run time, or too large,
+  becomes a loop of two units per step and a tail of each narrower power of
+  two once; a move tests `dst - src < size` (unsigned) and copies backward
+  when the destination starts inside the source; a compare loops over words
+  while they are equal, then over bytes.
+- **routine**: a call of the module's routine for the operation
+  (`anvil_module_set_mem_routine`); with none registered, or a declaration of
+  another shape, or inside the routine itself, the expansion stands in.
+- **native**: the operation stays for the backend, which performs it in its
+  own instructions.
+
+The default strategy expands what takes at most 8 accesses, and every
+volatile operation, and calls the routine otherwise; a front end that
+registers no routine always gets inline code.  The expansion's accesses
+carry the natural alignment of their types (the IR has no smaller one) at
+any byte offset, and the `dst_align`/`src_align` attributes are not read
+yet: every target takes misaligned scalar loads and stores, and the vector
+unit is used only where its loads and stores take any address (x86 `movups`,
+ARM64 NEON, PowerPC VSX `lxvd2x`; not AltiVec's `lvx`).
+
 ### Control Flow Instructions
 
 Control flow instructions are **terminator instructions** - they end a basic block. Each basic block must end with exactly one terminator instruction.

@@ -40,6 +40,11 @@ static bool may_modify_ptr(anvil_instr_t *instr, anvil_value_t *ptr)
         }
     }
     
+    if (anvil_op_is_mem(instr->op)) {
+        anvil_type_t *object = anvil_sem_memory_object_type(ptr);
+        return anvil_memory_block_touches(instr, ptr, object ? object->size : 0, true);
+    }
+
     /* An observable call may synchronize with what changes any memory. */
     if (instr->op == ANVIL_OP_CALL)
         return (anvil_opt_call_effects(instr) & ANVIL_EFFECT_OBSERVABLE) || anvil_memory_call_touches(instr, ptr, true);
@@ -87,6 +92,25 @@ static bool paths_preserve_value(anvil_instr_t *load, anvil_instr_t *candidate, 
     return true;
 }
 
+/* Whether `fill`, a fill of a constant byte and size, writes every byte integer `load` reads. */
+static bool filled_bytes(const anvil_instr_t *fill, const anvil_instr_t *load)
+{
+    const anvil_value_t *start;
+    size_t size;
+    const anvil_type_t *type = load->result->type;
+    return fill->op == ANVIL_OP_MEM_FILL && anvil_opt_is_const_int(fill->operands[1]) && anvil_type_is_integer((anvil_type_t *)type) &&
+           type->kind != ANVIL_TYPE_I1 && type->size <= sizeof(uint64_t) && anvil_memory_block_range(fill, ANVIL_MEM_OPERAND_DST, &start, &size) &&
+           anvil_memory_covers(start, size, load->operands[0], type->size);
+}
+
+/* The value such a load reads: the byte in each of its bytes (NULL without memory). */
+static anvil_value_t *fill_value(const anvil_instr_t *fill, const anvil_instr_t *load)
+{
+    anvil_type_t *type = load->result->type;
+    uint64_t bits = anvil_opt_replicated_byte((uint8_t)fill->operands[1]->data.u, (unsigned)type->size);
+    return anvil_opt_make_const_int(load->parent->parent->parent->ctx, type, (int64_t)bits);
+}
+
 static anvil_value_t *find_available_load(anvil_instr_t *load, const anvil_opt_cfg_t *cfg, bool *visited, size_t *worklist)
 {
     if (!load || load->memory_access.is_volatile || !load->num_operands)
@@ -123,6 +147,8 @@ static anvil_value_t *find_available_load(anvil_instr_t *load, const anvil_opt_c
             {
                 return paths_preserve_value(load, instr, cfg, visited, worklist) ? value : NULL;
             }
+            if (filled_bytes(instr, load))
+                return paths_preserve_value(load, instr, cfg, visited, worklist) ? fill_value(instr, load) : NULL;
             if (may_modify_ptr(instr, pointer))
                 return NULL;
         }

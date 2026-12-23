@@ -97,6 +97,10 @@ static const anvil_op_info_t op_infos[ANVIL_OP_COUNT] = {
     [ANVIL_OP_CTLZ] = {"ctlz", ANVIL_OPF_PURE | ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(1)},
     [ANVIL_OP_CTTZ] = {"cttz", ANVIL_OPF_PURE | ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(1)},
     [ANVIL_OP_BSWAP] = {"bswap", ANVIL_OPF_PURE | ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(1)},
+    [ANVIL_OP_MEM_COPY] = {"mem_copy", ANVIL_OPF_MEMORY | ANVIL_OPF_TRAPS, FIXED(3)},
+    [ANVIL_OP_MEM_MOVE] = {"mem_move", ANVIL_OPF_MEMORY | ANVIL_OPF_TRAPS, FIXED(3)},
+    [ANVIL_OP_MEM_FILL] = {"mem_fill", ANVIL_OPF_MEMORY | ANVIL_OPF_TRAPS, FIXED(3)},
+    [ANVIL_OP_MEM_COMPARE] = {"mem_compare", ANVIL_OPF_MEMORY | ANVIL_OPF_TRAPS | ANVIL_OPF_RESULT, FIXED(3)},
 };
 
 const anvil_op_info_t *anvil_op_info(anvil_op_t op)

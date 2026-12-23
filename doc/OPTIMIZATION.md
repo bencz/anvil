@@ -680,6 +680,33 @@ the preparation), so a function changed afterwards and lowered alone through
 a per-function entry point (`anvil_*_lower_func_to_mir`, the backend's
 `codegen_func`) reads none.
 
+### Block Memory Operations (code generation)
+
+The passes see a block memory operation (doc/IR.md, "Block Memory
+Operations") as a read of its source ranges and a write of its destination,
+of its constant size or of unknown length: the alias facts answer through
+`anvil_memory_block_range` and `anvil_memory_block_touches`
+(`src/analysis/alias.c`), which load elimination, dead store elimination,
+LICM's promotion, the SLP vectorizer, CSE's call invalidation
+(`anvil_opt_may_change_memory`, `anvil_opt_changes_call_memory`) and call
+effects read; DCE keeps every operation, and mem2reg and SROA leave alone an
+alloca an operation touches.  Three passes also draw values from them:
+constant folding erases an operation of a constant size of zero (a
+compare's result becomes 0; `anvil_opt_erase_empty_mem_op`, which the
+lowering shares for O0); dead store elimination removes a store or a
+non-volatile copy, move or fill of a constant size when a later write in its
+block covers every byte of it (`anvil_memory_covers`: one root, constant
+offsets) before anything may read them; load elimination replaces an integer
+load that a dominating fill of a constant byte and size covers, with nothing
+writing the bytes between, by the byte replicated
+(`anvil_opt_replicated_byte`).  After the pipeline, at every level and
+before codegen preparation (which then works on the loops it makes, and
+keeps a routine it calls), `anvil_lower_mem_ops` (`src/opt/mem_lower.c`)
+rewrites each operation the backend does not perform itself into straight
+code, a loop or a routine call, as doc/IR.md describes; it allocates every
+block and instruction before it changes the function, so a failure leaves
+the operation as it was.
+
 ### Scalar Replacement of Aggregates (`ANVIL_PASS_SROA`) - O2
 
 `src/opt/sroa.c`. A struct or array allocated in the entry block splits into

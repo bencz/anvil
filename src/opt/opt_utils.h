@@ -116,21 +116,26 @@ static inline bool anvil_opt_call_repeatable(const anvil_instr_t *call)
     return call->result && !(anvil_opt_call_effects(call) & ANVIL_OPT_CALL_CHANGES);
 }
 
-/* Whether `instr` may change memory a call reads: a store, an atomic or
- * volatile access, a call that writes memory or is observable. */
+/* Whether `instr` may change memory a call reads: a store, a block
+ * memory operation that writes, an atomic or volatile access, a call that
+ * writes memory or is observable. */
 static inline bool anvil_opt_may_change_memory(const anvil_instr_t *instr)
 {
     if (instr->op == ANVIL_OP_CALL)
         return (anvil_opt_call_effects(instr) & ANVIL_OPT_CALL_CHANGES) != 0;
-    return instr->op == ANVIL_OP_STORE || anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile;
+    return instr->op == ANVIL_OP_STORE || anvil_mem_op_writes(instr->op) || anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile;
 }
 
-/* Whether `instr` may change memory `call` reads: as above, a store only
- * where the call may read. */
+/* Whether `instr` may change memory `call` reads: as above, a store or a
+ * block write only where the call may read. */
 static inline bool anvil_opt_changes_call_memory(const anvil_instr_t *instr, const anvil_instr_t *call)
 {
+    if (instr->memory_access.is_volatile)
+        return true;
     if (instr->op == ANVIL_OP_STORE && instr->num_operands == 2)
         return anvil_memory_call_touches(call, instr->operands[1], false);
+    if (anvil_mem_op_writes(instr->op) && instr->num_operands == 3)
+        return anvil_memory_call_touches(call, instr->operands[ANVIL_MEM_OPERAND_DST], false);
     return anvil_opt_may_change_memory(instr);
 }
 
@@ -337,6 +342,21 @@ static inline bool anvil_opt_is_zero(const anvil_value_t *val)
     if (anvil_opt_is_const_float(val)) return val->data.f == 0.0;
     return false;
 }
+
+/* The `bytes` (1 to 8) of an integer each holding `byte`: what a fill leaves there. */
+static inline uint64_t anvil_opt_replicated_byte(uint8_t byte, unsigned bytes)
+{
+    return (UINT64_MAX / 0xFF >> (64 - 8 * bytes)) * byte;
+}
+
+/* Whether block memory operation `instr` touches no byte: a constant size of zero. */
+static inline bool anvil_opt_mem_op_empty(const anvil_instr_t *instr)
+{
+    return anvil_op_is_mem(instr->op) && instr->num_operands == 3 && anvil_opt_is_zero(instr->operands[ANVIL_MEM_OPERAND_SIZE]);
+}
+
+/* Erases such an operation, a compare's result read as 0 (src/opt/mem_lower.c); false without memory for the 0. */
+bool anvil_opt_erase_empty_mem_op(anvil_func_t *func, anvil_instr_t *instr);
 
 static inline bool anvil_opt_is_one(const anvil_value_t *val)
 {

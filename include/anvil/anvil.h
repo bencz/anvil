@@ -286,7 +286,13 @@ typedef enum {
     ANVIL_OP_CTLZ,           /* Number of zero bits above the highest one bit */
     ANVIL_OP_CTTZ,           /* Number of zero bits below the lowest one bit */
     ANVIL_OP_BSWAP,          /* Bytes in reverse order (16, 32 or 64 bits) */
-    
+    /* Operations on ranges of bytes (anvil_build_mem_copy...; doc/IR.md,
+     * "Block Memory Operations"). */
+    ANVIL_OP_MEM_COPY,       /* Copies a range to one it does not overlap */
+    ANVIL_OP_MEM_MOVE,       /* Copies a range to one it may overlap */
+    ANVIL_OP_MEM_FILL,       /* Sets every byte of a range to one value */
+    ANVIL_OP_MEM_COMPARE,    /* Orders two ranges by their first differing byte */
+
     ANVIL_OP_COUNT
 } anvil_op_t;
 
@@ -590,6 +596,22 @@ anvil_value_t *anvil_module_lookup_symbol(const anvil_module_t *mod,
                                            const char *name);
 size_t anvil_module_symbol_count(const anvil_module_t *mod);
 anvil_value_t *anvil_module_symbol_at(const anvil_module_t *mod, size_t index);
+
+/* The routine code generation calls for a block memory operation
+ * (ANVIL_OP_MEM_COPY, _MOVE, _FILL or _COMPARE) where the target prefers a
+ * call to its own instructions or the shared expansion (doc/IR.md, "Block
+ * Memory Operations"); NULL, the default, removes it, and the operation is
+ * then always performed inline.  Copy and move routines take the
+ * destination, the source and the size, fill routines the destination, the
+ * byte value zero-extended to an i32 and the size, compare routines both
+ * pointers and the size and return an i32 ordered as anvil_build_mem_compare's
+ * result; each pointer an i8 pointer and the size an unsigned integer of the
+ * pointer's width; a copy, move or fill routine's result is ignored.  A
+ * function of that name the module declares keeps its own type when it has
+ * that shape, and none is called from the function of its own name.  False
+ * for another operation, a name that is no assembler symbol or no memory. */
+bool anvil_module_set_mem_routine(anvil_module_t *mod, anvil_op_t operation, const char *name);
+const char *anvil_module_get_mem_routine(const anvil_module_t *mod, anvil_op_t operation);
 
 /* Generate code for the module */
 anvil_error_t anvil_module_codegen(anvil_module_t *mod, char **output, size_t *len);
@@ -1053,6 +1075,37 @@ anvil_value_t *anvil_build_alloca_dyn(anvil_ctx_t *ctx, anvil_type_t *type,
                                        anvil_value_t *count, const char *name);
 anvil_value_t *anvil_build_load(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *ptr, const char *name);
 bool anvil_build_store(anvil_ctx_t *ctx, anvil_value_t *val, anvil_value_t *ptr);
+/* Block memory operations (doc/IR.md, "Block Memory Operations").  Each
+ * pointer is a pointer value or a global (its storage); `size` is an integer
+ * of any width, read unsigned: the bytes of each range, a constant or a
+ * value.  The attributes may be NULL (nothing known, not volatile). */
+typedef struct
+{
+    /* What the first and the second pointer are known to be multiples of:
+     * a power of two, 0 or 1 when nothing is known.  `src_align` is a
+     * compare's second pointer's, unused by a fill. */
+    size_t dst_align;
+    size_t src_align;
+    /* Each byte of the destination is written exactly once and each byte
+     * read at most once (a compare stops at the first difference), by
+     * accesses that never overlap, inline (never by a routine); the
+     * operation is never removed, merged or forwarded. */
+    bool is_volatile;
+} anvil_mem_op_attrs_t;
+
+/* The `size` bytes at `src` copied to `dst`; the ranges must not overlap. */
+bool anvil_build_mem_copy(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size, const anvil_mem_op_attrs_t *attrs);
+/* The same, the ranges possibly overlapping: `dst` receives the bytes `src`
+ * held before the operation. */
+bool anvil_build_mem_move(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size, const anvil_mem_op_attrs_t *attrs);
+/* Every one of the `size` bytes at `dst` set to `value`, an 8-bit integer. */
+bool anvil_build_mem_fill(anvil_ctx_t *ctx, anvil_value_t *dst, anvil_value_t *value, anvil_value_t *size, const anvil_mem_op_attrs_t *attrs);
+/* An i32 ordering the `size` bytes at `a` against those at `b` by their
+ * first differing byte, read unsigned: negative when a's is the smaller,
+ * positive when it is the larger, zero when the ranges are equal (a zero
+ * size included).  Only the sign is defined. */
+anvil_value_t *anvil_build_mem_compare(anvil_ctx_t *ctx, anvil_value_t *a, anvil_value_t *b, anvil_value_t *size, const anvil_mem_op_attrs_t *attrs,
+                                       const char *name);
 anvil_value_t *anvil_build_gep(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *ptr,
                                 anvil_value_t **indices, size_t num_indices, const char *name);
 anvil_value_t *anvil_build_struct_gep(anvil_ctx_t *ctx, anvil_type_t *struct_type, 
@@ -1230,6 +1283,34 @@ typedef enum {
     ANVIL_REGISTERS_VECTOR     /* the registers holding vectors (the FP ones where vectors share them) */
 } anvil_register_file_t;
 
+/* How code generation performs a block memory operation (doc/BACKENDS.md,
+ * "Block Memory Operations"). */
+typedef enum {
+    ANVIL_MEM_LOWER_EXPAND,   /* the shared expansion: straight accesses for a known small size, a loop otherwise */
+    ANVIL_MEM_LOWER_ROUTINE,  /* a call of the module's routine (anvil_module_set_mem_routine), the expansion without one */
+    ANVIL_MEM_LOWER_NATIVE    /* left to the backend, which performs it in its own instructions */
+} anvil_mem_lowering_t;
+
+/* A block memory operation a backend chooses the lowering of. */
+typedef struct {
+    anvil_op_t operation;     /* ANVIL_OP_MEM_COPY, _MOVE, _FILL or _COMPARE */
+    bool constant_size;
+    uint64_t size;            /* the bytes, when constant_size */
+    size_t dst_align;         /* at least 1 */
+    size_t src_align;
+    bool is_volatile;
+    /* COMPARE: every reader of the result only tests it against zero. */
+    bool equality_only;
+    /* The accesses of the shared straight-line expansion for a constant
+     * size, by the widest units the target loads and stores (0: none, a
+     * variable size or more than the expansion makes). */
+    unsigned expansion_accesses;
+} anvil_mem_request_t;
+
+/* The lowering a target without a preference of its own takes: the
+ * straight-line expansion where there is one, the routine otherwise. */
+anvil_mem_lowering_t anvil_mem_default_lowering(const anvil_mem_request_t *request);
+
 /* Backend interface - for implementing new backends */
 typedef struct anvil_backend_ops {
     const char *name;
@@ -1329,6 +1410,11 @@ typedef struct anvil_backend_ops {
     /* The CPU model the current ABI's platform assumes when the client
      * names none (NULL or ANVIL_CPU_GENERIC: anvil_arch_default_cpu). */
     anvil_cpu_model_t (*default_cpu)(anvil_backend_t *be);
+    /* How the current CPU performs block memory operation `request`
+     * (NULL: anvil_mem_default_lowering).  NATIVE leaves the operation to
+     * the backend's lowering, which then performs every operation it
+     * returned NATIVE for. */
+    anvil_mem_lowering_t (*mem_lowering)(anvil_backend_t *be, const anvil_mem_request_t *request);
 } anvil_backend_ops_t;
 
 /* Register a custom backend */

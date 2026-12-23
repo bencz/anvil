@@ -863,6 +863,12 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
             if (instr->op == ANVIL_OP_NOP) continue;
+            if (anvil_opt_mem_op_empty(instr)) {
+                if (!anvil_opt_erase_empty_mem_op(func, instr))
+                    return ANVIL_PASS_RUN_ERROR;
+                changed = true;
+                continue;
+            }
             if (!instr->result) continue;
             
             anvil_value_t *folded = NULL;
