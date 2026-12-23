@@ -132,6 +132,7 @@ BACKEND_SRCS = \
 
 ANALYSIS_SRCS = \
 	$(SRC_DIR)/analysis/loops.c \
+	$(SRC_DIR)/analysis/branch_prob.c \
 	$(SRC_DIR)/analysis/dominance_frontier.c \
 	$(SRC_DIR)/analysis/alias.c \
 	$(SRC_DIR)/analysis/cfg.c \
@@ -257,6 +258,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/condition_flags_regression \
 	$(BUILD_DIR)/tests/schedule_regression \
 	$(BUILD_DIR)/tests/switch_lowering_regression \
+	$(BUILD_DIR)/tests/branch_layout_regression \
 	$(BUILD_DIR)/tests/frame_object_regression \
 	$(BUILD_DIR)/tests/pair_lowering_regression \
 	$(BUILD_DIR)/tests/mir_legal_regression \

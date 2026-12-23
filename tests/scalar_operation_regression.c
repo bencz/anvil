@@ -560,7 +560,7 @@ static bool run_cold_layout_case(void)
     anvil_opt_cfg_t cfg;
     bool valid = anvil_func_verify(func, NULL, 0) && anvil_opt_cfg_build(func, &cfg);
     if (valid) {
-        valid = anvil_opt_cfg_build_layout(&cfg) && cfg.count == 5;
+        valid = anvil_opt_cfg_build_layout(&cfg, NULL, NULL) && cfg.count == 5;
         const anvil_block_t *expected[] = {func->entry, hot, join, rare, after_rare};
         for (size_t position = 0; valid && position < 5; position++)
             valid = cfg.blocks[cfg.layout[position]] == expected[position];

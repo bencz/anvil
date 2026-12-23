@@ -325,27 +325,38 @@ static bool codegen_memory_routine(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvi
     return true;
 }
 
-/* A call of one of GCC's bit builtins (builtins.h): the ANVIL operation on
- * its operand converted to the operand type, then converted to the result
- * type.  C leaves __builtin_clz and __builtin_ctz of zero undefined; ANVIL
- * defines them (the width).  False when `expr` is not such a call; *result
- * is NULL on error. */
-static bool codegen_bit_builtin(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_value_t **result)
+/* The builtin `call` calls (builtins.h), or NULL. */
+static const mcc_builtin_t *codegen_called_builtin(const mcc_ast_node_t *call)
 {
-    mcc_ast_node_t *callee = expr->data.call_expr.func;
+    const mcc_ast_node_t *callee = call->data.call_expr.func;
     const mcc_symbol_t *symbol = callee && callee->kind == AST_IDENT_EXPR ? callee->data.ident_expr.symbol : NULL;
-    const mcc_bit_builtin_t *builtin = symbol && symbol->kind == SYM_FUNC ? mcc_bit_builtin_find(symbol->name) : NULL;
+    return symbol && symbol->kind == SYM_FUNC ? mcc_builtin_find(symbol->name) : NULL;
+}
+
+/* A call of one of GCC's builtins (builtins.h): the ANVIL operation on
+ * its operand converted to the operand type (__builtin_expect: the operand
+ * itself), then converted to the result type.  C leaves __builtin_clz and
+ * __builtin_ctz of zero undefined; ANVIL defines them (the width).  False
+ * when `expr` is not such a call; *result is NULL on error. */
+static bool codegen_builtin(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_value_t **result)
+{
+    const mcc_builtin_t *builtin = codegen_called_builtin(expr);
     if (!builtin)
         return false;
     *result = NULL;
-    if (expr->data.call_expr.num_args != 1) {
-        mcc_error_at(cg->mcc_ctx, expr->location, "%s takes one operand", builtin->name);
+    if (expr->data.call_expr.num_args != mcc_builtin_arity(builtin)) {
+        mcc_error_at(cg->mcc_ctx, expr->location, "%s takes %zu operand%s", builtin->name, mcc_builtin_arity(builtin),
+                     mcc_builtin_arity(builtin) == 1 ? "" : "s");
         return true;
     }
-    mcc_type_t *operand_type = mcc_bit_builtin_operand_type(cg->types, builtin);
+    mcc_type_t *operand_type = mcc_builtin_operand_type(cg->types, builtin);
     mcc_ast_node_t *argument_node = expr->data.call_expr.args[0];
     anvil_value_t *operand = codegen_convert_value(cg, codegen_expr(cg, argument_node), argument_node->type, operand_type, "bits.operand");
     anvil_value_t *value = NULL;
+    /* __builtin_expect's expected value only steers the branch testing it
+     * (codegen_branch_hint); it is evaluated for its effects. */
+    if (operand && builtin->kind == MCC_BUILTIN_EXPECT && !codegen_expr(cg, expr->data.call_expr.args[1]))
+        operand = NULL;
     if (operand) {
         switch (builtin->kind) {
         case MCC_BUILTIN_POPCOUNT:
@@ -360,10 +371,88 @@ static bool codegen_bit_builtin(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_v
         case MCC_BUILTIN_BSWAP:
             value = anvil_build_bswap(cg->anvil_ctx, operand, "bits.bswap");
             break;
+        case MCC_BUILTIN_EXPECT:
+            value = operand;
+            break;
         }
     }
     *result = value ? codegen_convert_value(cg, value, operand_type, expr->type, "bits.result") : NULL;
     return true;
+}
+
+/* `expr` without the casts that keep an integer's value (to an integer
+ * type no narrower). */
+static mcc_ast_node_t *codegen_value_kept(mcc_ast_node_t *expr)
+{
+    while (expr && expr->kind == AST_CAST_EXPR) {
+        mcc_ast_node_t *inner = expr->data.cast_expr.expr;
+        mcc_type_t *to = expr->type, *from = inner ? inner->type : NULL;
+        if (!to || !from || to->kind == TYPE_BOOL || !mcc_type_is_integer(to) || !mcc_type_is_integer(from) ||
+            mcc_type_sizeof(to) < mcc_type_sizeof(from))
+            break;
+        expr = inner;
+    }
+    return expr;
+}
+
+/* +1 when `cond` is expected true (__builtin_expect), -1 false, 0 when
+ * nothing is known: the call's expected value as the condition, or
+ * compared for equality with a constant, or negated; `a && b` true when
+ * both are, false when either is, and `a || b` the other way round. */
+static int codegen_expected_outcome(mcc_codegen_t *cg, mcc_ast_node_t *cond)
+{
+    cond = codegen_value_kept(cond);
+    if (!cond)
+        return 0;
+    if (cond->kind == AST_UNARY_EXPR && cond->data.unary_expr.op == UNOP_NOT)
+        return -codegen_expected_outcome(cg, cond->data.unary_expr.operand);
+    if (cond->kind == AST_BINARY_EXPR && (cond->data.binary_expr.op == BINOP_AND || cond->data.binary_expr.op == BINOP_OR)) {
+        int left = codegen_expected_outcome(cg, cond->data.binary_expr.lhs), right = codegen_expected_outcome(cg, cond->data.binary_expr.rhs);
+        int decides = cond->data.binary_expr.op == BINOP_AND ? -1 : 1;
+        if (left == decides || right == decides)
+            return decides;
+        return left == -decides && right == -decides ? -decides : 0;
+    }
+    int64_t constant;
+    if (cond->kind == AST_BINARY_EXPR && (cond->data.binary_expr.op == BINOP_EQ || cond->data.binary_expr.op == BINOP_NE)) {
+        mcc_ast_node_t *call = cond->data.binary_expr.lhs, *other = cond->data.binary_expr.rhs;
+        if (!codegen_integer_constant(other, &constant)) {
+            call = cond->data.binary_expr.rhs;
+            other = cond->data.binary_expr.lhs;
+        }
+        int64_t expected;
+        if (!codegen_integer_constant(other, &constant) || !codegen_expected_value(call, &expected) || !call->type || !other->type)
+            return 0;
+        /* Compared as C compares them, in their common type. */
+        mcc_type_t *common = mcc_type_common(cg->types, call->type, other->type);
+        bool equal = mcc_type_wrap_value(common, expected) == mcc_type_wrap_value(common, mcc_type_wrap_value(other->type, constant));
+        return equal == (cond->data.binary_expr.op == BINOP_EQ) ? 1 : -1;
+    }
+    return codegen_expected_value(cond, &constant) ? (constant ? 1 : -1) : 0;
+}
+
+bool codegen_expected_value(mcc_ast_node_t *expr, int64_t *expected)
+{
+    expr = codegen_value_kept(expr);
+    if (!expr || expr->kind != AST_CALL_EXPR || expr->data.call_expr.num_args != 2)
+        return false;
+    const mcc_builtin_t *builtin = codegen_called_builtin(expr);
+    if (!builtin || builtin->kind != MCC_BUILTIN_EXPECT || !codegen_integer_constant(expr->data.call_expr.args[1], expected))
+        return false;
+    /* The value __builtin_expect returns, of its result type (long). */
+    *expected = mcc_type_wrap_value(expr->type, *expected);
+    return true;
+}
+
+void codegen_branch_expect(mcc_codegen_t *cg, int outcome)
+{
+    if (outcome && cg->current_block)
+        anvil_block_set_branch_hint(cg->current_block, outcome > 0 ? 0 : 1, ANVIL_BRANCH_LIKELY);
+}
+
+void codegen_branch_hint(mcc_codegen_t *cg, mcc_ast_node_t *cond)
+{
+    codegen_branch_expect(cg, codegen_expected_outcome(cg, cond));
 }
 
 /* NULL for a `what` left without code: reported unless an error since
@@ -1000,6 +1089,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                     anvil_build_store(cg->anvil_ctx, one, result_ptr);
                     anvil_build_br_cond(cg->anvil_ctx, lhs_bool, end_block, rhs_block);
                 }
+                codegen_branch_hint(cg, expr->data.binary_expr.lhs);
                 
                 /* RHS block */
                 codegen_set_current_block(cg, rhs_block);
@@ -1349,6 +1439,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             
             anvil_value_t *cond_bool = codegen_to_bool(cg, cond);
             anvil_build_br_cond(cg->anvil_ctx, cond_bool, then_block, else_block);
+            codegen_branch_hint(cg, expr->data.ternary_expr.cond);
             
             /* Then block */
             codegen_set_current_block(cg, then_block);
@@ -1464,7 +1555,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             }
 
             anvil_value_t *routine_result;
-            if (codegen_math_routine(cg, expr, &routine_result) || codegen_bit_builtin(cg, expr, &routine_result) ||
+            if (codegen_math_routine(cg, expr, &routine_result) || codegen_builtin(cg, expr, &routine_result) ||
                 codegen_memory_routine(cg, expr, &routine_result))
                 return routine_result;
 
@@ -1538,10 +1629,6 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                                         num_args + hidden, "call", &result)) {
                 return NULL;
             }
-            /* The path to a call that never returns is an error or exit
-             * path: lay it out of the way. */
-            if (!codegen_call_returns(cg, callee_node))
-                anvil_block_set_cold(cg->current_block, true);
             if (codegen_call_returns_twice(callee_node))
                 anvil_func_set_tail_calls(cg->current_func, false);
             if (hidden)

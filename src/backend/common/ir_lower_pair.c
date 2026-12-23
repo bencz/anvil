@@ -344,13 +344,22 @@ bool anvil_ir_lower_pair_branch(anvil_ir_lower_t *lower, const anvil_instr_t *br
     }
     anvil_mir_block_t on_true = anvil_ir_edge_target(lower, branch->parent, branch->true_block);
     anvil_mir_block_t on_false = on_true != ANVIL_MIR_NO_BLOCK ? anvil_ir_edge_target(lower, branch->parent, branch->false_block) : ANVIL_MIR_NO_BLOCK;
+    /* A side ending the compare weighs as its outcome is likely, one going
+     * on to another test as a certain outcome: the likely way through the
+     * tests stays the likely one. */
+    uint32_t taken = anvil_ir_successor_probability(lower, branch, 0);
     for (size_t test = 0; on_false != ANVIL_MIR_NO_BLOCK && test < count; test++) {
         anvil_mir_block_t targets[2];
+        uint64_t weights[2];
         int outcome[] = {tests[test].if_true, tests[test].if_false};
-        for (size_t side = 0; side < 2; side++)
+        for (size_t side = 0; side < 2; side++) {
             targets[side] = outcome[side] == ANVIL_WIDE_TRUE ? on_true : outcome[side] == ANVIL_WIDE_FALSE ? on_false : blocks[outcome[side]];
+            weights[side] = outcome[side] == ANVIL_WIDE_TRUE ? taken : outcome[side] == ANVIL_WIDE_FALSE ? ANVIL_PROB_ONE - taken : ANVIL_PROB_ONE;
+        }
         if (!anvil_mir_set_current_block(lower->mir, blocks[test]) || !anvil_mir_add_cond_branch(lower->mir, outcomes[test], targets[0], targets[1]))
             return false;
+        if (taken)
+            anvil_mir_note_branch_probability(lower->mir, anvil_probability_ratio(weights[0], weights[0] + weights[1]));
     }
     return on_false != ANVIL_MIR_NO_BLOCK;
 }

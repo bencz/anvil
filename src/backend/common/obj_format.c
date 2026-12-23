@@ -96,10 +96,19 @@ void anvil_obj_emit_binding(anvil_strbuf_t *out, const anvil_obj_format_t *forma
 
 void anvil_obj_emit_align(anvil_strbuf_t *out, size_t align_bytes)
 {
+    anvil_obj_emit_align_skip(out, align_bytes, 0);
+}
+
+void anvil_obj_emit_align_skip(anvil_strbuf_t *out, size_t align_bytes, size_t max_skip)
+{
     unsigned log2 = 0;
     while (((size_t)1 << log2) < align_bytes && log2 < 63)
         log2++;
-    if (log2 > 0)
+    if (log2 == 0)
+        return;
+    if (max_skip && max_skip < align_bytes - 1)
+        anvil_strbuf_appendf(out, "\t.p2align %u,,%zu\n", log2, max_skip);
+    else
         anvil_strbuf_appendf(out, "\t.p2align %u\n", log2);
 }
 

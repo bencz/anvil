@@ -404,6 +404,54 @@ static const cpu_model_info_t cpu_model_table[] = {
     { 0, NULL, 0, 0, NULL }
 };
 
+/* The models whose loop alignment differs from their architecture's
+ * loop_align: bytes (1: none) and the most padding (0: any).  ARM64 as
+ * LLVM's AArch64Subtarget.cpp has it (PrefLoopLogAlignment and
+ * MaxBytesForLoopAlignment); the e500mc aligns as the 64-bit PowerPC
+ * cores do (LLVM's PPCISelLowering.cpp, GCC's
+ * rs6000_align_branch_targets). */
+static const struct {
+    anvil_cpu_model_t model;
+    uint16_t bytes;
+    uint16_t max_skip;
+} loop_alignment_table[] = {
+    { ANVIL_CPU_ARM64_CORTEX_A53, 16, 8 },
+    { ANVIL_CPU_ARM64_CORTEX_A55, 16, 8 },
+    { ANVIL_CPU_ARM64_CORTEX_A57, 16, 8 },
+    { ANVIL_CPU_ARM64_CORTEX_A72, 16, 8 },
+    { ANVIL_CPU_ARM64_CORTEX_A73, 16, 8 },
+    { ANVIL_CPU_ARM64_CORTEX_A75, 16, 8 },
+    { ANVIL_CPU_ARM64_CORTEX_A510, 16, 8 },
+    { ANVIL_CPU_ARM64_CORTEX_A520, 16, 8 },
+    { ANVIL_CPU_ARM64_CORTEX_A76, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_A77, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_A78, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_X1, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_X2, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_X3, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_X4, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_X925, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_A710, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_A715, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_A720, 32, 16 },
+    { ANVIL_CPU_ARM64_CORTEX_A725, 32, 16 },
+    { ANVIL_CPU_ARM64_NEOVERSE_N1, 32, 16 },
+    { ANVIL_CPU_ARM64_NEOVERSE_N2, 32, 16 },
+    { ANVIL_CPU_ARM64_NEOVERSE_N3, 32, 16 },
+    { ANVIL_CPU_ARM64_NEOVERSE_V1, 32, 16 },
+    { ANVIL_CPU_ARM64_NEOVERSE_V2, 32, 16 },
+    { ANVIL_CPU_ARM64_NEOVERSE_V3, 32, 16 },
+    { ANVIL_CPU_ARM64_AMPERE1, 64, 0 },
+    { ANVIL_CPU_ARM64_AMPERE1A, 64, 0 },
+    { ANVIL_CPU_ARM64_AMPERE1B, 64, 0 },
+    { ANVIL_CPU_ARM64_APPLE_M1, 1, 0 },
+    { ANVIL_CPU_ARM64_APPLE_M2, 1, 0 },
+    { ANVIL_CPU_ARM64_APPLE_M3, 1, 0 },
+    { ANVIL_CPU_ARM64_APPLE_M4, 1, 0 },
+    { ANVIL_CPU_ARM64_ORYON1, 1, 0 },
+    { ANVIL_CPU_PPC_E500MC, 16, 0 },
+};
+
 /* Find CPU model info */
 static const cpu_model_info_t *find_cpu_model_info(anvil_cpu_model_t model)
 {
@@ -857,6 +905,25 @@ anvil_sched_unit_t anvil_sched_class_unit(anvil_sched_class_t sched_class)
     default:
         return ANVIL_SCHED_UNIT_INTEGER;
     }
+}
+
+unsigned anvil_ctx_loop_alignment(const anvil_ctx_t *ctx, unsigned *max_skip)
+{
+    if (max_skip)
+        *max_skip = 0;
+    if (!ctx)
+        return 1;
+    for (size_t i = 0; i < sizeof loop_alignment_table / sizeof loop_alignment_table[0]; i++) {
+        if (loop_alignment_table[i].model == ctx->cpu_model) {
+            if (max_skip)
+                *max_skip = loop_alignment_table[i].max_skip;
+            return loop_alignment_table[i].bytes;
+        }
+    }
+    const cpu_model_info_t *info = find_cpu_model_info(ctx->cpu_model);
+    /* The model's own architecture: a 64-bit core aligns 32-bit code as it does its own. */
+    const anvil_arch_info_t *arch = anvil_arch_get_info(info && info->arch < ANVIL_ARCH_COUNT ? info->arch : ctx->arch);
+    return arch && arch->loop_align ? arch->loop_align : 1;
 }
 
 /* Opaque accessors so context.c can validate a candidate CPU without

@@ -344,6 +344,7 @@ void codegen_if_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     
     anvil_build_br_cond(cg->anvil_ctx, cond_bool, then_block,
                         else_block ? else_block : end_block);
+    codegen_branch_hint(cg, stmt->data.if_stmt.cond);
     
     /* Then block */
     codegen_set_current_block(cg, then_block);
@@ -402,6 +403,7 @@ void codegen_while_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     /* Convert to boolean if not already (comparison results are already boolean) */
     anvil_value_t *cond_bool = codegen_to_bool(cg, cond);
     anvil_build_br_cond(cg->anvil_ctx, cond_bool, body_block, end_block);
+    codegen_branch_hint(cg, stmt->data.while_stmt.cond);
     
     /* Body */
     codegen_set_current_block(cg, body_block);
@@ -446,6 +448,7 @@ void codegen_do_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     anvil_value_t *cond = codegen_expr(cg, stmt->data.do_stmt.cond);
     anvil_value_t *cond_bool = codegen_to_bool(cg, cond);
     anvil_build_br_cond(cg->anvil_ctx, cond_bool, body_block, end_block);
+    codegen_branch_hint(cg, stmt->data.do_stmt.cond);
     
     codegen_set_current_block(cg, end_block);
     cg->break_target = old_break;
@@ -489,6 +492,7 @@ void codegen_for_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
         anvil_value_t *cond = codegen_expr(cg, stmt->data.for_stmt.cond);
         anvil_value_t *cond_bool = codegen_to_bool(cg, cond);
         anvil_build_br_cond(cg->anvil_ctx, cond_bool, body_block, end_block);
+        codegen_branch_hint(cg, stmt->data.for_stmt.cond);
     } else {
         anvil_build_br(cg->anvil_ctx, body_block);
     }
@@ -591,6 +595,12 @@ anvil_block_t *codegen_switch_end_block(mcc_codegen_t *cg)
     return cg->switch_info.end_block;
 }
 
+/* a < b as the switch's promoted type orders them. */
+static bool codegen_switch_before(int64_t a, int64_t b, bool is_unsigned)
+{
+    return is_unsigned ? (uint64_t)a < (uint64_t)b : a < b;
+}
+
 void codegen_switch_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
 {
     mcc_ast_node_t *body = stmt->data.switch_stmt.body;
@@ -631,6 +641,11 @@ void codegen_switch_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
         return;
     }
     bool is_unsigned = switch_c_type && switch_c_type->is_unsigned;
+    /* switch (__builtin_expect(x, k)): x is likely k, in the labels'
+     * type. */
+    int64_t expected = 0;
+    bool hinted = codegen_expected_value(stmt->data.switch_stmt.expr, &expected);
+    expected = mcc_type_wrap_value(switch_c_type, expected);
 
     struct mcc_switch_info saved = cg->switch_info;
     anvil_block_t *old_break = cg->break_target;
@@ -681,12 +696,27 @@ void codegen_switch_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
             mcc_error_at(cg->mcc_ctx, stmt->location, "cannot build the switch dispatch");
             return;
         }
+        /* The case labelled k, else the default, is likely. */
+        if (hinted) {
+            size_t successor = 0;
+            for (size_t i = 0; i < num_cases && !successor; i++) {
+                int64_t label;
+                if (codegen_integer_constant(cases[i]->data.case_stmt.expr, &label) && mcc_type_wrap_value(switch_c_type, label) == expected)
+                    successor = i + 1;
+            }
+            anvil_block_set_branch_hint(cg->current_block, successor, ANVIL_BRANCH_LIKELY);
+        }
     }
     for (size_t i = 0; !constant_labels && i < num_cases; i++) {
         mcc_ast_node_t *case_node = cases[i];
         anvil_value_t *low = codegen_expr(cg, case_node->data.case_stmt.expr);
         low = codegen_convert_value(cg, low, case_node->data.case_stmt.expr->type,
                                     switch_c_type, "case.cast");
+        int64_t label_low = 0, label_high = 0;
+        bool known = hinted && codegen_integer_constant(case_node->data.case_stmt.expr, &label_low) &&
+                     (!case_node->data.case_stmt.end_expr || codegen_integer_constant(case_node->data.case_stmt.end_expr, &label_high));
+        label_low = mcc_type_wrap_value(switch_c_type, label_low);
+        label_high = mcc_type_wrap_value(switch_c_type, label_high);
         anvil_block_t *next;
         if (i + 1 < num_cases) {
             char name[48];
@@ -711,15 +741,21 @@ void codegen_switch_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
                 ? anvil_build_cmp_uge(cg->anvil_ctx, switch_val, low, "case.ge")
                 : anvil_build_cmp_ge(cg->anvil_ctx, switch_val, low, "case.ge");
             anvil_build_br_cond(cg->anvil_ctx, ge, upper, next);
+            if (known)
+                codegen_branch_expect(cg, codegen_switch_before(expected, label_low, is_unsigned) ? -1 : 1);
             codegen_set_current_block(cg, upper);
             anvil_value_t *le = is_unsigned
                 ? anvil_build_cmp_ule(cg->anvil_ctx, switch_val, high, "case.le")
                 : anvil_build_cmp_le(cg->anvil_ctx, switch_val, high, "case.le");
             anvil_build_br_cond(cg->anvil_ctx, le, case_blocks[i], next);
+            if (known)
+                codegen_branch_expect(cg, codegen_switch_before(label_high, expected, is_unsigned) ? -1 : 1);
         } else {
             anvil_value_t *eq = anvil_build_cmp_eq(cg->anvil_ctx, switch_val,
                                                    low, "case.eq");
             anvil_build_br_cond(cg->anvil_ctx, eq, case_blocks[i], next);
+            if (known)
+                codegen_branch_expect(cg, label_low == expected ? 1 : -1);
         }
         if (i + 1 < num_cases) codegen_set_current_block(cg, next);
     }

@@ -298,6 +298,7 @@ anvil_pass_result_t anvil_pass_tail_recursion(anvil_func_t *func)
             anvil_opt_phi_remove_incoming(site->phi, site->block);
         terminator->op = ANVIL_OP_BR;
         terminator->num_operands = 0;
+        anvil_branch_drop_weights(terminator);
         terminator->true_block = header;
         terminator->false_block = NULL;
         if (site->combine)

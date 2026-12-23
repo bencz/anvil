@@ -918,6 +918,7 @@ bool anvil_switch_add_case(anvil_instr_t *switch_instr,
     switch_instr->num_operands = new_num_operands;
     switch_instr->switch_blocks[switch_instr->num_switch_cases] = dest;
     switch_instr->num_switch_cases = new_num_cases;
+    anvil_branch_drop_weights(switch_instr);
     return true;
 }
 

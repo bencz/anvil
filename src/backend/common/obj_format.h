@@ -54,6 +54,9 @@ extern const anvil_obj_format_t anvil_obj_format_coff;
 /* `.p2align log2(align)`: one spelling every GNU-compatible assembler reads
  * the same way on every format (unlike `.align`). */
 void anvil_obj_emit_align(anvil_strbuf_t *out, size_t align_bytes);
+/* The same padding at most `max_skip` bytes (`.p2align log2,,max_skip`; 0,
+ * or a bound no padding reaches: any). */
+void anvil_obj_emit_align_skip(anvil_strbuf_t *out, size_t align_bytes, size_t max_skip);
 
 /* The binding directives for a defined symbol: `.globl` for external and
  * common, the format's weak form for weak, nothing for internal. */

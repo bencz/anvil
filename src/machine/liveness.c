@@ -265,6 +265,12 @@ void anvil_mir_loops_destroy(anvil_mir_natural_loops_t *loops)
     memset(loops, 0, sizeof(*loops));
 }
 
+static anvil_graph_t mir_loops_graph(const anvil_mir_natural_loops_t *loops, size_t blocks)
+{
+    return (anvil_graph_t){blocks, 0, loops->cfg.successor_offsets, loops->cfg.successors, loops->cfg.predecessor_offsets, loops->cfg.predecessors,
+                           loops->dom.rpo, loops->dom.reachable, loops->dom.rank, loops->dom.idom};
+}
+
 bool anvil_mir_loops_build(const anvil_mir_func_t *func, anvil_mir_natural_loops_t *loops)
 {
     memset(loops, 0, sizeof(*loops));
@@ -278,8 +284,7 @@ bool anvil_mir_loops_build(const anvil_mir_func_t *func, anvil_mir_natural_loops
         return false;
     }
 
-    anvil_graph_t graph = {blocks, 0, loops->cfg.successor_offsets, loops->cfg.successors, loops->cfg.predecessor_offsets, loops->cfg.predecessors,
-                           loops->dom.rpo, loops->dom.reachable, loops->dom.rank, loops->dom.idom};
+    anvil_graph_t graph = mir_loops_graph(loops, blocks);
     loops->hot = anvil_graph_loop_analysis(NULL, &graph, &loops->loops) ? calloc(loops->loops.count ? loops->loops.count : 1, sizeof(bool)) : NULL;
     if (!loops->hot)
     {
@@ -307,6 +312,36 @@ size_t anvil_mir_hot_loop_of(const anvil_mir_natural_loops_t *loops, size_t bloc
     while (loop != SIZE_MAX && !loops->hot[loop])
         loop = loops->loops.loops[loop].parent;
     return loop;
+}
+
+uint64_t *anvil_mir_block_frequencies(const anvil_mir_func_t *func, const anvil_mir_natural_loops_t *loops)
+{
+    size_t blocks = func->num_blocks;
+    if (!blocks)
+        return calloc(1, sizeof(uint64_t));
+    size_t edges = loops->cfg.successor_offsets[blocks];
+    uint32_t *probability = calloc(edges ? edges : 1, sizeof(*probability));
+    size_t *next = calloc(blocks, sizeof(*next));
+    uint64_t *frequency = calloc(blocks, sizeof(*frequency));
+    bool ok = probability && next && frequency;
+    /* The edges in the order the block graph lists them: each branch's
+     * targets, true then false, in instruction order. */
+    for (size_t index = 0; ok && index < func->num_instrs; index++) {
+        const anvil_mir_instr_t *instr = &func->instrs[index];
+        if (instr->true_block != ANVIL_MIR_NO_BLOCK)
+            probability[loops->cfg.successor_offsets[instr->block] + next[instr->block]++] = anvil_mir_successor_probability(func, index, 0);
+        if (instr->false_block != ANVIL_MIR_NO_BLOCK)
+            probability[loops->cfg.successor_offsets[instr->block] + next[instr->block]++] = anvil_mir_successor_probability(func, index, 1);
+    }
+    anvil_graph_t graph = mir_loops_graph(loops, blocks);
+    ok = ok && anvil_graph_block_frequencies(NULL, &graph, &loops->loops, probability, frequency);
+    free(probability);
+    free(next);
+    if (!ok) {
+        free(frequency);
+        return NULL;
+    }
+    return frequency;
 }
 
 anvil_mir_natural_loops_t *anvil_mir_natural_loops_create(const anvil_mir_func_t *func)

@@ -135,6 +135,7 @@ static mcc_ast_node_t *function_declaration(mcc_parser_t *p, mcc_type_t *decl_ty
     func->data.func_decl.is_oldstyle = decl_type->data.function.is_oldstyle;
     func->data.func_decl.is_inline = specs->is_inline;
     func->data.func_decl.is_noreturn = specs->is_noreturn;
+    func->data.func_decl.is_cold = specs->is_cold;
     if (specs->alignment)
         mcc_error_at(p->ctx, loc, "_Alignas on a function");
     func->data.func_decl.attrs = attrs;
@@ -158,8 +159,8 @@ static mcc_ast_node_t *declarator_declaration(mcc_parser_t *p, mcc_type_t *decl_
         }
         return function_declaration(p, decl_type, name, specs, loc, attrs, NULL);
     }
-    if (specs->is_noreturn || specs->is_inline)
-        mcc_error_at(p->ctx, loc, "'%s' applies only to functions", specs->is_noreturn ? "_Noreturn" : "inline");
+    if (specs->is_noreturn || specs->is_inline || specs->is_cold)
+        mcc_error_at(p->ctx, loc, "'%s' applies only to functions", specs->is_noreturn ? "_Noreturn" : specs->is_cold ? "cold" : "inline");
     mcc_ast_node_t *init = parse_match(p, TOK_ASSIGN) ? parse_initializer(p) : NULL;
     mcc_ast_node_t *var = mcc_ast_create(p->ctx, AST_VAR_DECL, loc);
     if (!var) return NULL;
@@ -461,6 +462,9 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
         p->panic_mode = true;
         return NULL;
     }
+    /* GNU attributes may follow a function's declarator. */
+    if (decl_type->kind == TYPE_FUNCTION && parse_check(p, TOK_ATTRIBUTE))
+        parse_gnu_attributes(p, &specs);
 
     /* A typedef names a function type, never defines a function: its body
      * is read and dropped after the error. */

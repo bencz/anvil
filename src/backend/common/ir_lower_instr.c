@@ -336,15 +336,29 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
     anvil_mir_func_set_linkage(lower->mir, func->linkage);
     anvil_mir_func_set_cpu_features(lower->mir, anvil_ctx_get_cpu_features(func->owner_ctx));
     anvil_mir_func_set_cpu_model(lower->mir, anvil_ctx_get_cpu(func->owner_ctx));
+    unsigned loop_max_skip;
+    unsigned loop_align = anvil_ctx_loop_alignment(func->owner_ctx, &loop_max_skip);
+    anvil_mir_func_set_loop_alignment(lower->mir, loop_align, loop_max_skip);
     anvil_mir_func_set_dump(lower->mir, func->owner_ctx ? func->owner_ctx->mir_dump : NULL);
     anvil_mir_func_share_alloc_fail(lower->mir, func->owner_ctx ? &func->owner_ctx->alloc_fail : NULL);
     anvil_mir_func_set_sched_model(lower->mir, anvil_ctx_schedule_model(func->owner_ctx));
     anvil_mir_func_set_memory_disjoint(lower->mir, lower_memory_disjoint);
     anvil_opt_cfg_t cfg;
+    anvil_loop_analysis_t loops = {0};
+    anvil_branch_profile_t profile = {0};
     bool built = anvil_opt_cfg_build(func, &cfg);
-    bool ok = built && values_fit_stack(lower) && anvil_opt_cfg_build_layout(&cfg) && anvil_lower_create_blocks(lower->mir, func, &lower->blocks) &&
+    bool profiled = built && anvil_loop_analysis_build(&cfg, &loops) && anvil_branch_profile_build(&cfg, &loops, &profile);
+    lower->cfg = built ? &cfg : NULL;
+    lower->profile = profiled ? &profile : NULL;
+    bool ok = profiled && values_fit_stack(lower) && anvil_opt_cfg_build_layout(&cfg, &loops, profile.cold) && anvil_lower_create_blocks(lower->mir, func, &lower->blocks) &&
               anvil_mir_set_current_block(lower->mir, anvil_lower_block_get(&lower->blocks, func->entry)) && lower->lower_params(lower) &&
               anvil_ir_prepare_phis(lower) && anvil_ir_plan_reversed_accesses(lower);
+    /* Blocks that rarely run (cold, calling a cold or noreturn function, or
+     * leading only to such blocks) are cold in MachineIR too. */
+    for (size_t block = 0; ok && block < cfg.count; block++) {
+        anvil_mir_block_t mir_block = profile.cold[block] ? anvil_lower_block_get(&lower->blocks, cfg.blocks[block]) : ANVIL_MIR_NO_BLOCK;
+        ok = mir_block == ANVIL_MIR_NO_BLOCK || anvil_mir_set_block_cold(lower->mir, mir_block, true);
+    }
     for (size_t rank = 0; ok && rank < cfg.count; rank++) {
         anvil_block_t *block = cfg.blocks[cfg.layout[rank]];
         anvil_mir_block_t mir_block = anvil_lower_block_get(&lower->blocks, block);
@@ -357,9 +371,13 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
                  (instr->op != ANVIL_OP_CALL || anvil_mir_annotate_call_effects(lower->mir, first, anvil_instr_call_effects(instr) & ANVIL_EFFECT_ALL));
         }
     }
+    anvil_branch_profile_destroy(&profile);
+    anvil_loop_analysis_destroy(&loops);
     anvil_mir_func_set_debug_loc(lower->mir, ANVIL_DEBUG_NO_LOC);
     if (built)
         anvil_opt_cfg_destroy(&cfg);
+    lower->cfg = NULL;
+    lower->profile = NULL;
     anvil_ir_lower_destroy(lower);
     if (!ok) {
         anvil_mir_func_destroy(lower->mir);

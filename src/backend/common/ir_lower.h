@@ -7,6 +7,7 @@
 #define ANVIL_BACKEND_IR_LOWER_H
 
 #include "anvil/anvil_internal.h"
+#include "anvil/anvil_analysis.h"
 #include "anvil/anvil_machine.h"
 #include "lower_map.h"
 #include "decimal_mir.h"
@@ -108,7 +109,15 @@ struct anvil_ir_lower {
     bool sibling_calls;
     int64_t incoming_stack_bytes;
     const anvil_instr_t *sibling_exit;
+    /* The function's CFG and branch profile while it is lowered. */
+    const anvil_opt_cfg_t *cfg;
+    const anvil_branch_profile_t *profile;
 };
+
+/* The probability that `terminator` (a BR_COND or SWITCH being lowered)
+ * takes its successor `successor` (anvil_terminator_successor_count
+ * numbers them); 0 when not known. */
+uint32_t anvil_ir_successor_probability(const anvil_ir_lower_t *lower, const anvil_instr_t *terminator, size_t successor);
 
 /* The bytes of each word of a pair. */
 enum { ANVIL_IR_PAIR_WORD_BYTES = 4 };

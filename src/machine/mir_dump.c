@@ -167,6 +167,8 @@ void anvil_mir_dump_func(FILE *out, const anvil_mir_func_t *func)
                 fprintf(out, " -> b%u", (unsigned)instr->true_block);
             if (instr->false_block != ANVIL_MIR_NO_BLOCK)
                 fprintf(out, " else b%u", (unsigned)instr->false_block);
+            if (instr->op == ANVIL_MIR_OP_BR_COND && instr->true_probability)
+                fprintf(out, " probability %.4f", (double)instr->true_probability / ANVIL_PROB_ONE);
             dump_masks(out, "clobbers", instr->clobbers);
             dump_masks(out, "scratch", instr->scratch);
             fprintf(out, "\n");

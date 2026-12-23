@@ -783,6 +783,24 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   (`tests/run_builtin_tests.sh`, in `make test-all`, checks both on every
   target, and that a builtin declared with another prototype is an error).
   A call through a pointer stays a call.
+- **Branch hints.** `__builtin_expect(value, expected)` is `value`; when a
+  branch's condition is such a call with a constant expected value, its
+  negation, the call compared for equality with a constant, or `&&`/`||` of
+  such conditions (true when both are or either is, false the other way)
+  (`codegen_branch_hint`, after the `br_cond` of `if`, `while`, `do`, `for`,
+  `?:` and each `&&`/`||` operand), the branch gets
+  `anvil_block_set_branch_hint` on its likely side. `switch
+  (__builtin_expect(x, k))` makes the case labelled k (in the promoted
+  controlling type, `mcc_type_wrap_value`), else the default, likely: on
+  the IR switch, and on each compare of the chain (a range's two compares
+  by where k lies). `make test-branch-hints` reads the weights in the IR
+  dump. A function declared `_Noreturn`, `[[noreturn]]` or
+  `__attribute__((noreturn))`, or a C library routine that never returns
+  (`exit`, `abort`, ...; `library_routines`), is an ANVIL noreturn
+  function, one declared `__attribute__((cold))` a cold one
+  (`codegen_mark_function`): ANVIL makes the paths calling them unlikely and
+  places them out of the way. The hint reads through casts that keep the
+  value (to an integer type no narrower).
 - **Library routine effects.** Unless `-fno-builtin`/`-ffreestanding`, an
   external declaration of a standard routine with its standard shape (the
   name is reserved, C11 7.1.3) gets the effects C fixes for it
@@ -801,11 +819,12 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   that writes nothing and cannot trap. Functions the program defines need no
   table: ANVIL infers their effects. The `sqrt`/`sqrtf` instruction lowering
   (`codegen_math_routine`) recognizes the routine through the same table.
-- **Paths that end the program.** After a call of a function that never
-  returns (declared `_Noreturn` in C11, or `exit`, `_Exit`, `quick_exit`,
-  `abort`, `longjmp`), the block is cold (`anvil_block_set_cold`,
-  `codegen_call_returns`): back ends lay it out after the rest of the
-  function. The NaN fallback of `sqrt` is cold too.
+- **Paths that end the program.** A function that never returns (declared
+  `_Noreturn` in C11, or `exit`, `_Exit`, `quick_exit`, `abort`,
+  `longjmp`) is an ANVIL noreturn function (`anvil_func_set_noreturn`,
+  `codegen_mark_function`): ANVIL takes the blocks calling it as rarely run
+  and back ends lay them out after the rest of the function. The NaN
+  fallback of `sqrt` is cold (`anvil_block_set_cold`).
 - **Routines that return twice.** A function calling `setjmp`, `_setjmp`,
   `__setjmp`, `sigsetjmp`, `__sigsetjmp`, `savectx`, `vfork` or
   `getcontext` (declared, not defined by the program:

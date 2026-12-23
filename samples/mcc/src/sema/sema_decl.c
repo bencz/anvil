@@ -111,6 +111,8 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         sym->storage = STORAGE_STATIC;
     if (sym && decl->data.func_decl.is_noreturn)
         sym->is_noreturn = true;
+    if (sym && decl->data.func_decl.is_cold)
+        sym->is_cold = true;
     
     if (sym && decl->data.func_decl.is_definition) {
         if (sym->is_defined) {

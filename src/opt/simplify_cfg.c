@@ -517,6 +517,7 @@ static bool simplify_const_branch(anvil_block_t *block)
     term->op = ANVIL_OP_BR;
     term->true_block = target;
     term->false_block = NULL;
+    anvil_branch_drop_weights(term);
     free(term->operands);
     term->operands = NULL;
     term->num_operands = 0;
@@ -639,6 +640,7 @@ static bool fold_two_way_branch(anvil_func_t *func, anvil_block_t *block, bool *
     term->op = ANVIL_OP_BR;
     term->true_block = join;
     term->false_block = NULL;
+    anvil_branch_drop_weights(term);
     free(term->operands);
     term->operands = NULL;
     term->num_operands = 0;
@@ -688,11 +690,8 @@ static bool simplify_branch_condition(anvil_instr_t *term)
         if (!inner)
             return changed;
         term->operands[0] = inner;
-        if (negated) {
-            anvil_block_t *swap = term->true_block;
-            term->true_block = term->false_block;
-            term->false_block = swap;
-        }
+        if (negated)
+            anvil_branch_swap_targets(term);
         changed = true;
     }
 }
@@ -1268,8 +1267,10 @@ static bool try_merge_blocks(anvil_func_t *func, anvil_block_t *block)
         }
     }
 
-    /* The moved terminator now leaves `block`, not the removed `succ`. */
+    /* The moved terminator now leaves `block`, not the removed `succ`.  The
+     * two ran equally often, so either one's coldness is the block's. */
     (void)rewrite_successor_phis(block->last, succ, block);
+    block->cold |= succ->cold;
     
     /* Update branches to successor to point to this block */
     replace_branch_target(func, succ, block);

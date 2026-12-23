@@ -94,7 +94,30 @@ unsigned anvil_instr_call_effects(const anvil_instr_t *instr)
 
 unsigned anvil_func_get_effects(const anvil_func_t *func)
 {
-    return func && func->effects_explicit ? func->effects : ANVIL_EFFECT_ALL;
+    unsigned effects = func && func->effects_explicit ? func->effects : ANVIL_EFFECT_ALL;
+    return func && func->noreturn ? effects | ANVIL_EFFECT_MAY_NOT_RETURN : effects;
+}
+
+void anvil_func_set_cold(anvil_func_t *func, bool cold)
+{
+    if (func)
+        func->cold = cold;
+}
+
+bool anvil_func_is_cold(const anvil_func_t *func)
+{
+    return func && func->cold;
+}
+
+void anvil_func_set_noreturn(anvil_func_t *func, bool noreturn)
+{
+    if (func)
+        func->noreturn = noreturn;
+}
+
+bool anvil_func_is_noreturn(const anvil_func_t *func)
+{
+    return func && func->noreturn;
 }
 
 void anvil_func_free_all(anvil_ctx_t *ctx)
@@ -612,6 +635,57 @@ void anvil_block_set_cold(anvil_block_t *block, bool cold)
 {
     if (block)
         block->cold = cold;
+}
+
+static anvil_error_t branch_weights_refused(const anvil_block_t *block, const char *why)
+{
+    if (block && block->parent && block->parent->owner_ctx)
+        anvil_set_error(block->parent->owner_ctx, ANVIL_ERR_INVALID_ARG, "Branch weights: %s", why);
+    return ANVIL_ERR_INVALID_ARG;
+}
+
+anvil_error_t anvil_block_set_branch_weights(anvil_block_t *block, const uint32_t *weights, size_t count)
+{
+    anvil_instr_t *terminator = block ? block->last : NULL;
+    if (!anvil_branch_weighable(terminator))
+        return branch_weights_refused(block, "the block does not end in a conditional branch or a switch");
+    if (!weights || count != anvil_terminator_successor_count(terminator))
+        return branch_weights_refused(block, "one weight per successor is needed");
+    bool any = false;
+    for (size_t i = 0; i < count; i++)
+        any |= weights[i] != 0;
+    if (!any)
+        return branch_weights_refused(block, "every weight is 0");
+    if (!anvil_branch_set_weights(block->parent->owner_ctx, terminator, weights, count))
+        return ANVIL_ERR_NOMEM;
+    return ANVIL_OK;
+}
+
+size_t anvil_block_get_branch_weights(const anvil_block_t *block, uint32_t *weights, size_t capacity)
+{
+    const uint32_t *own = block ? anvil_branch_weights(block->last) : NULL;
+    if (!own)
+        return 0;
+    size_t count = block->last->branch_weight_count;
+    for (size_t i = 0; weights && i < count && i < capacity; i++)
+        weights[i] = own[i];
+    return count;
+}
+
+anvil_error_t anvil_block_set_branch_hint(anvil_block_t *block, size_t successor, anvil_branch_hint_t hint)
+{
+    anvil_instr_t *terminator = block ? block->last : NULL;
+    size_t count = anvil_branch_weighable(terminator) ? anvil_terminator_successor_count(terminator) : 0;
+    if (successor >= count || (hint != ANVIL_BRANCH_LIKELY && hint != ANVIL_BRANCH_UNLIKELY))
+        return branch_weights_refused(block, "no such successor or hint");
+    uint32_t *weights = anvil_ctx_calloc(block->parent->owner_ctx, count, sizeof(*weights));
+    if (!weights)
+        return ANVIL_ERR_NOMEM;
+    for (size_t i = 0; i < count; i++)
+        weights[i] = (i == successor) == (hint == ANVIL_BRANCH_LIKELY) ? ANVIL_BRANCH_HINT_WEIGHT : 1;
+    anvil_error_t error = anvil_block_set_branch_weights(block, weights, count);
+    free(weights);
+    return error;
 }
 
 bool anvil_block_has_terminator(anvil_block_t *block)

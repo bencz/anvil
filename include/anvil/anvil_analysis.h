@@ -111,12 +111,75 @@ void anvil_loop_analysis_destroy(anvil_loop_analysis_t *analysis);
 /* Fills `order` (cfg->count entries) with the blocks in reverse postorder
  * except that every natural loop's blocks are consecutive, header first:
  * plain RPO can place a loop's latch after all code reachable from the
- * loop's exit.  Cold blocks, and the blocks they dominate, follow the rest
- * of their innermost loop (or of the function).  Each block still follows its dominators.  Back ends lower in
- * this order so live ranges and the emitted layout keep loops whole. */
-bool anvil_opt_cfg_loop_layout(const anvil_opt_cfg_t *cfg, size_t *order);
+ * loop's exit.  Cold blocks (anvil_branch_cold_blocks), and the blocks
+ * they dominate, follow the rest of their innermost loop (or of the
+ * function).  Each block still follows its dominators.  Back ends lower in
+ * this order so live ranges and the emitted layout keep loops whole.
+ * `loops` (of `cfg`) and `cold` (cfg->count entries) when the caller has
+ * them, else NULL: they are built. */
+bool anvil_opt_cfg_loop_layout(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const bool *cold, size_t *order);
 /* Sets cfg->layout to that order (cfg->count entries). */
-bool anvil_opt_cfg_build_layout(anvil_opt_cfg_t *cfg);
+bool anvil_opt_cfg_build_layout(anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const bool *cold);
+
+/* Branch probabilities and block frequencies (doc/OPTIMIZATION.md, "Branch
+ * Probabilities and Block Frequencies").  A probability is a numerator over ANVIL_PROB_ONE; a
+ * frequency counts how often a block runs per ANVIL_FREQ_ENTRY runs of the
+ * function's entry (at least 1 for a reachable block, saturating). */
+enum { ANVIL_PROB_BITS = 31 };
+#define ANVIL_PROB_ONE (UINT32_C(1) << ANVIL_PROB_BITS)
+#define ANVIL_FREQ_ENTRY (UINT64_C(1) << 16)
+/* part / whole as a probability (0 when whole is 0; else 1 to
+ * ANVIL_PROB_ONE). */
+uint32_t anvil_probability_ratio(uint64_t part, uint64_t whole);
+/* value * factor / 2^bits, saturating at UINT64_MAX; factor below
+ * 2^(64 - bits), so a probability (bits ANVIL_PROB_BITS) or a frequency
+ * ratio scales a frequency. */
+uint64_t anvil_frequency_scale(uint64_t value, uint64_t factor, unsigned bits);
+/* A block at most 1 / ANVIL_FREQ_COLD_RATIO as frequent as the entry is
+ * cold: placement moves it out of the way. */
+enum { ANVIL_FREQ_COLD_RATIO = 16 };
+
+/* Block frequencies of a block graph whose successor edges (aligned with
+ * graph->successors) have the probabilities `probability` (a block's
+ * summing to ANVIL_PROB_ONE), through the loop nest `loops` built on the
+ * same graph: each loop, innermost first, runs its header once per entry
+ * plus once per return along its back edges, its blocks scaled by that
+ * (at most ANVIL_LOOP_SCALE_MAX runs per entry); a retreating edge that is
+ * no natural loop's back edge (an irreducible cycle's) adds its share to
+ * its target alone, which passes none of it on; an edge entering such a
+ * cycle carries its share as any other.  `frequency`
+ * has graph->count entries (0 for unreachable blocks).  False without
+ * memory (`ctx` records it; may be NULL). */
+enum { ANVIL_LOOP_SCALE_MAX = 4096 };
+bool anvil_graph_block_frequencies(anvil_ctx_t *ctx, const anvil_graph_t *graph, const anvil_loop_analysis_t *loops, const uint32_t *probability,
+                                   uint64_t *frequency);
+
+/* The blocks that rarely run: those marked cold (anvil_block_set_cold),
+ * those calling a cold or noreturn function (anvil_func_set_cold,
+ * anvil_func_set_noreturn), and those every successor of which is such a
+ * block.  `cold` has cfg->count entries. */
+void anvil_branch_cold_blocks(const anvil_opt_cfg_t *cfg, bool *cold);
+
+/* The probabilities of a function's branches: the front end's weights
+ * where it gave them, static heuristics elsewhere. */
+typedef struct {
+    /* Per terminator successor (aligned with cfg->source_targets: a
+     * switch's cases each have one, a branch whose two targets are one
+     * block two). */
+    uint32_t *source;
+    bool *cold;       /* per block, anvil_branch_cold_blocks */
+} anvil_branch_profile_t;
+
+bool anvil_branch_profile_build(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, anvil_branch_profile_t *profile);
+void anvil_branch_profile_destroy(anvil_branch_profile_t *profile);
+/* The blocks' frequencies under `profile` (anvil_graph_block_frequencies
+ * over the CFG, parallel successors adding up on their one edge);
+ * `frequency` has cfg->count entries.  False without memory. */
+bool anvil_branch_profile_frequencies(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_branch_profile_t *profile,
+                                      uint64_t *frequency);
+/* The probability that terminator successor `successor` of `block` (as
+ * anvil_terminator_successor_count numbers them) is taken. */
+uint32_t anvil_branch_profile_successor(const anvil_opt_cfg_t *cfg, const anvil_branch_profile_t *profile, size_t block, size_t successor);
 
 /* Def-use snapshot indexed by live instructions, independent of sparse IDs.
  * Rebuild after replacing operands or inserting/removing instructions to

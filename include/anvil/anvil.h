@@ -399,6 +399,9 @@ typedef struct {
     /* The ABI alignment of 64-bit integers and doubles (their size is the
      * preferred one). */
     uint8_t wide_scalar_align;
+    /* Where hot loop headers are aligned, in bytes, when the CPU model
+     * prefers nothing of its own (1: not aligned). */
+    uint8_t loop_align;
     /* Calling conventions: under the ABIs in `abis` (ANVIL_ABI_BIT), the
      * default convention and those in `synonyms` (ANVIL_CC_BIT) mean `cc`,
      * those in `own` stay what they are, and any other is refused. */
@@ -1095,6 +1098,16 @@ unsigned anvil_func_get_effects(const anvil_func_t *func);
  * WRITE_MEMORY then name only memory its arguments point into. */
 anvil_error_t anvil_func_set_argument_memory_only(anvil_func_t *func, bool only);
 bool anvil_func_get_argument_memory_only(const anvil_func_t *func);
+/* A function that rarely runs (an error reporter, a slow fallback): the
+ * paths that call it are unlikely (doc/OPTIMIZATION.md, "Branch
+ * probabilities"), and inlined copies of its body are cold blocks. */
+void anvil_func_set_cold(anvil_func_t *func, bool cold);
+bool anvil_func_is_cold(const anvil_func_t *func);
+/* A frontend assertion that no call of the function returns to its caller
+ * (it exits, traps or transfers control elsewhere): its calls have
+ * ANVIL_EFFECT_MAY_NOT_RETURN, and the paths that reach them are unlikely. */
+void anvil_func_set_noreturn(anvil_func_t *func, bool noreturn);
+bool anvil_func_is_noreturn(const anvil_func_t *func);
 
 /* ============================================================================
  * Basic Block API
@@ -1110,6 +1123,35 @@ const char *anvil_block_get_name(anvil_block_t *block);
  * changes: back ends lay cold blocks, and the blocks only they lead to,
  * after the rest of the function. */
 void anvil_block_set_cold(anvil_block_t *block, bool cold);
+
+/* Branch weights: how often the conditional branch or switch ending
+ * `block` goes to each of its successors, relative to one another (a
+ * profile's counts, or any proportion).  A conditional branch takes two,
+ * the true successor's then the false one's; a switch one per successor,
+ * the default's first, then case i's in the order the cases were added.
+ * ANVIL_ERR_INVALID_ARG when the block ends otherwise, `count` differs, or
+ * every weight is 0.  Weights stay with their successors through the
+ * passes that rewrite a branch in place (a successor retargeted or the
+ * targets swapped keep them); a pass that builds a new terminator (loop
+ * unrolling, versioning, invariant motion) gives it none, and adding a
+ * switch case after them drops them.  Without weights the
+ * probabilities come from static heuristics. */
+anvil_error_t anvil_block_set_branch_weights(anvil_block_t *block, const uint32_t *weights, size_t count);
+/* Copies up to `capacity` of the weights of `block`'s terminator into
+ * `weights`; returns how many it has (0: none). */
+size_t anvil_block_get_branch_weights(const anvil_block_t *block, uint32_t *weights, size_t capacity);
+
+typedef enum {
+    ANVIL_BRANCH_LIKELY,
+    ANVIL_BRANCH_UNLIKELY
+} anvil_branch_hint_t;
+
+/* A likely or unlikely successor of the conditional branch or switch ending
+ * `block` (successor numbered as for the weights: 0 the true successor or
+ * the default): weights of ANVIL_BRANCH_HINT_WEIGHT for the likely
+ * successor (every other one when it is the unlikely one) against 1. */
+enum { ANVIL_BRANCH_HINT_WEIGHT = 2000 };
+anvil_error_t anvil_block_set_branch_hint(anvil_block_t *block, size_t successor, anvil_branch_hint_t hint);
 
 /* Check if block has a terminator instruction (ret, br, br_cond, switch) */
 bool anvil_block_has_terminator(anvil_block_t *block);

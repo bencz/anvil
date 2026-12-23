@@ -57,6 +57,7 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
     anvil_func_set_debug_loc(cg->current_func, declared.file, declared.line, declared.column);
     if (func->data.func_decl.declared_type)
         codegen_debug_function(cg, cg->current_func, func->data.func_decl.declared_type);
+    codegen_mark_function(cg, cg->current_func, func_sym);
     anvil_func_set_fp_vectorization(cg->current_func, cg->mcc_ctx->options.fp_vectorization);
     anvil_func_set_fp_reassociation(cg->current_func, cg->mcc_ctx->options.fp_reassociation);
     anvil_func_set_fp_contraction(cg->current_func, cg->mcc_ctx->options.fp_contraction);

@@ -229,7 +229,8 @@ struct mcc_ast_node {
             bool is_variadic;       /* Has ... parameter */
             bool is_oldstyle;       /* Declared without a prototype: () before C23, an implicit C89 one */
             bool is_inline;         /* C99 inline */
-            bool is_noreturn;       /* C11 _Noreturn */
+            bool is_noreturn;       /* C11 _Noreturn, [[noreturn]] or GNU noreturn */
+            bool is_cold;           /* GNU cold */
             mcc_attribute_t *attrs; /* C23/GNU attributes */
             struct mcc_symbol *symbol; /* Resolved symbol (set by sema) */
             /* The function's type as this declaration writes it (set by

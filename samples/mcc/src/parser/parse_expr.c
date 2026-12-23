@@ -601,19 +601,6 @@ mcc_ast_node_t *parse_expression(mcc_parser_t *p)
  * Constant Expression
  * ============================================================ */
 
-static int64_t truncate_to(mcc_type_t *type, int64_t value)
-{
-    type = mcc_type_through_typedefs(type);
-    if (!type || type->size == 0 || type->size >= 8) return value;
-    unsigned bits = (unsigned)type->size * 8;
-    uint64_t mask = (UINT64_C(1) << bits) - 1;
-    uint64_t raw = (uint64_t)value & mask;
-    if (type->kind == TYPE_BOOL) return value != 0;
-    if (!type->is_unsigned && (raw >> (bits - 1)))
-        raw |= ~mask;
-    return (int64_t)raw;
-}
-
 bool parse_eval_int_constant(mcc_parser_t *p, mcc_ast_node_t *e, int64_t *out)
 {
     int64_t a, b, c;
@@ -645,7 +632,7 @@ bool parse_eval_int_constant(mcc_parser_t *p, mcc_ast_node_t *e, int64_t *out)
             if (!target || !mcc_type_is_integer(target) ||
                 !parse_eval_int_constant(p, e->data.cast_expr.expr, &a))
                 return false;
-            *out = truncate_to(target, a);
+            *out = mcc_type_wrap_value(target, a);
             return true;
         }
         case AST_UNARY_EXPR:

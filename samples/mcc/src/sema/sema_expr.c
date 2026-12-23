@@ -146,10 +146,10 @@ static mcc_type_t *analyze_ident_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
     }
     
     mcc_symbol_t *sym = mcc_symtab_lookup(sema->symtab, name);
-    const mcc_bit_builtin_t *builtin = sym ? NULL : mcc_bit_builtin_find(name);
+    const mcc_builtin_t *builtin = sym ? NULL : mcc_builtin_find(name);
     mcc_memory_routine_t memory_builtin = sym ? MCC_MEMORY_NONE : mcc_memory_routine_find(name, true);
     if (builtin || memory_builtin != MCC_MEMORY_NONE) {
-        mcc_type_t *func_type = builtin ? mcc_bit_builtin_function_type(sema->ctx, sema->types, builtin)
+        mcc_type_t *func_type = builtin ? mcc_builtin_function_type(sema->ctx, sema->types, builtin)
                                         : mcc_memory_routine_function_type(sema->ctx, sema->types, memory_builtin);
         sym = func_type ? mcc_symtab_define(sema->symtab, name, SYM_FUNC, func_type, expr->location) : NULL;
         if (!sym)
@@ -174,7 +174,7 @@ static mcc_type_t *analyze_ident_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
             return NULL;
         }
     }
-    if (sym->kind == SYM_FUNC && (mcc_bit_builtin_find(name) || mcc_memory_routine_find(name, true) != MCC_MEMORY_NONE) && expr != sema->callee) {
+    if (sym->kind == SYM_FUNC && (mcc_builtin_find(name) || mcc_memory_routine_find(name, true) != MCC_MEMORY_NONE) && expr != sema->callee) {
         mcc_error_at(sema->ctx, expr->location, "'%s' can only be called", name);
         return NULL;
     }

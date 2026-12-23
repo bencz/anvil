@@ -1,5 +1,6 @@
 #include "mir_isel.h"
 #include "mir_cond.h"
+#include "obj_format.h"
 #include "anvil/anvil_internal.h"
 
 #include <stdlib.h>
@@ -1446,87 +1447,20 @@ bool anvil_mir_layout_build(anvil_mir_layout_t *layout, const anvil_mir_func_t *
     layout->forward = malloc((blocks ? blocks : 1) * sizeof(*layout->forward));
     layout->next = malloc((blocks ? blocks : 1) * sizeof(*layout->next));
     layout->skip = calloc(blocks ? blocks : 1, sizeof(*layout->skip));
-    bool *candidate = malloc((blocks ? blocks : 1) * sizeof(*candidate));
-    bool *ended = calloc(blocks ? blocks : 1, sizeof(*ended));
-    if (!layout->forward || !layout->next || !layout->skip || !candidate || !ended) {
-        free(candidate);
-        free(ended);
+    layout->aligned = calloc(blocks ? blocks : 1, sizeof(*layout->aligned));
+    if (!layout->forward || !layout->next || !layout->skip || !layout->aligned || !anvil_mir_block_forwards(mir, layout->forward) ||
+        (anvil_mir_func_loop_alignment(mir, NULL) > 1 && !anvil_mir_loop_header_blocks(mir, layout->aligned))) {
         anvil_mir_layout_destroy(layout);
         return false;
     }
-    /* Neither the entry nor the frame block (it holds the prologue). */
-    for (size_t b = 0; b < blocks; b++) {
-        candidate[b] = b != 0 && b != anvil_mir_frame_block(mir);
-        layout->forward[b] = (anvil_mir_block_t)b;
-    }
-    for (size_t i = 0; i < anvil_mir_num_instrs(mir); i++) {
-        anvil_mir_instr_info_t info;
-        if (!anvil_mir_get_instr_info(mir, i, &info) || info.block >= blocks) {
-            free(candidate);
-            free(ended);
-            anvil_mir_layout_destroy(layout);
-            return false;
-        }
-        size_t b = info.block;
-        if (!candidate[b])
-            continue;
-        if (ended[b]) {
-            candidate[b] = false;
-            continue;
-        }
-        if (info.op == ANVIL_MIR_OP_BR) {
-            ended[b] = true;
-            layout->forward[b] = info.true_block;
-            continue;
-        }
-        bool silent_copy = false;
-        if (info.op == ANVIL_MIR_OP_COPY && info.num_uses == 1 && info.def != ANVIL_MIR_NO_VREG) {
-            const anvil_regalloc_assignment_t *d = anvil_mir_get_assignment(mir, info.def);
-            const anvil_regalloc_assignment_t *u = anvil_mir_get_assignment(mir, anvil_mir_get_instr_use(mir, i, 0));
-            bool clobbers = false;
-            for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
-                clobbers |= info.clobbers[c] != 0 || info.scratch[c] != 0;
-            silent_copy = d && u && !d->spilled && !u->spilled && d->phys_reg >= 0 && d->phys_reg == u->phys_reg && d->reg_class == u->reg_class &&
-                          !clobbers;
-        }
-        if (!silent_copy)
-            candidate[b] = false;
-    }
-    for (size_t b = 0; b < blocks; b++) {
-        layout->skip[b] = candidate[b] && ended[b] && layout->forward[b] != (anvil_mir_block_t)b && layout->forward[b] < blocks;
-        if (!layout->skip[b])
-            layout->forward[b] = (anvil_mir_block_t)b;
-    }
-    /* Chains of them end at a printed block (a cycle of them keeps its
-     * blocks printed). */
-    for (size_t b = 0; b < blocks; b++) {
-        if (!layout->skip[b])
-            continue;
-        anvil_mir_block_t at = layout->forward[b];
-        size_t steps = 0;
-        while (layout->skip[at] && steps++ < blocks)
-            at = layout->forward[at];
-        if (layout->skip[at]) {
-            layout->skip[b] = false;
-            layout->forward[b] = (anvil_mir_block_t)b;
-        } else {
-            layout->forward[b] = at;
-        }
-    }
-    for (size_t b = 0; b < blocks; b++) {
-        if (layout->skip[b] && layout->skip[layout->forward[b]]) {
-            layout->skip[b] = false;
-            layout->forward[b] = (anvil_mir_block_t)b;
-        }
-    }
+    for (size_t b = 0; b < blocks; b++)
+        layout->skip[b] = layout->forward[b] != (anvil_mir_block_t)b;
     anvil_mir_block_t following = (anvil_mir_block_t)blocks;
     for (size_t b = blocks; b-- > 0;) {
         layout->next[b] = following;
         if (!layout->skip[b])
             following = (anvil_mir_block_t)b;
     }
-    free(candidate);
-    free(ended);
     return true;
 }
 
@@ -1535,7 +1469,17 @@ void anvil_mir_layout_destroy(anvil_mir_layout_t *layout)
     free(layout->forward);
     free(layout->next);
     free(layout->skip);
+    free(layout->aligned);
     memset(layout, 0, sizeof(*layout));
+}
+
+void anvil_mir_layout_print_alignment(anvil_strbuf_t *code, const anvil_mir_layout_t *layout, const anvil_mir_func_t *mir, anvil_mir_block_t block)
+{
+    if (!layout->aligned || block >= layout->num_blocks || !layout->aligned[block])
+        return;
+    unsigned max_skip;
+    unsigned bytes = anvil_mir_func_loop_alignment(mir, &max_skip);
+    anvil_obj_emit_align_skip(code, bytes, max_skip);
 }
 
 anvil_mir_block_t anvil_mir_layout_target(const anvil_mir_layout_t *layout, anvil_mir_block_t block)

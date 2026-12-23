@@ -1110,9 +1110,10 @@ fold_memory_updates  ->  order_blocks  ->  coalesce_copies  ->  split_early_retu
 ->  frame addresses across calls  ->  verify-legal  ->  registerless operands
 and extension copies  ->  hoist materialized constants  ->  merge block
 constants  ->  regalloc, splitting around loops, materialize_spills and
-held-register reuse (anvil_regalloc_allocate)  ->  verify-legal  ->
-scheduling after allocation (anvil_mir_schedule_allocated, by an in-order
-model only)  ->  verify-legal (when an order changed)
+held-register reuse (anvil_regalloc_allocate)  ->  block placement
+(anvil_mir_place_blocks)  ->  verify-legal  ->  scheduling after allocation
+(anvil_mir_schedule_allocated, by an in-order model only)  ->  verify-legal
+(when an order changed)
 ```
 
 - **Legality verification** (`anvil_<arch>_verify_mir_legal`): one checker for
@@ -1140,6 +1141,49 @@ model only)  ->  verify-legal (when an order changed)
   value live out of a block must still be in its register at the end. The
   walk of register contents is one (`anvil_mir_register_walk_t`), shared
   with the held-register reuse below.
+- **Block placement** (`anvil_mir_place_blocks`, after allocation, which it
+  keeps: only block numbers change, and the instructions are sorted by block
+  again): chains of blocks joined along their heaviest edges, a chain's tail
+  to another's head. An edge weighs its block's frequency times the
+  branch's probability (`anvil_mir_block_frequencies`,
+  `anvil_frequency_scale`); among equal edges, the one to a block with fewer
+  entries first, counted where a branch to it arrives
+  (`anvil_mir_block_forwards`: past the blocks the printers skip, a jump
+  and copies within one register), so a triangle's middle block falls into
+  its join; then one from a printed block before one from a skipped block;
+  then block order. An edge back to a loop's header joins only from a block
+  that has no other successor: a conditional latch stays under the header,
+  at the bottom of the loop's chain, and branches back. Edges within a loop,
+  or outside every loop, join first. Then the edges leaving loops, the
+  innermost loops' first, each from the tail of the chain holding its
+  loop's header, so an exit never splits a loop; a block of the loop that
+  joined no chain (a diamond's second arm) stays a chain of its own, placed
+  in its head's order, and jumps back. A rarely run block (cold, which the IR lowering marks from
+  `anvil_branch_cold_blocks`, or at most 1 / `ANVIL_FREQ_COLD_RATIO` as
+  frequent as the entry) and one that is not never join: either would carry
+  the other to its chain's place. The blocks before the frame block
+  (`anvil_mir_split_early_return`) keep their place, the frame block's chain
+  comes next, then the other chains in their heads' order, the rarely run
+  ones last. A block that falls into the next one (no branch or return at
+  its end) leaves the function as it is. A joined chain keeps the label of
+  the larger one, so placement takes O(n log n) relabelling. The printers'
+  fall-through choice (`anvil_mir_cond_branch_plan`) then makes the likely
+  successor the one falling through; branch relaxation (`branch_reach.c`)
+  measures the text as printed and counts the padding of each `.p2align` at
+  its most.
+- **Loop alignment**: the CPU model's preference, `anvil_ctx_loop_alignment`:
+  the architecture's `loop_align` (`anvil_arch_info_t`: 16 bytes on x86,
+  x86-64, ARM64, PowerPC 64 and 64LE; none on PowerPC 32 and the SystemZ
+  family) unless the model's row in `loop_alignment_table`
+  (`src/core/cpu_table.c`) says otherwise; a 64-bit PowerPC model keeps its
+  architecture's in 32-bit code. Values as LLVM gives them: the little ARM
+  cores (Cortex-A53, A55, A57, A72, A73, A75, A510, A520) 16 bytes padding at
+  most 8, the big ones (A76 and later, the X cores, Neoverse) 32 padding at
+  most 16, Ampere1 64, Apple and Oryon none; the e500mc 16. ARM64's
+  generic model keeps 16 (LLVM aligns no loop there), as before. The PowerPC
+  32-bit cores before the e500mc (601 to 7450, 440, 476) align none, as in
+  LLVM; SystemZ none (LLVM aligns functions only, and HLASM's printer has
+  no such directive).
 - **Branch-target duplication** (`anvil_mir_duplicate_branch_targets`): a jump
   to a small test block (pure instructions and a conditional branch) becomes a
   copy of it, keeping one incoming edge, so top-tested loops branch back from
@@ -1186,7 +1230,12 @@ model only)  ->  verify-legal (when an order changed)
   without passing it, wherever the blocks are laid out (a cold path placed
   after the loop and jumping back into it belongs to it; an exit path laid
   out between the header and a latch does not). A loop is hot when some latch
-  is not cold. Loop header alignment (`anvil_mir_loop_header_blocks`), the
+  is not cold. Loop alignment (`anvil_mir_loop_header_blocks`: the
+  printers emit the `.p2align` of `anvil_mir_layout_print_alignment` before a
+  hot loop's first printed block in the final order, its header or the
+  latch placement put above it, to the bytes and padding limit the
+  function's CPU model asks for, `anvil_mir_func_set_loop_alignment`,
+  below), the
   spill use weights (8 per hot loop around a use, up to three), constant and
   invariant hoisting (out of the innermost hot loop, not headed by the
   entry, into the header's reachable predecessors outside the loop, which
@@ -1813,8 +1862,10 @@ the passes shape code for: `index_scales` and `index_scale_access` (scaled
 indexes the accesses fold), `address_increments` and
 `address_increment_bytes` (pre/post-increment accesses), `counter_branches`
 (decrement-and-branch counters), `small_loop_unroll`
-(body copies per iteration for small counted loops) and `narrow_results_zero_extended` (a
-32-bit operation leaves the 64-bit register zero above it: x86-64, ARM64),
+(body copies per iteration for small counted loops), `narrow_results_zero_extended` (a
+32-bit operation leaves the 64-bit register zero above it: x86-64, ARM64)
+and `loop_align` (the loop alignment of a CPU model the table does not
+name, "Loop alignment" above),
 and the core's own target policy:
 `syntax` (the one assembly syntax printed), `wide_scalar_align` (the ABI
 alignment of 64-bit integers and doubles: four on i386) and `cc_rules` (per

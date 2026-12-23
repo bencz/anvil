@@ -7,6 +7,7 @@
 
 #include "anvil/anvil_internal.h"
 #include "../platform/stream.h"
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -329,6 +330,13 @@ static void dump_line_end(FILE *out, anvil_debug_loc_t loc)
     fprintf(out, "\n");
 }
 
+static void dump_branch_weights(FILE *out, const anvil_instr_t *instr)
+{
+    const uint32_t *weights = anvil_branch_weights(instr);
+    for (size_t i = 0; weights && i < instr->branch_weight_count; i++)
+        fprintf(out, "%s%" PRIu32, i ? ", " : " ; weights ", weights[i]);
+}
+
 /* Print instruction to file */
 void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
 {
@@ -396,6 +404,7 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
                         ? instr->switch_blocks[i]->name
                         : "?");
         }
+        dump_branch_weights(out, instr);
         dump_line_end(out, instr->loc);
         return;
     }
@@ -445,6 +454,7 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
         if (instr->false_block) {
             fprintf(out, ", label %%%s", instr->false_block->name ? instr->false_block->name : "?");
         }
+        dump_branch_weights(out, instr);
     }
     
     /* Print aux type for struct_gep */
@@ -526,6 +536,10 @@ void anvil_dump_func(FILE *out, anvil_func_t *func)
         }
     }
     fprintf(out, ")");
+    if (func->cold)
+        fprintf(out, " cold");
+    if (func->noreturn)
+        fprintf(out, " noreturn");
     dump_loc(out, func->debug_loc);
     
     if (func->is_declaration) {

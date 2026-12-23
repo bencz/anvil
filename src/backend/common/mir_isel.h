@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct anvil_strbuf;
+
 /* A stack argument's byte `imm` (an INCOMING_STACK_ARG's or a
  * CALL_STACK_ARG's) at `base` bytes into the frame the printer addresses:
  * false unless imm and base are not negative and base + imm fits an int,
@@ -473,15 +475,21 @@ bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_f
  * nothing but its final unconditional jump (copies within one register:
  * PHI moves the allocator made free) is not printed (`skip`); a branch to
  * it goes where it leads (`forward`, through chains), and the block a
- * printer falls into after block b is `next[b]` (num_blocks: none). */
+ * printer falls into after block b is `next[b]` (num_blocks: none).  The
+ * headers of hot loops (anvil_mir_loop_header_blocks) are `aligned` when
+ * the function aligns loops (anvil_mir_func_set_loop_alignment). */
 typedef struct {
     anvil_mir_block_t *forward;
     anvil_mir_block_t *next;
     bool *skip;
+    bool *aligned;
     size_t num_blocks;
 } anvil_mir_layout_t;
 
 bool anvil_mir_layout_build(anvil_mir_layout_t *layout, const anvil_mir_func_t *mir);
+/* Appends to `code` the GNU assembler directive aligning block `block`
+ * (`.p2align` with its padding limit), when it is aligned. */
+void anvil_mir_layout_print_alignment(struct anvil_strbuf *code, const anvil_mir_layout_t *layout, const anvil_mir_func_t *mir, anvil_mir_block_t block);
 void anvil_mir_layout_destroy(anvil_mir_layout_t *layout);
 /* Where a branch to `block` lands (the block itself without a layout). */
 anvil_mir_block_t anvil_mir_layout_target(const anvil_mir_layout_t *layout, anvil_mir_block_t block);

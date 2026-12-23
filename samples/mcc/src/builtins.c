@@ -1,13 +1,13 @@
 /*
  * MCC - Micro C Compiler
- * GCC's bit and memory builtins (builtins.h).
+ * GCC's builtins (builtins.h).
  */
 #include "mcc.h"
 #include "builtins.h"
 
 #include <string.h>
 
-static const mcc_bit_builtin_t bit_builtins[] = {
+static const mcc_builtin_t builtins[] = {
     {"__builtin_popcount", MCC_BUILTIN_POPCOUNT, MCC_BUILTIN_UINT},
     {"__builtin_popcountl", MCC_BUILTIN_POPCOUNT, MCC_BUILTIN_ULONG},
     {"__builtin_popcountll", MCC_BUILTIN_POPCOUNT, MCC_BUILTIN_ULLONG},
@@ -20,19 +20,22 @@ static const mcc_bit_builtin_t bit_builtins[] = {
     {"__builtin_bswap16", MCC_BUILTIN_BSWAP, MCC_BUILTIN_U16},
     {"__builtin_bswap32", MCC_BUILTIN_BSWAP, MCC_BUILTIN_U32},
     {"__builtin_bswap64", MCC_BUILTIN_BSWAP, MCC_BUILTIN_U64},
+    {"__builtin_expect", MCC_BUILTIN_EXPECT, MCC_BUILTIN_LONG},
 };
 
-const mcc_bit_builtin_t *mcc_bit_builtin_find(const char *name)
+const mcc_builtin_t *mcc_builtin_find(const char *name)
 {
-    for (size_t i = 0; name && i < sizeof(bit_builtins) / sizeof(bit_builtins[0]); i++)
-        if (strcmp(bit_builtins[i].name, name) == 0)
-            return &bit_builtins[i];
+    for (size_t i = 0; name && i < sizeof(builtins) / sizeof(builtins[0]); i++)
+        if (strcmp(builtins[i].name, name) == 0)
+            return &builtins[i];
     return NULL;
 }
 
-mcc_type_t *mcc_bit_builtin_operand_type(mcc_type_context_t *types, const mcc_bit_builtin_t *builtin)
+mcc_type_t *mcc_builtin_operand_type(mcc_type_context_t *types, const mcc_builtin_t *builtin)
 {
     switch (builtin->operand) {
+    case MCC_BUILTIN_LONG:
+        return mcc_type_long(types);
     case MCC_BUILTIN_ULONG:
         return mcc_type_ulong(types);
     case MCC_BUILTIN_ULLONG:
@@ -56,13 +59,22 @@ static mcc_func_param_t *builtin_parameter(mcc_context_t *ctx, mcc_type_t *type,
     return param;
 }
 
-mcc_type_t *mcc_bit_builtin_function_type(mcc_context_t *ctx, mcc_type_context_t *types, const mcc_bit_builtin_t *builtin)
+size_t mcc_builtin_arity(const mcc_builtin_t *builtin)
 {
-    mcc_func_param_t *param = builtin_parameter(ctx, mcc_bit_builtin_operand_type(types, builtin), NULL);
-    if (!param)
-        return NULL;
-    mcc_type_t *result = builtin->kind == MCC_BUILTIN_BSWAP ? param->type : mcc_type_int(types);
-    return mcc_type_function(types, result, param, 1, false);
+    return builtin->kind == MCC_BUILTIN_EXPECT ? 2 : 1;
+}
+
+mcc_type_t *mcc_builtin_function_type(mcc_context_t *ctx, mcc_type_context_t *types, const mcc_builtin_t *builtin)
+{
+    mcc_type_t *operand = mcc_builtin_operand_type(types, builtin);
+    mcc_func_param_t *params = NULL;
+    for (size_t i = 0; i < mcc_builtin_arity(builtin); i++) {
+        params = builtin_parameter(ctx, operand, params);
+        if (!params)
+            return NULL;
+    }
+    mcc_type_t *result = builtin->kind == MCC_BUILTIN_BSWAP || builtin->kind == MCC_BUILTIN_EXPECT ? operand : mcc_type_int(types);
+    return mcc_type_function(types, result, params, (int)mcc_builtin_arity(builtin), false);
 }
 
 static const char *const memory_routines[MCC_MEMORY_NONE] = {"memcpy", "memmove", "memset", "memcmp"};

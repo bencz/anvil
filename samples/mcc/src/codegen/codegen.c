@@ -639,11 +639,10 @@ const char *codegen_library_routine_name(mcc_codegen_t *cg, const mcc_symbol_t *
     return routine < 0 ? NULL : library_routines[routine].name;
 }
 
-bool codegen_call_returns(mcc_codegen_t *cg, mcc_ast_node_t *callee)
+/* Whether a call of the function `sym` may return: not when it is declared
+ * _Noreturn (or noreturn) or is a C library routine that never does. */
+static bool codegen_function_returns(mcc_codegen_t *cg, const mcc_symbol_t *sym)
 {
-    const mcc_symbol_t *sym = callee && callee->kind == AST_IDENT_EXPR ? callee->data.ident_expr.symbol : NULL;
-    if (!sym || sym->kind != SYM_FUNC)
-        return true;
     if (sym->is_noreturn || mcc_symbol_entity(sym)->is_noreturn)
         return false;
     int routine = codegen_library_routine(cg, sym);
@@ -662,6 +661,17 @@ bool codegen_call_returns_twice(mcc_ast_node_t *callee)
         if (strcmp(sym->name, names[i]) == 0)
             return true;
     return false;
+}
+
+void codegen_mark_function(mcc_codegen_t *cg, anvil_func_t *func, const mcc_symbol_t *sym)
+{
+    if (!func || !sym)
+        return;
+    /* ANVIL lays the paths to its calls out of the way. */
+    if (!codegen_function_returns(cg, sym))
+        anvil_func_set_noreturn(func, true);
+    if (sym->is_cold || mcc_symbol_entity(sym)->is_cold)
+        anvil_func_set_cold(func, true);
 }
 
 /* The type the first declaration of the function `sym` takes: its
@@ -704,6 +714,7 @@ anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym, 
                                                     func_type, codegen_symbol_linkage(sym));
     if (!func)
         return NULL;
+    codegen_mark_function(cg, func, sym);
     int routine = codegen_library_routine(cg, sym);
     if (routine >= 0)
     {

@@ -148,6 +148,13 @@ test-driver: $(TARGET)
 		echo "  -fdisable-pass=inline: no effect"; exit 1; fi; \
 	echo "  -fdisable-pass=inline: OK"
 
+test-branch-hints: $(TARGET)
+	@mkdir -p $(OBJDIR)
+	@./$(TARGET) -std=gnu11 -O2 -dump-ir $(TESTDIR)/unit/branch_hints.c -o $(OBJDIR)/branch_hints.s > /dev/null 2>&1
+	@test "$$(grep -o '; weights.*' $(OBJDIR)/branch_hints.s.ir | sed 's/; weights //' | tr '\n' '|')" = \
+		"1, 2000|2000, 1|1, 2000|2000, 1|1, 2000|2000, 1|1, 1, 2000, 1|2000, 1|2000, 1|2000, 1|2000, 1|2000, 1|2000, 1|1, 2000|1, 2000|1, 2000|"
+	@echo "MCC branch hints reach the IR"
+
 test-build-deps: $(TARGET)
 	@test -s $(OBJDIR)/parse_parse_decl.d
 	@grep -q 'include/parser.h' $(OBJDIR)/parse_parse_decl.d

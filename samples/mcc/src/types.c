@@ -1079,6 +1079,19 @@ size_t mcc_type_sizeof(mcc_type_t *type)
     return type->size;
 }
 
+int64_t mcc_type_wrap_value(mcc_type_t *type, int64_t value)
+{
+    type = mcc_type_through_typedefs(type);
+    if (!type || type->size == 0 || type->size >= 8) return value;
+    unsigned bits = (unsigned)type->size * 8;
+    uint64_t mask = (UINT64_C(1) << bits) - 1;
+    uint64_t raw = (uint64_t)value & mask;
+    if (type->kind == TYPE_BOOL) return value != 0;
+    if (!type->is_unsigned && (raw >> (bits - 1)))
+        raw |= ~mask;
+    return (int64_t)raw;
+}
+
 size_t mcc_type_alignof(mcc_type_t *type)
 {
     return type->align;

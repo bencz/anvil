@@ -26,7 +26,16 @@ typedef struct {
     anvil_mir_block_t (*case_target)(void *user, size_t index);
     /* A value for a compare's result, in the target's boolean form. */
     anvil_mir_vreg_t (*new_bool)(void *user);
+    /* How likely each case and the default are (anvil_analysis.h); NULL
+     * when not known (the tests then go either way as often). */
+    const uint32_t *case_probability;
+    uint32_t default_probability;
 } anvil_switch_lowering_t;
+
+/* The probability of the next test of a chain of compares matching, given
+ * how likely it matches (`taken`) and what reaches it (`*reaching`, the
+ * mass of its match and of every later outcome, which loses `taken`). */
+uint32_t anvil_switch_chain_probability(uint64_t *reaching, uint64_t taken);
 
 enum { ANVIL_SWITCH_TREE_MIN_CASES = 4 };
 

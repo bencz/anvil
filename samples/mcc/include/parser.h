@@ -46,7 +46,8 @@ typedef struct {
     mcc_storage_class_t storage;
     bool is_thread_local;
     bool is_inline;
-    bool is_noreturn;
+    bool is_noreturn;               /* _Noreturn or __attribute__((noreturn)) */
+    bool is_cold;                   /* __attribute__((cold)) */
     size_t alignment;               /* the strictest _Alignas (0: none) */
     mcc_location_t location;        /* where the first of them stands */
 } mcc_decl_specs_t;

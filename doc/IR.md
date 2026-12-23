@@ -1185,7 +1185,21 @@ x86-64, i386, Win64, ARM64 and PowerPC (also under qemu's POWER8 and POWER9).
 4. A block may be marked cold (`anvil_block_set_cold`): it rarely runs, as an
    error or fallback path does. Only placement changes: back ends lay cold
    blocks, and the blocks only they lead to, after the rest of the function.
-   The IR dump notes `; cold` on its label.
+   The IR dump notes `; cold` on its label. A block calling a cold or
+   noreturn function (`anvil_func_set_cold`, `anvil_func_set_noreturn`, which
+   the dump notes after the function's parameters), and one every successor
+   of which is such a block, is cold too (`anvil_branch_cold_blocks`).
+5. A conditional branch or switch may carry branch weights
+   (`anvil_block_set_branch_weights`, `anvil_block_set_branch_hint`), one
+   per successor in the order `anvil_terminator_successor_count` numbers
+   them (a branch: true then false; a switch: the default, then the cases).
+   They count only while their number matches the successors. The rule for
+   passes lives in the helpers that rewrite branches: `anvil_branch_swap_targets`
+   swaps targets and weights together, `anvil_branch_drop_weights` drops them
+   where a branch becomes a jump or a switch gains a case, and
+   `anvil_instr_copy_attributes` copies them with an instruction (inlining,
+   unrolling, duplication). Merging a block into its only predecessor keeps
+   it cold when either was.
 
 ### SSA Rules
 

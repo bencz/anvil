@@ -80,10 +80,7 @@ bool anvil_cast_keeps_value(const anvil_instr_t *instr)
 
 anvil_mir_block_t anvil_mir_block_for(anvil_mir_func_t *mir, const anvil_block_t *block, bool first)
 {
-    anvil_mir_block_t mir_block = first ? anvil_mir_current_block(mir) : anvil_mir_add_block(mir, block->name);
-    if (mir_block != ANVIL_MIR_NO_BLOCK && !anvil_mir_set_block_cold(mir, mir_block, block->cold))
-        return ANVIL_MIR_NO_BLOCK;
-    return mir_block;
+    return first ? anvil_mir_current_block(mir) : anvil_mir_add_block(mir, block->name);
 }
 
 typedef struct {
@@ -294,6 +291,11 @@ bool anvil_ir_lower_branch(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
            anvil_mir_add_branch(lower->mir, target);
 }
 
+uint32_t anvil_ir_successor_probability(const anvil_ir_lower_t *lower, const anvil_instr_t *terminator, size_t successor)
+{
+    return anvil_branch_profile_successor(lower->cfg, lower->profile, anvil_opt_cfg_index(lower->cfg, terminator->parent), successor);
+}
+
 bool anvil_ir_lower_cond_branch(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 {
     if (instr->num_operands != 1 || !instr->true_block || !instr->false_block)
@@ -304,7 +306,10 @@ bool anvil_ir_lower_cond_branch(anvil_ir_lower_t *lower, const anvil_instr_t *in
     anvil_mir_vreg_t condition = anvil_ir_lower_value(lower, instr->operands[0]);
     anvil_mir_block_t on_true = anvil_ir_edge_target(lower, instr->parent, instr->true_block);
     anvil_mir_block_t on_false = on_true != ANVIL_MIR_NO_BLOCK ? anvil_ir_edge_target(lower, instr->parent, instr->false_block) : ANVIL_MIR_NO_BLOCK;
-    return condition != ANVIL_MIR_NO_VREG && on_false != ANVIL_MIR_NO_BLOCK && anvil_mir_add_cond_branch(lower->mir, condition, on_true, on_false);
+    if (condition == ANVIL_MIR_NO_VREG || on_false == ANVIL_MIR_NO_BLOCK || !anvil_mir_add_cond_branch(lower->mir, condition, on_true, on_false))
+        return false;
+    anvil_mir_note_branch_probability(lower->mir, anvil_ir_successor_probability(lower, instr, 0));
+    return true;
 }
 
 typedef struct {
@@ -345,18 +350,22 @@ static int switch_tree(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anvi
             return -1;
     int64_t *values = malloc(count * sizeof(*values));
     size_t *targets = malloc(count * sizeof(*targets));
-    bool ok = values && targets;
+    uint32_t *probabilities = malloc(count * sizeof(*probabilities));
+    bool ok = values && targets && probabilities;
     for (size_t i = 0; ok && i < count; i++) {
         values[i] = instr->operands[i + 1]->data.i;
         targets[i] = (size_t)(uintptr_t)instr->switch_blocks[i];
+        probabilities[i] = anvil_ir_successor_probability(lower, instr, i + 1);
     }
     switch_user_t user = {lower, instr};
     anvil_switch_lowering_t lowering = {.mir = lower->mir, .user = &user, .selector = selector, .bits = info->size_bits, .is_signed = type->is_signed,
                                         .default_target = default_target, .new_block = switch_new_block, .case_target = switch_case_target,
-                                        .new_bool = switch_bool};
+                                        .new_bool = switch_bool, .case_probability = probabilities,
+                                        .default_probability = anvil_ir_successor_probability(lower, instr, 0)};
     ok = ok && anvil_mir_lower_switch_tree(&lowering, values, targets, count);
     free(values);
     free(targets);
+    free(probabilities);
     return ok ? 1 : 0;
 }
 
@@ -377,7 +386,11 @@ bool anvil_ir_lower_switch(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
     if (tree >= 0)
         return tree == 1;
     /* A chain: case i compares in its own block, falling to case i + 1; a
-     * word pair compares as a pair. */
+     * word pair compares as a pair.  What reaches case i is the default's
+     * share and the shares of cases i on. */
+    uint64_t reaching = 0;
+    for (size_t i = 0; i <= instr->num_switch_cases; i++)
+        reaching += anvil_ir_successor_probability(lower, instr, i);
     for (size_t i = 0; i < instr->num_switch_cases; i++) {
         anvil_mir_block_t on_match = anvil_ir_edge_target(lower, instr->parent, instr->switch_blocks[i]);
         anvil_mir_block_t next = i + 1 < instr->num_switch_cases ? anvil_ir_new_block(lower, instr->parent, "switch_case") : default_target;
@@ -393,6 +406,7 @@ bool anvil_ir_lower_switch(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
                                    : anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_CMP_EQ, match, uses, 2);
         if (!compared || !anvil_mir_add_cond_branch(lower->mir, match, on_match, next))
             return false;
+        anvil_mir_note_branch_probability(lower->mir, anvil_switch_chain_probability(&reaching, anvil_ir_successor_probability(lower, instr, i + 1)));
         if (i + 1 < instr->num_switch_cases && !anvil_mir_set_current_block(lower->mir, next))
             return false;
     }

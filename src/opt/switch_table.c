@@ -292,6 +292,20 @@ static anvil_pass_result_t rewrite(anvil_func_t *func, table_plan_t *plan)
     if (!branch || (lookup && !anvil_instr_add_operand(branch, in_range->result)) ||
         (ending == ANVIL_OP_RET && !anvil_instr_add_operand(branch, values[0])))
         return ANVIL_PASS_RUN_ERROR;
+    /* The range test goes the cases' way as often as the switch did. */
+    const uint32_t *weights = anvil_branch_weights(dispatch);
+    if (lookup && weights) {
+        uint64_t cases = 0, fallen = weights[0];
+        for (size_t c = 0; c < dispatch->num_switch_cases; c++)
+            cases += weights[1 + c];
+        while (cases > UINT32_MAX) {
+            cases >>= 1;
+            fallen >>= 1;
+        }
+        uint32_t pair[2] = {cases ? (uint32_t)cases : 1, fallen ? (uint32_t)fallen : 1};
+        if (!anvil_branch_set_weights(ctx, branch, pair, 2))
+            return ANVIL_PASS_RUN_ERROR;
+    }
 
     /* Commit, allocating nothing: the switch becomes a branch, the merge
      * block's PHIs take the chosen values from it, and the destinations

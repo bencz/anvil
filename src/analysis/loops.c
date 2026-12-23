@@ -243,31 +243,35 @@ static void place_region(layout_state_t *state, size_t loop)
     }
 }
 
-bool anvil_opt_cfg_loop_layout(const anvil_opt_cfg_t *cfg, size_t *order)
+bool anvil_opt_cfg_loop_layout(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const bool *cold, size_t *order)
 {
     if (!cfg || !order || !cfg->count)
         return false;
 
-    anvil_loop_analysis_t loops;
-    if (!anvil_loop_analysis_build(cfg, &loops))
+    anvil_loop_analysis_t built = {0};
+    if (!loops && !anvil_loop_analysis_build(cfg, &built))
         return false;
     anvil_ctx_t *ctx = cfg->blocks[cfg->entry]->parent->owner_ctx;
     layout_state_t state = {
         .cfg = cfg,
-        .loops = &loops,
+        .loops = loops ? loops : &built,
         .placed = anvil_ctx_calloc(ctx, cfg->count, sizeof(*state.placed)),
         .deferred = anvil_ctx_calloc(ctx, cfg->count, sizeof(*state.deferred)),
         .order = order,
     };
-    bool ok = state.placed && state.deferred;
+    bool *own_cold = cold ? NULL : anvil_ctx_calloc(ctx, cfg->count, sizeof(*own_cold));
+    bool ok = state.placed && state.deferred && (cold || own_cold);
     if (ok)
     {
+        if (own_cold)
+            anvil_branch_cold_blocks(cfg, own_cold);
+        if (!cold)
+            cold = own_cold;
         /* RPO visits a block's immediate dominator first. */
         for (size_t rank = 0; rank < cfg->reachable_count; rank++)
         {
             size_t block = cfg->rpo[rank], idom = cfg->idom[block];
-            state.deferred[block] = block != cfg->entry &&
-                                    (cfg->blocks[block]->cold || (idom != SIZE_MAX && idom != block && state.deferred[idom]));
+            state.deferred[block] = block != cfg->entry && (cold[block] || (idom != SIZE_MAX && idom != block && state.deferred[idom]));
         }
         place_region(&state, SIZE_MAX);
         /* Cold code outside loops, in reverse postorder (its dominators
@@ -282,17 +286,19 @@ bool anvil_opt_cfg_loop_layout(const anvil_opt_cfg_t *cfg, size_t *order)
         for (size_t rank = cfg->reachable_count; rank < cfg->count; rank++)
             order[state.count++] = cfg->rpo[rank];
     }
+    free(own_cold);
     free(state.placed);
     free(state.deferred);
-    anvil_loop_analysis_destroy(&loops);
+    if (!loops)
+        anvil_loop_analysis_destroy(&built);
     return ok;
 }
 
-bool anvil_opt_cfg_build_layout(anvil_opt_cfg_t *cfg)
+bool anvil_opt_cfg_build_layout(anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const bool *cold)
 {
     if (!cfg || !cfg->count)
         return false;
     free(cfg->layout);
     cfg->layout = anvil_ctx_calloc(cfg->blocks[cfg->entry]->parent->owner_ctx, cfg->count, sizeof(*cfg->layout));
-    return cfg->layout && anvil_opt_cfg_loop_layout(cfg, cfg->layout);
+    return cfg->layout && anvil_opt_cfg_loop_layout(cfg, loops, cold, cfg->layout);
 }

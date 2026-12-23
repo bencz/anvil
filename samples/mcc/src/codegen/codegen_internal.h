@@ -112,9 +112,6 @@ mcc_memory_routine_t codegen_memory_routine_of(mcc_codegen_t *cg, const mcc_symb
 /* The block memory operation `routine` runs as, ANVIL_OP_NOP for none. */
 anvil_op_t codegen_memory_operation(mcc_memory_routine_t routine);
 
-/* False when `callee` names a function that never returns (declared
- * _Noreturn, or a standard routine such as exit). */
-bool codegen_call_returns(mcc_codegen_t *cg, mcc_ast_node_t *callee);
 /* Whether `callee` returns twice (setjmp and its kin): its caller's frame
  * must stay while the caller's other calls run (no tail calls). */
 bool codegen_call_returns_twice(mcc_ast_node_t *callee);
@@ -175,6 +172,23 @@ anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr);
 
 /* Convert value to boolean (avoids redundant CMP_NE if already boolean) */
 anvil_value_t *codegen_to_bool(mcc_codegen_t *cg, anvil_value_t *val);
+
+/* What the declarations of `sym` say about `func` beyond its type: that it
+ * does not return, that it rarely runs. */
+void codegen_mark_function(mcc_codegen_t *cg, anvil_func_t *func, const mcc_symbol_t *sym);
+
+/* After the conditional branch on `cond` ending the current block: the
+ * hint __builtin_expect gives it (none when it says nothing). */
+void codegen_branch_hint(mcc_codegen_t *cg, mcc_ast_node_t *cond);
+/* The conditional branch ending the current block likely goes to its true
+ * successor (`outcome` > 0) or its false one (< 0); 0 says nothing. */
+void codegen_branch_expect(mcc_codegen_t *cg, int outcome);
+/* Whether `expr` is a __builtin_expect call with a constant expected
+ * value, and that value. */
+bool codegen_expected_value(mcc_ast_node_t *expr, int64_t *expected);
+/* The value of an integer constant expression of literals, casts,
+ * arithmetic and sizeof (codegen_init.c). */
+bool codegen_integer_constant(mcc_ast_node_t *e, int64_t *out);
 
 /* Convert a generated value to the exact ANVIL type implied by a C type. */
 anvil_value_t *codegen_convert_value(mcc_codegen_t *cg,

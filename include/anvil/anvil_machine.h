@@ -539,8 +539,15 @@ size_t anvil_mir_block_cycles(anvil_mir_func_t *func, anvil_mir_block_t block);
 bool anvil_mir_optimize_before_allocation(anvil_mir_func_t *func, anvil_mir_address_mode_fn legal, anvil_mir_expensive_constant_fn expensive,
                                           void *user);
 /* Renumbers blocks in the order of their first instructions (the lowering
- * order), which the printers then follow. */
+ * order), before allocation; anvil_mir_place_blocks orders them for the
+ * printers after it. */
 bool anvil_mir_order_blocks(anvil_mir_func_t *func);
+/* Places the blocks after allocation (which it keeps): a branch's likely
+ * successor (anvil_mir_set_branch_probability) after it, a loop's blocks
+ * together, the rarely run ones (cold, or at most 1 /
+ * ANVIL_FREQ_COLD_RATIO as frequent as the entry) at the end; the blocks
+ * before the frame block stay first.  False without memory. */
+bool anvil_mir_place_blocks(anvil_mir_func_t *func);
 /* Whether instruction `index` defines a value from nothing (a constant, a
  * symbol's or a frame slot's address): spill materialization recomputes
  * such values instead of reloading them. */
@@ -564,6 +571,12 @@ void anvil_mir_func_set_cpu_features(anvil_mir_func_t *func, anvil_cpu_features_
  * performance facts where its features say only what it can run.
  * Lowering sets it from the context; ANVIL_CPU_GENERIC by default. */
 void anvil_mir_func_set_cpu_model(anvil_mir_func_t *func, anvil_cpu_model_t model);
+/* Where printers align the headers of hot loops (anvil_mir_loop_header_blocks):
+ * to `bytes` (a power of two; 1, the default, aligns nothing), padding at
+ * most `max_skip` bytes (0: as many as it takes).  Lowering sets it from
+ * the context's CPU model. */
+void anvil_mir_func_set_loop_alignment(anvil_mir_func_t *func, unsigned bytes, unsigned max_skip);
+unsigned anvil_mir_func_loop_alignment(const anvil_mir_func_t *func, unsigned *max_skip);
 /* Where the shared allocation driver writes the function after allocation
  * (anvil_mir_dump_func); NULL by default.  Lowering sets it from the
  * context (anvil_ctx_set_mir_dump). */
@@ -619,9 +632,11 @@ bool anvil_mir_set_block_cold(anvil_mir_func_t *func, anvil_mir_block_t block, b
  * needing none and owning no frame bytes may omit its prologue and
  * epilogue. */
 bool anvil_mir_needs_frame_record(const anvil_mir_func_t *func);
-/* Marks in `headers` (one per block) the headers of the natural loops a
- * branch from a block that is not cold repeats, which printers align (a
- * loop's first instructions then start a fetch block). */
+/* Marks in `headers` (one per block) the first printed block, in block
+ * order, of each natural loop a branch from a block that is not cold
+ * repeats, which printers align: the loop's first instructions then start
+ * a fetch block, its header or, where placement put the latch above the
+ * header, the latch (anvil_mir_block_forwards says what is printed). */
 bool anvil_mir_loop_header_blocks(const anvil_mir_func_t *func, bool *headers);
 /* The natural loops of a function's block graph: a header and every block
  * that reaches a branch back to it from a block it dominates without
@@ -784,6 +799,16 @@ bool anvil_mir_add_cond_branch(anvil_mir_func_t *func,
                                anvil_mir_vreg_t cond,
                                anvil_mir_block_t true_block,
                                anvil_mir_block_t false_block);
+/* The probability that the BR_COND at `index` goes to its true block, a
+ * numerator over ANVIL_PROB_ONE (anvil_analysis.h), clamped to 1 to
+ * ANVIL_PROB_ONE - 1; 0 is not known: a BR_COND without one goes either way
+ * as often.  Copies of the branch keep it. */
+bool anvil_mir_set_branch_probability(anvil_mir_func_t *func, size_t index, uint32_t probability);
+/* The probability of the BR_COND at `index` going to its true target,
+ * ANVIL_PROB_ONE / 2 when none is known; 0 for any other instruction. */
+uint32_t anvil_mir_branch_probability(const anvil_mir_func_t *func, size_t index);
+/* The same for the instruction just added, the BR_COND a lowering emitted. */
+bool anvil_mir_note_branch_probability(anvil_mir_func_t *func, uint32_t probability);
 
 size_t anvil_mir_num_vregs(const anvil_mir_func_t *func);
 /* The widest vreg of `reg_class` in `func`, in bits (0 without one). */
@@ -873,6 +898,13 @@ bool anvil_mir_get_register_alias(const anvil_mir_func_t *func, anvil_mir_reg_cl
                                   int *other_reg);
 /* Whether two registers are one storage: the same register, or aliases. */
 bool anvil_mir_registers_overlap(const anvil_mir_func_t *func, anvil_mir_reg_class_t class_a, int a, anvil_mir_reg_class_t class_b, int b);
+/* After allocation: per block, where a branch to it arrives.  A block
+ * holding only copies within one register and a jump prints nothing, and
+ * a branch to it goes where the jump goes, past every such block, to a
+ * printed one; every other block is its own (the entry, the frame block and
+ * blocks of a cycle of jumps among them included).  Fills `forward`
+ * (num_blocks entries); false on allocation failure. */
+bool anvil_mir_block_forwards(const anvil_mir_func_t *func, anvil_mir_block_t *forward);
 size_t anvil_mir_num_spills(const anvil_mir_func_t *func);
 bool anvil_mir_get_spill_slot_info(const anvil_mir_func_t *func,
                                    int spill_slot,

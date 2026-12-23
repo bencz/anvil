@@ -41,6 +41,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .counter_branches = false,
         .small_loop_unroll = 1,
         .syntax = ANVIL_SYNTAX_GAS,
+        .loop_align = 16,
         .wide_scalar_align = 4, /* i386 SysV: four, preferring eight */
         /* WIN64 also selects the COFF platform of both x86 widths. */
         .cc_rules = {{UNIX_ABIS | ANVIL_ABI_BIT(ANVIL_ABI_WIN64), ANVIL_CC_CDECL, ANVIL_CC_BIT(ANVIL_CC_CDECL),
@@ -72,6 +73,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .small_loop_unroll = 1,
         .narrow_results_zero_extended = true,
         .syntax = ANVIL_SYNTAX_GAS,
+        .loop_align = 16,
         .wide_scalar_align = 8,
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_WIN64), ANVIL_CC_WIN64, ANVIL_CC_BIT(ANVIL_CC_CDECL) | ANVIL_CC_BIT(ANVIL_CC_WIN64), 0},
                      {UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
@@ -101,6 +103,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .counter_branches = true,
         .small_loop_unroll = 1,
         .syntax = ANVIL_SYNTAX_HLASM,
+        .loop_align = 1,
         .wide_scalar_align = 8,
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
@@ -129,6 +132,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .counter_branches = true,
         .small_loop_unroll = 1,
         .syntax = ANVIL_SYNTAX_HLASM,
+        .loop_align = 1,
         .wide_scalar_align = 8,
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
@@ -157,6 +161,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .counter_branches = true,
         .small_loop_unroll = 1,
         .syntax = ANVIL_SYNTAX_HLASM,
+        .loop_align = 1,
         .wide_scalar_align = 8,
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
@@ -185,6 +190,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .counter_branches = true,
         .small_loop_unroll = 1,
         .syntax = ANVIL_SYNTAX_HLASM,
+        .loop_align = 1,
         .wide_scalar_align = 8,
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
@@ -213,6 +219,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .counter_branches = true,
         .small_loop_unroll = 4,
         .syntax = ANVIL_SYNTAX_GAS,
+        .loop_align = 1,
         .wide_scalar_align = 8,
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
@@ -241,6 +248,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .counter_branches = true,
         .small_loop_unroll = 4,
         .syntax = ANVIL_SYNTAX_GAS,
+        .loop_align = 16,
         .wide_scalar_align = 8,
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
@@ -269,6 +277,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .counter_branches = true,
         .small_loop_unroll = 4,
         .syntax = ANVIL_SYNTAX_GAS,
+        .loop_align = 16,
         .wide_scalar_align = 8,
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
@@ -298,6 +307,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .small_loop_unroll = 1,
         .narrow_results_zero_extended = true,
         .syntax = ANVIL_SYNTAX_GAS,
+        .loop_align = 16,
         .wide_scalar_align = 8,
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     }

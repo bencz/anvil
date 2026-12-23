@@ -11,7 +11,7 @@ ANVIL IR lowering and a regression exist.
 | `c99` | Selected tested features including `long long`, `_Bool`, mixed/for declarations, VLAs, line comments and variadic macros |
 | `c11`, `c17` | `_Alignof`, `_Alignas` (members, objects of every storage duration), `_Static_assert` with a message, `_Generic`, anonymous struct/union members, `_Noreturn` (a call of such a function makes its path cold); `<stdalign.h>` and the `static_assert` macro of `<assert.h>` |
 | `c23` | `nullptr`, `typeof`, `typeof_unqual`, `bool`/`true`/`false`, `alignas`/`alignof`/`static_assert` as keywords, `static_assert` without a message, binary literals, digit separators, `#elifdef`, `#elifndef`, `__VA_OPT__` |
-| `gnu89`, `gnu99`, `gnu11` | `typeof`, statement expressions, case ranges, zero-length arrays (an ISO mode rejects `T[0]`) and line comments on top of the corresponding subset |
+| `gnu89`, `gnu99`, `gnu11` | `typeof`, statement expressions, case ranges, zero-length arrays (an ISO mode rejects `T[0]`), line comments and the `cold` and `noreturn` function attributes on top of the corresponding subset |
 
 Before C23, `bool`, `true`, `false`, `alignas`, `alignof`, `static_assert` and
 `thread_local` are ordinary identifiers, without a diagnostic: the standard
@@ -52,8 +52,8 @@ The following are rejected or diagnosed, rather than parsed and discarded:
   the struct's own layout is; a pointer parameter (`struct S *`) works;
 - C23 `[[attributes]]`, `constexpr`, inferred `auto`, `char8_t`/`u8` character
   literals, `#embed` and message-less `static_assert`;
-- `_Pragma`, `#include_next`, GNU attributes, labels-as-values and computed
-  `goto`.
+- `_Pragma`, `#include_next`, GNU attributes other than the function
+  attributes `cold` and `noreturn`, labels-as-values and computed `goto`.
 
 `#pragma once` and `#pragma pack` (`()`, `(n)`, `(push[, name][, n])` and
 `(pop[, name][, n])`, `n` 1, 2, 4, 8 or 16, the forms GCC and Microsoft's C

@@ -44,6 +44,10 @@ mcc_token_t *parse_advance(mcc_parser_t *p);
 bool parse_check(mcc_parser_t *p, mcc_token_type_t type);
 bool parse_match(mcc_parser_t *p, mcc_token_type_t type);
 mcc_token_t *parse_expect(mcc_parser_t *p, mcc_token_type_t type, const char *msg);
+/* GNU attributes, `__attribute__` next: ((cold)) and ((noreturn)) (also
+ * spelled with surrounding underscores) mark the function `specs`
+ * declares; MCC refuses any other. */
+void parse_gnu_attributes(mcc_parser_t *p, mcc_decl_specs_t *specs);
 void parse_synchronize(mcc_parser_t *p);
 void parse_skip_unconsumed(mcc_parser_t *p, const mcc_token_t *start);
 void parse_close_list(mcc_parser_t *p, int errors);

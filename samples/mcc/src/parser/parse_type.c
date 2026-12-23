@@ -175,6 +175,7 @@ bool parse_is_declaration_start(mcc_parser_t *p)
         case TOK__THREAD_LOCAL:
         case TOK__ALIGNAS:
         case TOK__STATIC_ASSERT:
+        case TOK_ATTRIBUTE:
             return true;
         
         /* C23: constexpr */
@@ -220,6 +221,13 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
 {
     mcc_location_t loc = p->peek->location;
     parse_advance(p); /* consume 'struct' or 'union' */
+    /* No GNU attribute applies to a record: each is refused as such. */
+    if (parse_check(p, TOK_ATTRIBUTE)) {
+        mcc_decl_specs_t record = {0};
+        parse_gnu_attributes(p, &record);
+        if (record.is_cold || record.is_noreturn)
+            mcc_error_at(p->ctx, loc, "'%s' applies only to functions", record.is_cold ? "cold" : "noreturn");
+    }
 
     /* Get tag name if present */
     const char *tag = NULL;
@@ -308,7 +316,7 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
             /* A member takes an alignment, no storage class or function
              * specifier. */
             size_t field_alignment = p->specs.alignment;
-            if (p->specs.storage != STORAGE_NONE || p->specs.is_thread_local || p->specs.is_inline || p->specs.is_noreturn)
+            if (p->specs.storage != STORAGE_NONE || p->specs.is_thread_local || p->specs.is_inline || p->specs.is_noreturn || p->specs.is_cold)
                 mcc_error_at(p->ctx, p->specs.location, "a member takes no storage class or function specifier");
             
             /* C11: Anonymous struct/union member */
@@ -605,6 +613,37 @@ mcc_type_t *parse_enum(mcc_parser_t *p)
  * Type Specifier Parsing
  * ============================================================ */
 
+void parse_gnu_attributes(mcc_parser_t *p, mcc_decl_specs_t *specs)
+{
+    while (parse_match(p, TOK_ATTRIBUTE)) {
+        if (!parse_expect(p, TOK_LPAREN, "(") || !parse_expect(p, TOK_LPAREN, "("))
+            return;
+        while (!parse_check(p, TOK_RPAREN) && !parse_check(p, TOK_EOF)) {
+            if (parse_check(p, TOK_IDENT)) {
+                const char *name = p->peek->text;
+                if (strcmp(name, "cold") == 0 || strcmp(name, "__cold__") == 0)
+                    specs->is_cold = true;
+                else if (strcmp(name, "noreturn") == 0 || strcmp(name, "__noreturn__") == 0)
+                    specs->is_noreturn = true;
+                else
+                    mcc_error_at(p->ctx, p->peek->location, "attribute '%s' is not implemented by MCC", name);
+                parse_advance(p);
+                if (parse_check(p, TOK_LPAREN)) {
+                    mcc_error_at(p->ctx, p->peek->location, "attribute '%s' takes no arguments", name);
+                    return;
+                }
+            } else if (!parse_check(p, TOK_COMMA)) {
+                mcc_error_at(p->ctx, p->peek->location, "expected an attribute name");
+                return;
+            }
+            if (!parse_match(p, TOK_COMMA))
+                break;
+        }
+        if (!parse_expect(p, TOK_RPAREN, ")") || !parse_expect(p, TOK_RPAREN, ")"))
+            return;
+    }
+}
+
 /* An alignment specifier, `_Alignas` or `alignas` already read: ( type-name
  * ) gives that type's alignment, ( constant-expression ) its value (0: no
  * effect, C11 6.7.5p6); the strictest of a declaration's specifiers wins. */
@@ -817,6 +856,9 @@ mcc_type_t *parse_declaration_specifiers(mcc_parser_t *p)
                 }
                 parse_advance(p);
                 specs.is_noreturn = true;
+                continue;
+            case TOK_ATTRIBUTE:
+                parse_gnu_attributes(p, &specs);
                 continue;
             case TOK__ATOMIC:
                 if (!parse_has_atomic(p)) {
@@ -1043,7 +1085,7 @@ static void reject_declaration_specifiers(mcc_parser_t *p, bool parameter)
 {
     const mcc_decl_specs_t *specs = &p->specs;
     bool storage = specs->storage != STORAGE_NONE && !(parameter && specs->storage == STORAGE_REGISTER);
-    if (storage || specs->is_thread_local || specs->is_inline || specs->is_noreturn)
+    if (storage || specs->is_thread_local || specs->is_inline || specs->is_noreturn || specs->is_cold)
         mcc_error_at(p->ctx, specs->location, parameter ? "a parameter takes no storage class but 'register' and no function specifier"
                                                         : "a type name takes no storage class or function specifier");
     if (specs->alignment)

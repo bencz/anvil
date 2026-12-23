@@ -2251,6 +2251,7 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
         anvil_opt_insert_before(entry, setup->items[item]);
     entry->operands[entry->num_operands++] = may_run;
     entry->op = ANVIL_OP_BR_COND;
+    anvil_branch_drop_weights(entry);
     entry->true_block = vector_header;
     entry->false_block = plan->header;
 

@@ -224,6 +224,13 @@ typedef struct anvil_instr {
     size_t num_switch_cases;
     size_t switch_capacity;
 
+    /* BR_COND and SWITCH: the successors' weights
+     * (anvil_block_set_branch_weights), in successor order; they count only
+     * while branch_weight_count is the terminator's successor count
+     * (anvil_branch_weights). */
+    uint32_t *branch_weights;
+    size_t branch_weight_count;
+
     /* CALL: per-argument attributes (anvil_param_attr_t) when an unnamed
      * argument carries one; NULL otherwise (see anvil_call_arg_attr). */
     uint8_t *call_arg_attrs;
@@ -450,6 +457,9 @@ struct anvil_func {
      * module owns them. */
     struct anvil_debug_variable *debug_variables;
     struct anvil_debug_variable *last_debug_variable;
+    /* anvil_func_set_cold, anvil_func_set_noreturn */
+    bool cold;
+    bool noreturn;
     struct anvil_cfg *cfg_cache;
 
     /* Open-addressing table of the names of every block created for this
@@ -607,6 +617,9 @@ struct anvil_backend {
 /* The backends' get_arch_info: the architecture's one descriptor (the
  * core table, anvil_arch_get_info). */
 const anvil_arch_info_t *anvil_backend_arch_info(anvil_backend_t *be);
+/* The alignment in bytes (1: none) the context's CPU model wants for hot
+ * loop headers, and the most padding it spends on one (0: any). */
+unsigned anvil_ctx_loop_alignment(const anvil_ctx_t *ctx, unsigned *max_skip);
 
 /* Whether CTPOP, CTLZ, CTTZ or BSWAP (`op`) on a `bits`-wide word (32 or
  * 64) is one instruction the target prices in the scalar shape. */
@@ -1008,8 +1021,26 @@ bool anvil_instr_insert(anvil_ctx_t *ctx, anvil_instr_t *instr);
 void anvil_instr_discard_new(anvil_ctx_t *ctx, anvil_instr_t *instr);
 /* Copies an instruction's non-operand attributes (predicate, convention,
  * memory and atomic info, aux type, call-site argument attributes, source
- * location). */
+ * location, branch weights). */
 bool anvil_instr_copy_attributes(anvil_instr_t *copy, const anvil_instr_t *original);
+/* The successors of a BR, BR_COND or SWITCH (0 for any other
+ * instruction): the true block or the default, then the false block or
+ * the cases in order. */
+size_t anvil_terminator_successor_count(const anvil_instr_t *terminator);
+/* The weights of `terminator`'s successors (anvil_block_set_branch_weights),
+ * anvil_terminator_successor_count of them, or NULL when it has none. */
+const uint32_t *anvil_branch_weights(const anvil_instr_t *terminator);
+/* Sets the weights (count successors; false without memory, which `ctx`
+ * records when given: the terminator keeps what it had). */
+bool anvil_branch_set_weights(anvil_ctx_t *ctx, anvil_instr_t *terminator, const uint32_t *weights, size_t count);
+/* Forgets them: a pass that changes what a terminator branches to, other
+ * than retargeting a successor in place, calls this. */
+void anvil_branch_drop_weights(anvil_instr_t *terminator);
+/* Whether `terminator` can carry weights (a conditional branch or a switch). */
+bool anvil_branch_weighable(const anvil_instr_t *terminator);
+/* Swaps a BR_COND's true and false successors with their weights (the
+ * caller inverts the condition). */
+void anvil_branch_swap_targets(anvil_instr_t *branch);
 /* No flag, or one on an integer ADD/SUB/MUL or TRUNC. */
 bool anvil_instr_no_wrap_valid(const anvil_instr_t *instr);
 /* Attribute of a call's argument `index`: the callee type's for declared

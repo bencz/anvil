@@ -996,6 +996,68 @@ After:
     ...
 ```
 
+## Branch Probabilities and Block Frequencies
+
+`src/analysis/branch_prob.c` (`include/anvil/anvil_analysis.h`) gives every
+conditional branch and switch the probability of each successor and every
+block how often it runs, for code generation: the IR lowering
+(`anvil_branch_profile_build`) hands each MachineIR conditional branch its
+probability (`anvil_mir_set_branch_probability`) and marks the blocks
+`anvil_branch_cold_blocks` names cold (`anvil_mir_set_block_cold`), and
+block placement and the allocator read them there.
+
+- **Probabilities** are numerators over `ANVIL_PROB_ONE` (2^31), integers
+  throughout so the result never depends on the host's floating point. A
+  terminator with branch weights (`anvil_block_set_branch_weights`) takes
+  them, each successor its share (at least 1: no edge is impossible).
+  Otherwise the first heuristic that applies decides, with Ball and Larus's
+  ratios ("Branch Prediction for Free", PLDI 1993):
+  1. a successor that is cold (`anvil_branch_cold_blocks`: marked cold,
+     calling a cold or noreturn function, or every successor of which is
+     cold; a least fixpoint) against one that is not: 1 to
+     `ANVIL_BRANCH_HINT_WEIGHT`;
+  2. staying in the innermost loop against leaving it (a back edge stays):
+     124 to 4;
+  3. the compare the branch tests: pointers rarely equal (a null test
+     included), an integer rarely equal to a constant or negative (an order
+     against 0 on either side), floating values rarely equal, 12 to 20, and
+     a NaN test (an unordered or ordered compare, or a value compared with
+     itself, equal unless a NaN) 1 to `ANVIL_BRANCH_HINT_WEIGHT`;
+  4. otherwise even (a switch's cases alike).
+
+  Per terminator successor (`profile.source`, aligned with
+  `cfg->source_targets`), with the cold blocks (`profile.cold`).
+- **Frequencies** (`anvil_graph_block_frequencies`, over `anvil_graph_t`, so
+  the IR CFG, through `anvil_branch_profile_frequencies` with switch cases
+  sharing a block adding up on its one CFG edge, and the MachineIR block
+  graph share it): each natural loop,
+  innermost first, propagates a mass of one from its header through its
+  blocks in reverse postorder (an inner loop's header standing for the whole
+  inner loop, which passes its exits on scaled by what enters it); the mass
+  returning along back edges gives the loop's scale 1 / (1 - returning), at
+  most `ANVIL_LOOP_SCALE_MAX` (4096) runs per entry. The function's region
+  then does the same from the entry, and the frequencies multiply down the
+  nest from `ANVIL_FREQ_ENTRY` (2^16) at the entry, saturating
+  (`anvil_frequency_scale`, which also weighs placement's edges); a reachable
+  block runs at least 1, an unreachable one 0. Masses are 2^24 fixed point.
+  A counted loop with the static ratios runs its header 32 times per entry.
+- **Cold**: a block at most 1 / `ANVIL_FREQ_COLD_RATIO` (16) as frequent as
+  the entry is rarely run for placement (doc/BACKENDS.md, "Block
+  placement").
+
+The IR layout the back ends lower in (`anvil_opt_cfg_loop_layout`, given
+the lowering's loop analysis and cold blocks) defers the blocks
+`anvil_branch_cold_blocks` names, and those they dominate, to the end of
+their loop or function. `tests/branch_layout_regression.c` checks the
+weights through the API and the passes (the simplify-cfg swap and merge,
+inlining a cold or noreturn callee, the switch table's range test, the IR
+dump), the heuristics, the frequencies of a loop and of a nest, allocation
+failure of the IR profile, the probabilities the lowering gives MachineIR
+branches (a switch tree, a switch chain, a word-pair compare) and placement
+on every target. MachineIR placement allocates with `malloc`, where the
+context's failure injection does not reach; it returns false and leaves the
+function as it was when memory runs out.
+
 ## API Reference
 
 ### Pass Manager
@@ -1306,6 +1368,7 @@ The pass manager is **not** thread-safe. Each thread should have its own context
 | `src/opt/const_fold.c` | Constant folding pass |
 | `src/opt/dce.c` | Dead code elimination pass |
 | `src/opt/simplify_cfg.c` | CFG simplification pass, including `switch` reachability/target rewrites |
+| `src/analysis/branch_prob.c` | Branch probabilities and block frequencies |
 | `src/opt/strength_reduce.c` | Strength reduction |
 | `src/opt/copy_prop.c` | Copy propagation |
 | `src/opt/store_load_prop.c` | Store-load propagation |

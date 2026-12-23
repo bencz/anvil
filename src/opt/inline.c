@@ -252,6 +252,12 @@ static bool inline_call(anvil_func_t *caller, anvil_func_t *callee, anvil_instr_
     /* Commit only after every block, operand array and return join exists. */
     anvil_block_t *original = call->parent;
     anvil_block_split_after(original, call, continuation);
+    /* A call of a cold or noreturn function made its path rare: the body
+     * and what follows it stay so. */
+    bool rare = original->cold || callee->cold || callee->noreturn;
+    continuation->cold = rare;
+    for (size_t block = 0; block < plan.cfg.count; block++)
+        plan.blocks[block]->cold = plan.cfg.blocks[block]->cold || rare;
     anvil_opt_erase_instr(call);
     branch->true_block = plan.blocks[plan.cfg.entry];
     branch->loc = call->loc;

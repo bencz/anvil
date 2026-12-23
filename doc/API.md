@@ -1229,6 +1229,23 @@ A function with tail calls disabled is not inlined into one that has them.
 - `func`: Function
 - `enabled`: Whether calls may reuse the frame
 
+### anvil_func_set_cold / anvil_func_set_noreturn
+
+```c
+void anvil_func_set_cold(anvil_func_t *func, bool cold);
+bool anvil_func_is_cold(const anvil_func_t *func);
+void anvil_func_set_noreturn(anvil_func_t *func, bool noreturn);
+bool anvil_func_is_noreturn(const anvil_func_t *func);
+```
+
+A cold function rarely runs (an error reporter, a slow fallback); a noreturn
+function never returns to its caller (it exits, traps or transfers control
+elsewhere), and its calls have `ANVIL_EFFECT_MAY_NOT_RETURN`. Both are off by
+default. A block calling either is cold for the branch probabilities
+([OPTIMIZATION.md](OPTIMIZATION.md#branch-probabilities-and-block-frequencies)),
+so the paths reaching it are unlikely and placed after the rest; the blocks
+of an inlined copy of a cold function are cold.
+
 ## Block API
 
 Basic blocks are sequences of instructions.
@@ -1279,6 +1296,41 @@ Gets the block name.
 - `block`: Block
 
 **Returns:** Block name string.
+
+### anvil_block_set_branch_weights / anvil_block_set_branch_hint
+
+```c
+anvil_error_t anvil_block_set_branch_weights(anvil_block_t *block, const uint32_t *weights, size_t count);
+size_t anvil_block_get_branch_weights(const anvil_block_t *block, uint32_t *weights, size_t capacity);
+anvil_error_t anvil_block_set_branch_hint(anvil_block_t *block, size_t successor, anvil_branch_hint_t hint);
+```
+
+How often the conditional branch or switch ending `block` goes to each
+successor, relative to one another (a profile's counts or any proportion).
+A conditional branch takes two weights, the true successor's then the false
+one's; a switch one per successor, the default's first, then each case's in
+the order the cases were added. `ANVIL_ERR_INVALID_ARG` when the block ends
+otherwise, the count differs or every weight is 0 (the old weights stay);
+`ANVIL_ERR_NOMEM` without memory. The weights stay with their successors
+through the passes that rewrite a branch in place: a pass that swaps a
+branch's targets swaps them, one that turns the branch into a jump drops
+them, a pass that builds a new terminator (loop unrolling, versioning,
+invariant motion) gives it none, and adding a switch case after them drops
+them. `anvil_block_get_branch_weights` copies up to
+`capacity` of them and returns how many there are (0: none).
+
+`anvil_block_set_branch_hint` says that `successor` (numbered as the
+weights) is likely (`ANVIL_BRANCH_LIKELY`) or unlikely
+(`ANVIL_BRANCH_UNLIKELY`): weights of `ANVIL_BRANCH_HINT_WEIGHT` (2000)
+against 1. Without weights, static heuristics give the probabilities
+([OPTIMIZATION.md](OPTIMIZATION.md#branch-probabilities-and-block-frequencies)).
+The IR dump prints them after the branch (`; weights 1, 2000`).
+
+**Example:**
+```c
+anvil_build_br_cond(ctx, failed, error_block, next_block);
+anvil_block_set_branch_hint(anvil_get_insert_block(ctx), 0, ANVIL_BRANCH_UNLIKELY);
+```
 
 ### anvil_block_has_terminator
 
@@ -2728,10 +2780,12 @@ void anvil_ctx_set_mir_dump(anvil_ctx_t *ctx, FILE *out);
 After register allocation, writes each function's MachineIR to `out` during
 code generation: its blocks and instructions, each value followed by where
 the allocator put it (`%7:r3` a register by the target's number, `%7:s1` a
-spill slot). During code generation a line `; scheduled after allocation`
-precedes the function's `mir` line when the scheduling after allocation
-(doc/BACKENDS.md, "Scheduling after allocation") gave it a new order.
-`NULL` turns it off. The same text, without that line, comes from
+spill slot); a conditional branch with a known probability ends with it
+(`probability 0.9995`, of its first target). During code generation a line
+`; scheduled after allocation` precedes the function's `mir` line when the
+scheduling after allocation (doc/BACKENDS.md, "Scheduling after
+allocation") gave it a new order. `NULL` turns it off. The same text,
+without that line, comes from
 `anvil_mir_dump_func(FILE *, const anvil_mir_func_t *)` (`anvil_machine.h`)
 for a function built through the MachineIR API. `bench/ir`'s generator
 prints it with `--mir`.

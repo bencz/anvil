@@ -49,18 +49,6 @@ void anvil_opt_cfg_destroy(anvil_opt_cfg_t *cfg)
     memset(cfg, 0, sizeof(*cfg));
 }
 
-static size_t successor_count(const anvil_instr_t *terminator)
-{
-    if (terminator->op == ANVIL_OP_BR)
-        return 1;
-    if (terminator->op == ANVIL_OP_BR_COND)
-        return 2;
-    if (terminator->op == ANVIL_OP_SWITCH)
-        return 1 + terminator->num_switch_cases;
-
-    return 0;
-}
-
 static anvil_block_t *successor_at(const anvil_instr_t *terminator, size_t index)
 {
     if (!index)
@@ -94,7 +82,7 @@ static bool cache_matches(const anvil_func_t *func, const anvil_opt_cfg_t *cfg)
         if (index >= cfg->count || block != cfg->blocks[index] || !block->last || block->last->num_switch_cases == SIZE_MAX)
             return false;
 
-        size_t count = successor_count(block->last);
+        size_t count = anvil_terminator_successor_count(block->last);
         size_t first = cfg->source_offsets[index];
         if (count != cfg->source_offsets[index + 1] - first)
             return false;
@@ -275,7 +263,7 @@ bool anvil_opt_cfg_build(anvil_func_t *func, anvil_opt_cfg_t *cfg)
         if (!block->last || cfg->count == SIZE_MAX || block->last->num_switch_cases == SIZE_MAX)
             goto invalid;
 
-        size_t count = successor_count(block->last);
+        size_t count = anvil_terminator_successor_count(block->last);
         if (count > SIZE_MAX - edges)
             goto overflow;
 
@@ -335,7 +323,7 @@ bool anvil_opt_cfg_build(anvil_func_t *func, anvil_opt_cfg_t *cfg)
         const anvil_instr_t *terminator = cfg->blocks[block]->last;
         size_t end = cfg->successor_offsets[block];
         size_t source = cfg->source_offsets[block];
-        for (size_t edge = 0; edge < successor_count(terminator); edge++)
+        for (size_t edge = 0; edge < anvil_terminator_successor_count(terminator); edge++)
         {
             size_t target = anvil_opt_cfg_index(cfg, successor_at(terminator, edge));
             if (target == SIZE_MAX)

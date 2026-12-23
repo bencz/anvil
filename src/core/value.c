@@ -124,6 +124,7 @@ void anvil_ir_free_all(anvil_ctx_t *ctx)
         free(instr->operands);
         free(instr->phi_blocks);
         free(instr->switch_blocks);
+        free(instr->branch_weights);
         free(instr->call_arg_attrs);
         free(instr);
         instr = next;
@@ -175,6 +176,7 @@ void anvil_instr_discard_new(anvil_ctx_t *ctx, anvil_instr_t *instr)
     free(instr->operands);
     free(instr->phi_blocks);
     free(instr->switch_blocks);
+    free(instr->branch_weights);
     free(instr->call_arg_attrs);
     free(instr);
 }
@@ -1498,8 +1500,68 @@ bool anvil_instr_no_wrap_valid(const anvil_instr_t *instr)
     return !instr->no_wrap || no_wrap_operation(instr);
 }
 
+size_t anvil_terminator_successor_count(const anvil_instr_t *terminator)
+{
+    if (!terminator)
+        return 0;
+    if (terminator->op == ANVIL_OP_BR)
+        return 1;
+    if (terminator->op == ANVIL_OP_BR_COND)
+        return 2;
+    if (terminator->op == ANVIL_OP_SWITCH)
+        return 1 + terminator->num_switch_cases;
+    return 0;
+}
+
+bool anvil_branch_weighable(const anvil_instr_t *terminator)
+{
+    return terminator && (terminator->op == ANVIL_OP_BR_COND || terminator->op == ANVIL_OP_SWITCH);
+}
+
+const uint32_t *anvil_branch_weights(const anvil_instr_t *terminator)
+{
+    if (!anvil_branch_weighable(terminator) || !terminator->branch_weights ||
+        terminator->branch_weight_count != anvil_terminator_successor_count(terminator))
+        return NULL;
+    return terminator->branch_weights;
+}
+
+bool anvil_branch_set_weights(anvil_ctx_t *ctx, anvil_instr_t *terminator, const uint32_t *weights, size_t count)
+{
+    uint32_t *copy = count ? anvil_ctx_calloc(ctx, count, sizeof(*copy)) : NULL;
+    if (!copy)
+        return false;
+    memcpy(copy, weights, count * sizeof(*copy));
+    free(terminator->branch_weights);
+    terminator->branch_weights = copy;
+    terminator->branch_weight_count = count;
+    return true;
+}
+
+void anvil_branch_drop_weights(anvil_instr_t *terminator)
+{
+    free(terminator->branch_weights);
+    terminator->branch_weights = NULL;
+    terminator->branch_weight_count = 0;
+}
+
+void anvil_branch_swap_targets(anvil_instr_t *branch)
+{
+    anvil_block_t *block = branch->true_block;
+    branch->true_block = branch->false_block;
+    branch->false_block = block;
+    if (anvil_branch_weights(branch)) {
+        uint32_t weight = branch->branch_weights[0];
+        branch->branch_weights[0] = branch->branch_weights[1];
+        branch->branch_weights[1] = weight;
+    }
+}
+
 bool anvil_instr_copy_attributes(anvil_instr_t *copy, const anvil_instr_t *original)
 {
+    const uint32_t *weights = anvil_branch_weights(original);
+    if (weights && !anvil_branch_set_weights(NULL, copy, weights, original->branch_weight_count))
+        return false;
     copy->fcmp_pred = original->fcmp_pred;
     copy->call_cc = original->call_cc;
     copy->memory_access = original->memory_access;

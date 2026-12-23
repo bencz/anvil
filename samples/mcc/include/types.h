@@ -375,6 +375,9 @@ mcc_type_t *mcc_type_decay(mcc_type_context_t *tctx, mcc_type_t *type);
 const char *mcc_type_kind_name(mcc_type_kind_t kind);
 char *mcc_type_to_string(mcc_type_t *type);
 size_t mcc_type_sizeof(mcc_type_t *type);
+/* `value` converted to the integer type `type` as C converts it (wrapped
+ * to its width, sign- or zero-extended back to 64 bits; _Bool: 0 or 1). */
+int64_t mcc_type_wrap_value(mcc_type_t *type, int64_t value);
 size_t mcc_type_alignof(mcc_type_t *type);
 /* The alignment an object of `type` asked to `align` (its _Alignas, 0 for
  * none) takes: the larger of the two. */

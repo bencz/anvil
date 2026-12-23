@@ -339,13 +339,13 @@ static void init_gnu_features(mcc_c_features_t *f)
 {
     /* Advertise only extensions with parser, semantic analysis and lowering.
      * In particular, labels-as-values/computed-goto require an indirect-branch
-     * IR primitive, and GNU attributes require layout/call metadata that MCC
-     * does not yet have.  Treating either as supported and discarding tokens
-     * was a false capability. */
+     * IR primitive.  Of the GNU attributes, the function ones cold and
+     * noreturn are implemented; the parser refuses the others (layout
+     * attributes such as packed need record metadata MCC does not have). */
     static const mcc_feature_id_t gnu_features[] = {
         MCC_FEAT_GNU_EXT, MCC_FEAT_GNU_TYPEOF, MCC_FEAT_GNU_STMT_EXPR,
         MCC_FEAT_GNU_CASE_RANGE, MCC_FEAT_GNU_ZERO_ARRAY,
-        MCC_FEAT_LINE_COMMENT
+        MCC_FEAT_LINE_COMMENT, MCC_FEAT_GNU_ATTR
     };
     set_features(f, gnu_features, sizeof(gnu_features)/sizeof(gnu_features[0]));
 }

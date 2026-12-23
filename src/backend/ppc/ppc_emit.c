@@ -3998,15 +3998,11 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     emit.wrapped = emit.has_frame && anvil_mir_isel_frameless_prefix(mir, &emit.isel, anvil_mir_frame_block(mir));
     ppc_emit_prologue(&emit);
 
-    /* Loop headers start aligned (padding outside the loop is cheap). */
-    bool *loop_headers = calloc(anvil_mir_num_blocks(mir) ? anvil_mir_num_blocks(mir) : 1, sizeof(*loop_headers));
-    if (!loop_headers || !anvil_mir_loop_header_blocks(mir, loop_headers))
-        emit.failed = true;
     for (size_t b = 0; b < anvil_mir_num_blocks(mir) && !emit.code.failed; b++) {
         if (emit.layout.skip[b])
             continue;  /* prints only a jump: branches go where it leads */
-        if (loop_headers && loop_headers[b])
-            anvil_strbuf_append(&emit.code, "\t.p2align 4\n");
+        /* A loop's first block starts aligned (the padding runs on entry). */
+        anvil_mir_layout_print_alignment(&emit.code, &emit.layout, mir, (anvil_mir_block_t)b);
         if (!ppc_emit_label(&emit, (anvil_mir_block_t)b)) {
             emit.failed = true;
             break;
@@ -4038,7 +4034,6 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
         if (emit.failed || emit.code.failed)
             break;
     }
-    free(loop_headers);
     if (!emit.failed && !anvil_branch_reach_apply(&emit.reach, &emit.code, PPC_INSTRUCTION_BYTES))
         emit.failed = true;
     anvil_branch_reach_destroy(&emit.reach);

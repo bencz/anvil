@@ -905,15 +905,11 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
 
     size_t num_blocks = anvil_mir_num_blocks(mir);
     size_t num_instrs = anvil_mir_num_instrs(mir);
-    /* Loop headers start aligned (padding outside the loop is cheap). */
-    bool *loop_headers = calloc(num_blocks ? num_blocks : 1, sizeof(*loop_headers));
-    if (!loop_headers || !anvil_mir_loop_header_blocks(mir, loop_headers))
-        emit.base.failed = true;
     for (size_t b = 0; b < num_blocks && !emit.base.failed && !emit.base.code.failed; b++) {
         if (emit.base.layout.skip[b])
             continue;  /* prints only a jump: branches go where it leads */
-        if (loop_headers[b])
-            anvil_strbuf_append(&emit.base.code, "\t.p2align 4\n");
+        /* A loop's first block starts aligned (the padding runs on entry). */
+        anvil_mir_layout_print_alignment(&emit.base.code, &emit.base.layout, mir, (anvil_mir_block_t)b);
         if (!x86_gas_emit_label(&emit.base.code, emit.plat->format->local_label_prefix, mir, (anvil_mir_block_t)b)) {
             emit.base.failed = true;
             break;
@@ -955,7 +951,6 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
         x86_emit_rodata(&emit);
     }
 
-    free(loop_headers);
     anvil_gnu_literal_pool_destroy(&emit.base.literals);
     anvil_mir_isel_facts_destroy(&emit.base.isel);
     anvil_mir_layout_destroy(&emit.base.layout);

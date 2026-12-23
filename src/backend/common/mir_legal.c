@@ -371,6 +371,6 @@ bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *tar
            anvil_mir_sink_tested_operations(mir, target->tests_result, NULL) && mir_schedule(mir, target) &&
            (!target->annotate_printer || target->annotate_printer(mir, user)) && anvil_mir_materialize_frame_addresses(mir) &&
            target->verify(mir, user) && target->mark_registerless(mir, user) && anvil_mir_hoist_materialized_constants(mir) && anvil_mir_merge_block_constants(mir) &&
-           anvil_regalloc_allocate(mir, target->configs, target->num_configs, target->scratch_configs, target->num_scratch_configs) && target->verify(mir, user) &&
-           mir_schedule_allocated(mir, target, &rescheduled) && mir_dump_allocated(mir, rescheduled);
+           anvil_regalloc_allocate(mir, target->configs, target->num_configs, target->scratch_configs, target->num_scratch_configs) &&
+           anvil_mir_place_blocks(mir) && target->verify(mir, user) && mir_schedule_allocated(mir, target, &rescheduled) && mir_dump_allocated(mir, rescheduled);
 }

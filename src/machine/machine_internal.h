@@ -58,6 +58,8 @@ typedef struct anvil_mir_instr {
      * lies within `memory_bytes` at `memory_location`; NULL: unknown. */
     const void *memory_location;
     size_t memory_bytes;
+    /* BR_COND: anvil_mir_set_branch_probability (0: not known, even). */
+    uint32_t true_probability;
 } anvil_mir_instr_t;
 
 typedef struct anvil_mir_block {
@@ -81,6 +83,8 @@ struct anvil_mir_func {
     const anvil_func_t *debug_source;   /* anvil_mir_func_set_debug_source */
     const anvil_sched_model_t *sched_model;  /* anvil_mir_func_set_sched_model */
     anvil_mir_disjoint_fn memory_disjoint;   /* anvil_mir_func_set_memory_disjoint */
+    unsigned loop_align;                /* anvil_mir_func_set_loop_alignment */
+    unsigned loop_align_max_skip;
 
     anvil_mir_block_data_t *blocks;
     size_t num_blocks;
@@ -257,6 +261,10 @@ static inline bool anvil_mir_call_loses_upper_bits(const anvil_mir_func_t *func,
 bool anvil_mir_prepare_assignments(anvil_mir_func_t *func);
 /* Operations a two-address form computes into their first operand. */
 bool anvil_mir_op_overwrites_first(anvil_mir_opcode_t op);
+/* How likely the branch at `index` goes to its true (side 0) or false
+ * (side 1) target: a BR_COND's probability, an unconditional branch's
+ * target always. */
+uint32_t anvil_mir_successor_probability(const anvil_mir_func_t *func, size_t index, size_t side);
 int anvil_mir_allocate_spill_slot(anvil_mir_func_t *func,
                                   anvil_mir_reg_class_t reg_class,
                                   uint16_t size_bits);
@@ -316,6 +324,10 @@ void anvil_mir_loops_destroy(anvil_mir_natural_loops_t *loops);
 
 /* The innermost hot loop containing `block` (SIZE_MAX: none). */
 size_t anvil_mir_hot_loop_of(const anvil_mir_natural_loops_t *loops, size_t block);
+/* Each block's frequency (anvil_graph_block_frequencies over the block
+ * graph of `loops`: a BR goes to its block always, a BR_COND by its
+ * probability).  NULL without memory. */
+uint64_t *anvil_mir_block_frequencies(const anvil_mir_func_t *func, const anvil_mir_natural_loops_t *loops);
 
 bool anvil_mir_compute_liveness(const anvil_mir_func_t *func, anvil_mir_liveness_t *result);
 /* Spill weights' numerators: each vreg's definitions and uses, each counted

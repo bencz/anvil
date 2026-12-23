@@ -4193,15 +4193,11 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
 
     size_t num_blocks = anvil_mir_num_blocks(mir);
     size_t num_instrs = anvil_mir_num_instrs(mir);
-    /* Loop headers start aligned (padding outside the loop is cheap). */
-    bool *loop_headers = calloc(anvil_mir_num_blocks(mir) ? anvil_mir_num_blocks(mir) : 1, sizeof(*loop_headers));
-    if (!loop_headers || !anvil_mir_loop_header_blocks(mir, loop_headers))
-        emit.failed = true;
     for (size_t b = 0; b < num_blocks && !emit.failed && !emit.code.failed; b++) {
         if (emit.layout.skip[b])
             continue;  /* prints only a jump: branches go where it leads */
-        if (loop_headers && loop_headers[b])
-            anvil_strbuf_append(&emit.code, "\t.p2align 4\n");
+        /* A loop's first block starts aligned (the padding runs on entry). */
+        anvil_mir_layout_print_alignment(&emit.code, &emit.layout, mir, (anvil_mir_block_t)b);
         if (!mir_emit_label(&emit, (anvil_mir_block_t)b)) {
             emit.failed = true;
             break;
@@ -4227,7 +4223,6 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
             anvil_dwarf_lines_instr_done(&emit.lines, &emit.code);
         }
     }
-    free(loop_headers);
     if (!emit.failed && !anvil_branch_reach_apply(&emit.reach, &emit.code, ARM64_INSTRUCTION_BYTES))
         emit.failed = true;
     anvil_branch_reach_destroy(&emit.reach);
