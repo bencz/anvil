@@ -613,7 +613,7 @@ bool x86_gas_fold_load(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_
     /* The reader, a few instructions on in the block: nothing between may
      * write memory or the address's registers. */
     anvil_mir_instr_info_t next;
-    size_t reader = anvil_mir_isel_fold_reader(gas->mir, &gas->isel, index, 8, true);
+    size_t reader = anvil_mir_isel_fold_reader(gas->mir, &gas->isel, index, ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW, true);
     if (reader == SIZE_MAX || reader == gas->scaled_add || !anvil_mir_get_instr_info(gas->mir, reader, &next))
         return false;
     /* An integer compare of the load's width with a register, either side

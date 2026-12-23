@@ -277,8 +277,7 @@ static bool arm64_shift_subtract_multiplies(anvil_backend_t *be)
 static unsigned arm64_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type)
 {
     (void)be;
-    unsigned quotient = anvil_type_bit_width(type) > 32 ? 20 : 12;
-    return operation == ANVIL_OP_SMOD || operation == ANVIL_OP_UMOD ? quotient + 3 : quotient;
+    return anvil_division_cost_multiplying_back(operation, anvil_type_bit_width(type) > 32 ? 20 : 12);
 }
 
 /* anvil_backend_ops_t.compare_immediate: cmp and cmn take an unsigned

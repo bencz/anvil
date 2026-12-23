@@ -1098,10 +1098,6 @@ size_t anvil_mir_isel_extending_reader(const anvil_mir_func_t *mir, const anvil_
     return wide && wide->reg_class == ANVIL_MIR_REG_GPR && wide->size_bits > narrow->size_bits ? reader : SIZE_MAX;
 }
 
-/* The instructions after a load anvil_mir_isel_load_operand looks through
- * for the operation reading it. */
-enum { LOAD_OPERAND_WINDOW = 8 };
-
 /* A load, or an incoming stack argument read from its slot. */
 static bool reads_from_storage(anvil_mir_opcode_t op)
 {
@@ -1117,7 +1113,7 @@ size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_
     const anvil_mir_vreg_info_t *loaded = anvil_mir_get_vreg_info(mir, load.def);
     if (!loaded || (loaded->reg_class != ANVIL_MIR_REG_GPR && loaded->reg_class != ANVIL_MIR_REG_FPR))
         return SIZE_MAX;
-    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, LOAD_OPERAND_WINDOW, true);
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW, true);
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, reader, &next) || next.num_uses != 2 || next.def == ANVIL_MIR_NO_VREG)
         return SIZE_MAX;
     bool fpr = loaded->reg_class == ANVIL_MIR_REG_FPR;
@@ -1156,7 +1152,7 @@ bool anvil_mir_isel_reads_folded_load(const anvil_mir_func_t *mir, const anvil_m
         anvil_mir_vreg_t operand = anvil_mir_get_instr_use(mir, index, u), other;
         if (!reads_from_storage(anvil_mir_isel_def_op(facts, operand)))
             continue;
-        for (size_t back = 1; back <= LOAD_OPERAND_WINDOW && back <= index; back++) {
+        for (size_t back = 1; back <= ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW && back <= index; back++) {
             if (!anvil_mir_get_instr_info(mir, index - back, &def) || def.def != operand)
                 continue;
             if (anvil_mir_isel_load_operand(mir, facts, index - back, &other) == index)
@@ -1204,15 +1200,11 @@ bool anvil_mir_isel_storage_compare(unsigned bits, anvil_mir_opcode_t extension,
     return true;
 }
 
-/* The instructions after a load the storage compare reader looks through,
- * to the extension and from it to the compare. */
-enum { STORAGE_COMPARE_WINDOW = 8 };
-
 size_t anvil_mir_isel_storage_compare_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index,
                                              size_t *extension, anvil_mir_vreg_t *other)
 {
     anvil_mir_instr_info_t load, next;
-    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, STORAGE_COMPARE_WINDOW, true), compare = reader;
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW, true), compare = reader;
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, index, &load) || !reads_from_storage(load.op) ||
         load.memory_access.is_volatile || load.byte_reversed || !anvil_mir_get_instr_info(mir, reader, &next))
         return SIZE_MAX;
@@ -1221,7 +1213,7 @@ size_t anvil_mir_isel_storage_compare_reader(const anvil_mir_func_t *mir, const 
     *extension = SIZE_MAX;
     if (next.op == ANVIL_MIR_OP_SEXT || next.op == ANVIL_MIR_OP_ZEXT) {
         compared = anvil_mir_get_vreg_info(mir, next.def);
-        compare = compared && loaded && compared->size_bits > loaded->size_bits ? anvil_mir_isel_fold_reader(mir, facts, reader, STORAGE_COMPARE_WINDOW, true) : SIZE_MAX;
+        compare = compared && loaded && compared->size_bits > loaded->size_bits ? anvil_mir_isel_fold_reader(mir, facts, reader, ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW, true) : SIZE_MAX;
         if (compare == SIZE_MAX)
             return SIZE_MAX;
         for (size_t use = 0; use < load.num_uses; use++) {

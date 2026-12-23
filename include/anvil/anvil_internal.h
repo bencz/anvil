@@ -1095,6 +1095,13 @@ bool anvil_ctx_shift_subtract_multiplies(anvil_ctx_t *ctx);
  * wider than the registers (anvil_arch_info_t.word_size) costs
  * ANVIL_RUNTIME_DIVISION_COST (0: not known). */
 unsigned anvil_ctx_division_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type);
+/* What a remainder adds to its quotient on a target whose division yields
+ * the quotient alone: the quotient multiplied back and subtracted from the
+ * dividend (a multiply-subtract, or a multiply and a subtract). */
+#define ANVIL_MULTIPLY_BACK_COST 3u
+/* The division_cost of `operation` (SDIV, UDIV, SMOD, UMOD) on such a
+ * target, its quotient costing `quotient`. */
+unsigned anvil_division_cost_multiplying_back(anvil_op_t operation, unsigned quotient);
 /* anvil_backend_ops_t.select_spreads_constant_adds for the context's CPU. */
 bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx);
 /* anvil_backend_ops_t.compare_immediate for the context's CPU. */

@@ -1829,7 +1829,7 @@ static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
         return false;
     bool load_is_lhs = false;
     anvil_mir_isel_carry_t step;
-    size_t reader = gpr && !instr.memory_access.is_volatile ? anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, 8, true) : SIZE_MAX;
+    size_t reader = gpr && !instr.memory_access.is_volatile ? anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW, true) : SIZE_MAX;
     if (reader == SIZE_MAX || !anvil_mir_isel_compare_reads(emit->mir, reader, instr.def, info->size_bits, &load_is_lhs, &other) ||
         anvil_mir_isel_carry_step(emit->mir, &emit->isel, reader, false, &step) || anvil_mir_isel_carry_step(emit->mir, &emit->isel, reader, true, &step))
         reader = anvil_mir_isel_load_operand(emit->mir, &emit->isel, index, &other);

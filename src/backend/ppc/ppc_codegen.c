@@ -263,8 +263,7 @@ bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be)
 unsigned anvil_ppc_backend_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type)
 {
     (void)be;
-    unsigned quotient = anvil_type_bit_width(type) > 32 ? 36 : 20;
-    return operation == ANVIL_OP_SMOD || operation == ANVIL_OP_UMOD ? quotient + 3 : quotient;
+    return anvil_division_cost_multiplying_back(operation, anvil_type_bit_width(type) > 32 ? 36 : 20);
 }
 
 /* An operand wider than the registers compares in two word compares. */

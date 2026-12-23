@@ -792,6 +792,11 @@ unsigned anvil_ctx_division_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_t
     return ctx->backend->ops->division_cost(ctx->backend, operation, type);
 }
 
+unsigned anvil_division_cost_multiplying_back(anvil_op_t operation, unsigned quotient)
+{
+    return operation == ANVIL_OP_SMOD || operation == ANVIL_OP_UMOD ? quotient + ANVIL_MULTIPLY_BACK_COST : quotient;
+}
+
 bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx)
 {
     return ctx && ctx->backend && ctx->backend->ops->select_spreads_constant_adds &&

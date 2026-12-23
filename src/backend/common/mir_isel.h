@@ -263,6 +263,12 @@ size_t anvil_mir_isel_saved_registers(const anvil_mir_func_t *mir, const anvil_m
  * in the same block with no call between; SIZE_MAX when there is none. */
 size_t anvil_mir_isel_only_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window);
 
+/* The instructions after a load (or an incoming stack argument) that the
+ * folds of it into its reader look through: anvil_mir_isel_load_operand,
+ * anvil_mir_isel_storage_compare_reader and the printers' compares of a
+ * value in memory. */
+enum { ANVIL_MIR_ISEL_LOAD_FOLD_WINDOW = 8 };
+
 /* The two-address operation that may read the load (or the incoming stack
  * argument) at `index` from memory (an RX-style operand): its only reader
  * shortly after with no memory or address register written between
@@ -281,8 +287,8 @@ size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_
  * memory by anvil_mir_isel_load_operand: the operand's load or incoming
  * stack argument, within the fold's window before it, names it as the
  * operation it may fold into (a printer can still decline).  A printer then
- * cannot count on the operation's register form (a flag-keeping lea, for
- * one). */
+ * cannot count on the operation's register form, nor on what that form
+ * leaves unchanged (the flags). */
 bool anvil_mir_isel_reads_folded_load(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index);
 
 /* Whether instruction `reader` compares the general-register value `load`
