@@ -151,8 +151,6 @@ bool anvil_mir_isel_feeds_next_branch(const anvil_mir_isel_facts_t *facts, size_
  * move on the flags). */
 bool anvil_mir_isel_feeds_next_select(const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info);
 
-bool anvil_mir_isel_is_compare(anvil_mir_opcode_t op);
-
 /* For a target whose instructions set the condition flags only in their
  * explicit forms (compares, tests, flag-setting variants of arithmetic):
  * whether `info` prints in a form that leaves them.  Moves, constants,

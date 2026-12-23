@@ -375,11 +375,14 @@ bool x86_gas_known_imm(const x86_gas_t *gas, anvil_mir_vreg_t vreg, int64_t *out
     return x86_gas_facts_imm(gas->mir, &gas->isel, gas->wraps_imm32, vreg, out);
 }
 
-/* Whether the condition of the SELECT at `index` (`info`) is one condition
- * code either way round: a register tested against zero, or an integer
- * compare's, not a floating-point one's.  An arm that is a constant then
- * needs no register (x86_gas_emit_select, anvil_mir_select_plan). */
-static bool select_reads_one_code(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+/* Whether the SELECT at `index` (`info`) can take arm `use` as a constant
+ * moved into its destination: the select plan then needs no conditional
+ * move of that arm (anvil_mir_select_plan).  A register tested against
+ * zero and an integer compare of general registers are one code either
+ * way round; an FP compare's condition is the one its printer leaves,
+ * operands exchanged where that takes fewer codes (x86_gas_emit_cmp), and
+ * oeq and une then need two codes the constant's way round. */
+static bool select_takes_constant(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, size_t use)
 {
     anvil_mir_vreg_t cond = anvil_mir_get_instr_use(mir, index, 0);
     anvil_mir_instr_info_t at;
@@ -388,10 +391,20 @@ static bool select_reads_one_code(const anvil_mir_func_t *mir, size_t index, con
             return true;
         if (at.def != cond)
             continue;
-        if (!anvil_mir_isel_is_compare(at.op))
+        if (!anvil_mir_op_is_any_compare(at.op))
             return true;
         const anvil_mir_vreg_info_t *lhs = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, i, 0));
-        return at.op != ANVIL_MIR_OP_FCMP && lhs && lhs->reg_class == ANVIL_MIR_REG_GPR;
+        if (!lhs || (lhs->reg_class != ANVIL_MIR_REG_GPR && lhs->reg_class != ANVIL_MIR_REG_FPR))
+            return false;
+        if (lhs->reg_class == ANVIL_MIR_REG_GPR)
+            return at.op != ANVIL_MIR_OP_FCMP;
+        anvil_mir_cond_t read;
+        anvil_mir_select_plan_t plan;
+        if (!anvil_mir_cond_of_instr(mir, i, &at, &read))
+            return false;
+        if (anvil_mir_cond_prefers_swap(&conditions, read))
+            read = anvil_mir_cond_swapped(read);
+        return anvil_mir_select_plan(&conditions, read, 0, (unsigned)use, &plan);
     }
     return true;
 }
@@ -417,7 +430,7 @@ bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_
     /* One constant arm of a select: mov $imm into the destination. */
     if (info->op == ANVIL_MIR_OP_SELECT)
         return info->num_uses == 3 && (use == 1 || use == 2) && !x86_gas_known_imm(gas, anvil_mir_get_instr_use(gas->mir, index, 3 - use), &other) &&
-               select_reads_one_code(gas->mir, index, info);
+               select_takes_constant(gas->mir, index, info, use);
     if (info->num_uses != 2)
         return false;
     switch (info->op) {
@@ -438,7 +451,7 @@ bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_
     case ANVIL_MIR_OP_SCALAR:
         return info->ir_op == ANVIL_OP_ROTL && use == 1;
     default:
-        if (anvil_mir_isel_is_compare(info->op) && info->op != ANVIL_MIR_OP_FCMP) {
+        if (anvil_mir_op_is_compare(info->op)) {
             const anvil_mir_vreg_info_t *lhs = anvil_mir_get_vreg_info(gas->mir, anvil_mir_get_instr_use(gas->mir, index, 0));
             return use == 1 && lhs && lhs->reg_class == ANVIL_MIR_REG_GPR;
         }
@@ -1106,7 +1119,9 @@ static void emit_carry_flags(x86_gas_t *gas, size_t index, const anvil_mir_instr
 void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
 {
     if (index == gas->test_at) {
-        /* The test before it set the flags. */
+        /* The test before it set the flags.  anvil_mir_isel_and_test found
+         * these flag readers with the same facts and hook: fuse finds them
+         * again. */
         gas->test_at = SIZE_MAX;
         fuse(gas, index, anvil_mir_cond_of_compare(info->op));
         return;

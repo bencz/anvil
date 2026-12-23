@@ -961,7 +961,7 @@ static bool ppc_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
         return info->ir_op == ANVIL_OP_ROTL;
     default: {
         const anvil_mir_vreg_info_t *lhs_info = anvil_mir_get_vreg_info(emit->mir, lhs);
-        if (!anvil_mir_isel_is_compare(info->op) || !lhs_info || lhs_info->reg_class != ANVIL_MIR_REG_GPR)
+        if (!anvil_mir_op_is_compare(info->op) || !lhs_info || lhs_info->reg_class != ANVIL_MIR_REG_GPR)
             return false;
         bool unsigned_cmp = info->op == ANVIL_MIR_OP_CMP_ULT || info->op == ANVIL_MIR_OP_CMP_ULE || info->op == ANVIL_MIR_OP_CMP_UGT ||
                             info->op == ANVIL_MIR_OP_CMP_UGE;
@@ -1547,7 +1547,8 @@ static void ppc_emit_cmp(ppc_mir_emit_t *emit, size_t instr_index, const anvil_m
     int64_t imm;
     bool immediate = lhs_info->reg_class != ANVIL_MIR_REG_FPR && ppc_rhs_immediate(emit, instr_index, info, &imm);
     if (tested) {
-        /* The andi. before it recorded CR0. */
+        /* The andi. before it recorded CR0.  anvil_mir_isel_and_test found
+         * these flag readers with the same facts and hook. */
         emit->failed |= !fused;
     } else if (lhs_info->reg_class == ANVIL_MIR_REG_FPR) {
         anvil_strbuf_appendf(&emit->code, "\tfcmpu 0, %s, %s\n", a, b);
@@ -1791,7 +1792,7 @@ static bool ppc_word_reads_build(ppc_mir_emit_t *emit)
             word = (info.ir_op == ANVIL_OP_UMULH || info.ir_op == ANVIL_OP_SMULH) && info.has_imm && info.imm == 32;
             break;
         default:
-            word = anvil_mir_isel_is_compare(info.op) && lhs && lhs->reg_class == ANVIL_MIR_REG_GPR && lhs->size_bits <= 32;
+            word = anvil_mir_op_is_compare(info.op) && lhs && lhs->reg_class == ANVIL_MIR_REG_GPR && lhs->size_bits <= 32;
             break;
         }
         for (size_t u = 0; !word && u < info.num_uses; u++) {

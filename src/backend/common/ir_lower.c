@@ -140,11 +140,6 @@ bool anvil_ir_cast_op(anvil_op_t op, anvil_mir_opcode_t *mir_op)
     return find_op(cast_ops, sizeof(cast_ops) / sizeof(cast_ops[0]), op, mir_op);
 }
 
-bool anvil_ir_compare_op(anvil_mir_opcode_t op)
-{
-    return op == ANVIL_MIR_OP_FCMP || anvil_mir_isel_is_compare(op);
-}
-
 const char *anvil_ir_call_symbol(const anvil_value_t *callee)
 {
     if (callee && callee->kind == ANVIL_VAL_FUNC && callee->data.func)

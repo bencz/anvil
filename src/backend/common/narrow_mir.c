@@ -36,11 +36,6 @@ static int operand_extension(anvil_mir_opcode_t op, size_t operand)
     }
 }
 
-static bool is_compare(anvil_mir_opcode_t op)
-{
-    return op == ANVIL_MIR_OP_CMP || (op >= ANVIL_MIR_OP_CMP_EQ && op <= ANVIL_MIR_OP_CMP_UGE);
-}
-
 /* The constant `vreg` holds when a MOV of an immediate defines it among
  * the last instructions added (where lowering just materialized it). */
 enum { CONSTANT_LOOKBACK = 256 };
@@ -111,7 +106,7 @@ bool anvil_mir_add_binary_extending(anvil_mir_func_t *mir, anvil_mir_opcode_t op
             return false;
     }
     anvil_mir_vreg_t uses[] = {lhs, rhs};
-    if (!needed || is_compare(op) || !narrow_gpr(mir, def, min_bits))
+    if (!needed || anvil_mir_op_is_compare(op) || !narrow_gpr(mir, def, min_bits))
         return anvil_mir_add_instr(mir, op, def, uses, 2);
     /* Compute at min_bits, then narrow into the result. */
     const anvil_mir_vreg_info_t *def_info = anvil_mir_get_vreg_info(mir, def);

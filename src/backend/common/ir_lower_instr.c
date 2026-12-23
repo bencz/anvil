@@ -33,7 +33,7 @@ static bool lower_binary(anvil_ir_lower_t *lower, const anvil_instr_t *instr, an
     anvil_mir_vreg_t def = instr->result ? lower->vreg_for_type(lower, instr->result->type) : ANVIL_MIR_NO_VREG;
     if (lhs == ANVIL_MIR_NO_VREG || rhs == ANVIL_MIR_NO_VREG || def == ANVIL_MIR_NO_VREG)
         return false;
-    if (!anvil_ir_compare_op(mir_op) && !anvil_ir_match_operand_sizes(lower, &lhs, &rhs, def))
+    if (!anvil_mir_op_is_any_compare(mir_op) && !anvil_ir_match_operand_sizes(lower, &lhs, &rhs, def))
         return false;
     anvil_mir_vreg_t uses[] = {lhs, rhs};
     bool added;

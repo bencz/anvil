@@ -14,8 +14,14 @@
  * flags; an i386 PIC symbol address (an add) and a SystemZ spill slot
  * beyond a 12-bit displacement (an add) between readers are never read as
  * the compare's flags; SITOFP and UITOFP of a constant fold, under HFP only
- * where exact. */
+ * where exact; MachineIR gathering sinks no add reading a fixed register
+ * (one rises) and leaves one reading a reader's result before a branch
+ * where it is; an x86 select of a constant on an FP compare moves it into
+ * the destination after the compare where codes decide the register arm
+ * (ogt, une), else keeps a register (oeq with the constant in the else
+ * arm). */
 #include "anvil/anvil_internal.h"
+#include "anvil/anvil_machine.h"
 #include "anvil/anvil_opt.h"
 #include "asm_text.h"
 
@@ -52,6 +58,9 @@ typedef enum {
     SHIFT_COUNT,   /* c = a < b; t = x << 3; n = t + (i64)c; *p = c ? x : y; return n */
     ZEXT_STORE,    /* c = a < b; *p = (i32)c; return c ? y : x (32-bit) */
     IMM_FIRST,     /* a < b ? 5 : x */
+    FP_IMM_SELECT, /* a oeq b (f64) ? x : 5: no codes decide oeq on x86 */
+    FP_IMM_ONE,    /* a ogt b (f64) ? x : 5: one condition code */
+    FP_IMM_TWO,    /* a une b (f64) ? x : 5: two condition codes */
 } shape_t;
 
 static void build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t shape)
@@ -59,7 +68,8 @@ static void build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t shape)
     anvil_type_t *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx), *f64 = anvil_type_f64(ctx);
     bool wide = shape >= INC_SELECT && shape != SHARED_SYMBOL && (shape < SELECT_CHAIN || shape == SHIFT_FIRST || shape == SHIFT_COUNT);
     anvil_type_t *word = wide ? i64 : i32;
-    bool fp = shape == SHARED_FP || shape == FP_INC_SELECT || shape == COUNT_CLAMP;
+    bool fp = shape == SHARED_FP || shape == FP_INC_SELECT || shape == COUNT_CLAMP || shape == FP_IMM_SELECT || shape == FP_IMM_ONE ||
+              shape == FP_IMM_TWO;
     anvil_type_t *params[5] = { fp ? f64 : word, fp ? f64 : word, word, word, anvil_type_ptr(ctx, shape == COUNT_CLAMP ? f64 : word) };
     *module = anvil_module_create(ctx, "conditions");
     anvil_func_t *func = anvil_func_create(*module, "f", anvil_type_func(ctx, word, params, 5, false), ANVIL_LINK_EXTERNAL);
@@ -68,7 +78,8 @@ static void build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t shape)
     anvil_value_t *one = wide ? anvil_const_i64(ctx, 1) : anvil_const_i32(ctx, 1), *zero = wide ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0);
     anvil_set_insert_point(ctx, func->entry);
     anvil_value_t *shifted = shape == SHIFT_FIRST ? anvil_build_shl(ctx, x, anvil_const_i64(ctx, 3), "t") : NULL;
-    anvil_fcmp_pred_t pred = shape == SHARED_FP ? ANVIL_FCMP_OLE : shape == COUNT_CLAMP ? ANVIL_FCMP_OGT : ANVIL_FCMP_ONE;
+    anvil_fcmp_pred_t pred = shape == SHARED_FP ? ANVIL_FCMP_OLE : shape == COUNT_CLAMP ? ANVIL_FCMP_OGT : shape == FP_IMM_SELECT ? ANVIL_FCMP_OEQ :
+                             shape == FP_IMM_ONE ? ANVIL_FCMP_OGT : shape == FP_IMM_TWO ? ANVIL_FCMP_UNE : ANVIL_FCMP_ONE;
     anvil_value_t *c = fp ? anvil_build_fcmp(ctx, pred, a, b, "c") : anvil_build_cmp_lt(ctx, a, b, "c");
     switch (shape) {
     case SHARED:
@@ -174,6 +185,11 @@ static void build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t shape)
     case IMM_FIRST:
         anvil_build_ret(ctx, anvil_build_select(ctx, c, anvil_const_i32(ctx, 5), x, "r"));
         break;
+    case FP_IMM_SELECT:
+    case FP_IMM_ONE:
+    case FP_IMM_TWO:
+        anvil_build_ret(ctx, anvil_build_select(ctx, c, x, anvil_const_i32(ctx, 5), "r"));
+        break;
     }
 }
 
@@ -273,6 +289,11 @@ static const condition_case_t cases[] = {
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, false, IMM_SELECT, "\tmovl $5, %eax", 1, {"\ttest", NULL}},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, false, IMM_FIRST, "\tmovl $5, %eax", 1, {"\ttest", NULL}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, false, IMM_FIRST, "\tmovl $5, %eax", 1, {"\ttest", NULL}},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, false, FP_IMM_SELECT, "\tucomisd ", 1, {"\tset", NULL}},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, false, FP_IMM_SELECT, "\tucomisd ", 1, {"\tset", NULL}},
+    {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, false, FP_IMM_SELECT, "\tfcmp ", 1, {"\tcset", NULL}},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, false, FP_IMM_SELECT, "\tfcmpu ", 1, {"\tmfcr", NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, FP_IMM_SELECT, "         CDBR  ", 1, {"         LTR", NULL}},
     /* A shift and cinc never both claim the add of a condition (cinc read
      * the shift's operand unshifted): the shift first keeps it, cinc first
      * keeps the shift apart. */
@@ -554,6 +575,100 @@ static void test_bool_to_byte(anvil_arch_t arch, anvil_opt_level_t level)
     anvil_ctx_destroy(ctx);
 }
 
+static bool keeps_no_flags(void *user, const anvil_mir_func_t *func, size_t index, const anvil_mir_instr_info_t *info)
+{
+    (void)user;
+    (void)func;
+    (void)index;
+    (void)info;
+    return false;
+}
+
+typedef enum {
+    GATHER_RISE,   /* t = x + y; u = c ? s : y */
+    GATHER_SINK,   /* t = x + s; u = c ? s : y */
+    GATHER_BRANCH, /* t = s + y; a branch on c */
+} gather_shape_t;
+
+/* An x86 select of a constant on an FP compare (`shape`) whose codes decide
+ * the register arm: the constant needs no register, so its mov comes after
+ * the compare (a register would be set before it). */
+static void test_constant_after_compare(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    if (!ctx) {
+        CHECK(false, "target context");
+        return;
+    }
+    if (cpu != ANVIL_CPU_GENERIC)
+        anvil_ctx_set_cpu(ctx, cpu);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *module = NULL;
+    build(ctx, &module, shape);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    const char *compare = generated ? strstr(assembly, "\tucomisd ") : NULL, *constant = generated ? strstr(assembly, "\tmovl $5, ") : NULL;
+    char message[96];
+    snprintf(message, sizeof(message), "constant arm after the FP compare (arch %d, shape %d)", (int)arch, (int)shape);
+    CHECK(compare && constant > compare, message);
+    if (!(compare && constant > compare) && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* MachineIR gathering with a hook keeping no flags: a, b, x and y set,
+ * then c = a < b; s = c ? x : y; the add t of `shape`; and its last
+ * reader.  The add rises before the compare, a fixed register read
+ * included; it sinks after the last reader where it reads s, except where
+ * it reads a fixed register (sinking would stretch that register's live
+ * range); before a branch it can do neither.  The function verifies either
+ * way.  The index the add ends at, SIZE_MAX on a failure. */
+static size_t gathered_add(bool fixed_operand, gather_shape_t shape)
+{
+    bool branch = shape == GATHER_BRANCH;
+    anvil_mir_func_t *func = anvil_mir_func_create("gather");
+    if (!func)
+        return SIZE_MAX;
+    anvil_mir_block_t entry = anvil_mir_current_block(func);
+    anvil_mir_block_t yes = branch ? anvil_mir_add_block(func, "yes") : entry, no = branch ? anvil_mir_add_block(func, "no") : entry;
+    anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64), b = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t x = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64), y = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t c = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 8), s = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t t = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t compared[] = {a, b}, first[] = {c, x, y}, added[] = {shape == GATHER_RISE ? x : s, shape == GATHER_SINK ? x : y};
+    bool built = anvil_mir_set_current_block(func, entry) && anvil_mir_add_instr_imm(func, ANVIL_MIR_OP_MOV, a, 1) && anvil_mir_add_instr_imm(func, ANVIL_MIR_OP_MOV, b, 2) &&
+                 anvil_mir_add_instr_imm(func, ANVIL_MIR_OP_MOV, x, 3) && anvil_mir_add_instr_imm(func, ANVIL_MIR_OP_MOV, y, 4) &&
+                 (!fixed_operand || anvil_mir_set_fixed_reg(func, x, 0)) &&
+                 anvil_mir_add_instr(func, ANVIL_MIR_OP_CMP_LT, c, compared, 2) && anvil_mir_add_instr(func, ANVIL_MIR_OP_SELECT, s, first, 3) &&
+                 anvil_mir_add_instr(func, ANVIL_MIR_OP_ADD, t, added, 2);
+    if (branch) {
+        built = built && anvil_mir_add_cond_branch(func, c, yes, no) && anvil_mir_set_current_block(func, yes) &&
+                anvil_mir_add_instr(func, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &t, 1) && anvil_mir_add_instr(func, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) &&
+                anvil_mir_set_current_block(func, no) && anvil_mir_add_instr(func, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    } else {
+        anvil_mir_vreg_t u = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t second[] = {c, s, y}, kept[] = {t, u};
+        built = built && anvil_mir_add_instr(func, ANVIL_MIR_OP_SELECT, u, second, 3) && anvil_mir_add_instr(func, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 2) &&
+                anvil_mir_add_instr(func, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    }
+    char error[256] = {0};
+    size_t at = SIZE_MAX;
+    if (built && anvil_mir_gather_flag_readers(func, keeps_no_flags, NULL) && anvil_mir_verify(func, error, sizeof(error))) {
+        for (size_t index = 0; index < anvil_mir_num_instrs(func) && at == SIZE_MAX; index++) {
+            anvil_mir_instr_info_t info;
+            if (anvil_mir_get_instr_info(func, index, &info) && info.op == ANVIL_MIR_OP_ADD)
+                at = index;
+        }
+    } else if (error[0]) {
+        fprintf(stderr, "gather: %s\n", error);
+    }
+    anvil_mir_func_destroy(func);
+    return at;
+}
+
 int main(void)
 {
     test_cases();
@@ -569,6 +684,15 @@ int main(void)
     test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_UEQ, "\tcmpps $0,", "\tcmpps $3,");
     test_vector_fcmp(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, ANVIL_FCMP_ULT, "\tcmpps $6,", NULL);
     test_far_frame();
+    test_constant_after_compare(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, FP_IMM_ONE);
+    test_constant_after_compare(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, FP_IMM_ONE);
+    test_constant_after_compare(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, FP_IMM_TWO);
+    test_constant_after_compare(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, FP_IMM_TWO);
+    CHECK(gathered_add(false, GATHER_RISE) == 4, "an add between a compare's select readers moves before the compare");
+    CHECK(gathered_add(true, GATHER_RISE) == 4, "an add reading a fixed register rises before the compare");
+    CHECK(gathered_add(false, GATHER_SINK) == 7, "an add reading a select's result sinks after the last reader");
+    CHECK(gathered_add(true, GATHER_SINK) == 6, "an add reading a fixed register does not sink");
+    CHECK(gathered_add(false, GATHER_BRANCH) == 6, "an add reading a select's result before a branch on the compare stays");
     test_fp_predicates(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\tset");
     test_fp_predicates(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "\tset");
     test_fp_predicates(ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, "\tset");

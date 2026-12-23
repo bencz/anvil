@@ -129,6 +129,10 @@ typedef enum {
 /* Whether the integer or FP operation `op` gives the same result with its
  * two operands swapped (ADD, MUL, AND, OR, XOR). */
 bool anvil_mir_op_commutes(anvil_mir_opcode_t op);
+/* An integer compare (CMP, CMP_EQ to CMP_UGE), and an integer or FP
+ * compare (FCMP too). */
+bool anvil_mir_op_is_compare(anvil_mir_opcode_t op);
+bool anvil_mir_op_is_any_compare(anvil_mir_opcode_t op);
 /* The operand holding the address a LOAD (0) or a STORE (1) accesses;
  * SIZE_MAX for other operations. */
 size_t anvil_mir_op_address_operand(anvil_mir_opcode_t op);
@@ -367,9 +371,10 @@ size_t anvil_mir_flag_readers_last(const anvil_mir_func_t *func, size_t index, s
  * moves: to just before the compare, with the values in that span it reads
  * (a compare with its readers there), else to just after the last reader
  * (not a branch), with the instructions in that span that read it.  Only
- * pure operations, compares and selects without clobbers or fixed
- * registers move, and only when every such instruction can: the readers
- * can then all read the compare's flags. */
+ * pure operations, compares and selects without clobbers or a fixed result
+ * register move (one reading a fixed register only before the compare),
+ * and only when every such instruction can: the readers can then all read
+ * the compare's flags. */
 bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags_fn keeps, void *user);
 /* An entry block of incoming-register copies ending in a compare and a
  * branch to a block that only returns splits into the test, an early

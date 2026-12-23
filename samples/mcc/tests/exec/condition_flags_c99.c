@@ -2,7 +2,8 @@
  * included, as a value, a branch and a select; one comparison read by
  * several selects and a branch, by a count and a select (a clamp's second
  * comparison between them), by seven selects with sums between; a select
- * of a constant; a comparison stored as a byte; x & c tested against zero;
+ * of a constant, after an integer or a floating-point comparison; a
+ * comparison stored as a byte; x & c tested against zero;
  * selects of x + 1, ~x and -x; the all-ones mask of a condition; integer
  * constants converted to floating point.  The C values on every target. */
 #include <stdio.h>
@@ -104,6 +105,10 @@ static int select_chain(int a, int b, int x, int y)
 
 static int constant_arm(int a, int b, int x) { return a < b ? x : 5; }
 static int constant_arm_first(i64 a, i64 b, int x) { return a >= b ? -9 : x; }
+static int fp_constant_eq(double a, double b, int x) { return a == b ? x : 5; }
+static int fp_constant_eq_first(double a, double b, int x) { return a == b ? 11 : x; }
+static int fp_constant_ne_first(double a, double b, int x) { return a != b ? -3 : x; }
+static int fp_constant_gt(double a, double b, int x) { return a > b ? x : 7; }
 
 static unsigned char stored_flag(i64 a, i64 b, unsigned char *out)
 {
@@ -134,6 +139,7 @@ int main(void)
         for (int j = 0; j < 10; j++) {
             double a = i < 7 ? values[i] : specials[i - 7], b = j < 7 ? values[j] : specials[j - 7];
             h = h * 31 + fp_all(a, b);
+            h = h * 7 + (unsigned)(fp_constant_eq(a, b, i) + fp_constant_eq_first(a, b, j) + fp_constant_ne_first(a, b, i + j) + fp_constant_gt(a, b, i - j));
         }
     printf("fp %llu\n", h);
 

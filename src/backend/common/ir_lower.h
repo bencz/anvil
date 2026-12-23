@@ -242,8 +242,6 @@ bool anvil_ir_access_address(anvil_ir_lower_t *lower, anvil_value_t *pointer, in
 bool anvil_ir_binary_op(anvil_op_t op, anvil_mir_opcode_t *mir_op);
 bool anvil_ir_unary_op(anvil_op_t op, anvil_mir_opcode_t *mir_op);
 bool anvil_ir_cast_op(anvil_op_t op, anvil_mir_opcode_t *mir_op);
-/* An integer or FP compare (anvil_mir_isel_is_compare, FCMP too). */
-bool anvil_ir_compare_op(anvil_mir_opcode_t op);
 
 /* A call's direct target: the function's or function global's symbol
  * (NULL: an indirect call), and whether there is one (the callee's

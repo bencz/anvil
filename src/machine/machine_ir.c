@@ -3237,8 +3237,6 @@ static void split_note_block(split_value_t *value, anvil_mir_block_t block)
         value->crosses_blocks = true;
 }
 
-static bool mir_op_is_compare(anvil_mir_opcode_t op);
-
 /* Instructions that must stay adjacent: RET_VALUE_PART... RET,
  * CALL CALL_RESULT..., and a compare in a register with the SELECT reading
  * it right after (printers select on the compare's flags; a spilled result
@@ -3249,7 +3247,7 @@ static bool mir_compare_feeds_select(const anvil_mir_func_t *func, size_t index)
 {
     const anvil_mir_instr_t *current = &func->instrs[index];
     const anvil_mir_instr_t *next = index + 1 < func->num_instrs ? &func->instrs[index + 1] : NULL;
-    return next && next->block == current->block && mir_op_is_compare(current->op) && current->def < func->num_vregs &&
+    return next && next->block == current->block && anvil_mir_op_is_any_compare(current->op) && current->def < func->num_vregs &&
            next->op == ANVIL_MIR_OP_SELECT && next->num_uses && next->uses[0] == current->def;
 }
 
@@ -3279,27 +3277,6 @@ static void split_advance_epochs(const anvil_mir_instr_t *instruction, size_t *e
     {
         if (instruction->clobbers[reg_class])
             epochs[(size_t)instruction->block * ANVIL_MIR_REG_CLASS_COUNT + reg_class]++;
-    }
-}
-
-static bool mir_op_is_compare(anvil_mir_opcode_t op)
-{
-    switch (op) {
-    case ANVIL_MIR_OP_CMP:
-    case ANVIL_MIR_OP_CMP_EQ:
-    case ANVIL_MIR_OP_CMP_NE:
-    case ANVIL_MIR_OP_CMP_LT:
-    case ANVIL_MIR_OP_CMP_LE:
-    case ANVIL_MIR_OP_CMP_GT:
-    case ANVIL_MIR_OP_CMP_GE:
-    case ANVIL_MIR_OP_CMP_ULT:
-    case ANVIL_MIR_OP_CMP_ULE:
-    case ANVIL_MIR_OP_CMP_UGT:
-    case ANVIL_MIR_OP_CMP_UGE:
-    case ANVIL_MIR_OP_FCMP:
-        return true;
-    default:
-        return false;
     }
 }
 
@@ -3346,7 +3323,7 @@ bool anvil_mir_sink_compares(anvil_mir_func_t *func)
     }
     for (size_t index = 0; index + 1 < func->num_instrs; index++) {
         anvil_mir_instr_t compare = func->instrs[index];
-        if (!mir_op_is_compare(compare.op) || compare.def == ANVIL_MIR_NO_VREG || compare.def >= func->num_vregs || defs[compare.def] != 1 ||
+        if (!anvil_mir_op_is_any_compare(compare.op) || compare.def == ANVIL_MIR_NO_VREG || compare.def >= func->num_vregs || defs[compare.def] != 1 ||
             uses[compare.def] != 1)
             continue;
         size_t consumer = index + 1;
@@ -3396,14 +3373,20 @@ static bool mir_may_cross(const anvil_mir_func_t *func, size_t base, size_t firs
 }
 
 /* An instruction computing its result from its operands alone, which the
- * gathering may move before allocation: a pure operation, selects
- * included (its scratch registers move with it), or a compare, clobbering
- * nothing. */
-static bool mir_gather_movable(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
+ * gathering may move before allocation (`up`: to before the compare): a
+ * pure operation, selects included (its scratch registers move with it),
+ * or a compare, clobbering nothing and defining no fixed register; one
+ * reading a fixed register rises only (sinking it would stretch that
+ * register's live range). */
+static bool mir_gather_movable(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, bool up)
 {
     if (instr->def == ANVIL_MIR_NO_VREG || instr->def >= func->num_vregs || func->vregs[instr->def].has_fixed_reg)
         return false;
-    if (!mir_pure_opcode(instr->op) && !mir_op_is_compare(instr->op))
+    for (size_t u = 0; u < instr->num_uses; u++) {
+        if (instr->uses[u] >= func->num_vregs || (!up && func->vregs[instr->uses[u]].has_fixed_reg))
+            return false;
+    }
+    if (!mir_pure_opcode(instr->op) && !anvil_mir_op_is_any_compare(instr->op))
         return false;
     for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
         if (instr->clobbers[c])
@@ -3429,7 +3412,7 @@ static bool mir_gather_group(const anvil_mir_func_t *func, size_t index, size_t 
             const anvil_mir_instr_t *member = &func->instrs[t];
             if (!group[t - index])
                 continue;
-            if ((member->num_uses && member->uses[0] == result) || !mir_gather_movable(func, member))
+            if ((member->num_uses && member->uses[0] == result) || !mir_gather_movable(func, member, up))
                 return false;
             for (size_t other = index + 1; other <= last; other++) {
                 const anvil_mir_instr_t *peer = &func->instrs[other];
@@ -3437,7 +3420,7 @@ static bool mir_gather_group(const anvil_mir_func_t *func, size_t index, size_t 
                 if (up && other < t) {
                     for (size_t u = 0; u < member->num_uses; u++)
                         joins |= peer->def == member->uses[u];
-                } else if (other > t && (!up || mir_op_is_compare(member->op))) {
+                } else if (other > t && (!up || anvil_mir_op_is_any_compare(member->op))) {
                     for (size_t u = 0; u < peer->num_uses; u++)
                         joins |= peer->uses[u] == member->def;
                 }
@@ -3554,7 +3537,7 @@ bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags
     for (size_t index = 0; index < func->num_instrs; index++) {
         const anvil_mir_instr_t *compare = &func->instrs[index];
         anvil_mir_vreg_t result = compare->def;
-        if (!mir_op_is_compare(compare->op) || result == ANVIL_MIR_NO_VREG || result >= func->num_vregs || uses[result] < 2 || uses[result] == UINT8_MAX)
+        if (!anvil_mir_op_is_any_compare(compare->op) || result == ANVIL_MIR_NO_VREG || result >= func->num_vregs || uses[result] < 2 || uses[result] == UINT8_MAX)
             continue;
         size_t last = anvil_mir_flag_readers_last(func, index, uses[result]);
         if (last == SIZE_MAX || !mir_plan_flag_gather(func, index, last, keeps, user, up, down, group))
@@ -5518,6 +5501,16 @@ bool anvil_mir_op_commutes(anvil_mir_opcode_t op)
     return op == ANVIL_MIR_OP_ADD || op == ANVIL_MIR_OP_MUL || op == ANVIL_MIR_OP_AND || op == ANVIL_MIR_OP_OR || op == ANVIL_MIR_OP_XOR;
 }
 
+bool anvil_mir_op_is_compare(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_CMP || (op >= ANVIL_MIR_OP_CMP_EQ && op <= ANVIL_MIR_OP_CMP_UGE);
+}
+
+bool anvil_mir_op_is_any_compare(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_FCMP || anvil_mir_op_is_compare(op);
+}
+
 static bool mir_cse_same(const anvil_mir_func_t *func, const anvil_mir_instr_t *a, const anvil_mir_instr_t *b, const size_t *known,
                          const int64_t *constant, size_t block)
 {
@@ -6773,7 +6766,7 @@ bool anvil_mir_split_early_return(anvil_mir_func_t *func)
         if (func->instrs[i].block != 0)
             return true;
     const anvil_mir_instr_t *branch = &func->instrs[last], *compare = &func->instrs[last - 1];
-    if (branch->op != ANVIL_MIR_OP_BR_COND || branch->num_uses != 1 || !mir_op_is_compare(compare->op) || compare->op == ANVIL_MIR_OP_FCMP ||
+    if (branch->op != ANVIL_MIR_OP_BR_COND || branch->num_uses != 1 || !anvil_mir_op_is_compare(compare->op) ||
         compare->def != branch->uses[0] || instr_has_clobbers(compare) || branch->true_block == branch->false_block)
         return true;
     bool early_true = mir_returns_only(func, branch->true_block), early_false = mir_returns_only(func, branch->false_block);

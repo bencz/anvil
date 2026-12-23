@@ -291,11 +291,21 @@ and its last reader that the target says changes the flags (a zero
 constant on x86, an add on SystemZ, another compare): to before the
 compare with the values in that span it reads (a compare with its own
 readers there), else after the last reader when that is not a branch,
-with what reads it in the span.  x86 selects move a constant arm into the
-destination (`x86_gas_use_takes_immediate`: the other arm a register, an
-integer condition, whose one code a `cmov` from the register arm then
-reads, or, where the destination already holds the register arm, a
-branch over the move; REVIEW R130 times that branch).  `x & c` tested against
+with what reads it in the span; only pure operations, compares and selects
+clobbering nothing and defining no fixed register move, and one reading a
+fixed register only rises.  x86 selects move a constant arm into the
+destination (`x86_gas_use_takes_immediate`: the other arm a register and
+a condition the select plan decides without moving the constant
+conditionally, `select_takes_constant`: a register tested against zero,
+an integer compare, or an FP one but `oeq` with the constant in the else
+arm and `une` with it in the then arm, which no codes decide that way
+round; `cmov` from the register arm under the codes, or, where the
+destination already holds the register arm, a branch over the move under
+each code; REVIEW R130 times those branches).  The other targets
+still give a constant arm a register: ARM64 could select 0, 1 and -1 from
+the zero register (`csel`, `csinc`, `csinv`), PowerPC 0 through `isel`
+reading r0 as zero, SystemZ a 16-bit constant with `LOCHI`/`LOCGHI`
+(`ANVIL_FEATURE_ZARCH_LOADSTORE2`); REVIEW R131.  `x & c` tested against
 zero (`anvil_mir_isel_and_test`: its only reader the == 0 or != 0 compare,
 whose readers read its flags, the flags kept from the AND on) is a test that
 writes no allocated register: x86 `test $c`, ARM64 `tst` (a bitmask
@@ -403,9 +413,11 @@ address width.  Globals take their alignment (`anvil_global_alignment`:
 the type's or a stricter one) on every target (`anvil_gnu_emit_globals`),
 at most the object format's (`anvil_obj_format_t.max_alignment`), and
 HLASM at most a doubleword (`SYSTEMZ_HLASM_MAX_DATA_ALIGN`: `DS 0D`).  The IR-to-MIR operation tables
-(`anvil_ir_binary_op`, `anvil_ir_unary_op`, `anvil_ir_cast_op`,
-`anvil_ir_compare_op`) and a call's direct target (`anvil_ir_call_symbol`,
-`anvil_sem_callee_func_type`, from the core) are shared too. Block labels have one rule
+(`anvil_ir_binary_op`, `anvil_ir_unary_op`, `anvil_ir_cast_op`) and a
+call's direct target (`anvil_ir_call_symbol`,
+`anvil_sem_callee_func_type`, from the core) are shared too; so are the MachineIR compare predicates
+(`anvil_mir_op_is_compare` for integers, `anvil_mir_op_is_any_compare`
+with FCMP, in `anvil_machine.h`). Block labels have one rule
 (`anvil_obj_emit_block_label`, x86, ARM64 and PowerPC): the format's local
 prefix, `.`, the function name's length and the name, `_`, the block name
 made of symbol characters, `_` and the block index; a MachineIR string
@@ -927,7 +939,9 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   compare with the values in that span it reads (a compare with its
   readers), or after the last reader (not a branch) with the instructions
   in the span that read it; pure operations, compares and selects that
-  clobber nothing move, all of them or none, so that every reader reads
+  clobber nothing and define no fixed register move, one reading a fixed
+  register only before the compare (sinking it would stretch that
+  register's live range), all of them or none, so that every reader reads
   the compare's flags.
 - **Registerless marking** (`anvil_mir_isel_mark_registerless`, called by
   each printer right before allocation with its own immediate rules, which

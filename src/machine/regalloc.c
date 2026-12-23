@@ -1036,10 +1036,11 @@ static void add_partner(copy_hint_t *hint, anvil_mir_vreg_t partner)
 }
 
 /* A definition standing for all of each value's (NULL: none, or ones of
- * different kinds): every one a load, or every one an integer compare. */
+ * different kinds): every one a load, or every one an integer compare
+ * other than CMP. */
 static bool same_kind(const anvil_mir_instr_t *a, const anvil_mir_instr_t *b)
 {
-    bool ca = a->op >= ANVIL_MIR_OP_CMP_EQ && a->op <= ANVIL_MIR_OP_CMP_UGE, cb = b->op >= ANVIL_MIR_OP_CMP_EQ && b->op <= ANVIL_MIR_OP_CMP_UGE;
+    bool ca = anvil_mir_op_is_compare(a->op) && a->op != ANVIL_MIR_OP_CMP, cb = anvil_mir_op_is_compare(b->op) && b->op != ANVIL_MIR_OP_CMP;
     return (a->op == ANVIL_MIR_OP_LOAD && b->op == ANVIL_MIR_OP_LOAD) || (ca && cb);
 }
 
@@ -1080,7 +1081,7 @@ bool anvil_mir_extension_view(const anvil_mir_func_t *func, const anvil_mir_inst
     const anvil_mir_instr_t *source = defs[instr->uses[0]];
     if (!source || d->reg_class != ANVIL_MIR_REG_GPR || u->reg_class != ANVIL_MIR_REG_GPR || d->size_bits > 32 || u->size_bits >= d->size_bits)
         return false;
-    bool compare = source->op >= ANVIL_MIR_OP_CMP_EQ && source->op <= ANVIL_MIR_OP_CMP_UGE && instr->op == ANVIL_MIR_OP_ZEXT && !u->registerless;
+    bool compare = anvil_mir_op_is_compare(source->op) && source->op != ANVIL_MIR_OP_CMP && instr->op == ANVIL_MIR_OP_ZEXT && !u->registerless;
     bool load = source->op == ANVIL_MIR_OP_LOAD && u->size_bits <= 16 && u->is_signed == (instr->op == ANVIL_MIR_OP_SEXT);
     return compare || load;
 }

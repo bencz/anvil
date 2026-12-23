@@ -642,7 +642,7 @@ static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_ins
         return info->ir_op == ANVIL_OP_ROTL;
     default: {
         const anvil_mir_vreg_info_t *lhs_info = anvil_mir_get_vreg_info(emit->mir, lhs);
-        if (!anvil_mir_isel_is_compare(info->op) || !lhs_info || lhs_info->reg_class != ANVIL_MIR_REG_GPR)
+        if (!anvil_mir_op_is_compare(info->op) || !lhs_info || lhs_info->reg_class != ANVIL_MIR_REG_GPR)
             return false;
         return !wide || systemz_compare_immediate(v, wide, systemz_cmp_unsigned(info->op), emit->features);
     }
@@ -1214,7 +1214,9 @@ static void systemz_emit_carry_step(systemz_emit_t *emit, anvil_mir_instr_info_t
 static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
 {
     if (index == emit->tm_at) {
-        /* The test under mask before it set the condition code. */
+        /* The test under mask before it set the condition code.
+         * anvil_mir_isel_and_test found these flag readers with the same
+         * facts and hook: systemz_fuse finds them again. */
         emit->tm_at = SIZE_MAX;
         emit->code.failed |= !systemz_fuse(emit, index, &instr);
         return;
@@ -2262,7 +2264,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         systemz_emit_carry_step(emit, instr);
         return;
     }
-    if (index == emit->load_target && !anvil_mir_isel_is_compare(instr.op)) {
+    if (index == emit->load_target && !anvil_mir_op_is_compare(instr.op)) {
         systemz_emit_load_operation(emit, instr);
         return;
     }

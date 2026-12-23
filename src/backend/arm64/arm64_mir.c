@@ -966,7 +966,7 @@ static bool mir_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
         return info->ir_op == ANVIL_OP_ROTL && use == 1;
     default: {
         const anvil_mir_vreg_info_t *lhs_info = anvil_mir_get_vreg_info(mir, lhs);
-        return anvil_mir_isel_is_compare(info->op) && use == 1 && lhs_info && lhs_info->reg_class == ANVIL_MIR_REG_GPR &&
+        return anvil_mir_op_is_compare(info->op) && use == 1 && lhs_info && lhs_info->reg_class == ANVIL_MIR_REG_GPR &&
                arm64_compare_immediate(value, width);
     }
     }
@@ -2405,7 +2405,7 @@ static void mir_emit_binary(arm64_mir_emit_t *emit,
             break;
         case ANVIL_MIR_OP_SMOD: {
             const anvil_mir_vreg_info_t *dst_info = mir_vreg_info_checked(emit, info->def);
-            const char *tmp = mir_gpr_scratch_name(dst_info ? dst_info->size_bits : 64, 17);
+            const char *tmp = mir_gpr_scratch_name(dst_info ? dst_info->size_bits : 64, ARM64_X17);
             anvil_strbuf_appendf(&emit->code, "\tsdiv %s, %s, %s\n", tmp, a, b);
             anvil_strbuf_appendf(&emit->code, "\tmsub %s, %s, %s, %s\n",
                                  dst, tmp, b, a);
@@ -2413,7 +2413,7 @@ static void mir_emit_binary(arm64_mir_emit_t *emit,
         }
         case ANVIL_MIR_OP_UMOD: {
             const anvil_mir_vreg_info_t *dst_info = mir_vreg_info_checked(emit, info->def);
-            const char *tmp = mir_gpr_scratch_name(dst_info ? dst_info->size_bits : 64, 17);
+            const char *tmp = mir_gpr_scratch_name(dst_info ? dst_info->size_bits : 64, ARM64_X17);
             anvil_strbuf_appendf(&emit->code, "\tudiv %s, %s, %s\n", tmp, a, b);
             anvil_strbuf_appendf(&emit->code, "\tmsub %s, %s, %s, %s\n",
                                  dst, tmp, b, a);
@@ -2564,7 +2564,8 @@ static void mir_emit_cmp(arm64_mir_emit_t *emit,
         int64_t imm;
         bool immediate = mir_rhs_immediate(emit, instr_index, info, &imm);
         if (instr_index == emit->test_at) {
-            /* The tst before it set the flags. */
+            /* The tst before it set the flags.  anvil_mir_isel_and_test
+             * found these flag readers with the same facts and hook. */
             emit->test_at = SIZE_MAX;
             emit->failed |= !mir_fuse(emit, instr_index, cond);
             return;
@@ -3495,7 +3496,7 @@ static void mir_emit_select(arm64_mir_emit_t *emit,
             anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", mir_arm_forms[emit->arm_op].select, dst, kept, source, code->name);
             return;
         }
-        const char *scratch = mir_gpr_scratch_name(def_info->size_bits, 16);
+        const char *scratch = mir_gpr_scratch_name(def_info->size_bits, ARM64_X16);
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s%s\n", mir_arm_forms[emit->arm_op].alone, scratch, source, mir_arm_forms[emit->arm_op].operand);
         if (emit->arm == 1)
             then_reg = scratch;

@@ -122,7 +122,7 @@ static bool pair_binary(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anv
     } else if (!anvil_ir_value_pair(lower, count, &b)) {
         return false;
     }
-    if (anvil_ir_compare_op(mir_op)) {
+    if (anvil_mir_op_is_any_compare(mir_op)) {
         if (anvil_ir_pair_branch_compare(lower, instr))
             return true;
         anvil_mir_vreg_t result = anvil_ir_bool_vreg(lower);
