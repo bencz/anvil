@@ -546,21 +546,38 @@ generic count. `for (n = 0; x; x &= x - 1) n++` becomes `n = ctpop x`.
 
 ### Complete Unrolling (`ANVIL_PASS_UNROLL`) - O2
 
-`src/opt/unroll.c`. A loop of one header and one body block becomes straight
-code when its trip count is proven and small. The header has PHIs,
-pure work (`anvil_opt_pure`), a compare and the branch; the
-body ends with the back edge. Its counter starts at a constant, is compared
-with a constant, and steps by a constant. The step may be direct
+`src/opt/unroll.c`. A loop whose trip count is proven and small becomes
+straight code: one copy of its blocks per iteration, the first reading the
+values that enter the loop and each later one the values the previous
+copy's latch passes back. The loop has one latch and one exit edge, which
+leaves from its header (a `for` or `while` loop) or from its latch (a
+`do`-`while` loop, a test after the body). The exit's compare reads an
+induction (a header PHI stepped by a constant) or its next value against a
+limit; the start and the limit fold to constants. The step may be direct
 (`i + c`, `i - c`) or done on the counter widened and truncated back
 (`trunc(zext(i) + c)`, `trunc(sext(i) - c)`: a narrow C counter promoted to
-`int`), which is the same modulo its width.
+`int`), which is the same modulo its width. A loop that leaves from its
+header runs its header once more, last, on the final counter, for the
+values the loop's readers take after it.
 
-Limits: at most 8 iterations and 32 instructions of header work and body
-together, and the copies must stay within 128 instructions. Each iteration copies the header's work and
-then the body's. After the last iteration the header's work runs once more,
-on the final counter, for the values the loop's readers take after it. Every
-copy is made before the loop is replaced. Larger counted loops are unrolled
-partially at run time (`ANVIL_PASS_RUNTIME_UNROLL`).
+A loop with loops inside unrolls only when every inner loop unrolls in each
+copy: their starts and limits fold once the enclosing inductions are the
+copy's constants, through up to 8 levels of integer operations (a
+triangular nest, `j` from `i + 1`, or `j <= i`). The outer loop goes first;
+integer operations whose operands are constants in a copy fold while it is
+made, so each copy's inner loop has constant bounds when its turn comes.
+At O3 the SLP vectorizer (`ANVIL_PASS_VECTORIZE`) then sees the straight
+code.
+
+Limits: at most 8 iterations per loop, and the copies of the whole nest
+within 128 instructions. A call to a function the inliner may bring (its
+definition final) counts as that function's body: the pipeline inlines
+after unrolling, and a loop of calls unrolled first would grow again with
+each inlined copy, past the budget and past the pipeline's iteration limit
+as each copy's inner loops unroll in turn. Every copy (blocks, PHIs, instructions,
+terminators) is made outside the function before the loop is replaced.
+Larger counted loops are unrolled partially at run time
+(`ANVIL_PASS_RUNTIME_UNROLL`).
 
 ### Loop Strength Reduction (`ANVIL_PASS_LOOP_STRENGTH`) - O2+
 

@@ -43,6 +43,7 @@ bool bench_build_minmax(bench_t *b);
 bool bench_build_stride2(bench_t *b);
 bool bench_build_adjacent(bench_t *b);
 bool bench_build_factors(bench_t *b);
+bool bench_build_transpose(bench_t *b);
 
 const bench_kernel_t bench_kernels[] = {
     {"fib", bench_build_fib},       {"crc32", bench_build_crc32},     {"sieve", bench_build_sieve},
@@ -59,7 +60,7 @@ const bench_kernel_t bench_kernels[] = {
     {"hinted", bench_build_hinted},
     {"convert", bench_build_convert},     {"widen", bench_build_widen},     {"narrow", bench_build_narrow},
     {"minmax", bench_build_minmax},       {"stride2", bench_build_stride2}, {"adjacent", bench_build_adjacent},
-    {"factors", bench_build_factors},     {"lanes64", bench_build_lanes64},
+    {"factors", bench_build_factors},     {"lanes64", bench_build_lanes64}, {"transpose", bench_build_transpose},
 };
 
 const size_t bench_num_kernels = sizeof(bench_kernels) / sizeof(bench_kernels[0]);
