@@ -272,12 +272,14 @@ keeping them (x86 `setcc`, ARM64 `cset`, PowerPC `isel` or `mfcr`,
 SystemZ `LOCGR` or a branch); on ARM64 a single one whose only reader is
 an add before the last reader is `cinc` there instead
 (`anvil_mir_isel_flag_reader_add`).  Every ARM64 fold takes an instruction
-only where no other prints it (`mir_claimed`: a folded shift, extension,
-product or bitfield, a `cinc`, `csetm` or select arm, an AND's test, a
-load or store pair, a writeback, an extending load, a carry chain, and an
-access that adds a symbol's page offset itself, which is never paired or
-written back), so `cinc` never takes an add printed with a folded
-operand, nor a fold an add printed as `cinc`.
+only where no other prints it (`mir_claimed`: a folded shift, product or
+bitfield, an extension folded into its reader, its load, a `cinc` or a
+`csetm`, a `cinc`, `csetm` or select arm, an AND's test, a pair's second
+access, a post-indexed access's add and a carry chain; the pair,
+pre-index and post-index folds also refuse an access already pre-indexed
+and a base that is no whole address, `anvil_mir_isel_whole_address`), so
+`cinc` never takes an add printed with a folded operand, nor a fold an
+add printed as `cinc`.
 The compare is printed once and every reader branches
 (x86 `j<cc>`, ARM64 `b.<cc>`, PowerPC `b<cc>`/`bc`, SystemZ `BRC` under the
 compare's mask) or selects (x86 `cmov`, ARM64 `csel`/`fcsel`, PowerPC `isel`

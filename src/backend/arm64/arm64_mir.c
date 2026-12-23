@@ -1923,8 +1923,10 @@ static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvi
 
 /* Whether instruction `index` prints as part of another (a folded shift,
  * extension, product or bitfield, cinc, csetm, a select's arm, an AND's
- * test, an access's writeback), or of a carry chain as well (mir_claimed:
- * every fold asks it before taking an instruction). */
+ * test, a pair's second access, a post-indexed access's add), or of a
+ * carry chain as well (mir_claimed: every fold asks it before taking an
+ * instruction; the folds taking an access also check its pre_disp and
+ * that its base is a whole address, anvil_mir_isel_whole_address). */
 static bool mir_folded(const arm64_mir_emit_t *emit, size_t index)
 {
     return index == emit->shift_target || index == emit->madd_target || index == emit->field_target || index == emit->cinc_at ||
@@ -1932,21 +1934,9 @@ static bool mir_folded(const arm64_mir_emit_t *emit, size_t index)
            (emit->skip && emit->skip[index]);
 }
 
-/* Whether the load or store at `index` adds a symbol's page offset to its
- * base itself (anvil_mir_isel_low_part): it prints that form alone, never a
- * pair or a writeback. */
-static bool mir_low_part_access(const arm64_mir_emit_t *emit, size_t index)
-{
-    anvil_mir_instr_info_t info;
-    const char *symbol;
-    int64_t offset;
-    return anvil_mir_get_instr_info(emit->mir, index, &info) && (info.op == ANVIL_MIR_OP_LOAD || info.op == ANVIL_MIR_OP_STORE) &&
-           anvil_mir_isel_low_part(&emit->isel, anvil_mir_get_instr_use(emit->mir, index, anvil_mir_op_address_operand(info.op)), &symbol, &offset);
-}
-
 static bool mir_claimed(const arm64_mir_emit_t *emit, size_t index)
 {
-    return mir_folded(emit, index) || mir_low_part_access(emit, index) || anvil_mir_isel_carry_claims(&emit->carry, index);
+    return mir_folded(emit, index) || anvil_mir_isel_carry_claims(&emit->carry, index);
 }
 
 /* A shift of a register by a constant read only by an add, sub, and, orr
