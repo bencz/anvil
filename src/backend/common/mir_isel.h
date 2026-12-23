@@ -60,6 +60,7 @@ typedef struct {
     anvil_mir_opcode_t *def_op;  /* of the only definition (INVALID: several) */
     uint8_t *width;      /* low bits that can be nonzero in the register (0: unknown) */
     bool *low_bits;      /* every reader needs only the value's own bits */
+    bool *zero_tested;   /* every reader tells only whether it is zero */
     /* The value whose ABI extension (anvil_mir_set_vreg_extended) the
      * register still holds: itself or what a copy copied; NO_VREG: none. */
     anvil_mir_vreg_t *extended_as;
@@ -172,6 +173,13 @@ bool anvil_mir_isel_already_extended(const anvil_mir_isel_facts_t *facts, anvil_
  * may then leave any definition of it (a narrow load) unextended: the
  * register's upper bits are read by nothing. */
 bool anvil_mir_isel_low_bits_only(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg);
+
+/* Whether `vreg` has a definition and every reader of it only compares it
+ * with zero for == or !=, or extends it for readers that only do so (what
+ * the low-bits fact counts as a zero test; a value nothing reads is so).
+ * A printer that left a narrow load unextended may then leave such an
+ * extension of it a copy, its tests reading the load's own bits. */
+bool anvil_mir_isel_zero_tested_only(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg);
 
 /* Whether the MOV or SYMBOL_ADDR defining `vreg` must still be emitted. */
 bool anvil_mir_isel_materialize(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg);

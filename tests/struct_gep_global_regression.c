@@ -82,7 +82,8 @@ int main(void)
         { ANVIL_ARCH_PPC32, "ppc32" },
         { ANVIL_ARCH_PPC64, "ppc64" },
         { ANVIL_ARCH_PPC64LE, "ppc64le" },
-        { ANVIL_ARCH_ARM64, "arm64" }
+        { ANVIL_ARCH_ARM64, "arm64" },
+        { ANVIL_ARCH_M68K, "m68k" }
     };
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
         check_target(targets[i].arch, targets[i].name);

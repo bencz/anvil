@@ -271,7 +271,7 @@ Replaces expensive operations with cheaper equivalents.
 | `gep T p, trunc w` | `gep T p, w` | No-wrap (exact) truncation; `w` pointer-wide, or narrower with the index's signedness |
 | `trunc w < n`, `ext(trunc w)` | `w < ext(n)`, `w` | No-wrap (exact) truncation; the other side a constant, another exact truncation or a value extended once where it is defined; a compare only where it holds for the wide type (an order compares by its type's signedness, which the truncation may change) and every reader of the truncation is a compare that folds too (both wide sides of one type) or an extension back, so the truncation dies (a narrow view also read elsewhere keeps its compares narrow: both values live would cost a register copy each, as after a widened loop whose narrow counter goes on into an outer loop) |
 | `(x >> 24) \| ((x >> 8) & 0xff00) \| ((x << 8) & 0xff0000) \| (x << 24)` | `bswap x` | An `or` (or a `trunc` of one) whose bytes are each one byte of a 2-, 4- or 8-byte source, in reverse order: shifts by whole bytes, whole-byte masks, disjoint ors, extensions and integer reinterpretations (a 16-bit swap computed in `int`); the target computes the swap natively (`anvil_bit_operation_native`) |
-| `p[0] \| p[1] << 8 \| p[2] << 16 \| p[3] << 24` (bytes) | `load p` (little-endian target), `bswap (load p)` (big-endian) | An `or` whose low 2, 4 or 8 bytes are each one byte loaded from consecutive addresses of one root and index (`anvil_memory_indexed_offset`), in ascending or descending order, zero above them (then the load's zero extension); the loads (1, 2 or 4 bytes, not volatile) in the `or`'s block with nothing that may change memory from the first to it; the CPU takes integer accesses at any address (`anvil_ctx_misaligned_integer_access`) and, in the order opposite to its own, computes the swap natively, which the lowering makes a byte-reversed load where the target has one (`lwbrx`, `LRV`, `movbe`). Each block is searched from its end, so the widest assembly is taken whole; the loads it reads are erased with the bytes they assembled (`erase_unread_bytes`), the new load reading each of their bytes |
+| `p[0] \| p[1] << 8 \| p[2] << 16 \| p[3] << 24` (bytes) | `load p` (little-endian target), `bswap (load p)` (big-endian) | An `or` whose low 2, 4 or 8 bytes are each one byte loaded from consecutive addresses of one root and index (`anvil_memory_indexed_offset`), in ascending or descending order, zero above them (then the load's zero extension); the loads (1, 2 or 4 bytes, not volatile) in the `or`'s block with nothing that may change memory from the first to it; the CPU takes integer accesses at any address (no `anvil_arch_info_t.aligned_access_only` for it) and, in the order opposite to its own, computes the swap natively, which the lowering makes a byte-reversed load where the target has one (`lwbrx`, `LRV`, `movbe`). Each block is searched from its end, so the widest assembly is taken whole; the loads it reads are erased with the bytes they assembled (`erase_unread_bytes`), the new load reading each of their bytes |
 | `(((x - ((x >> 1) & m1)) ...) * 0x01..01) >> (w - 8)` | `ctpop x` | The SWAR population count at 32 or 64 bits, its masks derived from the width; where `ctpop` is native |
 
 The select row (`chain_clamp`) takes two selects on one value x, each
@@ -986,8 +986,9 @@ measurements behind them are in doc/REVIEW.md R240.
 | S/370, S/390, z/Architecture | S/370 to z900 (0, 1) | 8 | 8, 4, 4 |
 | z/Architecture | z990, z9, z10 (0, 2) | 8 | 8, 4, 4 |
 | z/Architecture | z196 to z17 (0, 0) | 8 | 8, 4, 4 |
+| m68k | 68000 to 68060, CPU32, ColdFire (0, 1) | 8 | 8, 4, 4 |
 
-The x86 and ARM64 rows count a step and a branch (control 2); PowerPC and
+The x86, ARM64 and m68k rows count a step and a branch (control 2); PowerPC and
 the mainframes branch on a counter (control 1). Clang 23 at -O2 unrolls
 crc32's byte loop (a body of about 6) twice on generic x86-64, Core 2 and
 Sandy Bridge, four times on Haswell, Skylake, Ice Lake, POWER7 to POWER9
@@ -1416,7 +1417,11 @@ shifted down, a logical shift by the width less one for the zero extension
 and an arithmetic one for the sign extension, then extended, truncated or
 reinterpreted to the result's width (`shift_sign_tests`: no compare and no
 flag moved into a register, on every target; after the vectorizer, which
-reads such an extension as a select of the compare).  It ends with a rewrite and marks
+reads such an extension as a select of the compare). A target whose shifts
+take a cycle a bit prints that shift otherwise: the 68000 and 68010 (no
+`ANVIL_FEATURE_M68K_BARREL_SHIFT`) through the extend bit, `add.l`,
+`subx.l` and for the logical shift `neg.l`, as GCC does.  It ends with a
+rewrite and marks
 the backends read.  From value facts, a `sext` of a value known
 non-negative where it runs becomes a `zext` (a loop counter's `(long)i`; a
 zero extension is never dearer, and free after a 32-bit operation on
@@ -1772,10 +1777,10 @@ Simplifies the control flow graph.
    speculated); an FP compare, a negation or an absolute value still runs ahead of the branch. Sides with more than
    one instruction of work fold only where the code generator prints every select they make without a branch
    (`anvil_ctx_select_branchless`, the backends' `select_branchless`, asked with the select's condition and whether
-   its arms are computed on the sides): where it prints a branch around a copy (integers on the i486, PowerPC without
-   `isel` and SystemZ before z196; an FP value by an integer condition everywhere but ARM64, and by an FP compare of
-   arms computed for it with SSE alone and on PowerPC before POWER9), the select would run both sides' work and still
-   branch, so the branch stays. One instruction a select by a branch runs about as cheaply as
+   its arms are computed on the sides): where it prints a branch around a copy (integers on the i486, PowerPC
+   without `isel`, SystemZ before z196 and m68k; an FP value by an integer condition everywhere but ARM64, and by an
+   FP compare of arms computed for it with SSE alone and on PowerPC before POWER9), the select would run both sides'
+   work and still branch, so the branch stays. One instruction a select by a branch runs about as cheaply as
    the branch's paths, which take a jump or an edge's copy, and the select lets later folds see one value (`x ? 32 -
    clz(x) : 0` is `32 - clz(x)`), so such sides, and a select of values computed before the branch, fold everywhere
 9. **Preheaders**: when nothing else changes, every loop whose header is not the entry block and has a predecessor

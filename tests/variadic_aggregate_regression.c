@@ -220,6 +220,7 @@ int main(void)
         { ANVIL_ARCH_PPC32, ANVIL_ABI_SYSV }, { ANVIL_ARCH_PPC64, ANVIL_ABI_SYSV }, { ANVIL_ARCH_PPC64LE, ANVIL_ABI_SYSV },
         { ANVIL_ARCH_S370, ANVIL_ABI_MVS }, { ANVIL_ARCH_S390, ANVIL_ABI_MVS }, { ANVIL_ARCH_ZARCH, ANVIL_ABI_MVS },
         { ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV },
+        { ANVIL_ARCH_M68K, ANVIL_ABI_SYSV },
     };
     /* One i64 and one f64 named: gp_offset 8 and fp_offset 64 (SysV),
      * gr_offs -56 and vr_offs -112 (AAPCS64), counters 2 and 1 (PowerPC

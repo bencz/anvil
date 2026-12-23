@@ -138,6 +138,18 @@ static bool globals(gen_t *g)
     return inside && anvil_build_mem_move(g->ctx, inside, area, size_constant(g, 20), NULL) && anvil_build_ret_void(g->ctx);
 }
 
+/* uint32_t <prefix>_inline_bytes: the sizes up to which these 1-aligned operations always expand inline, in at most
+ * eight accesses: 16 bytes in overlapping words, or 8 bytes one by one where accesses must be aligned (doc/IR.md). */
+static bool inline_bytes(gen_t *g)
+{
+    char name[64];
+    snprintf(name, sizeof name, "%s_inline_bytes", g->prefix);
+    anvil_type_t *u32 = anvil_type_u32(g->ctx);
+    anvil_value_t *global = anvil_module_add_global(g->mod, name, u32, ANVIL_LINK_EXTERNAL);
+    uint32_t bytes = anvil_ctx_get_arch_info(g->ctx)->aligned_access_only ? 8 : 16;
+    return global && anvil_global_set_initializer(global, anvil_const_u32(g->ctx, bytes));
+}
+
 /* Constant sizes of narrow signed types: i8 200 copies 200 bytes, i16 40000 fills 40000. */
 static bool narrow_sizes(gen_t *g)
 {
@@ -163,6 +175,7 @@ int main(int argc, char **argv)
         {"x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT}, {"i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT},   {"aarch64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT},
         {"ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT},   {"ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT}, {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT},
         {"s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV},
+        {"m68k", ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT},
     };
     size_t chosen = sizeof targets / sizeof targets[0];
     for (size_t i = 0; i < sizeof targets / sizeof targets[0]; i++)
@@ -197,7 +210,7 @@ int main(int argc, char **argv)
 #define MEM_RUNTIME_SIZED(n) ok = ok && sized(&g, n);
     MEM_RUNTIME_SIZES(MEM_RUNTIME_SIZED)
 #undef MEM_RUNTIME_SIZED
-    ok = ok && sized(&g, -1) && globals(&g) && narrow_sizes(&g);
+    ok = ok && sized(&g, -1) && globals(&g) && narrow_sizes(&g) && inline_bytes(&g);
     if (ok) {
         /* A 32-bit size on every target: widened to the pointer's width where that is wider. */
         anvil_type_t *params[] = {g.bytes, g.bytes, anvil_type_u32(g.ctx)};

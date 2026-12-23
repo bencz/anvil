@@ -20,11 +20,6 @@ static bool ppc_type_is_fp(anvil_type_t *type)
     return type && (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64);
 }
 
-static bool ppc_type_is_void(anvil_type_t *type)
-{
-    return !type || type->kind == ANVIL_TYPE_VOID;
-}
-
 static bool ppc_type_is_signed(anvil_type_t *type)
 {
     return type && type->is_signed && !ppc_type_is_fp(type);
@@ -585,7 +580,7 @@ static bool lower_call(ppc_mir_lower_t *lower, anvil_instr_t *instr)
         call_def = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, 32, instr->result->type->kind != ANVIL_TYPE_U64);
         if (call_def == ANVIL_MIR_NO_VREG || !anvil_mir_set_fixed_reg(lower->base.mir, call_def, desc->gpr_return_reg))
             return false;
-    } else if (!sibling && instr->result && !ppc_type_is_void(instr->result->type)) {
+    } else if (!sibling && instr->result && instr->result->type && !anvil_type_is_void(instr->result->type)) {
         call_def = ppc_add_vreg_for_type(lower, instr->result->type);
         if (call_def == ANVIL_MIR_NO_VREG ||
             !anvil_mir_set_fixed_reg(lower->base.mir, call_def, ppc_type_is_fp(instr->result->type) ? desc->fpr_return_reg : desc->gpr_return_reg))

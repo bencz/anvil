@@ -7,8 +7,13 @@ anvil_mir_vreg_t anvil_agg_frame_object(anvil_mir_func_t *mir, size_t size, size
 {
     if (size == 0)
         return ANVIL_MIR_NO_VREG;
+    if (target.frame_align && align > target.frame_align)
+        return ANVIL_MIR_NO_VREG;
+    /* At least 8 bytes, up to the frame's own alignment. */
     if (align < 8)
         align = 8;
+    if (target.frame_align && align > target.frame_align)
+        align = target.frame_align;
     return anvil_agg_slot_address(mir, anvil_mir_add_frame_slot(mir, size, (uint32_t)align), target);
 }
 
@@ -129,9 +134,15 @@ size_t anvil_agg_register_parts(const anvil_agg_part_t *parts, size_t count, anv
 bool anvil_agg_copy(anvil_mir_func_t *mir, anvil_mir_vreg_t from, anvil_mir_vreg_t to,
                     size_t size, anvil_agg_target_t target)
 {
+    return anvil_agg_copy_aligned(mir, from, to, size, target.word, target);
+}
+
+bool anvil_agg_copy_aligned(anvil_mir_func_t *mir, anvil_mir_vreg_t from, anvil_mir_vreg_t to,
+                            size_t size, size_t align, anvil_agg_target_t target)
+{
     for (size_t offset = 0; offset < size;) {
-        unsigned piece = target.word;
-        while (piece > size - offset)
+        size_t piece = target.word;
+        while (piece > 1 && (piece > size - offset || piece > align))
             piece /= 2;
         anvil_mir_vreg_t value = load(mir, ANVIL_MIR_REG_GPR, (uint16_t)(piece * 8), from, (int64_t)offset);
         if (value == ANVIL_MIR_NO_VREG || !store(mir, value, to, (int64_t)offset))

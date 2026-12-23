@@ -186,6 +186,18 @@ typedef enum {
     ANVIL_CPU_X86_64_CLEARWATERFOREST, /* Intel Clearwater Forest */
     ANVIL_CPU_X86_64_ZEN5,           /* AMD Zen 5 */
     
+    /* Motorola 68000 family and ColdFire (5000 to 5499) */
+    ANVIL_CPU_M68K_68000 = 5000,     /* MC68000 */
+    ANVIL_CPU_M68K_68010,            /* MC68010 */
+    ANVIL_CPU_M68K_68020,            /* MC68020 with a 68881/68882 FPU */
+    ANVIL_CPU_M68K_68030,            /* MC68030 with a 68881/68882 FPU */
+    ANVIL_CPU_M68K_68040,            /* MC68040 (integrated FPU) */
+    ANVIL_CPU_M68K_68060,            /* MC68060 (integrated FPU) */
+    ANVIL_CPU_M68K_CPU32,            /* CPU32 (68332 family), no FPU */
+    ANVIL_CPU_M68K_5206,             /* ColdFire MCF5206 (ISA_A, no divide unit) */
+    ANVIL_CPU_M68K_5208,             /* ColdFire MCF5208 (ISA_A+, divide unit) */
+    ANVIL_CPU_M68K_5475,             /* ColdFire MCF5475 (V4e: ISA_B, divide unit, FPU) */
+
     ANVIL_CPU_COUNT
 } anvil_cpu_model_t;
 
@@ -415,6 +427,21 @@ typedef struct {
 
 /* The unit an instruction class runs on. */
 anvil_sched_unit_t anvil_sched_class_unit(anvil_sched_class_t sched_class);
+/* Motorola 68000 family and ColdFire features (bits 0 to 63, the m68k namespace). */
+#define ANVIL_FEATURE_M68K_MUL32        (1ULL << 0)   /* muls.l/mulu.l 32x32->32 (68020+, CPU32, ColdFire) */
+#define ANVIL_FEATURE_M68K_MUL64        (1ULL << 1)   /* muls.l/mulu.l 32x32->64 into Dh:Dl (68020 to 68040, CPU32) */
+#define ANVIL_FEATURE_M68K_DIV32        (1ULL << 2)   /* divs.l/divu.l and their remainders (68020+, CPU32, ColdFire divide unit) */
+#define ANVIL_FEATURE_M68K_EXTB         (1ULL << 3)   /* extb.l (68020+, CPU32, ColdFire) */
+#define ANVIL_FEATURE_M68K_FPU          (1ULL << 4)   /* a floating-point unit */
+#define ANVIL_FEATURE_M68K_FPU_ROUNDING (1ULL << 5)   /* fsadd/fdadd-style single and double rounding forms (68040, 68060, ColdFire) */
+#define ANVIL_FEATURE_M68K_COLDFIRE     (1ULL << 6)   /* ColdFire ISA: no byte/word arithmetic, reduced addressing, double-only FPU */
+#define ANVIL_FEATURE_M68K_ISA_B        (1ULL << 7)   /* ColdFire ISA_B: mvs/mvz */
+#define ANVIL_FEATURE_M68K_CAS          (1ULL << 8)   /* cas.b/cas.w/cas.l compare-and-swap (68020 to 68060) */
+#define ANVIL_FEATURE_M68K_UNALIGNED    (1ULL << 9)   /* word and long accesses at odd addresses (68020+, ColdFire) */
+#define ANVIL_FEATURE_M68K_SCALED_INDEX (1ULL << 10)  /* (d8,An,Xn*2), (d8,An,Xn*4) (68020+, CPU32, ColdFire) */
+#define ANVIL_FEATURE_M68K_SCALED_INDEX8 (1ULL << 11) /* (d8,An,Xn*8) (68020+, CPU32, ColdFire with an FPU) */
+#define ANVIL_FEATURE_M68K_BARREL_SHIFT (1ULL << 12)  /* shifts in a time independent of the count (68020+, CPU32, ColdFire); the 68000 and 68010 take two cycles a bit */
+/* Room for 51 more m68k features (bits 13 to 63) */
 
 /* ============================================================================
  * Feature Helper Macros

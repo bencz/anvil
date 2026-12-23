@@ -18,6 +18,13 @@ static long sys_write(const char *buf, long len)
     register long r4 __asm__("r4") = len;
     __asm__ volatile("svc 4" : "+r"(r2) : "r"(r3), "r"(r4) : "memory");
     return r2;
+#elif defined(__m68k__)
+    register long d0 __asm__("d0") = 4;
+    register long d1 __asm__("d1") = 1;
+    register long d2 __asm__("d2") = (long)buf;
+    register long d3 __asm__("d3") = len;
+    __asm__ volatile("trap #0" : "+r"(d0) : "r"(d1), "r"(d2), "r"(d3) : "memory");
+    return d0;
 #else
     register long r0 __asm__("r0") = 4;
     register long r3 __asm__("r3") = 1;

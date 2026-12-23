@@ -76,6 +76,7 @@ anvil/
 │   ├── anvil_x86_64_mir.h   # x86-64 MIR entry points
 │   ├── anvil_x86_mir.h      # x86 MIR entry points
 │   ├── anvil_ppc_mir.h      # Shared PPC MIR entry points
+│   ├── anvil_m68k_mir.h     # m68k MIR entry points
 │   └── anvil_mainframe_mir.h# Shared mainframe MIR entry points
 ├── src/
 │   ├── core/                # Core library
@@ -101,6 +102,7 @@ anvil/
 │       │   ├── ir_lower_instr.c         # Shared lowering driver and target-independent instructions
 │       │   ├── ir_lower_pair.c          # SELECT and 64-bit word pairs on 32-bit targets
 │       │   ├── ir_lower_bits.c          # Bit counts and byte swaps: priced forms, generic sequences, reversed accesses
+│       │   ├── ir_lower_soft_float.c    # Floating point through run-time routines on CPUs without an FPU
 │       │   ├── decimal_mir.c, decimal_mir.h # Decimal operations a target's instructions take
 │       │   ├── gnu_data.c, gnu_data.h # GAS data emission with symbol callback
 │       │   ├── dwarf.c, dwarf.h, dwarf_abbrev.h # Debug information directives of the GNU-syntax printers and their abbreviation table
@@ -125,12 +127,17 @@ anvil/
 │       │   ├── ppc_target.c, ppc_internal.h
 │       │   ├── targets/              # PPC32, PPC64 BE, PPC64 LE
 │       │   └── abi/                  # ELF32, ELFv1, ELFv2
-│       └── arm64/                     # Reference MachineIR backend
-│           ├── arm64.c               #   thin backend_ops driver
-│           ├── arm64_mir.c           #   source IR -> MachineIR -> asm
-│           ├── arm64_helpers.c
-│           ├── arm64_internal.h
-│           └── opt/                  # ARM64-specific peephole/branch passes
+│       ├── arm64/                     # Reference MachineIR backend
+│       │   ├── arm64.c               #   thin backend_ops driver
+│       │   ├── arm64_mir.c           #   source IR -> MachineIR -> asm
+│       │   ├── arm64_helpers.c
+│       │   ├── arm64_internal.h
+│       │   └── opt/                  # ARM64-specific peephole/branch passes
+│       └── m68k/                     # Motorola 68000 family and ColdFire
+│           ├── m68k_lower.c, m68k_legal.c, m68k_codegen.c, m68k_scalar.c
+│           ├── m68k_internal.h
+│           ├── abi/                  # Linux m68k SysV convention and varargs
+│           └── asm/                  # GAS printer (Motorola syntax)
 ├── tests/                   # Regression tests (see Testing)
 │   └── upstream/            # Reproducers of other compilers' defects, run by hand (each names its command)
 ├── examples/                # Example programs

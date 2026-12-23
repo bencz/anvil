@@ -40,6 +40,7 @@ static const target_t targets[] = {
     {"ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true, ANVIL_CPU_GENERIC, false},
     {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true, ANVIL_CPU_GENERIC, false},
     {"s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, "\tjg\t", "\tbrasl\t%r14,", "\tbr\t%r1\n", false, false, NULL, false, ANVIL_CPU_GENERIC, true},
+    {"m68k", ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT, "\tjmp ", "\tjsr ", "\tjmp (%a1)", false, false, NULL, true, ANVIL_CPU_GENERIC, false},
 };
 
 /* The printed function `name`: from its label to the next blank line or
@@ -550,7 +551,7 @@ static size_t stack_accesses(const char *text, anvil_arch_t arch)
 {
     static const char *const frame[] = {"\tlea", "\tstp x29,", "\tldp x29,", "\tstwu ", "\tstdu ", "\tstw %r0,", "\tstd %r0,", "\tlwz %r0,", "\tld %r0,"};
     size_t count = 0;
-    const char *slot = arch == ANVIL_ARCH_ARM64 ? "[" : arch == ANVIL_ARCH_X86 || arch == ANVIL_ARCH_X86_64 ? "(%" : "(%r1)";
+    const char *slot = arch == ANVIL_ARCH_ARM64 ? "[" : arch == ANVIL_ARCH_X86 || arch == ANVIL_ARCH_X86_64 ? "(%" : arch == ANVIL_ARCH_M68K ? "(%sp)" : "(%r1)";
     for (const char *line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
         const char *end = strchr(line, '\n');
         const char *at = strstr(line, slot);
@@ -656,13 +657,15 @@ static bool check_far_stack_args(const target_t *target)
     ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
     char *text = ok ? function_text(assembly, "far") : NULL;
     const char *far_store = target->arch == ANVIL_ARCH_ARM64 ? "\tadd x16, x29, x16\n\tstr x" : target->arch == ANVIL_ARCH_PPC32 ? "\tstwx %r"
-                            : target->arch == ANVIL_ARCH_PPC64 || target->arch == ANVIL_ARCH_PPC64LE ? "\tstdx %r" : NULL;
+                            : target->arch == ANVIL_ARCH_PPC64 || target->arch == ANVIL_ARCH_PPC64LE ? "\tstdx %r"
+                            : target->arch == ANVIL_ARCH_M68K ? ",(%a0)\n" : NULL;
     size_t far_stores = 0;
     for (const char *at = text; far_store && at && (at = strstr(at, far_store)) != NULL; at++)
         far_stores++;
     /* ARM64: all four stores through x16; PowerPC: the far pair, two
-     * words each on PPC32. */
-    size_t expected = target->arch == ANVIL_ARCH_ARM64 ? 4 : target->arch == ANVIL_ARCH_PPC32 ? 4 : 2;
+     * words each on PPC32 and m68k, whose stores go through a0, the address
+     * built past d16(An)'s reach (`move.l %fp,%a0`, `add.l #d,%a0`). */
+    size_t expected = target->arch == ANVIL_ARCH_ARM64 || target->arch == ANVIL_ARCH_PPC32 || target->arch == ANVIL_ARCH_M68K ? 4 : 2;
     ok = ok && jumps_to(text, target, "callee") && (!far_store || far_stores == expected);
     if (!ok)
         fprintf(stderr, "far stack arguments on %s: %zu far stores\n%s\n", target->name, far_stores, text ? text : anvil_ctx_get_error(ctx));

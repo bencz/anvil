@@ -43,6 +43,7 @@ typedef struct {
     void (*copy32)(void *, const void *, uint32_t);
     void (*copy_i8)(void *, const void *);
     void (*fill_i16)(void *);
+    const uint32_t *inline_bytes;
     bool routines;
 } prefix_t;
 
@@ -79,11 +80,12 @@ typedef struct {
     extern unsigned char P##_area[64];                                                                                                     \
     void P##_copy32(void *, const void *, uint32_t);                                                                                       \
     void P##_copy_i8(void *, const void *);                                                                                                \
-    void P##_fill_i16(void *);
+    void P##_fill_i16(void *);                                                                                                             \
+    extern uint32_t P##_inline_bytes;
 #define PREFIX(P, base_check, with_routines)                                                                                               \
     {base_check, P##_sized, sizeof P##_sized / sizeof P##_sized[0], P##_copy, P##_move, P##_vcopy, P##_vmove, P##_fill, P##_zero,          \
      P##_vfill, P##_cmp, P##_eq, P##_vcmp, P##_veq, P##_gcopy, P##_gfill, P##_gmove, P##_area, P##_copy32, P##_copy_i8, P##_fill_i16,      \
-     with_routines}
+     &P##_inline_bytes, with_routines}
 
 #define DECLARE_p(n) DECLARE_SIZE(p, n)
 #define DECLARE_r(n) DECLARE_SIZE(r, n)
@@ -315,8 +317,8 @@ static int check_prefix(const prefix_t *prefix)
             return failed(prefix, 8, size, 0);
         if (!check_compare(NULL, entry->vcmp, size, false) || !check_compare(NULL, entry->veq, size, true))
             return failed(prefix, 24, size, 0);
-        /* At most 16 bytes always expand inline. */
-        if (size <= 16 && routine_calls != calls)
+        /* The sizes the generator states always expand inline. */
+        if (size <= *prefix->inline_bytes && routine_calls != calls)
             return failed(prefix, 9, size, routine_calls - calls);
     }
     for (size_t size = 0; size <= LIMIT; size += size < 140 ? 1 : size < 600 ? 13 : 997) {

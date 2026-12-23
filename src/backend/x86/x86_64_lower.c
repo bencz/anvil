@@ -29,11 +29,6 @@ static bool x64_type_is_fp(anvil_type_t *type)
     return type && (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64);
 }
 
-static bool x64_type_is_void(anvil_type_t *type)
-{
-    return !type || type->kind == ANVIL_TYPE_VOID;
-}
-
 static bool x64_type_is_signed(anvil_type_t *type)
 {
     return type && type->is_signed && !x64_type_is_fp(type);
@@ -483,7 +478,7 @@ static bool lower_call(x64_mir_lower_t *lower, anvil_instr_t *instr)
             free(call_uses);
             return false;
         }
-    } else if (!sibling && instr->result && !x64_type_is_void(instr->result->type)) {
+    } else if (!sibling && instr->result && instr->result->type && !anvil_type_is_void(instr->result->type)) {
         call_def = x64_add_vreg_for_type(lower, instr->result->type);
         int ret_reg = x64_type_is_fp(instr->result->type) ? desc->fp_ret_reg : desc->int_ret_reg;
         if (call_def == ANVIL_MIR_NO_VREG || !anvil_mir_set_fixed_reg(lower->base.mir, call_def, ret_reg)) {

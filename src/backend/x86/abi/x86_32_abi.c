@@ -101,7 +101,7 @@ static const anvil_x86_plat_desc_t x86_plat_descs[] = {
      .format = &anvil_obj_format_coff, .runtime_helpers = &anvil_libgcc_helpers},
 };
 
-const anvil_agg_target_t x86_agg_target = {4, false};
+const anvil_agg_target_t x86_agg_target = {4, false, 0};
 
 const anvil_x86_cc_desc_t *anvil_x86_get_cc_desc(anvil_cc_t cc)
 {

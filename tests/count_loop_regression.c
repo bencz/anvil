@@ -794,7 +794,13 @@ static void test_stream_counter_read_after(void)
         CHECK(anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly, message);
         const anvil_arch_info_t *info = anvil_ctx_get_arch_info(ctx);
         snprintf(message, sizeof(message), "arch %d: the counter is rebuilt from a stream (stream.iv)", (int)arch);
-        CHECK(!(info->address_increments && info->ptr_size == 4) || has_named_value(func, "stream.iv"), message);
+        /* Where a stream replaced i's indexes; m68k's runtime-unrolled copies
+         * keep them (no counter branch converges them, and the rest loop's i
+         * starts at the copies' distance, not provably exact: R346). */
+        bool streamed = has_named_value(func, "stream");
+        CHECK(!(info->address_increments && info->ptr_size == 4 && streamed) || has_named_value(func, "stream.iv"), message);
+        snprintf(message, sizeof(message), "arch %d: a 32-bit target with counter branches streams the loop", (int)arch);
+        CHECK(!(info->address_increments && info->ptr_size == 4 && info->counter_branches) || streamed, message);
         free(assembly);
         anvil_module_destroy(module);
         anvil_ctx_destroy(ctx);

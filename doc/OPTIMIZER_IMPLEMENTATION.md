@@ -126,36 +126,41 @@ Referências dos contratos: [Intel SDM](https://www.intel.com/content/www/us/en/
 [AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst) e
 [ABI x64 SysV](https://gitlab.com/x86-psABIs/x86-64-ABI/-/raw/master/x86-64-ABI/low-level-sys-info.tex).
 
-The runner `tests/run_qemu.py` uses Clang, a linker for the target, the
-target's Linux sysroot and QEMU user mode, without registering binfmt or
-modifying the system. `--arch` picks the target (`arm64`, the default,
-`ppc32`, `ppc64`, `ppc64le`, `s390x`, the Linux s390x form), and with it MCC's
-`-arch`, Clang's `--target` and ABI flags, the dynamic loader, the linker
+The runner `tests/run_qemu.py` uses a reference C compiler, a linker for the
+target, the target's Linux sysroot and QEMU user mode, without registering
+binfmt or modifying the system. `--arch` picks the target (`arm64`, the
+default, `ppc32`, `ppc64`, `ppc64le`, `s390x`, the Linux s390x form, `m68k`),
+and with it MCC's `-arch`, the reference compiler (Clang with its `--target`;
+for m68k, which Clang lacks, `m68k-linux-gnu-gcc -mcpu=68040`, given the
+sysroot's `include/` as a system directory: GCC's code for its default 68020
+with a 68881 evaluates in extended precision, its 68040 code rounds every
+operation as ANVIL's does) and its ABI flags, the dynamic loader, the linker
 (LLD; the GNU linker for PowerPC64 ELFv1, which LLD does not link, and for
-s390x), the assembler of MCC's output (clang's integrated one; GNU as for
-s390x, `<triple>-as` through `-fno-integrated-as`, so the GNU syntax
-printer meets the real assembler) and the QEMU binary on the path;
-`--target`, `--linker`, `--assembler` and `--qemu` override them.
-`--sysroot` is the directory holding the C library's `include/` and `lib/`
-(`usr/<triple>` of extracted Debian cross packages); GCC's `libgcc.a` beside
-it (`usr/lib/gcc-cross/<triple>/<version>`) supplies the support routines a
-32-bit target's C needs. The atomics runtimes run where the generator has a
-variant (ARM64, plain and LSE; SystemZ prints no atomics yet). The
-vector-call test (`tests/vector_call_codegen.c` with
+s390x; the GCC driver's own for m68k), the assembler of MCC's output (clang's
+integrated one; GNU as for s390x, `<triple>-as` through `-fno-integrated-as`,
+so the GNU syntax printer meets the real assembler; the GCC driver's for m68k)
+and the QEMU binary on the path; `--cc`, `--target`, `--linker`, `--assembler`
+and `--qemu` override them. `--sysroot` is the directory holding the C
+library's `include/` and `lib/` (`usr/<triple>` of extracted Debian cross
+packages); GCC's `libgcc.a` beside it (`usr/lib/gcc-cross/<triple>/<version>`)
+supplies the support routines a 32-bit target's C needs. The atomics runtimes
+run where the generator has a variant (ARM64, plain and LSE; SystemZ prints no
+atomics yet). The vector-call test (`tests/vector_call_codegen.c` with
 `tests/vector_call_shim.c`: a vector kept in v20 across a call, saved and
 restored by the callee) runs on PPC64 and PPC64LE with a POWER8 CPU, not on
-PPC32 (qemu-ppc runs no VSX CPU) or s390x (its Linux ABI keeps no vector
-register whole across a call). The scalar variadic interoperability with Clang runs on
-every target. In this workspace, Debian packages were downloaded and
-extracted into `build/cross/root`. Inside Debian/WSL, after building the
-library and MCC for the host:
+PPC32 (qemu-ppc runs no VSX CPU), s390x (its Linux ABI keeps no vector
+register whole across a call) or m68k (no vector unit). The scalar variadic
+interoperability with the reference compiler runs on every target. In this
+workspace, Debian packages were downloaded and extracted into
+`build/cross/root`. Inside Debian/WSL, after building the library and MCC for
+the host:
 
 ```sh
 python3 tests/run_qemu.py --cc clang-19 --lib build/wsl/lib/libanvil.a --mcc build/wsl/mcc --sysroot build/cross/root/usr/aarch64-linux-gnu --qemu build/cross/root/usr/bin/qemu-aarch64
 ```
 
-`--corpus` adds the comparison of the complete MCC corpus against Clang, both
-run under QEMU; a program whose Clang build for the target is known wrong
+`--corpus` adds the comparison of the complete MCC corpus against the
+reference compiler, both run under QEMU; a program whose Clang build for the target is known wrong
 (`HOST_REFERENCE`, with the reason) is compared with Clang's host build
 instead. `--mcc-flags` passes options to every MCC compilation
 (`--mcc-flags=-mcpu=neoverse-v2`) and `--qemu-cpu` sets QEMU's CPU

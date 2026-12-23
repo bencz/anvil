@@ -53,6 +53,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/common/wide_mir.c \
 	$(SRC_DIR)/backend/common/runtime_helpers.c \
 	$(SRC_DIR)/backend/common/mir_cond.c \
+	$(SRC_DIR)/backend/common/ir_lower_soft_float.c \
 	$(SRC_DIR)/backend/common/mir_isel.c \
 	$(SRC_DIR)/backend/common/branch_reach.c \
 	$(SRC_DIR)/backend/common/switch_lower.c \
@@ -132,7 +133,13 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/arm64/abi/aapcs64.c \
 	$(SRC_DIR)/backend/arm64/abi/linux.c \
 	$(SRC_DIR)/backend/arm64/abi/darwin.c \
-	$(SRC_DIR)/backend/arm64/arm64_mir.c
+	$(SRC_DIR)/backend/arm64/arm64_mir.c \
+	$(SRC_DIR)/backend/m68k/m68k_lower.c \
+	$(SRC_DIR)/backend/m68k/m68k_legal.c \
+	$(SRC_DIR)/backend/m68k/m68k_codegen.c \
+	$(SRC_DIR)/backend/m68k/m68k_scalar.c \
+	$(SRC_DIR)/backend/m68k/abi/sysv.c \
+	$(SRC_DIR)/backend/m68k/asm/gas.c
 
 ANALYSIS_SRCS = \
 	$(SRC_DIR)/analysis/loops.c \
@@ -285,6 +292,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/pair_lowering_regression \
 	$(BUILD_DIR)/tests/mir_legal_regression \
 	$(BUILD_DIR)/tests/printer_data_regression \
+	$(BUILD_DIR)/tests/m68k_codegen_regression \
 	$(BUILD_DIR)/tests/decimal_regression \
 	$(BUILD_DIR)/tests/mem_ops_regression \
 	$(BUILD_DIR)/tests/loop_idiom_regression \
@@ -488,7 +496,7 @@ $(BUILD_DIR)/tests/decimal_routine_regression: tests/decimal_routine_regression.
 	$(CC) $(CFLAGS) tests/decimal_routine_regression.c runtime/anvil_decimal.c -o $@
 	@echo "Built $@"
 
-$(BUILD_DIR)/tests/%: tests/%.c tests/platform/$(HOST_PLATFORM)/host.c tests/platform/host.h tests/asm_text.h $(LIB_PATH)
+$(BUILD_DIR)/tests/%: tests/%.c tests/platform/$(HOST_PLATFORM)/host.c tests/platform/host.h tests/asm_text.h tests/target_name.h $(LIB_PATH)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $< tests/platform/$(HOST_PLATFORM)/host.c -o $@ $(LDFLAGS) -lanvil
 	@echo "Built $@"

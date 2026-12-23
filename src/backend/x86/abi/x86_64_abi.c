@@ -155,7 +155,7 @@ const anvil_x64_abi_desc_t *anvil_x64_get_abi_desc(anvil_abi_t abi)
     return NULL;
 }
 
-const anvil_agg_target_t x64_agg_target = {8, false};
+const anvil_agg_target_t x64_agg_target = {8, false, 0};
 
 anvil_abi_t anvil_x64_cc_abi(anvil_abi_t context_abi, anvil_cc_t cc)
 {

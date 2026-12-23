@@ -514,10 +514,20 @@ anvil_mir_vreg_t anvil_ir_symbol_address(anvil_ir_lower_t *lower, const char *sy
     return symbol_address(lower, symbol, false, 0, source);
 }
 
+/* The bits of an integer, floating or null constant. */
+static int64_t constant_bits(const anvil_value_t *value)
+{
+    if (value->kind == ANVIL_VAL_CONST_INT)
+        return value->data.i;
+    if (value->kind == ANVIL_VAL_CONST_FLOAT)
+        return (int64_t)anvil_fp_ieee_bits(value->data.f, value->type->size);
+    return 0;
+}
+
 static anvil_mir_vreg_t constant(anvil_ir_lower_t *lower, anvil_value_t *value)
 {
     anvil_mir_vreg_t vreg = lower->vreg_for_type(lower, value->type);
-    int64_t bits = value->kind == ANVIL_VAL_CONST_INT ? value->data.i : value->kind == ANVIL_VAL_CONST_FLOAT ? (int64_t)anvil_fp_ieee_bits(value->data.f, value->type->size) : 0;
+    int64_t bits = constant_bits(value);
     return vreg != ANVIL_MIR_NO_VREG && anvil_mir_add_instr_imm(lower->mir, ANVIL_MIR_OP_MOV, vreg, bits) ? vreg : ANVIL_MIR_NO_VREG;
 }
 
@@ -702,6 +712,33 @@ bool anvil_ir_lower_stack_extent(anvil_ir_lower_t *lower, const anvil_instr_t *i
     return extent != ANVIL_MIR_NO_VREG && anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_STACK_RESTORE, ANVIL_MIR_NO_VREG, &extent, 1);
 }
 
+/* Whether `value` is the incoming value of a PHI of a block `block` ends
+ * by branching to. */
+static bool feeds_successor_phi(const anvil_block_t *block, const anvil_value_t *value)
+{
+    const anvil_instr_t *last = block ? block->last : NULL;
+    const anvil_block_t *successors[] = {last ? last->true_block : NULL, last ? last->false_block : NULL};
+    for (size_t s = 0; last && (last->op == ANVIL_OP_BR || last->op == ANVIL_OP_BR_COND) && s < 2; s++)
+        for (const anvil_instr_t *phi = successors[s] ? successors[s]->first : NULL; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
+            for (size_t item = 0; item < phi->num_operands; item++)
+                if (phi->operands[item] == value && phi->phi_blocks && phi->phi_blocks[item] == block)
+                    return true;
+    return false;
+}
+
+/* A pointer advanced by a constant into a PHI (a loop's stream) is added
+ * where the IR placed it, after the accesses through the old pointer, on a
+ * target whose update forms advance only after their access
+ * (anvil_arch_info_t.address_increments): the access before the add then
+ * advances its base.  Elsewhere the add is left to the edge's copies, where
+ * a pre-increment access after it takes it. */
+static bool steps_in_place(const anvil_instr_t *instr)
+{
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(instr->owner_ctx);
+    return arch && (arch->address_increments & ANVIL_ADDRESS_POST_INCREMENT) && !(arch->address_increments & ANVIL_ADDRESS_PRE_INCREMENT) &&
+           feeds_successor_phi(instr->parent, instr->result);
+}
+
 bool anvil_ir_lower_gep(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 {
     if (instr->num_operands < 2 || !instr->result || !instr->aux_type)
@@ -747,7 +784,7 @@ bool anvil_ir_lower_gep(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
             return false;
         current = next;
     }
-    if (all_constant)
+    if (all_constant && !steps_in_place(instr))
         return anvil_lower_address_put(&lower->addresses, instr->result, current, constant_offset);
     return anvil_ir_add_offset(lower, current, constant_offset, &current) && anvil_lower_vreg_put(&lower->values, instr->result, current);
 }
@@ -799,10 +836,9 @@ bool anvil_ir_is_pair(const anvil_ir_lower_t *lower, anvil_type_t *type)
 
 bool anvil_ir_value_pair(anvil_ir_lower_t *lower, anvil_value_t *value, anvil_wide_pair_t *pair)
 {
-    int64_t constant = 0;
-    if (value->kind == ANVIL_VAL_CONST_INT)
-        constant = value->data.i;
-    else if (value->kind != ANVIL_VAL_CONST_NULL && !anvil_lower_constant_get(&lower->constants, value, &constant))
+    int64_t constant = constant_bits(value);
+    if (value->kind != ANVIL_VAL_CONST_INT && value->kind != ANVIL_VAL_CONST_FLOAT && value->kind != ANVIL_VAL_CONST_NULL &&
+        !anvil_lower_constant_get(&lower->constants, value, &constant))
         return anvil_lower_pair_get(&lower->pairs, value, &pair->hi, &pair->lo, NULL);
     /* Materialized at each use: a constant may be used in blocks the first
      * use does not dominate. */

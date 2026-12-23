@@ -12,13 +12,20 @@ static int fail(const char *message)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2 || argc > 3 || (argc == 3 && strcmp(argv[2], "win64") != 0))
-        return fail("expected an output assembly path and optional 'win64' target");
+    /* The target: x86-64 (SysV, or Win64 given 'win64'), or an m68k CPU
+     * model given 'm68k-<model>'. */
+    bool win64 = argc == 3 && strcmp(argv[2], "win64") == 0;
+    bool m68k = argc == 3 && strncmp(argv[2], "m68k-", 5) == 0;
+    if (argc < 2 || argc > 3 || (argc == 3 && !win64 && !m68k))
+        return fail("expected an output assembly path and optional 'win64' or 'm68k-<model>' target");
     anvil_ctx_t *ctx = anvil_ctx_create();
-    if (!ctx || anvil_ctx_set_target(ctx, ANVIL_ARCH_X86_64) != ANVIL_OK)
-        return fail("could not create native x86-64 context");
-    if (argc == 3 && anvil_ctx_set_abi(ctx, ANVIL_ABI_WIN64) != ANVIL_OK)
+    if (!ctx || anvil_ctx_set_target(ctx, m68k ? ANVIL_ARCH_M68K : ANVIL_ARCH_X86_64) != ANVIL_OK)
+        return fail("could not create the target's context");
+    if (win64 && anvil_ctx_set_abi(ctx, ANVIL_ABI_WIN64) != ANVIL_OK)
         return fail("could not select Win64 ABI");
+    anvil_cpu_model_t cpu;
+    if (m68k && (!anvil_cpu_model_lookup(ANVIL_ARCH_M68K, argv[2] + 5, &cpu) || anvil_ctx_set_cpu(ctx, cpu) != ANVIL_OK))
+        return fail("could not select the m68k CPU model");
 
     anvil_module_t *mod = anvil_module_create(ctx, "fcmp_i1_runtime");
     if (!mod) return fail("could not create module");
@@ -80,7 +87,7 @@ int main(int argc, char **argv)
     char *assembly = NULL;
     size_t assembly_len = 0;
     if (anvil_module_codegen(mod, &assembly, &assembly_len) != ANVIL_OK ||
-        !assembly) return fail("native module code generation failed");
+        !assembly) return fail(anvil_ctx_get_error(ctx));
     FILE *out = fopen(argv[1], "wb");
     if (!out || fwrite(assembly, 1, assembly_len, out) != assembly_len ||
         fclose(out) != 0) return fail("could not write assembly");

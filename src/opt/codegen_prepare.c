@@ -977,8 +977,8 @@ static anvil_instr_t *unconverted_access(anvil_instr_t *instr, bool loads, const
  * through the address cast to point to it: the same bytes move without a
  * transfer between register files, nor a split into words of a value wider
  * than the general registers (the copy of a struct in words, its fields
- * floating), where floating loads and stores keep every bit pattern (the
- * architecture's exact_float_features).  The loads go first: each one's
+ * floating), where floating loads and stores keep every bit pattern
+ * (anvil_ctx_float_copies_exact).  The loads go first: each one's
  * single use is counted before a store rewrite adds a use of a load. */
 static bool access_unconverted(anvil_func_t *func)
 {
@@ -986,7 +986,7 @@ static bool access_unconverted(anvil_func_t *func)
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
     /* A floating access of bits only a transfer between register files
      * keeps exactly would lose them where floating loads need not. */
-    if (!arch || !anvil_ctx_has_feature(ctx, arch->exact_float_features))
+    if (!anvil_ctx_float_copies_exact(ctx, arch))
         return true;
     anvil_def_use_t uses;
     if (!anvil_def_use_build(func, &uses))

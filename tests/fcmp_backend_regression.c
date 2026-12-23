@@ -1,5 +1,6 @@
 #include <anvil/anvil.h>
 #include <anvil/anvil_arm64_mir.h>
+#include <anvil/anvil_m68k_mir.h>
 #include <anvil/anvil_mainframe_mir.h>
 #include <anvil/anvil_machine.h>
 #include <anvil/anvil_ppc_mir.h>
@@ -42,6 +43,10 @@ static bool run_target_pipeline(anvil_arch_t arch, anvil_func_t *fn,
         allocated = mir && anvil_ppc_regalloc_mir(mir, ANVIL_PPC_VARIANT_PPC32);
         if (allocated) allocated = anvil_ppc_emit_mir(
             mir, ANVIL_PPC_VARIANT_PPC32, out_text, out_len);
+    } else if (arch == ANVIL_ARCH_M68K) {
+        mir = anvil_m68k_lower_func_to_mir(fn);
+        allocated = mir && anvil_m68k_regalloc_mir(mir);
+        if (allocated) allocated = anvil_m68k_emit_mir(mir, fn, out_text, out_len);
     } else {
         anvil_mainframe_variant_t variant = arch == ANVIL_ARCH_S370
             ? ANVIL_MAINFRAME_VARIANT_S370 : ANVIL_MAINFRAME_VARIANT_ZARCH;
@@ -102,6 +107,10 @@ static void check_target(anvil_arch_t arch, anvil_fcmp_pred_t pred)
         allocated = mir && anvil_ppc_regalloc_mir(mir, ANVIL_PPC_VARIANT_PPC32);
         emitted = allocated && anvil_ppc_emit_mir(
             mir, ANVIL_PPC_VARIANT_PPC32, &text, &len);
+    } else if (arch == ANVIL_ARCH_M68K) {
+        mir = anvil_m68k_lower_func_to_mir(fn);
+        allocated = mir && anvil_m68k_regalloc_mir(mir);
+        emitted = allocated && anvil_m68k_emit_mir(mir, fn, &text, &len);
     } else {
         mir = anvil_mainframe_lower_func_to_mir(
             fn, ANVIL_MAINFRAME_VARIANT_ZARCH);
@@ -135,6 +144,8 @@ static void check_target(anvil_arch_t arch, anvil_fcmp_pred_t pred)
         else if (arch == ANVIL_ARCH_PPC32)
             CHECK(strstr(text, "\tisel ") ? strstr(text, ", 3\n") != NULL : strstr(text, "%r0, 4, 31, 31") != NULL,
                   "PPC UNO must read CR0's unordered bit");
+        else if (arch == ANVIL_ARCH_M68K)
+            CHECK(strstr(text, "\tfjun ") || strstr(text, "\tfsun "), "m68k UNO must test the FPU's unordered condition");
         else
             CHECK(strstr(text, "LOCGR") ? strstr(text, ",1\n") != NULL : strstr(text, "BO    ") || strstr(text, "JO    "), "zArch UNO must take CC3 only");
         if (arch == ANVIL_ARCH_ARM64)
@@ -192,6 +203,45 @@ static void check_i1_memory_target(anvil_arch_t arch)
     anvil_ctx_destroy(ctx);
 }
 
+/* A compare's boolean extended to a byte (the optimizer folds zext to int
+ * and trunc to u8 into one): a copy of the byte holding 0 or 1, and for the
+ * sign extension its negation. */
+static void check_i1_byte_extension_target(anvil_arch_t arch, bool sign)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create();
+    CHECK(ctx && anvil_ctx_set_target(ctx, arch) == ANVIL_OK,
+          "i1 extension target context should initialize");
+    if (!ctx || !anvil_ctx_has_target(ctx)) return;
+    anvil_module_t *mod = anvil_module_create(ctx, "i1_byte");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *byte = sign ? anvil_type_i8(ctx) : anvil_type_u8(ctx);
+    anvil_type_t *params[] = { i32, i32 };
+    anvil_func_t *fn = anvil_func_create(mod, sign ? "less_mask" : "greater_byte",
+        anvil_type_func(ctx, byte, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *cmp = anvil_build_cmp_gt(ctx, anvil_func_get_param(fn, 0),
+        anvil_func_get_param(fn, 1), "cmp");
+    anvil_value_t *wide = sign ? anvil_build_sext(ctx, cmp, byte, "wide")
+                               : anvil_build_zext(ctx, cmp, byte, "wide");
+    CHECK(wide && anvil_build_ret(ctx, wide), "i1 byte extension should build");
+    anvil_mir_func_t *mir = NULL;
+    char *text = NULL;
+    size_t len = 0;
+    CHECK(run_target_pipeline(arch, fn, &mir, &text, &len),
+          "an i1 extended to a byte must lower, allocate, and emit on every target");
+    bool saw_negate = false;
+    if (mir) for (size_t i = 0; i < anvil_mir_num_instrs(mir); i++) {
+        anvil_mir_instr_info_t info;
+        if (anvil_mir_get_instr_info(mir, i, &info) && info.op == ANVIL_MIR_OP_NEG)
+            saw_negate = true;
+    }
+    CHECK(saw_negate == sign, "only the sign extension of an i1 negates it");
+    free(text);
+    anvil_mir_func_destroy(mir);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 static void check_s370_hfp_compare(void)
 {
     anvil_ctx_t *ctx = anvil_ctx_create();
@@ -225,13 +275,17 @@ int main(void)
 {
     const anvil_arch_t targets[] = {
         ANVIL_ARCH_X86, ANVIL_ARCH_X86_64, ANVIL_ARCH_ARM64,
-        ANVIL_ARCH_PPC32, ANVIL_ARCH_ZARCH
+        ANVIL_ARCH_PPC32, ANVIL_ARCH_ZARCH, ANVIL_ARCH_M68K
     };
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++)
         for (int p = ANVIL_FCMP_FALSE; p <= ANVIL_FCMP_TRUE; p++)
             check_target(targets[t], (anvil_fcmp_pred_t)p);
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++)
         check_i1_memory_target(targets[t]);
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+        check_i1_byte_extension_target(targets[t], false);
+        check_i1_byte_extension_target(targets[t], true);
+    }
     check_s370_hfp_compare();
     if (failures) return 1;
     puts("FCMP cross-backend regression tests passed");

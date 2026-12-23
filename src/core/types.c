@@ -1394,6 +1394,11 @@ bool anvil_type_decimal_is_signed(anvil_type_t *type)
     return type && type->kind == ANVIL_TYPE_DECIMAL && type->data.decimal.is_signed;
 }
 
+bool anvil_type_is_void(anvil_type_t *type)
+{
+    return type && type->kind == ANVIL_TYPE_VOID;
+}
+
 bool anvil_type_is_bool(anvil_type_t *type)
 {
     return type && type->kind == ANVIL_TYPE_I1;

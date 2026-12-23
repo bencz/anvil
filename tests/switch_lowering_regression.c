@@ -137,7 +137,7 @@ static bool run_return_case(bool code_default, size_t allowance, bool *completed
 static void test_wide_selector(void)
 {
     static const anvil_arch_t arches[] = {ANVIL_ARCH_X86, ANVIL_ARCH_PPC32, ANVIL_ARCH_S390, ANVIL_ARCH_X86_64, ANVIL_ARCH_ARM64,
-                                          ANVIL_ARCH_PPC64, ANVIL_ARCH_ZARCH};
+                                          ANVIL_ARCH_PPC64, ANVIL_ARCH_ZARCH, ANVIL_ARCH_M68K};
     for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a], NULL);
         anvil_module_t *module = anvil_module_create(ctx, "wide");

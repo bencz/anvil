@@ -5,7 +5,8 @@
 # x86_64 runs natively, i386 through cc -m32, Win64 through MinGW-w64 and
 # Wine, other targets through clang, ld.lld and qemu-user as freestanding
 # Linux programs, PowerPC also for POWER8 and POWER9 (their BCD
-# instructions) under qemu's models of them.  A target is skipped when its toolchain or emulator is
+# instructions) under qemu's models of them, m68k through GCC and qemu-user
+# on each CPU model.  A target is skipped when its toolchain or emulator is
 # missing; any failure fails the run.
 #
 # Usage: run_decimal_runtime.sh <build-dir>
@@ -100,6 +101,41 @@ emulated() {    # target triple qemu-name linker clang-flags...
 # The CPU qemu emulates for the next emulated targets (none: its default).
 qemu_cpu=()
 
+# gnu_helpers: the helper objects (into `helpers`) for gnu_emulated.
+source "$(dirname "${BASH_SOURCE[0]}")/gnu_helpers.sh"
+
+# A target clang has no back end for, through the GNU cross compiler
+# (<triple>-gcc and its linker) and qemu-user emulating `qemu-model`.  The
+# run-time helpers come from bench/ir/qemu (libgcc's multilibs do not cover
+# every CPU model), its floating-point routines too where `soft-float` is 1.
+gnu_emulated() {    # target triple qemu-name qemu-model soft-float gcc-flags...
+    local target="$1" triple="$2" qemu model="$4" soft="$5" gcc="$2-gcc"
+    if ! qemu="$(qemu_for "$3")"; then
+        echo "decimal $target: skipped (qemu-$3 unavailable)"
+        return
+    fi
+    shift 5
+    if ! have "$gcc"; then
+        echo "decimal $target: skipped ($gcc unavailable)"
+        return
+    fi
+    generate "$target" || return
+    local flags=("$@" -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic)
+    if ! "$gcc" "$@" -c "$tmpdir/$target.s" -o "$tmpdir/$target.anvil.o" ||
+       ! "$gcc" "${flags[@]}" -DDECIMAL_FREESTANDING -c tests/decimal_runtime_shim.c -o "$tmpdir/$target.shim.o" ||
+       ! "$gcc" "${flags[@]}" -c runtime/anvil_decimal.c -o "$tmpdir/$target.runtime.o" ||
+       ! "$gcc" "${flags[@]}" -c tests/platform/freestanding_start.c -o "$tmpdir/$target.start.o" ||
+       ! gnu_helpers "$gcc" "$tmpdir/$target" "$soft" "${flags[@]}" ||
+       ! "$gcc" "$@" -nostdlib -static -e _start "$tmpdir/$target.start.o" "$tmpdir/$target.shim.o" \
+            "$tmpdir/$target.runtime.o" "$tmpdir/$target.anvil.o" "${helpers[@]}" -o "$tmpdir/$target"; then
+        echo "decimal $target: FAILED (build)"
+        failed=1
+        return
+    fi
+    "$qemu" -cpu "$model" "$tmpdir/$target"
+    report "$target" $?
+}
+
 windows() {
     local mingw=x86_64-w64-mingw32-gcc
     if ! have "$mingw" || ! have wine; then
@@ -133,4 +169,9 @@ emulated ppc64le-power8 powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
 qemu_cpu=(-cpu power9)
 emulated ppc64-power9 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
 emulated ppc64le-power9 powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
+# Every m68k CPU model on qemu's model of it (gnu_m68k_model).
+for cpu in "${gnu_m68k_models[@]}"; do
+    gnu_m68k_model "$cpu"
+    gnu_emulated "m68k-$cpu" m68k-linux-gnu m68k "$qemu_model" "$soft_float" -mcpu="$cpu"
+done
 exit "$failed"

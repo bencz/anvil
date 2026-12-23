@@ -1,6 +1,6 @@
 /* 64-bit values on targets with 32-bit general registers travel as word
  * pairs, lowered by one shared implementation (backend/common/ir_lower_pair.c)
- * on i386, 32-bit PowerPC and S/390:
+ * on i386, 32-bit PowerPC, S/390 and the m68k:
  *   - a truncation to i1 keeps only the low bit (an AND with 1);
  *   - a load at a constant offset takes the offset as both words'
  *     displacements, SystemZ included;
@@ -21,6 +21,7 @@
 #include "anvil/anvil_mainframe_mir.h"
 #include "anvil/anvil_opt.h"
 #include "platform/host.h"
+#include "anvil/anvil_m68k_mir.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +47,7 @@ static const target_t targets[] = {
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, "i486", false},
     {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G4, "ppc32", true},
     {ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, "s390", true},
+    {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68020, "m68k", false},
 };
 
 static anvil_mir_func_t *lower(anvil_arch_t arch, anvil_func_t *func)
@@ -57,6 +59,8 @@ static anvil_mir_func_t *lower(anvil_arch_t arch, anvil_func_t *func)
         return anvil_ppc_lower_func_to_mir(func, ANVIL_PPC_VARIANT_PPC32);
     case ANVIL_ARCH_S390:
         return anvil_mainframe_lower_func_to_mir(func, ANVIL_MAINFRAME_VARIANT_S390);
+    case ANVIL_ARCH_M68K:
+        return anvil_m68k_lower_func_to_mir(func);
     default:
         return NULL;
     }
@@ -236,7 +240,9 @@ static const char rotate_driver[] =
     "}\n";
 
 /* rotate(x, n): x rotated left by a u64 count, on every pair target that
- * prices a 32-bit rotate (the count lowered from its low word). */
+ * prices a 32-bit rotate (the count lowered from its low word): all but
+ * S/390 (RLL is z/Architecture's) and m68k (its rol.l is not priced yet,
+ * doc/REVIEW.md R106), whose rotates are shifts. */
 static void test_rotate_count(const target_t *target)
 {
     static const anvil_opt_level_t levels[] = {ANVIL_OPT_NONE, ANVIL_OPT_STANDARD};
@@ -252,7 +258,7 @@ static void test_rotate_count(const target_t *target)
         char message[128];
         snprintf(message, sizeof(message), "%s O%d: a u32 rotated by a u64 count", target->name, levels[l] ? 2 : 0);
         bool priced = anvil_vector_shape_cost(ctx, ANVIL_OP_ROTL, u32, ANVIL_VECTOR_SHAPE_SCALAR) != 0;
-        CHECK(priced || target->arch == ANVIL_ARCH_S390, message);
+        CHECK(priced || target->arch == ANVIL_ARCH_S390 || target->arch == ANVIL_ARCH_M68K, message);
         if (!priced) {
             anvil_ctx_destroy(ctx);
             continue;

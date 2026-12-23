@@ -38,11 +38,6 @@ static bool type_is_integer(const anvil_type_t *type)
     }
 }
 
-static bool type_is_void(const anvil_type_t *type)
-{
-    return type && type->kind == ANVIL_TYPE_VOID;
-}
-
 static bool type_is_bool_like(const anvil_type_t *type)
 {
     return anvil_sem_bool_type(type);
@@ -910,7 +905,7 @@ static bool verify_call(const anvil_module_t *mod,
     }
 
     anvil_type_t *ret_type = fn_type->data.func.ret;
-    if (type_is_void(ret_type)) {
+    if (anvil_type_is_void(ret_type)) {
         if (!instr->result) return true;
     } else if (instr->result && type_equal(instr->result->type, ret_type)) {
         return true;
@@ -1072,7 +1067,7 @@ static bool verify_ret(const anvil_func_t *func,
                        size_t error_len)
 {
     anvil_type_t *ret_type = func->type->data.func.ret;
-    if (type_is_void(ret_type)) {
+    if (anvil_type_is_void(ret_type)) {
         if (instr->num_operands == 0) return true;
         return anvil_format_failure(error, error_len,
                            "return in function %s returns a value from void function",

@@ -82,6 +82,10 @@ struct anvil_ir_lower {
     anvil_lower_map_t pairs;
     anvil_lower_map_t constants;
     anvil_wide_target_t wide;
+    /* A CPU without an FPU: a float lives in a general register, a double
+     * in a pair (vreg_for_type, pair_type), and the floating operations
+     * call the run-time library (wide.helpers, anvil_ir_lower_soft_float). */
+    bool soft_float;
     /* Register classes (bit per anvil_mir_reg_class_t) in which the
      * target's MIR SELECT picks a value; a select in another class
      * branches. */
@@ -192,6 +196,11 @@ bool anvil_ir_select_words(anvil_ir_lower_t *lower, const anvil_block_t *parent,
  * byte order. */
 bool anvil_ir_pair_instr(const anvil_ir_lower_t *lower, const anvil_instr_t *instr);
 bool anvil_ir_lower_pair_instr(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
+/* Whether `instr` is a floating-point operation, compare, conversion or
+ * bitcast of a soft-float target, which anvil_ir_lower_soft_float lowers
+ * to the run-time routines (ir_lower_soft_float.c). */
+bool anvil_ir_soft_float_instr(const anvil_ir_lower_t *lower, const anvil_instr_t *instr);
+bool anvil_ir_lower_soft_float(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
 /* Whether `compare` is an integer compare of word pairs that only the
  * conditional branch right after it reads: it is not computed, and
  * anvil_ir_lower_pair_branch lowers that branch as branches on the high

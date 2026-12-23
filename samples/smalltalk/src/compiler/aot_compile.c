@@ -926,6 +926,7 @@ static bool target_configuration(anvil_arch_t target, anvil_abi_t requested,
     case ANVIL_ARCH_PPC32:
     case ANVIL_ARCH_PPC64:
     case ANVIL_ARCH_PPC64LE:
+    case ANVIL_ARCH_M68K:
         if (requested != ANVIL_ABI_DEFAULT && requested != ANVIL_ABI_SYSV)
             return false;
         *effective_out = requested == ANVIL_ABI_DEFAULT

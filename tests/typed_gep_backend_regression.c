@@ -7,6 +7,7 @@
 #include <anvil/anvil_x86_64_mir.h>
 #include <anvil/anvil_ppc_mir.h>
 #include <anvil/anvil_mainframe_mir.h>
+#include <anvil/anvil_m68k_mir.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,7 +59,8 @@ static anvil_func_t *build_nested_gep(anvil_ctx_t *ctx,
     anvil_build_store(ctx, anvil_const_i32(ctx, 14),
         anvil_build_gep(ctx, record, base, wide_indices, 3, "wide.index"));
     /* Exact constant offset: 1*sizeof(record=24) + field offset 8 +
-     * 3*sizeof(i32) = 44. This must remain one checked folded displacement. */
+     * 3*sizeof(i32) = 44 (22 + 6 + 12 = 40 where an i32 is 2-aligned, as on
+     * the m68k). This must remain one checked folded displacement. */
     anvil_value_t *constant_indices[] = {
         anvil_const_i32(ctx, 1), anvil_const_i32(ctx, 2),
         anvil_const_i32(ctx, 3)
@@ -79,8 +81,12 @@ static anvil_func_t *build_nested_gep(anvil_ctx_t *ctx,
 }
 
 static void check_mir_walk(anvil_mir_func_t *mir, const char *backend,
-                           uint16_t pointer_bits)
+                           uint16_t pointer_bits, anvil_ctx_t *ctx)
 {
+    anvil_type_t *fields[] = { anvil_type_i32(ctx), anvil_type_i8(ctx), anvil_type_array(ctx, anvil_type_i32(ctx), 4) };
+    anvil_type_t *record = anvil_type_literal_struct(ctx, fields, 3, false);
+    int64_t record_size = (int64_t)anvil_type_size(record);
+    int64_t array_offset = (int64_t)anvil_type_struct_field_offset(record, 2);
     char message[160];
     snprintf(message, sizeof(message), "%s nested typed GEP should lower", backend);
     CHECK(mir != NULL, message);
@@ -94,17 +100,17 @@ static void check_mir_walk(anvil_mir_func_t *mir, const char *backend,
     for (size_t i = 0; i < anvil_mir_num_instrs(mir); i++) {
         anvil_mir_instr_info_t info;
         if (!anvil_mir_get_instr_info(mir, i, &info)) continue;
-        if (info.op == ANVIL_MIR_OP_MOV && info.has_imm && info.imm == 24)
+        if (info.op == ANVIL_MIR_OP_MOV && info.has_imm && info.imm == record_size)
             scale_source = true;
         if (info.op == ANVIL_MIR_OP_MOV && info.has_imm && info.imm == 4)
             scale_element = true;
-        if (info.op == ANVIL_MIR_OP_MOV && info.has_imm && info.imm == 8)
+        if (info.op == ANVIL_MIR_OP_MOV && info.has_imm && info.imm == array_offset)
             field_offset = true;
-        if (info.has_imm && info.imm == 44)
+        if (info.has_imm && info.imm == record_size + array_offset + 12)
             exact_constant_offset = true;
         if (info.op == ANVIL_MIR_OP_SEXT) signed_normalized = true;
         if (info.op == ANVIL_MIR_OP_ZEXT) unsigned_normalized = true;
-        if (info.has_imm && info.imm == -16) negative_constant = true;
+        if (info.has_imm && info.imm == array_offset - record_size) negative_constant = true;
         if (info.op == ANVIL_MIR_OP_MUL) {
             muls++;
             const anvil_mir_vreg_info_t *def =
@@ -121,16 +127,16 @@ static void check_mir_walk(anvil_mir_func_t *mir, const char *backend,
         }
     }
     snprintf(message, sizeof(message),
-             "%s GEP must scale the first index by sizeof(source)=24", backend);
+             "%s GEP must scale the first index by sizeof(source)=%lld", backend, (long long)record_size);
     CHECK(scale_source, message);
     snprintf(message, sizeof(message),
              "%s GEP must scale nested array index by sizeof(i32)=4", backend);
     CHECK(scale_element, message);
     snprintf(message, sizeof(message),
-             "%s GEP must apply the distinct struct field offset 8", backend);
+             "%s GEP must apply the distinct struct field offset %lld", backend, (long long)array_offset);
     CHECK(field_offset, message);
     snprintf(message, sizeof(message),
-             "%s GEP must fold the all-constant nested offset to exactly 44", backend);
+             "%s GEP must fold the all-constant nested offset to exactly %lld", backend, (long long)(record_size + array_offset + 12));
     CHECK(exact_constant_offset, message);
     snprintf(message, sizeof(message),
              "%s GEP must sign-extend a dynamic i8 index to pointer width", backend);
@@ -139,7 +145,7 @@ static void check_mir_walk(anvil_mir_func_t *mir, const char *backend,
              "%s GEP must zero-extend a dynamic u16 index to pointer width", backend);
     CHECK(unsigned_normalized, message);
     snprintf(message, sizeof(message),
-             "%s GEP must preserve checked negative i64 constant offset -16", backend);
+             "%s GEP must preserve checked negative i64 constant offset %lld", backend, (long long)(array_offset - record_size));
     CHECK(negative_constant, message);
     snprintf(message, sizeof(message),
              "%s GEP dynamic indices/scales must have pointer-width MIR types",
@@ -173,13 +179,15 @@ static void run_arch(anvil_arch_t arch, const char *name)
             case ANVIL_ARCH_S370:
                 mir = anvil_mainframe_lower_func_to_mir(
                     fn, ANVIL_MAINFRAME_VARIANT_S370); break;
+            case ANVIL_ARCH_M68K:
+                mir = anvil_m68k_lower_func_to_mir(fn); break;
             default: break;
         }
         if (!mir && anvil_ctx_get_error(ctx)[0])
             fprintf(stderr, "[%s diagnostic] %s\n", name,
                     anvil_ctx_get_error(ctx));
         const anvil_arch_info_t *info = anvil_ctx_get_arch_info(ctx);
-        check_mir_walk(mir, name, (uint16_t)(info->ptr_size * 8));
+        check_mir_walk(mir, name, (uint16_t)(info->ptr_size * 8), ctx);
     }
     anvil_module_destroy(mod);
     anvil_ctx_destroy(ctx);
@@ -285,6 +293,7 @@ int main(void)
     run_arch(ANVIL_ARCH_X86_64, "x86-64");
     run_arch(ANVIL_ARCH_PPC32, "PPC32");
     run_arch(ANVIL_ARCH_S370, "mainframe");
+    run_arch(ANVIL_ARCH_M68K, "m68k");
     if (failures) {
         fprintf(stderr, "typed GEP backend regressions failed: %d\n", failures);
         return 1;

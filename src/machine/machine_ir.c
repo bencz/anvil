@@ -595,6 +595,15 @@ bool anvil_mir_set_registerless(anvil_mir_func_t *func, anvil_mir_vreg_t vreg, b
     return true;
 }
 
+bool anvil_mir_set_narrow(anvil_mir_func_t *func, anvil_mir_vreg_t vreg, bool narrow)
+{
+    if (!anvil_mir_valid_vreg(func, vreg))
+        return false;
+    anvil_mir_clear_allocations(func);
+    func->vregs[vreg].narrow = narrow;
+    return true;
+}
+
 bool anvil_mir_set_fixed_reg(anvil_mir_func_t *func, anvil_mir_vreg_t vreg,
                              int phys_reg)
 {
@@ -1374,7 +1383,8 @@ static bool mir_vregs_coalescible(const anvil_mir_func_t *func,
     const anvil_mir_vreg_info_t *src_info = &func->vregs[src];
     if (dst_info->has_fixed_reg || src_info->has_fixed_reg) return false;
     return dst_info->reg_class == src_info->reg_class &&
-           dst_info->size_bits == src_info->size_bits;
+           dst_info->size_bits == src_info->size_bits &&
+           dst_info->narrow == src_info->narrow;
 }
 
 static void recompute_block_instr_ranges(anvil_mir_func_t *func);
@@ -3130,9 +3140,9 @@ static bool mir_bundle_continues(const anvil_mir_func_t *func, size_t index);
 /* Whether a value of `size_bits` must sit in one of the class's narrow
  * registers (anvil_regalloc_class_config_t.narrow_bits), and whether
  * `phys` is one. */
-static bool scratch_value_narrow(const anvil_regalloc_class_config_t *config, uint16_t size_bits)
+static bool scratch_value_narrow(const anvil_regalloc_class_config_t *config, const anvil_mir_vreg_info_t *info)
 {
-    return config && anvil_mir_value_narrow(config->narrow_bits, size_bits);
+    return config && anvil_mir_value_narrow(config->narrow_bits, info);
 }
 
 static bool scratch_phys_narrow(const anvil_regalloc_class_config_t *config, int phys)
@@ -3163,7 +3173,7 @@ static bool instruction_scratch_needs(const anvil_mir_func_t *func,
         anvil_mir_reg_class_t reg_class = func->vregs[use].reg_class;
         if (!valid_reg_class(reg_class)) return false;
         needs[reg_class]++;
-        if (scratch_value_narrow(spill_config_for_class(configs, num_configs, reg_class), func->vregs[use].size_bits))
+        if (scratch_value_narrow(spill_config_for_class(configs, num_configs, reg_class), &func->vregs[use]))
             narrow_needs[reg_class]++;
     }
 
@@ -3172,7 +3182,7 @@ static bool instruction_scratch_needs(const anvil_mir_func_t *func,
     if (assignment_is_spilled(func, instr->def)) {
         anvil_mir_reg_class_t reg_class = func->vregs[instr->def].reg_class;
         if (!valid_reg_class(reg_class)) return false;
-        if (scratch_value_narrow(spill_config_for_class(configs, num_configs, reg_class), func->vregs[instr->def].size_bits)) {
+        if (scratch_value_narrow(spill_config_for_class(configs, num_configs, reg_class), &func->vregs[instr->def])) {
             if (!narrow_needs[reg_class]) {
                 needs[reg_class]++;
                 narrow_needs[reg_class]++;
@@ -3248,8 +3258,7 @@ static bool scratch_configs_cover_spills(
             mir_result_reload_register(func, instr) >= 0) {
             const anvil_mir_vreg_info_t *first = &func->vregs[instr->uses[0]];
             own[first->reg_class]--;
-            if (own_narrow[first->reg_class] && scratch_value_narrow(spill_config_for_class(scratch_configs, num_scratch_configs, first->reg_class),
-                                                                    first->size_bits))
+            if (own_narrow[first->reg_class] && scratch_value_narrow(spill_config_for_class(scratch_configs, num_scratch_configs, first->reg_class), first))
                 own_narrow[first->reg_class]--;
         }
         for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
@@ -3321,9 +3330,13 @@ static anvil_mir_vreg_t add_assigned_vreg(anvil_mir_func_t *func, anvil_mir_reg_
     return vreg;
 }
 
-static anvil_mir_vreg_t add_spill_temp_vreg(anvil_mir_func_t *func, anvil_mir_reg_class_t reg_class, uint16_t size_bits, bool is_signed, int phys_reg)
+/* A register for a reload or a spilled result, shaped like `value`. */
+static anvil_mir_vreg_t add_spill_temp_vreg(anvil_mir_func_t *func, anvil_mir_vreg_info_t value, int phys_reg)
 {
-    return add_assigned_vreg(func, reg_class, size_bits, is_signed, phys_reg, true);
+    anvil_mir_vreg_t temp = add_assigned_vreg(func, value.reg_class, value.size_bits, value.is_signed, phys_reg, true);
+    if (temp != ANVIL_MIR_NO_VREG)
+        func->vregs[temp].narrow = value.narrow;
+    return temp;
 }
 
 static bool reserve_materialized_instrs(anvil_mir_instr_t **instrs,
@@ -3458,7 +3471,7 @@ static bool append_spill_store(anvil_mir_instr_t **instrs,
 static bool next_scratch_phys(const anvil_regalloc_class_config_t *configs,
                               size_t num_configs,
                               anvil_mir_reg_class_t reg_class,
-                              uint16_t size_bits,
+                              const anvil_mir_vreg_info_t *value,
                               uint64_t taken[ANVIL_MIR_REG_CLASS_COUNT],
                               const scratch_occupancy_t *occupancy,
                               const uint64_t excluded[ANVIL_MIR_REG_CLASS_COUNT],
@@ -3470,7 +3483,7 @@ static bool next_scratch_phys(const anvil_regalloc_class_config_t *configs,
         spill_config_for_class(configs, num_configs, reg_class);
     if (!config || config->num_phys_regs <= 0) return false;
 
-    bool narrow = scratch_value_narrow(config, size_bits);
+    bool narrow = scratch_value_narrow(config, value);
     for (int pass = narrow ? 1 : 0; pass < 2; pass++) {
         for (size_t index = 0; index < (size_t)config->num_phys_regs; index++) {
             int candidate = anvil_regalloc_config_register(config, (int)index);
@@ -4503,7 +4516,7 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
                         holders[info->reg_class][reg] > (reg == preferred ? lend_count[best] : 0) ||
                         (pass == PICK_LENT ? reg != preferred : anvil_regalloc_config_has_register(scratch, reg) != (pass == PICK_SCRATCH)))
                         continue;
-                    if (scratch_value_narrow(config, info->size_bits) && !scratch_phys_narrow(config, reg))
+                    if (scratch_value_narrow(config, info) && !scratch_phys_narrow(config, reg))
                         continue;
                     if (anvil_mir_call_loses_upper_bits(func, call_classes, info->reg_class, reg, info->size_bits))
                         continue;
@@ -4571,6 +4584,8 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
         const anvil_mir_vreg_info_t *info = &func->vregs[ctx.splits[k].value];
         ctx.splits[k].copy = add_assigned_vreg(func, info->reg_class, info->size_bits, info->is_signed, ctx.splits[k].phys_reg, false);
         ok = ctx.splits[k].copy != ANVIL_MIR_NO_VREG;
+        if (ok)
+            func->vregs[ctx.splits[k].copy].narrow = func->vregs[ctx.splits[k].value].narrow;
     }
     for (size_t index = 0; ok && ctx.num_splits && index < func->num_instrs; index++) {
         const anvil_mir_instr_t *instr = &func->instrs[index];
@@ -4803,9 +4818,11 @@ bool anvil_mir_split_around_cold_calls(anvil_mir_func_t *func, const bool *split
                 cap_moves = grown_cap;
             }
             const anvil_mir_vreg_info_t *info = &func->vregs[value];
+            bool narrow = info->narrow;
             anvil_mir_vreg_t copy = anvil_mir_add_vreg_typed(func, info->reg_class, info->size_bits, info->is_signed);
             if (!(ok = copy != ANVIL_MIR_NO_VREG))
                 break;
+            func->vregs[copy].narrow = narrow;
             moves[num_moves++] = (cold_move_t){.block = (anvil_mir_block_t)block, .value = (anvil_mir_vreg_t)value, .copy = copy};
             restore_after[block] = end;
         }
@@ -5294,16 +5311,17 @@ bool anvil_mir_materialize_spills(
             /* The first operand of an operation computed into it reloads
              * into the result's register when no other operand holds that
              * register (the allocator would share it so): no copy before
-             * a two-address form. */
+             * a two-address form.  A narrow value only into a narrow one. */
             int into = u == 0 && num_held == 0 && !mir_bundle_continues(func, i) ? mir_result_reload_register(func, old) : -1;
+            const anvil_regalloc_class_config_t *into_config = spill_config_for_class(scratch_configs, num_scratch_configs, info->reg_class);
+            if (into >= 0 && scratch_value_narrow(into_config, info) && !scratch_phys_narrow(into_config, into))
+                into = -1;
             if (into >= 0 && !((scratch_taken[info->reg_class] | excluded[info->reg_class]) >> into & 1))
                 phys_reg = into;
             ok = (phys_reg >= 0 || next_scratch_phys(scratch_configs, num_scratch_configs,
-                                                     info->reg_class, info->size_bits, scratch_taken, &occupancy,
+                                                     info->reg_class, info, scratch_taken, &occupancy,
                                                      excluded, bundle_start, i, &phys_reg)) &&
-                 (temp = add_spill_temp_vreg(func, info->reg_class,
-                                             info->size_bits, info->is_signed,
-                                             phys_reg)) != ANVIL_MIR_NO_VREG &&
+                 (temp = add_spill_temp_vreg(func, *info, phys_reg)) != ANVIL_MIR_NO_VREG &&
                  append_spill_load(&new_instrs, &new_num_instrs,
                                    &new_cap_instrs, old->block, temp,
                                    func->assignments[use].spill_slot,
@@ -5322,16 +5340,13 @@ bool anvil_mir_materialize_spills(
         if (ok && assignment_is_spilled(func, patched.def)) {
             anvil_mir_vreg_t original_def = patched.def;
             const anvil_mir_vreg_info_t *info = &func->vregs[original_def];
-            bool narrow = scratch_value_narrow(spill_config_for_class(scratch_configs, num_scratch_configs, info->reg_class),
-                                               info->size_bits);
+            bool narrow = scratch_value_narrow(spill_config_for_class(scratch_configs, num_scratch_configs, info->reg_class), info);
             int phys_reg = narrow ? first_narrow_reload[info->reg_class] : first_reload[info->reg_class];
             anvil_mir_vreg_t def_temp = ANVIL_MIR_NO_VREG;
             ok = (phys_reg >= 0 || next_scratch_phys(scratch_configs, num_scratch_configs,
-                                                     info->reg_class, info->size_bits, scratch_taken, &occupancy,
+                                                     info->reg_class, info, scratch_taken, &occupancy,
                                                      excluded, bundle_start, i, &phys_reg)) &&
-                 (def_temp = add_spill_temp_vreg(func, info->reg_class,
-                                                 info->size_bits, info->is_signed,
-                                                 phys_reg)) != ANVIL_MIR_NO_VREG &&
+                 (def_temp = add_spill_temp_vreg(func, *info, phys_reg)) != ANVIL_MIR_NO_VREG &&
                  append_spill_store(&stores, &num_stores, &cap_stores,
                                     old->block, def_temp,
                                     func->assignments[original_def].spill_slot);
@@ -7190,6 +7205,7 @@ bool anvil_mir_duplicate_branch_targets(anvil_mir_func_t *func, size_t max_instr
                                 ok = false;
                                 break;
                             }
+                            func->vregs[fresh].narrow = info.narrow;
                             renamed_from[num_renamed] = src->def;
                             renamed_to[num_renamed++] = fresh;
                             copy.def = fresh;
@@ -7713,7 +7729,10 @@ bool anvil_mir_materialize_frame_addresses(anvil_mir_func_t *func)
                 continue;
             const anvil_mir_vreg_info_t info = func->vregs[value];
             fresh[made] = anvil_mir_add_vreg_typed(func, info.reg_class, info.size_bits, info.is_signed);
-            ok = fresh[made++] != ANVIL_MIR_NO_VREG;
+            ok = fresh[made] != ANVIL_MIR_NO_VREG;
+            if (ok)
+                func->vregs[fresh[made]].narrow = info.narrow;
+            made++;
         }
     }
     if (ok && inserted) {

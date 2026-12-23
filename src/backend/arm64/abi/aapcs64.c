@@ -11,7 +11,7 @@
 
 #include <string.h>
 
-const anvil_agg_target_t arm64_agg_target = {8, false};
+const anvil_agg_target_t arm64_agg_target = {8, false, 0};
 
 /* AAPCS64 B.3/C.3 classification of a struct, union or array. */
 bool arm64_aapcs64_classify_aggregate(anvil_type_t *type, bool is_return, arm64_agg_plan_t *plan)

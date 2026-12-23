@@ -44,7 +44,6 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 16,
         .wide_scalar_align = 4, /* i386 SysV: four, preferring eight */
-        .misaligned_integer_access = true, /* any address */
         /* WIN64 also selects the COFF platform of both x86 widths. */
         .cc_rules = {{UNIX_ABIS | ANVIL_ABI_BIT(ANVIL_ABI_WIN64), ANVIL_CC_CDECL, ANVIL_CC_BIT(ANVIL_CC_CDECL),
                        ANVIL_CC_BIT(ANVIL_CC_STDCALL) | ANVIL_CC_BIT(ANVIL_CC_FASTCALL)}}
@@ -78,7 +77,6 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 16,
         .wide_scalar_align = 8,
-        .misaligned_integer_access = true, /* any address */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_WIN64), ANVIL_CC_WIN64, ANVIL_CC_BIT(ANVIL_CC_CDECL) | ANVIL_CC_BIT(ANVIL_CC_WIN64), 0},
                      {UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
@@ -110,7 +108,6 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
-        .misaligned_integer_access = true, /* byte-oriented operands since System/370 */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
     [ANVIL_ARCH_S370_XA] = {
@@ -141,7 +138,6 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
-        .misaligned_integer_access = true, /* byte-oriented operands */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
     [ANVIL_ARCH_S390] = {
@@ -172,7 +168,6 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
-        .misaligned_integer_access = true, /* byte-oriented operands */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
     [ANVIL_ARCH_ZARCH] = {
@@ -203,7 +198,6 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
-        .misaligned_integer_access = true, /* byte-oriented operands */
         /* SYSV: the Linux s390x ELF ABI (GNU assembler syntax). */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0},
                      {ANVIL_ABI_BIT(ANVIL_ABI_SYSV), ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
@@ -235,7 +229,6 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 1,
         .wide_scalar_align = 8,
-        .misaligned_integer_access = true, /* the integer loads and stores of big-endian mode */
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
     [ANVIL_ARCH_PPC64] = {
@@ -265,7 +258,6 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 16,
         .wide_scalar_align = 8,
-        .misaligned_integer_access = true, /* the integer loads and stores of big-endian mode */
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
     [ANVIL_ARCH_PPC64LE] = {
@@ -295,11 +287,10 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 16,
         .wide_scalar_align = 8,
-        /* ISA 2.07 (POWER8) and later, in either byte order: earlier
-         * models take an alignment interrupt for a little-endian access
-         * that is not aligned. */
-        .misaligned_integer_access = true,
-        .misaligned_integer_features = ANVIL_FEATURE_PPC_ISA207,
+        /* Before ISA 2.07 (POWER8) a little-endian access that is not
+         * aligned takes an alignment interrupt. */
+        .aligned_access_only = true,
+        .misaligned_access_features = ANVIL_FEATURE_PPC_ISA207,
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
     [ANVIL_ARCH_ARM64] = {
@@ -330,7 +321,48 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 16,
         .wide_scalar_align = 8,
-        .misaligned_integer_access = true, /* normal memory */
+        .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
+    },
+    [ANVIL_ARCH_M68K] = {
+        .arch = ANVIL_ARCH_M68K,
+        .name = "Motorola 68000",
+        .ptr_size = 4,
+        .addr_bits = 32,
+        .word_size = 4,
+        .num_gpr = 16,
+        .num_fpr = 8,
+        .endian = ANVIL_ENDIAN_BIG,
+        .stack_dir = ANVIL_STACK_DOWN,
+        .fp_format = ANVIL_FP_IEEE754,
+        .abi = ANVIL_ABI_SYSV,
+        .has_condition_codes = true,
+        .has_delay_slots = false,
+        .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_IEEE754),
+        .ieee_features = 0,
+        /* The FPU (68881 on, ColdFire's) loads into its own format and
+         * quiets a signalling NaN; without one a double is a word pair. */
+        .inexact_float_features = ANVIL_FEATURE_M68K_FPU,
+        .access_fault_granularity = 4096, /* 4 KB pages */
+        /* (d8,An,Xn): an unscaled index on every model, scaled by 2 and 4
+         * where the CPU scales, by 8 where it also does (not ColdFire
+         * without its FPU); (An)+ on every model, advancing by the
+         * access's size. */
+        .index_scales = 0x01,
+        .index_scale_features = {0, ANVIL_FEATURE_M68K_SCALED_INDEX, ANVIL_FEATURE_M68K_SCALED_INDEX, ANVIL_FEATURE_M68K_SCALED_INDEX8},
+        .index_scale_access = false,
+        .address_increments = ANVIL_ADDRESS_POST_INCREMENT,
+        .address_increment_bytes = 8,
+        .counter_branches = false,
+        .syntax = ANVIL_SYNTAX_GAS,
+        /* The m68k SysV psABI aligns every scalar wider than a byte to 2: the
+         * 64-bit ones (wide_scalar_align, which every row states) and the cap
+         * on the others. */
+        .wide_scalar_align = 2,
+        .max_scalar_align = 2,
+        /* The 68000, 68010 and CPU32 raise an address error on a word or
+         * long access at an odd address. */
+        .aligned_access_only = true,
+        .misaligned_access_features = ANVIL_FEATURE_M68K_UNALIGNED,
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     }
 };
@@ -360,6 +392,11 @@ static anvil_data_layout_t data_layout_for(anvil_arch_t arch, anvil_abi_t abi)
 
     dl.i64.abi_align = arch_info_table[arch].wide_scalar_align;
     dl.f64.abi_align = arch_info_table[arch].wide_scalar_align;
+    size_t cap = arch_info_table[arch].max_scalar_align;
+    anvil_layout_entry_t *scalars[] = {&dl.pointer, &dl.i16, &dl.i32, &dl.f32, &dl.i64, &dl.f64};
+    for (size_t i = 0; cap && i < sizeof(scalars) / sizeof(scalars[0]); i++)
+        if (scalars[i]->abi_align > cap)
+            scalars[i]->abi_align = cap;
     (void)abi;
     return dl;
 }
@@ -991,7 +1028,29 @@ anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size
 const anvil_arch_info_t *anvil_ctx_get_arch_info(anvil_ctx_t *ctx)
 {
     if (!ctx || !ctx->target_configured) return NULL;
-    return &arch_info_table[ctx->arch];
+    if (!ctx->arch_info_valid || ctx->arch_info_arch != ctx->arch || ctx->arch_info_features != ctx->cpu_features) {
+        anvil_arch_info_t info = arch_info_table[ctx->arch];
+        for (unsigned log2 = 0; log2 < 4; log2++)
+            if (anvil_arch_index_scale_folds(&arch_info_table[ctx->arch], ctx->cpu_features, 1u << log2))
+                info.index_scales |= (uint8_t)(1u << log2);
+        anvil_cpu_features_t misaligned = info.misaligned_access_features;
+        if (misaligned && (ctx->cpu_features & misaligned) == misaligned)
+            info.aligned_access_only = false;
+        ctx->arch_info = info;
+        ctx->arch_info_arch = ctx->arch;
+        ctx->arch_info_features = ctx->cpu_features;
+        ctx->arch_info_valid = true;
+    }
+    return &ctx->arch_info;
+}
+
+bool anvil_arch_index_scale_folds(const anvil_arch_info_t *info, anvil_cpu_features_t features, unsigned scale)
+{
+    unsigned log2 = scale == 1 ? 0 : scale == 2 ? 1 : scale == 4 ? 2 : scale == 8 ? 3 : 4;
+    if (!info || log2 > 3)
+        return false;
+    anvil_cpu_features_t needed = info->index_scale_features[log2];
+    return ((info->index_scales >> log2) & 1) || (needed && (features & needed) == needed);
 }
 
 const anvil_arch_info_t *anvil_arch_get_info(anvil_arch_t arch)
@@ -1002,7 +1061,11 @@ const anvil_arch_info_t *anvil_arch_get_info(anvil_arch_t arch)
 
 const anvil_arch_info_t *anvil_backend_arch_info(anvil_backend_t *be)
 {
-    return be && be->ops ? anvil_arch_get_info(be->ops->arch) : NULL;
+    if (!be || !be->ops)
+        return NULL;
+    /* The context's answer, for its CPU (anvil_ctx_get_arch_info), once its target is configured. */
+    const anvil_arch_info_t *info = be->ctx && be->ctx->arch == be->ops->arch ? anvil_ctx_get_arch_info(be->ctx) : NULL;
+    return info ? info : anvil_arch_get_info(be->ops->arch);
 }
 
 const char *anvil_ctx_get_error(anvil_ctx_t *ctx)
@@ -1382,12 +1445,6 @@ bool anvil_ctx_has_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature)
 {
     if (!ctx) return false;
     return (ctx->cpu_features & feature) == feature;
-}
-
-bool anvil_ctx_misaligned_integer_access(anvil_ctx_t *ctx)
-{
-    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
-    return arch && arch->misaligned_integer_access && anvil_ctx_has_feature(ctx, arch->misaligned_integer_features);
 }
 
 anvil_error_t anvil_ctx_enable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature)

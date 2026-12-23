@@ -3,9 +3,9 @@
 # tests/aggregate_abi_codegen.c calls and is called by
 # tests/aggregate_abi_shim.c built with the platform compiler.  x86_64 runs
 # natively, i386 through cc -m32, other targets through clang, ld.lld and
-# qemu-user as freestanding Linux programs, each unoptimized and at -O2.  A
-# target is skipped when its toolchain or emulator is missing; any failure
-# fails the run.
+# qemu-user as freestanding Linux programs, m68k through GCC and qemu-user
+# on each CPU model, each unoptimized and at -O2.  A target is skipped when
+# its toolchain or emulator is missing; any failure fails the run.
 #
 # Usage: run_aggregate_abi.sh <build-dir>
 set -uo pipefail
@@ -98,6 +98,40 @@ emulated() {    # target triple qemu-name linker clang-flags...
     report "$target" $?
 }
 
+# gnu_helpers: the helper objects (into `helpers`) for gnu_emulated.
+source "$(dirname "${BASH_SOURCE[0]}")/gnu_helpers.sh"
+
+# A target clang has no back end for, through the GNU cross compiler
+# (<triple>-gcc and its linker) and qemu-user emulating `qemu-model`.  The
+# run-time helpers come from bench/ir/qemu (libgcc's multilibs do not cover
+# every CPU model), its floating-point routines too where `soft-float` is 1.
+gnu_emulated() {    # target triple qemu-name qemu-model soft-float gcc-flags...
+    local target="$1" triple="$2" qemu model="$4" soft="$5" gcc="$2-gcc"
+    if ! qemu="$(qemu_for "$3")"; then
+        echo "aggregate ABI $target${opt:+ $opt}: skipped (qemu-$3 unavailable)"
+        return
+    fi
+    shift 5
+    if ! have "$gcc"; then
+        echo "aggregate ABI $target${opt:+ $opt}: skipped ($gcc unavailable)"
+        return
+    fi
+    generate "$target" || return
+    local flags=("$@" -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic)
+    if ! "$gcc" "$@" -c "$tmpdir/$target.s" -o "$tmpdir/$target.anvil.o" ||
+       ! "$gcc" "${flags[@]}" -DAGGREGATE_ABI_FREESTANDING -c tests/aggregate_abi_shim.c -o "$tmpdir/$target.shim.o" ||
+       ! "$gcc" "${flags[@]}" -c tests/platform/freestanding_start.c -o "$tmpdir/$target.start.o" ||
+       ! gnu_helpers "$gcc" "$tmpdir/$target" "$soft" "${flags[@]}" ||
+       ! "$gcc" "$@" -nostdlib -static -e _start "$tmpdir/$target.start.o" "$tmpdir/$target.shim.o" \
+            "$tmpdir/$target.anvil.o" "${helpers[@]}" -o "$tmpdir/$target"; then
+        echo "aggregate ABI $target${opt:+ $opt}: FAILED (build)"
+        failed=1
+        return
+    fi
+    "$qemu" -cpu "$model" "$tmpdir/$target"
+    report "$target" $?
+}
+
 for opt in "" -O2; do
     if [ "$(uname -m)" = x86_64 ]; then
         native x86_64
@@ -109,5 +143,10 @@ for opt in "" -O2; do
     emulated ppc64 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
     emulated ppc64le powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
     emulated s390x s390x-linux-gnu s390x "$lld"
+    # Every m68k CPU model on qemu's model of it (gnu_m68k_model).
+    for cpu in "${gnu_m68k_models[@]}"; do
+        gnu_m68k_model "$cpu"
+        gnu_emulated "m68k-$cpu" m68k-linux-gnu m68k "$qemu_model" "$soft_float" -mcpu="$cpu"
+    done
 done
 exit "$failed"

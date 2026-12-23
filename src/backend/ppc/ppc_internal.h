@@ -436,7 +436,7 @@ static inline bool ppc_simm34(int64_t value)
 /* Register shape of a target for the shared aggregate helpers. */
 static inline anvil_agg_target_t ppc_agg_target_of(const anvil_ppc_target_desc_t *desc)
 {
-    return (anvil_agg_target_t){desc->word_size, !desc->little_endian};
+    return (anvil_agg_target_t){desc->word_size, !desc->little_endian, 0};
 }
 
 /* Doubleword `index` of the parameter image of an aggregate of `size`

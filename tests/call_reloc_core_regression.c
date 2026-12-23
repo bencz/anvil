@@ -162,7 +162,7 @@ static void test_cc_canonicalization_matrix(void)
 
     const anvil_arch_t sysv_arches[] = {
         ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32,
-        ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE
+        ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE, ANVIL_ARCH_M68K
     };
     for (size_t i = 0; i < sizeof(sysv_arches) / sizeof(sysv_arches[0]); i++) {
         ctx = new_ctx(sysv_arches[i]);
@@ -562,6 +562,7 @@ static void test_target_layout_relocations(void)
         { ANVIL_ARCH_S370_XA, 4, NULL, true },
         { ANVIL_ARCH_S390, 4, NULL, true },
         { ANVIL_ARCH_ZARCH, 8, NULL, true },
+        { ANVIL_ARCH_M68K, 4, NULL, false },
     };
 
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
@@ -692,7 +693,7 @@ static void test_target_layout_relocations(void)
                              ".Lanvil_global_string_0:\n\t.asciz \"dispatch\"\n"),
                       "GNU string storage must be materialized exactly once");
             }
-            CHECK(strstr(text, padding) && strstr(text, trailing),
+            CHECK(strstr(text, padding) && (tail == 0 || strstr(text, trailing)),
                   "struct initializer must emit internal and tail padding");
             if (cases[c].cross_target)
                 cross_assemble_data(text, cases[c].cross_target,

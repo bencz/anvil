@@ -37,6 +37,7 @@ static const target_t targets[] = {
     {"ppc64", ANVIL_ARCH_PPC64, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},   {"ppc64le", ANVIL_ARCH_PPC64LE, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
     {"s370", ANVIL_ARCH_S370, 8, 8, NULL, ANVIL_ABI_DEFAULT},                     {"s370-xa", ANVIL_ARCH_S370_XA, 8, 8, NULL, ANVIL_ABI_DEFAULT},
     {"s390", ANVIL_ARCH_S390, 8, 8, NULL, ANVIL_ABI_DEFAULT},                     {"zarch", ANVIL_ARCH_ZARCH, 8, 8, NULL, ANVIL_ABI_DEFAULT},
+    {"m68k", ANVIL_ARCH_M68K, 4, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
     {"x86-64 Win64", ANVIL_ARCH_X86_64, 16, 8192, "\t.p2align 4\n", ANVIL_ABI_WIN64},
     {"x86-64 Darwin", ANVIL_ARCH_X86_64, 16, 32768, "\t.p2align 4\n", ANVIL_ABI_DARWIN},
     {"arm64 Darwin", ANVIL_ARCH_ARM64, 16, 32768, "\t.p2align 4\n", ANVIL_ABI_DARWIN},
@@ -68,7 +69,7 @@ static void check_records(const target_t *target, anvil_ctx_t *ctx)
     anvil_type_t *both = anvil_type_named_struct(ctx, "aligned_union");
     CHECK(anvil_type_union_set_body_aligned(both, members, member_aligns, 2) && anvil_type_size(both) == 16 && anvil_type_align(both) == 16,
           "a union takes its aligned member's alignment and rounds its size to it");
-    size_t odd[] = {0, 3, 0}, weaker[] = {0, 2, 0};
+    size_t odd[] = {0, 3, 0}, weaker[] = {0, anvil_type_align(i32) / 2, 0};
     CHECK(!anvil_type_struct_set_body_aligned(anvil_type_named_struct(ctx, "odd"), fields, odd, 3) &&
               !anvil_type_struct_set_body_aligned(anvil_type_named_struct(ctx, "weaker"), fields, weaker, 3),
           "an alignment that is not a power of two, or below the member's own, is refused");

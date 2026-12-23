@@ -27,11 +27,6 @@ typedef struct {
     anvil_mir_vreg_t sret_pointer;
 } x86_mir_lower_t;
 
-static bool x86_type_is_void(anvil_type_t *type)
-{
-    return !type || type->kind == ANVIL_TYPE_VOID;
-}
-
 static bool x86_type_is_signed(anvil_type_t *type)
 {
     return type && type->is_signed && !x86_type_is_float(type);
@@ -438,7 +433,7 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
 
     bool result_is_pair = instr->result && x86_needs_pair(instr->result->type);
     bool result_is_fp = instr->result && x86_type_is_float(instr->result->type);
-    bool result_is_int = instr->result && !x86_type_is_void(instr->result->type) && !result_is_pair && !result_is_fp;
+    bool result_is_int = instr->result && instr->result->type && !anvil_type_is_void(instr->result->type) && !result_is_pair && !result_is_fp;
     /* A sibling call: the callee drops what this function would from the
      * caller's stack, its stack arguments go where this function's own
      * arrived, and an x87 result is returned, never left on the x87 stack;
@@ -499,7 +494,7 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
         return true;
     }
 
-    if (!instr->result || x86_type_is_void(instr->result->type)) {
+    if (!instr->result || !instr->result->type || anvil_type_is_void(instr->result->type)) {
         return true;
     }
 

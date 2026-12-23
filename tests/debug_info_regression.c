@@ -210,6 +210,7 @@ static const entry_target_t entry_targets[] = {
     {ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x71, 0x8f}, false, "powerpc64-linux-gnu"},
     {ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x71, 0x8f}, false, "powerpc64le-linux-gnu"},
     {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x7f, 0x7b}, false, "s390x-linux-gnu"},
+    {ANVIL_ARCH_M68K, ANVIL_ABI_SYSV, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x7e, 0x7e}, false, "m68k-linux-gnu"},
     {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, NULL, 0, NULL, {0, 0}, false, NULL},
     {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, NULL, 0, NULL, {0, 0}, false, NULL},
 };
@@ -311,6 +312,8 @@ static bool slot_operand(unsigned operation, long long offset, char *operand, si
         return snprintf(operand, capacity, "%lld(%%r15)", offset) > 0;
     case 0x7b:
         return snprintf(operand, capacity, "%lld(%%r11)", offset) > 0;
+    case 0x7e:
+        return snprintf(operand, capacity, "%lld(%%fp)", offset) > 0;
     default:
         return false;
     }

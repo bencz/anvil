@@ -19,6 +19,10 @@ bool anvil_abi_visit_leaves(anvil_type_t *type, size_t base,
  * floating aggregate (every leaf the same floating type), else NULL. */
 anvil_type_t *anvil_abi_homogeneous_float(anvil_type_t *type, size_t *count);
 
+/* True when `type` is a union or holds one, at any depth of its members
+ * and elements. */
+bool anvil_abi_contains_union(const anvil_type_t *type);
+
 /* True when some scalar leaf is not naturally aligned (packed layouts). */
 bool anvil_abi_has_unaligned_leaf(anvil_type_t *type);
 

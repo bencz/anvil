@@ -3,7 +3,8 @@
 # tests/mem_runtime_codegen.c (optimized inline, optimized with routines,
 # unoptimized), called by tests/mem_runtime_shim.c built with the platform
 # compiler.  x86_64 and i386 run natively (cc and cc -m32), the others
-# through clang, the linker and qemu-user as freestanding Linux programs;
+# through clang, the linker and qemu-user as freestanding Linux programs
+# (m68k through GCC, which clang lacks, on every CPU model qemu emulates);
 # each target also for CPU models with other vector units.  A target is
 # skipped when its toolchain or emulator is missing; any failure fails the
 # run.
@@ -109,6 +110,46 @@ emulated() {    # label target cpu qemu-cpu triple qemu-name linker clang-flags.
     report "$label" $?
 }
 
+# gnu_helpers: the helper objects (into `helpers`) for gnu_emulated.
+source "$(dirname "${BASH_SOURCE[0]}")/gnu_helpers.sh"
+
+# A target clang has no back end for, through the GNU cross compiler
+# (<triple>-gcc and its linker) and qemu-user emulating `qemu-model`.
+gnu_emulated() {    # label target cpu triple qemu-name qemu-model soft-float gcc-flags...
+    local label="$1" target="$2" cpu="$3" qemu model="$6" soft="$7" gcc="$4-gcc"
+    if ! qemu="$(qemu_for "$5")"; then
+        echo "mem $label: skipped (qemu-$5 unavailable)"
+        return
+    fi
+    shift 7
+    if ! have "$gcc"; then
+        echo "mem $label: skipped ($gcc unavailable)"
+        return
+    fi
+    generate "$label" "$target" "$cpu" || return
+    local flags=("$@" -O1 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic)
+    local objects=() prefix
+    for prefix in p r z; do
+        if ! "$gcc" "$@" -c "$tmpdir/$label.$prefix.s" -o "$tmpdir/$label.$prefix.o"; then
+            echo "mem $label: FAILED (assembly)"
+            failed=1
+            return
+        fi
+        objects+=("$tmpdir/$label.$prefix.o")
+    done
+    if ! "$gcc" "${flags[@]}" -DMEM_FREESTANDING -c tests/mem_runtime_shim.c -o "$tmpdir/$label.shim.o" ||
+       ! "$gcc" "${flags[@]}" -c tests/platform/freestanding_start.c -o "$tmpdir/$label.start.o" ||
+       ! gnu_helpers "$gcc" "$tmpdir/$label" "$soft" "${flags[@]}" ||
+       ! "$gcc" "$@" -nostdlib -static -e _start "$tmpdir/$label.start.o" "$tmpdir/$label.shim.o" "${objects[@]}" "${helpers[@]}" \
+            -o "$tmpdir/$label"; then
+        echo "mem $label: FAILED (build)"
+        failed=1
+        return
+    fi
+    "$qemu" -cpu "$model" "$tmpdir/$label"
+    report "$label" $?
+}
+
 if [ "$(uname -m)" = x86_64 ]; then
     native x86_64 x86_64 -
     native x86_64-haswell x86_64 haswell
@@ -129,4 +170,9 @@ emulated s390x s390x - - s390x-linux-gnu s390x "$lld"
 # qemu-user (TCG) refuses its z13 models (facilities it does not emulate): the z13 vector facility is the newest
 # CPU with the later vector enhancements off; the scalar facilities past the z13 stay on.
 emulated s390x-z13 s390x z13 max,vxeh=off,vxeh2=off s390x-linux-gnu s390x "$lld" -march=z13
+# Every m68k CPU model on qemu's model of it (gnu_m68k_model).
+for cpu in "${gnu_m68k_models[@]}"; do
+    gnu_m68k_model "$cpu"
+    gnu_emulated "m68k-$cpu" m68k "$cpu" m68k-linux-gnu m68k "$qemu_model" "$soft_float" -mcpu="$cpu"
+done
 exit "$failed"

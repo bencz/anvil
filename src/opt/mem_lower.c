@@ -34,6 +34,7 @@ typedef struct {
     bool vector_splat;       /* the target splats an i8 into `vector` */
     bool big_endian;
     unsigned increment_bytes; /* the widest access that advances its base (anvil_arch_info_t), 0 for none */
+    bool aligned_access_only; /* anvil_arch_info_t.aligned_access_only for the context's CPU */
 } mem_target_t;
 
 typedef struct {
@@ -57,6 +58,12 @@ typedef struct {
 static anvil_type_t *mem_int_type(const mem_target_t *t, unsigned bytes)
 {
     return bytes == 1 ? t->byte : anvil_type_int_of_width(t->ctx, 8 * bytes, false);
+}
+
+/* The type compares hold chunks in: the word's width, unsigned (a byte's access type is signed). */
+static anvil_type_t *mem_compare_type(const mem_target_t *t)
+{
+    return anvil_type_int_of_width(t->ctx, 8 * t->word, false);
 }
 
 /* The type of an access of `bytes`: an integer, or the vector. */
@@ -105,6 +112,21 @@ static unsigned mem_plan_chunks(const mem_target_t *t, uint64_t size, unsigned u
         }
     }
     return count;
+}
+
+/* What a target whose scalar accesses must be aligned accesses ranges `align`-aligned through: no access wider than
+ * that alignment, no vector below its width.  Its chunks then start at multiples of their width when they do not
+ * overlap. */
+static mem_target_t mem_aligned_target(const mem_target_t *t, size_t align)
+{
+    mem_target_t aligned = *t;
+    while (aligned.word > 1 && align % aligned.word)
+        aligned.word /= 2;
+    if (align % MEM_VECTOR_BYTES) {
+        aligned.vector = NULL;
+        aligned.vector_splat = false;
+    }
+    return aligned;
 }
 
 static bool mem_note_block(mem_emit_t *e, anvil_block_t *block)
@@ -276,8 +298,9 @@ static anvil_value_t *mem_address(mem_emit_t *e, anvil_value_t *base, anvil_valu
     return pointer ? mem_unary(e, ANVIL_OP_BITCAST, pointer, address) : NULL;
 }
 
-/* The accesses carry their types' natural alignment at any byte offset: the IR has no smaller one, and every target
- * takes misaligned scalar accesses and the vector ones the cost hooks accept (doc/IR.md). */
+/* The accesses carry their types' natural alignment: the IR has no smaller one.  On a target that takes misaligned
+ * scalar accesses (and the vector ones the cost hooks accept) they are at any byte offset; on one that does not, at
+ * a multiple of their size (mem_aligned_target, doc/IR.md). */
 static anvil_value_t *mem_load(mem_emit_t *e, anvil_value_t *base, anvil_value_t *offset, unsigned bytes)
 {
     anvil_type_t *type = mem_access_type(e->t, bytes);
@@ -396,7 +419,7 @@ static void mem_straight(mem_emit_t *e, anvil_op_t op, anvil_value_t *dst, anvil
 static void mem_compare_chunk(mem_emit_t *e, anvil_value_t *a, anvil_value_t *b, anvil_value_t *offset, unsigned bytes, bool ordered,
                               anvil_value_t **left, anvil_value_t **right)
 {
-    anvil_type_t *word = mem_int_type(e->t, e->t->word);
+    anvil_type_t *word = mem_compare_type(e->t);
     anvil_value_t *values[] = {mem_load(e, a, offset, bytes), mem_load(e, b, offset, bytes)};
     for (unsigned side = 0; side < 2; side++) {
         if (ordered && bytes > 1 && !e->t->big_endian)
@@ -410,7 +433,7 @@ static void mem_compare_chunk(mem_emit_t *e, anvil_value_t *a, anvil_value_t *b,
 /* A compare whose readers only test it against zero, straight: the differences of every chunk ORed together. */
 static anvil_value_t *mem_compare_equal(mem_emit_t *e, anvil_value_t *a, anvil_value_t *b, const mem_chunk_t *chunks, unsigned count)
 {
-    anvil_type_t *word = mem_int_type(e->t, e->t->word);
+    anvil_type_t *word = mem_compare_type(e->t);
     anvil_value_t *differences = NULL;
     for (unsigned i = 0; i < count; i++) {
         anvil_value_t *left, *right;
@@ -437,7 +460,7 @@ static anvil_value_t *mem_order(mem_emit_t *e, anvil_value_t *left, anvil_value_
 static anvil_value_t *mem_compare_ordered(mem_emit_t *e, anvil_value_t *a, anvil_value_t *b, const mem_chunk_t *chunks, unsigned count,
                                           anvil_block_t *rest)
 {
-    anvil_type_t *word = mem_int_type(e->t, e->t->word);
+    anvil_type_t *word = mem_compare_type(e->t);
     anvil_block_t *differ = mem_block(e, "mem.differ");
     anvil_instr_t *result = mem_phi(e, rest, e->t->ctx->type_i32, 2);
     anvil_instr_t *lefts = mem_phi(e, differ, word, count), *rights = mem_phi(e, differ, word, count);
@@ -827,9 +850,16 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
         .src_align = op->source_alignment ? op->source_alignment : 1,
         .equality_only = op->op == ANVIL_OP_MEM_COMPARE && mem_equality_only(func, op->result),
     };
+    mem_target_t aligned;
+    if (t->aligned_access_only) {
+        size_t align = op->op == ANVIL_OP_MEM_FILL || request.src_align > request.dst_align ? request.dst_align : request.src_align;
+        aligned = mem_aligned_target(t, align);
+        t = &aligned;
+    }
     mem_chunk_t chunks[ANVIL_OPT_MEM_STRAIGHT_ACCESSES];
     unsigned unit = mem_unit(t, op->op);
-    unsigned count = constant ? mem_plan_chunks(t, bytes, unit, !is_volatile, chunks, ANVIL_OPT_MEM_STRAIGHT_ACCESSES) : 0;
+    bool overlap = !is_volatile && !t->aligned_access_only;
+    unsigned count = constant ? mem_plan_chunks(t, bytes, unit, overlap, chunks, ANVIL_OPT_MEM_STRAIGHT_ACCESSES) : 0;
     if (count <= ANVIL_OPT_MEM_STRAIGHT_ACCESSES)
         request.expansion_accesses = count;
     if (anvil_opt_mem_op_empty(op))
@@ -885,7 +915,11 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
             anvil_block_t *backward = mem_block(&e, "mem.backward"), *forward = mem_block(&e, "mem.forward");
             mem_cond_branch(&e, inside, backward, forward);
             e.block = backward;
-            mem_backward_loop(&e, dst, src, length, step, rest);
+            /* From the end: where accesses must be aligned, only as far as the size is a multiple of their width. */
+            mem_target_t from_end = t->aligned_access_only ? mem_aligned_target(t, constant ? (size_t)(bytes & (~bytes + 1)) : 1) : *t;
+            e.t = &from_end;
+            mem_backward_loop(&e, dst, src, length, MEM_LOOP_UNITS * mem_unit(&from_end, op->op), rest);
+            e.t = t;
             e.block = forward;
             mem_forward_loop(&e, op->op, dst, src, NULL, length, forward_step, rest);
         } else {
@@ -927,6 +961,7 @@ static bool mem_target(anvil_ctx_t *ctx, mem_target_t *t)
     t->vector_splat = t->vector && anvil_vector_operation_cost(ctx, ANVIL_OP_SPLAT, vector);
     t->big_endian = arch->endian == ANVIL_ENDIAN_BIG;
     t->increment_bytes = arch->address_increments ? arch->address_increment_bytes : 0;
+    t->aligned_access_only = arch->aligned_access_only;
     return t->byte_ptr != NULL;
 }
 

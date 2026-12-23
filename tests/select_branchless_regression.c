@@ -13,7 +13,8 @@
  * them without a branch: by an integer condition on ARM64 alone (fcsel);
  * by an FP compare also with AVX (vblendvpd) and on POWER9 and later
  * (xxsel), not with SSE alone, whose mask needs both arms ready before it.
- * Vectors chosen by a scalar condition and aggregates branch everywhere. */
+ * m68k selects nothing without a branch.  Vectors chosen by a scalar
+ * condition and aggregates branch everywhere. */
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_opt.h>
 #include "asm_text.h"
@@ -64,6 +65,10 @@ static const model_t models[] = {
     {ANVIL_ARCH_S390, 0, "s390", false, false, false, false, NULL},
     {ANVIL_ARCH_S370_XA, 0, "s370-xa", false, false, false, false, NULL},
     {ANVIL_ARCH_S370, 0, "s370", false, false, false, false, NULL},
+    /* No conditional move or select on any m68k or ColdFire model. */
+    {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68000, "m68k 68000", false, false, false, false, NULL},
+    {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68060, "m68k 68060", false, false, false, false, NULL},
+    {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_5475, "m68k 5475", false, false, false, false, NULL},
 };
 
 static anvil_ctx_t *context(const model_t *model)
@@ -91,6 +96,9 @@ static size_t conditional_branches(anvil_arch_t arch, const char *text)
     case ANVIL_ARCH_PPC64:
     case ANVIL_ARCH_PPC64LE:
         return count_lines(text, "\tb", NULL) - count_lines(text, "\tb ", NULL) - count_lines(text, "\tblr", NULL) - count_lines(text, "\tbl ", NULL);
+    case ANVIL_ARCH_M68K:
+        return count_lines(text, "\tj", NULL) - count_lines(text, "\tjra", NULL) - count_lines(text, "\tjmp", NULL) - count_lines(text, "\tjsr", NULL) +
+               count_lines(text, "\tfj", NULL);
     default:
         return count_lines(text, "         B", NULL) - count_lines(text, "         B ", NULL) - count_lines(text, "         BR ", NULL) -
                count_lines(text, "         BAL", NULL) - count_lines(text, "         BAS", NULL) + count_lines(text, "         J", NULL) -

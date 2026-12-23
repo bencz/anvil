@@ -1,7 +1,11 @@
-#include <math.h>
+/* With FCMP_I1_FREESTANDING: a freestanding program for qemu-user
+ * (tests/platform/freestanding_start.c calls test_main). */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#ifndef FCMP_I1_FREESTANDING
 #include <stdio.h>
+#endif
 
 #define DECL(N) extern _Bool anvil_fcmp_##N(double, double)
 DECL(0); DECL(1); DECL(2); DECL(3); DECL(4); DECL(5); DECL(6); DECL(7);
@@ -21,7 +25,7 @@ static cmp_fn funcs[] = {
 
 static _Bool oracle(int pred, double a, double b)
 {
-    _Bool u = isnan(a) || isnan(b);
+    _Bool u = a != a || b != b;
     _Bool l = !u && a < b, g = !u && a > b, e = !u && a == b;
     static const unsigned masks[] = {
         0, 4, 2, 6, 1, 5, 3, 7, 12, 10, 14, 9, 13, 11, 8, 15
@@ -30,9 +34,9 @@ static _Bool oracle(int pred, double a, double b)
     return (masks[pred] & category) != 0;
 }
 
-int main(void)
+static int fcmp_i1_check(void)
 {
-    const double inf = INFINITY, nan = NAN;
+    const double inf = __builtin_inf(), nan = __builtin_nan("");
     const double cases[][2] = {
         {-1.0, 2.0}, {2.0, -1.0}, {3.0, 3.0}, {0.0, -0.0},
         {nan, 1.0}, {1.0, nan}, {nan, nan}, {inf, -inf}, {-inf, inf}
@@ -41,8 +45,10 @@ int main(void)
         _Bool got = funcs[p](cases[i][0], cases[i][1]);
         _Bool want = oracle(p, cases[i][0], cases[i][1]);
         if (got != want) {
+#ifndef FCMP_I1_FREESTANDING
             fprintf(stderr, "FCMP predicate %d case %zu: got %d want %d\n",
                     p, i, got, want);
+#endif
             return 1;
         }
     }
@@ -55,6 +61,17 @@ int main(void)
     if (out != 1) return 3;
     anvil_store_i1(0, &out);
     if (out != 0) return 4;
-    puts("native FCMP/i1 execution conformance passed");
     return 0;
 }
+
+#ifdef FCMP_I1_FREESTANDING
+int test_main(void) { return fcmp_i1_check(); }
+#else
+int main(void)
+{
+    int status = fcmp_i1_check();
+    if (status == 0)
+        puts("native FCMP/i1 execution conformance passed");
+    return status;
+}
+#endif

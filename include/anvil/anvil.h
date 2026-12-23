@@ -64,6 +64,7 @@ typedef enum {
     ANVIL_ARCH_PPC64,        /* PowerPC 64-bit, big-endian, stack grows down */
     ANVIL_ARCH_PPC64LE,      /* PowerPC 64-bit, little-endian, stack grows down */
     ANVIL_ARCH_ARM64,        /* ARM64/AArch64, little-endian, stack grows down */
+    ANVIL_ARCH_M68K,         /* Motorola 68000 family and ColdFire, 32-bit, big-endian, stack grows down */
     ANVIL_ARCH_COUNT
 } anvil_arch_t;
 
@@ -341,7 +342,8 @@ typedef enum {
     ANVIL_ATOMIC_SUB,
     ANVIL_ATOMIC_AND,
     ANVIL_ATOMIC_OR,
-    ANVIL_ATOMIC_XOR
+    ANVIL_ATOMIC_XOR,
+    ANVIL_ATOMIC_RMW_COUNT
 } anvil_atomic_rmw_t;
 
 typedef struct {
@@ -408,6 +410,10 @@ typedef struct {
      * Without them a load may convert into a wider register format, and a
      * floating value keeps only bits that floating operations produce. */
     anvil_cpu_features_t exact_float_features;
+    /* CPU features under which they do not, whatever else the CPU has (0:
+     * none): a unit whose loads convert into a register format of its own
+     * and quiet a signalling NaN there. */
+    anvil_cpu_features_t inexact_float_features;
     /* Memory protection granularity in bytes (a power of two; the page or
      * storage-key block size): an access within one aligned block of this
      * size cannot fault when another byte of the block is accessible.  0
@@ -417,8 +423,12 @@ typedef struct {
      * arithmetic: bit k of index_scales says base + index * 2^k folds into
      * an access of any width; index_scale_access says base + index * the
      * access's own size does; address_increments holds the
-     * ANVIL_ADDRESS_*_INCREMENT forms that also update the base. */
+     * ANVIL_ADDRESS_*_INCREMENT forms that also update the base.
+     * index_scale_features[k], when not 0, are the CPU features with which
+     * index * 2^k folds as well: anvil_ctx_get_arch_info answers for the
+     * context's CPU, anvil_arch_get_info for any model. */
     uint8_t index_scales;
+    anvil_cpu_features_t index_scale_features[4];
     bool index_scale_access;
     uint8_t address_increments;
     uint8_t address_increment_bytes;  /* the widest access with those forms */
@@ -442,12 +452,19 @@ typedef struct {
     /* Where hot loop headers are aligned, in bytes, when the CPU model
      * prefers nothing of its own (1: not aligned). */
     uint8_t loop_align;
-    /* An integer load or store of 2 to 8 bytes may access any address (as
-     * packed members do), so bytes loaded one by one from consecutive
-     * addresses may be one load: on a CPU with every feature of
-     * `misaligned_integer_features`. */
-    bool misaligned_integer_access;
-    anvil_cpu_features_t misaligned_integer_features;
+    /* The largest ABI alignment of any scalar (0: each scalar's own size,
+     * or wide_scalar_align for 64-bit ones). */
+    uint8_t max_scalar_align;
+    /* A scalar load or store wider than a byte faults (or traps to the
+     * operating system's alignment handler, slowly) at an address that is
+     * not a multiple of its size, unless the CPU has every feature of
+     * misaligned_access_features (when not 0): anvil_ctx_get_arch_info
+     * answers for the context's CPU, anvil_arch_get_info for the family's
+     * least capable model.  Where accesses may be at any address, packed
+     * members are accessed whole and bytes loaded one by one from
+     * consecutive addresses may become one load. */
+    bool aligned_access_only;
+    anvil_cpu_features_t misaligned_access_features;
     /* Calling conventions: under the ABIs in `abis` (ANVIL_ABI_BIT), the
      * default convention and those in `synonyms` (ANVIL_CC_BIT) mean `cc`,
      * those in `own` stay what they are, and any other is refused. */
@@ -546,7 +563,8 @@ anvil_error_t anvil_ctx_set_fp_environment_access(anvil_ctx_t *ctx, bool accesse
  * NaN, and its exponent range ends near 7.2e75). */
 anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size, unsigned char *out);
 
-/* Get architecture info */
+/* Get architecture info, for the context's CPU (valid until its target or
+ * CPU changes) */
 const anvil_arch_info_t *anvil_ctx_get_arch_info(anvil_ctx_t *ctx);
 const anvil_data_layout_t *anvil_ctx_get_data_layout(const anvil_ctx_t *ctx);
 /* The largest alignment the target gives an object on the stack and a
@@ -558,6 +576,9 @@ size_t anvil_ctx_max_global_alignment(anvil_ctx_t *ctx);
 
 /* Get architecture info without context (for early initialization) */
 const anvil_arch_info_t *anvil_arch_get_info(anvil_arch_t arch);
+/* Whether base + index * `scale` folds into an access on a CPU with
+ * `features` (index_scales and index_scale_features). */
+bool anvil_arch_index_scale_folds(const anvil_arch_info_t *info, anvil_cpu_features_t features, unsigned scale);
 
 /* Get last error message */
 const char *anvil_ctx_get_error(anvil_ctx_t *ctx);
@@ -1057,6 +1078,8 @@ unsigned anvil_type_decimal_precision(anvil_type_t *type);
 unsigned anvil_type_decimal_scale(anvil_type_t *type);
 bool anvil_type_decimal_is_signed(anvil_type_t *type);
 
+/* Type predicates; each is false for NULL. */
+bool anvil_type_is_void(anvil_type_t *type);
 /* Check if type is boolean (i1) */
 bool anvil_type_is_bool(anvil_type_t *type);
 bool anvil_type_is_integer(anvil_type_t *type);
@@ -1402,7 +1425,7 @@ bool anvil_alias_class_contains(const anvil_alias_class_t *outer, const anvil_al
 
 /* Zero alignment means the natural alignment of the accessed type; an integer
  * access may still be at any address where the CPU takes such accesses
- * (anvil_arch_info_t.misaligned_integer_access with its features), as packed
+ * (no anvil_arch_info_t.aligned_access_only for the context's CPU), as packed
  * members and bytes assembled into one load are. An explicit alignment is a
  * caller guarantee and must be a power of two at least as large as the
  * natural alignment. Volatile accesses remain observable and ordered

@@ -217,10 +217,11 @@ static inline bool anvil_mir_same_storage(const anvil_mir_func_t *func, anvil_mi
 bool anvil_mir_configs_alias_free(const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs);
 
 /* Narrow registers (a class config's narrow_bits and narrow_regs): whether
- * a value of `size_bits` may live only in them, and whether `reg` is one. */
-static inline bool anvil_mir_value_narrow(uint16_t narrow_bits, uint16_t size_bits)
+ * a value may live only in them (at most narrow_bits wide, or marked
+ * narrow), and whether `reg` is one. */
+static inline bool anvil_mir_value_narrow(uint16_t narrow_bits, const anvil_mir_vreg_info_t *info)
 {
-    return narrow_bits && size_bits <= narrow_bits;
+    return narrow_bits && (info->narrow || info->size_bits <= narrow_bits);
 }
 
 static inline bool anvil_mir_register_narrow(uint16_t narrow_bits, uint64_t narrow_regs, int reg)

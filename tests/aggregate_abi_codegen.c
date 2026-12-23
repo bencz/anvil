@@ -6,6 +6,8 @@
 #include <anvil/anvil.h>
 #include <anvil/anvil_opt.h>
 
+#include "target_name.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +80,14 @@ static anvil_value_t *field(gen_t *g, anvil_type_t *rec, anvil_value_t *ptr,
     return address ? anvil_build_load(g->ctx, type, address, "value") : NULL;
 }
 
+/* The floating member of `rec`, a union of one or a record of such a
+ * union (`inner`). */
+static anvil_value_t *member(gen_t *g, anvil_type_t *rec, anvil_type_t *inner, anvil_value_t *ptr)
+{
+    anvil_value_t *address = anvil_build_struct_gep(g->ctx, rec, ptr, 0, "member");
+    return address && !anvil_type_is_union(rec) ? anvil_build_struct_gep(g->ctx, inner, address, 0, "inner") : address;
+}
+
 static bool set_field(gen_t *g, anvil_type_t *rec, anvil_value_t *ptr,
                       unsigned index, anvil_value_t *value)
 {
@@ -89,28 +99,33 @@ int main(int argc, char **argv)
 {
     bool optimize = argc == 4 && strcmp(argv[3], "-O2") == 0;
     if (argc != 3 && !optimize) return fail("usage: aggregate_abi_codegen <target> <out.s> [-O2]", NULL);
-    static const struct { const char *name; anvil_arch_t arch; anvil_abi_t abi; } targets[] = {
-        { "x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT }, { "i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT },
-        { "aarch64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT }, { "ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT },
-        { "ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT }, { "ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT },
-        { "s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV }
+    /* The CPU model each name selects (NULL: the default), or the one named after it and '-' (m68k-5206); i386 tests
+     * the SSE2 unit whatever the default model. */
+    static const struct { const char *name; anvil_arch_t arch; anvil_abi_t abi; const char *cpu; } targets[] = {
+        { "x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, NULL }, { "i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "pentium4" },
+        { "aarch64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, NULL }, { "ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, NULL },
+        { "ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, NULL }, { "ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, NULL },
+        { "s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, NULL }, { "m68k", ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT, NULL }
     };
-    anvil_arch_t arch = ANVIL_ARCH_COUNT;
-    anvil_abi_t abi = ANVIL_ABI_DEFAULT;
-    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
-        if (strcmp(argv[1], targets[i].name) == 0) {
-            arch = targets[i].arch;
-            abi = targets[i].abi;
+    size_t chosen = sizeof(targets) / sizeof(targets[0]);
+    const char *cpu_name = NULL;
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        const char *named;
+        if (target_name_matches(argv[1], targets[i].name, &named)) {
+            chosen = i;
+            cpu_name = named ? named : targets[i].cpu;
         }
-    if (arch == ANVIL_ARCH_COUNT) return fail("unknown target", NULL);
+    }
+    if (chosen == sizeof(targets) / sizeof(targets[0])) return fail("unknown target", NULL);
+    anvil_arch_t arch = targets[chosen].arch;
 
     gen_t g = { anvil_ctx_create_for_target(arch, NULL), NULL, NULL, NULL, NULL };
     if (!g.ctx) return fail("cannot create context", NULL);
-    if (abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(g.ctx, abi) != ANVIL_OK)
+    if (targets[chosen].abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(g.ctx, targets[chosen].abi) != ANVIL_OK)
         return fail("cannot select the ABI", g.ctx);
-    /* The SSE2 unit on i386, whatever the default model. */
-    if (arch == ANVIL_ARCH_X86 && anvil_ctx_set_cpu(g.ctx, ANVIL_CPU_X86_PENTIUM4) != ANVIL_OK)
-        return fail("cannot select an SSE2 CPU", g.ctx);
+    anvil_cpu_model_t cpu;
+    if (cpu_name && (!anvil_cpu_model_lookup(arch, cpu_name, &cpu) || anvil_ctx_set_cpu(g.ctx, cpu) != ANVIL_OK))
+        return fail("cannot select the CPU model", g.ctx);
     if (!anvil_ctx_supports_param_attr(g.ctx, ANVIL_PARAM_BYVAL) ||
         !anvil_ctx_supports_param_attr(g.ctx, ANVIL_PARAM_SRET)) {
         printf("aggregate ABI: target %s does not lower BYVAL/SRET yet\n", argv[1]);
@@ -257,6 +272,51 @@ int main(int argc, char **argv)
                 return fail("anvil_make_union", g.ctx);
         }
         if (!anvil_build_ret_void(g.ctx)) return fail("anvil_make_union", g.ctx);
+    }
+
+    /* union fu { float f; }; struct wu { union fu u; }; union du { double d; }: one floating member through a union
+     * (m68k returns these in d0 or d0:d1, a struct { float } in fp0).
+     * union fu anvil_make_fu(float v) { return (union fu){v * 2}; }  struct wu anvil_make_wu(float v) { ... v * 3 ... }
+     * union du anvil_make_du(double v) { return (union du){v * 4}; }
+     * long anvil_call_unions(void) { return (long)c_make_fu(1.5f).f + 10 * (long)c_make_wu(2.5f).u.f + 100 * (long)c_make_du(3.5).d; }
+     * with c_make_fu, c_make_wu, c_make_du the C ones (factors 2, 3, 4). */
+    {
+        anvil_type_t *fu_f[] = { g.f32 }, *du_f[] = { g.f64 };
+        anvil_type_t *fu = record(&g, "fu", fu_f, 1, true), *du = record(&g, "du", du_f, 1, true);
+        anvil_type_t *wu_f[] = { fu };
+        anvil_type_t *wu = fu ? record(&g, "wu", wu_f, 1, false) : NULL;
+        if (!fu || !du || !wu) return fail("cannot build the unions of one floating member", g.ctx);
+        anvil_type_t *types[] = { fu, wu, du }, *values[] = { g.f32, g.f32, g.f64 };
+        static const char *const makers[] = { "anvil_make_fu", "anvil_make_wu", "anvil_make_du" };
+        static const char *const callees[] = { "c_make_fu", "c_make_wu", "c_make_du" };
+        anvil_param_attr_t make_as[] = { SR, PL };
+        anvil_func_t *c_makers[3];
+        for (unsigned i = 0; i < 3; i++) {
+            anvil_type_t *ps[] = { anvil_type_ptr(g.ctx, types[i]), values[i] };
+            c_makers[i] = function(&g, callees[i], void_t, ps, make_as, 2, false);
+            anvil_func_t *make = function(&g, makers[i], void_t, ps, make_as, 2, true);
+            if (!c_makers[i] || !make) return fail(makers[i], g.ctx);
+            anvil_value_t *factor = values[i] == g.f32 ? anvil_const_f32(g.ctx, (float)(i + 2)) : anvil_const_f64(g.ctx, (double)(i + 2));
+            anvil_value_t *scaled = anvil_build_fmul(g.ctx, anvil_func_get_param(make, 1), factor, "scaled");
+            if (!anvil_build_store(g.ctx, scaled, member(&g, types[i], fu, anvil_func_get_param(make, 0))) || !anvil_build_ret_void(g.ctx))
+                return fail(makers[i], g.ctx);
+        }
+        anvil_func_t *call = function(&g, "anvil_call_unions", g.word, NULL, NULL, 0, true);
+        if (!call) return fail("anvil_call_unions", g.ctx);
+        anvil_value_t *total = word_const(&g, 0);
+        static const double inputs[] = { 1.5, 2.5, 3.5 };
+        static const long weights[] = { 1, 10, 100 };
+        for (unsigned i = 0; i < 3; i++) {
+            anvil_value_t *slot = anvil_build_alloca(g.ctx, types[i], "made"), *ignored = NULL;
+            anvil_value_t *input = values[i] == g.f32 ? anvil_const_f32(g.ctx, (float)inputs[i]) : anvil_const_f64(g.ctx, inputs[i]);
+            anvil_value_t *args[] = { slot, input };
+            if (!anvil_build_call_checked(g.ctx, anvil_func_get_value(c_makers[i]), args, 2, "made", &ignored))
+                return fail("anvil_call_unions", g.ctx);
+            anvil_value_t *value = anvil_build_load(g.ctx, values[i], member(&g, types[i], fu, slot), "value");
+            anvil_value_t *whole = anvil_build_fptosi(g.ctx, value, g.word, "whole");
+            total = anvil_build_add(g.ctx, total, anvil_build_mul(g.ctx, whole, word_const(&g, weights[i]), "term"), "total");
+        }
+        if (!anvil_build_ret(g.ctx, total)) return fail("anvil_call_unions", g.ctx);
     }
 
     /* long anvil_mixed(double d, long a, float f, long b)

@@ -341,7 +341,8 @@ static const fold_case_t cases[] = {
      * 12-bit and PowerPC's 16-bit fields do not hold 6291455, nor
      * SystemZ's before the extended-immediate facility (z9) 159: the shift
      * stays, as it does where another reader keeps it.  z196 compares the
-     * argument in place where the constant fits CLFHSI's 16 bits.  PowerPC
+     * argument in place where the constant fits CLFHSI's 16 bits; m68k's
+     * cmp.l (cmpi.l on ColdFire) holds any 32-bit constant.  PowerPC
      * with isel prints the value's compare against the adjacent constant
      * (x >=u 160, (x >> 20) >= 6), which spares the li of r0 (R131). */
     {ANVIL_ARCH_X86_64, 0, SHIFT_COMPARE, "\tcmpl $160, %", NULL, "\tshrl"},
@@ -360,6 +361,10 @@ static const fold_case_t cases[] = {
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SHIFT_COMPARE_FAR, "         CLFI  ", ",6291455", "         SRL "},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, SHIFT_COMPARE, "         CHI   ", ",9", "         CL "},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, SHIFT_COMPARE_SIGNED, "         CHI   ", ",-16", "         SRA "},
+    {ANVIL_ARCH_M68K, 0, SHIFT_COMPARE, "\tcmp.l #159,", NULL, "\tlsr"},
+    {ANVIL_ARCH_M68K, 0, SHIFT_COMPARE_FAR, "\tcmp.l #6291455,", NULL, "\tlsr"},
+    {ANVIL_ARCH_M68K, 0, SHIFT_COMPARE_SIGNED, "\tcmp.l #-16,", NULL, "\tasr"},
+    {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_5208, SHIFT_COMPARE, "\tcmp.l #159,", NULL, "\tlsr"},
     /* x86's a and be read CF and ZF (a cmov or set of them a micro-op
      * more on Intel cores): x u> c is x u>= c + 1 (ae), and registers
      * compare the other way round (b); an i386 argument read only by the

@@ -32,8 +32,9 @@ typedef struct {
  * that is not pipelined stays busy `busy` cycles.  Sources: the vendors'
  * optimization manuals and timing tables (Intel, AMD, the Arm Software
  * Optimization Guides, IBM's POWER and z/Architecture processor guides,
- * the Freescale and IBM PowerPC core manuals), checked against LLVM's
- * scheduling models where it has them; coarse, as a scheduler needs. */
+ * the Freescale and IBM PowerPC core manuals, Motorola's 68000-family and
+ * ColdFire manuals), checked against LLVM's scheduling models where it has
+ * them; coarse, as a scheduler needs. */
 #define SCHED_MODEL(id, label, width, ordered, integer_units, memory_units, fp_units, branch_units, alu, mul, mul_busy, div, div_busy, load, fadd, fmul, \
                     fdiv, fdiv_busy, vector)                                                                                                         \
     static const anvil_sched_model_t id = {                                                                                                         \
@@ -119,6 +120,20 @@ SCHED_MODEL(sched_z990,        "z990",          2, IN_ORDER,     2, 2, 1, 1,  1,
 SCHED_MODEL(sched_z10,         "z10",           2, IN_ORDER,     2, 2, 1, 1,  1, 8, 2, 40, 40, 4, 8, 8, 30, 30, 1);
 SCHED_MODEL(sched_z196,        "z196",          3, OUT_OF_ORDER, 2, 2, 1, 1,  1, 6, 1, 30, 30, 4, 8, 8, 30, 30, 3);
 SCHED_MODEL(sched_z13,         "z13",           6, OUT_OF_ORDER, 4, 2, 2, 2,  1, 6, 1, 20, 20, 4, 7, 7, 30, 30, 3);
+/* Motorola 68000 family and ColdFire, in order, in cycles of the shortest
+ * register operation: the 68000 to 68030 and CPU32 run one microcoded
+ * instruction at a time (a memory operand, a multiply or a divide holds
+ * the core; the 68881 beside the 68020 and 68030 works by coprocessor
+ * protocol); the 68040 pipelines its integer unit and its FPU; the 68060
+ * issues two integer instructions a cycle; ColdFire V2 and V4e pipeline
+ * one a cycle, V4e with an FPU.  Motorola's user's manuals and ColdFire
+ * core references; LLVM has no m68k scheduling model to check against. */
+SCHED_MODEL(sched_m68000,      "68000",         1, IN_ORDER,     1, 1, 1, 1,  1, 17, 17, 35, 35, 2, 20, 20, 40, 40, 1);
+SCHED_MODEL(sched_m68020,      "68020",         1, IN_ORDER,     1, 1, 1, 1,  1, 14, 14, 30, 30, 2, 12, 16, 25, 25, 1);
+SCHED_MODEL(sched_m68040,      "68040",         1, IN_ORDER,     1, 1, 1, 1,  1, 12, 12, 22, 22, 2, 3, 5, 38, 38, 1);
+SCHED_MODEL(sched_m68060,      "68060",         2, IN_ORDER,     2, 1, 1, 1,  1, 2, 2, 22, 22, 2, 3, 3, 37, 37, 1);
+SCHED_MODEL(sched_cfv2,        "cfv2",          1, IN_ORDER,     1, 1, 1, 1,  1, 3, 3, 35, 35, 2, 20, 20, 40, 40, 1);
+SCHED_MODEL(sched_cfv4e,       "cfv4e",         1, IN_ORDER,     1, 1, 1, 1,  1, 2, 2, 35, 35, 2, 4, 4, 23, 23, 1);
 
 #undef IN_ORDER
 #undef OUT_OF_ORDER
@@ -180,6 +195,13 @@ SCHED_MODEL(sched_z13,         "z13",           6, OUT_OF_ORDER, 4, 2, 2, 2,  1,
 /* POWER10 dropped transactional memory. */
 #define PPC_POWER10 ((PPC_POWER9 & ~ANVIL_FEATURE_PPC_HTM) | ANVIL_FEATURE_PPC_MMA | ANVIL_FEATURE_PPC_PCREL | ANVIL_FEATURE_PPC_PREFIXED | \
                      ANVIL_FEATURE_PPC_POWER10_VEC | ANVIL_FEATURE_PPC_ISA310)
+
+/* The 68020's integer set with a 68881/68882; ColdFire's ISA_A base. */
+#define M68K_68020 (ANVIL_FEATURE_M68K_MUL32 | ANVIL_FEATURE_M68K_MUL64 | ANVIL_FEATURE_M68K_DIV32 | ANVIL_FEATURE_M68K_EXTB | ANVIL_FEATURE_M68K_FPU | \
+                    ANVIL_FEATURE_M68K_CAS | ANVIL_FEATURE_M68K_UNALIGNED | ANVIL_FEATURE_M68K_SCALED_INDEX | ANVIL_FEATURE_M68K_SCALED_INDEX8 | \
+                    ANVIL_FEATURE_M68K_BARREL_SHIFT)
+#define M68K_COLDFIRE (ANVIL_FEATURE_M68K_MUL32 | ANVIL_FEATURE_M68K_EXTB | ANVIL_FEATURE_M68K_COLDFIRE | ANVIL_FEATURE_M68K_UNALIGNED | \
+                       ANVIL_FEATURE_M68K_SCALED_INDEX | ANVIL_FEATURE_M68K_BARREL_SHIFT)
 
 #define ARM64_V8_CRYPTO (ANVIL_FEATURE_ARM64_NEON | ANVIL_FEATURE_ARM64_CRC32 | ANVIL_FEATURE_ARM64_AES | ANVIL_FEATURE_ARM64_SHA1 | ANVIL_FEATURE_ARM64_SHA256)
 #define ARM64_V8_2_CORE (ARM64_V8_CRYPTO | ANVIL_FEATURE_ARM64_ATOMICS | ANVIL_FEATURE_ARM64_RCPC | ANVIL_FEATURE_ARM64_FP16 | ANVIL_FEATURE_ARM64_DOTPROD | \
@@ -282,6 +304,12 @@ SCHED_MODEL(sched_z13,         "z13",           6, OUT_OF_ORDER, 4, 2, 2, 2,  1,
 #define LOOP_MAINFRAME_SCALAR LOOP_COSTS(0, 1)
 #define LOOP_MAINFRAME_INORDER LOOP_COSTS(0, 2)
 #define LOOP_MAINFRAME_OOO LOOP_COSTS(0, 0)
+/* m68k and ColdFire: in-order, one instruction issued per cycle at most
+ * (two on the 68060), no loop buffer the policy can use (the 68010's loop
+ * mode holds one one-word instruction and its DBcc); in-order: one cycle
+ * on every model, the 68060's branch cache included, whose taken-branch
+ * figure is not checked. */
+#define LOOP_M68K LOOP_COSTS(0, 1)
 
 static const cpu_model_info_t cpu_model_table[] = {
     /* Generic */
@@ -491,7 +519,26 @@ static const cpu_model_info_t cpu_model_table[] = {
     { ANVIL_CPU_X86_64_SIERRAFOREST, "sierraforest", ANVIL_ARCH_X86_64, X86_ARROWLAKE, &sched_crestmont, LOOP_INTEL_ECORE },
     { ANVIL_CPU_X86_64_CLEARWATERFOREST, "clearwaterforest", ANVIL_ARCH_X86_64, X86_ARROWLAKE, &sched_crestmont, LOOP_INTEL_ECORE },
     { ANVIL_CPU_X86_64_ZEN5, "zen5", ANVIL_ARCH_X86_64, X86_ZEN4 | ANVIL_FEATURE_X86_AVXVNNI, &sched_zen5, LOOP_ZEN4 },
-    
+
+    /* Motorola 68000 family and ColdFire */
+    { ANVIL_CPU_M68K_68000, "68000", ANVIL_ARCH_M68K, 0, &sched_m68000, LOOP_M68K },
+    { ANVIL_CPU_M68K_68010, "68010", ANVIL_ARCH_M68K, 0, &sched_m68000, LOOP_M68K },
+    { ANVIL_CPU_M68K_68020, "68020", ANVIL_ARCH_M68K, M68K_68020, &sched_m68020, LOOP_M68K },
+    { ANVIL_CPU_M68K_68030, "68030", ANVIL_ARCH_M68K, M68K_68020, &sched_m68020, LOOP_M68K },
+    { ANVIL_CPU_M68K_68040, "68040", ANVIL_ARCH_M68K, M68K_68020 | ANVIL_FEATURE_M68K_FPU_ROUNDING, &sched_m68040, LOOP_M68K },
+    /* The 68060 traps the 64-bit products (the kernel emulates them). */
+    { ANVIL_CPU_M68K_68060, "68060", ANVIL_ARCH_M68K, (M68K_68020 & ~ANVIL_FEATURE_M68K_MUL64) | ANVIL_FEATURE_M68K_FPU_ROUNDING, &sched_m68060, LOOP_M68K },
+    /* CPU32: the 68020's integer set without cas, bit fields, the FPU, or
+     * word accesses at odd addresses. */
+    { ANVIL_CPU_M68K_CPU32, "cpu32", ANVIL_ARCH_M68K,
+        ANVIL_FEATURE_M68K_MUL32 | ANVIL_FEATURE_M68K_MUL64 | ANVIL_FEATURE_M68K_DIV32 | ANVIL_FEATURE_M68K_EXTB | ANVIL_FEATURE_M68K_SCALED_INDEX |
+            ANVIL_FEATURE_M68K_SCALED_INDEX8 | ANVIL_FEATURE_M68K_BARREL_SHIFT, &sched_m68020, LOOP_M68K },
+    { ANVIL_CPU_M68K_5206, "5206", ANVIL_ARCH_M68K, M68K_COLDFIRE, &sched_cfv2, LOOP_M68K },
+    { ANVIL_CPU_M68K_5208, "5208", ANVIL_ARCH_M68K, M68K_COLDFIRE | ANVIL_FEATURE_M68K_DIV32, &sched_cfv2, LOOP_M68K },
+    { ANVIL_CPU_M68K_5475, "5475", ANVIL_ARCH_M68K,
+        M68K_COLDFIRE | ANVIL_FEATURE_M68K_DIV32 | ANVIL_FEATURE_M68K_ISA_B | ANVIL_FEATURE_M68K_FPU | ANVIL_FEATURE_M68K_FPU_ROUNDING |
+            ANVIL_FEATURE_M68K_SCALED_INDEX8, &sched_cfv4e, LOOP_M68K },
+
     /* Sentinel */
     { 0, NULL, 0, 0, NULL, LOOP_UNKNOWN }
 };
@@ -782,6 +829,23 @@ static const anvil_cpu_feature_info_t arm64_features[] = {
 
 #undef ARM64_FEATURE
 
+static const anvil_cpu_feature_info_t m68k_features[] = {
+    FEATURE(ANVIL_FEATURE_M68K_MUL32, "mul32", 0),
+    FEATURE(ANVIL_FEATURE_M68K_MUL64, "mul64", ANVIL_FEATURE_M68K_MUL32),
+    FEATURE(ANVIL_FEATURE_M68K_DIV32, "div32", 0),
+    FEATURE(ANVIL_FEATURE_M68K_EXTB, "extb", 0),
+    FEATURE(ANVIL_FEATURE_M68K_FPU, "fpu", 0),
+    FEATURE(ANVIL_FEATURE_M68K_FPU_ROUNDING, "fpu-rounding", ANVIL_FEATURE_M68K_FPU),
+    FEATURE(ANVIL_FEATURE_M68K_COLDFIRE, "coldfire", 0),
+    FEATURE(ANVIL_FEATURE_M68K_ISA_B, "isa-b", ANVIL_FEATURE_M68K_COLDFIRE),
+    FEATURE(ANVIL_FEATURE_M68K_CAS, "cas", 0),
+    FEATURE(ANVIL_FEATURE_M68K_UNALIGNED, "unaligned", 0),
+    FEATURE(ANVIL_FEATURE_M68K_SCALED_INDEX, "scaled-index", 0),
+    FEATURE(ANVIL_FEATURE_M68K_SCALED_INDEX8, "scaled-index8", ANVIL_FEATURE_M68K_SCALED_INDEX),
+    FEATURE(ANVIL_FEATURE_M68K_BARREL_SHIFT, "barrel-shift", 0),
+    { .name = NULL }
+};
+
 #undef FEATURE
 #undef FEATURE_IN
 #undef MODE
@@ -801,6 +865,7 @@ static const struct {
     { (1u << ANVIL_ARCH_S370) | (1u << ANVIL_ARCH_S370_XA), no_features },
     { (1u << ANVIL_ARCH_S390) | (1u << ANVIL_ARCH_ZARCH), zarch_features },
     { 1u << ANVIL_ARCH_ARM64, arm64_features },
+    { 1u << ANVIL_ARCH_M68K, m68k_features },
 };
 
 /* `arch` as a bit of an architecture mask (0: no architecture). */
@@ -986,6 +1051,7 @@ anvil_cpu_model_t anvil_arch_default_cpu(anvil_arch_t arch)
         case ANVIL_ARCH_PPC64:   return ANVIL_CPU_PPC64_POWER4;
         case ANVIL_ARCH_PPC64LE: return ANVIL_CPU_PPC64_POWER8;
         case ANVIL_ARCH_ARM64:   return ANVIL_CPU_ARM64_GENERIC;
+        case ANVIL_ARCH_M68K:    return ANVIL_CPU_M68K_68020;
         default:                 return ANVIL_CPU_GENERIC;
     }
 }

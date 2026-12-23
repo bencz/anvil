@@ -20,6 +20,7 @@ static const struct {
     {"ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_SYSV},   {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_SYSV}, {"ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_SYSV},
     /* z/Architecture under the Linux s390x ELF ABI. */
     {"s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV},
+    {"m68k", ANVIL_ARCH_M68K, ANVIL_ABI_SYSV},
     /* HLASM output: for reading (run.sh does not assemble it). */
     {"zarch", ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT}, {"s390", ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT},   {"s370", ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT},
 };

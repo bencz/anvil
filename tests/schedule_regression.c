@@ -304,7 +304,7 @@ static void barriers(void)
  * pointer for a signal handler to leave alone). */
 static void stack_extent(void)
 {
-    static const anvil_cpu_model_t cpus[] = {ANVIL_CPU_ARM64_CORTEX_A53, ANVIL_CPU_ZARCH_Z10, ANVIL_CPU_PPC_G4};
+    static const anvil_cpu_model_t cpus[] = {ANVIL_CPU_ARM64_CORTEX_A53, ANVIL_CPU_ZARCH_Z10, ANVIL_CPU_M68K_68060, ANVIL_CPU_PPC_G4};
     for (size_t c = 0; c < sizeof(cpus) / sizeof(cpus[0]); c++) {
         /* block = alloca(n); v = block[k * k * k * k]; restore; return v + n * n. */
         anvil_mir_func_t *func = anvil_mir_func_create("extent");

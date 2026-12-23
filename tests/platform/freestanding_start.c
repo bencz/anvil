@@ -18,6 +18,10 @@ static void sys_exit(long code)
 #elif defined(__s390x__)
     register long r2 __asm__("r2") = code;
     __asm__ volatile("svc 1" : : "r"(r2) : "memory");
+#elif defined(__m68k__)
+    register long d0 __asm__("d0") = 1;
+    register long d1 __asm__("d1") = code;
+    __asm__ volatile("trap #0" : : "r"(d0), "r"(d1) : "memory");
 #else
 #error "unsupported freestanding target"
 #endif

@@ -104,7 +104,7 @@ static bool classify_aggregate(anvil_type_t *type, bool is_return, ppc_agg_plan_
         plan->placement = PPC_AGG_INDIRECT;
         return true;
     }
-    static const anvil_agg_target_t ppc64le = {8, false};
+    static const anvil_agg_target_t ppc64le = {8, false, 0};
     plan->placement = PPC_AGG_REGS;
     plan->num_parts = type->size > 8 ? 2 : 1;
     for (unsigned i = 0; i < plan->num_parts; i++)

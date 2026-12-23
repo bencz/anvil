@@ -34,6 +34,11 @@ static const sqrt_case_t cases[] = {
     {ANVIL_ARCH_ZARCH, 0, "SQDBR ", NULL},
     {ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, NULL, NULL},
     {ANVIL_ARCH_S370, 0, NULL, NULL},
+    {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68020, "fsqrt.x ", NULL},
+    {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68040, "fdsqrt.x ", NULL},
+    {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_5475, "fdsqrt.d ", NULL},
+    {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68000, NULL, NULL},
+    {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_5208, NULL, NULL},
 };
 
 static anvil_ctx_t *target_ctx(const sqrt_case_t *target)

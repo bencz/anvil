@@ -720,7 +720,7 @@ const anvil_mainframe_target_desc_t *systemz_backend_desc(const anvil_backend_t 
 /* Aggregates in registers: a word of the variant's width, big-endian. */
 static inline anvil_agg_target_t systemz_agg_target(const anvil_mainframe_target_desc_t *desc)
 {
-    return (anvil_agg_target_t){desc->ptr_size, true};
+    return (anvil_agg_target_t){desc->ptr_size, true, 0};
 }
 
 void systemz_uppercase(char *dest, const char *src, size_t max_len);

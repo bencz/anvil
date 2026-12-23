@@ -293,7 +293,7 @@ static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t re
     if (reg >= ANVIL_MIR_CLASS_REGISTERS)
         return true;
     if (map->func && interval->vreg < map->func->num_vregs &&
-        anvil_mir_value_narrow(map->narrow_bits[reg_class], map->func->vregs[interval->vreg].size_bits) &&
+        anvil_mir_value_narrow(map->narrow_bits[reg_class], &map->func->vregs[interval->vreg]) &&
         !anvil_mir_register_narrow(map->narrow_bits[reg_class], map->narrow_regs[reg_class], reg))
         return false;
     if (!storage_survives_clobbers(map, reg_class, reg, interval))
@@ -717,9 +717,25 @@ static int find_free_phys_reg(const anvil_mir_func_t *func,
                               const clobber_map_t *clobbers,
                               const live_interval_t *interval,
                               int avoid,
-                              const live_interval_t *successor)
+                              const live_interval_t *successor,
+                              bool base)
 {
     if (!config || config->num_phys_regs <= 0) return -1;
+
+    /* A free register the value prefers (config->base_regs or the others)
+     * that also passes it on to `successor` first; failing that, any free
+     * register in pool order, one that passes the value on before the
+     * rest. */
+    uint64_t preferred = base ? config->base_regs : ~config->base_regs;
+    for (int i = 0; config->base_regs && i < config->num_phys_regs; i++) {
+        int candidate = anvil_regalloc_config_register(config, i);
+        if (candidate == avoid || candidate < 0 || candidate >= 64 || !((preferred >> candidate) & 1) ||
+            !register_survives(clobbers, config->reg_class, candidate, interval) ||
+            register_held(func, active, num_active, segments, config->reg_class, candidate, interval->vreg, ANVIL_MIR_NO_VREG))
+            continue;
+        if (!successor || register_survives(clobbers, config->reg_class, candidate, successor))
+            return candidate;
+    }
 
     int plain = -1, fallback = -1;
     for (int i = 0; i < config->num_phys_regs; i++) {
@@ -989,7 +1005,7 @@ static bool narrow_starts_build(narrow_starts_t *starts, const anvil_mir_func_t 
         next[starts->live] = starts->live;
         for (size_t index = starts->live; index-- > 0;) {
             const anvil_mir_vreg_info_t *value = &func->vregs[order[index]];
-            bool narrow = value->reg_class == config->reg_class && !value->registerless && anvil_mir_value_narrow(config->narrow_bits, value->size_bits);
+            bool narrow = value->reg_class == config->reg_class && !value->registerless && anvil_mir_value_narrow(config->narrow_bits, value);
             next[index] = narrow ? index : next[index + 1];
         }
         starts->next[config->reg_class] = next;
@@ -1027,7 +1043,7 @@ static bool narrow_register_holder(const anvil_mir_func_t *func, const anvil_reg
 {
     const anvil_regalloc_assignment_t *assignment = &func->assignments[holder];
     return !assignment->spilled && assignment->reg_class == config->reg_class && !func->vregs[holder].has_fixed_reg &&
-           !anvil_mir_value_narrow(config->narrow_bits, func->vregs[holder].size_bits) &&
+           !anvil_mir_value_narrow(config->narrow_bits, &func->vregs[holder]) &&
            anvil_mir_register_narrow(config->narrow_bits, config->narrow_regs, assignment->phys_reg) &&
            register_survives(clobbers, config->reg_class, assignment->phys_reg, current);
 }
@@ -1043,7 +1059,7 @@ static int narrow_register_swap(anvil_mir_func_t *func, const narrow_starts_t *s
                                 const live_segments_t *segments, const anvil_regalloc_class_config_t *config, const clobber_map_t *clobbers,
                                 anvil_mir_vreg_t current, int reg)
 {
-    if (!config || !config->narrow_bits || anvil_mir_value_narrow(config->narrow_bits, func->vregs[current].size_bits) ||
+    if (!config || !config->narrow_bits || anvil_mir_value_narrow(config->narrow_bits, &func->vregs[current]) ||
         anvil_mir_register_narrow(config->narrow_bits, config->narrow_regs, reg) || reg < 0 || reg >= 64)
         return reg;
     for (size_t a = 0; a < num_active; a++) {
@@ -1193,8 +1209,10 @@ config_for_class(const anvil_regalloc_class_config_t *configs,
  * copies want.  In a two-address class an arithmetic result also wants its
  * first operand's register (free once that operand dies there), and a
  * result the printer forms in a register of its own, or an operand it
- * reads from one, wants that one. */
-enum { COPY_PARTNERS = 4 };
+ * reads from one, wants that one.  Base marks spread one copy or step
+ * per pass (BASE_HINT_PASSES bounds the work; a value a longer chain
+ * reaches is only left without the hint). */
+enum { COPY_PARTNERS = 4, BASE_HINT_PASSES = 8 };
 
 typedef struct {
     int fixed;
@@ -1207,7 +1225,16 @@ typedef struct {
      * its first operand): a register that survives the result's clobbers
      * too saves a copy. */
     anvil_mir_vreg_t successor;
+    /* A load or store takes the value as its base address. */
+    bool base;
 } copy_hint_t;
+
+/* Whether a base (copy_hint_t.base) may follow a partner into `reg`: not
+ * out of the class's base registers. */
+static bool base_fits(const anvil_regalloc_class_config_t *config, const copy_hint_t *hint, int reg)
+{
+    return !hint->base || !config->base_regs || reg < 0 || reg >= 64 || ((config->base_regs >> reg) & 1);
+}
 
 static void add_partner(copy_hint_t *hint, anvil_mir_vreg_t partner)
 {
@@ -1311,6 +1338,39 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
         hints[value].num_partners = 0;
         hints[value].avoid = ANVIL_MIR_NO_VREG;
         hints[value].successor = ANVIL_MIR_NO_VREG;
+        hints[value].base = false;
+    }
+    bool any_base = false;
+    for (size_t i = 0; i < num_configs; i++)
+        any_base |= configs[i].base_regs != 0;
+    for (size_t index = 0; any_base && index < func->num_instrs; index++) {
+        const anvil_mir_instr_t *instr = &func->instrs[index];
+        size_t address = anvil_mir_op_address_operand(instr->op);
+        if (address < instr->num_uses && instr->uses[address] < func->num_vregs)
+            hints[instr->uses[address]].base = true;
+    }
+    /* A base's copies are bases, either way; so is a sum with a base on
+     * the left (p + x, p - x: an address computed from it), and the left
+     * of a step that is a base (p of p + k, k constant: a loop's pointer
+     * and its increment share one register). */
+    for (size_t pass = 0, changed = any_base; changed && pass < BASE_HINT_PASSES; pass++) {
+        changed = 0;
+        for (size_t index = 0; index < func->num_instrs; index++) {
+            const anvil_mir_instr_t *instr = &func->instrs[index];
+            bool sum = (instr->op == ANVIL_MIR_OP_ADD || instr->op == ANVIL_MIR_OP_SUB) && instr->num_uses == 2;
+            if ((instr->op != ANVIL_MIR_OP_COPY || instr->num_uses != 1) && !sum)
+                continue;
+            anvil_mir_vreg_t def = instr->def, first = instr->uses[0];
+            if (def >= func->num_vregs || first >= func->num_vregs || hints[def].base == hints[first].base ||
+                func->vregs[def].reg_class != func->vregs[first].reg_class)
+                continue;
+            const anvil_mir_instr_t *amount = sum && instr->uses[1] < func->num_vregs && defs ? defs[instr->uses[1]] : NULL;
+            bool step = amount && amount->op == ANVIL_MIR_OP_MOV && amount->has_imm && amount->num_uses == 0;
+            if (sum && hints[def].base && !step)
+                continue;
+            hints[def].base = hints[first].base = true;
+            changed = 1;
+        }
     }
     for (size_t index = 0; index < func->num_instrs; index++) {
         const anvil_mir_instr_t *instr = &func->instrs[index];
@@ -1548,7 +1608,7 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
             }
         }
         const anvil_regalloc_class_config_t *config = config_for_class(configs, num_configs, vd->reg_class);
-        bool narrow_ok = !config || !anvil_mir_value_narrow(config->narrow_bits, vd->size_bits) ||
+        bool narrow_ok = !config || !anvil_mir_value_narrow(config->narrow_bits, vd) ||
                          anvil_mir_register_narrow(config->narrow_bits, config->narrow_regs, as->phys_reg);
         if (redefined || !narrow_ok || !register_survives(clobbers, vd->reg_class, as->phys_reg, id) || as->phys_reg >= ANVIL_MIR_CLASS_REGISTERS)
             continue;
@@ -1826,7 +1886,7 @@ static bool linear_scan_classes_once(
                 free_reg = hint->fixed;
             for (size_t k = 0; free_reg < 0 && k < hint->num_partners; k++) {
                 anvil_mir_vreg_t partner = hint->partners[k];
-                if (!func->assignments[partner].spilled &&
+                if (!func->assignments[partner].spilled && base_fits(config, hint, func->assignments[partner].phys_reg) &&
                     phys_reg_available(func, active, num_active, &segments, config, &clobbers, current_interval, func->assignments[partner].phys_reg))
                     free_reg = func->assignments[partner].phys_reg;
                 /* The register a partner the value flows straight into
@@ -1843,7 +1903,7 @@ static bool linear_scan_classes_once(
                 for (size_t m = 0; free_reg < 0 && m < next->num_partners; m++) {
                     anvil_mir_vreg_t partner = next->partners[m];
                     if (partner != current && !func->assignments[partner].spilled &&
-                        func->vregs[partner].reg_class == reg_class &&
+                        func->vregs[partner].reg_class == reg_class && base_fits(config, hint, func->assignments[partner].phys_reg) &&
                         phys_reg_available(func, active, num_active, &segments, config, &clobbers, current_interval, func->assignments[partner].phys_reg))
                         free_reg = func->assignments[partner].phys_reg;
                 }
@@ -1862,7 +1922,8 @@ static bool linear_scan_classes_once(
             int avoid_reg = avoid != ANVIL_MIR_NO_VREG && !func->assignments[avoid].spilled ? func->assignments[avoid].phys_reg : -1;
             anvil_mir_vreg_t successor = hints ? hints[current].successor : ANVIL_MIR_NO_VREG;
             free_reg = find_free_phys_reg(func, active, num_active, &segments, config, &clobbers, current_interval, avoid_reg,
-                                          successor != ANVIL_MIR_NO_VREG && intervals[successor].live ? &intervals[successor] : NULL);
+                                          successor != ANVIL_MIR_NO_VREG && intervals[successor].live ? &intervals[successor] : NULL,
+                                          hints && hints[current].base);
         }
         if (free_reg >= 0) {
             free_reg = narrow_register_swap(func, &narrow, order, i, active, num_active, &expired, intervals, &segments, config, &clobbers, current, free_reg);
@@ -1874,7 +1935,7 @@ static bool linear_scan_classes_once(
         /* A value only some registers can hold (narrow) and all of those
          * taken: move a holder that can live elsewhere to a register free
          * over its whole interval, rather than spill anything. */
-        if (config && anvil_mir_value_narrow(config->narrow_bits, func->vregs[current].size_bits)) {
+        if (config && anvil_mir_value_narrow(config->narrow_bits, &func->vregs[current])) {
             for (size_t a = 0; a < num_active && free_reg < 0; a++) {
                 anvil_mir_vreg_t holder = active[a];
                 int reg = func->assignments[holder].phys_reg;

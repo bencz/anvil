@@ -7,13 +7,18 @@
 # (strlen, memset) measures that library, not code generation.
 #
 # x86_64 and x86 run on the host and report milliseconds.  arm64, ppc64,
-# ppc64le, ppc32 and s390x (z/Architecture under the Linux ELF ABI) run
-# under qemu-user (freestanding, qemu/) on reduced workloads (BENCH_SMALL)
-# and report dynamic instruction counts.  Without --cpu, ANVIL targets the
-# CPU the reference compiler assumes by default.
+# ppc64le, ppc32, s390x (z/Architecture under the Linux ELF ABI) and m68k
+# run under qemu-user (freestanding, qemu/) on reduced workloads
+# (BENCH_SMALL) and report dynamic instruction counts.  m68k compares with
+# GCC (m68k-linux-gnu-gcc; clang has no m68k target) for the --cpu model
+# (68020 by default), which also builds the driver and the run-time
+# objects; a model without an FPU links the soft-float routines
+# (qemu/softfloat.c).  Without --cpu, ANVIL targets the CPU the reference
+# compiler assumes by default.
 # --cpu=NAME[+feature|+nofeature...] (ANVIL's names) also sets the reference
 # compiler's CPU (-march on x86 and s390x, -mcpu elsewhere, -march for the ARM64
-# levels; features as -m<feature>/-mno-<feature>, on ARM64 in -mcpu) and
+# levels, each model as tests/reference_cpu.sh names it, which
+# tests/run_qemu.py --cpu shares; features as -m<feature>/-mno-<feature>, on ARM64 in -mcpu) and
 # qemu's -cpu (the same model where qemu has it, else one that executes
 # its instructions: max with 128-bit SVE on ARM64).  --qemu-cpu=NAME
 # overrides qemu's CPU, --ref-cflags=FLAGS adds flags to the reference's
@@ -27,13 +32,15 @@
 # --asm=DIR keeps both compilers' assembly of each kernel, side by side
 # (DIR/<arch>/<kernel>.clang.s and .anvil.s), for reading the differences.
 #
-# Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32|s390x] [--cpu=NAME] [--qemu-cpu=NAME] [--ref-cflags=FLAGS] [--runner=CMD]
+# Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32|s390x|m68k] [--cpu=NAME] [--qemu-cpu=NAME] [--ref-cflags=FLAGS] [--runner=CMD]
 #                        [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [kernel ...]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DIR="$ROOT/bench/ir"
-ARCH=x86_64; CPU=""; QEMU_CPU=""; REF_CFLAGS=""; RUNNER=""; OPT=-O2; RUNS=3; CC=clang; ASM_DIR=""; HOST_INSNS=0; KERNELS=()
+# reference_cpu: the reference compiler's and qemu's names of ANVIL's model.
+source "$ROOT/tests/reference_cpu.sh"
+ARCH=x86_64; CPU=""; QEMU_CPU=""; REF_CFLAGS=""; RUNNER=""; OPT=-O2; RUNS=3; CC=""; ASM_DIR=""; HOST_INSNS=0; KERNELS=()
 for arg in "$@"; do
     case "$arg" in
         --arch=*) ARCH="${arg#--arch=}" ;;
@@ -46,11 +53,11 @@ for arg in "$@"; do
         --cc=*) CC="${arg#--cc=}" ;;
         --asm=*) ASM_DIR="${arg#--asm=}" ;;
         --insns) HOST_INSNS=1 ;;
-        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+        -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
         *) KERNELS+=("$arg") ;;
     esac
 done
-MODE=time; QEMU=""; LD=""; DEFAULT_CPU=""; UNRUNNABLE=""
+MODE=time; QEMU=""; LD=""; DEFAULT_CPU=""; UNRUNNABLE=""; SOFT_FLOAT=0; SOFT_FLOAT_OBJ=""
 case "$ARCH" in
     x86_64) TARGET_CFLAGS="" ;;
     x86) TARGET_CFLAGS="-m32"; DEFAULT_CPU=pentium4 ;;  # ANVIL's default and clang -m32's features; named so the reference is tuned for it too
@@ -60,8 +67,10 @@ case "$ARCH" in
     ppc32) MODE=count; TARGET_CFLAGS="--target=powerpc-linux-gnu"; QEMU=qemu-ppc-static; LD=ld.lld ;;
     s390x) MODE=count; TARGET_CFLAGS="--target=s390x-linux-gnu"; QEMU=qemu-s390x-static; LD=ld.lld; DEFAULT_CPU=z10  # clang's s390x default CPU
         UNRUNNABLE=decimal ;;  # qemu-user executes no packed-decimal arithmetic (AP, ZAP, CP)
+    m68k) MODE=count; CC="${CC:-m68k-linux-gnu-gcc}"; TARGET_CFLAGS=""; DEFAULT_CPU=68020; QEMU=qemu-m68k-static; LD=m68k-linux-gnu-ld ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
+CC="${CC:-clang}"
 if [ ${#KERNELS[@]} -eq 0 ]; then
     for k in fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails fpmix fpconst bits edges \
              states threshold conditions blocks widesum poly bytesum find forward product hinted convert widen narrow minmax stride2 adjacent \
@@ -75,7 +84,8 @@ fi
 # feature changes FEATURES ("+avx512vl+nosse4a").  A feature the compiler
 # has no option for is left out of the reference, with a note.
 MODEL="${CPU:-$DEFAULT_CPU}"
-MODEL_BASE="${MODEL%%+*}"
+cpu_model_base "$MODEL"
+MODEL_BASE="$model_base"
 FEATURES="${MODEL#"$MODEL_BASE"}"
 CPU_CFLAGS=()
 # Whether the reference compiler accepts the flags "$@".
@@ -102,52 +112,13 @@ feature_flags() {
     done
 }
 if [ -n "$MODEL" ]; then
-    case "$ARCH" in
-        x86_64|x86)
-            case "$MODEL_BASE" in
-                pentium-pro) name=pentiumpro ;;
-                k10) name=amdfam10 ;;
-                bulldozer) name=bdver1 ;;
-                piledriver) name=bdver2 ;;
-                zen) name=znver1 ;;
-                zen[2-5]) name="znver${MODEL_BASE#zen}" ;;
-                icelake) name=icelake-client ;;
-                *) name="$MODEL_BASE" ;;
-            esac
-            CPU_CFLAGS=(-march="$name") ;;
-        arm64)
-            case "$MODEL_BASE" in
-                armv*) CPU_CFLAGS=(-march="$MODEL_BASE") ;;
-                *) CPU_CFLAGS=(-mcpu="$MODEL_BASE") ;;
-            esac
-            case "$MODEL_BASE" in
-                cortex-a53|cortex-a55|cortex-a57|cortex-a72|cortex-a76|cortex-a710|neoverse-n1|neoverse-n2|neoverse-v1) qemu_model="$MODEL_BASE" ;;
-                *) qemu_model="max,sve-default-vector-length=16" ;;
-            esac ;;
-        ppc64|ppc64le|ppc32)
-            case "$MODEL_BASE" in
-                g4e) name=g4+; qemu_model=7450 ;;
-                g4) name=g4; qemu_model=7400 ;;
-                g3) name=g3; qemu_model=750 ;;
-                970fx|970mp) name=970; qemu_model="$MODEL_BASE" ;;
-                power4|power4+|power5) name=power4; qemu_model=power5+ ;;
-                power5+) name=power5x; qemu_model=power5+ ;;
-                # Neither clang nor qemu has the 476: the reference is generic, run on qemu's default CPU.
-                476fp) name=""; qemu_model="" ;;
-                440fp) name=440fp; qemu_model=440epx ;;
-                e6500) name=e5500; CPU_CFLAGS=(-maltivec); qemu_model=e6500 ;;  # clang has no e6500
-                *) name="$MODEL_BASE"; qemu_model="$MODEL_BASE" ;;
-            esac
-            [ -n "$name" ] && CPU_CFLAGS=(-mcpu="$name" ${CPU_CFLAGS[@]+"${CPU_CFLAGS[@]}"}) ;;
-        s390x)
-            case "$MODEL_BASE" in
-                zec12) name=zEC12 ;;
-                # clang knows no model before the z10: the reference is its default (z10).
-                z900|z990|z9) name="" ;;
-                *) name="$MODEL_BASE" ;;
-            esac
-            [ -n "$name" ] && CPU_CFLAGS=(-march="$name") ;;
-    esac
+    reference_cpu "$ARCH" "$MODEL_BASE"
+    if [ "$ARCH" = m68k ]; then
+        # Every object runs on the model: the CPU goes in TARGET_CFLAGS.
+        TARGET_CFLAGS="$TARGET_CFLAGS ${CPU_CFLAGS[*]}"
+        CPU_CFLAGS=()
+        SOFT_FLOAT="$soft_float"
+    fi
     feature_flags
 fi
 QEMU_CPU="${QEMU_CPU:-${qemu_model:-}}"
@@ -193,7 +164,7 @@ link() {
     if [ "$MODE" = time ]; then
         "$CC" $TARGET_CFLAGS "$@" "$WORK/decimal_runtime.o" -lm -o "$out"
     else
-        "$LD" -static -e _start -o "$out" "$WORK/start.o" "$@" "$WORK/printf.o" "$WORK/rt.o" "$WORK/mem.o" "$WORK/decimal_runtime.o"
+        "$LD" -static -e _start -o "$out" "$WORK/start.o" "$@" "$WORK/printf.o" "$WORK/rt.o" "$WORK/mem.o" "$WORK/decimal_runtime.o" $SOFT_FLOAT_OBJ
     fi
 }
 
@@ -202,7 +173,13 @@ read -ra EXTRA_REF_FLAGS <<< "$REF_CFLAGS"
 REF_FLAGS=("$OPT" -fno-builtin -w ${CPU_CFLAGS[@]+"${CPU_CFLAGS[@]}"} ${EXTRA_REF_FLAGS[@]+"${EXTRA_REF_FLAGS[@]}"})
 if [ "$MODE" = count ]; then
     FREESTANDING=(-ffreestanding -fno-builtin -fno-stack-protector)
-    for f in printf rt mem; do "$CC" $TARGET_CFLAGS -O1 "${FREESTANDING[@]}" -c "$DIR/qemu/$f.c" -o "$WORK/$f.o"; done
+    RT_FLAGS=""
+    if [ "$SOFT_FLOAT" = 1 ]; then
+        RT_FLAGS=-DBENCH_SOFT_FLOAT
+        SOFT_FLOAT_OBJ="$WORK/softfloat.o"
+        "$CC" $TARGET_CFLAGS -O2 "${FREESTANDING[@]}" -c "$DIR/qemu/softfloat.c" -o "$SOFT_FLOAT_OBJ"
+    fi
+    for f in printf rt mem; do "$CC" $TARGET_CFLAGS -O1 "${FREESTANDING[@]}" $RT_FLAGS -c "$DIR/qemu/$f.c" -o "$WORK/$f.o"; done
     "$CC" $TARGET_CFLAGS -c "$DIR/qemu/start_$ARCH.s" -o "$WORK/start.o"
     DRIVER_FLAGS+=("${FREESTANDING[@]}" -DBENCH_SMALL)
     REF_FLAGS+=(-ffreestanding)

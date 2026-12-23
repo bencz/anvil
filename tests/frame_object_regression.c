@@ -17,6 +17,7 @@
 #include "anvil/anvil_ppc_mir.h"
 #include "anvil/anvil_mainframe_mir.h"
 #include "anvil/anvil_opt.h"
+#include "anvil/anvil_m68k_mir.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +38,7 @@ typedef struct {
 
 static const target_t targets[] = {
     {ANVIL_ARCH_X86_64, 16}, {ANVIL_ARCH_X86, 16},  {ANVIL_ARCH_ARM64, 16}, {ANVIL_ARCH_PPC32, 16}, {ANVIL_ARCH_PPC64, 16},
-    {ANVIL_ARCH_PPC64LE, 16}, {ANVIL_ARCH_S370, 8}, {ANVIL_ARCH_S390, 8},   {ANVIL_ARCH_ZARCH, 8},
+    {ANVIL_ARCH_PPC64LE, 16}, {ANVIL_ARCH_S370, 8}, {ANVIL_ARCH_S390, 8},   {ANVIL_ARCH_ZARCH, 8},  {ANVIL_ARCH_M68K, 4},
 };
 
 static anvil_mir_func_t *lower(anvil_arch_t arch, anvil_func_t *func)
@@ -61,6 +62,8 @@ static anvil_mir_func_t *lower(anvil_arch_t arch, anvil_func_t *func)
         return anvil_mainframe_lower_func_to_mir(func, ANVIL_MAINFRAME_VARIANT_S390);
     case ANVIL_ARCH_ZARCH:
         return anvil_mainframe_lower_func_to_mir(func, ANVIL_MAINFRAME_VARIANT_ZARCH);
+    case ANVIL_ARCH_M68K:
+        return anvil_m68k_lower_func_to_mir(func);
     default:
         return NULL;
     }
@@ -318,7 +321,8 @@ static void test_aggregate_registers(const register_case_t *test)
  * a block listed before the load's, and that load read through a second
  * bitcast, become one load and one store of the same type, where floating
  * loads keep every bit pattern (`exact`; not an i386 without SSE2, such as
- * the i486, whose bitcasts stay).  The IR verifies and compiles on every target. */
+ * the i486, nor an m68k with its FPU, the 68020's default, whose bitcasts
+ * stay; the 68000 has none).  The IR verifies and compiles on every target. */
 static void test_unconverted_accesses(anvil_arch_t arch, anvil_cpu_model_t cpu, bool exact)
 {
     char message[200];
@@ -763,6 +767,7 @@ static const stack_target_t stack_targets[] = {
     {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_MAINFRAME_VARIANT_ZARCH, "         LGR   ", ",R13\n", "         LGR   R13,", "\n",
      "         STG   R13,16(,R11)\n", NULL},
     {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX, "\tlgr\t", ",%r15\n", "\tlgr\t%r15,", "\n", NULL, "%r11"},
+    {ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT, -1, "\tmove.l %sp,", "\n", "\tmove.l ", ",%sp\n", NULL, "%fp"},
 };
 
 static anvil_mir_func_t *lower_stack_target(const stack_target_t *target, anvil_func_t *func)
@@ -977,13 +982,14 @@ int main(void)
         {ANVIL_ARCH_X86, ANVIL_ABI_DARWIN, 0x5},     {ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, 0xf},
         {ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, 0xf},   {ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, 0xf}, {ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, 0},
         {ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, 0},    {ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, 0},       {ANVIL_ARCH_X86, ANVIL_ABI_WIN64, 0x5},
-        {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, 0},     {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, 0},
+        {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, 0},     {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, 0},     {ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT, 0x5},
     };
     for (size_t c = 0; c < sizeof(register_cases) / sizeof(register_cases[0]); c++)
         test_aggregate_registers(&register_cases[c]);
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++)
-        test_unconverted_accesses(targets[t].arch, ANVIL_CPU_GENERIC, true);
+        test_unconverted_accesses(targets[t].arch, ANVIL_CPU_GENERIC, targets[t].arch != ANVIL_ARCH_M68K);
     test_unconverted_accesses(ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, false);
+    test_unconverted_accesses(ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68000, true);
     static const in_place_case_t in_place_cases[] = {
         {ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, true}, {ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, true}, {ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, true},
         {ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, true},    {ANVIL_ARCH_X86, ANVIL_ABI_WIN64, true},    {ANVIL_ARCH_X86, ANVIL_ABI_DARWIN, true},
@@ -1019,6 +1025,7 @@ int main(void)
     }
     test_stack_restore_ir();
     test_stack_saves_kept_apart();
+    test_packed_global(ANVIL_ARCH_M68K);
     if (failures) {
         fprintf(stderr, "%d frame object regression check(s) failed\n", failures);
         return 1;

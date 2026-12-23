@@ -399,6 +399,7 @@ static void register_builtin_backends(void) {
     anvil_register_backend(&anvil_backend_ppc64);
     anvil_register_backend(&anvil_backend_ppc64le);
     anvil_register_backend(&anvil_backend_arm64);
+    anvil_register_backend(&anvil_backend_m68k);
 }
 ```
 
@@ -539,6 +540,7 @@ src/
     │   ├── ir_lower_instr.c         # Shared lowering driver and target-independent instructions
     │   ├── ir_lower_pair.c          # SELECT and 64-bit word pairs on 32-bit targets
     │   ├── ir_lower_bits.c          # Bit counts and byte swaps: priced forms, generic sequences, reversed accesses
+    │   ├── ir_lower_soft_float.c    # Floating point through run-time routines on CPUs without an FPU
     │   ├── decimal_mir.c, decimal_mir.h # Decimal operations a target's instructions take
     │   ├── gnu_data.c, gnu_data.h # GAS constants, relocations and aggregate layout
     │   ├── dwarf.c, dwarf.h, dwarf_abbrev.h # Debug information directives of the GNU-syntax printers and their abbreviation table
@@ -561,10 +563,14 @@ src/
     │   ├── ppc_lower.c, ppc_legal.c, ppc_emit.c, ppc_codegen.c, ppc_decimal.c
     │   ├── targets/             # PPC32, PPC64 and PPC64LE
     │   └── abi/                 # ELF32, ELFv1 and ELFv2 policies
-    └── arm64/
-        ├── arm64.c, arm64_helpers.c, arm64_internal.h
-        ├── arm64_mir.c         # reference MachineIR backend
-        └── opt/                # ARM64 peephole / branch opt passes
+    ├── arm64/
+    │   ├── arm64.c, arm64_helpers.c, arm64_internal.h
+    │   ├── arm64_mir.c         # reference MachineIR backend
+    │   └── opt/                # ARM64 peephole / branch opt passes
+    └── m68k/
+        ├── m68k_lower.c, m68k_legal.c, m68k_codegen.c, m68k_scalar.c, m68k_internal.h
+        ├── abi/                 # Linux m68k SysV convention and varargs
+        └── asm/                 # GAS printer (Motorola syntax)
 ```
 
 The thin per-architecture `*.c` files (e.g. `s370.c`, `ppc32.c`, `x86.c`)
@@ -588,6 +594,7 @@ ANVIL supports the following target architectures:
 | PowerPC 64 | `ANVIL_ARCH_PPC64` | 64 | Big | Down | IEEE 754 | ELFv1 |
 | PowerPC 64 LE | `ANVIL_ARCH_PPC64LE` | 64 | Little | Down | IEEE 754 | ELFv2 |
 | ARM64 | `ANVIL_ARCH_ARM64` | 64 | Little | Down | IEEE 754 | AAPCS64 |
+| m68k | `ANVIL_ARCH_M68K` | 32 | Big | Down | IEEE 754 | Linux m68k SysV |
 
 ### Architecture-Specific Features
 
@@ -622,6 +629,13 @@ ANVIL supports the following target architectures:
 - AAPCS64 calling convention
 - Linux (ELF) and macOS (Darwin/Mach-O) support
 - Different symbol naming conventions per OS
+
+**m68k:**
+- 68000 to 68060, CPU32 and ColdFire models, each with the instruction forms
+  its CPU features allow (`anvil_cpu.h`); soft float through libgcc where
+  the model has no FPU, 64-bit integers in word pairs
+- Linux m68k SysV convention (all arguments on the stack), GAS Motorola syntax
+- See `BACKENDS.md`, "m68k Backend Implementation Notes"
 
 ## Design Decisions
 

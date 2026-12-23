@@ -28,13 +28,15 @@ descriptors and backend vtables, never in the passes. The
   holes and copy hints, rematerialization, spill splitting, shrink-wrapping
   (`anvil_mir_split_early_return`), block layout and constant hoisting.
 * **Backends**: x86, x86-64, ARM64, PowerPC 32/64/64LE, S/370, S/370-XA,
-  S/390 and z/Architecture. All lower through MachineIR, with ABI descriptors
-  and backend vtables.
+  S/390, z/Architecture and m68k (68000 to 68060, CPU32, ColdFire). All lower
+  through MachineIR, with ABI descriptors and backend vtables.
 * **CPU models**: instruction and SIMD choices follow the selected CPU's
   features, for example SSE2/AVX on x86, LOCGR/TMLL/LLGC on z/Architecture,
-  and `isel` on PowerPC.
+  `isel` on PowerPC, and the FPU, 32-bit multiply and divide and `cas` on m68k
+  (soft float where a model has no FPU).
 * **Assembly output**: GAS for x86, x86-64, ARM64, PowerPC and Linux s390x
-  (ELF, Mach-O, COFF), HLASM for the mainframes.
+  (ELF, Mach-O, COFF) and m68k (ELF, Motorola syntax), HLASM for the
+  mainframes.
 
 ## Supported Architectures
 
@@ -52,6 +54,7 @@ descriptors and backend vtables, never in the passes. The
 | PowerPC 64 LE | 64 | Little | Down | IEEE 754 | ELFv2 | GAS |
 | ARM64 (Linux) | 64 | Little | Down | IEEE 754 | AAPCS64 | GAS |
 | ARM64 (macOS) | 64 | Little | Down | IEEE 754 | Darwin | GAS |
+| m68k (Linux) | 32 | Big | Down | IEEE 754 | System V (m68k) | GAS (Motorola) |
 
 **Floating-point formats:**
 - **IEEE 754**: standard binary floating point.
@@ -251,6 +254,7 @@ call.
 | PPC64 LE | ELFv2 | r3-r10, local entry points |
 | ARM64 (Linux) | AAPCS64 | x0-x7 for arguments, x0 for the result |
 | ARM64 (macOS) | Apple ARM64 | x0-x7, variadic arguments on the stack, underscore prefix |
+| m68k (Linux) | System V (m68k) | every argument on the stack, d0 (d0:d1) for the result, a0 for pointers, fp0 for floating results with a 68881-family FPU |
 
 An internal, non-variadic function whose every use is a direct call may take a
 cheaper convention offered by its backend
@@ -352,9 +356,9 @@ algorithms, and check that both programs print the same output.
   (`bench/ir/ref`, built with `-fno-builtin`). Both are linked with the same
   driver, and neither is inlined into it. x86-64 and i386 run natively and
   report the best of N runs in milliseconds (`--runs`, 10 below) or, with
-  `--insns`, the instructions executed. ARM64, PowerPC and s390x (the
-  z/Architecture Linux form) run under qemu-user on reduced workloads and
-  report dynamic instruction counts.
+  `--insns`, the instructions executed. ARM64, PowerPC, s390x (the
+  z/Architecture Linux form) and m68k run under qemu-user on reduced workloads
+  and report dynamic instruction counts (m68k against GCC).
   Instruction counts are not time, but they are exact and reproducible.
 * **`samples/mcc/tests/bench`** compiles the same C files with MCC (the C
   front end sample on ANVIL) and with clang. It includes front-end effects
@@ -366,13 +370,14 @@ algorithms, and check that both programs print the same output.
   csmith's runtime header (`csmith.h`, Fedora's `csmith-devel`).
 
 Machine: Intel Core i9-11900K. Instruction-count tables: Linux 7.3, Fedora 45,
-clang 23.1.6, qemu 11.1.3 (2026-12-05); the MCC millisecond table on the same
+clang 23.1.6, qemu 11.1.3 (2026-12-05), and the m68k table against GCC 16.2.1
+(`m68k-linux-gnu-gcc`) under the same qemu (2026-12-23); the MCC millisecond table on the same
 system (2026-12-05, load average 1.7 to 2.5, best of 10). The `bench/ir`
 millisecond table likewise (load average about 2.5, best of 10); its `rare`
 rows were measured on 2026-12-07 (load average about 1.0); every table's
 `decimal` row on 2026-12-09 (load average about 3.7: two rounds of best of 10
 agreed within 1 ms, but the same kernel measured 114 to 134 ms over the day). Ratio = ANVIL /
-clang, so **below 1.00 means ANVIL is better**.
+clang (ANVIL / GCC on m68k), so **below 1.00 means ANVIL is better**.
 
 ### Code generation (`bench/ir`, ANVIL API vs clang -O2)
 
@@ -447,6 +452,25 @@ Under qemu-user, dynamic instructions executed (exact, the same on every run):
 | rare | 1,207,539 | 1,207,243 | 1.00 | 1,338,563 | 1,862,667 | 1.39 |
 | decimal | 3,685,955 | 3,694,165 | 1.00 | 3,588,400 | 3,594,564 | 1.00 |
 
+m68k, which clang does not target, against `m68k-linux-gnu-gcc -O2 -mcpu=` the
+model (`bench/ir/run.sh --arch=m68k --cpu=`), qemu-user run as that CPU,
+dynamic instructions executed (exact, the same on every run):
+
+| kernel | 68020 GCC | 68020 ANVIL | ratio | 68040 GCC | 68040 ANVIL | ratio |
+|--------|----------:|------------:|------:|----------:|------------:|------:|
+| fib | 186,120 | 221,435 | 1.19 | 186,121 | 221,436 | 1.19 |
+| crc32 | 877,390 | 793,191 | 0.90 | 877,391 | 793,192 | 0.90 |
+| sieve | 1,634,027 | 1,633,993 | 1.00 | 1,634,028 | 1,633,994 | 1.00 |
+| matmul | 484,685 | 807,969 | 1.67 | 484,698 | 551,983 | 1.14 |
+| strings | 381,837 | 394,233 | 1.03 | 365,458 | 377,854 | 1.03 |
+| qsort | 1,057,535 | 770,092 | 0.73 | 1,057,536 | 770,093 | 0.73 |
+| lexer | 1,199,620 | 871,956 | 0.73 | 1,199,621 | 871,957 | 0.73 |
+| hex | 1,900,488 | 2,252,956 | 1.19 | 1,900,489 | 2,252,957 | 1.19 |
+| bigprime | 107,910,365 | 108,182,745 | 1.00 | 107,781,328 | 108,182,746 | 1.00 |
+| cells | 477,943 | 413,539 | 0.87 | 477,944 | 413,540 | 0.87 |
+| rare | 1,520,866 | 1,913,626 | 1.26 | 1,520,867 | 1,913,627 | 1.26 |
+| decimal | 6,598,903 | 6,607,089 | 1.00 | 6,507,679 | 6,515,865 | 1.00 |
+
 ANVIL comes out ahead with counter branches and update-form streams on
 PowerPC (`lbzu`/`stbu` + `bdnz`; also for indexes like `2 * i` and `2 * i +
 1`, ARM64 `strb [p], #2`), compile-time tables (crc32), lockstep
@@ -482,7 +506,7 @@ Best of 10 runs, in milliseconds:
 How to reproduce:
 
 ```bash
-bench/ir/run.sh --arch=x86_64 --runs=10   # also x86 (i386, --cpu=pentium4 by default), arm64, ppc64, ppc64le, ppc32, s390x (--cpu=z10)
+bench/ir/run.sh --arch=x86_64 --runs=10   # also x86 (i386, --cpu=pentium4 by default), arm64, ppc64, ppc64le, ppc32, s390x (--cpu=z10), m68k (against GCC, --cpu=68020)
 bench/ir/run.sh --arch=arm64 --asm=/tmp/asm   # keep both compilers' assembly side by side
 bench/ir/run.sh --arch=x86 --insns   # x86-64/i386: instructions executed (perf), unaffected by machine load
 bench/ir/run.sh --arch=arm64 --cpu=neoverse-v2   # ANVIL, clang (-mcpu) and qemu (-cpu) on one CPU; --qemu-cpu=, --ref-cflags=, --runner= override
@@ -523,6 +547,7 @@ src/backend/x86/     i386 and x86-64: targets/, abi/, asm/ (GAS printers), lower
 src/backend/arm64/   ARM64 (AAPCS64, Darwin)
 src/backend/ppc/     PowerPC 32/64/64LE
 src/backend/systemz/ S/370 .. z/Architecture (HLASM; Linux s390x GAS)
+src/backend/m68k/    Motorola 68000 family and ColdFire (Linux m68k SysV)
 ```
 
 Target policy (word size, ABI, address forms, counter branches, unrolling,
@@ -562,7 +587,8 @@ const anvil_backend_ops_t anvil_backend_myarch = {
   and the integration stress test for the IR, verifier, optimizer and every
   backend. Its 169 execution tests are checked against clang on x86-64
   (all opt levels, haswell with and without FP vectorization), i386 (i486 and
-  pentium4) and, under qemu, ARM64, ppc64le, ppc64, ppc32 and s390x. Generated code
+  pentium4) and, under qemu, ARM64, ppc64le, ppc64, ppc32 and s390x, and against
+  GCC on m68k (qemu's 68020 and 68040). Generated code
   is checked to be deterministic. See [samples/mcc/README.md](samples/mcc/README.md).
 * **Smalltalk** (`samples/smalltalk`): an ahead-of-time Smalltalk built on
   ANVIL: lexer, parser, semantic analysis, a whole-image AOT compiler and a
@@ -580,7 +606,7 @@ const anvil_backend_ops_t anvil_backend_myarch = {
   sequential files, relative and indexed files as dBASE III tables with
   Clipper NTX indexes, SORT and MERGE, and the SCREEN SECTION on a terminal).
   Its execution corpus runs on x86-64 and i386 and, under qemu, ARM64, ppc32,
-  ppc64 and ppc64le; the IBM mainframe targets compile it. See
+  ppc64, ppc64le and m68k; the IBM mainframe targets compile it. See
   [samples/cobcy/README.md](samples/cobcy/README.md).
 * **Examples** (`examples/`): a runtime example and three libraries generated
   through the API and linked with C test programs (`fp_math_lib`,

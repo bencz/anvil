@@ -131,8 +131,11 @@ bool anvil_mir_emit_parallel_copies(anvil_mir_func_t *func, const anvil_mir_para
                 cycle_cursor++;
 
             copy_node_t *cycle = &nodes[cycle_cursor];
-            const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(func, cycle->copy.dst);
-            anvil_mir_vreg_t temporary = anvil_mir_add_vreg_typed(func, info->reg_class, info->size_bits, info->is_signed);
+            const anvil_mir_vreg_info_t info = func->vregs[cycle->copy.dst];
+            anvil_mir_vreg_t temporary = anvil_mir_add_vreg_typed(func, info.reg_class, info.size_bits, info.is_signed);
+            /* The value's register constraint goes with it. */
+            if (temporary != ANVIL_MIR_NO_VREG)
+                func->vregs[temporary].narrow = info.narrow;
             if (temporary == ANVIL_MIR_NO_VREG || !emit_copy(func, temporary, cycle->copy.dst))
             {
                 valid = false;

@@ -73,6 +73,20 @@ anvil_type_t *anvil_abi_homogeneous_float(anvil_type_t *type, size_t *count)
     return state.base;
 }
 
+bool anvil_abi_contains_union(const anvil_type_t *type)
+{
+    if (type && type->kind == ANVIL_TYPE_ARRAY)
+        return anvil_abi_contains_union(type->data.array.elem);
+    if (!type || type->kind != ANVIL_TYPE_STRUCT)
+        return false;
+    if (type->data.struc.is_union)
+        return true;
+    for (size_t i = 0; i < type->data.struc.num_fields; i++)
+        if (anvil_abi_contains_union(type->data.struc.fields[i]))
+            return true;
+    return false;
+}
+
 static bool aligned_leaf(void *user, anvil_type_t *leaf, size_t offset)
 {
     bool *unaligned = user;

@@ -15,6 +15,7 @@
 typedef struct {
     unsigned word;          /* general register width in bytes */
     bool big_endian;
+    unsigned frame_align;   /* the frame's largest object alignment (0: 8 or more) */
 } anvil_agg_target_t;
 
 /* One register-sized piece of an aggregate.  A general register holds the
@@ -28,7 +29,9 @@ typedef struct {
     unsigned pad;
 } anvil_agg_part_t;
 
-/* Address (a word-sized register) of a new frame object of `size` bytes. */
+/* Address (a word-sized register) of a new frame object of `size` bytes,
+ * aligned to `align` and to 8 bytes, or to the target's frame_align where
+ * that is less; an `align` above frame_align is refused (ANVIL_MIR_NO_VREG). */
 anvil_mir_vreg_t anvil_agg_frame_object(anvil_mir_func_t *mir, size_t size, size_t align,
                                         anvil_agg_target_t target);
 /* Address (a word-sized register) of frame slot `slot`; ANVIL_MIR_NO_VREG
@@ -61,5 +64,9 @@ size_t anvil_agg_register_parts(const anvil_agg_part_t *parts, size_t count, anv
 /* Copies `size` bytes using the widest naturally sized accesses. */
 bool anvil_agg_copy(anvil_mir_func_t *mir, anvil_mir_vreg_t from, anvil_mir_vreg_t to,
                     size_t size, anvil_agg_target_t target);
+/* The same with no access wider than `align` bytes (both addresses are
+ * known only to that alignment). */
+bool anvil_agg_copy_aligned(anvil_mir_func_t *mir, anvil_mir_vreg_t from, anvil_mir_vreg_t to,
+                            size_t size, size_t align, anvil_agg_target_t target);
 
 #endif

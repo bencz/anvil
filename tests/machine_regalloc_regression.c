@@ -1474,6 +1474,298 @@ static void test_linear_scan_uses_explicit_allocatable_register_list(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* A word marked narrow (anvil_mir_set_narrow) lives in the class's narrow
+ * registers like a value of at most narrow_bits bits; an unmarked word may
+ * take any register, the first of the list. */
+static void test_linear_scan_keeps_narrow_values_in_narrow_registers(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_narrow_regs");
+    CHECK(fn != NULL, "MachineIR function should be created for the narrow-register test");
+    if (!fn) return;
+
+    anvil_mir_vreg_t marked = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t plain = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t half = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 16);
+    CHECK(anvil_mir_set_narrow(fn, marked, true), "a value can be marked narrow");
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, marked, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, plain, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, half, NULL, 0);
+    anvil_mir_vreg_t uses[] = { marked, plain, half };
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, uses, 3);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+
+    /* Registers 8 and 9 are wide only; 0-3 also hold narrow values. */
+    int gpr_regs[] = { 8, 9, 0, 1, 2, 3 };
+    anvil_regalloc_class_config_t configs[] = {
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 6, .phys_regs = gpr_regs, .narrow_bits = 16, .narrow_regs = 0xf },
+    };
+    CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 1), "linear scan should allocate the narrow-register function");
+
+    const anvil_regalloc_assignment_t *a_marked = anvil_mir_get_assignment(fn, marked);
+    const anvil_regalloc_assignment_t *a_plain = anvil_mir_get_assignment(fn, plain);
+    const anvil_regalloc_assignment_t *a_half = anvil_mir_get_assignment(fn, half);
+    CHECK(a_marked && !a_marked->spilled && a_marked->phys_reg >= 0 && a_marked->phys_reg <= 3, "a word marked narrow takes a narrow register");
+    CHECK(a_half && !a_half->spilled && a_half->phys_reg >= 0 && a_half->phys_reg <= 3, "a 16-bit value takes a narrow register");
+    CHECK(a_plain && !a_plain->spilled && a_plain->phys_reg == 8, "an unmarked word takes the first register of the list");
+    CHECK(anvil_mir_get_vreg_info(fn, marked)->narrow && !anvil_mir_get_vreg_info(fn, plain)->narrow, "the mark is the value's alone");
+
+    anvil_mir_func_destroy(fn);
+}
+
+/* With base registers (base_regs), a value a load or store takes as its
+ * address prefers one of them, as does the pointer a constant step
+ * advances into one (start of start + 4), and every other value a register
+ * outside them, whatever the order of the list. */
+static void test_linear_scan_prefers_base_registers_for_addresses(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_base_regs");
+    CHECK(fn != NULL, "MachineIR function should be created for the base-register test");
+    if (!fn) return;
+
+    anvil_mir_vreg_t data = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t source = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t target = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t loaded = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t start = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t four = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t walked = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t again = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, data, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, source, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, target, NULL, 0);
+    anvil_mir_vreg_t load_uses[] = { source };
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, loaded, load_uses, 1);
+    anvil_mir_vreg_t store_uses[] = { loaded, target };
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, store_uses, 2);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, start, NULL, 0);
+    anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, four, 4);
+    anvil_mir_vreg_t step_uses[] = { start, four };
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, walked, step_uses, 2);
+    anvil_mir_vreg_t walk_uses[] = { walked };
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, again, walk_uses, 1);
+    anvil_mir_vreg_t uses[] = { data, again };
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, uses, 2);
+
+    /* Registers 8 to 10 hold bases; they come first in the list. */
+    int gpr_regs[] = { 8, 9, 10, 0, 1, 2, 3 };
+    anvil_regalloc_class_config_t configs[] = {
+        { .reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 7, .phys_regs = gpr_regs, .base_regs = UINT64_C(7) << 8 },
+    };
+    CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 1), "linear scan should allocate the base-register function");
+
+    const anvil_regalloc_assignment_t *a_data = anvil_mir_get_assignment(fn, data);
+    const anvil_regalloc_assignment_t *a_source = anvil_mir_get_assignment(fn, source);
+    const anvil_regalloc_assignment_t *a_target = anvil_mir_get_assignment(fn, target);
+    const anvil_regalloc_assignment_t *a_loaded = anvil_mir_get_assignment(fn, loaded);
+    CHECK(a_source && !a_source->spilled && a_source->phys_reg >= 8 && a_source->phys_reg <= 10, "a load's address takes a base register");
+    CHECK(a_target && !a_target->spilled && a_target->phys_reg >= 8 && a_target->phys_reg <= 10, "a store's address takes a base register");
+    CHECK(a_data && !a_data->spilled && a_data->phys_reg >= 0 && a_data->phys_reg <= 3, "a value used as no address takes another register");
+    CHECK(a_loaded && !a_loaded->spilled && a_loaded->phys_reg >= 0 && a_loaded->phys_reg <= 3, "a loaded value takes another register");
+    const anvil_regalloc_assignment_t *a_start = anvil_mir_get_assignment(fn, start);
+    CHECK(a_start && !a_start->spilled && a_start->phys_reg >= 8 && a_start->phys_reg <= 10, "a pointer a constant step advances takes a base register");
+
+    anvil_mir_func_destroy(fn);
+}
+
+enum { SHAPE_VALUES = 64, SHAPE_NARROW_BITS = 16 };
+
+/* A random function shape for the allocator: constants (rematerialized),
+ * arithmetic, copies and truncations (views sharing their operand's
+ * register), extensions, words marked narrow, diamonds whose arms merge
+ * through copies (split ranges) and counted loops (values split around
+ * them), under a pool and scratch registers like the m68k's: registers
+ * 0 to 7 narrow, 9 wide, scratch 0, 1 and 9. */
+typedef struct {
+    anvil_mir_func_t *fn;
+    unsigned long long state;
+    anvil_mir_vreg_t values[SHAPE_VALUES];
+    unsigned bits[SHAPE_VALUES];
+    size_t count;
+    bool ok;
+} alloc_shape_t;
+
+static unsigned shape_random(alloc_shape_t *shape, unsigned n)
+{
+    shape->state = shape->state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return (unsigned)(shape->state >> 33) % n;
+}
+
+/* A value of `bits` (0: any width), its index in *index. */
+static anvil_mir_vreg_t shape_pick(alloc_shape_t *shape, unsigned bits, size_t *index)
+{
+    size_t start = shape_random(shape, (unsigned)shape->count);
+    for (size_t k = 0; k < shape->count; k++) {
+        size_t i = (start + k) % shape->count;
+        if (!bits || shape->bits[i] == bits) {
+            if (index)
+                *index = i;
+            return shape->values[i];
+        }
+    }
+    return ANVIL_MIR_NO_VREG;
+}
+
+static void shape_add(alloc_shape_t *shape, anvil_mir_vreg_t value, unsigned bits)
+{
+    size_t i = shape->count < SHAPE_VALUES ? shape->count++ : shape_random(shape, SHAPE_VALUES);
+    shape->values[i] = value;
+    shape->bits[i] = bits;
+}
+
+static anvil_mir_vreg_t shape_vreg(alloc_shape_t *shape, unsigned bits)
+{
+    return anvil_mir_add_vreg_ex(shape->fn, ANVIL_MIR_REG_GPR, (uint16_t)bits);
+}
+
+static void shape_instr(alloc_shape_t *shape)
+{
+    static const anvil_mir_opcode_t binary[] = {ANVIL_MIR_OP_ADD, ANVIL_MIR_OP_SUB, ANVIL_MIR_OP_XOR, ANVIL_MIR_OP_AND, ANVIL_MIR_OP_OR};
+    unsigned kind = shape_random(shape, 10);
+    size_t i = 0;
+    anvil_mir_vreg_t a = shape_pick(shape, 0, &i), v = ANVIL_MIR_NO_VREG;
+    unsigned bits = shape->bits[i];
+    if (kind < 2) {
+        bits = shape_random(shape, 4) ? 32 : SHAPE_NARROW_BITS;
+        v = shape_vreg(shape, bits);
+        shape->ok = shape->ok && anvil_mir_add_instr_imm(shape->fn, ANVIL_MIR_OP_MOV, v, (int64_t)shape_random(shape, 1000));
+    } else if (kind < 5) {
+        anvil_mir_vreg_t uses[] = {a, shape_pick(shape, bits, NULL)};
+        v = shape_vreg(shape, bits);
+        shape->ok = shape->ok && anvil_mir_add_instr(shape->fn, binary[shape_random(shape, 5)], v, uses, 2);
+    } else if (kind < 6) {
+        v = shape_vreg(shape, bits);
+        shape->ok = shape->ok && anvil_mir_add_instr(shape->fn, ANVIL_MIR_OP_COPY, v, &a, 1);
+    } else if (kind < 7 && bits == 32) {
+        bits = shape_random(shape, 2) ? SHAPE_NARROW_BITS : 8;
+        v = shape_vreg(shape, bits);
+        shape->ok = shape->ok && anvil_mir_add_instr(shape->fn, ANVIL_MIR_OP_TRUNC, v, &a, 1);
+    } else if (kind < 8 && bits < 32) {
+        bits = 32;
+        v = shape_vreg(shape, bits);
+        shape->ok = shape->ok && anvil_mir_add_instr(shape->fn, shape_random(shape, 2) ? ANVIL_MIR_OP_ZEXT : ANVIL_MIR_OP_SEXT, v, &a, 1);
+    } else {
+        anvil_mir_vreg_t uses[] = {a, shape_pick(shape, 0, NULL)};
+        shape->ok = shape->ok && anvil_mir_add_instr(shape->fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, uses, 1 + shape_random(shape, 2));
+    }
+    if (v == ANVIL_MIR_NO_VREG)
+        return;
+    if (bits == 32 && !shape_random(shape, 6))
+        shape->ok = shape->ok && anvil_mir_set_narrow(shape->fn, v, true);
+    shape_add(shape, v, bits);
+}
+
+static void shape_instrs(alloc_shape_t *shape, unsigned most)
+{
+    for (unsigned i = 0, count = shape_random(shape, most + 1); i < count; i++)
+        shape_instr(shape);
+}
+
+/* An if-else whose arms each copy a value into one merged value. */
+static void shape_diamond(alloc_shape_t *shape)
+{
+    anvil_mir_func_t *fn = shape->fn;
+    anvil_mir_block_t here = anvil_mir_current_block(fn);
+    anvil_mir_block_t then_block = anvil_mir_add_block(fn, "then"), else_block = anvil_mir_add_block(fn, "else"), join = anvil_mir_add_block(fn, "join");
+    anvil_mir_vreg_t tested = shape_pick(shape, 32, NULL), merged = shape_vreg(shape, 32), condition = shape_vreg(shape, 8);
+    anvil_mir_vreg_t compared[] = {tested, tested};
+    shape->ok = shape->ok && anvil_mir_set_current_block(fn, here) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_EQ, condition, compared, 2) &&
+                anvil_mir_add_cond_branch(fn, condition, then_block, else_block);
+    size_t before = shape->count;
+    anvil_mir_block_t arms[] = {then_block, else_block};
+    for (size_t arm = 0; arm < 2; arm++) {
+        shape->ok = shape->ok && anvil_mir_set_current_block(fn, arms[arm]);
+        shape_instrs(shape, 6);
+        anvil_mir_vreg_t source = shape_pick(shape, 32, NULL);
+        shape->ok = shape->ok && anvil_mir_add_instr(fn, ANVIL_MIR_OP_COPY, merged, &source, 1) && anvil_mir_add_branch(fn, join);
+        shape->count = before;
+    }
+    shape->ok = shape->ok && anvil_mir_set_current_block(fn, join);
+    shape_add(shape, merged, 32);
+}
+
+/* A counted loop reading values defined before it. */
+static void shape_loop(alloc_shape_t *shape)
+{
+    anvil_mir_func_t *fn = shape->fn;
+    anvil_mir_block_t here = anvil_mir_current_block(fn);
+    anvil_mir_block_t body = anvil_mir_add_block(fn, "body"), done = anvil_mir_add_block(fn, "done");
+    anvil_mir_vreg_t count = shape_vreg(shape, 32), one = shape_vreg(shape, 32), more = shape_vreg(shape, 8);
+    shape->ok = shape->ok && anvil_mir_set_current_block(fn, here) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, count, 4) &&
+                anvil_mir_add_branch(fn, body) && anvil_mir_set_current_block(fn, body);
+    size_t before = shape->count;
+    shape_instrs(shape, 8);
+    anvil_mir_vreg_t step[] = {count, one}, test[] = {count, one};
+    shape->ok = shape->ok && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SUB, count, step, 2) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more, test, 2) && anvil_mir_add_cond_branch(fn, more, body, done) &&
+                anvil_mir_set_current_block(fn, done);
+    shape->count = before;
+}
+
+/* 0: allocated and verified; 1: not built; 2: not allocated; 3: the
+ * allocation does not verify; 4: a narrow value outside the narrow
+ * registers. */
+static int allocate_random_shape(unsigned long long seed, char *error, size_t error_len)
+{
+    alloc_shape_t shape = {.fn = anvil_mir_func_create("mir_random_shape"), .state = seed * 2654435761ULL + 1};
+    shape.ok = shape.fn != NULL;
+    for (int k = 0; shape.ok && k < 2; k++) {
+        anvil_mir_vreg_t argument = shape_vreg(&shape, 32);
+        shape.ok = anvil_mir_set_live_in(shape.fn, argument, true) && anvil_mir_set_fixed_reg(shape.fn, argument, 2 + k);
+        shape_add(&shape, argument, 32);
+    }
+    for (unsigned part = 0, parts = 1 + shape_random(&shape, 4); shape.ok && part < parts; part++) {
+        shape_instrs(&shape, 16);
+        if (part + 1 < parts) {
+            if (shape_random(&shape, 3))
+                shape_diamond(&shape);
+            else
+                shape_loop(&shape);
+        }
+    }
+    for (unsigned k = 0, tail = 1 + shape_random(&shape, 8); k < tail; k++) {
+        anvil_mir_vreg_t uses[] = {shape_pick(&shape, 0, NULL), shape_pick(&shape, 0, NULL)};
+        shape.ok = shape.ok && anvil_mir_add_instr(shape.fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, uses, 2);
+    }
+    shape.ok = shape.ok && anvil_mir_add_instr(shape.fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_verify(shape.fn, error, error_len);
+    int registers[] = {0, 1, 9, 2, 3, 4}, scratch_registers[] = {0, 1, 9};
+    const uint64_t narrow_registers = 0xff;
+    anvil_regalloc_class_config_t configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 4 + (int)shape_random(&shape, 3), .phys_regs = registers,
+                                                .two_address = true, .narrow_bits = SHAPE_NARROW_BITS, .narrow_regs = narrow_registers}};
+    anvil_regalloc_class_config_t scratch[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = scratch_registers,
+                                                .narrow_bits = SHAPE_NARROW_BITS, .narrow_regs = narrow_registers}};
+    int result = !shape.ok ? 1 : !anvil_regalloc_allocate(shape.fn, configs, 1, scratch, 1) ? 2 : !anvil_mir_verify(shape.fn, error, error_len) ? 3 : 0;
+    for (size_t v = 0; result == 0 && v < anvil_mir_num_vregs(shape.fn); v++) {
+        const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(shape.fn, (anvil_mir_vreg_t)v);
+        const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(shape.fn, (anvil_mir_vreg_t)v);
+        bool narrow = info && !info->registerless && (info->narrow || info->size_bits <= SHAPE_NARROW_BITS);
+        if (narrow && assignment && !assignment->spilled && assignment->phys_reg >= 0 && !(narrow_registers >> assignment->phys_reg & 1)) {
+            snprintf(error, error_len, "vreg %zu, narrow, in register %d", v, assignment->phys_reg);
+            result = 4;
+        }
+    }
+    anvil_mir_func_destroy(shape.fn);
+    return result;
+}
+
+/* Random shapes allocate into verified assignments with every narrow value
+ * in a narrow register, through spills, rematerialized constants, split
+ * ranges and scratch shortages: a value two of whose views share its
+ * register at once (a copy and a truncation of it) stays there, since
+ * spilled each view would be written from a reload into the register the
+ * other still holds. */
+static void test_random_shapes_allocate_narrow_values_and_views(void)
+{
+    enum { SHAPES = 20000 };
+    int failed = 0;
+    for (unsigned long long seed = 0; seed < SHAPES; seed++) {
+        char error[256] = "";
+        int result = allocate_random_shape(seed, error, sizeof(error));
+        if (result && failed++ < 3)
+            fprintf(stderr, "random shape %llu: result %d %s\n", seed, result, error);
+    }
+    CHECK(failed == 0, "random shapes allocate, verify and keep narrow values in narrow registers");
+}
+
 /* A registerless value under the numbered pool (no register list) names
  * register 0 and spills nothing. */
 static void test_linear_scan_registerless_without_register_list(void)
@@ -3821,6 +4113,9 @@ int main(void)
     test_linear_scan_respects_fixed_physical_registers();
     test_linear_scan_moves_values_displaced_by_fixed_registers();
     test_linear_scan_uses_explicit_allocatable_register_list();
+    test_linear_scan_keeps_narrow_values_in_narrow_registers();
+    test_linear_scan_prefers_base_registers_for_addresses();
+    test_random_shapes_allocate_narrow_values_and_views();
     test_linear_scan_reuses_expired_registers_without_spills();
     test_linear_scan_marks_spills_when_pressure_exceeds_registers();
     test_linear_scan_extends_loop_carried_values_to_backedge_exit();

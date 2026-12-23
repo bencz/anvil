@@ -471,6 +471,8 @@ static const idiom_case_t cases[] = {
     {ANVIL_ARCH_ZARCH, 0, ABS_WIDENED, Z "LLGFR ", NULL, Z "LGFR "},
     {ANVIL_ARCH_S390, 0, ABS_WIDENED, Z "LA    R3,0", NULL, NULL},
     {ANVIL_ARCH_S370, 0, ABS_DIVIDED, Z "SRL ", ",2", Z "SRA   R2"},
+    {ANVIL_ARCH_M68K, 0, ABS_DIVIDED, "\tlsr.l #2", NULL, "\tasr.l #2"},
+    {ANVIL_ARCH_M68K, 0, ABS_WIDENED, "\tmoveq #0,%d0", NULL, NULL},
     /* The sign bit shifted down or across, no compare (codegen preparation). */
     {ANVIL_ARCH_X86_64, 0, SIGN_BIT32, "\tshrl $31", NULL, "\tset"},
     {ANVIL_ARCH_X86_64, 0, SIGN_SPREAD64, "\tsarq $63", NULL, "\tset"},
@@ -488,6 +490,8 @@ static const idiom_case_t cases[] = {
     {ANVIL_ARCH_S390, 0, SIGN_BIT32, Z "SRL ", ",31", Z "C"},
     {ANVIL_ARCH_S390, 0, SIGN_SPREAD64, Z "SRA ", ",31", Z "C"},
     {ANVIL_ARCH_S370, 0, SIGN_BIT32, Z "SRL ", ",31", Z "C"},
+    {ANVIL_ARCH_M68K, 0, SIGN_BIT32, "\tlsr.l ", NULL, "\ttst"},
+    {ANVIL_ARCH_M68K, 0, SIGN_SPREAD64, "\tasr.l ", NULL, "\tcmp"},
     /* Products of extended words. */
     {ANVIL_ARCH_ARM64, 0, MUL_SIGNED, "\tsmull x", ", w", "\tsxtw "},
     {ANVIL_ARCH_ARM64, 0, MUL_UNSIGNED, "\tumull x", ", w", "\tmul "},
@@ -552,6 +556,43 @@ static char *generate(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
     anvil_module_destroy(module);
     anvil_ctx_destroy(ctx);
     return assembly;
+}
+
+/* Where shifts take a cycle a bit (the 68000 and 68010) the sign bit
+ * comes through the extend bit, register `r` throughout: `add.l r,r` and
+ * `subx.l r,r` (r = 0 - sign), then for the logical shift `neg.l r`, and
+ * no shift by a count. */
+static bool m68k_sign_sequence(const char *text, bool logical)
+{
+    for (const char *line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+        char reg[8], second[8], third[8], fourth[8], fifth[8];
+        if (sscanf(line, "\tadd.l %7[^,],%7[^\n]", reg, second) != 2 || strcmp(reg, second) != 0)
+            continue;
+        const char *next = strchr(line, '\n') ? strchr(line, '\n') + 1 : "";
+        if (sscanf(next, "\tsubx.l %7[^,],%7[^\n]", third, fourth) != 2 || strcmp(third, reg) != 0 || strcmp(fourth, reg) != 0)
+            continue;
+        const char *after = strchr(next, '\n') ? strchr(next, '\n') + 1 : "";
+        bool negated = sscanf(after, "\tneg.l %7[^\n]", fifth) == 1 && strcmp(fifth, reg) == 0;
+        return negated == logical && !has_line(text, "\tlsr.l", NULL) && !has_line(text, "\tasr.l", NULL) && (logical || !has_line(text, "\tneg.l", NULL));
+    }
+    return false;
+}
+
+static void test_m68k_sign_shift(void)
+{
+    const anvil_cpu_model_t cpus[] = {ANVIL_CPU_M68K_68000, ANVIL_CPU_M68K_68010};
+    for (size_t c = 0; c < sizeof(cpus) / sizeof(cpus[0]); c++) {
+        for (int logical = 0; logical < 2; logical++) {
+            char *assembly = generate(ANVIL_ARCH_M68K, cpus[c], logical ? SIGN_BIT32 : SIGN_SPREAD64);
+            bool ok = assembly && m68k_sign_sequence(assembly, logical);
+            char message[120];
+            snprintf(message, sizeof(message), "m68k cpu %d: the sign %s through the extend bit", (int)cpus[c], logical ? "bit" : "spread");
+            CHECK(ok, message);
+            if (!ok && assembly)
+                fprintf(stderr, "%s\n", assembly);
+            free(assembly);
+        }
+    }
 }
 
 static void test_idioms(void)
@@ -1014,6 +1055,7 @@ static void test_masks_in_loops(void)
 int main(void)
 {
     test_idioms();
+    test_m68k_sign_shift();
     test_masks_in_loops();
     test_builder();
     test_lanes();

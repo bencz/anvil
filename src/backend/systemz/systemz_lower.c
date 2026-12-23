@@ -10,11 +10,6 @@ bool systemz_type_is_fp(anvil_type_t *type)
     return type && (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64);
 }
 
-static bool systemz_type_is_void(anvil_type_t *type)
-{
-    return type && type->kind == ANVIL_TYPE_VOID;
-}
-
 bool systemz_type_is_signed(anvil_type_t *type)
 {
     if (!type)
@@ -307,7 +302,7 @@ bool systemz_mvs_lower_call(systemz_lower_t *lower, anvil_instr_t *instr)
 
     anvil_type_t *result_type = instr->result ? instr->result->type : NULL;
     anvil_wide_pair_t result = {ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG};
-    if (result_type && !systemz_type_is_void(result_type)) {
+    if (result_type && !anvil_type_is_void(result_type)) {
         if (systemz_needs_pair(lower, result_type))
             ok = anvil_wide_new(lower->base.mir, systemz_type_is_u64(result_type), &result);
         else

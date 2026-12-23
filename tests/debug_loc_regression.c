@@ -6,6 +6,7 @@
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_machine.h>
 #include <anvil/anvil_arm64_mir.h>
+#include <anvil/anvil_m68k_mir.h>
 #include <anvil/anvil_opt.h>
 #include <anvil/anvil_ppc_mir.h>
 #include <anvil/anvil_x86_64_mir.h>
@@ -335,6 +336,7 @@ static const line_target_t line_targets[] = {
     {ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, 0}, {ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, 0}, {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, NO_LINES},
     {ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT, NO_LINES}, {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, NO_LINES}, {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, NO_LINES},
     {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, 0},
+    {ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT, 0},
 };
 
 /* A single function's text (the backend's codegen_func) carries no file
@@ -643,7 +645,8 @@ static char *print_through_machine_api(anvil_arch_t arch, bool source)
     anvil_mir_func_t *mir = arch == ANVIL_ARCH_X86_64 ? anvil_x86_64_lower_func_to_mir(sum)
                             : arch == ANVIL_ARCH_X86 ? anvil_x86_lower_func_to_mir(sum)
                             : arch == ANVIL_ARCH_ARM64 ? anvil_arm64_lower_func_to_mir(sum)
-                                                       : anvil_ppc_lower_func_to_mir(sum, variant);
+                            : arch == ANVIL_ARCH_M68K ? anvil_m68k_lower_func_to_mir(sum)
+                                                      : anvil_ppc_lower_func_to_mir(sum, variant);
     char *text = NULL;
     size_t length = 0;
     if (mir && source)
@@ -651,6 +654,7 @@ static char *print_through_machine_api(anvil_arch_t arch, bool source)
     bool ok = mir && (arch == ANVIL_ARCH_X86_64 ? anvil_x86_64_regalloc_mir(mir) && anvil_x86_64_emit_mir(mir, &text, &length)
                       : arch == ANVIL_ARCH_X86 ? anvil_x86_regalloc_mir(mir) && anvil_x86_emit_mir(mir, &text, &length)
                       : arch == ANVIL_ARCH_ARM64 ? anvil_arm64_regalloc_mir(mir) && anvil_arm64_emit_mir(mir, &text, &length)
+                      : arch == ANVIL_ARCH_M68K ? anvil_m68k_regalloc_mir(mir) && anvil_m68k_emit_mir(mir, sum, &text, &length)
                       : ppc && anvil_ppc_regalloc_mir(mir, variant) && anvil_ppc_emit_mir(mir, variant, &text, &length));
     anvil_mir_func_destroy(mir);
     anvil_ctx_destroy(ctx);
@@ -666,7 +670,7 @@ static char *print_through_machine_api(anvil_arch_t arch, bool source)
  * gets them. */
 static void test_machine_api_rows(void)
 {
-    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE};
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE, ANVIL_ARCH_M68K};
     for (size_t i = 0; i < sizeof(arches) / sizeof(arches[0]); i++) {
         char *plain = print_through_machine_api(arches[i], false), *sourced = print_through_machine_api(arches[i], true);
         CHECK(plain && !strstr(plain, "\t.loc "), "arch %d: the MachineIR API prints no rows by itself", (int)arches[i]);

@@ -179,6 +179,10 @@ typedef struct {
      * zeros (anvil_mir_set_vreg_extended). */
     uint16_t extended_bits;
     bool extended_signed;
+    /* The value lives only in its class's narrow registers (the class
+     * config's narrow_regs), whatever its width: an instruction reading or
+     * writing it has only those registers' forms. */
+    bool narrow;
 } anvil_mir_vreg_info_t;
 
 typedef struct {
@@ -221,6 +225,11 @@ typedef struct {
      * registers with a form of that width; 0: no restriction. */
     uint16_t narrow_bits;
     uint64_t narrow_regs;
+    /* Registers a load's or store's base is best held in (a subset the
+     * target keeps for bases): a value an access takes as its base prefers a
+     * free one of them, any other value a free register outside them; 0:
+     * no preference. */
+    uint64_t base_regs;
     /* Spill scratch: the printer writes these registers only where an
      * instruction declares it (its result, clobbers or printer scratch), so
      * a reloaded value stays usable for later instructions of its block. */
@@ -741,6 +750,7 @@ bool anvil_mir_set_registerless(anvil_mir_func_t *func, anvil_mir_vreg_t vreg, b
  * extension of it, or of a copy of it, to at most `bits` is then a copy
  * (the target's copies move at least those bits). */
 bool anvil_mir_set_vreg_extended(anvil_mir_func_t *func, anvil_mir_vreg_t vreg, uint16_t bits, bool sign);
+bool anvil_mir_set_narrow(anvil_mir_func_t *func, anvil_mir_vreg_t vreg, bool narrow);
 bool anvil_mir_set_fixed_reg(anvil_mir_func_t *func, anvil_mir_vreg_t vreg,
                              int phys_reg);
 bool anvil_mir_clear_fixed_reg(anvil_mir_func_t *func, anvil_mir_vreg_t vreg);

@@ -28,6 +28,7 @@ void anvil_mir_isel_facts_destroy(anvil_mir_isel_facts_t *facts)
     free(facts->def_op);
     free(facts->width);
     free(facts->low_bits);
+    free(facts->zero_tested);
     free(facts->extended_as);
     memset(facts, 0, sizeof(*facts));
 }
@@ -149,15 +150,16 @@ static uint8_t value_width(const anvil_mir_isel_facts_t *facts, const anvil_mir_
 /* Readers that need only a value's own bits: stores of it, truncations,
  * == / != compares with zero, and extensions whose result is only compared
  * with zero that way (an extension keeps zero-ness, whether or not it
- * extends).  From the constants: before the widths, whose load hook may ask. */
+ * extends), and those whose every reader is such a zero test (zero_tested).
+ * From the constants: before the widths, whose load hook may ask. */
 static bool build_low_bits(anvil_mir_isel_facts_t *facts, const anvil_mir_func_t *mir, size_t instrs)
 {
     size_t n = facts->num_vregs ? facts->num_vregs : 1;
     facts->low_bits = malloc(n * sizeof(*facts->low_bits));
-    bool *zero_only = malloc(n * sizeof(*zero_only));
+    facts->zero_tested = malloc(n * sizeof(*facts->zero_tested));
+    bool *zero_only = facts->zero_tested;
     uint8_t *defined = calloc(n, sizeof(*defined));
     if (!facts->low_bits || !zero_only || !defined) {
-        free(zero_only);
         free(defined);
         return false;
     }
@@ -194,7 +196,8 @@ static bool build_low_bits(anvil_mir_isel_facts_t *facts, const anvil_mir_func_t
      * they come. */
     for (size_t v = 0; v < facts->num_vregs; v++)
         facts->low_bits[v] = facts->low_bits[v] && defined[v] > 0;
-    free(zero_only);
+    for (size_t v = 0; v < facts->num_vregs; v++)
+        zero_only[v] = zero_only[v] && defined[v] > 0;
     free(defined);
     return true;
 }
@@ -491,6 +494,11 @@ bool anvil_mir_isel_low_part(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg
 bool anvil_mir_isel_low_bits_only(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg)
 {
     return facts && facts->low_bits && vreg < facts->num_vregs && facts->low_bits[vreg];
+}
+
+bool anvil_mir_isel_zero_tested_only(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg)
+{
+    return facts && facts->zero_tested && vreg < facts->num_vregs && facts->zero_tested[vreg];
 }
 
 /* A single-definition value of `reg_class` whose definition the facts recorded. */

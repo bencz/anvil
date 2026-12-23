@@ -1,5 +1,24 @@
-/* Run-time helpers (libgcc ABI) for freestanding qemu-user runs. */
+/* Run-time helpers (libgcc ABI) for freestanding qemu-user runs.  With
+ * BENCH_SOFT_FLOAT (a CPU without an FPU) the floating conversions come
+ * from softfloat.c. */
 typedef long long di; typedef unsigned long long du; typedef unsigned su;
+/* 32-bit multiplication and division for CPUs without them, by shifts and
+ * adds (a C multiply or divide would call these). */
+su __mulsi3(su a, su b) { su r = 0; while (b) { if (b & 1) r += a; a <<= 1; b >>= 1; } return r; }
+static su udivmodsi(su n, su d, su *rem)
+{
+    su q = 0, r = 0;
+    for (int i = 31; i >= 0; i--) {
+        r = (r << 1) | ((n >> i) & 1);
+        if (r >= d) { r -= d; q |= 1u << i; }
+    }
+    if (rem) *rem = r;
+    return q;
+}
+su __udivsi3(su a, su b) { return udivmodsi(a, b, 0); }
+su __umodsi3(su a, su b) { su r; udivmodsi(a, b, &r); return r; }
+int __divsi3(int a, int b) { int neg = (a < 0) != (b < 0); su q = udivmodsi(a < 0 ? 0u - (su)a : (su)a, b < 0 ? 0u - (su)b : (su)b, 0); return neg ? (int)(0u - q) : (int)q; }
+int __modsi3(int a, int b) { su r; udivmodsi(a < 0 ? 0u - (su)a : (su)a, b < 0 ? 0u - (su)b : (su)b, &r); return a < 0 ? (int)(0u - r) : (int)r; }
 du __umoddi3(du a, du b);
 static du udivmod(du n, du d, du *rem)
 {
@@ -28,6 +47,7 @@ di __muldi3(di a, di b)
 di __ashldi3(di a, int s) { return (di)((du)a << s); }
 du __lshrdi3(du a, int s) { return a >> s; }
 di __ashrdi3(di a, int s) { return a >> s; }
+#ifndef BENCH_SOFT_FLOAT
 static double u64_to_double(du v)
 {
     /* Round to 53 bits with a sticky bit, then scale (exact). */
@@ -65,10 +85,12 @@ du __fixunssfdi(float f) { return __fixunsdfdi(f); }
 di __fixsfdi(float f) { return __fixdfdi(f); }
 su __fixunsdfsi(double d) { return d >= 2147483648.0 ? (su)(int)(d - 2147483648.0) ^ 0x80000000u : (su)(int)d; }
 su __fixunssfsi(float f) { return __fixunsdfsi(f); }
+#endif
 /* Library square roots for the NaN fallback path of inline sqrt.  32-bit
- * PowerPC CPUs may lack the optional fsqrt: Newton's iteration from a start
- * with the exponent halved, which converges in a few steps. */
-#if defined(__powerpc__) && !defined(__powerpc64__)
+ * PowerPC CPUs may lack the optional fsqrt, and the m68k models' FPUs
+ * differ: Newton's iteration from a start with the exponent halved, which
+ * converges in a few steps. */
+#if (defined(__powerpc__) && !defined(__powerpc64__)) || defined(__m68k__)
 double sqrt(double x)
 {
     if (!(x > 0) || x > 1.7976931348623157e308)
@@ -85,3 +107,15 @@ float sqrtf(float x) { return (float)sqrt(x); }
 double sqrt(double x) { return __builtin_elementwise_sqrt(x); }
 float sqrtf(float x) { return __builtin_elementwise_sqrt(x); }
 #endif
+/* Bit counts and byte swaps a compiler without the instructions calls (the
+ * m68k models: GCC's references), by a nibble table and shifts that no
+ * idiom recognizer turns back into these calls. */
+static const unsigned char nibble_ones[16] = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4};
+int __popcountsi2(su x) { int n = 0; for (int i = 0; i < 8; i++) n += nibble_ones[(x >> (4 * i)) & 15]; return n; }
+int __popcountdi2(du x) { return __popcountsi2((su)x) + __popcountsi2((su)(x >> 32)); }
+int __clzsi2(su x) { int n = 0; for (su bit = 0x80000000u; bit && !(x & bit); bit >>= 1) n++; return n; }
+int __clzdi2(du x) { return (su)(x >> 32) ? __clzsi2((su)(x >> 32)) : 32 + __clzsi2((su)x); }
+int __ctzsi2(su x) { int n = 0; for (su bit = 1; bit && !(x & bit); bit <<= 1) n++; return n; }
+int __ctzdi2(du x) { return (su)x ? __ctzsi2((su)x) : 32 + __ctzsi2((su)(x >> 32)); }
+su __bswapsi2(su x) { return x >> 24 | (x >> 8 & 0xff00u) | (x << 8 & 0xff0000u) | x << 24; }
+du __bswapdi2(du x) { return (du)__bswapsi2((su)x) << 32 | __bswapsi2((su)(x >> 32)); }

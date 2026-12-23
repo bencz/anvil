@@ -236,6 +236,8 @@ bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
     /* Bit counts and byte swaps of single values, in every form. */
     if (anvil_ir_bit_instr(instr))
         return anvil_ir_lower_bit_instr(lower, instr);
+    if (anvil_ir_soft_float_instr(lower, instr))
+        return anvil_ir_lower_soft_float(lower, instr);
     /* Vector arithmetic and broadcasts, and the scalar operations the
      * target's table prices (FMA, FSQRT), where the target has them. */
     anvil_vector_mir_form_t vector;

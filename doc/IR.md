@@ -712,14 +712,16 @@ expands what takes at most 8 accesses and calls the routine otherwise; a
 front end that registers no routine always gets inline code.  Every
 instruction of the expansion and the call but the PHIs carries the
 operation's source location.  The expansion's accesses carry the natural
-alignment of their types (the IR has no smaller one) at any byte offset, and
-the `dst_align`/`src_align` attributes are not read yet: every target takes
-misaligned scalar loads and stores (ppc64le before POWER8 only through the
-operating system's alignment interrupt handler, slowly; load combining, which
-adds such accesses, reads `anvil_ctx_misaligned_integer_access` and stays out
-there), and the vector unit is used only where
-its loads and stores take any address (x86 `movups`, ARM64 NEON, PowerPC VSX
-`lxvd2x`; not AltiVec's `lvx`).
+alignment of their types (the IR has no smaller one).  Where the CPU takes
+misaligned scalar loads and stores they are at any byte offset, and the
+vector unit is used only where its loads and stores take any address (x86
+`movups`, ARM64 NEON, PowerPC VSX `lxvd2x`; not AltiVec's `lvx`).  Where it
+does not (`anvil_arch_info_t.aligned_access_only`: the 68000, 68010 and
+CPU32, ppc64le before POWER8; load combining stays out there too) no access is wider than the smaller of `dst_align` and `src_align`
+(`dst_align` for a fill), no chunk overlaps another, and a move from the end
+of its range takes accesses no wider than the size is a multiple of (bytes
+for a size known only at run time), so every access is at a multiple of its
+size.
 
 ### Control Flow Instructions
 
@@ -1251,7 +1253,10 @@ where the backend prices it (`anvil_vector_shape_cost` with
 its language's routine has more to do (C's `sqrt` may set `errno`), keeps
 that work around the operation (a library call when the operand is below
 zero: a test constant folding removes for an operand never ordered below
-zero, doc/OPTIMIZATION.md "Constant Folding").
+zero, doc/OPTIMIZATION.md "Constant Folding").  The exception is the m68k's
+68881 models (68020, 68030), whose FPU rounds every operation, this one
+included, to extended precision before the result is rounded to its own
+format (doc/BACKENDS.md, "m68k Backend Implementation Notes"; REVIEW R106).
 
 ### Comparison
 

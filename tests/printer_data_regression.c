@@ -417,7 +417,7 @@ int main(void)
         const char *name;
     } all[] = {{ANVIL_ARCH_X86_64, "x86-64"}, {ANVIL_ARCH_X86, "i386"},      {ANVIL_ARCH_ARM64, "ARM64"},   {ANVIL_ARCH_PPC32, "ppc32"},
                {ANVIL_ARCH_PPC64, "ppc64"},   {ANVIL_ARCH_PPC64LE, "ppc64le"}, {ANVIL_ARCH_S370, "S/370"},   {ANVIL_ARCH_S370_XA, "S/370-XA"}, {ANVIL_ARCH_S390, "S/390"},
-               {ANVIL_ARCH_ZARCH, "z/Architecture"}};
+               {ANVIL_ARCH_ZARCH, "z/Architecture"}, {ANVIL_ARCH_M68K, "m68k"}};
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
         test_unsigned_bytes(all[i].arch, all[i].name);
         test_zero_constants(all[i].arch, all[i].name);
@@ -436,6 +436,7 @@ int main(void)
     test_target(ANVIL_ARCH_ARM64, "ARM64");
     test_target(ANVIL_ARCH_PPC32, "ppc32");
     test_target(ANVIL_ARCH_PPC64LE, "ppc64le");
+    test_target(ANVIL_ARCH_M68K, "m68k");
     if (failures) {
         fprintf(stderr, "%d printer data regression check(s) failed\n", failures);
         return 1;

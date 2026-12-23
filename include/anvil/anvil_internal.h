@@ -793,6 +793,12 @@ struct anvil_ctx {
     anvil_cpu_features_t cpu_features; /* Active CPU features (from model + overrides) */
     anvil_cpu_features_t features_enabled;  /* Manually enabled features */
     anvil_cpu_features_t features_disabled; /* Manually disabled features */
+    /* anvil_ctx_get_arch_info's answer, for arch_info_arch and
+     * arch_info_features (arch_info_valid). */
+    anvil_arch_info_t arch_info;
+    anvil_arch_t arch_info_arch;
+    anvil_cpu_features_t arch_info_features;
+    bool arch_info_valid;
     
     anvil_backend_t *backend;
     size_t vector_width_limit;  /* anvil_ctx_set_vector_width_limit */
@@ -915,6 +921,14 @@ void anvil_strbuf_vappendf(anvil_strbuf_t *sb, const char *fmt, va_list args) AN
 /* Formats a diagnostic into `error` (when given) and returns false, for
  * verifiers and legalizers that report through a caller buffer. */
 bool anvil_format_failure(char *error, size_t error_len, const char *fmt, ...) ANVIL_PRINTF_LIKE(3, 4);
+
+/* Whether floating loads, stores and register copies keep every bit
+ * pattern on the context's CPU (anvil_arch_info_t.exact_float_features and
+ * inexact_float_features). */
+static inline bool anvil_ctx_float_copies_exact(anvil_ctx_t *ctx, const anvil_arch_info_t *arch)
+{
+    return arch && anvil_ctx_has_feature(ctx, arch->exact_float_features) && !(anvil_ctx_get_cpu_features(ctx) & arch->inexact_float_features);
+}
 
 /* `value` rounded up to a multiple of `align` (a power of two; 0 and 1
  * leave it as it is). */
@@ -1311,9 +1325,6 @@ anvil_type_t *anvil_sem_callee_func_type(const anvil_value_t *callee);
 anvil_cc_t anvil_ctx_local_call_convention(anvil_ctx_t *ctx);
 /* anvil_backend_ops_t.indexed_displacement for the context's target. */
 bool anvil_ctx_indexed_displacement(anvil_ctx_t *ctx, int64_t displacement, size_t access_bytes);
-/* Whether the context's CPU takes an integer access of 2 to 8 bytes at any
- * address (anvil_arch_info_t.misaligned_integer_access and its features). */
-bool anvil_ctx_misaligned_integer_access(anvil_ctx_t *ctx);
 /* anvil_backend_ops_t.shift_subtract_multiplies for the context's CPU. */
 bool anvil_ctx_shift_subtract_multiplies(anvil_ctx_t *ctx);
 /* The price of a division a target computes in a run-time routine (a call
@@ -1503,6 +1514,7 @@ extern const anvil_backend_ops_t anvil_backend_zarch;
 extern const anvil_backend_ops_t anvil_backend_ppc32;
 extern const anvil_backend_ops_t anvil_backend_ppc64;
 extern const anvil_backend_ops_t anvil_backend_ppc64le;
+extern const anvil_backend_ops_t anvil_backend_m68k;
 extern const anvil_backend_ops_t anvil_backend_arm64;
 
 /* Initialize all built-in backends */

@@ -328,7 +328,7 @@ static bool symbol_char(char c)
  * names `name` as a whole symbol, in any printer's spelling. */
 static bool calls_itself(const char *assembly, const char *name)
 {
-    static const char *const call_forms[] = {"\tcall", "\tbl ", "\tbl\t", "=V(", "LARL  R15,", "BRASL "};
+    static const char *const call_forms[] = {"\tcall", "\tbl ", "\tbl\t", "\tjsr ", "=V(", "LARL  R15,", "BRASL "};
     size_t length = strlen(name);
     for (const char *line = assembly; line && *line;) {
         const char *end = strchr(line, '\n');

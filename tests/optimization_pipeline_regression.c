@@ -2236,6 +2236,11 @@ int main(void)
     test_exact_float_slices(ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, true);
     test_exact_float_slices(ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, true);
     test_exact_float_slices(ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, true);
+    /* m68k's FPU quiets a signalling NaN on its loads; without one a
+     * double is a word pair. */
+    test_exact_float_slices(ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68040, false);
+    test_exact_float_slices(ANVIL_ARCH_M68K, ANVIL_CPU_M68K_5475, false);
+    test_exact_float_slices(ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68000, true);
     test_exact_float_slices(ANVIL_ARCH_S370, ANVIL_CPU_GENERIC, true);
     test_exact_float_slices(ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, true);
     test_exact_float_slices(ANVIL_ARCH_ZARCH, ANVIL_CPU_GENERIC, true);

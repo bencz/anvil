@@ -752,6 +752,14 @@ The i386 models are `i386`, `i486`, `pentium`, `pentium-mmx`, `pentium-pro`,
 `pentium2`, `pentium3`, `pentium4` (the default), `k6`, `athlon` (the K7 before the
 Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 
+#### m68k
+- `ANVIL_CPU_M68K_68000`, `ANVIL_CPU_M68K_68010` - MC68000, MC68010 (no FPU)
+- `ANVIL_CPU_M68K_68020`, `ANVIL_CPU_M68K_68030` - MC68020, MC68030 with a 68881/68882 FPU (the default: 68020)
+- `ANVIL_CPU_M68K_68040`, `ANVIL_CPU_M68K_68060` - MC68040, MC68060 (integrated FPU)
+- `ANVIL_CPU_M68K_CPU32` - CPU32 (68332 family, no FPU)
+- `ANVIL_CPU_M68K_5206`, `ANVIL_CPU_M68K_5208` - ColdFire MCF5206 (ISA_A), MCF5208 (ISA_A+, divide unit)
+- `ANVIL_CPU_M68K_5475` - ColdFire MCF5475 (V4e: ISA_B, divide unit, FPU)
+
 ### CPU Feature Flags
 
 #### PowerPC Features
@@ -763,7 +771,7 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | `ANVIL_FEATURE_PPC_FPCVT` | `fpcvt` | | `fcfids`/`fcfidu`/`fctiwuz`/`fctiduz` |
 | `ANVIL_FEATURE_PPC_FSQRT` | `fsqrt` | | `fsqrt(s)` (`ppc_vector.c`) |
 | `ANVIL_FEATURE_PPC_ISEL` | `isel` | | `isel` selects (a 0 arm needs no register) |
-| `ANVIL_FEATURE_PPC_ISA207` | `isa-v207-instructions` | | little-endian integer accesses at any address (`misaligned_integer_features` of ppc64le: bytes loaded one by one become one load) |
+| `ANVIL_FEATURE_PPC_ISA207` | `isa-v207-instructions` | | little-endian integer accesses at any address (`misaligned_access_features` of ppc64le, which is `aligned_access_only` without it: bytes loaded one by one become one load) |
 | `ANVIL_FEATURE_PPC_ISA300` | `isa-v30-instructions` | isa-v207-instructions | `maddld`, `cnttzw`/`cnttzd`, `modsw`/`modsd`/`moduw`/`modud`, `extswsli` |
 | `ANVIL_FEATURE_PPC_ISA310` | `isa-v31-instructions` | isa-v30-instructions | `brw`/`brd`, `setbc`/`setbcr`/`setnbc`/`setnbcr` compare values and selects of 0 and 1 or -1 |
 | `ANVIL_FEATURE_PPC_POPCNTB` | `popcntb` | | `popcntb` population counts |
@@ -902,6 +910,21 @@ A feature's instructions extend those of the features it needs (the
 `anvil_ctx_disable_feature` removes a feature with everything that needs
 it, so the effective set is always closed: a backend that reads one
 feature may rely on the ones it needs.
+
+#### m68k Features
+- `ANVIL_FEATURE_M68K_MUL32` - `muls.l`/`mulu.l` 32x32->32
+- `ANVIL_FEATURE_M68K_MUL64` - `muls.l`/`mulu.l` 32x32->64 into a register pair
+- `ANVIL_FEATURE_M68K_DIV32` - `divs.l`/`divu.l` and their remainders
+- `ANVIL_FEATURE_M68K_EXTB` - `extb.l`
+- `ANVIL_FEATURE_M68K_FPU` - a floating-point unit
+- `ANVIL_FEATURE_M68K_FPU_ROUNDING` - `fsadd`/`fdadd`-style single and double rounding forms
+- `ANVIL_FEATURE_M68K_COLDFIRE` - the ColdFire ISA
+- `ANVIL_FEATURE_M68K_ISA_B` - ColdFire ISA_B (`mvs`/`mvz`)
+- `ANVIL_FEATURE_M68K_CAS` - `cas` compare-and-swap
+- `ANVIL_FEATURE_M68K_UNALIGNED` - word and long accesses at odd addresses (68020 and later, ColdFire)
+- `ANVIL_FEATURE_M68K_SCALED_INDEX` - `(d8,An,Xn*2)` and `(d8,An,Xn*4)` (68020 and later, CPU32, ColdFire)
+- `ANVIL_FEATURE_M68K_SCALED_INDEX8` - `(d8,An,Xn*8)` (68020 and later, CPU32, ColdFire with an FPU)
+- `ANVIL_FEATURE_M68K_BARREL_SHIFT` - shifts in a time independent of the count (68020 and later, CPU32, ColdFire)
 
 ## Value API
 
@@ -1622,6 +1645,7 @@ size_t anvil_type_size(anvil_type_t *type);
 unsigned anvil_type_bit_width(const anvil_type_t *type);
 size_t anvil_type_align(anvil_type_t *type);
 size_t anvil_type_preferred_align(anvil_type_t *type);
+bool anvil_type_is_void(anvil_type_t *type);
 bool anvil_type_is_bool(anvil_type_t *type);
 bool anvil_type_is_integer(anvil_type_t *type);
 bool anvil_type_is_floating(anvil_type_t *type);
@@ -1631,9 +1655,10 @@ bool anvil_type_is_union(const anvil_type_t *type);
 bool anvil_types_equal(const anvil_type_t *lhs, const anvil_type_t *rhs);
 ```
 
-Derived types are not unique: two constructions of `ptr<i32>`, or of one
-function type, may be different pointers. `anvil_types_equal` compares them by
-structure (an identified struct only equals itself); a front end uses it, for example, to tell whether a
+The predicates are false for NULL. Derived types are not unique: two
+constructions of `ptr<i32>`, or of one function type, may be different
+pointers. `anvil_types_equal` compares them by structure (an identified struct
+only equals itself); a front end uses it, for example, to tell whether a
 callee's type is the one a call needs or a `bitcast` must convert it.
 
 ## IR Builder API
@@ -2396,6 +2421,7 @@ typedef enum {
     ANVIL_ARCH_PPC64,       // PowerPC 64-bit BE
     ANVIL_ARCH_PPC64LE,     // PowerPC 64-bit LE
     ANVIL_ARCH_ARM64,       // ARM64/AArch64
+    ANVIL_ARCH_M68K,        // Motorola 68000 family and ColdFire
     ANVIL_ARCH_COUNT
 } anvil_arch_t;
 ```
@@ -3090,8 +3116,9 @@ typedef struct {
     unsigned fp_formats;    // ANVIL_FP_FORMAT_BIT of each format offered
     anvil_cpu_features_t ieee_features;        // CPU features the IEEE formats need
     anvil_cpu_features_t exact_float_features; // CPU features under which floating loads, stores and copies keep every bit pattern
-    bool misaligned_integer_access; // Integer accesses of 2 to 8 bytes at any address,
-    anvil_cpu_features_t misaligned_integer_features; // on a CPU with these features
+    anvil_cpu_features_t inexact_float_features; // CPU features under which they do not (m68k's FPU)
+    bool aligned_access_only; // Scalar accesses wider than a byte only at a multiple of their size,
+    anvil_cpu_features_t misaligned_access_features; // unless the CPU has these features
     // ... address and loop forms, syntax, data layout and convention rules (doc/BACKENDS.md, "Architecture Information")
 } anvil_arch_info_t;
 ```
@@ -3105,6 +3132,19 @@ stack direction or the syntax under the context's ABI (doc/REVIEW.md R110).
 
 `num_gpr` and `num_fpr` are the architecture's; passes weigh register pressure
 against the CPU's counts, the backend's `register_count` hook where it has one.
+The struct shown is abridged (`include/anvil/anvil.h` holds the address,
+loop and layout fields, doc/BACKENDS.md "Architecture Information").
+`anvil_ctx_get_arch_info(ctx)` answers for the context's CPU: the scaled
+indexes a CPU feature adds (`index_scale_features`) are in its
+`index_scales`, and a CPU with every feature of `misaligned_access_features`
+clears `aligned_access_only` (m68k: the 68020 and later, and ColdFire, take
+misaligned accesses; ppc64le from POWER8), while `anvil_arch_get_info(arch)` gives the architecture's
+row; `anvil_arch_index_scale_folds(info, features, scale)` tells whether
+base + index * `scale` folds into an access for a feature set.  The context
+keeps that answer and recomputes it when its target or CPU changes; a pointer
+it returned is valid until then.  The MachineIR address hooks read the same
+rule with the function's CPU features, which the lowering takes from the
+context.
 
 ### anvil_backend_ops_t
 

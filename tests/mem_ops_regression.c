@@ -1333,6 +1333,95 @@ static void systemz_vector_chunks(void)
     }
 }
 
+/* The widest load or store of `func`'s blocks from the one named `first` to the one before `end` (NULL: from the
+ * first block, to the last), and how many stores they hold. */
+static size_t widest_access(const anvil_func_t *func, const char *first, const char *end, size_t *stores)
+{
+    size_t widest = 0;
+    bool inside = first == NULL;
+    *stores = 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        inside = (inside || (block->name && strcmp(block->name, first) == 0)) && !(end && block->name && strcmp(block->name, end) == 0);
+        for (anvil_instr_t *instr = block->first; inside && instr; instr = instr->next) {
+            size_t bytes = instr->op == ANVIL_OP_LOAD ? instr->result->type->size : instr->op == ANVIL_OP_STORE ? instr->operands[0]->type->size : 0;
+            widest = bytes > widest ? bytes : widest;
+            *stores += instr->op == ANVIL_OP_STORE;
+        }
+    }
+    return widest;
+}
+
+/* A target whose scalar accesses must be aligned (the 68000's words at odd addresses fault) accesses no wider than
+ * the ranges' alignment, without overlapping chunks, and moves backward only as wide as the size is a multiple of;
+ * a CPU of the same family that takes misaligned accesses (the 68020) keeps the widest. */
+static void aligned_accesses(void)
+{
+    static const struct {
+        const char *cpu;
+        bool aligned_only;
+    } models[] = {{"68000", true}, {"68010", true}, {"cpu32", true}, {"68020", false}, {"5208", false}};
+    enum { COPY, FILL, ORDER, MOVE };
+    static const anvil_mem_op_attrs_t none = {0, 0, false}, halves = {4, 2, false}, fill_halves = {2, 0, false}, words = {4, 4, false};
+    static const anvil_mem_op_attrs_t volatile_words = {4, 4, true};
+    /* `size` 0: a size known when it runs.  The widest access and the stores where accesses must be aligned, and
+     * otherwise (0 stores: not counted); for a move, the forward loop's, and the backward loop's widest where accesses
+     * must be aligned (a volatile move of a constant size too large to be straight loops: backward from the end, as
+     * wide as the size is a multiple of). */
+    static const struct {
+        const char *name;
+        int op;
+        uint64_t size;
+        const anvil_mem_op_attrs_t *attrs;
+        size_t strict_widest, strict_stores, widest, stores, strict_backward;
+    } cases[] = {
+        {"copy_bytes", COPY, 7, &none, 1, 7, 4, 2, 0},
+        {"copy_halves", COPY, 7, &halves, 2, 4, 4, 2, 0},
+        {"fill_halves", FILL, 7, &fill_halves, 2, 4, 4, 2, 0},
+        {"order_bytes", ORDER, 7, &none, 1, 0, 4, 0, 0},
+        {"order_loop", ORDER, 0, &none, 1, 0, 4, 0, 0},
+        {"order_words", ORDER, 0, &words, 4, 0, 4, 0, 0},
+        {"move", MOVE, 0, &words, 4, 0, 4, 0, 1},
+        {"move_even", MOVE, 34, &volatile_words, 4, 0, 4, 0, 2},
+        {"move_odd", MOVE, 33, &volatile_words, 4, 0, 4, 0, 1},
+    };
+    for (size_t m = 0; m < sizeof(models) / sizeof(models[0]); m++) {
+        bool strict = models[m].aligned_only;
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            fixture_t f = fixture(ANVIL_ARCH_M68K, cases[c].op == ORDER ? anvil_type_i32 : anvil_type_void, cases[c].name);
+            anvil_cpu_model_t cpu;
+            CHECK(anvil_cpu_model_lookup(ANVIL_ARCH_M68K, models[m].cpu, &cpu) && anvil_ctx_set_cpu(f.ctx, cpu) == ANVIL_OK, "m68k %s", models[m].cpu);
+            CHECK(anvil_ctx_get_arch_info(f.ctx)->aligned_access_only == strict, "%s: aligned accesses only is %d", models[m].cpu, strict);
+            anvil_value_t *size = cases[c].size ? size_constant(&f, cases[c].size) : param(&f, 2);
+            if (cases[c].op == COPY)
+                anvil_build_mem_copy(f.ctx, param(&f, 0), param(&f, 1), size, cases[c].attrs);
+            else if (cases[c].op == FILL)
+                anvil_build_mem_fill(f.ctx, param(&f, 0), anvil_const_u8(f.ctx, 0x5A), size, cases[c].attrs);
+            else if (cases[c].op == MOVE)
+                anvil_build_mem_move(f.ctx, param(&f, 0), param(&f, 1), size, cases[c].attrs);
+            if (cases[c].op == ORDER)
+                anvil_build_ret(f.ctx, anvil_build_mem_compare(f.ctx, param(&f, 0), param(&f, 1), size, cases[c].attrs, "order"));
+            else
+                anvil_build_ret_void(f.ctx);
+            CHECK(lower(&f, NULL), "%s: %s lowering", models[m].cpu, cases[c].name);
+            size_t stores = 0;
+            size_t widest = cases[c].op == MOVE ? widest_access(f.func, "mem.loop", NULL, &stores) : widest_access(f.func, NULL, NULL, &stores);
+            size_t want_widest = strict ? cases[c].strict_widest : cases[c].widest, want_stores = strict ? cases[c].strict_stores : cases[c].stores;
+            CHECK(widest == want_widest && (!want_stores || stores == want_stores), "%s: %s takes %zu-byte accesses (%zu) in %zu stores (%zu)",
+                  models[m].cpu, cases[c].name, want_widest, widest, want_stores, stores);
+            if (cases[c].op == MOVE) {
+                size_t backward = widest_access(f.func, "mem.back", "mem.loop", &stores), want = strict ? cases[c].strict_backward : 4;
+                CHECK(backward == want, "%s: %s steps backward by %zu bytes (%zu)", models[m].cpu, cases[c].name, want, backward);
+            }
+            release(&f);
+        }
+    }
+    for (int arch = 0; arch < ANVIL_ARCH_COUNT; arch++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target((anvil_arch_t)arch, NULL);
+        CHECK(ctx && !anvil_ctx_get_arch_info(ctx)->aligned_access_only, "arch %d's default CPU takes misaligned accesses", arch);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* Code generation on every target and optimization level, inline and with routines. */
 static void every_target(void)
 {
@@ -1391,6 +1480,7 @@ int main(void)
     sroa_block_float_bits();
     sroa_block_failures();
     allocation_failures();
+    aligned_accesses();
     every_target();
     systemz_vector_chunks();
     if (failures) {

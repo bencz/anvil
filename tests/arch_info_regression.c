@@ -1,6 +1,7 @@
 /* One architecture descriptor: every backend's get_arch_info returns the
- * core table's entry (what anvil_ctx_get_arch_info reads), so the facts the
- * passes shape code for cannot drift from a stale backend copy. */
+ * context's (anvil_ctx_get_arch_info: the core table's entry with the CPU's
+ * index scales), so the facts the passes shape code for cannot drift from a
+ * stale backend copy. */
 #include "anvil/anvil_internal.h"
 #include <stdio.h>
 

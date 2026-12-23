@@ -8,6 +8,17 @@ struct small { signed char a, b, c; };
 struct big { long a, b, c; };
 struct hfa { float x, y, z; };
 union num { float f[2]; double d; };
+/* One floating member through a union, at any depth. */
+union fu { float f; };
+struct wu { union fu u; };
+union du { double d; };
+union fu anvil_make_fu(float v);
+struct wu anvil_make_wu(float v);
+union du anvil_make_du(double v);
+long anvil_call_unions(void);
+union fu c_make_fu(float v) { union fu u = { v * 2 }; return u; }
+struct wu c_make_wu(float v) { struct wu w = { { v * 3 } }; return w; }
+union du c_make_du(double v) { union du u = { v * 4 }; return u; }
 
 double anvil_sum_pair(struct pair p);
 struct pair anvil_make_pair(long seed);
@@ -182,6 +193,8 @@ int aggregate_abi_check(void)
     if (anvil_union_double(n) != -3.25) return 7;
     union num m = anvil_make_union(0.5f, -1.0f);
     if (m.f[0] != 0.5f || m.f[1] != -1.0f) return 8;
+    if (anvil_make_fu(1.5f).f != 3.0f || anvil_make_wu(2.5f).u.f != 7.5f || anvil_make_du(3.5).d != 14.0) return 28;
+    if (anvil_call_unions() != 3 + 70 + 1400) return 29;
     if (anvil_mixed(2.0, 3, 5.0f, 7) != c_mixed(2.0, 3, 5.0f, 7)) return 9;
     if (anvil_spill(1, 2, 3, 4, 5, 6, 7, 8, 9, 4.0, s) != c_spill(1, 2, 3, 4, 5, 6, 7, 8, 9, 4.0, s)) return 10;
     if (anvil_call_c() != c_mixed(2.0, 3, 5.0f, 7) + c_spill(1, 2, 3, 4, 5, 6, 7, 8, 9, 4.0, s) + 12 + 5 + 5)

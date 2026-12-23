@@ -62,6 +62,7 @@ anvil_module_codegen(mod, &output, &len);
 | PowerPC 64 | `ANVIL_ARCH_PPC64` | 64 | Big | Down | IEEE 754 | System V |
 | PowerPC 64 LE | `ANVIL_ARCH_PPC64LE` | 64 | Little | Down | IEEE 754 | System V |
 | ARM64 | `ANVIL_ARCH_ARM64` | 64 | Little | Down | IEEE 754 | System V/Darwin |
+| m68k | `ANVIL_ARCH_M68K` | 32 | Big | Down | IEEE 754 | System V (Linux m68k) |
 
 **FP Format Legend:**
 - **IEEE 754**: Standard IEEE floating-point
@@ -202,6 +203,13 @@ Example: `examples/cpu_model_test.c`
 - Stack slot allocation for local variables
 - String table management for string literals
 - Global variable emission
+
+### m68k Backend Support
+- 68000/68010, 68020/68030 with a 68881/68882, 68040, 68060, CPU32 and the
+  ColdFire 5206, 5208 and 5475; each model's instruction forms follow its
+  CPU features (soft float through libgcc on the models without an FPU)
+- Linux m68k SysV ABI, GAS Motorola syntax; see
+  [BACKENDS.md](BACKENDS.md), "m68k Backend Implementation Notes"
 
 ### ARM64 Backend Improvements
 **Modular Architecture:**

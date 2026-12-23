@@ -50,6 +50,7 @@ static void register_builtin_backends(void)
     anvil_register_backend(&anvil_backend_ppc64);
     anvil_register_backend(&anvil_backend_ppc64le);
     anvil_register_backend(&anvil_backend_arm64);
+    anvil_register_backend(&anvil_backend_m68k);
 }
 
 void anvil_init_backends(void)

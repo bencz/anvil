@@ -765,6 +765,9 @@ static void bytes_cases(void)
     bytes_feature_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER7, ANVIL_FEATURE_PPC_ISA207, 0, BYTES_LE32, ANVIL_OP_LOAD, 1);
     bytes_feature_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 0, ANVIL_FEATURE_PPC_ISA207, BYTES_LE32, ANVIL_OP_OR, 4);
     bytes_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, BYTES_LE32, ANVIL_OP_LOAD, 1);
+    /* The 68000 faults on a word at an odd address; the 68020 takes any. */
+    bytes_case(ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68000, BYTES_BE32, ANVIL_OP_OR, 4);
+    bytes_case(ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68020, BYTES_BE32, ANVIL_OP_LOAD, 1);
     for (size_t i = 0; i < sizeof(bytes_code_cases) / sizeof(bytes_code_cases[0]); i++)
         bytes_code_case(&bytes_code_cases[i]);
 }

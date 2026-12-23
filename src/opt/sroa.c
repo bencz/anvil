@@ -301,13 +301,13 @@ static bool partition_ranges(aggregate_plan_t *plan)
     return true;
 }
 
-/* Where floating registers need not keep every bit pattern (the CPU lacks
- * the architecture's exact_float_features), a floating slice that a store
+/* Where floating registers need not keep every bit pattern
+ * (anvil_ctx_float_copies_exact), a floating slice that a store
  * of another type writes (an integer or a pointer of its size, or a wider
  * access over it) holds its bytes as an integer. */
 static bool integer_slices(anvil_ctx_t *ctx, const anvil_arch_info_t *arch, aggregate_plan_t *plan)
 {
-    if (!arch || anvil_ctx_has_feature(ctx, arch->exact_float_features))
+    if (!arch || anvil_ctx_float_copies_exact(ctx, arch))
         return true;
     for (size_t a = 0; a < plan->range_count; a++)
     {

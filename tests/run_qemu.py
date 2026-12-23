@@ -2,14 +2,17 @@
 """Execute MCC-built code for a Linux target under QEMU user mode: atomics (where
 the target has a runtime variant), a vector kept across a call in a register
 calls preserve (where qemu runs the target's vector unit), scalar variadic C ABI
-interoperability with Clang, and with --corpus the MCC execution corpus and the
-multi-file linkage program compared with Clang's build.
+interoperability with the reference C compiler, and with --corpus the MCC
+execution corpus and the multi-file linkage program compared with the reference
+compiler's build.
 
-Requires a host ANVIL archive/MCC, Clang, a linker for the target (LLD, or the
-GNU linker where LLD lacks the ABI or the target is checked with GNU binutils),
-the target's Linux sysroot and its QEMU.  MCC's assembly goes through Clang's
-assembler, or GNU as where the target names it (s390x: the GNU syntax printer
-is checked with the real assembler; --assembler=clang takes Clang's instead).
+Requires a host ANVIL archive/MCC, the reference compiler (Clang, or the GCC
+cross compiler a row names for a target Clang lacks), a linker for the target
+(LLD, the GNU linker where LLD lacks the ABI or the target is checked with GNU
+binutils, or the GCC driver's own), the target's Linux sysroot and its QEMU.
+MCC's assembly goes through Clang's assembler, or GNU as where the target names
+it (s390x: the GNU syntax printer is checked with the real assembler;
+--assembler=clang takes Clang's instead; a GCC row's driver runs GNU as).
 Tools may live in the workspace; no binfmt registration is needed.
 """
 import argparse
@@ -23,9 +26,12 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 # MCC's -arch, Clang's target and ABI flags, the dynamic loader, the linker
-# (LLD links no PowerPC64 ELFv1), QEMU, the atomics runtime's variants and the
-# CPU of the vector-call test (none: qemu-ppc runs no VSX CPU) and the
-# assembler of MCC's output (clang, or gnu: <triple>-as through Clang).
+# (LLD links no PowerPC64 ELFv1; empty: the compiler driver's own), QEMU, the
+# atomics runtime's variants, the CPU of the vector-call test (none: qemu-ppc
+# runs no VSX CPU; m68k has no vector unit) and the assembler of MCC's output
+# (clang, or gnu: <triple>-as through Clang).  `cc` names a GCC cross compiler
+# as the reference where Clang lacks the target (it takes no --target);
+# `mcc_flags`, MCC's flags for the CPU the reference compiles for.
 TARGETS = {
     "arm64": dict(mcc="arm64", target="aarch64-linux-gnu", flags=[], loader="/lib/ld-linux-aarch64.so.1", linker="lld",
                   qemu="qemu-aarch64-static", atomics=("arm64", "arm64-lse"), vector_call_cpu=None, assembler="clang"),
@@ -37,10 +43,16 @@ TARGETS = {
                     qemu="qemu-ppc64le-static", atomics=(), vector_call_cpu="power8", assembler="clang"),
     "s390x": dict(mcc="s390x", target="s390x-linux-gnu", flags=[], loader="/lib/ld64.so.1", linker="s390x-linux-gnu-ld",
                   qemu="qemu-s390x-static", atomics=(), vector_call_cpu=None, assembler="gnu"),
+    # GCC's 68881 code (its default, the 68020) evaluates in extended
+    # precision (FLT_EVAL_METHOD 2); its 68040 code rounds every operation,
+    # as ANVIL's does on every model, and QEMU's default CPU runs both.  The
+    # sysroot's glibc and libgcc are 68020 hard-float code (their floating
+    # routines return in fp0), so code for a CPU without an FPU runs on
+    # QEMU's default CPU with the soft-float routines of bench/ir.
+    "m68k": dict(mcc="m68k", target="m68k-linux-gnu", flags=["-mcpu=68040"], loader="/lib/ld.so.1", linker="", qemu="qemu-m68k-static",
+                 atomics=(), vector_call_cpu=None, assembler="", cc="m68k-linux-gnu-gcc", mcc_flags=["-mcpu=68040"]),
     # Linux targets without an MCC backend yet (mcc=None): their rows are ready
     # for the backends, and the tools that run every target list them as skipped.
-    "m68k": dict(mcc=None, target="m68k-linux-gnu", flags=[], loader="/lib/ld.so.1", linker="m68k-linux-gnu-ld",
-                 qemu="qemu-m68k-static", atomics=(), vector_call_cpu=None, assembler="clang"),
     "riscv64": dict(mcc=None, target="riscv64-linux-gnu", flags=[], loader="/lib/ld-linux-riscv64-lp64d.so.1", linker="lld",
                     qemu="qemu-riscv64-static", atomics=(), vector_call_cpu=None, assembler="clang"),
 }
@@ -56,10 +68,27 @@ HOST_REFERENCE = {
 }
 
 
+def reference_cpu(arch, name):
+    """ANVIL's CPU name `name` split as ANVIL reads it (its model and any feature changes), the reference compiler's
+    flags for the model and whether the CPU has no FPU, as bench/ir/run.sh names them (tests/reference_cpu.sh)."""
+    script = ('source "$1" && cpu_model_base "$3" && reference_cpu "$2" "$model_base" && '
+              'printf "%s\\n" "$model_base" "$soft_float" ${CPU_CFLAGS[@]+"${CPU_CFLAGS[@]}"}')
+    result = subprocess.run(["bash", "-c", script, "reference_cpu", str(ROOT / "tests/reference_cpu.sh"), arch, name],
+                            capture_output=True, text=True)
+    lines = result.stdout.split()
+    if result.returncode != 0 or len(lines) < 2:
+        raise SystemExit("tests/reference_cpu.sh failed (exit %d): %s" % (result.returncode, result.stderr.strip() or "no output"))
+    return lines[0], lines[2:], lines[1] == "1"
+
+
 def compiler_command(cc, arch, sysroot, triple="", cflags=""):
-    """Clang for the architecture's Linux target and sysroot, with extra flags (`cflags`, one string)."""
+    """The reference compiler for the architecture's Linux target and sysroot, with extra flags (`cflags`, one string):
+    `cc`, else the GCC cross driver the row names, which takes no --target and looks for the headers of an extracted
+    Debian cross sysroot (include/, not usr/include/) only when told, else Clang."""
     target = TARGETS[arch]
-    return [cc, "--target=" + (triple or target["target"]), *target["flags"], "--sysroot=" + str(sysroot), *shlex.split(cflags)]
+    gnu_driver = "cc" in target and not cc
+    selected = ["-isystem", str(Path(sysroot) / "include")] if gnu_driver else ["--target=" + (triple or target["target"])]
+    return [cc or target.get("cc", "clang"), *selected, *target["flags"], "--sysroot=" + str(sysroot), *shlex.split(cflags)]
 
 
 def link_command(cc, arch, sysroot, objects, binary, triple="", linker="", cflags=""):
@@ -73,7 +102,7 @@ def link_command(cc, arch, sysroot, objects, binary, triple="", linker="", cflag
     # Explicit CRT objects also support extracted Debian cross sysroots,
     # whose libc linker script refers to the original installation paths.
     return compiler_command(cc, arch, sysroot, triple, cflags) + [
-        "-fuse-ld=lld" if linker == "lld" else "--ld-path=" + linker, "-nostdlib", "-no-pie",
+        *([] if not linker else ["-fuse-ld=lld" if linker == "lld" else "--ld-path=" + linker]), "-nostdlib", "-no-pie",
         "-Wl,-dynamic-linker," + target["loader"],
         runtime / "crt1.o", runtime / "crti.o", *objects, runtime / "libm.so.6", runtime / "libc.so.6",
         runtime / "libc_nonshared.a", *support[-1:], runtime / "crtn.o", "-o", binary]
@@ -96,15 +125,19 @@ def main():
     parser.add_argument("--linker", default="", help="Clang's linker: lld or a linker's path (default: per architecture)")
     parser.add_argument("--assembler", default="", choices=("", "clang", "gnu"),
                         help="Assembler of MCC's output: clang's, or GNU as for the target (default: per architecture)")
-    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cc", default="", help="The reference compiler (default: the row's GCC, or clang)")
     parser.add_argument("--host-cc", default="cc")
     parser.add_argument("--lib", type=Path, required=True)
     parser.add_argument("--mcc", type=Path, required=True)
     parser.add_argument("--sysroot", type=Path, required=True)
     parser.add_argument("--qemu", type=Path, default=None, help="QEMU user-mode binary (default: the architecture's on the path)")
     parser.add_argument("--out", type=Path, default=None, help="Logs and binaries (default: build/cross/<arch>)")
-    parser.add_argument("--corpus", action="store_true", help="Also compare the complete MCC execution corpus against Clang under QEMU")
+    parser.add_argument("--corpus", action="store_true", help="Also compare the complete MCC execution corpus against the reference compiler's under QEMU")
     parser.add_argument("--mcc-flags", default="", help="Extra MCC flags, e.g. -mcpu=neoverse-v2")
+    parser.add_argument("--cpu", default="",
+                        help="ANVIL's CPU model for MCC (-mcpu=, which --mcc-flags then may not give) and, as tests/reference_cpu.sh "
+                             "names it, for the reference compiler, e.g. 68000 or zec12; a CPU without an FPU links bench/ir's "
+                             "soft-float routines into every program. QEMU's CPU stays --qemu-cpu's")
     parser.add_argument("--qemu-cpu", default="", help="QEMU's CPU, e.g. max,sve-default-vector-length=16")
     parser.add_argument("--cflags", default="",
                         help="Extra flags of Clang's builds, its assembly of MCC's output included, e.g. -march=z13 for MCC's -mcpu=z13")
@@ -115,7 +148,17 @@ def main():
     for name in ("lib", "mcc", "sysroot", "qemu", "out"):
         setattr(args, name, getattr(args, name).resolve())
     args.out.mkdir(parents=True, exist_ok=True)
-    mcc_flags = shlex.split(args.mcc_flags)
+    # The row's CPU for MCC too (`mcc_flags`), before --mcc-flags, whose -mcpu wins.
+    mcc_flags = target.get("mcc_flags", []) + shlex.split(args.mcc_flags)
+    soft_float = False
+    if args.cpu:
+        if any(flag.startswith("-mcpu=") for flag in shlex.split(args.mcc_flags)):
+            parser.error("--cpu and an -mcpu in --mcc-flags both name MCC's CPU")
+        model, cpu_cflags, soft_float = reference_cpu(args.arch, args.cpu)
+        if model != args.cpu:
+            parser.error("--cpu takes a model without feature changes (" + args.cpu[len(model):] + ")")
+        mcc_flags.append("-mcpu=" + args.cpu)
+        args.cflags = " ".join([args.cflags, *cpu_cflags]).strip()
 
     def qemu_for(cpu):
         return qemu_command(args.qemu, args.sysroot, cpu)
@@ -143,8 +186,14 @@ def main():
     # Clang runs <triple>-as from the path for -fno-integrated-as.
     generated_as = ["-fno-integrated-as"] if (args.assembler or target["assembler"]) == "gnu" else []
 
+    helpers = []
+    if soft_float:
+        helpers.append(args.out / "softfloat.o")
+        if not run("softfloat", "build", compiler + ["-O2", "-c", ROOT / "bench/ir/qemu/softfloat.c", "-o", helpers[0]]):
+            return 1
+
     def link(name, objects, binary):
-        return run(name, "link", link_command(args.cc, args.arch, args.sysroot, objects, binary, args.target, args.linker, args.cflags))
+        return run(name, "link", link_command(args.cc, args.arch, args.sysroot, [*objects, *helpers], binary, args.target, args.linker, args.cflags))
 
     def execute(name, binary):
         return run(name, "execute", qemu + [binary])
@@ -223,7 +272,7 @@ def main():
         host = (args.arch, stem) in HOST_REFERENCE
         if host:
             print(name, "reference built for the host:", HOST_REFERENCE[(args.arch, stem)], flush=True)
-            built = run(name + "_reference", "build", [args.cc, "-w", "-std=" + standard, *sources, "-lm", "-o", reference])
+            built = run(name + "_reference", "build", [args.cc or "clang", "-w", "-std=" + standard, *sources, "-lm", "-o", reference])
         else:
             built = link(name + "_reference", ["-std=" + standard, *sources], reference)
         if not built:
