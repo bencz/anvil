@@ -117,11 +117,18 @@ static bool in_loop(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loo
     return block != SIZE_MAX && anvil_loop_contains(loops, loop, block);
 }
 
-/* sizeof(T) no scaled index absorbs (only powers of two up to 8 may). */
+/* Whether a scaled index may absorb `size` bytes: only powers of two up to 8
+ * may (the bound index_scale_access, an access's own size, does not state). */
+static bool scalable_size(uint64_t size)
+{
+    return size == 1 || size == 2 || size == 4 || size == 8;
+}
+
+/* sizeof(T) no scaled index absorbs. */
 static bool needs_multiply(anvil_type_t *element)
 {
     size_t size = element ? element->size : 0;
-    return size != 0 && size != 1 && size != 2 && size != 4 && size != 8;
+    return size != 0 && !scalable_size(size);
 }
 
 /* The width of every access through `address` (loads and stores of it or
@@ -163,9 +170,8 @@ static bool stream_pays(const anvil_arch_info_t *arch, anvil_type_t *element, in
     if (!late || !arch || !element)
         return false;
     uint64_t stride = (uint64_t)element->size * (uint64_t)scale;
-    int log2 = stride == 1 ? 0 : stride == 2 ? 1 : stride == 4 ? 2 : stride == 8 ? 3 : -1;
     size_t bytes = access_bytes(address);
-    bool folds = log2 >= 0 && (((arch->index_scales >> log2) & 1) || (arch->index_scale_access && bytes == stride));
+    bool folds = scalable_size(stride) && (anvil_opt_index_scale_folds(arch, stride) || (arch->index_scale_access && bytes == stride));
     return !folds && arch->address_increments != 0 && bytes && bytes <= arch->address_increment_bytes;
 }
 
@@ -1136,30 +1142,34 @@ static int64_t pointer_step(const anvil_instr_t *phi, const anvil_instr_t *step)
     return count > -(INT64_C(1) << 32) && count < (INT64_C(1) << 32) ? count * (int64_t)step->aux_type->size : 0;
 }
 
-/* Pointers advancing in lockstep (p += c, q += c, ... by the same bytes,
- * read in the loop only as addresses, directly or through a constant
- * displacement where the target folds one) cost one add each.  Where an
- * index folds into the access and no access advances its own base, they
- * become p0 + i, q0 + i over one byte index i: one add for all of them,
- * the addresses folding base + index. */
+/* Pointers advancing in lockstep (p += c, q += c, ... by the same count of
+ * elements of one size, read in the loop only as addresses, directly or
+ * through a constant displacement where the target folds one) cost one add
+ * each.  Where the index scaled by that size folds into the access and no
+ * access advances its own base, they become p0 + i, q0 + i over one index
+ * i of elements: one add for all of them, the addresses folding base +
+ * index.  Each address indexes its start by the start's own object type
+ * (the GEP rule), so that type must be the element's. */
 static anvil_pass_result_t share_lockstep_index(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop,
                                                 const anvil_arch_info_t *arch, anvil_block_t *header, anvil_block_t *preheader,
                                                 anvil_block_t *latch)
 {
     enum { LS_LOCKSTEP = 8 };
-    if (!arch || arch->address_increments || !(arch->index_scales & 1))
+    if (!arch || arch->address_increments)
         return ANVIL_PASS_RUN_UNCHANGED;
     anvil_instr_t *phis[LS_LOCKSTEP], *steps[LS_LOCKSTEP];
     anvil_value_t *starts[LS_LOCKSTEP];
     size_t count = 0;
-    int64_t bytes = 0;
+    int64_t bytes = 0, elements = 0;
     for (anvil_instr_t *phi = header->first; phi && phi->op == ANVIL_OP_PHI && count < LS_LOCKSTEP; phi = phi->next) {
         anvil_value_t *start;
         anvil_instr_t *step;
         if (!phi->result || phi->result->type->kind != ANVIL_TYPE_PTR || !phi_values(phi, preheader, latch, &start, &step))
             continue;
         int64_t advance = pointer_step(phi, step);
-        if (!advance || (bytes && advance != bytes))
+        anvil_type_t *object = anvil_sem_memory_object_type(start);
+        if (!advance || (bytes && (advance != bytes || step->operands[1]->data.i != elements)) || !object ||
+            !anvil_types_equal(object, step->aux_type) || !anvil_opt_index_scale_folds(arch, step->aux_type->size))
             continue;
         /* The step feeds the PHI alone; in the loop the pointer only
          * addresses (a constant displacement too, where it folds). */
@@ -1186,6 +1196,7 @@ static anvil_pass_result_t share_lockstep_index(anvil_func_t *func, const anvil_
         if (!only_phi || !only_addresses)
             continue;
         bytes = advance;
+        elements = step->operands[1]->data.i;
         phis[count] = phi;
         steps[count] = step;
         starts[count++] = start;
@@ -1194,24 +1205,28 @@ static anvil_pass_result_t share_lockstep_index(anvil_func_t *func, const anvil_
         return ANVIL_PASS_RUN_UNCHANGED;
 
     anvil_ctx_t *ctx = func->owner_ctx;
-    anvil_type_t *index_type = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx), *byte = anvil_type_i8(ctx);
-    anvil_value_t *zero = anvil_opt_make_const_int(ctx, index_type, 0), *amount = anvil_opt_make_const_int(ctx, index_type, bytes);
-    anvil_instr_t *index = zero && amount ? anvil_instr_create(ctx, ANVIL_OP_PHI, index_type, "lockstep") : NULL;
+    anvil_type_t *index_type = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    anvil_value_t *zero = anvil_opt_make_const_int(ctx, index_type, 0), *amount = anvil_opt_make_const_int(ctx, index_type, elements);
+    anvil_instr_t *index = zero && amount ? anvil_opt_make_phi(ctx, index_type, 2, "lockstep") : NULL;
     anvil_instr_t *next = index ? anvil_opt_make_binary(ctx, ANVIL_OP_ADD, index_type, index->result, amount, "lockstep.next") : NULL;
     if (!next)
         return ANVIL_PASS_RUN_ERROR;
+    anvil_instr_t *addresses[LS_LOCKSTEP];
+    for (size_t k = 0; k < count; k++) {
+        addresses[k] = anvil_instr_create(ctx, ANVIL_OP_GEP, phis[k]->result->type, "lockstep.address");
+        if (!addresses[k] || !anvil_instr_add_operand(addresses[k], starts[k]) || !anvil_instr_add_operand(addresses[k], index->result))
+            return ANVIL_PASS_RUN_ERROR;
+        addresses[k]->aux_type = steps[k]->aux_type;
+    }
+    anvil_opt_phi_append(index, zero, preheader);
+    anvil_opt_phi_append(index, next->result, latch);
     anvil_opt_insert_before(header->first, index);
     anvil_opt_insert_before(latch->last, next);
-    if (!anvil_phi_add_incoming(index->result, zero, preheader) || !anvil_phi_add_incoming(index->result, next->result, latch))
-        return ANVIL_PASS_RUN_ERROR;
     anvil_instr_t *after_phis = header->first;
     while (after_phis && after_phis->op == ANVIL_OP_PHI)
         after_phis = after_phis->next;
     for (size_t k = 0; k < count; k++) {
-        anvil_instr_t *address = anvil_instr_create(ctx, ANVIL_OP_GEP, phis[k]->result->type, "lockstep.address");
-        if (!address || !anvil_instr_add_operand(address, starts[k]) || !anvil_instr_add_operand(address, index->result))
-            return ANVIL_PASS_RUN_ERROR;
-        address->aux_type = byte;
+        anvil_instr_t *address = addresses[k];
         anvil_opt_insert_before(after_phis, address);
         anvil_opt_erase_instr(steps[k]);
         anvil_opt_replace_uses_in_func(func, phis[k]->result, address->result);

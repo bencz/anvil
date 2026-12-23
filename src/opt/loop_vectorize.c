@@ -1348,10 +1348,7 @@ static size_t interleave(const lv_plan *plan)
      * second set of addresses: only with general registers to spare, or
      * where the copies' accesses are the first's plus a displacement (a
      * scaled index the target folds: same registers). */
-    unsigned log2 = 0;
-    while ((UINT64_C(1) << log2) < plan->element->size)
-        log2++;
-    bool same_registers = ((arch->index_scales >> log2) & 1) || arch->index_scale_access;
+    bool same_registers = anvil_opt_index_scale_folds(arch, plan->element->size) || arch->index_scale_access;
     if (!plan->num_reductions && anvil_ctx_register_count(plan->ctx, ANVIL_REGISTERS_GENERAL) < LV_INTERLEAVE_GPRS && !same_registers)
         return 1;
     size_t registers = LV_INTERLEAVE * (plan->num_reductions + LV_INTERLEAVE_TEMPS);

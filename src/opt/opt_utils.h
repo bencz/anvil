@@ -550,6 +550,14 @@ static inline bool anvil_opt_power_of_two_bits(uint64_t bits, int *shift)
     return true;
 }
 
+/* Whether base + index * `bytes` folds into an access of any width on the
+ * target (anvil_arch_info_t.index_scales: bit k for 2^k). */
+static inline bool anvil_opt_index_scale_folds(const anvil_arch_info_t *arch, uint64_t bytes)
+{
+    int shift;
+    return arch && anvil_opt_power_of_two_bits(bytes, &shift) && shift < (int)(CHAR_BIT * sizeof(arch->index_scales)) && ((arch->index_scales >> shift) & 1);
+}
+
 /* Whether `value` is an integer constant whose bits, in its type's width,
  * are one power of two 2^shift. */
 static inline bool anvil_opt_power_of_two(anvil_value_t *value, int *shift)

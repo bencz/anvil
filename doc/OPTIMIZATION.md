@@ -545,14 +545,18 @@ base and either nothing else reads the IV (it is rebuilt after the loop
 from a stream) or only the loop test does on a target with counter branches
 (`anvil_arch_info_t.counter_branches`: the IV is left a pure counter, PowerPC
 CTR, SystemZ BRCTG); counted loops then count to zero. Pointers advancing in
-lockstep (two or more header PHIs stepped by the same bytes, read in the
-loop only as addresses or through a constant displacement the target folds)
-become `p0 + i` over one byte index where an index folds into the access and
-no access advances its own base (x86, the mainframes): one add per iteration
-for all of them (a pointer also read through a constant displacement
-qualifies where the target folds that displacement:
-`anvil_ctx_indexed_displacement`, the backend's `indexed_displacement`
-hook). Where no stream is made, addresses at constant distances from one
+lockstep (two or more header PHIs stepped by the same count of elements of
+one size, each start a pointer to its element, read in the loop only as
+addresses or through a constant displacement the target folds) become
+`p0 + i` over one index of elements where that size's scaled index folds
+into the access (`anvil_opt_index_scale_folds` over
+`anvil_arch_info_t.index_scales`: x86 for 1, 2, 4 and 8 bytes, the
+mainframes for bytes only, as their index is unscaled) and no access
+advances its own base: one add per iteration for all of them (a pointer also
+read through a constant displacement qualifies where the target folds that
+displacement: `anvil_ctx_indexed_displacement`, the backend's
+`indexed_displacement` hook). ARM64 and PowerPC keep the pointers and their
+update forms. Where no stream is made, addresses at constant distances from one
 index through invariant bases of one family (t[k] and t[k - 1]) share the
 first base, `gep T (gep T b0, i), c`, when the hook says the distance folds
 into an indexed access (x86; SystemZ within its displacement range): the

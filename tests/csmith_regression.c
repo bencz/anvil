@@ -1,6 +1,6 @@
 /* Defects the csmith differential runner (tests/fuzz_csmith.py) found, each
- * built through the API in a module of its own on every target (i386 also
- * with the pentium4 CPU), at -O0 to -O3:
+ * built through the API in a module of its own on every target (i386 both
+ * as its default, the pentium4, and as the i486), at -O0 to -O3:
  *   - an element address of a global whose own type is a pointer: the GEP's
  *     source type is the global's object type, as for loads and stores;
  *   - an 8-bit value sign-extended to 16 bits: x86-64 printed movsbl with a
@@ -233,7 +233,7 @@ int main(void)
     } targets[] = {
         { ANVIL_ARCH_X86_64, "x86-64", "x86_64-linux-gnu", NULL },
         { ANVIL_ARCH_X86, "i386", "i386-linux-gnu", NULL },
-        { ANVIL_ARCH_X86, "i386 pentium4", "i386-linux-gnu", "pentium4" },
+        { ANVIL_ARCH_X86, "i386 i486", "i386-linux-gnu", "i486" },
         { ANVIL_ARCH_ARM64, "ARM64", "aarch64-linux-gnu", NULL },
         { ANVIL_ARCH_PPC32, "PPC32", "powerpc-linux-gnu", NULL },
         { ANVIL_ARCH_PPC64, "PPC64", "powerpc64-linux-gnu", NULL },
@@ -282,6 +282,6 @@ int main(void)
         fprintf(stderr, "%d csmith regression check(s) failed\n", failures);
         return 1;
     }
-    printf("csmith regression checks passed (x86-64, i386 default and pentium4, ARM64, PPC32, PPC64, PPC64LE, S/390, z/Architecture)\n");
+    printf("csmith regression checks passed (x86-64, i386 default and i486, ARM64, PPC32, PPC64, PPC64LE, S/390, z/Architecture)\n");
     return 0;
 }

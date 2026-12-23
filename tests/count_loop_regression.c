@@ -594,13 +594,10 @@ static void test_pointer_walk(void)
     }
 }
 
-/* The loop of `assembly` holding `marker`: from the label before it to the
- * next label (NULL when absent).  *end receives the stop. */
-static const char *loop_around(const char *assembly, const char *marker, const char **end)
+/* The block of `assembly` holding `at`: from the label before it to the
+ * next label.  *end receives the stop. */
+static const char *block_around(const char *assembly, const char *at, const char **end)
 {
-    const char *at = assembly ? strstr(assembly, marker) : NULL;
-    if (!at)
-        return NULL;
     const char *start = at;
     while (start > assembly && !(start[0] == '\n' && start[1] == '.'))
         start--;
@@ -608,6 +605,13 @@ static const char *loop_around(const char *assembly, const char *marker, const c
     if (!*end)
         *end = at + strlen(at);
     return start;
+}
+
+/* The loop of `assembly` holding `marker` (NULL when absent). */
+static const char *loop_around(const char *assembly, const char *marker, const char **end)
+{
+    const char *at = assembly ? strstr(assembly, marker) : NULL;
+    return at ? block_around(assembly, at, end) : NULL;
 }
 
 static bool loop_lacks(const char *start, const char *end, const char *text)
@@ -906,67 +910,200 @@ static void test_loop_table_of_one_value(void)
     anvil_ctx_destroy(ctx);
 }
 
-/* do { c = *s; *d = c; s++; d++; } while (c): where the index folds into
- * the access and nothing advances its own base (x86), the two pointers
- * share one byte index (base + index accesses, one add, no copy back);
- * with update forms (PowerPC) they stay pointers. */
+/* Whether a line from `start` to `end` copies one register to another: a
+ * move with no memory, immediate or literal operand. */
+static bool copies_registers(const char *start, const char *end)
+{
+    static const char *const moves[] = {"\tmovq %", "\tmovl %", "\tmr ", "\tmov x", "\tmov w", " LR    R", " LGR   R"};
+    for (const char *line = start; line && line < end; line = strchr(line + 1, '\n')) {
+        const char *stop = strchr(line + 1, '\n');
+        size_t length = stop ? (size_t)(stop - line - 1) : strlen(line + 1);
+        if (memchr(line + 1, '(', length) || memchr(line + 1, '[', length) || memchr(line + 1, '#', length) || memchr(line + 1, '=', length))
+            continue;
+        for (size_t m = 0; m < sizeof(moves) / sizeof(moves[0]); m++) {
+            const char *found = strstr(line + 1, moves[m]);
+            if (found && found < line + 1 + length)
+                return true;
+        }
+    }
+    return false;
+}
+
+enum lockstep_shape {
+    LOCKSTEP_I8,
+    LOCKSTEP_U8,
+    LOCKSTEP_I16,
+    LOCKSTEP_I32,
+    LOCKSTEP_PAIRS,     /* i64 elements, two per step */
+    LOCKSTEP_DOWN,      /* i32 elements, one step back */
+    LOCKSTEP_DISPLACED, /* i32 elements, the source read one element on */
+    LOCKSTEP_MIXED,     /* an i32 source by one element, an i8 destination by four */
+};
+
+/* do { c = s[o]; *d = c; s += k; d += k; } while (c) over the shape's
+ * elements; LOCKSTEP_MIXED stores the low byte of c and steps the same
+ * bytes in different counts of elements. */
+static anvil_module_t *build_lockstep_copy(anvil_ctx_t *ctx, enum lockstep_shape shape)
+{
+    anvil_type_t *source_element = shape == LOCKSTEP_I8     ? anvil_type_i8(ctx)
+                                   : shape == LOCKSTEP_U8   ? anvil_type_u8(ctx)
+                                   : shape == LOCKSTEP_I16  ? anvil_type_i16(ctx)
+                                   : shape == LOCKSTEP_PAIRS ? anvil_type_i64(ctx)
+                                                            : anvil_type_i32(ctx);
+    anvil_type_t *target_element = shape == LOCKSTEP_MIXED ? anvil_type_i8(ctx) : source_element;
+    anvil_type_t *source_type = anvil_type_ptr(ctx, source_element), *target_type = anvil_type_ptr(ctx, target_element);
+    int32_t source_count = shape == LOCKSTEP_PAIRS ? 2 : shape == LOCKSTEP_DOWN ? -1 : 1;
+    int32_t target_count = shape == LOCKSTEP_MIXED ? 4 : source_count;
+    anvil_module_t *module = anvil_module_create(ctx, "lockstep");
+    anvil_type_t *params[] = {target_type, source_type};
+    anvil_func_t *func = anvil_func_create(module, "copy", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, body);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *d = anvil_build_phi(ctx, target_type, "d"), *s = anvil_build_phi(ctx, source_type, "s");
+    anvil_value_t *read = s;
+    if (shape == LOCKSTEP_DISPLACED) {
+        anvil_value_t *next = anvil_const_i64(ctx, 1);
+        read = anvil_build_gep(ctx, source_element, s, &next, 1, "s.read");
+    }
+    anvil_value_t *c = anvil_build_load(ctx, source_element, read, "c");
+    anvil_build_store(ctx, shape == LOCKSTEP_MIXED ? anvil_build_trunc(ctx, c, target_element, "low") : c, d);
+    anvil_value_t *source_step = anvil_const_i32(ctx, source_count), *target_step = anvil_const_i32(ctx, target_count);
+    anvil_value_t *s_next = anvil_build_gep(ctx, source_element, s, &source_step, 1, "s.next");
+    anvil_value_t *d_next = anvil_build_gep(ctx, target_element, d, &target_step, 1, "d.next");
+    anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, c, anvil_const_zero(ctx, source_element), "more"), body, exit);
+    anvil_phi_add_incoming(d, anvil_func_get_param(func, 0), func->entry);
+    anvil_phi_add_incoming(d, d_next, body);
+    anvil_phi_add_incoming(s, anvil_func_get_param(func, 1), func->entry);
+    anvil_phi_add_incoming(s, s_next, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+    return module;
+}
+
+/* Pointers stepped by the same count of elements of one size share one
+ * element index where that size's scaled index folds into the access and
+ * nothing advances its own base (x86 for 1 to 8 bytes, the mainframes for
+ * bytes): base + index accesses, one add of the element count, no copy back.
+ * Each address indexes its start by the start's own element type. Wider
+ * elements on the mainframes keep one add per pointer, as do pointers
+ * stepping the same bytes in different counts of elements; where accesses
+ * update their base (PowerPC, ARM64) the pointers stay, with no add. A
+ * GNU-syntax row scans the last block holding `access`; an HLASM row scans
+ * the loop body, from its first block label to the next. A row counts the
+ * lines holding `add` (and ending in `amount` when given). */
 static void test_lockstep_pointers(void)
 {
     static const struct {
         anvil_arch_t arch;
-        const char *access; /* the loop's store */
+        enum lockstep_shape shape;
+        bool hlasm;
+        const char *access;
         const char *add;
+        const char *amount;
         size_t adds;
-    } targets[] = {
-        {ANVIL_ARCH_X86_64, ",1)\n", "\tadd", 1},
-        {ANVIL_ARCH_X86, ",1)\n", "\tadd", 1},
-        {ANVIL_ARCH_PPC64LE, "\tstbu ", "\taddi ", 0},
-        {ANVIL_ARCH_ARM64, "\tstrb ", "\tadd ", 0},
+    } rows[] = {
+        {ANVIL_ARCH_X86_64, LOCKSTEP_I8, false, ",1)\n", "\taddq $1, ", NULL, 1},
+        {ANVIL_ARCH_X86_64, LOCKSTEP_U8, false, ",1)\n", "\taddq $1, ", NULL, 1},
+        {ANVIL_ARCH_X86_64, LOCKSTEP_I16, false, ",2)\n", "\taddq $1, ", NULL, 1},
+        {ANVIL_ARCH_X86_64, LOCKSTEP_I32, false, ",4)\n", "\taddq $1, ", NULL, 1},
+        {ANVIL_ARCH_X86_64, LOCKSTEP_PAIRS, false, ",8)\n", "\taddq $2, ", NULL, 1},
+        {ANVIL_ARCH_X86_64, LOCKSTEP_DOWN, false, ",4)\n", "\taddq $-1, ", NULL, 1},
+        {ANVIL_ARCH_X86_64, LOCKSTEP_DISPLACED, false, ",4)\n", "\taddq $1, ", NULL, 1},
+        {ANVIL_ARCH_X86_64, LOCKSTEP_MIXED, false, "\tmovb ", "\taddq $4, ", NULL, 2},
+        {ANVIL_ARCH_X86, LOCKSTEP_I8, false, ",1)\n", "\taddl $1, ", NULL, 1},
+        {ANVIL_ARCH_X86, LOCKSTEP_U8, false, ",1)\n", "\taddl $1, ", NULL, 1},
+        {ANVIL_ARCH_X86, LOCKSTEP_I16, false, ",2)\n", "\taddl $1, ", NULL, 1},
+        {ANVIL_ARCH_X86, LOCKSTEP_I32, false, ",4)\n", "\taddl $1, ", NULL, 1},
+        {ANVIL_ARCH_X86, LOCKSTEP_PAIRS, false, ",8)\n", "\taddl $2, ", NULL, 1},
+        {ANVIL_ARCH_X86, LOCKSTEP_MIXED, false, "\tmovb ", "\taddl $4, ", NULL, 2},
+        {ANVIL_ARCH_PPC64LE, LOCKSTEP_I8, false, "\tstbu ", "\taddi ", NULL, 0},
+        {ANVIL_ARCH_PPC64LE, LOCKSTEP_I32, false, "\tstwu ", "\taddi ", NULL, 0},
+        {ANVIL_ARCH_PPC64, LOCKSTEP_U8, false, "\tstbu ", "\taddi ", NULL, 0},
+        {ANVIL_ARCH_PPC32, LOCKSTEP_I16, false, "\tsthu ", "\taddi ", NULL, 0},
+        {ANVIL_ARCH_ARM64, LOCKSTEP_I8, false, "\tstrb ", "\tadd ", NULL, 0},
+        {ANVIL_ARCH_ARM64, LOCKSTEP_U8, false, "\tstrb ", "\tadd ", NULL, 0},
+        {ANVIL_ARCH_ARM64, LOCKSTEP_I32, false, "\tstr ", "\tadd ", NULL, 0},
+        {ANVIL_ARCH_ZARCH, LOCKSTEP_U8, true, " STC   R", " AGHI  R", ",1", 1},
+        {ANVIL_ARCH_ZARCH, LOCKSTEP_I32, true, " ST    R", " AGHI  R", ",4", 2},
+        {ANVIL_ARCH_ZARCH, LOCKSTEP_MIXED, true, " STC   R", " AGHI  R", ",4", 2},
+        {ANVIL_ARCH_S390, LOCKSTEP_U8, true, " STC   R", " AHI   R", ",1", 1},
+        {ANVIL_ARCH_S390, LOCKSTEP_I16, true, " STH   R", " AHI   R", ",2", 2},
+        {ANVIL_ARCH_S370_XA, LOCKSTEP_U8, true, " STC   R", " ALR   R", NULL, 1},
+        {ANVIL_ARCH_S370_XA, LOCKSTEP_I32, true, " ST    R", " ALR   R", NULL, 2},
+        {ANVIL_ARCH_S370, LOCKSTEP_U8, true, " STC   R", " ALR   R", NULL, 1},
+        {ANVIL_ARCH_S370, LOCKSTEP_I32, true, " ST    R", " ALR   R", NULL, 2},
     };
-    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch, NULL);
+    for (size_t r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(rows[r].arch, NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
-        anvil_type_t *i8 = anvil_type_i8(ctx), *p8 = anvil_type_ptr(ctx, i8);
-        anvil_module_t *module = anvil_module_create(ctx, "lockstep");
-        anvil_type_t *params[] = {p8, p8};
-        anvil_func_t *func = anvil_func_create(module, "copy", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
-        anvil_block_t *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
-        anvil_set_insert_point(ctx, func->entry);
-        anvil_build_br(ctx, body);
-        anvil_set_insert_point(ctx, body);
-        anvil_value_t *d = anvil_build_phi(ctx, p8, "d"), *s = anvil_build_phi(ctx, p8, "s");
-        anvil_value_t *c = anvil_build_load(ctx, i8, s, "c");
-        anvil_build_store(ctx, c, d);
-        anvil_value_t *one = anvil_const_i32(ctx, 1);
-        anvil_value_t *s_next = anvil_build_gep(ctx, i8, s, &one, 1, "s.next"), *d_next = anvil_build_gep(ctx, i8, d, &one, 1, "d.next");
-        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, c, anvil_const_i8(ctx, 0), "more"), body, exit);
-        anvil_phi_add_incoming(d, anvil_func_get_param(func, 0), func->entry);
-        anvil_phi_add_incoming(d, d_next, body);
-        anvil_phi_add_incoming(s, anvil_func_get_param(func, 1), func->entry);
-        anvil_phi_add_incoming(s, s_next, body);
-        anvil_set_insert_point(ctx, exit);
-        anvil_build_ret_void(ctx);
+        anvil_module_t *module = build_lockstep_copy(ctx, rows[r].shape);
         char *assembly = NULL;
         size_t length = 0;
         bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
-        /* The last block with the access: the loop (a rotated copy of
-         * its test may come first). */
-        const char *end = NULL, *loop = built ? loop_around(assembly, targets[t].access, &end) : NULL;
-        for (const char *later = loop ? strstr(end, targets[t].access) : NULL; later; later = strstr(end, targets[t].access))
-            loop = loop_around(later, targets[t].access, &end);
+        const char *loop = NULL, *end = NULL;
+        if (built && rows[r].hlasm) {
+            const char *label = strstr(assembly, "#B1 ");
+            loop = label ? strchr(label, '\n') : NULL;
+            end = loop ? strstr(loop, " DS    0H") : NULL;
+        } else if (built) {
+            /* The last block with the access: the loop (a rotated copy of
+             * its test may come first). */
+            const char *last = NULL;
+            for (const char *at = strstr(assembly, rows[r].access); at; at = strstr(at + 1, rows[r].access))
+                last = at;
+            loop = last ? block_around(assembly, last, &end) : NULL;
+        }
+        const char *access = loop ? strstr(loop, rows[r].access) : NULL;
         size_t adds = 0;
-        for (const char *line = loop; line && line < end; line = strchr(line + 1, '\n'))
-            adds += strncmp(line + 1, targets[t].add, strlen(targets[t].add)) == 0;
-        bool ok = loop && adds == targets[t].adds && loop_lacks(loop, end, "\tmovq %") && loop_lacks(loop, end, "\tmovl %") &&
-                  loop_lacks(loop, end, "\tmr ");
+        for (const char *at = loop ? strstr(loop, rows[r].add) : NULL; at && at < end; at = strstr(at + 1, rows[r].add)) {
+            const char *stop = strchr(at, '\n');
+            size_t tail = rows[r].amount ? strlen(rows[r].amount) : 0;
+            adds += !rows[r].amount || (stop && (size_t)(stop - at) >= tail && strncmp(stop - tail, rows[r].amount, tail) == 0);
+        }
+        bool ok = loop && end && access && access < end && adds == rows[r].adds && !copies_registers(loop, end);
         char message[128];
-        snprintf(message, sizeof(message), "arch %d: lockstep pointers cost one add per iteration", (int)targets[t].arch);
+        snprintf(message, sizeof(message), "arch %d shape %d: lockstep pointers share one element index where it folds", (int)rows[r].arch,
+                 (int)rows[r].shape);
         CHECK(ok, message);
-        if (!ok && assembly)
-            fprintf(stderr, "%s\n", assembly);
+        if (!ok)
+            fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(ctx));
         free(assembly);
         anvil_module_destroy(module);
         anvil_ctx_destroy(ctx);
+    }
+}
+
+/* The lockstep rewrite with each context allocation failing in turn: an
+ * error or the code, never unverifiable IR, on the targets that take it. */
+static void test_lockstep_allocation_failures(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_ZARCH};
+    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
+        bool completed = false;
+        for (size_t allowance = 0; allowance < 20000 && !completed; allowance++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[a], NULL);
+            anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+            anvil_module_t *module = build_lockstep_copy(ctx, LOCKSTEP_U8);
+            anvil_test_fail_alloc_after(ctx, allowance);
+            char *assembly = NULL;
+            size_t length = 0;
+            anvil_error_t status = anvil_module_codegen(module, &assembly, &length);
+            anvil_test_disable_alloc_fail(ctx);
+            anvil_ctx_clear_error(ctx);
+            char error[256] = {0};
+            bool valid = anvil_module_verify(module, error, sizeof(error)) && (status != ANVIL_OK || assembly);
+            completed = status == ANVIL_OK;
+            if (!valid)
+                fprintf(stderr, "lockstep allocation failure: arch=%d allowance=%zu status=%d error=%s\n", (int)arches[a], allowance, (int)status,
+                        error);
+            CHECK(valid, "lockstep pointers after an allocation failure");
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+        CHECK(completed, "lockstep allocation failure run completed");
     }
 }
 
@@ -1342,6 +1479,7 @@ int main(void)
     test_stream_with_neighbour();
     test_branching_counter_loop();
     test_lockstep_pointers();
+    test_lockstep_allocation_failures();
     test_loop_table();
     test_loop_table_of_one_value();
     test_runtime_unroll();
