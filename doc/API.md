@@ -788,9 +788,10 @@ extension, which the assembler must be told (`.arch_extension NAME` after
 instructions the printer emits is marked `printed` in the feature table
 (`src/core/cpu_table.c`), and the module header announces each such
 extension the CPU has. The printed rows are `lse` and `rcpc` (the atomics
-of doc/BACKENDS.md, "Atomics"); the rest of what the printer emits is the
-Armv8.0 base and NEON, and the step that first prints another extension's
-instructions (the V13 CRC and crypto forms) marks its row.
+of doc/BACKENDS.md, "Atomics"), `dotprod` and `i8mm` (the dot products) and
+`cssc` (scalar minimum and maximum); the rest of what the printer emits is
+the Armv8.0 base and NEON, and the step that first prints another
+extension's instructions (the V13 CRC and crypto forms) marks its row.
 
 | Feature | Name | Needs | `.arch_extension` | Read by |
 |---|---|---|---|---|
@@ -807,13 +808,13 @@ instructions (the V13 CRC and crypto forms) marks its row.
 | `ANVIL_FEATURE_ARM64_RDM` | `rdm` | simd | `rdma` | planned (V10 rounding multiply-accumulate) |
 | `ANVIL_FEATURE_ARM64_FP16` | `fp16` | | `fp16` | planned (half-precision lanes) |
 | `ANVIL_FEATURE_ARM64_FHM` | `fp16fml` | fp16, simd | `fp16fml` | planned (half-precision widening sums) |
-| `ANVIL_FEATURE_ARM64_DOTPROD` | `dotprod` | simd | `dotprod` | planned (V10 narrow dot products) |
-| `ANVIL_FEATURE_ARM64_I8MM`, `_BF16` | `i8mm`, `bf16` | simd | `i8mm`, `bf16` | planned (V10 dot products) |
+| `ANVIL_FEATURE_ARM64_DOTPROD` | `dotprod` | simd | `dotprod` | dot products: `sdot`, `udot` (`arm64_mir.c`) |
+| `ANVIL_FEATURE_ARM64_I8MM`, `_BF16` | `i8mm`, `bf16` | simd | `i8mm`, `bf16` | I8MM: dot products, `usdot` (`arm64_mir.c`); BF16: planned (V10) |
 | `ANVIL_FEATURE_ARM64_JSCVT`, `_FCMA` | `jscvt`, `fcma` | FCMA: simd | - | (no reader; no shared assembler name) |
 | `ANVIL_FEATURE_ARM64_FLAGM` | `flagm` | | `flagm` | planned (V12 flag manipulation) |
 | `ANVIL_FEATURE_ARM64_FRINTTS` | `frintts` | | - | planned (FP to integer conversions) |
 | `ANVIL_FEATURE_ARM64_PAUTH`, `_BTI` | `pauth`, `bti` | | `pauth`, - | planned (branch protection at function entries) |
-| `ANVIL_FEATURE_ARM64_CSSC` | `cssc` | | `cssc` | planned (V12 scalar abs/min/max/cnt/ctz) |
+| `ANVIL_FEATURE_ARM64_CSSC` | `cssc` | | `cssc` | scalar minimum and maximum: `smin`, `smax`, `umin`, `umax` (`arm64_vector.c`); planned: abs, cnt, ctz (V12) |
 | `ANVIL_FEATURE_ARM64_MOPS` | `mops` | | `mops` | planned (memory copy and set) |
 | `ANVIL_FEATURE_ARM64_LS64` | `ls64` | | `ls64` | (no reader) |
 | `ANVIL_FEATURE_ARM64_CPA` | `cpa` | | `cpa` | (no reader) |
@@ -1923,6 +1924,30 @@ or unsigned (`op`: `ANVIL_OP_SMIN`, `SMAX`, `UMIN`, `UMAX`). Legal where the
 target prices it (`ANVIL_VECTOR_SHAPE_SCALAR` for a scalar); a front end
 that cannot rely on that writes the select of a comparison, which the
 optimizer turns into the operation where the target has it.
+
+```c
+anvil_value_t *anvil_build_accumulate(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *acc, anvil_value_t *lanes, const char *name);
+anvil_value_t *anvil_build_dot_accumulate(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *acc, anvil_value_t *a, anvil_value_t *b,
+                                          const char *name);
+```
+`anvil_build_accumulate` adds the lanes of `lanes` (an integer vector of
+`acc`'s size with 2, 4 or 8 times its lanes), zero- or sign-extended
+(`op`: `ANVIL_OP_ACCUM_ZEXT`, `ACCUM_SEXT`), into the integer vector `acc`.
+`anvil_build_dot_accumulate` adds the products of the lanes of `a` and `b`
+(one integer vector type, `acc`'s size with 2 or 4 times its lanes), each
+lane extended to `acc`'s lane width first: both zero-extended
+(`ANVIL_OP_DOT_ZEXT`), both sign-extended (`DOT_SEXT`), or `a`'s zero- and
+`b`'s sign-extended (`DOT_ZEXT_SEXT`); products and sums wrap at `acc`'s
+lane width. Which lanes add into which lane of `acc` is the target's choice:
+only the sum of the result's lanes is defined, which is what a reduction
+needs (`anvil_build_reduce`). They are legal where the target prices `op`
+on `acc`'s type in the shape for the ratio of the lane widths
+(`anvil_vector_shape_cost`): `ANVIL_VECTOR_SHAPE_WIDEN2`, `WIDEN4` or
+`WIDEN8` for an accumulation, `WIDEN2` or `WIDEN4` for a dot product;
+other shapes fail before inserting IR (doc/IR.md). A form of a valid shape
+the target does not price passes the builder and the verifier and fails
+at code generation (doc/REVIEW.md V10, the legalization of unpriced
+operations).
 
 ### PHI and Select
 

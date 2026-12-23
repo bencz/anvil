@@ -75,9 +75,7 @@ bool anvil_vector_mir_form(anvil_ctx_t *ctx, const anvil_instr_t *instr, anvil_v
     if (instr->num_operands != arity)
         return true;
     form->num_uses = arity;
-    form->widening = instr->op == ANVIL_OP_ACCUM_ZEXT || instr->op == ANVIL_OP_ACCUM_SEXT
-                         ? anvil_vector_widening(instr->result->type, instr->operands[1]->type)
-                         : 0;
+    form->widening = anvil_op_accumulates_lanes(instr->op) ? anvil_vector_widening(instr->result->type, instr->operands[1]->type) : 0;
     anvil_vector_shape_t shape = form->widening ? anvil_vector_widen_shape(form->widening)
                                  : arity == 2 && instr->operands[1]->type->kind != ANVIL_TYPE_VECTOR && instr->op != ANVIL_OP_SPLAT
                                      ? ANVIL_VECTOR_SHAPE_UNIFORM

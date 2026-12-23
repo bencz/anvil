@@ -243,6 +243,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/vector_regression \
 	$(BUILD_DIR)/tests/loop_vectorize_regression \
 	$(BUILD_DIR)/tests/lane_ops_regression \
+	$(BUILD_DIR)/tests/dot_product_regression \
 	$(BUILD_DIR)/tests/vector_width_regression \
 	$(BUILD_DIR)/tests/x86_vex_regression \
 	$(BUILD_DIR)/tests/partial_preservation_regression \

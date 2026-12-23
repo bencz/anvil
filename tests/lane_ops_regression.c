@@ -241,6 +241,35 @@ static bool check_scalar(anvil_cpu_model_t cpu, const char *expected, const char
     return ok;
 }
 
+/* A scalar minimum built through the API (anvil_build_min_max) for a CPU
+ * that prices none: code generation fails with an error, never a crash.
+ * This marks the gap that the legalization of unpriced operations (a
+ * compare and a select, doc/REVIEW.md V10) closes, after which every
+ * target must print it; ARM64 with CSSC prints `smin` already. */
+static bool check_scalar_gap(anvil_arch_t arch, anvil_cpu_model_t cpu)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    if (cpu)
+        anvil_ctx_set_cpu(ctx, cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "scalar_gap");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {i32, i32};
+    anvil_func_t *func = anvil_func_create(module, "least", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *least = anvil_build_min_max(ctx, ANVIL_OP_SMIN, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "least");
+    bool priced = anvil_vector_shape_cost(ctx, ANVIL_OP_SMIN, i32, ANVIL_VECTOR_SHAPE_SCALAR) != 0;
+    bool ok = least && anvil_build_ret(ctx, least);
+    char *text = NULL;
+    size_t length = 0;
+    anvil_error_t status = ok ? anvil_module_codegen(module, &text, &length) : ANVIL_OK;
+    ok = ok && (priced ? status == ANVIL_OK && has_line(text, "\t", "smin") : status != ANVIL_OK);
+    if (!ok)
+        fprintf(stderr, "scalar minimum gap, arch %d cpu %d: priced %d, status %d\n", (int)arch, (int)cpu, priced, (int)status);
+    free(text);
+    anvil_ctx_destroy(ctx);
+    return ok;
+}
+
 static anvil_func_t *build_loop(anvil_module_t *module, lv_mode_t mode)
 {
     anvil_ctx_t *ctx = module->ctx;
@@ -555,6 +584,9 @@ int main(void)
     ok = check_narrow_reduction(false, "umaxv") && ok;
     ok = check_scalar(ANVIL_CPU_ARM64_GENERIC, "csel", "smin") && ok;
     ok = check_scalar(ANVIL_CPU_ARM64_V8_9A, "smin", "csel") && ok;
+    ok = check_scalar_gap(ANVIL_ARCH_X86_64, 0) && check_scalar_gap(ANVIL_ARCH_X86, 0) && ok;
+    ok = check_scalar_gap(ANVIL_ARCH_ARM64, 0) && check_scalar_gap(ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_V8_9A) && ok;
+    ok = check_scalar_gap(ANVIL_ARCH_PPC64, 0) && check_scalar_gap(ANVIL_ARCH_PPC32, 0) && check_scalar_gap(ANVIL_ARCH_ZARCH, 0) && ok;
     for (size_t at = 0; at < sizeof(targets) / sizeof(targets[0]); at++) {
         bool completed = false;
         for (size_t allowance = 0; ok && !completed && allowance < 20000; allowance++)

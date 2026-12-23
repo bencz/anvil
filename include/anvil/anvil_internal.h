@@ -1116,6 +1116,12 @@ bool anvil_sem_mask_of(const anvil_type_t *mask, const anvil_type_t *vector);
 bool anvil_sem_reduce_types(anvil_op_t op, const anvil_type_t *vector, const anvil_type_t *result);
 bool anvil_sem_fma_types(const anvil_type_t *a, const anvil_type_t *b, const anvil_type_t *c, const anvil_type_t *result);
 bool anvil_sem_accumulate_types(anvil_op_t op, const anvil_type_t *acc, const anvil_type_t *lanes, const anvil_type_t *result);
+/* Whether `op` sums narrower lanes into an accumulator's (ACCUM_*), their
+ * products (DOT_*), or either (the lanes in operand 1). */
+bool anvil_op_is_accumulate(anvil_op_t op);
+bool anvil_op_is_dot(anvil_op_t op);
+bool anvil_op_accumulates_lanes(anvil_op_t op);
+bool anvil_sem_dot_types(anvil_op_t op, const anvil_type_t *acc, const anvil_type_t *a, const anvil_type_t *b, const anvil_type_t *result);
 bool anvil_sem_select_types(const anvil_type_t *cond, const anvil_type_t *then_type, const anvil_type_t *else_type,
                             const anvil_type_t *result);
 bool anvil_sem_shift_types(const anvil_type_t *value, const anvil_type_t *amount, const anvil_type_t *result);

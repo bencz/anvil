@@ -1193,6 +1193,23 @@ anvil_value_t *anvil_build_accumulate(anvil_ctx_t *ctx, anvil_op_t op, anvil_val
     return finish_value(ctx, instr);
 }
 
+anvil_value_t *anvil_build_dot_accumulate(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *acc, anvil_value_t *a, anvil_value_t *b,
+                                          const char *name)
+{
+    if (!ctx || !builder_value_is_usable(ctx, acc) || !builder_value_is_usable(ctx, a) || !builder_value_is_usable(ctx, b) ||
+        !anvil_sem_dot_types(op, acc->type, a->type, b->type, acc->type)) {
+        builder_invalid(ctx, "A dot product needs a vector and two narrower ones of its size");
+        return NULL;
+    }
+    anvil_instr_t *instr = anvil_instr_create(ctx, op, acc->type, name);
+    if (!instr)
+        return NULL;
+    anvil_value_t *operands[] = {acc, a, b};
+    if (!add_operands(instr, operands, 3))
+        return builder_discard(ctx, instr);
+    return finish_value(ctx, instr);
+}
+
 anvil_value_t *anvil_build_widen(anvil_ctx_t *ctx, anvil_op_t cast, anvil_value_t *vector, bool high, anvil_type_t *type, const char *name)
 {
     if (!ctx || !builder_value_is_usable(ctx, vector) || !anvil_sem_widen_types(cast, vector->type, type)) {

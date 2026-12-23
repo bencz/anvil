@@ -69,8 +69,13 @@ enum {
  * of two): the select completing the clamp computes the saturating lane
  * operation (LV_WIDE, `saturating`), these are not built. */
 /* LV_ACCUM: an accumulator wider than the lanes adding one lane widened by
- * one extension (C's sum of narrow elements): it accumulates the narrow
- * lanes into a vector of wider ones (ACCUM_ZEXT/SEXT). */
+ * one extension (C's sum of narrow elements), or the product of two such
+ * (LV_DOT, C's dot product of narrow elements): it accumulates the narrow
+ * lanes or their products into a vector of wider ones (ACCUM_ZEXT/SEXT,
+ * DOT_*). */
+/* LV_DOT: the product of two extended lanes an LV_ACCUM update adds (first
+ * classified LV_WIDE, a widened operation), or a bitcast of it changing
+ * only its signedness; it is not built. */
 
 /* An accumulator: a header PHI besides the index, starting at `init`,
  * updated once per iteration by `update` (an associative operation of it
@@ -83,16 +88,23 @@ typedef struct {
     anvil_op_t reduce;
     anvil_op_t combine;      /* the operation, seen through a truncation of
                                 C-promoted narrow lanes (SELECT: min/max) */
-    /* LV_ACCUM updates: ACCUM_ZEXT/SEXT, the update operand holding the
-     * extension, the accumulator vector the target takes and its cost. */
+    /* LV_ACCUM updates: ACCUM_ZEXT/SEXT or DOT_*, the update operand
+     * holding the extension or the product, the accumulator vector the
+     * target takes and its cost.  A product's factors in DOT order
+     * (`swapped`: the multiply's second operand first) and, where a
+     * product at four times the lanes' width costs less halved, the
+     * operation summing the factors widened to twice their width
+     * (`halved`; NOP: one DOT). */
     anvil_op_t accumulate;
     size_t lane_side;
     anvil_type_t *vector;
     unsigned cost;
+    bool swapped;
+    anvil_op_t halved;
 } lv_reduction;
 /* LV_CONVERT (mixed widths only): a cast of lane values, built as the
  * lane conversion steps the target prices (lv_step). */
-typedef enum { LV_SKIP, LV_INDEX, LV_ADDRESS, LV_VECTOR, LV_STORE, LV_WIDE, LV_MASK, LV_ACCUM, LV_BOUND, LV_CONVERT } lv_class_t;
+typedef enum { LV_SKIP, LV_INDEX, LV_ADDRESS, LV_VECTOR, LV_STORE, LV_WIDE, LV_MASK, LV_ACCUM, LV_DOT, LV_BOUND, LV_CONVERT } lv_class_t;
 
 /* One step of a lane conversion: lanes of one width converted in place
  * (LANES), each half of a vector's lanes into lanes twice as wide (WIDEN),
@@ -251,14 +263,15 @@ static bool note_stream(lv_plan *plan, anvil_instr_t *gep, bool stored)
     return true;
 }
 
-/* The address of one lane element: a walk whose last index is the loop
- * index and lands on the element, so consecutive iterations are adjacent. */
-static anvil_instr_t *lane_address(const lv_plan *plan, const anvil_value_t *pointer)
+/* The address of one lane element of type `type`, accessed: a walk whose
+ * last index is the loop index and lands on the element, so consecutive
+ * iterations are adjacent. */
+static anvil_instr_t *lane_address(const lv_plan *plan, const anvil_value_t *pointer, const anvil_type_t *type)
 {
     if (operand_class(plan, pointer) != LV_ADDRESS)
         return NULL;
     anvil_instr_t *gep = pointer->data.instr;
-    return anvil_types_equal(gep->result->type->data.pointee, plan->element) ? gep : NULL;
+    return anvil_types_equal(gep->result->type->data.pointee, type) ? gep : NULL;
 }
 
 /* Two-operand operations that act on each lane alone. */
@@ -318,12 +331,25 @@ static bool wide_lanes(const lv_plan *plan, const anvil_value_t *value)
     return operand_class(plan, value) == LV_WIDE || (!in_loop(plan, value) && value->kind != ANVIL_VAL_GLOBAL);
 }
 
+/* Whether instrs[index] is a widening extension of lane data: ext(lane),
+ * classified LV_WIDE. */
+static bool lane_extension(const lv_plan *plan, size_t index)
+{
+    anvil_op_t op = plan->instrs[index]->op;
+    return plan->classes[index] == LV_WIDE && (op == ANVIL_OP_ZEXT || op == ANVIL_OP_SEXT);
+}
+
+/* Whether `value` is ext(lane) widened from the lanes (lane_extension). */
+static bool extended_lane(const lv_plan *plan, const anvil_value_t *value)
+{
+    size_t at = body_index(plan, value);
+    return at != SIZE_MAX && lane_extension(plan, at);
+}
+
 /* The lane value a widening extension of lane data extends, or `value`. */
 static const anvil_value_t *strip_extension(const lv_plan *plan, const anvil_value_t *value)
 {
-    if (operand_class(plan, value) == LV_WIDE && (value->data.instr->op == ANVIL_OP_ZEXT || value->data.instr->op == ANVIL_OP_SEXT))
-        return value->data.instr->operands[0];
-    return value;
+    return extended_lane(plan, value) ? value->data.instr->operands[0] : value;
 }
 
 /* Whether a constant survives widening from the lanes by `extend`. */
@@ -420,8 +446,39 @@ static bool narrow_compare(const lv_plan *plan, const anvil_instr_t *instr, anvi
     return !order || unsigned_lanes == !plan->element->is_signed;
 }
 
-/* acc + ext(lane) with acc a header PHI wider than the lanes (see
- * LV_ACCUM); match_reductions checks that acc is an accumulator. */
+/* ext(x) * ext(y) of two lanes extended to one type (see LV_DOT). */
+static bool dot_product(const lv_plan *plan, const anvil_instr_t *instr)
+{
+    return instr->op == ANVIL_OP_MUL && instr->num_operands == 2 && extended_lane(plan, instr->operands[0]) &&
+           extended_lane(plan, instr->operands[1]) && anvil_types_equal(instr->operands[0]->type, instr->result->type) &&
+           anvil_types_equal(instr->operands[1]->type, instr->result->type);
+}
+
+/* A bitcast between integers of one width: it changes only the
+ * signedness. */
+static bool sign_change(const anvil_instr_t *instr)
+{
+    return instr->op == ANVIL_OP_BITCAST && instr->num_operands == 1 && anvil_type_is_integer(instr->result->type) &&
+           anvil_type_is_integer(instr->operands[0]->type) && instr->result->type->size == instr->operands[0]->type->size;
+}
+
+/* The product ext(x) * ext(y) `value` is, directly or through a bitcast
+ * changing only its signedness (C's sum of int products into an unsigned
+ * accumulator); NULL when it is none. */
+static const anvil_instr_t *added_product(const lv_plan *plan, const anvil_value_t *value)
+{
+    lv_class_t class = operand_class(plan, value);
+    if (class != LV_WIDE && class != LV_DOT)
+        return NULL;
+    const anvil_instr_t *instr = value->data.instr;
+    if (sign_change(instr))
+        return added_product(plan, instr->operands[0]);
+    return dot_product(plan, instr) ? instr : NULL;
+}
+
+/* acc + ext(lane) or acc + ext(x) * ext(y), with acc a header PHI wider
+ * than the lanes (see LV_ACCUM); match_reductions checks that acc is an
+ * accumulator. */
 static bool accumulates_extension(const lv_plan *plan, const anvil_instr_t *instr)
 {
     if (instr->op != ANVIL_OP_ADD || instr->num_operands != 2 || !plan->element || !anvil_type_is_integer(plan->element) ||
@@ -432,8 +489,7 @@ static bool accumulates_extension(const lv_plan *plan, const anvil_instr_t *inst
         bool phi = false;
         for (size_t reduction = 0; reduction < plan->num_reductions; reduction++)
             phi |= plan->reductions[reduction].phi->result == acc;
-        if (phi && operand_class(plan, ext) == LV_WIDE && (ext->data.instr->op == ANVIL_OP_ZEXT || ext->data.instr->op == ANVIL_OP_SEXT) &&
-            anvil_types_equal(ext->type, instr->result->type))
+        if (phi && (extended_lane(plan, ext) || added_product(plan, ext)) && anvil_types_equal(ext->type, instr->result->type))
             return true;
     }
     return false;
@@ -559,6 +615,12 @@ static bool set_element(lv_plan *plan, anvil_type_t *type)
     return anvil_types_equal(plan->element, type);
 }
 
+/* Whether integer `type` has the lanes' width, whatever its signedness. */
+static bool lane_width(const lv_plan *plan, anvil_type_t *type)
+{
+    return plan->element && anvil_type_is_integer(plan->element) && anvil_type_is_integer(type) && type->size == plan->element->size;
+}
+
 /* Classifies the instructions of chain[block] (all but its branch). */
 static bool classify_block(lv_plan *plan, size_t block)
 {
@@ -580,8 +642,7 @@ static bool classify_block(lv_plan *plan, size_t block)
         case ANVIL_OP_ZEXT:
             if (instr->operands[0] == plan->phi->result)
                 class = LV_INDEX;
-            else if (plan->element && operand_class(plan, instr->operands[0]) == LV_VECTOR && anvil_type_is_integer(plan->element) &&
-                     anvil_types_equal(instr->operands[0]->type, plan->element))
+            else if (operand_class(plan, instr->operands[0]) == LV_VECTOR && lane_width(plan, instr->operands[0]->type))
                 class = LV_WIDE;
             else
                 return false;
@@ -603,7 +664,9 @@ static bool classify_block(lv_plan *plan, size_t block)
             break;
         case ANVIL_OP_LOAD: {
             anvil_instr_t *gep;
-            if (instr->memory_access.is_volatile || !set_element(plan, instr->result->type) || !(gep = lane_address(plan, instr->operands[0])))
+            /* Lanes of the other signedness: see extended_for_dots. */
+            bool lanes = set_element(plan, instr->result->type) || lane_width(plan, instr->result->type);
+            if (instr->memory_access.is_volatile || !lanes || !(gep = lane_address(plan, instr->operands[0], instr->result->type)))
                 return false;
             class = LV_VECTOR;
             break;
@@ -611,7 +674,7 @@ static bool classify_block(lv_plan *plan, size_t block)
         case ANVIL_OP_STORE: {
             anvil_instr_t *gep;
             if (instr->memory_access.is_volatile || !set_element(plan, instr->operands[0]->type) ||
-                !(gep = lane_address(plan, instr->operands[1])) || !lane_operand(plan, instr->operands[0]) ||
+                !(gep = lane_address(plan, instr->operands[1], instr->operands[0]->type)) || !lane_operand(plan, instr->operands[0]) ||
                 !note_stream(plan, gep, true))
                 return false;
             class = LV_STORE;
@@ -693,6 +756,14 @@ static bool classify_block(lv_plan *plan, size_t block)
                 break;
             }
             if (accumulates_extension(plan, instr)) {
+                /* A product it adds (classified a widened operation) is
+                 * the accumulation's. */
+                for (size_t side = 0; side < 2; side++) {
+                    const anvil_instr_t *product = added_product(plan, instr->operands[side]);
+                    size_t at = product ? body_index(plan, product->result) : SIZE_MAX;
+                    if (at != SIZE_MAX)
+                        plan->classes[at] = LV_DOT;
+                }
                 class = LV_ACCUM;
                 break;
             }
@@ -702,6 +773,10 @@ static bool classify_block(lv_plan *plan, size_t block)
             }
             if (narrowable(plan, instr)) {
                 class = LV_WIDE;
+                break;
+            }
+            if (sign_change(instr) && added_product(plan, instr->operands[0])) {
+                class = LV_DOT;
                 break;
             }
             if (!lane_arithmetic(instr->op) || instr->num_operands != 2 || !set_element(plan, instr->result->type) ||
@@ -761,8 +836,7 @@ static bool read_only_by(const lv_plan *plan, const anvil_value_t *value, const 
         for (size_t operand = 0; operand < instr->num_operands; operand++) {
             if (instr->operands[operand] != value)
                 continue;
-            bool extension = plan->classes[index] == LV_WIDE && (instr->op == ANVIL_OP_ZEXT || instr->op == ANVIL_OP_SEXT);
-            if (!extension || read_elsewhere(plan, instr->result, core, compare))
+            if (!lane_extension(plan, index) || read_elsewhere(plan, instr->result, core, compare))
                 return false;
         }
     }
@@ -789,10 +863,24 @@ static bool match_reductions(lv_plan *plan)
             (!accumulates && !anvil_types_equal(accumulator->type, plan->element)) || read_elsewhere(plan, update->result, NULL, NULL))
             return false;
         if (accumulates) {
-            /* Sums of widened lanes: every lane adds into some wider one. */
+            /* Sums of widened lanes or of their products: every lane adds
+             * into some wider one. */
             reduction->lane_side = update->operands[0] == accumulator ? 1 : 0;
-            reduction->accumulate = update->operands[reduction->lane_side]->data.instr->op == ANVIL_OP_ZEXT ? ANVIL_OP_ACCUM_ZEXT
-                                                                                                         : ANVIL_OP_ACCUM_SEXT;
+            const anvil_instr_t *lane = update->operands[reduction->lane_side]->data.instr;
+            const anvil_instr_t *product = added_product(plan, lane->result);
+            if (product) {
+                if (read_elsewhere(plan, product->result, lane == product ? update : lane, NULL) ||
+                    (lane != product && read_elsewhere(plan, lane->result, update, NULL)))
+                    return false;
+                bool first_zero = product->operands[0]->data.instr->op == ANVIL_OP_ZEXT;
+                bool second_zero = product->operands[1]->data.instr->op == ANVIL_OP_ZEXT;
+                reduction->accumulate = first_zero && second_zero   ? ANVIL_OP_DOT_ZEXT
+                                        : first_zero || second_zero ? ANVIL_OP_DOT_ZEXT_SEXT
+                                                                    : ANVIL_OP_DOT_SEXT;
+                reduction->swapped = second_zero && !first_zero;
+            } else {
+                reduction->accumulate = lane->op == ANVIL_OP_ZEXT ? ANVIL_OP_ACCUM_ZEXT : ANVIL_OP_ACCUM_SEXT;
+            }
             reduction->reduce = ANVIL_OP_REDUCE_ADD;
             reduction->combine = ANVIL_OP_ADD;
             if (!read_only_by(plan, accumulator, update, NULL))
@@ -853,10 +941,41 @@ static bool match_reductions(lv_plan *plan)
     return true;
 }
 
+/* Whether the body reads `value` only through zero or sign extensions
+ * that feed only dot products (LV_DOT): those give the lanes their
+ * signedness, so lanes loaded with the other signedness than the element
+ * (C's dot product of unsigned by signed bytes) are loaded as elements. */
+static bool extended_for_dots(const lv_plan *plan, const anvil_value_t *value)
+{
+    for (size_t index = 0; index < plan->count; index++) {
+        const anvil_instr_t *instr = plan->instrs[index];
+        bool extension = instr->op == ANVIL_OP_ZEXT || instr->op == ANVIL_OP_SEXT;
+        for (size_t operand = 0; operand < instr->num_operands; operand++) {
+            if (instr->operands[operand] != value)
+                continue;
+            if (!extension)
+                return false;
+            for (size_t user = 0; user < plan->count; user++) {
+                const anvil_instr_t *reader = plan->instrs[user];
+                for (size_t read = 0; read < reader->num_operands; read++) {
+                    if (reader->operands[read] == instr->result && plan->classes[user] != LV_DOT)
+                        return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 static bool classify_body(lv_plan *plan)
 {
     for (size_t block = 0; block < plan->chain_count; block++) {
         if (!classify_block(plan, block))
+            return false;
+    }
+    for (size_t index = 0; index < plan->count; index++) {
+        const anvil_instr_t *instr = plan->instrs[index];
+        if (instr->op == ANVIL_OP_LOAD && !anvil_types_equal(instr->result->type, plan->element) && !extended_for_dots(plan, instr->result))
             return false;
     }
 
@@ -868,7 +987,9 @@ static bool classify_body(lv_plan *plan)
             bool allowed = class == LV_SKIP || class == LV_VECTOR ||
                            (class == LV_MASK && instr->op == ANVIL_OP_SELECT && operand == 0) ||
                            (class == LV_WIDE && (plan->classes[index] == LV_WIDE || plan->classes[index] == LV_ACCUM ||
-                                                 plan->classes[index] == LV_BOUND || instr->op == ANVIL_OP_TRUNC || plan->narrowed[index])) ||
+                                                 plan->classes[index] == LV_DOT || plan->classes[index] == LV_BOUND ||
+                                                 instr->op == ANVIL_OP_TRUNC || plan->narrowed[index])) ||
+                           (class == LV_DOT && (plan->classes[index] == LV_ACCUM || plan->classes[index] == LV_DOT)) ||
                            /* A clamp's parts feed only its later parts. */
                            (class == LV_BOUND && (plan->classes[index] == LV_BOUND || plan->saturating[index])) ||
                            (class == LV_INDEX && (instr->op == ANVIL_OP_GEP || instr == plan->increment ||
@@ -1008,7 +1129,7 @@ static bool match_loop(lv_plan *plan, const anvil_opt_cfg_t *cfg, const anvil_lo
             plan->increment = next->data.instr;
         } else if (plan->num_reductions < LV_REDUCTION_LIMIT) {
             plan->reductions[plan->num_reductions++] =
-                (lv_reduction){.phi = candidate, .update = next->data.instr, .init = start, .accumulate = ANVIL_OP_NOP};
+                (lv_reduction){.phi = candidate, .update = next->data.instr, .init = start, .accumulate = ANVIL_OP_NOP, .halved = ANVIL_OP_NOP};
         } else {
             return false;
         }
@@ -1151,10 +1272,77 @@ static unsigned invariant_shift_cost(lv_plan *plan, size_t index, anvil_type_t *
     return lanes;
 }
 
+/* The vector type of one part (mixed widths; a product's widened factors) of a value of lane type
+ * `type` (NULL on allocation failure). */
+static anvil_type_t *part_vector(const lv_plan *plan, anvil_type_t *type)
+{
+    return anvil_type_vector(plan->ctx, type, plan->lanes * plan->element->size / type->size);
+}
+
+/* The lanes of twice the plan's lane width, half as many (a product's
+ * factors widened once). */
+static anvil_type_t *doubled_lanes(const lv_plan *plan)
+{
+    return part_vector(plan, anvil_type_int_of_width(plan->ctx, (unsigned)plan->element->size * 8 * 2, true));
+}
+
+/* Whether the factors of dot product `product` are one lane extended alike
+ * (a square): the halved form widens it once. */
+static bool square_of_lane(const anvil_instr_t *product)
+{
+    const anvil_instr_t *x = product->operands[0]->data.instr, *y = product->operands[1]->data.instr;
+    return x->op == y->op && x->operands[0] == y->operands[0];
+}
+
+/* The cost of widening a vector by `cast` into the two halves of type
+ * `vector` (WIDEN_LOW and WIDEN_HIGH), 0 when the target lacks either. */
+static unsigned widen_cost(const lv_plan *plan, anvil_op_t cast, anvil_type_t *vector)
+{
+    unsigned low = anvil_vector_shape_cost(plan->ctx, cast, vector, ANVIL_VECTOR_SHAPE_WIDEN_LOW);
+    unsigned high = anvil_vector_shape_cost(plan->ctx, cast, vector, ANVIL_VECTOR_SHAPE_WIDEN_HIGH);
+    return low && high ? low + high : 0;
+}
+
+/* The cost of a product accumulation at four times the lanes' width as two
+ * at twice it, with `halved` set (0: the target lacks a step): each factor
+ * widened by its extension into two halves, whose values fit the halves'
+ * signed lanes, so DOT_SEXT sums them exactly (DOT_ZEXT too where both are
+ * zero-extended), the cheaper of the two. */
+static unsigned halved_dot_cost(lv_plan *plan, lv_reduction *reduction, anvil_type_t *vector, bool *failed)
+{
+    reduction->halved = ANVIL_OP_NOP;
+    anvil_type_t *half = doubled_lanes(plan);
+    if (!half) {
+        *failed = true;
+        return 0;
+    }
+    const anvil_instr_t *product = added_product(plan, reduction->update->operands[reduction->lane_side]);
+    unsigned widen = 0;
+    for (size_t factor = 0; factor < 2; factor++) {
+        if (factor && square_of_lane(product))
+            break;
+        unsigned cost = widen_cost(plan, product->operands[factor]->data.instr->op, half);
+        if (!cost)
+            return 0;
+        widen += cost;
+    }
+    unsigned best = 0;
+    const anvil_op_t sums[] = {ANVIL_OP_DOT_SEXT, ANVIL_OP_DOT_ZEXT};
+    for (size_t at = 0; at < (reduction->accumulate == ANVIL_OP_DOT_ZEXT ? 2u : 1u); at++) {
+        unsigned step = anvil_vector_shape_cost(plan->ctx, sums[at], vector, ANVIL_VECTOR_SHAPE_WIDEN2);
+        if (step && (!best || 2 * step < best)) {
+            best = 2 * step;
+            reduction->halved = sums[at];
+        }
+    }
+    return best ? best + widen : 0;
+}
+
 /* The accumulator vector of an LV_ACCUM reduction: the narrowest integer
  * lanes at least as wide as the scalar accumulator (summing modulo a wider
  * width truncates to the same value) the target accumulates the lanes
- * into. */
+ * into; a product at four times the lanes' width directly or halved,
+ * whichever costs less. */
 static anvil_pass_result_t choose_accumulator(lv_plan *plan, lv_reduction *reduction)
 {
     anvil_type_t *scalar = reduction->phi->result->type;
@@ -1169,6 +1357,18 @@ static anvil_pass_result_t choose_accumulator(lv_plan *plan, lv_reduction *reduc
         if (!vector)
             return ANVIL_PASS_RUN_ERROR;
         unsigned cost = anvil_vector_shape_cost(plan->ctx, reduction->accumulate, vector, anvil_vector_widen_shape(ratio));
+        reduction->halved = ANVIL_OP_NOP;
+        if (anvil_op_is_dot(reduction->accumulate) && ratio == 4) {
+            bool failed = false;
+            lv_reduction halved = *reduction;
+            unsigned split = halved_dot_cost(plan, &halved, vector, &failed);
+            if (failed)
+                return ANVIL_PASS_RUN_ERROR;
+            if (split && (!cost || split < cost)) {
+                cost = split;
+                reduction->halved = halved.halved;
+            }
+        }
         if (cost) {
             reduction->vector = vector;
             reduction->cost = cost;
@@ -1208,9 +1408,7 @@ static bool needs_overlap_check(const lv_plan *plan, size_t a, size_t b)
 /* An extension of lane data or the truncation back to the lanes. */
 static bool lane_identity(const lv_plan *plan, size_t index)
 {
-    anvil_op_t op = plan->instrs[index]->op;
-    return (plan->classes[index] == LV_WIDE && (op == ANVIL_OP_ZEXT || op == ANVIL_OP_SEXT)) ||
-           (plan->classes[index] == LV_VECTOR && op == ANVIL_OP_TRUNC);
+    return lane_extension(plan, index) || (plan->classes[index] == LV_VECTOR && plan->instrs[index]->op == ANVIL_OP_TRUNC);
 }
 
 /* RUN_CHANGED when the target can run every operation on vectors of
@@ -1718,13 +1916,6 @@ static bool map_put(lv_map *map, const anvil_value_t *scalar, anvil_value_t *vec
     return true;
 }
 
-/* Mixed widths: the vector type of one part of a value of lane type
- * `type` (NULL on allocation failure). */
-static anvil_type_t *part_vector(const lv_plan *plan, anvil_type_t *type)
-{
-    return anvil_type_vector(plan->ctx, type, plan->lanes * plan->element->size / type->size);
-}
-
 /* The vector form of a lane operand; invariants are splat once in the
  * preheader. */
 static anvil_value_t *lane_value(lv_plan *plan, lv_map *map, lv_list *preheader, const anvil_value_t *scalar)
@@ -1765,8 +1956,53 @@ static anvil_value_t *narrow_value(lv_plan *plan, lv_map *map, lv_list *preheade
     return lanes;
 }
 
-/* The vector body: chain[j]'s work in bodies[j], and for each early exit
- * hits[j], true when any lane leaves (the scalar loop then finds which). */
+/* The halves of `value` widened by `cast` into lanes of `vector`, in
+ * halves[0] (low) and halves[1] (high); false on allocation failure. */
+static bool build_widen(lv_plan *plan, lv_list *body, anvil_op_t cast, anvil_type_t *vector, anvil_value_t **value, anvil_value_t **halves)
+{
+    for (size_t high = 0; high < 2; high++) {
+        anvil_instr_t *made = make(plan, body, high ? ANVIL_OP_WIDEN_HIGH : ANVIL_OP_WIDEN_LOW, vector, value, 1);
+        if (!made)
+            return false;
+        made->lane_cast = cast;
+        halves[high] = made->result;
+    }
+    return true;
+}
+
+/* acc + the products of the lanes of operands[1] and operands[2] (DOT
+ * order) from operands[0]: one DOT, or with `halved` each factor widened
+ * into two halves by its extension and a DOT of each pair of halves. */
+static anvil_instr_t *build_dot(lv_plan *plan, lv_list *body, const lv_reduction *reduction, anvil_value_t **operands)
+{
+    if (reduction->halved == ANVIL_OP_NOP)
+        return make(plan, body, reduction->accumulate, reduction->vector, operands, 3);
+    anvil_type_t *half = doubled_lanes(plan);
+    if (!half)
+        return NULL;
+    const anvil_instr_t *product = added_product(plan, reduction->update->operands[reduction->lane_side]);
+    anvil_value_t *halves[2][2] = {{NULL, NULL}, {NULL, NULL}};
+    for (size_t factor = 0; factor < 2; factor++) {
+        if (factor && square_of_lane(product)) {
+            halves[1][0] = halves[0][0];
+            halves[1][1] = halves[0][1];
+            break;
+        }
+        bool zero = reduction->accumulate == ANVIL_OP_DOT_ZEXT || (reduction->accumulate == ANVIL_OP_DOT_ZEXT_SEXT && factor == 0);
+        if (!build_widen(plan, body, zero ? ANVIL_OP_ZEXT : ANVIL_OP_SEXT, half, &operands[1 + factor], halves[factor]))
+            return NULL;
+    }
+    anvil_value_t *sum = operands[0];
+    anvil_instr_t *made = NULL;
+    for (size_t high = 0; high < 2; high++) {
+        anvil_value_t *step[] = {sum, halves[0][high], halves[1][high]};
+        if (!(made = make(plan, body, reduction->halved, reduction->vector, step, 3)))
+            return NULL;
+        sum = made->result;
+    }
+    return made;
+}
+
 /* The lane operands of comparison instrs[position]. */
 static bool mask_operands(lv_plan *plan, lv_map *map, lv_list *preheader, size_t position, anvil_value_t **operands)
 {
@@ -1777,6 +2013,8 @@ static bool mask_operands(lv_plan *plan, lv_map *map, lv_list *preheader, size_t
     return operands[0] && operands[1];
 }
 
+/* The vector body: chain[j]'s work in bodies[j], and for each early exit
+ * hits[j], true when any lane leaves (the scalar loop then finds which). */
 static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_t copies, anvil_value_t *const *indexes, anvil_value_t **hits,
                        anvil_value_t *const (*accumulators)[LV_REDUCTION_LIMIT], anvil_value_t *(*updated)[LV_REDUCTION_LIMIT])
 {
@@ -1812,6 +2050,7 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
         switch (plan->classes[position]) {
         case LV_SKIP:
         case LV_BOUND:
+        case LV_DOT:
         case LV_CONVERT:
             continue;
         case LV_INDEX:
@@ -1923,8 +2162,15 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
         case LV_ACCUM: {
             const lv_reduction *reduction = reduction_of(plan, instr);
             operands[0] = map_get(map, instr->operands[1 - reduction->lane_side]);
-            operands[1] = map_get(map, instr->operands[reduction->lane_side]);
-            made = operands[0] && operands[1] ? make(plan, body, reduction->accumulate, reduction->vector, operands, 2) : NULL;
+            if (!anvil_op_is_dot(reduction->accumulate)) {
+                operands[1] = map_get(map, instr->operands[reduction->lane_side]);
+                made = operands[0] && operands[1] ? make(plan, body, reduction->accumulate, reduction->vector, operands, 2) : NULL;
+                break;
+            }
+            const anvil_instr_t *product = added_product(plan, instr->operands[reduction->lane_side]);
+            operands[1] = map_get(map, product->operands[reduction->swapped ? 1 : 0]);
+            operands[2] = map_get(map, product->operands[reduction->swapped ? 0 : 1]);
+            made = operands[0] && operands[1] && operands[2] ? build_dot(plan, body, reduction, operands) : NULL;
             break;
         }
         case LV_MASK: {
@@ -2170,12 +2416,9 @@ static unsigned steps_cost(const lv_plan *plan, anvil_type_t *from, const lv_ste
         case LV_STEP_LANES:
             cost = anvil_vector_shape_cost(plan->ctx, steps[step].cast, vector, ANVIL_VECTOR_SHAPE_LANES) * (unsigned)parts;
             break;
-        case LV_STEP_WIDEN: {
-            unsigned low = anvil_vector_shape_cost(plan->ctx, steps[step].cast, vector, ANVIL_VECTOR_SHAPE_WIDEN_LOW);
-            unsigned high = anvil_vector_shape_cost(plan->ctx, steps[step].cast, vector, ANVIL_VECTOR_SHAPE_WIDEN_HIGH);
-            cost = low && high ? (low + high) * (unsigned)from_parts : 0;
+        case LV_STEP_WIDEN:
+            cost = widen_cost(plan, steps[step].cast, vector) * (unsigned)from_parts;
             break;
-        }
         default:
             cost = anvil_vector_shape_cost(plan->ctx, steps[step].cast, vector, ANVIL_VECTOR_SHAPE_NARROW) * (unsigned)parts;
             break;
@@ -2355,25 +2598,20 @@ static bool build_conversion(lv_plan *plan, lv_list *body, size_t position, anvi
         size_t parts = from->size / plan->element->size;
         anvil_value_t *results[LV_PARTS] = {0};
         for (size_t part = 0; vector && part < parts; part++) {
-            anvil_instr_t *made[2] = {NULL, NULL};
-            if (s->kind == LV_STEP_LANES) {
-                made[0] = make(plan, body, s->cast, vector, &values[part], 1);
-            } else if (s->kind == LV_STEP_WIDEN) {
-                made[0] = make(plan, body, ANVIL_OP_WIDEN_LOW, vector, &values[part], 1);
-                made[1] = make(plan, body, ANVIL_OP_WIDEN_HIGH, vector, &values[part], 1);
-            } else if (part % 2 == 0) {
-                made[0] = make(plan, body, ANVIL_OP_NARROW, vector, &values[part], 2);
-            } else {
+            if (s->kind == LV_STEP_WIDEN) {
+                if (!build_widen(plan, body, s->cast, vector, &values[part], &results[2 * part]))
+                    return false;
                 continue;
             }
-            for (size_t half = 0; half < (s->kind == LV_STEP_WIDEN ? 2u : 1u); half++) {
-                if (!made[half])
-                    return false;
-                if (s->kind != LV_STEP_LANES)
-                    made[half]->lane_cast = s->cast;
-                size_t at = s->kind == LV_STEP_WIDEN ? 2 * part + half : s->kind == LV_STEP_NARROW ? part / 2 : part;
-                results[at] = made[half]->result;
-            }
+            if (s->kind == LV_STEP_NARROW && part % 2)
+                continue;
+            bool narrow = s->kind == LV_STEP_NARROW;
+            anvil_instr_t *made = make(plan, body, narrow ? ANVIL_OP_NARROW : s->cast, vector, &values[part], narrow ? 2 : 1);
+            if (!made)
+                return false;
+            if (narrow)
+                made->lane_cast = s->cast;
+            results[narrow ? part / 2 : part] = made->result;
         }
         if (!vector)
             return false;

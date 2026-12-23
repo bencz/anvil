@@ -5,6 +5,8 @@
 
 #define NEON ANVIL_FEATURE_ARM64_NEON
 #define CSSC ANVIL_FEATURE_ARM64_CSSC
+#define DOTPROD ANVIL_FEATURE_ARM64_DOTPROD
+#define I8MM ANVIL_FEATURE_ARM64_I8MM
 #define L ANVIL_VECTOR_SHAPE_LANES
 #define U ANVIL_VECTOR_SHAPE_UNIFORM
 #define INT ANVIL_VECTOR_LANES_INT
@@ -182,6 +184,25 @@ const anvil_vector_isa_t arm64_vector_isa[] = {
     {ANVIL_OP_ACCUM_SEXT, 32, INT, W4, NEON, 2, "sadalp", V128, PLAIN},
     {ANVIL_OP_ACCUM_SEXT, 64, INT, W4, NEON, 2, "sadalp", V128, PLAIN},
     {ANVIL_OP_ACCUM_SEXT, 64, INT, W8, NEON, 3, "sadalp", V128, PLAIN},
+
+    /* Products of narrow lanes summed into wider lanes (DOT_*; the lane
+     * width is the accumulator's): four byte products into each word by
+     * sdot/udot (DOTPROD) and usdot (I8MM), which the printer tells by
+     * their features; without them byte products as halfwords
+     * (smull/umull and the high-half form) accumulated pairwise
+     * (sadalp/uadalp), and products of lanes half as wide accumulated by
+     * the long multiply-add (smlal/umlal and the high-half form). */
+    {ANVIL_OP_DOT_SEXT, 32, INT, W4, DOTPROD, 1, "sdot", V128, PLAIN},
+    {ANVIL_OP_DOT_ZEXT, 32, INT, W4, DOTPROD, 1, "udot", V128, PLAIN},
+    {ANVIL_OP_DOT_ZEXT_SEXT, 32, INT, W4, I8MM, 1, "usdot", V128, PLAIN},
+    {ANVIL_OP_DOT_SEXT, 32, INT, W4, NEON, 4, "smull", V128, PLAIN},
+    {ANVIL_OP_DOT_ZEXT, 32, INT, W4, NEON, 4, "umull", V128, PLAIN},
+    {ANVIL_OP_DOT_SEXT, 64, INT, W4, NEON, 4, "smull", V128, PLAIN},
+    {ANVIL_OP_DOT_ZEXT, 64, INT, W4, NEON, 4, "umull", V128, PLAIN},
+    {ANVIL_OP_DOT_SEXT, 32, INT, W2, NEON, 2, "smlal", V128, PLAIN},
+    {ANVIL_OP_DOT_ZEXT, 32, INT, W2, NEON, 2, "umlal", V128, PLAIN},
+    {ANVIL_OP_DOT_SEXT, 64, INT, W2, NEON, 2, "smlal", V128, PLAIN},
+    {ANVIL_OP_DOT_ZEXT, 64, INT, W2, NEON, 2, "umlal", V128, PLAIN},
 
     {ANVIL_OP_FNEG, 32, FP, L, NEON, 1, "fneg", V128, PLAIN},
     {ANVIL_OP_FNEG, 64, FP, L, NEON, 1, "fneg", V128, PLAIN},

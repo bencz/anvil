@@ -283,6 +283,10 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     INT_FORM_ROWS(ANVIL_OP_ACCUM_ZEXT, 64, W4, SSE2, 8, "psrld", HALVES),
     INT_FORM_ROWS(ANVIL_OP_ACCUM_SEXT, 64, W4, SSE2, 7, "pmaddwd", MADD_WORDS),
     INT_FORM_ROWS(ANVIL_OP_ACCUM_SEXT, 64, W8, SSSE3, 9, "pmaddubsw", MADD_BYTES),
+    /* Products of signed words summed in pairs into dwords (DOT_SEXT),
+     * then added to the accumulator.  Bytes widen into words first (the
+     * loop vectorizer's halved product). */
+    INT_ROWS(ANVIL_OP_DOT_SEXT, 32, W2, SSE2, 2, "pmaddwd"),
 
     /* Sign operations against a mask the printer builds in the temp (with
      * integer instructions: AVX2 at 256 bits). */

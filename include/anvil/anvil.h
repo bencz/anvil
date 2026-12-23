@@ -304,6 +304,12 @@ typedef enum {
     ANVIL_OP_SMAX,
     ANVIL_OP_UMIN,
     ANVIL_OP_UMAX,
+    /* acc + the products of two narrower vectors' lanes, both zero- or both
+     * sign-extended, or the first zero- and the second sign-extended, each
+     * product summed into some lane of acc (anvil_build_dot_accumulate). */
+    ANVIL_OP_DOT_ZEXT,
+    ANVIL_OP_DOT_SEXT,
+    ANVIL_OP_DOT_ZEXT_SEXT,
 
     ANVIL_OP_COUNT
 } anvil_op_t;
@@ -1490,6 +1496,17 @@ anvil_value_t *anvil_build_fsqrt(anvil_ctx_t *ctx, anvil_value_t *value, const c
  * accumulator).  Only where the target's cost (ANVIL_VECTOR_SHAPE_WIDEN2/4/8)
  * accepts it. */
 anvil_value_t *anvil_build_accumulate(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *acc, anvil_value_t *lanes, const char *name);
+/* `acc` plus the products of the lanes of `a` and `b` (integer vectors of
+ * one type, acc's size with 2 or 4 times its lanes), each lane extended to
+ * acc's lane width first: both zero-extended (ANVIL_OP_DOT_ZEXT), both
+ * sign-extended (DOT_SEXT), or a's zero- and b's sign-extended
+ * (DOT_ZEXT_SEXT); the products and sums wrap at acc's lane width.  As with
+ * ACCUM_*, which products add into which lane of acc is the target's
+ * choice, so only the sum of the result's lanes is defined (a dot product
+ * of bytes into an int accumulator).  Only where the target's cost
+ * (ANVIL_VECTOR_SHAPE_WIDEN2/4) accepts it. */
+anvil_value_t *anvil_build_dot_accumulate(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *acc, anvil_value_t *a, anvil_value_t *b,
+                                          const char *name);
 /* lhs op rhs computed exactly and clamped to the integer type's range
  * (op: ANVIL_OP_ADD_SAT_U/S, SUB_SAT_U/S; unsigned 8-bit 250 + 10 is 255).
  * Integer scalars or vectors of one type, only where the target prices

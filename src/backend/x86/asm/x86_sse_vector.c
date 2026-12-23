@@ -578,6 +578,20 @@ static void sse_accumulate(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, 
     sse_op3(p, add, t1, a, dst);
 }
 
+/* dst = acc + the products of x's and y's signed words summed in pairs
+ * (DOT_SEXT): the products in the temporary, so dst may hold any operand. */
+static void sse_dot(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, size_t index)
+{
+    unsigned bytes = sse_bytes(p, info->def);
+    const char *dst = sse_reg(p, info->def), *acc = sse_reg(p, anvil_mir_get_instr_use(p->mir, index, 0));
+    const char *x = sse_reg(p, anvil_mir_get_instr_use(p->mir, index, 1)), *y = sse_reg(p, anvil_mir_get_instr_use(p->mir, index, 2));
+    const char *t = sse_temp(p, bytes);
+    if (p->failed)
+        return;
+    sse_op3(p, isa->mnemonic, y, x, t);
+    sse_op3(p, "paddd", t, acc, dst);
+}
+
 /* FNEG and FABS: the sign bits flipped (xor) or cleared (and) against a
  * mask built in the temp from all ones. */
 static void sse_sign(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t source)
@@ -740,6 +754,10 @@ void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, si
     }
     if (anvil_op_is_reduction(info->ir_op)) {
         sse_reduce(p, index, isa, info, lhs);
+        return;
+    }
+    if (anvil_op_is_dot(info->ir_op)) {
+        sse_dot(p, isa, info, index);
         return;
     }
     if (info->widening) {

@@ -210,6 +210,14 @@ const anvil_vector_isa_t ppc_vector_isa[] = {
     {ANVIL_OP_ACCUM_SEXT, 64, INT, W4, P8, 6, "vsum4shs", V128, GROUPS},
     {ANVIL_OP_ACCUM_ZEXT, 64, INT, W8, P8, 6, "vsum4ubs", V128, GROUPS},
     {ANVIL_OP_ACCUM_SEXT, 64, INT, W8, P8, 6, "vsum4sbs", V128, GROUPS},
+    /* Products of narrow lanes summed into word lanes with the
+     * accumulator, modulo 2^32: vmsumshm/vmsumuhm (halfwords), vmsumubm
+     * (unsigned bytes), vmsummbm (its first operand's signed bytes by the
+     * second's unsigned ones). */
+    {ANVIL_OP_DOT_SEXT, 32, INT, W2, VSX, 1, "vmsumshm", V128, PLAIN},
+    {ANVIL_OP_DOT_ZEXT, 32, INT, W2, VSX, 1, "vmsumuhm", V128, PLAIN},
+    {ANVIL_OP_DOT_ZEXT, 32, INT, W4, VSX, 1, "vmsumubm", V128, PLAIN},
+    {ANVIL_OP_DOT_ZEXT_SEXT, 32, INT, W4, VSX, 1, "vmsummbm", V128, PLAIN},
 
     {ANVIL_OP_FNEG, 32, FP, L, VSX, 1, "xvnegsp", V128, VSR},
     {ANVIL_OP_FNEG, 64, FP, L, VSX, 1, "xvnegdp", V128, VSR},

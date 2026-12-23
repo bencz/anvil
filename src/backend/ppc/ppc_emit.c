@@ -2804,18 +2804,16 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", m, ppc_vector_operand(ppc_row_vsx(isa), d->phys_reg), ppc_vector_operand(ppc_row_vsx(isa), a->phys_reg));
         return;
     }
-    if (!d || !a || !b) {
+    /* The third operand of a select, a dot product or a fused multiply-add. */
+    anvil_mir_vreg_t third = info->num_uses > 2 ? anvil_mir_get_instr_use(emit->mir, instr_index, 2) : ANVIL_MIR_NO_VREG;
+    const anvil_regalloc_assignment_t *c = third == ANVIL_MIR_NO_VREG ? NULL : ppc_assignment_checked(emit, third);
+    bool three = info->ir_op == ANVIL_OP_SELECT || info->ir_op == ANVIL_OP_FMA || anvil_op_is_dot(info->ir_op);
+    if (!d || !a || !b || (three && !c)) {
         emit->failed = true;
         return;
     }
     if (info->ir_op == ANVIL_OP_SELECT) {
         /* xxsel picks its second source where the mask is set. */
-        anvil_mir_vreg_t other = anvil_mir_get_instr_use(emit->mir, instr_index, 2);
-        const anvil_regalloc_assignment_t *c = other == ANVIL_MIR_NO_VREG ? NULL : ppc_assignment_checked(emit, other);
-        if (!c) {
-            emit->failed = true;
-            return;
-        }
         anvil_strbuf_appendf(&emit->code, "\txxsel %s, %s, %s, %s\n", ppc_vector_vsr(d->phys_reg), ppc_vector_vsr(c->phys_reg),
                              ppc_vector_vsr(b->phys_reg), ppc_vector_vsr(a->phys_reg));
         return;
@@ -2828,6 +2826,13 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         ppc_vector_convert(emit, isa, info, d->phys_reg, a->phys_reg, b->phys_reg);
         return;
     }
+    if (anvil_op_is_dot(info->ir_op)) {
+        /* vmsum* d, x, y, acc; vmsummbm takes the signed factor first. */
+        bool swap = info->ir_op == ANVIL_OP_DOT_ZEXT_SEXT;
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", m, ppc_vr_names[d->phys_reg], ppc_vr_names[swap ? c->phys_reg : b->phys_reg],
+                             ppc_vr_names[swap ? b->phys_reg : c->phys_reg], ppc_vr_names[a->phys_reg]);
+        return;
+    }
     if (info->widening) {
         ppc_emit_vector_accumulate(emit, isa, info, d->phys_reg, a->phys_reg, b->phys_reg);
         return;
@@ -2836,9 +2841,7 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         /* xvmadda accumulates into its target (c copied there first);
          * xvmaddm multiplies it, so a target holding a or b takes that form
          * (`xvmaddm t, x, c` is x * t + c). */
-        anvil_mir_vreg_t addend = anvil_mir_get_instr_use(emit->mir, instr_index, 2);
-        const anvil_regalloc_assignment_t *c = addend == ANVIL_MIR_NO_VREG ? NULL : ppc_assignment_checked(emit, addend);
-        if (!c || (isa->lane_bits != 32 && isa->lane_bits != 64)) {
+        if (isa->lane_bits != 32 && isa->lane_bits != 64) {
             emit->failed = true;
             return;
         }

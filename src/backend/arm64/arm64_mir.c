@@ -1915,6 +1915,49 @@ static void neon_convert(arm64_mir_emit_t *emit, const anvil_vector_isa_t *isa, 
     neon_three(emit, "uzp1", d, d, NEON_TEMP, wide);
 }
 
+/* d = acc + the products of the lanes of x and y summed into acc's lanes
+ * (DOT_*): one sdot/udot/usdot (the rows needing DOTPROD or I8MM); the
+ * long multiply-add and its high-half form for lanes half as wide; for
+ * lanes a quarter as wide, the long products of each half in the temporary
+ * accumulated pairwise (sadalp/uadalp).  The accumulating forms write their
+ * destination: acc goes there first, through the temporary when the
+ * destination holds x or y (byte products: their sum in the temporary,
+ * added to acc last). */
+static void neon_dot(arm64_mir_emit_t *emit, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, int d, int acc, int x, int y)
+{
+    unsigned acc_bits = (unsigned)info->imm, bits = acc_bits / info->widening;
+    const char *wide = neon_arrangement(acc_bits), *lanes = neon_arrangement(bits), *half = neon_half_arrangement(bits);
+    bool single = (isa->features & (ANVIL_FEATURE_ARM64_DOTPROD | ANVIL_FEATURE_ARM64_I8MM)) != 0;
+    if (info->widening == 4 && !single) {
+        bool sign = info->ir_op == ANVIL_OP_DOT_SEXT;
+        const char *product = neon_arrangement(bits * 2), *pairwise = sign ? "sadalp" : "uadalp";
+        anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s, v%d.%s\n", isa->mnemonic, NEON_TEMP, product, x, half, y, half);
+        if (d != x && d != y) {
+            if (d != acc)
+                anvil_strbuf_appendf(&emit->code, "\tmov v%d.16b, v%d.16b\n", d, acc);
+            anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s\n", pairwise, d, wide, NEON_TEMP, product);
+            anvil_strbuf_appendf(&emit->code, "\t%s2 v%d.%s, v%d.%s, v%d.%s\n", isa->mnemonic, NEON_TEMP, product, x, lanes, y, lanes);
+            anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s\n", pairwise, d, wide, NEON_TEMP, product);
+            return;
+        }
+        anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s\n", sign ? "saddlp" : "uaddlp", NEON_TEMP, wide, NEON_TEMP, product);
+        anvil_strbuf_appendf(&emit->code, "\t%s2 v%d.%s, v%d.%s, v%d.%s\n", isa->mnemonic, d, product, x, lanes, y, lanes);
+        anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s\n", pairwise, NEON_TEMP, wide, d, product);
+        neon_three(emit, "add", d, NEON_TEMP, acc, wide);
+        return;
+    }
+    int work = d == acc || (d != x && d != y) ? d : NEON_TEMP;
+    if (work != acc)
+        anvil_strbuf_appendf(&emit->code, "\tmov v%d.16b, v%d.16b\n", work, acc);
+    if (single)
+        anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s, v%d.%s\n", isa->mnemonic, work, wide, x, lanes, y, lanes);
+    else
+        anvil_strbuf_appendf(&emit->code, "\t%s v%d.%s, v%d.%s, v%d.%s\n\t%s2 v%d.%s, v%d.%s, v%d.%s\n", isa->mnemonic, work, wide, x, half, y,
+                             half, isa->mnemonic, work, wide, x, lanes, y, lanes);
+    if (work != d)
+        anvil_strbuf_appendf(&emit->code, "\tmov v%d.16b, v%d.16b\n", d, work);
+}
+
 /* A lane-wise operation, as the NEON table names it for this CPU. */
 static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
@@ -1960,18 +2003,20 @@ static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const an
 
     anvil_mir_vreg_t rhs = info->num_uses > 1 ? anvil_mir_get_instr_use(emit->mir, instr_index, 1) : ANVIL_MIR_NO_VREG;
     const anvil_regalloc_assignment_t *b = rhs == ANVIL_MIR_NO_VREG ? NULL : mir_assignment_checked(emit, rhs);
-    if (!b) {
+    /* The third operand of a select, a dot product or a fused multiply-add. */
+    anvil_mir_vreg_t third = info->num_uses > 2 ? anvil_mir_get_instr_use(emit->mir, instr_index, 2) : ANVIL_MIR_NO_VREG;
+    const anvil_regalloc_assignment_t *c = third == ANVIL_MIR_NO_VREG ? NULL : mir_assignment_checked(emit, third);
+    bool three = info->ir_op == ANVIL_OP_SELECT || info->ir_op == ANVIL_OP_FMA || anvil_op_is_dot(info->ir_op);
+    if (!b || (three && !c) || (anvil_op_is_dot(info->ir_op) && !info->widening)) {
         emit->failed = true;
         return;
     }
     if (info->ir_op == ANVIL_OP_SELECT) {
-        anvil_mir_vreg_t other = anvil_mir_get_instr_use(emit->mir, instr_index, 2);
-        const anvil_regalloc_assignment_t *c = other == ANVIL_MIR_NO_VREG ? NULL : mir_assignment_checked(emit, other);
-        if (!c) {
-            emit->failed = true;
-            return;
-        }
         neon_select(emit, d->phys_reg, a->phys_reg, b->phys_reg, c->phys_reg);
+        return;
+    }
+    if (anvil_op_is_dot(info->ir_op)) {
+        neon_dot(emit, isa, info, d->phys_reg, a->phys_reg, b->phys_reg, c->phys_reg);
         return;
     }
     if (info->widening) {
@@ -1989,12 +2034,6 @@ static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const an
     if (info->ir_op == ANVIL_OP_FMA) {
         /* fmla accumulates into its destination: c goes there first,
          * through the temp when the destination holds a or b. */
-        anvil_mir_vreg_t addend = anvil_mir_get_instr_use(emit->mir, instr_index, 2);
-        const anvil_regalloc_assignment_t *c = addend == ANVIL_MIR_NO_VREG ? NULL : mir_assignment_checked(emit, addend);
-        if (!c) {
-            emit->failed = true;
-            return;
-        }
         int work = d->phys_reg == c->phys_reg || (d->phys_reg != a->phys_reg && d->phys_reg != b->phys_reg) ? d->phys_reg : NEON_TEMP;
         if (work != c->phys_reg)
             anvil_strbuf_appendf(&emit->code, "\tmov v%d.16b, v%d.16b\n", work, c->phys_reg);

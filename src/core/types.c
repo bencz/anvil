@@ -1419,8 +1419,28 @@ anvil_vector_shape_t anvil_vector_widen_shape(unsigned ratio)
 
 bool anvil_sem_accumulate_types(anvil_op_t op, const anvil_type_t *acc, const anvil_type_t *lanes, const anvil_type_t *result)
 {
-    return (op == ANVIL_OP_ACCUM_ZEXT || op == ANVIL_OP_ACCUM_SEXT) && acc && result && anvil_types_equal(acc, result) &&
-           anvil_vector_widening(acc, lanes) != 0;
+    return anvil_op_is_accumulate(op) && acc && result && anvil_types_equal(acc, result) && anvil_vector_widening(acc, lanes) != 0;
+}
+
+bool anvil_op_is_accumulate(anvil_op_t op)
+{
+    return op == ANVIL_OP_ACCUM_ZEXT || op == ANVIL_OP_ACCUM_SEXT;
+}
+
+bool anvil_op_is_dot(anvil_op_t op)
+{
+    return op == ANVIL_OP_DOT_ZEXT || op == ANVIL_OP_DOT_SEXT || op == ANVIL_OP_DOT_ZEXT_SEXT;
+}
+
+bool anvil_op_accumulates_lanes(anvil_op_t op)
+{
+    return anvil_op_is_accumulate(op) || anvil_op_is_dot(op);
+}
+
+bool anvil_sem_dot_types(anvil_op_t op, const anvil_type_t *acc, const anvil_type_t *a, const anvil_type_t *b, const anvil_type_t *result)
+{
+    unsigned ratio = anvil_vector_widening(acc, a);
+    return anvil_op_is_dot(op) && acc && result && anvil_types_equal(acc, result) && a && b && anvil_types_equal(a, b) && (ratio == 2 || ratio == 4);
 }
 
 bool anvil_sem_fma_types(const anvil_type_t *a, const anvil_type_t *b, const anvil_type_t *c, const anvil_type_t *result)

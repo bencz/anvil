@@ -702,6 +702,23 @@ in the narrow lanes, as C's promoted comparisons do (signed becoming
 unsigned for zero extensions), so narrow min/max reductions keep their
 lanes where the target forms scalar `smin`.
 
+A sum of extended lanes into a wider accumulator (`int s += a8[i]`,
+LV_ACCUM) becomes `accum_zext`/`accum_sext` on the narrowest accumulator
+lanes at least as wide as the scalar sum that the target takes (wider lanes
+wrap to the same low bits; `choose_accumulator`), reduced after the loop.
+A sum of products of two extended lanes (`s += a8[i] * b8[i]`, `a[i] * a[i]`;
+the product is LV_DOT, as is a bitcast changing only its signedness, C's
+products summed into an `unsigned`) becomes `dot_zext`, `dot_sext` or
+`dot_zext_sext` (factors swapped for a sign- by zero-extended product). The
+factors may be loaded with different signedness (`unsigned char` by
+`signed char`) when their extensions feed only dot products
+(`extended_for_dots`): the extensions carry the signedness. Where the
+accumulator is four times as wide as the lanes, the factors may instead be
+widened (`widen_low`/`widen_high` of their extension) into halves twice as
+wide, multiplied by the twice-as-narrow form `dot_sext` (or `dot_zext` for
+two zero-extended factors), whichever the target prices cheaper
+(`halved_dot_cost`): x86 multiplies bytes so through `pmaddwd`.
+
 A loop with accumulators whose body is one small block runs two copies of the
 vector body per iteration (interleaving), each with its own accumulators,
 combined after the loop: the next copy's additions do not wait for the

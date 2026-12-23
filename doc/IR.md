@@ -951,6 +951,24 @@ of `%acc` is the target's choice: only the sum of all of the result's lanes
 is defined, which is what a reduction needs. Legal only where the backend
 prices it for `%acc`'s type and the shape `ANVIL_VECTOR_SHAPE_WIDEN2/4/8`.
 
+#### dot_zext / dot_sext / dot_zext_sext
+
+```
+%result = dot_sext <4 x i32> %acc, <16 x i8> %a, <16 x i8> %b
+```
+
+`%acc` plus the products of the lanes of `%a` and `%b`, each lane extended
+to `%acc`'s lane width first: both zero-extended (`dot_zext`), both
+sign-extended (`dot_sext`), or `%a`'s zero- and `%b`'s sign-extended
+(`dot_zext_sext`) (`anvil_build_dot_accumulate`). `%a` and `%b` are integer
+vectors of one type, `%acc`'s size with 2 or 4 times its lanes; the products
+and their sums wrap at `%acc`'s lane width. As for `accum_zext`, which
+products add into which lane of `%acc` is the target's choice: only the sum
+of all of the result's lanes is defined. Legal only where the backend prices
+it for `%acc`'s type and the shape `ANVIL_VECTOR_SHAPE_WIDEN2/4`; the
+verifier checks the types, and a form the target does not price fails at
+code generation (doc/REVIEW.md V10).
+
 #### smin / smax / umin / umax
 
 ```

@@ -1366,6 +1366,13 @@ static bool verify_instr(const anvil_module_t *mod,
             return anvil_format_failure(error, error_len, "function %s accumulates lanes that do not widen into its vector",
                                         func_name(func));
 
+        case ANVIL_OP_DOT_ZEXT:
+        case ANVIL_OP_DOT_SEXT:
+        case ANVIL_OP_DOT_ZEXT_SEXT:
+            if (anvil_sem_dot_types(instr->op, instr->operands[0]->type, instr->operands[1]->type, instr->operands[2]->type, instr->result->type))
+                return true;
+            return anvil_format_failure(error, error_len, "function %s multiplies lanes that do not widen into its accumulator", func_name(func));
+
         case ANVIL_OP_SPLAT:
             if (instr->result->type->kind == ANVIL_TYPE_VECTOR &&
                 anvil_types_equal(instr->operands[0]->type, instr->result->type->data.vector.element))
