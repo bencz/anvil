@@ -582,9 +582,12 @@ loop in the counter register when its counter steps by one to zero, up or
 down, whatever other exits the loop has (counted loops with breaks;
 doc/BACKENDS.md, `anvil_mir_counter_loops`). A stream of such a
 loop starts at `&B[s]` where counting to zero rebased its base to `&B[n]` and
-the count starts at `s - n` or that difference reinterpreted (an unsigned
-index counts in a signed count; pointer-wide, so the address is the same),
-not at `&B[n] + (s - n)` (`rebase_origin`). Pointers advancing in
+the count starts at `s - n` (built as `-n` for `s = 0` by
+`anvil_opt_make_difference`, which closed forms and runtime unrolling also
+use for their negated counts, so no target materializes the zero) or that
+difference reinterpreted (an unsigned index counts in a signed count;
+pointer-wide, so the address is the same), not at `&B[n] + (s - n)`
+(`rebase_origin`). Pointers advancing in
 lockstep (two or more header PHIs stepped by the same count of elements of
 one size, each start a pointer to its element, read in the loop only as
 addresses or through a constant displacement the target folds) become
@@ -650,7 +653,14 @@ body:   straight-line lane-wise arithmetic over base[..., %i] accesses
 
 gets a vector copy (`vec.header`/`vec.body`, vectors of the element type)
 that runs while a whole vector of iterations remains; the original loop,
-entered with the vector index, runs the rest. The vector index's step and the
+entered with the vector index, runs the rest. The preheader computes the
+vector end and the conditions for the vector loop (below) and branches past
+it to the original loop when one fails or the trip is too short for one
+vector iteration, so a short trip pays neither the broadcasts and
+accumulator identities (`vec.setup`, the vector loop's own preheader) nor
+the streams' setup; `vec.join` resumes the original loop from the start or
+from the vector index, its accumulators from their start values or the
+reduced vectors. The vector index's step and the
 body copies' offsets (`i + k * lanes`) are no-wrap where the scalar step is,
 or where `i < n` (or `i u< n`) bounds the loop: the index stays below the
 vector end, which lies between the start and `n`, and an order compares by its
@@ -658,10 +668,10 @@ type's signedness. Loop strength reduction then widens the index and makes its
 accesses streams or a count to zero, with no extension per iteration. Accesses
 are GEPs whose last index is the loop index (or its extension) and whose other
 operands are invariant, so consecutive iterations are adjacent. Invariant
-operands become one `splat` in the preheader. Streams that are stored through
+operands become one `splat` in `vec.setup`. Streams that are stored through
 and whose distance is unknown are checked once in the preheader: when two
 first-iteration addresses are closer than one vector (and not equal), the
-vector loop runs zero iterations. The original header is marked `vectorized`
+vector loop is skipped. The original header is marked `vectorized`
 so later runs leave the remainder loop alone. Every operation's legality and
 cost come from `vector_operation_cost`; the pass knows no target. The width is
 chosen per loop: each width up to the preferred one at which every operation
@@ -777,7 +787,7 @@ Only one read-only stream, no stores and no accumulators.
 
 `src/opt/known_bits.c`. For every integer value, it records which bits are
 known zero and which are known one. The facts come from AND, OR, XOR, NOT,
-ADD and SUB, truncations and extensions, shifts by constants, compares, PHIs
+ADD, SUB and NEG, truncations and extensions, shifts by constants, compares, PHIs
 and selects, bit counts (at most the bits that may be set, or the zeros
 before a known one bit: the bits above the count's bit length are zero),
 byte swaps (each byte's facts move with it), bitcasts between integers of one width, and loads from a

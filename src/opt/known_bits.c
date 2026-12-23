@@ -267,6 +267,8 @@ static anvil_known_bits_t evaluate_bits(const anvil_def_use_t *uses, const anvil
         case ANVIL_OP_ADD:
         case ANVIL_OP_SUB:
             return add_bits(left, right, width, instr->op == ANVIL_OP_SUB);
+        case ANVIL_OP_NEG:
+            return add_bits((anvil_known_bits_t){ .zero = mask }, left, width, true);
         case ANVIL_OP_TRUNC:
             return (anvil_known_bits_t){ .zero = left.zero & mask, .one = left.one & mask };
         case ANVIL_OP_BITCAST:

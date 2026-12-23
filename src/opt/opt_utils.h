@@ -277,6 +277,15 @@ static inline anvil_instr_t *anvil_opt_make_binary(anvil_ctx_t *ctx, anvil_op_t 
     return left && right ? anvil_opt_make_instr(ctx, op, type, left, right, name) : NULL;
 }
 
+/* left - right, as a negation of right where left is zero: the form every
+ * target takes without materializing the zero. */
+static inline anvil_instr_t *anvil_opt_make_difference(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *left, anvil_value_t *right, const char *name)
+{
+    if (left && right && anvil_opt_is_int_constant(left, 0))
+        return anvil_opt_make_instr(ctx, ANVIL_OP_NEG, type, right, NULL, name);
+    return anvil_opt_make_binary(ctx, ANVIL_OP_SUB, type, left, right, name);
+}
+
 /* Operations whose operands may swap (the comparisons included). */
 static inline bool anvil_opt_commutative(anvil_op_t op)
 {

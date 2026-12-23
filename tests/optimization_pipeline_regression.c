@@ -1476,7 +1476,8 @@ static void test_promotion_shapes(anvil_arch_t arch)
  * first one's store), and v wider, narrower or of another signedness than
  * the counter (T extended, truncated or reinterpreted).  A step of 2, a
  * call, cells that may partly overlap, or the counter read in the body keep
- * the loop.  Allocation failure leaves valid IR. */
+ * the loop.  Counting up, T is a negation (no 0 - c).  Allocation failure
+ * leaves valid IR. */
 static bool run_closed_form_case(anvil_arch_t arch, int variant, size_t allowance, bool *completed)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -1546,6 +1547,7 @@ static bool run_closed_form_case(anvil_arch_t arch, int variant, size_t allowanc
             valid &= variant != 10 || count_opcode(func, ANVIL_OP_ZEXT) == 1;
             valid &= variant != 11 || count_opcode(func, ANVIL_OP_TRUNC) == 1;
             valid &= variant != 12 || count_opcode(func, ANVIL_OP_BITCAST) == 2;
+            valid &= variant != 1 || count_opcode(func, ANVIL_OP_NEG) == 1;
             /* The second update of one cell reads the first one's store. */
             const anvil_instr_t *first_store = NULL;
             bool ordered = true;

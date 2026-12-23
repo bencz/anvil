@@ -150,9 +150,9 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
         return false;
 
     /* The unrolled loop's own counter. */
-    anvil_value_t *trips = before_loop(plan, anvil_opt_make_binary(ctx, ANVIL_OP_SUB, counting, zero, plan->starts[plan->counter], "unroll.trips"));
+    anvil_value_t *trips = before_loop(plan, anvil_opt_make_difference(ctx, counting, zero, plan->starts[plan->counter], "unroll.trips"));
     anvil_value_t *rounds = trips ? before_loop(plan, anvil_opt_make_binary(ctx, ANVIL_OP_SHR, counting, trips, amount, "unroll.rounds")) : NULL;
-    anvil_value_t *first = rounds ? before_loop(plan, anvil_opt_make_binary(ctx, ANVIL_OP_SUB, counting, zero, rounds, "unroll.count")) : NULL;
+    anvil_value_t *first = rounds ? before_loop(plan, anvil_opt_make_difference(ctx, counting, zero, rounds, "unroll.count")) : NULL;
     if (!first)
         return false;
     /* Where each stepped value stands after the unrolled iterations. */

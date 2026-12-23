@@ -247,7 +247,7 @@ static bool rewrite(anvil_ctx_t *ctx, closed_loop_t *plan)
     }
     else if (!plan->down)
     {
-        anvil_instr_t *negate = anvil_opt_make_instr(ctx, ANVIL_OP_SUB, count_type, zero, trips, "closed");
+        anvil_instr_t *negate = anvil_opt_make_difference(ctx, count_type, zero, trips, "closed");
         if (!negate)
             return false;
         made[made_count++] = negate;

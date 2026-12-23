@@ -613,7 +613,7 @@ static anvil_pass_result_t count_to_zero(anvil_func_t *func, const anvil_opt_cfg
     anvil_type_t *type = iv->type;
     anvil_type_t *counting = type->is_signed ? type : pointer_bits == 64 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
     anvil_value_t *zero = anvil_opt_make_const_int(ctx, counting, 0);
-    anvil_instr_t *distance = zero ? anvil_opt_make_binary(ctx, ANVIL_OP_SUB, type, start, bound, "count.start") : NULL;
+    anvil_instr_t *distance = zero ? anvil_opt_make_difference(ctx, type, start, bound, "count.start") : NULL;
     if (!distance)
         return ANVIL_PASS_RUN_ERROR;
     anvil_opt_insert_before(preheader->last, distance);
@@ -1298,25 +1298,32 @@ static anvil_pass_result_t share_index_bases(anvil_func_t *func, const anvil_opt
     return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }
 
-/* &base[start] where count_to_zero left base = &B[n] and start = s - n,
- * or that difference reinterpreted at its width (an unsigned index counts
- * in a signed count), is &B[s]: the indices are pointer-wide, so modular
- * address arithmetic makes them one address, and the stream starts
- * without computing &B[n]. */
-static void rebase_origin(anvil_value_t **base, anvil_value_t **start, const anvil_type_t *element, size_t pointer_bits)
+/* &base[start] where count_to_zero left base = &B[n] and start = s - n
+ * (-n for s = 0, anvil_opt_make_difference), or that difference
+ * reinterpreted at its width (an unsigned index counts in a signed count),
+ * is &B[s]: the indices are pointer-wide, so modular address arithmetic
+ * makes them one address, and the stream starts without computing &B[n].
+ * False only when an allocation fails. */
+static bool rebase_origin(anvil_ctx_t *ctx, anvil_value_t **base, anvil_value_t **start, const anvil_type_t *element, size_t pointer_bits)
 {
     const anvil_instr_t *rebased = (*base)->kind == ANVIL_VAL_INSTR ? (*base)->data.instr : NULL;
     const anvil_instr_t *distance = (*start)->kind == ANVIL_VAL_INSTR ? (*start)->data.instr : NULL;
     if (distance && distance->op == ANVIL_OP_BITCAST && distance->num_operands == 1 && anvil_type_is_integer(distance->operands[0]->type) &&
         distance->operands[0]->kind == ANVIL_VAL_INSTR && anvil_type_bit_width(distance->operands[0]->type) == pointer_bits)
         distance = distance->operands[0]->data.instr;
+    bool negated = distance && distance->op == ANVIL_OP_NEG && distance->num_operands == 1;
+    bool difference = distance && distance->op == ANVIL_OP_SUB && distance->num_operands == 2;
     if (!rebased || rebased->op != ANVIL_OP_GEP || rebased->num_operands != 2 || !rebased->aux_type || !anvil_types_equal(rebased->aux_type, element) ||
-        !distance || distance->op != ANVIL_OP_SUB || distance->num_operands != 2 || distance->operands[1] != rebased->operands[1] ||
+        !(negated || difference) || distance->operands[negated ? 0 : 1] != rebased->operands[1] ||
         !anvil_type_is_integer(distance->result->type) || anvil_type_bit_width(distance->result->type) != pointer_bits ||
         anvil_type_bit_width(rebased->operands[1]->type) != pointer_bits)
-        return;
+        return true;
+    anvil_value_t *from = negated ? anvil_opt_make_const_int(ctx, distance->result->type, 0) : distance->operands[0];
+    if (!from)
+        return false;
     *base = rebased->operands[0];
-    *start = distance->operands[0];
+    *start = from;
+    return true;
 }
 
 static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, bool late)
@@ -1504,8 +1511,8 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                      * the start extended as the index is). */
                     anvil_value_t *first_index = (anvil_value_t *)start;
                     anvil_value_t *origin_base = base;
-                    if (level == 1 && scale == 1 && index == iv)
-                        rebase_origin(&origin_base, &first_index, element, pointer_bits);
+                    if (level == 1 && scale == 1 && index == iv && !rebase_origin(ctx, &origin_base, &first_index, element, pointer_bits))
+                        return ANVIL_PASS_RUN_ERROR;
                     if (scale > 1 && start->kind == ANVIL_VAL_CONST_INT) {
                         first_index = anvil_opt_make_const_int(ctx, index->type, (int64_t)((uint64_t)start->data.i * (uint64_t)scale));
                         if (!first_index)
@@ -1527,7 +1534,7 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                     }
                     anvil_type_t *pointer_type = anvil_type_ptr(ctx, element);
                     anvil_instr_t *origin = pointer_type ? anvil_instr_create(ctx, ANVIL_OP_GEP, pointer_type, "stream.origin") : NULL;
-                    anvil_instr_t *pointer = origin ? anvil_instr_create(ctx, ANVIL_OP_PHI, pointer_type, "stream") : NULL;
+                    anvil_instr_t *pointer = origin ? anvil_opt_make_phi(ctx, pointer_type, 2, "stream") : NULL;
                     anvil_instr_t *advance = pointer ? anvil_instr_create(ctx, ANVIL_OP_GEP, pointer_type, "stream.next") : NULL;
                     anvil_value_t *one = advance ? anvil_opt_make_const_int(ctx, index->type, amount->data.i * scale) : NULL;
                     if (!one || !anvil_instr_add_operand(origin, origin_base) || (level == 2 && !anvil_instr_add_operand(origin, gep->operands[1])) ||
@@ -1539,10 +1546,8 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                     anvil_opt_insert_before(preheader->last, origin);
                     anvil_opt_insert_before(header->first, pointer);
                     anvil_opt_insert_before(latch->last, advance);
-                    /* Incoming edges once the PHI sits in its block. */
-                    if (!anvil_phi_add_incoming(pointer->result, origin->result, preheader) ||
-                        !anvil_phi_add_incoming(pointer->result, advance->result, latch))
-                        return ANVIL_PASS_RUN_ERROR;
+                    anvil_opt_phi_append(pointer, origin->result, preheader);
+                    anvil_opt_phi_append(pointer, advance->result, latch);
                     streams[num_streams++] = (ls_stream_t){.base = base, .form = form, .element = element, .index = index, .step = amount->data.i * scale,
                                                            .phi = pointer, .advance = advance};
                 }

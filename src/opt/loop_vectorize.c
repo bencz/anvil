@@ -12,7 +12,8 @@
  * the original loop, entered with the vector loop's final index, finishes
  * the rest.  Bases whose distance is unknown are checked at run time: when
  * two accessed bases (one of them stored through) are closer than one
- * vector the vector loop runs zero iterations.
+ * vector the vector loop is skipped, as it is for a trip too short for one
+ * vector iteration.
  *
  * An open search (match_open_loop) has no trip test: its header reads one
  * stream and leaves on a lane condition.  Its vector loop has no end; it
@@ -1787,9 +1788,10 @@ static anvil_value_t *ranges_apart(lv_plan *plan, lv_list *list, size_t a, size_
 }
 
 /* The end of the vector iterations, computed in the preheader:
- * n - ((n - start) mod lanes), or start when the trip is empty or two bases
- * stored through overlap within one vector. */
-static anvil_value_t *vector_end(lv_plan *plan, lv_list *list)
+ * n - ((n - start) mod lanes), and in *safe_out (NULL: always) when they
+ * may run: a nonempty trip, no two bases stored through overlapping within
+ * one vector, the early exits' vectors aligned. */
+static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **safe_out)
 {
     anvil_ctx_t *ctx = plan->ctx;
     anvil_type_t *index_type = plan->phi->result->type;
@@ -1872,11 +1874,8 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list)
         if (!aligned || !(safe = all_of(plan, list, safe, aligned->result)))
             return NULL;
     }
-    if (!safe)
-        return end->result;
-    anvil_value_t *select_ops[] = {safe, end->result, plan->start};
-    anvil_instr_t *select = make(plan, list, ANVIL_OP_SELECT, index_type, select_ops, 3);
-    return select ? select->result : NULL;
+    *safe_out = safe;
+    return end->result;
 }
 
 typedef struct lv_map_s {
@@ -2691,13 +2690,19 @@ static bool build_mixed_body(lv_plan *plan, lv_list *body, lv_list *preheader, a
 }
 
 /* Builds, in front of the scalar loop:
- *     vec.header: i = phi [start, preheader], [i + lanes, last vec.body]
+ *     preheader:  end and safe (vector_end); br safe & start != end, vec.setup,
+ *                 vec.join
+ *     vec.setup:  the broadcasts and accumulators' identities; br vec.header
+ *     vec.header: i = phi [start, vec.setup], [i + lanes, last vec.body]
  *                 br i != end, vec.body.0, vec.exit
  *     vec.body.j: chain[j]'s work on lanes i..i+lanes-1; at an early exit
  *                 br any lane leaves, vec.exit, vec.body.j+1
- *     vec.exit:   br header (the scalar loop, from i)
- * The scalar loop runs the remainder, and redoes the vector iteration in
- * which a lane left, taking the original exit. */
+ *     vec.exit:   the accumulators reduced; br vec.join
+ *     vec.join:   i = phi [start, preheader], [i, vec.exit] (accumulators
+ *                 likewise); br header (the scalar loop, from i)
+ * A trip too short for one vector iteration skips the vector setup.  The
+ * scalar loop runs the remainder, and redoes the vector iteration in which
+ * a lane left, taking the original exit. */
 static anvil_pass_result_t vectorize_loop(lv_plan *plan)
 {
     anvil_ctx_t *ctx = plan->ctx;
@@ -2712,8 +2717,10 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     anvil_value_t *updated[LV_INTERLEAVE][LV_REDUCTION_LIMIT] = {0}, *finished[LV_REDUCTION_LIMIT] = {0};
     size_t copies = plan->interleave;
     lv_list *tail = calloc(1, sizeof(*tail));
+    lv_list *entry = calloc(1, sizeof(*entry));
+    anvil_instr_t *joined[LV_REDUCTION_LIMIT] = {0};
     anvil_pass_result_t result = ANVIL_PASS_RUN_ERROR;
-    if (!setup || !bodies || !tail)
+    if (!setup || !bodies || !tail || !entry)
         goto done;
 
     /* Accumulators: a vector PHI from the identity (min/max: from the start
@@ -2733,15 +2740,23 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
         }
     }
 
-    anvil_value_t *end = vector_end(plan, setup);
+    anvil_value_t *safe = NULL;
+    anvil_value_t *end = vector_end(plan, entry, &safe);
     anvil_type_t *index_type = plan->phi->result->type;
-    anvil_instr_t *index = make_phi(plan, index_type);
+    anvil_instr_t *index = make_phi(plan, index_type), *resumed = anvil_opt_make_phi(ctx, index_type, 2, "vec.resumed");
+    anvil_block_t *vector_setup = anvil_block_prepare(plan->func, "vec.setup");
     anvil_block_t *vector_header = anvil_block_prepare(plan->func, "vec.header");
     anvil_block_t *vector_exit = anvil_block_prepare(plan->func, "vec.exit");
-    if (!end || !index || !vector_header || !vector_exit)
+    anvil_block_t *vector_join = anvil_block_prepare(plan->func, "vec.join");
+    if (!end || !index || !resumed || !vector_setup || !vector_header || !vector_exit || !vector_join)
         goto done;
+    for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
+        if (!(joined[reduction] = anvil_opt_make_phi(ctx, plan->reductions[reduction].phi->result->type, 2, "vec.joined")))
+            goto done;
+    }
     /* The index stays below the vector end, which lies between the start
-     * and n (vector_end), a multiple of lanes * copies from the start:
+     * and n where the preheader's guard enters the vector loop (vector_end's
+     * conditions), a multiple of lanes * copies from the start:
      * i + k * lanes and the step are exact where the scalar step is, or
      * where i < n bounds it (an order compares by its type's signedness,
      * anvil_sem_cmp_types).  Only a loop without early exits has copies
@@ -2817,27 +2832,43 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     anvil_instr_t *back = make(plan, last, ANVIL_OP_BR, NULL, NULL, 0);
     if (step)
         step->no_wrap = exact;
-    anvil_value_t *more_ops[] = {index->result, end};
+    anvil_value_t *more_ops[] = {index->result, end}, *any_ops[] = {plan->start, end};
     anvil_instr_t *more = make(plan, setup, ANVIL_OP_CMP_NE, ctx->type_i1, more_ops, 2);
     anvil_instr_t *test = more ? make(plan, setup, ANVIL_OP_BR_COND, NULL, &more->result, 1) : NULL;
     anvil_instr_t *resume = make(plan, setup, ANVIL_OP_BR, NULL, NULL, 0);
-    if (!step || !back || !test || !resume)
+    anvil_instr_t *enter = make(plan, setup, ANVIL_OP_BR, NULL, NULL, 0);
+    anvil_instr_t *any = make(plan, entry, ANVIL_OP_CMP_NE, ctx->type_i1, any_ops, 2);
+    anvil_value_t *runs = any ? all_of(plan, entry, safe, any->result) : NULL;
+    anvil_instr_t *guard = runs ? make(plan, entry, ANVIL_OP_BR_COND, NULL, &runs, 1) : NULL;
+    anvil_instr_t *proceed = make(plan, entry, ANVIL_OP_BR, NULL, NULL, 0);
+    if (!step || !back || !test || !resume || !enter || !guard || !proceed)
         goto done;
     back->true_block = vector_header;
     test->true_block = vector_bodies[0];
     test->false_block = vector_exit;
-    resume->true_block = plan->header;
+    resume->true_block = vector_join;
+    enter->true_block = vector_header;
+    guard->true_block = vector_setup;
+    guard->false_block = vector_join;
+    proceed->true_block = plan->header;
 
     /* Commit. */
-    for (size_t item = 0; item < setup->count; item++) {
-        anvil_instr_t *instr = setup->items[item];
-        if (instr != more && instr != test && instr != resume)
+    for (size_t item = 0; item < entry->count; item++) {
+        anvil_instr_t *instr = entry->items[item];
+        if (instr != guard && instr != proceed)
             anvil_opt_insert_before(plan->preheader->last, instr);
     }
-    plan->preheader->last->true_block = vector_header;
+    anvil_opt_erase_instr(plan->preheader->last);
+    anvil_block_append_prepared(plan->preheader, guard);
+    for (size_t item = 0; item < setup->count; item++) {
+        anvil_instr_t *instr = setup->items[item];
+        if (instr != more && instr != test && instr != resume && instr != enter)
+            anvil_block_append_prepared(vector_setup, instr);
+    }
+    anvil_block_append_prepared(vector_setup, enter);
 
     index->operands[0] = plan->start;
-    index->phi_blocks[0] = plan->preheader;
+    index->phi_blocks[0] = vector_setup;
     index->operands[1] = step->result;
     index->phi_blocks[1] = vector_bodies[blocks - 1];
     index->num_operands = index->num_phi_incoming = 2;
@@ -2846,7 +2877,7 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
         for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
             anvil_instr_t *phi = accumulators[copy][reduction];
             phi->operands[0] = identities[reduction];
-            phi->phi_blocks[0] = plan->preheader;
+            phi->phi_blocks[0] = vector_setup;
             phi->operands[1] = updated[copy][reduction];
             phi->phi_blocks[1] = vector_bodies[blocks - 1];
             phi->num_operands = phi->num_phi_incoming = 2;
@@ -2862,24 +2893,35 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     for (size_t item = 0; item < tail->count; item++)
         anvil_block_append_prepared(vector_exit, tail->items[item]);
     anvil_block_append_prepared(vector_exit, resume);
+    anvil_opt_phi_append(resumed, plan->start, plan->preheader);
+    anvil_opt_phi_append(resumed, index->result, vector_exit);
+    anvil_block_append_prepared(vector_join, resumed);
+    for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
+        anvil_opt_phi_append(joined[reduction], plan->reductions[reduction].init, plan->preheader);
+        anvil_opt_phi_append(joined[reduction], finished[reduction], vector_exit);
+        anvil_block_append_prepared(vector_join, joined[reduction]);
+    }
+    anvil_block_append_prepared(vector_join, proceed);
 
     for (size_t item = 0; item < 2; item++) {
         if (plan->phi->phi_blocks[item] == plan->preheader) {
-            plan->phi->phi_blocks[item] = vector_exit;
-            plan->phi->operands[item] = index->result;
+            plan->phi->phi_blocks[item] = vector_join;
+            plan->phi->operands[item] = resumed->result;
         }
     }
     for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
         anvil_instr_t *phi = plan->reductions[reduction].phi;
         for (size_t item = 0; item < 2; item++) {
             if (phi->phi_blocks[item] == plan->preheader) {
-                phi->phi_blocks[item] = vector_exit;
-                phi->operands[item] = finished[reduction];
+                phi->phi_blocks[item] = vector_join;
+                phi->operands[item] = joined[reduction]->result;
             }
         }
     }
 
     anvil_block_t *anchor = plan->preheader;
+    anvil_func_insert_block_after(plan->func, anchor, vector_setup);
+    anchor = vector_setup;
     anvil_func_insert_block_after(plan->func, anchor, vector_header);
     anchor = vector_header;
     for (size_t block = 0; block < blocks; block++) {
@@ -2887,6 +2929,7 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
         anchor = vector_bodies[block];
     }
     anvil_func_insert_block_after(plan->func, anchor, vector_exit);
+    anvil_func_insert_block_after(plan->func, vector_exit, vector_join);
     plan->header->vectorized = true;
     anvil_func_invalidate_cfg(plan->func);
     result = ANVIL_PASS_RUN_CHANGED;
@@ -2896,6 +2939,7 @@ done:
     free(setup);
     free(bodies);
     free(tail);
+    free(entry);
     return result;
 }
 

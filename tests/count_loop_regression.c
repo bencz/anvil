@@ -885,9 +885,22 @@ static void test_runtime_unroll_many(anvil_arch_t arch)
     anvil_ctx_destroy(ctx);
 }
 
+/* Subtractions from a constant zero: a negation every target takes
+ * without materializing the zero (anvil_opt_make_difference). */
+static size_t count_zero_minus(const anvil_func_t *func)
+{
+    size_t count = 0;
+    for (const anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            count += instr->op == ANVIL_OP_SUB && instr->operands[0]->kind == ANVIL_VAL_CONST_INT && instr->operands[0]->data.i == 0;
+    }
+    return count;
+}
+
 /* Runtime unrolling of two loops with allocation failing after each count
  * of successes: the function stays valid; once nothing fails both loops are
- * unrolled in one run (the rest of the pipeline ran first). */
+ * unrolled in one run (the rest of the pipeline ran first), their trips
+ * negated without a 0 - x. */
 static void test_runtime_unroll_allocation(void)
 {
     bool ok = true, completed = false;
@@ -913,7 +926,7 @@ static void test_runtime_unroll_allocation(void)
             after++;
         /* Each unrolled loop adds its header and body. */
         if (ok && completed)
-            ok = result == ANVIL_PASS_RUN_CHANGED && after == blocks + 4;
+            ok = result == ANVIL_PASS_RUN_CHANGED && after == blocks + 4 && count_zero_minus(func) == 0;
         if (!ok)
             fprintf(stderr, "allowance %zu: result %d, %zu blocks to %zu, %s\n", allowance, (int)result, blocks, after, error);
         anvil_module_destroy(module);
@@ -1907,23 +1920,67 @@ static void test_counted_loop_with_skipping_edge(void)
     }
 }
 
-/* Whether `start` is `x - n`, or that difference reinterpreted, and `base`
- * is &p[n]: a stream origin &p[n] + (x - n) left unfolded. */
+/* Whether `start` is `x - n` or `-n`, or that reinterpreted, and `base` is
+ * &p[n]: a stream origin &p[n] + (x - n) left unfolded. */
 static bool origin_detour(const anvil_value_t *base, const anvil_value_t *start)
 {
     const anvil_instr_t *distance = start->kind == ANVIL_VAL_INSTR ? start->data.instr : NULL;
     if (distance && distance->op == ANVIL_OP_BITCAST && distance->operands[0]->kind == ANVIL_VAL_INSTR)
         distance = distance->operands[0]->data.instr;
-    return base->kind == ANVIL_VAL_INSTR && base->data.instr->op == ANVIL_OP_GEP && base->data.instr->num_operands == 2 && distance &&
-           distance->op == ANVIL_OP_SUB && distance->operands[1] == base->data.instr->operands[1];
+    if (base->kind != ANVIL_VAL_INSTR || base->data.instr->op != ANVIL_OP_GEP || base->data.instr->num_operands != 2 || !distance)
+        return false;
+    const anvil_value_t *end = base->data.instr->operands[1];
+    return (distance->op == ANVIL_OP_SUB && distance->operands[1] == end) || (distance->op == ANVIL_OP_NEG && distance->operands[0] == end);
 }
 
-/* for (i = 0; i < n; i++) out[i] = in[i] + 3, i of i32 or u32: the vector
- * loop's index counts to zero over bases rebased to &p[end] (the unsigned
- * one's count a reinterpreted difference); no stream starts at &p[end] +
- * (start - end), which is &p[start], on any SIMD target, and where the
- * vector loop's accesses become streams (ARM64) they start at the arrays
- * themselves. */
+/* for (i = 0; i < n; i++) out[i] = in[i] + 3, i of i32 or u32, optimized. */
+static anvil_func_t *build_shift(anvil_ctx_t *ctx, anvil_module_t *module, bool is_unsigned)
+{
+    anvil_type_t *i32 = anvil_type_i32(ctx), *index = is_unsigned ? anvil_type_u32(ctx) : i32;
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), anvil_type_ptr(ctx, i32), index};
+    anvil_func_t *func = anvil_func_create(module, "shift", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_value_t *out = anvil_func_get_param(func, 0), *in = anvil_func_get_param(func, 1);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *i = anvil_build_phi(ctx, index, "i"), *n = anvil_func_get_param(func, 2);
+    anvil_build_br_cond(ctx, is_unsigned ? anvil_build_cmp_ult(ctx, i, n, "more") : anvil_build_cmp_lt(ctx, i, n, "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *x = anvil_build_load(ctx, i32, anvil_build_gep(ctx, i32, in, &i, 1, "source"), "x");
+    anvil_build_store(ctx, anvil_build_add(ctx, x, anvil_const_i32(ctx, 3), "y"), anvil_build_gep(ctx, i32, out, &i, 1, "target"));
+    anvil_value_t *next = anvil_build_add(ctx, i, is_unsigned ? anvil_const_u32(ctx, 1) : anvil_const_i32(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(i, is_unsigned ? anvil_const_u32(ctx, 0) : anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(i, next, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+    return anvil_module_optimize(module) == ANVIL_OK ? func : NULL;
+}
+
+/* The stream origins that start at the function's arrays, and those left at
+ * &p[end] + (start - end). */
+static void count_origins(const anvil_func_t *func, size_t *rebased, size_t *detours)
+{
+    anvil_value_t *out = anvil_func_get_param((anvil_func_t *)func, 0), *in = anvil_func_get_param((anvil_func_t *)func, 1);
+    *rebased = *detours = 0;
+    for (const anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (instr->op != ANVIL_OP_GEP || !instr->result->name || strcmp(instr->result->name, "stream.origin") != 0)
+                continue;
+            *rebased += instr->operands[0] == out || instr->operands[0] == in;
+            *detours += origin_detour(instr->operands[0], instr->operands[1]);
+        }
+    }
+}
+
+/* build_shift's loop: the vector loop's index (on a target with counter
+ * branches, the loop's own) counts to zero over bases rebased to &p[end]
+ * (the unsigned one's count a reinterpreted difference), from -end (a
+ * negation, not 0 - end); no stream starts at &p[end] + (start - end),
+ * which is &p[start], and where the vector loop's accesses become streams
+ * (ARM64) they start at the arrays themselves.  Allocation failing in code
+ * generation's preparation leaves valid IR. */
 static void test_stream_origin_rebased(void)
 {
     static const struct {
@@ -1934,51 +1991,55 @@ static void test_stream_origin_rebased(void)
                  {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, false},
                  {ANVIL_ARCH_ARM64, 0, true},
                  {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, false},
-                 {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, false}};
+                 {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, false},
+                 {ANVIL_ARCH_PPC32, 0, false},
+                 {ANVIL_ARCH_ZARCH, 0, false}};
     for (size_t at = 0; at < sizeof(cases) / sizeof(cases[0]); at++) {
         for (int is_unsigned = 0; is_unsigned < 2; is_unsigned++) {
             anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[at].arch, NULL);
             if (cases[at].cpu)
                 anvil_ctx_set_cpu(ctx, cases[at].cpu);
             anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
-            anvil_type_t *i32 = anvil_type_i32(ctx), *index = is_unsigned ? anvil_type_u32(ctx) : i32;
             anvil_module_t *module = anvil_module_create(ctx, "origin");
-            anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), anvil_type_ptr(ctx, i32), index};
-            anvil_func_t *func = anvil_func_create(module, "shift", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
-            anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
-            anvil_value_t *out = anvil_func_get_param(func, 0), *in = anvil_func_get_param(func, 1);
-            anvil_set_insert_point(ctx, func->entry);
-            anvil_build_br(ctx, header);
-            anvil_set_insert_point(ctx, header);
-            anvil_value_t *i = anvil_build_phi(ctx, index, "i"), *n = anvil_func_get_param(func, 2);
-            anvil_build_br_cond(ctx, is_unsigned ? anvil_build_cmp_ult(ctx, i, n, "more") : anvil_build_cmp_lt(ctx, i, n, "more"), body, exit);
-            anvil_set_insert_point(ctx, body);
-            anvil_value_t *x = anvil_build_load(ctx, i32, anvil_build_gep(ctx, i32, in, &i, 1, "source"), "x");
-            anvil_build_store(ctx, anvil_build_add(ctx, x, anvil_const_i32(ctx, 3), "y"), anvil_build_gep(ctx, i32, out, &i, 1, "target"));
-            anvil_value_t *next = anvil_build_add(ctx, i, is_unsigned ? anvil_const_u32(ctx, 1) : anvil_const_i32(ctx, 1), "next");
-            anvil_build_br(ctx, header);
-            anvil_phi_add_incoming(i, is_unsigned ? anvil_const_u32(ctx, 0) : anvil_const_i32(ctx, 0), func->entry);
-            anvil_phi_add_incoming(i, next, body);
-            anvil_set_insert_point(ctx, exit);
-            anvil_build_ret_void(ctx);
-            bool ok = anvil_module_optimize(module) == ANVIL_OK && anvil_opt_prepare_codegen(module);
-            size_t rebased = 0, detours = 0;
-            for (anvil_block_t *block = func->blocks; block && ok; block = block->next) {
-                for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
-                    if (instr->op != ANVIL_OP_GEP || !instr->result->name || strcmp(instr->result->name, "stream.origin") != 0)
-                        continue;
-                    rebased += instr->operands[0] == out || instr->operands[0] == in;
-                    detours += origin_detour(instr->operands[0], instr->operands[1]);
-                }
-            }
+            anvil_func_t *func = build_shift(ctx, module, is_unsigned);
+            bool ok = func && anvil_opt_prepare_codegen(module);
+            size_t rebased = 0, detours = 0, zero_minus = ok ? count_zero_minus(func) : 0;
+            if (ok)
+                count_origins(func, &rebased, &detours);
             char message[160];
-            snprintf(message, sizeof(message), "arch %d, %s index: streams start at the arrays (%zu), none at &p[end] + (start - end) (%zu)",
-                     (int)cases[at].arch, is_unsigned ? "unsigned" : "signed", rebased, detours);
-            CHECK(ok && detours == 0 && (!cases[at].streams || rebased >= 2), message);
+            snprintf(message, sizeof(message), "arch %d, %s index: streams start at the arrays (%zu), none at &p[end] + (start - end) (%zu), no 0 - x (%zu)",
+                     (int)cases[at].arch, is_unsigned ? "unsigned" : "signed", rebased, detours, zero_minus);
+            CHECK(ok && detours == 0 && zero_minus == 0 && (!cases[at].streams || rebased >= 2), message);
             anvil_module_destroy(module);
             anvil_ctx_destroy(ctx);
         }
     }
+    bool ok = true, completed = false;
+    for (size_t allowance = 0; ok && !completed && allowance < 20000; allowance++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "origin");
+        anvil_func_t *func = build_shift(ctx, module, false);
+        ok = func != NULL;
+        anvil_test_fail_alloc_after(ctx, allowance);
+        completed = ok && anvil_opt_prepare_codegen(module);
+        anvil_test_disable_alloc_fail(ctx);
+        anvil_ctx_clear_error(ctx);
+        char error[256] = {0};
+        ok = ok && anvil_module_verify(module, error, sizeof(error));
+        size_t rebased = 0, detours = 0;
+        if (ok && completed) {
+            count_origins(func, &rebased, &detours);
+            ok = rebased >= 2 && detours == 0 && count_zero_minus(func) == 0;
+        }
+        if (!ok) {
+            fprintf(stderr, "allowance %zu: %zu rebased, %zu detours, %s\n", allowance, rebased, detours, error);
+            anvil_dump_module(stderr, module);
+        }
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    CHECK(ok && completed, "rebased stream origins under allocation failure leave valid IR, and rebase once nothing fails");
 }
 
 int main(void)

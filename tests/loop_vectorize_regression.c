@@ -1022,6 +1022,38 @@ static const product_case_t product_cases[] = {
     {ANVIL_ARCH_ZARCH, 0, 32, {NULL, NULL}},
 };
 
+/* A trip too short for one vector iteration skips the vector setup: the
+ * preheader ends in a branch to vec.setup, which holds the broadcasts (none
+ * stay in the preheader), or to vec.join, whose PHIs resume the scalar loop
+ * from the start or from the vector loop. */
+static bool setup_guarded(const anvil_block_t *preheader)
+{
+    const anvil_instr_t *guard = preheader->last;
+    if (!guard || guard->op != ANVIL_OP_BR_COND || !guard->true_block || !guard->false_block || !guard->true_block->name ||
+        !guard->false_block->name || strncmp(guard->true_block->name, "vec.setup", 9) != 0 || strncmp(guard->false_block->name, "vec.join", 8) != 0)
+        return false;
+    for (const anvil_instr_t *instr = preheader->first; instr; instr = instr->next)
+        if (instr->op == ANVIL_OP_SPLAT)
+            return false;
+    size_t splats = 0;
+    for (const anvil_instr_t *instr = guard->true_block->first; instr; instr = instr->next)
+        splats += instr->op == ANVIL_OP_SPLAT;
+    /* vec.join resumes from the preheader's values (the start, the
+     * accumulators' constant starting values) or vec.exit's. */
+    size_t joined = 0;
+    for (const anvil_instr_t *phi = guard->false_block->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next) {
+        if (phi->num_phi_incoming != 2)
+            return false;
+        for (size_t item = 0; item < 2; item++) {
+            const anvil_block_t *from = phi->phi_blocks[item];
+            if (from == preheader ? phi->operands[item]->kind != ANVIL_VAL_CONST_INT : !from->name || strncmp(from->name, "vec.exit", 8) != 0)
+                return false;
+        }
+        joined++;
+    }
+    return splats > 0 && joined == 2;
+}
+
 static bool run_product_case(const product_case_t *test, size_t allowance, bool *completed)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
@@ -1069,7 +1101,7 @@ static bool run_product_case(const product_case_t *test, size_t allowance, bool 
             for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
                 reductions += instr->op == ANVIL_OP_REDUCE_MUL;
         bool vector = test->reduction[0] != NULL;
-        valid &= (reductions > 0) == vector;
+        valid &= (reductions > 0) == vector && (!vector || setup_guarded(func->entry));
         char *assembly = NULL;
         size_t length = 0;
         valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
