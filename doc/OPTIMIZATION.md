@@ -728,6 +728,15 @@ wide, multiplied by the twice-as-narrow form `dot_sext` (or `dot_zext` for
 two zero-extended factors), whichever the target prices cheaper
 (`halved_dot_cost`): x86 multiplies bytes so through `pmaddwd`.
 
+An integer accumulator updated by `add`, `and`, `or`, `xor` or `mul` starts
+the vector loop from the operation's identity (0 for `add`, `or` and `xor`,
+all ones for `and`, 1 for `mul`) in every lane
+and is reduced after the loop by `reduce_add`, `reduce_and`, `reduce_or`,
+`reduce_xor` or `reduce_mul` (a wrapping product, as the scalar loop's), then
+combined with the start value. A product needs the target's lane multiply
+and its reduction (`vector_operation_cost`; the targets' forms are in
+doc/BACKENDS.md); elsewhere the loop stays scalar.
+
 A loop with accumulators whose body is one small block runs two copies of the
 vector body per iteration (interleaving), each with its own accumulators,
 combined after the loop: the next copy's additions do not wait for the

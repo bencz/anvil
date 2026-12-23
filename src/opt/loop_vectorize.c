@@ -887,6 +887,7 @@ static bool match_reductions(lv_plan *plan)
         case ANVIL_OP_AND: reduction->reduce = ANVIL_OP_REDUCE_AND; break;
         case ANVIL_OP_OR: reduction->reduce = ANVIL_OP_REDUCE_OR; break;
         case ANVIL_OP_XOR: reduction->reduce = ANVIL_OP_REDUCE_XOR; break;
+        case ANVIL_OP_MUL: reduction->reduce = ANVIL_OP_REDUCE_MUL; break;
         case ANVIL_OP_FADD:
         case ANVIL_OP_FMA:
             /* The lanes' partial sums add in another order; a contracted

@@ -260,6 +260,7 @@ typedef enum {
     ANVIL_OP_REDUCE_ADD,     /* Wrapping sum of integer lanes */
     ANVIL_OP_REDUCE_AND,
     ANVIL_OP_REDUCE_XOR,
+    ANVIL_OP_REDUCE_MUL,     /* Wrapping product of integer lanes */
     ANVIL_OP_REDUCE_SMIN,    /* Signed minimum of integer lanes */
     ANVIL_OP_REDUCE_SMAX,
     ANVIL_OP_REDUCE_UMIN,    /* Unsigned minimum of integer lanes */

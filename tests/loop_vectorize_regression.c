@@ -987,8 +987,123 @@ static bool run_index_step_case(const target_case_t *target, step_shape_t shape)
     return valid;
 }
 
+/* p = 1; for (i = 0; i < n; i++) p *= a[i]; return p (a wrapping product
+ * of `bits`-bit lanes): a vector multiply per iteration and `reduce_mul`
+ * after the loop where the target multiplies such lanes (the reduction's
+ * combining steps in the assembly), else the loop stays scalar. */
+typedef struct {
+    anvil_arch_t arch;
+    anvil_cpu_model_t cpu;
+    unsigned bits;
+    const char *reduction[2]; /* NULL: stays scalar */
+} product_case_t;
+
+static const product_case_t product_cases[] = {
+    {ANVIL_ARCH_X86_64, 0, 16, {"pshuflw $0x55, %xmm15, %xmm14", "pmullw %xmm14, %xmm15"}},
+    {ANVIL_ARCH_X86_64, 0, 32, {NULL, NULL}}, /* SSE2 has no 32-bit lane multiply */
+    {ANVIL_ARCH_X86_64, 0, 8, {NULL, NULL}},  /* nor a byte one */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, {"vextracti128 $1, %ymm", "vpmulld %xmm14, %xmm15, %xmm15"}},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 16, {"pshuflw $0x55, %xmm4, %xmm7", "pmullw %xmm7, %xmm4"}},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 32, {NULL, NULL}},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, {"pshufd $0x55, %xmm4, %xmm7", "pmulld %xmm7, %xmm4"}},
+    {ANVIL_ARCH_ARM64, 0, 8, {"ext v31.16b", "mul v31.16b, v31.16b, v30.16b"}},
+    {ANVIL_ARCH_ARM64, 0, 16, {"ext v31.16b", "mul v31.8h, v31.8h, v30.8h"}},
+    {ANVIL_ARCH_ARM64, 0, 32, {"ext v31.16b", "mul v31.4s, v31.4s, v30.4s"}},
+    {ANVIL_ARCH_ARM64, 0, 64, {NULL, NULL}}, /* no 64-bit lane multiply */
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 32, {"vsldoi %v1, %v0, %v0, 4", "vmuluwm %v0, %v0, %v1"}},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 16, {"vmladduhm %v0, %v0, %v1, %v1", "vsubuhm %v0, %v0, %v1"}},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, 32, {"vsldoi %v1, %v0, %v0, 4", "vmuluwm %v0, %v0, %v1"}},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, 16, {"vmladduhm %v0, %v0, %v1, %v1", "vsubuhm %v0, %v0, %v1"}},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, 8, {NULL, NULL}},  /* no byte multiply */
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, 16, {NULL, NULL}}, /* a lane multiply, no direct move out */
+    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC64_POWER8, 32, {NULL, NULL}}, /* the reductions are 64-bit mode only */
+    {ANVIL_ARCH_PPC64, 0, 32, {NULL, NULL}},
+    {ANVIL_ARCH_PPC32, 0, 32, {NULL, NULL}},
+    {ANVIL_ARCH_ZARCH, 0, 32, {NULL, NULL}},
+};
+
+static bool run_product_case(const product_case_t *test, size_t allowance, bool *completed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
+    if (test->cpu)
+        anvil_ctx_set_cpu(ctx, test->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "product");
+    anvil_type_t *element = test->bits == 8 ? anvil_type_u8(ctx) : test->bits == 16 ? anvil_type_u16(ctx) : test->bits == 32 ? anvil_type_u32(ctx)
+                                                                                                                              : anvil_type_u64(ctx);
+    anvil_type_t *index_type = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, element), index_type};
+    anvil_func_t *func = anvil_func_create(module, "product", anvil_type_func(ctx, element, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *index = anvil_build_phi(ctx, index_type, "i"), *product = anvil_build_phi(ctx, element, "p");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, index, anvil_func_get_param(func, 1), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *factor = anvil_build_load(ctx, element, anvil_build_gep(ctx, element, anvil_func_get_param(func, 0), &index, 1, "at"), "factor");
+    anvil_value_t *next_product = anvil_build_mul(ctx, product, factor, "next_p");
+    anvil_value_t *next = anvil_build_add(ctx, index, anvil_const_i32(ctx, 1), "next");
+    anvil_set_no_wrap(next, true);
+    anvil_build_br(ctx, header);
+    anvil_value_t *one = test->bits == 8 ? anvil_const_u8(ctx, 1) : test->bits == 16 ? anvil_const_u16(ctx, 1) : test->bits == 32 ? anvil_const_u32(ctx, 1)
+                                                                                                                                 : anvil_const_u64(ctx, 1);
+    anvil_phi_add_incoming(index, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(index, next, body);
+    anvil_phi_add_incoming(product, one, func->entry);
+    anvil_phi_add_incoming(product, next_product, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, product);
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_loop_vectorize(func);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+
+    char error[256] = {0};
+    bool valid = anvil_func_verify(func, error, sizeof(error));
+    *completed = status != ANVIL_PASS_RUN_ERROR;
+    if (*completed) {
+        size_t reductions = 0;
+        for (anvil_block_t *block = func->blocks; block; block = block->next)
+            for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+                reductions += instr->op == ANVIL_OP_REDUCE_MUL;
+        bool vector = test->reduction[0] != NULL;
+        valid &= (reductions > 0) == vector;
+        char *assembly = NULL;
+        size_t length = 0;
+        valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
+                 (!vector || (strstr(assembly, test->reduction[0]) && strstr(assembly, test->reduction[1])));
+        free(assembly);
+    }
+    if (!valid) {
+        fprintf(stderr, "product vectorize failure: arch=%d bits=%u allowance=%zu status=%d error=%s\n", (int)test->arch, test->bits, allowance, status,
+                error);
+        anvil_dump_module(stderr, module);
+    }
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 int main(void)
 {
+    for (size_t test = 0; test < sizeof(product_cases) / sizeof(product_cases[0]); test++) {
+        bool completed = false;
+        if (!run_product_case(&product_cases[test], SIZE_MAX, &completed) || !completed)
+            return 1;
+    }
+    {
+        /* Allocation failure at every point of the ARM64 word product. */
+        const product_case_t swept = {ANVIL_ARCH_ARM64, 0, 32, {"ext v31.16b", "mul v31.4s, v31.4s, v30.4s"}};
+        bool completed = false;
+        for (size_t allowance = 0; allowance < 800 && !completed; allowance++) {
+            if (!run_product_case(&swept, allowance, &completed))
+                return 1;
+        }
+        if (!completed)
+            return 1;
+    }
     for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
         for (step_shape_t shape = STEP_SIGNED_BELOW; shape < STEP_SHAPES; shape++) {
             if (!run_index_step_case(&targets[target], shape))

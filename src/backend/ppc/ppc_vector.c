@@ -327,6 +327,8 @@ const anvil_vector_isa_t ppc_vector_isa[] = {
     {ANVIL_OP_REDUCE_XOR, 16, INT, L, P8_MOVE, 4, "vxor", V128, PLAIN},
     {ANVIL_OP_REDUCE_XOR, 32, INT, L, P8_MOVE, 3, "vxor", V128, PLAIN},
     {ANVIL_OP_REDUCE_XOR, 64, INT, L, P8_MOVE, 2, "vxor", V128, PLAIN},
+    {ANVIL_OP_REDUCE_MUL, 16, INT, L, P8_MOVE, 8, "vmladduhm", V128, PLAIN},
+    {ANVIL_OP_REDUCE_MUL, 32, INT, L, P8_MOVE, 5, "vmuluwm", V128, PLAIN},
     {ANVIL_OP_REDUCE_FADD, 32, FP, L, P8, 3, "xvaddsp", V128, VSR},
     {ANVIL_OP_REDUCE_FADD, 64, FP, L, P8, 2, "xvadddp", V128, VSR},
     {ANVIL_OP_UMULH, 64, INT, S, 0, 2, "mulhdu", 0, PLAIN},
@@ -341,9 +343,10 @@ const anvil_vector_isa_t ppc_vector_isa[] = {
     {ANVIL_OP_BSWAP, 64, INT, ST, LDBRX, 1, "stdbrx", 0, PLAIN},
 };
 
-/* Splat, REDUCE_OR, the 30 reductions, the two doubleword products, the
- * doubleword rotate and the seven doubleword bit counts and byte swaps. */
-enum { PPC_VECTOR_64BIT_ENTRIES = 2 + 30 + 2 + 1 + 7 };
+/* Splat, REDUCE_OR, the 32 reductions, the two doubleword products, the
+ * doubleword rotate and the seven doubleword bit counts and byte swaps
+ * (cpu_model_regression checks both rows at the cut on ppc32). */
+enum { PPC_VECTOR_64BIT_ENTRIES = 2 + 32 + 2 + 1 + 7 };
 
 size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc)
 {

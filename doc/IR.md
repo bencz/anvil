@@ -1021,6 +1021,22 @@ vector's element type. Like every vector operation it is legal only where the
 backend's `vector_operation_cost` accepts it for that vector type; the
 optimizer asks before creating one.
 
+#### reduce_add / reduce_and / reduce_or / reduce_xor / reduce_mul / reduce_smin / reduce_smax / reduce_umin / reduce_umax / reduce_fadd
+
+```
+%sum = reduce_add <4 x i32> %v                    ; %sum: i32
+```
+
+Every lane of the vector combined into one value of the lane type
+(`anvil_build_reduce`): the wrapping sum (`reduce_add`), the bitwise and,
+or and xor, the wrapping product (`reduce_mul`), the signed or unsigned
+minimum or maximum, all of integer lanes, or the sum of floating-point lanes
+(`reduce_fadd`) in an unspecified order, which only code allowed to
+reassociate FP addition may use. `reduce_or` of a lane mask is nonzero
+exactly when some lane is set. Legal only where the backend prices the
+operation on the vector type; the loop vectorizer reduces its accumulators
+with them.
+
 ## Floating-Point Instructions
 
 Unless an operation says otherwise, binary FP arithmetic uses IEEE-754
@@ -1760,6 +1776,7 @@ ANVIL IR values can be one of several kinds:
 | **FP Conversion** | fptrunc, fpext, fptosi, fptoui, sitofp, uitofp |
 | **Miscellaneous** | phi, select, nop |
 | **Vector** | splat, widen_low, widen_high, narrow; arithmetic, conversions, load and store on `<N x T>` |
+| **Reduction** | reduce_add, reduce_and, reduce_or, reduce_xor, reduce_mul, reduce_smin, reduce_smax, reduce_umin, reduce_umax, reduce_fadd |
 | **Minimum/maximum** | smin, smax, umin, umax |
 
 `ANVIL_OP_NOP` is the canonical zero-operand, zero-result semantic no-op. Passes

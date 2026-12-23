@@ -1751,12 +1751,14 @@ static void neon_reduce(arm64_mir_emit_t *emit, size_t instr_index, const anvil_
     if (isa->form == ARM64_FORM_ACROSS) {
         anvil_strbuf_appendf(&emit->code, "\t%s %c%d, v%d.%s\n", isa->mnemonic, lane, t1, vector, t);
     } else if (isa->form == ARM64_FORM_HALVES) {
-        /* Halves folded: 8 bytes, then 4, 2 and 1 down to the lane. */
-        anvil_strbuf_appendf(&emit->code, "\text v%d.16b, v%d.16b, v%d.16b, #8\n\t%s v%d.16b, v%d.16b, v%d.16b\n", t1, vector, vector,
-                             isa->mnemonic, t1, t1, vector);
+        /* Halves folded: 8 bytes, then 4, 2 and 1 down to the lane; a
+         * multiply by lanes, the bitwise operations by bytes. */
+        const char *c = info->ir_op == ANVIL_OP_REDUCE_MUL ? t : "16b";
+        anvil_strbuf_appendf(&emit->code, "\text v%d.16b, v%d.16b, v%d.16b, #8\n\t%s v%d.%s, v%d.%s, v%d.%s\n", t1, vector, vector,
+                             isa->mnemonic, t1, c, t1, c, vector, c);
         for (int64_t bytes = 4; bytes >= info->imm / 8; bytes /= 2)
-            anvil_strbuf_appendf(&emit->code, "\text v%d.16b, v%d.16b, v%d.16b, #%lld\n\t%s v%d.16b, v%d.16b, v%d.16b\n", t2, t1, t1,
-                                 (long long)bytes, isa->mnemonic, t1, t1, t2);
+            anvil_strbuf_appendf(&emit->code, "\text v%d.16b, v%d.16b, v%d.16b, #%lld\n\t%s v%d.%s, v%d.%s, v%d.%s\n", t2, t1, t1,
+                                 (long long)bytes, isa->mnemonic, t1, c, t1, c, t2, c);
     } else {
         emit->failed = true;
         return;

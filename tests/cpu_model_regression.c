@@ -495,6 +495,21 @@ static void test_ppc_overrides(void)
           "the multiply tuning is the core's", NULL);
     anvil_ctx_destroy(ctx);
 
+    /* The PowerPC table ends with the rows for 64-bit mode only, which a
+     * 32-bit ABI drops: the last row before them stays, the first goes. */
+    static const anvil_arch_t word_sizes[] = { ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC32 };
+    for (size_t i = 0; i < sizeof word_sizes / sizeof word_sizes[0]; i++) {
+        ctx = context(word_sizes[i], ANVIL_CPU_PPC64_POWER8);
+        bool wide = word_sizes[i] == ANVIL_ARCH_PPC64;
+        anvil_type_t *ints = anvil_type_vector(ctx, anvil_type_i32(ctx), 4);
+        anvil_type_t *doublewords = anvil_type_vector(ctx, anvil_type_i64(ctx), 2);
+        check(anvil_vector_shape_cost(ctx, ANVIL_OP_FPTOUI, ints, ANVIL_VECTOR_SHAPE_NARROW) != 0, "the last row before the 64-bit ones", NULL);
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_SPLAT, doublewords) != 0) == wide, "a doubleword GPR splat in 64-bit mode only", NULL);
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_REDUCE_OR, ints) != 0) == wide, "a lane-mask test in 64-bit mode only", NULL);
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_REDUCE_MUL, ints) != 0) == wide, "a lane product in 64-bit mode only", NULL);
+        anvil_ctx_destroy(ctx);
+    }
+
     static const anvil_cpu_model_t mulli_cores[] = { ANVIL_CPU_PPC64_970, ANVIL_CPU_PPC64_POWER7, ANVIL_CPU_PPC64_E6500 };
     for (size_t i = 0; i < sizeof mulli_cores / sizeof mulli_cores[0]; i++) {
         ctx = context(ANVIL_ARCH_PPC64, mulli_cores[i]);

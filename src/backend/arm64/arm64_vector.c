@@ -136,10 +136,10 @@ const anvil_vector_isa_t arm64_vector_isa[] = {
     {ANVIL_OP_SELECT, 0, ANY, L, NEON, 1, "bsl", V128, PLAIN},
 
     /* Reductions: across-lane instructions (ACROSS: addv, smaxv...),
-     * pairwise faddp for FP, and for the bitwise ones (no across-lane form)
-     * halves folded with ext and the operation named (HALVES).  REDUCE_OR's
-     * cost is that of a lane mask (umaxv), the form every vectorized exit
-     * test uses. */
+     * pairwise faddp for FP, and for the bitwise ones and mul (no
+     * across-lane form) halves folded with ext and the operation named
+     * (HALVES).  REDUCE_OR's cost is that of a lane mask (umaxv), the form
+     * every vectorized exit test uses. */
     {ANVIL_OP_REDUCE_OR, 0, INT, L, NEON, 2, "orr", V128, HALVES},
     {ANVIL_OP_REDUCE_ADD, 8, INT, L, NEON, 2, "addv", V128, ACROSS},
     {ANVIL_OP_REDUCE_ADD, 16, INT, L, NEON, 2, "addv", V128, ACROSS},
@@ -165,6 +165,9 @@ const anvil_vector_isa_t arm64_vector_isa[] = {
     {ANVIL_OP_REDUCE_XOR, 16, INT, L, NEON, 5, "eor", V128, HALVES},
     {ANVIL_OP_REDUCE_XOR, 32, INT, L, NEON, 4, "eor", V128, HALVES},
     {ANVIL_OP_REDUCE_XOR, 64, INT, L, NEON, 3, "eor", V128, HALVES},
+    {ANVIL_OP_REDUCE_MUL, 8, INT, L, NEON, 10, "mul", V128, HALVES},
+    {ANVIL_OP_REDUCE_MUL, 16, INT, L, NEON, 8, "mul", V128, HALVES},
+    {ANVIL_OP_REDUCE_MUL, 32, INT, L, NEON, 6, "mul", V128, HALVES},
     {ANVIL_OP_REDUCE_FADD, 32, FP, L, NEON, 2, "faddp", V128, PLAIN},
     {ANVIL_OP_REDUCE_FADD, 64, FP, L, NEON, 1, "faddp", V128, PLAIN},
 

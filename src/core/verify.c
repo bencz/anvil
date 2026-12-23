@@ -1326,6 +1326,7 @@ static bool verify_instr(const anvil_module_t *mod,
         case ANVIL_OP_REDUCE_ADD:
         case ANVIL_OP_REDUCE_AND:
         case ANVIL_OP_REDUCE_XOR:
+        case ANVIL_OP_REDUCE_MUL:
         case ANVIL_OP_REDUCE_SMIN:
         case ANVIL_OP_REDUCE_SMAX:
         case ANVIL_OP_REDUCE_UMIN:

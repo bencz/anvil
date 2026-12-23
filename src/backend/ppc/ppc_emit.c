@@ -2591,6 +2591,18 @@ static void ppc_vector_fcmp(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *
         ppc_vector_not(emit, dst);
 }
 
+/* t = t op b for a reduction step.  vmladduhm, the halfword multiply,
+ * also adds a third vector: t * b + b, less b. */
+static void ppc_reduce_step(ppc_mir_emit_t *emit, const anvil_vector_isa_t *isa, bool halfword_product, int t, int b)
+{
+    if (!halfword_product) {
+        ppc_vector_three(emit, ppc_row_vsx(isa), isa->mnemonic, t, t, b);
+        return;
+    }
+    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n\tvsubuhm %s, %s, %s\n", isa->mnemonic, ppc_vr_names[t], ppc_vr_names[t], ppc_vr_names[b],
+                         ppc_vr_names[b], ppc_vr_names[t], ppc_vr_names[t], ppc_vr_names[b]);
+}
+
 /* A reduction: the whole vector rotated and combined with the table's lane
  * operation (doublewords swapped, then rotations by 4, 2 and 1 bytes down
  * to the lane width) in v0/v1, so every lane holds the result; the first
@@ -2604,14 +2616,14 @@ static void ppc_emit_vector_reduce(ppc_mir_emit_t *emit, size_t instr_index, con
     const anvil_mir_vreg_info_t *result_info = ppc_vreg_info_checked(emit, info->def);
     if (!vector || !result || !result_info)
         return;
-    const char *m = isa->mnemonic;
     int t = PPC_VECTOR_TEMP, t2 = PPC_VECTOR_TEMP2, v = vector->phys_reg;
+    bool halfword_product = info->ir_op == ANVIL_OP_REDUCE_MUL && info->imm == 16;
     anvil_strbuf_appendf(&emit->code, "\txxpermdi %s, %s, %s, 2\n", ppc_vector_vsr(t), ppc_vector_vsr(v), ppc_vector_vsr(v));
-    ppc_vector_three(emit, ppc_row_vsx(isa), m, t, t, v);
+    ppc_reduce_step(emit, isa, halfword_product, t, v);
     bool mask = info->ir_op == ANVIL_OP_REDUCE_OR && anvil_vector_mir_is_mask(emit->mir, instr_index, source);
     for (int64_t bytes = 4; !mask && bytes >= info->imm / 8; bytes /= 2) {
         anvil_strbuf_appendf(&emit->code, "\tvsldoi %s, %s, %s, %lld\n", ppc_vr_names[t2], ppc_vr_names[t], ppc_vr_names[t], (long long)bytes);
-        ppc_vector_three(emit, ppc_row_vsx(isa), m, t, t, t2);
+        ppc_reduce_step(emit, isa, halfword_product, t, t2);
     }
     if (result_info->reg_class == ANVIL_MIR_REG_FPR) {
         /* An FPR is the first doubleword, in double format. */
