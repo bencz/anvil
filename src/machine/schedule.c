@@ -311,9 +311,11 @@ static void sched_untouch(sched_ctx_t *ctx)
         ctx->touched_mark[resource] = false;
         ctx->last_def[resource] = 0;
         ctx->reader_head[resource] = 0;
-        ctx->viewed[resource] = 0;
-        ctx->remaining[resource] = 0;
-        ctx->live[resource] = false;
+        if (!ctx->allocated) {
+            ctx->viewed[resource] = 0;
+            ctx->remaining[resource] = 0;
+            ctx->live[resource] = false;
+        }
     }
     ctx->num_touched = 0;
 }
@@ -858,7 +860,7 @@ static void sched_list(sched_ctx_t *ctx, size_t begin, size_t n)
             }
         }
     }
-    for (size_t t = 0; t < ctx->num_touched; t++) {
+    for (size_t t = 0; !ctx->allocated && t < ctx->num_touched; t++) {
         ctx->remaining[ctx->touched[t]] = 0;
         ctx->live[ctx->touched[t]] = false;
     }
@@ -888,37 +890,28 @@ static bool sched_region(sched_ctx_t *ctx, size_t begin, size_t end, size_t bloc
     size_t *original = ctx->memory, *proposed = ctx->order;
     for (size_t i = 0; i < n; i++)
         original[i] = i;
-    if (ctx->allocated) {
-        /* The registers are chosen: only the cycles decide. */
-        sched_list(ctx, begin, n);
-        bool moved = false;
-        for (size_t i = 0; i < n && !moved; i++)
-            moved = proposed[i] != i;
-        if (moved && sched_cycles(ctx, proposed, n) < sched_cycles(ctx, original, n)) {
-            for (size_t i = 0; i < n; i++)
-                placed[begin + i] = begin + proposed[i];
-        }
-        sched_untouch(ctx);
-        return true;
-    }
+    /* After allocation the registers are chosen: only the cycles decide. */
     sched_pressure_t old_pressure, new_pressure;
-    sched_order_pressure(ctx, begin, n, original, &old_pressure);
-    /* Where the source order already needs more registers than allocation
-     * has, the allocator spills, and another order only moves the spills. */
-    for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
-        if (ctx->target->allocatable[c] > 0 && old_pressure.peak[c] > ctx->target->allocatable[c]) {
-            sched_untouch(ctx);
-            return true;
+    if (!ctx->allocated) {
+        sched_order_pressure(ctx, begin, n, original, &old_pressure);
+        /* Where the source order already needs more registers than
+         * allocation has, the allocator spills, and another order only
+         * moves the spills. */
+        for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
+            if (ctx->target->allocatable[c] > 0 && old_pressure.peak[c] > ctx->target->allocatable[c]) {
+                sched_untouch(ctx);
+                return true;
+            }
         }
-    }
-    /* A class's peak may rise up to the registers the function writes
-     * without saving them, one register short of the whole class (room
-     * for a reload), never past the source order's when that is higher. */
-    for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
-        int unsaved = ctx->target->registers[c], allocatable = ctx->target->allocatable[c];
-        if (allocatable > 0 && unsaved > allocatable - 1)
-            unsaved = allocatable - 1;
-        ctx->limit[c] = old_pressure.peak[c] > unsaved ? old_pressure.peak[c] : unsaved;
+        /* A class's peak may rise up to the registers the function writes
+         * without saving them, one register short of the whole class (room
+         * for a reload), never past the source order's when that is higher. */
+        for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
+            int unsaved = ctx->target->registers[c], allocatable = ctx->target->allocatable[c];
+            if (allocatable > 0 && unsaved > allocatable - 1)
+                unsaved = allocatable - 1;
+            ctx->limit[c] = old_pressure.peak[c] > unsaved ? old_pressure.peak[c] : unsaved;
+        }
     }
     sched_list(ctx, begin, n);
     bool moved = false;
@@ -926,10 +919,12 @@ static bool sched_region(sched_ctx_t *ctx, size_t begin, size_t end, size_t bloc
         moved = proposed[i] != i;
     if (moved) {
         size_t before = sched_cycles(ctx, original, n), after = sched_cycles(ctx, proposed, n);
-        sched_order_pressure(ctx, begin, n, proposed, &new_pressure);
         bool better = after < before;
-        for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT && better; c++)
-            better = new_pressure.peak[c] <= ctx->limit[c];
+        if (better && !ctx->allocated) {
+            sched_order_pressure(ctx, begin, n, proposed, &new_pressure);
+            for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT && better; c++)
+                better = new_pressure.peak[c] <= ctx->limit[c];
+        }
         for (size_t i = 0; better && i < n; i++)
             placed[begin + i] = begin + proposed[i];
     }
@@ -990,16 +985,28 @@ static bool sched_ctx_create(sched_ctx_t *ctx, anvil_mir_func_t *func, const anv
             max_uses = func->instrs[i].num_uses;
     }
     ctx->max_uses = max_uses;
-    /* An operand, its register and that register's alias each; a
-     * result's three and every register destroyed. */
-    size_t reads = 3 * max_uses;
+    /* An operand, then after allocation its register and that
+     * register's alias too; a result's three and every register
+     * destroyed. */
+    size_t reads = allocated ? 3 * max_uses : max_uses;
     ctx->reads = anvil_mir_calloc(func, reads, sizeof(size_t));
     ctx->writes = anvil_mir_calloc(func, 3 + ANVIL_MIR_REGISTER_KEYS, sizeof(size_t));
     ctx->last_def = anvil_mir_calloc(func, vregs, sizeof(size_t));
     ctx->reader_head = anvil_mir_calloc(func, vregs, sizeof(size_t));
-    ctx->viewed = anvil_mir_calloc(func, vregs, sizeof(size_t));
-    ctx->view_root = anvil_mir_calloc(func, vregs, sizeof(size_t));
-    for (size_t i = 0; ctx->view_root && i < func->num_instrs; i++) {
+    ctx->touched = anvil_mir_calloc(func, vregs, sizeof(size_t));
+    ctx->touched_mark = anvil_mir_calloc(func, vregs, sizeof(bool));
+    /* Views and pressure matter before allocation only. */
+    bool views = !allocated;
+    if (views) {
+        ctx->viewed = anvil_mir_calloc(func, vregs, sizeof(size_t));
+        ctx->view_root = anvil_mir_calloc(func, vregs, sizeof(size_t));
+        ctx->remaining = anvil_mir_calloc(func, vregs, sizeof(uint32_t));
+        ctx->live = anvil_mir_calloc(func, vregs, sizeof(bool));
+        ctx->live_after = anvil_mir_calloc(func, words ? words : 1, sizeof(uint64_t));
+        ctx->live_before = anvil_mir_calloc(func, words ? words : 1, sizeof(uint64_t));
+        views = ctx->viewed && ctx->view_root && ctx->remaining && ctx->live && ctx->live_after && ctx->live_before;
+    }
+    for (size_t i = 0; views && i < func->num_instrs; i++) {
         const anvil_mir_instr_t *instr = &func->instrs[i];
         if (instr->def == ANVIL_MIR_NO_VREG || instr->def >= func->num_vregs)
             continue;
@@ -1007,12 +1014,6 @@ static bool sched_ctx_create(sched_ctx_t *ctx, anvil_mir_func_t *func, const anv
         size_t *known = &ctx->view_root[instr->def];
         *known = !*known || *known == root ? root : SIZE_MAX;
     }
-    ctx->remaining = anvil_mir_calloc(func, vregs, sizeof(uint32_t));
-    ctx->live = anvil_mir_calloc(func, vregs, sizeof(bool));
-    ctx->touched = anvil_mir_calloc(func, vregs, sizeof(size_t));
-    ctx->touched_mark = anvil_mir_calloc(func, vregs, sizeof(bool));
-    ctx->live_after = anvil_mir_calloc(func, words ? words : 1, sizeof(uint64_t));
-    ctx->live_before = anvil_mir_calloc(func, words ? words : 1, sizeof(uint64_t));
     ctx->reader_node = anvil_mir_calloc(func, limit * reads, sizeof(size_t));
     ctx->reader_next = anvil_mir_calloc(func, limit * reads, sizeof(size_t));
     ctx->pred_offsets = anvil_mir_calloc(func, limit + 1, sizeof(size_t));
@@ -1028,8 +1029,8 @@ static bool sched_ctx_create(sched_ctx_t *ctx, anvil_mir_func_t *func, const anv
     ctx->memory = anvil_mir_calloc(func, limit, sizeof(size_t));
     ctx->flag_readers = anvil_mir_calloc(func, limit, sizeof(size_t));
     ctx->done = anvil_mir_calloc(func, limit, sizeof(bool));
-    return ctx->last_def && ctx->reader_head && ctx->viewed && ctx->view_root && ctx->remaining && ctx->live && ctx->touched && ctx->touched_mark &&
-           ctx->live_after && ctx->live_before && ctx->reader_node && ctx->reader_next && ctx->pred_offsets && ctx->succ_offsets && ctx->classes &&
+    return ctx->last_def && ctx->reader_head && (allocated || views) && ctx->touched && ctx->touched_mark && ctx->reader_node && ctx->reader_next &&
+           ctx->pred_offsets && ctx->succ_offsets && ctx->classes &&
            ctx->node_of && ctx->node_first && ctx->node_count && ctx->node_waiting && ctx->height && ctx->issue && ctx->order && ctx->memory && ctx->flag_readers && ctx->done &&
            ctx->reads && ctx->writes;
 }
@@ -1062,7 +1063,7 @@ static bool *sched_fixed(anvil_mir_func_t *func, const anvil_mir_schedule_target
     return fixed;
 }
 
-static bool sched_run(anvil_mir_func_t *func, const anvil_mir_schedule_target_t *target, bool allocated)
+static bool sched_run(anvil_mir_func_t *func, const anvil_mir_schedule_target_t *target, bool allocated, bool *changed)
 {
     anvil_mir_liveness_t liveness = {0};
     if (!allocated && !anvil_mir_compute_liveness(func, &liveness))
@@ -1136,8 +1137,10 @@ static bool sched_run(anvil_mir_func_t *func, const anvil_mir_schedule_target_t 
         first = block_end;
     }
     if (ok) {
-        for (size_t i = 0; i < func->num_instrs; i++)
+        for (size_t i = 0; i < func->num_instrs; i++) {
             rebuilt[i] = func->instrs[placed[i]];
+            *changed = *changed || placed[i] != i;
+        }
         memcpy(func->instrs, rebuilt, func->num_instrs * sizeof(*rebuilt));
     }
     sched_ctx_destroy(&ctx);
@@ -1156,16 +1159,23 @@ bool anvil_mir_schedule(anvil_mir_func_t *func, const anvil_mir_schedule_target_
         return false;
     if (!func->sched_model || func->num_instrs < 2 || !func->num_vregs)
         return true;
-    return sched_run(func, target, false);
+    bool changed = false;
+    return sched_run(func, target, false, &changed);
 }
 
-bool anvil_mir_schedule_allocated(anvil_mir_func_t *func, const anvil_mir_schedule_target_t *target)
+bool anvil_mir_schedule_allocated(anvil_mir_func_t *func, const anvil_mir_schedule_target_t *target, bool *changed)
 {
+    bool moved = false;
+    if (changed)
+        *changed = false;
     if (!func || !target)
         return false;
     if (!func->sched_model || !func->sched_model->in_order || !func->assignments || func->num_instrs < 2 || !func->num_vregs)
         return true;
-    return sched_run(func, target, true);
+    bool ok = sched_run(func, target, true, &moved);
+    if (changed)
+        *changed = moved;
+    return ok;
 }
 
 size_t anvil_mir_block_cycles(anvil_mir_func_t *func, anvil_mir_block_t block)

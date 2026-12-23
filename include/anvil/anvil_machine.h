@@ -222,6 +222,9 @@ typedef struct {
     const anvil_regalloc_alias_t *aliases;
     size_t num_aliases;
 } anvil_regalloc_class_config_t;
+/* The register at `index` of `config`'s pool (`phys_regs` NULL: the
+ * register numbered `index`). */
+int anvil_regalloc_config_register(const anvil_regalloc_class_config_t *config, int index);
 
 typedef struct {
     anvil_mir_reg_class_t reg_class;
@@ -497,12 +500,13 @@ typedef struct {
 bool anvil_mir_schedule(anvil_mir_func_t *func, const anvil_mir_schedule_target_t *target);
 /* After allocation, by an in-order model (nothing for another model or
  * without one): the same list scheduling with the dependences of the
- * allocated code, on physical registers (aliases included, every write
- * an instruction declares) and spill slots instead of values, and no
+ * allocated code, on the values and on their physical registers (aliases
+ * included, every write an instruction declares) and spill slots, and no
  * pressure limit; copies and spill code move too.  The glue is the
- * printers' folds over the allocated order.  False without memory, with
+ * printers' folds over the allocated order.  `changed` (when not NULL)
+ * tells whether a region took a new order.  False without memory, with
  * the function unchanged. */
-bool anvil_mir_schedule_allocated(anvil_mir_func_t *func, const anvil_mir_schedule_target_t *target);
+bool anvil_mir_schedule_allocated(anvil_mir_func_t *func, const anvil_mir_schedule_target_t *target, bool *changed);
 /* The cycles `block` takes to issue and complete in its current order
  * under the function's model, from its first instruction to its last
  * result (0 without a model). */

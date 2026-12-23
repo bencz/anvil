@@ -491,7 +491,10 @@ models"). `ANVIL_SCHEDULE_DEFAULT`: for a model that issues in order, from
 `ANVIL_OPT_STANDARD` on; `ANVIL_SCHEDULE_ALWAYS`: for every model that has a
 scheduling model, at every level (MCC `-fschedule-insns`);
 `ANVIL_SCHEDULE_OFF`: never (`-fno-schedule-insns`). The generic models and
-the architecture levels have no scheduling model.
+the architecture levels have no scheduling model. The mode governs both
+passes, the one before register allocation and the one after it; the pass
+after allocation never runs for a model that issues out of order, even with
+`ANVIL_SCHEDULE_ALWAYS`.
 
 **Returns:** `ANVIL_OK`, or `ANVIL_ERR_INVALID_ARG` for another mode (the
 mode then stays as it was) or a `NULL` context.

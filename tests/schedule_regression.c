@@ -641,7 +641,8 @@ static anvil_mir_schedule_target_t declared(int pool)
 
 /* The shadow shape allocated with the loads' results in registers `a_reg`
  * and `c_reg` (-1: the allocator's choice): whether the second load rose
- * past the first one's reader once scheduled after allocation. */
+ * past the first one's reader once scheduled after allocation (and the
+ * pass said so). */
 static bool allocated_rises(int a_reg, int c_reg, anvil_cpu_model_t cpu, bool *ok)
 {
     built_t built = build(SHAPE_SHADOW, false, false);
@@ -653,8 +654,10 @@ static bool allocated_rises(int a_reg, int c_reg, anvil_cpu_model_t cpu, bool *o
     size_t first = load_through(built.func, built.p), second = load_through(built.func, built.q);
     anvil_mir_func_set_sched_model(built.func, anvil_cpu_sched_model(cpu));
     anvil_mir_schedule_target_t target = declared(16);
-    *ok = *ok && first != SIZE_MAX && second == first + 2 && anvil_mir_schedule_allocated(built.func, &target) && verified(built.func);
+    bool changed = true;
+    *ok = *ok && first != SIZE_MAX && second == first + 2 && anvil_mir_schedule_allocated(built.func, &target, &changed) && verified(built.func);
     bool rose = load_through(built.func, built.q) == load_through(built.func, built.p) + 1;
+    *ok = *ok && changed == rose;
     anvil_mir_func_destroy(built.func);
     return rose;
 }
@@ -714,7 +717,7 @@ static void allocated_spills(void)
         size_t count = anvil_mir_num_instrs(func);
         anvil_mir_func_set_sched_model(func, anvil_cpu_sched_model(ANVIL_CPU_ARM64_CORTEX_A53));
         anvil_mir_schedule_target_t target = declared(3);
-        ok = ok && spills > 0 && anvil_mir_schedule_allocated(func, &target) && verified(func) && anvil_mir_num_instrs(func) == count;
+        ok = ok && spills > 0 && anvil_mir_schedule_allocated(func, &target, NULL) && verified(func) && anvil_mir_num_instrs(func) == count;
     }
     bool same = ok;
     anvil_mir_instr_info_t a, b;
@@ -749,7 +752,7 @@ static void allocation_failure(bool allocated)
         }
         anvil_mir_schedule_target_t target = allocated ? declared(16) : roomy();
         anvil_mir_test_fail_alloc_after(built.func, successes);
-        bool scheduled = allocated ? anvil_mir_schedule_allocated(built.func, &target) : anvil_mir_schedule(built.func, &target);
+        bool scheduled = allocated ? anvil_mir_schedule_allocated(built.func, &target, NULL) : anvil_mir_schedule(built.func, &target);
         if (!scheduled) {
             bool same = anvil_mir_num_instrs(built.func) == count && load_through(built.func, built.q) == first + 2;
             for (size_t index = 0; index < count && index < SHOWN && same; index++) {

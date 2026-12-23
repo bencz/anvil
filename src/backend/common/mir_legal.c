@@ -295,6 +295,36 @@ static bool mir_dump_allocated(const anvil_mir_func_t *mir)
     return true;
 }
 
+/* The registers of `config`'s pool, as a mask over register numbers. */
+static uint64_t mir_pool_mask(const anvil_regalloc_class_config_t *config)
+{
+    uint64_t mask = 0;
+    for (int r = 0; r < config->num_phys_regs; r++) {
+        int reg = anvil_regalloc_config_register(config, r);
+        if (reg >= 0 && (unsigned)reg < sizeof(mask) * CHAR_BIT)
+            mask |= UINT64_C(1) << reg;
+    }
+    return mask;
+}
+
+/* Schedules `mir` for `schedule`, over the printers' glue of its current
+ * order, before allocation or after it (`changed` reports a new order). */
+static bool mir_schedule_glued(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target, anvil_mir_schedule_target_t *schedule, bool allocated,
+                               bool *changed)
+{
+    size_t count = anvil_mir_num_instrs(mir);
+    bool *glued = calloc(count ? count : 1, sizeof(*glued));
+    if (!glued)
+        return false;
+    schedule->keeps_flags = target->keeps_flags;
+    schedule->glued = glued;
+    schedule->num_instrs = count;
+    bool ok = anvil_mir_isel_schedule_glue(mir, target->schedule_folds, glued) &&
+              (allocated ? anvil_mir_schedule_allocated(mir, schedule, changed) : anvil_mir_schedule(mir, schedule));
+    free(glued);
+    return ok;
+}
+
 /* Compares sunk to their readers first, so that each stands by its
  * branch; the pool registers the function need not save bound the
  * pressure. */
@@ -302,57 +332,38 @@ static bool mir_schedule(anvil_mir_func_t *mir, const anvil_mir_allocation_t *ta
 {
     if (!anvil_mir_func_sched_model(mir))
         return true;
-    size_t count = anvil_mir_num_instrs(mir);
-    bool *glued = calloc(count ? count : 1, sizeof(*glued));
-    if (!glued)
+    if (!anvil_mir_sink_compares(mir))
         return false;
-    if (!anvil_mir_sink_compares(mir)) {
-        free(glued);
-        return false;
-    }
-    anvil_mir_schedule_target_t schedule = {.keeps_flags = target->keeps_flags, .glued = glued, .num_instrs = count};
+    anvil_mir_schedule_target_t schedule = {.num_instrs = 0};
     for (size_t c = 0; c < target->num_configs; c++) {
         const anvil_regalloc_class_config_t *config = &target->configs[c];
         if ((size_t)config->reg_class >= ANVIL_MIR_REG_CLASS_COUNT)
             continue;
-        uint64_t unsaved = target->unsaved_registers[config->reg_class];
+        uint64_t unsaved = target->unsaved_registers[config->reg_class] & mir_pool_mask(config);
         schedule.allocatable[config->reg_class] = config->num_phys_regs;
-        for (int r = 0; r < config->num_phys_regs; r++) {
-            int reg = config->phys_regs[r];
-            schedule.registers[config->reg_class] += reg >= 0 && (unsigned)reg < sizeof(unsaved) * CHAR_BIT && ((unsaved >> reg) & 1);
-        }
+        for (; unsaved; unsaved &= unsaved - 1)
+            schedule.registers[config->reg_class]++;
     }
-    bool ok = anvil_mir_isel_schedule_glue(mir, target->schedule_folds, glued) && anvil_mir_schedule(mir, &schedule);
-    free(glued);
-    return ok;
+    return mir_schedule_glued(mir, target, &schedule, false, NULL);
 }
 
 /* After allocation, over the allocated order's glue; the registers the
  * printer writes only where an instruction declares it are the pool and
- * the spill scratch that says so. */
+ * the spill scratch that says so.  The allocation is verified again when
+ * an order changed. */
 static bool mir_schedule_allocated(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target)
 {
     if (!anvil_mir_func_sched_model(mir))
         return true;
-    size_t count = anvil_mir_num_instrs(mir);
-    bool *glued = calloc(count ? count : 1, sizeof(*glued));
-    if (!glued)
-        return false;
-    anvil_mir_schedule_target_t schedule = {.keeps_flags = target->keeps_flags, .glued = glued, .num_instrs = count};
+    anvil_mir_schedule_target_t schedule = {.num_instrs = 0};
     for (size_t c = 0; c < target->num_configs + target->num_scratch_configs; c++) {
         bool pool = c < target->num_configs;
         const anvil_regalloc_class_config_t *config = pool ? &target->configs[c] : &target->scratch_configs[c - target->num_configs];
-        if ((size_t)config->reg_class >= ANVIL_MIR_REG_CLASS_COUNT || (!pool && !config->printer_declares_writes))
-            continue;
-        for (int r = 0; r < config->num_phys_regs; r++) {
-            int reg = config->phys_regs[r];
-            if (reg >= 0 && (unsigned)reg < sizeof(schedule.declared[0]) * CHAR_BIT)
-                schedule.declared[config->reg_class] |= UINT64_C(1) << reg;
-        }
+        if ((size_t)config->reg_class < ANVIL_MIR_REG_CLASS_COUNT && (pool || config->printer_declares_writes))
+            schedule.declared[config->reg_class] |= mir_pool_mask(config);
     }
-    bool ok = anvil_mir_isel_schedule_glue(mir, target->schedule_folds, glued) && anvil_mir_schedule_allocated(mir, &schedule);
-    free(glued);
-    return ok && target->verify(mir, target->user);
+    bool changed = false;
+    return mir_schedule_glued(mir, target, &schedule, true, &changed) && (!changed || target->verify(mir, target->user));
 }
 
 bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target)

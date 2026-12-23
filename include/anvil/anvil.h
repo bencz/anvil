@@ -573,8 +573,9 @@ anvil_cpu_features_t anvil_cpu_model_features(anvil_cpu_model_t cpu);
  * models and the architecture levels, which are never scheduled. */
 const anvil_sched_model_t *anvil_cpu_sched_model(anvil_cpu_model_t cpu);
 
-/* Instruction scheduling of the MachineIR before register allocation
- * (doc/BACKENDS.md, "Instruction Scheduling"). */
+/* Instruction scheduling of the MachineIR, before register allocation
+ * and, for a CPU model that issues in order, after it (doc/BACKENDS.md,
+ * "Instruction Scheduling"). */
 typedef enum {
     /* From ANVIL_OPT_STANDARD (-O2), for a CPU model that issues in order. */
     ANVIL_SCHEDULE_DEFAULT = 0,

@@ -2682,12 +2682,6 @@ spill_config_for_class(const anvil_regalloc_class_config_t *configs,
     return NULL;
 }
 
-static int config_phys_reg_at(const anvil_regalloc_class_config_t *config,
-                              size_t index)
-{
-    return config->phys_regs ? config->phys_regs[index] : (int)index;
-}
-
 static bool assignment_is_spilled(const anvil_mir_func_t *func,
                                   anvil_mir_vreg_t vreg)
 {
@@ -2774,7 +2768,7 @@ static void occupancy_vacate(scratch_occupancy_t *occupancy, scratch_occupant_t 
 static bool config_has_phys(const anvil_regalloc_class_config_t *config, int phys_reg)
 {
     for (size_t index = 0; config && index < (size_t)(config->num_phys_regs > 0 ? config->num_phys_regs : 0); index++) {
-        if (config_phys_reg_at(config, index) == phys_reg)
+        if (anvil_regalloc_config_register(config, (int)index) == phys_reg)
             return true;
     }
     return false;
@@ -2786,7 +2780,7 @@ bool anvil_mir_configs_alias_free(const anvil_mir_func_t *func, const anvil_rega
     int other_reg;
     for (size_t c = 0; c < num_configs; c++)
         for (size_t index = 0; index < (size_t)(configs[c].num_phys_regs > 0 ? configs[c].num_phys_regs : 0); index++)
-            if (anvil_mir_get_register_alias(func, configs[c].reg_class, config_phys_reg_at(&configs[c], index), &other_class, &other_reg))
+            if (anvil_mir_get_register_alias(func, configs[c].reg_class, anvil_regalloc_config_register(&configs[c], (int)index), &other_class, &other_reg))
                 return false;
     return true;
 }
@@ -3068,7 +3062,7 @@ static bool scratch_configs_cover_spills(
 
             size_t available = 0, narrow_available = 0;
             for (size_t r = 0; r < (size_t)config->num_phys_regs; r++) {
-                int candidate = config_phys_reg_at(config, r);
+                int candidate = anvil_regalloc_config_register(config, (int)r);
                 if (candidate >= 0 && candidate < 64 && !(excluded[c] >> candidate & 1) &&
                     !scratch_phys_live_in(occupancy, (anvil_mir_reg_class_t)c, candidate, start, i)) {
                     available++;
@@ -3271,7 +3265,7 @@ static bool next_scratch_phys(const anvil_regalloc_class_config_t *configs,
     bool narrow = scratch_value_narrow(config, size_bits);
     for (int pass = narrow ? 1 : 0; pass < 2; pass++) {
         for (size_t index = 0; index < (size_t)config->num_phys_regs; index++) {
-            int candidate = config_phys_reg_at(config, index);
+            int candidate = anvil_regalloc_config_register(config, (int)index);
             if (candidate < 0 || candidate >= 64 || ((taken[reg_class] | excluded[reg_class]) >> candidate & 1) ||
                 (config->narrow_bits && scratch_phys_narrow(config, candidate) != (pass == 1)) ||
                 scratch_phys_live_in(occupancy, reg_class, candidate, bundle_start, instr_index))
@@ -4154,7 +4148,7 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
             int chosen = -1;
             for (int pass = PICK_LENT; config && chosen < 0 && pass < PICK_PASSES; pass++) {
                 for (int r = 0; chosen < 0 && r < config->num_phys_regs; r++) {
-                    int reg = config_phys_reg_at(config, (size_t)r);
+                    int reg = anvil_regalloc_config_register(config, r);
                     if (reg < 0 || reg >= ANVIL_MIR_CLASS_REGISTERS || (used[info->reg_class] >> reg & 1) ||
                         holders[info->reg_class][reg] > (reg == preferred ? lend_count[best] : 0) ||
                         (pass == PICK_LENT ? reg != preferred : config_has_phys(scratch, reg) != (pass == PICK_SCRATCH)))

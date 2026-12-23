@@ -331,8 +331,7 @@ static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t re
     return true;
 }
 
-static int phys_reg_at(const anvil_regalloc_class_config_t *config,
-                       int index)
+int anvil_regalloc_config_register(const anvil_regalloc_class_config_t *config, int index)
 {
     return config->phys_regs ? config->phys_regs[index] : index;
 }
@@ -686,7 +685,7 @@ static int find_free_phys_reg(const anvil_mir_func_t *func,
 
     int plain = -1, fallback = -1;
     for (int i = 0; i < config->num_phys_regs; i++) {
-        int candidate = phys_reg_at(config, i);
+        int candidate = anvil_regalloc_config_register(config, i);
         if (!register_survives(clobbers, config->reg_class, candidate, interval))
             continue;
 
@@ -733,7 +732,7 @@ static int relocation_register(const anvil_mir_func_t *func, const anvil_mir_vre
 
     for (int index = 0; index < config->num_phys_regs; index++)
     {
-        int candidate = phys_reg_at(config, index);
+        int candidate = anvil_regalloc_config_register(config, index);
         if (candidate != taken && candidate >= 0 && candidate < 64 && !(busy & (UINT64_C(1) << candidate)) &&
             register_survives(clobbers, config->reg_class, candidate, range))
             return candidate;
@@ -1237,7 +1236,7 @@ static bool phys_reg_available(const anvil_mir_func_t *func, const anvil_mir_vre
         return false;
     bool in_pool = false;
     for (int i = 0; i < config->num_phys_regs && !in_pool; i++)
-        in_pool = phys_reg_at(config, i) == candidate;
+        in_pool = anvil_regalloc_config_register(config, i) == candidate;
     if (!in_pool || !register_survives(clobbers, config->reg_class, candidate, interval))
         return false;
     return !register_held(func, active, num_active, segments, config->reg_class, candidate, interval->vreg, ANVIL_MIR_NO_VREG);
@@ -1559,7 +1558,7 @@ static bool linear_scan_classes_once(
 
         /* Never in a register: a name, holding nothing. */
         if (func->vregs[current].registerless && !func->vregs[current].has_fixed_reg && config && config->num_phys_regs > 0) {
-            assign_phys_reg(func, current, phys_reg_at(config, 0));
+            assign_phys_reg(func, current, anvil_regalloc_config_register(config, 0));
             continue;
         }
 
@@ -1797,7 +1796,7 @@ static void cold_split_classes(const anvil_mir_func_t *func, const anvil_regallo
         uint16_t widest = anvil_mir_widest_vreg_bits(func, (anvil_mir_reg_class_t)reg_class);
         bool survivor = false;
         for (int index = 0; config && index < config->num_phys_regs; index++) {
-            int reg = phys_reg_at(config, index);
+            int reg = anvil_regalloc_config_register(config, index);
             survivor |= reg >= 0 && reg < 64 && !(clobbered[reg_class] >> reg & 1) &&
                         !anvil_mir_loses_upper_bits(config->partially_preserved, config->preserved_bits, reg, widest);
         }
@@ -1850,9 +1849,9 @@ static bool reload_configs(const anvil_mir_func_t *func, const anvil_regalloc_cl
             return false;
         int count = 0;
         for (int k = 0; k < scratch_count; k++)
-            registers[j][count++] = phys_reg_at(&scratch_configs[j], k);
+            registers[j][count++] = anvil_regalloc_config_register(&scratch_configs[j], k);
         for (int r = 0; r < pool_count; r++) {
-            int reg = phys_reg_at(pool, r);
+            int reg = anvil_regalloc_config_register(pool, r);
             bool listed = anvil_mir_get_register_alias(func, pool->reg_class, reg, &other_class, &other_reg);
             for (int k = 0; k < count; k++)
                 listed |= registers[j][k] == reg;
@@ -1909,10 +1908,10 @@ static bool allocate_once(anvil_mir_func_t *func, const anvil_regalloc_class_con
             int reserved_count = scratch ? (reserve < scratch->num_phys_regs ? reserve : scratch->num_phys_regs) : 0;
             int count = 0;
             for (int r = 0; r < configs[i].num_phys_regs; r++) {
-                int reg = phys_reg_at(&configs[i], r);
+                int reg = anvil_regalloc_config_register(&configs[i], r);
                 bool reserved = false;
                 for (int k = 0; k < reserved_count; k++)
-                    reserved |= phys_reg_at(scratch, k) == reg;
+                    reserved |= anvil_regalloc_config_register(scratch, k) == reg;
                 if (!reserved)
                     registers[i][count++] = reg;
             }

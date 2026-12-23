@@ -1066,7 +1066,7 @@ and extension copies  ->  hoist materialized constants  ->  merge block
 constants  ->  regalloc, splitting around loops, materialize_spills and
 held-register reuse (anvil_regalloc_allocate)  ->  verify-legal  ->
 scheduling after allocation (anvil_mir_schedule_allocated, by an in-order
-model only)  ->  verify-legal
+model only)  ->  verify-legal (when an order changed)
 ```
 
 - **Legality verification** (`anvil_<arch>_verify_mir_legal`): one checker for
@@ -1286,8 +1286,9 @@ model only)  ->  verify-legal
   `printer_declares_writes`; a printer's own temporaries live and die
   inside one instruction). The glue is recomputed over the allocated
   order. No pressure limit applies; a region keeps its new order only
-  when the model counts fewer cycles, and the allocation is verified
-  again (`anvil_mir_verify_registers` through the target's check) before
+  when the model counts fewer cycles, and when a region took a new order
+  (the pass's `changed`) the allocation is verified again
+  (`anvil_mir_verify_registers` through the target's check) before
   printing.
 - **Flag-reader gathering** (`anvil_mir_gather_flag_readers`, called by
   each printer before the registerless marking with its
@@ -2509,7 +2510,9 @@ All MachineIR backends share one allocator: a classic **linear scan** over typed
 virtual registers, `anvil_regalloc_linear_scan_classes()` in
 `src/machine/regalloc.c`. Each backend supplies per-register-class allocatable
 pools (`anvil_regalloc_class_config_t`) plus separate scratch pools used by spill
-materialization.
+materialization. A pool with `phys_regs` NULL is the registers 0 to
+`num_phys_regs - 1`; every reader of a pool goes through
+`anvil_regalloc_config_register`.
 
 Key design points to keep in mind when wiring up a new backend:
 
