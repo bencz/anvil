@@ -1918,8 +1918,8 @@ static bool ppc_fp_select_plan(const ppc_mir_emit_t *emit, size_t index, const a
 {
     anvil_mir_instr_info_t select;
     const anvil_mir_vreg_info_t *def;
-    if (info->op != ANVIL_MIR_OP_FCMP || !anvil_mir_isel_feeds_next_select(&emit->isel, index, info) || !anvil_mir_get_instr_info(emit->mir, index + 1, &select) || !(def = anvil_mir_get_vreg_info(emit->mir, select.def)) ||
-        def->reg_class != ANVIL_MIR_REG_FPR)
+    if (info->op != ANVIL_MIR_OP_FCMP || !anvil_mir_isel_feeds_next_select(&emit->isel, index, info) || !anvil_mir_get_instr_info(emit->mir, index + 1, &select) ||
+        !(def = anvil_mir_get_vreg_info(emit->mir, select.def)) || def->reg_class != ANVIL_MIR_REG_FPR)
         return false;
     anvil_mir_vreg_t x = anvil_mir_get_instr_use(emit->mir, index, 0), y = anvil_mir_get_instr_use(emit->mir, index, 1);
     anvil_mir_vreg_t yes = anvil_mir_get_instr_use(emit->mir, index + 1, 1), no = anvil_mir_get_instr_use(emit->mir, index + 1, 2);

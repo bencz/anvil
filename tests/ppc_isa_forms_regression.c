@@ -12,6 +12,7 @@
 #include "anvil/anvil_opt.h"
 #include "asm_text.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +58,8 @@ typedef enum {
     BOUND_UNORDERED,    /* !(a <= 2.5) ? a : 2.5 */
     BOUND_ZERO,         /* a > 0.0 ? a : 0.0 */
     BOUND_VARIABLE,     /* a > b ? a : b */
+    BOUND_NAN_MAX,      /* a > NaN ? a : NaN, always NaN */
+    BOUND_NAN_MIN,      /* a > NaN ? NaN : a, always a */
     CARRY_ADD,          /* b + (a + 100000 u< a) (i64): the add's carry */
     GLOBAL_LOAD,        /* counter = counter + 1, returning the old value, no call */
     GLOBAL_ADDRESS,     /* &counter */
@@ -167,6 +170,8 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
     case BOUND_UNORDERED:
     case BOUND_ZERO:
     case BOUND_VARIABLE:
+    case BOUND_NAN_MAX:
+    case BOUND_NAN_MIN:
         result = params[0] = params[1] = f64, count = 2;
         break;
     case CARRY_ADD:
@@ -265,11 +270,14 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
     case BOUND_MIN:
     case BOUND_UNORDERED:
     case BOUND_ZERO:
-    case BOUND_VARIABLE: {
-        anvil_value_t *bound = shape == BOUND_VARIABLE ? param(func, 1) : anvil_const_f64(ctx, shape == BOUND_ZERO ? 0.0 : 2.5);
+    case BOUND_VARIABLE:
+    case BOUND_NAN_MAX:
+    case BOUND_NAN_MIN: {
+        bool nan_bound = shape == BOUND_NAN_MAX || shape == BOUND_NAN_MIN;
+        anvil_value_t *bound = shape == BOUND_VARIABLE ? param(func, 1) : anvil_const_f64(ctx, nan_bound ? NAN : shape == BOUND_ZERO ? 0.0 : 2.5);
         anvil_fcmp_pred_t pred = shape == BOUND_UNORDERED ? ANVIL_FCMP_UGT : ANVIL_FCMP_OGT;
         anvil_value_t *test = anvil_build_fcmp(ctx, pred, param(func, 0), bound, "test");
-        value = shape == BOUND_MIN ? anvil_build_select(ctx, test, bound, param(func, 0), "value")
+        value = shape == BOUND_MIN || shape == BOUND_NAN_MIN ? anvil_build_select(ctx, test, bound, param(func, 0), "value")
                                    : anvil_build_select(ctx, test, param(func, 0), bound, "value");
         break;
     }
@@ -534,9 +542,14 @@ static void test_fp_selects(void)
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_MAX, "a > 2.5 ? a : 2.5", "\txsmaxcdp %vs1, %vs1, ", NULL, true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_MAX, "a > 2.5 ? a : 2.5", "\txxsel", NULL, false);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_MIN, "a > 2.5 ? 2.5 : a", "\txsmincdp %vs1, ", ", %vs1", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_MIN, "a > 2.5 ? 2.5 : a", "\txsmincdp %vs1, %vs1, ", NULL, false);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_UNORDERED, "!(a <= 2.5) ? a : 2.5", "\txsmaxcdp %vs1, ", ", %vs1", true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_ZERO, "a > 0 ? a : 0", "\txsmaxcdp", NULL, false);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_VARIABLE, "a > b ? a : b", "\txsmaxcdp", NULL, false);
+        /* A NaN bound: a > NaN never holds, and xsmaxcdp a, NaN gives NaN, xsmincdp NaN, a gives a (the second operand). */
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_NAN_MAX, "a > NaN ? a : NaN", "\txsmaxcdp %vs1, %vs1, ", NULL, true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_NAN_MIN, "a > NaN ? NaN : a", "\txsmincdp %vs1, ", ", %vs1", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_NAN_MIN, "a > NaN ? NaN : a", "\txsmincdp %vs1, %vs1, ", NULL, false);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", BOUND_MAX, "a > 2.5 ? a : 2.5", "\txsmaxcdp", NULL, false);
         /* Every 64-bit CPU has the graphics group. */
         if (arch == ANVIL_ARCH_PPC32) {

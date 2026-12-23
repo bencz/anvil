@@ -4654,15 +4654,17 @@ static void reload_cache_note(reload_cache_t *cache, const anvil_mir_func_t *fun
     }
 }
 
-/* What an instruction writes: its result's register, its clobbers and its
- * printer scratch, and their aliases. */
+/* What an instruction writes: its result's register (a registerless
+ * result's nominal register too, as before aliases: forgetting a register
+ * is always safe), its clobbers and its printer scratch, and their
+ * aliases. */
 static void reload_cache_forget_writes(reload_cache_t *cache, const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
 {
     uint64_t written[ANVIL_MIR_REG_CLASS_COUNT];
     anvil_mir_instr_destroys(func, instr, written);
-    size_t key = instr->def != ANVIL_MIR_NO_VREG ? anvil_mir_assigned_register(func, instr->def) : SIZE_MAX;
-    if (key != SIZE_MAX)
-        anvil_mir_mark_storage(func, key, written);
+    const anvil_regalloc_assignment_t *result = instr->def != ANVIL_MIR_NO_VREG ? &func->assignments[instr->def] : NULL;
+    if (result && !result->spilled && result->phys_reg >= 0 && result->phys_reg < ANVIL_MIR_CLASS_REGISTERS)
+        anvil_mir_mark_storage(func, anvil_mir_register_key(func->vregs[instr->def].reg_class, result->phys_reg), written);
     for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
         reload_cache_forget_registers(cache, c, written[c]);
 }
