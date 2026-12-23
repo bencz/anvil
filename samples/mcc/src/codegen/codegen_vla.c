@@ -215,3 +215,140 @@ anvil_value_t *codegen_pointer_diff(mcc_codegen_t *cg, mcc_type_t *pointer_type,
     anvil_set_no_wrap(elements, true);
     return elements;
 }
+
+/* Stack lifetimes.  An array's storage is released where control leaves
+ * its scope, as clang does: the end of the block, a break or continue out
+ * of it, a goto to a label outside it or before its declaration.  A return
+ * needs nothing (the epilogue resets the stack).  Restoring the extent
+ * saved before the outermost array left releases every later one.  A jump
+ * into the scope of a variable-length array is an error (C11 6.8.4.2p2,
+ * 6.8.6.1p1), so the saved extent dominates every exit that restores it. */
+
+bool codegen_vla_enter(mcc_codegen_t *cg, const mcc_ast_node_t *decl)
+{
+    if (cg->num_vla_saves == cg->cap_vla_saves) {
+        size_t capacity;
+        if (!codegen_next_capacity(cg, cg->cap_vla_saves, 8, &capacity)) return false;
+        void *grown = mcc_realloc_array(cg->mcc_ctx, cg->vla_saves, cg->cap_vla_saves, capacity, sizeof(cg->vla_saves[0]));
+        if (!grown) return false;
+        cg->vla_saves = grown;
+        cg->cap_vla_saves = capacity;
+    }
+    anvil_value_t *saved = anvil_build_stack_save(cg->anvil_ctx, "vla.stack");
+    if (!saved) return false;
+    cg->vla_saves[cg->num_vla_saves].decl = decl;
+    cg->vla_saves[cg->num_vla_saves].saved = saved;
+    cg->num_vla_saves++;
+    return true;
+}
+
+void codegen_vla_unwind(mcc_codegen_t *cg, size_t depth)
+{
+    if (depth < cg->num_vla_saves && !codegen_block_has_terminator(cg))
+        anvil_build_stack_restore(cg->anvil_ctx, cg->vla_saves[depth].saved);
+}
+
+void codegen_vla_leave(mcc_codegen_t *cg, size_t depth)
+{
+    if (depth >= cg->num_vla_saves) return;
+    codegen_vla_unwind(cg, depth);
+    cg->num_vla_saves = depth;
+}
+
+/* How many arrays at the front of `saves` are the declarations `decls`
+ * starts with: those a jump between the two places keeps. */
+static size_t kept_saves(const struct mcc_vla_save *saves, size_t num_saves, const mcc_ast_node_t *const *decls, size_t num_decls)
+{
+    size_t kept = 0;
+    while (kept < num_saves && kept < num_decls && saves[kept].decl == decls[kept])
+        kept++;
+    return kept;
+}
+
+void codegen_vla_jump_error(mcc_codegen_t *cg, mcc_location_t location, const mcc_ast_node_t *decl)
+{
+    mcc_error_at(cg->mcc_ctx, location, "jump into the scope of variable-length array '%s'", decl->data.var_decl.name);
+}
+
+void codegen_vla_goto(mcc_codegen_t *cg, const char *label, mcc_location_t location)
+{
+    size_t index = codegen_label_index(cg, label);
+    if (index == SIZE_MAX) return;
+    anvil_block_t *target = cg->labels[index].block;
+    if (cg->labels[index].reached) {
+        size_t kept = kept_saves(cg->vla_saves, cg->num_vla_saves, cg->labels[index].vla_decls, cg->labels[index].num_vla_decls);
+        if (kept < cg->labels[index].num_vla_decls)
+            codegen_vla_jump_error(cg, location, cg->labels[index].vla_decls[kept]);
+        codegen_vla_unwind(cg, kept);
+        anvil_build_br(cg->anvil_ctx, target);
+        return;
+    }
+    if (cg->num_vla_jumps == cg->cap_vla_jumps) {
+        size_t capacity;
+        if (!codegen_next_capacity(cg, cg->cap_vla_jumps, 8, &capacity)) return;
+        void *grown = mcc_realloc_array(cg->mcc_ctx, cg->vla_jumps, cg->cap_vla_jumps, capacity, sizeof(cg->vla_jumps[0]));
+        if (!grown) return;
+        cg->vla_jumps = grown;
+        cg->cap_vla_jumps = capacity;
+    }
+    anvil_block_t *block = NULL;
+    struct mcc_vla_save *saves = NULL;
+    if (cg->num_vla_saves) {
+        char name[32];
+        snprintf(name, sizeof(name), "goto%d.vla", cg->label_counter++);
+        block = anvil_block_create(cg->current_func, name);
+        saves = mcc_alloc_array(cg->mcc_ctx, cg->num_vla_saves, sizeof(*saves));
+        if (!block || !saves) return;
+        memcpy(saves, cg->vla_saves, cg->num_vla_saves * sizeof(*saves));
+    }
+    cg->vla_jumps[cg->num_vla_jumps].label = label;
+    cg->vla_jumps[cg->num_vla_jumps].location = location;
+    cg->vla_jumps[cg->num_vla_jumps].block = block;
+    cg->vla_jumps[cg->num_vla_jumps].saves = saves;
+    cg->vla_jumps[cg->num_vla_jumps].num_saves = cg->num_vla_saves;
+    cg->num_vla_jumps++;
+    anvil_build_br(cg->anvil_ctx, block ? block : target);
+}
+
+/* Completes the forward jumps to `label`, whose block `target` is, where
+ * the arrays `decls` are in scope. */
+static void complete_jumps(mcc_codegen_t *cg, const char *label, anvil_block_t *target, const mcc_ast_node_t *const *decls, size_t num_decls)
+{
+    anvil_block_t *resume = cg->current_block;
+    for (size_t i = 0; i < cg->num_vla_jumps; i++) {
+        if (!cg->vla_jumps[i].label || strcmp(cg->vla_jumps[i].label, label) != 0) continue;
+        cg->vla_jumps[i].label = NULL;
+        size_t kept = kept_saves(cg->vla_jumps[i].saves, cg->vla_jumps[i].num_saves, decls, num_decls);
+        if (kept < num_decls)
+            codegen_vla_jump_error(cg, cg->vla_jumps[i].location, decls[kept]);
+        if (!cg->vla_jumps[i].block) continue;
+        codegen_set_current_block(cg, cg->vla_jumps[i].block);
+        if (kept < cg->vla_jumps[i].num_saves)
+            anvil_build_stack_restore(cg->anvil_ctx, cg->vla_jumps[i].saves[kept].saved);
+        anvil_build_br(cg->anvil_ctx, target);
+    }
+    if (resume) codegen_set_current_block(cg, resume);
+}
+
+void codegen_vla_label(mcc_codegen_t *cg, const char *label)
+{
+    size_t index = codegen_label_index(cg, label);
+    if (index == SIZE_MAX) return;
+    const mcc_ast_node_t **decls = cg->num_vla_saves ? mcc_alloc_array(cg->mcc_ctx, cg->num_vla_saves, sizeof(*decls)) : NULL;
+    if (cg->num_vla_saves && !decls) return;
+    for (size_t i = 0; i < cg->num_vla_saves; i++)
+        decls[i] = cg->vla_saves[i].decl;
+    cg->labels[index].reached = true;
+    cg->labels[index].vla_decls = decls;
+    cg->labels[index].num_vla_decls = cg->num_vla_saves;
+    complete_jumps(cg, label, cg->labels[index].block, decls, cg->num_vla_saves);
+}
+
+void codegen_vla_finish(mcc_codegen_t *cg)
+{
+    /* A jump to a label the function never defines: the parser reports it;
+     * the block still branches so the IR stays well formed. */
+    for (size_t i = 0; i < cg->num_vla_jumps; i++)
+        if (cg->vla_jumps[i].label)
+            complete_jumps(cg, cg->vla_jumps[i].label, codegen_get_label_block(cg, cg->vla_jumps[i].label), NULL, 0);
+}

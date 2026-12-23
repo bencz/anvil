@@ -897,14 +897,9 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
         return false;
 
     int word = (int)emit->desc->word_size;
-    /* A frame pointer only where r1 moves (dynamic allocation) or the
-     * variadic homing code addresses through it. */
-    emit->frame_pointer = false;
-    for (size_t index = 0; index < anvil_mir_num_instrs(emit->mir); index++) {
-        anvil_mir_instr_info_t info;
-        if (anvil_mir_get_instr_info(emit->mir, index, &info) && (info.op == ANVIL_MIR_OP_DYN_ALLOCA || info.op == ANVIL_MIR_OP_VA_START))
-            emit->frame_pointer = true;
-    }
+    /* A frame pointer only where r1 moves (a dynamic allocation or a stack
+     * restore) or the variadic homing code addresses through it. */
+    emit->frame_pointer = anvil_mir_moves_stack_pointer(emit->mir) || anvil_mir_has_op(emit->mir, ANVIL_MIR_OP_VA_START);
     int offset = emit->frame_pointer ? word : 0;
     emit->gpr_save_offsets[PPC_FRAME_POINTER] = emit->frame_pointer ? offset : -1;
 
@@ -2692,6 +2687,23 @@ static void ppc_emit_dyn_alloca(ppc_mir_emit_t *emit, size_t instr_index, const 
     ppc_emit_addi_large(emit, dst_assignment->phys_reg, PPC_STACK_POINTER, prefix);
 }
 
+/* r1 copied out, or set back.  A saved r1 still heads a back chain: the
+ * dynamic allocations made since lie below it and left its word alone. */
+static void ppc_emit_stack_extent(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
+{
+    bool save = info->op == ANVIL_MIR_OP_STACK_SAVE;
+    anvil_mir_vreg_t extent = save ? info->def : anvil_mir_get_instr_use(emit->mir, instr_index, 0);
+    const char *reg = extent == ANVIL_MIR_NO_VREG ? NULL : ppc_reg_name(emit, extent);
+    if (!reg || emit->failed) {
+        emit->failed = true;
+        return;
+    }
+    if (save)
+        anvil_strbuf_appendf(&emit->code, "\tmr %s, %%r1\n", reg);
+    else
+        anvil_strbuf_appendf(&emit->code, "\tmr %%r1, %s\n", reg);
+}
+
 /* +0.0 by xxlxor where VSX exists; with ISA 3.1 any other value by
  * xxspltidp or two xxsplti32dx; elsewhere a load from the function's
  * literal pool: PC-relative plfd, or through r11 (the printer's temporary)
@@ -4376,6 +4388,10 @@ static void ppc_emit_instr_body(ppc_mir_emit_t *emit, size_t instr_index, const 
     case ANVIL_MIR_OP_DYN_ALLOCA:
         ppc_emit_dyn_alloca(emit, instr_index, info);
         break;
+    case ANVIL_MIR_OP_STACK_SAVE:
+    case ANVIL_MIR_OP_STACK_RESTORE:
+        ppc_emit_stack_extent(emit, instr_index, info);
+        break;
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:
         ppc_emit_incoming_stack_arg(emit, info);
         break;
@@ -4592,7 +4608,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     anvil_strbuf_append(&emit.code, "\t.cfi_endproc\n");
     if (emit.literals.count && !anvil_gnu_literal_pool_emit(&emit.code, &emit.literals, &anvil_obj_format_elf, anvil_mir_func_name(mir)))
         emit.failed = true;
-    if (!anvil_gnu_emit_mir_strings(&emit.code, mir, &anvil_obj_format_elf))
+    if (!anvil_gnu_emit_mir_strings(&emit.code, mir, &anvil_obj_format_elf, 1))
         emit.failed = true;
     anvil_gnu_literal_pool_destroy(&emit.literals);
 

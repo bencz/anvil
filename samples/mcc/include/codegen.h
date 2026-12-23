@@ -47,9 +47,11 @@ struct mcc_codegen {
     mcc_type_t *current_return_type;
     anvil_value_t *current_result_pointer;
     
-    /* For break/continue */
+    /* For break/continue, and how many of vla_saves their targets keep */
     anvil_block_t *break_target;
     anvil_block_t *continue_target;
+    size_t break_vla_depth;
+    size_t continue_vla_depth;
     
     /* Innermost switch being generated.  case/default labels may appear at
      * any depth of its body and resolve to these blocks; the merge block is
@@ -60,6 +62,7 @@ struct mcc_codegen {
         size_t num_cases;
         anvil_block_t *default_block;
         anvil_block_t *end_block;
+        size_t vla_depth;           /* vla_saves in scope at the switch */
         int id;
         bool active;
     } switch_info;
@@ -79,6 +82,31 @@ struct mcc_codegen {
     } *vla_lengths;
     size_t num_vla_lengths;
     size_t cap_vla_lengths;
+
+    /* The variable-length arrays in scope where code is being generated,
+     * outermost first: each declaration and the stack extent saved just
+     * before its allocation.  Leaving the scope of one restores its extent,
+     * which releases it and every later one (codegen_vla.c). */
+    struct mcc_vla_save {
+        const struct mcc_ast_node *decl;
+        anvil_value_t *saved;
+    } *vla_saves;
+    size_t num_vla_saves;
+    size_t cap_vla_saves;
+
+    /* Gotos to labels not reached yet, checked when the label is (a jump
+     * into an array's scope is an error).  One from the scope of an array
+     * branches to `block`, completed then with the restore of the arrays
+     * it leaves; `label` is NULL once done. */
+    struct {
+        const char *label;
+        mcc_location_t location;
+        anvil_block_t *block;
+        struct mcc_vla_save *saves;
+        size_t num_saves;
+    } *vla_jumps;
+    size_t num_vla_jumps;
+    size_t cap_vla_jumps;
     
     /* -g: the name of the file located last and its debug file number. */
     const char *debug_name;
@@ -114,10 +142,14 @@ struct mcc_codegen {
     size_t num_strings;
     size_t cap_strings;
     
-    /* Label mapping for goto */
+    /* Label mapping for goto; once a label is reached, the variable-length
+     * array declarations in scope there */
     struct {
         const char *name;
         anvil_block_t *block;
+        bool reached;
+        const struct mcc_ast_node **vla_decls;
+        size_t num_vla_decls;
     } *labels;
     size_t num_labels;
     size_t cap_labels;

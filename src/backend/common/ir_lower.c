@@ -691,6 +691,17 @@ bool anvil_ir_plan_shifted_indices(anvil_ir_lower_t *lower)
     return ok;
 }
 
+bool anvil_ir_lower_stack_extent(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
+{
+    if (instr->op == ANVIL_OP_STACK_SAVE) {
+        anvil_mir_vreg_t extent = instr->result ? lower->vreg_for_type(lower, instr->result->type) : ANVIL_MIR_NO_VREG;
+        return extent != ANVIL_MIR_NO_VREG && anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_STACK_SAVE, extent, NULL, 0) &&
+               anvil_lower_vreg_put(&lower->values, instr->result, extent);
+    }
+    anvil_mir_vreg_t extent = instr->num_operands == 1 ? pointer_register(lower, instr->operands[0]) : ANVIL_MIR_NO_VREG;
+    return extent != ANVIL_MIR_NO_VREG && anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_STACK_RESTORE, ANVIL_MIR_NO_VREG, &extent, 1);
+}
+
 bool anvil_ir_lower_gep(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 {
     if (instr->num_operands < 2 || !instr->result || !instr->aux_type)

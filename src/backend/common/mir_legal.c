@@ -213,9 +213,12 @@ static bool legal_instr(const anvil_mir_legal_target_t *target, const anvil_mir_
     case ANVIL_MIR_OP_LOAD:
     case ANVIL_MIR_OP_STORE:
         return access(target, mir, index, instr, error, error_len);
+    case ANVIL_MIR_OP_STACK_RESTORE:
+        return anvil_mir_legal_pointer(target, mir, anvil_mir_get_instr_use(mir, index, 0), index, error, error_len);
     case ANVIL_MIR_OP_SYMBOL_ADDR:
     case ANVIL_MIR_OP_FRAME_ADDR:
     case ANVIL_MIR_OP_DYN_ALLOCA:
+    case ANVIL_MIR_OP_STACK_SAVE:
         return is_pointer(target, anvil_mir_get_vreg_info(mir, instr->def)) ||
                anvil_format_failure(error, error_len, "%s MIR instruction %zu must define a %u-bit pointer", target->name, index, target->pointer_bits);
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:

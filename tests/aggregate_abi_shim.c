@@ -81,6 +81,27 @@ long c_va_pads(long n, ...)
     return t.c + (long)(f.f * 10) + (long)(d.d[0] * 100 + d.d[1] * 1000) + 10000 * y;
 }
 
+/* Ordinary records as unnamed arguments, in registers and past them. */
+struct one_int { int i; };
+struct one_float { float f; };
+long anvil_va_records(long n, ...);
+long anvil_call_va_records(void);
+long c_va_records(long n, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, n);
+    struct one_int i = __builtin_va_arg(ap, struct one_int);
+    struct one_float f = __builtin_va_arg(ap, struct one_float);
+    struct big b = __builtin_va_arg(ap, struct big);
+    long sum = i.i + (long)(f.f * 10) + 100 * (b.a + 3 * b.b + 7 * b.c);
+    for (long k = 0; k < 6; k++)
+        sum += __builtin_va_arg(ap, long) * (k + 1) * 1000;
+    struct one_int j = __builtin_va_arg(ap, struct one_int);
+    long y = __builtin_va_arg(ap, long);
+    __builtin_va_end(ap);
+    return sum + 1000000 * j.i + 10000000 * y;
+}
+
 long c_sum_big(struct big b) { return b.a + 10 * b.b + 100 * b.c; }
 struct big c_make_big(long seed) { struct big b = { seed, seed + 1, seed + 2 }; return b; }
 long c_mixed(double d, long a, float f, long b) { return a + 100 * b + 10000 * (long)d + 1000000 * (long)f; }
@@ -165,6 +186,8 @@ int aggregate_abi_check(void)
     if (anvil_spill(1, 2, 3, 4, 5, 6, 7, 8, 9, 4.0, s) != c_spill(1, 2, 3, 4, 5, 6, 7, 8, 9, 4.0, s)) return 10;
     if (anvil_call_c() != c_mixed(2.0, 3, 5.0f, 7) + c_spill(1, 2, 3, 4, 5, 6, 7, 8, 9, 4.0, s) + 12 + 5 + 5)
         return 11;
+#if __BIGGEST_ALIGNMENT__ >= 16
+    /* The generator builds these where the stack keeps 16-byte alignment. */
     struct tpad t = { 5 };
     if (anvil_take_tpad(1, t, 2.0, 3) != c_take_tpad(1, t, 2.0, 3)) return 12;
     struct fpad fp = { 1.5f };
@@ -188,6 +211,17 @@ int aggregate_abi_check(void)
     if (anvil_va_after(0, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, d23, 9L, 10L) != after) return 19;
 #if !defined(__powerpc__) || defined(__powerpc64__)
     if (c_va_after(0, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, d23, 9L, 10L) != after || anvil_call_va_after() != after) return 19;
+#endif
+#endif
+    struct one_int oi = { 3 }, oj = { 4 };
+    struct one_float of = { 1.5f };
+    struct big ob = { 1, 2, 3 };
+    long records = 3 + 15 + 2800 + 91000 + 4000000 + 70000000;
+    if (anvil_va_records(0, oi, of, ob, 1L, 2L, 3L, 4L, 5L, 6L, oj, 7L) != records) return 21;
+    /* 32-bit PowerPC: clang's va_arg of an aggregate past the GPRs crashes
+     * (see va_after). */
+#if !defined(__powerpc__) || defined(__powerpc64__)
+    if (c_va_records(0, oi, of, ob, 1L, 2L, 3L, 4L, 5L, 6L, oj, 7L) != records || anvil_call_va_records() != records) return 21;
 #endif
     struct hf4 h4 = { { 1, 2, 3, 4 } };
     long split = c_split(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, h4, 5);

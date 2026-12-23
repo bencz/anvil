@@ -222,7 +222,7 @@ static void x64_emit_prologue(x64_mir_emit_t *emit)
     } else {
         anvil_strbuf_append(&emit->base.code, emit->desc->format->text_section);
         anvil_obj_emit_binding(&emit->base.code, emit->desc->format, anvil_mir_func_linkage(emit->base.mir), symbol);
-        anvil_strbuf_appendf(&emit->base.code, "\t.type %s%s, @function\n", prefix, name);
+        anvil_obj_emit_function_type(&emit->base.code, emit->desc->format, prefix, name);
         anvil_strbuf_appendf(&emit->base.code, "%s%s:\n", prefix, name);
     }
 
@@ -997,7 +997,7 @@ static bool x64_target_instr(void *user, size_t instr_index, const anvil_mir_ins
 
 static void x64_emit_rodata(x64_mir_emit_t *emit)
 {
-    if (!anvil_gnu_emit_mir_strings(&emit->base.code, emit->base.mir, emit->desc->format))
+    if (!anvil_gnu_emit_mir_strings(&emit->base.code, emit->base.mir, emit->desc->format, 1))
         emit->base.failed = true;
     x86_gas_emit_literals(&emit->base);
 }
@@ -1089,10 +1089,8 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
     if (!emit.base.failed && !emit.base.code.failed && emit.desc->is_win64) {
         if (emit.has_frame)
             anvil_strbuf_append(&emit.base.code, "\t.seh_endproc\n");
-    } else if (!emit.base.failed && !emit.base.code.failed && !emit.desc->is_darwin) {
-        const char *prefix = emit.base.symbol_prefix;
-        const char *name = anvil_mir_func_name(mir);
-        anvil_strbuf_appendf(&emit.base.code, "\t.size %s%s, .-%s%s\n", prefix, name, prefix, name);
+    } else if (!emit.base.failed && !emit.base.code.failed) {
+        anvil_obj_emit_function_size(&emit.base.code, emit.desc->format, emit.base.symbol_prefix, anvil_mir_func_name(mir));
     }
     if (!emit.base.failed && !emit.base.code.failed) {
         x64_emit_rodata(&emit);

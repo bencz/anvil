@@ -143,13 +143,15 @@ static inline bool anvil_opt_access_range(const anvil_instr_t *instr, anvil_valu
 
 /* Whether `instr` may change memory a call reads: a store (masked too), a
  * block memory operation that writes, an atomic or volatile access, a call
- * that writes memory or is observable. */
+ * that writes memory or is observable, a stack restore (the dynamic
+ * allocations it releases are reused by later ones, so no access to them
+ * moves past it). */
 static inline bool anvil_opt_may_change_memory(const anvil_instr_t *instr)
 {
     if (instr->op == ANVIL_OP_CALL)
         return (anvil_opt_call_effects(instr) & ANVIL_OPT_CALL_CHANGES) != 0;
-    return instr->op == ANVIL_OP_STORE || instr->op == ANVIL_OP_MASKED_STORE || anvil_mem_op_writes(instr->op) || anvil_op_is_atomic(instr->op) ||
-           instr->memory_access.is_volatile;
+    return instr->op == ANVIL_OP_STORE || instr->op == ANVIL_OP_MASKED_STORE || instr->op == ANVIL_OP_STACK_RESTORE || anvil_mem_op_writes(instr->op) ||
+           anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile;
 }
 
 /* Whether `instr` may change memory `call` reads: as above, a store or a
@@ -817,22 +819,9 @@ static inline bool anvil_opt_next_vector_width(anvil_ctx_t *ctx, anvil_type_t *e
  * Typed-constant constructors (wrap the context-based builder API).
  * ------------------------------------------------------------------------- */
 
-static inline anvil_value_t *anvil_opt_make_const_int(anvil_ctx_t *ctx,
-                                                      const anvil_type_t *type,
-                                                      int64_t value)
+static inline anvil_value_t *anvil_opt_make_const_int(anvil_ctx_t *ctx, const anvil_type_t *type, int64_t value)
 {
-    if (!type) return NULL;
-    switch (type->kind) {
-        case ANVIL_TYPE_I8:  return anvil_const_i8(ctx,  (int8_t)value);
-        case ANVIL_TYPE_I16: return anvil_const_i16(ctx, (int16_t)value);
-        case ANVIL_TYPE_I32: return anvil_const_i32(ctx, (int32_t)value);
-        case ANVIL_TYPE_I64: return anvil_const_i64(ctx, value);
-        case ANVIL_TYPE_U8:  return anvil_const_u8(ctx,  (uint8_t)value);
-        case ANVIL_TYPE_U16: return anvil_const_u16(ctx, (uint16_t)value);
-        case ANVIL_TYPE_U32: return anvil_const_u32(ctx, (uint32_t)value);
-        case ANVIL_TYPE_U64: return anvil_const_u64(ctx, (uint64_t)value);
-        default: return NULL;
-    }
+    return anvil_const_int_typed(ctx, type, value);
 }
 
 /* A GEP index of `offset` elements (negative: below the base) as a signed

@@ -71,27 +71,28 @@ static void codegen_stmt_node(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
                              "break statement not within a loop or switch");
                 break;
             }
+            codegen_vla_unwind(cg, cg->break_vla_depth);
             anvil_build_br(cg->anvil_ctx, target);
             break;
         }
             
         case AST_CONTINUE_STMT:
             if (cg->continue_target) {
+                codegen_vla_unwind(cg, cg->continue_vla_depth);
                 anvil_build_br(cg->anvil_ctx, cg->continue_target);
             }
             break;
             
-        case AST_GOTO_STMT: {
-            anvil_block_t *target = codegen_get_label_block(cg, stmt->data.goto_stmt.label);
-            anvil_build_br(cg->anvil_ctx, target);
+        case AST_GOTO_STMT:
+            codegen_vla_goto(cg, stmt->data.goto_stmt.label, stmt->location);
             break;
-        }
         
         case AST_LABEL_STMT: {
             anvil_block_t *label_block = codegen_get_label_block(cg, stmt->data.label_stmt.label);
             if (!codegen_block_has_terminator(cg)) {
                 anvil_build_br(cg->anvil_ctx, label_block);
             }
+            codegen_vla_label(cg, stmt->data.label_stmt.label);
             codegen_set_current_block(cg, label_block);
             codegen_stmt(cg, stmt->data.label_stmt.stmt);
             break;
@@ -108,6 +109,8 @@ static void codegen_stmt_node(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
                              stmt->kind == AST_CASE_STMT ? "case" : "default");
                 break;
             }
+            if (cg->num_vla_saves > cg->switch_info.vla_depth)
+                codegen_vla_jump_error(cg, stmt->location, cg->vla_saves[cg->switch_info.vla_depth].decl);
             if (!codegen_block_has_terminator(cg))
                 anvil_build_br(cg->anvil_ctx, target);   /* fallthrough */
             codegen_set_current_block(cg, target);
@@ -166,7 +169,7 @@ static void codegen_stmt_node(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
                 anvil_type_t *innermost = codegen_type(cg, codegen_vla_innermost(var_type));
                 anvil_value_t *count = codegen_vla_bind(cg, var_type)
                     ? codegen_vla_element_count(cg, var_type) : NULL;
-                if (!innermost || !count)
+                if (!innermost || !count || !codegen_vla_enter(cg, stmt))
                     break;
                 alloca_val = anvil_build_alloca_dyn(cg->anvil_ctx, innermost,
                                                     count, stmt->data.var_decl.name);
@@ -276,9 +279,7 @@ static void codegen_unreached_decl(mcc_codegen_t *cg, mcc_ast_node_t *decl)
     }
     mcc_type_t *type = decl->data.var_decl.var_type;
     if (mcc_type_has_vla(type)) {
-        mcc_error_at(cg->mcc_ctx, decl->location,
-                     "jump into the scope of variable-length array '%s'",
-                     decl->data.var_decl.name);
+        codegen_vla_jump_error(cg, decl->location, decl);
         return;
     }
     anvil_value_t *storage = codegen_entry_alloca(
@@ -292,6 +293,7 @@ static void codegen_unreached_decl(mcc_codegen_t *cg, mcc_ast_node_t *decl)
 void codegen_compound_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
 {
     size_t saved_num_locals = cg->num_locals;
+    size_t saved_vla_depth = cg->num_vla_saves;
     for (size_t i = 0; i < stmt->data.compound_stmt.num_stmts; i++) {
         mcc_ast_node_t *child = stmt->data.compound_stmt.stmts[i];
         /* A terminator ends ordinary sequential code. Labels remain valid
@@ -316,6 +318,7 @@ void codegen_compound_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
         }
         codegen_stmt(cg, child);
     }
+    codegen_vla_leave(cg, saved_vla_depth);
     cg->num_locals = saved_num_locals;
 }
 
@@ -392,8 +395,10 @@ void codegen_while_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     
     anvil_block_t *old_break = cg->break_target;
     anvil_block_t *old_continue = cg->continue_target;
+    size_t old_break_depth = cg->break_vla_depth, old_continue_depth = cg->continue_vla_depth;
     cg->break_target = end_block;
     cg->continue_target = cond_block;
+    cg->break_vla_depth = cg->continue_vla_depth = cg->num_vla_saves;
     
     anvil_build_br(cg->anvil_ctx, cond_block);
     
@@ -415,6 +420,8 @@ void codegen_while_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     codegen_set_current_block(cg, end_block);
     cg->break_target = old_break;
     cg->continue_target = old_continue;
+    cg->break_vla_depth = old_break_depth;
+    cg->continue_vla_depth = old_continue_depth;
 }
 
 void codegen_do_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
@@ -431,8 +438,10 @@ void codegen_do_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     
     anvil_block_t *old_break = cg->break_target;
     anvil_block_t *old_continue = cg->continue_target;
+    size_t old_break_depth = cg->break_vla_depth, old_continue_depth = cg->continue_vla_depth;
     cg->break_target = end_block;
     cg->continue_target = cond_block;
+    cg->break_vla_depth = cg->continue_vla_depth = cg->num_vla_saves;
     
     anvil_build_br(cg->anvil_ctx, body_block);
     
@@ -453,6 +462,8 @@ void codegen_do_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     codegen_set_current_block(cg, end_block);
     cg->break_target = old_break;
     cg->continue_target = old_continue;
+    cg->break_vla_depth = old_break_depth;
+    cg->continue_vla_depth = old_continue_depth;
 }
 
 void codegen_for_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
@@ -461,6 +472,7 @@ void codegen_for_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
      * enclosing scope, including its condition, increment, and body, but not
      * statements that follow the loop. */
     size_t saved_num_locals = cg->num_locals;
+    size_t saved_vla_depth = cg->num_vla_saves;
     int id = cg->label_counter++;
     char cond_name[32], body_name[32], incr_name[32], end_name[32];
     snprintf(cond_name, sizeof(cond_name), "for%d.cond", id);
@@ -475,6 +487,7 @@ void codegen_for_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     
     anvil_block_t *old_break = cg->break_target;
     anvil_block_t *old_continue = cg->continue_target;
+    size_t old_break_depth = cg->break_vla_depth, old_continue_depth = cg->continue_vla_depth;
     cg->break_target = end_block;
     cg->continue_target = incr_block;
     
@@ -484,6 +497,8 @@ void codegen_for_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     } else if (stmt->data.for_stmt.init) {
         codegen_expr(cg, stmt->data.for_stmt.init);
     }
+    /* Arrays the initializer declares live until the loop ends. */
+    cg->break_vla_depth = cg->continue_vla_depth = cg->num_vla_saves;
     anvil_build_br(cg->anvil_ctx, cond_block);
     
     /* Condition */
@@ -512,9 +527,12 @@ void codegen_for_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     anvil_build_br(cg->anvil_ctx, cond_block);
     
     codegen_set_current_block(cg, end_block);
+    codegen_vla_leave(cg, saved_vla_depth);
     cg->num_locals = saved_num_locals;
     cg->break_target = old_break;
     cg->continue_target = old_continue;
+    cg->break_vla_depth = old_break_depth;
+    cg->continue_vla_depth = old_continue_depth;
 }
 
 /* Collects the case/default labels that belong to a switch body, at any
@@ -644,21 +662,24 @@ void codegen_switch_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     /* switch (__builtin_expect(x, k)): x is likely k, in the labels'
      * type. */
     int64_t expected = 0;
-    bool hinted = codegen_expected_value(stmt->data.switch_stmt.expr, &expected);
+    bool hinted = codegen_expected_value(cg, stmt->data.switch_stmt.expr, &expected);
     expected = mcc_type_wrap_value(switch_c_type, expected);
 
     struct mcc_switch_info saved = cg->switch_info;
     anvil_block_t *old_break = cg->break_target;
+    size_t old_break_depth = cg->break_vla_depth;
     size_t saved_num_locals = cg->num_locals;
     cg->switch_info.cases = cases;
     cg->switch_info.blocks = case_blocks;
     cg->switch_info.num_cases = num_cases;
     cg->switch_info.default_block = NULL;
     cg->switch_info.end_block = NULL;
+    cg->switch_info.vla_depth = cg->num_vla_saves;
     cg->switch_info.id = id;
     cg->switch_info.active = true;
     /* Breaks resolve through codegen_switch_end_block. */
     cg->break_target = NULL;
+    cg->break_vla_depth = cg->num_vla_saves;
 
     for (size_t i = 0; i < num_cases; i++) {
         char name[48];
@@ -710,7 +731,7 @@ void codegen_switch_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
             size_t successor = 0;
             for (size_t i = 0; i < num_cases && !successor; i++) {
                 int64_t label;
-                if (codegen_integer_constant(cases[i]->data.case_stmt.expr, &label) && mcc_type_wrap_value(switch_c_type, label) == expected)
+                if (codegen_integer_constant(cg, cases[i]->data.case_stmt.expr, &label) && mcc_type_wrap_value(switch_c_type, label) == expected)
                     successor = i + 1;
             }
             anvil_block_set_branch_hint(cg->current_block, successor, ANVIL_BRANCH_LIKELY);
@@ -722,8 +743,8 @@ void codegen_switch_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
         low = codegen_convert_value(cg, low, case_node->data.case_stmt.expr->type,
                                     switch_c_type, "case.cast");
         int64_t label_low = 0, label_high = 0;
-        bool known = hinted && codegen_integer_constant(case_node->data.case_stmt.expr, &label_low) &&
-                     (!case_node->data.case_stmt.end_expr || codegen_integer_constant(case_node->data.case_stmt.end_expr, &label_high));
+        bool known = hinted && codegen_integer_constant(cg, case_node->data.case_stmt.expr, &label_low) &&
+                     (!case_node->data.case_stmt.end_expr || codegen_integer_constant(cg, case_node->data.case_stmt.end_expr, &label_high));
         label_low = mcc_type_wrap_value(switch_c_type, label_low);
         label_high = mcc_type_wrap_value(switch_c_type, label_high);
         anvil_block_t *next;
@@ -782,6 +803,7 @@ void codegen_switch_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
     anvil_block_t *end_block = cg->switch_info.end_block;
     cg->switch_info = saved;
     cg->break_target = old_break;
+    cg->break_vla_depth = old_break_depth;
     cg->num_locals = saved_num_locals;
     /* With no edge into the merge block the switch never completes and
      * whatever follows is unreachable: leave the current block terminated. */

@@ -133,22 +133,6 @@ static const char *systemz_storage_form(systemz_form_t form, bool wide, bool lon
     return !wide && long_displacement ? systemz_forms[form][2] : systemz_forms[form][wide];
 }
 
-const char *systemz_gpr_name(int reg)
-{
-    static const char *names[] = {"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"};
-    if (reg < 0 || reg > 15)
-        return "R?";
-    return names[reg];
-}
-
-static const char *systemz_fpr_name(int reg)
-{
-    static const char *names[] = {"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15"};
-    if (reg < 0 || reg > 15)
-        return "F?";
-    return names[reg];
-}
-
 static const anvil_mir_vreg_info_t *systemz_emit_vreg_info(systemz_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     return anvil_mir_get_vreg_info(emit->mir, vreg);
@@ -165,31 +149,33 @@ int systemz_phys_reg(systemz_emit_t *emit, anvil_mir_vreg_t vreg)
     return a ? a->phys_reg : 0;
 }
 
-static const char *systemz_vreg_reg_name(systemz_emit_t *emit, anvil_mir_vreg_t vreg)
+const char *systemz_vreg_reg_name(systemz_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, vreg);
     int reg = systemz_phys_reg(emit, vreg);
-    return info && info->reg_class == ANVIL_MIR_REG_FPR ? systemz_fpr_name(reg) : systemz_gpr_name(reg);
+    return info && info->reg_class == ANVIL_MIR_REG_FPR ? systemz_fpr(emit, reg) : systemz_gpr(emit, reg);
 }
 
-static bool systemz_prepare_frame(systemz_emit_t *emit)
+/* The arena frame: slots and spills from the local area, then the values
+ * and the address list of the widest call; R11 is its base. */
+bool systemz_mvs_prepare_frame(systemz_emit_t *emit)
 {
+    emit->frame_reg = 11;
+    emit->fpr_save_offset = -1;
     size_t num_instrs = anvil_mir_num_instrs(emit->mir), num_frame, num_spills;
     int offset;
     anvil_mir_slot_rules_t rules = {1, emit->desc->stack_alignment, 0, emit->desc->stack_alignment, false, 0, 0};
     if (!anvil_mir_layout_slots(emit->mir, (int)emit->desc->local_area_offset, &rules, &emit->frame_offsets, &num_frame, &emit->spill_offsets, &num_spills, &offset))
         return false;
-    emit->call_arg_value_offsets = malloc((num_instrs ? num_instrs : 1) * sizeof(*emit->call_arg_value_offsets));
-    emit->call_arg_is_last = calloc(num_instrs ? num_instrs : 1, sizeof(*emit->call_arg_is_last));
-    emit->call_arg_counts = calloc(num_instrs ? num_instrs : 1, sizeof(*emit->call_arg_counts));
-    if (!emit->call_arg_value_offsets || !emit->call_arg_is_last || !emit->call_arg_counts) {
+    emit->num_frame_offsets = num_frame;
+    size_t entries = num_instrs ? num_instrs : 1;
+    emit->call_arg_value_offsets = anvil_ctx_malloc(emit->ctx, entries * sizeof(*emit->call_arg_value_offsets));
+    emit->call_arg_is_last = anvil_ctx_calloc(emit->ctx, entries, sizeof(*emit->call_arg_is_last));
+    emit->call_arg_counts = anvil_ctx_calloc(emit->ctx, entries, sizeof(*emit->call_arg_counts));
+    if (!emit->call_arg_value_offsets || !emit->call_arg_is_last || !emit->call_arg_counts)
         return false;
-    }
-    for (size_t i = 0; i < num_instrs; i++) {
+    for (size_t i = 0; i < num_instrs; i++)
         emit->call_arg_value_offsets[i] = -1;
-    }
-
-
     emit->max_call_args = 0;
     int max_call_value_bytes = 0;
     for (size_t i = 0; i < num_instrs; i++) {
@@ -266,24 +252,24 @@ void systemz_emit_load_imm(systemz_emit_t *emit, int reg, int64_t imm)
 {
     if (emit->desc->has_64bit_gprs) {
         if (systemz_simm16(imm)) {
-            anvil_strbuf_appendf(&emit->code, "         LGHI  %s,%lld\n", systemz_gpr_name(reg), (long long)imm);
+            systemz_op(emit, "LGHI", "%s,%lld", systemz_temp(emit, reg), (long long)imm);
         } else if (anvil_mir_isel_fits_int32(imm) && (emit->features & ANVIL_FEATURE_ZARCH_EIMM)) {
-            anvil_strbuf_appendf(&emit->code, "         LGFI  %s,%lld\n", systemz_gpr_name(reg), (long long)imm);
+            systemz_op(emit, "LGFI", "%s,%lld", systemz_temp(emit, reg), (long long)imm);
         } else if (anvil_mir_isel_fits_int32(imm)) {
             /* No extended immediates before the z9-109. */
-            anvil_strbuf_appendf(&emit->code, "         LGF   %s,=F'%lld'\n", systemz_gpr_name(reg), (long long)imm);
+            systemz_op(emit, "LGF", "%s,%s", systemz_temp(emit, reg), systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, imm, NULL));
         } else {
-            anvil_strbuf_appendf(&emit->code, "         LG    %s,=FD'%lld'\n", systemz_gpr_name(reg), (long long)imm);
+            systemz_op(emit, "LG", "%s,%s", systemz_temp(emit, reg), systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 8, imm, NULL));
         }
         return;
     }
 
     if (imm >= 0 && imm <= 4095) {
-        anvil_strbuf_appendf(&emit->code, "         LA    %s,%lld\n", systemz_gpr_name(reg), (long long)imm);
+        systemz_op(emit, "LA", "%s,%lld", systemz_temp(emit, reg), (long long)imm);
     } else if ((emit->features & ANVIL_FEATURE_ZARCH_IMMREL) && systemz_simm16(imm)) {
-        anvil_strbuf_appendf(&emit->code, "         LHI   %s,%lld\n", systemz_gpr_name(reg), (long long)imm);
+        systemz_op(emit, "LHI", "%s,%lld", systemz_temp(emit, reg), (long long)imm);
     } else {
-        anvil_strbuf_appendf(&emit->code, "         L     %s,=F'%lld'\n", systemz_gpr_name(reg), (long long)imm);
+        systemz_op(emit, "L", "%s,%s", systemz_temp(emit, reg), systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, imm, NULL));
     }
 }
 
@@ -312,28 +298,27 @@ static void systemz_emit_load_fp_imm(systemz_emit_t *emit, int reg, uint16_t siz
         }
     }
     if (single)
-        anvil_strbuf_appendf(&emit->code, "         LE    %s,=X'%08X'\n", systemz_fpr_name(reg), (unsigned)(uint32_t)bits);
+        systemz_op(emit, "LE", "%s,%s", systemz_fpr(emit, reg), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, (unsigned)size, (int64_t)(uint32_t)bits, NULL));
     else
-        anvil_strbuf_appendf(&emit->code, "         LD    %s,=XL8'%016llX'\n", systemz_fpr_name(reg), (unsigned long long)bits);
+        systemz_op(emit, "LD", "%s,%s", systemz_fpr(emit, reg), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 8, (int64_t)bits, NULL));
 }
 
-static void systemz_emit_header(systemz_emit_t *emit)
-{
-    /* The module's control section, equates and bindings come from
-     * emit_module_begin. */
-    anvil_strbuf_appendf(&emit->code, "*        FUNCTION %s (%s)\n", emit->func_label, emit->desc->name);
-}
-
-/* Block labels: the function's name, '#', the block index (source block
- * names can be long or collide once uppercased). */
+/* Block labels: the function's local prefix and the block index (source
+ * block names can be long or collide once uppercased). */
 static void systemz_block_label(systemz_emit_t *emit, anvil_mir_block_t block, char *out, size_t out_len)
 {
-    snprintf(out, out_len, "%s#B%u", emit->func_label, (unsigned)block);
+    systemz_local_label(emit, out, out_len, "B%u", (unsigned)block);
+}
+
+/* The label a branch to `block` takes: where the layout lands it. */
+static void systemz_branch_label(systemz_emit_t *emit, anvil_mir_block_t block, char *out, size_t out_len)
+{
+    systemz_block_label(emit, anvil_mir_layout_target(&emit->layout, block), out, out_len);
 }
 
 /* `long_disp`: a displacement outside the RX forms' range, in their RXY
  * forms (LG/STG are RXY already). */
-static const char *systemz_load_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_reg_class_t reg_class, bool long_disp)
+const char *systemz_load_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_reg_class_t reg_class, bool long_disp)
 {
     if (reg_class == ANVIL_MIR_REG_FPR)
         return size_bits == 32 ? (long_disp ? "LEY" : "LE") : (long_disp ? "LDY" : "LD");
@@ -346,7 +331,7 @@ static const char *systemz_load_op(systemz_emit_t *emit, uint16_t size_bits, anv
     return "LG";
 }
 
-static const char *systemz_store_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_reg_class_t reg_class, bool long_disp)
+const char *systemz_store_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_reg_class_t reg_class, bool long_disp)
 {
     if (reg_class == ANVIL_MIR_REG_FPR)
         return size_bits == 32 ? (long_disp ? "STEY" : "STE") : (long_disp ? "STDY" : "STD");
@@ -372,12 +357,12 @@ static bool systemz_narrow_needs_extension(systemz_emit_t *emit, const anvil_mir
     return info && info->reg_class == ANVIL_MIR_REG_GPR && info->size_bits <= 16 && !anvil_mir_isel_low_bits_only(&emit->isel, dst);
 }
 
-static void systemz_emit_narrow_load_prefix(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst)
+void systemz_emit_narrow_load_prefix(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst)
 {
     /* IC inserts the byte: the rest of the register is cleared first. */
     if (!systemz_narrow_needs_extension(emit, info, dst) || info->size_bits > 8)
         return;
-    anvil_strbuf_appendf(&emit->code, "         %s    %s,%s\n", systemz_register_form(emit, SYSTEMZ_XOR), systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, dst));
+    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_XOR), "%s,%s", systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, dst));
 }
 
 /* The one instruction extending a `bits`-wide value in any register into
@@ -387,7 +372,7 @@ static void systemz_emit_narrow_load_prefix(systemz_emit_t *emit, const anvil_mi
  * is none. */
 static const char *systemz_extend_mnemonic(const systemz_emit_t *emit, uint16_t bits, bool is_signed)
 {
-    static const char *const forms[2][3] = { { "LLGCR", "LLGHR", "LLGFR" }, { "LGBR ", "LGHR ", "LGFR " } };
+    static const char *const forms[2][3] = { { "LLGCR", "LLGHR", "LLGFR" }, { "LGBR", "LGHR", "LGFR" } };
     if (!emit->desc->has_64bit_gprs || (bits != 8 && bits != 16 && bits != 32) || (bits < 32 && !(emit->features & ANVIL_FEATURE_ZARCH_EIMM)))
         return NULL;
     return forms[is_signed][bits == 8 ? 0 : bits == 16 ? 1 : 2];
@@ -397,28 +382,29 @@ static void systemz_emit_integer_normalize(systemz_emit_t *emit, const char *reg
 {
     const char *extend = bits < 32 ? systemz_extend_mnemonic(emit, bits, is_signed) : NULL;
     if (extend) {
-        anvil_strbuf_appendf(&emit->code, "         %s %s,%s\n", extend, reg, reg);
+        systemz_op(emit, extend, "%s,%s", reg, reg);
         return;
     }
     if (bits <= 8) {
         if (is_signed) {
-            anvil_strbuf_appendf(&emit->code, "         SLL   %s,24\n         SRA   %s,24\n", reg, reg);
+            systemz_op(emit, "SLL", "%s,24", reg);
+            systemz_op(emit, "SRA", "%s,24", reg);
         } else {
-            anvil_strbuf_appendf(&emit->code, "         N     %s,=X'000000FF'\n", reg);
+            systemz_op(emit, "N", "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x000000FF, NULL));
         }
     } else if (bits <= 16) {
         if (is_signed) {
-            anvil_strbuf_appendf(&emit->code, "         SLL   %s,16\n         SRA   %s,16\n", reg, reg);
+            systemz_op(emit, "SLL", "%s,16", reg);
+            systemz_op(emit, "SRA", "%s,16", reg);
         } else {
-            anvil_strbuf_appendf(&emit->code, "         N     %s,=X'0000FFFF'\n", reg);
+            systemz_op(emit, "N", "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x0000FFFF, NULL));
         }
     }
-    if (emit->desc->has_64bit_gprs && bits <= 32) {
-        anvil_strbuf_appendf(&emit->code, "         %s %s,%s\n", systemz_extend_mnemonic(emit, 32, is_signed), reg, reg);
-    }
+    if (emit->desc->has_64bit_gprs && bits <= 32)
+        systemz_op(emit, systemz_extend_mnemonic(emit, 32, is_signed), "%s,%s", reg, reg);
 }
 
-static void systemz_emit_narrow_load_suffix(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst)
+void systemz_emit_narrow_load_suffix(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst)
 {
     if (!systemz_narrow_needs_extension(emit, info, dst))
         return;
@@ -517,17 +503,19 @@ static void systemz_emit_copy(systemz_emit_t *emit, anvil_mir_vreg_t dst, anvil_
         bool into_fpr = info->reg_class == ANVIL_MIR_REG_FPR;
         const char *store = into_fpr ? (wide ? "STG" : "ST") : (wide ? "STD" : "STE");
         const char *load = into_fpr ? (wide ? "LD" : "LE") : (wide ? "LG" : "L");
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%u(,R11)\n         %-5s %s,%u(,R11)\n", store, systemz_vreg_reg_name(emit, src),
-                             emit->desc->fp_temp_offset, load, systemz_vreg_reg_name(emit, dst), emit->desc->fp_temp_offset);
+        const char *base = systemz_gpr(emit, emit->frame_reg), *index = systemz_no_index(emit);
+        unsigned off = emit->desc->fp_temp_offset;
+        systemz_op(emit, store, "%s,%u(%s%s)", systemz_vreg_reg_name(emit, src), off, index, base);
+        systemz_op(emit, load, "%s,%u(%s%s)", systemz_vreg_reg_name(emit, dst), off, index, base);
         return;
     }
     /* Into its own register: nothing moves. */
     if (strcmp(systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src)) == 0)
         return;
     if (info->reg_class == ANVIL_MIR_REG_FPR) {
-        anvil_strbuf_appendf(&emit->code, "         %s   %s,%s\n", info->size_bits == 32 ? "LER" : "LDR", systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src));
+        systemz_op(emit, info->size_bits == 32 ? "LER" : "LDR", "%s,%s", systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src));
     } else {
-        anvil_strbuf_appendf(&emit->code, "         %s    %s,%s\n", systemz_register_form(emit, SYSTEMZ_COPY), systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src));
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src));
     }
 }
 
@@ -536,14 +524,14 @@ static void systemz_emit_unsigned_divmod(systemz_emit_t *emit, anvil_mir_instr_i
     const char *divisor = systemz_vreg_reg_name(emit, rhs);
     const char *dividend = systemz_vreg_reg_name(emit, lhs);
     const char *dst = systemz_vreg_reg_name(emit, instr.def);
-    anvil_strbuf_appendf(&emit->code, "         %-5s R1,%s\n", systemz_form(SYSTEMZ_COPY, wide), dividend);
-    anvil_strbuf_appendf(&emit->code, "         %-5s R0,R0\n", systemz_form(SYSTEMZ_XOR, wide));
+    systemz_op(emit, systemz_form(SYSTEMZ_COPY, wide), "%s,%s", systemz_temp(emit, 1), dividend);
+    systemz_op(emit, systemz_form(SYSTEMZ_XOR, wide), "%s,%s", systemz_temp(emit, 0), systemz_temp(emit, 0));
     /* z/Architecture divides the R0:R1 pair logically (DLR, DLGR): the
      * remainder to R0, the quotient to R1.  Earlier models shift and
      * subtract one bit at a time. */
     if (emit->desc->has_64bit_gprs) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", systemz_form(SYSTEMZ_DIVIDE_LOGICAL, wide), divisor);
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_COPY, wide), dst, instr.op == ANVIL_MIR_OP_UMOD ? "R0" : "R1");
+        systemz_op(emit, systemz_form(SYSTEMZ_DIVIDE_LOGICAL, wide), "%s,%s", systemz_temp(emit, 0), divisor);
+        systemz_op(emit, systemz_form(SYSTEMZ_COPY, wide), "%s,%s", dst, instr.op == ANVIL_MIR_OP_UMOD ? systemz_temp(emit, 0) : systemz_temp(emit, 1));
         return;
     }
 
@@ -553,50 +541,50 @@ static void systemz_emit_unsigned_divmod(systemz_emit_t *emit, anvil_mir_instr_i
         char no_input[SYSTEMZ_INTERNAL_LABEL_CAP];
         char do_subtract[SYSTEMZ_INTERNAL_LABEL_CAP];
         char no_subtract[SYSTEMZ_INTERNAL_LABEL_CAP];
-        snprintf(carry_done, sizeof(carry_done), "%s#UDIV_C_%u_%u", emit->func_label, emit->label_counter, bit);
-        snprintf(no_input, sizeof(no_input), "%s#UDIV_I_%u_%u", emit->func_label, emit->label_counter, bit);
-        snprintf(do_subtract, sizeof(do_subtract), "%s#UDIV_D_%u_%u", emit->func_label, emit->label_counter, bit);
-        snprintf(no_subtract, sizeof(no_subtract), "%s#UDIV_S_%u_%u", emit->func_label, emit->label_counter, bit);
+        systemz_local_label(emit, carry_done, sizeof(carry_done), "UDIV_C_%u_%u", emit->label_counter, bit);
+        systemz_local_label(emit, no_input, sizeof(no_input), "UDIV_I_%u_%u", emit->label_counter, bit);
+        systemz_local_label(emit, do_subtract, sizeof(do_subtract), "UDIV_D_%u_%u", emit->label_counter, bit);
+        systemz_local_label(emit, no_subtract, sizeof(no_subtract), "UDIV_S_%u_%u", emit->label_counter, bit);
         if (wide) {
-            anvil_strbuf_append(&emit->code, "         XGR   R14,R14\n"
-                                             "         LTGR  R0,R0\n");
-            anvil_strbuf_appendf(&emit->code, "         BNM   %s\n", carry_done);
-            anvil_strbuf_append(&emit->code, "         AGHI  R14,1\n");
-            anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", carry_done);
-            anvil_strbuf_append(&emit->code, "         TMHH  R1,X'8000'\n"
-                                             "         SLLG  R0,R0,1\n");
-            anvil_strbuf_appendf(&emit->code, "         BZ    %s\n", no_input);
-            anvil_strbuf_append(&emit->code, "         AGHI  R0,1\n");
-            anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", no_input);
-            anvil_strbuf_append(&emit->code, "         SLLG  R1,R1,1\n");
-            anvil_strbuf_append(&emit->code, "         LTGR  R14,R14\n");
-            anvil_strbuf_appendf(&emit->code, "         BNZ   %s\n", do_subtract);
-            anvil_strbuf_appendf(&emit->code, "         CLGR  R0,%s\n", divisor);
-            anvil_strbuf_appendf(&emit->code, "         BL    %s\n", no_subtract);
-            anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", do_subtract);
-            anvil_strbuf_appendf(&emit->code, "         SLGR  R0,%s\n", divisor);
-            anvil_strbuf_append(&emit->code, "         AGHI  R1,1\n");
+            systemz_op(emit, "XGR", "%s,%s", systemz_temp(emit, 14), systemz_temp(emit, 14));
+            systemz_op(emit, "LTGR", "%s,%s", systemz_temp(emit, 0), systemz_temp(emit, 0));
+            systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_LOW, carry_done);
+            systemz_op(emit, "AGHI", "%s,1", systemz_temp(emit, 14));
+            systemz_label(emit, carry_done);
+            systemz_op(emit, "TMHH", "%s,32768", systemz_temp(emit, 1));
+            systemz_op(emit, "SLLG", "%s,%s,1", systemz_temp(emit, 0), systemz_temp(emit, 0));
+            systemz_branch(emit, SYSTEMZ_CC_ZERO, no_input);
+            systemz_op(emit, "AGHI", "%s,1", systemz_temp(emit, 0));
+            systemz_label(emit, no_input);
+            systemz_op(emit, "SLLG", "%s,%s,1", systemz_temp(emit, 1), systemz_temp(emit, 1));
+            systemz_op(emit, "LTGR", "%s,%s", systemz_temp(emit, 14), systemz_temp(emit, 14));
+            systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_ZERO, do_subtract);
+            systemz_op(emit, "CLGR", "%s,%s", systemz_temp(emit, 0), divisor);
+            systemz_branch(emit, SYSTEMZ_CC_LOW, no_subtract);
+            systemz_label(emit, do_subtract);
+            systemz_op(emit, "SLGR", "%s,%s", systemz_temp(emit, 0), divisor);
+            systemz_op(emit, "AGHI", "%s,1", systemz_temp(emit, 1));
         } else {
-            anvil_strbuf_append(&emit->code, "         XR    R14,R14\n"
-                                             "         LTR   R0,R0\n");
-            anvil_strbuf_appendf(&emit->code, "         BNM   %s\n", carry_done);
-            anvil_strbuf_append(&emit->code, "         LA    R14,1\n");
-            anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", carry_done);
-            anvil_strbuf_append(&emit->code, "         SLDL  R0,1\n");
-            anvil_strbuf_append(&emit->code, "         LTR   R14,R14\n");
-            anvil_strbuf_appendf(&emit->code, "         BNZ   %s\n", do_subtract);
-            anvil_strbuf_appendf(&emit->code, "         CLR   R0,%s\n", divisor);
-            anvil_strbuf_appendf(&emit->code, "         BL    %s\n", no_subtract);
-            anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", do_subtract);
-            anvil_strbuf_appendf(&emit->code, "         SR    R0,%s\n", divisor);
+            systemz_op(emit, "XR", "%s,%s", systemz_temp(emit, 14), systemz_temp(emit, 14));
+            systemz_op(emit, "LTR", "%s,%s", systemz_temp(emit, 0), systemz_temp(emit, 0));
+            systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_LOW, carry_done);
+            systemz_op(emit, "LA", "%s,1", systemz_temp(emit, 14));
+            systemz_label(emit, carry_done);
+            systemz_op(emit, "SLDL", "%s,1", systemz_temp(emit, 0));
+            systemz_op(emit, "LTR", "%s,%s", systemz_temp(emit, 14), systemz_temp(emit, 14));
+            systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_ZERO, do_subtract);
+            systemz_op(emit, "CLR", "%s,%s", systemz_temp(emit, 0), divisor);
+            systemz_branch(emit, SYSTEMZ_CC_LOW, no_subtract);
+            systemz_label(emit, do_subtract);
+            systemz_op(emit, "SR", "%s,%s", systemz_temp(emit, 0), divisor);
             /* Bit 0 is free after the shift; LA would clear the high bits
              * in 24/31-bit mode. */
-            anvil_strbuf_append(&emit->code, "         O     R1,=F'1'\n");
+            systemz_op(emit, "O", "%s,%s", systemz_temp(emit, 1), systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, 1, NULL));
         }
-        anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", no_subtract);
+        systemz_label(emit, no_subtract);
     }
     emit->label_counter++;
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_COPY, wide), dst, instr.op == ANVIL_MIR_OP_UMOD ? "R0" : "R1");
+    systemz_op(emit, systemz_form(SYSTEMZ_COPY, wide), "%s,%s", dst, instr.op == ANVIL_MIR_OP_UMOD ? systemz_temp(emit, 0) : systemz_temp(emit, 1));
 }
 
 /* Immediate operand forms, by CPU facility: AHI/MHI/CHI need the
@@ -746,10 +734,14 @@ static bool systemz_relative_operand(systemz_emit_t *emit, anvil_mir_instr_info_
     int64_t offset;
     if (!systemz_symbol_base(emit, index, base_use, &symbol, &offset))
         return false;
-    char upper[96];
-    systemz_symbol_name(upper, sizeof(upper), symbol);
+    char upper[SYSTEMZ_SYMBOL_CAP];
     char addend[ANVIL_ASM_ADDEND_SIZE];
-    snprintf(out, len, "%s%s", upper, anvil_asm_addend(addend, offset + (instr.has_imm ? instr.imm : 0)));
+    int written = 0;
+    if (systemz_emit_symbol_name(emit, upper, sizeof(upper), symbol))
+        written = snprintf(out, len, "%s%s", upper, anvil_asm_addend(addend, offset + (instr.has_imm ? instr.imm : 0)));
+    /* The base was never materialized: no other operand stands for it. */
+    if (written <= 0 || (size_t)written >= len)
+        emit->code.failed = true;
     return true;
 }
 
@@ -819,8 +811,7 @@ static void systemz_emit_risbg(systemz_emit_t *emit, anvil_mir_vreg_t def, anvil
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->mir, def);
     /* I4 + 128: the bits outside the run become zero. */
-    anvil_strbuf_appendf(&emit->code, "         RISBG %s,%s,%u,%u,%u\n", systemz_vreg_reg_name(emit, def), systemz_vreg_reg_name(emit, source), begin,
-                         end + 128, rm->rotate);
+    systemz_op(emit, "RISBG", "%s,%s,%u,%u,%u", systemz_vreg_reg_name(emit, def), systemz_vreg_reg_name(emit, source), begin, end + 128, rm->rotate);
     /* Condition code 0 exactly when the (zero-extended) result is zero. */
     anvil_print_flags_set(&emit->flags, systemz_phys_reg(emit, def), info && info->size_bits > 32 ? 8 : 4);
 }
@@ -917,7 +908,7 @@ static void systemz_emit_widening(systemz_emit_t *emit, anvil_mir_instr_info_t i
     emit->widening_at = SIZE_MAX;
     if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, emit->widening_factor))
         systemz_emit_copy(emit, instr.def, emit->widening_factor);
-    anvil_strbuf_appendf(&emit->code, "         MSGFR %s,%s\n", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, emit->widening_word));
+    systemz_op(emit, "MSGFR", "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, emit->widening_word));
 }
 
 /* With the miscellaneous-instruction-extensions facility 3 (z15), a
@@ -958,9 +949,8 @@ static void systemz_emit_complement(systemz_emit_t *emit, anvil_mir_instr_info_t
 {
     emit->complement_at = SIZE_MAX;
     bool wide = systemz_operand_wide(emit, emit->complement_operands[0]);
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%s\n", systemz_form((systemz_form_t)emit->complement_form, wide),
-                         systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, emit->complement_operands[0]),
-                         systemz_vreg_reg_name(emit, emit->complement_operands[1]));
+    systemz_op(emit, systemz_form((systemz_form_t)emit->complement_form, wide), "%s,%s,%s", systemz_vreg_reg_name(emit, instr.def),
+               systemz_vreg_reg_name(emit, emit->complement_operands[0]), systemz_vreg_reg_name(emit, emit->complement_operands[1]));
     anvil_print_flags_set(&emit->flags, systemz_phys_reg(emit, instr.def), wide ? 8 : 4);
 }
 
@@ -977,8 +967,8 @@ static void systemz_emit_insert(systemz_emit_t *emit, anvil_mir_instr_info_t ins
     }
     const char *dst = systemz_vreg_reg_name(emit, instr.def);
     if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, insert.base))
-        anvil_strbuf_appendf(&emit->code, "         LGR   %s,%s\n", dst, systemz_vreg_reg_name(emit, insert.base));
-    anvil_strbuf_appendf(&emit->code, "         RISBG %s,%s,%u,%u,%u\n", dst, systemz_vreg_reg_name(emit, insert.field), begin, end, insert.rm.rotate);
+        systemz_op(emit, "LGR", "%s,%s", dst, systemz_vreg_reg_name(emit, insert.base));
+    systemz_op(emit, "RISBG", "%s,%s,%u,%u,%u", dst, systemz_vreg_reg_name(emit, insert.field), begin, end, insert.rm.rotate);
 }
 
 /* A shift by a constant or an AND with one as RISBG: the one reading
@@ -1034,20 +1024,20 @@ static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t i
     int64_t imm;
     if (systemz_rhs_immediate(emit, index, &instr, &imm)) {
         if (shift && (wide || distinct)) {
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%d\n", shift_op, dst, src, (int)(imm & (wide ? 63 : 31)));
+            systemz_op(emit, shift_op, "%s,%s,%d", dst, src, (int)(imm & (wide ? 63 : 31)));
             return true;
         }
         /* A multiply by 2^k: the left shift. */
         int power = instr.op == ANVIL_MIR_OP_MUL ? systemz_pow2_shift(imm, wide) : -1;
         if (power > 0 && (wide || distinct)) {
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%d\n", systemz_form(SYSTEMZ_SHL_DISTINCT, wide), dst, src, power);
+            systemz_op(emit, systemz_form(SYSTEMZ_SHL_DISTINCT, wide), "%s,%s,%d", dst, src, power);
             return true;
         }
         if (distinct && (instr.op == ANVIL_MIR_OP_ADD || instr.op == ANVIL_MIR_OP_SUB)) {
             int64_t addend = instr.op == ANVIL_MIR_OP_ADD ? imm : -imm;
             if (!systemz_simm16(addend))
                 return false;
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%lld\n", systemz_form(SYSTEMZ_ADD_IMMEDIATE_DISTINCT, wide), dst, src, (long long)addend);
+            systemz_op(emit, systemz_form(SYSTEMZ_ADD_IMMEDIATE_DISTINCT, wide), "%s,%s,%lld", dst, src, (long long)addend);
             /* As AHI: a nonzero immediate cannot overflow to zero. */
             if (addend != 0)
                 anvil_print_flags_set(&emit->flags, def_reg, wide ? 8 : 4);
@@ -1060,7 +1050,7 @@ static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t i
         /* The count is a base register (R0 would mean none). */
         if (systemz_phys_reg(emit, rhs) == 0)
             return false;
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,0(%s)\n", shift_op, dst, src, count);
+        systemz_op(emit, shift_op, "%s,%s,0(%s)", dst, src, count);
         return true;
     }
     if (!distinct)
@@ -1071,7 +1061,7 @@ static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t i
                                                   : NULL;
     if (!op)
         return false;
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%s\n", op, dst, src, count);
+    systemz_op(emit, op, "%s,%s,%s", dst, src, count);
     if (instr.op == ANVIL_MIR_OP_AND || instr.op == ANVIL_MIR_OP_OR || instr.op == ANVIL_MIR_OP_XOR)
         anvil_print_flags_set(&emit->flags, def_reg, wide ? 8 : 4);
     return true;
@@ -1174,8 +1164,7 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
         size_t reader = anvil_mir_isel_and_test(emit->mir, &emit->isel, index, systemz_keeps_flags, emit, &mask);
         if (reader != SIZE_MAX && !systemz_claimed(emit, reader)) {
             bool low = (bits & ~UINT64_C(0xFFFF)) == 0;
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,X'%04llX'\n", low ? "TMLL" : "TMLH", systemz_vreg_reg_name(emit, lhs),
-                                 (unsigned long long)(low ? bits : bits >> 16));
+            systemz_op(emit, low ? "TMLL" : "TMLH", "%s,%llu", systemz_vreg_reg_name(emit, lhs), (unsigned long long)(low ? bits : bits >> 16));
             emit->tm_at = reader;
             return true;
         }
@@ -1191,7 +1180,7 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
     switch (instr.op) {
     case ANVIL_MIR_OP_ADD:
     case ANVIL_MIR_OP_SUB: {
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", systemz_form(form, wide), dst, (long long)addend);
+        systemz_op(emit, systemz_form(form, wide), "%s,%lld", dst, (long long)addend);
         /* Condition code 0 exactly when the result is zero: a nonzero
          * addend overflows to zero only as AFI's -2^31 on a word. */
         if (addend != 0 && (wide || addend != INT32_MIN))
@@ -1203,12 +1192,12 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
         if (shift > 0)
         {
             if (wide)
-                anvil_strbuf_appendf(&emit->code, "         SLLG  %s,%s,%d\n", dst, dst, shift);
+                systemz_op(emit, "SLLG", "%s,%s,%d", dst, dst, shift);
             else
-                anvil_strbuf_appendf(&emit->code, "         SLL   %s,%d\n", dst, shift);
+                systemz_op(emit, "SLL", "%s,%d", dst, shift);
         }
         else if (shift < 0)
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", systemz_form(SYSTEMZ_MUL_IMMEDIATE, wide), dst, (long long)imm);
+            systemz_op(emit, systemz_form(SYSTEMZ_MUL_IMMEDIATE, wide), "%s,%lld", dst, (long long)imm);
         break;
     }
     case ANVIL_MIR_OP_AND:
@@ -1217,9 +1206,9 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
         const char *eimm = instr.op == ANVIL_MIR_OP_AND ? "NILF" : instr.op == ANVIL_MIR_OP_OR ? "OILF" : "XILF";
         const char *literal = instr.op == ANVIL_MIR_OP_AND ? "N" : instr.op == ANVIL_MIR_OP_OR ? "O" : "X";
         if (emit->features & ANVIL_FEATURE_ZARCH_EIMM)
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", eimm, dst, (long long)(uint32_t)imm);
+            systemz_op(emit, eimm, "%s,%lld", dst, (long long)(uint32_t)imm);
         else
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,=F'%lld'\n", literal, dst, (long long)imm);
+            systemz_op(emit, literal, "%s,%s", dst, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, imm, NULL));
         /* Condition code 0: the 32-bit result is zero, 1: it is not. */
         anvil_print_flags_set(&emit->flags, systemz_phys_reg(emit, instr.def), 4);
         break;
@@ -1228,11 +1217,11 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
     case ANVIL_MIR_OP_SHR:
     case ANVIL_MIR_OP_SAR: {
         int count = (int)(imm & (wide ? 63 : 31));
-        const char *op = instr.op == ANVIL_MIR_OP_SHL ? (systemz_form(SYSTEMZ_SHL, wide)) : instr.op == ANVIL_MIR_OP_SHR ? (systemz_form(SYSTEMZ_SHR, wide)) : (systemz_form(SYSTEMZ_SAR, wide));
+        const char *op = systemz_form(instr.op == ANVIL_MIR_OP_SHL ? SYSTEMZ_SHL : instr.op == ANVIL_MIR_OP_SHR ? SYSTEMZ_SHR : SYSTEMZ_SAR, wide);
         if (wide)
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%d\n", op, dst, dst, count);
+            systemz_op(emit, op, "%s,%s,%d", dst, dst, count);
         else
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%d\n", op, dst, count);
+            systemz_op(emit, op, "%s,%d", dst, count);
         break;
     }
     default:
@@ -1247,14 +1236,14 @@ static void systemz_emit_binary(systemz_emit_t *emit, anvil_mir_instr_info_t ins
     if (!info)
         return;
     /* Two-address forms compute in the destination, which first receives
-     * lhs.  32-bit multiply and division work in the R0:R1 pair instead. */
+     * lhs.  Division, and a multiply on S/370 and S/390, work in the R0:R1
+     * pair instead. */
     bool fpr = info->reg_class == ANVIL_MIR_REG_FPR;
-    bool wide_gpr = !fpr && info->size_bits > 32 && emit->desc->has_64bit_gprs;
     bool shift = instr.op == ANVIL_MIR_OP_SHL || instr.op == ANVIL_MIR_OP_SHR || instr.op == ANVIL_MIR_OP_SAR;
     bool commutative = anvil_mir_op_commutes(instr.op);
     bool in_place = fpr || shift || instr.op == ANVIL_MIR_OP_ADD || instr.op == ANVIL_MIR_OP_SUB ||
                     instr.op == ANVIL_MIR_OP_AND || instr.op == ANVIL_MIR_OP_OR || instr.op == ANVIL_MIR_OP_XOR ||
-                    (instr.op == ANVIL_MIR_OP_MUL && wide_gpr);
+                    (instr.op == ANVIL_MIR_OP_MUL && emit->desc->has_64bit_gprs);
     const char *rhs_name = systemz_vreg_reg_name(emit, rhs);
     if (in_place) {
         int def_reg = systemz_phys_reg(emit, instr.def);
@@ -1266,12 +1255,12 @@ static void systemz_emit_binary(systemz_emit_t *emit, anvil_mir_instr_info_t ins
                 rhs = other;
                 rhs_name = systemz_vreg_reg_name(emit, rhs);
             } else if (fpr) {
-                anvil_strbuf_appendf(&emit->code, "         %s   F0,%s\n", info->size_bits == 32 ? "LER" : "LDR", rhs_name);
-                rhs_name = "F0";
+                systemz_op(emit, info->size_bits == 32 ? "LER" : "LDR", "%s,%s", systemz_fpr(emit, 0), rhs_name);
+                rhs_name = systemz_fpr(emit, 0);
             } else {
                 /* Shift counts are base registers, where R0 means none. */
-                const char *temp = shift ? "R1" : "R0";
-                anvil_strbuf_appendf(&emit->code, "         %s    %s,%s\n", systemz_register_form(emit, SYSTEMZ_COPY), temp, rhs_name);
+                const char *temp = shift ? systemz_temp(emit, 1) : systemz_temp(emit, 0);
+                systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", temp, rhs_name);
                 rhs_name = temp;
             }
         }
@@ -1301,7 +1290,7 @@ static void systemz_emit_binary(systemz_emit_t *emit, anvil_mir_instr_info_t ins
             op = "ADR";
             break;
         }
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, systemz_vreg_reg_name(emit, instr.def), rhs_name);
+        systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, instr.def), rhs_name);
         return;
     }
 
@@ -1317,13 +1306,15 @@ static void systemz_emit_binary(systemz_emit_t *emit, anvil_mir_instr_info_t ins
         op = systemz_form(SYSTEMZ_SUB, wide);
         break;
     case ANVIL_MIR_OP_MUL:
-        if (wide) {
-            op = "MSGR";
+        /* MULTIPLY SINGLE keeps the product's low half in place
+         * (z/Architecture); S/370 and S/390 multiply in the R0:R1 pair. */
+        if (emit->desc->has_64bit_gprs) {
+            op = wide ? "MSGR" : "MSR";
             break;
         }
-        anvil_strbuf_appendf(&emit->code, "         LR    R1,%s\n", systemz_vreg_reg_name(emit, lhs));
-        anvil_strbuf_appendf(&emit->code, "         MR    R0,%s\n", systemz_vreg_reg_name(emit, rhs));
-        anvil_strbuf_appendf(&emit->code, "         LR    %s,R1\n", systemz_vreg_reg_name(emit, instr.def));
+        systemz_op(emit, "LR", "%s,%s", systemz_temp(emit, 1), systemz_vreg_reg_name(emit, lhs));
+        systemz_op(emit, "MR", "%s,%s", systemz_temp(emit, 0), systemz_vreg_reg_name(emit, rhs));
+        systemz_op(emit, "LR", "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_temp(emit, 1));
         return;
     case ANVIL_MIR_OP_DIV:
     case ANVIL_MIR_OP_SDIV:
@@ -1336,14 +1327,16 @@ static void systemz_emit_binary(systemz_emit_t *emit, anvil_mir_instr_info_t ins
         }
         if (wide) {
             /* DSGR divides the odd register of the pair. */
-            anvil_strbuf_appendf(&emit->code, "         LGR   R1,%s\n", systemz_vreg_reg_name(emit, lhs));
-            anvil_strbuf_appendf(&emit->code, "         DSGR  R0,%s\n", systemz_vreg_reg_name(emit, rhs));
-            anvil_strbuf_appendf(&emit->code, "         LGR   %s,%s\n", systemz_vreg_reg_name(emit, instr.def), (instr.op == ANVIL_MIR_OP_SMOD || instr.op == ANVIL_MIR_OP_UMOD) ? "R0" : "R1");
+            systemz_op(emit, "LGR", "%s,%s", systemz_temp(emit, 1), systemz_vreg_reg_name(emit, lhs));
+            systemz_op(emit, "DSGR", "%s,%s", systemz_temp(emit, 0), systemz_vreg_reg_name(emit, rhs));
+            bool remainder = instr.op == ANVIL_MIR_OP_SMOD || instr.op == ANVIL_MIR_OP_UMOD;
+            systemz_op(emit, "LGR", "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_temp(emit, remainder ? 0 : 1));
         } else {
-            anvil_strbuf_appendf(&emit->code, "         LR    R0,%s\n", systemz_vreg_reg_name(emit, lhs));
-            anvil_strbuf_append(&emit->code, "         SRDA  R0,32\n");
-            anvil_strbuf_appendf(&emit->code, "         DR    R0,%s\n", systemz_vreg_reg_name(emit, rhs));
-            anvil_strbuf_appendf(&emit->code, "         LR    %s,%s\n", systemz_vreg_reg_name(emit, instr.def), (instr.op == ANVIL_MIR_OP_SMOD || instr.op == ANVIL_MIR_OP_UMOD) ? "R0" : "R1");
+            systemz_op(emit, "LR", "%s,%s", systemz_temp(emit, 0), systemz_vreg_reg_name(emit, lhs));
+            systemz_op(emit, "SRDA", "%s,32", systemz_temp(emit, 0));
+            systemz_op(emit, "DR", "%s,%s", systemz_temp(emit, 0), systemz_vreg_reg_name(emit, rhs));
+            bool remainder = instr.op == ANVIL_MIR_OP_SMOD || instr.op == ANVIL_MIR_OP_UMOD;
+            systemz_op(emit, "LR", "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_temp(emit, remainder ? 0 : 1));
         }
         return;
     case ANVIL_MIR_OP_AND:
@@ -1359,7 +1352,7 @@ static void systemz_emit_binary(systemz_emit_t *emit, anvil_mir_instr_info_t ins
         break;
     }
     if (op) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, systemz_vreg_reg_name(emit, instr.def), rhs_name);
+        systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, instr.def), rhs_name);
         /* The logical operations set condition code 0 for a zero result
          * (adds and subtracts can overflow to zero: not here). */
         if (instr.op == ANVIL_MIR_OP_AND || instr.op == ANVIL_MIR_OP_OR || instr.op == ANVIL_MIR_OP_XOR)
@@ -1368,29 +1361,26 @@ static void systemz_emit_binary(systemz_emit_t *emit, anvil_mir_instr_info_t ins
     }
 
     if (instr.op == ANVIL_MIR_OP_SHL || instr.op == ANVIL_MIR_OP_SHR || instr.op == ANVIL_MIR_OP_SAR) {
-        const char *shift_op = instr.op == ANVIL_MIR_OP_SHL ? (systemz_form(SYSTEMZ_SHL, wide)) : instr.op == ANVIL_MIR_OP_SHR ? (systemz_form(SYSTEMZ_SHR, wide)) : (systemz_form(SYSTEMZ_SAR, wide));
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,0(%s)\n", shift_op, systemz_vreg_reg_name(emit, instr.def), rhs_name);
+        const char *shift_op = systemz_form(instr.op == ANVIL_MIR_OP_SHL ? SYSTEMZ_SHL : instr.op == ANVIL_MIR_OP_SHR ? SYSTEMZ_SHR : SYSTEMZ_SAR, wide);
+        const char *dst = systemz_vreg_reg_name(emit, instr.def);
+        /* The 64-bit shifts (RSY) name their source register too. */
+        if (wide)
+            systemz_op(emit, shift_op, "%s,%s,0(%s)", dst, dst, rhs_name);
+        else
+            systemz_op(emit, shift_op, "%s,0(%s)", dst, rhs_name);
     }
 }
-
-/* Every condition code: a mask's complement is SYSTEMZ_CC_ANY ^ mask. */
-enum { SYSTEMZ_CC_ANY = 15 };
-
-/* The branches on a condition-code mask that have an extended mnemonic. */
-static const char *const systemz_branch_names[SYSTEMZ_CC_ANY + 1] = {
-    [1] = "BO", [2] = "BH", [4] = "BL", [7] = "BNE", [8] = "BE", [11] = "BNL", [13] = "BNH", [14] = "BNO",
-};
 
 /* A compare leaves condition code 0 equal, 1 low, 2 high, 3 unordered (an
  * FP compare's; HFP compares never set it): the mask takes code c where
  * its bit 8 >> c is set.  An integer condition takes code 3 as well where
- * that gives an extended mnemonic (BNE, BNL, BNH). */
+ * that gives an extended mnemonic (NE, NL, NH). */
 static unsigned systemz_cond_mask(anvil_mir_cond_t cond)
 {
-    unsigned mask = (cond.outcomes & ANVIL_MIR_OUTCOME_EQ ? 8u : 0u) | (cond.outcomes & ANVIL_MIR_OUTCOME_LT ? 4u : 0u) |
-                    (cond.outcomes & ANVIL_MIR_OUTCOME_GT ? 2u : 0u) | (cond.outcomes & ANVIL_MIR_OUTCOME_UN ? 1u : 0u);
-    if (cond.order != ANVIL_MIR_ORDER_FP && !systemz_branch_names[mask] && systemz_branch_names[mask | 1])
-        mask |= 1;
+    unsigned mask = (cond.outcomes & ANVIL_MIR_OUTCOME_EQ ? SYSTEMZ_CC_ZERO : 0u) | (cond.outcomes & ANVIL_MIR_OUTCOME_LT ? SYSTEMZ_CC_LOW : 0u) |
+                    (cond.outcomes & ANVIL_MIR_OUTCOME_GT ? SYSTEMZ_CC_HIGH : 0u) | (cond.outcomes & ANVIL_MIR_OUTCOME_UN ? SYSTEMZ_CC_THREE : 0u);
+    if (cond.order != ANVIL_MIR_ORDER_FP && !systemz_condition_suffix(mask) && systemz_condition_suffix(mask | SYSTEMZ_CC_THREE))
+        mask |= SYSTEMZ_CC_THREE;
     return mask;
 }
 
@@ -1405,6 +1395,9 @@ static unsigned systemz_compare_mask(systemz_emit_t *emit, size_t index, const a
     return systemz_cond_mask(cond);
 }
 
+/* The leftmost bit of a byte (TM's mask for a sign). */
+enum { SYSTEMZ_BYTE_SIGN = 0x80 };
+
 /* The result of the compare at `index` (`instr`) from the condition code,
  * which it keeps (LA, LOCGR and LOCGHI leave it): 1 where the compare's
  * mask holds, else 0. */
@@ -1416,24 +1409,23 @@ static void systemz_emit_compare_value(systemz_emit_t *emit, size_t index, const
      * holds (the branch's mask), loaded by LOCGHI (load on condition 2)
      * or from R1. */
     if (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE2) {
-        anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n         %-5s %s,1,%u\n", dst, systemz_register_form(emit, SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION), dst,
-                             mask);
+        systemz_op(emit, "LA", "%s,0", dst);
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION), "%s,1,%u", dst, mask);
         return;
     }
     if (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE) {
-        anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n         LA    R1,1\n         %-5s %s,R1,%u\n", dst,
-                             systemz_register_form(emit, SYSTEMZ_LOAD_ON_CONDITION), dst, mask);
+        systemz_op(emit, "LA", "%s,0", dst);
+        systemz_op(emit, "LA", "%s,1", systemz_temp(emit, 1));
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_LOAD_ON_CONDITION), "%s,%s,%u", dst, systemz_temp(emit, 1), mask);
         return;
     }
     char end_label[SYSTEMZ_INTERNAL_LABEL_CAP];
-    snprintf(end_label, sizeof(end_label), "%s#CMP_E_%u", emit->func_label, emit->label_counter++);
-    anvil_strbuf_appendf(&emit->code, "         LA    %s,1\n", dst);
-    if (systemz_branch_names[mask])
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s\n", systemz_branch_names[mask], end_label);
-    else if (mask)
-        anvil_strbuf_appendf(&emit->code, "         BC    %u,%s\n", mask, end_label);
-    anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n", dst);
-    anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", end_label);
+    systemz_local_label(emit, end_label, sizeof(end_label), "CMP_E_%u", emit->label_counter++);
+    systemz_op(emit, "LA", "%s,1", dst);
+    if (mask)
+        systemz_branch(emit, mask, end_label);
+    systemz_op(emit, "LA", "%s,0", dst);
+    systemz_label(emit, end_label);
 }
 
 /* The compare at `index` (`instr`) leaves the condition code for every
@@ -1520,15 +1512,16 @@ static void systemz_emit_carry_flags(systemz_emit_t *emit, anvil_mir_instr_info_
     bool wide = systemz_operand_wide(emit, lhs);
     const char *low = systemz_vreg_reg_name(emit, below), *high = systemz_vreg_reg_name(emit, above);
     if (!emit->carry.carry.subtract) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_COMPARE_LOGICAL, wide), high, low);
+        systemz_op(emit, systemz_form(SYSTEMZ_COMPARE_LOGICAL, wide), "%s,%s", high, low);
         return;
     }
+    const char *scratch = systemz_temp(emit, 0);
     if (emit->features & ANVIL_FEATURE_ZARCH_DISTINCT) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s,%s\n", systemz_form(SYSTEMZ_SUB_DISTINCT, wide), low, high);
+        systemz_op(emit, systemz_form(SYSTEMZ_SUB_DISTINCT, wide), "%s,%s,%s", scratch, low, high);
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", systemz_form(SYSTEMZ_COPY, wide), low);
-    anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", systemz_form(SYSTEMZ_SUB, wide), high);
+    systemz_op(emit, systemz_form(SYSTEMZ_COPY, wide), "%s,%s", scratch, low);
+    systemz_op(emit, systemz_form(SYSTEMZ_SUB, wide), "%s,%s", scratch, high);
 }
 
 /* x + carry, x - borrow, and y added (subtracted) as well when chained,
@@ -1544,7 +1537,7 @@ static void systemz_emit_carry_step(systemz_emit_t *emit, anvil_mir_instr_info_t
     bool wide = info->size_bits > 32;
     const char *op = systemz_form(carry.subtract ? SYSTEMZ_SUB_BORROW : SYSTEMZ_ADD_CARRY, wide);
     anvil_mir_vreg_t def = instr.def;
-    const char *operand = "R0";
+    const char *operand = systemz_temp(emit, 0);
     anvil_mir_instr_info_t chained;
     int64_t y = 0;
     bool immediate = anvil_mir_isel_constant(&emit->isel, carry.addend, &y) && !anvil_mir_isel_materialize(&emit->isel, carry.addend);
@@ -1555,20 +1548,48 @@ static void systemz_emit_carry_step(systemz_emit_t *emit, anvil_mir_instr_info_t
         if (!immediate && to == systemz_phys_reg(emit, carry.addend) && to != x) {
             if (!carry.subtract) {
                 /* y + x + carry, in y's register. */
-                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, systemz_vreg_reg_name(emit, def), systemz_vreg_reg_name(emit, carry.incoming));
+                systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, def), systemz_vreg_reg_name(emit, carry.incoming));
                 return;
             }
-            anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", systemz_form(SYSTEMZ_COPY, wide), systemz_vreg_reg_name(emit, carry.addend));
+            systemz_op(emit, systemz_form(SYSTEMZ_COPY, wide), "%s,%s", operand, systemz_vreg_reg_name(emit, carry.addend));
         } else if (!immediate) {
             operand = systemz_vreg_reg_name(emit, carry.addend);
         } else {
-            anvil_strbuf_appendf(&emit->code, "         %-5s R0,%lld\n", systemz_form(SYSTEMZ_LOAD_IMMEDIATE, wide), (long long)y);
+            systemz_op(emit, systemz_form(SYSTEMZ_LOAD_IMMEDIATE, wide), "%s,%lld", operand, (long long)y);
         }
     } else {
-        anvil_strbuf_appendf(&emit->code, "         %-5s R0,0\n", systemz_form(SYSTEMZ_LOAD_IMMEDIATE, wide));
+        systemz_op(emit, systemz_form(SYSTEMZ_LOAD_IMMEDIATE, wide), "%s,0", operand);
     }
     systemz_emit_copy(emit, def, carry.incoming);
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, systemz_vreg_reg_name(emit, def), operand);
+    systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, def), operand);
+}
+
+/* With the general-instructions-extension facility (z10), a compare only
+ * the next branch reads becomes one COMPARE AND BRANCH RELATIVE, which the
+ * branch prints: CRJ/CGRJ/CLRJ/CLGRJ, or CIJ/CGIJ with a signed byte and
+ * CLIJ/CLGIJ with an unsigned one.  It leaves the condition code alone.
+ * Its 16-bit offset reaches what BRC reaches; past it the compare prints
+ * apart (CLFI/CLGFI for an unsigned immediate, with the extended
+ * immediates) before a far branch. */
+static bool systemz_fuse_compare_branch(systemz_emit_t *emit, bool wide, bool unsigned_cmp, const char *lhs, bool immediate, int64_t imm,
+                                        anvil_mir_vreg_t rhs)
+{
+    static const char *const forms[2][2][2] = {{{"CRJ", "CGRJ"}, {"CLRJ", "CLGRJ"}}, {{"CIJ", "CGIJ"}, {"CLIJ", "CLGIJ"}}};
+    static const char *const far_forms[2][2][2] = {{{"CR", "CGR"}, {"CLR", "CLGR"}}, {{"CHI", "CGHI"}, {"CLFI", "CLGFI"}}};
+    if (!(emit->features & ANVIL_FEATURE_ZARCH_GIE) || emit->far_branches ||
+        (immediate && unsigned_cmp && !(emit->features & ANVIL_FEATURE_ZARCH_EIMM)))
+        return false;
+    uint64_t logical = wide ? (uint64_t)imm : (uint32_t)imm;
+    if (immediate && (unsigned_cmp ? logical > UINT8_MAX : imm < INT8_MIN || imm > INT8_MAX))
+        return false;
+    emit->fused_compare = forms[immediate][unsigned_cmp][wide];
+    emit->fused_far_compare = far_forms[immediate][unsigned_cmp][wide];
+    if (immediate)
+        snprintf(emit->fused_compare_operands, sizeof(emit->fused_compare_operands), "%s,%lld", lhs,
+                 unsigned_cmp ? (long long)logical : (long long)imm);
+    else
+        snprintf(emit->fused_compare_operands, sizeof(emit->fused_compare_operands), "%s,%s", lhs, systemz_vreg_reg_name(emit, rhs));
+    return true;
 }
 
 /* VFMAX and VFMIN's M6 mode C's left > right ? left : right (left <
@@ -1602,9 +1623,9 @@ static void systemz_emit_fp_bound(systemz_emit_t *emit, const anvil_mir_instr_in
         emit->code.failed = true;
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%s,%d\n", plan->max ? (def->size_bits == 32 ? "WFMAXSB" : "WFMAXDB") : (def->size_bits == 32 ? "WFMINSB" : "WFMINDB"),
-                         systemz_vreg_reg_name(emit, select->def), systemz_vreg_reg_name(emit, plan->left), systemz_vreg_reg_name(emit, plan->right),
-                         SYSTEMZ_FP_BOUND_C_MODE);
+    const char *mnemonic = plan->max ? (def->size_bits == 32 ? "WFMAXSB" : "WFMAXDB") : (def->size_bits == 32 ? "WFMINSB" : "WFMINDB");
+    systemz_op(emit, mnemonic, "%s,%s,%s,%d", systemz_vreg_reg_name(emit, select->def), systemz_vreg_reg_name(emit, plan->left),
+               systemz_vreg_reg_name(emit, plan->right), SYSTEMZ_FP_BOUND_C_MODE);
 }
 
 static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
@@ -1628,8 +1649,8 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
      * operand; LA leaves the condition code alone. */
     if (lhs_info->reg_class == ANVIL_MIR_REG_FPR) {
         bool ieee = systemz_use_ieee_fp(emit);
-        anvil_strbuf_appendf(&emit->code, "         %s   %s,%s\n", lhs_info->size_bits == 32 ? (ieee ? "CEBR" : "CER") : (ieee ? "CDBR" : "CDR"), systemz_vreg_reg_name(emit, lhs),
-                             systemz_vreg_reg_name(emit, rhs));
+        const char *compare = lhs_info->size_bits == 32 ? (ieee ? "CEBR" : "CER") : (ieee ? "CDBR" : "CDR");
+        systemz_op(emit, compare, "%s,%s", systemz_vreg_reg_name(emit, lhs), systemz_vreg_reg_name(emit, rhs));
         if (systemz_fuse(emit, index, &instr))
             return;
     } else {
@@ -1653,38 +1674,45 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
          * anvil_mir_isel_low_bits_only).  Condition code 0 exactly when
          * they are zero, as a compare's equal. */
         bool zero_test = immediate && imm == 0 && (instr.op == ANVIL_MIR_OP_CMP_EQ || instr.op == ANVIL_MIR_OP_CMP_NE);
+        if (fusable && anvil_mir_isel_feeds_next_branch(&emit->isel, index, &instr) && !storage && !(zero_test && lhs_info->size_bits <= 16) &&
+            systemz_fuse_compare_branch(emit, wide, unsigned_cmp, a, immediate, imm, rhs)) {
+            emit->fused = true;
+            emit->fused_mask = systemz_compare_mask(emit, index, &instr);
+            emit->fused_last = index + 1;
+            return;
+        }
         if (storage && emit->load_compare_op) {
             /* The loaded operand, the first, from storage and the constant
              * in the instruction (systemz_fold_compare_immediate). */
             emit->load_target = SIZE_MAX;
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", emit->load_compare_op, emit->load_address, (long long)emit->load_compare_immediate);
+            systemz_op(emit, emit->load_compare_op, "%s,%lld", emit->load_address, (long long)emit->load_compare_immediate);
             emit->load_compare_op = NULL;
         } else if (storage) {
             /* The loaded operand from storage (systemz_fold_load), the
              * other in its register as the first operand. */
             emit->load_target = SIZE_MAX;
             systemz_form_t form = unsigned_cmp ? SYSTEMZ_COMPARE_LOGICAL_STORAGE : SYSTEMZ_COMPARE_STORAGE;
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_storage_form(form, wide, emit->load_long),
-                                 systemz_vreg_reg_name(emit, emit->load_other), emit->load_address);
+            systemz_op(emit, systemz_storage_form(form, wide, emit->load_long), "%s,%s", systemz_vreg_reg_name(emit, emit->load_other), emit->load_address);
             if (emit->load_is_lhs)
                 instr.op = anvil_mir_isel_swapped_compare(instr.op);
         } else if (zero_test && lhs_info->size_bits <= 16) {
             bool byte = lhs_info->size_bits <= 8;
+            /* TMLL: the low byte or halfword; CLM: its last byte or two
+             * (mask 1 or 3) against zero. */
             if (emit->features & ANVIL_FEATURE_ZARCH_IMMREL)
-                anvil_strbuf_appendf(&emit->code, "         TMLL  %s,X'%s'\n", a, byte ? "00FF" : "FFFF");
+                systemz_op(emit, "TMLL", "%s,%u", a, byte ? UINT8_MAX : UINT16_MAX);
             else
-                anvil_strbuf_appendf(&emit->code, "         CLM   %s,B'%s',=X'%s'\n", a, byte ? "0001" : "0011", byte ? "00" : "0000");
+                systemz_op(emit, "CLM", "%s,%u,%s", a, byte ? 1u : 3u, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, byte ? 1 : 2, 0, NULL));
         } else if (immediate) {
+            systemz_form_t full = unsigned_cmp ? SYSTEMZ_COMPARE_LOGICAL_FULLWORD_IMMEDIATE : SYSTEMZ_COMPARE_FULLWORD_IMMEDIATE;
             if (!unsigned_cmp && (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) && systemz_simm16(imm))
-                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", systemz_form(SYSTEMZ_COMPARE_IMMEDIATE, wide), a, (long long)imm);
+                systemz_op(emit, systemz_form(SYSTEMZ_COMPARE_IMMEDIATE, wide), "%s,%lld", a, (long long)imm);
             else if (emit->features & ANVIL_FEATURE_ZARCH_EIMM)
-                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n",
-                                     systemz_form(unsigned_cmp ? SYSTEMZ_COMPARE_LOGICAL_FULLWORD_IMMEDIATE : SYSTEMZ_COMPARE_FULLWORD_IMMEDIATE, wide), a,
-                                     unsigned_cmp ? (long long)(uint32_t)imm : (long long)imm);
+                systemz_op(emit, systemz_form(full, wide), "%s,%lld", a, unsigned_cmp ? (long long)(uint32_t)imm : (long long)imm);
             else
-                anvil_strbuf_appendf(&emit->code, "         %-5s %s,=F'%lld'\n", unsigned_cmp ? "CL" : "C", a, (long long)imm);
+                systemz_op(emit, unsigned_cmp ? "CL" : "C", "%s,%s", a, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, imm, NULL));
         } else {
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", cmp, a, systemz_vreg_reg_name(emit, rhs));
+            systemz_op(emit, cmp, "%s,%s", a, systemz_vreg_reg_name(emit, rhs));
         }
         if (systemz_fuse(emit, index, &instr))
             return;
@@ -1692,36 +1720,65 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
     systemz_emit_compare_value(emit, index, &instr);
 }
 
-static void systemz_emit_branch_target(systemz_emit_t *emit, anvil_mir_block_t block);
-
-/* A branch on condition-code mask `mask` to `block`. */
-static void systemz_emit_mask_branch(systemz_emit_t *emit, unsigned mask, anvil_mir_block_t block)
+/* Relative branches to blocks are relaxed one by one (systemz_site_t);
+ * without relative branches a function either fits its base or branches
+ * far throughout (far_branches). */
+static bool systemz_relaxes(const systemz_emit_t *emit)
 {
-    if (systemz_branch_names[mask])
-        anvil_strbuf_appendf(&emit->code, "         %-5s ", systemz_branch_names[mask]);
-    else
-        anvil_strbuf_appendf(&emit->code, "         BC    %u,", mask);
-    systemz_emit_branch_target(emit, block);
-    anvil_strbuf_append(&emit->code, "\n");
+    return (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) != 0;
 }
 
-/* Branch on the condition code under `mask`; a target that is the next
- * block falls through. */
+/* A branch under `mask` to `block`, or `compare` and branch (the
+ * compare-and-branch form, whose mnemonic takes the condition's suffix:
+ * CGRJNH; `far_compare` prints apart before a far branch). */
+static void systemz_block_branch(systemz_emit_t *emit, unsigned mask, anvil_mir_block_t block, const char *compare, const char *far_compare)
+{
+    /* Under no condition (an ordered compare's FALSE flipped): nothing. */
+    if (!compare && !(mask & SYSTEMZ_CC_ANY))
+        return;
+    char label[SYSTEMZ_INTERNAL_LABEL_CAP];
+    systemz_branch_label(emit, block, label, sizeof(label));
+    char mnemonic[SYSTEMZ_MNEMONIC_CAP];
+    if (compare) {
+        const char *suffix = systemz_condition_suffix(mask);
+        int written = suffix && suffix[0] ? snprintf(mnemonic, sizeof(mnemonic), "%s%s", compare, suffix) : -1;
+        if (written < 0 || (size_t)written >= sizeof(mnemonic)) {
+            emit->code.failed = true;
+            return;
+        }
+    }
+    systemz_site_t site;
+    systemz_site_begin(emit, &site);
+    if (compare)
+        systemz_op_to_label(emit, mnemonic, label, "%s", emit->fused_compare_operands);
+    else
+        systemz_branch(emit, mask, label);
+    if (!systemz_relaxes(emit))
+        return;
+    systemz_site_far(emit, &site);
+    if (compare)
+        systemz_op(emit, far_compare, "%s", emit->fused_compare_operands);
+    systemz_far_branch(emit, mask, label);
+    systemz_site_end(emit, &site, anvil_mir_layout_target(&emit->layout, block));
+}
+
+/* Branch where the condition code is under `mask`, or compare and branch
+ * (fused_compare); a target that is the next block falls through, the
+ * branch then taken under the complement. */
 static void systemz_emit_cond_branch(systemz_emit_t *emit, unsigned mask, anvil_mir_block_t true_block, anvil_mir_block_t false_block)
 {
+    const char *compare = emit->fused_compare;
+    emit->fused_compare = NULL;
     anvil_mir_layout_branch_t branch;
     anvil_mir_layout_branch(&emit->layout, emit->block, true_block, false_block, &branch);
     unsigned taken = branch.inverted ? SYSTEMZ_CC_ANY ^ mask : mask;
     anvil_mir_block_t jump = branch.jump;
-    if (taken == SYSTEMZ_CC_ANY)
+    if (!compare && taken == SYSTEMZ_CC_ANY)
         jump = branch.target;
-    else if (taken != 0)
-        systemz_emit_mask_branch(emit, taken, branch.target);
-    if (jump != ANVIL_MIR_NO_BLOCK && !anvil_mir_layout_falls_into(&emit->layout, emit->block, jump)) {
-        anvil_strbuf_append(&emit->code, "         B     ");
-        systemz_emit_branch_target(emit, jump);
-        anvil_strbuf_append(&emit->code, "\n");
-    }
+    else
+        systemz_block_branch(emit, taken, branch.target, compare, emit->fused_far_compare);
+    if (jump != ANVIL_MIR_NO_BLOCK && !anvil_mir_layout_falls_into(&emit->layout, emit->block, jump))
+        systemz_block_branch(emit, SYSTEMZ_CC_ANY, jump, NULL, NULL);
 }
 
 static void systemz_emit_unary(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t src)
@@ -1733,21 +1790,23 @@ static void systemz_emit_unary(systemz_emit_t *emit, anvil_mir_instr_info_t inst
         systemz_emit_copy(emit, instr.def, src);
 
     if (info->reg_class == ANVIL_MIR_REG_FPR) {
-        if (instr.op == ANVIL_MIR_OP_NEG) {
-            anvil_strbuf_appendf(&emit->code, "         %s   %s,%s\n", info->size_bits == 32 ? "LCER" : "LCDR", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, instr.def));
-        } else if (instr.op == ANVIL_MIR_OP_FABS) {
-            anvil_strbuf_appendf(&emit->code, "         %s   %s,%s\n", info->size_bits == 32 ? "LPER" : "LPDR", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, instr.def));
+        /* The sign alone changes, NaNs included, in either format; the
+         * BFP forms for IEEE values. */
+        static const char *const sign_ops[2][2][2] = {{{"LCER", "LCDR"}, {"LPER", "LPDR"}}, {{"LCEBR", "LCDBR"}, {"LPEBR", "LPDBR"}}};
+        if (instr.op == ANVIL_MIR_OP_NEG || instr.op == ANVIL_MIR_OP_FABS) {
+            const char *op = sign_ops[systemz_use_ieee_fp(emit)][instr.op == ANVIL_MIR_OP_FABS][info->size_bits != 32];
+            systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, instr.def));
         }
         return;
     }
 
     switch (instr.op) {
     case ANVIL_MIR_OP_NEG:
-        anvil_strbuf_appendf(&emit->code, "         %s    %s,%s\n", systemz_register_form(emit, SYSTEMZ_NEGATE), systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, instr.def));
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_NEGATE), "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, instr.def));
         break;
     case ANVIL_MIR_OP_NOT:
-        anvil_strbuf_appendf(&emit->code, "         %s    %s,=X'%s'\n", systemz_register_form(emit, SYSTEMZ_XOR_STORAGE), systemz_vreg_reg_name(emit, instr.def),
-                             emit->desc->has_64bit_gprs ? "FFFFFFFFFFFFFFFF" : "FFFFFFFF");
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_XOR_STORAGE), "%s,%s", systemz_vreg_reg_name(emit, instr.def),
+                   systemz_literal(emit, SYSTEMZ_LITERAL_BITS, (unsigned)emit->desc->word_size, -1, NULL));
         break;
     default:
         break;
@@ -1759,28 +1818,31 @@ static void systemz_emit_signed_int_to_fp(systemz_emit_t *emit, const char *dst,
     /* Without the HFP-extension facility (S/370, S/390 G1-G4) HFP and
      * fixed point convert through the classic unnormalized-add sequence. */
     if (!systemz_use_ieee_fp(emit) && !(emit->features & ANVIL_FEATURE_ZARCH_HFP_EXT)) {
+        const char *base = systemz_gpr(emit, emit->frame_reg), *index = systemz_no_index(emit);
+        const char *r0 = systemz_temp(emit, 0), *r1 = systemz_temp(emit, 1), *r14 = systemz_temp(emit, 14);
+        unsigned off = emit->desc->fp_temp_offset;
         char positive[SYSTEMZ_INTERNAL_LABEL_CAP];
-        snprintf(positive, sizeof(positive), "%s#IHFP_P_%u", emit->func_label, emit->label_counter++);
-        if (strcmp(src, "R0") != 0)
-            anvil_strbuf_appendf(&emit->code, "         LR    R0,%s\n", src);
-        anvil_strbuf_appendf(&emit->code,
-                             "         XR    R14,R14\n"
-                             "         LTR   R0,R0\n"
-                             "         BNM   %s\n"
-                             "         LCR   R0,R0\n"
-                             "         L     R14,=X'80000000'\n"
-                             "%-8s DS    0H\n"
-                             "         L     R1,=X'4E000000'\n"
-                             "         OR    R1,R14\n"
-                             "         ST    R1,%u(,R11)\n"
-                             "         ST    R0,%u(,R11)\n"
-                             "         LD    %s,%u(,R11)\n",
-                             positive, positive, emit->desc->fp_temp_offset, emit->desc->fp_temp_offset + 4, dst, emit->desc->fp_temp_offset);
+        systemz_local_label(emit, positive, sizeof(positive), "IHFP_P_%u", emit->label_counter++);
+        if (strcmp(src, r0) != 0)
+            systemz_op(emit, "LR", "%s,%s", r0, src);
+        /* The magnitude in the low word, the sign and exponent X'4E' (the
+         * radix point after the last digit) in the high word. */
+        systemz_op(emit, "XR", "%s,%s", r14, r14);
+        systemz_op(emit, "LTR", "%s,%s", r0, r0);
+        systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_LOW, positive);
+        systemz_op(emit, "LCR", "%s,%s", r0, r0);
+        systemz_op(emit, "L", "%s,%s", r14, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, INT64_C(0x80000000), NULL));
+        systemz_label(emit, positive);
+        systemz_op(emit, "L", "%s,%s", r1, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, INT64_C(0x4E000000), NULL));
+        systemz_op(emit, "OR", "%s,%s", r1, r14);
+        systemz_op(emit, "ST", "%s,%u(%s%s)", r1, off, index, base);
+        systemz_op(emit, "ST", "%s,%u(%s%s)", r0, off + 4, index, base);
+        systemz_op(emit, "LD", "%s,%u(%s%s)", dst, off, index, base);
         /* The value is unnormalized (exponent X'4E'); a normalizing add of
          * zero fixes it before any rounding to short. */
-        anvil_strbuf_appendf(&emit->code, "         AD    %s,=XL8'0000000000000000'\n", dst);
+        systemz_op(emit, "AD", "%s,%s", dst, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 8, 0, NULL));
         if (dst_bits == 32) {
-            anvil_strbuf_appendf(&emit->code, "         LEDR  %s,%s\n", dst, dst);
+            systemz_op(emit, "LEDR", "%s,%s", dst, dst);
         }
         return;
     }
@@ -1796,7 +1858,7 @@ static void systemz_emit_signed_int_to_fp(systemz_emit_t *emit, const char *dst,
         else
             op = dst_bits == 32 ? "CEFR" : "CDFR";
     }
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, dst, src);
+    systemz_op(emit, op, "%s,%s", dst, src);
 }
 
 static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst, const char *src, uint16_t src_bits, uint16_t dst_bits)
@@ -1809,58 +1871,64 @@ static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst,
         char apply_sign[SYSTEMZ_INTERNAL_LABEL_CAP];
         char end[SYSTEMZ_INTERNAL_LABEL_CAP];
         unsigned label = emit->label_counter++;
-        snprintf(less32, sizeof(less32), "%s#HFI_L_%u", emit->func_label, label);
-        snprintf(zero, sizeof(zero), "%s#HFI_Z_%u", emit->func_label, label);
-        snprintf(apply_sign, sizeof(apply_sign), "%s#HFI_S_%u", emit->func_label, label);
-        snprintf(end, sizeof(end), "%s#HFI_E_%u", emit->func_label, label);
+        systemz_local_label(emit, less32, sizeof(less32), "HFI_L_%u", label);
+        systemz_local_label(emit, zero, sizeof(zero), "HFI_Z_%u", label);
+        systemz_local_label(emit, apply_sign, sizeof(apply_sign), "HFI_S_%u", label);
+        systemz_local_label(emit, end, sizeof(end), "HFI_E_%u", label);
         /* Shift counts travel in R14: base register 0 would mean no base.
          * The sign is tested in memory at the end. */
         unsigned off = emit->desc->fp_temp_offset;
+        const char *base = systemz_gpr(emit, emit->frame_reg), *index = systemz_no_index(emit);
+        const char *f0 = systemz_fpr(emit, 0), *r0 = systemz_temp(emit, 0), *r1 = systemz_temp(emit, 1), *r14 = systemz_temp(emit, 14);
         /* A short value in F0 itself passes through the temporary slot:
          * clearing F0's low half first would clear the value too. */
-        if (src_bits == 32 && strcmp(src, "F0") == 0)
-            anvil_strbuf_appendf(&emit->code, "         STE   F0,%u(,R11)\n         SDR   F0,F0\n         LE    F0,%u(,R11)\n", off, off);
-        else if (src_bits == 32)
-            anvil_strbuf_appendf(&emit->code, "         SDR   F0,F0\n         LER   F0,%s\n", src);
-        else if (strcmp(src, "F0") != 0)
-            anvil_strbuf_appendf(&emit->code, "         LDR   F0,%s\n", src);
-        anvil_strbuf_appendf(&emit->code,
-                             "         STD   F0,%u(,R11)\n"
-                             "         L     R0,%u(,R11)\n"
-                             "         SRL   R0,24\n"
-                             "         N     R0,=X'0000007F'\n"
-                             "         SLL   R0,2\n"
-                             "         LCR   R0,R0\n"
-                             "         A     R0,=F'312'\n"
-                             "         L     %s,%u(,R11)\n"
-                             "         N     %s,=X'00FFFFFF'\n"
-                             "         C     R0,=F'56'\n"
-                             "         BNL   %s\n"
-                             "         C     R0,=F'32'\n"
-                             "         BL    %s\n"
-                             "         S     R0,=F'32'\n"
-                             "         LR    R14,R0\n"
-                             "         SRL   %s,0(R14)\n"
-                             "         B     %s\n",
-                             off, off, dst, off, dst, zero, less32, dst, apply_sign);
-        anvil_strbuf_appendf(&emit->code,
-                             "%-8s DS    0H\n"
-                             "         L     R1,%u(,R11)\n"
-                             "         LR    R14,R0\n"
-                             "         SRL   R1,0(R14)\n"
-                             "         LCR   R14,R0\n"
-                             "         A     R14,=F'32'\n"
-                             "         SLL   %s,0(R14)\n"
-                             "         OR    %s,R1\n"
-                             "         B     %s\n"
-                             "%-8s DS    0H\n"
-                             "         XR    %s,%s\n"
-                             "%-8s DS    0H\n"
-                             "         TM    %u(,R11),X'80'\n"
-                             "         BNO   %s\n"
-                             "         LCR   %s,%s\n"
-                             "%-8s DS    0H\n",
-                             less32, off + 4, dst, dst, apply_sign, zero, dst, dst, apply_sign, off, end, dst, dst, end);
+        if (src_bits == 32 && strcmp(src, f0) == 0) {
+            systemz_op(emit, "STE", "%s,%u(%s%s)", f0, off, index, base);
+            systemz_op(emit, "SDR", "%s,%s", f0, f0);
+            systemz_op(emit, "LE", "%s,%u(%s%s)", f0, off, index, base);
+        } else if (src_bits == 32) {
+            systemz_op(emit, "SDR", "%s,%s", f0, f0);
+            systemz_op(emit, "LER", "%s,%s", f0, src);
+        } else if (strcmp(src, f0) != 0) {
+            systemz_op(emit, "LDR", "%s,%s", f0, src);
+        }
+        /* The characteristic c (excess 64) decides the shift of the 56-bit
+         * fraction, 4 * (78 - c) bits right: 56 or more leaves zero (a
+         * magnitude below one), under 32 shifts across the two words. */
+        systemz_op(emit, "STD", "%s,%u(%s%s)", f0, off, index, base);
+        systemz_op(emit, "L", "%s,%u(%s%s)", r0, off, index, base);
+        systemz_op(emit, "SRL", "%s,24", r0);
+        systemz_op(emit, "N", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x7F, NULL));
+        systemz_op(emit, "SLL", "%s,2", r0);
+        systemz_op(emit, "LCR", "%s,%s", r0, r0);
+        systemz_op(emit, "A", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, 312, NULL));
+        systemz_op(emit, "L", "%s,%u(%s%s)", dst, off, index, base);
+        systemz_op(emit, "N", "%s,%s", dst, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x00FFFFFF, NULL));
+        systemz_op(emit, "C", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, 56, NULL));
+        systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_LOW, zero);
+        systemz_op(emit, "C", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, 32, NULL));
+        systemz_branch(emit, SYSTEMZ_CC_LOW, less32);
+        systemz_op(emit, "S", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, 32, NULL));
+        systemz_op(emit, "LR", "%s,%s", r14, r0);
+        systemz_op(emit, "SRL", "%s,0(%s)", dst, r14);
+        systemz_branch(emit, SYSTEMZ_CC_ANY, apply_sign);
+        systemz_label(emit, less32);
+        systemz_op(emit, "L", "%s,%u(%s%s)", r1, off + 4, index, base);
+        systemz_op(emit, "LR", "%s,%s", r14, r0);
+        systemz_op(emit, "SRL", "%s,0(%s)", r1, r14);
+        systemz_op(emit, "LCR", "%s,%s", r14, r0);
+        systemz_op(emit, "A", "%s,%s", r14, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, 32, NULL));
+        systemz_op(emit, "SLL", "%s,0(%s)", dst, r14);
+        systemz_op(emit, "OR", "%s,%s", dst, r1);
+        systemz_branch(emit, SYSTEMZ_CC_ANY, apply_sign);
+        systemz_label(emit, zero);
+        systemz_op(emit, "XR", "%s,%s", dst, dst);
+        systemz_label(emit, apply_sign);
+        /* TM of the sign bit: condition code 3 when it is one. */
+        systemz_op(emit, "TM", "%u(%s%s),%u", off, index, base, SYSTEMZ_BYTE_SIGN);
+        systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_THREE, end);
+        systemz_op(emit, "LCR", "%s,%s", dst, dst);
+        systemz_label(emit, end);
         (void)dst_bits;
         return;
     }
@@ -1872,17 +1940,18 @@ static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst,
             op = src_bits == 32 ? "CFEBR" : "CFDBR";
         /* M3=5 is round toward zero.  The optional M4 field is omitted,
            selecting the architectural default exception behavior. */
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,5,%s\n", op, dst, src);
+        systemz_op(emit, op, "%s,5,%s", dst, src);
     } else {
         if (dst_bits > 32)
             op = src_bits == 32 ? "CGER" : "CGDR";
         else
             op = src_bits == 32 ? "CFER" : "CFDR";
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,5,%s\n", op, dst, src);
+        systemz_op(emit, op, "%s,5,%s", dst, src);
     }
 }
 
-static void systemz_emit_numeric_cast(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t src, const anvil_mir_vreg_info_t *dst_info, const anvil_mir_vreg_info_t *src_info)
+static void systemz_emit_numeric_cast(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t src, const anvil_mir_vreg_info_t *dst_info,
+                                      const anvil_mir_vreg_info_t *src_info)
 {
     const char *dst = systemz_vreg_reg_name(emit, instr.def);
     const char *source = systemz_vreg_reg_name(emit, src);
@@ -1892,15 +1961,18 @@ static void systemz_emit_numeric_cast(systemz_emit_t *emit, anvil_mir_instr_info
         /* No LOAD LENGTHENED before the HFP extensions: clear the long
          * register, then load the short value into its high half. */
         if (strcmp(dst, source) == 0) {
-            anvil_strbuf_appendf(&emit->code, "         LER   F0,%s\n         SDR   %s,%s\n         LER   %s,F0\n", source, dst, dst, dst);
+            systemz_op(emit, "LER", "%s,%s", systemz_fpr(emit, 0), source);
+            systemz_op(emit, "SDR", "%s,%s", dst, dst);
+            systemz_op(emit, "LER", "%s,%s", dst, systemz_fpr(emit, 0));
         } else {
-            anvil_strbuf_appendf(&emit->code, "         SDR   %s,%s\n         LER   %s,%s\n", dst, dst, dst, source);
+            systemz_op(emit, "SDR", "%s,%s", dst, dst);
+            systemz_op(emit, "LER", "%s,%s", dst, source);
         }
         return;
     }
     if (instr.op == ANVIL_MIR_OP_FPEXT || instr.op == ANVIL_MIR_OP_FPTRUNC) {
         const char *op = instr.op == ANVIL_MIR_OP_FPEXT ? (ieee ? "LDEBR" : "LDER") : (ieee ? "LEDBR" : "LEDR");
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, dst, source);
+        systemz_op(emit, op, "%s,%s", dst, source);
         return;
     }
 
@@ -1908,9 +1980,9 @@ static void systemz_emit_numeric_cast(systemz_emit_t *emit, anvil_mir_instr_info
         bool is_unsigned = instr.op == ANVIL_MIR_OP_UITOFP;
         const char *integer = source;
         if (src_info->size_bits < (emit->desc->has_64bit_gprs ? 64 : 32)) {
-            anvil_strbuf_appendf(&emit->code, "         %s    R0,%s\n", systemz_register_form(emit, SYSTEMZ_COPY), source);
-            systemz_emit_integer_normalize(emit, "R0", src_info->size_bits, !is_unsigned);
-            integer = "R0";
+            systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", systemz_temp(emit, 0), source);
+            systemz_emit_integer_normalize(emit, systemz_temp(emit, 0), src_info->size_bits, !is_unsigned);
+            integer = systemz_temp(emit, 0);
             /* A zero-extended u8/u16/u32 fits the wider signed domain:
              * convert it at that width. */
             is_unsigned = false;
@@ -1924,25 +1996,31 @@ static void systemz_emit_numeric_cast(systemz_emit_t *emit, anvil_mir_instr_info
 
         char low_label[SYSTEMZ_INTERNAL_LABEL_CAP];
         char end_label[SYSTEMZ_INTERNAL_LABEL_CAP];
-        snprintf(low_label, sizeof(low_label), "%s#UIFP_L_%u", emit->func_label, emit->label_counter);
-        snprintf(end_label, sizeof(end_label), "%s#UIFP_E_%u", emit->func_label, emit->label_counter++);
-        anvil_strbuf_appendf(&emit->code, "         %s  %s,%s\n", systemz_register_form(emit, SYSTEMZ_TEST), source, source);
-        anvil_strbuf_appendf(&emit->code, "         BNM   %s\n", low_label);
-        anvil_strbuf_appendf(&emit->code, "         %s    R0,%s\n", systemz_register_form(emit, SYSTEMZ_COPY), source);
+        systemz_local_label(emit, low_label, sizeof(low_label), "UIFP_L_%u", emit->label_counter);
+        systemz_local_label(emit, end_label, sizeof(end_label), "UIFP_E_%u", emit->label_counter++);
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_TEST), "%s,%s", source, source);
+        systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_LOW, low_label);
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", systemz_temp(emit, 0), source);
         if (emit->desc->has_64bit_gprs) {
-            anvil_strbuf_append(&emit->code, "         SRLG  R0,R0,1\n");
+            systemz_op(emit, "SRLG", "%s,%s,1", systemz_temp(emit, 0), systemz_temp(emit, 0));
         } else {
-            anvil_strbuf_append(&emit->code, "         SRL   R0,1\n");
+            systemz_op(emit, "SRL", "%s,1", systemz_temp(emit, 0));
         }
-        anvil_strbuf_appendf(&emit->code, "         %s    R1,%s\n", systemz_register_form(emit, SYSTEMZ_COPY), source);
-        anvil_strbuf_append(&emit->code, emit->desc->has_64bit_gprs ? "         NILL  R1,X'0001'\n" : "         N     R1,=X'00000001'\n");
-        anvil_strbuf_appendf(&emit->code, "         %s    R0,R1\n", systemz_register_form(emit, SYSTEMZ_OR));
-        systemz_emit_signed_int_to_fp(emit, dst, "R0", src_info->size_bits, dst_info->size_bits);
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", ieee ? (dst_info->size_bits == 32 ? "AEBR" : "ADBR") : (dst_info->size_bits == 32 ? "AER" : "ADR"), dst, dst);
-        anvil_strbuf_appendf(&emit->code, "         B     %s\n", end_label);
-        anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", low_label);
+        /* R1 = the low bit alone (NILL would keep bits 0-47). */
+        if (emit->desc->has_64bit_gprs) {
+            systemz_op(emit, "LGHI", "%s,1", systemz_temp(emit, 1));
+            systemz_op(emit, "NGR", "%s,%s", systemz_temp(emit, 1), source);
+        } else {
+            systemz_op(emit, "LR", "%s,%s", systemz_temp(emit, 1), source);
+            systemz_op(emit, "N", "%s,%s", systemz_temp(emit, 1), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x00000001, NULL));
+        }
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_OR), "%s,%s", systemz_temp(emit, 0), systemz_temp(emit, 1));
+        systemz_emit_signed_int_to_fp(emit, dst, systemz_temp(emit, 0), src_info->size_bits, dst_info->size_bits);
+        systemz_op(emit, ieee ? (dst_info->size_bits == 32 ? "AEBR" : "ADBR") : (dst_info->size_bits == 32 ? "AER" : "ADR"), "%s,%s", dst, dst);
+        systemz_branch(emit, SYSTEMZ_CC_ANY, end_label);
+        systemz_label(emit, low_label);
         systemz_emit_signed_int_to_fp(emit, dst, source, src_info->size_bits, dst_info->size_bits);
-        anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", end_label);
+        systemz_label(emit, end_label);
         return;
     }
 
@@ -1961,25 +2039,40 @@ static void systemz_emit_numeric_cast(systemz_emit_t *emit, anvil_mir_instr_info
 
     char low_label[SYSTEMZ_INTERNAL_LABEL_CAP];
     char end_label[SYSTEMZ_INTERNAL_LABEL_CAP];
-    snprintf(low_label, sizeof(low_label), "%s#FPUI_L_%u", emit->func_label, emit->label_counter);
-    snprintf(end_label, sizeof(end_label), "%s#FPUI_E_%u", emit->func_label, emit->label_counter++);
-    const char *literal;
-    if (src_info->size_bits == 32) {
-        literal = ieee ? (dst_info->size_bits > 32 ? "=EB'9223372036854775808'" : "=EB'2147483648'") : (dst_info->size_bits > 32 ? "=E'9223372036854775808'" : "=E'2147483648'");
+    systemz_local_label(emit, low_label, sizeof(low_label), "FPUI_L_%u", emit->label_counter);
+    systemz_local_label(emit, end_label, sizeof(end_label), "FPUI_E_%u", emit->label_counter++);
+    /* 2^31 or 2^63, the least value the signed conversion misses, in the
+     * source's format; at least it, the value less it converts and the
+     * sign bit adds it back. */
+    double limit = dst_info->size_bits > 32 ? 9223372036854775808.0 : 2147483648.0;
+    unsigned limit_bytes = src_info->size_bits == 32 ? 4 : 8;
+    uint64_t limit_bits;
+    if (!ieee) {
+        if (!anvil_fp_hfp_bits(limit, limit_bytes, &limit_bits)) {
+            emit->code.failed = true;
+            return;
+        }
+    } else if (limit_bytes == 4) {
+        float single = (float)limit;
+        uint32_t word;
+        memcpy(&word, &single, sizeof(word));
+        limit_bits = word;
     } else {
-        literal = ieee ? (dst_info->size_bits > 32 ? "=DB'9223372036854775808'" : "=DB'2147483648'") : (dst_info->size_bits > 32 ? "=D'9223372036854775808'" : "=D'2147483648'");
+        memcpy(&limit_bits, &limit, sizeof(limit_bits));
     }
-    anvil_strbuf_appendf(&emit->code, "         %s    F0,%s\n", src_info->size_bits == 32 ? "LE" : "LD", literal);
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,F0\n", ieee ? (src_info->size_bits == 32 ? "CEBR" : "CDBR") : (src_info->size_bits == 32 ? "CER" : "CDR"), source);
-    anvil_strbuf_appendf(&emit->code, "         BL    %s\n", low_label);
-    anvil_strbuf_appendf(&emit->code, "         %-5s F0,%s\n", ieee ? (src_info->size_bits == 32 ? "SEBR" : "SDBR") : (src_info->size_bits == 32 ? "SER" : "SDR"), source);
-    anvil_strbuf_appendf(&emit->code, "         %-5s F0,F0\n", ieee ? (src_info->size_bits == 32 ? "LCEBR" : "LCDBR") : (src_info->size_bits == 32 ? "LCER" : "LCDR"));
-    systemz_emit_fp_to_signed_int(emit, dst, "F0", src_info->size_bits, dst_info->size_bits);
-    anvil_strbuf_appendf(&emit->code, "         %s    %s,=X'%s'\n", systemz_register_form(emit, SYSTEMZ_OR_STORAGE), dst, emit->desc->has_64bit_gprs ? "8000000000000000" : "80000000");
-    anvil_strbuf_appendf(&emit->code, "         B     %s\n", end_label);
-    anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", low_label);
+    systemz_op(emit, limit_bytes == 4 ? "LE" : "LD", "%s,%s", systemz_fpr(emit, 0), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, limit_bytes, (int64_t)limit_bits, NULL));
+    systemz_op(emit, ieee ? (src_info->size_bits == 32 ? "CEBR" : "CDBR") : (src_info->size_bits == 32 ? "CER" : "CDR"), "%s,%s", source, systemz_fpr(emit, 0));
+    systemz_branch(emit, SYSTEMZ_CC_LOW, low_label);
+    systemz_op(emit, ieee ? (src_info->size_bits == 32 ? "SEBR" : "SDBR") : (src_info->size_bits == 32 ? "SER" : "SDR"), "%s,%s", systemz_fpr(emit, 0), source);
+    systemz_op(emit, ieee ? (src_info->size_bits == 32 ? "LCEBR" : "LCDBR") : (src_info->size_bits == 32 ? "LCER" : "LCDR"), "%s,%s", systemz_fpr(emit, 0), systemz_fpr(emit, 0));
+    systemz_emit_fp_to_signed_int(emit, dst, systemz_fpr(emit, 0), src_info->size_bits, dst_info->size_bits);
+    unsigned word = (unsigned)emit->desc->word_size;
+    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_OR_STORAGE), "%s,%s", dst,
+               systemz_literal(emit, SYSTEMZ_LITERAL_BITS, word, (int64_t)(UINT64_C(1) << (8 * word - 1)), NULL));
+    systemz_branch(emit, SYSTEMZ_CC_ANY, end_label);
+    systemz_label(emit, low_label);
     systemz_emit_fp_to_signed_int(emit, dst, source, src_info->size_bits, dst_info->size_bits);
-    anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", end_label);
+    systemz_label(emit, end_label);
 }
 
 /* Before allocation (anvil_mir_isel_mark_registerless): whether the
@@ -2035,8 +2128,8 @@ static void systemz_emit_widened(systemz_emit_t *emit, anvil_mir_instr_info_t in
     emit->widen_target = SIZE_MAX;
     if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, emit->widen_other))
         systemz_emit_copy(emit, instr.def, emit->widen_other);
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", instr.op == ANVIL_MIR_OP_ADD ? "ALGFR" : "SLGFR", systemz_vreg_reg_name(emit, instr.def),
-                         systemz_vreg_reg_name(emit, emit->widen_source));
+    systemz_op(emit, instr.op == ANVIL_MIR_OP_ADD ? "ALGFR" : "SLGFR", "%s,%s", systemz_vreg_reg_name(emit, instr.def),
+               systemz_vreg_reg_name(emit, emit->widen_source));
 }
 
 static void systemz_emit_cast(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t src)
@@ -2045,14 +2138,14 @@ static void systemz_emit_cast(systemz_emit_t *emit, anvil_mir_instr_info_t instr
     const anvil_mir_vreg_info_t *src_info = systemz_emit_vreg_info(emit, src);
     if (!dst_info || !src_info)
         return;
-    bool numeric_fp_cast = instr.op == ANVIL_MIR_OP_SITOFP || instr.op == ANVIL_MIR_OP_UITOFP || instr.op == ANVIL_MIR_OP_FPTOSI || instr.op == ANVIL_MIR_OP_FPTOUI || instr.op == ANVIL_MIR_OP_FPEXT ||
-                           instr.op == ANVIL_MIR_OP_FPTRUNC;
+    bool numeric_fp_cast = instr.op == ANVIL_MIR_OP_SITOFP || instr.op == ANVIL_MIR_OP_UITOFP || instr.op == ANVIL_MIR_OP_FPTOSI ||
+                           instr.op == ANVIL_MIR_OP_FPTOUI || instr.op == ANVIL_MIR_OP_FPEXT || instr.op == ANVIL_MIR_OP_FPTRUNC;
     if (!numeric_fp_cast && dst_info->reg_class == src_info->reg_class) {
         systemz_extend_form_t form = systemz_extend_form(emit, instr.op, src, src_info, dst_info);
         if (form == SYSTEMZ_EXTEND_WORD || form == SYSTEMZ_EXTEND_NARROW) {
             uint16_t bits = form == SYSTEMZ_EXTEND_WORD ? 32 : src_info->size_bits;
-            anvil_strbuf_appendf(&emit->code, "         %s %s,%s\n", systemz_extend_mnemonic(emit, bits, instr.op == ANVIL_MIR_OP_SEXT),
-                                 systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, src));
+            systemz_op(emit, systemz_extend_mnemonic(emit, bits, instr.op == ANVIL_MIR_OP_SEXT), "%s,%s", systemz_vreg_reg_name(emit, instr.def),
+                       systemz_vreg_reg_name(emit, src));
             return;
         }
         systemz_emit_copy(emit, instr.def, src);
@@ -2062,7 +2155,7 @@ static void systemz_emit_cast(systemz_emit_t *emit, anvil_mir_instr_info_t instr
             if (src_info->size_bits < 32)
                 systemz_emit_integer_normalize(emit, dst, src_info->size_bits, sign);
             else if (emit->desc->has_64bit_gprs)
-                anvil_strbuf_appendf(&emit->code, "         %s %s,%s\n", systemz_extend_mnemonic(emit, 32, sign), dst, dst);
+                systemz_op(emit, systemz_extend_mnemonic(emit, 32, sign), "%s,%s", dst, dst);
         }
         return;
     }
@@ -2083,21 +2176,49 @@ static void systemz_emit_mov(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
     }
 }
 
+/* A source symbol as the function's syntax spells it; false when the
+ * spelling would not fit. */
+bool systemz_emit_symbol_name(const systemz_emit_t *emit, char *dest, size_t max_len, const char *src)
+{
+    return src && emit->desc->asm_ops->symbol_name(dest, max_len, src);
+}
+
+/* `reg` times a dynamic allocation's element size, at 64 bits. */
+void systemz_emit_scaled_count(systemz_emit_t *emit, const char *reg, long long elem_size)
+{
+    if (elem_size == 1)
+        return;
+    if (emit->features & ANVIL_FEATURE_ZARCH_GIE)
+        systemz_op(emit, "MSGFI", "%s,%lld", reg, elem_size);
+    else
+        systemz_op(emit, "MSG", "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 8, (int64_t)(elem_size), NULL));
+}
+
 static void systemz_emit_symbol_addr(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
 {
     /* Every access reads the symbol relative to itself (systemz_takes_symbol). */
     if (!anvil_mir_isel_materialize(&emit->isel, instr.def))
         return;
-    char upper[96];
-    systemz_symbol_name(upper, sizeof(upper), instr.symbol);
+    char upper[SYSTEMZ_SYMBOL_CAP];
+    if (!systemz_emit_symbol_name(emit, upper, sizeof(upper), instr.symbol)) {
+        emit->code.failed = true;
+        return;
+    }
     /* LA reaches only base+4095; an address constant reaches anything
-     * (external symbols included). */
-    char text[ANVIL_ASM_ADDEND_SIZE];
-    const char *addend = anvil_asm_addend(text, instr.has_imm ? instr.imm : 0);
-    if (emit->desc->has_64bit_gprs)
-        anvil_strbuf_appendf(&emit->code, "         LARL  %s,%s%s\n", systemz_vreg_reg_name(emit, instr.def), upper, addend);
+     * (external symbols included).  LARL counts halfwords: an odd addend
+     * takes the even address and LA adds the byte. */
+    int64_t offset = instr.has_imm ? instr.imm : 0;
+    bool larl = systemz_zarch_mode(emit);
+    bool odd = larl && (offset & 1);
+    offset -= odd ? 1 : 0;
+    const char *dst = systemz_vreg_reg_name(emit, instr.def);
+    char addend[ANVIL_ASM_ADDEND_SIZE];
+    if (larl)
+        systemz_op(emit, "LARL", "%s,%s%s", dst, upper, anvil_asm_addend(addend, offset));
     else
-        anvil_strbuf_appendf(&emit->code, "         L     %s,=A(%s%s)\n", systemz_vreg_reg_name(emit, instr.def), upper, addend);
+        systemz_op(emit, "L", "%s,%s", dst, systemz_literal(emit, SYSTEMZ_LITERAL_ADDRESS, (unsigned)emit->desc->ptr_size, offset, upper));
+    if (odd)
+        systemz_op(emit, "LA", "%s,1(%s%s)", dst, systemz_no_index(emit), dst);
 }
 
 static bool systemz_get_uses(const anvil_mir_func_t *mir, size_t index, anvil_mir_vreg_t *u0, anvil_mir_vreg_t *u1, anvil_mir_vreg_t *u2)
@@ -2122,8 +2243,11 @@ static void systemz_memory_operand(systemz_emit_t *emit, anvil_mir_instr_info_t 
     anvil_mir_vreg_t base = anvil_mir_get_instr_use(emit->mir, index, base_use);
     anvil_mir_vreg_t indexed = instr.index_scale ? anvil_mir_get_instr_use(emit->mir, index, base_use + 1) : ANVIL_MIR_NO_VREG;
     *uses_reg = systemz_phys_reg(emit, base) == reg || (indexed != ANVIL_MIR_NO_VREG && systemz_phys_reg(emit, indexed) == reg);
-    snprintf(out, out_len, "%lld(%s,%s)", instr.has_imm ? (long long)instr.imm : 0LL, indexed != ANVIL_MIR_NO_VREG ? systemz_vreg_reg_name(emit, indexed) : "",
-             systemz_vreg_reg_name(emit, base));
+    long long displacement = instr.has_imm ? (long long)instr.imm : 0LL;
+    if (indexed != ANVIL_MIR_NO_VREG)
+        snprintf(out, out_len, "%lld(%s,%s)", displacement, systemz_vreg_reg_name(emit, indexed), systemz_vreg_reg_name(emit, base));
+    else
+        snprintf(out, out_len, "%lld(%s%s)", displacement, systemz_no_index(emit), systemz_vreg_reg_name(emit, base));
 }
 
 /* The address of the incoming argument in parameter-list entry `slot`
@@ -2131,11 +2255,11 @@ static void systemz_memory_operand(systemz_emit_t *emit, anvil_mir_instr_info_t 
 static void systemz_emit_parameter_address(systemz_emit_t *emit, int64_t slot, const char *reg)
 {
     if (emit->desc->has_64bit_gprs) {
-        anvil_strbuf_appendf(&emit->code, "         LG    %s,%lld(,R1)\n", reg, (long long)slot);
-        anvil_strbuf_appendf(&emit->code, "         NIHH  %s,X'7FFF'\n", reg);
+        systemz_op(emit, "LG", "%s,%lld(%s%s)", reg, (long long)slot, systemz_no_index(emit), systemz_temp(emit, 1));
+        systemz_op(emit, "NIHH", "%s,32767", reg);
     } else {
-        anvil_strbuf_appendf(&emit->code, "         L     %s,%lld(,R1)\n", reg, (long long)slot);
-        anvil_strbuf_appendf(&emit->code, "         N     %s,=X'7FFFFFFF'\n", reg);
+        systemz_op(emit, "L", "%s,%lld(%s%s)", reg, (long long)slot, systemz_no_index(emit), systemz_temp(emit, 1));
+        systemz_op(emit, "N", "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x7FFFFFFF, NULL));
     }
 }
 
@@ -2186,7 +2310,7 @@ static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
         return false;
     bool overlaps;
     if (incoming)
-        snprintf(emit->load_address, sizeof(emit->load_address), "0(,%s)", systemz_vreg_reg_name(emit, instr.def));
+        snprintf(emit->load_address, sizeof(emit->load_address), "0(%s%s)", systemz_no_index(emit), systemz_vreg_reg_name(emit, instr.def));
     else
         systemz_memory_operand(emit, instr, index, 0, -1, &overlaps, emit->load_address, sizeof(emit->load_address));
     emit->load_target = reader;
@@ -2337,7 +2461,7 @@ static void systemz_emit_load_operation(systemz_emit_t *emit, anvil_mir_instr_in
                             : instr.op == ANVIL_MIR_OP_XOR ? SYSTEMZ_XOR_STORAGE : SYSTEMZ_FORM_COUNT;
         op = form == SYSTEMZ_FORM_COUNT ? "MSG" : systemz_storage_form(form, wide, emit->load_long);
     }
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, systemz_vreg_reg_name(emit, instr.def), emit->load_address);
+    systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, instr.def), emit->load_address);
     /* The logical operations set condition code 0 for a zero result. */
     if (instr.op == ANVIL_MIR_OP_AND || instr.op == ANVIL_MIR_OP_OR || instr.op == ANVIL_MIR_OP_XOR)
         anvil_print_flags_set(&emit->flags, systemz_phys_reg(emit, instr.def), info->size_bits > 32 ? 8 : 4);
@@ -2354,10 +2478,31 @@ static void systemz_emit_reversed_access(systemz_emit_t *emit, anvil_mir_instr_i
         emit->code.failed = true;
         return;
     }
-    char address[64];
+    char address[SYSTEMZ_OPERAND_CAP];
     bool overlaps;
     systemz_memory_operand(emit, instr, index, base_use, -1, &overlaps, address, sizeof(address));
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", isa->mnemonic, systemz_vreg_reg_name(emit, value), address);
+    systemz_op(emit, isa->mnemonic, "%s,%s", systemz_vreg_reg_name(emit, value), address);
+}
+
+/* A word or doubleword load whose value the next printed instruction
+ * compares with zero (signed, or for equality) for its flag readers
+ * (anvil_mir_isel_flag_readers): LOAD AND TEST (LT/LTG, extended-immediate
+ * facility) sets the condition code as that compare would, which then
+ * prints nothing (tm_at). */
+static bool systemz_load_and_test(systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instr, const anvil_mir_vreg_info_t *info)
+{
+    anvil_mir_instr_info_t next;
+    int64_t imm;
+    size_t compare = anvil_mir_isel_next_printed(emit->mir, &emit->isel, index);
+    if (!(emit->features & ANVIL_FEATURE_ZARCH_EIMM) || !emit->desc->has_64bit_gprs || info->reg_class != ANVIL_MIR_REG_GPR ||
+        (info->size_bits != 32 && info->size_bits != 64) || compare == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, compare, &next) ||
+        !anvil_mir_op_is_compare(next.op) || next.op == ANVIL_MIR_OP_FCMP || anvil_mir_op_is_unsigned_compare(next.op) ||
+        anvil_mir_get_instr_use(emit->mir, compare, 0) != instr->def || !systemz_rhs_immediate(emit, compare, &next, &imm) || imm != 0 ||
+        anvil_mir_isel_flag_readers(emit->mir, &emit->isel, compare, systemz_keeps_flags, emit) == SIZE_MAX ||
+        (emit->counter_roles && emit->counter_roles[compare] != ANVIL_MIR_COUNTER_NONE))
+        return false;
+    emit->tm_at = compare;
+    return true;
 }
 
 static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
@@ -2369,7 +2514,7 @@ static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
         systemz_emit_reversed_access(emit, instr, index, instr.def, 0);
         return;
     }
-    char address[128];
+    char address[SYSTEMZ_OPERAND_CAP];
     bool overlaps;
     if (systemz_fold_compare_immediate(emit, instr, index, info))
         return;
@@ -2388,7 +2533,7 @@ static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
         if (op) {
             if (!relative)
                 systemz_memory_operand(emit, instr, index, 0, systemz_phys_reg(emit, extension.def), &overlaps, address, sizeof(address));
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, systemz_vreg_reg_name(emit, extension.def), address);
+            systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, extension.def), address);
             emit->extension_skip = reader;
             return;
         }
@@ -2400,7 +2545,7 @@ static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
             emit->code.failed = true;
             return;
         }
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, systemz_vreg_reg_name(emit, instr.def), address);
+        systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, instr.def), address);
         return;
     }
     if (systemz_fold_load(emit, instr, index, info))
@@ -2408,22 +2553,22 @@ static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
     systemz_memory_operand(emit, instr, index, 0, systemz_phys_reg(emit, instr.def), &overlaps, address, sizeof(address));
     const char *extending = systemz_extending_load(emit, info);
     if (extending) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", extending, systemz_vreg_reg_name(emit, instr.def), address);
+        systemz_op(emit, extending, "%s,%s", systemz_vreg_reg_name(emit, instr.def), address);
         return;
     }
     if (info->reg_class == ANVIL_MIR_REG_GPR && info->size_bits <= 8 && overlaps && systemz_narrow_needs_extension(emit, info, instr.def)) {
         /* IC inserts into a cleared register; when the destination is an
          * address register, clear R1 instead and move the byte over. */
-        anvil_strbuf_appendf(&emit->code, "         %s    R1,R1\n         %-5s R1,%s\n         %s    %s,R1\n",
-                             systemz_register_form(emit, SYSTEMZ_XOR), systemz_long_disp(instr) ? "ICY" : "IC", address,
-                             systemz_register_form(emit, SYSTEMZ_COPY),
-                             systemz_vreg_reg_name(emit, instr.def));
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_XOR), "%s,%s", systemz_temp(emit, 1), systemz_temp(emit, 1));
+        systemz_op(emit, systemz_long_disp(instr) ? "ICY" : "IC", "%s,%s", systemz_temp(emit, 1), address);
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_temp(emit, 1));
         systemz_emit_narrow_load_suffix(emit, info, instr.def);
         return;
     }
     systemz_emit_narrow_load_prefix(emit, info, instr.def);
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_load_op(emit, info->size_bits, info->reg_class, systemz_long_disp(instr)),
-                         systemz_vreg_reg_name(emit, instr.def), address);
+    const char *op = systemz_load_and_test(emit, index, &instr, info) ? (info->size_bits == 64 ? "LTG" : "LT")
+                                                                      : systemz_load_op(emit, info->size_bits, info->reg_class, systemz_long_disp(instr));
+    systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, instr.def), address);
     systemz_emit_narrow_load_suffix(emit, info, instr.def);
 }
 
@@ -2437,7 +2582,7 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
         systemz_emit_reversed_access(emit, instr, index, value, 1);
         return;
     }
-    char address[128];
+    char address[SYSTEMZ_OPERAND_CAP];
     if (instr.memory_update != ANVIL_MIR_OP_INVALID) {
         /* A memory update (anvil_mir_fold_memory_updates): its
          * storage-and-immediate form at D(B). */
@@ -2450,7 +2595,7 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
             return;
         }
         systemz_storage_immediate_operand(emit, instr, index, 1, address, sizeof(address));
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", op, address, (long long)operand);
+        systemz_op(emit, op, "%s,%lld", address, (long long)operand);
         return;
     }
     bool overlaps;
@@ -2470,45 +2615,46 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
                                                                                                       : "MVGHI";
             long long operand = info->size_bits <= 8 ? (long long)(uint8_t)imm : (long long)(int16_t)imm;
             systemz_storage_immediate_operand(emit, instr, index, 1, address, sizeof(address));
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", op, address, operand);
+            systemz_op(emit, op, "%s,%lld", address, operand);
             return;
         }
         systemz_emit_load_imm(emit, 1, systemz_imm_in_width(imm, info->size_bits > 32));
-        source = "R1";
+        source = systemz_temp(emit, 1);
     }
     const char *op = systemz_store_op(emit, info->size_bits, info->reg_class, relative ? false : systemz_long_disp(instr));
     if (relative && !(op = systemz_relative_form(op))) {
         emit->code.failed = true;
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, source, address);
+    systemz_op(emit, op, "%s,%s", source, address);
 }
 
-/* Register `reg` = R11 + offset, any offset: LA within its 12-bit
+/* Register `reg` = frame base + offset, any offset: LA within its 12-bit
  * displacement, LAY within the signed 20-bit one of the long-displacement
  * facility (neither touches the condition code), otherwise the offset
  * loaded and added with ALR or ALGR (which sets it). */
 void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
 {
     if (systemz_frame_slot_direct(emit, offset)) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%d(,R11)\n", systemz_short_displacement(offset) ? "LA" : "LAY", systemz_gpr_name(reg), offset);
+        systemz_op(emit, systemz_short_displacement(offset) ? "LA" : "LAY", "%s,%d(%s%s)", systemz_temp(emit, reg), offset, systemz_no_index(emit),
+                   systemz_gpr(emit, emit->frame_reg));
         return;
     }
     systemz_emit_load_imm(emit, reg, offset);
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,R11\n", systemz_register_form(emit, SYSTEMZ_ADD), systemz_gpr_name(reg));
+    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_ADD), "%s,%s", systemz_temp(emit, reg), systemz_gpr(emit, emit->frame_reg));
 }
 
-/* Frame byte `offset` as a storage operand: a displacement from R11 when it
- * fits, otherwise based on emitter temporary `temp` (its address from
- * systemz_emit_frame_address). */
-static const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len)
+/* Frame byte `offset` as a storage operand: a displacement from the frame
+ * base when it fits, otherwise based on emitter temporary `temp` (its
+ * address from systemz_emit_frame_address). */
+const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len)
 {
     if (systemz_short_displacement(offset)) {
-        snprintf(buf, len, "%d(,R11)", offset);
+        snprintf(buf, len, "%d(%s%s)", offset, systemz_no_index(emit), systemz_gpr(emit, emit->frame_reg));
         return buf;
     }
     systemz_emit_frame_address(emit, temp, offset);
-    snprintf(buf, len, "0(,%s)", systemz_gpr_name(temp));
+    snprintf(buf, len, "0(%s%s)", systemz_no_index(emit), systemz_temp(emit, temp));
     return buf;
 }
 
@@ -2518,7 +2664,7 @@ static void systemz_emit_frame_addr(systemz_emit_t *emit, anvil_mir_instr_info_t
     systemz_emit_frame_address(emit, systemz_phys_reg(emit, instr.def), off + (int)(instr.has_imm ? instr.imm : 0));
 }
 
-static void systemz_emit_incoming_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
+void systemz_mvs_emit_incoming_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, instr.def);
     if (!info || !instr.has_imm)
@@ -2531,13 +2677,14 @@ static void systemz_emit_incoming_arg(systemz_emit_t *emit, anvil_mir_instr_info
     }
     /* Otherwise the address goes to R14 (R1 keeps the list; base register 0
      * would mean no base). */
-    systemz_emit_parameter_address(emit, instr.imm, "R14");
+    systemz_emit_parameter_address(emit, instr.imm, systemz_temp(emit, 14));
     systemz_emit_narrow_load_prefix(emit, info, instr.def);
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,0(,R14)\n", systemz_load_op(emit, info->size_bits, info->reg_class, false), systemz_vreg_reg_name(emit, instr.def));
+    const char *load = systemz_load_op(emit, info->size_bits, info->reg_class, false);
+    systemz_op(emit, load, "%s,0(%s%s)", systemz_vreg_reg_name(emit, instr.def), systemz_no_index(emit), systemz_temp(emit, 14));
     systemz_emit_narrow_load_suffix(emit, info, instr.def);
 }
 
-static void systemz_emit_call_stack_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
+void systemz_mvs_emit_call_stack_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     if (!instr.has_imm || instr.imm < 0 || emit->outgoing_values_offset < 0)
         return;
@@ -2554,126 +2701,139 @@ static void systemz_emit_call_stack_arg(systemz_emit_t *emit, anvil_mir_instr_in
 
     char operand[32];
     const char *value_mem = systemz_frame_operand(emit, value_off, 14, operand, sizeof(operand));
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_store_op(emit, info->size_bits, info->reg_class, false), systemz_vreg_reg_name(emit, value), value_mem);
+    systemz_op(emit, systemz_store_op(emit, info->size_bits, info->reg_class, false), "%s,%s", systemz_vreg_reg_name(emit, value), value_mem);
     systemz_emit_frame_address(emit, 0, value_off);
     if (emit->call_arg_is_last && emit->call_arg_is_last[index]) {
         if (emit->desc->has_64bit_gprs) {
-            anvil_strbuf_append(&emit->code, "         OIHH  R0,X'8000'\n");
+            systemz_op(emit, "OIHH", "%s,32768", systemz_temp(emit, 0));
         } else {
-            anvil_strbuf_append(&emit->code, "         O     R0,=X'80000000'\n");
+            systemz_op(emit, "O", "%s,%s", systemz_temp(emit, 0), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x80000000, NULL));
         }
     }
     const char *list_mem = systemz_frame_operand(emit, list_off, 14, operand, sizeof(operand));
-    anvil_strbuf_appendf(&emit->code, "         %s    R0,%s\n", systemz_register_form(emit, SYSTEMZ_STORE), list_mem);
+    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_STORE), "%s,%s", systemz_temp(emit, 0), list_mem);
 }
 
-static void systemz_emit_call(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
+void systemz_mvs_emit_call(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
-    (void)index;
     if (emit->outgoing_param_list_offset >= 0 && emit->call_arg_counts && emit->call_arg_counts[index] > 0) {
         systemz_emit_frame_address(emit, 1, emit->outgoing_param_list_offset);
     } else {
-        anvil_strbuf_appendf(&emit->code, "         %s    R1,R1\n", systemz_register_form(emit, SYSTEMZ_XOR));
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_XOR), "%s,%s", systemz_temp(emit, 1), systemz_temp(emit, 1));
     }
     if (instr.symbol) {
-        char upper[96];
-        systemz_symbol_name(upper, sizeof(upper), instr.symbol);
-        if (emit->desc->has_64bit_gprs) {
-            anvil_strbuf_appendf(&emit->code, "         LARL  R15,%s\n", upper);
+        char upper[SYSTEMZ_SYMBOL_CAP];
+        if (!systemz_emit_symbol_name(emit, upper, sizeof(upper), instr.symbol)) {
+            emit->code.failed = true;
+            return;
+        }
+        if (systemz_zarch_mode(emit)) {
+            systemz_op(emit, "LARL", "%s,%s", systemz_gpr(emit, 15), upper);
         } else {
-            anvil_strbuf_appendf(&emit->code, "         L     R15,=V(%s)\n", upper);
+            systemz_op(emit, "L", "%s,%s", systemz_gpr(emit, 15), systemz_literal(emit, SYSTEMZ_LITERAL_EXTERNAL, 4, 0, upper));
         }
     } else if (instr.num_uses > 0) {
         anvil_mir_vreg_t callee = anvil_mir_get_instr_use(emit->mir, index, 0);
-        anvil_strbuf_appendf(&emit->code, "         %s    R15,%s\n", systemz_register_form(emit, SYSTEMZ_COPY), systemz_vreg_reg_name(emit, callee));
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", systemz_gpr(emit, 15), systemz_vreg_reg_name(emit, callee));
     }
-    anvil_strbuf_append(&emit->code, "         BALR  R14,R15\n");
+    systemz_op(emit, "BALR", "%s,%s", systemz_temp(emit, 14), systemz_gpr(emit, 15));
 }
 
 static void systemz_emit_ret(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
+    /* A sibling call returned already (its epilogue precedes the jump). */
+    if (anvil_mir_isel_sibling_return(emit->mir, index))
+        return;
     /* A word pair: neither result register is allocatable, so the moves
      * cannot clobber each other's source. */
     if (emit->ret_low_word != ANVIL_MIR_NO_VREG)
-        anvil_strbuf_appendf(&emit->code, "         LR    R%d,%s\n", emit->desc->abi_ops->pair_low_gpr, systemz_vreg_reg_name(emit, emit->ret_low_word));
+        systemz_op(emit, "LR", "%s,%s", systemz_gpr(emit, emit->desc->abi_ops->pair_low_gpr), systemz_vreg_reg_name(emit, emit->ret_low_word));
     if (instr.num_uses > 0) {
         anvil_mir_vreg_t value = anvil_mir_get_instr_use(emit->mir, index, 0);
         const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, value);
         if (info && info->reg_class == ANVIL_MIR_REG_GPR && systemz_phys_reg(emit, value) != emit->desc->return_gpr) {
-            anvil_strbuf_appendf(&emit->code, "         %s    R15,%s\n", systemz_register_form(emit, SYSTEMZ_COPY), systemz_vreg_reg_name(emit, value));
+            systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", systemz_gpr(emit, emit->desc->return_gpr), systemz_vreg_reg_name(emit, value));
         }
     }
     emit->desc->abi_ops->emit_epilogue(emit);
 }
 
-static void systemz_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t count)
+void systemz_mvs_emit_chain(systemz_emit_t *emit, int frame, int area, bool back)
+{
+    const char *store = systemz_register_form(emit, SYSTEMZ_STORE), *index = systemz_no_index(emit);
+    unsigned word = (unsigned)emit->desc->ptr_size;
+    if (back)
+        systemz_op(emit, store, "%s,%u(%s%s)", systemz_gpr(emit, frame), word, index, systemz_gpr(emit, area));
+    systemz_op(emit, store, "%s,%u(%s%s)", systemz_gpr(emit, area), 2 * word, index, systemz_gpr(emit, frame));
+}
+
+void systemz_mvs_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t count)
 {
     const char *dst = systemz_vreg_reg_name(emit, instr.def);
     const char *src = systemz_vreg_reg_name(emit, count);
     long long elem_size = (long long)instr.imm;
     unsigned local = emit->desc->local_area_offset;
 
+    /* The storage starts on 16 bytes past the arena's local area; the
+     * arena's next frame starts past it, its save-area chain links stored
+     * as the prologue stores them. */
+    enum { ARENA_ALIGN = 16 };
+    const char *r0 = systemz_temp(emit, 0), *r1 = systemz_temp(emit, 1), *r13 = systemz_gpr(emit, 13);
+    const char *index = systemz_no_index(emit);
+    unsigned align_mask = ARENA_ALIGN - 1;
     if (emit->desc->has_64bit_gprs) {
-        anvil_strbuf_appendf(&emit->code, "         LGR   R0,%s\n", src);
-        if (elem_size != 1 && (emit->features & ANVIL_FEATURE_ZARCH_GIE)) {
-            anvil_strbuf_appendf(&emit->code, "         MSGFI R0,%lld\n", elem_size);
-        } else if (elem_size != 1) {
-            /* No MSGFI before the z10. */
-            anvil_strbuf_appendf(&emit->code, "         MSG   R0,=FD'%lld'\n", elem_size);
-        }
-        anvil_strbuf_appendf(&emit->code,
-                             "         LGR   %s,R13\n"
-                             "         AGHI  %s,%u\n"
-                             "         AGHI  %s,15\n"
-                             "         NILL  %s,X'FFF0'\n",
-                             dst, dst, local, dst, dst);
-        anvil_strbuf_appendf(&emit->code,
-                             "         AGR   R0,%s\n"
-                             "         LGR   R1,R0\n"
-                             "         AGHI  R1,15\n"
-                             "         NILL  R1,X'FFF0'\n"
-                             "         STG   R11,8(,R1)\n"
-                             "         STG   R1,16(,R11)\n"
-                             "         LGR   R13,R1\n",
-                             dst);
+        unsigned low_mask = UINT16_MAX & ~align_mask;
+        systemz_op(emit, "LGR", "%s,%s", r0, src);
+        systemz_emit_scaled_count(emit, r0, elem_size);
+        systemz_op(emit, "LGR", "%s,%s", dst, r13);
+        systemz_op(emit, "AGHI", "%s,%u", dst, local);
+        systemz_op(emit, "AGHI", "%s,%u", dst, align_mask);
+        systemz_op(emit, "NILL", "%s,%u", dst, low_mask);
+        systemz_op(emit, "AGR", "%s,%s", r0, dst);
+        systemz_op(emit, "LGR", "%s,%s", r1, r0);
+        systemz_op(emit, "AGHI", "%s,%u", r1, align_mask);
+        systemz_op(emit, "NILL", "%s,%u", r1, low_mask);
     } else {
-        anvil_strbuf_appendf(&emit->code, "         LR    R1,%s\n", src);
-        if (elem_size != 1) {
-            anvil_strbuf_appendf(&emit->code, "         M     R0,=F'%lld'\n", elem_size);
-        }
-        anvil_strbuf_append(&emit->code, "         LR    R0,R1\n");
-        anvil_strbuf_appendf(&emit->code,
-                             "         LR    %s,R13\n"
-                             "         LA    %s,%u(,%s)\n"
-                             "         LA    %s,15(,%s)\n"
-                             "         N     %s,=X'FFFFFFF0'\n",
-                             dst, dst, local, dst, dst, dst, dst);
-        anvil_strbuf_appendf(&emit->code,
-                             "         AR    R0,%s\n"
-                             "         LR    R1,R0\n"
-                             "         LA    R1,15(,R1)\n"
-                             "         N     R1,=X'FFFFFFF0'\n"
-                             "         ST    R11,4(,R1)\n"
-                             "         ST    R1,8(,R11)\n"
-                             "         LR    R13,R1\n",
-                             dst);
+        const char *mask = systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, (int64_t)(UINT32_MAX & ~align_mask), NULL);
+        char align_operand[SYSTEMZ_OPERAND_CAP];
+        snprintf(align_operand, sizeof(align_operand), "%s", mask);
+        systemz_op(emit, "LR", "%s,%s", r1, src);
+        if (elem_size != 1)
+            systemz_op(emit, "M", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, elem_size, NULL));
+        systemz_op(emit, "LR", "%s,%s", r0, r1);
+        systemz_op(emit, "LR", "%s,%s", dst, r13);
+        systemz_op(emit, "LA", "%s,%u(%s%s)", dst, local, index, dst);
+        systemz_op(emit, "LA", "%s,%u(%s%s)", dst, align_mask, index, dst);
+        systemz_op(emit, "N", "%s,%s", dst, align_operand);
+        systemz_op(emit, "AR", "%s,%s", r0, dst);
+        systemz_op(emit, "LR", "%s,%s", r1, r0);
+        systemz_op(emit, "LA", "%s,%u(%s%s)", r1, align_mask, index, r1);
+        systemz_op(emit, "N", "%s,%s", r1, align_operand);
     }
+    systemz_mvs_emit_chain(emit, 11, 1, true);
+    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", r13, r1);
 }
 
-static void systemz_emit_branch_target(systemz_emit_t *emit, anvil_mir_block_t block)
+/* R13, the next save area, above which a dynamic allocation lies, copied
+ * out or set back.  Set back, the frame's forward chain names it again, as
+ * after an allocation; its back chain still names the frame (the
+ * allocations made since lie above that word). */
+void systemz_mvs_emit_stack_extent(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t extent)
 {
-    block = anvil_mir_layout_target(&emit->layout, block);
-    char label[SYSTEMZ_INTERNAL_LABEL_CAP];
-    systemz_block_label(emit, block, label, sizeof(label));
-    anvil_strbuf_appendf(&emit->code, "%s", label);
+    const char *reg = systemz_vreg_reg_name(emit, extent), *r13 = systemz_gpr(emit, 13);
+    const char *copy = systemz_register_form(emit, SYSTEMZ_COPY);
+    if (instr.op == ANVIL_MIR_OP_STACK_SAVE) {
+        systemz_op(emit, copy, "%s,%s", reg, r13);
+        return;
+    }
+    systemz_op(emit, copy, "%s,%s", r13, reg);
+    systemz_mvs_emit_chain(emit, 11, 13, false);
 }
 
 static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
 
-/* Before allocation: each compare and its flag readers gathered
- * (anvil_mir_gather_flag_readers), then constants every reader takes as an
- * immediate, and integer compares only the next branch reads, need no
- * register. */
+/* Before allocation: constants every reader takes as an immediate, and
+ * integer compares only the next branch reads, need no register. */
 bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainframe_target_desc_t *desc, anvil_cpu_features_t features)
 {
     systemz_emit_t probe;
@@ -2738,19 +2898,38 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
         const anvil_mir_vreg_info_t *counter = systemz_emit_vreg_info(emit, emit->counter_vreg);
         bool wide = emit->desc->has_64bit_gprs && counter && counter->size_bits > 32;
         bool immrel = (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) != 0;
-        const char *op = immrel ? (systemz_form(SYSTEMZ_BRANCH_COUNT, wide)) : (systemz_form(SYSTEMZ_BRANCH_COUNT_RX, wide));
         anvil_mir_block_t at_zero = ANVIL_MIR_NO_BLOCK;
         anvil_mir_block_t left = anvil_mir_counter_targets(emit->counter_test, &instr, &at_zero);
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,", op, emit->counter_branch);
-        systemz_emit_branch_target(emit, left);
-        anvil_strbuf_append(&emit->code, "\n");
-        if (!anvil_mir_layout_falls_into(&emit->layout, emit->block, at_zero)) {
-            anvil_strbuf_append(&emit->code, "         B     ");
-            systemz_emit_branch_target(emit, at_zero);
-            anvil_strbuf_append(&emit->code, "\n");
+        char label[SYSTEMZ_INTERNAL_LABEL_CAP];
+        systemz_branch_label(emit, left, label, sizeof(label));
+        systemz_site_t site;
+        systemz_site_begin(emit, &site);
+        if (!emit->far_branches) {
+            const char *op = immrel ? systemz_form(SYSTEMZ_BRANCH_COUNT, wide) : systemz_form(SYSTEMZ_BRANCH_COUNT_RX, wide);
+            systemz_op_to_label(emit, op, label, "%s", emit->counter_branch);
         }
+        if (emit->far_branches || immrel) {
+            if (immrel)
+                systemz_site_far(emit, &site);
+            if (systemz_far_branch_long(emit)) {
+                /* The decrement sets the condition code (zero or not) for
+                 * BRCL. */
+                systemz_op(emit, systemz_form(SYSTEMZ_ADD_IMMEDIATE, wide), "%s,-1", emit->counter_branch);
+                systemz_far_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_ZERO, label);
+            } else {
+                /* BCTR through the target's address, from the pool. */
+                const char *target = systemz_temp(emit, SYSTEMZ_FAR_BRANCH_REG);
+                systemz_op(emit, "L", "%s,%s", target, systemz_literal(emit, SYSTEMZ_LITERAL_ADDRESS, (unsigned)emit->desc->ptr_size, 0, label));
+                systemz_op(emit, "BCTR", "%s,%s", emit->counter_branch, target);
+            }
+            if (immrel)
+                systemz_site_end(emit, &site, anvil_mir_layout_target(&emit->layout, left));
+        }
+        if (!anvil_mir_layout_falls_into(&emit->layout, emit->block, at_zero))
+            systemz_block_branch(emit, SYSTEMZ_CC_ANY, at_zero, NULL, NULL);
         emit->counter_branch = NULL;
         emit->fused = false;
+        emit->fused_compare = NULL;
         return;
     }
     /* j = -x, negated in place to count down: j takes x. */
@@ -2758,13 +2937,13 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
     if (negated != ANVIL_MIR_NO_VREG) {
         const char *reg = systemz_vreg_reg_name(emit, instr.def), *source = systemz_vreg_reg_name(emit, negated);
         if (strcmp(reg, source) != 0)
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_register_form(emit, SYSTEMZ_COPY), reg, source);
+            systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", reg, source);
         return;
     }
     systemz_emit_instr_body(emit, instr, index);
     if (role == ANVIL_MIR_COUNTER_INIT) {
         const char *reg = systemz_vreg_reg_name(emit, instr.def);
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_register_form(emit, SYSTEMZ_NEGATE), reg, reg);
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_NEGATE), "%s,%s", reg, reg);
     }
 }
 
@@ -2777,41 +2956,111 @@ static void systemz_emit_bit_operation(systemz_emit_t *emit, const anvil_vector_
 {
     bool wide = instr.imm == 64;
     if (instr.ir_op == ANVIL_OP_CTLZ) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n         LGR   %s,R0\n", isa->mnemonic, src, dst);
+        systemz_op(emit, isa->mnemonic, "%s,%s", systemz_temp(emit, 0), src);
+        systemz_op(emit, "LGR", "%s,%s", dst, systemz_temp(emit, 0));
         return;
     }
     if (instr.ir_op != ANVIL_OP_CTPOP) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", isa->mnemonic, dst, src);
+        systemz_op(emit, isa->mnemonic, "%s,%s", dst, src);
         return;
     }
     if (isa->features & ANVIL_FEATURE_ZARCH_MISCEXT3) {
         if (!wide)
-            anvil_strbuf_appendf(&emit->code, "         %s R1,%s\n", systemz_extend_mnemonic(emit, 32, false), src);
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,8\n", isa->mnemonic, dst, wide ? src : "R1");
+            systemz_op(emit, systemz_extend_mnemonic(emit, 32, false), "%s,%s", systemz_temp(emit, 1), src);
+        systemz_op(emit, isa->mnemonic, "%s,%s,8", dst, wide ? src : systemz_temp(emit, 1));
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", isa->mnemonic, src);
+    const char *r0 = systemz_temp(emit, 0), *r1 = systemz_temp(emit, 1);
+    systemz_op(emit, isa->mnemonic, "%s,%s", r0, src);
     if (wide) {
-        for (int shift = 32; shift >= 8; shift /= 2)
-            anvil_strbuf_appendf(&emit->code, "         SLLG  R1,R0,%d\n         AGR   R0,R1\n", shift);
-        anvil_strbuf_appendf(&emit->code, "         SRLG  %s,R0,56\n", dst);
+        for (int shift = 32; shift >= 8; shift /= 2) {
+            systemz_op(emit, "SLLG", "%s,%s,%d", r1, r0, shift);
+            systemz_op(emit, "AGR", "%s,%s", r0, r1);
+        }
+        systemz_op(emit, "SRLG", "%s,%s,56", dst, r0);
         return;
     }
-    for (int shift = 16; shift >= 8; shift /= 2)
-        anvil_strbuf_appendf(&emit->code, "         LR    R1,R0\n         SRL   R1,%d\n         AR    R0,R1\n", shift);
+    for (int shift = 16; shift >= 8; shift /= 2) {
+        systemz_op(emit, "LR", "%s,%s", r1, r0);
+        systemz_op(emit, "SRL", "%s,%d", r1, shift);
+        systemz_op(emit, "AR", "%s,%s", r0, r1);
+    }
     const char *extend = systemz_extend_mnemonic(emit, 8, false);
     if (extend) {
-        anvil_strbuf_appendf(&emit->code, "         %s %s,R0\n", extend, dst);
+        systemz_op(emit, extend, "%s,%s", dst, r0);
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "         LR    %s,R0\n", dst);
+    systemz_op(emit, "LR", "%s,%s", dst, r0);
     systemz_emit_integer_normalize(emit, dst, 8, false);
 }
 
-/* A SCALAR operation of the variant's table: LPR/LPGR; RLL/RLLG, the
- * count an immediate displacement or a base register (never R0, outside
- * the pools); a multiply's high half from the R0/R1 pair
- * (systemz_scalar.c); the bit counts and byte swaps. */
+/* The high half in R0 of the other signedness than the pair's product (a
+ * signed word's MR, an unsigned doubleword's MLGR), corrected by each factor
+ * where the other is negative: unsigned high = signed high + (a < 0 ? b : 0)
+ * + (b < 0 ? a : 0) modulo 2^bits, and the signed one the unsigned minus the
+ * same terms; R1 is free after the multiply.  A constant sign leaves the
+ * whole factor or nothing. */
+static void systemz_emit_high_correction(systemz_emit_t *emit, anvil_mir_vreg_t a, anvil_mir_vreg_t b, unsigned bits, bool to_unsigned)
+{
+    bool wide = bits == 64;
+    const char *fold = to_unsigned ? (wide ? "ALGR" : "ALR") : (wide ? "SLGR" : "SLR");
+    anvil_mir_vreg_t factors[2][2] = {{a, b}, {b, a}};
+    const char *r0 = systemz_temp(emit, 0), *r1 = systemz_temp(emit, 1);
+    for (size_t term = 0; term < 2; term++) {
+        const char *sign = systemz_vreg_reg_name(emit, factors[term][0]), *other = systemz_vreg_reg_name(emit, factors[term][1]);
+        int64_t value;
+        if (anvil_mir_isel_constant(&emit->isel, factors[term][0], &value)) {
+            if (wide ? value < 0 : (int32_t)value < 0)
+                systemz_op(emit, fold, "%s,%s", r0, other);
+            continue;
+        }
+        if (wide) {
+            systemz_op(emit, "SRAG", "%s,%s,%u", r1, sign, bits - 1);
+        } else {
+            systemz_op(emit, "LR", "%s,%s", r1, sign);
+            systemz_op(emit, "SRA", "%s,%u", r1, bits - 1);
+        }
+        systemz_op(emit, wide ? "NGR" : "NR", "%s,%s", r1, other);
+        systemz_op(emit, fold, "%s,%s", r0, r1);
+    }
+}
+
+/* BFP a * b + c (MAEBR/MADBR accumulate into their first operand, which
+ * receives c; through F0 when the result shares a factor's register) and
+ * square roots. */
+static void systemz_emit_scalar_fp(systemz_emit_t *emit, const anvil_vector_isa_t *isa, anvil_mir_instr_info_t instr, size_t index)
+{
+    anvil_mir_vreg_t a = anvil_mir_get_instr_use(emit->mir, index, 0);
+    if (!systemz_use_ieee_fp(emit) || a == ANVIL_MIR_NO_VREG) {
+        emit->code.failed = true;
+        return;
+    }
+    const char *dst = systemz_vreg_reg_name(emit, instr.def);
+    if (instr.ir_op == ANVIL_OP_FSQRT) {
+        systemz_op(emit, isa->mnemonic, "%s,%s", dst, systemz_vreg_reg_name(emit, a));
+        return;
+    }
+    anvil_mir_vreg_t b = anvil_mir_get_instr_use(emit->mir, index, 1), c = anvil_mir_get_instr_use(emit->mir, index, 2);
+    if (b == ANVIL_MIR_NO_VREG || c == ANVIL_MIR_NO_VREG) {
+        emit->code.failed = true;
+        return;
+    }
+    int d = systemz_phys_reg(emit, instr.def);
+    bool in_addend = d == systemz_phys_reg(emit, c);
+    bool clash = !in_addend && (d == systemz_phys_reg(emit, a) || d == systemz_phys_reg(emit, b));
+    const char *copy = isa->lane_bits == 32 ? "LER" : "LDR";
+    const char *accumulator = clash ? systemz_fpr(emit, 0) : dst;
+    if (!in_addend)
+        systemz_op(emit, copy, "%s,%s", accumulator, systemz_vreg_reg_name(emit, c));
+    systemz_op(emit, isa->mnemonic, "%s,%s,%s", accumulator, systemz_vreg_reg_name(emit, a), systemz_vreg_reg_name(emit, b));
+    if (clash)
+        systemz_op(emit, copy, "%s,%s", dst, systemz_fpr(emit, 0));
+}
+
+/* A SCALAR operation of the variant's table: LPR/LPGR; RLL/RLLG, the count
+ * an immediate displacement or a base register (never R0, outside the
+ * pools); the bit counts and byte swaps; a multiply's high half from the
+ * R0/R1 pair (systemz_scalar.c); BFP multiply-adds and square roots. */
 static void systemz_emit_scalar(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     size_t count;
@@ -2819,40 +3068,47 @@ static void systemz_emit_scalar(systemz_emit_t *emit, anvil_mir_instr_info_t ins
     const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(table, count, emit->mir, index, &instr, emit->features);
     anvil_mir_vreg_t value = anvil_mir_get_instr_use(emit->mir, index, 0), amount = anvil_mir_get_instr_use(emit->mir, index, 1);
     if (isa && instr.ir_op == ANVIL_OP_ABS && value != ANVIL_MIR_NO_VREG) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", isa->mnemonic, systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, value));
+        systemz_op(emit, isa->mnemonic, "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, value));
         return;
     }
-    bool high = isa && (isa->form == SYSTEMZ_FORM_HIGH_PAIR || isa->form == SYSTEMZ_FORM_HIGH_DISTINCT);
-    if (!isa || value == ANVIL_MIR_NO_VREG || ((instr.ir_op == ANVIL_OP_ROTL || high) && amount == ANVIL_MIR_NO_VREG)) {
+    if (isa && (instr.ir_op == ANVIL_OP_FMA || instr.ir_op == ANVIL_OP_FSQRT)) {
+        systemz_emit_scalar_fp(emit, isa, instr, index);
+        return;
+    }
+    bool high = instr.ir_op == ANVIL_OP_UMULH || instr.ir_op == ANVIL_OP_SMULH;
+    bool binary = high || instr.ir_op == ANVIL_OP_ROTL;
+    if (!isa || value == ANVIL_MIR_NO_VREG || (binary && amount == ANVIL_MIR_NO_VREG)) {
         emit->code.failed = true;
         return;
     }
     const char *dst = systemz_vreg_reg_name(emit, instr.def), *src = systemz_vreg_reg_name(emit, value);
+    if (!binary) {
+        systemz_emit_bit_operation(emit, isa, instr, dst, src);
+        return;
+    }
     if (high) {
         const char *copy = isa->lane_bits == 64 ? "LGR" : "LR", *other = systemz_vreg_reg_name(emit, amount);
         if (isa->form == SYSTEMZ_FORM_HIGH_DISTINCT) {
-            anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s,%s\n", isa->mnemonic, src, other);
+            systemz_op(emit, isa->mnemonic, "%s,%s,%s", systemz_temp(emit, 0), src, other);
         } else {
-            anvil_strbuf_appendf(&emit->code, "         %-5s R1,%s\n", copy, src);
-            anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", isa->mnemonic, other);
+            systemz_op(emit, copy, "%s,%s", systemz_temp(emit, 1), src);
+            systemz_op(emit, isa->mnemonic, "%s,%s", systemz_temp(emit, 0), other);
         }
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,R0\n", copy, dst);
-        return;
-    }
-    if (instr.ir_op != ANVIL_OP_ROTL) {
-        systemz_emit_bit_operation(emit, isa, instr, dst, src);
+        if (isa->form == SYSTEMZ_FORM_HIGH_PAIR_CORRECTED)
+            systemz_emit_high_correction(emit, value, amount, isa->lane_bits, instr.ir_op == ANVIL_OP_UMULH);
+        systemz_op(emit, copy, "%s,%s", dst, systemz_temp(emit, 0));
         return;
     }
     int64_t imm;
     if (systemz_rhs_immediate(emit, index, &instr, &imm)) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%d\n", isa->mnemonic, dst, src, (int)(imm & (instr.imm == 64 ? 63 : 31)));
+        systemz_op(emit, isa->mnemonic, "%s,%s,%d", dst, src, (int)(imm & (instr.imm == 64 ? 63 : 31)));
         return;
     }
     if (systemz_phys_reg(emit, amount) == 0) {
         emit->code.failed = true;
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,0(%s)\n", isa->mnemonic, dst, src, systemz_vreg_reg_name(emit, amount));
+    systemz_op(emit, isa->mnemonic, "%s,%s,0(%s)", dst, src, systemz_vreg_reg_name(emit, amount));
 }
 
 static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
@@ -2869,8 +3125,8 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
             anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, index, 0);
             if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, lhs))
                 systemz_emit_copy(emit, instr.def, lhs);
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%llu\n", systemz_form(form, systemz_operand_wide(emit, instr.def)),
-                                 systemz_vreg_reg_name(emit, instr.def), (unsigned long long)magnitude);
+            systemz_op(emit, systemz_form(form, systemz_operand_wide(emit, instr.def)), "%s,%llu", systemz_vreg_reg_name(emit, instr.def),
+                       (unsigned long long)magnitude);
             return;
         }
         break;
@@ -2967,26 +3223,23 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         systemz_emit_frame_addr(emit, instr);
         break;
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:
-        systemz_emit_incoming_arg(emit, instr, index);
+        emit->desc->abi_ops->emit_incoming_arg(emit, instr, index);
         break;
     case ANVIL_MIR_OP_CALL_STACK_ARG:
-        systemz_emit_call_stack_arg(emit, instr, index);
+        emit->desc->abi_ops->emit_call_stack_arg(emit, instr, index);
         break;
     case ANVIL_MIR_OP_CALL:
-        systemz_emit_call(emit, instr, index);
+        emit->desc->abi_ops->emit_call(emit, instr, index);
         break;
     case ANVIL_MIR_OP_BR:
-        if (anvil_mir_layout_falls_into(&emit->layout, emit->block, instr.true_block))
-            break;
-        anvil_strbuf_append(&emit->code, "         B     ");
-        systemz_emit_branch_target(emit, instr.true_block);
-        anvil_strbuf_append(&emit->code, "\n");
+        if (!anvil_mir_layout_falls_into(&emit->layout, emit->block, instr.true_block))
+            systemz_block_branch(emit, SYSTEMZ_CC_ANY, instr.true_block, NULL, NULL);
         break;
     case ANVIL_MIR_OP_BR_COND: {
         unsigned mask = emit->fused_mask;
         if (!emit->fused) {
             const char *cond = systemz_vreg_reg_name(emit, u0);
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_TEST, systemz_operand_wide(emit, u0)), cond, cond);
+            systemz_op(emit, systemz_form(SYSTEMZ_TEST, systemz_operand_wide(emit, u0)), "%s,%s", cond, cond);
             mask = systemz_cond_mask(anvil_mir_cond_nonzero());
         }
         emit->fused = false;
@@ -3007,7 +3260,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
             char operand[32];
             const char *mem = systemz_frame_operand(emit, off, 14, operand, sizeof(operand));
             systemz_emit_narrow_load_prefix(emit, info, instr.def);
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_load_op(emit, info->size_bits, info->reg_class, false), systemz_vreg_reg_name(emit, instr.def), mem);
+            systemz_op(emit, systemz_load_op(emit, info->size_bits, info->reg_class, false), "%s,%s", systemz_vreg_reg_name(emit, instr.def), mem);
             systemz_emit_narrow_load_suffix(emit, info, instr.def);
             /* The extension's XR, N or SRA and a far slot's add set the
              * condition code (an LLGHR or LGBR extension, which keeps it,
@@ -3023,7 +3276,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         if (info) {
             char operand[32];
             const char *mem = systemz_frame_operand(emit, off, 14, operand, sizeof(operand));
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_store_op(emit, info->size_bits, info->reg_class, false), systemz_vreg_reg_name(emit, u0), mem);
+            systemz_op(emit, systemz_store_op(emit, info->size_bits, info->reg_class, false), "%s,%s", systemz_vreg_reg_name(emit, u0), mem);
             /* A far slot's address is added: the condition code changes. */
             if (!systemz_frame_slot_direct(emit, off))
                 anvil_print_flags_reset(&emit->flags);
@@ -3031,7 +3284,11 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         break;
     }
     case ANVIL_MIR_OP_DYN_ALLOCA:
-        systemz_emit_dynamic_alloca(emit, instr, u0);
+        emit->desc->abi_ops->emit_dynamic_alloca(emit, instr, u0);
+        break;
+    case ANVIL_MIR_OP_STACK_SAVE:
+    case ANVIL_MIR_OP_STACK_RESTORE:
+        emit->desc->abi_ops->emit_stack_extent(emit, instr, instr.op == ANVIL_MIR_OP_STACK_SAVE ? instr.def : u0);
         break;
     case ANVIL_MIR_OP_SELECT: {
         if (emit->fp_bound_at != SIZE_MAX && emit->fp_bound.select == index) {
@@ -3051,8 +3308,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
             const char *load = systemz_register_form(emit, SYSTEMZ_LOAD_ON_CONDITION);
             const char *load_immediate = systemz_register_form(emit, SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION);
             if (!fused)
-                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_TEST, systemz_operand_wide(emit, u0)), systemz_vreg_reg_name(emit, u0),
-                                     systemz_vreg_reg_name(emit, u0));
+                systemz_op(emit, systemz_form(SYSTEMZ_TEST, systemz_operand_wide(emit, u0)), "%s,%s", systemz_vreg_reg_name(emit, u0), systemz_vreg_reg_name(emit, u0));
             int dst = systemz_phys_reg(emit, instr.def);
             int64_t then_constant = 0, else_constant = 0;
             /* Arms taken as immediates (systemz_takes_immediate). */
@@ -3061,8 +3317,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
             if (constant_else && !constant_then) {
                 if (dst != systemz_phys_reg(emit, u1))
                     systemz_emit_copy(emit, instr.def, u1);
-                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld,%u\n", load_immediate, systemz_vreg_reg_name(emit, instr.def), (long long)else_constant,
-                                     SYSTEMZ_CC_ANY ^ mask);
+                systemz_op(emit, load_immediate, "%s,%lld,%u", systemz_vreg_reg_name(emit, instr.def), (long long)else_constant, SYSTEMZ_CC_ANY ^ mask);
                 break;
             }
             if (constant_then) {
@@ -3071,25 +3326,23 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
                     systemz_emit_load_imm(emit, dst, else_constant);
                 else if (dst != systemz_phys_reg(emit, u2))
                     systemz_emit_copy(emit, instr.def, u2);
-                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld,%u\n", load_immediate, systemz_vreg_reg_name(emit, instr.def), (long long)then_constant, mask);
+                systemz_op(emit, load_immediate, "%s,%lld,%u", systemz_vreg_reg_name(emit, instr.def), (long long)then_constant, mask);
                 break;
             }
             if (dst == systemz_phys_reg(emit, u1)) {
-                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%u\n", load, systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, u2),
-                                     SYSTEMZ_CC_ANY ^ mask);
+                systemz_op(emit, load, "%s,%s,%u", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, u2), SYSTEMZ_CC_ANY ^ mask);
                 break;
             }
             if (dst != systemz_phys_reg(emit, u2))
                 systemz_emit_copy(emit, instr.def, u2);
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%u\n", load, systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, u1), mask);
+            systemz_op(emit, load, "%s,%s,%u", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, u1), mask);
             break;
         }
         char end_label[SYSTEMZ_INTERNAL_LABEL_CAP];
-        snprintf(end_label, sizeof(end_label), "%s#SEL_E_%u", emit->func_label, emit->label_counter++);
+        systemz_local_label(emit, end_label, sizeof(end_label), "SEL_E_%u", emit->label_counter++);
         /* Test the condition at its width (no copy needed: LTR leaves it). */
         if (!fused)
-            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_TEST, systemz_operand_wide(emit, u0)), systemz_vreg_reg_name(emit, u0),
-                                 systemz_vreg_reg_name(emit, u0));
+            systemz_op(emit, systemz_form(SYSTEMZ_TEST, systemz_operand_wide(emit, u0)), "%s,%s", systemz_vreg_reg_name(emit, u0), systemz_vreg_reg_name(emit, u0));
         /* One branch around one copy (copies keep the condition code): the
          * destination already holding `then` takes `else` where the
          * condition fails; otherwise it takes `else` first and `then`
@@ -3098,19 +3351,24 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         bool keep_then = dst == systemz_phys_reg(emit, u1) && dst != systemz_phys_reg(emit, u2);
         if (!keep_then && dst != systemz_phys_reg(emit, u2))
             systemz_emit_copy(emit, instr.def, u2);
-        anvil_strbuf_appendf(&emit->code, "         BC    %u,%s\n", keep_then ? mask : SYSTEMZ_CC_ANY ^ mask, end_label);
+        systemz_branch(emit, keep_then ? mask : SYSTEMZ_CC_ANY ^ mask, end_label);
         systemz_emit_copy(emit, instr.def, keep_then ? u2 : u1);
-        anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", end_label);
+        systemz_label(emit, end_label);
         break;
     }
     case ANVIL_MIR_OP_KEEPALIVE:
         break;
     case ANVIL_MIR_OP_CALL_RESULT:
         /* The low word of a pair result, right after its call. */
-        anvil_strbuf_appendf(&emit->code, "         LR    %s,R%d\n", systemz_vreg_reg_name(emit, instr.def), emit->desc->abi_ops->pair_low_gpr);
+        systemz_op(emit, "LR", "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_gpr(emit, emit->desc->abi_ops->pair_low_gpr));
+        break;
+    case ANVIL_MIR_OP_VA_START:
+        if (emit->desc->abi_ops->emit_va_start)
+            emit->desc->abi_ops->emit_va_start(emit, instr);
+        else
+            emit->code.failed = true;
         break;
     case ANVIL_MIR_OP_INVALID:
-    case ANVIL_MIR_OP_VA_START:
     case ANVIL_MIR_OP_SCALAR:
         systemz_emit_scalar(emit, instr, index);
         break;
@@ -3124,296 +3382,243 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
     }
 }
 
-/* R12 is the literal base. With relative branches (IMMREL) nothing else
- * is base-addressed, so R12 points at the pool itself and the function may
- * be as long as relative branches reach; without them code and literals
- * share one 4 KB base at the entry point. */
+/* The literal base: R12 (the descriptor's base_reg).  With relative
+ * branches (IMMREL) nothing else is base-addressed, so it points at the
+ * pool itself (`<prefix>LIT`) and the function may be as long as relative
+ * branches reach; without them code and literals share one 4 KB base at
+ * the entry point, or past that reach (far_branches) the base addresses
+ * the pool alone, loaded from an address constant after BAL (R15 being
+ * the entry address). */
 void systemz_emit_establish_base(systemz_emit_t *emit)
 {
-    const char *label = emit->func_label;
-    if (!(emit->features & ANVIL_FEATURE_ZARCH_IMMREL)) {
-        anvil_strbuf_appendf(&emit->code, "         %-5s R12,R15\n", systemz_register_form(emit, SYSTEMZ_COPY));
-        anvil_strbuf_appendf(&emit->code, "         USING %s,R12\n", label);
+    const char *base = systemz_gpr(emit, emit->desc->base_reg), *index = systemz_no_index(emit);
+    char pool[SYSTEMZ_INTERNAL_LABEL_CAP], skip[SYSTEMZ_INTERNAL_LABEL_CAP];
+    systemz_local_label(emit, pool, sizeof(pool), "LIT");
+    if (!(emit->features & ANVIL_FEATURE_ZARCH_IMMREL) && !emit->far_branches) {
+        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", base, systemz_gpr(emit, SYSTEMZ_FAR_BRANCH_REG));
+        emit->syntax->base_register(emit, emit->func_label, emit->desc->base_reg);
         return;
     }
-    if (emit->desc->has_64bit_gprs) {
-        anvil_strbuf_appendf(&emit->code, "         LARL  R12,%s#LIT\n", label);
-    } else {
+    if (systemz_zarch_mode(emit) && (emit->features & ANVIL_FEATURE_ZARCH_IMMREL)) {
+        systemz_op(emit, "LARL", "%s,%s", base, pool);
+    } else if (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) {
         /* BRAS leaves the address of the (unaligned) constant in R12. */
-        anvil_strbuf_appendf(&emit->code, "         BRAS  R12,%s#LB\n         DC    AL4(%s#LIT)\n", label, label);
-        anvil_strbuf_appendf(&emit->code, "%s#LB L     R12,0(,R12)\n", label);
+        systemz_local_label(emit, skip, sizeof(skip), "LB");
+        systemz_op(emit, "BRAS", "%s,%s", base, skip);
+        systemz_address_word(emit, pool);
+        systemz_label(emit, skip);
+        systemz_op(emit, "L", "%s,0(%s%s)", base, index, base);
+    } else {
+        /* BAL leaves the constant's address and branches past it, both
+         * from the entry address. */
+        size_t past = emit->code_bytes + systemz_instruction_bytes("BAL") + emit->desc->ptr_size;
+        systemz_op(emit, "BAL", "%s,%zu(%s%s)", base, past, index, systemz_gpr(emit, SYSTEMZ_FAR_BRANCH_REG));
+        systemz_address_word(emit, pool);
+        systemz_op(emit, "L", "%s,0(%s%s)", base, index, base);
     }
-    anvil_strbuf_appendf(&emit->code, "         USING %s#LIT,R12\n", label);
+    emit->syntax->base_register(emit, pool, emit->desc->base_reg);
 }
 
-void systemz_emit_literal_pool(systemz_emit_t *emit)
+static bool hlasm_local_prefix(char *dest, size_t len, const char *function_label, const char *source_name)
 {
-    if (emit->features & ANVIL_FEATURE_ZARCH_IMMREL)
-        anvil_strbuf_appendf(&emit->code, "%s#LIT LTORG\n", emit->func_label);
+    (void)source_name;
+    int written = snprintf(dest, len, "%s#", function_label);
+    return written >= 0 && (size_t)written < len;
+}
+
+static void hlasm_instruction(anvil_strbuf_t *out, const char *mnemonic, const char *operands)
+{
+    if (operands[0])
+        anvil_strbuf_appendf(out, "         %-5s %s\n", mnemonic, operands);
     else
-        anvil_strbuf_append(&emit->code, "         LTORG\n");
+        anvil_strbuf_appendf(out, "         %s\n", mnemonic);
 }
 
-static void systemz_emit_string_literals(systemz_emit_t *emit)
+static void hlasm_label(anvil_strbuf_t *out, const char *label)
 {
+    anvil_strbuf_appendf(out, "%-8s DS    0H\n", label);
+}
+
+static bool hlasm_literal_operand(const systemz_emit_t *emit, size_t index, char *dest, size_t len)
+{
+    return systemz_hlasm_literal_text(&emit->literals[index], dest, len);
+}
+
+static void hlasm_base_register(systemz_emit_t *emit, const char *label, int reg)
+{
+    anvil_strbuf_appendf(&emit->code, "         USING %s,%s\n", label, systemz_gpr(emit, reg));
+}
+
+static void hlasm_address_constant(systemz_emit_t *emit, const char *label)
+{
+    anvil_strbuf_appendf(&emit->code, "         DC    AL%u(%s)\n", (unsigned)emit->desc->ptr_size, label);
+}
+
+static void hlasm_function_begin(systemz_emit_t *emit)
+{
+    /* The module's control section, equates and bindings come from
+     * emit_module_begin. */
+    anvil_strbuf_appendf(&emit->code, "*        FUNCTION %s (%s)\n", emit->func_label, emit->desc->name);
+    systemz_label(emit, emit->func_label);
+}
+
+/* The string literals after the pool: halfword-aligned for LARL. */
+static void hlasm_string_literals(systemz_emit_t *emit)
+{
+    enum { HLASM_DC_BYTES = 24 };
     for (size_t i = 0; i < anvil_mir_num_string_literals(emit->mir); i++) {
         anvil_mir_string_literal_info_t info;
         if (!anvil_mir_get_string_literal_info(emit->mir, i, &info))
             continue;
-        char upper[96];
-        systemz_symbol_name(upper, sizeof(upper), info.label);
-        /* LARL reaches only halfword boundaries. */
+        char upper[SYSTEMZ_SYMBOL_CAP];
+        if (!systemz_emit_symbol_name(emit, upper, sizeof(upper), info.label)) {
+            emit->code.failed = true;
+            return;
+        }
         anvil_strbuf_append(&emit->code, "         DS    0H\n");
         const unsigned char *bytes = (const unsigned char *)(info.value ? info.value : "");
         size_t length = strlen((const char *)bytes) + 1;
-        size_t offset = 0;
-        bool first = true;
-        while (offset < length) {
-            size_t chunk = length - offset;
-            if (chunk > 24)
-                chunk = 24;
-            if (first)
-                anvil_strbuf_appendf(&emit->code, "%-8s DC    X'", upper);
-            else
-                anvil_strbuf_append(&emit->code, "         DC    X'");
+        for (size_t offset = 0; offset < length; offset += HLASM_DC_BYTES) {
+            size_t chunk = length - offset < HLASM_DC_BYTES ? length - offset : HLASM_DC_BYTES;
+            anvil_strbuf_appendf(&emit->code, "%-8s DC    X'", offset ? "" : upper);
             for (size_t b = 0; b < chunk; b++)
                 anvil_strbuf_appendf(&emit->code, "%02X", bytes[offset + b]);
             anvil_strbuf_append(&emit->code, "'\n");
-            first = false;
-            offset += chunk;
         }
     }
 }
 
-/* With the relative-and-immediate instructions (S/390 G1+), branches to
- * labels become relative (J, Jcc, BRC: +-64 KB), independent of the base
- * register's 4 KB reach.  Rewrites only whole-line based branches whose
- * operand is a label; register branches (BR, BCR, BALR) are untouched. */
-static void systemz_use_relative_branches(anvil_strbuf_t *code)
+/* HLASM lays the literals out at LTORG, grouped by size as
+ * systemz_literal_order orders them; the pool's label is the base's when
+ * R12 addresses the pool alone.  The frame's size follows as an equate. */
+static void hlasm_function_end(systemz_emit_t *emit)
 {
-    static const char *const based[] = {"B", "BE", "BNE", "BL", "BNL", "BH", "BNH", "BM", "BNM", "BZ", "BNZ", "BO", "BNO", "BP", "BNP"};
-    anvil_strbuf_t out;
-    anvil_strbuf_init(&out);
-    const char *cursor = code->data ? code->data : "";
-    while (*cursor) {
-        const char *end = strchr(cursor, '\n');
-        size_t length = end ? (size_t)(end - cursor) + 1 : strlen(cursor);
-        char mnemonic[8] = "";
-        const char *operand = NULL;
-        if (length > 16 && strncmp(cursor, "         ", 9) == 0) {
-            size_t m = 0;
-            while (m < 6 && cursor[9 + m] != ' ' && cursor[9 + m] != '\n')
-                m++;
-            memcpy(mnemonic, cursor + 9, m);
-            mnemonic[m] = '\0';
-            operand = cursor + 15;
+    if ((emit->features & ANVIL_FEATURE_ZARCH_IMMREL) || emit->far_branches)
+        anvil_strbuf_appendf(&emit->code, "%sLIT LTORG\n", emit->local_prefix);
+    else
+        anvil_strbuf_append(&emit->code, "         LTORG\n");
+    hlasm_string_literals(emit);
+    anvil_strbuf_appendf(&emit->code, "%sDYN EQU   %d\n", emit->local_prefix, emit->frame_size);
+}
+
+const systemz_syntax_t systemz_hlasm_syntax = {
+    .gpr_names = {"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"},
+    .fpr_names = {"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15"},
+    .no_index = ",",
+    .lowercase_mnemonics = false,
+    .long_branch_prefix = "JL",
+    .long_branch = "JLU",
+    .local_prefix = hlasm_local_prefix,
+    .instruction = hlasm_instruction,
+    .label = hlasm_label,
+    .literal_operand = hlasm_literal_operand,
+    .base_register = hlasm_base_register,
+    .address_constant = hlasm_address_constant,
+    .function_begin = hlasm_function_begin,
+    .function_end = hlasm_function_end,
+};
+
+/* The state one printing of the body sets, cleared for another. */
+static void systemz_pass_reset(systemz_emit_t *emit)
+{
+    anvil_strbuf_destroy(&emit->code);
+    anvil_strbuf_init(&emit->code);
+    systemz_literals_clear(emit);
+    emit->code_bytes = 0;
+    emit->clobbered_gprs = 0;
+    emit->label_counter = 0;
+    emit->ret_low_word = ANVIL_MIR_NO_VREG;
+    emit->fused = false;
+    emit->fused_compare = NULL;
+    emit->counter_branch = NULL;
+    anvil_dwarf_rewind(emit->mir, emit->debug_mark);
+    emit->rotate_target = emit->rotate_skip = emit->extension_skip = emit->load_target = emit->widen_target = emit->tm_at = emit->fp_bound_at = SIZE_MAX;
+    emit->insert.insert = emit->complement_at = emit->widening_at = SIZE_MAX;
+    emit->load_compare_op = NULL;
+    anvil_mir_isel_carry_state_init(&emit->carry);
+    anvil_print_flags_reset(&emit->flags);
+    anvil_branch_reach_destroy(&emit->reach);
+    anvil_branch_reach_init(&emit->reach);
+}
+
+/* One printing of the function under the facts assumed so far. */
+static bool systemz_print_function(systemz_emit_t *emit)
+{
+    const anvil_mir_func_t *mir = emit->mir;
+    systemz_pass_reset(emit);
+    emit->syntax->function_begin(emit);
+    anvil_dwarf_lines_begin(&emit->lines, &emit->code, emit->desc->asm_ops->format, mir);
+    emit->desc->abi_ops->emit_prologue(emit);
+    for (size_t b = 0; b < anvil_mir_num_blocks(mir) && !emit->code.failed; b++) {
+        if (emit->layout.skip[b])
+            continue;  /* prints only a jump: branches go where it leads */
+        /* The entry block's label follows the prologue: a loop may lead
+         * back to it. */
+        char label[SYSTEMZ_INTERNAL_LABEL_CAP];
+        systemz_block_label(emit, (anvil_mir_block_t)b, label, sizeof(label));
+        anvil_branch_reach_add_counted_label(&emit->reach, (anvil_mir_block_t)b, emit->code.len, emit->code_bytes);
+        systemz_label(emit, label);
+        emit->block = (anvil_mir_block_t)b;
+        /* A block may be entered from elsewhere: the condition code tells
+         * nothing yet. */
+        anvil_print_flags_reset(&emit->flags);
+        anvil_dwarf_lines_block(&emit->lines, &emit->code, false);
+        for (size_t instr_index = 0; instr_index < anvil_mir_num_instrs(mir) && !emit->code.failed; instr_index++) {
+            anvil_mir_instr_info_t instr;
+            if (!anvil_mir_get_instr_info(mir, instr_index, &instr))
+                return false;
+            if (instr.block != (anvil_mir_block_t)b)
+                continue;
+            anvil_dwarf_lines_instr(&emit->lines, &emit->code, instr_index);
+            size_t printed = emit->code.len;
+            systemz_emit_instr(emit, instr, instr_index);
+            anvil_print_flags_after(&emit->flags, mir, instr_index, &instr, emit->code.len != printed, systemz_keeps_flags, emit);
+            anvil_dwarf_lines_instr_done(&emit->lines, &emit->code);
         }
-        bool rewritten = false;
-        if (operand && !memchr(operand, '(', length - 15)) {
-            if (strcmp(mnemonic, "BC") == 0) {
-                anvil_strbuf_appendf(&out, "         BRC   %.*s", (int)(length - 15), operand);
-                rewritten = true;
-            } else {
-                for (size_t i = 0; i < sizeof(based) / sizeof(based[0]); i++) {
-                    if (strcmp(mnemonic, based[i]) == 0) {
-                        anvil_strbuf_appendf(&out, "         J%-4s %.*s", based[i] + 1, (int)(length - 15), operand);
-                        rewritten = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if (!rewritten)
-            anvil_strbuf_appendf(&out, "%.*s", (int)length, cursor);
-        cursor += length;
     }
-    if (out.failed) {
-        code->failed = true;
-        anvil_strbuf_destroy(&out);
-        return;
+    if (!emit->code.failed && !anvil_branch_reach_apply(&emit->reach, &emit->code, 0))
+        emit->code.failed = true;
+    /* A far form through R15 loads its target from an address constant. */
+    for (size_t site = 0; !systemz_far_branch_long(emit) && site < emit->reach.num_sites && !emit->code.failed; site++) {
+        anvil_mir_block_t target;
+        if (!anvil_branch_reach_replaced(&emit->reach, site, &target))
+            continue;
+        char label[SYSTEMZ_INTERNAL_LABEL_CAP];
+        systemz_block_label(emit, target, label, sizeof(label));
+        (void)systemz_literal(emit, SYSTEMZ_LITERAL_ADDRESS, (unsigned)emit->desc->ptr_size, 0, label);
     }
-    anvil_strbuf_destroy(code);
-    *code = out;
+    if (!emit->code.failed)
+        emit->syntax->function_end(emit);
+    return !emit->code.failed;
 }
 
-/* What one base register addresses, less a margin for the estimate. */
-#define SYSTEMZ_BASE_REACH 3800
+/* A pass that changes an assumption prints the function again; each only
+ * grows (registers saved, the pool's base, far branches), so a few
+ * settle. */
+enum { SYSTEMZ_MAX_PASSES = 4 };
 
-/* ------------------------------------------------------------------
- * Functions longer than one base register reaches (no relative branches).
- * ------------------------------------------------------------------ */
+/* Base-displacement reach (one base register). */
+enum { SYSTEMZ_BASE_REACH = SYSTEMZ_SHORT_DISP_MAX + 1 };
 
-/* Bytes an HLASM statement assembles to: instruction length from its
- * format (RR 2, SS 6, the rest 4), DC data by its operand, literals in the
- * pool counted once each. A rough upper bound is enough. */
-static size_t systemz_statement_bytes(const char *line, size_t length)
+/* Whether the function's layout holds: the pool within its base's reach
+ * (with the code, from the entry, under a based function).  A based
+ * function past the base's 4 KB turns to far branches for another pass;
+ * relative branches were relaxed one by one as the pass printed them. */
+static bool systemz_layout_fits(systemz_emit_t *emit, const char **error)
 {
-    static const char *const rr[] = {"LR", "AR", "SR", "MR", "DR", "NR", "OR", "XR", "CR", "CLR", "LTR", "LCR", "LPR", "LNR", "BR", "BCR",
-                                     "BALR", "BASR", "ALR", "SLR", "LDR", "LER", "ADR", "AER", "SDR", "SER", "MDR", "MER", "DDR", "DER",
-                                     "CDR", "CER", "LTDR", "LTER", "LCDR", "LCER", "LPDR", "LPER", "LNDR", "LNER", "HDR", "HER", "SPM", "BCTR"};
-    static const char *const ss[] = {"MVC", "CLC", "NC", "OC", "XC", "MVZ", "MVN", "MVO", "PACK", "UNPK", "ZAP", "AP", "SP", "MP", "DP",
-                                     "CP", "ED", "EDMK", "TR", "TRT", "SRP", "MVCK", "MVCP", "MVCS"};
-    if (length < 10 || line[0] == '*' || line[9] == ' ')
-        return 0;
-    char op[8] = "";
-    size_t n = 0;
-    while (n < 7 && 9 + n < length && line[9 + n] != ' ' && line[9 + n] != '\n')
-        op[n] = line[9 + n], n++;
-    op[n] = '\0';
-    if (!strcmp(op, "DS") || !strcmp(op, "EQU") || !strcmp(op, "USING") || !strcmp(op, "DROP") || !strcmp(op, "LTORG") || !strcmp(op, "ENTRY") ||
-        !strcmp(op, "EXTRN") || !strcmp(op, "CSECT") || !strcmp(op, "AMODE") || !strcmp(op, "RMODE") || !strcmp(op, "END"))
-        return 2;   /* alignment at most */
-    if (!strcmp(op, "DC")) {
-        const char *quote = memchr(line, '\'', length);
-        const char *end = quote ? memchr(quote + 1, '\'', length - (size_t)(quote + 1 - line)) : NULL;
-        return quote && end && quote[-1] == 'X' ? (size_t)(end - quote) / 2 + 1 : 8;
+    size_t pool = systemz_literal_pool_bytes(emit);
+    size_t code = (emit->code_bytes + SYSTEMZ_POOL_ALIGN - 1) & ~(size_t)(SYSTEMZ_POOL_ALIGN - 1);
+    if (pool > SYSTEMZ_BASE_REACH) {
+        *error = "SystemZ function's literal pool is past one base register's 4 KB reach";
+        return false;
     }
-    for (size_t i = 0; i < sizeof(rr) / sizeof(rr[0]); i++)
-        if (!strcmp(op, rr[i]))
-            return 2;
-    for (size_t i = 0; i < sizeof(ss) / sizeof(ss[0]); i++)
-        if (!strcmp(op, ss[i]))
-            return 6;
-    return 4;
+    if (!emit->far_branches && !systemz_relaxes(emit) && code + pool > SYSTEMZ_BASE_REACH)
+        emit->far_branches = true;
+    return true;
 }
 
-static int systemz_compare_literals(const void *a, const void *b)
-{
-    return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
-/* Bytes of one literal (=F'..', =A(..), =XL8'..', =X'..', ...). */
-static size_t systemz_literal_bytes(const char *literal)
-{
-    const char *type = literal + 1;
-    if (!strncmp(type, "XL8", 3) || !strncmp(type, "D'", 2) || !strncmp(type, "AD(", 3) || !strncmp(type, "FD'", 3))
-        return 8;
-    if (!strncmp(type, "H'", 2))
-        return 2;
-    if (type[0] == 'X' && type[1] == '\'') {
-        const char *end = strchr(type + 2, '\'');
-        return end ? (size_t)(end - type - 2 + 1) / 2 : 8;
-    }
-    return 4;
-}
-
-/* Code bytes and literal-pool bytes (distinct literals, each the last
- * operand of its statement) of one function's text. */
-static bool systemz_function_bytes(const anvil_strbuf_t *code, size_t *code_bytes, size_t *pool_bytes)
-{
-    const char *cursor = code->data ? code->data : "";
-    size_t count = 0, capacity = 64;
-    char **literals = malloc(capacity * sizeof(*literals));
-    bool ok = literals != NULL;
-    *code_bytes = 0;
-    *pool_bytes = 0;
-    while (ok && *cursor) {
-        const char *end = strchr(cursor, '\n');
-        size_t length = end ? (size_t)(end - cursor) : strlen(cursor);
-        *code_bytes += systemz_statement_bytes(cursor, length + 1);
-        const char *literal = length > 9 && cursor[0] != '*' ? memchr(cursor, '=', length) : NULL;
-        if (literal) {
-            if (count == capacity) {
-                char **grown = realloc(literals, 2 * capacity * sizeof(*literals));
-                ok = grown != NULL;
-                literals = ok ? grown : literals;
-                capacity *= 2;
-            }
-            if (ok) {
-                size_t literal_length = length - (size_t)(literal - cursor);
-                literals[count] = malloc(literal_length + 1);
-                ok = literals[count] != NULL;
-                if (ok) {
-                    memcpy(literals[count], literal, literal_length);
-                    literals[count++][literal_length] = '\0';
-                }
-            }
-        }
-        cursor += length + (end ? 1 : 0);
-    }
-    if (ok) {
-        qsort(literals, count, sizeof(*literals), systemz_compare_literals);
-        for (size_t i = 0; i < count; i++)
-            if (i == 0 || strcmp(literals[i], literals[i - 1]))
-                *pool_bytes += systemz_literal_bytes(literals[i]);
-    }
-    for (size_t i = 0; literals && i < count; i++)
-        free(literals[i]);
-    free(literals);
-    return ok;
-}
-
-/* R12 addresses the literal pool instead of the entry point (loaded at
- * entry: BAL over an address constant, R15 being the entry address), and
- * every based branch loads its target from the pool and branches through
- * R15, which holds no value at a branch. */
-static void systemz_use_far_branches(anvil_strbuf_t *code, const char *label)
-{
-    static const struct { const char *name; unsigned mask; } based[] = {
-        {"B", 15}, {"BE", 8}, {"BZ", 8}, {"BNE", 7}, {"BNZ", 7}, {"BL", 4}, {"BM", 4}, {"BNL", 11}, {"BNM", 11}, {"BH", 2}, {"BP", 2},
-        {"BNH", 13}, {"BNP", 13}, {"BO", 1}, {"BNO", 14},
-    };
-    char entry_base[128], pool[160];
-    snprintf(entry_base, sizeof(entry_base), "         USING %s,R12\n", label);
-    snprintf(pool, sizeof(pool), "         LTORG\n");
-    anvil_strbuf_t out;
-    anvil_strbuf_init(&out);
-    const char *cursor = code->data ? code->data : "";
-    while (*cursor) {
-        const char *end = strchr(cursor, '\n');
-        size_t length = end ? (size_t)(end - cursor) + 1 : strlen(cursor);
-        bool rewritten = false;
-        if (length == strlen(entry_base) && !strncmp(cursor, entry_base, length)) {
-            /* Replaces "LR R12,R15" (already copied) + USING: drop the LR. */
-            size_t lr = strlen("         LR    R12,R15\n");
-            if (out.len >= lr && !strncmp(out.data + out.len - lr, "         LR    R12,R15\n", lr))
-                out.len -= lr;
-            anvil_strbuf_appendf(&out, "         BAL   R12,12(,R15)\n         DC    AL4(%s#LIT)\n         L     R12,0(,R12)\n         USING %s#LIT,R12\n",
-                                 label, label);
-            rewritten = true;
-        } else if (length == strlen(pool) && !strncmp(cursor, pool, length)) {
-            anvil_strbuf_appendf(&out, "%s#LIT LTORG\n", label);
-            rewritten = true;
-        } else if (length > 16 && !strncmp(cursor, "         ", 9)) {
-            char op[8] = "";
-            size_t n = 0;
-            while (n < 6 && cursor[9 + n] != ' ' && cursor[9 + n] != '\n')
-                op[n] = cursor[9 + n], n++;
-            op[n] = '\0';
-            const char *operand = cursor + 15;
-            size_t operand_length = length - 16;
-            if (!memchr(operand, '(', operand_length)) {
-                if (!strcmp(op, "BC")) {
-                    const char *comma = memchr(operand, ',', operand_length);
-                    if (comma) {
-                        anvil_strbuf_appendf(&out, "         L     R15,=A(%.*s)\n         BCR   %.*s,R15\n", (int)(operand_length - (size_t)(comma + 1 - operand)),
-                                             comma + 1, (int)(comma - operand), operand);
-                        rewritten = true;
-                    }
-                }
-                for (size_t i = 0; !rewritten && i < sizeof(based) / sizeof(based[0]); i++) {
-                    if (strcmp(op, based[i].name))
-                        continue;
-                    anvil_strbuf_appendf(&out, "         L     R15,=A(%.*s)\n         BCR   %u,R15\n", (int)operand_length, operand, based[i].mask);
-                    rewritten = true;
-                }
-            }
-        }
-        if (!rewritten)
-            anvil_strbuf_appendf(&out, "%.*s", (int)length, cursor);
-        cursor += length;
-    }
-    if (out.failed) {
-        code->failed = true;
-        anvil_strbuf_destroy(&out);
-        return;
-    }
-    anvil_strbuf_destroy(code);
-    *code = out;
-}
-
-bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_fp_format_t fp_format,
-                         anvil_cpu_features_t features, char **output, size_t *len)
+bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_fp_format_t fp_format,
+                      anvil_cpu_features_t features, char **output, size_t *len)
 {
     const anvil_mainframe_target_desc_t *desc = anvil_mainframe_get_target_desc(variant);
     if (!desc || !mir || !output)
@@ -3421,97 +3626,54 @@ bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t 
     *output = NULL;
     if (len)
         *len = 0;
-    if (!anvil_mainframe_verify_mir_legal(mir, variant, NULL, 0))
+    if (!anvil_mainframe_verify_mir_legal(mir, variant, NULL, 0) || !systemz_features_suffice(desc, features))
         return false;
 
     systemz_emit_t emit;
     memset(&emit, 0, sizeof(emit));
-    emit.rotate_target = emit.rotate_skip = emit.extension_skip = emit.load_target = emit.widen_target = emit.tm_at = emit.fp_bound_at = SIZE_MAX;
-    emit.insert.insert = emit.complement_at = emit.widening_at = SIZE_MAX;
-    anvil_mir_isel_carry_state_init(&emit.carry);
+    emit.ctx = ctx;
+    emit.syntax = desc->asm_ops->spelling;
     emit.desc = desc;
-    emit.ret_low_word = ANVIL_MIR_NO_VREG;
     emit.mir = mir;
     emit.fp_format = fp_format;
     emit.features = features;
     anvil_strbuf_init(&emit.code);
     const char *mir_name = anvil_mir_func_name(mir);
-    if (mir_name && strlen(mir_name) >= sizeof(emit.func_label)) {
-        anvil_strbuf_destroy(&emit.code);
-        return false;
+    const char *error = NULL;
+    bool ok = systemz_emit_symbol_name(&emit, emit.func_label, sizeof(emit.func_label), mir_name ? mir_name : "") &&
+              emit.syntax->local_prefix(emit.local_prefix, sizeof(emit.local_prefix), emit.func_label, mir_name && mir_name[0] ? mir_name : "anon");
+    size_t num_instrs = anvil_mir_num_instrs(mir);
+    emit.counter_roles = ok ? anvil_ctx_malloc(ctx, num_instrs ? num_instrs : 1) : NULL;
+    ok = emit.counter_roles && anvil_mir_isel_facts_build(&emit.isel, mir, systemz_takes_immediate, systemz_takes_symbol, systemz_load_zero_extends, &emit) &&
+         desc->abi_ops->prepare_frame(&emit) &&
+         anvil_mir_counter_loops(mir, &emit.isel, false, true, 0, SYSTEMZ_NARROWEST_COUNTER, emit.counter_roles) && anvil_mir_layout_build(&emit.layout, mir);
+    bool settled = false;
+    emit.debug_mark = anvil_dwarf_mark(mir);
+    for (unsigned pass = 0; ok && !settled && pass < SYSTEMZ_MAX_PASSES; pass++) {
+        bool far = emit.far_branches;
+        ok = systemz_print_function(&emit) && systemz_layout_fits(&emit, &error);
+        settled = ok && far == emit.far_branches && (!desc->abi_ops->settle || desc->abi_ops->settle(&emit));
     }
-    systemz_symbol_name(emit.func_label, sizeof(emit.func_label), mir_name);
-
-    emit.counter_roles = malloc(anvil_mir_num_instrs(mir) ? anvil_mir_num_instrs(mir) : 1);
-    bool ok = emit.counter_roles && systemz_prepare_frame(&emit) &&
-              anvil_mir_isel_facts_build(&emit.isel, mir, systemz_takes_immediate, systemz_takes_symbol, systemz_load_zero_extends, &emit) &&
-              anvil_mir_counter_loops(mir, &emit.isel, false, true, 0, SYSTEMZ_NARROWEST_COUNTER, emit.counter_roles) && anvil_mir_layout_build(&emit.layout, mir);
-    if (ok) {
-        systemz_emit_header(&emit);
-        desc->abi_ops->emit_prologue(&emit);
-        for (size_t b = 0; b < anvil_mir_num_blocks(mir) && !emit.code.failed; b++) {
-            if (emit.layout.skip[b])
-                continue;  /* prints only a jump: branches go where it leads */
-            if (b != 0) {
-                char label[SYSTEMZ_INTERNAL_LABEL_CAP];
-                systemz_block_label(&emit, (anvil_mir_block_t)b, label, sizeof(label));
-                anvil_strbuf_appendf(&emit.code, "%-8s DS    0H\n", label);
-            }
-            emit.block = (anvil_mir_block_t)b;
-            /* A block may be entered from elsewhere: the condition code
-             * tells nothing yet. */
-            anvil_print_flags_reset(&emit.flags);
-            for (size_t instr_index = 0; instr_index < anvil_mir_num_instrs(mir) && !emit.code.failed; instr_index++) {
-                anvil_mir_instr_info_t instr;
-                if (!anvil_mir_get_instr_info(mir, instr_index, &instr)) {
-                    ok = false;
-                    break;
-                }
-                if (instr.block != (anvil_mir_block_t)b)
-                    continue;
-                size_t printed = emit.code.len;
-                systemz_emit_instr(&emit, instr, instr_index);
-                anvil_print_flags_after(&emit.flags, mir, instr_index, &instr, emit.code.len != printed, systemz_keeps_flags, &emit);
-            }
-            if (!ok || emit.code.failed)
-                break;
-        }
-        if (!emit.code.failed) {
-            systemz_emit_literal_pool(&emit);
-            systemz_emit_string_literals(&emit);
-            anvil_strbuf_appendf(&emit.code, "%s#DYN EQU   %d\n", emit.func_label, emit.frame_size);
-            if (features & ANVIL_FEATURE_ZARCH_IMMREL)
-                systemz_use_relative_branches(&emit.code);
-            else {
-                /* Too long for one base: R12 then addresses only the pool,
-                 * which must itself stay within its reach. */
-                size_t code_bytes = 0, pool_bytes = 0;
-                if (!systemz_function_bytes(&emit.code, &code_bytes, &pool_bytes))
-                    ok = false;
-                else if (code_bytes + pool_bytes > SYSTEMZ_BASE_REACH)
-                    systemz_use_far_branches(&emit.code, emit.func_label);
-                /* Branch targets join the pool as address constants. */
-                if (ok && code_bytes + pool_bytes > SYSTEMZ_BASE_REACH && !systemz_function_bytes(&emit.code, &code_bytes, &pool_bytes))
-                    ok = false;
-                if (ok && pool_bytes > 4096 - 8)
-                    ok = false;   /* literal pool beyond one base register */
-            }
-        }
-    }
+    if (ok && !settled)
+        error = "SystemZ function's prologue did not settle";
 
     anvil_mir_isel_facts_destroy(&emit.isel);
     anvil_mir_layout_destroy(&emit.layout);
+    anvil_branch_reach_destroy(&emit.reach);
+    systemz_literals_clear(&emit);
+    free(emit.literals);
     free(emit.counter_roles);
     free(emit.frame_offsets);
     free(emit.spill_offsets);
     free(emit.call_arg_value_offsets);
     free(emit.call_arg_is_last);
     free(emit.call_arg_counts);
-    if (!ok || emit.code.failed) {
+    if (!ok || !settled || emit.code.failed) {
+        if (error && ctx)
+            anvil_set_error(ctx, ANVIL_ERR_CODEGEN, "%s: %s", error, mir_name ? mir_name : "");
         anvil_strbuf_destroy(&emit.code);
         return false;
     }
-
     *output = anvil_strbuf_detach(&emit.code, len);
     return *output != NULL;
 }

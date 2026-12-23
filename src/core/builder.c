@@ -467,6 +467,31 @@ anvil_value_t *anvil_build_alloca_dyn(anvil_ctx_t *ctx, anvil_type_t *type,
     return finish_value(ctx, instr);
 }
 
+anvil_value_t *anvil_build_stack_save(anvil_ctx_t *ctx, const char *name)
+{
+    if (!builder_current_func(ctx)) {
+        builder_invalid(ctx, "stack_save requires an insertion point in a function");
+        return NULL;
+    }
+    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+    anvil_instr_t *instr = anvil_instr_create(ctx, ANVIL_OP_STACK_SAVE, pointer, name);
+    return instr ? finish_value(ctx, instr) : NULL;
+}
+
+bool anvil_build_stack_restore(anvil_ctx_t *ctx, anvil_value_t *saved)
+{
+    if (!ctx || !builder_value_is_usable(ctx, saved) || !anvil_sem_byte_pointer(saved->type)) {
+        builder_invalid(ctx, "stack_restore requires the i8* of a stack_save");
+        return false;
+    }
+    anvil_instr_t *instr = anvil_instr_create(ctx, ANVIL_OP_STACK_RESTORE, ctx->type_void, NULL);
+    if (!instr)
+        return false;
+    if (!anvil_instr_add_operand(instr, saved))
+        return builder_discard(ctx, instr) != NULL;
+    return builder_insert(ctx, instr);
+}
+
 static anvil_instr_t *build_atomic(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t **operands, size_t count,
                                    anvil_atomic_info_t info, const char *name)
 {

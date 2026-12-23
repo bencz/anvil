@@ -52,6 +52,7 @@ typedef enum
     MCC_ARCH_ARM64,
     MCC_ARCH_ARM64_MACOS,    /* ARM64 with Darwin ABI (Apple Silicon) */
     MCC_ARCH_X86_64_WINDOWS, /* x86-64 with Windows ABI and LLP64 layout */
+    MCC_ARCH_S390X,          /* z/Architecture with the Linux s390x ELF ABI */
     MCC_ARCH_COUNT
 } mcc_arch_t;
 

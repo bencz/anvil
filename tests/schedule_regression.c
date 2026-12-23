@@ -297,6 +297,40 @@ static void barriers(void)
     anvil_mir_func_destroy(built.func);
 }
 
+/* The stack pointer's save and restore are barriers: a load through a
+ * dynamic allocation's address (a variable-length array) stays before the
+ * restore that releases the block, though the multiplies after it could
+ * hide its latency (no ABI ANVIL serves keeps a red zone below the stack
+ * pointer for a signal handler to leave alone). */
+static void stack_extent(void)
+{
+    static const anvil_cpu_model_t cpus[] = {ANVIL_CPU_ARM64_CORTEX_A53, ANVIL_CPU_ZARCH_Z10, ANVIL_CPU_PPC_G4};
+    for (size_t c = 0; c < sizeof(cpus) / sizeof(cpus[0]); c++) {
+        /* block = alloca(n); v = block[k * k * k * k]; restore; return v + n * n. */
+        anvil_mir_func_t *func = anvil_mir_func_create("extent");
+        if (!func)
+            return;
+        anvil_mir_vreg_t argument = gpr(func), second = gpr(func), n = gpr(func), k = gpr(func), saved = gpr(func), block = gpr(func);
+        anvil_mir_vreg_t k2 = gpr(func), k3 = gpr(func), index = gpr(func), address = gpr(func), value = gpr(func), m = gpr(func), sum = gpr(func);
+        bool ok = anvil_mir_set_live_in(func, argument, true) && anvil_mir_set_fixed_reg(func, argument, 0) && anvil_mir_set_live_in(func, second, true) &&
+                  anvil_mir_set_fixed_reg(func, second, 1) && anvil_mir_add_instr(func, ANVIL_MIR_OP_COPY, n, &argument, 1) &&
+                  anvil_mir_add_instr(func, ANVIL_MIR_OP_COPY, k, &second, 1) && anvil_mir_add_instr(func, ANVIL_MIR_OP_STACK_SAVE, saved, NULL, 0) &&
+                  anvil_mir_add_instr_imm_uses(func, ANVIL_MIR_OP_DYN_ALLOCA, block, &n, 1, 4) && add2(func, ANVIL_MIR_OP_MUL, k2, k, k) &&
+                  add2(func, ANVIL_MIR_OP_MUL, k3, k2, k) && add2(func, ANVIL_MIR_OP_MUL, index, k3, k) &&
+                  add2(func, ANVIL_MIR_OP_ADD, address, block, index) && anvil_mir_add_instr(func, ANVIL_MIR_OP_LOAD, value, &address, 1) &&
+                  anvil_mir_add_instr(func, ANVIL_MIR_OP_STACK_RESTORE, ANVIL_MIR_NO_VREG, &saved, 1) && add2(func, ANVIL_MIR_OP_MUL, m, n, n) &&
+                  add2(func, ANVIL_MIR_OP_ADD, sum, m, value) && anvil_mir_add_instr(func, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &sum, 1) &&
+                  anvil_mir_add_instr(func, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        anvil_mir_func_set_sched_model(func, anvil_cpu_sched_model(cpus[c]));
+        anvil_mir_schedule_target_t target = roomy();
+        bool scheduled = ok && anvil_mir_schedule(func, &target) && verified(func);
+        size_t load = load_through(func, address), restore = find_op(func, ANVIL_MIR_OP_STACK_RESTORE), save = find_op(func, ANVIL_MIR_OP_STACK_SAVE);
+        CHECK(scheduled && save != SIZE_MAX && load != SIZE_MAX && restore != SIZE_MAX && save < load && load < restore,
+              "a load from a dynamic allocation stays between the stack's save and its restore");
+        anvil_mir_func_destroy(func);
+    }
+}
+
 /* A call's stack arguments stay where lowering put them (SystemZ's
  * parameter list needs nothing else among them): the first two stay
  * together though a multiply could run between them. */
@@ -1043,6 +1077,7 @@ int main(void)
     gating();
     shadow();
     barriers();
+    stack_extent();
     stack_arguments();
     long_glue();
     memory();

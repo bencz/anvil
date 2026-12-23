@@ -69,6 +69,7 @@ make clean && make
 ./mcc -arch=s370 -o output.asm input.c      # IBM S/370
 ./mcc -arch=s390 -o output.asm input.c      # IBM S/390
 ./mcc -arch=zarch -o output.asm input.c     # z/Architecture
+./mcc -arch=s390x -o output.s input.c       # z/Architecture, Linux s390x (ELF, GNU assembler)
 ./mcc -arch=x86 -o output.s input.c         # x86 32-bit (pentium4, SSE2, as clang -m32)
 ./mcc -arch=x86 -mcpu=i486 -o output.s input.c # x86 32-bit with the x87 FPU
 ./mcc -arch=x86_64 -o output.s input.c      # x86-64
@@ -125,8 +126,8 @@ make clean && make
 
 # Signed int arithmetic (+, -, * and unary - on int and wider) cannot overflow in ISO C;
 # MCC tells ANVIL so (no-wrap), which lets it widen and reassociate index
-# arithmetic.  -fwrapv makes signed overflow wrap instead, in constant
-# expressions too (without it an overflowing constant is an error).
+# arithmetic.  -fwrapv makes signed overflow wrap instead.  An overflowing
+# integer constant expression wraps either way, with clang's warning.
 ./mcc -O2 -fwrapv -o output.s input.c
 
 # Source-level debug information in DWARF: the line table (each statement and

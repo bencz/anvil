@@ -381,14 +381,6 @@ bool sema_is_bitfield(mcc_ast_node_t *expr)
     return expr && expr->kind == AST_MEMBER_EXPR && expr->type && expr->type->bitfield_width;
 }
 
-mcc_type_t *sema_apply_integer_promotions(mcc_sema_t *sema, mcc_type_t *type)
-{
-    if (!type) return NULL;
-    
-    /* Integer promotion: types smaller than int are promoted to int */
-    return mcc_type_promote(sema->types, type);
-}
-
 mcc_type_t *sema_apply_usual_conversions(mcc_sema_t *sema, mcc_type_t *lhs, mcc_type_t *rhs)
 {
     if (!lhs || !rhs) return NULL;

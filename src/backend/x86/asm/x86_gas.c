@@ -1423,6 +1423,8 @@ static bool fold_scaled_index(x86_gas_t *gas, size_t index, const anvil_mir_inst
         shift = (unsigned)(count & (bits - 1));
     else if (anvil_mir_isel_mul_form(count, bits, &shift) != ANVIL_MIR_MUL_SHIFT)
         return false;
+    /* A shift past the scales (1 << 32 would truncate to 0, no index to
+     * x86_address_mode) folds nothing. */
     unsigned scale = shift < CHAR_BIT * sizeof(unsigned) ? 1u << shift : 0;
     if (scale < 2 || !x86_address_mode(NULL, scale, 0, 0, ANVIL_MIR_INDEX_PLAIN))
         return false;
@@ -2322,6 +2324,10 @@ void x86_gas_emit_instr(x86_gas_t *gas, size_t index, const anvil_mir_instr_info
     case ANVIL_MIR_OP_SPILL_STORE:
         x86_gas_emit_spill_store(gas, index, info);
         break;
+    case ANVIL_MIR_OP_STACK_SAVE:
+    case ANVIL_MIR_OP_STACK_RESTORE:
+        x86_gas_emit_stack_extent(gas, index, info);
+        break;
     case ANVIL_MIR_OP_KEEPALIVE:
         break;
     default:
@@ -2378,6 +2384,26 @@ void x86_gas_emit_dyn_alloca(x86_gas_t *gas, size_t index, const anvil_mir_instr
         gas->stack_probe(gas, index);
     anvil_strbuf_appendf(&gas->code, "\tsub%s %%%s, %%%s\n", suffix, scratch, gas->stack_reg);
     anvil_strbuf_appendf(&gas->code, "\tlea%s %d(%%%s), %%%s\n", suffix, gas->outgoing_size, gas->stack_reg, x86_gas_gpr(dst, pointer));
+}
+
+/* The stack pointer copied out, or set back: the outgoing area below a
+ * saved stack pointer is the one in place when it was saved. */
+void x86_gas_emit_stack_extent(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
+{
+    bool save = info->op == ANVIL_MIR_OP_STACK_SAVE;
+    anvil_mir_vreg_t extent = save ? info->def : anvil_mir_get_instr_use(gas->mir, index, 0);
+    if (extent == ANVIL_MIR_NO_VREG) {
+        gas->failed = true;
+        return;
+    }
+    const char *reg = x86_gas_gpr(x86_gas_phys_of(gas, extent), gas->pointer_bytes);
+    if (gas->failed)
+        return;
+    const char *suffix = x86_gas_size_suffix(gas->pointer_bytes);
+    if (save)
+        anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, gas->stack_reg, reg);
+    else
+        anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, reg, gas->stack_reg);
 }
 
 void x86_gas_emit_cast(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)

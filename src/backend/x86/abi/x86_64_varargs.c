@@ -152,51 +152,15 @@ anvil_value_t *anvil_x64_build_va_arg(anvil_backend_t *be, anvil_value_t *cursor
 anvil_value_t *anvil_x64_build_va_copy(anvil_backend_t *be, anvil_value_t *cursor, const char *name)
 {
     anvil_ctx_t *ctx = be->ctx;
-    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
-    if (!anvil_types_equal(cursor->type, pointer)) {
-        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "x86-64 va_copy requires an i8* cursor");
-        return NULL;
-    }
     if (ctx->abi == ANVIL_ABI_WIN64)
-        return cursor;
-
-    anvil_type_t *state = sysv_cursor_type(ctx);
-    if (!state)
-        return NULL;
-
-    anvil_value_t *copy = anvil_build_alloca(ctx, state, "va.copy.state");
-    if (!anvil_x64_build_va_copy_into(be, copy, cursor))
-        return NULL;
-
-    return anvil_build_bitcast(ctx, copy, pointer, name);
+        return anvil_va_cursor_copy(ctx, cursor, "x86-64", name);
+    return anvil_va_state_copy(ctx, sysv_cursor_type(ctx), cursor, "x86-64", name);
 }
 
 bool anvil_x64_build_va_copy_into(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor)
 {
     anvil_ctx_t *ctx = be->ctx;
-    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
-    if (!anvil_types_equal(cursor->type, pointer)) {
-        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "x86-64 va_copy_into requires an i8* cursor");
-        return false;
-    }
-    if (ctx->abi == ANVIL_ABI_WIN64) {
-        destination = anvil_build_bitcast(ctx, destination, anvil_type_ptr(ctx, pointer), "va.copy.destination");
-        return anvil_build_store(ctx, cursor, destination);
-    }
-
-    anvil_type_t *state = sysv_cursor_type(ctx);
-    if (!state)
-        return false;
-
-    anvil_value_t *copy = anvil_build_bitcast(ctx, destination, anvil_type_ptr(ctx, state), "va.copy.destination");
-    anvil_value_t *source = anvil_build_bitcast(ctx, cursor, anvil_type_ptr(ctx, state), "va.copy.source");
-    for (size_t field = 0; field < 4; field++) {
-        anvil_value_t *from = anvil_build_struct_gep(ctx, state, source, field, "va.copy.from");
-        anvil_value_t *to = anvil_build_struct_gep(ctx, state, copy, field, "va.copy.to");
-        anvil_value_t *value = anvil_build_load(ctx, state->data.struc.fields[field], from, "va.copy.field");
-        if (!value || !anvil_build_store(ctx, value, to))
-            return false;
-    }
-
-    return true;
+    if (ctx->abi == ANVIL_ABI_WIN64)
+        return anvil_va_cursor_copy_into(ctx, destination, cursor, "x86-64");
+    return anvil_va_state_copy_into(ctx, sysv_cursor_type(ctx), destination, cursor, "x86-64");
 }

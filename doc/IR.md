@@ -520,6 +520,52 @@ Mainframe lowering computes `count * sizeof(T)`, aligns the reservation, updates
 the stack/backchain according to the selected variant, and keeps fixed frame and
 outgoing-call areas disjoint from the dynamic allocation.
 
+#### stack_save / stack_restore
+
+```
+%sp = stack_save
+stack_restore %sp
+```
+
+`stack_save` (`anvil_build_stack_save`) returns the current extent of the
+dynamic stack as an opaque `i8*`; `stack_restore`
+(`anvil_build_stack_restore`) gives back every dynamic allocation made after
+the `stack_save` that defined its operand. A front end brackets the scope of
+a variable-length object with them, so a loop that allocates one each
+iteration does not grow the stack. The operand must be a value a
+`stack_save` of the same function returned (possibly through a `phi` or a
+`select`), and serves only to restore; a pointer into a released allocation
+is dangling. The builder and the verifier check only that the result and
+the operand are `i8*`.
+
+`stack_save` has no side effect: dead-code elimination removes an unused
+one, but CSE never merges two (the extent changes between them).
+`stack_restore` is a memory operation that is never removed; it counts as a
+memory change (`anvil_opt_may_change_memory`), so the passes that ask it
+(CSE forgets the calls it has seen that read memory; vector packing groups
+no access across it) treat it as a write. Load elimination and LICM's
+promotion, which follow stores to the same address, may forward a value
+across it: only an access to the released storage could tell, and that
+storage is dead after the restore. MIR carries them as
+`ANVIL_MIR_OP_STACK_SAVE` (a GPR definition) and
+`ANVIL_MIR_OP_STACK_RESTORE` (a GPR use). The restore moves the stack
+pointer like `DYN_ALLOCA` (`anvil_mir_op_moves_stack_pointer`): instruction
+selection keeps it in order with stack-pointer-relative accesses, and a
+function with one keeps a frame record (`anvil_mir_moves_stack_pointer`).
+The save only reads it.
+Lowering:
+
+| Target | stack_save | stack_restore |
+|---|---|---|
+| x86-64, i386 | `mov %rsp/%esp, reg` | `mov reg, %rsp/%esp` |
+| ARM64 | `mov xN, sp` | `mov sp, xN` |
+| PowerPC 32/64/64LE | `mr rN, %r1` | `mr %r1, rN` (the word at 0(r1) is still the one stored there before the save) |
+| SystemZ MVS (S/370 to z/Arch) | `LR`/`LGR reg,R13` | `LR`/`LGR R13,reg`, then the forward chain of the frame (`ST R13,8(,R11)` or `STG R13,16(,R11)`) |
+| SystemZ Linux (s390x) | `LGR reg,R15` | `LGR R15,reg` |
+
+Restoring to a saved extent re-establishes the outgoing argument area as it
+was at the save: every target places it below the dynamic allocations.
+
 #### load
 
 ```
@@ -1869,7 +1915,7 @@ ANVIL IR values can be one of several kinds:
 | **Arithmetic** | add, sub, mul, umulh, smulh, sdiv, udiv, smod, umod, neg, abs |
 | **Bitwise** | and, or, xor, not, shl, shr, sar, rotl |
 | **Comparison** | cmp_eq, cmp_ne, cmp_lt, cmp_le, cmp_gt, cmp_ge, cmp_ult, cmp_ule, cmp_ugt, cmp_uge |
-| **Memory** | alloca (incl. dynamic), load, store, gep, struct_gep |
+| **Memory** | alloca (incl. dynamic), stack_save, stack_restore, load, store, gep, struct_gep |
 | **Control Flow** | br, br_cond, switch, call, ret (ret_void is ret with no operand) |
 | **Type Conversion** | trunc, zext, sext, bitcast, ptrtoint, inttoptr |
 | **Floating-Point** | fadd, fsub, fmul, fdiv, fneg, fabs, fsqrt, fma, fcmp |

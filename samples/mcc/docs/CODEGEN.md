@@ -270,6 +270,25 @@ typedef itself, so changing a variable named in the bound afterwards does not
 change the size. A jump past a variably modified typedef or VLA into its scope
 is diagnosed when sequential code never reaches the declaration.
 
+A VLA's storage lives until its block ends: each declaration saves the stack's
+extent first (`codegen_vla_enter`, `anvil_build_stack_save`) and pushes it on
+`vla_saves`, and every way out of the block restores the extent saved before
+its first VLA (`anvil_build_stack_restore`): the end of the block
+(`codegen_vla_leave`), `break` and `continue` (to the depth the loop or
+`switch` started at, `break_vla_depth`, `continue_vla_depth`), and `goto`.
+A label records the VLAs in scope where it stands; a backward `goto` restores
+the saves its label does not share (`codegen_vla_goto`), and a forward one
+branches to a block of its own that `codegen_vla_label` fills when the label
+is reached (`vla_jumps`), so the restore releases exactly what the label's
+scope does not hold. `return` needs none: the epilogue releases the frame. A
+loop that declares `char buf[n]` thus reuses the same storage each iteration.
+A jump into the scope of an array is an error (C11 6.8.6.1, 6.8.4.2): a
+`goto` whose label has arrays in scope the jump does not
+(`codegen_vla_jump_error`, checked when both ends are known), and a `case` or
+`default` label after an array the `switch` did not have in scope
+(`switch_info.vla_depth`). MCC has no computed `goto *p` (the parser
+refuses it), so every jump's target is known.
+
 ```c
 /* In src/codegen/codegen_type.c */
 anvil_type_t *codegen_type(mcc_codegen_t *cg, mcc_type_t *type)

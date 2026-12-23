@@ -1,0 +1,10 @@
+constant_overflow.c:8:34: warning: overflow in expression; result is -2147483648 with type 'int'
+constant_overflow.c:8:74: warning: overflow in expression; result is -2147483648 with type 'int'
+constant_overflow.c:8:105: warning: signed shift result requires 34 bits to represent, but 'int' only has 32 bits
+constant_overflow.c:8:142: warning: overflow in expression; result is 0 with type 'int'
+constant_overflow.c:11:23: warning: overflow in expression; result is -2 with type 'int'
+constant_overflow.c:9:29: warning: overflow in expression; result is -2147483648 with type 'int'
+constant_overflow.c:10:47: warning: overflow in expression; result is -9223372036854775808 with type 'long long'
+constant_overflow.c:16:10: warning: overflow in expression; result is -2147483648 with type 'int'
+constant_overflow.c:22:40: warning: overflow in expression; result is -2147483648 with type 'int'
+constant_overflow.c:26:38: warning: overflow in expression; result is -4 with type 'int'

@@ -188,6 +188,7 @@ static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_
     if (specs->alignment && (storage == STORAGE_TYPEDEF || storage == STORAGE_REGISTER))
         mcc_error_at(p->ctx, loc, "_Alignas on a %s", storage == STORAGE_TYPEDEF ? "typedef" : "register object");
     
+    parse_hide_enumerator(p, name, p->typedef_depth);
     /* Handle typedef - register the name */
     if (storage == STORAGE_TYPEDEF) {
         /* Register first typedef name at the current block depth so it can
@@ -218,6 +219,7 @@ static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_
             parse_declarator_result_t next_decl = parse_declarator(p, base_type, false);
             if (!next_decl.name || !next_decl.type)
                 continue;
+            parse_hide_enumerator(p, next_decl.name, p->typedef_depth);
             mcc_typedef_entry_t *next_entry = mcc_alloc(p->ctx, sizeof(mcc_typedef_entry_t));
             next_entry->name = next_decl.name;
             next_entry->type = next_decl.type;
@@ -262,6 +264,7 @@ static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_
     }
     while (parse_match(p, TOK_COMMA)) {
         parse_declarator_result_t next_decl = parse_declarator(p, base_type, false);
+        parse_hide_enumerator(p, next_decl.name, p->typedef_depth);
         /* A declarator in error (reported) declares nothing; its
          * initializer is read. */
         if (!next_decl.type) {
@@ -483,6 +486,10 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
         if (decl_type == base_type)
             mcc_error_at(p->ctx, loc, "a function definition cannot take its type from a typedef name");
         p->fenv_function = p->fenv_access;
+        /* The parameters are the body's identifiers (the block
+         * parse_compound_stmt opens). */
+        for (mcc_func_param_t *param = decl_type->data.function.params; param; param = param->next)
+            parse_hide_enumerator(p, param->name, p->typedef_depth + 1);
         mcc_ast_node_t *body = parse_compound_stmt(p);
         mcc_ast_node_t *func = function_declaration(p, decl_type, name, &specs, loc, attrs, body);
         if (func)

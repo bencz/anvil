@@ -16,30 +16,40 @@ src/backend/systemz/
     systemz_target.c         Descriptor lookup and common register pools
     systemz_lower.c          Source IR to MIR, including 32-bit wide-value lowering
     systemz_legal.c          MIR legality and register-allocation bridge
-    systemz_scalar.c         Scalar operations every variant prices by CPU feature (MR, LPR; LPGR, RLL, RLLG, MLR, MLGR, MGRK on z/Architecture)
+    systemz_scalar.c         Scalar operations every variant prices by CPU feature (MR, LPR; LPGR, RLL, RLLG, MLR, MLGR, MGRK on z/Architecture; BFP multiply-add and square root)
     systemz_codegen.c        Configuration validation and pipeline orchestration
     targets/
         s370.c              S/370 identity, capabilities and policy binding
         s370_xa.c           S/370-XA identity, capabilities and policy binding
         s390.c              S/390 identity, capabilities and policy binding
-        zarch.c             z/Architecture identity, capabilities and policy binding
+        zarch.c             z/Architecture identity, capabilities and policy binding (MVS and Linux)
     abi/
         mvs_arena_31.c       ANVIL 32-bit save-area prologue and epilogue
         mvs_arena_64.c       ANVIL 64-bit save-area prologue and epilogue
+        elf64.c              Linux s390x ELF ABI: arguments, frames, prologue and epilogue, va_list
     asm/
-        hlasm.c             Allocated MIR instructions and HLASM function emission
+        hlasm.c             Allocated MIR instructions, the function's printing passes, the HLASM syntax
+        statement.c         Statements in a syntax: instructions and their lengths, labels, branches, the literal table
         hlasm_data.c        Global storage and initializer encoding
         hlasm_names.c       Symbol spelling
         hlasm_dispatch.c    HLASM printer vtable and module terminator
+        gas.c               The GNU assembler syntax, ELF data
 ```
 
-`systemz_abi_ops_t` selects linkage entry/exit behavior.
-`systemz_asm_ops_t` selects function/data printing and module termination.
-Descriptors bind these policies explicitly. The current linkage routines print
-HLASM and are only paired with that printer. Adding GAS requires implementing
-that printer and the corresponding linkage emission; adding an OS ABI also
-requires argument classification, register preservation and frame management.
-Changing a descriptor string does not implement either capability.
+`systemz_abi_ops_t` is a linkage: how arguments, results and frames travel in
+the lowering (`lower_params`, `lower_call`, `lower_return`, `lower_va_start`)
+and in the printer (`prepare_frame`, the prologue and epilogue, incoming and
+outgoing stack arguments, calls, dynamic allocation, `va_start`), its call
+clobbers and its `va_arg`. `systemz_asm_ops_t` selects the function's syntax
+(`spelling`, a `systemz_syntax_t`), data printing, module framing and symbol
+spelling. Descriptors bind one of each: S/370,
+S/370-XA, S/390 and z/Architecture's default bind the MVS arena linkage
+(`SYSTEMZ_MVS_LINKAGE`) to HLASM; z/Architecture under `ANVIL_ABI_SYSV`
+binds the Linux s390x ELF linkage to the GNU assembler
+(`zarch_linux_target_desc`, `ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX`). The
+backend picks the descriptor from the context's ABI (`systemz_backend_desc`),
+and `anvil_backend_ops_t.abi_syntax` tells `anvil_ctx_set_syntax` which syntax
+an ABI prints.
 
 Instruction-width decisions use descriptor capabilities. Architecture and host
 selection do not use conditional compilation in these components. No component
@@ -56,35 +66,42 @@ in each family implements all of the profile's facilities.
 | S/370-XA | 4 bytes | 31 | 32 | F0, F2, F4, F6 | HFP | 31 / ANY |
 | S/390 | 4 bytes | 31 | 32 | 16 registers | HFP | 31 / ANY |
 | z/Architecture | 8 bytes | 64 | 64 | 16 registers | HFP / IEEE | 64 / ANY |
+| z/Architecture, Linux (`ANVIL_ABI_SYSV`) | 8 bytes | 64 | 64 | 16 registers | IEEE only | ELF |
 
 A z/Architecture CPU model (`z900` to `z17`) also runs the S/390 target: the
 code is then AMODE 31 in z/Architecture mode, with 32-bit pointers and the
-model's facilities, as z/OS runs AMODE 31 programs on current machines.
+model's facilities, as z/OS runs AMODE 31 programs on current machines,
+but for z/Architecture's own instructions (`LARL`, `BRCL`, `RLL`, `MLR`), which
+only the 64-bit target prints (`ANVIL_FEATURE_ZARCH_64BIT`, a mode feature of
+the z/Architecture target).
 
 The CPU catalogue gives each model its facilities as the Principles of
 Operation (SA22-7832) lists them, checked against LLVM's
-`SystemZProcessors.td` (`llvm-mc -mcpu=X`) where LLVM models them: the
-ESA/390 G1-G4 have the relative-and-immediate, string (`CLST`, `MVST`,
-`SRST`) and compare-and-move-extended (`CLCLE`, `MVCLE`) facilities; the G5
-and G6 add BFP and the HFP extensions (the z900 has the same set); the z990
-long displacements and HFP multiply-add; the z9 extended immediates and DFP;
-the z10 the general-instructions extension and `EXRL`; the z196
+`SystemZProcessors.td` (`llvm-mc -mcpu=X`) where LLVM models them: the ESA/390
+G1-G4 have the relative-and-immediate, string (`CLST`, `MVST`, `SRST`) and
+compare-and-move-extended (`CLCLE`, `MVCLE`) facilities; the G5 and G6 add BFP
+and the HFP extensions; the z900 z/Architecture's own instructions (ESAME, in z/Architecture mode:
+`ANVIL_FEATURE_ZARCH_64BIT`);
+the z990 long displacements and HFP multiply-add; the z9 extended immediates
+and DFP; the z10 the general-instructions extension and `EXRL`; the z196
 distinct operands, high word, interlocked access 1, load/store on condition,
-population count and the floating-point extension; the zEC12
-miscellaneous extensions, interlocked access 2 and DFP zoned conversion; the
-z13 the vector facility, load/store on condition 2, DFP packed conversion
-and load-and-zero-rightmost-byte; the z14 vector enhancements 1, vector
-packed decimal and miscellaneous extensions 2; the z15 vector enhancements 2,
-the packed-decimal enhancement and miscellaneous extensions 3; the z16 NNPA
-and packed-decimal enhancement 2; the z17 (arch15) vector enhancements 3,
-packed-decimal enhancement 3 and miscellaneous extensions 4. GCC's level
-names (`arch5` for the z900 to `arch15` for the z17) and `zEC12` name the
-same models.
+population count and the floating-point extension; the zEC12 miscellaneous
+extensions, interlocked access 2 and DFP zoned conversion; the z13 the vector
+facility, load/store on condition 2, DFP packed conversion and
+load-and-zero-rightmost-byte; the z14 vector enhancements 1, vector packed
+decimal and miscellaneous extensions 2; the z15 vector enhancements 2, the
+packed-decimal enhancement and miscellaneous extensions 3; the z16 NNPA and
+packed-decimal enhancement 2; the z17 (arch15) vector enhancements 3,
+packed-decimal enhancement 3 and miscellaneous extensions 4. GCC's level names
+(`arch5` for the z900 to `arch15` for the z17) and `zEC12` name the same
+models.
 
-All four have real lowering, legality checking, allocation, spilling and text
-emission. Their validation is materially weaker than the execution coverage for
-x86-64 and AArch64. Atomics, SIMD and native variadic ABI support are not supplied
-by this family. CPU model/facility gating still needs a systematic audit.
+All five have real lowering, legality checking, allocation, spilling and text
+emission. The Linux form runs under qemu-user (see "Validation boundary");
+the HLASM forms are checked by reading their output. Atomics and SIMD are
+not supplied by this family; variadic functions read their arguments through
+the MVS parameter list or the Linux `va_list`. CPU model/facility gating
+still needs a systematic audit.
 
 ## Architecture, linkage and assembler are separate contracts
 
@@ -98,13 +115,107 @@ unrestricted 64-bit residence. See the [HLASM AMODE/RMODE reference](https://www
 
 HLASM itself can produce ELF32 and ELF64 through ASMAXT2E. Therefore HLASM does
 not imply the MVS ABI, and GAS does not by itself implement the Linux s390x ABI.
-ANVIL currently supplies only HLASM with its MVS-oriented arena convention.
-Linux s390x SysV, z/OS Language Environment and other linkage environments need
-separate implementations. See [IBM APAR PH15557](https://www.ibm.com/support/pages/apar/PH15557).
+ANVIL supplies HLASM with its MVS-oriented arena convention and the GNU
+assembler with the Linux s390x ELF ABI (below). z/OS Language Environment and
+other linkage environments need separate implementations. See
+[IBM APAR PH15557](https://www.ibm.com/support/pages/apar/PH15557).
 
 Function and module codegen reject unsupported ABI/syntax combinations before
 producing output, including empty modules and declarations. Public low-level
 `anvil_mainframe_emit_mir` uses the selected descriptor's default printer.
+
+## Linux s390x ELF ABI
+
+`abi/elf64.c` implements the zSeries ELF ABI supplement as clang and GCC
+use it. Integer and pointer arguments go in R2-R6, extended to 64 bits by the
+caller; `float` and `double` in F0, F2, F4, F6; the rest in doublewords from
+160 bytes above the caller's stack pointer, a narrower value at the end of its
+doubleword (an integer extended, so it fills it). An aggregate of 1, 2, 4 or 8
+bytes travels as an integer of its size, or in an FPR when it is a struct of
+one `float` or `double` (nested structs of one member unwrap, arrays and
+unions do not; trailing padding is allowed, so an 8-byte struct of one
+`float` goes as a value of 8 bytes, the float in the register's left half:
+clang's and GCC's rule, `elf_single_element`); any other is passed by
+reference to a copy the caller makes. Results return in R2 (an integer
+extended to 64 bits by the callee) or F0; an aggregate through the hidden
+pointer the caller passes first, which the callee does not return. R6-R15 and
+F8-F15 are preserved: calls clobber R0-R5, R14 and F0-F7
+(`call_gpr_clobbers`, `call_fpr_clobbers`), so the allocator keeps values
+across calls in R6-R11, R13 and F8-F15 (R11 not in a function with a dynamic
+allocation).
+
+The frame, from the stack pointer up: the 160-byte register save area and the
+outgoing arguments (only when the function calls), the frame slots and
+spills, the saved FPRs. R15 bases it, or R11 when dynamic allocation moves R15
+(the linkage's `dynamic_frame_reg`, `emit->frame_reg`). The prologue
+saves, by `STMG` into the caller's save area at 8 * n: the allocated
+registers of R6-R15, R11 under a dynamic allocation, R15 when there is a frame
+or a dynamic allocation, R14 when a call returns to the function (a sibling
+call alone needs no return address), R2-R6 in a variadic
+function (`elf_prepare_frame`), and what the printed code itself wrote of
+R6-R14 (fixed temporaries are named through `systemz_temp`, which records
+them in `emit->clobbered_gprs`) and R12 when it read a literal
+(`elf_settle`). Since the prologue is printed before the code, the function
+is printed again when a pass found more to save (`systemz_emit_mir`, at most
+`SYSTEMZ_MAX_PASSES`); each pass only adds, so it settles. After `STMG` come
+`AGHI R15,-size` (past 32767 bytes the size in R0, `LGFI` with extended
+immediates or else a literal after `LARL R12`), `LGR R11,R15` and the FPR
+stores, each step with its call-frame record as clang prints them
+(`.cfi_startproc`; `.cfi_offset %rN, 8 * N - 160` for each saved GPR,
+`.cfi_def_cfa_offset 160 + size` after the allocation,
+`.cfi_def_cfa_register %r11` for a frame pointer, `.cfi_offset %fN` for each
+saved FPR; `.cfi_endproc` after `.size`); like clang by default, no back chain
+is stored. Each `RET` is the FPR loads, `LMG` from the save area and `BR
+R14`; an offset beyond the CPU's displacements is based on R14, which the
+`LMG` reloads, so R1 survives for a sibling call's target. A leaf
+function without a frame saves nothing it does not touch. A
+variadic function stores R2-R6 and F0/F2/F4/F6 in the caller's save area;
+`va_list` is `{ long __gpr, __fpr; void *__overflow_arg_area,
+*__reg_save_area; }`, which `va_start` fills (`ANVIL_MIR_OP_VA_START`) and
+`va_arg` reads in IR (a register slot while the class has registers, else
+the next overflow doubleword: `anvil_va_save_area_next`, shared with
+PowerPC 32); `va_copy` copies the four fields (`anvil_va_state_copy`,
+shared with x86-64, ARM64 and PowerPC 32).
+
+Both assemblers' text comes from the same statements: the printer prints
+every instruction through `systemz_op` and friends (`asm/statement.c`), and a
+`systemz_syntax_t` spells them. HLASM (`systemz_hlasm_syntax`, `asm/hlasm.c`)
+writes columns, `R<n>`/`F<n>`, `D(,B)`, local labels `NAME#...` placed by
+`DS 0H`, literals `=F'1'`/`=X'..'`/`=A(sym)` that HLASM pools at `LTORG`,
+and `USING` for the base. GNU as (`systemz_gas_syntax`, `asm/gas.c`) writes
+lowercase mnemonics, `%r<n>`/`%f<n>`, `D(B)`, local labels `.L<length><name>.`
+(the ELF format's prefix and the function's name length first, so no two
+functions' labels meet) and, for each literal, an entry of the pool it prints
+after the function (`<prefix>LIT`, from a doubleword), which `LARL R12`
+addresses. A literal is recorded once per function (`systemz_literal`: kind,
+size, value, symbol) and both pools group the literals by size, doublewords
+first, as `LTORG` does, so one size (`systemz_literal_pool_bytes`) and one
+code length (each instruction's by its format, `systemz_instruction_bytes`,
+checked against GNU as 2.47's encoding of the s390x kernels) decide whether
+the pool is within its base's reach and the branches within theirs.
+Immediates are decimal, which both assemblers read. Symbols keep their
+source spelling (quoted when they would read as a register). Data uses the
+shared ELF emitter (`anvil_gnu_emit_globals`) with every object and string
+literal 2-aligned: `LARL` addresses halfwords; a function's string literals
+go to `.rodata.str1.2` (`anvil_gnu_emit_mir_strings`), the section the ELF
+format names by the alignment.
+With debug files in the module (`mcc -g`), GNU as gets the DWARF 5 line
+table through the shared hooks (doc/BACKENDS.md, "Debug Information"): `.file`
+at the module's start, `.loc` rows before the instructions; a directive counts
+no bytes in the branches' reach. HLASM prints none (doc/REVIEW.md R142).
+Calls are `BRASL R14,symbol` or `BASR R14,Rn`; the code is position-dependent
+(no `@PLT` or GOT forms). A sibling call (doc/BACKENDS.md, "Sibling Calls")
+restores the registers and the frame, then jumps: `JG symbol`, or `BR R1`
+for a target in a register; a call passing an argument in R6, which the
+epilogue reloads, keeps its call. An odd address `LARL` cannot reach is the
+even one and `LA` of the byte. Nothing is based in R15, the stack pointer, so the
+linkage needs the immediate-and-relative facility of every CPU model
+(`required_features`; a model without it is refused); a stack argument or
+an allocation's address past the CPU's displacements is indexed by R1. Limits: the stack keeps 8-byte alignment, so an
+automatic object aligned to 16 is refused (clang realigns the frame); a symbol longer than `SYSTEMZ_SYMBOL_CAP` (512
+bytes, quotes included) is refused rather than cut. qemu-user executes neither HFP instructions nor the
+packed-decimal arithmetic (`AP`, `ZAP`, `CP`), so the decimal kernel and
+tests that use those instructions cannot run there.
 
 ## Current linkage and known incompatibilities
 
@@ -118,9 +229,10 @@ list entry addresses a copy made for that call; an SRET function returns the
 result address in R15. On the 31-bit targets a 64-bit integer argument takes
 two consecutive list entries (high word first, the words contiguous in the
 value area) and a 64-bit result returns in R15 (high) and R0 (low), the
-epilogue then restoring from R1. Multiplication, division, variable shifts and
-floating conversions call the libgcc-named helpers (`__MULDI3`, `__DIVDI3`,
-`__ASHLDI3`, `__FLOATDIDF`, ...) in this same linkage; the run-time library must
+epilogue then restoring from R1. A 64-bit multiplication is inline (`MR` and
+its corrected high word); division, variable shifts and floating conversions
+call the libgcc-named helpers (`__DIVDI3`, `__ASHLDI3`, `__FLOATDIDF`, ...) in
+this same linkage; the run-time library must
 provide them, in HFP form for HFP targets.
 
 Unsigned division and remainder of register width divide the R0:R1 pair with
@@ -152,7 +264,7 @@ together; renaming the existing layout would be incorrect. See [IBM: If starting
 
 Further open items found during source review:
 
-- FPRs: every CALL clobbers all FPRs (the MVS linkage saves none), and the
+- FPRs: under MVS every CALL clobbers all FPRs (the MVS linkage saves none), and the
   pools depend on the CPU model: S/370 allocates F2 with F4/F6 as spill
   scratch; BFP-capable models allocate F1-F13 with F14/F15 as scratch. z/OS
   normally treats FPR8-FPR15 as nonvolatile; language options can affect the
@@ -165,12 +277,25 @@ Further open items found during source review:
 - Base register: with the relative-and-immediate facility (S/390 G1 and later,
   APAR PN91458; `ANVIL_FEATURE_ZARCH_IMMREL`) R12 addresses the function's literal pool
   (`LARL R12,name#LIT` on z/Architecture; on S/390 a `BRAS` over an `AL4`
-  constant), so a function may be as long as `J`/`BRC` reach (64 KB). On
-  S/370 and S/370-XA a function that fits one base register keeps the
-  entry-point base; a longer one bases R12 on its literal pool (`BAL
-  R12,12(,R15)` over an `AL4` constant at entry) and every branch loads its
-  target from the pool and branches through R15 (`BCR`). The pool itself
-  must stay under 4 KB; a function whose pool would not is refused.
+  constant), so branches are relative (`J`/`BRC`, compare and branch) up to
+  their 64 KB. On S/370 and S/370-XA a function that fits one base register
+  keeps the entry-point base; a longer one bases R12 on its literal pool
+  (`BAL R12,n(,R15)` over an `AL4` constant at entry) and every branch loads
+  its target from the pool and branches through R15 (`BCR`; a counted loop
+  `BCTR` through it), the function printed again with these far branches
+  (`emit->far_branches`, decided from the printed length). Relative branches
+  to blocks are relaxed one by one through the shared `anvil_branch_reach`
+  (src/backend/common/branch_reach.h), the printer counting each instruction's
+  bytes: a branch whose block lies past its 65534 bytes takes its far form
+  alone. On z/Architecture that is `BRCL` (4 GB; ESAME, the z/Architecture
+  facility; HLASM's extended mnemonics `JL<cond>` and `JLU`, GNU as's
+  `jg<cond>` and `jg`: HLASM's `JLE` is GNU as's `jge`), a compare and branch
+  becoming its compare (`CR`, `CHI`, `CLFI`...) before it and a counted loop's
+  step an `AHI`/`AGHI` of -1; on S/390 (a 31-bit target, whatever its CPU) the
+  based form through R15 (a counted loop's `BCTR` through it), its address
+  constant joining the pool only when the form replaces the near one. The pool
+  itself must stay within its base's 4 KB; a function whose pool would not is
+  refused with an error naming the pool.
 - Names: one deterministic mapping for every module. A lowercase name of at
   most 8 characters is uppercased, but for a register equate's (`r0`-`r15`,
   `f0`-`f15`: every module equates `R0`-`R15` and `F0`-`F15`); any other name
@@ -178,7 +303,8 @@ Further open items found during source review:
   characters, then `@` and a hash (8 characters in all, as OBJ externals
   require). `ENTRY`/`EXTRN` of a renamed symbol add `ALIAS C'source-name'`
   (continued in column 16 when it passes column 71). Internal labels use `#`
-  (`NAME#B3`, `NAME#LIT`), which no mapped name contains.
+  (`NAME#B3`, `NAME#LIT`), which no mapped name contains: the HLASM syntax's
+  local prefix (`systemz_local_label`).
 - External relocations and the selected character encoding still need
   assembler and binder validation; no HLASM-compatible assembler is part of
   the test suite.
@@ -242,7 +368,8 @@ literal pool. A load whose only reader is an operation taking a storage
 operand is that operand (`anvil_mir_isel_load_operand`): `AL`, `SL`, `N`, `O`, `X`
 (`ALY`... with long displacements), `ALG`, `SLG`, `NG`, `OG`, `XG`, `MSG`, and the
 FP arithmetic (`ADB`/`SDB`/`MDB`/`DDB`, RXE with short displacements only; HFP
-`AD`/`SD`/`MD`/`DD`); the 32-bit multiply keeps the R0:R1 pair. A compare of
+`AD`/`SD`/`MD`/`DD`); a word multiply takes no storage operand (`MS` would
+serve). A compare of
 a loaded word or doubleword with a register reads it from storage as well
 (`C`/`CL`/`CG`/`CLG`, `CY`/`CLY`; `anvil_mir_isel_compare_reads`, the rule x86
 uses): the register is the first operand, so a load on the left swaps the
@@ -310,7 +437,7 @@ unextended; another value the isel facts bound within its low word is
 extended to 64 bits by `LLGFR` alone); a ZEXT reader of the compare then
 reads the 0/1 value the printer sets right after it (`LOCGHI` or `LOCHI`
 from z13, `LOCGR` or `LOCR`, or `LA` around a branch), the selects the
-condition code. A narrow reload's extension (`XR`, `N`, `SRA`; counted so
+condition code. HLASM and GNU as print through one statement layer, so these rules are the same for both. A narrow reload's extension (`XR`, `N`, `SRA`; counted so
 too when the extended-immediate facility extends it by `LLGHR` or `LGBR`,
 which keep it) or the add of a far slot's address (`ALR`/`ALGR`) ends what
 the printer knows of it.  `x & c` with `c` within one halfword of the low
@@ -345,6 +472,45 @@ for a word (a short floating value is the left word of its FPR), `STG` and
 on the 31-bit targets is a word pair, which the shared pair lowering moves
 through a frame slot. The z9's direct moves (`LDGR`, `LGDR`) are not used:
 no CPU feature names the facility yet.
+
+Other forms follow the facilities the same way. With the general-instructions
+extension (z10), an integer compare that only the next branch reads is
+printed by the branch as one compare and branch relative (`CRJ`/`CGRJ`,
+`CLRJ`/`CLGRJ`; `CIJ`/`CGIJ` against a signed byte, `CLIJ`/`CLGIJ` against
+an unsigned one), with the condition as its suffix (`CGRJNH`). A compare with
+storage keeps `C`/`CL`. With the extended immediates (z9-109), a word or
+doubleword load that the next printed instruction compares with zero (signed,
+or for equality) for its flag readers (`anvil_mir_isel_flag_readers`) is
+`LT`/`LTG`, which sets the condition code itself. z/Architecture multiplies a word in place with `MSR`; S/370 and S/390
+multiply in the R0:R1 pair. A multiply's high half (`UMULH`/`SMULH`, which
+`strength_reduce` forms for a division by a constant where the table prices
+them) comes from that pair. `MR` serves every model. `MLR`/`MLGR` give
+the unsigned halves on z/Architecture (rows gated by z/Architecture mode,
+`ANVIL_FEATURE_ZARCH_64BIT`); the signed doubleword's is `MGRK` on the z14
+and `MLGR` before it, less each factor where the other is negative. Every
+form a model has is priced: the divides a division by a constant would
+otherwise take cost about twice the longest sequence (`systemz_scalar.c`,
+doc/REVIEW.md R23). S/370 and S/390 correct `MR`'s signed word into the
+unsigned one:
+they add each factor where the other is negative (for a constant factor, the
+other factor whole when the constant is negative, else nothing). With the BFP facility (S/390 G5 on) and IEEE values,
+`MAEBR`/`MADBR` multiply and add into the addend's register, and
+`SQEBR`/`SQDBR` take square roots. Under HFP, or without BFP, the cost hook
+prices neither, so they stay a multiply and an add, and a call.
+
+The Linux linkage allocates R13, which it keeps nothing in, and R11 after
+R2-R10 (`elf_alloc_gprs`, `targets/zarch.c`). R11 leaves the pool in a
+function with a dynamic allocation, where it bases the frame (the linkage's
+`dynamic_frame_reg`, which `systemz_legal.c` reads). The prologue saves any
+of them it uses.
+
+A stack save and restore (`ANVIL_MIR_OP_STACK_SAVE`, `_RESTORE`) go through
+the linkage's `emit_stack_extent`. Under MVS the dynamic area grows up from
+R13, the next save area: the save copies R13, and the restore copies it back
+and rewrites the frame's forward chain (`ST R13,8(,R11)`, `STG
+R13,16(,R11)`), so a callee chains its save area at the restored address.
+Under Linux they copy R15, the frame then based on R11 (a restore moves the
+stack pointer as an allocation does: `anvil_mir_moves_stack_pointer`).
 
 ## Decimal arithmetic
 
@@ -383,13 +549,17 @@ routines.
 ## Block memory operations
 
 Copies, moves, fills and compares (doc/IR.md, "Block Memory Operations") are
-performed inline on every model: the backend's `mem_lowering` hook
-(`anvil_systemz_backend_mem_lowering`) answers the shared expansion whatever
-routine the module registers, so an HLASM program calls none.  The expansion
-uses general registers (the family has no vector unit modelled): straight
-loads and stores up to 8 accesses, otherwise a loop, a compare reading words
-in their big-endian order unswapped.  Not done yet (doc/REVIEW.md R216): the
-storage-to-storage forms `MVC`/`XC`/`CLC` up to 256 bytes, `MVCLE`/`CLCLE`
+performed inline on every model in the HLASM forms: the backend's
+`mem_lowering` hook (`anvil_systemz_backend_mem_lowering`) answers the shared
+expansion whatever routine the module registers, so an HLASM program calls
+none.  The Linux s390x form, linked with the C library, answers as the other
+GNU targets (`systemz_abi_ops_t.mem_routines`; `anvil_mem_default_lowering`:
+the routine the module registers past 8 accesses or for a size known only at
+run time, else a loop).  The expansion uses general registers (the family has
+no vector unit modelled): straight loads and stores up to 8 accesses,
+otherwise a loop, a compare reading words in their big-endian order unswapped.
+Not done yet (doc/REVIEW.md R216): the storage-to-storage forms
+`MVC`/`XC`/`CLC` up to 256 bytes, `MVCLE`/`CLCLE`
 (`ANVIL_FEATURE_ZARCH_CMPMVE`) or `MVCL`/`CLCL` on S/370 above, and `EXRL`
 (`ANVIL_FEATURE_ZARCH_EXECUTE_EXT`) or `EX` for short lengths known at run
 time.
@@ -397,12 +567,38 @@ time.
 ## Validation boundary
 
 `tests/mainframe_mir_lowering_regression.c` exercises source lowering, variant
-legality, spilling and HLASM output. `tests/backend_dispatch_regression.c`
-exercises all seven PPC/SystemZ targets through registered backend callbacks,
+legality, spilling and HLASM output; `tests/systemz_elf_regression.c` the Linux
+form's selection, calls, frames, `va_list` and data, and printer rules both
+forms share. `tests/backend_dispatch_regression.c` exercises the PPC/SystemZ
+targets (z/Architecture under both ABIs) through registered backend callbacks,
 including unsupported configurations, declarations and empty modules.
 
-These tests run on Windows and Linux hosts. They do not assemble with IBM HLASM
-or execute under MVS/z/OS. QEMU's Linux s390x user mode cannot validate MVS
-linkage or a GOFF load module. Native readiness requires a selected OS/runtime,
+The Linux form executes under qemu-s390x: `tests/run_aggregate_abi.sh`
+(aggregates by value both ways with clang's code, and as unnamed
+arguments; its cases with 16-aligned members need a 16-aligned stack and
+stay out),
+`tests/run_scalar_variadic_abi.py --arch=s390x` (variadic calls, `va_copy`
+and a `va_list` handed to the C library, both ways with clang's code),
+`bench/ir/run.sh --arch=s390x` (the kernels against clang, z10 as clang's
+default CPU; `--cpu` assembles ANVIL's output with the matching `-march`)
+and the MCC execution corpus,
+`CC=clang samples/mcc/tests/exec/run_exec_tests.sh --all-opts --arch=s390x
+"--target-cflags=--target=s390x-linux-gnu --sysroot=DIR -static -fuse-ld=lld"`
+with an s390x C library in DIR (binfmt runs the binaries through qemu).
+`alignas_c11` and `keyword_spellings_c23` ask for 16-aligned automatic
+objects (refused), and clang's unoptimized `tail_recursion_c99` overflows
+qemu's stack while ANVIL's -O2 and -O3 loops do not. Those two scripts
+assemble with clang's integrated assembler; `tests/run_qemu.py --corpus
+--arch=s390x` assembles and links MCC's output with GNU binutils
+(`s390x-linux-gnu-as` through clang's `-fno-integrated-as`, and
+`s390x-linux-gnu-ld`; `--assembler=clang` takes clang's instead). The GNU
+syntax keeps to what both accept (lowercase extended mnemonics, decimal
+immediates, `.L` local labels, `.quad`/`.long`/`.short`/`.byte` pool
+entries, `.cfi_*` records): the corpus's text assembled by GNU as 2.47 and
+by clang is the same bytes but for alignment fill, and every kernel's
+encoding agrees with `systemz_instruction_bytes`. qemu's TCG models CPUs up
+to the z15; newer models are checked by unit tests alone. The HLASM tests run on Windows and Linux hosts. They do not
+assemble with IBM HLASM or execute under MVS/z/OS. QEMU's Linux s390x user
+mode cannot validate MVS linkage or a GOFF load module. Native readiness requires a selected OS/runtime,
 the matching assembler and binder, and bidirectional call tests covering
 register preservation, argument lists, frame storage and floating point.

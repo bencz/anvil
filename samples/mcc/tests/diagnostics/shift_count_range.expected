@@ -1,0 +1,4 @@
+shift_count_range.c:5:8: error: enumerator value for 'HIGH' is not an integer constant expression
+shift_count_range.c:5:34: error: enumerator value for 'NEGATIVE_HIGH' is not an integer constant expression
+shift_count_range.c:5:70: error: enumerator value for 'PAST' is not an integer constant expression
+shift_count_range.c:5:87: error: enumerator value for 'NEGATIVE' is not an integer constant expression

@@ -40,10 +40,13 @@ void anvil_gnu_emit_quoted(anvil_strbuf_t *out, const char *value);
 
 void anvil_gnu_string_pool_init(anvil_gnu_string_pool_t *pool, const char *label_prefix);
 void anvil_gnu_string_pool_destroy(anvil_gnu_string_pool_t *pool);
-bool anvil_gnu_string_pool_emit(anvil_strbuf_t *out, const anvil_gnu_string_pool_t *pool, const char *section);
+/* Each string aligned to `min_alignment` bytes (0 or 1: packed), in the
+ * format's string section for that alignment. */
+bool anvil_gnu_string_pool_emit(anvil_strbuf_t *out, const anvil_gnu_string_pool_t *pool, const anvil_obj_format_t *format, size_t min_alignment);
 /* A MIR function's string literals in the format's string section: each
- * label, then its bytes NUL-terminated and escaped for GNU as. */
-bool anvil_gnu_emit_mir_strings(anvil_strbuf_t *out, const anvil_mir_func_t *mir, const anvil_obj_format_t *format);
+ * label (aligned to `min_alignment`, as above), then its bytes
+ * NUL-terminated and escaped for GNU as. */
+bool anvil_gnu_emit_mir_strings(anvil_strbuf_t *out, const anvil_mir_func_t *mir, const anvil_obj_format_t *format, size_t min_alignment);
 /* A function's literal pool: constants (FP values, vector masks) that its
  * code loads from memory, each entry 4, 8 or 16 bytes, numbered in the order
  * the code first asks for them (the printing order: deterministic).  A
@@ -83,6 +86,10 @@ typedef struct {
     anvil_gnu_format_symbol_fn format_symbol; /* NULL: prefix + name */
     void *format_user;
     anvil_gnu_reserved_name_fn reserved_name; /* names spelled in quotes (anvil_gnu_symbol_spelling) */
+    /* The least alignment of every object, string literals included, for
+     * a target whose address instructions reach only aligned data (0 or
+     * 1: none). */
+    size_t min_alignment;
 } anvil_gnu_globals_config_t;
 
 /* Every non-function global of `mod`: binding by linkage, uncapped

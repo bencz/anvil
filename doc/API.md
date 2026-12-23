@@ -163,8 +163,9 @@ size_t anvil_ctx_max_global_alignment(anvil_ctx_t *ctx);
 The largest alignment the target gives an object on the stack (the ABI's
 stack alignment: 16 on x86-64, i386, ARM64 and PowerPC, 8 on the SystemZ
 family) and a global one (the object format's: 32768 for Mach-O, 8192 for
-COFF; for ELF, which records any power of two, a policy of 65536; 8 for
-HLASM, whose `DS 0D` aligns data to a doubleword at most). A front end diagnoses a larger requested alignment;
+COFF; for ELF, which records any power of two, a policy of 65536, Linux
+s390x included; 8 for HLASM, whose `DS 0D` aligns data to a doubleword at
+most). A front end diagnoses a larger requested alignment;
 code generation fails on one rather than misplacing data. Without a
 backend hook, both are the largest natural alignment.
 
@@ -208,7 +209,9 @@ Gets the current insertion block.
 anvil_error_t anvil_ctx_set_abi(anvil_ctx_t *ctx, anvil_abi_t abi);
 ```
 
-Sets the OS ABI for platform-specific code generation.
+Sets the OS ABI for platform-specific code generation. Select the ABI before
+the assembly syntax: an ABI under which an already selected syntax is not
+printed (z/Architecture's Linux form after `ANVIL_SYNTAX_HLASM`) is refused.
 
 **Parameters:**
 - `ctx`: Context
@@ -1815,6 +1818,17 @@ anvil_value_t *anvil_build_alloca_dyn(anvil_ctx_t *ctx, anvil_type_t *type,
 Dynamic-size stack allocation. Reserves a stack area sized to `count * sizeof(type)`.
 
 ```c
+anvil_value_t *anvil_build_stack_save(anvil_ctx_t *ctx, const char *name);
+bool anvil_build_stack_restore(anvil_ctx_t *ctx, anvil_value_t *saved);
+```
+`anvil_build_stack_save` returns the current extent of the dynamic stack as
+an `i8*`; `anvil_build_stack_restore` releases every dynamic allocation made
+since the save that defined `saved`, which must come from a
+`anvil_build_stack_save` of the same function (the call checks only that it
+is a usable `i8*`). A front end saves before a variable-length object's scope and
+restores on each exit from it (doc/IR.md, "stack_save / stack_restore").
+
+```c
 anvil_value_t *anvil_build_load(anvil_ctx_t *ctx, anvil_type_t *type,
                                  anvil_value_t *ptr, const char *name);
 ```
@@ -2447,7 +2461,8 @@ typedef enum {
 Stored immutably in `ANVIL_TYPE_FUNC` through `anvil_type_func_cc`. The
 constructor canonicalizes DEFAULT/C aliases and rejects target-incompatible
 values: x86 supports cdecl/stdcall/fastcall, x86-64 selects SysV or Win64 from
-the target ABI, ARM/PPC use their SysV ABI class, and mainframe uses MVS.
+the target ABI, ARM/PPC use their SysV ABI class, and the mainframes use MVS
+(z/Architecture under `ANVIL_ABI_SYSV`: SysV, the s390x ELF ABI).
 
 ### anvil_syntax_t
 
@@ -2459,8 +2474,10 @@ typedef enum {
 } anvil_syntax_t;
 ```
 
-Set with `anvil_ctx_set_syntax`. HLASM is accepted only for mainframe targets;
-GAS is accepted only for x86, ARM64 and PowerPC targets. Unsupported
+Set with `anvil_ctx_set_syntax`. HLASM is accepted only for mainframe targets
+under their MVS linkage; GAS is accepted only for x86, ARM64, PowerPC and
+z/Architecture under `ANVIL_ABI_SYSV` (the backend's `abi_syntax` hook names
+the syntax an ABI prints). Unsupported
 target/syntax pairs are rejected without mutating the context or backend.
 
 ### anvil_type_kind_t
@@ -3076,6 +3093,13 @@ typedef struct {
     // ... address and loop forms, syntax, data layout and convention rules (doc/BACKENDS.md, "Architecture Information")
 } anvil_arch_info_t;
 ```
+
+`stack_dir`, `fp_format`, `abi` and `syntax` describe the architecture under
+its default ABI; another ABI may differ (z/Architecture under
+`ANVIL_ABI_SYSV`, the Linux s390x form, grows its stack down, uses IEEE 754 and
+prints for the GNU assembler). The context's own format is
+`anvil_ctx_get_fp_format`, its ABI `anvil_ctx_get_abi`; no getter gives the
+stack direction or the syntax under the context's ABI (doc/REVIEW.md R110).
 
 `num_gpr` and `num_fpr` are the architecture's; passes weigh register pressure
 against the CPU's counts, the backend's `register_count` hook where it has one.

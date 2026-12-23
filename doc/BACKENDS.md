@@ -89,13 +89,14 @@ order), the CPU model what the *implementation* adds.  Examples:
 | SystemZ IEEE (BFP) arithmetic and constants | `ANVIL_FEATURE_ZARCH_BFP` (S/390 G5+, every z) | HFP only; IEEE formats are rejected |
 | SystemZ HFP <-> fixed conversions (`CDFR`, `CFDR`...) | `ANVIL_FEATURE_ZARCH_HFP_EXT` (G5+) | classic unnormalized-add sequence (S/370, G1-G4) |
 | SystemZ `LGFI` / `MSGFI` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) / `ANVIL_FEATURE_ZARCH_GIE` (z10) | `LGF` / `MSG` from a literal |
+| SystemZ z/Architecture's own instructions (`LARL`, `BRCL`, `RLL`/`RLLG`, `MLR`/`MLGR`) on a 64-bit target | `ANVIL_FEATURE_ZARCH_64BIT` (z/Architecture mode, every z; a z/Architecture target refuses a feature set without it) | S/390 forms on a 31-bit target, whatever the CPU: `L` of an address constant, branches through R15, `MR` corrected |
 | SystemZ `AHI`/`CHI`/`MHI` immediates | `ANVIL_FEATURE_ZARCH_IMMREL` (S/390 G1+, every z) | register forms or `C`/`CL` from a literal (S/370) |
 | SystemZ `NILF`/`OILF`/`XILF` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `N`/`O`/`X` from a literal |
 | SystemZ `AFI`/`AGFI` (adds and subtracts of a 32-bit constant; `systemz_add_immediate_form`), `ALFI`/`ALGFI` and `SLFI`/`SLGFI` for a carry chain's add or subtract of a constant (`systemz_carry_immediate`) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `AHI` within 16 bits, else the constant in a register |
 | SystemZ `LLGCR`/`LLGHR`/`LGBR`/`LGHR` (a byte or halfword extended into 64 bits by one instruction, which keeps the condition code; `systemz_extend_mnemonic`, every extension and normalization) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `N` or `SLL`/`SRA`, then `LLGFR`/`LGFR` |
 | SystemZ `CFI`/`CLFI`, `CGFI`/`CLGFI` (compares with a 32-bit immediate) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `C`/`CL` from a literal (32-bit), a register (64-bit) |
 | SystemZ compares of storage with a halfword immediate (`CHHSI`/`CHSI`/`CGHSI`, `CLHHSI`/`CLFHSI`/`CLGHSI`) | `ANVIL_FEATURE_ZARCH_GIE` (z10); `CLI` (a byte) on every model, `CLIY` with `ANVIL_FEATURE_ZARCH_LONGDISP` | the load, then a register compare with the immediate |
-| Scalar operations priced by table (`ANVIL_MIR_OP_SCALAR`: FMA, FSQRT, UMULH/SMULH, ROTL, ABS) | the same tables, `ANVIL_VECTOR_SHAPE_SCALAR` rows: x86-64 and i386 FMA3 (`ANVIL_FEATURE_X86_FMA`, VEX: `vfmadd213sd` when the result's register holds a multiplicand, else `vfmadd231sd` with the addend copied into it; on x86-64, and on i386 with the SSE2 unit (`fp_memory_operands`; the x87 one folds none), a load read only by it is its memory operand where the result's register holds another operand: the addend of `vfmadd213sd`, a multiplicand of `vfmadd231sd`, or of `vfmadd132sd` when the result's register holds the other one; vector FMA3 alike, on x86-64 and i386), `rol`; x86-64 `sqrtsd`, `mul`/`imul` into RDX:RAX, `mov`+`neg`+`cmovs` for ABS (an operand reloaded into the result's register with no scratch free: `test`+`jns`+`neg`, a 32-bit result then moved onto itself, as its zero extension prints nothing); i386 `sqrtsd` with `ANVIL_FEATURE_X86_SSE2`, else x87 `fsqrt`, `mull`/`imull` (32-bit only: a 64-bit high half or rotate would be a register pair), ABS `cmovs` with `ANVIL_FEATURE_X86_CMOV`, else `sar`+`xor`+`sub`; ARM64 `fmadd`, `fsqrt`, `ror`, `umulh`/`smulh` (`umull`/`smull` + `lsr #32` for words), ABS `cmp`+`cneg`; PowerPC `fmadd`, `fsqrt` with `ANVIL_FEATURE_PPC_FSQRT` (970, POWER), `rotlw`, `mulhwu`/`mulhw`, `mulhdu`/`mulhd`, `rotld` and the `sradi` ABS with `ANVIL_FEATURE_PPC_64BIT_MODE` (64-bit modes only, as the GPR splats and reductions), ABS `srawi`+`xor`+`subf`; SystemZ (`systemz_scalar.c`, one table and cost hook for every variant) ABS `LPR` and `MR` (signed words) everywhere, and `LPGR`, `RLL`/`RLLG`, `MLR`/`MLGR` into the R0:R1 pair with `ANVIL_FEATURE_ZARCH_64BIT` (z/Architecture code on every z CPU, never S/390 code), `MGRK` (`ANVIL_FEATURE_ZARCH_MISCEXT2`, z14) for a signed 64-bit high half. A row's `form` (`anvil_vector_isa_t.form`, `ANVIL_VECTOR_FORM_PLAIN` or a backend's own values) tells the printer how to write a row whose sequence its mnemonic does not spell: x86 `X86_FORM_FMA3` and the accumulate forms (`X86_FORM_SUM_HALVES`, `X86_FORM_SUM_ABSOLUTE_DIFFERENCES`, `X86_FORM_MULTIPLY_ADD_WORDS`/`BYTES`, `X86_FORM_EXTEND_DWORDS`, `X86_FORM_INTERLEAVE_DWORDS`), ARM64 `ARM64_FORM_ACROSS` (an across-lane reduction) and `ARM64_FORM_HALVES` (halves folded with `ext`), PowerPC `PPC_FORM_VSX` (a VSX instruction, its operands named as VSX registers; a plain row is AltiVec), `PPC_FORM_FMA_VSX`, `PPC_FORM_SUM_GROUPS`/`PRODUCTS`, `PPC_FORM_WORDS`, SystemZ `SYSTEMZ_FORM_HIGH_PAIR`/`SYSTEMZ_FORM_HIGH_DISTINCT`. No printer reads a row's mnemonic text to choose what it prints: a sequence's other instructions come from the form and the lanes (the x86 FMA operand order, the PowerPC odd products) | priced 0: front ends keep their library call (FMA/FSQRT on G3/G4 and SystemZ); division by constants stays a division (a signed 64-bit one before z14; on S/390 and S/370 every one: no logical multiply, and `DR` costs less than the signed reciprocal, see the division cost row); an absolute value the target does not price (a narrow value, a register pair, lanes without a form) is `(x ^ s) - s`, s its sign mask (`anvil_ir_legalize_operations`) |
+| Scalar operations priced by table (`ANVIL_MIR_OP_SCALAR`: FMA, FSQRT, UMULH/SMULH, ROTL, ABS) | the same tables, `ANVIL_VECTOR_SHAPE_SCALAR` rows: x86-64 and i386 FMA3 (`ANVIL_FEATURE_X86_FMA`, VEX: `vfmadd213sd` when the result's register holds a multiplicand, else `vfmadd231sd` with the addend copied into it; on x86-64, and on i386 with the SSE2 unit (`fp_memory_operands`; the x87 one folds none), a load read only by it is its memory operand where the result's register holds another operand: the addend of `vfmadd213sd`, a multiplicand of `vfmadd231sd`, or of `vfmadd132sd` when the result's register holds the other one; vector FMA3 alike, on x86-64 and i386), `rol`; x86-64 `sqrtsd`, `mul`/`imul` into RDX:RAX, `mov`+`neg`+`cmovs` for ABS (an operand reloaded into the result's register with no scratch free: `test`+`jns`+`neg`, a 32-bit result then moved onto itself, as its zero extension prints nothing); i386 `sqrtsd` with `ANVIL_FEATURE_X86_SSE2`, else x87 `fsqrt`, `mull`/`imull` (32-bit only: a 64-bit high half or rotate would be a register pair), ABS `cmovs` with `ANVIL_FEATURE_X86_CMOV`, else `sar`+`xor`+`sub`; ARM64 `fmadd`, `fsqrt`, `ror`, `umulh`/`smulh` (`umull`/`smull` + `lsr #32` for words), ABS `cmp`+`cneg`; PowerPC `fmadd`, `fsqrt` with `ANVIL_FEATURE_PPC_FSQRT` (970, POWER), `rotlw`, `mulhwu`/`mulhw`, `mulhdu`/`mulhd`, `rotld` and the `sradi` ABS with `ANVIL_FEATURE_PPC_64BIT_MODE` (64-bit modes only, as the GPR splats and reductions), ABS `srawi`+`xor`+`subf`; SystemZ (`systemz_scalar.c`, one table and cost hook for every variant) ABS `LPR` everywhere, `MAEBR`/`MADBR` and `SQEBR`/`SQDBR` for IEEE values with `ANVIL_FEATURE_ZARCH_BFP`, high halves in the R0:R1 pair: `MR` on every model (a signed word; corrected for an unsigned one without z/Architecture), and `LPGR`, `RLL`/`RLLG`, `MLR`/`MLGR` with `ANVIL_FEATURE_ZARCH_64BIT` (z/Architecture code on every z CPU, never S/390 code), a signed doubleword's `MGRK` (`ANVIL_FEATURE_ZARCH_MISCEXT2`, z14), `MLGR` corrected by the signs before it. A row's `form` (`anvil_vector_isa_t.form`, `ANVIL_VECTOR_FORM_PLAIN` or a backend's own values) tells the printer how to write a row whose sequence its mnemonic does not spell: x86 `X86_FORM_FMA3` and the accumulate forms (`X86_FORM_SUM_HALVES`, `X86_FORM_SUM_ABSOLUTE_DIFFERENCES`, `X86_FORM_MULTIPLY_ADD_WORDS`/`BYTES`, `X86_FORM_EXTEND_DWORDS`, `X86_FORM_INTERLEAVE_DWORDS`), ARM64 `ARM64_FORM_ACROSS` (an across-lane reduction) and `ARM64_FORM_HALVES` (halves folded with `ext`), PowerPC `PPC_FORM_VSX` (a VSX instruction, its operands named as VSX registers; a plain row is AltiVec), `PPC_FORM_FMA_VSX`, `PPC_FORM_SUM_GROUPS`/`PRODUCTS`, `PPC_FORM_WORDS`, SystemZ `SYSTEMZ_FORM_HIGH_PAIR`/`SYSTEMZ_FORM_HIGH_PAIR_CORRECTED`/`SYSTEMZ_FORM_HIGH_DISTINCT`. No printer reads a row's mnemonic text to choose what it prints: a sequence's other instructions come from the form and the lanes (the x86 FMA operand order, the PowerPC odd products) | priced 0: front ends keep their library call (FMA/FSQRT on G3/G4, and on SystemZ under HFP or without BFP); division by constants stays a division where the reciprocal costs more (the division cost row); an absolute value the target does not price (a narrow value, a register pair, lanes without a form) is `(x ^ s) - s`, s its sign mask (`anvil_ir_legalize_operations`) |
 | Bit counts and byte swaps (`CTPOP`, `CTLZ`, `CTTZ`, `BSWAP`; scalar rows of the same tables) | x86 `popcnt` (`ANVIL_FEATURE_X86_POPCNT`), `lzcnt` (`ANVIL_FEATURE_X86_LZCNT`: AMD K10+, Haswell+), `tzcnt` (`ANVIL_FEATURE_X86_BMI1`), `bswap` (`ANVIL_FEATURE_X86_I486`), 64-bit forms on x86-64 only; ARM64 `clz`, `rbit`+`clz`, `cnt`+`addv` (NEON), `rev`; PowerPC `cntlzw`/`cntlzd`, `popcntb` (`ANVIL_FEATURE_PPC_POPCNTB`, POWER5, with an add of its byte counts), `popcntw`/`popcntd` (`ANVIL_FEATURE_PPC_POPCNTD`), `cnttzw`/`cnttzd` (`ANVIL_FEATURE_PPC_ISA300`), `brw`/`brd` (`ANVIL_FEATURE_PPC_ISA310`, POWER10), `rotlwi`+`rlwimi` swap, the doubleword forms with `ANVIL_FEATURE_PPC_64BIT_MODE` (64-bit modes only); SystemZ `FLOGR` (`ANVIL_FEATURE_ZARCH_EIMM`, z9+), `POPCNT` byte counts (`ANVIL_FEATURE_ZARCH_POPCOUNT`, z196) or full (`ANVIL_FEATURE_ZARCH_MISCEXT3`, z15), `LRVR`/`LRVGR` (every z), all with `ANVIL_FEATURE_ZARCH_64BIT` (z/Architecture code) | x86 `bsr`/`bsf` with a zero fix-up (a `cmov` from R11 on x86-64 and from ECX on i386 with `ANVIL_FEATURE_X86_CMOV`, a branch before the P6), none for a count marked `no_zero_case`; otherwise, or where another route costs less by the target's prices (`anvil_bit_route`: every route of the four operations priced by the cost hook plus the instructions around its counts, the instruction first on a tie; the loop vectorizer prices a scalar count by the same route, `anvil_bit_operation_cost`), `ir_lower_bits.c`: the SWAR count and a multiply, `CTLZ` as the count of the complement of the value smeared right (or a 32-bit count as the 64-bit count of its zero extension less 32 and the zeros a narrower type adds, one subtraction), `CTTZ` by the cheapest of three forms by the target's prices of the counts (`anvil_bit_route`, the instructions around each count included): the population count of the zeros below the lowest one bit (`~x & (x - 1)`), the width less their leading count (for an operand never zero, `bits - 1` less the leading zeros of `x & -x`, one instruction fewer), or a de Bruijn lookup (`x & -x` times a de Bruijn sequence, whose top log2(w) bits index a string literal of the counts plus one (one per function and width), so no count byte ends it; less one, plus `((x & -x) - 1) >>s (w - 1) & w` where the operand may be zero, which indexes the count of 1, 0), first on a tie: POWER5 and POWER6 and SystemZ z196 to z14 take the leading count (their population counts sum byte counts), S/370, S/370-XA, S/390 and z/Architecture before the z9 the table, `BSWAP` by exchanging halves then bytes; values narrower than 32 bits zero-extended (a narrow `CTTZ` with a one above the value, so never of zero), a 64-bit value on a 32-bit target word by word (a leading or trailing count of a value never zero selects between the first word's count and 32 plus the other's, neither with a zero case, where the target selects registers); S/390 and S/370 generic but for `CTTZ`.  A count's zero case goes (MIR `no_zero_case`) where codegen preparation marked its operand nonzero (`operand_nonzero`, doc/OPTIMIZATION.md); only x86 prints one. Lane forms: ARM64 `cnt` (summed with `uaddlp` above 8 bits), `clz` (8 to 32-bit lanes), `rev16`/`rev32`/`rev64`; POWER8 `vpopcnt*`/`vclz*`; POWER9 `vctz*`/`xxbr*`. Without them, and so scalar (open in doc/REVIEW.md V12): x86 (no lane instruction for any of the four; SSSE3 `pshufb` byte swaps and nibble-table counts are not priced yet), ARM64 `CTTZ` lanes and 64-bit `CTLZ` lanes (no instruction; `rbit` and `clz` per byte, then widened, are not priced yet), PowerPC `BSWAP` lanes before POWER9 (`vperm` not priced yet), SystemZ (its tables have scalar rows only: the z vector unit is not modelled, V5) |
 | Byte-reversed loads and stores (a load read only by `BSWAP`, a store of one; MIR `byte_reversed`) | `ANVIL_VECTOR_SHAPE_LOAD`/`STORE` rows: x86 `movbe` (`ANVIL_FEATURE_X86_MOVBE`), PowerPC `lwbrx`/`stwbrx` (every model), `ldbrx`/`stdbrx` (`ANVIL_FEATURE_PPC_LDBRX`, POWER7+), SystemZ `LRV`/`LRVG`/`STRV`/`STRVG` (z/Architecture code); PowerPC's doubleword forms in 64-bit mode; 32 and 64 bits (a 16-bit swap stays in a register: `movbew`, `lhbrx`/`sthbrx` and `LRVH`/`STRVH` are not priced); not volatile accesses | the access and a register swap (ARM64 `rev`) |
 | Integer division cost (`anvil_backend_ops_t.division_cost`), which division by a constant weighs the reciprocal against | x86 `div`/`idiv` 20 (word) and 40 (quadword); ARM64 `sdiv`/`udiv` 12 and 20, a remainder `ANVIL_MULTIPLY_BACK_COST` (3) more (`msub`); PowerPC `divw` 20 and `divd` 36, a remainder `ANVIL_MULTIPLY_BACK_COST` more (both through `anvil_division_cost_multiplying_back`); z/Architecture `DR`/`DLR` 30 and `DSGR`/`DLGR` 60; the 31-bit SystemZ variants a signed `DR` 5 (instructions, as their `MR` row), an unsigned one `ANVIL_RUNTIME_DIVISION_COST` (a 32-step shift-and-subtract loop); a division wider than the registers (`anvil_arch_info_t.word_size`) `ANVIL_RUNTIME_DIVISION_COST` on every target (a run-time routine; `anvil_ctx_division_cost` applies it, the hooks price register-wide divisions only). x86 and SystemZ price a remainder as its quotient (one instruction yields both). The prices are per target, not per CPU model | not priced (0): the reciprocal is taken wherever the multiply-high is priced |
@@ -385,9 +386,11 @@ instruction per line, alignment padding at its largest; a printer's
 instruction counts 12 bytes, its 8 and the nop the assembler inserts so
 that it does not cross a 64-byte boundary), and spell a
 branch whose target lies farther as the opposite branch over an
-unconditional one, repeating until no distance grows past its reach.  x86
-assemblers choose the branch width themselves, and a SystemZ function is
-as long as its relative branches reach (64 KB, MAINFRAME.md).
+unconditional one, repeating until no distance grows past its reach.  The
+SystemZ printer, whose instructions take 2, 4 or 6 bytes, counts the bytes
+before each label and branch itself and records each relative branch to a
+block (64 KB) with its far form (`BRCL`, or through R15 on S/390,
+MAINFRAME.md).  x86 assemblers choose the branch width themselves.
 
 Conditions are one shared description (`src/backend/common/mir_cond.h`): a
 condition is the set of outcomes a compare may have (less, greater, equal,
@@ -745,10 +748,14 @@ frame layout reads too: a larger one is an error, never a misaligned slot
 (`anvil_ctx_max_stack_alignment` lets the front end diagnose it first;
 Win32 states 16 though its callers keep only 4, REVIEW R80); a
 counted ALLOCA allocates count elements dynamically, the count at the
-address width.  Globals take their alignment (`anvil_global_alignment`:
+address width, and `anvil_ir_lower_stack_extent` turns STACK_SAVE and
+STACK_RESTORE into their MIR operations (each printer copies the stack
+pointer to or from the register; doc/IR.md, "stack_save / stack_restore").  Globals take their alignment (`anvil_global_alignment`:
 the type's or a stricter one) on every target (`anvil_gnu_emit_globals`),
-at most the object format's (`anvil_obj_format_t.max_alignment`), and
-HLASM at most a doubleword (`SYSTEMZ_HLASM_MAX_DATA_ALIGN`: `DS 0D`).  The IR-to-MIR operation tables
+at most the object format's (`anvil_obj_format_t.max_alignment`), at least
+the printer's (`anvil_gnu_globals_config_t.min_alignment`: 2 on s390x,
+whose `LARL` addresses halfwords), and HLASM at most a doubleword
+(`SYSTEMZ_HLASM_MAX_DATA_ALIGN`: `DS 0D`).  The IR-to-MIR operation tables
 (`anvil_ir_binary_op`, `anvil_ir_unary_op`, `anvil_ir_cast_op`) and a
 call's direct target (`anvil_ir_call_symbol`,
 `anvil_sem_callee_func_type`, from the core) are shared too; so are the
@@ -813,12 +820,10 @@ calling convention, and its ABI's helper names (`anvil_runtime_helpers_t`,
 `anvil_libgcc_helpers`); x86-32, PPC32 and the 31-bit SystemZ targets use it.
 A multiplication needs no helper where the target prices the high word of a
 word product as a scalar operation (`ANVIL_OP_UMULH`/`SMULH`: i386 `mull`/
-`imull`, PPC32 `mulhwu`/`mulhw`): `anvil_wide_multiply` computes the low
+`imull`, PPC32 `mulhwu`/`mulhw`, S/370 and S/390 `MR`): `anvil_wide_multiply` computes the low
 word's product, its high word and the two cross products (dropped over a
 high half known zero), and the product of two extensions of one kind is one
-multiply and its high word; the 31-bit SystemZ targets price only the
-signed high word (`MR`), not the unsigned one the general product needs, and keep
-`__MULDI3`.  A compare of pairs is the high words' relation, or where they
+multiply and its high word.  A compare of pairs is the high words' relation, or where they
 are equal the low words' (always unsigned); `anvil_wide_compare_tests`
 states it once as tests.  A compare only the conditional branch right after
 it reads is not materialized: the shared lowering
@@ -872,7 +877,8 @@ each argument rounded up to whole slots of the ABI's width; a sibling call's
 arguments go to the incoming area instead). String literals
 a function uses go out through `anvil_gnu_emit_mir_strings` (`gnu_data.c`) in
 the object format's string section, escaped so the assembler reads back the
-same bytes.
+same bytes; SystemZ prints them as constants after the function in both
+forms (REVIEW R110).
 
 **PowerPC and SystemZ domain organization**
 
@@ -890,8 +896,8 @@ src/backend/systemz/
     systemz_lower.c, systemz_legal.c, systemz_codegen.c
     systemz_target.c, systemz_internal.h
     targets/s370.c, targets/s370_xa.c, targets/s390.c, targets/zarch.c
-    abi/mvs_arena_31.c, abi/mvs_arena_64.c
-    asm/hlasm.c, asm/hlasm_data.c, asm/hlasm_names.c, asm/hlasm_dispatch.c, asm/hlasm_decimal.c
+    abi/mvs_arena_31.c, abi/mvs_arena_64.c, abi/elf64.c
+    asm/hlasm.c, asm/statement.c, asm/hlasm_data.c, asm/hlasm_names.c, asm/hlasm_dispatch.c, asm/hlasm_decimal.c, asm/gas.c
 ```
 
 PPC ABI vtables select ELF32, ELFv1 descriptor entries/calls, or ELFv2 global and
@@ -1094,7 +1100,7 @@ ARM64 builds the values `fmov` encodes (±n/16 × 2^e, n in 16..31, e in
 -3..4) with `fmov d0, #imm`, and bits one integer instruction builds (100.0,
 -0.0, denormals with one 16-bit chunk set) with `mov x16, #bits; fmov d0, x16`
 (as many instructions as the pool's `adrp` and `ldr`, no load). SystemZ
-keeps its HLASM literals (`LD F2,=XL8'...'`) in the function's `LTORG`.
+keeps its HLASM literals (`LD F2,=X'...'`) in the function's `LTORG`.
 
 Integer constants take no memory on ARM64 and PowerPC. ARM64
 (`arm64_imm_steps`) picks the shortest of `movz` or `movn` (whichever starts
@@ -1176,10 +1182,12 @@ should follow ARM64's MachineIR structure.
 | S/370-XA | `ANVIL_ARCH_S370_XA` | MachineIR | ANVIL MVS-oriented arena | HLASM | Lowering/text regressions; native linkage incomplete |
 | S/390 | `ANVIL_ARCH_S390` | MachineIR | ANVIL MVS-oriented arena | HLASM | Lowering/text regressions; native linkage incomplete |
 | z/Architecture | `ANVIL_ARCH_ZARCH` | MachineIR | ANVIL MVS-oriented arena | HLASM | Lowering/text regressions; native linkage incomplete |
+| z/Architecture (`ANVIL_ABI_SYSV`) | `ANVIL_ARCH_ZARCH` | MachineIR | Linux s390x ELF | GAS | Executed under qemu against clang (aggregates and variadic calls without over-aligned members, kernels, MCC corpus) |
 
 > **Output syntax:** All non-mainframe backends currently emit **GAS / AT&T
 > syntax only**. Intel/NASM/MASM output is not exposed until an emitter
-> implements it completely. Mainframe backends emit IBM HLASM.
+> implements it completely. Mainframe backends emit IBM HLASM, and
+> z/Architecture under the Linux s390x ABI the GNU assembler's syntax.
 
 All five MachineIR emitter families implement `i1` as a normalized 0/1 value
 with one-byte memory storage. Loads and stores mask the low bit, casts (including
@@ -1579,7 +1587,9 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   whatever addresses the incoming area: on SystemZ R1, the parameter list's
   address, which holds it on entry only and which the HLASM printer then
   takes as a temporary), returns, branches, VA_START, atomics, dynamic
-  allocation, KEEPALIVE, decimal sequences, spill code, copies (where a
+  allocation and the stack pointer's save and restore (STACK_SAVE,
+  STACK_RESTORE: an access to a block the restore releases must stay
+  before it, as no ABI here has a red zone), KEEPALIVE, decimal sequences, spill code, copies (where a
   copy stands decides which values the allocator joins), anything with
   clobbers or scratch registers (lowering's; the printers' are annotated
   after scheduling), anything reading or writing a fixed register or with
@@ -2119,6 +2129,9 @@ typedef struct {
     // "Block Memory Operations"): the shared expansion, the module's
     // routine, or natively by the backend (NULL: anvil_mem_default_lowering).
     anvil_mem_lowering_t (*mem_lowering)(anvil_backend_t *be, const anvil_mem_request_t *request);
+    // Optional: the assembly syntax the target prints under `abi` (NULL:
+    // the architecture's, anvil_arch_info_t.syntax, under every ABI).
+    anvil_syntax_t (*abi_syntax)(anvil_backend_t *be, anvil_abi_t abi);
 } anvil_backend_ops_t;
 ```
 
@@ -2247,8 +2260,8 @@ selector's, which the known-bits pass reads when it picks a constant),
 assumes: ARM64 Darwin `apple-m1`; no other backend implements it),
 `mem_lowering` (whether a block memory operation is expanded, called or kept
 for the backend's own instructions, a volatile one excepted: it never reaches
-the hook and is always expanded; the SystemZ family always expands, so
-HLASM code calls no routine; the other targets take
+the hook and is always expanded; the SystemZ HLASM forms always expand, so
+HLASM code calls no routine; the other targets, Linux s390x included, take
 `anvil_mem_default_lowering`, straight code up to 8 accesses, otherwise the
 routine when the module registers one, else a loop; no target performs one
 natively yet, doc/REVIEW.md R213 to R216) and `division_cost` (an integer
@@ -2311,9 +2324,10 @@ files compiles to the same text as before they existed.
   `.file N "directory" "name"`), 4 for Mach-O and COFF (files from 1, each
   `.file N "path"` with the directory joined: the MinGW GNU assembler takes
   no directory string before DWARF 5), 0 for none. The ELF form needs a
-  DWARF 5 assembler: GNU as 2.35 or later, or clang. A new GNU-syntax target
-  (Linux s390x, m68k) takes its format's descriptor and calls the same
-  hooks from its printer.
+  DWARF 5 assembler: GNU as 2.35 or later, or clang. A GNU-syntax target
+  takes its format's descriptor and calls the same hooks from its printer
+  (Linux s390x does, through `systemz_asm_ops_t.format`; its HLASM forms,
+  whose descriptor is NULL, print no rows).
 
 The debug information entries go out as directives too, from the same
 hooks and the debug types and variables of doc/API.md ("Debug types and
@@ -2374,7 +2388,11 @@ variables"):
   function (one whose frameless prefix runs before the frame exists), whose
   variables are then shown without a value. The frame register is the
   printer's: rbp (6) on x86-64, ebp (5) or esp (4) on i386, x29 (29) on ARM64,
-  and the register `ppc_frame_offset_base` names on PowerPC.
+  the register `ppc_frame_offset_base` names on PowerPC, and on Linux s390x
+  the frame base (`systemz_emit_t.frame_reg`: r15, or r11 under dynamic
+  allocation). The SystemZ printer prints a function again until its
+  layout settles; `anvil_dwarf_mark` and `anvil_dwarf_rewind` take the unit
+  back before each printing, so the entry is the kept printing's.
 - The unit's offsets into `.debug_abbrev` and `.debug_line` are the
   descriptor's `debug_offset` directive (`.long` on ELF, `.secrel32` on COFF;
   NULL on Mach-O, where the offset of a section's start is 0), and its
@@ -2384,7 +2402,7 @@ variables"):
 checks the result in gdb on each Linux target: a program
 built with MCC `-g -O0` (`tests/debug/gdb_program.c`), linked for the host
 (x86-64, i386) or with a target's C library and run under `qemu-user -g`
-(ARM64, PowerPC 32, 64 and 64 LE, with the gdb that reads every
+(ARM64, PowerPC 32, 64 and 64 LE, Linux s390x, with the gdb that reads every
 architecture, `gdb-multiarch` or a `gdb` built for all of them), breaks at a
 source line, prints a parameter, a structure through a pointer and a global,
 the backtrace with the caller's line and local, and steps a line; a second
@@ -2404,6 +2422,7 @@ in memory (its address escapes) and the globals.
 | PowerPC 32 (SysV) | ELF | 5 | yes | yes | clang, llvm-dwarfdump --verify, GNU as, gdb under qemu |
 | PowerPC 64 (ELFv1) | ELF | 5 | yes | yes | clang, llvm-dwarfdump --verify, GNU as, gdb under qemu |
 | PowerPC 64 LE (ELFv2) | ELF | 5 | yes | yes | clang, llvm-dwarfdump --verify, GNU as, gdb under qemu |
+| z/Architecture Linux (s390x) | ELF | 5 | yes | yes | clang, llvm-dwarfdump --verify, GNU as, gdb under qemu |
 | S/370, S/370-XA, S/390, z/Architecture (HLASM) | HLASM | none | no: deferred (doc/REVIEW.md, R142) | no | |
 
 `debug_loc_regression` checks every row of this table through the API: the
@@ -2427,9 +2446,11 @@ text is deterministic and that it is unchanged without its debug
 information. `make tests` then writes its module (several functions, one
 without a line or variables, every kind of type) for each GNU target and
 format, unoptimized and optimized (`debug_info_regression --emit DIR`), and
-`tests/run_dwarf_verify.sh` assembles each with clang and requires
-`llvm-dwarfdump --verify` to report no error and no warning (skipped
-without the two tools, and for a triple the clang does not assemble); MCC's `run_debug_info_tests.sh` does the same for
+`tests/run_dwarf_verify.sh` assembles each with clang, removes the unwind
+table (`llvm-objcopy`: llvm-dwarfdump resolves no s390x `R_390_PC32` in
+`.eh_frame`, clang's objects alike) and requires `llvm-dwarfdump --verify`
+to report no error and no warning (skipped without the three tools, and for
+a triple the clang does not assemble); MCC's `run_debug_info_tests.sh` does the same for
 `tests/debug/gdb_program.c` on its targets.
 
 ## Implementing a New Backend
@@ -2942,7 +2963,9 @@ The ARM64 backend includes several important features for robust code generation
 
 **SystemZ family linkage:**
 
-The existing HLASM implementation uses R1 address lists and a caller-owned
+z/Architecture under `ANVIL_ABI_SYSV` follows the Linux s390x ELF ABI
+(`abi/elf64.c`, see [MAINFRAME.md](MAINFRAME.md)). The MVS linkage of the
+HLASM implementation uses R1 address lists and a caller-owned
 arena with chained save areas. It sets and clears the terminal parameter bit;
 AMODE and RMODE come from the selected target descriptor. R11 is the stable
 frame base, while R13 points to the outgoing save area.
@@ -2991,7 +3014,8 @@ not at its register's low-order end):
 | PowerPC ELFv2 (ppc64le) | a homogeneous floating aggregate of up to 8 members in FPRs; else its parameter image of up to 8 doublewords in GPRs | up to 16 bytes in r3/r4, a homogeneous floating one in FPRs |
 | PowerPC ELFv1 (ppc64) | the parameter image of up to 8 doublewords in GPRs, whole doublewords or an aggregate of 1, 2 or 4 bytes (right-justified) | none (hidden pointer) |
 | PowerPC ELF32 (ppc32) | none (a reference to a copy) | none (hidden pointer) |
-| SystemZ arena convention | none (the hook is not set: R1 address lists) | none |
+| SystemZ arena convention (MVS) | none (R1 address lists) | none |
+| s390x ELF (Linux) | 1, 2, 4 or 8 bytes in one GPR (right-justified), a struct of one float or double in an FPR (`anvil_systemz_aggregate_register_parts`) | none (hidden pointer) |
 
 Where the hook names parts, code generation preparation (doc/OPTIMIZATION.md)
 copies the aggregate part by part between the target's object and one of
@@ -3259,12 +3283,12 @@ BALR  R14,R15       ; Call
 
 From `ANVIL_OPT_BASIC`, in a function whose frame a call may reuse
 (`anvil_func_frame_reusable`: tail calls enabled with
-`anvil_func_set_tail_calls`, not variadic, no parameter attributes, no alloca
-or `va_start`), under an ABI whose descriptor says `sibling_calls` (the
-backend's `anvil_backend_ops_t.sibling_calls` reads it;
-`anvil_func_makes_sibling_calls`), a call whose result the function
-returns unchanged becomes a jump after the epilogue. The shared lowering
-decides the shape and each call lowering its convention:
+`anvil_func_set_tail_calls`, not variadic, no parameter attributes, no
+alloca, `va_start` or `stack_restore`), under an ABI whose descriptor says
+`sibling_calls` (the backend's `anvil_backend_ops_t.sibling_calls` reads it;
+`anvil_func_makes_sibling_calls`), a call whose result the function returns
+unchanged becomes a jump after the epilogue. The shared lowering decides the
+shape and each call lowering its convention:
 
 - `anvil_ir_sibling_exit` (`src/backend/common/ir_lower.c`): the call passes
   no by-value or result-pointer aggregate, and the next instruction returns
@@ -3297,16 +3321,21 @@ through its word (`arg_extend_bits`), a narrow stack parameter's word read
 (`anvil_ir_record_incoming_word`) serves an argument or result extension of
 the same width and signedness as it is (`anvil_ir_abi_extend`), so a narrow
 argument passed on in place is not extended again. A function whose only
-call is a sibling call needs no frame record of its own; stack arguments
-that remain still do. The x86, ARM64 and PowerPC printers add a stack
+call is a sibling call needs no frame record of its own
+(`anvil_mir_has_returning_call`, which also decides the outgoing area);
+stack arguments that remain still do. The x86, ARM64 and PowerPC printers add a stack
 argument's offset to its area's base through `anvil_mir_isel_stack_offset`,
 which refuses a sum past INT32_MAX (the function then fails to print,
 `sibling_call_regression` `check_offset_overflow`); i386 without a frame
 pointer and Win64 address the incoming area past their frame, whose bytes
 the sum includes (`check_biased_offset`). Those printers place a call's
 instruction with `anvil_mir_isel_place_call`: after the epilogue for a
-sibling call, in place otherwise. The SystemZ printers make no sibling
-calls and read a parameter through R1's parameter list.
+sibling call, in place otherwise. A function whose only call is a sibling
+call needs no frame record (`anvil_mir_has_returning_call`, which also
+decides the outgoing area). The SystemZ MVS printers make no sibling calls
+and read a parameter through R1's parameter list; the Linux s390x form
+stores a sibling call's stack arguments at the function's own incoming
+offsets past the frame (below).
 The printers restore the callee-saved registers and the frame, then jump:
 
 - x86-64 (SysV, Darwin, Win64): `jmp f` (`f@PLT` under PIC), indirect
@@ -3331,6 +3360,13 @@ The printers restore the callee-saved registers and the frame, then jump:
   own stack arguments show the caller provided that much (ANVIL's callers
   give ELFv1's parameter save area to variadic calls and calls with stack
   arguments only).
+- Linux s390x (ELF): `jg f` after the `LMG` that restores the registers and
+  the stack pointer; an indirect target waits in R1, neither an argument nor
+  restored (`br %r1`). A call passing an argument in R6 keeps its call, as in
+  GCC: R6 carries the fifth integer argument but is callee-saved, and the
+  epilogue reloads it. The return address is saved only for calls that
+  return to the function, and the epilogue bases an offset past a
+  displacement on R14, which its `LMG` reloads, never on R1.
 
 The policy follows the ABI, not the architecture. The SystemZ MVS linkage
 makes none (`sibling_calls` false in `mvs_arena_31` and `mvs_arena_64`): it
@@ -3338,8 +3374,8 @@ passes parameters through a list addressed by R1 in the caller's storage and
 chains save areas (R13), so a callee reusing the caller's save area would
 overwrite the one the caller's own caller left. The Linux s390x ELF ABI
 passes arguments in registers and a caller-provided area as the other ELF
-ABIs do and can make them (as GCC does); it is not implemented here yet.
-O0 and Og keep every call.
+ABIs do and makes them (`sibling_calls` in `elf64`). O0 and Og keep every
+call.
 
 ### Atomics
 
@@ -3576,9 +3612,13 @@ the same rule (`aggregate_align`), and a copy `va_arg` builds is aligned
 as the type; `va_arg` of an aggregate taken from registers leaves the
 overflow pointer as it was. An ELFv2 homogeneous aggregate split between
 the last FPRs and memory keeps, in its first memory doubleword, the bytes
-the FPRs delivered. `make test-aggregate-abi` checks these against the
-platform compiler in both call directions (on ppc32, past the GPRs, only
-Clang calling ANVIL: Clang's own va_arg fails there). Darwin ARM64, whose
+the FPRs delivered. A `va_list` that counts the registers each class has
+taken (PowerPC 32, s390x) is read by one expansion,
+`anvil_va_save_area_next` (`common/va_cursor`), from the ABI's rules.
+`make test-aggregate-abi` checks these, and records without over-alignment
+as unnamed arguments (`anvil_va_records`), against the platform compiler in
+both call directions (on ppc32, past the GPRs, only Clang calling ANVIL:
+Clang's own va_arg fails there). Darwin ARM64, whose
 `va_arg` takes an aggregate by value as its caller passes it (an HFA of any
 size, `darwin_aggregate_by_value`) and shares its caller's alignment, is not
 run here.
@@ -3749,7 +3789,7 @@ anvil_ctx_set_abi(ctx, ANVIL_ABI_DARWIN);  // Enable macOS mode
 **Linux ARM64:**
 ```asm
         .globl main
-        .type main, %function
+        .type main, @function
 main:
         adrp x0, .LC0
         add x0, x0, :lo12:.LC0
@@ -3784,7 +3824,7 @@ static void emit_function(my_backend_t *be, anvil_func_t *func)
     } else {
         // ELF directives
         emit(".globl %s\n", func->name);
-        emit(".type %s, %%function\n", func->name);
+        emit(".type %s, @function\n", func->name);
     }
     
     emit("%s%s:\n", prefix, func->name);

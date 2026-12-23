@@ -25,8 +25,8 @@ bool codegen_little_endian(mcc_codegen_t *cg)
     return anvil_ctx_get_arch_info(cg->anvil_ctx)->endian == ANVIL_ENDIAN_LITTLE;
 }
 
-static bool codegen_next_capacity(mcc_codegen_t *cg, size_t current,
-                                  size_t initial, size_t *next)
+bool codegen_next_capacity(mcc_codegen_t *cg, size_t current,
+                           size_t initial, size_t *next)
 {
     if (!cg || !next || initial == 0 || current > SIZE_MAX / 2) {
         if (cg) mcc_fatal(cg->mcc_ctx, "codegen table capacity overflow");
@@ -314,32 +314,39 @@ anvil_value_t *codegen_get_string_literal(mcc_codegen_t *cg, const char *str)
  * Label Management
  * ============================================================ */
 
-anvil_block_t *codegen_get_label_block(mcc_codegen_t *cg, const char *name)
+size_t codegen_label_index(mcc_codegen_t *cg, const char *name)
 {
     for (size_t i = 0; i < cg->num_labels; i++) {
         if (strcmp(cg->labels[i].name, name) == 0) {
-            return cg->labels[i].block;
+            return i;
         }
     }
-    
+
     /* Create new block */
     anvil_block_t *block = anvil_block_create(cg->current_func, name);
-    if (!block) return NULL;
-    
+    if (!block) return SIZE_MAX;
+
     if (cg->num_labels >= cg->cap_labels) {
         size_t new_cap;
-        if (!codegen_next_capacity(cg, cg->cap_labels, 8, &new_cap)) return NULL;
+        if (!codegen_next_capacity(cg, cg->cap_labels, 8, &new_cap)) return SIZE_MAX;
         void *grown = mcc_realloc_array(cg->mcc_ctx, cg->labels,
             cg->cap_labels, new_cap, sizeof(cg->labels[0]));
-        if (!grown) return NULL;
+        if (!grown) return SIZE_MAX;
         cg->labels = grown;
         cg->cap_labels = new_cap;
     }
     cg->labels[cg->num_labels].name = name;
     cg->labels[cg->num_labels].block = block;
-    cg->num_labels++;
-    
-    return block;
+    cg->labels[cg->num_labels].reached = false;
+    cg->labels[cg->num_labels].vla_decls = NULL;
+    cg->labels[cg->num_labels].num_vla_decls = 0;
+    return cg->num_labels++;
+}
+
+anvil_block_t *codegen_get_label_block(mcc_codegen_t *cg, const char *name)
+{
+    size_t index = codegen_label_index(cg, name);
+    return index == SIZE_MAX ? NULL : cg->labels[index].block;
 }
 
 /* ============================================================

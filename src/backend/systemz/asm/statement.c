@@ -1,0 +1,389 @@
+/* Statements in a function's syntax (systemz_syntax_t): instructions and
+ * their lengths, labels, branches and the literal pool both syntaxes lay
+ * out alike. */
+#include "../systemz_internal.h"
+#include "../../common/asm_addend.h"
+
+#include <ctype.h>
+#include <stdarg.h>
+
+/* The extended mnemonics' conditions (BE/JE, BNH/JNH, ...) by
+ * condition-code mask; another mask takes BC/BRC with the mask. */
+static const struct {
+    unsigned mask;
+    const char *suffix;
+} systemz_conditions[] = {
+    {SYSTEMZ_CC_ANY, ""},
+    {SYSTEMZ_CC_ZERO, "E"},
+    {SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_ZERO, "NE"},
+    {SYSTEMZ_CC_LOW, "L"},
+    {SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_LOW, "NL"},
+    {SYSTEMZ_CC_HIGH, "H"},
+    {SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_HIGH, "NH"},
+    {SYSTEMZ_CC_THREE, "O"},
+    {SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_THREE, "NO"},
+};
+
+const char *systemz_condition_suffix(unsigned mask)
+{
+    for (size_t i = 0; i < sizeof(systemz_conditions) / sizeof(systemz_conditions[0]); i++)
+        if (systemz_conditions[i].mask == mask)
+            return systemz_conditions[i].suffix;
+    return NULL;
+}
+
+const char *systemz_gpr(const systemz_emit_t *emit, int reg)
+{
+    return reg >= 0 && reg <= SYSTEMZ_LAST_REG ? emit->syntax->gpr_names[reg] : "?";
+}
+
+const char *systemz_fpr(const systemz_emit_t *emit, int reg)
+{
+    return reg >= 0 && reg <= SYSTEMZ_LAST_REG ? emit->syntax->fpr_names[reg] : "?";
+}
+
+const char *systemz_temp(systemz_emit_t *emit, int reg)
+{
+    if (reg >= 0 && reg <= SYSTEMZ_LAST_REG)
+        emit->clobbered_gprs |= UINT32_C(1) << reg;
+    return systemz_gpr(emit, reg);
+}
+
+const char *systemz_no_index(const systemz_emit_t *emit)
+{
+    return emit->syntax->no_index;
+}
+
+bool systemz_zarch_mode(const systemz_emit_t *emit)
+{
+    return emit->desc->has_64bit_gprs && (emit->features & ANVIL_FEATURE_ZARCH_64BIT);
+}
+
+bool systemz_far_branch_long(const systemz_emit_t *emit)
+{
+    return (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) && systemz_zarch_mode(emit);
+}
+
+/* Instruction lengths by format: RR (and the extended mnemonics of BCR) two
+ * bytes; RXY, RSY, RIL, RIE, RXE, SIL, SIY and SS six; the rest (RX, RS,
+ * RI, RRE, RRF, RRD, SI) four.  A compare and branch (RIE) is six whatever
+ * its condition suffix. */
+static const char *const systemz_two_byte[] = {
+    "LR",  "AR",  "SR",  "MR",  "DR",  "NR",  "OR",  "XR",  "CR",  "CLR", "LTR", "LCR", "LPR", "LNR", "BR",  "BCR",  "BALR", "BASR",
+    "ALR", "SLR", "LDR", "LER", "ADR", "AER", "SDR", "SER", "MDR", "MER", "DDR", "DER", "CDR", "CER", "LTDR", "LTER", "LCDR", "LCER",
+    "LPDR", "LPER", "LNDR", "LNER", "HDR", "HER", "LEDR", "LRER", "SPM", "BCTR",
+};
+static const char *const systemz_six_byte[] = {
+    "LG",    "STG",   "LY",    "STY",   "LGF",   "LLGF",  "LGB",   "LLGC",  "LGH",   "LLGH",  "ICY",   "LHY",   "STCY",  "STHY",
+    "LEY",   "LDY",   "STEY",  "STDY",  "LMG",   "STMG",  "SLLG",  "SRLG",  "SRAG",  "RLL",   "RLLG",  "SLLK",  "SRLK",  "SRAK",
+    "ALG",   "SLG",   "NG",    "OG",    "XG",    "CG",    "CLG",   "MSG",   "ALY",   "SLY",   "NY",    "OY",    "XY",    "CY",
+    "CLY",   "LT",    "LTG",   "LAY",   "BCTG",  "CVBG",  "CVDG",  "LARL",  "BRASL", "BRCL",  "LGFI",  "LLILF", "IILF",
+    "NILF",  "OILF",  "XILF",  "AFI",   "AGFI",  "ALFI",  "ALGFI", "SLFI",  "CFI",   "CGFI",  "CLFI",  "CLGFI", "MSFI",  "MSGFI",
+    "MVHHI", "MVHI",  "MVGHI", "MVIY",  "RISBG", "AHIK",  "AGHIK", "AEB",   "ADB",   "SEB",   "SDB",   "MEEB",  "MDB",   "DEB",
+    "DDB",   "CEB",   "CDB",   "MVC",   "CLC",   "NC",    "OC",    "XC",    "MVZ",   "MVN",   "MVO",   "PACK",  "UNPK",  "ZAP",
+    "AP",    "SP",    "MP",    "DP",    "CP",    "ED",    "EDMK",  "TR",    "TRT",   "SRP",   "LRV",   "LRVG",  "STRV",  "STRVG",
+    "LRL",   "LGRL",  "LGFRL", "LLGFRL", "LHRL", "LGHRL", "LLHRL", "LLGHRL", "STRL", "STGRL", "STHRL", "LLH",   "LOCHI", "LOCGHI",
+};
+/* Six bytes whatever the condition suffix: compare and branch (RIE).  The
+ * branches on condition (BRC, BRCL) are counted where they are printed. */
+static const char *const systemz_six_byte_prefixes[] = {"CRJ", "CGRJ", "CLRJ", "CLGRJ", "CIJ", "CGIJ", "CLIJ", "CLGIJ"};
+
+static bool systemz_in(const char *const *names, size_t count, const char *mnemonic)
+{
+    for (size_t i = 0; i < count; i++)
+        if (!strcmp(names[i], mnemonic))
+            return true;
+    return false;
+}
+
+size_t systemz_instruction_bytes(const char *mnemonic)
+{
+    if (systemz_in(systemz_two_byte, sizeof(systemz_two_byte) / sizeof(systemz_two_byte[0]), mnemonic))
+        return 2;
+    if (systemz_in(systemz_six_byte, sizeof(systemz_six_byte) / sizeof(systemz_six_byte[0]), mnemonic))
+        return 6;
+    for (size_t i = 0; i < sizeof(systemz_six_byte_prefixes) / sizeof(systemz_six_byte_prefixes[0]); i++) {
+        size_t length = strlen(systemz_six_byte_prefixes[i]);
+        if (!strncmp(mnemonic, systemz_six_byte_prefixes[i], length))
+            return 6;
+    }
+    return 4;
+}
+
+/* An instruction of `bytes` bytes, or of its mnemonic's length when 0. */
+static void systemz_instruction(systemz_emit_t *emit, const char *mnemonic, const char *operands, size_t bytes)
+{
+    char name[SYSTEMZ_MNEMONIC_CAP];
+    size_t length = strlen(mnemonic);
+    if (length == 0 || length >= sizeof(name)) {
+        emit->code.failed = true;
+        return;
+    }
+    memcpy(name, mnemonic, length + 1);
+    emit->code_bytes += bytes ? bytes : systemz_instruction_bytes(name);
+    for (size_t i = 0; emit->syntax->lowercase_mnemonics && i < length; i++)
+        name[i] = (char)tolower((unsigned char)name[i]);
+    emit->syntax->instruction(&emit->code, name, operands);
+}
+
+/* `format` with `args` into `operands`; false, the function failed, when they
+ * do not fit. */
+static bool systemz_format_operands(systemz_emit_t *emit, char *operands, size_t size, const char *format, va_list args)
+{
+    int written = vsnprintf(operands, size, format, args);
+    if (written >= 0 && (size_t)written < size)
+        return true;
+    emit->code.failed = true;
+    return false;
+}
+
+void systemz_vop(systemz_emit_t *emit, const char *mnemonic, const char *format, va_list args)
+{
+    char operands[SYSTEMZ_OPERAND_CAP] = "";
+    if (!format || systemz_format_operands(emit, operands, sizeof(operands), format, args))
+        systemz_instruction(emit, mnemonic, operands, 0);
+}
+
+void systemz_op(systemz_emit_t *emit, const char *mnemonic, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    systemz_vop(emit, mnemonic, format, args);
+    va_end(args);
+}
+
+void systemz_op_to_label(systemz_emit_t *emit, const char *mnemonic, const char *label, const char *format, ...)
+{
+    char operands[SYSTEMZ_OPERAND_CAP];
+    va_list args;
+    va_start(args, format);
+    bool formatted = systemz_format_operands(emit, operands, sizeof(operands), format, args);
+    va_end(args);
+    if (!formatted)
+        return;
+    size_t written = strlen(operands);
+    int total = snprintf(operands + written, sizeof(operands) - written, ",%s", label);
+    if (total < 0 || written + (size_t)total >= sizeof(operands)) {
+        emit->code.failed = true;
+        return;
+    }
+    systemz_instruction(emit, mnemonic, operands, 0);
+}
+
+void systemz_label(systemz_emit_t *emit, const char *label)
+{
+    emit->syntax->label(&emit->code, label);
+}
+
+void systemz_local_label(systemz_emit_t *emit, char *dest, size_t len, const char *format, ...)
+{
+    int prefix = snprintf(dest, len, "%s", emit->local_prefix);
+    va_list args;
+    va_start(args, format);
+    int suffix = prefix < 0 || (size_t)prefix >= len ? -1 : vsnprintf(dest + prefix, len - (size_t)prefix, format, args);
+    va_end(args);
+    if (suffix < 0 || (size_t)(prefix + suffix) >= len)
+        emit->code.failed = true;
+}
+
+/* BRC, BC or BRCL under `mask`, spelled by its extended mnemonic where one
+ * exists. */
+static void systemz_branch_on_condition(systemz_emit_t *emit, unsigned mask, const char *label, bool relative, bool long_relative)
+{
+    const char *suffix = systemz_condition_suffix(mask);
+    if (!suffix) {
+        systemz_op(emit, long_relative ? "BRCL" : relative ? "BRC" : "BC", "%u,%s", mask, label);
+        return;
+    }
+    char mnemonic[SYSTEMZ_MNEMONIC_CAP];
+    if (long_relative && !*suffix)
+        snprintf(mnemonic, sizeof(mnemonic), "%s", emit->syntax->long_branch);
+    else
+        snprintf(mnemonic, sizeof(mnemonic), "%s%s", long_relative ? emit->syntax->long_branch_prefix : relative ? "J" : "B", suffix);
+    systemz_instruction(emit, mnemonic, label, long_relative ? SYSTEMZ_LONG_BRANCH_BYTES : 0);
+}
+
+void systemz_branch(systemz_emit_t *emit, unsigned mask, const char *label)
+{
+    mask &= SYSTEMZ_CC_ANY;
+    if (mask == 0)
+        return;
+    if (emit->far_branches) {
+        systemz_far_branch(emit, mask, label);
+        return;
+    }
+    systemz_branch_on_condition(emit, mask, label, (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) != 0, false);
+}
+
+void systemz_far_branch(systemz_emit_t *emit, unsigned mask, const char *label)
+{
+    mask &= SYSTEMZ_CC_ANY;
+    if (mask == 0)
+        return;
+    /* Without BRCL, R15 holds the target: it holds nothing at a branch,
+     * and these models have no 64-bit address. */
+    if (systemz_far_branch_long(emit)) {
+        systemz_branch_on_condition(emit, mask, label, true, true);
+        return;
+    }
+    const char *target = systemz_temp(emit, SYSTEMZ_FAR_BRANCH_REG);
+    systemz_op(emit, "L", "%s,%s", target, systemz_literal(emit, SYSTEMZ_LITERAL_ADDRESS, (unsigned)emit->desc->ptr_size, 0, label));
+    systemz_op(emit, "BCR", "%u,%s", mask, target);
+}
+
+void systemz_site_begin(systemz_emit_t *emit, systemz_site_t *site)
+{
+    site->at = emit->code.len;
+    site->bytes = emit->code_bytes;
+}
+
+/* The far form prints into a text of its own; its address constant, if
+ * any, leaves the table at systemz_site_end, to join it again if the form
+ * replaces the near one (systemz_print_function).  Only a far branch
+ * through R15 holds one (systemz_far_branch_long), and only those rejoin
+ * the table, so systemz_site_end refuses a literal in a far form whose
+ * branch is BRCL. */
+void systemz_site_far(systemz_emit_t *emit, systemz_site_t *site)
+{
+    site->near_bytes = emit->code_bytes - site->bytes;
+    site->literals = emit->num_literals;
+    site->code = emit->code;
+    anvil_strbuf_init(&emit->code);
+}
+
+void systemz_site_end(systemz_emit_t *emit, systemz_site_t *site, anvil_mir_block_t target)
+{
+    anvil_strbuf_t far = emit->code;
+    size_t far_bytes = emit->code_bytes - site->bytes - site->near_bytes;
+    emit->code = site->code;
+    emit->code_bytes = site->bytes + site->near_bytes;
+    bool far_literals = emit->num_literals > site->literals;
+    for (size_t i = site->literals; i < emit->num_literals; i++)
+        free(emit->literals[i].symbol);
+    emit->num_literals = site->literals;
+    if (far.failed || far_bytes <= site->near_bytes || (far_literals && systemz_far_branch_long(emit)))
+        emit->code.failed = true;
+    else
+        anvil_branch_reach_add_counted_site(&emit->reach, &emit->code, site->at, site->bytes, target, SYSTEMZ_RELATIVE_BRANCH_REACH, far.data,
+                                            far_bytes - site->near_bytes);
+    anvil_strbuf_destroy(&far);
+}
+
+void systemz_address_word(systemz_emit_t *emit, const char *label)
+{
+    emit->code_bytes += emit->desc->ptr_size;
+    emit->syntax->address_constant(emit, label);
+}
+
+void systemz_cfi(systemz_emit_t *emit, const char *format, ...)
+{
+    const anvil_obj_format_t *object = emit->desc->asm_ops->format;
+    if (!object || !object->cfi)
+        return;
+    va_list args;
+    va_start(args, format);
+    anvil_strbuf_append(&emit->code, "\t.cfi_");
+    anvil_strbuf_vappendf(&emit->code, format, args);
+    anvil_strbuf_append(&emit->code, "\n");
+    va_end(args);
+}
+
+const char *systemz_literal(systemz_emit_t *emit, systemz_literal_kind_t kind, unsigned bytes, int64_t value, const char *symbol)
+{
+    /* The pools hold literals of 8, 4, 2 and 1 bytes (systemz_literal_order). */
+    if (bytes == 0 || bytes > sizeof(uint64_t) || (bytes & (bytes - 1))) {
+        emit->code.failed = true;
+        return "";
+    }
+    /* A bit image is its low `bytes`: -1 and 0xFFFFFFFF are one word. */
+    if (kind == SYSTEMZ_LITERAL_BITS)
+        value = (int64_t)((uint64_t)value & anvil_opt_width_mask(8 * bytes));
+    size_t index = 0;
+    while (index < emit->num_literals) {
+        const systemz_literal_t *literal = &emit->literals[index];
+        if (literal->kind == kind && literal->bytes == bytes && literal->value == value &&
+            (!symbol ? !literal->symbol : literal->symbol && !strcmp(literal->symbol, symbol)))
+            break;
+        index++;
+    }
+    if (index == emit->num_literals) {
+        char *copy = symbol ? anvil_ctx_strdup(emit->ctx, symbol) : NULL;
+        if (emit->num_literals == emit->literal_capacity && (!symbol || copy)) {
+            size_t capacity = emit->literal_capacity ? 2 * emit->literal_capacity : 16;
+            systemz_literal_t *grown = anvil_ctx_realloc(emit->ctx, emit->literals, capacity * sizeof(*grown));
+            if (grown) {
+                emit->literals = grown;
+                emit->literal_capacity = capacity;
+            }
+        }
+        if ((symbol && !copy) || emit->num_literals >= emit->literal_capacity) {
+            free(copy);
+            emit->code.failed = true;
+            return "";
+        }
+        emit->literals[emit->num_literals++] = (systemz_literal_t){kind, bytes, value, copy};
+    }
+    if (!emit->syntax->literal_operand(emit, index, emit->literal_text, sizeof(emit->literal_text))) {
+        emit->code.failed = true;
+        return "";
+    }
+    return emit->literal_text;
+}
+
+void systemz_literals_clear(systemz_emit_t *emit)
+{
+    for (size_t i = 0; i < emit->num_literals; i++)
+        free(emit->literals[i].symbol);
+    emit->num_literals = 0;
+}
+
+/* HLASM aligns a literal of 8, 4 or 2 bytes to its size, grouping the
+ * pool by size; the GNU pool keeps the same order. */
+static const unsigned systemz_literal_sizes[] = {8, 4, 2, 1};
+
+void systemz_literal_order(const systemz_emit_t *emit, size_t *order)
+{
+    size_t next = 0;
+    for (size_t size = 0; size < sizeof(systemz_literal_sizes) / sizeof(systemz_literal_sizes[0]); size++)
+        for (size_t i = 0; i < emit->num_literals; i++)
+            if (emit->literals[i].bytes == systemz_literal_sizes[size])
+                order[next++] = i;
+}
+
+size_t systemz_literal_pool_bytes(const systemz_emit_t *emit)
+{
+    size_t bytes = 0;
+    for (size_t i = 0; i < emit->num_literals; i++)
+        bytes += emit->literals[i].bytes;
+    return bytes;
+}
+
+bool systemz_hlasm_literal_text(const systemz_literal_t *literal, char *dest, size_t len)
+{
+    static const char *const integers[] = {[2] = "H", [4] = "F", [8] = "FD"};
+    static const char *const addresses[] = {[4] = "A", [8] = "AD"};
+    static const char *const externals[] = {[4] = "V", [8] = "VD"};
+    unsigned bytes = literal->bytes;
+    int written = -1;
+    if (bytes > 8 || (bytes & (bytes - 1)))
+        return false;
+    switch (literal->kind) {
+    case SYSTEMZ_LITERAL_INTEGER:
+        written = integers[bytes] ? snprintf(dest, len, "=%s'%lld'", integers[bytes], (long long)literal->value) : -1;
+        break;
+    case SYSTEMZ_LITERAL_BITS: {
+        written = snprintf(dest, len, "=X'%0*llX'", (int)(2 * bytes), (unsigned long long)literal->value);
+        break;
+    }
+    case SYSTEMZ_LITERAL_ADDRESS:
+    case SYSTEMZ_LITERAL_EXTERNAL: {
+        const char *type = (literal->kind == SYSTEMZ_LITERAL_ADDRESS ? addresses : externals)[bytes];
+        if (!type || !literal->symbol)
+            return false;
+        char addend[ANVIL_ASM_ADDEND_SIZE];
+        written = snprintf(dest, len, "=%s(%s%s)", type, literal->symbol, anvil_asm_addend(addend, literal->value));
+        break;
+    }
+    }
+    return written >= 0 && (size_t)written < len;
+}

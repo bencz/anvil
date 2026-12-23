@@ -399,6 +399,8 @@ static const fold_case_t cases[] = {
      * a displacement's 32 bits is the lea's base register. */
     {ANVIL_ARCH_X86_64, 0, SCALED_TWICE, "\tshll $2, %", NULL, "\tleal"},
     {ANVIL_ARCH_X86_64, 0, SCALED_FAR, "\tleaq (%r", ",8), %", "\tleaq 1250999896491"},
+    /* A shift past 3 is no index scale: one by 32 stays a shift (no lea
+     * with a scale of 0, which 1 << 32 truncates to). */
     /* x u> c is x u>= c + 1 with the load as the memory operand too, at
      * any width. */
     {ANVIL_ARCH_X86_64, 0, LOAD_ABOVE, "\tcmpl $6, (%", NULL, "\tmovl (%"},
@@ -739,15 +741,16 @@ static void test_systemz_compare_select(void)
             const char *mask = locgr ? strchr(locgr, '\n') : NULL;
             /* The integer compare reads a in place (an incoming argument),
              * b in its register first: a < b is b high, mask 2 (13 its
-             * complement) instead of 4 (11). */
+             * complement, JH and JNH) instead of 4 (11, JL and JNL). */
             const char *taken = fp ? "4" : "2", *other = fp ? "11" : "13";
+            const char *low = fp ? "L " : "H ", *not_low = fp ? "NL" : "NH";
             char taken_mask[8], other_mask[8], branches[4][16];
             snprintf(taken_mask, sizeof(taken_mask), ",%s\n", taken);
             snprintf(other_mask, sizeof(other_mask), ",%s\n", other);
-            snprintf(branches[0], sizeof(branches[0]), " BRC   %s,", taken);
-            snprintf(branches[1], sizeof(branches[1]), " BC    %s,", taken);
-            snprintf(branches[2], sizeof(branches[2]), " BRC   %s,", other);
-            snprintf(branches[3], sizeof(branches[3]), " BC    %s,", other);
+            snprintf(branches[0], sizeof(branches[0]), " J%s    ", low);
+            snprintf(branches[1], sizeof(branches[1]), " B%s    ", low);
+            snprintf(branches[2], sizeof(branches[2]), " J%s   ", not_low);
+            snprintf(branches[3], sizeof(branches[3]), " B%s   ", not_low);
             bool fused = cases[c].locgr ? mask && (!strncmp(mask + 1 - strlen(taken_mask), taken_mask, strlen(taken_mask)) ||
                                                    !strncmp(mask + 1 - strlen(other_mask), other_mask, strlen(other_mask)))
                                         : !locgr && built && (strstr(assembly, branches[0]) || strstr(assembly, branches[1]) ||
@@ -864,8 +867,8 @@ static void test_bit_branch(void)
 
 /* (x & 16) ? a + b : a - b with the add and subtract between the AND and
  * its compare: the branch reads the flags of a test or compare printed right
- * before it, never a test at the AND, as the add and subtract after it set
- * the flags. */
+ * before it, or a compare and branch (SystemZ CIJ, z10 on), never a test
+ * at the AND, as the add and subtract after it set the flags. */
 static void test_bit_branch_flags(void)
 {
     static const struct {
@@ -873,10 +876,12 @@ static void test_bit_branch_flags(void)
         anvil_cpu_model_t cpu;
         const char *branch;
         const char *tests[3];
+        const char *compare_and_branch; /* NULL: none */
     } cases[] = {
-        {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\tj", {"\ttest", "\tcmp"}},
-        {ANVIL_ARCH_X86, ANVIL_CPU_GENERIC, "\tj", {"\ttest", "\tcmp"}},
-        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, "         J", {"         TML", "         CHI ", "         LTR "}},
+        {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\tj", {"\ttest", "\tcmp"}, NULL},
+        {ANVIL_ARCH_X86, ANVIL_CPU_GENERIC, "\tj", {"\ttest", "\tcmp"}, NULL},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, "         J", {"         TML", "         CHI ", "         LTR "}, "\n         CIJ"},
+        {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, "         J", {"         TML", "         CHI ", "         LTR "}, NULL},
     };
     static const anvil_opt_level_t levels[] = {ANVIL_OPT_NONE, ANVIL_OPT_STANDARD};
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
@@ -910,7 +915,7 @@ static void test_bit_branch_flags(void)
             const char *previous = branch && branch - 1 > assembly ? branch - 2 : NULL;
             while (previous && previous > assembly && previous[-1] != '\n')
                 previous--;
-            bool ok = false;
+            bool ok = cases[c].compare_and_branch && built && strstr(assembly, cases[c].compare_and_branch) && !strstr(assembly, "TML");
             for (size_t t = 0; previous && t < sizeof(cases[c].tests) / sizeof(cases[c].tests[0]) && cases[c].tests[t]; t++)
                 ok |= strncmp(previous, cases[c].tests[t], strlen(cases[c].tests[t])) == 0;
             char message[128];
@@ -937,7 +942,8 @@ static const char *last_before(const char *text, const char *end, const char *ne
 /* x & 1 ? -y : y, the negation computed between the mask and its compare:
  * the flags the select or branch reads are a test's or compare's printed
  * after the negation (x86 neg, SystemZ load complement), which writes them
- * too; the mask is a test only where nothing between writes them. */
+ * too; the mask is a test only where nothing between writes them.  SystemZ
+ * from z10 fuses the compare into its branch (`CIJ`), which reads no flags. */
 static void test_bit_test_flags_kept(void)
 {
     static const struct {
@@ -948,7 +954,7 @@ static void test_bit_test_flags_kept(void)
     } cases[] = {
         {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\tneg", "\tcmov", {"\ttest", "\tcmp"}},
         {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "\tneg", "\tcmov", {"\ttest", "\tcmp"}},
-        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, " LC", "         J", {" TMLL ", " CHI ", " LTR "}},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, " LC", "         J", {" TMLL ", " CHI ", " LTR "}},
         {ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, " LC", "         J", {" TMLL ", " CHI ", " LTR "}},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
@@ -2347,11 +2353,12 @@ static anvil_value_t *wide_factors(anvil_ctx_t *ctx, int shape, anvil_value_t *x
  * `mulhwu`/`mulhw`), one high-word product for two
  * extensions of one kind (a select of extensions of one kind, or of one and
  * a constant that fits it, is one: its high word then enters no product,
- * and its select goes), a full product otherwise; S/390 keeps the run-time
- * helper.  On i386 the count of printed selects tells (x86_selects): one
- * for the low words' select of an extension, two for a full product's (per
- * select); zero extensions multiply their low words alone (one `imull`, the
- * high word's product, and no cross term). */
+ * and its select goes), a full product otherwise (S/370 and S/390: `MR`,
+ * corrected for an unsigned high word).  On i386 the count of printed
+ * selects tells (x86_selects): one for the low words' select of an
+ * extension, two for a full product's (per select); zero extensions
+ * multiply their low words alone (one `imull`, the high word's product, and
+ * no cross term). */
 static void test_wide_multiply(void)
 {
     static const struct {
@@ -2379,7 +2386,9 @@ static void test_wide_multiply(void)
         {ANVIL_ARCH_PPC32, WIDE_ZERO_MINUS_ONE, "mulhwu ", "__muldi3", 0},
         {ANVIL_ARCH_PPC32, WIDE_WIDTHS, "mulhw ", "mulhwu ", 0},
         {ANVIL_ARCH_PPC32, WIDE_NESTED, "mulhw ", "mulhwu ", 0},
-        {ANVIL_ARCH_S390, WIDE_FULL, "__MULDI3", NULL, 0},
+        {ANVIL_ARCH_S390, WIDE_FULL, "         MR    R0,", "__MULDI3", 0},
+        {ANVIL_ARCH_S390, WIDE_EXTENDED, "         MR    R0,", "SRA   R1,31", 0},
+        {ANVIL_ARCH_S370, WIDE_FULL, "         SRA   R1,31\n         NR    R1,", "__MULDI3", 0},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);

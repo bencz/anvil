@@ -30,6 +30,12 @@ static anvil_value_t *word_const(gen_t *g, long value)
                                          : anvil_const_i64(g->ctx, value);
 }
 
+/* An int as a C long: itself where long is 32 bits. */
+static anvil_value_t *int_word(gen_t *g, anvil_value_t *value)
+{
+    return anvil_type_size(g->word) == 4 ? value : anvil_build_sext(g->ctx, value, g->word, "word");
+}
+
 static anvil_type_t *record(gen_t *g, const char *name, anvil_type_t **fields,
                             size_t count, bool is_union)
 {
@@ -83,18 +89,25 @@ int main(int argc, char **argv)
 {
     bool optimize = argc == 4 && strcmp(argv[3], "-O2") == 0;
     if (argc != 3 && !optimize) return fail("usage: aggregate_abi_codegen <target> <out.s> [-O2]", NULL);
-    static const struct { const char *name; anvil_arch_t arch; } targets[] = {
-        { "x86_64", ANVIL_ARCH_X86_64 }, { "i386", ANVIL_ARCH_X86 },
-        { "aarch64", ANVIL_ARCH_ARM64 }, { "ppc32", ANVIL_ARCH_PPC32 },
-        { "ppc64", ANVIL_ARCH_PPC64 }, { "ppc64le", ANVIL_ARCH_PPC64LE }
+    static const struct { const char *name; anvil_arch_t arch; anvil_abi_t abi; } targets[] = {
+        { "x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT }, { "i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT },
+        { "aarch64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT }, { "ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT },
+        { "ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT }, { "ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT },
+        { "s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV }
     };
     anvil_arch_t arch = ANVIL_ARCH_COUNT;
+    anvil_abi_t abi = ANVIL_ABI_DEFAULT;
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
-        if (strcmp(argv[1], targets[i].name) == 0) arch = targets[i].arch;
+        if (strcmp(argv[1], targets[i].name) == 0) {
+            arch = targets[i].arch;
+            abi = targets[i].abi;
+        }
     if (arch == ANVIL_ARCH_COUNT) return fail("unknown target", NULL);
 
     gen_t g = { anvil_ctx_create_for_target(arch, NULL), NULL, NULL, NULL, NULL };
     if (!g.ctx) return fail("cannot create context", NULL);
+    if (abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(g.ctx, abi) != ANVIL_OK)
+        return fail("cannot select the ABI", g.ctx);
     /* The SSE2 unit on i386, whatever the default model. */
     if (arch == ANVIL_ARCH_X86 && anvil_ctx_set_cpu(g.ctx, ANVIL_CPU_X86_PENTIUM4) != ANVIL_OK)
         return fail("cannot select an SSE2 CPU", g.ctx);
@@ -337,8 +350,9 @@ int main(int argc, char **argv)
      * member ends: struct tpad { _Alignas(16) char c; }, struct fpad {
      * _Alignas(16) float f; }, struct dpad { _Alignas(16) double d; }.  The
      * padding travels in no register (SysV NO_CLASS eightbyte) and makes no
-     * homogeneous float aggregate (AAPCS64, ELFv2). */
-    {
+     * homogeneous float aggregate (AAPCS64, ELFv2).  Only where the stack
+     * keeps 16-byte alignment (anvil_ctx_max_stack_alignment). */
+    if (anvil_ctx_max_stack_alignment(g.ctx) >= 16) {
         size_t pad_aligns[] = {16};
         anvil_type_t *tpad_f[] = {i8}, *fpad_f[] = {g.f32}, *dpad_f[] = {g.f64};
         anvil_type_t *tpad = anvil_type_named_struct(g.ctx, "tpad"), *fpad = anvil_type_named_struct(g.ctx, "fpad");
@@ -531,7 +545,72 @@ int main(int argc, char **argv)
         if (!anvil_build_call_attrs(g.ctx, anvil_func_get_value(c_after), after_args, after_as, 12, "r", &after_result) ||
             !anvil_build_ret(g.ctx, after_result))
             return fail("anvil_call_va_after", g.ctx);
+    }
 
+    {
+        /* Ordinary records as unnamed arguments, in registers and past them
+         * (one int, one float, one passed by reference where the ABI does):
+         * long anvil_va_records(long n, ...)
+         * { one_int i; one_float f; big b; long a[6]; one_int j; long y (va_arg, in order);
+         *   return i.i + (long)(f.f * 10) + 100 * (b.a + 3 * b.b + 7 * b.c) + 1000 * sum(a[k] * (k + 1)) + 1000000 * j.i + 10000000 * y; }
+         * long anvil_call_va_records(void) { return c_va_records(0, (one_int){3}, (one_float){1.5f}, (big){1, 2, 3}, 1, ..., 6, (one_int){4}, 7); } */
+        anvil_type_t *i32 = anvil_type_i32(g.ctx), *byte_pointer = anvil_type_ptr(g.ctx, anvil_type_i8(g.ctx));
+        anvil_type_t *one_int_f[] = {i32}, *one_float_f[] = {g.f32}, *big_f[] = {g.word, g.word, g.word};
+        anvil_type_t *one_int = record(&g, "one_int", one_int_f, 1, false), *one_float = record(&g, "one_float", one_float_f, 1, false);
+        anvil_type_t *big = record(&g, "va_big", big_f, 3, false);
+        if (!one_int || !one_float || !big) return fail("cannot build the variadic records", g.ctx);
+        anvil_type_t *records_ps[] = {g.word};
+        anvil_func_t *records = anvil_func_create(g.mod, "anvil_va_records", anvil_type_func(g.ctx, g.word, records_ps, 1, true), ANVIL_LINK_EXTERNAL);
+        if (!records) return fail("anvil_va_records", g.ctx);
+        anvil_set_insert_point(g.ctx, anvil_func_get_entry(records));
+        anvil_value_t *ap = anvil_build_alloca(g.ctx, byte_pointer, "ap");
+        anvil_build_store(g.ctx, anvil_build_va_start(g.ctx, "start"), ap);
+        anvil_value_t *vi = anvil_build_va_arg(g.ctx, ap, one_int, "i"), *vf = anvil_build_va_arg(g.ctx, ap, one_float, "f");
+        anvil_value_t *vb = anvil_build_va_arg(g.ctx, ap, big, "b");
+        if (!vi || !vf || !vb) return fail("anvil_va_records va_arg", g.ctx);
+        anvil_value_t *sum = int_word(&g, field(&g, one_int, vi, 0, i32));
+        anvil_value_t *tenths = anvil_build_fmul(g.ctx, field(&g, one_float, vf, 0, g.f32), anvil_const_f32(g.ctx, 10.0f), "f10");
+        sum = anvil_build_add(g.ctx, sum, anvil_build_fptosi(g.ctx, tenths, g.word, "fw"), "s");
+        anvil_value_t *bsum = anvil_build_add(g.ctx, field(&g, big, vb, 0, g.word),
+                                              anvil_build_add(g.ctx, anvil_build_mul(g.ctx, field(&g, big, vb, 1, g.word), word_const(&g, 3), "b3"),
+                                                              anvil_build_mul(g.ctx, field(&g, big, vb, 2, g.word), word_const(&g, 7), "b7"), "bb"),
+                                              "bs");
+        sum = anvil_build_add(g.ctx, sum, anvil_build_mul(g.ctx, bsum, word_const(&g, 100), "b100"), "s");
+        for (long k = 0; k < 6; k++) {
+            anvil_value_t *slot = anvil_build_va_arg(g.ctx, ap, g.word, "a");
+            if (!slot) return fail("anvil_va_records va_arg", g.ctx);
+            sum = anvil_build_add(g.ctx, sum, anvil_build_mul(g.ctx, anvil_build_load(g.ctx, g.word, slot, "av"), word_const(&g, (k + 1) * 1000), "aw"), "s");
+        }
+        anvil_value_t *vj = anvil_build_va_arg(g.ctx, ap, one_int, "j"), *vy = anvil_build_va_arg(g.ctx, ap, g.word, "y");
+        if (!vj || !vy) return fail("anvil_va_records va_arg", g.ctx);
+        anvil_value_t *jw = int_word(&g, field(&g, one_int, vj, 0, i32));
+        sum = anvil_build_add(g.ctx, sum, anvil_build_mul(g.ctx, jw, word_const(&g, 1000000), "j"), "s");
+        sum = anvil_build_add(g.ctx, sum, anvil_build_mul(g.ctx, anvil_build_load(g.ctx, g.word, vy, "yv"), word_const(&g, 10000000), "y"), "s");
+        if (!anvil_build_ret(g.ctx, sum)) return fail("anvil_va_records", g.ctx);
+
+        anvil_func_t *c_records = anvil_func_declare(g.mod, "c_va_records", anvil_type_func(g.ctx, g.word, records_ps, 1, true));
+        anvil_func_t *call_records = function(&g, "anvil_call_va_records", g.word, NULL, NULL, 0, true);
+        if (!c_records || !call_records) return fail("anvil_call_va_records", g.ctx);
+        anvil_value_t *oi = anvil_build_alloca(g.ctx, one_int, "i"), *of = anvil_build_alloca(g.ctx, one_float, "f");
+        anvil_value_t *ob = anvil_build_alloca(g.ctx, big, "b"), *oj = anvil_build_alloca(g.ctx, one_int, "j");
+        if (!set_field(&g, one_int, oi, 0, anvil_const_i32(g.ctx, 3)) || !set_field(&g, one_float, of, 0, anvil_const_f32(g.ctx, 1.5f)) ||
+            !set_field(&g, big, ob, 0, word_const(&g, 1)) || !set_field(&g, big, ob, 1, word_const(&g, 2)) || !set_field(&g, big, ob, 2, word_const(&g, 3)) ||
+            !set_field(&g, one_int, oj, 0, anvil_const_i32(g.ctx, 4)))
+            return fail("anvil_call_va_records", g.ctx);
+        anvil_value_t *records_args[12];
+        anvil_param_attr_t records_as[12];
+        for (int i = 0; i < 12; i++) {
+            anvil_value_t *object = i == 1 ? oi : i == 2 ? of : i == 3 ? ob : i == 10 ? oj : NULL;
+            records_args[i] = object ? object : word_const(&g, i == 0 ? 0 : i == 11 ? 7 : i - 3);
+            records_as[i] = object ? BV : PL;
+        }
+        anvil_value_t *records_result = NULL;
+        if (!anvil_build_call_attrs(g.ctx, anvil_func_get_value(c_records), records_args, records_as, 12, "r", &records_result) ||
+            !anvil_build_ret(g.ctx, records_result))
+            return fail("anvil_call_va_records", g.ctx);
+    }
+
+    {
         /* A float HFA split between the last FPR and memory (ELFv2):
          * long anvil_split(double x1..x12, struct hf4 h, long z)
          * { return (long)(x1 + x12) + (long)(h.f[0] * 10 + h.f[1] * 100 + h.f[2] * 1000 + h.f[3] * 10000) + 100000 * z; }

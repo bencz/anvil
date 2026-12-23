@@ -11,6 +11,13 @@ static long sys_write(const char *buf, long len)
     register long x8 __asm__("x8") = 64;
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
     return x0;
+#elif defined(__s390x__)
+    /* write: SVC 4, the descriptor, buffer and length in R2-R4. */
+    register long r2 __asm__("r2") = 1;
+    register long r3 __asm__("r3") = (long)buf;
+    register long r4 __asm__("r4") = len;
+    __asm__ volatile("svc 4" : "+r"(r2) : "r"(r3), "r"(r4) : "memory");
+    return r2;
 #else
     register long r0 __asm__("r0") = 4;
     register long r3 __asm__("r3") = 1;

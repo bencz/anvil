@@ -869,6 +869,33 @@ static inline anvil_value_t *anvil_address_offset(anvil_ctx_t *ctx, int64_t valu
     return anvil_address_integer(ctx, true)->size == 8 ? anvil_const_i64(ctx, value) : anvil_const_i32(ctx, (int32_t)value);
 }
 
+/* `value` as a constant of integer type `type` (NULL for another type). */
+static inline anvil_value_t *anvil_const_int_typed(anvil_ctx_t *ctx, const anvil_type_t *type, int64_t value)
+{
+    if (!type)
+        return NULL;
+    switch (type->kind) {
+    case ANVIL_TYPE_I8:
+        return anvil_const_i8(ctx, (int8_t)value);
+    case ANVIL_TYPE_I16:
+        return anvil_const_i16(ctx, (int16_t)value);
+    case ANVIL_TYPE_I32:
+        return anvil_const_i32(ctx, (int32_t)value);
+    case ANVIL_TYPE_I64:
+        return anvil_const_i64(ctx, value);
+    case ANVIL_TYPE_U8:
+        return anvil_const_u8(ctx, (uint8_t)value);
+    case ANVIL_TYPE_U16:
+        return anvil_const_u16(ctx, (uint16_t)value);
+    case ANVIL_TYPE_U32:
+        return anvil_const_u32(ctx, (uint32_t)value);
+    case ANVIL_TYPE_U64:
+        return anvil_const_u64(ctx, (uint64_t)value);
+    default:
+        return NULL;
+    }
+}
+
 /* ============================================================================
  * Internal utility functions
  * ============================================================================ */
@@ -1263,6 +1290,8 @@ bool anvil_sem_cast_types(anvil_op_t op, const anvil_type_t *source,
 bool anvil_sem_widen_types(anvil_op_t cast, const anvil_type_t *source, const anvil_type_t *result);
 bool anvil_sem_narrow_types(anvil_op_t cast, const anvil_type_t *low, const anvil_type_t *high, const anvil_type_t *result);
 bool anvil_sem_bool_type(const anvil_type_t *type);
+/* i8*: what va_start and stack_save define and stack_restore reads. */
+bool anvil_sem_byte_pointer(const anvil_type_t *type);
 bool anvil_sem_type_is_sized(const anvil_type_t *type);
 anvil_type_t *anvil_sem_memory_object_type(const anvil_value_t *value);
 /* A data global is a memory object: its value names its storage, so it is
@@ -1341,7 +1370,9 @@ void anvil_block_copy_marks(anvil_block_t *copy, const anvil_block_t *original);
  * are enabled for it (anvil_func_set_tail_calls), it is defined and not
  * variadic, takes no by-value or result-pointer parameters (they may lie in
  * the frame's argument area) and has no stack object or va_start a callee
- * could still reach. */
+ * could still reach, nor a stack_restore: a restore moves the stack
+ * pointer, and a jump to the callee needs it where the prologue left it
+ * (sibling_call_regression's `restores`, every target with sibling calls). */
 bool anvil_func_frame_reusable(const anvil_func_t *func);
 /* Whether code generation makes sibling calls in `func`: from
  * ANVIL_OPT_BASIC, under an ABI that has them (anvil_backend_ops_t

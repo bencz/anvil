@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Execute scalar variadic ABI interoperability on the native Windows/Linux host."""
+"""Execute scalar variadic ABI interoperability on the native Windows/Linux host,
+or on another Linux target (--arch, --target-cflags, --runner), e.g. s390x with
+"--target-cflags=--target=s390x-linux-gnu --sysroot=DIR -static -fuse-ld=lld"
+--runner=qemu-s390x-static."""
 import argparse
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 
@@ -25,16 +29,22 @@ def main():
     parser.add_argument("--cc", default="clang")
     parser.add_argument("--mcc", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--arch", help="MCC target (default: the host)")
+    parser.add_argument("--target-cflags", default="", help="Clang flags for --arch: compile, assemble and link")
+    parser.add_argument("--runner", default="", help="Program that runs a --arch binary (qemu-user)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    target = "x86_64_windows" if os.name == "nt" else "x86_64"
-    link_flags = ["-Xlinker", "legacy_stdio_definitions.lib"] if os.name == "nt" else ["-no-pie"]
+    target = args.arch or ("x86_64_windows" if os.name == "nt" else "x86_64")
+    target_flags = shlex.split(args.target_cflags)
+    runner = shlex.split(args.runner)
+    link_flags = ["-Xlinker", "legacy_stdio_definitions.lib"] if os.name == "nt" else ([] if target_flags else ["-no-pie"])
     sources = ROOT / "tests/abi"
     native = {}
     results = []
     for role in ("caller", "callee"):
         native[role] = args.out / (role + "_native.o")
-        code = run([args.cc, "-std=c99", "-O2", "-c", sources / ("scalar_variadic_" + role + ".c"), "-o", native[role]], args.out / (role + "_native.log"))
+        code = run([args.cc, *target_flags, "-std=c99", "-O2", "-c", sources / ("scalar_variadic_" + role + ".c"), "-o", native[role]],
+                   args.out / (role + "_native.log"))
         if code:
             return code
 
@@ -47,7 +57,7 @@ def main():
             code = run([args.mcc.resolve(), "-arch=" + target, "-std=c99", "-O" + opt, "-Isamples/mcc/includes",
                         sources / ("scalar_variadic_" + role + ".c"), "-o", assembly], args.out / (name + "_codegen.log"))
             if not code:
-                code = run([args.cc, "-c", assembly, "-o", generated[role]], args.out / (name + "_assemble.log"))
+                code = run([args.cc, *target_flags, "-c", assembly, "-o", generated[role]], args.out / (name + "_assemble.log"))
             results.append(dict(name=name, stage="compile", exit=code))
             if code:
                 generated[role] = None
@@ -59,9 +69,9 @@ def main():
             binary = args.out / (name + (".exe" if os.name == "nt" else ".out"))
             code = 1
             if caller is not None and callee is not None:
-                code = run([args.cc, *link_flags, caller, callee, "-o", binary], args.out / (name + "_link.log"))
+                code = run([args.cc, *target_flags, *link_flags, caller, callee, "-o", binary], args.out / (name + "_link.log"))
                 if not code:
-                    code = run([binary.resolve()], args.out / (name + "_run.log"))
+                    code = run([*runner, binary.resolve()], args.out / (name + "_run.log"))
             results.append(dict(name=name, stage="execute", exit=code))
             print(name, code, flush=True)
 

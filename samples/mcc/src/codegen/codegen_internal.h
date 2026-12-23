@@ -67,6 +67,11 @@ anvil_value_t *codegen_get_string_literal(mcc_codegen_t *cg, const char *str);
 
 /* Find or create label block */
 anvil_block_t *codegen_get_label_block(mcc_codegen_t *cg, const char *name);
+/* The entry of label `name` in cg->labels, created if new; SIZE_MAX on failure. */
+size_t codegen_label_index(mcc_codegen_t *cg, const char *name);
+/* The capacity a codegen table grows to from `current` (`initial` when
+ * empty); false, reported, on overflow. */
+bool codegen_next_capacity(mcc_codegen_t *cg, size_t current, size_t initial, size_t *next);
 
 /* ============================================================
  * Block Management (codegen.c)
@@ -185,10 +190,10 @@ void codegen_branch_hint(mcc_codegen_t *cg, mcc_ast_node_t *cond);
 void codegen_branch_expect(mcc_codegen_t *cg, int outcome);
 /* Whether `expr` is a __builtin_expect call with a constant expected
  * value, and that value. */
-bool codegen_expected_value(mcc_ast_node_t *expr, int64_t *expected);
-/* The value of an integer constant expression of literals, casts,
- * arithmetic and sizeof (codegen_init.c). */
-bool codegen_integer_constant(mcc_ast_node_t *e, int64_t *out);
+bool codegen_expected_value(mcc_codegen_t *cg, mcc_ast_node_t *expr, int64_t *expected);
+/* The value of integer constant expression `e` (mcc_eval_int_constant), an
+ * unsigned one zero-extended to 64 bits (codegen_init.c). */
+bool codegen_integer_constant(mcc_codegen_t *cg, mcc_ast_node_t *e, int64_t *out);
 
 /* Convert a generated value to the exact ANVIL type implied by a C type. */
 anvil_value_t *codegen_convert_value(mcc_codegen_t *cg,
@@ -330,6 +335,23 @@ anvil_value_t *codegen_vla_decay(mcc_codegen_t *cg, mcc_type_t *array,
  * has a runtime size or lives in an array that does. */
 anvil_value_t *codegen_vla_subscript(mcc_codegen_t *cg, mcc_type_t *element,
                                      anvil_value_t *base, mcc_ast_node_t *index);
+/* Saves the stack extent before the allocation of the variable-length
+ * array `decl` declares, which comes into scope. */
+bool codegen_vla_enter(mcc_codegen_t *cg, const mcc_ast_node_t *decl);
+/* Releases, where control goes on, the arrays in scope past the first
+ * `depth` (a jump leaving them; they stay in scope for the code after). */
+void codegen_vla_unwind(mcc_codegen_t *cg, size_t depth);
+/* The end of a scope: releases the arrays past the first `depth`, which
+ * leave scope. */
+void codegen_vla_leave(mcc_codegen_t *cg, size_t depth);
+/* goto `label`, releasing the arrays it leaves the scope of. */
+void codegen_vla_goto(mcc_codegen_t *cg, const char *label, mcc_location_t location);
+/* Reports a jump at `location` into the scope of array `decl`. */
+void codegen_vla_jump_error(mcc_codegen_t *cg, mcc_location_t location, const mcc_ast_node_t *decl);
+/* `label` reached: the arrays in scope there, for the jumps to it. */
+void codegen_vla_label(mcc_codegen_t *cg, const char *label);
+/* The function's end: completes jumps to labels it never defines. */
+void codegen_vla_finish(mcc_codegen_t *cg);
 /* pointer +/- delta elements (delta is any integer value), scaling by the
  * runtime size of a variably modified pointee. */
 anvil_value_t *codegen_pointer_offset(mcc_codegen_t *cg, mcc_type_t *pointer_type,

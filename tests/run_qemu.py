@@ -6,7 +6,10 @@ interoperability with Clang, and with --corpus the MCC execution corpus and the
 multi-file linkage program compared with Clang's build.
 
 Requires a host ANVIL archive/MCC, Clang, a linker for the target (LLD, or the
-GNU linker where LLD lacks the ABI), the target's Linux sysroot and its QEMU.
+GNU linker where LLD lacks the ABI or the target is checked with GNU binutils),
+the target's Linux sysroot and its QEMU.  MCC's assembly goes through Clang's
+assembler, or GNU as where the target names it (s390x: the GNU syntax printer
+is checked with the real assembler; --assembler=clang takes Clang's instead).
 Tools may live in the workspace; no binfmt registration is needed.
 """
 import argparse
@@ -21,24 +24,25 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # MCC's -arch, Clang's target and ABI flags, the dynamic loader, the linker
 # (LLD links no PowerPC64 ELFv1), QEMU, the atomics runtime's variants and the
-# CPU of the vector-call test (none: qemu-ppc runs no VSX CPU).
+# CPU of the vector-call test (none: qemu-ppc runs no VSX CPU) and the
+# assembler of MCC's output (clang, or gnu: <triple>-as through Clang).
 TARGETS = {
     "arm64": dict(mcc="arm64", target="aarch64-linux-gnu", flags=[], loader="/lib/ld-linux-aarch64.so.1", linker="lld",
-                  qemu="qemu-aarch64-static", atomics=("arm64", "arm64-lse"), vector_call_cpu=None),
+                  qemu="qemu-aarch64-static", atomics=("arm64", "arm64-lse"), vector_call_cpu=None, assembler="clang"),
     "ppc32": dict(mcc="ppc32", target="powerpc-linux-gnu", flags=[], loader="/lib/ld.so.1", linker="lld", qemu="qemu-ppc-static",
-                  atomics=(), vector_call_cpu=None),
+                  atomics=(), vector_call_cpu=None, assembler="clang"),
     "ppc64": dict(mcc="ppc64", target="powerpc64-linux-gnu", flags=["-mabi=elfv1"], loader="/lib64/ld64.so.1",
-                  linker="powerpc64-linux-gnu-ld", qemu="qemu-ppc64-static", atomics=(), vector_call_cpu="power8"),
+                  linker="powerpc64-linux-gnu-ld", qemu="qemu-ppc64-static", atomics=(), vector_call_cpu="power8", assembler="clang"),
     "ppc64le": dict(mcc="ppc64le", target="powerpc64le-linux-gnu", flags=[], loader="/lib64/ld64.so.2", linker="lld",
-                    qemu="qemu-ppc64le-static", atomics=(), vector_call_cpu="power8"),
+                    qemu="qemu-ppc64le-static", atomics=(), vector_call_cpu="power8", assembler="clang"),
+    "s390x": dict(mcc="s390x", target="s390x-linux-gnu", flags=[], loader="/lib/ld64.so.1", linker="s390x-linux-gnu-ld",
+                  qemu="qemu-s390x-static", atomics=(), vector_call_cpu=None, assembler="gnu"),
     # Linux targets without an MCC backend yet (mcc=None): their rows are ready
     # for the backends, and the tools that run every target list them as skipped.
-    "s390x": dict(mcc=None, target="s390x-linux-gnu", flags=[], loader="/lib/ld64.so.1", linker="lld", qemu="qemu-s390x-static",
-                  atomics=(), vector_call_cpu=None),
     "m68k": dict(mcc=None, target="m68k-linux-gnu", flags=[], loader="/lib/ld.so.1", linker="m68k-linux-gnu-ld",
-                 qemu="qemu-m68k-static", atomics=(), vector_call_cpu=None),
+                 qemu="qemu-m68k-static", atomics=(), vector_call_cpu=None, assembler="clang"),
     "riscv64": dict(mcc=None, target="riscv64-linux-gnu", flags=[], loader="/lib/ld-linux-riscv64-lp64d.so.1", linker="lld",
-                    qemu="qemu-riscv64-static", atomics=(), vector_call_cpu=None),
+                    qemu="qemu-riscv64-static", atomics=(), vector_call_cpu=None, assembler="clang"),
 }
 
 # Architectures MCC compiles for.
@@ -90,6 +94,8 @@ def main():
     parser.add_argument("--arch", default="arm64", choices=SUPPORTED)
     parser.add_argument("--target", default="", help="Clang's --target (default: the architecture's Linux triple)")
     parser.add_argument("--linker", default="", help="Clang's linker: lld or a linker's path (default: per architecture)")
+    parser.add_argument("--assembler", default="", choices=("", "clang", "gnu"),
+                        help="Assembler of MCC's output: clang's, or GNU as for the target (default: per architecture)")
     parser.add_argument("--cc", default="clang")
     parser.add_argument("--host-cc", default="cc")
     parser.add_argument("--lib", type=Path, required=True)
@@ -132,6 +138,8 @@ def main():
         return code == 0
 
     compiler = compiler_command(args.cc, args.arch, args.sysroot, args.target)
+    # Clang runs <triple>-as from the path for -fno-integrated-as.
+    generated_as = ["-fno-integrated-as"] if (args.assembler or target["assembler"]) == "gnu" else []
 
     def link(name, objects, binary):
         return run(name, "link", link_command(args.cc, args.arch, args.sysroot, objects, binary, args.target, args.linker))
@@ -185,7 +193,7 @@ def main():
             assembly = args.out / (name + ".s")
             generated[role] = args.out / (name + ".o")
             command = mcc_command(args.mcc, target["mcc"], "c99", opt, [source], assembly, mcc_flags)
-            if not run(name, "codegen", command) or not run(name, "assemble", compiler + ["-c", assembly, "-o", generated[role]]):
+            if not run(name, "codegen", command) or not run(name, "assemble", compiler + generated_as + ["-c", assembly, "-o", generated[role]]):
                 generated[role] = None
 
         for direction in ("mcc-caller", "mcc-callee", "mcc-both"):
@@ -221,7 +229,7 @@ def main():
             assembly = args.out / (test + ".s")
             binary = args.out / test
             command = mcc_command(args.mcc, target["mcc"], standard, opt, sources, assembly, mcc_flags)
-            if not run(test, "codegen", command) or not link(test, [assembly], binary):
+            if not run(test, "codegen", command) or not link(test, generated_as + [assembly], binary):
                 continue
             try:
                 observed = subprocess.run([str(part) for part in qemu + [binary]], capture_output=True, timeout=30)

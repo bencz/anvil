@@ -418,24 +418,50 @@ bool anvil_mir_loop_header_blocks(const anvil_mir_func_t *func, bool *headers)
     return true;
 }
 
+bool anvil_mir_has_returning_call(const anvil_mir_func_t *func)
+{
+    for (size_t index = 0; func && index < func->num_instrs; index++)
+        if (func->instrs[index].op == ANVIL_MIR_OP_CALL && !func->instrs[index].tail)
+            return true;
+    return false;
+}
+
 bool anvil_mir_needs_frame_record(const anvil_mir_func_t *func)
 {
-    if (!func)
+    if (!func || anvil_mir_has_returning_call(func))
         return true;
     for (size_t index = 0; index < func->num_instrs; index++) {
         switch (func->instrs[index].op) {
-        case ANVIL_MIR_OP_CALL:
-            if (!func->instrs[index].tail)
-                return true;
-            break;
         case ANVIL_MIR_OP_CALL_STACK_ARG:
-        case ANVIL_MIR_OP_DYN_ALLOCA:
         case ANVIL_MIR_OP_VA_START:
             return true;
         default:
+            if (anvil_mir_op_moves_stack_pointer(func->instrs[index].op))
+                return true;
             break;
         }
     }
+    return false;
+}
+
+bool anvil_mir_op_moves_stack_pointer(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_DYN_ALLOCA || op == ANVIL_MIR_OP_STACK_RESTORE;
+}
+
+bool anvil_mir_moves_stack_pointer(const anvil_mir_func_t *func)
+{
+    for (size_t index = 0; func && index < func->num_instrs; index++)
+        if (anvil_mir_op_moves_stack_pointer(func->instrs[index].op))
+            return true;
+    return false;
+}
+
+bool anvil_mir_has_op(const anvil_mir_func_t *func, anvil_mir_opcode_t op)
+{
+    for (size_t index = 0; func && index < func->num_instrs; index++)
+        if (func->instrs[index].op == op)
+            return true;
     return false;
 }
 
@@ -972,9 +998,7 @@ bool anvil_mir_outgoing_area(const anvil_mir_func_t *func, uint32_t slot_bytes, 
     int size = 0;
     if (!anvil_mir_outgoing_stack_bytes(func, slot_bytes, &size) || !align)
         return false;
-    bool calls = false;
-    for (size_t i = 0; i < func->num_instrs && !calls; i++)
-        calls = func->instrs[i].op == ANVIL_MIR_OP_CALL && !func->instrs[i].tail;
+    bool calls = anvil_mir_has_returning_call(func);
     if (!calls && size > 0)
         return false;
     if (calls) {
@@ -2356,6 +2380,14 @@ static bool mir_verify_instr(const anvil_mir_func_t *func,
                    mir_verify_use_class(func, instr, index, 0,
                                         ANVIL_MIR_REG_GPR, error, error_len) &&
                    instr->has_imm && instr->imm > 0;
+
+        case ANVIL_MIR_OP_STACK_SAVE:
+            return mir_verify_has_def(instr, index, error, error_len) && mir_verify_num_uses(instr, 0, index, error, error_len) &&
+                   mir_verify_def_class(func, instr, index, ANVIL_MIR_REG_GPR, error, error_len);
+
+        case ANVIL_MIR_OP_STACK_RESTORE:
+            return mir_verify_no_def(instr, index, error, error_len) && mir_verify_num_uses(instr, 1, index, error, error_len) &&
+                   mir_verify_use_class(func, instr, index, 0, ANVIL_MIR_REG_GPR, error, error_len);
 
         case ANVIL_MIR_OP_ATOMIC:
             return mir_verify_atomic(func, instr, index, error, error_len);

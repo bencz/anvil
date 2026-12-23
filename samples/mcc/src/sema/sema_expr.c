@@ -13,76 +13,14 @@
  * Literal Analysis
  * ============================================================ */
 
-/* Whether `value` is representable in `type`. */
-static bool int_lit_fits(uint64_t value, mcc_type_t *type)
-{
-    size_t bits = mcc_type_sizeof(type) * 8;
-    uint64_t max = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
-    if (!type->is_unsigned)
-        max >>= 1;
-    return value <= max;
-}
-
-/* C11 6.4.4.1p5: an integer constant has the first type of its list that
- * represents its value; the lists start at the suffix's type, and a
- * decimal constant without u skips the unsigned types.  None fits: the
- * widest unsigned type, as other compilers do (with a warning). */
-static mcc_type_t *int_lit_type_for_value(mcc_sema_t *sema, mcc_ast_node_t *expr)
-{
-    mcc_int_suffix_t suffix = expr->data.int_lit.suffix;
-    bool decimal = expr->data.int_lit.radix == 10;
-    bool u = suffix == INT_SUFFIX_U || suffix == INT_SUFFIX_UL || suffix == INT_SUFFIX_ULL;
-    unsigned rank = suffix == INT_SUFFIX_LL || suffix == INT_SUFFIX_ULL ? 2 : suffix == INT_SUFFIX_L || suffix == INT_SUFFIX_UL ? 1 : 0;
-    mcc_type_t *signed_types[] = {mcc_type_int(sema->types), mcc_type_long(sema->types), mcc_type_llong(sema->types)};
-    mcc_type_t *unsigned_types[] = {mcc_type_uint(sema->types), mcc_type_ulong(sema->types), mcc_type_ullong(sema->types)};
-    for (unsigned r = rank; r < 3; r++) {
-        if (!u && int_lit_fits(expr->data.int_lit.value, signed_types[r]))
-            return signed_types[r];
-        if ((u || !decimal) && int_lit_fits(expr->data.int_lit.value, unsigned_types[r]))
-            return unsigned_types[r];
-    }
-    mcc_warning_at(sema->ctx, expr->location, "integer constant is too large for its type");
-    return unsigned_types[2];
-}
-
 static mcc_type_t *analyze_int_lit(mcc_sema_t *sema, mcc_ast_node_t *expr)
 {
-    mcc_type_t *type;
-    if (expr->data.int_lit.radix) {
-        type = int_lit_type_for_value(sema, expr);
-        if ((expr->data.int_lit.suffix == INT_SUFFIX_LL || expr->data.int_lit.suffix == INT_SUFFIX_ULL) && !sema_has_long_long(sema))
-            mcc_warning_at(sema->ctx, expr->location, "long long is a C99 extension");
-        expr->type = type;
-        return type;
-    }
-    switch (expr->data.int_lit.suffix) {
-        case INT_SUFFIX_U:
-            type = mcc_type_uint(sema->types);
-            break;
-        case INT_SUFFIX_L:
-            type = mcc_type_long(sema->types);
-            break;
-        case INT_SUFFIX_UL:
-            type = mcc_type_ulong(sema->types);
-            break;
-        case INT_SUFFIX_LL:
-            if (!sema_has_long_long(sema)) {
-                mcc_warning_at(sema->ctx, expr->location,
-                               "long long is a C99 extension");
-            }
-            type = mcc_type_llong(sema->types);
-            break;
-        case INT_SUFFIX_ULL:
-            if (!sema_has_long_long(sema)) {
-                mcc_warning_at(sema->ctx, expr->location,
-                               "unsigned long long is a C99 extension");
-            }
-            type = mcc_type_ullong(sema->types);
-            break;
-        default:
-            type = mcc_type_int(sema->types);
-            break;
-    }
+    bool fits;
+    mcc_type_t *type = sema_int_literal_type(sema->types, expr, &fits);
+    if (!fits)
+        mcc_warning_at(sema->ctx, expr->location, "integer constant is too large for its type");
+    if ((expr->data.int_lit.suffix == INT_SUFFIX_LL || expr->data.int_lit.suffix == INT_SUFFIX_ULL) && !sema_has_long_long(sema))
+        mcc_warning_at(sema->ctx, expr->location, "%slong long is a C99 extension", expr->data.int_lit.suffix == INT_SUFFIX_ULL ? "unsigned " : "");
     expr->type = type;
     return type;
 }
@@ -226,7 +164,7 @@ mcc_type_t *sema_analyze_binary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
     
     /* Comparison operators return int */
     if (op >= BINOP_EQ && op <= BINOP_GE) {
-        expr->type = mcc_type_int(sema->types);
+        expr->type = sema_arith_binary_type(sema->types, op, lhs_type, rhs_type);
         return expr->type;
     }
     
@@ -236,7 +174,7 @@ mcc_type_t *sema_analyze_binary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
             !sema_check_scalar(sema, rhs_type, expr->location, "logical operand")) {
             return NULL;
         }
-        expr->type = mcc_type_int(sema->types);
+        expr->type = sema_arith_binary_type(sema->types, op, lhs_type, rhs_type);
         return expr->type;
     }
     
@@ -279,12 +217,7 @@ mcc_type_t *sema_analyze_binary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
         }
     }
     
-    /* A shift has the promoted type of its left operand (C11 6.5.7p3); the
-     * others take the usual arithmetic conversions. */
-    if (op == BINOP_LSHIFT || op == BINOP_RSHIFT)
-        expr->type = sema_apply_integer_promotions(sema, lhs_type);
-    else
-        expr->type = sema_apply_usual_conversions(sema, lhs_type, rhs_type);
+    expr->type = sema_arith_binary_type(sema->types, op, lhs_type, rhs_type);
     return expr->type;
 }
 
@@ -300,21 +233,21 @@ mcc_type_t *sema_analyze_unary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
     switch (expr->data.unary_expr.op) {
         case UNOP_NEG:
         case UNOP_POS:
-            expr->type = sema_apply_integer_promotions(sema, operand_type);
+            expr->type = sema_arith_unary_type(sema->types, expr->data.unary_expr.op, operand_type);
             break;
             
         case UNOP_NOT:
             if (!sema_check_scalar(sema, operand_type, expr->location, "logical operand")) {
                 return NULL;
             }
-            expr->type = mcc_type_int(sema->types);
+            expr->type = sema_arith_unary_type(sema->types, expr->data.unary_expr.op, operand_type);
             break;
             
         case UNOP_BIT_NOT:
             if (!sema_check_integer(sema, operand_type, expr->location, "bitwise operand")) {
                 return NULL;
             }
-            expr->type = sema_apply_integer_promotions(sema, operand_type);
+            expr->type = sema_arith_unary_type(sema->types, expr->data.unary_expr.op, operand_type);
             break;
             
         case UNOP_DEREF:

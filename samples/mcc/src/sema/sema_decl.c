@@ -53,10 +53,17 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
     mcc_func_param_t *params = NULL;
     mcc_func_param_t *param_tail = NULL;
     
+    /* Prototype scope: a parameter's bound reads the parameters before it,
+     * which hide the enumerators of their names (the body defines them
+     * again, reporting a repeated name there). */
+    mcc_symtab_push_scope(sema->symtab);
     for (size_t i = 0; i < decl->data.func_decl.num_params; i++) {
         mcc_ast_node_t *p = decl->data.func_decl.params[i];
         p->data.param_decl.param_type = sema_resolve_type(
             sema, p->data.param_decl.param_type);
+        const char *name = p->data.param_decl.name;
+        if (name && !mcc_symtab_lookup_current(sema->symtab, name))
+            mcc_symtab_define(sema->symtab, name, SYM_PARAM, p->data.param_decl.param_type, p->location);
         /* A parameter, like the result, is an object on the stack. */
         sema_check_object_alignment(sema, p->data.param_decl.param_type, 0, true, "a parameter", p->location);
         mcc_func_param_t *param = mcc_alloc(sema->ctx, sizeof(mcc_func_param_t));
@@ -68,6 +75,7 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         if (param_tail) param_tail->next = param;
         param_tail = param;
     }
+    mcc_symtab_pop_scope(sema->symtab);
     
     if (decl->data.func_decl.func_type && !mcc_type_is_void(decl->data.func_decl.func_type))
         sema_check_object_alignment(sema, decl->data.func_decl.func_type, 0, true, "the result", decl->location);
@@ -339,17 +347,8 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
     } else if (sym && decl->data.var_decl.init) {
         mcc_type_t *init_type = sema_analyze_expr(sema, decl->data.var_decl.init);
 
-        if (mcc_type_is_integer(var_type) &&
-            decl->data.var_decl.init->kind != AST_INT_LIT &&
-            decl->data.var_decl.init->kind != AST_CHAR_LIT) {
-            int64_t value;
-            if (sema_eval_const_expr(sema, decl->data.var_decl.init, &value)) {
-                mcc_ast_node_t *init = decl->data.var_decl.init;
-                init->kind = AST_INT_LIT;
-                init->data.int_lit.value = (uint64_t)value;
-                init->data.int_lit.suffix = INT_SUFFIX_NONE;
-            }
-        }
+        if (mcc_type_is_integer(var_type) || mcc_type_is_floating(var_type))
+            sema_fold_integer_constants(sema, decl->data.var_decl.init);
 
         /* Complete an array of unknown bound from its initializer.  Keeping a
          * zero-length surrogate here made codegen emit a zero-sized global

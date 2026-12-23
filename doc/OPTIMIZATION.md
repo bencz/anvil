@@ -1585,8 +1585,8 @@ as such a branch would bypass the header's PHIs. The rewrite makes its blocks
 and instructions before changing anything, so a failed allocation leaves the
 function as it was. Only a function whose frame a call in return position may
 reuse is rewritten (`anvil_func_frame_reusable`: tail calls enabled, defined,
-not variadic, no parameter attributes such as by-value aggregates, no alloca
-or `va_start`).
+not variadic, no parameter attributes such as by-value aggregates, no alloca,
+`va_start` or `stack_restore`).
 
 ### Sibling Calls (code generation) - O1
 

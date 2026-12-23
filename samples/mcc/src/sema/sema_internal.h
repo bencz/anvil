@@ -43,6 +43,11 @@ mcc_type_t *sema_analyze_comma_expr(mcc_sema_t *sema, mcc_ast_node_t *expr);
  * size; diagnostics are reported through the context. */
 mcc_type_t *sema_resolve_initializer(mcc_sema_t *sema, mcc_type_t *type,
                                      mcc_ast_node_t *init);
+/* Folds initializer expression `expr` to an integer literal where it is an
+ * integer constant expression, and the integer operands of a floating one
+ * (C11 6.6p8), so its diagnostics are reported once, here, and code
+ * generation reads the literals. */
+void sema_fold_integer_constants(mcc_sema_t *sema, mcc_ast_node_t *expr);
 
 /* Statement Analysis (sema_stmt.c) */
 bool sema_analyze_stmt(mcc_sema_t *sema, mcc_ast_node_t *stmt);
@@ -73,13 +78,23 @@ bool sema_check_complete_type(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t
 bool sema_check_object_alignment(mcc_sema_t *sema, mcc_type_t *type, size_t align, bool on_stack, const char *what, mcc_location_t loc);
 /* Whether `expr` (analysed) designates a bit-field. */
 bool sema_is_bitfield(mcc_ast_node_t *expr);
-mcc_type_t *sema_apply_integer_promotions(mcc_sema_t *sema, mcc_type_t *type);
 mcc_type_t *sema_apply_usual_conversions(mcc_sema_t *sema, mcc_type_t *lhs, mcc_type_t *rhs);
+/* The type of `op` on arithmetic operands (C11 6.5.3.3, 6.5.5 to 6.5.14):
+ * int for a comparison, a logical operator or !, the left operand's promoted
+ * type for a shift, the promoted operand for unary -, + and ~, the usual
+ * arithmetic conversions otherwise.  The semantic pass and the constant
+ * evaluator (at parse time, before any node is typed) both use them; they
+ * live in sema_const.c, which the layout unit test (tests/unit/layout.c)
+ * links without the rest of the semantic pass. */
+mcc_type_t *sema_arith_binary_type(mcc_type_context_t *types, mcc_binop_t op, mcc_type_t *lhs, mcc_type_t *rhs);
+mcc_type_t *sema_arith_unary_type(mcc_type_context_t *types, mcc_unop_t op, mcc_type_t *operand);
 mcc_type_t *sema_apply_array_decay(mcc_sema_t *sema, mcc_type_t *type);
 mcc_type_t *sema_apply_function_decay(mcc_sema_t *sema, mcc_type_t *type);
 
 /* Constant Expression Evaluation (sema_const.c) */
 bool sema_eval_const_expr(mcc_sema_t *sema, mcc_ast_node_t *expr, int64_t *result);
+/* The type of integer constant `lit`; `fits` (may be NULL) is false when no type represents its value. */
+mcc_type_t *sema_int_literal_type(mcc_type_context_t *types, const mcc_ast_node_t *lit, bool *fits);
 bool sema_is_null_pointer_constant(mcc_sema_t *sema, mcc_ast_node_t *expr);
 
 /* Dump Functions (sema_dump.c) */

@@ -190,9 +190,58 @@ static void test_relaxation(void)
     }
 }
 
+/* Counted records (instructions of several lengths), each branch reaching
+ * 100 bytes: A, at byte 10, branches 98 bytes on, past B, at byte 101,
+ * whose label is at byte 0 (past its reach).  B's far form, 6 bytes longer,
+ * puts A's label 104 bytes away: both take their far forms, and the near
+ * ones leave the text.  With A's label 92 bytes on (98 after B's growth) A
+ * stays.  Mixing counted and measured records fails. */
+static void test_counted_relaxation(void)
+{
+    for (int shape = 0; shape < 3; shape++) {
+        anvil_branch_reach_t reach;
+        anvil_branch_reach_init(&reach);
+        anvil_strbuf_t code;
+        anvil_strbuf_init(&code);
+        size_t a_label = shape == 1 ? 92 : 98;
+        anvil_branch_reach_add_counted_label(&reach, 2, code.len, 0);
+        anvil_strbuf_append(&code, "L2:\n");
+        size_t at = code.len;
+        anvil_strbuf_append(&code, "  NEAR A\n");
+        anvil_branch_reach_add_counted_site(&reach, &code, at, 10, 1, 100, "  FAR A\n", 6);
+        at = code.len;
+        anvil_strbuf_append(&code, "  NEAR B\n");
+        anvil_branch_reach_add_counted_site(&reach, &code, at, 101, 2, 100, "  FAR B\n", 6);
+        if (shape == 2)
+            anvil_branch_reach_add_label(&reach, 3, code.len);
+        anvil_branch_reach_add_counted_label(&reach, 1, code.len, 10 + a_label);
+        anvil_strbuf_append(&code, "L1:\n");
+        bool applied = anvil_branch_reach_apply(&reach, &code, 0);
+        anvil_mir_block_t target = 0;
+        bool valid;
+        if (shape == 2) {
+            valid = !applied;
+        } else {
+            bool a_far = shape == 0;
+            valid = applied && !code.failed && strstr(code.data, "  FAR B\n") && !strstr(code.data, "NEAR B") &&
+                    (strstr(code.data, a_far ? "  FAR A\n" : "  NEAR A\n") != NULL) && anvil_branch_reach_replaced(&reach, 1, &target) &&
+                    target == 2 && anvil_branch_reach_replaced(&reach, 0, &target) == a_far;
+        }
+        static const char *const what[] = {"counted relaxation: a replaced branch pushes an earlier one out of reach",
+                                           "counted relaxation: a branch within reach after the growth stays",
+                                           "counted relaxation: counted and measured records do not mix"};
+        CHECK(valid, what[shape]);
+        if (!valid && code.data)
+            fprintf(stderr, "%s\n", code.data);
+        anvil_strbuf_destroy(&code);
+        anvil_branch_reach_destroy(&reach);
+    }
+}
+
 int main(void)
 {
     test_relaxation();
+    test_counted_relaxation();
     test_far_branches();
     test_long_function_name();
     if (failures) {

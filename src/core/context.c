@@ -204,7 +204,9 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .loop_align = 1,
         .wide_scalar_align = 8,
         .misaligned_integer_access = true, /* byte-oriented operands */
-        .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
+        /* SYSV: the Linux s390x ELF ABI (GNU assembler syntax). */
+        .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0},
+                     {ANVIL_ABI_BIT(ANVIL_ABI_SYSV), ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
     [ANVIL_ARCH_PPC32] = {
         .arch = ANVIL_ARCH_PPC32,
@@ -639,6 +641,15 @@ bool anvil_ctx_has_target(const anvil_ctx_t *ctx)
            ctx->backend != NULL;
 }
 
+/* The syntax the configured target prints under `abi`. */
+static anvil_syntax_t ctx_abi_syntax(const anvil_ctx_t *ctx, anvil_abi_t abi)
+{
+    const anvil_backend_ops_t *ops = ctx->backend ? ctx->backend->ops : NULL;
+    if (abi == ANVIL_ABI_DEFAULT)
+        abi = arch_info_table[ctx->arch].abi;
+    return ops && ops->abi_syntax ? ops->abi_syntax(ctx->backend, abi) : arch_info_table[ctx->arch].syntax;
+}
+
 anvil_error_t anvil_ctx_set_syntax(anvil_ctx_t *ctx, anvil_syntax_t syntax)
 {
     if (!ctx) return ANVIL_ERR_INVALID_ARG;
@@ -652,7 +663,7 @@ anvil_error_t anvil_ctx_set_syntax(anvil_ctx_t *ctx, anvil_syntax_t syntax)
                         "Select a target before setting assembly syntax");
         return ANVIL_ERR_NO_TARGET;
     }
-    if (syntax != ANVIL_SYNTAX_DEFAULT && syntax != arch_info_table[ctx->arch].syntax) {
+    if (syntax != ANVIL_SYNTAX_DEFAULT && syntax != ctx_abi_syntax(ctx, ctx->abi)) {
         anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG,
                         "Assembly syntax is not supported by the selected target");
         return ANVIL_ERR_INVALID_ARG;
@@ -695,6 +706,10 @@ anvil_error_t anvil_ctx_set_abi(anvil_ctx_t *ctx, anvil_abi_t abi)
         !(ctx->backend->ops->abi_support & (1u << abi))) {
         anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "The %s backend does not implement the requested ABI",
                         ctx->backend->ops->name ? ctx->backend->ops->name : "selected");
+        return ANVIL_ERR_INVALID_ARG;
+    }
+    if (ctx->syntax != ANVIL_SYNTAX_DEFAULT && ctx->syntax != ctx_abi_syntax(ctx, abi)) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "The selected assembly syntax is not printed under the requested ABI; select the ABI first");
         return ANVIL_ERR_INVALID_ARG;
     }
     /* A context still on the old ABI's default model moves to the new

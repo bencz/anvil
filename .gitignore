@@ -10,6 +10,7 @@ __pycache__/
 *.s
 *.asm
 *.hlasm
+!bench/ir/qemu/*.s
 
 # IR dump files
 *.ir

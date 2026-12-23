@@ -165,6 +165,8 @@ static bool sched_barrier(const anvil_mir_func_t *func, const anvil_mir_schedule
     case ANVIL_MIR_OP_VA_START:
     case ANVIL_MIR_OP_ATOMIC:
     case ANVIL_MIR_OP_DYN_ALLOCA:
+    case ANVIL_MIR_OP_STACK_SAVE:
+    case ANVIL_MIR_OP_STACK_RESTORE:
     case ANVIL_MIR_OP_KEEPALIVE:
     case ANVIL_MIR_OP_DECIMAL:
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:

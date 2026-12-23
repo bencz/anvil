@@ -137,7 +137,10 @@ so rebuild it (`make -C samples/mcc`) after a library change, and never rebuild 
   PPC64LE (`--lib lib/libanvil.a --mcc samples/mcc/mcc`; `--sysroot` is the directory holding the C library's `include/`
   and `lib/`, `usr/<triple>` of extracted Debian cross packages, such as `usr/aarch64-linux-gnu`; `--qemu` when the
   target's `qemu-*-static` is not on the path); every target's kernels through `bench/ir/run.sh --arch=...`, which
-  compares the outputs with clang's. SystemZ (HLASM) cannot run here: its changes
-  are checked by unit tests and by reading the emitted code.
+  compares the outputs with clang's. Linux s390x runs under qemu-user through `tests/run_qemu.py --corpus --arch=s390x`
+  (assembled and linked by GNU binutils, `s390x-linux-gnu-as` and `-ld`; `--sysroot` such as
+  `~/.local/share/cross-sysroots/zarch/usr/s390x-linux-gnu`; qemu models CPUs up to z15, so newer models are checked by
+  unit tests only). The HLASM targets cannot run here: their changes are checked by unit tests and by reading the
+  emitted code.
 - Optimizer, MachineIR and printer changes: csmith differential fuzzing and sanitizers (doc/HACKING.md, "Testing").
 - For documentation-only changes, check facts, links, line length and the diff; avoid unrelated suites.

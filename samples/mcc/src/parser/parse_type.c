@@ -1329,6 +1329,9 @@ static mcc_type_t *parse_function_suffix(mcc_parser_t *p, mcc_type_t *return_typ
             
             mcc_func_param_t *param = parse_parameter(p, param_base);
             if (!param) return NULL;
+            /* Later parameters' bounds see it (prototype scope, left
+             * below). */
+            parse_hide_enumerator(p, param->name, p->typedef_depth + 1);
             
             if (!params) params = param;
             if (param_tail) param_tail->next = param;
@@ -1352,6 +1355,13 @@ static mcc_type_t *parse_function_suffix(mcc_parser_t *p, mcc_type_t *return_typ
 end_params:
     parse_expect(p, TOK_RPAREN, ")");
     parse_check_return_type(p, return_type);
+    /* The parameters' scope ends with the list. */
+    for (mcc_enum_entry_t **entry = &p->enumerators; *entry;) {
+        if ((*entry)->hidden && (*entry)->depth > p->typedef_depth)
+            *entry = (*entry)->next;
+        else
+            entry = &(*entry)->next;
+    }
     
     mcc_type_t *func = mcc_type_function(p->types, return_type, params, num_params, is_variadic);
     if (!func)

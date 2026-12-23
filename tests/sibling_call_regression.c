@@ -25,23 +25,25 @@ typedef struct {
     const char *pic_jump;       /* position-independent: the jump to an external function (NULL: a call) */
     bool variadic_needs_stack;  /* two int arguments to a variadic callee need stack a one-argument caller lacks */
     anvil_cpu_model_t cpu;      /* ANVIL_CPU_GENERIC: the platform's default */
+    bool kept_argument;         /* the fifth integer argument travels in a register the epilogue restores (s390x R6): ten keep their call */
 } target_t;
 
 static const target_t targets[] = {
-    {"x86-64", ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "\tjmp ", "\tcall ", "\tjmp *%r11", false, false, "\tjmp ext@PLT\n", false, ANVIL_CPU_GENERIC},
-    {"x86-64 darwin", ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, "\tjmp _", "\tcall _", "\tjmp *%r11", false, false, "\tjmp _ext\n", false, ANVIL_CPU_GENERIC},
-    {"x86-64 win64", ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, "\tjmp ", "\tcall ", "\trex64 jmp *%r11", false, false, "\tjmp ext\n", false, ANVIL_CPU_GENERIC},
-    {"i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "\tjmp ", "\tcall ", "\tjmp *%eax", false, true, "\tjmp *ext@GOT(%eax)\n", true, ANVIL_CPU_GENERIC},
-    {"i386 x87", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "\tjmp ", "\tcall ", "\tjmp *%eax", false, true, "\tjmp *ext@GOT(%eax)\n", true, ANVIL_CPU_X86_I486},
-    {"arm64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", "\tbr x16", false, false, "\tb ext\n", false, ANVIL_CPU_GENERIC},
-    {"arm64 darwin", ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, "\tb _", "\tbl _", "\tbr x16", false, false, "\tb _ext\n", true, ANVIL_CPU_GENERIC},
-    {"ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", "\tbctr\n", false, false, NULL, false, ANVIL_CPU_GENERIC},
-    {"ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true, ANVIL_CPU_GENERIC},
-    {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true, ANVIL_CPU_GENERIC},
+    {"x86-64", ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "\tjmp ", "\tcall ", "\tjmp *%r11", false, false, "\tjmp ext@PLT\n", false, ANVIL_CPU_GENERIC, false},
+    {"x86-64 darwin", ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, "\tjmp _", "\tcall _", "\tjmp *%r11", false, false, "\tjmp _ext\n", false, ANVIL_CPU_GENERIC, false},
+    {"x86-64 win64", ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, "\tjmp ", "\tcall ", "\trex64 jmp *%r11", false, false, "\tjmp ext\n", false, ANVIL_CPU_GENERIC, false},
+    {"i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "\tjmp ", "\tcall ", "\tjmp *%eax", false, true, "\tjmp *ext@GOT(%eax)\n", true, ANVIL_CPU_GENERIC, false},
+    {"i386 x87", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "\tjmp ", "\tcall ", "\tjmp *%eax", false, true, "\tjmp *ext@GOT(%eax)\n", true, ANVIL_CPU_X86_I486, false},
+    {"arm64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", "\tbr x16", false, false, "\tb ext\n", false, ANVIL_CPU_GENERIC, false},
+    {"arm64 darwin", ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, "\tb _", "\tbl _", "\tbr x16", false, false, "\tb _ext\n", true, ANVIL_CPU_GENERIC, false},
+    {"ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", "\tbctr\n", false, false, NULL, false, ANVIL_CPU_GENERIC, false},
+    {"ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true, ANVIL_CPU_GENERIC, false},
+    {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true, ANVIL_CPU_GENERIC, false},
+    {"s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, "\tjg\t", "\tbrasl\t%r14,", "\tbr\t%r1\n", false, false, NULL, false, ANVIL_CPU_GENERIC, true},
 };
 
-/* The printed function `name`: from its label to the next blank line, the
- * last line's newline included. */
+/* The printed function `name`: from its label to the next blank line or
+ * size directive, the last line's newline included. */
 static char *function_text(const char *assembly, const char *name)
 {
     char label[64];
@@ -49,7 +51,9 @@ static char *function_text(const char *assembly, const char *name)
         snprintf(label, sizeof(label), "\n%s%s:\n", prefix, name);
         const char *start = strstr(assembly, label);
         if (start) {
-            const char *end = strstr(start + 1, "\n\n");
+            const char *end = strstr(start + 1, "\n\n"), *size = strstr(start + 1, "\n\t.size ");
+            if (size && (!end || size < end))
+                end = size + 1;
             size_t length = end ? (size_t)(end - start) + 1 : strlen(start);
             char *text = malloc(length + 1);
             if (text) {
@@ -97,7 +101,8 @@ static bool jumps_to(const char *text, const target_t *target, const char *calle
 /* A call stays, direct or indirect (through CTR on PowerPC). */
 static bool calls(const char *text, const target_t *target)
 {
-    return text && (strstr(text, target->call) || strstr(text, "\tcall *") || strstr(text, "\tblr x") || strstr(text, "\tbctrl\n"));
+    return text && (strstr(text, target->call) || strstr(text, "\tcall *") || strstr(text, "\tblr x") || strstr(text, "\tbctrl\n") ||
+                    strstr(text, "\tbasr\t%r14,"));
 }
 
 static anvil_func_t *define(anvil_module_t *module, const char *name, anvil_type_t *type, anvil_linkage_t linkage)
@@ -165,9 +170,9 @@ static anvil_func_t *define_choice(anvil_module_t *module, const char *name, anv
  * argument changed, one the module defines (too large to inline), nothing
  * returned of a result, a result through a pointer, ten arguments passed
  * on swapped (some on the stack), more stack arguments than arrived, a
- * floating result dropped, a local whose address escapes, a function with
- * tail calls disabled, and calls on both arms of a conditional whose merge
- * block returns. */
+ * floating result dropped, a local whose address escapes, a function that
+ * restores the stack pointer, a function with tail calls disabled, and calls
+ * on both arms of a conditional whose merge block returns. */
 static bool check_target(const target_t *target, anvil_opt_level_t level, anvil_reloc_model_t reloc)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
@@ -246,6 +251,13 @@ static bool check_target(const target_t *target, anvil_opt_level_t level, anvil_
     anvil_build_store(ctx, anvil_func_get_param(func, 0), slot);
     anvil_build_ret(ctx, call(ctx, read, &slot, 1));
 
+    /* A stack restore moves the stack pointer the frame is released from:
+     * the call stays. */
+    func = define(module, "restores", unary, ANVIL_LINK_EXTERNAL);
+    ok &= anvil_build_stack_restore(ctx, anvil_build_stack_save(ctx, "extent"));
+    arg = anvil_func_get_param(func, 0);
+    anvil_build_ret(ctx, call(ctx, anvil_func_get_value(local), &arg, 1));
+
     /* Callees of the module (every target, the TOC ones included): ten
      * arguments swapped in pairs (the last ones among their stack slots),
      * passed on in place but the first, and a variadic callee from a
@@ -283,9 +295,9 @@ static bool check_target(const target_t *target, anvil_opt_level_t level, anvil_
 
     char *assembly = NULL;
     size_t length = 0;
-    ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    ok = ok && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
     const char *names[] = {"pass_on", "to_local", "drop", "through", "swap10", "widen", "drop_fp", "escapes", "kept", "choose", "choose_void",
-                           "swap_local10", "nine_to_variadic", "same_local10", "one_to_variadic", "partial"};
+                           "swap_local10", "nine_to_variadic", "same_local10", "one_to_variadic", "partial", "restores"};
     char *text[sizeof(names) / sizeof(names[0])];
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         text[i] = ok ? function_text(assembly, names[i]) : NULL;
@@ -304,15 +316,15 @@ static bool check_target(const target_t *target, anvil_opt_level_t level, anvil_
         ok &= jumps_to(text[1], target, "local");
         ok &= external ? jumps_to(text[2], target, "ext") : calls(text[2], target);
         ok &= target->indirect ? strstr(text[3], target->indirect) && !calls(text[3], target) : calls(text[3], target);
-        ok &= external ? jumps_to(text[4], target, "ext10") : calls(text[4], target);
+        ok &= external && !target->kept_argument ? jumps_to(text[4], target, "ext10") : calls(text[4], target);
         ok &= calls(text[5], target);
         ok &= !target->x87_results && external ? jumps_to(text[6], target, "extd") : calls(text[6], target);
-        ok &= calls(text[7], target) && calls(text[8], target);
+        ok &= calls(text[7], target) && calls(text[8], target) && calls(text[16], target);
         for (size_t i = 9; i < 11; i++)
             ok &= jumps_to(text[i], target, "local") && jumps_to(text[i], target, "other");
-        ok &= jumps_to(text[11], target, "local10");
+        ok &= target->kept_argument ? calls(text[11], target) : jumps_to(text[11], target, "local10");
         ok &= jumps_to(text[12], target, "vsum");
-        ok &= jumps_to(text[13], target, "local10");
+        ok &= target->kept_argument ? calls(text[13], target) : jumps_to(text[13], target, "local10");
         ok &= target->variadic_needs_stack ? calls(text[14], target) : jumps_to(text[14], target, "vsum");
         ok &= !target->shares_toc || stores_to_incoming(text[11]);
         ok &= jumps_to(text[15], target, "local");
@@ -1010,7 +1022,9 @@ int main(void)
     for (size_t i = 0; i < sizeof(mainframes) / sizeof(mainframes[0]); i++)
         ok &= check_systemz(mainframes[i]);
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
-        ok &= check_partial_merge(&targets[i]) && check_in_place(&targets[i]) && check_far_stack_args(&targets[i]) &&
+        /* Ten or more int parameters leave s390x's R6 an argument, which
+         * keeps every such call a call (kept_argument). */
+        ok &= check_partial_merge(&targets[i]) && (targets[i].kept_argument || (check_in_place(&targets[i]) && check_far_stack_args(&targets[i]))) &&
               ((targets[i].arch != ANVIL_ARCH_PPC32 && targets[i].arch != ANVIL_ARCH_PPC64 && targets[i].arch != ANVIL_ARCH_PPC64LE) ||
                check_ppc_narrow_stack_params(&targets[i]));
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)

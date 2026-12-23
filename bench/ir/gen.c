@@ -9,14 +9,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* SysV where the target has it (the C references' convention), the
+ * target's own ABI otherwise. */
 static const struct {
     const char *name;
     anvil_arch_t arch;
+    anvil_abi_t abi;
 } arches[] = {
-    {"x86_64", ANVIL_ARCH_X86_64}, {"x86", ANVIL_ARCH_X86},     {"arm64", ANVIL_ARCH_ARM64},
-    {"ppc64", ANVIL_ARCH_PPC64},   {"ppc64le", ANVIL_ARCH_PPC64LE}, {"ppc32", ANVIL_ARCH_PPC32},
+    {"x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV}, {"x86", ANVIL_ARCH_X86, ANVIL_ABI_SYSV},         {"arm64", ANVIL_ARCH_ARM64, ANVIL_ABI_SYSV},
+    {"ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_SYSV},   {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_SYSV}, {"ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_SYSV},
+    /* z/Architecture under the Linux s390x ELF ABI. */
+    {"s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV},
     /* HLASM output: for reading (run.sh does not assemble it). */
-    {"zarch", ANVIL_ARCH_ZARCH},   {"s390", ANVIL_ARCH_S390},       {"s370", ANVIL_ARCH_S370},
+    {"zarch", ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT}, {"s390", ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT},   {"s370", ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT},
 };
 
 static int usage(void)
@@ -41,6 +46,7 @@ int main(int argc, char **argv)
         return usage();
 
     anvil_arch_t arch = ANVIL_ARCH_X86_64;
+    anvil_abi_t abi = ANVIL_ABI_SYSV;
     const char *cpu_name = NULL;
     bool dump_ir = false, dump_mir = false;
     anvil_opt_level_t level = ANVIL_OPT_STANDARD;
@@ -49,6 +55,7 @@ int main(int argc, char **argv)
         for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++)
             if (strncmp(argv[i], "--arch=", 7) == 0 && strcmp(argv[i] + 7, arches[a].name) == 0) {
                 arch = arches[a].arch;
+                abi = arches[a].abi;
                 known = true;
             }
         if (strcmp(argv[i], "--ir") == 0) {
@@ -73,11 +80,8 @@ int main(int argc, char **argv)
     }
 
     anvil_ctx_t *ctx = anvil_ctx_create();
-    /* SysV where the target has it (the C references' convention), the
-     * target's own ABI otherwise. */
-    if (ctx && anvil_ctx_set_target(ctx, arch) == ANVIL_OK)
-        (void)anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV);
-    if (!ctx || anvil_ctx_get_arch_info(ctx) == NULL) {
+    bool ready = ctx && anvil_ctx_set_target(ctx, arch) == ANVIL_OK && (abi == ANVIL_ABI_DEFAULT || anvil_ctx_set_abi(ctx, abi) == ANVIL_OK);
+    if (!ready || anvil_ctx_get_arch_info(ctx) == NULL) {
         fprintf(stderr, "cannot set up the target: %s\n", ctx ? anvil_ctx_get_error(ctx) : anvil_error_string(ANVIL_ERR_NOMEM));
         return 1;
     }

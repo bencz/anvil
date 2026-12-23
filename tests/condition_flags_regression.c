@@ -1,6 +1,7 @@
 /* Conditions read from the flags on every target: one compare read by two
  * selects and a branch is printed once and never re-tested as a boolean
- * (anvil_mir_isel_flag_readers), an instruction between its readers that
+ * (anvil_mir_isel_flag_readers; SystemZ in HLASM and in the Linux s390x
+ * GNU as form alike), an instruction between its readers that
  * would change the flags moves before it or after the last
  * (anvil_mir_gather_flag_readers), a compare with its own readers among
  * them included, and an x86 add printed as lea stays; a ZEXT reader is
@@ -351,6 +352,20 @@ static const condition_case_t cases[] = {
     {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, false, SHIFT_COUNT, "\tlsl ", 1, {NULL, NULL}},
 };
 
+/* The Linux s390x form (ANVIL_ABI_SYSV), printed for GNU as by the same
+ * printer as HLASM: the same flag readers. */
+static const condition_case_t gnu_systemz_cases[] = {
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, SHARED, "\tcr\t", 1, {"\tltr\t", NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, SHARED_ZERO, "\tcr\t", 1, {"\tltr\t", NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, SHARED_FP, "\tcdbr\t", 1, {"\tltr\t", NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, AND_TEST, "\ttmll\t", 1, {"\tnill\t", "\tltr\t"}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, COUNT_SELECT, "\tcgr\t", 1, {NULL, NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, ZEXT_STORE, "\tlocgr\t", 0, {"\tltr\t", NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, ZEXT_STORE, "\tcr\t", 1, {NULL, NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, FP_IMM_SELECT, "\tcdbr\t", 1, {"\tltr\t", NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, false, COUNT_SELECT, "\tlocghi\t", 1, {"\tn\t", "\tllgfr\t"}},
+};
+
 /* In an i386 PIC function: the add of the GOT's offset is never between a
  * compare and a cmov reading it. */
 static bool got_add_apart(const char *text)
@@ -362,15 +377,17 @@ static bool got_add_apart(const char *text)
     return !cmov || (compare && compare < cmov) || (test && test < cmov);
 }
 
-/* The assembly of `shape` at O2 for the target (z/Architecture with IEEE
- * floating point), NULL where code generation fails. */
-static char *generate(anvil_arch_t arch, anvil_cpu_model_t cpu, bool pic, shape_t shape)
+/* The assembly of `shape` at O2 for the target under `abi` (z/Architecture
+ * with IEEE floating point), NULL where code generation fails. */
+static char *generate(anvil_arch_t arch, anvil_abi_t abi, anvil_cpu_model_t cpu, bool pic, shape_t shape)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     if (!ctx)
         return NULL;
     if (cpu != ANVIL_CPU_GENERIC)
         anvil_ctx_set_cpu(ctx, cpu);
+    if (abi != ANVIL_ABI_DEFAULT)
+        anvil_ctx_set_abi(ctx, abi);
     if (pic)
         anvil_ctx_set_reloc_model(ctx, ANVIL_RELOC_PIC);
     if (arch == ANVIL_ARCH_ZARCH)
@@ -389,11 +406,11 @@ static char *generate(anvil_arch_t arch, anvil_cpu_model_t cpu, bool pic, shape_
     return assembly;
 }
 
-static void test_cases(void)
+static void test_cases(const condition_case_t *table, size_t count, anvil_abi_t abi)
 {
-    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
-        const condition_case_t *test = &cases[c];
-        char *assembly = generate(test->arch, test->cpu, test->pic, test->shape);
+    for (size_t c = 0; c < count; c++) {
+        const condition_case_t *test = &table[c];
+        char *assembly = generate(test->arch, abi, test->cpu, test->pic, test->shape);
         bool generated = assembly != NULL;
         int times = generated ? (int)count_lines(assembly, test->line, NULL) : 0;
         bool ok = generated && (test->times ? times == test->times : times > 0);
@@ -402,7 +419,7 @@ static void test_cases(void)
         if (ok && test->pic && test->arch == ANVIL_ARCH_X86)
             ok = got_add_apart(assembly);
         char message[200];
-        snprintf(message, sizeof(message), "case %zu (arch %d, shape %d): `%s` %d time(s), without `%s` `%s`", c, (int)test->arch, (int)test->shape,
+        snprintf(message, sizeof(message), "case %zu (arch %d, ABI %d, shape %d): `%s` %d time(s), without `%s` `%s`", c, (int)test->arch, (int)abi, (int)test->shape,
                  test->line + 1, test->times, test->absent[0] ? test->absent[0] + 1 : "", test->absent[1] ? test->absent[1] + 1 : "");
         CHECK(ok, message);
         if (!ok && assembly)
@@ -462,7 +479,10 @@ static const char *const hlasm_setters[] = {"CR", "CGR", "C", "CG", "CH", "CHI",
 static const char *const hlasm_writers[] = {"A*", "S", "SY", "SH", "SHY", "SP", "SR*", "SG*", "SL*", "SDBR", "SEBR", "SDR", "SER", "N*", "O*", "X*", "LC*",
                                             "LP*", "LN*", "RISBG", "ICM*", "ZAP", "CS", "CSG", "TRT", "MVCL*", "FLOGR", "POPCNT", "CFDBR", "CFEBR",
                                             "CGDBR", "CGEBR", "CLFDBR", "CLGDBR", "BALR", "BASR", "BAL", "BAS", "BRASL", NULL};
-static const char *const hlasm_readers[] = {"LOC*", "SEL*", "BRC", "BC", NULL};
+/* Branches on condition: by mask, or by the extended mnemonics the printer
+ * spells them with (relative J..., long relative JG..., based B...). */
+static const char *const hlasm_readers[] = {"LOC*", "SEL*", "BRC", "BRCL", "BC", "JE", "JNE", "JL", "JNL", "JH", "JNH", "JO", "JNO", "JGE", "JGNE", "JGL",
+                                            "JGNL", "JGH", "JGNH", "JGO", "JGNO", "BE", "BNE", "BL", "BNL", "BH", "BNH", "BO", "BNO", NULL};
 
 static const flag_rules_t x86_rules = {false, false, x86_setters, x86_writers, x86_readers};
 static const flag_rules_t arm64_rules = {false, false, arm64_setters, arm64_writers, arm64_readers};
@@ -636,7 +656,7 @@ static void test_form_cases(void)
 {
     for (size_t k = 0; k < sizeof(form_cases) / sizeof(form_cases[0]); k++) {
         const form_case_t *test = &form_cases[k];
-        char *assembly = generate(test->arch, test->cpu, false, test->shape);
+        char *assembly = generate(test->arch, ANVIL_ABI_DEFAULT, test->cpu, false, test->shape);
         int forms = 0;
         bool between = false;
         int readers = assembly && test->form ? flag_readers_hold(assembly, flag_rules(test->arch), test->form, &forms, &between) : -1;
@@ -870,7 +890,7 @@ static void test_far_frame(int frame_bytes, bool slot_add_sets_cc)
 
 /* Every FCMP predicate read by a select and a branch: the flags each
  * time, never a boolean tested again (`retest`). */
-static void test_fp_predicates(anvil_arch_t arch, anvil_cpu_model_t cpu, const char *retest)
+static void test_fp_predicates(anvil_arch_t arch, anvil_abi_t abi, anvil_cpu_model_t cpu, const char *retest)
 {
     for (int pred = ANVIL_FCMP_FALSE; pred <= ANVIL_FCMP_TRUE; pred++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -880,6 +900,8 @@ static void test_fp_predicates(anvil_arch_t arch, anvil_cpu_model_t cpu, const c
         }
         if (cpu != ANVIL_CPU_GENERIC)
             anvil_ctx_set_cpu(ctx, cpu);
+        if (abi != ANVIL_ABI_DEFAULT)
+            anvil_ctx_set_abi(ctx, abi);
         if (arch == ANVIL_ARCH_ZARCH)
             anvil_ctx_set_fp_format(ctx, ANVIL_FP_IEEE754);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
@@ -1126,15 +1148,21 @@ static const constant_arm_case_t constant_arm_cases[] = {
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, false, false, 32, 0, ARM_X, "\tmovl $0, ", NULL, "\tcmov"},
 };
 
+/* The same in the Linux s390x form (GNU as). */
+static const constant_arm_case_t gnu_constant_arm_cases[] = {
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, false, false, 64, ARM_X, 5, "\tlocghi\t", ",5,", "\tlghi"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, false, false, 64, 9, -3, "\tlocghi\t", ",9,", "\tlocgr"},
+};
+
 static anvil_value_t *constant_arm(anvil_ctx_t *ctx, uint16_t bits, int value)
 {
     return bits == 8 ? anvil_const_i8(ctx, (int8_t)value) : bits == 32 ? anvil_const_i32(ctx, value) : anvil_const_i64(ctx, value);
 }
 
-static void test_constant_arms(void)
+static void test_constant_arms(const constant_arm_case_t *table, size_t count, anvil_abi_t abi)
 {
-    for (size_t k = 0; k < sizeof(constant_arm_cases) / sizeof(constant_arm_cases[0]); k++) {
-        const constant_arm_case_t *test = &constant_arm_cases[k];
+    for (size_t k = 0; k < count; k++) {
+        const constant_arm_case_t *test = &table[k];
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
         if (!ctx) {
             CHECK(false, "target context");
@@ -1142,6 +1170,8 @@ static void test_constant_arms(void)
         }
         if (test->cpu != ANVIL_CPU_GENERIC)
             anvil_ctx_set_cpu(ctx, test->cpu);
+        if (abi != ANVIL_ABI_DEFAULT)
+            anvil_ctx_set_abi(ctx, abi);
         if (test->arch == ANVIL_ARCH_ZARCH)
             anvil_ctx_set_fp_format(ctx, ANVIL_FP_IEEE754);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
@@ -1683,7 +1713,8 @@ static void test_systemz_extension_between(anvil_cpu_model_t cpu, unsigned bits,
 int main(void)
 {
     test_constant_arm_fixed_after_marking();
-    test_cases();
+    test_cases(cases, sizeof(cases) / sizeof(cases[0]), ANVIL_ABI_DEFAULT);
+    test_cases(gnu_systemz_cases, sizeof(gnu_systemz_cases) / sizeof(gnu_systemz_cases[0]), ANVIL_ABI_SYSV);
     test_tested_operations_follow_the_target();
     test_step_moves_to_its_test(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\tsubq $2, %rdi\n\tj", "\ttestq %rdi");
     test_step_moves_to_its_test(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "\tsubl $2, ", "\ttestl");
@@ -1718,7 +1749,8 @@ int main(void)
     test_vector_fcmp(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, ANVIL_FCMP_ONE, "\txvcmpgtsp %vs", "\txvcmpgtsp %vs", "\txxlor %vs");
     test_far_frame(8192, false);
     test_far_frame(1 << 20, true);
-    test_constant_arms();
+    test_constant_arms(constant_arm_cases, sizeof(constant_arm_cases) / sizeof(constant_arm_cases[0]), ANVIL_ABI_DEFAULT);
+    test_constant_arms(gnu_constant_arm_cases, sizeof(gnu_constant_arm_cases) / sizeof(gnu_constant_arm_cases[0]), ANVIL_ABI_SYSV);
     for (size_t k = 0; k < sizeof(ppc_select_cases) / sizeof(ppc_select_cases[0]); k++)
         test_ppc_select_mir(&ppc_select_cases[k]);
     for (size_t k = 0; k < sizeof(adjacent_cases) / sizeof(adjacent_cases[0]); k++)
@@ -1759,16 +1791,17 @@ int main(void)
     CHECK(gathered_add(false, GATHER_BRANCH) == 6, "an add reading a select's result before a branch on the compare stays");
     test_gather_allocation_failure(GATHER_RISE);
     test_gather_allocation_failure(GATHER_SINK);
-    test_fp_predicates(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\tset");
-    test_fp_predicates(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "\tset");
-    test_fp_predicates(ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, "\tset");
-    test_fp_predicates(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_970, "\tcmpwi");
-    test_fp_predicates(ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, "\tcset");
-    test_fp_predicates(ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, "\tcmpwi");
-    test_fp_predicates(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "\tcmpwi");
-    test_fp_predicates(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, "         LTR");
-    test_fp_predicates(ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, "         LTR");
-    test_fp_predicates(ANVIL_ARCH_S370, ANVIL_CPU_GENERIC, "         LTR");
+    test_fp_predicates(ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, "\tset");
+    test_fp_predicates(ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, ANVIL_CPU_X86_PENTIUM4, "\tset");
+    test_fp_predicates(ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, ANVIL_CPU_X86_I486, "\tset");
+    test_fp_predicates(ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, ANVIL_CPU_PPC64_970, "\tcmpwi");
+    test_fp_predicates(ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, "\tcset");
+    test_fp_predicates(ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, "\tcmpwi");
+    test_fp_predicates(ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, ANVIL_CPU_PPC64_POWER9, "\tcmpwi");
+    test_fp_predicates(ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z196, "         LTR");
+    test_fp_predicates(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z196, "\tltr\t");
+    test_fp_predicates(ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, "         LTR");
+    test_fp_predicates(ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, "         LTR");
     test_int_to_fp(ANVIL_ARCH_X86_64, -7, false, true, true);
     test_int_to_fp(ANVIL_ARCH_X86_64, (INT64_C(1) << 60) + 1, true, true, true);
     test_int_to_fp(ANVIL_ARCH_X86_64, -1, false, false, true);

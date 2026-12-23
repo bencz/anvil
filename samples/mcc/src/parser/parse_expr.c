@@ -601,99 +601,40 @@ mcc_ast_node_t *parse_expression(mcc_parser_t *p)
  * Constant Expression
  * ============================================================ */
 
+bool parse_lookup_enumerator(mcc_parser_t *p, const char *name, int64_t *value)
+{
+    for (mcc_enum_entry_t *entry = p->enumerators; entry; entry = entry->next)
+        if (strcmp(entry->name, name) == 0) {
+            *value = entry->value;
+            return !entry->hidden;
+        }
+    return false;
+}
+
+void parse_hide_enumerator(mcc_parser_t *p, const char *name, int depth)
+{
+    int64_t value;
+    if (!name || !parse_lookup_enumerator(p, name, &value))
+        return;
+    mcc_enum_entry_t *hiding = mcc_alloc(p->ctx, sizeof(*hiding));
+    if (!hiding)
+        return;
+    hiding->name = name;
+    hiding->depth = depth;
+    hiding->hidden = true;
+    hiding->next = p->enumerators;
+    p->enumerators = hiding;
+}
+
+static bool parse_enumerator(void *data, const char *name, int64_t *value)
+{
+    return parse_lookup_enumerator(data, name, value);
+}
+
 bool parse_eval_int_constant(mcc_parser_t *p, mcc_ast_node_t *e, int64_t *out)
 {
-    int64_t a, b, c;
-    if (!e) return false;
-    switch (e->kind) {
-        case AST_INT_LIT:
-            *out = (int64_t)e->data.int_lit.value;
-            return true;
-        case AST_CHAR_LIT:
-            *out = (int64_t)e->data.char_lit.value;
-            return true;
-        case AST_IDENT_EXPR:
-            for (mcc_enum_entry_t *en = p->enumerators; en; en = en->next)
-                if (strcmp(en->name, e->data.ident_expr.name) == 0) {
-                    *out = en->value;
-                    return true;
-                }
-            return false;
-        case AST_SIZEOF_EXPR:
-            if (!e->data.sizeof_expr.type_arg) return false;
-            *out = (int64_t)mcc_type_sizeof(e->data.sizeof_expr.type_arg);
-            return *out > 0;
-        case AST_ALIGNOF_EXPR:
-            if (!e->data.alignof_expr.type_arg) return false;
-            *out = (int64_t)mcc_type_alignof(e->data.alignof_expr.type_arg);
-            return *out > 0;
-        case AST_CAST_EXPR: {
-            mcc_type_t *target = e->data.cast_expr.target_type;
-            if (!target || !mcc_type_is_integer(target) ||
-                !parse_eval_int_constant(p, e->data.cast_expr.expr, &a))
-                return false;
-            *out = mcc_type_wrap_value(target, a);
-            return true;
-        }
-        case AST_UNARY_EXPR:
-            if (!parse_eval_int_constant(p, e->data.unary_expr.operand, &a))
-                return false;
-            switch (e->data.unary_expr.op) {
-                case UNOP_POS: *out = a; return true;
-                case UNOP_NEG: *out = (int64_t)(0 - (uint64_t)a); return true;
-                case UNOP_BIT_NOT: *out = ~a; return true;
-                case UNOP_NOT: *out = !a; return true;
-                default: return false;
-            }
-        case AST_TERNARY_EXPR:
-            if (!parse_eval_int_constant(p, e->data.ternary_expr.cond, &c))
-                return false;
-            return parse_eval_int_constant(
-                p, c ? e->data.ternary_expr.then_expr
-                     : e->data.ternary_expr.else_expr, out);
-        case AST_BINARY_EXPR: {
-            mcc_binop_t op = e->data.binary_expr.op;
-            if (!parse_eval_int_constant(p, e->data.binary_expr.lhs, &a))
-                return false;
-            /* && and || do not evaluate an operand they do not need. */
-            if (op == BINOP_AND && !a) { *out = 0; return true; }
-            if (op == BINOP_OR && a) { *out = 1; return true; }
-            if (!parse_eval_int_constant(p, e->data.binary_expr.rhs, &b))
-                return false;
-            uint64_t ua = (uint64_t)a, ub = (uint64_t)b;
-            switch (op) {
-                case BINOP_ADD: *out = (int64_t)(ua + ub); return true;
-                case BINOP_SUB: *out = (int64_t)(ua - ub); return true;
-                case BINOP_MUL: *out = (int64_t)(ua * ub); return true;
-                case BINOP_DIV:
-                    if (!b || (a == INT64_MIN && b == -1)) return false;
-                    *out = a / b; return true;
-                case BINOP_MOD:
-                    if (!b || (a == INT64_MIN && b == -1)) return false;
-                    *out = a % b; return true;
-                case BINOP_LSHIFT:
-                    if (b < 0 || b > 63) return false;
-                    *out = (int64_t)(ua << b); return true;
-                case BINOP_RSHIFT:
-                    if (b < 0 || b > 63) return false;
-                    *out = a >> b; return true;
-                case BINOP_BIT_AND: *out = a & b; return true;
-                case BINOP_BIT_OR: *out = a | b; return true;
-                case BINOP_BIT_XOR: *out = a ^ b; return true;
-                case BINOP_LT: *out = a < b; return true;
-                case BINOP_GT: *out = a > b; return true;
-                case BINOP_LE: *out = a <= b; return true;
-                case BINOP_GE: *out = a >= b; return true;
-                case BINOP_EQ: *out = a == b; return true;
-                case BINOP_NE: *out = a != b; return true;
-                case BINOP_AND: *out = b != 0; return true;
-                case BINOP_OR: *out = b != 0; return true;
-                default: return false;
-            }
-        }
-        default:
-            return false;
-    }
+    mcc_const_env_t env = {p->ctx, p->types, parse_enumerator, p, false};
+    return mcc_eval_int_constant(&env, e, out);
 }
 
 mcc_ast_node_t *parse_constant_expr(mcc_parser_t *p)

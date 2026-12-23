@@ -236,11 +236,11 @@ static void test_systemz(anvil_arch_t arch, const char *name)
     /* add: the zoned operand packed, both aligned to scale 2 (SRP 1), AP, then the sum truncated to scale 0
      * (SRP 62: right by 2) and stored into 5 bytes, the pad nibble of an even precision checked. */
     static const char *const add[] = { "ZAP   0(16,R14),0(4,", "PACK  16(16,R14),0(6,", "ZAP   16(16,R14),16(16,R14)", "SRP   16(16,R14),1,0",
-                                       "AP    0(16,R14),16(16,R14)", "SRP   0(16,R14),62,0", "CLC   0(11,R14),32(R14)", "TM    11(R14),X'F0'",
+                                       "AP    0(16,R14),16(16,R14)", "SRP   0(16,R14),62,0", "CLC   0(11,R14),32(R14)", "TM    11(R14),240",
                                        "NI    0(R" };
     snprintf(message, sizeof message, "%s: a decimal sum in ZAP, PACK, SRP, AP and a checked MVC", name);
     CHECK(has_all(assembly, add, sizeof add / sizeof add[0]), message);
-    static const char *const sub[] = { "SP    0(16,R14),16(16,R14)", "OI    31(R14),X'0F'", "UNPK  0(6,", "ZAP   32(4,R14),32(4,R14)" };
+    static const char *const sub[] = { "SP    0(16,R14),16(16,R14)", "OI    31(R14),15", "UNPK  0(6,", "ZAP   32(4,R14),32(4,R14)" };
     snprintf(message, sizeof message, "%s: a difference with an unsigned operand, into a zoned receiver", name);
     CHECK(has_all(assembly, sub, sizeof sub / sizeof sub[0]), message);
     static const char *const mul[] = { "MP    0(16,R14),16(3,R14)", "SRP   0(16,R14),59,0", "OI    2(R" };

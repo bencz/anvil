@@ -2,7 +2,7 @@
  * ANVIL - SystemZ family MachineIR backend interface (historical API names).
  *
  * S/370, S/370-XA, S/390, and z/Architecture use one lowering,
- * allocation, and HLASM emission pipeline. Target descriptors hold the
+ * allocation, and emission pipeline. Target descriptors hold the
  * architectural and ABI facts that differ between variants. Implementation
  * components live under src/backend/systemz; these public names are retained
  * for source compatibility. HLASM and the current arena linkage are separate
@@ -24,7 +24,10 @@ typedef enum {
     ANVIL_MAINFRAME_VARIANT_S370 = 0,
     ANVIL_MAINFRAME_VARIANT_S370_XA,
     ANVIL_MAINFRAME_VARIANT_S390,
-    ANVIL_MAINFRAME_VARIANT_ZARCH
+    ANVIL_MAINFRAME_VARIANT_ZARCH,
+    /* z/Architecture under the Linux s390x ELF ABI, printed for the GNU
+     * assembler (ANVIL_ARCH_ZARCH with ANVIL_ABI_SYSV). */
+    ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX
 } anvil_mainframe_variant_t;
 
 typedef struct {
@@ -89,7 +92,9 @@ bool anvil_mainframe_emit_mir(const anvil_mir_func_t *mir,
                               char **output,
                               size_t *len);
 /* As anvil_mainframe_emit_mir, for a CPU with the given ANVIL_FEATURE_ZARCH_*
- * set (anvil_mainframe_emit_mir assumes the variant's default CPU). */
+ * set (anvil_mainframe_emit_mir assumes the variant's default CPU); false
+ * when the set lacks what the variant needs (its linkage's facilities, and
+ * ANVIL_FEATURE_ZARCH_64BIT on a z/Architecture variant). */
 bool anvil_mainframe_emit_mir_features(const anvil_mir_func_t *mir,
                                        anvil_mainframe_variant_t variant,
                                        anvil_cpu_features_t features,

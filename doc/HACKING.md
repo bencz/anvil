@@ -118,8 +118,8 @@ anvil/
 │       │   ├── systemz_lower.c, systemz_legal.c, systemz_codegen.c
 │       │   ├── systemz_target.c, systemz_internal.h
 │       │   ├── targets/              # S/370, XA, S/390, z/Architecture
-│       │   ├── abi/                  # MVS-oriented arena linkage policies
-│       │   └── asm/                  # HLASM instructions/data/symbols
+│       │   ├── abi/                  # MVS-oriented arena linkage; Linux s390x ELF
+│       │   └── asm/                  # HLASM instructions/data/symbols; the GNU as syntax
 │       ├── ppc/                      # PowerPC family
 │       │   ├── ppc_lower.c, ppc_legal.c, ppc_emit.c, ppc_codegen.c, ppc_decimal.c
 │       │   ├── ppc_target.c, ppc_internal.h

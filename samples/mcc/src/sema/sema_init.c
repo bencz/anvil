@@ -196,22 +196,45 @@ static void note_top_level_use(init_state_t *st)
         st->max_index = st->levels[0].index + 1;
 }
 
-/* Type-checks a scalar leaf and folds integer constant expressions, so
- * static-storage initializers reach codegen as literals. */
+void sema_fold_integer_constants(mcc_sema_t *sema, mcc_ast_node_t *expr)
+{
+    if (!expr || expr->kind == AST_INT_LIT || expr->kind == AST_CHAR_LIT)
+        return;
+    mcc_type_t *type = mcc_type_through_typedefs(expr->type);
+    if (type && mcc_type_is_floating(type)) {
+        switch (expr->kind) {
+            case AST_UNARY_EXPR:
+                sema_fold_integer_constants(sema, expr->data.unary_expr.operand);
+                break;
+            case AST_BINARY_EXPR:
+                sema_fold_integer_constants(sema, expr->data.binary_expr.lhs);
+                sema_fold_integer_constants(sema, expr->data.binary_expr.rhs);
+                break;
+            case AST_CAST_EXPR:
+                sema_fold_integer_constants(sema, expr->data.cast_expr.expr);
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+    int64_t folded;
+    if (sema_eval_const_expr(sema, expr, &folded)) {
+        expr->kind = AST_INT_LIT;
+        expr->data.int_lit.value = (uint64_t)folded;
+        expr->data.int_lit.suffix = INT_SUFFIX_NONE;
+    }
+}
+
+/* Type-checks a scalar leaf and folds its constants, so static-storage
+ * initializers reach codegen as literals. */
 static void check_scalar_leaf(init_state_t *st, mcc_type_t *slot_type,
                               mcc_ast_node_t *value, mcc_type_t *value_type)
 {
     if (value_type)
         sema_check_assignment_compat(st->sema, slot_type, value_type,
                                      value->location);
-    if (value->kind != AST_INT_LIT && value->kind != AST_CHAR_LIT) {
-        int64_t folded;
-        if (sema_eval_const_expr(st->sema, value, &folded)) {
-            value->kind = AST_INT_LIT;
-            value->data.int_lit.value = (uint64_t)folded;
-            value->data.int_lit.suffix = INT_SUFFIX_NONE;
-        }
-    }
+    sema_fold_integer_constants(st->sema, value);
 }
 
 /* Places `value` at the current subobject, descending with brace elision

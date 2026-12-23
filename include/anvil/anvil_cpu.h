@@ -272,8 +272,8 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH3 (1ULL << 32) /* Vector packed decimal enhancement 3: VTZ, 128-bit conversions (z17) */
 #define ANVIL_FEATURE_ZARCH_VECTOR_ENH3 (1ULL << 33)  /* Vector enhancements 3: VGEM, 128-bit lanes (z17) */
 #define ANVIL_FEATURE_ZARCH_MISCEXT4    (1ULL << 34)  /* Miscellaneous extensions 4: BDEPG, BEXTG, CLZG (z17) */
-#define ANVIL_FEATURE_ZARCH_64BIT       (1ULL << 35)  /* z/Architecture mode: 64-bit registers, LPGR, RLL/RLLG, FLOGR, POPCNT, LRV*, STRV* (z900) */
-/* Room for 28 more z/Arch features (bits 36-63) */
+#define ANVIL_FEATURE_ZARCH_64BIT       (1ULL << 35)  /* z/Architecture mode: 64-bit registers and z/Architecture's own instructions (LPGR, RLL/RLLG, MLR/MLGR, BRCL, LARL, FLOGR, POPCNT, LRV*, STRV*; z900) */
+/* Room for 28 more z/Arch features (bits 36 to 63) */
 
 /* ----------------------------------------------------------------------------
  * ARM64 Features (bits 0-63, ARM64 namespace)

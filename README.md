@@ -33,8 +33,8 @@ descriptors and backend vtables, never in the passes. The
 * **CPU models**: instruction and SIMD choices follow the selected CPU's
   features, for example SSE2/AVX on x86, LOCGR/TMLL/LLGC on z/Architecture,
   and `isel` on PowerPC.
-* **Assembly output**: GAS for x86, x86-64, ARM64 and PowerPC (ELF, Mach-O,
-  COFF), HLASM for the mainframes.
+* **Assembly output**: GAS for x86, x86-64, ARM64, PowerPC and Linux s390x
+  (ELF, Mach-O, COFF), HLASM for the mainframes.
 
 ## Supported Architectures
 
@@ -46,6 +46,7 @@ descriptors and backend vtables, never in the passes. The
 | S/370-XA | 31 | Big | Up | HFP | MVS | HLASM |
 | S/390 | 31 | Big | Up | HFP | MVS | HLASM |
 | z/Architecture | 64 | Big | Up | HFP+IEEE | MVS | HLASM |
+| z/Architecture (Linux s390x) | 64 | Big | Down | IEEE 754 | System V (s390x ELF) | GAS |
 | PowerPC 32 | 32 | Big | Down | IEEE 754 | System V | GAS |
 | PowerPC 64 | 64 | Big | Down | IEEE 754 | ELFv1 | GAS |
 | PowerPC 64 LE | 64 | Little | Down | IEEE 754 | ELFv2 | GAS |
@@ -59,7 +60,8 @@ descriptors and backend vtables, never in the passes. The
 - **HFP+IEEE**: z/Architecture supports both.
 
 **OS ABI variants:**
-- **System V**: the standard Unix/Linux ABI.
+- **System V**: the standard Unix/Linux ABI (on z/Architecture: the s390x
+  ELF ABI, selected with `anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV)`).
 - **Darwin**: the macOS ABI (underscore prefix, Mach-O).
 - **MVS**: ANVIL's MVS-oriented arena linkage; native interoperability is
   incomplete (see [SystemZ notes](#systemz-family-notes)).
@@ -243,6 +245,7 @@ call.
 | x86-64 | System V / Windows x64 | RDI, RSI, RDX, RCX, R8, R9 / RCX, RDX, R8, R9 + shadow space |
 | S/370, S/390 | ANVIL MVS-oriented arena | R1 points to the parameter list |
 | z/Architecture | ANVIL arena-64 | R1 points to the parameter list (64-bit) |
+| z/Architecture (Linux) | s390x ELF | r2-r6 and f0/f2/f4/f6 for arguments, r2/f0 for the result, 160-byte register save area |
 | PPC32 | System V | r3-r10 for arguments, r3 for the result |
 | PPC64 BE | ELFv1 | r3-r10, function descriptors |
 | PPC64 LE | ELFv2 | r3-r10, local entry points |
@@ -349,8 +352,9 @@ algorithms, and check that both programs print the same output.
   (`bench/ir/ref`, built with `-fno-builtin`). Both are linked with the same
   driver, and neither is inlined into it. x86-64 and i386 run natively and
   report the best of N runs in milliseconds (`--runs`, 10 below) or, with
-  `--insns`, the instructions executed. ARM64 and PowerPC run under
-  qemu-user on reduced workloads and report dynamic instruction counts.
+  `--insns`, the instructions executed. ARM64, PowerPC and s390x (the
+  z/Architecture Linux form) run under qemu-user on reduced workloads and
+  report dynamic instruction counts.
   Instruction counts are not time, but they are exact and reproducible.
 * **`samples/mcc/tests/bench`** compiles the same C files with MCC (the C
   front end sample on ANVIL) and with clang. It includes front-end effects
@@ -478,7 +482,7 @@ Best of 10 runs, in milliseconds:
 How to reproduce:
 
 ```bash
-bench/ir/run.sh --arch=x86_64 --runs=10   # also x86 (i386, --cpu=pentium4 by default), arm64, ppc64, ppc64le, ppc32
+bench/ir/run.sh --arch=x86_64 --runs=10   # also x86 (i386, --cpu=pentium4 by default), arm64, ppc64, ppc64le, ppc32, s390x (--cpu=z10)
 bench/ir/run.sh --arch=arm64 --asm=/tmp/asm   # keep both compilers' assembly side by side
 bench/ir/run.sh --arch=x86 --insns   # x86-64/i386: instructions executed (perf), unaffected by machine load
 bench/ir/run.sh --arch=arm64 --cpu=neoverse-v2   # ANVIL, clang (-mcpu) and qemu (-cpu) on one CPU; --qemu-cpu=, --ref-cflags=, --runner= override
@@ -490,15 +494,19 @@ bench/compile/run.sh --runs=5 --csmith-include=/usr/include   # compile time, MC
 
 The S/370, S/370-XA, S/390 and z/Architecture implementations live in
 `src/backend/systemz/`, with ISA descriptors in `targets/`, linkage policies in
-`abi/` and HLASM printing in `asm/`. Instruction choices follow the CPU model's
-facilities: relative branches and immediates, extended immediates, load and
-store on condition, IEEE floating point and 64-bit registers.
+`abi/` and HLASM and GNU assembler printing in `asm/`. Instruction choices
+follow the CPU model's facilities: relative branches and immediates, extended
+immediates, compare and branch, load and store on condition, IEEE floating
+point and 64-bit registers.
 
-These backends have real MIR lowering, allocation and text emission. The
-current linkage assumes caller-owned arena storage. It is not certified
-against native z/OS, Language Environment or GCCMVS, and its 144-byte layout
-is not the IBM F4SA layout. HLASM output cannot run here, so its correctness
-rests on unit tests and review. [Implementation notes and IBM manual
+These backends have real MIR lowering, allocation and text emission. The MVS
+linkage assumes caller-owned arena storage. It is not certified against
+native z/OS, Language Environment or GCCMVS, and its 144-byte layout is not
+the IBM F4SA layout. HLASM output cannot run here, so its correctness rests
+on unit tests and review. z/Architecture under `ANVIL_ABI_SYSV` prints the
+Linux s390x form (ELF ABI, GNU assembler), which runs under qemu-user: the
+kernels of `bench/ir` and the MCC corpus are compared with clang there.
+[Implementation notes and IBM manual
 references](doc/MAINFRAME.md) document the profiles, ABI discrepancies and
 the validation still required.
 
@@ -514,7 +522,7 @@ src/backend/common/  shared lowering helpers, isel facts, block layout, vector I
 src/backend/x86/     i386 and x86-64: targets/, abi/, asm/ (GAS printers), lowering and legality
 src/backend/arm64/   ARM64 (AAPCS64, Darwin)
 src/backend/ppc/     PowerPC 32/64/64LE
-src/backend/systemz/ S/370 .. z/Architecture (HLASM)
+src/backend/systemz/ S/370 .. z/Architecture (HLASM; Linux s390x GAS)
 ```
 
 Target policy (word size, ABI, address forms, counter branches, unrolling,
@@ -552,9 +560,9 @@ const anvil_backend_ops_t anvil_backend_myarch = {
 
 * **MCC** (`samples/mcc`): a C89 to C23 compiler (with GNU extensions) on ANVIL,
   and the integration stress test for the IR, verifier, optimizer and every
-  backend. Its 121 execution tests are checked against clang on x86-64
+  backend. Its 169 execution tests are checked against clang on x86-64
   (all opt levels, haswell with and without FP vectorization), i386 (i486 and
-  pentium4) and, under qemu, ARM64, ppc64le, ppc64 and ppc32. Generated code
+  pentium4) and, under qemu, ARM64, ppc64le, ppc64, ppc32 and s390x. Generated code
   is checked to be deterministic. See [samples/mcc/README.md](samples/mcc/README.md).
 * **Smalltalk** (`samples/smalltalk`): an ahead-of-time Smalltalk built on
   ANVIL: lexer, parser, semantic analysis, a whole-image AOT compiler and a

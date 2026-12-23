@@ -53,8 +53,10 @@ static bool systemz_legal_hook(const anvil_mir_legal_target_t *target, const anv
     *decided = true;
     switch (instr->op) {
     case ANVIL_MIR_OP_CALL:
-        /* Arguments travel in the parameter list (the call bundle). */
-        return instr->call_cc == ANVIL_CC_MVS || anvil_format_failure(error, error_len, "%s call uses an unsupported calling convention", desc->name);
+        return instr->call_cc == desc->abi_ops->cc || anvil_format_failure(error, error_len, "%s call uses an unsupported calling convention", desc->name);
+    case ANVIL_MIR_OP_VA_START:
+        /* An MVS variadic function reads its parameter list instead. */
+        return desc->abi_ops->emit_va_start || anvil_format_failure(error, error_len, "%s MIR instruction %zu uses unsupported opcode", desc->name, index);
     case ANVIL_MIR_OP_CALL_RESULT: {
         /* The low word of a pair result (see systemz_abi_ops_t). */
         const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, instr->def);
@@ -106,14 +108,16 @@ bool anvil_mainframe_verify_mir_legal(const anvil_mir_func_t *mir, anvil_mainfra
         .widths = {[ANVIL_MIR_REG_GPR] = gpr_widths, [ANVIL_MIR_REG_FPR] = ANVIL_MIR_WIDTH(32) | ANVIL_MIR_WIDTH(64)},
         .num_regs = {[ANVIL_MIR_REG_GPR] = 16, [ANVIL_MIR_REG_FPR] = 16},
         .pointer_bits = (uint16_t)(desc->ptr_size * 8),
-        /* Stack-argument immediates number the parameter-list entries. */
-        .stack_arg_align = 1,
+        /* Stack-argument immediates number the parameter-list entries, or
+         * are byte offsets aligned to the value's size. */
+        .stack_arg_align = desc->abi_ops->parameter_list ? 1 : 0,
         .select_classes = ANVIL_IR_SELECT_EVERY_CLASS,
         .hook = systemz_legal_hook,
         .user = desc,
     };
     target.scalar_isa = systemz_scalar_table(&target.scalar_isa_count);
-    return anvil_mir_verify_legal(&target, mir, error, error_len) && systemz_verify_call_bundles(mir, error, error_len);
+    /* Arguments travel in the parameter list (the call bundle). */
+    return anvil_mir_verify_legal(&target, mir, error, error_len) && (!desc->abi_ops->parameter_list || systemz_verify_call_bundles(mir, error, error_len));
 }
 
 enum { SYSTEMZ_GPR_ACCESS_MAX = 8 };
@@ -201,9 +205,17 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
     int num_fprs = afp ? (int)(sizeof(systemz_s390_fprs) / sizeof(int)) : (int)(sizeof(systemz_s370_fprs) / sizeof(int));
     const int *scratch_fprs = afp ? systemz_s390_scratch_fprs : systemz_s370_scratch_fprs;
     int num_scratch_fprs = afp ? (int)(sizeof(systemz_s390_scratch_fprs) / sizeof(int)) : (int)(sizeof(systemz_s370_scratch_fprs) / sizeof(int));
+    /* The pool less the frame's base under a dynamic allocation. */
+    int gprs[SYSTEMZ_LAST_REG + 1];
+    int num_gprs = 0;
+    bool dynamic = anvil_mir_moves_stack_pointer(mir);
+    for (size_t i = 0; i < desc->num_alloc_gpr_regs && num_gprs < SYSTEMZ_LAST_REG + 1; i++) {
+        if (!dynamic || desc->alloc_gpr_regs[i] != desc->abi_ops->dynamic_frame_reg)
+            gprs[num_gprs++] = desc->alloc_gpr_regs[i];
+    }
     /* Arithmetic overwrites its first operand (AR/AGR/AHI, ADBR...). */
     anvil_regalloc_class_config_t configs[] = {
-        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)desc->num_alloc_gpr_regs, .phys_regs = desc->alloc_gpr_regs, .two_address = true},
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = num_gprs, .phys_regs = gprs, .two_address = true},
         {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = num_fprs, .phys_regs = fprs, .two_address = true}};
     /* hlasm.c's temporaries (R0, R1, R14, R15, F0) are outside the pools:
      * it writes pool registers only as results or across calls. */
@@ -222,16 +234,15 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
         .num_configs = sizeof(configs) / sizeof(configs[0]),
         .scratch_configs = scratch_configs,
         .num_scratch_configs = sizeof(scratch_configs) / sizeof(scratch_configs[0]),
-        /* Read through the parameter list in R1, which a call replaces:
-         * a spilled argument keeps a slot of its own. */
-        .incoming_args_reloadable = false,
+        .incoming_args_reloadable = desc->abi_ops->incoming_args_reloadable,
         /* LA, or LAY with long displacements (systemz_emit_frame_address). */
         .frame_reach = (anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_ZARCH_LONGDISP) ? SYSTEMZ_LONG_DISP_MAX : SYSTEMZ_SHORT_DISP_MAX,
         .keeps_flags = systemz_keeps_flags,
         .tests_result = systemz_tests_result,
-        /* The prologue saves every general register (STM R14,R12) and no
-         * floating one. */
-        .unsaved_registers = {[ANVIL_MIR_REG_GPR] = UINT64_MAX, [ANVIL_MIR_REG_FPR] = UINT64_MAX},
+        /* What a call may change, and every general register where the
+         * prologue saves them all (STM R14,R12 under MVS). */
+        .unsaved_registers = {[ANVIL_MIR_REG_GPR] = desc->abi_ops->saves_every_gpr ? UINT64_MAX : desc->abi_ops->call_gpr_clobbers,
+                              [ANVIL_MIR_REG_FPR] = desc->abi_ops->call_fpr_clobbers},
         .schedule_folds = ANVIL_MIR_GLUE_LOAD_OPERAND | ANVIL_MIR_GLUE_SHIFTED_OPERAND | ANVIL_MIR_GLUE_ROTATE_MASK,
         .user = &target,
     };

@@ -75,12 +75,7 @@ bool anvil_x86_verify_mir_legal(const anvil_mir_func_t *mir, char *error, size_t
 
 bool x86_keeps_frame_pointer(const anvil_mir_func_t *mir)
 {
-    for (size_t index = 0; index < anvil_mir_num_instrs(mir); index++) {
-        anvil_mir_instr_info_t info;
-        if (anvil_mir_get_instr_info(mir, index, &info) && info.op == ANVIL_MIR_OP_DYN_ALLOCA)
-            return true;
-    }
-    return false;
+    return anvil_mir_moves_stack_pointer(mir);
 }
 
 static bool x86_allocation_verify(const anvil_mir_func_t *mir, const void *user)

@@ -3,9 +3,9 @@
 # -g, its debug information removed (the `.file` and `.loc` directives, the
 # labels of the debug entries and the debug sections), is the text compiled
 # without -g, on targets of each DWARF form (DWARF 5 for ELF, DWARF 4 for
-# Mach-O and COFF) and each PowerPC ABI, at -O0 and -O2 (the debug
-# information removed by tests/strip_debug.c, built with the host cc).  The
-# -g text carries rows and a compile unit.  A source a target does not
+# Mach-O and COFF), each PowerPC ABI and Linux s390x, at -O0 and -O2 (the
+# debug information removed by tests/strip_debug.c, built with the host cc).
+# The -g text carries rows and a compile unit.  A source a target does not
 # compile is counted as skipped.  llvm-dwarfdump then verifies the debug
 # information of tests/debug/gdb_program.c on each target at -O0 and -O2
 # (tests/run_dwarf_verify.sh), and reads whether each function of
@@ -18,7 +18,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$SCRIPT_DIR/../../.." && pwd)
 # Each target with the triple clang assembles its text for.
 TARGETS="x86_64:x86_64-linux-gnu x86:i386-linux-gnu x86_64_windows:x86_64-windows-gnu arm64:aarch64-linux-gnu arm64_macos:arm64-apple-macos
-ppc32:powerpc-linux-gnu ppc64:powerpc64-linux-gnu ppc64le:powerpc64le-linux-gnu"
+ppc32:powerpc-linux-gnu ppc64:powerpc64-linux-gnu ppc64le:powerpc64le-linux-gnu s390x:s390x-linux-gnu"
 
 # One source on every target and level: a line per pair, "ok" or "FAIL ...".
 if [ "$1" = "--one" ]; then

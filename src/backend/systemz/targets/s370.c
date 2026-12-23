@@ -46,4 +46,5 @@ const anvil_backend_ops_t anvil_backend_s370 = {
     .name = "S/370",
     .arch = ANVIL_ARCH_S370,
     ANVIL_SYSTEMZ_BACKEND_OPS,
+    .abi_support = ANVIL_ABI_BIT(ANVIL_ABI_MVS),
 };

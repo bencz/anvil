@@ -16,7 +16,8 @@ const int systemz_s370_scratch_fprs[] = {4, 6};
 const int systemz_s390_fprs[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 const int systemz_s390_scratch_fprs[] = {14, 15};
 
-static const anvil_mainframe_target_desc_t *const targets[] = {&s370_target_desc, &s370_xa_target_desc, &s390_target_desc, &zarch_target_desc};
+static const anvil_mainframe_target_desc_t *const targets[] = {&s370_target_desc, &s370_xa_target_desc, &s390_target_desc, &zarch_target_desc,
+                                                                &zarch_linux_target_desc};
 
 const anvil_mainframe_target_desc_t *anvil_mainframe_get_target_desc(anvil_mainframe_variant_t variant)
 {
@@ -26,12 +27,19 @@ const anvil_mainframe_target_desc_t *anvil_mainframe_get_target_desc(anvil_mainf
     return targets[variant];
 }
 
-static const anvil_mainframe_target_desc_t *systemz_backend_desc(const anvil_backend_t *be)
+const anvil_mainframe_target_desc_t *systemz_backend_desc(const anvil_backend_t *be)
 {
-    for (size_t i = 0; be && be->ops && i < sizeof(targets) / sizeof(targets[0]); i++)
-        if (targets[i]->arch == be->ops->arch)
+    anvil_abi_t abi = be && be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT;
+    const anvil_mainframe_target_desc_t *first = NULL;
+    for (size_t i = 0; be && be->ops && i < sizeof(targets) / sizeof(targets[0]); i++) {
+        if (targets[i]->arch != be->ops->arch)
+            continue;
+        if (targets[i]->abi_ops->abi == abi)
             return targets[i];
-    return NULL;
+        if (!first)
+            first = targets[i];
+    }
+    return first;
 }
 
 anvil_error_t anvil_systemz_backend_init(anvil_backend_t *be, anvil_ctx_t *ctx)
@@ -83,25 +91,37 @@ size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be)
 
 size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be)
 {
-    (void)be;
-    return SYSTEMZ_HLASM_MAX_DATA_ALIGN;
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
+    if (!desc)
+        return 0;
+    return desc->asm_ops->format ? desc->asm_ops->format->max_alignment : SYSTEMZ_HLASM_MAX_DATA_ALIGN;
 }
 
-/* Block memory operations are performed inline on every model, whatever
- * the module registers: HLASM programs need no run-time routine. */
-anvil_mem_lowering_t anvil_systemz_backend_mem_lowering(anvil_backend_t *be, const anvil_mem_request_t *request)
+anvil_syntax_t anvil_systemz_backend_abi_syntax(anvil_backend_t *be, anvil_abi_t abi)
 {
-    (void)be;
-    (void)request;
-    return ANVIL_MEM_LOWER_EXPAND;
+    for (size_t i = 0; be && be->ops && i < sizeof(targets) / sizeof(targets[0]); i++)
+        if (targets[i]->arch == be->ops->arch && targets[i]->abi_ops->abi == abi)
+            return targets[i]->asm_ops->syntax;
+    return ANVIL_SYNTAX_DEFAULT;
 }
 
-/* The scalar table (systemz_scalar.c): no vector operation. */
+/* The scalar table (systemz_scalar.c): no vector operation, and the BFP
+ * rows only for IEEE values. */
 unsigned anvil_systemz_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
 {
     size_t count;
     const anvil_vector_isa_t *table = systemz_scalar_table(&count);
-    return be ? anvil_vector_isa_cost(table, count, be->ctx, operation, type, shape) : 0;
+    if (!be || (type && anvil_type_is_floating(type) && !anvil_fp_format_is_ieee(be->ctx->fp_format)))
+        return 0;
+    return anvil_vector_isa_cost(table, count, be->ctx, operation, type, shape);
+}
+
+anvil_mem_lowering_t anvil_systemz_backend_mem_lowering(anvil_backend_t *be, const anvil_mem_request_t *request)
+{
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
+    if (!desc || !desc->abi_ops->mem_routines)
+        return ANVIL_MEM_LOWER_EXPAND;
+    return anvil_mem_default_lowering(request);
 }
 
 /* On z/Architecture models, divisions take tens of cycles beside a
@@ -144,4 +164,10 @@ bool anvil_systemz_backend_operation_immediate(anvil_backend_t *be, anvil_op_t o
     if (wide && !desc->has_64bit_gprs)
         return op != ANVIL_OP_MUL;
     return systemz_operation_immediate(op, value, wide, anvil_ctx_get_cpu_features(be->ctx), desc->has_64bit_gprs);
+}
+
+bool systemz_features_suffice(const anvil_mainframe_target_desc_t *desc, anvil_cpu_features_t features)
+{
+    anvil_cpu_features_t needed = desc->abi_ops->required_features | (desc->has_64bit_gprs ? ANVIL_FEATURE_ZARCH_64BIT : 0);
+    return (features & needed) == needed;
 }

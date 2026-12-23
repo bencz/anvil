@@ -123,7 +123,13 @@ typedef enum {
      * in order, then the integer of a conversion from one; the def the
      * result; frame_slot the scratch storage it works in.  It reads and
      * writes memory. */
-    ANVIL_MIR_OP_DECIMAL
+    ANVIL_MIR_OP_DECIMAL,
+    /* The stack pointer as it stands, a pointer (IR stack_save). */
+    ANVIL_MIR_OP_STACK_SAVE,
+    /* The stack pointer set back to its one use, saved earlier by
+     * STACK_SAVE: the dynamic allocations made since are released (IR
+     * stack_restore). */
+    ANVIL_MIR_OP_STACK_RESTORE
 } anvil_mir_opcode_t;
 
 /* Whether the integer or FP operation `op` gives the same result with its
@@ -663,6 +669,18 @@ bool anvil_mir_set_block_cold(anvil_mir_func_t *func, anvil_mir_block_t block, b
  * stack-passed arguments (INCOMING_STACK_ARG, incoming frame slots) from
  * there. */
 bool anvil_mir_needs_frame_record(const anvil_mir_func_t *func);
+/* Whether the function has a call that returns to it (a CALL that is not a
+ * sibling call): it then needs the return address saved and the outgoing
+ * area its callees may use. */
+bool anvil_mir_has_returning_call(const anvil_mir_func_t *func);
+/* Whether `op` moves the stack pointer within the body (DYN_ALLOCA,
+ * STACK_RESTORE): what the stack pointer addressed before it may lie
+ * elsewhere after it, and the frame is reached through a frame pointer. */
+bool anvil_mir_op_moves_stack_pointer(anvil_mir_opcode_t op);
+/* Whether an instruction of the function moves the stack pointer. */
+bool anvil_mir_moves_stack_pointer(const anvil_mir_func_t *func);
+/* Whether an instruction of the function has opcode `op`. */
+bool anvil_mir_has_op(const anvil_mir_func_t *func, anvil_mir_opcode_t op);
 /* Marks in `headers` (one per block) the first printed block, in block
  * order, of each natural loop a branch from a block that is not cold
  * repeats, which printers align: the loop's first instructions then start

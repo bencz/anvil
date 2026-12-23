@@ -76,7 +76,20 @@ bool ppc_cursor_va_copy_into(anvil_backend_t *be, anvil_value_t *destination, an
  * 32-bit SVR4: register counters and two areas.
  * ------------------------------------------------------------------ */
 
-enum { ELF32_GPR_BYTES = 4, ELF32_FPR_BYTES = 8, ELF32_STATE_BYTES = 16, ELF32_GPR_SAVE = 8 * ELF32_GPR_BYTES, ELF32_FPR_SAVE = 8 * ELF32_FPR_BYTES };
+/* The state { u8 gpr, fpr; u16 reserved; void *overflow_arg_area, *reg_save_area; }
+ * and the save area after it: r3-r10 in words, then f1-f8 in doublewords. */
+enum {
+    ELF32_STATE_BYTES = 16,
+    ELF32_ARG_REGS = 8,
+    ELF32_WORD = 4,
+    ELF32_DOUBLEWORD = 8,
+    ELF32_GPR_SAVE = ELF32_ARG_REGS * ELF32_WORD,
+    ELF32_FPR_SAVE = ELF32_ARG_REGS * ELF32_DOUBLEWORD,
+    ELF32_GPR_FIELD = 0,
+    ELF32_FPR_FIELD = 1,
+    ELF32_OVERFLOW_FIELD = 3,
+    ELF32_SAVE_FIELD = 4
+};
 
 static anvil_type_t *elf32_state_type(anvil_ctx_t *ctx)
 {
@@ -109,19 +122,19 @@ void ppc_elf32_emit_va_register_save(ppc_mir_emit_t *emit, size_t index, const a
 {
     int64_t save = elf32_state_offset(emit, va_start) + ELF32_STATE_BYTES;
     size_t gprs = emit->desc->num_gpr_arg_regs, fprs = emit->desc->num_fpr_arg_regs;
-    if (gprs * ELF32_GPR_BYTES != ELF32_GPR_SAVE || fprs * ELF32_FPR_BYTES != ELF32_FPR_SAVE || va_start->named_gpr > gprs || va_start->named_fpr > fprs) {
+    if (gprs * ELF32_WORD != ELF32_GPR_SAVE || fprs * ELF32_DOUBLEWORD != ELF32_FPR_SAVE || va_start->named_gpr > gprs || va_start->named_fpr > fprs) {
         emit->failed = true;
         return;
     }
     const char *base = ppc_gpr_names[PPC_FRAME_POINTER];
     for (size_t reg = va_start->named_gpr; reg < gprs; reg++)
-        ppc_emit_mem_access(emit, "stw", ppc_gpr_names[emit->desc->gpr_arg_regs[reg]], base, save + (int64_t)reg * ELF32_GPR_BYTES);
+        ppc_emit_mem_access(emit, "stw", ppc_gpr_names[emit->desc->gpr_arg_regs[reg]], base, save + (int64_t)reg * ELF32_WORD);
     if (va_start->named_fpr >= fprs)
         return;
     const char *prefix = anvil_obj_format_elf.local_label_prefix, *name = anvil_mir_func_name(emit->mir);
     anvil_strbuf_appendf(&emit->code, "\tbne 1, %s%s_va_%zu\n", prefix, name, index);
     for (size_t reg = va_start->named_fpr; reg < fprs; reg++)
-        ppc_emit_mem_access(emit, "stfd", ppc_fpr_names[emit->desc->fpr_arg_regs[reg]], base, save + ELF32_GPR_SAVE + (int64_t)reg * ELF32_FPR_BYTES);
+        ppc_emit_mem_access(emit, "stfd", ppc_fpr_names[emit->desc->fpr_arg_regs[reg]], base, save + ELF32_GPR_SAVE + (int64_t)reg * ELF32_DOUBLEWORD);
     anvil_strbuf_appendf(&emit->code, "%s%s_va_%zu:\n", prefix, name, index);
 }
 
@@ -144,15 +157,6 @@ void ppc_elf32_emit_va_start(ppc_mir_emit_t *emit, int dst, const anvil_mir_inst
     ppc_emit_addi_large(emit, dst, PPC_FRAME_POINTER, state);
 }
 
-static anvil_value_t *elf32_align8(anvil_ctx_t *ctx, anvil_value_t *address)
-{
-    anvil_type_t *word = anvil_type_u32(ctx);
-    anvil_value_t *raw = anvil_build_ptrtoint(ctx, address, word, "va.overflow.raw");
-    raw = anvil_build_add(ctx, raw, anvil_const_u32(ctx, 7), "va.overflow.up");
-    raw = anvil_build_and(ctx, raw, anvil_const_u32(ctx, ~UINT32_C(7)), "va.overflow.aligned");
-    return anvil_build_inttoptr(ctx, raw, address->type, "va.overflow.pointer");
-}
-
 static anvil_value_t *elf32_scalar_va_arg(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name);
 
 /* Aggregates arrive by reference: their pointer is an ordinary word. */
@@ -170,93 +174,48 @@ anvil_value_t *ppc_elf32_build_va_arg(anvil_backend_t *be, const anvil_ppc_targe
     return elf32_scalar_va_arg(be, storage, type, name);
 }
 
-/* Branch-free: both candidate addresses are formed and selected. */
+/* Branch-free: both candidate addresses are formed and selected.  A 64-bit
+ * integer takes an even register pair (r3:r4, r5:r6, ...) and an 8-aligned
+ * overflow doubleword; narrow integers sit in the low-order (high-address)
+ * end of a word. */
 static anvil_value_t *elf32_scalar_va_arg(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name)
 {
     anvil_ctx_t *ctx = be->ctx;
-    anvil_type_t *byte = anvil_type_i8(ctx);
-    anvil_type_t *pointer = anvil_type_ptr(ctx, byte);
+    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
     anvil_type_t *state_type = elf32_state_type(ctx);
     if (!state_type || !anvil_types_equal(storage->type, anvil_type_ptr(ctx, pointer)) || !ppc_va_scalar(type)) {
         anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "PowerPC va_arg requires an i8** cursor and a scalar integer, pointer or double");
         return NULL;
     }
-
     bool floating = type->kind == ANVIL_TYPE_F64;
-    bool pair = !floating && type->size == 8;
-    anvil_type_t *u8 = anvil_type_u8(ctx);
+    bool doubleword = type->size == ELF32_DOUBLEWORD;
+    unsigned skip = !floating && type->size < ELF32_WORD ? (unsigned)(ELF32_WORD - type->size) : 0;
+    anvil_va_save_area_rules_t rules = {
+        .state = state_type,
+        .count_field = floating ? ELF32_FPR_FIELD : ELF32_GPR_FIELD,
+        .overflow_field = ELF32_OVERFLOW_FIELD,
+        .save_field = ELF32_SAVE_FIELD,
+        .registers = ELF32_ARG_REGS,
+        .taken = !floating && doubleword ? 2 : 1,
+        .register_bytes = floating ? ELF32_DOUBLEWORD : ELF32_WORD,
+        .save_offset = floating ? ELF32_GPR_SAVE : 0,
+        .register_skip = skip,
+        .stack_bytes = doubleword ? ELF32_DOUBLEWORD : ELF32_WORD,
+        .stack_align = doubleword ? ELF32_DOUBLEWORD : 0,
+        .stack_skip = skip,
+    };
     anvil_value_t *state = anvil_build_bitcast(ctx, anvil_build_load(ctx, pointer, storage, "va.state.pointer"), anvil_type_ptr(ctx, state_type),
                                                "va.state");
-    anvil_value_t *count_address = anvil_build_struct_gep(ctx, state_type, state, floating ? 1 : 0, "va.count.address");
-    anvil_value_t *overflow_address = anvil_build_struct_gep(ctx, state_type, state, 3, "va.overflow.address");
-    anvil_value_t *save_address = anvil_build_struct_gep(ctx, state_type, state, 4, "va.save.address");
-    anvil_value_t *count = anvil_build_load(ctx, u8, count_address, "va.count");
-    anvil_value_t *overflow = anvil_build_load(ctx, pointer, overflow_address, "va.overflow");
-    anvil_value_t *save = anvil_build_load(ctx, pointer, save_address, "va.save");
-
-    /* A 64-bit integer starts at an even register (r3:r4, r5:r6, ...). */
-    if (pair)
-        count = anvil_build_add(ctx, count, anvil_build_and(ctx, count, anvil_const_u8(ctx, 1), "va.odd"), "va.count.even");
-    unsigned registers = pair ? 2 : 1;
-    anvil_value_t *available = anvil_build_cmp_ule(ctx, count, anvil_const_u8(ctx, (uint8_t)(8 - registers)), "va.register.available");
-
-    anvil_value_t *index = anvil_build_zext(ctx, count, anvil_type_u32(ctx), "va.index");
-    index = anvil_build_mul(ctx, index, anvil_const_u32(ctx, floating ? 8 : 4), "va.index.bytes");
-    if (floating)
-        index = anvil_build_add(ctx, index, anvil_const_u32(ctx, ELF32_GPR_SAVE), "va.index.fpr");
-    anvil_value_t *register_address = anvil_build_gep(ctx, byte, save, &index, 1, "va.register");
-
-    anvil_value_t *stack_address = type->size == 8 ? elf32_align8(ctx, overflow) : overflow;
-    anvil_value_t *stack_step = anvil_const_u32(ctx, type->size == 8 ? 8 : 4);
-    anvil_value_t *stack_next = anvil_build_gep(ctx, byte, stack_address, &stack_step, 1, "va.overflow.next");
-
-    anvil_value_t *address = anvil_build_select(ctx, available, register_address, stack_address, "va.argument");
-    anvil_value_t *next_count = anvil_build_select(ctx, available, anvil_build_add(ctx, count, anvil_const_u8(ctx, (uint8_t)registers), "va.count.next"),
-                                                   anvil_const_u8(ctx, 8), "va.count.selected");
-    anvil_value_t *next_overflow = anvil_build_select(ctx, available, overflow, stack_next, "va.overflow.selected");
-    if (!anvil_build_store(ctx, next_count, count_address) || !anvil_build_store(ctx, next_overflow, overflow_address))
-        return NULL;
-
-    /* Narrow integers sit in the low-order (high-address) end of a word. */
-    if (!floating && type->size < 4) {
-        anvil_value_t *skip = anvil_const_u32(ctx, (uint32_t)(4 - type->size));
-        address = anvil_build_gep(ctx, byte, address, &skip, 1, "va.value");
-    }
-    return anvil_build_bitcast(ctx, address, anvil_type_ptr(ctx, type), name);
+    anvil_value_t *address = state ? anvil_va_save_area_next(ctx, &rules, state) : NULL;
+    return address ? anvil_build_bitcast(ctx, address, anvil_type_ptr(ctx, type), name) : NULL;
 }
 
 anvil_value_t *ppc_elf32_build_va_copy(anvil_backend_t *be, anvil_value_t *cursor, const char *name)
 {
-    anvil_ctx_t *ctx = be->ctx;
-    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
-    anvil_type_t *state_type = elf32_state_type(ctx);
-    if (!state_type || !anvil_types_equal(cursor->type, pointer)) {
-        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "PowerPC va_copy requires an i8* cursor");
-        return NULL;
-    }
-    anvil_value_t *copy = anvil_build_alloca(ctx, state_type, "va.copy.state");
-    if (!copy || !ppc_elf32_build_va_copy_into(be, copy, cursor))
-        return NULL;
-    return anvil_build_bitcast(ctx, copy, pointer, name);
+    return anvil_va_state_copy(be->ctx, elf32_state_type(be->ctx), cursor, "PowerPC", name);
 }
 
 bool ppc_elf32_build_va_copy_into(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor)
 {
-    anvil_ctx_t *ctx = be->ctx;
-    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
-    anvil_type_t *state_type = elf32_state_type(ctx);
-    if (!state_type || !anvil_types_equal(cursor->type, pointer)) {
-        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "PowerPC va_copy_into requires an i8* cursor");
-        return false;
-    }
-    anvil_value_t *to_state = anvil_build_bitcast(ctx, destination, anvil_type_ptr(ctx, state_type), "va.copy.destination");
-    anvil_value_t *from_state = anvil_build_bitcast(ctx, cursor, anvil_type_ptr(ctx, state_type), "va.copy.source");
-    for (size_t field = 0; field < 5; field++) {
-        anvil_value_t *from = anvil_build_struct_gep(ctx, state_type, from_state, field, "va.copy.from");
-        anvil_value_t *to = anvil_build_struct_gep(ctx, state_type, to_state, field, "va.copy.to");
-        anvil_value_t *value = anvil_build_load(ctx, state_type->data.struc.fields[field], from, "va.copy.field");
-        if (!value || !anvil_build_store(ctx, value, to))
-            return false;
-    }
-    return true;
+    return anvil_va_state_copy_into(be->ctx, elf32_state_type(be->ctx), destination, cursor, "PowerPC");
 }

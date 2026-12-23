@@ -57,6 +57,7 @@ anvil_module_codegen(mod, &output, &len);
 | S/370-XA | `ANVIL_ARCH_S370_XA` | 31 | Big | Up | HFP | MVS |
 | S/390 | `ANVIL_ARCH_S390` | 31 | Big | Up | HFP | MVS |
 | z/Architecture | `ANVIL_ARCH_ZARCH` | 64 | Big | Up | HFP+IEEE | MVS |
+| z/Architecture (Linux s390x) | `ANVIL_ARCH_ZARCH` + `ANVIL_ABI_SYSV` | 64 | Big | Down | IEEE 754 | System V (s390x ELF) |
 | PowerPC 32 | `ANVIL_ARCH_PPC32` | 32 | Big | Down | IEEE 754 | System V |
 | PowerPC 64 | `ANVIL_ARCH_PPC64` | 64 | Big | Down | IEEE 754 | System V |
 | PowerPC 64 LE | `ANVIL_ARCH_PPC64LE` | 64 | Little | Down | IEEE 754 | System V |

@@ -1,0 +1,3 @@
+vla_jump_into_scope.c:14:5: error: jump into the scope of variable-length array 'a'
+vla_jump_into_scope.c:23:13: error: jump into the scope of variable-length array 'a'
+vla_jump_into_scope.c:38:5: error: jump into the scope of variable-length array 'a'

@@ -100,11 +100,14 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/systemz/systemz_codegen.c \
 	$(SRC_DIR)/backend/systemz/abi/mvs_arena_31.c \
 	$(SRC_DIR)/backend/systemz/abi/mvs_arena_64.c \
+	$(SRC_DIR)/backend/systemz/abi/elf64.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm_data.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm_decimal.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm_names.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm_dispatch.c \
+	$(SRC_DIR)/backend/systemz/asm/gas.c \
+	$(SRC_DIR)/backend/systemz/asm/statement.c \
 	$(SRC_DIR)/backend/systemz/targets/s370.c \
 	$(SRC_DIR)/backend/systemz/targets/s370_xa.c \
 	$(SRC_DIR)/backend/systemz/targets/s390.c \
@@ -305,6 +308,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/ppc_isa_forms_regression \
 	$(BUILD_DIR)/tests/backend_dispatch_regression \
 	$(BUILD_DIR)/tests/mainframe_mir_lowering_regression \
+	$(BUILD_DIR)/tests/systemz_elf_regression \
 	$(BUILD_DIR)/tests/fcmp_backend_regression \
 	$(BUILD_DIR)/tests/isel_immediates_regression \
 	$(BUILD_DIR)/tests/call_boundary_regression \
@@ -455,17 +459,19 @@ test-aggregate-abi: $(BUILD_DIR)/tests/aggregate_abi_codegen
 	bash tests/run_aggregate_abi.sh $(BUILD_DIR)
 
 # Source-level debugging of MCC -g code in gdb (tests/run_gdb.py): x86-64
-# and i386 on the host; with SYSROOTS=DIR also ARM64 and PowerPC under
-# qemu-user, linked with the C library of DIR/<arch>/usr/<triple>.
-GDB_QEMU_TARGETS = arm64:aarch64-linux-gnu ppc32:powerpc-linux-gnu ppc64:powerpc64-linux-gnu ppc64le:powerpc64le-linux-gnu
+# and i386 on the host; with SYSROOTS=DIR also ARM64, PowerPC and Linux
+# s390x under qemu-user, linked with the C library of DIR/<dir>/usr/<triple>
+# (each entry arch:dir:triple).
+GDB_QEMU_TARGETS = arm64:arm64:aarch64-linux-gnu ppc32:ppc32:powerpc-linux-gnu ppc64:ppc64:powerpc64-linux-gnu ppc64le:ppc64le:powerpc64le-linux-gnu \
+                   s390x:zarch:s390x-linux-gnu
 
 test-gdb: lib
 	$(MAKE) -C samples/mcc
 	python3 tests/run_gdb.py --arch=x86_64 --mcc samples/mcc/mcc
 	python3 tests/run_gdb.py --arch=x86 --mcc samples/mcc/mcc
 	$(if $(SYSROOTS),for target in $(GDB_QEMU_TARGETS); do \
-		arch=$${target%%:*}; triple=$${target#*:}; \
-		python3 tests/run_gdb.py --arch=$$arch --mcc samples/mcc/mcc --sysroot $(abspath $(SYSROOTS))/$$arch/usr/$$triple || exit 1; \
+		arch=$${target%%:*}; triple=$${target##*:}; dir=$${target#*:}; dir=$${dir%%:*}; \
+		python3 tests/run_gdb.py --arch=$$arch --mcc samples/mcc/mcc --sysroot $(abspath $(SYSROOTS))/$$dir/usr/$$triple || exit 1; \
 	done)
 
 test-mem-runtime: $(BUILD_DIR)/tests/mem_runtime_codegen

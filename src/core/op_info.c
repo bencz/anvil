@@ -115,6 +115,8 @@ static const anvil_op_info_t op_infos[ANVIL_OP_COUNT] = {
     [ANVIL_OP_MASKED_LOAD] = {"masked_load", ANVIL_OPF_MEMORY | ANVIL_OPF_TRAPS | ANVIL_OPF_RESULT, FIXED(2)},
     [ANVIL_OP_MASKED_STORE] = {"masked_store", ANVIL_OPF_MEMORY | ANVIL_OPF_TRAPS, FIXED(3)},
     [ANVIL_OP_ABS] = {"abs", ANVIL_OPF_PURE | ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(1)},
+    [ANVIL_OP_STACK_SAVE] = {"stack_save", ANVIL_OPF_RESULT, FIXED(0)},
+    [ANVIL_OP_STACK_RESTORE] = {"stack_restore", ANVIL_OPF_MEMORY, FIXED(1)},
 };
 
 const anvil_op_info_t *anvil_op_info(anvil_op_t op)

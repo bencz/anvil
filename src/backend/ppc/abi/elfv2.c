@@ -15,7 +15,7 @@ static void emit_function_header(ppc_mir_emit_t *emit)
     anvil_strbuf_append(&emit->code, "\t.abiversion 2\n");
     anvil_strbuf_append(&emit->code, "\t.text\n");
     anvil_obj_emit_binding(&emit->code, &anvil_obj_format_elf, anvil_mir_func_linkage(emit->mir), name);
-    anvil_strbuf_appendf(&emit->code, "\t.type %s, @function\n", name);
+    anvil_obj_emit_function_type(&emit->code, &anvil_obj_format_elf, "", name);
     anvil_strbuf_appendf(&emit->code, "%s:\n", name);
     anvil_dwarf_lines_begin(&emit->lines, &emit->code, &anvil_obj_format_elf, emit->mir);
     /* A function that never reads r2 has one entry point. */

@@ -14,7 +14,7 @@ static void emit_function_header(ppc_mir_emit_t *emit)
     /* Explicitly: the section before the descriptor may be a previous
      * function's string pool. */
     anvil_strbuf_append(&emit->code, "\t.text\n");
-    anvil_strbuf_appendf(&emit->code, "\t.type %s, @function\n", name);
+    anvil_obj_emit_function_type(&emit->code, &anvil_obj_format_elf, "", name);
     anvil_strbuf_appendf(&emit->code, ".L.%s:\n", name);
     anvil_dwarf_lines_begin(&emit->lines, &emit->code, &anvil_obj_format_elf, emit->mir);
 }

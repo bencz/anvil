@@ -114,6 +114,17 @@ static const mcc_target_macro_t zarch_macros[] = {
     { "__BIG_ENDIAN__", "1" },
 };
 
+static const mcc_target_macro_t s390x_macros[] = {
+    { "__s390__", "1" },
+    { "__s390x__", "1" },
+    { "__zarch__", "1" },
+    { "__LP64__", "1" },
+    { "_LP64", "1" },
+    { "__SIZEOF_POINTER__", "8" },
+    { "__SIZEOF_LONG__", "8" },
+    { "__BIG_ENDIAN__", "1" },
+};
+
 static const mcc_target_model_t x86_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
@@ -220,6 +231,17 @@ static const mcc_target_model_t zarch_model = {
     MACROS(zarch_macros),
 };
 
+static const mcc_target_model_t s390x_model = {
+    .abi = ANVIL_ABI_SYSV,
+    .long_matches_pointer = true,
+    .char_is_unsigned = true,
+    .size_type = "unsigned long",
+    .ptrdiff_type = "long",
+    .wchar_type = "int",
+    .include_subdirectory = "targets/s390x_linux",
+    MACROS(s390x_macros),
+};
+
 const mcc_target_model_t *mcc_target_model(mcc_arch_t arch)
 {
     switch (arch)
@@ -242,6 +264,8 @@ const mcc_target_model_t *mcc_target_model(mcc_arch_t arch)
         return &ppc64le_model;
     case MCC_ARCH_ZARCH:
         return &zarch_model;
+    case MCC_ARCH_S390X:
+        return &s390x_model;
     case MCC_ARCH_S370:
     case MCC_ARCH_S370_XA:
     case MCC_ARCH_S390:

@@ -484,7 +484,7 @@ bool anvil_func_frame_reusable(const anvil_func_t *func)
         return false;
     for (const anvil_block_t *block = func->blocks; block; block = block->next) {
         for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
-            if (instr->op == ANVIL_OP_ALLOCA || instr->op == ANVIL_OP_VA_START)
+            if (instr->op == ANVIL_OP_ALLOCA || instr->op == ANVIL_OP_VA_START || instr->op == ANVIL_OP_STACK_RESTORE)
                 return false;
         }
     }

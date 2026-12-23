@@ -4,8 +4,9 @@
  * the register equates the printer's operands use, ENTRY for every external
  * function defined here and EXTRN for every function only declared (but a
  * decimal routine the decimal instructions replace at every call). */
-static void emit_module_begin(anvil_strbuf_t *out, const anvil_module_t *mod, const anvil_mainframe_target_desc_t *desc)
+static void emit_module_begin(anvil_strbuf_t *out, anvil_module_t *mod, const anvil_mainframe_target_desc_t *desc, anvil_dwarf_unit_t *unit)
 {
+    anvil_dwarf_module_begin(unit, out, mod, NULL);
     char section[16];
     systemz_symbol_name(section, sizeof(section), mod && mod->name && mod->name[0] ? mod->name : "anvil");
     anvil_strbuf_append(out, "***********************************************************************\n");
@@ -27,16 +28,18 @@ static void emit_module_begin(anvil_strbuf_t *out, const anvil_module_t *mod, co
     }
 }
 
-static void emit_module_end(anvil_strbuf_t *out)
+static void emit_module_end(anvil_strbuf_t *out, anvil_dwarf_unit_t *unit)
 {
+    anvil_dwarf_module_end(unit, out);
     anvil_strbuf_append(out, "         END\n");
 }
 
 const systemz_asm_ops_t systemz_hlasm_ops = {
     .name = "HLASM",
     .syntax = ANVIL_SYNTAX_HLASM,
-    .emit_mir = systemz_emit_mir_ex,
+    .spelling = &systemz_hlasm_syntax,
     .emit_globals = systemz_emit_globals,
     .emit_module_begin = emit_module_begin,
     .emit_module_end = emit_module_end,
+    .symbol_name = systemz_symbol_name,
 };

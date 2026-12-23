@@ -125,4 +125,5 @@ emulated ppc64 ppc64 - - powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=
 emulated ppc64-power8 ppc64 power8 power8 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
 emulated ppc64le ppc64le - - powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
 emulated ppc64le-power9 ppc64le power9 power9 powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
+emulated s390x s390x - - s390x-linux-gnu s390x "$lld"
 exit "$failed"

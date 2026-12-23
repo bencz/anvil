@@ -274,6 +274,8 @@ anvil_mir_vreg_t anvil_ir_address_word(anvil_ir_lower_t *lower, anvil_value_t *v
  * at the stack's), or, with an element count, a dynamic allocation of
  * count elements. */
 bool anvil_ir_lower_alloca(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
+/* STACK_SAVE and STACK_RESTORE, whose MIR operations the printers emit. */
+bool anvil_ir_lower_stack_extent(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
 /* GEP and STRUCT_GEP from their base pointer in a register: a constant
  * address is recorded as base + offset (the accesses take the offset as
  * their displacement); a variable index adds its scaled value (a 64-bit

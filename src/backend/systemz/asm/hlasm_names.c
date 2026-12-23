@@ -55,16 +55,16 @@ static bool systemz_plain_name(const char *src, size_t length)
  * characters and gets '@' and a hash of the full name. '@' never occurs in
  * a plain name, and internal labels use '#', so the classes cannot
  * collide. */
-void systemz_symbol_name(char *dest, size_t max_len, const char *src)
+bool systemz_symbol_name(char *dest, size_t max_len, const char *src)
 {
     if (!dest || max_len < 9)
-        return;
+        return false;
     if (!src || !src[0])
         src = "anon";
     size_t length = strlen(src);
     if (systemz_plain_name(src, length)) {
         systemz_uppercase(dest, src, max_len);
-        return;
+        return length < max_len;
     }
 
     uint64_t hash = anvil_hash_bytes(src, length);
@@ -87,6 +87,7 @@ void systemz_symbol_name(char *dest, size_t max_len, const char *src)
         hash >>= 5;
     }
     dest[out] = '\0';
+    return true;
 }
 
 bool systemz_symbol_is_renamed(const char *src)

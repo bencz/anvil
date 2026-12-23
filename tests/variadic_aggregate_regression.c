@@ -2,6 +2,7 @@
  * its verification, and every target's va_arg of an aggregate; the
  * variadic prologue of every ABI with a register save area. */
 #include <anvil/anvil.h>
+#include <anvil/anvil_debug.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,6 +134,54 @@ static void test_variadic_prologue(const prologue_case_t *c)
     anvil_ctx_destroy(ctx);
 }
 
+/* A va_list that counts the registers each class took (PowerPC 32, s390x):
+ * va_arg of an int, a long long and a double reads a register slot while
+ * the class has one, else the overflow area.  A long long takes a register
+ * pair at an even count on PowerPC 32 only (a doubleword register on
+ * s390x); an 8-byte value aligns the overflow pointer on PowerPC 32.  The
+ * count computes in its field's type (`count_type`: PowerPC 32's byte),
+ * never truncated back for its store, which the next va_arg would extend
+ * again. */
+static void test_save_area_va_arg(anvil_arch_t arch, bool pairs, const char *count_type, const char *what)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create();
+    CHECK(ctx && anvil_ctx_set_target(ctx, arch) == ANVIL_OK && anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV) == ANVIL_OK, what);
+    anvil_module_t *mod = anvil_module_create(ctx, "save_area_va_arg");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx), *f64 = anvil_type_f64(ctx);
+    anvil_func_t *fn = anvil_func_create(mod, "sum", anvil_type_func(ctx, i64, &i32, 1, true), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *ap = anvil_build_alloca(ctx, anvil_type_ptr(ctx, anvil_type_i8(ctx)), "ap");
+    anvil_build_store(ctx, anvil_build_va_start(ctx, "start"), ap);
+    anvil_value_t *a = anvil_build_va_arg(ctx, ap, i32, "a"), *b = anvil_build_va_arg(ctx, ap, i64, "b"), *c = anvil_build_va_arg(ctx, ap, f64, "c");
+    CHECK(a && b && c, what);
+    if (a && b && c) {
+        anvil_value_t *sum = anvil_build_add(ctx, anvil_build_sext(ctx, anvil_build_load(ctx, i32, a, "av"), i64, "aw"),
+                                             anvil_build_load(ctx, i64, b, "bv"), "ab");
+        anvil_build_ret(ctx, anvil_build_add(ctx, sum, anvil_build_fptosi(ctx, anvil_build_load(ctx, f64, c, "cv"), i64, "cw"), "abc"));
+        char *dump = NULL;
+        size_t length = 0;
+        FILE *out = open_memstream(&dump, &length);
+        if (out) {
+            anvil_dump_func(out, fn);
+            fclose(out);
+        }
+        CHECK(dump && strstr(dump, "va.register.available") && strstr(dump, "va.overflow.selected") && strstr(dump, "va.count.selected"),
+              "va_arg chooses between a register slot and the overflow area and updates the count");
+        CHECK(dump && (strstr(dump, "va.count.even") != NULL) == pairs, "only a register pair rounds the count to even");
+        CHECK(dump && (strstr(dump, "va.overflow.aligned") != NULL) == pairs, "only PowerPC 32 aligns the overflow area for 8 bytes");
+        char selected[64];
+        snprintf(selected, sizeof(selected), "va.count.selected = select %s ", count_type);
+        CHECK(dump && strstr(dump, selected) && !strstr(dump, " = trunc "), "the register count computes in its own type");
+        free(dump);
+        char *text = NULL;
+        size_t len = 0;
+        CHECK(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "the save-area va_arg should generate code");
+        free(text);
+    }
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 static void test_call_site_rules(void)
 {
     anvil_ctx_t *ctx = anvil_ctx_create();
@@ -170,6 +219,7 @@ int main(void)
         { ANVIL_ARCH_X86, ANVIL_ABI_SYSV }, { ANVIL_ARCH_ARM64, ANVIL_ABI_SYSV }, { ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN },
         { ANVIL_ARCH_PPC32, ANVIL_ABI_SYSV }, { ANVIL_ARCH_PPC64, ANVIL_ABI_SYSV }, { ANVIL_ARCH_PPC64LE, ANVIL_ABI_SYSV },
         { ANVIL_ARCH_S370, ANVIL_ABI_MVS }, { ANVIL_ARCH_S390, ANVIL_ABI_MVS }, { ANVIL_ARCH_ZARCH, ANVIL_ABI_MVS },
+        { ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV },
     };
     /* One i64 and one f64 named: gp_offset 8 and fp_offset 64 (SysV),
      * gr_offs -56 and vr_offs -112 (AAPCS64), counters 2 and 1 (PowerPC
@@ -193,6 +243,8 @@ int main(void)
         { ANVIL_ARCH_PPC64, ANVIL_ABI_SYSV, 1, 1, 2, { "std %r10, " }, { NULL }, NULL },
     };
     test_call_site_rules();
+    test_save_area_va_arg(ANVIL_ARCH_PPC32, true, "u8", "PowerPC 32 SysV should be selectable");
+    test_save_area_va_arg(ANVIL_ARCH_ZARCH, false, "i64", "Linux s390x should be selectable");
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
         test_target(&targets[i]);
     for (size_t i = 0; i < sizeof(prologues) / sizeof(prologues[0]); i++)

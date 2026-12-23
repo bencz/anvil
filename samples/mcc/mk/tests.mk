@@ -121,11 +121,30 @@ test-negative: $(TARGET)
 
 # -fwrapv: signed overflow wraps in constant expressions (rejected without it).
 test-wrapv: $(TARGET)
-	@./$(TARGET) -std=c11 -fwrapv -I includes -fsyntax-only $(TESTDIR)/wrapv/constant_wrap.c >/dev/null 2>&1 || \
-		{ echo "  -fwrapv constant overflow: REJECTED"; exit 1; }
-	@if ./$(TARGET) -std=c11 -I includes -fsyntax-only $(TESTDIR)/wrapv/constant_wrap.c >/dev/null 2>&1; then \
-		echo "  constant overflow without -fwrapv: FALSE GREEN"; exit 1; fi
-	@echo "  -fwrapv constant overflow: wraps"
+	@for flags in -fwrapv -fno-wrapv; do \
+		./$(TARGET) -std=c11 $$flags -I includes -fsyntax-only $(TESTDIR)/wrapv/constant_wrap.c >/dev/null 2>&1 || \
+			{ echo "  constant overflow ($$flags): REJECTED"; exit 1; }; \
+	done
+	@echo "  constant overflow: wraps"
+
+# Each tests/diagnostics/NAME.c names its flags on its first line
+# (`/* mcc-flags: ... */`); its diagnostics, file directories removed, must
+# equal NAME.expected line for line.
+test-diagnostics: $(TARGET)
+	@echo "=== Diagnostic tests ==="
+	@passed=0; failed=0; \
+	for f in $(TESTDIR)/diagnostics/*.c; do \
+		flags=$$(sed -n '1s|^/\* mcc-flags: \(.*\) \*/$$|\1|p' "$$f"); \
+		printf "  %-50s " "$$f"; \
+		if ./$(TARGET) $$flags -I includes "$$f" 2>&1 | grep -E ': (warning|error): ' | sed 's|^[^:]*/||' | \
+			diff -u "$${f%.c}.expected" - >/dev/null; then \
+			echo "OK"; passed=$$((passed+1)); \
+		else \
+			echo "MISMATCH"; failed=$$((failed+1)); \
+		fi; \
+	done; \
+	echo "  Diagnostics: $$passed matched, $$failed mismatched"; \
+	test "$$failed" -eq 0
 
 test-unit:
 	@mkdir -p $(OBJDIR)
@@ -133,7 +152,7 @@ test-unit:
 		-o $(OBJDIR)/context_target_test
 	@$(OBJDIR)/context_target_test
 	@$(CC) $(CFLAGS) $(TESTDIR)/unit/layout.c src/context.c src/c_std.c src/target.c \
-		src/types.c src/symtab.c src/builtins.c $(CODEGEN_SRCS) $(ANVIL_LIB) \
+		src/types.c src/symtab.c src/builtins.c src/sema/sema_const.c $(CODEGEN_SRCS) $(ANVIL_LIB) \
 		-o $(OBJDIR)/layout_test
 	@$(OBJDIR)/layout_test
 	@echo "MCC context/allocator unit tests passed"

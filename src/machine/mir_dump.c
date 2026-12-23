@@ -72,9 +72,11 @@ static const char *const mir_op_names[] = {
     [ANVIL_MIR_OP_VECTOR] = "VECTOR",
     [ANVIL_MIR_OP_SCALAR] = "SCALAR",
     [ANVIL_MIR_OP_DECIMAL] = "DECIMAL",
+    [ANVIL_MIR_OP_STACK_SAVE] = "STACK_SAVE",
+    [ANVIL_MIR_OP_STACK_RESTORE] = "STACK_RESTORE",
 };
 
-_Static_assert(sizeof(mir_op_names) / sizeof(mir_op_names[0]) == ANVIL_MIR_OP_DECIMAL + 1, "every MIR opcode has a dump name");
+_Static_assert(sizeof(mir_op_names) / sizeof(mir_op_names[0]) == ANVIL_MIR_OP_STACK_RESTORE + 1, "every MIR opcode has a dump name");
 
 /* A lane conversion's shape, by the IR operation's name; NULL for the
  * other shapes. */

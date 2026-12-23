@@ -1148,7 +1148,7 @@ size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_i
             if (anvil_mir_get_instr_use(mir, at, u) == info.def)
                 return at;
         }
-        if (next.op == ANVIL_MIR_OP_CALL || next.op == ANVIL_MIR_OP_DYN_ALLOCA || next.op == ANVIL_MIR_OP_CALL_STACK_ARG)
+        if (next.op == ANVIL_MIR_OP_CALL || anvil_mir_op_moves_stack_pointer(next.op) || next.op == ANVIL_MIR_OP_CALL_STACK_ARG)
             return SIZE_MAX;
         if (memory && anvil_mir_op_writes_memory(next.op, next.ir_op))
             return SIZE_MAX;
@@ -1287,7 +1287,7 @@ bool anvil_mir_isel_keeps_past(const anvil_mir_func_t *mir, const anvil_mir_isel
         return false;
     anvil_mir_instr_info_t next;
     for (size_t at = from + 1; at < to; at++) {
-        if (!anvil_mir_get_instr_info(mir, at, &next) || next.op == ANVIL_MIR_OP_CALL || next.op == ANVIL_MIR_OP_DYN_ALLOCA ||
+        if (!anvil_mir_get_instr_info(mir, at, &next) || next.op == ANVIL_MIR_OP_CALL || anvil_mir_op_moves_stack_pointer(next.op) ||
             next.op == ANVIL_MIR_OP_CALL_STACK_ARG)
             return false;
         bool skipped = silent(facts, &next);
@@ -1730,7 +1730,7 @@ size_t anvil_mir_isel_only_reader(const anvil_mir_func_t *mir, const anvil_mir_i
             if (anvil_mir_get_instr_use(mir, at, u) == info.def)
                 return at;
         }
-        if (next.op == ANVIL_MIR_OP_CALL || next.op == ANVIL_MIR_OP_DYN_ALLOCA || next.op == ANVIL_MIR_OP_CALL_STACK_ARG)
+        if (next.op == ANVIL_MIR_OP_CALL || anvil_mir_op_moves_stack_pointer(next.op) || next.op == ANVIL_MIR_OP_CALL_STACK_ARG)
             return SIZE_MAX;
     }
     return SIZE_MAX;

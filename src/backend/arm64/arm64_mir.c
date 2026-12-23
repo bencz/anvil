@@ -853,7 +853,7 @@ typedef struct {
     /* The frame holds only callee-saved pairs: pushed and popped with
      * writeback (no sub/mov of sp). */
     bool push_saves;
-    bool moves_sp;   /* dynamic allocation moves sp below the frame */
+    bool moves_sp;   /* dynamic allocation or a stack restore moves sp in the body */
     const arm64_abi_desc_t *abi;
     anvil_mir_isel_facts_t isel;
     anvil_mir_layout_t layout;    /* blocks printed, and where branches land */
@@ -1492,15 +1492,10 @@ static bool mir_prepare_frame(arm64_mir_emit_t *emit)
         fprs += emit->fpr_save_offsets[reg] >= 0;
     }
     emit->push_saves = emit->frame_size > 0 && offset == (gprs + fprs) * 8 && (gprs % 2 == 0 || fprs == 0);
-    emit->moves_sp = false;
-    for (size_t index = 0; index < anvil_mir_num_instrs(emit->mir); index++) {
-        anvil_mir_instr_info_t info;
-        if (!anvil_mir_get_instr_info(emit->mir, index, &info) || info.op == ANVIL_MIR_OP_DYN_ALLOCA)
-            emit->moves_sp = true;
-    }
+    emit->moves_sp = anvil_mir_moves_stack_pointer(emit->mir);
     for (size_t index = 0; emit->push_saves && index < anvil_mir_num_instrs(emit->mir); index++) {
         anvil_mir_instr_info_t info;
-        emit->push_saves = anvil_mir_get_instr_info(emit->mir, index, &info) && info.op != ANVIL_MIR_OP_DYN_ALLOCA && info.op != ANVIL_MIR_OP_VA_START;
+        emit->push_saves = anvil_mir_get_instr_info(emit->mir, index, &info) && !anvil_mir_op_moves_stack_pointer(info.op) && info.op != ANVIL_MIR_OP_VA_START;
     }
     return true;
 }
@@ -3200,6 +3195,23 @@ static void mir_emit_dyn_alloca(arm64_mir_emit_t *emit,
     arm64_emit_add_offset(&emit->code, dst, "sp", emit->outgoing_size);
 }
 
+/* sp copied to `extent`, or set back from it (the outgoing area below a
+ * saved sp is the one in place when it was saved). */
+static void mir_emit_stack_extent(arm64_mir_emit_t *emit, anvil_mir_vreg_t extent, bool save)
+{
+    if (extent == ANVIL_MIR_NO_VREG) {
+        emit->failed = true;
+        return;
+    }
+    const char *reg = mir_reg_name(emit, extent);
+    if (emit->failed)
+        return;
+    if (save)
+        anvil_strbuf_appendf(&emit->code, "\tmov %s, sp\n", reg);
+    else
+        anvil_strbuf_appendf(&emit->code, "\tmov sp, %s\n", reg);
+}
+
 static bool arm64_fp_immediate(int64_t value, uint16_t size_bits)
 {
     uint64_t bits = (uint64_t)value;
@@ -4485,6 +4497,12 @@ static void mir_emit_instr(arm64_mir_emit_t *emit,
         case ANVIL_MIR_OP_DYN_ALLOCA:
             mir_emit_dyn_alloca(emit, instr_index, info);
             break;
+        case ANVIL_MIR_OP_STACK_SAVE:
+            mir_emit_stack_extent(emit, info->def, true);
+            break;
+        case ANVIL_MIR_OP_STACK_RESTORE:
+            mir_emit_stack_extent(emit, anvil_mir_get_instr_use(emit->mir, instr_index, 0), false);
+            break;
         case ANVIL_MIR_OP_INCOMING_STACK_ARG:
             mir_emit_incoming_stack_arg(emit, info);
             break;
@@ -4656,7 +4674,7 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
     if (!emit.failed && !emit.code.failed && emit.literals.count &&
         !anvil_gnu_literal_pool_emit(&emit.code, &emit.literals, emit.abi->format, anvil_mir_func_name(mir)))
         emit.failed = true;
-    if (!emit.failed && !emit.code.failed && !anvil_gnu_emit_mir_strings(&emit.code, mir, emit.abi->format))
+    if (!emit.failed && !emit.code.failed && !anvil_gnu_emit_mir_strings(&emit.code, mir, emit.abi->format, 1))
         emit.failed = true;
     anvil_gnu_literal_pool_destroy(&emit.literals);
 

@@ -1660,19 +1660,25 @@ static void test_counted_loop_with_breaks(void)
         const char *negated; /* the negation an up-counting j takes */
         const char *step;    /* a down-counting j's own step, absent where the loop is counted */
         const char *up_step; /* an up-counting j's own step before the counter branch, absent where the loop is counted */
+        anvil_abi_t abi;
     } cases[] = {
-        {ANVIL_ARCH_PPC64LE, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd"},
-        {ANVIL_ARCH_PPC64, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd"},
-        {ANVIL_ARCH_PPC32, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd"},
-        {ANVIL_ARCH_ZARCH, true, NULL, "BRCTG ", "LCGR ", NULL, NULL},
-        {ANVIL_ARCH_S390, true, NULL, "BRCT ", "LCR ", NULL, NULL},
-        {ANVIL_ARCH_S370_XA, true, NULL, "BCT ", "LCR ", NULL, NULL},
-        {ANVIL_ARCH_S370, true, NULL, "BCT ", "LCR ", NULL, NULL},
+        {ANVIL_ARCH_PPC64LE, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_PPC64, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_PPC32, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_ZARCH, true, NULL, "BRCTG ", "LCGR ", NULL, NULL, ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_S390, true, NULL, "BRCT ", "LCR ", NULL, NULL, ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_S370_XA, true, NULL, "BCT ", "LCR ", NULL, NULL, ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_S370, true, NULL, "BCT ", "LCR ", NULL, NULL, ANVIL_ABI_DEFAULT},
+        /* Linux s390x: every statement in the GNU syntax, the counter's
+         * copy from j's register included (no HLASM line). */
+        {ANVIL_ARCH_ZARCH, true, NULL, "\tbrctg\t", "\tlcgr\t", NULL, NULL, ANVIL_ABI_SYSV},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         for (unsigned shape = 0; shape < 8; shape++) {
             bool reads_counter = shape & 1, exit_on_zero = shape & 2, up = shape & 4;
             anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+            if (cases[c].abi != ANVIL_ABI_DEFAULT)
+                anvil_ctx_set_abi(ctx, cases[c].abi);
             anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
             anvil_module_t *module = anvil_module_create(ctx, "breaks");
             bool wide = anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
@@ -1717,7 +1723,8 @@ static void test_counted_loop_with_breaks(void)
             const char *step = up ? cases[c].up_step : cases[c].step;
             bool ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
                       (strstr(assembly, cases[c].branch) != NULL) == counted && (strstr(assembly, cases[c].negated) != NULL) == (up && counted) &&
-                      (up || !counted || !cases[c].init || strstr(assembly, cases[c].init)) && (!step || !counted || !strstr(assembly, step));
+                      (up || !counted || !cases[c].init || strstr(assembly, cases[c].init)) && (!step || !counted || !strstr(assembly, step)) &&
+                      (cases[c].abi != ANVIL_ABI_SYSV || !strstr(assembly, "\n         "));
             char message[160];
             snprintf(message, sizeof(message), "arch %d, shape %u: a counted loop with a break counts j in the counter", (int)cases[c].arch, shape);
             CHECK(ok, message);

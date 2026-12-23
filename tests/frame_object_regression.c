@@ -5,7 +5,9 @@
  * count on a 32-bit target by its low word), and a global is aligned as its
  * type (a packed struct by the byte).  Aggregates passed or returned by
  * value in registers keep no frame object, and one the caller left in
- * memory is read there when the callee only reads it. */
+ * memory is read there when the callee only reads it.  A stack restore
+ * releases the dynamic allocations made since its save: a loop that saves,
+ * allocates and restores keeps the stack where it was on every target. */
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_analysis.h"
 #include "anvil/anvil_opt.h"
@@ -14,6 +16,7 @@
 #include "anvil/anvil_arm64_mir.h"
 #include "anvil/anvil_ppc_mir.h"
 #include "anvil/anvil_mainframe_mir.h"
+#include "anvil/anvil_opt.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -729,6 +732,220 @@ static void test_frameless_incoming(const frameless_case_t *test)
     free(assembly);
 }
 
+typedef struct {
+    anvil_arch_t arch;
+    anvil_abi_t abi;
+    int variant; /* the mainframe variant; -1 elsewhere */
+    /* The save copies the stack pointer to a register (between the save's
+     * prefix and suffix); the restore copies that register back, then the
+     * restore's tail when there is one.  The frame register (NULL: none)
+     * takes such copies in the prologue and the epilogue, so it is not the
+     * save's register. */
+    const char *save_prefix, *save_suffix, *restore_prefix, *restore_suffix, *restore_tail, *frame_reg;
+} stack_target_t;
+
+static const stack_target_t stack_targets[] = {
+    {ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, -1, "\tmovq %rsp, ", "\n", "\tmovq ", ", %rsp\n", NULL, "%rbp"},
+    {ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, -1, "\tmovq %rsp, ", "\n", "\tmovq ", ", %rsp\n", NULL, "%rbp"},
+    {ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, -1, "\tmovq %rsp, ", "\n", "\tmovq ", ", %rsp\n", NULL, "%rbp"},
+    {ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, -1, "\tmovl %esp, ", "\n", "\tmovl ", ", %esp\n", NULL, "%ebp"},
+    {ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, -1, "\tmov ", ", sp\n", "\tmov sp, ", "\n", NULL, "x29"},
+    {ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, -1, "\tmov ", ", sp\n", "\tmov sp, ", "\n", NULL, "x29"},
+    {ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, -1, "\tmr ", ", %r1\n", "\tmr %r1, ", "\n", NULL, "%r12"},
+    {ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, -1, "\tmr ", ", %r1\n", "\tmr %r1, ", "\n", NULL, "%r12"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, -1, "\tmr ", ", %r1\n", "\tmr %r1, ", "\n", NULL, "%r12"},
+    {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, ANVIL_MAINFRAME_VARIANT_S370, "         LR    ", ",R13\n", "         LR    R13,", "\n",
+     "         ST    R13,8(,R11)\n", NULL},
+    {ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT, ANVIL_MAINFRAME_VARIANT_S370_XA, "         LR    ", ",R13\n", "         LR    R13,", "\n",
+     "         ST    R13,8(,R11)\n", NULL},
+    {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_MAINFRAME_VARIANT_S390, "         LR    ", ",R13\n", "         LR    R13,", "\n",
+     "         ST    R13,8(,R11)\n", NULL},
+    {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_MAINFRAME_VARIANT_ZARCH, "         LGR   ", ",R13\n", "         LGR   R13,", "\n",
+     "         STG   R13,16(,R11)\n", NULL},
+    {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX, "\tlgr\t", ",%r15\n", "\tlgr\t%r15,", "\n", NULL, "%r11"},
+};
+
+static anvil_mir_func_t *lower_stack_target(const stack_target_t *target, anvil_func_t *func)
+{
+    if (target->variant >= 0)
+        return anvil_mainframe_lower_func_to_mir(func, (anvil_mainframe_variant_t)target->variant);
+    return lower(target->arch, func);
+}
+
+/* Index of the first instruction of `op` (its block in *block), SIZE_MAX
+ * if none. */
+static size_t first_op(const anvil_mir_func_t *mir, anvil_mir_opcode_t op, anvil_mir_block_t *block)
+{
+    for (size_t i = 0; i < anvil_mir_num_instrs(mir); i++) {
+        anvil_mir_instr_info_t info;
+        if (anvil_mir_get_instr_info(mir, i, &info) && info.op == op) {
+            *block = info.block;
+            return i;
+        }
+    }
+    return SIZE_MAX;
+}
+
+/* void loop(long n, long rounds) { for (long i = 0; i < rounds; i++) {
+ * saved = stack_save; stack_save (unused); char *area = alloca n;
+ * *area = 1; sink(area); stack_restore saved; } } */
+static anvil_module_t *build_stack_loop(anvil_ctx_t *ctx, anvil_func_t **out)
+{
+    anvil_module_t *module = anvil_module_create(ctx, "stack");
+    anvil_type_t *i8 = anvil_type_i8(ctx), *i64 = anvil_type_i64(ctx);
+    anvil_type_t *bytes = anvil_type_ptr(ctx, i8);
+    anvil_type_t *sink_type = anvil_type_func(ctx, anvil_type_void(ctx), &bytes, 1, false);
+    anvil_type_t *params[] = {i64, i64};
+    anvil_func_t *sink = anvil_func_declare(module, "sink", sink_type);
+    anvil_func_t *func = anvil_func_create(module, "loop", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *head = anvil_block_create(func, "head"), *body = anvil_block_create(func, "body"), *done = anvil_block_create(func, "done");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *counter = anvil_build_alloca(ctx, i64, "i");
+    anvil_build_store(ctx, anvil_const_i64(ctx, 0), counter);
+    anvil_build_br(ctx, head);
+    anvil_set_insert_point(ctx, head);
+    anvil_value_t *i = anvil_build_load(ctx, i64, counter, "iv");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, anvil_func_get_param(func, 1), "more"), body, done);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *saved = anvil_build_stack_save(ctx, "saved");
+    anvil_build_stack_save(ctx, "unused");
+    anvil_value_t *area = anvil_build_alloca_dyn(ctx, i8, anvil_func_get_param(func, 0), "area");
+    anvil_build_store(ctx, anvil_const_i8(ctx, 1), area);
+    anvil_build_call_checked(ctx, anvil_func_get_value(sink), &area, 1, NULL, NULL);
+    CHECK(anvil_build_stack_restore(ctx, saved), "a stack restore of a saved extent builds");
+    anvil_build_store(ctx, anvil_build_add(ctx, i, anvil_const_i64(ctx, 1), "next"), counter);
+    anvil_build_br(ctx, head);
+    anvil_set_insert_point(ctx, done);
+    anvil_build_ret_void(ctx);
+    *out = func;
+    return module;
+}
+
+static void test_stack_restore(const stack_target_t *target, bool optimize)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    if (target->abi != ANVIL_ABI_DEFAULT)
+        CHECK(anvil_ctx_set_abi(ctx, target->abi) == ANVIL_OK, "the ABI is selectable");
+    anvil_func_t *func = NULL;
+    anvil_module_t *module = build_stack_loop(ctx, &func);
+    char message[200];
+    char name[64];
+    snprintf(name, sizeof(name), "%s%s", anvil_ctx_get_arch_info(ctx)->name,
+             target->abi == ANVIL_ABI_WIN64 ? " Win64" : target->abi == ANVIL_ABI_DARWIN ? " Darwin" : target->abi == ANVIL_ABI_SYSV ? " SysV" : "");
+
+    char *ir = anvil_module_to_string(module);
+    snprintf(message, sizeof(message), "%s: the IR prints the save and the restore", name);
+    CHECK(ir && strstr(ir, "stack_save") && strstr(ir, "stack_restore"), message);
+    free(ir);
+
+    /* In the MIR the save, the allocation and the restore share the loop's
+     * body, in that order: each iteration gives its storage back. */
+    if (!optimize) {
+        anvil_mir_func_t *mir = lower_stack_target(target, func);
+        anvil_mir_block_t save_block = ANVIL_MIR_NO_BLOCK, alloca_block = ANVIL_MIR_NO_BLOCK, restore_block = ANVIL_MIR_NO_BLOCK;
+        size_t save_at = mir ? first_op(mir, ANVIL_MIR_OP_STACK_SAVE, &save_block) : SIZE_MAX;
+        size_t alloca_at = mir ? first_op(mir, ANVIL_MIR_OP_DYN_ALLOCA, &alloca_block) : SIZE_MAX;
+        size_t restore_at = mir ? first_op(mir, ANVIL_MIR_OP_STACK_RESTORE, &restore_block) : SIZE_MAX;
+        snprintf(message, sizeof(message), "%s: save, allocation and restore follow one another in the loop's body", name);
+        CHECK(restore_at != SIZE_MAX && save_at < alloca_at && alloca_at < restore_at && save_block == alloca_block && alloca_block == restore_block,
+              message);
+        snprintf(message, sizeof(message), "%s: a function that restores the stack moves its stack pointer", name);
+        CHECK(mir && anvil_mir_moves_stack_pointer(mir) && anvil_mir_needs_frame_record(mir), message);
+        anvil_mir_func_destroy(mir);
+    }
+
+    if (optimize)
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    snprintf(message, sizeof(message), "%s%s: the loop compiles: %s", name, optimize ? " -O2" : "", built ? "" : anvil_ctx_get_error(ctx));
+    CHECK(built, message);
+
+    /* A register other than the frame's that a copy of the stack pointer
+     * writes is the one a restore after it reads. */
+    bool restored = false;
+    for (const char *save = built ? strstr(assembly, target->save_prefix) : NULL; save && !restored; save = strstr(save + 1, target->save_prefix)) {
+        const char *reg = save + strlen(target->save_prefix);
+        const char *reg_end = strstr(reg, target->save_suffix);
+        char restore[96];
+        if (!reg_end || reg_end - reg >= 16)
+            continue;
+        if (target->frame_reg && (size_t)(reg_end - reg) == strlen(target->frame_reg) && strncmp(reg, target->frame_reg, (size_t)(reg_end - reg)) == 0)
+            continue;
+        snprintf(restore, sizeof(restore), "%s%.*s%s%s", target->restore_prefix, (int)(reg_end - reg), reg, target->restore_suffix,
+                 target->restore_tail ? target->restore_tail : "");
+        restored = strstr(save, restore) != NULL;
+    }
+    snprintf(message, sizeof(message), "%s%s: the stack pointer is saved and set back from the same register", name, optimize ? " -O2" : "");
+    CHECK(restored, message);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* DCE removes an unused save and keeps the restore and the save it reads;
+ * a restore of what is not an i8* is refused. */
+static void test_stack_restore_ir(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_func_t *func = NULL;
+    anvil_module_t *module = build_stack_loop(ctx, &func);
+    char error[256];
+    CHECK(anvil_func_verify(func, error, sizeof(error)), "the loop verifies");
+    CHECK(anvil_pass_dce(func) != ANVIL_PASS_RUN_ERROR, "DCE runs");
+    size_t saves = 0, restores = 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            saves += instr->op == ANVIL_OP_STACK_SAVE;
+            restores += instr->op == ANVIL_OP_STACK_RESTORE;
+        }
+    }
+    CHECK(saves == 1 && restores == 1, "DCE removes the unused save, keeps the restore and the save it reads");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *count = anvil_build_alloca(ctx, anvil_type_i64(ctx), "count");
+    CHECK(!anvil_build_stack_restore(ctx, count), "a stack restore of an i64* is refused");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* Two saves around nested allocations read different extents: CSE and GVN
+ * keep both, and each restore keeps its own. */
+static void test_stack_saves_kept_apart(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "nested");
+    anvil_type_t *i8 = anvil_type_i8(ctx), *i64 = anvil_type_i64(ctx);
+    anvil_type_t *bytes = anvil_type_ptr(ctx, i8);
+    anvil_func_t *sink = anvil_func_declare(module, "sink", anvil_type_func(ctx, anvil_type_void(ctx), &bytes, 1, false));
+    anvil_func_t *func = anvil_func_create(module, "nested", anvil_type_func(ctx, anvil_type_void(ctx), &i64, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *outer_saved = anvil_build_stack_save(ctx, "outer.saved");
+    anvil_value_t *outer = anvil_build_alloca_dyn(ctx, i8, anvil_func_get_param(func, 0), "outer");
+    anvil_build_call_checked(ctx, anvil_func_get_value(sink), &outer, 1, NULL, NULL);
+    anvil_value_t *inner_saved = anvil_build_stack_save(ctx, "inner.saved");
+    anvil_value_t *inner = anvil_build_alloca_dyn(ctx, i8, anvil_func_get_param(func, 0), "inner");
+    anvil_build_call_checked(ctx, anvil_func_get_value(sink), &inner, 1, NULL, NULL);
+    anvil_build_stack_restore(ctx, inner_saved);
+    anvil_build_stack_restore(ctx, outer_saved);
+    anvil_build_ret_void(ctx);
+    CHECK(anvil_pass_cse(func) != ANVIL_PASS_RUN_ERROR && anvil_pass_gvn(func) != ANVIL_PASS_RUN_ERROR, "CSE and GVN run");
+    CHECK(anvil_pass_dce(func) != ANVIL_PASS_RUN_ERROR, "DCE runs");
+    anvil_instr_t *saves[2] = {NULL, NULL}, *restores[2] = {NULL, NULL};
+    size_t num_saves = 0, num_restores = 0;
+    for (anvil_instr_t *instr = func->entry->first; instr; instr = instr->next) {
+        if (instr->op == ANVIL_OP_STACK_SAVE && num_saves < 2)
+            saves[num_saves++] = instr;
+        else if (instr->op == ANVIL_OP_STACK_RESTORE && num_restores < 2)
+            restores[num_restores++] = instr;
+    }
+    CHECK(num_saves == 2 && num_restores == 2, "both saves and both restores stay");
+    CHECK(num_saves == 2 && num_restores == 2 && restores[0]->operands[0] == saves[1]->result && restores[1]->operands[0] == saves[0]->result,
+          "each restore reads its own save");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* A packed struct global takes no alignment directive. */
 static void test_packed_global(anvil_arch_t arch)
 {
@@ -796,6 +1013,12 @@ int main(void)
     test_packed_global(ANVIL_ARCH_X86);
     test_packed_global(ANVIL_ARCH_ARM64);
     test_packed_global(ANVIL_ARCH_PPC64LE);
+    for (size_t t = 0; t < sizeof(stack_targets) / sizeof(stack_targets[0]); t++) {
+        test_stack_restore(&stack_targets[t], false);
+        test_stack_restore(&stack_targets[t], true);
+    }
+    test_stack_restore_ir();
+    test_stack_saves_kept_apart();
     if (failures) {
         fprintf(stderr, "%d frame object regression check(s) failed\n", failures);
         return 1;

@@ -32,9 +32,11 @@ typedef struct {
 } fixture_t;
 
 /* A function (ptr<i8> a, ptr<i8> b, size n) returning `ret`, the builder at its entry. */
-static fixture_t fixture(anvil_arch_t arch, anvil_type_t *(*ret)(anvil_ctx_t *), const char *name)
+static fixture_t fixture_abi(anvil_arch_t arch, anvil_abi_t abi, anvil_type_t *(*ret)(anvil_ctx_t *), const char *name)
 {
     fixture_t f = {.ctx = anvil_ctx_create_for_target(arch, NULL)};
+    if (abi != ANVIL_ABI_DEFAULT)
+        CHECK(anvil_ctx_set_abi(f.ctx, abi) == ANVIL_OK, "the ABI %d on arch %d", (int)abi, (int)arch);
     f.mod = anvil_module_create(f.ctx, "mem");
     f.bytes = anvil_type_ptr(f.ctx, anvil_type_i8(f.ctx));
     f.size = anvil_ctx_get_arch_info(f.ctx)->ptr_size == 8 ? anvil_type_u64(f.ctx) : anvil_type_u32(f.ctx);
@@ -42,6 +44,11 @@ static fixture_t fixture(anvil_arch_t arch, anvil_type_t *(*ret)(anvil_ctx_t *),
     f.func = anvil_func_create(f.mod, name, anvil_type_func(f.ctx, ret(f.ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
     anvil_set_insert_point(f.ctx, anvil_func_get_entry(f.func));
     return f;
+}
+
+static fixture_t fixture(anvil_arch_t arch, anvil_type_t *(*ret)(anvil_ctx_t *), const char *name)
+{
+    return fixture_abi(arch, ANVIL_ABI_DEFAULT, ret, name);
 }
 
 static void release(fixture_t *f)
@@ -288,12 +295,24 @@ static void lowering_shapes(void)
     CHECK(count_ops(f.func, ANVIL_OP_CALL) == 0 && count_ops(f.func, ANVIL_OP_PHI) > 0, "a loop");
     release(&f);
 
-    /* The SystemZ family performs every operation inline, routine or not. */
-    for (int arch = ANVIL_ARCH_S370; arch <= ANVIL_ARCH_ZARCH; arch++) {
-        f = fixture((anvil_arch_t)arch, anvil_type_i32, "inline");
+    /* The SystemZ HLASM forms perform every operation inline, routine or not; the Linux s390x form calls the routines
+     * registered as the other GNU targets do. */
+    static const struct {
+        anvil_arch_t arch;
+        anvil_abi_t abi;
+        size_t calls;
+    } systemz_forms[] = {
+        {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, 0}, {ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT, 0}, {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, 0},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, 0}, {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, 2},
+    };
+    for (size_t form = 0; form < sizeof(systemz_forms) / sizeof(systemz_forms[0]); form++) {
+        f = fixture_abi(systemz_forms[form].arch, systemz_forms[form].abi, anvil_type_i32, "inline");
+        anvil_module_set_mem_routine(f.mod, ANVIL_OP_MEM_FILL, "fill_routine");
+        anvil_module_set_mem_routine(f.mod, ANVIL_OP_MEM_COMPARE, "compare_routine");
         anvil_build_mem_fill(f.ctx, param(&f, 0), anvil_const_u8(f.ctx, 0), size_constant(&f, 4000), NULL);
         anvil_build_ret(f.ctx, anvil_build_mem_compare(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), NULL, "order"));
-        CHECK(lower(&f, "routine") && count_ops(f.func, ANVIL_OP_CALL) == 0, "no routine call on arch %d", arch);
+        CHECK(lower(&f, NULL) && count_ops(f.func, ANVIL_OP_CALL) == systemz_forms[form].calls, "%zu routine calls on arch %d abi %d",
+              systemz_forms[form].calls, (int)systemz_forms[form].arch, (int)systemz_forms[form].abi);
         release(&f);
     }
 

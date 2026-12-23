@@ -9,6 +9,7 @@ struct anvil_branch_reach_site {
     anvil_mir_block_t target;
     size_t label;                 /* the target's, in `labels` */
     size_t range;
+    size_t growth;                /* the bytes its replacement adds */
     size_t bytes;                 /* where it starts, before any replacement */
     size_t shift;                 /* the bytes replaced sites before it add */
     bool replaced;
@@ -49,13 +50,25 @@ static bool grow(void **items, size_t *cap, size_t count, size_t size)
     return true;
 }
 
-void anvil_branch_reach_add_label(anvil_branch_reach_t *reach, anvil_mir_block_t block, size_t at)
+static void add_label(anvil_branch_reach_t *reach, anvil_mir_block_t block, size_t at, size_t bytes)
 {
     if (reach->failed || !grow((void **)&reach->labels, &reach->labels_cap, reach->num_labels, sizeof(*reach->labels))) {
         reach->failed = true;
         return;
     }
-    reach->labels[reach->num_labels++] = (anvil_branch_reach_label_t){.block = block, .at = at};
+    reach->labels[reach->num_labels++] = (anvil_branch_reach_label_t){.block = block, .at = at, .bytes = bytes};
+}
+
+void anvil_branch_reach_add_label(anvil_branch_reach_t *reach, anvil_mir_block_t block, size_t at)
+{
+    reach->measured = true;
+    add_label(reach, block, at, 0);
+}
+
+void anvil_branch_reach_add_counted_label(anvil_branch_reach_t *reach, anvil_mir_block_t block, size_t at, size_t bytes)
+{
+    reach->counted = true;
+    add_label(reach, block, at, bytes);
 }
 
 void anvil_branch_reach_add_site(anvil_branch_reach_t *reach, const anvil_strbuf_t *code, size_t at, size_t test_length, anvil_mir_block_t target,
@@ -76,8 +89,34 @@ void anvil_branch_reach_add_site(anvil_branch_reach_t *reach, const anvil_strbuf
         reach->failed = true;
         return;
     }
+    reach->measured = true;
     reach->sites[reach->num_sites++] = (anvil_branch_reach_site_t){
         .at = at, .length = code->len - at, .far_at = far_at, .far_length = reach->far.len - far_at, .target = target, .range = range};
+}
+
+void anvil_branch_reach_add_counted_site(anvil_branch_reach_t *reach, const anvil_strbuf_t *code, size_t at, size_t bytes, anvil_mir_block_t target,
+                                         size_t range, const char *far, size_t growth)
+{
+    if (reach->failed || code->failed || at >= code->len || code->data[code->len - 1] != '\n' || !far ||
+        !grow((void **)&reach->sites, &reach->sites_cap, reach->num_sites, sizeof(*reach->sites))) {
+        reach->failed = true;
+        return;
+    }
+    size_t far_at = reach->far.len;
+    anvil_strbuf_append(&reach->far, far);
+    if (reach->far.failed) {
+        reach->failed = true;
+        return;
+    }
+    reach->counted = true;
+    reach->sites[reach->num_sites++] = (anvil_branch_reach_site_t){.at = at,
+                                                                   .length = code->len - at,
+                                                                   .far_at = far_at,
+                                                                   .far_length = reach->far.len - far_at,
+                                                                   .target = target,
+                                                                   .range = range,
+                                                                   .growth = growth,
+                                                                   .bytes = bytes};
 }
 
 /* The most bytes a printed line assembles to. */
@@ -117,17 +156,16 @@ static void measure(anvil_branch_reach_t *reach, const anvil_strbuf_t *code, uns
     }
 }
 
-/* What the sites replaced so far add before each site and label, each
- * `width` bytes (the unconditional branch): both lists are in printing
- * order. */
-static void shift(anvil_branch_reach_t *reach, unsigned width)
+/* What the sites replaced so far add before each site and label: both
+ * lists are in printing order. */
+static void shift(anvil_branch_reach_t *reach)
 {
     size_t added = 0, site = 0;
     for (size_t l = 0; l <= reach->num_labels; l++) {
         size_t until = l < reach->num_labels ? reach->labels[l].at : SIZE_MAX;
         for (; site < reach->num_sites && reach->sites[site].at < until; site++) {
             reach->sites[site].shift = added;
-            added += reach->sites[site].replaced ? width : 0;
+            added += reach->sites[site].replaced ? reach->sites[site].growth : 0;
         }
         if (l < reach->num_labels)
             reach->label_shift[l] = added;
@@ -147,7 +185,7 @@ static bool find_label(const anvil_branch_reach_t *reach, anvil_mir_block_t bloc
 
 bool anvil_branch_reach_apply(anvil_branch_reach_t *reach, anvil_strbuf_t *code, unsigned width)
 {
-    if (reach->failed || code->failed)
+    if (reach->failed || code->failed || (reach->counted && (reach->measured || width)) || (reach->measured && !width))
         return false;
     if (!reach->num_sites)
         return true;
@@ -157,12 +195,17 @@ bool anvil_branch_reach_apply(anvil_branch_reach_t *reach, anvil_strbuf_t *code,
     reach->label_shift = calloc(reach->num_labels ? reach->num_labels : 1, sizeof(*reach->label_shift));
     if (!reach->label_shift)
         return false;
-    measure(reach, code, width);
+    if (width) {
+        measure(reach, code, width);
+        /* The far form adds the unconditional branch. */
+        for (size_t s = 0; s < reach->num_sites; s++)
+            reach->sites[s].growth = width;
+    }
     /* Replacing a branch only lengthens distances, so this ends. */
     bool changed = true;
     while (changed) {
         changed = false;
-        shift(reach, width);
+        shift(reach);
         for (size_t s = 0; s < reach->num_sites; s++) {
             anvil_branch_reach_site_t *site = &reach->sites[s];
             if (site->replaced)
@@ -197,5 +240,13 @@ bool anvil_branch_reach_apply(anvil_branch_reach_t *reach, anvil_strbuf_t *code,
     }
     anvil_strbuf_destroy(code);
     *code = rewritten;
+    return true;
+}
+
+bool anvil_branch_reach_replaced(const anvil_branch_reach_t *reach, size_t index, anvil_mir_block_t *target)
+{
+    if (index >= reach->num_sites || !reach->sites[index].replaced)
+        return false;
+    *target = reach->sites[index].target;
     return true;
 }

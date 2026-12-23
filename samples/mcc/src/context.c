@@ -42,6 +42,7 @@ static const char *arch_names[] = {
     [MCC_ARCH_ARM64] = "arm64",
     [MCC_ARCH_ARM64_MACOS] = "arm64-macos",
     [MCC_ARCH_X86_64_WINDOWS] = "x86_64_windows",
+    [MCC_ARCH_S390X] = "s390x",
 };
 
 /*
@@ -411,6 +412,7 @@ anvil_arch_t mcc_arch_to_anvil(mcc_arch_t arch)
         case MCC_ARCH_S370_XA:     return ANVIL_ARCH_S370_XA;
         case MCC_ARCH_S390:        return ANVIL_ARCH_S390;
         case MCC_ARCH_ZARCH:       return ANVIL_ARCH_ZARCH;
+        case MCC_ARCH_S390X:       return ANVIL_ARCH_ZARCH;
         case MCC_ARCH_PPC32:       return ANVIL_ARCH_PPC32;
         case MCC_ARCH_PPC64:       return ANVIL_ARCH_PPC64;
         case MCC_ARCH_PPC64LE:     return ANVIL_ARCH_PPC64LE;

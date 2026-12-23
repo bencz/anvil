@@ -7,11 +7,12 @@
 # (strlen, memset) measures that library, not code generation.
 #
 # x86_64 and x86 run on the host and report milliseconds.  arm64, ppc64,
-# ppc64le and ppc32 run under qemu-user (freestanding, qemu/) on reduced
-# workloads (BENCH_SMALL) and report dynamic instruction counts.  Without
-# --cpu, ANVIL targets the CPU the reference compiler assumes by default.
+# ppc64le, ppc32 and s390x (z/Architecture under the Linux ELF ABI) run
+# under qemu-user (freestanding, qemu/) on reduced workloads (BENCH_SMALL)
+# and report dynamic instruction counts.  Without --cpu, ANVIL targets the
+# CPU the reference compiler assumes by default.
 # --cpu=NAME[+feature|+nofeature...] (ANVIL's names) also sets the reference
-# compiler's CPU (-march on x86, -mcpu elsewhere, -march for the ARM64
+# compiler's CPU (-march on x86 and s390x, -mcpu elsewhere, -march for the ARM64
 # levels; features as -m<feature>/-mno-<feature>, on ARM64 in -mcpu) and
 # qemu's -cpu (the same model where qemu has it, else one that executes
 # its instructions: max with 128-bit SVE on ARM64).  --qemu-cpu=NAME
@@ -26,7 +27,7 @@
 # --asm=DIR keeps both compilers' assembly of each kernel, side by side
 # (DIR/<arch>/<kernel>.clang.s and .anvil.s), for reading the differences.
 #
-# Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32] [--cpu=NAME] [--qemu-cpu=NAME] [--ref-cflags=FLAGS] [--runner=CMD]
+# Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32|s390x] [--cpu=NAME] [--qemu-cpu=NAME] [--ref-cflags=FLAGS] [--runner=CMD]
 #                        [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [kernel ...]
 set -euo pipefail
 
@@ -45,11 +46,11 @@ for arg in "$@"; do
         --cc=*) CC="${arg#--cc=}" ;;
         --asm=*) ASM_DIR="${arg#--asm=}" ;;
         --insns) HOST_INSNS=1 ;;
-        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
         *) KERNELS+=("$arg") ;;
     esac
 done
-MODE=time; QEMU=""; LD=""; DEFAULT_CPU=""
+MODE=time; QEMU=""; LD=""; DEFAULT_CPU=""; UNRUNNABLE=""
 case "$ARCH" in
     x86_64) TARGET_CFLAGS="" ;;
     x86) TARGET_CFLAGS="-m32"; DEFAULT_CPU=pentium4 ;;  # ANVIL's default and clang -m32's features; named so the reference is tuned for it too
@@ -57,12 +58,18 @@ case "$ARCH" in
     ppc64) MODE=count; TARGET_CFLAGS="--target=powerpc64-linux-gnu -mabi=elfv1"; QEMU=qemu-ppc64-static; LD=powerpc64-linux-gnu-ld ;;
     ppc64le) MODE=count; TARGET_CFLAGS="--target=powerpc64le-linux-gnu"; QEMU=qemu-ppc64le-static; LD=ld.lld ;;
     ppc32) MODE=count; TARGET_CFLAGS="--target=powerpc-linux-gnu"; QEMU=qemu-ppc-static; LD=ld.lld ;;
+    s390x) MODE=count; TARGET_CFLAGS="--target=s390x-linux-gnu"; QEMU=qemu-s390x-static; LD=ld.lld; DEFAULT_CPU=z10  # clang's s390x default CPU
+        UNRUNNABLE=decimal ;;  # qemu-user executes no packed-decimal arithmetic (AP, ZAP, CP)
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
-[ ${#KERNELS[@]} -eq 0 ] && KERNELS=(fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails fpmix fpconst bits edges
-                                     states threshold conditions blocks widesum poly bytesum find forward product hinted convert widen narrow minmax stride2 adjacent
-                                     factors lanes64 transpose countdown complex variadic byval blocks_inline structs idioms sort3 scaled tables sides ranges words
-                                     fpselect bitfield bytes pack)
+if [ ${#KERNELS[@]} -eq 0 ]; then
+    for k in fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails fpmix fpconst bits edges \
+             states threshold conditions blocks widesum poly bytesum find forward product hinted convert widen narrow minmax stride2 adjacent \
+             factors lanes64 transpose countdown complex variadic byval blocks_inline structs idioms sort3 scaled tables sides ranges words \
+             fpselect bitfield bytes pack; do
+        [ "$k" = "$UNRUNNABLE" ] || KERNELS+=("$k")
+    done
+fi
 
 # The reference compiler's and qemu's CPU for ANVIL's model MODEL with the
 # feature changes FEATURES ("+avx512vl+nosse4a").  A feature the compiler
@@ -132,6 +139,14 @@ if [ -n "$MODEL" ]; then
                 *) name="$MODEL_BASE"; qemu_model="$MODEL_BASE" ;;
             esac
             [ -n "$name" ] && CPU_CFLAGS=(-mcpu="$name" ${CPU_CFLAGS[@]+"${CPU_CFLAGS[@]}"}) ;;
+        s390x)
+            case "$MODEL_BASE" in
+                zec12) name=zEC12 ;;
+                # clang knows no model before the z10: the reference is its default (z10).
+                z900|z990|z9) name="" ;;
+                *) name="$MODEL_BASE" ;;
+            esac
+            [ -n "$name" ] && CPU_CFLAGS=(-march="$name") ;;
     esac
     feature_flags
 fi

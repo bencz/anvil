@@ -323,6 +323,9 @@ bool x86_gas_incoming_offset(const x86_gas_t *gas, int64_t imm, int *offset);
  * new block). */
 void x86_gas_emit_incoming_stack_arg(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 void x86_gas_emit_dyn_alloca(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
+/* STACK_SAVE and STACK_RESTORE: the stack pointer copied to or from a
+ * register. */
+void x86_gas_emit_stack_extent(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 /* A conversion: integer extensions, truncations and bitcasts here, those
  * to, from or between FP values on the FP unit. */
 void x86_gas_emit_cast(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);

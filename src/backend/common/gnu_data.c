@@ -88,28 +88,32 @@ static void emit_asciz(anvil_strbuf_t *out, const char *label, const char *value
     anvil_strbuf_append_char(out, '\n');
 }
 
-bool anvil_gnu_string_pool_emit(anvil_strbuf_t *out, const anvil_gnu_string_pool_t *pool, const char *section)
+bool anvil_gnu_string_pool_emit(anvil_strbuf_t *out, const anvil_gnu_string_pool_t *pool, const anvil_obj_format_t *format, size_t min_alignment)
 {
     if (!out || !pool)
         return false;
     if (pool->count == 0)
         return true;
-    if (section && section[0])
-        anvil_strbuf_appendf(out, "%s\n", section);
-    for (size_t i = 0; i < pool->count; i++)
+    anvil_obj_emit_cstring_section(out, format, min_alignment);
+    for (size_t i = 0; i < pool->count; i++) {
+        if (min_alignment > 1)
+            anvil_obj_emit_align(out, min_alignment);
         emit_asciz(out, pool->entries[i].label, pool->entries[i].value->data.str);
+    }
     return !out->failed;
 }
 
-bool anvil_gnu_emit_mir_strings(anvil_strbuf_t *out, const anvil_mir_func_t *mir, const anvil_obj_format_t *format)
+bool anvil_gnu_emit_mir_strings(anvil_strbuf_t *out, const anvil_mir_func_t *mir, const anvil_obj_format_t *format, size_t min_alignment)
 {
     size_t count = anvil_mir_num_string_literals(mir);
     if (count > 0)
-        anvil_strbuf_append(out, format->cstring_section);
+        anvil_obj_emit_cstring_section(out, format, min_alignment);
     for (size_t i = 0; i < count; i++) {
         anvil_mir_string_literal_info_t info;
         if (!anvil_mir_get_string_literal_info(mir, i, &info) || !info.label)
             return false;
+        if (min_alignment > 1)
+            anvil_obj_emit_align(out, min_alignment);
         emit_asciz(out, info.label, info.value);
     }
     return !out->failed;
@@ -449,6 +453,8 @@ bool anvil_gnu_emit_globals(anvil_strbuf_t *out, const anvil_module_t *mod, cons
             continue;
         }
         size_t align = anvil_global_alignment(global);
+        if (align < config->min_alignment)
+            align = config->min_alignment;
         if (align > format->max_alignment) {
             anvil_set_error(global->owner_ctx, ANVIL_ERR_INVALID_TYPE, "Global '%s' aligned to %zu bytes exceeds the %s format's alignment (%zu)", global->name,
                             align, format->name, format->max_alignment);
@@ -483,14 +489,8 @@ bool anvil_gnu_emit_globals(anvil_strbuf_t *out, const anvil_module_t *mod, cons
     }
     if (ok && section)
         anvil_strbuf_append(out, "\n");
-    if (ok) {
-        char string_section[160];
-        snprintf(string_section, sizeof(string_section), "%s", format->cstring_section);
-        size_t length = strlen(string_section);
-        if (length && string_section[length - 1] == '\n')
-            string_section[length - 1] = '\0';
-        ok = anvil_gnu_string_pool_emit(out, &strings, string_section);
-    }
+    if (ok)
+        ok = anvil_gnu_string_pool_emit(out, &strings, format, config->min_alignment);
     anvil_gnu_string_pool_destroy(&strings);
     return ok && !out->failed;
 }

@@ -740,6 +740,29 @@ static anvil_debug_loc_t instr_loc(const anvil_dwarf_lines_t *lines, size_t inde
     return anvil_debug_loc_valid(lines->module, loc) ? loc : ANVIL_DEBUG_NO_LOC;
 }
 
+static anvil_dwarf_unit_t *function_unit(const anvil_mir_func_t *mir)
+{
+    const anvil_func_t *source = anvil_mir_func_debug_source(mir);
+    return source && source->parent ? source->parent->debug_unit : NULL;
+}
+
+anvil_dwarf_mark_t anvil_dwarf_mark(const anvil_mir_func_t *mir)
+{
+    const anvil_dwarf_unit_t *unit = function_unit(mir);
+    return unit ? (anvil_dwarf_mark_t){unit->num_functions, unit->functions.len} : (anvil_dwarf_mark_t){0, 0};
+}
+
+void anvil_dwarf_rewind(const anvil_mir_func_t *mir, anvil_dwarf_mark_t mark)
+{
+    anvil_dwarf_unit_t *unit = function_unit(mir);
+    if (!unit || unit->functions.len < mark.length)
+        return;
+    unit->num_functions = mark.num_functions;
+    unit->functions.len = mark.length;
+    if (unit->functions.data)
+        unit->functions.data[mark.length] = '\0';
+}
+
 void anvil_dwarf_lines_begin(anvil_dwarf_lines_t *lines, anvil_strbuf_t *out, const anvil_obj_format_t *format, const anvil_mir_func_t *mir)
 {
     const anvil_func_t *source = anvil_mir_func_debug_source(mir);

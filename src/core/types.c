@@ -1439,6 +1439,11 @@ bool anvil_sem_bool_type(const anvil_type_t *type)
     return type && type->kind == ANVIL_TYPE_I1;
 }
 
+bool anvil_sem_byte_pointer(const anvil_type_t *type)
+{
+    return type && type->kind == ANVIL_TYPE_PTR && type->data.pointee && type->data.pointee->kind == ANVIL_TYPE_I8;
+}
+
 bool anvil_sem_type_is_sized(const anvil_type_t *type)
 {
     if (!type || type->kind == ANVIL_TYPE_VOID ||

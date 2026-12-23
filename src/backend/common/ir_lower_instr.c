@@ -253,6 +253,9 @@ bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
     switch (instr->op) {
     case ANVIL_OP_ALLOCA:
         return anvil_ir_lower_alloca(lower, instr);
+    case ANVIL_OP_STACK_SAVE:
+    case ANVIL_OP_STACK_RESTORE:
+        return anvil_ir_lower_stack_extent(lower, instr);
     case ANVIL_OP_GEP:
         return anvil_ir_lower_gep(lower, instr);
     case ANVIL_OP_STRUCT_GEP:

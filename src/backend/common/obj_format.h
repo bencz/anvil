@@ -18,11 +18,16 @@ typedef struct anvil_obj_format {
     const char *cstring_section;   /* NUL-terminated string literals */
     const char *literal4_section;  /* 4-byte constants (literal pools) */
     const char *literal8_section;  /* 8-byte constants */
+    /* The string section of literals aligned past a byte: a template taking
+     * the alignment (ELF names the mergeable section by it), NULL where
+     * cstring_section takes any alignment. */
+    const char *aligned_cstring_section;
     const char *literal16_section; /* 16-byte constants (SIMD masks) */
     const char *data_section;
     const char *bss_section;
     const char *local_label_prefix;
     bool symbol_type_size;         /* `.type`/`.size` directives (ELF) */
+    const char *function_type;     /* `.type`'s operand for a function */
     bool weak_definition;          /* weak = `.globl` + `.weak_definition` (Mach-O) */
     bool plain_bss;                /* zero-fill section takes ordinary data directives */
     const char *module_end;        /* trailer (ELF: non-executable stack note) */
@@ -69,6 +74,14 @@ void anvil_obj_emit_binding(anvil_strbuf_t *out, const anvil_obj_format_t *forma
  * from the printers' other local labels, which start with the function's
  * name.  False when the block does not exist. */
 bool anvil_obj_emit_block_label(anvil_strbuf_t *out, const char *prefix, const anvil_mir_func_t *mir, anvil_mir_block_t block);
+
+/* A function's `.type` (before its label) and `.size` (after its code),
+ * where the format records them (ELF). */
+void anvil_obj_emit_function_type(anvil_strbuf_t *out, const anvil_obj_format_t *format, const char *prefix, const char *name);
+void anvil_obj_emit_function_size(anvil_strbuf_t *out, const anvil_obj_format_t *format, const char *prefix, const char *name);
+
+/* The section of string literals aligned to `align` bytes. */
+void anvil_obj_emit_cstring_section(anvil_strbuf_t *out, const anvil_obj_format_t *format, size_t align);
 
 /* The format's module trailer. */
 void anvil_obj_emit_module_end(anvil_strbuf_t *out, const anvil_obj_format_t *format);

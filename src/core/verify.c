@@ -1314,10 +1314,16 @@ static bool verify_instr(const anvil_module_t *mod,
             return true;
 
         case ANVIL_OP_VA_START:
-            if (func->type->data.func.variadic && instr->result->type == anvil_type_ptr(mod->ctx, anvil_type_i8(mod->ctx)))
+            if (func->type->data.func.variadic && anvil_sem_byte_pointer(instr->result->type))
                 return true;
             return anvil_format_failure(error, error_len, "function %s has a va_start outside a variadic function or not of type i8*",
                                         func_name(func));
+
+        case ANVIL_OP_STACK_SAVE:
+        case ANVIL_OP_STACK_RESTORE:
+            if (anvil_sem_byte_pointer(instr->op == ANVIL_OP_STACK_SAVE ? instr->result->type : instr->operands[0]->type))
+                return true;
+            return anvil_format_failure(error, error_len, "function %s has a %s whose stack extent is not an i8*", func_name(func), info->name);
 
         case ANVIL_OP_ATOMIC_LOAD:
         case ANVIL_OP_ATOMIC_STORE:

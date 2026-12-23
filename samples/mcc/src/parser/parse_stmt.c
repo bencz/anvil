@@ -171,6 +171,9 @@ mcc_ast_node_t *parse_for_stmt(mcc_parser_t *p)
     parse_advance(p); /* consume 'for' */
     
     parse_expect(p, TOK_LPAREN, "(");
+    /* A for statement is a block (C11 6.8.5p5): what its declaration
+     * names ends with it. */
+    parse_typedef_scope_enter(p);
     
     mcc_ast_node_t *init = NULL;
     mcc_ast_node_t *init_decl = NULL;
@@ -212,6 +215,7 @@ parse_cond:
     parse_expect(p, TOK_RPAREN, ")");
     
     mcc_ast_node_t *body = parse_statement(p);
+    parse_typedef_scope_leave(p);
     
     mcc_ast_node_t *node = mcc_ast_create(p->ctx, AST_FOR_STMT, tok->location);
     node->data.for_stmt.init = init;

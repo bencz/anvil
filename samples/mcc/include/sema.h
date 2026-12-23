@@ -61,6 +61,31 @@ mcc_ast_node_t *mcc_sema_implicit_cast(mcc_sema_t *sema, mcc_ast_node_t *expr,
 /* Constant expression evaluation */
 bool mcc_sema_eval_const_expr(mcc_sema_t *sema, mcc_ast_node_t *expr, int64_t *result);
 
+/* Where an integer constant expression is evaluated: the parser, before
+ * semantic analysis (array bounds, enumerators, alignments), the semantic
+ * pass, or code generation (static initializers).  `enumerator` gives the
+ * value of an enumeration constant visible there.  Without
+ * `report_errors`, an expression that is no constant (a division by zero)
+ * only fails, and the caller reports it in its own terms. */
+typedef struct mcc_const_env {
+    mcc_context_t *ctx;
+    mcc_type_context_t *types;
+    bool (*enumerator)(void *data, const char *name, int64_t *value);
+    void *data;
+    bool report_errors;
+} mcc_const_env_t;
+
+/* The enumerator of an mcc_symtab_t *`symtab` (mcc_const_env_t.enumerator). */
+bool mcc_symtab_enumerator(void *symtab, const char *name, int64_t *value);
+
+/* Evaluates integer constant expression `expr` (C11 6.6p6) at the width
+ * of its type: nodes without a type take the one C gives them.  Signed
+ * overflow wraps with a warning; division by zero and shift counts out of
+ * range are errors.  Returns false when `expr` is not one; `result` holds
+ * the value's bits at its type's width, sign-extended from there whatever
+ * the signedness (an unsigned int 0xffffffff is -1). */
+bool mcc_eval_int_constant(const mcc_const_env_t *env, mcc_ast_node_t *expr, int64_t *result);
+
 /* Dump functions */
 void mcc_sema_dump(mcc_sema_t *sema, FILE *out);
 void mcc_sema_dump_full(mcc_sema_t *sema, mcc_ast_node_t *ast, FILE *out);

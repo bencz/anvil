@@ -3,7 +3,8 @@
  * registers and on the stack (passed on in place, swapped, more of them
  * than the caller received, stack arguments swapped among themselves, narrow
  * ones passed on in place, swapped, to a register or returned), floating
- * and 64-bit values, narrow integers,
+ * and 64-bit values (ten doubles, past the four floating argument registers
+ * of s390x and the eight of x86-64, ARM64 and PPC32), narrow integers,
  * calls through pointers, variadic callees, mutual recursion, calls that
  * must keep the frame (a local whose address escapes, setjmp),
  * aggregates by value, and calls on both arms of a conditional.  Every function lies on a cycle of calls through
@@ -135,6 +136,27 @@ void drop_double(double x)
     if (never)
         keep(8);
     scale(x, 1.0f);
+}
+
+double ten_doubles(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j)
+{
+    if (never)
+        return keep(34);
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j;
+}
+
+double swap_doubles(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j)
+{
+    if (never)
+        return keep(35);
+    return ten_doubles(j, i, h, g, f, e, d, c, b, a);
+}
+
+double same_doubles(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j)
+{
+    if (never)
+        return keep(36);
+    return ten_doubles(a + 0.5, b, c, d, e, f, g, h, i, j);
 }
 
 long long mix64(long long a, long long b)
@@ -367,6 +389,12 @@ static int keep(int which)
         return return_narrow(x, x, x, x, x, x, x, x, 0, 0);
     case 24:
         return (choose_ignoring(x, x), 0);
+    case 34:
+        return (int)ten_doubles(x, x, x, x, x, x, x, x, x, x);
+    case 35:
+        return (int)swap_doubles(x, x, x, x, x, x, x, x, x, x);
+    case 36:
+        return (int)same_doubles(x, x, x, x, x, x, x, x, x, x);
     default:
         return 0;
     }
@@ -378,6 +406,7 @@ int main(void)
     printf("%d %d %d\n", swap_eight(1, 2, 3, 4, 5, 6, 7, 8), same_eight(1, 2, 3, 4, 5, 6, 7, 8), widen(10));
     printf("%.3f\n", pass_double(1.5, 0.25f));
     drop_double(4.0);
+    printf("%.2f %.2f\n", swap_doubles(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), same_doubles(1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
     printf("%lld\n", swap64(1234567890123LL, -42LL));
     printf("%d\n", pass_narrow(-7, 65000));
     printf("%d\n", through_pointer(41));

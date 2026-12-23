@@ -544,28 +544,28 @@ static int codegen_expected_outcome(mcc_codegen_t *cg, mcc_ast_node_t *cond)
     int64_t constant;
     if (cond->kind == AST_BINARY_EXPR && (cond->data.binary_expr.op == BINOP_EQ || cond->data.binary_expr.op == BINOP_NE)) {
         mcc_ast_node_t *call = cond->data.binary_expr.lhs, *other = cond->data.binary_expr.rhs;
-        if (!codegen_integer_constant(other, &constant)) {
+        if (!codegen_integer_constant(cg, other, &constant)) {
             call = cond->data.binary_expr.rhs;
             other = cond->data.binary_expr.lhs;
         }
         int64_t expected;
-        if (!codegen_integer_constant(other, &constant) || !codegen_expected_value(call, &expected) || !call->type || !other->type)
+        if (!codegen_integer_constant(cg, other, &constant) || !codegen_expected_value(cg, call, &expected) || !call->type || !other->type)
             return 0;
         /* Compared as C compares them, in their common type. */
         mcc_type_t *common = mcc_type_common(cg->types, call->type, other->type);
         bool equal = mcc_type_wrap_value(common, expected) == mcc_type_wrap_value(common, mcc_type_wrap_value(other->type, constant));
         return equal == (cond->data.binary_expr.op == BINOP_EQ) ? 1 : -1;
     }
-    return codegen_expected_value(cond, &constant) ? (constant ? 1 : -1) : 0;
+    return codegen_expected_value(cg, cond, &constant) ? (constant ? 1 : -1) : 0;
 }
 
-bool codegen_expected_value(mcc_ast_node_t *expr, int64_t *expected)
+bool codegen_expected_value(mcc_codegen_t *cg, mcc_ast_node_t *expr, int64_t *expected)
 {
     expr = codegen_value_kept(expr);
     if (!expr || expr->kind != AST_CALL_EXPR || expr->data.call_expr.num_args != 2)
         return false;
     const mcc_builtin_t *builtin = codegen_called_builtin(expr);
-    if (!builtin || builtin->kind != MCC_BUILTIN_EXPECT || !codegen_integer_constant(expr->data.call_expr.args[1], expected))
+    if (!builtin || builtin->kind != MCC_BUILTIN_EXPECT || !codegen_integer_constant(cg, expr->data.call_expr.args[1], expected))
         return false;
     /* The value __builtin_expect returns, of its result type (long). */
     *expected = mcc_type_wrap_value(expr->type, *expected);

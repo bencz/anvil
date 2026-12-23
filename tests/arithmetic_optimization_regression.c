@@ -1045,14 +1045,16 @@ static bool widened_carried(void)
  * less than its division (anvil_ctx_division_cost), and a quotient beside
  * its remainder decides as the remainder does, in either order.  The
  * 31-bit SystemZ variants price DR in instructions, below MR's sequence,
- * and keep dividing; z/Architecture (z14 for a signed 64-bit quotient),
- * x86, ARM64 and PowerPC take the reciprocal. */
+ * and keep a signed division; an unsigned word's (a run-time loop) takes
+ * MR corrected to the unsigned high half.  z/Architecture (MLGR corrected
+ * by the signs before the z14's MGRK for a signed 64-bit quotient), x86,
+ * ARM64 and PowerPC take the reciprocal. */
 static bool division_pricing(void)
 {
     static const struct {
         anvil_arch_t arch;
         anvil_cpu_model_t cpu;
-        bool keeps;
+        bool keeps_signed;
     } targets[] = {
         {ANVIL_ARCH_X86_64, 0, false}, {ANVIL_ARCH_X86, 0, false},   {ANVIL_ARCH_ARM64, 0, false},
         {ANVIL_ARCH_PPC32, 0, false},  {ANVIL_ARCH_PPC64, 0, false}, {ANVIL_ARCH_PPC64LE, 0, false},
@@ -1091,7 +1093,7 @@ static bool division_pricing(void)
                 size_t divisions = 0;
                 for (anvil_instr_t *instr = function->entry->first; instr; instr = instr->next)
                     divisions += instr->op == ANVIL_OP_SDIV || instr->op == ANVIL_OP_UDIV || instr->op == ANVIL_OP_SMOD || instr->op == ANVIL_OP_UMOD;
-                size_t expected = targets[t].keeps || !priced ? (shape >= QUOTIENT_THEN_REMAINDER ? 2 : 1) : 0;
+                size_t expected = (targets[t].keeps_signed && is_signed) || !priced ? (shape >= QUOTIENT_THEN_REMAINDER ? 2 : 1) : 0;
                 char error[256] = {0};
                 bool ok = known && anvil_func_verify(function, error, sizeof(error)) && divisions == expected;
                 if (!ok)

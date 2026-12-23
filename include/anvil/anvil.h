@@ -319,6 +319,11 @@ typedef enum {
     ANVIL_OP_MASKED_STORE,
     ANVIL_OP_ABS,            /* Integer absolute value; the most negative value is itself */
 
+    /* The stack's current extent, and its return to one saved earlier
+     * (anvil_build_stack_save, anvil_build_stack_restore). */
+    ANVIL_OP_STACK_SAVE,
+    ANVIL_OP_STACK_RESTORE,
+
     ANVIL_OP_COUNT
 } anvil_op_t;
 
@@ -377,7 +382,9 @@ typedef enum {
     ANVIL_LINK_COMMON        /* Common linkage */
 } anvil_linkage_t;
 
-/* Architecture properties (read-only) */
+/* Architecture properties (read-only).  stack_dir, fp_format, abi and
+ * syntax are those of the default ABI; another ABI may differ (the context's
+ * own: anvil_ctx_get_fp_format, anvil_ctx_get_abi). */
 typedef struct {
     anvil_arch_t arch;
     const char *name;
@@ -426,7 +433,8 @@ typedef struct {
      * tables and protection keys have no write-only access): a store
      * faults wherever a load of its bytes would. */
     bool writes_imply_reads;
-    /* The assembly syntax the architecture prints. */
+    /* The assembly syntax the architecture prints under its default ABI
+     * (anvil_backend_ops_t.abi_syntax: under another). */
     anvil_syntax_t syntax;
     /* The ABI alignment of 64-bit integers and doubles (their size is the
      * preferred one). */
@@ -1434,6 +1442,12 @@ anvil_value_t *anvil_build_va_arg(anvil_ctx_t *ctx, anvil_value_t *cursor_storag
 /* Dynamic-size alloca: stack area sized to `count` * sizeof(type). */
 anvil_value_t *anvil_build_alloca_dyn(anvil_ctx_t *ctx, anvil_type_t *type,
                                        anvil_value_t *count, const char *name);
+/* The stack's extent as it stands (an i8*), and its return to an extent
+ * saved earlier in the function: every dynamic alloca made after that save
+ * is released (its storage may be reused).  A front end brackets a scope's
+ * dynamic allocations with them so a loop does not grow the stack. */
+anvil_value_t *anvil_build_stack_save(anvil_ctx_t *ctx, const char *name);
+bool anvil_build_stack_restore(anvil_ctx_t *ctx, anvil_value_t *saved);
 anvil_value_t *anvil_build_load(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *ptr, const char *name);
 bool anvil_build_store(anvil_ctx_t *ctx, anvil_value_t *val, anvil_value_t *ptr);
 /* Block memory operations (doc/IR.md, "Block Memory Operations").  Each
@@ -1888,6 +1902,9 @@ typedef struct anvil_backend_ops {
      * function boundary, so that its fields stay in registers (NULL:
      * none). */
     size_t (*aggregate_register_parts)(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS]);
+    /* The assembly syntax the target prints under `abi` (NULL: the
+     * architecture's, anvil_arch_info_t.syntax, under every ABI). */
+    anvil_syntax_t (*abi_syntax)(anvil_backend_t *be, anvil_abi_t abi);
 } anvil_backend_ops_t;
 
 /* Register a custom backend */

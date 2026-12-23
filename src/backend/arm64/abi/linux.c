@@ -8,6 +8,7 @@
 
 #include "../arm64_internal.h"
 #include "../../common/obj_format.h"
+#include "../../common/va_cursor.h"
 
 #include <stdio.h>
 
@@ -242,51 +243,12 @@ static anvil_value_t *build_va_arg(anvil_backend_t *be, anvil_value_t *storage, 
 
 static bool build_va_copy_into(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor)
 {
-    anvil_ctx_t *ctx = be->ctx;
-    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
-    if (!anvil_types_equal(cursor->type, pointer))
-    {
-        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "AAPCS64 va_copy_into requires an i8* cursor");
-        return false;
-    }
-
-    anvil_type_t *state = cursor_type(ctx);
-    if (!state)
-        return false;
-
-    anvil_value_t *copy = anvil_build_bitcast(ctx, destination, anvil_type_ptr(ctx, state), "va.copy.destination");
-    anvil_value_t *source = anvil_build_bitcast(ctx, cursor, anvil_type_ptr(ctx, state), "va.copy.source");
-    for (size_t field = 0; field < 5; field++)
-    {
-        anvil_value_t *from = anvil_build_struct_gep(ctx, state, source, field, "va.copy.from");
-        anvil_value_t *to = anvil_build_struct_gep(ctx, state, copy, field, "va.copy.to");
-        anvil_value_t *value = anvil_build_load(ctx, state->data.struc.fields[field], from, "va.copy.field");
-        if (!value || !anvil_build_store(ctx, value, to))
-            return false;
-    }
-
-    return true;
+    return anvil_va_state_copy_into(be->ctx, cursor_type(be->ctx), destination, cursor, "AAPCS64");
 }
 
 static anvil_value_t *build_va_copy(anvil_backend_t *be, anvil_value_t *cursor, const char *name)
 {
-    anvil_ctx_t *ctx = be->ctx;
-    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
-    if (!anvil_types_equal(cursor->type, pointer))
-    {
-        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "AAPCS64 va_copy requires an i8* cursor");
-        return NULL;
-    }
-
-    anvil_type_t *state = cursor_type(ctx);
-    if (!state)
-        return NULL;
-
-    anvil_value_t *copy = anvil_build_alloca(ctx, state, "va.copy.state");
-    if (!build_va_copy_into(be, copy, cursor))
-        return NULL;
-
-    return anvil_build_bitcast(ctx, copy, pointer, name);
+    return anvil_va_state_copy(be->ctx, cursor_type(be->ctx), cursor, "AAPCS64", name);
 }
 
 /* ------------------------------------------------------------------
@@ -297,13 +259,13 @@ static void emit_function_header(anvil_strbuf_t *code, const char *symbol, anvil
 {
     anvil_strbuf_append(code, "\t.text\n");
     anvil_obj_emit_binding(code, &anvil_obj_format_elf, linkage, symbol);
-    anvil_strbuf_appendf(code, "\t.type %s, %%function\n", symbol);
+    anvil_obj_emit_function_type(code, &anvil_obj_format_elf, "", symbol);
     anvil_strbuf_appendf(code, "%s:\n", symbol);
 }
 
 static void emit_function_footer(anvil_strbuf_t *code, const char *symbol)
 {
-    anvil_strbuf_appendf(code, "\t.size %s, .-%s\n", symbol, symbol);
+    anvil_obj_emit_function_size(code, &anvil_obj_format_elf, "", symbol);
 }
 
 static void emit_symbol_got(anvil_strbuf_t *code, const char *dst, const char *symbol, int64_t addend)

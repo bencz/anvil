@@ -4,32 +4,35 @@
 
 static void emit_prologue(systemz_emit_t *emit)
 {
-    anvil_strbuf_appendf(&emit->code, "%-8s DS    0H\n", emit->func_label);
-    anvil_strbuf_append(&emit->code, "         STM   R14,R12,12(R13)\n");
+    systemz_op(emit, "STM", "%s,%s,12(%s)", systemz_gpr(emit, 14), systemz_gpr(emit, 12), systemz_gpr(emit, 13));
     systemz_emit_establish_base(emit);
-    anvil_strbuf_append(&emit->code, "         LR    R11,R13\n");
-    if (emit->frame_size <= 4095) {
-        anvil_strbuf_appendf(&emit->code, "         LA    R2,%d(,R13)\n", emit->frame_size);
+    systemz_op(emit, "LR", "%s,%s", systemz_gpr(emit, 11), systemz_gpr(emit, 13));
+    if (systemz_short_displacement(emit->frame_size)) {
+        systemz_op(emit, "LA", "%s,%d(%s%s)", systemz_temp(emit, 2), emit->frame_size, systemz_no_index(emit), systemz_gpr(emit, 13));
     } else {
         systemz_emit_load_imm(emit, 2, emit->frame_size);
-        anvil_strbuf_append(&emit->code, "         AR    R2,R13\n");
+        systemz_op(emit, "AR", "%s,%s", systemz_temp(emit, 2), systemz_gpr(emit, 13));
     }
-    anvil_strbuf_append(&emit->code, "         ST    R11,4(,R2)\n");
-    anvil_strbuf_append(&emit->code, "         ST    R2,8(,R11)\n");
-    anvil_strbuf_append(&emit->code, "         LR    R13,R2\n");
+    systemz_mvs_emit_chain(emit, 11, 2, true);
+    systemz_op(emit, "LR", "%s,%s", systemz_gpr(emit, 13), systemz_temp(emit, 2));
 }
 
 static void emit_epilogue(systemz_emit_t *emit)
 {
-    anvil_strbuf_append(&emit->code, "         L     R13,4(,R13)\n");
-    anvil_strbuf_append(&emit->code, "         L     R14,12(,R13)\n");
-    /* R0 carries the low word of a pair result. */
-    anvil_strbuf_append(&emit->code, emit->ret_low_word != ANVIL_MIR_NO_VREG ? "         LM    R1,R12,24(R13)\n" : "         LM    R0,R12,20(R13)\n");
-    anvil_strbuf_append(&emit->code, "         BR    R14\n");
+    systemz_op(emit, "L", "%s,4(%s%s)", systemz_gpr(emit, 13), systemz_no_index(emit), systemz_gpr(emit, 13));
+    systemz_op(emit, "L", "%s,12(%s%s)", systemz_temp(emit, 14), systemz_no_index(emit), systemz_gpr(emit, 13));
+    /* R0 carries the low word of a pair result: the restore starts past
+     * it, at R1's slot (R<n> at 20 + 4 * n). */
+    bool pair = emit->ret_low_word != ANVIL_MIR_NO_VREG;
+    systemz_op(emit, "LM", "%s,%s,%d(%s)", systemz_temp(emit, pair ? 1 : 0), systemz_gpr(emit, 12), pair ? 24 : 20, systemz_gpr(emit, 13));
+    systemz_op(emit, "BR", "%s", systemz_gpr(emit, 14));
 }
 
 const systemz_abi_ops_t systemz_mvs_arena_31_abi_ops = {
-    .name = "ANVIL MVS arena 31", .abi = ANVIL_ABI_MVS, .sret_returns_address = true, .pair_low_gpr = 0, .sibling_calls = false,
-    .emit_prologue = emit_prologue, .emit_epilogue = emit_epilogue,
-    .runtime_helpers = &anvil_libgcc_helpers,
+    .name = "ANVIL MVS arena 31",
+    .abi = ANVIL_ABI_MVS,
+    SYSTEMZ_MVS_LINKAGE,
+    .pair_low_gpr = 0,
+    .emit_prologue = emit_prologue,
+    .emit_epilogue = emit_epilogue,
 };

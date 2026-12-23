@@ -11,11 +11,13 @@ const anvil_obj_format_t anvil_obj_format_elf = {
     .cstring_section = "\t.section .rodata.str1.1,\"aMS\",@progbits,1\n",
     .literal4_section = "\t.section .rodata.cst4,\"aM\",@progbits,4\n",
     .literal8_section = "\t.section .rodata.cst8,\"aM\",@progbits,8\n",
+    .aligned_cstring_section = "\t.section .rodata.str1.%zu,\"aMS\",@progbits,1\n",
     .literal16_section = "\t.section .rodata.cst16,\"aM\",@progbits,16\n",
     .data_section = "\t.data\n",
     .bss_section = "\t.bss\n",
     .local_label_prefix = ".L",
     .symbol_type_size = true,
+    .function_type = "@function",
     .plain_bss = true,
     .module_end = "\t.section .note.GNU-stack,\"\",@progbits\n",
     .cfi = true,
@@ -92,6 +94,26 @@ void anvil_obj_emit_binding(anvil_strbuf_t *out, const anvil_obj_format_t *forma
         anvil_strbuf_appendf(out, "\t.globl %s\n", symbol);
         break;
     }
+}
+
+void anvil_obj_emit_function_type(anvil_strbuf_t *out, const anvil_obj_format_t *format, const char *prefix, const char *name)
+{
+    if (format->symbol_type_size)
+        anvil_strbuf_appendf(out, "\t.type %s%s, %s\n", prefix, name, format->function_type);
+}
+
+void anvil_obj_emit_cstring_section(anvil_strbuf_t *out, const anvil_obj_format_t *format, size_t align)
+{
+    if (align > 1 && format->aligned_cstring_section)
+        anvil_strbuf_appendf(out, format->aligned_cstring_section, align);
+    else
+        anvil_strbuf_append(out, format->cstring_section);
+}
+
+void anvil_obj_emit_function_size(anvil_strbuf_t *out, const anvil_obj_format_t *format, const char *prefix, const char *name)
+{
+    if (format->symbol_type_size)
+        anvil_strbuf_appendf(out, "\t.size %s%s, .-%s%s\n", prefix, name, prefix, name);
 }
 
 void anvil_obj_emit_align(anvil_strbuf_t *out, size_t align_bytes)

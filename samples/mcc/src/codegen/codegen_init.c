@@ -9,6 +9,7 @@
  */
 
 #include "codegen_internal.h"
+#include <limits.h>
 #include <string.h>
 
 static bool is_char_array(mcc_type_t *type)
@@ -294,69 +295,44 @@ static anvil_value_t *materialize(mcc_codegen_t *cg, mcc_type_t *type,
  * all relative to an object or function with static storage.
  * ------------------------------------------------------------ */
 
-bool codegen_integer_constant(mcc_ast_node_t *e, int64_t *out)
+/* Integer constant expression `e` as a 64-bit value of its type: an
+ * unsigned one is zero-extended. */
+bool codegen_integer_constant(mcc_codegen_t *cg, mcc_ast_node_t *e, int64_t *out)
 {
-    int64_t a, b;
-    if (!e) return false;
-    switch (e->kind) {
-        case AST_INT_LIT: *out = (int64_t)e->data.int_lit.value; return true;
-        case AST_CHAR_LIT: *out = (int64_t)e->data.char_lit.value; return true;
-        case AST_UNARY_EXPR:
-            if (!codegen_integer_constant(e->data.unary_expr.operand, &a)) return false;
-            switch (e->data.unary_expr.op) {
-                case UNOP_POS: *out = a; return true;
-                case UNOP_NEG: *out = (int64_t)(0 - (uint64_t)a); return true;
-                case UNOP_BIT_NOT: *out = ~a; return true;
-                default: return false;
-            }
-        case AST_BINARY_EXPR:
-            if (!codegen_integer_constant(e->data.binary_expr.lhs, &a) ||
-                !codegen_integer_constant(e->data.binary_expr.rhs, &b)) return false;
-            switch (e->data.binary_expr.op) {
-                case BINOP_ADD: *out = (int64_t)((uint64_t)a + (uint64_t)b); return true;
-                case BINOP_SUB: *out = (int64_t)((uint64_t)a - (uint64_t)b); return true;
-                case BINOP_MUL: *out = (int64_t)((uint64_t)a * (uint64_t)b); return true;
-                case BINOP_DIV: if (!b) return false; *out = a / b; return true;
-                case BINOP_MOD: if (!b) return false; *out = a % b; return true;
-                default: return false;
-            }
-        case AST_CAST_EXPR:
-            if (!mcc_type_is_integer(mcc_type_through_typedefs(e->data.cast_expr.target_type)) ||
-                !codegen_integer_constant(e->data.cast_expr.expr, &a))
-                return false;
-            *out = mcc_type_wrap_value(e->data.cast_expr.target_type, a);
-            return true;
-        case AST_SIZEOF_EXPR: {
-            mcc_type_t *arg = e->data.sizeof_expr.type_arg;
-            if (!arg && e->data.sizeof_expr.expr_arg)
-                arg = e->data.sizeof_expr.expr_arg->type;
-            if (!arg) return false;
-            *out = (int64_t)mcc_type_sizeof(arg);
-            return true;
-        }
-        default:
-            return false;
-    }
+    mcc_const_env_t env = {cg->mcc_ctx, cg->types, mcc_symtab_enumerator, cg->symtab, false};
+    if (!mcc_eval_int_constant(&env, e, out)) return false;
+    mcc_type_t *type = mcc_type_through_typedefs(e->type);
+    size_t size = type ? mcc_type_sizeof(type) : 0;
+    if (type && type->is_unsigned && size && size < sizeof(uint64_t))
+        *out = (int64_t)((uint64_t)*out & ((UINT64_C(1) << (size * CHAR_BIT)) - 1));
+    return true;
 }
 
 static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e);
 
 /* Arithmetic constant expression of floating type (C11 6.6p8). */
-static bool floating_constant(mcc_ast_node_t *e, double *out)
+static bool floating_constant(mcc_codegen_t *cg, mcc_ast_node_t *e, double *out)
 {
     double a, b;
-    int64_t i;
     if (!e) return false;
+    /* An integer operand is folded at its own type's width first. */
+    mcc_type_t *type = mcc_type_through_typedefs(e->type);
+    if (type && mcc_type_is_integer(type)) {
+        int64_t i;
+        if (!codegen_integer_constant(cg, e, &i)) return false;
+        *out = type->is_unsigned ? (double)(uint64_t)i : (double)i;
+        return true;
+    }
     switch (e->kind) {
         case AST_FLOAT_LIT: *out = e->data.float_lit.value; return true;
         case AST_UNARY_EXPR:
-            if (!floating_constant(e->data.unary_expr.operand, &a)) return false;
+            if (!floating_constant(cg, e->data.unary_expr.operand, &a)) return false;
             if (e->data.unary_expr.op == UNOP_NEG) { *out = -a; return true; }
             if (e->data.unary_expr.op == UNOP_POS) { *out = a; return true; }
             return false;
         case AST_BINARY_EXPR:
-            if (!floating_constant(e->data.binary_expr.lhs, &a) ||
-                !floating_constant(e->data.binary_expr.rhs, &b)) return false;
+            if (!floating_constant(cg, e->data.binary_expr.lhs, &a) ||
+                !floating_constant(cg, e->data.binary_expr.rhs, &b)) return false;
             switch (e->data.binary_expr.op) {
                 case BINOP_ADD: *out = a + b; return true;
                 case BINOP_SUB: *out = a - b; return true;
@@ -365,17 +341,14 @@ static bool floating_constant(mcc_ast_node_t *e, double *out)
                 default: return false;
             }
         case AST_CAST_EXPR:
-            if (!floating_constant(e->data.cast_expr.expr, &a)) return false;
+            if (!floating_constant(cg, e->data.cast_expr.expr, &a)) return false;
             if (mcc_type_is_floating(mcc_type_through_typedefs(e->data.cast_expr.target_type))) {
                 *out = mcc_type_through_typedefs(e->data.cast_expr.target_type)->size == 4 ? (float)a : a;
                 return true;
             }
             return false;
         default:
-            if (!codegen_integer_constant(e, &i)) return false;
-            *out = e->type && mcc_type_through_typedefs(e->type)->is_unsigned
-                ? (double)(uint64_t)i : (double)i;
-            return true;
+            return false;
     }
 }
 
@@ -426,7 +399,7 @@ static anvil_value_t *object_address(mcc_codegen_t *cg, mcc_ast_node_t *e)
             mcc_ast_node_t *base = e->data.subscript_expr.array;
             mcc_type_t *base_type = mcc_type_through_typedefs(codegen_expr_object_type(cg, base));
             int64_t index;
-            if (!codegen_integer_constant(e->data.subscript_expr.index, &index)) return NULL;
+            if (!codegen_integer_constant(cg, e->data.subscript_expr.index, &index)) return NULL;
             anvil_value_t *indices[2] = {
                 anvil_const_i64(cg->anvil_ctx, 0),
                 anvil_const_i64(cg->anvil_ctx, index)
@@ -538,7 +511,7 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
                 offset = e->data.binary_expr.lhs;
             }
             int64_t steps;
-            if (!codegen_integer_constant(offset, &steps)) return NULL;
+            if (!codegen_integer_constant(cg, offset, &steps)) return NULL;
             if (op == BINOP_SUB) steps = (int64_t)(0 - (uint64_t)steps);
             anvil_value_t *base = address_value(cg, pointer);
             mcc_type_t *base_type = mcc_type_through_typedefs(pointer->type);
@@ -569,13 +542,13 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
 
 /* A null pointer constant, or one cast to any pointer type such as (int *)(void *)0:
  * both initialize a pointer to null. */
-static bool null_pointer_value(mcc_ast_node_t *e)
+static bool null_pointer_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
 {
     int64_t value;
     while (e && e->kind == AST_CAST_EXPR && mcc_type_is_pointer(mcc_type_through_typedefs(e->data.cast_expr.target_type)))
         e = e->data.cast_expr.expr;
     if (!e) return false;
-    return e->kind == AST_NULL_PTR || (codegen_integer_constant(e, &value) && value == 0);
+    return e->kind == AST_NULL_PTR || (codegen_integer_constant(cg, e, &value) && value == 0);
 }
 
 /* Constant for one leaf: arithmetic literals, null pointers, string
@@ -629,13 +602,13 @@ static anvil_value_t *leaf_constant(mcc_codegen_t *cg, mcc_type_t *type,
     }
     if (mcc_type_is_floating(object)) {
         double value;
-        if (!floating_constant(init, &value)) return NULL;
+        if (!floating_constant(cg, init, &value)) return NULL;
         return anvil_type_size(anvil_type) == 4
             ? anvil_const_f32(cg->anvil_ctx, (float)value)
             : anvil_const_f64(cg->anvil_ctx, value);
     }
     if (mcc_type_is_pointer(object)) {
-        if (null_pointer_value(init))
+        if (null_pointer_value(cg, init))
             return anvil_const_null(cg->anvil_ctx, anvil_type);
         if (init->kind == AST_STRING_LIT)
             return codegen_get_string_literal(cg, init->data.string_lit.value);

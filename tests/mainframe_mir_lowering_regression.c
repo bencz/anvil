@@ -826,7 +826,7 @@ static void test_zarch_spilled_call_arguments_preserve_bundle(void)
           count_occurrences(asm_text, "         LA    R0,") == ARG_COUNT,
           "every spilled or resident argument must reach the outgoing value area");
     CHECK(asm_text &&
-          count_occurrences(asm_text, "         OIHH  R0,X'8000'") == 1,
+          count_occurrences(asm_text, "         OIHH  R0,32768") == 1,
           "the logical bundle must retain exactly one final-argument marker");
     free(asm_text);
     anvil_mir_func_destroy(mir);
@@ -1152,19 +1152,20 @@ static void test_mainframe_numeric_conversions_use_target_isa(void)
         const char *fpext;
         const char *fptrunc;
         /* The f32 +Inf, f32 -Inf and f64 NaN constants: HFP has neither, so
-           they saturate to the largest magnitude; BFP keeps the IEEE image. */
+           they saturate to the largest magnitude; BFP keeps the IEEE image
+           (a literal's whole operand: the f32 image is the f64's prefix). */
         const char *pos_inf;
         const char *neg_inf;
         const char *nan;
     } cases[] = {
         { ANVIL_MAINFRAME_VARIANT_S370, 32, "=X'4E000000'", "=F'312'", "SDR ", "LEDR",
-          "=X'7FFFFFFF'", "=X'FFFFFFFF'", "=XL8'7FFFFFFFFFFFFFFF'" },
+          "=X'7FFFFFFF'\n", "=X'FFFFFFFF'\n", "=X'7FFFFFFFFFFFFFFF'\n" },
         { ANVIL_MAINFRAME_VARIANT_S370_XA, 32, "=X'4E000000'", "=F'312'", "SDR ", "LEDR",
-          "=X'7FFFFFFF'", "=X'FFFFFFFF'", "=XL8'7FFFFFFFFFFFFFFF'" },
+          "=X'7FFFFFFF'\n", "=X'FFFFFFFF'\n", "=X'7FFFFFFFFFFFFFFF'\n" },
         { ANVIL_MAINFRAME_VARIANT_S390, 32, "CEFR", "CFDR", "LDER", "LEDR",
-          "=X'7FFFFFFF'", "=X'FFFFFFFF'", "=XL8'7FFFFFFFFFFFFFFF'" },
+          "=X'7FFFFFFF'\n", "=X'FFFFFFFF'\n", "=X'7FFFFFFFFFFFFFFF'\n" },
         { ANVIL_MAINFRAME_VARIANT_ZARCH, 64, "CEGBR", "CGDBR", "LDEBR", "LEDBR",
-          "=X'7F800000'", "=X'FF800000'", "=XL8'7FF8000000000001'" },
+          "=X'7F800000'\n", "=X'FF800000'\n", "=X'7FF8000000000001'\n" },
     };
     /* These values exercise both integer precision cliffs and the FP poison
        domain routed to the helpers (NaN/Inf/out-of-range are never folded). */
@@ -1737,7 +1738,7 @@ static void test_mainframe_internal_labels_do_not_truncate(void)
         anvil_mir_func_destroy(mir);
     }
 
-    char too_long[97];
+    char too_long[600];
     memset(too_long, 'b', sizeof(too_long) - 1);
     too_long[sizeof(too_long) - 1] = '\0';
     mir = anvil_mir_func_create(too_long);
@@ -1754,9 +1755,11 @@ static void test_mainframe_internal_labels_do_not_truncate(void)
               "overlong-name MIR should allocate before emitter name validation");
         char *text = NULL;
         size_t len = 0;
-        CHECK(!anvil_mainframe_emit_mir(mir, ANVIL_MAINFRAME_VARIANT_S390,
-                                        &text, &len) && !text && len == 0,
-              "mainframe emitter must reject rather than truncate an overlong symbol");
+        CHECK(anvil_mainframe_emit_mir(mir, ANVIL_MAINFRAME_VARIANT_S390,
+                                       &text, &len) && text && strstr(text, "BBB@") &&
+                  !strstr(text, "bbbbbbbb") && !strstr(text, "BBBB"),
+              "an overlong source name takes its hashed HLASM spelling, never a cut one");
+        free(text);
         anvil_mir_func_destroy(mir);
     }
 }
@@ -1837,7 +1840,7 @@ static void test_mainframe_aggregates_by_value(void)
         size_t len = 0;
         CHECK(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "aggregate module should emit HLASM");
         const char *make_body = text ? strstr(text, "\nMAKE ") : NULL;
-        check_contains(make_body, arches[a] == ANVIL_ARCH_ZARCH ? "LGR    R15," : "LR    R15,", "an SRET function returns its result address in R15");
+        check_contains(make_body, arches[a] == ANVIL_ARCH_ZARCH ? "LGR   R15," : "LR    R15,", "an SRET function returns its result address in R15");
         free(text);
         anvil_module_destroy(mod);
         anvil_ctx_destroy(ctx);
@@ -1875,7 +1878,8 @@ static void test_mainframe_word_pairs(void)
         const char *mul_body = text ? strstr(text, "\nMUL64 ") : NULL;
         const char *twice_body = text ? strstr(text, "\nTWICE ") : NULL;
         check_contains(mul_body, "L     R14,12(,R1)", "a 64-bit argument pair takes two parameter-list entries");
-        check_contains(mul_body, "=V(__MULDI3)", "a 64-bit multiply calls the run-time helper");
+        check_contains(mul_body, "MR    R0,", "a 64-bit multiply is inline (MR, its high word corrected)");
+        CHECK(mul_body && !strstr(mul_body, "__MULDI3"), "a 64-bit multiply needs no run-time helper");
         check_contains(mul_body, "LR    R0,", "the low word of a 64-bit result returns in R0");
         check_contains(mul_body, "LM    R1,R12,24(R13)", "the epilogue keeps R0 for a pair result");
         check_contains(twice_body, ",R0\n", "a caller reads the low result word from R0");
@@ -1899,7 +1903,7 @@ static void test_mainframe_immediates_follow_cpu_model(void)
     } cases[] = {
         { ANVIL_ARCH_S370, ANVIL_CPU_S370_BASE, { "C     ", "=F'100'", "N     " }, "AHI" },
         { ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, { "CHI   ", "AHI   ", "N     " }, "NILF" },
-        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, { "CHI   ", "AHI   ", "NILF  " }, "=F'65280'" },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, { "CIJNL R2,100,", "AHI   ", "NILF  " }, "=F'65280'" },
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         anvil_ctx_t *ctx = new_mainframe_ctx(cases[c].arch);
@@ -2041,7 +2045,8 @@ static void test_zarch_far_frame_address(void)
  * condition code: the mask's decides.  A KEEPALIVE of the mask's result
  * after the reload (it prints nothing) keeps the mask where it is:
  * anvil_mir_sink_tested_operations moves the operation a compare tests only past
- * instructions that do not read its result. */
+ * instructions that do not read its result.  A compare fused into its
+ * branch (`CIJ`, from z10) compares again by itself. */
 static void test_zarch_condition_code_across_reload(void)
 {
     enum { LIVE = 20, FAR_FRAME = 8192, BEYOND_LONG_FRAME = 1 << 20 };
@@ -2122,8 +2127,11 @@ static void test_zarch_condition_code_across_reload(void)
             mask = strstr(text, "         N     ");
         const char *reload = mask ? strstr(mask, narrow ? "         IC    " : "         L     ") : NULL;
         const char *branch = reload ? strstr(reload, "         J") : NULL;
+        const char *fused = reload ? strstr(reload, "         CIJ") : NULL;
         const char *compare = reload ? strstr(reload, "         CHI   ") : NULL;
-        bool compared = compare && compare < branch;
+        bool compared = (compare && compare < branch) || (fused && (!branch || fused < branch));
+        if (fused && (!branch || fused < branch))
+            branch = fused;
         char message[96];
         bool again = cases[c].again;
         snprintf(message, sizeof(message), "%s reload: the branch %s", cases[c].name,

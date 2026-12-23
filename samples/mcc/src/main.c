@@ -25,7 +25,7 @@ static void print_usage(const char *prog)
     printf("                      c89, c90, c99, c11, c17, c23 (ISO standards)\n");
     printf("                      gnu89, gnu99, gnu11 (GNU extensions)\n");
     printf("  -arch=<arch>      Target architecture:\n");
-    printf("                      x86, x86_64, s370, s370_xa, s390, zarch\n");
+    printf("                      x86, x86_64, s370, s370_xa, s390, zarch, s390x\n");
     printf("                      ppc32, ppc64, ppc64le, arm64, arm64_macos\n");
     printf("                      x86_64_windows (Windows x64, LLP64)\n");
     printf("  -O<level>         Optimization level (0, g, 1, 2, 3)\n");
@@ -76,6 +76,7 @@ static mcc_arch_t parse_arch(const char *name)
     if (strcmp(name, "s370_xa") == 0 || strcmp(name, "s370xa") == 0) return MCC_ARCH_S370_XA;
     if (strcmp(name, "s390") == 0) return MCC_ARCH_S390;
     if (strcmp(name, "zarch") == 0 || strcmp(name, "z") == 0) return MCC_ARCH_ZARCH;
+    if (strcmp(name, "s390x") == 0) return MCC_ARCH_S390X;
     if (strcmp(name, "ppc32") == 0 || strcmp(name, "ppc") == 0) return MCC_ARCH_PPC32;
     if (strcmp(name, "ppc64") == 0) return MCC_ARCH_PPC64;
     if (strcmp(name, "ppc64le") == 0) return MCC_ARCH_PPC64LE;

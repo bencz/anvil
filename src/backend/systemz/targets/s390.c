@@ -46,4 +46,5 @@ const anvil_backend_ops_t anvil_backend_s390 = {
     .name = "S/390",
     .arch = ANVIL_ARCH_S390,
     ANVIL_SYSTEMZ_BACKEND_OPS,
+    .abi_support = ANVIL_ABI_BIT(ANVIL_ABI_MVS),
 };

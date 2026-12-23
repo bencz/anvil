@@ -217,7 +217,7 @@ static void test_variadic_call_and_va_start(const abi_case_t *c)
         if (c->va_list_is_pointer)
             CHECK(strstr(text, "_g:") && strstr(text, "@PAGE") == NULL, "Darwin functions use Mach-O symbols");
         else
-            CHECK(strstr(text, ".type g, %function"), "Linux functions use ELF symbol types");
+            CHECK(strstr(text, ".type g, @function"), "Linux functions use ELF symbol types");
     }
     free(text);
     anvil_module_destroy(mod);

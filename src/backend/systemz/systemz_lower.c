@@ -5,17 +5,7 @@
 #include "../common/wide_mir.h"
 #include "../common/narrow_mir.h"
 
-typedef struct {
-    anvil_ir_lower_t base;
-    const anvil_mainframe_target_desc_t *desc;
-
-    /* The hidden SRET argument, returned when the ABI says so. */
-    anvil_mir_vreg_t sret_pointer;
-    /* Variadic functions: the first unnamed parameter-list entry. */
-    anvil_mir_vreg_t va_base;
-} systemz_lower_t;
-
-static bool systemz_type_is_fp(anvil_type_t *type)
+bool systemz_type_is_fp(anvil_type_t *type)
 {
     return type && (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64);
 }
@@ -25,7 +15,7 @@ static bool systemz_type_is_void(anvil_type_t *type)
     return type && type->kind == ANVIL_TYPE_VOID;
 }
 
-static bool systemz_type_is_signed(anvil_type_t *type)
+bool systemz_type_is_signed(anvil_type_t *type)
 {
     if (!type)
         return false;
@@ -37,12 +27,12 @@ static bool systemz_type_is_64bit_integer(anvil_type_t *type)
     return type && (type->kind == ANVIL_TYPE_I64 || type->kind == ANVIL_TYPE_U64);
 }
 
-static anvil_mir_reg_class_t systemz_reg_class_for_type(anvil_type_t *type)
+anvil_mir_reg_class_t systemz_reg_class_for_type(anvil_type_t *type)
 {
     return systemz_type_is_fp(type) ? ANVIL_MIR_REG_FPR : ANVIL_MIR_REG_GPR;
 }
 
-static uint16_t systemz_bits_for_type(const anvil_mainframe_target_desc_t *desc, anvil_type_t *type)
+uint16_t systemz_bits_for_type(const anvil_mainframe_target_desc_t *desc, anvil_type_t *type)
 {
     if (!type)
         return (uint16_t)(desc->word_size * 8);
@@ -56,7 +46,7 @@ static uint16_t systemz_bits_for_type(const anvil_mainframe_target_desc_t *desc,
     return (uint16_t)(type->size * 8);
 }
 
-static anvil_mir_vreg_t systemz_add_vreg_for_type(systemz_lower_t *lower, anvil_type_t *type)
+anvil_mir_vreg_t systemz_add_vreg_for_type(systemz_lower_t *lower, anvil_type_t *type)
 {
     return anvil_mir_add_vreg_typed(lower->base.mir, systemz_reg_class_for_type(type), systemz_bits_for_type(lower->desc, type), systemz_type_is_signed(type));
 }
@@ -74,7 +64,7 @@ static bool systemz_type_is_u64(anvil_type_t *type)
     return type && type->kind == ANVIL_TYPE_U64;
 }
 
-static bool systemz_lower_params(systemz_lower_t *lower)
+bool systemz_mvs_lower_params(systemz_lower_t *lower)
 {
     int64_t entry = 0;
     for (size_t i = 0; i < lower->base.func->num_params; i++) {
@@ -124,7 +114,7 @@ static bool systemz_lower_params(systemz_lower_t *lower)
     return true;
 }
 
-static bool systemz_add_return_copy(systemz_lower_t *lower, anvil_value_t *value)
+bool systemz_mvs_lower_return(systemz_lower_t *lower, anvil_value_t *value)
 {
     if (!value && lower->sret_pointer != ANVIL_MIR_NO_VREG && lower->desc->abi_ops->sret_returns_address) {
         const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(lower->base.mir, lower->sret_pointer);
@@ -168,6 +158,15 @@ static bool systemz_add_return_copy(systemz_lower_t *lower, anvil_value_t *value
     return anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, uses, 1);
 }
 
+/* The registers the linkage lets the call just appended change. */
+bool systemz_set_call_clobbers(systemz_lower_t *lower)
+{
+    const systemz_abi_ops_t *abi = lower->desc->abi_ops;
+    size_t call = anvil_mir_num_instrs(lower->base.mir) - 1;
+    return anvil_mir_set_instr_clobbers(lower->base.mir, call, ANVIL_MIR_REG_GPR, abi->call_gpr_clobbers) &&
+           anvil_mir_set_instr_clobbers(lower->base.mir, call, ANVIL_MIR_REG_FPR, abi->call_fpr_clobbers);
+}
+
 /* Appends a call's parameter-list bundle: one entry per argument, two
  * (high word first) for a word pair. */
 static bool systemz_add_call_args(systemz_lower_t *lower, const anvil_mir_vreg_t *entries, size_t num_entries)
@@ -198,8 +197,7 @@ static bool systemz_add_call(systemz_lower_t *lower, const char *symbol, anvil_m
     anvil_mir_vreg_t uses[] = {callee};
     if (!anvil_mir_add_call(lower->base.mir, call_def, callee != ANVIL_MIR_NO_VREG ? uses : NULL, callee != ANVIL_MIR_NO_VREG ? 1 : 0, symbol, ANVIL_CC_MVS, false, 0))
         return false;
-    /* The linkage preserves GPRs (STM/LM) but no FPRs. */
-    if (!anvil_mir_set_instr_clobbers(lower->base.mir, anvil_mir_num_instrs(lower->base.mir) - 1, ANVIL_MIR_REG_FPR, UINT64_C(0xffff)))
+    if (!systemz_set_call_clobbers(lower))
         return false;
     if (call_def == ANVIL_MIR_NO_VREG)
         return true;
@@ -253,22 +251,8 @@ static bool systemz_lower_decimal(systemz_lower_t *lower, anvil_instr_t *instr, 
     return anvil_mir_add_instr(mir, ANVIL_MIR_OP_SAR, pair.hi, shift_uses, 2) && anvil_lower_wide_put(&lower->base.pairs, instr->result, pair);
 }
 
-static bool systemz_lower_call(systemz_lower_t *lower, anvil_instr_t *instr)
+bool systemz_mvs_lower_call(systemz_lower_t *lower, anvil_instr_t *instr)
 {
-    if (instr->num_operands == 0)
-        return false;
-    if (instr->call_cc != ANVIL_CC_MVS)
-        return false;
-    anvil_value_t *called = instr->operands[0];
-    anvil_decimal_routine_t routine = called->kind == ANVIL_VAL_FUNC ? anvil_decimal_routine_of(called->name) : ANVIL_DECIMAL_ROUTINES;
-    if (routine != ANVIL_DECIMAL_ROUTINES) {
-        bool done = false;
-        if (!systemz_lower_decimal(lower, instr, routine, &done))
-            return false;
-        if (done)
-            return true;
-    }
-
     size_t num_args = instr->num_operands - 1;
     anvil_mir_vreg_t *entries = num_args ? calloc(num_args * 2, sizeof(*entries)) : NULL;
     if (num_args && !entries)
@@ -279,7 +263,7 @@ static bool systemz_lower_call(systemz_lower_t *lower, anvil_instr_t *instr)
     anvil_value_t *callee_value = instr->operands[0];
     anvil_type_t *fn_type = callee_value->type && callee_value->type->kind == ANVIL_TYPE_PTR
         ? callee_value->type->data.pointee : callee_value->type;
-    anvil_agg_target_t target = {lower->desc->ptr_size, true};
+    anvil_agg_target_t target = systemz_agg_target(lower->desc);
     bool ok = true;
     for (size_t i = 0; ok && i < num_args; i++) {
         anvil_value_t *arg = instr->operands[i + 1];
@@ -328,24 +312,44 @@ static bool systemz_lower_call(systemz_lower_t *lower, anvil_instr_t *instr)
     return result.hi != ANVIL_MIR_NO_VREG ? anvil_lower_wide_put(&lower->base.pairs, instr->result, result) : anvil_lower_vreg_put(&lower->base.values, instr->result, result.lo);
 }
 
+bool systemz_mvs_lower_va_start(systemz_lower_t *lower, anvil_instr_t *instr)
+{
+    if (!instr->result || lower->va_base == ANVIL_MIR_NO_VREG)
+        return false;
+    anvil_mir_vreg_t def = systemz_add_vreg_for_type(lower, instr->result->type);
+    anvil_mir_vreg_t uses[] = {lower->va_base};
+    return def != ANVIL_MIR_NO_VREG && anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_COPY, def, uses, 1) && anvil_lower_vreg_put(&lower->base.values, instr->result, def);
+}
+
+/* A call of a decimal routine the decimal instructions perform, or a call
+ * in the linkage's convention. */
+static bool systemz_lower_call(systemz_lower_t *lower, anvil_instr_t *instr)
+{
+    const systemz_abi_ops_t *abi = lower->desc->abi_ops;
+    if (instr->num_operands == 0 || instr->call_cc != abi->cc)
+        return false;
+    anvil_value_t *called = instr->operands[0];
+    anvil_decimal_routine_t routine = called->kind == ANVIL_VAL_FUNC ? anvil_decimal_routine_of(called->name) : ANVIL_DECIMAL_ROUTINES;
+    if (routine != ANVIL_DECIMAL_ROUTINES) {
+        bool done = false;
+        if (!systemz_lower_decimal(lower, instr, routine, &done))
+            return false;
+        if (done)
+            return true;
+    }
+    return abi->lower_call(lower, instr);
+}
+
 static bool systemz_target_instr(anvil_ir_lower_t *base, anvil_instr_t *instr)
 {
     systemz_lower_t *lower = (systemz_lower_t *)base;
-    if (instr->op == ANVIL_OP_VA_START) {
-        if (!instr->result || lower->va_base == ANVIL_MIR_NO_VREG)
-            return false;
-        anvil_mir_vreg_t def = systemz_add_vreg_for_type(lower, instr->result->type);
-        anvil_mir_vreg_t uses[] = {lower->va_base};
-        return def != ANVIL_MIR_NO_VREG && anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_COPY, def, uses, 1) && anvil_lower_vreg_put(&lower->base.values, instr->result, def);
-    }
-
     switch (instr->op) {
+    case ANVIL_OP_VA_START:
+        return lower->desc->abi_ops->lower_va_start(lower, instr);
     case ANVIL_OP_CALL:
         return systemz_lower_call(lower, instr);
-
     case ANVIL_OP_RET:
-        return systemz_add_return_copy(lower, instr->num_operands ? instr->operands[0] : NULL);
-
+        return lower->desc->abi_ops->lower_return(lower, instr->num_operands ? instr->operands[0] : NULL);
     default:
         return false;
     }
@@ -358,7 +362,8 @@ static anvil_mir_vreg_t systemz_ir_vreg_for_type(anvil_ir_lower_t *base, anvil_t
 
 static bool systemz_ir_lower_params(anvil_ir_lower_t *base)
 {
-    return systemz_lower_params((systemz_lower_t *)base);
+    systemz_lower_t *lower = (systemz_lower_t *)base;
+    return lower->desc->abi_ops->lower_params(lower);
 }
 
 static bool systemz_ir_displacement_fits(const anvil_ir_lower_t *base, int64_t displacement)
@@ -374,7 +379,7 @@ static bool systemz_ir_pair_type(const anvil_ir_lower_t *base, anvil_type_t *typ
 anvil_mir_func_t *anvil_mainframe_lower_func_to_mir(anvil_func_t *func, anvil_mainframe_variant_t variant)
 {
     const anvil_mainframe_target_desc_t *desc = anvil_mainframe_get_target_desc(variant);
-    if (!func || !desc || !func->entry || !func->type || func->type->kind != ANVIL_TYPE_FUNC || func->type->data.func.cc != ANVIL_CC_MVS)
+    if (!func || !desc || !func->entry || !func->type || func->type->kind != ANVIL_TYPE_FUNC || func->type->data.func.cc != desc->abi_ops->cc)
         return NULL;
 
     systemz_lower_t lower;

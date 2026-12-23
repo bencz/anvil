@@ -136,7 +136,7 @@ static void check_target(anvil_arch_t arch, anvil_fcmp_pred_t pred)
             CHECK(strstr(text, "\tisel ") ? strstr(text, ", 3\n") != NULL : strstr(text, "%r0, 4, 31, 31") != NULL,
                   "PPC UNO must read CR0's unordered bit");
         else
-            CHECK(strstr(text, "LOCGR") ? strstr(text, ",1\n") != NULL : strstr(text, "\n         JO    ") != NULL, "zArch UNO must take CC3 only");
+            CHECK(strstr(text, "LOCGR") ? strstr(text, ",1\n") != NULL : strstr(text, "BO    ") || strstr(text, "JO    "), "zArch UNO must take CC3 only");
         if (arch == ANVIL_ARCH_ARM64)
             cross_assemble(text, "aarch64-linux-gnu",
                            "ARM64 FCMP unordered assembly should cross-assemble");

@@ -34,6 +34,17 @@ void anvil_dwarf_module_end(anvil_dwarf_unit_t *unit, anvil_strbuf_t *out);
 /* When code generation fails before the end. */
 void anvil_dwarf_module_abandon(anvil_dwarf_unit_t *unit);
 
+/* Where the unit of `mir`'s module stands (its functions' count and
+ * entries).  A printer that prints a function more than once, until its
+ * layout settles, takes the unit back there before each printing, so the
+ * function's number and entry are the kept printing's. */
+typedef struct {
+    unsigned num_functions;
+    size_t length;
+} anvil_dwarf_mark_t;
+anvil_dwarf_mark_t anvil_dwarf_mark(const anvil_mir_func_t *mir);
+void anvil_dwarf_rewind(const anvil_mir_func_t *mir, anvil_dwarf_mark_t mark);
+
 /* Where a printer keeps frame slot `slot` once the frame is set up: the
  * address `offset` bytes past DWARF register `dwarf_register`.  False when
  * it cannot tell. */

@@ -15,6 +15,9 @@ static void sys_exit(long code)
     register long r0 __asm__("r0") = 1;
     register long r3 __asm__("r3") = code;
     __asm__ volatile("sc" : : "r"(r0), "r"(r3) : "memory", "cr0");
+#elif defined(__s390x__)
+    register long r2 __asm__("r2") = code;
+    __asm__ volatile("svc 1" : : "r"(r2) : "memory");
 #else
 #error "unsupported freestanding target"
 #endif

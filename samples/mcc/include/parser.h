@@ -30,11 +30,14 @@ typedef struct mcc_typedef_entry {
 } mcc_typedef_entry_t;
 
 /* Enumerator visible to parse-time integer constant expressions (array
- * bounds and later enumerators), scoped like typedef names. */
+ * bounds and later enumerators), scoped like typedef names; `hidden`: an
+ * ordinary identifier of that name declared at `depth` hides the
+ * enumerators of outer scopes there (C11 6.2.1p4). */
 typedef struct mcc_enum_entry {
     const char *name;
     int64_t value;
     int depth;
+    bool hidden;
     struct mcc_enum_entry *next;
 } mcc_enum_entry_t;
 

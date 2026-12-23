@@ -94,6 +94,13 @@ static inline void parse_typedef_scope_leave(mcc_parser_t *p)
     if (p->typedef_depth > 0) p->typedef_depth--;
 }
 
+/* The value of enumerator `name` in the scope in effect: false when there
+ * is none, or an ordinary identifier declared since hides it. */
+bool parse_lookup_enumerator(mcc_parser_t *p, const char *name, int64_t *value);
+/* Ordinary identifier `name`, declared at `depth`, hides the enumerator
+ * of its name there; its scope begins after its declarator. */
+void parse_hide_enumerator(mcc_parser_t *p, const char *name, int depth);
+
 /* Evaluates an integer constant expression (C11 6.6p6) at parse time:
  * literals, enumerators seen so far, sizeof/_Alignof of a type, casts to
  * integer types and the arithmetic, bitwise, relational, logical and

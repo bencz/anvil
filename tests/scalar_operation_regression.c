@@ -29,7 +29,11 @@ static const sqrt_case_t cases[] = {
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_970, "fsqrt ", NULL},
     {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G4, NULL, NULL},
     {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, NULL, NULL},
-    {ANVIL_ARCH_ZARCH, 0, NULL, NULL},
+    /* SystemZ: BFP square roots for IEEE values (z/Architecture's default
+     * format); S/390 defaults to HFP, S/370 has no BFP. */
+    {ANVIL_ARCH_ZARCH, 0, "SQDBR ", NULL},
+    {ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, NULL, NULL},
+    {ANVIL_ARCH_S370, 0, NULL, NULL},
 };
 
 static anvil_ctx_t *target_ctx(const sqrt_case_t *target)
@@ -356,7 +360,7 @@ static const lowering_case_t lowering_cases[] = {
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "roll $5", "roll %cl", "cmovg", "pushl %ebp"},
     /* z/Architecture: RLL takes the count as a displacement (immediate or
      * base register); a select branches (no frame string to exclude). */
-    {ANVIL_ARCH_ZARCH, 0, "RLL   R2,R2,5", "RLL   R2,R2,0(R", "BRC ", "\x01"},
+    {ANVIL_ARCH_ZARCH, 0, "RLL   R2,R2,5", "RLL   R2,R2,0(R", "JNH   ", "\x01"},
     {ANVIL_ARCH_ARM64, 0, "ror w0, w0, #27", "neg w16", "csel w0", "stp x29"},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, "rotlwi", "rotlw ", "isel", "mflr"},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, "rotlwi", "rotlw ", "bc ", "mflr"},
@@ -467,12 +471,11 @@ static bool run_fma_memory_case(void)
     return valid;
 }
 
-/* The high half of a product, unsigned and signed, 32 and 64 bits: one
- * instruction where the target prices it.  z/Architecture multiplies into
- * the R0/R1 pair (MLR, MR, MLGR; MGRK for a signed 64-bit product from
- * z14), S/370 and S/390 only the signed word (MR); before z14 a signed
- * 64-bit high half has no instruction, and the target does not price it
- * (the operation is legal only where priced). */
+/* The high half of a product, unsigned and signed, 32 and 64 bits, where
+ * the target prices it (the operation is legal only there).  z/Architecture
+ * multiplies into the R0/R1 pair (MLR, MR, MLGR; MGRK for a signed 64-bit
+ * product from z14, MLGR corrected by the signs before it), S/370 and
+ * S/390 words only, through MR (corrected for the unsigned one). */
 typedef struct {
     anvil_arch_t arch;
     anvil_cpu_model_t cpu;
@@ -481,10 +484,10 @@ typedef struct {
 } multiply_high_case_t;
 
 static const multiply_high_case_t multiply_high_cases[] = {
-    {ANVIL_ARCH_ZARCH, 0, {"MLR   R0,", "MR    R0,", "MLGR  R0,", NULL}, "MGRK"},
+    {ANVIL_ARCH_ZARCH, 0, {"MLR   R0,", "MR    R0,", "MLGR  R0,", "MLGR  R0,"}, "MGRK"},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z14, {"MLR   R0,", "MR    R0,", "MLGR  R0,", "MGRK  R0,"}, NULL},
-    {ANVIL_ARCH_S390, 0, {NULL, "MR    R0,", NULL, NULL}, "MLR"},
-    {ANVIL_ARCH_S370, 0, {NULL, "MR    R0,", NULL, NULL}, "MLR"},
+    {ANVIL_ARCH_S390, 0, {"MR    R0,", "MR    R0,", NULL, NULL}, "MLR"},
+    {ANVIL_ARCH_S370, 0, {"MR    R0,", "MR    R0,", NULL, NULL}, "MLR"},
     {ANVIL_ARCH_X86_64, 0, {"mull ", "imull ", "mulq ", "imulq "}, NULL},
     {ANVIL_ARCH_ARM64, 0, {"umull ", "smull ", "umulh ", "smulh "}, NULL},
     {ANVIL_ARCH_PPC64LE, 0, {"mulhwu ", "mulhw ", "mulhdu ", "mulhd "}, NULL},

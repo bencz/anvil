@@ -158,9 +158,11 @@ int main(int argc, char **argv)
     static const struct {
         const char *name;
         anvil_arch_t arch;
+        anvil_abi_t abi;
     } targets[] = {
-        {"x86_64", ANVIL_ARCH_X86_64}, {"i386", ANVIL_ARCH_X86},     {"aarch64", ANVIL_ARCH_ARM64},
-        {"ppc32", ANVIL_ARCH_PPC32},   {"ppc64", ANVIL_ARCH_PPC64}, {"ppc64le", ANVIL_ARCH_PPC64LE},
+        {"x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT}, {"i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT},   {"aarch64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT},
+        {"ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT},   {"ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT}, {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT},
+        {"s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV},
     };
     size_t chosen = sizeof targets / sizeof targets[0];
     for (size_t i = 0; i < sizeof targets / sizeof targets[0]; i++)
@@ -174,6 +176,8 @@ int main(int argc, char **argv)
     gen_t g = {.ctx = anvil_ctx_create_for_target(targets[chosen].arch, NULL), .prefix = argv[4]};
     if (!g.ctx)
         return fail("no context", NULL);
+    if (targets[chosen].abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(g.ctx, targets[chosen].abi) != ANVIL_OK)
+        return fail("no such ABI", g.ctx);
     anvil_cpu_model_t cpu;
     if (strcmp(argv[2], "-") != 0 &&
         (!anvil_cpu_model_lookup(targets[chosen].arch, argv[2], &cpu) || anvil_ctx_set_cpu(g.ctx, cpu) != ANVIL_OK))

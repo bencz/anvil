@@ -24,7 +24,7 @@ The semantic analyzer is organized into modular files in `src/sema/`:
 | `sema_stmt.c` | Statement analysis (if, while, for, switch, return, break, continue, goto) |
 | `sema_decl.c` | Declaration analysis (functions, variables, typedefs, structs, enums) - registers tags in symbol table |
 | `sema_type.c` | Type checking utilities (lvalue checks, assignment compatibility, type conversions) |
-| `sema_const.c` | Constant expression evaluation (for array sizes, case labels, static_assert) |
+| `sema_const.c` | Integer constant expression evaluation (`mcc_eval_int_constant`), shared with the parser |
 | `sema_dump.c` | Dump functions for debugging (symbol table, scopes, AST declarations with full details) |
 
 ## Semantic Analyzer Structure
@@ -734,6 +734,36 @@ if (mcc_type_is_array(type) && type->data.array.length == 0) {
     return false;
 }
 ```
+
+Integer constant expressions have one evaluator (`mcc_eval_int_constant`),
+which the parser calls for array bounds, enumerators and alignments before
+semantic analysis, the semantic pass for initializers, case labels and
+`_Static_assert`, and code generation for the integer operands of static
+address initializers.  The semantic pass folds an integer initializer, and
+each integer operand of a floating one, to a literal
+(`sema_fold_integer_constants`), so its warnings come once, with or without
+code generation.  Only the semantic pass reports a
+division by zero or a shift count out of range; the others fail and report
+in their own terms. It computes at the width of each node's type: the type the
+semantic pass gave it, or at parse time the one C gives it (an integer
+constant's list, and the operators' result types the semantic pass also
+uses, `sema_arith_binary_type` and `sema_arith_unary_type`), so
+`-1 < 0u` is 0 wherever it is folded. An identifier is the enumerator the
+semantic pass resolved for it, so a block's enumerator hides a file-scope
+one in code generation's folds too; a node not yet analyzed looks its name
+up in the scope in effect, where an object, parameter or typedef name
+declared since hides the enumerator (the parser records them; a `for`
+statement and a parameter list are scopes of their own). The semantic pass
+resolves a parameter's type in a prototype scope holding the parameters
+before it, so `int f(int N, char (*p)[N])` reads the parameter. A signed addition, subtraction,
+multiplication or negation that overflows wraps with clang's warning
+("overflow in expression; result is ... with type ..."), with or without
+`-fwrapv`; a left shift that loses set bits of a positive value warns only
+without `-fwrapv`; `INT_MIN / -1` folds to `INT_MIN` and `% -1` to 0 with
+the same warning, as GCC's `-Woverflow` reports them (clang is silent there).
+Division by zero and a shift count out of range are
+errors; the count is checked at its own type, before any conversion, so
+`1 << 4294967296LL` does not fold as a shift by 0.
 
 A dimension that is not an integer constant expression stays a VLA (`sizeof`
 and `_Alignof` of an expression are constants: their operand is not

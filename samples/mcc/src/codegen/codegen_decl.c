@@ -89,6 +89,10 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
     cg->num_locals = 0;
     cg->num_labels = 0;
     cg->num_vla_lengths = 0;
+    cg->num_vla_saves = 0;
+    cg->num_vla_jumps = 0;
+    cg->break_vla_depth = 0;
+    cg->continue_vla_depth = 0;
     
     /* Allocate space for parameters and add to locals */
     for (int i = 0; i < num_params; i++) {
@@ -137,6 +141,7 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
 
     /* Generate body */
     codegen_stmt(cg, func->data.func_decl.body);
+    codegen_vla_finish(cg);
 
     /* A rejected ANVIL builder call yields NULL, and a NULL operand makes
      * the enclosing statement vanish.  Never let that pass silently. */
