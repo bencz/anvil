@@ -434,7 +434,7 @@ static anvil_value_t *try_fold_int_to_fp(anvil_ctx_t *ctx, anvil_op_t op, anvil_
     unsigned bits = type_int_bits(val->type);
     if (!bits || !type || (type->kind != ANVIL_TYPE_F32 && type->kind != ANVIL_TYPE_F64))
         return NULL;
-    uint64_t raw = val->data.u & anvil_opt_width_mask(bits);
+    uint64_t raw = anvil_const_int_bits(val);
     bool is_signed = op == ANVIL_OP_SITOFP;
     int64_t value = is_signed ? anvil_opt_sign_extend(raw, bits) : 0;
     bool single = type->kind == ANVIL_TYPE_F32;
@@ -499,7 +499,7 @@ anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *ins
             if (!source_bits || !target_bits)
                 return NULL;
 
-            uint64_t bits = left->data.u & anvil_opt_width_mask(source_bits);
+            uint64_t bits = anvil_const_int_bits(left);
             if (instr->op == ANVIL_OP_SEXT)
                 bits = (uint64_t)anvil_opt_sign_extend(bits, source_bits);
 

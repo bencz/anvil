@@ -1135,7 +1135,7 @@ static bool reduce_range_check(anvil_ctx_t *ctx, anvil_instr_t *instr)
     const range_side_t *low = a.lower ? &a : &b, *high = a.lower ? &b : &a;
     if (low->is_unsigned ? (uint64_t)low->bound > (uint64_t)high->bound : low->bound > high->bound)
         return false;
-    anvil_type_t *type = low->x->type, *unsigned_type = anvil_opt_unsigned_of_width(ctx, anvil_type_bit_width(type));
+    anvil_type_t *type = low->x->type, *unsigned_type = anvil_type_int_of_width(ctx, anvil_type_bit_width(type), false);
     if (!unsigned_type)
         return false;
     anvil_value_t *lo = anvil_opt_make_const_int(ctx, type, low->bound);

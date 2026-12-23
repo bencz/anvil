@@ -127,11 +127,9 @@ static inline bool anvil_opt_may_change_memory(const anvil_instr_t *instr)
 }
 
 /* Whether `instr` may change memory `call` reads: as above, a store or a
- * block write only where the call may read. */
+ * block write (volatile or not) only where the call may read. */
 static inline bool anvil_opt_changes_call_memory(const anvil_instr_t *instr, const anvil_instr_t *call)
 {
-    if (instr->memory_access.is_volatile)
-        return true;
     if (instr->op == ANVIL_OP_STORE && instr->num_operands == 2)
         return anvil_memory_call_touches(call, instr->operands[1], false);
     if (anvil_mem_op_writes(instr->op) && instr->num_operands == 3)
@@ -566,11 +564,6 @@ static inline bool anvil_opt_power_of_two(anvil_value_t *value, int *shift)
 }
 
 /* The unsigned integer type `bits` wide (8, 16, 32 or 64), or NULL. */
-static inline anvil_type_t *anvil_opt_unsigned_of_width(anvil_ctx_t *ctx, unsigned bits)
-{
-    return bits == 8 ? anvil_type_u8(ctx) : bits == 16 ? anvil_type_u16(ctx) : bits == 32 ? anvil_type_u32(ctx) : bits == 64 ? anvil_type_u64(ctx) : NULL;
-}
-
 /* The vector widths, in bytes, a vectorizer weighs for `element` lanes,
  * narrowest first: powers of two holding two lanes or more, up to the
  * target's preferred width (anvil_vector_preferred_bytes) and the IR's

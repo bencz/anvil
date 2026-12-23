@@ -369,6 +369,22 @@ anvil_type_t *anvil_type_named_struct(anvil_ctx_t *ctx, const char *name)
     return type;
 }
 
+anvil_type_t *anvil_type_int_of_width(anvil_ctx_t *ctx, unsigned bits, bool is_signed)
+{
+    switch (bits) {
+    case 8:
+        return is_signed ? anvil_type_i8(ctx) : anvil_type_u8(ctx);
+    case 16:
+        return is_signed ? anvil_type_i16(ctx) : anvil_type_u16(ctx);
+    case 32:
+        return is_signed ? anvil_type_i32(ctx) : anvil_type_u32(ctx);
+    case 64:
+        return is_signed ? anvil_type_i64(ctx) : anvil_type_u64(ctx);
+    default:
+        return NULL;
+    }
+}
+
 bool anvil_alignment_valid(size_t align)
 {
     return !(align & (align - 1));
@@ -619,15 +635,8 @@ anvil_type_t *anvil_type_vector_mask(anvil_ctx_t *ctx, anvil_type_t *vector)
 {
     if (!ctx || !vector || vector->kind != ANVIL_TYPE_VECTOR)
         return NULL;
-    anvil_type_t *lane;
-    switch (vector->data.vector.element->size) {
-    case 1: lane = anvil_type_i8(ctx); break;
-    case 2: lane = anvil_type_i16(ctx); break;
-    case 4: lane = anvil_type_i32(ctx); break;
-    case 8: lane = anvil_type_i64(ctx); break;
-    default: return NULL;
-    }
-    return anvil_type_vector(ctx, lane, vector->data.vector.lanes);
+    anvil_type_t *lane = anvil_type_int_of_width(ctx, (unsigned)vector->data.vector.element->size * 8, true);
+    return lane ? anvil_type_vector(ctx, lane, vector->data.vector.lanes) : NULL;
 }
 
 anvil_type_t *anvil_type_vector_element(anvil_type_t *type)

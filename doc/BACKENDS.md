@@ -1430,7 +1430,8 @@ multiply takes four or more cycles, POWER8 to Power11),
 target and CPU facility), `default_cpu` (the model the ABI's platform
 assumes: ARM64 Darwin `apple-m1`; no other backend implements it) and
 `mem_lowering` (whether a block memory operation is expanded, called or kept
-for the backend's own instructions: the SystemZ family always expands, so
+for the backend's own instructions, a volatile one excepted: it never reaches
+the hook and is always expanded; the SystemZ family always expands, so
 HLASM code calls no routine; the other targets take
 `anvil_mem_default_lowering`, straight code up to 8 accesses, otherwise the
 routine when the module registers one, else a loop; no target performs one

@@ -170,20 +170,7 @@ anvil_error_t x64_classify_abi_value(anvil_backend_t *be, anvil_type_t *type, bo
 
     if (size == 1 || size == 2 || size == 4 || size == 8) {
         plan->kind = ANVIL_ABI_VALUE_INTEGER;
-        switch (size) {
-        case 1:
-            plan->transport_type = anvil_type_u8(be->ctx);
-            break;
-        case 2:
-            plan->transport_type = anvil_type_u16(be->ctx);
-            break;
-        case 4:
-            plan->transport_type = anvil_type_u32(be->ctx);
-            break;
-        case 8:
-            plan->transport_type = anvil_type_u64(be->ctx);
-            break;
-        }
+        plan->transport_type = anvil_type_int_of_width(be->ctx, (unsigned)size * 8, false);
         plan->temporary_alignment = anvil_type_align(type);
     } else {
         plan->kind = ANVIL_ABI_VALUE_INDIRECT;

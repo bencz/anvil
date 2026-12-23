@@ -271,7 +271,8 @@ z = x + 1;  // Load eliminated, y replaced with x
 
 ### Dead Store Elimination (`ANVIL_PASS_DEAD_STORE`)
 
-Removes store instructions that are overwritten before being read.
+Removes stores, and non-volatile copies, moves and fills of a constant size,
+that are overwritten before being read (`src/opt/dead_store.c`).
 
 **Example:**
 
@@ -288,10 +289,23 @@ A call between the two stores keeps the first when it may read the stored
 memory (`anvil_memory_call_touches`, below) or control may leave through it
 (a trap, an unwind, no return) or it is observable (`anvil_opt_call_observes`).
 
+A later store at the same pointer value kills a store.  A later write that
+covers every byte of the first (`anvil_memory_covers`: one root object,
+constant offsets, so also a wider write at another pointer value) kills it
+only when none of its accesses can fault: its destination is exactly the
+bytes the first wrote or cannot fault (`anvil_memory_cannot_fault`: inside a
+stack object, or a global other than a weak declaration), and so is a copy's
+or a move's source.  A write that may fault first (a copy reading an unknown
+source, a wider write reaching an unmapped page) would let a handler see the
+first write, so the first stays.  A block operation between the two that
+reads the bytes (`anvil_memory_block_touches`) keeps the first; a volatile
+access stops the scan.
+
 **Limitations:**
 - Only analyzes within a single basic block
-- Any load between the two stores keeps the first
-- Does not track aliasing across different pointers
+- Any load between the two writes keeps the first
+- Kills by a write at another pointer value only through the one-root,
+  constant-offset facts above
 
 ### Redundant Load Elimination (`ANVIL_PASS_LOAD_ELIM`)
 
@@ -360,8 +374,9 @@ result = a * a;
   (`anvil_opt_call_repeatable`), up to five arguments: the same callee with
   the same arguments returns the same value again. One that reads memory is
   reused within its block until something may change memory it reads
-  (`anvil_opt_changes_call_memory`: a store there, an atomic or volatile
-  access, a call that writes or is observable); GVN reuses across blocks
+  (`anvil_opt_changes_call_memory`: a store or a block write there,
+  volatile or not, an atomic, a volatile load or compare, a call that writes
+  or is observable); GVN reuses across blocks
   only calls that read no memory. Forgetting such a call moves the entries
   after it in the expression table back over its slot (backward-shift
   deletion) instead of leaving a hole that ends later lookups, so which
@@ -696,7 +711,8 @@ compare's result becomes 0; `anvil_opt_erase_empty_mem_op`, which the
 lowering shares for O0); dead store elimination removes a store or a
 non-volatile copy, move or fill of a constant size when a later write in its
 block covers every byte of it (`anvil_memory_covers`: one root, constant
-offsets) before anything may read them; load elimination replaces an integer
+offsets) before anything may read them, and none of that write's accesses
+can fault ("Dead Store Elimination"); load elimination replaces an integer
 load that a dominating fill of a constant byte and size covers, with nothing
 writing the bytes between, by the byte replicated
 (`anvil_opt_replicated_byte`).  After the pipeline, at every level and
@@ -1164,6 +1180,11 @@ the shared helpers, not a rule of their own:
   preheader's branch the first outside predecessor's branch it takes over
   (`anvil_opt_create_preheader`), the return codegen preparation copies into a block ending in a call the
   original return's, and LICM's store marks the store's.
+- The lowering of block memory operations (`anvil_lower_mem_ops`) gives
+  every instruction it makes, the PHIs excepted, the operation's location:
+  the straight code, the loops, the compares, a move's direction test, the
+  branch into the expansion and the routine call (`mem_ops_regression`
+  checks the instructions and the x86-64 line table).
 - A moved instruction with a location keeps it; a merged one keeps the
   location of the instruction that stays.
 

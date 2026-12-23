@@ -167,7 +167,7 @@ static anvil_pass_result_t rewrite(anvil_func_t *func, table_plan_t *plan)
     anvil_value_t *selector = dispatch->operands[0];
     anvil_type_t *type = selector->type;
     unsigned bits = anvil_type_bit_width(type);
-    anvil_type_t *unsigned_type = anvil_opt_unsigned_of_width(ctx, bits);
+    anvil_type_t *unsigned_type = anvil_type_int_of_width(ctx, bits, false);
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
     anvil_type_t *index_type = arch && arch->ptr_size == 4 ? anvil_type_u32(ctx) : anvil_type_u64(ctx);
 

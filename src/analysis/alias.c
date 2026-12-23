@@ -65,7 +65,7 @@ bool anvil_memory_index_term(const anvil_instr_t *term, size_t scale, size_t poi
     unsigned bits = (unsigned)term->result->type->size * 8;
     if (!bits || bits > 64)
         return false;
-    uint64_t raw = constant->data.u & anvil_opt_width_mask(bits);
+    uint64_t raw = anvil_const_int_bits(constant);
     if (!term->result->type->is_signed && raw > (uint64_t)INT64_MAX)
         return false;
     int64_t value = term->result->type->is_signed ? anvil_opt_sign_extend(raw, bits) : (int64_t)raw;

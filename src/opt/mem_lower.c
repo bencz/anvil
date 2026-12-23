@@ -49,22 +49,12 @@ typedef struct {
     size_t blocks_capacity;
     bool is_volatile;
     bool failed;
+    anvil_debug_loc_t loc;           /* the operation's, given to every instruction made but the PHIs */
 } mem_emit_t;
 
 static anvil_type_t *mem_int_type(const mem_target_t *t, unsigned bytes)
 {
-    switch (bytes) {
-    case 1:
-        return t->byte;
-    case 2:
-        return anvil_type_u16(t->ctx);
-    case 4:
-        return anvil_type_u32(t->ctx);
-    case 8:
-        return anvil_type_u64(t->ctx);
-    default:
-        return NULL;
-    }
+    return bytes == 1 ? t->byte : anvil_type_int_of_width(t->ctx, 8 * bytes, false);
 }
 
 /* The type of an access of `bytes`: an integer, or the vector. */
@@ -157,6 +147,7 @@ static anvil_instr_t *mem_put(mem_emit_t *e, anvil_op_t op, anvil_type_t *type, 
         e->failed = true;
         return NULL;
     }
+    instr->loc = e->loc;
     anvil_block_append_prepared(e->block, instr);
     return instr;
 }
@@ -212,10 +203,22 @@ static anvil_instr_t *mem_phi(mem_emit_t *e, anvil_block_t *block, anvil_type_t 
     return phi;
 }
 
+/* A defect of the lowering itself, not a lack of memory: named on the context, the expansion abandoned. */
+static void mem_defect(mem_emit_t *e, const char *what)
+{
+    if (!e->failed)
+        anvil_set_error(e->t->ctx, ANVIL_ERR_CODEGEN, "block memory lowering: %s", what);
+    e->failed = true;
+}
+
 static void mem_incoming(mem_emit_t *e, anvil_instr_t *phi, anvil_value_t *value, anvil_block_t *from)
 {
-    if (e->failed || !phi || !value || !from || phi->num_phi_incoming == phi->phi_capacity) {
+    if (e->failed || !phi || !value || !from) {
         e->failed = true;
+        return;
+    }
+    if (phi->num_phi_incoming == phi->phi_capacity) {
+        mem_defect(e, "more incoming values than a PHI was made for");
         return;
     }
     anvil_opt_phi_append(phi, value, from);
@@ -340,9 +343,8 @@ static void mem_step(mem_emit_t *e, anvil_op_t op, anvil_value_t *dst, anvil_val
 {
     unsigned width = mem_access_width(e->t, bytes, mem_unit(e->t, op) == MEM_VECTOR_BYTES);
     unsigned count = bytes / width;
-    /* A step is at most MEM_LOOP_UNITS of the widest access. */
     if (count > MEM_LOOP_UNITS) {
-        e->failed = true;
+        mem_defect(e, "a step of more than MEM_LOOP_UNITS accesses");
         return;
     }
     anvil_value_t *offsets[MEM_LOOP_UNITS], *values[MEM_LOOP_UNITS];
@@ -721,11 +723,11 @@ static anvil_mem_lowering_t mem_lowering(anvil_ctx_t *ctx, const anvil_mem_reque
 
 anvil_mem_lowering_t anvil_mem_default_lowering(const anvil_mem_request_t *request)
 {
-    /* A routine (the C library's) promises no access pattern: volatile operations stay inline. */
-    return request && (request->expansion_accesses || request->is_volatile) ? ANVIL_MEM_LOWER_EXPAND : ANVIL_MEM_LOWER_ROUTINE;
+    return request && request->expansion_accesses ? ANVIL_MEM_LOWER_EXPAND : ANVIL_MEM_LOWER_ROUTINE;
 }
 
-/* One operation: false on an allocation failure (the function then as it was). */
+/* One operation: false on a failure, an allocation's or an internal error the context names (the function then as it
+ * was). */
 static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr_t *op)
 {
     anvil_ctx_t *ctx = t->ctx;
@@ -739,7 +741,6 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
         .size = bytes,
         .dst_align = op->memory_access.alignment ? op->memory_access.alignment : 1,
         .src_align = op->source_alignment ? op->source_alignment : 1,
-        .is_volatile = is_volatile,
         .equality_only = op->op == ANVIL_OP_MEM_COMPARE && mem_equality_only(func, op->result),
     };
     mem_chunk_t chunks[MEM_EXPAND_MAX_CHUNKS];
@@ -749,14 +750,16 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
         request.expansion_accesses = count;
     if (anvil_opt_mem_op_empty(op))
         return anvil_opt_erase_empty_mem_op(func, op);
-    anvil_mem_lowering_t lowering = mem_lowering(ctx, &request);
+    /* A volatile operation is always expanded: a routine (the C library's) or a native form promises no access
+     * pattern. */
+    anvil_mem_lowering_t lowering = is_volatile ? ANVIL_MEM_LOWER_EXPAND : mem_lowering(ctx, &request);
     if (lowering == ANVIL_MEM_LOWER_NATIVE)
         return true;
     anvil_func_t *routine = NULL;
     if (lowering == ANVIL_MEM_LOWER_ROUTINE && !mem_routine(t, func, op->op, &routine))
         return false;
 
-    mem_emit_t e = {.t = t, .func = func, .is_volatile = is_volatile};
+    mem_emit_t e = {.t = t, .func = func, .is_volatile = is_volatile, .loc = op->loc};
     bool straight = !routine && request.expansion_accesses;
     bool ordered = op->op == ANVIL_OP_MEM_COMPARE && !request.equality_only;
     bool split = !routine && (!straight || ordered);
@@ -769,8 +772,10 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
         free(e.blocks);
         return false;
     }
-    if (jump)
+    if (jump) {
         jump->true_block = first;
+        jump->loc = op->loc;
+    }
 
     anvil_value_t *dst = mem_byte_pointer(&e, op->operands[ANVIL_MEM_OPERAND_DST]);
     anvil_value_t *second = op->operands[ANVIL_MEM_OPERAND_SRC];
@@ -804,7 +809,11 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
         }
     }
     /* Each expansion with blocks of its own ends every one of them, the last ones branching to `rest`. */
-    if (e.failed || (split && e.block != rest) || (op->result && !result)) {
+    if (split && e.block != rest)
+        mem_defect(&e, "an expansion that does not end at the following block");
+    if (op->result && !result)
+        mem_defect(&e, "a compare without a result");
+    if (e.failed) {
         free(e.blocks);
         return false;
     }
@@ -846,6 +855,7 @@ static anvil_error_t mem_failure(anvil_ctx_t *ctx)
 anvil_error_t anvil_lower_mem_ops(anvil_module_t *mod)
 {
     anvil_ctx_t *ctx = mod->ctx;
+    anvil_ctx_clear_error(ctx);
     mem_target_t target;
     bool known = false;
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {

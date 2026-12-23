@@ -1082,10 +1082,7 @@ static anvil_pass_result_t choose_accumulator(lv_plan *plan, lv_reduction *reduc
     unsigned element_bits = (unsigned)plan->element->size * 8;
     for (unsigned bits = (unsigned)scalar->size * 8; bits <= 64; bits *= 2) {
         unsigned ratio = bits / element_bits;
-        anvil_type_t *lane = bits == 64   ? (scalar->is_signed ? anvil_type_i64(plan->ctx) : anvil_type_u64(plan->ctx))
-                             : bits == 32 ? (scalar->is_signed ? anvil_type_i32(plan->ctx) : anvil_type_u32(plan->ctx))
-                             : bits == 16 ? (scalar->is_signed ? anvil_type_i16(plan->ctx) : anvil_type_u16(plan->ctx))
-                                          : NULL;
+        anvil_type_t *lane = anvil_type_int_of_width(plan->ctx, bits, scalar->is_signed);
         size_t lanes = plan->vector->size * 8 / bits;
         if (!lane || (ratio != 2 && ratio != 4 && ratio != 8) || lanes < 2)
             continue;

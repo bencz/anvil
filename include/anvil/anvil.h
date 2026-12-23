@@ -1333,14 +1333,16 @@ typedef enum {
     ANVIL_MEM_LOWER_NATIVE    /* left to the backend, which performs it in its own instructions */
 } anvil_mem_lowering_t;
 
-/* A block memory operation a backend chooses the lowering of. */
+/* A block memory operation a backend chooses the lowering of; a volatile
+ * one is never asked about (it is always expanded).  The default reads only
+ * `expansion_accesses`; the size, alignments and `equality_only` are there
+ * for a target's native forms. */
 typedef struct {
     anvil_op_t operation;     /* ANVIL_OP_MEM_COPY, _MOVE, _FILL or _COMPARE */
     bool constant_size;
     uint64_t size;            /* the bytes, when constant_size */
     size_t dst_align;         /* at least 1 */
     size_t src_align;
-    bool is_volatile;
     /* COMPARE: every reader of the result only tests it against zero. */
     bool equality_only;
     /* The accesses of the shared straight-line expansion for a constant

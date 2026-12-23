@@ -112,9 +112,10 @@ emulated() {    # label target cpu qemu-cpu triple qemu-name linker clang-flags.
 if [ "$(uname -m)" = x86_64 ]; then
     native x86_64 x86_64 -
     native x86_64-haswell x86_64 haswell
-    native i386 i386 - -m32
+    # The i386 target defaults to the Pentium 4: the 386 (no BSWAP) and the 486 are named.
+    native i386 i386 i386 -m32
     native i386-i486 i386 i486 -m32
-    native i386-pentium4 i386 pentium4 -m32
+    native i386-pentium4 i386 - -m32
 fi
 emulated aarch64 aarch64 - - aarch64-linux-gnu aarch64 "$lld"
 emulated ppc32 ppc32 - - powerpc-linux-gnu ppc "$lld"

@@ -675,7 +675,7 @@ static anvil_instr_t *unshifted_compare(anvil_ctx_t *ctx, const anvil_instr_t *c
     bool upper = compare->op == ANVIL_OP_CMP_LE || compare->op == ANVIL_OP_CMP_GT || compare->op == ANVIL_OP_CMP_ULE || compare->op == ANVIL_OP_CMP_UGT;
     plan->moved = ((uint64_t)c << amount) + (upper ? anvil_opt_width_mask((unsigned)amount) : 0);
     plan->op = logical && !is_unsigned ? (anvil_op_t)(compare->op - ANVIL_OP_CMP_LT + ANVIL_OP_CMP_ULT) : compare->op;
-    plan->compared = logical ? anvil_opt_unsigned_of_width(ctx, bits) : type;
+    plan->compared = logical ? anvil_type_int_of_width(ctx, bits, false) : type;
     if (!plan->compared || !anvil_ctx_compare_immediate(ctx, logical ? (int64_t)(plan->moved & mask) : (int64_t)plan->moved, bits, logical))
         return NULL;
     return shift;

@@ -633,14 +633,17 @@ straight expansion takes (0 when it takes more than 8):
 - **native**: the operation stays for the backend, which performs it in its
   own instructions.
 
-The default strategy expands what takes at most 8 accesses, and every
-volatile operation, and calls the routine otherwise; a front end that
-registers no routine always gets inline code.  The expansion's accesses
-carry the natural alignment of their types (the IR has no smaller one) at
-any byte offset, and the `dst_align`/`src_align` attributes are not read
-yet: every target takes misaligned scalar loads and stores, and the vector
-unit is used only where its loads and stores take any address (x86 `movups`,
-ARM64 NEON, PowerPC VSX `lxvd2x`; not AltiVec's `lvx`).
+A volatile operation is always expanded, whatever the backend chooses (a
+routine or a native form promises no access pattern); the default strategy
+expands what takes at most 8 accesses and calls the routine otherwise; a
+front end that registers no routine always gets inline code.  Every
+instruction of the expansion and the call but the PHIs carries the
+operation's source location.  The expansion's accesses carry the natural
+alignment of their types (the IR has no smaller one) at any byte offset, and
+the `dst_align`/`src_align` attributes are not read yet: every target takes
+misaligned scalar loads and stores, and the vector unit is used only where
+its loads and stores take any address (x86 `movups`, ARM64 NEON, PowerPC VSX
+`lxvd2x`; not AltiVec's `lvx`).
 
 ### Control Flow Instructions
 

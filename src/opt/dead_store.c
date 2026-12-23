@@ -88,6 +88,20 @@ static bool written_range(const anvil_instr_t *instr, const anvil_value_t **ptr,
     return anvil_mem_op_writes(instr->op) && anvil_memory_block_range(instr, ANVIL_MEM_OPERAND_DST, ptr, size) && *size != ANVIL_MEMORY_SIZE_UNKNOWN;
 }
 
+/* Whether none of the accesses of `instr`, a write of `size` bytes at `ptr` after one of `first_size` bytes at `first`,
+ * can fault: its destination (anvil_memory_cannot_fault, or inside the bytes the first wrote), and a copy's or a
+ * move's source. */
+static bool write_cannot_fault(const anvil_instr_t *instr, const anvil_value_t *ptr, size_t size, const anvil_value_t *first, size_t first_size)
+{
+    const anvil_value_t *source;
+    size_t source_size;
+    if (!anvil_memory_cannot_fault(ptr, size) && !anvil_memory_covers(first, first_size, ptr, size))
+        return false;
+    return !anvil_mem_op_reads_source(instr->op) ||
+           (anvil_memory_block_range(instr, ANVIL_MEM_OPERAND_SRC, &source, &source_size) && source_size != ANVIL_MEMORY_SIZE_UNKNOWN &&
+            anvil_memory_cannot_fault(source, source_size));
+}
+
 /* Whether a store or a block write is overwritten before anything reads it, within its block. */
 static bool is_dead_write(anvil_instr_t *write)
 {
@@ -105,11 +119,14 @@ static bool is_dead_write(anvil_instr_t *write)
             return false;
         }
 
-        /* A later write of the same bytes or more kills it. */
+        /* A later write of the same bytes or more kills the first when none of its accesses can fault: else a handler
+         * reached by its fault before it writes (a wider write reaching an unmapped page, a copy reading its source
+         * first) would see the first write. */
         const anvil_value_t *later;
         size_t later_size;
         if (written_range(instr, &later, &later_size) &&
-            ((instr->op == ANVIL_OP_STORE && write->op == ANVIL_OP_STORE && same_pointer(later, ptr)) || anvil_memory_covers(later, later_size, ptr, size)))
+            ((instr->op == ANVIL_OP_STORE && write->op == ANVIL_OP_STORE && same_pointer(later, ptr)) ||
+             (anvil_memory_covers(later, later_size, ptr, size) && write_cannot_fault(instr, later, later_size, ptr, size))))
             return true;
 
         /* A handler reached before the overwrite may observe the first write. */
