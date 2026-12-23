@@ -3206,14 +3206,15 @@ static void ppc_emit_indirect_call(ppc_mir_emit_t *emit, size_t instr_index, con
 }
 
 /* The epilogue, then a branch to the callee: to its symbol (its local
- * entry, the TOC shared: ppc_abi_ops_t.sibling_shares_toc), or through CTR,
- * loaded before the epilogue, which keeps it. */
+ * entry, the TOC shared: ppc_abi_ops_t.sibling_shares_toc; @notoc in
+ * PC-relative code, which keeps no TOC), or through CTR, loaded before the
+ * epilogue, which keeps it. */
 static void ppc_emit_sibling_call(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     anvil_strbuf_t text;
     anvil_strbuf_init(&text);
     if (info->symbol && info->symbol[0]) {
-        anvil_strbuf_appendf(&text, "\tb %s\n", info->symbol);
+        anvil_strbuf_appendf(&text, "\tb %s%s\n", info->symbol, ppc_pc_relative(emit->desc, emit->features) ? "@notoc" : "");
     } else {
         anvil_mir_vreg_t target = info->num_uses ? anvil_mir_get_instr_use(emit->mir, instr_index, 0) : ANVIL_MIR_NO_VREG;
         const char *target_reg = target != ANVIL_MIR_NO_VREG ? ppc_reg_name(emit, target) : NULL;

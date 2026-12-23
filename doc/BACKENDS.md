@@ -564,7 +564,7 @@ takes no register; a byte-reversed access, X-form only with no prefixed
 form, takes its address in a register), other symbol addresses are `pla
 reg, sym@pcrel`, or
 `pld reg, sym@got@pcrel` for a symbol another module may define; direct calls
-are `bl sym@notoc` with no nop (the linker's stub sets r12 for a callee
+are `bl sym@notoc` with no nop, sibling calls `b sym@notoc` (the linker's stub sets r12 for a callee
 that needs its TOC); indirect calls neither save nor reload r2.  The ABI
 ops name the features that switch it on (`pc_relative_features`, read by
 `ppc_pc_relative`); symbol addresses then never split into high and low

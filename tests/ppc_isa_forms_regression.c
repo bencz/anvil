@@ -66,7 +66,8 @@ typedef enum {
     GLOBAL_SWAPPED,     /* old = bswap(counter); counter = bswap(a); return old (a byte-reversed load and store) */
     NOT_LESS,           /* a >= b, as 0 or 1 */
     FLOAT_CONSTANT,     /* 0.1f */
-    BIG_FRAME           /* int local[10000] passed to use(), returning local[9000] */
+    BIG_FRAME,          /* int local[10000] passed to use(), returning local[9000] */
+    SIBLING             /* return s(a + 1), s a recursive function of the module */
 } shape_t;
 
 static anvil_value_t *param(anvil_func_t *func, size_t index)
@@ -142,6 +143,9 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
         break;
     case FLOAT_CONSTANT:
         result = f32;
+        break;
+    case SIBLING:
+        count = 1;
         break;
     case BIG_FRAME:
         break;
@@ -305,6 +309,24 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
     case FLOAT_CONSTANT:
         value = anvil_const_f32(ctx, 0.1f);
         break;
+    case SIBLING: {
+        anvil_func_t *callee = anvil_func_create(module, "s", anvil_type_func(ctx, i32, params, 1, false), ANVIL_LINK_INTERNAL);
+        anvil_block_t *more = anvil_block_create(callee, "more"), *done = anvil_block_create(callee, "done");
+        anvil_set_insert_point(ctx, anvil_func_get_entry(callee));
+        anvil_value_t *x = param(callee, 0);
+        anvil_build_br_cond(ctx, anvil_build_cmp_le(ctx, x, anvil_const_i32(ctx, 0), "last"), done, more);
+        anvil_set_insert_point(ctx, done);
+        anvil_build_ret(ctx, anvil_const_i32(ctx, 0));
+        anvil_set_insert_point(ctx, more);
+        anvil_value_t *inner[] = {anvil_build_sub(ctx, x, anvil_const_i32(ctx, 1), "less")};
+        anvil_value_t *rest = NULL;
+        anvil_build_call_checked(ctx, anvil_func_get_value(callee), inner, 1, "rest", &rest);
+        anvil_build_ret(ctx, anvil_build_add(ctx, rest, x, "sum"));
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *outer[] = {anvil_build_add(ctx, param(func, 0), anvil_const_i32(ctx, 1), "next")};
+        anvil_build_call_checked(ctx, anvil_func_get_value(callee), outer, 1, "value", &value);
+        break;
+    }
     case BIG_FRAME: {
         anvil_type_t *array = anvil_type_array(ctx, i32, 10000);
         anvil_type_t *one[] = {anvil_type_ptr(ctx, i32)};
@@ -609,6 +631,11 @@ static void test_pc_relative(void)
         {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "ppc64le power9", false},
         {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER10, "ppc64 power10 (ELFv1)", false},
     };
+    /* A sibling call jumps without the TOC (the callee may change r2, which the function then does too). */
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10", SIBLING, "a sibling call", "\tb s@notoc", NULL, true);
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10", SIBLING, "a sibling call", "\t.localentry f, 1", NULL, true);
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "power9", SIBLING, "a sibling call", "\tb s\n", NULL, true);
+    expect(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER10, "power10", SIBLING, "a sibling call", "\tb s\n", NULL, true);
     /* A function that does not call keeps r2: no marking. */
     expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10", GLOBAL_LOAD, "a global's value", "\t.localentry", NULL, false);
     /* Accesses spell the symbol PC-relative; an address escaping is built by pla. */
