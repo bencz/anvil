@@ -585,6 +585,7 @@ static void x86_mode(x86_gas_t *gas, const void *user)
      * position-dependent. */
     gas->symbol_operands = X86_GAS_SYMBOL_IN_REGISTER;
     gas->wraps_imm32 = true;
+    /* Known only when printing (the FP unit): x87 arithmetic takes none. */
     gas->fp_memory_operands = false;
     gas->stack_reg = "esp";
     gas->min_gpr_move = 4;
@@ -876,6 +877,7 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
      * its legality and allocation did (two-address SSE only without AVX). */
     x86_gas_init_cpu(&emit.base);
     emit.base.symbol_operands = emit.reloc == ANVIL_RELOC_STATIC ? X86_GAS_SYMBOL_ABSOLUTE : X86_GAS_SYMBOL_IN_REGISTER;
+    emit.base.fp_memory_operands = emit.fp == &x86_fp_sse2_unit;
     emit.ret_hi_phys = -1;
     anvil_strbuf_init(&emit.base.code);
     if (!emit.base.code.data)

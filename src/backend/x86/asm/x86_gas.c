@@ -770,7 +770,7 @@ bool x86_gas_fold_load(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_
         return false;
     if (fpr && def_info->size_bits > 64)
         return fold_vector_load(gas, index, info, def_info);
-    if ((fpr && !gas->fp_memory_operands) || (!fpr && def_info->reg_class != ANVIL_MIR_REG_GPR) || def_info->size_bits > gas->pointer_bytes * 8)
+    if ((fpr && !gas->fp_memory_operands) || (!fpr && def_info->reg_class != ANVIL_MIR_REG_GPR) || (!fpr && def_info->size_bits > gas->pointer_bytes * 8))
         return false;
     /* The reader, a few instructions on in the block: nothing between may
      * write memory or the address's registers. */

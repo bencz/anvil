@@ -381,6 +381,65 @@ static anvil_value_t *try_fold_fcmp(anvil_ctx_t *ctx,
     return anvil_const_i1(ctx, result);
 }
 
+enum { NEVER_NEGATIVE_DEPTH = 6 };
+
+/* Whether the IEEE value `value` is never ordered below zero: a NaN, -0.0
+ * or more.  A square root (NaN, -0.0 or more by IEEE 754), an absolute
+ * value, an unsigned integer converted, x * x, and sums, products and
+ * precision changes of such values (rounding keeps the sign; a product
+ * with -0.0 is a zero, 0 * inf a NaN).  A quotient is not one: x / -0.0 is
+ * -inf. */
+static bool never_negative(const anvil_value_t *value, unsigned depth)
+{
+    if (is_const_float(value))
+        return !(get_const_float(value) < 0.0);
+    const anvil_instr_t *def = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!def || depth == 0)
+        return false;
+    switch (def->op) {
+    case ANVIL_OP_FSQRT:
+    case ANVIL_OP_FABS:
+    case ANVIL_OP_UITOFP:
+        return true;
+    case ANVIL_OP_FPEXT:
+    case ANVIL_OP_FPTRUNC:
+        return never_negative(def->operands[0], depth - 1);
+    case ANVIL_OP_FMUL:
+        return def->operands[0] == def->operands[1] ||
+               (never_negative(def->operands[0], depth - 1) && never_negative(def->operands[1], depth - 1));
+    case ANVIL_OP_FADD:
+        return never_negative(def->operands[0], depth - 1) && never_negative(def->operands[1], depth - 1);
+    case ANVIL_OP_FMA:
+        return (def->operands[0] == def->operands[1] ||
+                (never_negative(def->operands[0], depth - 1) && never_negative(def->operands[1], depth - 1))) &&
+               never_negative(def->operands[2], depth - 1);
+    default:
+        return false;
+    }
+}
+
+/* A compare of a value never ordered below zero (never_negative) with a
+ * constant c <= 0: `x < c` is false and its inverse `x u>= c` true, for
+ * the operands in either order. */
+static anvil_value_t *fold_fcmp_never_negative(anvil_ctx_t *ctx, anvil_fcmp_pred_t predicate, anvil_value_t *lhs, anvil_value_t *rhs)
+{
+    if (!anvil_fp_format_is_ieee(anvil_ctx_get_fp_format(ctx)))
+        return NULL;
+    bool swapped = is_const_float(lhs) && !is_const_float(rhs);
+    anvil_value_t *x = swapped ? rhs : lhs, *c = swapped ? lhs : rhs;
+    if (!is_const_float(c) || !(get_const_float(c) <= 0.0) || !never_negative(x, NEVER_NEGATIVE_DEPTH))
+        return NULL;
+    anvil_fcmp_pred_t below = swapped ? ANVIL_FCMP_OGT : ANVIL_FCMP_OLT, not_below;
+    anvil_op_t inverse_op;
+    if (!anvil_opt_inverse_compare(ANVIL_OP_FCMP, below, &inverse_op, &not_below))
+        return NULL;
+    if (predicate == below)
+        return anvil_const_i1(ctx, false);
+    if (predicate == not_below)
+        return anvil_const_i1(ctx, true);
+    return NULL;
+}
+
 /* Try to fold unary operations */
 static anvil_value_t *try_fold_unop(anvil_ctx_t *ctx, anvil_op_t op,
                                      anvil_value_t *val, anvil_type_t *type)
@@ -941,6 +1000,8 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
 
                     case ANVIL_OP_FCMP:
                         folded = try_fold_fcmp(ctx, instr->fcmp_pred, lhs, rhs);
+                        if (!folded)
+                            folded = fold_fcmp_never_negative(ctx, instr->fcmp_pred, lhs, rhs);
                         break;
                         
                     case ANVIL_OP_CMP_EQ:

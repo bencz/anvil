@@ -1952,6 +1952,52 @@ static void test_arm64_frame_pairs(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* (p[3] + x * x) - p[2] on x86: an SSE arithmetic instruction reads the
+ * load of its right operand as its memory operand, on x86-64 and on i386
+ * with SSE2 or AVX (a double is wider than an i386 general register); the
+ * x87 unit (i486) keeps the loads. */
+static void test_x86_fp_memory_operands(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+        const char *folded; /* the subtract reading memory, NULL: none */
+    } targets[] = {
+        {ANVIL_ARCH_X86_64, 0, "\tsubsd 16(%"},
+        {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "\tsubsd 16(%"},
+        {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, "\tvsubsd 16(%"},
+        {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, NULL},
+    };
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch, NULL);
+        if (targets[t].cpu)
+            anvil_ctx_set_cpu(ctx, targets[t].cpu);
+        anvil_module_t *module = anvil_module_create(ctx, "fp_operands");
+        anvil_type_t *f64 = anvil_type_f64(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, f64), f64};
+        anvil_func_t *func = anvil_func_create(module, "fp_operands", anvil_type_func(ctx, f64, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *p = anvil_func_get_param(func, 0), *x = anvil_func_get_param(func, 1);
+        anvil_value_t *third = anvil_const_i64(ctx, 3), *second = anvil_const_i64(ctx, 2);
+        anvil_value_t *left = anvil_build_load(ctx, f64, anvil_build_gep(ctx, f64, p, &third, 1, "at3"), "left");
+        anvil_value_t *sum = anvil_build_fadd(ctx, left, anvil_build_fmul(ctx, x, x, "square"), "sum");
+        anvil_value_t *right = anvil_build_load(ctx, f64, anvil_build_gep(ctx, f64, p, &second, 1, "at2"), "right");
+        anvil_build_ret(ctx, anvil_build_fsub(ctx, sum, right, "difference"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        bool valid = generated && (targets[t].folded ? strstr(assembly, targets[t].folded) != NULL : strstr(assembly, "\tfsub") && !strstr(assembly, "sd 16(%"));
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d cpu %d: SSE arithmetic takes FP loads as memory operands", (int)targets[t].arch, (int)targets[t].cpu);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* p[i + i] = c on x86: the doubled index is the access's scaled index
  * (`(%rdi,%rsi,2)`), no add. */
 static void test_x86_doubled_index(void)
@@ -4480,6 +4526,7 @@ int main(void)
     test_arm64_bitfields();
     test_x86_zero_extending_masks();
     test_x86_address_operands();
+    test_x86_fp_memory_operands();
     test_x86_doubled_index();
     test_shared_scaled_address();
     test_rewrites_stay_in_block();

@@ -105,6 +105,7 @@ Evaluates constant expressions at compile time.
 | `ctpop`/`ctlz`/`cttz`/`bswap` of a constant | the count (zero counts its width) or the swapped constant |
 | `sitofp 7` / `uitofp 7` | `7.0`, rounded to nearest on IEEE 754 targets; under HFP only an exact value (a magnitude below 2^24 for `f32`, up to 2^53 for `f64`) |
 | `bitcast T (bitcast U x)` | `bitcast T x`, or `x` when `x` has type `T` (a function pointer cast back is the function: its call is direct and may be inlined) |
+| `fcmp olt v, c` / `fcmp uge v, c` (IEEE 754, `c <= 0`, `v` never ordered below zero) | `false` / `true`, the operands either way round (`fcmp ogt c, v`, `fcmp ule c, v`) |
 
 A load at a constant offset from a read-only global the module defines (not
 weak or common, which another definition could replace), or from a string
@@ -112,6 +113,17 @@ literal, is the value its initializer holds there: through array elements,
 struct fields and a union's member down to one scalar of the load's type (an
 integer of its size), or a string's byte. A load across two scalars, or one
 reinterpreting a scalar, stays.
+
+A value is never ordered below zero (a NaN, `-0.0` or more) when it is a
+constant that is not negative, `fsqrt`, `fabs` or `uitofp` of anything,
+`x * x`, a sum or product of two such values, `fma(a, b, c)` whose `c` is
+one and whose `a` and `b` are the same value or both such values, or
+`fpext`/`fptrunc` of one (rounding keeps the sign; a product with `-0.0` is
+a zero, `0 * inf` a NaN), looked through to a depth of six. A quotient is
+not (`x / -0.0` is `-inf`). A domain test before a square root's library
+call (`x < 0`) then folds away for a sum of squares. The fold needs IEEE
+values (`anvil_fp_format_is_ieee`, z/Architecture included); HFP targets
+keep every such compare.
 
 **Algebraic Identities:**
 

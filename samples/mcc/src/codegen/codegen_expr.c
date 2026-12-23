@@ -194,8 +194,10 @@ anvil_value_t *codegen_global_address(mcc_codegen_t *cg, mcc_symbol_t *symbol, c
 /* A call of a standard library routine whose computation is an ANVIL
  * operation: the names are reserved (C11 7.1.3), so unless builtins are off
  * the call may run as that operation, where the target has it.  C asks
- * sqrt to report a domain error through errno (math_errhandling): only a
- * NaN result can come from one, and that rare case still calls the library.
+ * sqrt to report a domain error through errno (math_errhandling), for an
+ * argument below zero (C11 7.12.7.5; a NaN or -0.0 is none): that rare case
+ * still calls the library, and an argument the optimizer proves is never
+ * below zero (a sum of squares) needs no test.
  * False when `expr` is not such a call; *result is NULL on error. */
 static bool codegen_math_routine(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_value_t **result)
 {
@@ -237,13 +239,14 @@ static bool codegen_math_routine(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_
     anvil_block_t *end = anvil_block_create(cg->current_func, end_name);
     anvil_block_set_cold(library, true);
     anvil_value_t *slot = codegen_entry_alloca(cg, type, "math.result");
-    anvil_value_t *nan = anvil_build_fcmp(cg->anvil_ctx, ANVIL_FCMP_UNO, value, value, "math.nan");
+    anvil_value_t *zero = anvil_const_zero(cg->anvil_ctx, anvil_value_get_type(argument));
+    anvil_value_t *domain = zero ? anvil_build_fcmp(cg->anvil_ctx, ANVIL_FCMP_OLT, argument, zero, "math.domain") : NULL;
     anvil_type_t *routine_type = codegen_type(cg, function);
     anvil_value_t *routine_address = routine_type ? codegen_callee(cg, callee, routine_type, false) : NULL;
     anvil_value_t *library_value = NULL;
     *result = NULL;
-    if (!library || !end || !slot || !nan || !routine_address || !anvil_build_store(cg->anvil_ctx, value, slot) ||
-        !anvil_build_br_cond(cg->anvil_ctx, nan, library, end))
+    if (!library || !end || !slot || !domain || !routine_address || !anvil_build_store(cg->anvil_ctx, value, slot) ||
+        !anvil_build_br_cond(cg->anvil_ctx, domain, library, end))
         return true;
     codegen_set_current_block(cg, library);
     if (!anvil_build_call_checked(cg->anvil_ctx, routine_address, &argument, 1, "math.call", &library_value) ||

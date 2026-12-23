@@ -818,13 +818,17 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   reuses the result of an equal earlier call, and DCE drops an unused call
   that writes nothing and cannot trap. Functions the program defines need no
   table: ANVIL infers their effects. The `sqrt`/`sqrtf` instruction lowering
-  (`codegen_math_routine`) recognizes the routine through the same table.
+  (`codegen_math_routine`) recognizes the routine through the same table;
+  it calls the library only for an argument below zero, the one domain
+  error C defines for `sqrt` (C11 7.12.7.5; a NaN or -0.0 is none), a test
+  the optimizer drops when the argument is never below zero (a sum of
+  squares).
 - **Paths that end the program.** A function that never returns (declared
   `_Noreturn` in C11, or `exit`, `_Exit`, `quick_exit`, `abort`,
   `longjmp`) is an ANVIL noreturn function (`anvil_func_set_noreturn`,
   `codegen_mark_function`): ANVIL takes the blocks calling it as rarely run
-  and back ends lay them out after the rest of the function. The NaN
-  fallback of `sqrt` is cold (`anvil_block_set_cold`).
+  and back ends lay them out after the rest of the function. The library
+  call of `sqrt` for a domain error is cold (`anvil_block_set_cold`).
 - **Routines that return twice.** A function calling `setjmp`, `_setjmp`,
   `__setjmp`, `sigsetjmp`, `__sigsetjmp`, `savectx`, `vfork` or
   `getcontext` (declared, not defined by the program:

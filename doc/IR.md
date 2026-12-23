@@ -1040,7 +1040,9 @@ negative operand, `-0` for `-0` (`anvil_build_fsqrt`). Like `fma`, legal only
 where the backend prices it (`anvil_vector_shape_cost` with
 `ANVIL_VECTOR_SHAPE_SCALAR` for a scalar); a front end asks first and, where
 its language's routine has more to do (C's `sqrt` may set `errno`), keeps
-that work around the operation.
+that work around the operation (a library call when the operand is below
+zero: a test constant folding removes for an operand never ordered below
+zero, doc/OPTIMIZATION.md "Constant Folding").
 
 ### Comparison
 

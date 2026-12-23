@@ -174,6 +174,106 @@ static bool run_fold_case(double operand, bool folds, double expected)
     return valid;
 }
 
+typedef enum {
+    SUM_OF_SQUARES, /* x * x + y * y */
+    ROOT,           /* fsqrt(x) */
+    ABSOLUTE,       /* fabs(x) */
+    UNSIGNED,       /* uitofp(n) */
+    FUSED,          /* fma(x, x, fabs(y)) */
+    WIDENED,        /* fpext(fptrunc(x * x)) */
+    PRODUCT,        /* x * y: either sign */
+    QUOTIENT,       /* (x * x) / (y * y): x / -0.0 is -inf */
+    DIFFERENCE,     /* x * x - y * y */
+    FUSED_ANY,      /* fma(x, x, y): y may be negative */
+    FUSED_FACTORS,  /* fma(x, y, fabs(y)) */
+    FACTORS,        /* fabs(x) * fsqrt(y) */
+    FACTOR_ANY,     /* fabs(x) * y */
+    WIDENED_ANY,    /* fpext(fptrunc(x)) */
+    NARROW,         /* f32: fptrunc(x) * fptrunc(x) */
+    WIDE_UNSIGNED   /* uitofp(zext(n) to u64) */
+} sign_shape_t;
+
+typedef struct {
+    sign_shape_t shape;
+    anvil_fcmp_pred_t predicate;
+    bool swapped;    /* the constant on the left */
+    double constant;
+    int folds;       /* -1: stays, else the constant result */
+} sign_case_t;
+
+static const sign_case_t sign_cases[] = {
+    {SUM_OF_SQUARES, ANVIL_FCMP_OLT, false, 0.0, 0},  {SUM_OF_SQUARES, ANVIL_FCMP_OLT, false, -0.0, 0},
+    {SUM_OF_SQUARES, ANVIL_FCMP_OLT, false, -2.0, 0}, {SUM_OF_SQUARES, ANVIL_FCMP_UGE, false, 0.0, 1},
+    {SUM_OF_SQUARES, ANVIL_FCMP_OGT, true, 0.0, 0},   {SUM_OF_SQUARES, ANVIL_FCMP_ULE, true, 0.0, 1},
+    {ROOT, ANVIL_FCMP_OLT, false, 0.0, 0},            {ABSOLUTE, ANVIL_FCMP_OLT, false, 0.0, 0},
+    {UNSIGNED, ANVIL_FCMP_OLT, false, 0.0, 0},        {FUSED, ANVIL_FCMP_OLT, false, 0.0, 0},
+    {WIDENED, ANVIL_FCMP_OLT, false, 0.0, 0},         {SUM_OF_SQUARES, ANVIL_FCMP_OLT, false, 1.0, -1},
+    {SUM_OF_SQUARES, ANVIL_FCMP_OLE, false, 0.0, -1}, {SUM_OF_SQUARES, ANVIL_FCMP_ULT, false, 0.0, -1},
+    {SUM_OF_SQUARES, ANVIL_FCMP_OLT, true, 0.0, -1},  {PRODUCT, ANVIL_FCMP_OLT, false, 0.0, -1},
+    {QUOTIENT, ANVIL_FCMP_OLT, false, 0.0, -1},       {DIFFERENCE, ANVIL_FCMP_OLT, false, 0.0, -1},
+    {FUSED_ANY, ANVIL_FCMP_OLT, false, 0.0, -1},      {FUSED_FACTORS, ANVIL_FCMP_OLT, false, 0.0, -1},
+    {FACTORS, ANVIL_FCMP_OLT, false, 0.0, 0},         {FACTOR_ANY, ANVIL_FCMP_OLT, false, 0.0, -1},
+    {WIDENED_ANY, ANVIL_FCMP_OLT, false, 0.0, -1},    {NARROW, ANVIL_FCMP_OLT, false, 0.0, 0},
+    {NARROW, ANVIL_FCMP_UGE, true, 0.0, -1},          {WIDE_UNSIGNED, ANVIL_FCMP_OLT, false, 0.0, 0},
+};
+
+/* A compare of a value never ordered below zero with a constant c <= 0
+ * folds: `v < c` false, `v u>= c` true, either way round, where f64 is
+ * IEEE (z/Architecture included); other values, predicates and constants
+ * stay, and so does every compare under HFP (S/370). */
+static bool run_sign_case(anvil_arch_t arch, const sign_case_t *test)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "sign");
+    anvil_type_t *f64 = anvil_type_f64(ctx), *f32 = anvil_type_f32(ctx), *i1 = anvil_type_i1(ctx);
+    anvil_type_t *params[] = {f64, f64, anvil_type_u32(ctx)};
+    anvil_func_t *func = anvil_func_create(module, "sign", anvil_type_func(ctx, i1, params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *x = anvil_func_get_param(func, 0), *y = anvil_func_get_param(func, 1), *n = anvil_func_get_param(func, 2);
+    anvil_value_t *xx = anvil_build_fmul(ctx, x, x, "xx"), *yy = anvil_build_fmul(ctx, y, y, "yy"), *value = NULL;
+    switch (test->shape) {
+    case SUM_OF_SQUARES: value = anvil_build_fadd(ctx, xx, yy, "sum"); break;
+    case ROOT: value = anvil_build_fsqrt(ctx, x, "root"); break;
+    case ABSOLUTE: value = anvil_build_fabs(ctx, x, "abs"); break;
+    case UNSIGNED: value = anvil_build_uitofp(ctx, n, f64, "converted"); break;
+    case FUSED: value = anvil_build_fma(ctx, x, x, anvil_build_fabs(ctx, y, "abs"), "fused"); break;
+    case WIDENED: value = anvil_build_fpext(ctx, anvil_build_fptrunc(ctx, xx, f32, "narrow"), f64, "wide"); break;
+    case PRODUCT: value = anvil_build_fmul(ctx, x, y, "product"); break;
+    case QUOTIENT: value = anvil_build_fdiv(ctx, xx, yy, "quotient"); break;
+    case DIFFERENCE: value = anvil_build_fsub(ctx, xx, yy, "difference"); break;
+    case FUSED_ANY: value = anvil_build_fma(ctx, x, x, y, "fused"); break;
+    case FUSED_FACTORS: value = anvil_build_fma(ctx, x, y, anvil_build_fabs(ctx, y, "abs"), "fused"); break;
+    case FACTORS: value = anvil_build_fmul(ctx, anvil_build_fabs(ctx, x, "abs"), anvil_build_fsqrt(ctx, y, "root"), "product"); break;
+    case FACTOR_ANY: value = anvil_build_fmul(ctx, anvil_build_fabs(ctx, x, "abs"), y, "product"); break;
+    case WIDENED_ANY: value = anvil_build_fpext(ctx, anvil_build_fptrunc(ctx, x, f32, "narrow"), f64, "wide"); break;
+    case NARROW: {
+        anvil_value_t *narrow = anvil_build_fptrunc(ctx, x, f32, "narrow");
+        value = anvil_build_fmul(ctx, narrow, narrow, "square");
+        break;
+    }
+    case WIDE_UNSIGNED: value = anvil_build_uitofp(ctx, anvil_build_zext(ctx, n, anvil_type_u64(ctx), "wide"), f64, "converted"); break;
+    }
+    /* `c u>= v` (NARROW, swapped UGE) holds only where v is a zero or a
+     * NaN: it stays. */
+    anvil_value_t *constant = test->shape == NARROW ? anvil_const_f32(ctx, (float)test->constant) : anvil_const_f64(ctx, test->constant);
+    anvil_value_t *compared = test->swapped ? anvil_build_fcmp(ctx, test->predicate, constant, value, "below")
+                                            : anvil_build_fcmp(ctx, test->predicate, value, constant, "below");
+    anvil_build_ret(ctx, compared);
+    anvil_pass_result_t status = anvil_pass_const_fold(func);
+    anvil_instr_t *ret = func->entry->last;
+    anvil_value_t *result = ret && ret->num_operands == 1 ? ret->operands[0] : NULL;
+    bool ieee = anvil_fp_format_is_ieee(anvil_ctx_get_fp_format(ctx));
+    int expected = ieee ? test->folds : -1;
+    int got = result && result->kind == ANVIL_VAL_CONST_INT ? (int)result->data.i : -1;
+    bool valid = status != ANVIL_PASS_RUN_ERROR && anvil_func_verify(func, NULL, 0) && got == expected;
+    if (!valid)
+        fprintf(stderr, "sign fold failure: arch=%d shape=%d predicate=%d swapped=%d constant=%g got=%d expected=%d\n", (int)arch, (int)test->shape,
+                (int)test->predicate, (int)test->swapped, test->constant, got, expected);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 /* Division by a constant: strength_reduce rewrites `n op d` into the
  * multiply-high sequence (no division left), and const_fold evaluates that
  * sequence to exactly n / d or n % d for every operand pair. */
@@ -633,6 +733,14 @@ int main(void)
         return 1;
     if (!run_fold_case(6.25, true, 2.5) || !run_fold_case(-0.0, true, -0.0) || !run_fold_case(-4.0, false, 0.0) || !run_cold_layout_case())
         return 1;
+    static const anvil_arch_t sign_arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64,
+                                               ANVIL_ARCH_PPC64LE, ANVIL_ARCH_ZARCH, ANVIL_ARCH_S370};
+    for (size_t arch = 0; arch < sizeof(sign_arches) / sizeof(sign_arches[0]); arch++) {
+        for (size_t index = 0; index < sizeof(sign_cases) / sizeof(sign_cases[0]); index++) {
+            if (!run_sign_case(sign_arches[arch], &sign_cases[index]))
+                return 1;
+        }
+    }
     printf("scalar operation regression tests passed\n");
     return 0;
 }

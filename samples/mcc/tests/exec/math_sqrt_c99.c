@@ -2,7 +2,8 @@
 #include <stdio.h>
 
 /* sqrt and sqrtf run as the target's square-root instruction where it has
- * one; a negative operand still reaches the library (its domain error). */
+ * one; an operand below zero still reaches the library (its domain error),
+ * and a NaN, -0.0 or a sum of squares, which raise none, need not. */
 static double norm(double x, double y, double z)
 {
     return sqrt(x * x + y * y + z * z);
@@ -41,5 +42,9 @@ int main(void)
     double minus = -in[3];
     printf("negative nan %d %d\n", is_nan(sqrt(minus)), is_nan(sqrtf((float)minus)));
     printf("infinity %g\n", sqrt(1e308 * 10.0));
+    double zero = in[0] - in[0], nan = zero / zero;
+    printf("nan %d %d\n", is_nan(sqrt(nan)), is_nan(sqrtf((float)nan)));
+    printf("minus zero %g %g\n", sqrt(-zero), sqrtf((float)-zero));
+    printf("squares %.15g\n", norm(in[1], -in[2], in[3]));
     return 0;
 }
