@@ -1292,12 +1292,17 @@ static bool match_open_loop(lv_plan *plan, const anvil_opt_cfg_t *cfg, const anv
     return true;
 }
 
-/* The cost of one scalar operation in the cost hook's units: the target's
- * price for the operations it prices on single values (FMA, FSQRT, ABS, the
- * bit counts). */
+/* The cost of one scalar operation in the cost hook's units: a bit count
+ * or byte swap by the route it lowers by (anvil_bit_operation_cost), the
+ * target's price for the other operations it prices on single values
+ * (FMA, FSQRT, ABS). */
 static unsigned scalar_cost(lv_plan *plan, const anvil_instr_t *instr)
 {
-    unsigned target = instr->result ? anvil_vector_shape_cost(plan->ctx, instr->op, instr->result->type, ANVIL_VECTOR_SHAPE_SCALAR) : 0;
+    unsigned target = 0;
+    if (instr->result && anvil_type_is_integer(instr->result->type))
+        target = anvil_bit_operation_cost(plan->ctx, instr->op, anvil_type_bit_width(instr->result->type));
+    if (instr->result && !target)
+        target = anvil_vector_shape_cost(plan->ctx, instr->op, instr->result->type, ANVIL_VECTOR_SHAPE_SCALAR);
     if (target)
         return target;
     switch (instr->op) {

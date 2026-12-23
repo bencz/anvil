@@ -1518,6 +1518,83 @@ static void trailing_table_case(anvil_arch_t arch, anvil_cpu_model_t cpu, unsign
     anvil_ctx_destroy(ctx);
 }
 
+static const anvil_backend_ops_t *route_base_ops;
+static anvil_backend_ops_t route_priced_ops;
+static anvil_op_t route_op;
+static unsigned route_bits;
+static unsigned route_price;
+static bool route_invented;
+
+/* The target's prices, route_op's scalar one at route_bits replaced by
+ * route_price where the target has one or `route_invented`. */
+static unsigned route_priced_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
+{
+    unsigned cost = route_base_ops->vector_operation_cost(be, operation, type, shape);
+    if (operation == route_op && shape == ANVIL_VECTOR_SHAPE_SCALAR && type && anvil_type_bit_width(type) == route_bits && (cost || route_invented))
+        return route_price;
+    return cost;
+}
+
+/* A bit operation's own form is one route among the others, by its price:
+ * dearer than another route, it gives way to it (printed without it), and
+ * it stays on a tie or where it is cheaper; an idiom becomes the
+ * operation only where its route is not the generic sequence
+ * (anvil_bit_operation_native).  The operand is never zero where
+ * `nonzero`.  `expect` and `reject` NULL: the route alone (where the
+ * target prints no such form, its price invented). */
+static void priced_route_case(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_op_t op, unsigned bits, unsigned price, bool invented, bool nonzero,
+                              anvil_bit_route_t route, const char *expect, const char *reject)
+{
+    anvil_ctx_t *ctx = target_ctx(arch, cpu);
+    route_base_ops = ctx->backend->ops;
+    route_priced_ops = *route_base_ops;
+    route_priced_ops.vector_operation_cost = route_priced_cost;
+    ctx->backend->ops = &route_priced_ops;
+    route_op = op;
+    route_bits = bits;
+    route_price = price;
+    route_invented = invented;
+    bool valid = anvil_bit_route(ctx, op, bits) == route && anvil_bit_operation_native(ctx, op, bits) == (route != ANVIL_BIT_ROUTE_GENERIC);
+    char *assembly = NULL;
+    if (expect || reject) {
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+        anvil_module_t *module = anvil_module_create(ctx, "priced");
+        anvil_type_t *type = unsigned_type(ctx, bits);
+        anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, type, &type, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *x = anvil_func_get_param(func, 0);
+        if (nonzero)
+            x = anvil_build_or(ctx, x, bits == 64 ? anvil_const_u64(ctx, UINT64_C(1) << 20) : anvil_const_u32(ctx, UINT32_C(1) << 20), "odd");
+        anvil_build_ret(ctx, build_bit(ctx, op, x));
+        size_t length = 0;
+        valid = valid && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly_matches(assembly, expect, reject);
+        anvil_module_destroy(module);
+    }
+    if (!valid)
+        fprintf(stderr, "priced route: arch=%d cpu=%d op=%d bits=%u price=%u route=%d (got %d)\n%s\n", (int)arch, (int)cpu, (int)op, bits, price, (int)route,
+                (int)anvil_bit_route(ctx, op, bits), assembly ? assembly : "");
+    check(valid, "bit operation route by the price of its own form");
+    free(assembly);
+    anvil_ctx_destroy(ctx);
+}
+
+/* What a scalar count costs the loop vectorizer: its route's cost, a
+ * narrow value's that of its 32-bit word, two words' twice one word's. */
+static void bit_operation_costs(void)
+{
+    anvil_ctx_t *plain = target_ctx(ANVIL_ARCH_X86_64, 0), *nehalem = target_ctx(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM);
+    anvil_ctx_t *pentium4 = target_ctx(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4);
+    unsigned swar = anvil_bit_operation_cost(plain, ANVIL_OP_CTPOP, 32), popcnt = anvil_bit_operation_cost(nehalem, ANVIL_OP_CTPOP, 32);
+    bool valid = anvil_bit_route(plain, ANVIL_OP_CTPOP, 32) == ANVIL_BIT_ROUTE_GENERIC && swar > popcnt && popcnt == 1;
+    valid &= anvil_bit_operation_cost(nehalem, ANVIL_OP_CTPOP, 8) == popcnt && anvil_bit_operation_cost(nehalem, ANVIL_OP_CTPOP, 64) == popcnt;
+    valid &= anvil_bit_operation_cost(pentium4, ANVIL_OP_CTPOP, 64) == 2 * anvil_bit_operation_cost(pentium4, ANVIL_OP_CTPOP, 32);
+    valid &= anvil_bit_operation_cost(nehalem, ANVIL_OP_ADD, 32) == 0 && anvil_bit_operation_cost(nehalem, ANVIL_OP_CTPOP, 128) == 0;
+    check(valid, "bit operation costs by route");
+    anvil_ctx_destroy(plain);
+    anvil_ctx_destroy(nehalem);
+    anvil_ctx_destroy(pentium4);
+}
+
 /* A 32-bit count or byte swap clears the upper half of its register: its
  * zero extension to 64 bits in the same register prints nothing. */
 static void zero_extended_count(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_op_t op, const char *expect, const char *move)
@@ -1888,6 +1965,39 @@ int main(void)
     changed_after_codegen(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, LOWER_ZARCH);
     trailing_table_math(32);
     trailing_table_math(64);
+    bit_operation_costs();
+    /* Trailing counts: ARM64 rbit+clz, x86 bsf and POWER9 cnttz made dearer
+     * than the leading or population count around the zeros below the
+     * lowest one; SystemZ, PPC32 and S/370 given a form of their own,
+     * dearer than FLOGR, cntlzw or the de Bruijn table, or as cheap as the
+     * table. */
+    priced_route_case(ANVIL_ARCH_ARM64, 0, ANVIL_OP_CTTZ, 64, 50, false, false, ANVIL_BIT_ROUTE_LEADING, "\tclz ", "rbit");
+    priced_route_case(ANVIL_ARCH_ARM64, 0, ANVIL_OP_CTTZ, 32, 50, false, true, ANVIL_BIT_ROUTE_LEADING, "\tneg ", "rbit");
+    priced_route_case(ANVIL_ARCH_ARM64, 0, ANVIL_OP_CTTZ, 32, 6, false, false, ANVIL_BIT_ROUTE_LEADING, "\tclz ", "rbit");
+    priced_route_case(ANVIL_ARCH_ARM64, 0, ANVIL_OP_CTTZ, 64, 5, false, false, ANVIL_BIT_ROUTE_PRICED, "rbit", NULL);
+    priced_route_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, ANVIL_OP_CTTZ, 32, 50, false, false, ANVIL_BIT_ROUTE_POPULATION, "popcntl", "bsfl");
+    priced_route_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, ANVIL_OP_CTTZ, 64, 4, false, false, ANVIL_BIT_ROUTE_PRICED, "bsfq", "popcnt");
+    priced_route_case(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, ANVIL_OP_CTTZ, 32, 50, false, false, ANVIL_BIT_ROUTE_LEADING, "bsrl", "bsfl");
+    priced_route_case(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER9, ANVIL_OP_CTTZ, 32, 50, false, false, ANVIL_BIT_ROUTE_POPULATION, "popcntw", "cnttzw");
+    priced_route_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, ANVIL_OP_CTTZ, 64, 50, false, false, ANVIL_BIT_ROUTE_POPULATION, "popcntd", "cnttzd");
+    priced_route_case(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z14, ANVIL_OP_CTTZ, 64, 50, true, false, ANVIL_BIT_ROUTE_LEADING, NULL, NULL);
+    priced_route_case(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z14, ANVIL_OP_CTTZ, 64, 1, true, false, ANVIL_BIT_ROUTE_PRICED, NULL, NULL);
+    priced_route_case(ANVIL_ARCH_PPC32, 0, ANVIL_OP_CTTZ, 32, 50, true, false, ANVIL_BIT_ROUTE_LEADING, NULL, NULL);
+    priced_route_case(ANVIL_ARCH_S390, 0, ANVIL_OP_CTTZ, 32, 50, true, false, ANVIL_BIT_ROUTE_TABLE, NULL, NULL);
+    priced_route_case(ANVIL_ARCH_S390, 0, ANVIL_OP_CTTZ, 32, 12, true, false, ANVIL_BIT_ROUTE_PRICED, NULL, NULL);
+    priced_route_case(ANVIL_ARCH_S370, 0, ANVIL_OP_CTTZ, 32, 50, true, false, ANVIL_BIT_ROUTE_TABLE, NULL, NULL);
+    /* The other operations: a population count dearer than the SWAR sum, a
+     * 32-bit leading count dearer than the 64-bit one around its zero
+     * extension, a 64-bit leading count dearer than the smear and its
+     * population count, a 64-bit byte swap dearer than its halves' and a
+     * 32-bit one dearer than the exchanges of halves and bytes. */
+    priced_route_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, ANVIL_OP_CTPOP, 32, 50, false, false, ANVIL_BIT_ROUTE_GENERIC, "imull", "popcnt");
+    priced_route_case(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ANVIL_OP_CTPOP, 64, 13, false, false, ANVIL_BIT_ROUTE_GENERIC, NULL, "POPCNT");
+    priced_route_case(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ANVIL_OP_CTPOP, 64, 12, false, false, ANVIL_BIT_ROUTE_PRICED, "POPCNT", NULL);
+    priced_route_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTLZ, 32, 50, false, false, ANVIL_BIT_ROUTE_WIDER, "lzcntq", "lzcntl");
+    priced_route_case(ANVIL_ARCH_ARM64, 0, ANVIL_OP_CTLZ, 64, 50, false, false, ANVIL_BIT_ROUTE_GENERIC, "\tcnt ", "\tclz ");
+    priced_route_case(ANVIL_ARCH_X86_64, 0, ANVIL_OP_BSWAP, 64, 50, false, false, ANVIL_BIT_ROUTE_HALVES, "bswapl", "bswapq");
+    priced_route_case(ANVIL_ARCH_PPC32, 0, ANVIL_OP_BSWAP, 32, 50, false, false, ANVIL_BIT_ROUTE_GENERIC, NULL, NULL);
     trailing_table_case(ANVIL_ARCH_S370, 0, 32, 32, false, "=F'125613361'", "SRA ");
     trailing_table_case(ANVIL_ARCH_S370, 0, 32, 32, true, "=F'125613361'", "SRA ");
     trailing_table_case(ANVIL_ARCH_S370_XA, 0, 64, 32, false, "=F'125613361'", "SRA ");

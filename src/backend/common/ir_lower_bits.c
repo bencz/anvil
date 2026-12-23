@@ -1,12 +1,13 @@
 /* CTPOP, CTLZ, CTTZ and BSWAP on single values, for every back end
  * (ir_lower.h).  A width the target's table prices in the scalar shape is
- * one MIR SCALAR instruction; other widths are built from the forms it
- * has: a count of a narrow integer from its 32-bit zero extension, a
+ * one MIR SCALAR instruction where that is the cheapest route; otherwise
+ * it is built from the forms the target has: a count of a narrow integer from its 32-bit zero extension, a
  * 64-bit value on a word-pair target from its words, a trailing count
  * from the population or leading count of the zeros below the lowest one
- * bit or by a de Bruijn lookup (anvil_bit_route: the cheapest), a 32-bit
- * leading count from a 64-bit one, a 64-bit byte swap from
- * the 32-bit ones of its halves.  What remains is the generic sequence
+ * bit or by a de Bruijn lookup, a 32-bit leading count from a 64-bit one,
+ * a 64-bit byte swap from the 32-bit ones of its halves, each where it is
+ * the cheapest (anvil_bit_route, the target's form among them).  What
+ * remains is the generic sequence
  * (population count by the SWAR sum and a multiply, leading count as the
  * population of the complement of the value with every bit below its
  * highest one set, byte swap by exchanging halves, then bytes), all
@@ -75,7 +76,7 @@ static anvil_mir_vreg_t scalar(anvil_ir_lower_t *lower, anvil_op_t op, unsigned 
 
 static anvil_mir_vreg_t population(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, unsigned bits)
 {
-    if (priced(lower, ANVIL_OP_CTPOP, bits))
+    if (route(lower, ANVIL_OP_CTPOP, bits) == ANVIL_BIT_ROUTE_PRICED)
         return scalar(lower, ANVIL_OP_CTPOP, bits, x, false);
     /* Pairs, nibbles, then bytes hold their counts; the multiply sums the
      * bytes into the top one. */

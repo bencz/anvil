@@ -698,17 +698,17 @@ const anvil_arch_info_t *anvil_backend_arch_info(anvil_backend_t *be);
  * loop headers, and the most padding it spends on one (0: any). */
 unsigned anvil_ctx_loop_alignment(const anvil_ctx_t *ctx, unsigned *max_skip);
 
-/* Whether CTPOP, CTLZ, CTTZ or BSWAP (`op`) on a `bits`-wide word (32 or
- * 64) is one instruction the target prices in the scalar shape. */
+/* Whether the target prices `op` on a `bits`-wide word (32 or 64) in the
+ * scalar shape: one instruction of its own (ROTL among them). */
 bool anvil_bit_form_priced(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
 
 /* How the shared lowering (ir_lower_bits.c) computes a bit operation on a
  * word (32 or 64 bits): the target's form, a 32-bit leading count from the
- * 64-bit one, a trailing count without a form of its own from the
- * population or the leading count of the zeros below the lowest one bit or
- * by a de Bruijn lookup (the cheapest by the target's prices of the
- * counts), a 64-bit byte swap from the 32-bit ones of its halves, or the
- * generic sequence.  It lives in the core, not
+ * 64-bit one, a trailing count from the population or the leading count
+ * of the zeros below the lowest one bit or by a de Bruijn lookup, a 64-bit
+ * byte swap from the 32-bit ones of its halves, or the generic sequence:
+ * the cheapest by the target's prices of the counts and the instructions
+ * around them, the target's form first on a tie.  It lives in the core, not
  * the backends' shared lowering, because the optimizer asks it too
  * (anvil_bit_operation_native: an idiom becomes CTPOP, CTLZ, CTTZ or BSWAP
  * only where that is not the generic sequence), and the optimizer does
@@ -728,6 +728,10 @@ anvil_bit_route_t anvil_bit_route(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits
  * word's route (a narrow integer through its 32-bit extension, a value of
  * two words through its words) is not ANVIL_BIT_ROUTE_GENERIC. */
 bool anvil_bit_operation_native(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
+/* What `op` (CTPOP, CTLZ, CTTZ or BSWAP) on a `bits`-wide integer costs by
+ * its word's route (anvil_bit_route), in the cost hook's units, twice for
+ * a value of two words; 0 for another operation or width. */
+unsigned anvil_bit_operation_cost(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
 /* The `bits`-bit value repeating the `period`-bit `pattern`: the masks of
  * the SWAR population count are 0x5, 0x3 (period 4), 0x0f and 0x01 (period
  * 8). */

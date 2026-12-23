@@ -693,80 +693,151 @@ unsigned anvil_ctx_register_count(anvil_ctx_t *ctx, anvil_register_file_t file)
     return count > 0 ? (unsigned)count : 0;
 }
 
+/* The target's price of `op`'s own form on a `bits`-wide word (32 or 64),
+ * 0 where it has none. */
+static unsigned bit_form_price(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits)
+{
+    if (!ctx || (bits != 32 && bits != 64))
+        return 0;
+    return anvil_vector_shape_cost(ctx, op, bits == 64 ? anvil_type_u64(ctx) : anvil_type_u32(ctx), ANVIL_VECTOR_SHAPE_SCALAR);
+}
+
 bool anvil_bit_form_priced(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits)
 {
-    return ctx && (bits == 32 || bits == 64) &&
-           anvil_vector_shape_cost(ctx, op, bits == 64 ? anvil_type_u64(ctx) : anvil_type_u32(ctx), ANVIL_VECTOR_SHAPE_SCALAR) != 0;
+    return bit_form_price(ctx, op, bits) != 0;
 }
 
 /* The instructions ir_lower_bits.c adds around a count: the SWAR
  * population count; a 32-bit leading count's zero extension and
  * subtraction around the 64-bit one; a trailing count's ~x & (x - 1)
  * before the population count of it, and the subtraction from the width
- * after a leading count of it; and the whole de Bruijn lookup of a
- * trailing count (x & -x, the multiply, the shift, the table's address,
- * the index added, the load, the stored count less one, and a zero
- * operand's correction: a subtraction, a shift, a mask and an add). */
+ * after a leading count of it; the whole de Bruijn lookup of a trailing
+ * count (x & -x, the multiply, the shift, the table's address, the index
+ * added, the load, the stored count less one, and a zero operand's
+ * correction: a subtraction, a shift, a mask and an add); the generic
+ * leading count's OR and shift per doubling of the smear and the
+ * complement before its population count; a 64-bit byte swap's halves
+ * joined (a shift down, two zero extensions, a shift up and an OR); and
+ * the generic byte swap's rotate by half where the target has none (two
+ * shifts and an OR) and each narrower exchange (two masks, two shifts and
+ * an OR). */
 enum {
     BIT_SWAR_POPULATION_STEPS = 12,
     BIT_WIDER_LEADING_STEPS = 2,
     BIT_TRAILING_BELOW_STEPS = 3,
     BIT_TRAILING_LEADING_STEPS = BIT_TRAILING_BELOW_STEPS + 1,
     BIT_TRAILING_TABLE_STEPS = 12,
+    BIT_SMEAR_STEPS = 2,
+    BIT_COMPLEMENT_STEPS = 1,
+    BIT_HALVES_STEPS = 5,
+    BIT_ROTATE_STEPS = 3,
+    BIT_EXCHANGE_STEPS = 5,
 };
 
-/* What a count costs by its route (`how`, not ANVIL_BIT_ROUTE_GENERIC but
- * for CTPOP): the target's price of its form, or of the 64-bit leading
- * count, plus the instructions around it. */
+static unsigned bit_cost_sum(unsigned a, unsigned b)
+{
+    return a > UINT_MAX - b ? UINT_MAX : a + b;
+}
+
+static unsigned bit_word_cost(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
+
+/* What `op` on a `bits`-wide word costs by the route `how`: the target's
+ * price of each count it uses plus the instructions around them, UINT_MAX
+ * where the route does not compute `op` at that width (a trailing count
+ * has no generic sequence of its own). */
 static unsigned bit_route_cost(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits, anvil_bit_route_t how)
 {
+    unsigned price, steps;
     switch (how) {
     case ANVIL_BIT_ROUTE_PRICED:
-        return anvil_vector_shape_cost(ctx, op, bits == 64 ? anvil_type_u64(ctx) : anvil_type_u32(ctx), ANVIL_VECTOR_SHAPE_SCALAR);
+        price = bit_form_price(ctx, op, bits);
+        return price ? price : UINT_MAX;
     case ANVIL_BIT_ROUTE_WIDER:
-        return bit_route_cost(ctx, op, 64, ANVIL_BIT_ROUTE_PRICED) + BIT_WIDER_LEADING_STEPS;
-    default:
-        return BIT_SWAR_POPULATION_STEPS;
+        return op == ANVIL_OP_CTLZ && bits == 32 ? bit_cost_sum(bit_route_cost(ctx, op, 64, ANVIL_BIT_ROUTE_PRICED), BIT_WIDER_LEADING_STEPS) : UINT_MAX;
+    case ANVIL_BIT_ROUTE_POPULATION:
+        return op == ANVIL_OP_CTTZ ? bit_cost_sum(bit_word_cost(ctx, ANVIL_OP_CTPOP, bits), BIT_TRAILING_BELOW_STEPS) : UINT_MAX;
+    case ANVIL_BIT_ROUTE_LEADING:
+        return op == ANVIL_OP_CTTZ ? bit_cost_sum(bit_word_cost(ctx, ANVIL_OP_CTLZ, bits), BIT_TRAILING_LEADING_STEPS) : UINT_MAX;
+    case ANVIL_BIT_ROUTE_TABLE:
+        return op == ANVIL_OP_CTTZ ? BIT_TRAILING_TABLE_STEPS : UINT_MAX;
+    case ANVIL_BIT_ROUTE_HALVES:
+        if (op != ANVIL_OP_BSWAP || bits != 64)
+            return UINT_MAX;
+        price = bit_word_cost(ctx, ANVIL_OP_BSWAP, 32);
+        return bit_cost_sum(bit_cost_sum(price, price), BIT_HALVES_STEPS);
+    case ANVIL_BIT_ROUTE_GENERIC:
+        switch (op) {
+        case ANVIL_OP_CTPOP:
+            return BIT_SWAR_POPULATION_STEPS;
+        case ANVIL_OP_CTLZ:
+            steps = BIT_COMPLEMENT_STEPS;
+            for (unsigned shift = 1; shift < bits; shift *= 2)
+                steps += BIT_SMEAR_STEPS;
+            return bit_cost_sum(steps, bit_word_cost(ctx, ANVIL_OP_CTPOP, bits));
+        case ANVIL_OP_BSWAP:
+            price = bit_form_price(ctx, ANVIL_OP_ROTL, bits);
+            steps = price ? price : BIT_ROTATE_STEPS;
+            for (unsigned width = bits / 4; width >= 8; width /= 2)
+                steps = bit_cost_sum(steps, BIT_EXCHANGE_STEPS);
+            return steps;
+        default:
+            return UINT_MAX;
+        }
     }
+    return UINT_MAX;
 }
 
-/* A trailing count with no form of its own: the cheapest of the
- * population count of the zeros below the lowest one bit, the leading
- * count of them (where the leading count has a route of its own) and the
- * de Bruijn lookup, the first of them on a tie. */
-static anvil_bit_route_t trailing_route(anvil_ctx_t *ctx, unsigned bits)
-{
-    anvil_bit_route_t population = anvil_bit_route(ctx, ANVIL_OP_CTPOP, bits), leading = anvil_bit_route(ctx, ANVIL_OP_CTLZ, bits);
-    unsigned by_population = BIT_TRAILING_BELOW_STEPS + bit_route_cost(ctx, ANVIL_OP_CTPOP, bits, population);
-    unsigned by_leading = leading == ANVIL_BIT_ROUTE_GENERIC ? UINT_MAX : BIT_TRAILING_LEADING_STEPS + bit_route_cost(ctx, ANVIL_OP_CTLZ, bits, leading);
-    if (by_population <= by_leading && by_population <= BIT_TRAILING_TABLE_STEPS)
-        return ANVIL_BIT_ROUTE_POPULATION;
-    return by_leading <= BIT_TRAILING_TABLE_STEPS ? ANVIL_BIT_ROUTE_LEADING : ANVIL_BIT_ROUTE_TABLE;
-}
-
+/* The cheapest route of `op` on a `bits`-wide word, the first of them on
+ * a tie: the target's own form, then the routes through other counts, then
+ * the generic sequence. */
 anvil_bit_route_t anvil_bit_route(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits)
 {
-    if (anvil_bit_form_priced(ctx, op, bits))
-        return ANVIL_BIT_ROUTE_PRICED;
-    switch (op) {
-    case ANVIL_OP_CTLZ:
-        return bits == 32 && anvil_bit_form_priced(ctx, op, 64) ? ANVIL_BIT_ROUTE_WIDER : ANVIL_BIT_ROUTE_GENERIC;
-    case ANVIL_OP_CTTZ:
-        return trailing_route(ctx, bits);
-    case ANVIL_OP_BSWAP:
-        return bits == 64 && anvil_bit_form_priced(ctx, op, 32) ? ANVIL_BIT_ROUTE_HALVES : ANVIL_BIT_ROUTE_GENERIC;
-    default:
+    static const anvil_bit_route_t routes[] = {
+        ANVIL_BIT_ROUTE_PRICED, ANVIL_BIT_ROUTE_WIDER, ANVIL_BIT_ROUTE_POPULATION, ANVIL_BIT_ROUTE_LEADING,
+        ANVIL_BIT_ROUTE_HALVES, ANVIL_BIT_ROUTE_TABLE, ANVIL_BIT_ROUTE_GENERIC,
+    };
+    if (op != ANVIL_OP_CTPOP && op != ANVIL_OP_CTLZ && op != ANVIL_OP_CTTZ && op != ANVIL_OP_BSWAP)
         return ANVIL_BIT_ROUTE_GENERIC;
+    anvil_bit_route_t best = ANVIL_BIT_ROUTE_GENERIC;
+    unsigned cheapest = UINT_MAX;
+    for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
+        unsigned cost = bit_route_cost(ctx, op, bits, routes[i]);
+        if (cost < cheapest) {
+            cheapest = cost;
+            best = routes[i];
+        }
     }
+    return best;
+}
+
+static unsigned bit_word_cost(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits)
+{
+    return bit_route_cost(ctx, op, bits, anvil_bit_route(ctx, op, bits));
+}
+
+/* The word a `bits`-wide integer's bit operation runs on (a narrow value
+ * its 32-bit extension, a value of two words each word), 0 past 64 bits. */
+static unsigned bit_word(anvil_ctx_t *ctx, unsigned bits)
+{
+    const anvil_arch_info_t *arch = ctx ? anvil_ctx_get_arch_info(ctx) : NULL;
+    if (!arch || bits == 0 || bits > 64)
+        return 0;
+    return bits <= 32 || arch->word_size < 8 ? 32 : 64;
 }
 
 bool anvil_bit_operation_native(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits)
 {
-    const anvil_arch_info_t *arch = ctx ? anvil_ctx_get_arch_info(ctx) : NULL;
-    if (!arch || bits == 0 || bits > 64)
-        return false;
-    unsigned word = bits <= 32 || arch->word_size < 8 ? 32 : 64;
-    return anvil_bit_route(ctx, op, word) != ANVIL_BIT_ROUTE_GENERIC;
+    unsigned word = bit_word(ctx, bits);
+    return word && anvil_bit_route(ctx, op, word) != ANVIL_BIT_ROUTE_GENERIC;
+}
+
+unsigned anvil_bit_operation_cost(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits)
+{
+    unsigned word = bit_word(ctx, bits);
+    unsigned cost = word ? bit_word_cost(ctx, op, word) : 0;
+    if (cost == UINT_MAX)
+        return 0;
+    return bits > word ? bit_cost_sum(cost, cost) : cost;
 }
 
 uint64_t anvil_repeated_pattern(uint64_t pattern, unsigned period, unsigned bits)

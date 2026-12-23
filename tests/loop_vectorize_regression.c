@@ -564,6 +564,65 @@ static bool run_scalar_count_case(void)
     return valid;
 }
 
+static const anvil_backend_ops_t *count_base_ops;
+static anvil_backend_ops_t count_priced_ops;
+static unsigned count_scalar_price, count_lane_price;
+
+/* The target's prices, the 32-bit population count's replaced: on single
+ * values by count_scalar_price (0: none), on lanes by count_lane_price. */
+static unsigned count_priced_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
+{
+    unsigned cost = count_base_ops->vector_operation_cost(be, operation, type, shape);
+    if (operation != ANVIL_OP_CTPOP || !type)
+        return cost;
+    if (shape == ANVIL_VECTOR_SHAPE_SCALAR && anvil_type_bit_width(type) == 32)
+        return count_scalar_price;
+    if (shape == ANVIL_VECTOR_SHAPE_LANES && cost && type->kind == ANVIL_TYPE_VECTOR && anvil_type_bit_width(type->data.vector.element) == 32)
+        return count_lane_price;
+    return cost;
+}
+
+/* a[i] = ctpop(a[i]) on 32-bit lanes priced dear: the loop vectorizes only
+ * where the scalar count costs more, as the route it lowers by (the SWAR
+ * sum where no instruction is priced), not 1 for an unpriced count. */
+static bool run_count_price_case(unsigned scalar_price, unsigned lane_price, bool expect_vector)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+    count_base_ops = ctx->backend->ops;
+    count_priced_ops = *count_base_ops;
+    count_priced_ops.vector_operation_cost = count_priced_cost;
+    ctx->backend->ops = &count_priced_ops;
+    count_scalar_price = scalar_price;
+    count_lane_price = lane_price;
+    anvil_module_t *module = anvil_module_create(ctx, "counts");
+    anvil_type_t *u32 = anvil_type_u32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, u32), u32};
+    anvil_func_t *func = anvil_func_create(module, "counts", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *index = anvil_build_phi(ctx, u32, "i");
+    anvil_build_br_cond(ctx, anvil_build_cmp_ult(ctx, index, anvil_func_get_param(func, 1), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *address = anvil_build_gep(ctx, u32, anvil_func_get_param(func, 0), &index, 1, "address");
+    anvil_build_store(ctx, anvil_build_ctpop(ctx, anvil_build_load(ctx, u32, address, "lane"), "count"), address);
+    anvil_value_t *next = anvil_build_add(ctx, index, anvil_const_u32(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(index, anvil_const_u32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(index, next, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+    anvil_pass_result_t result = anvil_pass_loop_vectorize(func);
+    char error[256] = {0};
+    bool valid = result != ANVIL_PASS_RUN_ERROR && (result == ANVIL_PASS_RUN_CHANGED) == expect_vector && anvil_func_verify(func, error, sizeof(error));
+    if (!valid)
+        fprintf(stderr, "count price failure: scalar=%u lanes=%u result=%d %s\n", scalar_price, lane_price, (int)result, error);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 /* c[i] = clamp(ext(a[i]) op ext(b[i])) to the lanes' range becomes one
  * saturating lane operation; a clamp to another bound is no saturation:
  * the lanes widen, add, compare and narrow back (mixed widths). */
@@ -1654,6 +1713,11 @@ int main(void)
         if (!run_fp_compare_case(&targets[target], false) || !run_fp_compare_case(&targets[target], true))
             return 1;
     }
+    /* Unpriced on single values, dear on lanes: the SWAR sum (12) the
+     * scalar count lowers by costs more than the lanes' count; priced at 1
+     * on single values, the loop stays scalar. */
+    if (!run_count_price_case(0, 20, true) || !run_count_price_case(1, 20, false))
+        return 1;
     for (size_t test = 0; test < sizeof(saturate_cases) / sizeof(saturate_cases[0]); test++) {
         if (!run_saturate_case(&saturate_cases[test]))
             return 1;
