@@ -10,10 +10,13 @@
  *
  * gets a vector copy that runs while a whole vector of iterations remains;
  * the original loop, entered with the vector loop's final index, finishes
- * the rest.  Bases whose distance is unknown are checked at run time: when
- * two accessed bases (one of them stored through) are closer than one
- * vector the vector loop is skipped, as it is for a trip too short for one
- * vector iteration.
+ * the rest, unless a cheaper remainder does (vector_total): masked vector
+ * iterations where the target has masked accesses (build_tail), or a
+ * narrower vector loop the next round builds in front of the scalar one.
+ * Bases whose distance is unknown are checked at run time: when two
+ * accessed bases (one of them stored through) are closer than one vector
+ * the vector loop and its masked iterations are skipped, as they are for a
+ * trip too short for one vector iteration.
  *
  * An open search (match_open_loop) has no trip test: its header reads one
  * stream and leaves on a lane condition.  Its vector loop has no end; it
@@ -47,6 +50,15 @@ enum {
     LV_SETUP_COST = 4,          /* vector end computation */
     LV_CHECK_COST = 6,          /* one run-time overlap check */
     LV_EXIT_COST = 1,           /* the branch of one early exit */
+    LV_TAIL_ENTRY = 3,          /* the masked tail's remaining count, test and branch */
+    LV_TAIL_SKIP = 1,           /* the tail's test and branch with nothing remaining */
+    LV_TAIL_COUNT = 2,          /* a masked iteration's lane count, min(remaining, lanes) */
+    LV_MASK_BUILD = 1,          /* the count's conversion to the mask lanes */
+    LV_WIDTH_LIMIT = 8,         /* narrower widths kept as epilogue candidates */
+    /* An epilogue's entry, run on every call whether iterations remain or
+     * not: its vector end and trip test, the vector loop's verdict joined
+     * in, and the scalar loop's test after it. */
+    LV_EPILOGUE_ENTRY = 12,
     /* Interleaving: copies of the vector body per vector iteration, each
      * with its own accumulators, for loops whose accumulators chain one
      * vector operation's latency into the next; bodies up to this many
@@ -121,6 +133,17 @@ typedef struct {
 /* The bounds a clamp applies (lv_plan.clamp). */
 enum { LV_CLAMP_HIGH = 1, LV_CLAMP_LOW = 2 };
 
+/* Who runs the iterations a vector loop leaves (fewer than one step). */
+typedef enum { LV_REMAINDER_SCALAR, LV_REMAINDER_MASKED, LV_REMAINDER_NARROWER } lv_remainder_t;
+
+/* A width the loop was priced at: a vector loop of `lanes`, its cost per
+ * vector iteration and its setup. */
+typedef struct {
+    size_t bytes, lanes;
+    unsigned vector_cost;
+    uint64_t setup;
+} lv_width;
+
 typedef struct {
     anvil_func_t *func;
     anvil_ctx_t *ctx;
@@ -179,13 +202,28 @@ typedef struct {
     anvil_type_t *widest;
     lv_step steps[LV_BODY_LIMIT][LV_STEPS];
     uint8_t num_steps[LV_BODY_LIMIT];
+    /* The masked tail at this width (price_tail): a masked iteration's
+     * cost (0: none), whether its accesses take the lane count (else a lane
+     * mask), and whether it builds a lane mask (for that form, and for
+     * accumulators keeping their lanes past the count). */
+    unsigned tail_cost;
+    bool tail_count, tail_mask;
+    /* The narrower widths priced (choose_width): epilogue candidates. */
+    lv_width widths[LV_WIDTH_LIMIT];
+    size_t num_widths;
+    /* The remainder chosen, and an epilogue's width. */
+    lv_remainder_t remainder;
+    size_t remainder_bytes;
     /* While building the body: invariants already broadcast (shared by
-     * the body copies). */
+     * the body copies); in a masked iteration its accesses' control, the
+     * lane mask and zero lanes (what an accumulated lane past the count
+     * becomes). */
     struct lv_map_s *invariants;
     /* While building the body and the reductions' tails: the scalar
      * instruction (a reduction's PHI for its tail) whose source location
      * what make() creates takes. */
     const anvil_instr_t *origin;
+    anvil_value_t *control, *lane_mask, *zero;
 } lv_plan;
 
 static anvil_block_t *latch(const lv_plan *plan)
@@ -193,18 +231,19 @@ static anvil_block_t *latch(const lv_plan *plan)
     return plan->chain[plan->chain_count - 1];
 }
 
-static bool in_loop(const lv_plan *plan, const anvil_value_t *value)
+static bool in_scalar_loop(const lv_plan *plan, const anvil_block_t *block)
 {
-    if (value->kind != ANVIL_VAL_INSTR || !value->data.instr)
-        return false;
-    const anvil_block_t *block = value->data.instr->parent;
     if (block == plan->header)
         return true;
-    for (size_t index = 0; index < plan->chain_count; index++) {
-        if (plan->chain[index] == block)
+    for (size_t at = 0; at < plan->chain_count; at++)
+        if (plan->chain[at] == block)
             return true;
-    }
     return false;
+}
+
+static bool in_loop(const lv_plan *plan, const anvil_value_t *value)
+{
+    return value->kind == ANVIL_VAL_INSTR && value->data.instr && in_scalar_loop(plan, value->data.instr->parent);
 }
 
 
@@ -1399,6 +1438,57 @@ static bool lane_identity(const lv_plan *plan, size_t index)
     return lane_extension(plan, index) || (plan->classes[index] == LV_VECTOR && plan->instrs[index]->op == ANVIL_OP_TRUNC);
 }
 
+/* The cost of a masked iteration (build_tail): the vector body with masked
+ * accesses, its lane count and, for the mask form or for reductions, the
+ * lane mask (the lane numbers compared with the count) and a select per
+ * reduction (keeping the accumulator's lanes past the count, or zeroing an
+ * accumulated lane there).  The accesses take the count (UNIFORM) or the
+ * mask (LANES), whichever the target prices lower.  None for early exits,
+ * open searches and mixed widths, or where an access has no masked form. */
+static void price_tail(lv_plan *plan)
+{
+    plan->tail_cost = 0;
+    anvil_type_t *mask = anvil_type_vector_mask(plan->ctx, plan->vector);
+    if (plan->chain_count > 1 || plan->open || plan->mixed || !mask)
+        return;
+    unsigned plain = 0, by_count = 0, by_mask = 0;
+    bool count_form = true, mask_form = true;
+    for (size_t index = 0; index < plan->count; index++) {
+        bool store = plan->classes[index] == LV_STORE;
+        if (!store && (plan->classes[index] != LV_VECTOR || plan->instrs[index]->op != ANVIL_OP_LOAD))
+            continue;
+        anvil_op_t op = store ? ANVIL_OP_MASKED_STORE : ANVIL_OP_MASKED_LOAD;
+        unsigned counted = anvil_vector_shape_cost(plan->ctx, op, plan->vector, ANVIL_VECTOR_SHAPE_UNIFORM);
+        unsigned masked = anvil_vector_shape_cost(plan->ctx, op, plan->vector, ANVIL_VECTOR_SHAPE_LANES);
+        plain += anvil_vector_operation_cost(plan->ctx, store ? ANVIL_OP_STORE : ANVIL_OP_LOAD, plan->vector);
+        by_count += counted;
+        by_mask += masked;
+        count_form = count_form && counted;
+        mask_form = mask_form && masked;
+    }
+    unsigned splat = anvil_vector_operation_cost(plan->ctx, ANVIL_OP_SPLAT, mask);
+    unsigned compare = anvil_vector_operation_cost(plan->ctx, ANVIL_OP_CMP_GT, mask);
+    unsigned build = splat && compare ? splat + compare + LV_MASK_BUILD : 0;
+    unsigned keep = 0;
+    for (size_t index = 0; index < plan->num_reductions; index++) {
+        const lv_reduction *reduction = &plan->reductions[index];
+        anvil_type_t *kept = reduction->accumulate != ANVIL_OP_NOP ? plan->vector : accumulator_vector(plan, reduction);
+        unsigned select = anvil_vector_operation_cost(plan->ctx, ANVIL_OP_SELECT, kept);
+        if (!select)
+            return;
+        keep += select;
+    }
+    bool needs_mask = plan->num_reductions > 0;
+    count_form = count_form && (!needs_mask || build);
+    mask_form = mask_form && build;
+    if (!count_form && !mask_form)
+        return;
+    unsigned counted = by_count + (needs_mask ? build : 0), masked = by_mask + build;
+    plan->tail_count = count_form && (!mask_form || counted <= masked);
+    plan->tail_mask = !plan->tail_count || needs_mask;
+    plan->tail_cost = plan->vector_cost - plain + (plan->tail_count ? counted : masked) + keep + LV_TAIL_COUNT;
+}
+
 /* RUN_CHANGED when the target can run every operation on vectors of
  * `bytes`, with the vector type and the per-iteration costs of both loops
  * at that width in `plan`. */
@@ -1523,6 +1613,7 @@ static anvil_pass_result_t vector_costs(lv_plan *plan, size_t bytes)
         plan->vector_cost += keep;
         plan->splat_cost += lanes + 2 * splat + LV_CHECK_COST;
     }
+    price_tail(plan);
     return ANVIL_PASS_RUN_CHANGED;
 }
 
@@ -1603,25 +1694,109 @@ static bool resumes_position(const lv_plan *plan)
     return follows_index(start, plan->phi->result, &walk);
 }
 
-/* The (known or assumed) trip count. */
-static uint64_t estimated_trips(const lv_plan *plan)
+/* The vector body copies per iteration (one until interleave chose). */
+static size_t copies_of(const lv_plan *plan)
 {
-    uint64_t trips;
-    return constant_trips(plan, &trips) ? trips : resumes_position(plan) ? LV_RESUMED_TRIPS : LV_ASSUMED_TRIPS;
+    return plan->interleave ? plan->interleave : 1;
 }
 
-/* The cost of the vector loop, its setup and the scalar remainder for the
- * estimated trip count, at the width vector_costs priced. */
-static uint64_t vector_total(const lv_plan *plan)
+/* The trip counts the loop is priced over, each as likely: the constant
+ * one; for a vector loop's remainder 0 to the most it may run; for an open
+ * search resuming a position (resumes_position) a few; otherwise the
+ * assumed count plus any remainder of one vector step (an open search has
+ * none). */
+static void trip_range(const lv_plan *plan, uint64_t *low, uint64_t *high)
 {
-    uint64_t trips = estimated_trips(plan);
+    uint64_t trips;
+    if (plan->header->remainder_trips) {
+        *low = 0;
+        *high = plan->header->remainder_trips;
+    } else if (constant_trips(plan, &trips)) {
+        *low = *high = trips;
+    } else if (resumes_position(plan)) {
+        *low = *high = LV_RESUMED_TRIPS;
+    } else {
+        *low = LV_ASSUMED_TRIPS;
+        *high = LV_ASSUMED_TRIPS + (plan->open ? 0 : plan->lanes * copies_of(plan) - 1);
+    }
+}
+
+/* The run-time work before the vector loop: its end, broadcasts and
+ * reductions, and the overlap and alignment checks; for an epilogue
+ * (`epilogue`, or a header a vector loop left its remainder,
+ * `remainder_trips`), which takes the vector loop's checks, its entry
+ * instead (LV_EPILOGUE_ENTRY). */
+static uint64_t vector_setup(const lv_plan *plan, bool epilogue)
+{
     uint64_t setup = LV_SETUP_COST + plan->splat_cost;
+    if (epilogue || plan->header->remainder_trips)
+        return setup + LV_EPILOGUE_ENTRY;
     for (size_t a = 0; a < plan->num_streams; a++) {
         for (size_t b = a + 1; b < plan->num_streams; b++)
             setup += needs_overlap_check(plan, a, b) ? LV_CHECK_COST : 0;
         setup += plan->chain_count > 1 ? LV_CHECK_COST : 0;  /* alignment */
     }
-    return setup + trips / plan->lanes * plan->vector_cost + trips % plan->lanes * plan->scalar_cost;
+    return setup;
+}
+
+/* The masked tail's entry: with several body copies, their accumulators
+ * combined lane by lane first.  UINT64_MAX where that has no vector form. */
+static uint64_t tail_entry(const lv_plan *plan)
+{
+    uint64_t entry = LV_TAIL_ENTRY;
+    for (size_t index = 0; copies_of(plan) > 1 && index < plan->num_reductions; index++) {
+        const lv_reduction *reduction = &plan->reductions[index];
+        unsigned combine = anvil_vector_operation_cost(plan->ctx, reduction->combine, accumulator_vector(plan, reduction));
+        if (!combine)
+            return UINT64_MAX;
+        entry += (copies_of(plan) - 1) * combine;
+    }
+    return entry;
+}
+
+/* The cost of the `rest` iterations (fewer than one vector step) a vector
+ * loop leaves to `remainder` (`width`: an epilogue's). */
+static uint64_t remainder_cost(const lv_plan *plan, lv_remainder_t remainder, const lv_width *width, uint64_t entry, uint64_t rest)
+{
+    switch (remainder) {
+    case LV_REMAINDER_MASKED:
+        return rest ? entry + (rest + plan->lanes - 1) / plan->lanes * plan->tail_cost : LV_TAIL_SKIP;
+    case LV_REMAINDER_NARROWER:
+        return width->setup + rest / width->lanes * width->vector_cost + rest % width->lanes * plan->scalar_cost;
+    default:
+        return rest * plan->scalar_cost;
+    }
+}
+
+/* The expected cost of the vector loop, its setup and its remainder over
+ * the trip counts of trip_range, at the width vector_costs priced, with
+ * the cheapest remainder: the scalar loop, a masked tail (price_tail), or
+ * an epilogue at a narrower width priced before.  The remainder chosen in
+ * `chosen` and an epilogue's width in `bytes`, where they are not NULL. */
+static uint64_t vector_total(const lv_plan *plan, lv_remainder_t *chosen, size_t *bytes)
+{
+    uint64_t low, high;
+    trip_range(plan, &low, &high);
+    uint64_t setup = vector_setup(plan, false), step = plan->lanes * copies_of(plan), entry = plan->tail_cost ? tail_entry(plan) : UINT64_MAX;
+    uint64_t best = UINT64_MAX;
+    for (size_t candidate = 0; candidate < 2 + plan->num_widths; candidate++) {
+        lv_remainder_t remainder = candidate == 0 ? LV_REMAINDER_SCALAR : candidate == 1 ? LV_REMAINDER_MASKED : LV_REMAINDER_NARROWER;
+        const lv_width *width = candidate >= 2 ? &plan->widths[candidate - 2] : NULL;
+        if ((remainder == LV_REMAINDER_MASKED && entry == UINT64_MAX) || (width && (plan->open || width->bytes >= plan->vector->size)))
+            continue;
+        uint64_t sum = 0;
+        for (uint64_t trips = low; trips <= high; trips++)
+            sum += setup + trips / step * copies_of(plan) * plan->vector_cost + remainder_cost(plan, remainder, width, entry, trips % step);
+        uint64_t total = sum / (high - low + 1);
+        if (total < best) {
+            best = total;
+            if (chosen)
+                *chosen = remainder;
+            if (bytes)
+                *bytes = width ? width->bytes : 0;
+        }
+    }
+    return best;
 }
 
 /* The vector width: of those up to the target's preferred one at which
@@ -1631,30 +1806,38 @@ static anvil_pass_result_t choose_width(lv_plan *plan)
 {
     size_t best = 0, priced = 0;
     uint64_t best_total = 0;
+    plan->num_widths = 0;
     for (size_t bytes = 0; anvil_opt_next_vector_width(plan->ctx, plan->element, &bytes);) {
+        /* A remainder loop stays below its vector loop's width. */
+        if (plan->header->remainder_bytes && bytes > plan->header->remainder_bytes)
+            break;
         anvil_pass_result_t status = vector_costs(plan, bytes);
         if (status == ANVIL_PASS_RUN_ERROR)
             return status;
         priced = status == ANVIL_PASS_RUN_CHANGED ? bytes : 0;
         if (!priced)
             continue;
-        uint64_t total = vector_total(plan);
+        uint64_t total = vector_total(plan, NULL, NULL);
         if (!best || total < best_total) {
             best = bytes;
             best_total = total;
         }
+        if (plan->num_widths < LV_WIDTH_LIMIT)
+            plan->widths[plan->num_widths++] = (lv_width){.bytes = bytes, .lanes = plan->lanes, .vector_cost = plan->vector_cost, .setup = vector_setup(plan, true)};
     }
     if (!best)
         return ANVIL_PASS_RUN_UNCHANGED;
     return best == priced ? ANVIL_PASS_RUN_CHANGED : vector_costs(plan, best);
 }
 
-/* Whether the vector loop, its setup and the scalar remainder cost less
- * than the scalar loop alone for the (known or assumed) trip count. */
+/* Whether the vector loop, its setup and its remainder cost less than the
+ * scalar loop alone over the trip counts of trip_range (a loop that is not
+ * a remainder runs one vector at least). */
 static bool profitable(const lv_plan *plan)
 {
-    uint64_t trips = estimated_trips(plan);
-    return trips >= plan->lanes && vector_total(plan) < trips * plan->scalar_cost;
+    uint64_t low, high;
+    trip_range(plan, &low, &high);
+    return (plan->header->remainder_trips || low >= plan->lanes) && vector_total(plan, NULL, NULL) < (low + high) / 2 * plan->scalar_cost;
 }
 
 /* How many copies of the vector body one vector iteration runs: more than
@@ -1668,7 +1851,7 @@ static size_t interleave(const lv_plan *plan)
 {
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(plan->ctx);
     uint64_t trips;
-    if (!arch || plan->chain_count != 1 || plan->count > LV_INTERLEAVE_BODY)
+    if (!arch || plan->chain_count != 1 || plan->count > LV_INTERLEAVE_BODY || plan->header->remainder_trips)
         return 1;
     if (constant_trips(plan, &trips) && trips < plan->lanes * LV_INTERLEAVE * 2)
         return 1;
@@ -1793,14 +1976,17 @@ static anvil_value_t *ranges_apart(lv_plan *plan, lv_list *list, size_t a, size_
  * through overlapping within one vector, the early exits' vectors aligned,
  * with them a nonempty trip.  A nonempty trip as the only condition
  * selects start for the end instead: the guard then branches on start !=
- * end alone, where the joined form builds two truth values and their AND. */
+ * end alone, where the joined form builds two truth values and their AND.
+ * An epilogue takes the vector loop's overlap and alignment verdict
+ * (remainder_checked) for its own: a narrower vector reaches less far, and
+ * the vector loop's end keeps its streams aligned. */
 static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **checks_out)
 {
     anvil_ctx_t *ctx = plan->ctx;
     anvil_type_t *index_type = plan->phi->result->type;
     anvil_value_t *span_ops[] = {plan->limit, plan->start};
     anvil_instr_t *span = make(plan, list, ANVIL_OP_SUB, index_type, span_ops, 2);
-    anvil_value_t *rest_ops[] = {span ? span->result : NULL, index_const(plan, (int64_t)(plan->lanes * plan->interleave) - 1)};
+    anvil_value_t *rest_ops[] = {span ? span->result : NULL, index_const(plan, (int64_t)(plan->lanes * copies_of(plan)) - 1)};
     anvil_instr_t *rest = span ? make(plan, list, ANVIL_OP_AND, index_type, rest_ops, 2) : NULL;
     anvil_value_t *end_ops[] = {plan->limit, rest ? rest->result : NULL};
     anvil_instr_t *end = rest ? make(plan, list, ANVIL_OP_SUB, index_type, end_ops, 2) : NULL;
@@ -1816,7 +2002,10 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **c
             return NULL;
         safe = nonempty->result;
     }
-    bool checked = false;
+    anvil_value_t *inherited = plan->header->remainder_checked;
+    if (inherited && !(safe = all_of(plan, list, safe, inherited)))
+        return NULL;
+    bool checked = inherited != NULL;
 
     size_t pointer_size = anvil_type_size(plan->streams[0]->result->type);
     anvil_type_t *address_type = pointer_size == 8 ? ctx->type_i64 : ctx->type_i32;
@@ -1824,9 +2013,9 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **c
      * reads before an earlier one stores, so the streams must be apart by
      * every copy's lanes (mixed widths: those of the widest stream; streams
      * of different element sizes, ranges_apart). */
-    int64_t reach = (int64_t)(plan->lanes * (plan->mixed ? plan->widest : plan->element)->size * (plan->interleave ? plan->interleave : 1));
+    int64_t reach = (int64_t)(plan->lanes * (plan->mixed ? plan->widest : plan->element)->size * copies_of(plan));
     anvil_value_t *addresses[LV_STREAM_LIMIT] = {0};
-    for (size_t a = 0; a < plan->num_streams; a++) {
+    for (size_t a = 0; !inherited && a < plan->num_streams; a++) {
         for (size_t b = a + 1; b < plan->num_streams; b++) {
             if (!needs_overlap_check(plan, a, b))
                 continue;
@@ -1870,7 +2059,7 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **c
     /* Early exits read lanes past the one that leaves: only aligned
      * vectors, which stay within a protection block holding a byte the
      * scalar loop reads (see vector_costs). */
-    for (size_t stream = 0; plan->chain_count > 1 && stream < plan->num_streams; stream++) {
+    for (size_t stream = 0; !inherited && plan->chain_count > 1 && stream < plan->num_streams; stream++) {
         if (!addresses[stream] && !(addresses[stream] = stream_address(plan, list, plan->streams[stream], plan->start, address_type)))
             return NULL;
         anvil_value_t *low_ops[] = {addresses[stream], anvil_opt_make_const_int(ctx, address_type, (int64_t)plan->vector->size - 1)};
@@ -2011,14 +2200,17 @@ static bool mask_operands(lv_plan *plan, lv_map *map, lv_list *preheader, size_t
 }
 
 /* The vector body: chain[j]'s work in bodies[j], and for each early exit
- * hits[j], true when any lane leaves (the scalar loop then finds which). */
+ * hits[j], true when any lane leaves (the scalar loop then finds which).
+ * Invariants are broadcast once in `preheader`: the caller's map
+ * (plan->invariants) holds them for every body it builds.  With
+ * plan->control set (a masked iteration) the loads and stores are masked
+ * by it. */
 static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_t copies, anvil_value_t *const *indexes, anvil_value_t **hits,
                        anvil_value_t *const (*accumulators)[LV_REDUCTION_LIMIT], anvil_value_t *(*updated)[LV_REDUCTION_LIMIT])
 {
     lv_map maps[LV_INTERLEAVE];
-    lv_map invariants = {0};
     anvil_type_t *vector_pointer = anvil_type_ptr(plan->ctx, plan->vector);
-    if (!vector_pointer || copies == 0 || copies > LV_INTERLEAVE)
+    if (!vector_pointer || !plan->invariants || copies == 0 || copies > LV_INTERLEAVE)
         return false;
     for (size_t copy = 0; copy < copies; copy++) {
         maps[copy].count = 0;
@@ -2029,7 +2221,6 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
                 return false;
         }
     }
-    plan->invariants = &invariants;
     plan->origin = NULL;
     bool built = true;
 
@@ -2113,7 +2304,9 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
             }
             if (instr->op == ANVIL_OP_LOAD) {
                 operands[0] = map_get(map, instr->operands[0]);
-                made = operands[0] ? make(plan, body, ANVIL_OP_LOAD, plan->vector, operands, 1) : NULL;
+                operands[1] = plan->control;
+                made = operands[0] ? make(plan, body, plan->control ? ANVIL_OP_MASKED_LOAD : ANVIL_OP_LOAD, plan->vector, operands, plan->control ? 2 : 1)
+                                   : NULL;
                 break;
             }
             if (instr->op == ANVIL_OP_SELECT) {
@@ -2159,15 +2352,21 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
         case LV_ACCUM: {
             const lv_reduction *reduction = reduction_of(plan, instr);
             operands[0] = map_get(map, instr->operands[1 - reduction->lane_side]);
-            if (!anvil_op_is_dot(reduction->accumulate)) {
-                operands[1] = map_get(map, instr->operands[reduction->lane_side]);
-                made = operands[0] && operands[1] ? make(plan, body, reduction->accumulate, reduction->vector, operands, 2) : NULL;
-                break;
+            bool dot = anvil_op_is_dot(reduction->accumulate);
+            const anvil_instr_t *product = dot ? added_product(plan, instr->operands[reduction->lane_side]) : NULL;
+            operands[1] = map_get(map, dot ? product->operands[reduction->swapped ? 1 : 0] : instr->operands[reduction->lane_side]);
+            operands[2] = dot ? map_get(map, product->operands[reduction->swapped ? 0 : 1]) : NULL;
+            if (plan->lane_mask && operands[1]) {
+                /* Lanes past a masked iteration's count add zero (a dot
+                 * product's: one factor zero). */
+                anvil_value_t *kept_ops[] = {plan->lane_mask, operands[1], plan->zero};
+                anvil_instr_t *kept = make(plan, body, ANVIL_OP_SELECT, plan->vector, kept_ops, 3);
+                operands[1] = kept ? kept->result : NULL;
             }
-            const anvil_instr_t *product = added_product(plan, instr->operands[reduction->lane_side]);
-            operands[1] = map_get(map, product->operands[reduction->swapped ? 1 : 0]);
-            operands[2] = map_get(map, product->operands[reduction->swapped ? 0 : 1]);
-            made = operands[0] && operands[1] && operands[2] ? build_dot(plan, body, reduction, operands) : NULL;
+            if (!dot)
+                made = operands[0] && operands[1] ? make(plan, body, reduction->accumulate, reduction->vector, operands, 2) : NULL;
+            else
+                made = operands[0] && operands[1] && operands[2] ? build_dot(plan, body, reduction, operands) : NULL;
             break;
         }
         case LV_MASK: {
@@ -2181,13 +2380,14 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
         case LV_STORE:
             operands[0] = lane_value(plan, map, preheader, instr->operands[0]);
             operands[1] = map_get(map, instr->operands[1]);
-            made = operands[0] && operands[1] ? make(plan, body, ANVIL_OP_STORE, NULL, operands, 2) : NULL;
+            operands[2] = plan->control;
+            made = operands[0] && operands[1] ? make(plan, body, plan->control ? ANVIL_OP_MASKED_STORE : ANVIL_OP_STORE, NULL, operands, plan->control ? 3 : 2)
+                                              : NULL;
             break;
         }
         if (!made || (made->result && !map_put(map, instr->result, made->result)))
             built = false;
     }
-    plan->invariants = NULL;
     plan->origin = NULL;
     if (!built)
         return false;
@@ -2546,8 +2746,11 @@ static anvil_pass_result_t mixed_costs(lv_plan *plan, size_t bytes)
  * classification, priced at each width as choose_width prices one. */
 static anvil_pass_result_t choose_mixed(lv_plan *plan)
 {
-    if (plan->open || plan->chain_count != 1 || plan->num_reductions)
+    if (plan->open || plan->chain_count != 1 || plan->num_reductions || plan->header->remainder_trips)
         return ANVIL_PASS_RUN_UNCHANGED;
+    /* The scalar loop runs the remainder: no masked tail or epilogue. */
+    plan->tail_cost = 0;
+    plan->num_widths = 0;
     plan->count = plan->num_streams = 0;
     plan->element = plan->widest = plan->vector = NULL;
     memset(plan->classes, 0, sizeof(plan->classes));
@@ -2564,7 +2767,7 @@ static anvil_pass_result_t choose_mixed(lv_plan *plan)
             return status;
         if (status != ANVIL_PASS_RUN_CHANGED)
             continue;
-        uint64_t total = vector_total(plan);
+        uint64_t total = vector_total(plan, NULL, NULL);
         if (!best || total < best_total) {
             best = bytes;
             best_total = total;
@@ -2703,6 +2906,320 @@ static bool build_mixed_body(lv_plan *plan, lv_list *body, lv_list *preheader, a
     return built;
 }
 
+/* `value`, an unsigned count, in the integer type `type`. */
+static anvil_value_t *convert_count(lv_plan *plan, lv_list *list, anvil_value_t *value, anvil_type_t *type)
+{
+    if (anvil_types_equal(value->type, type))
+        return value;
+    size_t from = anvil_type_size(value->type), to = anvil_type_size(type);
+    anvil_op_t op = from == to ? ANVIL_OP_BITCAST : from > to ? ANVIL_OP_TRUNC : ANVIL_OP_ZEXT;
+    anvil_instr_t *converted = make(plan, list, op, type, &value, 1);
+    return converted ? converted->result : NULL;
+}
+
+/* The lane numbers 0, 1, ... in the integer lanes of `mask`, loaded in
+ * `list` from a constant table (an internal global named after the loop). */
+static anvil_value_t *lane_numbers(lv_plan *plan, lv_list *list, anvil_type_t *mask)
+{
+    anvil_ctx_t *ctx = plan->ctx;
+    anvil_type_t *lane = anvil_type_vector_element(mask), *mask_pointer = anvil_type_ptr(ctx, mask);
+    size_t lanes = mask->data.vector.lanes;
+    anvil_value_t *numbers[ANVIL_VECTOR_MAX_LANES];
+    if (!lane || !mask_pointer || lanes > ANVIL_VECTOR_MAX_LANES)
+        return NULL;
+    for (size_t k = 0; k < lanes; k++)
+        if (!(numbers[k] = anvil_opt_make_const_int(ctx, lane, (int64_t)k)))
+            return NULL;
+    anvil_type_t *table_type = anvil_type_array(ctx, lane, lanes), *lane_pointer = anvil_type_ptr(ctx, lane);
+    anvil_value_t *init = table_type ? anvil_const_array(ctx, lane, numbers, lanes) : NULL, *zero = index_const(plan, 0);
+    if (!init || !lane_pointer || !zero)
+        return NULL;
+    /* The table is added once its initializer exists: a later failure
+     * leaves at most an unread constant in the module. */
+    char name[160];
+    snprintf(name, sizeof(name), "%s.lanes.%u", plan->func->name ? plan->func->name : "loop", (unsigned)plan->header->id);
+    anvil_value_t *table = anvil_opt_add_internal_global(plan->func->parent, name, table_type);
+    if (!table || !anvil_global_set_initializer(table, init) || !anvil_global_set_constant(table, true))
+        return NULL;
+    anvil_value_t *table_ops[] = {table, zero, zero};
+    anvil_instr_t *first = make(plan, list, ANVIL_OP_GEP, lane_pointer, table_ops, 3);
+    if (first)
+        first->aux_type = table_type;
+    anvil_instr_t *address = first ? make(plan, list, ANVIL_OP_BITCAST, mask_pointer, &first->result, 1) : NULL;
+    anvil_instr_t *loaded = address ? make(plan, list, ANVIL_OP_LOAD, mask, &address->result, 1) : NULL;
+    return loaded ? loaded->result : NULL;
+}
+
+/* After the vector loop, in `list`: each reduction's lanes (those of
+ * every body copy) reduced, combined and, from an identity, combined with
+ * the start value. */
+static bool finish_reductions(lv_plan *plan, lv_list *list, size_t copies, anvil_value_t *const (*lanes_of)[LV_REDUCTION_LIMIT], anvil_value_t **finished)
+{
+    for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
+        const lv_reduction *r = &plan->reductions[reduction];
+        plan->origin = r->phi;
+        anvil_type_t *scalar = r->phi->result->type, *lane = anvil_type_vector_element(accumulator_vector(plan, r));
+        anvil_value_t *total = NULL;
+        for (size_t copy = 0; copy < copies; copy++) {
+            anvil_instr_t *lanes = make(plan, list, r->reduce, lane, &lanes_of[copy][reduction], 1);
+            /* Lanes wider than the accumulator wrap to the same low bits. */
+            if (lanes && !anvil_types_equal(lane, scalar))
+                lanes = make(plan, list, lane->size == scalar->size ? ANVIL_OP_BITCAST : ANVIL_OP_TRUNC, scalar, &lanes->result, 1);
+            if (lanes && total) {
+                anvil_value_t *ops[] = {total, lanes->result};
+                lanes = make(plan, list, r->combine, scalar, ops, 2);
+            }
+            if (!lanes)
+                return false;
+            total = lanes->result;
+        }
+        finished[reduction] = total;
+        if (!reduction_from_identity(r))
+            continue;
+        anvil_value_t *combine_ops[] = {r->init, total};
+        anvil_instr_t *combined = make(plan, list, r->combine, scalar, combine_ops, 2);
+        if (!combined)
+            return false;
+        finished[reduction] = combined->result;
+    }
+    plan->origin = NULL;
+    return true;
+}
+
+/* A make_phi PHI's incoming values, `first` from `from` and `second` from
+ * `back`. */
+static void set_phi(anvil_instr_t *phi, anvil_value_t *first, anvil_block_t *from, anvil_value_t *second, anvil_block_t *back)
+{
+    anvil_opt_phi_append(phi, first, from);
+    anvil_opt_phi_append(phi, second, back);
+}
+
+/* The masked tail's blocks and what the commit links. */
+typedef struct {
+    lv_list entry, body, join;
+    anvil_block_t *body_block, *join_block;
+    anvil_instr_t *rest, *index, *accumulators[LV_REDUCTION_LIMIT];
+    anvil_instr_t *joined[LV_REDUCTION_LIMIT];
+    anvil_value_t *start[LV_REDUCTION_LIMIT], *kept[LV_REDUCTION_LIMIT];
+    anvil_value_t *rest_value, *next_rest, *next_index;
+} lv_tail;
+
+/* The masked tail (LV_REMAINDER_MASKED), after the vector loop, entered
+ * only when its conditions hold (vectorize_loop's guard), leaves at index i
+ * (`index`) with the accumulators `ending` (each copy's):
+ *     vec.exit:  copies' accumulators combined lane by lane
+ *                br i != n, mask.body, mask.join
+ *     mask.body: r = phi [n - i, vec.exit], [r - lanes, mask.body]
+ *                j = phi [i, vec.exit], [j + lanes, mask.body]
+ *                the body on lanes j..j+min(r, lanes)-1, masked
+ *                br r > lanes, mask.body, mask.join
+ *     mask.join: the accumulators of either path, reduced; the index is n
+ *                on both; br vec.join, or with the bypass (plan_bypass)
+ *                br exit
+ * The scalar loop, entered at n after a masked tail, would run no
+ * iteration.  Lanes past the count neither load (they read zero) nor
+ * store; an accumulator keeps its lanes there (an accumulated lane adds
+ * zero). */
+static bool build_tail(lv_plan *plan, lv_tail *tail, lv_list *setup, anvil_value_t *index, anvil_value_t *const (*ending)[LV_REDUCTION_LIMIT],
+                       anvil_value_t **finished)
+{
+    anvil_ctx_t *ctx = plan->ctx;
+    anvil_type_t *index_type = plan->phi->result->type;
+    anvil_type_t *mask = anvil_type_vector_mask(ctx, plan->vector);
+    bool is_signed = index_type->is_signed;
+    anvil_value_t *lanes = index_const(plan, (int64_t)plan->lanes);
+    tail->body_block = anvil_block_prepare(plan->func, "mask.body");
+    tail->join_block = anvil_block_prepare(plan->func, "mask.join");
+    if (!mask || !lanes || !tail->body_block || !tail->join_block)
+        return false;
+
+    /* vec.exit: the accumulators entering the tail, the remaining count.
+     * The tail's control stands for the scalar loop's. */
+    plan->origin = plan->header->last;
+    for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
+        const lv_reduction *r = &plan->reductions[reduction];
+        anvil_value_t *total = ending[0][reduction];
+        for (size_t copy = 1; copy < copies_of(plan); copy++) {
+            anvil_value_t *ops[] = {total, ending[copy][reduction]};
+            anvil_instr_t *combined = make(plan, &tail->entry, r->combine, accumulator_vector(plan, r), ops, 2);
+            if (!combined)
+                return false;
+            total = combined->result;
+        }
+        tail->start[reduction] = total;
+    }
+    anvil_value_t *rest_ops[] = {plan->limit, index}, *left_ops[] = {index, plan->limit};
+    anvil_instr_t *rest = make(plan, &tail->entry, ANVIL_OP_SUB, index_type, rest_ops, 2);
+    anvil_instr_t *left = make(plan, &tail->entry, ANVIL_OP_CMP_NE, ctx->type_i1, left_ops, 2);
+    anvil_instr_t *branch = left ? make(plan, &tail->entry, ANVIL_OP_BR_COND, NULL, &left->result, 1) : NULL;
+    if (!rest || !branch)
+        return false;
+    branch->true_block = tail->body_block;
+    branch->false_block = tail->join_block;
+    tail->rest_value = rest->result;
+
+    /* mask.body: the count and its lane mask, then the body. */
+    tail->rest = make_phi(plan, index_type);
+    tail->index = make_phi(plan, index_type);
+    if (!tail->rest || !tail->index)
+        return false;
+    for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
+        if (!(tail->accumulators[reduction] = make_phi(plan, accumulator_vector(plan, &plan->reductions[reduction]))))
+            return false;
+    }
+    anvil_value_t *few_ops[] = {tail->rest->result, lanes};
+    anvil_instr_t *few = make(plan, &tail->body, is_signed ? ANVIL_OP_CMP_LT : ANVIL_OP_CMP_ULT, ctx->type_i1, few_ops, 2);
+    anvil_value_t *count_ops[] = {few ? few->result : NULL, tail->rest->result, lanes};
+    anvil_instr_t *count = few ? make(plan, &tail->body, ANVIL_OP_SELECT, index_type, count_ops, 3) : NULL;
+    if (!count)
+        return false;
+    anvil_value_t *lane_mask = NULL;
+    if (plan->tail_mask) {
+        anvil_type_t *lane = anvil_type_vector_element(mask);
+        anvil_value_t *numbers = lane_numbers(plan, setup, mask);
+        anvil_value_t *count_lane = numbers ? convert_count(plan, &tail->body, count->result, lane) : NULL;
+        anvil_instr_t *counts = count_lane ? make(plan, &tail->body, ANVIL_OP_SPLAT, mask, &count_lane, 1) : NULL;
+        anvil_value_t *below_ops[] = {counts ? counts->result : NULL, numbers};
+        anvil_instr_t *below = counts ? make(plan, &tail->body, ANVIL_OP_CMP_GT, mask, below_ops, 2) : NULL;
+        if (!below)
+            return false;
+        lane_mask = below->result;
+    }
+    anvil_value_t *zero = NULL;
+    for (size_t reduction = 0; reduction < plan->num_reductions && !zero; reduction++) {
+        if (plan->reductions[reduction].accumulate == ANVIL_OP_NOP)
+            continue;
+        anvil_value_t *nothing = anvil_opt_make_const_int(ctx, plan->element, 0);
+        anvil_instr_t *zeros = nothing ? make(plan, setup, ANVIL_OP_SPLAT, plan->vector, &nothing, 1) : NULL;
+        if (!zeros)
+            return false;
+        zero = zeros->result;
+    }
+    anvil_value_t *accumulator_values[LV_INTERLEAVE][LV_REDUCTION_LIMIT] = {0}, *updated[LV_INTERLEAVE][LV_REDUCTION_LIMIT] = {0};
+    for (size_t reduction = 0; reduction < plan->num_reductions; reduction++)
+        accumulator_values[0][reduction] = tail->accumulators[reduction]->result;
+    anvil_value_t *no_hits[LV_CHAIN_LIMIT] = {0};
+    anvil_value_t *firsts[LV_INTERLEAVE] = {tail->index->result};
+    plan->control = plan->tail_count ? count->result : lane_mask;
+    plan->lane_mask = lane_mask;
+    plan->zero = zero;
+    bool built = build_body(plan, &tail->body, setup, 1, firsts, no_hits, (anvil_value_t *const (*)[LV_REDUCTION_LIMIT])accumulator_values, updated);
+    plan->control = plan->lane_mask = plan->zero = NULL;
+    if (!built)
+        return false;
+    plan->origin = plan->header->last;
+    for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
+        const lv_reduction *r = &plan->reductions[reduction];
+        tail->kept[reduction] = updated[0][reduction];
+        if (r->accumulate != ANVIL_OP_NOP)
+            continue;
+        anvil_value_t *keep_ops[] = {lane_mask, updated[0][reduction], tail->accumulators[reduction]->result};
+        plan->origin = r->phi;
+        anvil_instr_t *keep = make(plan, &tail->body, ANVIL_OP_SELECT, accumulator_vector(plan, r), keep_ops, 3);
+        plan->origin = plan->header->last;
+        if (!keep)
+            return false;
+        tail->kept[reduction] = keep->result;
+    }
+    anvil_value_t *more_ops[] = {tail->rest->result, lanes}, *step_ops[] = {tail->index->result, lanes};
+    anvil_instr_t *next_rest = make(plan, &tail->body, ANVIL_OP_SUB, index_type, more_ops, 2);
+    anvil_instr_t *next_index = make(plan, &tail->body, ANVIL_OP_ADD, index_type, step_ops, 2);
+    anvil_instr_t *more = make(plan, &tail->body, is_signed ? ANVIL_OP_CMP_GT : ANVIL_OP_CMP_UGT, ctx->type_i1, more_ops, 2);
+    anvil_instr_t *again = more ? make(plan, &tail->body, ANVIL_OP_BR_COND, NULL, &more->result, 1) : NULL;
+    if (!again || !next_rest || !next_index)
+        return false;
+    again->true_block = tail->body_block;
+    again->false_block = tail->join_block;
+    tail->next_rest = next_rest->result;
+    tail->next_index = next_index->result;
+
+    /* mask.join: the accumulators of either path, reduced. */
+    anvil_value_t *joined_values[LV_INTERLEAVE][LV_REDUCTION_LIMIT] = {0};
+    for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
+        if (!(tail->joined[reduction] = make_phi(plan, accumulator_vector(plan, &plan->reductions[reduction]))))
+            return false;
+        joined_values[0][reduction] = tail->joined[reduction]->result;
+    }
+    return finish_reductions(plan, &tail->join, 1, (anvil_value_t *const (*)[LV_REDUCTION_LIMIT])joined_values, finished);
+}
+
+/* The scalar loop's exit, entered from mask.join too after a masked tail
+ * (the scalar loop would run no iteration): there PHIs take the header's
+ * values read after the loop, from the header or from mask.join (the
+ * index: n). */
+typedef struct {
+    anvil_block_t *exit;
+    anvil_instr_t *phis[1 + LV_REDUCTION_LIMIT];
+    anvil_value_t *replaced[1 + LV_REDUCTION_LIMIT];
+    size_t count;
+    bool failed;
+} lv_bypass;
+
+/* Whether a block outside the scalar loop reads `value`. */
+static bool read_after_loop(const lv_plan *plan, const anvil_value_t *value)
+{
+    for (const anvil_block_t *block = plan->func->blocks; block; block = block->next) {
+        if (in_scalar_loop(plan, block))
+            continue;
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            for (size_t operand = 0; operand < instr->num_operands; operand++)
+                if (instr->operands[operand] == value)
+                    return true;
+    }
+    return false;
+}
+
+/* The bypass, where the loop's exit has no PHI and no other predecessor
+ * (so the header's values are what reaches it) and the header's other
+ * instructions are not read after the loop; `failed` on an allocation
+ * failure. */
+static bool plan_bypass(lv_plan *plan, const lv_tail *tail, anvil_value_t *const *finished, lv_bypass *bypass)
+{
+    const anvil_instr_t *branch = plan->header->last;
+    anvil_block_t *exit = branch->true_block == plan->chain[0] ? branch->false_block : branch->true_block;
+    if (!exit || !exit->first || exit->first->op == ANVIL_OP_PHI || anvil_opt_entered_from_other(plan->func, exit, plan->header))
+        return false;
+    for (const anvil_instr_t *instr = plan->header->first; instr; instr = instr->next)
+        if (instr->op != ANVIL_OP_PHI && instr->result && read_after_loop(plan, instr->result))
+            return false;
+    for (size_t value = 0; value <= plan->num_reductions; value++) {
+        anvil_instr_t *phi = value ? plan->reductions[value - 1].phi : plan->phi;
+        if (!read_after_loop(plan, phi->result))
+            continue;
+        anvil_instr_t *merged = anvil_opt_make_phi(plan->ctx, phi->result->type, 2, "vec.done");
+        if (!merged) {
+            bypass->failed = true;
+            return false;
+        }
+        anvil_opt_phi_append(merged, phi->result, plan->header);
+        anvil_opt_phi_append(merged, value ? finished[value - 1] : plan->limit, tail->join_block);
+        bypass->replaced[bypass->count] = phi->result;
+        bypass->phis[bypass->count++] = merged;
+    }
+    bypass->exit = exit;
+    return true;
+}
+
+/* Places the bypass's PHIs and reads them after the loop. */
+static void commit_bypass(lv_plan *plan, const lv_bypass *bypass)
+{
+    for (size_t at = 0; at < bypass->count; at++)
+        anvil_opt_insert_before(bypass->exit->first, bypass->phis[at]);
+    for (anvil_block_t *block = plan->func->blocks; block; block = block->next) {
+        if (in_scalar_loop(plan, block))
+            continue;
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            bool merged = false;
+            for (size_t at = 0; at < bypass->count && !merged; at++)
+                merged = instr == bypass->phis[at];
+            for (size_t operand = 0; operand < instr->num_operands && !merged; operand++)
+                for (size_t at = 0; at < bypass->count; at++)
+                    if (instr->operands[operand] == bypass->replaced[at])
+                        instr->operands[operand] = bypass->phis[at]->result;
+        }
+    }
+}
+
 /* Builds, in front of the scalar loop:
  *     preheader:  end and checks (vector_end); br checks & start != end,
  *                 vec.setup, vec.join
@@ -2716,7 +3233,11 @@ static bool build_mixed_body(lv_plan *plan, lv_list *body, lv_list *preheader, a
  *                 likewise); br header (the scalar loop, from i)
  * A trip too short for one vector iteration skips the vector setup.  The
  * scalar loop runs the remainder, and redoes the vector iteration in which
- * a lane left, taking the original exit. */
+ * a lane left, taking the original exit; or a masked tail after vec.exit
+ * runs the remainder (build_tail: vec.join then takes n and the reduced
+ * accumulators from mask.join, which goes to the loop's exit instead
+ * where it can, plan_bypass); or the scalar loop is left to the next round
+ * for a narrower epilogue. */
 static anvil_pass_result_t vectorize_loop(lv_plan *plan)
 {
     anvil_ctx_t *ctx = plan->ctx;
@@ -2730,11 +3251,13 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     anvil_value_t *accumulator_values[LV_INTERLEAVE][LV_REDUCTION_LIMIT] = {0}, *identities[LV_REDUCTION_LIMIT] = {0};
     anvil_value_t *updated[LV_INTERLEAVE][LV_REDUCTION_LIMIT] = {0}, *finished[LV_REDUCTION_LIMIT] = {0};
     size_t copies = plan->interleave;
-    lv_list *tail = calloc(1, sizeof(*tail));
+    bool masked = plan->remainder == LV_REMAINDER_MASKED;
+    lv_list *exit_list = masked ? NULL : calloc(1, sizeof(*exit_list));
+    lv_tail *tail = masked ? calloc(1, sizeof(*tail)) : NULL;
     lv_list *entry = calloc(1, sizeof(*entry));
     anvil_instr_t *joined[LV_REDUCTION_LIMIT] = {0};
     anvil_pass_result_t result = ANVIL_PASS_RUN_ERROR;
-    if (!setup || !bodies || !tail || !entry)
+    if (!setup || !bodies || !entry || (masked ? !tail : !exit_list))
         goto done;
 
     /* Source locations: the guard, the identities and vec.setup's branch
@@ -2797,48 +3320,27 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
             firsts[copy] = offset->result;
         }
     }
+    lv_map invariants = {0};
+    plan->invariants = &invariants;
     bool body_built = plan->mixed ? build_mixed_body(plan, &bodies[0], setup, firsts[0])
                                   : build_body(plan, bodies, setup, copies, firsts, hits,
                                                (anvil_value_t *const (*)[LV_REDUCTION_LIMIT])accumulator_values, updated);
+    if (body_built && masked)
+        body_built = build_tail(plan, tail, setup, index->result, (anvil_value_t *const (*)[LV_REDUCTION_LIMIT])accumulator_values, finished);
+    else if (body_built)
+        body_built = finish_reductions(plan, exit_list, copies, (anvil_value_t *const (*)[LV_REDUCTION_LIMIT])accumulator_values, finished);
     plan->invariants = NULL;
     plan->origin = NULL;
     if (!body_built)
         goto done;
-    for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
-        const lv_reduction *r = &plan->reductions[reduction];
-        plan->origin = r->phi;
-        anvil_type_t *scalar = r->phi->result->type, *lane = anvil_type_vector_element(accumulator_vector(plan, r));
-        anvil_value_t *total = NULL;
-        for (size_t copy = 0; copy < copies; copy++) {
-            anvil_instr_t *lanes = make(plan, tail, r->reduce, lane, &accumulator_values[copy][reduction], 1);
-            /* Lanes wider than the accumulator wrap to the same low bits. */
-            if (lanes && !anvil_types_equal(lane, scalar))
-                lanes = make(plan, tail, lane->size == scalar->size ? ANVIL_OP_BITCAST : ANVIL_OP_TRUNC, scalar, &lanes->result, 1);
-            if (lanes && total) {
-                anvil_value_t *ops[] = {total, lanes->result};
-                lanes = make(plan, tail, r->combine, scalar, ops, 2);
-            }
-            if (!lanes)
-                goto done;
-            total = lanes->result;
-        }
-        finished[reduction] = total;
-        if (!reduction_from_identity(r))
-            continue;
-        anvil_value_t *combine_ops[] = {r->init, total};
-        anvil_instr_t *combined = make(plan, tail, r->combine, scalar, combine_ops, 2);
-        if (!combined)
-            goto done;
-        finished[reduction] = combined->result;
-    }
-    plan->origin = NULL;
     for (size_t block = 0; block < blocks; block++) {
         if (!(vector_bodies[block] = anvil_block_prepare(plan->func, "vec.body")))
             goto done;
     }
 
     /* Terminators: early-exit tests, the latch's step and back edge, the
-     * header's trip test and the exit's resumption of the scalar loop. */
+     * header's trip test, the exit's (or the masked tail's) resumption of
+     * the scalar loop and the guard. */
     anvil_instr_t *exits[LV_CHAIN_LIMIT] = {0};
     for (size_t block = 0; block + 1 < blocks; block++) {
         plan->origin = plan->chain[block]->last;
@@ -2859,7 +3361,12 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     plan->origin = plan->header->last;
     anvil_instr_t *more = make(plan, setup, ANVIL_OP_CMP_NE, ctx->type_i1, more_ops, 2);
     anvil_instr_t *test = more ? make(plan, setup, ANVIL_OP_BR_COND, NULL, &more->result, 1) : NULL;
-    anvil_instr_t *resume = make(plan, setup, ANVIL_OP_BR, NULL, NULL, 0);
+    /* After a masked tail the index is n: its join leaves the loop where
+     * the bypass can, else resumes the scalar loop (which runs no
+     * iteration). */
+    lv_bypass bypass = {0};
+    bool bypassed = masked && plan_bypass(plan, tail, finished, &bypass);
+    anvil_instr_t *resume = bypass.failed ? NULL : make(plan, masked ? &tail->join : exit_list, ANVIL_OP_BR, NULL, NULL, 0);
     plan->origin = plan->preheader->last;
     anvil_instr_t *enter = make(plan, setup, ANVIL_OP_BR, NULL, NULL, 0);
     anvil_instr_t *any = make(plan, entry, ANVIL_OP_CMP_NE, ctx->type_i1, any_ops, 2);
@@ -2871,7 +3378,7 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     back->true_block = vector_header;
     test->true_block = vector_bodies[0];
     test->false_block = vector_exit;
-    resume->true_block = vector_join;
+    resume->true_block = bypassed ? bypass.exit : vector_join;
     enter->true_block = vector_header;
     guard->true_block = vector_setup;
     guard->false_block = vector_join;
@@ -2887,25 +3394,17 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     anvil_block_append_prepared(plan->preheader, guard);
     for (size_t item = 0; item < setup->count; item++) {
         anvil_instr_t *instr = setup->items[item];
-        if (instr != more && instr != test && instr != resume && instr != enter)
+        if (instr != more && instr != test && instr != enter)
             anvil_block_append_prepared(vector_setup, instr);
     }
     anvil_block_append_prepared(vector_setup, enter);
 
-    index->operands[0] = plan->start;
-    index->phi_blocks[0] = vector_setup;
-    index->operands[1] = step->result;
-    index->phi_blocks[1] = vector_bodies[blocks - 1];
-    index->num_operands = index->num_phi_incoming = 2;
+    set_phi(index, plan->start, vector_setup, step->result, vector_bodies[blocks - 1]);
     anvil_block_append_prepared(vector_header, index);
     for (size_t copy = 0; copy < copies; copy++) {
         for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
             anvil_instr_t *phi = accumulators[copy][reduction];
-            phi->operands[0] = identities[reduction];
-            phi->phi_blocks[0] = vector_setup;
-            phi->operands[1] = updated[copy][reduction];
-            phi->phi_blocks[1] = vector_bodies[blocks - 1];
-            phi->num_operands = phi->num_phi_incoming = 2;
+            set_phi(phi, identities[reduction], vector_setup, updated[copy][reduction], vector_bodies[blocks - 1]);
             anvil_block_append_prepared(vector_header, phi);
         }
     }
@@ -2915,15 +3414,43 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
         for (size_t item = 0; item < bodies[block].count; item++)
             anvil_block_append_prepared(vector_bodies[block], bodies[block].items[item]);
     }
-    for (size_t item = 0; item < tail->count; item++)
-        anvil_block_append_prepared(vector_exit, tail->items[item]);
-    anvil_block_append_prepared(vector_exit, resume);
+    lv_list *exit_items = masked ? &tail->entry : exit_list;
+    for (size_t item = 0; item < exit_items->count; item++)
+        anvil_block_append_prepared(vector_exit, exit_items->items[item]);
+
+    /* vec.join's second entry: from vec.exit with the vector index, or
+     * from mask.join with n, unless the bypass takes mask.join to the
+     * exit. */
+    anvil_block_t *joining = vector_exit;
+    anvil_value_t *index_out = index->result;
+    if (masked) {
+        set_phi(tail->rest, tail->rest_value, vector_exit, tail->next_rest, tail->body_block);
+        set_phi(tail->index, index->result, vector_exit, tail->next_index, tail->body_block);
+        anvil_block_append_prepared(tail->body_block, tail->rest);
+        anvil_block_append_prepared(tail->body_block, tail->index);
+        for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
+            set_phi(tail->accumulators[reduction], tail->start[reduction], vector_exit, tail->kept[reduction], tail->body_block);
+            anvil_block_append_prepared(tail->body_block, tail->accumulators[reduction]);
+        }
+        for (size_t item = 0; item < tail->body.count; item++)
+            anvil_block_append_prepared(tail->body_block, tail->body.items[item]);
+        for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
+            set_phi(tail->joined[reduction], tail->start[reduction], vector_exit, tail->kept[reduction], tail->body_block);
+            anvil_block_append_prepared(tail->join_block, tail->joined[reduction]);
+        }
+        for (size_t item = 0; item < tail->join.count; item++)
+            anvil_block_append_prepared(tail->join_block, tail->join.items[item]);
+        joining = bypassed ? NULL : tail->join_block;
+        index_out = plan->limit;
+    }
     anvil_opt_phi_append(resumed, plan->start, plan->preheader);
-    anvil_opt_phi_append(resumed, index->result, vector_exit);
+    if (joining)
+        anvil_opt_phi_append(resumed, index_out, joining);
     anvil_block_append_prepared(vector_join, resumed);
     for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
         anvil_opt_phi_append(joined[reduction], plan->reductions[reduction].init, plan->preheader);
-        anvil_opt_phi_append(joined[reduction], finished[reduction], vector_exit);
+        if (joining)
+            anvil_opt_phi_append(joined[reduction], finished[reduction], joining);
         anvil_block_append_prepared(vector_join, joined[reduction]);
     }
     anvil_block_append_prepared(vector_join, proceed);
@@ -2943,6 +3470,8 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
             }
         }
     }
+    if (bypassed)
+        commit_bypass(plan, &bypass);
 
     anvil_block_t *anchor = plan->preheader;
     anvil_func_insert_block_after(plan->func, anchor, vector_setup);
@@ -2954,15 +3483,29 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
         anchor = vector_bodies[block];
     }
     anvil_func_insert_block_after(plan->func, anchor, vector_exit);
-    anvil_func_insert_block_after(plan->func, vector_exit, vector_join);
-    plan->header->vectorized = true;
+    anchor = vector_exit;
+    if (masked) {
+        anvil_func_insert_block_after(plan->func, anchor, tail->body_block);
+        anvil_func_insert_block_after(plan->func, tail->body_block, tail->join_block);
+        anchor = tail->join_block;
+    }
+    anvil_func_insert_block_after(plan->func, anchor, vector_join);
+    /* The scalar loop: done with, or left to a narrower vector loop that
+     * runs fewer than one step of this one. */
+    bool narrower = plan->remainder == LV_REMAINDER_NARROWER;
+    plan->header->vectorized = !narrower;
+    plan->header->remainder_bytes = narrower ? (uint16_t)plan->remainder_bytes : 0;
+    plan->header->remainder_trips = narrower ? (uint16_t)(plan->lanes * copies - 1) : 0;
+    plan->header->remainder_checked = narrower ? checks : NULL;
     anvil_func_invalidate_cfg(plan->func);
     result = ANVIL_PASS_RUN_CHANGED;
 
 done:
+    plan->invariants = NULL;
     plan->origin = NULL;
     free(setup);
     free(bodies);
+    free(exit_list);
     free(tail);
     free(entry);
     return result;
@@ -3049,17 +3592,6 @@ static anvil_pass_result_t index_pointer_search(anvil_func_t *func, const anvil_
     return ANVIL_PASS_RUN_CHANGED;
 }
 
-/* A value of integer type `type` from the non-negative integer `value`. */
-static anvil_value_t *convert_count(lv_plan *plan, lv_list *list, anvil_value_t *value, anvil_type_t *type)
-{
-    if (anvil_types_equal(value->type, type))
-        return value;
-    size_t from = anvil_type_size(value->type), to = anvil_type_size(type);
-    anvil_op_t op = from == to ? ANVIL_OP_BITCAST : from > to ? ANVIL_OP_TRUNC : ANVIL_OP_ZEXT;
-    anvil_instr_t *converted = make(plan, list, op, type, &value, 1);
-    return converted ? converted->result : NULL;
-}
-
 /* An open search (match_open_loop).  The preheader computes the stream's
  * first address a, off = (a mod V) / size, the elements before base[start]
  * in its aligned vector, and the vector loop's first index start - off;
@@ -3115,26 +3647,10 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
     }
 
     /* The first vector's lanes from off on: lane numbers >= off. */
-    anvil_value_t *numbers[ANVIL_VECTOR_MAX_LANES];
-    for (size_t k = 0; k < lanes; k++)
-        if (!(numbers[k] = anvil_opt_make_const_int(ctx, lane, (int64_t)k)))
-            goto done;
-    anvil_type_t *table_type = anvil_type_array(ctx, lane, lanes);
-    char name[160];
-    snprintf(name, sizeof(name), "%s.lanes.%u", plan->func->name ? plan->func->name : "loop", (unsigned)plan->header->id);
-    anvil_value_t *table = anvil_opt_add_internal_global(plan->func->parent, name, table_type);
-    anvil_value_t *init = table ? anvil_const_array(ctx, lane, numbers, lanes) : NULL;
-    if (!may_run || !init || !anvil_global_set_initializer(table, init) || !anvil_global_set_constant(table, true))
-        goto done;
-    anvil_value_t *table_ops[] = {table, index_const(plan, 0), index_const(plan, 0)};
-    anvil_instr_t *table_first = make(plan, setup, ANVIL_OP_GEP, anvil_type_ptr(ctx, lane), table_ops, 3);
-    if (table_first)
-        table_first->aux_type = table_type;
-    anvil_instr_t *table_address = table_first ? make(plan, setup, ANVIL_OP_BITCAST, mask_pointer, &table_first->result, 1) : NULL;
-    anvil_instr_t *lane_numbers = table_address ? make(plan, setup, ANVIL_OP_LOAD, mask, &table_address->result, 1) : NULL;
-    anvil_value_t *off_lane = lane_numbers ? convert_count(plan, setup, off->result, lane) : NULL;
+    anvil_value_t *numbers = may_run ? lane_numbers(plan, setup, mask) : NULL;
+    anvil_value_t *off_lane = numbers ? convert_count(plan, setup, off->result, lane) : NULL;
     anvil_instr_t *offs = off_lane ? make(plan, setup, ANVIL_OP_SPLAT, mask, &off_lane, 1) : NULL;
-    anvil_value_t *from_ops[] = {lane_numbers ? lane_numbers->result : NULL, offs ? offs->result : NULL};
+    anvil_value_t *from_ops[] = {numbers, offs ? offs->result : NULL};
     anvil_instr_t *first_keep = offs ? make(plan, setup, ANVIL_OP_CMP_GE, mask, from_ops, 2) : NULL;
     anvil_value_t *all_lanes = anvil_opt_make_const_int(ctx, lane, -1);
     anvil_instr_t *every = first_keep && all_lanes ? make(plan, setup, ANVIL_OP_SPLAT, mask, &all_lanes, 1) : NULL;
@@ -3150,6 +3666,8 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
         goto done;
     plan->keep = keep->result;
     anvil_value_t *firsts[LV_INTERLEAVE] = {index->result};
+    lv_map invariants = {0};
+    plan->invariants = &invariants;
     bool body_built = build_body(plan, bodies, setup, 1, firsts, hits, (anvil_value_t *const (*)[LV_REDUCTION_LIMIT])no_accumulators, no_updates);
     plan->invariants = NULL;
     plan->origin = NULL;
@@ -3201,11 +3719,7 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
     anvil_instr_t *phis[2] = {index, keep};
     anvil_value_t *initial[2] = {first->result, first_keep->result}, *again[2] = {step->result, every->result};
     for (size_t p = 0; p < 2; p++) {
-        phis[p]->operands[0] = initial[p];
-        phis[p]->phi_blocks[0] = plan->preheader;
-        phis[p]->operands[1] = again[p];
-        phis[p]->phi_blocks[1] = vector_bodies[1];
-        phis[p]->num_operands = phis[p]->num_phi_incoming = 2;
+        set_phi(phis[p], initial[p], plan->preheader, again[p], vector_bodies[1]);
         anvil_block_append_prepared(vector_header, phis[p]);
     }
     anvil_block_append_prepared(vector_header, enter);
@@ -3270,6 +3784,7 @@ static bool vectorize_at(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const a
         status = choose_mixed(plan);
     if (status == ANVIL_PASS_RUN_CHANGED) {
         plan->interleave = plan->open || plan->mixed ? 1 : interleave(plan);
+        vector_total(plan, &plan->remainder, &plan->remainder_bytes);
         status = !profitable(plan) ? ANVIL_PASS_RUN_UNCHANGED : plan->open ? vectorize_open(plan) : vectorize_loop(plan);
     }
     if (status != ANVIL_PASS_RUN_CHANGED)
@@ -3279,7 +3794,7 @@ static bool vectorize_at(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const a
     return status == ANVIL_PASS_RUN_CHANGED;
 }
 
-anvil_pass_result_t anvil_pass_loop_vectorize(anvil_func_t *func)
+static anvil_pass_result_t loop_vectorize(anvil_func_t *func)
 {
     if (!func || !func->parent || !func->owner_ctx)
         return ANVIL_PASS_RUN_ERROR;
@@ -3288,6 +3803,17 @@ anvil_pass_result_t anvil_pass_loop_vectorize(anvil_func_t *func)
         return ANVIL_PASS_RUN_UNCHANGED;
 
     /* A vectorized loop's header is marked, and an indexed search is matched
-     * by the next round. */
+     * by the next round; a scalar loop left for a narrower epilogue is
+     * offered again with fewer trips (remainder_trips). */
     return anvil_opt_rewrite_loops(func, false, vectorize_at, NULL);
+}
+
+/* The pass, then the vector loops' verdicts it left for epilogues
+ * forgotten: they name values later passes may change. */
+anvil_pass_result_t anvil_pass_loop_vectorize(anvil_func_t *func)
+{
+    anvil_pass_result_t result = loop_vectorize(func);
+    for (anvil_block_t *block = func ? func->blocks : NULL; block; block = block->next)
+        block->remainder_checked = NULL;
+    return result;
 }

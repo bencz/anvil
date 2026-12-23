@@ -682,6 +682,38 @@ anvil_value_t *anvil_build_mem_compare(anvil_ctx_t *ctx, anvil_value_t *a, anvil
     return instr ? instr->result : NULL;
 }
 
+anvil_value_t *anvil_build_masked_load(anvil_ctx_t *ctx, anvil_type_t *vector_type, anvil_value_t *ptr, anvil_value_t *control, const char *name)
+{
+    if (!ctx || !vector_type || vector_type->owner_ctx != ctx || !builder_value_is_usable(ctx, ptr) || !builder_value_is_usable(ctx, control) ||
+        !anvil_sem_masked_access_types(ptr, vector_type, control->type)) {
+        builder_invalid(ctx, "Masked load requires a vector type, a pointer to it and a lane count or mask");
+        return NULL;
+    }
+    anvil_instr_t *instr = anvil_instr_create(ctx, ANVIL_OP_MASKED_LOAD, vector_type, name);
+    if (!instr)
+        return NULL;
+    anvil_value_t *operands[] = {ptr, control};
+    if (!add_operands(instr, operands, 2))
+        return builder_discard(ctx, instr);
+    return finish_value(ctx, instr);
+}
+
+bool anvil_build_masked_store(anvil_ctx_t *ctx, anvil_value_t *value, anvil_value_t *ptr, anvil_value_t *control)
+{
+    if (!ctx || !builder_value_is_usable(ctx, value) || !builder_value_is_usable(ctx, ptr) || !builder_value_is_usable(ctx, control) ||
+        !anvil_sem_masked_access_types(ptr, value->type, control->type)) {
+        builder_invalid(ctx, "Masked store requires a vector, a pointer to it and a lane count or mask");
+        return false;
+    }
+    anvil_instr_t *instr = anvil_instr_create(ctx, ANVIL_OP_MASKED_STORE, ctx->type_void, NULL);
+    if (!instr)
+        return false;
+    anvil_value_t *operands[] = {value, ptr, control};
+    if (!add_operands(instr, operands, 3))
+        return builder_discard(ctx, instr) != NULL;
+    return builder_insert(ctx, instr);
+}
+
 anvil_value_t *anvil_build_gep(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *ptr,
                                 anvil_value_t **indices, size_t num_indices, const char *name)
 {

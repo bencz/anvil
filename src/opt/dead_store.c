@@ -40,7 +40,7 @@ static bool may_read_memory(anvil_instr_t *instr, const anvil_value_t *ptr)
     if (anvil_op_is_mem(instr->op))
         return anvil_memory_block_touches(instr, ptr, 0, false);
 
-    return instr->op == ANVIL_OP_LOAD;
+    return instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_MASKED_LOAD;
 }
 
 static bool may_exit_before_overwrite(const anvil_instr_t *instr)
@@ -56,6 +56,7 @@ static bool may_exit_before_overwrite(const anvil_instr_t *instr)
         case ANVIL_OP_MEM_MOVE:
         case ANVIL_OP_MEM_FILL:
         case ANVIL_OP_MEM_COMPARE:
+        case ANVIL_OP_MASKED_STORE:
         case ANVIL_OP_ALLOCA:
         case ANVIL_OP_FADD:
         case ANVIL_OP_FSUB:

@@ -116,21 +116,41 @@ static inline bool anvil_opt_call_repeatable(const anvil_instr_t *call)
     return call->result && !(anvil_opt_call_effects(call) & ANVIL_OPT_CALL_CHANGES);
 }
 
-/* Whether `instr` may change memory a call reads: a store, a block
- * memory operation that writes, an atomic or volatile access, a call that
- * writes memory or is observable. */
+/* A load or a store, plain or masked: the memory it may touch, `*size`
+ * bytes at `*pointer` (a masked access's whole vector: the passes treat it
+ * as an access of that memory that no other access replaces or forwards),
+ * and in `*write` whether it writes.  False for any other instruction and a
+ * malformed one. */
+static inline bool anvil_opt_access_range(const anvil_instr_t *instr, anvil_value_t **pointer, size_t *size, bool *write)
+{
+    bool load = instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_MASKED_LOAD;
+    if (!load && instr->op != ANVIL_OP_STORE && instr->op != ANVIL_OP_MASKED_STORE)
+        return false;
+    size_t operands = (load ? 1u : 2u) + anvil_op_is_masked_access(instr->op);
+    if (instr->num_operands != operands || (load && !instr->result))
+        return false;
+    *pointer = instr->operands[load ? 0 : 1];
+    *size = load ? instr->result->type->size : instr->operands[0]->type->size;
+    *write = !load;
+    return true;
+}
+
+/* Whether `instr` may change memory a call reads: a store (masked too), a
+ * block memory operation that writes, an atomic or volatile access, a call
+ * that writes memory or is observable. */
 static inline bool anvil_opt_may_change_memory(const anvil_instr_t *instr)
 {
     if (instr->op == ANVIL_OP_CALL)
         return (anvil_opt_call_effects(instr) & ANVIL_OPT_CALL_CHANGES) != 0;
-    return instr->op == ANVIL_OP_STORE || anvil_mem_op_writes(instr->op) || anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile;
+    return instr->op == ANVIL_OP_STORE || instr->op == ANVIL_OP_MASKED_STORE || anvil_mem_op_writes(instr->op) || anvil_op_is_atomic(instr->op) ||
+           instr->memory_access.is_volatile;
 }
 
 /* Whether `instr` may change memory `call` reads: as above, a store or a
  * block write (volatile or not) only where the call may read. */
 static inline bool anvil_opt_changes_call_memory(const anvil_instr_t *instr, const anvil_instr_t *call)
 {
-    if (instr->op == ANVIL_OP_STORE && instr->num_operands == 2)
+    if ((instr->op == ANVIL_OP_STORE && instr->num_operands == 2) || (instr->op == ANVIL_OP_MASKED_STORE && instr->num_operands == 3))
         return anvil_memory_call_touches(call, instr->operands[1], false);
     if (anvil_mem_op_writes(instr->op) && instr->num_operands == 3)
         return anvil_memory_call_touches(call, instr->operands[ANVIL_MEM_OPERAND_DST], false);

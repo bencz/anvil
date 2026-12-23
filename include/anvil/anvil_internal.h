@@ -35,6 +35,12 @@ unsigned anvil_instr_call_effects(const anvil_instr_t *instr);
 anvil_func_t *anvil_instr_direct_callee(const anvil_instr_t *instr);
 bool anvil_op_is_atomic(anvil_op_t op);
 
+/* The masked vector accesses, MASKED_LOAD and MASKED_STORE. */
+static inline bool anvil_op_is_masked_access(anvil_op_t op)
+{
+    return op == ANVIL_OP_MASKED_LOAD || op == ANVIL_OP_MASKED_STORE;
+}
+
 /* The block memory operations, ANVIL_OP_MEM_COPY to ANVIL_OP_MEM_COMPARE,
  * and an operation's index among them. */
 enum { ANVIL_MEM_OPS = ANVIL_OP_MEM_COMPARE - ANVIL_OP_MEM_COPY + 1 };
@@ -421,6 +427,15 @@ struct anvil_block {
     /* Header of a loop that already has a vector copy (it now runs the
      * remaining iterations); the loop vectorizer leaves it alone. */
     bool vectorized;
+    /* Header of a vector loop's remainder (at most remainder_trips
+     * iterations) left to a vector copy of at most remainder_bytes (an
+     * epilogue); 0 when the loop is not one. */
+    uint16_t remainder_bytes;
+    uint16_t remainder_trips;
+    /* While the loop vectorizer runs (it clears it before returning): the
+     * vector loop's overlap and alignment verdict, which the epilogue's
+     * checks would only repeat; NULL when there is none. */
+    anvil_value_t *remainder_checked;
     /* Header of a loop runtime unrolling already handled (both loops). */
     bool unrolled;
     /* Rarely runs (anvil_block_set_cold). */
@@ -1162,6 +1177,9 @@ bool anvil_op_is_accumulate(anvil_op_t op);
 bool anvil_op_is_dot(anvil_op_t op);
 bool anvil_op_accumulates_lanes(anvil_op_t op);
 bool anvil_sem_dot_types(anvil_op_t op, const anvil_type_t *acc, const anvil_type_t *a, const anvil_type_t *b, const anvil_type_t *result);
+/* A masked access of `vector` through `pointer` (to that vector) under
+ * `control`: a 32- or 64-bit integer lane count or the vector's lane mask. */
+bool anvil_sem_masked_access_types(const anvil_value_t *pointer, const anvil_type_t *vector, const anvil_type_t *control);
 bool anvil_sem_select_types(const anvil_type_t *cond, const anvil_type_t *then_type, const anvil_type_t *else_type,
                             const anvil_type_t *result);
 bool anvil_sem_shift_types(const anvil_type_t *value, const anvil_type_t *amount, const anvil_type_t *result);

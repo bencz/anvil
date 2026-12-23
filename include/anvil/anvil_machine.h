@@ -138,10 +138,11 @@ bool anvil_mir_op_is_unsigned_compare(anvil_mir_opcode_t op);
 /* The operand holding the address a LOAD (0) or a STORE (1) accesses;
  * SIZE_MAX for other operations. */
 size_t anvil_mir_op_address_operand(anvil_mir_opcode_t op);
-/* Whether `op` may write memory: a store (spill stores and memory updates
- * too), an atomic, a decimal operation, va_start's cursor, a call or an
- * outgoing stack argument. */
-bool anvil_mir_op_writes_memory(anvil_mir_opcode_t op);
+/* Whether `op` (of IR operation `ir_op`) may write memory: a store (spill
+ * stores and memory updates too), a masked vector store, an atomic, a
+ * decimal operation, va_start's cursor, a call or an outgoing stack
+ * argument. */
+bool anvil_mir_op_writes_memory(anvil_mir_opcode_t op, anvil_op_t ir_op);
 
 typedef struct anvil_mir_func anvil_mir_func_t;
 

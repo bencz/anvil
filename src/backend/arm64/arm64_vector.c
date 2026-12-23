@@ -7,6 +7,7 @@
 #define CSSC ANVIL_FEATURE_ARM64_CSSC
 #define DOTPROD ANVIL_FEATURE_ARM64_DOTPROD
 #define I8MM ANVIL_FEATURE_ARM64_I8MM
+#define SVE (ANVIL_FEATURE_ARM64_NEON | ANVIL_FEATURE_ARM64_SVE)
 #define L ANVIL_VECTOR_SHAPE_LANES
 #define U ANVIL_VECTOR_SHAPE_UNIFORM
 #define INT ANVIL_VECTOR_LANES_INT
@@ -27,6 +28,12 @@
 const anvil_vector_isa_t arm64_vector_isa[] = {
     {ANVIL_OP_LOAD, 0, ANY, L, NEON, 1, "ldr", V128, PLAIN},
     {ANVIL_OP_STORE, 0, ANY, L, NEON, 1, "str", V128, PLAIN},
+    /* SVE: the first `count` lanes (UNIFORM: the count in a general
+     * register), whilelo making them p0's, then a predicated contiguous
+     * access of the register whose low 128 bits are the NEON vector.  A
+     * lane past the count neither faults nor is written, and loads as zero. */
+    {ANVIL_OP_MASKED_LOAD, 0, ANY, U, SVE, 2, "ld1", V128, PLAIN},
+    {ANVIL_OP_MASKED_STORE, 0, ANY, U, SVE, 2, "st1", V128, PLAIN},
 
     {ANVIL_OP_FADD, 32, FP, L, NEON, 1, "fadd", V128, PLAIN},
     {ANVIL_OP_FADD, 64, FP, L, NEON, 1, "fadd", V128, PLAIN},

@@ -112,6 +112,8 @@ static const anvil_op_info_t op_infos[ANVIL_OP_COUNT] = {
     [ANVIL_OP_DOT_ZEXT] = {"dot_zext", ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(3)},
     [ANVIL_OP_DOT_SEXT] = {"dot_sext", ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(3)},
     [ANVIL_OP_DOT_ZEXT_SEXT] = {"dot_zext_sext", ANVIL_OPF_RESULT | ANVIL_OPF_LANES, FIXED(3)},
+    [ANVIL_OP_MASKED_LOAD] = {"masked_load", ANVIL_OPF_MEMORY | ANVIL_OPF_TRAPS | ANVIL_OPF_RESULT, FIXED(2)},
+    [ANVIL_OP_MASKED_STORE] = {"masked_store", ANVIL_OPF_MEMORY | ANVIL_OPF_TRAPS, FIXED(3)},
 };
 
 const anvil_op_info_t *anvil_op_info(anvil_op_t op)

@@ -311,6 +311,12 @@ typedef enum {
     ANVIL_OP_DOT_ZEXT,
     ANVIL_OP_DOT_SEXT,
     ANVIL_OP_DOT_ZEXT_SEXT,
+    /* Vector accesses of some lanes (anvil_build_masked_load/store): the
+     * first `count` lanes (an integer control) or those whose lane-mask
+     * lane is all ones (a vector control); the other lanes touch no
+     * memory and a load gives them zero. */
+    ANVIL_OP_MASKED_LOAD,
+    ANVIL_OP_MASKED_STORE,
 
     ANVIL_OP_COUNT
 } anvil_op_t;
@@ -1071,10 +1077,12 @@ anvil_func_t *anvil_func_declare_linkage(anvil_module_t *mod,
 /* Get function as a value (for use in calls) */
 anvil_value_t *anvil_func_get_value(anvil_func_t *func);
 /* Permit packing independent FP operations. Results keep their lane-wise
- * arithmetic (bit for bit what the scalar code computes), but the order of
- * FP exception observations may change.  Enabled by default, as clang's -O2
- * vectorizes; disable it where exception-flag order is observed.  This does
- * not permit reassociation (reductions) or contraction. */
+ * arithmetic (bit for bit what the scalar code computes), but the FP
+ * exception flags raised may differ: their order, and the flags of lanes a
+ * masked remainder computes on zeros past the loop's end.  Enabled by
+ * default, as clang's -O2 vectorizes; disable it where exception flags are
+ * observed (the IR does not make them observable state, doc/IR.md).  This
+ * does not permit reassociation (reductions) or contraction. */
 void anvil_func_set_fp_vectorization(anvil_func_t *func, bool enabled);
 /* Permit reordering FP additions (a vectorized sum adds its lanes in
  * another order, so the rounding differs).  Disabled by default. */
@@ -1549,6 +1557,18 @@ anvil_value_t *anvil_build_narrow(anvil_ctx_t *ctx, anvil_op_t cast, anvil_value
  * target prices it (ANVIL_VECTOR_SHAPE_SCALAR for scalars); the optimizer
  * forms it from a select of a comparison of its arms. */
 anvil_value_t *anvil_build_min_max(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *lhs, anvil_value_t *rhs, const char *name);
+/* A load of the lanes of `vector_type` that `control` selects from `ptr`
+ * (a pointer to that vector type), the other lanes zero; a store of the
+ * selected lanes of `value`.  `control` is a 32- or 64-bit integer `count` from 0 to
+ * the lane count, selecting lanes 0 to count - 1 (a larger count is
+ * undefined), or a lane mask of the vector (anvil_type_vector_mask: each
+ * lane all ones or zero) selecting the lanes that are all ones.  The other
+ * lanes neither read nor write memory, so they cannot fault: a loop's last
+ * partial vector.  Only where the target prices the form: the count in
+ * the UNIFORM shape, the mask in the LANES shape (anvil_vector_shape_cost
+ * on the vector type). */
+anvil_value_t *anvil_build_masked_load(anvil_ctx_t *ctx, anvil_type_t *vector_type, anvil_value_t *ptr, anvil_value_t *control, const char *name);
+bool anvil_build_masked_store(anvil_ctx_t *ctx, anvil_value_t *value, anvil_value_t *ptr, anvil_value_t *control);
 /* The widening shape of `ratio` (2, 4 or 8), and the ratio of a widening
  * from `narrow` to `wide` (0: none). */
 anvil_vector_shape_t anvil_vector_widen_shape(unsigned ratio);

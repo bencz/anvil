@@ -1443,6 +1443,17 @@ bool anvil_sem_dot_types(anvil_op_t op, const anvil_type_t *acc, const anvil_typ
     return anvil_op_is_dot(op) && acc && result && anvil_types_equal(acc, result) && a && b && anvil_types_equal(a, b) && (ratio == 2 || ratio == 4);
 }
 
+bool anvil_sem_masked_access_types(const anvil_value_t *pointer, const anvil_type_t *vector, const anvil_type_t *control)
+{
+    if (!vector || vector->kind != ANVIL_TYPE_VECTOR || !control || !anvil_types_equal(anvil_sem_memory_object_type(pointer), vector))
+        return false;
+    if (control->kind == ANVIL_TYPE_VECTOR)
+        return anvil_sem_mask_of(control, vector);
+    /* A count fills its register: an ABI may leave the bits above a
+     * narrower one unspecified, and a count form reads the whole register. */
+    return control->kind == ANVIL_TYPE_I32 || control->kind == ANVIL_TYPE_U32 || control->kind == ANVIL_TYPE_I64 || control->kind == ANVIL_TYPE_U64;
+}
+
 bool anvil_sem_fma_types(const anvil_type_t *a, const anvil_type_t *b, const anvil_type_t *c, const anvil_type_t *result)
 {
     if (!a || !anvil_types_equal(a, b) || !anvil_types_equal(a, c) || !anvil_types_equal(a, result))
@@ -1565,6 +1576,7 @@ bool anvil_sem_operand_is_address(anvil_op_t op, size_t index)
 {
     switch (op) {
     case ANVIL_OP_LOAD:
+    case ANVIL_OP_MASKED_LOAD:
     case ANVIL_OP_GEP:
     case ANVIL_OP_STRUCT_GEP:
     case ANVIL_OP_ATOMIC_LOAD:
@@ -1573,6 +1585,7 @@ bool anvil_sem_operand_is_address(anvil_op_t op, size_t index)
     case ANVIL_OP_ATOMIC_CMPXCHG:
         return index == 0;
     case ANVIL_OP_STORE:
+    case ANVIL_OP_MASKED_STORE:
         return index == 1;
     case ANVIL_OP_MEM_COPY:
     case ANVIL_OP_MEM_MOVE:

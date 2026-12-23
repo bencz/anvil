@@ -187,6 +187,9 @@ static bool legal_instr(const anvil_mir_legal_target_t *target, const anvil_mir_
         return anvil_vector_isa_for_mir(target->scalar_isa, target->scalar_isa_count, mir, index, instr, features) ||
                anvil_format_failure(error, error_len, "%s MIR instruction %zu has no form on this CPU", target->name, index);
     case ANVIL_MIR_OP_VECTOR:
+        if (anvil_op_is_masked_access(instr->ir_op) &&
+            !anvil_mir_legal_pointer(target, mir, anvil_mir_get_instr_use(mir, index, instr->ir_op == ANVIL_OP_MASKED_STORE), index, error, error_len))
+            return false;
         return anvil_vector_isa_for_mir(target->vector_isa, target->vector_isa_count, mir, index, instr, features) ||
                anvil_format_failure(error, error_len, "%s MIR vector instruction %zu has no form on this CPU", target->name, index);
     case ANVIL_MIR_OP_ADD:

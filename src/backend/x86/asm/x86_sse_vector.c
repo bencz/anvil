@@ -721,6 +721,26 @@ static void sse_fma(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, anvil_m
     anvil_strbuf_appendf(p->code, "\tvfmadd%s%c%c %s, %s, %s\n", form, packing, precision, names[first], names[second], dst);
 }
 
+/* A masked access (MASKED_LOAD: address, mask; MASKED_STORE: value,
+ * address, mask), VEX only: `OP (addr), mask, dst` and `OP src, mask,
+ * (addr)`. */
+static void sse_masked_access(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, size_t index, const anvil_mir_instr_info_t *info)
+{
+    bool store = info->ir_op == ANVIL_OP_MASKED_STORE;
+    anvil_mir_vreg_t address = anvil_mir_get_instr_use(p->mir, index, store ? 1 : 0);
+    anvil_mir_vreg_t mask = anvil_mir_get_instr_use(p->mir, index, store ? 2 : 1);
+    anvil_mir_vreg_t value = store ? anvil_mir_get_instr_use(p->mir, index, 0) : info->def;
+    const char *base = sse_gpr_of(p, address, p->gpr64 ? 64 : 32), *control = sse_reg(p, mask), *data = sse_reg(p, value);
+    if (p->failed || !x86_sse_vex(p->features)) {
+        p->failed = true;
+        return;
+    }
+    if (store)
+        anvil_strbuf_appendf(p->code, "\t%s %s, %s, (%s)\n", isa->mnemonic, data, control, base);
+    else
+        anvil_strbuf_appendf(p->code, "\t%s (%s), %s, %s\n", isa->mnemonic, base, control, data);
+}
+
 void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, size_t index, const anvil_mir_instr_info_t *info)
 {
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(p->mir, index, 0);
@@ -741,6 +761,10 @@ void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, si
     }
     if (info->ir_op == ANVIL_OP_SPLAT) {
         sse_splat(p, isa, info, lhs);
+        return;
+    }
+    if (anvil_op_is_masked_access(info->ir_op)) {
+        sse_masked_access(p, isa, index, info);
         return;
     }
     if (info->ir_op == ANVIL_OP_SELECT) {

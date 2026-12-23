@@ -652,18 +652,18 @@ body:   straight-line lane-wise arithmetic over base[..., %i] accesses
 ```
 
 gets a vector copy (`vec.header`/`vec.body`, vectors of the element type)
-that runs while a whole vector of iterations remains; the original loop,
-entered with the vector index, runs the rest. The preheader computes the
-vector end and the conditions for the vector loop (below) and branches past
-it to the original loop when one fails or the trip is too short for one
-vector iteration (`start != end`, joined with the overlap and alignment
-checks; a nonempty trip as the only condition selects the start for the
-end instead, so the guard branches on one compare where the joined form
-would build two truth values and their AND), so a short trip pays neither
-the broadcasts and accumulator identities (`vec.setup`, the vector loop's
-own preheader) nor the streams' setup; `vec.join` resumes the original
-loop from the start or from the vector index, its accumulators from their
-start values or the reduced vectors. The vector index's step and the
+that runs while a whole vector of iterations remains; the rest (the
+remainder) runs one of three ways, the cheapest for the CPU (below). The
+preheader computes the vector end and the conditions for the vector loop
+(below) and branches past it to the original loop when one fails or the trip
+is too short for one vector iteration (`start != end`, joined with the
+overlap and alignment checks; a nonempty trip as the only condition selects
+the start for the end instead, so the guard branches on one compare where
+the joined form would build two truth values and their AND), so a short trip
+pays neither the broadcasts and accumulator identities (`vec.setup`, the
+vector loop's own preheader) nor the streams' setup; `vec.join` resumes the
+original loop from the start or from the vector index, its accumulators from
+their start values or the reduced vectors. The vector index's step and the
 body copies' offsets (`i + k * lanes`) are no-wrap where the scalar step is,
 or where `i < n` (or `i u< n`) bounds the loop: the index stays below the
 vector end, which lies between the start and `n`, and an order compares by its
@@ -674,20 +674,65 @@ operands are invariant, so consecutive iterations are adjacent. Invariant
 operands become one `splat` in `vec.setup`. Streams that are stored through
 and whose distance is unknown are checked once in the preheader: when two
 first-iteration addresses are closer than one vector (and not equal), the
-vector loop is skipped. The original header is marked `vectorized`
-so later runs leave the remainder loop alone. Every operation's legality and
-cost come from `vector_operation_cost`; the pass knows no target. The width is
-chosen per loop: each width up to the preferred one at which every operation
-runs is priced (`vector_costs`), and the one whose vector loop, setup and
-scalar remainder cost least for the known or assumed trip count wins, the
-narrower on a tie (`choose_width`). An unknown trip count is assumed to be 64,
-or 4 for an open search (below) resuming a position its enclosing loop carries
-(`resumes_position`: its start, through integer casts, is a PHI that its own
-final index reaches again through PHIs, integer casts and constant steps, as
-in a partition's scans or a tokenizer's scan of the next token), whose entries
-share one range; a counted loop's limit bounds each entry (a loop over
-chunks). The alignment tests of early exits and searches, the protection-block
-check and the displacement folds of body copies use the chosen width.
+vector loop is skipped. Every operation's legality and cost come from
+`vector_operation_cost`; the pass knows no target. The width is chosen per
+loop: each width up to the preferred one at which every operation runs is
+priced (`vector_costs`), and the one whose vector loop, setup and remainder
+cost least wins, the narrower on a tie (`choose_width`). The alignment tests
+of early exits and searches, the protection-block check and the displacement
+folds of body copies use the chosen width.
+
+The remainder, fewer iterations than one vector step, runs as
+
+- the original scalar loop, entered with the vector index;
+- a masked tail (`build_tail`): after the vector loop (`vec.exit`), while
+  iterations remain, one vector iteration (`mask.body`) of `min(rest, lanes)`
+  lanes whose loads and stores are `masked_load` and `masked_store` with that
+  count, or with a lane mask (the count splatted and compared with the lane
+  numbers, a constant table) where the target takes only a mask. A reduction
+  keeps its accumulator's lanes past the count with a select on the lane mask
+  (a widening accumulation or a dot product adds zero there instead), so a
+  loop with reductions builds the mask whatever the access form. The lanes
+  past the count compute on the zeros their loads give (no integer division
+  runs in lanes; an FP operation there may raise flags the scalar loop would
+  not, which the IR does not observe and FP vectorization permits). The
+  copies of an interleaved loop are combined lane by lane first. The tail's
+  join (`mask.join`) reduces the accumulators and resumes the original loop
+  through `vec.join` at `n`, where it runs no iteration; where the loop's
+  exit starts with no PHI and has no other entry, and no header value but
+  the index and the reductions is read after the loop, the join goes to the
+  exit instead (PHIs there, `vec.done`, merge the index and the reductions
+  from the scalar loop and from the tail), and the scalar loop runs only when
+  the vector loop did not (its guard failed). A loop of mixed widths (below)
+  takes no masked tail;
+- a vector epilogue at a narrower width: the original header is marked with
+  `remainder_bytes` and `remainder_trips` (the most it may run), and the
+  next round vectorizes it at that width at most, priced over 0 to that many
+  trips, with a remainder of its own chosen the same way. The epilogue takes
+  the vector loop's overlap and alignment verdict (`remainder_checked`, kept
+  only while the pass runs) instead of checking again: a narrower vector
+  reaches less far, and the vector loop's end keeps the streams aligned.
+  Its setup is priced as its entry instead (`LV_EPILOGUE_ENTRY`: its end and
+  trip test run on every call, iterations left or not). A loop of mixed
+  widths takes no epilogue.
+
+Each is priced over the trip counts the loop may run, each as likely
+(`vector_total`): the constant count; for an epilogue, 0 to its
+`remainder_trips`; for an open search (below) resuming a position its
+enclosing loop carries, 4 (`resumes_position`: its start, through integer
+casts, is a PHI that its own final index reaches again through PHIs, integer
+casts and constant steps, as in a partition's scans or a tokenizer's scan of
+the next token, whose entries share one range; a counted loop's limit bounds
+each entry, a loop over chunks); otherwise an assumed 64 plus 0 to one step
+less one (an open search: 64). The
+masked tail's price (`price_tail`) is the vector body with the masked access
+forms (`anvil_vector_shape_cost`, the count in the `UNIFORM` shape, the mask in
+`LANES`), the mask build where the target needs one, and the reductions'
+selects; the target's cost hook prices each form for the CPU, so a CPU whose
+masked stores are slow (microcoded) prices them high and takes an epilogue or
+the scalar loop instead. A header with no remainder left is marked
+`vectorized` so later runs leave it alone; runtime unrolling leaves an
+epilogue's header alone too.
 
 A compare's zero extension in the body (`count += a[i] > 0`, which the
 select folds of constant folding and of if-conversion make of

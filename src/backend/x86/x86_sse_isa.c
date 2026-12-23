@@ -67,6 +67,17 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     {ANVIL_OP_STORE, 0, ANY, L, SSE2, 1, "movups", V128, PLAIN},
     {ANVIL_OP_STORE, 0, FP, L, AVX, 1, "movups", V256, PLAIN},
     {ANVIL_OP_STORE, 0, INT, L, AVX2, 1, "movups", V256, PLAIN},
+    /* Masked accesses under a lane mask (each lane's sign bit): a lane
+     * that is off neither faults nor is written, and loads as zero (Intel's
+     * manual; AMD's leaves a fault on such a lane to the implementation,
+     * and ANVIL, as clang and GCC, takes the AMD cores as not faulting).  AVX's
+     * FP forms move any 32- or 64-bit lanes; there are none of 8 or 16
+     * bits.  Costs as Haswell and Skylake run them (x86_tuning prices the
+     * models where a masked store is microcoded). */
+    {ANVIL_OP_MASKED_LOAD, 32, ANY, L, AVX, 2, "vmaskmovps", V128 | V256, PLAIN},
+    {ANVIL_OP_MASKED_LOAD, 64, ANY, L, AVX, 2, "vmaskmovpd", V128 | V256, PLAIN},
+    {ANVIL_OP_MASKED_STORE, 32, ANY, L, AVX, 3, "vmaskmovps", V128 | V256, PLAIN},
+    {ANVIL_OP_MASKED_STORE, 64, ANY, L, AVX, 3, "vmaskmovpd", V128 | V256, PLAIN},
 
     FP_ROWS(ANVIL_OP_FADD, 32, SSE, 1, "addps"),
     FP_ROWS(ANVIL_OP_FADD, 64, SSE2, 1, "addpd"),

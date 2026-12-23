@@ -143,7 +143,9 @@ static bool run_case(const target_case_t *target, unsigned mode, size_t allowanc
 
 /* for (i = 0; i < n; i++) if (a[i] == k) return i; return -1;  A search
  * loop: the vector loop tests a whole vector for the exit, and the scalar
- * loop finds the element. */
+ * loop finds the element.  One vector loop, the stream's alignment tested
+ * once: an early exit reads vectors of at most the fault granularity, and
+ * no narrower width is left for an epilogue. */
 /* In the order of targets[]. */
 static const char *const search_expected[][2] = {
     {"pcmpeqd", "pmovmskb"}, {"pcmpeqd", "pmovmskb"}, {"vpcmpeqd", "vpmovmskb"}, {"vpcmpeqd", "vpmovmskb"}, {"cmeq v", "umaxv"}, {"vcmpequw", "sradi"}, {"vcmpequw", "sradi"},
@@ -193,8 +195,16 @@ static bool run_search_case(size_t target_index, size_t allowance, bool *complet
     char error[256] = {0};
     bool valid = anvil_func_verify(func, error, sizeof(error));
     *completed = status != ANVIL_PASS_RUN_ERROR;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        valid &= block->remainder_checked == NULL;
+    size_t vector_loops = 0, alignment_tests = 0;
     if (*completed) {
-        valid &= status == ANVIL_PASS_RUN_CHANGED;
+        for (anvil_block_t *block = func->blocks; block; block = block->next) {
+            vector_loops += strncmp(block->name, "vec.exit", 8) == 0;
+            for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+                alignment_tests += instr->op == ANVIL_OP_PTRTOINT;
+        }
+        valid &= status == ANVIL_PASS_RUN_CHANGED && vector_loops == 1 && alignment_tests == 1;
         char *assembly = NULL;
         size_t length = 0;
         valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
@@ -202,7 +212,8 @@ static bool run_search_case(size_t target_index, size_t allowance, bool *complet
         free(assembly);
     }
     if (!valid) {
-        fprintf(stderr, "search vectorize failure: arch=%d allowance=%zu status=%d error=%s\n", (int)target->arch, allowance, status, error);
+        fprintf(stderr, "search vectorize failure: arch=%d allowance=%zu status=%d loops=%zu alignment=%zu error=%s\n", (int)target->arch, allowance, status,
+                vector_loops, alignment_tests, error);
         anvil_dump_module(stderr, module);
     }
     anvil_module_destroy(module);
@@ -1011,7 +1022,8 @@ static const product_case_t product_cases[] = {
     {ANVIL_ARCH_X86_64, 0, 32, {NULL, NULL}}, /* SSE2 has no 32-bit lane multiply */
     {ANVIL_ARCH_X86_64, 0, 8, {NULL, NULL}},  /* nor a byte one */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, {"vextracti128 $1, %ymm", "vpmulld %xmm14, %xmm15, %xmm15"}},
-    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 16, {"vextracti128 $1, %ymm", "vpshuflw $0x55, %xmm15, %xmm14"}},
+    /* Two 128-bit copies: the scalar remainder is shorter than after 256-bit vectors. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 16, {"vpshuflw $0x55, %xmm15, %xmm14", "vpmullw %xmm14, %xmm15, %xmm15"}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 16, {"pshuflw $0x55, %xmm4, %xmm7", "pmullw %xmm7, %xmm4"}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 32, {NULL, NULL}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, {"vextracti128 $1, %ymm", "vpmulld %xmm7, %xmm4, %xmm4"}},
@@ -1034,7 +1046,9 @@ static const product_case_t product_cases[] = {
 /* A trip too short for one vector iteration skips the vector setup: the
  * preheader ends in a branch to vec.setup, which holds the broadcasts (none
  * stay in the preheader), or to vec.join, whose PHIs resume the scalar loop
- * from the start or from the vector loop.  With a nonempty trip as the only
+ * from the start or from the vector loop (from a masked tail's mask.join,
+ * or from the preheader alone where mask.join leaves the loop).  With a
+ * nonempty trip as the only
  * condition (no stores to overlap), the end selects the start for an empty
  * trip and the guard is start != end alone. */
 static bool setup_guarded(const anvil_block_t *preheader)
@@ -1053,11 +1067,12 @@ static bool setup_guarded(const anvil_block_t *preheader)
      * accumulators' constant starting values) or vec.exit's. */
     size_t joined = 0;
     for (const anvil_instr_t *phi = guard->false_block->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next) {
-        if (phi->num_phi_incoming != 2)
+        if (phi->num_phi_incoming != 2 && phi->num_phi_incoming != 1)
             return false;
-        for (size_t item = 0; item < 2; item++) {
+        for (size_t item = 0; item < phi->num_phi_incoming; item++) {
             const anvil_block_t *from = phi->phi_blocks[item];
-            if (from == preheader ? phi->operands[item]->kind != ANVIL_VAL_CONST_INT : !from->name || strncmp(from->name, "vec.exit", 8) != 0)
+            bool resumed = from->name && (strncmp(from->name, "vec.exit", 8) == 0 || strncmp(from->name, "mask.join", 9) == 0);
+            if (from == preheader ? phi->operands[item]->kind != ANVIL_VAL_CONST_INT : !resumed)
                 return false;
         }
         joined++;
@@ -1208,6 +1223,165 @@ static bool run_located_case(const target_case_t *target, bool mixed)
     return valid;
 }
 
+/* The remainder a vector loop leaves (fewer iterations than one vector
+ * step) runs where it costs least for the CPU: a masked vector iteration
+ * where the CPU has masked loads and stores of the lanes and they are
+ * cheap, a vector epilogue at a narrower width, or the scalar loop.  The
+ * loop is c[i] = a[i] + b[i] or s += a[i] (sum), over a count from a
+ * parameter (trips 0) or a constant. */
+enum {
+    REMAINDER_WIDEN = 1,        /* the sum in 32 bits of zero-extended lanes */
+    REMAINDER_INDEX = 2,        /* the index is returned after the loop */
+    REMAINDER_EXIT_PHI = 4,     /* the exit reads the sum through a PHI */
+};
+
+typedef struct {
+    anvil_arch_t arch;
+    anvil_cpu_model_t cpu;
+    unsigned bits;
+    bool floating, sum;
+    unsigned trips, flags;
+    size_t vector_loops;        /* the vector loop, and a narrower epilogue */
+    bool masked;                /* the remainder is a masked iteration */
+    const char *expected;       /* in the assembly (NULL: no check) */
+    const char *absent;         /* not in the assembly (NULL: no check) */
+} remainder_case_t;
+
+static const remainder_case_t remainder_cases[] = {
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 0, 0, 1, true, "vmaskmovps %ymm", NULL},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, false, true, 0, 0, 1, true, "vmaskmovps (", NULL},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 0, 0, 1, true, "vmaskmovps %ymm", NULL},
+    /* Zen 3: a masked store is microcoded (a 128-bit epilogue instead);
+     * the masked load stays cheap. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_ZEN3, 32, false, false, 0, 0, 2, false, "vpaddd (%rdi,%r9,4), %xmm", "vmaskmov"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_ZEN3, 32, false, true, 0, 0, 1, true, "vmaskmovps (", NULL},
+    /* AVX without AVX2: the store's mask would come from two 128-bit
+     * compares (a 128-bit epilogue instead); the integer sum runs at 128
+     * bits, where at most three scalar iterations cost less. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SANDYBRIDGE, 32, true, false, 0, 0, 2, false, "vaddps (%rdi,%r9,4), %xmm", "vmaskmov"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SANDYBRIDGE, 32, false, true, 0, 0, 1, false, "vpaddd %xmm", "vmaskmov"},
+    /* No AVX: no masked access; no masked form of 8-bit lanes. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, 32, true, false, 0, 0, 1, false, NULL, "vmaskmov"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 32, false, true, 0, 0, 1, false, NULL, "vmaskmov"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 8, false, false, 0, 0, 1, false, NULL, "vmaskmov"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 8, false, false, 0, 0, 1, true, "stxvl", NULL},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER9, 32, true, false, 0, 0, 1, true, "lxvl", NULL},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 32, true, false, 0, 0, 1, false, NULL, "lxvl"},
+    {ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_NEOVERSE_V1, 16, false, false, 0, 0, 1, true, "whilelo p0.h", NULL},
+    {ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_NEOVERSE_N1, 16, false, false, 0, 0, 1, false, NULL, "whilelo"},
+    /* The count form with a reduction: the lane mask keeps the sum's lanes. */
+    {ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_NEOVERSE_V1, 8, false, true, 0, 0, 1, true, "whilelo p0.b", NULL},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 16, false, true, 0, 0, 1, true, "lxvl", NULL},
+    /* A widening sum: the lanes past the count accumulate zero. */
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER9, 8, false, true, 0, REMAINDER_WIDEN, 1, true, "lxvl", NULL},
+    {ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_NEOVERSE_V1, 16, false, true, 0, REMAINDER_WIDEN, 1, true, "ld1h", NULL},
+    /* The index read after the loop, through the exit's merge; an exit
+     * PHI, where the tail goes back through the scalar loop's test. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, false, false, 0, REMAINDER_INDEX, 1, true, "vmaskmovps %ymm", NULL},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, false, true, 0, REMAINDER_EXIT_PHI, 1, true, "vmaskmovps (", NULL},
+    /* A constant count: 29 iterations, 3 vectors of 8 and 5 left. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 29, 0, 1, true, "vmaskmovps %ymm", NULL},
+};
+
+static bool run_remainder_case(const remainder_case_t *test, size_t allowance, bool *completed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
+    anvil_ctx_set_cpu(ctx, test->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "remainder");
+    anvil_type_t *element = test->floating ? anvil_type_f32(ctx) : integer_type(ctx, test->bits, false), *i32 = anvil_type_i32(ctx);
+    anvil_type_t *pointer = anvil_type_ptr(ctx, element);
+    anvil_type_t *params[] = {pointer, pointer, pointer, i32};
+    bool widen = test->flags & REMAINDER_WIDEN;
+    anvil_type_t *total_type = widen ? anvil_type_u32(ctx) : element;
+    anvil_type_t *result = test->sum ? total_type : test->flags & REMAINDER_INDEX ? i32 : anvil_type_void(ctx);
+    anvil_func_t *func = anvil_func_create(module, "remainder", anvil_type_func(ctx, result, params, 4, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *index = anvil_build_phi(ctx, i32, "i"), *total = test->sum ? anvil_build_phi(ctx, total_type, "total") : NULL;
+    anvil_value_t *limit = test->trips ? anvil_const_i32(ctx, (int32_t)test->trips) : anvil_func_get_param(func, 3);
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, index, limit, "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *a = anvil_build_load(ctx, element, anvil_build_gep(ctx, element, anvil_func_get_param(func, 0), &index, 1, "a.address"), "a");
+    anvil_value_t *value;
+    if (test->sum) {
+        anvil_value_t *lane = widen ? anvil_build_zext(ctx, a, total_type, "widened") : a;
+        value = test->floating ? anvil_build_fadd(ctx, total, lane, "sum") : anvil_build_add(ctx, total, lane, "sum");
+    } else {
+        anvil_value_t *b = anvil_build_load(ctx, element, anvil_build_gep(ctx, element, anvil_func_get_param(func, 1), &index, 1, "b.address"), "b");
+        value = test->floating ? anvil_build_fadd(ctx, a, b, "sum") : anvil_build_add(ctx, a, b, "sum");
+        anvil_build_store(ctx, value, anvil_build_gep(ctx, element, anvil_func_get_param(func, 2), &index, 1, "c.address"));
+    }
+    anvil_value_t *next = anvil_build_add(ctx, index, anvil_const_i32(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(index, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(index, next, body);
+    if (total) {
+        anvil_phi_add_incoming(total, anvil_const_zero(ctx, total_type), func->entry);
+        anvil_phi_add_incoming(total, value, body);
+    }
+    anvil_set_insert_point(ctx, exit);
+    if (total && (test->flags & REMAINDER_EXIT_PHI)) {
+        anvil_value_t *merged = anvil_build_phi(ctx, total_type, "total.out");
+        anvil_phi_add_incoming(merged, total, header);
+        anvil_build_ret(ctx, merged);
+    } else if (total) {
+        anvil_build_ret(ctx, total);
+    } else if (test->flags & REMAINDER_INDEX) {
+        anvil_build_ret(ctx, index);
+    } else {
+        anvil_build_ret_void(ctx);
+    }
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_loop_vectorize(func);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+    char error[256] = {0};
+    bool valid = anvil_func_verify(func, error, sizeof(error));
+    *completed = status != ANVIL_PASS_RUN_ERROR;
+    size_t vector_loops = 0, masked = 0, merged = 0, overlap_checks = 0;
+    char *assembly = NULL;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        valid &= block->remainder_checked == NULL;
+    if (*completed) {
+        for (anvil_block_t *block = func->blocks; block; block = block->next) {
+            vector_loops += strncmp(block->name, "vec.body", 8) == 0;
+            for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+                masked += instr->op == ANVIL_OP_MASKED_LOAD || instr->op == ANVIL_OP_MASKED_STORE;
+                merged += instr->op == ANVIL_OP_PHI && instr->result->name && strcmp(instr->result->name, "vec.done") == 0;
+                overlap_checks += instr->op == ANVIL_OP_CMP_UGE;
+            }
+        }
+        /* The stored stream against each loaded one, once: an epilogue
+         * takes the vector loop's verdict. */
+        valid &= overlap_checks == (test->sum ? 0u : 2u);
+        valid &= status == ANVIL_PASS_RUN_CHANGED && vector_loops == test->vector_loops && (masked != 0) == test->masked;
+        /* After a masked tail, the exit merges the index or the sum read
+         * after the loop; an exit PHI keeps the way back through the scalar
+         * loop. */
+        bool read_after = (test->flags & REMAINDER_INDEX) || (test->sum && !(test->flags & REMAINDER_EXIT_PHI));
+        valid &= (merged != 0) == (test->masked && read_after);
+        valid &= anvil_pass_loop_vectorize(func) == ANVIL_PASS_RUN_UNCHANGED;
+        size_t length = 0;
+        valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        valid &= !test->expected || (assembly && strstr(assembly, test->expected));
+        valid &= !test->absent || (assembly && !strstr(assembly, test->absent));
+    }
+    if (!valid) {
+        fprintf(stderr, "remainder failure: arch=%d cpu=%d bits=%u sum=%d trips=%u allowance=%zu status=%d loops=%zu masked=%zu error=%s\n%s\n",
+                (int)test->arch, (int)test->cpu, test->bits, test->sum, test->trips, allowance, status, vector_loops, masked, error,
+                assembly ? assembly : "");
+        anvil_dump_module(stderr, module);
+    }
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 int main(void)
 {
     for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
@@ -1248,6 +1422,15 @@ int main(void)
     }
     if (!run_scalar_count_case())
         return 1;
+    for (size_t test = 0; test < sizeof(remainder_cases) / sizeof(remainder_cases[0]); test++) {
+        bool completed = false;
+        for (size_t allowance = 0; allowance < 1000 && !completed; allowance++) {
+            if (!run_remainder_case(&remainder_cases[test], allowance, &completed))
+                return 1;
+        }
+        if (!completed)
+            return 1;
+    }
     for (size_t test = 0; test < sizeof(saturate_cases) / sizeof(saturate_cases[0]); test++) {
         if (!run_saturate_case(&saturate_cases[test]))
             return 1;
@@ -1296,7 +1479,7 @@ int main(void)
     }
     for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
         bool completed = false;
-        for (size_t allowance = 0; allowance < 400 && !completed; allowance++) {
+        for (size_t allowance = 0; allowance < 800 && !completed; allowance++) {
             if (!run_case(&targets[target], VECTORIZED, allowance, &completed))
                 return 1;
         }

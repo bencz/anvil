@@ -7,8 +7,10 @@
 #define ARITHMETIC X86_LCP_ARITHMETIC
 #define MOVES (X86_LCP_ARITHMETIC | X86_LCP_MOVE)
 
-/* A model's facts; a model without an entry takes the widest vectors and
- * stalls on no prefix.
+enum { X86_SLOW_MASKED_STORE_COST = 12 };
+
+/* A model's facts; a model without an entry takes the widest vectors,
+ * stalls on no prefix and runs masked stores at the vector table's price.
  *
  * Vector widths (vector_bytes, 0: the widest): as clang 23 and GCC 16
  * choose them where they agree, otherwise with the reason.  Intel's AVX-512
@@ -33,41 +35,51 @@
  * Atom, Silvermont, Goldmont and Knights Landing cores or any AMD core, and
  * does not measure Alder Lake and later Intel cores (0 there).
  * The x86-64 levels take the Intel cores' union, as GCC's generic tuning
- * avoids such moves (X86_TUNE_LCP_STALL, m_GENERIC). */
+ * avoids such moves (X86_TUNE_LCP_STALL, m_GENERIC).
+ *
+ * Masked vector stores (slow_masked_store): vmaskmovps/pd is microcoded on
+ * the AMD cores, about 42 micro-operations and one store per 12 cycles at
+ * 256 bits on Zen 3 and Zen 4 (llvm-mca's models; AMD documents the same
+ * class of cost for the earlier cores), against 3 on Haswell and Skylake. */
 static const struct {
     anvil_cpu_model_t model;
     uint16_t vector_bytes;
     uint8_t lcp;
+    bool slow_masked_store;
 } x86_tuning_table[] = {
-    {ANVIL_CPU_X86_64_BULLDOZER, 16, 0},
-    {ANVIL_CPU_X86_64_PILEDRIVER, 16, 0},
-    {ANVIL_CPU_X86_64_ZEN, 16, 0},
-    {ANVIL_CPU_X86_64_GENERIC, 0, MOVES},
-    {ANVIL_CPU_X86_64_V2, 0, MOVES},
-    {ANVIL_CPU_X86_64_V3, 0, MOVES},
-    {ANVIL_CPU_X86_64_V4, 32, MOVES},
-    {ANVIL_CPU_X86_PENTIUM_PRO, 0, MOVES},
-    {ANVIL_CPU_X86_PENTIUM2, 0, MOVES},
-    {ANVIL_CPU_X86_PENTIUM3, 0, MOVES},
-    {ANVIL_CPU_X86_64_CORE2, 0, MOVES},
-    {ANVIL_CPU_X86_64_NEHALEM, 0, MOVES},
-    {ANVIL_CPU_X86_64_WESTMERE, 0, MOVES},
-    {ANVIL_CPU_X86_64_SANDYBRIDGE, 0, ARITHMETIC},
-    {ANVIL_CPU_X86_64_IVYBRIDGE, 0, ARITHMETIC},
-    {ANVIL_CPU_X86_64_HASWELL, 0, ARITHMETIC},
-    {ANVIL_CPU_X86_64_BROADWELL, 0, ARITHMETIC},
-    {ANVIL_CPU_X86_64_SKYLAKE, 0, ARITHMETIC},
-    {ANVIL_CPU_X86_64_SKYLAKE_AVX512, 32, ARITHMETIC},
-    {ANVIL_CPU_X86_64_CASCADELAKE, 32, ARITHMETIC},
-    {ANVIL_CPU_X86_64_COOPERLAKE, 32, ARITHMETIC},
-    {ANVIL_CPU_X86_64_ICELAKE, 32, MOVES},
-    {ANVIL_CPU_X86_64_ICELAKE_SERVER, 32, MOVES},
-    {ANVIL_CPU_X86_64_TIGERLAKE, 32, MOVES},
-    {ANVIL_CPU_X86_64_ROCKETLAKE, 32, MOVES},
-    {ANVIL_CPU_X86_64_SAPPHIRERAPIDS, 32, 0},
-    {ANVIL_CPU_X86_64_EMERALDRAPIDS, 32, 0},
-    {ANVIL_CPU_X86_64_GRANITERAPIDS, 32, 0},
-    {ANVIL_CPU_X86_64_DIAMONDRAPIDS, 32, 0},
+    {ANVIL_CPU_X86_64_BULLDOZER, 16, 0, true},
+    {ANVIL_CPU_X86_64_PILEDRIVER, 16, 0, true},
+    {ANVIL_CPU_X86_64_ZEN, 16, 0, true},
+    {ANVIL_CPU_X86_64_ZEN2, 0, 0, true},
+    {ANVIL_CPU_X86_64_ZEN3, 0, 0, true},
+    {ANVIL_CPU_X86_64_ZEN4, 0, 0, true},
+    {ANVIL_CPU_X86_64_ZEN5, 0, 0, true},
+    {ANVIL_CPU_X86_64_GENERIC, 0, MOVES, false},
+    {ANVIL_CPU_X86_64_V2, 0, MOVES, false},
+    {ANVIL_CPU_X86_64_V3, 0, MOVES, false},
+    {ANVIL_CPU_X86_64_V4, 32, MOVES, false},
+    {ANVIL_CPU_X86_PENTIUM_PRO, 0, MOVES, false},
+    {ANVIL_CPU_X86_PENTIUM2, 0, MOVES, false},
+    {ANVIL_CPU_X86_PENTIUM3, 0, MOVES, false},
+    {ANVIL_CPU_X86_64_CORE2, 0, MOVES, false},
+    {ANVIL_CPU_X86_64_NEHALEM, 0, MOVES, false},
+    {ANVIL_CPU_X86_64_WESTMERE, 0, MOVES, false},
+    {ANVIL_CPU_X86_64_SANDYBRIDGE, 0, ARITHMETIC, false},
+    {ANVIL_CPU_X86_64_IVYBRIDGE, 0, ARITHMETIC, false},
+    {ANVIL_CPU_X86_64_HASWELL, 0, ARITHMETIC, false},
+    {ANVIL_CPU_X86_64_BROADWELL, 0, ARITHMETIC, false},
+    {ANVIL_CPU_X86_64_SKYLAKE, 0, ARITHMETIC, false},
+    {ANVIL_CPU_X86_64_SKYLAKE_AVX512, 32, ARITHMETIC, false},
+    {ANVIL_CPU_X86_64_CASCADELAKE, 32, ARITHMETIC, false},
+    {ANVIL_CPU_X86_64_COOPERLAKE, 32, ARITHMETIC, false},
+    {ANVIL_CPU_X86_64_ICELAKE, 32, MOVES, false},
+    {ANVIL_CPU_X86_64_ICELAKE_SERVER, 32, MOVES, false},
+    {ANVIL_CPU_X86_64_TIGERLAKE, 32, MOVES, false},
+    {ANVIL_CPU_X86_64_ROCKETLAKE, 32, MOVES, false},
+    {ANVIL_CPU_X86_64_SAPPHIRERAPIDS, 32, 0, false},
+    {ANVIL_CPU_X86_64_EMERALDRAPIDS, 32, 0, false},
+    {ANVIL_CPU_X86_64_GRANITERAPIDS, 32, 0, false},
+    {ANVIL_CPU_X86_64_DIAMONDRAPIDS, 32, 0, false},
 };
 
 static size_t x86_tuning_entry(anvil_cpu_model_t model)
@@ -77,6 +89,14 @@ static size_t x86_tuning_entry(anvil_cpu_model_t model)
             return entry;
     }
     return SIZE_MAX;
+}
+
+unsigned x86_tuned_vector_cost(anvil_backend_t *be, anvil_op_t operation, unsigned cost)
+{
+    if (!cost || operation != ANVIL_OP_MASKED_STORE)
+        return cost;
+    size_t entry = x86_tuning_entry(anvil_ctx_get_cpu(be->ctx));
+    return entry != SIZE_MAX && x86_tuning_table[entry].slow_masked_store ? X86_SLOW_MASKED_STORE_COST : cost;
 }
 
 size_t x86_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element)

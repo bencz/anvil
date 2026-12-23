@@ -2785,6 +2785,37 @@ static void ppc_vector_convert(ppc_mir_emit_t *emit, const anvil_vector_isa_t *i
         ppc_vector_permdi(emit, d, d, d, 2);
 }
 
+/* lxvl and stxvl read the byte length from bits 0 to 7 of RB, its top byte. */
+enum { PPC_LENGTH_SHIFT = 56 };
+
+/* A masked access by a count (lxvl, stxvl): the count's bytes into the top
+ * byte of r0 (never allocated); on little-endian lxvl and stxvl keep the
+ * element order and every other vector access the lxvd2x one, whose
+ * doublewords are swapped (a store's through the vector temporary). */
+static void ppc_emit_masked_access(ppc_mir_emit_t *emit, const anvil_vector_isa_t *isa, size_t instr_index, const anvil_mir_instr_info_t *info)
+{
+    bool store = info->ir_op == ANVIL_OP_MASKED_STORE;
+    const anvil_regalloc_assignment_t *address = ppc_assignment_checked(emit, anvil_mir_get_instr_use(emit->mir, instr_index, store ? 1 : 0));
+    const anvil_regalloc_assignment_t *count = ppc_assignment_checked(emit, anvil_mir_get_instr_use(emit->mir, instr_index, store ? 2 : 1));
+    const anvil_regalloc_assignment_t *value = ppc_assignment_checked(emit, store ? anvil_mir_get_instr_use(emit->mir, instr_index, 0) : info->def);
+    if (!address || !count || !value) {
+        emit->failed = true;
+        return;
+    }
+    /* The count in lanes, times the lane's bytes (8-bit lanes: no shift). */
+    int lane_shift = ppc_pow2_shift(info->imm / 8, true);
+    anvil_strbuf_appendf(&emit->code, "\tsldi %%r0, %s, %d\n", ppc_gpr_names[count->phys_reg], PPC_LENGTH_SHIFT + (lane_shift > 0 ? lane_shift : 0));
+    bool swap = emit->desc->little_endian;
+    const char *data = ppc_vector_vsr(value->phys_reg);
+    if (store && swap) {
+        anvil_strbuf_appendf(&emit->code, "\txxswapd %s, %s\n", ppc_vector_vsr(PPC_VECTOR_TEMP), data);
+        data = ppc_vector_vsr(PPC_VECTOR_TEMP);
+    }
+    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %%r0\n", isa->mnemonic, data, ppc_gpr_names[address->phys_reg]);
+    if (!store && swap)
+        anvil_strbuf_appendf(&emit->code, "\txxswapd %s, %s\n", data, data);
+}
+
 /* A lane-wise operation, as the VSX/AltiVec table names it for this CPU. */
 static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
@@ -2797,6 +2828,10 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     }
     if (info->ir_op == ANVIL_OP_SPLAT) {
         ppc_emit_vector_splat(emit, isa, info, lhs);
+        return;
+    }
+    if (anvil_op_is_masked_access(info->ir_op)) {
+        ppc_emit_masked_access(emit, isa, instr_index, info);
         return;
     }
     if (anvil_op_is_reduction(info->ir_op)) {

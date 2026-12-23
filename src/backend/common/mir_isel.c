@@ -947,7 +947,7 @@ size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_i
         }
         if (next.op == ANVIL_MIR_OP_CALL || next.op == ANVIL_MIR_OP_DYN_ALLOCA || next.op == ANVIL_MIR_OP_CALL_STACK_ARG)
             return SIZE_MAX;
-        if (memory && anvil_mir_op_writes_memory(next.op))
+        if (memory && anvil_mir_op_writes_memory(next.op, next.ir_op))
             return SIZE_MAX;
         if (silent(facts, &next))
             continue;

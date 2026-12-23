@@ -5,6 +5,7 @@
  * come from the x86 SSE table (x86_sse_isa.c), shared with x86-64. */
 #include "x86_32_internal.h"
 #include "asm/x86_sse_vector.h"
+#include "x86_tuning.h"
 
 #define SSE2 ANVIL_FEATURE_X86_SSE2
 #define S ANVIL_VECTOR_SHAPE_SCALAR
@@ -62,7 +63,7 @@ unsigned x86_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_typ
         return anvil_vector_isa_cost(x86_scalar_isa, x86_scalar_isa_count, be->ctx, operation, type, shape);
     if (!x86_has_vectors(anvil_ctx_get_cpu_features(be->ctx)) || needs_wide_scalar(operation, type, shape))
         return 0;
-    return anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, be->ctx, operation, type, shape);
+    return x86_tuned_vector_cost(be, operation, anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, be->ctx, operation, type, shape));
 }
 
 size_t x86_widest_vector_bytes(anvil_backend_t *be, anvil_type_t *element)

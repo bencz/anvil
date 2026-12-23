@@ -1373,6 +1373,15 @@ static bool verify_instr(const anvil_module_t *mod,
             if (anvil_sem_dot_types(instr->op, instr->operands[0]->type, instr->operands[1]->type, instr->operands[2]->type, instr->result->type))
                 return true;
             return anvil_format_failure(error, error_len, "function %s multiplies lanes that do not widen into its accumulator", func_name(func));
+        case ANVIL_OP_MASKED_LOAD:
+        case ANVIL_OP_MASKED_STORE: {
+            bool load = instr->op == ANVIL_OP_MASKED_LOAD;
+            const anvil_type_t *vector = load ? instr->result->type : instr->operands[0]->type;
+            if (anvil_sem_masked_access_types(instr->operands[load ? 0 : 1], vector, instr->operands[load ? 1 : 2]->type))
+                return true;
+            return anvil_format_failure(error, error_len, "function %s has a masked access whose pointer, vector or control does not match",
+                                        func_name(func));
+        }
 
         case ANVIL_OP_SPLAT:
             if (instr->result->type->kind == ANVIL_TYPE_VECTOR &&

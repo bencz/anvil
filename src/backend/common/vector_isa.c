@@ -114,10 +114,10 @@ bool anvil_vector_mir_key(const anvil_mir_func_t *mir, size_t index, const anvil
     if (info->op != ANVIL_MIR_OP_VECTOR || !info->has_imm || info->num_uses == 0)
         return false;
     const anvil_mir_vreg_info_t *last = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, info->num_uses - 1));
-    const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info->def);
-    if (!last || !def)
+    const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
+    if (!last || (!def && info->ir_op != ANVIL_OP_MASKED_STORE))
         return false;
-    unsigned vector_bits = def->size_bits;
+    unsigned vector_bits = def ? def->size_bits : 0;
     for (size_t operand = 0; operand < info->num_uses; operand++) {
         const anvil_mir_vreg_info_t *use = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, operand));
         if (use && use->size_bits > vector_bits)

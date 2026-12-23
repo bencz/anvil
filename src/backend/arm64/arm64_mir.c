@@ -1960,11 +1960,39 @@ static void neon_dot(arm64_mir_emit_t *emit, const anvil_vector_isa_t *isa, cons
         anvil_strbuf_appendf(&emit->code, "\tmov v%d.16b, v%d.16b\n", d, work);
 }
 
+/* A masked access by a count (SVE): whilelo sets p0 (never allocated) for
+ * the first `count` lanes, then ld1 (lanes past them zero) or st1 of the
+ * vector's SVE register, at its 128 bits or more. */
+static void sve_masked_access(arm64_mir_emit_t *emit, const anvil_vector_isa_t *isa, size_t instr_index, const anvil_mir_instr_info_t *info)
+{
+    bool store = info->ir_op == ANVIL_OP_MASKED_STORE;
+    anvil_mir_vreg_t count = anvil_mir_get_instr_use(emit->mir, instr_index, store ? 2 : 1);
+    const anvil_regalloc_assignment_t *address = mir_assignment_checked(emit, anvil_mir_get_instr_use(emit->mir, instr_index, store ? 1 : 0));
+    const anvil_regalloc_assignment_t *lanes = mir_assignment_checked(emit, count);
+    const anvil_regalloc_assignment_t *value = mir_assignment_checked(emit, store ? anvil_mir_get_instr_use(emit->mir, instr_index, 0) : info->def);
+    const anvil_mir_vreg_info_t *count_info = mir_vreg_info_checked(emit, count);
+    if (!address || !lanes || !value || !count_info) {
+        emit->failed = true;
+        return;
+    }
+    char element = neon_lane_letter(info->imm);
+    char access = info->imm == 32 ? 'w' : element;
+    bool wide = count_info->size_bits > 32;
+    anvil_strbuf_appendf(&emit->code, "\twhilelo p0.%c, %s, %s\n", element, wide ? "xzr" : "wzr",
+                         wide ? arm64_xreg_names[lanes->phys_reg] : arm64_wreg_names[lanes->phys_reg]);
+    anvil_strbuf_appendf(&emit->code, "\t%s%c {z%d.%c}, p0%s, [%s]\n", isa->mnemonic, access, value->phys_reg, element, store ? "" : "/z",
+                         arm64_xreg_names[address->phys_reg]);
+}
+
 /* A lane-wise operation, as the NEON table names it for this CPU. */
 static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     const anvil_vector_isa_t *isa =
         anvil_vector_isa_for_mir(arm64_vector_isa, arm64_vector_isa_count, emit->mir, instr_index, info, anvil_mir_func_cpu_features(emit->mir));
+    if (isa && anvil_op_is_masked_access(info->ir_op)) {
+        sve_masked_access(emit, isa, instr_index, info);
+        return;
+    }
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, instr_index, 0);
     const anvil_regalloc_assignment_t *d = mir_assignment_checked(emit, info->def);
     const anvil_regalloc_assignment_t *a = lhs == ANVIL_MIR_NO_VREG ? NULL : mir_assignment_checked(emit, lhs);

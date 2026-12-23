@@ -1,6 +1,7 @@
 #include "x86_64_internal.h"
 #include "x86_address.h"
 #include "asm/x86_sse_vector.h"
+#include "x86_tuning.h"
 #include "anvil/anvil_analysis.h"
 #include "asm/x86_gas.h"
 #include "../common/mir_isel.h"
@@ -163,7 +164,7 @@ bool anvil_x86_64_regalloc_mir(anvil_mir_func_t *mir)
 
 unsigned x64_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
 {
-    return anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, be->ctx, operation, type, shape);
+    return x86_tuned_vector_cost(be, operation, anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, be->ctx, operation, type, shape));
 }
 
 size_t x64_widest_vector_bytes(anvil_backend_t *be, anvil_type_t *element)

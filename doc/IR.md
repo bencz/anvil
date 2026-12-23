@@ -1037,6 +1037,26 @@ exactly when some lane is set. Legal only where the backend prices the
 operation on the vector type; the loop vectorizer reduces its accumulators
 with them.
 
+#### masked_load, masked_store
+
+```
+%result = masked_load <N x T> %ptr, %control
+masked_store %value, %ptr, %control
+```
+
+An access of some lanes of a vector at `%ptr`, a pointer to `<N x T>`
+(`anvil_build_masked_load`, `anvil_build_masked_store`). `%control` is a 32-
+or 64-bit integer count from 0 to N, selecting lanes 0 to count - 1 (a larger
+count is undefined), or the vector's lane mask (`anvil_type_vector_mask`, each
+lane all ones or zero), selecting the lanes that are all ones. The other lanes
+touch no memory and cannot fault; a load gives them zero. The passes treat
+either as an access of the whole vector that nothing forwards or promotes.
+Legal only where the backend prices the form: a count as
+`ANVIL_VECTOR_SHAPE_UNIFORM`, a mask as `ANVIL_VECTOR_SHAPE_LANES`
+(`anvil_vector_shape_cost` on the vector type); code generation fails on a
+form the CPU lacks. The loop vectorizer runs a loop's last partial vector this
+way.
+
 ## Floating-Point Instructions
 
 Unless an operation says otherwise, binary FP arithmetic uses IEEE-754
@@ -1775,7 +1795,7 @@ ANVIL IR values can be one of several kinds:
 | **Floating-Point** | fadd, fsub, fmul, fdiv, fneg, fabs, fsqrt, fma, fcmp |
 | **FP Conversion** | fptrunc, fpext, fptosi, fptoui, sitofp, uitofp |
 | **Miscellaneous** | phi, select, nop |
-| **Vector** | splat, widen_low, widen_high, narrow; arithmetic, conversions, load and store on `<N x T>` |
+| **Vector** | splat, widen_low, widen_high, narrow, masked_load, masked_store; arithmetic, conversions, load and store on `<N x T>` |
 | **Reduction** | reduce_add, reduce_and, reduce_or, reduce_xor, reduce_mul, reduce_smin, reduce_smax, reduce_umin, reduce_umax, reduce_fadd |
 | **Minimum/maximum** | smin, smax, umin, umax |
 

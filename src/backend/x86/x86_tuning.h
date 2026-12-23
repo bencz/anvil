@@ -39,4 +39,9 @@ bool x86_tuning_immediate_stalls(unsigned lcp, unsigned bytes, int64_t value, bo
  * register (the compare_immediate hooks, x86_address.h). */
 bool x86_tuning_compare_stalls(anvil_backend_t *be, int64_t value, unsigned bits);
 
+/* The vector_operation_cost of both x86 backends for a priced form: the
+ * table's `cost`, raised on the models where that form runs slower than
+ * the table assumes. */
+unsigned x86_tuned_vector_cost(anvil_backend_t *be, anvil_op_t operation, unsigned cost);
+
 #endif

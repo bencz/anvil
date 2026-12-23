@@ -105,14 +105,13 @@ static size_t use_count(const slp_tree *tree, const anvil_value_t *value)
 
 static bool writes_memory(const anvil_instr_t *instr)
 {
-    return instr->op == ANVIL_OP_STORE || instr->op == ANVIL_OP_CALL || anvil_mem_op_writes(instr->op) || anvil_op_is_atomic(instr->op) ||
-           instr->memory_access.is_volatile;
+    return anvil_opt_may_change_memory(instr) || instr->op == ANVIL_OP_CALL;
 }
 
 static bool reads_memory(const anvil_instr_t *instr)
 {
-    return instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_CALL || anvil_op_is_mem(instr->op) || anvil_op_is_atomic(instr->op) ||
-           instr->memory_access.is_volatile;
+    return instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_MASKED_LOAD || instr->op == ANVIL_OP_CALL || anvil_op_is_mem(instr->op) ||
+           anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile;
 }
 
 /* `instr`, an access between two points the tree moves something across,
@@ -120,10 +119,11 @@ static bool reads_memory(const anvil_instr_t *instr)
  * (anvil_opt_call_observes), so nothing moves across a trap. */
 static bool apart(const anvil_instr_t *instr, const anvil_value_t *address, size_t size)
 {
-    if (instr->op == ANVIL_OP_STORE && !instr->memory_access.is_volatile && instr->num_operands == 2)
-        return anvil_memory_alias(instr->operands[1], instr->operands[0]->type->size, address, size) == ANVIL_ALIAS_NO;
-    if (instr->op == ANVIL_OP_LOAD && !instr->memory_access.is_volatile && instr->num_operands == 1)
-        return anvil_memory_alias(instr->operands[0], instr->result->type->size, address, size) == ANVIL_ALIAS_NO;
+    anvil_value_t *pointer;
+    size_t bytes;
+    bool write;
+    if (anvil_opt_access_range(instr, &pointer, &bytes, &write))
+        return !instr->memory_access.is_volatile && anvil_memory_alias(pointer, bytes, address, size) == ANVIL_ALIAS_NO;
     if (instr->op == ANVIL_OP_CALL)
         return !anvil_opt_call_observes(instr, address) && !anvil_memory_call_touches(instr, address, true);
     return false;

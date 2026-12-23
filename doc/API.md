@@ -1732,6 +1732,20 @@ Stores a value to memory. Returns whether the checked void instruction was
 created and inserted successfully.
 
 ```c
+anvil_value_t *anvil_build_masked_load(anvil_ctx_t *ctx, anvil_type_t *vector_type, anvil_value_t *ptr, anvil_value_t *control, const char *name);
+bool anvil_build_masked_store(anvil_ctx_t *ctx, anvil_value_t *value, anvil_value_t *ptr, anvil_value_t *control);
+```
+A load of the lanes of `vector_type` that `control` selects from `ptr` (a
+pointer to that vector type), the other lanes zero, and a store of the
+selected lanes of `value`. `control` is a 32- or 64-bit integer count from 0
+to the lane count, selecting the first `count` lanes (a larger count is undefined), or the
+vector's lane mask (`anvil_type_vector_mask`), selecting the lanes that are
+all ones. Unselected lanes touch no memory, so they cannot fault (a loop's last
+partial vector). Wrong types are refused (NULL, false). Available only where
+`anvil_vector_shape_cost` prices the form for the vector type: a count as
+`ANVIL_VECTOR_SHAPE_UNIFORM`, a mask as `ANVIL_VECTOR_SHAPE_LANES`.
+
+```c
 anvil_value_t *anvil_build_gep(anvil_ctx_t *ctx, anvil_type_t *type,
                                 anvil_value_t *ptr,
                                 anvil_value_t **indices, size_t num_indices,

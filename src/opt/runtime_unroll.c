@@ -67,7 +67,7 @@ static bool recognize(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *l
             body = cfg->blocks[b];
     }
     anvil_block_t *preheader = cfg->blocks[info->preheader];
-    if (members != 2 || !body || !preheader->last || preheader->last->op != ANVIL_OP_BR ||
+    if (members != 2 || !body || header->vectorized || header->remainder_trips || header->unrolled || !preheader->last || preheader->last->op != ANVIL_OP_BR ||
         preheader->last->true_block != header || !header->last || header->last->op != ANVIL_OP_BR_COND || header->last->true_block != body ||
         !body->last || body->last->op != ANVIL_OP_BR || body->last->true_block != header)
         return false;

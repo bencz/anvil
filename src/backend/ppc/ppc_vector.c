@@ -18,6 +18,7 @@
 #define ISA310 ANVIL_FEATURE_PPC_ISA310
 #define LDBRX ANVIL_FEATURE_PPC_LDBRX
 #define L ANVIL_VECTOR_SHAPE_LANES
+#define U ANVIL_VECTOR_SHAPE_UNIFORM
 #define LD ANVIL_VECTOR_SHAPE_LOAD
 #define ST ANVIL_VECTOR_SHAPE_STORE
 #define INT ANVIL_VECTOR_LANES_INT
@@ -341,12 +342,20 @@ const anvil_vector_isa_t ppc_vector_isa[] = {
     {ANVIL_OP_BSWAP, 64, INT, S, ISA310, 1, "brd", 0, PLAIN},
     {ANVIL_OP_BSWAP, 64, INT, LD, LDBRX, 1, "ldbrx", 0, PLAIN},
     {ANVIL_OP_BSWAP, 64, INT, ST, LDBRX, 1, "stdbrx", 0, PLAIN},
+    /* The first `count` lanes (UNIFORM: the count in a general register):
+     * lxvl/stxvl take the byte length in their length register's top byte,
+     * which the printer shifts it into.  Bytes past the length neither fault
+     * nor are written, and load as zero.  The printer swaps little-endian
+     * doublewords between the element order of these and the lxvd2x one. */
+    {ANVIL_OP_MASKED_LOAD, 0, ANY, U, P9, 2, "lxvl", V128, VSR},
+    {ANVIL_OP_MASKED_STORE, 0, ANY, U, P9, 2, "stxvl", V128, VSR},
 };
 
 /* Splat, REDUCE_OR, the 32 reductions, the two doubleword products, the
- * doubleword rotate and the seven doubleword bit counts and byte swaps
- * (cpu_model_regression checks both rows at the cut on ppc32). */
-enum { PPC_VECTOR_64BIT_ENTRIES = 2 + 32 + 2 + 1 + 7 };
+ * doubleword rotate, the seven doubleword bit counts and byte swaps and the
+ * two masked accesses (cpu_model_regression checks both rows at the cut on
+ * ppc32). */
+enum { PPC_VECTOR_64BIT_ENTRIES = 2 + 32 + 2 + 1 + 7 + 2 };
 
 size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc)
 {

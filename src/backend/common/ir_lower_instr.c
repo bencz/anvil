@@ -185,6 +185,38 @@ static bool lower_store(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
     return anvil_ir_add_access(lower, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, uses, 2, displacement) && (!bswap || reverse_access(lower));
 }
 
+/* A masked vector access (MIR VECTOR of MASKED_LOAD or MASKED_STORE): the
+ * address, then the control, a count (in the low word of a word pair) or a
+ * lane mask; legal where the target prices the shape the control gives
+ * (UNIFORM for a count, LANES for a mask). */
+static bool lower_masked_access(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
+{
+    bool store = instr->op == ANVIL_OP_MASKED_STORE;
+    if (instr->num_operands != (store ? 3u : 2u) || (!store && !instr->result))
+        return false;
+    anvil_type_t *vector = store ? instr->operands[0]->type : instr->result->type;
+    anvil_value_t *control = instr->operands[store ? 2 : 1];
+    bool count = control->type->kind != ANVIL_TYPE_VECTOR;
+    if (vector->kind != ANVIL_TYPE_VECTOR ||
+        !anvil_vector_shape_cost(lower->func->owner_ctx, instr->op, vector, count ? ANVIL_VECTOR_SHAPE_UNIFORM : ANVIL_VECTOR_SHAPE_LANES)) {
+        anvil_set_error(lower->func->owner_ctx, ANVIL_ERR_CODEGEN, "The target has no masked vector access of this form");
+        return false;
+    }
+    anvil_mir_vreg_t uses[3];
+    size_t used = 0;
+    if (store)
+        uses[used++] = anvil_ir_lower_value(lower, instr->operands[0]);
+    uses[used++] = anvil_ir_lower_value(lower, instr->operands[store ? 1 : 0]);
+    uses[used++] = count && anvil_ir_is_pair(lower, control->type) ? anvil_ir_address_word(lower, control, false) : anvil_ir_lower_value(lower, control);
+    anvil_mir_vreg_t def = store ? ANVIL_MIR_NO_VREG : lower->vreg_for_type(lower, vector);
+    for (size_t use = 0; use < used; use++) {
+        if (uses[use] == ANVIL_MIR_NO_VREG)
+            return false;
+    }
+    return (store || def != ANVIL_MIR_NO_VREG) && anvil_mir_add_vector(lower->mir, instr->op, def, uses, used, (unsigned)vector->data.vector.element->size * 8) &&
+           (store || anvil_lower_vreg_put(&lower->values, instr->result, def));
+}
+
 bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
 {
     if (instr->op == ANVIL_OP_NOP || instr->op == ANVIL_OP_PHI || instr == lower->sibling_exit)
@@ -219,6 +251,9 @@ bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
         return instr->num_operands == 1 && lower_load(lower, instr);
     case ANVIL_OP_STORE:
         return instr->num_operands == 2 && lower_store(lower, instr);
+    case ANVIL_OP_MASKED_LOAD:
+    case ANVIL_OP_MASKED_STORE:
+        return lower_masked_access(lower, instr);
     case ANVIL_OP_BR:
         return anvil_ir_lower_branch(lower, instr);
     case ANVIL_OP_BR_COND:

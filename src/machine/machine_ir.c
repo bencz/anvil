@@ -2062,15 +2062,24 @@ static bool mir_verify_instr(const anvil_mir_func_t *func,
              * reads it), a power of two of two lanes or more: the def
              * (a reduction's is one lane).  Every other use is a scalar of
              * at most 64 bits (broadcast value or uniform count); a vector
-             * def's vector uses share its class.  Which widths and forms an
+             * def's vector uses share its class.  A masked access reads
+             * memory at a general register (the load's first use, the
+             * store's second; the store defines nothing) under its last
+             * use, a count or a lane mask.  Which widths and forms an
              * operation accepts is the target's legality. */
-            if (!mir_verify_has_def(instr, index, error, error_len))
+            bool masked_store = instr->ir_op == ANVIL_OP_MASKED_STORE;
+            bool masked = masked_store || instr->ir_op == ANVIL_OP_MASKED_LOAD;
+            if (masked_store ? !mir_verify_no_def(instr, index, error, error_len) : !mir_verify_has_def(instr, index, error, error_len))
                 return false;
+            if (masked && (instr->num_uses != (masked_store ? 3u : 2u) ||
+                           !mir_verify_use_class(func, instr, index, masked_store ? 1 : 0, ANVIL_MIR_REG_GPR, error, error_len)))
+                return anvil_format_failure(error, error_len, "masked vector access %zu needs an address and a control", index);
             bool reduction = anvil_op_is_reduction(instr->ir_op);
-            uint16_t def_bits = func->vregs[instr->def].size_bits;
+            uint16_t def_bits = masked_store ? 0 : func->vregs[instr->def].size_bits;
             if (!instr->has_imm || (instr->imm != 8 && instr->imm != 16 && instr->imm != 32 && instr->imm != 64) ||
                 instr->num_uses == 0 || instr->num_uses > 3 || (reduction && def_bits != instr->imm))
-                return anvil_format_failure(error, error_len, "vector instruction %zu needs a vector def and 8-64 bit lanes", index);
+                return anvil_format_failure(error, error_len, "vector instruction %zu needs %s and 8-64 bit lanes", index,
+                                            masked_store ? "uses" : "a vector def");
             uint16_t vector_bits = def_bits;
             for (size_t u = 0; u < instr->num_uses; u++) {
                 const anvil_mir_vreg_info_t *use = mir_verify_vreg_info(func, instr->uses[u], index, error, error_len);
@@ -2081,14 +2090,17 @@ static bool mir_verify_instr(const anvil_mir_func_t *func,
             }
             if (vector_bits < 2 * instr->imm || (vector_bits & (vector_bits - 1)))
                 return anvil_format_failure(error, error_len, "vector instruction %zu needs a vector of two lanes or more", index);
+            anvil_mir_reg_class_t vector_class = masked_store ? func->vregs[instr->uses[0]].reg_class : func->vregs[instr->def].reg_class;
             for (size_t u = 0; u < instr->num_uses; u++) {
                 const anvil_mir_vreg_info_t *use = &func->vregs[instr->uses[u]];
                 bool vector = use->size_bits == vector_bits;
                 if (!vector && use->size_bits > 64)
                     return anvil_format_failure(error, error_len, "vector instruction %zu mixes vector widths", index);
-                if (vector && !reduction && use->reg_class != func->vregs[instr->def].reg_class)
+                if (vector && !reduction && use->reg_class != vector_class)
                     return anvil_format_failure(error, error_len, "vector instruction %zu mixes register classes", index);
             }
+            if (masked_store && func->vregs[instr->uses[0]].size_bits != vector_bits)
+                return anvil_format_failure(error, error_len, "masked vector store %zu stores a vector", index);
             return true;
         }
 
@@ -6119,7 +6131,7 @@ static bool mir_update_window_clear(const anvil_mir_func_t *func, size_t load_at
     const anvil_mir_instr_t *load = &func->instrs[load_at];
     for (size_t at = load_at + 1; at < store_at; at++) {
         const anvil_mir_instr_t *between = &func->instrs[at];
-        if (anvil_mir_op_writes_memory(between->op) || (at > op_at && between->def == other))
+        if (anvil_mir_op_writes_memory(between->op, between->ir_op) || (at > op_at && between->def == other))
             return false;
         for (size_t u = 0; u < load->num_uses; u++)
             if (between->def == load->uses[u])
@@ -6343,9 +6355,11 @@ size_t anvil_mir_op_address_operand(anvil_mir_opcode_t op)
     return op == ANVIL_MIR_OP_LOAD ? 0 : op == ANVIL_MIR_OP_STORE ? 1 : SIZE_MAX;
 }
 
-bool anvil_mir_op_writes_memory(anvil_mir_opcode_t op)
+bool anvil_mir_op_writes_memory(anvil_mir_opcode_t op, anvil_op_t ir_op)
 {
     switch (op) {
+    case ANVIL_MIR_OP_VECTOR:
+        return ir_op == ANVIL_OP_MASKED_STORE;
     case ANVIL_MIR_OP_STORE:
     case ANVIL_MIR_OP_SPILL_STORE:
     case ANVIL_MIR_OP_ATOMIC:

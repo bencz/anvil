@@ -30,20 +30,18 @@ static bool may_modify_ptr(anvil_instr_t *instr, anvil_value_t *ptr)
         return true;
 
     
-    /* Store to same pointer */
-    if (instr->op == ANVIL_OP_STORE) {
-        if (instr->num_operands > 1) {
-            anvil_value_t *store_ptr = instr->operands[1];
-            anvil_type_t *object = anvil_sem_memory_object_type(ptr);
-            size_t read_size = object ? object->size : 0;
-            return anvil_memory_alias(store_ptr, instr->operands[0]->type->size, ptr, read_size) != ANVIL_ALIAS_NO;
-        }
+    /* A store (masked: its whole vector) to memory `ptr` may share. */
+    anvil_type_t *object = anvil_sem_memory_object_type(ptr);
+    size_t read_size = object ? object->size : 0;
+    if (instr->op == ANVIL_OP_STORE || instr->op == ANVIL_OP_MASKED_STORE) {
+        anvil_value_t *written;
+        size_t written_size;
+        bool write;
+        return !anvil_opt_access_range(instr, &written, &written_size, &write) ||
+               anvil_memory_alias(written, written_size, ptr, read_size) != ANVIL_ALIAS_NO;
     }
-    
-    if (anvil_op_is_mem(instr->op)) {
-        anvil_type_t *object = anvil_sem_memory_object_type(ptr);
-        return anvil_memory_block_touches(instr, ptr, object ? object->size : 0, true);
-    }
+    if (anvil_op_is_mem(instr->op))
+        return anvil_memory_block_touches(instr, ptr, read_size, true);
 
     /* An observable call may synchronize with what changes any memory. */
     if (instr->op == ANVIL_OP_CALL)
