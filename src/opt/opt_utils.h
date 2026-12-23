@@ -381,6 +381,19 @@ static inline void anvil_opt_make_jump(anvil_instr_t *branch, anvil_block_t *tar
     branch->operands_capacity = 0;
 }
 
+/* The source of `instr` where it is a bitcast between integers of one
+ * width (C's casts between signed and unsigned), NULL otherwise. */
+static inline anvil_value_t *anvil_opt_integer_reinterpretation(const anvil_instr_t *instr)
+{
+    if (!instr || instr->op != ANVIL_OP_BITCAST || instr->num_operands != 1 || !instr->result)
+        return NULL;
+    anvil_value_t *source = instr->operands[0];
+    if (!anvil_type_is_integer(source->type) || !anvil_type_is_integer(instr->result->type) || source->type->kind == ANVIL_TYPE_I1 ||
+        instr->result->type->kind == ANVIL_TYPE_I1 || anvil_type_bit_width(source->type) != anvil_type_bit_width(instr->result->type))
+        return NULL;
+    return source;
+}
+
 /* Both operands are required: a missing one (a constant that could not be
  * made) fails like an allocation. */
 static inline anvil_instr_t *anvil_opt_make_binary(anvil_ctx_t *ctx, anvil_op_t op, anvil_type_t *type, anvil_value_t *left, anvil_value_t *right,

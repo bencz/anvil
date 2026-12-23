@@ -3832,14 +3832,13 @@ static void mir_emit_gpr_extend(arm64_mir_emit_t *emit,
     int dst_size = anvil_mir_size_bytes(dst_info->size_bits);
     bool same = dst_assignment->phys_reg == src_assignment->phys_reg;
     arm64_extend_form_t form = mir_extend_form(&emit->isel, src, src_info, src_size, dst_size, sign_extend);
-    /* A zero extension shifted or masked by its only reader: one ubfiz or
-     * ubfx there. */
-    if (!sign_extend && dst_size == 8 && mir_fold_field(emit, instr_index, info, 0))
-        return;
+    bool prints_nothing = form == ARM64_EXTEND_COPY && same;
     /* An extension printing nothing (a copy in its own register) saves no
      * instruction as the reader's extended operand, which some cores run
-     * a cycle slower than a plain one. */
-    if (!(form == ARM64_EXTEND_COPY && same) && src_size < dst_size &&
+     * a cycle slower than a plain one, nor as a ubfiz or ubfx with its
+     * shifting or masking reader, which alone may fold into its own reader
+     * as a shifted operand. */
+    if (!prints_nothing && src_size < dst_size &&
         (mir_fold_extension(emit, instr_index, info, src, src_size, dst_size, sign_extend) ||
          (sign_extend ? mir_fold_sign_extension_shift(emit, instr_index, info, src, src_size) : mir_fold_field(emit, instr_index, info, 0))))
         return;

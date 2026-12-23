@@ -8207,9 +8207,11 @@ static bool mir_only_constant(const anvil_mir_func_t *func, const size_t *define
 }
 
 /* x | 0, x ^ 0, x + 0, x - 0, shifts by 0 and x & ~0 of general registers
- * (either operand of the commutative ones) are copies of x, x & 0 and
- * x | ~0 the constant: word-pair lowerings make them, from the constant
- * word of an extension, a mask or a shift by a word. */
+ * (either operand of the commutative ones) are copies of x, x & 0,
+ * x | ~0 and shifts of 0 the constant: word-pair lowerings make them, from
+ * the constant word of an extension, a mask or a shift by a word.  One
+ * pass in instruction order also folds what an earlier fold made
+ * constant. */
 static bool mir_identities_to_copies(anvil_mir_func_t *func)
 {
     if (!func->num_instrs || !func->num_vregs)
@@ -8231,19 +8233,20 @@ static bool mir_identities_to_copies(anvil_mir_func_t *func)
     for (size_t i = 0; i < func->num_instrs; i++) {
         anvil_mir_instr_t *instr = &func->instrs[i];
         anvil_mir_opcode_t op = instr->op;
+        bool shift = op == ANVIL_MIR_OP_SHL || op == ANVIL_MIR_OP_SHR || op == ANVIL_MIR_OP_SAR;
         bool commutes = op == ANVIL_MIR_OP_OR || op == ANVIL_MIR_OP_XOR || op == ANVIL_MIR_OP_ADD || op == ANVIL_MIR_OP_AND;
-        bool right_only = op == ANVIL_MIR_OP_SUB || op == ANVIL_MIR_OP_SHL || op == ANVIL_MIR_OP_SHR || op == ANVIL_MIR_OP_SAR;
-        if ((!commutes && !right_only) || instr->num_uses != 2 || instr->def >= func->num_vregs || instr->has_imm || instr->symbol ||
+        if ((!commutes && !shift && op != ANVIL_MIR_OP_SUB) || instr->num_uses != 2 || instr->has_imm || instr->def >= func->num_vregs || instr->symbol ||
             func->vregs[instr->def].reg_class != ANVIL_MIR_REG_GPR)
             continue;
         uint64_t identity = op == ANVIL_MIR_OP_AND ? UINT64_MAX : 0;
-        bool absorbs = op == ANVIL_MIR_OP_AND || op == ANVIL_MIR_OP_OR;
-        for (size_t side = 2; absorbs && side-- > 0;) {
-            if (!mir_only_constant(func, defined_at, definitions, instr->uses[side], ~identity))
+        uint64_t absorbing = op == ANVIL_MIR_OP_OR ? UINT64_MAX : 0;
+        bool absorbs = shift || op == ANVIL_MIR_OP_AND || op == ANVIL_MIR_OP_OR;
+        for (size_t side = commutes ? 2 : 1; absorbs && side-- > 0;) {
+            if (!mir_only_constant(func, defined_at, definitions, instr->uses[side], absorbing))
                 continue;
             instr->op = ANVIL_MIR_OP_MOV;
             instr->has_imm = true;
-            instr->imm = (int64_t)~identity;
+            instr->imm = (int64_t)absorbing;
             instr->num_uses = 0;
             break;
         }

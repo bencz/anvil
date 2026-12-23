@@ -49,6 +49,8 @@ typedef enum {
     PACK64,         /* (zext(b) << 32) | zext(a) (u32 to u64): base zero-extended, the field first */
     PACK64_MASKED,  /* (b << 32) | (a & 0xffffffff) (u64) */
     ZEXT_SHL,       /* zext(a) << 3 (u32 to u64) */
+    ZEXT_SHL_XOR,   /* c ^ (zext(a | b) << 3) (u32 to u64): the extension of a 32-bit result */
+    ZEXT_SHR,       /* zext(a) >> 3 (u32 to u64) */
     WRAP32,         /* a & 0xfffff00f (u32) */
     WRAP64,         /* a & 0xff000000000000ff (u64) */
     MIDDLE64,       /* a & 0x0000ffffffff0000 (u64) */
@@ -118,6 +120,8 @@ static anvil_func_t *build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t sh
         operand = i32, result = u64;
         break;
     case ZEXT_SHL:
+    case ZEXT_SHL_XOR:
+    case ZEXT_SHR:
     case PACK64:
     case MUL_UNSIGNED:
     case MUL_UADD:
@@ -210,6 +214,14 @@ static anvil_func_t *build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t sh
     case ZEXT_SHL:
         value = anvil_build_shl(ctx, anvil_build_zext(ctx, a, u64, "wide"), anvil_const_u64(ctx, 3), "r");
         break;
+    case ZEXT_SHR:
+        value = anvil_build_shr(ctx, anvil_build_zext(ctx, a, u64, "wide"), anvil_const_u64(ctx, 3), "r");
+        break;
+    case ZEXT_SHL_XOR: {
+        anvil_value_t *wide = anvil_build_zext(ctx, anvil_build_or(ctx, a, b, "either"), u64, "wide");
+        value = anvil_build_xor(ctx, c, anvil_build_shl(ctx, wide, anvil_const_u64(ctx, 3), "s"), "r");
+        break;
+    }
     case WRAP32:
         value = anvil_build_and(ctx, a, anvil_const_u32(ctx, 0xfffff00fu), "r");
         break;
@@ -404,6 +416,15 @@ static const idiom_case_t cases[] = {
     {ANVIL_ARCH_S390, 0, PACK64_MASKED, Z "LR ", NULL, Z "OR "},
     /* A zero extension shifted left. */
     {ANVIL_ARCH_ARM64, 0, ZEXT_SHL, "\tubfiz x", ", #3, #32", "\tlsl "},
+    {ANVIL_ARCH_ARM64, 0, ZEXT_SHL_XOR, "\teor x", ", lsl #3", "\tubfiz "},
+    {ANVIL_ARCH_X86, 0, ZEXT_SHL, "\tshrl $29", NULL, "\torl "},
+    {ANVIL_ARCH_PPC32, 0, ZEXT_SHL, "\tsrwi ", ", 29", "\tor "},
+    {ANVIL_ARCH_S390, 0, ZEXT_SHL, Z "SRL ", ",29", Z "OR "},
+    {ANVIL_ARCH_S370, 0, ZEXT_SHL, Z "SRL ", ",29", Z "OR "},
+    {ANVIL_ARCH_X86, 0, ZEXT_SHR, "\tshrl $3", NULL, "\torl "},
+    {ANVIL_ARCH_PPC32, 0, ZEXT_SHR, "\tsrwi ", ", 3", "\tor "},
+    {ANVIL_ARCH_S390, 0, ZEXT_SHR, Z "SRL ", ",3", Z "OR "},
+    {ANVIL_ARCH_S370, 0, ZEXT_SHR, Z "SRL ", ",3", Z "OR "},
     {ANVIL_ARCH_PPC64LE, 0, ZEXT_SHL, "\trldic ", ", 3, 29", "\tsldi "},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, ZEXT_SHL, Z "RISBG ", ",29,188,3", Z "LLGFR "},
     /* Wrapping masks. */

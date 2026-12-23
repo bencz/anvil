@@ -166,7 +166,9 @@ keep every such compare.
 | `x >> 0` | `x` |
 | `(x << a) << b`, `(x >>u a) >>u b` (constants below the width w) | `x << (a + b)`, `x >>u (a + b)`; `0` when `a + b >= w` |
 | `(x >>s a) >>s b` | `x >>s min(a + b, w - 1)` |
-| `(x >> c) << c` (either right shift), `(x << c) >>u c` | `x & (-1 << c)`, `x & (-1 >>u c)` (`fold_shift_chain`) |
+| `(x >> c) << c` (either right shift), `(x << c) >>u c`, the first shift read nowhere else | `x & (-1 << c)`, `x & (-1 >>u c)` (`fold_shift_chain`; a first shift read elsewhere stays, and the shift back may fold into its reader's operand) |
+| `((x >> a) & m) << b` (either right shift r, constants below the width) | `x & (m << b)` when a is b; otherwise `(x r (a - b)) & (m << b)` or `(x << (b - a)) & (m << b)` where the AND and the right shift have no other reader (`fold_masked_shift`) |
+| the chains above with a bitcast between integers of the width before the second shift (a signed value shifted up as unsigned; `anvil_opt_integer_reinterpretation`) | the same, of a bitcast of x; where a is not b, the bitcast too has no other reader |
 | `(x + c1) - c2` (any of `+`, `-`) | `x + (c1 - c2)`, or `x` when the constants cancel (modulo the width; no-wrap kept when both had it and the constant fits) |
 | `c op x`, op commutative (`anvil_opt_commutative`) | `x op c`: the constant on the right, where strength reduction and the targets' immediate forms look |
 | `sext(sext x)`, `zext(zext x)`, `sext(zext x)` | one extension of `x` (`sext` of a `zext` is the `zext`: its top bit is clear); `zext(sext x)` stays |

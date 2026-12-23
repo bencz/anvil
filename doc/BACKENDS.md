@@ -234,7 +234,10 @@ facts take the result as zero-extended; `rlwimi` alike), two `rldicl` for a
 64-bit wrapping mask or a
 run in the middle (`rldicl`+`rldicr`), SystemZ `RISBG` with begin past end.  A
 zero extension of a byte, halfword or word counts as an AND with the
-source's bits, so `(u64)w << 3` is one `rldic`, `RISBG` or `ubfiz`.  A field inserted under a mask, `(x & ~M) |
+source's bits, so `(u64)w << 3` is one `rldic`, `RISBG` or `ubfiz`; on
+ARM64 not where the extension prints nothing (its source a 32-bit result in
+the same register), so the shift may still fold into its reader as a
+shifted operand (`eor x, x, y, lsl #3`).  A field inserted under a mask, `(x & ~M) |
 ((y << s) & M)` (or `y >> s`, or `y` itself, M one run, wrapping on PowerPC's
 32-bit form and in SystemZ's 64-bit masks; `anvil_mir_bitfield_insert`), keeps x's other bits in
 one instruction: ARM64 `bfi`/`bfxil`, PowerPC `rlwimi`/`rldimi`, SystemZ
@@ -1544,9 +1547,12 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   register, a copy, leaves its compare to print there (`anvil_mir_fp_select`).
   Earlier, before local CSE, an operation with its identity constant
   (`x | 0`, `x ^ 0`, `x + 0`, `x - 0`, a shift by 0, `x & ~0`; either
-  operand where it commutes) becomes a copy of x, and `x & 0` and `x | ~0`
-  the constant (`mir_identities_to_copies`): a word-pair lowering makes them
-  from the constant word of an extension, a mask or a shift by a word.
+  operand where it commutes) becomes a copy of x, and `x & 0`, `x | ~0` and
+  a shift of 0 the constant (`mir_identities_to_copies`, in instruction
+  order, so a constant one fold makes feeds the next): a word-pair lowering
+  makes them from the constant word of an extension, a mask or a shift by a
+  word (`(u64)x << k` or `(u64)x >> k` on a 32-bit target is the shifts of x
+  alone).
 - **Frame addresses across calls** (`anvil_mir_materialize_frame_addresses`,
   after the printer annotations, before the registerless marking): a frame
   slot's address (one FRAME_ADDR, not fixed) live across a call (as the

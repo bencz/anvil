@@ -669,10 +669,10 @@ static anvil_instr_t *unshifted_compare(anvil_ctx_t *ctx, const anvil_instr_t *c
     anvil_instr_t *shift = compare->operands[0]->data.instr;
     anvil_type_t *type = compare->operands[0]->type;
     *cast = NULL;
-    if (shift && shift->op == ANVIL_OP_BITCAST && shift->num_operands == 1 && shift->operands[0]->kind == ANVIL_VAL_INSTR &&
-        anvil_type_is_integer(shift->operands[0]->type) && shift->operands[0]->type->size == type->size) {
+    const anvil_value_t *source = anvil_opt_integer_reinterpretation(shift);
+    if (source && source->kind == ANVIL_VAL_INSTR) {
         *cast = shift;
-        shift = shift->operands[0]->data.instr;
+        shift = source->data.instr;
     }
     if (!shift || (shift->op != ANVIL_OP_SHR && shift->op != ANVIL_OP_SAR) || shift->num_operands != 2 || shift->operands[1]->kind != ANVIL_VAL_CONST_INT ||
         !anvil_type_is_integer(type) || type->kind == ANVIL_TYPE_I1)
@@ -710,8 +710,7 @@ static bool read_by_unshifted(const anvil_func_t *func, anvil_ctx_t *ctx, const 
                     continue;
                 anvil_instr_t *cast;
                 unshifted_t plan;
-                bool relay = through_cast && instr->op == ANVIL_OP_BITCAST && instr->result && anvil_type_is_integer(instr->result->type) &&
-                             instr->result->type->size == value->type->size;
+                bool relay = through_cast && anvil_opt_integer_reinterpretation(instr);
                 if (relay ? !read_by_unshifted(func, ctx, instr->result, false) : !unshifted_compare(ctx, instr, &cast, &plan))
                     return false;
             }

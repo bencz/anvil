@@ -661,13 +661,62 @@ static anvil_pass_result_t fold_masked_difference(anvil_ctx_t *ctx, anvil_instr_
     return ANVIL_PASS_RUN_CHANGED;
 }
 
+/* ((x >> a) & m) << b, either right shift r, is x & (m << b) where a is b:
+ * the left shift drops the bits the right one brought in and clears those
+ * it dropped.  Otherwise it is (x r (a - b)) & (m << b) for a > b, or
+ * (x << (b - a)) & (m << b), two operations for three where the AND and
+ * the right shift (and `cast`) have no other reader.  `inner` is the SHL
+ * `instr`'s operand, or the operand of `cast`, a bitcast between integers
+ * of the width there; x is then cast first.  Rewrites `instr` in place;
+ * an allocation failure changes nothing and leaves the context's error,
+ * which anvil_pass_const_fold returns. */
+static bool fold_masked_shift(anvil_ctx_t *ctx, anvil_instr_t *instr, const anvil_instr_t *cast, const anvil_instr_t *inner, unsigned bits)
+{
+    anvil_type_t *type = instr->result->type;
+    if (inner->op != ANVIL_OP_AND || inner->num_operands != 2 || !anvil_opt_is_const_int(inner->operands[1]) ||
+        inner->operands[0]->kind != ANVIL_VAL_INSTR || !bits)
+        return false;
+    const anvil_instr_t *shift = inner->operands[0]->data.instr;
+    if ((shift->op != ANVIL_OP_SHR && shift->op != ANVIL_OP_SAR) || shift->num_operands != 2 || !anvil_opt_is_const_int(shift->operands[1]) ||
+        !anvil_types_equal(shift->result->type, inner->result->type))
+        return false;
+    uint64_t left = anvil_const_int_unsigned_value(instr->operands[1]), right = anvil_const_int_unsigned_value(shift->operands[1]);
+    if (left == 0 || left >= bits || right == 0 || right >= bits)
+        return false;
+    const anvil_func_t *func = instr->parent ? instr->parent->parent : NULL;
+    if (left != right && (!func || anvil_opt_count_readers(func, inner->result, 2) != 1 || anvil_opt_count_readers(func, shift->result, 2) != 1 ||
+                          (cast && anvil_opt_count_readers(func, cast->result, 2) != 1)))
+        return false;
+    uint64_t moved = (anvil_const_int_unsigned_value(inner->operands[1]) << left) & anvil_opt_width_mask(bits);
+    anvil_value_t *mask = anvil_opt_make_const_int(ctx, type, (int64_t)moved);
+    anvil_value_t *count = left == right ? NULL : anvil_opt_make_const_int(ctx, instr->operands[1]->type, (int64_t)(left > right ? left - right : right - left));
+    anvil_instr_t *recast = cast ? anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, type, shift->operands[0], NULL, "masked.source") : NULL;
+    anvil_value_t *source = cast ? (recast ? recast->result : NULL) : shift->operands[0];
+    anvil_instr_t *rest = left != right ? anvil_opt_make_binary(ctx, right > left ? shift->op : ANVIL_OP_SHL, type, source, count, "shift.rest") : NULL;
+    if (!mask || !source || (left != right && !rest))
+        return false;
+    if (recast)
+        anvil_opt_insert_before(instr, recast);
+    if (rest) {
+        anvil_opt_insert_before(instr, rest);
+        source = rest->result;
+    }
+    instr->op = ANVIL_OP_AND;
+    instr->operands[0] = source;
+    instr->operands[1] = mask;
+    instr->no_wrap = false;
+    return true;
+}
+
 /* A shift by a constant of a shift by a constant, each below the width w:
  * two shifts one way are one by the sum (zero from w on; an arithmetic
  * one stops at w - 1), and a shift back by the same count clears what the
  * first shifted out: (x >> c) << c is x & (-1 << c), (x << c) >>u c is
- * x & (-1 >>u c).  Rewrites `instr` in place, or sets *replacement to
- * zero; an allocation failure changes nothing and leaves the context's
- * error, which anvil_pass_const_fold returns. */
+ * x & (-1 >>u c), where the first shift has no other reader.  A bitcast
+ * between integers of the width may sit between the shifts (a value
+ * shifted as signed, then as unsigned); x is then cast first.  Rewrites `instr` in place, or sets *replacement to zero; an
+ * allocation failure changes nothing and leaves the context's error, which
+ * anvil_pass_const_fold returns. */
 static bool fold_shift_chain(anvil_ctx_t *ctx, anvil_instr_t *instr, anvil_value_t **replacement)
 {
     anvil_type_t *type = instr->result->type;
@@ -676,8 +725,16 @@ static bool fold_shift_chain(anvil_ctx_t *ctx, anvil_instr_t *instr, anvil_value
         return false;
     anvil_instr_t *inner = instr->operands[0]->data.instr;
     unsigned bits = type_int_bits(type);
-    if (!anvil_op_is_shift(inner->op) || inner->num_operands != 2 || !anvil_opt_is_const_int(inner->operands[1]) || !anvil_types_equal(inner->result->type, type) ||
-        !bits)
+    const anvil_instr_t *cast = NULL;
+    const anvil_value_t *source = anvil_opt_integer_reinterpretation(inner);
+    if (source && source->kind == ANVIL_VAL_INSTR) {
+        cast = inner;
+        inner = source->data.instr;
+    }
+    if (instr->op == ANVIL_OP_SHL && fold_masked_shift(ctx, instr, cast, inner, bits))
+        return true;
+    if (!anvil_op_is_shift(inner->op) || inner->num_operands != 2 || !anvil_opt_is_const_int(inner->operands[1]) ||
+        !anvil_types_equal(inner->result->type, cast ? cast->operands[0]->type : type) || !bits)
         return false;
     uint64_t first = anvil_const_int_unsigned_value(inner->operands[1]), second = anvil_const_int_unsigned_value(instr->operands[1]);
     if (first >= bits || second >= bits || !first || !second)
@@ -690,23 +747,30 @@ static bool fold_shift_chain(anvil_ctx_t *ctx, anvil_instr_t *instr, anvil_value
             return *replacement != NULL;
         }
         amount = anvil_opt_make_const_int(ctx, instr->operands[1]->type, (int64_t)(sum < bits ? sum : bits - 1));
-        if (!amount)
+    } else if (first == second && (instr->op == ANVIL_OP_SHL || inner->op == ANVIL_OP_SHL) && instr->op != ANVIL_OP_SAR) {
+        /* The mask replaces both shifts only where nothing else reads the
+         * first: otherwise it is one more operation beside it, and the shift
+         * back may fold into the operand of the instruction reading it. */
+        const anvil_func_t *func = instr->parent ? instr->parent->parent : NULL;
+        if (!func || anvil_opt_count_readers(func, inner->result, 2) != 1 || (cast && anvil_opt_count_readers(func, cast->result, 2) != 1))
             return false;
-        instr->operands[1] = amount;
-    } else if (first == second && instr->op == ANVIL_OP_SHL) {
-        mask = anvil_opt_make_const_int(ctx, type, (int64_t)((anvil_opt_width_mask(bits) << first) & anvil_opt_width_mask(bits)));
-    } else if (first == second && instr->op == ANVIL_OP_SHR && inner->op == ANVIL_OP_SHL) {
-        mask = anvil_opt_make_const_int(ctx, type, (int64_t)(anvil_opt_width_mask(bits) >> first));
+        uint64_t kept = instr->op == ANVIL_OP_SHL ? anvil_opt_width_mask(bits) << first : anvil_opt_width_mask(bits) >> first;
+        mask = anvil_opt_make_const_int(ctx, type, (int64_t)(kept & anvil_opt_width_mask(bits)));
     } else {
         return false;
     }
-    if (!amount) {
-        if (!mask)
-            return false;
+    anvil_instr_t *recast = cast ? anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, type, inner->operands[0], NULL, "chain.source") : NULL;
+    if ((!amount && !mask) || (cast && !recast))
+        return false;
+    if (recast)
+        anvil_opt_insert_before(instr, recast);
+    if (amount) {
+        instr->operands[1] = amount;
+    } else {
         instr->op = ANVIL_OP_AND;
         instr->operands[1] = mask;
     }
-    instr->operands[0] = inner->operands[0];
+    instr->operands[0] = recast ? recast->result : inner->operands[0];
     instr->no_wrap = false;
     return true;
 }
