@@ -23,7 +23,9 @@ static const char *x64_symbol_prefix(x64_backend_t *be)
     return x64_is_darwin(be) ? "_" : "";
 }
 
-static anvil_error_t x64_emit_func(x64_backend_t *be, anvil_func_t *func)
+/* `lines`: the module's file table is printed, so the function prints its
+ * line rows (doc/BACKENDS.md, "Debug Information"). */
+static anvil_error_t x64_emit_func(x64_backend_t *be, anvil_func_t *func, bool lines)
 {
     if (!be || !func)
         return ANVIL_ERR_INVALID_ARG;
@@ -45,6 +47,8 @@ static anvil_error_t x64_emit_func(x64_backend_t *be, anvil_func_t *func)
         anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "x86-64 MachineIR lowering failed for function %s", func->name ? func->name : "<anonymous>");
         return ANVIL_ERR_CODEGEN;
     }
+    if (lines)
+        anvil_mir_func_set_debug_source(mir, func);
 
     bool ok = anvil_x86_64_regalloc_mir_abi(mir, abi);
     char *mir_text = NULL;
@@ -106,7 +110,7 @@ anvil_error_t x64_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char 
     anvil_dwarf_module_begin(&priv->code, mod, desc ? desc->format : NULL);
 
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
-        anvil_error_t err = x64_emit_func(priv, func);
+        anvil_error_t err = x64_emit_func(priv, func, true);
         if (err != ANVIL_OK)
             return err;
     }
@@ -136,7 +140,7 @@ anvil_error_t x64_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **o
     anvil_strbuf_destroy(&priv->code);
     anvil_strbuf_init(&priv->code);
 
-    anvil_error_t err = x64_emit_func(priv, func);
+    anvil_error_t err = x64_emit_func(priv, func, false);
     if (err != ANVIL_OK)
         return err;
     if (priv->code.failed)

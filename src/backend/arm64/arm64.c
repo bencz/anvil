@@ -57,7 +57,9 @@ static void arm64_reset(anvil_backend_t *be)
  * Function Emission
  * ============================================================================ */
 
-static anvil_error_t arm64_emit_func(arm64_backend_t *be, anvil_func_t *func)
+/* `lines`: the module's file table is printed, so the function prints its
+ * line rows (doc/BACKENDS.md, "Debug Information"). */
+static anvil_error_t arm64_emit_func(arm64_backend_t *be, anvil_func_t *func, bool lines)
 {
     if (!be || !func) return ANVIL_ERR_INVALID_ARG;
     if (func->is_declaration) return ANVIL_OK;
@@ -78,6 +80,8 @@ static anvil_error_t arm64_emit_func(arm64_backend_t *be, anvil_func_t *func)
                         func->name ? func->name : "<anonymous>");
         return ANVIL_ERR_CODEGEN;
     }
+    if (lines)
+        anvil_mir_func_set_debug_source(mir, func);
 
     bool ok = anvil_arm64_regalloc_mir(mir);
     char *mir_text = NULL;
@@ -158,7 +162,7 @@ static anvil_error_t arm64_codegen_module(anvil_backend_t *be, anvil_module_t *m
 
     /* Emit functions (prepare_ir already called by anvil_module_codegen) */
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
-        anvil_error_t err = arm64_emit_func(priv, func);
+        anvil_error_t err = arm64_emit_func(priv, func, true);
         if (err != ANVIL_OK) return err;
     }
     
@@ -186,7 +190,7 @@ static anvil_error_t arm64_codegen_func(anvil_backend_t *be, anvil_func_t *func,
     anvil_strbuf_destroy(&priv->code);
     anvil_strbuf_init(&priv->code);
     
-    anvil_error_t err = arm64_emit_func(priv, func);
+    anvil_error_t err = arm64_emit_func(priv, func, false);
     if (err != ANVIL_OK) return err;
     if (priv->code.failed) return ANVIL_ERR_NOMEM;
     

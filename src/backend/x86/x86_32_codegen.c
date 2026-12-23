@@ -62,7 +62,9 @@ static bool x86_format_data_symbol(char *buffer, size_t capacity, const anvil_va
     return length >= 0 && (size_t)length < capacity;
 }
 
-static anvil_error_t x86_emit_func(x86_backend_priv_t *priv, anvil_func_t *func)
+/* `lines`: the module's file table is printed, so the function prints its
+ * line rows (doc/BACKENDS.md, "Debug Information"). */
+static anvil_error_t x86_emit_func(x86_backend_priv_t *priv, anvil_func_t *func, bool lines)
 {
     if (!priv || !func)
         return ANVIL_ERR_INVALID_ARG;
@@ -77,6 +79,8 @@ static anvil_error_t x86_emit_func(x86_backend_priv_t *priv, anvil_func_t *func)
         anvil_set_error_with_cause(priv->ctx, ANVIL_ERR_CODEGEN, "x86 MachineIR lowering failed for function %s", func->name ? func->name : "<anonymous>");
         return ANVIL_ERR_CODEGEN;
     }
+    if (lines)
+        anvil_mir_func_set_debug_source(mir, func);
 
     bool ok = anvil_x86_regalloc_mir(mir);
     char *mir_text = NULL;
@@ -143,7 +147,7 @@ anvil_error_t x86_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char 
     anvil_dwarf_module_begin(&priv->code, mod, plat ? plat->format : NULL);
 
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
-        anvil_error_t err = x86_emit_func(priv, func);
+        anvil_error_t err = x86_emit_func(priv, func, true);
         if (err != ANVIL_OK)
             return err;
     }
@@ -173,7 +177,7 @@ anvil_error_t x86_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **o
     anvil_strbuf_destroy(&priv->code);
     anvil_strbuf_init(&priv->code);
 
-    anvil_error_t err = x86_emit_func(priv, func);
+    anvil_error_t err = x86_emit_func(priv, func, false);
     if (err != ANVIL_OK)
         return err;
     if (priv->code.failed)

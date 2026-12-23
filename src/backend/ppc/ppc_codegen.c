@@ -67,7 +67,9 @@ static const char *ppc_variant_display_name(anvil_ppc_variant_t variant)
     }
 }
 
-anvil_error_t anvil_ppc_codegen_func(anvil_backend_t *be, anvil_func_t *func, anvil_ppc_variant_t variant, char **output, size_t *len)
+/* `lines`: the module's file table is printed, so the function prints its
+ * line rows (doc/BACKENDS.md, "Debug Information"). */
+static anvil_error_t ppc_codegen_function(anvil_backend_t *be, anvil_func_t *func, anvil_ppc_variant_t variant, bool lines, char **output, size_t *len)
 {
     if (!be || !func || !output)
         return ANVIL_ERR_INVALID_ARG;
@@ -94,6 +96,8 @@ anvil_error_t anvil_ppc_codegen_func(anvil_backend_t *be, anvil_func_t *func, an
         anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "PowerPC MachineIR lowering failed for function %s", func->name ? func->name : "<anonymous>");
         return ANVIL_ERR_CODEGEN;
     }
+    if (lines)
+        anvil_mir_func_set_debug_source(mir, func);
 
     bool ok = anvil_ppc_regalloc_mir_features(mir, variant, be->ctx->cpu_features);
     char *mir_text = NULL;
@@ -112,6 +116,11 @@ anvil_error_t anvil_ppc_codegen_func(anvil_backend_t *be, anvil_func_t *func, an
     if (len)
         *len = mir_len;
     return ANVIL_OK;
+}
+
+anvil_error_t anvil_ppc_codegen_func(anvil_backend_t *be, anvil_func_t *func, anvil_ppc_variant_t variant, char **output, size_t *len)
+{
+    return ppc_codegen_function(be, func, variant, false, output, len);
 }
 
 anvil_error_t anvil_ppc_codegen_module(anvil_backend_t *be, anvil_module_t *mod, anvil_ppc_variant_t variant, char **output, size_t *len)
@@ -149,7 +158,7 @@ anvil_error_t anvil_ppc_codegen_module(anvil_backend_t *be, anvil_module_t *mod,
 
         char *func_text = NULL;
         size_t func_len = 0;
-        anvil_error_t err = anvil_ppc_codegen_func(be, func, variant, &func_text, &func_len);
+        anvil_error_t err = ppc_codegen_function(be, func, variant, true, &func_text, &func_len);
         if (err != ANVIL_OK) {
             anvil_strbuf_destroy(&result);
             free(func_text);

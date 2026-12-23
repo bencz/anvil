@@ -1451,10 +1451,18 @@ files compiles to the same text as before they existed.
   it, and the location is cleared after the body. Spill code, rematerialized
   values, constants hoisted out of loops and the copies allocation and the
   printers' preparation add have none; a frame address recomputed next to
-  each of its readers takes the reader's. Lowering also gives the MachineIR
-  function its IR function (`anvil_mir_func_set_debug_source`); the printers
-  print rows only when its module has debug files, and treat a location
-  naming a file the module does not hold as none.
+  each of its readers takes the reader's.
+- Rows go only where the file table they name is printed. Module code
+  generation prints the table (`anvil_dwarf_module_begin`) and gives each
+  MachineIR function its IR function after lowering it
+  (`anvil_mir_func_set_debug_source`); the printers print rows only for a
+  function that has one, of a module with debug files, and treat a location
+  naming a file the module does not hold as none. The single-function entry
+  points (the backends' `codegen_func`, `anvil_ppc_codegen_func`, and a
+  function lowered and printed through the MachineIR API) print no table
+  and so no rows: their text assembles on its own. The MachineIR API prints
+  no table either, so a caller of it leaves the debug source unset unless it
+  writes the format's `.file` table in the same text itself.
 - The GNU-syntax printers write the line table as directives, which the
   assembler encodes, through the hooks of `src/backend/common/dwarf.h`:
   `anvil_dwarf_module_begin` at the module's start (the file table,
@@ -1478,9 +1486,6 @@ files compiles to the same text as before they existed.
   anything later records an offset: the branch reach and flag folds
   (`branch_reach.c`, `print_flags.c`) keep offsets into the printed text,
   and a directive counts as no bytes there.
-- The single-function backend operation (`codegen_func`) prints the same
-  rows; the file table they name is printed by module code generation, so
-  its text assembles as part of the module's.
 - What a format's assemblers take is the descriptor's `dwarf_version`
   (`anvil_obj_format_t`, `obj_format.c`), never a branch on the target:
   5 for ELF (files numbered from 0, the unit's primary file, each
@@ -1519,7 +1524,8 @@ file table (escaped names, absolute names, a primary file without a
 directory), the rows (every one a line of the program or line 0, the
 return's line and column, one `prologue_end` per function, in a function
 whose first blocks run without a frame on the first of their rows), the
-MachineIR locations, the HLASM targets printing none, and that the text
+MachineIR locations, the single-function entry points printing no rows on
+every target, the HLASM targets printing none, and that the text
 without the `.file` and `.loc` directives is the text built without
 locations, at O0 to O3; the MCC tests compare `-g` output the same way.
 

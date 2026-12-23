@@ -5,8 +5,11 @@
  * information"). */
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_machine.h>
+#include <anvil/anvil_arm64_mir.h>
 #include <anvil/anvil_opt.h>
+#include <anvil/anvil_ppc_mir.h>
 #include <anvil/anvil_x86_64_mir.h>
+#include <anvil/anvil_x86_mir.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -354,6 +357,29 @@ static const line_target_t line_targets[] = {
     {ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT, NO_LINES}, {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, NO_LINES}, {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, NO_LINES},
 };
 
+/* A single function's text (the backend's codegen_func) carries no file
+ * table, so it prints no rows either: it assembles on its own. */
+static void test_single_function(const line_target_t *target)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    CHECK(anvil_ctx_set_abi(ctx, target->abi) == ANVIL_OK, "arch %d abi %d", (int)target->arch, (int)target->abi);
+    anvil_module_t *mod = build_program(ctx, true);
+    anvil_backend_t *backend = ctx->backend;
+    CHECK(backend && backend->ops->codegen_func, "arch %d has a backend", (int)target->arch);
+    for (anvil_func_t *func = mod->funcs; backend && backend->ops->codegen_func && func; func = func->next) {
+        if (func->is_declaration)
+            continue;
+        char *text = NULL;
+        size_t length = 0;
+        CHECK(backend->ops->codegen_func(backend, func, &text, &length) == ANVIL_OK && text, "arch %d abi %d prints %s", (int)target->arch, (int)target->abi,
+              func->name);
+        CHECK(text && !strstr(text, "\t.loc ") && !strstr(text, "\t.file "), "arch %d abi %d: %s alone prints no line table", (int)target->arch,
+              (int)target->abi, func->name);
+        free(text);
+    }
+    anvil_ctx_destroy(ctx);
+}
+
 /* Locations describe the code and change none of it: the text with them is
  * the text without them plus the line table's directives. */
 static void test_neutral(const line_target_t *target, anvil_opt_level_t level)
@@ -600,7 +626,7 @@ static void test_machine_locations(bool located)
     anvil_mir_func_t *mir = anvil_x86_64_lower_func_to_mir(sum);
     CHECK(mir != NULL, "sum lowers");
     if (mir) {
-        CHECK(anvil_mir_func_debug_source(mir) == sum, "the debug source is the IR function");
+        CHECK(anvil_mir_func_debug_source(mir) == NULL, "lowering gives no debug source: no file table goes with the function");
         bool valid = true, returned = false;
         size_t stamped = 0;
         for (size_t index = 0; index < anvil_mir_num_instrs(mir); index++) {
@@ -624,6 +650,50 @@ static anvil_func_t *find_func(anvil_module_t *mod, const char *name)
     while (func && strcmp(func->name, name) != 0)
         func = func->next;
     return func;
+}
+
+/* `sum` of a located program for `arch`, lowered, allocated and printed
+ * through the MachineIR API, with its debug source when `source`. */
+static char *print_through_machine_api(anvil_arch_t arch, bool source)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_func_t *sum = find_func(build_program(ctx, true), "sum");
+    anvil_ppc_variant_t variant = arch == ANVIL_ARCH_PPC32 ? ANVIL_PPC_VARIANT_PPC32 : arch == ANVIL_ARCH_PPC64 ? ANVIL_PPC_VARIANT_PPC64 : ANVIL_PPC_VARIANT_PPC64LE;
+    bool ppc = arch == ANVIL_ARCH_PPC32 || arch == ANVIL_ARCH_PPC64 || arch == ANVIL_ARCH_PPC64LE;
+    anvil_mir_func_t *mir = arch == ANVIL_ARCH_X86_64 ? anvil_x86_64_lower_func_to_mir(sum)
+                            : arch == ANVIL_ARCH_X86 ? anvil_x86_lower_func_to_mir(sum)
+                            : arch == ANVIL_ARCH_ARM64 ? anvil_arm64_lower_func_to_mir(sum)
+                                                       : anvil_ppc_lower_func_to_mir(sum, variant);
+    char *text = NULL;
+    size_t length = 0;
+    if (mir && source)
+        anvil_mir_func_set_debug_source(mir, sum);
+    bool ok = mir && (arch == ANVIL_ARCH_X86_64 ? anvil_x86_64_regalloc_mir(mir) && anvil_x86_64_emit_mir(mir, &text, &length)
+                      : arch == ANVIL_ARCH_X86 ? anvil_x86_regalloc_mir(mir) && anvil_x86_emit_mir(mir, &text, &length)
+                      : arch == ANVIL_ARCH_ARM64 ? anvil_arm64_regalloc_mir(mir) && anvil_arm64_emit_mir(mir, &text, &length)
+                      : ppc && anvil_ppc_regalloc_mir(mir, variant) && anvil_ppc_emit_mir(mir, variant, &text, &length));
+    anvil_mir_func_destroy(mir);
+    anvil_ctx_destroy(ctx);
+    if (!ok) {
+        free(text);
+        return NULL;
+    }
+    return text;
+}
+
+/* Lowering gives no debug source, so a function printed through the
+ * MachineIR API prints no rows on any target; a caller that sets the source
+ * gets them. */
+static void test_machine_api_rows(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE};
+    for (size_t i = 0; i < sizeof(arches) / sizeof(arches[0]); i++) {
+        char *plain = print_through_machine_api(arches[i], false), *sourced = print_through_machine_api(arches[i], true);
+        CHECK(plain && !strstr(plain, "\t.loc "), "arch %d: the MachineIR API prints no rows by itself", (int)arches[i]);
+        CHECK(sourced && strstr(sourced, "\t.loc "), "arch %d: a debug source set by the caller prints rows", (int)arches[i]);
+        free(plain);
+        free(sourced);
+    }
 }
 
 /* The inliner's branch into the copied body takes the call's line. */
@@ -828,7 +898,9 @@ int main(void)
             test_neutral(&line_targets[target], (anvil_opt_level_t)level);
             test_lines(&line_targets[target], (anvil_opt_level_t)level);
         }
+        test_single_function(&line_targets[target]);
     }
+    test_machine_api_rows();
     test_file_spelling(ANVIL_ABI_SYSV, true);
     test_file_spelling(ANVIL_ABI_DARWIN, false);
     test_windows_directory();

@@ -454,7 +454,11 @@ void anvil_mir_func_set_debug_loc(anvil_mir_func_t *func, anvil_debug_loc_t loc)
 anvil_debug_loc_t anvil_mir_instr_debug_loc(const anvil_mir_func_t *func, size_t index);
 /* The IR function whose source-level debug information the printers emit
  * with this one's code (NULL by default: none), when its module has debug
- * files.  Lowering sets it (doc/BACKENDS.md, "Debug Information"). */
+ * files.  The rows name the module's file table, which module code
+ * generation prints and sets this after lowering; the MachineIR API prints
+ * no table, so a caller leaves it NULL unless it writes the format's
+ * `.file` table in the same text itself (doc/BACKENDS.md, "Debug
+ * Information"). */
 void anvil_mir_func_set_debug_source(anvil_mir_func_t *func, const anvil_func_t *source);
 const anvil_func_t *anvil_mir_func_debug_source(const anvil_mir_func_t *func);
 
