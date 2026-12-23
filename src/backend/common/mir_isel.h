@@ -166,9 +166,9 @@ bool anvil_mir_isel_feeds_next_select(const anvil_mir_isel_facts_t *facts, size_
 /* For a target whose instructions set the condition flags only in their
  * explicit forms (compares, tests, flag-setting variants of arithmetic):
  * whether `info` prints in a form that leaves them.  Moves, constants,
- * loads, stores, addresses, integer arithmetic, logic, shifts and
- * extensions do; floating-point division and absolute value too.  A
- * target narrows it in its anvil_mir_keeps_flags_fn. */
+ * loads, stores (not memory updates), addresses, integer arithmetic,
+ * logic, shifts and extensions do; floating-point division and absolute
+ * value too.  A target narrows it in its anvil_mir_keeps_flags_fn. */
 bool anvil_mir_isel_leaves_explicit_flags(const anvil_mir_func_t *mir, const anvil_mir_instr_info_t *info);
 
 /* Whether every instruction strictly between `from` and `to` (one block)

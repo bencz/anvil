@@ -709,6 +709,27 @@ void x86_gas_emit_load(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_
     emit_gpr_load(gas, address, def_info, def);
 }
 
+/* The two-operand integer instruction of `op` (NULL: none). */
+static const char *integer_mnemonic(anvil_mir_opcode_t op)
+{
+    switch (op) {
+    case ANVIL_MIR_OP_ADD:
+        return "add";
+    case ANVIL_MIR_OP_SUB:
+        return "sub";
+    case ANVIL_MIR_OP_MUL:
+        return "imul";
+    case ANVIL_MIR_OP_AND:
+        return "and";
+    case ANVIL_MIR_OP_OR:
+        return "or";
+    case ANVIL_MIR_OP_XOR:
+        return "xor";
+    default:
+        return NULL;
+    }
+}
+
 void x86_gas_emit_store(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
 {
     anvil_mir_vreg_t value = anvil_mir_get_instr_use(gas->mir, index, 0);
@@ -727,10 +748,17 @@ void x86_gas_emit_store(x86_gas_t *gas, size_t index, const anvil_mir_instr_info
         gas->failed |= !emit_reversed_access(gas, index, info, x86_gas_phys_of(gas, value), bytes, address, false);
         return;
     }
+    /* A memory update (anvil_mir_fold_memory_updates): the operation with
+     * memory as its destination, `add $1, mem` or `xor %r, mem`. */
+    const char *mnemonic = info->memory_update == ANVIL_MIR_OP_INVALID ? "mov" : integer_mnemonic(info->memory_update);
+    if (!mnemonic) {
+        gas->failed = true;
+        return;
+    }
     int64_t imm;
     if (anvil_mir_isel_constant(&gas->isel, value, &imm) && x86_gas_use_takes_immediate(gas, index, info, 0, imm)) {
         long long shown = bytes == 1 ? (long long)(uint8_t)imm : bytes == 2 ? (long long)(uint16_t)imm : bytes == 4 ? (long long)(uint32_t)imm : (long long)imm;
-        anvil_strbuf_appendf(&gas->code, "\tmov%s $%lld, %s\n", x86_gas_size_suffix(bytes), shown, address);
+        anvil_strbuf_appendf(&gas->code, "\t%s%s $%lld, %s\n", mnemonic, x86_gas_size_suffix(bytes), shown, address);
         return;
     }
     int src = x86_gas_phys_of(gas, value);
@@ -738,7 +766,7 @@ void x86_gas_emit_store(x86_gas_t *gas, size_t index, const anvil_mir_instr_info
         gas->failed = true;
         return;
     }
-    anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %s\n", x86_gas_size_suffix(bytes), x86_gas_gpr(src, bytes), address);
+    anvil_strbuf_appendf(&gas->code, "\t%s%s %%%s, %s\n", mnemonic, x86_gas_size_suffix(bytes), x86_gas_gpr(src, bytes), address);
 }
 
 const char *x86_gas_literal(x86_gas_t *gas, uint64_t low, uint64_t high, unsigned size)
@@ -847,9 +875,10 @@ bool x86_gas_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, 
     const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
     bool fp = def && def->reg_class == ANVIL_MIR_REG_FPR;
     switch (info->op) {
+    case ANVIL_MIR_OP_STORE:
+        return info->memory_update == ANVIL_MIR_OP_INVALID;
     case ANVIL_MIR_OP_LOAD:
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:
-    case ANVIL_MIR_OP_STORE:
     case ANVIL_MIR_OP_FRAME_ADDR:
         return true;
     case ANVIL_MIR_OP_DIV:
@@ -1034,8 +1063,7 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
     int width = size < gas->min_operation_bytes ? gas->min_operation_bytes : size, pointer = gas->pointer_bytes;
     if (info->op == ANVIL_MIR_OP_SHL || info->op == ANVIL_MIR_OP_SHR || info->op == ANVIL_MIR_OP_SAR)
         return gas->failed || emit_shift(gas, index, info, dst_phys, a_phys, b_phys, size, width);
-    const char *mnemonic = info->op == ANVIL_MIR_OP_ADD ? "add" : info->op == ANVIL_MIR_OP_SUB ? "sub" : info->op == ANVIL_MIR_OP_MUL ? "imul"
-                         : info->op == ANVIL_MIR_OP_AND ? "and" : info->op == ANVIL_MIR_OP_OR ? "or" : info->op == ANVIL_MIR_OP_XOR ? "xor" : NULL;
+    const char *mnemonic = integer_mnemonic(info->op);
     if (!mnemonic)
         return false;
     if (gas->failed)
@@ -1393,8 +1421,9 @@ static void emit_folded_binary(x86_gas_t *gas, size_t index, const anvil_mir_ins
     bool fpr = def_info->reg_class == ANVIL_MIR_REG_FPR;
     int size = anvil_mir_size_bytes(def_info->size_bits);
     int width = fpr || size >= gas->min_operation_bytes ? size : gas->min_operation_bytes;
-    const char *op = info->op == ANVIL_MIR_OP_ADD ? "add" : info->op == ANVIL_MIR_OP_SUB ? "sub" : info->op == ANVIL_MIR_OP_MUL ? (fpr ? "mul" : "imul")
-                   : info->op == ANVIL_MIR_OP_AND ? "and" : info->op == ANVIL_MIR_OP_OR ? "or" : info->op == ANVIL_MIR_OP_XOR ? "xor" : "div";
+    const char *op = fpr && info->op == ANVIL_MIR_OP_MUL ? "mul" : integer_mnemonic(info->op);
+    if (!op)
+        op = "div";
     const char *suffix = fpr ? (size <= 4 ? "ss" : "sd") : x86_gas_size_suffix(width);
     int dst_phys = x86_gas_phys_of(gas, info->def), keep_phys = x86_gas_phys_of(gas, other);
     if (gas->failed)

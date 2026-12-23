@@ -915,8 +915,7 @@ size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_i
         }
         if (next.op == ANVIL_MIR_OP_CALL || next.op == ANVIL_MIR_OP_DYN_ALLOCA || next.op == ANVIL_MIR_OP_CALL_STACK_ARG)
             return SIZE_MAX;
-        if (memory && (next.op == ANVIL_MIR_OP_STORE || next.op == ANVIL_MIR_OP_ATOMIC || next.op == ANVIL_MIR_OP_SPILL_STORE ||
-                       next.op == ANVIL_MIR_OP_DECIMAL))
+        if (memory && anvil_mir_op_writes_memory(next.op))
             return SIZE_MAX;
         if (silent(facts, &next))
             continue;
@@ -939,10 +938,12 @@ bool anvil_mir_isel_leaves_explicit_flags(const anvil_mir_func_t *mir, const anv
     case ANVIL_MIR_OP_FDIV:
     case ANVIL_MIR_OP_FABS:
         return def && def->reg_class == ANVIL_MIR_REG_FPR;
+    case ANVIL_MIR_OP_STORE:
+        /* A memory update is an operation on memory: it sets them. */
+        return info->memory_update == ANVIL_MIR_OP_INVALID;
     case ANVIL_MIR_OP_MOV:
     case ANVIL_MIR_OP_LOAD:
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:
-    case ANVIL_MIR_OP_STORE:
     case ANVIL_MIR_OP_FRAME_ADDR:
     case ANVIL_MIR_OP_SYMBOL_ADDR:
     case ANVIL_MIR_OP_ADD:

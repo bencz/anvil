@@ -625,8 +625,10 @@ static bool arm64_legal_hook(const anvil_mir_legal_target_t *target, const anvil
         return true;
     case ANVIL_MIR_OP_LOAD:
     case ANVIL_MIR_OP_STORE:
-        /* A register index takes no displacement. */
+        /* A register index takes no displacement; no store reads memory. */
         *decided = false;
+        if (instr->memory_update != ANVIL_MIR_OP_INVALID)
+            return anvil_format_failure(error, error_len, "ARM64 MIR store %zu updates memory, a form ARM64 lacks", index);
         return !instr->index_scale || !instr->has_imm || instr->imm == 0 ||
                anvil_format_failure(error, error_len, "ARM64 MIR access %zu: indexed forms take no displacement", index);
     default:

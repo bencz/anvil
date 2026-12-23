@@ -60,8 +60,11 @@ static bool ppc_legal_hook(const anvil_mir_legal_target_t *target, const anvil_m
     }
     case ANVIL_MIR_OP_LOAD:
     case ANVIL_MIR_OP_STORE:
-        /* X-forms: base + index, unscaled, no displacement. */
+        /* X-forms: base + index, unscaled, no displacement; no store reads
+         * memory. */
         *decided = false;
+        if (instr->memory_update != ANVIL_MIR_OP_INVALID)
+            return anvil_format_failure(error, error_len, "PowerPC MIR store %zu updates memory, a form PowerPC lacks", index);
         if (instr->index_scale && (instr->index_scale != 1 || (instr->has_imm && instr->imm != 0)))
             return anvil_format_failure(error, error_len, "PowerPC MIR access %zu: indexed forms take neither scale nor displacement", index);
         return true;

@@ -53,6 +53,7 @@ typedef struct anvil_mir_instr {
     bool byte_reversed;
     bool no_zero_case;
     anvil_debug_loc_t loc;
+    anvil_mir_opcode_t memory_update;
 } anvil_mir_instr_t;
 
 typedef struct anvil_mir_block {

@@ -230,6 +230,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/no_wrap_regression \
 	$(BUILD_DIR)/tests/count_loop_regression \
 	$(BUILD_DIR)/tests/operand_fold_regression \
+	$(BUILD_DIR)/tests/memory_update_regression \
 	$(BUILD_DIR)/tests/branch_reach_regression \
 	$(BUILD_DIR)/tests/condition_flags_regression \
 	$(BUILD_DIR)/tests/switch_lowering_regression \

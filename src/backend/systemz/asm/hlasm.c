@@ -566,7 +566,8 @@ static bool systemz_takes_symbol(void *ctx, size_t index, const anvil_mir_instr_
 {
     const systemz_emit_t *emit = ctx;
     (void)offset;
-    if (!symbol || !(emit->features & ANVIL_FEATURE_ZARCH_GIE) || !emit->desc->has_64bit_gprs || info->index_scale || info->byte_reversed)
+    if (!symbol || !(emit->features & ANVIL_FEATURE_ZARCH_GIE) || !emit->desc->has_64bit_gprs || info->index_scale || info->byte_reversed ||
+        info->memory_update != ANVIL_MIR_OP_INVALID)
         return false;
     const anvil_mir_vreg_info_t *value = anvil_mir_get_vreg_info(emit->mir, anvil_mir_isel_accessed_value(emit->mir, index, info, use));
     return value && value->reg_class == ANVIL_MIR_REG_GPR && (value->size_bits == 16 || value->size_bits == 32 || value->size_bits == 64) &&
@@ -618,6 +619,9 @@ static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_ins
     if (info->op == ANVIL_MIR_OP_STORE) {
         const anvil_mir_vreg_info_t *stored =
             use == 0 && !info->byte_reversed ? anvil_mir_get_vreg_info(emit->mir, anvil_mir_get_instr_use(emit->mir, index, 0)) : NULL;
+        int64_t operand;
+        if (stored && info->memory_update != ANVIL_MIR_OP_INVALID)
+            return systemz_storage_update(info->memory_update, stored->size_bits, value, info->has_imm ? info->imm : 0, emit->features, &operand) != NULL;
         return stored && stored->reg_class == ANVIL_MIR_REG_GPR && systemz_stores_immediate(emit, stored->size_bits, value);
     }
     const anvil_mir_vreg_info_t *def = info->def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, info->def) : NULL;
@@ -844,6 +848,7 @@ static bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t 
         return info->op == ANVIL_MIR_OP_COPY || (emit && systemz_move_keeps_cc(emit, info));
     switch (info->op) {
     case ANVIL_MIR_OP_STORE:
+        return info->memory_update == ANVIL_MIR_OP_INVALID;
     case ANVIL_MIR_OP_SYMBOL_ADDR:
         return true;
     case ANVIL_MIR_OP_MOV:
@@ -2093,6 +2098,21 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
         return;
     }
     char address[128];
+    if (instr.memory_update != ANVIL_MIR_OP_INVALID) {
+        /* A memory update (anvil_mir_fold_memory_updates): its
+         * storage-and-immediate form at D(B). */
+        int64_t imm, operand;
+        const char *op = anvil_mir_isel_constant(&emit->isel, value, &imm) && !instr.index_scale
+                             ? systemz_storage_update(instr.memory_update, info->size_bits, imm, instr.has_imm ? instr.imm : 0, emit->features, &operand)
+                             : NULL;
+        if (!op) {
+            emit->code.failed = true;
+            return;
+        }
+        systemz_storage_immediate_operand(emit, instr, index, 1, address, sizeof(address));
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", op, address, (long long)operand);
+        return;
+    }
     bool overlaps;
     bool relative = systemz_relative_operand(emit, instr, index, 1, address, sizeof(address));
     if (!relative)

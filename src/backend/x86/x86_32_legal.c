@@ -168,6 +168,7 @@ bool anvil_x86_regalloc_mir(anvil_mir_func_t *mir)
         .verify = x86_allocation_verify,
         .annotate_clobbers = x86_allocation_clobbers,
         .address_mode = x86_address_mode,
+        .memory_update = x86_memory_update,
         .annotate_printer = x86_allocation_printer,
         .mark_registerless = x86_allocation_registerless,
         .configs = configs,

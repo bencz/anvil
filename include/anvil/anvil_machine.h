@@ -138,6 +138,10 @@ bool anvil_mir_op_is_unsigned_compare(anvil_mir_opcode_t op);
 /* The operand holding the address a LOAD (0) or a STORE (1) accesses;
  * SIZE_MAX for other operations. */
 size_t anvil_mir_op_address_operand(anvil_mir_opcode_t op);
+/* Whether `op` may write memory: a store (spill stores and memory updates
+ * too), an atomic, a decimal operation, va_start's cursor, a call or an
+ * outgoing stack argument. */
+bool anvil_mir_op_writes_memory(anvil_mir_opcode_t op);
 
 typedef struct anvil_mir_func anvil_mir_func_t;
 
@@ -309,6 +313,10 @@ typedef struct {
      * LOAD or STORE shape).  Never folded into another instruction's
      * memory operand. */
     bool byte_reversed;
+    /* STORE: ANVIL_MIR_OP_INVALID when the value replaces memory's; ADD,
+     * SUB, AND, OR or XOR when memory becomes memory OP the value, read
+     * and written in one instruction (anvil_mir_fold_memory_updates). */
+    anvil_mir_opcode_t memory_update;
     /* SCALAR CTLZ/CTTZ: the count of a zero operand is never read (the
      * operand is nonzero, or a select discards that count), so the
      * instruction needs no zero case. */
@@ -332,6 +340,32 @@ typedef bool (*anvil_mir_address_mode_fn)(void *user, unsigned scale, int64_t di
  * that are its only users, and deletes the address arithmetic left without
  * uses. */
 bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address_mode_fn legal, void *user);
+
+/* A read-modify-write a target may perform in one instruction: memory of
+ * `bits` (a general-register width) at a base, an index when `indexed`,
+ * and `displacement`, becomes memory `op` (ADD, SUB, AND, OR, XOR) the
+ * operand, a constant `value` when `constant`, else a register. */
+typedef struct {
+    anvil_mir_opcode_t op;
+    uint16_t bits;
+    bool constant;
+    int64_t value;
+    bool indexed;
+    int64_t displacement;
+} anvil_mir_memory_update_t;
+
+/* Target hook: whether the target has the form `update` describes. */
+typedef bool (*anvil_mir_memory_update_fn)(void *user, const anvil_mir_memory_update_t *update);
+
+/* A STORE of `load OP x` (OP ADD, SUB, AND, OR or XOR; the load on the
+ * left of a SUB) through the address the load read, in one block, the
+ * load and the operation read by nothing else, neither access volatile
+ * or byte-reversed, nothing between writing memory or redefining the
+ * address or x: when `has_form` accepts it, the store updates memory by
+ * x (memory_update OP) and the load and the operation go.  A narrow store
+ * of the truncated `extend(load) OP x` is the narrow update by x's low
+ * bits (the truncation then narrows x). */
+bool anvil_mir_fold_memory_updates(anvil_mir_func_t *func, anvil_mir_memory_update_fn has_form, void *user);
 
 /* Within each block, a pure integer computation repeated with the same
  * operands becomes a copy of the first (before register allocation). */

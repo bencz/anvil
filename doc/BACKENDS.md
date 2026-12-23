@@ -994,7 +994,7 @@ verify-legal  ->  call and instruction clobbers  ->
 anvil_mir_optimize_before_allocation (order_blocks, local_cse,
 fold_address_arithmetic, hoist_loop_constants, coalescing,
 duplicate_branch_targets, exit-copy sinking, dead pure values)  ->
-order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
+fold_memory_updates  ->  order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
 ->  frame addresses across calls  ->  verify-legal  ->  registerless operands
 and extension copies  ->  hoist materialized constants  ->  merge block
 constants  ->  regalloc, splitting around loops, materialize_spills and
@@ -1188,6 +1188,30 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   address folds into all of its accesses or none: one whose displacement
   the indexed form cannot take (ARM64, PowerPC) keeps the arithmetic, and
   folding the others would only keep base and index live beside it.
+- **Memory updates** (`anvil_mir_fold_memory_updates`, after the address
+  folding): a store of `load OP other` to the load's own address, `OP` one
+  of add, subtract (the load on the left), and, or, xor, becomes one STORE
+  that updates memory (`memory_update` names the operation, `uses[0]` is
+  `other`). The load and the operation must be in the store's block, read
+  only there, with nothing between the load and the store that writes memory
+  (`anvil_mir_op_writes_memory`) or redefines the address's registers, and
+  nothing after the operation that redefines `other`; volatile and
+  byte-reversed accesses stay as they are. A narrow update computed wide (C's
+  promotions: an extended narrow load, the operation, a truncation) is the
+  narrow operation on the operands' low bits: the truncation then narrows
+  `other` (or becomes the narrow constant). The target's hook
+  (`anvil_mir_allocation_t.memory_update`, `anvil_mir_memory_update_t`: the
+  operation, the width, a constant operand, an index, the displacement)
+  says whether it has the form; a memory update sets the flags, so no
+  flags-keeping predicate counts it as a store
+  (`anvil_mir_isel_leaves_explicit_flags`, the printers' `keeps_flags`).
+
+  | Target | Forms |
+  | --- | --- |
+  | x86-64, i386 | `add`, `sub`, `and`, `or`, `xor` at every width, a register or an immediate, every address form; no `inc`/`dec` |
+  | SystemZ (S/370 on) | `NI`/`OI`/`XI` a byte with a constant (`NIY`/`OIY`/`XIY` with long displacements); base and displacement only |
+  | SystemZ (z10 on) | also `ALSI`/`ALGSI`, a word or doubleword plus a signed byte; logical adds, never `ASI`/`AGSI` (doc/MAINFRAME.md) |
+  | ARM64, PowerPC | none: load/store architectures (ARM64's `STADD` is an atomic, not a plain update); the legality checks reject a memory update |
 - **Call clobbers**: every CALL (and every instruction the printer expands into
   a helper call) carries the ABI's caller-saved set as a per-instruction
   clobber mask; the allocator keeps values that cross it out of those

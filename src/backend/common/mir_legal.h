@@ -86,6 +86,9 @@ typedef struct {
     bool (*annotate_clobbers)(anvil_mir_func_t *mir, const void *user);
     anvil_mir_address_mode_fn address_mode;
     anvil_mir_expensive_constant_fn expensive_constant;
+    /* The read-modify-write forms (anvil_mir_fold_memory_updates; NULL:
+     * none, a load/store target). */
+    anvil_mir_memory_update_fn memory_update;
     void *mir_user;
     bool (*annotate_printer)(anvil_mir_func_t *mir, const void *user);
     bool (*mark_registerless)(anvil_mir_func_t *mir, const void *user);

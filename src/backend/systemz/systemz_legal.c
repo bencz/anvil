@@ -79,6 +79,15 @@ static bool systemz_legal_hook(const anvil_mir_legal_target_t *target, const anv
         *decided = false;
         if (instr->has_imm && !systemz_displacement_fits(instr->imm, anvil_mir_func_cpu_features(mir)))
             return anvil_format_failure(error, error_len, "%s memory displacement %lld is out of range", desc->name, (long long)instr->imm);
+        if (instr->memory_update != ANVIL_MIR_OP_INVALID) {
+            /* A storage-and-immediate form for the operation, the width and
+             * the address (the constant's range is the printer's check). */
+            const anvil_mir_vreg_info_t *value = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, 0));
+            int64_t operand;
+            if (!value || instr->index_scale ||
+                !systemz_storage_update(instr->memory_update, value->size_bits, 0, instr->has_imm ? instr->imm : 0, anvil_mir_func_cpu_features(mir), &operand))
+                return anvil_format_failure(error, error_len, "%s MIR store %zu updates storage in a form the CPU lacks", desc->name, index);
+        }
         return true;
     default:
         *decided = false;
@@ -128,6 +137,15 @@ static bool systemz_address_mode(void *user, unsigned scale, int64_t disp, uint1
 {
     (void)access_bits;
     return extend == ANVIL_MIR_INDEX_PLAIN && scale == 1 && systemz_displacement_fits(disp, anvil_mir_func_cpu_features(user));
+}
+
+/* The storage-and-immediate updates (systemz_storage_update) for the CPU
+ * features of the function `user` is: a constant, no index. */
+static bool systemz_memory_update(void *user, const anvil_mir_memory_update_t *update)
+{
+    int64_t operand;
+    return update->constant && !update->indexed &&
+           systemz_storage_update(update->op, update->bits, update->value, update->displacement, anvil_mir_func_cpu_features(user), &operand);
 }
 
 /* LHI takes a signed 16-bit value; anything else (floating constants
@@ -192,6 +210,7 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
         .verify = systemz_allocation_verify,
         .address_mode = systemz_address_mode,
         .expensive_constant = systemz_expensive_constant,
+        .memory_update = systemz_memory_update,
         .mir_user = mir,
         .mark_registerless = systemz_allocation_registerless,
         .configs = configs,

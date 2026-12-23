@@ -226,7 +226,17 @@ one as signed (no signed byte form), equality either way on the storage's
 bits; the constant has to lie in the extended value's range (one rule with
 x86's memory compares and the IR's narrowing, `anvil_narrow_compare_constant`,
 the chain found by `anvil_mir_isel_storage_compare_reader`). A volatile
-load stays a load. A 32-bit constant in a signed halfword loads with
+load stays a load. A load, an operation with a constant and a store back to
+the same address update the storage in place (`anvil_mir_fold_memory_updates`,
+`systemz_storage_update`): `NI`/`OI`/`XI` a byte on every model
+(`NIY`/`OIY`/`XIY`, long-displacement facility, with long displacements), and
+with the general-instructions extension `ALSI`/`ALGSI` add a signed byte to a
+word or doubleword, a subtract adding the negated constant. The logical adds
+are used, never `ASI`/`AGSI`: those are arithmetic and raise a fixed-point
+overflow interruption when the program mask enables it, as the adds of
+registers (`ALR`/`ALGR`) never do. No storage form adds a register, so a
+register operand, an indexed address or a constant outside the form keeps
+the load and the store. A 32-bit constant in a signed halfword loads with
 `LHI` where the relative-and-immediate facility exists (S/390 on), not from the
 literal pool. A load whose only reader is an operation taking a storage
 operand is that operand (`anvil_mir_isel_load_operand`): `AL`, `SL`, `N`, `O`, `X`

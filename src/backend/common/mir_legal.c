@@ -297,7 +297,8 @@ bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *tar
     anvil_mir_func_set_incoming_args_reloadable(mir, target->incoming_args_reloadable);
     anvil_mir_func_set_recompute_costs(mir, target->expensive_constant, target->mir_user, target->symbol_addresses_expensive);
     return mir && target->verify(mir, user) && (!target->annotate_clobbers || target->annotate_clobbers(mir, user)) &&
-           anvil_mir_optimize_before_allocation(mir, target->address_mode, target->expensive_constant, target->mir_user) && anvil_mir_order_blocks(mir) &&
+           anvil_mir_optimize_before_allocation(mir, target->address_mode, target->expensive_constant, target->mir_user) &&
+           anvil_mir_fold_memory_updates(mir, target->memory_update, target->mir_user) && anvil_mir_order_blocks(mir) &&
            anvil_mir_coalesce_copies(mir) && anvil_mir_split_early_return(mir) &&
            (!target->annotate_printer || target->annotate_printer(mir, user)) && anvil_mir_materialize_frame_addresses(mir) &&
            target->verify(mir, user) && target->mark_registerless(mir, user) && anvil_mir_hoist_materialized_constants(mir) && anvil_mir_merge_block_constants(mir) &&

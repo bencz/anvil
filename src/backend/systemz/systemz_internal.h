@@ -68,6 +68,35 @@ bool anvil_systemz_indexed_displacement(anvil_backend_t *be, int64_t displacemen
  * writes another register in one AHIK; without it the add needs a copy. */
 bool anvil_systemz_select_spreads_constant_adds(anvil_backend_t *be);
 
+/* The storage-and-immediate update of `bits` of storage at a base and
+ * displacement `disp` (no index) by `op` with the constant `value`
+ * (anvil_mir_fold_memory_updates): NI, OI and XI on a byte on every model
+ * (NIY, OIY and XIY with a long displacement), and with the
+ * general-instructions extension (z10) ALSI and ALGSI on a word and a
+ * doubleword plus a signed byte (a subtract adds the negated constant).
+ * The adds are logical, as the adds of registers (ALR, ALGR) are: never a
+ * fixed-point overflow interruption, which ASI and AGSI may raise.  NULL
+ * when none applies; *operand: the immediate as printed. */
+static inline const char *systemz_storage_update(anvil_mir_opcode_t op, unsigned bits, int64_t value, int64_t disp, anvil_cpu_features_t features,
+                                                 int64_t *operand)
+{
+    if (!systemz_displacement_fits(disp, features))
+        return NULL;
+    bool short_form = systemz_short_displacement(disp);
+    if (bits == 8 && (op == ANVIL_MIR_OP_AND || op == ANVIL_MIR_OP_OR || op == ANVIL_MIR_OP_XOR)) {
+        *operand = (uint8_t)value;
+        return op == ANVIL_MIR_OP_AND ? (short_form ? "NI" : "NIY") : op == ANVIL_MIR_OP_OR ? (short_form ? "OI" : "OIY") : (short_form ? "XI" : "XIY");
+    }
+    int64_t addend = bits == 32 ? (int32_t)value : value;
+    if ((bits != 32 && bits != 64) || (op != ANVIL_MIR_OP_ADD && op != ANVIL_MIR_OP_SUB) || !(features & ANVIL_FEATURE_ZARCH_GIE) || addend == INT64_MIN)
+        return NULL;
+    addend = op == ANVIL_MIR_OP_SUB ? -addend : addend;
+    if (addend < INT8_MIN || addend > INT8_MAX)
+        return NULL;
+    *operand = addend;
+    return bits == 32 ? "ALSI" : "ALGSI";
+}
+
 /* BRCT decrements and tests 32 bits (BRCTG 64): a narrower counter would
  * count modulo 2^32, not its own width. */
 enum { SYSTEMZ_NARROWEST_COUNTER = 32 };

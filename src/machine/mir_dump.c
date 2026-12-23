@@ -149,6 +149,10 @@ void anvil_mir_dump_func(FILE *out, const anvil_mir_func_t *func)
                 fprintf(out, " scale %u", (unsigned)instr->index_scale);
             if (instr->byte_reversed)
                 fprintf(out, " reversed");
+            if (instr->memory_update != ANVIL_MIR_OP_INVALID) {
+                const char *update = (size_t)instr->memory_update < sizeof(mir_op_names) / sizeof(mir_op_names[0]) ? mir_op_names[instr->memory_update] : NULL;
+                fprintf(out, " update %s", update ? update : "?");
+            }
             if (instr->no_zero_case)
                 fprintf(out, " no_zero_case");
             if (instr->symbol)

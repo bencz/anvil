@@ -18,6 +18,17 @@ static inline bool x86_address_mode(void *user, unsigned scale, int64_t disp, ui
     return extend == ANVIL_MIR_INDEX_PLAIN && (scale == 1 || scale == 2 || scale == 4 || scale == 8) && anvil_mir_isel_fits_int32(disp);
 }
 
+/* add, sub, and, or and xor take memory as their destination at every
+ * general-register width and address form, the operand a register or an
+ * immediate (an anvil_mir_memory_update_fn; a constant no immediate holds
+ * stays in a register: x86_gas_use_takes_immediate). */
+static inline bool x86_memory_update(void *user, const anvil_mir_memory_update_t *update)
+{
+    (void)user;
+    (void)update;
+    return true;
+}
+
 /* anvil_backend_ops_t.indexed_displacement: any disp32, any width. */
 static inline bool x86_indexed_displacement(anvil_backend_t *be, int64_t displacement, size_t access_bytes)
 {

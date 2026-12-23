@@ -133,6 +133,7 @@ bool anvil_x86_64_regalloc_mir_abi(anvil_mir_func_t *mir, anvil_abi_t abi)
         .verify = x64_allocation_verify,
         .annotate_clobbers = x64_allocation_clobbers,
         .address_mode = x86_address_mode,
+        .memory_update = x86_memory_update,
         .annotate_printer = x64_allocation_printer,
         .mark_registerless = x64_allocation_registerless,
         .configs = configs,

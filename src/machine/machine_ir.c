@@ -932,6 +932,7 @@ bool anvil_mir_get_instr_info(const anvil_mir_func_t *func, size_t index,
     out_info->fcmp_pred = instr->fcmp_pred;
     out_info->widening = instr->widening;
     out_info->byte_reversed = instr->byte_reversed;
+    out_info->memory_update = instr->memory_update;
     out_info->no_zero_case = instr->no_zero_case;
     out_info->call_cc = instr->call_cc;
     out_info->memory_access = instr->memory_access;
@@ -1813,6 +1814,20 @@ static bool mir_leaves_zero_count(const anvil_mir_instr_t *instr)
     return instr->op == ANVIL_MIR_OP_SCALAR && (instr->ir_op == ANVIL_OP_CTLZ || instr->ir_op == ANVIL_OP_CTTZ);
 }
 
+/* The integer operations a store may apply to the memory it writes. */
+static bool mir_updates_memory_by(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_ADD || op == ANVIL_MIR_OP_SUB || op == ANVIL_MIR_OP_AND || op == ANVIL_MIR_OP_OR || op == ANVIL_MIR_OP_XOR;
+}
+
+/* A memory update: a store of a general-register value, its bytes in
+ * memory's order, by one of those operations. */
+static bool mir_valid_memory_update(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
+{
+    return instr->op == ANVIL_MIR_OP_STORE && mir_updates_memory_by(instr->memory_update) && !instr->byte_reversed && instr->num_uses > 0 &&
+           instr->uses[0] < func->num_vregs && func->vregs[instr->uses[0]].reg_class == ANVIL_MIR_REG_GPR;
+}
+
 static bool mir_verify_instr(const anvil_mir_func_t *func,
                              const anvil_mir_instr_t *instr,
                              size_t index,
@@ -1834,6 +1849,9 @@ static bool mir_verify_instr(const anvil_mir_func_t *func,
 
     if (instr->byte_reversed && instr->op != ANVIL_MIR_OP_LOAD && instr->op != ANVIL_MIR_OP_STORE)
         return anvil_format_failure(error, error_len, "instruction %zu reverses the bytes of no memory access", index);
+
+    if (instr->memory_update != ANVIL_MIR_OP_INVALID && !mir_valid_memory_update(func, instr))
+        return anvil_format_failure(error, error_len, "instruction %zu updates memory by no store's operation", index);
 
     if (instr->no_zero_case && !mir_leaves_zero_count(instr))
         return anvil_format_failure(error, error_len, "instruction %zu drops the zero case of no bit count", index);
@@ -5570,6 +5588,166 @@ bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address
     return ok;
 }
 
+/* Whether `load` reads the memory `store` writes: the same base (and index,
+ * scale and extension), displacement and symbol. */
+static bool mir_same_address(const anvil_mir_instr_t *load, const anvil_mir_instr_t *store)
+{
+    if (load->num_uses + 1 != store->num_uses || load->index_scale != store->index_scale || load->index_extend != store->index_extend ||
+        load->has_imm != store->has_imm || (load->has_imm && load->imm != store->imm) || load->symbol_got != store->symbol_got ||
+        (load->symbol != NULL) != (store->symbol != NULL) || (load->symbol && strcmp(load->symbol, store->symbol) != 0))
+        return false;
+    for (size_t u = 0; u < load->num_uses; u++)
+        if (load->uses[u] != store->uses[u + 1])
+            return false;
+    return true;
+}
+
+/* Whether the store at `store_at` may read `other` and the address of the
+ * load at `load_at` there: nothing between them writes memory, nothing
+ * after the operation at `op_at` redefines `other`, and nothing after the
+ * load redefines the address's registers. */
+static bool mir_update_window_clear(const anvil_mir_func_t *func, size_t load_at, size_t op_at, size_t store_at, anvil_mir_vreg_t other)
+{
+    const anvil_mir_instr_t *load = &func->instrs[load_at];
+    for (size_t at = load_at + 1; at < store_at; at++) {
+        const anvil_mir_instr_t *between = &func->instrs[at];
+        if (anvil_mir_op_writes_memory(between->op) || (at > op_at && between->def == other))
+            return false;
+        for (size_t u = 0; u < load->num_uses; u++)
+            if (between->def == load->uses[u])
+                return false;
+    }
+    return true;
+}
+
+/* A general-register value of `func` with one definition and one reader. */
+static bool mir_update_single(const anvil_mir_func_t *func, const size_t *defs, const size_t *uses, anvil_mir_vreg_t vreg)
+{
+    return vreg < func->num_vregs && defs[vreg] == 1 && uses[vreg] == 1 && func->vregs[vreg].reg_class == ANVIL_MIR_REG_GPR &&
+           !func->vregs[vreg].has_fixed_reg;
+}
+
+bool anvil_mir_fold_memory_updates(anvil_mir_func_t *func, anvil_mir_memory_update_fn has_form, void *user)
+{
+    if (!func)
+        return false;
+    if (!has_form || !func->num_instrs || !func->num_vregs)
+        return true;
+    size_t *defs = calloc(func->num_vregs, sizeof(size_t));
+    size_t *def_at = calloc(func->num_vregs, sizeof(size_t));
+    size_t *uses = calloc(func->num_vregs, sizeof(size_t));
+    bool *dead = calloc(func->num_instrs, sizeof(bool));
+    bool ok = defs && def_at && uses && dead;
+    for (size_t i = 0; ok && i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        if (instr->def < func->num_vregs) {
+            defs[instr->def]++;
+            def_at[instr->def] = i;
+        }
+        for (size_t u = 0; u < instr->num_uses; u++)
+            if (instr->uses[u] < func->num_vregs)
+                uses[instr->uses[u]]++;
+    }
+
+    bool changed = false;
+    for (size_t i = 0; ok && i < func->num_instrs; i++) {
+        anvil_mir_instr_t *store = &func->instrs[i];
+        if (store->op != ANVIL_MIR_OP_STORE || store->memory_update != ANVIL_MIR_OP_INVALID || store->byte_reversed || store->memory_access.is_volatile ||
+            !store->num_uses || !mir_update_single(func, defs, uses, store->uses[0]))
+            continue;
+        anvil_mir_vreg_t value = store->uses[0];
+        unsigned bits = func->vregs[value].size_bits;
+        /* A narrow update computed wide (C's promotions): the store keeps
+         * the low bits of a wider operation on the extended load, which
+         * are the narrow operation's on the operands' low bits. */
+        size_t op_at = def_at[value], trunc_at = SIZE_MAX;
+        if (op_at < i && func->instrs[op_at].op == ANVIL_MIR_OP_TRUNC && func->instrs[op_at].block == store->block &&
+            func->instrs[op_at].num_uses == 1 && mir_update_single(func, defs, uses, func->instrs[op_at].uses[0])) {
+            trunc_at = op_at;
+            op_at = def_at[func->instrs[trunc_at].uses[0]];
+            if (op_at >= trunc_at)
+                continue;
+        }
+        const anvil_mir_instr_t *operation = &func->instrs[op_at];
+        if (op_at >= i || operation->block != store->block || !mir_updates_memory_by(operation->op) || operation->num_uses != 2 || operation->has_imm)
+            continue;
+        /* The load on either side of a commutative operation, on the left
+         * of a subtract. */
+        for (size_t side = 0; side < (anvil_mir_op_commutes(operation->op) ? 2u : 1u); side++) {
+            anvil_mir_vreg_t loaded = operation->uses[side], other = operation->uses[1 - side];
+            /* `other` lives on to the store: a fixed register might be
+             * clobbered in between. */
+            if (loaded == other || other >= func->num_vregs || func->vregs[other].has_fixed_reg || !mir_update_single(func, defs, uses, loaded))
+                continue;
+            size_t load_at = def_at[loaded], extend_at = SIZE_MAX;
+            if (trunc_at != SIZE_MAX) {
+                const anvil_mir_instr_t *extend = &func->instrs[load_at];
+                if ((extend->op != ANVIL_MIR_OP_ZEXT && extend->op != ANVIL_MIR_OP_SEXT) || extend->num_uses != 1 || extend->block != store->block ||
+                    load_at >= op_at || func->vregs[other].size_bits <= bits || !mir_update_single(func, defs, uses, extend->uses[0]))
+                    continue;
+                extend_at = load_at;
+                load_at = def_at[extend->uses[0]];
+                if (load_at >= extend_at)
+                    continue;
+            }
+            const anvil_mir_instr_t *load = &func->instrs[load_at];
+            if (load->op != ANVIL_MIR_OP_LOAD || load_at >= op_at || load->block != store->block || load->memory_access.is_volatile || load->byte_reversed ||
+                func->vregs[load->def].size_bits != bits || !mir_same_address(load, store) || !mir_update_window_clear(func, load_at, op_at, i, other))
+                continue;
+            const anvil_mir_instr_t *source = defs[other] == 1 ? &func->instrs[def_at[other]] : NULL;
+            bool constant = source && source->op == ANVIL_MIR_OP_MOV && source->has_imm && source->num_uses == 0;
+            int64_t immediate = constant ? anvil_opt_sign_extend((uint64_t)source->imm, bits) : 0;
+            anvil_mir_memory_update_t update = {operation->op, (uint16_t)bits, constant, immediate, store->index_scale != 0, store->has_imm ? store->imm : 0};
+            if (!has_form(user, &update))
+                continue;
+            store->memory_update = operation->op;
+            if (trunc_at == SIZE_MAX) {
+                store->uses[0] = other;
+            } else if (constant) {
+                /* The truncation becomes the narrow constant; the wide one
+                 * goes when the operation was its only reader. */
+                anvil_mir_instr_t *narrow = &func->instrs[trunc_at];
+                narrow->op = ANVIL_MIR_OP_MOV;
+                narrow->num_uses = 0;
+                narrow->has_imm = true;
+                narrow->imm = immediate;
+                if (--uses[other] == 0)
+                    dead[def_at[other]] = true;
+            } else {
+                func->instrs[trunc_at].uses[0] = other;
+            }
+            dead[load_at] = true;
+            dead[op_at] = true;
+            if (extend_at != SIZE_MAX)
+                dead[extend_at] = true;
+            uses[load->def] = 0;
+            uses[loaded] = 0;
+            uses[operation->def] = 0;
+            changed = true;
+            break;
+        }
+    }
+
+    if (ok && changed) {
+        size_t kept = 0;
+        for (size_t i = 0; i < func->num_instrs; i++) {
+            if (dead[i]) {
+                free_instr_contents(&func->instrs[i]);
+                continue;
+            }
+            func->instrs[kept++] = func->instrs[i];
+        }
+        func->num_instrs = kept;
+        recompute_block_instr_ranges(func);
+        anvil_mir_clear_allocations(func);
+    }
+    free(defs);
+    free(def_at);
+    free(uses);
+    free(dead);
+    return ok;
+}
+
 /* ------------------------------------------------------------------
  * Local value numbering over pure MachineIR operations.
  * ------------------------------------------------------------------ */
@@ -5637,6 +5815,22 @@ bool anvil_mir_op_overwrites_first(anvil_mir_opcode_t op)
 size_t anvil_mir_op_address_operand(anvil_mir_opcode_t op)
 {
     return op == ANVIL_MIR_OP_LOAD ? 0 : op == ANVIL_MIR_OP_STORE ? 1 : SIZE_MAX;
+}
+
+bool anvil_mir_op_writes_memory(anvil_mir_opcode_t op)
+{
+    switch (op) {
+    case ANVIL_MIR_OP_STORE:
+    case ANVIL_MIR_OP_SPILL_STORE:
+    case ANVIL_MIR_OP_ATOMIC:
+    case ANVIL_MIR_OP_DECIMAL:
+    case ANVIL_MIR_OP_VA_START:
+    case ANVIL_MIR_OP_CALL:
+    case ANVIL_MIR_OP_CALL_STACK_ARG:
+        return true;
+    default:
+        return false;
+    }
 }
 
 bool anvil_mir_op_commutes(anvil_mir_opcode_t op)
