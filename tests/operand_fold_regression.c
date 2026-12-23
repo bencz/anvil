@@ -2465,7 +2465,7 @@ static void test_full_register_carry_chains(void)
  * register for ALGR, and AGHI's leaves the compare to set the carry.  The
  * 32-bit targets chain words.  PowerPC builds a constant addis or POWER10's
  * paddi would take in r0 for addc; its add of a constant addis or paddi
- * takes, compared with that constant, is not a chain yet (R270, no source). */
+ * takes, compared with that constant, is not a chain yet (R320, no source). */
 static void test_constant_carry_chains(void)
 {
     static const struct {
