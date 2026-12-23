@@ -544,7 +544,11 @@ ESA/390), so their mask is 0.
 anvil_cpu_model_t anvil_arch_default_cpu(anvil_arch_t arch);
 ```
 
-Gets the default CPU model for an architecture. A context starts on the
+Gets the default CPU model for an architecture: `x86-64` for x86-64,
+`pentium4` for i386 (SSE2 floating point, the model clang `-m32` targets;
+every i386 model without SSE2 selects the x87 unit), `generic` for ARM64,
+`g3` for ppc32, `power4` for ppc64, `power8` for ppc64le, `s370` for S/370,
+`s370-xa` for S/370-XA, `g5` for S/390 and `z900` for z/Architecture. A context starts on the
 model its ABI's platform assumes, which is this one except where the
 backend's `default_cpu` hook names another (Darwin ARM64: `apple-m1`, the
 first Apple Silicon core). Changing the ABI moves a context still on the
@@ -679,7 +683,7 @@ ANVIL defines; every model also has i486, CX8, CMOV, MMX, SSE and SSE2.
 | `zen5` (`znver5`) | `ANVIL_CPU_X86_64_ZEN5` | zen4 + AVX-VNNI |
 
 The i386 models are `i386`, `i486`, `pentium`, `pentium-mmx`, `pentium-pro`,
-`pentium2`, `pentium3`, `pentium4`, `k6`, `athlon` (the K7 before the
+`pentium2`, `pentium3`, `pentium4` (the default), `k6`, `athlon` (the K7 before the
 Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 
 ### CPU Feature Flags

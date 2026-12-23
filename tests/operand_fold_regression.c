@@ -961,10 +961,15 @@ static anvil_value_t *clamp_constant(anvil_ctx_t *ctx, clamp_type_t type, int64_
 }
 
 /* The function of a case, optimized (or, with an allocation allowance,
- * strength reduction alone); whether the outer test reads the inner select. */
-static bool clamp_case(anvil_arch_t arch, const clamp_case_t *test, size_t allowance, bool *completed)
+ * strength reduction alone) for `cpu`; whether the outer test reads the
+ * inner select. */
+static bool clamp_case(anvil_arch_t arch, anvil_cpu_model_t cpu, const clamp_case_t *test, size_t allowance, bool *completed)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    if (anvil_ctx_set_cpu(ctx, cpu) != ANVIL_OK) {
+        anvil_ctx_destroy(ctx);
+        return false;
+    }
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_module_t *module = anvil_module_create(ctx, "clamp");
     anvil_type_t *type = test->type == CLAMP_U32 ? anvil_type_u32(ctx) : test->type == CLAMP_U64 ? anvil_type_u64(ctx)
@@ -1023,18 +1028,25 @@ static bool clamp_case(anvil_arch_t arch, const clamp_case_t *test, size_t allow
 
 static void test_clamp_chain(void)
 {
-    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64,
-                                          ANVIL_ARCH_PPC64LE, ANVIL_ARCH_S370, ANVIL_ARCH_S390, ANVIL_ARCH_ZARCH};
+    /* i386 as the Pentium 4 (SSE2) and the i486 (the x87 FPU, no CMOVcc). */
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+    } targets[] = {{ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC}, {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4}, {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486},
+                   {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC}, {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC}, {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC},
+                   {ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC}, {ANVIL_ARCH_S370, ANVIL_CPU_GENERIC}, {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC},
+                   {ANVIL_ARCH_ZARCH, ANVIL_CPU_GENERIC}};
     bool completed = false;
-    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++)
+    for (size_t a = 0; a < sizeof(targets) / sizeof(targets[0]); a++)
         for (size_t c = 0; c < sizeof(clamp_cases) / sizeof(clamp_cases[0]); c++) {
             char message[160];
-            snprintf(message, sizeof(message), "clamp %s on arch %d: the outer test reads the inner select only when sound", clamp_cases[c].name, (int)arches[a]);
-            CHECK(clamp_case(arches[a], &clamp_cases[c], SIZE_MAX, &completed), message);
+            snprintf(message, sizeof(message), "clamp %s on arch %d cpu %d: the outer test reads the inner select only when sound", clamp_cases[c].name,
+                     (int)targets[a].arch, (int)targets[a].cpu);
+            CHECK(clamp_case(targets[a].arch, targets[a].cpu, &clamp_cases[c], SIZE_MAX, &completed), message);
         }
     completed = false;
     for (size_t allowance = 0; !completed && allowance < 1000; allowance++)
-        CHECK(clamp_case(ANVIL_ARCH_X86_64, &clamp_cases[0], allowance, &completed), "clamp chaining leaves valid IR when an allocation fails");
+        CHECK(clamp_case(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, &clamp_cases[0], allowance, &completed), "clamp chaining leaves valid IR when an allocation fails");
     CHECK(completed, "clamp chaining completes once allocations succeed");
 }
 

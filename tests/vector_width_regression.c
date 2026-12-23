@@ -34,7 +34,8 @@ typedef struct {
 static const preferred_case_t preferred_cases[] = {
     {ANVIL_ARCH_X86_64, 0, 16},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 16},
-    {ANVIL_ARCH_X86, 0, 0},
+    {ANVIL_ARCH_X86, 0, 16},                      /* pentium4, as clang -m32 */
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I386, 0},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, 0},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM3, 0},  /* SSE without SSE2: the FP class is x87 */
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 16},

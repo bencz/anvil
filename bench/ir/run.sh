@@ -52,7 +52,7 @@ done
 MODE=time; QEMU=""; LD=""; DEFAULT_CPU=""
 case "$ARCH" in
     x86_64) TARGET_CFLAGS="" ;;
-    x86) TARGET_CFLAGS="-m32"; DEFAULT_CPU=pentium4 ;;  # clang -m32 targets pentium4 (SSE2)
+    x86) TARGET_CFLAGS="-m32"; DEFAULT_CPU=pentium4 ;;  # ANVIL's default and clang -m32's features; named so the reference is tuned for it too
     arm64) MODE=count; TARGET_CFLAGS="--target=aarch64-linux-gnu"; QEMU=qemu-aarch64-static; LD=ld.lld ;;
     ppc64) MODE=count; TARGET_CFLAGS="--target=powerpc64-linux-gnu -mabi=elfv1"; QEMU=qemu-ppc64-static; LD=powerpc64-linux-gnu-ld ;;
     ppc64le) MODE=count; TARGET_CFLAGS="--target=powerpc64le-linux-gnu"; QEMU=qemu-ppc64le-static; LD=ld.lld ;;

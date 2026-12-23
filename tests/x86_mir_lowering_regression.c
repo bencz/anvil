@@ -289,10 +289,12 @@ static void test_div_mod_eax_edx(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* Before the P6 there is no CMOVcc: a select becomes a branch diamond. */
 static void test_select_to_branch_diamond(void)
 {
     anvil_ctx_t *ctx = new_x86_ctx();
     if (!ctx) return;
+    CHECK(anvil_ctx_set_cpu(ctx, ANVIL_CPU_X86_I486) == ANVIL_OK, "i486 CPU model should be selectable");
 
     anvil_module_t *mod = anvil_module_create(ctx, "x86_select");
     CHECK(mod != NULL, "module should be created for select");
@@ -978,6 +980,8 @@ static void test_setcc_boolean_in_esi_edi(void)
 {
     anvil_ctx_t *ctx = new_x86_ctx();
     if (!ctx) return;
+    /* No CMOVcc: the select branches on the compare's flags. */
+    CHECK(anvil_ctx_set_cpu(ctx, ANVIL_CPU_X86_I486) == ANVIL_OK, "i486 CPU model should be selectable");
 
     anvil_module_t *mod = anvil_module_create(ctx, "x86_setcc_esi_edi");
     CHECK(mod != NULL, "module should be created for setcc esi/edi");

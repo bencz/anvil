@@ -60,7 +60,8 @@ make clean && make
 ./mcc -arch=s370 -o output.asm input.c      # IBM S/370
 ./mcc -arch=s390 -o output.asm input.c      # IBM S/390
 ./mcc -arch=zarch -o output.asm input.c     # z/Architecture
-./mcc -arch=x86 -o output.s input.c         # x86 32-bit
+./mcc -arch=x86 -o output.s input.c         # x86 32-bit (pentium4, SSE2, as clang -m32)
+./mcc -arch=x86 -mcpu=i486 -o output.s input.c # x86 32-bit with the x87 FPU
 ./mcc -arch=x86_64 -o output.s input.c      # x86-64
 ./mcc -arch=arm64 -o output.s input.c       # ARM64 (Linux)
 ./mcc -arch=arm64_macos -o output.s input.c # ARM64 (Apple Silicon/macOS)

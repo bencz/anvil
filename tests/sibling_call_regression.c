@@ -19,18 +19,20 @@ typedef struct {
     bool x87_results;           /* a floating result left unreturned is popped by the caller */
     const char *pic_jump;       /* position-independent: the jump to an external function (NULL: a call) */
     bool variadic_needs_stack;  /* two int arguments to a variadic callee need stack a one-argument caller lacks */
+    anvil_cpu_model_t cpu;      /* ANVIL_CPU_GENERIC: the platform's default */
 } target_t;
 
 static const target_t targets[] = {
-    {"x86-64", ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "\tjmp ", "\tcall ", "\tjmp *%r11", false, false, "\tjmp ext@PLT\n", false},
-    {"x86-64 darwin", ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, "\tjmp _", "\tcall _", "\tjmp *%r11", false, false, "\tjmp _ext\n", false},
-    {"x86-64 win64", ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, "\tjmp ", "\tcall ", "\trex64 jmp *%r11", false, false, "\tjmp ext\n", false},
-    {"i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "\tjmp ", "\tcall ", "\tjmp *%eax", false, true, "\tjmp *ext@GOT(%eax)\n", true},
-    {"arm64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", "\tbr x16", false, false, "\tb ext\n", false},
-    {"arm64 darwin", ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, "\tb _", "\tbl _", "\tbr x16", false, false, "\tb _ext\n", true},
-    {"ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", "\tbctr\n", false, false, NULL, false},
-    {"ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true},
-    {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true},
+    {"x86-64", ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "\tjmp ", "\tcall ", "\tjmp *%r11", false, false, "\tjmp ext@PLT\n", false, ANVIL_CPU_GENERIC},
+    {"x86-64 darwin", ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, "\tjmp _", "\tcall _", "\tjmp *%r11", false, false, "\tjmp _ext\n", false, ANVIL_CPU_GENERIC},
+    {"x86-64 win64", ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, "\tjmp ", "\tcall ", "\trex64 jmp *%r11", false, false, "\tjmp ext\n", false, ANVIL_CPU_GENERIC},
+    {"i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "\tjmp ", "\tcall ", "\tjmp *%eax", false, true, "\tjmp *ext@GOT(%eax)\n", true, ANVIL_CPU_GENERIC},
+    {"i386 x87", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "\tjmp ", "\tcall ", "\tjmp *%eax", false, true, "\tjmp *ext@GOT(%eax)\n", true, ANVIL_CPU_X86_I486},
+    {"arm64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", "\tbr x16", false, false, "\tb ext\n", false, ANVIL_CPU_GENERIC},
+    {"arm64 darwin", ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, "\tb _", "\tbl _", "\tbr x16", false, false, "\tb _ext\n", true, ANVIL_CPU_GENERIC},
+    {"ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", "\tbctr\n", false, false, NULL, false, ANVIL_CPU_GENERIC},
+    {"ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true, ANVIL_CPU_GENERIC},
+    {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true, ANVIL_CPU_GENERIC},
 };
 
 /* The printed function `name`: from its label to the next blank line. */
@@ -163,7 +165,8 @@ static anvil_func_t *define_choice(anvil_module_t *module, const char *name, anv
 static bool check_target(const target_t *target, anvil_opt_level_t level, anvil_reloc_model_t reloc)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
-    bool ok = ctx && anvil_ctx_set_abi(ctx, target->abi) == ANVIL_OK && anvil_ctx_set_opt_level(ctx, level) == ANVIL_OK;
+    bool ok = ctx && anvil_ctx_set_abi(ctx, target->abi) == ANVIL_OK && anvil_ctx_set_opt_level(ctx, level) == ANVIL_OK &&
+              anvil_ctx_set_cpu(ctx, target->cpu) == ANVIL_OK;
     if (ok && anvil_ctx_set_reloc_model(ctx, reloc) != ANVIL_OK) {
         anvil_ctx_destroy(ctx);
         return reloc != ANVIL_RELOC_STATIC;
@@ -327,7 +330,8 @@ static bool check_partial_merge(const target_t *target)
     bool ok = true, completed = false;
     for (size_t allowance = 0; ok && !completed; allowance++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
-        bool built = ctx && anvil_ctx_set_abi(ctx, target->abi) == ANVIL_OK && anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD) == ANVIL_OK;
+        bool built = ctx && anvil_ctx_set_abi(ctx, target->abi) == ANVIL_OK && anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD) == ANVIL_OK &&
+                     anvil_ctx_set_cpu(ctx, target->cpu) == ANVIL_OK;
         anvil_module_t *module = built ? anvil_module_create(ctx, "partial") : NULL;
         if (!module) {
             anvil_ctx_destroy(ctx);

@@ -926,10 +926,10 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
     return *output != NULL;
 }
 
-/* The entry points without a CPU model assume an SSE2 one (pentium4). */
+/* The entry points without a CPU model assume the architecture's default. */
 bool anvil_x86_emit_mir_abi(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_abi_t abi, anvil_syntax_t syntax, char **output, size_t *len)
 {
-    return anvil_x86_emit_mir_features(mir, func, abi, syntax, anvil_cpu_model_features(ANVIL_CPU_X86_PENTIUM4), output, len);
+    return anvil_x86_emit_mir_features(mir, func, abi, syntax, anvil_cpu_model_features(anvil_arch_default_cpu(ANVIL_ARCH_X86)), output, len);
 }
 
 bool anvil_x86_emit_mir(const anvil_mir_func_t *mir, char **output, size_t *len)

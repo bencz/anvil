@@ -719,7 +719,7 @@ anvil_cpu_features_t anvil_cpu_arch_feature_mask(anvil_arch_t arch)
 anvil_cpu_model_t anvil_arch_default_cpu(anvil_arch_t arch)
 {
     switch (arch) {
-        case ANVIL_ARCH_X86:     return ANVIL_CPU_X86_I386;
+        case ANVIL_ARCH_X86:     return ANVIL_CPU_X86_PENTIUM4;
         case ANVIL_ARCH_X86_64:  return ANVIL_CPU_X86_64_GENERIC;
         case ANVIL_ARCH_S370:    return ANVIL_CPU_S370_BASE;
         case ANVIL_ARCH_S370_XA: return ANVIL_CPU_S370_XA;

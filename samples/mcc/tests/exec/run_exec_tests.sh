@@ -8,8 +8,10 @@
 #        ./run_exec_tests.sh -Og test.c         # Run single test with -Og
 #        ./run_exec_tests.sh --all-opts         # Run all tests with all optimization levels
 #        ./run_exec_tests.sh --compare-clang    # Compare MCC output size with Clang
-#        ./run_exec_tests.sh --arch=x86 --mcc-flags=-mcpu=pentium4 --target-cflags=-m32
-#                                               # Another target the host runs
+#        ./run_exec_tests.sh --arch=x86 --target-cflags=-m32
+#                                               # Another target the host runs (i386: pentium4 by default, as clang -m32)
+#        ./run_exec_tests.sh --arch=x86 --mcc-flags=-mcpu=i486 --target-cflags=-m32
+#                                               # i386 with the x87 FPU
 #        ./run_exec_tests.sh -O3 --mcc-flags=-mcpu=sapphirerapids --target-cflags=-march=sapphirerapids --runner="sde64 --"
 #                                               # Both programs through an emulator of a CPU the host lacks
 
@@ -101,7 +103,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --all-opts               Run tests with all optimization levels"
             echo "  --compare-clang          Compare assembly size with Clang"
             echo "  --arch=ARCH              MCC target (default: the host)"
-            echo "  --mcc-flags=FLAGS        Extra MCC flags (e.g. -mcpu=pentium4)"
+            echo "  --mcc-flags=FLAGS        Extra MCC flags (e.g. -mcpu=i486)"
             echo "  --target-cflags=FLAGS    Reference compiler/link flags for --arch"
             echo "  --runner=CMD             Run both programs through CMD (an emulator, qemu-user)"
             echo "  -h, --help               Show this help"

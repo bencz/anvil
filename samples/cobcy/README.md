@@ -49,10 +49,11 @@ cc -o hello hello.s build/libcob.a && ./hello
 ```
 
 Options: `-o file`, `-arch=` (`x86_64`, `x86_64_windows`, `x86`, `arm64`, `ppc32`, `ppc64`, `ppc64le`,
-`s370`, `s370_xa`, `s390`, `zarch`; the host by default), `-mcpu=` (a CPU model of that target), `-O0` to
-`-O3`, `-fixed` and `-free` (the source format; by default chosen per file, see MAPPING.md, "Source
-format"), `-I dir` (a directory COPY searches), `-no-main` (no `main`: the programs are only called),
-`-fdebugging-line` (compile the debugging lines), `-print-spool=file` and `-print-command=cmd`
+`s370`, `s370_xa`, `s390`, `zarch`; the host by default), `-mcpu=` (a CPU model of that target; without it
+ANVIL's default for the target, `pentium4` on `x86` as clang `-m32`), `-O0` to `-O3`, `-fixed` and `-free`
+(the source format; by default chosen per file, see MAPPING.md, "Source format"), `-I dir` (a directory COPY
+searches), `-no-main` (no `main`: the programs are only called), `-fdebugging-line` (compile the debugging
+lines), `-print-spool=file` and `-print-command=cmd`
 (where PRINTER output goes, and the command run on it when it closes; `/tmp/cobol.prn` and `lpr -h`
 by default, on Windows `cobol.prn` and none; an empty command keeps the spool),
 `-screen=vt|console|dump|stream|auto` (the screen's driver; auto, the default, takes the Windows

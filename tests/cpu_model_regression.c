@@ -376,7 +376,7 @@ static void test_cpu_by_name(void)
     anvil_ctx_destroy(ctx);
 }
 
-/* The platform's default model: Apple's ARM64 machines start at the M1. */
+/* The platform's default model: Apple's ARM64 machines start at the M1, i386 at the Pentium 4. */
 static void test_default_cpu_per_abi(void)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
@@ -389,6 +389,15 @@ static void test_default_cpu_per_abi(void)
     check(anvil_ctx_set_cpu(ctx, ANVIL_CPU_ARM64_CORTEX_A53) == ANVIL_OK && anvil_ctx_set_abi(ctx, ANVIL_ABI_DARWIN) == ANVIL_OK &&
               anvil_ctx_get_cpu(ctx) == ANVIL_CPU_ARM64_CORTEX_A53,
           "a chosen model stays when the ABI changes", NULL);
+    anvil_ctx_destroy(ctx);
+    /* As clang -m32: SSE2 floating point. */
+    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86, NULL);
+    check(anvil_arch_default_cpu(ANVIL_ARCH_X86) == ANVIL_CPU_X86_PENTIUM4 && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_X86_PENTIUM4 &&
+              anvil_ctx_has_feature(ctx, ANVIL_FEATURE_X86_SSE2),
+          "i386 defaults to the Pentium 4", NULL);
+    check(anvil_ctx_set_cpu(ctx, ANVIL_CPU_X86_I486) == ANVIL_OK && !anvil_ctx_has_feature(ctx, ANVIL_FEATURE_X86_SSE2) &&
+              anvil_ctx_set_cpu(ctx, ANVIL_CPU_GENERIC) == ANVIL_OK && anvil_ctx_get_cpu(ctx) == ANVIL_CPU_X86_PENTIUM4,
+          "generic on i386 is the Pentium 4", NULL);
     anvil_ctx_destroy(ctx);
 }
 
