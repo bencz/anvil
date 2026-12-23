@@ -259,7 +259,9 @@ functions"). Every COBOL-85 function is available, and TRIM (with LEADING or TRA
 without a value (an arithmetic expression with a division by zero or a result past 38 digits: ISO
 1989's EC-ARGUMENT-FUNCTION) is a run-time error; DATE-TO-YYYYMMDD and DAY-TO-YYYYDDD give 0 for a
 year or a window's end outside 1700 to 9999, and CHAR takes its ordinal modulo 256.
-WHEN-COMPILED is passed the compilation time in UTC (offset `+0000`). DATE-TO-YYYYMMDD and
+WHEN-COMPILED is passed the compilation time in UTC (offset `+0000`, hundredths `00`): the time of
+the clock when cobcy reads it, or the one `-compile-time=YYYYMMDDHHMMSS` gives (a day the date
+functions take, 1601 to 9999), which makes a compile reproducible. DATE-TO-YYYYMMDD and
 DAY-TO-YYYYDDD take the optional window and the year it counts from (the current year by
 default). A comma separates arguments, so `MAX(A, (B + 1))` is two arguments. A statement may hold
 any number of function results: each program reserves, when it starts, as many result slots as its

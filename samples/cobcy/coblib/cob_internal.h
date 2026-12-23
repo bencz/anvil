@@ -152,9 +152,12 @@ void cob_decimal_from_text(cob_decimal *d, const unsigned char *text, int32_t le
 enum { COB_DISPLAY_TEXT_MAX = 64 };
 int32_t cob_display_text(const cob_field *field, unsigned char *out);
 
-/* date.c: the proleptic Gregorian calendar.  Days since 1970-01-01, and back. */
+/* calendar.c: the proleptic Gregorian calendar.  Days since 1970-01-01, and
+ * back; whether a date is a day of the years the date functions take. */
+enum { COB_DATE_FIRST_YEAR = 1601, COB_DATE_LAST_YEAR = 9999 };
 int64_t cob_days_from_civil(int year, int month, int day);
 void cob_civil_from_days(int64_t days, int *year, int *month, int *day);
+bool cob_valid_date(int64_t year, int64_t month, int64_t day);
 
 /* The sizes of a dBASE III table's header, of a field descriptor and of a
  * field name with its NUL (rdd_dbf.c). */

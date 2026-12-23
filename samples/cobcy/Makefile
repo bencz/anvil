@@ -33,8 +33,9 @@ COMPILER_SRCS = src/main.c src/util.c src/source.c src/lexer.c src/parse.c src/p
 	src/picture.c src/layout.c src/host.c src/cg.c src/runtime.c src/cg_data.c src/cg_arith.c src/cg_cond.c src/cg_stmt.c \
 	src/cg_proc.c src/cg_file.c src/cg_screen.c
 # The compiler encodes the initial values of the data with coblib's own
-# data routines, so they hold the bytes the run time would store.
-COMPILER_COBLIB = numeric edit move compare mathematics util
+# data routines, so they hold the bytes the run time would store, and checks
+# -compile-time= with its calendar.
+COMPILER_COBLIB = numeric edit move compare mathematics util calendar
 COMPILER_OBJS = $(COMPILER_SRCS:src/%.c=$(BUILD_DIR)/%.o) $(COMPILER_COBLIB:%=$(BUILD_DIR)/host/%.o)
 
 # The run-time library for the host; tests/run_tests.sh builds it for each
@@ -42,7 +43,7 @@ COMPILER_OBJS = $(COMPILER_SRCS:src/%.c=$(BUILD_DIR)/%.o) $(COMPILER_COBLIB:%=$(
 COBLIB = $(BUILD_DIR)/libcob.a
 # The sources of the run-time library but its system layer (os_*.c);
 # tests/run_tests.sh reads them with `make coblib-names`.
-COBLIB_NAMES = call compare date edit file inspect intrinsic mathematics move numeric rdd_dbf rdd_file rdd_ntx rdd_record sort \
+COBLIB_NAMES = calendar call compare date edit file inspect intrinsic mathematics move numeric rdd_dbf rdd_file rdd_ntx rdd_record sort \
 	strings term_cobol term_console term_driver term_field term_keys term_screen term_vt term_width util
 COBLIB_SRCS = $(COBLIB_NAMES:%=coblib/%.c) coblib/os_posix.c
 # ANVIL's decimal routines, which the decimal operations the compiler emits call (anvil_build_decimal_*).

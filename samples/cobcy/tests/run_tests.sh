@@ -32,7 +32,10 @@
 # --debug compiles every program and module with -g as well: the runs use the
 # -g build, whose text carries line rows and, its debug information removed
 # (tests/strip_debug.c, built with the host cc), equals the text compiled
-# without -g.
+# without -g.  Every compile takes one compilation time (-compile-time=, which
+# a test's <program>.flags may replace), so WHEN-COMPILED is the same in both;
+# on each target two compiles with one time must be byte-identical, another
+# time must change the text, and a time that names no day must be refused.
 #
 # Usage: tests/run_tests.sh [--arch=ARCH] [--cpu=NAME] [--opt=-O0|-O1|-O2|-O3] [--all-opts] [--cc=clang] [--sysroot=DIR] [--debug] [test ...]
 set -u
@@ -62,6 +65,7 @@ for arg in "$@"; do
 done
 DEBUG_FLAGS=()
 [ "$DEBUG" = 1 ] && DEBUG_FLAGS=(-g)
+COMPILE_TIME_FLAGS=(-compile-time=20261223120000)
 
 # MODE: how programs are built and run (host, qemu, wine, assemble only or
 # compile only); RUNTIME: how coblib and its unit checks run (host, qemu,
@@ -170,7 +174,7 @@ debug_neutral() {
     local debug_text=$1
     shift
     [ "$DEBUG" = 1 ] || return 0
-    "$COBCY" "$@" -o "$debug_text.plain" > /dev/null 2>&1 || return 1
+    "$COBCY" "${COMPILE_TIME_FLAGS[@]}" "$@" -o "$debug_text.plain" > /dev/null 2>&1 || return 1
     # The mainframe targets print no debug information.
     if [ "$MODE" != compile ] && ! grep -q '^	\.loc ' "$debug_text"; then
         return 1
@@ -277,7 +281,7 @@ run_test() {
         [ -f "$module" ] || continue
         local module_name
         module_name=$(basename "$module" .cob)
-        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${DEBUG_FLAGS[@]}" -no-main -o "$work/module_$module_name.s" "$module" \
+        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${DEBUG_FLAGS[@]}" "${COMPILE_TIME_FLAGS[@]}" -no-main -o "$work/module_$module_name.s" "$module" \
                 > "$work/module_$module_name.log" 2>&1; then
             fail "$name $opt: cobcy failed on module $module_name: $(head -3 "$work/module_$module_name.log" | tr '\n' ' ')"
             return
@@ -301,7 +305,8 @@ run_test() {
         # <program>.flags: more options for the compiler (-screen=dump).
         local flags=()
         [ -f "$dir/$program.flags" ] && read -r -a flags < "$dir/$program.flags"
-        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${DEBUG_FLAGS[@]}" "${flags[@]}" -print-spool=printer.out -print-command= -o "$work/$program.s" "$cob" \
+        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${DEBUG_FLAGS[@]}" "${COMPILE_TIME_FLAGS[@]}" "${flags[@]}" \
+                -print-spool=printer.out -print-command= -o "$work/$program.s" "$cob" \
                 > "$work/$program.log" 2>&1; then
             fail "$name $opt: cobcy failed on $program: $(head -3 "$work/$program.log" | tr '\n' ' ')"
             return
@@ -390,6 +395,56 @@ for opt in "${OPTS[@]}"; do
         fi
     done
 done
+
+# Two compiles of a program that reads WHEN-COMPILED: byte-identical with one
+# compilation time, different with another; a compile without a time takes
+# the clock's (UTC, read before and after it); malformed times are refused.
+# Prints what fails.
+reproducible_compile() {
+    local cob="$SAMPLE/tests/exec/when_compiled/when_compiled.cob" text="$OUT/compile_time"
+    local flags=(-arch="$ARCH" "${CPU_FLAGS[@]}" "${OPTS[0]}" "${DEBUG_FLAGS[@]}")
+    if ! "$COBCY" "${flags[@]}" "${COMPILE_TIME_FLAGS[@]}" -o "$text.first.s" "$cob" > /dev/null 2>&1 ||
+       ! "$COBCY" "${flags[@]}" "${COMPILE_TIME_FLAGS[@]}" -o "$text.second.s" "$cob" > /dev/null 2>&1 ||
+       ! "$COBCY" "${flags[@]}" -compile-time=20251223120000 -o "$text.other.s" "$cob" > /dev/null 2>&1; then
+        echo "a compile fails"
+    elif ! cmp -s "$text.first.s" "$text.second.s"; then
+        echo "two compiles with one -compile-time= differ"
+    elif cmp -s "$text.first.s" "$text.other.s"; then
+        echo "another -compile-time= changes nothing"
+    else
+        local before after second taken=0
+        before=$(date -u +%s)
+        if ! "$COBCY" "${flags[@]}" -o "$text.clock.s" "$cob" > /dev/null 2>&1; then
+            echo "a compile without -compile-time= fails"
+            return
+        fi
+        after=$(date -u +%s)
+        for second in $(seq "$before" "$after"); do
+            "$COBCY" "${flags[@]}" -compile-time="$(date -u -d "@$second" +%Y%m%d%H%M%S)" -o "$text.second.s" "$cob" > /dev/null 2>&1 &&
+                cmp -s "$text.clock.s" "$text.second.s" && taken=1
+        done
+        if [ "$taken" = 0 ]; then
+            echo "a compile without -compile-time= does not take the clock's time"
+            return
+        fi
+        # A 30th of February, a 29th in 2100, year 1600, hour 24, minute 60,
+        # second 60, 13 and 15 digits, a letter and no time at all.
+        local invalid
+        for invalid in 20260230120000 21000229120000 16001231120000 20261223240000 20261223126000 20261223120060 \
+                       2026122312000 202612231200000 2026122312000x ""; do
+            if "$COBCY" "${flags[@]}" -compile-time="$invalid" -o "$text.invalid.s" "$cob" > /dev/null 2>&1; then
+                echo "-compile-time=$invalid is taken"
+                return
+            fi
+        done
+    fi
+}
+compile_time_failure=$(reproducible_compile)
+if [ -z "$compile_time_failure" ]; then
+    passes=$((passes + 1))
+else
+    fail "compile-time: $compile_time_failure"
+fi
 
 if [ "$ARCH" = x86_64 ]; then
     for cob in "$SAMPLE"/tests/unsupported/*.cob; do

@@ -387,13 +387,20 @@ static anvil_value_t *function_call(const ref *r, operand *op)
     free(fields.items);
     if (r->function == COB_FN_WHEN_COMPILED) {
         /* One stamp for the compilation, the literal every WHEN-COMPILED reads. */
-        static char stamp[32];
+        static char stamp[COB_DATE_TIME_SIZE + 1];
         static literal compiled = { 0 };
         if (!stamp[0]) {
-            time_t now = time(NULL);
             /* In UTC, which the offset +0000 states. */
-            struct tm *tm = gmtime(&now);
-            strftime(stamp, sizeof stamp, "%Y%m%d%H%M%S00+0000", tm);
+            if (cobcy_options.compile_time)
+                snprintf(stamp, sizeof stamp, "%s00+0000", cobcy_options.compile_time);
+            else {
+                time_t now = time(NULL);
+                struct tm *utc = now == (time_t)-1 ? NULL : gmtime(&now);
+                if (!utc || !strftime(stamp, sizeof stamp, "%Y%m%d%H%M%S00+0000", utc)) {
+                    error_at(r->loc, "cannot read the time WHEN-COMPILED returns: give it with -compile-time=");
+                    stamp[0] = '\0';
+                }
+            }
             compiled.kind = LIT_ALPHANUMERIC;
             compiled.bytes = stamp;
             compiled.length = strlen(stamp);

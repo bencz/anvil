@@ -1,6 +1,7 @@
 /* cobcy: compiles a COBOL source file to assembly for an ANVIL target.  The
  * program links with coblib, the run-time library. */
 #include "cobcy.h"
+#include "../coblib/cob_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -79,7 +80,26 @@ static void print_usage(FILE *out)
                  "  -screen=<driver>      the screen's driver: vt, console (the Windows console), dump (the\n"
                  "                        screen as text, for tests), stream (plain text) or auto (default:\n"
                  "                        console on a Windows console, vt on a terminal, else stream)\n"
+                 "  -compile-time=<time>  the compilation time WHEN-COMPILED returns, YYYYMMDDHHMMSS in UTC with a\n"
+                 "                        year from 1601 to 9999, for a reproducible build (default: the time\n"
+                 "                        of the compilation)\n"
                  "  -dump-ir              print the ANVIL IR on standard error\n");
+}
+
+/* A time YYYYMMDDHHMMSS: 14 digits naming a day the date functions take and
+ * a time of that day. */
+static bool valid_compile_time(const char *text)
+{
+    int64_t fields[6] = { 0 };
+    static const unsigned widths[6] = { 4, 2, 2, 2, 2, 2 };
+    for (size_t f = 0; f < 6; f++) {
+        for (unsigned d = 0; d < widths[f]; d++, text++) {
+            if (*text < '0' || *text > '9')
+                return false;
+            fields[f] = fields[f] * 10 + (*text - '0');
+        }
+    }
+    return !*text && cob_valid_date(fields[0], fields[1], fields[2]) && fields[3] <= 23 && fields[4] <= 59 && fields[5] <= 59;
 }
 
 static bool parse_architecture(const char *name)
@@ -140,7 +160,13 @@ static bool parse_arguments(int argc, char **argv)
             cobcy_options.print_spool = arg + 13;
         else if (strncmp(arg, "-print-command=", 15) == 0)
             cobcy_options.print_command = arg + 15;
-        else if (strcmp(arg, "-dump-ir") == 0)
+        else if (strncmp(arg, "-compile-time=", 14) == 0) {
+            if (!valid_compile_time(arg + 14)) {
+                fprintf(stderr, "cobcy: -compile-time= takes a time YYYYMMDDHHMMSS, not '%s'\n", arg + 14);
+                return false;
+            }
+            cobcy_options.compile_time = arg + 14;
+        } else if (strcmp(arg, "-dump-ir") == 0)
             cobcy_options.dump_ir = true;
         else if (strncmp(arg, "-screen=", 8) == 0) {
             static const struct {

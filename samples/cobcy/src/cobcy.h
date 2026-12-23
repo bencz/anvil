@@ -37,6 +37,9 @@ typedef struct options {
     source_format format;
     const char *print_spool;
     const char *print_command;
+    /* -compile-time=: the compilation time WHEN-COMPILED returns, as
+     * YYYYMMDDHHMMSS in UTC (NULL: the time of the compilation). */
+    const char *compile_time;
     /* The screen's driver the generated main chooses (cob_screen_driver). */
     int screen_driver;
     const char **copy_paths;

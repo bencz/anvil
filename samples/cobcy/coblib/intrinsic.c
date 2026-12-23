@@ -20,7 +20,7 @@ static uint64_t random_state = 0x2545f4914f6cdd1dULL;
  * before the standard's integer date 1. */
 static int64_t integer_date_base(void)
 {
-    return cob_days_from_civil(1600, 12, 31);
+    return cob_days_from_civil(COB_DATE_FIRST_YEAR - 1, 12, 31);
 }
 
 void cob_function_reserve(int32_t count)
@@ -139,19 +139,10 @@ static double argument_double(const cob_field *argument)
     return cob_get_double(argument);
 }
 
-static bool valid_date(int64_t year, int64_t month, int64_t day)
-{
-    static const int lengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    if (year < 1601 || year > 9999 || month < 1 || month > 12 || day < 1)
-        return false;
-    bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    return day <= lengths[month - 1] + (month == 2 && leap);
-}
-
 static int64_t integer_of_date(int64_t date)
 {
     int64_t year = date / 10000, month = date / 100 % 100, day = date % 100;
-    if (!valid_date(year, month, day))
+    if (!cob_valid_date(year, month, day))
         return 0;
     return cob_days_from_civil((int)year, (int)month, (int)day) - integer_date_base();
 }
@@ -159,7 +150,7 @@ static int64_t integer_of_date(int64_t date)
 static int64_t integer_of_day(int64_t date)
 {
     int64_t year = date / 1000, day = date % 1000;
-    if (!valid_date(year, 1, 1) || day < 1 || day > 365 + valid_date(year, 2, 29))
+    if (!cob_valid_date(year, 1, 1) || day < 1 || day > 365 + cob_valid_date(year, 2, 29))
         return 0;
     return cob_days_from_civil((int)year, 1, 1) - integer_date_base() + day - 1;
 }

@@ -60,8 +60,9 @@ described), `-print-spool=file` and `-print-command=cmd`
 (where PRINTER output goes, and the command run on it when it closes; `/tmp/cobol.prn` and `lpr -h`
 by default, on Windows `cobol.prn` and none; an empty command keeps the spool),
 `-screen=vt|console|dump|stream|auto` (the screen's driver; auto, the default, takes the Windows
-console or the terminal when there is one), and `-dump-ir` (the ANVIL IR on standard
-error).
+console or the terminal when there is one), `-compile-time=YYYYMMDDHHMMSS` (the compilation time, in
+UTC, that WHEN-COMPILED returns, years 1601 to 9999, for a reproducible build; by default the time of
+the compilation), and `-dump-ir` (the ANVIL IR on standard error).
 
 The first program of a source file is the main program unless `-no-main` is given; every outermost
 program of the file is an external function named after its PROGRAM-ID (lowercase, other characters
@@ -119,7 +120,11 @@ the mainframe targets, whose HLASM cannot be assembled here (their programs are 
 with an s390x `--sysroot` the coblib checks run on s390x Linux under qemu for zarch).
 `--debug` builds every program with `-g` as well: the runs use that build, whose text must carry
 line rows and, without its debug information (`tests/strip_debug.c` at the root), equal the text
-built without `-g`.
+built without `-g`. Every compile of the harness takes one `-compile-time=`, so a program that reads
+WHEN-COMPILED compiles to the same text both ways; on each target the harness also checks that two
+compiles with one time are byte-identical, that another time changes the text, that a compile without
+`-compile-time=` takes the clock's time and that malformed times are refused (`when_compiled` checks
+the value a program reads).
 
 At every optimization level the corpus passes on x86-64, i386, Windows x64, ARM64, ppc32, ppc64,
 ppc64le and compiles for zarch, s390, s370 and s370_xa. `tests/known_failures` lists the runs open ANVIL

@@ -14,7 +14,8 @@ a C compiler and its C library.
 | `edit.c` | numeric and alphanumeric editing, de-editing |
 | `move.c` | MOVE for every category pair, `cob_replicate` |
 | `compare.c` | comparisons and class tests |
-| `date.c` | the calendar, ACCEPT ... FROM DATE, DAY, DAY-OF-WEEK, TIME |
+| `calendar.c` | the proleptic Gregorian calendar (the compiler checks `-compile-time=` with it too) |
+| `date.c` | ACCEPT ... FROM DATE, DAY, DAY-OF-WEEK, TIME |
 | `intrinsic.c`, `mathematics.c` | the intrinsic functions; double precision elementary functions without the C library |
 | `inspect.c`, `strings.c` | INSPECT; STRING and UNSTRING |
 | `call.c` | the program a CALL of an identifier names |
