@@ -477,6 +477,12 @@ typedef struct {
     anvil_mir_keeps_flags_fn keeps_flags;
     const bool *glued;
     size_t num_instrs;
+    /* After allocation (anvil_mir_schedule_allocated): the registers of
+     * each class the printer writes only where an instruction declares it
+     * (its result, clobbers or printer scratch), the allocatable pool and
+     * the spill scratch; an instruction reading or writing a value in any
+     * other register keeps its place. */
+    uint64_t declared[ANVIL_MIR_REG_CLASS_COUNT];
 } anvil_mir_schedule_target_t;
 /* Before allocation, by the function's model (nothing without one): each
  * block's instructions between barriers (calls, returns, branches,
@@ -489,6 +495,14 @@ typedef struct {
  * kept only when the model says it runs in fewer cycles.  False without
  * memory, with the function unchanged. */
 bool anvil_mir_schedule(anvil_mir_func_t *func, const anvil_mir_schedule_target_t *target);
+/* After allocation, by an in-order model (nothing for another model or
+ * without one): the same list scheduling with the dependences of the
+ * allocated code, on physical registers (aliases included, every write
+ * an instruction declares) and spill slots instead of values, and no
+ * pressure limit; copies and spill code move too.  The glue is the
+ * printers' folds over the allocated order.  False without memory, with
+ * the function unchanged. */
+bool anvil_mir_schedule_allocated(anvil_mir_func_t *func, const anvil_mir_schedule_target_t *target);
 /* The cycles `block` takes to issue and complete in its current order
  * under the function's model, from its first instruction to its last
  * result (0 without a model). */

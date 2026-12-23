@@ -327,6 +327,34 @@ static bool mir_schedule(anvil_mir_func_t *mir, const anvil_mir_allocation_t *ta
     return ok;
 }
 
+/* After allocation, over the allocated order's glue; the registers the
+ * printer writes only where an instruction declares it are the pool and
+ * the spill scratch that says so. */
+static bool mir_schedule_allocated(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target)
+{
+    if (!anvil_mir_func_sched_model(mir))
+        return true;
+    size_t count = anvil_mir_num_instrs(mir);
+    bool *glued = calloc(count ? count : 1, sizeof(*glued));
+    if (!glued)
+        return false;
+    anvil_mir_schedule_target_t schedule = {.keeps_flags = target->keeps_flags, .glued = glued, .num_instrs = count};
+    for (size_t c = 0; c < target->num_configs + target->num_scratch_configs; c++) {
+        bool pool = c < target->num_configs;
+        const anvil_regalloc_class_config_t *config = pool ? &target->configs[c] : &target->scratch_configs[c - target->num_configs];
+        if ((size_t)config->reg_class >= ANVIL_MIR_REG_CLASS_COUNT || (!pool && !config->printer_declares_writes))
+            continue;
+        for (int r = 0; r < config->num_phys_regs; r++) {
+            int reg = config->phys_regs[r];
+            if (reg >= 0 && (unsigned)reg < sizeof(schedule.declared[0]) * CHAR_BIT)
+                schedule.declared[config->reg_class] |= UINT64_C(1) << reg;
+        }
+    }
+    bool ok = anvil_mir_isel_schedule_glue(mir, target->schedule_folds, glued) && anvil_mir_schedule_allocated(mir, &schedule);
+    free(glued);
+    return ok && target->verify(mir, target->user);
+}
+
 bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target)
 {
     const void *user = target->user;
@@ -340,5 +368,5 @@ bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *tar
            (!target->annotate_printer || target->annotate_printer(mir, user)) && anvil_mir_materialize_frame_addresses(mir) &&
            target->verify(mir, user) && target->mark_registerless(mir, user) && anvil_mir_hoist_materialized_constants(mir) && anvil_mir_merge_block_constants(mir) &&
            anvil_regalloc_allocate(mir, target->configs, target->num_configs, target->scratch_configs, target->num_scratch_configs) && target->verify(mir, user) &&
-           mir_dump_allocated(mir);
+           mir_schedule_allocated(mir, target) && mir_dump_allocated(mir);
 }

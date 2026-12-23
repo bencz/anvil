@@ -1064,7 +1064,9 @@ fold_memory_updates  ->  order_blocks  ->  coalesce_copies  ->  split_early_retu
 ->  frame addresses across calls  ->  verify-legal  ->  registerless operands
 and extension copies  ->  hoist materialized constants  ->  merge block
 constants  ->  regalloc, splitting around loops, materialize_spills and
-held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
+held-register reuse (anvil_regalloc_allocate)  ->  verify-legal  ->
+scheduling after allocation (anvil_mir_schedule_allocated, by an in-order
+model only)  ->  verify-legal
 ```
 
 - **Legality verification** (`anvil_<arch>_verify_mir_legal`): one checker for
@@ -1261,9 +1263,32 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   and a failed allocation (`anvil_mir_calloc`, `anvil_mir_realloc`) leaves
   the function as it was.
   `anvil_mir_block_cycles` gives the model's count for a block in its
-  current order (the static measure of doc/REVIEW.md R161). The
-  post-allocation scheduler (anti and output dependences on physical
-  registers and spill slots, for in-order cores) is open (R162).
+  current order (the static measure of doc/REVIEW.md R161).
+- **Scheduling after allocation** (`anvil_mir_schedule_allocated`, the
+  same scheduler through `mir_schedule_allocated` in the driver, after the
+  allocation has verified): only for an in-order model, where a reload, a
+  copy or a value the pre-allocation order could not move (spill code and
+  copies did not exist or were barriers then) still stalls next to its
+  reader. The dependences are those of the allocated code: each operand
+  reads its register and the register sharing its storage
+  (`anvil_mir_register_alias`), each result writes its register, each
+  clobber or printer scratch register (`anvil_mir_instr_destroys`) is
+  written, and the values themselves keep their order too (an immediate
+  in no register is still defined before it is read); a spill load or
+  store touches its slot alone (no other access reaches a spill slot, and
+  two slots never overlap); memory and flags as before allocation. Copies
+  and spill code move; calls and their pseudos, returns, branches,
+  atomics and the rest stay barriers, and so does any instruction with
+  clobbers or a fixed result or operand register, or reading or writing a
+  value outside the registers the printer writes only where an
+  instruction declares it (`declared` in `anvil_mir_schedule_target_t`:
+  the allocation pools and the spill scratch with
+  `printer_declares_writes`; a printer's own temporaries live and die
+  inside one instruction). The glue is recomputed over the allocated
+  order. No pressure limit applies; a region keeps its new order only
+  when the model counts fewer cycles, and the allocation is verified
+  again (`anvil_mir_verify_registers` through the target's check) before
+  printing.
 - **Flag-reader gathering** (`anvil_mir_gather_flag_readers`, called by
   each printer before the registerless marking with its
   `anvil_mir_keeps_flags_fn`): each instruction between a compare and its

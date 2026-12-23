@@ -107,6 +107,7 @@ typedef enum {
 typedef struct {
     anvil_mir_func_t *func;
     anvil_mir_vreg_t p, q, r;
+    anvil_mir_vreg_t a, c;  /* the first two loads' results */
     size_t num_instrs;
 } built_t;
 
@@ -193,6 +194,8 @@ static built_t build(shape_t shape, bool locations, bool volatile_load)
     out.p = p;
     out.q = q;
     out.r = r;
+    out.a = a;
+    out.c = c;
     out.num_instrs = anvil_mir_num_instrs(func);
     return out;
 }
@@ -614,42 +617,157 @@ static void targets(void)
     }
 }
 
+/* Allocation over registers 0 to `pool` - 1, reloads in 30 and 31; the
+ * scheduler's target declares both. */
+enum { RELOAD_FIRST = 30, RELOAD_COUNT = 2 };
+
+static bool allocate(anvil_mir_func_t *func, int pool)
+{
+    int pool_regs[16], scratch_regs[RELOAD_COUNT] = {RELOAD_FIRST, RELOAD_FIRST + 1};
+    for (int r = 0; r < pool && r < 16; r++)
+        pool_regs[r] = r;
+    anvil_regalloc_class_config_t configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = pool, .phys_regs = pool_regs}};
+    anvil_regalloc_class_config_t scratch[] = {
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = RELOAD_COUNT, .phys_regs = scratch_regs, .printer_declares_writes = true}};
+    return anvil_regalloc_allocate(func, configs, 1, scratch, 1);
+}
+
+static anvil_mir_schedule_target_t declared(int pool)
+{
+    anvil_mir_schedule_target_t target = {.num_instrs = 0};
+    target.declared[ANVIL_MIR_REG_GPR] = ((UINT64_C(1) << pool) - 1) | (((UINT64_C(1) << RELOAD_COUNT) - 1) << RELOAD_FIRST);
+    return target;
+}
+
+/* The shadow shape allocated with the loads' results in registers `a_reg`
+ * and `c_reg` (-1: the allocator's choice): whether the second load rose
+ * past the first one's reader once scheduled after allocation. */
+static bool allocated_rises(int a_reg, int c_reg, anvil_cpu_model_t cpu, bool *ok)
+{
+    built_t built = build(SHAPE_SHADOW, false, false);
+    *ok = built.func != NULL;
+    if (!built.func)
+        return false;
+    *ok = (a_reg < 0 || anvil_mir_set_fixed_reg(built.func, built.a, a_reg)) && (c_reg < 0 || anvil_mir_set_fixed_reg(built.func, built.c, c_reg)) &&
+          allocate(built.func, 16);
+    size_t first = load_through(built.func, built.p), second = load_through(built.func, built.q);
+    anvil_mir_func_set_sched_model(built.func, anvil_cpu_sched_model(cpu));
+    anvil_mir_schedule_target_t target = declared(16);
+    *ok = *ok && first != SIZE_MAX && second == first + 2 && anvil_mir_schedule_allocated(built.func, &target) && verified(built.func);
+    bool rose = load_through(built.func, built.q) == load_through(built.func, built.p) + 1;
+    anvil_mir_func_destroy(built.func);
+    return rose;
+}
+
+/* After allocation the registers order the instructions: the second load
+ * rises into the first one's shadow in a register of its own, not into
+ * the register the first load's reader still reads, nor from a register
+ * the printer may write undeclared, nor for an out-of-order model. */
+static void allocated(void)
+{
+    bool ok;
+    bool rose = allocated_rises(6, 7, ANVIL_CPU_ARM64_CORTEX_A53, &ok);
+    CHECK(ok && rose, "after allocation a load in a register of its own rises into the shadow");
+    rose = allocated_rises(6, 6, ANVIL_CPU_ARM64_CORTEX_A53, &ok);
+    CHECK(ok && !rose, "a load stays behind the reader of the register it overwrites");
+    rose = allocated_rises(6, 20, ANVIL_CPU_ARM64_CORTEX_A53, &ok);
+    CHECK(ok && !rose, "a value in an undeclared register keeps its instruction in place");
+    rose = allocated_rises(6, 7, ANVIL_CPU_ARM64_CORTEX_A72, &ok);
+    CHECK(ok && !rose, "no scheduling after allocation for an out-of-order model");
+}
+
+/* Spill code moves with its dependences: eight values live across three
+ * registers spill and reload; the scheduled function verifies (every read
+ * finds its value in its register), keeps its instructions and gives one
+ * order for one input. */
+static void allocated_spills(void)
+{
+    enum { VALUES = 8 };
+    anvil_mir_func_t *funcs[2] = {NULL, NULL};
+    bool ok = true;
+    for (int copy = 0; copy < 2; copy++) {
+        anvil_mir_func_t *func = anvil_mir_func_create("spills");
+        funcs[copy] = func;
+        if (!func) {
+            ok = false;
+            break;
+        }
+        anvil_mir_vreg_t argument = gpr(func), base = gpr(func), values[VALUES], sum = gpr(func);
+        ok = ok && anvil_mir_set_live_in(func, argument, true) && anvil_mir_set_fixed_reg(func, argument, 0) &&
+             anvil_mir_add_instr(func, ANVIL_MIR_OP_COPY, base, &argument, 1);
+        for (int v = 0; v < VALUES && ok; v++) {
+            values[v] = gpr(func);
+            ok = anvil_mir_add_instr_imm_uses(func, ANVIL_MIR_OP_LOAD, values[v], &base, 1, 8 * v);
+        }
+        ok = ok && add2(func, ANVIL_MIR_OP_MUL, sum, values[0], values[1]);
+        for (int v = 2; v < VALUES && ok; v++) {
+            anvil_mir_vreg_t product = gpr(func), next = gpr(func);
+            ok = add2(func, ANVIL_MIR_OP_MUL, product, values[v], values[v - 1]) && add2(func, ANVIL_MIR_OP_ADD, next, sum, product);
+            sum = next;
+        }
+        ok = ok && anvil_mir_add_instr(func, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &sum, 1) &&
+             anvil_mir_add_instr(func, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && allocate(func, 3);
+        size_t spills = 0;
+        anvil_mir_instr_info_t info;
+        for (size_t index = 0; ok && index < anvil_mir_num_instrs(func); index++)
+            spills += anvil_mir_get_instr_info(func, index, &info) && (info.op == ANVIL_MIR_OP_SPILL_LOAD || info.op == ANVIL_MIR_OP_SPILL_STORE);
+        size_t count = anvil_mir_num_instrs(func);
+        anvil_mir_func_set_sched_model(func, anvil_cpu_sched_model(ANVIL_CPU_ARM64_CORTEX_A53));
+        anvil_mir_schedule_target_t target = declared(3);
+        ok = ok && spills > 0 && anvil_mir_schedule_allocated(func, &target) && verified(func) && anvil_mir_num_instrs(func) == count;
+    }
+    bool same = ok;
+    anvil_mir_instr_info_t a, b;
+    for (size_t index = 0; same && index < anvil_mir_num_instrs(funcs[0]); index++)
+        same = anvil_mir_get_instr_info(funcs[0], index, &a) && anvil_mir_get_instr_info(funcs[1], index, &b) && a.op == b.op && a.def == b.def;
+    CHECK(ok && same, "spill code scheduled after allocation verifies, deterministically");
+    anvil_mir_func_destroy(funcs[0]);
+    anvil_mir_func_destroy(funcs[1]);
+}
+
 /* Each allocation of the scheduler failing in turn (anvil_mir_calloc,
- * anvil_mir_realloc): false, with every instruction where it was and the
- * function verifying; once all succeed, the load rises. */
-static void allocation_failure(void)
+ * anvil_mir_realloc), before allocation or after it: false, with every
+ * instruction where it was and the function verifying; once all succeed,
+ * the load rises. */
+static void allocation_failure(bool allocated)
 {
     bool failed = false, moved = false;
     for (size_t successes = 0; successes < 64 && !moved; successes++) {
         built_t built = build(SHAPE_SHADOW, false, false);
-        if (!built.func) {
+        if (!built.func || (allocated && !(anvil_mir_set_fixed_reg(built.func, built.a, 6) && anvil_mir_set_fixed_reg(built.func, built.c, 7) &&
+                                           allocate(built.func, 16)))) {
             CHECK(false, "allocation failure function");
+            anvil_mir_func_destroy(built.func);
             return;
         }
-        anvil_mir_opcode_t before[ARGUMENTS + 8];
-        for (size_t index = 0; index < built.num_instrs && index < ARGUMENTS + 8; index++) {
+        enum { SHOWN = ARGUMENTS + 8 };
+        size_t count = anvil_mir_num_instrs(built.func), first = load_through(built.func, built.p);
+        anvil_mir_opcode_t before[SHOWN];
+        for (size_t index = 0; index < count && index < SHOWN; index++) {
             anvil_mir_instr_info_t info;
             before[index] = anvil_mir_get_instr_info(built.func, index, &info) ? info.op : ANVIL_MIR_OP_INVALID;
         }
-        anvil_mir_schedule_target_t target = roomy();
+        anvil_mir_schedule_target_t target = allocated ? declared(16) : roomy();
         anvil_mir_test_fail_alloc_after(built.func, successes);
-        bool scheduled = anvil_mir_schedule(built.func, &target);
+        bool scheduled = allocated ? anvil_mir_schedule_allocated(built.func, &target) : anvil_mir_schedule(built.func, &target);
         if (!scheduled) {
-            bool same = anvil_mir_num_instrs(built.func) == built.num_instrs && load_through(built.func, built.q) == ARGUMENTS + 2;
-            for (size_t index = 0; index < built.num_instrs && index < ARGUMENTS + 8 && same; index++) {
+            bool same = anvil_mir_num_instrs(built.func) == count && load_through(built.func, built.q) == first + 2;
+            for (size_t index = 0; index < count && index < SHOWN && same; index++) {
                 anvil_mir_instr_info_t info;
                 same = anvil_mir_get_instr_info(built.func, index, &info) && info.op == before[index];
             }
             char message[120];
-            snprintf(message, sizeof(message), "scheduling failing after %zu allocations leaves the function as it was", successes);
+            snprintf(message, sizeof(message), "scheduling %s allocation failing after %zu allocations leaves the function as it was",
+                     allocated ? "after" : "before", successes);
             CHECK(same && verified(built.func), message);
             failed = true;
         } else {
-            moved = load_through(built.func, built.q) == ARGUMENTS + 1 && verified(built.func);
+            moved = load_through(built.func, built.q) == first + 1 && verified(built.func);
         }
         anvil_mir_func_destroy(built.func);
     }
-    CHECK(failed && moved, "the scheduler fails on each allocation, then raises the load");
+    CHECK(failed && moved, allocated ? "the scheduler after allocation fails on each allocation, then raises the load"
+                                     : "the scheduler fails on each allocation, then raises the load");
 }
 
 /* A loop test copied into the latch (anvil_mir_duplicate_branch_targets)
@@ -730,7 +848,10 @@ int main(void)
     lowered_memory();
     flags();
     determinism();
-    allocation_failure();
+    allocated();
+    allocated_spills();
+    allocation_failure(false);
+    allocation_failure(true);
     incoming_arguments();
     targets();
     if (failures) {

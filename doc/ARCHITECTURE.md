@@ -461,6 +461,8 @@ For each source function:
        allocation (GPR/FPR), producing phys-reg or spill-slot assignments.
     5. anvil_mir_materialize_spills - insert spill load/store using
        scratch registers reserved per class.
+       anvil_mir_schedule_allocated - for an in-order model, reorder
+       again over the allocated registers and spill slots.
     6. Walk allocated MachineIR and emit target assembly text.
 ```
 
