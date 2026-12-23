@@ -14,7 +14,9 @@ const int ppc_alloc_fpr_regs[] = {0, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 
 /* Three: an X-form store (stwx) reloads its value, base and index. */
 const int ppc_scratch_gpr_regs[] = {11, 12, 10};
 const int ppc_scratch_fpr_regs[] = {0, 13};
-const int ppc_alloc_vector_regs[PPC_NUM_ALLOC_VECTOR_REGS] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17};
+/* v0 and v1 are the printer's temporaries; v20 to v31, which a call
+ * preserves, come last. */
+const int ppc_alloc_vector_regs[PPC_NUM_ALLOC_VECTOR_REGS] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
 const int ppc_scratch_vector_regs[PPC_NUM_SCRATCH_VECTOR_REGS] = {18, 19};
 
 static const anvil_ppc_target_desc_t *const targets[] = {&ppc32_target_desc, &ppc64_target_desc, &ppc64le_target_desc};

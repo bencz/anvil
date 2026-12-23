@@ -4,6 +4,7 @@
 
 #include <anvil/anvil.h>
 #include <anvil/anvil_machine.h>
+#include <anvil/anvil_opt.h>
 #include <anvil/anvil_ppc_mir.h>
 
 #include <stdio.h>
@@ -1340,8 +1341,134 @@ static void test_ppc64_legalizes_unequal_width_pointer_casts(void)
     anvil_ctx_destroy(ctx);
 }
 
+typedef enum { VECTOR_CALL_BEFORE, VECTOR_CALL_ACROSS, VECTOR_CALL_DYNAMIC, VECTOR_CALL_LARGE, VECTOR_CALL_SIBLING } vector_call_shape_t;
+
+/* f(p, q, n): *q = *p with a call of g between, the vector live across it
+ * (VECTOR_CALL_BEFORE: the call before the load); g's argument an n-byte
+ * dynamic allocation (VECTOR_CALL_DYNAMIC, a frame pointer) or a
+ * 40000-byte array (VECTOR_CALL_LARGE, a frame past 16-bit
+ * displacements), else p; VECTOR_CALL_SIBLING ends in a sibling call of
+ * h, which the module defines (a 64-bit ABI's sibling call stays within
+ * its TOC) and does not inline. */
+static char *vector_call_module(anvil_arch_t arch, vector_call_shape_t shape)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    if (!ctx || anvil_ctx_set_cpu(ctx, ANVIL_CPU_PPC64_POWER8) != ANVIL_OK) {
+        anvil_ctx_destroy(ctx);
+        return NULL;
+    }
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_pass_manager_disable(anvil_ctx_get_pass_manager(ctx), ANVIL_PASS_INLINE);
+    anvil_module_t *module = anvil_module_create(ctx, "vector_call");
+    anvil_type_t *lanes = anvil_type_vector(ctx, anvil_type_i32(ctx), 4), *pointer = anvil_type_ptr(ctx, lanes);
+    anvil_type_t *byte = anvil_type_i8(ctx), *bytes = anvil_type_ptr(ctx, byte), *void_type = anvil_type_void(ctx);
+    anvil_type_t *params[] = {pointer, pointer, anvil_type_i32(ctx)};
+    anvil_func_t *g = anvil_func_declare(module, "g", anvil_type_func(ctx, void_type, &bytes, 1, false));
+    anvil_func_t *h = anvil_func_create(module, "h", anvil_type_func(ctx, void_type, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    anvil_value_t *sink = anvil_module_add_global(module, "sink", anvil_type_i32(ctx), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(h));
+    bool built = anvil_build_store(ctx, anvil_const_i32(ctx, 1), sink) && anvil_build_ret_void(ctx);
+    anvil_func_t *f = anvil_func_create(module, "f", anvil_type_func(ctx, void_type, params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(f));
+    anvil_value_t *local = anvil_func_get_param(f, 0);
+    if (shape == VECTOR_CALL_DYNAMIC)
+        local = anvil_build_alloca_dyn(ctx, byte, anvil_func_get_param(f, 2), "local");
+    else if (shape == VECTOR_CALL_LARGE)
+        local = anvil_build_alloca(ctx, anvil_type_array(ctx, byte, 40000), "local");
+    anvil_value_t *address = local ? anvil_build_bitcast(ctx, local, bytes, "address") : NULL;
+    built = built && address && (shape != VECTOR_CALL_BEFORE || anvil_build_call_checked(ctx, anvil_func_get_value(g), &address, 1, NULL, NULL));
+    anvil_value_t *value = anvil_build_load(ctx, lanes, anvil_func_get_param(f, 0), "value");
+    built = built && (shape == VECTOR_CALL_BEFORE || anvil_build_call_checked(ctx, anvil_func_get_value(g), &address, 1, NULL, NULL));
+    built = built && anvil_build_store(ctx, value, anvil_func_get_param(f, 1));
+    built = built && (shape != VECTOR_CALL_SIBLING || anvil_build_call_checked(ctx, anvil_func_get_value(h), NULL, 0, NULL, NULL));
+    built = built && anvil_build_ret_void(ctx);
+    char *assembly = NULL;
+    size_t length = 0;
+    if (!built || anvil_module_codegen(module, &assembly, &length) != ANVIL_OK) {
+        free(assembly);
+        assembly = NULL;
+    }
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return assembly;
+}
+
+/* The value the line or two before `access` put in r0 (`li %r0, d`, or
+ * `lis %r0, hi` and `ori %r0, %r0, lo`), set in *value; false when `access`
+ * is missing or follows neither. */
+static bool r0_before(const char *text, const char *access, long *value)
+{
+    const char *at = text ? strstr(text, access) : NULL;
+    if (!at)
+        return false;
+    const char *lines[2] = {NULL, NULL};
+    const char *line = at;
+    for (int i = 0; i < 2 && line > text; i++) {
+        line--;
+        while (line > text && line[-1] != '\n')
+            line--;
+        lines[i] = line;
+    }
+    long high = 0;
+    unsigned long low = 0;
+    if (lines[0] && sscanf(lines[0], "\tli %%r0, %ld", value) == 1)
+        return true;
+    if (lines[0] && lines[1] && sscanf(lines[1], "\tlis %%r0, %ld", &high) == 1 && sscanf(lines[0], "\tori %%r0, %%r0, %lu", &low) == 1) {
+        *value = (long)(int32_t)(((uint32_t)high << 16) | (uint32_t)low);
+        return true;
+    }
+    return false;
+}
+
+/* The number after the first occurrence of `prefix`, in *value. */
+static bool number_after(const char *text, const char *prefix, long *value)
+{
+    const char *at = text ? strstr(text, prefix) : NULL;
+    return at && sscanf(at + strlen(prefix), "%ld", value) == 1;
+}
+
+/* A vector live across a call keeps v20 (vs52), which calls preserve, in
+ * every PowerPC ELF ABI: the prologue saves it at a 16-byte-aligned slot,
+ * CFA - N, with its CFI (DWARF register 77 + 20 at -N); from r1 with the
+ * frame's size F as the CFA offset (r1 + F - N, a frame past 16-bit
+ * displacements included), from the frame pointer r31, which holds the
+ * CFA, with a dynamic allocation (r31 - N); the epilogue restores it from
+ * the same address, before a sibling call's branch too; the value needs
+ * no spill.  A function whose vector crosses no call saves none. */
+static void test_ppc_vectors_across_calls_keep_preserved_registers(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE};
+    static const vector_call_shape_t shapes[] = {VECTOR_CALL_ACROSS, VECTOR_CALL_DYNAMIC, VECTOR_CALL_LARGE, VECTOR_CALL_SIBLING};
+    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
+        for (size_t s = 0; s < sizeof(shapes) / sizeof(shapes[0]); s++) {
+            char *assembly = vector_call_module(arches[a], shapes[s]);
+            bool dynamic = shapes[s] == VECTOR_CALL_DYNAMIC;
+            const char *store = dynamic ? "\tstxvd2x %vs52, %r31, %r0\n" : "\tstxvd2x %vs52, %r1, %r0\n";
+            const char *load = dynamic ? "\tlxvd2x %vs52, %r31, %r0\n" : "\tlxvd2x %vs52, %r1, %r0\n";
+            long saved = 0, restored = 0, slot = 0, cfa = 0;
+            bool found = r0_before(assembly, store, &saved) && r0_before(assembly, load, &restored) &&
+                         number_after(assembly, "\t.cfi_offset 97, -", &slot) && (dynamic || number_after(assembly, "\t.cfi_def_cfa_offset ", &cfa));
+            CHECK(found && slot > 0 && slot % 16 == 0 && saved == restored && saved == (dynamic ? -slot : cfa - slot),
+                  "a vector across a call: v20 saved and restored at its CFI slot, 16-byte aligned");
+            check_contains(assembly, "\tstxvd2x %vs52, 0, ", "a vector across a call: the value is stored from v20");
+            CHECK(count_occurrences(assembly, "\tstxvd2x ") == 2, "a vector across a call: no spill beside the save");
+            if (shapes[s] == VECTOR_CALL_SIBLING) {
+                const char *restore = assembly ? strstr(assembly, load) : NULL, *jump = assembly ? strstr(assembly, "\tb h\n") : NULL;
+                CHECK(restore && jump && restore < jump, "a vector across a call: v20 restored before the sibling call");
+            }
+            free(assembly);
+        }
+        char *assembly = vector_call_module(arches[a], VECTOR_CALL_BEFORE);
+        CHECK(assembly != NULL, "a vector after a call compiles");
+        check_not_contains(assembly, "\t.cfi_offset 97", "a vector crossing no call saves no vector register");
+        check_not_contains(assembly, "%vs52", "a vector crossing no call takes a volatile register");
+        free(assembly);
+    }
+}
+
 int main(void)
 {
+    test_ppc_vectors_across_calls_keep_preserved_registers();
     test_ppc_descriptors_capture_real_variant_differences();
     test_ppc32_lowers_i32_add_with_fixed_abi_regs();
     test_ppc64_variants_lower_and_emit_distinct_abis();

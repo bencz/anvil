@@ -280,7 +280,8 @@ copies, stores, general-register constants, symbol addresses and spill
 accesses a 12-bit displacement reaches, reloads needing no extension, and
 extensions printed with no mask or shift, `systemz_extend_form`).  A `ZEXT` reader reads the compare's
 0/1 value, which the printer sets from the flags right after the compare,
-keeping them (x86 `setcc`, ARM64 `cset`, PowerPC `isel` or `mfcr`,
+keeping them (x86 `setcc`, ARM64 `cset`, PowerPC `setbc`, `isel`,
+`mfocrf` or `mfcr`, `ppc_emit_cr_bit_value`,
 SystemZ `LOCGR` or a branch); on ARM64 a single one whose only reader is
 an add before the last reader is `cinc` there instead
 (`anvil_mir_isel_flag_reader_add`).  Every ARM64 fold takes an instruction
@@ -298,7 +299,8 @@ compare's mask) or selects (x86 `cmov`, ARM64 `csel`/`fcsel`, PowerPC `isel`
 with `ANVIL_FEATURE_PPC_ISEL`, SystemZ `LOCGR` with
 `ANVIL_FEATURE_ZARCH_LOADSTORE`, or, where the CPU has no conditional move,
 one branch on the flags around one copy) on its flags; a 0/1 value is
-`setcc` (x86), `cset` (ARM64), `isel` or `mfcr` and `rlwinm` (PowerPC),
+`setcc` (x86), `cset` (ARM64), `setbc`/`setbcr`, `isel`, or `mfocrf` or
+`mfcr` and `rlwinm` (PowerPC),
 `LOCGR` or a branch around `LA` (SystemZ).  Before allocation
 `anvil_mir_gather_flag_readers` moves each instruction between a compare
 and its last reader that the target says changes the flags (a zero
@@ -553,6 +555,17 @@ of a later level; LLVM's assembler takes every instruction and the directive.
 Earlier CPUs get no directive, so plain GNU as still rejects `isel` for the
 e500mc, e5500 and e6500 and, on ppc32, `fcfid`/`fctidz` for the 970 and
 POWER4 to POWER6 (doc/REVIEW.md R100).
+Vectors live in the AltiVec registers v0 to v31 (vs32 to vs63): the pool is
+v2 to v17, which calls change, then v20 to v31, which every PowerPC ELF ABI
+preserves (a value live across a call keeps one); v18 and v19 are the vector
+spill scratch, v0 and v1 the printer's temporaries. A function that writes
+v20 to v31 saves each in its frame with `stxvd2x` at an offset aligned to the
+ABI's vector save alignment (`vector_save_alignment`, 16 in every PowerPC
+ELF ABI; the CFA is aligned to the stack's 16 bytes), with its CFI (DWARF
+register 77 + n, the numbering of ELFv2's table, which GCC, LLVM and
+libgcc's unwinder use in every PowerPC ELF ABI), and restores it with
+`lxvd2x`. VRSAVE is not maintained,
+as LLVM does not on Linux.
 With `ANVIL_FEATURE_PPC_PCREL` (POWER10) the ELFv2 ABI ops (`abi/elfv2.c`)
 print PC-relative code as the ELFv2 ABI 1.5 defines it: no TOC pointer is
 set up at the global entry; a function that calls says `.localentry name,

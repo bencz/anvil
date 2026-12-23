@@ -271,9 +271,12 @@ static const condition_case_t cases[] = {
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, ZEXT_STORE, "         CR    ", 1, {NULL, NULL}},
     {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, false, ZEXT_STORE, "         CR    ", 1, {"         LTR", NULL}},
     /* The threshold kernel: the other compare and its select move before
-     * the compare read by the count (cinc) and the last select. */
+     * the compare read by the count (cinc) and the last select; on POWER9
+     * that select is a VSX mask and xxsel, with no fcmpu. */
     {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, false, COUNT_CLAMP, "\tcinc x0, x0, gt", 1, {"\tcset", "\tcmp "}},
-    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, false, COUNT_CLAMP, "\tfcmpu ", 2, {"\tcmpwi", "\tcmpdi"}},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, false, COUNT_CLAMP, "\tfcmpu ", 1, {"\tcmpwi", "\tcmpdi"}},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, false, COUNT_CLAMP, "\txxsel ", 1, {NULL, NULL}},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, false, COUNT_CLAMP, "\tfcmpu ", 2, {"\tcmpwi", "\tcmpdi"}},
     {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, false, COUNT_CLAMP, "\tfcmpu ", 2, {"\tcmpwi", NULL}},
     /* Seven selects of one compare, sums of earlier ones sinking after the
      * last. */

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Execute MCC-built code for a Linux target under QEMU user mode: atomics (where
-the target has a runtime variant), scalar variadic C ABI interoperability with
-Clang, and with --corpus the MCC execution corpus compared with Clang's build.
+the target has a runtime variant), a vector kept across a call in a register
+calls preserve (where qemu runs the target's vector unit), scalar variadic C ABI
+interoperability with Clang, and with --corpus the MCC execution corpus compared
+with Clang's build.
 
 Requires a host ANVIL archive/MCC, Clang, a linker for the target (LLD, or the
 GNU linker where LLD lacks the ABI), the target's Linux sysroot and its QEMU.
@@ -18,16 +20,17 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 # MCC's -arch, Clang's target and ABI flags, the dynamic loader, the linker
-# (LLD links no PowerPC64 ELFv1), QEMU and the atomics runtime's variants.
+# (LLD links no PowerPC64 ELFv1), QEMU, the atomics runtime's variants and the
+# CPU of the vector-call test (none: qemu-ppc runs no VSX CPU).
 TARGETS = {
     "arm64": dict(mcc="arm64", target="aarch64-linux-gnu", flags=[], loader="/lib/ld-linux-aarch64.so.1", linker="lld",
-                  qemu="qemu-aarch64-static", atomics=("arm64", "arm64-lse")),
+                  qemu="qemu-aarch64-static", atomics=("arm64", "arm64-lse"), vector_call_cpu=None),
     "ppc32": dict(mcc="ppc32", target="powerpc-linux-gnu", flags=[], loader="/lib/ld.so.1", linker="lld", qemu="qemu-ppc-static",
-                  atomics=()),
+                  atomics=(), vector_call_cpu=None),
     "ppc64": dict(mcc="ppc64", target="powerpc64-linux-gnu", flags=["-mabi=elfv1"], loader="/lib64/ld64.so.1",
-                  linker="powerpc64-linux-gnu-ld", qemu="qemu-ppc64-static", atomics=()),
+                  linker="powerpc64-linux-gnu-ld", qemu="qemu-ppc64-static", atomics=(), vector_call_cpu="power8"),
     "ppc64le": dict(mcc="ppc64le", target="powerpc64le-linux-gnu", flags=[], loader="/lib64/ld64.so.2", linker="lld",
-                    qemu="qemu-ppc64le-static", atomics=()),
+                    qemu="qemu-ppc64le-static", atomics=(), vector_call_cpu="power8"),
 }
 
 # Corpus programs whose Clang build for the target is wrong, with the reason:
@@ -60,7 +63,11 @@ def main():
         setattr(args, name, getattr(args, name).resolve())
     args.out.mkdir(parents=True, exist_ok=True)
     mcc_flags = shlex.split(args.mcc_flags)
-    qemu = [args.qemu, "-L", args.sysroot] + (["-cpu", args.qemu_cpu] if args.qemu_cpu else [])
+
+    def qemu_for(cpu):
+        return [args.qemu, "-L", args.sysroot] + (["-cpu", cpu] if cpu else [])
+
+    qemu = qemu_for(args.qemu_cpu)
     results = []
 
     def run(name, stage, command):
@@ -111,6 +118,22 @@ def main():
             objects = ["-I" + str(folder), "tests/atomic_runtime_shim.c", "tests/platform/posix/threads.c", assembly]
             if link(name, objects, binary):
                 execute(name, binary)
+
+    cpu = target["vector_call_cpu"]
+    generator = args.out / "vector_call_codegen"
+    if cpu and run("vector_call_generator", "build", [args.host_cc, "-Iinclude", "tests/vector_call_codegen.c", args.lib, "-lm", "-o", generator]):
+        for opt in ("0", "2"):
+            name = "vector_call_O" + opt
+            assembly = args.out / (name + ".s")
+            binary = args.out / name
+            # The shim relies on -O0 (tests/vector_call_shim.c); f must keep its vector in v20.
+            if not run(name, "codegen", [generator, assembly, args.arch, opt]):
+                continue
+            uses_v20 = "\tstxvd2x %vs52, " in assembly.read_text()
+            results.append(dict(name=name, stage="uses_v20", exit=0 if uses_v20 else 1))
+            print(name, "uses_v20", 0 if uses_v20 else 1, flush=True)
+            if uses_v20 and link(name, ["-O0", "-mcpu=" + cpu, "tests/vector_call_shim.c", assembly], binary):
+                run(name, "execute", qemu_for(args.qemu_cpu or cpu) + [binary])
 
     sources = ROOT / "tests/abi"
     native = {}

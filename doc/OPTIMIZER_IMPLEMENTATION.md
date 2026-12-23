@@ -134,8 +134,11 @@ directory holding the C library's `include/` and `lib/` (`usr/<triple>` of
 extracted Debian cross packages); GCC's `libgcc.a` beside it
 (`usr/lib/gcc-cross/<triple>/<version>`) supplies the support routines a
 32-bit target's C needs. The atomics runtimes run where the generator has a
-variant (ARM64, plain and LSE); the scalar variadic interoperability with
-Clang runs on every target. In this workspace, Debian packages were
+variant (ARM64, plain and LSE). The vector-call test
+(`tests/vector_call_codegen.c` with `tests/vector_call_shim.c`: a vector kept
+in v20 across a call, saved and restored by the callee) runs on PPC64 and
+PPC64LE with a POWER8 CPU, not on PPC32 (qemu-ppc runs no VSX CPU). The
+scalar variadic interoperability with Clang runs on every target. In this workspace, Debian packages were
 downloaded and extracted into `build/cross/root`. Inside Debian/WSL, after
 building the library and MCC for the host:
 

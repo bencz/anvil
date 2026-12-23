@@ -130,6 +130,7 @@ const ppc_abi_ops_t ppc_elf32_abi_ops = {
     .call_gpr_clobbers = UINT64_C(1) | (UINT64_C(0x3ff) << 3),
     .call_fpr_clobbers = (UINT64_C(1) << PPC_FIRST_NONVOLATILE) - 1,
     .call_vector_clobbers = (UINT64_C(1) << PPC_FIRST_NONVOLATILE_VECTOR) - 1,
+    .vector_save_alignment = 16,
     .add_va_start = ppc_elf32_add_va_start,
     .emit_va_register_save = ppc_elf32_emit_va_register_save,
     .emit_va_start = ppc_elf32_emit_va_start,

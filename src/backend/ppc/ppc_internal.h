@@ -36,13 +36,14 @@
 /* Every instruction is 4 bytes, a prefixed one 8, with the nop the
  * assembler may put before it so that it does not cross a 64-byte boundary
  * 12; bc reaches +-32 KiB (BD, 14 bits of words).  r0 is the printer's
- * scratch register, never allocated.  mfocrf's FXM names CR field n by bit
- * 0x80 >> n. */
+ * scratch register, never allocated.  The condition register holds eight
+ * fields of four bits; mfocrf's FXM names field n by bit 0x80 >> n. */
 enum {
     PPC_INSTRUCTION_BYTES = 4,
     PPC_PREFIXED_MOST_BYTES = 3 * PPC_INSTRUCTION_BYTES,
     PPC_CONDITIONAL_BRANCH_RANGE = 32 * 1024,
     PPC_SCRATCH_GPR = 0,
+    PPC_CR_FIELD_BITS = 4,
     PPC_CR_FIELD_MASK = 0x80
 };
 /* Each register file holds 32 (r0 to r31, f0 to f31, v0 to v31); the
@@ -82,6 +83,7 @@ typedef struct {
     size_t num_frame_slot_offsets;
     int gpr_save_offsets[PPC_NUM_REGISTERS];
     int fpr_save_offsets[PPC_NUM_REGISTERS];
+    int vector_save_offsets[PPC_NUM_REGISTERS];
     int outgoing_size;
     int frame_size;
     /* The slot a move between a GPR and an FPR goes through (-1: none). */
@@ -264,6 +266,10 @@ typedef struct anvil_ppc_abi_ops {
     uint64_t call_gpr_clobbers;
     uint64_t call_fpr_clobbers;
     uint64_t call_vector_clobbers;
+    /* The alignment of the save area of the vector registers a call
+     * preserves (16 in every PowerPC ELF ABI); at most the stack's
+     * alignment, which the CFA has. */
+    unsigned vector_save_alignment;
 
     /* Variadic callees: the MachineIR va_start for the named arguments'
      * state, the prologue's homing of argument registers, va_start itself
@@ -448,9 +454,10 @@ extern const int ppc_scratch_fpr_regs[2];
  * clear (the counter ignored). */
 enum { PPC_BO_BIT_SET = 12, PPC_BO_BIT_CLEAR = 4 };
 
-/* AltiVec registers (v n = VSX register 32 + n): allocatable, spill
- * scratch, and the printer's temporaries v0/v1, all volatile. */
-enum { PPC_NUM_ALLOC_VECTOR_REGS = 16, PPC_NUM_SCRATCH_VECTOR_REGS = 2, PPC_VECTOR_TEMP = 0, PPC_VECTOR_TEMP2 = 1 };
+/* AltiVec registers (v n = VSX register 32 + n): allocatable (v20 to v31
+ * preserved by calls, the rest volatile), spill scratch, and the printer's
+ * temporaries v0/v1; a vector register's bytes. */
+enum { PPC_NUM_ALLOC_VECTOR_REGS = 28, PPC_NUM_SCRATCH_VECTOR_REGS = 2, PPC_VECTOR_TEMP = 0, PPC_VECTOR_TEMP2 = 1, PPC_VECTOR_BYTES = 16 };
 extern const int ppc_alloc_vector_regs[PPC_NUM_ALLOC_VECTOR_REGS];
 extern const int ppc_scratch_vector_regs[PPC_NUM_SCRATCH_VECTOR_REGS];
 extern const anvil_ppc_target_desc_t ppc32_target_desc;

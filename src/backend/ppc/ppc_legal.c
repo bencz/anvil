@@ -184,9 +184,10 @@ bool anvil_ppc_regalloc_mir_features(anvil_mir_func_t *mir, anvil_ppc_variant_t 
     ppc_allocation_t target = {desc, variant, ppc_usable_features(desc, features)};
 
     /* f14-f31 are nonvolatile only as FPRs: the VSX upper halves are not.
-     * Vectors live in the AltiVec registers (vs32-vs63), volatile ones only;
-     * v0 and v1 are the printer's temporaries.  Selects copy an arm and
-     * branch around the other, isel aside (ppc_emit_select). */
+     * Vectors live in the AltiVec registers (vs32-vs63); v0 and v1 are the
+     * printer's temporaries.  Selects copy an arm and branch around the
+     * other, isel aside and the FP selects ppc_fp_select_plan prints
+     * without a branch (each reads its sources before it writes). */
     anvil_regalloc_class_config_t configs[] = {
         {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)desc->num_alloc_gpr_regs, .phys_regs = desc->alloc_gpr_regs,
          .select_copies = !(features & ANVIL_FEATURE_PPC_ISEL)},

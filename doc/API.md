@@ -700,7 +700,7 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | `ANVIL_FEATURE_PPC_ALTIVEC` | `altivec` | | vector lowering |
 | `ANVIL_FEATURE_PPC_VSX` | `vsx` | altivec | vector lowering |
 | `ANVIL_FEATURE_PPC_POWER8_VEC` | `power8-vector` | vsx | vector lowering, BCD sums |
-| `ANVIL_FEATURE_PPC_POWER9_VEC` | `power9-vector` | power8-vector | zoned BCD, BCD conversions, FP selects (`xscmp*dp` + `xxsel`), `mtvsrws` |
+| `ANVIL_FEATURE_PPC_POWER9_VEC` | `power9-vector` | power8-vector | zoned BCD, BCD conversions, FP selects (`xscmp*dp` + `xxsel`), bounds by a constant (`xsmaxcdp`/`xsmincdp`), `mtvsrws` |
 | `ANVIL_FEATURE_PPC_DIRECT_MOVE` | `direct-move` | vsx | GPR splats and reductions into a GPR (`mtvsrd`/`mfvsrd`), BCD operands, int/FP conversions and bit casts (`mtfprd`, `mffprwz`...) |
 | `ANVIL_FEATURE_PPC_POWER10_VEC` | `power10-vector` | power9-vector | FP constants (`xxspltidp`, `xxsplti32dx`, with PREFIXED); vectors planned (V14) |
 | `ANVIL_FEATURE_PPC_GFXOPT` | `gfxopt` | | `fsel` selects (`stfiwx` not read: see LFIWAX) |

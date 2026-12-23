@@ -65,6 +65,8 @@ typedef enum {
     GLOBAL_ESCAPES,     /* counter = counter + 1; return &counter */
     GLOBAL_SWAPPED,     /* old = bswap(counter); counter = bswap(a); return old (a byte-reversed load and store) */
     NOT_LESS,           /* a >= b, as 0 or 1 */
+    FP_APART,           /* a < b or a > b (double, ordered), as 0 or 1: two CR0 bits */
+    SELECT_APART,       /* a < b or a > b ? c : d (double) */
     FLOAT_CONSTANT,     /* 0.1f */
     BIG_FRAME,          /* int local[10000] passed to use(), returning local[9000] */
     SIBLING             /* return s(a + 1), s a recursive function of the module */
@@ -151,7 +153,11 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
         break;
     case SELECT_GREATER:
     case SELECT_NOT_LESS:
+    case SELECT_APART:
         result = params[0] = params[1] = params[2] = params[3] = f64, count = 4;
+        break;
+    case FP_APART:
+        params[0] = params[1] = f64, count = 2;
         break;
     case SELECT_NONNEGATIVE:
         result = params[0] = params[1] = params[2] = f64, count = 3;
@@ -243,8 +249,9 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
         value = anvil_build_zext(ctx, anvil_build_cmp_lt(ctx, param(func, 0), param(func, 1), "less"), i32, "value");
         break;
     case SELECT_GREATER:
-    case SELECT_NOT_LESS: {
-        anvil_fcmp_pred_t pred = shape == SELECT_GREATER ? ANVIL_FCMP_OGT : ANVIL_FCMP_UGE;
+    case SELECT_NOT_LESS:
+    case SELECT_APART: {
+        anvil_fcmp_pred_t pred = shape == SELECT_GREATER ? ANVIL_FCMP_OGT : shape == SELECT_APART ? ANVIL_FCMP_ONE : ANVIL_FCMP_UGE;
         anvil_value_t *test = anvil_build_fcmp(ctx, pred, param(func, 0), param(func, 1), "test");
         value = anvil_build_select(ctx, test, param(func, 2), param(func, 3), "value");
         break;
@@ -305,6 +312,9 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
     }
     case NOT_LESS:
         value = anvil_build_zext(ctx, anvil_build_cmp_ge(ctx, param(func, 0), param(func, 1), "not_less"), i32, "value");
+        break;
+    case FP_APART:
+        value = anvil_build_zext(ctx, anvil_build_fcmp(ctx, ANVIL_FCMP_ONE, param(func, 0), param(func, 1), "apart"), i32, "value");
         break;
     case FLOAT_CONSTANT:
         value = anvil_const_f32(ctx, 0.1f);
@@ -488,9 +498,18 @@ static void test_fixed_point(void)
         expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", LESS, "the CPU", "\t.machine", "power10", true);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", LESS, "the CPU", "\t.machine", "power8", true);
         expect(arch, ANVIL_CPU_PPC64_POWER6, "power6", LESS, "the CPU", "\t.machine", NULL, false);
+        /* Two CR0 bits ORed into CR5's first (bit 20): its field for mfocrf
+         * (0x80 >> 5) and its shift for rlwinm (bit 20 to bit 31). */
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", FP_APART, "a <> b", "\tcror", "20, ", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", FP_APART, "a <> b", "\tsetbc", ", 20", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", FP_APART, "a <> b", "\tisel", ", 20", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER6, "power6", FP_APART, "a <> b", "\tmfocrf", "%r0, 4", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER6, "power6", FP_APART, "a <> b", "\trlwinm", ", 21, 31, 31", true);
         /* Every 64-bit CPU has isel or mfocrf. */
-        if (arch == ANVIL_ARCH_PPC32)
+        if (arch == ANVIL_ARCH_PPC32) {
             expect(arch, ANVIL_CPU_PPC_G4E, "7450", LESS, "a < b", "\tmfcr", NULL, true);
+            expect(arch, ANVIL_CPU_PPC_G4E, "7450", FP_APART, "a <> b", "\trlwinm", ", 21, 31, 31", true);
+        }
     }
 }
 
@@ -506,6 +525,10 @@ static void test_fp_selects(void)
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_NOT_LESS, "!(a < b) ? c : d", "\txscmpgtdp", "%vs32, %vs2, %vs1", true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_NOT_LESS, "!(a < b) ? c : d", "\txxsel", "%vs1, %vs3, %vs4, %vs32", true);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", SELECT_NONNEGATIVE, "a >= 0 ? c : d", "\tfsel", "%f1, %f1, %f2, %f3", true);
+        /* a <> b is two VSX compares: the select keeps fcmpu, its two bits ORed into CR5, and a branch. */
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_APART, "a <> b ? c : d", "\tfcmpu", NULL, true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_APART, "a <> b ? c : d", "\tcror", "20, ", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_APART, "a <> b ? c : d", "\txxsel", NULL, false);
         /* A bound by a nonzero constant: one xsmaxcdp or xsmincdp, C's select on NaN; zeros (+0 against -0) and
          * two variables keep the compare and xxsel. */
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_MAX, "a > 2.5 ? a : 2.5", "\txsmaxcdp %vs1, %vs1, ", NULL, true);

@@ -2,7 +2,6 @@
 #include "../common/asm_addend.h"
 #include "../common/parallel_move.h"
 #include "../common/gnu_data.h"
-#include "../../opt/opt_utils.h"
 
 const char *const ppc_gpr_names[PPC_NUM_REGISTERS] = {
     "%r0", "%r1", "%r2", "%r3", "%r4", "%r5", "%r6", "%r7",
@@ -830,6 +829,7 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
     for (size_t i = 0; i < PPC_NUM_REGISTERS; i++) {
         emit->gpr_save_offsets[i] = -1;
         emit->fpr_save_offsets[i] = -1;
+        emit->vector_save_offsets[i] = -1;
     }
     emit->fp_move_scratch_offset = -1;
     emit->counter_save_offset = -1;
@@ -868,8 +868,14 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
                                            emit->desc->abi_ops->call_fpr_clobbers, saved);
     for (size_t c = 0; c < count; c++)
         emit->fpr_save_offsets[saved[c]] = offset = anvil_align_int(offset, 8) + 8;
+    /* The CFA is aligned to the stack's alignment, so an offset aligned to
+     * the save area's alignment is an aligned address. */
+    count = anvil_mir_isel_saved_registers(emit->mir, &emit->isel, ANVIL_MIR_REG_VECTOR, ppc_alloc_vector_regs, PPC_NUM_ALLOC_VECTOR_REGS,
+                                           emit->desc->abi_ops->call_vector_clobbers, saved);
+    for (size_t c = 0; c < count; c++)
+        emit->vector_save_offsets[saved[c]] = offset = anvil_align_int(offset, (int)emit->desc->abi_ops->vector_save_alignment) + PPC_VECTOR_BYTES;
 
-    anvil_mir_slot_rules_t rules = {(uint32_t)word, emit->desc->stack_alignment, 0, 16, true, 0};
+    anvil_mir_slot_rules_t rules = {(uint32_t)word, emit->desc->stack_alignment, 0, PPC_VECTOR_BYTES, true, 0};
     if (!anvil_mir_layout_slots(emit->mir, offset, &rules, &emit->frame_slot_offsets, &emit->num_frame_slot_offsets, &emit->spill_offsets, &emit->num_spill_offsets,
                                 &offset))
         return false;
@@ -923,8 +929,11 @@ static void ppc_emit_frame_adjust(ppc_mir_emit_t *emit, const char *op, int fram
 
 static void ppc_emit_frame_entry(ppc_mir_emit_t *emit);
 
-/* DWARF numbers r0 to r31 as 0 to 31, f0 to f31 as 32 to 63 and LR as 65. */
-enum { PPC_DWARF_FIRST_FPR = 32, PPC_DWARF_LR = 65 };
+/* The DWARF numbers of the call frame information: r0 to r31 as 0 to 31,
+ * f0 to f31 as 32 to 63, LR as 65 and v0 to v31 as 77 to 108 (ELFv2's
+ * table; GCC, LLVM and libgcc's unwinder number the 32-bit and ELFv1
+ * frames' registers the same way). */
+enum { PPC_DWARF_FIRST_FPR = 32, PPC_DWARF_LR = 65, PPC_DWARF_FIRST_VR = 77 };
 
 static void ppc_emit_prologue(ppc_mir_emit_t *emit)
 {
@@ -952,7 +961,7 @@ static void ppc_emit_frame_entry(ppc_mir_emit_t *emit)
         anvil_strbuf_append(&emit->code, "\tmr %r12, %r1\n\t.cfi_def_cfa_register 12\n");
         ppc_emit_frame_adjust(emit, "-", emit->frame_size);
         ppc_emit_mem_access(emit, ppc_register_form(emit, PPC_STORE), ppc_gpr_names[PPC_FRAME_POINTER], "%r12", -(int64_t)emit->gpr_save_offsets[PPC_FRAME_POINTER]);
-        anvil_strbuf_appendf(&emit->code, "\t.cfi_offset 31, %d\n", -emit->gpr_save_offsets[PPC_FRAME_POINTER]);
+        anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %d, %d\n", PPC_FRAME_POINTER, -emit->gpr_save_offsets[PPC_FRAME_POINTER]);
         anvil_strbuf_append(&emit->code, "\tmr %r31, %r12\n\t.cfi_def_cfa_register 31\n");
     } else {
         /* The frame first (nothing below the stack pointer), then the saves
@@ -972,6 +981,12 @@ static void ppc_emit_frame_entry(ppc_mir_emit_t *emit)
         if (emit->fpr_save_offsets[reg] >= 0) {
             ppc_emit_local_access(emit, "stfd", ppc_fpr_names[reg], emit->fpr_save_offsets[reg]);
             anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %d, %d\n", PPC_DWARF_FIRST_FPR + reg, -emit->fpr_save_offsets[reg]);
+        }
+    }
+    for (int reg = PPC_FIRST_NONVOLATILE_VECTOR; reg < PPC_NUM_REGISTERS; reg++) {
+        if (emit->vector_save_offsets[reg] >= 0) {
+            ppc_emit_local_access(emit, ppc_store_op(emit->desc, ANVIL_MIR_REG_VECTOR, PPC_VECTOR_BYTES), ppc_vector_vsr(reg), emit->vector_save_offsets[reg]);
+            anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %d, %d\n", PPC_DWARF_FIRST_VR + reg, -emit->vector_save_offsets[reg]);
         }
     }
 
@@ -1000,6 +1015,10 @@ static void ppc_emit_epilogue(ppc_mir_emit_t *emit, const char *exit)
     if (emit->has_frame)
         anvil_strbuf_append(&emit->code, "\t.cfi_remember_state\n");
     if (emit->has_frame) {
+        for (int reg = PPC_FIRST_NONVOLATILE_VECTOR; reg < PPC_NUM_REGISTERS; reg++) {
+            if (emit->vector_save_offsets[reg] >= 0)
+                ppc_emit_local_access(emit, ppc_load_op(emit->desc, ANVIL_MIR_REG_VECTOR, PPC_VECTOR_BYTES, false), ppc_vector_vsr(reg), emit->vector_save_offsets[reg]);
+        }
         for (int reg = PPC_FIRST_NONVOLATILE; reg < PPC_NUM_REGISTERS; reg++) {
             if (emit->fpr_save_offsets[reg] >= 0) {
                 ppc_emit_local_access(emit, "lfd", ppc_fpr_names[reg], emit->fpr_save_offsets[reg]);
@@ -1288,12 +1307,7 @@ static int ppc_left_shift_count(const ppc_mir_emit_t *emit, size_t index, const 
 static bool ppc_has_update_form(const char *op, int64_t disp)
 {
     static const char *const forms[] = {"lbz", "lhz", "lha", "lwz", "lfs", "lfd", "stb", "sth", "stw", "stfs", "stfd", "ld", "std"};
-    if (!ppc_simm16(disp))
-        return false;
-    for (size_t f = 0; f < sizeof(forms) / sizeof(forms[0]); f++)
-        if (strcmp(op, forms[f]) == 0)
-            return ppc_form_encodes_multiple(op, (uint64_t)disp);
-    return false;
+    return ppc_simm16(disp) && ppc_in_list(forms, sizeof(forms) / sizeof(forms[0]), op, strlen(op)) && ppc_form_encodes_multiple(op, (uint64_t)disp);
 }
 
 /* `addi r, r, disp` whose register's next use in the block is an access at
@@ -1850,7 +1864,7 @@ static void ppc_emit_cr_bit_value(ppc_mir_emit_t *emit, const char *dst, int bit
             anvil_strbuf_appendf(&emit->code, "\tli %%r0, 0\n\tisel %s, %s, %%r0, %d\n", dst, dst, bit);
     } else {
         if (emit->features & ANVIL_FEATURE_PPC_MFOCRF)
-            anvil_strbuf_appendf(&emit->code, "\tmfocrf %%r0, %d\n", PPC_CR_FIELD_MASK >> (bit / 4));
+            anvil_strbuf_appendf(&emit->code, "\tmfocrf %%r0, %d\n", PPC_CR_FIELD_MASK >> (bit / PPC_CR_FIELD_BITS));
         else
             anvil_strbuf_append(&emit->code, "\tmfcr %r0\n");
         anvil_strbuf_appendf(&emit->code, "\trlwinm %s, %%r0, %d, 31, 31\n", dst, bit + 1);
@@ -1904,9 +1918,7 @@ static bool ppc_fp_select_plan(const ppc_mir_emit_t *emit, size_t index, const a
 {
     anvil_mir_instr_info_t select;
     const anvil_mir_vreg_info_t *def;
-    if (info->op != ANVIL_MIR_OP_FCMP || !anvil_mir_isel_feeds_next_select(&emit->isel, index, info) ||
-        anvil_mir_isel_only_reader(emit->mir, &emit->isel, index, 1) != index + 1 ||
-        !anvil_mir_get_instr_info(emit->mir, index + 1, &select) || !(def = anvil_mir_get_vreg_info(emit->mir, select.def)) ||
+    if (info->op != ANVIL_MIR_OP_FCMP || !anvil_mir_isel_feeds_next_select(&emit->isel, index, info) || !anvil_mir_get_instr_info(emit->mir, index + 1, &select) || !(def = anvil_mir_get_vreg_info(emit->mir, select.def)) ||
         def->reg_class != ANVIL_MIR_REG_FPR)
         return false;
     anvil_mir_vreg_t x = anvil_mir_get_instr_use(emit->mir, index, 0), y = anvil_mir_get_instr_use(emit->mir, index, 1);
