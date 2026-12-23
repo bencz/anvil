@@ -650,14 +650,43 @@ tabulated loop loads its values, which leaves it alone.
 
 ### Runtime Unrolling (`ANVIL_PASS_RUNTIME_UNROLL`) - O2
 
-`src/opt/runtime_unroll.c`. A loop of a header and a body counting up to
-zero (after loop strength reduction) with a small body and no calls runs a
-loop of U body copies per test first (its own counter, values stepped by a
-constant c as v + k*c, addresses as (base + v) + k*c), then the original
-loop for the remaining iterations. One run takes every such loop (the
-unrolled headers are marked and not taken again). U follows the unroll policy below for
-the body's cost: its instructions other than GEPs, conversions and the
-counter's step, which fold into their readers or are loop control.
+`src/opt/runtime_unroll.c`. A loop of a header and a body, with a small body
+(16 instructions at most, no calls) and a counter i of 32 or 64 bits stepped
+by 1 or -1, whose header test compares i with a limit n defined before the
+loop, runs a loop of U body copies per test first, then the original loop
+for the remaining iterations. The tests taken: `i != n` (either step);
+`i < n`, `i <= n` stepping up and `i > n`, `i >= n` stepping down, signed
+or unsigned, in either operand order and branch polarity.
+
+The trip count is computed once, in the counter's width: n - i0 (i0 - n
+stepping down), one more for `<=` and `>=`, and 0 when the loop is not
+entered (a select on the test of i0). Fewer than U iterations go straight
+to the original loop: a short loop pays that compare and branch. Otherwise
+the copies' loop counts u from -(trips >> log2 U) up to zero. Each copy
+reads the previous one's carried values; a value stepped by a constant c is
+v + k*c in copy k, and a value affine in it (sums, differences, products
+and left shifts by constants, and addresses `gep T b, x` with a
+pointer-wide x of that form) is copy 0's value plus its scale times k*c,
+so the copies of an access share one address with offsets. The original
+loop is entered with the values the copies leave, through PHIs, or, inside
+a loop that does not change i0 and n, with the stepped values in closed
+form (v0 + rounds * U*c, computed before the test), so the whole setup
+leaves the enclosing loop.
+
+U follows the unroll policy below for the body's cost (its instructions
+other than GEPs, conversions and the counter's step, which fold into their
+readers or are loop control), halved while a known trip count is below 2U.
+A loop is left alone when the values the copies keep would not fit the
+target's registers (`anvil_ctx_register_count`, general and vector): the
+carried values and the copies' counter, two of a copy's own, the invariants
+the loop reads, and the values live across the loop (defined in a block
+dominating it, read after its exit before they are defined again); and
+while its body still holds an instruction nothing reads (the earlier loop
+passes see the loop again once DCE has run: a counter left only indexing
+addresses counts to zero first). One run takes every such loop
+(`anvil_opt_rewrite_loops`; the unrolled headers and the copies' loops are
+marked and not taken again). A scalar loop the vectorizer leaves for a
+narrower epilogue (`remainder_trips`) is not taken.
 
 ### Unroll Policy
 

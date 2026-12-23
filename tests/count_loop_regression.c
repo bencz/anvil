@@ -988,9 +988,10 @@ static void test_runtime_unroll_allocation(void)
         size_t after = 0;
         for (const anvil_block_t *block = func->blocks; block; block = block->next)
             after++;
-        /* Each unrolled loop adds its header and body. */
+        /* Each unrolled loop adds its setup behind the trip test, the
+         * copies' header and body, and the original loop's entry. */
         if (ok && completed)
-            ok = result == ANVIL_PASS_RUN_CHANGED && after == blocks + 4 && count_zero_minus(func) == 0;
+            ok = result == ANVIL_PASS_RUN_CHANGED && after == blocks + 8 && count_zero_minus(func) == 0;
         if (!ok)
             fprintf(stderr, "allowance %zu: result %d, %zu blocks to %zu, %s\n", allowance, (int)result, blocks, after, error);
         anvil_module_destroy(module);
@@ -1734,13 +1735,27 @@ static void test_counter_test_within_loop(void)
     }
 }
 
+/* Whether a line of block `block` of `function` (from its label to the
+ * next line that is no instruction) starts with `start`. */
+static bool block_has_line(const char *assembly, const char *function, const char *block, const char *start)
+{
+    const char *line = find_block_label(assembly, function, block);
+    for (line = line ? strchr(line, '\n') : NULL; line && line[1] == '\t'; line = strchr(line + 1, '\n')) {
+        if (strncmp(line + 1, start, strlen(start)) == 0)
+            return true;
+    }
+    return false;
+}
+
 /* for (i = 0; i < n; i++) { out[2 * i] = i; out[2 * i + 1] = i >> 4; }
  * over bytes, the index the pointer-wide i + i: where the accesses advance
  * their base and do not fold a doubled byte index, the stores walk one
  * pointer two bytes per iteration, the advancing store reading it at
  * offset 0 (ARM64 sturb at -1, then strb ..., #2; PowerPC stbu 2, then
- * stb 1); x86 folds the doubled index into both stores; SystemZ, which
- * advances no base, keeps its index. */
+ * stb 1), and no loop body doubles the index (the remainder of runtime
+ * unrolling doubles its start once, before it); x86 folds the doubled
+ * index into both stores; SystemZ, which advances no base, keeps its
+ * index. */
 static void test_scaled_index_stream(void)
 {
     static const struct {
@@ -1788,7 +1803,8 @@ static void test_scaled_index_stream(void)
         size_t length = 0;
         bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
         bool ok = built && has_line(assembly, targets[t].first, targets[t].first_operands) && has_line(assembly, targets[t].second, targets[t].second_operands) &&
-                  (!targets[t].absent || !has_line(assembly, targets[t].absent, NULL));
+                  (!targets[t].absent || (find_block_label(assembly, "spread", "body") && !block_has_line(assembly, "spread", "body", targets[t].absent) &&
+                                          !block_has_line(assembly, "spread", "unroll.body", targets[t].absent)));
         char message[160];
         snprintf(message, sizeof(message), "arch %d: out[2 * i] and out[2 * i + 1] store as `%s...%s` and `%s...%s`", (int)targets[t].arch,
                  targets[t].first + 1, targets[t].first_operands, targets[t].second + 1, targets[t].second_operands);
@@ -2128,6 +2144,188 @@ static void test_stream_origin_rebased(void)
     CHECK(ok && completed, "rebased stream origins under allocation failure leave valid IR, and rebase once nothing fails");
 }
 
+typedef enum { FORM_UP_LT, FORM_UP_ULE, FORM_DOWN_GT, FORM_DOWN_UGE, FORM_UP_NE, FORM_LIMIT_FIRST, FORM_EXIT_ON_TRUE, FORM_COUNT } count_form_t;
+
+/* h(p, a, b): for i from a (counting up) or b (counting down) to the
+ * other, by the header test of `form`, h = h * 33 + p[i & 63] + i, i a
+ * value the body reads (so the loop keeps its own counter); `invariants`
+ * more parameters each added to h.  Returns the function. */
+static anvil_func_t *build_counted_form(anvil_ctx_t *ctx, anvil_module_t *module, count_form_t form, unsigned invariants)
+{
+    bool wide = anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
+    bool is_signed = form == FORM_UP_LT || form == FORM_DOWN_GT || form == FORM_LIMIT_FIRST || form == FORM_EXIT_ON_TRUE;
+    anvil_type_t *u8 = anvil_type_u8(ctx), *u32 = anvil_type_u32(ctx);
+    anvil_type_t *counter = wide ? (is_signed ? anvil_type_i64(ctx) : anvil_type_u64(ctx)) : (is_signed ? anvil_type_i32(ctx) : u32);
+    anvil_type_t *params[3 + 8] = {anvil_type_ptr(ctx, u8), counter, counter};
+    for (unsigned k = 0; k < invariants; k++)
+        params[3 + k] = u32;
+    anvil_func_t *func = anvil_func_create(module, "h", anvil_type_func(ctx, u32, params, 3 + invariants, false), ANVIL_LINK_EXTERNAL);
+    anvil_value_t *p = anvil_func_get_param(func, 0), *a = anvil_func_get_param(func, 1), *b = anvil_func_get_param(func, 2);
+    bool down = form == FORM_DOWN_GT || form == FORM_DOWN_UGE;
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *i = anvil_build_phi(ctx, counter, "i"), *h = anvil_build_phi(ctx, u32, "h");
+    anvil_value_t *limit = down ? a : b, *test = NULL;
+    switch (form) {
+    case FORM_UP_LT: test = anvil_build_cmp_lt(ctx, i, limit, "more"); break;
+    case FORM_UP_ULE: test = anvil_build_cmp_ule(ctx, i, limit, "more"); break;
+    case FORM_DOWN_GT: test = anvil_build_cmp_gt(ctx, i, limit, "more"); break;
+    case FORM_DOWN_UGE: test = anvil_build_cmp_uge(ctx, i, limit, "more"); break;
+    case FORM_UP_NE: test = anvil_build_cmp_ne(ctx, i, limit, "more"); break;
+    case FORM_LIMIT_FIRST: test = anvil_build_cmp_gt(ctx, limit, i, "more"); break;
+    default: test = anvil_build_cmp_ge(ctx, i, limit, "done"); break;
+    }
+    if (form == FORM_EXIT_ON_TRUE)
+        anvil_build_br_cond(ctx, test, exit, body);
+    else
+        anvil_build_br_cond(ctx, test, body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *mask = wide ? anvil_const_u64(ctx, 63) : anvil_const_u32(ctx, 63);
+    anvil_value_t *slot = anvil_build_and(ctx, anvil_build_bitcast(ctx, i, wide ? anvil_type_u64(ctx) : u32, "bits"), mask, "slot");
+    anvil_value_t *byte = anvil_build_load(ctx, u8, anvil_build_gep(ctx, u8, p, &slot, 1, "at"), "byte");
+    anvil_value_t *mixed = anvil_build_add(ctx, anvil_build_mul(ctx, h, anvil_const_u32(ctx, 33), "scaled"), anvil_build_zext(ctx, byte, u32, "wide"), "mixed");
+    mixed = anvil_build_add(ctx, mixed, wide ? anvil_build_trunc(ctx, i, u32, "low") : anvil_build_bitcast(ctx, i, u32, "low"), "mixed");
+    for (unsigned k = 0; k < invariants; k++)
+        mixed = anvil_build_xor(ctx, mixed, anvil_func_get_param(func, 3 + k), "mixed");
+    anvil_value_t *one = wide ? (is_signed ? anvil_const_i64(ctx, 1) : anvil_const_u64(ctx, 1)) : (is_signed ? anvil_const_i32(ctx, 1) : anvil_const_u32(ctx, 1));
+    anvil_value_t *next = down ? anvil_build_sub(ctx, i, one, "next") : anvil_build_add(ctx, i, one, "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(i, down ? b : a, func->entry);
+    anvil_phi_add_incoming(i, next, body);
+    anvil_phi_add_incoming(h, anvil_const_u32(ctx, 7), func->entry);
+    anvil_phi_add_incoming(h, mixed, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, h);
+    return func;
+}
+
+static size_t count_named_blocks(const anvil_func_t *func, const char *name)
+{
+    size_t count = 0;
+    for (const anvil_block_t *block = func->blocks; block; block = block->next)
+        count += block->name && strncmp(block->name, name, strlen(name)) == 0;
+    return count;
+}
+
+/* Whether some instruction's result is named `name`. */
+static bool has_named_value(const anvil_func_t *func, const char *name)
+{
+    for (const anvil_block_t *block = func->blocks; block; block = block->next)
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            if (instr->result && instr->result->name && strcmp(instr->result->name, name) == 0)
+                return true;
+    return false;
+}
+
+/* Runtime unrolling takes every header test form of a counted loop, on
+ * every target: <, unsigned <= stepping up, >, unsigned >= stepping down,
+ * != and the limit first, and a branch leaving on true; the trip test
+ * sends a short loop to the original one ("unroll.enough").  A body reading
+ * more invariants than the target's registers hold (i386: eight) stays
+ * rolled where x86-64 unrolls it.  Every allocation failure leaves
+ * verifiable IR. */
+static void test_runtime_unroll_forms(void)
+{
+    for (anvil_arch_t arch = ANVIL_ARCH_X86; arch < ANVIL_ARCH_COUNT; arch++) {
+        for (count_form_t form = FORM_UP_LT; form < FORM_COUNT; form++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+            anvil_module_t *module = anvil_module_create(ctx, "forms");
+            anvil_func_t *func = build_counted_form(ctx, module, form, 0);
+            anvil_pass_result_t status = anvil_pass_runtime_unroll(func);
+            char error[256] = {0};
+            bool ok = status == ANVIL_PASS_RUN_CHANGED && anvil_func_verify(func, error, sizeof(error)) && count_named_blocks(func, "unroll.body") == 1 &&
+                      has_named_value(func, "unroll.enough") && anvil_pass_runtime_unroll(func) == ANVIL_PASS_RUN_UNCHANGED;
+            char message[160];
+            snprintf(message, sizeof(message), "arch %d form %d: the counted loop runs unrolled behind a trip test (%s)", (int)arch, (int)form, error);
+            CHECK(ok, message);
+            if (!ok)
+                anvil_dump_module(stderr, module);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+    }
+
+    for (int wide = 0; wide < 2; wide++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(wide ? ANVIL_ARCH_X86_64 : ANVIL_ARCH_X86, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "pressure");
+        anvil_func_t *func = build_counted_form(ctx, module, FORM_UP_LT, 6);
+        anvil_pass_result_t status = anvil_pass_runtime_unroll(func);
+        CHECK(status == (wide ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED), wide ? "x86-64: six invariants fit, the loop unrolls"
+                                                                                          : "i386: six invariants and the loop's values do not fit eight registers");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+
+    bool completed = false;
+    for (size_t allowance = 0; allowance < 1000 && !completed; allowance++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "failures");
+        anvil_func_t *func = build_counted_form(ctx, module, FORM_DOWN_UGE, 0);
+        anvil_test_fail_alloc_after(ctx, allowance);
+        anvil_pass_result_t status = anvil_pass_runtime_unroll(func);
+        anvil_test_disable_alloc_fail(ctx);
+        char error[256] = {0};
+        bool valid = anvil_func_verify(func, error, sizeof(error));
+        completed = status == ANVIL_PASS_RUN_CHANGED;
+        char message[160];
+        snprintf(message, sizeof(message), "runtime unrolling, allocation %zu fails: verifiable IR (%s)", allowance, error);
+        CHECK(valid && (completed || status == ANVIL_PASS_RUN_ERROR || status == ANVIL_PASS_RUN_UNCHANGED), message);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    CHECK(completed, "runtime unrolling completes once allocations succeed");
+}
+
+/* Twelve counted loops one after another, h += p[i] over i < n each: one
+ * run of the pass unrolls them all (a run per loop would take more
+ * pipeline iterations than the pass manager allows), on every target. */
+static void test_runtime_unroll_every_loop(void)
+{
+    enum { LOOPS = 12 };
+    for (anvil_arch_t arch = ANVIL_ARCH_X86; arch < ANVIL_ARCH_COUNT; arch++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "loops");
+        anvil_type_t *u32 = anvil_type_u32(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, u32), u32};
+        anvil_func_t *func = anvil_func_create(module, "loops", anvil_type_func(ctx, u32, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_value_t *p = anvil_func_get_param(func, 0), *n = anvil_func_get_param(func, 1), *h = anvil_const_u32(ctx, 1);
+        anvil_block_t *before = func->entry;
+        for (int loop = 0; loop < LOOPS; loop++) {
+            anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body");
+            anvil_block_t *after = anvil_block_create(func, "after");
+            anvil_set_insert_point(ctx, before);
+            anvil_build_br(ctx, header);
+            anvil_set_insert_point(ctx, header);
+            anvil_value_t *i = anvil_build_phi(ctx, u32, "i"), *sum = anvil_build_phi(ctx, u32, "sum");
+            anvil_build_br_cond(ctx, anvil_build_cmp_ult(ctx, i, n, "more"), body, after);
+            anvil_set_insert_point(ctx, body);
+            anvil_value_t *element = anvil_build_load(ctx, u32, anvil_build_gep(ctx, u32, p, &i, 1, "at"), "element");
+            anvil_value_t *next_sum = anvil_build_add(ctx, sum, element, "next.sum");
+            anvil_value_t *next = anvil_build_add(ctx, i, anvil_const_u32(ctx, 1), "next");
+            anvil_build_br(ctx, header);
+            anvil_phi_add_incoming(i, anvil_const_u32(ctx, 0), before);
+            anvil_phi_add_incoming(i, next, body);
+            anvil_phi_add_incoming(sum, h, before);
+            anvil_phi_add_incoming(sum, next_sum, body);
+            h = sum;
+            before = after;
+        }
+        anvil_set_insert_point(ctx, before);
+        anvil_build_ret(ctx, h);
+        anvil_pass_result_t status = anvil_pass_runtime_unroll(func);
+        char error[256] = {0};
+        size_t unrolled = count_named_blocks(func, "unroll.body");
+        bool ok = status == ANVIL_PASS_RUN_CHANGED && anvil_func_verify(func, error, sizeof(error)) && unrolled == LOOPS;
+        char message[160];
+        snprintf(message, sizeof(message), "arch %d: one run unrolls all %d loops (%zu, %s)", (int)arch, LOOPS, unrolled, error);
+        CHECK(ok, message);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 int main(void)
 {
     test_stream_origin_rebased();
@@ -2146,6 +2344,8 @@ int main(void)
     test_runtime_unroll_many(ANVIL_ARCH_PPC32);
     test_runtime_unroll_allocation();
     test_runtime_unroll_policy();
+    test_runtime_unroll_forms();
+    test_runtime_unroll_every_loop();
     test_meeting_indexes();
     test_counted_stream_frees_counter();
     test_invariant_step_widens();

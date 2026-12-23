@@ -56,7 +56,7 @@ static const int pass_exec_order[ANVIL_PASS_COUNT] = {
     ANVIL_PASS_LOOP_TABLE,         /* after unrolling: inner loops are straight code */
     ANVIL_PASS_LOOP_VECTORIZE,
     ANVIL_PASS_LOOP_STRENGTH,      /* after vectorization: it keeps i-indexed lanes */
-    ANVIL_PASS_RUNTIME_UNROLL,     /* on loops counting to zero (loop_strength) */
+    ANVIL_PASS_RUNTIME_UNROLL,     /* after loop_strength: a counter only indexing counts to zero first */
     ANVIL_PASS_INLINE,
     ANVIL_PASS_VECTORIZE,
     ANVIL_PASS_DCE,                /* 7. DCE mops up everything NOP'd above */
