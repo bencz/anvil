@@ -270,8 +270,12 @@ anvil_value_t *codegen_global_address(mcc_codegen_t *cg, mcc_symbol_t *symbol, c
  * global stores. */
 bool codegen_declare_initialized_global(mcc_codegen_t *cg, mcc_ast_node_t *var);
 
+/* An object's value in memory, read or written without an alias class. */
 anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const char *name);
 bool codegen_store_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *value, anvil_value_t *pointer);
+/* The same for the object an lvalue expression designates, with its class. */
+anvil_value_t *codegen_load_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *lvalue, mcc_type_t *type, anvil_value_t *pointer, const char *name);
+bool codegen_store_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *lvalue, mcc_type_t *type, anvil_value_t *value, anvil_value_t *pointer);
 /* How an access to an object of `type` is made: volatile or not. */
 anvil_memory_access_t codegen_memory_access(mcc_type_t *type);
 /* The address of the record value or object `object` evaluates to. */
@@ -287,6 +291,9 @@ typedef struct {
     anvil_value_t *pointer;
     const mcc_struct_field_t *bitfield;
     mcc_type_t *record;
+    /* The lvalue expression designating it, whose type gives an access its
+     * alias class (codegen_load_lvalue); NULL: no class. */
+    mcc_ast_node_t *lvalue;
 } codegen_place_t;
 
 /* Evaluates the lvalue `expr` once. */

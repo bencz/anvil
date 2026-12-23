@@ -968,7 +968,7 @@ static void test_dead_reads_removed(void)
     for (size_t i = 0; i < 6; i++)
         loads[i] = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
     anvil_mir_vreg_t local_use[] = {local_address}, incoming_use[] = {incoming_address}, twice_use[] = {twice};
-    anvil_memory_access_t observed = {0, true};
+    anvil_memory_access_t observed = {.is_volatile = true};
     bool built = local >= 0 && incoming >= 0 && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, argument, 0) &&
                  anvil_mir_add_frame_addr(fn, local_address, local) && anvil_mir_add_frame_addr(fn, incoming_address, incoming) &&
                  anvil_mir_add_frame_addr(fn, twice, local) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, twice, 4096) &&

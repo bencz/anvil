@@ -302,7 +302,7 @@ static void access_case(const access_case_t *target)
     anvil_set_insert_point(ctx, func->entry);
     anvil_value_t *index = anvil_const_i64(ctx, target->index);
     anvil_value_t *address = anvil_build_gep(ctx, type, anvil_func_get_param(func, 0), &index, 1, "element");
-    anvil_memory_access_t access = {0, target->is_volatile};
+    anvil_memory_access_t access = { .is_volatile = target->is_volatile };
     if (target->load) {
         anvil_value_t *loaded = anvil_build_load_ex(ctx, type, address, &access, "loaded");
         anvil_value_t *swapped = anvil_build_bswap(ctx, loaded, "swapped");

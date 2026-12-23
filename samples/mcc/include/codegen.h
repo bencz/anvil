@@ -14,6 +14,21 @@ typedef struct mcc_codegen mcc_codegen_t;
 /* The scalar debug types (codegen_debug.c's scalar_form): the character,
  * integer, _Bool, floating and complex types by name. */
 enum { CODEGEN_DEBUG_SCALAR_FORMS = 18 };
+/* The alias classes of scalar objects: integers by size (a signed type
+ * and its unsigned one, an enumeration and its integer, are one class),
+ * floating types by size, _Bool, pointers.  Character types, aggregates
+ * and complex types take none: they may alias anything. */
+typedef enum {
+    MCC_ALIAS_BOOL,
+    MCC_ALIAS_INT2,
+    MCC_ALIAS_INT4,
+    MCC_ALIAS_INT8,
+    MCC_ALIAS_FLOAT4,
+    MCC_ALIAS_FLOAT8,
+    MCC_ALIAS_FLOAT_WIDE,
+    MCC_ALIAS_POINTER,
+    MCC_ALIAS_CLASS_COUNT
+} mcc_alias_class_t;
 
 /* Code generator state */
 struct mcc_codegen {
@@ -131,6 +146,11 @@ struct mcc_codegen {
     } *globals;
     size_t num_globals;
     size_t cap_globals;
+
+    /* C's effective types as ANVIL alias classes (codegen_alias_class),
+     * children of one root, each made on first use. */
+    anvil_alias_class_t *alias_root;
+    anvil_alias_class_t *alias_classes[MCC_ALIAS_CLASS_COUNT];
 };
 
 /* Code generator lifecycle */

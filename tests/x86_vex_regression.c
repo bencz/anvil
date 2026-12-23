@@ -476,7 +476,7 @@ static char *vector_memory(anvil_arch_t arch, anvil_cpu_model_t cpu, size_t lane
     anvil_type_t *params[] = {pointer, pointer, pointer};
     anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
     anvil_set_insert_point(ctx, anvil_func_get_entry(func));
-    anvil_memory_access_t access = {align, false};
+    anvil_memory_access_t access = {.alignment = align};
     anvil_value_t *a = anvil_build_load(ctx, vector, anvil_func_get_param(func, 1), "a");
     anvil_value_t *b = anvil_build_load_ex(ctx, vector, anvil_func_get_param(func, 2), &access, "b");
     anvil_build_store(ctx, subtract ? anvil_build_fsub(ctx, b, a, "r") : anvil_build_fadd(ctx, a, b, "r"), anvil_func_get_param(func, 0));

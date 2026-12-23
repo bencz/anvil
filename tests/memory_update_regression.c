@@ -110,7 +110,7 @@ static char *generate_failing(const update_case_t *test, size_t fail_after, bool
     anvil_value_t *next[] = {anvil_const_i64(ctx, test->slot + 1)};
     anvil_value_t *at = anvil_build_gep(ctx, type, p, slot, 1, "at");
     anvil_value_t *operand = test->constant ? int_constant(ctx, test->bits, test->value) : x;
-    anvil_memory_access_t access = {0, test->shape == VOLATILE};
+    anvil_memory_access_t access = {.is_volatile = test->shape == VOLATILE};
     anvil_value_t *result = x, *flag = NULL, *first = NULL;
     if (test->shape == FLAGS) {
         flag = anvil_build_cmp_lt(ctx, x, int_constant(ctx, test->bits, 7), "c");

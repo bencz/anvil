@@ -38,6 +38,7 @@ static void print_usage(const char *prog)
     printf("  -fno-math-errno   Math routines need not set errno (sqrt becomes one instruction)\n");
     printf("  -fwrapv           Signed integer overflow wraps (otherwise undefined, as in ISO C)\n");
     printf("  -g, -g0           Source-level debug information (DWARF lines, functions, types, variables), or none\n");
+    printf("  -fno-strict-aliasing  Objects of different types may overlap (otherwise ISO C's effective-type rules hold)\n");
     printf("  -fPIC, -fPIE      Position-independent code for a shared object / executable\n");
     printf("  -fno-pic          Static code (absolute or PC-relative addresses)\n");
     printf("  -E                Preprocess only\n");
@@ -715,6 +716,12 @@ int main(int argc, char **argv)
         if (strcmp(arg, "-fwrapv") == 0 || strcmp(arg, "-fno-wrapv") == 0)
         {
             opts.wrapv = strcmp(arg, "-fwrapv") == 0;
+            continue;
+        }
+
+        if (strcmp(arg, "-fno-strict-aliasing") == 0 || strcmp(arg, "-fstrict-aliasing") == 0)
+        {
+            opts.no_strict_aliasing = strcmp(arg, "-fno-strict-aliasing") == 0;
             continue;
         }
 

@@ -230,8 +230,29 @@ bool anvil_memory_block_range(const anvil_instr_t *instr, size_t operand, const 
  * (0: an unknown size). */
 bool anvil_memory_block_touches(const anvil_instr_t *instr, const anvil_value_t *pointer, size_t size, bool write);
 /* Whether the `outer_size` bytes at `outer` include every one of the
- * `inner_size` bytes at `inner`: one root, constant offsets. */
+ * `inner_size` bytes at `inner` (anvil_memory_within, at any offset). */
 bool anvil_memory_covers(const anvil_value_t *outer, size_t outer_size, const anvil_value_t *inner, size_t inner_size);
+/* anvil_memory_alias for a store and a later load with their alias classes
+ * (NULL: none): where the addresses leave the answer MAY, without ranges
+ * known to share bytes, disjoint classes answer NO, as the load does not
+ * read what the store wrote (anvil_alias_class_t).  A known overlap stays
+ * MAY: the classes are the front end's promise about the memory, not about
+ * its addresses.  Not an answer for two stores, or a load and a later
+ * store. */
+anvil_alias_result_t anvil_memory_alias_class(const anvil_value_t *store, size_t store_size, const anvil_alias_class_t *store_class,
+                                              const anvil_value_t *load, size_t load_size, const anvil_alias_class_t *load_class);
+/* Whether two alias classes are disjoint: in one tree, neither containing the
+ * other (anvil_alias_class_contains), so a load of one never reads what a
+ * store of the other wrote last. */
+bool anvil_alias_classes_disjoint(const anvil_alias_class_t *first, const anvil_alias_class_t *second);
+/* Whether the `inner_size` bytes at `inner` lie inside the `outer_size`
+ * bytes at `outer`, at byte *offset from its start: one pointer value, or
+ * one base and index value at constant offsets (the rule by which
+ * anvil_memory_alias answers MUST, which is the case of offset 0 and equal
+ * sizes); never for an unknown size.  Compared where the values hold one
+ * address at both accesses: where one access dominates the other, or along
+ * paths between them that do not run the values' definitions again. */
+bool anvil_memory_within(const anvil_value_t *outer, size_t outer_size, const anvil_value_t *inner, size_t inner_size, size_t *offset);
 /* `pointer` as `root` plus a constant byte offset, through GEPs with
  * constant indices, struct field addresses and pointer bitcasts; the root
  * is the first value that is none of those.  Two accesses through one root
@@ -256,8 +277,29 @@ bool anvil_memory_index_term(const anvil_instr_t *term, size_t scale, size_t poi
  * addresses): the first value that is none of those.  Every address
  * computed from it stays inside that object (doc/IR.md). */
 const anvil_value_t *anvil_memory_root(const anvil_value_t *pointer);
+/* The one object, a global variable or a stack allocation, `pointer` is
+ * based on through address arithmetic, PHIs and selects (a pointer that
+ * merges addresses of one object stays in it; a cycle back to a merge adds
+ * nothing); NULL when a path reaches anything else, two objects, or more
+ * values than the search holds. */
+const anvil_value_t *anvil_memory_object(const anvil_value_t *pointer);
+/* Whether `first` and `second` are based on two different objects
+ * (anvil_memory_object): no address into one reaches the other. */
+bool anvil_memory_distinct_objects(const anvil_value_t *first, const anvil_value_t *second);
+/* Whether the address `pointer` may be based on `object` through address
+ * arithmetic, PHIs and selects (true when the search cannot tell; false for
+ * a value that is not a pointer). */
+bool anvil_memory_based_on(const anvil_value_t *pointer, const anvil_value_t *object);
+/* Whether `object`, a stack allocation, is reached only through its
+ * function's own accesses: every address based on it (anvil_memory_based_on)
+ * is the address of a load, a store or a block operation's range, the source
+ * of address arithmetic, a PHI, a select, or a compare's operand; none is
+ * stored, passed, returned or converted.  Nothing else (a callee, a handler,
+ * a caller after an unwind) sees its bytes. */
+bool anvil_memory_hidden(const anvil_value_t *object);
 /* Whether `pointer` addresses a read-only global (anvil_global_set_constant)
- * through any address arithmetic: nothing writes the memory it reads. */
+ * through any address arithmetic, PHIs and selects (anvil_memory_object):
+ * nothing writes the memory it reads. */
 bool anvil_memory_read_only(const anvil_value_t *pointer);
 /* Whether `func` only reads the object `pointer` (a parameter, say)
  * addresses: every use of it and of the addresses computed from it

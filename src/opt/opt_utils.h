@@ -1,9 +1,8 @@
 /*
  * ANVIL - Shared helpers for optimisation passes.
  *
- * Previously every pass carried its own copy of replace_uses, same_pointer,
- * is_const_int, etc. This header centralises them so passes agree on semantics
- * and we avoid drift (one file had args in a different order).
+ * The helpers the passes share (replace_uses, is_const_int, ...), so that
+ * they agree on semantics.
  */
 
 #ifndef ANVIL_OPT_UTILS_H
@@ -81,6 +80,12 @@ static inline bool anvil_opt_scalar_type(const anvil_type_t *type)
 {
     return type && ((type->kind >= ANVIL_TYPE_I1 && type->kind <= ANVIL_TYPE_F64) || type->kind == ANVIL_TYPE_PTR);
 }
+
+/* The blocks and instructions one search over the paths from or to a memory
+ * access reads at most (load elimination's joins, dead-store elimination's
+ * overwrites). */
+#define ANVIL_OPT_PATH_SEARCH_BLOCKS 64
+#define ANVIL_OPT_PATH_SEARCH_INSTRUCTIONS 1024
 
 /* Effects through which memory as it stands at a call may be seen
  * whatever the call reads: control may leave through it (a trap, an
@@ -565,22 +570,6 @@ static inline bool anvil_opt_same_operand(const anvil_value_t *left, const anvil
                              anvil_types_equal(left->type, right->type));
 }
 
-/* ---------------------------------------------------------------------------
- * Pointer-aliasing query used by the memory passes.
- * Conservative: returns true only when p1 and p2 must refer to the same slot.
- * ------------------------------------------------------------------------- */
-
-static inline bool anvil_opt_same_pointer(const anvil_value_t *p1, const anvil_value_t *p2)
-{
-    if (!p1 || !p2) return false;
-    if (p1 == p2)   return true;
-
-    if (p1->kind == ANVIL_VAL_INSTR && p2->kind == ANVIL_VAL_INSTR) {
-        if (p1->data.instr == p2->data.instr) return true;
-    }
-    return false;
-}
-
 /* The value the two-way branch ending `from` gives its condition on the
  * edge into `to`: 1 or 0, -1 when `from` ends in no such branch to `to`. */
 static inline int anvil_opt_branch_outcome(const anvil_block_t *from, const anvil_block_t *to)
@@ -1010,6 +999,32 @@ anvil_known_bits_t *anvil_opt_known_bits(anvil_ctx_t *ctx, const anvil_def_use_t
  * function does not define none. */
 anvil_known_bits_t anvil_opt_value_known_bits(const anvil_def_use_t *uses, const anvil_known_bits_t *facts, const anvil_value_t *value);
 
+/* What a load of `type` at `address` reads from the value an earlier
+ * access (a load, a store or a block fill, not volatile) left in memory,
+ * with nothing between them changing it: the access's value when it covers
+ * the load exactly with the same type, an integer access's bytes the
+ * integer load covers (anvil_memory_within), `shift` bits up in the value
+ * by the target's byte order, or, `replicate`, a fill's constant byte in
+ * every byte of an integer load it covers.  The one forwarding rule of
+ * store-load propagation and load elimination (load_elim.c). */
+typedef struct {
+    anvil_value_t *value;
+    anvil_type_t *type;
+    unsigned shift;
+    bool replicate;
+} anvil_opt_forward_t;
+
+/* The most instructions anvil_opt_forward_build makes: a shift, then a
+ * truncation or a bitcast to the load's signedness. */
+#define ANVIL_OPT_FORWARD_STEPS 2
+
+bool anvil_opt_forward_plan(anvil_ctx_t *ctx, const anvil_instr_t *access, const anvil_value_t *address, anvil_type_t *type, anvil_opt_forward_t *plan);
+/* The load's value: the access's value itself, a constant, or the last of
+ * the *count detached instructions put in `steps` (to be linked in that
+ * order where the access's value is available); NULL when an allocation
+ * fails. */
+anvil_value_t *anvil_opt_forward_build(anvil_ctx_t *ctx, const anvil_opt_forward_t *plan, anvil_instr_t **steps, size_t *count);
+
 anvil_func_t **anvil_opt_call_order(anvil_module_t *module);
 /* Sets each function's call_cycle: a member of a cycle of direct calls (a
  * strongly connected component of more than one function, or one calling
@@ -1024,6 +1039,21 @@ bool anvil_opt_call_cycles(anvil_module_t *module);
  * (call_effects.c), none for a definition another may replace; false when
  * it cannot allocate (the facts stay none). */
 bool anvil_opt_infer_call_effects(anvil_func_t *func);
+/* The effects (ANVIL_EFFECT_*) one instruction may have where it runs: a
+ * call's as its caller's, an access's by its memory and whether it may
+ * fault, a division's trap unless its divisor is a constant that cannot
+ * trap, and an operation undefined for some operands as a trap. */
+unsigned anvil_opt_instruction_effects(const anvil_instr_t *instr);
+
+/* Whether control may leave the function at `instr` with memory as it stands, for a handler or a caller to see: a
+ * trap or a fault, an unwind, a call that never returns, an observable effect (anvil_opt_instruction_effects), a
+ * floating-point exception, or a stack allocation that may overflow. */
+static inline bool anvil_opt_may_leave(const anvil_instr_t *instr)
+{
+    return (anvil_opt_instruction_effects(instr) & ANVIL_OPT_CALL_ESCAPES) || anvil_op_has(instr->op, ANVIL_OPF_FP_ENV) ||
+           instr->op == ANVIL_OP_ALLOCA;
+}
+
 /* Forgets what a module run learnt of its functions: the cycle marks and
  * the effects ruled out, which hold only for the bodies it optimized. */
 void anvil_opt_call_facts_clear(anvil_module_t *module);

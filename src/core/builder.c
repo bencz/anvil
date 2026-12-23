@@ -557,10 +557,16 @@ bool anvil_build_atomic_fence(anvil_ctx_t *ctx, anvil_memory_order_t order)
 
 static bool valid_memory_access(anvil_ctx_t *ctx, const anvil_type_t *type, const anvil_memory_access_t *access)
 {
-    if (!access || access->alignment == 0)
+    if (!access)
         return true;
 
-    if (!anvil_alignment_fits(access->alignment, type))
+    if (access->alias_class && access->alias_class->ctx != ctx)
+    {
+        builder_invalid(ctx, "An access's alias class must belong to its context");
+        return false;
+    }
+
+    if (access->alignment && !anvil_alignment_fits(access->alignment, type))
     {
         builder_invalid(ctx, "Memory alignment must be a power of two at least as large as the type alignment");
         return false;

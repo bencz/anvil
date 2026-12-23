@@ -61,12 +61,20 @@ static bool test_paths(unsigned variant)
         anvil_build_br_cond(ctx, condition, left, exit);
         anvil_set_insert_point(ctx, exit);
     }
-    anvil_build_ret(ctx, anvil_build_add(ctx, first, second, "sum"));
+    anvil_build_ret(ctx, second);
 
-    bool removable = variant == 0 || variant == 3 || variant == 4 || variant == 6;
+    /* Every variant gives the join a value: a store on one path (1) merges
+     * there, and a volatile access (2) leaves its path a load of its own
+     * after it, at the end of `left`; so does the store after the load (5),
+     * which the search does not carry around the cycle back to the load.
+     * `first` is read nowhere else, so its PHI takes it without a copy and
+     * each merge pays. */
     anvil_pass_result_t status = anvil_pass_load_elim(function);
-    bool valid = status == (removable ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED);
-    valid &= (second->data.instr->parent == NULL) == removable;
+    bool valid = status == ANVIL_PASS_RUN_CHANGED && second->data.instr->parent == NULL;
+    size_t left_loads = 0;
+    for (anvil_instr_t *instr = left->first; instr; instr = instr->next)
+        left_loads += instr->op == ANVIL_OP_LOAD;
+    valid &= left_loads == (variant == 2 ? 2u : variant == 5 ? 1u : 0u);
     char error[256] = { 0 };
     valid &= anvil_func_verify(function, error, sizeof(error));
     if (!valid)

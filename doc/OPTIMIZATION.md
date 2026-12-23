@@ -309,7 +309,7 @@ The dead copy instructions can then be removed by DCE.
 
 ### Store-Load Propagation (`ANVIL_PASS_STORE_LOAD_PROP`) - Og+
 
-Replaces loads that immediately follow stores to the same address with the stored value.
+Replaces a load that immediately follows a store it reads with the stored value.
 
 **Example:**
 
@@ -324,6 +324,17 @@ z = y + 1;
 z = x + 1;  // Load eliminated, y replaced with x
 ```
 
+What a load reads from an earlier access is one rule for this pass and
+load elimination (`anvil_opt_forward_plan`, `src/opt/load_elim.c`): the
+access's value when it covers the load exactly with the same type, or, for
+an integer access, the bytes an integer load covers inside it
+(`anvil_memory_within`), shifted down by the target's byte order
+(`anvil_arch_info_t.endian`) and truncated, or reinterpreted for an integer
+of the same size and other signedness: `u.whole = v; u.half[1]` is
+`trunc(v >> 32)` on a little-endian target and `trunc(v)` on a big-endian
+one, a constant folds.  A non-volatile fill of a constant byte and size
+gives an integer load it covers that byte in each of its bytes.
+
 **Benefits:**
 - Eliminates redundant memory accesses
 - Enables further optimizations (constant propagation, CSE)
@@ -335,40 +346,69 @@ z = x + 1;  // Load eliminated, y replaced with x
 ### Dead Store Elimination (`ANVIL_PASS_DEAD_STORE`)
 
 Removes stores, and non-volatile copies, moves and fills of a constant size,
-that are overwritten before being read (`src/opt/dead_store.c`).
+whose bytes nothing reads before later writes cover them on every path from
+them, or before the function returns from their stack object
+(`src/opt/dead_store.c`).
 
 **Example:**
 
 ```c
 // Before
 *p = 1;  // Dead store
+if (c) x = x + 1;
 *p = 2;
 
 // After
+if (c) x = x + 1;
 *p = 2;
 ```
 
-A call between the two stores keeps the first when it may read the stored
-memory (`anvil_memory_call_touches`, below) or control may leave through it
-(a trap, an unwind, no return) or it is observable (`anvil_opt_call_observes`).
+From the write, the pass searches forward over the blocks (at most
+`ANVIL_OPT_PATH_SEARCH_BLOCKS`, 64, and `ANVIL_OPT_PATH_SEARCH_INSTRUCTIONS`,
+1024, instructions, the budgets load elimination's join search shares). A path
+ends at a later write that covers every byte of the first
+(`anvil_memory_covers`: one pointer value, or one base and index value at
+constant offsets, so also a wider write at another pointer value), or, for a
+stack object, at a return, after which nothing can read it. Every path must
+end so before:
 
-A later store at the same pointer value kills a store.  A later write that
-covers every byte of the first (`anvil_memory_covers`: one root object,
-constant offsets, so also a wider write at another pointer value) kills it
-only when none of its accesses can fault: its destination is exactly the
-bytes the first wrote or cannot fault (`anvil_memory_cannot_fault`: inside a
-stack object, or a global other than a weak declaration), and so is a copy's
-or a move's source.  A write that may fault first (a copy reading an unknown
-source, a wider write reaching an unmapped page) would let a handler see the
-first write, so the first stays.  A block operation between the two that
-reads the bytes (`anvil_memory_block_touches`) keeps the first; a volatile
-access stops the scan.
+- an instruction that may read the bytes: a load the alias facts do not keep
+  apart, with the accesses' alias classes for the write and the later load
+  (`anvil_memory_alias_class`), a block operation that reads them
+  (`anvil_memory_block_touches`), a call that may read them or through which
+  their state may be seen (`anvil_opt_call_observes`), an atomic operation;
+- an instruction through which control may leave with the write visible to a
+  handler or a caller: a trap or a fault, an unwind, a call that may not
+  return, an observable effect (`anvil_opt_instruction_effects`), a
+  floating-point exception, a stack allocation (`anvil_opt_may_leave`, which
+  load elimination's added loads share);
+- a cycle (an edge to a block no later in reverse postorder, which every path
+  back to where the write's address values may be computed anew takes): the
+  path may never end. In a stack object the search goes on past it as a write
+  of the whole object that nothing covers, to a return.
+
+The covering write must not fault where the first did not: its destination is
+exactly the bytes the first wrote or cannot fault (`anvil_memory_cannot_fault`:
+inside a stack object, or a global other than a weak declaration), and so is a
+copy's or a move's source; otherwise a handler could see the first write gone.
+A copy or a move whose own source may fault stays (no later write gives that
+fault). A first write whose destination may fault moves its fault to the
+covering write, which writes those bytes, so nothing between them may change
+memory or leave, and it never ends at a return.
+A stack object that only the function's own accesses reach
+(`anvil_memory_hidden`: no address based on it is stored, passed, returned or
+converted) is seen by no call, handler or caller: calls, atomics and the ways
+out do not keep a write to it, and a load reads it only through an address
+based on it (`anvil_memory_based_on`).
+
+The pass visits the writes from the last in reverse postorder back, so a copy
+it removes no longer reads the writes before it.
 
 **Limitations:**
-- Only analyzes within a single basic block
-- Any load between the two writes keeps the first
-- Kills by a write at another pointer value only through the one-root,
-  constant-offset facts above
+- One write must cover the first: several narrower writes that together cover
+  it do not.
+- A load or another access that may fault keeps a write to visible memory
+  before it (the model in which a handler may see memory at a fault).
 
 ### Redundant Load Elimination (`ANVIL_PASS_LOAD_ELIM`)
 
@@ -387,13 +427,70 @@ x = *p;
 z = x + x;
 ```
 
-`src/opt/load_elim.c`. A load takes the value of a load or store of the same
-address (`anvil_memory_alias` says MUST) earlier in its block or in a
+`src/opt/load_elim.c`. A load takes the value an earlier load or store left
+at its address (the forwarding rule above) earlier in its block or in a
 dominating one, when every path between them preserves it: no volatile
-access, no store that may alias, no call that may write it or is
-observable. Nothing writes a read-only global (`anvil_memory_read_only`,
-through any address arithmetic), so stores and calls never invalidate a load
-of one.
+access, no store that may alias (by address, or by alias class for the
+store and the later load, `anvil_memory_alias_class`), no call that may
+write it or is observable. Nothing writes a read-only global
+(`anvil_memory_read_only`, through any address arithmetic, PHIs and
+selects), so stores and calls never invalidate a load of one. A load the
+pass adds (below) carries no alias class: it may run where the load it
+serves would not.
+
+At a join (R44) the pass searches back from the load's predecessors through
+the blocks that leave the memory as it entered them, up to 64 blocks
+(`JOIN_SEARCH_LIMIT`) and 1024 instructions (`JOIN_SCAN_LIMIT`), to the
+accesses that give the value; the address's own definition, the top of the
+entry block or of a block with an unreachable predecessor, and a block the
+load's block dominates end a path without one. The last is a cycle back
+through the load: a value a loop carries back to its own load is LICM's
+scalar promotion (Loop-Invariant Code Motion, below), which also gives the
+loop's exit stores and the closed forms that remove it. Where every
+predecessor's paths end in such accesses (availability, the largest
+solution, so a loop the value crosses without touching it keeps it), PHIs
+merge the values at the joins on the way and the load reads the PHI of its
+block: after `if (c) *p = x + 1; else *p = y * 2` a read of `*p` takes the
+PHI of the two sums, without loading again. Only scalar loads merge (PHIs
+carry no aggregates). The load's address is one SSA value whose definition
+dominates the load's block and lies above every block searched, so it holds
+one address on all those paths; an access gives the value when its address
+is that value or the same base and index values at a constant offset
+(`anvil_memory_within`), which the address's definition reads, so they are
+defined above it too. Where one predecessor has no such value, a load at its
+end provides it (partial redundancy elimination) when that predecessor goes
+to the load's block alone and is not dominated by it (a loop's header keeps
+its load rather than carry the value around the loop), and nothing before
+the load in its block may trap or leave the function
+(`anvil_opt_may_leave`: a faulting access, a division that may trap, a call
+that may not return, a floating-point exception, a stack allocation), unless the address cannot fault
+(`anvil_memory_cannot_fault`): the added load runs only where the removed
+one did. PHIs that merge one value are dropped before any is linked, a group
+of PHIs that take only each other and one value besides included (the joins
+of a cycle with two entries), and every PHI, forwarding step and added load
+is allocated before the IR changes (an allocation failure leaves the
+function as it was and fails the pass). The merge is made only when it runs
+fewer instructions than the load (`merge_pays`), each edge into a join
+counted alike, as nothing tells how often each runs: the load ran once per
+edge into its block; the merge runs the forwarding shifts (a truncation
+reads the low part of its operand's register), the added load, and the PHIs'
+copies, one on each edge whose incoming value is a constant, is defined in
+the PHI's own block (around a cycle), is read past the join or feeds another
+PHI, two where the edge leaves a block with several successors, which the
+copy splits with a jump. Incoming values live together (one read where
+another is defined, before the join) cannot all take the PHI's register: one
+takes it and the edges of the others copy. Which one is the register
+allocator's choice, which may copy on an edge a jump must split, so the rule
+counts the dearest outcome, the value whose edges cost least taking the
+register. The scans that tell where a value is read share the search's
+instruction budget; past it a value counts as read. After `if (a[0] > a[1])
+swap(a[0], a[1])` the first value merges with one copy when the path without
+the swap reaches the join through a block of its own, and the second, whose
+values the first PHI takes, is loaded again; when the test's block goes
+straight to the join (as in sort3), the copy could split that edge and both
+stay loads. A rejected merge frees what it made. The value found at a
+block's start serves the later loads of the same address there or below it,
+so a second load reuses the PHIs of the first.
 
 What a call may touch (`anvil_memory_call_touches`) follows its effects
 (Call Effects, below): nothing it neither reads nor writes, and when its
@@ -406,15 +503,34 @@ parameter or a loaded pointer may point anywhere).
 
 The alias facts every pass asks (`anvil_memory_alias`, `src/analysis/alias.c`)
 describe an address as a root object plus a constant offset and at most one
-index. Constant offsets from one root decide by their ranges; two different
-roots that are each a global variable or a stack allocation never alias,
-whatever their indexes, as pointers keep their object's provenance through
-address arithmetic (doc/IR.md); anything else (a pointer parameter, a loaded
-pointer) may alias. Whether a function only reads the object a pointer
-addresses (`anvil_memory_only_read`: every use of it and of the addresses
-computed from it is pointer arithmetic, a load's address, a block copy's
-source, a block compare's operand or a call's by-value argument) lets the
-code generators read a by-value argument in the caller's copy
+index. Constant offsets from one root decide by their ranges; two addresses
+based on two different objects, each a global variable or a stack allocation,
+never alias, whatever their indexes, as pointers keep their object's
+provenance through address arithmetic, PHIs and selects (doc/IR.md):
+`anvil_memory_object` walks a root that is a PHI or a select through every
+incoming value to one object (row pointers an outer loop steps through two
+global arrays, after inlining and loop strength reduction), and the loop
+vectorizer tests no overlap at run time between streams of two objects;
+anything else (a pointer parameter, a loaded pointer) may alias. Where the
+addresses leave the answer open and no known overlap of their ranges decides
+it, the accesses' alias classes do for a store and a later load
+(`anvil_memory_alias_class`, API.md): a load does not read what a store of a
+disjoint class wrote. Load elimination asks it for the stores between a
+value and its load; LICM's promotion for a store and a load of the cell
+(never two stores, and with the cell's class only when all its accesses
+share one); closed forms for each cell's store and the other cell's load;
+dead-store elimination for the write and each later load; the loop
+vectorizer for a stream it only reads and a stream it stores through, when
+each of the first's loads precedes every store of the second in the body
+(the vector code keeps that order for every copy's lanes, so it moves only
+those loads above stores of earlier iterations): no run-time overlap test then.
+A field of one class read in a loop of stores of another thus leaves the loop.
+The SLP vectorizer moves stores up across other stores and loads, so classes
+never apply there. Whether a function only reads the object a
+pointer addresses (`anvil_memory_only_read`: every use of it and of the
+addresses computed from it is pointer arithmetic, a load's address, a block
+copy's source, a block compare's operand or a call's by-value argument) lets
+the code generators read a by-value argument in the caller's copy
 (doc/BACKENDS.md, "Aggregates by value in memory").
 
 ### Common Subexpression Elimination (`ANVIL_PASS_COMMON_SUBEXPR`)
@@ -508,9 +624,12 @@ once before the outer loop; DCE then drops what it leaves unread.
 
 Scalar promotion: a cell the loop reaches through one address from outside
 it lives in a register when no other access in the loop may touch it
-(`anvil_memory_alias` says NO), or, for a cell the loop only reads, when the
+(`anvil_memory_alias` says NO, or the alias classes do for a store and a
+load, never for two stores), or, for a cell the loop only reads, when the
 others that may touch it only read too (`for (i = 0; i < *n; i++) s += a[i]`
-loads `*n` once). Its type is one mem2reg keeps in values
+loads `*n` once). The load before the loop takes no alias class (it may run
+where the loop's would not), and a write-back keeps the class of the cell's
+stores only when they all share one. Its type is one mem2reg keeps in values
 (`anvil_opt_scalar_type`). The loop's calls may not trap, unwind, fail to
 return or be observable (`ANVIL_OPT_CALL_ESCAPES`), none may write the cell,
 nor read it when the loop stores it (`anvil_memory_call_touches`); the loop
@@ -540,7 +659,9 @@ set to zero, so the header's next test leaves. The loop is entered, and the
 cells written, exactly when they were before. Inside the loop the counter is
 read only by the test and its step, and each PHI only by its update; after the
 loop they hold their final values. Updates of cells keep their order, so equal
-addresses accumulate alike, and cells that may partly overlap keep the loop.
+addresses accumulate alike, and cells that may partly overlap keep the loop
+(by address, or by alias class for each cell's store and the other cell's
+load).
 The arithmetic wraps: no-wrap steps stay exact, and the closed form gives the
 same final value. It runs after LICM, whose scalar promotion has turned the
 cells the loop tests into PHIs. A tape machine's `while (t[k]) { t[k - 1] +=
@@ -868,7 +989,8 @@ accesses streams or a count to zero, with no extension per iteration. Accesses
 are GEPs whose last index is the loop index (or its extension) and whose other
 operands are invariant, so consecutive iterations are adjacent. Invariant
 operands become one `splat` in `vec.setup`. Streams that are stored through
-and whose distance is unknown are checked once in the preheader: when two
+and whose distance is unknown (not two objects, not ordered by their alias
+classes, above) are checked once in the preheader: when two
 first-iteration addresses are closer than one vector (and not equal), the
 vector loop is skipped. Every operation's legality and cost come from
 `vector_operation_cost`; the pass knows no target. The width is chosen per
@@ -1128,19 +1250,21 @@ Aggregates").  Three passes also draw values from them:
 constant folding erases an operation of a constant size of zero (a
 compare's result becomes 0; `anvil_opt_erase_empty_mem_op`, which the
 lowering shares for O0); dead store elimination removes a store or a
-non-volatile copy, move or fill of a constant size when a later write in its
-block covers every byte of it (`anvil_memory_covers`: one root, constant
-offsets) before anything may read them, and none of that write's accesses
-can fault ("Dead Store Elimination"); load elimination replaces an integer
-load that a dominating fill of a constant byte and size covers, with nothing
+non-volatile copy, move or fill of a constant size when a later write covers
+every byte of it on every path (`anvil_memory_covers`: `anvil_memory_within`
+at any offset) before anything may read them ("Dead Store Elimination");
+load elimination replaces an
+integer load that a fill of a constant byte and size covers, with nothing
 writing the bytes between, by the byte replicated
-(`anvil_opt_replicated_byte`).  After the pipeline, at every level and
-before codegen preparation (which then works on the loops it makes, and
-keeps a routine it calls), `anvil_lower_mem_ops` (`src/opt/mem_lower.c`)
-rewrites each operation the backend does not perform itself into straight
-code, a loop or a routine call, as doc/IR.md describes; it allocates every
-block and instruction before it changes the function, so a failure leaves
-the operation as it was.
+(`anvil_opt_replicated_byte`), as one more source of the forwarding rule
+(`anvil_opt_forward_plan`), so a fill also gives its value at joins.  After
+the pipeline, at every level and before codegen preparation (which then
+works on the loops it makes, and keeps a routine it calls),
+`anvil_lower_mem_ops` (`src/opt/mem_lower.c`) rewrites each operation the
+backend does not perform itself into straight code, a loop or a routine
+call, as doc/IR.md describes; it allocates every block and instruction
+before it changes the function, so a failure leaves the operation as it
+was.
 
 ### Scalar Replacement of Aggregates (`ANVIL_PASS_SROA`) - O2
 

@@ -753,6 +753,18 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   (compound assignments and increments included) is marked no-wrap
   (`anvil_set_no_wrap`) unless `-fwrapv`; a pointer difference divides
   exactly by the element size (`codegen_signed_arith`, `codegen_pointer_diff`).
+- **Effective types.** A scalar load or store through an lvalue takes the
+  ANVIL alias class of its type (`codegen_alias_class`): one root, `c.object`,
+  with a child per class: integers by size (a signed type and its unsigned
+  one, an enumeration and its integer type, share one), `_Bool`, floating
+  types by size, pointers. Character types, aggregates, complex types and any
+  lvalue that selects a union member (through members and array elements, an
+  anonymous union included) take none, so they may touch any object, as C
+  allows. A read of one class never sees a store of another (C11 6.5p6
+  and p7: such a read is undefined, the store having set the effective type
+  of allocated memory), which is the promise ANVIL takes from the classes;
+  two stores, or a read and a later store, keep their order. Creating a
+  class that fails is a compile error. `-fno-strict-aliasing` tags nothing.
 - **Read-only objects.** A `const`, non-volatile object with static storage,
   at file scope or a block-scope `static`, and the string literal behind a
   pointer in a static initializer are constant globals

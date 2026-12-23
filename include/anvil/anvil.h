@@ -1333,14 +1333,34 @@ anvil_value_t *anvil_build_cmp_ugt(anvil_ctx_t *ctx, anvil_value_t *lhs, anvil_v
 anvil_value_t *anvil_build_cmp_uge(anvil_ctx_t *ctx, anvil_value_t *lhs, anvil_value_t *rhs, const char *name);
 
 /* Memory operations */
+/* Alias classes: a front end declares a tree of classes of memory, each
+ * inside its parent, and tags loads and stores with one.  Two classes of
+ * one tree, neither containing the other, are disjoint: a load never reads
+ * bytes a store of a disjoint class wrote last.  That orders a store before
+ * a later load only; two stores, or a load and a later store, keep their
+ * order whatever their classes (memory may change class between them).  An
+ * access without a class, or of a class of another tree, may touch any
+ * memory.  Classes belong to the context and live as long as it. */
+typedef struct anvil_alias_class anvil_alias_class_t;
+
+/* A class inside `parent` (NULL: the root of a new tree); NULL when the
+ * allocation fails or `parent` belongs to another context. */
+anvil_alias_class_t *anvil_alias_class_create(anvil_ctx_t *ctx, anvil_alias_class_t *parent, const char *name);
+const char *anvil_alias_class_name(const anvil_alias_class_t *alias_class);
+/* Whether `outer` is `inner` or contains it. */
+bool anvil_alias_class_contains(const anvil_alias_class_t *outer, const anvil_alias_class_t *inner);
+
 /* Zero alignment means the natural alignment of the accessed type. An explicit
  * alignment is a caller guarantee and must be a power of two at least as large
  * as the natural alignment. Volatile accesses remain observable and ordered
- * relative to other volatile accesses; volatile does not imply atomicity. */
+ * relative to other volatile accesses; volatile does not imply atomicity.
+ * `alias_class` (NULL: none) is the class of the memory the access reads or
+ * writes, a caller guarantee as the alignment is. */
 typedef struct
 {
     size_t alignment;
     bool is_volatile;
+    const anvil_alias_class_t *alias_class;
 } anvil_memory_access_t;
 
 anvil_value_t *anvil_build_load_ex(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *ptr,

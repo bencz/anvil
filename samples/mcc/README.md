@@ -129,6 +129,12 @@ make clean && make
 # it, such as gvn or inline; an unknown name lists them): bisects a miscompilation
 ./mcc -O2 -fdisable-pass=inline -fdisable-pass=gvn -o output.s input.c
 
+# ISO C's effective-type rules keep a read of one scalar type from seeing a
+# store of another; MCC tags loads and stores with ANVIL alias classes for
+# them, so an int read stays in a register across float stores.
+# -fno-strict-aliasing drops the tags for code that breaks the rules.
+./mcc -O2 -fno-strict-aliasing -o output.s input.c
+
 # Check syntax only (multiple files supported)
 ./mcc -fsyntax-only file1.c file2.c
 

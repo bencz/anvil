@@ -1764,6 +1764,41 @@ partial vector). Wrong types are refused (NULL, false). Available only where
 `ANVIL_VECTOR_SHAPE_UNIFORM`, a mask as `ANVIL_VECTOR_SHAPE_LANES`.
 
 ```c
+typedef struct {
+    size_t alignment;
+    bool is_volatile;
+    const anvil_alias_class_t *alias_class;
+} anvil_memory_access_t;
+
+anvil_value_t *anvil_build_load_ex(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *ptr,
+                                  const anvil_memory_access_t *access, const char *name);
+bool anvil_build_store_ex(anvil_ctx_t *ctx, anvil_value_t *val, anvil_value_t *ptr,
+                          const anvil_memory_access_t *access);
+```
+The same with the access's attributes: an alignment the caller guarantees
+(0: the type's), volatility, and an alias class (NULL: none).
+
+```c
+anvil_alias_class_t *anvil_alias_class_create(anvil_ctx_t *ctx, anvil_alias_class_t *parent, const char *name);
+const char *anvil_alias_class_name(const anvil_alias_class_t *alias_class);
+bool anvil_alias_class_contains(const anvil_alias_class_t *outer, const anvil_alias_class_t *inner);
+```
+Alias classes describe the memory a front end's accesses touch, as a tree it
+declares: `anvil_alias_class_create` makes a class inside `parent`, or the
+root of a new tree when `parent` is NULL (NULL on an allocation failure or a
+parent of another context); classes live as long as their context. A class
+contains itself and its descendants; two classes of one tree, neither
+containing the other, are disjoint. The front end promises, as it does an
+alignment, that a load never reads bytes a store of a disjoint class wrote
+last, so a load or a value kept for one may pass such a store
+(`anvil_memory_alias_class`, `anvil_analysis.h`, answers NO for the pair
+where the addresses alone leave it open). The promise orders a store before
+a later load only: memory may change class between two stores, or between a
+load and a later store, so passes never reorder those by classes. An access
+without a class, or with a class of another tree, may touch any memory. Only
+loads and stores carry a class. The IR dump prints a class as `class(name)`.
+
+```c
 anvil_value_t *anvil_build_gep(anvil_ctx_t *ctx, anvil_type_t *type,
                                 anvil_value_t *ptr,
                                 anvil_value_t **indices, size_t num_indices,

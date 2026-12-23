@@ -24,6 +24,108 @@ anvil_memory_access_t codegen_memory_access(mcc_type_t *type)
     return access;
 }
 
+/* The class of a scalar object of `type` (MCC_ALIAS_CLASS_COUNT: none). */
+static mcc_alias_class_t alias_class_kind(mcc_type_t *type)
+{
+    type = mcc_type_through_typedefs(type);
+    size_t size = type ? mcc_type_sizeof(type) : 0;
+    switch (type ? type->kind : TYPE_VOID)
+    {
+    case TYPE_BOOL:
+        return MCC_ALIAS_BOOL;
+    case TYPE_SHORT:
+    case TYPE_INT:
+    case TYPE_LONG:
+    case TYPE_LONG_LONG:
+    case TYPE_ENUM:
+        return size == 2 ? MCC_ALIAS_INT2 : size == 4 ? MCC_ALIAS_INT4 : size == 8 ? MCC_ALIAS_INT8 : MCC_ALIAS_CLASS_COUNT;
+    case TYPE_FLOAT:
+    case TYPE_DOUBLE:
+    case TYPE_LONG_DOUBLE:
+        return size == 4 ? MCC_ALIAS_FLOAT4 : size == 8 ? MCC_ALIAS_FLOAT8 : MCC_ALIAS_FLOAT_WIDE;
+    case TYPE_POINTER:
+        return MCC_ALIAS_POINTER;
+    default:
+        return MCC_ALIAS_CLASS_COUNT;
+    }
+}
+
+/* Whether member `name` of `record` lies in a union, the record itself or
+ * an anonymous one on the way to it. */
+static bool member_in_union(mcc_type_t *record, const char *name)
+{
+    record = mcc_type_through_typedefs(record);
+    if (!record || record->kind == TYPE_UNION)
+        return true;
+    for (mcc_struct_field_t *field = record->data.record.fields; field; field = field->next)
+    {
+        if (field->name && strcmp(field->name, name) == 0)
+            return false;
+        if (!field->name && field->type && mcc_type_is_record(field->type) && mcc_type_find_field(field->type, name))
+            return member_in_union(field->type, name);
+    }
+    return true;
+}
+
+/* Whether the lvalue names a union's member, through member and array
+ * element selections: C lets a program read the bytes another member
+ * stored there (type punning through a union). */
+static bool through_union(const mcc_ast_node_t *lvalue)
+{
+    for (const mcc_ast_node_t *node = lvalue; node;)
+    {
+        if (node->kind == AST_MEMBER_EXPR)
+        {
+            mcc_type_t *record = node->data.member_expr.object->type;
+            bool arrow = node->data.member_expr.is_arrow;
+            if (arrow)
+            {
+                record = mcc_type_through_typedefs(record);
+                record = record && record->kind == TYPE_POINTER ? record->data.pointer.pointee : NULL;
+            }
+            if (member_in_union(record, node->data.member_expr.member))
+                return true;
+            if (arrow)
+                return false;
+            node = node->data.member_expr.object;
+        }
+        else if (node->kind == AST_SUBSCRIPT_EXPR)
+        {
+            mcc_type_t *array = mcc_type_through_typedefs(node->data.subscript_expr.array->type);
+            if (!array || array->kind != TYPE_ARRAY)
+                return false;
+            node = node->data.subscript_expr.array;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    return false;
+}
+
+/* The alias class of an access of `type` through `lvalue` (C's effective
+ * type rules unless -fno-strict-aliasing): none for character types,
+ * aggregates and a union's members. */
+static const anvil_alias_class_t *codegen_alias_class(mcc_codegen_t *cg, mcc_ast_node_t *lvalue, mcc_type_t *type)
+{
+    static const char *const names[MCC_ALIAS_CLASS_COUNT] = {
+        [MCC_ALIAS_BOOL] = "_Bool",     [MCC_ALIAS_INT2] = "int16",     [MCC_ALIAS_INT4] = "int32",
+        [MCC_ALIAS_INT8] = "int64",     [MCC_ALIAS_FLOAT4] = "float32", [MCC_ALIAS_FLOAT8] = "float64",
+        [MCC_ALIAS_FLOAT_WIDE] = "float.wide", [MCC_ALIAS_POINTER] = "pointer",
+    };
+    mcc_alias_class_t kind = alias_class_kind(type);
+    if (cg->mcc_ctx->options.no_strict_aliasing || kind == MCC_ALIAS_CLASS_COUNT || through_union(lvalue))
+        return NULL;
+    if (!cg->alias_root)
+        cg->alias_root = anvil_alias_class_create(cg->anvil_ctx, NULL, "c.object");
+    if (cg->alias_root && !cg->alias_classes[kind])
+        cg->alias_classes[kind] = anvil_alias_class_create(cg->anvil_ctx, cg->alias_root, names[kind]);
+    if (!cg->alias_classes[kind])
+        mcc_error(cg->mcc_ctx, "failed to create alias class %s: %s", names[kind], anvil_ctx_get_error(cg->anvil_ctx));
+    return cg->alias_classes[kind];
+}
+
 anvil_value_t *codegen_object_address(mcc_codegen_t *cg, anvil_value_t *object)
 {
     if (!object || !anvil_value_is_global(object))
@@ -32,7 +134,8 @@ anvil_value_t *codegen_object_address(mcc_codegen_t *cg, anvil_value_t *object)
     return anvil_build_gep(cg->anvil_ctx, anvil_value_get_type(object), object, &zero, 1, "global.addr");
 }
 
-anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const char *name)
+static anvil_value_t *load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const char *name,
+                                  const anvil_alias_class_t *alias_class)
 {
     mcc_type_t *object_type = mcc_type_through_typedefs(type);
 
@@ -46,6 +149,7 @@ anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_va
     }
 
     anvil_memory_access_t access = codegen_memory_access(type);
+    access.alias_class = alias_class;
     if (codegen_type_is_record(type))
     {
         if (!access.is_volatile)
@@ -58,13 +162,34 @@ anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_va
     return anvil_build_load_ex(cg->anvil_ctx, codegen_type(cg, type), pointer, &access, name);
 }
 
-bool codegen_store_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *value, anvil_value_t *pointer)
+static bool store_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *value, anvil_value_t *pointer, const anvil_alias_class_t *alias_class)
 {
     anvil_memory_access_t access = codegen_memory_access(type);
+    access.alias_class = alias_class;
     if (codegen_type_is_record(type))
         return codegen_copy_object(cg, type, value, pointer, &access);
 
     return anvil_build_store_ex(cg->anvil_ctx, value, pointer, &access);
+}
+
+anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const char *name)
+{
+    return load_object(cg, type, pointer, name, NULL);
+}
+
+bool codegen_store_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *value, anvil_value_t *pointer)
+{
+    return store_object(cg, type, value, pointer, NULL);
+}
+
+anvil_value_t *codegen_load_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *lvalue, mcc_type_t *type, anvil_value_t *pointer, const char *name)
+{
+    return load_object(cg, type, pointer, name, codegen_alias_class(cg, lvalue, type));
+}
+
+bool codegen_store_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *lvalue, mcc_type_t *type, anvil_value_t *value, anvil_value_t *pointer)
+{
+    return store_object(cg, type, value, pointer, codegen_alias_class(cg, lvalue, type));
 }
 
 static mcc_type_t *codegen_decay_type(mcc_codegen_t *cg, mcc_type_t *type)
@@ -931,7 +1056,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 }
                 /* Load from local variable */
                 mcc_type_t *type = sym ? sym->type : mcc_type_int(cg->types);
-                return codegen_load_object(cg, type, ptr, "load");
+                return codegen_load_lvalue(cg, expr, type, ptr, "load");
             }
             
             if (sym && sym->kind == SYM_FUNC)
@@ -940,7 +1065,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             /* Global variable - create global reference and load */
             if (sym && sym->kind == SYM_VAR) {
                 anvil_value_t *global = codegen_global_address(cg, sym, name, false);
-                return global ? codegen_load_object(cg, codegen_object_type(cg, sym), global, "gload") : NULL;
+                return global ? codegen_load_lvalue(cg, expr, codegen_object_type(cg, sym), global, "gload") : NULL;
             }
             
             /* Enum constant - return its integer value */
@@ -1379,7 +1504,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                     /* *p of a function pointer designates the function, whose value is its address. */
                     if (expr->type && mcc_type_through_typedefs(expr->type)->kind == TYPE_FUNCTION)
                         return ptr;
-                    return codegen_load_object(cg, expr->type, ptr, "deref");
+                    return codegen_load_lvalue(cg, expr, expr->type, ptr, "deref");
                 }
                 case UNOP_ADDR: {
                     mcc_ast_node_t *operand = expr->data.unary_expr.operand;
@@ -1650,7 +1775,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
         
         case AST_SUBSCRIPT_EXPR: {
             anvil_value_t *ptr = codegen_lvalue(cg, expr);
-            return codegen_load_object(cg, expr->type, ptr, "subscript");
+            return codegen_load_lvalue(cg, expr, expr->type, ptr, "subscript");
         }
         
         case AST_MEMBER_EXPR: {

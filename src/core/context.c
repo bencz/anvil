@@ -411,6 +411,13 @@ void anvil_ctx_destroy(anvil_ctx_t *ctx)
     anvil_ir_free_all(ctx);
     anvil_value_free_all(ctx);
 
+    while (ctx->alias_classes) {
+        anvil_alias_class_t *next = ctx->alias_classes->next;
+        free(ctx->alias_classes->name);
+        free(ctx->alias_classes);
+        ctx->alias_classes = next;
+    }
+
     /* Module tombstones are referenced only by the objects freed above. */
     while (ctx->destroyed_modules) {
         anvil_module_t *next = ctx->destroyed_modules->next;
@@ -1126,6 +1133,31 @@ void *anvil_ctx_realloc(anvil_ctx_t *ctx, void *ptr, size_t size)
         anvil_set_error(ctx, ANVIL_ERR_NOMEM, "Out of memory");
     }
     return resized;
+}
+
+anvil_alias_class_t *anvil_alias_class_create(anvil_ctx_t *ctx, anvil_alias_class_t *parent, const char *name)
+{
+    if (!ctx || (parent && parent->ctx != ctx))
+        return NULL;
+    anvil_alias_class_t *made = anvil_ctx_calloc(ctx, 1, sizeof(*made));
+    char *copy = made ? anvil_ctx_strdup(ctx, name ? name : "") : NULL;
+    if (!copy) {
+        free(made);
+        return NULL;
+    }
+    made->ctx = ctx;
+    made->parent = parent;
+    made->root = parent ? parent->root : made;
+    made->depth = parent ? parent->depth + 1 : 0;
+    made->name = copy;
+    made->next = ctx->alias_classes;
+    ctx->alias_classes = made;
+    return made;
+}
+
+const char *anvil_alias_class_name(const anvil_alias_class_t *alias_class)
+{
+    return alias_class ? alias_class->name : NULL;
 }
 
 char *anvil_ctx_strdup(anvil_ctx_t *ctx, const char *str)

@@ -723,6 +723,17 @@ static inline unsigned anvil_bit_length(uint64_t value)
     return bits;
 }
 
+/* An alias class (anvil_alias_class_create): its tree's root and its depth
+ * in it decide containment. */
+struct anvil_alias_class {
+    const anvil_ctx_t *ctx;
+    const anvil_alias_class_t *parent;
+    const anvil_alias_class_t *root;
+    size_t depth;
+    char *name;
+    anvil_alias_class_t *next; /* the context's list */
+};
+
 /* Context structure */
 /* Allocation-failure injection for tests: once enabled, `after`
  * allocations succeed and the next ones fail. */
@@ -798,6 +809,7 @@ struct anvil_ctx {
     anvil_instr_t *owned_instrs;
     anvil_block_t *owned_blocks;
     anvil_func_t *owned_funcs;
+    anvil_alias_class_t *alias_classes; /* anvil_alias_class_create, newest first */
     
     /* Modules */
     anvil_module_t *modules;

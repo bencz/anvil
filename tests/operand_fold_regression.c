@@ -3936,7 +3936,7 @@ static bool storage_immediate_case(const storage_immediate_case_t *test, anvil_o
     anvil_func_t *func = anvil_func_create(module, "test", anvil_type_func(ctx, i32, params, 3, false), ANVIL_LINK_EXTERNAL);
     anvil_set_insert_point(ctx, func->entry);
     anvil_value_t *index[] = {test->shape == STORAGE_INDEXED ? anvil_func_get_param(func, 1) : anvil_const_i32(ctx, test->index)};
-    anvil_memory_access_t access = {0, test->is_volatile};
+    anvil_memory_access_t access = {.is_volatile = test->is_volatile};
     anvil_value_t *base = test->shape == STORAGE_GLOBAL ? anvil_module_add_global(module, "cell", type, ANVIL_LINK_EXTERNAL) : anvil_func_get_param(func, 0);
     anvil_value_t *value = anvil_build_load_ex(ctx, type, anvil_build_gep(ctx, type, base, index, 1, "at"), &access, "value");
     if (test->shape == STORAGE_REVERSED)
@@ -4205,7 +4205,7 @@ static bool maximum_compare_case(anvil_opt_level_t level, maximum_shape_t shape)
     anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, u32, params, 2, false), ANVIL_LINK_EXTERNAL);
     anvil_set_insert_point(ctx, func->entry);
     anvil_value_t *x = anvil_func_get_param(func, 0), *p = anvil_func_get_param(func, 1);
-    anvil_memory_access_t access = {0, shape == VOLATILE_LOAD_ABOVE};
+    anvil_memory_access_t access = {.is_volatile = shape == VOLATILE_LOAD_ABOVE};
     if (shape >= MAXIMUM_LOAD_ABOVE)
         x = anvil_build_load_ex(ctx, u64, p, &access, "x");
     anvil_value_t *limit = anvil_const_u64(ctx, shape == VOLATILE_LOAD_ABOVE ? 5 : UINT64_MAX), *flag;

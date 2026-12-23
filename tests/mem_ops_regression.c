@@ -1126,6 +1126,35 @@ static void sroa_block_failures(void)
     CHECK(completed, "SROA splits the operations with enough memory");
 }
 
+/* A store through one base and index value covers the fill under it at the same element (anvil_memory_covers), never
+ * one at the next element or at another index value. */
+static void dse_indexed_cover(void)
+{
+    enum { SAME_ELEMENT, NEXT_ELEMENT, OTHER_INDEX };
+    for (int shape = SAME_ELEMENT; shape <= OTHER_INDEX; shape++) {
+        fixture_t f = fixture(ANVIL_ARCH_X86_64, anvil_type_void, "indexed");
+        anvil_type_t *word = anvil_type_i64(f.ctx);
+        anvil_value_t *words = anvil_build_bitcast(f.ctx, param(&f, 0), anvil_type_ptr(f.ctx, word), "words");
+        anvil_value_t *index[] = {param(&f, 2)}, *next[] = {anvil_const_i64(f.ctx, 1)};
+        anvil_value_t *element = anvil_build_gep(f.ctx, word, words, index, 1, "element");
+        anvil_value_t *target = element;
+        if (shape == NEXT_ELEMENT)
+            target = anvil_build_gep(f.ctx, word, element, next, 1, "next");
+        if (shape == OTHER_INDEX) {
+            anvil_value_t *other[] = {anvil_build_add(f.ctx, param(&f, 2), size_constant(&f, 1), "other")};
+            target = anvil_build_gep(f.ctx, word, words, other, 1, "other.element");
+        }
+        anvil_build_mem_fill(f.ctx, element, anvil_const_u8(f.ctx, 0), size_constant(&f, 8), NULL);
+        anvil_build_store(f.ctx, anvil_const_i64(f.ctx, 7), target);
+        anvil_build_ret_void(f.ctx);
+        anvil_pass_dead_store(f.func);
+        size_t fills = count_ops(f.func, ANVIL_OP_MEM_FILL);
+        CHECK(fills == (shape == SAME_ELEMENT ? 0u : 1u) && count_ops(f.func, ANVIL_OP_STORE) == 1 && verified(f.mod),
+              "a store kills the fill of its own element only (%d)", shape);
+        release(&f);
+    }
+}
+
 /* Every allocation of the lowering failing in turn: verifiable IR each time, then success. */
 static void allocation_failures(void)
 {
@@ -1240,6 +1269,7 @@ int main(void)
     lowering_locations();
     dse_trapping_cover();
     dse_covering_destination();
+    dse_indexed_cover();
     copy_onto_itself();
     volatile_ignores_hook();
     passes_respect_blocks();

@@ -297,6 +297,11 @@ static anvil_type_t *access_type(const anvil_instr_t *access)
     return access->op == ANVIL_OP_LOAD ? access->result->type : access->operands[0]->type;
 }
 
+static size_t access_size(const anvil_instr_t *access)
+{
+    return access_type(access)->size;
+}
+
 static anvil_value_t *access_address(const anvil_instr_t *access)
 {
     return access->op == ANVIL_OP_LOAD ? access->operands[0] : access->operands[1];
@@ -396,8 +401,14 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
                     plan->template_store = access;
             }
         }
+        const anvil_alias_class_t *cell_class = first->memory_access.alias_class;
+        for (size_t other = 0; other < plan->count; other++)
+            if (plan->group[other] && plan->accesses[other]->memory_access.alias_class != cell_class)
+                cell_class = NULL;
         /* Another access that may overlap the cell conflicts when one side
-         * writes: two reads of the same memory never do. */
+         * writes: two reads of the same memory never do.  Alias classes
+         * separate a store from a later load only (anvil_alias_class_t), so
+         * they never let a store of the cell pass another store. */
         for (size_t other = 0; other < plan->count && valid; other++)
         {
             anvil_instr_t *access = plan->accesses[other];
@@ -405,9 +416,16 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
                 valid = !anvil_memory_call_touches(access, address, true) && (!plan->stored || !anvil_memory_call_touches(access, address, false));
             else if (anvil_op_is_mem(access->op))
                 valid = !anvil_memory_block_touches(access, address, size, true) && (!plan->stored || !anvil_memory_block_touches(access, address, size, false));
+            else if (plan->group[other] || aliases[other] == ANVIL_ALIAS_NO ||
+                     (!plan->stored && (access->op == ANVIL_OP_LOAD || access->op == ANVIL_OP_MASKED_LOAD)))
+                valid = true;
+            else if (access->op == ANVIL_OP_LOAD)
+                valid = anvil_memory_alias_class(address, size, cell_class, access_address(access), access_size(access),
+                                                 access->memory_access.alias_class) == ANVIL_ALIAS_NO;
             else
-                valid = plan->group[other] || aliases[other] == ANVIL_ALIAS_NO ||
-                        (!plan->stored && (access->op == ANVIL_OP_LOAD || access->op == ANVIL_OP_MASKED_LOAD));
+                valid = !plan->stored && access->op == ANVIL_OP_STORE &&
+                        anvil_memory_alias_class(access_address(access), access_size(access), access->memory_access.alias_class, address, size,
+                                                 cell_class) == ANVIL_ALIAS_NO;
         }
         const anvil_value_t *object;
         size_t offset;
@@ -462,9 +480,17 @@ static anvil_pass_result_t promote_memory(anvil_ctx_t *ctx, anvil_func_t *func, 
     anvil_instr_t *clear = flag && no ? anvil_opt_make_instr(ctx, ANVIL_OP_STORE, ctx->type_void, no, flag->result, NULL) : NULL;
     if (!keep || (plan.stored && (!clear || !yes)) || (plan.template_load && !anvil_instr_copy_attributes(initial, plan.template_load)))
         return ANVIL_PASS_RUN_ERROR;
+    /* The preheader's load may run where the loop's would not: no store
+     * order makes its alias class's promise there (anvil_alias_class_t). */
+    initial->memory_access.alias_class = NULL;
     anvil_instr_t *marks[PROMOTE_ACCESS_LIMIT] = { NULL };
+    /* A write-back stands for whichever of the cell's stores ran last: it
+     * keeps their alias class only when they all share one. */
+    const anvil_alias_class_t *written = plan.template_store ? plan.template_store->memory_access.alias_class : NULL;
     for (size_t index = 0; index < plan.count && plan.stored; index++)
     {
+        if (plan.group[index] && plan.accesses[index]->op == ANVIL_OP_STORE && plan.accesses[index]->memory_access.alias_class != written)
+            written = NULL;
         if (plan.group[index] && plan.accesses[index]->op == ANVIL_OP_STORE && !(marks[index] = anvil_opt_make_instr(ctx, ANVIL_OP_STORE, ctx->type_void, yes, flag->result, NULL)))
             return ANVIL_PASS_RUN_ERROR;
     }
@@ -484,6 +510,7 @@ static anvil_pass_result_t promote_memory(anvil_ctx_t *ctx, anvil_func_t *func, 
         if (!tests[exit] || !writes[exit] || !joins[exit] || !branch || !write || !to_join || !to_exit ||
             !anvil_instr_copy_attributes(write, plan.template_store))
             return ANVIL_PASS_RUN_ERROR;
+        write->memory_access.alias_class = written;
         branch->true_block = writes[exit];
         branch->false_block = joins[exit];
         to_join->true_block = joins[exit];

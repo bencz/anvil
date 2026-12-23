@@ -365,6 +365,8 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
         fprintf(out, " align(%zu)", instr->memory_access.alignment);
     if (instr->source_alignment)
         fprintf(out, " src_align(%zu)", instr->source_alignment);
+    if (instr->memory_access.alias_class)
+        fprintf(out, " class(%s)", instr->memory_access.alias_class->name);
 
     if (instr->op == ANVIL_OP_CALL)
         fprintf(out, " cc(%s)", cc_name(instr->call_cc));

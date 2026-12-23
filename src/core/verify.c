@@ -1170,6 +1170,10 @@ static bool verify_instr(const anvil_module_t *mod,
         return anvil_format_failure(error, error_len,
                                     "memory access attributes require a load, a store or a block memory operation (an alignment, also an alloca)");
     }
+    if (instr->memory_access.alias_class && instr->op != ANVIL_OP_LOAD && instr->op != ANVIL_OP_STORE)
+        return anvil_format_failure(error, error_len, "function %s has an alias class on an instruction that is no load or store", func_name(func));
+    if (instr->memory_access.alias_class && (!mod || instr->memory_access.alias_class->ctx != mod->ctx))
+        return anvil_format_failure(error, error_len, "function %s has an access whose alias class belongs to another context", func_name(func));
 
     if (instr->result) {
         if (instr->result->kind != ANVIL_VAL_INSTR ||

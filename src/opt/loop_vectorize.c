@@ -1444,9 +1444,49 @@ static bool read_only_stream(const lv_plan *plan, size_t stream)
     return !plan->stored[stream] && anvil_memory_read_only(gep->result);
 }
 
+/* The stream an access of the body goes through, or SIZE_MAX. */
+static size_t stream_of(const lv_plan *plan, const anvil_instr_t *access)
+{
+    bool store = access->op == ANVIL_OP_STORE;
+    const anvil_instr_t *gep = lane_address(plan, access->operands[store ? 1 : 0], store ? access->operands[0]->type : access->result->type);
+    for (size_t stream = 0; gep && stream < plan->num_streams; stream++) {
+        if (same_stream(plan->streams[stream], gep))
+            return stream;
+    }
+    return SIZE_MAX;
+}
+
+/* Whether the alias classes order two streams (anvil_alias_classes_disjoint): one of them only read, each of its
+ * loads before every store of the other in the body, of a class disjoint from theirs.  The vector code keeps the
+ * body's order of operations for every copy's lanes, so it moves only those loads above stores of earlier iterations,
+ * which a load of a disjoint class does not read; a store never moves above a load or another store. */
+static bool classes_order_streams(const lv_plan *plan, size_t a, size_t b)
+{
+    if (plan->stored[a] == plan->stored[b])
+        return false;
+    size_t written = plan->stored[a] ? a : b;
+    size_t read = written == a ? b : a;
+    for (size_t store = 0; store < plan->count; store++) {
+        const anvil_instr_t *write = plan->instrs[store];
+        if (write->op != ANVIL_OP_STORE || stream_of(plan, write) != written)
+            continue;
+        for (size_t load = 0; load < plan->count; load++) {
+            const anvil_instr_t *access = plan->instrs[load];
+            if (access->op == ANVIL_OP_LOAD && stream_of(plan, access) == read &&
+                (load > store || !anvil_alias_classes_disjoint(write->memory_access.alias_class, access->memory_access.alias_class)))
+                return false;
+        }
+    }
+    return true;
+}
+
+/* Two streams need a run-time overlap test when one writes, neither reads
+ * memory nothing writes, both may lie in one object, and the alias classes
+ * leave their order open. */
 static bool needs_overlap_check(const lv_plan *plan, size_t a, size_t b)
 {
-    return (plan->stored[a] || plan->stored[b]) && !read_only_stream(plan, a) && !read_only_stream(plan, b);
+    return (plan->stored[a] || plan->stored[b]) && !read_only_stream(plan, a) && !read_only_stream(plan, b) &&
+           !anvil_memory_distinct_objects(plan->streams[a]->result, plan->streams[b]->result) && !classes_order_streams(plan, a, b);
 }
 
 /* An extension of lane data or the truncation back to the lanes. */

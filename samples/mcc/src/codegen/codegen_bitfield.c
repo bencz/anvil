@@ -275,6 +275,7 @@ bool codegen_place(mcc_codegen_t *cg, mcc_ast_node_t *expr, codegen_place_t *pla
 {
     *place = (codegen_place_t){ 0 };
     expr = mcc_ast_designated(expr);
+    place->lvalue = expr;
     if (expr && expr->kind == AST_MEMBER_EXPR)
         return member_place(cg, expr, place);
     place->pointer = codegen_lvalue(cg, expr);
@@ -283,14 +284,19 @@ bool codegen_place(mcc_codegen_t *cg, mcc_ast_node_t *expr, codegen_place_t *pla
 
 anvil_value_t *codegen_place_load(mcc_codegen_t *cg, mcc_type_t *type, const codegen_place_t *place, const char *name)
 {
-    return place->bitfield ? load_bitfield(cg, type, place, name) : codegen_load_object(cg, type, place->pointer, name);
+    if (place->bitfield)
+        return load_bitfield(cg, type, place, name);
+    if (place->lvalue)
+        return codegen_load_lvalue(cg, place->lvalue, type, place->pointer, name);
+    return codegen_load_object(cg, type, place->pointer, name);
 }
 
 anvil_value_t *codegen_place_store(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *value, const codegen_place_t *place)
 {
     if (place->bitfield)
         return store_bitfield(cg, type, value, place);
-    return codegen_store_object(cg, type, value, place->pointer) ? value : NULL;
+    bool stored = place->lvalue ? codegen_store_lvalue(cg, place->lvalue, type, value, place->pointer) : codegen_store_object(cg, type, value, place->pointer);
+    return stored ? value : NULL;
 }
 
 void codegen_bitfield_bytes(mcc_codegen_t *cg, const mcc_struct_field_t *field, uint64_t value, uint8_t *storage)

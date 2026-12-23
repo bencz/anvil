@@ -1,9 +1,9 @@
 /*
  * ANVIL - Store-Load Propagation Pass
  * 
- * Replaces loads that immediately follow stores to the same address
- * with the stored value, eliminating redundant memory accesses.
- * 
+ * Replaces a load that immediately follows a store it reads with the
+ * stored value, or the part of it the load covers (anvil_opt_forward_plan).
+ *
  * Example:
  *   store %val, %addr
  *   %x = load %addr
@@ -18,53 +18,29 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Check if two values are the same */
-static bool values_equal(anvil_value_t *a, anvil_value_t *b)
+/* A load right after a store it reads (anvil_opt_forward_plan) takes the
+ * stored value; false when it does not, or when an allocation fails
+ * (*failed). */
+static bool opt_store_load_propagate(anvil_ctx_t *ctx, anvil_instr_t *store, anvil_instr_t *load, bool *failed)
 {
-    if (!a || !b) return false;
-    if (a == b) return true;
-    
-    /* Check if both are the same constant */
-    if (a->kind == ANVIL_VAL_CONST_INT && b->kind == ANVIL_VAL_CONST_INT) {
-        return a->data.i == b->data.i;
-    }
-    
-    return false;
-}
-
-/*
- * Pattern: STORE followed by LOAD from same address
- * STORE %val -> %addr
- * LOAD %addr -> %result
- * Replace all uses of %result with %val and eliminate the LOAD
- */
-static bool opt_store_load_propagate(anvil_instr_t *store, anvil_instr_t *load)
-{
-    if (!store || !load) return false;
-    
-    if (store->op != ANVIL_OP_STORE || load->op != ANVIL_OP_LOAD) return false;
-    if (store->memory_access.is_volatile || load->memory_access.is_volatile)
+    if (store->op != ANVIL_OP_STORE || load->op != ANVIL_OP_LOAD || load->memory_access.is_volatile || load->num_operands != 1 || !load->result)
         return false;
-    if (store->num_operands < 2 || load->num_operands < 1) return false;
-    if (!load->result) return false;
-    
-    /* Check if loading from same address we just stored to */
-    if (!values_equal(store->operands[1], load->operands[0])) return false;
-    
-    /* Replace all uses of load result with the stored value */
-    anvil_value_t *stored_val = store->operands[0];
-    anvil_value_t *load_result = load->result;
-    
-    anvil_func_t *func = load->parent ? load->parent->parent : NULL;
-    int replaced = anvil_opt_replace_uses_in_func(func, load_result, stored_val);
 
-    if (replaced > 0) {
-        /* Eliminate the load while preserving valid IR immediately. */
-        anvil_opt_erase_instr(load);
-        return true;
+    anvil_opt_forward_t plan;
+    if (!anvil_opt_forward_plan(ctx, store, load->operands[0], load->result->type, &plan))
+        return false;
+    anvil_instr_t *steps[ANVIL_OPT_FORWARD_STEPS];
+    size_t count = 0;
+    anvil_value_t *value = anvil_opt_forward_build(ctx, &plan, steps, &count);
+    if (!value) {
+        *failed = true;
+        return false;
     }
-    
-    return false;
+    for (size_t step = 0; step < count; step++)
+        anvil_opt_insert_before(load, steps[step]);
+    anvil_opt_replace_uses_in_func(load->parent->parent, load->result, value);
+    anvil_opt_erase_instr(load);
+    return true;
 }
 
 /* Main store-load propagation pass.
@@ -79,9 +55,10 @@ anvil_pass_result_t anvil_pass_store_load_prop(anvil_func_t *func)
     if (!func->blocks) return ANVIL_PASS_RUN_UNCHANGED;
 
     bool changed = false;
+    bool failed = false;
 
-    for (anvil_block_t *block = func->blocks; block; block = block->next) {
-        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+    for (anvil_block_t *block = func->blocks; block && !failed; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr && !failed; instr = instr->next) {
             if (instr->op == ANVIL_OP_NOP) continue;
             if (instr->op != ANVIL_OP_STORE) continue;
 
@@ -89,13 +66,13 @@ anvil_pass_result_t anvil_pass_store_load_prop(anvil_func_t *func)
             anvil_instr_t *next = instr->next;
             while (next && next->op == ANVIL_OP_NOP) next = next->next;
 
-            if (next && opt_store_load_propagate(instr, next)) {
+            if (next && opt_store_load_propagate(ctx, instr, next, &failed)) {
                 changed = true;
             }
         }
     }
 
-    if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
+    if (failed || anvil_ctx_get_last_error(ctx) != ANVIL_OK)
         return ANVIL_PASS_RUN_ERROR;
     return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }

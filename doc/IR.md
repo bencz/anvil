@@ -259,7 +259,8 @@ parameter of the function, or a result of one of its instructions), before the o
   and `cmp_ne`; ordering a pointer is not valid IR.
 
 Pointer values retain the provenance of their allocation/global through GEP
-and pointer-preserving casts. `ptrtoint` exposes the target-width address bits;
+and pointer-preserving casts, and a PHI or select of pointers into one object
+points into it. `ptrtoint` exposes the target-width address bits;
 `inttoptr(ptrtoint(p))` may recover `p` when no bits were lost. Dereferencing a
 pointer synthesized from unrelated integer bits, or comparing provenance by
 integer ordering, has undefined behavior. Frontends that need a managed
@@ -542,6 +543,14 @@ Stores a value to memory.
 - `%ptr`: Pointer to store to
 
 **Result:** None
+
+A load or store may carry an alignment (`align(N)`), `volatile` and an alias
+class (`class(name)`, `anvil_alias_class_create`): a load never reads bytes
+last written by a store of a disjoint class (two classes of one tree,
+neither containing the other), so passes may move a load, or forward a
+value, across such a store; two stores, or a load and a later store, keep
+their order whatever their classes. Without a class an access may touch any
+memory.
 
 #### gep (Get Element Pointer)
 

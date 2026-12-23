@@ -228,6 +228,10 @@ EXAMPLES = \
 
 TESTS = \
 	$(BUILD_DIR)/tests/global_memory_regression \
+	$(BUILD_DIR)/tests/load_merge_regression \
+	$(BUILD_DIR)/tests/dead_store_regression \
+	$(BUILD_DIR)/tests/alias_class_regression \
+	$(BUILD_DIR)/tests/memory_object_regression \
 	$(BUILD_DIR)/tests/alignment_regression \
 	$(BUILD_DIR)/tests/irreducible_loop_regression \
 	$(BUILD_DIR)/tests/arithmetic_optimization_regression \

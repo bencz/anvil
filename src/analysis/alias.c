@@ -1,5 +1,8 @@
 #include "anvil/anvil_analysis.h"
 
+/* The values one anvil_memory_object search holds at most. */
+#define OBJECT_SEARCH_LIMIT 16
+
 /* base + index * scale + offset, size bytes; index NULL: base + offset. */
 typedef struct {
     const anvil_value_t *base;
@@ -164,14 +167,6 @@ static bool identified_object(const anvil_value_t *base)
     return base->kind == ANVIL_VAL_GLOBAL || (base->kind == ANVIL_VAL_INSTR && base->data.instr->op == ANVIL_OP_ALLOCA);
 }
 
-/* Two different objects, each a global variable or an alloca: pointers
- * keep their object's provenance through address arithmetic (doc/IR.md),
- * so no index reaches the other one. */
-static bool distinct_objects(const anvil_value_t *first, const anvil_value_t *second)
-{
-    return first != second && identified_object(first) && identified_object(second);
-}
-
 bool anvil_memory_offset(const anvil_value_t *pointer, const anvil_value_t **root, int64_t *offset)
 {
     memory_location_t location;
@@ -189,9 +184,111 @@ const anvil_value_t *anvil_memory_root(const anvil_value_t *pointer)
     return pointer;
 }
 
+/* The values `pointer` may be based on (anvil_memory_root on each path through PHIs and selects; a cycle back to a merge
+ * adds nothing), at most OBJECT_SEARCH_LIMIT of them in `roots`: false when there are more, or more merges than the
+ * search holds. */
+static bool pointer_roots(const anvil_value_t *pointer, const anvil_value_t **roots, size_t *count)
+{
+    const anvil_value_t *pending[OBJECT_SEARCH_LIMIT], *merges[OBJECT_SEARCH_LIMIT];
+    size_t waiting = 0, merge_count = 0;
+    *count = 0;
+    pending[waiting++] = pointer;
+    while (waiting) {
+        const anvil_value_t *root = anvil_memory_root(pending[--waiting]);
+        const anvil_instr_t *merge = root->kind == ANVIL_VAL_INSTR ? root->data.instr : NULL;
+        bool phi = merge && (merge->op == ANVIL_OP_PHI || merge->op == ANVIL_OP_SELECT);
+        const anvil_value_t **seen = phi ? merges : roots;
+        size_t *seen_count = phi ? &merge_count : count;
+        bool known = false;
+        for (size_t item = 0; item < *seen_count; item++)
+            known |= seen[item] == root;
+        if (known)
+            continue;
+        if (*seen_count == OBJECT_SEARCH_LIMIT)
+            return false;
+        seen[(*seen_count)++] = root;
+        for (size_t operand = merge && merge->op == ANVIL_OP_SELECT ? 1 : 0; phi && operand < merge->num_operands; operand++) {
+            if (waiting == OBJECT_SEARCH_LIMIT)
+                return false;
+            pending[waiting++] = merge->operands[operand];
+        }
+    }
+    return true;
+}
+
+const anvil_value_t *anvil_memory_object(const anvil_value_t *pointer)
+{
+    const anvil_value_t *roots[OBJECT_SEARCH_LIMIT];
+    size_t count;
+    if (!pointer || !pointer_roots(pointer, roots, &count) || count != 1)
+        return NULL;
+    return identified_object(roots[0]) ? roots[0] : NULL;
+}
+
+bool anvil_memory_based_on(const anvil_value_t *pointer, const anvil_value_t *object)
+{
+    const anvil_value_t *roots[OBJECT_SEARCH_LIMIT];
+    size_t count;
+    if (!pointer || !pointer->type || pointer->type->kind != ANVIL_TYPE_PTR)
+        return false;
+    if (!pointer_roots(pointer, roots, &count))
+        return true;
+    for (size_t index = 0; index < count; index++) {
+        if (roots[index] == object)
+            return true;
+    }
+    return false;
+}
+
+/* Whether operand `operand` of `instr` uses an address without letting it out: the address of an access or of a block
+ * operation's range, the source of address arithmetic, a PHI or a select (whose result is an address too) or a
+ * compare's operand. */
+static bool keeps_address(const anvil_instr_t *instr, size_t operand)
+{
+    switch (instr->op) {
+    case ANVIL_OP_LOAD:
+        return operand == 0;
+    case ANVIL_OP_STORE:
+        return operand == 1;
+    case ANVIL_OP_GEP:
+    case ANVIL_OP_STRUCT_GEP:
+        return operand == 0;
+    case ANVIL_OP_BITCAST:
+        return instr->result && instr->result->type->kind == ANVIL_TYPE_PTR;
+    case ANVIL_OP_PHI:
+    case ANVIL_OP_SELECT:
+        return true;
+    default:
+        return anvil_op_is_mem(instr->op) ? operand != ANVIL_MEM_OPERAND_SIZE : anvil_op_is_compare(instr->op);
+    }
+}
+
+bool anvil_memory_hidden(const anvil_value_t *object)
+{
+    const anvil_instr_t *allocation = object && object->kind == ANVIL_VAL_INSTR ? object->data.instr : NULL;
+    if (!allocation || allocation->op != ANVIL_OP_ALLOCA || !allocation->parent || !allocation->parent->parent)
+        return false;
+    for (const anvil_block_t *block = allocation->parent->parent->blocks; block; block = block->next) {
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            for (size_t operand = 0; operand < instr->num_operands; operand++) {
+                if (!keeps_address(instr, operand) && anvil_memory_based_on(instr->operands[operand], object))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool anvil_memory_distinct_objects(const anvil_value_t *first, const anvil_value_t *second)
+{
+    const anvil_value_t *one = anvil_memory_object(first), *other = one ? anvil_memory_object(second) : NULL;
+    return other && one != other;
+}
+
 bool anvil_memory_read_only(const anvil_value_t *pointer)
 {
-    return anvil_global_is_constant(anvil_memory_root(pointer));
+    const anvil_value_t *object = anvil_memory_object(pointer);
+    return object && anvil_global_is_constant(object);
 }
 
 static bool reads_operand(const anvil_instr_t *instr, size_t operand)
@@ -247,10 +344,9 @@ bool anvil_memory_call_touches(const anvil_instr_t *call, const anvil_value_t *p
         return false;
     if (effects & ANVIL_EFFECT_OTHER_MEMORY)
         return true;
-    const anvil_value_t *root = anvil_memory_root(pointer);
     for (size_t operand = 1; operand < call->num_operands; operand++) {
         const anvil_value_t *argument = call->operands[operand];
-        if (argument->type && argument->type->kind == ANVIL_TYPE_PTR && !distinct_objects(root, anvil_memory_root(argument)))
+        if (argument->type && argument->type->kind == ANVIL_TYPE_PTR && !anvil_memory_distinct_objects(pointer, argument))
             return true;
     }
     return false;
@@ -275,10 +371,47 @@ static int64_t range_end(int64_t offset, size_t size)
     return offset + (int64_t)size;
 }
 
-anvil_alias_result_t anvil_memory_alias(const anvil_value_t *left, size_t left_size, const anvil_value_t *right, size_t right_size)
+/* One value, or two integer constants that are one address. */
+static bool same_value(const anvil_value_t *first, const anvil_value_t *second)
 {
+    return first == second || (first && second && first->kind == ANVIL_VAL_CONST_INT && second->kind == ANVIL_VAL_CONST_INT &&
+                               first->data.i == second->data.i);
+}
+
+/* One base and one index value at one scale: the locations differ only by
+ * their constant offsets, the rule anvil_memory_within and the MUST and
+ * range answers of anvil_memory_alias share. */
+static bool one_space(const memory_location_t *first, const memory_location_t *second)
+{
+    return same_value(first->base, second->base) && first->index == second->index && first->scale == second->scale;
+}
+
+bool anvil_memory_within(const anvil_value_t *outer, size_t outer_size, const anvil_value_t *inner, size_t inner_size, size_t *offset)
+{
+    if (outer_size == ANVIL_MEMORY_SIZE_UNKNOWN || inner_size == ANVIL_MEMORY_SIZE_UNKNOWN)
+        return false;
+    if (outer && same_value(outer, inner) && inner_size && inner_size <= outer_size) {
+        *offset = 0;
+        return true;
+    }
+    memory_location_t first;
+    memory_location_t second;
+    if (!describe_location(outer, outer_size, true, &first) || !describe_location(inner, inner_size, true, &second) ||
+        !one_space(&first, &second) || second.offset < first.offset)
+        return false;
+    uint64_t start = (uint64_t)second.offset - (uint64_t)first.offset;
+    if (start > outer_size || inner_size > outer_size - (size_t)start)
+        return false;
+    *offset = (size_t)start;
+    return true;
+}
+
+/* *overlap: the answer MAY rests on ranges known to share bytes. */
+static anvil_alias_result_t location_alias(const anvil_value_t *left, size_t left_size, const anvil_value_t *right, size_t right_size, bool *overlap)
+{
+    *overlap = false;
     bool known = left_size != ANVIL_MEMORY_SIZE_UNKNOWN && right_size != ANVIL_MEMORY_SIZE_UNKNOWN;
-    if (left && left == right && left_size && left_size == right_size && known)
+    if (left && same_value(left, right) && left_size && left_size == right_size && known)
         return ANVIL_ALIAS_MUST;
 
     memory_location_t first;
@@ -286,18 +419,19 @@ anvil_alias_result_t anvil_memory_alias(const anvil_value_t *left, size_t left_s
     if (!describe_location(left, left_size, true, &first) || !describe_location(right, right_size, true, &second))
         return ANVIL_ALIAS_MAY;
 
-    bool same = first.base == second.base && first.index == second.index && first.scale == second.scale;
+    bool same = one_space(&first, &second);
     if (same && first.offset == second.offset && first.size == second.size && known)
         return ANVIL_ALIAS_MUST;
     /* Constant offsets from one pointer value, or from one base and one
      * index value: the ranges decide, whatever it points into.  (One value:
-     * compared where one access dominates the other, it holds the same
-     * address at both.) */
+     * compared where one access dominates the other, or along paths that do
+     * not define it again, it holds the same address at both.) */
     if (same) {
         int64_t first_end = range_end(first.offset, first.size), second_end = range_end(second.offset, second.size);
-        return first_end <= second.offset || second_end <= first.offset ? ANVIL_ALIAS_NO : ANVIL_ALIAS_MAY;
+        *overlap = first_end > second.offset && second_end > first.offset;
+        return *overlap ? ANVIL_ALIAS_MAY : ANVIL_ALIAS_NO;
     }
-    if (distinct_objects(first.base, second.base))
+    if (anvil_memory_distinct_objects(first.base, second.base))
         return ANVIL_ALIAS_NO;
     if (!first.bounded || !second.bounded || first.index || second.index)
         return ANVIL_ALIAS_MAY;
@@ -307,10 +441,36 @@ anvil_alias_result_t anvil_memory_alias(const anvil_value_t *left, size_t left_s
 
     size_t first_start = (size_t)first.offset;
     size_t second_start = (size_t)second.offset;
-    if (first_start < second_start)
-        return first.size <= second_start - first_start ? ANVIL_ALIAS_NO : ANVIL_ALIAS_MAY;
+    *overlap = first_start < second_start ? first.size > second_start - first_start : second.size > first_start - second_start;
+    return *overlap ? ANVIL_ALIAS_MAY : ANVIL_ALIAS_NO;
+}
 
-    return second.size <= first_start - second_start ? ANVIL_ALIAS_NO : ANVIL_ALIAS_MAY;
+anvil_alias_result_t anvil_memory_alias(const anvil_value_t *left, size_t left_size, const anvil_value_t *right, size_t right_size)
+{
+    bool overlap;
+    return location_alias(left, left_size, right, right_size, &overlap);
+}
+
+bool anvil_alias_class_contains(const anvil_alias_class_t *outer, const anvil_alias_class_t *inner)
+{
+    if (!outer || !inner || outer->root != inner->root)
+        return false;
+    while (inner->depth > outer->depth)
+        inner = inner->parent;
+    return inner == outer;
+}
+
+bool anvil_alias_classes_disjoint(const anvil_alias_class_t *first, const anvil_alias_class_t *second)
+{
+    return first && second && first->root == second->root && !anvil_alias_class_contains(first, second) && !anvil_alias_class_contains(second, first);
+}
+
+anvil_alias_result_t anvil_memory_alias_class(const anvil_value_t *store, size_t store_size, const anvil_alias_class_t *store_class,
+                                              const anvil_value_t *load, size_t load_size, const anvil_alias_class_t *load_class)
+{
+    bool overlap;
+    anvil_alias_result_t result = location_alias(store, store_size, load, load_size, &overlap);
+    return result == ANVIL_ALIAS_MAY && !overlap && anvil_alias_classes_disjoint(store_class, load_class) ? ANVIL_ALIAS_NO : result;
 }
 
 bool anvil_memory_block_range(const anvil_instr_t *instr, size_t operand, const anvil_value_t **pointer, size_t *size)
@@ -344,11 +504,6 @@ bool anvil_memory_block_touches(const anvil_instr_t *instr, const anvil_value_t 
 
 bool anvil_memory_covers(const anvil_value_t *outer, size_t outer_size, const anvil_value_t *inner, size_t inner_size)
 {
-    const anvil_value_t *outer_root, *inner_root;
-    int64_t outer_offset, inner_offset;
-    if (outer_size == ANVIL_MEMORY_SIZE_UNKNOWN || inner_size == ANVIL_MEMORY_SIZE_UNKNOWN || !anvil_memory_offset(outer, &outer_root, &outer_offset) ||
-        !anvil_memory_offset(inner, &inner_root, &inner_offset) || outer_root != inner_root)
-        return false;
-    int64_t outer_end = range_end(outer_offset, outer_size), inner_end = range_end(inner_offset, inner_size);
-    return outer_end != INT64_MAX && inner_end != INT64_MAX && outer_offset <= inner_offset && inner_end <= outer_end;
+    size_t offset;
+    return anvil_memory_within(outer, outer_size, inner, inner_size, &offset);
 }

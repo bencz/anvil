@@ -201,14 +201,21 @@ static bool recognize(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const anvil_
         instr = store;
     }
 
-    /* Cells at equal addresses accumulate in order; a partial overlap does not. */
+    /* Cells at equal addresses accumulate in order; a partial overlap does
+     * not.  Each cell's store comes before the other's load, in the body or
+     * in the next round, so their alias classes apply both ways. */
     for (size_t first = 0; first < plan->term_count; first++)
         for (size_t second = first + 1; second < plan->term_count; second++)
         {
             const closed_term_t *a = &plan->terms[first], *b = &plan->terms[second];
             if (!a->load || !b->load)
                 continue;
-            anvil_alias_result_t alias = anvil_memory_alias(a->load->operands[0], a->load->result->type->size, b->load->operands[0], b->load->result->type->size);
+            const anvil_value_t *at = a->load->operands[0], *bt = b->load->operands[0];
+            size_t a_size = a->load->result->type->size, b_size = b->load->result->type->size;
+            anvil_alias_result_t alias = anvil_memory_alias_class(at, a_size, a->store->memory_access.alias_class, bt, b_size,
+                                                                  b->load->memory_access.alias_class);
+            if (alias == ANVIL_ALIAS_NO)
+                alias = anvil_memory_alias_class(bt, b_size, b->store->memory_access.alias_class, at, a_size, a->load->memory_access.alias_class);
             if (alias == ANVIL_ALIAS_MAY || (alias == ANVIL_ALIAS_MUST && !anvil_types_equal(a->load->result->type, b->load->result->type)))
                 return false;
         }

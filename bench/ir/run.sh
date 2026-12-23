@@ -61,7 +61,7 @@ case "$ARCH" in
 esac
 [ ${#KERNELS[@]} -eq 0 ] && KERNELS=(fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails fpmix fpconst bits edges
                                      states threshold conditions blocks widesum poly bytesum find forward product hinted convert widen narrow minmax stride2 adjacent
-                                     factors lanes64 transpose countdown complex variadic byval blocks_inline structs idioms)
+                                     factors lanes64 transpose countdown complex variadic byval blocks_inline structs idioms sort3 scaled tables)
 
 # The reference compiler's and qemu's CPU for ANVIL's model MODEL with the
 # feature changes FEATURES ("+avx512vl+nosse4a").  A feature the compiler

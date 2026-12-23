@@ -101,7 +101,7 @@ static unsigned block_effects(const anvil_instr_t *instr)
     return effects;
 }
 
-static unsigned instruction_effects(const anvil_instr_t *instr)
+unsigned anvil_opt_instruction_effects(const anvil_instr_t *instr)
 {
     if (instr->op == ANVIL_OP_CALL)
         return call_effects(instr);
@@ -141,7 +141,7 @@ bool anvil_opt_infer_call_effects(anvil_func_t *func)
     }
     for (size_t rank = 0; rank < cfg.reachable_count; rank++)
         for (const anvil_instr_t *instr = cfg.blocks[cfg.rpo[rank]]->first; instr; instr = instr->next)
-            effects |= instruction_effects(instr);
+            effects |= anvil_opt_instruction_effects(instr);
     anvil_opt_cfg_destroy(&cfg);
 
     /* Without pointer parameters there is no argument to capture. */

@@ -83,6 +83,15 @@ test-codegen: $(TARGET) | $(TEST_OUTPUT_DIR)
 	$(call run_codegen_tests,$(TESTDIR)/c23,c23,C23)
 	$(call run_codegen_tests,$(TESTDIR)/gnu,gnu99,GNU)
 	$(call run_codegen_tests,$(TESTDIR),c99,Legacy)
+	@./$(TARGET) -O2 -std=c11 -I includes -dump-ir -o $(TEST_OUTPUT_DIR)/alias_classes.s $(TESTDIR)/exec/alias_classes_c11.c > /dev/null
+	@grep -q 'class(int32)' $(TEST_OUTPUT_DIR)/alias_classes.s.ir
+	@./$(TARGET) -O2 -std=c11 -fno-strict-aliasing -I includes -dump-ir -o $(TEST_OUTPUT_DIR)/alias_classes.s \
+		$(TESTDIR)/exec/alias_classes_c11.c > /dev/null
+	@! grep -q 'class(' $(TEST_OUTPUT_DIR)/alias_classes.s.ir
+	@./$(TARGET) -O2 -std=c11 -fno-strict-aliasing -I includes -o $(TEST_OUTPUT_DIR)/no_strict_aliasing.s $(TESTDIR)/aliasing/no_strict_aliasing.c
+	@$(CC) -o $(TEST_OUTPUT_DIR)/no_strict_aliasing $(TEST_OUTPUT_DIR)/no_strict_aliasing.s
+	@test "$$($(TEST_OUTPUT_DIR)/no_strict_aliasing)" = 0
+	@echo "Alias classes: C's effective types, none under -fno-strict-aliasing"
 	@echo "=========================================="
 	@echo "Code generation tests complete."
 	@echo "=========================================="

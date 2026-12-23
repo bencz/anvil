@@ -318,7 +318,7 @@ static void test_frame_access_unscaled_bound(const abi_case_t *c)
         anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
         anvil_value_t *locals = anvil_build_alloca(ctx, anvil_type_array(ctx, i8, bytes), "locals");
         anvil_value_t *cell = anvil_build_alloca(ctx, i64, "cell");
-        anvil_memory_access_t access = {0, true};
+        anvil_memory_access_t access = {.is_volatile = true};
         CHECK(anvil_build_store_ex(ctx, anvil_func_get_param(fn, 0), cell, &access), "the volatile store should build");
         anvil_value_t *argument = anvil_build_bitcast(ctx, locals, ptr, "locals.bytes");
         anvil_value_t *ignored = NULL;
