@@ -101,6 +101,8 @@ typedef struct {
     /* A symbol's address takes more than one instruction
      * (anvil_mir_func_set_recompute_costs). */
     bool symbol_addresses_expensive;
+    /* anvil_mir_func_set_frame_reach */
+    int64_t frame_reach;
     const void *user;
 } anvil_mir_allocation_t;
 

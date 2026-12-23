@@ -25,8 +25,11 @@ bool codegen_arch_is_darwin(mcc_arch_t arch);
  * Local Variable Management (codegen.c)
  * ============================================================ */
 
-/* Find local variable value by name */
-anvil_value_t *codegen_find_local(mcc_codegen_t *cg, const char *name);
+/* The local an identifier resolved to `sym` names, NULL when it names none:
+ * a function, an enumeration constant or a block-scope extern denotes the
+ * same entity as outside the function even where a local of the same name
+ * is hidden by it (C11 6.2.1p4); locals are found by name. */
+anvil_value_t *codegen_find_local_object(mcc_codegen_t *cg, const mcc_symbol_t *sym, const char *name);
 
 /* Add local variable */
 void codegen_add_local(mcc_codegen_t *cg, const char *name, anvil_value_t *value);

@@ -281,7 +281,8 @@ static unsigned arm64_division_cost(anvil_backend_t *be, anvil_op_t operation, a
 }
 
 /* anvil_backend_ops_t.compare_immediate: cmp and cmn take an unsigned
- * 12-bit value; narrower operands compare in a 32-bit register. */
+ * 12-bit value, plain or shifted left 12 (arm64_arith_immediate); narrower
+ * operands compare in a 32-bit register. */
 static bool arm64_takes_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
 {
     (void)be;

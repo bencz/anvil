@@ -34,6 +34,7 @@ static inline void *parse_grow_array(mcc_parser_t *p, void *array,
 #define PARSE_MAX_PARAMS    256
 #define PARSE_MAX_FIELDS    1024
 #define PARSE_MAX_ARGS      256
+#define PARSE_MAX_ARRAY_DIMS 32
 
 /* ============================================================
  * Token Operations (parser.c)

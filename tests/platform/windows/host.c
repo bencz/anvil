@@ -6,16 +6,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The Clang that assembles target text: the build's choice
+ * (-DANVIL_TEST_CLANG="path", as tests/run_windows.py passes), else the one
+ * on the path. */
+#ifndef ANVIL_TEST_CLANG
+#define ANVIL_TEST_CLANG "clang"
+#endif
+
 /* Cross-assemble target text on a Windows host; no target execution implied. */
 static int cross_assemble(const char *assembly, const char *target)
 {
-    const char *compiler = getenv("ANVIL_TEST_CLANG");
+    const char *compiler = ANVIL_TEST_CLANG;
     char directory[MAX_PATH];
     char source[MAX_PATH];
     char object[MAX_PATH + 8];
     char command[2048];
 
-    if (!compiler || !assembly || !target)
+    if (!assembly || !target)
         return 1;
 
     DWORD length = GetTempPathA(MAX_PATH, directory);

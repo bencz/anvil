@@ -301,6 +301,87 @@ static void test_large_variadic_frame(const abi_case_t *c)
     anvil_ctx_destroy(ctx);
 }
 
+/* AAPCS64's va_start stores the argument registers below x29: across
+ * frames of growing locals one of them lands at exactly 256 bytes, which
+ * the unscaled form (signed 9 bits, down to -256) takes directly. */
+static void test_frame_access_unscaled_bound(const abi_case_t *c)
+{
+    if (c->va_list_is_pointer)
+        return;
+    bool direct = false, through_x16 = false;
+    for (unsigned bytes = 16; bytes <= 320; bytes += 16) {
+        anvil_ctx_t *ctx = new_ctx(c->abi);
+        anvil_module_t *mod = anvil_module_create(ctx, "va_bound");
+        anvil_type_t *i8 = anvil_type_i8(ctx), *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
+        anvil_type_t *ptr = anvil_type_ptr(ctx, i8);
+        anvil_func_t *sink = anvil_func_declare(mod, "sink", anvil_type_func(ctx, anvil_type_void(ctx), &ptr, 1, false));
+        anvil_func_t *fn = anvil_func_create(mod, "va_bound", anvil_type_func(ctx, i64, &i32, 1, true), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+        anvil_value_t *locals = anvil_build_alloca(ctx, anvil_type_array(ctx, i8, bytes), "locals");
+        anvil_value_t *argument = anvil_build_bitcast(ctx, locals, ptr, "locals.bytes");
+        anvil_value_t *ignored = NULL;
+        CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(sink), &argument, 1, NULL, &ignored), "the call should build");
+        anvil_value_t *storage = anvil_build_alloca(ctx, ptr, "ap.storage");
+        anvil_build_store(ctx, anvil_build_va_start(ctx, "ap"), storage);
+        anvil_value_t *slot = anvil_build_va_arg(ctx, storage, i64, "arg");
+        anvil_value_t *value = slot ? anvil_build_load(ctx, i64, slot, "value") : NULL;
+        CHECK(value && anvil_build_ret(ctx, value), "the variadic function should build");
+        char *text = NULL;
+        size_t len = 0;
+        CHECK(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "the variadic function should generate code");
+        if (text) {
+            direct = direct || strstr(text, ", [x29, #-256]\n") != NULL;
+            through_x16 = through_x16 || strstr(text, "\tsub x16, x29, #256\n") != NULL;
+        }
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+    CHECK(direct && !through_x16, "a frame access 256 bytes below x29 takes the unscaled form");
+}
+
+/* A dynamic allocation in a function whose calls pass more than 4095
+ * bytes on the stack: the block starts above the outgoing arguments, at
+ * sp plus their size, which no add immediate takes; the size goes into x16
+ * (free once `sub sp, sp, x16` has read it), not x17. */
+static void test_dynamic_allocation_past_outgoing_arguments(const abi_case_t *c)
+{
+    enum { STACK_ARGS = 520, REGISTER_ARGS = 8 };
+    anvil_ctx_t *ctx = new_ctx(c->abi);
+    anvil_module_t *mod = anvil_module_create(ctx, "dyn_far");
+    anvil_type_t *i8 = anvil_type_i8(ctx), *i64 = anvil_type_i64(ctx), *ptr = anvil_type_ptr(ctx, i8);
+    anvil_type_t *params[STACK_ARGS + REGISTER_ARGS];
+    anvil_value_t *args[STACK_ARGS + REGISTER_ARGS];
+    for (size_t i = 0; i < STACK_ARGS + REGISTER_ARGS; i++)
+        params[i] = i64;
+    params[0] = ptr;
+    anvil_func_t *wide = anvil_func_declare(mod, "wide", anvil_type_func(ctx, anvil_type_void(ctx), params, STACK_ARGS + REGISTER_ARGS, false));
+    anvil_func_t *fn = anvil_func_create(mod, "dyn_far", anvil_type_func(ctx, anvil_type_void(ctx), &i64, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *block = anvil_build_alloca_dyn(ctx, i8, anvil_func_get_param(fn, 0), "block");
+    args[0] = block;
+    for (size_t i = 1; i < STACK_ARGS + REGISTER_ARGS; i++)
+        args[i] = anvil_const_i64(ctx, (int64_t)i);
+    anvil_value_t *ignored = NULL;
+    bool built = block && anvil_build_call_checked(ctx, anvil_func_get_value(wide), args, STACK_ARGS + REGISTER_ARGS, NULL, &ignored) &&
+                 anvil_build_ret_void(ctx);
+    CHECK(built, "the dynamic allocation with a wide call should build");
+    char *text = NULL;
+    size_t len = 0;
+    CHECK(built && anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "the dynamic allocation with a wide call should generate code");
+    if (text) {
+        const char *allocated = strstr(text, "\tand x16, x16, #0xfffffffffffffff0\n\tsub sp, sp, x16\n\tmov x16, #");
+        CHECK(allocated != NULL, "the block's offset past the outgoing arguments is built in x16");
+        CHECK(allocated && strstr(allocated, ", sp, x16\n") != NULL, "the block is sp plus x16");
+        CHECK(anvil_test_host.cross_assemble(text, c->assembler_target) <= 0, "the dynamic allocation assembles for its platform");
+        if (failures)
+            fprintf(stderr, "%s\n", text);
+    }
+    free(text);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -309,6 +390,8 @@ int main(void)
         test_variadic_call_and_va_start(&cases[i]);
         test_large_frame_offsets(&cases[i]);
         test_large_variadic_frame(&cases[i]);
+        test_dynamic_allocation_past_outgoing_arguments(&cases[i]);
+        test_frame_access_unscaled_bound(&cases[i]);
     }
     if (failures) {
         fprintf(stderr, "%d ARM64 ABI regression check(s) failed\n", failures);

@@ -296,6 +296,7 @@ bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *tar
     const void *user = target->user;
     anvil_mir_func_set_incoming_args_reloadable(mir, target->incoming_args_reloadable);
     anvil_mir_func_set_recompute_costs(mir, target->expensive_constant, target->mir_user, target->symbol_addresses_expensive);
+    anvil_mir_func_set_frame_reach(mir, target->frame_reach);
     return mir && target->verify(mir, user) && (!target->annotate_clobbers || target->annotate_clobbers(mir, user)) &&
            anvil_mir_optimize_before_allocation(mir, target->address_mode, target->expensive_constant, target->mir_user) &&
            anvil_mir_fold_memory_updates(mir, target->memory_update, target->mir_user) && anvil_mir_order_blocks(mir) &&

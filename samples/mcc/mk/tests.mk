@@ -71,7 +71,8 @@ test-headers: $(TARGET)
 	test $$failed -eq 0 && echo "  all architectures: OK"
 
 # Unsupported or invalid constructs must fail, rather than becoming syntax-only
-# false greens after tokens or semantics are discarded.
+# false greens after tokens or semantics are discarded; they fail with an
+# error, never with a signal (an exit status of 128 or more).
 test-negative: $(TARGET)
 	@echo "=== Negative capability/semantic tests ==="
 	@passed=0; failed=0; \
@@ -85,20 +86,24 @@ test-negative: $(TARGET)
 			*) std=c89 ;; \
 		esac; \
 		printf "  %-50s " "$$f"; \
-		if ./$(TARGET) -std=$$std -I includes -fsyntax-only "$$f" >/dev/null 2>&1; then \
+		./$(TARGET) -std=$$std -I includes -fsyntax-only "$$f" >/dev/null 2>&1; status=$$?; \
+		if [ $$status -eq 0 ]; then \
 			echo "FALSE GREEN"; failed=$$((failed+1)); \
+		elif [ $$status -ge 128 ]; then \
+			echo "CRASHED ($$status)"; failed=$$((failed+1)); \
 		else \
 			echo "REJECTED"; passed=$$((passed+1)); \
 		fi; \
 	done; \
-	echo "  Negative: $$passed rejected, $$failed false greens"; \
+	echo "  Negative: $$passed rejected, $$failed false greens or crashes"; \
 	test "$$failed" -eq 0
-	@if ./$(TARGET) -I >/dev/null 2>&1; then \
-		echo "  -I missing argument: FALSE GREEN"; exit 1; \
-	else echo "  -I missing argument: REJECTED"; fi
-	@if ./$(TARGET) -D >/dev/null 2>&1; then \
-		echo "  -D missing argument: FALSE GREEN"; exit 1; \
-	else echo "  -D missing argument: REJECTED"; fi
+	@for option in -I -D; do \
+		./$(TARGET) $$option >/dev/null 2>&1; status=$$?; \
+		if [ $$status -eq 0 ] || [ $$status -ge 128 ]; then \
+			echo "  $$option missing argument: FALSE GREEN or CRASH ($$status)"; exit 1; \
+		fi; \
+		echo "  $$option missing argument: REJECTED"; \
+	done
 
 test-unit:
 	@mkdir -p $(OBJDIR)

@@ -110,6 +110,7 @@ struct anvil_mir_func {
     bool unbundled_selects;
     FILE *dump;  /* written after allocation (anvil_ctx_set_mir_dump) */
     bool incoming_args_reloadable;  /* anvil_mir_func_set_incoming_args_reloadable */
+    int64_t frame_reach;            /* anvil_mir_func_set_frame_reach */
     bool writes_incoming_args;      /* a sibling call's stack argument (anvil_mir_set_instr_tail) */
     /* anvil_mir_func_set_recompute_costs */
     anvil_mir_expensive_constant_fn expensive_constant;

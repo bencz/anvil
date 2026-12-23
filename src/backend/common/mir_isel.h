@@ -7,24 +7,12 @@
 #ifndef ANVIL_BACKEND_MIR_ISEL_H
 #define ANVIL_BACKEND_MIR_ISEL_H
 
+#include "anvil/anvil_internal.h"
 #include "anvil/anvil_machine.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-
-/* Whether `value` fits a signed 16-bit instruction field (an immediate or a
- * displacement). */
-static inline bool anvil_mir_isel_fits_int16(int64_t value)
-{
-    return value >= INT16_MIN && value <= INT16_MAX;
-}
-
-/* Whether `value` fits a signed 32-bit instruction field. */
-static inline bool anvil_mir_isel_fits_int32(int64_t value)
-{
-    return value >= INT32_MIN && value <= INT32_MAX;
-}
 
 /* Whether operand `use` of instruction `index` will be encoded as the
  * immediate `value` by the target's printer. */

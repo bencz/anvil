@@ -31,6 +31,11 @@ def run(cmd, log, timeout=120):
         return 127
 
 
+def clang_define(compiler):
+    """The define naming the Clang that the test host assembles with (tests/platform/windows/host.c)."""
+    return '-DANVIL_TEST_CLANG="' + str(compiler).replace("\\", "\\\\") + '"'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="clang")
@@ -45,7 +50,6 @@ def main():
     if not compiler:
         parser.error("Clang was not found: " + args.cc)
     args.cc = compiler
-    os.environ["ANVIL_TEST_CLANG"] = compiler
     flags = [args.cc, "-std=c11", "-O2", "-g", "-Wall", "-Wextra",
              "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations",
              "-Iinclude", "-Isamples/mcc/include", "-Isamples/smalltalk/include"]
@@ -132,7 +136,7 @@ def main():
         binary = OUT / (name + ".exe")
         test_libraries = [libs["smalltalk"]] if "smalltalk" in libs else []
         test_libraries.append(libs["anvil"])
-        code = run(flags + [src, "tests/platform/windows/host.c"] + test_libraries + ["-o", binary],
+        code = run(flags + [clang_define(compiler), src, "tests/platform/windows/host.c"] + test_libraries + ["-o", binary],
                    OUT / (name + "_build.log"))
         kind = "test-build"
         if code == 0:

@@ -16,7 +16,7 @@ static inline bool x86_address_mode(void *user, unsigned scale, int64_t disp, ui
 {
     (void)user;
     (void)access_bits;
-    return extend == ANVIL_MIR_INDEX_PLAIN && (scale == 1 || scale == 2 || scale == 4 || scale == 8) && anvil_mir_isel_fits_int32(disp);
+    return extend == ANVIL_MIR_INDEX_PLAIN && (scale == 0 || scale == 1 || scale == 2 || scale == 4 || scale == 8) && anvil_mir_isel_fits_int32(disp);
 }
 
 /* add, sub, and, or and xor take memory as their destination at every

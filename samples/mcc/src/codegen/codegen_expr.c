@@ -713,8 +713,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 return codegen_get_string_literal(cg, func_name);
             }
             
-            /* Try to find local by name */
-            anvil_value_t *ptr = codegen_find_local(cg, name);
+            anvil_value_t *ptr = codegen_find_local_object(cg, sym, name);
             
             if (ptr) {
                 /* For arrays, the pointer IS the value (array decays to pointer) */
@@ -1551,7 +1550,7 @@ anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             const char *name = expr->data.ident_expr.name;
             mcc_symbol_t *sym = expr->data.ident_expr.symbol;
             
-            anvil_value_t *ptr = codegen_find_local(cg, name);
+            anvil_value_t *ptr = codegen_find_local_object(cg, sym, name);
             if (ptr) return ptr;
             
             /* Global variable - return global reference */

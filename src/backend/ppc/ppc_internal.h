@@ -47,6 +47,10 @@ enum {
     PPC_CR_FIELD_BITS = 4,
     PPC_CR_FIELD_MASK = 0x80
 };
+
+/* DS-form instructions (ld, std, lwa) encode displacement / PPC_DS_MULTIPLE:
+ * the displacement's low bits are the opcode's. */
+enum { PPC_DS_MULTIPLE = 4 };
 /* Each register file holds 32 (r0 to r31, f0 to f31, v0 to v31); the
  * nonvolatile general and floating registers start at r14 and f14, the
  * nonvolatile vector registers at v20; r1 is the stack pointer, r3 the first
@@ -367,6 +371,12 @@ static inline bool ppc_simm16(int64_t value)
     return anvil_mir_isel_fits_int16(value);
 }
 
+/* A signed 16-bit value shifted left 16: what lis loads and addis adds. */
+static inline bool ppc_shifted_simm16(int64_t value)
+{
+    return (value & 0xffff) == 0 && anvil_mir_isel_fits_int32(value);
+}
+
 /* Whether `value` fits the 34-bit signed field of a prefixed form (ISA
  * 3.1: pli, paddi, the prefixed loads and stores). */
 static inline bool ppc_simm34(int64_t value)
@@ -400,8 +410,8 @@ typedef enum {
 ppc_fp_constant_t ppc_fp_constant_form(anvil_cpu_features_t features, uint16_t size_bits, int64_t value);
 /* An allocated vreg's register, or NULL (the printer failed) for a spilled or unassigned one. */
 const anvil_regalloc_assignment_t *ppc_assignment_checked(ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg);
-/* General register `dst` set to frame slot `frame_slot`'s address. */
-void ppc_emit_frame_slot_address(ppc_mir_emit_t *emit, int dst, int frame_slot);
+/* General register `dst` set to frame slot `frame_slot`'s address plus `addend`. */
+void ppc_emit_frame_slot_address(ppc_mir_emit_t *emit, int dst, int frame_slot, int64_t addend);
 
 /* Decimal operations in the BCD instructions (ppc_decimal.c): whether the CPU's take `routine` on its operands'
  * types (anvil_decimal_mir_imm's order) on a target of 64-bit registers, the scratch registers such an operation

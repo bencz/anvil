@@ -658,12 +658,18 @@ bool anvil_arm64_verify_mir_legal(const anvil_mir_func_t *mir, char *error, size
     return anvil_mir_verify_legal(&sized, mir, error, error_len);
 }
 
+static bool mir_offset_fits_scaled_address(int size, int64_t offset);
+
 /* [base, index{, lsl|sxtw|uxtw #log2(size)}]: the scale is 1 or the
- * access size, the index 64 bits or a 32-bit register extended. */
+ * access size, the index 64 bits or a 32-bit register extended, and no
+ * displacement.  Base + disp is the scaled unsigned 12-bit field or the
+ * unscaled signed 9 bits (mir_emit_base_offset_access). */
 static bool arm64_address_mode(void *user, unsigned scale, int64_t disp, uint16_t access_bits, anvil_mir_index_extend_t extend)
 {
     (void)user;
-    (void)extend;
+    if (scale == 0)
+        return extend == ANVIL_MIR_INDEX_PLAIN && access_bits <= 128 &&
+               (mir_offset_fits_scaled_address(access_bits / 8, disp) || (disp >= ARM64_UNSCALED_MIN && disp <= ARM64_UNSCALED_MAX));
     return disp == 0 && (scale == 1 || scale * 8 == access_bits) && access_bits <= 128;
 }
 
@@ -790,6 +796,8 @@ bool anvil_arm64_regalloc_mir(anvil_mir_func_t *mir)
         .incoming_args_reloadable = true,
         /* adrp + add (or adrp + ldr through the GOT). */
         .symbol_addresses_expensive = true,
+        /* add or sub of an unshifted field (arm64_emit_add_offset). */
+        .frame_reach = ARM64_ARITH_IMM_MAX,
         .user = registers,
     };
     return anvil_mir_allocate(mir, &allocation);
@@ -905,11 +913,32 @@ static int64_t mir_imm_in_width(int64_t value, unsigned width)
     return width == 32 ? (int64_t)(int32_t)value : value;
 }
 
-/* ADD/SUB/CMP immediate: an unsigned 12-bit field (the sign picks the
+bool arm64_arith_immediate(uint64_t magnitude)
+{
+    uint64_t shifted = magnitude >> ARM64_ARITH_IMM_SHIFT;
+    return magnitude <= ARM64_ARITH_IMM_MAX || ((magnitude & ARM64_ARITH_IMM_MAX) == 0 && shifted <= ARM64_ARITH_IMM_MAX);
+}
+
+const char *arm64_arith_immediate_text(char buffer[ARM64_ARITH_IMM_TEXT], uint64_t magnitude)
+{
+    if (magnitude <= ARM64_ARITH_IMM_MAX)
+        snprintf(buffer, ARM64_ARITH_IMM_TEXT, "#%llu", (unsigned long long)magnitude);
+    else
+        snprintf(buffer, ARM64_ARITH_IMM_TEXT, "#%llu, lsl #%d", (unsigned long long)(magnitude >> ARM64_ARITH_IMM_SHIFT), ARM64_ARITH_IMM_SHIFT);
+    return buffer;
+}
+
+/* ADD/SUB/CMP immediate: the shifted 12-bit field (the sign picks the
  * opposite instruction). */
 static bool mir_arith_imm(int64_t value)
 {
-    return value >= -ARM64_ARITH_IMM_MAX && value <= ARM64_ARITH_IMM_MAX;
+    return value != INT64_MIN && arm64_arith_immediate(value < 0 ? (uint64_t)-value : (uint64_t)value);
+}
+
+/* The field's spelling of |value| for mir_arith_imm's `value`. */
+static const char *mir_arith_imm_text(char buffer[ARM64_ARITH_IMM_TEXT], int64_t value)
+{
+    return arm64_arith_immediate_text(buffer, value < 0 ? (uint64_t)-value : (uint64_t)value);
 }
 
 bool arm64_compare_immediate(int64_t value, unsigned width)
@@ -1153,7 +1182,7 @@ void arm64_emit_frame_access(anvil_strbuf_t *code,
                              const char *reg,
                              int offset)
 {
-    if (offset <= 255) {
+    if (offset <= -ARM64_UNSCALED_MIN) {
         anvil_strbuf_appendf(code, "\t%s %s, [x29, #-%d]\n", op, reg, offset);
     } else {
         arm64_emit_add_offset(code, "x16", "x29", -(int64_t)offset);
@@ -1168,7 +1197,7 @@ static void mir_emit_sp_access(anvil_strbuf_t *code,
 {
     if (offset < 0) return;
 
-    if (offset <= 4095) {
+    if (offset <= ARM64_SCALED_OFFSET_MAX) {
         anvil_strbuf_appendf(code, "\t%s %s, [sp, #%d]\n", op, reg, offset);
     } else {
         arm64_emit_add_offset(code, "x16", "sp", offset);
@@ -1189,7 +1218,7 @@ static bool mir_emit_incoming_stack_access(anvil_strbuf_t *code,
     if (argument < 0 || argument > INT32_MAX - 16)
         return false;
     int offset = 16 + (int)argument;
-    if (offset <= 4095) {
+    if (offset <= ARM64_SCALED_OFFSET_MAX) {
         anvil_strbuf_appendf(code, "\t%s %s, [x29, #%d]\n", op, reg, offset);
     } else {
         arm64_emit_add_offset(code, "x16", "x29", offset);
@@ -1232,7 +1261,7 @@ static bool mir_offset_fits_scaled_address(int size, int64_t offset)
 {
     if (offset < 0) return false;
     if (size <= 0) size = 1;
-    return (offset % size) == 0 && (offset / size) <= 4095;
+    return (offset % size) == 0 && (offset / size) <= ARM64_SCALED_OFFSET_MAX;
 }
 
 static void mir_emit_base_offset_access(anvil_strbuf_t *code,
@@ -1247,7 +1276,7 @@ static void mir_emit_base_offset_access(anvil_strbuf_t *code,
     } else if (mir_offset_fits_scaled_address(size, offset)) {
         anvil_strbuf_appendf(code, "\t%s %s, [%s, #%lld]\n",
                              op, reg, base, (long long)offset);
-    } else if (offset >= -256 && offset <= 255) {
+    } else if (offset >= ARM64_UNSCALED_MIN && offset <= ARM64_UNSCALED_MAX) {
         /* Unscaled form: ldr -> ldur, strb -> sturb, ldrsw -> ldursw. */
         anvil_strbuf_appendf(code, "\t%.2su%s %s, [%s, #%lld]\n",
                              op, op + 2, reg, base, (long long)offset);
@@ -2000,6 +2029,18 @@ static bool mir_unsigned_field(const anvil_rotate_mask_t *rm, const char **op, u
     return false;
 }
 
+/* `op d, source, #lsb, #width` printed at `reader` in place of it. */
+static void mir_claim_field(arm64_mir_emit_t *emit, size_t reader, anvil_mir_vreg_t source, unsigned bits, const char *op, unsigned lsb,
+                            unsigned width)
+{
+    emit->field_bits = bits;
+    emit->field_target = reader;
+    emit->field_source = source;
+    emit->field_op = op;
+    emit->field_lsb = lsb;
+    emit->field_width = width;
+}
+
 /* The shift or mask at `instr_index` composed with its only reader (a
  * shift or mask by a constant, or an arithmetic right shift after a left
  * one) into one bitfield move printed at the reader: ubfx/ubfiz, or
@@ -2035,12 +2076,7 @@ static bool mir_fold_field(arm64_mir_emit_t *emit, size_t instr_index, const anv
         return false;
     if (between != SIZE_MAX)
         emit->skip[between] = true;
-    emit->field_bits = bits;
-    emit->field_target = reader;
-    emit->field_source = source;
-    emit->field_op = op;
-    emit->field_lsb = lsb;
-    emit->field_width = width;
+    mir_claim_field(emit, reader, source, bits, op, lsb, width);
     return true;
 }
 
@@ -2160,8 +2196,9 @@ static void mir_emit_carry_source(arm64_mir_emit_t *emit, size_t index, const an
     int64_t imm;
     if (mir_rhs_immediate(emit, index, info, &imm)) {
         bool add = !subtract == (imm >= 0);
+        char field[ARM64_ARITH_IMM_TEXT];
         if (!emit->failed)
-            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, #%lld\n", add ? "adds" : "subs", dst, a, (long long)(imm < 0 ? -imm : imm));
+            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", add ? "adds" : "subs", dst, a, mir_arith_imm_text(field, imm));
         return;
     }
     const char *b = mir_reg_name(emit, rhs);
@@ -2182,8 +2219,9 @@ static void mir_emit_carry_flags(arm64_mir_emit_t *emit, size_t index, const anv
     const char *a = mir_reg_name(emit, below);
     int64_t imm;
     if (below == lhs && mir_rhs_immediate(emit, index, info, &imm)) {
+        char field[ARM64_ARITH_IMM_TEXT];
         if (!emit->failed)
-            anvil_strbuf_appendf(&emit->code, "\t%s %s, #%lld\n", imm < 0 ? "cmn" : "cmp", a, (long long)(imm < 0 ? -imm : imm));
+            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", imm < 0 ? "cmn" : "cmp", a, mir_arith_imm_text(field, imm));
         return;
     }
     const char *b = mir_reg_name(emit, above);
@@ -2338,8 +2376,9 @@ static void mir_emit_binary(arm64_mir_emit_t *emit,
             case ANVIL_MIR_OP_ADD:
             case ANVIL_MIR_OP_SUB: {
                 bool add = (info->op == ANVIL_MIR_OP_ADD) == (imm >= 0);
+                char field[ARM64_ARITH_IMM_TEXT];
                 mir_offer_flags(emit, info->def, emit->code.len + 1, add ? "adds" : "subs");
-                anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, #%lld\n", add ? "add" : "sub", dst, a, (long long)(imm < 0 ? -imm : imm));
+                anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", add ? "add" : "sub", dst, a, mir_arith_imm_text(field, imm));
                 return;
             }
             case ANVIL_MIR_OP_MUL: {
@@ -2588,8 +2627,9 @@ static void mir_emit_cmp(arm64_mir_emit_t *emit,
             mir_fuse(emit, instr_index, cond);
             return;
         }
+        char field[ARM64_ARITH_IMM_TEXT];
         if (immediate)
-            anvil_strbuf_appendf(&emit->code, "\t%s %s, #%lld\n", imm < 0 ? "cmn" : "cmp", a, (long long)(imm < 0 ? -imm : imm));
+            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", imm < 0 ? "cmn" : "cmp", a, mir_arith_imm_text(field, imm));
         else
             anvil_strbuf_appendf(&emit->code, "\tcmp %s, %s\n", a, b);
         if (mir_fuse(emit, instr_index, cond))
@@ -2726,7 +2766,7 @@ static void mir_emit_frame_addr(arm64_mir_emit_t *emit,
     const char *dst = mir_reg_name(emit, info->def);
     if (emit->failed) return;
 
-    arm64_emit_add_offset(&emit->code, dst, "x29", -(int64_t)emit->frame_slot_offsets[info->frame_slot]);
+    arm64_emit_add_offset(&emit->code, dst, "x29", (info->has_imm ? info->imm : 0) - (int64_t)emit->frame_slot_offsets[info->frame_slot]);
 }
 
 static void mir_emit_dyn_alloca(arm64_mir_emit_t *emit,
@@ -2971,7 +3011,7 @@ static bool mir_post_index(arm64_mir_emit_t *emit, size_t instr_index, anvil_mir
     return true;
 }
 
-/* An in-place `add p, p, #k` (-256..255) whose next reader or writer of
+/* An in-place `add p, p, #k` (ARM64_UNSCALED_MIN to ARM64_UNSCALED_MAX) whose next reader or writer of
  * p's register in the block is an access at [p] (not loading into p):
  * the access writes p back first (pre-index), the add prints nothing. */
 static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
@@ -2981,7 +3021,7 @@ static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvi
     const anvil_regalloc_assignment_t *b = anvil_mir_get_assignment(emit->mir, info->def), *l = anvil_mir_get_assignment(emit->mir, lhs);
     const anvil_mir_vreg_info_t *bi = anvil_mir_get_vreg_info(emit->mir, info->def);
     if (!emit->pre_disp || !b || !l || b->spilled || l->spilled || b->phys_reg != l->phys_reg || !bi || bi->reg_class != ANVIL_MIR_REG_GPR ||
-        bi->size_bits != 64 || !mir_rhs_immediate(emit, instr_index, info, &disp) || disp < -256 || disp > 255)
+        bi->size_bits != 64 || !mir_rhs_immediate(emit, instr_index, info, &disp) || disp < ARM64_UNSCALED_MIN || disp > ARM64_UNSCALED_MAX)
         return false;
     bool writes;
     anvil_mir_instr_info_t next;
@@ -3017,46 +3057,56 @@ static const char *mir_stored_name(arm64_mir_emit_t *emit, anvil_mir_vreg_t valu
     return mir_reg_name(emit, value);
 }
 
+static bool mir_frame_base(arm64_mir_emit_t *emit, anvil_mir_vreg_t base, int64_t *offset);
+
 /* The access right after instruction `index` (base `base`, the loaded or
  * stored `value`, `size` bytes at `offset`) when the two make one ldp/stp:
  * the same kind, plain, through the same base register at offset + size,
  * of the same class and width, and for loads into distinct registers
- * other than the base.  Marks it printed and prints the pair, written back
- * when it starts at [base] and an in-place add of the base follows. */
+ * other than the base.  With `frame`, `base` is a frame address in no
+ * register (mir_frame_base) and `offset` counts from x29, as the next
+ * access's must.  Marks it printed and prints the pair, written back when
+ * it starts at [base] and an in-place add of the base follows. */
 static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t base, anvil_mir_vreg_t value,
-                          int size, int64_t offset, bool load)
+                          int size, int64_t offset, bool load, bool frame)
 {
     size_t next_index = anvil_mir_isel_next_printed(emit->mir, &emit->isel, index);
     anvil_mir_instr_info_t next;
     if (!emit->skip || (size != 4 && size != 8 && size != 16) || offset % size || offset / size < -64 || offset / size > 62 ||
         next_index == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, next_index, &next) || next.block != info->block ||
         next.op != info->op || next.index_scale || mir_claimed(emit, next_index) || (emit->pre_disp && emit->pre_disp[next_index]) ||
-        next.clobbers[ANVIL_MIR_REG_GPR] || next.scratch[ANVIL_MIR_REG_GPR] || (next.has_imm ? next.imm : 0) != offset + size)
+        next.clobbers[ANVIL_MIR_REG_GPR] || next.scratch[ANVIL_MIR_REG_GPR])
         return false;
     anvil_mir_vreg_t next_base = anvil_mir_get_instr_use(emit->mir, next_index, anvil_mir_op_address_operand(next.op));
     anvil_mir_vreg_t next_value = load ? next.def : anvil_mir_get_instr_use(emit->mir, next_index, 0);
-    if (!anvil_mir_isel_whole_address(&emit->isel, next_base))
+    int64_t next_offset = 0;
+    if (frame ? !mir_frame_base(emit, next_base, &next_offset) : !anvil_mir_isel_whole_address(&emit->isel, next_base))
         return false;
-    const anvil_regalloc_assignment_t *b = anvil_mir_get_assignment(emit->mir, base), *nb = anvil_mir_get_assignment(emit->mir, next_base);
+    if (next_offset + (next.has_imm ? next.imm : 0) != offset + size)
+        return false;
+    const anvil_regalloc_assignment_t *b = frame ? NULL : anvil_mir_get_assignment(emit->mir, base);
+    const anvil_regalloc_assignment_t *nb = frame ? NULL : anvil_mir_get_assignment(emit->mir, next_base);
     const anvil_regalloc_assignment_t *v = anvil_mir_get_assignment(emit->mir, value), *nv = anvil_mir_get_assignment(emit->mir, next_value);
     const anvil_mir_vreg_info_t *vi = anvil_mir_get_vreg_info(emit->mir, value), *nvi = anvil_mir_get_vreg_info(emit->mir, next_value);
-    if (!b || !nb || !v || !nv || !vi || !nvi || b->spilled || nb->spilled || v->spilled || nv->spilled || b->phys_reg != nb->phys_reg ||
+    if ((!frame && (!b || !nb || b->spilled || nb->spilled || b->phys_reg != nb->phys_reg)) || !v || !nv || !vi || !nvi || v->spilled || nv->spilled ||
         vi->reg_class != nvi->reg_class || anvil_mir_size_bytes(nvi->size_bits) != size)
         return false;
-    bool gpr = vi->reg_class == ANVIL_MIR_REG_GPR;
+    /* x29, a frame's base, is in no pool: no value shares it. */
+    bool gpr = vi->reg_class == ANVIL_MIR_REG_GPR, shares_base = !frame && gpr && (v->phys_reg == b->phys_reg || nv->phys_reg == b->phys_reg);
     /* Plain loads only (no sign extension); w/x by width. */
     if (load && gpr && ((vi->is_signed && size < 8) || (nvi->is_signed && size < 8)))
         return false;
-    if (load && (v->phys_reg == nv->phys_reg || (gpr && (v->phys_reg == b->phys_reg || nv->phys_reg == b->phys_reg))))
+    if (load && (v->phys_reg == nv->phys_reg || shares_base))
         return false;
     const char *first = load ? mir_reg_name(emit, value) : mir_stored_name(emit, value, size);
-    const char *second = load ? mir_reg_name(emit, next_value) : mir_stored_name(emit, next_value, size), *base_name = mir_reg_name(emit, base);
+    const char *second = load ? mir_reg_name(emit, next_value) : mir_stored_name(emit, next_value, size);
+    const char *base_name = frame ? "x29" : mir_reg_name(emit, base);
     if (emit->failed)
         return false;
     emit->skip[next_index] = true;
     int64_t post = 0;
     /* Writeback: neither register is the base. */
-    if (offset == 0 && !(gpr && (v->phys_reg == b->phys_reg || nv->phys_reg == b->phys_reg)) &&
+    if (!frame && offset == 0 && !shares_base &&
         mir_post_index(emit, next_index, base, next_value, &post, -64 * (int64_t)size, 63 * (int64_t)size, size)) {
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, [%s], #%lld\n", load ? "ldp" : "stp", first, second, base_name, (long long)post);
         return true;
@@ -3146,7 +3196,9 @@ static void mir_emit_load(arm64_mir_emit_t *emit,
         dst = mir_gpr_name_for_size(dst_phys, x_form ? 8 : 4);
     int64_t frame = 0;
     if (mir_frame_base(emit, ptr, &frame)) {
-        mir_emit_base_offset_access(&emit->code, mir_load_op(def_info->reg_class, size, is_signed), dst, "x29", size, frame + (info->has_imm ? info->imm : 0));
+        int64_t at = frame + (info->has_imm ? info->imm : 0);
+        if (loaded != info->def || !mir_emit_pair(emit, instr_index, info, ptr, info->def, size, at, true, true))
+            mir_emit_base_offset_access(&emit->code, mir_load_op(def_info->reg_class, size, is_signed), dst, "x29", size, at);
         return;
     }
     if (info->index_scale) {
@@ -3161,10 +3213,10 @@ static void mir_emit_load(arm64_mir_emit_t *emit,
                              emit->pre_disp[instr_index]);
         return;
     }
-    if (loaded == info->def && mir_emit_pair(emit, instr_index, info, ptr, info->def, size, info->has_imm ? info->imm : 0, true))
+    if (loaded == info->def && mir_emit_pair(emit, instr_index, info, ptr, info->def, size, info->has_imm ? info->imm : 0, true, false))
         return;
     int64_t post = 0;
-    if (!(info->has_imm && info->imm) && mir_post_index(emit, instr_index, ptr, loaded, &post, -256, 255, 1)) {
+    if (!(info->has_imm && info->imm) && mir_post_index(emit, instr_index, ptr, loaded, &post, ARM64_UNSCALED_MIN, ARM64_UNSCALED_MAX, 1)) {
         anvil_strbuf_appendf(&emit->code, "\t%s %s, [%s], #%lld\n", mir_load_op(def_info->reg_class, size, is_signed), dst, base,
                              (long long)post);
         return;
@@ -3195,7 +3247,8 @@ static void mir_emit_store(arm64_mir_emit_t *emit, size_t instr_index)
     }
     int64_t frame = 0;
     if (mir_frame_base(emit, ptr, &frame)) {
-        mir_emit_base_offset_access(&emit->code, mir_store_op(value_info->reg_class, size), src, "x29", size, frame + offset);
+        if (!mir_emit_pair(emit, instr_index, &info, ptr, value, size, frame + offset, false, true))
+            mir_emit_base_offset_access(&emit->code, mir_store_op(value_info->reg_class, size), src, "x29", size, frame + offset);
         return;
     }
     if (info.index_scale) {
@@ -3209,10 +3262,10 @@ static void mir_emit_store(arm64_mir_emit_t *emit, size_t instr_index)
         anvil_strbuf_appendf(&emit->code, "\t%s %s, [%s, #%d]!\n", mir_store_op(value_info->reg_class, size), src, base, emit->pre_disp[instr_index]);
         return;
     }
-    if (mir_emit_pair(emit, instr_index, &info, ptr, value, size, offset, false))
+    if (mir_emit_pair(emit, instr_index, &info, ptr, value, size, offset, false, false))
         return;
     int64_t post = 0;
-    if (offset == 0 && mir_post_index(emit, instr_index, ptr, value, &post, -256, 255, 1)) {
+    if (offset == 0 && mir_post_index(emit, instr_index, ptr, value, &post, ARM64_UNSCALED_MIN, ARM64_UNSCALED_MAX, 1)) {
         anvil_strbuf_appendf(&emit->code, "\t%s %s, [%s], #%lld\n", mir_store_op(value_info->reg_class, size), src, base, (long long)post);
         return;
     }
@@ -3310,6 +3363,30 @@ static bool mir_fold_extension(arm64_mir_emit_t *emit, size_t instr_index, const
     return true;
 }
 
+/* A sign extension of a byte, halfword or word read only by a left shift
+ * by a constant shortly after: one sbfiz at the shift (`sbfiz x0, x1, #3,
+ * #32` for (i64)w << 3), through mir_fold_field's printing; a zero
+ * extension is a mask, which mir_fold_field composes (ubfiz).  Prints
+ * nothing when it folds. */
+static bool mir_fold_sign_extension_shift(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t source,
+                                          int src_size)
+{
+    if (emit->field_target != SIZE_MAX || !emit->skip || (src_size != 1 && src_size != 2 && src_size != 4))
+        return false;
+    size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, instr_index, 8, false);
+    anvil_mir_instr_info_t next;
+    int64_t amount;
+    if (reader == SIZE_MAX || mir_claimed(emit, reader) || !anvil_mir_get_instr_info(emit->mir, reader, &next) || next.op != ANVIL_MIR_OP_SHL ||
+        next.def == ANVIL_MIR_NO_VREG || anvil_mir_get_instr_use(emit->mir, reader, 0) != info->def || !mir_rhs_immediate(emit, reader, &next, &amount))
+        return false;
+    const anvil_mir_vreg_info_t *result = anvil_mir_get_vreg_info(emit->mir, next.def);
+    unsigned bits = mir_gpr_width(emit->mir, info->def), field = (unsigned)src_size * 8;
+    if (!result || result->reg_class != ANVIL_MIR_REG_GPR || mir_gpr_width(emit->mir, next.def) != bits || amount <= 0 || amount >= (int64_t)bits)
+        return false;
+    mir_claim_field(emit, reader, source, bits, "sbfiz", (unsigned)amount, field < bits - (unsigned)amount ? field : bits - (unsigned)amount);
+    return true;
+}
+
 static void mir_emit_gpr_extend(arm64_mir_emit_t *emit,
                                 size_t instr_index,
                                 const anvil_mir_instr_info_t *info,
@@ -3341,7 +3418,9 @@ static void mir_emit_gpr_extend(arm64_mir_emit_t *emit,
     /* An extension printing nothing (a copy in its own register) saves no
      * instruction as the reader's extended operand, which some cores run
      * a cycle slower than a plain one. */
-    if (!(form == ARM64_EXTEND_COPY && same) && mir_fold_extension(emit, instr_index, info, src, src_size, dst_size, sign_extend))
+    if (!(form == ARM64_EXTEND_COPY && same) && src_size < dst_size &&
+        (mir_fold_extension(emit, instr_index, info, src, src_size, dst_size, sign_extend) ||
+         (sign_extend ? mir_fold_sign_extension_shift(emit, instr_index, info, src, src_size) : mir_fold_field(emit, instr_index, info, 0))))
         return;
     const char *dst_w = arm64_wreg_names[dst_assignment->phys_reg];
     const char *src_w = arm64_wreg_names[src_assignment->phys_reg];
@@ -4186,14 +4265,14 @@ void arm64_emit_add_offset(anvil_strbuf_t *code, const char *dst, const char *sr
         int64_t magnitude = offset < 0 ? -offset : offset;
         int64_t high = magnitude >> ARM64_ARITH_IMM_SHIFT;
         int64_t low = magnitude & ARM64_ARITH_IMM_MAX;
-        if (high == 0) {
-            anvil_strbuf_appendf(code, "\t%s %s, %s, #%lld\n", op, dst, src, (long long)low);
+        char field[ARM64_ARITH_IMM_TEXT];
+        if (arm64_arith_immediate((uint64_t)magnitude)) {
+            anvil_strbuf_appendf(code, "\t%s %s, %s, %s\n", op, dst, src, arm64_arith_immediate_text(field, (uint64_t)magnitude));
             return;
         }
-        if (low == 0 || arm64_mov_imm_count(magnitude, 64) > 1) {
-            anvil_strbuf_appendf(code, "\t%s %s, %s, #%lld, lsl #%d\n", op, dst, src, (long long)high, ARM64_ARITH_IMM_SHIFT);
-            if (low != 0)
-                anvil_strbuf_appendf(code, "\t%s %s, %s, #%lld\n", op, dst, dst, (long long)low);
+        if (arm64_mov_imm_count(magnitude, 64) > 1) {
+            anvil_strbuf_appendf(code, "\t%s %s, %s, %s\n", op, dst, src, arm64_arith_immediate_text(field, (uint64_t)(high << ARM64_ARITH_IMM_SHIFT)));
+            anvil_strbuf_appendf(code, "\t%s %s, %s, %s\n", op, dst, dst, arm64_arith_immediate_text(field, (uint64_t)low));
             return;
         }
     }

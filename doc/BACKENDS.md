@@ -50,6 +50,7 @@ order), the CPU model what the *implementation* adds.  Examples:
 | SystemZ `LGFI` / `MSGFI` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) / `ANVIL_FEATURE_ZARCH_GIE` (z10) | `LGF` / `MSG` from a literal |
 | SystemZ `AHI`/`CHI`/`MHI` immediates | `ANVIL_FEATURE_ZARCH_IMMREL` (S/390 G1+, every z) | register forms or `C`/`CL` from a literal (S/370) |
 | SystemZ `NILF`/`OILF`/`XILF` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `N`/`O`/`X` from a literal |
+| SystemZ `AFI`/`AGFI` (adds and subtracts of a 32-bit constant; `systemz_add_immediate_form`), `ALFI`/`ALGFI` and `SLFI`/`SLGFI` for a carry chain's add or subtract of a constant (`systemz_carry_immediate`) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `AHI` within 16 bits, else the constant in a register |
 | SystemZ `CFI`/`CLFI`, `CGFI`/`CLGFI` (compares with a 32-bit immediate) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `C`/`CL` from a literal (32-bit), a register (64-bit) |
 | SystemZ compares of storage with a halfword immediate (`CHHSI`/`CHSI`/`CGHSI`, `CLHHSI`/`CLFHSI`/`CLGHSI`) | `ANVIL_FEATURE_ZARCH_GIE` (z10); `CLI` (a byte) on every model, `CLIY` with `ANVIL_FEATURE_ZARCH_LONGDISP` | the load, then a register compare with the immediate |
 | Scalar operations priced by table (`ANVIL_MIR_OP_SCALAR`: FMA, FSQRT, ROTL, UMULH/SMULH) | the same tables, `ANVIL_VECTOR_SHAPE_SCALAR` rows: x86-64 and i386 FMA3 (`ANVIL_FEATURE_X86_FMA`, VEX: `vfmadd213sd` when the result's register holds a multiplicand, else `vfmadd231sd` with the addend copied into it; on x86-64 a load read only by it is its memory operand where the result's register holds another operand (the i386 printer folds no scalar FP load, `fp_memory_operands`): the addend of `vfmadd213sd`, a multiplicand of `vfmadd231sd`, or of `vfmadd132sd` when the result's register holds the other one; vector FMA3 alike, on x86-64 and i386), `rol`; x86-64 `sqrtsd`, `mul`/`imul` into RDX:RAX; i386 `sqrtsd` with `ANVIL_FEATURE_X86_SSE2`, else x87 `fsqrt`, `mull`/`imull` (32-bit only: a 64-bit high half or rotate would be a register pair); ARM64 `fmadd`, `fsqrt`, `ror`, `umulh`/`smulh` (`umull`/`smull` + `lsr #32` for words); PowerPC `fmadd`, `fsqrt` with `ANVIL_FEATURE_PPC_FSQRT` (970, POWER), `rotlw`, `mulhwu`/`mulhw`, `rotld`/`mulhdu`/`mulhd` in 64-bit mode; z/Architecture `RLL`/`RLLG`, `MLR`/`MR`/`MLGR` into the R0:R1 pair, `MGRK` (`ANVIL_FEATURE_ZARCH_MISCEXT2`, z14) for a signed 64-bit high half; S/390 and S/370 `MR` (signed words only). A row's `form` (`anvil_vector_isa_t.form`, `ANVIL_VECTOR_FORM_PLAIN` or a backend's own values) tells the printer how to write a row whose sequence its mnemonic does not spell: x86 `X86_FORM_FMA3` and the accumulate forms (`X86_FORM_SUM_HALVES`, `X86_FORM_SUM_ABSOLUTE_DIFFERENCES`, `X86_FORM_MULTIPLY_ADD_WORDS`/`BYTES`, `X86_FORM_EXTEND_DWORDS`, `X86_FORM_INTERLEAVE_DWORDS`), ARM64 `ARM64_FORM_ACROSS` (an across-lane reduction) and `ARM64_FORM_HALVES` (halves folded with `ext`), PowerPC `PPC_FORM_VSX` (a VSX instruction, its operands named as VSX registers; a plain row is AltiVec), `PPC_FORM_FMA_VSX`, `PPC_FORM_SUM_GROUPS`/`PRODUCTS`, `PPC_FORM_WORDS`, SystemZ `SYSTEMZ_FORM_HIGH_PAIR`/`SYSTEMZ_FORM_HIGH_DISTINCT`. No printer reads a row's mnemonic text to choose what it prints: a sequence's other instructions come from the form and the lanes (the x86 FMA operand order, the PowerPC odd products) | priced 0: front ends keep their library call (FMA/FSQRT on G3/G4 and SystemZ); division by constants stays a division (a signed 64-bit one before z14; on S/390 and S/370 every one: no logical multiply, and `DR` costs less than the signed reciprocal, see the division cost row) |
@@ -131,9 +132,12 @@ only definition is a `MOV` of an immediate), how often each vreg is used, and
 which constant `MOV`s are still needed.  Each printer supplies one callback
 saying which operands it encodes as immediates (x86 imm32: any constant of a
 32-bit operation, modulo 2^32, and a sign-extended one of a 64-bit
-operation; ARM64 12-bit arithmetic and bitmask immediates, PowerPC 16-bit
-D-forms, SystemZ by CPU facility), so a folded constant never occupies a
-register.  `mir_isel.h` also holds `anvil_mir_isel_fits_int16` (a signed
+operation; ARM64 12-bit arithmetic immediates, plain or shifted left 12
+(`arm64_arith_immediate`, adds, subtracts and compares), and bitmask
+immediates; PowerPC 16-bit D-forms and, for an add, `addis` of a multiple
+of 2^16 (`ppc_shifted_simm16`) and ISA 3.1's 34-bit `paddi`; SystemZ by CPU
+facility, an add `AHI`'s halfword or `AFI`/`AGFI`'s fullword), so a folded
+constant never occupies a register.  `mir_isel.h` also holds `anvil_mir_isel_fits_int16` (a signed
 16-bit field, PowerPC's and SystemZ's `simm16`); every printer, like
 MachineIR's frame layout, takes a value's bytes from `anvil_mir_size_bytes`
 (`anvil_internal.h`).  A zero extension from 32 bits in the same register
@@ -157,9 +161,14 @@ either extension into the address.  A shift or mask by a constant read only by a
 (`anvil_mir_rotate_mask_pair`, `rotate_mask.h`) is one rotate-and-mask where
 its mask is one run of ones the target spells: PowerPC `rlwinm`/`rldicl`/
 `rldicr`/`rldic`, SystemZ `RISBG` (general-instructions extension), ARM64
-`ubfx`/`ubfiz` (the field taken to or from bit 0); ARM64 also folds
-`(x << a) >> b` with a sign into `sbfx`/`sbfiz`, which no other target has
-in one instruction.  A load read only by an extension is one extending load:
+`ubfx`/`ubfiz` (the field taken to or from bit 0). A zero extension of a
+byte, halfword or word counts as an AND with the source's bits, so
+`(u64)w << 3` is one `rldic`, `RISBG` or `ubfiz`. ARM64 also folds
+`(x << a) >> b` with a sign into `sbfx`/`sbfiz`, and a sign extension read
+only by a left shift by a constant into `sbfiz`
+(`mir_fold_sign_extension_shift`; PowerPC's is `extswsli`, ISA 3.0, from a
+word). x86 has no rotate-and-mask or bitfield insert, and SystemZ no
+sign-extending one.  A load read only by an extension is one extending load:
 x86 folds it into the extension (`movsbq`/`movswq`/`movslq`, `movzbl`/`movzwl`,
 `movl` from memory), ARM64 and SystemZ load straight into the extension's
 register when it comes right after (`anvil_mir_isel_extending_reader`;
@@ -206,8 +215,10 @@ registers: x86 `add`/`sub`/`neg` then `adc`/`sbb` (an immediate x as the
 `adds`/`subs` then `adc`/`sbc` (after `subs` the carry flag is the absence
 of a borrow, which `sbc` reads; a constant c added is `subs` of -c, whose
 carry is the same), and z/Architecture's logical adds and subtracts
-(`ALR`/`SLR`, their G, K and storage forms; not `AHI`, whose condition
-code tells no carry) then `ALCR`/`SLBR`; on ARM64 and SystemZ x is in a
+(`ALR`/`SLR`, their G, K and storage forms, and with the extended-immediate
+facility `ALFI`/`ALGFI` and `SLFI`/`SLGFI` of a constant's magnitude,
+`systemz_carry_immediate`; not `AHI` or `AFI`, whose condition code tells
+no carry) then `ALCR`/`SLBR`; on ARM64 and SystemZ x is in a
 register, and the step reads no folded product or shift on any target.  A
 compare that no such add or subtract precedes, extended and added to x
 (subtracted from it), is a step whose carry is the compare's own where a
@@ -776,11 +787,18 @@ Integer constants take no memory on ARM64 and PowerPC. ARM64
 from more matching 16-bit chunks) followed by a `movk` per remaining chunk, an
 `orr` of a logical (bitmask) immediate, and such an `orr` followed by one
 `movk`; `arm64_mov_imm_count` gives the count the spill and hoisting
-rules read. PowerPC 64-bit builds a word above `INT32_MAX` that only word
-operations read (`mullw`, `divw`/`divwu`, `mulhw`/`mulhwu`, `cmpw`/`cmplw`) as
-the sign-extended word, `lis`+`ori`, instead of `li 0`+`oris`+`ori`; one pass
-over the function before printing marks the values something else reads
-(`ppc_word_reads_build`).
+rules read. PowerPC 64-bit builds a word above `INT32_MAX` that only the low
+word of is read as the sign-extended word, `lis`+`ori`, instead of
+`li 0`+`oris`+`ori`. The readers of the low word alone are the word forms
+(`mullw`, `divw`/`divwu`, `mulhw`/`mulhwu`, `cmpw`/`cmplw`), an extension
+that prints an instruction (`extsw`, `clrldi`), a store of a word or less,
+and an add, subtract, logical operation, left shift, truncation or copy of a
+word whose own result is read so and which the facts do not take as zero
+above its width (an elided extension or a record form would read the upper
+word); one pass over the function before printing, repeated for the values a
+loop carries, marks the rest (`ppc_word_reads_build`, `ppc_operand_reads`).
+A doubleword from 0xffff8000 to 0xffffffff is `li` of the word's signed
+value and `clrldi` of the upper word (two instructions, not three).
 
 **Example: ARM64 Backend Organization**
 
@@ -993,8 +1011,9 @@ its register pools:
 
 ```
 verify-legal  ->  call and instruction clobbers  ->
-anvil_mir_optimize_before_allocation (order_blocks, local_cse,
-fold_address_arithmetic, hoist_loop_constants, coalescing,
+anvil_mir_optimize_before_allocation (order_blocks, address constants,
+local_cse, dead values, frame offsets, fold_address_arithmetic,
+hoist_loop_constants, coalescing,
 duplicate_branch_targets, exit-copy sinking, dead pure values)  ->
 fold_memory_updates  ->  order_blocks  ->  coalesce_copies  ->  split_early_return  ->  printer scratch
 ->  frame addresses across calls  ->  verify-legal  ->  registerless operands
@@ -1032,10 +1051,40 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   to a small test block (pure instructions and a conditional branch) becomes a
   copy of it, keeping one incoming edge, so top-tested loops branch back from
   their latch.
+- **Address constants** (`mir_distribute_address_constants`, first, where
+  the target has an address hook): an address `(inner + c) + x` read only
+  by loads and stores in its block, whose indexed form does not take c as
+  its displacement but whose plain base + displacement form does (the hook
+  asked with scale 0), becomes `inner + x` and each access adds c to its
+  displacement, so neighbouring accesses (`a[i]`, `a[i + 1]`) compute one
+  address and differ in their displacements (ARM64 `[x9, #4]`, PowerPC
+  `4(r11)`). A 32-bit index an access extends in its indexed form keeps
+  that form (ARM64 `sxtw`), and vector accesses with only the indexed form
+  (PowerPC VSX) keep it.
 - **Local value numbering** (`anvil_mir_local_cse`): a repeated pure integer
-  computation in a block becomes a copy of the first; an extension or
-  truncation of a constant known in the block becomes a MOV of the converted
-  constant (an immediate again for its users).
+  computation in a block becomes a copy of the first, and later readers of
+  that copy read the first value (both defined once, same class and size,
+  neither fixed nor live in), so the copy dies (`mir_remove_dead_values`
+  runs next); an extension or truncation of a constant known in the block
+  becomes a MOV of the converted constant (an immediate again for its
+  users).
+- **Frame offsets** (`mir_fold_frame_offsets`): an add or subtract of a
+  constant to a frame slot's address (`FRAME_ADDR`, perhaps with an addend
+  already) becomes a `FRAME_ADDR` whose immediate is the sum (twice the
+  frame's slots and the sum within 32 bits, room for the spills and saves
+  the printers add to the slot's offset), and the slot's own address goes
+  once nothing else reads it. Every printer adds that immediate where it
+  computes the address (x86 `lea`, ARM64 `arm64_emit_add_offset`, PowerPC
+  `ppc_emit_frame_slot_address`, SystemZ `LA`/`LAY`) and where an access
+  spells it (the isel facts' `anvil_mir_isel_frame_address`), so `&a[7]`
+  is one instruction. A slot
+  address other values also read is taken into a new `FRAME_ADDR` only
+  while twice the frame's slots and the offset stay within the target's
+  frame reach (`anvil_mir_func_set_frame_reach`, `frame_reach` in
+  `anvil_mir_allocation_t`: lea's 32 bits, ARM64's 12-bit add field,
+  PowerPC's 16 bits, SystemZ's `LA` or `LAY` displacement); past it each
+  address would rebuild its far offset. ARM64 pairs neighbouring accesses
+  through the frame base (`ldp`/`stp` at `[x29, #-off]`).
 - **Loops** (`anvil_mir_loops_build`, `src/machine/liveness.c`): the
   natural loops of the block graph, by the analysis the IR uses
   (`anvil_graph_loop_analysis` over `anvil_graph_t`, with dominators from the
@@ -1133,7 +1182,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   or `sym+disp(%rip)` (x86-64, no index), with no `lea`. ARM64 and PowerPC
   take a frame slot's address as the base of a plain (not indexed) access
   (`anvil_mir_isel_takes_frame_base`, their shared hook): `[x29, #-off]`
-  (`ldur`/`stur` below zero; past the immediate forms through x16, its
+  (`ldp`/`stp` for two neighbours, `mir_emit_pair` with its frame base;
+  `ldur`/`stur` below zero; past the immediate forms through x16, its
   address from `arm64_emit_add_offset`, as any large displacement),
   `off(%r31)` or `off(%r1)` (past 16 bits through r0; a byte-reversed
   access, X-form only, through r0 unless the displacement is 0); such an
@@ -1185,8 +1235,11 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   through a copy of the address (CSE merged the arithmetic of `out[2 * i]`
   and `out[2 * i + 1]`) counts as an access of what it copies, and the copy
   goes with the arithmetic; an address that adds a constant and is shared
-  through copies keeps it (the accesses displace the register; an index
-  holding the constant would cost a register and SystemZ's `MVHI`). An
+  (by several accesses, directly or through copies) keeps it where the
+  accesses take it as their own displacement (they displace the register;
+  an index holding the constant would cost a register and SystemZ's
+  `MVHI`). A value defined once is never redefined, so it is read at the
+  access wherever it was computed. An
   address folds into all of its accesses or none: one whose displacement
   the indexed form cannot take (ARM64, PowerPC) keeps the arithmetic, and
   folding the others would only keep base and index live beside it.

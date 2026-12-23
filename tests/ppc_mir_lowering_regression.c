@@ -1546,6 +1546,55 @@ static void test_ppc_far_frame_offsets(void)
     }
 }
 
+/* A 32-bit FNV-1a hash: the basis 0x811c9dc5, carried around the loop and
+ * read only through xor, mullw and the final zero extension (clrldi or
+ * rldicl, which read the low word), is built with lis and ori; the upper
+ * word li 0 and oris would clear is never read. */
+static void test_ppc64_word_constant_read_as_word(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE};
+    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
+        anvil_ctx_t *ctx = new_ppc_ctx(arches[a]);
+        if (!ctx)
+            continue;
+        anvil_module_t *mod = anvil_module_create(ctx, "fnv");
+        anvil_type_t *u8 = anvil_type_u8(ctx), *u32 = anvil_type_u32(ctx), *u64 = anvil_type_u64(ctx), *i32 = anvil_type_i32(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, u8), i32};
+        anvil_func_t *fn = anvil_func_create(mod, "fnv", anvil_type_func(ctx, u64, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_block_t *entry = anvil_func_get_entry(fn), *loop = anvil_block_create(fn, "loop"), *done = anvil_block_create(fn, "done");
+        anvil_set_insert_point(ctx, entry);
+        anvil_value_t *bytes = anvil_func_get_param(fn, 0), *count = anvil_func_get_param(fn, 1);
+        bool built = anvil_build_br_cond(ctx, anvil_build_cmp_gt(ctx, count, anvil_const_i32(ctx, 0), "any"), loop, done);
+        anvil_set_insert_point(ctx, loop);
+        anvil_value_t *hash = anvil_build_phi(ctx, u32, "hash"), *index = anvil_build_phi(ctx, i32, "index");
+        anvil_value_t *at = anvil_build_gep(ctx, u8, bytes, &index, 1, "at");
+        anvil_value_t *mixed = anvil_build_xor(ctx, hash, anvil_build_zext(ctx, anvil_build_load(ctx, u8, at, "byte"), u32, "wide"), "mixed");
+        anvil_value_t *next = anvil_build_mul(ctx, mixed, anvil_const_u32(ctx, 16777619u), "next");
+        anvil_value_t *step = anvil_build_add(ctx, index, anvil_const_i32(ctx, 1), "step");
+        built = built && anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, step, count, "more"), loop, done);
+        anvil_set_insert_point(ctx, done);
+        anvil_value_t *result = anvil_build_phi(ctx, u32, "result");
+        built = built && anvil_phi_add_incoming(hash, anvil_const_u32(ctx, 0x811c9dc5u), entry) && anvil_phi_add_incoming(hash, next, loop) &&
+                anvil_phi_add_incoming(index, anvil_const_i32(ctx, 0), entry) && anvil_phi_add_incoming(index, step, loop) &&
+                anvil_phi_add_incoming(result, anvil_const_u32(ctx, 0x811c9dc5u), entry) && anvil_phi_add_incoming(result, next, loop) &&
+                anvil_build_ret(ctx, anvil_build_zext(ctx, result, u64, "hash64"));
+        CHECK(built, "the FNV loop should build");
+        char *text = NULL;
+        size_t len = 0;
+        CHECK(built && anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "the FNV loop generates code");
+        if (text) {
+            check_contains(text, ", 33052\n\tori %r", "the basis is built with lis and ori");
+            check_not_contains(text, "oris", "no upper word is cleared for the basis");
+            check_contains(text, "mullw", "the product is a word multiply");
+            if (failures)
+                fprintf(stderr, "%s\n", text);
+        }
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 int main(void)
 {
     test_ppc_vectors_across_calls_keep_preserved_registers();
@@ -1568,6 +1617,7 @@ int main(void)
     test_ppc_emits_interleaved_block_ownership_correctly();
     test_ppc64_legalizes_unequal_width_pointer_casts();
     test_ppc_far_frame_offsets();
+    test_ppc64_word_constant_read_as_word();
 
     if (failures) {
         fprintf(stderr, "%d PowerPC MachineIR regression test(s) failed\n",

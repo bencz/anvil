@@ -86,10 +86,22 @@ static unsigned gpr_bits(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg)
 }
 
 /* The instruction at `index` on `bits`-bit operands: its constant and
- * the operand it applies to (the first; either for an AND). */
+ * the operand it applies to (the first; either for an AND).  A zero
+ * extension of a byte, halfword or word to 32 or 64 bits is an AND of its
+ * operand's register with the source's bits. */
 static bool instr_operand(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info,
                           int64_t *imm, anvil_mir_vreg_t *operand, unsigned *bits)
 {
+    if (info->op == ANVIL_MIR_OP_ZEXT && info->num_uses == 1 && info->def != ANVIL_MIR_NO_VREG) {
+        *operand = anvil_mir_get_instr_use(mir, index, 0);
+        const anvil_mir_vreg_info_t *from = *operand == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, *operand);
+        *bits = gpr_bits(mir, info->def);
+        if (!from || from->reg_class != ANVIL_MIR_REG_GPR || (from->size_bits != 8 && from->size_bits != 16 && from->size_bits != 32) ||
+            from->size_bits >= *bits)
+            return false;
+        *imm = (int64_t)anvil_opt_width_mask(from->size_bits);
+        return true;
+    }
     if (info->num_uses != 2 || info->def == ANVIL_MIR_NO_VREG ||
         (info->op != ANVIL_MIR_OP_SHL && info->op != ANVIL_MIR_OP_SHR && info->op != ANVIL_MIR_OP_AND && info->op != ANVIL_MIR_OP_MUL))
         return false;
@@ -133,7 +145,8 @@ bool anvil_mir_rotate_mask_pair(const anvil_mir_func_t *mir, const anvil_mir_ise
         return false;
     unsigned width = second_bits > min_width ? second_bits : min_width;
     anvil_rotate_mask_t first, second;
-    if (!anvil_rotate_mask_of(info.op, first_imm, first_bits, width, &first) || !anvil_rotate_mask_of(next.op, second_imm, second_bits, width, &second))
+    anvil_mir_opcode_t first_op = info.op == ANVIL_MIR_OP_ZEXT ? ANVIL_MIR_OP_AND : info.op, second_op = next.op == ANVIL_MIR_OP_ZEXT ? ANVIL_MIR_OP_AND : next.op;
+    if (!anvil_rotate_mask_of(first_op, first_imm, first_bits, width, &first) || !anvil_rotate_mask_of(second_op, second_imm, second_bits, width, &second))
         return false;
     *out = anvil_rotate_mask_then(&first, &second);
     *reader = at;

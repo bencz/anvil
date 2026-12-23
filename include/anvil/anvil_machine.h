@@ -331,8 +331,9 @@ typedef enum {
 } anvil_mir_index_extend_t;
 
 /* Target addressing: may a `access_bits` load/store use base + index *
- * scale + disp, the index widened by `extend`? Targets without indexed
- * modes pass no hook. */
+ * scale + disp, the index widened by `extend`? A scale of 0 asks for base
+ * + disp, no index (`extend` plain): whether the access's own form encodes
+ * that displacement. Targets without indexed modes pass no hook. */
 typedef bool (*anvil_mir_address_mode_fn)(void *user, unsigned scale, int64_t disp, uint16_t access_bits, anvil_mir_index_extend_t extend);
 
 /* Folds base + index * scale (an ADD of a MUL/SHL by a constant, or of a
@@ -484,6 +485,12 @@ FILE *anvil_mir_func_dump(const anvil_mir_func_t *func);
  * then a spilled argument is read again from there, with no spill slot or
  * store of its own (anvil_mir_instr_recomputable).  False by default. */
 void anvil_mir_func_set_incoming_args_reloadable(anvil_mir_func_t *func, bool reloadable);
+/* The largest frame offset the printer adds to the frame register in one
+ * instruction when it computes a frame slot's address.  A slot's address
+ * that several values read takes their constants into FRAME_ADDRs of
+ * their own only while the frame stays within half of it (the other half
+ * left to spill slots and saved registers); 0 by default: never. */
+void anvil_mir_func_set_frame_reach(anvil_mir_func_t *func, int64_t bytes);
 anvil_cpu_features_t anvil_mir_func_cpu_features(const anvil_mir_func_t *func);
 anvil_cpu_model_t anvil_mir_func_cpu_model(const anvil_mir_func_t *func);
 anvil_linkage_t anvil_mir_func_linkage(const anvil_mir_func_t *func);

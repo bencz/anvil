@@ -26,6 +26,9 @@ typedef enum {
     SYSTEMZ_SAR_DISTINCT,
     SYSTEMZ_ADD_IMMEDIATE,
     SYSTEMZ_ADD_IMMEDIATE_DISTINCT,
+    SYSTEMZ_ADD_FULLWORD_IMMEDIATE,
+    SYSTEMZ_ADD_LOGICAL_IMMEDIATE,
+    SYSTEMZ_SUB_LOGICAL_IMMEDIATE,
     SYSTEMZ_MUL_IMMEDIATE,
     SYSTEMZ_COMPARE,
     SYSTEMZ_COMPARE_LOGICAL,
@@ -73,6 +76,9 @@ static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_SAR_DISTINCT] = {"SRAK", "SRAG", NULL},
     [SYSTEMZ_ADD_IMMEDIATE] = {"AHI", "AGHI", NULL},
     [SYSTEMZ_ADD_IMMEDIATE_DISTINCT] = {"AHIK", "AGHIK", NULL},
+    [SYSTEMZ_ADD_FULLWORD_IMMEDIATE] = {"AFI", "AGFI", NULL},
+    [SYSTEMZ_ADD_LOGICAL_IMMEDIATE] = {"ALFI", "ALGFI", NULL},
+    [SYSTEMZ_SUB_LOGICAL_IMMEDIATE] = {"SLFI", "SLGFI", NULL},
     [SYSTEMZ_MUL_IMMEDIATE] = {"MHI", "MGHI", NULL},
     [SYSTEMZ_COMPARE] = {"CR", "CGR", NULL},
     [SYSTEMZ_COMPARE_LOGICAL] = {"CLR", "CLGR", NULL},
@@ -536,9 +542,9 @@ static void systemz_emit_unsigned_divmod(systemz_emit_t *emit, anvil_mir_instr_i
 }
 
 /* Immediate operand forms, by CPU facility: AHI/MHI/CHI need the
- * relative-and-immediate instructions (S/390 G1+), NILF/OILF/XILF the
- * extended immediates (z9); literal-pool operands (=F'n') and displacement
- * shift counts work on every model. */
+ * relative-and-immediate instructions (S/390 G1+), AFI/AGFI and
+ * NILF/OILF/XILF the extended immediates (z9); literal-pool operands
+ * (=F'n') and displacement shift counts work on every model. */
 static bool systemz_operand_wide(const systemz_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->mir, vreg);
@@ -627,6 +633,25 @@ static bool systemz_relative_operand(systemz_emit_t *emit, anvil_mir_instr_info_
     return true;
 }
 
+/* An add of `addend` as one instruction: AHI's halfword (S/390 G1+) or
+ * AFI's fullword (z9). */
+static bool systemz_add_immediate_form(const systemz_emit_t *emit, int64_t addend, systemz_form_t *form)
+{
+    if ((emit->features & ANVIL_FEATURE_ZARCH_IMMREL) && systemz_simm16(addend))
+        *form = SYSTEMZ_ADD_IMMEDIATE;
+    else if ((emit->features & ANVIL_FEATURE_ZARCH_EIMM) && anvil_mir_isel_fits_int32(addend))
+        *form = SYSTEMZ_ADD_FULLWORD_IMMEDIATE;
+    else
+        return false;
+    return true;
+}
+
+static bool systemz_adds_immediate(const systemz_emit_t *emit, int64_t addend)
+{
+    systemz_form_t form;
+    return systemz_add_immediate_form(emit, addend, &form);
+}
+
 /* Mirrors the forms chosen by systemz_emit_binary, systemz_emit_cmp and
  * systemz_emit_store. */
 static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value)
@@ -657,9 +682,9 @@ static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_ins
     bool immrel = (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) != 0;
     switch (info->op) {
     case ANVIL_MIR_OP_ADD:
-        return immrel && systemz_simm16(v);
+        return systemz_adds_immediate(emit, v);
     case ANVIL_MIR_OP_SUB:
-        return immrel && systemz_simm16(-v);
+        return v != INT64_MIN && systemz_adds_immediate(emit, -v);
     case ANVIL_MIR_OP_MUL:
         return systemz_pow2_shift(v, wide) >= 0 || (immrel && systemz_simm16(v));
     case ANVIL_MIR_OP_AND: {
@@ -710,8 +735,9 @@ static void systemz_emit_risbg(systemz_emit_t *emit, anvil_mir_vreg_t def, anvil
 }
 
 /* A shift by a constant or an AND with one as RISBG: the one reading
- * another such (which printed nothing), one whose only reader shortly
- * after is such (printing nothing), or one alone (below). */
+ * another such or a zero extension (which printed nothing), one whose
+ * only reader shortly after is such (printing nothing), or one alone
+ * (below). */
 static bool systemz_emit_rotate_mask(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t lhs)
 {
     unsigned begin, end;
@@ -903,19 +929,24 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
             return true;
         }
     }
+    bool adds = instr.op == ANVIL_MIR_OP_ADD || instr.op == ANVIL_MIR_OP_SUB;
+    int64_t addend = instr.op == ANVIL_MIR_OP_SUB ? -imm : imm;
+    systemz_form_t form = SYSTEMZ_ADD_IMMEDIATE;
+    if (adds && !systemz_add_immediate_form(emit, addend, &form))
+        return false;
     const char *dst = systemz_vreg_reg_name(emit, instr.def);
     if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, lhs))
         systemz_emit_copy(emit, instr.def, lhs);
     switch (instr.op) {
     case ANVIL_MIR_OP_ADD:
-    case ANVIL_MIR_OP_SUB:
-        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", systemz_form(SYSTEMZ_ADD_IMMEDIATE, wide), dst,
-                             (long long)(instr.op == ANVIL_MIR_OP_ADD ? imm : -imm));
-        /* Condition code 0 exactly when the result is zero: adding a
-         * nonzero 16-bit immediate cannot overflow to zero. */
-        if (imm != 0)
+    case ANVIL_MIR_OP_SUB: {
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", systemz_form(form, wide), dst, (long long)addend);
+        /* Condition code 0 exactly when the result is zero: a nonzero
+         * addend overflows to zero only as AFI's -2^31 on a word. */
+        if (addend != 0 && (wide || addend != INT32_MIN))
             anvil_print_flags_set(&emit->flags, systemz_phys_reg(emit, instr.def), wide ? 8 : 4);
         break;
+    }
     case ANVIL_MIR_OP_MUL: {
         int shift = systemz_pow2_shift(imm, wide);
         if (shift > 0)
@@ -1171,11 +1202,33 @@ static bool systemz_fuse(systemz_emit_t *emit, size_t index, const anvil_mir_ins
     return true;
 }
 
+/* A chain's add or subtract of a constant with the extended-immediate
+ * facility: ALFI/ALGFI add, SLFI/SLGFI subtract an unsigned 32-bit
+ * magnitude, so x + c is SLFI x,-c for a negative c (and x - c ALFI x,-c).
+ * For c != 0 the add's carry is the subtract's no borrow, which is what
+ * the condition code holds after either; zero carries nothing but leaves
+ * no borrow, so it starts no chain. */
+static bool systemz_carry_immediate(const systemz_emit_t *emit, const anvil_mir_instr_info_t *info, bool wide, int64_t imm, systemz_form_t *form,
+                                    uint64_t *magnitude)
+{
+    if (!(emit->features & ANVIL_FEATURE_ZARCH_EIMM) || (info->op != ANVIL_MIR_OP_ADD && info->op != ANVIL_MIR_OP_SUB))
+        return false;
+    int64_t value = wide ? imm : anvil_opt_sign_extend((uint64_t)imm, 32);
+    if (value == 0 || value < -(int64_t)UINT32_MAX || value > (int64_t)UINT32_MAX)
+        return false;
+    bool adds = (info->op == ANVIL_MIR_OP_ADD) == (value > 0);
+    if (form)
+        *form = adds ? SYSTEMZ_ADD_LOGICAL_IMMEDIATE : SYSTEMZ_SUB_LOGICAL_IMMEDIATE;
+    if (magnitude)
+        *magnitude = value > 0 ? (uint64_t)value : (uint64_t)-value;
+    return true;
+}
+
 /* What prints a chain found at `source` (anvil_mir_isel_carry_next) on
  * z/Architecture, whose ALCR and SLBR read the carry (a subtract's: no
  * borrow) from the condition code: at a chain, the logical add or subtract
- * of registers or of storage, which leaves it (AHI's arithmetic condition
- * code tells none, so an immediate operand does not start one); at a
+ * of registers, of storage or of a constant (systemz_carry_immediate),
+ * which leaves it (AHI's and AFI's arithmetic condition code tells none); at a
  * step's compare of registers, a logical compare for an add of the
  * condition (CLR b,a: condition code 2, the carry, when a u< b) and a
  * logical subtract into R0 for a subtract (SLR: a borrow exactly when
@@ -1187,7 +1240,10 @@ static bool systemz_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind
     const systemz_emit_t *emit = printer;
     anvil_mir_instr_info_t info;
     int64_t imm;
-    if (!emit->desc->has_64bit_gprs || !anvil_mir_get_instr_info(emit->mir, source, &info) || systemz_rhs_immediate(emit, source, &info, &imm))
+    if (!emit->desc->has_64bit_gprs || !anvil_mir_get_instr_info(emit->mir, source, &info))
+        return false;
+    if (systemz_rhs_immediate(emit, source, &info, &imm) &&
+        (kind != ANVIL_MIR_CARRY_CHAIN || !systemz_carry_immediate(emit, &info, systemz_operand_wide(emit, info.def), imm, NULL, NULL)))
         return false;
     anvil_mir_vreg_t operand = kind == ANVIL_MIR_CARRY_CHAIN ? info.def : anvil_mir_get_instr_use(emit->mir, source, 0);
     const anvil_mir_vreg_info_t *sized = anvil_mir_get_vreg_info(emit->mir, operand), *incoming = anvil_mir_get_vreg_info(emit->mir, carry->incoming);
@@ -2190,7 +2246,7 @@ static const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int t
 static void systemz_emit_frame_addr(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
 {
     int off = instr.frame_slot >= 0 ? emit->frame_offsets[instr.frame_slot] : 0;
-    systemz_emit_frame_address(emit, systemz_phys_reg(emit, instr.def), off);
+    systemz_emit_frame_address(emit, systemz_phys_reg(emit, instr.def), off + (int)(instr.has_imm ? instr.imm : 0));
 }
 
 static void systemz_emit_incoming_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
@@ -2492,9 +2548,22 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
 {
     /* A chain's add or subtract prints as itself, from registers or
      * storage. */
+    int64_t imm;
+    systemz_form_t form;
+    uint64_t magnitude;
     switch (anvil_mir_isel_carry_next(&emit->carry, emit->mir, &emit->isel, index, systemz_carry_accept, emit)) {
-    case ANVIL_MIR_CARRY_PRINT:
     case ANVIL_MIR_CARRY_SOURCE:
+        if (systemz_rhs_immediate(emit, index, &instr, &imm) &&
+            systemz_carry_immediate(emit, &instr, systemz_operand_wide(emit, instr.def), imm, &form, &magnitude)) {
+            anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, index, 0);
+            if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, lhs))
+                systemz_emit_copy(emit, instr.def, lhs);
+            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%llu\n", systemz_form(form, systemz_operand_wide(emit, instr.def)),
+                                 systemz_vreg_reg_name(emit, instr.def), (unsigned long long)magnitude);
+            return;
+        }
+        break;
+    case ANVIL_MIR_CARRY_PRINT:
         break;
     case ANVIL_MIR_CARRY_NOTHING:
         return;
@@ -2571,7 +2640,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
     case ANVIL_MIR_OP_FPTOUI:
     case ANVIL_MIR_OP_FPEXT:
     case ANVIL_MIR_OP_FPTRUNC:
-        if (!systemz_fold_widening(emit, instr, index, u0))
+        if (!systemz_fold_widening(emit, instr, index, u0) && !(instr.op == ANVIL_MIR_OP_ZEXT && systemz_emit_rotate_mask(emit, instr, index, u0)))
             systemz_emit_cast(emit, instr, u0);
         break;
     case ANVIL_MIR_OP_SYMBOL_ADDR:

@@ -401,7 +401,7 @@ static anvil_value_t *object_address(mcc_codegen_t *cg, mcc_ast_node_t *e)
             const char *name = e->data.ident_expr.name;
             /* A static local is a module global known by its source name;
              * an automatic object has no constant address. */
-            anvil_value_t *local = cg->current_func ? codegen_find_local(cg, name) : NULL;
+            anvil_value_t *local = cg->current_func ? codegen_find_local_object(cg, sym, name) : NULL;
             anvil_value_t *global = NULL;
             if (local) {
                 if (anvil_value_is_global(local)) global = local;

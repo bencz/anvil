@@ -383,8 +383,8 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                 /* Parse array brackets for this field.  Dimensions are
                  * collected first and applied inside-out: int m[2][3] is
                  * an array of 2 arrays of 3 ints. */
-                size_t field_dims[32];
-                bool field_flexible[32];
+                size_t field_dims[PARSE_MAX_ARRAY_DIMS];
+                bool field_flexible[PARSE_MAX_ARRAY_DIMS];
                 int field_num_dims = 0;
                 while (parse_match(p, TOK_LBRACKET)) {
                     size_t arr_size = 0;
@@ -410,18 +410,23 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                         }
                     }
                     parse_expect(p, TOK_RBRACKET, "]");
-                    if (field_num_dims == 32) {
-                        mcc_error_at(p->ctx, loc,
-                                     "array declarator exceeds 32 dimensions");
-                        return NULL;
+                    /* Past the limit the error is reported once and the
+                     * remaining suffixes are read, so the member parses on. */
+                    if (field_num_dims >= PARSE_MAX_ARRAY_DIMS) {
+                        if (field_num_dims++ == PARSE_MAX_ARRAY_DIMS)
+                            mcc_error_at(p->ctx, loc, "array declarator exceeds %d dimensions", PARSE_MAX_ARRAY_DIMS);
+                        continue;
                     }
                     field_dims[field_num_dims] = arr_size;
                     field_flexible[field_num_dims] = is_flexible;
                     field_num_dims++;
                 }
-                for (int dim = field_num_dims - 1; dim >= 0; dim--) {
+                /* After an error the array type reported, the member keeps
+                 * the type built so far, as parse_array_dimensions does. */
+                for (int dim = field_num_dims <= PARSE_MAX_ARRAY_DIMS ? field_num_dims - 1 : -1; dim >= 0; dim--) {
                     mcc_type_t *arr = parse_array_type(p, field_type, field_dims[dim]);
-                    if (!arr) return NULL;
+                    if (!arr)
+                        break;
                     arr->data.array.is_flexible = field_flexible[dim];
                     field_type = arr;
                 }
@@ -1121,13 +1126,16 @@ static mcc_type_qual_t parse_pointer_qualifiers(mcc_parser_t *p)
  * runtime bound makes a VLA (its expression kept for the codegen); [*] is
  * a VLA of unspecified size; `static` and qualifiers inside the brackets
  * (parameter declarators) are accepted.  Returns element_type unchanged
- * when no suffix follows.
+ * when no suffix follows, and the type built so far after an error the
+ * array type reported (an incomplete element, an overflowing size), and
+ * element_type past PARSE_MAX_ARRAY_DIMS dimensions, every suffix read: the
+ * error fails the compile, and every declarator keeps a type to parse on.
  */
 static mcc_type_t *parse_array_dimensions(mcc_parser_t *p, mcc_type_t *element_type)
 {
-    size_t dims[32];
-    bool dim_is_vla[32];
-    mcc_ast_node_t *dim_exprs[32];
+    size_t dims[PARSE_MAX_ARRAY_DIMS];
+    bool dim_is_vla[PARSE_MAX_ARRAY_DIMS];
+    mcc_ast_node_t *dim_exprs[PARSE_MAX_ARRAY_DIMS];
     int num_dims = 0;
 
     while (parse_match(p, TOK_LBRACKET)) {
@@ -1161,9 +1169,10 @@ static mcc_type_t *parse_array_dimensions(mcc_parser_t *p, mcc_type_t *element_t
             mcc_warning_at(p->ctx, p->peek->location, "variable length arrays are a C99 extension");
         parse_expect(p, TOK_RBRACKET, "]");
 
-        if (num_dims >= 32) {
-            mcc_error_at(p->ctx, p->peek->location, "array declarator exceeds 32 dimensions");
-            return NULL;
+        if (num_dims >= PARSE_MAX_ARRAY_DIMS) {
+            if (num_dims++ == PARSE_MAX_ARRAY_DIMS)
+                mcc_error_at(p->ctx, p->peek->location, "array declarator exceeds %d dimensions", PARSE_MAX_ARRAY_DIMS);
+            continue;
         }
         dims[num_dims] = dim;
         dim_is_vla[num_dims] = is_vla;
@@ -1171,11 +1180,13 @@ static mcc_type_t *parse_array_dimensions(mcc_parser_t *p, mcc_type_t *element_t
         num_dims++;
     }
 
+    if (num_dims > PARSE_MAX_ARRAY_DIMS)
+        return element_type;
     mcc_type_t *type = element_type;
     for (int i = num_dims - 1; i >= 0 && type; i--) {
         mcc_type_t *arr = parse_array_type(p, type, dims[i]);
         if (!arr)
-            return NULL;
+            return type;
         arr->data.array.is_vla = dim_is_vla[i];
         arr->data.array.length_expr = dim_exprs[i];
         if (dim_is_vla[i])

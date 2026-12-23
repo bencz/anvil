@@ -820,6 +820,19 @@ static inline uint64_t anvil_const_int_bits(const anvil_value_t *constant)
     return constant->data.u & anvil_opt_width_mask(anvil_type_bit_width(constant->type));
 }
 
+/* Whether `value` fits a signed 16-bit instruction field (an immediate or a
+ * displacement). */
+static inline bool anvil_mir_isel_fits_int16(int64_t value)
+{
+    return value >= INT16_MIN && value <= INT16_MAX;
+}
+
+/* Whether `value` fits a signed 32-bit instruction field. */
+static inline bool anvil_mir_isel_fits_int32(int64_t value)
+{
+    return value >= INT32_MIN && value <= INT32_MAX;
+}
+
 /* The low `bits` bits of `value` read as a signed number. */
 static inline int64_t anvil_opt_sign_extend(uint64_t value, unsigned bits)
 {

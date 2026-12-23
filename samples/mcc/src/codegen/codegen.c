@@ -145,7 +145,7 @@ void mcc_codegen_set_opt_level(mcc_codegen_t *cg, mcc_opt_level_t level)
  * Local Variable Management
  * ============================================================ */
 
-anvil_value_t *codegen_find_local(mcc_codegen_t *cg, const char *name)
+static anvil_value_t *codegen_find_local(mcc_codegen_t *cg, const char *name)
 {
     if (!name) return NULL;
     /* The most recently introduced binding is the innermost C scope. */
@@ -157,6 +157,13 @@ anvil_value_t *codegen_find_local(mcc_codegen_t *cg, const char *name)
         }
     }
     return NULL;
+}
+
+anvil_value_t *codegen_find_local_object(mcc_codegen_t *cg, const mcc_symbol_t *sym, const char *name)
+{
+    if (sym && (sym->kind == SYM_FUNC || sym->kind == SYM_ENUM_CONST || (sym->kind == SYM_VAR && sym->storage == STORAGE_EXTERN)))
+        return NULL;
+    return codegen_find_local(cg, name);
 }
 
 void codegen_add_local(mcc_codegen_t *cg, const char *name, anvil_value_t *value)

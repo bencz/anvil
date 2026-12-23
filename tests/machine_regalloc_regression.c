@@ -593,7 +593,7 @@ static void test_linear_scan_allocates_register_classes_independently(void)
 static bool any_scale_mode(void *user, unsigned scale, int64_t disp, uint16_t access_bits, anvil_mir_index_extend_t extend)
 {
     (void)user; (void)disp; (void)access_bits;
-    return extend == ANVIL_MIR_INDEX_PLAIN && (scale == 1 || scale == 2 || scale == 4 || scale == 8);
+    return extend == ANVIL_MIR_INDEX_PLAIN && (scale == 0 || scale == 1 || scale == 2 || scale == 4 || scale == 8);
 }
 
 /* A target whose addresses also extend a 32-bit index. */
@@ -744,10 +744,10 @@ static void test_address_arithmetic_folds_into_accesses(void)
     }
 }
 
-/* A target whose indexed forms take no displacement. */
+/* A target whose indexed forms take no displacement (base + disp does). */
 static bool no_displacement_mode(void *user, unsigned scale, int64_t disp, uint16_t access_bits, anvil_mir_index_extend_t extend)
 {
-    return disp == 0 && any_scale_mode(user, scale, disp, access_bits, extend);
+    return (scale == 0 || disp == 0) && any_scale_mode(user, scale, disp, access_bits, extend);
 }
 
 /* load (p + 16) + i * 8: where the indexed form takes a displacement, the

@@ -174,9 +174,19 @@ void arm64_emit_mov_imm(anvil_strbuf_t *code, const char *reg, int64_t imm);
 /* Whether an assembler reads `name` (case aside) as a register where a
  * symbol may stand: the printers then quote it (anvil_gnu_symbol_spelling). */
 bool arm64_register_name(const char *name);
-/* ADD and SUB (immediate) take an unsigned 12-bit field, shifted left by 0
- * or 12. */
-enum { ARM64_ARITH_IMM_MAX = 4095, ARM64_ARITH_IMM_SHIFT = 12 };
+/* ADD, SUB, CMP and CMN (immediate) take an unsigned 12-bit field, shifted
+ * left by 0 or 12. */
+enum { ARM64_ARITH_IMM_MAX = 4095, ARM64_ARITH_IMM_SHIFT = 12, ARM64_ARITH_IMM_TEXT = 32 };
+/* LDR and STR (unsigned offset) take an unsigned 12-bit field counting
+ * units of the access size. */
+enum { ARM64_SCALED_OFFSET_MAX = 4095 };
+/* The signed 9-bit offset of the unscaled, pre- and post-index accesses. */
+enum { ARM64_UNSCALED_MIN = -256, ARM64_UNSCALED_MAX = 255 };
+/* Whether that field holds `magnitude` (one shift or the other). */
+bool arm64_arith_immediate(uint64_t magnitude);
+/* The operand spelling `magnitude` there ("#5", "#3, lsl #12"); `buffer`
+ * holds ARM64_ARITH_IMM_TEXT bytes. */
+const char *arm64_arith_immediate_text(char buffer[ARM64_ARITH_IMM_TEXT], uint64_t magnitude);
 /* dst = src + offset for 64-bit registers (sp allowed): one ADD or SUB when
  * the field holds |offset|, or |offset| >> 12 with the low 12 bits clear;
  * two below 2^24 when building |offset| would take more than one

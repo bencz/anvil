@@ -35,7 +35,8 @@ anvil_rotate_mask_t anvil_rotate_mask_then(const anvil_rotate_mask_t *first, con
 bool anvil_rotate_mask_run(const anvil_rotate_mask_t *rm, unsigned *begin, unsigned *end);
 
 /* The instruction at `index` (an operation anvil_rotate_mask_of takes, its
- * second operand a constant) read only by another such shortly after with
+ * second operand a constant, or a zero extension from 8, 16 or 32 bits:
+ * an AND of its operand's register) read only by another such shortly after with
  * nothing writing its first operand's register between (see
  * anvil_mir_isel_fold_reader), the reader taking the result as its first
  * operand (either, for an AND): their composition, the reader and the

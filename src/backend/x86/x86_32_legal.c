@@ -177,6 +177,8 @@ bool anvil_x86_regalloc_mir(anvil_mir_func_t *mir)
         .num_scratch_configs = sizeof(scratch_configs) / sizeof(scratch_configs[0]),
         /* Frame-relative, the caller's area: readable anywhere. */
         .incoming_args_reloadable = true,
+        /* lea's 32-bit displacement. */
+        .frame_reach = INT32_MAX,
         .user = desc,
     };
     return anvil_mir_allocate(mir, &allocation);

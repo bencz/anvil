@@ -118,11 +118,17 @@ static bool ppc_add_call_clobbers(anvil_mir_func_t *mir, const anvil_ppc_target_
     return true;
 }
 
-/* X-form accesses: base + index, unscaled, no displacement. */
+/* X-form accesses: base + index, unscaled, no displacement.  Base + disp
+ * is the D or DS form's 16 bits, through the last word of a doubleword
+ * split in two; a word or doubleword may be a DS-form access (lwa, ld,
+ * std), whose displacement is a multiple of PPC_DS_MULTIPLE; vector
+ * accesses have only the X form. */
 static bool ppc_address_mode(void *user, unsigned scale, int64_t disp, uint16_t access_bits, anvil_mir_index_extend_t extend)
 {
     (void)user;
-    (void)access_bits;
+    if (scale == 0)
+        return extend == ANVIL_MIR_INDEX_PLAIN && access_bits <= 64 && (access_bits < 32 || disp % PPC_DS_MULTIPLE == 0) &&
+               anvil_mir_isel_fits_int16(disp) && anvil_mir_isel_fits_int16(disp + access_bits / 8);
     return extend == ANVIL_MIR_INDEX_PLAIN && scale == 1 && disp == 0;
 }
 
@@ -140,7 +146,7 @@ static bool ppc_expensive_constant(void *user, anvil_mir_reg_class_t reg_class, 
         return ppc_fp_constant_form(anvil_mir_func_cpu_features(mir), size_bits, value) != PPC_FP_CONSTANT_ZERO;
     if (reg_class != ANVIL_MIR_REG_GPR)
         return true;
-    return !ppc_simm16(value) && !((value & 0xffff) == 0 && anvil_mir_isel_fits_int32(value));
+    return !ppc_simm16(value) && !ppc_shifted_simm16(value);
 }
 
 bool anvil_ppc_regalloc_mir(anvil_mir_func_t *mir, anvil_ppc_variant_t variant)
@@ -224,6 +230,8 @@ bool anvil_ppc_regalloc_mir_features(anvil_mir_func_t *mir, anvil_ppc_variant_t 
         .incoming_args_reloadable = true,
         /* addis + addi from the TOC (lis + addi on 32-bit ELF). */
         .symbol_addresses_expensive = true,
+        /* addi's 16 bits (ppc_emit_addi_large). */
+        .frame_reach = INT16_MAX,
         .user = &target,
     };
     return anvil_mir_allocate(mir, &allocation);

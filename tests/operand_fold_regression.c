@@ -1680,6 +1680,278 @@ static void test_x86_address_operands(void)
     }
 }
 
+/* use(a); use(&a[7]) with `a` a local array: the second address is the
+ * frame slot's plus 28 in one instruction (a FRAME_ADDR with an addend,
+ * mir_fold_frame_offsets), not the slot's address and an add of 28.  In a
+ * frame past the target's reach (70000 bytes) the slot's address stays
+ * shared and 1000 is added to it: a FRAME_ADDR of its own would build its
+ * far offset again.  Without `base_used` only &a[offset] is taken. */
+static void frame_address_offsets_of(anvil_arch_t arch, unsigned elements, int64_t offset, bool base_used, const char *present, const char *absent)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "frame");
+    anvil_type_t *i8 = anvil_type_i8(ctx), *void_type = anvil_type_void(ctx);
+    anvil_type_t *array = anvil_type_array(ctx, i8, elements), *pointer = anvil_type_ptr(ctx, i8);
+    anvil_func_t *use = anvil_func_declare(module, "use", anvil_type_func(ctx, void_type, &pointer, 1, false));
+    anvil_func_t *func = anvil_func_create(module, "frame", anvil_type_func(ctx, void_type, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *slots = anvil_build_alloca(ctx, array, "slots");
+    anvil_value_t *first[] = {anvil_const_i32(ctx, 0), anvil_const_i32(ctx, 0)};
+    anvil_value_t *inner[] = {anvil_const_i32(ctx, 0), anvil_const_i32(ctx, (int32_t)offset)};
+    anvil_value_t *args[] = {anvil_build_gep(ctx, array, slots, first, 2, "base")};
+    if (base_used)
+        anvil_build_call_checked(ctx, anvil_func_get_value(use), args, 1, "", NULL);
+    args[0] = anvil_build_gep(ctx, array, slots, inner, 2, "cell");
+    anvil_build_call_checked(ctx, anvil_func_get_value(use), args, 1, "", NULL);
+    anvil_build_ret_void(ctx);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && (!present || strstr(assembly, present)) &&
+                 (!absent || !strstr(assembly, absent));
+    char message[128];
+    snprintf(message, sizeof(message), "arch %d: a frame slot's address plus %lld in a %u-byte frame", (int)arch, (long long)offset, elements);
+    CHECK(valid, message);
+    if (!valid && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+static void frame_address_offsets(anvil_arch_t arch, unsigned elements, int64_t offset, const char *present, const char *absent)
+{
+    frame_address_offsets_of(arch, elements, offset, true, present, absent);
+}
+
+static void test_frame_address_offsets(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *add;
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, "$28"},  {ANVIL_ARCH_X86, "$28"},      {ANVIL_ARCH_ARM64, "#28\n"},
+        {ANVIL_ARCH_PPC32, ", 28\n"}, {ANVIL_ARCH_PPC64, ", 28\n"}, {ANVIL_ARCH_PPC64LE, ", 28\n"},
+        {ANVIL_ARCH_ZARCH, "HI "},   {ANVIL_ARCH_S390, "HI "},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
+        frame_address_offsets(cases[c].arch, 64, 28, NULL, cases[c].add);
+    frame_address_offsets(ANVIL_ARCH_X86_64, 70000, 1000, "\tleaq -69000(%rbp)", NULL);
+    frame_address_offsets(ANVIL_ARCH_ARM64, 70000, 1000, ", #1000\n", NULL);
+    frame_address_offsets(ANVIL_ARCH_PPC64LE, 70000, 1000, ", 1000\n", NULL);
+    frame_address_offsets(ANVIL_ARCH_ZARCH, 70000, 1000, "HI  R", NULL);
+    /* An address only &a[k] reads: folded while twice the slots and the sum
+     * stay within 32 bits (the printers add spills and saves to the slot's
+     * offset), an add past that. */
+    static const struct {
+        anvil_arch_t arch;
+        const char *folded, *added;
+    } bounds[] = {
+        {ANVIL_ARCH_X86_64, "\tleaq -671088640(%rbp)", "\taddq $402653184"},
+        {ANVIL_ARCH_X86, "\tleal 134217752(%esp)", "\taddl $402653184, %e"},
+        {ANVIL_ARCH_ARM64, "#671088640\n\tsub x0, x29, x16\n", "\tadd x0, x"},
+        {ANVIL_ARCH_PPC32, "\taddis %r3, %r1, 2048\n", "\taddis %r3, %r11, 6144\n"},
+        {ANVIL_ARCH_PPC64, "\taddis %r3, %r1, 2048\n", "\taddis %r3, %r11, 6144\n"},
+        {ANVIL_ARCH_PPC64LE, "\taddis %r3, %r1, 2048\n", "\taddis %r3, %r11, 6144\n"},
+        {ANVIL_ARCH_ZARCH, "=F'134217888'", "=F'402653184'"},
+        {ANVIL_ARCH_S390, "=F'134217816'", "=F'402653184'"},
+    };
+    for (size_t c = 0; c < sizeof(bounds) / sizeof(bounds[0]); c++) {
+        frame_address_offsets_of(bounds[c].arch, 0x30000000, 0x8000000, false, bounds[c].folded, NULL);
+        frame_address_offsets_of(bounds[c].arch, 0x30000000, 0x18000000, false, bounds[c].added, NULL);
+    }
+}
+
+/* (u64)x << 3 of a 32-bit x, (i64)x << 5 and (u32)h << 4 of a halfword on
+ * ARM64: one bitfield insert in zeros (ubfiz, sbfiz), no extension then
+ * shift. */
+static void test_extension_shift(void)
+{
+    static const struct {
+        unsigned from, to;
+        bool sign;
+        int amount;
+        const char *expected;
+    } cases[] = {
+        {32, 64, false, 3, "\tubfiz x0, x0, #3, #32\n"},
+        {32, 64, true, 5, "\tsbfiz x0, x0, #5, #32\n"},
+        {16, 32, false, 4, "\tubfiz w0, w0, #4, #16\n"},
+        {8, 64, true, 60, "\tsbfiz x0, x0, #60, #4\n"},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "field");
+        anvil_type_t *from = cases[c].from == 32 ? anvil_type_i32(ctx) : cases[c].from == 16 ? anvil_type_i16(ctx) : anvil_type_i8(ctx);
+        anvil_type_t *to = cases[c].to == 64 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+        anvil_func_t *func = anvil_func_create(module, "field", anvil_type_func(ctx, to, &from, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *x = anvil_func_get_param(func, 0);
+        anvil_value_t *wide = cases[c].sign ? anvil_build_sext(ctx, x, to, "wide") : anvil_build_zext(ctx, x, to, "wide");
+        anvil_value_t *amount = cases[c].to == 64 ? anvil_const_i64(ctx, cases[c].amount) : anvil_const_i32(ctx, cases[c].amount);
+        anvil_build_ret(ctx, anvil_build_shl(ctx, wide, amount, "shifted"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].expected) &&
+                     !strstr(assembly, "\tlsl ");
+        char message[128];
+        snprintf(message, sizeof(message), "ARM64: an extension from %u bits shifted left %d is one bitfield insert", cases[c].from, cases[c].amount);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+
+    /* (u64)(x * y) << 3 of 32-bit x and y, and (u32)(x * y) << 3 of bytes,
+     * the product not known to be extended: the extension is a mask the
+     * rotate-and-mask composes with the shift (anvil_mir_rotate_mask_pair),
+     * PowerPC rldic or rlwinm and SystemZ RISBG (general-instructions
+     * extension). */
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+        bool bytes;
+        const char *expected;
+        const char *absent;
+    } masks[] = {
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, false, "\trldic %r3, %r", "sldi"},
+        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, false, "\trldic %r3, %r", "sldi"},
+        {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, true, "\trlwinm %r3, %r", "slwi"},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, false, "RISBG R", "SLLG"},
+    };
+    for (size_t c = 0; c < sizeof(masks) / sizeof(masks[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(masks[c].arch, NULL);
+        if (masks[c].cpu != ANVIL_CPU_GENERIC)
+            CHECK(anvil_ctx_set_cpu(ctx, masks[c].cpu) == ANVIL_OK, "the CPU model should be selectable");
+        anvil_module_t *module = anvil_module_create(ctx, "mask");
+        anvil_type_t *narrow = masks[c].bytes ? anvil_type_i8(ctx) : anvil_type_i32(ctx);
+        anvil_type_t *result = masks[c].bytes ? anvil_type_i32(ctx) : anvil_type_i64(ctx);
+        anvil_type_t *params[] = {narrow, narrow};
+        anvil_func_t *func = anvil_func_create(module, "mask", anvil_type_func(ctx, result, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *product = anvil_build_mul(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "product");
+        anvil_value_t *wide = anvil_build_zext(ctx, product, result, "wide");
+        anvil_value_t *amount = masks[c].bytes ? anvil_const_i32(ctx, 3) : anvil_const_i64(ctx, 3);
+        anvil_build_ret(ctx, anvil_build_shl(ctx, wide, amount, "shifted"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, masks[c].expected) &&
+                     !strstr(assembly, masks[c].absent);
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d: a zero extension shifted left is one rotate-and-mask", (int)masks[c].arch);
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* a[i] + a[i + 1] + a[i + 2]: where the indexed form takes no displacement
+ * (ARM64, PowerPC) the three loads share one address register and differ
+ * in their displacements (mir_distribute_address_constants); x86 keeps
+ * the indexed form with each displacement, and an ARM64 index of 32 bits
+ * stays extended by the indexed form (no `sxtw` instruction). */
+static void test_neighbour_accesses(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *first, *second;
+        const char *scaled;
+        int most_scaled;
+        bool narrow;
+    } cases[] = {
+        {ANVIL_ARCH_ARM64, ", #4]", ", #8]", "lsl #2", 1, false},
+        {ANVIL_ARCH_ARM64, "w1, sxtw #2]", "#8", "\tsxtw", 0, true},
+        {ANVIL_ARCH_PPC64LE, " 4(%r", " 8(%r", "sldi", 1, false},
+        {ANVIL_ARCH_PPC32, " 4(%r", " 8(%r", "slwi", 1, false},
+        {ANVIL_ARCH_PPC64, " 4(%r", " 8(%r", "sldi", 1, false},
+        {ANVIL_ARCH_X86_64, "4(%rdi,%rsi,4)", "8(%rdi,%rsi,4)", "\tshl", 0, false},
+        {ANVIL_ARCH_X86, " 4(%e", " 8(%e", "\tshl", 0, false},
+        {ANVIL_ARCH_ZARCH, ",4(R", ",8(R", "SLLG", 1, false},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "neighbours");
+        bool narrow_pointer = cases[c].arch == ANVIL_ARCH_PPC32 || cases[c].arch == ANVIL_ARCH_X86;
+        anvil_type_t *i32 = anvil_type_i32(ctx), *word = narrow_pointer ? i32 : anvil_type_i64(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), cases[c].narrow ? i32 : word};
+        anvil_func_t *func = anvil_func_create(module, "neighbours", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *base = anvil_func_get_param(func, 0), *index = anvil_func_get_param(func, 1), *sum = NULL;
+        if (cases[c].narrow)
+            index = anvil_build_sext(ctx, index, word, "wide");
+        /* &a[k][i]: the element k on, then the index (how the optimizer
+         * leaves a[i + k]). */
+        for (int k = 0; k < 3; k++) {
+            anvil_value_t *offset = word == i32 ? anvil_const_i32(ctx, k) : anvil_const_i64(ctx, k);
+            anvil_value_t *row = k ? anvil_build_gep(ctx, i32, base, &offset, 1, "row") : base;
+            anvil_value_t *element = anvil_build_load(ctx, i32, anvil_build_gep(ctx, i32, row, &index, 1, "element"), "value");
+            sum = sum ? anvil_build_add(ctx, sum, element, "sum") : element;
+        }
+        anvil_build_ret(ctx, sum);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].first) &&
+                     strstr(assembly, cases[c].second);
+        int scaled = 0;
+        for (const char *at = assembly ? strstr(assembly, cases[c].scaled) : NULL; at; at = strstr(at + 1, cases[c].scaled))
+            scaled++;
+        valid = valid && scaled <= cases[c].most_scaled;
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d%s: neighbouring loads share one address", (int)cases[c].arch, cases[c].narrow ? " (32-bit index)" : "");
+        CHECK(valid, message);
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* Neighbouring stores to a local array through the frame base pair on
+ * ARM64: `stp` at [x29, #-off] (mir_emit_pair), as they would through a
+ * register holding the array's address. */
+static void test_arm64_frame_pairs(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *module = anvil_module_create(ctx, "pairs");
+    anvil_type_t *i64 = anvil_type_i64(ctx), *ptr = anvil_type_ptr(ctx, i64);
+    anvil_func_t *sink = anvil_func_declare(module, "sink", anvil_type_func(ctx, anvil_type_void(ctx), &ptr, 1, false));
+    anvil_type_t *params[] = {i64, i64};
+    anvil_func_t *func = anvil_func_create(module, "pairs", anvil_type_func(ctx, i64, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *array = anvil_build_alloca(ctx, anvil_type_array(ctx, i64, 2), "array");
+    anvil_value_t *first = anvil_build_bitcast(ctx, array, ptr, "first");
+    anvil_value_t *one = anvil_const_i64(ctx, 1);
+    anvil_value_t *second = anvil_build_gep(ctx, i64, first, &one, 1, "second");
+    anvil_build_store(ctx, anvil_func_get_param(func, 0), first);
+    anvil_build_store(ctx, anvil_func_get_param(func, 1), second);
+    anvil_value_t *ignored = NULL;
+    bool built = anvil_build_call_checked(ctx, anvil_func_get_value(sink), &first, 1, NULL, &ignored);
+    anvil_value_t *sum = anvil_build_add(ctx, anvil_build_load(ctx, i64, first, "a"), anvil_build_load(ctx, i64, second, "b"), "sum");
+    built = built && anvil_build_ret(ctx, sum);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = built && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    bool stored = false;
+    for (const char *line = valid ? assembly : NULL; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+        size_t span = strchr(line, '\n') ? (size_t)(strchr(line, '\n') - line) : strlen(line);
+        char text[128];
+        snprintf(text, sizeof(text), "%.*s", (int)(span < sizeof(text) - 1 ? span : sizeof(text) - 1), line);
+        stored = stored || (strstr(text, "\tstp x") && strstr(text, "[x29, #-"));
+    }
+    valid = stored;
+    CHECK(valid, "ARM64: neighbouring frame stores pair as stp at the frame base");
+    if (!valid && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* p[i + i] = c on x86: the doubled index is the access's scaled index
  * (`(%rdi,%rsi,2)`), no add. */
 static void test_x86_doubled_index(void)
@@ -2173,6 +2445,96 @@ static void test_full_register_carry_chains(void)
             char message[160];
             snprintf(message, sizeof(message), "arch %d: a full-register %d-bit %s chains its carry (%s, %s)", (int)cases[c].arch,
                      cases[c].word ? 32 : 64, shape == 2 ? "subtract (extension first)" : subtract ? "subtract" : "add", forms[0], forms[1]);
+            CHECK(valid, message);
+            if (!valid && assembly)
+                fprintf(stderr, "%s\n", assembly);
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+    }
+}
+
+/* low = a + k, high = x + (low u< k) (or low u< a), and low = a - k,
+ * high = x - (a u< k):
+ * chains whose add or subtract takes a constant, of 16 bits or past them.
+ * PowerPC's addic takes 16 bits (the rest is in a register for addc);
+ * SystemZ with the extended-immediate facility adds the constant with
+ * ALGFI or subtracts it with SLGFI (AGHI's and AGFI's arithmetic condition
+ * code holds no carry); without it a constant past 16 bits is in a
+ * register for ALGR, and AGHI's leaves the compare to set the carry.  The
+ * 32-bit targets chain words.  PowerPC builds a constant addis or POWER10's
+ * paddi would take in r0 for addc; its add of a constant addis or paddi
+ * takes, compared with that constant, is not a chain yet (R270, no source). */
+static void test_constant_carry_chains(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+        const char *source[7], *step[7], *absent;
+        bool words;
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, {"\taddq $100,", "\taddq $74565,", "\tsubq $74565,", "\taddq $20480,", "\taddq $196608,", "\taddq $74565,", "\taddq $196608,"},
+         {"\tadcq ", "\tadcq ", "\tsbbq ", "\tadcq ", "\tadcq ", "\tadcq ", "\tadcq "},
+         "\tset", false},
+        {ANVIL_ARCH_X86, ANVIL_CPU_GENERIC, {"\taddl $100,", "\taddl $74565,", "\tsubl $74565,", "\taddl $20480,", "\taddl $196608,", "\taddl $74565,", "\taddl $196608,"},
+         {"\tadcl ", "\tadcl ", "\tsbbl ", "\tadcl ", "\tadcl ", "\tadcl ", "\tadcl "},
+         "\tset", true},
+        {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, {"\tadds x", "\tadds x", "\tsubs x", ", #5, lsl #12", ", #48, lsl #12", "\tadds x", ", #48, lsl #12"},
+         {"\tadc", "\tadc", "\tsbc", "\tadc", "\tadc", "\tadc", "\tadc"}, "\tcset", false},
+        {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, {"\taddic ", "\taddc ", "\tsubfc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\taddc ", NULL},
+         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", true},
+        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, {"\taddic ", "\taddc ", "\tsubfc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\taddc ", NULL},
+         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", false},
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, {"\taddic ", "\taddc ", "\tsubfc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\taddc ", NULL},
+         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", false},
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, {"\taddic ", NULL, "\tpli %r0, -74565\n\taddc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\tpli %r0, 74565\n\taddc ", NULL},
+         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", false},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, {" ALGFI R", " ALGFI R", " SLGFI R", " ALGFI R", " ALGFI R", " ALGFI R", " ALGFI R"},
+         {" ALCGR ", " ALCGR ", " SLBGR ", " ALCGR ", " ALCGR ", " ALCGR ", " ALCGR "}, " CLG", false},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, {" ALFI  R", " ALFI  R", " SLFI  R", " ALFI  R", " ALFI  R", " ALFI  R", " ALFI  R"},
+         {" ALCR  ", " ALCR  ", " SLBR  ", " ALCR  ", " ALCR  ", " ALCR  ", " ALCR  "}, " CL", true},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, {" AGHI  R", " ALGR ", " SLGR ", " AGHI  R", " ALGR ", " ALGR ", " ALGR "},
+         {" ALCGR ", " ALCGR ", " SLBGR ", " ALCGR ", " ALCGR ", " ALCGR ", " ALCGR "}, " JL ", false},
+    };
+    static const int64_t constants[] = {100, 0x12345, 0x12345, 0x5000, 0x30000, 0x12345, 0x30000};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (size_t k = 0; k < sizeof(constants) / sizeof(constants[0]); k++) {
+            bool subtract = k == 2;
+            if (!cases[c].source[k])
+                continue;
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+            if (cases[c].cpu != ANVIL_CPU_GENERIC)
+                anvil_ctx_set_cpu(ctx, cases[c].cpu);
+            anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+            anvil_module_t *module = anvil_module_create(ctx, "KCHAIN");
+            anvil_type_t *word = cases[c].words ? anvil_type_u32(ctx) : anvil_type_u64(ctx);
+            anvil_type_t *params[] = {word, word, anvil_type_ptr(ctx, word)};
+            anvil_func_t *func = anvil_func_create(module, "KCHAIN", anvil_type_func(ctx, word, params, 3, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *a = anvil_func_get_param(func, 0), *x = anvil_func_get_param(func, 1);
+            anvil_value_t *constant = cases[c].words ? anvil_const_u32(ctx, (uint32_t)constants[k]) : anvil_const_u64(ctx, (uint64_t)constants[k]);
+            anvil_value_t *low, *high;
+            if (subtract) {
+                anvil_value_t *below = anvil_build_cmp_ult(ctx, a, constant, "below");
+                low = anvil_build_sub(ctx, a, constant, "low");
+                high = anvil_build_sub(ctx, x, anvil_build_zext(ctx, below, word, "borrow"), "high");
+            } else {
+                low = anvil_build_add(ctx, a, constant, "low");
+                anvil_value_t *bound = k == 4 || k == 5 ? a : constant;
+                anvil_value_t *carry = anvil_build_zext(ctx, anvil_build_cmp_ult(ctx, low, bound, "carried"), word, "carry");
+                high = anvil_build_add(ctx, x, carry, "high");
+            }
+            anvil_build_store(ctx, low, anvil_func_get_param(func, 2));
+            anvil_build_ret(ctx, high);
+            char *assembly = NULL;
+            size_t length = 0;
+            bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].source[k]) &&
+                         strstr(assembly, cases[c].step[k]) && !strstr(assembly, cases[c].absent);
+            char message[160];
+            snprintf(message, sizeof(message), "arch %d cpu %d: %s %lld, compared with %s, chains its carry (%s, %s)", (int)cases[c].arch,
+                     (int)cases[c].cpu, subtract ? "a subtract of" : "an add of", (long long)constants[k], k == 4 || k == 5 ? "the operand" : "the constant",
+                     cases[c].source[k], cases[c].step[k]);
             CHECK(valid, message);
             if (!valid && assembly)
                 fprintf(stderr, "%s\n", assembly);
@@ -2729,7 +3091,8 @@ static void test_arm64_word_load_extended(void)
 }
 
 /* PowerPC64 doubleword constants: a high word of zero needs no shift (li 0,
- * oris, ori), a small one starts with li. */
+ * oris, ori; li and clrldi for a word from 0xffff8000 up), a small one
+ * starts with li. */
 static void test_ppc_doubleword_constants(void)
 {
     static const struct {
@@ -2739,6 +3102,9 @@ static void test_ppc_doubleword_constants(void)
     } cases[] = {
         {UINT64_C(0xCCCCCCCD), "li %r3, 0\n\toris %r3, %r3, 52428\n\tori %r3, %r3, 52429", false},
         {UINT64_C(0x123456789), "li %r3, 1\n\tsldi %r3, %r3, 32\n\toris %r3, %r3, 9029", true},
+        {UINT64_C(0xFFFFFFFE), "li %r3, -2\n\tclrldi %r3, %r3, 32\n", false},
+        {UINT64_C(0xFFFF8000), "li %r3, -32768\n\tclrldi %r3, %r3, 32\n", false},
+        {UINT64_C(0xFFFF7FFF), "li %r3, 0\n\toris %r3, %r3, 65535\n\tori %r3, %r3, 32767", false},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE, NULL);
@@ -2760,6 +3126,124 @@ static void test_ppc_doubleword_constants(void)
         anvil_module_destroy(module);
         anvil_ctx_destroy(ctx);
     }
+}
+
+/* x + c, x - c and x == c with a constant the add-immediate instruction
+ * takes in its wider form: ARM64's 12-bit field shifted left 12, PowerPC's
+ * addis (a multiple of 2^16), SystemZ's AFI/AGFI (extended immediates,
+ * z9 on: none on a z900, which builds the constant), x86's 32 bits. */
+static void test_add_immediate_forms(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+        unsigned bits;
+        int64_t addend;
+        const char *add;
+        const char *sub;
+        const char *absent;
+    } cases[] = {
+        {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, 64, 0x5000, "\tadd x0, x0, #5, lsl #12\n", "\tsub x0, x0, #5, lsl #12\n", "mov x"},
+        {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, 32, 0xfff000, "\tadd w0, w0, #4095, lsl #12\n", "\tsub w0, w0, #4095, lsl #12\n", "mov w"},
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, 64, 0x30000, "\taddis %r3, %r3, 3\n", "\taddis %r3, %r3, -3\n", "lis"},
+        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, 64, 0x70000000, "\taddis %r3, %r3, 28672\n", "\taddis %r3, %r3, -28672\n", "lis"},
+        {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, 32, -0x7fff0000, "\taddis %r3, %r3, -32767\n", "\taddis %r3, %r3, 32767\n", "lis"},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, 64, 100000, "AGFI  ", "AGFI  ", "=F"},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, 32, -100000, "AFI   ", "AFI   ", "=F"},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 64, 100000, NULL, NULL, "AGFI"},
+        {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, 64, 100000, "\tleaq 100000(%", "\tleaq -100000(%", "movabs"},
+        {ANVIL_ARCH_X86, ANVIL_CPU_GENERIC, 32, 100000, "\taddl $100000, %", "\tsubl $100000, %", "movl $100000"},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
+        for (int subtract = 0; subtract < 2; subtract++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+            if (cases[c].cpu != ANVIL_CPU_GENERIC)
+                CHECK(anvil_ctx_set_cpu(ctx, cases[c].cpu) == ANVIL_OK, "the CPU model should be selectable");
+            anvil_module_t *module = anvil_module_create(ctx, "addend");
+            anvil_type_t *type = cases[c].bits == 64 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+            anvil_func_t *func = anvil_func_create(module, "addend", anvil_type_func(ctx, type, &type, 1, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *x = anvil_func_get_param(func, 0);
+            anvil_value_t *constant = cases[c].bits == 64 ? anvil_const_i64(ctx, cases[c].addend) : anvil_const_i32(ctx, (int32_t)cases[c].addend);
+            anvil_build_ret(ctx, subtract ? anvil_build_sub(ctx, x, constant, "sum") : anvil_build_add(ctx, x, constant, "sum"));
+            char *assembly = NULL;
+            size_t length = 0;
+            const char *expected = subtract ? cases[c].sub : cases[c].add;
+            bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && (!expected || strstr(assembly, expected)) &&
+                         !strstr(assembly, cases[c].absent);
+            char message[160];
+            snprintf(message, sizeof(message), "arch %d cpu %d: %s of %lld takes the add-immediate form", (int)cases[c].arch, (int)cases[c].cpu,
+                     subtract ? "a subtract" : "an add", (long long)cases[c].addend);
+            CHECK(valid, message);
+            if (!valid && assembly)
+                fprintf(stderr, "%s\n", assembly);
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+
+    /* ARM64 compares take the shifted field as well. */
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "compare");
+    anvil_type_t *i64 = anvil_type_i64(ctx);
+    anvil_func_t *func = anvil_func_create(module, "compare", anvil_type_func(ctx, i64, &i64, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *equal = anvil_build_cmp_eq(ctx, anvil_func_get_param(func, 0), anvil_const_i64(ctx, 0x7000), "equal");
+    anvil_build_ret(ctx, anvil_build_zext(ctx, equal, i64, "wide"));
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, "\tcmp x0, #7, lsl #12\n");
+    CHECK(valid, "ARM64: a compare with 0x7000 takes the shifted field");
+    if (!valid && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+
+    /* ... and cmn its negation. */
+    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+    module = anvil_module_create(ctx, "compare");
+    i64 = anvil_type_i64(ctx);
+    func = anvil_func_create(module, "compare", anvil_type_func(ctx, i64, &i64, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    equal = anvil_build_cmp_eq(ctx, anvil_func_get_param(func, 0), anvil_const_i64(ctx, -0x7000), "equal");
+    anvil_build_ret(ctx, anvil_build_zext(ctx, equal, i64, "wide"));
+    assembly = NULL;
+    valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, "\tcmn x0, #7, lsl #12\n");
+    CHECK(valid, "ARM64: a compare with -0x7000 takes cmn's shifted field");
+    if (!valid && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+
+    /* SystemZ: AFI's condition code tells a zero result but for an add of
+     * -2^31 to a word, which overflows to zero from -2^31 with condition
+     * code 3; the compare with zero stays. */
+    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
+    CHECK(anvil_ctx_set_cpu(ctx, ANVIL_CPU_ZARCH_Z9) == ANVIL_OK, "the CPU model should be selectable");
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    module = anvil_module_create(ctx, "MINADD");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    func = anvil_func_create(module, "MINADD", anvil_type_func(ctx, i32, &i32, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *sum = anvil_build_add(ctx, anvil_func_get_param(func, 0), anvil_const_i32(ctx, INT32_MIN), "sum");
+    anvil_block_t *was_zero = anvil_block_create(func, "was_zero"), *other = anvil_block_create(func, "other");
+    anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, sum, anvil_const_i32(ctx, 0), "zero"), was_zero, other);
+    anvil_set_insert_point(ctx, was_zero);
+    anvil_build_ret(ctx, anvil_const_i32(ctx, 5));
+    anvil_set_insert_point(ctx, other);
+    anvil_build_ret(ctx, sum);
+    assembly = NULL;
+    valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    const char *added = valid ? strstr(assembly, " AFI   R") : NULL;
+    valid = added && (strstr(added, " LTR   R") || strstr(added, " CHI   R") || strstr(added, " CIJ"));
+    CHECK(valid, "z9: an add of -2^31 to a word keeps its compare with zero");
+    if (!valid && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
 }
 
 /* A boolean's sign extension is -1 or 0: its zero extension negated
@@ -3920,6 +4404,7 @@ int main(void)
     test_wide_multiply();
     test_wide_carry_chains();
     test_full_register_carry_chains();
+    test_constant_carry_chains();
     test_negation_carry_chains();
     test_carry_steps();
     test_carry_constant_forms();
@@ -3934,6 +4419,11 @@ int main(void)
     test_arm64_sign_branch();
     test_arm64_word_load_extended();
     test_ppc_doubleword_constants();
+    test_add_immediate_forms();
+    test_frame_address_offsets();
+    test_extension_shift();
+    test_neighbour_accesses();
+    test_arm64_frame_pairs();
     test_boolean_sign_extension();
     test_branch_selects();
     test_ppc_unobserved_sign();

@@ -203,8 +203,8 @@ void x86_gas_emit_frame_addr(x86_gas_t *gas, const anvil_mir_instr_info_t *info)
     int dst = x86_gas_phys_of(gas, info->def);
     if (gas->failed)
         return;
-    anvil_strbuf_appendf(&gas->code, "\tlea%s %s, %%%s\n", x86_gas_size_suffix(gas->pointer_bytes), x86_gas_frame(gas, -gas->frame_slot_offsets[info->frame_slot]),
-                         x86_gas_gpr(dst, gas->pointer_bytes));
+    int offset = (int)(info->has_imm ? info->imm : 0) - gas->frame_slot_offsets[info->frame_slot];
+    anvil_strbuf_appendf(&gas->code, "\tlea%s %s, %%%s\n", x86_gas_size_suffix(gas->pointer_bytes), x86_gas_frame(gas, offset), x86_gas_gpr(dst, gas->pointer_bytes));
 }
 
 /* The bytes a general register moves to and from spill slot `slot`. */

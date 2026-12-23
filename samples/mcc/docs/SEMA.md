@@ -480,7 +480,11 @@ composite's size when the symbol's own array type has none (a block-scope
 `extern`, or a use before the sizing declaration; a block-scope object
 without linkage is another object and keeps its own type), and
 `codegen_expr_object_type` applies it to an identifier expression, so every
-reference agrees with the one global.
+reference agrees with the one global. Code generation finds locals by name, so an
+identifier whose symbol is a function, an enumeration constant or a
+block-scope `extern` object skips them (`codegen_find_local_object`): such a
+declaration hides a local of the same name (C11 6.2.1p4), and `int c = 1;
+{ extern int c[4]; return c[i]; }` reads the global array.
 
 ## Type Checking Rules
 

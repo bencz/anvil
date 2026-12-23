@@ -136,7 +136,7 @@ bool anvil_systemz_select_spreads_constant_adds(anvil_backend_t *be)
 static bool systemz_address_mode(void *user, unsigned scale, int64_t disp, uint16_t access_bits, anvil_mir_index_extend_t extend)
 {
     (void)access_bits;
-    return extend == ANVIL_MIR_INDEX_PLAIN && scale == 1 && systemz_displacement_fits(disp, anvil_mir_func_cpu_features(user));
+    return extend == ANVIL_MIR_INDEX_PLAIN && scale <= 1 && systemz_displacement_fits(disp, anvil_mir_func_cpu_features(user));
 }
 
 /* The storage-and-immediate updates (systemz_storage_update) for the CPU
@@ -220,6 +220,8 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
         /* Read through the parameter list in R1, which a call replaces:
          * a spilled argument keeps a slot of its own. */
         .incoming_args_reloadable = false,
+        /* LA, or LAY with long displacements (systemz_emit_frame_address). */
+        .frame_reach = (anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_ZARCH_LONGDISP) ? SYSTEMZ_LONG_DISP_MAX : SYSTEMZ_SHORT_DISP_MAX,
         .user = &target,
     };
     return anvil_mir_allocate(mir, &allocation);

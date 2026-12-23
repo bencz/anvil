@@ -389,7 +389,7 @@ void ppc_emit_decimal(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_
     anvil_decimal_operand_t first = anvil_decimal_mir_operand(info->imm, 0);
     anvil_decimal_operand_t second = anvil_decimal_mir_operand(info->imm, 1);
     anvil_decimal_operand_t third = anvil_decimal_mir_operand(info->imm, 2);
-    ppc_emit_frame_slot_address(emit, AREA, info->frame_slot);
+    ppc_emit_frame_slot_address(emit, AREA, info->frame_slot, 0);
     line(&d, "li %s, 0", r(RESULT));
     switch (routine) {
     case ANVIL_DECIMAL_ADD:

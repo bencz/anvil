@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from run_windows import ROOT, OUT, run
+from run_windows import ROOT, OUT, clang_define, run
 
 
 def main():
@@ -21,7 +21,6 @@ def main():
 
     folder = OUT / "asan"
     folder.mkdir(parents=True, exist_ok=True)
-    os.environ["ANVIL_TEST_CLANG"] = compiler
     flags = [compiler, "-std=c11", "-O1", "-g", "-fsanitize=address", "-fno-omit-frame-pointer",
              "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Iinclude"]
     sources = [source for source in (ROOT / "src").rglob("*.c")
@@ -50,7 +49,7 @@ def main():
     results = []
     for source in sorted((ROOT / "tests").glob("*regression.c")):
         binary = folder / (source.stem + ".exe")
-        status = run(flags + [source, "tests/platform/windows/host.c", library, "-o", binary],
+        status = run(flags + [clang_define(compiler), source, "tests/platform/windows/host.c", library, "-o", binary],
                      folder / (source.stem + "_build.log"))
         if status == 0:
             status = run([binary], folder / (source.stem + "_run.log"), 120)

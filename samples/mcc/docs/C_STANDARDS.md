@@ -55,7 +55,8 @@ The following are rejected or diagnosed, rather than parsed and discarded:
 `#pragma once` is implemented. Other `#pragma` directives are hard errors
 because ignoring layout/ABI pragmas would silently miscompile the program.
 Unsupported constructs live in `tests/negative` and `make
-test-negative` requires every one of them to fail.
+test-negative` requires every one of them to fail with an error: a signal
+exit (status 128 or more) counts as a failure of the test.
 
 ## Predefined macros
 

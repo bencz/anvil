@@ -189,7 +189,7 @@ static size_t ppc_instruction_bytes(const char *line, size_t length, unsigned wi
     return prefixed ? (size_t)PPC_PREFIXED_MOST_BYTES : width;
 }
 
-/* li/lis/ori/oris/sldi building `imm` in register `r`, a doubleword when
+/* li/lis/ori/oris/sldi/clrldi building `imm` in register `r`, a doubleword when
  * `word64`: printed into `out` unless NULL; returns how many. */
 static int ppc_load_imm_classic(anvil_strbuf_t *out, const char *r, int64_t imm, bool word64)
 {
@@ -197,6 +197,14 @@ static int ppc_load_imm_classic(anvil_strbuf_t *out, const char *r, int64_t imm,
         if (out)
             anvil_strbuf_appendf(out, "\tli %s, %lld\n", r, (long long)imm);
         return 1;
+    }
+    /* A word from 0xffff8000 to 0xffffffff zero-extended: li of its signed
+     * value and a clear of the upper word. */
+    int64_t word = anvil_opt_sign_extend((uint64_t)imm, 32);
+    if (word64 && imm > INT32_MAX && imm <= (int64_t)UINT32_MAX && ppc_simm16(word)) {
+        if (out)
+            anvil_strbuf_appendf(out, "\tli %s, %lld\n\tclrldi %s, %s, 32\n", r, (long long)word, r, r);
+        return 2;
     }
     if (!word64 || anvil_mir_isel_fits_int32(imm)) {
         uint32_t raw = (uint32_t)imm;
@@ -279,10 +287,6 @@ static void ppc_emit_load_imm(ppc_mir_emit_t *emit, int reg, int64_t imm)
     ppc_load_imm_classic(&emit->code, r, imm, word64);
 }
 
-/* DS-form instructions (ld, std, lwa) encode displacement / PPC_DS_MULTIPLE:
- * the displacement's low bits are the opcode's. */
-enum { PPC_DS_MULTIPLE = 4 };
-
 static bool ppc_op_is_ds_form(const char *op)
 {
     return strcmp(op, "ld") == 0 || strcmp(op, "std") == 0 || strcmp(op, "lwa") == 0;
@@ -339,13 +343,29 @@ void ppc_emit_mem_access(ppc_mir_emit_t *emit, const char *op, const char *reg, 
     ppc_emit_offset_xform(emit, op, "x", reg, base, offset);
 }
 
-/* dst = base + offset: addi within 16 bits, paddi within 34 on a CPU with
- * prefixed instructions (ISA 3.1); otherwise addis with the high
- * half, adjusted for the sign of the low half, then addi with the low half
- * (nothing when it is 0).  A 32-bit target adds modulo 2^32, so every offset
- * splits so; a 64-bit one when the high half fits addis's signed field, and
- * any other offset is built in r0 and added.  addi and addis read a base of
- * r0 as zero, so neither register may be r0. */
+/* `to` = `from` + `value` in one instruction, when one takes it: addi
+ * (16 bits), addis (a multiple of 2^16 within 32 bits), ISA 3.1's paddi
+ * (34 bits).  `from` must not be r0, which addi and addis read as zero. */
+static bool ppc_emit_add_single(ppc_mir_emit_t *emit, const char *to, const char *from, int64_t value)
+{
+    if (ppc_simm16(value))
+        anvil_strbuf_appendf(&emit->code, "\taddi %s, %s, %lld\n", to, from, (long long)value);
+    else if (ppc_shifted_simm16(value))
+        anvil_strbuf_appendf(&emit->code, "\taddis %s, %s, %lld\n", to, from, (long long)(value / (INT64_C(1) << 16)));
+    else if (ppc_prefixed(emit) && ppc_simm34(value))
+        anvil_strbuf_appendf(&emit->code, "\tpaddi %s, %s, %lld\n", to, from, (long long)value);
+    else
+        return false;
+    return true;
+}
+
+/* dst = base + offset in one instruction where ppc_emit_add_single finds
+ * one (addi, addis, paddi); otherwise addis with the high half, adjusted
+ * for the sign of the low half, then addi with the low half.  A 32-bit
+ * target adds modulo 2^32, so every offset splits so; a 64-bit one when the
+ * high half fits addis's signed field, and any other offset is built in r0
+ * and added.  addi and addis read a base of r0 as zero, so neither register
+ * may be r0. */
 void ppc_emit_addi_large(ppc_mir_emit_t *emit, int dst, int base, int64_t offset)
 {
     if (dst == PPC_SCRATCH_GPR || base == PPC_SCRATCH_GPR) {
@@ -354,10 +374,8 @@ void ppc_emit_addi_large(ppc_mir_emit_t *emit, int dst, int base, int64_t offset
     }
     const char *to = ppc_gpr_names[dst], *from = ppc_gpr_names[base];
     int64_t value = ppc_is_64(emit) ? offset : anvil_opt_sign_extend((uint64_t)offset, 32);
-    if (ppc_simm16(value) || (ppc_prefixed(emit) && ppc_simm34(value))) {
-        anvil_strbuf_appendf(&emit->code, "\t%saddi %s, %s, %lld\n", ppc_simm16(value) ? "" : "p", to, from, (long long)value);
+    if (ppc_emit_add_single(emit, to, from, value))
         return;
-    }
 
     int64_t low = anvil_opt_sign_extend((uint64_t)value, 16);
     /* (value - low) / 2^16, exact; computed modulo 2^64, which wraps only
@@ -1309,9 +1327,9 @@ static bool ppc_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
         return false;
     switch (info->op) {
     case ANVIL_MIR_OP_ADD:
-        return ppc_simm16(v) || (ppc_prefixed(emit) && ppc_simm34(v));
+        return ppc_simm16(v) || ppc_shifted_simm16(v) || (ppc_prefixed(emit) && ppc_simm34(v));
     case ANVIL_MIR_OP_SUB:
-        return v != INT64_MIN && (ppc_simm16(-v) || (ppc_prefixed(emit) && ppc_simm34(-v)));
+        return v != INT64_MIN && (ppc_simm16(-v) || ppc_shifted_simm16(-v) || (ppc_prefixed(emit) && ppc_simm34(-v)));
     case ANVIL_MIR_OP_MUL:
         return ppc_pow2_shift(v, wide) >= 0 || ppc_simm16(v);
     case ANVIL_MIR_OP_AND: {
@@ -1479,7 +1497,8 @@ static bool ppc_incoming_immediate(const ppc_mir_emit_t *emit, const anvil_mir_i
 /* What prints a chain found at `source` (anvil_mir_isel_carry_next), on
  * full-register values, CA being the carry out of the whole register: at
  * a chain, addc or addic (subfc, subfic, or addic of the negated constant:
- * a - c borrows exactly when a + -c does not carry, for c != 0); at a
+ * a - c borrows exactly when a + -c does not carry, for c != 0; a constant
+ * past 16 bits read from its register or built in r0 for addc); at a
  * step's compare, for a subtract of the condition, the same subtract into
  * r0 (no compare leaves CA as a u< b, what an add with carry reads).  The
  * instructions involved count nothing and the source and step fold into
@@ -1503,9 +1522,8 @@ static bool ppc_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind, si
         (!ppc_simm16(constant) || (constant == 0 && !carry->subtract && !ppc_addend_in_register(emit, carry))))
         return false;
     bool immediate = ppc_rhs_immediate(emit, source, &info, &imm);
-    /* addic takes 16 bits, though an add alone may take a prefixed 34. */
     if (kind == ANVIL_MIR_CARRY_CHAIN)
-        return !immediate || (info.op == ANVIL_MIR_OP_ADD ? ppc_simm16(imm) : imm != 0 && imm != INT64_MIN && ppc_simm16(-imm));
+        return !immediate || info.op == ANVIL_MIR_OP_ADD || (imm != 0 && imm != INT64_MIN);
     return carry->subtract && ((info.op == ANVIL_MIR_OP_CMP_ULT && (!immediate || (imm != 0 && imm != INT64_MIN && ppc_simm16(-imm)))) ||
                                (info.op == ANVIL_MIR_OP_CMP_UGT && !immediate));
 }
@@ -1521,9 +1539,17 @@ static void ppc_emit_carry_source(ppc_mir_emit_t *emit, size_t index, const anvi
         return;
     }
     const char *a = ppc_reg_name(emit, lhs);
-    if (ppc_rhs_immediate(emit, index, info, &imm))
-        anvil_strbuf_appendf(&emit->code, "\taddic %s, %s, %lld\n", dst, a, (long long)(subtract ? -imm : imm));
-    else if (subtract)
+    /* A constant some other reader keeps in a register (the carry's
+     * compare) is read from there. */
+    if (ppc_rhs_immediate(emit, index, info, &imm) && !anvil_mir_isel_materialize(&emit->isel, rhs)) {
+        int64_t addend = subtract ? -imm : imm;
+        if (ppc_simm16(addend)) {
+            anvil_strbuf_appendf(&emit->code, "\taddic %s, %s, %lld\n", dst, a, (long long)addend);
+            return;
+        }
+        ppc_emit_load_imm(emit, PPC_SCRATCH_GPR, addend);
+        anvil_strbuf_appendf(&emit->code, "\taddc %s, %s, %s\n", dst, a, ppc_gpr_names[PPC_SCRATCH_GPR]);
+    } else if (subtract)
         anvil_strbuf_appendf(&emit->code, "\tsubfc %s, %s, %s\n", dst, ppc_reg_name(emit, rhs), a);
     else
         anvil_strbuf_appendf(&emit->code, "\taddc %s, %s, %s\n", dst, a, ppc_reg_name(emit, rhs));
@@ -1624,6 +1650,25 @@ static bool ppc_and_test(ppc_mir_emit_t *emit, size_t instr_index, const char *s
     return true;
 }
 
+/* The shift, mask or zero extension at `instr_index` composed with its
+ * only reader into one rotate-and-mask (anvil_mir_rotate_mask_pair) the
+ * reader prints: this one prints nothing. */
+static bool ppc_defer_rotate_mask(ppc_mir_emit_t *emit, size_t instr_index)
+{
+    size_t reader, between;
+    anvil_mir_vreg_t source;
+    anvil_rotate_mask_t rm;
+    ppc_rotate_form_t form;
+    if (emit->rotate_target != SIZE_MAX || !anvil_mir_rotate_mask_pair(emit->mir, &emit->isel, instr_index, 32, &rm, &reader, &between, &source) ||
+        !ppc_rotate_mask_form(&rm, &form))
+        return false;
+    emit->rotate_target = reader;
+    emit->rotate_skip = between;
+    emit->rotate_source = source;
+    emit->rotate = rm;
+    return true;
+}
+
 static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     anvil_mir_vreg_t lhs;
@@ -1717,19 +1762,8 @@ static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvi
             emit->failed = true;
         return;
     }
-    size_t reader, between;
-    anvil_mir_vreg_t source;
-    anvil_rotate_mask_t rm;
-    ppc_rotate_form_t form;
-    if (emit->rotate_target == SIZE_MAX && !counter &&
-        anvil_mir_rotate_mask_pair(emit->mir, &emit->isel, instr_index, 32, &rm, &reader, &between, &source) &&
-        ppc_rotate_mask_form(&rm, &form)) {
-        emit->rotate_target = reader;
-        emit->rotate_skip = between;
-        emit->rotate_source = source;
-        emit->rotate = rm;
+    if (!counter && ppc_defer_rotate_mask(emit, instr_index))
         return;
-    }
 
     bool wide = ppc_is_64(emit) && def_info->size_bits > 32;
     int64_t imm;
@@ -1747,14 +1781,17 @@ static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvi
             /* addi reads register 0 as the literal zero. */
             if (base->phys_reg == PPC_SCRATCH_GPR)
                 break;
-            if (!ppc_simm16(info->op == ANVIL_MIR_OP_ADD ? imm : -imm)) {
-                anvil_strbuf_appendf(&emit->code, "\tpaddi %s, %s, %lld\n", dst, a, (long long)(info->op == ANVIL_MIR_OP_ADD ? imm : -imm));
+            int64_t addend = info->op == ANVIL_MIR_OP_ADD ? imm : -imm;
+            /* Past 16 bits: addis or paddi (ppc_takes_immediate took it). */
+            if (!ppc_simm16(addend)) {
+                if (!ppc_emit_add_single(emit, dst, a, addend))
+                    emit->failed = true;
                 return;
             }
-            if (ppc_fuse_update(emit, instr_index, info, info->op == ANVIL_MIR_OP_ADD ? imm : -imm))
+            if (ppc_fuse_update(emit, instr_index, info, addend))
                 return;
             ppc_offer_record(emit, info, emit->code.len + 1, 4, "addic.");
-            anvil_strbuf_appendf(&emit->code, "\taddi %s, %s, %lld\n", dst, a, (long long)(info->op == ANVIL_MIR_OP_ADD ? imm : -imm));
+            anvil_strbuf_appendf(&emit->code, "\taddi %s, %s, %lld\n", dst, a, (long long)addend);
             return;
         case ANVIL_MIR_OP_MUL: {
             int shift = ppc_pow2_shift(imm, operand_wide);
@@ -1769,6 +1806,7 @@ static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvi
                 return;
             if (!ppc_uimm16(imm)) {
                 /* A contiguous mask: rotate by 0 and mask. */
+                anvil_rotate_mask_t rm;
                 if (!anvil_rotate_mask_of(info->op, imm, (unsigned)bits, (unsigned)bits, &rm) || !ppc_emit_rotate_mask(emit, info, dst, a, &rm))
                     emit->failed = true;
                 return;
@@ -2208,7 +2246,7 @@ static void ppc_emit_unary(ppc_mir_emit_t *emit, size_t instr_index, const anvil
     }
 }
 
-void ppc_emit_frame_slot_address(ppc_mir_emit_t *emit, int dst, int frame_slot)
+void ppc_emit_frame_slot_address(ppc_mir_emit_t *emit, int dst, int frame_slot, int64_t addend)
 {
     if (!emit->has_frame || frame_slot < 0 || (size_t)frame_slot >= emit->num_frame_slot_offsets) {
         emit->failed = true;
@@ -2216,7 +2254,7 @@ void ppc_emit_frame_slot_address(ppc_mir_emit_t *emit, int dst, int frame_slot)
     }
     int64_t disp;
     int base = ppc_frame_offset_base(emit, emit->frame_slot_offsets[frame_slot], &disp);
-    ppc_emit_addi_large(emit, dst, base, disp);
+    ppc_emit_addi_large(emit, dst, base, disp + addend);
 }
 
 static void ppc_emit_frame_addr(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
@@ -2227,7 +2265,7 @@ static void ppc_emit_frame_addr(ppc_mir_emit_t *emit, const anvil_mir_instr_info
     const anvil_regalloc_assignment_t *assignment = ppc_assignment_checked(emit, info->def);
     if (!assignment)
         return;
-    ppc_emit_frame_slot_address(emit, assignment->phys_reg, info->frame_slot);
+    ppc_emit_frame_slot_address(emit, assignment->phys_reg, info->frame_slot, info->has_imm ? info->imm : 0);
 }
 
 static void ppc_emit_dyn_alloca(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
@@ -2320,45 +2358,91 @@ static void ppc_emit_mov_fpr_imm(ppc_mir_emit_t *emit, const anvil_mir_instr_inf
     anvil_strbuf_appendf(&emit->code, "\t%s %s, 0(%s)\n", load, dst, ppc_gpr_names[PPC_PRINTER_TEMP_GPR]);
 }
 
-/* Marks in read_wide every vreg read beyond the low word of its register,
- * by anything but the word forms of multiply and divide (mullw, divw,
+/* How an instruction reads its general operands' registers: only their
+ * low words, which the word forms of multiply and divide (mullw, divw,
  * divwu, the high product's mulhw and mulhwu, the remainder through them
- * or ISA 3.0's modsw and moduw)
- * and of compares (cmpw, cmplw).  None of their results takes its width
- * from the operand. */
+ * or ISA 3.0's modsw and moduw), of compares (cmpw, cmplw) and the
+ * extensions that print an instruction do; its
+ * stored value's low word (stw, sth, stb and their byte-reversed forms, a
+ * value of 32 bits or fewer); as wide as its own result is read (an add,
+ * subtract, logical operation, left shift, truncation or copy of a word,
+ * whose low word depends on its operands' low words alone); or wide. */
+typedef enum { PPC_READS_WORDS, PPC_READS_STORED_WORD, PPC_READS_AS_RESULT, PPC_READS_WIDE } ppc_operand_reads_t;
+
+static bool ppc_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+                                 const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info);
+
+static ppc_operand_reads_t ppc_operand_reads(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info)
+{
+    anvil_mir_vreg_t operand = info->num_uses > 0 ? anvil_mir_get_instr_use(emit->mir, index, 0) : ANVIL_MIR_NO_VREG;
+    const anvil_mir_vreg_info_t *def = info->def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, info->def) : NULL;
+    const anvil_mir_vreg_info_t *lhs = operand != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, operand) : NULL;
+    bool word_result = def && def->reg_class == ANVIL_MIR_REG_GPR && def->size_bits <= 32;
+    switch (info->op) {
+    case ANVIL_MIR_OP_MUL:
+    case ANVIL_MIR_OP_SDIV:
+    case ANVIL_MIR_OP_UDIV:
+    case ANVIL_MIR_OP_SMOD:
+    case ANVIL_MIR_OP_UMOD:
+        return word_result ? PPC_READS_WORDS : PPC_READS_WIDE;
+    case ANVIL_MIR_OP_SCALAR:
+        return (info->ir_op == ANVIL_OP_UMULH || info->ir_op == ANVIL_OP_SMULH) && info->has_imm && info->imm == 32 ? PPC_READS_WORDS : PPC_READS_WIDE;
+    case ANVIL_MIR_OP_STORE:
+        return lhs && lhs->reg_class == ANVIL_MIR_REG_GPR && lhs->size_bits <= 32 ? PPC_READS_STORED_WORD : PPC_READS_WIDE;
+    case ANVIL_MIR_OP_ZEXT:
+    case ANVIL_MIR_OP_SEXT:
+        /* extsw, clrldi and the narrower ones read the low word; an
+         * extension printed as a copy passes the whole register on. */
+        return def && lhs && lhs->reg_class == ANVIL_MIR_REG_GPR && def->reg_class == ANVIL_MIR_REG_GPR &&
+                       !ppc_extension_copies(emit, &emit->isel, info->op, operand, lhs, def)
+                   ? PPC_READS_WORDS
+                   : PPC_READS_WIDE;
+    case ANVIL_MIR_OP_ADD:
+    case ANVIL_MIR_OP_SUB:
+    case ANVIL_MIR_OP_AND:
+    case ANVIL_MIR_OP_OR:
+    case ANVIL_MIR_OP_XOR:
+    case ANVIL_MIR_OP_SHL:
+    case ANVIL_MIR_OP_TRUNC:
+    case ANVIL_MIR_OP_COPY:
+        return word_result && !info->byte_reversed ? PPC_READS_AS_RESULT : PPC_READS_WIDE;
+    default:
+        return anvil_mir_op_is_compare(info->op) && lhs && lhs->reg_class == ANVIL_MIR_REG_GPR && lhs->size_bits <= 32 ? PPC_READS_WORDS : PPC_READS_WIDE;
+    }
+}
+
+/* Marks in read_wide every vreg some reader reads beyond the low word of
+ * its register (ppc_operand_reads).  A word result read wide, or one the
+ * facts take as zero above its width (anvil_mir_isel_zero_extended: an
+ * extension or a record form may rely on that), has its operands read
+ * wide too; repeated until nothing changes, for values a loop carries. */
 static bool ppc_word_reads_build(ppc_mir_emit_t *emit)
 {
     size_t num_vregs = anvil_mir_num_vregs(emit->mir);
+    size_t num_instrs = anvil_mir_num_instrs(emit->mir);
     emit->read_wide = calloc(num_vregs ? num_vregs : 1, sizeof(*emit->read_wide));
     if (!emit->read_wide)
         return false;
-    for (size_t i = 0; i < anvil_mir_num_instrs(emit->mir); i++) {
-        anvil_mir_instr_info_t info;
-        if (!anvil_mir_get_instr_info(emit->mir, i, &info))
-            return false;
-        anvil_mir_vreg_t operand = info.num_uses > 0 ? anvil_mir_get_instr_use(emit->mir, i, 0) : ANVIL_MIR_NO_VREG;
-        const anvil_mir_vreg_info_t *def = info.def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, info.def) : NULL;
-        const anvil_mir_vreg_info_t *lhs = operand != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, operand) : NULL;
-        bool word = false;
-        switch (info.op) {
-        case ANVIL_MIR_OP_MUL:
-        case ANVIL_MIR_OP_SDIV:
-        case ANVIL_MIR_OP_UDIV:
-        case ANVIL_MIR_OP_SMOD:
-        case ANVIL_MIR_OP_UMOD:
-            word = def && def->reg_class == ANVIL_MIR_REG_GPR && def->size_bits <= 32;
-            break;
-        case ANVIL_MIR_OP_SCALAR:
-            word = (info.ir_op == ANVIL_OP_UMULH || info.ir_op == ANVIL_OP_SMULH) && info.has_imm && info.imm == 32;
-            break;
-        default:
-            word = anvil_mir_op_is_compare(info.op) && lhs && lhs->reg_class == ANVIL_MIR_REG_GPR && lhs->size_bits <= 32;
-            break;
-        }
-        for (size_t u = 0; !word && u < info.num_uses; u++) {
-            anvil_mir_vreg_t use = anvil_mir_get_instr_use(emit->mir, i, u);
-            if (use < num_vregs)
-                emit->read_wide[use] = true;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        /* Backward: a reader mostly comes after what it reads. */
+        for (size_t i = num_instrs; i-- > 0;) {
+            anvil_mir_instr_info_t info;
+            if (!anvil_mir_get_instr_info(emit->mir, i, &info))
+                return false;
+            ppc_operand_reads_t reads = ppc_operand_reads(emit, i, &info);
+            if (reads == PPC_READS_WORDS)
+                continue;
+            if (reads == PPC_READS_AS_RESULT && info.def < num_vregs && !emit->read_wide[info.def] && !anvil_mir_isel_zero_extended(&emit->isel, info.def))
+                continue;
+            for (size_t u = reads == PPC_READS_STORED_WORD ? 1 : 0; u < info.num_uses; u++) {
+                anvil_mir_vreg_t use = anvil_mir_get_instr_use(emit->mir, i, u);
+                if (use < num_vregs && !emit->read_wide[use]) {
+                    emit->read_wide[use] = true;
+                    changed = true;
+                }
+            }
         }
     }
     return true;
@@ -2940,6 +3024,8 @@ static void ppc_emit_gpr_extend(ppc_mir_emit_t *emit, size_t instr_index, const 
         emit->extswsli_source = src;
         return;
     }
+    if (!sign_extend && ppc_counter_free(emit, instr_index) && ppc_defer_rotate_mask(emit, instr_index))
+        return;
     if (sign_extend)
         anvil_strbuf_appendf(&emit->code, "\texts%c %s, %s\n", src_size <= 1 ? 'b' : src_size <= 2 ? 'h' : 'w', dst, s);
     else if (src_size <= 2)

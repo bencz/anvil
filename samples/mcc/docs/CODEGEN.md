@@ -27,7 +27,8 @@ The code generator is organized into modular files in `src/codegen/`:
 
 **codegen.c** (Main Module)
 - Public API: `mcc_codegen_create()`, `mcc_codegen_destroy()`, `mcc_codegen_generate()`
-- Local variable management: `codegen_find_local()`, `codegen_add_local()`
+- Local variable management: `codegen_find_local_object()` (none for a function, an enumeration constant or a block-scope
+  `extern`), `codegen_add_local()`
 - String literal pool: `codegen_get_string_literal()`, each literal a pointer to bytes of the target's plain `char` (`anvil_const_string_of`: `u8` where it is unsigned)
 - `va_list` builtins (`__anvil_va_start`, `__anvil_va_copy`, `__anvil_va_arg`): the C `char *` cursor is cast to the `i8 *` cursor ANVIL's contract names
 - Label management: `codegen_get_label_block()`
@@ -332,7 +333,7 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             return anvil_const_i32(cg->anvil_ctx, expr->data.int_lit.value);
             
         case AST_IDENT_EXPR: {
-            anvil_value_t *ptr = codegen_find_local(cg, expr->data.ident_expr.name);
+            anvil_value_t *ptr = codegen_find_local_object(cg, expr->data.ident_expr.symbol, expr->data.ident_expr.name);
             anvil_type_t *type = codegen_type(cg, expr->type);
             return anvil_build_load(cg->anvil_ctx, type, ptr, "load");
         }
