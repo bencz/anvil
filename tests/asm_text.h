@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Whether a line of `text` starts with `start` and holds `holding` (NULL:
@@ -45,6 +46,47 @@ static inline const char *find_block_label(const char *text, const char *functio
             return at;
     }
     return NULL;
+}
+
+static inline bool asm_line_starts(const char *line, const char *prefix)
+{
+    return strncmp(line, prefix, strlen(prefix)) == 0;
+}
+
+static inline bool asm_line_holds(const char *line, size_t length, const char *needle)
+{
+    size_t needle_length = strlen(needle);
+    for (size_t i = 0; i + needle_length <= length; i++)
+        if (memcmp(line + i, needle, needle_length) == 0)
+            return true;
+    return false;
+}
+
+/* `text` (a GNU-syntax module) without its debug information: the line
+ * table's directives, the labels of the debug entries (their names hold
+ * "anvil_debug_") and the debug sections, which run to the next section
+ * directive.  NULL when memory runs out. */
+static inline char *asm_strip_debug(const char *text)
+{
+    char *stripped = malloc(strlen(text) + 1), *to = stripped;
+    bool in_debug_section = false;
+    for (const char *line = text; stripped && *line;) {
+        const char *end = strchr(line, '\n');
+        size_t length = end ? (size_t)(end - line) + 1 : strlen(line);
+        if (asm_line_starts(line, "\t.section") || asm_line_starts(line, "\t.text") || asm_line_starts(line, "\t.data") || asm_line_starts(line, "\t.bss") ||
+            asm_line_starts(line, "\t.subsections_via_symbols"))
+            in_debug_section = asm_line_holds(line, length, "debug_");
+        bool file_entry = asm_line_starts(line, "\t.file ") && line[7] >= '0' && line[7] <= '9';
+        bool debug = file_entry || asm_line_starts(line, "\t.loc ") || (line[0] != '\t' && asm_line_holds(line, length, "anvil_debug_"));
+        if (!in_debug_section && !debug) {
+            memcpy(to, line, length);
+            to += length;
+        }
+        line += length;
+    }
+    if (stripped)
+        *to = '\0';
+    return stripped;
 }
 
 #endif

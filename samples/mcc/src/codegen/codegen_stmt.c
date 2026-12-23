@@ -181,12 +181,17 @@ static void codegen_stmt_node(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
 
             /* Add to locals by name */
             codegen_add_local(cg, stmt->data.var_decl.name, alloca_val);
+            codegen_debug_variable(cg, stmt->data.var_decl.name, var_type, alloca_val, stmt->location, 0);
 
             codegen_init_object(cg, var_type, alloca_val,
                                 stmt->data.var_decl.init);
             break;
         }
         
+        case AST_ENUM_DECL:
+            codegen_debug_enum_definition(cg, stmt->data.enum_decl.enum_type);
+            break;
+
         case AST_TYPEDEF_DECL:
             /* A variably modified typedef evaluates its dimensions here,
              * once; objects of the type reuse them (C11 6.7.8p3). */
@@ -278,8 +283,10 @@ static void codegen_unreached_decl(mcc_codegen_t *cg, mcc_ast_node_t *decl)
     }
     anvil_value_t *storage = codegen_entry_alloca(
         cg, codegen_type(cg, type), decl->data.var_decl.name);
-    if (storage)
+    if (storage) {
         codegen_add_local(cg, decl->data.var_decl.name, storage);
+        codegen_debug_variable(cg, decl->data.var_decl.name, type, storage, decl->location, 0);
+    }
 }
 
 void codegen_compound_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)

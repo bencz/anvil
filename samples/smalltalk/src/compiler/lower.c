@@ -146,7 +146,47 @@ typedef struct {
     size_t next_string_byte;
     size_t next_image_load;
     size_t next_heap_access;
+    /* The module's debug file (0: no debug information). */
+    unsigned debug_file;
 } lowerer_t;
+
+/* With debug information, the instructions built next take `node`'s line. */
+static void locate(const lowerer_t *lowerer, const st_ast_node_t *node)
+{
+    if (lowerer->debug_file != 0u)
+        anvil_set_debug_loc(lowerer->ctx, lowerer->debug_file,
+                            (unsigned)node->span.begin.line,
+                            (unsigned)node->span.begin.column);
+}
+
+/* With debug information, `function` is declared at `node`'s line. */
+static bool declare_at(const lowerer_t *lowerer, anvil_func_t *function,
+                       const st_ast_node_t *node)
+{
+    return lowerer->debug_file == 0u
+        || anvil_func_set_debug_loc(function, lowerer->debug_file,
+                                    (unsigned)node->span.begin.line,
+                                    (unsigned)node->span.begin.column)
+            == ANVIL_OK;
+}
+
+/* The method's source as the module's debug file; false when memory runs
+ * out. */
+static bool add_debug_file(lowerer_t *lowerer,
+                           const st_lower_allocator_t *allocator)
+{
+    const st_ast_string_t *name = &lowerer->graph_method->origin.source_name;
+    if (name->data == NULL || name->length == 0u || name->length == SIZE_MAX)
+        return true;
+    char *copy = allocator->allocate(allocator->user, name->length + 1u);
+    if (copy == NULL) return false;
+    memcpy(copy, name->data, name->length);
+    copy[name->length] = '\0';
+    lowerer->debug_file = anvil_module_add_debug_file(lowerer->module, copy,
+                                                      NULL);
+    allocator->deallocate(allocator->user, copy);
+    return lowerer->debug_file != 0u;
+}
 
 typedef struct {
     st_lower_allocator_t allocator;
@@ -1574,6 +1614,7 @@ static lowered_value_t lower_inline_block(lowerer_t *lowerer,
         lowerer->ctx, ST_VALUE_SPECIAL_WORD(ST_SPECIAL_NIL)));
     if (result.value == NULL) return failed_value();
     for (size_t index = 0u; index < block->as.block.expressions.count; index++) {
+        locate(lowerer, block->as.block.expressions.items[index]);
         result = lower_expression(lowerer,
             block->as.block.expressions.items[index]);
         if (result.value == NULL || result.terminated) return result;
@@ -3511,7 +3552,10 @@ static bool build_escaping_block_function(lowerer_t *factory,
     block.control_epilogue = NULL;
     block.roots = NULL;
     block.closure = NULL;
-    if (!block.function || !anvil_set_insert_point(
+    locate(&block, factory->current_block);
+    if (!block.function
+            || !declare_at(&block, block.function, factory->current_block)
+            || !anvil_set_insert_point(
             block.ctx, anvil_func_get_entry(block.function))
             || !validate_block_frame(
                 &block, block.required_root_capacity,
@@ -3527,6 +3571,8 @@ static bool build_escaping_block_function(lowerer_t *factory,
     for (size_t index = 0u;
          index < factory->current_block->as.block.expressions.count;
          index++) {
+        locate(&block,
+               factory->current_block->as.block.expressions.items[index]);
         value = lower_expression(
             &block, factory->current_block->as.block.expressions.items[index]);
         if (!value.value && !value.terminated) {
@@ -4578,6 +4624,12 @@ st_lower_status_t st_lower_method(
         goto done;
     }
     lowerer.module = module;
+    if (options->debug_info && !add_debug_file(&lowerer, &allocator)) {
+        set_diagnostic(result, ST_LOWER_ERR_OUT_OF_MEMORY,
+                       ST_LOWER_DIAG_IR_BUILD, graph_method->node,
+                       static_string("cannot add the debug file"));
+        goto done;
+    }
     if (flight.uses_image_runtime && !build_image_runtime_abi(&lowerer)) {
         fail_ir(&lowerer, graph_method->node);
         goto done;
@@ -4610,7 +4662,9 @@ st_lower_status_t st_lower_method(
     }
     lowerer.function = anvil_func_create(
         module, options->symbol_name, method_type, options->linkage);
+    locate(&lowerer, graph_method->node);
     if (lowerer.function == NULL
+            || !declare_at(&lowerer, lowerer.function, graph_method->node)
             || !anvil_set_insert_point(ctx,
                                        anvil_func_get_entry(lowerer.function))
             || !lower_small_integer_intrinsic(&lowerer)
@@ -4633,6 +4687,7 @@ st_lower_status_t st_lower_method(
     const st_ast_node_t *body = graph_method->node->as.method.body;
     for (size_t index = 0u; !terminated
          && index < body->as.block.expressions.count; index++) {
+        locate(&lowerer, body->as.block.expressions.items[index]);
         lowered_value_t value = lower_expression(
             &lowerer, body->as.block.expressions.items[index]);
         if (result->status != ST_LOWER_OK) goto done;
@@ -4718,6 +4773,8 @@ st_lower_status_t st_lower_method(
     implementation = NULL;
     module = NULL;
 done:
+    /* The context goes on to other modules: no location of this one. */
+    anvil_clear_debug_loc(ctx);
     if (module != NULL) anvil_module_destroy(module);
     if (locations != NULL) allocator.deallocate(allocator.user, locations);
     if (runtime_primitive_symbol != NULL)

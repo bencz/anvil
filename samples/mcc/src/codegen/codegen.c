@@ -520,6 +520,7 @@ static bool codegen_create_module(mcc_codegen_t *cg)
     const mcc_options_t *options = &cg->mcc_ctx->options;
     if (cg->anvil_mod && options->debug_info && options->num_input_files)
         anvil_module_add_debug_file(cg->anvil_mod, options->input_files[0], options->debug_directory);
+    codegen_debug_module(cg);
     /* The C library provides the memory routines even freestanding, as GCC and clang assume. */
     for (int routine = 0; cg->anvil_mod && routine < MCC_MEMORY_NONE; routine++)
         if (!anvil_module_set_mem_routine(cg->anvil_mod, codegen_memory_operation((mcc_memory_routine_t)routine),
@@ -662,13 +663,10 @@ anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym)
 
 void codegen_debug_loc(mcc_codegen_t *cg, mcc_location_t loc)
 {
-    if (!cg->mcc_ctx->options.debug_info || !cg->anvil_mod || !loc.filename)
+    if (!loc.filename)
         return;
-    if (loc.filename != cg->debug_name) {
-        cg->debug_file = anvil_module_add_debug_file(cg->anvil_mod, loc.filename, cg->mcc_ctx->options.debug_directory);
-        cg->debug_name = loc.filename;
-    }
-    anvil_set_debug_loc(cg->anvil_ctx, cg->debug_file, loc.line > 0 ? (unsigned)loc.line : 0, loc.column > 0 ? (unsigned)loc.column : 0);
+    unsigned file = codegen_debug_file(cg, loc);
+    anvil_set_debug_loc(cg->anvil_ctx, file, loc.line > 0 ? (unsigned)loc.line : 0, loc.column > 0 ? (unsigned)loc.column : 0);
 }
 
 bool mcc_codegen_generate(mcc_codegen_t *cg, mcc_ast_node_t *ast)
@@ -725,6 +723,7 @@ char *mcc_codegen_get_output(mcc_codegen_t *cg, size_t *len)
     }
     
     /* Generate code */
+    codegen_debug_finish(cg);
     char *output = NULL;
     anvil_error_t err = anvil_module_codegen(cg->anvil_mod, &output, len);
     if (err != ANVIL_OK) {

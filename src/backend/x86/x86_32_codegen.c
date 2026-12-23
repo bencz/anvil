@@ -106,19 +106,20 @@ static anvil_error_t x86_emit_func(x86_backend_priv_t *priv, anvil_func_t *func,
     return ANVIL_OK;
 }
 
-static bool x86_emit_globals(x86_backend_priv_t *priv, anvil_module_t *mod)
+/* How the module's data is printed (false: no such platform). */
+static bool x86_globals_config(x86_backend_priv_t *priv, anvil_gnu_globals_config_t *config)
 {
     const anvil_x86_plat_desc_t *plat = anvil_x86_get_plat_desc(priv->ctx ? priv->ctx->abi : ANVIL_ABI_DEFAULT);
     if (!plat)
         return false;
-    anvil_gnu_globals_config_t config = {
+    *config = (anvil_gnu_globals_config_t){
         .format = plat->format,
         .symbol_prefix = x86_symbol_prefix(priv),
         .pointer_size = 4,
         .format_symbol = x86_format_data_symbol,
         .format_user = priv,
     };
-    return anvil_gnu_emit_globals(&priv->data, mod, &config);
+    return true;
 }
 
 anvil_error_t x86_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len)
@@ -144,19 +145,26 @@ anvil_error_t x86_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char 
         anvil_strbuf_append(&priv->code, "\t.text\n\n");
     }
     const anvil_x86_plat_desc_t *plat = anvil_x86_get_plat_desc(priv->ctx ? priv->ctx->abi : ANVIL_ABI_DEFAULT);
-    anvil_dwarf_module_begin(&priv->code, mod, plat ? plat->format : NULL);
+    anvil_gnu_globals_config_t globals;
+    bool known = x86_globals_config(priv, &globals);
+    anvil_dwarf_unit_t unit;
+    anvil_dwarf_module_begin(&unit, &priv->code, mod, known ? &globals : NULL);
 
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
         anvil_error_t err = x86_emit_func(priv, func, true);
-        if (err != ANVIL_OK)
+        if (err != ANVIL_OK) {
+            anvil_dwarf_module_abandon(&unit);
             return err;
+        }
     }
 
     anvil_ctx_clear_error(be->ctx);
-    if (!x86_emit_globals(priv, mod)) {
+    if (!known || !anvil_gnu_emit_globals(&priv->data, mod, &globals)) {
+        anvil_dwarf_module_abandon(&unit);
         anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "x86 global initializer is not representable");
         return ANVIL_ERR_CODEGEN;
     }
+    anvil_dwarf_module_end(&unit, &priv->data);
 
     if (priv->code.failed || priv->data.failed)
         return ANVIL_ERR_NOMEM;

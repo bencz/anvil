@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Source-level debugging of MCC's -g code in GDB: tests/debug/gdb_program.c,
+built at -O0, stopped by a breakpoint on the line marked BREAK.  GDB must name
+that line, show the parameters, a local, a structure through a pointer and a
+global by name, give the backtrace with the caller's line, show the caller's
+local, and step to the next line.
+
+x86_64 and x86 run on the host (x86 with the host C compiler's -m32); arm64,
+ppc32, ppc64 and ppc64le run under QEMU user mode (tests/run_qemu.py's targets,
+linked against --sysroot), which GDB reaches through QEMU's GDB stub: the GDB
+used must read every architecture.
+"""
+import argparse
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_qemu  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+PROGRAM = ROOT / "tests/debug/gdb_program.c"
+HOST = {"x86_64": [], "x86": ["-m32"]}
+
+
+def marked_line(text, mark):
+    return next(number for number, line in enumerate(text.splitlines(), 1) if "/* " + mark + " */" in line)
+
+
+def expectations(stop, caller):
+    """What GDB prints for the commands of `commands`, in order."""
+    weigh = r"weigh \(at=0x[0-9a-f]+, factor=2\) at \S*gdb_program\.c:%d" % stop
+    return [
+        ("the breakpoint stops on its line", r"^Breakpoint 1, " + weigh + "$"),
+        ("a local", r"^\$1 = 13$"),
+        ("a structure through a parameter", r"^\$2 = \{x = 4, y = 5\}$"),
+        ("a global", r"^\$3 = 3$"),
+        ("an enumeration by its constant", r"^\$4 = LIGHT$"),
+        ("a union's member", r"^\$5 = 16909060$"),
+        ("an array", r"^\$6 = \{7, 8, 9\}$"),
+        ("a qualified array type", r"^type = const int \[3\]$"),
+        ("a pointer to a function", r"^type = int \(\*\)\(const struct point \*, int\)$"),
+        ("a union type", r"^type = union both \{$"),
+        ("a record completed after its first use", r"^type = struct later \{$"),
+        ("its member", r"^ +int value;$"),
+        ("the frame", r"^#0 +" + weigh + "$"),
+        ("the caller and its line", r"^#1 +0x[0-9a-f]+ in main \(\) at \S*gdb_program\.c:%d$" % caller),
+        ("the caller's local", r"^\$7 = \{x = 4, y = 5\}$"),
+        ("the next line", r"^%d\t" % (stop + 1)),
+    ]
+
+
+def commands(stop, start):
+    return ["set pagination off", "set confirm off", "break gdb_program.c:%d" % stop, start, "print total", "print *at", "print scale", "print tint",
+            "print pair.whole", "print limits", "ptype limits", "ptype judge", "ptype pair", "ptype pending", "backtrace", "up", "print origin", "down",
+            "next", "kill"]
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("localhost", 0))
+        return probe.getsockname()[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", default="x86_64", choices=sorted(set(HOST) | set(run_qemu.TARGETS)))
+    parser.add_argument("--mcc", type=Path, default=ROOT / "samples/mcc/mcc")
+    parser.add_argument("--gdb", default="gdb")
+    parser.add_argument("--host-cc", default="cc")
+    parser.add_argument("--cc", default="clang", help="Clang, which links the QEMU targets")
+    parser.add_argument("--target", default="", help="Clang's --target (default: the architecture's Linux triple)")
+    parser.add_argument("--linker", default="", help="Clang's linker: lld or a linker's path (default: per architecture)")
+    parser.add_argument("--sysroot", type=Path, default=None, help="The QEMU targets' C library (as tests/run_qemu.py takes it)")
+    parser.add_argument("--qemu", type=Path, default=None, help="QEMU user-mode binary (default: the architecture's on the path)")
+    parser.add_argument("--out", type=Path, default=None, help="The program, its build and GDB's log (default: build/gdb/<arch>)")
+    args = parser.parse_args()
+    args.out = (args.out or ROOT / "build/gdb" / args.arch).resolve()
+    # The build runs in the output directory.
+    args.mcc = args.mcc.resolve()
+    args.sysroot = args.sysroot.resolve() if args.sysroot else None
+    args.out.mkdir(parents=True, exist_ok=True)
+    source = args.out / PROGRAM.name
+    shutil.copyfile(PROGRAM, source)
+    assembly = args.out / "gdb_program.s"
+    binary = args.out / "gdb_program"
+    target = run_qemu.TARGETS.get(args.arch)
+    mcc_arch = target["mcc"] if target else args.arch
+    build = [[args.mcc, "-arch=" + mcc_arch, "-std=c11", "-O0", "-g", "-I" + str(ROOT / "samples/mcc/includes"), source.name, "-o", assembly]]
+    if target:
+        if args.sysroot is None:
+            parser.error("--sysroot is required for " + args.arch)
+        args.sysroot = args.sysroot.resolve()
+        build.append(run_qemu.cross_link_command(args, target, [assembly], binary))
+    else:
+        build.append([args.host_cc, *HOST[args.arch], assembly, "-o", binary])
+    for command in build:
+        result = subprocess.run([str(part) for part in command], cwd=args.out, capture_output=True, text=True)
+        if result.returncode:
+            print(result.stdout + result.stderr)
+            print("%s: build failed" % args.arch)
+            return 1
+
+    text = source.read_text()
+    stop = marked_line(text, "BREAK")
+    caller = marked_line(text, "CALLER")
+    gdb = [args.gdb, "-nx", "-batch"]
+    qemu = None
+    if target:
+        port = free_port()
+        emulator = args.qemu or Path(shutil.which(target["qemu"]) or target["qemu"])
+        qemu = subprocess.Popen([str(emulator), "-L", str(args.sysroot), "-g", str(port), str(binary)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        gdb += ["-ex", "set sysroot " + str(args.sysroot), "-ex", "target remote localhost:%d" % port]
+        steps = commands(stop, "continue")
+    else:
+        steps = commands(stop, "run")
+    for step in steps:
+        gdb += ["-ex", step]
+    try:
+        session = subprocess.run(gdb + [str(binary)], cwd=args.out, capture_output=True, text=True, timeout=120)
+        log = session.stdout + session.stderr
+    except subprocess.TimeoutExpired as error:
+        log = (error.stdout or "") + (error.stderr or "") + "\nTIMEOUT\n"
+    finally:
+        if qemu:
+            qemu.kill()
+            qemu.wait()
+    (args.out / "gdb.log").write_text(log)
+
+    lines = log.splitlines()
+    failures = 0
+    at = 0
+    for what, pattern in expectations(stop, caller):
+        found = next((index for index in range(at, len(lines)) if re.search(pattern, lines[index])), None)
+        if found is None:
+            print("FAIL %s: %s (no line matches %s)" % (args.arch, what, pattern))
+            failures += 1
+        else:
+            at = found + 1
+    print("%s: %s (%s)" % (args.arch, "FAIL" if failures else "PASS", args.out / "gdb.log"))
+    return bool(failures)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

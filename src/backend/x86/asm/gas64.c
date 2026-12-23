@@ -771,6 +771,7 @@ static void x64_mode(x86_gas_t *gas, const void *user)
     gas->fp_memory_operands = true;
     gas->stack_reg = "rsp";
     gas->frame_reg = "rbp";
+    gas->frame_dwarf_register = X86_64_DWARF_RBP;
     gas->min_gpr_move = 1;
     gas->min_operation_bytes = 1;
     gas->outgoing_base = desc ? desc->shadow_space : 0;
@@ -1042,6 +1043,8 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
     }
     free(loop_headers);
 
+    if (!emit.base.failed && !emit.base.code.failed)
+        anvil_dwarf_lines_end(&emit.base.lines, &emit.base.code, x86_gas_slot_location, &emit.base);
     if (!emit.base.failed && !emit.base.code.failed && emit.desc->format->cfi)
         anvil_strbuf_append(&emit.base.code, "\t.cfi_endproc\n");
     if (!emit.base.failed && !emit.base.code.failed && emit.desc->is_win64) {

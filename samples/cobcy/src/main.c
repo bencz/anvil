@@ -71,6 +71,7 @@ static void print_usage(FILE *out)
                  "  -I <dir>              a directory COPY searches (after the source's own)\n"
                  "  -no-main              no main function: the programs are called from others\n"
                  "  -fdebugging-line      compile the debugging lines (D in column 7)\n"
+                 "  -g                    source-level debug information: the line of each paragraph and statement\n"
                  "  -print-spool=<file>   the file PRINTER output goes to (default: /tmp/cobol.prn;\n"
                  "                        on Windows cobol.prn)\n"
                  "  -print-command=<cmd>  command run on the spool when it closes (default: lpr -h;\n"
@@ -133,6 +134,8 @@ static bool parse_arguments(int argc, char **argv)
             cobcy_options.no_main = true;
         else if (strcmp(arg, "-fdebugging-line") == 0)
             cobcy_options.debugging_lines = true;
+        else if (strcmp(arg, "-g") == 0)
+            cobcy_options.debug_info = true;
         else if (strncmp(arg, "-print-spool=", 13) == 0)
             cobcy_options.print_spool = arg + 13;
         else if (strncmp(arg, "-print-command=", 15) == 0)

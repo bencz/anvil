@@ -32,7 +32,7 @@ static void print_usage(const char *prog)
     printf("  -fno-builtin, -ffreestanding  Treat standard library names as ordinary functions\n");
     printf("  -fno-math-errno   Math routines need not set errno (sqrt becomes one instruction)\n");
     printf("  -fwrapv           Signed integer overflow wraps (otherwise undefined, as in ISO C)\n");
-    printf("  -g, -g0           Source-level debug information (DWARF line table), or none\n");
+    printf("  -g, -g0           Source-level debug information (DWARF lines, functions, types, variables), or none\n");
     printf("  -fPIC, -fPIE      Position-independent code for a shared object / executable\n");
     printf("  -fno-pic          Static code (absolute or PC-relative addresses)\n");
     printf("  -E                Preprocess only\n");

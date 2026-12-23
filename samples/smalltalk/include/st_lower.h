@@ -86,6 +86,10 @@ typedef struct {
      * computes non-overlapping prefix sums before lowering any method. */
     uint32_t literal_base_index;
     st_lower_allocator_t allocator;
+    /* Source-level debug information: the module's debug file is the
+     * method's source, the method and its blocks are declared at their
+     * lines and each statement's instructions take its line. */
+    bool debug_info;
 } st_lower_options_t;
 
 /* Owned by st_lower_result_t.  The bitmap is canonical and may be shared by

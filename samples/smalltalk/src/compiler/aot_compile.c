@@ -1234,6 +1234,7 @@ static st_aot_compile_status_t lower_methods(
             builder->layout.entity_runtime_class_ids;
         lower_options.runtime_class_id_count = builder->layout.entity_count;
         lower_options.literal_base_index = literal_cursor;
+        lower_options.debug_info = options->debug_info;
         lower_options.allocator = (st_lower_allocator_t){
             builder->allocator.allocate, builder->allocator.deallocate,
             builder->allocator.user

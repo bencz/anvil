@@ -30,6 +30,13 @@ typedef struct anvil_obj_format {
     /* The DWARF version of the debug information (dwarf.h) the format's
      * assemblers take: 5 has the `.file 0` primary file; 0: none. */
     unsigned dwarf_version;
+    /* A debug section's directive, `%s` its name without `.debug_`. */
+    const char *debug_section;
+    /* The directive of an offset into a debug section that the linker
+     * relocates as it joins the objects' sections (ELF `.long`, COFF
+     * `.secrel32`); NULL where the debugger reads the debug sections from
+     * each object, which holds one unit: the offset within the object. */
+    const char *debug_offset;
     bool comm_align_log2;          /* `.comm` alignment as a power of two */
     bool got_relocations;          /* sym@GOT / sym@GOTOFF / _GLOBAL_OFFSET_TABLE_ (ELF) */
     size_t max_alignment;          /* the largest alignment ANVIL gives data in the format (a format limit, or for ELF a policy) */

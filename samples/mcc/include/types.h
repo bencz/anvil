@@ -181,6 +181,10 @@ struct mcc_type {
     bool anvil_body_lowered;
     bool anvil_lowering;
     bool anvil_lower_failed;
+    /* -g: the debug type describing it (codegen_debug_type), and for a
+     * record whether its members are described. */
+    void *debug_cached;
+    bool debug_completed;
 };
 
 /* Type context for caching */

@@ -150,6 +150,21 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr);
  * changes nothing). */
 void codegen_debug_loc(mcc_codegen_t *cg, mcc_location_t loc);
 
+/* Debug information (codegen_debug.c), all of it nothing without -g: the
+ * debug file of `loc` (0: none), the module's language and producer, the
+ * debug type of a C type (NULL: not described), a function's type, a
+ * local or parameter (`arg_no` from 1) in `storage` (an alloca), a global,
+ * and the records completed at the end of the translation unit. */
+unsigned codegen_debug_file(mcc_codegen_t *cg, mcc_location_t loc);
+void codegen_debug_module(mcc_codegen_t *cg);
+anvil_debug_type_t *codegen_debug_type(mcc_codegen_t *cg, mcc_type_t *type);
+void codegen_debug_function(mcc_codegen_t *cg, anvil_func_t *func, mcc_type_t *type);
+void codegen_debug_variable(mcc_codegen_t *cg, const char *name, mcc_type_t *type, anvil_value_t *storage, mcc_location_t loc, unsigned arg_no);
+void codegen_debug_global(mcc_codegen_t *cg, const char *name, mcc_type_t *type, anvil_value_t *global, mcc_location_t loc);
+void codegen_debug_finish(mcc_codegen_t *cg);
+/* An enumeration's definition, which references to its tag show. */
+void codegen_debug_enum_definition(mcc_codegen_t *cg, mcc_type_t *type);
+
 /* Generate code for lvalue (returns pointer) */
 anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr);
 

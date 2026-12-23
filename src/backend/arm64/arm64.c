@@ -110,18 +110,15 @@ static anvil_error_t arm64_emit_func(arm64_backend_t *be, anvil_func_t *func, bo
  * Global Variables
  * ============================================================================ */
 
-static bool arm64_emit_globals(arm64_backend_t *be, anvil_module_t *mod)
+/* How the module's data is printed. */
+static anvil_gnu_globals_config_t arm64_globals_config(const arm64_abi_desc_t *abi)
 {
-    const arm64_abi_desc_t *abi = arm64_backend_abi(be);
-    if (!abi)
-        return false;
-    anvil_gnu_globals_config_t config = {
+    return (anvil_gnu_globals_config_t){
         .format = abi->format,
         .symbol_prefix = abi->symbol_prefix,
         .pointer_size = 8,
         .reserved_name = arm64_register_name,
     };
-    return anvil_gnu_emit_globals(&be->data, mod, &config);
 }
 
 /* ============================================================================
@@ -158,20 +155,27 @@ static anvil_error_t arm64_codegen_module(anvil_backend_t *be, anvil_module_t *m
         if (feature->printed && feature->assembler_extension && anvil_ctx_has_feature(be->ctx, feature->feature))
             anvil_strbuf_appendf(&priv->code, "\t.arch_extension %s\n", feature->assembler_extension);
     }
-    anvil_dwarf_module_begin(&priv->code, mod, abi->format);
+    anvil_gnu_globals_config_t globals = arm64_globals_config(abi);
+    anvil_dwarf_unit_t unit;
+    anvil_dwarf_module_begin(&unit, &priv->code, mod, &globals);
 
     /* Emit functions (prepare_ir already called by anvil_module_codegen) */
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
         anvil_error_t err = arm64_emit_func(priv, func, true);
-        if (err != ANVIL_OK) return err;
+        if (err != ANVIL_OK) {
+            anvil_dwarf_module_abandon(&unit);
+            return err;
+        }
     }
-    
+
     anvil_ctx_clear_error(be->ctx);
-    if (!arm64_emit_globals(priv, mod)) {
+    if (!anvil_gnu_emit_globals(&priv->data, mod, &globals)) {
+        anvil_dwarf_module_abandon(&unit);
         anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN,
                         "ARM64 global initializer is not representable");
         return ANVIL_ERR_CODEGEN;
     }
+    anvil_dwarf_module_end(&unit, &priv->data);
     if (priv->code.failed || priv->data.failed) return ANVIL_ERR_NOMEM;
     
     /* Combine output */

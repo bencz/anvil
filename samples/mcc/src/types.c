@@ -479,6 +479,8 @@ static void copy_into_variant(mcc_type_t *variant, const mcc_type_t *type)
     variant->anvil_body_lowered = false;
     variant->anvil_lowering = false;
     variant->anvil_lower_failed = false;
+    variant->debug_cached = NULL;
+    variant->debug_completed = false;
 }
 
 void mcc_type_sync_variants(mcc_type_t *type)

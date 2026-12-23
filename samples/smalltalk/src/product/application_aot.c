@@ -503,6 +503,7 @@ st_application_aot_status_t st_application_aot_compile(
             .abi = profile_definitions[index].abi,
             .syntax = ANVIL_SYNTAX_DEFAULT,
             .optimization = options->optimization,
+            .debug_info = options->debug_info,
             .symbol_prefix = symbol_prefix,
             .symbol_prefix_length = (size_t)prefix_length,
             .allocator = {

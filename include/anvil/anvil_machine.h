@@ -227,6 +227,10 @@ typedef struct {
 typedef struct {
     size_t size_bytes;
     uint32_t align_bytes;
+    /* The IR value whose memory the slot is (anvil_mir_set_frame_slot_source):
+     * debug information locates the source variables declared on it there.
+     * NULL: none. */
+    const anvil_value_t *source;
 } anvil_mir_frame_slot_info_t;
 
 typedef struct {
@@ -579,6 +583,8 @@ bool anvil_mir_add_call(anvil_mir_func_t *func,
 int anvil_mir_add_frame_slot(anvil_mir_func_t *func,
                              size_t size_bytes,
                              uint32_t align_bytes);
+/* Frame slot `frame_slot` is the memory of IR value `source` (an alloca). */
+bool anvil_mir_set_frame_slot_source(anvil_mir_func_t *func, int frame_slot, const anvil_value_t *source);
 /* Lays the frame slots out from byte offset `start` upward, each slot's
  * address aligned to its alignment (`default_align` when 0): the address is
  * the frame base plus the offset, or minus it when `record_end` (frames

@@ -1563,28 +1563,81 @@ files compiles to the same text as before they existed.
   (Linux s390x, m68k) takes its format's descriptor and calls the same
   hooks from its printer.
 
-The debug information entries (`.debug_info`: the compile unit, functions,
-types and variables) are the next step (doc/REVIEW.md, R140). Until they
-exist, GNU as builds a compile unit of its own for a text with `.loc` rows
-and no `.debug_info` (the unit's line table and its functions' ranges, as
-assembler source), which gives a debugger lines and breakpoints; clang's
-assembler builds none. Once ANVIL writes `.debug_info`, GNU as builds no
-unit of its own.
+The debug information entries go out as directives too, from the same
+hooks and the debug types and variables of doc/API.md ("Debug types and
+variables"):
 
-| Target | Format | DWARF | Line table | Checked with |
-| --- | --- | --- | --- | --- |
-| x86-64 Linux | ELF | 5 | yes | clang, GNU as |
-| x86-64 Darwin | Mach-O | 4 | yes | clang |
-| x86-64 Windows | COFF | 4 | yes | clang, MinGW GNU as |
-| i386 Linux | ELF | 5 | yes | clang, GNU as |
-| i386 Darwin | Mach-O | 4 | yes | clang |
-| i386 Windows | COFF | 4 | yes | clang, MinGW GNU as |
-| ARM64 Linux | ELF | 5 | yes | clang, GNU as |
-| ARM64 Darwin | Mach-O | 4 | yes | clang |
-| PowerPC 32 (SysV) | ELF | 5 | yes | clang, GNU as |
-| PowerPC 64 (ELFv1) | ELF | 5 | yes | clang, GNU as |
-| PowerPC 64 LE (ELFv2) | ELF | 5 | yes | clang, GNU as |
-| S/370, S/370-XA, S/390, z/Architecture (HLASM) | HLASM | none | no: deferred (doc/REVIEW.md, R142) | |
+- `anvil_dwarf_module_begin` starts a unit (`anvil_dwarf_unit_t`, kept on the
+  module while its code is generated) with the format and the globals'
+  configuration (`anvil_gnu_globals_config_t`, the one `anvil_gnu_emit_globals`
+  uses, so a global's symbol is spelled the same in its entry and its
+  definition). `anvil_dwarf_lines_begin` places a label at each function's
+  entry, `anvil_dwarf_lines_end` one past its end, before `.cfi_endproc`, and
+  writes the function's entry (a subprogram: name, range, declaration,
+  external or not, result type, then its parameters in `arg_no` order and its
+  locals) into the unit's buffer. `anvil_dwarf_module_end`, after the globals,
+  prints `.debug_abbrev` (a fixed table) and `.debug_info` (the compile unit:
+  producer, language, name and directory of file 1, the line table's offset,
+  the range from the first function's label to the last one's end; then the
+  types, the globals and the functions), and a label at the start of
+  `.debug_line` for the unit's offset of it. Module code generation abandons
+  the unit (`anvil_dwarf_module_abandon`) on every error return.
+- Types are written once each, in creation order, referenced by label
+  (`anvil_debug_typeN`) as offsets in the unit; strings are inline. Base
+  types take `DW_ATE` encodings (the decimal ones `DW_ATE_packed_decimal` and
+  `DW_ATE_numeric_string` with digit count, scale as DWARF's power of ten
+  (the API's digits after the point, negated) and sign: a signed numeric
+  string's `DW_DS_trailing_overpunch`, over its last digit, a signed packed
+  decimal's `DW_DS_trailing_separate`, the half byte past its digits),
+  aggregates their
+  members (bit-fields as `DW_AT_data_bit_offset`, unnamed bit-fields left
+  out), and enumerations their constants (`DW_FORM_sdata` for a signed one,
+  `DW_FORM_udata` of its size for an unsigned one).
+- The unit's language is the module's `DW_LANG` code; a DWARF 4 unit names
+  C99 for C11, whose code DWARF 5 added.
+- A function without a source line (no declaration and no located
+  instruction) or a variable without a source file has no `DW_AT_decl_file`
+  and `DW_AT_decl_line`: each abbreviation declaring an entry is printed a
+  second time without the two, under its code plus the number of codes
+  (DWARF 5 numbers the primary file 0, so no number says "none").
+- A variable is located through the printer's `anvil_dwarf_slot_location_fn`:
+  given a frame slot whose `source` (`anvil_mir_frame_slot_info_t`, set by
+  `anvil_ir_lower_alloca` to the ALLOCA's result) is the variable's ALLOCA,
+  it gives the DWARF register and offset the slot is at
+  (`DW_OP_breg`, or `DW_OP_bregx` from register 32), or false when it has
+  none: a function without a frame register for its slots, or a wrapped
+  function (one whose frameless prefix runs before the frame exists), whose
+  variables are then shown without a value. The frame register is the
+  printer's: rbp (6) on x86-64, ebp (5) or esp (4) on i386, x29 (29) on ARM64,
+  and the register `ppc_frame_offset_base` names on PowerPC.
+- The unit's offsets into `.debug_abbrev` and `.debug_line` are the
+  descriptor's `debug_offset` directive (`.long` on ELF, `.secrel32` on COFF;
+  NULL on Mach-O, where the offset of a section's start is 0), and its
+  sections the descriptor's `debug_section` form.
+
+`tests/run_gdb.py` (`make test-gdb`, the qemu targets with `SYSROOTS=DIR`)
+checks the result in gdb on each Linux target: a program
+built with MCC `-g -O0` (`tests/debug/gdb_program.c`), linked for the host
+(x86-64, i386) or with a target's C library and run under `qemu-user -g`
+(ARM64, PowerPC 32, 64 and 64 LE, with the gdb that reads every
+architecture, `gdb-multiarch` or a `gdb` built for all of them), breaks at a
+source line, prints a parameter, a structure through a pointer and a global,
+the backtrace with the caller's line and local, and steps a line.
+
+| Target | Format | DWARF | Line table | Entries | Checked with |
+| --- | --- | --- | --- | --- | --- |
+| x86-64 Linux | ELF | 5 | yes | yes | clang, GNU as, gdb |
+| x86-64 Darwin | Mach-O | 4 | yes | yes | clang |
+| x86-64 Windows | COFF | 4 | yes | yes | clang, MinGW GNU as |
+| i386 Linux | ELF | 5 | yes | yes | clang, GNU as, gdb |
+| i386 Darwin | Mach-O | 4 | yes | yes | clang |
+| i386 Windows | COFF | 4 | yes | yes | clang, MinGW GNU as |
+| ARM64 Linux | ELF | 5 | yes | yes | clang, GNU as, gdb under qemu |
+| ARM64 Darwin | Mach-O | 4 | yes | yes | clang |
+| PowerPC 32 (SysV) | ELF | 5 | yes | yes | clang, GNU as, gdb under qemu |
+| PowerPC 64 (ELFv1) | ELF | 5 | yes | yes | clang, GNU as, gdb under qemu |
+| PowerPC 64 LE (ELFv2) | ELF | 5 | yes | yes | clang, GNU as, gdb under qemu |
+| S/370, S/370-XA, S/390, z/Architecture (HLASM) | HLASM | none | no: deferred (doc/REVIEW.md, R142) | no | |
 
 `debug_loc_regression` checks every row of this table through the API: the
 file table (escaped names, absolute names, a primary file without a
@@ -1594,7 +1647,16 @@ whose first blocks run without a frame on the first of their rows), the
 MachineIR locations, the single-function entry points printing no rows on
 every target, the HLASM targets printing none, and that the text
 without the `.file` and `.loc` directives is the text built without
-locations, at O0 to O3; the MCC tests compare `-g` output the same way.
+locations, at O0 to O3; the MCC tests compare `-g` output the same way, and
+cobcy's (`tests/run_tests.sh --debug`, in `make test-all`) its corpus, all
+through `tests/strip_debug.awk`. `debug_info_regression` checks the entries
+on the same targets: the API's validation and allocation failures, the unit
+header and offsets, the producer, language, name, directory and range, each
+kind of type, the globals, the parameters' order, the locals' frame
+locations at -O0 (and none where the optimizer removed the slot), that the
+text is deterministic and that it is unchanged without its debug
+information. `llvm-dwarfdump --verify` accepts the output of every GNU
+target.
 
 ## Implementing a New Backend
 

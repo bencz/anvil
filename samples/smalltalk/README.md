@@ -117,6 +117,8 @@ To generate only the assembly matrix, without native assembly or linking:
 ```sh
 make smalltalk-aotc
 
+# -g (before the directories) adds DWARF debug information: each method and
+# escaping block as a function at its source line, each statement at its line.
 ./build/samples/smalltalk/st-aotc \
     samples/smalltalk/st-image \
     samples/smalltalk/examples/my_hello \

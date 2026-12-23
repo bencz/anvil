@@ -11,6 +11,10 @@
 /* Forward declaration */
 typedef struct mcc_codegen mcc_codegen_t;
 
+/* The scalar debug types (codegen_debug.c's scalar_form): the character,
+ * integer, _Bool, floating and complex types by name. */
+enum { CODEGEN_DEBUG_SCALAR_FORMS = 18 };
+
 /* Code generator state */
 struct mcc_codegen {
     mcc_context_t *mcc_ctx;
@@ -64,6 +68,20 @@ struct mcc_codegen {
     /* -g: the name of the file located last and its debug file number. */
     const char *debug_name;
     unsigned debug_file;
+    /* -g: the scalar debug types by name, and the records described
+     * (completed once defined). */
+    struct {
+        const char *name;
+        anvil_debug_type_t *type;
+    } debug_scalars[CODEGEN_DEBUG_SCALAR_FORMS];
+    size_t num_debug_scalars;
+    mcc_type_t **debug_records;
+    size_t num_debug_records;
+    size_t cap_debug_records;
+    /* -g: the enumerations defined with a tag, in source order. */
+    mcc_type_t **debug_enums;
+    size_t num_debug_enums;
+    size_t cap_debug_enums;
 
     /* Local variable mapping (name -> anvil_value_t*) */
     struct {

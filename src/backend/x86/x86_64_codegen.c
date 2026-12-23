@@ -71,17 +71,18 @@ static anvil_error_t x64_emit_func(x64_backend_t *be, anvil_func_t *func, bool l
     return ANVIL_OK;
 }
 
-static bool x64_emit_globals(x64_backend_t *be, anvil_module_t *mod)
+/* How the module's data is printed (false: no such ABI). */
+static bool x64_globals_config(x64_backend_t *be, anvil_gnu_globals_config_t *config)
 {
     const anvil_x64_abi_desc_t *desc = anvil_x64_get_abi_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
     if (!desc)
         return false;
-    anvil_gnu_globals_config_t config = {
+    *config = (anvil_gnu_globals_config_t){
         .format = desc->format,
         .symbol_prefix = x64_symbol_prefix(be),
         .pointer_size = 8,
     };
-    return anvil_gnu_emit_globals(&be->data, mod, &config);
+    return true;
 }
 
 anvil_error_t x64_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len)
@@ -107,19 +108,26 @@ anvil_error_t x64_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char 
         anvil_strbuf_append(&priv->code, "\t.text\n\n");
     }
     const anvil_x64_abi_desc_t *desc = anvil_x64_get_abi_desc(priv->ctx ? priv->ctx->abi : ANVIL_ABI_DEFAULT);
-    anvil_dwarf_module_begin(&priv->code, mod, desc ? desc->format : NULL);
+    anvil_gnu_globals_config_t globals;
+    bool known = x64_globals_config(priv, &globals);
+    anvil_dwarf_unit_t unit;
+    anvil_dwarf_module_begin(&unit, &priv->code, mod, known ? &globals : NULL);
 
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
         anvil_error_t err = x64_emit_func(priv, func, true);
-        if (err != ANVIL_OK)
+        if (err != ANVIL_OK) {
+            anvil_dwarf_module_abandon(&unit);
             return err;
+        }
     }
 
     anvil_ctx_clear_error(be->ctx);
-    if (!x64_emit_globals(priv, mod)) {
+    if (!known || !anvil_gnu_emit_globals(&priv->data, mod, &globals)) {
+        anvil_dwarf_module_abandon(&unit);
         anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "x86-64 global initializer is not representable");
         return ANVIL_ERR_CODEGEN;
     }
+    anvil_dwarf_module_end(&unit, &priv->data);
 
     if (priv->code.failed || priv->data.failed)
         return ANVIL_ERR_NOMEM;

@@ -32,6 +32,8 @@
 /* Every instruction is 4 bytes; tbz/tbnz reach +-32 KiB (imm14 words),
  * b.cond and cbz/cbnz +-1 MiB (imm19 words). */
 enum { ARM64_INSTRUCTION_BYTES = 4, ARM64_BIT_BRANCH_RANGE = 32 * 1024, ARM64_CONDITIONAL_BRANCH_RANGE = 1024 * 1024 };
+/* The frame pointer's DWARF number (AADWARF64: x0 to x30 are 0 to 30). */
+enum { ARM64_DWARF_X29 = 29 };
 
 typedef struct {
     anvil_ir_lower_t base;
@@ -3054,6 +3056,24 @@ static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_
     return true;
 }
 
+/* A frame slot's displacement from x29. */
+static int64_t mir_slot_displacement(const arm64_mir_emit_t *emit, int slot)
+{
+    return -(int64_t)emit->frame_slot_offsets[slot];
+}
+
+/* anvil_dwarf_slot_location_fn: the slot as the accesses address it, once
+ * the frame is set up. */
+static bool mir_slot_location(const void *printer, int slot, unsigned *dwarf_register, int64_t *offset)
+{
+    const arm64_mir_emit_t *emit = printer;
+    if (!emit->has_frame || emit->wrapped || slot < 0 || (size_t)slot >= emit->num_frame_slot_offsets)
+        return false;
+    *dwarf_register = ARM64_DWARF_X29;
+    *offset = mir_slot_displacement(emit, slot);
+    return true;
+}
+
 /* An access base held in no register (anvil_mir_isel_takes_frame_base):
  * a frame slot's address, x29 plus `*offset`. */
 static bool mir_frame_base(arm64_mir_emit_t *emit, anvil_mir_vreg_t base, int64_t *offset)
@@ -3066,7 +3086,7 @@ static bool mir_frame_base(arm64_mir_emit_t *emit, anvil_mir_vreg_t base, int64_
         emit->failed = true;
         return false;
     }
-    *offset = extra - emit->frame_slot_offsets[slot];
+    *offset = extra + mir_slot_displacement(emit, slot);
     return true;
 }
 
@@ -4104,6 +4124,7 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
 
     if (!emit.failed && !emit.code.failed) {
         char symbol[512];
+        anvil_dwarf_lines_end(&emit.lines, &emit.code, mir_slot_location, &emit);
         if (emit.abi->format->cfi)
             anvil_strbuf_append(&emit.code, "\t.cfi_endproc\n");
         if (mir_symbol_spelling(&emit, anvil_mir_func_name(mir), symbol, sizeof(symbol)))

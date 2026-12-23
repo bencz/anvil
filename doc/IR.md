@@ -1212,7 +1212,10 @@ file the module does not hold, and line or column numbers without a file.
 
 The builder gives each instruction it inserts its current location
 (`anvil_set_debug_loc`); `anvil_func_set_debug_loc` places the function itself
-(its declaration: the line its prologue maps to). Locations only describe the
+(its declaration: the line its prologue maps to). Debug types, a function's
+source type, and the variables living in an ALLOCA's memory or a global are
+described apart from the IR (doc/API.md, "Debug types and variables"); they
+add no instruction and no operand. Locations only describe the
 code: no pass reads them to decide a transformation, and a module without
 debug files compiles to the same output as before they existed.
 

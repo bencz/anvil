@@ -29,8 +29,11 @@
 # rejected with the diagnostic their "* expect:" line names.  tests/known_failures lists the runs that fail
 # because of open ANVIL defects: they report XFAIL, and XPASS (a failure)
 # once they pass, so the list stays current.
+# --debug compiles every program and module with -g as well: the runs use the
+# -g build, whose text carries line rows and, its debug information removed
+# (tests/strip_debug.awk), equals the text compiled without -g.
 #
-# Usage: tests/run_tests.sh [--arch=ARCH] [--cpu=NAME] [--opt=-O0|-O1|-O2|-O3] [--all-opts] [--cc=clang] [--sysroot=DIR] [test ...]
+# Usage: tests/run_tests.sh [--arch=ARCH] [--cpu=NAME] [--opt=-O0|-O1|-O2|-O3] [--all-opts] [--cc=clang] [--sysroot=DIR] [--debug] [test ...]
 set -u
 
 SAMPLE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,6 +44,7 @@ CPU_FLAGS=()
 OPTS=(-O0)
 CC=clang
 SYSROOT=""
+DEBUG=0
 TESTS=()
 for arg in "$@"; do
     case "$arg" in
@@ -50,10 +54,13 @@ for arg in "$@"; do
         --all-opts) OPTS=(-O0 -O1 -O2 -O3) ;;
         --cc=*) CC="${arg#--cc=}" ;;
         --sysroot=*) SYSROOT="${arg#--sysroot=}" ;;
+        --debug) DEBUG=1 ;;
         -h|--help) sed -n '2,/^# Usage/p' "$0"; exit 0 ;;
         *) TESTS+=("$arg") ;;
     esac
 done
+DEBUG_FLAGS=()
+[ "$DEBUG" = 1 ] && DEBUG_FLAGS=(-g)
 
 # MODE: how programs are built and run (host, qemu, wine, assemble only or
 # compile only); RUNTIME: how coblib and its unit checks run (host, qemu,
@@ -148,6 +155,21 @@ build_coblib() {
     # ANVIL's decimal routines (the decimal operations the compiler emits call them).
     "$TARGET_CC" "${TARGET_CFLAGS[@]}" "${flags[@]}" -c "$ROOT/runtime/anvil_decimal.c" -o "$OUT/coblib/anvil_decimal.o" || return 1
     COBLIB_OBJECTS+=("$OUT/coblib/anvil_decimal.o")
+}
+
+# With --debug, recompiles $1 (the -g text) without -g into $1.plain (the
+# compiler's arguments follow) and checks the -g text: true when it carries
+# line rows and, its debug information removed, equals the plain text.
+debug_neutral() {
+    local debug_text=$1
+    shift
+    [ "$DEBUG" = 1 ] || return 0
+    "$COBCY" "$@" -o "$debug_text.plain" > /dev/null 2>&1 || return 1
+    # The mainframe targets print no debug information.
+    if [ "$MODE" != compile ] && ! grep -q '^	\.loc ' "$debug_text"; then
+        return 1
+    fi
+    awk -f "$ROOT/tests/strip_debug.awk" "$debug_text" | cmp -s - "$debug_text.plain"
 }
 
 # Links objects into $1 for the target ($1.exe for Windows: MinGW adds the suffix).
@@ -249,9 +271,13 @@ run_test() {
         [ -f "$module" ] || continue
         local module_name
         module_name=$(basename "$module" .cob)
-        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" -no-main -o "$work/module_$module_name.s" "$module" \
+        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${DEBUG_FLAGS[@]}" -no-main -o "$work/module_$module_name.s" "$module" \
                 > "$work/module_$module_name.log" 2>&1; then
             fail "$name $opt: cobcy failed on module $module_name: $(head -3 "$work/module_$module_name.log" | tr '\n' ' ')"
+            return
+        fi
+        if ! debug_neutral "$work/module_$module_name.s" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" -no-main "$module"; then
+            fail "$name $opt: -g changes the code of module $module_name"
             return
         fi
         [ "$MODE" = compile ] && continue
@@ -269,9 +295,13 @@ run_test() {
         # <program>.flags: more options for the compiler (-screen=dump).
         local flags=()
         [ -f "$dir/$program.flags" ] && read -r -a flags < "$dir/$program.flags"
-        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${flags[@]}" -print-spool=printer.out -print-command= -o "$work/$program.s" "$cob" \
+        if ! "$COBCY" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${DEBUG_FLAGS[@]}" "${flags[@]}" -print-spool=printer.out -print-command= -o "$work/$program.s" "$cob" \
                 > "$work/$program.log" 2>&1; then
             fail "$name $opt: cobcy failed on $program: $(head -3 "$work/$program.log" | tr '\n' ' ')"
+            return
+        fi
+        if ! debug_neutral "$work/$program.s" -arch="$ARCH" "${CPU_FLAGS[@]}" "$opt" "${flags[@]}" -print-spool=printer.out -print-command= "$cob"; then
+            fail "$name $opt: -g changes the code of $program"
             return
         fi
         if [ "$MODE" = assemble ]; then

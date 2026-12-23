@@ -385,6 +385,17 @@ static int ppc_frame_offset_base(const ppc_mir_emit_t *emit, int64_t offset, int
     return emit->frame_pointer ? PPC_FRAME_POINTER : PPC_STACK_POINTER;
 }
 
+/* anvil_dwarf_slot_location_fn: the slot as the accesses address it, once
+ * the frame is set up (a general register's DWARF number is its own). */
+static bool ppc_slot_location(const void *printer, int slot, unsigned *dwarf_register, int64_t *offset)
+{
+    const ppc_mir_emit_t *emit = printer;
+    if (!emit->has_frame || emit->wrapped || slot < 0 || (size_t)slot >= emit->num_frame_slot_offsets)
+        return false;
+    *dwarf_register = (unsigned)ppc_frame_offset_base(emit, emit->frame_slot_offsets[slot], offset);
+    return true;
+}
+
 static void ppc_emit_local_access(ppc_mir_emit_t *emit, const char *op, const char *reg, int offset)
 {
     if (offset < 0) {
@@ -3865,6 +3876,8 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
         emit.failed = true;
     anvil_branch_reach_destroy(&emit.reach);
 
+    if (!emit.failed && !emit.code.failed)
+        anvil_dwarf_lines_end(&emit.lines, &emit.code, ppc_slot_location, &emit);
     anvil_strbuf_append(&emit.code, "\t.cfi_endproc\n");
     if (emit.literals.count && !anvil_gnu_literal_pool_emit(&emit.code, &emit.literals, &anvil_obj_format_elf, anvil_mir_func_name(mir)))
         emit.failed = true;

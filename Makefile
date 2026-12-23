@@ -215,6 +215,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/sibling_call_regression \
 	$(BUILD_DIR)/tests/inline_regression \
 	$(BUILD_DIR)/tests/debug_loc_regression \
+	$(BUILD_DIR)/tests/debug_info_regression \
 	$(BUILD_DIR)/tests/unroll_regression \
 	$(BUILD_DIR)/tests/interval_split_regression \
 	$(BUILD_DIR)/tests/vector_regression \
@@ -322,7 +323,7 @@ TESTS = \
 	smalltalk-runtime smalltalk-app test-win64-abi test-fcmp-i1-runtime test-aggregate-abi test-mem-runtime \
 	test-sanitize test-valgrind install examples-runtime test-examples \
 	clean-examples-runtime examples-advanced test-examples-advanced \
-	clean-examples-advanced cobcy test-cobcy test-cobcy-cross
+	clean-examples-advanced cobcy test-cobcy test-cobcy-cross test-gdb
 
 all: lib examples
 
@@ -398,6 +399,20 @@ test-fcmp-i1-runtime: $(BUILD_DIR)/tests/fcmp_i1_runtime_codegen
 
 test-aggregate-abi: $(BUILD_DIR)/tests/aggregate_abi_codegen
 	bash tests/run_aggregate_abi.sh $(BUILD_DIR)
+
+# Source-level debugging of MCC -g code in gdb (tests/run_gdb.py): x86-64
+# and i386 on the host; with SYSROOTS=DIR also ARM64 and PowerPC under
+# qemu-user, linked with the C library of DIR/<arch>/usr/<triple>.
+GDB_QEMU_TARGETS = arm64:aarch64-linux-gnu ppc32:powerpc-linux-gnu ppc64:powerpc64-linux-gnu ppc64le:powerpc64le-linux-gnu
+
+test-gdb: lib
+	$(MAKE) -C samples/mcc
+	python3 tests/run_gdb.py --arch=x86_64 --mcc samples/mcc/mcc
+	python3 tests/run_gdb.py --arch=x86 --mcc samples/mcc/mcc
+	$(if $(SYSROOTS),for target in $(GDB_QEMU_TARGETS); do \
+		arch=$${target%%:*}; triple=$${target#*:}; \
+		python3 tests/run_gdb.py --arch=$$arch --mcc samples/mcc/mcc --sysroot $(abspath $(SYSROOTS))/$$arch/usr/$$triple || exit 1; \
+	done)
 
 test-mem-runtime: $(BUILD_DIR)/tests/mem_runtime_codegen
 	bash tests/run_mem_runtime.sh $(BUILD_DIR)

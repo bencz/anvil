@@ -410,8 +410,13 @@ struct anvil_func {
     bool fp_contraction;
     /* anvil_func_set_tail_calls */
     bool tail_calls;
-    /* anvil_func_set_debug_loc */
+    /* anvil_func_set_debug_loc, anvil_func_set_debug_type */
     anvil_debug_loc_t debug_loc;
+    anvil_debug_type_t *debug_type;
+    /* Its locals (anvil_debug_declare_variable), in declaration order; the
+     * module owns them. */
+    struct anvil_debug_variable *debug_variables;
+    struct anvil_debug_variable *last_debug_variable;
     struct anvil_cfg *cfg_cache;
 
     /* Open-addressing table of the names of every block created for this
@@ -442,6 +447,68 @@ typedef struct anvil_debug_file {
     char *directory; /* NULL: none */
 } anvil_debug_file_t;
 
+typedef enum {
+    ANVIL_DEBUG_TYPE_BASE,
+    ANVIL_DEBUG_TYPE_POINTER,
+    ANVIL_DEBUG_TYPE_STRUCT,
+    ANVIL_DEBUG_TYPE_UNION,
+    ANVIL_DEBUG_TYPE_ARRAY,
+    ANVIL_DEBUG_TYPE_FUNCTION,
+    ANVIL_DEBUG_TYPE_TYPEDEF,
+    ANVIL_DEBUG_TYPE_CONST,
+    ANVIL_DEBUG_TYPE_VOLATILE,
+    ANVIL_DEBUG_TYPE_ENUM
+} anvil_debug_type_kind_t;
+
+/* A structure's member, a function type's parameter (its type only) or an
+ * enumeration's value (its name and value). */
+typedef struct anvil_debug_member {
+    char *name;
+    anvil_debug_type_t *type;
+    size_t offset;
+    unsigned bit_size;
+    unsigned bit_offset;
+    int64_t value;
+} anvil_debug_member_t;
+
+/* A debug type (anvil_debug_type_*), owned by its module. */
+struct anvil_debug_type {
+    anvil_debug_type_kind_t kind;
+    anvil_module_t *module;
+    char *name;                /* NULL: none */
+    size_t size;               /* bytes */
+    anvil_debug_encoding_t encoding;
+    unsigned digits;           /* a decimal's (anvil_debug_type_set_decimal) */
+    int scale;
+    bool is_signed;            /* a decimal's or an enumeration's */
+    anvil_debug_type_t *target; /* pointee, element, result, aliased or qualified type */
+    size_t count;              /* an array's elements */
+    bool variadic;
+    anvil_debug_member_t *members;
+    size_t num_members;
+    size_t member_capacity;
+    size_t index;              /* creation order in the module */
+    anvil_debug_type_t *next;
+};
+
+static inline bool anvil_debug_encoding_is_decimal(anvil_debug_encoding_t encoding)
+{
+    return encoding == ANVIL_DEBUG_ENCODING_PACKED_DECIMAL || encoding == ANVIL_DEBUG_ENCODING_NUMERIC_STRING;
+}
+
+/* A source variable (anvil_debug_declare_variable, anvil_debug_declare_global). */
+typedef struct anvil_debug_variable {
+    char *name;
+    anvil_debug_type_t *type;
+    unsigned file;
+    unsigned line;
+    unsigned arg_no;
+    const anvil_instr_t *alloca;   /* a local's memory */
+    const anvil_value_t *global;   /* a global's */
+    struct anvil_debug_variable *next;         /* the module's variables */
+    struct anvil_debug_variable *next_in_func; /* the function's locals */
+} anvil_debug_variable_t;
+
 /* Module structure */
 struct anvil_module {
     char *name;
@@ -470,6 +537,17 @@ struct anvil_module {
     anvil_debug_file_t *debug_files;
     size_t num_debug_files;
     size_t debug_file_capacity;
+    anvil_debug_language_t debug_language;
+    char *debug_producer;      /* NULL: "ANVIL" */
+    anvil_debug_type_t *debug_types;
+    anvil_debug_type_t *last_debug_type;
+    size_t num_debug_types;
+    /* Every variable declared in the module, locals and globals, in order. */
+    anvil_debug_variable_t *debug_variables;
+    anvil_debug_variable_t *last_debug_variable;
+    /* While module code generation runs: the compile unit its functions'
+     * debug entries go to (the backends' dwarf.h; NULL: none). */
+    struct anvil_dwarf_unit *debug_unit;
 
     struct anvil_module *next;
 

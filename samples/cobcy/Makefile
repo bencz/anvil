@@ -5,11 +5,13 @@
 #   test        coblib unit checks and the execution corpus on the host
 #   test-cross  the corpus on every other target (i386 on the host,
 #               Windows x64 under Wine, ARM64 and PowerPC under qemu-user,
-#               code generation only for the IBM mainframe targets) and the
-#               coblib checks under qemu and Wine
+#               code generation only for the IBM mainframe targets), built
+#               with -g (--debug), and the coblib checks under qemu and Wine
 #   test-sanitize  coblib unit checks built with clang's AddressSanitizer
 #               (leaks included) and UndefinedBehaviorSanitizer
-#   test-all    test, test-sanitize and test-cross
+#   test-debug  the host corpus compiled with -g: the same runs, and the
+#               text without its debug information equals the plain text
+#   test-all    test, test-sanitize, test-debug and test-cross
 #   clean       remove the build
 #
 # SYSROOTS=DIR: DIR/<arch> is the root of a Linux system for arm64, ppc32,
@@ -53,7 +55,7 @@ SANITIZE_CFLAGS = -std=c11 $(WARNINGS) -O1 -g -fno-omit-frame-pointer -fsanitize
 	-D_POSIX_C_SOURCE=200809L
 SANITIZE_TESTS = $(patsubst tests/unit/%.c,$(SANITIZE_DIR)/%,$(wildcard tests/unit/*_test.c))
 
-.PHONY: all test test-unit test-sanitize test-exec test-cross test-all clean coblib-names FORCE
+.PHONY: all test test-unit test-sanitize test-exec test-debug test-cross test-all clean coblib-names FORCE
 
 all: $(COMPILER) $(COBLIB)
 
@@ -105,21 +107,24 @@ coblib-names:
 test-exec: all
 	tests/run_tests.sh
 
+test-debug: all
+	tests/run_tests.sh --debug
+
 sysroot = $(if $(SYSROOTS),--sysroot=$(abspath $(SYSROOTS))/$(1))
 
 test-cross: all
-	tests/run_tests.sh --arch=x86
-	tests/run_tests.sh --arch=x86_64_windows
-	tests/run_tests.sh --arch=arm64 $(call sysroot,arm64)
-	tests/run_tests.sh --arch=ppc32 $(call sysroot,ppc32)
-	tests/run_tests.sh --arch=ppc64 $(call sysroot,ppc64)
-	tests/run_tests.sh --arch=ppc64le $(call sysroot,ppc64le)
-	tests/run_tests.sh --arch=zarch $(call sysroot,zarch)
-	tests/run_tests.sh --arch=s390
-	tests/run_tests.sh --arch=s370
-	tests/run_tests.sh --arch=s370_xa
+	tests/run_tests.sh --debug --arch=x86
+	tests/run_tests.sh --debug --arch=x86_64_windows
+	tests/run_tests.sh --debug --arch=arm64 $(call sysroot,arm64)
+	tests/run_tests.sh --debug --arch=ppc32 $(call sysroot,ppc32)
+	tests/run_tests.sh --debug --arch=ppc64 $(call sysroot,ppc64)
+	tests/run_tests.sh --debug --arch=ppc64le $(call sysroot,ppc64le)
+	tests/run_tests.sh --debug --arch=zarch $(call sysroot,zarch)
+	tests/run_tests.sh --debug --arch=s390
+	tests/run_tests.sh --debug --arch=s370
+	tests/run_tests.sh --debug --arch=s370_xa
 
-test-all: test test-sanitize test-cross
+test-all: test test-sanitize test-debug test-cross
 
 clean:
 	rm -rf $(BUILD_DIR) $(COMPILER) tests/output

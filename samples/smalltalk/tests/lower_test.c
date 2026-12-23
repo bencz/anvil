@@ -2072,7 +2072,8 @@ static void test_ir_fault_transactions(
     const st_class_graph_result_t *graph,
     const st_class_graph_method_t *method,
     const char *symbol,
-    const st_selector_table_t *selectors)
+    const st_selector_table_t *selectors,
+    bool debug_info)
 {
     bool reached_success = false;
 
@@ -2085,7 +2086,8 @@ static void test_ir_fault_transactions(
         st_lower_options_t options = {
             .symbol_name = symbol,
             .linkage = ANVIL_LINK_EXTERNAL,
-            .selectors = selectors
+            .selectors = selectors,
+            .debug_info = debug_info
         };
 
         CHECK(ctx != NULL);
@@ -2194,13 +2196,59 @@ static void test_diagnostics_and_transactions(
     anvil_ctx_destroy(ctx);
 
     test_ir_fault_transactions(
-        graph, assignment_method, "st_assignment_fault_sweep", NULL);
+        graph, assignment_method, "st_assignment_fault_sweep", NULL, false);
     test_ir_fault_transactions(
-        graph, ivar_method, "st_ivar_fault_sweep", NULL);
+        graph, ivar_method, "st_ivar_fault_sweep", NULL, false);
     test_ir_fault_transactions(
-        graph, ivar_closure_method, "st_ivar_closure_fault_sweep", NULL);
+        graph, ivar_closure_method, "st_ivar_closure_fault_sweep", NULL, false);
     test_ir_fault_transactions(
-        graph, while_method, "st_while_true_fault_sweep", selectors);
+        graph, while_method, "st_while_true_fault_sweep", selectors, false);
+    test_ir_fault_transactions(
+        graph, assignment_method, "st_assignment_debug_fault_sweep", NULL, true);
+    test_ir_fault_transactions(
+        graph, ivar_closure_method, "st_ivar_closure_debug_fault_sweep", NULL, true);
+}
+
+/* With debug_info the method, its escaping blocks and their statements carry
+ * the lines of the method's source; without it the output has no location. */
+static void test_debug_info(const st_class_graph_result_t *graph)
+{
+    const st_class_graph_method_t *method = find_method(graph, "Probe", "closureCapture:");
+    CHECK(method != NULL);
+    if (method == NULL)
+        return;
+    for (int debug = 0; debug <= 1; debug++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+        st_sema_result_t sema;
+        st_lower_result_t result;
+        st_lower_options_t options = {
+            .symbol_name = "st_debug_probe",
+            .linkage = ANVIL_LINK_EXTERNAL,
+            .debug_info = debug != 0
+        };
+        char *assembly = NULL;
+        size_t length = 0u;
+        CHECK(ctx != NULL && analyze(graph, method, &sema));
+        if (ctx == NULL)
+            return;
+        st_lower_result_init(&result);
+        CHECK(st_lower_method(&result, ctx, graph, method->id, &sema, &options) == ST_LOWER_OK);
+        CHECK(anvil_get_debug_loc(ctx).file == 0u);
+        if (result.module != NULL && anvil_module_codegen(result.module, &assembly, &length) == ANVIL_OK) {
+            bool file = strstr(assembly, "\t.file 0 \".\" \"Probe.st\"\n") != NULL;
+            bool line = strstr(assembly, "\t.loc 0 1 ") != NULL;
+            bool functions = strstr(assembly, "anvil_debug_function1:") != NULL;
+            CHECK(file == (debug != 0));
+            CHECK(line == (debug != 0));
+            CHECK(functions == (debug != 0));
+        } else {
+            CHECK(!"debug probe codegen");
+        }
+        free(assembly);
+        st_lower_result_destroy(&result);
+        st_sema_result_destroy(&sema);
+        anvil_ctx_destroy(ctx);
+    }
 }
 
 static void test_primitive_fault_transactions(
@@ -3636,6 +3684,7 @@ int main(void)
     }
 
     test_diagnostics_and_transactions(&graph, &send_selectors);
+    test_debug_info(&graph);
     test_primitive_fault_transactions(&graph, &primitive_bindings,
                                       &send_selectors);
     test_closure_fault_transactions(&graph, &send_selectors);

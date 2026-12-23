@@ -30,6 +30,10 @@ typedef bool (*anvil_gnu_reserved_name_fn)(const char *name);
  * when it does not fit `capacity` bytes. */
 bool anvil_gnu_symbol_spelling(char *buffer, size_t capacity, const char *prefix, const char *name, anvil_gnu_reserved_name_fn reserved);
 
+/* The data directive of an integer of `size` bytes (1, 2, 4 or 8); NULL
+ * for another size. */
+const char *anvil_gnu_size_directive(size_t size);
+
 /* `value` (NULL: empty) in double quotes as GNU as reads it back byte for
  * byte: escapes for quotes, backslashes and unprintable bytes. */
 void anvil_gnu_emit_quoted(anvil_strbuf_t *out, const char *value);

@@ -668,6 +668,98 @@ anvil_debug_loc_t anvil_value_get_debug_loc(const anvil_value_t *value);
 anvil_error_t anvil_func_set_debug_loc(anvil_func_t *func, unsigned file, unsigned line, unsigned column);
 anvil_debug_loc_t anvil_func_get_debug_loc(const anvil_func_t *func);
 
+/* The source language a module's debug information names (NONE: not
+ * named), and the producer it records (NULL: "ANVIL"). */
+typedef enum {
+    ANVIL_DEBUG_LANG_NONE,
+    ANVIL_DEBUG_LANG_C89,
+    ANVIL_DEBUG_LANG_C99,
+    ANVIL_DEBUG_LANG_C11,
+    ANVIL_DEBUG_LANG_COBOL74,
+    ANVIL_DEBUG_LANG_COBOL85
+} anvil_debug_language_t;
+
+anvil_error_t anvil_module_set_debug_language(anvil_module_t *mod, anvil_debug_language_t language);
+anvil_error_t anvil_module_set_debug_producer(anvil_module_t *mod, const char *producer);
+
+/* Source-level types, for debug information only: they describe how a
+ * debugger shows a value, not how code handles it.  A module owns its debug
+ * types; a type is used only within its module.  Every constructor returns
+ * NULL for a bad argument or when memory runs out, and every call refusing
+ * an argument sets the context's error. */
+typedef struct anvil_debug_type anvil_debug_type_t;
+
+typedef enum {
+    ANVIL_DEBUG_ENCODING_SIGNED,
+    ANVIL_DEBUG_ENCODING_UNSIGNED,
+    ANVIL_DEBUG_ENCODING_SIGNED_CHAR,
+    ANVIL_DEBUG_ENCODING_UNSIGNED_CHAR,
+    ANVIL_DEBUG_ENCODING_BOOLEAN,
+    ANVIL_DEBUG_ENCODING_FLOAT,
+    /* A real and an imaginary part, each a binary floating-point number of
+     * half the (even) size. */
+    ANVIL_DEBUG_ENCODING_COMPLEX_FLOAT,
+    /* Decimal digits, two to a byte, the sign in the last half byte. */
+    ANVIL_DEBUG_ENCODING_PACKED_DECIMAL,
+    /* Decimal digits, one character each (a sign, when there is one, over
+     * the last digit). */
+    ANVIL_DEBUG_ENCODING_NUMERIC_STRING
+} anvil_debug_encoding_t;
+
+typedef enum {
+    ANVIL_DEBUG_QUALIFIER_CONST,
+    ANVIL_DEBUG_QUALIFIER_VOLATILE
+} anvil_debug_qualifier_t;
+
+/* A scalar of `size_bytes` (at least 1).  The decimal encodings take their
+ * digits and scale (digits after the point; negative: zeros before it)
+ * through anvil_debug_type_set_decimal, at most as many digits as the
+ * bytes hold; until then a packed decimal holds two digits a byte but the
+ * sign's half byte and is signed, a numeric string a digit a byte and is
+ * unsigned, both of scale 0. */
+anvil_debug_type_t *anvil_debug_type_base(anvil_module_t *mod, const char *name, size_t size_bytes, anvil_debug_encoding_t encoding);
+anvil_error_t anvil_debug_type_set_decimal(anvil_debug_type_t *type, unsigned digits, int scale, bool is_signed);
+/* A pointer to `pointee` (NULL: to nothing in particular), the target's
+ * pointer size. */
+anvil_debug_type_t *anvil_debug_type_pointer(anvil_module_t *mod, anvil_debug_type_t *pointee);
+/* A structure or union of `size_bytes` (NULL name: anonymous); its members
+ * follow through anvil_debug_type_add_member.  One without members and of
+ * size 0 is incomplete (declared, not defined) until code generation, which
+ * shows it as it is then: one declared before its definition takes its
+ * size through anvil_debug_type_set_size and its members once defined. */
+anvil_debug_type_t *anvil_debug_type_struct(anvil_module_t *mod, const char *name, size_t size_bytes, bool is_union);
+anvil_error_t anvil_debug_type_set_size(anvil_debug_type_t *aggregate, size_t size_bytes);
+/* A member at `offset_bytes` (NULL name: anonymous); a bit-field when
+ * `bit_size` is not 0, its first bit `bit_offset` bits past `offset_bytes`
+ * in the target's bit order. */
+anvil_error_t anvil_debug_type_add_member(anvil_debug_type_t *aggregate, const char *name, anvil_debug_type_t *type, size_t offset_bytes, unsigned bit_size,
+                                          unsigned bit_offset);
+/* An array of `count` elements (0: of unknown count). */
+anvil_debug_type_t *anvil_debug_type_array(anvil_module_t *mod, anvil_debug_type_t *element, size_t count);
+/* A function type: its result (NULL: none) and parameters, in order. */
+anvil_debug_type_t *anvil_debug_type_function(anvil_module_t *mod, anvil_debug_type_t *result, anvil_debug_type_t *const *params, size_t num_params,
+                                              bool variadic);
+anvil_debug_type_t *anvil_debug_type_typedef(anvil_module_t *mod, const char *name, anvil_debug_type_t *type);
+anvil_debug_type_t *anvil_debug_type_qualified(anvil_module_t *mod, anvil_debug_type_t *type, anvil_debug_qualifier_t qualifier);
+/* An enumeration of `size_bytes` (1 to 8), whose values read as signed or
+ * unsigned numbers of that size; they follow through
+ * anvil_debug_type_add_enumerator. */
+anvil_debug_type_t *anvil_debug_type_enum(anvil_module_t *mod, const char *name, size_t size_bytes, bool is_signed);
+anvil_error_t anvil_debug_type_add_enumerator(anvil_debug_type_t *enumeration, const char *name, int64_t value);
+
+/* A function's source type (a function type of its module). */
+anvil_error_t anvil_func_set_debug_type(anvil_func_t *func, anvil_debug_type_t *type);
+/* A source variable living in the memory `alloca` (the result of an
+ * ALLOCA of a function of the module) points to, declared at
+ * `file`:`line` (0: not known); `arg_no` from 1 is the function's
+ * parameter it holds, 0 a local.  A variable whose memory the optimizer
+ * removes is shown without a value. */
+anvil_error_t anvil_debug_declare_variable(anvil_value_t *alloca, const char *name, anvil_debug_type_t *type, unsigned file, unsigned line,
+                                           unsigned arg_no);
+/* A source variable living in global `global` (a global variable of the
+ * module), declared at `file`:`line`. */
+anvil_error_t anvil_debug_declare_global(anvil_value_t *global, const char *name, anvil_debug_type_t *type, unsigned file, unsigned line);
+
 /* ============================================================================
  * Type API
  * ============================================================================ */

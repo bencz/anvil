@@ -148,6 +148,24 @@ const char *x86_gas_frame(x86_gas_t *gas, int disp)
     return text;
 }
 
+/* A frame slot's displacement from the frame register (x86_gas_frame's). */
+static int64_t slot_displacement(const x86_gas_t *gas, int slot)
+{
+    return (int64_t)gas->frame_bias - gas->frame_slot_offsets[slot];
+}
+
+/* As x86_gas_frame addresses the slot; a function whose first blocks run
+ * without the frame has its slots there only past them. */
+bool x86_gas_slot_location(const void *printer, int slot, unsigned *dwarf_register, int64_t *offset)
+{
+    const x86_gas_t *gas = printer;
+    if (gas->wrapped || slot < 0 || (size_t)slot >= gas->num_frame_slot_offsets)
+        return false;
+    *dwarf_register = gas->frame_dwarf_register;
+    *offset = slot_displacement(gas, slot);
+    return true;
+}
+
 bool x86_gas_address_reads(x86_gas_t *gas, size_t address_index, const anvil_mir_instr_info_t *address, int phys)
 {
     size_t uses = address->index_scale ? 2 : 1;
@@ -516,7 +534,7 @@ bool x86_gas_memory_operand(x86_gas_t *gas, size_t index, const anvil_mir_instr_
     if (absolute)
         snprintf(disp, sizeof(disp), "%s%s%s", prefix, symbol, anvil_asm_addend(addend, imm + offset));
     else if (frame)
-        snprintf(disp, sizeof(disp), "%lld", (long long)(imm + offset - gas->frame_slot_offsets[slot] + gas->frame_bias));
+        snprintf(disp, sizeof(disp), "%lld", (long long)(imm + offset + slot_displacement(gas, slot)));
     else if (imm)
         snprintf(disp, sizeof(disp), "%lld", (long long)imm);
     /* A symbol relative to the instruction, a frame slot relative to the

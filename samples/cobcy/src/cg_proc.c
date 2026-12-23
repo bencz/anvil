@@ -1088,6 +1088,10 @@ static void generate_program(program *prog)
 {
     cg.prog = prog;
     cg.function = prog->function;
+    unsigned file = cg_debug_file(prog->loc);
+    if (file)
+        anvil_func_set_debug_loc(prog->function, file, prog->loc.line > 0 ? (unsigned)prog->loc.line : 0, 0);
+    cg_debug_loc(prog->loc);
     cg.allocas = anvil_func_get_entry(prog->function);
     cg.body = cg_block("start");
     cg_set_block(cg.body);
@@ -1148,6 +1152,7 @@ static void generate_program(program *prog)
             paragraph *para = VEC_AT(sec->paragraphs, p);
             cg.paragraph = para;
             cg_set_block(para->block);
+            cg_debug_loc(para->loc);
             for (size_t i = 0; i < para->sentences.count; i++) {
                 sentence *sent = VEC_AT(para->sentences, i);
                 cg.sentence_end = cg_block("sentence_end");
@@ -1191,6 +1196,8 @@ static void generate_main(program *prog)
     anvil_type_t *type = anvil_type_func(cg.ctx, cg.i32, NULL, 0, false);
     anvil_func_t *main_function = anvil_func_create(cg.module, "main", type, ANVIL_LINK_EXTERNAL);
     cg.function = main_function;
+    /* The generated main has no source line. */
+    anvil_clear_debug_loc(cg.ctx);
     cg.allocas = anvil_func_get_entry(main_function);
     cg.body = cg_block("start");
     cg_set_block(cg.body);

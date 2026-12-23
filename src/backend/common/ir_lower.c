@@ -556,7 +556,8 @@ bool anvil_ir_lower_alloca(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
     }
     if (instr->num_operands == 0) {
         int slot = anvil_mir_add_frame_slot(lower->mir, size, (uint32_t)align);
-        return slot >= 0 && anvil_mir_add_frame_addr(lower->mir, address, slot) && anvil_lower_vreg_put(&lower->values, instr->result, address);
+        return slot >= 0 && anvil_mir_set_frame_slot_source(lower->mir, slot, instr->result) && anvil_mir_add_frame_addr(lower->mir, address, slot) &&
+               anvil_lower_vreg_put(&lower->values, instr->result, address);
     }
     anvil_mir_vreg_t count = anvil_ir_address_word(lower, instr->operands[0], false);
     anvil_mir_vreg_t uses[] = {count};

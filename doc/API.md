@@ -2480,6 +2480,88 @@ anvil_build_ret(ctx, sum);                              /* line 5 */
 anvil_clear_debug_loc(ctx);
 ```
 
+### Debug types and variables
+
+```c
+anvil_error_t anvil_module_set_debug_language(anvil_module_t *mod, anvil_debug_language_t language);
+anvil_error_t anvil_module_set_debug_producer(anvil_module_t *mod, const char *producer);
+
+anvil_debug_type_t *anvil_debug_type_base(anvil_module_t *mod, const char *name, size_t size_bytes, anvil_debug_encoding_t encoding);
+anvil_error_t anvil_debug_type_set_decimal(anvil_debug_type_t *type, unsigned digits, int scale, bool is_signed);
+anvil_debug_type_t *anvil_debug_type_pointer(anvil_module_t *mod, anvil_debug_type_t *pointee);
+anvil_debug_type_t *anvil_debug_type_struct(anvil_module_t *mod, const char *name, size_t size_bytes, bool is_union);
+anvil_error_t anvil_debug_type_set_size(anvil_debug_type_t *aggregate, size_t size_bytes);
+anvil_error_t anvil_debug_type_add_member(anvil_debug_type_t *aggregate, const char *name, anvil_debug_type_t *type, size_t offset_bytes,
+                                          unsigned bit_size, unsigned bit_offset);
+anvil_debug_type_t *anvil_debug_type_array(anvil_module_t *mod, anvil_debug_type_t *element, size_t count);
+anvil_debug_type_t *anvil_debug_type_function(anvil_module_t *mod, anvil_debug_type_t *result, anvil_debug_type_t *const *params,
+                                              size_t num_params, bool variadic);
+anvil_debug_type_t *anvil_debug_type_typedef(anvil_module_t *mod, const char *name, anvil_debug_type_t *type);
+anvil_debug_type_t *anvil_debug_type_qualified(anvil_module_t *mod, anvil_debug_type_t *type, anvil_debug_qualifier_t qualifier);
+anvil_debug_type_t *anvil_debug_type_enum(anvil_module_t *mod, const char *name, size_t size_bytes, bool is_signed);
+anvil_error_t anvil_debug_type_add_enumerator(anvil_debug_type_t *enumeration, const char *name, int64_t value);
+
+anvil_error_t anvil_func_set_debug_type(anvil_func_t *func, anvil_debug_type_t *type);
+anvil_error_t anvil_debug_declare_variable(anvil_value_t *alloca, const char *name, anvil_debug_type_t *type, unsigned file, unsigned line,
+                                           unsigned arg_no);
+anvil_error_t anvil_debug_declare_global(anvil_value_t *global, const char *name, anvil_debug_type_t *type, unsigned file, unsigned line);
+```
+
+Debug types describe how a debugger shows a value; they are separate from the
+IR types and change no code. A module owns them, and a type is used only in
+its module. Every constructor returns NULL for a bad argument or when memory
+runs out; the setters return `ANVIL_ERR_INVALID_ARG` or `ANVIL_ERR_NOMEM` and
+leave the type unchanged. A refused argument sets the context's error
+(`ANVIL_ERR_INVALID_ARG`, naming the call), as running out of memory does.
+
+- The language (`ANVIL_DEBUG_LANG_C89`, `C99`, `C11`, `COBOL74`, `COBOL85`;
+  `NONE` by default: not named) and the producer (NULL: "ANVIL") are the
+  compile unit's.
+- A base type has a name, a size and an encoding: signed, unsigned, signed
+  and unsigned character, boolean, binary floating point, complex (two binary
+  floating-point parts of half the size, which is even), and the decimal encodings: packed
+  decimal and numeric string (one character a digit), which take their digit
+  count, scale (digits after the point; negative: zeros before it) and sign
+  through `anvil_debug_type_set_decimal` (at most the digits the size holds).
+  Until then a packed decimal holds
+  two digits a byte but the sign's half byte and is signed, a numeric string
+  a digit a byte and is unsigned, both of scale 0.
+- A structure or union has a size and members (NULL name: anonymous), each at
+  a byte offset, a bit-field when `bit_size` is not 0, its first bit
+  `bit_offset` bits past the member's offset in the target's bit order. One of
+  size 0 without members is incomplete; one declared before its definition
+  takes its size through `anvil_debug_type_set_size` and its members once
+  defined, and code generation shows it as it is then.
+- Pointers take the target's size (NULL pointee: to nothing in particular);
+  arrays an element and a count (0: unknown); function types a result (NULL:
+  none), parameters and whether they are variadic; typedefs a name; a
+  qualified type const or volatile; an enumeration a size (1 to 8 bytes), a
+  signedness (its values read as signed or unsigned numbers of that size) and
+  its enumerators.
+
+`anvil_func_set_debug_type` gives a function its source type (a function type
+of the module): its result and parameters' types. Variables:
+
+- `anvil_debug_declare_variable` declares a source variable living in the
+  memory an ALLOCA of a function of the module points to, at a file and line
+  of the module (file 0: not known, and the line is then ignored); `arg_no` from 1 says which parameter it holds
+  (parameters are listed in that order), 0 makes it a local. Code generation
+  locates it in the ALLOCA's frame slot when the slot exists; a variable whose
+  memory the optimizer removed or promoted to registers, or that the printer
+  cannot address from a frame register, is shown without a value.
+- `anvil_debug_declare_global` declares one living in a global variable of
+  the module that the module defines (a declared-only global gets no entry).
+
+```c
+anvil_module_set_debug_language(mod, ANVIL_DEBUG_LANG_C11);
+anvil_debug_type_t *int_type = anvil_debug_type_base(mod, "int", 4, ANVIL_DEBUG_ENCODING_SIGNED);
+anvil_debug_type_t *params[] = { int_type, int_type };
+anvil_func_set_debug_type(func, anvil_debug_type_function(mod, int_type, params, 2, false));
+anvil_value_t *slot = anvil_build_alloca(ctx, i32, "a.addr");
+anvil_build_store(ctx, anvil_func_get_param(func, 0), slot);
+anvil_debug_declare_variable(slot, "a", int_type, file, 3, 1);
+```
+
 ## Debug/Dump API
 
 Functions for inspecting IR structures. Useful for debugging and understanding generated IR.

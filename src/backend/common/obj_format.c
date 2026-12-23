@@ -20,6 +20,8 @@ const anvil_obj_format_t anvil_obj_format_elf = {
     .module_end = "\t.section .note.GNU-stack,\"\",@progbits\n",
     .cfi = true,
     .dwarf_version = 5,
+    .debug_section = "\t.section .debug_%s,\"\",@progbits\n",
+    .debug_offset = ".long",
     .got_relocations = true,
     /* sh_addralign is a word, so no format limit: a policy, the page size
      * linkers lay data sections out on in practice (64 KiB). */
@@ -45,6 +47,8 @@ const anvil_obj_format_t anvil_obj_format_macho = {
     .cfi = true,
     /* Apple's tools read DWARF 4 everywhere. */
     .dwarf_version = 4,
+    /* dsymutil reads the debug sections of each object. */
+    .debug_section = "\t.section __DWARF,__debug_%s,regular,debug\n",
     /* A section's alignment is a power of two up to 2^15. */
     .max_alignment = 32768,
 };
@@ -66,6 +70,8 @@ const anvil_obj_format_t anvil_obj_format_coff = {
     .comm_align_log2 = true,
     /* The MinGW toolchains' DWARF (GNU as and LLVM for PE/COFF). */
     .dwarf_version = 4,
+    .debug_section = "\t.section .debug_%s,\"dr\"\n",
+    .debug_offset = ".secrel32",
     /* IMAGE_SCN_ALIGN_8192BYTES is the largest section alignment. */
     .max_alignment = 8192,
 };

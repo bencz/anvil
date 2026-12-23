@@ -1,15 +1,21 @@
 #!/bin/sh
 # Debug information must not change the code: each exec test compiled with
-# -g, its `.file` and `.loc` directives removed, is the text compiled
-# without -g, on targets of each DWARF line-table form (DWARF 5 for ELF,
-# DWARF 4 for Mach-O and COFF) and each PowerPC ABI, at -O0 and -O2.  The -g
-# text carries rows.  A source a target does not compile is counted as
-# skipped.
+# -g, its debug information removed (the `.file` and `.loc` directives, the
+# labels of the debug entries and the debug sections), is the text compiled
+# without -g, on targets of each DWARF form (DWARF 5 for ELF, DWARF 4 for
+# Mach-O and COFF) and each PowerPC ABI, at -O0 and -O2.  The -g text
+# carries rows and a compile unit.  A source a target does not compile is
+# counted as skipped.
 #
 # Usage: run_debug_info_tests.sh [MCC] [OUTPUT_DIR]
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ARCHES="x86_64 x86 x86_64_windows arm64 arm64_macos ppc32 ppc64 ppc64le"
+
+# The text in $1 without its debug information.
+strip_debug() {
+    awk -f "$SCRIPT_DIR/../../../tests/strip_debug.awk" "$1"
+}
 
 # One source on every target and level: a line per pair, "ok" or "FAIL ...".
 if [ "$1" = "--one" ]; then
@@ -33,8 +39,8 @@ if [ "$1" = "--one" ]; then
                 continue
             fi
             if "$MCC" -arch="$arch" -std="$std" -I"$SCRIPT_DIR/../includes" $level -g -o "$debug" "$source" >/dev/null 2>&1 &&
-               grep -q '^	\.loc ' "$debug" &&
-               grep -v '^	\.file [0-9]\|^	\.loc ' "$debug" | cmp -s - "$plain"; then
+               grep -q '^	\.loc ' "$debug" && grep -q 'debug_info' "$debug" &&
+               strip_debug "$debug" | cmp -s - "$plain"; then
                 echo "ok"
             else
                 echo "FAIL $name $arch $level"

@@ -86,6 +86,8 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
     codegen_debug_loc(cg, func->location);
     anvil_debug_loc_t declared = anvil_get_debug_loc(cg->anvil_ctx);
     anvil_func_set_debug_loc(cg->current_func, declared.file, declared.line, declared.column);
+    if (func_sym)
+        codegen_debug_function(cg, cg->current_func, func_sym->type);
     anvil_func_set_fp_vectorization(cg->current_func, cg->mcc_ctx->options.fp_vectorization);
     anvil_func_set_fp_reassociation(cg->current_func, cg->mcc_ctx->options.fp_reassociation);
     anvil_func_set_fp_contraction(cg->current_func, cg->mcc_ctx->options.fp_contraction);
@@ -129,6 +131,7 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
                 anvil_value_t *local = anvil_build_alloca(cg->anvil_ctx, codegen_type(cg, object_type), p->data.param_decl.name);
                 if (!codegen_abi_unpack(cg, object_type, param, local, &plan))
                     return;
+                codegen_debug_variable(cg, p->data.param_decl.name, object_type, local, p->location, (unsigned)i + 1);
 
                 codegen_add_local(cg, p->data.param_decl.name, local);
                 continue;
@@ -136,6 +139,7 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
             anvil_value_t *alloca_val = anvil_build_alloca(cg->anvil_ctx, param_types[i + hidden],
                                                            p->data.param_decl.name);
             codegen_store_object(cg, p->data.param_decl.param_type, param, alloca_val);
+            codegen_debug_variable(cg, p->data.param_decl.name, p->data.param_decl.param_type, alloca_val, p->location, (unsigned)i + 1);
             
             /* Add parameter to locals by name */
             codegen_add_local(cg, p->data.param_decl.name, alloca_val);
@@ -260,6 +264,7 @@ void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var)
                 return;
 
             cg->globals[index].is_defined = true;
+            codegen_debug_global(cg, var->data.var_decl.name, var->data.var_decl.var_type, global, var->location);
             break;
         }
     }
@@ -293,6 +298,9 @@ void codegen_decl(mcc_codegen_t *cg, mcc_ast_node_t *decl)
             break;
         case AST_VAR_DECL:
             codegen_global_var(cg, decl);
+            break;
+        case AST_ENUM_DECL:
+            codegen_debug_enum_definition(cg, decl->data.enum_decl.enum_type);
             break;
         case AST_DECL_LIST:
             /* Multiple declarations: int a, b, c; */

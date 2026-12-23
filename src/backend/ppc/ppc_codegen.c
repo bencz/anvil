@@ -17,16 +17,14 @@ static bool ppc_validate_config(anvil_backend_t *be, const anvil_ppc_target_desc
     return true;
 }
 
-static bool ppc_emit_globals(anvil_strbuf_t *out, anvil_module_t *mod, const anvil_ppc_target_desc_t *desc)
+/* How the module's data is printed. */
+static anvil_gnu_globals_config_t ppc_globals_config(const anvil_ppc_target_desc_t *desc)
 {
-    if (!mod || !desc)
-        return false;
-    anvil_gnu_globals_config_t config = {
+    return (anvil_gnu_globals_config_t){
         .format = &anvil_obj_format_elf,
         .symbol_prefix = "",
         .pointer_size = (size_t)desc->word_size,
     };
-    return anvil_gnu_emit_globals(out, mod, &config);
 }
 
 /* The ISA levels from ISA 2.06 (POWER7) on, newest first, by the features
@@ -150,7 +148,9 @@ anvil_error_t anvil_ppc_codegen_module(anvil_backend_t *be, anvil_module_t *mod,
             anvil_strbuf_appendf(&result, "\t.extern %s\n", func->name);
         }
     }
-    anvil_dwarf_module_begin(&result, mod, &anvil_obj_format_elf);
+    anvil_gnu_globals_config_t globals = ppc_globals_config(desc);
+    anvil_dwarf_unit_t unit;
+    anvil_dwarf_module_begin(&unit, &result, mod, &globals);
 
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
         if (func->is_declaration)
@@ -160,6 +160,7 @@ anvil_error_t anvil_ppc_codegen_module(anvil_backend_t *be, anvil_module_t *mod,
         size_t func_len = 0;
         anvil_error_t err = ppc_codegen_function(be, func, variant, true, &func_text, &func_len);
         if (err != ANVIL_OK) {
+            anvil_dwarf_module_abandon(&unit);
             anvil_strbuf_destroy(&result);
             free(func_text);
             return err;
@@ -173,11 +174,13 @@ anvil_error_t anvil_ppc_codegen_module(anvil_backend_t *be, anvil_module_t *mod,
     }
 
     anvil_ctx_clear_error(be->ctx);
-    if (!ppc_emit_globals(&result, mod, desc)) {
+    if (!anvil_gnu_emit_globals(&result, mod, &globals)) {
+        anvil_dwarf_module_abandon(&unit);
         anvil_strbuf_destroy(&result);
         anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "PowerPC global initializer is not representable");
         return ANVIL_ERR_CODEGEN;
     }
+    anvil_dwarf_module_end(&unit, &result);
     anvil_obj_emit_module_end(&result, &anvil_obj_format_elf);
 
     if (result.failed) {

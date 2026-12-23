@@ -802,7 +802,20 @@ static void unstring_statement(stmt *s)
     cg_phrase(s, anvil_build_cmp_ne(cg.ctx, overflow, cg_i32(0), "overflow"), NULL);
 }
 
+/* A statement's instructions take its line; those its enclosing statement
+ * builds after it, the enclosing one's. */
+static void statement(stmt *s);
+
 void cg_statement(stmt *s)
+{
+    anvil_debug_loc_t outer = anvil_get_debug_loc(cg.ctx);
+    cg_debug_loc(s->loc);
+    statement(s);
+    if (cobcy_options.debug_info)
+        anvil_set_debug_loc(cg.ctx, outer.file, outer.line, outer.column);
+}
+
+static void statement(stmt *s)
 {
     cg_statement_start();
     switch (s->kind) {

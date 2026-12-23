@@ -2,6 +2,7 @@
 #include "st_application_materialize.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -9,8 +10,9 @@ static void usage(const char *program)
 {
     fprintf(
         stderr,
-        "usage: %s IMAGE_DIR APPLICATION_DIR APPLICATION_NAME "
-        "ENTRY_CLASS ENTRY_SELECTOR OUTPUT_DIR\n",
+        "usage: %s [-g] IMAGE_DIR APPLICATION_DIR APPLICATION_NAME "
+        "ENTRY_CLASS ENTRY_SELECTOR OUTPUT_DIR\n"
+        "  -g  source-level debug information: each method's and statement's line\n",
         program);
 }
 
@@ -23,11 +25,18 @@ int main(int argc, char **argv)
     st_application_aot_status_t compile_status;
     st_application_materialize_status_t materialize_status;
 
+    const char *program = argv[0];
+    bool debug_info = argc > 1 && strcmp(argv[1], "-g") == 0;
+    if (debug_info) {
+        argc--;
+        argv++;
+    }
     if (argc != 7) {
-        usage(argv[0]);
+        usage(program);
         return 64;
     }
     memset(&compile_options, 0, sizeof(compile_options));
+    compile_options.debug_info = debug_info;
     compile_options.image_directory = argv[1];
     compile_options.application_directory = argv[2];
     compile_options.application_name = argv[3];

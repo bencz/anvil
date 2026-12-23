@@ -56,6 +56,13 @@ static bool codegen_init(void)
     for (size_t i = 0; i < sizeof memory_routines / sizeof memory_routines[0]; i++)
         if (!anvil_module_set_mem_routine(cg.module, memory_routines[i].operation, memory_routines[i].name))
             return false;
+    /* The source is the unit's primary file, named as given. */
+    if (cobcy_options.debug_info &&
+        (!anvil_module_add_debug_file(cg.module, cobcy_options.source, NULL) || anvil_module_set_debug_language(cg.module, ANVIL_DEBUG_LANG_COBOL85) != ANVIL_OK ||
+         anvil_module_set_debug_producer(cg.module, "cobcy") != ANVIL_OK)) {
+        fprintf(stderr, "cobcy: cannot set up the debug information: %s\n", anvil_ctx_get_error(cg.ctx));
+        return false;
+    }
     const anvil_arch_info_t *info = anvil_ctx_get_arch_info(cg.ctx);
     cg.big_endian = info->endian == ANVIL_ENDIAN_BIG;
     cg.pointer_size = info->ptr_size;
@@ -130,6 +137,25 @@ bool codegen_program_set(vec *programs)
 anvil_block_t *cg_block(const char *name)
 {
     return anvil_block_create(cg.function, name);
+}
+
+unsigned cg_debug_file(location loc)
+{
+    if (!cobcy_options.debug_info || !loc.file)
+        return 0;
+    if (loc.file != cg.debug_name) {
+        cg.debug_file = anvil_module_add_debug_file(cg.module, loc.file, NULL);
+        cg.debug_name = loc.file;
+        if (!cg.debug_file)
+            fatal_error("cannot add %s to the debug information: %s", loc.file, anvil_ctx_get_error(cg.ctx));
+    }
+    return cg.debug_file;
+}
+
+void cg_debug_loc(location loc)
+{
+    if (cobcy_options.debug_info && loc.file)
+        anvil_set_debug_loc(cg.ctx, cg_debug_file(loc), loc.line > 0 ? (unsigned)loc.line : 0, 0);
 }
 
 void cg_set_block(anvil_block_t *block)

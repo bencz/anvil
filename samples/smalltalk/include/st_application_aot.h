@@ -66,6 +66,8 @@ typedef struct {
     const char *entry_selector;
     anvil_opt_level_t optimization;
     st_application_aot_allocator_t allocator;
+    /* Source-level debug information (st_aot_compile_options_t). */
+    bool debug_info;
 } st_application_aot_options_t;
 
 typedef struct {

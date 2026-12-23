@@ -142,11 +142,18 @@ typedef struct codegen {
     vec inline_loops;
     anvil_value_t *main_flag;
     int unique;
+    /* -g: the source file located last and its debug file number. */
+    const char *debug_name;
+    unsigned debug_file;
 } codegen;
 
 extern codegen cg;
 
 /* cg.c */
+/* With -g: the debug file of `loc` (0: none), and the location the
+ * instructions built next take. */
+unsigned cg_debug_file(location loc);
+void cg_debug_loc(location loc);
 anvil_block_t *cg_block(const char *name);
 void cg_set_block(anvil_block_t *block);
 /* An unconditional branch; code after it goes to a new unreachable block. */

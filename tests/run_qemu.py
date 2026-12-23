@@ -40,6 +40,26 @@ HOST_REFERENCE = {
 }
 
 
+def cross_compiler(args, target):
+    """Clang for the target, against its sysroot (`args`: cc, target, sysroot)."""
+    return [args.cc, "--target=" + (args.target or target["target"]), *target["flags"], "--sysroot=" + str(args.sysroot)]
+
+
+def cross_link_command(args, target, objects, binary):
+    """The link of `objects` into `binary` for the target (`args`: cc, target, linker, sysroot)."""
+    linker = args.linker or target["linker"]
+    runtime = args.sysroot / "lib"
+    # The C compiler's support routines (64-bit conversions on 32-bit
+    # targets): GCC's from the cross packages beside the sysroot.
+    support = sorted(args.sysroot.parent.glob("lib/gcc-cross/" + target["target"] + "/*/libgcc.a"))
+    # Explicit CRT objects also support extracted Debian cross sysroots,
+    # whose libc linker script refers to the original installation paths.
+    return cross_compiler(args, target) + ["-fuse-ld=lld" if linker == "lld" else "--ld-path=" + linker, "-nostdlib", "-no-pie",
+                                           "-Wl,-dynamic-linker," + target["loader"],
+                                           runtime / "crt1.o", runtime / "crti.o", *objects, runtime / "libm.so.6", runtime / "libc.so.6",
+                                           runtime / "libc_nonshared.a", *support[-1:], runtime / "crtn.o", "-o", binary]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", default="arm64", choices=sorted(TARGETS))
@@ -86,21 +106,10 @@ def main():
         print(name, stage, code, flush=True)
         return code == 0
 
-    compiler = [args.cc, "--target=" + (args.target or target["target"]), *target["flags"], "--sysroot=" + str(args.sysroot)]
-    linker = args.linker or target["linker"]
-    runtime = args.sysroot / "lib"
-    # The C compiler's support routines (64-bit conversions on 32-bit
-    # targets): GCC's from the cross packages beside the sysroot.
-    support = sorted(args.sysroot.parent.glob("lib/gcc-cross/" + target["target"] + "/*/libgcc.a"))
+    compiler = cross_compiler(args, target)
 
     def link(name, objects, binary):
-        # Explicit CRT objects also support extracted Debian cross sysroots,
-        # whose libc linker script refers to the original installation paths.
-        command = compiler + ["-fuse-ld=lld" if linker == "lld" else "--ld-path=" + linker, "-nostdlib", "-no-pie",
-                              "-Wl,-dynamic-linker," + target["loader"],
-                              runtime / "crt1.o", runtime / "crti.o", *objects, runtime / "libm.so.6", runtime / "libc.so.6",
-                              runtime / "libc_nonshared.a", *support[-1:], runtime / "crtn.o", "-o", binary]
-        return run(name, "link", command)
+        return run(name, "link", cross_link_command(args, target, objects, binary))
 
     def execute(name, binary):
         return run(name, "execute", qemu + [binary])

@@ -244,25 +244,27 @@ static bool anvil_gnu_emit_zero(anvil_strbuf_t *out, size_t size)
     return !out->failed;
 }
 
-static bool anvil_gnu_emit_integer(anvil_strbuf_t *out, size_t size, uint64_t bits)
+const char *anvil_gnu_size_directive(size_t size)
 {
-    const char *directive;
     switch (size) {
     case 1:
-        directive = ".byte";
-        break;
+        return ".byte";
     case 2:
-        directive = ".short";
-        break;
+        return ".short";
     case 4:
-        directive = ".long";
-        break;
+        return ".long";
     case 8:
-        directive = ".quad";
-        break;
+        return ".quad";
     default:
-        return false;
+        return NULL;
     }
+}
+
+static bool anvil_gnu_emit_integer(anvil_strbuf_t *out, size_t size, uint64_t bits)
+{
+    const char *directive = anvil_gnu_size_directive(size);
+    if (!directive)
+        return false;
     bits &= anvil_opt_width_mask((unsigned)size * 8);
     anvil_strbuf_appendf(out, "\t%s 0x%" PRIx64 "\n", directive, bits);
     return !out->failed;
@@ -292,7 +294,7 @@ static bool anvil_gnu_emit_reloc(anvil_strbuf_t *out, const anvil_value_t *value
     if (!value || !value->type || value->type->kind != ANVIL_TYPE_PTR || (pointer_size != 4 && pointer_size != 8) || !value->data.reloc.symbol || !value->data.reloc.symbol->name) {
         return false;
     }
-    const char *directive = pointer_size == 4 ? ".long" : ".quad";
+    const char *directive = anvil_gnu_size_directive(pointer_size);
     char formatted[320];
     if (config->format_symbol) {
         if (!config->format_symbol(formatted, sizeof(formatted), value->data.reloc.symbol, config->symbol_prefix, config->format_user))
@@ -337,7 +339,7 @@ static bool anvil_gnu_emit_constant(anvil_strbuf_t *out, const anvil_type_t *typ
         const char *label = anvil_gnu_string_pool_intern(strings, value);
         if (!label)
             return false;
-        anvil_strbuf_appendf(out, "\t%s %s\n", pointer_size == 4 ? ".long" : ".quad", label);
+        anvil_strbuf_appendf(out, "\t%s %s\n", anvil_gnu_size_directive(pointer_size), label);
         return !out->failed;
     }
     case ANVIL_VAL_CONST_ARRAY:

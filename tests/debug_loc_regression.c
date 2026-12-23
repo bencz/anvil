@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "asm_text.h"
+
 static int failures;
 
 #define CHECK(condition, ...)                                                                                                                        \
@@ -316,28 +318,6 @@ static char *generate(anvil_arch_t arch, anvil_abi_t abi, anvil_opt_level_t leve
     return output;
 }
 
-static bool line_directive(const char *line)
-{
-    return strncmp(line, "\t.file ", strlen("\t.file ")) == 0 || strncmp(line, "\t.loc ", strlen("\t.loc ")) == 0;
-}
-
-/* `text` without the line table's directives. */
-static char *strip_lines(const char *text)
-{
-    char *stripped = malloc(strlen(text) + 1), *to = stripped;
-    for (const char *line = text; stripped && *line;) {
-        const char *end = strchr(line, '\n');
-        size_t length = end ? (size_t)(end - line) + 1 : strlen(line);
-        if (!line_directive(line)) {
-            memcpy(to, line, length);
-            to += length;
-        }
-        line += length;
-    }
-    if (stripped)
-        *to = '\0';
-    return stripped;
-}
 
 /* Where a target's line table numbers the module's first file (0: DWARF 5,
  * with the unit's primary file 0; 1: DWARF 4), or NO_LINES. */
@@ -385,7 +365,7 @@ static void test_single_function(const line_target_t *target)
 static void test_neutral(const line_target_t *target, anvil_opt_level_t level)
 {
     char *plain = generate(target->arch, target->abi, level, false), *located = generate(target->arch, target->abi, level, true);
-    char *stripped = located ? strip_lines(located) : NULL;
+    char *stripped = located ? asm_strip_debug(located) : NULL;
     CHECK(plain && stripped && strcmp(plain, stripped) == 0, "arch %d abi %d level %d: the code is the same with and without locations", (int)target->arch,
           (int)target->abi, (int)level);
     free(plain);

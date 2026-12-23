@@ -29,9 +29,10 @@ Requires a C11 compiler. From this directory:
 make            # ./cobcy and build/libcob.a (coblib for the host); builds libanvil first
 make test       # coblib unit checks and the execution corpus on the host
 make test-cross SYSROOTS=DIR # the corpus on i386, Windows x64 (Wine), ARM64, ppc32, ppc64 and ppc64le (qemu-user, with the C
-                # library of DIR/<arch>: RUNTIME.md, "Building") and the mainframe targets
+                # library of DIR/<arch>: RUNTIME.md, "Building") and the mainframe targets, built with -g (--debug)
 make test-sanitize # coblib unit checks under AddressSanitizer (leaks included) and UndefinedBehaviorSanitizer
-make test-all   # test, test-sanitize and test-cross
+make test-debug # the host corpus built with -g: the same runs, and -g changes no instruction
+make test-all   # test, test-sanitize, test-debug and test-cross
 make clean
 ```
 
@@ -53,7 +54,9 @@ Options: `-o file`, `-arch=` (`x86_64`, `x86_64_windows`, `x86`, `arm64`, `ppc32
 ANVIL's default for the target, `pentium4` on `x86` as clang `-m32`), `-O0` to `-O3`, `-fixed` and `-free`
 (the source format; by default chosen per file, see MAPPING.md, "Source format"), `-I dir` (a directory COPY
 searches), `-no-main` (no `main`: the programs are only called), `-fdebugging-line` (compile the debugging
-lines), `-print-spool=file` and `-print-command=cmd`
+lines), `-g` (DWARF debug information: each program as a function and each paragraph and statement at its
+line, in the source or its copybook, so a debugger breaks and steps by COBOL line; the data items are not
+described), `-print-spool=file` and `-print-command=cmd`
 (where PRINTER output goes, and the command run on it when it closes; `/tmp/cobol.prn` and `lpr -h`
 by default, on Windows `cobol.prn` and none; an empty command keeps the spool),
 `-screen=vt|console|dump|stream|auto` (the screen's driver; auto, the default, takes the Windows
@@ -107,13 +110,16 @@ follow COBOL where it departed from it (MAPPING.md, "Differences from the C-gene
 the other tests check behaviour derived from the standard. `tests/unsupported` holds programs that
 must be rejected, each with the diagnostic its `* expect:` line names.
 
-`tests/run_tests.sh [--arch=ARCH] [--opt=-O2 | --all-opts] [--sysroot=DIR] [test ...]` compiles
+`tests/run_tests.sh [--arch=ARCH] [--opt=-O2 | --all-opts] [--sysroot=DIR] [--debug] [test ...]` compiles
 each program for the target, links it with coblib built for the target and runs it: on the host
 for x86-64 and i386, under Wine for Windows x64 (built with MinGW-w64), under qemu-user for ARM64
 and PowerPC (static programs with the C library of `--sysroot`, the root of a Linux system for the
 architecture; without it they are compiled and assembled only), and not at all for
 the mainframe targets, whose HLASM cannot be assembled here (their programs are compiled, and
 with an s390x `--sysroot` the coblib checks run on s390x Linux under qemu for zarch).
+`--debug` builds every program with `-g` as well: the runs use that build, whose text must carry
+line rows and, without its debug information (`tests/strip_debug.awk` at the root), equal the text
+built without `-g`.
 
 At every optimization level the corpus passes on x86-64, i386, Windows x64, ARM64, ppc32, ppc64,
 ppc64le and compiles for zarch, s390, s370 and s370_xa. `tests/known_failures` lists the runs open ANVIL

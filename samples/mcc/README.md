@@ -105,8 +105,11 @@ make clean && make
 # arithmetic.  -fwrapv makes signed overflow wrap instead.
 ./mcc -O2 -fwrapv -o output.s input.c
 
-# Source-level debug information: the DWARF line table (each statement and
-# expression at its line and column), at any optimization level.
+# Source-level debug information in DWARF: the line table (each statement and
+# expression at its line and column), the functions, the types, the globals,
+# and at -O0 the parameters and locals in their frame slots (gdb prints them
+# by name).  At any level; optimized code keeps lines and functions only.
+# Typedef names are not kept: MCC resolves them while parsing.
 ./mcc -g -O0 -o output.s input.c
 
 # Check syntax only (multiple files supported)

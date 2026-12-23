@@ -190,6 +190,7 @@ static bool x86_prepare_frame(x86_mir_emit_t *emit)
     else
         emit->base.frame_size = offset == 0 && emit->num_pushes == 0 ? -4 : offset;
     emit->base.frame_reg = emit->frame_pointer ? "ebp" : "esp";
+    emit->base.frame_dwarf_register = emit->frame_pointer ? X86_32_DWARF_EBP : X86_32_DWARF_ESP;
     emit->base.frame_bias = emit->frame_pointer ? 0 : emit->base.frame_size;
     return true;
 }
@@ -917,6 +918,8 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
         }
     }
 
+    if (!emit.base.failed && !emit.base.code.failed)
+        anvil_dwarf_lines_end(&emit.base.lines, &emit.base.code, x86_gas_slot_location, &emit.base);
     if (!emit.base.failed && !emit.base.code.failed && emit.plat->format->cfi)
         anvil_strbuf_append(&emit.base.code, "\t.cfi_endproc\n");
     if (!emit.base.failed && !emit.base.code.failed && !emit.plat->is_macho && !emit.plat->is_coff) {

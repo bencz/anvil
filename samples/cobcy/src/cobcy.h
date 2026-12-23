@@ -32,6 +32,8 @@ typedef struct options {
     bool dump_ir;
     bool no_main;
     bool debugging_lines;
+    /* -g: source-level debug information (each paragraph's and statement's line). */
+    bool debug_info;
     source_format format;
     const char *print_spool;
     const char *print_command;

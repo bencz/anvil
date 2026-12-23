@@ -101,6 +101,8 @@ typedef struct {
     const char *symbol_prefix;
     size_t symbol_prefix_length;
     st_aot_allocator_t allocator;
+    /* Source-level debug information in every method (st_lower_options_t). */
+    bool debug_info;
 } st_aot_compile_options_t;
 
 typedef struct {

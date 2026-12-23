@@ -630,9 +630,16 @@ int anvil_mir_add_frame_slot(anvil_mir_func_t *func,
     if (!reserve_frame_slots(func, func->num_frame_slots + 1)) return -1;
 
     int slot = (int)func->num_frame_slots++;
-    func->frame_slots[slot].size_bytes = size_bytes;
-    func->frame_slots[slot].align_bytes = align_bytes;
+    func->frame_slots[slot] = (anvil_mir_frame_slot_info_t){.size_bytes = size_bytes, .align_bytes = align_bytes};
     return slot;
+}
+
+bool anvil_mir_set_frame_slot_source(anvil_mir_func_t *func, int frame_slot, const anvil_value_t *source)
+{
+    if (!func || frame_slot < 0 || (size_t)frame_slot >= func->num_frame_slots)
+        return false;
+    func->frame_slots[frame_slot].source = source;
+    return true;
 }
 
 bool anvil_mir_layout_frame_slots(const anvil_mir_func_t *func,
