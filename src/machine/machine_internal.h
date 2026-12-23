@@ -86,6 +86,7 @@ struct anvil_mir_func {
     anvil_mir_disjoint_fn memory_disjoint;   /* anvil_mir_func_set_memory_disjoint */
     unsigned loop_align;                /* anvil_mir_func_set_loop_alignment */
     unsigned loop_align_max_skip;
+    bool fp_environment_kept;           /* anvil_mir_func_set_fp_environment_kept */
 
     anvil_mir_block_data_t *blocks;
     size_t num_blocks;
@@ -445,7 +446,8 @@ bool anvil_mir_split_spilled_intervals(anvil_mir_func_t *func, bool *changed);
 bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs,
                                   const anvil_regalloc_class_config_t *scratch_configs, size_t num_scratch_configs);
 /* anvil_mir_instr_recomputable in one instruction: not a constant or a
- * symbol address the target calls expensive (anvil_mir_func_set_recompute_costs). */
+ * symbol address the target calls expensive (anvil_mir_func_set_recompute_costs),
+ * nor an FP constant. */
 bool anvil_mir_instr_cheaply_recomputable(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr);
 /* From now on spill code may come between a compare and the SELECT after
  * it (func->unbundled_selects); such a compare, registerless because the

@@ -85,6 +85,13 @@ struct anvil_ir_lower {
      * target's MIR SELECT picks a value; a select in another class
      * branches. */
     unsigned select_classes;
+    /* Classes whose MIR SELECT branches around a copy unless an FP compare
+     * right before feeds it (anvil_mir_fp_select; it may branch then too).
+     * There a scalar FP select by another condition with a constant arm
+     * branches in the lowering, the constant, which no target takes without
+     * a register, built in its arm's block: on its own path, not ahead of
+     * the branch on both. */
+    unsigned fp_compare_select_classes;
     /* The narrowest width a binary operation computes at (narrower
      * operands are extended to it; 0: any width). */
     unsigned narrowest_operation_bits;

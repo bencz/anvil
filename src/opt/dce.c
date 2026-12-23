@@ -71,7 +71,7 @@ static bool has_side_effects(const anvil_instr_t *instr)
         return anvil_opt_call_kept(instr);
 
     /* A trap, memory, control flow or the floating-point environment. */
-    return anvil_op_has(instr->op, ANVIL_OPF_TRAPS | ANVIL_OPF_MEMORY | ANVIL_OPF_TERMINATOR | ANVIL_OPF_FP_ENV);
+    return anvil_op_has(instr->op, ANVIL_OPF_TRAPS | ANVIL_OPF_MEMORY | ANVIL_OPF_TERMINATOR) || anvil_opt_fp_environment_effect(instr);
 }
 
 static bool load_cannot_fault(const anvil_instr_t *instr)

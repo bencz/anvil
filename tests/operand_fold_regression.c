@@ -340,7 +340,9 @@ static const fold_case_t cases[] = {
      * 12-bit and PowerPC's 16-bit fields do not hold 6291455, nor
      * SystemZ's before the extended-immediate facility (z9) 159: the shift
      * stays, as it does where another reader keeps it.  z196 compares the
-     * argument in place where the constant fits CLFHSI's 16 bits. */
+     * argument in place where the constant fits CLFHSI's 16 bits.  PowerPC
+     * with isel prints the value's compare against the adjacent constant
+     * (x >=u 160, (x >> 20) >= 6), which spares the li of r0 (R131). */
     {ANVIL_ARCH_X86_64, 0, SHIFT_COMPARE, "\tcmpl $160, %", NULL, "\tshrl"},
     {ANVIL_ARCH_X86_64, 0, SHIFT_COMPARE_FAR, "\tcmpl $6291456, %", NULL, "\tshrl"},
     {ANVIL_ARCH_X86_64, 0, SHIFT_COMPARE_SIGNED, "\tcmpl $-16, %", NULL, "\tsarl"},
@@ -350,8 +352,8 @@ static const fold_case_t cases[] = {
     {ANVIL_ARCH_ARM64, 0, SHIFT_COMPARE, "\tcmp w", ", #159", "\tlsr "},
     {ANVIL_ARCH_ARM64, 0, SHIFT_COMPARE_FAR, "\tcmp w", ", #5", "\tmov"},
     {ANVIL_ARCH_ARM64, 0, SHIFT_COMPARE_SIGNED, "\tcmn w", ", #16", "\tasr "},
-    {ANVIL_ARCH_PPC64LE, 0, SHIFT_COMPARE, "\tcmplwi ", ", 159", "\tsrwi "},
-    {ANVIL_ARCH_PPC64LE, 0, SHIFT_COMPARE_FAR, "\tcmpwi ", ", 5", "\tlis "},
+    {ANVIL_ARCH_PPC64LE, 0, SHIFT_COMPARE, "\tcmplwi ", ", 160", "\tsrwi "},
+    {ANVIL_ARCH_PPC64LE, 0, SHIFT_COMPARE_FAR, "\tcmpwi ", ", 6", "\tlis "},
     {ANVIL_ARCH_PPC32, 0, SHIFT_COMPARE_SIGNED, "\tcmpwi ", ", -16", "\tsrawi "},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SHIFT_COMPARE, "         CLFHSI 0(R", ",159", "         SRL "},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SHIFT_COMPARE_FAR, "         CLFI  ", ",6291455", "         SRL "},

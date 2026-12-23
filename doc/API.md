@@ -279,6 +279,23 @@ Gets the current floating-point format.
 
 **Returns:** Current FP format.
 
+### anvil_ctx_set_fp_environment_access
+
+```c
+anvil_error_t anvil_ctx_set_fp_environment_access(anvil_ctx_t *ctx, bool accessed);
+```
+
+The floating-point environment setting each function created from now on
+starts with (`anvil_func_set_fp_environment_access`); not accessed by
+default, as in C without `FENV_ACCESS`. A front end whose programs test the
+exception flags, change the rounding mode or unmask traps sets it.
+
+**Parameters:**
+- `ctx`: Context
+- `accessed`: Whether functions may read the floating-point environment
+
+**Returns:** `ANVIL_OK`, or `ANVIL_ERR_INVALID_ARG` without a context.
+
 ### anvil_ctx_encode_float
 
 ```c
@@ -1259,12 +1276,50 @@ Permits loop idiom recognition in `func` (enabled by default): from
 `ANVIL_OPT_STANDARD` a loop that only fills or copies memory one element per
 pass becomes a block memory operation, which may be a call of the routine the
 module registers (`anvil_module_set_mem_routine`). Disable it where loops must
-stay loops, as in a front end's freestanding or no-builtin mode. A function with the idioms disabled is not inlined into
-one that has them.
+stay loops, as in a front end's freestanding or no-builtin mode. A function
+with the idioms disabled is not inlined into one that has them.
 
 **Parameters:**
 - `func`: Function
 - `enabled`: Whether loops may become block memory operations
+
+### anvil_func_set_fp_environment_access
+
+```c
+void anvil_func_set_fp_environment_access(anvil_func_t *func, bool accessed);
+```
+
+Whether `func` may read the floating-point environment: test the exception
+flags its FP operations raise, change the rounding mode or unmask traps (C's
+`FENV_ACCESS`). A new function takes the context's setting, not accessed
+unless `anvil_ctx_set_fp_environment_access` said otherwise. Accessed, the FP
+operations that touch the environment (arithmetic, square root, fused
+multiply-add, conversions, compares) run only where and as often as the
+program runs them (but that an equal compare merges into an earlier one where
+no observable call between may clear the flag it raises): none is computed
+ahead of a branch or dropped when its result goes unused, and a function
+containing one is observable and may trap, so its calls keep their order
+against other observable calls ([OPTIMIZATION.md](OPTIMIZATION.md), "Call
+Effects"). Not accessed, they run in the default environment (round to
+nearest, no trap enabled), so the optimizer treats them as pure: LICM may
+hoist them out of a loop, if-conversion compute a compare ahead of a branch,
+and DCE drops the unused ones. Hexadecimal FP (`ANVIL_FP_HFP`) keeps its
+arithmetic and conversions in place either way (its exponent overflow
+interrupts whatever the program masks), and its compares, which touch nothing
+(no NaN), are pure either way. Accessed, a select on an FP compare is printed
+only in forms raising the exceptions the compare and branch would (none that
+raises the invalid exception on a quiet NaN; [BACKENDS.md](BACKENDS.md)).
+That keeps a gap of the branches: they print the quiet compare for every
+relation, so `<`, `<=`, `>` and `>=` raise nothing on a quiet NaN, where C
+(Annex F) requires the invalid exception; until the ordered relations print
+the signaling compares (doc/REVIEW.md R300), the selects match the branches,
+not C. A function whose environment is accessed is not inlined into one
+where it is not. Constant operands are folded in round to nearest under either setting,
+and a folded operation raises no flag at run time.
+
+**Parameters:**
+- `func`: Function
+- `accessed`: Whether the function may read the floating-point environment
 
 ## Block API
 

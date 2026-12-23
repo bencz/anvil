@@ -32,6 +32,8 @@ static void print_usage(const char *prog)
     printf("  -fno-fp-vectorize Keep FP code scalar (FP lane packing is the default: same results, exception order may change)\n");
     printf("  -fassociative-math  Allow reordering FP additions (vectorized FP sums)\n");
     printf("  -ffp-contract=fast  Allow fusing a*b+c into one multiply-add (one rounding)\n");
+    printf("  -frounding-math, -ffp-model=strict  Code reads the FP environment (as #pragma STDC FENV_ACCESS ON):\n");
+    printf("                      FP operations run only where written; -fno-rounding-math, -ffp-model=precise undo it\n");
     printf("  -fno-builtin, -ffreestanding  Treat standard library names as ordinary functions; keep memory loops as loops\n");
     printf("  -fschedule-insns  Schedule instructions by the CPU model on every model (default: in-order models from -O2)\n");
     printf("  -fno-schedule-insns  Keep the instructions in their generated order\n");
@@ -686,6 +688,13 @@ int main(int argc, char **argv)
         if (strcmp(arg, "-fassociative-math") == 0 || strcmp(arg, "-fno-associative-math") == 0)
         {
             opts.fp_reassociation = strcmp(arg, "-fassociative-math") == 0;
+            continue;
+        }
+
+        if (strcmp(arg, "-frounding-math") == 0 || strcmp(arg, "-fno-rounding-math") == 0 || strcmp(arg, "-ffp-model=strict") == 0 ||
+            strcmp(arg, "-ffp-model=precise") == 0)
+        {
+            opts.fp_environment_access = strcmp(arg, "-frounding-math") == 0 || strcmp(arg, "-ffp-model=strict") == 0;
             continue;
         }
 

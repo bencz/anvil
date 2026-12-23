@@ -275,6 +275,61 @@ static void test_x86_64_lowers_div_mod_and_cmp_predicates(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* FP selects whose result is pinned to the register of their second arm
+ * (`no`), built as MIR with SSE2 alone (no AVX): a mask (both arms loaded,
+ * so ready) keeps `no` in place and masks it by the inverse condition; a
+ * branch (an arm computed for the select alone) of a != b, whose inverse
+ * no flag test decides alone, jumps where the condition holds to the copy
+ * of `yes` (the take label) and past it otherwise, the destination already
+ * holding `no`. */
+enum { X64_TEST_RDI = 7, X64_TEST_NO = 3 };
+
+static void test_x86_64_fp_select_into_second_arm(void)
+{
+    for (int branch = 0; branch < 2; branch++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("fp_select_into_no");
+        if (!mir) {
+            CHECK(false, "the FP select MIR is created");
+            continue;
+        }
+        anvil_mir_func_set_cpu_features(mir, ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2);
+        anvil_mir_vreg_t base = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), loaded[4];
+        bool built = anvil_mir_set_live_in(mir, base, true) && anvil_mir_set_fixed_reg(mir, base, X64_TEST_RDI);
+        for (int k = 0; k < 4; k++) {
+            loaded[k] = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_FPR, 64);
+            built = built && anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_LOAD, loaded[k], &base, 1, 8 * k);
+        }
+        anvil_mir_vreg_t yes = loaded[2], no = loaded[3];
+        if (branch) {
+            anvil_mir_vreg_t doubled[] = {loaded[2], loaded[2]};
+            yes = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_FPR, 64);
+            built = built && anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, yes, doubled, 2);
+        }
+        anvil_mir_vreg_t over = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8), chosen = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_FPR, 64);
+        anvil_mir_vreg_t compared[] = {loaded[0], loaded[1]}, arms[] = {over, yes, no};
+        built = built && anvil_mir_set_fixed_reg(mir, no, X64_TEST_NO) && anvil_mir_set_fixed_reg(mir, chosen, X64_TEST_NO) &&
+                anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_FCMP, over, compared, 2, branch ? ANVIL_FCMP_UNE : ANVIL_FCMP_OGT) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_SELECT, chosen, arms, 3) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &chosen, 1) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        CHECK(built && anvil_x86_64_regalloc_mir(mir), "the FP select MIR builds and allocates");
+        char *text = NULL;
+        size_t len = 0;
+        CHECK(anvil_x86_64_emit_mir(mir, &text, &len) && text, "the FP select MIR prints");
+        const char *mask = text ? strstr(text, "\tcmpsd $") : NULL;
+        /* The mask of a <= b or unordered, the inverse of a > b, in a
+         * copy of b: cmpnltsd with the operands swapped (b < a fails). */
+        bool masked = mask && strstr(mask, "\tandnps %xmm") && strstr(mask, "\tandps %xmm") && strstr(text, ", %xmm3\n") && !strstr(text, "\tucomisd");
+        bool taken = text && strstr(text, "\tucomisd") && strstr(text, "_take_") && strstr(text, "\tjmp ") && !strstr(text, "\tcmpsd");
+        CHECK(branch ? taken : masked, branch ? "a branch into the second arm's register copies the first and jumps to the second"
+                                              : "a mask into the second arm's register masks it by the inverse condition");
+        if (text && !(branch ? taken : masked))
+            fprintf(stderr, "%s\n", text);
+        free(text);
+        anvil_mir_func_destroy(mir);
+    }
+}
+
 static void test_x86_64_lowers_select_to_branch_diamond(void)
 {
     anvil_ctx_t *ctx = new_x86_64_ctx();
@@ -730,6 +785,7 @@ int main(void)
     test_x86_64_lowers_fp_add_uses_xmm_args();
     test_x86_64_lowers_div_mod_and_cmp_predicates();
     test_x86_64_lowers_select_to_branch_diamond();
+    test_x86_64_fp_select_into_second_arm();
     test_x86_64_lowers_stack_call_args();
     test_x86_64_regalloc_handles_spill_forcing_function();
     test_x86_64_resizes_integer_pointer_casts();

@@ -77,11 +77,12 @@ order), the CPU model what the *implementation* adds.  Examples:
 | PowerPC moves between general and floating-point registers for int/FP conversions and bit casts (`mtfprd`/`mffprd`, `mtfprwa`/`mtfprwz`/`mffprwz`; singles by `xscvspdpn`/`xscvdpspn`, with `mtvsrws` on POWER9) | `ANVIL_FEATURE_PPC_DIRECT_MOVE` (POWER8+); doublewords in 64-bit mode only, a 32-bit ABI keeping no doubleword in one register; a word result left as the low word (its readers read only the word, a 64-bit extension being an instruction of its own) | a store and a load through the frame's scratch slot (which a leaf that converts directly does not need) |
 | PowerPC FP constants without memory (`ppc_fp_constant_form`): `xxlxor` for +0.0, `xxspltidp` for a value a normal single represents, two `xxsplti32dx` otherwise | `ANVIL_FEATURE_PPC_VSX` (zero); `ANVIL_FEATURE_PPC_PREFIXED` and `ANVIL_FEATURE_PPC_POWER10_VEC` (POWER10+), 64-bit ABIs only (the splats are prefixed) | a load from the function's literal pool (below): `plfd`/`plfs` PC-relative, else the address's high part in r11 and the load at its low part |
 | PowerPC 0/1 of a condition register bit (`ppc_emit_cr_bit_value`) | `setbc`/`setbcr`: `ANVIL_FEATURE_PPC_ISA310` (POWER10+); `isel`: `ANVIL_FEATURE_PPC_ISEL`; `mfocrf` of the field: `ANVIL_FEATURE_PPC_MFOCRF` | `mfcr` + `rlwinm` |
-| PowerPC FP select on the FP compare before it, without a branch | `xscmpeqdp`/`xscmpgtdp`/`xscmpgedp` + `xxsel`: `ANVIL_FEATURE_PPC_POWER9_VEC` (every predicate but ONE, UEQ, ORD, UNO); a bound by a nonzero constant (`x > c ? x : c` and the other arm orders) one `xsmaxcdp`/`xsmincdp`, whose NaN result is the select's (zeros against each other excluded); `fsel` for x >= 0 (and x < 0 or unordered) against a zero, which raises no invalid-operation flag for a quiet NaN (the values selected are the same): `ANVIL_FEATURE_PPC_GFXOPT` | a compare, a 0/1 value and a branch around one copy |
+| PowerPC FP select on the FP compare before it, without a branch | `xscmpeqdp`/`xscmpgtdp`/`xscmpgedp` + `xxsel`: `ANVIL_FEATURE_PPC_POWER9_VEC` (every predicate but ONE, UEQ, ORD, UNO; only `xscmpeqdp` in a function that reads the FP environment, since `xscmpgtdp` and `xscmpgedp` raise the invalid exception on a quiet NaN, which `fcmpu` does not); a bound by a nonzero constant (`x > c ? x : c` and the other arm orders) one `xsmaxcdp`/`xsmincdp`, whose NaN result is the select's (zeros against each other excluded); `fsel` for x >= 0 (and x < 0 or unordered) against a zero (the values selected are the same), in a function that does not read the FP environment (it raises nothing, where `fcmpu` raises the invalid exception on a signaling NaN): `ANVIL_FEATURE_PPC_GFXOPT` | a compare, a 0/1 value and a branch around one copy |
 | PowerPC prefixed forms: `pli` (34-bit constants, or `pli`/`sldi`/`paddi` for 64 bits), `paddi` (adds of a 34-bit constant, frame offsets), `plwz`/`pld`/`pstw`/`plfd`... (34-bit displacements) | `ANVIL_FEATURE_PPC_PREFIXED` (POWER10+), 64-bit ABIs only: the 32-bit ABI clears it (`ppc_abi_ops_t.unusable_features`, read by `ppc_usable_features` for lowering, allocation and the printer), as GCC and LLVM enable prefixed instructions for 64-bit code only | `lis`/`ori`/`sldi`/`oris`/`ori`; the constant built in r0 and `add`; the offset in r0 and the indexed form |
 | i386 floating point in SSE2 registers (`asm/gas32_sse2.c`) | `ANVIL_FEATURE_X86_SSE2` (Pentium 4+, the default model, as clang `-m32`) | x87 FPU (`asm/gas32_x87.c`): FPR assignments become frame home slots, `fld`/op/`fstp` per instruction |
 | x86 SSE instructions in their VEX forms (`asm/x86_sse_vector.c`: `x86_sse_print2`/`x86_sse_print3`, every SSE instruction both x86 printers print): three operands (`vsubsd %xmm1, %xmm0, %xmm2` computes `xmm2 = xmm0 - xmm1`, no copy into the destination), so the FPR class is not two-address; one `vcmpps`/`vcmppd` for every FCMP predicate; `vpblendvb` for a lane select; FMA3 in its 213 form when the result shares a multiplicand's register, else 231 | `ANVIL_FEATURE_X86_AVX` (Sandy Bridge, Bulldozer and later; never mixed with legacy forms in one function) | the legacy two-operand forms: a copy or a temporary when the result does not share the first operand's register, two compares for `one`/`ueq`, `pand`/`pandn`/`por` selects |
 | x86 EVEX forms (`x86_sse_evex_operand`: an instruction naming xmm16 to xmm31 or their ymm forms): `vpandq`/`vpandnq`/`vporq`/`vpxorq` and `vmovdqu64`/`vmovdqa64` for the VEX names (`sse_evex_names`); a lane compare into the mask register `k1` (`vpcmp[u]{b,w,d,q}` with its predicate, `vcmpps`/`vcmppd`) expanded by `vpmovm2{b,w,d,q}`; a lane select by `vpmovb2m` and `vpblendmb`; a mask's any-lane test by `vpmovb2m` and `kmovd`; a masked access by `vpmov{d,q}2m` and `vmovup{s,d}` under `k1` (`{z}` on a load); all ones by `vpternlogd $0xff`; `vextract{f,i}32x4` for the 128-bit extracts. Integer compares with no one-instruction VEX form (`!=`, `<=`, `>=`, the unsigned ones, 64-bit unsigned) take the `k1` form at any register (the AVX-512 rows) | AVX-512 F, VL, BW and DQ with AVX (`X86_EVEX_FEATURES`: Skylake-SP, Ice Lake, Zen 4 and later; a core with VL has the five) | the VEX forms on sixteen registers; 64-bit lane multiplies and unsigned compares stay scalar, 64-bit arithmetic shifts and minimum or maximum reductions too |
+| x86 FP select on the FP compare before it, without a branch (`anvil_mir_fp_select`) | a bound (`x > y ? x : y` and the other arm orders) one `maxss`/`minss`/`maxsd`/`minsd`, variables too, in a function that does not read the FP environment; else a mask: with `ANVIL_FEATURE_X86_AVX` one `vcmpss`/`vcmpsd` (every predicate; the quiet ones, such as `GT_OQ` 30, where the function reads the environment) and `vblendvps`/`vblendvpd`, always; without, where both arms are already computed (`anvil_mir_fp_select_mask_wanted`), one `cmpss`/`cmpsd` and `andps`/`andnps`/`orps` (every predicate but ONE and UEQ; only eq, unord, neq and ord where the function reads the environment). SSE on x86-64, `ANVIL_FEATURE_X86_SSE2` on i386 where the temporary it needs fits (`anvil_mir_select_temp_fits`) | the flags of `ucomis*` and a branch around one `movaps`; x87 values branch in the IR lowering |
 | i386 x87 compare with `fucomip` | `ANVIL_FEATURE_X86_CMOV` (P6 family) | `fucompp` + `fnstsw %ax` + `sahf` |
 | PowerPC decimal sums, differences and comparisons of packed operands (`bcdadd.`, `bcdsub.`; `ppc_decimal.c`) | `ANVIL_FEATURE_PPC_POWER8_VEC` and `ANVIL_FEATURE_PPC_DIRECT_MOVE` (POWER8+), 64-bit registers (ppc64, ppc64le) | the run-time routines (`runtime/anvil_decimal.c`) |
 | PowerPC zoned decimals (IBM and ASCII) and conversions with integers (`bcdcfz.`, `bcdctz.`, `bcdcfsq.`, `bcdctsq.`) | `ANVIL_FEATURE_PPC_POWER9_VEC` (POWER9+) | the run-time routines |
@@ -356,6 +357,85 @@ behind a branch on x86, `cset` and `csinc` on ARM64, and on PowerPC one
 `cror` (`creqv`, `crxor` for always and never) into a spare CR bit that
 `bc`, `isel` and `mfcr` read.
 
+An FP select whose condition is the FP compare right before it, read by
+nothing else, is one shape for every target (`anvil_mir_fp_select`): its
+compare's operands and condition, its arms, and whether it is a bound,
+C's `l > r ? l : r` or `l < r ? l : r`, which gives `r` for a NaN and for
+two equal values.  An arm is a compared operand where it is the same
+register value or a constant of the same width and bits (allocation
+rematerializes a constant for each reader).  The select picks the compare's operands by an order
+compare; a select that takes the other operand where they are equal is a
+bound only when one operand is a nonzero constant (equal values are one
+value but for +0 and -0), and a target whose maximum does not give the
+second operand for two zeros takes a bound only then.  x86 (x86-64, and
+i386 with SSE2) prints a bound as `maxss`/`minss`/`maxsd`/`minsd`,
+variables included, and otherwise a mask of one `cmpss`/`cmpsd` (for the
+condition or its inverse, whichever arm the destination holds) with
+`andps`, `andnps` and `orps`; PowerPC POWER9 `xsmaxcdp`/`xsmincdp` by a
+nonzero constant (implementations disagree on two zeros) and else a VSX
+mask with `xxsel`.  ARM64 already selects by `fcsel` after `fcmp`, and its
+`fmax`/`fmaxnm` differ from the select, which gives its second arm on any
+NaN: `fmax` returns a NaN, `fmaxnm` the number even where the second arm is
+the NaN, and both order +0 above -0.  SystemZ with vector enhancements 1
+(z14, binary FP) prints a bound by a nonzero constant as `WFMAXDB` or
+`WFMINDB` (`SB` for 32 bits) in mode 2, C's `l > r ? l : r` (the mode
+clang selects for that shape on z14, beside 0.0 too, which ANVIL leaves to
+the branch until the Principles of Operation's table of the mode is read
+for two zeros), on the FPRs, which are V0 to V15's leftmost doublewords
+(`systemz_fp_bound`), in a function that does not read the FP environment
+(the exceptions the mode raises on a NaN are not confirmed to be the
+compare's; clang keeps the compare under strict exception behaviour); its
+other FP selects branch: a
+mask needs `VSEL` on vector registers, which the HLASM printer does not
+allocate.  SSE4.1's legacy `blendvps` is not used: it reads the mask in
+XMM0, which the allocator assigns; with AVX the three-register
+`vblendvps` is.
+
+The legacy x86 mask is a cost choice (`anvil_mir_fp_select_mask_wanted`,
+shared for any target whose mask is longer than its branch): its copy,
+compare and three logical operations replace a compare, a branch and one
+copy, which pays where the branch mispredicts.  Without branch weights
+(the IR carries none yet; the rule is where they go) it takes the mask
+where both arms are already computed values, read elsewhere as well or not
+made for the select by arithmetic of their own (an add, a multiply, a
+negation, a conversion, another select): an arm made for the select alone
+marks a branch if-conversion folded, `y > c ? y - c : y`, which keeps its
+branch. The VEX mask (`vcmpss` into the destination, or the temporary
+where the destination holds an arm, then `vblendvps` of the arms) and
+PowerPC's VSX mask (`xscmp*dp` and `xxsel`) are shorter than the compare,
+branch and copy, so they are always taken.  A bound is taken wherever its
+form needs no temporary it cannot have.  The legacy `cmpss`/`cmpsd`
+relations (lt, le, nlt, nle), the VEX predicates 1, 2, 5, 6, 9, 10, 13 and
+14, `maxss`/`minss` and PowerPC's `xscmpgtdp`/`xscmpgedp` raise the
+invalid exception on a quiet NaN, as C's `<`, `<=`, `>` and `>=` may; the
+branch's `ucomiss` and `fcmpu` raise it on a signaling NaN only.  So that
+a select raises no flag its branch would not, a function that reads the FP
+environment (`anvil_mir_func_fp_environment_kept`) takes the quiet forms
+alone: no x86 bound, the quiet VEX predicates
+(`x86_sse_fp_quiet_compares`: LT_OQ 17, LE_OQ 18, GE_OQ 29, GT_OQ 30 and
+the unordered ones), the legacy eq, unord, neq and ord, and `xscmpeqdp`;
+the other selects branch. `xsmaxcdp`/`xsmincdp` raise it on a signaling
+NaN only and stay.  On i386 the SSE2 temporary, XMM4, is in the
+allocator's pool (last): an instruction that may write it declares it as
+scratch, and a select does so only where one register more than it holds
+fits in the pool (`anvil_mir_select_temp_fits` over
+`anvil_mir_class_pressure`, the registers of the class each instruction
+needs at once), a bound only where two more fit: it needs the temporary
+in one allocation alone, and taking it where the values live across it
+fill the rest (an unrolled body's accumulators) sends them to the stack;
+elsewhere a select whose form needs the temporary branches
+(a legacy mask, a legacy bound whose destination holds the operand it
+reads second, a VEX mask whose destination holds an arm), since the
+temporary would cost a spill.  The select's scratch keeps its own operands
+out of XMM4, not the compare's, which die at the compare: a legacy mask
+whose compare reads XMM4 branches too (the VEX compare reads its operands
+before it writes).  The branch needs no temporary: where the destination
+holds the arm its first copy would overwrite, it branches to a copy of the
+other arm instead.  x86-64 keeps its temporary outside the pool
+(`fp_temp`: SysV xmm15, Win64 xmm5), so its selects need no estimate.  On
+a two-address class the allocator hints a select's result first toward an
+arm only the select reads (below).
+
 The printers read the flags of a compare wherever its result is only a
 condition: every reader a `BR_COND` or `SELECT` of its block, or with
 several readers a `ZEXT` before the last, with nothing between that
@@ -420,7 +500,13 @@ bits, as `csinc`/`csinv` of it where one code decides the condition, else
 moved into x16 or x17 (`mir_select_operand`, `mir_emit_arm_select`, which
 the `x + 1`, `~x` and `-x` arms share); PowerPC without `isel` any 16-bit
 constant, loaded by the branch's copy (`li`), with `isel` 0 (`isel`'s first
-source r0 reads as zero, else `li %r0, 0`), and with ISA 3.1
+source r0 reads as zero, else `li %r0, 0`; an order compare with a constant
+is printed against the adjacent constant, `x < c` as `x <= c - 1`, where
+that sets the other CR bit for the 0 arms, and for the compare's 0/1 value
+(`li 1` and `isel` with r0 as its 0), so fewer `li %r0, 0` remain
+(`ppc_isel_zero_gain`, counting a select that would branch instead as
+more), and the constant still fits the compare's immediate,
+`anvil_mir_cond_adjacent`), and with ISA 3.1
 (`ANVIL_FEATURE_PPC_ISA310`, POWER10) 1 or -1 beside a 0 arm as
 `setbc`/`setbcr`/`setnbc`/`setnbcr`, printed by `ppc_emit_cr_bit_value`
 as a compare's 0/1 value is (`ppc_select_takes_constant`; where the 0 arm
@@ -542,8 +628,9 @@ extended to: 32 on ARM64, PowerPC and SystemZ, none on x86),
 `displacement_fits` (the displacements an access takes; NULL
 for any), `pair_type` (on 32-bit targets, the types that travel as word
 pairs), the run-time helper calls of 64-bit operations (`wide`), the
-register classes the target's MIR SELECT picks in (`select_classes`), the
-pointer width and the stack alignment.  A value is read as one register or
+register classes the target's MIR SELECT picks in (`select_classes`) and
+those it picks in without a branch only where an FP compare feeds it
+(`fp_compare_select_classes`), the pointer width and the stack alignment.  A value is read as one register or
 a word pair, high word first (`anvil_ir_value_regs`), and every PHI result
 gets its registers before any block is lowered (`anvil_ir_prepare_phis`).
 One driver lowers every function (`anvil_ir_lower_function`,
@@ -595,14 +682,15 @@ HLASM at most a doubleword (`SYSTEMZ_HLASM_MAX_DATA_ALIGN`: `DS 0D`).  The IR-to
 call's direct target (`anvil_ir_call_symbol`,
 `anvil_sem_callee_func_type`, from the core) are shared too; so are the
 compare predicates, for MachineIR (`anvil_mir_op_is_compare` for
-integers, `anvil_mir_op_is_any_compare` with FCMP, in `anvil_machine.h`)
-and for the IR, one set in `anvil_internal.h` the passes use too
-(`anvil_op_is_compare` for integers, of the same name's meaning,
-`anvil_op_is_order_compare`, `anvil_op_is_signed_compare`,
-`anvil_op_is_unsigned_compare`, `anvil_op_is_any_compare` with FCMP,
-`anvil_op_unsigned_order`, `anvil_op_swapped_compare` and
-`anvil_op_holds_for_equal`, which rely on the integer compares staying
-contiguous from CMP_EQ to CMP_UGE in `anvil_op_t`). Block labels have one rule
+integers, `anvil_mir_op_is_any_compare` with FCMP,
+`anvil_mir_op_is_unsigned_compare`, in `anvil_machine.h`) and for the IR,
+one set in `anvil_internal.h` the passes use too (`anvil_op_is_compare` for
+integers, of the same name's meaning, `anvil_op_is_order_compare`,
+`anvil_op_is_signed_compare`, `anvil_op_is_unsigned_compare`,
+`anvil_op_is_any_compare` with FCMP, `anvil_op_unsigned_order`,
+`anvil_op_swapped_compare` and `anvil_op_holds_for_equal`); both rely on the
+integer compares staying contiguous from CMP_EQ to CMP_UGE in
+`anvil_mir_opcode_t` and `anvil_op_t`. Block labels have one rule
 (`anvil_obj_emit_block_label`, x86, ARM64 and PowerPC): the format's local
 prefix, `.`, the function name's length and the name, `_`, the block name
 made of symbol characters, `_` and the block index; a MachineIR string
@@ -681,9 +769,18 @@ both.  The target only says which types are pairs (`pair_type`) and how
 the helpers are called; calls, returns and parameters stay with each ABI.
 SELECT is one lowering for every value (`anvil_ir_lower_select`): per word,
 the target's MIR SELECT in the classes it selects in (`select_classes`:
-general registers on x86-64, and on i386 only with CMOVcc; every class on
-ARM64, PowerPC and SystemZ, whose printers expand it), a branch to copies
-otherwise.
+general and FP registers on x86-64; on i386 general registers with CMOVcc
+and FP ones with SSE2, whose printer selects them by a mask, a bound or a
+branch around one copy; every class on ARM64, PowerPC and SystemZ, whose
+printers expand it), a branch to copies otherwise, and always for a whole
+vector chosen by one condition.  An FP select with a constant arm whose
+condition is no FP compare branches too where the target's FP select needs
+one to take no branch (`fp_compare_select_classes`: FP registers on x86,
+PowerPC and SystemZ, none on ARM64, whose `fcsel` reads any flags): its
+printer would branch around one copy anyway, with the constant, which no
+target takes without a register, built ahead of the branch on both paths
+(MCC `saxpy` on i386, `rep & 1 ? 0.75f : -0.5f`: one instruction more per
+call).
 
 All actively maintained backends now follow the same MachineIR pipeline that
 ARM64 established as the reference path: **lower source IR to MachineIR ->
@@ -1371,7 +1468,12 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   allocation (`mir_remove_dead_values`), and so do reads nothing reads
   that cannot fault: an incoming stack argument, a plain load within a
   frame slot through its one FRAME_ADDR (a by-value argument's part the
-  body never reads).
+  body never reads); FP adds, subtractions and multiplications of a
+  function whose IR reads the FP environment or computes in hexadecimal FP
+  stay (`anvil_mir_func_set_fp_environment_kept`, set by lowering, read by
+  `anvil_mir_func_fp_environment_kept`): their flags or traps are
+  observable.  For the same reason a planned FP select whose arms share a
+  register, a copy, leaves its compare to print there (`anvil_mir_fp_select`).
 - **Frame addresses across calls** (`anvil_mir_materialize_frame_addresses`,
   after the printer annotations, before the registerless marking): a frame
   slot's address (one FRAME_ADDR, not fixed) live across a call (as the
@@ -1701,7 +1803,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   operand's register, then, for an integer operation that commutes, its
   second operand's (the printers swap the operands); a select's result
   either arm's (the printers move the other in under the condition or its
-  complement), also in a class whose selects copy (`select_copies`:
+  complement), the second first, but in a two-address class an arm only
+  the select reads (free from there on) first, also in a class whose selects copy (`select_copies`:
   PowerPC FPRs, and GPRs without `isel`, branch around one copy); a value
   whose register
   such a result wants prefers, among the free registers, one that survives
@@ -1741,8 +1844,10 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   its FPRs (R101), and the z13 vector facility's V0 to V15 are SystemZ's F0
   to F15 once its vectors are allocated (V4).
 - **Spill materialization** (`anvil_mir_materialize_spills`): inserts
-  `SPILL_LOAD`/`SPILL_STORE` (or recomputes the value: a constant, a symbol's
-  or a frame slot's address whose printer needs no temporary of its own) in a
+  `SPILL_LOAD`/`SPILL_STORE` (or recomputes the value: a general-register
+  constant, a scalar FP constant the target builds in one instruction, a
+  symbol's or a frame slot's address, each whose printer needs no temporary
+  of its own) in a
   register of the per-target scratch pool or, where every scratch register
   holds a value there, in any other register of the class's pool that no value occupies
   over the bundle (occupancy indexed per register: sorted ranges and their
@@ -1837,7 +1942,16 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   assuming position-dependent code, as its registerless marking does). An
   expensive value competes by its weight like any other, so a division
   multiplier used in a loop keeps its register instead of being rebuilt on
-  every iteration. An incoming stack argument
+  every iteration. A scalar FP constant is recomputable only where it is
+  not expensive (`xorps` or one literal-pool load on x86, i386 again
+  assuming position-dependent code, where position-independent code builds
+  a nonzero one through the frame in two or three instructions; ARM64
+  `movi` or an encoded `fmov`; PowerPC +0.0 with VSX; never on SystemZ, whose literal-pool loads the rule counts
+  as expensive): one load costs no more than the reload and spares the
+  spill store. It is not given up first: a literal-pool load costs what a
+  reload does, so it keeps its register by its weight (bench/ir `fpselect`
+  on i386 keeps its zero and 0.25 in registers across its loop). An
+  incoming stack argument
   counts as one where the target reads it from one address anywhere in the
   body (`anvil_mir_allocation_t.incoming_args_reloadable`: x86-64, i386,
   ARM64 and PowerPC read the caller's area through the frame): spilled, it
@@ -2909,15 +3023,17 @@ Key design points to keep in mind when wiring up a new backend:
 |---------|-----------------|-----------------|-----------------------------|
 | x86-64 SysV | r8, r9, rsi, rdi, r10, r11, rdx, rcx, rax, rbx, r12-r15 | xmm0-xmm13; with the EVEX forms also xmm16-xmm31 | r11, r10, rax; xmm8-xmm10 |
 | x86-64 Win64 | r8-r11, rdx, rcx, rax, rbx, rdi, rsi, r12-r15 | xmm0-xmm3, xmm6-xmm15; with the EVEX forms also xmm16-xmm31 | r11, r10, rax; xmm13-xmm15 |
-| x86 (32-bit) | ECX, EDX, EAX, EBX, ESI, EDI (bytes: EAX-EDX) | xmm0-xmm3, xmm5-xmm7 (x87: home slots) | EAX, ECX, EDX; xmm5-xmm7 |
+| x86 (32-bit) | ECX, EDX, EAX, EBX, ESI, EDI (bytes: EAX-EDX) | xmm0-xmm3, xmm5-xmm7, then xmm4 (x87: home slots) | EAX, ECX, EDX; xmm5-xmm7 |
 
 > The x86-64 printer keeps two XMM temporaries outside the pool
-> (`sse_temps`: xmm14/xmm15 SysV, xmm4/xmm5 Win64), the i386 SSE2 unit one
-> (xmm4). With AVX-512 F, VL, BW and DQ (`x86_sse_evex`) the x86-64 pool
-> takes xmm16 to xmm31 after the ABI's own (`x64_vector_pool`): neither ABI's
-> table names them and both leave them, like the mask registers k0 to k7,
-> to the callee (`call_fpr_clobbers` covers them; clang's CSR_64 and
-> CSR_Win64 save none). i386 keeps eight: 32-bit mode encodes no more. Win64's callee-saved xmm6 to xmm15 keep only their low 128 bits across
+> (`sse_temps`: xmm14/xmm15 SysV, xmm4/xmm5 Win64). The i386 SSE2 unit's
+> temporaries (xmm4, and xmm7 for reductions) are in the pool, declared as
+> scratch by the instructions that write them. With AVX-512 F, VL, BW and DQ
+> (`x86_sse_evex`) the x86-64 pool takes xmm16 to xmm31 after the ABI's own
+> (`x64_vector_pool`): neither ABI's table names them and both leave them,
+> like the mask registers k0 to k7, to the callee (`call_fpr_clobbers` covers
+> them; clang's CSR_64 and CSR_Win64 save none). i386 keeps eight: 32-bit
+> mode encodes no more. Win64's callee-saved xmm6 to xmm15 keep only their low 128 bits across
 > a call (`fpr_partially_preserved`, `fpr_preserved_bits` in the ABI
 > descriptor): a YMM value live across a call takes another register or its
 > spill slot, and the prologue saves 16 bytes of each. The emitter saves and

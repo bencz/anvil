@@ -43,6 +43,9 @@
  * add the others (x64_vector_pool). */
 #define X64_NUM_FPR 32
 #define X64_ABI_FPRS 16
+/* The register classes whose MIR SELECT x86-64 prints without a branch:
+ * CMOVcc for general registers, the printer's FP selects. */
+#define X64_SELECT_CLASSES ((1u << ANVIL_MIR_REG_GPR) | (1u << ANVIL_MIR_REG_FPR))
 
 typedef struct {
     anvil_abi_t abi;

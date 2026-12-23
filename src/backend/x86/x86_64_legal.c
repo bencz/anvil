@@ -59,8 +59,7 @@ bool anvil_x86_64_verify_mir_legal(const anvil_mir_func_t *mir, char *error, siz
         .pointer_bits = 64,
         .fp_vector_widths = ANVIL_MIR_WIDTH(128),
         .stack_arg_align = 8,
-        /* CMOVcc: general registers (FP selects lower to branches). */
-        .select_classes = 1u << ANVIL_MIR_REG_GPR,
+        .select_classes = X64_SELECT_CLASSES,
         .scalar_isa = x86_sse_isa,
         .vector_isa = x86_sse_isa,
         .hook = x64_legal_hook,

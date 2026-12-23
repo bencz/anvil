@@ -2,15 +2,6 @@
 #include "../common/ir_lower.h"
 #include "../common/mir_legal.h"
 
-static bool ppc_reg_is_in_set(int reg, const int *regs, size_t count)
-{
-    for (size_t i = 0; i < count; i++) {
-        if (regs[i] == reg)
-            return true;
-    }
-    return false;
-}
-
 static bool ppc_legal_result(const anvil_mir_legal_target_t *target, const anvil_mir_vreg_info_t *info)
 {
     const anvil_ppc_target_desc_t *desc = target->user;
@@ -21,8 +12,8 @@ static bool ppc_legal_argument(const anvil_mir_legal_target_t *target, const anv
 {
     const anvil_ppc_target_desc_t *desc = target->user;
     if (info->reg_class == ANVIL_MIR_REG_GPR)
-        return ppc_reg_is_in_set(info->fixed_phys_reg, desc->gpr_arg_regs, desc->num_gpr_arg_regs);
-    return info->reg_class == ANVIL_MIR_REG_FPR && ppc_reg_is_in_set(info->fixed_phys_reg, desc->fpr_arg_regs, desc->num_fpr_arg_regs);
+        return anvil_mir_isel_register_listed(desc->gpr_arg_regs, desc->num_gpr_arg_regs, info->fixed_phys_reg);
+    return info->reg_class == ANVIL_MIR_REG_FPR && anvil_mir_isel_register_listed(desc->fpr_arg_regs, desc->num_fpr_arg_regs, info->fixed_phys_reg);
 }
 
 static bool ppc_legal_hook(const anvil_mir_legal_target_t *target, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *instr, char *error,

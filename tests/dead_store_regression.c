@@ -40,7 +40,8 @@ typedef enum {
     SHAPE_NARROW_SAME,    /* *p = n (i32); *(i8 *)p = n (one address, fewer bytes): kept */
     SHAPE_DIVIDE_CONST,   /* g = 1; g = n / 4: a constant divisor cannot trap, the first goes */
     SHAPE_DIVIDE_VARIABLE, /* g = 1; g = 100 / n: the division may trap first, kept */
-    SHAPE_FP_BETWEEN,     /* g = 1; g = (int)(float)n: a floating-point exception may trap first, kept */
+    SHAPE_FP_BETWEEN,     /* g = 1; g = (int)(float)n reading the FP environment: an exception may trap first, kept */
+    SHAPE_FP_QUIET,       /* the same where the environment is not read (the default): the first goes */
     SHAPE_LOOP_INDEX,     /* do { q = &t[i & 1]; q[1] = i; v = q[0]; } while (...): the next round reads it, kept */
     SHAPE_COPY_SOURCE,    /* copy(t, p, 4); t[0] = n: the copy's read of p may fault, kept */
     SHAPE_COPY_KNOWN,     /* k = n; copy(t, &k, 4); t[0] = n: the copy goes (a stack source cannot fault), then k's store */
@@ -221,7 +222,10 @@ static void build(anvil_arch_t arch, shape_t shape, built_t *out)
         break;
     case SHAPE_DIVIDE_CONST:
     case SHAPE_DIVIDE_VARIABLE:
-    case SHAPE_FP_BETWEEN: {
+    case SHAPE_FP_BETWEEN:
+    case SHAPE_FP_QUIET: {
+        if (shape == SHAPE_FP_BETWEEN)
+            anvil_func_set_fp_environment_access(func, true);
         anvil_build_store(ctx, anvil_const_i32(ctx, 1), g);
         anvil_value_t *value;
         if (shape == SHAPE_DIVIDE_CONST)
@@ -323,8 +327,12 @@ static size_t count_stores(const anvil_func_t *func)
 }
 
 /* The stores each shape removes. */
-static size_t removed(shape_t shape)
+/* Hexadecimal FP (the S/370 and S/390 default) traps on exponent overflow
+ * whatever the environment setting: its conversions stay in place. */
+static size_t removed(shape_t shape, bool hexadecimal)
 {
+    if (shape == SHAPE_FP_QUIET)
+        return hexadecimal ? 0 : 1;
     switch (shape) {
     case SHAPE_STACK_INIT:
         return 4;
@@ -356,11 +364,12 @@ static void test_shape(anvil_arch_t arch, shape_t shape)
         fprintf(stderr, "shape %d input: %s\n", (int)shape, error);
     check(valid, "the input is valid", arch);
     size_t before = count_stores(built.func);
+    size_t expected = removed(shape, anvil_ctx_get_fp_format(built.ctx) == ANVIL_FP_HFP);
     anvil_pass_result_t status = anvil_pass_dead_store(built.func);
-    check(status == (removed(shape) ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED), "the pass reports its change", arch);
-    if (count_stores(built.func) + removed(shape) != before)
+    check(status == (expected ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED), "the pass reports its change", arch);
+    if (count_stores(built.func) + expected != before)
         fprintf(stderr, "shape %d: %zu of %zu stores left\n", (int)shape, count_stores(built.func), before);
-    check(count_stores(built.func) + removed(shape) == before, "the dead stores go, the others stay", arch);
+    check(count_stores(built.func) + expected == before, "the dead stores go, the others stay", arch);
     valid = anvil_func_verify(built.func, error, sizeof(error));
     if (!valid)
         fprintf(stderr, "shape %d: %s\n", (int)shape, error);
@@ -390,7 +399,7 @@ static void test_allocation_failures(anvil_arch_t arch, shape_t shape)
         char error[256] = { 0 };
         check(anvil_func_verify(built.func, error, sizeof(error)), "valid IR after an allocation failure", arch);
         bool done = status != ANVIL_PASS_RUN_ERROR;
-        check(count_stores(built.func) + (done ? removed(shape) : 0) == before, "a failed run removes nothing", arch);
+        check(count_stores(built.func) + (done ? removed(shape, anvil_ctx_get_fp_format(built.ctx) == ANVIL_FP_HFP) : 0) == before, "a failed run removes nothing", arch);
         anvil_module_destroy(built.module);
         anvil_ctx_destroy(built.ctx);
         if (done || allowance > 64) {

@@ -748,6 +748,55 @@ static void test_spill_slot_reuse(void)
     anvil_mir_func_destroy(mir);
 }
 
+static bool fp_constants_expensive(void *user, anvil_mir_reg_class_t reg_class, uint16_t size_bits, int64_t value)
+{
+    (void)user;
+    (void)size_bits;
+    (void)value;
+    return reg_class == ANVIL_MIR_REG_FPR;
+}
+
+/* A spilled FP constant is built again where it is read when the target
+ * builds it in one instruction (no recompute cost hook, or one calling it
+ * cheap), and goes through its spill slot where the hook calls it
+ * expensive. */
+static void test_fp_constant_rematerialization(void)
+{
+    for (int expensive = 0; expensive < 2; expensive++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("fp_constant_rematerialization");
+        if (expensive)
+            anvil_mir_func_set_recompute_costs(mir, fp_constants_expensive, NULL, false);
+        anvil_mir_vreg_t result = ANVIL_MIR_NO_VREG;
+        for (size_t phase = 0; phase < 4; phase++) {
+            anvil_mir_vreg_t left = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_FPR, 64);
+            anvil_mir_vreg_t right = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_FPR, 64);
+            result = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_FPR, 64);
+            anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, left, INT64_C(0x3ff8000000000000));
+            anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, right, INT64_C(0x4004000000000000));
+            anvil_mir_vreg_t uses[] = { left, right };
+            anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, result, uses, 2);
+            anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &result, 1);
+        }
+        anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &result, 1);
+        int pool[] = { 0 };
+        int scratch_registers[] = { 1, 2, 3 };
+        anvil_regalloc_class_config_t configs[] = { { .reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 1, .phys_regs = pool } };
+        anvil_regalloc_class_config_t scratch[] = { { .reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 3, .phys_regs = scratch_registers } };
+        check(anvil_regalloc_linear_scan_classes(mir, configs, 1) && anvil_mir_materialize_spills(mir, scratch, 1), "allocate FP constants under pressure");
+        size_t spill_accesses = 0;
+        for (size_t index = 0; index < anvil_mir_num_instrs(mir); index++) {
+            anvil_mir_instr_info_t instr;
+            if (anvil_mir_get_instr_info(mir, index, &instr) && (instr.op == ANVIL_MIR_OP_SPILL_LOAD || instr.op == ANVIL_MIR_OP_SPILL_STORE))
+                spill_accesses++;
+        }
+        check(anvil_mir_num_spills(mir) == 1 && (spill_accesses == 0) == !expensive,
+              "a spilled FP constant is rebuilt where one instruction builds it, else reloaded");
+        char error[256] = { 0 };
+        check(anvil_mir_verify(mir, error, sizeof(error)), "FP constant rematerialization leaves valid MIR");
+        anvil_mir_func_destroy(mir);
+    }
+}
+
 static void test_bit_facts(anvil_arch_t arch)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -1302,6 +1351,283 @@ static void test_shift_speculation(anvil_arch_t arch)
         bool converted = count_opcode(func, ANVIL_OP_SELECT) == 1 && count_opcode(func, ANVIL_OP_BR_COND) == 0;
         check(anvil_func_verify(func, error, sizeof(error)) && converted == (constant != 0),
               "only a shift by a constant below the width runs unconditionally");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* y > 100 ? y - 100 : y written as a branch: if-conversion leaves FP
+ * arithmetic in its branch (a select of it would branch again where a mask
+ * costs more), a subtraction, a division or a square root alike, and
+ * speculates a negation; dead code elimination drops an unused FP addition
+ * only where the function does not read the FP environment (set on the
+ * context or on the function) and its arithmetic cannot trap (binary FP,
+ * not hexadecimal).  Every variant compiles (the square root where the
+ * target prices one). */
+static void test_fp_speculation(anvil_arch_t arch)
+{
+    enum { ACCESSED, UNREAD_CONTEXT, UNREAD_FUNCTION, UNREAD_DIVISION, UNREAD_ROOT, ACCESSED_NEGATION, VARIANTS };
+    for (int variant = ACCESSED; variant < VARIANTS; variant++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_ctx_set_fp_environment_access(ctx, variant != UNREAD_CONTEXT);
+        anvil_module_t *module = anvil_module_create(ctx, "fp_speculation");
+        anvil_type_t *f64 = anvil_type_f64(ctx);
+        anvil_type_t *params[] = { f64 };
+        anvil_func_t *func = anvil_func_create(module, "wrap", anvil_type_func(ctx, f64, params, 1, false), ANVIL_LINK_EXTERNAL);
+        if (variant == UNREAD_FUNCTION || variant == UNREAD_DIVISION || variant == UNREAD_ROOT)
+            anvil_func_set_fp_environment_access(func, false);
+        anvil_block_t *then = anvil_block_create(func, "then"), *join = anvil_block_create(func, "join");
+        anvil_value_t *y = anvil_func_get_param(func, 0), *hundred = anvil_const_f64(ctx, 100.0);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_build_fadd(ctx, y, y, "unused");
+        anvil_build_br_cond(ctx, anvil_build_fcmp(ctx, ANVIL_FCMP_OGT, y, hundred, "over"), then, join);
+        anvil_set_insert_point(ctx, then);
+        anvil_value_t *less = variant == UNREAD_DIVISION     ? anvil_build_fdiv(ctx, y, hundred, "less")
+                              : variant == UNREAD_ROOT       ? anvil_build_fsqrt(ctx, y, "less")
+                              : variant == ACCESSED_NEGATION ? anvil_build_fneg(ctx, y, "less")
+                                                             : anvil_build_fsub(ctx, y, hundred, "less");
+        anvil_build_br(ctx, join);
+        anvil_set_insert_point(ctx, join);
+        anvil_value_t *value = anvil_build_phi(ctx, f64, "value");
+        anvil_phi_add_incoming(value, less, then);
+        anvil_phi_add_incoming(value, y, anvil_func_get_entry(func));
+        anvil_build_ret(ctx, value);
+        bool ignored = variant != ACCESSED && variant != ACCESSED_NEGATION && anvil_ctx_get_fp_format(ctx) != ANVIL_FP_HFP;
+        check(anvil_pass_simplify_cfg(func) != ANVIL_PASS_RUN_ERROR && anvil_pass_dce(func) != ANVIL_PASS_RUN_ERROR, "if-conversion and DCE run");
+        char error[256] = { 0 };
+        bool converted = count_opcode(func, ANVIL_OP_SELECT) == 1 && count_opcode(func, ANVIL_OP_BR_COND) == 0;
+        check(anvil_func_verify(func, error, sizeof(error)) && converted == (variant == ACCESSED_NEGATION),
+              "if-conversion speculates an FP negation, never FP arithmetic");
+        check(count_opcode(func, ANVIL_OP_FADD) == (ignored ? 0u : 1u), "an unused FP addition goes only where the FP environment is not read");
+        char *text = NULL;
+        size_t length = 0;
+        /* A square root is legal only where the target prices it. */
+        bool compiles = variant != UNREAD_ROOT || anvil_vector_shape_cost(ctx, ANVIL_OP_FSQRT, f64, ANVIL_VECTOR_SHAPE_SCALAR);
+        check(!compiles || (anvil_module_codegen(module, &text, &length) == ANVIL_OK && text), "the FP speculation variants compile");
+        free(text);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* *p = 1; q = a / b; *p = 2: the first store is dead unless the division
+ * may trap between them, which it may where the function reads the FP
+ * environment (traps unmasked) or computes in hexadecimal FP. */
+static void test_fp_dead_store(anvil_arch_t arch)
+{
+    for (int unread = 0; unread < 2; unread++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "fp_dead_store");
+        anvil_type_t *i32 = anvil_type_i32(ctx), *f64 = anvil_type_f64(ctx);
+        anvil_type_t *params[] = { anvil_type_ptr(ctx, i32), f64, f64 };
+        anvil_func_t *func = anvil_func_create(module, "twice", anvil_type_func(ctx, f64, params, 3, false), ANVIL_LINK_EXTERNAL);
+        anvil_func_set_fp_environment_access(func, !unread);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *p = anvil_func_get_param(func, 0);
+        anvil_build_store(ctx, anvil_const_i32(ctx, 1), p);
+        anvil_value_t *quotient = anvil_build_fdiv(ctx, anvil_func_get_param(func, 1), anvil_func_get_param(func, 2), "quotient");
+        anvil_build_store(ctx, anvil_const_i32(ctx, 2), p);
+        anvil_build_ret(ctx, quotient);
+        check(anvil_pass_dead_store(func) != ANVIL_PASS_RUN_ERROR, "dead store elimination runs");
+        bool dropped = unread && anvil_ctx_get_fp_format(ctx) != ANVIL_FP_HFP;
+        check(count_opcode(func, ANVIL_OP_STORE) == (dropped ? 1u : 2u), "a store before an FP division that may trap stays");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* c ? y > 50 : false written as a branch: if-conversion runs the FP
+ * compare ahead of it where the compare raises no flag that is read (a
+ * function that does not read the FP environment, or hexadecimal FP, which
+ * has no NaN), never where it does. */
+static void test_fp_compare_speculation(anvil_arch_t arch)
+{
+    for (int unread = 0; unread < 2; unread++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "fp_compare_speculation");
+        anvil_type_t *f64 = anvil_type_f64(ctx), *i32 = anvil_type_i32(ctx), *i1 = anvil_type_i1(ctx);
+        anvil_type_t *params[] = { i32, f64 };
+        anvil_func_t *func = anvil_func_create(module, "over", anvil_type_func(ctx, i1, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_func_set_fp_environment_access(func, !unread);
+        anvil_block_t *then = anvil_block_create(func, "then"), *join = anvil_block_create(func, "join");
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, anvil_func_get_param(func, 0), anvil_const_i32(ctx, 0), "taken"), then, join);
+        anvil_set_insert_point(ctx, then);
+        anvil_value_t *over = anvil_build_fcmp(ctx, ANVIL_FCMP_OGT, anvil_func_get_param(func, 1), anvil_const_f64(ctx, 50.0), "over");
+        anvil_build_br(ctx, join);
+        anvil_set_insert_point(ctx, join);
+        anvil_value_t *value = anvil_build_phi(ctx, i1, "value");
+        anvil_phi_add_incoming(value, over, then);
+        anvil_phi_add_incoming(value, anvil_const_i1(ctx, false), anvil_func_get_entry(func));
+        anvil_build_ret(ctx, value);
+        bool speculated = unread || anvil_ctx_get_fp_format(ctx) == ANVIL_FP_HFP;
+        check(anvil_pass_simplify_cfg(func) != ANVIL_PASS_RUN_ERROR, "if-conversion runs");
+        char error[256] = { 0 };
+        check(anvil_func_verify(func, error, sizeof(error)) && (count_opcode(func, ANVIL_OP_BR_COND) == 0) == speculated,
+              "if-conversion runs an FP compare ahead of its branch only where it raises no flag that is read");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* An invariant FP product leaves its loop for the preheader only where the
+ * function does not read the FP environment (binary FP: hexadecimal FP
+ * keeps it in place either way); an invariant FP compare leaves where it
+ * raises no flag that is read (hexadecimal FP in either setting). */
+static void test_fp_licm(anvil_arch_t arch)
+{
+    for (int variant = 0; variant < 4; variant++) {
+        bool compare = variant >= 2, unread = variant % 2;
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "fp_licm");
+        anvil_type_t *i32 = anvil_type_i32(ctx), *f64 = anvil_type_f64(ctx);
+        anvil_type_t *params[] = { f64, f64, i32, anvil_type_ptr(ctx, compare ? i32 : f64) };
+        anvil_func_t *func = anvil_func_create(module, "scale", anvil_type_func(ctx, anvil_type_void(ctx), params, 4, false), ANVIL_LINK_EXTERNAL);
+        anvil_func_set_fp_environment_access(func, !unread);
+        anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_build_br(ctx, header);
+        anvil_set_insert_point(ctx, header);
+        anvil_value_t *i = anvil_build_phi(ctx, i32, "i");
+        anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, anvil_func_get_param(func, 2), "more"), body, exit);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *product = compare ? anvil_build_fcmp(ctx, ANVIL_FCMP_OLT, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "product")
+                                         : anvil_build_fmul(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "product");
+        anvil_memory_access_t access = { .is_volatile = true };
+        anvil_value_t *stored = compare ? anvil_build_zext(ctx, product, i32, "stored") : product;
+        anvil_build_store_ex(ctx, stored, anvil_func_get_param(func, 3), &access);
+        anvil_value_t *next = anvil_build_add(ctx, i, anvil_const_i32(ctx, 1), "next");
+        anvil_build_br(ctx, header);
+        anvil_phi_add_incoming(i, anvil_const_i32(ctx, 0), anvil_func_get_entry(func));
+        anvil_phi_add_incoming(i, next, body);
+        anvil_set_insert_point(ctx, exit);
+        anvil_build_ret_void(ctx);
+        bool hexadecimal = anvil_ctx_get_fp_format(ctx) == ANVIL_FP_HFP;
+        bool hoists = compare ? unread || hexadecimal : unread && !hexadecimal;
+        check(anvil_pass_licm(func) != ANVIL_PASS_RUN_ERROR, "LICM runs");
+        char error[256] = { 0 };
+        check(anvil_func_verify(func, error, sizeof(error)) && (product->data.instr->parent != body) == hoists,
+              "LICM hoists an invariant FP product or compare only where it raises no flag that is read");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* An FP reduction raises the flags its additions raise: an unused one
+ * stays where the function reads the FP environment (or computes in
+ * hexadecimal FP), and goes where it does not. */
+static void test_fp_reduction_dce(anvil_arch_t arch)
+{
+    for (int accessed = 0; accessed < 2; accessed++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "fp_reduction");
+        anvil_type_t *f32 = anvil_type_f32(ctx);
+        anvil_type_t *params[] = { f32 };
+        anvil_func_t *func = anvil_func_create(module, "sum", anvil_type_func(ctx, f32, params, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_func_set_fp_environment_access(func, accessed);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *lanes = anvil_build_splat(ctx, anvil_func_get_param(func, 0), anvil_type_vector(ctx, f32, 4), "lanes");
+        anvil_build_reduce(ctx, ANVIL_OP_REDUCE_FADD, lanes, "unused");
+        anvil_build_ret(ctx, anvil_func_get_param(func, 0));
+        bool kept = accessed || anvil_ctx_get_fp_format(ctx) == ANVIL_FP_HFP;
+        check(anvil_pass_dce(func) == (kept ? ANVIL_PASS_RUN_UNCHANGED : ANVIL_PASS_RUN_CHANGED),
+              "an unused FP reduction stays only where its flags may be read");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* An FP product nothing reads stays through MachineIR where the function
+ * reads the FP environment (or computes in hexadecimal FP), so the code
+ * keeps the multiply; where it does not, the product goes.  No IR pass
+ * runs: the product reaches lowering either way. */
+static size_t unused_product_length(anvil_arch_t arch, bool unread)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "fp_unused");
+    anvil_type_t *f64 = anvil_type_f64(ctx);
+    anvil_type_t *params[] = { f64 };
+    anvil_func_t *func = anvil_func_create(module, "keep", anvil_type_func(ctx, f64, params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_func_set_fp_environment_access(func, !unread);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_build_fmul(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 0), "unused");
+    anvil_build_ret(ctx, anvil_func_get_param(func, 0));
+    char *text = NULL;
+    size_t length = 0;
+    if (anvil_module_codegen(module, &text, &length) != ANVIL_OK || !text)
+        length = 0;
+    free(text);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return length;
+}
+
+static void test_fp_environment_machine(anvil_arch_t arch)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    bool hexadecimal = anvil_ctx_get_fp_format(ctx) == ANVIL_FP_HFP;
+    anvil_ctx_destroy(ctx);
+    size_t accessed = unused_product_length(arch, false), unread = unused_product_length(arch, true);
+    check(accessed && unread && (hexadecimal ? accessed == unread : accessed > unread),
+          "an unused FP product stays in MachineIR only where the FP environment is read or the format is hexadecimal");
+}
+
+/* Two equal FP compares with a call between (one that may clear the
+ * flags) stay two where the function reads the binary FP environment: the
+ * second raises the invalid exception again.  Where it does not, and in
+ * hexadecimal FP (no NaN: its compares raise nothing), CSE merges them.
+ * With no call between they merge anywhere (optimizer_regression). */
+static void test_fp_environment_cse(anvil_arch_t arch)
+{
+    for (int unread = 0; unread < 2; unread++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "fp_cse");
+        anvil_type_t *f64 = anvil_type_f64(ctx), *i1 = anvil_type_i1(ctx);
+        anvil_type_t *params[] = { f64, f64 };
+        anvil_func_t *clear = anvil_func_declare(module, "clear", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+        anvil_func_t *func = anvil_func_create(module, "twice", anvil_type_func(ctx, i1, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_func_set_fp_environment_access(func, !unread);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+        anvil_value_t *first = anvil_build_fcmp(ctx, ANVIL_FCMP_OLT, a, b, "first");
+        anvil_value_t *none = NULL;
+        anvil_build_call_checked(ctx, anvil_func_get_value(clear), NULL, 0, "", &none);
+        anvil_value_t *second = anvil_build_fcmp(ctx, ANVIL_FCMP_OLT, a, b, "second");
+        anvil_build_ret(ctx, anvil_build_and(ctx, first, second, "both"));
+        check(anvil_pass_cse(func) != ANVIL_PASS_RUN_ERROR, "CSE runs");
+        bool merged = unread || anvil_ctx_get_fp_format(ctx) == ANVIL_FP_HFP;
+        check(count_opcode(func, ANVIL_OP_FCMP) == (merged ? 1u : 2u), "CSE merges equal FP compares only where they raise no flag that is read");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* A callee that reads the FP environment is not inlined into a caller
+ * that does not (its operations would lose their place); the other way
+ * round they stay in place in the caller, so it inlines. */
+static void test_fp_environment_inline(anvil_arch_t arch)
+{
+    for (int callee_reads = 0; callee_reads < 2; callee_reads++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "fp_environment_inline");
+        anvil_type_t *f64 = anvil_type_f64(ctx);
+        anvil_type_t *params[] = { f64 };
+        anvil_type_t *type = anvil_type_func(ctx, f64, params, 1, false);
+        anvil_func_t *callee = anvil_func_create(module, "half", type, ANVIL_LINK_INTERNAL);
+        anvil_func_set_fp_environment_access(callee, callee_reads);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(callee));
+        anvil_build_ret(ctx, anvil_build_fmul(ctx, anvil_func_get_param(callee, 0), anvil_const_f64(ctx, 0.5), "half"));
+        anvil_func_t *caller = anvil_func_create(module, "caller", type, ANVIL_LINK_EXTERNAL);
+        anvil_func_set_fp_environment_access(caller, !callee_reads);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(caller));
+        anvil_value_t *args[] = { anvil_func_get_param(caller, 0) };
+        anvil_value_t *result = NULL;
+        anvil_build_call_checked(ctx, anvil_func_get_value(callee), args, 1, "r", &result);
+        anvil_build_ret(ctx, result);
+        check(anvil_pass_inline(caller) != ANVIL_PASS_RUN_ERROR, "inlining runs");
+        check(count_opcode(caller, ANVIL_OP_CALL) == (callee_reads ? 1u : 0u),
+              "a callee reading the FP environment stays a call in a caller that does not; the other way round it inlines");
         anvil_module_destroy(module);
         anvil_ctx_destroy(ctx);
     }
@@ -1891,6 +2217,7 @@ int main(void)
     test_cfg_cache();
     test_parallel_copies();
     test_spill_slot_reuse();
+    test_fp_constant_rematerialization();
     test_store_before_trap();
     test_machine_call_effects();
     test_register_clobbers();
@@ -1923,6 +2250,14 @@ int main(void)
         test_conditional_constants(targets[index]);
         test_bit_facts(targets[index]);
         test_shift_speculation(targets[index]);
+        test_fp_speculation(targets[index]);
+        test_fp_licm(targets[index]);
+        test_fp_compare_speculation(targets[index]);
+        test_fp_dead_store(targets[index]);
+        test_fp_environment_inline(targets[index]);
+        test_fp_environment_machine(targets[index]);
+        test_fp_reduction_dce(targets[index]);
+        test_fp_environment_cse(targets[index]);
         test_licm_speculation(targets[index]);
         test_licm_narrow_split(targets[index]);
         test_promotion_of_cells(targets[index], false);

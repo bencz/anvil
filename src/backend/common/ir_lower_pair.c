@@ -16,9 +16,10 @@ static bool copy(anvil_ir_lower_t *lower, anvil_mir_vreg_t def, anvil_mir_vreg_t
 }
 
 /* Each word picks between `then_regs` and `else_regs` by branching: the
- * arms copy into `defs`, and lowering continues in the join block. */
+ * arms copy into `defs`, and lowering continues in the join block.  An arm
+ * given in `late` (NULL: none) is lowered in its own block instead. */
 static bool select_by_branch(anvil_ir_lower_t *lower, const anvil_block_t *parent, anvil_mir_vreg_t cond, const anvil_mir_vreg_t *then_regs,
-                             const anvil_mir_vreg_t *else_regs, const anvil_mir_vreg_t *defs, size_t words)
+                             const anvil_mir_vreg_t *else_regs, const anvil_mir_vreg_t *defs, size_t words, anvil_value_t *const *late)
 {
     anvil_mir_block_t source = anvil_mir_current_block(lower->mir);
     anvil_mir_block_t arms[2] = {anvil_ir_new_block(lower, parent, "select"), anvil_ir_new_block(lower, parent, "select")};
@@ -28,8 +29,15 @@ static bool select_by_branch(anvil_ir_lower_t *lower, const anvil_block_t *paren
         return false;
     for (size_t arm = 0; arm < 2; arm++) {
         const anvil_mir_vreg_t *values = arm == 0 ? then_regs : else_regs;
+        anvil_mir_vreg_t lowered[2];
+        size_t lowered_words = 0;
         if (!anvil_mir_set_current_block(lower->mir, arms[arm]))
             return false;
+        if (late && late[arm]) {
+            if (!anvil_ir_value_regs(lower, late[arm], lowered, &lowered_words) || lowered_words != words)
+                return false;
+            values = lowered;
+        }
         for (size_t word = 0; word < words; word++)
             if (!copy(lower, defs[word], values[word]))
                 return false;
@@ -43,14 +51,33 @@ bool anvil_ir_lower_select(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 {
     if (instr->num_operands != 3 || !instr->result)
         return false;
-    anvil_mir_vreg_t then_regs[2], else_regs[2], defs[2];
-    size_t words = 0, else_words = 0, def_words = 0;
     anvil_mir_vreg_t cond = anvil_ir_lower_value(lower, instr->operands[0]);
-    if (cond == ANVIL_MIR_NO_VREG || !anvil_ir_value_regs(lower, instr->operands[1], then_regs, &words) ||
-        !anvil_ir_value_regs(lower, instr->operands[2], else_regs, &else_words) || !anvil_ir_result_regs(lower, instr->result, defs, &def_words) ||
-        words != else_words || words != def_words)
+    if (cond == ANVIL_MIR_NO_VREG)
         return false;
-    return anvil_ir_select_words(lower, instr->parent, cond, then_regs, else_regs, defs, words) && anvil_ir_record_regs(lower, instr->result, defs, words);
+    /* A whole vector chosen by one condition: a branch, as no target
+     * selects a vector register by a scalar condition.  So is a scalar FP
+     * select with a constant arm where the target branches around a copy
+     * (fp_compare_select_classes: its condition is no FP compare of the
+     * select's block), the constant lowered in its arm's block. */
+    const anvil_value_t *test = instr->operands[0];
+    const anvil_type_t *condition = test->type;
+    anvil_type_t *type = instr->result->type;
+    bool vector = type && type->kind == ANVIL_TYPE_VECTOR && condition && condition->kind != ANVIL_TYPE_VECTOR;
+    bool fp_compare = test->kind == ANVIL_VAL_INSTR && test->data.instr && test->data.instr->op == ANVIL_OP_FCMP && test->data.instr->parent == instr->parent;
+    bool fp_branch = anvil_type_is_floating(type) && (lower->fp_compare_select_classes & (1u << ANVIL_MIR_REG_FPR)) && !fp_compare;
+    anvil_value_t *late[2] = {NULL, NULL};
+    for (size_t arm = 0; arm < 2; arm++)
+        if (fp_branch && instr->operands[arm + 1]->kind == ANVIL_VAL_CONST_FLOAT)
+            late[arm] = instr->operands[arm + 1];
+    anvil_mir_vreg_t then_regs[2] = {ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG}, else_regs[2] = {ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG}, defs[2];
+    size_t then_words = 0, else_words = 0, words = 0;
+    if ((!late[0] && !anvil_ir_value_regs(lower, instr->operands[1], then_regs, &then_words)) ||
+        (!late[1] && !anvil_ir_value_regs(lower, instr->operands[2], else_regs, &else_words)) || !anvil_ir_result_regs(lower, instr->result, defs, &words) ||
+        (!late[0] && then_words != words) || (!late[1] && else_words != words))
+        return false;
+    bool chosen = vector || late[0] || late[1] ? select_by_branch(lower, instr->parent, cond, then_regs, else_regs, defs, words, late)
+                                               : anvil_ir_select_words(lower, instr->parent, cond, then_regs, else_regs, defs, words);
+    return chosen && anvil_ir_record_regs(lower, instr->result, defs, words);
 }
 
 bool anvil_ir_select_words(anvil_ir_lower_t *lower, const anvil_block_t *parent, anvil_mir_vreg_t cond, const anvil_mir_vreg_t *then_regs,
@@ -60,7 +87,7 @@ bool anvil_ir_select_words(anvil_ir_lower_t *lower, const anvil_block_t *parent,
     if (!info)
         return false;
     if (!(lower->select_classes & (1u << info->reg_class)))
-        return select_by_branch(lower, parent, cond, then_regs, else_regs, defs, words);
+        return select_by_branch(lower, parent, cond, then_regs, else_regs, defs, words, NULL);
     for (size_t word = 0; word < words; word++) {
         anvil_mir_vreg_t uses[] = {cond, then_regs[word], else_regs[word]};
         if (!anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_SELECT, defs[word], uses, 3))

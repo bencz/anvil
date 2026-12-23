@@ -96,6 +96,32 @@ uint8_t anvil_mir_cond_all(anvil_mir_order_t order)
     return order == ANVIL_MIR_ORDER_FP ? MIR_LT | MIR_GT | MIR_EQ | MIR_UN : MIR_LT | MIR_GT | MIR_EQ;
 }
 
+bool anvil_mir_cond_adjacent(anvil_mir_cond_t cond, int64_t c, unsigned bits, anvil_mir_cond_t *adjacent, int64_t *adjacent_c)
+{
+    if (cond.order == ANVIL_MIR_ORDER_FP || bits == 0 || bits > 64)
+        return false;
+    uint64_t mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1, sign = UINT64_C(1) << (bits - 1);
+    uint64_t value = (uint64_t)c & mask;
+    bool is_signed = cond.order == ANVIL_MIR_ORDER_SIGNED;
+    /* The bounds of the order: below `low` nothing, above `high` nothing. */
+    uint64_t low = is_signed ? sign : 0, high = is_signed ? sign - 1 : mask;
+    uint8_t strict = cond.outcomes & (MIR_LT | MIR_GT);
+    bool down;
+    if (cond.outcomes == MIR_LT || cond.outcomes == (MIR_GT | MIR_EQ))
+        down = true;
+    else if (cond.outcomes == MIR_GT || cond.outcomes == (MIR_LT | MIR_EQ))
+        down = false;
+    else
+        return false;
+    if (value == (down ? low : high))
+        return false;
+    value = (value + (down ? mask : 1)) & mask;
+    adjacent->order = cond.order;
+    adjacent->outcomes = (uint8_t)(strict | (cond.outcomes & MIR_EQ ? 0 : MIR_EQ));
+    *adjacent_c = is_signed && (value & sign) ? (int64_t)(value | ~mask) : (int64_t)value;
+    return true;
+}
+
 anvil_mir_cond_t anvil_mir_cond_inverse(anvil_mir_cond_t cond)
 {
     cond.outcomes ^= anvil_mir_cond_all((anvil_mir_order_t)cond.order);
@@ -283,8 +309,11 @@ void anvil_mir_layout_branch(const anvil_mir_layout_t *layout, anvil_mir_block_t
 bool anvil_mir_vector_fcmp(const anvil_mir_cond_table_t *compares, anvil_fcmp_pred_t pred, anvil_mir_vector_fcmp_t *plan)
 {
     anvil_mir_cond_t cond;
-    if (!anvil_mir_cond_of(ANVIL_MIR_OP_FCMP, pred, &cond))
-        return false;
+    return anvil_mir_cond_of(ANVIL_MIR_OP_FCMP, pred, &cond) && anvil_mir_vector_fcmp_of(compares, cond, plan);
+}
+
+bool anvil_mir_vector_fcmp_of(const anvil_mir_cond_table_t *compares, anvil_mir_cond_t cond, anvil_mir_vector_fcmp_t *plan)
+{
     plan->compares.count = 0;
     plan->constant = anvil_mir_cond_always(cond) || anvil_mir_cond_never(cond);
     plan->invert = anvil_mir_cond_always(cond);
@@ -292,4 +321,120 @@ bool anvil_mir_vector_fcmp(const anvil_mir_cond_table_t *compares, anvil_fcmp_pr
         return true;
     /* The complement is one instruction more. */
     return decide(compares, cond, 1, &plan->compares, &plan->invert);
+}
+
+/* An FP constant other than +0 and -0 (a NaN too). */
+static bool fp_nonzero(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg)
+{
+    bool zero;
+    return anvil_mir_isel_fp_known(facts, vreg, &zero) && !zero;
+}
+
+/* Whether two FP vregs hold one value: the same vreg, or constants of one
+ * width and bit pattern (allocation rematerializes a constant for each
+ * reader). */
+static bool same_fp_value(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t first, anvil_mir_vreg_t second)
+{
+    if (first == second)
+        return true;
+    uint64_t first_bits, second_bits;
+    const anvil_mir_vreg_info_t *first_info = anvil_mir_get_vreg_info(facts->mir, first);
+    const anvil_mir_vreg_info_t *second_info = anvil_mir_get_vreg_info(facts->mir, second);
+    return first_info && second_info && first_info->size_bits == second_info->size_bits && anvil_mir_isel_fp_constant(facts, first, &first_bits) &&
+           anvil_mir_isel_fp_constant(facts, second, &second_bits) && first_bits == second_bits;
+}
+
+bool anvil_mir_fp_select(const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info, bool exact_zeros, anvil_mir_fp_select_t *plan)
+{
+    anvil_mir_instr_info_t select;
+    const anvil_mir_vreg_info_t *def;
+    if (info->op != ANVIL_MIR_OP_FCMP || !anvil_mir_isel_feeds_next_select(facts, index, info) || !anvil_mir_get_instr_info(facts->mir, index + 1, &select) ||
+        select.num_uses != 3 || !(def = anvil_mir_get_vreg_info(facts->mir, select.def)) || def->reg_class != ANVIL_MIR_REG_FPR ||
+        !anvil_mir_cond_of(ANVIL_MIR_OP_FCMP, info->imm, &plan->cond))
+        return false;
+    plan->select = index + 1;
+    plan->x = anvil_mir_get_instr_use(facts->mir, index, 0);
+    plan->y = anvil_mir_get_instr_use(facts->mir, index, 1);
+    plan->yes = anvil_mir_get_instr_use(facts->mir, index + 1, 1);
+    plan->no = anvil_mir_get_instr_use(facts->mir, index + 1, 2);
+    plan->bound = false;
+    plan->max = false;
+    plan->left = plan->right = ANVIL_MIR_NO_VREG;
+    /* Arms in one register: the select is a copy, and the compare, which a
+     * planned select prints nowhere, still prints where the flags it raises
+     * are kept. */
+    int yes = anvil_mir_isel_register(facts->mir, plan->yes);
+    if (anvil_mir_func_fp_environment_kept(facts->mir) && yes >= 0 && yes == anvil_mir_isel_register(facts->mir, plan->no))
+        return false;
+    bool yes_x = same_fp_value(facts, plan->yes, plan->x);
+    bool arms = !same_fp_value(facts, plan->x, plan->y) &&
+                ((yes_x && same_fp_value(facts, plan->no, plan->y)) || (same_fp_value(facts, plan->yes, plan->y) && same_fp_value(facts, plan->no, plan->x)));
+    bool nonzero = arms && (fp_nonzero(facts, plan->x) || fp_nonzero(facts, plan->y));
+    if (!arms || (!exact_zeros && !nonzero))
+        return true;
+    /* The outcomes choosing x, read without the equal one where it makes
+     * no difference: x > y ? x : y and x < y ? x : y choose x on GT or LT,
+     * y > x ? y : x and y < x ? y : x on GT or LT with EQ and UN. */
+    uint8_t chosen = yes_x ? plan->cond.outcomes : (uint8_t)(~plan->cond.outcomes & anvil_mir_cond_all(ANVIL_MIR_ORDER_FP));
+    uint8_t either = nonzero ? MIR_EQ : 0;
+    uint8_t read = (uint8_t)(chosen & ~either);
+    if (read == MIR_GT || read == MIR_LT) {
+        plan->max = read == MIR_GT;
+        plan->left = plan->x;
+        plan->right = plan->y;
+    } else if (read == ((MIR_GT | MIR_EQ | MIR_UN) & ~either) || read == ((MIR_LT | MIR_EQ | MIR_UN) & ~either)) {
+        plan->max = (read & MIR_GT) != 0;
+        plan->left = plan->y;
+        plan->right = plan->x;
+    } else {
+        return true;
+    }
+    plan->bound = true;
+    return true;
+}
+
+static bool arm_ready(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t arm)
+{
+    if (arm >= facts->num_vregs)
+        return false;
+    if (facts->use_count[arm] > 1)
+        return true;
+    switch (facts->def_op[arm]) {
+    case ANVIL_MIR_OP_ADD:
+    case ANVIL_MIR_OP_SUB:
+    case ANVIL_MIR_OP_MUL:
+    case ANVIL_MIR_OP_DIV:
+    case ANVIL_MIR_OP_FDIV:
+    case ANVIL_MIR_OP_NEG:
+    case ANVIL_MIR_OP_FABS:
+    case ANVIL_MIR_OP_SITOFP:
+    case ANVIL_MIR_OP_UITOFP:
+    case ANVIL_MIR_OP_FPEXT:
+    case ANVIL_MIR_OP_FPTRUNC:
+    case ANVIL_MIR_OP_SELECT:
+    case ANVIL_MIR_OP_SCALAR:
+    case ANVIL_MIR_OP_VECTOR:
+        return false;
+    default:
+        return true;
+    }
+}
+
+bool anvil_mir_fp_select_mask_wanted(const anvil_mir_isel_facts_t *facts, const anvil_mir_fp_select_t *plan)
+{
+    return arm_ready(facts, plan->yes) && arm_ready(facts, plan->no);
+}
+
+bool anvil_mir_select_temp_fits(const size_t *held, size_t index, size_t pool)
+{
+    return held && held[index] < pool;
+}
+
+const anvil_mir_cond_code_t *anvil_mir_fp_mask_compare(const anvil_mir_cond_table_t *table, anvil_mir_cond_t cond, bool *inverted)
+{
+    anvil_mir_vector_fcmp_t mask;
+    if (!anvil_mir_vector_fcmp_of(table, cond, &mask) || mask.constant || mask.compares.count != 1)
+        return NULL;
+    *inverted = mask.invert;
+    return mask.compares.code[0];
 }

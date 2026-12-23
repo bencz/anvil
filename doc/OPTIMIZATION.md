@@ -78,9 +78,21 @@ without a vector unit.  Floating-point vectors follow
 `-fno-fp-vectorize` turns it off): lane-wise arithmetic gives the same results
 as the scalar loop, the policy exists for exception-flag and denormal
 behaviour.  Reductions (a vectorized sum) also need
-`anvil_func_set_fp_reassociation`, off by default.  Inlining copies a callee
+`anvil_func_set_fp_reassociation`, off by default.  A function that reads the
+FP environment keeps its FP compares scalar: the lane compares (and bounds)
+of some targets raise the invalid exception on a quiet NaN, where its scalar
+compares are quiet.  Inlining copies a callee
 only into a caller with the same floating-point policies, so the inlined code
-keeps its own; a callee whose loops must stay loops
+keeps its own; a callee whose floating-point environment is not read
+(`anvil_func_set_fp_environment_access`) also goes into a caller that reads
+it, where its operations stay in place.  In a function that does not read
+the environment (the default), the FP operations that touch it count as pure
+(`anvil_opt_fp_environment_free`, `anvil_opt_pure`): LICM may hoist them,
+if-conversion its compares, and DCE drops the unused ones, but for
+hexadecimal FP, whose exponent overflow interrupts whatever the program
+masks.  `fneg` and `fabs` only change the sign bit, which touches no
+environment (nor traps in hexadecimal FP): they are pure in every
+function.  A callee whose loops must stay loops
 (`anvil_func_set_loop_idioms`) goes only into a caller whose loops stay too.
 
 ## Available Passes
@@ -180,8 +192,10 @@ loop-carried sum nobody uses after the loop.
 - Roots: instructions without a result (stores, branches, returns), calls that
   may write memory, trap, unwind, not return or be observable
   (`anvil_opt_call_kept`; one that only reads memory goes when unused),
-  divisions (they may trap), floating-point operations, atomics, and
-  loads, unless the load is not volatile and either its whole range lies
+  divisions (they may trap), floating-point operations of a function that
+  reads the floating-point environment (but hexadecimal FP compares, which
+  touch nothing) or computes in hexadecimal FP (but its compares), atomics,
+  and loads, unless the load is not volatile and either its whole range lies
   inside a static alloca or a global that exists (not a weak declaration),
   so it cannot fault, or a later load of the same address in its block, with
   nothing effectful between them, faults wherever it would; a store there
@@ -584,7 +598,9 @@ result = a * a;
 - Arithmetic: `ADD`, `SUB`, `MUL`, `SDIV`, `UDIV`, `SMOD`, `UMOD`
 - Bitwise: `AND`, `OR`, `XOR`, `SHL`, `SHR`, `SAR`
 - Comparisons: `CMP_EQ`, `CMP_NE`, `CMP_LT`, `CMP_LE`, `CMP_GT`, `CMP_GE`,
-  `CMP_ULT`, `CMP_ULE`, `CMP_UGT`, `CMP_UGE`
+  `CMP_ULT`, `CMP_ULE`, `CMP_UGT`, `CMP_UGE`, and `FCMP` (in a function
+  that reads the binary floating-point environment, only with no observable
+  call between, which may clear the flags the second compare raises)
 
 Commutative operations recognized for normalization: `ADD`, `MUL`, `AND`, `OR`,
 `XOR`, `CMP_EQ`, `CMP_NE`.
@@ -595,8 +611,12 @@ Commutative operations recognized for normalization: `ADD`, `MUL`, `AND`, `OR`,
 outside it moves to the loop's preheader (created when one is missing and
 something can move) when it is speculatable (`anvil_opt_speculatable`):
 integer arithmetic, compares, selects, casts, address arithmetic, rotates and
-shifts by a constant below the width. Divisions, loads and floating-point
-operations stay in the loop. A call with invariant arguments leaves it when it
+shifts by a constant below the width, `fneg` and `fabs`, and the other
+floating-point operations of a function that does not read the
+floating-point environment and computes in binary FP, and hexadecimal FP
+compares in any function. Divisions, loads and the other floating-point
+operations of a function that reads it or computes in hexadecimal FP stay
+in the loop. A call with invariant arguments leaves it when it
 returns the same value each time (it writes nothing, is not observable, and
 the loop writes nothing it may read) and either need not run where it is
 (`anvil_opt_call_kept`: it cannot trap, unwind or fail to return) or runs first
@@ -1625,11 +1645,17 @@ The body has an effect when it holds:
 - may trap: a load or store whose range is not inside a known object
   (`anvil_memory_cannot_fault`), a division by a variable, by zero or
   (signed) by -1, an operation undefined for some operands (a shift by a
-  variable count: `anvil_opt_speculatable`), a call that may trap;
+  variable count: `anvil_opt_speculatable`), hexadecimal FP arithmetic
+  (an exponent overflow interrupts whatever the program masks), a call that
+  may trap;
 - may not return: a cycle in its CFG (no loop is proven to end yet), a call
   that may not return;
 - may unwind: a call that may unwind;
-- observable: a volatile access, an atomic, a call that is observable;
+- observable: a volatile access, an atomic, a call that is observable, an FP
+  operation that touches the floating-point environment in a function that
+  reads it (it may also trap there: an unmasked exception), so its calls stay
+  ordered against FP operations and other environment calls of an accessing
+  caller; an unknown callee has every effect;
 - capture pointers: pointer parameters, or a variable argument list.
 
 Atomics count as reading and writing any memory and trapping. A call with
@@ -1716,8 +1742,12 @@ Simplifies the control flow graph.
    v;`) leaves sides that if-conversion folds into a select.
 8. **If-conversion**: two-way branches over small speculatable sides (`anvil_opt_speculatable`, shared with LICM: no
    trap, memory or FP-environment effect, and no shift whose count could reach the width, which is undefined) become
-   selects
-7. **Preheaders**: when nothing else changes, every loop whose header is not the entry block and has a predecessor
+   selects; FP arithmetic and conversions are not speculated, even where the FP environment is not read: each takes
+   several cycles on every target and would run on both paths of a branch the IR carries no weight for, so one presumed
+   predictable, and where a mask is longer than that branch the select of an arm made for it alone keeps the branch as
+   well (`anvil_mir_fp_select_mask_wanted`; MCC `threshold` on x86-64: 1,304M instructions with the branch, 1,638M
+   speculated); an FP compare, a negation or an absolute value still runs ahead of the branch
+9. **Preheaders**: when nothing else changes, every loop whose header is not the entry block and has a predecessor
    outside the loop gets a preheader
    (`anvil_opt_ensure_preheaders`, `src/opt/loop_utils.c`, which the late loop strength reduction shares): the
    canonical form the loop passes read, whatever the front end left between two loops (a loop entered straight from

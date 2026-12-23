@@ -57,6 +57,7 @@ bool bench_build_tables(bench_t *b);
 bool bench_build_sides(bench_t *b);
 bool bench_build_ranges(bench_t *b);
 bool bench_build_words(bench_t *b);
+bool bench_build_fpselect(bench_t *b);
 
 const bench_kernel_t bench_kernels[] = {
     {"fib", bench_build_fib},       {"crc32", bench_build_crc32},     {"sieve", bench_build_sieve},
@@ -76,6 +77,8 @@ const bench_kernel_t bench_kernels[] = {
     {"transpose", bench_build_transpose}, {"countdown", bench_build_countdown}, {"variadic", bench_build_variadic},
     {"byval", bench_build_byval}, {"blocks_inline", bench_build_blocks_inline}, {"structs", bench_build_structs},
     {"idioms", bench_build_idioms}, {"sort3", bench_build_sort3}, {"ranges", bench_build_ranges},
+    {"scaled", bench_build_scaled}, {"tables", bench_build_tables}, {"sides", bench_build_sides},
+    {"words", bench_build_words}, {"fpselect", bench_build_fpselect},
 };
 
 const size_t bench_num_kernels = sizeof(bench_kernels) / sizeof(bench_kernels[0]);

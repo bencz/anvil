@@ -178,6 +178,10 @@ typedef struct {
     /* x & c read only by `== 0` / `!= 0` feeding the branch: TMLL/TMLH,
      * the compare at tm_at prints nothing (SIZE_MAX: none). */
     size_t tm_at;
+    /* An FP compare the select after it reads as a bound
+     * (systemz_fp_bound): the compare prints nothing (SIZE_MAX: none). */
+    size_t fp_bound_at;
+    anvil_mir_fp_select_t fp_bound;
     anvil_mir_vreg_t rotate_source;
     anvil_rotate_mask_t rotate;
 } systemz_emit_t;

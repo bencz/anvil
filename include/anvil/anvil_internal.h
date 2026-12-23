@@ -513,6 +513,8 @@ struct anvil_func {
     bool fp_vectorization;
     bool fp_reassociation;
     bool fp_contraction;
+    /* anvil_func_set_fp_environment_access(func, true) */
+    bool fp_environment_accessed;
     /* anvil_func_set_tail_calls */
     bool tail_calls;
     /* anvil_func_set_loop_idioms */
@@ -764,6 +766,7 @@ struct anvil_ctx {
     anvil_output_t output;
     anvil_syntax_t syntax;
     anvil_fp_format_t fp_format;  /* Floating-point format */
+    bool fp_environment_accessed; /* anvil_ctx_set_fp_environment_access(ctx, true) */
     anvil_abi_t abi;              /* OS ABI / platform variant */
     anvil_reloc_model_t reloc_model; /* as set; DEFAULT until then */
     anvil_data_layout_t data_layout;
@@ -1299,6 +1302,15 @@ bool anvil_func_frame_reusable(const anvil_func_t *func);
  * ANVIL_OPT_BASIC, under an ABI that has them (anvil_backend_ops_t
  * sibling_calls), where its frame is reusable. */
 bool anvil_func_makes_sibling_calls(const anvil_func_t *func);
+/* Whether the effects of `func`'s FP operations on the floating-point
+ * environment may be ignored: it does not read the environment
+ * (anvil_func_set_fp_environment_access) and its arithmetic cannot trap
+ * there: binary FP, whose traps the default environment masks, not
+ * hexadecimal FP, whose exponent overflow interrupts whatever the program
+ * masks. */
+bool anvil_func_fp_environment_free(const anvil_func_t *func);
+/* Whether `func` computes in hexadecimal FP (its context's format). */
+bool anvil_func_fp_hexadecimal(const anvil_func_t *func);
 bool anvil_cc_resolve(const anvil_ctx_t *ctx, anvil_cc_t requested,
                       anvil_cc_t *effective);
 typedef enum {

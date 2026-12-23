@@ -296,15 +296,41 @@ void x86_gas_emit_spill_store(x86_gas_t *gas, size_t index, const anvil_mir_inst
         anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %s\n", x86_gas_size_suffix(bytes), x86_gas_gpr(src, bytes), mem);
 }
 
-/* Code that a condition skips, labelled after instruction `index`. */
+/* The local label `kind` ("skip", "take") of the instruction at `index`:
+ * code that a condition skips, or that it takes. */
+static const char *local_label(const x86_gas_t *gas, const char *kind, size_t index, char *out, size_t size)
+{
+    snprintf(out, size, "%s%s_%s_%zu", gas->format->local_label_prefix, anvil_mir_func_name(gas->mir), kind, index);
+    return out;
+}
+
+static void emit_local_branch(x86_gas_t *gas, const char *jump, const char *kind, size_t index)
+{
+    char label[256];
+    anvil_strbuf_appendf(&gas->code, "\t%s %s\n", jump, local_label(gas, kind, index, label, sizeof(label)));
+}
+
+static void emit_local_label(x86_gas_t *gas, const char *kind, size_t index)
+{
+    char label[256];
+    anvil_strbuf_appendf(&gas->code, "%s:\n", local_label(gas, kind, index, label, sizeof(label)));
+}
+
+static void emit_code_branch(x86_gas_t *gas, const anvil_mir_cond_code_t *code, const char *kind, size_t index)
+{
+    char jump[16];
+    snprintf(jump, sizeof(jump), "j%s", code->name);
+    emit_local_branch(gas, jump, kind, index);
+}
+
 static void emit_skip_branch(x86_gas_t *gas, const anvil_mir_cond_code_t *code, size_t index)
 {
-    anvil_strbuf_appendf(&gas->code, "\tj%s %s%s_skip_%zu\n", code->name, gas->format->local_label_prefix, anvil_mir_func_name(gas->mir), index);
+    emit_code_branch(gas, code, "skip", index);
 }
 
 static void emit_skip_label(x86_gas_t *gas, size_t index)
 {
-    anvil_strbuf_appendf(&gas->code, "%s%s_skip_%zu:\n", gas->format->local_label_prefix, anvil_mir_func_name(gas->mir), index);
+    emit_local_label(gas, "skip", index);
 }
 
 static bool byte_register(const x86_gas_t *gas, int phys)
@@ -351,11 +377,194 @@ static const char *select_arm(x86_gas_t *gas, size_t index, size_t use, int byte
     return text;
 }
 
+/* The one cmpss or cmpsd giving the mask of `cond` itself (all ones where
+ * it holds), in the function's encoding, a quiet one where the function
+ * keeps the FP environment; NULL where that takes more. */
+static const anvil_mir_cond_code_t *fp_mask_compare(const x86_gas_t *gas, anvil_mir_cond_t cond)
+{
+    bool inverted;
+    const anvil_mir_cond_table_t *table = anvil_mir_func_fp_environment_kept(gas->mir) ? x86_sse_fp_quiet_compares(gas->vex) : x86_sse_fp_compares(gas->vex);
+    const anvil_mir_cond_code_t *code = anvil_mir_fp_mask_compare(table, cond, &inverted);
+    return inverted ? NULL : code;
+}
+
+bool x86_fp_select_read(const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info, anvil_mir_fp_select_t *plan)
+{
+    if (!anvil_mir_fp_select(facts, index, info, true, plan))
+        return false;
+    if (plan->bound && anvil_mir_func_fp_environment_kept(facts->mir))
+        plan->bound = false;
+    return true;
+}
+
+/* Whether the planned select needs the printer's temporary: a legacy bound
+ * whose destination holds the operand it reads second, a legacy mask
+ * always, a VEX mask where the destination holds an arm (else the compare
+ * writes the destination). */
+static bool fp_select_needs_temp(const x86_gas_t *gas, const anvil_mir_fp_select_t *plan, int dst)
+{
+    if (plan->bound)
+        return !gas->vex && dst == anvil_mir_isel_register(gas->mir, plan->right) && dst != anvil_mir_isel_register(gas->mir, plan->left);
+    return !gas->vex || dst == anvil_mir_isel_register(gas->mir, plan->yes) || dst == anvil_mir_isel_register(gas->mir, plan->no);
+}
+
+/* The FP select the FP compare at `index` leaves to it, printed without a
+ * branch (the compare prints nothing): a bound by maxss or minss (maxsd,
+ * minsd), whose result is the second operand for a NaN and for two zeros,
+ * as C's select is, but where the function keeps the FP environment (they
+ * raise the invalid exception on a quiet NaN, the branch's ucomiss does
+ * not); else a mask of one cmpss (cmpsd) for the condition:
+ * with AVX, vblendvps (vblendvpd) of the arms by it, shorter than the
+ * branch and always taken; without, where the shared cost rule wants it
+ * (anvil_mir_fp_select_mask_wanted), the mask of whichever arm the
+ * destination holds, choosing by andps, andnps and orps.  Some forms need
+ * the temporary (fp_select_needs_temp): one the printer keeps aside, or
+ * the allocatable one where the select declares it as scratch
+ * (x86_annotate_printer_registers), which keeps the select's operands out
+ * of it but not the compare's: a legacy mask whose compare reads it
+ * branches. */
+static bool x86_fp_select_plan(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
+{
+    anvil_mir_fp_select_t plan;
+    anvil_mir_instr_info_t select;
+    if (gas->fp_temp < 0 || !x86_fp_select_read(&gas->isel, index, info, &plan) || !anvil_mir_get_instr_info(gas->mir, plan.select, &select))
+        return false;
+    const anvil_mir_vreg_info_t *operand = anvil_mir_get_vreg_info(gas->mir, plan.x);
+    const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(gas->mir, select.def);
+    if (!operand || !def || def->size_bits != operand->size_bits || (def->size_bits != 32 && def->size_bits != 64))
+        return false;
+    if (!plan.bound && (!fp_mask_compare(gas, plan.cond) ||
+                        (!gas->vex && (!anvil_mir_fp_select_mask_wanted(&gas->isel, &plan) || !fp_mask_compare(gas, anvil_mir_cond_inverse(plan.cond))))))
+        return false;
+    if (gas->fp_temp_allocatable) {
+        int dst = anvil_mir_isel_register(gas->mir, select.def);
+        bool scratch = select.scratch[ANVIL_MIR_REG_FPR] >> gas->fp_temp & 1;
+        if (dst < 0 || (!scratch && fp_select_needs_temp(gas, &plan, dst)))
+            return false;
+        if (scratch && !plan.bound && !gas->vex && (anvil_mir_isel_register(gas->mir, plan.x) == gas->fp_temp || anvil_mir_isel_register(gas->mir, plan.y) == gas->fp_temp))
+            return false;
+    }
+    gas->fp_select = plan;
+    return true;
+}
+
+static void emit_fp_move(x86_gas_t *gas, int from, int to)
+{
+    if (from != to)
+        x86_sse_print2(&gas->code, gas->vex, X86_SSE_COPY, x86_gas_vector_operand(from, 16), x86_gas_vector_operand(to, 16));
+}
+
+static void emit_fp_planned_select(x86_gas_t *gas, const anvil_mir_instr_info_t *info, const char *suffix)
+{
+    const anvil_mir_fp_select_t *plan = &gas->fp_select;
+    int dst = x86_gas_phys_of(gas, info->def), temp = gas->fp_temp;
+    if (plan->bound) {
+        /* maxss r, d: d = d > r ? d : r; vmaxss r, l, d: d = l > r ? l : r. */
+        int left = x86_gas_phys_of(gas, plan->left), right = x86_gas_phys_of(gas, plan->right);
+        int into = fp_select_needs_temp(gas, plan, dst) ? temp : dst;
+        char mnemonic[8];
+        if (gas->failed)
+            return;
+        snprintf(mnemonic, sizeof(mnemonic), "%s%s", plan->max ? "max" : "min", suffix);
+        x86_gas_print3(gas, mnemonic, x86_gas_vector_operand(right, 16), x86_gas_vector_operand(left, 16), x86_gas_vector_operand(into, 16));
+        emit_fp_move(gas, into, dst);
+        return;
+    }
+    int yes = x86_gas_phys_of(gas, plan->yes), no = x86_gas_phys_of(gas, plan->no);
+    if (gas->failed)
+        return;
+    if (yes == no) {
+        emit_fp_move(gas, yes, dst);
+        return;
+    }
+    /* The legacy form masks the arm the destination holds (`kept`, the
+     * other arm where it is clear): (mask & kept) | (~mask & other). */
+    bool keeps_no = !gas->vex && dst == no;
+    const anvil_mir_cond_code_t *code = fp_mask_compare(gas, keeps_no ? anvil_mir_cond_inverse(plan->cond) : plan->cond);
+    if (!code) {
+        gas->failed = true;
+        return;
+    }
+    int left = x86_gas_phys_of(gas, code->value ? plan->y : plan->x), right = x86_gas_phys_of(gas, code->value ? plan->x : plan->y);
+    int mask = fp_select_needs_temp(gas, plan, dst) ? temp : dst;
+    if (gas->failed)
+        return;
+    const char *m = x86_gas_vector_operand(mask, 16), *d = x86_gas_vector_operand(dst, 16);
+    if (gas->vex) {
+        anvil_strbuf_appendf(&gas->code, "\tvcmp%s $%s, %s, %s, %s\n", suffix, code->name, x86_gas_vector_operand(right, 16), x86_gas_vector_operand(left, 16), m);
+        anvil_strbuf_appendf(&gas->code, "\tvblendvp%c %s, %s, %s, %s\n", suffix[1], m, x86_gas_vector_operand(yes, 16), x86_gas_vector_operand(no, 16), d);
+        return;
+    }
+    emit_fp_move(gas, left, mask);
+    anvil_strbuf_appendf(&gas->code, "\tcmp%s $%s, %s, %s\n", suffix, code->name, x86_gas_vector_operand(right, 16), m);
+    emit_fp_move(gas, keeps_no ? no : yes, dst);
+    anvil_strbuf_appendf(&gas->code, "\tandps %s, %s\n\tandnps %s, %s\n\torps %s, %s\n", m, d, x86_gas_vector_operand(keeps_no ? yes : no, 16), m, m, d);
+}
+
+/* An FP select: as planned, or one arm copied and a branch around the
+ * copy of the other, the way round whose skip the condition codes decide;
+ * where the destination holds the arm that copy would overwrite, a branch
+ * to the copy of the other arm instead. */
+static void emit_fp_select(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def_info)
+{
+    const char *suffix = def_info->size_bits <= 32 ? "ss" : "sd";
+    /* The printer's FP selects are SSE's, of scalars (x87 values do not
+     * select; a vector chosen by a condition branches in the IR lowering). */
+    if (gas->fp_temp < 0 || def_info->size_bits > 64) {
+        gas->failed = true;
+        return;
+    }
+    if (index == gas->fp_select.select) {
+        emit_fp_planned_select(gas, info, suffix);
+        gas->fp_select.select = SIZE_MAX;
+        return;
+    }
+    int dst = x86_gas_phys_of(gas, info->def), yes = x86_gas_phys_of(gas, anvil_mir_get_instr_use(gas->mir, index, 1));
+    int no = x86_gas_phys_of(gas, anvil_mir_get_instr_use(gas->mir, index, 2));
+    anvil_mir_cond_t cond = reader_condition(gas, index);
+    if (gas->failed)
+        return;
+    if (yes == no || anvil_mir_cond_always(cond) || anvil_mir_cond_never(cond)) {
+        emit_fp_move(gas, anvil_mir_cond_never(cond) ? no : yes, dst);
+        return;
+    }
+    /* `first` copied, then `second` unless a skip code holds: no first,
+     * skipping on the inverse, or yes first, skipping on the condition. */
+    anvil_mir_cond_union_t on_inverse, on_cond;
+    bool by_inverse = anvil_mir_cond_union(&conditions, anvil_mir_cond_inverse(cond), &on_inverse);
+    bool by_cond = anvil_mir_cond_union(&conditions, cond, &on_cond);
+    if (!by_inverse && !by_cond) {
+        gas->failed = true;
+        return;
+    }
+    bool yes_first = by_cond && (!by_inverse || dst == yes || (dst != no && on_cond.count < on_inverse.count));
+    int first = yes_first ? yes : no, second = yes_first ? no : yes;
+    const anvil_mir_cond_union_t *skips = yes_first ? &on_cond : &on_inverse;
+    if (second == dst) {
+        for (size_t i = 0; i < skips->count; i++)
+            emit_code_branch(gas, skips->code[i], "take", index);
+        emit_local_branch(gas, "jmp", "skip", index);
+        emit_local_label(gas, "take", index);
+        emit_fp_move(gas, first, dst);
+        emit_skip_label(gas, index);
+        return;
+    }
+    emit_fp_move(gas, first, dst);
+    for (size_t i = 0; i < skips->count; i++)
+        emit_skip_branch(gas, skips->code[i], index);
+    emit_fp_move(gas, second, dst);
+    emit_skip_label(gas, index);
+}
+
 void x86_gas_emit_select(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
 {
     const anvil_mir_vreg_info_t *def_info = anvil_mir_get_vreg_info(gas->mir, info->def);
     if (info->num_uses != 3 || !def_info) {
         gas->failed = true;
+        return;
+    }
+    if (def_info->reg_class == ANVIL_MIR_REG_FPR) {
+        emit_fp_select(gas, index, info, def_info);
         return;
     }
     int bytes = def_info->size_bits > 32 ? 8 : 4;
@@ -1072,6 +1281,12 @@ bool x86_gas_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, 
     }
 }
 
+void x86_gas_set_fp_temp(x86_gas_t *gas, int temp, const int *pool, int count)
+{
+    gas->fp_temp = temp;
+    gas->fp_temp_allocatable = temp >= 0 && count > 0 && anvil_mir_isel_register_listed(pool, (size_t)count, temp);
+}
+
 bool x86_gas_mark_registerless(anvil_mir_func_t *mir, void (*mode)(x86_gas_t *gas, const void *user), const void *user)
 {
     if (!anvil_mir_gather_flag_readers(mir, x86_gas_keeps_flags, NULL))
@@ -1079,6 +1294,8 @@ bool x86_gas_mark_registerless(anvil_mir_func_t *mir, void (*mode)(x86_gas_t *ga
     x86_gas_t probe;
     memset(&probe, 0, sizeof(probe));
     probe.mir = mir;
+    probe.fp_temp = -1;
+    probe.fp_select.select = SIZE_MAX;
     mode(&probe, user);
     x86_gas_init_cpu(&probe);
     return anvil_mir_isel_mark_registerless(mir, &probe.isel, x86_gas_use_takes_immediate, x86_gas_takes_address, x86_gas_load_zero_extends, x86_gas_extension_copies, &probe);
@@ -1520,6 +1737,8 @@ void x86_gas_emit_cmp(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t
         gas->failed = true;
         return;
     }
+    if (x86_fp_select_plan(gas, index, info))
+        return;
     int dst_phys = x86_gas_phys_of(gas, info->def);
     if (gas->failed)
         return;

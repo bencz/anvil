@@ -13,6 +13,7 @@
 
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_machine.h"
+#include "../../common/mir_cond.h"
 #include "../../common/vector_isa.h"
 
 #include <stdbool.h>
@@ -170,5 +171,14 @@ bool x86_sse_two_address(const anvil_mir_func_t *mir);
  * function's CPU loads and stores with the table's rows (YMM with AVX). */
 struct anvil_mir_legal_target;
 void x86_sse_legal_widths(struct anvil_mir_legal_target *target, const anvil_mir_func_t *mir);
+
+/* The predicates of cmpps/cmppd and of the scalar cmpss/cmpsd, by their
+ * immediate (anvil_mir_vector_fcmp): the legacy forms' or, `vex`, the VEX
+ * forms' (every predicate in one compare). */
+const anvil_mir_cond_table_t *x86_sse_fp_compares(bool vex);
+/* The same compares for a function that keeps the FP environment
+ * (anvil_mir_func_fp_environment_kept): only those raising no exception
+ * on a quiet NaN, as the branch's ucomiss and ucomisd. */
+const anvil_mir_cond_table_t *x86_sse_fp_quiet_compares(bool vex);
 
 #endif

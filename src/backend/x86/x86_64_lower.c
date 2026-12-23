@@ -639,6 +639,7 @@ anvil_mir_func_t *anvil_x86_64_lower_func_to_mir(anvil_func_t *func)
     lower.base.target_instr = target_instr;
     lower.base.pointer_bits = 64;
     lower.base.stack_alignment = desc->stack_alignment;
-    lower.base.select_classes = 1u << ANVIL_MIR_REG_GPR;
+    lower.base.select_classes = X64_SELECT_CLASSES;
+    lower.base.fp_compare_select_classes = 1u << ANVIL_MIR_REG_FPR;
     return anvil_ir_lower_function(&lower.base);
 }

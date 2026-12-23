@@ -260,14 +260,15 @@ done:
 }
 
 /* Inlined code keeps its own floating-point policy: the caller's must be
- * the same.  Code whose calls must keep its frame goes only into a caller
+ * the same, and code reading the FP environment goes only into a caller
+ * reading it.  Code whose calls must keep its frame goes only into a caller
  * whose calls keep theirs, and code whose loops must stay loops only into
  * a caller whose loops stay. */
 static bool same_policy(const anvil_func_t *caller, const anvil_func_t *callee)
 {
     return caller->fp_vectorization == callee->fp_vectorization && caller->fp_reassociation == callee->fp_reassociation &&
-           caller->fp_contraction == callee->fp_contraction && (callee->tail_calls || !caller->tail_calls) &&
-           (callee->loop_idioms || !caller->loop_idioms);
+           caller->fp_contraction == callee->fp_contraction && (!callee->fp_environment_accessed || caller->fp_environment_accessed) &&
+           (callee->tail_calls || !caller->tail_calls) && (callee->loop_idioms || !caller->loop_idioms);
 }
 
 /* Whether `callee`, internal, has one direct call in its module. */

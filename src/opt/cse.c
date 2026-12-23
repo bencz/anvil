@@ -37,6 +37,14 @@ static bool is_cse_candidate(const anvil_instr_t *instr)
     return anvil_op_has(instr->op, ANVIL_OPF_PURE);
 }
 
+/* A candidate raising flags its function reads (an FP compare): an equal
+ * one later raises nothing new unless something between may have cleared
+ * them, which only an observable call does. */
+static bool raises_read_flags(const anvil_instr_t *instr)
+{
+    return instr->op == ANVIL_OP_FCMP && anvil_opt_fp_environment_effect(instr);
+}
+
 /* A candidate whose value depends on memory as well. */
 static bool reads_memory(const anvil_instr_t *instr)
 {
@@ -252,7 +260,8 @@ static void cse_table_resize(anvil_cse_table_t *table)
 
 /* Process a single basic block for CSE.  `table` holds the expressions of
  * operands alone, `memory` the calls that read memory, each forgotten where
- * something may write memory it reads. */
+ * something may write memory it reads, `flags` the compares raising flags
+ * the function reads, forgotten at an observable call. */
 static bool cse_block(anvil_block_t *block, anvil_opt_uses_t *uses)
 {
     bool changed = false;
@@ -261,14 +270,19 @@ static bool cse_block(anvil_block_t *block, anvil_opt_uses_t *uses)
         ? block->parent->parent->ctx : NULL;
     anvil_cse_table_init(&table, ctx);
     anvil_cse_table_t memory = {.ctx = ctx};
+    anvil_cse_table_t flags = {.ctx = ctx};
 
     for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
         cse_table_forget(&memory, instr);
+        if (flags.size && instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & ANVIL_EFFECT_OBSERVABLE)) {
+            anvil_cse_table_free(&flags);
+            flags = (anvil_cse_table_t){.ctx = ctx};
+        }
         anvil_cse_key_t key;
         if (!is_cse_candidate(instr) || !expr_key(instr, &key))
             continue;
 
-        anvil_cse_table_t *home = reads_memory(instr) ? &memory : &table;
+        anvil_cse_table_t *home = reads_memory(instr) ? &memory : raises_read_flags(instr) ? &flags : &table;
         anvil_value_t *existing = anvil_cse_table_lookup(home, key);
 
         if (existing && instr->result) {
@@ -291,6 +305,7 @@ static bool cse_block(anvil_block_t *block, anvil_opt_uses_t *uses)
 
     anvil_cse_table_free(&table);
     anvil_cse_table_free(&memory);
+    anvil_cse_table_free(&flags);
     return changed;
 }
 

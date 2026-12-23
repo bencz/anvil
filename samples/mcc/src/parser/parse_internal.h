@@ -42,6 +42,7 @@ static inline void *parse_grow_array(mcc_parser_t *p, void *array,
 
 mcc_token_t *parse_advance(mcc_parser_t *p);
 bool parse_check(mcc_parser_t *p, mcc_token_type_t type);
+void parse_fenv_access(mcc_parser_t *p);
 bool parse_match(mcc_parser_t *p, mcc_token_type_t type);
 mcc_token_t *parse_expect(mcc_parser_t *p, mcc_token_type_t type, const char *msg);
 /* GNU attributes, `__attribute__` next: ((cold)) and ((noreturn)) (also

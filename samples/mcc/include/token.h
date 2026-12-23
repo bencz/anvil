@@ -163,6 +163,7 @@ typedef enum {
     TOK_ELLIPSIS,       /* ... */
     TOK_NEWLINE,        /* Used by preprocessor */
     TOK_PRAGMA_PACK,    /* #pragma pack, for the parser (literal.pack) */
+    TOK_PRAGMA_FENV_ACCESS, /* #pragma STDC FENV_ACCESS; text ON, OFF or DEFAULT */
     
     /* C23: Attribute syntax */
     TOK_LBRACKET2,      /* [[ (an attribute ends with two TOK_RBRACKET) */

@@ -1080,12 +1080,18 @@ way.
 
 Unless an operation says otherwise, binary FP arithmetic uses IEEE-754
 round-to-nearest, ties-to-even at the declared `f32`/`f64` precision. NaNs,
-infinities and signed zero follow IEEE-754 value semantics. These are
-non-constrained operations: the floating-point exception flags and trapping
-mode are not observable IR state, and optimizations may assume the documented
-rounding mode. Frontends requiring a dynamic rounding environment or
-observable FP exceptions need future constrained FP operations rather than
-these opcodes.
+infinities and signed zero follow IEEE-754 value semantics. Whether the
+floating-point environment (exception flags, rounding mode, enabled traps)
+is observable is the function's setting (`anvil_func_set_fp_environment_access`,
+see [API.md](API.md)): accessed, the operations that touch it (`fadd`,
+`fsub`, `fmul`, `fdiv`, `fsqrt`, `fma`, `reduce_fadd`, the FP conversions
+and `fcmp`) run only where and as often as the program runs them, so the
+flags they raise and the rounding mode they read are the program's; not
+accessed (the default), they run in the default environment and may be
+computed speculatively or dropped when unused. Either way, optimizations fold constant operands in the documented
+rounding mode, and a folded operation raises no flag where it would have
+run (`1.0 / 0.0` raises no divide-by-zero): a dynamic rounding mode or the
+flags of constant operands need future constrained FP operations.
 
 ### Arithmetic
 
@@ -1172,10 +1178,16 @@ operands. Predicates are `false`, `oeq`, `ogt`, `oge`, `olt`, `ole`, `one`,
 predicates are false on NaN; unordered predicates are true when either operand
 is NaN.
 
-FCMP is quiet/non-constrained IR: ANVIL does not preserve floating-point
-exception flags or require traps for signaling NaNs. Consequently `false` and
-`true` may be folded without evaluating their operands. A future constrained
-FP opcode must be used by frontends that need observable exception semantics.
+FCMP touches the binary floating-point environment as the arithmetic
+does (a hexadecimal FP compare touches nothing: that format has no NaN):
+every binary FP compare raises the invalid exception on a signaling NaN, and
+an order relation (`ogt`, `oge`, `olt`, `ole`, and the unordered forms the
+targets print as their inverse) may raise it on a quiet one too, so
+in a function that reads the environment (`anvil_func_set_fp_environment_access`)
+a compare is neither dropped nor computed ahead of a branch, and an equal
+one merges into it only where no observable call between may clear the
+flag the second raises; `false` and `true` fold without evaluating their
+operands.
 
 ### Conversions
 
@@ -1201,7 +1213,12 @@ Extends f32 to f64.
 %result = fptosi %val to T
 ```
 
-Converts floating-point to signed integer.
+Converts floating-point to signed integer, rounding toward zero. A NaN or a
+value outside `T`'s range gives an unspecified value of `T` and raises the
+invalid exception, which traps nowhere in the default environment: the
+conversion is no undefined behaviour, so where the function does not read
+the environment it may run where the program would not (hoisted out of a
+loop).
 
 **Operands:**
 - `%val`: Float value (f32 or f64)
@@ -1213,7 +1230,8 @@ Converts floating-point to signed integer.
 %result = fptoui %val to T
 ```
 
-Converts floating-point to unsigned integer.
+Converts floating-point to unsigned integer, rounding toward zero; out of
+range or a NaN as `fptosi`.
 
 #### sitofp
 

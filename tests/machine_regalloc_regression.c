@@ -1627,6 +1627,68 @@ static void test_two_address_holes_and_commutative_hints(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* The registers of a class each instruction needs at once (values live
+ * across it, its operands, its result), across a block boundary, the other
+ * class not counted. */
+static void test_class_pressure(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_pressure");
+    anvil_mir_block_t entry = anvil_mir_current_block(fn), next = anvil_mir_add_block(fn, "next");
+    anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t f = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64), twice[] = {a, a};
+    CHECK(anvil_mir_set_current_block(fn, entry) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, a, 1) &&
+              anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, f, INT64_C(0x3ff0000000000000)) && anvil_mir_add_branch(fn, next) &&
+              anvil_mir_set_current_block(fn, next) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, b, twice, 2) &&
+              anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &f, 1) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &b, 1),
+          "the pressure MIR builds");
+    static const size_t general[] = {1, 1, 1, 2, 1, 1}, floating[] = {0, 1, 1, 1, 1, 0};
+    size_t *gprs = anvil_mir_class_pressure(fn, ANVIL_MIR_REG_GPR), *fprs = anvil_mir_class_pressure(fn, ANVIL_MIR_REG_FPR);
+    bool counted = gprs && fprs && anvil_mir_num_instrs(fn) == sizeof(general) / sizeof(general[0]);
+    for (size_t index = 0; counted && index < anvil_mir_num_instrs(fn); index++)
+        counted = gprs[index] == general[index] && fprs[index] == floating[index];
+    CHECK(counted, "class pressure counts the values live across, the operands and the result of each class");
+    if (!counted && gprs && fprs) {
+        for (size_t index = 0; index < anvil_mir_num_instrs(fn); index++)
+            fprintf(stderr, "  instruction %zu: %zu general, %zu FP\n", index, gprs[index], fprs[index]);
+    }
+    free(gprs);
+    free(fprs);
+    anvil_mir_func_destroy(fn);
+}
+
+/* y > c ? y - c : y on a two-address class: both arms die at the select,
+ * and its result takes the arm only the select reads (the difference),
+ * whose register is free from the select on, before y, which the
+ * subtraction read too.  Where selects only copy (no two-address class),
+ * the second arm goes first. */
+static void test_select_prefers_its_own_arm(void)
+{
+    for (int two_address = 0; two_address < 2; two_address++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_select_arm");
+        anvil_mir_vreg_t y = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64), c = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64);
+        anvil_mir_vreg_t less = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64), chosen = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64);
+        anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t over = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t difference[] = {y, c}, compared[] = {a, b}, arms[] = {over, less, y};
+        CHECK(anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, y, INT64_C(0x4059000000000000)) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, c, INT64_C(0x4024000000000000)) &&
+                  anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, a, 1) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, b, 2) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_SUB, less, difference, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_LT, over, compared, 2) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_SELECT, chosen, arms, 3) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &chosen, 1),
+              "the select's MIR builds");
+        anvil_regalloc_class_config_t configs[] = {
+            {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 8, .phys_regs = NULL},
+            {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 8, .phys_regs = NULL, .two_address = two_address, .select_copies = !two_address},
+        };
+        CHECK(anvil_regalloc_linear_scan_classes(fn, configs, 2), "linear scan allocates the select");
+        const anvil_regalloc_assignment_t *result = anvil_mir_get_assignment(fn, chosen), *own = anvil_mir_get_assignment(fn, less);
+        const anvil_regalloc_assignment_t *shared = anvil_mir_get_assignment(fn, y);
+        CHECK(result && own && shared && !result->spilled && !own->spilled && !shared->spilled &&
+                  result->phys_reg == (two_address ? own : shared)->phys_reg,
+              "a two-address select's result takes the arm only it reads, else the second arm");
+        anvil_mir_func_destroy(fn);
+    }
+}
+
 /* A back edge of the block order whose range holds a block entered from
  * outside it without passing its header (a cold path laid out late, joining
  * code that jumps back): no loop.  A constant in that block stays there
@@ -3640,6 +3702,8 @@ int main(void)
     test_aliased_registers_in_loop_splits();
     test_linear_scan_shares_registers_in_lifetime_holes();
     test_two_address_holes_and_commutative_hints();
+    test_select_prefers_its_own_arm();
+    test_class_pressure();
     test_symbol_addresses_leave_loops();
     test_constants_stay_in_side_entered_ranges();
     test_invariants_see_cold_definitions();

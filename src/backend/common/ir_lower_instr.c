@@ -376,6 +376,7 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
     unsigned loop_align = anvil_ctx_loop_alignment(func->owner_ctx, &loop_max_skip);
     anvil_mir_func_set_loop_alignment(lower->mir, loop_align, loop_max_skip);
     anvil_mir_func_set_keep_frame_memory(lower->mir, func->owner_ctx && anvil_ctx_get_opt_level(func->owner_ctx) < ANVIL_OPT_BASIC);
+    anvil_mir_func_set_fp_environment_kept(lower->mir, !anvil_func_fp_environment_free(func));
     anvil_mir_func_set_dump(lower->mir, func->owner_ctx ? func->owner_ctx->mir_dump : NULL);
     anvil_mir_func_share_alloc_fail(lower->mir, func->owner_ctx ? &func->owner_ctx->alloc_fail : NULL);
     anvil_mir_func_set_sched_model(lower->mir, anvil_ctx_schedule_model(func->owner_ctx));

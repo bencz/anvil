@@ -11,7 +11,11 @@ MCC is a small C compiler sample built on ANVIL. Its main purpose in this reposi
   - `#ifdef` / `#ifndef` / `#if` / `#elif` / `#else` / `#endif`
   - Conditional expressions with arithmetic and logical operators
   - `defined()` operator
-  - `#pragma once`, `#pragma pack`, `#error`, `#warning`, `#line` (other pragmas are diagnosed)
+  - `#pragma once`, `#pragma pack`, `#pragma STDC FENV_ACCESS ON|OFF|DEFAULT`
+    (at file scope, until the next one; inside a function, where C places it
+    before the block's declarations and statements, ON makes the whole
+    function read the environment), `#error`, `#warning`, `#line` (other
+    pragmas are diagnosed)
   - Stringification (`#`), token pasting (`##`), variadic macros, and `__VA_OPT__`
 - **C type system and semantic analysis**:
   - Basic integer/floating types, including `_Bool` and `long long`
@@ -97,6 +101,14 @@ make clean && make
 # SystemZ) from -O2; -fschedule-insns turns it on for every model,
 # -fno-schedule-insns off (anvil_ctx_set_scheduling)
 ./mcc -O2 -mcpu=cortex-a53 -fno-schedule-insns -o output.s input.c
+
+# The FP environment (exception flags, rounding mode) is not read by default,
+# as in clang: FP operations may be computed ahead of a branch or dropped
+# when unused.  #pragma STDC FENV_ACCESS ON, -frounding-math or
+# -ffp-model=strict keep them where the program runs them
+# (anvil_func_set_fp_environment_access); -fno-rounding-math and
+# -ffp-model=precise restore the default
+./mcc -O2 -frounding-math -o output.s input.c
 
 # sqrt/sqrtf run as the target's square-root instruction; the library is
 # called only for a NaN result (errno).  Other standard routines (math,

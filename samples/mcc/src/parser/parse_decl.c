@@ -136,6 +136,7 @@ static mcc_ast_node_t *function_declaration(mcc_parser_t *p, mcc_type_t *decl_ty
     func->data.func_decl.is_inline = specs->is_inline;
     func->data.func_decl.is_noreturn = specs->is_noreturn;
     func->data.func_decl.is_cold = specs->is_cold;
+    func->data.func_decl.fenv_access = p->fenv_access;
     if (specs->alignment)
         mcc_error_at(p->ctx, loc, "_Alignas on a function");
     func->data.func_decl.attrs = attrs;
@@ -481,8 +482,12 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
          * (C11 6.9.1p2): a typedef name of a function type does not. */
         if (decl_type == base_type)
             mcc_error_at(p->ctx, loc, "a function definition cannot take its type from a typedef name");
+        p->fenv_function = p->fenv_access;
         mcc_ast_node_t *body = parse_compound_stmt(p);
-        return function_declaration(p, decl_type, name, &specs, loc, attrs, body);
+        mcc_ast_node_t *func = function_declaration(p, decl_type, name, &specs, loc, attrs, body);
+        if (func)
+            func->data.func_decl.fenv_access = p->fenv_function;
+        return func;
     }
 
     return parse_variable_decl_with_attrs(p, base_type, decl_type, name, &specs, loc, attrs);

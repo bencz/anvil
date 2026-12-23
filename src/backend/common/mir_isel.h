@@ -92,6 +92,9 @@ bool anvil_mir_isel_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg
 /* The bits of the floating-point constant an FPR vreg holds (its one
  * definition a MOV of them, or a copy of a value that holds them). */
 bool anvil_mir_isel_fp_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, uint64_t *bits);
+/* Whether FPR `vreg` holds a constant, and (`zero`) whether it is +0.0 or
+ * -0.0. */
+bool anvil_mir_isel_fp_known(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, bool *zero);
 /* The constant a GPR vreg holds in no register (anvil_mir_isel_in_place):
  * each reader prints it as an immediate. */
 bool anvil_mir_isel_unheld_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, int64_t *out);
@@ -375,6 +378,8 @@ size_t anvil_mir_isel_next_printed(const anvil_mir_func_t *mir, const anvil_mir_
 
 /* The register allocation gave `vreg` (-1: none, spilled, or no vreg). */
 int anvil_mir_isel_register(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg);
+/* Whether `reg` is one of the `count` registers of `regs` (NULL: none). */
+bool anvil_mir_isel_register_listed(const int *regs, size_t count, int reg);
 
 /* Whether `op` only moves data (a register copy, a spill store or reload).
  * Such a move leaves the condition flags unless the printer's code for it

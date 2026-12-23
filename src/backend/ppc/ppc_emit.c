@@ -1967,6 +1967,18 @@ static const anvil_mir_cond_table_t conditions = {condition_codes, sizeof(condit
  * volatile in every PowerPC ABI). */
 enum { PPC_CR_COMBINED = 20 };
 
+/* A condition code's CR0 bit and polarity: value bit * 2, plus 1 where the
+ * condition is that bit clear. */
+static int ppc_code_bit(const anvil_mir_cond_code_t *code)
+{
+    return code->value / 2;
+}
+
+static bool ppc_code_negated(const anvil_mir_cond_code_t *code)
+{
+    return code->value % 2;
+}
+
 /* The CR bit holding `cond` after a compare into CR0, and whether the
  * condition is that bit clear: one of CR0's, or PPC_CR_COMBINED set to the
  * OR of two of them (cror), to one (creqv) or to zero (crxor). */
@@ -1977,14 +1989,14 @@ static bool ppc_cond_bit(ppc_mir_emit_t *emit, anvil_mir_cond_t cond, int *bit, 
     *bit = PPC_CR_COMBINED;
     *negated = false;
     if (code) {
-        *bit = code->value / 2;
-        *negated = code->value % 2;
+        *bit = ppc_code_bit(code);
+        *negated = ppc_code_negated(code);
     } else if (anvil_mir_cond_always(cond) || anvil_mir_cond_never(cond)) {
         anvil_strbuf_appendf(&emit->code, "\t%s %d, %d, %d\n", anvil_mir_cond_always(cond) ? "creqv" : "crxor", PPC_CR_COMBINED, PPC_CR_COMBINED,
                              PPC_CR_COMBINED);
-    } else if (anvil_mir_cond_union(&conditions, cond, &decided) && decided.count == 2 && decided.code[0]->value % 2 == 0 &&
-               decided.code[1]->value % 2 == 0) {
-        anvil_strbuf_appendf(&emit->code, "\tcror %d, %d, %d\n", PPC_CR_COMBINED, decided.code[0]->value / 2, decided.code[1]->value / 2);
+    } else if (anvil_mir_cond_union(&conditions, cond, &decided) && decided.count == 2 && !ppc_code_negated(decided.code[0]) &&
+               !ppc_code_negated(decided.code[1])) {
+        anvil_strbuf_appendf(&emit->code, "\tcror %d, %d, %d\n", PPC_CR_COMBINED, ppc_code_bit(decided.code[0]), ppc_code_bit(decided.code[1]));
     } else {
         return false;
     }
@@ -2005,6 +2017,13 @@ static void ppc_bit_branch(int bit, bool negated, char *text, size_t size)
         snprintf(text, size, "bc %d, %d, ", negated ? PPC_BO_BIT_CLEAR : PPC_BO_BIT_SET, bit);
 }
 
+/* Whether ppc_emit_cr_bit_value loads r0 with 0 for isel's second source
+ * (the bit's value without ISA 3.1, where 1 is isel's first source). */
+static bool ppc_cr_bit_value_loads_r0(const ppc_mir_emit_t *emit, bool negated)
+{
+    return !(emit->features & ANVIL_FEATURE_PPC_ISA310) && (emit->features & ANVIL_FEATURE_PPC_ISEL) && !negated;
+}
+
 /* General register `dst` set to 1 (-1 with `ones`) where CR bit `bit` is
  * set (clear where `negated`), else 0, keeping the condition register:
  * ISA 3.1's setbc or setbcr (setnbc or setnbcr, the only form of -1);
@@ -2020,10 +2039,10 @@ static void ppc_emit_cr_bit_value(ppc_mir_emit_t *emit, const char *dst, int bit
         emit->failed = true;
     } else if (emit->features & ANVIL_FEATURE_PPC_ISEL) {
         anvil_strbuf_appendf(&emit->code, "\tli %s, 1\n", dst);
-        if (negated)
-            anvil_strbuf_appendf(&emit->code, "\tisel %s, 0, %s, %d\n", dst, dst, bit);
-        else
+        if (ppc_cr_bit_value_loads_r0(emit, negated))
             anvil_strbuf_appendf(&emit->code, "\tli %%r0, 0\n\tisel %s, %s, %%r0, %d\n", dst, dst, bit);
+        else
+            anvil_strbuf_appendf(&emit->code, "\tisel %s, 0, %s, %d\n", dst, dst, bit);
     } else {
         if (emit->features & ANVIL_FEATURE_PPC_MFOCRF)
             anvil_strbuf_appendf(&emit->code, "\tmfocrf %%r0, %d\n", PPC_CR_FIELD_MASK >> (bit / PPC_CR_FIELD_BITS));
@@ -2035,27 +2054,10 @@ static void ppc_emit_cr_bit_value(ppc_mir_emit_t *emit, const char *dst, int bit
     }
 }
 
-/* Whether FPR `vreg` holds a constant, and (`zero`) whether it is +0.0 or -0.0. */
-static bool ppc_fp_known(const ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg, bool *zero)
-{
-    const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->mir, vreg);
-    uint64_t bits;
-    if (!info || !anvil_mir_isel_fp_constant(&emit->isel, vreg, &bits))
-        return false;
-    *zero = !(bits & anvil_opt_width_mask(info->size_bits <= 32 ? 32 : 64) >> 1);
-    return true;
-}
-
 static bool ppc_fp_zero(const ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     bool zero;
-    return ppc_fp_known(emit, vreg, &zero) && zero;
-}
-
-static bool ppc_fp_nonzero(const ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
-{
-    bool zero;
-    return ppc_fp_known(emit, vreg, &zero) && !zero;
+    return anvil_mir_isel_fp_known(&emit->isel, vreg, &zero) && zero;
 }
 
 /* FP compares from VSX's ordered cmpeq, cmpge and cmpgt (all ones where
@@ -2067,57 +2069,58 @@ static const anvil_mir_cond_code_t ppc_vsx_fp_compare_codes[] = {
     {"cmpge", MIR_LT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 1}, {"cmpgt", MIR_LT, ANVIL_MIR_ORDERS_FP, 1},
 };
 static const anvil_mir_cond_table_t ppc_vsx_fp_compares = {ppc_vsx_fp_compare_codes, sizeof(ppc_vsx_fp_compare_codes) / sizeof(ppc_vsx_fp_compare_codes[0])};
+/* cmpge and cmpgt raise the invalid exception on a quiet NaN, which the
+ * branch's fcmpu does not; cmpeq only on a signaling one, as fcmpu. */
+static const anvil_mir_cond_table_t ppc_vsx_fp_quiet_compares = {ppc_vsx_fp_compare_codes, 1};
 
 /* An FP select reading only the FP compare right before it, without a
- * branch (the compare prints nothing): a mask (ISA 3.0
+ * branch (the compare prints nothing; anvil_mir_fp_select): a bound by
+ * ISA 3.0 xsmaxcdp or xsmincdp (left, right); a mask (ISA 3.0
  * xscmpeqdp/xscmpgtdp/xscmpgedp, all ones where the ordered compare holds,
- * zeros on a NaN) choosing an arm by xxsel; or fsel, x >= 0 ? p : q with
- * -0 >= 0 and a NaN taking q, for a compare with zero.  xsmaxcdp and
- * xsmincdp take a bound by a nonzero constant only: between two variables
- * a > b ? a : b must give b for +0 and -0, and implementations disagree on
- * equal zeros (qemu gives a). */
+ * zeros on a NaN; only xscmpeqdp where the function keeps the FP
+ * environment) choosing an arm by xxsel; or fsel, x >= 0 ? p : q with
+ * -0 >= 0 and a NaN taking q, for a compare with zero where the function
+ * does not keep the FP environment.  The bounds are
+ * taken by a nonzero constant only: implementations disagree on two equal
+ * zeros (qemu gives the first operand). */
 static bool ppc_fp_select_plan(const ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, ppc_fp_select_t *plan)
 {
-    anvil_mir_instr_info_t select;
-    const anvil_mir_vreg_info_t *def;
-    if (info->op != ANVIL_MIR_OP_FCMP || !anvil_mir_isel_feeds_next_select(&emit->isel, index, info) || !anvil_mir_get_instr_info(emit->mir, index + 1, &select) ||
-        !(def = anvil_mir_get_vreg_info(emit->mir, select.def)) || def->reg_class != ANVIL_MIR_REG_FPR)
+    anvil_mir_fp_select_t shape;
+    if (!anvil_mir_fp_select(&emit->isel, index, info, false, &shape))
         return false;
-    anvil_mir_vreg_t x = anvil_mir_get_instr_use(emit->mir, index, 0), y = anvil_mir_get_instr_use(emit->mir, index, 1);
-    anvil_mir_vreg_t yes = anvil_mir_get_instr_use(emit->mir, index + 1, 1), no = anvil_mir_get_instr_use(emit->mir, index + 1, 2);
+    anvil_mir_vreg_t x = shape.x, y = shape.y;
     anvil_fcmp_pred_t pred = (anvil_fcmp_pred_t)info->imm;
-    *plan = (ppc_fp_select_t){.select = index + 1, .yes = yes, .no = no};
+    *plan = (ppc_fp_select_t){.select = shape.select, .yes = shape.yes, .no = shape.no};
     if (emit->features & ANVIL_FEATURE_PPC_POWER9_VEC) {
+        if (shape.bound) {
+            plan->kind = PPC_FP_SELECT_BOUND;
+            snprintf(plan->op, sizeof(plan->op), shape.max ? "xsmaxcdp" : "xsmincdp");
+            plan->left = shape.left;
+            plan->right = shape.right;
+            return true;
+        }
         /* One compare, or one for the complement with the arms swapped. */
-        anvil_mir_vector_fcmp_t mask;
-        if (!anvil_mir_vector_fcmp(&ppc_vsx_fp_compares, pred, &mask) || mask.constant || mask.compares.count != 1)
+        bool inverted;
+        const anvil_mir_cond_table_t *table = anvil_mir_func_fp_environment_kept(emit->mir) ? &ppc_vsx_fp_quiet_compares : &ppc_vsx_fp_compares;
+        const anvil_mir_cond_code_t *code = anvil_mir_fp_mask_compare(table, shape.cond, &inverted);
+        if (!code)
             return false;
-        const anvil_mir_cond_code_t *code = mask.compares.code[0];
         plan->kind = PPC_FP_SELECT_MASK;
         snprintf(plan->op, sizeof(plan->op), "xs%sdp", code->name);
         plan->left = code->value ? y : x;
         plan->right = code->value ? x : y;
-        if (mask.invert) {
-            plan->yes = no;
-            plan->no = yes;
-        }
-        /* l > r ? l : r is xsmaxcdp l, r and l > r ? r : l xsmincdp r, l
-         * (NaN gives the second operand, as the select its other arm); >=
-         * differs only where l == r, the same bits unless both are zeros,
-         * which a nonzero constant operand rules out. */
-        anvil_mir_vreg_t l = plan->left, r = plan->right;
-        bool arms = (plan->yes == l && plan->no == r) || (plan->yes == r && plan->no == l);
-        if (code->outcomes != MIR_EQ && arms && (ppc_fp_nonzero(emit, l) || ppc_fp_nonzero(emit, r))) {
-            bool max = plan->yes == l;
-            plan->kind = PPC_FP_SELECT_BOUND;
-            snprintf(plan->op, sizeof(plan->op), max ? "xsmaxcdp" : "xsmincdp");
-            plan->left = max ? l : r;
-            plan->right = max ? r : l;
+        if (inverted) {
+            plan->yes = shape.no;
+            plan->no = shape.yes;
         }
         return true;
     }
     /* x >= 0 ? p : q, and x < 0 or unordered ? p : q (fsel with the arms
-     * swapped); 0 <= x and 0 > x or unordered the same. */
+     * swapped); 0 <= x and 0 > x or unordered the same.  fsel raises no
+     * exception, where the fcmpu it replaces raises the invalid one on a
+     * signaling NaN: not where the function keeps the FP environment. */
+    if (anvil_mir_func_fp_environment_kept(emit->mir))
+        return false;
     bool zero_right = ppc_fp_zero(emit, y), zero_left = ppc_fp_zero(emit, x);
     bool holds = (zero_right && pred == ANVIL_FCMP_OGE) || (zero_left && pred == ANVIL_FCMP_OLE);
     bool fails = (zero_right && pred == ANVIL_FCMP_ULT) || (zero_left && pred == ANVIL_FCMP_UGT);
@@ -2126,8 +2129,8 @@ static bool ppc_fp_select_plan(const ppc_mir_emit_t *emit, size_t index, const a
     plan->kind = PPC_FP_SELECT_FSEL;
     plan->left = zero_right ? x : y;
     if (fails) {
-        plan->yes = no;
-        plan->no = yes;
+        plan->yes = shape.no;
+        plan->no = shape.yes;
     }
     return true;
 }
@@ -2156,6 +2159,82 @@ static void ppc_emit_fp_select(ppc_mir_emit_t *emit, const anvil_mir_instr_info_
     const char *mask = ppc_vector_vsr(PPC_VECTOR_TEMP);
     anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", plan->op, mask, ppc_fpr_vsr(left->phys_reg), ppc_fpr_vsr(right->phys_reg));
     anvil_strbuf_appendf(&emit->code, "\txxsel %s, %s, %s, %s\n", ppc_fpr_vsr(to->phys_reg), ppc_fpr_vsr(no->phys_reg), ppc_fpr_vsr(yes->phys_reg), mask);
+}
+
+/* The sources isel reads for the select at `index` (the arms, `then_v`
+ * and `else_v`) where the CR bit tells its condition set (clear where
+ * `negated`): source[0] the arm the set bit picks, source[1] the other.
+ * An arm taken as an immediate (ppc_select_takes_constant) is read in the
+ * select's width, as the hook read it. */
+typedef struct {
+    anvil_mir_vreg_t vreg[2];
+    bool constant[2];
+    int64_t value[2];
+} ppc_isel_sources_t;
+
+static ppc_isel_sources_t ppc_isel_sources(const ppc_mir_emit_t *emit, anvil_mir_vreg_t def, anvil_mir_vreg_t then_v, anvil_mir_vreg_t else_v, bool negated)
+{
+    ppc_isel_sources_t sources = {{negated ? else_v : then_v, negated ? then_v : else_v}, {false, false}, {0, 0}};
+    bool wide = ppc_operand_wide(emit, def);
+    for (int k = 0; k < 2; k++) {
+        sources.constant[k] = anvil_mir_isel_unheld_constant(&emit->isel, sources.vreg[k], &sources.value[k]);
+        sources.value[k] = ppc_imm_in_width(sources.value[k], wide);
+    }
+    return sources;
+}
+
+/* 1 or -1 beside 0: one setbc form (ppc_emit_cr_bit_value). */
+static bool ppc_isel_sets_bit_value(const ppc_isel_sources_t *sources)
+{
+    return sources->constant[0] && sources->constant[1] && (sources->value[0] == 0) != (sources->value[1] == 0);
+}
+
+/* isel can read its first source: a constant 0 (r0 reads as zero) or a
+ * register other than r0. */
+static bool ppc_isel_reads_first(const ppc_mir_emit_t *emit, const ppc_isel_sources_t *sources)
+{
+    if (sources->constant[0])
+        return sources->value[0] == 0;
+    const anvil_regalloc_assignment_t *held = anvil_mir_get_assignment(emit->mir, sources->vreg[0]);
+    return held && !held->spilled && held->phys_reg != PPC_SCRATCH_GPR;
+}
+
+/* What a GPR select costs beyond its isel, by its sources: a setbc form
+ * or isel loading nothing 0, one r0 load 1, the branches (isel cannot
+ * read its first source) 2. */
+static int ppc_isel_select_cost(const ppc_mir_emit_t *emit, const ppc_isel_sources_t *sources)
+{
+    if (ppc_isel_sets_bit_value(sources))
+        return ppc_cr_bit_value_loads_r0(emit, sources->value[0] == 0);
+    if (!ppc_isel_reads_first(emit, sources))
+        return 2;
+    return sources->constant[1];
+}
+
+/* How many instructions fewer compare `index` and its flag readers (up to
+ * `last`, SIZE_MAX: none) print when the CR bit tells their condition the
+ * other way (clear where it now tells it set by `negated` clear, and the
+ * other way round): the GPR selects, and the compare's value where no flag
+ * reader or a ZEXT one reads it. */
+static int ppc_isel_zero_gain(const ppc_mir_emit_t *emit, size_t index, size_t last, anvil_mir_vreg_t result, bool negated)
+{
+    size_t extension;
+    int gain = 0;
+    if (last == SIZE_MAX || anvil_mir_isel_flag_extensions(emit->mir, index, last, &extension))
+        gain += ppc_cr_bit_value_loads_r0(emit, negated) - ppc_cr_bit_value_loads_r0(emit, !negated);
+    for (size_t reader = index + 1; last != SIZE_MAX && reader <= last; reader++) {
+        anvil_mir_instr_info_t select;
+        const anvil_mir_vreg_info_t *def;
+        if (!anvil_mir_get_instr_info(emit->mir, reader, &select) || select.op != ANVIL_MIR_OP_SELECT || select.num_uses != 3 ||
+            anvil_mir_get_instr_use(emit->mir, reader, 0) != result || !(def = anvil_mir_get_vreg_info(emit->mir, select.def)) ||
+            def->reg_class != ANVIL_MIR_REG_GPR)
+            continue;
+        anvil_mir_vreg_t then_v = anvil_mir_get_instr_use(emit->mir, reader, 1), else_v = anvil_mir_get_instr_use(emit->mir, reader, 2);
+        ppc_isel_sources_t now = ppc_isel_sources(emit, select.def, then_v, else_v, negated);
+        ppc_isel_sources_t flipped = ppc_isel_sources(emit, select.def, then_v, else_v, !negated);
+        gain += ppc_isel_select_cost(emit, &now) - ppc_isel_select_cost(emit, &flipped);
+    }
+    return gain;
 }
 
 static void ppc_emit_cmp(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
@@ -2188,6 +2267,21 @@ static void ppc_emit_cmp(ppc_mir_emit_t *emit, size_t instr_index, const anvil_m
     const anvil_regalloc_assignment_t *left = anvil_mir_get_assignment(emit->mir, lhs);
     int64_t imm;
     bool immediate = lhs_info->reg_class != ANVIL_MIR_REG_FPR && ppc_rhs_immediate(emit, instr_index, info, &imm);
+    bool wide_compare = ppc_is_64(emit) && lhs_info->size_bits > 32;
+    const anvil_mir_cond_code_t *code = anvil_mir_cond_code(&conditions, cond), *adjacent_code;
+    anvil_mir_cond_t adjacent;
+    int64_t adjacent_imm;
+    /* x < c as x <= c - 1 and the like, where that puts the selects' 0
+     * arms, and the value's, where isel reads them for free (the other
+     * order bit, the other polarity). */
+    if (immediate && !tested && code && (emit->features & ANVIL_FEATURE_PPC_ISEL) &&
+        anvil_mir_cond_adjacent(cond, imm, wide_compare ? 64 : 32, &adjacent, &adjacent_imm) &&
+        ppc_compare_immediate(adjacent_imm, wide_compare, anvil_mir_op_is_unsigned_compare(info->op)) &&
+        (adjacent_code = anvil_mir_cond_code(&conditions, adjacent)) && ppc_code_negated(adjacent_code) != ppc_code_negated(code) &&
+        ppc_isel_zero_gain(emit, instr_index, last, info->def, ppc_code_negated(code)) > 0) {
+        cond = adjacent;
+        imm = adjacent_imm;
+    }
     if (tested) {
         /* The andi. before it recorded CR0.  anvil_mir_isel_and_test found
          * these flag readers with the same facts and hook. */
@@ -2200,8 +2294,7 @@ static void ppc_emit_cmp(ppc_mir_emit_t *emit, size_t instr_index, const anvil_m
         /* == 0 or != 0 of the value just computed: CR0 from its record
          * form tells. */
     } else {
-        bool wide = ppc_is_64(emit) && lhs_info->size_bits > 32;
-        const char *op = anvil_mir_op_is_unsigned_compare(info->op) ? ppc_form(PPC_COMPARE_LOGICAL, wide) : ppc_form(PPC_COMPARE, wide);
+        const char *op = anvil_mir_op_is_unsigned_compare(info->op) ? ppc_form(PPC_COMPARE_LOGICAL, wide_compare) : ppc_form(PPC_COMPARE, wide_compare);
         if (immediate)
             anvil_strbuf_appendf(&emit->code, "\t%si 0, %s, %lld\n", op, a, (long long)imm);
         else
@@ -3430,7 +3523,7 @@ static void ppc_emit_select_arm(ppc_mir_emit_t *emit, anvil_mir_vreg_t dst, anvi
     if (!anvil_mir_isel_unheld_constant(&emit->isel, arm, &value))
         ppc_emit_copy(emit, dst, arm);
     else if (to)
-        ppc_emit_load_imm(emit, to->phys_reg, value);
+        ppc_emit_load_imm(emit, to->phys_reg, ppc_imm_in_width(value, ppc_operand_wide(emit, dst)));
 }
 
 static void ppc_emit_select(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
@@ -3463,37 +3556,26 @@ static void ppc_emit_select(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         bit = 2;          /* EQ after comparing the boolean with zero */
         negated = true;
     }
-    int64_t then_constant = 0, else_constant = 0;
-    /* Arms taken as immediates (ppc_select_takes_constant), read in the
-     * select's width as the hook read them. */
-    bool constant_then = anvil_mir_isel_unheld_constant(&emit->isel, then_v, &then_constant);
-    bool constant_else = anvil_mir_isel_unheld_constant(&emit->isel, else_v, &else_constant);
-    bool wide = ppc_operand_wide(emit, info->def);
-    then_constant = ppc_imm_in_width(then_constant, wide);
-    else_constant = ppc_imm_in_width(else_constant, wide);
+    ppc_isel_sources_t sources = ppc_isel_sources(emit, info->def, then_v, else_v, negated);
+    bool constant_then = sources.constant[negated ? 1 : 0], constant_else = sources.constant[negated ? 0 : 1];
     if ((emit->features & ANVIL_FEATURE_PPC_ISEL) && def_info->reg_class == ANVIL_MIR_REG_GPR) {
-        anvil_mir_vreg_t first = negated ? else_v : then_v, second = negated ? then_v : else_v;
-        int64_t first_constant = negated ? else_constant : then_constant, second_constant = negated ? then_constant : else_constant;
-        bool constant_first = negated ? constant_else : constant_then, constant_second = negated ? constant_then : constant_else;
-        if (constant_first && constant_second && (first_constant == 0) != (second_constant == 0)) {
-            /* 1 or -1 where the bit is set (or clear), else 0: one setbc form. */
-            int64_t set = first_constant ? first_constant : second_constant;
+        if (ppc_isel_sets_bit_value(&sources)) {
+            /* 1 or -1 where the bit is set (or clear), else 0. */
+            int64_t set = sources.value[0] ? sources.value[0] : sources.value[1];
             if (!fused)
                 anvil_strbuf_appendf(&emit->code, "\tcmpwi 0, %s, 0\n", cond_reg);
-            ppc_emit_cr_bit_value(emit, ppc_reg_name(emit, info->def), bit, first_constant == 0, set == -1);
+            ppc_emit_cr_bit_value(emit, ppc_reg_name(emit, info->def), bit, sources.value[0] == 0, set == -1);
             return;
         }
         /* A first constant other than 0 (a 1 or -1 whose 0 arm kept a
          * register) goes to the branches. */
-        const anvil_regalloc_assignment_t *held = constant_first ? NULL : ppc_assignment_checked(emit, first);
-        if ((constant_first && first_constant == 0) || (held && held->phys_reg != PPC_SCRATCH_GPR)) {
+        if (ppc_isel_reads_first(emit, &sources)) {
             if (!fused)
                 anvil_strbuf_appendf(&emit->code, "\tcmpwi 0, %s, 0\n", cond_reg);
-            /* A constant second source in r0. */
-            if (constant_second)
-                ppc_emit_load_imm(emit, 0, second_constant);
-            anvil_strbuf_appendf(&emit->code, "\tisel %s, %s, %s, %d\n", ppc_reg_name(emit, info->def), constant_first ? "0" : ppc_reg_name(emit, first),
-                                 constant_second ? "%r0" : ppc_reg_name(emit, second), bit);
+            if (sources.constant[1])
+                ppc_emit_load_imm(emit, 0, sources.value[1]);
+            anvil_strbuf_appendf(&emit->code, "\tisel %s, %s, %s, %d\n", ppc_reg_name(emit, info->def), sources.constant[0] ? "0" : ppc_reg_name(emit, sources.vreg[0]),
+                                 sources.constant[1] ? "%r0" : ppc_reg_name(emit, sources.vreg[1]), bit);
             return;
         }
     }

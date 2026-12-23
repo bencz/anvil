@@ -103,6 +103,11 @@ struct mcc_parser {
      * only ones that may hold `static` or qualifiers (C11 6.7.6.2p1). */
     bool parameter_array;
 
+    /* #pragma STDC FENV_ACCESS in force, and whether the function being
+     * parsed reads the FP environment anywhere in its body. */
+    bool fenv_access;
+    bool fenv_function;
+
     /* Error recovery: the blocks and record bodies open around the
      * parser, whose loops read a '}' synchronization stops before. */
     bool panic_mode;

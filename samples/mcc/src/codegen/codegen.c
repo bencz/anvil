@@ -66,6 +66,7 @@ mcc_codegen_t *mcc_codegen_create(mcc_context_t *ctx, mcc_symtab_t *symtab,
     }
     if (ctx->options.dump_mir)
         anvil_ctx_set_mir_dump(cg->anvil_ctx, stderr);
+    anvil_ctx_set_fp_environment_access(cg->anvil_ctx, ctx->options.fp_environment_access);
     
     return cg;
 }

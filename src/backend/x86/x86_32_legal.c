@@ -68,9 +68,7 @@ bool anvil_x86_verify_mir_legal(const anvil_mir_func_t *mir, char *error, size_t
         .vector_isa_count = x86_sse_isa_count,
         .hook = x86_legal_hook,
     };
-    /* CMOVcc (P6 and later) selects general registers; otherwise a select branches. */
-    if (mir && (anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_X86_CMOV))
-        target.select_classes = 1u << ANVIL_MIR_REG_GPR;
+    target.select_classes = x86_select_classes(mir ? anvil_mir_func_cpu_features(mir) : 0);
     x86_sse_legal_widths(&target, mir);
     return anvil_mir_verify_legal(&target, mir, error, error_len);
 }
@@ -119,8 +117,8 @@ static bool x86_allocation_clobbers(anvil_mir_func_t *mir, const void *user)
 
 static bool x86_allocation_printer(anvil_mir_func_t *mir, const void *user)
 {
-    (void)user;
-    return x86_annotate_printer_registers(mir);
+    const anvil_x86_cc_desc_t *desc = user;
+    return x86_annotate_printer_registers(mir, (size_t)desc->num_alloc_fpr_regs);
 }
 
 static bool x86_allocation_registerless(anvil_mir_func_t *mir, const void *user)
@@ -158,7 +156,7 @@ bool anvil_x86_regalloc_mir(anvil_mir_func_t *mir)
          .two_address = x86_sse_two_address(mir)},
     };
     /* gas32.c declares every write to them (x86_annotate_printer_registers,
-     * the clobbers); its FP units use only XMM4 and the frame. */
+     * the clobbers, the printer scratch). */
     anvil_regalloc_class_config_t scratch_configs[] = {
         {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = desc->num_scratch_gpr_regs, .phys_regs = desc->scratch_gpr_regs,
          .printer_declares_writes = true},

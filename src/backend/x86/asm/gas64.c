@@ -384,10 +384,10 @@ static const char *x64_rip_literal(x64_mir_emit_t *emit, uint64_t bits, unsigned
     return x64_rip_operand(emit, x86_gas_literal(&emit->base, bits, 0, size));
 }
 
-/* The printer's first XMM temporary (see anvil_x64_abi_desc_t.sse_temps). */
+/* The printer's first XMM temporary (x86_gas_t.fp_temp: anvil_x64_abi_desc_t.sse_temps[0]). */
 static const char *x64_sse_temp(const x64_mir_emit_t *emit)
 {
-    return x86_gas_vector_operand(emit->desc->sse_temps[0], 16);
+    return x86_gas_vector_operand(emit->base.fp_temp, 16);
 }
 
 /* The register of an FP vreg (scalar or vector), as an operand at the
@@ -552,7 +552,7 @@ static x86_sse_printer_t x64_sse_printer(x64_mir_emit_t *emit)
         .num_xmm = X64_NUM_FPR,
         .gpr64 = true,
         .features = anvil_mir_func_cpu_features(emit->base.mir),
-        .temp = emit->desc->sse_temps[0],
+        .temp = emit->base.fp_temp,
         .temp2 = emit->desc->sse_temps[1],
     };
 }
@@ -804,6 +804,7 @@ static void x64_mode(x86_gas_t *gas, const void *user)
     gas->incoming_base = X86_64_FRAME_RECORD_BYTES + gas->outgoing_base;
     gas->alloca_scratch = X64_R11;
     gas->atomic_temp = X64_R11;
+    x86_gas_set_fp_temp(gas, desc ? desc->sse_temps[0] : -1, desc ? desc->alloc_fpr_regs : NULL, desc ? desc->num_alloc_fpr_regs : 0);
     gas->stack_probe = desc && desc->is_win64 ? x64_alloca_probe : NULL;
     gas->fp_load = x64_fp_load;
     gas->fp_store = x64_fp_store;
@@ -1013,6 +1014,7 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
     emit.base.test_at = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.base.carry);
     emit.base.fold_target = emit.base.scaled_add = emit.base.fold_extension = SIZE_MAX;
+    emit.base.fp_select.select = SIZE_MAX;
     emit.desc = desc;
     emit.base.syntax = syntax == ANVIL_SYNTAX_DEFAULT ? ANVIL_SYNTAX_GAS : syntax;
     x64_mode(&emit.base, desc);

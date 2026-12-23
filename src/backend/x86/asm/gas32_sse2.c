@@ -36,6 +36,20 @@ static void copy(x86_mir_emit_t *emit, anvil_mir_vreg_t dst, anvil_mir_vreg_t sr
     }
 }
 
+/* The bits of a `size`-byte FP constant stored in the frame's scratch, as
+ * the operand that reads them. */
+static const char *scratch_constant(x86_mir_emit_t *emit, uint64_t bits, int size)
+{
+    if (size <= 4) {
+        const char *slot = x86_gas_frame(&emit->base, -(emit->scratch_a_off));
+        anvil_strbuf_appendf(&emit->base.code, "\tmovl $%u, %s\n", (uint32_t)bits, slot);
+        return slot;
+    }
+    anvil_strbuf_appendf(&emit->base.code, "\tmovl $%u, %s\n", (uint32_t)(bits & 0xffffffffu), x86_gas_frame(&emit->base, -(emit->scratch_b_off)));
+    anvil_strbuf_appendf(&emit->base.code, "\tmovl $%u, %s\n", (uint32_t)(bits >> 32), x86_gas_frame(&emit->base, -(emit->scratch_b_off - 4)));
+    return x86_gas_frame(&emit->base, -(emit->scratch_b_off));
+}
+
 /* +0.0 by xorps; position-dependent code loads others from the literal
  * pool, position-independent code (no register for the GOT pointer) builds
  * them in the frame. */
@@ -57,14 +71,8 @@ static void constant(x86_mir_emit_t *emit, anvil_mir_vreg_t dst, uint64_t bits)
             x86_sse_print2(&emit->base.code, emit->base.vex, x86_sse_move_op((unsigned)size), label, reg);
         return;
     }
-    if (size <= 4) {
-        anvil_strbuf_appendf(&emit->base.code, "\tmovl $%u, %s\n", (uint32_t)bits, x86_gas_frame(&emit->base, -(emit->scratch_a_off)));
-        x86_sse_print2(&emit->base.code, emit->base.vex, "movss", x86_gas_frame(&emit->base, -(emit->scratch_a_off)), reg);
-    } else {
-        anvil_strbuf_appendf(&emit->base.code, "\tmovl $%u, %s\n", (uint32_t)(bits & 0xffffffffu), x86_gas_frame(&emit->base, -(emit->scratch_b_off)));
-        anvil_strbuf_appendf(&emit->base.code, "\tmovl $%u, %s\n", (uint32_t)(bits >> 32), x86_gas_frame(&emit->base, -(emit->scratch_b_off - 4)));
-        x86_sse_print2(&emit->base.code, emit->base.vex, "movsd", x86_gas_frame(&emit->base, -(emit->scratch_b_off)), reg);
-    }
+    const char *slot = scratch_constant(emit, bits, size);
+    x86_sse_print2(&emit->base.code, emit->base.vex, size <= 4 ? "movss" : "movsd", slot, reg);
 }
 
 static void binary(x86_mir_emit_t *emit, anvil_mir_opcode_t op, anvil_mir_vreg_t dst, anvil_mir_vreg_t a, anvil_mir_vreg_t b)
@@ -164,21 +172,26 @@ static void convert(x86_mir_emit_t *emit, anvil_mir_opcode_t op, anvil_mir_vreg_
             break;
         char convert[16];
         snprintf(convert, sizeof(convert), "cvtts%s2si", sd);
-        x86_sse_print2(code, vex, convert, s, d);
-        if (op == ANVIL_MIR_OP_FPTOUI) {
-            /* From 2^31 up the signed conversion overflows: convert
-             * x - 2^31 instead (exact there) and set bit 31.  XMM4 is never
-             * allocated; -2^31 comes from the integer conversion. */
-            const char *temp = x86_gas_vector_operand(X86_SSE_TEMP, 16);
-            anvil_strbuf_appendf(code, "\ttestl %s, %s\n\tjns 1f\n", d, d);
-            anvil_strbuf_appendf(code, "\tmovl $-2147483648, %s\n", x86_gas_frame(&emit->base, -(emit->scratch_a_off)));
-            snprintf(mnemonic, sizeof(mnemonic), "cvtsi2s%sl", sd);
-            x86_gas_print3(&emit->base, mnemonic, x86_gas_frame(&emit->base, -(emit->scratch_a_off)), temp, temp);
-            snprintf(mnemonic, sizeof(mnemonic), "adds%s", sd);
-            x86_gas_print3(&emit->base, mnemonic, s, temp, temp);
-            x86_sse_print2(code, vex, convert, temp, d);
-            anvil_strbuf_appendf(code, "\txorl $0x80000000, %s\n1:\n", d);
+        if (op == ANVIL_MIR_OP_FPTOSI) {
+            x86_sse_print2(code, vex, convert, s, d);
+            break;
         }
+        /* From 2^31 up the signed conversion overflows, raising the
+         * invalid exception: compare with 2^31 first (a quiet compare, as
+         * clang does), and from there convert x - 2^31 (exact) and set bit
+         * 31.  2^31 is built in the frame's scratch, the difference in
+         * XMM4, scratch here (x86_annotate_printer_registers). */
+        const char *limit = scratch_constant(emit, anvil_fp_ieee_bits(0x1p31, size <= 4 ? sizeof(float) : sizeof(double)), size);
+        snprintf(mnemonic, sizeof(mnemonic), "ucomis%s", sd);
+        x86_sse_print2(code, vex, mnemonic, limit, s);
+        anvil_strbuf_append(code, "\tjae 1f\n");
+        x86_sse_print2(code, vex, convert, s, d);
+        anvil_strbuf_append(code, "\tjmp 2f\n1:\n");
+        const char *temp = x86_gas_vector_operand(X86_SSE_TEMP, 16);
+        snprintf(mnemonic, sizeof(mnemonic), "subs%s", sd);
+        x86_gas_print3(&emit->base, mnemonic, limit, s, temp);
+        x86_sse_print2(code, vex, convert, temp, d);
+        anvil_strbuf_appendf(code, "\txorl $0x80000000, %s\n2:\n", d);
         break;
     }
     case ANVIL_MIR_OP_FPEXT:

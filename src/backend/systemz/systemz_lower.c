@@ -391,6 +391,9 @@ anvil_mir_func_t *anvil_mainframe_lower_func_to_mir(anvil_func_t *func, anvil_ma
     lower.base.pair_type = systemz_ir_pair_type;
     lower.base.wide = (anvil_wide_target_t){systemz_wide_call_helper, &lower, lower.desc->abi_ops->runtime_helpers};
     lower.base.select_classes = ANVIL_IR_SELECT_EVERY_CLASS;
+    /* FP selects branch around a copy unless an FP compare feeds them (a
+     * z14 bound, systemz_fp_bound). */
+    lower.base.fp_compare_select_classes = 1u << ANVIL_MIR_REG_FPR;
     lower.sret_pointer = ANVIL_MIR_NO_VREG;
     lower.va_base = ANVIL_MIR_NO_VREG;
 

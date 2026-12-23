@@ -139,6 +139,17 @@ void anvil_mir_func_set_cpu_model(anvil_mir_func_t *func, anvil_cpu_model_t mode
         func->cpu_model = model;
 }
 
+void anvil_mir_func_set_fp_environment_kept(anvil_mir_func_t *func, bool kept)
+{
+    if (func)
+        func->fp_environment_kept = kept;
+}
+
+bool anvil_mir_func_fp_environment_kept(const anvil_mir_func_t *func)
+{
+    return func && func->fp_environment_kept;
+}
+
 void anvil_mir_func_set_dump(anvil_mir_func_t *func, FILE *out)
 {
     if (func)
@@ -3481,7 +3492,10 @@ static void mir_remove_marked(anvil_mir_func_t *func, const bool *marked)
 /* A definition that reads nothing and changes nothing (a constant, a
  * symbol's or a frame slot's address) can be recomputed wherever the value
  * would be reloaded, unless its printer needs a temporary of its own (the
- * reload's register could be that temporary). */
+ * reload's register could be that temporary).  A scalar FP constant is
+ * recomputed where the target builds it in one instruction (a literal-pool
+ * load, or a register form: expensive_constant, NULL for every one), which
+ * costs no more than the reload and spares the spill store. */
 static bool rematerializable(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
 {
     if (instr->def == ANVIL_MIR_NO_VREG || instr->num_uses || instr_has_clobbers(instr))
@@ -3489,9 +3503,15 @@ static bool rematerializable(const anvil_mir_func_t *func, const anvil_mir_instr
     for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++)
         if (instr->scratch[reg_class])
             return false;
+    const anvil_mir_vreg_info_t *def = &func->vregs[instr->def];
     switch (instr->op) {
     case ANVIL_MIR_OP_MOV:
-        return instr->has_imm && !instr->symbol && func->vregs[instr->def].reg_class == ANVIL_MIR_REG_GPR;
+        if (!instr->has_imm || instr->symbol)
+            return false;
+        if (def->reg_class == ANVIL_MIR_REG_GPR)
+            return true;
+        return def->reg_class == ANVIL_MIR_REG_FPR && def->size_bits <= 64 &&
+               (!func->expensive_constant || !func->expensive_constant(func->expensive_user, def->reg_class, def->size_bits, instr->imm));
     case ANVIL_MIR_OP_SYMBOL_ADDR:
     case ANVIL_MIR_OP_FRAME_ADDR:
         return true;
@@ -3513,6 +3533,11 @@ bool anvil_mir_instr_cheaply_recomputable(const anvil_mir_func_t *func, const an
         return false;
     if (instr->op == ANVIL_MIR_OP_SYMBOL_ADDR)
         return !func->symbol_addresses_expensive;
+    /* An FP constant is mostly a literal-pool load, which costs what a
+     * reload does: it keeps its register by its weight, and spilled it is
+     * recomputed instead of reloaded. */
+    if (instr->op == ANVIL_MIR_OP_MOV && func->vregs[instr->def].reg_class != ANVIL_MIR_REG_GPR)
+        return false;
     return instr->op != ANVIL_MIR_OP_MOV || !func->expensive_constant ||
            !func->expensive_constant(func->expensive_user, func->vregs[instr->def].reg_class, func->vregs[instr->def].size_bits, instr->imm);
 }
@@ -3603,7 +3628,7 @@ static void split_advance_epochs(const anvil_mir_instr_t *instruction, size_t *e
 }
 
 static bool mir_pure_opcode(anvil_mir_opcode_t op);
-static bool mir_pure_operation(const anvil_mir_instr_t *instr);
+static bool mir_pure_operation(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr);
 
 /* Whether a compare may move past `instr`: it neither redefines the
  * compare's operands or result nor is a call or an ABI bundle member. */
@@ -3691,7 +3716,7 @@ static size_t mir_zero_tested_definition(const anvil_mir_func_t *func, size_t in
             continue;
         anvil_mir_instr_info_t info;
         if (definition->op == ANVIL_MIR_OP_MOV || definition->op == ANVIL_MIR_OP_COPY || definition->op == ANVIL_MIR_OP_SELECT ||
-            !mir_pure_opcode(definition->op) || !mir_pure_operation(definition) || definition->has_result_reg || definition->has_operand_reg ||
+            !mir_pure_opcode(definition->op) || !mir_pure_operation(func, definition) || definition->has_result_reg || definition->has_operand_reg ||
             mir_follows_its_borrow(func, at) || !anvil_mir_get_instr_info(func, at, &info) || !tests_result(user, func, at, &info))
             return SIZE_MAX;
         for (size_t use = 0; use < definition->num_uses; use++) {
@@ -8202,10 +8227,14 @@ static bool mir_pure_opcode(anvil_mir_opcode_t op)
 /* A pure operation needing no register of its own besides its result: a
  * pure opcode, or an incoming argument's load (its slot is always there to
  * read; only sibling calls' stores, which end their path, write it, so it
- * goes unread but is not moved). */
-static bool mir_pure_operation(const anvil_mir_instr_t *instr)
+ * goes unread but is not moved); FP arithmetic only where the function
+ * lets its flags go (anvil_mir_func_set_fp_environment_kept). */
+static bool mir_pure_operation(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
 {
     if (!mir_pure_opcode(instr->op) && instr->op != ANVIL_MIR_OP_INCOMING_STACK_ARG)
+        return false;
+    bool arithmetic = instr->op == ANVIL_MIR_OP_ADD || instr->op == ANVIL_MIR_OP_SUB || instr->op == ANVIL_MIR_OP_MUL;
+    if (arithmetic && func->fp_environment_kept && instr->def < func->num_vregs && func->vregs[instr->def].reg_class == ANVIL_MIR_REG_FPR)
         return false;
     for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
         if (instr->clobbers[c] || instr->scratch[c])
@@ -8280,7 +8309,7 @@ static bool mir_remove_dead_values(anvil_mir_func_t *func)
             const anvil_mir_instr_t *instr = &func->instrs[i];
             anvil_mir_vreg_t def = instr->def;
             if (dead[i] || def >= func->num_vregs || uses[def] || func->vregs[def].has_fixed_reg || func->vregs[def].is_live_in ||
-                (!mir_pure_operation(instr) && !mir_read_cannot_fault(func, instr, slot_of)))
+                (!mir_pure_operation(func, instr) && !mir_read_cannot_fault(func, instr, slot_of)))
                 continue;
             dead[i] = true;
             again = true;

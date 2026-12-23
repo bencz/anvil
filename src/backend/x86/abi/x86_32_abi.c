@@ -10,12 +10,13 @@
 static const int x86_fastcall_int_args[] = {X86_ECX, X86_EDX};
 /* Caller-saved registers first: a value that crosses no call takes one
  * before the callee-saved EBX/ESI/EDI, which cost a save and a restore.
- * The spill reserve is the pool's caller-saved part; XMM4 stays out of
- * both, the FP units' own temporary.  (On the x87 unit an FPR number
- * names a home slot in the frame.) */
+ * The spill reserve is the pool's caller-saved part.  XMM4, the SSE2
+ * printers' temporary, comes last: the instructions that write it declare
+ * it as scratch.  (On the x87 unit an FPR number names a home slot in the
+ * frame.) */
 static const int x86_alloc_gpr[] = {X86_ECX, X86_EDX, X86_EAX, X86_EBX, X86_ESI, X86_EDI};
 static const int x86_scratch_gpr[] = {X86_EAX, X86_ECX, X86_EDX};
-static const int x86_alloc_fpr[] = {0, 1, 2, 3, 5, 6, 7};
+static const int x86_alloc_fpr[] = {0, 1, 2, 3, 5, 6, 7, 4};
 static const int x86_scratch_fpr[] = {5, 6, 7};
 /* Every i386 C convention: EAX, ECX, EDX and all XMM registers (x87 home
  * slots survive, but are treated alike). */

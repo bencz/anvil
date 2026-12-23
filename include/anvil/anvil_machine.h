@@ -589,6 +589,13 @@ void anvil_mir_func_set_cpu_model(anvil_mir_func_t *func, anvil_cpu_model_t mode
  * the context's CPU model. */
 void anvil_mir_func_set_loop_alignment(anvil_mir_func_t *func, unsigned bytes, unsigned max_skip);
 unsigned anvil_mir_func_loop_alignment(const anvil_mir_func_t *func, unsigned *max_skip);
+/* Whether the function's FP arithmetic keeps its place and count, for the
+ * flags it raises (the IR function reads the FP environment, or computes
+ * in hexadecimal FP, which traps: anvil_func_set_fp_environment_access):
+ * then an unused FP add, subtract or multiply stays.  Lowering sets it;
+ * false by default. */
+void anvil_mir_func_set_fp_environment_kept(anvil_mir_func_t *func, bool kept);
+bool anvil_mir_func_fp_environment_kept(const anvil_mir_func_t *func);
 /* Where the shared allocation driver writes the function after allocation
  * (anvil_mir_dump_func); NULL by default.  Lowering sets it from the
  * context (anvil_ctx_set_mir_dump). */
@@ -660,6 +667,11 @@ bool anvil_mir_needs_frame_record(const anvil_mir_func_t *func);
  * it runs (by the block frequencies): its padding would run on each
  * fall-in. */
 bool anvil_mir_loop_header_blocks(const anvil_mir_func_t *func, bool *headers);
+/* How many registers of `reg_class` each instruction needs at once: the
+ * values live across it, its operands and its result (registerless values
+ * aside).  Before allocation: a malloc'ed array of one entry per
+ * instruction, NULL without memory. */
+size_t *anvil_mir_class_pressure(const anvil_mir_func_t *func, anvil_mir_reg_class_t reg_class);
 /* The natural loops of a function's block graph: a header and every block
  * that reaches a branch back to it from a block it dominates without
  * passing it, wherever they are laid out (a cold path placed after the

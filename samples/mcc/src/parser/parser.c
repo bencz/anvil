@@ -23,6 +23,8 @@ mcc_parser_t *mcc_parser_create(mcc_context_t *ctx, mcc_preprocessor_t *pp)
     if (!p) return NULL;
     p->ctx = ctx;
     p->pp = pp;
+    p->fenv_access = ctx->options.fp_environment_access;
+    p->fenv_function = false;
     p->types = mcc_type_context_create(ctx);
     if (!p->types) return NULL;
     p->current = NULL;
@@ -258,6 +260,16 @@ bool mcc_parser_match(mcc_parser_t *p, mcc_token_type_t type)
     return parse_match(p, type);
 }
 
+/* #pragma STDC FENV_ACCESS holds to the end of the compound statement
+ * holding it, or of the translation unit; a function reading the FP
+ * environment anywhere in its body reads it throughout. */
+void parse_fenv_access(mcc_parser_t *p)
+{
+    mcc_token_t *pragma = parse_advance(p);
+    p->fenv_access = strcmp(pragma->text, "ON") == 0 || (strcmp(pragma->text, "DEFAULT") == 0 && p->ctx->options.fp_environment_access);
+    p->fenv_function |= p->fenv_access;
+}
+
 mcc_token_t *mcc_parser_expect(mcc_parser_t *p, mcc_token_type_t type, const char *msg)
 {
     return parse_expect(p, type, msg);
@@ -293,6 +305,10 @@ mcc_ast_node_t *mcc_parser_parse(mcc_parser_t *p)
          * early. */
         p->sync_depth = 0;
         mcc_token_t *start = p->peek;
+        if (parse_check(p, TOK_PRAGMA_FENV_ACCESS)) {
+            parse_fenv_access(p);
+            continue;
+        }
         mcc_ast_node_t *decl = parse_declaration(p);
         parse_skip_unconsumed(p, start);
 

@@ -1186,7 +1186,8 @@ typedef struct {
  * kin, both orientations; where the 0 arm keeps a register (stored too),
  * a 1 or -1 isel would read first is loaded on the branch path, never
  * read as isel's zero, and one it reads second is loaded into r0.  A
- * 32-bit arm of all ones held as an unsigned constant is -1 there. */
+ * 32-bit arm of all ones held as an unsigned constant is -1 there, and
+ * on the branch path without isel one li. */
 static const ppc_select_case_t ppc_select_cases[] = {
     {ANVIL_CPU_PPC64_POWER10, true, 1, 0, false, "\tsetbc ", NULL, "\tisel"},
     {ANVIL_CPU_PPC64_POWER10, false, 1, 0, false, "\tsetbcr ", NULL, "\tisel"},
@@ -1201,6 +1202,7 @@ static const ppc_select_case_t ppc_select_cases[] = {
     {ANVIL_CPU_PPC64_POWER9, true, 0, 1, false, "\tisel ", NULL, "\tsetbc"},
     {ANVIL_CPU_PPC64_POWER10, true, UINT32_MAX, 0, false, "\tsetnbc ", NULL, "\tsetbc "},
     {ANVIL_CPU_PPC64_POWER10, true, 0, UINT32_MAX, false, "\tsetnbcr ", NULL, "\tsetbcr "},
+    {ANVIL_CPU_PPC64_970, true, UINT32_MAX, 0, false, "\tli ", ", -1", "\tlis "},
 };
 
 static void test_ppc_select_mir(const ppc_select_case_t *test)
@@ -1236,6 +1238,84 @@ static void test_ppc_select_mir(const ppc_select_case_t *test)
         fprintf(stderr, "%s\n", assembly);
     free(assembly);
     anvil_mir_func_destroy(fn);
+}
+
+typedef enum { ADJACENT_LT, ADJACENT_GT, ADJACENT_GE, ADJACENT_LE, ADJACENT_ULT, ADJACENT_UGT } adjacent_pred_t;
+
+typedef struct {
+    anvil_arch_t arch;
+    anvil_cpu_model_t cpu;
+    uint16_t bits;
+    adjacent_pred_t pred;
+    int64_t bound;
+    const char *compare; /* the compare printed */
+    bool zero_in_r0;     /* the 0 arm still loaded into r0 */
+    bool value;          /* the compare's value returned, no select */
+} adjacent_case_t;
+
+/* a pred c ? x : 0 on PowerPC with isel: where x < c as x <= c - 1 (and
+ * the like) makes the set CR bit pick the 0 arm, isel reads it from r0 as
+ * zero, so no li loads it; not where c - 1 or c + 1 leaves the compare's
+ * immediate range, nor where the 0 arm is already isel's first source.
+ * The compare's value alike (li 1 and isel with r0 as 0), but where
+ * ISA 3.1 sets it by setbc in either polarity. */
+static const adjacent_case_t adjacent_cases[] = {
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 32, ADJACENT_LT, 10, "\tcmpwi 0, %r3, 9\n", false, false},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 32, ADJACENT_GT, 10, "\tcmpwi 0, %r3, 11\n", false, false},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 32, ADJACENT_GT, -5, "\tcmpwi 0, %r3, -4\n", false, false},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 32, ADJACENT_ULT, 100, "\tcmplwi 0, %r3, 99\n", false, false},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 32, ADJACENT_UGT, 65535, "\tcmplwi 0, %r3, 65535\n", true, false},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 32, ADJACENT_LT, -32768, "\tcmpwi 0, %r3, -32768\n", true, false},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 32, ADJACENT_GE, 10, "\tcmpwi 0, %r3, 10\n", false, false},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 32, ADJACENT_LE, 10, "\tcmpwi 0, %r3, 10\n", false, false},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 64, ADJACENT_LT, 10, "\tcmpdi 0, %r3, 9\n", false, false},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER9, 64, ADJACENT_UGT, 7, "\tcmpldi 0, %r3, 8\n", false, false},
+    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_E500MC, 32, ADJACENT_LT, 10, "\tcmpwi 0, %r3, 9\n", false, false},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 32, ADJACENT_LT, 10, "\tcmpwi 0, %r3, 9\n", false, true},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 32, ADJACENT_GE, 10, "\tcmpwi 0, %r3, 10\n", false, true},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, 32, ADJACENT_LT, 10, "\tcmpwi 0, %r3, 10\n", false, true},
+};
+
+static void test_isel_adjacent_constant(const adjacent_case_t *test)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
+    if (!ctx) {
+        CHECK(false, "target context");
+        return;
+    }
+    anvil_ctx_set_cpu(ctx, test->cpu);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    bool is_unsigned = test->pred == ADJACENT_ULT || test->pred == ADJACENT_UGT;
+    anvil_type_t *word = test->bits == 32 ? (is_unsigned ? anvil_type_u32(ctx) : anvil_type_i32(ctx)) : (is_unsigned ? anvil_type_u64(ctx) : anvil_type_i64(ctx));
+    anvil_type_t *params[2] = {word, word};
+    anvil_module_t *module = anvil_module_create(ctx, "adjacent");
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, word, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_value_t *a = anvil_func_get_param(func, 0), *x = anvil_func_get_param(func, 1);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *bound = test->bits == 32 ? (is_unsigned ? anvil_const_u32(ctx, (uint32_t)test->bound) : anvil_const_i32(ctx, (int32_t)test->bound))
+                                            : (is_unsigned ? anvil_const_u64(ctx, (uint64_t)test->bound) : anvil_const_i64(ctx, test->bound));
+    anvil_value_t *zero = test->bits == 32 ? (is_unsigned ? anvil_const_u32(ctx, 0) : anvil_const_i32(ctx, 0)) : (is_unsigned ? anvil_const_u64(ctx, 0) : anvil_const_i64(ctx, 0));
+    anvil_value_t *c = test->pred == ADJACENT_LT    ? anvil_build_cmp_lt(ctx, a, bound, "c")
+                       : test->pred == ADJACENT_GT  ? anvil_build_cmp_gt(ctx, a, bound, "c")
+                       : test->pred == ADJACENT_GE  ? anvil_build_cmp_ge(ctx, a, bound, "c")
+                       : test->pred == ADJACENT_LE  ? anvil_build_cmp_le(ctx, a, bound, "c")
+                       : test->pred == ADJACENT_ULT ? anvil_build_cmp_ult(ctx, a, bound, "c")
+                                                    : anvil_build_cmp_ugt(ctx, a, bound, "c");
+    anvil_build_ret(ctx, test->value ? anvil_build_zext(ctx, c, word, "r") : anvil_build_select(ctx, c, x, zero, "r"));
+    char *assembly = NULL;
+    size_t length = 0;
+    bool printed = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    bool ok = printed && strstr(assembly, test->compare) && (test->value || has_line(assembly, "\tisel ", NULL)) &&
+              has_line(assembly, "\tli %r0, 0", NULL) == test->zero_in_r0;
+    char message[200];
+    snprintf(message, sizeof(message), "isel adjacent constant (arch %d, %u bits, predicate %d, %lld): `%s`, 0 %s r0", (int)test->arch, test->bits, (int)test->pred,
+             (long long)test->bound, test->compare, test->zero_in_r0 ? "in" : "not in");
+    CHECK(ok, message);
+    if (!ok && assembly)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
 }
 
 /* MachineIR gathering with a hook keeping no flags: a, b, x and y set,
@@ -1641,6 +1721,8 @@ int main(void)
     test_constant_arms();
     for (size_t k = 0; k < sizeof(ppc_select_cases) / sizeof(ppc_select_cases[0]); k++)
         test_ppc_select_mir(&ppc_select_cases[k]);
+    for (size_t k = 0; k < sizeof(adjacent_cases) / sizeof(adjacent_cases[0]); k++)
+        test_isel_adjacent_constant(&adjacent_cases[k]);
     static const struct {
         anvil_arch_t arch;
         anvil_cpu_model_t cpu;

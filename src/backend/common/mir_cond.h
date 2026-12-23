@@ -60,6 +60,13 @@ anvil_mir_opcode_t anvil_mir_cond_compare(anvil_mir_cond_t cond);
 uint8_t anvil_mir_cond_all(anvil_mir_order_t order);
 anvil_mir_cond_t anvil_mir_cond_inverse(anvil_mir_cond_t cond);
 anvil_mir_cond_t anvil_mir_cond_swapped(anvil_mir_cond_t cond);
+/* An integer order condition against the constant `c` (a compare of
+ * `bits` bits) as the same test against the adjacent constant: x < c is
+ * x <= c - 1, x <= c is x < c + 1, x > c is x >= c + 1 and x >= c is
+ * x > c - 1.  False for equality, FP and an adjacent constant that wraps;
+ * `*adjacent_c` is sign-extended from `bits` in the signed order,
+ * zero-extended in the unsigned one. */
+bool anvil_mir_cond_adjacent(anvil_mir_cond_t cond, int64_t c, unsigned bits, anvil_mir_cond_t *adjacent, int64_t *adjacent_c);
 /* Holds for every outcome, or for none: no test needed. */
 bool anvil_mir_cond_always(anvil_mir_cond_t cond);
 bool anvil_mir_cond_never(anvil_mir_cond_t cond);
@@ -152,5 +159,47 @@ typedef struct {
     bool constant; /* FALSE or TRUE: no compare, every lane `invert` */
 } anvil_mir_vector_fcmp_t;
 bool anvil_mir_vector_fcmp(const anvil_mir_cond_table_t *compares, anvil_fcmp_pred_t pred, anvil_mir_vector_fcmp_t *plan);
+/* The same for an FP condition. */
+bool anvil_mir_vector_fcmp_of(const anvil_mir_cond_table_t *compares, anvil_mir_cond_t cond, anvil_mir_vector_fcmp_t *plan);
+
+/* An FP select reading only the FP compare right before it
+ * (anvil_mir_isel_feeds_next_select), which a target may print without a
+ * branch: `yes` where `cond` holds for x against y, else `no`.  A bound
+ * (`bound`) is C's left > right ? left : right (`max`) or left < right ?
+ * left : right, a NaN or two equal values giving right: the select picks
+ * the compare's operands by an order compare.  Equal values are one value
+ * but for +0 and -0, so a select that takes the other operand where they
+ * are equal is a bound only when one operand is a nonzero constant; a
+ * target whose maximum and minimum do not give the second operand for two
+ * zeros (`exact_zeros` false) takes a bound only then.  False for arms in
+ * one register where the function keeps the FP environment: the compare
+ * prints, for the flags it raises. */
+typedef struct {
+    size_t select;
+    anvil_mir_cond_t cond;
+    anvil_mir_vreg_t x, y, yes, no;
+    bool bound, max;
+    anvil_mir_vreg_t left, right;
+} anvil_mir_fp_select_t;
+bool anvil_mir_fp_select(const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info, bool exact_zeros, anvil_mir_fp_select_t *plan);
+/* Whether a select that is no bound takes a mask form of several
+ * instructions rather than a branch around one copy.  MachineIR carries
+ * no branch weights, so only where each arm is already there: a constant,
+ * an argument, a loaded value or one the function uses besides.  An arm
+ * computed for the select alone (work if-conversion moved ahead of the
+ * branch) keeps the branch, which a predictable condition makes the
+ * cheaper.  A one-instruction select (a conditional move) needs no such
+ * choice. */
+bool anvil_mir_fp_select_mask_wanted(const anvil_mir_isel_facts_t *facts, const anvil_mir_fp_select_t *plan);
+/* Whether a select form needing a temporary register from its class's
+ * allocatable pool, rather than one the printer keeps aside, fits at
+ * instruction `index`: the temporary is one register more than the select
+ * needs (`held`, anvil_mir_class_pressure), within the `pool`.  Where it
+ * does not, the branch, which needs none, stays. */
+bool anvil_mir_select_temp_fits(const size_t *held, size_t index, size_t pool);
+/* The one compare of `table` giving the mask of `cond` (all ones where it
+ * holds), or of its complement when *inverted comes back true; NULL where
+ * either takes more. */
+const anvil_mir_cond_code_t *anvil_mir_fp_mask_compare(const anvil_mir_cond_table_t *table, anvil_mir_cond_t cond, bool *inverted);
 
 #endif

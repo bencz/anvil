@@ -827,6 +827,8 @@ anvil_mir_func_t *anvil_ppc_lower_func_to_mir(anvil_func_t *func, anvil_ppc_vari
     lower.base.pair_type = ir_pair_type;
     lower.base.wide = (anvil_wide_target_t){ppc_wide_call_helper, &lower, lower.desc->abi_ops->runtime_helpers};
     lower.base.select_classes = ANVIL_IR_SELECT_EVERY_CLASS;
+    /* fsel, xxsel and the ISA 3.0 bounds read an FP compare. */
+    lower.base.fp_compare_select_classes = 1u << ANVIL_MIR_REG_FPR;
     anvil_mir_func_t *mir = anvil_ir_lower_function(&lower.base);
     if (mir)
         anvil_mir_func_set_cpu_features(mir, ppc_usable_features(desc, anvil_mir_func_cpu_features(mir)));

@@ -516,6 +516,11 @@ anvil_error_t anvil_ctx_set_fp_format(anvil_ctx_t *ctx, anvil_fp_format_t fp_for
 /* Get current floating-point format */
 anvil_fp_format_t anvil_ctx_get_fp_format(anvil_ctx_t *ctx);
 
+/* The floating-point environment setting functions created from now on
+ * take (anvil_func_set_fp_environment_access); not accessed by default.
+ * ANVIL_ERR_INVALID_ARG without a context. */
+anvil_error_t anvil_ctx_set_fp_environment_access(anvil_ctx_t *ctx, bool accessed);
+
 /* The bytes of `value` as a floating-point number of `size` bytes (4 or 8)
  * in the target's format (anvil_ctx_get_fp_format) and byte order, for a
  * front end that lays out data itself: IEEE 754 binary32 (`value` rounded
@@ -1096,6 +1101,16 @@ void anvil_func_set_fp_reassociation(anvil_func_t *func, bool enabled);
 /* Permit contracting a*b + c into one fused multiply-add (one rounding
  * instead of two).  Disabled by default. */
 void anvil_func_set_fp_contraction(anvil_func_t *func, bool enabled);
+/* Whether the function may read the floating-point environment: test the
+ * exception flags its FP operations raise, change the rounding mode or
+ * unmask traps (C's FENV_ACCESS).  Not accessed by default: FP operations
+ * run in the default environment (round to nearest, no trap), so the
+ * optimizer may compute one ahead of a branch (hoisting out of a loop, an
+ * if-converted compare) or drop one whose result goes unused.  Accessed,
+ * they run only where and as often as the program runs them.  A new
+ * function takes the context's setting
+ * (anvil_ctx_set_fp_environment_access). */
+void anvil_func_set_fp_environment_access(anvil_func_t *func, bool accessed);
 /* Permit tail calls: from ANVIL_OPT_BASIC, a call whose result the function
  * returns unchanged may release the frame first and jump to the callee (a
  * sibling call), and a self-recursive one may become a loop (from

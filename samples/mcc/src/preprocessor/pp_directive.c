@@ -378,6 +378,41 @@ static void pp_process_pragma_pack(mcc_preprocessor_t *pp, mcc_location_t locati
     pp_skip_line(pp);
 }
 
+/* `#pragma STDC FENV_ACCESS ON|OFF|DEFAULT` goes to the parser as one
+ * token, which keeps its place among the declarations and statements
+ * (-E prints it back on a line of its own). */
+static bool pp_process_fenv_access(mcc_preprocessor_t *pp)
+{
+    /* The line's end stays for pp_skip_line. */
+    mcc_token_t *stdc = mcc_lexer_next(pp->lexer);
+    if (mcc_lexer_peek(pp->lexer)->type != TOK_IDENT)
+        return false;
+    mcc_token_t *name = mcc_lexer_next(pp->lexer);
+    if (strcmp(name->text, "FENV_ACCESS") != 0 || mcc_lexer_peek(pp->lexer)->type != TOK_IDENT)
+        return false;
+    mcc_token_t *state = mcc_lexer_next(pp->lexer);
+    if (strcmp(state->text, "ON") != 0 && strcmp(state->text, "OFF") != 0 && strcmp(state->text, "DEFAULT") != 0)
+        return false;
+    mcc_token_type_t after = mcc_lexer_peek(pp->lexer)->type;
+    if (after != TOK_NEWLINE && after != TOK_EOF) {
+        mcc_error_at(pp->ctx, state->location, "extra tokens after #pragma STDC FENV_ACCESS %s", state->text);
+        return true;
+    }
+    /* An allocation failure is reported fatally by the arena. */
+    mcc_token_t *pragma = mcc_token_create(pp->ctx);
+    char line[64];
+    snprintf(line, sizeof(line), "\n#pragma STDC FENV_ACCESS %s\n", state->text);
+    char *raw_text = pragma ? mcc_strdup(pp->ctx, line) : NULL;
+    if (!raw_text)
+        return true;
+    pragma->type = TOK_PRAGMA_FENV_ACCESS;
+    pragma->text = state->text;
+    pragma->raw_text = raw_text;
+    pragma->location = stdc->location;
+    pp_emit_token(pp, pragma);
+    return true;
+}
+
 /* Process #pragma directive */
 static void pp_process_pragma(mcc_preprocessor_t *pp)
 {
@@ -397,15 +432,18 @@ static void pp_process_pragma(mcc_preprocessor_t *pp)
             mcc_lexer_next(pp->lexer);
             pp_process_pragma_pack(pp, location);
             return;
+        } else if (strcmp(tok->text, "STDC") == 0) {
+            handled = pp_process_fenv_access(pp);
         }
     }
 
     if (!handled) {
         /* Silently ignoring pragmas can change ABI and object layout.
-         * Only `once` and `pack` have implemented semantics; every other
-         * pragma is therefore a hard capability error. */
+         * Only `once`, `pack` and `STDC FENV_ACCESS` have implemented
+         * semantics; every other pragma is therefore a hard capability
+         * error. */
         mcc_error_at(pp->ctx, tok->location,
-                     "unsupported #pragma (only #pragma once and #pragma pack are implemented)");
+                     "unsupported #pragma (only #pragma once, #pragma pack and #pragma STDC FENV_ACCESS are implemented)");
     }
     pp_skip_line(pp);
 }

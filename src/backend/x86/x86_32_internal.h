@@ -29,6 +29,19 @@
 #define X86_NUM_GPR 8
 #define X86_NUM_FPR 8
 
+/* The register classes whose MIR SELECT the CPU prints without a branch:
+ * CMOVcc (P6 and later) selects general registers, the printer FP values
+ * in SSE2 registers; x87 values branch. */
+static inline unsigned x86_select_classes(anvil_cpu_features_t features)
+{
+    unsigned classes = 0;
+    if (features & ANVIL_FEATURE_X86_CMOV)
+        classes |= 1u << ANVIL_MIR_REG_GPR;
+    if (features & ANVIL_FEATURE_X86_SSE2)
+        classes |= 1u << ANVIL_MIR_REG_FPR;
+    return classes;
+}
+
 typedef enum { X86_DECOR_NONE = 0, X86_DECOR_STDCALL, X86_DECOR_FASTCALL } x86_decor_style_t;
 
 typedef enum { X86_PLAT_ELF = 0, X86_PLAT_MACHO, X86_PLAT_COFF } x86_platform_t;
@@ -150,7 +163,7 @@ int64_t x86_stack_arg_slot_size(anvil_type_t *type);
  * overwrites in emitting it: as printer scratch where it writes them before
  * reading every operand, as clobbers where only values living across the
  * instruction are at risk. */
-bool x86_annotate_printer_registers(anvil_mir_func_t *mir);
+bool x86_annotate_printer_registers(anvil_mir_func_t *mir, size_t fpr_pool);
 
 /* Emits one function at a relocation model (position independence on
  * ELF only). */

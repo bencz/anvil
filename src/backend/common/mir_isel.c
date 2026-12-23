@@ -523,6 +523,17 @@ bool anvil_mir_isel_fp_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_v
     return true;
 }
 
+bool anvil_mir_isel_fp_known(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, bool *zero)
+{
+    const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(facts->mir, vreg);
+    uint64_t bits;
+    if (!info || !anvil_mir_isel_fp_constant(facts, vreg, &bits))
+        return false;
+    /* Shifted left once, the sign leaves the value's width. */
+    *zero = !anvil_mir_isel_fp_bits(info->size_bits, (int64_t)(bits << 1));
+    return true;
+}
+
 bool anvil_mir_isel_unheld_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, int64_t *out)
 {
     return anvil_mir_isel_in_place(facts, vreg) && anvil_mir_isel_constant(facts, vreg, out);
@@ -1051,6 +1062,15 @@ int anvil_mir_isel_register(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg)
 {
     const anvil_regalloc_assignment_t *at = vreg == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_assignment(mir, vreg);
     return at && !at->spilled ? at->phys_reg : -1;
+}
+
+bool anvil_mir_isel_register_listed(const int *regs, size_t count, int reg)
+{
+    for (size_t i = 0; regs && i < count; i++) {
+        if (regs[i] == reg)
+            return true;
+    }
+    return false;
 }
 
 /* The register `vreg` is in (-1: none, spilled or unassigned). */

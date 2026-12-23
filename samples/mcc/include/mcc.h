@@ -71,6 +71,7 @@ struct mcc_options {
     bool fp_vectorization;         /* Permit independent FP lanes to share instructions. */
     bool fp_reassociation;         /* Permit reordering FP additions (-fassociative-math). */
     bool fp_contraction;           /* Permit fusing a*b+c (-ffp-contract=fast). */
+    bool fp_environment_access;    /* Code reads the FP environment (-frounding-math, -ffp-model=strict). */
     bool no_builtin;               /* Library names are ordinary functions (-fno-builtin, -ffreestanding). */
     bool no_math_errno;            /* Math routines need not set errno (-fno-math-errno). */
     bool wrapv;                    /* Signed integer overflow wraps (-fwrapv). */

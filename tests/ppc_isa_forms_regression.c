@@ -80,9 +80,14 @@ static anvil_value_t *param(anvil_func_t *func, size_t index)
     return anvil_func_get_param(func, index);
 }
 
+/* Functions that do not read the FP environment (accessed by default). */
+static bool fp_unread = false;
+
 static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    if (ctx)
+        anvil_ctx_set_fp_environment_access(ctx, !fp_unread);
     if (!ctx || anvil_ctx_set_cpu(ctx, cpu) != ANVIL_OK || (disabled_features && anvil_ctx_disable_feature(ctx, disabled_features) != ANVIL_OK) ||
         anvil_ctx_set_reloc_model(ctx, reloc_model) != ANVIL_OK) {
         anvil_ctx_destroy(ctx);
@@ -527,6 +532,12 @@ static void test_fp_selects(void)
 {
     for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
         anvil_arch_t arch = arches[a];
+        /* xscmpgtdp raises the invalid exception on a quiet NaN, which
+         * fcmpu does not: the mask only where the FP environment is not
+         * read. */
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_GREATER, "a > b ? c : d", "\txscmpgtdp", NULL, false);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_GREATER, "a > b ? c : d", "\tfcmpu", NULL, true);
+        fp_unread = true;
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_GREATER, "a > b ? c : d", "\txscmpgtdp", NULL, true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_GREATER, "a > b ? c : d", "\txxsel", NULL, true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_GREATER, "a > b ? c : d", "\tfcmpu", NULL, false);
@@ -534,7 +545,15 @@ static void test_fp_selects(void)
         /* !(a < b) is b > a's complement: the mask of b > a picks d. */
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_NOT_LESS, "!(a < b) ? c : d", "\txscmpgtdp", "%vs32, %vs2, %vs1", true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_NOT_LESS, "!(a < b) ? c : d", "\txxsel", "%vs1, %vs3, %vs4, %vs32", true);
+        fp_unread = false;
+        /* fsel raises nothing, where fcmpu raises the invalid exception
+         * on a signaling NaN: only where the FP environment is not read. */
+        expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", SELECT_NONNEGATIVE, "a >= 0 ? c : d", "\tfsel", NULL, false);
+        expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", SELECT_NONNEGATIVE, "a >= 0 ? c : d", "\tfcmpu", NULL, true);
+        fp_unread = true;
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", SELECT_NONNEGATIVE, "a >= 0 ? c : d", "\tfsel", "%f1, %f1, %f2, %f3", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", SELECT_NONNEGATIVE, "a >= 0 ? c : d", "\tfcmpu", NULL, false);
+        fp_unread = false;
         /* a <> b is two VSX compares: the select keeps fcmpu, its two bits ORed into CR5, and a branch. */
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_APART, "a <> b ? c : d", "\tfcmpu", NULL, true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_APART, "a <> b ? c : d", "\tcror", "20, ", true);
@@ -555,8 +574,11 @@ static void test_fp_selects(void)
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", BOUND_MAX, "a > 2.5 ? a : 2.5", "\txsmaxcdp", NULL, false);
         /* Every 64-bit CPU has the graphics group. */
         if (arch == ANVIL_ARCH_PPC32) {
+            fp_unread = true;
             expect(arch, ANVIL_CPU_PPC_G4E, "7450", SELECT_NONNEGATIVE, "a >= 0 ? c : d", "\tfsel", NULL, true);
             expect(arch, ANVIL_CPU_PPC_601, "601", SELECT_NONNEGATIVE, "a >= 0 ? c : d", "\tfsel", NULL, false);
+            fp_unread = false;
+            expect(arch, ANVIL_CPU_PPC_G4E, "7450", SELECT_NONNEGATIVE, "a >= 0 ? c : d", "\tfsel", NULL, false);
         }
     }
 }

@@ -129,6 +129,7 @@ static const char *token_names[] = {
     [TOK_ELLIPSIS]      = "...",
     [TOK_NEWLINE]       = "newline",
     [TOK_PRAGMA_PACK]   = "#pragma pack",
+    [TOK_PRAGMA_FENV_ACCESS] = "#pragma STDC FENV_ACCESS",
 };
 
 const char *mcc_token_type_name(mcc_token_type_t type)

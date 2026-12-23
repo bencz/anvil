@@ -3,6 +3,7 @@
  * the effects of a call (inferred, or a declaration's contract). */
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_opt.h>
+#include "../src/opt/opt_utils.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -444,6 +445,32 @@ static bool run_inference_case(anvil_arch_t arch, shape_t shape, use_t use, size
     anvil_module_destroy(module);
     anvil_ctx_destroy(ctx);
     return valid;
+}
+
+/* return a * 3.0: a function reading the FP environment keeps OBSERVABLE
+ * and MAY_TRAP (its calls stay in order with the environment's routines);
+ * one ignoring it has neither, but for MAY_TRAP where its FP is
+ * hexadecimal (an exponent overflow interrupts whatever the setting). */
+static void test_fp_environment(anvil_arch_t arch)
+{
+    for (int unread = 0; unread < 2; unread++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "fp_environment");
+        anvil_type_t *f64 = anvil_type_f64(ctx);
+        anvil_type_t *params[] = { f64 };
+        anvil_func_t *func = anvil_func_create(module, "scale", anvil_type_func(ctx, f64, params, 1, false), ANVIL_LINK_INTERNAL);
+        anvil_func_set_fp_environment_access(func, !unread);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_build_ret(ctx, anvil_build_fmul(ctx, anvil_func_get_param(func, 0), anvil_const_f64(ctx, 3.0), "scaled"));
+        bool ignored = unread && anvil_ctx_get_fp_format(ctx) != ANVIL_FP_HFP;
+        bool inferred = anvil_opt_infer_call_effects(func);
+        check(inferred && ((func->effects_ruled_out & ANVIL_EFFECT_OBSERVABLE) != 0) == (bool)unread,
+              "FP arithmetic is observable only where the FP environment is read");
+        check(inferred && ((func->effects_ruled_out & ANVIL_EFFECT_MAY_TRAP) != 0) == ignored,
+              "FP arithmetic may trap where the FP environment is read and in hexadecimal FP");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
 }
 
 static void test_inference(anvil_arch_t arch, bool sweep)
@@ -921,8 +948,10 @@ int main(void)
         ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64,
         ANVIL_ARCH_PPC64LE, ANVIL_ARCH_S370, ANVIL_ARCH_S390, ANVIL_ARCH_ZARCH,
     };
-    for (size_t index = 0; index < sizeof(archs) / sizeof(archs[0]); index++)
+    for (size_t index = 0; index < sizeof(archs) / sizeof(archs[0]); index++) {
         test_inference(archs[index], index == 0);
+        test_fp_environment(archs[index]);
+    }
     test_load_forwarding();
     test_dead_store();
     test_call_cse();

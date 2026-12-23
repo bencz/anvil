@@ -45,8 +45,9 @@ typedef struct {
     bool call_hi_moved;
 } x86_mir_emit_t;
 
-/* XMM registers of the shared SSE printer: XMM4, never allocated, and
- * XMM7, the scratch that reductions and accumulations declare
+/* XMM registers of the SSE2 unit's printers: XMM4 (x86_gas_t.fp_temp)
+ * and XMM7, the vector printer's second temporary, both allocatable: each
+ * instruction that may write one declares it as scratch
  * (x86_annotate_printer_registers). */
 #define X86_SSE_TEMP 4
 #define X86_SSE_TEMP2 7

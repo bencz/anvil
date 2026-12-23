@@ -483,6 +483,52 @@ static bool run_count_case(size_t target_index, size_t allowance, bool *complete
 
 /* Without vector lanes (S/390) the count stays scalar and its zero
  * extension is unchanged: the pass reports nothing done. */
+/* c[i] = a[i] > b[i] ? a[i] : b[i] over f32 vectorizes where the function
+ * does not read the FP environment, and stays scalar where it does: lane
+ * compares raise the invalid exception on a quiet NaN on some targets, the
+ * scalar ones there print quiet compares. */
+static bool run_fp_compare_case(const target_case_t *target, bool accessed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    if (target->cpu)
+        anvil_ctx_set_cpu(ctx, target->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "fp_compare");
+    anvil_type_t *f32 = anvil_type_f32(ctx), *pointer = anvil_type_ptr(ctx, f32), *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {pointer, pointer, pointer, i32};
+    anvil_func_t *func = anvil_func_create(module, "larger", anvil_type_func(ctx, anvil_type_void(ctx), params, 4, false), ANVIL_LINK_EXTERNAL);
+    anvil_func_set_fp_vectorization(func, true);
+    anvil_func_set_fp_environment_access(func, accessed);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *index = anvil_build_phi(ctx, i32, "i");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, index, anvil_func_get_param(func, 3), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *a = anvil_build_load(ctx, f32, anvil_build_gep(ctx, f32, anvil_func_get_param(func, 0), &index, 1, "a.address"), "a");
+    anvil_value_t *b = anvil_build_load(ctx, f32, anvil_build_gep(ctx, f32, anvil_func_get_param(func, 1), &index, 1, "b.address"), "b");
+    anvil_value_t *larger = anvil_build_select(ctx, anvil_build_fcmp(ctx, ANVIL_FCMP_OGT, a, b, "greater"), a, b, "larger");
+    anvil_build_store(ctx, larger, anvil_build_gep(ctx, f32, anvil_func_get_param(func, 2), &index, 1, "c.address"));
+    anvil_value_t *next = anvil_build_add(ctx, index, anvil_const_i32(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(index, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(index, next, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+    anvil_pass_result_t status = anvil_pass_loop_vectorize(func);
+    char error[256] = {0};
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_func_verify(func, error, sizeof(error)) && status == (accessed ? ANVIL_PASS_RUN_UNCHANGED : ANVIL_PASS_RUN_CHANGED) &&
+                 anvil_module_codegen(module, &assembly, &length) == ANVIL_OK;
+    free(assembly);
+    if (!valid)
+        fprintf(stderr, "loop vectorize FP compare failure: arch=%d accessed=%d status=%d error=%s\n", (int)target->arch, accessed, status, error);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 static bool run_scalar_count_case(void)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390, NULL);
@@ -1519,6 +1565,10 @@ int main(void)
                 return 1;
         }
         if (!completed)
+            return 1;
+    }
+    for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
+        if (!run_fp_compare_case(&targets[target], false) || !run_fp_compare_case(&targets[target], true))
             return 1;
     }
     for (size_t test = 0; test < sizeof(saturate_cases) / sizeof(saturate_cases[0]); test++) {

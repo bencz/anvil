@@ -227,6 +227,81 @@ cleanup:
     return ok;
 }
 
+static size_t class_members(const uint64_t *live, const uint64_t *members, size_t words)
+{
+    size_t count = 0;
+    for (size_t word = 0; word < words; word++) {
+        for (uint64_t bits = live[word] & members[word]; bits; bits &= bits - 1)
+            count++;
+    }
+    return count;
+}
+
+size_t *anvil_mir_class_pressure(const anvil_mir_func_t *func, anvil_mir_reg_class_t reg_class)
+{
+    if (!func)
+        return NULL;
+    size_t instrs = func->num_instrs, blocks = func->num_blocks;
+    anvil_mir_liveness_t liveness = {0};
+    bool computed = anvil_mir_compute_liveness(func, &liveness);
+    size_t words = liveness.words_per_block;
+    size_t *held = calloc(instrs ? instrs : 1, sizeof(*held));
+    size_t *order = calloc(instrs ? instrs : 1, sizeof(*order));
+    size_t *start = calloc(blocks + 1, sizeof(*start));
+    uint64_t *live = calloc(words ? words : 1, sizeof(*live));
+    uint64_t *members = calloc(words ? words : 1, sizeof(*members));
+    bool ok = computed && held && order && start && live && members;
+    for (size_t value = 0; ok && value < func->num_vregs; value++) {
+        if (func->vregs[value].reg_class == reg_class && !func->vregs[value].registerless)
+            members[value / 64] |= UINT64_C(1) << (value % 64);
+    }
+    /* Each block's instructions in order (a block's need not be
+     * contiguous), walked backward from what lives out of it; filling
+     * `order` leaves start[b] at block b's end, so block b begins at
+     * start[b - 1]. */
+    for (size_t index = 0; ok && index < instrs; index++)
+        start[func->instrs[index].block + 1]++;
+    for (size_t block = 0; ok && block < blocks; block++)
+        start[block + 1] += start[block];
+    for (size_t index = 0, *next = start; ok && index < instrs; index++)
+        order[next[func->instrs[index].block]++] = index;
+    for (size_t block = blocks; ok && words && block-- > 0;) {
+        size_t first = block ? start[block - 1] : 0;
+        memcpy(live, liveness.live_out + block * words, words * sizeof(*live));
+        /* The class's live values, counted once per block and then kept
+         * as each instruction's definition leaves and its uses enter. */
+        size_t count = class_members(live, members, words);
+        for (size_t k = start[block]; k-- > first;) {
+            const anvil_mir_instr_t *instr = &func->instrs[order[k]];
+            bool defines = instr->def < func->num_vregs;
+            bool member_def = defines && (members[instr->def / 64] >> (instr->def % 64) & 1);
+            if (defines && (live[instr->def / 64] >> (instr->def % 64) & 1)) {
+                live[instr->def / 64] &= ~(UINT64_C(1) << (instr->def % 64));
+                count -= member_def;
+            }
+            for (size_t use = 0; use < instr->num_uses; use++) {
+                anvil_mir_vreg_t value = instr->uses[use];
+                if (value >= func->num_vregs || (live[value / 64] >> (value % 64) & 1))
+                    continue;
+                live[value / 64] |= UINT64_C(1) << (value % 64);
+                count += members[value / 64] >> (value % 64) & 1;
+            }
+            bool counted_def = member_def && !(live[instr->def / 64] >> (instr->def % 64) & 1);
+            held[order[k]] = count + (counted_def ? 1 : 0);
+        }
+    }
+    anvil_mir_liveness_destroy(&liveness);
+    free(order);
+    free(start);
+    free(live);
+    free(members);
+    if (!ok) {
+        free(held);
+        return NULL;
+    }
+    return held;
+}
+
 bool anvil_mir_dominance_build(const anvil_mir_func_t *func, const anvil_mir_cfg_t *cfg, anvil_mir_dominance_t *dom)
 {
     memset(dom, 0, sizeof(*dom));

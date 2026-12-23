@@ -446,6 +446,42 @@ static const anvil_mir_cond_code_t sse_fp_compares[] = {
 #define SSE_VEX_FIRST 4
 #define SSE_LEGACY_COMPARES (SSE_VEX_FIRST + 8)
 
+const anvil_mir_cond_table_t *x86_sse_fp_compares(bool vex)
+{
+    static const anvil_mir_cond_table_t legacy = {sse_fp_compares, SSE_LEGACY_COMPARES};
+    static const anvil_mir_cond_table_t forms = {sse_fp_compares + SSE_VEX_FIRST, sizeof(sse_fp_compares) / sizeof(sse_fp_compares[0]) - SSE_VEX_FIRST};
+    return vex ? &forms : &legacy;
+}
+
+/* The predicates that raise the invalid exception on a signaling NaN
+ * only, as ucomiss does: the legacy forms' eq, unord, neq and ord, then
+ * the VEX forms' others (EQ_UQ 8, NEQ_OQ 12, LT_OQ 17, LE_OQ 18, NLT_UQ
+ * 21, NLE_UQ 22, NGE_UQ 25, NGT_UQ 26, GE_OQ 29, GT_OQ 30). */
+static const anvil_mir_cond_code_t sse_fp_quiet_compares[] = {
+    {"0", MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
+    {"3", MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"4", MIR_LT | MIR_GT | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"7", MIR_LT | MIR_GT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
+    {"8", MIR_EQ | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"12", MIR_LT | MIR_GT, ANVIL_MIR_ORDERS_FP, 0},
+    {"17", MIR_LT, ANVIL_MIR_ORDERS_FP, 0},
+    {"18", MIR_LT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
+    {"21", MIR_GT | MIR_EQ | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"22", MIR_GT | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"25", MIR_LT | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"26", MIR_LT | MIR_EQ | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
+    {"29", MIR_GT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
+    {"30", MIR_GT, ANVIL_MIR_ORDERS_FP, 0},
+};
+#define SSE_LEGACY_QUIET_COMPARES 4
+
+const anvil_mir_cond_table_t *x86_sse_fp_quiet_compares(bool vex)
+{
+    static const anvil_mir_cond_table_t legacy = {sse_fp_quiet_compares, SSE_LEGACY_QUIET_COMPARES};
+    static const anvil_mir_cond_table_t forms = {sse_fp_quiet_compares, sizeof(sse_fp_quiet_compares) / sizeof(sse_fp_quiet_compares[0])};
+    return vex ? &forms : &legacy;
+}
+
 /* Whether a compare's operands may be exchanged: its outcomes hold less
  * exactly when they hold greater. */
 static bool sse_symmetric(const anvil_mir_cond_code_t *code)
@@ -467,12 +503,10 @@ static bool sse_needs_temp(x86_sse_printer_t *p, const anvil_mir_cond_code_t *co
 static void sse_fcmp(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t lhs,
                      anvil_mir_vreg_t rhs)
 {
-    static const anvil_mir_cond_table_t legacy = {sse_fp_compares, SSE_LEGACY_COMPARES};
-    static const anvil_mir_cond_table_t vex = {sse_fp_compares + SSE_VEX_FIRST, sizeof(sse_fp_compares) / sizeof(sse_fp_compares[0]) - SSE_VEX_FIRST};
     anvil_mir_vector_fcmp_t plan;
     const char *dst = sse_reg(p, info->def);
     unsigned bytes = sse_bytes(p, info->def);
-    if (p->failed || !anvil_mir_vector_fcmp(sse_vex(p) ? &vex : &legacy, info->fcmp_pred, &plan)) {
+    if (p->failed || !anvil_mir_vector_fcmp(x86_sse_fp_compares(sse_vex(p)), info->fcmp_pred, &plan)) {
         p->failed = true;
         return;
     }

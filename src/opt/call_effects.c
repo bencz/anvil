@@ -116,6 +116,15 @@ unsigned anvil_opt_instruction_effects(const anvil_instr_t *instr)
         return access_effects(instr, pointer, size, write);
     if (anvil_op_has(instr->op, ANVIL_OPF_TRAPS))
         return instr->num_operands == 2 && !division_may_trap(instr) ? 0 : ANVIL_EFFECT_MAY_TRAP;
+    /* An FP operation in a function reading the FP environment raises
+     * flags its callers may test and may trap (the environment may unmask
+     * traps): a call stays where it is, in order with the environment's
+     * routines.  Hexadecimal FP arithmetic may trap whatever the setting,
+     * but its flags are observable only where the environment is read. */
+    if (anvil_opt_fp_environment_effect(instr)) {
+        const anvil_func_t *func = instr->parent ? instr->parent->parent : NULL;
+        return (func && !func->fp_environment_accessed ? 0 : ANVIL_EFFECT_OBSERVABLE) | ANVIL_EFFECT_MAY_TRAP;
+    }
     /* Undefined for some operands (a shift by the width or more): a call
      * must not run where the body would not, as for a trap. */
     return anvil_opt_pure(instr) && !anvil_opt_speculatable(instr) ? ANVIL_EFFECT_MAY_TRAP : 0;

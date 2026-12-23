@@ -92,6 +92,17 @@ test-codegen: $(TARGET) | $(TEST_OUTPUT_DIR)
 	@$(CC) -o $(TEST_OUTPUT_DIR)/no_strict_aliasing $(TEST_OUTPUT_DIR)/no_strict_aliasing.s
 	@test "$$($(TEST_OUTPUT_DIR)/no_strict_aliasing)" = 0
 	@echo "Alias classes: C's effective types, none under -fno-strict-aliasing"
+	@printf "  %-50s " "FP environment flags"
+	@for flags in "0" "1 -frounding-math" "1 -ffp-model=strict" "0 -frounding-math -fno-rounding-math" "0 -ffp-model=strict -ffp-model=precise"; do \
+		set -- $$flags; kept=$$1; shift; \
+		./$(TARGET) -arch=x86_64 -std=c99 -O2 "$$@" -o $(TEST_OUTPUT_DIR)/fp_environment_flags.s $(TESTDIR)/fp_environment_flags.c || exit 1; \
+		if grep -q mulsd $(TEST_OUTPUT_DIR)/fp_environment_flags.s; then found=1; else found=0; fi; \
+		if [ "$$found" != "$$kept" ]; then echo "FAILED ($$*)"; exit 1; fi; \
+	done; echo "OK"
+	@printf "  %-50s " "FENV_ACCESS pragma reach"
+	@./$(TARGET) -arch=x86_64 -std=c99 -O2 -o $(TEST_OUTPUT_DIR)/fenv_access_pragma.s $(TESTDIR)/fenv_access_pragma.c || exit 1; \
+	count=$$(grep -c mulsd $(TEST_OUTPUT_DIR)/fenv_access_pragma.s); \
+	if [ "$$count" != 2 ]; then echo "FAILED ($$count products kept, 2 expected)"; exit 1; fi; echo "OK"
 	@echo "=========================================="
 	@echo "Code generation tests complete."
 	@echo "=========================================="

@@ -136,6 +136,14 @@ typedef struct {
      * rule. */
     int atomic_temp;
     bool atomic_temp_scratch;
+    /* The XMM register the printer may overwrite, -1 where FP values are
+     * not in XMM registers (x87): at any instruction, or where one declares
+     * it as scratch when it is in the allocator's pool. */
+    int fp_temp;
+    bool fp_temp_allocatable;
+    /* The FP select the FP compare before it planned (x86_fp_select_plan;
+     * select SIZE_MAX: none). */
+    anvil_mir_fp_select_t fp_select;
     bool (*has_byte)(int phys);
     void (*fp_load)(void *gas, anvil_mir_vreg_t vreg, const char *mem);
     void (*fp_store)(void *gas, anvil_mir_vreg_t vreg, const char *mem);
@@ -187,6 +195,9 @@ const char *x86_gas_vector_operand(int phys, unsigned bytes);
 /* Sets what follows from the function's CPU (its features and model:
  * `vex`, `length_changing_prefixes`) and its vregs (`upper_vectors`). */
 void x86_gas_init_cpu(x86_gas_t *gas);
+/* The SSE temporary (-1: none), allocatable where the `count` registers of
+ * the FP allocation `pool` hold it. */
+void x86_gas_set_fp_temp(x86_gas_t *gas, int temp, const int *pool, int count);
 /* vzeroupper where the function wrote vector registers above 128 bits:
  * before every call (a sibling call's jump too) and return, so neither the
  * callee's nor the caller's legacy SSE code pays for their dirty upper
@@ -233,6 +244,11 @@ int x86_gas_result_register(const anvil_mir_func_t *mir, const anvil_mir_instr_i
  * reads its count from there: marks that operand so
  * (anvil_mir_set_instr_operand_reg). */
 bool x86_gas_annotate_count(anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, uint64_t gpr_scratch);
+/* The FP select the FP compare at `index` leaves to the next instruction
+ * (anvil_mir_fp_select, exact zeros), no bound where the function keeps the
+ * FP environment: maxss and minss raise the invalid exception on a quiet
+ * NaN, the branch's ucomiss does not. */
+bool x86_fp_select_read(const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info, anvil_mir_fp_select_t *plan);
 /* Whether a shift of the general-register value `def` by a register count
  * reads the count from CL (a printer temporary): BMI2's shlx/shrx/sarx
  * take it in any register, for 32- and 64-bit values. */

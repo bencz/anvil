@@ -639,9 +639,30 @@ static inline uint64_t anvil_opt_mul_high(uint64_t a, uint64_t b, unsigned bits,
     return high;
 }
 
+/* Whether an operation's only effect on the floating-point environment may
+ * be ignored (anvil_func_fp_environment_free). */
+static inline bool anvil_opt_fp_environment_free(const anvil_instr_t *instr)
+{
+    return anvil_op_has(instr->op, ANVIL_OPF_FP_ENV) && anvil_func_fp_environment_free(instr->parent ? instr->parent->parent : NULL);
+}
+
+/* Whether an operation's effect on the floating-point environment (the
+ * flags it raises, the rounding mode it reads, a trap) must be kept: it
+ * touches the environment and its function reads it.  A hexadecimal FP
+ * compare touches nothing: that format has no NaN to raise the invalid
+ * exception on. */
+static inline bool anvil_opt_fp_environment_effect(const anvil_instr_t *instr)
+{
+    if (!anvil_op_has(instr->op, ANVIL_OPF_FP_ENV) || anvil_opt_fp_environment_free(instr))
+        return false;
+    const anvil_func_t *func = instr->parent ? instr->parent->parent : NULL;
+    return instr->op != ANVIL_OP_FCMP || !anvil_func_fp_hexadecimal(func);
+}
+
 /* Instructions without effects: they cannot trap, touch memory or the
- * floating-point environment.  Moving one to every path that already runs
- * it (sinking into successors, copying a loop's iterations) is safe. */
+ * floating-point environment (or the function ignores it).  Moving one to
+ * every path that already runs it (sinking into successors, copying a
+ * loop's iterations) is safe. */
 static inline bool anvil_opt_pure(const anvil_instr_t *instr)
 {
     switch (instr->op) {
@@ -686,9 +707,11 @@ static inline bool anvil_opt_pure(const anvil_instr_t *instr)
     case ANVIL_OP_INTTOPTR:
     case ANVIL_OP_GEP:
     case ANVIL_OP_STRUCT_GEP:
+    case ANVIL_OP_FNEG:
+    case ANVIL_OP_FABS:
         return true;
     default:
-        return false;
+        return anvil_op_has(instr->op, ANVIL_OPF_FP_ENV) && !anvil_opt_fp_environment_effect(instr);
     }
 }
 
@@ -1173,10 +1196,10 @@ bool anvil_opt_same_expression(const anvil_instr_t *left, const anvil_instr_t *r
 
 /* Whether control may leave the function at `instr` with memory as it stands, for a handler or a caller to see: a
  * trap or a fault, an unwind, a call that never returns, an observable effect (anvil_opt_instruction_effects), a
- * floating-point exception, or a stack allocation that may overflow. */
+ * floating-point exception where it is kept (anvil_opt_fp_environment_effect), or a stack allocation that may overflow. */
 static inline bool anvil_opt_may_leave(const anvil_instr_t *instr)
 {
-    return (anvil_opt_instruction_effects(instr) & ANVIL_OPT_CALL_ESCAPES) || anvil_op_has(instr->op, ANVIL_OPF_FP_ENV) ||
+    return (anvil_opt_instruction_effects(instr) & ANVIL_OPT_CALL_ESCAPES) || anvil_opt_fp_environment_effect(instr) ||
            instr->op == ANVIL_OP_ALLOCA;
 }
 

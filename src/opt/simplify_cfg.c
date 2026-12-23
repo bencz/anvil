@@ -526,12 +526,18 @@ static bool simplify_const_branch(anvil_block_t *block)
 enum { SPECULATION_LIMIT = 8 };
 
 /* Instructions before the side block's terminator, or SIZE_MAX when one
- * may not be speculated. */
+ * may not be speculated, or should not: FP arithmetic and conversions, even
+ * where the function does not read the FP environment.  Each takes several
+ * cycles on every target; speculated, it runs on both paths of a branch
+ * the IR carries no weight for, so one presumed predictable, and where a
+ * mask is longer than that branch the select of an arm made for it alone
+ * keeps the branch as well (anvil_mir_fp_select_mask_wanted).  An FP
+ * compare may run ahead. */
 static size_t speculated_count(const anvil_block_t *side)
 {
     size_t count = 0;
     for (const anvil_instr_t *instr = side->first; instr && instr != side->last; instr = instr->next) {
-        if (!anvil_opt_speculatable(instr))
+        if (!anvil_opt_speculatable(instr) || (anvil_op_has(instr->op, ANVIL_OPF_FP_ENV) && instr->op != ANVIL_OP_FCMP))
             return SIZE_MAX;
         count++;
     }

@@ -1154,6 +1154,20 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
     if (!hints)
         return NULL;
     const anvil_mir_instr_t **defs = anvil_mir_single_definitions(func);
+    /* Each value's reads, saturating. */
+    uint8_t *reads = calloc(func->num_vregs ? func->num_vregs : 1, sizeof(*reads));
+    if (!reads) {
+        free(defs);
+        free(hints);
+        return NULL;
+    }
+    for (size_t index = 0; index < func->num_instrs; index++) {
+        for (size_t use = 0; use < func->instrs[index].num_uses; use++) {
+            anvil_mir_vreg_t value = func->instrs[index].uses[use];
+            if (value < func->num_vregs && reads[value] < UINT8_MAX)
+                reads[value]++;
+        }
+    }
     for (size_t value = 0; value < func->num_vregs; value++) {
         hints[value].fixed = -1;
         hints[value].num_partners = 0;
@@ -1194,13 +1208,20 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
         /* A select on a two-address class, or one whose selects copy,
          * copies one arm into its result and moves the other in
          * conditionally (either way round): an arm's register saves the
-         * copy. */
+         * copy, the second arm's first.  On a two-address class an arm
+         * only the select reads goes first: its register is free from the
+         * select on, where the other arm, the operand it was computed from
+         * (y > c ? y - c : y), took a copy to keep.  Where selects branch
+         * around a copy, which copy runs is the branch's odds, which the
+         * allocator does not know, so the order stays. */
         if (instr->op == ANVIL_MIR_OP_SELECT && instr->def != ANVIL_MIR_NO_VREG && instr->num_uses == 3) {
             anvil_mir_vreg_t def = instr->def;
             const anvil_regalloc_class_config_t *config = config_for_class(configs, num_configs, func->vregs[def].reg_class);
             bool copies = config && (config->two_address || config->select_copies);
-            for (size_t arm = 3; copies && !func->vregs[def].has_fixed_reg && arm-- > 1;) {
-                anvil_mir_vreg_t value = instr->uses[arm];
+            bool first_arm_first = config && config->two_address && instr->uses[1] < func->num_vregs && instr->uses[2] < func->num_vregs &&
+                                   reads[instr->uses[1]] == 1 && reads[instr->uses[2]] != 1;
+            for (size_t arm = 0; copies && !func->vregs[def].has_fixed_reg && arm < 2; arm++) {
+                anvil_mir_vreg_t value = instr->uses[first_arm_first ? 1 + arm : 2 - arm];
                 if (func->vregs[value].reg_class != func->vregs[def].reg_class || func->vregs[value].registerless)
                     continue;
                 add_partner(&hints[def], value);
@@ -1244,6 +1265,7 @@ static copy_hint_t *build_copy_hints(const anvil_mir_func_t *func, const anvil_r
         }
     }
     free(defs);
+    free(reads);
     return hints;
 }
 

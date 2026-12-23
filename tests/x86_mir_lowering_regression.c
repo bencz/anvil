@@ -1062,6 +1062,170 @@ static void test_byte_compare_fixed_eax_result_survives_scratch_restore(void)
     anvil_mir_func_destroy(mir);
 }
 
+/* i386 with SSE2: XMM4 is the allocation pool's last register and the
+ * printer's temporary, so every instruction whose printer may write it
+ * declares it as scratch (x86_uses_sse_temp): nothing live across one sits
+ * there.  Two values die at the instruction and six live across it, eight
+ * with the pool's eight registers, so without the declaration the sixth
+ * would take XMM4. */
+enum { X86_TEST_ECX = 1, X86_TEST_SSE_TEMP = 4, X86_TEST_LIVE_ACROSS = 6 };
+
+/* The FP environment not kept, as in a function that does not read it:
+ * the select forms that raise the invalid exception on a quiet NaN are
+ * taken. */
+static anvil_mir_func_t *sse_mir(const char *name)
+{
+    anvil_mir_func_t *mir = anvil_mir_func_create(name);
+    if (mir) {
+        anvil_mir_func_set_cpu_features(mir, ANVIL_FEATURE_X86_SSE | ANVIL_FEATURE_X86_SSE2 | ANVIL_FEATURE_X86_CMOV);
+    }
+    return mir;
+}
+
+/* The address the FP values load from: ECX at entry. */
+static anvil_mir_vreg_t sse_base(anvil_mir_func_t *mir)
+{
+    anvil_mir_vreg_t base = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32);
+    return anvil_mir_set_live_in(mir, base, true) && anvil_mir_set_fixed_reg(mir, base, X86_TEST_ECX) ? base : ANVIL_MIR_NO_VREG;
+}
+
+/* A value of `bits` in the FP registers, the next one loaded from `base`. */
+static anvil_mir_vreg_t sse_load(anvil_mir_func_t *mir, anvil_mir_vreg_t base, uint16_t bits, int *offset)
+{
+    anvil_mir_vreg_t value = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_FPR, bits);
+    bool loaded = base != ANVIL_MIR_NO_VREG && anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_LOAD, value, &base, 1, *offset);
+    *offset += bits / 8;
+    return loaded ? value : ANVIL_MIR_NO_VREG;
+}
+
+static void test_sse_temp_declared_scratch(void)
+{
+    enum { CONVERSION, SUBTRACTION, LANES, KINDS };
+    static const char *const names[] = {"fptoui", "two-address subtraction", "lane-wise addition"};
+    for (int kind = 0; kind < KINDS; kind++) {
+        anvil_mir_func_t *mir = sse_mir("sse_temp");
+        if (!mir) {
+            CHECK(false, "the SSE temporary MIR is created");
+            continue;
+        }
+        uint16_t bits = kind == LANES ? 128 : 64;
+        int offset = 0;
+        anvil_mir_vreg_t base = sse_base(mir), a = sse_load(mir, base, bits, &offset), b = sse_load(mir, base, bits, &offset);
+        anvil_mir_vreg_t across[X86_TEST_LIVE_ACROSS];
+        for (int k = 0; k < X86_TEST_LIVE_ACROSS; k++)
+            across[k] = sse_load(mir, base, 64, &offset);
+        anvil_mir_vreg_t operands[] = {a, b};
+        anvil_mir_vreg_t result = anvil_mir_add_vreg_ex(mir, kind == CONVERSION ? ANVIL_MIR_REG_GPR : ANVIL_MIR_REG_FPR, kind == CONVERSION ? 32 : bits);
+        bool built = kind == CONVERSION ? anvil_mir_add_instr(mir, ANVIL_MIR_OP_FPTOUI, result, operands, 1)
+                     : kind == SUBTRACTION ? anvil_mir_add_instr(mir, ANVIL_MIR_OP_SUB, result, operands, 2)
+                                           : anvil_mir_add_vector(mir, ANVIL_OP_FADD, result, operands, 2, 32);
+        anvil_mir_vreg_t kept[X86_TEST_LIVE_ACROSS + 2];
+        size_t count = 0;
+        kept[count++] = result;
+        if (kind == CONVERSION)
+            kept[count++] = b;
+        for (int k = 0; k < X86_TEST_LIVE_ACROSS; k++)
+            kept[count++] = across[k];
+        built = built && anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, count) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        char message[160];
+        snprintf(message, sizeof(message), "%s: the MIR builds and allocates", names[kind]);
+        CHECK(built && anvil_x86_regalloc_mir(mir), message);
+        /* Allocation may insert reloads before it: found by its result. */
+        anvil_mir_instr_info_t info;
+        bool declared = false;
+        for (size_t index = 0; index < anvil_mir_num_instrs(mir); index++) {
+            if (anvil_mir_get_instr_info(mir, index, &info) && info.def == result)
+                declared = info.scratch[ANVIL_MIR_REG_FPR] >> X86_TEST_SSE_TEMP & 1;
+        }
+        snprintf(message, sizeof(message), "%s declares XMM4 as scratch", names[kind]);
+        CHECK(declared, message);
+        bool clear = true;
+        for (int k = 0; k < X86_TEST_LIVE_ACROSS; k++) {
+            const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(mir, across[k]);
+            clear = clear && assignment && (assignment->spilled || assignment->phys_reg != X86_TEST_SSE_TEMP);
+        }
+        snprintf(message, sizeof(message), "%s: no value live across it is in XMM4", names[kind]);
+        CHECK(clear, message);
+        char *text = NULL;
+        size_t len = 0;
+        snprintf(message, sizeof(message), "%s: the MIR prints", names[kind]);
+        CHECK(anvil_x86_emit_mir(mir, &text, &len) && text, message);
+        free(text);
+        anvil_mir_func_destroy(mir);
+    }
+}
+
+/* A mask select needs XMM4 for its mask: it takes it where one register
+ * more than the select holds fits in the pool, and branches where six more
+ * values live across it fill the pool. */
+static void test_sse_mask_under_pressure(void)
+{
+    for (int crowded = 0; crowded < 2; crowded++) {
+        anvil_mir_func_t *mir = sse_mir("mask_pressure");
+        if (!mir) {
+            CHECK(false, "the pressure MIR is created");
+            continue;
+        }
+        int offset = 0;
+        anvil_mir_vreg_t base = sse_base(mir), a = sse_load(mir, base, 64, &offset), b = sse_load(mir, base, 64, &offset);
+        anvil_mir_vreg_t c = sse_load(mir, base, 64, &offset), d = sse_load(mir, base, 64, &offset);
+        anvil_mir_vreg_t kept[X86_TEST_LIVE_ACROSS + 1];
+        size_t count = 0;
+        for (int k = 0; crowded && k < X86_TEST_LIVE_ACROSS; k++)
+            kept[count++] = sse_load(mir, base, 64, &offset);
+        anvil_mir_vreg_t over = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8), chosen = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_FPR, 64);
+        anvil_mir_vreg_t compared[] = {a, b}, arms[] = {over, c, d};
+        kept[count++] = chosen;
+        CHECK(anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_FCMP, over, compared, 2, ANVIL_FCMP_OGT) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_SELECT, chosen, arms, 3) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, count) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_x86_regalloc_mir(mir),
+              "the pressure MIR builds and allocates");
+        char *text = NULL;
+        size_t len = 0;
+        CHECK(anvil_x86_emit_mir(mir, &text, &len) && text, "the pressure MIR prints");
+        bool masked = text && strstr(text, "\tcmpsd") && !strstr(text, "\tucomisd");
+        CHECK(masked == !crowded, crowded ? "a mask select branches where its temporary does not fit" : "a mask select takes XMM4 where it fits");
+        if (text && masked == (bool)crowded)
+            fprintf(stderr, "%s\n", text);
+        free(text);
+        anvil_mir_func_destroy(mir);
+    }
+}
+
+/* A mask select whose compare reads XMM4: the select's scratch keeps only
+ * its own operands out of XMM4, so the mask, built in XMM4, would overwrite
+ * the compare's operand; the select branches instead (ucomisd, no
+ * cmpsd). */
+static void test_sse_mask_compare_in_temp(void)
+{
+    anvil_mir_func_t *mir = sse_mir("mask_in_temp");
+    if (!mir) {
+        CHECK(false, "the mask MIR is created");
+        return;
+    }
+    int offset = 0;
+    anvil_mir_vreg_t base = sse_base(mir), a = sse_load(mir, base, 64, &offset), b = sse_load(mir, base, 64, &offset);
+    anvil_mir_vreg_t c = sse_load(mir, base, 64, &offset), d = sse_load(mir, base, 64, &offset);
+    anvil_mir_vreg_t over = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8), chosen = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_FPR, 64);
+    anvil_mir_vreg_t compared[] = {a, b}, arms[] = {over, c, d}, kept[] = {chosen, c, d};
+    CHECK(anvil_mir_set_fixed_reg(mir, a, X86_TEST_SSE_TEMP) && anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_FCMP, over, compared, 2, ANVIL_FCMP_OGT) &&
+              anvil_mir_add_instr(mir, ANVIL_MIR_OP_SELECT, chosen, arms, 3) &&
+              anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 3) &&
+              anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_x86_regalloc_mir(mir),
+          "the mask MIR builds and allocates");
+    const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(mir, a);
+    CHECK(assignment && !assignment->spilled && assignment->phys_reg == X86_TEST_SSE_TEMP, "the compare's operand is in XMM4");
+    char *text = NULL;
+    size_t len = 0;
+    CHECK(anvil_x86_emit_mir(mir, &text, &len) && text, "the mask MIR prints");
+    CHECK(text && strstr(text, "\tucomisd %xmm") && !strstr(text, "\tcmpsd"), "a mask whose compare reads XMM4 branches");
+    if (text && (!strstr(text, "\tucomisd %xmm") || strstr(text, "\tcmpsd")))
+        fprintf(stderr, "%s\n", text);
+    free(text);
+    anvil_mir_func_destroy(mir);
+}
+
 static void test_i8_byte_ops_no_high_byte_regs(void)
 {
     anvil_ctx_t *ctx = new_x86_ctx();
@@ -1338,6 +1502,9 @@ static void test_wide_multiply_constant_stays_immediate(void)
 
 int main(void)
 {
+    test_sse_temp_declared_scratch();
+    test_sse_mask_compare_in_temp();
+    test_sse_mask_under_pressure();
     test_cdecl_stack_args_add_ret();
     test_assemble_control_and_memory();
     test_calling_conventions_and_platforms();

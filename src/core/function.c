@@ -304,6 +304,7 @@ anvil_func_t *anvil_func_create(anvil_module_t *mod, const char *name,
     /* Lane-wise FP vectors compute what the scalar code does (see
      * anvil_func_set_fp_vectorization). */
     func->fp_vectorization = true;
+    func->fp_environment_accessed = mod->ctx->fp_environment_accessed;
     func->tail_calls = true;
     func->loop_idioms = true;
     
@@ -406,6 +407,7 @@ anvil_func_t *anvil_func_declare_linkage(anvil_module_t *mod,
     /* Lane-wise FP vectors compute what the scalar code does (see
      * anvil_func_set_fp_vectorization). */
     func->fp_vectorization = true;
+    func->fp_environment_accessed = mod->ctx->fp_environment_accessed;
     func->tail_calls = true;
     func->loop_idioms = true;
     
@@ -446,6 +448,22 @@ void anvil_func_set_fp_contraction(anvil_func_t *func, bool enabled)
 {
     if (func)
         func->fp_contraction = enabled;
+}
+
+void anvil_func_set_fp_environment_access(anvil_func_t *func, bool accessed)
+{
+    if (func)
+        func->fp_environment_accessed = accessed;
+}
+
+bool anvil_func_fp_hexadecimal(const anvil_func_t *func)
+{
+    return func && func->owner_ctx && func->owner_ctx->fp_format == ANVIL_FP_HFP;
+}
+
+bool anvil_func_fp_environment_free(const anvil_func_t *func)
+{
+    return func && !func->fp_environment_accessed && func->owner_ctx && !anvil_func_fp_hexadecimal(func);
 }
 
 void anvil_func_set_tail_calls(anvil_func_t *func, bool enabled)

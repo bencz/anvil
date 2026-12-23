@@ -666,6 +666,16 @@ static bool lane_width(const lv_plan *plan, anvil_type_t *type)
     return plan->element && anvil_type_is_integer(plan->element) && anvil_type_is_integer(type) && type->size == plan->element->size;
 }
 
+/* Lane compares (and the bounds they make) raise the invalid exception on
+ * a quiet NaN on some targets, where the scalar ones print quiet compares
+ * in a function reading the FP environment
+ * (anvil_mir_func_fp_environment_kept): such a function keeps its FP
+ * compares scalar. */
+static bool compare_stays_scalar(const anvil_instr_t *compare)
+{
+    return anvil_opt_fp_environment_effect(compare);
+}
+
 /* Classifies the instructions of chain[block] (all but its branch). */
 static bool classify_block(lv_plan *plan, size_t block)
 {
@@ -736,6 +746,8 @@ static bool classify_block(lv_plan *plan, size_t block)
         case ANVIL_OP_CMP_UGT:
         case ANVIL_OP_CMP_UGE:
         case ANVIL_OP_FCMP:
+            if (compare_stays_scalar(instr))
+                return false;
             if (clamp_test(plan, instr)) {
                 class = LV_BOUND;
                 break;
@@ -2603,7 +2615,7 @@ static bool classify_mixed(lv_plan *plan)
             class = LV_STORE;
         } else if (anvil_op_is_any_compare(instr->op)) {
             type = instr->operands[0]->type;
-            if (!mixed_operand(plan, instr->operands[0], type) || !mixed_operand(plan, instr->operands[1], type))
+            if (compare_stays_scalar(instr) || !mixed_operand(plan, instr->operands[0], type) || !mixed_operand(plan, instr->operands[1], type))
                 return false;
             plan->lane_op[index] = instr->op;
             class = LV_MASK;

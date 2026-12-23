@@ -39,6 +39,7 @@ mcc_ast_node_t *parse_compound_stmt(mcc_parser_t *p)
     /* Enter a new typedef scope. Any `typedef` inside this block will
      * disappear when we hit the matching '}'. */
     parse_typedef_scope_enter(p);
+    bool fenv_access = p->fenv_access;
 
     mcc_ast_node_t **stmts = NULL;
     size_t num_stmts = 0;
@@ -48,6 +49,10 @@ mcc_ast_node_t *parse_compound_stmt(mcc_parser_t *p)
         mcc_ast_node_t *stmt = NULL;
         mcc_token_t *start = p->peek;
 
+        if (parse_check(p, TOK_PRAGMA_FENV_ACCESS)) {
+            parse_fenv_access(p);
+            continue;
+        }
         if (parse_is_declaration_start(p)) {
             stmt = parse_declaration(p);
         } else {
@@ -72,6 +77,7 @@ mcc_ast_node_t *parse_compound_stmt(mcc_parser_t *p)
 
     p->sync_depth--;
     parse_expect(p, TOK_RBRACE, "}");
+    p->fenv_access = fenv_access;
 
     /* Leave the typedef scope: any typedef registered inside this block
      * is popped off the list so later code doesn't see it. */

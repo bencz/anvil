@@ -84,25 +84,82 @@ x86_sse_printer_t x86_sse_unit_printer(x86_mir_emit_t *emit)
     };
 }
 
-bool x86_annotate_printer_registers(anvil_mir_func_t *mir)
+/* Whether the SSE2 unit's printers may write X86_SSE_TEMP for this
+ * instruction: a lane-wise operation, an FP select that may print without
+ * a branch (`select_temp`), a two-address subtraction or division (no
+ * AVX) whose result register may hold its right operand, and an unsigned
+ * conversion from 2^31 up. */
+static bool x86_uses_sse_temp(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, bool select_temp)
+{
+    if (!(anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_X86_SSE2))
+        return false;
+    const anvil_mir_vreg_info_t *def = info->def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(mir, info->def) : NULL;
+    const anvil_mir_vreg_info_t *source = info->num_uses ? anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, 0)) : NULL;
+    switch (info->op) {
+    case ANVIL_MIR_OP_VECTOR:
+        return true;
+    case ANVIL_MIR_OP_SELECT:
+        return select_temp;
+    case ANVIL_MIR_OP_SUB:
+    case ANVIL_MIR_OP_DIV:
+    case ANVIL_MIR_OP_FDIV:
+        return def && def->reg_class == ANVIL_MIR_REG_FPR && x86_sse_two_address(mir);
+    case ANVIL_MIR_OP_FPTOUI:
+        return source && source->reg_class == ANVIL_MIR_REG_FPR;
+    default:
+        return false;
+    }
+}
+
+/* The FP select at `index` may print without a branch (x86_fp_select_plan:
+ * the shape is known only once the constants are placed) where the
+ * temporary fits beside what it holds (anvil_mir_select_temp_fits over the
+ * `fpr_pool` allocatable XMM registers); `held` is computed on the first.
+ * A bound (maxsd, minsd) needs the temporary only where its destination is
+ * the register of the operand it reads second, and branches there without
+ * it: it takes one only where a register more stays free, since one taken
+ * where the values live across it fill the rest (an unrolled body's
+ * accumulators) sends them to the stack. */
+static bool x86_fp_select_takes_temp(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info,
+                                     size_t fpr_pool, size_t **held, bool *takes)
+{
+    const anvil_mir_vreg_info_t *def = info->op == ANVIL_MIR_OP_SELECT ? anvil_mir_get_vreg_info(mir, info->def) : NULL;
+    if (!def || def->reg_class != ANVIL_MIR_REG_FPR || !(anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_X86_SSE2))
+        return true;
+    anvil_mir_instr_info_t compare;
+    anvil_mir_fp_select_t plan;
+    if (!*held)
+        *held = anvil_mir_class_pressure(mir, ANVIL_MIR_REG_FPR);
+    if (!*held)
+        return false;
+    bool bound = index && anvil_mir_get_instr_info(mir, index - 1, &compare) && x86_fp_select_read(facts, index - 1, &compare, &plan) && plan.bound;
+    *takes = anvil_mir_select_temp_fits(*held, index, bound && fpr_pool ? fpr_pool - 1 : fpr_pool);
+    return true;
+}
+
+bool x86_annotate_printer_registers(anvil_mir_func_t *mir, size_t fpr_pool)
 {
     anvil_mir_isel_facts_t facts;
     if (!anvil_mir_isel_facts_build(&facts, mir, NULL, NULL, NULL, NULL))
         return false;
+    size_t *held = NULL;
     bool ok = true;
     for (size_t index = 0; ok && index < anvil_mir_num_instrs(mir); index++) {
         anvil_mir_instr_info_t info;
-        ok = anvil_mir_get_instr_info(mir, index, &info);
+        bool select_temp = false;
+        ok = anvil_mir_get_instr_info(mir, index, &info) && x86_fp_select_takes_temp(mir, &facts, index, &info, fpr_pool, &held, &select_temp);
         uint64_t clobbers = ok ? x86_printer_gpr_clobbers(&info) : 0;
         /* Reductions and accumulations fold through a second XMM temp. */
         bool second_temp = ok && info.op == ANVIL_MIR_OP_VECTOR && (anvil_op_is_reduction(info.ir_op) || info.widening);
+        uint64_t xmm_scratch = (second_temp ? UINT64_C(1) << X86_SSE_TEMP2 : 0) | (ok && x86_uses_sse_temp(mir, index, &info, select_temp) ? UINT64_C(1) << X86_SSE_TEMP : 0);
         uint64_t scratch = ok ? x86_printer_gpr_scratch(mir, &facts, index, &info) : 0;
-        ok = ok && (!second_temp || anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_FPR, UINT64_C(1) << X86_SSE_TEMP2)) &&
+        ok = ok && (!xmm_scratch || anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_FPR, xmm_scratch)) &&
              anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_GPR, scratch) && x86_gas_annotate_count(mir, index, &info, scratch) &&
              (!clobbers || anvil_mir_set_instr_clobbers(mir, index, ANVIL_MIR_REG_GPR, info.clobbers[ANVIL_MIR_REG_GPR] | clobbers));
         int result = ok ? x86_gas_result_register(mir, &info, false) : -1;
         ok = ok && (result < 0 || anvil_mir_set_instr_result_reg(mir, index, result));
     }
+    free(held);
     anvil_mir_isel_facts_destroy(&facts);
     return ok;
 }
@@ -876,6 +933,8 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
     /* The SSE encoding and the vector rows follow the MIR's features, as
      * its legality and allocation did (two-address SSE only without AVX). */
     x86_gas_init_cpu(&emit.base);
+    x86_gas_set_fp_temp(&emit.base, emit.fp == &x86_fp_sse2_unit ? X86_SSE_TEMP : -1, desc->alloc_fpr_regs, desc->num_alloc_fpr_regs);
+    emit.base.fp_select.select = SIZE_MAX;
     emit.base.symbol_operands = emit.reloc == ANVIL_RELOC_STATIC ? X86_GAS_SYMBOL_ABSOLUTE : X86_GAS_SYMBOL_IN_REGISTER;
     emit.base.fp_memory_operands = emit.fp == &x86_fp_sse2_unit;
     emit.ret_hi_phys = -1;

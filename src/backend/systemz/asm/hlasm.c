@@ -1414,6 +1414,42 @@ static void systemz_emit_carry_step(systemz_emit_t *emit, anvil_mir_instr_info_t
     anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, systemz_vreg_reg_name(emit, def), operand);
 }
 
+/* VFMAX and VFMIN's M6 mode C's left > right ? left : right (left <
+ * right for the minimum), the mode clang prints for that select on z14. */
+enum { SYSTEMZ_FP_BOUND_C_MODE = 2 };
+
+/* The FP compare at `index` read by the select after it as a bound
+ * (anvil_mir_fp_select): with vector enhancements 1 (z14) the select is
+ * WFMAXDB or WFMINDB (SB for 32 bits) of left and right in the C mode, on
+ * the FPRs, which are V0 to V15's leftmost doublewords.  Binary FP only,
+ * and taken by a nonzero constant only, as on PowerPC, until the Principles
+ * of Operation's table of the mode is read for two zeros (clang takes it
+ * beside 0.0 too).  Not where the function reads the FP environment: the
+ * exceptions the mode raises on a NaN are not confirmed to be the
+ * compare's (clang keeps the compare under strict exception behaviour). */
+static bool systemz_fp_bound(systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instr)
+{
+    if (!(emit->features & ANVIL_FEATURE_ZARCH_VECTOR_ENH1) || !systemz_use_ieee_fp(emit) || anvil_mir_func_fp_environment_kept(emit->mir) ||
+        !anvil_mir_fp_select(&emit->isel, index, instr, false, &emit->fp_bound) || !emit->fp_bound.bound)
+        return false;
+    emit->fp_bound_at = index;
+    return true;
+}
+
+static void systemz_emit_fp_bound(systemz_emit_t *emit, const anvil_mir_instr_info_t *select)
+{
+    const anvil_mir_vreg_info_t *def = systemz_emit_vreg_info(emit, select->def);
+    const anvil_mir_fp_select_t *plan = &emit->fp_bound;
+    emit->fp_bound_at = SIZE_MAX;
+    if (!def) {
+        emit->code.failed = true;
+        return;
+    }
+    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%s,%d\n", plan->max ? (def->size_bits == 32 ? "WFMAXSB" : "WFMAXDB") : (def->size_bits == 32 ? "WFMINSB" : "WFMINDB"),
+                         systemz_vreg_reg_name(emit, select->def), systemz_vreg_reg_name(emit, plan->left), systemz_vreg_reg_name(emit, plan->right),
+                         SYSTEMZ_FP_BOUND_C_MODE);
+}
+
 static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
 {
     if (index == emit->tm_at) {
@@ -1427,6 +1463,8 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
     const anvil_mir_vreg_info_t *lhs_info = systemz_emit_vreg_info(emit, lhs);
     const anvil_mir_vreg_info_t *dst_info = systemz_emit_vreg_info(emit, instr.def);
     if (!lhs_info || !dst_info)
+        return;
+    if (lhs_info->reg_class == ANVIL_MIR_REG_FPR && systemz_fp_bound(emit, index, &instr))
         return;
 
     /* Compare before writing the result, which may share a register with an
@@ -2816,6 +2854,10 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         systemz_emit_dynamic_alloca(emit, instr, u0);
         break;
     case ANVIL_MIR_OP_SELECT: {
+        if (emit->fp_bound_at != SIZE_MAX && emit->fp_bound.select == index) {
+            systemz_emit_fp_bound(emit, &instr);
+            break;
+        }
         /* `then` where the condition code is under `mask`: the fused
          * compare's, or nonzero after testing the condition.  Load on
          * condition (z196): take `else`, then `then` under the mask; a
@@ -3204,7 +3246,7 @@ bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t 
 
     systemz_emit_t emit;
     memset(&emit, 0, sizeof(emit));
-    emit.rotate_target = emit.rotate_skip = emit.extension_skip = emit.load_target = emit.widen_target = emit.tm_at = SIZE_MAX;
+    emit.rotate_target = emit.rotate_skip = emit.extension_skip = emit.load_target = emit.widen_target = emit.tm_at = emit.fp_bound_at = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.carry);
     emit.desc = desc;
     emit.ret_low_word = ANVIL_MIR_NO_VREG;

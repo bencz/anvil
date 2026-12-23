@@ -825,6 +825,14 @@ static const char *anvil_fp_format_problem(anvil_ctx_t *ctx, anvil_fp_format_t f
     return NULL;
 }
 
+anvil_error_t anvil_ctx_set_fp_environment_access(anvil_ctx_t *ctx, bool accessed)
+{
+    if (!ctx)
+        return ANVIL_ERR_INVALID_ARG;
+    ctx->fp_environment_accessed = accessed;
+    return ANVIL_OK;
+}
+
 anvil_error_t anvil_ctx_set_fp_format(anvil_ctx_t *ctx, anvil_fp_format_t fp_format)
 {
     if (!ctx) return ANVIL_ERR_INVALID_ARG;
