@@ -206,6 +206,15 @@ static inline const arm64_abi_desc_t *arm64_backend_abi(const arm64_backend_t *b
 /* Register names */
 /* NEON vector instructions (arm64_vector.c). */
 extern const anvil_vector_isa_t arm64_vector_isa[];
+/* The NEON printer's sequences (anvil_vector_isa_t.form). */
+enum {
+    /* A reduction by the row's across-lane instruction (addv, smaxv; addp
+     * for doublewords) into a scalar register. */
+    ARM64_FORM_ACROSS = ANVIL_VECTOR_FORM_PLAIN + 1,
+    /* A reduction by halves: ext moves the upper half down and the row's
+     * operation folds it in, down to one lane. */
+    ARM64_FORM_HALVES,
+};
 extern const size_t arm64_vector_isa_count;
 /* Whether cmp/cmn on `width`-bit registers (32 or 64) takes `value`, an
  * operand of that width, as its immediate. */

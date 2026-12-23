@@ -586,15 +586,22 @@ static const char *systemz_relative_form(const char *op)
     return NULL;
 }
 
-/* The symbol use `base_use` of the access at `index` reads in place
- * (systemz_takes_symbol accepted every use of it), with the access's
- * displacement, as an HLASM operand. */
-static bool systemz_relative_operand(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, size_t base_use, char *out, size_t len)
+/* Whether use `base_use` of the access at `index` is a symbol the access
+ * reads in place (systemz_takes_symbol accepted every use of it): its
+ * value in `symbol` and `offset`. */
+static bool systemz_symbol_base(const systemz_emit_t *emit, size_t index, size_t base_use, const char **symbol, int64_t *offset)
 {
     anvil_mir_vreg_t base = anvil_mir_get_instr_use(emit->mir, index, base_use);
+    return !anvil_mir_isel_materialize(&emit->isel, base) && anvil_mir_isel_symbol(&emit->isel, base, symbol, offset);
+}
+
+/* That symbol (systemz_symbol_base), with the access's displacement, as an
+ * HLASM operand. */
+static bool systemz_relative_operand(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, size_t base_use, char *out, size_t len)
+{
     const char *symbol;
     int64_t offset;
-    if (anvil_mir_isel_materialize(&emit->isel, base) || !anvil_mir_isel_symbol(&emit->isel, base, &symbol, &offset))
+    if (!systemz_symbol_base(emit, index, base_use, &symbol, &offset))
         return false;
     char upper[96];
     systemz_symbol_name(upper, sizeof(upper), symbol);
@@ -1281,7 +1288,13 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
          * anvil_mir_isel_low_bits_only).  Condition code 0 exactly when
          * they are zero, as a compare's equal. */
         bool zero_test = immediate && imm == 0 && (instr.op == ANVIL_MIR_OP_CMP_EQ || instr.op == ANVIL_MIR_OP_CMP_NE);
-        if (storage) {
+        if (storage && emit->load_compare_op) {
+            /* The loaded operand, the first, from storage and the constant
+             * in the instruction (systemz_fold_compare_immediate). */
+            emit->load_target = SIZE_MAX;
+            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", emit->load_compare_op, emit->load_address, (long long)emit->load_compare_immediate);
+            emit->load_compare_op = NULL;
+        } else if (storage) {
             /* The loaded operand from storage (systemz_fold_load), the
              * other in its register as the first operand. */
             emit->load_target = SIZE_MAX;
@@ -1383,8 +1396,9 @@ static void systemz_emit_signed_int_to_fp(systemz_emit_t *emit, const char *dst,
     if (!systemz_use_ieee_fp(emit) && !(emit->features & ANVIL_FEATURE_ZARCH_HFP_EXT)) {
         char positive[SYSTEMZ_INTERNAL_LABEL_CAP];
         snprintf(positive, sizeof(positive), "%s#IHFP_P_%u", emit->func_label, emit->label_counter++);
+        if (strcmp(src, "R0") != 0)
+            anvil_strbuf_appendf(&emit->code, "         LR    R0,%s\n", src);
         anvil_strbuf_appendf(&emit->code,
-                             "         LR    R0,%s\n"
                              "         XR    R14,R14\n"
                              "         LTR   R0,R0\n"
                              "         BNM   %s\n"
@@ -1396,7 +1410,7 @@ static void systemz_emit_signed_int_to_fp(systemz_emit_t *emit, const char *dst,
                              "         ST    R1,%u(,R11)\n"
                              "         ST    R0,%u(,R11)\n"
                              "         LD    %s,%u(,R11)\n",
-                             src, positive, positive, emit->desc->fp_temp_offset, emit->desc->fp_temp_offset + 4, dst, emit->desc->fp_temp_offset);
+                             positive, positive, emit->desc->fp_temp_offset, emit->desc->fp_temp_offset + 4, dst, emit->desc->fp_temp_offset);
         /* The value is unnormalized (exponent X'4E'); a normalizing add of
          * zero fixes it before any rounding to short. */
         anvil_strbuf_appendf(&emit->code, "         AD    %s,=XL8'0000000000000000'\n", dst);
@@ -1437,9 +1451,13 @@ static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst,
         /* Shift counts travel in R14: base register 0 would mean no base.
          * The sign is tested in memory at the end. */
         unsigned off = emit->desc->fp_temp_offset;
-        if (src_bits == 32)
+        /* A short value in F0 itself passes through the temporary slot:
+         * clearing F0's low half first would clear the value too. */
+        if (src_bits == 32 && strcmp(src, "F0") == 0)
+            anvil_strbuf_appendf(&emit->code, "         STE   F0,%u(,R11)\n         SDR   F0,F0\n         LE    F0,%u(,R11)\n", off, off);
+        else if (src_bits == 32)
             anvil_strbuf_appendf(&emit->code, "         SDR   F0,F0\n         LER   F0,%s\n", src);
-        else
+        else if (strcmp(src, "F0") != 0)
             anvil_strbuf_appendf(&emit->code, "         LDR   F0,%s\n", src);
         anvil_strbuf_appendf(&emit->code,
                              "         STD   F0,%u(,R11)\n"
@@ -1763,18 +1781,49 @@ static void systemz_memory_operand(systemz_emit_t *emit, anvil_mir_instr_info_t 
              systemz_vreg_reg_name(emit, base));
 }
 
-/* A load whose only reader takes it as a storage operand (RX/RXY forms:
+/* The address of the incoming argument in parameter-list entry `slot`
+ * (R1 addresses the list on entry), the end-of-list bit cleared, into `reg`. */
+static void systemz_emit_parameter_address(systemz_emit_t *emit, int64_t slot, const char *reg)
+{
+    if (emit->desc->has_64bit_gprs) {
+        anvil_strbuf_appendf(&emit->code, "         LG    %s,%lld(,R1)\n", reg, (long long)slot);
+        anvil_strbuf_appendf(&emit->code, "         NIHH  %s,X'7FFF'\n", reg);
+    } else {
+        anvil_strbuf_appendf(&emit->code, "         L     %s,%lld(,R1)\n", reg, (long long)slot);
+        anvil_strbuf_appendf(&emit->code, "         N     %s,=X'7FFFFFFF'\n", reg);
+    }
+}
+
+/* Whether the incoming argument `instr` (INCOMING_STACK_ARG) may be read in
+ * place by `reader`, its own register then holding the argument's address
+ * (systemz_emit_parameter_address) instead of its value: a GPR other than R0
+ * (a zero base field means no base), and not the result register of a reader
+ * that is no compare (an operation receives its other operand there before
+ * it reads the storage; a compare writes its result after it). */
+static bool systemz_parameter_in_place(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t reader)
+{
+    int reg = systemz_phys_reg(emit, instr.def);
+    const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, instr.def);
+    anvil_mir_instr_info_t next;
+    return reg > 0 && info && info->reg_class == ANVIL_MIR_REG_GPR && anvil_mir_get_instr_info(emit->mir, reader, &next) &&
+           (anvil_mir_op_is_compare(next.op) || systemz_phys_reg(emit, next.def) != reg);
+}
+
+/* A load (or an incoming argument, systemz_parameter_in_place) whose only
+ * reader takes it as a storage operand (RX/RXY forms:
  * AL, SL, N, O, X, C, CL on 32 bits, with long displacements their Y
  * forms; ALG, SLG, NG, OG, XG, MSG, CG, CLG on 64; the FP arithmetic, BFP
  * RXE forms with short displacements only).  The reader prints it
  * (systemz_emit_load_operation, systemz_emit_cmp).  Not a compare with a
  * constant, which has its immediate forms, nor one whose condition code
- * carries into an add (systemz_carry_accept). */
+ * carries into an add (systemz_carry_accept), nor an add a widened word
+ * already prints (systemz_fold_widening). */
 static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, const anvil_mir_vreg_info_t *info)
 {
     anvil_mir_vreg_t other;
     int64_t value;
-    bool fpr = info->reg_class == ANVIL_MIR_REG_FPR;
+    bool incoming = instr.op == ANVIL_MIR_OP_INCOMING_STACK_ARG;
+    bool fpr = info->reg_class == ANVIL_MIR_REG_FPR && !incoming;
     bool gpr = info->reg_class == ANVIL_MIR_REG_GPR && (info->size_bits == 32 || (info->size_bits == 64 && emit->desc->has_64bit_gprs));
     if (emit->load_target != SIZE_MAX || !(gpr || (fpr && !systemz_long_disp(instr))))
         return false;
@@ -1786,15 +1835,128 @@ static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
         reader = anvil_mir_isel_load_operand(emit->mir, &emit->isel, index, &other);
     anvil_mir_instr_info_t next;
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, reader, &next) ||
-        (emit->counter_roles && emit->counter_roles[reader] != ANVIL_MIR_COUNTER_NONE) || reader == emit->rotate_target ||
-        (gpr && next.op == ANVIL_MIR_OP_MUL && info->size_bits != 64) || (gpr && anvil_mir_isel_constant(&emit->isel, other, &value)))
+        (emit->counter_roles && emit->counter_roles[reader] != ANVIL_MIR_COUNTER_NONE) || reader == emit->rotate_target || reader == emit->widen_target ||
+        (gpr && next.op == ANVIL_MIR_OP_MUL && info->size_bits != 64) || (gpr && anvil_mir_isel_constant(&emit->isel, other, &value)) ||
+        (incoming && !systemz_parameter_in_place(emit, instr, reader)))
         return false;
     bool overlaps;
-    systemz_memory_operand(emit, instr, index, 0, -1, &overlaps, emit->load_address, sizeof(emit->load_address));
+    if (incoming)
+        snprintf(emit->load_address, sizeof(emit->load_address), "0(,%s)", systemz_vreg_reg_name(emit, instr.def));
+    else
+        systemz_memory_operand(emit, instr, index, 0, -1, &overlaps, emit->load_address, sizeof(emit->load_address));
     emit->load_target = reader;
     emit->load_other = other;
     emit->load_is_lhs = load_is_lhs;
-    emit->load_long = systemz_long_disp(instr);
+    emit->load_long = !incoming && systemz_long_disp(instr);
+    return true;
+}
+
+/* D(B) of a storage-immediate (SI, SIL) form: the access's displacement and
+ * its base, use `base_use` (the forms take no index). */
+static void systemz_storage_immediate_operand(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, size_t base_use, char *out, size_t out_len)
+{
+    snprintf(out, out_len, "%lld(%s)", instr.has_imm ? (long long)instr.imm : 0LL, systemz_vreg_reg_name(emit, anvil_mir_get_instr_use(emit->mir, index, base_use)));
+}
+
+/* Whether a storage-immediate form reaches the address of `instr`, the
+ * access at `index` whose base is use `base_use`: a base register and a
+ * 12-bit unsigned displacement (SI, SIL), or for a byte a 20-bit signed one
+ * with the long-displacement facility (MVIY, CLIY); no index, no symbol
+ * read relative-long (systemz_symbol_base). */
+static bool systemz_storage_immediate_reaches(const systemz_emit_t *emit, const anvil_mir_instr_info_t *instr, size_t index, size_t base_use, unsigned bits)
+{
+    int64_t disp = instr->has_imm ? instr->imm : 0;
+    const char *symbol;
+    int64_t offset;
+    return !instr->index_scale && !systemz_symbol_base(emit, index, base_use, &symbol, &offset) &&
+           (systemz_short_displacement(disp) || (bits <= 8 && systemz_displacement_fits(disp, emit->features)));
+}
+
+/* The storage-immediate compare of a `bits`-wide load, read by the compare
+ * as it is or through its extension (`extension`: SEXT, ZEXT or ANVIL_MIR_OP_INVALID), with
+ * `value`, the compare's constant at its `compare_bits` width, for `op`:
+ * CLI any byte on every model (CLIY with a long displacement), and with
+ * the general-instructions extension CHHSI/CHSI/CGHSI a signed halfword,
+ * CLHHSI/CLFHSI/CLGHSI an unsigned one.  The forms compare the storage as
+ * it is, signed or logical, as the storage's order says
+ * (anvil_mir_isel_storage_compare; equality takes either form on the
+ * storage's bits), at an address the forms reach
+ * (systemz_storage_immediate_reaches).  NULL when none applies; *operand:
+ * the immediate. */
+static const char *systemz_compare_storage_immediate(const systemz_emit_t *emit, const anvil_mir_instr_info_t *load, size_t index, unsigned bits,
+                                                     anvil_mir_opcode_t extension, anvil_mir_opcode_t op, unsigned compare_bits, int64_t value, int64_t *operand)
+{
+    static const char *const logical[] = {"CLI", "CLHHSI", "CLFHSI", "CLGHSI"}, *const arithmetic[] = {NULL, "CHHSI", "CHSI", "CGHSI"};
+    int64_t disp = load->has_imm ? load->imm : 0, storage;
+    bool general = (emit->features & ANVIL_FEATURE_ZARCH_GIE) != 0, equality = op == ANVIL_MIR_OP_CMP_EQ || op == ANVIL_MIR_OP_CMP_NE;
+    anvil_mir_opcode_t storage_op;
+    size_t size = bits == 8 ? 0 : bits == 16 ? 1 : bits == 32 ? 2 : 3;
+    if ((bits != 8 && bits != 16 && bits != 32 && bits != 64) || !systemz_storage_immediate_reaches(emit, load, index, 0, bits) ||
+        !anvil_mir_isel_storage_compare(bits, extension, op, compare_bits, value, &storage, &storage_op))
+        return NULL;
+    bool storage_unsigned = anvil_mir_op_is_unsigned_compare(storage_op);
+    /* The condition code tells high, low or equal alike for the logical and
+     * the arithmetic forms: the storage's reading picks the form.  Equality
+     * takes either on the storage's bits, the signed form for a halfword
+     * immediate. */
+    uint64_t storage_bits = (uint64_t)storage & anvil_opt_width_mask(bits);
+    int64_t storage_signed = anvil_opt_sign_extend((uint64_t)storage, bits);
+    const char *mnemonic = NULL;
+    if ((equality || !storage_unsigned) && bits >= 16 && general && systemz_simm16(storage_signed)) {
+        mnemonic = arithmetic[size];
+        *operand = storage_signed;
+    } else if ((equality || storage_unsigned) && (bits == 8 || (general && storage_bits <= UINT16_MAX))) {
+        mnemonic = logical[size];
+        *operand = (int64_t)storage_bits;
+    }
+    if (mnemonic && bits == 8 && !systemz_short_displacement(disp))
+        mnemonic = "CLIY";
+    return mnemonic;
+}
+
+/* A load (or an incoming argument, systemz_parameter_in_place), or its
+ * extension, read only by a compare with a constant on the right
+ * (anvil_mir_isel_storage_compare_reader), folded into the compare's
+ * storage-immediate form (systemz_compare_storage_immediate): the compare
+ * prints it, the load and the extension nothing, and nothing prints
+ * between the extension and the compare. */
+static bool systemz_fold_compare_immediate(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, const anvil_mir_vreg_info_t *info)
+{
+    if (emit->load_target != SIZE_MAX || emit->extension_skip != SIZE_MAX)
+        return false;
+    size_t reader;
+    anvil_mir_vreg_t other;
+    anvil_mir_instr_info_t next, widened = {.op = ANVIL_MIR_OP_INVALID, .def = instr.def};
+    size_t compare = anvil_mir_isel_storage_compare_reader(emit->mir, &emit->isel, index, &reader, &other);
+    if (compare == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, compare, &next) ||
+        (reader != SIZE_MAX && (anvil_mir_isel_next_printed(emit->mir, &emit->isel, reader) != compare || !anvil_mir_get_instr_info(emit->mir, reader, &widened))))
+        return false;
+    const anvil_mir_vreg_info_t *compared_info = systemz_emit_vreg_info(emit, widened.def);
+    int64_t value, operand;
+    bool incoming = instr.op == ANVIL_MIR_OP_INCOMING_STACK_ARG;
+    if (!compared_info || (emit->counter_roles && emit->counter_roles[compare] != ANVIL_MIR_COUNTER_NONE) || compare == emit->rotate_target ||
+        !systemz_rhs_immediate(emit, compare, &next, &value) || (incoming && !systemz_parameter_in_place(emit, instr, compare)))
+        return false;
+    /* An incoming argument's storage: displacement 0 from its register, no
+     * index (its instruction's immediate is the parameter-list entry). */
+    anvil_mir_instr_info_t storage = instr;
+    if (incoming) {
+        storage.has_imm = false;
+        storage.imm = 0;
+        storage.index_scale = 0;
+    }
+    const char *op = systemz_compare_storage_immediate(emit, &storage, index, info->size_bits, widened.op, next.op, compared_info->size_bits, value, &operand);
+    if (!op)
+        return false;
+    if (incoming)
+        snprintf(emit->load_address, sizeof(emit->load_address), "0(%s)", systemz_vreg_reg_name(emit, instr.def));
+    else
+        systemz_storage_immediate_operand(emit, instr, index, 0, emit->load_address, sizeof(emit->load_address));
+    emit->load_target = compare;
+    emit->load_compare_op = op;
+    emit->load_compare_immediate = operand;
+    if (reader != SIZE_MAX)
+        emit->extension_skip = reader;
     return true;
 }
 
@@ -1864,11 +2026,15 @@ static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
     }
     char address[128];
     bool overlaps;
+    if (systemz_fold_compare_immediate(emit, instr, index, info))
+        return;
     bool relative = systemz_relative_operand(emit, instr, index, 0, address, sizeof(address));
     /* Read only by its extension: one load extending into the extension's
-     * register (LGF/LLGF for a word, systemz_narrow_extending_load below). */
+     * register (LGF/LLGF for a word, systemz_narrow_extending_load below),
+     * unless another fold's extension is pending (the extension a storage
+     * compare reads through, systemz_fold_compare_immediate). */
     anvil_mir_instr_info_t extension;
-    size_t reader = emit->desc->has_64bit_gprs ? anvil_mir_isel_extending_reader(emit->mir, &emit->isel, index, &extension) : SIZE_MAX;
+    size_t reader = emit->desc->has_64bit_gprs && emit->extension_skip == SIZE_MAX ? anvil_mir_isel_extending_reader(emit->mir, &emit->isel, index, &extension) : SIZE_MAX;
     if (reader != SIZE_MAX) {
         bool sign = extension.op == ANVIL_MIR_OP_SEXT;
         const char *op = info->size_bits == 32 ? (sign ? "LGF" : "LLGF") : systemz_narrow_extending_load(emit, info->size_bits, sign);
@@ -1938,15 +2104,13 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
          * the address is a base and a displacement the form reaches (SI and
          * SIL: 12 bits unsigned; MVIY: 20 bits signed), else through R1. */
         int64_t disp = instr.has_imm ? instr.imm : 0;
-        bool reach = !relative && !instr.index_scale &&
-                     (systemz_short_displacement(disp) || (info->size_bits <= 8 && (emit->features & ANVIL_FEATURE_ZARCH_LONGDISP)));
-        if (reach && systemz_stores_immediate(emit, info->size_bits, imm)) {
+        if (systemz_storage_immediate_reaches(emit, &instr, index, 1, info->size_bits) && systemz_stores_immediate(emit, info->size_bits, imm)) {
             const char *op = info->size_bits <= 8 ? (systemz_short_displacement(disp) ? "MVI" : "MVIY") : info->size_bits <= 16 ? "MVHHI"
                            : info->size_bits <= 32                                                    ? "MVHI"
                                                                                                       : "MVGHI";
             long long operand = info->size_bits <= 8 ? (long long)(uint8_t)imm : (long long)(int16_t)imm;
-            anvil_strbuf_appendf(&emit->code, "         %-5s %lld(%s),%lld\n", op, (long long)disp, systemz_vreg_reg_name(emit, anvil_mir_get_instr_use(emit->mir, index, 1)),
-                                 operand);
+            systemz_storage_immediate_operand(emit, instr, index, 1, address, sizeof(address));
+            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld\n", op, address, operand);
             return;
         }
         systemz_emit_load_imm(emit, 1, info->size_bits <= 32 ? (int64_t)(int32_t)imm : imm);
@@ -1994,20 +2158,20 @@ static void systemz_emit_frame_addr(systemz_emit_t *emit, anvil_mir_instr_info_t
     systemz_emit_frame_address(emit, systemz_phys_reg(emit, instr.def), off);
 }
 
-static void systemz_emit_incoming_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
+static void systemz_emit_incoming_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, instr.def);
     if (!info || !instr.has_imm)
         return;
-    /* The address goes to R14 (R1 keeps the list; base register 0 would
-     * mean no base). */
-    if (emit->desc->has_64bit_gprs) {
-        anvil_strbuf_appendf(&emit->code, "         LG    R14,%lld(,R1)\n", (long long)instr.imm);
-        anvil_strbuf_append(&emit->code, "         NIHH  R14,X'7FFF'\n");
-    } else {
-        anvil_strbuf_appendf(&emit->code, "         L     R14,%lld(,R1)\n", (long long)instr.imm);
-        anvil_strbuf_append(&emit->code, "         N     R14,=X'7FFFFFFF'\n");
+    /* Read in place by its reader: the argument's register holds its
+     * address (systemz_parameter_in_place). */
+    if (systemz_fold_compare_immediate(emit, instr, index, info) || systemz_fold_load(emit, instr, index, info)) {
+        systemz_emit_parameter_address(emit, instr.imm, systemz_vreg_reg_name(emit, instr.def));
+        return;
     }
+    /* Otherwise the address goes to R14 (R1 keeps the list; base register 0
+     * would mean no base). */
+    systemz_emit_parameter_address(emit, instr.imm, "R14");
     systemz_emit_narrow_load_prefix(emit, info, instr.def);
     anvil_strbuf_appendf(&emit->code, "         %-5s %s,0(,R14)\n", systemz_load_op(emit, info->size_bits, info->reg_class, false), systemz_vreg_reg_name(emit, instr.def));
     systemz_emit_narrow_load_suffix(emit, info, instr.def);
@@ -2248,18 +2412,31 @@ static void systemz_emit_bit_operation(systemz_emit_t *emit, const anvil_vector_
 
 /* A SCALAR operation of the variant's table: RLL/RLLG, the count an
  * immediate displacement or a base register (never R0, outside the pools);
- * the bit counts and byte swaps. */
+ * a multiply's high half from the R0/R1 pair (systemz_scalar.c); the bit
+ * counts and byte swaps. */
 static void systemz_emit_scalar(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     size_t count;
     const anvil_vector_isa_t *table = systemz_scalar_table(emit->desc, &count);
     const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(table, count, emit->mir, index, &instr, emit->features);
     anvil_mir_vreg_t value = anvil_mir_get_instr_use(emit->mir, index, 0), amount = anvil_mir_get_instr_use(emit->mir, index, 1);
-    if (!isa || value == ANVIL_MIR_NO_VREG || (instr.ir_op == ANVIL_OP_ROTL && amount == ANVIL_MIR_NO_VREG)) {
+    bool high = isa && (isa->form == SYSTEMZ_FORM_HIGH_PAIR || isa->form == SYSTEMZ_FORM_HIGH_DISTINCT);
+    if (!isa || value == ANVIL_MIR_NO_VREG || ((instr.ir_op == ANVIL_OP_ROTL || high) && amount == ANVIL_MIR_NO_VREG)) {
         emit->code.failed = true;
         return;
     }
     const char *dst = systemz_vreg_reg_name(emit, instr.def), *src = systemz_vreg_reg_name(emit, value);
+    if (high) {
+        const char *copy = isa->lane_bits == 64 ? "LGR" : "LR", *other = systemz_vreg_reg_name(emit, amount);
+        if (isa->form == SYSTEMZ_FORM_HIGH_DISTINCT) {
+            anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s,%s\n", isa->mnemonic, src, other);
+        } else {
+            anvil_strbuf_appendf(&emit->code, "         %-5s R1,%s\n", copy, src);
+            anvil_strbuf_appendf(&emit->code, "         %-5s R0,%s\n", isa->mnemonic, other);
+        }
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s,R0\n", copy, dst);
+        return;
+    }
     if (instr.ir_op != ANVIL_OP_ROTL) {
         systemz_emit_bit_operation(emit, isa, instr, dst, src);
         return;
@@ -2375,7 +2552,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         systemz_emit_frame_addr(emit, instr);
         break;
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:
-        systemz_emit_incoming_arg(emit, instr);
+        systemz_emit_incoming_arg(emit, instr, index);
         break;
     case ANVIL_MIR_OP_CALL_STACK_ARG:
         systemz_emit_call_stack_arg(emit, instr, index);

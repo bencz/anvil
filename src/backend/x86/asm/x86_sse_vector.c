@@ -456,10 +456,69 @@ static void sse_reduce(x86_sse_printer_t *p, size_t index, const anvil_vector_is
         sse_op2(p, info->imm == 64 ? "movq" : "movd", t1, sse_gpr_of(p, info->def, info->imm == 64 ? 64 : 32));
 }
 
-/* dst = acc + the narrow lanes of x summed into acc's lanes (ACCUM_*): the
- * partial sums of x in the first temporary (the second helps), then one
- * add, so dst may hold acc or x. */
-static void sse_accumulate(x86_sse_printer_t *p, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t acc, anvil_mir_vreg_t lanes)
+/* t1 = the pairs of x's lanes summed into lanes of `wide_bits`: the upper
+ * halves shifted down by `right` (logically, or arithmetically for signed
+ * lanes) plus the lower ones shifted up and back down. */
+static void sse_sum_halves(x86_sse_printer_t *p, const char *right, unsigned wide_bits, const char *x, unsigned bytes)
+{
+    const char *t1 = sse_temp(p, bytes), *t2 = sse_temp2(p, bytes);
+    char lane = sse_lane_suffix(wide_bits), down[24], up[24], add[8];
+    unsigned half = wide_bits / 2;
+    snprintf(down, sizeof(down), "%s $%u,", right, half);
+    snprintf(up, sizeof(up), "psll%c $%u,", lane, half);
+    snprintf(add, sizeof(add), "padd%c", lane);
+    sse_shift_imm(p, down, x, t1);
+    sse_shift_imm(p, up, x, t2);
+    sse_shift_imm(p, down, t2, t2);
+    sse_op3(p, add, t2, t1, t1);
+}
+
+/* t1 = the dword lanes of t1, each of magnitude below 2^30, summed by
+ * pairs and sign-extended into quadwords: the pairs' sums gathered into the
+ * low half of each 128 bits, then interleaved with their sign masks. */
+static void sse_small_dwords_to_qwords(x86_sse_printer_t *p, unsigned bytes)
+{
+    const char *t1 = sse_temp(p, bytes), *t2 = sse_temp2(p, bytes);
+    sse_op2(p, "pshufd $0xf5,", t1, t2);
+    sse_op3(p, "paddd", t2, t1, t1);
+    sse_op2(p, "pshufd $0x08,", t1, t1);
+    sse_shift_imm(p, "psrad $31,", t1, t2);
+    sse_op3(p, "punpckldq", t2, t1, t1);
+}
+
+/* t1 = the dwords of `lanes` extended to quadwords and summed by pairs:
+ * each half through pmovsxdq/pmovzxdq (SSE4.1), which extend the low half
+ * of their source (the upper one moved down by pshufd, or by vextracti128
+ * from a YMM), or each dword interleaved with its sign mask (or zero), the
+ * low ones the other way round and swapped back within their quadwords. */
+static void sse_dwords_to_qwords(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, bool sign, anvil_mir_vreg_t lanes, unsigned bytes)
+{
+    const char *x = sse_reg_at(p, lanes, bytes), *t1 = sse_temp(p, bytes), *t2 = sse_temp2(p, bytes);
+    if (isa->form == X86_FORM_EXTEND_DWORDS) {
+        const char *high = sse_temp2(p, 16);
+        sse_op2(p, isa->mnemonic, sse_reg_at(p, lanes, 16), t1);
+        if (bytes > 16)
+            anvil_strbuf_appendf(p->code, "\tvextracti128 $1, %s, %s\n", x, high);
+        else
+            sse_op2(p, "pshufd $0xee,", x, high);
+        sse_op2(p, isa->mnemonic, high, t2);
+    } else {
+        if (sign)
+            sse_shift_imm(p, "psrad $31,", x, t2);
+        else
+            sse_op3(p, "pxor", t2, t2, t2);
+        sse_op3(p, "punpckhdq", t2, x, t1);
+        sse_op3(p, "punpckldq", x, t2, t2);
+        sse_op2(p, "pshufd $0xb1,", t2, t2);
+    }
+    sse_op3(p, "paddq", t2, t1, t1);
+}
+
+/* dst = acc + the narrow lanes of x summed into acc's lanes (ACCUM_*), by
+ * the row's form: the partial sums of x in the first temporary (the second
+ * helps), then one add, so dst may hold acc or x. */
+static void sse_accumulate(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t acc,
+                           anvil_mir_vreg_t lanes)
 {
     unsigned bytes = sse_bytes(p, info->def);
     const char *dst = sse_reg(p, info->def), *a = sse_reg(p, acc), *x = sse_reg(p, lanes);
@@ -467,20 +526,25 @@ static void sse_accumulate(x86_sse_printer_t *p, const anvil_mir_instr_info_t *i
     if (p->failed)
         return;
     bool sign = info->ir_op == ANVIL_OP_ACCUM_SEXT;
-    if (!sign && info->widening >= 4) {
+    unsigned wide = (unsigned)info->imm, narrow = wide / info->widening;
+    switch (isa->form) {
+    case X86_FORM_EXTEND_DWORDS:
+    case X86_FORM_INTERLEAVE_DWORDS:
+        sse_dwords_to_qwords(p, isa, sign, lanes, bytes);
+        break;
+    case X86_FORM_SUM_ABSOLUTE_DIFFERENCES:
         sse_op3(p, "pxor", t2, t2, t2);
         sse_op3(p, "psadbw", t2, x, t1);
-    } else if (!sign) {
-        /* The high halves shifted down, plus the low ones. */
-        sse_shift_imm(p, "psrld $16,", x, t1);
-        sse_shift_imm(p, "pslld $16,", x, t2);
-        sse_shift_imm(p, "psrld $16,", t2, t2);
-        sse_op3(p, "paddd", t2, t1, t1);
-    } else if (info->widening == 2) {
+        break;
+    case X86_FORM_SUM_HALVES:
+        sse_sum_halves(p, isa->mnemonic, narrow * 2, x, bytes);
+        break;
+    case X86_FORM_MULTIPLY_ADD_WORDS:
         sse_op3(p, "pcmpeqw", t2, t2, t2);
         sse_shift_imm(p, "psrlw $15,", t2, t2);
         sse_op3(p, "pmaddwd", t2, x, t1);
-    } else {
+        break;
+    case X86_FORM_MULTIPLY_ADD_BYTES:
         /* pmaddubsw multiplies its first source's unsigned bytes (ones) by
          * the other's signed ones (x); pmaddwd by ones then sums the
          * words' pairs. */
@@ -490,26 +554,63 @@ static void sse_accumulate(x86_sse_printer_t *p, const anvil_mir_instr_info_t *i
         sse_op3(p, "pcmpeqw", t1, t1, t1);
         sse_shift_imm(p, "psrlw $15,", t1, t1);
         sse_op3(p, "pmaddwd", t2, t1, t1);
+        break;
+    default:
+        p->failed = true;
+        return;
     }
-    sse_op3(p, info->imm == 64 ? "paddq" : "paddd", t1, a, dst);
+    if (wide == 64 && narrow < 32 && isa->form != X86_FORM_SUM_ABSOLUTE_DIFFERENCES)
+        sse_small_dwords_to_qwords(p, bytes);
+    char add[8];
+    snprintf(add, sizeof(add), "padd%c", sse_lane_suffix(wide));
+    sse_op3(p, add, t1, a, dst);
 }
 
-/* dst = a * b + c in one FMA3 instruction whichever input dst holds: the
- * 213 form (`OP c, y, dst` computes y * dst + c) when it holds a
- * multiplicand, else the 231 form (`OP b, a, dst` computes a * b + dst)
- * after c is copied in. */
-static void sse_fma(x86_sse_printer_t *p, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t a, anvil_mir_vreg_t b, anvil_mir_vreg_t c)
+/* dst = a * b + c in one FMA3 instruction (X86_FORM_FMA3) whichever input
+ * dst holds: the 231 form (`OP b, a, dst` computes a * b + dst) when it
+ * holds c or none (c copied in first), the 213 form (`OP c, b, dst`
+ * computes b * dst + c) when it holds a multiplicand.  A folded load is the
+ * form's first operand, which may be memory: the addend of the 213 form
+ * (the other operands as above, a multiplicand copied in when dst holds
+ * none), or a multiplicand of the 231 form, or of the 132 form (`OP m, c,
+ * dst` computes dst * m + c) when dst holds the other one. */
+static void sse_fma(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, anvil_mir_vreg_t def, anvil_mir_vreg_t a, anvil_mir_vreg_t b,
+                    anvil_mir_vreg_t c)
 {
-    const char *dst = sse_reg(p, info->def), *x = sse_reg(p, a), *y = sse_reg(p, b), *z = sse_reg(p, c);
-    if (p->failed)
-        return;
-    char packing = info->op == ANVIL_MIR_OP_SCALAR ? 's' : 'p', precision = info->imm == 32 ? 's' : 'd';
-    if (strcmp(dst, x) == 0 || strcmp(dst, y) == 0) {
-        anvil_strbuf_appendf(p->code, "\tvfmadd213%c%c %s, %s, %s\n", packing, precision, z, strcmp(dst, x) == 0 ? y : x, dst);
+    const anvil_mir_vreg_t operands[] = {a, b, c};
+    const char *names[3];
+    int folded = -1;
+    for (int i = 0; i < 3; i++) {
+        if (p->memory && operands[i] == p->loaded)
+            folded = i;
+        names[i] = folded == i ? p->memory : sse_reg(p, operands[i]);
+    }
+    const char *dst = sse_reg(p, def);
+    if (p->failed || (isa->lane_bits != 32 && isa->lane_bits != 64)) {
+        p->failed = true;
         return;
     }
-    sse_copy(p, z, dst);
-    anvil_strbuf_appendf(p->code, "\tvfmadd231%c%c %s, %s, %s\n", packing, precision, y, x, dst);
+    /* The lane format: packed or scalar, single or double. */
+    char packing = isa->shape == ANVIL_VECTOR_SHAPE_SCALAR ? 's' : 'p', precision = isa->lane_bits == 32 ? 's' : 'd';
+    bool holds_x = folded != 0 && strcmp(dst, names[0]) == 0, holds_y = folded != 1 && strcmp(dst, names[1]) == 0;
+    bool holds_z = folded != 2 && strcmp(dst, names[2]) == 0;
+    int first, second;
+    const char *form;
+    if (folded == 2 || (folded < 0 && !holds_z && (holds_x || holds_y))) {
+        if (!holds_x && !holds_y)
+            sse_copy(p, names[0], dst);
+        form = "213", first = 2, second = holds_y ? 0 : 1;
+    } else {
+        int other = folded == 0 ? 1 : 0;
+        if (folded >= 0 && (other == 0 ? holds_x : holds_y)) {
+            form = "132", first = folded, second = 2;
+        } else {
+            if (!holds_z)
+                sse_copy(p, names[2], dst);
+            form = "231", first = folded < 0 ? 1 : folded, second = other;
+        }
+    }
+    anvil_strbuf_appendf(p->code, "\tvfmadd%s%c%c %s, %s, %s\n", form, packing, precision, names[first], names[second], dst);
 }
 
 void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, size_t index, const anvil_mir_instr_info_t *info)
@@ -528,8 +629,8 @@ void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, si
         sse_select(p, index, info);
         return;
     }
-    if (info->ir_op == ANVIL_OP_FMA) {
-        sse_fma(p, info, lhs, rhs, anvil_mir_get_instr_use(p->mir, index, 2));
+    if (isa->form == X86_FORM_FMA3) {
+        sse_fma(p, isa, info->def, lhs, rhs, anvil_mir_get_instr_use(p->mir, index, 2));
         return;
     }
     if (anvil_op_is_reduction(info->ir_op)) {
@@ -537,7 +638,7 @@ void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, si
         return;
     }
     if (info->widening) {
-        sse_accumulate(p, info, lhs, rhs);
+        sse_accumulate(p, isa, info, lhs, rhs);
         return;
     }
     if (info->num_uses == 1) {

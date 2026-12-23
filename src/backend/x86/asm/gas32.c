@@ -20,8 +20,8 @@ static bool x86_bit_scan_cmov(const anvil_mir_func_t *mir, size_t index, const a
 }
 
 /* GPRs the emitters below write before reading all of an instruction's
- * operands: CL for a variable shift count, ECX for zero's count of a bit
- * scan. */
+ * operands: CL for a variable shift count (without BMI2), ECX for zero's
+ * count of a bit scan. */
 static uint64_t x86_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index,
                                         const anvil_mir_instr_info_t *info)
 {
@@ -31,7 +31,8 @@ static uint64_t x86_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
     case ANVIL_MIR_OP_SHL:
     case ANVIL_MIR_OP_SHR:
     case ANVIL_MIR_OP_SAR:
-        return def && def->reg_class == ANVIL_MIR_REG_GPR && !x86_gas_facts_imm(mir, facts, true, anvil_mir_get_instr_use(mir, index, 1), &count)
+        return def && def->reg_class == ANVIL_MIR_REG_GPR && x86_gas_shift_count_in_cl(mir, def) &&
+                       !x86_gas_facts_imm(mir, facts, true, anvil_mir_get_instr_use(mir, index, 1), &count)
                    ? UINT64_C(1) << X86_ECX
                    : 0;
     case ANVIL_MIR_OP_SCALAR:
@@ -395,19 +396,27 @@ static void x86_gpr_divide(void *user, size_t index, const anvil_mir_instr_info_
     }
 }
 
-/* A lane-wise operation (SSE2 CPUs), through the printer x86-64 shares. */
-static void x86_emit_vector(x86_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
+/* An SSE operation `isa` names (SSE2 CPUs), through the printer x86-64
+ * shares. */
+static void x86_emit_sse(x86_mir_emit_t *emit, const anvil_vector_isa_t *isa, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     x86_sse_printer_t printer = x86_sse_unit_printer(emit);
-    x86_sse_emit_vector(&printer, anvil_vector_isa_for_mir(x86_sse_isa, x86_sse_isa_count, emit->base.mir, instr_index, info, printer.features),
-                        instr_index, info);
+    printer.memory = x86_gas_take_fold(&emit->base, instr_index, &printer.loaded);
+    x86_sse_emit_vector(&printer, isa, instr_index, info);
     emit->base.failed |= printer.failed;
 }
 
-/* A scalar operation the table prices: an FP unit instruction, or the high
- * half of a product (EDX:EAX, which the instruction clobbers).  FP rows
- * follow the FP unit the caller's features chose; the general-register
- * rows follow the MIR's features, as its lowering did. */
+static void x86_emit_vector(x86_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
+{
+    x86_emit_sse(emit, anvil_vector_isa_for_mir(x86_sse_isa, x86_sse_isa_count, emit->base.mir, instr_index, info, anvil_mir_func_cpu_features(emit->base.mir)),
+                 instr_index, info);
+}
+
+/* A scalar operation the table prices: an FP unit instruction (a fused
+ * multiply-add through the shared SSE printer), or the high half of a
+ * product (EDX:EAX, which the instruction clobbers).  FP rows follow the
+ * FP unit the caller's features chose; the general-register rows follow
+ * the MIR's features, as its lowering did. */
 static void x86_emit_scalar(x86_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     anvil_mir_vreg_t a = anvil_mir_get_instr_use(emit->base.mir, instr_index, 0);
@@ -424,6 +433,10 @@ static void x86_emit_scalar(x86_mir_emit_t *emit, size_t instr_index, const anvi
     }
     if (info->ir_op == ANVIL_OP_CTPOP || info->ir_op == ANVIL_OP_CTLZ || info->ir_op == ANVIL_OP_CTTZ || info->ir_op == ANVIL_OP_BSWAP) {
         x86_gas_emit_bit_operation(&emit->base, instr_index, info, isa, x86_bit_scan_cmov(emit->base.mir, instr_index, info) ? X86_ECX : -1);
+        return;
+    }
+    if (isa->form == X86_FORM_FMA3) {
+        x86_emit_sse(emit, isa, instr_index, info);
         return;
     }
     if (info->ir_op != ANVIL_OP_UMULH && info->ir_op != ANVIL_OP_SMULH) {
@@ -772,7 +785,7 @@ static bool x86_target_instr(void *user, size_t instr_index, const anvil_mir_ins
         x86_gas_emit_dyn_alloca(&emit->base, instr_index, info);
         return true;
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:
-        x86_gas_emit_incoming_stack_arg(&emit->base, info);
+        x86_gas_emit_incoming_stack_arg(&emit->base, instr_index, info);
         return true;
     case ANVIL_MIR_OP_VA_START:
         /* Address of the first unnamed stack argument. */
@@ -832,7 +845,7 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
     memset(&emit, 0, sizeof(emit));
     emit.base.test_at = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.base.carry);
-    emit.base.fold_target = SIZE_MAX;
+    emit.base.fold_target = emit.base.scaled_add = emit.base.fold_extension = SIZE_MAX;
     emit.base.mir = mir;
     emit.source_func = func;
     emit.desc = desc;

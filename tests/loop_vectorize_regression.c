@@ -300,11 +300,41 @@ static const accumulate_case_t accumulate_cases[] = {
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, false, 8, 32, "psadbw"},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, true, 16, 32, "pmaddwd"},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, false, 8, 32, NULL},    /* no SSE2: no vector registers */
+    /* 64-bit sums: SSE4.1 extends dwords with pmovsxdq/pmovzxdq, SSE2
+     * interleaves them with their sign masks (or zero); i386 has no 64-bit
+     * reduction (a register pair). */
+    {ANVIL_ARCH_X86_64, 0, true, 32, 64, "punpckhdq"},
+    {ANVIL_ARCH_X86_64, 0, false, 32, 64, "punpckhdq"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, true, 32, 64, "pmovsxdq"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, false, 32, 64, "pmovzxdq"},
+    {ANVIL_ARCH_X86_64, 0, true, 16, 64, "pmaddwd"},
+    {ANVIL_ARCH_X86_64, 0, false, 16, 64, "psrad"},
+    {ANVIL_ARCH_X86_64, 0, true, 8, 64, NULL},           /* pmaddubsw needs SSSE3 */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_CORE2, true, 8, 64, "pmaddubsw"},
+    {ANVIL_ARCH_X86_64, 0, true, 8, 16, "psraw"},
+    {ANVIL_ARCH_X86_64, 0, false, 8, 16, "psrlw"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, true, 32, 64, NULL},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, true, 8, 16, "psraw"},
     {ANVIL_ARCH_ARM64, 0, false, 8, 32, "uadalp v"},
     {ANVIL_ARCH_ARM64, 0, true, 16, 64, "sadalp v"},
+    {ANVIL_ARCH_ARM64, 0, true, 32, 64, "sadalp v"},
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, false, 8, 32, "vsum4ubs"},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, true, 16, 32, "vsum4shs"},
-    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, false, 16, 32, NULL},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, false, 16, 32, "vmulouh"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, true, 8, 16, "vmulosb"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, false, 8, 16, "vmuleub"},
+    /* Doublewords (POWER8): words unpacked with their signs or merged with
+     * zero; POWER7 has no doubleword adds, ppc32 no 64-bit reduction. */
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, true, 32, 64, "vupklsw"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, false, 32, 64, "vmrglw"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, false, 16, 64, "vupkhsw"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, true, 8, 64, "vsum4sbs"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, false, 8, 64, "vsum4ubs"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, true, 16, 64, "vsum4shs"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, false, 32, 64, "vmrglw"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, true, 32, 64, "vupkhsw"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, true, 32, 64, NULL},
+    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC64_POWER8, true, 32, 64, NULL},
 };
 
 static anvil_type_t *integer_type(anvil_ctx_t *ctx, unsigned bits, bool sign)
@@ -342,7 +372,8 @@ static bool run_accumulate_case(const accumulate_case_t *test, size_t allowance,
     anvil_build_br(ctx, header);
     anvil_phi_add_incoming(index, anvil_const_i32(ctx, 0), func->entry);
     anvil_phi_add_incoming(index, next, body);
-    anvil_phi_add_incoming(total, test->accumulator_bits == 64 ? anvil_const_i64(ctx, 5) : anvil_const_i32(ctx, 5), func->entry);
+    anvil_value_t *start = test->accumulator_bits == 64 ? anvil_const_i64(ctx, 5) : test->accumulator_bits == 16 ? anvil_const_i16(ctx, 5) : anvil_const_i32(ctx, 5);
+    anvil_phi_add_incoming(total, start, func->entry);
     anvil_phi_add_incoming(total, sum, body);
     anvil_set_insert_point(ctx, exit);
     anvil_build_ret(ctx, total);
@@ -552,12 +583,15 @@ static bool run_saturate_case(const saturate_case_t *test)
 }
 
 /* x * y + z contracts into one FMA only with the policy and where the
- * target has it (x86-64: FMA3; ARM64 and PowerPC always). */
-static bool run_contract_case(anvil_arch_t arch, anvil_cpu_model_t cpu, bool policy, const char *expected)
+ * target has it (x86-64: FMA3; ARM64 and PowerPC always), on `cpu` less
+ * the features `disabled`. */
+static bool run_contract_case(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_cpu_features_t disabled, bool policy, const char *expected)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     if (cpu)
         anvil_ctx_set_cpu(ctx, cpu);
+    if (disabled)
+        anvil_ctx_disable_feature(ctx, disabled);
     anvil_module_t *module = anvil_module_create(ctx, "contract");
     anvil_type_t *f64 = anvil_type_f64(ctx);
     anvil_type_t *params[] = {f64, f64, f64};
@@ -599,9 +633,11 @@ int main(void)
         if (!completed)
             return 1;
     }
-    if (!run_contract_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, true, "vfmadd213sd %xmm2, %xmm1, %xmm0") ||
-        !run_contract_case(ANVIL_ARCH_X86_64, 0, true, NULL) || !run_contract_case(ANVIL_ARCH_ARM64, 0, true, "fmadd d") ||
-        !run_contract_case(ANVIL_ARCH_ARM64, 0, false, NULL) || !run_contract_case(ANVIL_ARCH_PPC64, 0, true, "fmadd %f"))
+    if (!run_contract_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 0, true, "vfmadd213sd %xmm2, %xmm1, %xmm0") ||
+        !run_contract_case(ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 0, true, "vfmadd2") ||
+        !run_contract_case(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 0, true, NULL) || !run_contract_case(ANVIL_ARCH_X86_64, 0, 0, true, NULL) ||
+        !run_contract_case(ANVIL_ARCH_ARM64, 0, 0, true, "fmadd d") || !run_contract_case(ANVIL_ARCH_ARM64, 0, 0, false, NULL) ||
+        !run_contract_case(ANVIL_ARCH_PPC64, 0, 0, true, "fmadd %f"))
         return 1;
     for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
         bool completed = false;
@@ -643,6 +679,13 @@ int main(void)
                 return 1;
         }
     }
+    /* CPUs without the form: AMD K10 has no SSE4.1 (the SSE2 widening, no
+     * pmovsxdq); a Haswell without FMA3 has no fused multiply-add. */
+    static const accumulate_case_t k10 = {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_K10, true, 32, 64, "punpckhdq"};
+    bool k10_completed = false;
+    if (!run_accumulate_case(&k10, SIZE_MAX, &k10_completed) || !k10_completed ||
+        !run_contract_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_FEATURE_X86_FMA, true, NULL))
+        return 1;
     puts("loop vectorize regression: PASS");
     return 0;
 }

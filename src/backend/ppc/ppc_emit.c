@@ -2398,11 +2398,17 @@ static void ppc_emit_mov(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *inf
     ppc_emit_load_imm(emit, assignment->phys_reg, imm);
 }
 
-/* A vector register as `mnemonic` names it: VSX instructions ('x...')
- * address all 64 VSX registers, AltiVec ones ('v...') the AltiVec file. */
-static const char *ppc_vector_operand(const char *mnemonic, int vr)
+/* A vector register named for a VSX instruction (all 64 VSX registers) or
+ * an AltiVec one (the AltiVec file). */
+static const char *ppc_vector_operand(bool vsx, int vr)
 {
-    return mnemonic[0] == 'x' ? ppc_vector_vsr(vr) : ppc_vr_names[vr];
+    return vsx ? ppc_vector_vsr(vr) : ppc_vr_names[vr];
+}
+
+/* Whether a row's instruction is a VSX one (anvil_vector_isa_t.form). */
+static bool ppc_row_vsx(const anvil_vector_isa_t *isa)
+{
+    return isa->form == PPC_FORM_VSX || isa->form == PPC_FORM_FMA_VSX;
 }
 
 /* Broadcast of a scalar.  An FPR holds doubleword 0 of its VSR in double
@@ -2418,7 +2424,7 @@ static void ppc_emit_vector_splat(ppc_mir_emit_t *emit, const anvil_vector_isa_t
     const anvil_mir_vreg_info_t *source = ppc_vreg_info_checked(emit, scalar);
     if (!d || !s || !source)
         return;
-    const char *dst = ppc_vector_operand(isa->mnemonic, d->phys_reg);
+    const char *dst = ppc_vector_operand(ppc_row_vsx(isa), d->phys_reg);
     if (source->reg_class == ANVIL_MIR_REG_FPR) {
         const char *from = ppc_vsr_names[s->phys_reg];
         if (info->imm == 64) {
@@ -2429,7 +2435,7 @@ static void ppc_emit_vector_splat(ppc_mir_emit_t *emit, const anvil_vector_isa_t
         anvil_strbuf_appendf(&emit->code, "\txxspltw %s, %s, 0\n", dst, dst);
         return;
     }
-    const char *temp = ppc_vector_operand(isa->mnemonic, PPC_VECTOR_TEMP);
+    const char *temp = ppc_vector_operand(ppc_row_vsx(isa), PPC_VECTOR_TEMP);
     const char *gpr = ppc_gpr_names[s->phys_reg];
     anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", info->imm == 64 ? "mtvsrd" : "mtvsrwz", ppc_vector_vsr(PPC_VECTOR_TEMP), gpr);
     switch (info->imm) {
@@ -2445,16 +2451,16 @@ static void ppc_emit_vector_splat(ppc_mir_emit_t *emit, const anvil_vector_isa_t
     }
 }
 
-/* dst = op(a, b) on vector registers, named as `op` addresses them. */
-static void ppc_vector_three(ppc_mir_emit_t *emit, const char *op, int dst, int a, int b)
+/* dst = op(a, b) on vector registers, named for a VSX or an AltiVec
+ * instruction. */
+static void ppc_vector_three(ppc_mir_emit_t *emit, bool vsx, const char *op, int dst, int a, int b)
 {
-    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", op, ppc_vector_operand(op, dst), ppc_vector_operand(op, a),
-                         ppc_vector_operand(op, b));
+    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", op, ppc_vector_operand(vsx, dst), ppc_vector_operand(vsx, a), ppc_vector_operand(vsx, b));
 }
 
 static void ppc_vector_not(ppc_mir_emit_t *emit, int reg)
 {
-    ppc_vector_three(emit, "xxlnor", reg, reg, reg);
+    ppc_vector_three(emit, true, "xxlnor", reg, reg, reg);
 }
 
 /* Integer compares: equality and greater-than only, swapped for <, and
@@ -2462,7 +2468,7 @@ static void ppc_vector_not(ppc_mir_emit_t *emit, int reg)
 static void ppc_vector_int_compare(ppc_mir_emit_t *emit, const anvil_vector_isa_t *isa, anvil_op_t op, int dst, int a, int b)
 {
     bool swap = op == ANVIL_OP_CMP_LT || op == ANVIL_OP_CMP_ULT || op == ANVIL_OP_CMP_GE || op == ANVIL_OP_CMP_UGE;
-    ppc_vector_three(emit, isa->mnemonic, dst, swap ? b : a, swap ? a : b);
+    ppc_vector_three(emit, ppc_row_vsx(isa), isa->mnemonic, dst, swap ? b : a, swap ? a : b);
     if (op == ANVIL_OP_CMP_NE || op == ANVIL_OP_CMP_GE || op == ANVIL_OP_CMP_LE || op == ANVIL_OP_CMP_UGE || op == ANVIL_OP_CMP_ULE)
         ppc_vector_not(emit, dst);
 }
@@ -2475,7 +2481,7 @@ static void ppc_vector_fcmp(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *
         return;
     }
     if (plan.constant) {
-        ppc_vector_three(emit, plan.invert ? "vcmpequb" : "xxlxor", dst, dst, dst);
+        ppc_vector_three(emit, !plan.invert, plan.invert ? "vcmpequb" : "xxlxor", dst, dst, dst);
         return;
     }
     /* The first of two compares into the temporary: both read a and b. */
@@ -2483,10 +2489,10 @@ static void ppc_vector_fcmp(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *
         const anvil_mir_cond_code_t *code = plan.compares.code[i];
         char op[16];
         snprintf(op, sizeof(op), "xv%s%s", code->name, info->imm == 32 ? "sp" : "dp");
-        ppc_vector_three(emit, op, i + 1 < plan.compares.count ? PPC_VECTOR_TEMP : dst, code->value ? b : a, code->value ? a : b);
+        ppc_vector_three(emit, true, op, i + 1 < plan.compares.count ? PPC_VECTOR_TEMP : dst, code->value ? b : a, code->value ? a : b);
     }
     if (plan.compares.count == 2)
-        ppc_vector_three(emit, "xxlor", dst, dst, PPC_VECTOR_TEMP);
+        ppc_vector_three(emit, true, "xxlor", dst, dst, PPC_VECTOR_TEMP);
     if (plan.invert)
         ppc_vector_not(emit, dst);
 }
@@ -2507,11 +2513,11 @@ static void ppc_emit_vector_reduce(ppc_mir_emit_t *emit, size_t instr_index, con
     const char *m = isa->mnemonic;
     int t = PPC_VECTOR_TEMP, t2 = PPC_VECTOR_TEMP2, v = vector->phys_reg;
     anvil_strbuf_appendf(&emit->code, "\txxpermdi %s, %s, %s, 2\n", ppc_vector_vsr(t), ppc_vector_vsr(v), ppc_vector_vsr(v));
-    ppc_vector_three(emit, m, t, t, v);
+    ppc_vector_three(emit, ppc_row_vsx(isa), m, t, t, v);
     bool mask = info->ir_op == ANVIL_OP_REDUCE_OR && anvil_vector_mir_is_mask(emit->mir, instr_index, source);
     for (int64_t bytes = 4; !mask && bytes >= info->imm / 8; bytes /= 2) {
         anvil_strbuf_appendf(&emit->code, "\tvsldoi %s, %s, %s, %lld\n", ppc_vr_names[t2], ppc_vr_names[t], ppc_vr_names[t], (long long)bytes);
-        ppc_vector_three(emit, m, t, t, t2);
+        ppc_vector_three(emit, ppc_row_vsx(isa), m, t, t, t2);
     }
     if (result_info->reg_class == ANVIL_MIR_REG_FPR) {
         /* An FPR is the first doubleword, in double format. */
@@ -2552,6 +2558,49 @@ static bool ppc_emit_bit_operation(ppc_mir_emit_t *emit, const anvil_vector_isa_
         return true;
     }
     return false;
+}
+
+/* dst = acc + the narrow lanes of b summed into acc's lanes (ACCUM_*) by the
+ * row's form: word (or halfword) sums in v0, or b's own words for
+ * doublewords; doublewords take both halves of those words unpacked with
+ * their signs, or b's merged with zero. */
+static void ppc_emit_vector_accumulate(ppc_mir_emit_t *emit, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, int dst, int acc,
+                                       int lanes)
+{
+    /* The odd products of bytes and halfwords, unsigned then signed (the
+     * row names the even ones). */
+    static const char *const odd_products[2][2] = {{"vmuloub", "vmulosb"}, {"vmulouh", "vmulosh"}};
+    int t = PPC_VECTOR_TEMP, t2 = PPC_VECTOR_TEMP2, sums = t;
+    unsigned wide = (unsigned)info->imm, narrow = wide / info->widening;
+    bool sign = info->ir_op == ANVIL_OP_ACCUM_SEXT;
+    if (isa->form == PPC_FORM_SUM_GROUPS) {
+        ppc_vector_three(emit, false, "vxor", t, t, t);
+        ppc_vector_three(emit, false, isa->mnemonic, t, lanes, t);
+    } else if (isa->form == PPC_FORM_SUM_PRODUCTS && (narrow == 8 || narrow == 16)) {
+        anvil_strbuf_appendf(&emit->code, "\tvspltis%c %s, 1\n", narrow == 8 ? 'b' : 'h', ppc_vr_names[t2]);
+        ppc_vector_three(emit, false, isa->mnemonic, t, lanes, t2);
+        ppc_vector_three(emit, false, odd_products[narrow == 16][sign], t2, lanes, t2);
+        ppc_vector_three(emit, false, narrow == 8 ? "vadduhm" : "vadduwm", t, t, t2);
+    } else if (isa->form == PPC_FORM_WORDS && wide == 64) {
+        sums = lanes;
+    } else {
+        emit->failed = true;
+        return;
+    }
+    if (wide <= 32) {
+        ppc_vector_three(emit, false, wide == 16 ? "vadduhm" : "vadduwm", dst, acc, t);
+        return;
+    }
+    if (sums == lanes && !sign) {
+        ppc_vector_three(emit, false, "vxor", t2, t2, t2);
+        ppc_vector_three(emit, false, "vmrghw", t, t2, lanes);
+        ppc_vector_three(emit, false, "vmrglw", t2, t2, lanes);
+    } else {
+        anvil_strbuf_appendf(&emit->code, "\tvupklsw %s, %s\n\tvupkhsw %s, %s\n", ppc_vr_names[t2], ppc_vr_names[sums], ppc_vr_names[t],
+                             ppc_vr_names[sums]);
+    }
+    ppc_vector_three(emit, false, "vaddudm", t, t, t2);
+    ppc_vector_three(emit, false, "vaddudm", dst, acc, t);
 }
 
 /* A scalar operation the table prices: fmadd(s) d, a, b, c; fsqrt(s) d, a;
@@ -2602,7 +2651,7 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     const anvil_regalloc_assignment_t *b = rhs == ANVIL_MIR_NO_VREG ? NULL : ppc_assignment_checked(emit, rhs);
     const char *m = isa->mnemonic;
     if (d && a && info->num_uses == 1) {
-        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", m, ppc_vector_operand(m, d->phys_reg), ppc_vector_operand(m, a->phys_reg));
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", m, ppc_vector_operand(ppc_row_vsx(isa), d->phys_reg), ppc_vector_operand(ppc_row_vsx(isa), a->phys_reg));
         return;
     }
     if (!d || !a || !b) {
@@ -2626,27 +2675,27 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         return;
     }
     if (info->widening) {
-        /* The group sums of b (added to zero), then into a. */
-        ppc_vector_three(emit, "vxor", PPC_VECTOR_TEMP, PPC_VECTOR_TEMP, PPC_VECTOR_TEMP);
-        ppc_vector_three(emit, m, PPC_VECTOR_TEMP, b->phys_reg, PPC_VECTOR_TEMP);
-        ppc_vector_three(emit, "vadduwm", d->phys_reg, a->phys_reg, PPC_VECTOR_TEMP);
+        ppc_emit_vector_accumulate(emit, isa, info, d->phys_reg, a->phys_reg, b->phys_reg);
         return;
     }
-    if (info->ir_op == ANVIL_OP_FMA) {
-        /* xvmadda accumulates into its target: c goes there first, through
-         * v0 when the target holds a or b. */
+    if (isa->form == PPC_FORM_FMA_VSX) {
+        /* xvmadda accumulates into its target (c copied there first);
+         * xvmaddm multiplies it, so a target holding a or b takes that form
+         * (`xvmaddm t, x, c` is x * t + c). */
         anvil_mir_vreg_t addend = anvil_mir_get_instr_use(emit->mir, instr_index, 2);
         const anvil_regalloc_assignment_t *c = addend == ANVIL_MIR_NO_VREG ? NULL : ppc_assignment_checked(emit, addend);
-        if (!c) {
+        if (!c || (isa->lane_bits != 32 && isa->lane_bits != 64)) {
             emit->failed = true;
             return;
         }
-        int work = d->phys_reg == c->phys_reg || (d->phys_reg != a->phys_reg && d->phys_reg != b->phys_reg) ? d->phys_reg : PPC_VECTOR_TEMP;
-        if (work != c->phys_reg)
-            ppc_vector_three(emit, "xxlor", work, c->phys_reg, c->phys_reg);
-        ppc_vector_three(emit, m, work, a->phys_reg, b->phys_reg);
-        if (work != d->phys_reg)
-            ppc_vector_three(emit, "xxlor", d->phys_reg, work, work);
+        if (d->phys_reg != c->phys_reg && (d->phys_reg == a->phys_reg || d->phys_reg == b->phys_reg)) {
+            ppc_vector_three(emit, true, isa->lane_bits == 32 ? "xvmaddmsp" : "xvmaddmdp", d->phys_reg, d->phys_reg == a->phys_reg ? b->phys_reg : a->phys_reg,
+                             c->phys_reg);
+            return;
+        }
+        if (d->phys_reg != c->phys_reg)
+            ppc_vector_three(emit, true, "xxlor", d->phys_reg, c->phys_reg, c->phys_reg);
+        ppc_vector_three(emit, true, m, d->phys_reg, a->phys_reg, b->phys_reg);
         return;
     }
     if (anvil_op_is_compare(info->ir_op)) {
@@ -2661,8 +2710,7 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
                              ppc_vr_names[b->phys_reg], ppc_vr_names[PPC_VECTOR_TEMP]);
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", m, ppc_vector_operand(m, d->phys_reg), ppc_vector_operand(m, a->phys_reg),
-                         ppc_vector_operand(m, b->phys_reg));
+    ppc_vector_three(emit, ppc_row_vsx(isa), m, d->phys_reg, a->phys_reg, b->phys_reg);
 }
 
 static void ppc_emit_symbol_addr(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)

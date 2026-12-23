@@ -1361,13 +1361,12 @@ ret %result
 
 S/370 Assembly:
 ```asm
-         L     R2,0(,R11)       Load addr of param 0
-         N     R2,=X'7FFFFFFF'  Clear VL bit
-         L     R2,0(,R2)        Load param value
-         L     R3,4(,R11)       Load addr of param 1
+         L     R14,0(,R1)       Load addr of param 0 from the list
+         N     R14,=X'7FFFFFFF' Clear VL bit
+         L     R2,0(,R14)       Load param value
+         L     R3,4(,R1)        Load addr of param 1
          N     R3,=X'7FFFFFFF'  Clear VL bit
-         L     R3,0(,R3)        Load param value
-         AR    R2,R3            Add registers
+         AL    R2,0(,R3)        Add param 1 in place (logical: no overflow interrupt)
          LR    R15,R2           Result in R15
          ... epilogue ...
          BR    R14              Return

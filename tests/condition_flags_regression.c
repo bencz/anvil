@@ -259,19 +259,21 @@ typedef struct {
     const char *absent[2]; /* lines starting so are not */
 } condition_case_t;
 
+/* SystemZ compares a first argument in place (C, CG: its parameter-list
+ * address in its register, systemz_parameter_in_place). */
 static const condition_case_t cases[] = {
     {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, false, SHARED, "\tcmpl ", 1, {"\tset", "\ttest"}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, false, SHARED, "\tcmpl ", 1, {"\tset", "\ttest"}},
     {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, false, SHARED, "\tcmp ", 1, {"\tcset", NULL}},
     {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, false, SHARED, "\tcmpw ", 1, {"\tmfcr", "\tcmpwi"}},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, false, SHARED, "\tcmpw ", 1, {"\tmfcr", "\tcmpwi"}},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, SHARED, "         CR    ", 1, {"         LTR", NULL}},
-    {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, false, SHARED, "         CR    ", 1, {"         LTR", NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, SHARED, "         C     R", 1, {"         LTR", "         CR    "}},
+    {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, false, SHARED, "         C     R", 1, {"         LTR", "         CR    "}},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, false, SHARED_ZERO, "\tcmpl ", 1, {"\tset", "\ttest"}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, false, SHARED_ZERO, "\tcmpl ", 1, {"\tset", "\ttest"}},
     {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, false, SHARED_ZERO, "\tcmp ", 1, {"\tcset", "\tcbnz"}},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, false, SHARED_ZERO, "\tcmpw ", 1, {"\tmfcr", "\tcmpwi"}},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, SHARED_ZERO, "         CR    ", 1, {"         LTR", NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, SHARED_ZERO, "         C     R", 1, {"         LTR", "         CR    "}},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, false, SHARED_FP, "\tucomisd ", 1, {"\tset", "\ttest"}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, false, SHARED_FP, "\tucomisd ", 1, {"\tset", "\ttest"}},
     {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, false, SHARED_FP, "\tfcmp ", 1, {"\tcset", NULL}},
@@ -303,12 +305,12 @@ static const condition_case_t cases[] = {
     {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, false, COUNT_SELECT, "\tsetl ", 1, {"\ttest", NULL}},
     {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, false, COUNT_SELECT, "\tcinc x0, x2, lt", 1, {"\tcset", "\tcmp x16"}},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, false, COUNT_SELECT, "\tcmpd ", 1, {"\tcmpwi", "\tcmpdi"}},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, COUNT_SELECT, "         CGR   ", 1, {NULL, NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, COUNT_SELECT, "         CG    R", 1, {"         CGR   ", NULL}},
     /* The compare's 0 or 1 fills the register: its extension to 64 bits
      * is a copy, no mask or LLGFR changing the condition code. */
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, COUNT_SELECT, "         ALGR  ", 1, {"         N     ", "         LLGFR "}},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, false, COUNT_SELECT, "         LOCGHI ", 1, {"         N     ", "         LLGFR "}},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, false, COUNT_SELECT, "         CGR   ", 1, {"         N     ", "         LLGFR "}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, false, COUNT_SELECT, "         CG    R", 1, {"         N     ", "         LLGFR "}},
     /* A stored 0/1 value: set from the flags, which the select reads. */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, false, ZEXT_STORE, "\tsetl ", 1, {"\ttest", NULL}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, false, ZEXT_STORE, "\tsetl ", 1, {"\ttest", NULL}},
@@ -319,8 +321,8 @@ static const condition_case_t cases[] = {
     {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, false, ZEXT_STORE, "\tcmpw ", 1, {"\tcmpwi", NULL}},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, false, ZEXT_STORE, "\tisel ", 0, {"\tcmpwi", "\tmfcr"}},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, ZEXT_STORE, "         LOCGR ", 0, {"         LTR", NULL}},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, ZEXT_STORE, "         CR    ", 1, {NULL, NULL}},
-    {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, false, ZEXT_STORE, "         CR    ", 1, {"         LTR", NULL}},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, ZEXT_STORE, "         C     R", 1, {"         CR    ", NULL}},
+    {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, false, ZEXT_STORE, "         C     R", 1, {"         LTR", "         CR    "}},
     /* The threshold kernel: the other compare and its select move before
      * the compare read by the count (cinc) and the last select; on POWER9
      * that select is a VSX mask and xxsel, with no fcmpu. */
@@ -942,10 +944,29 @@ static void test_int_to_fp(anvil_arch_t arch, int64_t value, bool single, bool i
     anvil_ctx_destroy(ctx);
 }
 
-/* x86 vector FCMP on four floats: the predicates anvil_mir_vector_fcmp
- * plans from the SSE table, `first` and `second` (NULL: one compare), each
- * a line's start. */
-static void test_vector_fcmp(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_fcmp_pred_t pred, const char *first, const char *second)
+/* Lines of `text` starting with `start` that combine two different
+ * registers: two operands, or three whose sources differ (a three-operand
+ * OR of one source twice is a register copy). */
+static int count_combining(const char *text, const char *start)
+{
+    int count = 0;
+    size_t length = strlen(start);
+    for (const char *line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+        if (strncmp(line, start, length) != 0)
+            continue;
+        char operands[3][32] = {{0}};
+        int found = sscanf(line + length, " %31[^,\n], %31[^,\n], %31[^,\n]", operands[0], operands[1], operands[2]);
+        count += found == 2 || (found == 3 && strcmp(operands[1], operands[2]) != 0);
+    }
+    return count;
+}
+
+/* Vector FCMP on four floats: the predicates anvil_mir_vector_fcmp plans
+ * from the target's table (x86 SSE, PowerPC VSX), `first` and `second`
+ * (NULL: one compare), each a line's start, two compares joined by an
+ * `or_line` that combines them. */
+static void test_vector_fcmp(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_fcmp_pred_t pred, const char *first, const char *second,
+                             const char *or_line)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     if (!ctx) {
@@ -965,7 +986,7 @@ static void test_vector_fcmp(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_fcm
     char *assembly = NULL;
     size_t length = 0;
     bool ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && count_lines(assembly, first) == 1 + (second && !strcmp(first, second)) &&
-              (!second || count_lines(assembly, second) >= 1) && (!second || count_lines(assembly, "\torps ") >= 1);
+              (!second || count_lines(assembly, second) >= 1) && (!second || count_combining(assembly, or_line) >= 1);
     char message[160];
     snprintf(message, sizeof(message), "arch %d: vector FCMP %d as `%s` `%s`", (int)arch, (int)pred, first + 1, second ? second + 1 : "");
     CHECK(ok, message);
@@ -1334,11 +1355,13 @@ int main(void)
         test_bool_to_byte(byte_archs[a], ANVIL_OPT_NONE);
         test_bool_to_byte(byte_archs[a], ANVIL_OPT_STANDARD);
     }
-    test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_OGT, "\tcmpps $1,", NULL);
-    test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_UGE, "\tcmpps $5,", NULL);
-    test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_ONE, "\tcmpps $1,", "\tcmpps $1,");
-    test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_UEQ, "\tcmpps $0,", "\tcmpps $3,");
-    test_vector_fcmp(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, ANVIL_FCMP_ULT, "\tcmpps $6,", NULL);
+    test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_OGT, "\tcmpps $1,", NULL, "\torps ");
+    test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_UGE, "\tcmpps $5,", NULL, "\torps ");
+    test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_ONE, "\tcmpps $1,", "\tcmpps $1,", "\torps ");
+    test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_UEQ, "\tcmpps $0,", "\tcmpps $3,", "\torps ");
+    test_vector_fcmp(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, ANVIL_FCMP_ULT, "\tcmpps $6,", NULL, "\torps ");
+    test_vector_fcmp(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, ANVIL_FCMP_OGT, "\txvcmpgtsp %vs", NULL, "\txxlor %vs");
+    test_vector_fcmp(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, ANVIL_FCMP_ONE, "\txvcmpgtsp %vs", "\txvcmpgtsp %vs", "\txxlor %vs");
     test_far_frame(8192, false);
     test_far_frame(1 << 20, true);
     test_constant_arms();

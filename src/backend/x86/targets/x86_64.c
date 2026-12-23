@@ -99,6 +99,7 @@ const anvil_backend_ops_t anvil_backend_x86_64 = {
     .default_reloc_model = x64_default_reloc_model,
     .indexed_displacement = x86_indexed_displacement,
     .shift_subtract_multiplies = x86_shift_subtract_multiplies,
+    .division_cost = x86_division_cost,
     .select_spreads_constant_adds = x86_select_spreads_constant_adds,
     .compare_immediate = x86_64_compare_immediate,
     .sibling_calls = x64_sibling_calls,

@@ -109,6 +109,36 @@ const anvil_op_info_t *anvil_op_info(anvil_op_t op)
     return (unsigned)op < (unsigned)ANVIL_OP_COUNT ? &op_infos[op] : &unknown;
 }
 
+bool anvil_narrow_compare_order(unsigned bits, anvil_op_t extension, bool equality, bool is_unsigned, unsigned compare_bits, bool *narrow_unsigned)
+{
+    bool widens = extension == ANVIL_OP_SEXT || extension == ANVIL_OP_ZEXT;
+    if (bits < 1 || compare_bits > 64 || (widens ? compare_bits <= bits : extension != ANVIL_OP_NOP || compare_bits != bits))
+        return false;
+    if (!equality && extension == ANVIL_OP_SEXT && is_unsigned)
+        return false;
+    *narrow_unsigned = extension == ANVIL_OP_ZEXT || (!equality && extension == ANVIL_OP_NOP && is_unsigned);
+    return true;
+}
+
+bool anvil_narrow_compare_constant(unsigned bits, anvil_op_t extension, bool equality, bool is_unsigned, unsigned compare_bits, int64_t value,
+                                   int64_t *narrow, bool *narrow_unsigned)
+{
+    if (!anvil_narrow_compare_order(bits, extension, equality, is_unsigned, compare_bits, narrow_unsigned))
+        return false;
+    uint64_t raw = (uint64_t)value & anvil_opt_width_mask(compare_bits);
+    int64_t as_signed = anvil_opt_sign_extend(raw, compare_bits);
+    /* Within the extended value's range: [0, 2^bits - 1] zero-extended (the
+     * wide compare is wider, so a signed order reads such a constant alike),
+     * [-2^(bits-1), 2^(bits-1) - 1] sign-extended. */
+    bool fits = extension == ANVIL_OP_ZEXT   ? raw <= anvil_opt_width_mask(bits)
+                : extension == ANVIL_OP_SEXT ? as_signed == anvil_opt_sign_extend(raw, bits)
+                                             : true;
+    if (!fits)
+        return false;
+    *narrow = anvil_opt_extend(raw, bits, !*narrow_unsigned);
+    return true;
+}
+
 bool anvil_op_operand_count_valid(anvil_op_t op, size_t count)
 {
     const anvil_op_info_t *info = anvil_op_info(op);

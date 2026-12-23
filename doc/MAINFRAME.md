@@ -16,7 +16,7 @@ src/backend/systemz/
     systemz_target.c         Descriptor lookup and common register pools
     systemz_lower.c          Source IR to MIR, including 32-bit wide-value lowering
     systemz_legal.c          MIR legality and register-allocation bridge
-    systemz_scalar.c         Scalar operations the z/Architecture variant prices (RLL, RLLG)
+    systemz_scalar.c         Scalar operations each variant prices (MR; RLL, RLLG, MLR, MLGR, MGRK on z/Architecture)
     systemz_codegen.c        Configuration validation and pipeline orchestration
     targets/
         s370.c              S/370 identity, capabilities and policy binding
@@ -159,7 +159,8 @@ Further open items found during source review:
   contract. See [IBM AFP conventions](https://www.ibm.com/docs/en/cobol-zos/6.5.0?topic=ecco-afp).
 - Emitted memory operands and shift counts never use R0 as a base register
   (base-field zero means no base; see [IBM's register-zero addressing rules](https://www.ibm.com/docs/en/hla-and-tf/1.6.0?topic=instruction-using-general-register-zero)):
-  parameter addresses go through R14, dynamic allocation through R1. This is
+  parameter addresses go through R14, or the argument's own register when
+  its reader reads it in place (never R0), dynamic allocation through R1. This is
   checked by assembly substring tests only; execution tests are still missing.
 - Base register: with the relative-and-immediate facility (S/390 G1 and later,
   APAR PN91458; `ANVIL_FEATURE_ZARCH_IMMREL`) R12 addresses the function's literal pool
@@ -215,7 +216,17 @@ every model (`MVIY` with long displacements), `MVHHI`/`MVHI`/`MVGHI` a
 sign-extended halfword with the general-instructions extension (z10; marked GE
 in the instruction list of the Principles of Operation, SA22-7832-08). They
 take a base and a 12-bit unsigned displacement only, so an indexed or far
-address stores through R1. A 32-bit constant in a signed halfword loads with
+address stores through R1. Compares of a load, or of its extension, with a
+constant read the storage the same way (`systemz_fold_compare_immediate`):
+`CLI`/`CLIY` a byte on every model, `CHHSI`/`CHSI`/`CGHSI` (a signed
+halfword) and `CLHHSI`/`CLFHSI`/`CLGHSI` (an unsigned one) with the
+general-instructions extension. The form compares the storage as it is: a
+zero-extended value compares as unsigned in either order, a sign-extended
+one as signed (no signed byte form), equality either way on the storage's
+bits; the constant has to lie in the extended value's range (one rule with
+x86's memory compares and the IR's narrowing, `anvil_narrow_compare_constant`,
+the chain found by `anvil_mir_isel_storage_compare_reader`). A volatile
+load stays a load. A 32-bit constant in a signed halfword loads with
 `LHI` where the relative-and-immediate facility exists (S/390 on), not from the
 literal pool. A load whose only reader is an operation taking a storage
 operand is that operand (`anvil_mir_isel_load_operand`): `AL`, `SL`, `N`, `O`, `X`
@@ -249,7 +260,23 @@ with no `LLGFR` (a sign extension has only the arithmetic `AGFR`/`SGFR`,
 which the printer avoids as it does `AGR`); not where the result's
 register holds the word but not the other operand. A multiply by 2^k
 into another register is one `SLLG` (or `SLLK` with distinct operands)
-from its source.
+from its source. The high
+half of a product (`UMULH`/`SMULH`, which division by a constant uses) goes
+through the R0:R1 pair, the printer's temporaries outside the pools: `LR R1`
+(`LGR`) takes one factor, `MR`/`MLR`/`MLGR R0` multiplies it by the other,
+and R0, the even register, holds the high half; z14's `MGRK R0,a,b`
+(miscellaneous-instruction extensions 2) gives the signed 64-bit one without
+the copy. `MR` exists on every model; the logical multiplies and the 64-bit
+forms on z/Architecture only, so S/370 and S/390 price the signed word alone
+(`systemz_scalar.c`: one table for the 31-bit variants and one for
+z/Architecture, chosen by the descriptor, read by the cost hook, the legality
+check and the printer; a row's `form` tells the printer the pair form from
+`MGRK`'s). Division by a constant takes the reciprocal only where it costs
+less than the division (`anvil_systemz_division_cost`): z/Architecture prices
+`DR`/`DLR` at 30 and `DSGR`/`DLGR` at 60 (cycles, z196 to z15), so it takes
+`MR`/`MLR`/`MLGR`; the 31-bit variants price `DR` at its five instructions
+(`LR`, `SRDA`, `DR`, `LR` and the divisor's load), as their `MR` row counts
+instructions, and keep dividing.
 Conditions are branch masks over condition codes 0 (equal), 1 (low), 2
 (high) and 3 (unordered, BFP only: an HFP compare never sets it, so the
 unordered predicates of an HFP compare hold exactly where their ordered

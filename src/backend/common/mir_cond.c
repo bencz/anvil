@@ -79,6 +79,18 @@ anvil_mir_cond_t anvil_mir_cond_of_compare(anvil_mir_opcode_t op)
     return cond;
 }
 
+anvil_mir_opcode_t anvil_mir_cond_compare(anvil_mir_cond_t cond)
+{
+    static const anvil_mir_opcode_t compares[] = {ANVIL_MIR_OP_CMP_EQ,  ANVIL_MIR_OP_CMP_NE,  ANVIL_MIR_OP_CMP_LT,  ANVIL_MIR_OP_CMP_LE,  ANVIL_MIR_OP_CMP_GT,
+                                                  ANVIL_MIR_OP_CMP_GE,  ANVIL_MIR_OP_CMP_ULT, ANVIL_MIR_OP_CMP_ULE, ANVIL_MIR_OP_CMP_UGT, ANVIL_MIR_OP_CMP_UGE};
+    for (size_t c = 0; c < sizeof(compares) / sizeof(compares[0]); c++) {
+        anvil_mir_cond_t candidate = anvil_mir_cond_of_compare(compares[c]);
+        if (candidate.outcomes == cond.outcomes && candidate.order == cond.order)
+            return compares[c];
+    }
+    return ANVIL_MIR_OP_INVALID;
+}
+
 uint8_t anvil_mir_cond_all(anvil_mir_order_t order)
 {
     return order == ANVIL_MIR_ORDER_FP ? MIR_LT | MIR_GT | MIR_EQ | MIR_UN : MIR_LT | MIR_GT | MIR_EQ;

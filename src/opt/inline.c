@@ -17,8 +17,11 @@
  * each copy would bring the cycle's next call and the expansion never end;
  * static allocas move to the caller's entry block, so they stay static and
  * promotable wherever the call sits.  Varargs and dynamic allocas keep the
- * call.  The caller stops growing at INLINE_CALLER_LIMIT. */
-enum { INLINE_SMALL_BODY = 48, INLINE_SINGLE_BODY = 64, INLINE_BODY_LIMIT = 128, INLINE_CALLER_LIMIT = 1024 };
+ * call.  Inlining adds at most INLINE_CALLER_GROWTH instructions to a caller
+ * in one pass manager run (anvil_inline_budget_t) or one run of the pass
+ * alone: the budget is spent and never refunded, so cleanup that shrinks the
+ * caller does not resume the inlining. */
+enum { INLINE_SMALL_BODY = 48, INLINE_SINGLE_BODY = 64, INLINE_BODY_LIMIT = 128, INLINE_CALLER_GROWTH = 1024 };
 
 typedef struct {
     anvil_opt_cfg_t cfg;
@@ -290,15 +293,10 @@ anvil_pass_result_t anvil_pass_inline(anvil_func_t *func)
     bool aggressive = anvil_ctx_get_opt_level(func->owner_ctx) >= ANVIL_OPT_AGGRESSIVE;
 
     anvil_ctx_clear_error(func->owner_ctx);
-    size_t size = 0;
-    for (anvil_block_t *block = func->blocks; block; block = block->next)
-    {
-        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
-            size++;
-    }
+    size_t allowance = func->inline_budget == ANVIL_INLINE_BUDGET_SET ? func->inline_allowance : INLINE_CALLER_GROWTH;
 
     bool changed = false;
-    for (anvil_block_t *block = func->blocks; block && size < INLINE_CALLER_LIMIT; block = block->next)
+    for (anvil_block_t *block = func->blocks; block && allowance; block = block->next)
     {
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
         {
@@ -312,7 +310,7 @@ anvil_pass_result_t anvil_pass_inline(anvil_func_t *func)
             bool fits = cost <= INLINE_SMALL_BODY * scale ||
                         (callee->linkage == ANVIL_LINK_INTERNAL && cost <= INLINE_SINGLE_BODY * scale &&
                          anvil_opt_direct_calls(callee->parent, callee, NULL, &calls) && calls == 1);
-            if (!fits || instructions + 2 > INLINE_CALLER_LIMIT - size)
+            if (!fits || instructions + 2 > allowance)
                 continue;
             /* A callee on a cycle of calls (its caller's, or one of its
              * own) is not inlined: its body brings the next call of the
@@ -332,10 +330,15 @@ anvil_pass_result_t anvil_pass_inline(anvil_func_t *func)
                 return ANVIL_PASS_RUN_ERROR;
 
             changed = true;
-            size += instructions + 2;
+            allowance -= instructions + 2;
             break;
         }
     }
 
+    if (func->inline_budget != ANVIL_INLINE_BUDGET_NONE)
+    {
+        func->inline_budget = ANVIL_INLINE_BUDGET_SET;
+        func->inline_allowance = allowance;
+    }
     return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }

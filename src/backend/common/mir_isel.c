@@ -1,4 +1,5 @@
 #include "mir_isel.h"
+#include "mir_cond.h"
 #include "anvil/anvil_internal.h"
 
 #include <stdlib.h>
@@ -1097,17 +1098,26 @@ size_t anvil_mir_isel_extending_reader(const anvil_mir_func_t *mir, const anvil_
     return wide && wide->reg_class == ANVIL_MIR_REG_GPR && wide->size_bits > narrow->size_bits ? reader : SIZE_MAX;
 }
 
+/* The instructions after a load anvil_mir_isel_load_operand looks through
+ * for the operation reading it. */
+enum { LOAD_OPERAND_WINDOW = 8 };
+
+/* A load, or an incoming stack argument read from its slot. */
+static bool reads_from_storage(anvil_mir_opcode_t op)
+{
+    return op == ANVIL_MIR_OP_LOAD || op == ANVIL_MIR_OP_INCOMING_STACK_ARG;
+}
+
 size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_vreg_t *other)
 {
     anvil_mir_instr_info_t load, next;
-    if (!anvil_mir_get_instr_info(mir, index, &load) || load.op != ANVIL_MIR_OP_LOAD || load.def >= facts->num_vregs || load.memory_access.is_volatile ||
-        load.byte_reversed ||
-        facts->use_count[load.def] != 1)
+    if (!anvil_mir_get_instr_info(mir, index, &load) || !reads_from_storage(load.op) ||
+        load.def >= facts->num_vregs || load.memory_access.is_volatile || load.byte_reversed || facts->use_count[load.def] != 1)
         return SIZE_MAX;
     const anvil_mir_vreg_info_t *loaded = anvil_mir_get_vreg_info(mir, load.def);
     if (!loaded || (loaded->reg_class != ANVIL_MIR_REG_GPR && loaded->reg_class != ANVIL_MIR_REG_FPR))
         return SIZE_MAX;
-    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, 8, true);
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, LOAD_OPERAND_WINDOW, true);
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, reader, &next) || next.num_uses != 2 || next.def == ANVIL_MIR_NO_VREG)
         return SIZE_MAX;
     bool fpr = loaded->reg_class == ANVIL_MIR_REG_FPR;
@@ -1137,6 +1147,26 @@ size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_
     return reader;
 }
 
+bool anvil_mir_isel_reads_folded_load(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index)
+{
+    anvil_mir_instr_info_t info, def;
+    if (!anvil_mir_get_instr_info(mir, index, &info))
+        return false;
+    for (size_t u = 0; u < info.num_uses; u++) {
+        anvil_mir_vreg_t operand = anvil_mir_get_instr_use(mir, index, u), other;
+        if (!reads_from_storage(anvil_mir_isel_def_op(facts, operand)))
+            continue;
+        for (size_t back = 1; back <= LOAD_OPERAND_WINDOW && back <= index; back++) {
+            if (!anvil_mir_get_instr_info(mir, index - back, &def) || def.def != operand)
+                continue;
+            if (anvil_mir_isel_load_operand(mir, facts, index - back, &other) == index)
+                return true;
+            break;
+        }
+    }
+    return false;
+}
+
 bool anvil_mir_isel_compare_reads(const anvil_mir_func_t *mir, size_t reader, anvil_mir_vreg_t load, unsigned bits, bool *load_is_lhs,
                                   anvil_mir_vreg_t *other)
 {
@@ -1150,6 +1180,62 @@ bool anvil_mir_isel_compare_reads(const anvil_mir_func_t *mir, size_t reader, an
     *load_is_lhs = lhs == load;
     *other = lhs == load ? rhs : lhs;
     return true;
+}
+
+anvil_mir_opcode_t anvil_mir_isel_compare_in_order(anvil_mir_opcode_t op, bool is_unsigned)
+{
+    anvil_mir_cond_t cond;
+    if (op == ANVIL_MIR_OP_FCMP || !anvil_mir_cond_of(op, 0, &cond) || cond.outcomes == MIR_EQ || cond.outcomes == (MIR_LT | MIR_GT))
+        return op;
+    cond.order = is_unsigned ? ANVIL_MIR_ORDER_UNSIGNED : ANVIL_MIR_ORDER_SIGNED;
+    anvil_mir_opcode_t ordered = anvil_mir_cond_compare(cond);
+    return ordered == ANVIL_MIR_OP_INVALID ? op : ordered;
+}
+
+bool anvil_mir_isel_storage_compare(unsigned bits, anvil_mir_opcode_t extension, anvil_mir_opcode_t op, unsigned compare_bits, int64_t value,
+                                    int64_t *storage, anvil_mir_opcode_t *storage_op)
+{
+    anvil_op_t widening = extension == ANVIL_MIR_OP_SEXT ? ANVIL_OP_SEXT : extension == ANVIL_MIR_OP_ZEXT ? ANVIL_OP_ZEXT : ANVIL_OP_NOP;
+    bool equality = op == ANVIL_MIR_OP_CMP_EQ || op == ANVIL_MIR_OP_CMP_NE, narrow_unsigned;
+    if (!anvil_mir_op_is_compare(op) || op == ANVIL_MIR_OP_CMP || (widening == ANVIL_OP_NOP && extension != ANVIL_MIR_OP_INVALID) ||
+        !anvil_narrow_compare_constant(bits, widening, equality, anvil_mir_op_is_unsigned_compare(op), compare_bits, value, storage, &narrow_unsigned))
+        return false;
+    *storage_op = equality ? op : anvil_mir_isel_compare_in_order(op, narrow_unsigned);
+    return true;
+}
+
+/* The instructions after a load the storage compare reader looks through,
+ * to the extension and from it to the compare. */
+enum { STORAGE_COMPARE_WINDOW = 8 };
+
+size_t anvil_mir_isel_storage_compare_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index,
+                                             size_t *extension, anvil_mir_vreg_t *other)
+{
+    anvil_mir_instr_info_t load, next;
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, STORAGE_COMPARE_WINDOW, true), compare = reader;
+    if (reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, index, &load) || !reads_from_storage(load.op) ||
+        load.memory_access.is_volatile || load.byte_reversed || !anvil_mir_get_instr_info(mir, reader, &next))
+        return SIZE_MAX;
+    const anvil_mir_vreg_info_t *loaded = anvil_mir_get_vreg_info(mir, load.def), *compared = loaded;
+    anvil_mir_vreg_t value = load.def;
+    *extension = SIZE_MAX;
+    if (next.op == ANVIL_MIR_OP_SEXT || next.op == ANVIL_MIR_OP_ZEXT) {
+        compared = anvil_mir_get_vreg_info(mir, next.def);
+        compare = compared && loaded && compared->size_bits > loaded->size_bits ? anvil_mir_isel_fold_reader(mir, facts, reader, STORAGE_COMPARE_WINDOW, true) : SIZE_MAX;
+        if (compare == SIZE_MAX)
+            return SIZE_MAX;
+        for (size_t use = 0; use < load.num_uses; use++) {
+            if (!anvil_mir_isel_keeps(mir, facts, reader, compare, anvil_mir_get_instr_use(mir, index, use)))
+                return SIZE_MAX;
+        }
+        *extension = reader;
+        value = next.def;
+    }
+    bool load_is_lhs;
+    if (!loaded || loaded->reg_class != ANVIL_MIR_REG_GPR || !compared ||
+        !anvil_mir_isel_compare_reads(mir, compare, value, compared->size_bits, &load_is_lhs, other) || !load_is_lhs)
+        return SIZE_MAX;
+    return compare;
 }
 
 anvil_mir_opcode_t anvil_mir_isel_swapped_compare(anvil_mir_opcode_t op)

@@ -271,6 +271,16 @@ static bool arm64_shift_subtract_multiplies(anvil_backend_t *be)
     return true;
 }
 
+/* anvil_backend_ops_t.division_cost: sdiv and udiv take up to 12 cycles on
+ * a word and 20 on a doubleword (Cortex-A72, Neoverse N1); a remainder
+ * multiplies the quotient back (msub). */
+static unsigned arm64_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type)
+{
+    (void)be;
+    unsigned quotient = anvil_type_bit_width(type) > 32 ? 20 : 12;
+    return operation == ANVIL_OP_SMOD || operation == ANVIL_OP_UMOD ? quotient + 3 : quotient;
+}
+
 /* anvil_backend_ops_t.compare_immediate: cmp and cmn take an unsigned
  * 12-bit value; narrower operands compare in a 32-bit register. */
 static bool arm64_takes_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
@@ -311,6 +321,7 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .vector_operation_cost = arm64_vector_operation_cost,
     .preferred_vector_bytes = arm64_preferred_vector_bytes,
     .shift_subtract_multiplies = arm64_shift_subtract_multiplies,
+    .division_cost = arm64_division_cost,
     .compare_immediate = arm64_takes_compare_immediate,
     .default_reloc_model = arm64_default_reloc_model,
     .sibling_calls = arm64_sibling_calls,

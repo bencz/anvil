@@ -390,6 +390,14 @@ static inline bool anvil_opt_is_all_ones(const anvil_value_t *val)
     return (value & mask) == mask;
 }
 
+/* Constants are not interned: two integer constants of one type and value
+ * are the same operand. */
+static inline bool anvil_opt_same_operand(const anvil_value_t *left, const anvil_value_t *right)
+{
+    return left == right || (anvil_opt_is_const_int(left) && anvil_opt_is_const_int(right) && left->data.i == right->data.i &&
+                             anvil_types_equal(left->type, right->type));
+}
+
 /* ---------------------------------------------------------------------------
  * Pointer-aliasing query used by the memory passes.
  * Conservative: returns true only when p1 and p2 must refer to the same slot.

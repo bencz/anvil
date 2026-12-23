@@ -120,6 +120,23 @@ static inline bool anvil_op_is_any_compare(anvil_op_t op)
     return op == ANVIL_OP_FCMP || anvil_op_is_compare(op);
 }
 
+/* A compare at `compare_bits` of a value read from a `bits`-wide integer
+ * through `extension` (ANVIL_OP_ZEXT or ANVIL_OP_SEXT, which widens it, or
+ * ANVIL_OP_NOP: read as it is, `compare_bits` equal to `bits`), under
+ * equality or an order (unsigned or signed): whether the narrow values
+ * compare alike under the order *narrow_unsigned says.  A zero-extended
+ * value orders as unsigned and a sign-extended one as signed, whatever the
+ * order's own signedness; a sign-extended value under an unsigned order
+ * gives false.  For equality *narrow_unsigned tells a zero extension. */
+bool anvil_narrow_compare_order(unsigned bits, anvil_op_t extension, bool equality, bool is_unsigned, unsigned compare_bits, bool *narrow_unsigned);
+
+/* The same compare against the constant `value` (its low `compare_bits`):
+ * the narrow constant *narrow (its low `bits`, zero-extended when
+ * *narrow_unsigned, sign-extended otherwise) that the narrow values compare
+ * with alike, every stored value.  A constant outside the extended value's
+ * range (which makes the outcome constant) gives false. */
+bool anvil_narrow_compare_constant(unsigned bits, anvil_op_t extension, bool equality, bool is_unsigned, unsigned compare_bits, int64_t value,
+                                   int64_t *narrow, bool *narrow_unsigned);
 bool anvil_atomic_info_valid(anvil_op_t op, const anvil_atomic_info_t *info);
 bool anvil_atomic_type_valid(const anvil_type_t *type);
 anvil_block_t *anvil_block_prepare(anvil_func_t *func, const char *name);
@@ -367,6 +384,18 @@ typedef enum {
     ANVIL_CALL_CYCLE_MEMBER
 } anvil_call_cycle_t;
 
+/* The inliner's growth budget for a function (anvil_pass_inline): the
+ * instructions inlining may still add. Outside a pass manager run there is
+ * none kept: each run of the pass has a full one. A run starts it OPEN; the
+ * inliner's first run sets it and the later runs only spend it, so cleanup
+ * that shrinks the function never refunds it and the pipeline reaches a
+ * fixed point. */
+typedef enum {
+    ANVIL_INLINE_BUDGET_NONE,
+    ANVIL_INLINE_BUDGET_OPEN,
+    ANVIL_INLINE_BUDGET_SET
+} anvil_inline_budget_t;
+
 struct anvil_func {
     char *name;
     anvil_type_t *type;
@@ -388,6 +417,10 @@ struct anvil_func {
     /* While the pass manager runs a module: whether the function lies on a
      * cycle of direct calls (anvil_opt_call_cycles). */
     anvil_call_cycle_t call_cycle;
+    /* While the pass manager runs the function: the inliner's budget and,
+     * once SET, the instructions inlining may still add in this run. */
+    anvil_inline_budget_t inline_budget;
+    size_t inline_allowance;
     
     /* Stack frame info */
     size_t stack_size;
@@ -1054,6 +1087,14 @@ anvil_cc_t anvil_ctx_local_call_convention(anvil_ctx_t *ctx);
 bool anvil_ctx_indexed_displacement(anvil_ctx_t *ctx, int64_t displacement, size_t access_bytes);
 /* anvil_backend_ops_t.shift_subtract_multiplies for the context's CPU. */
 bool anvil_ctx_shift_subtract_multiplies(anvil_ctx_t *ctx);
+/* The price of a division a target computes in a run-time routine (a call
+ * and a loop of word steps): one wider than the registers, or one the
+ * target has no instruction for. */
+#define ANVIL_RUNTIME_DIVISION_COST 80u
+/* anvil_backend_ops_t.division_cost for the context's target; a division
+ * wider than the registers (anvil_arch_info_t.word_size) costs
+ * ANVIL_RUNTIME_DIVISION_COST (0: not known). */
+unsigned anvil_ctx_division_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type);
 /* anvil_backend_ops_t.select_spreads_constant_adds for the context's CPU. */
 bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx);
 /* anvil_backend_ops_t.compare_immediate for the context's CPU. */

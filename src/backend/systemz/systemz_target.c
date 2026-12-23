@@ -96,6 +96,34 @@ anvil_mem_lowering_t anvil_systemz_backend_mem_lowering(anvil_backend_t *be, con
     return ANVIL_MEM_LOWER_EXPAND;
 }
 
+/* The variant's scalar table (systemz_scalar.c): no vector operation. */
+unsigned anvil_systemz_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
+{
+    size_t count;
+    const anvil_vector_isa_t *table = systemz_scalar_table(systemz_backend_desc(be), &count);
+    return anvil_vector_isa_cost(table, count, be->ctx, operation, type, shape);
+}
+
+/* On z/Architecture models, divisions take tens of cycles beside a
+ * pipelined multiply (DR and DLR some 30 on z196 to z15, DSGR and DLGR
+ * near 60).  The 31-bit variants price in instructions, as their MR row
+ * does (their models' timings span microcoded S/370s to the S/390 G6): DR
+ * divides the R0:R1 pair, loaded and extended first (LR, SRDA, DR, LR, and
+ * the divisor's load); with no logical divide, an unsigned division is a
+ * 32-step shift-and-subtract loop (systemz_emit_unsigned_divmod), as long
+ * as a run-time routine.  One DR yields the quotient and the remainder. */
+unsigned anvil_systemz_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type)
+{
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
+    unsigned bits = anvil_type_bit_width(type);
+    bool is_unsigned = operation == ANVIL_OP_UDIV || operation == ANVIL_OP_UMOD;
+    if (!desc)
+        return 0;
+    if (!desc->has_64bit_gprs && is_unsigned)
+        return ANVIL_RUNTIME_DIVISION_COST;
+    return !desc->has_64bit_gprs ? 5 : bits > 32 ? 60 : 30;
+}
+
 /* Without 64-bit registers a 64-bit operand compares in two word compares. */
 bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
 {

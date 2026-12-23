@@ -96,8 +96,10 @@ abertas; este documento não representa conclusão de todo o roadmap.
 
 O unroller limita o corpo a 32 instruções e o crescimento a 128 instruções.
 A simulação da indução respeita a largura inteira, incluindo wrap sem sinal,
-zero iterações e passos negativos. O inliner usa custo máximo 48 no callee e
-orçamento 1024 no caller; prepara as alocações antes de alterar o CFG vivo.
+zero iterações e passos negativos. O inliner usa custo máximo 48 no callee (64 para um callee interno de uma só
+chamada; o dobro em O3) e
+um orçamento de crescimento de 1024 instruções por caller em cada execução do
+pipeline; prepara as alocações antes de alterar o CFG vivo.
 As regressões incluem falhas de alocação, switches e PHIs cíclicos. Elas também
 cobrem geração para as dez arquiteturas, sem atribuir execução nativa a todas.
 

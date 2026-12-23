@@ -292,8 +292,8 @@ static void test_zarch_lowers_and_emits_64bit_hlasm(void)
                                "z/Architecture literal pool should carry the base label");
                 check_contains(asm_text, "LG    R",
                                "z/Architecture params should be loaded through R1 parameter list");
-                check_contains(asm_text, "ALGR  R",
-                               "z/Architecture i64 add should use ALGR (logical: no overflow interrupt)");
+                check_contains(asm_text, "ALG   R",
+                               "z/Architecture i64 add should use ALG (logical: no overflow interrupt), the second argument read in place");
                 check_contains(asm_text, "BR    R14",
                                "z/Architecture epilogue should branch to R14");
                 free(asm_text);
@@ -1261,6 +1261,15 @@ static void test_mainframe_numeric_conversions_use_target_isa(void)
                            "an f32 -Inf constant must load the target's most negative or IEEE image");
             check_contains(text, cases[c].nan,
                            "an f64 NaN constant must load the target's largest or IEEE image");
+            /* Without the HFP-extension facility a short value above
+             * 2^31 reaches the conversion in F0 itself: it passes
+             * through the temporary slot, never cleared with F0's low
+             * half, and no register is copied onto itself. */
+            if (cases[c].variant == ANVIL_MAINFRAME_VARIANT_S370 || cases[c].variant == ANVIL_MAINFRAME_VARIANT_S370_XA) {
+                check_contains(text, "STE   F0,", "a short value in F0 must be saved before F0 is cleared");
+                CHECK(strstr(text, "SDR   F0,F0\n         LER   F0,F0") == NULL, "clearing F0 must not clear the value it holds");
+                CHECK(strstr(text, "LDR   F0,F0") == NULL && strstr(text, "LR    R0,R0") == NULL, "no register is copied onto itself");
+            }
             CHECK(count_occurrences(text, "BALR  R14,R15") == 0,
                   "numeric conversions must not depend on unresolved helper symbols");
             CHECK(strstr(text, "requires target-specific runtime support") == NULL,

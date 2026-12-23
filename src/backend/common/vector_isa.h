@@ -44,7 +44,14 @@ typedef struct {
     /* The vector widths (ANVIL_MIR_WIDTH bits) the row's form covers; 0
      * on rows for single values. */
     uint8_t widths;
+    /* How the printer forms the row: ANVIL_VECTOR_FORM_PLAIN, the mnemonic
+     * applied to the operands, or one of the target's own sequences (its
+     * printer's enumeration), for which the mnemonic names the sequence's
+     * characteristic instruction. */
+    unsigned form;
 } anvil_vector_isa_t;
+
+#define ANVIL_VECTOR_FORM_PLAIN 0u
 
 /* What one vector operation asks of the table. */
 typedef struct {

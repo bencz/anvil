@@ -18,6 +18,39 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+/* The x86 printers' sequences (anvil_vector_isa_t.form). */
+enum {
+    /* vfmadd132, 213 or 231 by the register assignment, the suffix by the
+     * lanes (the row's mnemonic names the 231 form, for its price only). */
+    X86_FORM_FMA3 = ANVIL_VECTOR_FORM_PLAIN + 1,
+    /* Narrow lanes summed into wider ones (ACCUM_*): the two halves of
+     * each wider lane, the high one moved down by the row's right shift; */
+    X86_FORM_SUM_HALVES,
+    /* unsigned bytes summed by psadbw against zero (each half's sum in its
+     * low quadword); */
+    X86_FORM_SUM_ABSOLUTE_DIFFERENCES,
+    /* signed words by pmaddwd with ones; */
+    X86_FORM_MULTIPLY_ADD_WORDS,
+    /* signed bytes by pmaddubsw with ones, then pmaddwd; */
+    X86_FORM_MULTIPLY_ADD_BYTES,
+    /* dwords to quadwords by the row's pmovsxdq/pmovzxdq (SSE4.1); */
+    X86_FORM_EXTEND_DWORDS,
+    /* dwords to quadwords interleaved with their sign masks or zero. */
+    X86_FORM_INTERLEAVE_DWORDS,
+};
+
+/* The CPU features an FMA3 row needs: FMA3 itself and the VEX encoding
+ * (AVX) it is printed in. */
+#define X86_FMA3_FEATURES (ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_AVX)
+
+/* The scalar FMA3 rows, which i386 (x86_32_scalar.c) and x86-64
+ * (x86_sse_isa.c) price alike.  AVX requires SSE2 (the catalogue's
+ * prerequisites, anvil_cpu_features_dependent), so an i386 CPU with these
+ * features keeps FP values in XMM registers, where the printer reads them. */
+#define X86_FMA3_SCALAR_ROWS                                                                                                     \
+    {ANVIL_OP_FMA, 32, ANVIL_VECTOR_LANES_FP, ANVIL_VECTOR_SHAPE_SCALAR, X86_FMA3_FEATURES, 1, "vfmadd231ss", 0, X86_FORM_FMA3}, \
+    {ANVIL_OP_FMA, 64, ANVIL_VECTOR_LANES_FP, ANVIL_VECTOR_SHAPE_SCALAR, X86_FMA3_FEATURES, 1, "vfmadd231sd", 0, X86_FORM_FMA3}
+
 typedef struct {
     anvil_strbuf_t *code;
     const anvil_mir_func_t *mir;
@@ -30,6 +63,11 @@ typedef struct {
      * (`temp`) and at those declaring it as scratch (`temp2`: reductions
      * and accumulations). */
     int temp, temp2;
+    /* A load folded into the instruction (x86_gas_take_fold): its address
+     * and the value it would have loaded (memory NULL: none).  Only a
+     * scalar FMA takes one. */
+    const char *memory;
+    anvil_mir_vreg_t loaded;
     bool failed;
 } x86_sse_printer_t;
 

@@ -67,6 +67,46 @@ static bool allocation_failures(bool modulo)
     return completed;
 }
 
+/* x / 7 and x % 7 through the reciprocal with each allocation failing in
+ * turn (the remainders' index, the steps, their constants): the function
+ * stays verifiable, a division the pass did not rewrite stays a division,
+ * and with enough allocations both are rewritten. */
+static bool reciprocal_allocation_failures(void)
+{
+    bool completed = false;
+    for (size_t allowance = 0; allowance < 80 && !completed; allowance++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "reciprocal_failure");
+        anvil_type_t *type = anvil_type_i64(ctx);
+        anvil_func_t *function = anvil_func_create(module, "calculate", anvil_type_func(ctx, type, &type, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+        anvil_value_t *x = anvil_func_get_param(function, 0), *seven = anvil_const_i64(ctx, 7);
+        anvil_value_t *quotient = anvil_build_sdiv(ctx, x, seven, "quotient");
+        anvil_value_t *remainder = anvil_build_smod(ctx, x, seven, "remainder");
+        anvil_build_ret(ctx, anvil_build_add(ctx, quotient, remainder, "both"));
+        anvil_test_fail_alloc_after(ctx, allowance);
+        anvil_pass_result_t status = anvil_pass_strength_reduce(function);
+        anvil_test_disable_alloc_fail(ctx);
+        anvil_ctx_clear_error(ctx);
+        char error[256] = {0};
+        bool valid = anvil_func_verify(function, error, sizeof(error));
+        anvil_op_t quotient_op = quotient->data.instr->op, remainder_op = remainder->data.instr->op;
+        if (status == ANVIL_PASS_RUN_ERROR)
+            valid &= quotient_op == ANVIL_OP_SDIV || quotient_op == ANVIL_OP_ADD;
+        else
+            completed = status == ANVIL_PASS_RUN_CHANGED && quotient_op != ANVIL_OP_SDIV && remainder_op == ANVIL_OP_SUB;
+        if (!valid)
+            fprintf(stderr, "reciprocal allocation failure: allowance=%zu status=%d error=%s\n", allowance, status, error);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+        if (!valid)
+            return false;
+    }
+    if (!completed)
+        fprintf(stderr, "reciprocal allocation test did not reach successful completion\n");
+    return completed;
+}
+
 /* (x op1 c1) op2 c2 folds to x +- c: for every x of an 8-bit type the
  * folded form gives the same value modulo 256; constants that cancel leave
  * x itself; no-wrap survives only when both had it and the combined
@@ -564,6 +604,73 @@ static bool widened_carried(void)
     return valid;
 }
 
+/* x / 7, x % 7 and both on one x, the quotient first or the remainder
+ * (signed and unsigned, 32 and 64 bits): the reciprocal replaces the
+ * division where the target prices the multiply-high and the steps cost
+ * less than its division (anvil_ctx_division_cost), and a quotient beside
+ * its remainder decides as the remainder does, in either order.  The
+ * 31-bit SystemZ variants price DR in instructions, below MR's sequence,
+ * and keep dividing; z/Architecture (z14 for a signed 64-bit quotient),
+ * x86, ARM64 and PowerPC take the reciprocal. */
+static bool division_pricing(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+        bool keeps;
+    } targets[] = {
+        {ANVIL_ARCH_X86_64, 0, false}, {ANVIL_ARCH_X86, 0, false},   {ANVIL_ARCH_ARM64, 0, false},
+        {ANVIL_ARCH_PPC32, 0, false},  {ANVIL_ARCH_PPC64, 0, false}, {ANVIL_ARCH_PPC64LE, 0, false},
+        {ANVIL_ARCH_ZARCH, 0, false},  {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z14, false},
+        {ANVIL_ARCH_S390, 0, true},    {ANVIL_ARCH_S370, 0, true},
+    };
+    enum { QUOTIENT, REMAINDER, QUOTIENT_THEN_REMAINDER, REMAINDER_THEN_QUOTIENT, SHAPES };
+    enum { SIGNED = 1, WIDE = 2, KINDS = 4 };
+    bool valid = true;
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+        for (int kind = 0; kind < KINDS; kind++) {
+            for (int shape = QUOTIENT; shape < SHAPES; shape++) {
+                anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch, NULL);
+                if (targets[t].cpu)
+                    anvil_ctx_set_cpu(ctx, targets[t].cpu);
+                anvil_module_t *module = anvil_module_create(ctx, "division_pricing");
+                bool is_signed = kind & SIGNED, wide = kind & WIDE;
+                anvil_type_t *type = wide ? (is_signed ? anvil_type_i64(ctx) : anvil_type_u64(ctx)) : (is_signed ? anvil_type_i32(ctx) : anvil_type_u32(ctx));
+                anvil_func_t *function = anvil_func_create(module, "divide", anvil_type_func(ctx, type, &type, 1, false), ANVIL_LINK_EXTERNAL);
+                anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+                anvil_value_t *x = anvil_func_get_param(function, 0);
+                anvil_value_t *seven = wide ? (is_signed ? anvil_const_i64(ctx, 7) : anvil_const_u64(ctx, 7)) : (is_signed ? anvil_const_i32(ctx, 7) : anvil_const_u32(ctx, 7));
+                /* The pair's second divisor a constant of its own, equal by value. */
+                anvil_value_t *other = wide ? (is_signed ? anvil_const_i64(ctx, 7) : anvil_const_u64(ctx, 7)) : (is_signed ? anvil_const_i32(ctx, 7) : anvil_const_u32(ctx, 7));
+                anvil_value_t *quotient = NULL, *remainder = NULL;
+                if (shape == REMAINDER || shape == REMAINDER_THEN_QUOTIENT)
+                    remainder = (is_signed ? anvil_build_smod : anvil_build_umod)(ctx, x, seven, "remainder");
+                if (shape != REMAINDER)
+                    quotient = (is_signed ? anvil_build_sdiv : anvil_build_udiv)(ctx, x, shape == REMAINDER_THEN_QUOTIENT ? other : seven, "quotient");
+                if (shape == QUOTIENT_THEN_REMAINDER)
+                    remainder = (is_signed ? anvil_build_smod : anvil_build_umod)(ctx, x, other, "remainder");
+                anvil_build_ret(ctx, quotient && remainder ? anvil_build_add(ctx, quotient, remainder, "both") : quotient ? quotient : remainder);
+                bool priced = anvil_vector_shape_cost(ctx, is_signed ? ANVIL_OP_SMULH : ANVIL_OP_UMULH, type, ANVIL_VECTOR_SHAPE_SCALAR) != 0;
+                bool known = anvil_ctx_division_cost(ctx, is_signed ? ANVIL_OP_SDIV : ANVIL_OP_UDIV, type) != 0;
+                anvil_pass_strength_reduce(function);
+                size_t divisions = 0;
+                for (anvil_instr_t *instr = function->entry->first; instr; instr = instr->next)
+                    divisions += instr->op == ANVIL_OP_SDIV || instr->op == ANVIL_OP_UDIV || instr->op == ANVIL_OP_SMOD || instr->op == ANVIL_OP_UMOD;
+                size_t expected = targets[t].keeps || !priced ? (shape >= QUOTIENT_THEN_REMAINDER ? 2 : 1) : 0;
+                char error[256] = {0};
+                bool ok = known && anvil_func_verify(function, error, sizeof(error)) && divisions == expected;
+                if (!ok)
+                    fprintf(stderr, "division pricing: arch=%d cpu=%d kind=%d shape=%d divisions=%zu expected=%zu %s\n", (int)targets[t].arch,
+                            (int)targets[t].cpu, kind, shape, divisions, expected, error);
+                valid &= ok;
+                anvil_module_destroy(module);
+                anvil_ctx_destroy(ctx);
+            }
+        }
+    }
+    return valid;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -577,7 +684,7 @@ int main(void)
 
     return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() &&
                    widened_division() && mul_high_folds() && constant_loads() && bitcast_folds() && select_folds() && boolean_compares() &&
-                   widened_carried()
+                   widened_carried() && division_pricing() && reciprocal_allocation_failures()
                ? 0
                : 1;
 }

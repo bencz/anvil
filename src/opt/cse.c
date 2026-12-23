@@ -61,14 +61,6 @@ static bool expr_key(const anvil_instr_t *instr, anvil_cse_key_t *key)
     return true;
 }
 
-/* Constants are not interned: two integer constants of one type and value
- * are the same operand. */
-static bool same_operand(const anvil_value_t *left, const anvil_value_t *right)
-{
-    return left == right || (anvil_opt_is_const_int(left) && anvil_opt_is_const_int(right) && left->data.i == right->data.i &&
-                             anvil_types_equal(left->type, right->type));
-}
-
 /* An operand's identity for hashing and ordering, by value for constants. */
 static uint64_t operand_identity(const anvil_value_t *value)
 {
@@ -102,7 +94,7 @@ static bool expr_equal(const anvil_cse_key_t *left, const anvil_cse_key_t *right
         (left->aux_type != right->aux_type && !anvil_types_equal(left->aux_type, right->aux_type)))
         return false;
     for (size_t operand = 0; operand < left->count; operand++) {
-        if (!same_operand(left->operands[operand], right->operands[operand]))
+        if (!anvil_opt_same_operand(left->operands[operand], right->operands[operand]))
             return false;
     }
     return true;

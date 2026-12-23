@@ -178,6 +178,67 @@ static bool run_mutual_recursion(anvil_arch_t arch)
     return valid;
 }
 
+/* `groups` groups of ten calls in straight code, sum += c_k(a[g % 64] + g),
+ * of the one-compare callees c_k(x) = x > 7k + 3: cleanup shrinks the caller
+ * after each round of inlining, and the pipeline converges anyway (the
+ * inliner spends a growth budget, not a cap on the shrinking caller's size),
+ * leaving no budget behind; ten groups inline whole. */
+static bool run_growth_budget(anvil_arch_t arch, anvil_opt_level_t level, unsigned groups)
+{
+    enum { CALLEES = 10, ELEMENTS = 64 };
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "growth_budget");
+    anvil_type_t *integer = anvil_type_i32(ctx);
+    anvil_type_t *pointer = anvil_type_ptr(ctx, integer);
+    anvil_type_t *compare_type = anvil_type_func(ctx, integer, &integer, 1, false);
+    anvil_func_t *callees[CALLEES];
+    for (unsigned k = 0; k < CALLEES; k++)
+    {
+        char name[16];
+        snprintf(name, sizeof(name), "c%u", k);
+        callees[k] = anvil_func_create(module, name, compare_type, ANVIL_LINK_INTERNAL);
+        anvil_set_insert_point(ctx, callees[k]->entry);
+        anvil_value_t *above = anvil_build_cmp_gt(ctx, anvil_func_get_param(callees[k], 0), anvil_const_i32(ctx, 7 * (int32_t)k + 3), "above");
+        anvil_build_ret(ctx, anvil_build_zext(ctx, above, integer, "result"));
+    }
+    anvil_func_t *caller = anvil_func_create(module, "work", anvil_type_func(ctx, integer, &pointer, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, caller->entry);
+    anvil_value_t *sum = anvil_const_i32(ctx, 0);
+    for (unsigned group = 0; group < groups; group++)
+    {
+        anvil_value_t *index = anvil_const_i32(ctx, (int32_t)(group % ELEMENTS));
+        anvil_value_t *address = anvil_build_gep(ctx, integer, anvil_func_get_param(caller, 0), &index, 1, "address");
+        anvil_value_t *argument = anvil_build_add(ctx, anvil_build_load(ctx, integer, address, "element"), anvil_const_i32(ctx, (int32_t)group), "argument");
+        for (unsigned k = 0; k < CALLEES; k++)
+        {
+            anvil_value_t *result = NULL;
+            anvil_build_call_checked(ctx, anvil_func_get_value(callees[k]), &argument, 1, "result", &result);
+            sum = anvil_build_add(ctx, sum, result, "sum");
+        }
+    }
+    anvil_build_ret(ctx, sum);
+
+    anvil_pass_manager_t *manager = anvil_pass_manager_create(ctx);
+    anvil_pass_manager_set_level(manager, level);
+    bool valid = anvil_pass_manager_run_module(manager, module) != ANVIL_PASS_RUN_ERROR;
+    anvil_pass_manager_destroy(manager);
+    char error[256] = { 0 };
+    valid &= anvil_func_verify(caller, error, sizeof(error));
+    valid &= caller->inline_budget == ANVIL_INLINE_BUDGET_NONE;
+    if (groups <= 10)
+        valid &= count_calls(caller) == 0;
+    char *assembly = NULL;
+    size_t length = 0;
+    valid = valid && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && length != 0;
+    free(assembly);
+    if (!valid)
+        fprintf(stderr, "growth budget failure: arch=%d level=%d groups=%u calls=%zu error=%s context=%s\n", arch, level, groups, count_calls(caller), error,
+                anvil_ctx_get_error(ctx));
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 /* A module run marks the functions on cycles of calls once: a chain c1 ->
  * c2 -> c3 of small functions inlines whole, while no member of the cycle p
  * -> q -> r -> p, nor the self-recursive s, is inlined, into the cycle or
@@ -261,6 +322,13 @@ int main(void)
     {
         bool completed = false;
         if (!run_mutual_recursion(arch) || !run_cycles(arch, SIZE_MAX, &completed) || !completed)
+            return 1;
+        if (!run_growth_budget(arch, ANVIL_OPT_STANDARD, 10) || !run_growth_budget(arch, ANVIL_OPT_STANDARD, 35))
+            return 1;
+    }
+    for (unsigned groups = 20; groups <= 60; groups += 4)
+    {
+        if (!run_growth_budget(ANVIL_ARCH_X86_64, ANVIL_OPT_STANDARD, groups) || !run_growth_budget(ANVIL_ARCH_X86_64, ANVIL_OPT_AGGRESSIVE, groups))
             return 1;
     }
     for (size_t allowance = 0, done = 0; !done; allowance++)

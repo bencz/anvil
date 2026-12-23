@@ -420,6 +420,7 @@ anvil_error_t anvil_ppc_backend_codegen_module(anvil_backend_t *be, anvil_module
 anvil_error_t anvil_ppc_backend_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len);
 bool anvil_ppc_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type);
 bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be);
+unsigned anvil_ppc_backend_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type);
 bool anvil_ppc_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
 bool anvil_ppc_backend_sibling_calls(anvil_backend_t *be);
 size_t anvil_ppc_backend_max_stack_alignment(anvil_backend_t *be);
@@ -432,6 +433,27 @@ unsigned anvil_ppc_backend_vector_operation_cost(anvil_backend_t *be, anvil_op_t
 size_t anvil_ppc_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 /* VSX/AltiVec vector instructions (ppc_vector.c). */
 extern const anvil_vector_isa_t ppc_vector_isa[];
+/* The PowerPC printer's sequences (anvil_vector_isa_t.form).  A plain row
+ * names AltiVec registers (v0-v31). */
+enum {
+    /* The mnemonic applied to the operands named as VSX registers (vs32-vs63,
+     * the same AltiVec registers). */
+    PPC_FORM_VSX = ANVIL_VECTOR_FORM_PLAIN + 1,
+    /* xvmadda (the row's mnemonic), or xvmaddm when the target holds a
+     * multiplicand; VSX registers. */
+    PPC_FORM_FMA_VSX,
+    /* Narrow lanes summed into wider ones (ACCUM_*): word sums by the
+     * row's vsum4* against zero; */
+    PPC_FORM_SUM_GROUPS,
+    /* halfword or word sums of the even and odd products by ones (vmule*
+     * and vmulo* by the lanes' width and sign; the row names the even
+     * one); */
+    PPC_FORM_SUM_PRODUCTS,
+    /* the lanes are words already.  Into doublewords, every form's words
+     * are unpacked with their signs or, the row's own unsigned words,
+     * merged with zero. */
+    PPC_FORM_WORDS,
+};
 /* The variant descriptor of a PowerPC backend. */
 const anvil_ppc_target_desc_t *ppc_backend_desc(const anvil_backend_t *be);
 /* Entries the variant may use (64-bit mode adds doubleword-GPR forms). */
@@ -448,6 +470,7 @@ size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc);
     .vector_operation_cost = anvil_ppc_backend_vector_operation_cost, \
     .preferred_vector_bytes = anvil_ppc_backend_preferred_vector_bytes, \
     .shift_subtract_multiplies = anvil_ppc_backend_shift_subtract_multiplies, \
+    .division_cost = anvil_ppc_backend_division_cost,                         \
     .compare_immediate = anvil_ppc_backend_compare_immediate,       \
     .sibling_calls = anvil_ppc_backend_sibling_calls,               \
     .max_stack_alignment = anvil_ppc_backend_max_stack_alignment,   \

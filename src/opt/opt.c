@@ -484,19 +484,8 @@ static anvil_pass_result_t run_one_pass(anvil_pass_manager_t *pm, anvil_func_t *
     return result;
 }
 
-anvil_pass_result_t anvil_pass_manager_run_func(anvil_pass_manager_t *pm,
-                                                 anvil_func_t *func)
+static anvil_pass_result_t run_to_fixed_point(anvil_pass_manager_t *pm, anvil_func_t *func)
 {
-    if (!pm || !func || !func->parent || func->parent->ctx != pm->ctx) {
-        if (pm && pm->ctx) {
-            anvil_set_error(pm->ctx, ANVIL_ERR_INVALID_ARG,
-                            "Pass manager/function context mismatch");
-        }
-        return ANVIL_PASS_RUN_ERROR;
-    }
-    anvil_ctx_clear_error(pm->ctx);
-    if (func->is_declaration) return ANVIL_PASS_RUN_UNCHANGED;
-    
     bool changed = false;
     bool any_changed;
     unsigned iterations = 0;
@@ -544,6 +533,25 @@ anvil_pass_result_t anvil_pass_manager_run_func(anvil_pass_manager_t *pm,
     } while (any_changed);
 
     return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
+}
+
+anvil_pass_result_t anvil_pass_manager_run_func(anvil_pass_manager_t *pm,
+                                                 anvil_func_t *func)
+{
+    if (!pm || !func || !func->parent || func->parent->ctx != pm->ctx) {
+        if (pm && pm->ctx) {
+            anvil_set_error(pm->ctx, ANVIL_ERR_INVALID_ARG,
+                            "Pass manager/function context mismatch");
+        }
+        return ANVIL_PASS_RUN_ERROR;
+    }
+    anvil_ctx_clear_error(pm->ctx);
+    if (func->is_declaration) return ANVIL_PASS_RUN_UNCHANGED;
+
+    func->inline_budget = ANVIL_INLINE_BUDGET_OPEN;
+    anvil_pass_result_t result = run_to_fixed_point(pm, func);
+    func->inline_budget = ANVIL_INLINE_BUDGET_NONE;
+    return result;
 }
 
 anvil_pass_result_t anvil_pass_manager_run_module(anvil_pass_manager_t *pm,

@@ -1690,16 +1690,18 @@ static void neon_reduce(arm64_mir_emit_t *emit, size_t instr_index, const anvil_
                              arm64_xreg_names[dst], arm64_wreg_names[dst]);
         return;
     }
-    bool across = isa->mnemonic[strlen(isa->mnemonic) - 1] == 'v' || strcmp(isa->mnemonic, "addp") == 0;
-    if (across) {
+    if (isa->form == ARM64_FORM_ACROSS) {
         anvil_strbuf_appendf(&emit->code, "\t%s %c%d, v%d.%s\n", isa->mnemonic, lane, t1, vector, t);
-    } else {
+    } else if (isa->form == ARM64_FORM_HALVES) {
         /* Halves folded: 8 bytes, then 4, 2 and 1 down to the lane. */
         anvil_strbuf_appendf(&emit->code, "\text v%d.16b, v%d.16b, v%d.16b, #8\n\t%s v%d.16b, v%d.16b, v%d.16b\n", t1, vector, vector,
                              isa->mnemonic, t1, t1, vector);
         for (int64_t bytes = 4; bytes >= info->imm / 8; bytes /= 2)
             anvil_strbuf_appendf(&emit->code, "\text v%d.16b, v%d.16b, v%d.16b, #%lld\n\t%s v%d.16b, v%d.16b, v%d.16b\n", t2, t1, t1,
                                  (long long)bytes, isa->mnemonic, t1, t1, t2);
+    } else {
+        emit->failed = true;
+        return;
     }
     if (info->imm == 64)
         anvil_strbuf_appendf(&emit->code, "\tfmov %s, d%d\n", arm64_xreg_names[dst], t1);

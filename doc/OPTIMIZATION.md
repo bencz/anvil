@@ -43,8 +43,8 @@ level is a strict superset of the one below it.
 | O0 | `ANVIL_OPT_NONE` | None (default) |
 | Og | `ANVIL_OPT_DEBUG` | copy_prop, store_load_prop |
 | O1 | `ANVIL_OPT_BASIC` | Og + const_fold, dce; code generation makes sibling calls |
-| O2 | `ANVIL_OPT_STANDARD` | O1 + simplify_cfg, strength_reduce, dead_store, load_elim, cse, switch-table, tail recursion, inline (small bodies, internal or external and not preemptible, and internal single call sites), licm, closed-form, loop-vectorize; unrolling |
-| O3 | `ANVIL_OPT_AGGRESSIVE` | O2 + larger inlining budgets, vectorize (SLP) |
+| O2 | `ANVIL_OPT_STANDARD` | O1 + simplify_cfg, strength_reduce, dead_store, load_elim, cse, switch-table, tail recursion, inline (small bodies, internal or external and not preemptible, and internal single call sites, within a growth budget per caller), licm, closed-form, loop-vectorize; unrolling |
+| O3 | `ANVIL_OPT_AGGRESSIVE` | O2 + twice the inlined body sizes (the caller's growth budget stays), vectorize (SLP) |
 
 The two vectorizers create vector operations only where the backend's
 `vector_operation_cost` hook accepts them for the CPU model, of widths up to
@@ -193,9 +193,10 @@ Replaces expensive operations with cheaper equivalents.
 | `a * b + c` (FP) | `fma(a, b, c)` | `anvil_func_set_fp_contraction` and a target FMA |
 | `lo <= x && x <= hi` | `(x - lo) u<= hi - lo` | Constants `lo <= hi` (an i1 `and` or the select forms) |
 | `select(x < lo, lo, select(x > hi, hi, x))` | `select(m < lo, lo, m)`, `m` the inner select | See below |
-| `ext(a) == ext(b)`, `sext(c) != C` | `a == b`, `c != C` | Extensions of one narrow type; a constant the narrow type represents |
-| `sext(a) < sext(b)` / `zext(a) u< zext(b)` | `a < b` / `a u< b` | The extension's kind matches the order |
-| `zext(a) < zext(b)` (signed) | `a u< b` | Unsigned narrow values |
+| `ext(a) == ext(b)`, `sext(c) != C` | `a == b`, `c != C` | Extensions of one narrow type; a constant within the extended value's range |
+| `sext(a) < sext(b)` / `zext(a) u< zext(b)` | `a < b` / `a u< b` | The extension's kind matches the order, and the narrow type's signedness too |
+| `zext(a) < zext(b)` (signed) | `a u< b` | Unsigned narrow values (a zero-extended signed type stays wide: its type does not hold the unsigned order) |
+| (the compare rows above) | | One rule for the narrow order and constant, `anvil_narrow_compare_order` and `anvil_narrow_compare_constant` (`src/core/op_info.c`), which the printers' storage compares also use (`anvil_mir_isel_storage_compare`) |
 | `gep T p, x + c` | `gep T (gep T p, c), x` | One index, exact at its width: pointer-wide or no-wrap (`anvil_memory_index_term`, shared with alias analysis); the bytes of `c` fit |
 | `gep T p, trunc w` | `gep T p, w` | No-wrap (exact) truncation; `w` pointer-wide, or narrower with the index's signedness |
 | `(x >> 24) \| ((x >> 8) & 0xff00) \| ((x << 8) & 0xff0000) \| (x << 24)` | `bswap x` | An `or` (or a `trunc` of one) whose bytes are each one byte of a 2-, 4- or 8-byte source, in reverse order: shifts by whole bytes, whole-byte masks, disjoint ors and extensions (a 16-bit swap computed in `int`); the target computes the swap natively (`anvil_bit_operation_native`) |
@@ -221,8 +222,29 @@ numbers of Hacker's Delight (10-1 signed, 10-2 unsigned with the "add"
 fix-up) at the operand width. It needs the high half of a product
 (`UMULH`/`SMULH`), so it applies only where the backend's cost hook prices
 that operation for the type (`ANVIL_VECTOR_SHAPE_SCALAR`): 32 and 64 bits on
-x86-64, ARM64 and 64-bit PowerPC, 32 bits on i386 and ppc32; SystemZ keeps
-the division.
+x86-64, ARM64, 64-bit PowerPC and z/Architecture (a signed 64-bit quotient
+from z14, which has `MGRK`), 32 bits on i386 and ppc32; S/370 and S/390
+price it only for a signed 32-bit quotient (`MR`, they have no logical
+multiply), and their division costs less (below).
+It also has to cost less than the division it replaces: a plan of the
+steps (their operations only, nothing built) is weighed in the cost hook's
+units (each multiply at the target's multiply-high price, a cast nothing,
+any other step and the multiplier constant one each) against
+`anvil_backend_ops_t.division_cost` (`anvil_ctx_division_cost`; a target
+that does not price division always takes the reciprocal), and the steps
+are built only for a division that goes. A quotient whose remainder on the
+same operands is in its block is weighed as that remainder (the
+reciprocal's quotient steps serve both, and one division gives both where
+the target's lowering shares it). The pass finds the function's remainders
+by a constant once, indexed by their dividend, before it rewrites
+anything, so a remainder reduced first still pairs with its quotient and
+the two decide alike in either order. x86, ARM64, PowerPC and
+z/Architecture price division in cycles (tens) and take the reciprocal;
+S/370 and S/390 price `DR` in instructions, as their `MR` row is, and keep
+it (`arithmetic_optimization_regression` `division_pricing`,
+`reciprocal_allocation_failures`; `division_threshold_regression`, a test
+backend priced between a quotient's reciprocal and its pair's, where the
+pairing decides).
 
 ### Copy Propagation (`ANVIL_PASS_COPY_PROP`) - Og+
 
@@ -1156,6 +1178,13 @@ changes. The fixpoint bound defaults to 10 and can be changed with
 `anvil_pass_manager_set_iteration_limit()`. If the pipeline still changes IR at
 the configured bound, execution returns `ANVIL_PASS_RUN_ERROR`; reaching the
 bound is never reported as successful.
+The inliner spends a growth budget the run keeps, so cleanup that shrinks the
+function does not resume it: it adds at most `INLINE_CALLER_GROWTH`
+instructions (1024, `src/opt/inline.c`) to a caller in one run of
+`anvil_pass_manager_run_func` (the function's `inline_budget`, an
+`anvil_inline_budget_t` reset when the run ends), or in one run of
+`anvil_pass_inline` alone. A caller of a few hundred small calls therefore
+keeps the later ones as calls instead of taking more rounds than the bound.
 Custom passes run only when the current level reaches their `min_level`.
 Manually enabled built-in passes still run at O0.
 

@@ -782,6 +782,16 @@ bool anvil_ctx_shift_subtract_multiplies(anvil_ctx_t *ctx)
     return ctx && ctx->backend && ctx->backend->ops->shift_subtract_multiplies && ctx->backend->ops->shift_subtract_multiplies(ctx->backend);
 }
 
+unsigned anvil_ctx_division_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_type_t *type)
+{
+    if (!ctx || !ctx->backend || !ctx->backend->ops->division_cost || !type)
+        return 0;
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    if (arch && anvil_type_bit_width(type) > (unsigned)arch->word_size * 8)
+        return ANVIL_RUNTIME_DIVISION_COST;
+    return ctx->backend->ops->division_cost(ctx->backend, operation, type);
+}
+
 bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx)
 {
     return ctx && ctx->backend && ctx->backend->ops->select_spreads_constant_adds &&

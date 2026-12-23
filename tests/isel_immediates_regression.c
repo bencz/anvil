@@ -1,7 +1,8 @@
 /* Instruction selection across backends: constants become immediate
  * operands where the target can encode them, a multiplication by a power of
- * two becomes a shift, and a compare consumed by a branch branches on the
- * condition flags instead of materializing a boolean. */
+ * two becomes a shift (x86: the scaled index of the lea that adds), and a
+ * compare consumed by a branch branches on the condition flags instead of
+ * materializing a boolean. */
 #include <anvil/anvil.h>
 #include <anvil/anvil_opt.h>
 
@@ -43,7 +44,7 @@ static anvil_module_t *build_module(anvil_ctx_t *ctx)
 int main(void)
 {
     static const isel_case_t cases[] = {
-        { ANVIL_ARCH_X86_64, "x86-64", NULL, { "cmpl $100,", "shll $3,", "7(%", "andl $65280,", "\tjge " }, { "setl", "movl $100,", "movl $7," } },
+        { ANVIL_ARCH_X86_64, "x86-64", NULL, { "cmpl $100,", "leal 7(,%", ",8), %", "andl $65280,", "\tjge " }, { "setl", "movl $100,", "shll $3," } },
         { ANVIL_ARCH_ARM64, "ARM64", "aarch64-linux-gnu", { "#100", "lsl w", "#7", "#0xff00", "\tb.ge " }, { "cset", "mov w9, #100" } },
         { ANVIL_ARCH_PPC64, "PPC64", "powerpc64-linux-gnu", { "cmpwi 0,", "slwi ", "addi ", "andi. ", "\tbge " }, { "cmp_true", "li %r0, 100" } },
     };

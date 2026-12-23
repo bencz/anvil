@@ -47,5 +47,4 @@ const anvil_backend_ops_t anvil_backend_zarch = {
     .name = "z/Architecture",
     .arch = ANVIL_ARCH_ZARCH,
     ANVIL_SYSTEMZ_BACKEND_OPS,
-    .vector_operation_cost = anvil_zarch_vector_operation_cost,
 };

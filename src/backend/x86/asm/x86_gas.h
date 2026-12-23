@@ -65,6 +65,19 @@ typedef struct {
      * instruction's index and the address. */
     size_t fold_target, fold_load;
     char fold_address[400];
+    /* The load reached that compare through its extension at
+     * fold_extension, which prints nothing: the compare reads the storage
+     * at its own width, against fold_storage under fold_storage_op
+     * (anvil_mir_isel_storage_compare; SIZE_MAX: no such fold). */
+    size_t fold_extension;
+    int64_t fold_storage;
+    anvil_mir_opcode_t fold_storage_op;
+    /* A shift by 1 to 3 folded into the add reading its result
+     * (scaled_value): the add at scaled_add prints lea with the shift's
+     * source (scaled_index) times `scale` (SIZE_MAX: none). */
+    size_t scaled_add;
+    anvil_mir_vreg_t scaled_value, scaled_index;
+    unsigned scale;
     /* The mode, as each printer states it: the pointer width, the stack
      * pointer, the register frame displacements count from and what is
      * added to them (set once the frame is laid out), the narrowest move of
@@ -198,16 +211,24 @@ int x86_gas_result_register(const anvil_mir_func_t *mir, const anvil_mir_instr_i
  * reads its count from there: marks that operand so
  * (anvil_mir_set_instr_operand_reg). */
 bool x86_gas_annotate_count(anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, uint64_t gpr_scratch);
+/* Whether a shift of the general-register value `def` by a register count
+ * reads the count from CL (a printer temporary): BMI2's shlx/shrx/sarx
+ * take it in any register, for 32- and 64-bit values. */
+bool x86_gas_shift_count_in_cl(const anvil_mir_func_t *mir, const anvil_mir_vreg_info_t *def);
 /* The isel facts' callback: whether the printers encode operand `use` of
  * the instruction as an immediate (`ctx` is the printer state). */
 bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);
 /* The AT&T memory operand of the access at `index` whose base is use
  * `base_use` (an absolute symbol where the isel facts fold it). */
 bool x86_gas_memory_operand(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, size_t base_use, char *out, size_t out_len);
-/* Folds the load at `index` into the instruction reading it, a few
- * instructions on (a compare, or an arithmetic operation's second
- * operand), as its memory operand; false when it does not fold. */
+/* Folds the load (or incoming stack argument) at `index` into the
+ * instruction reading it, a few instructions on (a compare, or an
+ * arithmetic operation's second operand), as its memory operand; false
+ * when it does not fold. */
 bool x86_gas_fold_load(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def_info);
+/* The address of the load folded into instruction `index`, and in
+ * `loaded` the value it defined; the fold is then done (NULL: none). */
+const char *x86_gas_take_fold(x86_gas_t *gas, size_t index, anvil_mir_vreg_t *loaded);
 /* Marks the operands the printers encode with no register (immediates
  * only: symbols stay materialized), for a mode set up by `mode`. */
 bool x86_gas_mark_registerless(anvil_mir_func_t *mir, void (*mode)(x86_gas_t *gas, const void *user), const void *user);
@@ -243,7 +264,7 @@ void x86_gas_emit_gpr_extend(x86_gas_t *gas, size_t index, const anvil_mir_instr
 void x86_gas_emit_instr(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 /* INCOMING_STACK_ARG and DYN_ALLOCA (the outgoing area moved below the
  * new block). */
-void x86_gas_emit_incoming_stack_arg(x86_gas_t *gas, const anvil_mir_instr_info_t *info);
+void x86_gas_emit_incoming_stack_arg(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 void x86_gas_emit_dyn_alloca(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 /* A conversion: integer extensions, truncations and bitcasts here, those
  * to, from or between FP values on the FP unit. */

@@ -228,67 +228,172 @@ static division_magic_t signed_magic(int64_t d, unsigned bits)
     return magic;
 }
 
-/* The steps of one rewrite, inserted together once all exist. */
+enum { DIVISION_MAX_STEPS = 8 };
+
+/* The steps of one rewrite, inserted together once all exist, at most
+ * DIVISION_MAX_STEPS.  A plan (`plan`) records their operations only, for
+ * the price, and builds nothing: its values stand for `placeholder`. */
 typedef struct {
     anvil_ctx_t *ctx;
     anvil_type_t *type;
-    anvil_instr_t *steps[8];
+    bool plan;
+    anvil_value_t *placeholder;
+    anvil_op_t ops[DIVISION_MAX_STEPS];
+    anvil_instr_t *steps[DIVISION_MAX_STEPS];
     size_t count;
 } division_steps_t;
 
-static anvil_value_t *division_step(division_steps_t *steps, anvil_op_t op, anvil_value_t *left, anvil_value_t *right)
+static anvil_value_t *division_record(division_steps_t *steps, anvil_op_t op, anvil_instr_t *step)
 {
-    anvil_instr_t *step = left && right && steps->count < 8 ? anvil_opt_make_binary(steps->ctx, op, steps->type, left, right, "division.reduce") : NULL;
     if (!step)
         return NULL;
+    steps->ops[steps->count] = op;
     steps->steps[steps->count++] = step;
     return step->result;
+}
+
+static anvil_value_t *division_step(division_steps_t *steps, anvil_op_t op, anvil_value_t *left, anvil_value_t *right)
+{
+    if (!left || !right || steps->count >= DIVISION_MAX_STEPS)
+        return NULL;
+    if (steps->plan) {
+        steps->ops[steps->count++] = op;
+        return steps->placeholder;
+    }
+    return division_record(steps, op, anvil_opt_make_binary(steps->ctx, op, steps->type, left, right, "division.reduce"));
 }
 
 static anvil_value_t *division_constant(division_steps_t *steps, uint64_t value)
 {
-    return anvil_opt_make_const_int(steps->ctx, steps->type, (int64_t)value);
+    return steps->plan ? steps->placeholder : anvil_opt_make_const_int(steps->ctx, steps->type, (int64_t)value);
 }
 
 static anvil_value_t *division_cast(division_steps_t *steps, anvil_op_t op, anvil_type_t *type, anvil_value_t *value)
 {
-    anvil_instr_t *step = value && steps->count < 8 ? anvil_opt_make_instr(steps->ctx, op, type, value, NULL, "division.reduce") : NULL;
-    if (!step)
+    if (!value || steps->count >= DIVISION_MAX_STEPS)
         return NULL;
-    steps->steps[steps->count++] = step;
-    return step->result;
+    if (steps->plan) {
+        steps->ops[steps->count++] = op;
+        return steps->placeholder;
+    }
+    return division_record(steps, op, anvil_opt_make_instr(steps->ctx, op, type, value, NULL, "division.reduce"));
 }
 
-static bool reduce_constant_division(anvil_ctx_t *ctx, anvil_instr_t *instr)
+static bool same_division(const anvil_instr_t *candidate, anvil_op_t division, const anvil_value_t *a, const anvil_value_t *b)
 {
-    anvil_value_t *n = instr->operands[0];
-    anvil_type_t *type = n->type;
-    bool is_signed = instr->op == ANVIL_OP_SDIV || instr->op == ANVIL_OP_SMOD;
-    bool remainder = instr->op == ANVIL_OP_SMOD || instr->op == ANVIL_OP_UMOD;
-    unsigned bits = type ? anvil_type_bit_width(type) : 0;
-    if (!type || type->kind == ANVIL_TYPE_VECTOR || instr->operands[1]->kind != ANVIL_VAL_CONST_INT || bits < 8 || bits > 64 ||
-        !anvil_vector_shape_cost(ctx, is_signed ? ANVIL_OP_SMULH : ANVIL_OP_UMULH, type, ANVIL_VECTOR_SHAPE_SCALAR))
-        return false;
-    uint64_t mask = anvil_opt_width_mask(bits);
-    uint64_t sign = anvil_opt_sign_bit(bits);
-    uint64_t d = anvil_const_int_unsigned_value(instr->operands[1]) & mask;
-    int64_t signed_d = anvil_opt_sign_extend(d, bits);
-    if (is_signed ? signed_d >= -1 && signed_d <= 1 : d <= 1)
-        return false;
+    return candidate->op == division && candidate->num_operands == 2 && candidate->operands[0] == a && anvil_opt_same_operand(candidate->operands[1], b) &&
+           candidate->result;
+}
 
-    division_steps_t steps = {.ctx = ctx, .type = type};
+/* The function's remainders by a constant as the pass found them, by their
+ * dividend's id: a quotient looks its remainder up there.  A remainder the
+ * pass reduces since still counts: the quotient's reciprocal steps are its
+ * own, shared. */
+typedef struct {
+    uint32_t key;
+    anvil_op_t op;
+    const anvil_value_t *dividend, *divisor;
+    const anvil_block_t *block;
+} division_remainder_t;
+
+typedef struct {
+    division_remainder_t *entries;
+    size_t count;
+} division_remainders_t;
+
+static int compare_remainder_keys(const void *a, const void *b)
+{
+    uint32_t left = ((const division_remainder_t *)a)->key, right = ((const division_remainder_t *)b)->key;
+    return left < right ? -1 : left > right;
+}
+
+static bool is_constant_remainder(const anvil_instr_t *instr)
+{
+    return (instr->op == ANVIL_OP_SMOD || instr->op == ANVIL_OP_UMOD) && instr->num_operands == 2 && instr->operands[1]->kind == ANVIL_VAL_CONST_INT &&
+           instr->result;
+}
+
+static bool collect_remainders(anvil_ctx_t *ctx, anvil_func_t *func, division_remainders_t *remainders)
+{
+    size_t count = 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            count += is_constant_remainder(instr);
+    }
+    remainders->entries = NULL;
+    remainders->count = 0;
+    if (!count)
+        return true;
+    remainders->entries = anvil_ctx_calloc(ctx, count, sizeof(*remainders->entries));
+    if (!remainders->entries)
+        return false;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (is_constant_remainder(instr))
+                remainders->entries[remainders->count++] =
+                    (division_remainder_t){instr->operands[0]->id, instr->op, instr->operands[0], instr->operands[1], instr->parent};
+        }
+    }
+    qsort(remainders->entries, remainders->count, sizeof(*remainders->entries), compare_remainder_keys);
+    return true;
+}
+
+/* Whether quotient `instr` (a / b) had a remainder a % b in its block. */
+static bool has_remainder(const division_remainders_t *remainders, const anvil_instr_t *instr)
+{
+    anvil_op_t remainder = instr->op == ANVIL_OP_SDIV ? ANVIL_OP_SMOD : ANVIL_OP_UMOD;
+    uint32_t key = instr->operands[0]->id;
+    size_t low = 0, high = remainders->count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (remainders->entries[middle].key < key)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    for (size_t index = low; index < remainders->count && remainders->entries[index].key == key; index++) {
+        const division_remainder_t *entry = &remainders->entries[index];
+        if (entry->op == remainder && entry->dividend == instr->operands[0] && anvil_opt_same_operand(entry->divisor, instr->operands[1]) &&
+            entry->block == instr->parent)
+            return true;
+    }
+    return false;
+}
+
+/* The reciprocal's steps in the cost hook's units: a multiply (high half
+ * or whole) at the target's price for the multiply-high, a cast nothing,
+ * any other step one, and one for the multiplier constant. */
+static unsigned division_steps_cost(const division_steps_t *steps, unsigned multiply)
+{
+    unsigned cost = 1;
+    for (size_t index = 0; index < steps->count; index++) {
+        anvil_op_t op = steps->ops[index];
+        cost += op == ANVIL_OP_SMULH || op == ANVIL_OP_UMULH || op == ANVIL_OP_MUL ? multiply : op == ANVIL_OP_ZEXT || op == ANVIL_OP_TRUNC ? 0 : 1;
+    }
+    return cost;
+}
+
+/* The reciprocal's steps of n / d (and of q * d for a remainder) into
+ * `steps`, d the constant `divisor` (its `bits` read as unsigned, `d`, and
+ * as signed, `signed_d`): the last value, or NULL. */
+static anvil_value_t *division_sequence(division_steps_t *steps, anvil_value_t *n, anvil_value_t *divisor, uint64_t d, int64_t signed_d, bool is_signed,
+                                        bool remainder, unsigned bits)
+{
+    anvil_ctx_t *ctx = steps->ctx;
+    anvil_type_t *type = steps->type;
+    uint64_t sign = anvil_opt_sign_bit(bits);
     anvil_value_t *q;
     if (is_signed) {
         division_magic_t magic = signed_magic(signed_d, bits);
         bool negative = (magic.multiplier & sign) != 0;
-        q = division_step(&steps, ANVIL_OP_SMULH, n, division_constant(&steps, magic.multiplier));
+        q = division_step(steps, ANVIL_OP_SMULH, n, division_constant(steps, magic.multiplier));
         if (signed_d > 0 && negative)
-            q = division_step(&steps, ANVIL_OP_ADD, q, n);
+            q = division_step(steps, ANVIL_OP_ADD, q, n);
         else if (signed_d < 0 && !negative)
-            q = division_step(&steps, ANVIL_OP_SUB, q, n);
+            q = division_step(steps, ANVIL_OP_SUB, q, n);
         if (magic.shift)
-            q = division_step(&steps, ANVIL_OP_SAR, q, division_constant(&steps, magic.shift));
-        q = division_step(&steps, ANVIL_OP_ADD, q, division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, bits - 1)));
+            q = division_step(steps, ANVIL_OP_SAR, q, division_constant(steps, magic.shift));
+        q = division_step(steps, ANVIL_OP_ADD, q, division_step(steps, ANVIL_OP_SHR, q, division_constant(steps, bits - 1)));
     } else {
         division_magic_t magic = unsigned_magic(d, bits);
         /* A multiplier below 2^bits where words widen for nothing in a
@@ -299,46 +404,80 @@ static bool reduce_constant_division(anvil_ctx_t *ctx, anvil_instr_t *instr)
                                  ? anvil_type_u64(ctx)
                                  : NULL;
         if (wide) {
-            anvil_value_t *widened = division_cast(&steps, ANVIL_OP_ZEXT, wide, n);
-            steps.type = wide;
-            anvil_value_t *product = division_step(&steps, ANVIL_OP_MUL, widened, division_constant(&steps, magic.multiplier));
-            anvil_value_t *shifted = division_step(&steps, ANVIL_OP_SHR, product, division_constant(&steps, bits + magic.shift));
-            steps.type = type;
-            q = division_cast(&steps, ANVIL_OP_TRUNC, type, shifted);
+            anvil_value_t *widened = division_cast(steps, ANVIL_OP_ZEXT, wide, n);
+            steps->type = wide;
+            anvil_value_t *product = division_step(steps, ANVIL_OP_MUL, widened, division_constant(steps, magic.multiplier));
+            anvil_value_t *shifted = division_step(steps, ANVIL_OP_SHR, product, division_constant(steps, bits + magic.shift));
+            steps->type = type;
+            q = division_cast(steps, ANVIL_OP_TRUNC, type, shifted);
         } else {
-            anvil_value_t *t = division_step(&steps, ANVIL_OP_UMULH, n, division_constant(&steps, magic.multiplier));
+            anvil_value_t *t = division_step(steps, ANVIL_OP_UMULH, n, division_constant(steps, magic.multiplier));
             q = t;
             if (magic.add) {
-                q = division_step(&steps, ANVIL_OP_SUB, n, t);
-                q = division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, 1));
-                q = division_step(&steps, ANVIL_OP_ADD, q, t);
+                q = division_step(steps, ANVIL_OP_SUB, n, t);
+                q = division_step(steps, ANVIL_OP_SHR, q, division_constant(steps, 1));
+                q = division_step(steps, ANVIL_OP_ADD, q, t);
                 if (magic.shift > 1)
-                    q = division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, magic.shift - 1));
+                    q = division_step(steps, ANVIL_OP_SHR, q, division_constant(steps, magic.shift - 1));
             } else if (magic.shift) {
-                q = division_step(&steps, ANVIL_OP_SHR, q, division_constant(&steps, magic.shift));
+                q = division_step(steps, ANVIL_OP_SHR, q, division_constant(steps, magic.shift));
             }
         }
     }
-    /* A remainder is n - q * d.  The last step becomes `instr` itself. */
-    anvil_value_t *product = remainder ? division_step(&steps, ANVIL_OP_MUL, q, instr->operands[1]) : q;
-    if (!q || !product || !steps.count)
+    /* A remainder is n - q * d. */
+    return remainder ? division_step(steps, ANVIL_OP_MUL, q, divisor) : q;
+}
+
+/* n / d or n % d by a constant d through the reciprocal, where the target
+ * prices the high half of a product and the steps cost less than its
+ * division (anvil_ctx_division_cost; unknown: always), priced from a plan
+ * before anything is built.  A quotient whose remainder is in its block is
+ * weighed as that remainder, which computes the quotient too (one division
+ * gives both, and the reciprocal's quotient steps are shared), so the two
+ * decide alike in either order. */
+static bool reduce_constant_division(anvil_ctx_t *ctx, const division_remainders_t *remainders, anvil_instr_t *instr)
+{
+    anvil_value_t *n = instr->operands[0];
+    anvil_type_t *type = n->type;
+    bool is_signed = instr->op == ANVIL_OP_SDIV || instr->op == ANVIL_OP_SMOD;
+    bool remainder = instr->op == ANVIL_OP_SMOD || instr->op == ANVIL_OP_UMOD;
+    unsigned bits = type ? anvil_type_bit_width(type) : 0;
+    if (!type || type->kind == ANVIL_TYPE_VECTOR || instr->operands[1]->kind != ANVIL_VAL_CONST_INT || bits < 8 || bits > 64)
         return false;
+    unsigned multiply = anvil_vector_shape_cost(ctx, is_signed ? ANVIL_OP_SMULH : ANVIL_OP_UMULH, type, ANVIL_VECTOR_SHAPE_SCALAR);
+    if (!multiply)
+        return false;
+    uint64_t mask = anvil_opt_width_mask(bits);
+    uint64_t d = anvil_const_int_unsigned_value(instr->operands[1]) & mask;
+    int64_t signed_d = anvil_opt_sign_extend(d, bits);
+    if (is_signed ? signed_d >= -1 && signed_d <= 1 : d <= 1)
+        return false;
+
+    division_steps_t plan = {.ctx = ctx, .type = type, .plan = true, .placeholder = n};
+    if (!division_sequence(&plan, n, instr->operands[1], d, signed_d, is_signed, remainder, bits) || !plan.count)
+        return false;
+    bool paired = !remainder && has_remainder(remainders, instr);
+    unsigned reciprocal = division_steps_cost(&plan, multiply) + (remainder ? 1 : paired ? multiply + 1 : 0);
+    anvil_op_t weighed = remainder || paired ? (is_signed ? ANVIL_OP_SMOD : ANVIL_OP_UMOD) : instr->op;
+    unsigned division = anvil_ctx_division_cost(ctx, weighed, type);
+    if (division && division <= reciprocal)
+        return false;
+
+    division_steps_t steps = {.ctx = ctx, .type = type};
+    anvil_value_t *product = division_sequence(&steps, n, instr->operands[1], d, signed_d, is_signed, remainder, bits);
+    if (!product || !steps.count)
+        return false;
+    /* The last step becomes `instr` itself (a truncation, of one operand,
+     * for a widened quotient). */
     anvil_instr_t *last = remainder ? NULL : steps.steps[--steps.count];
     for (size_t index = 0; index < steps.count; index++)
         anvil_opt_insert_before(instr, steps.steps[index]);
-    /* The last step may be a truncation, of one operand. */
     instr->op = remainder ? ANVIL_OP_SUB : last->op;
     instr->num_operands = remainder ? 2 : last->num_operands;
     instr->operands[0] = remainder ? n : last->operands[0];
     if (instr->num_operands == 2)
         instr->operands[1] = remainder ? product : last->operands[1];
     return true;
-}
-
-static bool same_division(const anvil_instr_t *candidate, anvil_op_t division, const anvil_value_t *a, const anvil_value_t *b)
-{
-    return candidate->op == division && candidate->num_operands == 2 && candidate->operands[0] == a && candidate->operands[1] == b &&
-           candidate->result;
 }
 
 /* a % b with q = a / b in the same block (a divisor not constant, which
@@ -931,25 +1070,24 @@ static bool narrow_extended_compare(anvil_ctx_t *ctx, anvil_instr_t *instr)
     }
     if (!narrow)
         return false;
-    /* An order keeps its meaning on narrow values of its own signedness
-     * (sext of signed, zext of unsigned); a signed order of zero-extended
-     * values is the unsigned order of the narrow ones. */
-    anvil_op_t op = instr->op;
-    if (!equality && kind == ANVIL_OP_ZEXT && !unsigned_order && !narrow->is_signed)
-        op = (anvil_op_t)(ANVIL_OP_CMP_ULT + (op - ANVIL_OP_CMP_LT));
-    else if (!equality && narrow->is_signed == unsigned_order)
+    /* The narrow order (anvil_narrow_compare_order: a signed order of
+     * zero-extended values is the unsigned order of the narrow ones), on
+     * narrow values whose own type orders them so. */
+    unsigned bits = anvil_type_bit_width(narrow), compare_bits = anvil_type_bit_width(instr->operands[0]->type);
+    bool narrow_unsigned;
+    if (!anvil_narrow_compare_order(bits, kind, equality, unsigned_order, compare_bits, &narrow_unsigned) || (!equality && narrow->is_signed == narrow_unsigned))
         return false;
-    unsigned bits = anvil_type_bit_width(narrow);
+    anvil_op_t op = instr->op;
+    if (!equality && narrow_unsigned && !unsigned_order)
+        op = (anvil_op_t)(ANVIL_OP_CMP_ULT + (op - ANVIL_OP_CMP_LT));
     for (size_t side = 0; side < 2; side++) {
         if (sides[side])
             continue;
         anvil_value_t *operand = instr->operands[side];
-        if (operand->kind != ANVIL_VAL_CONST_INT || bits >= 64)
-            return false;
-        int64_t value = operand->data.i, min, max;
-        anvil_opt_int_limits(bits, kind != ANVIL_OP_SEXT, &min, &max);
-        bool fits = kind == ANVIL_OP_SEXT ? value >= min && value <= max : anvil_const_int_unsigned_value(operand) <= (uint64_t)max;
-        if (!fits || !(sides[side] = anvil_opt_make_const_int(ctx, narrow, value)))
+        int64_t value;
+        if (operand->kind != ANVIL_VAL_CONST_INT ||
+            !anvil_narrow_compare_constant(bits, kind, equality, unsigned_order, compare_bits, operand->data.i, &value, &narrow_unsigned) ||
+            !(sides[side] = anvil_opt_make_const_int(ctx, narrow, anvil_opt_extend((uint64_t)value, bits, narrow->is_signed))))
             return false;
     }
     instr->op = op;
@@ -1189,6 +1327,9 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
     if (peeled == ANVIL_PASS_RUN_ERROR)
         return peeled;
     changed |= peeled == ANVIL_PASS_RUN_CHANGED;
+    division_remainders_t remainders;
+    if (!collect_remainders(ctx, func, &remainders))
+        return ANVIL_PASS_RUN_ERROR;
     
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
@@ -1204,8 +1345,10 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
             int shift;
             if (instr->op == ANVIL_OP_SELECT) {
                 anvil_pass_result_t chained = chain_clamp(ctx, func, instr);
-                if (chained == ANVIL_PASS_RUN_ERROR)
+                if (chained == ANVIL_PASS_RUN_ERROR) {
+                    free(remainders.entries);
                     return chained;
+                }
                 changed |= chained == ANVIL_PASS_RUN_CHANGED;
             }
             if ((instr->op == ANVIL_OP_AND || instr->op == ANVIL_OP_SELECT) && reduce_range_check(ctx, instr)) {
@@ -1253,7 +1396,7 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
                         instr->op = ANVIL_OP_SHR;
                         instr->operands[1] = amount;
                         changed = true;
-                    } else if (reduce_constant_division(ctx, instr)) {
+                    } else if (reduce_constant_division(ctx, &remainders, instr)) {
                         instr->no_wrap = false;
                         changed = true;
                     }
@@ -1266,7 +1409,7 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
                         break;
                     }
                     if (reduce_exact_division(ctx, instr) || (anvil_opt_power_of_two(rhs, &shift) && reduce_signed_power(ctx, instr, (unsigned)shift)) ||
-                        reduce_constant_division(ctx, instr)) {
+                        reduce_constant_division(ctx, &remainders, instr)) {
                         instr->no_wrap = false;
                         changed = true;
                     }
@@ -1294,7 +1437,7 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
                         instr->op = ANVIL_OP_AND;
                         instr->operands[1] = mask;
                         changed = true;
-                    } else if (reduce_constant_division(ctx, instr)) {
+                    } else if (reduce_constant_division(ctx, &remainders, instr)) {
                         changed = true;
                     }
                     break;
@@ -1305,6 +1448,8 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
         }
     }
     
+    free(remainders.entries);
+
     /* Contractions are independent (each single-use product feeds one
      * sum): find them all on one use snapshot, then rewrite. */
     if (func->fp_contraction && anvil_ctx_get_last_error(ctx) == ANVIL_OK) {

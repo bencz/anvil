@@ -43,6 +43,16 @@ static inline bool x86_select_spreads_constant_adds(anvil_backend_t *be)
     return true;
 }
 
+/* anvil_backend_ops_t.division_cost: div and idiv take some 20 cycles on a
+ * word and 40 on a quadword (Core 2 to Skylake, K8 to Zen 2), the
+ * remainder in EDX beside the quotient. */
+static inline unsigned x86_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type)
+{
+    (void)be;
+    (void)operation;
+    return anvil_type_bit_width(type) > 32 ? 40 : 20;
+}
+
 /* anvil_backend_ops_t.compare_immediate on x86-64: cmp takes an imm32,
  * sign-extended on 64-bit operands. */
 static inline bool x86_64_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)

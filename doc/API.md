@@ -2746,30 +2746,35 @@ typedef struct anvil_backend_ops {
 
     anvil_error_t (*init)(anvil_backend_t *be, anvil_ctx_t *ctx);
     void (*cleanup)(anvil_backend_t *be);
-    void (*reset)(anvil_backend_t *be);  // Clear cached IR pointers (optional)
-    anvil_error_t (*prepare_ir)(anvil_backend_t *be, anvil_module_t *mod); // optional
-    anvil_error_t (*codegen_module)(anvil_backend_t *be, anvil_module_t *mod,
-                                     char **output, size_t *len);
-    anvil_error_t (*codegen_func)(anvil_backend_t *be, anvil_func_t *func,
-                                   char **output, size_t *len);
+    void (*reset)(anvil_backend_t *be);
+    anvil_error_t (*prepare_ir)(anvil_backend_t *be, anvil_module_t *mod);
+    anvil_error_t (*codegen_module)(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len);
+    anvil_error_t (*codegen_func)(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len);
     const anvil_arch_info_t *(*get_arch_info)(anvil_backend_t *be);
-    void *priv;             // Private backend data
-    // ... ABI, va_arg, atomics, vector costs, address forms (doc/BACKENDS.md) ...
-    unsigned (*vector_operation_cost)(anvil_backend_t *be, anvil_op_t op, anvil_type_t *type, anvil_vector_shape_t shape);
+    void *priv;
+
+    anvil_error_t (*classify_abi_value)(anvil_backend_t *be, anvil_type_t *type, bool is_return, anvil_abi_value_plan_t *plan);
+    anvil_value_t *(*build_va_arg)(anvil_backend_t *be, anvil_value_t *cursor_storage, anvil_type_t *type, const char *name);
+    bool (*atomic_is_lock_free)(anvil_backend_t *be, anvil_type_t *type);
+    unsigned (*vector_operation_cost)(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
     size_t (*preferred_vector_bytes)(anvil_backend_t *be, anvil_type_t *element);
     size_t (*widest_vector_bytes)(anvil_backend_t *be, anvil_type_t *element); // optional
     // ...
     unsigned (*register_count)(anvil_backend_t *be, anvil_register_file_t file); // optional
     anvil_cpu_model_t (*default_cpu)(anvil_backend_t *be); // optional
+    unsigned (*division_cost)(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type); // optional
 } anvil_backend_ops_t;
 ```
+
+`anvil_register_backend` requires `name` and `codegen_module`; a NULL hook
+means what its row says.
 
 **Fields:**
 | Field | Description |
 |-------|-------------|
 | `name` | Human-readable backend name |
 | `arch` | Architecture enum value |
-| `init` | Initialize backend state |
+| `init` | Initialize backend state (NULL: nothing to initialize) |
 | `cleanup` | Free all backend resources |
 | `reset` | Clear cached pointers to IR values (prevents dangling pointers) |
 | `prepare_ir` | Optional: lower/legalize/transform IR before codegen (NULL to skip) |
@@ -2782,5 +2787,27 @@ typedef struct anvil_backend_ops {
 | `register_count` | Optional: the CPU's general or vector registers (NULL: `num_gpr`/`num_fpr`) |
 | `default_cpu` | Optional: the CPU model the current ABI's platform assumes when the client names none (NULL or `ANVIL_CPU_GENERIC`: `anvil_arch_default_cpu`) |
 | `priv` | Private backend data |
+| `classify_abi_value` | How the ABI passes or returns a `type` other than an integer, floating-point or pointer one (`anvil_abi_value_plan_t`: registers, memory, pieces; NULL: refused) |
+| `build_va_arg` | The next variadic argument of `type` from the cursor at `cursor_storage` (NULL: `va_arg` is refused) |
+| `atomic_is_lock_free` | Whether atomic operations on `type` need no lock on the current CPU (NULL: never) |
+| `vector_operation_cost` | The price of `operation` on `type` in `shape` (lanes, scalar, widening sums) on the current CPU; 0: not available. Read by the vectorizer, strength reduction and contraction |
+| `preferred_vector_bytes` | The widest vector of a lane type the vectorizers form on the CPU (NULL or 0: none); see `anvil_vector_preferred_bytes` |
+| `build_va_copy` | A copy of a variadic cursor (`va_copy`) as a value |
+| `build_va_copy_into` | The same, stored into `destination` |
+| `param_attr_support` | Bit mask of `(1u << anvil_param_attr_t)` values the target lowers |
+| `abi_support` | Bit mask of `(1u << anvil_abi_t)` values the target implements (0: no check) |
+| `reloc_model_supported` | Whether the target produces a relocation model for the current ABI (STATIC always) |
+| `default_reloc_model` | The model DEFAULT means (NULL: STATIC) |
+| `local_call_convention` | The convention an internal function called only directly may take (NULL or `ANVIL_CC_DEFAULT`: none) |
+| `sibling_calls` | Whether, under the current ABI, a call whose result the function returns may release the frame and jump to the callee (NULL: never; doc/BACKENDS.md, "Sibling Calls") |
+| `indexed_displacement` | Whether base + scaled index + displacement is one load or store on the current CPU (NULL: no such form) |
+| `shift_subtract_multiplies` | Whether `x * (2^k - 1)` runs sooner as `(x << k) - x` on the current CPU (NULL: never) |
+| `select_spreads_constant_adds` | Whether `x + (c ? k1 : k2)` costs no more as `c ? x + k1 : x + k2` (NULL: never) |
+| `compare_immediate` | Whether a compare of `bits`-wide integers holds `value` in the instruction (NULL: never) |
+| `max_stack_alignment` | The largest alignment of a stack object for the current ABI (NULL: the types' natural ones) |
+| `max_global_alignment` | The largest alignment of a global object the object format places (NULL: the types' natural ones) |
+| `register_count` | How many general (or vector) registers the current CPU gives code to work in, for passes weighing register pressure (NULL: `num_gpr`/`num_fpr`) |
+| `default_cpu` | The CPU model the current ABI's platform assumes when the client names none (NULL or `ANVIL_CPU_GENERIC`: `anvil_arch_default_cpu`) |
+| `division_cost` | The price of one integer division or remainder at most a register wide, on the scale of `vector_operation_cost`'s scalar rows (NULL or 0: not known); a wider one, a run-time routine, takes a fixed price |
 
 **Note:** The `reset` function is called by `anvil_ctx_destroy()` before destroying modules. This ensures that any cached pointers to `anvil_value_t` in backend data structures (like stack slots or string tables) are cleared before the IR values are freed.

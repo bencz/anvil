@@ -258,6 +258,15 @@ bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be)
     return false;
 }
 
+/* divw and divwu take some 20 cycles, divd and divdu 36 (the 7450, POWER7
+ * to POWER9); a remainder multiplies the quotient back and subtracts. */
+unsigned anvil_ppc_backend_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type)
+{
+    (void)be;
+    unsigned quotient = anvil_type_bit_width(type) > 32 ? 36 : 20;
+    return operation == ANVIL_OP_SMOD || operation == ANVIL_OP_UMOD ? quotient + 3 : quotient;
+}
+
 /* An operand wider than the registers compares in two word compares. */
 bool anvil_ppc_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
 {

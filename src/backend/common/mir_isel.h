@@ -263,9 +263,10 @@ size_t anvil_mir_isel_saved_registers(const anvil_mir_func_t *mir, const anvil_m
  * in the same block with no call between; SIZE_MAX when there is none. */
 size_t anvil_mir_isel_only_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window);
 
-/* The two-address operation that may read the load at `index` from memory
- * (an RX-style operand): its only reader shortly after with no memory or
- * address register written between (anvil_mir_isel_fold_reader), an ADD,
+/* The two-address operation that may read the load (or the incoming stack
+ * argument) at `index` from memory (an RX-style operand): its only reader
+ * shortly after with no memory or address register written between
+ * (anvil_mir_isel_fold_reader), an ADD,
  * SUB, AND, OR, XOR or MUL (FP: ADD, SUB, MUL, DIV) of the load's class
  * and width with the load on the right (either side when it commutes),
  * the other operand in a register (`other`), and a result register that
@@ -276,6 +277,14 @@ size_t anvil_mir_isel_only_reader(const anvil_mir_func_t *mir, const anvil_mir_i
  * reading their operands' registers.  SIZE_MAX when there is none. */
 size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_vreg_t *other);
 
+/* Whether the operation at `index` may read one of its operands from
+ * memory by anvil_mir_isel_load_operand: the operand's load or incoming
+ * stack argument, within the fold's window before it, names it as the
+ * operation it may fold into (a printer can still decline).  A printer then
+ * cannot count on the operation's register form (a flag-keeping lea, for
+ * one). */
+bool anvil_mir_isel_reads_folded_load(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index);
+
 /* Whether instruction `reader` compares the general-register value `load`
  * of `bits` bits with another value (not itself): `load`'s side in
  * *load_is_lhs, the other operand in *other.  A memory operand may then
@@ -283,9 +292,36 @@ size_t anvil_mir_isel_load_operand(const anvil_mir_func_t *mir, const anvil_mir_
 bool anvil_mir_isel_compare_reads(const anvil_mir_func_t *mir, size_t reader, anvil_mir_vreg_t load, unsigned bits, bool *load_is_lhs,
                                   anvil_mir_vreg_t *other);
 
+/* The compare that may read the general-register load (or incoming stack
+ * argument) at `index`, no volatile or byte-reversed access, from memory: its only reader shortly
+ * after (anvil_mir_isel_fold_reader: nothing between writes memory or the
+ * address's registers), or, when that reader is an extension (SEXT, ZEXT)
+ * into a wider register, the extension's only reader shortly after with
+ * nothing between writing memory or the address's registers either; a
+ * compare reading the value on the left (anvil_mir_isel_compare_reads).
+ * *extension: the extension's index (SIZE_MAX: none); *other: the
+ * compare's right operand.  SIZE_MAX when there is none.  Needs the
+ * register assignment. */
+size_t anvil_mir_isel_storage_compare_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index,
+                                             size_t *extension, anvil_mir_vreg_t *other);
+
 /* The integer compare that holds with its operands swapped (a < b as
  * b > a). */
 anvil_mir_opcode_t anvil_mir_isel_swapped_compare(anvil_mir_opcode_t op);
+
+/* Ordering compare `op` (strict or not, less or greater) in the unsigned or
+ * signed order; any other opcode as it is. */
+anvil_mir_opcode_t anvil_mir_isel_compare_in_order(anvil_mir_opcode_t op, bool is_unsigned);
+
+/* A compare under `op`, at `compare_bits`, of a value read from `bits`-wide
+ * storage through `extension` (ANVIL_MIR_OP_SEXT or ANVIL_MIR_OP_ZEXT, which
+ * widens it, or ANVIL_MIR_OP_INVALID: read as it is) with the constant
+ * `value`: whether the compare *storage_op of the storage itself with
+ * *storage has the same outcome, by the rule the IR's narrowing uses
+ * (anvil_narrow_compare_constant; *storage_op: `op` in the storage's
+ * order). */
+bool anvil_mir_isel_storage_compare(unsigned bits, anvil_mir_opcode_t extension, anvil_mir_opcode_t op, unsigned compare_bits, int64_t value,
+                                    int64_t *storage, anvil_mir_opcode_t *storage_op);
 
 /* The ADD or SUB that may compute the product at `index` in one
  * multiply-add: the integer MUL of two values in registers (neither

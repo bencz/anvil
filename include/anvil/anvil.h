@@ -1606,6 +1606,13 @@ typedef struct anvil_backend_ops {
      * the backend's lowering, which then performs every operation it
      * returned NATIVE for. */
     anvil_mem_lowering_t (*mem_lowering)(anvil_backend_t *be, const anvil_mem_request_t *request);
+    /* The cost of one integer division or remainder (`operation`: SDIV,
+     * UDIV, SMOD, UMOD) of the scalar `type`, at most a register wide, for
+     * the current target, comparable with the scalar prices of
+     * vector_operation_cost that the alternatives sum (each target's own
+     * scale); a remainder costs what its quotient does where one
+     * instruction yields both (0 or NULL: not known). */
+    unsigned (*division_cost)(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type);
 } anvil_backend_ops_t;
 
 /* Register a custom backend */

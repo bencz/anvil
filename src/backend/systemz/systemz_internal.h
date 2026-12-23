@@ -132,6 +132,11 @@ typedef struct {
     bool load_is_lhs;
     bool load_long;
     char load_address[64];
+    /* The load at load_target compared with a constant in a
+     * storage-immediate form (`CLI 0(R2),97`): its mnemonic (NULL: a
+     * register compare) and immediate. */
+    const char *load_compare_op;
+    int64_t load_compare_immediate;
     /* x & c read only by `== 0` / `!= 0` feeding the branch: TMLL/TMLH,
      * the compare at tm_at prints nothing (SIZE_MAX: none). */
     size_t tm_at;
@@ -237,7 +242,9 @@ size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_t
     .max_stack_alignment = anvil_systemz_backend_max_stack_alignment,              \
     .preferred_vector_bytes = anvil_systemz_backend_preferred_vector_bytes,        \
     .mem_lowering = anvil_systemz_backend_mem_lowering,                            \
-    .max_global_alignment = anvil_systemz_backend_max_global_alignment
+    .max_global_alignment = anvil_systemz_backend_max_global_alignment,            \
+    .vector_operation_cost = anvil_systemz_vector_operation_cost,                  \
+    .division_cost = anvil_systemz_division_cost
 
 extern const anvil_mainframe_target_desc_t s370_target_desc;
 extern const anvil_mainframe_target_desc_t s370_xa_target_desc;
@@ -276,9 +283,18 @@ bool systemz_emit_globals(anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_for
 
 bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainframe_target_desc_t *desc, anvil_cpu_features_t features);
 
+/* How the printer writes a scalar row (anvil_vector_isa_t.form): a high
+ * half through the R0/R1 pair (the multiplicand copied into R1), or into
+ * R0 from two distinct sources. */
+enum {
+    SYSTEMZ_FORM_HIGH_PAIR = ANVIL_VECTOR_FORM_PLAIN + 1,
+    SYSTEMZ_FORM_HIGH_DISTINCT,
+};
+
 /* The scalar operations a variant prices (systemz_scalar.c), and the
- * z/Architecture backend's cost hook. */
+ * backend's cost hooks. */
 const anvil_vector_isa_t *systemz_scalar_table(const anvil_mainframe_target_desc_t *desc, size_t *count);
-unsigned anvil_zarch_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
+unsigned anvil_systemz_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
+unsigned anvil_systemz_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type);
 
 #endif

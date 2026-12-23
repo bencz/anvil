@@ -78,6 +78,79 @@ static bool run_sqrt_case(const sqrt_case_t *target, bool vector)
     return valid;
 }
 
+/* Fused multiply-adds where the CPU model has them: a(a, b, c) = a * b + c
+ * returns in a's register, b(a, b, c) = b * c + a in the addend's, and
+ * lanes(p) stores p[0] * p[1] + p[2], then p[2] into p[3], so the addend stays
+ * live and the result takes a multiplicand's register.  Each prints one
+ * instruction in the form that keeps its operands in place (`multiplied`
+ * when the result is a multiplicand's register), with no register copy. */
+typedef struct {
+    anvil_arch_t arch;
+    anvil_cpu_model_t cpu;
+    const char *multiplied, *accumulated, *lanes;  /* NULL: priced 0 */
+    const char *copy;                              /* must not appear */
+} fma_case_t;
+
+static const fma_case_t fma_cases[] = {
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, "vfmadd213sd %xmm2, %xmm1, %xmm0", "vfmadd231sd %xmm2, %xmm1, %xmm0", "vfmadd213pd", "movaps"},
+    {ANVIL_ARCH_X86_64, 0, NULL, NULL, NULL, NULL},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, "vfmadd2", "vfmadd2", "vfmadd213pd", "movaps"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, NULL, NULL, NULL, NULL},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, "fmadd ", "fmadd ", "xvmaddmdp", "xxlor"},
+};
+
+static bool run_fma_case(const fma_case_t *test)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
+    if (test->cpu)
+        anvil_ctx_set_cpu(ctx, test->cpu);
+    anvil_type_t *f64 = anvil_type_f64(ctx), *lanes = anvil_type_vector(ctx, f64, 2);
+    bool scalar = anvil_vector_shape_cost(ctx, ANVIL_OP_FMA, f64, ANVIL_VECTOR_SHAPE_SCALAR) != 0;
+    bool vector = anvil_vector_shape_cost(ctx, ANVIL_OP_FMA, lanes, ANVIL_VECTOR_SHAPE_LANES) != 0;
+    bool valid = scalar == (test->multiplied != NULL) && vector == (test->lanes != NULL);
+    char *assembly = NULL;
+    size_t length = 0;
+    anvil_module_t *module = anvil_module_create(ctx, "fma");
+    if (valid && scalar) {
+        anvil_type_t *params[] = {f64, f64, f64};
+        anvil_type_t *type = anvil_type_func(ctx, f64, params, 3, false);
+        const char *names[] = {"multiplied", "accumulated"};
+        for (size_t form = 0; form < 2; form++) {
+            anvil_func_t *func = anvil_func_create(module, names[form], type, ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1), *c = anvil_func_get_param(func, 2);
+            anvil_build_ret(ctx, form ? anvil_build_fma(ctx, b, c, a, "fused") : anvil_build_fma(ctx, a, b, c, "fused"));
+        }
+    }
+    if (valid && vector) {
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, lanes)};
+        anvil_func_t *func = anvil_func_create(module, "lanes", anvil_type_func(ctx, anvil_type_void(ctx), params, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *p = anvil_func_get_param(func, 0), *operands[3];
+        for (int64_t index = 0; index < 3; index++) {
+            anvil_value_t *offset = anvil_const_i64(ctx, index);
+            operands[index] = anvil_build_load(ctx, lanes, anvil_build_gep(ctx, lanes, p, &offset, 1, "at"), "lane");
+        }
+        anvil_build_store(ctx, anvil_build_fma(ctx, operands[0], operands[1], operands[2], "fused"), p);
+        anvil_value_t *last = anvil_const_i64(ctx, 3);
+        anvil_build_store(ctx, operands[2], anvil_build_gep(ctx, lanes, p, &last, 1, "at"));
+        anvil_build_ret_void(ctx);
+    }
+    if (valid && (scalar || vector)) {
+        valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        const char *multiplied = valid && scalar ? strstr(assembly, "multiplied:") : NULL;
+        const char *accumulated = valid && scalar ? strstr(assembly, "accumulated:") : NULL;
+        valid = valid && (!scalar || (multiplied && accumulated && strstr(multiplied, test->multiplied) && strstr(accumulated, test->accumulated))) &&
+                (!vector || strstr(assembly, test->lanes)) && !strstr(assembly, test->copy);
+    }
+    if (!valid)
+        fprintf(stderr, "fma failure: arch=%d cpu=%d scalar=%d vector=%d\n%s\n", (int)test->arch, (int)test->cpu, scalar, vector, assembly ? assembly : "");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 /* fsqrt of a non-negative IEEE constant folds; a negative one stays (its
  * NaN is the target's). */
 static bool run_fold_case(double operand, bool folds, double expected)
@@ -255,6 +328,100 @@ static bool run_no_rotate_case(void)
     return valid;
 }
 
+/* x86-64 FMA3 with an operand loaded just before (a, b in XMM0 and XMM1, p
+ * in RDI, the result in XMM0): the load is the instruction's memory
+ * operand, the addend of the 213 form, a multiplicand of the 231 form when
+ * XMM0 holds the addend, of the 132 form when it holds the other one. */
+static bool run_fma_memory_case(void)
+{
+    static const char *const expected[] = {"vfmadd213sd (%rdi), %xmm1, %xmm0", "vfmadd231sd (%rdi), %xmm1, %xmm0", "vfmadd132sd (%rdi), %xmm1, %xmm0"};
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_ctx_set_cpu(ctx, ANVIL_CPU_X86_64_HASWELL);
+    anvil_module_t *module = anvil_module_create(ctx, "fma_memory");
+    anvil_type_t *f64 = anvil_type_f64(ctx);
+    anvil_type_t *params[] = {f64, f64, anvil_type_ptr(ctx, f64)};
+    char *assembly = NULL;
+    size_t length = 0;
+    for (int form = 0; form < 3; form++) {
+        char name[16];
+        snprintf(name, sizeof(name), "form%d", form);
+        anvil_func_t *func = anvil_func_create(module, name, anvil_type_func(ctx, f64, params, 3, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+        anvil_value_t *loaded = anvil_build_load(ctx, f64, anvil_func_get_param(func, 2), "loaded");
+        anvil_value_t *fused = form == 0   ? anvil_build_fma(ctx, a, b, loaded, "fused")
+                               : form == 1 ? anvil_build_fma(ctx, loaded, b, a, "fused")
+                                           : anvil_build_fma(ctx, loaded, a, b, "fused");
+        anvil_build_ret(ctx, fused);
+    }
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    for (int form = 0; valid && form < 3; form++)
+        valid = strstr(assembly, expected[form]) != NULL;
+    valid = valid && !strstr(assembly, "movsd (%rdi)");
+    if (!valid)
+        fprintf(stderr, "fma memory operand failure\n%s\n", assembly ? assembly : "");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+/* The high half of a product, unsigned and signed, 32 and 64 bits: one
+ * instruction where the target prices it.  z/Architecture multiplies into
+ * the R0/R1 pair (MLR, MR, MLGR; MGRK for a signed 64-bit product from
+ * z14), S/370 and S/390 only the signed word (MR); before z14 a signed
+ * 64-bit high half has no instruction, and the target does not price it
+ * (the operation is legal only where priced). */
+typedef struct {
+    anvil_arch_t arch;
+    anvil_cpu_model_t cpu;
+    const char *expected[4]; /* u32, i32, u64, i64 (NULL: not priced) */
+    const char *absent;
+} multiply_high_case_t;
+
+static const multiply_high_case_t multiply_high_cases[] = {
+    {ANVIL_ARCH_ZARCH, 0, {"MLR   R0,", "MR    R0,", "MLGR  R0,", NULL}, "MGRK"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z14, {"MLR   R0,", "MR    R0,", "MLGR  R0,", "MGRK  R0,"}, NULL},
+    {ANVIL_ARCH_S390, 0, {NULL, "MR    R0,", NULL, NULL}, "MLR"},
+    {ANVIL_ARCH_S370, 0, {NULL, "MR    R0,", NULL, NULL}, "MLR"},
+    {ANVIL_ARCH_X86_64, 0, {"mull ", "imull ", "mulq ", "imulq "}, NULL},
+    {ANVIL_ARCH_ARM64, 0, {"umull ", "smull ", "umulh ", "smulh "}, NULL},
+    {ANVIL_ARCH_PPC64LE, 0, {"mulhwu ", "mulhw ", "mulhdu ", "mulhd "}, NULL},
+};
+
+static bool run_multiply_high_case(const multiply_high_case_t *test)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
+    if (test->cpu)
+        anvil_ctx_set_cpu(ctx, test->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "multiply_high");
+    anvil_type_t *types[] = {anvil_type_u32(ctx), anvil_type_i32(ctx), anvil_type_u64(ctx), anvil_type_i64(ctx)};
+    static const char *const names[] = {"high_u32", "high_i32", "high_u64", "high_i64"};
+    bool priced = true;
+    for (size_t form = 0; form < 4; form++) {
+        anvil_op_t op = form % 2 ? ANVIL_OP_SMULH : ANVIL_OP_UMULH;
+        priced &= (anvil_vector_shape_cost(ctx, op, types[form], ANVIL_VECTOR_SHAPE_SCALAR) != 0) == (test->expected[form] != NULL);
+        if (!test->expected[form])
+            continue;
+        anvil_type_t *params[] = {types[form], types[form]};
+        anvil_func_t *func = anvil_func_create(module, names[form], anvil_type_func(ctx, types[form], params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1);
+        anvil_build_ret(ctx, form % 2 ? anvil_build_smulh(ctx, a, b, "high") : anvil_build_umulh(ctx, a, b, "high"));
+    }
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = priced && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && (!test->absent || !strstr(assembly, test->absent));
+    for (size_t form = 0; valid && form < 4; form++)
+        valid = !test->expected[form] || strstr(assembly, test->expected[form]);
+    if (!valid)
+        fprintf(stderr, "multiply high failure: arch=%d cpu=%d\n%s\n", (int)test->arch, (int)test->cpu, assembly ? assembly : "");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 /* for (i = 0; i < n; i++) s += v[i].b;  with sizeof(*v) = 24: the address
  * becomes a pointer stream advancing 24 bytes per iteration (no multiply);
  * an 8-byte element keeps its scaled index, and the bounded int index is
@@ -409,12 +576,42 @@ static bool run_cold_layout_case(void)
     return valid;
 }
 
+/* i386 prints scalar FMA3 in XMM registers, so it prices it only with SSE2:
+ * a Haswell context with SSE2 disabled (its FP on the x87 stack) has no
+ * scalar FMA.  Disabling SSE2 disables what requires it, AVX and FMA among
+ * them (anvil_cpu_features_dependent), so x86-64 has none either. */
+static bool run_fma_needs_sse2_case(void)
+{
+    bool valid = true;
+    for (int wide = 0; wide < 2; wide++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(wide ? ANVIL_ARCH_X86_64 : ANVIL_ARCH_X86, NULL);
+        anvil_ctx_set_cpu(ctx, ANVIL_CPU_X86_64_HASWELL);
+        bool with_sse2 = anvil_vector_shape_cost(ctx, ANVIL_OP_FMA, anvil_type_f64(ctx), ANVIL_VECTOR_SHAPE_SCALAR) != 0;
+        anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_X86_SSE2);
+        bool without = anvil_vector_shape_cost(ctx, ANVIL_OP_FMA, anvil_type_f64(ctx), ANVIL_VECTOR_SHAPE_SCALAR) != 0;
+        if (!with_sse2 || without) {
+            fprintf(stderr, "scalar FMA without SSE2: %s priced %d %d\n", wide ? "x86-64" : "i386", with_sse2, without);
+            valid = false;
+        }
+        anvil_ctx_destroy(ctx);
+    }
+    return valid;
+}
+
 int main(void)
 {
+    if (!run_fma_needs_sse2_case())
+        return 1;
     for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
         if (!run_sqrt_case(&cases[index], false) || !run_sqrt_case(&cases[index], true))
             return 1;
     }
+    for (size_t index = 0; index < sizeof(fma_cases) / sizeof(fma_cases[0]); index++) {
+        if (!run_fma_case(&fma_cases[index]))
+            return 1;
+    }
+    if (!run_fma_memory_case())
+        return 1;
     if (!run_tail_recursion_case(false) || !run_tail_recursion_case(true))
         return 1;
     if (!run_loop_strength_case(ANVIL_ARCH_X86_64, 3, true, true) || !run_loop_strength_case(ANVIL_ARCH_ARM64, 3, true, true) ||
@@ -426,6 +623,10 @@ int main(void)
     }
     if (!run_no_rotate_case())
         return 1;
+    for (size_t index = 0; index < sizeof(multiply_high_cases) / sizeof(multiply_high_cases[0]); index++) {
+        if (!run_multiply_high_case(&multiply_high_cases[index]))
+            return 1;
+    }
     if (!run_division_case(anvil_type_u32, 32, false) || !run_division_case(anvil_type_i32, 32, true) ||
         !run_division_case(anvil_type_u64, 64, false) || !run_division_case(anvil_type_i64, 64, true))
         return 1;

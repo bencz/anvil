@@ -210,6 +210,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/alignment_regression \
 	$(BUILD_DIR)/tests/irreducible_loop_regression \
 	$(BUILD_DIR)/tests/arithmetic_optimization_regression \
+	$(BUILD_DIR)/tests/division_threshold_regression \
 	$(BUILD_DIR)/tests/analysis_regression \
 	$(BUILD_DIR)/tests/atomic_regression \
 	$(BUILD_DIR)/tests/sibling_call_regression \

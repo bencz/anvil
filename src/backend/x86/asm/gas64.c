@@ -35,7 +35,7 @@ static bool x64_got_addend_in_r11(const anvil_mir_instr_info_t *info)
 }
 
 /* The GPRs the emitters below overwrite before they have read all of an
- * instruction's operands or written its result: CL for a variable count,
+ * instruction's operands or written its result: CL for a variable count (no BMI2),
  * RDX:RAX for division and the high half of a product, and the temporaries
  * of conversions to floating point, of dynamic allocation, of bsr/bsf's
  * count of zero and of a GOT address's addend beyond 32 bits. */
@@ -51,7 +51,10 @@ static uint64_t x64_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
     case ANVIL_MIR_OP_SHL:
     case ANVIL_MIR_OP_SHR:
     case ANVIL_MIR_OP_SAR:
-        return def && def->reg_class == ANVIL_MIR_REG_GPR && !x86_gas_facts_imm(mir, facts, false, anvil_mir_get_instr_use(mir, index, 1), &count) ? rcx : 0;
+        return def && def->reg_class == ANVIL_MIR_REG_GPR && x86_gas_shift_count_in_cl(mir, def) &&
+                       !x86_gas_facts_imm(mir, facts, false, anvil_mir_get_instr_use(mir, index, 1), &count)
+                   ? rcx
+                   : 0;
     case ANVIL_MIR_OP_SDIV:
     case ANVIL_MIR_OP_UDIV:
     case ANVIL_MIR_OP_SMOD:
@@ -577,6 +580,7 @@ static void x64_emit_vector(x64_mir_emit_t *emit, size_t instr_index, const anvi
         return;
     }
     x86_sse_printer_t printer = x64_sse_printer(emit);
+    printer.memory = x86_gas_take_fold(&emit->base, instr_index, &printer.loaded);
     x86_sse_emit_vector(&printer, isa, instr_index, info);
     emit->base.failed |= printer.failed;
 }
@@ -932,7 +936,7 @@ static bool x64_target_instr(void *user, size_t instr_index, const anvil_mir_ins
         x86_gas_emit_dyn_alloca(&emit->base, instr_index, info);
         return true;
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:
-        x86_gas_emit_incoming_stack_arg(&emit->base, info);
+        x86_gas_emit_incoming_stack_arg(&emit->base, instr_index, info);
         return true;
     case ANVIL_MIR_OP_CALL:
         x64_emit_call(emit, instr_index, info);
@@ -977,7 +981,7 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
     emit.base.mir = mir;
     emit.base.test_at = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.base.carry);
-    emit.base.fold_target = SIZE_MAX;
+    emit.base.fold_target = emit.base.scaled_add = emit.base.fold_extension = SIZE_MAX;
     emit.desc = desc;
     emit.base.syntax = syntax == ANVIL_SYNTAX_DEFAULT ? ANVIL_SYNTAX_GAS : syntax;
     x64_mode(&emit.base, desc);

@@ -52,6 +52,10 @@ anvil_mir_cond_t anvil_mir_cond_nonzero(void);
 /* The condition of the integer compare `op` (anvil_mir_cond_of), != 0 for
  * any other opcode. */
 anvil_mir_cond_t anvil_mir_cond_of_compare(anvil_mir_opcode_t op);
+/* The integer compare opcode whose condition is `cond` (CMP_EQ to CMP_UGE),
+ * ANVIL_MIR_OP_INVALID where none is (an FP condition, an unsigned
+ * equality). */
+anvil_mir_opcode_t anvil_mir_cond_compare(anvil_mir_cond_t cond);
 /* Every outcome of `order`. */
 uint8_t anvil_mir_cond_all(anvil_mir_order_t order);
 anvil_mir_cond_t anvil_mir_cond_inverse(anvil_mir_cond_t cond);

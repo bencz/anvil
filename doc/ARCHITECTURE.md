@@ -364,6 +364,10 @@ typedef struct anvil_backend_ops {
 
     // Backend-private static data
     void *priv;
+
+    // ABI classification, variadic arguments, atomics, and the target
+    // policy and cost hooks (vector_operation_cost, compare_immediate,
+    // division_cost, ...): every member is listed in doc/API.md.
 } anvil_backend_ops_t;
 ```
 

@@ -1,4 +1,5 @@
 #include "wide_mir.h"
+#include "mir_isel.h"
 
 static anvil_mir_vreg_t word(anvil_mir_func_t *mir, bool is_signed)
 {
@@ -236,8 +237,8 @@ static bool ordering_relations(anvil_mir_opcode_t op, anvil_mir_opcode_t *hi_rel
     bool equal_ok = op == ANVIL_MIR_OP_CMP_LE || op == ANVIL_MIR_OP_CMP_GE || op == ANVIL_MIR_OP_CMP_ULE || op == ANVIL_MIR_OP_CMP_UGE;
     if (!less && op != ANVIL_MIR_OP_CMP_GT && op != ANVIL_MIR_OP_CMP_GE && op != ANVIL_MIR_OP_CMP_UGT && op != ANVIL_MIR_OP_CMP_UGE)
         return false;
-    *hi_rel = less ? (unsigned_cmp ? ANVIL_MIR_OP_CMP_ULT : ANVIL_MIR_OP_CMP_LT) : (unsigned_cmp ? ANVIL_MIR_OP_CMP_UGT : ANVIL_MIR_OP_CMP_GT);
-    *lo_rel = less ? (equal_ok ? ANVIL_MIR_OP_CMP_ULE : ANVIL_MIR_OP_CMP_ULT) : (equal_ok ? ANVIL_MIR_OP_CMP_UGE : ANVIL_MIR_OP_CMP_UGT);
+    *hi_rel = anvil_mir_isel_compare_in_order(less ? ANVIL_MIR_OP_CMP_LT : ANVIL_MIR_OP_CMP_GT, unsigned_cmp);
+    *lo_rel = anvil_mir_isel_compare_in_order(less ? (equal_ok ? ANVIL_MIR_OP_CMP_LE : ANVIL_MIR_OP_CMP_LT) : (equal_ok ? ANVIL_MIR_OP_CMP_GE : ANVIL_MIR_OP_CMP_GT), true);
     return true;
 }
 
