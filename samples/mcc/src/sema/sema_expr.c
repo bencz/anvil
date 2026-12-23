@@ -163,6 +163,8 @@ static mcc_type_t *analyze_ident_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
             /* Create implicit declaration: int name() */
             mcc_type_t *func_type = mcc_type_function(sema->types,
                 mcc_type_int(sema->types), NULL, 0, false);
+            if (func_type)
+                func_type->data.function.is_oldstyle = true;
             sym = mcc_symtab_define(sema->symtab, name,
                                     SYM_FUNC, func_type, expr->location);
         } else {

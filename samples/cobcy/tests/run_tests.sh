@@ -31,7 +31,8 @@
 # once they pass, so the list stays current.
 # --debug compiles every program and module with -g as well: the runs use the
 # -g build, whose text carries line rows and, its debug information removed
-# (tests/strip_debug.awk), equals the text compiled without -g.
+# (tests/strip_debug.c, built with the host cc), equals the text compiled
+# without -g.
 #
 # Usage: tests/run_tests.sh [--arch=ARCH] [--cpu=NAME] [--opt=-O0|-O1|-O2|-O3] [--all-opts] [--cc=clang] [--sysroot=DIR] [--debug] [test ...]
 set -u
@@ -120,6 +121,11 @@ fi
 OUT="$SAMPLE/tests/output/$ARCH"
 rm -rf "$OUT"
 mkdir -p "$OUT/coblib"
+STRIP_DEBUG="$OUT/strip_debug"
+if [ "$DEBUG" = 1 ] && ! cc -std=c11 -O2 -I"$ROOT/tests" "$ROOT/tests/strip_debug.c" -o "$STRIP_DEBUG"; then
+    echo "$ARCH: cannot build tests/strip_debug.c"
+    exit 1
+fi
 failures=0
 passes=0
 
@@ -169,7 +175,7 @@ debug_neutral() {
     if [ "$MODE" != compile ] && ! grep -q '^	\.loc ' "$debug_text"; then
         return 1
     fi
-    awk -f "$ROOT/tests/strip_debug.awk" "$debug_text" | cmp -s - "$debug_text.plain"
+    "$STRIP_DEBUG" "$debug_text" | cmp -s - "$debug_text.plain"
 }
 
 # Links objects into $1 for the target ($1.exe for Windows: MinGW adds the suffix).

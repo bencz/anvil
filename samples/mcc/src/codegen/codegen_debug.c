@@ -216,7 +216,7 @@ static anvil_debug_type_t *debug_function(mcc_codegen_t *cg, mcc_type_t *type)
     anvil_debug_type_t *result = type->data.function.return_type && type->data.function.return_type->kind != TYPE_VOID
                                      ? codegen_debug_type(cg, type->data.function.return_type)
                                      : NULL;
-    return anvil_debug_type_function(cg->anvil_mod, result, params, count, type->data.function.is_variadic);
+    return anvil_debug_type_function(cg->anvil_mod, result, params, count, type->data.function.is_variadic, !type->data.function.is_oldstyle);
 }
 
 static anvil_debug_type_t *debug_unqualified(mcc_codegen_t *cg, mcc_type_t *type)

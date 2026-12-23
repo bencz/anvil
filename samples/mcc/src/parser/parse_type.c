@@ -1218,7 +1218,9 @@ static mcc_type_t *parse_function_suffix(mcc_parser_t *p, mcc_type_t *return_typ
     mcc_func_param_t *param_tail = NULL;
     int num_params = 0;
     bool is_variadic = false;
-    
+    /* Before C23, `()` declares a function without a prototype. */
+    bool unprototyped = parse_check(p, TOK_RPAREN) && !parse_has_feature(p, MCC_FEAT_EMPTY_PARAMS_VOID);
+
     if (!parse_check(p, TOK_RPAREN)) {
         /* Check for (void) - no parameters */
         if (parse_check(p, TOK_VOID)) {
@@ -1294,7 +1296,7 @@ end_params:
     if (!func)
         return NULL;
 
-    func->data.function.is_oldstyle = false;
+    func->data.function.is_oldstyle = unprototyped;
     return func;
 }
 

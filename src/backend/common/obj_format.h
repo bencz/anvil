@@ -37,6 +37,11 @@ typedef struct anvil_obj_format {
      * `.secrel32`); NULL where the debugger reads the debug sections from
      * each object, which holds one unit: the offset within the object. */
     const char *debug_offset;
+    /* A code range's length in the debug data is an assembly-time symbol
+     * (`.set`): a label difference across the subsections that
+     * `.subsections_via_symbols` makes of each symbol's code would be a
+     * relocation pair the debugger does not resolve within one object. */
+    bool debug_set_lengths;
     bool comm_align_log2;          /* `.comm` alignment as a power of two */
     bool got_relocations;          /* sym@GOT / sym@GOTOFF / _GLOBAL_OFFSET_TABLE_ (ELF) */
     size_t max_alignment;          /* the largest alignment ANVIL gives data in the format (a format limit, or for ELF a policy) */

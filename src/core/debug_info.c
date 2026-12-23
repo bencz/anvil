@@ -181,11 +181,14 @@ static anvil_debug_member_t *add_member(anvil_debug_type_t *type, const char *na
     return member;
 }
 
-/* The digits a decimal's bytes hold: two a byte but the sign's half byte
- * packed, one a byte in a numeric string. */
-static unsigned decimal_capacity(const anvil_debug_type_t *type)
+/* The digits a decimal's bytes hold with `sign`: two a byte but the sign's
+ * half byte packed, one a byte in a numeric string but a separate sign's. */
+static unsigned decimal_capacity(const anvil_debug_type_t *type, anvil_debug_decimal_sign_t sign)
 {
-    return type->encoding == ANVIL_DEBUG_ENCODING_PACKED_DECIMAL ? (unsigned)(type->size * 2 - 1) : (unsigned)type->size;
+    if (type->encoding == ANVIL_DEBUG_ENCODING_PACKED_DECIMAL)
+        return (unsigned)(type->size * 2 - 1);
+    bool separate = sign == ANVIL_DEBUG_SIGN_LEADING_SEPARATE || sign == ANVIL_DEBUG_SIGN_TRAILING_SEPARATE;
+    return (unsigned)type->size - (separate ? 1u : 0u);
 }
 
 anvil_debug_type_t *anvil_debug_type_base(anvil_module_t *mod, const char *name, size_t size_bytes, anvil_debug_encoding_t encoding)
@@ -201,20 +204,23 @@ anvil_debug_type_t *anvil_debug_type_base(anvil_module_t *mod, const char *name,
          * packed decimal's last half byte its sign, and no digit follows
          * the point. */
         if (anvil_debug_encoding_is_decimal(encoding)) {
-            type->digits = decimal_capacity(type);
-            type->is_signed = encoding == ANVIL_DEBUG_ENCODING_PACKED_DECIMAL;
+            type->sign = encoding == ANVIL_DEBUG_ENCODING_PACKED_DECIMAL ? ANVIL_DEBUG_SIGN_TRAILING_SEPARATE : ANVIL_DEBUG_SIGN_NONE;
+            type->digits = decimal_capacity(type, type->sign);
         }
     }
     return type;
 }
 
-anvil_error_t anvil_debug_type_set_decimal(anvil_debug_type_t *type, unsigned digits, int scale, bool is_signed)
+anvil_error_t anvil_debug_type_set_decimal(anvil_debug_type_t *type, unsigned digits, int scale, anvil_debug_decimal_sign_t sign)
 {
-    if (!type || type->kind != ANVIL_DEBUG_TYPE_BASE || !digits || !anvil_debug_encoding_is_decimal(type->encoding) || digits > decimal_capacity(type))
+    if (!type || type->kind != ANVIL_DEBUG_TYPE_BASE || !digits || !anvil_debug_encoding_is_decimal(type->encoding) || sign < ANVIL_DEBUG_SIGN_NONE ||
+        sign >= ANVIL_DEBUG_SIGN_COUNT ||
+        (type->encoding == ANVIL_DEBUG_ENCODING_PACKED_DECIMAL && sign != ANVIL_DEBUG_SIGN_NONE && sign != ANVIL_DEBUG_SIGN_TRAILING_SEPARATE) ||
+        digits > decimal_capacity(type, sign))
         return rejected(type ? type->module : NULL, __func__);
     type->digits = digits;
     type->scale = scale;
-    type->is_signed = is_signed;
+    type->sign = sign;
     return ANVIL_OK;
 }
 
@@ -273,9 +279,9 @@ anvil_debug_type_t *anvil_debug_type_array(anvil_module_t *mod, anvil_debug_type
 }
 
 anvil_debug_type_t *anvil_debug_type_function(anvil_module_t *mod, anvil_debug_type_t *result, anvil_debug_type_t *const *params, size_t num_params,
-                                              bool variadic)
+                                              bool variadic, bool prototyped)
 {
-    if ((result && !of_module(result, mod)) || (num_params && !params))
+    if ((result && !of_module(result, mod)) || (num_params && !params) || (variadic && !prototyped))
         return rejected_type(mod, __func__);
     for (size_t i = 0; i < num_params; i++)
         if (!of_module(params[i], mod))
@@ -288,6 +294,7 @@ anvil_debug_type_t *anvil_debug_type_function(anvil_module_t *mod, anvil_debug_t
     }
     type->target = result;
     type->variadic = variadic;
+    type->prototyped = prototyped;
     type->members = members;
     type->member_capacity = type->num_members = num_params;
     for (size_t i = 0; i < num_params; i++)

@@ -480,10 +480,12 @@ struct anvil_debug_type {
     anvil_debug_encoding_t encoding;
     unsigned digits;           /* a decimal's (anvil_debug_type_set_decimal) */
     int scale;
-    bool is_signed;            /* a decimal's or an enumeration's */
+    anvil_debug_decimal_sign_t sign;
+    bool is_signed;            /* an enumeration's */
     anvil_debug_type_t *target; /* pointee, element, result, aliased or qualified type */
     size_t count;              /* an array's elements */
-    bool variadic;
+    bool variadic;             /* a function type's */
+    bool prototyped;
     anvil_debug_member_t *members;
     size_t num_members;
     size_t member_capacity;

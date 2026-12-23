@@ -14,6 +14,8 @@
 #include "st_value.h"
 
 #include "anvil/anvil_internal.h"
+#include "anvil/anvil_opt.h"
+#include "../../../tests/asm_text.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -2210,15 +2212,14 @@ static void test_diagnostics_and_transactions(
 }
 
 /* With debug_info the method, its escaping blocks and their statements carry
- * the lines of the method's source; without it the output has no location. */
-static void test_debug_info(const st_class_graph_result_t *graph)
+ * the lines of the method's source; without it the output has no location.
+ * The debug information changes no code: the text without it
+ * (asm_strip_debug) is the text built without, for `arch` at `level`. */
+static void test_debug_info_at(const st_class_graph_result_t *graph, const st_class_graph_method_t *method, anvil_arch_t arch, anvil_opt_level_t level)
 {
-    const st_class_graph_method_t *method = find_method(graph, "Probe", "closureCapture:");
-    CHECK(method != NULL);
-    if (method == NULL)
-        return;
+    char *plain = NULL;
     for (int debug = 0; debug <= 1; debug++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
         st_sema_result_t sema;
         st_lower_result_t result;
         st_lower_options_t options = {
@@ -2230,11 +2231,13 @@ static void test_debug_info(const st_class_graph_result_t *graph)
         size_t length = 0u;
         CHECK(ctx != NULL && analyze(graph, method, &sema));
         if (ctx == NULL)
-            return;
+            break;
         st_lower_result_init(&result);
         CHECK(st_lower_method(&result, ctx, graph, method->id, &sema, &options) == ST_LOWER_OK);
         CHECK(anvil_get_debug_loc(ctx).file == 0u);
-        if (result.module != NULL && anvil_module_codegen(result.module, &assembly, &length) == ANVIL_OK) {
+        anvil_ctx_set_opt_level(ctx, level);
+        if (result.module != NULL && anvil_module_optimize(result.module) == ANVIL_OK &&
+            anvil_module_codegen(result.module, &assembly, &length) == ANVIL_OK) {
             bool file = strstr(assembly, "\t.file 0 \".\" \"Probe.st\"\n") != NULL;
             bool line = strstr(assembly, "\t.loc 0 1 ") != NULL;
             bool functions = strstr(assembly, "anvil_debug_function1:") != NULL;
@@ -2244,6 +2247,14 @@ static void test_debug_info(const st_class_graph_result_t *graph)
             CHECK(producer == (debug != 0));
             CHECK(line == (debug != 0));
             CHECK(functions == (debug != 0));
+            if (debug) {
+                char *stripped = asm_strip_debug(assembly);
+                CHECK(plain != NULL && stripped != NULL && strcmp(plain, stripped) == 0);
+                free(stripped);
+            } else {
+                plain = assembly;
+                assembly = NULL;
+            }
         } else {
             CHECK(!"debug probe codegen");
         }
@@ -2251,6 +2262,21 @@ static void test_debug_info(const st_class_graph_result_t *graph)
         st_lower_result_destroy(&result);
         st_sema_result_destroy(&sema);
         anvil_ctx_destroy(ctx);
+    }
+    free(plain);
+}
+
+static void test_debug_info(const st_class_graph_result_t *graph)
+{
+    const st_class_graph_method_t *method = find_method(graph, "Probe", "closureCapture:");
+    CHECK(method != NULL);
+    if (method == NULL)
+        return;
+    /* The GNU-syntax targets the product compiles for (ELF). */
+    const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE};
+    for (size_t i = 0; i < sizeof(arches) / sizeof(arches[0]); i++) {
+        test_debug_info_at(graph, method, arches[i], ANVIL_OPT_NONE);
+        test_debug_info_at(graph, method, arches[i], ANVIL_OPT_STANDARD);
     }
 }
 

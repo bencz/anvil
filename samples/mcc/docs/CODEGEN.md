@@ -18,6 +18,10 @@ The code generator is organized into modular files in `src/codegen/`:
 | `codegen_expr.c` | Expression code generation (literals, operators, calls, casts) |
 | `codegen_stmt.c` | Statement code generation (if, while, for, switch, return) |
 | `codegen_decl.c` | Declaration code generation (functions, global variables) |
+| `codegen_abi.c` | Caller and callee transport of aggregate values (ANVIL's ABI value plans, `byval` and `sret`) |
+| `codegen_init.c` | Object initialization from sema's flattened initializer leaves (automatic and static storage) |
+| `codegen_vla.c` | Variable-length arrays: runtime dimensions, their evaluation and subscript scaling |
+| `codegen_debug.c` | Debug information (`-g`): the module's language and files, the C types, functions and variables |
 
 ### Module Responsibilities
 
@@ -795,10 +799,40 @@ and an expression gives its parent's back when it is done; a function takes
 its declaration's (`anvil_func_set_debug_loc`). ANVIL carries the locations
 through the optimizer to the line table (doc/BACKENDS.md in the ANVIL tree,
 "Debug Information"). Without `-g`, or with `-g0`, no location is set.
+
+`codegen_debug.c` describes the program through ANVIL's debug type API
+(doc/API.md in the ANVIL tree, "Debug types and variables"):
+
+- The module names its language from `-std` (C89 for C89, C90 and the
+  default, C99 for C99, C11 otherwise) and "MCC" as its producer.
+- `codegen_debug_type` gives each C type its debug type once, cached on the
+  type: the scalars with their C names and encodings, pointers, arrays,
+  structures and unions (a record used before its definition is completed
+  at its next use after the definition, or at the end of the translation
+  unit), enumerations with their constants, function
+  types (prototyped unless declared with `()` before C23, whose
+  `MCC_FEAT_EMPTY_PARAMS_VOID` makes `()` mean `(void)`), and const and
+  volatile. Typedef names are not kept: MCC resolves them while parsing
+  (doc/REVIEW.md in the ANVIL tree, R145).
+- `codegen_debug_function` gives a defined function its type;
+  `codegen_debug_variable` declares each parameter (with its position) and
+  each local at the ALLOCA holding it, and `codegen_debug_global` each
+  global the module defines.
+
+At `-O0` every parameter and local is shown with its value. At `-O1` and
+above the globals and the locals that stay in memory (one whose address is
+taken, or an aggregate the optimizer does not split) keep their locations;
+a local promoted to registers is shown without a value (R143).
+
 `tests/run_debug_info_tests.sh` (part of `make test-all`) checks that `-g`
-changes no instruction: the exec tests' text with `-g`, without its `.file`
-and `.loc` directives, is their text without it, on targets of both
-line-table forms.
+changes no instruction: the exec tests' text with `-g`, its debug
+information removed (`tests/strip_debug.c` in the ANVIL tree), is their text
+without it, on targets of both line-table forms, at `-O0` and `-O2`. It then
+verifies the debug information of `tests/debug/gdb_program.c` on each target
+with `llvm-dwarfdump --verify` (`tests/run_dwarf_verify.sh`), and reads
+from `tests/debug/prototypes.c` and `tests/debug/implicit_c89.c` which
+functions are described as prototyped. The ANVIL
+tree's `make test-gdb` debugs MCC's `-g` programs in gdb at `-O0` and `-O1`.
 
 ## IR Dump
 

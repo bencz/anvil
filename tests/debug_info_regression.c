@@ -24,21 +24,49 @@ static int failures;
         }                                                                                                                                            \
     } while (0)
 
-enum { COUNTER_LINE = 1, ADD_LINE = 2, SUM_LINE = 3, RETURN_LINE = 4 };
+enum { COUNTER_LINE = 1, ADD_LINE = 2, SUM_LINE = 3, RETURN_LINE = 4, TWICE_LINE = 5 };
 
 /* dwarf.c's abbreviation codes of a local and a parameter, with and
- * without a location, of a bit-field member, and of a global declared
- * without a source file (the global's code plus the number of codes). */
-enum { LOCAL_LOCATED = 5, LOCAL_UNLOCATED = 6, PARAMETER_LOCATED = 7, PARAMETER_UNLOCATED = 8, BITFIELD = 22, FUNCTION_VOID_UNDECLARED = 41, GLOBAL_UNDECLARED = 46 };
+ * without a location, of a bit-field member, of a function with children,
+ * and of its variants (the code plus the variant times ABBREV_CODES, the
+ * number of codes): a global declared without a source file (UNDECLARED, 1), a function
+ * type without parameters and an empty unit (CHILDLESS, 2) and a function without a source
+ * line or variables (both, 3). */
+enum { ABBREV_CODES = 37 };
+enum {
+    LOCAL_LOCATED = 5,
+    LOCAL_UNLOCATED = 6,
+    PARAMETER_LOCATED = 7,
+    PARAMETER_UNLOCATED = 8,
+    FUNCTION = 3,
+    BITFIELD = 22,
+    GLOBAL_UNDECLARED = 9 + ABBREV_CODES,
+    SUBROUTINE_CHILDLESS = 26 + 2 * ABBREV_CODES,
+    SUBROUTINE_VOID_CHILDLESS = 27 + 2 * ABBREV_CODES,
+    STRUCT_CHILDLESS = 14 + 2 * ABBREV_CODES,
+    UNION_ANONYMOUS_CHILDLESS = 18 + 2 * ABBREV_CODES,
+    ENUM_CHILDLESS = 33 + 2 * ABBREV_CODES,
+    UNIT_CHILDLESS = 1 + 2 * ABBREV_CODES,
+    UNIT_NO_LANGUAGE_CHILDLESS = 2 + 2 * ABBREV_CODES,
+    FUNCTION_VOID_UNDECLARED_CHILDLESS = 4 + 3 * ABBREV_CODES,
+};
 
 /* One type of each kind. */
 static anvil_debug_type_t *build_types(anvil_module_t *mod, anvil_debug_type_t **integer, anvil_debug_type_t **point)
 {
     *integer = anvil_debug_type_base(mod, "int", 4, ANVIL_DEBUG_ENCODING_SIGNED);
     anvil_debug_type_t *amount = anvil_debug_type_base(mod, "amount", 3, ANVIL_DEBUG_ENCODING_PACKED_DECIMAL);
-    CHECK(anvil_debug_type_set_decimal(amount, 5, 2, true) == ANVIL_OK, "a packed decimal takes digits and scale");
+    CHECK(anvil_debug_type_set_decimal(amount, 5, 2, ANVIL_DEBUG_SIGN_TRAILING_SEPARATE) == ANVIL_OK, "a packed decimal takes digits and scale");
     anvil_debug_type_t *display = anvil_debug_type_base(mod, "display", 4, ANVIL_DEBUG_ENCODING_NUMERIC_STRING);
-    CHECK(anvil_debug_type_set_decimal(display, 4, -1, false) == ANVIL_OK, "a numeric string takes digits and scale");
+    CHECK(anvil_debug_type_set_decimal(display, 4, -1, ANVIL_DEBUG_SIGN_NONE) == ANVIL_OK, "a numeric string takes digits and scale");
+    const anvil_debug_decimal_sign_t signs[] = {ANVIL_DEBUG_SIGN_LEADING_OVERPUNCH, ANVIL_DEBUG_SIGN_TRAILING_OVERPUNCH, ANVIL_DEBUG_SIGN_LEADING_SEPARATE,
+                                                ANVIL_DEBUG_SIGN_TRAILING_SEPARATE};
+    const char *signed_names[] = {"leading", "trailing", "leading_separate", "trailing_separate"};
+    for (size_t i = 0; i < sizeof(signs) / sizeof(signs[0]); i++) {
+        anvil_debug_type_t *string = anvil_debug_type_base(mod, signed_names[i], 4, ANVIL_DEBUG_ENCODING_NUMERIC_STRING);
+        bool separate = signs[i] == ANVIL_DEBUG_SIGN_LEADING_SEPARATE || signs[i] == ANVIL_DEBUG_SIGN_TRAILING_SEPARATE;
+        CHECK(anvil_debug_type_set_decimal(string, separate ? 3 : 4, 0, signs[i]) == ANVIL_OK, "a numeric string signed %s", signed_names[i]);
+    }
     CHECK(anvil_debug_type_base(mod, "plain", 3, ANVIL_DEBUG_ENCODING_PACKED_DECIMAL) != NULL, "a packed decimal of its size's digits");
     CHECK(anvil_debug_type_base(mod, "complex", 16, ANVIL_DEBUG_ENCODING_COMPLEX_FLOAT) != NULL, "complex");
     *point = anvil_debug_type_struct(mod, "point", 8, false);
@@ -63,13 +91,48 @@ static anvil_debug_type_t *build_types(anvil_module_t *mod, anvil_debug_type_t *
     anvil_debug_type_t *mask = anvil_debug_type_enum(mod, "mask", 2, false);
     CHECK(anvil_debug_type_add_enumerator(mask, "ALL", -1) == ANVIL_OK, "an unsigned enumerator");
     anvil_debug_type_t *pointer = anvil_debug_type_pointer(mod, *point);
+    CHECK(anvil_debug_type_function(mod, *integer, NULL, 0, false, false) != NULL, "a function type without a prototype");
+    /* Entries that could have children and have none. */
+    anvil_debug_type_t *padding = anvil_debug_type_struct(mod, "padding", 4, false);
+    CHECK(anvil_debug_type_add_member(padding, NULL, *integer, 0, 8, 0) == ANVIL_OK, "a record of padding only");
+    CHECK(anvil_debug_type_struct(mod, NULL, 4, true) != NULL && anvil_debug_type_enum(mod, "none", 4, true) != NULL &&
+              anvil_debug_type_function(mod, NULL, NULL, 0, false, true) != NULL && anvil_debug_type_function(mod, *integer, NULL, 0, true, true) != NULL,
+          "an anonymous union, an enumeration and a function type without members");
     anvil_debug_type_t *params[] = {*integer, pointer};
-    return anvil_debug_type_function(mod, *integer, params, 2, true);
+    return anvil_debug_type_function(mod, *integer, params, 2, true, true);
+}
+
+/* twice(v) { return v + v; }, internal, after add; then idle(), with no
+ * source location and no variables. */
+static void build_more_functions(anvil_module_t *mod, unsigned file, anvil_debug_type_t *integer)
+{
+    anvil_ctx_t *ctx = mod->ctx;
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_func_t *twice = anvil_func_create(mod, "twice", anvil_type_func(ctx, i32, &i32, 1, false), ANVIL_LINK_INTERNAL);
+    if (file) {
+        anvil_debug_type_t *type = anvil_debug_type_function(mod, integer, &integer, 1, false, true);
+        CHECK(anvil_func_set_debug_loc(twice, file, TWICE_LINE, 1) == ANVIL_OK && anvil_func_set_debug_type(twice, type) == ANVIL_OK, "twice's type");
+    }
+    anvil_set_insert_point(ctx, anvil_func_get_entry(twice));
+    if (file)
+        anvil_set_debug_loc(ctx, file, TWICE_LINE, 3);
+    anvil_value_t *slot = anvil_build_alloca(ctx, i32, "v.addr");
+    if (file)
+        CHECK(anvil_debug_declare_variable(slot, "v", integer, file, TWICE_LINE, 1) == ANVIL_OK, "twice's parameter");
+    anvil_build_store(ctx, anvil_func_get_param(twice, 0), slot);
+    anvil_value_t *v = anvil_build_load(ctx, i32, slot, "v");
+    anvil_build_ret(ctx, anvil_build_add(ctx, v, v, "d"));
+    anvil_clear_debug_loc(ctx);
+
+    anvil_func_t *idle = anvil_func_create(mod, "idle", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(idle));
+    anvil_build_ret_void(ctx);
 }
 
 /* add(a, p) { int sum = a + p->x; return sum; } in "add.c", with the
- * globals counter, hidden (internal) and external (declared); without
- * `debug` the same code and no debug information. */
+ * globals counter, hidden (internal) and external (declared), then the
+ * functions of build_more_functions; without `debug` the same code and no
+ * debug information. */
 static anvil_module_t *build_module(anvil_ctx_t *ctx, bool debug)
 {
     anvil_module_t *mod = anvil_module_create(ctx, "entries");
@@ -120,6 +183,7 @@ static anvil_module_t *build_module(anvil_ctx_t *ctx, bool debug)
         anvil_set_debug_loc(ctx, file, RETURN_LINE, 5);
     anvil_build_ret(ctx, anvil_build_load(ctx, i32, sum, "r"));
     anvil_clear_debug_loc(ctx);
+    build_more_functions(mod, file, integer);
     return mod;
 }
 
@@ -130,22 +194,24 @@ typedef struct {
     unsigned version;
     const char *abbrev_offset;    /* the unit header's offset of its abbreviations */
     unsigned frame_ops[2];        /* DW_OP_breg of the frame registers the locals may be at */
+    bool set_lengths;             /* code lengths through `.set` (Mach-O) */
+    const char *triple;           /* the target's assembler (tests/run_dwarf_verify.sh) */
 } entry_target_t;
 
 static const entry_target_t entry_targets[] = {
-    {ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x76, 0x76}},
-    {ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, "\t.section __DWARF,__debug_info,regular,debug\n", 4, "\t.long 0\n", {0x76, 0x76}},
-    {ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, "\t.section .debug_info,\"dr\"\n", 4, "\t.secrel32 .Lanvil_debug_abbrev0\n", {0x76, 0x76}},
-    {ANVIL_ARCH_X86, ANVIL_ABI_SYSV, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x74, 0x75}},
-    {ANVIL_ARCH_X86, ANVIL_ABI_DARWIN, "\t.section __DWARF,__debug_info,regular,debug\n", 4, "\t.long 0\n", {0x74, 0x75}},
-    {ANVIL_ARCH_X86, ANVIL_ABI_WIN64, "\t.section .debug_info,\"dr\"\n", 4, "\t.secrel32 .Lanvil_debug_abbrev0\n", {0x74, 0x75}},
-    {ANVIL_ARCH_ARM64, ANVIL_ABI_SYSV, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x8d, 0x8d}},
-    {ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, "\t.section __DWARF,__debug_info,regular,debug\n", 4, "\t.long 0\n", {0x8d, 0x8d}},
-    {ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x71, 0x8f}},
-    {ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x71, 0x8f}},
-    {ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x71, 0x8f}},
-    {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, NULL, 0, NULL, {0, 0}},
-    {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, NULL, 0, NULL, {0, 0}},
+    {ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x76, 0x76}, false, "x86_64-linux-gnu"},
+    {ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, "\t.section __DWARF,__debug_info,regular,debug\n", 4, "\t.long 0\n", {0x76, 0x76}, true, "x86_64-apple-macos"},
+    {ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, "\t.section .debug_info,\"dr\"\n", 4, "\t.secrel32 .Lanvil_debug_abbrev0\n", {0x76, 0x76}, false, "x86_64-windows-gnu"},
+    {ANVIL_ARCH_X86, ANVIL_ABI_SYSV, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x74, 0x75}, false, "i386-linux-gnu"},
+    {ANVIL_ARCH_X86, ANVIL_ABI_DARWIN, "\t.section __DWARF,__debug_info,regular,debug\n", 4, "\t.long 0\n", {0x74, 0x75}, true, "i386-apple-macos"},
+    {ANVIL_ARCH_X86, ANVIL_ABI_WIN64, "\t.section .debug_info,\"dr\"\n", 4, "\t.secrel32 .Lanvil_debug_abbrev0\n", {0x74, 0x75}, false, "i386-windows-gnu"},
+    {ANVIL_ARCH_ARM64, ANVIL_ABI_SYSV, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x8d, 0x8d}, false, "aarch64-linux-gnu"},
+    {ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, "\t.section __DWARF,__debug_info,regular,debug\n", 4, "\t.long 0\n", {0x8d, 0x8d}, true, "arm64-apple-macos"},
+    {ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x71, 0x8f}, false, "powerpc-linux-gnu"},
+    {ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x71, 0x8f}, false, "powerpc64-linux-gnu"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "\t.section .debug_info,\"\",@progbits\n", 5, "\t.long .Lanvil_debug_abbrev0\n", {0x71, 0x8f}, false, "powerpc64le-linux-gnu"},
+    {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, NULL, 0, NULL, {0, 0}, false, NULL},
+    {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, NULL, 0, NULL, {0, 0}, false, NULL},
 };
 
 static char *generate(const entry_target_t *target, anvil_opt_level_t level, bool debug)
@@ -270,8 +336,29 @@ static void test_entries(const entry_target_t *target, anvil_opt_level_t level)
               strstr(text, "\t.asciz \"RED\"\n\t.sleb128 -1\n") && strstr(text, "\t.asciz \"amount\"\n\t.byte 10\n\t.uleb128 3\n\t.uleb128 5\n\t.sleb128 -2\n\t.byte 5\n") &&
               strstr(text, "\t.asciz \"display\"\n\t.byte 11\n\t.uleb128 4\n\t.uleb128 4\n\t.sleb128 1\n\t.byte 1\n") &&
               strstr(text, "\t.asciz \"plain\"\n\t.byte 10\n\t.uleb128 3\n\t.uleb128 5\n\t.sleb128 0\n\t.byte 5\n") &&
+              strstr(text, "\t.asciz \"leading\"\n\t.byte 11\n\t.uleb128 4\n\t.uleb128 4\n\t.sleb128 0\n\t.byte 2\n") &&
+              strstr(text, "\t.asciz \"trailing\"\n\t.byte 11\n\t.uleb128 4\n\t.uleb128 4\n\t.sleb128 0\n\t.byte 3\n") &&
+              strstr(text, "\t.asciz \"leading_separate\"\n\t.byte 11\n\t.uleb128 4\n\t.uleb128 3\n\t.sleb128 0\n\t.byte 4\n") &&
+              strstr(text, "\t.asciz \"trailing_separate\"\n\t.byte 11\n\t.uleb128 4\n\t.uleb128 3\n\t.sleb128 0\n\t.byte 5\n") &&
               strstr(text, "\t.asciz \"ALL\"\n\t.uleb128 65535\n"),
           "arch %d abi %d: the types", (int)target->arch, (int)target->abi);
+    char unprototyped[64];
+    snprintf(unprototyped, sizeof(unprototyped), "\t.uleb128 %d\n\t.byte 0\n", SUBROUTINE_CHILDLESS);
+    CHECK(strstr(text, unprototyped), "arch %d abi %d: a function type without parameters or a prototype", (int)target->arch, (int)target->abi);
+    char childless[4][96];
+    snprintf(childless[0], sizeof(childless[0]), "\t.uleb128 %d\n\t.asciz \"padding\"\n\t.uleb128 4\n", STRUCT_CHILDLESS);
+    snprintf(childless[1], sizeof(childless[1]), "\t.uleb128 %d\n\t.uleb128 4\n", UNION_ANONYMOUS_CHILDLESS);
+    snprintf(childless[2], sizeof(childless[2]), "\t.uleb128 %d\n\t.asciz \"none\"\n\t.uleb128 4\n", ENUM_CHILDLESS);
+    snprintf(childless[3], sizeof(childless[3]), "\t.uleb128 %d\n\t.byte 1\n", SUBROUTINE_VOID_CHILDLESS);
+    for (size_t i = 0; i < sizeof(childless) / sizeof(childless[0]); i++)
+        CHECK(strstr(text, childless[i]), "arch %d abi %d: entry %zu without children", (int)target->arch, (int)target->abi, i);
+    unsigned function_code = 0;
+    char function_lines[1][64];
+    CHECK(entry_lines(text, "add", &function_code, function_lines, 1) && function_code == FUNCTION, "arch %d abi %d: a function with variables (code %u)",
+          (int)target->arch, (int)target->abi, function_code);
+    CHECK(!target->set_lengths == !strstr(text, "\t.set ") &&
+              (!target->set_lengths || strstr(text, "anvil_debug_function_length0, Lanvil_debug_function_end0-Lanvil_debug_function0\n")),
+          "arch %d abi %d: a code length as a label difference or an assembly-time symbol", (int)target->arch, (int)target->abi);
     unsigned member_code = 0;
     char member[3][64];
     CHECK(entry_lines(text, "low", &member_code, member, 3) && member_code == BITFIELD && strcmp(member[1], "\t.uleb128 3") == 0 &&
@@ -332,7 +419,7 @@ static void test_api(void)
               !anvil_debug_type_base(NULL, "int", 4, ANVIL_DEBUG_ENCODING_SIGNED) &&
               !anvil_debug_type_base(mod, "bad", 4, (anvil_debug_encoding_t)(ANVIL_DEBUG_ENCODING_NUMERIC_STRING + 1)),
           "a base type needs a name, a size and a known encoding");
-    CHECK(anvil_debug_type_set_decimal(integer, 5, 0, true) == ANVIL_ERR_INVALID_ARG, "digits only for a decimal encoding");
+    CHECK(anvil_debug_type_set_decimal(integer, 5, 0, ANVIL_DEBUG_SIGN_TRAILING_OVERPUNCH) == ANVIL_ERR_INVALID_ARG, "digits only for a decimal encoding");
     CHECK(anvil_ctx_get_last_error(ctx) == ANVIL_ERR_INVALID_ARG && strstr(anvil_ctx_get_error(ctx), "anvil_debug_type_set_decimal"),
           "a refused argument is the context's error");
     CHECK(!anvil_debug_type_enum(mod, "wide", 16, true), "an enumeration of at most 8 bytes");
@@ -340,10 +427,22 @@ static void test_api(void)
               !anvil_debug_type_typedef(mod, "t", foreign) && !anvil_debug_type_typedef(mod, NULL, integer) &&
               !anvil_debug_type_qualified(mod, foreign, ANVIL_DEBUG_QUALIFIER_CONST),
           "a type refers to types of its module");
+    anvil_debug_type_t *packed = anvil_debug_type_base(mod, "packed", 3, ANVIL_DEBUG_ENCODING_PACKED_DECIMAL);
+    anvil_debug_type_t *string = anvil_debug_type_base(mod, "string", 4, ANVIL_DEBUG_ENCODING_NUMERIC_STRING);
+    CHECK(anvil_debug_type_set_decimal(packed, 5, 0, ANVIL_DEBUG_SIGN_LEADING_SEPARATE) == ANVIL_ERR_INVALID_ARG &&
+              anvil_debug_type_set_decimal(packed, 5, 0, ANVIL_DEBUG_SIGN_TRAILING_OVERPUNCH) == ANVIL_ERR_INVALID_ARG &&
+              anvil_debug_type_set_decimal(packed, 5, 0, ANVIL_DEBUG_SIGN_NONE) == ANVIL_OK,
+          "a packed decimal's sign is its last half byte or none");
+    CHECK(anvil_debug_type_set_decimal(string, 4, 0, ANVIL_DEBUG_SIGN_TRAILING_SEPARATE) == ANVIL_ERR_INVALID_ARG &&
+              anvil_debug_type_set_decimal(string, 3, 0, ANVIL_DEBUG_SIGN_LEADING_SEPARATE) == ANVIL_OK &&
+              anvil_debug_type_set_decimal(string, 4, 0, ANVIL_DEBUG_SIGN_LEADING_OVERPUNCH) == ANVIL_OK &&
+              anvil_debug_type_set_decimal(string, 4, 0, (anvil_debug_decimal_sign_t)(ANVIL_DEBUG_SIGN_TRAILING_SEPARATE + 1)) == ANVIL_ERR_INVALID_ARG,
+          "a separate sign takes a character of the digits'; a known sign");
     anvil_debug_type_t *params[] = {integer, foreign};
-    CHECK(!anvil_debug_type_function(mod, integer, params, 2, false) && !anvil_debug_type_function(mod, foreign, NULL, 0, false) &&
-              !anvil_debug_type_function(mod, integer, NULL, 1, false),
+    CHECK(!anvil_debug_type_function(mod, integer, params, 2, false, true) && !anvil_debug_type_function(mod, foreign, NULL, 0, false, true) &&
+              !anvil_debug_type_function(mod, integer, NULL, 1, false, true),
           "a function type's result and parameters are the module's");
+    CHECK(!anvil_debug_type_function(mod, integer, NULL, 0, true, false), "a variadic function type is prototyped");
     anvil_debug_type_t *record = anvil_debug_type_struct(mod, "record", 8, false);
     CHECK(anvil_debug_type_add_member(record, "x", foreign, 0, 0, 0) == ANVIL_ERR_INVALID_ARG &&
               anvil_debug_type_add_member(integer, "x", integer, 0, 0, 0) == ANVIL_ERR_INVALID_ARG &&
@@ -394,7 +493,9 @@ static void test_slot_sources(void)
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
     anvil_module_t *mod = build_module(ctx, true);
     anvil_func_t *func = mod->funcs;
-    anvil_mir_func_t *mir = anvil_x86_64_lower_func_to_mir(func);
+    while (func && strcmp(func->name, "add") != 0)
+        func = func->next;
+    anvil_mir_func_t *mir = func ? anvil_x86_64_lower_func_to_mir(func) : NULL;
     CHECK(mir != NULL, "add lowers");
     if (mir) {
         size_t sourced = 0;
@@ -469,10 +570,11 @@ static void test_languages(void)
             CHECK(anvil_module_codegen(mod, &text, &length) == ANVIL_OK && text, "language %d abi %d", (int)cases[c].language, (int)abis[i]);
             unsigned code = abis[i] == ANVIL_ABI_SYSV ? cases[c].dwarf5 : cases[c].dwarf4;
             char unit[160];
+            /* An empty unit: its abbreviation without children. */
             if (code)
-                snprintf(unit, sizeof(unit), "\t.uleb128 1\n\t.asciz \"front end\"\n\t.short %u\n\t.asciz \"unit.src\"\n", code);
+                snprintf(unit, sizeof(unit), "\t.uleb128 %d\n\t.asciz \"front end\"\n\t.short %u\n\t.asciz \"unit.src\"\n", UNIT_CHILDLESS, code);
             else
-                snprintf(unit, sizeof(unit), "\t.uleb128 2\n\t.asciz \"front end\"\n\t.asciz \"unit.src\"\n");
+                snprintf(unit, sizeof(unit), "\t.uleb128 %d\n\t.asciz \"front end\"\n\t.asciz \"unit.src\"\n", UNIT_NO_LANGUAGE_CHILDLESS);
             CHECK(text && strstr(text, unit), "language %d abi %d: code 0x%x", (int)cases[c].language, (int)abis[i], code);
             free(text);
             anvil_ctx_destroy(ctx);
@@ -514,15 +616,45 @@ static void test_unit_forms(void)
         text = NULL;
         unsigned code = 0;
         char lines[1][64];
-        CHECK(anvil_module_codegen(mod, &text, &length) == ANVIL_OK && text && entry_lines(text, "bare", &code, lines, 1) && code == FUNCTION_VOID_UNDECLARED,
-              "abi %d: a function without a line has no declaration (code %u)", (int)abis[i], code);
+        CHECK(anvil_module_codegen(mod, &text, &length) == ANVIL_OK && text && entry_lines(text, "bare", &code, lines, 1) &&
+                  code == FUNCTION_VOID_UNDECLARED_CHILDLESS,
+              "abi %d: a function without a line or variables has no declaration and no children (code %u)", (int)abis[i], code);
         free(text);
         anvil_ctx_destroy(ctx);
     }
 }
 
-int main(void)
+/* Each GNU target's text unoptimized and optimized in `directory`, as
+ * <triple>.<level>.s, for tests/run_dwarf_verify.sh. */
+static int emit_texts(const char *directory)
 {
+    const anvil_opt_level_t levels[] = {ANVIL_OPT_NONE, ANVIL_OPT_STANDARD};
+    const char *level_names[] = {"none", "standard"};
+    for (size_t target = 0; target < sizeof(entry_targets) / sizeof(entry_targets[0]); target++) {
+        if (!entry_targets[target].triple)
+            continue;
+        for (size_t level = 0; level < sizeof(levels) / sizeof(levels[0]); level++) {
+            char *text = generate(&entry_targets[target], levels[level], true);
+            char path[512];
+            snprintf(path, sizeof(path), "%s/%s.%s.s", directory, entry_targets[target].triple, level_names[level]);
+            FILE *file = text ? fopen(path, "w") : NULL;
+            bool written = file && fputs(text, file) >= 0;
+            if (file && fclose(file) != 0)
+                written = false;
+            free(text);
+            if (!written) {
+                fprintf(stderr, "debug_info_regression: cannot write %s\n", path);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 3 && strcmp(argv[1], "--emit") == 0)
+        return emit_texts(argv[2]);
     test_api();
     test_slot_sources();
     for (size_t target = 0; target < sizeof(entry_targets) / sizeof(entry_targets[0]); target++) {

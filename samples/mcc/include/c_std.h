@@ -333,7 +333,7 @@ typedef enum {
     MCC_FEAT_CHAR8_T,               /* char8_t */
     MCC_FEAT_UTF8_CHAR_LIT,         /* u8'x' */
     MCC_FEAT_KEYWORD_SPELLINGS,     /* alignas, alignof, static_assert, thread_local as keywords */
-    MCC_FEAT_RESERVED_220,
+    MCC_FEAT_EMPTY_PARAMS_VOID,     /* () declares no parameters, as (void) */
     MCC_FEAT_RESERVED_221,
     MCC_FEAT_RESERVED_222,
     MCC_FEAT_RESERVED_223,

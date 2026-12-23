@@ -456,6 +456,7 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
         func->data.func_decl.is_definition = is_definition;
         func->data.func_decl.is_static = (specs.storage == STORAGE_STATIC);
         func->data.func_decl.is_variadic = decl_type->data.function.is_variadic;
+        func->data.func_decl.is_oldstyle = decl_type->data.function.is_oldstyle;
         func->data.func_decl.is_inline = specs.is_inline;
         func->data.func_decl.is_noreturn = specs.is_noreturn;
         if (specs.alignment)

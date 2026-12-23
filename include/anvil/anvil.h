@@ -744,14 +744,26 @@ typedef enum {
     ANVIL_DEBUG_QUALIFIER_VOLATILE
 } anvil_debug_qualifier_t;
 
+/* Where a decimal's sign is (DWARF's DW_AT_decimal_sign).  A numeric
+ * string takes any; a packed decimal's sign is the half byte after its
+ * digits, NONE when it is unsigned and TRAILING_SEPARATE when signed. */
+typedef enum {
+    ANVIL_DEBUG_SIGN_NONE,               /* unsigned */
+    ANVIL_DEBUG_SIGN_LEADING_OVERPUNCH,  /* over the first digit */
+    ANVIL_DEBUG_SIGN_TRAILING_OVERPUNCH, /* over the last digit */
+    ANVIL_DEBUG_SIGN_LEADING_SEPARATE,   /* a character before the digits */
+    ANVIL_DEBUG_SIGN_TRAILING_SEPARATE,  /* a character (packed: half byte) after the digits */
+    ANVIL_DEBUG_SIGN_COUNT
+} anvil_debug_decimal_sign_t;
+
 /* A scalar of `size_bytes` (at least 1).  The decimal encodings take their
- * digits and scale (digits after the point; negative: zeros before it)
- * through anvil_debug_type_set_decimal, at most as many digits as the
- * bytes hold; until then a packed decimal holds two digits a byte but the
- * sign's half byte and is signed, a numeric string a digit a byte and is
- * unsigned, both of scale 0. */
+ * digits, scale (digits after the point; negative: zeros before it) and
+ * sign through anvil_debug_type_set_decimal, at most as many digits as the
+ * bytes hold besides a separate sign; until then a packed decimal holds two
+ * digits a byte but the sign's half byte and is signed (TRAILING_SEPARATE),
+ * a numeric string a digit a byte and is unsigned, both of scale 0. */
 anvil_debug_type_t *anvil_debug_type_base(anvil_module_t *mod, const char *name, size_t size_bytes, anvil_debug_encoding_t encoding);
-anvil_error_t anvil_debug_type_set_decimal(anvil_debug_type_t *type, unsigned digits, int scale, bool is_signed);
+anvil_error_t anvil_debug_type_set_decimal(anvil_debug_type_t *type, unsigned digits, int scale, anvil_debug_decimal_sign_t sign);
 /* A pointer to `pointee` (NULL: to nothing in particular), the target's
  * pointer size. */
 anvil_debug_type_t *anvil_debug_type_pointer(anvil_module_t *mod, anvil_debug_type_t *pointee);
@@ -769,9 +781,11 @@ anvil_error_t anvil_debug_type_add_member(anvil_debug_type_t *aggregate, const c
                                           unsigned bit_offset);
 /* An array of `count` elements (0: of unknown count). */
 anvil_debug_type_t *anvil_debug_type_array(anvil_module_t *mod, anvil_debug_type_t *element, size_t count);
-/* A function type: its result (NULL: none) and parameters, in order. */
+/* A function type: its result (NULL: none) and parameters, in order, and
+ * whether it is prototyped (C's `int f()` is not; a variadic one must be,
+ * refused otherwise). */
 anvil_debug_type_t *anvil_debug_type_function(anvil_module_t *mod, anvil_debug_type_t *result, anvil_debug_type_t *const *params, size_t num_params,
-                                              bool variadic);
+                                              bool variadic, bool prototyped);
 anvil_debug_type_t *anvil_debug_type_typedef(anvil_module_t *mod, const char *name, anvil_debug_type_t *type);
 anvil_debug_type_t *anvil_debug_type_qualified(anvil_module_t *mod, anvil_debug_type_t *type, anvil_debug_qualifier_t qualifier);
 /* An enumeration of `size_bytes` (1 to 8), whose values read as signed or

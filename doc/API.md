@@ -2487,7 +2487,7 @@ anvil_error_t anvil_module_set_debug_language(anvil_module_t *mod, anvil_debug_l
 anvil_error_t anvil_module_set_debug_producer(anvil_module_t *mod, const char *producer);
 
 anvil_debug_type_t *anvil_debug_type_base(anvil_module_t *mod, const char *name, size_t size_bytes, anvil_debug_encoding_t encoding);
-anvil_error_t anvil_debug_type_set_decimal(anvil_debug_type_t *type, unsigned digits, int scale, bool is_signed);
+anvil_error_t anvil_debug_type_set_decimal(anvil_debug_type_t *type, unsigned digits, int scale, anvil_debug_decimal_sign_t sign);
 anvil_debug_type_t *anvil_debug_type_pointer(anvil_module_t *mod, anvil_debug_type_t *pointee);
 anvil_debug_type_t *anvil_debug_type_struct(anvil_module_t *mod, const char *name, size_t size_bytes, bool is_union);
 anvil_error_t anvil_debug_type_set_size(anvil_debug_type_t *aggregate, size_t size_bytes);
@@ -2495,7 +2495,7 @@ anvil_error_t anvil_debug_type_add_member(anvil_debug_type_t *aggregate, const c
                                           unsigned bit_size, unsigned bit_offset);
 anvil_debug_type_t *anvil_debug_type_array(anvil_module_t *mod, anvil_debug_type_t *element, size_t count);
 anvil_debug_type_t *anvil_debug_type_function(anvil_module_t *mod, anvil_debug_type_t *result, anvil_debug_type_t *const *params,
-                                              size_t num_params, bool variadic);
+                                              size_t num_params, bool variadic, bool prototyped);
 anvil_debug_type_t *anvil_debug_type_typedef(anvil_module_t *mod, const char *name, anvil_debug_type_t *type);
 anvil_debug_type_t *anvil_debug_type_qualified(anvil_module_t *mod, anvil_debug_type_t *type, anvil_debug_qualifier_t qualifier);
 anvil_debug_type_t *anvil_debug_type_enum(anvil_module_t *mod, const char *name, size_t size_bytes, bool is_signed);
@@ -2530,10 +2530,14 @@ leave the type unchanged. A refused argument sets the context's error
   floating-point parts of half the size, which is even), and the decimal encodings: packed
   decimal and numeric string (one character a digit), which take their digit
   count, scale (digits after the point; negative: zeros before it) and sign
-  through `anvil_debug_type_set_decimal` (at most the digits the size holds).
-  Until then a packed decimal holds
-  two digits a byte but the sign's half byte and is signed, a numeric string
-  a digit a byte and is unsigned, both of scale 0.
+  through `anvil_debug_type_set_decimal` (at most the digits the size holds
+  besides a separate sign). A numeric string's sign is none, over its first
+  or last digit (overpunch), or a character before or after the digits
+  (separate), as COBOL's `SIGN LEADING` and `SIGN TRAILING`, with or without
+  `SEPARATE`, place it; a packed decimal's is the half byte after its
+  digits (`TRAILING_SEPARATE`), or none for an unsigned one. Until then a
+  packed decimal holds two digits a byte but the sign's half byte and is
+  signed, a numeric string a digit a byte and is unsigned, both of scale 0.
 - A structure or union has a size and members (NULL name: anonymous), each at
   a byte offset, a bit-field when `bit_size` is not 0, its first bit
   `bit_offset` bits past the member's offset in the target's bit order. One of
@@ -2542,7 +2546,8 @@ leave the type unchanged. A refused argument sets the context's error
   defined, and code generation shows it as it is then.
 - Pointers take the target's size (NULL pointee: to nothing in particular);
   arrays an element and a count (0: unknown); function types a result (NULL:
-  none), parameters and whether they are variadic; typedefs a name; a
+  none), parameters, whether they are variadic and whether the type is
+  prototyped (C's `int f()` is not; a variadic one must be); typedefs a name; a
   qualified type const or volatile; an enumeration a size (1 to 8 bytes), a
   signedness (its values read as signed or unsigned numbers of that size) and
   its enumerators.
@@ -2564,7 +2569,7 @@ of the module): its result and parameters' types. Variables:
 anvil_module_set_debug_language(mod, ANVIL_DEBUG_LANG_C11);
 anvil_debug_type_t *int_type = anvil_debug_type_base(mod, "int", 4, ANVIL_DEBUG_ENCODING_SIGNED);
 anvil_debug_type_t *params[] = { int_type, int_type };
-anvil_func_set_debug_type(func, anvil_debug_type_function(mod, int_type, params, 2, false));
+anvil_func_set_debug_type(func, anvil_debug_type_function(mod, int_type, params, 2, false, true));
 anvil_value_t *slot = anvil_build_alloca(ctx, i32, "a.addr");
 anvil_build_store(ctx, anvil_func_get_param(func, 0), slot);
 anvil_debug_declare_variable(slot, "a", int_type, file, 3, 1);

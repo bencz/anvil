@@ -3,7 +3,9 @@
 built at -O0, stopped by a breakpoint on the line marked BREAK.  GDB must name
 that line, show the parameters, a local, a structure through a pointer and a
 global by name, give the backtrace with the caller's line, show the caller's
-local, and step to the next line.
+local, and step to the next line.  tests/debug/gdb_optimized.c, built at -O1,
+stopped the same way: GDB must show a local whose address escapes (kept in
+memory) and the globals.
 
 x86_64 and x86 run on the host (x86 with the host C compiler's -m32); arm64,
 ppc32, ppc64 and ppc64le run under QEMU user mode (tests/run_qemu.py's targets,
@@ -23,6 +25,7 @@ import run_qemu  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "tests/debug/gdb_program.c"
+OPTIMIZED = ROOT / "tests/debug/gdb_optimized.c"
 HOST = {"x86_64": [], "x86": ["-m32"]}
 
 
@@ -30,8 +33,10 @@ def marked_line(text, mark):
     return next(number for number, line in enumerate(text.splitlines(), 1) if "/* " + mark + " */" in line)
 
 
-def expectations(stop, caller):
+def expectations(text):
     """What GDB prints for the commands of `commands`, in order."""
+    stop = marked_line(text, "BREAK")
+    caller = marked_line(text, "CALLER")
     weigh = r"weigh \(at=0x[0-9a-f]+, factor=2\) at \S*gdb_program\.c:%d" % stop
     return [
         ("the breakpoint stops on its line", r"^Breakpoint 1, " + weigh + "$"),
@@ -53,10 +58,23 @@ def expectations(stop, caller):
     ]
 
 
-def commands(stop, start):
-    return ["set pagination off", "set confirm off", "break gdb_program.c:%d" % stop, start, "print total", "print *at", "print scale", "print tint",
-            "print pair.whole", "print limits", "ptype limits", "ptype judge", "ptype pair", "ptype pending", "backtrace", "up", "print origin", "down",
-            "next", "kill"]
+def commands(text, start):
+    return ["break gdb_program.c:%d" % marked_line(text, "BREAK"), start, "print total", "print *at", "print scale", "print tint", "print pair.whole", "print limits",
+            "ptype limits", "ptype judge", "ptype pair", "ptype pending", "backtrace", "up", "print origin", "down", "next"]
+
+
+def optimized_expectations(text):
+    stop = marked_line(text, "BREAK")
+    return [
+        ("-O1: the breakpoint stops on its line", r"^Breakpoint 1, main \(\) at \S*gdb_optimized\.c:%d$" % stop),
+        ("-O1: a local kept in memory", r"^\$1 = \{a = 5, b = 10\}$"),
+        ("-O1: a global", r"^\$2 = 5$"),
+        ("-O1: a global structure", r"^\$3 = \{a = 1, b = 2\}$"),
+    ]
+
+
+def optimized_commands(text, start):
+    return ["break gdb_optimized.c:%d" % marked_line(text, "BREAK"), start, "print kept", "print counter", "print limits"]
 
 
 def free_port():
@@ -83,17 +101,27 @@ def main():
     args.mcc = args.mcc.resolve()
     args.sysroot = args.sysroot.resolve() if args.sysroot else None
     args.out.mkdir(parents=True, exist_ok=True)
-    source = args.out / PROGRAM.name
-    shutil.copyfile(PROGRAM, source)
-    assembly = args.out / "gdb_program.s"
-    binary = args.out / "gdb_program"
     target = run_qemu.TARGETS.get(args.arch)
+    if target and args.sysroot is None:
+        parser.error("--sysroot is required for " + args.arch)
+    failures = 0
+    for program, level, session_commands, session_expectations in ((PROGRAM, "-O0", commands, expectations),
+                                                                   (OPTIMIZED, "-O1", optimized_commands, optimized_expectations)):
+        failures += debug_session(args, target, program, level, session_commands, session_expectations)
+    print("%s: %s (%s)" % (args.arch, "FAIL" if failures else "PASS", args.out))
+    return bool(failures)
+
+
+def debug_session(args, target, program, level, session_commands, session_expectations):
+    """Builds `program` at `level` with -g, runs `session_commands` in GDB
+    and counts the `session_expectations` GDB's output does not meet."""
+    source = args.out / program.name
+    shutil.copyfile(program, source)
+    assembly = args.out / (program.stem + ".s")
+    binary = args.out / program.stem
     mcc_arch = target["mcc"] if target else args.arch
-    build = [[args.mcc, "-arch=" + mcc_arch, "-std=c11", "-O0", "-g", "-I" + str(ROOT / "samples/mcc/includes"), source.name, "-o", assembly]]
+    build = [[args.mcc, "-arch=" + mcc_arch, "-std=c11", level, "-g", "-I" + str(ROOT / "samples/mcc/includes"), source.name, "-o", assembly]]
     if target:
-        if args.sysroot is None:
-            parser.error("--sysroot is required for " + args.arch)
-        args.sysroot = args.sysroot.resolve()
         build.append(run_qemu.cross_link_command(args, target, [assembly], binary))
     else:
         build.append([args.host_cc, *HOST[args.arch], assembly, "-o", binary])
@@ -101,23 +129,21 @@ def main():
         result = subprocess.run([str(part) for part in command], cwd=args.out, capture_output=True, text=True)
         if result.returncode:
             print(result.stdout + result.stderr)
-            print("%s: build failed" % args.arch)
+            print("%s: %s: build failed" % (args.arch, program.name))
             return 1
 
     text = source.read_text()
-    stop = marked_line(text, "BREAK")
-    caller = marked_line(text, "CALLER")
-    gdb = [args.gdb, "-nx", "-batch"]
+    gdb = [args.gdb, "-nx", "-batch", "-ex", "set pagination off", "-ex", "set confirm off"]
     qemu = None
     if target:
         port = free_port()
         emulator = args.qemu or Path(shutil.which(target["qemu"]) or target["qemu"])
         qemu = subprocess.Popen([str(emulator), "-L", str(args.sysroot), "-g", str(port), str(binary)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         gdb += ["-ex", "set sysroot " + str(args.sysroot), "-ex", "target remote localhost:%d" % port]
-        steps = commands(stop, "continue")
+        steps = session_commands(text, "continue")
     else:
-        steps = commands(stop, "run")
-    for step in steps:
+        steps = session_commands(text, "run")
+    for step in steps + ["kill"]:
         gdb += ["-ex", step]
     try:
         session = subprocess.run(gdb + [str(binary)], cwd=args.out, capture_output=True, text=True, timeout=120)
@@ -128,20 +154,19 @@ def main():
         if qemu:
             qemu.kill()
             qemu.wait()
-    (args.out / "gdb.log").write_text(log)
+    (args.out / (program.stem + ".gdb.log")).write_text(log)
 
     lines = log.splitlines()
     failures = 0
     at = 0
-    for what, pattern in expectations(stop, caller):
+    for what, pattern in session_expectations(text):
         found = next((index for index in range(at, len(lines)) if re.search(pattern, lines[index])), None)
         if found is None:
-            print("FAIL %s: %s (no line matches %s)" % (args.arch, what, pattern))
+            print("FAIL %s: %s (no line matches %s; %s)" % (args.arch, what, pattern, args.out / (program.stem + ".gdb.log")))
             failures += 1
         else:
             at = found + 1
-    print("%s: %s (%s)" % (args.arch, "FAIL" if failures else "PASS", args.out / "gdb.log"))
-    return bool(failures)
+    return failures
 
 
 if __name__ == "__main__":

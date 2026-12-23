@@ -128,7 +128,9 @@ enum {
     DW_OP_bregx = 0x92,
     DW_UT_compile = 0x01,
     DW_DS_unsigned = 0x01,
+    DW_DS_leading_overpunch = 0x02,
     DW_DS_trailing_overpunch = 0x03,
+    DW_DS_leading_separate = 0x04,
     DW_DS_trailing_separate = 0x05,
     /* The registers DW_OP_breg0 + n names; past them, DW_OP_bregx. */
     DWARF_BREG_REGISTERS = 32,
@@ -176,10 +178,12 @@ typedef enum {
     ABBREV_COUNT
 } abbrev_t;
 
-/* An entry whose abbreviation declares it (DW_AT_decl_file and
- * DW_AT_decl_line) and that has no source file takes this one's code plus
- * ABBREV_COUNT: the same abbreviation without the two.  DWARF 5 numbers
- * the unit's primary file 0, so no file number means "none". */
+/* Each abbreviation is also printed in variants, under its code plus the
+ * variant times ABBREV_COUNT: UNDECLARED, without DW_AT_decl_file and
+ * DW_AT_decl_line, for an entry with no source file (DWARF 5 numbers the
+ * unit's primary file 0, so no file number means "none"); CHILDLESS, with
+ * DW_CHILDREN_no, for an entry that could have children and has none. */
+enum { VARIANT_UNDECLARED = 1, VARIANT_CHILDLESS = 2, VARIANT_COUNT = 4 };
 
 enum { ABBREV_MAX_ATTRIBUTES = 8 };
 
@@ -239,6 +243,15 @@ static const abbrev_info_t abbrevs[ABBREV_COUNT] = {
     [ABBREV_ENUM_ANONYMOUS] = {DW_TAG_enumeration_type, true, {DW_AT_byte_size, DW_FORM_udata}},
     [ABBREV_ENUMERATOR] = {DW_TAG_enumerator, false, {DW_AT_name, DW_FORM_string, DW_AT_const_value, DW_FORM_sdata}},
     [ABBREV_ENUMERATOR_UNSIGNED] = {DW_TAG_enumerator, false, {DW_AT_name, DW_FORM_string, DW_AT_const_value, DW_FORM_udata}},
+};
+
+/* DW_DS_* of each anvil_debug_decimal_sign_t. */
+static const unsigned char decimal_signs[ANVIL_DEBUG_SIGN_COUNT] = {
+    [ANVIL_DEBUG_SIGN_NONE] = DW_DS_unsigned,
+    [ANVIL_DEBUG_SIGN_LEADING_OVERPUNCH] = DW_DS_leading_overpunch,
+    [ANVIL_DEBUG_SIGN_TRAILING_OVERPUNCH] = DW_DS_trailing_overpunch,
+    [ANVIL_DEBUG_SIGN_LEADING_SEPARATE] = DW_DS_leading_separate,
+    [ANVIL_DEBUG_SIGN_TRAILING_SEPARATE] = DW_DS_trailing_separate,
 };
 
 /* DW_ATE_* of each anvil_debug_encoding_t. */
@@ -322,6 +335,27 @@ static void emit_abbrev_code(anvil_strbuf_t *out, abbrev_t abbrev)
     emit_uleb(out, (uint64_t)abbrev);
 }
 
+/* The code of `abbrev`'s variant for an entry declared or not (a source
+ * file or none) and with children or not. */
+static void emit_variant_code(anvil_strbuf_t *out, abbrev_t abbrev, bool declared, bool children)
+{
+    unsigned variant = (declared ? 0 : VARIANT_UNDECLARED) | (abbrevs[abbrev].children && !children ? VARIANT_CHILDLESS : 0);
+    emit_uleb(out, (uint64_t)abbrev + variant * ABBREV_COUNT);
+}
+
+/* The code of `abbrev` for an entry with or without `children`; an entry
+ * with children ends them with end_children. */
+static void emit_parent_code(anvil_strbuf_t *out, abbrev_t abbrev, bool children)
+{
+    emit_variant_code(out, abbrev, true, children);
+}
+
+static void end_children(anvil_strbuf_t *out, bool children)
+{
+    if (children)
+        emit_byte(out, 0);
+}
+
 /* A label of the unit: the format's local prefix, `name`, `number`. */
 static void emit_label(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, const char *name, unsigned number)
 {
@@ -345,6 +379,21 @@ static void emit_label_difference(const anvil_dwarf_unit_t *unit, anvil_strbuf_t
     const char *prefix = unit->globals.format->local_label_prefix;
     char operand[160];
     snprintf(operand, sizeof(operand), "%s%s-%s%s", prefix, end, prefix, begin);
+    emit_data(out, DATA4_SIZE, operand);
+}
+
+/* The DATA4_SIZE length of the code from label `begin` to label `end`; as
+ * the assembly-time symbol `name` where the format takes one. */
+static void emit_code_length(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, const char *end, const char *begin, const char *name)
+{
+    if (!unit->globals.format->debug_set_lengths) {
+        emit_label_difference(unit, out, end, begin);
+        return;
+    }
+    const char *prefix = unit->globals.format->local_label_prefix;
+    anvil_strbuf_appendf(out, "\t.set %s%s, %s%s-%s%s\n", prefix, name, prefix, end, prefix, begin);
+    char operand[96];
+    snprintf(operand, sizeof(operand), "%s%s", prefix, name);
     emit_data(out, DATA4_SIZE, operand);
 }
 
@@ -425,11 +474,13 @@ static bool declares(const abbrev_info_t *abbrev)
     return false;
 }
 
-/* The code of a declaring abbreviation (one of `declares`), its name, and
- * the declaration's file and line when `file` is not 0. */
-static void emit_declared_head(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, abbrev_t abbrev, const char *name, unsigned file, unsigned line)
+/* The code of a declaring abbreviation (one of `declares`) for an entry with
+ * or without `children`, its name, and the declaration's file and line when
+ * `file` is not 0. */
+static void emit_declared_head(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, abbrev_t abbrev, bool children, const char *name, unsigned file,
+                               unsigned line)
 {
-    emit_abbrev_code(out, file ? abbrev : abbrev + ABBREV_COUNT);
+    emit_variant_code(out, abbrev, file != 0, children);
     emit_string(out, name);
     if (file) {
         emit_uleb(out, file - 1 + first_file_number(unit->globals.format));
@@ -441,16 +492,18 @@ static void emit_abbrevs(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out)
 {
     emit_section(unit, out, "abbrev");
     emit_label(unit, out, "anvil_debug_abbrev", 0);
-    for (unsigned code = ABBREV_UNIT; code < 2 * ABBREV_COUNT; code++) {
-        bool declared = code < ABBREV_COUNT;
-        const abbrev_info_t *abbrev = &abbrevs[declared ? code : code - ABBREV_COUNT];
-        if (!declared && !declares(abbrev))
+    for (unsigned code = ABBREV_UNIT; code < VARIANT_COUNT * ABBREV_COUNT; code++) {
+        unsigned variant = code / ABBREV_COUNT;
+        const abbrev_info_t *abbrev = &abbrevs[code % ABBREV_COUNT];
+        bool undeclared = variant & VARIANT_UNDECLARED;
+        bool childless = variant & VARIANT_CHILDLESS;
+        if (code % ABBREV_COUNT == ABBREV_NONE || (undeclared && !declares(abbrev)) || (childless && !abbrev->children))
             continue;
         emit_uleb(out, code);
         emit_uleb(out, abbrev->tag);
-        emit_byte(out, abbrev->children ? 1 : 0);
+        emit_byte(out, abbrev->children && !childless ? 1 : 0);
         for (size_t i = 0; abbrev->attributes[i]; i += 2) {
-            if (!declared && (abbrev->attributes[i] == DW_AT_decl_file || abbrev->attributes[i] == DW_AT_decl_line))
+            if (undeclared && (abbrev->attributes[i] == DW_AT_decl_file || abbrev->attributes[i] == DW_AT_decl_line))
                 continue;
             emit_uleb(out, abbrev->attributes[i]);
             emit_uleb(out, abbrev->attributes[i + 1]);
@@ -461,12 +514,18 @@ static void emit_abbrevs(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out)
     emit_byte(out, 0);
 }
 
+/* An unnamed bit-field is padding, not a member. */
+static bool member_described(const anvil_debug_member_t *member)
+{
+    return member->name || !member->bit_size;
+}
+
 static void emit_members(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, const anvil_debug_type_t *type)
 {
     for (size_t i = 0; i < type->num_members; i++) {
         const anvil_debug_member_t *member = &type->members[i];
-        if (member->bit_size && !member->name)
-            continue; /* unnamed padding */
+        if (!member_described(member))
+            continue;
         if (member->bit_size) {
             emit_abbrev_code(out, ABBREV_BITFIELD);
             emit_string(out, member->name);
@@ -497,10 +556,7 @@ static void emit_type(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, const
             /* DW_AT_decimal_scale is the power of ten the digits are
              * multiplied by: the API's digits after the point, negated. */
             emit_sleb(out, -(int64_t)type->scale);
-            /* A numeric string's sign is over its last digit; a packed
-             * decimal's is the half byte past its digits. */
-            unsigned sign = type->encoding == ANVIL_DEBUG_ENCODING_PACKED_DECIMAL ? DW_DS_trailing_separate : DW_DS_trailing_overpunch;
-            emit_byte(out, type->is_signed ? sign : DW_DS_unsigned);
+            emit_byte(out, decimal_signs[type->sign]);
         }
         return;
     case ANVIL_DEBUG_TYPE_POINTER:
@@ -517,28 +573,32 @@ static void emit_type(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, const
             emit_string(out, type->name);
             return;
         }
+        bool children = false;
+        for (size_t i = 0; i < type->num_members && !children; i++)
+            children = member_described(&type->members[i]);
         if (type->name) {
-            emit_abbrev_code(out, is_union ? ABBREV_UNION : ABBREV_STRUCT);
+            emit_parent_code(out, is_union ? ABBREV_UNION : ABBREV_STRUCT, children);
             emit_string(out, type->name);
         } else {
-            emit_abbrev_code(out, is_union ? ABBREV_UNION_ANONYMOUS : ABBREV_STRUCT_ANONYMOUS);
+            emit_parent_code(out, is_union ? ABBREV_UNION_ANONYMOUS : ABBREV_STRUCT_ANONYMOUS, children);
         }
         emit_uleb(out, type->size);
         emit_members(unit, out, type);
-        emit_byte(out, 0);
+        end_children(out, children);
         return;
     }
     case ANVIL_DEBUG_TYPE_ARRAY:
-        emit_abbrev_code(out, ABBREV_ARRAY);
+        emit_parent_code(out, ABBREV_ARRAY, true);
         emit_type_ref(unit, out, type->target);
         emit_abbrev_code(out, type->count ? ABBREV_SUBRANGE : ABBREV_SUBRANGE_UNKNOWN);
         if (type->count)
             emit_uleb(out, type->count);
-        emit_byte(out, 0);
+        end_children(out, true);
         return;
-    case ANVIL_DEBUG_TYPE_FUNCTION:
-        emit_abbrev_code(out, type->target ? ABBREV_SUBROUTINE : ABBREV_SUBROUTINE_VOID);
-        emit_byte(out, 1);
+    case ANVIL_DEBUG_TYPE_FUNCTION: {
+        bool children = type->num_members || type->variadic;
+        emit_parent_code(out, type->target ? ABBREV_SUBROUTINE : ABBREV_SUBROUTINE_VOID, children);
+        emit_byte(out, type->prototyped);
         if (type->target)
             emit_type_ref(unit, out, type->target);
         for (size_t i = 0; i < type->num_members; i++) {
@@ -547,8 +607,9 @@ static void emit_type(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, const
         }
         if (type->variadic)
             emit_abbrev_code(out, ABBREV_VARIADIC);
-        emit_byte(out, 0);
+        end_children(out, children);
         return;
+    }
     case ANVIL_DEBUG_TYPE_TYPEDEF:
         emit_abbrev_code(out, ABBREV_TYPEDEF);
         emit_string(out, type->name);
@@ -560,7 +621,7 @@ static void emit_type(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, const
         emit_type_ref(unit, out, type->target);
         return;
     case ANVIL_DEBUG_TYPE_ENUM:
-        emit_abbrev_code(out, type->name ? ABBREV_ENUM : ABBREV_ENUM_ANONYMOUS);
+        emit_parent_code(out, type->name ? ABBREV_ENUM : ABBREV_ENUM_ANONYMOUS, type->num_members != 0);
         if (type->name)
             emit_string(out, type->name);
         emit_uleb(out, type->size);
@@ -572,7 +633,7 @@ static void emit_type(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, const
             else
                 emit_uleb(out, (uint64_t)type->members[i].value & anvil_opt_width_mask((unsigned)type->size * 8));
         }
-        emit_byte(out, 0);
+        end_children(out, type->num_members != 0);
         return;
     }
 }
@@ -580,18 +641,22 @@ static void emit_type(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, const
 /* A variable's code, name, declaration and type (VARIABLE_ATTRIBUTES). */
 static void emit_variable_head(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, abbrev_t abbrev, const anvil_debug_variable_t *variable)
 {
-    emit_declared_head(unit, out, abbrev, variable->name, variable->file, variable->line);
+    emit_declared_head(unit, out, abbrev, false, variable->name, variable->file, variable->line);
     emit_type_ref(unit, out, variable->type);
 }
 
-/* A global the module defines, at its symbol as its data is printed (a
- * declared one gets its entry from the module defining it). */
+/* A global the module defines (a declared one gets its entry from the
+ * module defining it). */
+static bool global_described(const anvil_debug_variable_t *variable)
+{
+    return variable->global && !variable->global->data.global.is_declaration;
+}
+
+/* A global of global_described, at its symbol as its data is printed. */
 static void emit_global(const anvil_dwarf_unit_t *unit, anvil_strbuf_t *out, const anvil_debug_variable_t *variable)
 {
     const anvil_value_t *global = variable->global;
     char symbol[512];
-    if (global->data.global.is_declaration)
-        return;
     if (!anvil_gnu_symbol_spelling(symbol, sizeof(symbol), unit->globals.symbol_prefix, global->name, unit->globals.reserved_name)) {
         out->failed = true;
         return;
@@ -655,7 +720,10 @@ void anvil_dwarf_module_end(anvil_dwarf_unit_t *unit, anvil_strbuf_t *out)
 
     unsigned short language = unit->globals.format->dwarf_version >= 5 ? languages[mod->debug_language].code : languages[mod->debug_language].before_5;
     const anvil_debug_file_t *primary = &mod->debug_files[0];
-    emit_abbrev_code(out, language ? ABBREV_UNIT : ABBREV_UNIT_NO_LANGUAGE);
+    bool children = unit->num_functions || mod->debug_types;
+    for (const anvil_debug_variable_t *variable = mod->debug_variables; variable && !children; variable = variable->next)
+        children = global_described(variable);
+    emit_parent_code(out, language ? ABBREV_UNIT : ABBREV_UNIT_NO_LANGUAGE, children);
     emit_string(out, mod->debug_producer ? mod->debug_producer : "ANVIL");
     if (language) {
         snprintf(number, sizeof(number), "%u", language);
@@ -672,19 +740,19 @@ void anvil_dwarf_module_end(anvil_dwarf_unit_t *unit, anvil_strbuf_t *out)
         snprintf(first, sizeof(first), "%sanvil_debug_function0", prefix);
         snprintf(last, sizeof(last), "anvil_debug_function_end%u", unit->num_functions - 1);
         emit_address(unit, out, first);
-        emit_label_difference(unit, out, last, "anvil_debug_function0");
+        emit_code_length(unit, out, last, "anvil_debug_function0", "anvil_debug_unit_length0");
     } else {
         emit_address(unit, out, "0");
         emit_data(out, DATA4_SIZE, "0");
     }
     for (const anvil_debug_variable_t *variable = mod->debug_variables; variable; variable = variable->next)
-        if (variable->global)
+        if (global_described(variable))
             emit_global(unit, out, variable);
     for (const anvil_debug_type_t *type = mod->debug_types; type; type = type->next)
         emit_type(unit, out, type);
     if (unit->functions.data)
         anvil_strbuf_append(out, unit->functions.data);
-    emit_byte(out, 0);
+    end_children(out, children);
     emit_label(unit, out, "anvil_debug_info_end", 0);
 
     /* The assembler appends the line table its `.loc` rows make. */
@@ -841,15 +909,18 @@ void anvil_dwarf_lines_end(anvil_dwarf_lines_t *lines, anvil_strbuf_t *out, anvi
     anvil_debug_loc_t declared = anvil_debug_loc_known(source->debug_loc) ? source->debug_loc : lines->entry;
     if (!declared.line)
         declared = ANVIL_DEBUG_NO_LOC;
-    emit_declared_head(unit, entry, result ? ABBREV_FUNCTION : ABBREV_FUNCTION_VOID, source->name, declared.file, declared.line);
+    bool children = source->debug_variables != NULL;
+    emit_declared_head(unit, entry, result ? ABBREV_FUNCTION : ABBREV_FUNCTION_VOID, children, source->name, declared.file, declared.line);
     char begin[64];
     snprintf(begin, sizeof(begin), "%sanvil_debug_function%u", prefix, lines->function);
     emit_address(unit, entry, begin);
     char end[64];
     snprintf(end, sizeof(end), "anvil_debug_function_end%u", lines->function);
-    emit_label_difference(unit, entry, end, begin + strlen(prefix));
+    char length[64];
+    snprintf(length, sizeof(length), "anvil_debug_function_length%u", lines->function);
+    emit_code_length(unit, entry, end, begin + strlen(prefix), length);
     emit_byte(entry, anvil_mir_func_linkage(lines->mir) != ANVIL_LINK_INTERNAL);
-    emit_byte(entry, type != NULL);
+    emit_byte(entry, type && type->prototyped);
     if (result)
         emit_type_ref(unit, entry, result);
     /* Parameters in their order, then the other locals in declaration order. */
@@ -860,5 +931,5 @@ void anvil_dwarf_lines_end(anvil_dwarf_lines_t *lines, anvil_strbuf_t *out, anvi
     for (const anvil_debug_variable_t *variable = source->debug_variables; variable; variable = variable->next_in_func)
         if (!variable->arg_no)
             emit_local(lines, variable, slot_location, printer);
-    emit_byte(entry, 0);
+    end_children(entry, children);
 }

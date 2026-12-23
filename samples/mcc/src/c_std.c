@@ -326,7 +326,7 @@ static void init_c23_features(mcc_c_features_t *f)
     static const mcc_feature_id_t c23_features[] = {
         MCC_FEAT_NULLPTR, MCC_FEAT_TYPEOF, MCC_FEAT_TYPEOF_UNQUAL,
         MCC_FEAT_BOOL_KEYWORD, MCC_FEAT_TRUE_FALSE, MCC_FEAT_KEYWORD_SPELLINGS, MCC_FEAT_STATIC_ASSERT_MSG,
-        MCC_FEAT_BINARY_LIT, MCC_FEAT_DIGIT_SEP,
+        MCC_FEAT_BINARY_LIT, MCC_FEAT_DIGIT_SEP, MCC_FEAT_EMPTY_PARAMS_VOID,
         MCC_FEAT_PP_VA_OPT, MCC_FEAT_PP_ELIFDEF, MCC_FEAT_PP_ELIFNDEF
     };
     set_features(f, c23_features, sizeof(c23_features)/sizeof(c23_features[0]));

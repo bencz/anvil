@@ -49,6 +49,7 @@ const anvil_obj_format_t anvil_obj_format_macho = {
     .dwarf_version = 4,
     /* dsymutil reads the debug sections of each object. */
     .debug_section = "\t.section __DWARF,__debug_%s,regular,debug\n",
+    .debug_set_lengths = true,
     /* A section's alignment is a power of two up to 2^15. */
     .max_alignment = 32768,
 };

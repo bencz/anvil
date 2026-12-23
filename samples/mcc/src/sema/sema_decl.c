@@ -42,6 +42,9 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         params,
         (int)decl->data.func_decl.num_params,
         decl->data.func_decl.is_variadic);
+    if (func_type)
+        func_type->data.function.is_oldstyle = decl->data.func_decl.is_oldstyle;
+    decl->data.func_decl.declared_type = func_type;
     
     /* Check for implicit int return type (C89 only) */
     if (!decl->data.func_decl.func_type) {

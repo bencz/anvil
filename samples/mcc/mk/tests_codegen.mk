@@ -87,7 +87,7 @@ test-codegen: $(TARGET) | $(TEST_OUTPUT_DIR)
 	@echo "Code generation tests complete."
 	@echo "=========================================="
 
-# -g changes no instruction (tests/run_debug_info_tests.sh)
+# -g changes no instruction, and llvm-dwarfdump verifies its debug information (tests/run_debug_info_tests.sh)
 test-debug-info: $(TARGET) | $(TEST_OUTPUT_DIR)
 	@echo "=== Debug Information Tests ==="
 	@sh $(TESTDIR)/run_debug_info_tests.sh ./$(TARGET) $(TEST_OUTPUT_DIR)/debug_info

@@ -118,7 +118,7 @@ architecture; without it they are compiled and assembled only), and not at all f
 the mainframe targets, whose HLASM cannot be assembled here (their programs are compiled, and
 with an s390x `--sysroot` the coblib checks run on s390x Linux under qemu for zarch).
 `--debug` builds every program with `-g` as well: the runs use that build, whose text must carry
-line rows and, without its debug information (`tests/strip_debug.awk` at the root), equal the text
+line rows and, without its debug information (`tests/strip_debug.c` at the root), equal the text
 built without `-g`.
 
 At every optimization level the corpus passes on x86-64, i386, Windows x64, ARM64, ppc32, ppc64,

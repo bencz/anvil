@@ -371,6 +371,9 @@ tests: lib $(TESTS) $(BUILD_DIR)/tests/win64_abi_codegen $(BUILD_DIR)/tests/fcmp
 	@bash tests/run_aggregate_abi.sh $(BUILD_DIR)
 	@bash tests/run_decimal_runtime.sh $(BUILD_DIR)
 	@bash tests/run_mem_runtime.sh $(BUILD_DIR)
+	@rm -rf $(BUILD_DIR)/tests/dwarf && mkdir -p $(BUILD_DIR)/tests/dwarf && \
+		$(BUILD_DIR)/tests/debug_info_regression --emit $(BUILD_DIR)/tests/dwarf && \
+		sh tests/run_dwarf_verify.sh $(BUILD_DIR)/tests/dwarf debug_info_regression && rm -rf $(BUILD_DIR)/tests/dwarf
 
 # Build every object in an isolated tree so sanitizer flags cannot be mixed
 # with the normal archive. LeakSanitizer is disabled here because it cannot
@@ -1293,7 +1296,7 @@ $(BUILD_DIR)/tests/smalltalk_dnu_lower_regression: \
 		-o $@ $(LDFLAGS) -lanvil -pthread
 	@echo "Built $@"
 
-$(BUILD_DIR)/tests/smalltalk_lower_regression: \
+$(BUILD_DIR)/tests/smalltalk_lower_regression: tests/asm_text.h \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/class_graph.c samples/smalltalk/src/frontend/selector.c \

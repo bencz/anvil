@@ -1586,21 +1586,33 @@ variables"):
   (`anvil_debug_typeN`) as offsets in the unit; strings are inline. Base
   types take `DW_ATE` encodings (the decimal ones `DW_ATE_packed_decimal` and
   `DW_ATE_numeric_string` with digit count, scale as DWARF's power of ten
-  (the API's digits after the point, negated) and sign: a signed numeric
-  string's `DW_DS_trailing_overpunch`, over its last digit, a signed packed
-  decimal's `DW_DS_trailing_separate`, the half byte past its digits),
-  aggregates their
+  (the API's digits after the point, negated) and the `DW_DS` code of the
+  type's sign position: unsigned, leading or trailing overpunch, leading or
+  trailing separate, a signed packed decimal's half byte after its digits
+  being trailing separate), function types `DW_AT_prototyped` as the API
+  gives it, aggregates their
   members (bit-fields as `DW_AT_data_bit_offset`, unnamed bit-fields left
   out), and enumerations their constants (`DW_FORM_sdata` for a signed one,
   `DW_FORM_udata` of its size for an unsigned one).
 - The unit's language is the module's `DW_LANG` code (none for `NONE` and
   `OTHER`); a DWARF 4 unit names a language DWARF 5 added by its
   predecessor, or none (doc/API.md, "Debug types and variables").
-- A function without a source line (no declaration and no located
-  instruction) or a variable without a source file has no `DW_AT_decl_file`
-  and `DW_AT_decl_line`: each abbreviation declaring an entry is printed a
-  second time without the two, under its code plus the number of codes
-  (DWARF 5 numbers the primary file 0, so no number says "none").
+- Each abbreviation is also printed in variants, under its code plus the
+  variant times the number of codes: without `DW_AT_decl_file` and
+  `DW_AT_decl_line`, for a function without a source line (no declaration
+  and no located instruction) or a variable without a source file (DWARF 5
+  numbers the primary file 0, so no number says "none"); and with
+  `DW_CHILDREN_no`, for an entry that could have children and has none (a
+  function without variables, a function type without parameters and not
+  variadic, a record
+  or enumeration without members, an empty unit), which DWARF's checkers
+  otherwise warn about.
+- The length of a code range (a function's, the unit's) is a label
+  difference, or where the descriptor's `debug_set_lengths` says so
+  (Mach-O) an assembly-time symbol (`.set`) the data names: across the
+  subsections `.subsections_via_symbols` makes of each symbol's code, a
+  direct difference would be a relocation pair, which the debugger does not
+  resolve within one object.
 - A variable is located through the printer's `anvil_dwarf_slot_location_fn`:
   given a frame slot whose `source` (`anvil_mir_frame_slot_info_t`, set by
   `anvil_ir_lower_alloca` to the ALLOCA's result) is the variable's ALLOCA,
@@ -1623,21 +1635,23 @@ built with MCC `-g -O0` (`tests/debug/gdb_program.c`), linked for the host
 (ARM64, PowerPC 32, 64 and 64 LE, with the gdb that reads every
 architecture, `gdb-multiarch` or a `gdb` built for all of them), breaks at a
 source line, prints a parameter, a structure through a pointer and a global,
-the backtrace with the caller's line and local, and steps a line.
+the backtrace with the caller's line and local, and steps a line; a second
+one built with `-g -O1` (`tests/debug/gdb_optimized.c`) prints a local kept
+in memory (its address escapes) and the globals.
 
 | Target | Format | DWARF | Line table | Entries | Checked with |
 | --- | --- | --- | --- | --- | --- |
-| x86-64 Linux | ELF | 5 | yes | yes | clang, GNU as, gdb |
-| x86-64 Darwin | Mach-O | 4 | yes | yes | clang |
-| x86-64 Windows | COFF | 4 | yes | yes | clang, MinGW GNU as |
-| i386 Linux | ELF | 5 | yes | yes | clang, GNU as, gdb |
-| i386 Darwin | Mach-O | 4 | yes | yes | clang |
-| i386 Windows | COFF | 4 | yes | yes | clang, MinGW GNU as |
-| ARM64 Linux | ELF | 5 | yes | yes | clang, GNU as, gdb under qemu |
-| ARM64 Darwin | Mach-O | 4 | yes | yes | clang |
-| PowerPC 32 (SysV) | ELF | 5 | yes | yes | clang, GNU as, gdb under qemu |
-| PowerPC 64 (ELFv1) | ELF | 5 | yes | yes | clang, GNU as, gdb under qemu |
-| PowerPC 64 LE (ELFv2) | ELF | 5 | yes | yes | clang, GNU as, gdb under qemu |
+| x86-64 Linux | ELF | 5 | yes | yes | clang, llvm-dwarfdump --verify, GNU as, gdb |
+| x86-64 Darwin | Mach-O | 4 | yes | yes | clang, llvm-dwarfdump --verify |
+| x86-64 Windows | COFF | 4 | yes | yes | clang, llvm-dwarfdump --verify, MinGW GNU as |
+| i386 Linux | ELF | 5 | yes | yes | clang, llvm-dwarfdump --verify, GNU as, gdb |
+| i386 Darwin | Mach-O | 4 | yes | yes | clang, llvm-dwarfdump --verify |
+| i386 Windows | COFF | 4 | yes | yes | clang, llvm-dwarfdump --verify, MinGW GNU as |
+| ARM64 Linux | ELF | 5 | yes | yes | clang, llvm-dwarfdump --verify, GNU as, gdb under qemu |
+| ARM64 Darwin | Mach-O | 4 | yes | yes | clang, llvm-dwarfdump --verify |
+| PowerPC 32 (SysV) | ELF | 5 | yes | yes | clang, llvm-dwarfdump --verify, GNU as, gdb under qemu |
+| PowerPC 64 (ELFv1) | ELF | 5 | yes | yes | clang, llvm-dwarfdump --verify, GNU as, gdb under qemu |
+| PowerPC 64 LE (ELFv2) | ELF | 5 | yes | yes | clang, llvm-dwarfdump --verify, GNU as, gdb under qemu |
 | S/370, S/370-XA, S/390, z/Architecture (HLASM) | HLASM | none | no: deferred (doc/REVIEW.md, R142) | no | |
 
 `debug_loc_regression` checks every row of this table through the API: the
@@ -1649,15 +1663,22 @@ MachineIR locations, the single-function entry points printing no rows on
 every target, the HLASM targets printing none, and that the text
 without the `.file` and `.loc` directives is the text built without
 locations, at O0 to O3; the MCC tests compare `-g` output the same way, and
-cobcy's (`tests/run_tests.sh --debug`, in `make test-all`) its corpus, all
-through `tests/strip_debug.awk`. `debug_info_regression` checks the entries
+cobcy's (`tests/run_tests.sh --debug`, in `make test-all`) its corpus, and
+`smalltalk_lower_regression` a method unoptimized and optimized, all
+through `asm_strip_debug` (`tests/asm_text.h`; the shell harnesses build
+`tests/strip_debug.c` on it). `debug_info_regression` checks the entries
 on the same targets: the API's validation and allocation failures, the unit
 header and offsets, the producer, language, name, directory and range, each
 kind of type, the globals, the parameters' order, the locals' frame
 locations at -O0 (and none where the optimizer removed the slot), that the
 text is deterministic and that it is unchanged without its debug
-information. `llvm-dwarfdump --verify` accepts the output of every GNU
-target.
+information. `make tests` then writes its module (several functions, one
+without a line or variables, every kind of type) for each GNU target and
+format, unoptimized and optimized (`debug_info_regression --emit DIR`), and
+`tests/run_dwarf_verify.sh` assembles each with clang and requires
+`llvm-dwarfdump --verify` to report no error and no warning (skipped
+without the two tools, and for a triple the clang does not assemble); MCC's `run_debug_info_tests.sh` does the same for
+`tests/debug/gdb_program.c` on its targets.
 
 ## Implementing a New Backend
 

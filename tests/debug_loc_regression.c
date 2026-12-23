@@ -318,7 +318,6 @@ static char *generate(anvil_arch_t arch, anvil_abi_t abi, anvil_opt_level_t leve
     return output;
 }
 
-
 /* Where a target's line table numbers the module's first file (0: DWARF 5,
  * with the unit's primary file 0; 1: DWARF 4), or NO_LINES. */
 enum { NO_LINES = UINT_MAX };

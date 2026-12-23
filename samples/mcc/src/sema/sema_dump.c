@@ -613,7 +613,7 @@ static void dump_type_full(mcc_type_t *type, FILE *out, int indent)
             print_indent(out, indent + 1);
             fprintf(out, "Params: %d", type->data.function.num_params);
             if (type->data.function.is_variadic) fprintf(out, " (variadic)");
-            if (type->data.function.is_oldstyle) fprintf(out, " (K&R)");
+            if (type->data.function.is_oldstyle) fprintf(out, " (unprototyped)");
             fprintf(out, "\n");
             if (type->data.function.params) {
                 int i = 0;

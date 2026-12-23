@@ -108,8 +108,10 @@ make clean && make
 # Source-level debug information in DWARF: the line table (each statement and
 # expression at its line and column), the functions, the types, the globals,
 # and at -O0 the parameters and locals in their frame slots (gdb prints them
-# by name).  At any level; optimized code keeps lines and functions only.
-# Typedef names are not kept: MCC resolves them while parsing.
+# by name).  At -O1 and above the lines, the functions, the globals and the
+# locals that stay in memory (address taken) keep their values; a local
+# promoted to registers is shown without one.  Typedef names are not kept:
+# MCC resolves them while parsing.
 ./mcc -g -O0 -o output.s input.c
 
 # Check syntax only (multiple files supported)

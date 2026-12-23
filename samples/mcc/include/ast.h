@@ -226,10 +226,14 @@ struct mcc_ast_node {
             bool is_definition;
             bool is_static;
             bool is_variadic;       /* Has ... parameter */
+            bool is_oldstyle;       /* Declared without a prototype: () before C23 */
             bool is_inline;         /* C99 inline */
             bool is_noreturn;       /* C11 _Noreturn */
             mcc_attribute_t *attrs; /* C23/GNU attributes */
             struct mcc_symbol *symbol; /* Resolved symbol (set by sema) */
+            /* The function's type as this declaration writes it (set by
+             * sema): the symbol keeps the first compatible declaration's. */
+            struct mcc_type *declared_type;
         } func_decl;
         
         /* Variable declaration */
