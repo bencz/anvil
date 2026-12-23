@@ -982,7 +982,7 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
     emit.desc = desc;
     emit.base.syntax = syntax == ANVIL_SYNTAX_DEFAULT ? ANVIL_SYNTAX_GAS : syntax;
     x64_mode(&emit.base, desc);
-    x86_gas_init_vectors(&emit.base, anvil_mir_func_cpu_features(mir));
+    x86_gas_init_cpu(&emit.base);
     anvil_strbuf_init(&emit.base.code);
     if (!emit.base.code.data)
         return false;

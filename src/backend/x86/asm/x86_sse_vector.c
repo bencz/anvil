@@ -238,6 +238,18 @@ static bool sse_commutative(anvil_op_t operation)
            operation == ANVIL_OP_ADD_SAT_S;
 }
 
+bool x86_sse_memory_operand(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, size_t use)
+{
+    if (!isa)
+        return false;
+    if (isa->form == X86_FORM_FMA3)
+        return use < 3;
+    if (info->op != ANVIL_MIR_OP_VECTOR || isa->form != ANVIL_VECTOR_FORM_PLAIN || isa->shape != ANVIL_VECTOR_SHAPE_LANES || info->num_uses != 2 ||
+        info->widening || info->ir_op == ANVIL_OP_FCMP || anvil_op_is_compare(info->ir_op) || anvil_op_is_reduction(info->ir_op))
+        return false;
+    return use == 1 || (use == 0 && sse_commutative(info->ir_op));
+}
+
 /* dst = ~dst, against all ones in the temp. */
 static void sse_not(x86_sse_printer_t *p, const char *dst, unsigned bytes)
 {
@@ -573,7 +585,8 @@ static void sse_accumulate(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, 
  * form's first operand, which may be memory: the addend of the 213 form
  * (the other operands as above, a multiplicand copied in when dst holds
  * none), or a multiplicand of the 231 form, or of the 132 form (`OP m, c,
- * dst` computes dst * m + c) when dst holds the other one. */
+ * dst` computes dst * m + c) when dst holds the other one.  x86_gas folds
+ * a load only where dst holds another input, so no fold adds a copy. */
 static void sse_fma(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, anvil_mir_vreg_t def, anvil_mir_vreg_t a, anvil_mir_vreg_t b,
                     anvil_mir_vreg_t c)
 {
@@ -618,6 +631,16 @@ void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, si
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(p->mir, index, 0);
     anvil_mir_vreg_t rhs = info->num_uses > 1 ? anvil_mir_get_instr_use(p->mir, index, 1) : ANVIL_MIR_NO_VREG;
     if (!isa || lhs == ANVIL_MIR_NO_VREG) {
+        p->failed = true;
+        return;
+    }
+    /* A folded load is an operand this printer reads from memory. */
+    size_t folded = SIZE_MAX;
+    for (size_t use = 0; p->memory && use < info->num_uses; use++) {
+        if (anvil_mir_get_instr_use(p->mir, index, use) == p->loaded)
+            folded = use;
+    }
+    if (p->memory && !x86_sse_memory_operand(isa, info, folded)) {
         p->failed = true;
         return;
     }
@@ -678,6 +701,14 @@ void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, si
         }
         sse_op2(p, wide ? "movq" : "movd", source, t);
         sse_op3(p, isa->mnemonic, t, a, dst);
+        return;
+    }
+    if (p->memory) {
+        /* dst = kept OP memory, the operands exchanged when the left one
+         * is the memory (x86_sse_memory_operand: a commutative operation). */
+        const char *dst = sse_reg(p, info->def), *kept = sse_reg(p, folded == 1 ? lhs : rhs);
+        if (!p->failed && !x86_sse_print3(p->code, sse_vex(p), isa->mnemonic, p->memory, kept, dst))
+            p->failed = true;
         return;
     }
     x86_sse_emit_destructive(p, isa->mnemonic, info->def, lhs, rhs, sse_commutative(info->ir_op));

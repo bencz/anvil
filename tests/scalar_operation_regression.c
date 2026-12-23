@@ -83,7 +83,8 @@ static bool run_sqrt_case(const sqrt_case_t *target, bool vector)
  * lanes(p) stores p[0] * p[1] + p[2], then p[2] into p[3], so the addend stays
  * live and the result takes a multiplicand's register.  Each prints one
  * instruction in the form that keeps its operands in place (`multiplied`
- * when the result is a multiplicand's register), with no register copy. */
+ * when the result is a multiplicand's register), with no register copy;
+ * on x86 p[1] is its memory operand (the 132 form). */
 typedef struct {
     anvil_arch_t arch;
     anvil_cpu_model_t cpu;
@@ -92,9 +93,9 @@ typedef struct {
 } fma_case_t;
 
 static const fma_case_t fma_cases[] = {
-    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, "vfmadd213sd %xmm2, %xmm1, %xmm0", "vfmadd231sd %xmm2, %xmm1, %xmm0", "vfmadd213pd", "movaps"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, "vfmadd213sd %xmm2, %xmm1, %xmm0", "vfmadd231sd %xmm2, %xmm1, %xmm0", "vfmadd132pd 16(%rdi), %xmm2, %xmm0", "movaps"},
     {ANVIL_ARCH_X86_64, 0, NULL, NULL, NULL, NULL},
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, "vfmadd2", "vfmadd2", "vfmadd213pd", "movaps"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, "vfmadd2", "vfmadd2", "vfmadd132pd 16(", "movaps"},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, NULL, NULL, NULL, NULL},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, "fmadd ", "fmadd ", "xvmaddmdp", "xxlor"},
 };

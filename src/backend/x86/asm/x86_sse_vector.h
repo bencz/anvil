@@ -64,8 +64,8 @@ typedef struct {
      * and accumulations). */
     int temp, temp2;
     /* A load folded into the instruction (x86_gas_take_fold): its address
-     * and the value it would have loaded (memory NULL: none).  Only a
-     * scalar FMA takes one. */
+     * and the value it would have loaded (memory NULL: none), an operand
+     * x86_sse_memory_operand names. */
     const char *memory;
     anvil_mir_vreg_t loaded;
     bool failed;
@@ -114,6 +114,14 @@ void x86_sse_print_low_lane(anvil_strbuf_t *code, bool vex, const char *mnemonic
  * goes through `temp`. */
 void x86_sse_emit_destructive(x86_sse_printer_t *p, const char *mnemonic, anvil_mir_vreg_t def, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs,
                               bool commutative);
+
+/* Whether the printer reads use `use` of MIR instruction `info`, as `isa`
+ * names it, from memory when a load folds into it: any operand of an FMA3
+ * (whose form follows, sse_fma), the right operand of a plain binary lane
+ * operation or either of a commutative one.  A legacy SSE form faults on
+ * a memory operand not aligned to its 16 bytes; a VEX form takes any
+ * address. */
+bool x86_sse_memory_operand(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, size_t use);
 
 /* MIR VECTOR or SCALAR instruction `index` (an FP or lane operation of the
  * table, not the general-register ones such as rotates or MULH), as `isa`

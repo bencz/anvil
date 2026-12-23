@@ -72,6 +72,7 @@ struct anvil_mir_func {
     char *name;
     anvil_linkage_t linkage;
     anvil_cpu_features_t cpu_features;  /* of the CPU the function targets */
+    anvil_cpu_model_t cpu_model;        /* the model it is tuned for */
     anvil_debug_loc_t current_loc;      /* anvil_mir_func_set_debug_loc */
     const anvil_func_t *debug_source;   /* anvil_mir_func_set_debug_source */
 

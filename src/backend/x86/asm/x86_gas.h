@@ -108,9 +108,12 @@ typedef struct {
     /* SSE arithmetic takes a folded load as its memory operand. */
     bool fp_memory_operands;
     /* SSE instructions print in their VEX forms (AVX), and the function
-     * writes vector registers above 128 bits (x86_gas_init_vectors). */
+     * writes vector registers above 128 bits (x86_gas_init_cpu). */
     bool vex;
     bool upper_vectors;
+    /* The X86_LCP_* forms whose 16-bit immediates stall the CPU model's
+     * decoder (x86_tuning_length_changing_prefixes). */
+    unsigned length_changing_prefixes;
     const char *stack_reg;
     const char *frame_reg;
     unsigned frame_dwarf_register; /* frame_reg's number in the psABI's DWARF register mapping */
@@ -172,9 +175,9 @@ const char *x86_gas_gpr(int phys, int bytes);
  * wider one, which the caller refuses). */
 const char *x86_gas_gpr_operand(int phys, int bytes);
 const char *x86_gas_vector_operand(int phys, unsigned bytes);
-/* Sets `vex` and `upper_vectors` for the function's CPU `features` and
- * its vregs. */
-void x86_gas_init_vectors(x86_gas_t *gas, anvil_cpu_features_t features);
+/* Sets what follows from the function's CPU (its features and model:
+ * `vex`, `length_changing_prefixes`) and its vregs (`upper_vectors`). */
+void x86_gas_init_cpu(x86_gas_t *gas);
 /* vzeroupper where the function wrote vector registers above 128 bits:
  * before every call (a sibling call's jump too) and return, so neither the
  * callee's nor the caller's legacy SSE code pays for their dirty upper

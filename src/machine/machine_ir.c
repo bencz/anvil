@@ -107,6 +107,12 @@ void anvil_mir_func_set_cpu_features(anvil_mir_func_t *func, anvil_cpu_features_
         func->cpu_features = features;
 }
 
+void anvil_mir_func_set_cpu_model(anvil_mir_func_t *func, anvil_cpu_model_t model)
+{
+    if (func)
+        func->cpu_model = model;
+}
+
 void anvil_mir_func_set_dump(anvil_mir_func_t *func, FILE *out)
 {
     if (func)
@@ -160,6 +166,11 @@ const anvil_func_t *anvil_mir_func_debug_source(const anvil_mir_func_t *func)
 anvil_cpu_features_t anvil_mir_func_cpu_features(const anvil_mir_func_t *func)
 {
     return func ? func->cpu_features : 0;
+}
+
+anvil_cpu_model_t anvil_mir_func_cpu_model(const anvil_mir_func_t *func)
+{
+    return func ? func->cpu_model : ANVIL_CPU_GENERIC;
 }
 
 static bool mir_valid_block(const anvil_mir_func_t *func,

@@ -283,6 +283,7 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
     lower->sibling_exit = NULL;
     anvil_mir_func_set_linkage(lower->mir, func->linkage);
     anvil_mir_func_set_cpu_features(lower->mir, anvil_ctx_get_cpu_features(func->owner_ctx));
+    anvil_mir_func_set_cpu_model(lower->mir, anvil_ctx_get_cpu(func->owner_ctx));
     anvil_mir_func_set_dump(lower->mir, func->owner_ctx ? func->owner_ctx->mir_dump : NULL);
     anvil_opt_cfg_t cfg;
     bool built = anvil_opt_cfg_build(func, &cfg);

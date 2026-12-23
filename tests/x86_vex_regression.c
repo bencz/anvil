@@ -11,7 +11,9 @@
  * conversion from 2^63 up leaves its source intact.  Without AVX the
  * legacy forms stay.  x86-64 and i386; on i386 the SSE encoding and the
  * vector instructions follow the MIR's CPU features, whatever the entry
- * point that prints it. */
+ * point that prints it.  A vector load read only by a lane operation is
+ * its memory operand: at any address in VEX form, with stated 16-byte
+ * alignment in legacy form. */
 #include <anvil/anvil.h>
 #include <anvil/anvil_opt.h>
 #include <anvil/anvil_x86_mir.h>
@@ -461,6 +463,64 @@ static void test_mir_entry(void)
     free(assembly);
 }
 
+/* void f(T *r, T *a, T *b) { *r = OP(*a, *b); } for a vector T of
+ * `lanes` floats, *b read with `align` (0: its elements'). */
+static char *vector_memory(anvil_arch_t arch, anvil_cpu_model_t cpu, size_t lanes, bool subtract, size_t align)
+{
+    anvil_ctx_t *ctx = context_for(arch, cpu, ANVIL_ABI_DEFAULT);
+    if (!ctx)
+        return NULL;
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *module = anvil_module_create(ctx, "memory");
+    anvil_type_t *vector = anvil_type_vector(ctx, anvil_type_f32(ctx), lanes), *pointer = anvil_type_ptr(ctx, vector);
+    anvil_type_t *params[] = {pointer, pointer, pointer};
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_memory_access_t access = {align, false};
+    anvil_value_t *a = anvil_build_load(ctx, vector, anvil_func_get_param(func, 1), "a");
+    anvil_value_t *b = anvil_build_load_ex(ctx, vector, anvil_func_get_param(func, 2), &access, "b");
+    anvil_build_store(ctx, subtract ? anvil_build_fsub(ctx, b, a, "r") : anvil_build_fadd(ctx, a, b, "r"), anvil_func_get_param(func, 0));
+    anvil_build_ret_void(ctx);
+    char *assembly = generate(module);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return assembly;
+}
+
+/* A vector load read only by a lane operation is its memory operand: with
+ * AVX at any address, an operand either side of a commutative operation
+ * and the right one of another (b - a reads a); a legacy SSE operand only
+ * where the access states 16-byte alignment. */
+static void test_memory_operands(anvil_arch_t arch, const char *name)
+{
+    static const struct {
+        anvil_cpu_model_t cpu;
+        size_t lanes;
+        bool subtract;
+        size_t align;
+        const char *start;
+        const char *holding;
+    } cases[] = {
+        {ANVIL_CPU_X86_64_HASWELL, 4, false, 0, "\tvaddps (", "%xmm"},
+        {ANVIL_CPU_X86_64_HASWELL, 8, false, 0, "\tvaddps (", "%ymm"},
+        {ANVIL_CPU_X86_64_SANDYBRIDGE, 8, false, 0, "\tvaddps (", "%ymm"},
+        {ANVIL_CPU_X86_64_HASWELL, 4, true, 0, "\tvsubps (", "%xmm"},
+        {ANVIL_CPU_GENERIC, 4, false, 16, "\taddps (", "%xmm"},
+        {ANVIL_CPU_GENERIC, 4, false, 0, "\taddps %", "%xmm"},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *assembly = vector_memory(arch, cases[c].cpu, cases[c].lanes, cases[c].subtract, cases[c].align);
+        char message[160];
+        snprintf(message, sizeof(message), "%s case %zu: `%s` holding `%s`", name, c, cases[c].start + 1, cases[c].holding);
+        bool folded = cases[c].start[strlen(cases[c].start) - 1] == '(';
+        /* b - a reads a, the second parameter, from memory. */
+        bool reads_a = !cases[c].subtract || arch != ANVIL_ARCH_X86_64 || has_line(assembly, "\tvsubps (%rsi)", NULL);
+        check(assembly && has_line(assembly, cases[c].start, cases[c].holding) && (folded || !has_line(assembly, "\taddps (", NULL)) && reads_a, message,
+              assembly);
+        free(assembly);
+    }
+}
+
 static void test_conversions(void)
 {
     /* x86-64 from 2^63 up: x - 2^63 goes to the temporary, the source
@@ -497,6 +557,8 @@ int main(void)
     test_tail_call(ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "i386");
     test_lanes(ANVIL_ARCH_X86_64, "x86-64");
     test_lanes(ANVIL_ARCH_X86, "i386");
+    test_memory_operands(ANVIL_ARCH_X86_64, "x86-64");
+    test_memory_operands(ANVIL_ARCH_X86, "i386");
     test_conversions();
     test_mir_entry();
     if (failures)

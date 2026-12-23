@@ -178,7 +178,7 @@ static const update_case_t cases[] = {
     {ANVIL_ARCH_X86_64, 0, UPDATE, 64, ANVIL_OP_XOR, false, 0, 0, "\txorq %rsi, (%rdi)", NULL, "\tmovq (%rdi)", NULL},
     {ANVIL_ARCH_X86_64, 0, UPDATE, 64, ANVIL_OP_ADD, true, -100000, 0, "\taddq $-100000, (%rdi)", NULL, "\tmovq (%rdi)", NULL},
     {ANVIL_ARCH_X86_64, 0, UPDATE, 64, ANVIL_OP_ADD, true, INT64_C(0x123456789), 0, "\taddq %r", ", (%rdi)", "\tmovq (%rdi)", NULL},
-    {ANVIL_ARCH_X86_64, 0, UPDATE, 16, ANVIL_OP_OR, true, 0x100, 0, "\torw $256, (%rdi)", NULL, "\tmovzwl (%rdi)", NULL},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_ZEN, UPDATE, 16, ANVIL_OP_OR, true, 0x100, 0, "\torw $256, (%rdi)", NULL, "\tmovzwl (%rdi)", NULL},
     {ANVIL_ARCH_X86_64, 0, UPDATE, 8, ANVIL_OP_AND, true, 0xf0, 0, "\tandb $240, (%rdi)", NULL, "\tmovzbl (%rdi)", NULL},
     {ANVIL_ARCH_X86_64, 0, INDEXED, 32, ANVIL_OP_ADD, false, 0, 0, "\taddl %esi, (%rdi,%rcx,4)", NULL, "\tmovl (%rdi", NULL},
     {ANVIL_ARCH_X86_64, 0, SUB_REVERSED, 32, ANVIL_OP_SUB, false, 0, 0, "\tsubl (%rdi), %", NULL, "\tsubl %", ", (%rdi)"},

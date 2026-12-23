@@ -232,6 +232,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/operand_fold_regression \
 	$(BUILD_DIR)/tests/memory_update_regression \
 	$(BUILD_DIR)/tests/partial_register_regression \
+	$(BUILD_DIR)/tests/length_changing_prefix_regression \
 	$(BUILD_DIR)/tests/branch_reach_regression \
 	$(BUILD_DIR)/tests/condition_flags_regression \
 	$(BUILD_DIR)/tests/switch_lowering_regression \

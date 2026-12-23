@@ -3266,7 +3266,7 @@ static const storage_immediate_case_t storage_immediate_cases[] = {
     {ANVIL_ARCH_X86_64, 0, 8, false, 32, true, STORAGE_LT, 100, 0, false, STORAGE_VALUE, "cmpb $100, (%rdi)\n\tsetb", "movzbl ("},
     {ANVIL_ARCH_X86_64, 0, 8, false, 32, false, STORAGE_EQ, 200, 3, false, STORAGE_VALUE, "cmpb $-56, 3(%rdi)", "movzbl ("},
     {ANVIL_ARCH_X86_64, 0, 8, false, 32, false, STORAGE_EQ, 9, 0, false, STORAGE_INDEXED, "cmpb $9, (%rdi,%rsi,1)", "movzbl ("},
-    {ANVIL_ARCH_X86_64, 0, 16, false, 32, false, STORAGE_EQ, 60000, 0, false, STORAGE_VALUE, "cmpw $-5536, (%rdi)", "movzwl ("},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_ZEN, 16, false, 32, false, STORAGE_EQ, 60000, 0, false, STORAGE_VALUE, "cmpw $-5536, (%rdi)", "movzwl ("},
     {ANVIL_ARCH_X86_64, 0, 32, true, 64, true, STORAGE_LT, -3, 0, false, STORAGE_VALUE, "cmpl $-3, (%rdi)\n\tsetl", "movslq ("},
     {ANVIL_ARCH_X86_64, 0, 32, false, 64, false, STORAGE_ULT, 60000, 0, false, STORAGE_BRANCH, "cmpl $60000, (%rdi)\n\tjae", "movl (%rdi)"},
     {ANVIL_ARCH_X86, 0, 8, true, 32, true, STORAGE_LT, -5, 0, false, STORAGE_BRANCH, "cmpb $-5, (%e", "movsbl ("},

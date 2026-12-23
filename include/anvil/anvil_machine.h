@@ -470,6 +470,10 @@ void anvil_mir_func_set_linkage(anvil_mir_func_t *func, anvil_linkage_t linkage)
  * and printers choose instructions by them.  Lowering sets them from the
  * context; 0 (no optional feature) by default. */
 void anvil_mir_func_set_cpu_features(anvil_mir_func_t *func, anvil_cpu_features_t features);
+/* The CPU model the function is tuned for: printers read the model's
+ * performance facts where its features say only what it can run.
+ * Lowering sets it from the context; ANVIL_CPU_GENERIC by default. */
+void anvil_mir_func_set_cpu_model(anvil_mir_func_t *func, anvil_cpu_model_t model);
 /* Where the shared allocation driver writes the function after allocation
  * (anvil_mir_dump_func); NULL by default.  Lowering sets it from the
  * context (anvil_ctx_set_mir_dump). */
@@ -481,6 +485,7 @@ FILE *anvil_mir_func_dump(const anvil_mir_func_t *func);
  * store of its own (anvil_mir_instr_recomputable).  False by default. */
 void anvil_mir_func_set_incoming_args_reloadable(anvil_mir_func_t *func, bool reloadable);
 anvil_cpu_features_t anvil_mir_func_cpu_features(const anvil_mir_func_t *func);
+anvil_cpu_model_t anvil_mir_func_cpu_model(const anvil_mir_func_t *func);
 anvil_linkage_t anvil_mir_func_linkage(const anvil_mir_func_t *func);
 /* The source location the instructions added next take (no location by
  * default).  Lowering sets each IR instruction's before lowering it and

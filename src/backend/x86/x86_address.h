@@ -5,6 +5,7 @@
 #include "anvil/anvil.h"
 #include "anvil/anvil_machine.h"
 #include "../common/mir_isel.h"
+#include "x86_tuning.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -68,20 +69,16 @@ static inline unsigned x86_division_cost(anvil_backend_t *be, anvil_op_t operati
  * sign-extended on 64-bit operands. */
 static inline bool x86_64_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
 {
-    (void)be;
     (void)is_unsigned;
-    return bits <= 32 || anvil_mir_isel_fits_int32(value);
+    return (bits <= 32 || anvil_mir_isel_fits_int32(value)) && !x86_tuning_compare_stalls(be, value, bits);
 }
 
 /* anvil_backend_ops_t.compare_immediate on i386: cmp takes an imm32, and a
  * 64-bit operand compares its two words, each against one. */
 static inline bool x86_32_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
 {
-    (void)be;
-    (void)value;
-    (void)bits;
     (void)is_unsigned;
-    return true;
+    return !x86_tuning_compare_stalls(be, value, bits);
 }
 
 #endif

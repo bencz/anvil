@@ -862,7 +862,7 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
     x86_mode(&emit.base, plat);
     /* The SSE encoding and the vector rows follow the MIR's features, as
      * its legality and allocation did (two-address SSE only without AVX). */
-    x86_gas_init_vectors(&emit.base, anvil_mir_func_cpu_features(mir));
+    x86_gas_init_cpu(&emit.base);
     emit.base.symbol_operands = emit.reloc == ANVIL_RELOC_STATIC ? X86_GAS_SYMBOL_ABSOLUTE : X86_GAS_SYMBOL_IN_REGISTER;
     emit.ret_hi_phys = -1;
     anvil_strbuf_init(&emit.base.code);
