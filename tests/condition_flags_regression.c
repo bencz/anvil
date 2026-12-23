@@ -808,14 +808,17 @@ static void test_fp_compare_values(anvil_arch_t arch, anvil_cpu_model_t cpu, con
     }
 }
 
-/* A frame beyond a 12-bit displacement: a spill slot's address is an add,
- * which sets the condition code, between a compare and the selects that
- * read it (systemz_keeps_flags).  Every reader reads a setter: the
- * condition's value set from the compare, then each select, which tests
- * that value again. */
-static void test_far_frame(void)
+/* A frame beyond a 12-bit displacement, on z196 (load on condition): a
+ * spill slot's address between a compare and the selects that read it.
+ * Within LAY's 20-bit displacement (z990 on) it is one LAY, which keeps the
+ * condition code, so every select reads the compare and nothing tests a
+ * value again.  Beyond it, it is LGFI and ALGR, which sets the condition
+ * code (systemz_keeps_flags): the condition's value is set from the
+ * compare, and each select tests it again (LTR).  Every reader reads a
+ * setter either way. */
+static void test_far_frame(int frame_bytes, bool slot_add_sets_cc)
 {
-    enum { VALUES = 24, FRAME_BYTES = 8192 };
+    enum { VALUES = 24 };
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
     if (!ctx) {
         CHECK(false, "target context");
@@ -829,7 +832,7 @@ static void test_far_frame(void)
     anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, i64, params, 3, false), ANVIL_LINK_EXTERNAL);
     anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1), *p = anvil_func_get_param(func, 2);
     anvil_set_insert_point(ctx, func->entry);
-    anvil_type_t *array = anvil_type_array(ctx, i64, FRAME_BYTES / 8);
+    anvil_type_t *array = anvil_type_array(ctx, i64, (size_t)frame_bytes / 8);
     anvil_value_t *buffer = anvil_build_alloca(ctx, array, "buffer");
     anvil_value_t *values[VALUES];
     for (int v = 0; v < VALUES; v++) {
@@ -854,8 +857,12 @@ static void test_far_frame(void)
     char *assembly = NULL;
     size_t length = 0;
     anvil_error_t error = anvil_module_codegen(module, &assembly, &length);
-    bool ok = error == ANVIL_OK && assembly && flag_readers_hold(assembly, &hlasm_rules, NULL, NULL, NULL) == VALUES / 2 + 1;
-    CHECK(ok, "zarch: selects past a far spill slot read a compare");
+    int retests = 0;
+    bool ok = error == ANVIL_OK && assembly &&
+              flag_readers_hold(assembly, &hlasm_rules, "         LTR   ", &retests, NULL) == VALUES / 2 + (slot_add_sets_cc ? 1 : 0) &&
+              (retests > 0) == slot_add_sets_cc;
+    CHECK(ok, slot_add_sets_cc ? "zarch: selects past a spill slot beyond LAY's reach test the condition again"
+                               : "zarch: selects past a spill slot within LAY's reach read the compare");
     if (error != ANVIL_OK)
         fprintf(stderr, "%s: %s\n", anvil_error_string(error), anvil_ctx_get_error(ctx));
     else if (!ok && assembly)
@@ -1332,7 +1339,8 @@ int main(void)
     test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_ONE, "\tcmpps $1,", "\tcmpps $1,");
     test_vector_fcmp(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ANVIL_FCMP_UEQ, "\tcmpps $0,", "\tcmpps $3,");
     test_vector_fcmp(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, ANVIL_FCMP_ULT, "\tcmpps $6,", NULL);
-    test_far_frame();
+    test_far_frame(8192, false);
+    test_far_frame(1 << 20, true);
     test_constant_arms();
     for (size_t k = 0; k < sizeof(ppc_select_cases) / sizeof(ppc_select_cases[0]); k++)
         test_ppc_select_mir(&ppc_select_cases[k]);
