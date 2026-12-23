@@ -259,8 +259,10 @@ frame addresses, non-zero constants, extensions, floating-point arithmetic
 (not `NEG` and `FABS`, which i386 PIC computes on the stack) and, once
 allocated, an integer add, subtract or multiply its printer writes as
 `lea` (`arith_lea`, the printer's own choice); a symbol's address adds the
-GOT's offset in i386 PIC; ARM64 across every arithmetic operation;
-PowerPC across those without a record form, `and` excluded; SystemZ across
+GOT's offset in i386 PIC; ARM64 across every arithmetic operation, which
+sets the flags only in its explicit forms
+(`anvil_mir_isel_leaves_explicit_flags`); PowerPC across the same but
+`and` (`andi.` records) and integer division and remainder; SystemZ across
 copies, stores, general-register constants, symbol addresses and spill
 accesses a 12-bit displacement reaches, reloads needing no extension, and
 extensions printed with no mask or shift, `systemz_extend_form`).  A `ZEXT` reader reads the compare's
@@ -270,9 +272,11 @@ SystemZ `LOCGR` or a branch); on ARM64 a single one whose only reader is
 an add before the last reader is `cinc` there instead
 (`anvil_mir_isel_flag_reader_add`).  Every ARM64 fold takes an instruction
 only where no other prints it (`mir_claimed`: a folded shift, extension,
-product or bitfield, a `cinc`, `csetm` or select arm, a carry chain), so
-`cinc` never takes an add printed with a folded operand, nor a fold an
-add printed as `cinc`.
+product or bitfield, a `cinc`, `csetm` or select arm, an AND's test, a
+load or store pair, a writeback, an extending load, a carry chain, and an
+access that adds a symbol's page offset itself, which is never paired or
+written back), so `cinc` never takes an add printed with a folded
+operand, nor a fold an add printed as `cinc`.
 The compare is printed once and every reader branches
 (x86 `j<cc>`, ARM64 `b.<cc>`, PowerPC `b<cc>`/`bc`, SystemZ `BRC` under the
 compare's mask) or selects (x86 `cmov`, ARM64 `csel`/`fcsel`, PowerPC `isel`
@@ -289,7 +293,8 @@ readers there), else after the last reader when that is not a branch,
 with what reads it in the span.  x86 selects move a constant arm into the
 destination (`x86_gas_use_takes_immediate`: the other arm a register, an
 integer condition, whose one code a `cmov` from the register arm then
-reads).  `x & c` tested against
+reads, or, where the destination already holds the register arm, a
+branch over the move; REVIEW R130 times that branch).  `x & c` tested against
 zero (`anvil_mir_isel_and_test`: its only reader the == 0 or != 0 compare,
 whose readers read its flags, the flags kept from the AND on) is a test that
 writes no allocated register: x86 `test $c`, ARM64 `tst` (a bitmask
@@ -300,8 +305,8 @@ PowerPC `andi.`/`andis.` into r0, SystemZ `TMLL`/`TMLH`
 that computed it, across moves whose code keeps them (`print_flags.h`:
 x86 and SystemZ arithmetic; the record forms PowerPC `add.`, `and.`... and
 ARM64 `adds`, `subs`, `ands` replace the mnemonic when the compare takes
-them; the printer's `anvil_mir_isel_move_keeps_flags_t` names the moves
-that do not: a SystemZ reload that extends a byte or halfword, or reaches
+them; the target's `anvil_mir_keeps_flags_fn`, the hook the flag readers
+ask, names the moves that do not: a SystemZ reload that extends a byte or halfword, or reaches
 its slot through an address added first, sets the condition code).  ARM64 also prints a select of
 `x + 1`, `~x` or `-x` as `csinc`, `csinv` or `csneg`
 (`anvil_mir_isel_select_arm`) and `-(a cmp b)` as `csetm`

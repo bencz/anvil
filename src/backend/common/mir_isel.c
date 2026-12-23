@@ -912,6 +912,46 @@ size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_i
     return SIZE_MAX;
 }
 
+bool anvil_mir_isel_leaves_explicit_flags(const anvil_mir_func_t *mir, const anvil_mir_instr_info_t *info)
+{
+    if (anvil_mir_isel_moves_data(info->op))
+        return true;
+    const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
+    switch (info->op) {
+    case ANVIL_MIR_OP_DIV:
+    case ANVIL_MIR_OP_FDIV:
+    case ANVIL_MIR_OP_FABS:
+        return def && def->reg_class == ANVIL_MIR_REG_FPR;
+    case ANVIL_MIR_OP_MOV:
+    case ANVIL_MIR_OP_LOAD:
+    case ANVIL_MIR_OP_INCOMING_STACK_ARG:
+    case ANVIL_MIR_OP_STORE:
+    case ANVIL_MIR_OP_FRAME_ADDR:
+    case ANVIL_MIR_OP_SYMBOL_ADDR:
+    case ANVIL_MIR_OP_ADD:
+    case ANVIL_MIR_OP_SUB:
+    case ANVIL_MIR_OP_MUL:
+    case ANVIL_MIR_OP_SDIV:
+    case ANVIL_MIR_OP_UDIV:
+    case ANVIL_MIR_OP_SMOD:
+    case ANVIL_MIR_OP_UMOD:
+    case ANVIL_MIR_OP_AND:
+    case ANVIL_MIR_OP_OR:
+    case ANVIL_MIR_OP_XOR:
+    case ANVIL_MIR_OP_SHL:
+    case ANVIL_MIR_OP_SHR:
+    case ANVIL_MIR_OP_SAR:
+    case ANVIL_MIR_OP_NEG:
+    case ANVIL_MIR_OP_NOT:
+    case ANVIL_MIR_OP_ZEXT:
+    case ANVIL_MIR_OP_SEXT:
+    case ANVIL_MIR_OP_TRUNC:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool anvil_mir_isel_flags_kept(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to, anvil_mir_vreg_t skip,
                                anvil_mir_keeps_flags_fn keeps, void *ctx)
 {

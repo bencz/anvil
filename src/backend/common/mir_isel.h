@@ -153,6 +153,14 @@ bool anvil_mir_isel_feeds_next_select(const anvil_mir_isel_facts_t *facts, size_
 
 bool anvil_mir_isel_is_compare(anvil_mir_opcode_t op);
 
+/* For a target whose instructions set the condition flags only in their
+ * explicit forms (compares, tests, flag-setting variants of arithmetic):
+ * whether `info` prints in a form that leaves them.  Moves, constants,
+ * loads, stores, addresses, integer arithmetic, logic, shifts and
+ * extensions do; floating-point division and absolute value too.  A
+ * target narrows it in its anvil_mir_keeps_flags_fn. */
+bool anvil_mir_isel_leaves_explicit_flags(const anvil_mir_func_t *mir, const anvil_mir_instr_info_t *info);
+
 /* Whether every instruction strictly between `from` and `to` (one block)
  * leaves the condition flags: it prints nothing (a constant never
  * materialized), reads `skip`'s value as a BR_COND's or SELECT's
@@ -286,13 +294,10 @@ size_t anvil_mir_isel_next_printed(const anvil_mir_func_t *mir, const anvil_mir_
 
 /* Whether `op` only moves data (a register copy, a spill store or reload).
  * Such a move leaves the condition flags unless the printer's code for it
- * writes them, which the printer tells (anvil_mir_isel_move_keeps_flags_t). */
+ * writes them, which the target's anvil_mir_keeps_flags_fn tells (a reload
+ * that extends a narrow value, or reaches its slot through an address
+ * computed first, may write them). */
 bool anvil_mir_isel_moves_data(anvil_mir_opcode_t op);
-
-/* The printer's answer for a move: whether its code leaves the condition
- * flags (a reload that extends a narrow value, or reaches its slot through
- * an address computed first, may write them). */
-typedef bool (*anvil_mir_isel_move_keeps_flags_t)(void *printer, const anvil_mir_instr_info_t *info);
 
 /* After allocation: the first instruction after `index` in its block that
  * reads or writes general register `phys` (a registerless value holds

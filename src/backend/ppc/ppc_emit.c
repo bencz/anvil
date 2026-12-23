@@ -1209,41 +1209,21 @@ static void ppc_emit_carry_step(ppc_mir_emit_t *emit, const anvil_mir_instr_info
 }
 
 /* anvil_mir_keeps_flags_fn: what prints without a record form or a compare
- * (andi. records CR0: AND is not among them). */
+ * (the explicit-flags rule), but AND (andi. records CR0) and the integer
+ * divisions and remainders. */
 static bool ppc_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     (void)user;
     (void)index;
-    if (anvil_mir_isel_moves_data(info->op))
-        return true;
-    const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
     switch (info->op) {
-    case ANVIL_MIR_OP_DIV:
-    case ANVIL_MIR_OP_FDIV:
-    case ANVIL_MIR_OP_FABS:
-        return def && def->reg_class == ANVIL_MIR_REG_FPR;
-    case ANVIL_MIR_OP_MOV:
-    case ANVIL_MIR_OP_LOAD:
-    case ANVIL_MIR_OP_INCOMING_STACK_ARG:
-    case ANVIL_MIR_OP_STORE:
-    case ANVIL_MIR_OP_FRAME_ADDR:
-    case ANVIL_MIR_OP_SYMBOL_ADDR:
-    case ANVIL_MIR_OP_ADD:
-    case ANVIL_MIR_OP_SUB:
-    case ANVIL_MIR_OP_MUL:
-    case ANVIL_MIR_OP_OR:
-    case ANVIL_MIR_OP_XOR:
-    case ANVIL_MIR_OP_SHL:
-    case ANVIL_MIR_OP_SHR:
-    case ANVIL_MIR_OP_SAR:
-    case ANVIL_MIR_OP_NEG:
-    case ANVIL_MIR_OP_NOT:
-    case ANVIL_MIR_OP_ZEXT:
-    case ANVIL_MIR_OP_SEXT:
-    case ANVIL_MIR_OP_TRUNC:
-        return true;
-    default:
+    case ANVIL_MIR_OP_AND:
+    case ANVIL_MIR_OP_SDIV:
+    case ANVIL_MIR_OP_UDIV:
+    case ANVIL_MIR_OP_SMOD:
+    case ANVIL_MIR_OP_UMOD:
         return false;
+    default:
+        return anvil_mir_isel_leaves_explicit_flags(mir, info);
     }
 }
 
@@ -3246,7 +3226,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
                 continue;
             size_t printed = emit.code.len;
             ppc_emit_instr(&emit, instr_index, &instr);
-            anvil_print_flags_after(&emit.flags, mir, &instr, emit.code.len != printed, NULL, NULL);
+            anvil_print_flags_after(&emit.flags, mir, instr_index, &instr, emit.code.len != printed, ppc_keeps_flags, &emit);
             if (emit.failed || emit.code.failed)
                 break;
         }

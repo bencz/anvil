@@ -262,6 +262,9 @@ void x86_gas_emit_frame_addr(x86_gas_t *gas, const anvil_mir_instr_info_t *info)
 void x86_gas_emit_spill_load(x86_gas_t *gas, const anvil_mir_instr_info_t *info);
 void x86_gas_emit_spill_store(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 void x86_gas_emit_select(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
+/* anvil_mir_keeps_flags_fn of both x86 printers (`user`: the printer, or
+ * NULL before allocation). */
+bool x86_gas_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
 void x86_gas_emit_call_stack_arg(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 
 /* "<prefix><function>_<block name>", as a definition or a reference. */

@@ -386,13 +386,12 @@ static int systemz_spill_offset(const systemz_emit_t *emit, const anvil_mir_inst
     return instr->spill_slot >= 0 ? emit->spill_offsets[instr->spill_slot] : 0;
 }
 
-/* Whether a move leaves the condition code
- * (anvil_mir_isel_move_keeps_flags_t): a register copy does; a spill or
+/* Whether a move leaves the condition code (systemz_keeps_flags, the
+ * target's anvil_mir_keeps_flags_fn): a register copy does; a spill or
  * reload does unless its slot lies past a displacement (the address is
  * added first) or the reload extends a narrow value (XR, SRA or N). */
-static bool systemz_move_keeps_cc(void *printer, const anvil_mir_instr_info_t *info)
+static bool systemz_move_keeps_cc(systemz_emit_t *emit, const anvil_mir_instr_info_t *info)
 {
-    systemz_emit_t *emit = printer;
     if (info->op == ANVIL_MIR_OP_COPY)
         return true;
     if (!systemz_short_displacement(systemz_spill_offset(emit, info)))
@@ -2116,8 +2115,10 @@ static void systemz_emit_branch_target(systemz_emit_t *emit, anvil_mir_block_t b
 
 static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
 
-/* Before allocation: constants every reader takes as an immediate, and
- * integer compares only the next branch reads, need no register. */
+/* Before allocation: each compare and its flag readers gathered
+ * (anvil_mir_gather_flag_readers), then constants every reader takes as an
+ * immediate, and integer compares only the next branch reads, need no
+ * register. */
 bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainframe_target_desc_t *desc, anvil_cpu_features_t features)
 {
     systemz_emit_t probe;
@@ -2818,7 +2819,7 @@ bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t 
                     continue;
                 size_t printed = emit.code.len;
                 systemz_emit_instr(&emit, instr, instr_index);
-                anvil_print_flags_after(&emit.flags, mir, &instr, emit.code.len != printed, systemz_move_keeps_cc, &emit);
+                anvil_print_flags_after(&emit.flags, mir, instr_index, &instr, emit.code.len != printed, systemz_keeps_flags, &emit);
             }
             if (!ok || emit.code.failed)
                 break;

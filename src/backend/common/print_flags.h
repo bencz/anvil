@@ -40,12 +40,13 @@ void anvil_print_flags_set(anvil_print_flags_t *flags, int phys, int bytes);
  * `spelling` is its form that also sets the flags. */
 void anvil_print_flags_offer(anvil_print_flags_t *flags, int phys, int bytes, size_t at, size_t length, const char *spelling);
 
-/* After MIR instruction `info` (`printed`: whether it emitted anything).
- * Moves (register copies, spill stores and reloads) leave the flags unless
- * `move_keeps` says their code writes them (NULL: no move's does); they end
- * what the flags tell only when they write its general register. */
-void anvil_print_flags_after(anvil_print_flags_t *flags, const anvil_mir_func_t *mir, const anvil_mir_instr_info_t *info, bool printed,
-                             anvil_mir_isel_move_keeps_flags_t move_keeps, void *printer);
+/* After MIR instruction `info` at `index` (`printed`: whether it emitted
+ * anything).  Moves (register copies, spill stores and reloads) leave the
+ * flags unless the target's `keeps` (given `user`, the printer) says their
+ * code writes them; they end what the flags tell only when they write its
+ * general register. */
+void anvil_print_flags_after(anvil_print_flags_t *flags, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, bool printed,
+                             anvil_mir_keeps_flags_fn keeps, void *user);
 
 /* Whether the flags tell `phys`'s zero-ness over `bytes`, taking an offer
  * (rewriting its mnemonic in `code`) when that is how. */

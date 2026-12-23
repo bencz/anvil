@@ -724,48 +724,13 @@ static bool arm64_allocation_clobbers(anvil_mir_func_t *mir, const void *user)
 }
 
 /* anvil_mir_keeps_flags_fn: only compares, selects, branches on a
- * register and atomics among the operations set NZCV (cmp, tst, fcmp);
- * those listed here print without. */
+ * register and atomics among the operations set NZCV (cmp, tst, fcmp), so
+ * the explicit-flags rule holds. */
 static bool mir_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     (void)user;
     (void)index;
-    if (anvil_mir_isel_moves_data(info->op))
-        return true;
-    const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
-    switch (info->op) {
-    case ANVIL_MIR_OP_DIV:
-    case ANVIL_MIR_OP_FDIV:
-    case ANVIL_MIR_OP_FABS:
-        return def && def->reg_class == ANVIL_MIR_REG_FPR;
-    case ANVIL_MIR_OP_MOV:
-    case ANVIL_MIR_OP_LOAD:
-    case ANVIL_MIR_OP_INCOMING_STACK_ARG:
-    case ANVIL_MIR_OP_STORE:
-    case ANVIL_MIR_OP_FRAME_ADDR:
-    case ANVIL_MIR_OP_SYMBOL_ADDR:
-    case ANVIL_MIR_OP_ADD:
-    case ANVIL_MIR_OP_SUB:
-    case ANVIL_MIR_OP_MUL:
-    case ANVIL_MIR_OP_SDIV:
-    case ANVIL_MIR_OP_UDIV:
-    case ANVIL_MIR_OP_SMOD:
-    case ANVIL_MIR_OP_UMOD:
-    case ANVIL_MIR_OP_AND:
-    case ANVIL_MIR_OP_OR:
-    case ANVIL_MIR_OP_XOR:
-    case ANVIL_MIR_OP_SHL:
-    case ANVIL_MIR_OP_SHR:
-    case ANVIL_MIR_OP_SAR:
-    case ANVIL_MIR_OP_NEG:
-    case ANVIL_MIR_OP_NOT:
-    case ANVIL_MIR_OP_ZEXT:
-    case ANVIL_MIR_OP_SEXT:
-    case ANVIL_MIR_OP_TRUNC:
-        return true;
-    default:
-        return false;
-    }
+    return anvil_mir_isel_leaves_explicit_flags(mir, info);
 }
 
 static bool arm64_allocation_registerless(anvil_mir_func_t *mir, const void *user)
@@ -1959,9 +1924,21 @@ static bool mir_folded(const arm64_mir_emit_t *emit, size_t index)
            (emit->skip && emit->skip[index]);
 }
 
+/* Whether the load or store at `index` adds a symbol's page offset to its
+ * base itself (anvil_mir_isel_low_part): it prints that form alone, never a
+ * pair or a writeback. */
+static bool mir_low_part_access(const arm64_mir_emit_t *emit, size_t index)
+{
+    anvil_mir_instr_info_t info;
+    const char *symbol;
+    int64_t offset;
+    return anvil_mir_get_instr_info(emit->mir, index, &info) && (info.op == ANVIL_MIR_OP_LOAD || info.op == ANVIL_MIR_OP_STORE) &&
+           anvil_mir_isel_low_part(&emit->isel, anvil_mir_get_instr_use(emit->mir, index, anvil_mir_op_address_operand(info.op)), &symbol, &offset);
+}
+
 static bool mir_claimed(const arm64_mir_emit_t *emit, size_t index)
 {
-    return mir_folded(emit, index) || anvil_mir_isel_carry_claims(&emit->carry, index);
+    return mir_folded(emit, index) || mir_low_part_access(emit, index) || anvil_mir_isel_carry_claims(&emit->carry, index);
 }
 
 /* A shift of a register by a constant read only by an add, sub, and, orr
@@ -3028,7 +3005,7 @@ static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvi
     /* The first to touch it (accesses another base writes back and adds
      * printed as nothing leave it alone): an access through it alone. */
     if (at == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, at, &next) || (next.op != ANVIL_MIR_OP_LOAD && next.op != ANVIL_MIR_OP_STORE) ||
-        next.index_scale || (next.has_imm && next.imm) || writes || (emit->skip && emit->skip[at]) || emit->pre_disp[at])
+        next.index_scale || (next.has_imm && next.imm) || writes || mir_claimed(emit, at) || emit->pre_disp[at])
         return false;
     anvil_mir_vreg_t accessed = anvil_mir_get_instr_use(emit->mir, at, anvil_mir_op_address_operand(next.op));
     const anvil_regalloc_assignment_t *p = anvil_mir_get_assignment(emit->mir, accessed);
@@ -4096,7 +4073,7 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
             if (info.block != (anvil_mir_block_t)b) continue;
             size_t printed = emit.code.len;
             mir_emit_instr(&emit, i, &info);
-            anvil_print_flags_after(&emit.flags, mir, &info, emit.code.len != printed, NULL, NULL);
+            anvil_print_flags_after(&emit.flags, mir, i, &info, emit.code.len != printed, mir_keeps_flags, &emit);
         }
     }
     free(loop_headers);
