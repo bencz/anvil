@@ -573,14 +573,13 @@ static void test_counter_definition_before_every_entry(void)
             built = built && anvil_mir_set_current_block(fn, again) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, enter, test_flag, 2) &&
                     anvil_mir_add_cond_branch(fn, enter, first, exit);
         char *text = NULL;
-        size_t length = 0, counted = 0;
+        size_t length = 0;
         bool emitted = built && (mainframe ? anvil_mainframe_regalloc_mir(fn, ANVIL_MAINFRAME_VARIANT_ZARCH) &&
                                                  anvil_mainframe_emit_mir(fn, ANVIL_MAINFRAME_VARIANT_ZARCH, &text, &length)
                                            : anvil_ppc_regalloc_mir(fn, ANVIL_PPC_VARIANT_PPC64) &&
                                                  anvil_ppc_emit_mir(fn, ANVIL_PPC_VARIANT_PPC64, &text, &length));
         const char *branch = mainframe ? "BRCT" : "bdnz";
-        for (const char *at = emitted ? strstr(text, branch) : NULL; at; at = strstr(at + 1, branch))
-            counted++;
+        size_t counted = emitted ? count_occurrences(text, branch) : 0;
         CHECK(emitted && counted == (shape == 0 ? 1u : 0u), shape == 0 ? "of two counter loops in a row, only the first counts in CTR"
                                                                         : "a counter loop an outer loop enters again past its counter's definition does not count down");
         free(text);

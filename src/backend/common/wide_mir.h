@@ -33,8 +33,10 @@ typedef struct anvil_wide_target {
     const anvil_runtime_helpers_t *helpers;
 } anvil_wide_target_t;
 
-/* How a 64-bit operand was made: from a 32-bit value extended (its high
- * half then zeros or copies of the low half's sign), or not known. */
+/* What a 64-bit operand's high half holds: zeros or copies of the low
+ * half's sign (an extension of a 32-bit value, or a value whose facts
+ * say so: anvil_instr_t's upper_half_zero and upper_half_sign), or not
+ * known. */
 typedef enum {
     ANVIL_WIDE_FULL,
     ANVIL_WIDE_ZEXT,
@@ -115,11 +117,11 @@ bool anvil_wide_add_sub(anvil_mir_func_t *mir, bool subtract, anvil_wide_pair_t 
 bool anvil_wide_multiply(anvil_mir_func_t *mir, const anvil_wide_target_t *target, anvil_wide_pair_t a, anvil_wide_origin_t a_origin,
                          anvil_wide_pair_t b, anvil_wide_origin_t b_origin, bool multiply_high, bool is_unsigned, anvil_wide_pair_t *out);
 
-/* SHL, SHR (logical), SAR.  A known count (0..63) expands inline; otherwise
- * `count` (32-bit) is passed to the helper. */
-bool anvil_wide_shift(anvil_mir_func_t *mir, const anvil_wide_target_t *target, anvil_op_t op,
-                      anvil_wide_pair_t a, anvil_mir_vreg_t count, bool count_known, int64_t known_count,
-                      bool is_unsigned, anvil_wide_pair_t *out);
+/* SHL, SHR (logical), SAR.  A known count (0..63) expands inline, from
+ * the low word alone where `a_origin` makes the high word follow it;
+ * otherwise `count` (32-bit) is passed to the helper. */
+bool anvil_wide_shift(anvil_mir_func_t *mir, const anvil_wide_target_t *target, anvil_op_t op, anvil_wide_pair_t a, anvil_wide_origin_t a_origin,
+                      anvil_mir_vreg_t count, bool count_known, int64_t known_count, bool is_unsigned, anvil_wide_pair_t *out);
 
 bool anvil_wide_neg(anvil_mir_func_t *mir, anvil_wide_pair_t a, bool is_unsigned, anvil_wide_pair_t *out);
 bool anvil_wide_not(anvil_mir_func_t *mir, anvil_wide_pair_t a, bool is_unsigned, anvil_wide_pair_t *out);

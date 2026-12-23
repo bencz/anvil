@@ -683,7 +683,16 @@ void codegen_switch_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
             break;
         }
         anvil_value_t *value = codegen_expr(cg, case_node->data.case_stmt.expr);
-        labels[i] = codegen_convert_value(cg, value, case_node->data.case_stmt.expr->type, switch_c_type, "case.cast");
+        anvil_type_t *label_type = codegen_type(cg, switch_c_type);
+        /* A constant label converts to a constant of the selector's type
+         * (C's conversion keeps the value modulo the type's width). */
+        if (value && anvil_value_is_const_int(value) && label_type && anvil_type_is_integer(label_type)) {
+            int64_t constant = anvil_type_is_signed(anvil_value_get_type(value)) ? anvil_const_int_signed_value(value)
+                                                                                 : (int64_t)anvil_const_int_unsigned_value(value);
+            labels[i] = codegen_const_int_for_type(cg, label_type, constant);
+        } else {
+            labels[i] = codegen_convert_value(cg, value, case_node->data.case_stmt.expr->type, switch_c_type, "case.cast");
+        }
         constant_labels = labels[i] && anvil_value_is_const_int(labels[i]);
     }
     if (constant_labels) {

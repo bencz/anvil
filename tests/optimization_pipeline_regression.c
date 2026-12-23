@@ -831,8 +831,8 @@ static void test_bit_facts(anvil_arch_t arch)
     anvil_pass_dce(partial);
     check(count_opcode(partial, ANVIL_OP_SEXT) == 0 && count_opcode(partial, ANVIL_OP_SAR) == 0 && count_opcode(partial, ANVIL_OP_SMOD) == 0 &&
           count_opcode(partial, ANVIL_OP_SDIV) == 1 && count_opcode(partial, ANVIL_OP_ZEXT) == 1 && count_opcode(partial, ANVIL_OP_SHR) == 4 &&
-          count_opcode(partial, ANVIL_OP_AND) == 3 && count_opcode(partial, ANVIL_OP_TRUNC) == 1,
-          "a sign known zero makes sar, sdiv and smod unsigned; a redundant mask and a round trip through a narrow type go");
+          count_opcode(partial, ANVIL_OP_AND) == 2 && count_opcode(partial, ANVIL_OP_TRUNC) == 1,
+          "a sign known zero makes sar, sdiv and smod unsigned; a redundant mask, a mask the truncation drops and a round trip through a narrow type go");
 
     /* t[x & 3] & 15 for a read-only table t: with every element below 16
      * the load has no bits above 3 and the mask goes, and a table of zeros

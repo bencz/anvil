@@ -491,7 +491,7 @@ static anvil_value_t *try_fold_int_to_fp(anvil_ctx_t *ctx, anvil_op_t op, anvil_
     bool single = type->kind == ANVIL_TYPE_F32;
     double converted = single ? (is_signed ? (double)(float)value : (double)(float)raw) : (is_signed ? (double)value : (double)raw);
     if (!anvil_fp_format_is_ieee(anvil_ctx_get_fp_format(ctx))) {
-        uint64_t magnitude = is_signed ? (value < 0 ? UINT64_C(0) - (uint64_t)value : (uint64_t)value) : raw;
+        uint64_t magnitude = is_signed ? anvil_opt_magnitude(value) : raw;
         if (single ? magnitude >= (UINT64_C(1) << ANVIL_HFP_SHORT_FRACTION_BITS) : magnitude > (UINT64_C(1) << DBL_MANT_DIG))
             return NULL;
     }
@@ -577,7 +577,7 @@ static void constant_term(anvil_op_t op, const anvil_value_t *constant, unsigned
     uint64_t value = (uint64_t)constant->data.i & anvil_opt_width_mask(bits);
     int64_t signed_value = anvil_opt_sign_extend(value, bits);
     bool below_zero = is_signed && signed_value < 0;
-    *magnitude = below_zero ? UINT64_C(0) - (uint64_t)signed_value : value;
+    *magnitude = below_zero ? anvil_opt_magnitude(signed_value) : value;
     *negative = below_zero != (op == ANVIL_OP_SUB);
 }
 
@@ -631,6 +631,27 @@ static bool fold_constant_chain(anvil_ctx_t *ctx, anvil_instr_t *instr, anvil_va
     instr->operands[0] = inner->operands[0];
     instr->operands[1] = constant;
     return true;
+}
+
+/* x - (x & c) is x & ~c: the AND keeps a subset of x's bits, so the
+ * subtraction borrows nothing (n - n mod 2^k, the end of a loop's whole
+ * vector steps).  Rewrites `instr` in place (changed); an error only on
+ * allocation failure. */
+static anvil_pass_result_t fold_masked_difference(anvil_ctx_t *ctx, anvil_instr_t *instr)
+{
+    if (instr->op != ANVIL_OP_SUB || instr->num_operands != 2 || !anvil_opt_int_width(instr->result) || instr->operands[1]->kind != ANVIL_VAL_INSTR)
+        return ANVIL_PASS_RUN_UNCHANGED;
+    const anvil_instr_t *masked = instr->operands[1]->data.instr;
+    if (masked->op != ANVIL_OP_AND || masked->num_operands != 2 || masked->operands[0] != instr->operands[0] ||
+        masked->operands[1]->kind != ANVIL_VAL_CONST_INT)
+        return ANVIL_PASS_RUN_UNCHANGED;
+    anvil_value_t *kept = anvil_opt_make_const_int(ctx, instr->result->type, (int64_t)~masked->operands[1]->data.u);
+    if (!kept)
+        return ANVIL_PASS_RUN_ERROR;
+    instr->op = ANVIL_OP_AND;
+    instr->operands[1] = kept;
+    instr->no_wrap = false;
+    return ANVIL_PASS_RUN_CHANGED;
 }
 
 /* An integer cast of an integer cast reads the first cast's source: an
@@ -829,9 +850,25 @@ static bool steps_by_one(const anvil_value_t *value, anvil_op_t op, anvil_value_
     return true;
 }
 
+/* Whether no-wrap `instr` keeps its flag's promise on constant operands
+ * `left` and `right`: an add, sub, mul or negation whose exact result
+ * fits (the other no-wrap operations, exact ones, are not folded here). */
+static bool exact_on_constants(const anvil_instr_t *instr, const anvil_value_t *left, const anvil_value_t *right)
+{
+    unsigned width = anvil_type_bit_width(instr->result->type);
+    bool is_unsigned = !instr->result->type->is_signed;
+    if (instr->op == ANVIL_OP_NEG)
+        return anvil_opt_facts_exact(ANVIL_OP_SUB, anvil_opt_facts_constant(0, width), anvil_opt_facts_constant(left->data.u, width), width, is_unsigned);
+    if ((instr->op != ANVIL_OP_ADD && instr->op != ANVIL_OP_SUB && instr->op != ANVIL_OP_MUL) || !right)
+        return false;
+    return anvil_opt_facts_exact(instr->op, anvil_opt_facts_constant(left->data.u, width), anvil_opt_facts_constant(right->data.u, width), width,
+                                 is_unsigned);
+}
+
 /* The constant integer `value` is when `x` is zero, through integer
- * operations of x and constants (NULL: not one).  A no-wrap operation is
- * not one: the fold wraps, where at zero the operation may not hold. */
+ * operations of x and constants (NULL: not one).  A no-wrap operation
+ * counts only where its exact result at zero fits: the arm then replaces
+ * the select at zero too. */
 static anvil_value_t *value_at_zero(anvil_ctx_t *ctx, anvil_value_t *value, const anvil_value_t *x, unsigned depth)
 {
     if (value == x)
@@ -839,11 +876,22 @@ static anvil_value_t *value_at_zero(anvil_ctx_t *ctx, anvil_value_t *value, cons
     if (value->kind == ANVIL_VAL_CONST_INT)
         return value;
     const anvil_instr_t *instr = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
-    if (!instr || !depth || instr->no_wrap || instr->num_operands < 1 || instr->num_operands > 2 || !anvil_type_is_integer(value->type))
+    if (!instr || !depth || instr->num_operands < 1 || instr->num_operands > 2 || !anvil_type_is_integer(value->type))
         return NULL;
     anvil_value_t *left = value_at_zero(ctx, instr->operands[0], x, depth - 1);
     anvil_value_t *right = instr->num_operands == 2 ? value_at_zero(ctx, instr->operands[1], x, depth - 1) : NULL;
-    return left && (instr->num_operands == 1 || right) ? anvil_opt_fold_integer(ctx, instr, left, right) : NULL;
+    if (!left || (instr->num_operands == 2 && !right) || (instr->no_wrap && !exact_on_constants(instr, left, right)))
+        return NULL;
+    return anvil_opt_fold_integer(ctx, instr, left, right);
+}
+
+/* The ZEXT of a boolean that defines `value`, or NULL. */
+static const anvil_instr_t *defining_zext_of_bool(const anvil_value_t *value)
+{
+    const anvil_instr_t *def = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!def || def->op != ANVIL_OP_ZEXT || def->num_operands != 1 || !def->operands[0]->type || def->operands[0]->type->kind != ANVIL_TYPE_I1)
+        return NULL;
+    return def;
 }
 
 anvil_op_t anvil_opt_min_max_of(anvil_op_t compare, const anvil_value_t *p, const anvil_value_t *q, const anvil_value_t *chosen,
@@ -910,6 +958,21 @@ anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, boo
             if (value && value->kind == ANVIL_VAL_CONST_INT && value->data.i == at_zero->data.i)
                 return arm;
         }
+    }
+    /* select(c, 1, zext d) is zext(c | d), select(c, zext d, 0) zext(c & d),
+     * d a boolean: C's `c || d` and `c && d` as values. */
+    const anvil_instr_t *widened_arm = anvil_opt_is_int_constant(then, 1) ? defining_zext_of_bool(otherwise)
+                                     : anvil_opt_is_int_constant(otherwise, 0) ? defining_zext_of_bool(then) : NULL;
+    if (widened_arm) {
+        bool either = anvil_opt_is_int_constant(then, 1);
+        anvil_instr_t *combined = anvil_opt_make_binary(ctx, either ? ANVIL_OP_OR : ANVIL_OP_AND, condition->type, condition, widened_arm->operands[0],
+                                                        "select.bool");
+        anvil_instr_t *wide = combined ? anvil_opt_make_instr(ctx, ANVIL_OP_ZEXT, type, combined->result, NULL, "select.bit") : NULL;
+        if (!wide)
+            return NULL;
+        anvil_opt_insert_before(instr, combined);
+        anvil_opt_insert_before(instr, wide);
+        return wide->result;
     }
     anvil_op_t extension = anvil_opt_is_int_constant(otherwise, 0) && anvil_opt_is_int_constant(then, 1) ? ANVIL_OP_ZEXT
                          : anvil_opt_is_int_constant(otherwise, 0) && anvil_opt_is_int_constant(then, -1) ? ANVIL_OP_SEXT : ANVIL_OP_NOP;
@@ -1047,7 +1110,12 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                 changed = true;
                 continue;
             }
+            anvil_pass_result_t difference = ANVIL_PASS_RUN_UNCHANGED;
             if (instr->num_operands == 2 && fold_constant_chain(ctx, instr, &folded)) {
+                changed = true;
+            } else if ((difference = fold_masked_difference(ctx, instr)) != ANVIL_PASS_RUN_UNCHANGED) {
+                if (difference == ANVIL_PASS_RUN_ERROR)
+                    return ANVIL_PASS_RUN_ERROR;
                 changed = true;
             }
             /* Binary operations */

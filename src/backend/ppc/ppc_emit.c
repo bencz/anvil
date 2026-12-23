@@ -1319,6 +1319,42 @@ static bool ppc_rotate_mask_form(const anvil_rotate_mask_t *rm, ppc_rotate_form_
     return form->mnemonic != NULL;
 }
 
+/* The right operand of binary `op` on 32-bit or `wide` 64-bit operands as
+ * an immediate (`value` in that width): addi, a negated addi (paddi of a
+ * 34-bit value where `prefixed`), mulli or a shift, andi. or a
+ * rotate-and-mask, ori, xori, any shift count. */
+static bool ppc_binary_immediate(anvil_mir_opcode_t op, int64_t value, bool wide, bool prefixed)
+{
+    switch (op) {
+    case ANVIL_MIR_OP_ADD:
+        return ppc_simm16(value) || ppc_shifted_simm16(value) || (prefixed && ppc_simm34(value));
+    case ANVIL_MIR_OP_SUB:
+        return value != INT64_MIN && (ppc_simm16(-value) || ppc_shifted_simm16(-value) || (prefixed && ppc_simm34(-value)));
+    case ANVIL_MIR_OP_MUL:
+        return ppc_pow2_shift(value, wide) >= 0 || ppc_simm16(value);
+    case ANVIL_MIR_OP_AND: {
+        anvil_rotate_mask_t rm;
+        ppc_rotate_form_t form;
+        return ppc_uimm16(value) || (anvil_rotate_mask_of(op, value, wide ? 64 : 32, wide ? 64 : 32, &rm) && ppc_rotate_mask_form(&rm, &form));
+    }
+    case ANVIL_MIR_OP_OR:
+    case ANVIL_MIR_OP_XOR:
+        return ppc_uimm16(value);
+    case ANVIL_MIR_OP_SHL:
+    case ANVIL_MIR_OP_SHR:
+    case ANVIL_MIR_OP_SAR:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool ppc_operation_immediate(anvil_op_t op, int64_t value, bool wide, bool prefixed)
+{
+    anvil_mir_opcode_t mir_op;
+    return anvil_ir_binary_op(op, &mir_op) && ppc_binary_immediate(mir_op, ppc_imm_in_width(value, wide), wide, prefixed);
+}
+
 /* Mirrors the forms chosen by ppc_emit_binary and ppc_emit_cmp. */
 static bool ppc_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value)
 {
@@ -1343,24 +1379,15 @@ static bool ppc_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
         return false;
     switch (info->op) {
     case ANVIL_MIR_OP_ADD:
-        return ppc_simm16(v) || ppc_shifted_simm16(v) || (ppc_prefixed(emit) && ppc_simm34(v));
     case ANVIL_MIR_OP_SUB:
-        return v != INT64_MIN && (ppc_simm16(-v) || ppc_shifted_simm16(-v) || (ppc_prefixed(emit) && ppc_simm34(-v)));
     case ANVIL_MIR_OP_MUL:
-        return ppc_pow2_shift(v, wide) >= 0 || ppc_simm16(v);
-    case ANVIL_MIR_OP_AND: {
-        /* andi., or a rotate-and-mask by 0 for a contiguous mask. */
-        anvil_rotate_mask_t rm;
-        ppc_rotate_form_t form;
-        return ppc_uimm16(v) || (anvil_rotate_mask_of(info->op, v, wide ? 64 : 32, wide ? 64 : 32, &rm) && ppc_rotate_mask_form(&rm, &form));
-    }
+    case ANVIL_MIR_OP_AND:
     case ANVIL_MIR_OP_OR:
     case ANVIL_MIR_OP_XOR:
-        return ppc_uimm16(v);
     case ANVIL_MIR_OP_SHL:
     case ANVIL_MIR_OP_SHR:
     case ANVIL_MIR_OP_SAR:
-        return true;
+        return ppc_binary_immediate(info->op, v, wide, ppc_prefixed(emit));
     case ANVIL_MIR_OP_SCALAR:
         return info->ir_op == ANVIL_OP_ROTL;
     default: {

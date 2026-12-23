@@ -796,7 +796,7 @@ anvil_value_t *codegen_convert_value(mcc_codegen_t *cg,
     return NULL;
 }
 
-/* `value`, an integer add, sub or mul computed in `type`, marked no-wrap
+/* `value`, an integer add, sub, mul or negation computed in `type`, marked no-wrap
  * when C makes its overflow undefined: a signed type of int's rank or
  * above (narrower operands are promoted first, so a narrower type here is
  * an increment of a char or short object, which wraps on conversion), and
@@ -1483,7 +1483,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                     if (expr->type && mcc_type_is_floating(expr->type)) {
                         return codegen_float_negate(cg, val);
                     }
-                    return val ? anvil_build_neg(cg->anvil_ctx, val, "neg") : NULL;
+                    return val ? codegen_signed_arith(cg, anvil_build_neg(cg->anvil_ctx, val, "neg"), expr->type) : NULL;
                 }
                 case UNOP_POS:
                     return codegen_promoted_operand(cg, expr);

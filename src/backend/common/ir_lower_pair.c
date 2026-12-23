@@ -76,22 +76,31 @@ static bool record_pair(anvil_ir_lower_t *lower, const anvil_value_t *value, anv
 
 enum { PAIR_ORIGIN_SELECT_DEPTH = 4 };
 
-/* A 64-bit operand extended from at most 32 bits: its high half is known.
- * A constant is an extension of its low word when its high word is zero
- * or that word's sign; one both ways takes `other`'s kind where that is
- * an extension, so that the two operands share it.  A select of two
- * extensions of one kind is one too: it picks a whole pair, whose high
- * word follows its low word (nested selects up to `depth`). */
+/* The kind of a high half that is zero, the low half's sign, or both;
+ * one both ways takes `other`'s kind where that is an extension, so that
+ * two operands share it. */
+static anvil_wide_origin_t extension_kind(bool zero_extended, bool sign_extended, anvil_wide_origin_t other)
+{
+    if (zero_extended && sign_extended)
+        return other == ANVIL_WIDE_SEXT ? ANVIL_WIDE_SEXT : ANVIL_WIDE_ZEXT;
+    return zero_extended ? ANVIL_WIDE_ZEXT : sign_extended ? ANVIL_WIDE_SEXT : ANVIL_WIDE_FULL;
+}
+
+/* A 64-bit operand extended from at most 32 bits, or whose facts give its
+ * high half (codegen preparation's marks): that half is known.  A constant
+ * is an extension of its low word when its high word is zero or that
+ * word's sign.  A select of two extensions of one kind is one too: it
+ * picks a whole pair, whose high word follows its low word (nested selects
+ * up to `depth`). */
 static anvil_wide_origin_t pair_origin(const anvil_value_t *value, anvil_wide_origin_t other, unsigned depth)
 {
     if (value && value->kind == ANVIL_VAL_CONST_INT) {
         int64_t constant = value->data.i;
-        bool zero_extended = (uint64_t)constant <= UINT32_MAX, sign_extended = anvil_mir_isel_fits_int32(constant);
-        if (zero_extended && sign_extended)
-            return other == ANVIL_WIDE_SEXT ? ANVIL_WIDE_SEXT : ANVIL_WIDE_ZEXT;
-        return zero_extended ? ANVIL_WIDE_ZEXT : sign_extended ? ANVIL_WIDE_SEXT : ANVIL_WIDE_FULL;
+        return extension_kind((uint64_t)constant <= UINT32_MAX, anvil_mir_isel_fits_int32(constant), other);
     }
     const anvil_instr_t *def = value && value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (def && (def->upper_half_zero || def->upper_half_sign))
+        return extension_kind(def->upper_half_zero, def->upper_half_sign, other);
     if (def && def->op == ANVIL_OP_SELECT && def->num_operands == 3 && depth > 0) {
         /* Each arm's kind decided with the other's, so that a constant arm
          * takes the kind of the extension beside it. */
@@ -145,7 +154,8 @@ static bool pair_binary(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anv
                                   pair_origin(count, ANVIL_WIDE_FULL, PAIR_ORIGIN_SELECT_DEPTH), is_unsigned, &out) &&
                record_pair(lower, instr->result, out);
     }
-    bool ok = shift ? anvil_wide_shift(lower->mir, &lower->wide, instr->op, a, b.lo, known, known ? count->data.i : 0, is_unsigned, &out)
+    anvil_wide_origin_t a_origin = shift ? pair_origin(instr->operands[0], ANVIL_WIDE_FULL, PAIR_ORIGIN_SELECT_DEPTH) : ANVIL_WIDE_FULL;
+    bool ok = shift ? anvil_wide_shift(lower->mir, &lower->wide, instr->op, a, a_origin, b.lo, known, known ? count->data.i : 0, is_unsigned, &out)
                     : anvil_wide_binary(lower->mir, &lower->wide, instr->op, a, b, is_unsigned, &out);
     return ok && record_pair(lower, instr->result, out);
 }

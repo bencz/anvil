@@ -133,11 +133,17 @@ anvil_mir_opcode_t anvil_mir_isel_def_op(const anvil_mir_isel_facts_t *facts, an
 /* Whether the register holding `vreg` is zero above the value's own width:
  * its only definition is a non-negative constant, an AND with one, a ZEXT,
  * a load or reload the printer's anvil_mir_isel_load_zero_extends_fn says
- * it prints zero-extending, a logical right shift by a constant, a
- * compare, or a copy of
+ * it prints zero-extending, a logical right shift by a constant (below a
+ * word, of an operand zero above its own width), a compare, a shift left,
+ * add, or or xor at least a word wide of such operands whose result fits
+ * the register, a truncation of a value bounded within the narrower width,
+ * a bit count of an operand bounded within the count's width, or a copy of
  * such a value.  It holds for a printer whose forms of those operations
- * leave the register's upper bits zero; there a ZEXT of the value is a
- * copy. */
+ * and copies write the whole register or leave its upper bits zero; a
+ * narrower form keeping the register's upper bits is covered where the
+ * rule asks its operand bounded (the shift right), and a printer whose
+ * 32-bit forms keep a 64-bit register's upper half reads the facts within
+ * the low word only.  There a ZEXT of the value is a copy. */
 bool anvil_mir_isel_zero_extended(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg);
 /* Whether `op`'s 32-bit form leaves the upper half of a 64-bit register
  * zero on a target whose 32-bit register writes clear it (its 32-bit

@@ -641,7 +641,8 @@ static void gep_peel_case(anvil_arch_t arch, peel_shape_t shape, bool signed_ind
  * t < sext(trunc(trunc x)) (TRUNC_REWRITTEN_PARTNER, both truncations
  * exact) compares w with the extended other side, whose extension back
  * then reads the i32 view of x: the compare is folded as planned, before
- * that rewrite.  Allocation failure leaves valid IR. */
+ * that rewrite.  Where w is wider than the target's word (a register
+ * pair), every compare stays narrow.  Allocation failure leaves valid IR. */
 typedef enum {
     TRUNC_COMPARED,
     TRUNC_EXTENDED_BACK,
@@ -695,7 +696,8 @@ static bool exact_truncation_case(anvil_arch_t arch, trunc_shape_t shape, size_t
     static const char *const shapes[] = {"read only by a compare", "also extended back", "read elsewhere", "also compared unwidened",
                                          "of an unsigned value", "against a rewritten value"};
     char message[160];
-    bool narrow = shape == TRUNC_READ_ELSEWHERE || shape == TRUNC_UNWIDENED_PARTNER || shape == TRUNC_UNSIGNED_SOURCE;
+    bool paired = anvil_ctx_get_arch_info(ctx)->word_size < (int)i64->size;
+    bool narrow = paired || shape == TRUNC_READ_ELSEWHERE || shape == TRUNC_UNWIDENED_PARTNER || shape == TRUNC_UNSIGNED_SOURCE;
     snprintf(message, sizeof(message), "arch %d: an exact truncation %s compares %s (allowance %zu)", (int)arch, shapes[shape],
              narrow ? "narrow" : "wide", allowance);
     bool folded = compare->operands[0] == source && (shape != TRUNC_EXTENDED_BACK || r->data.instr->operands[1] == w) &&

@@ -260,36 +260,36 @@ static anvil_pass_result_t widen_iv(anvil_func_t *func, anvil_instr_t *phi, anvi
 
     anvil_value_t *start_wide = widen_value(ctx, preheader, extend, wide, start, "iv.start");
     anvil_value_t *bound_wide = test ? widen_value(ctx, preheader, extend, wide, test->operands[1], "iv.bound") : start_wide;
-    anvil_instr_t *widened = anvil_instr_create(ctx, ANVIL_OP_PHI, wide, "iv.wide");
+    anvil_instr_t *widened = anvil_opt_make_phi(ctx, wide, 2, "iv.wide");
     anvil_instr_t *next = anvil_instr_create(ctx, step->op, wide, "iv.next");
     anvil_instr_t *narrow = anvil_instr_create(ctx, ANVIL_OP_TRUNC, iv->type, "iv.narrow");
     anvil_value_t *delta = widen_value(ctx, preheader, extend, wide, amount, "iv.step");
     if (!start_wide || !bound_wide || !widened || !next || !narrow || !delta || !anvil_instr_add_operand(next, widened->result) ||
         !anvil_instr_add_operand(next, delta) || !anvil_instr_add_operand(narrow, widened->result))
         return ANVIL_PASS_RUN_ERROR;
-    /* Exact in the wide type as it was in the narrow one; I is always i
-     * extended, so its narrow views are exact truncations. */
-    next->no_wrap = step->no_wrap;
-    narrow->no_wrap = true;
-    anvil_opt_insert_before(header->first, widened);
-    anvil_instr_t *body = anvil_opt_after_phis(header->first);
-    if (!body)
-        return ANVIL_PASS_RUN_ERROR;
-    anvil_opt_insert_before(body, narrow);
-    /* The step becomes the narrow view of the wide one, in its place (it
-     * dominates the latch's end). */
     anvil_block_t *latch = NULL;
     for (size_t item = 0; item < phi->num_phi_incoming; item++) {
         if (phi->phi_blocks[item] != preheader)
             latch = phi->phi_blocks[item];
     }
+    anvil_instr_t *body = anvil_opt_after_phis(header->first);
+    if (!latch || !body)
+        return ANVIL_PASS_RUN_ERROR;
+    anvil_opt_phi_append(widened, start_wide, preheader);
+    anvil_opt_phi_append(widened, next->result, latch);
+    /* Exact in the wide type as it was in the narrow one; I is always i
+     * extended, so its narrow views are exact truncations. */
+    next->no_wrap = step->no_wrap;
+    narrow->no_wrap = true;
+    anvil_opt_insert_before(header->first, widened);
+    anvil_opt_insert_before(body, narrow);
+    /* The step becomes the narrow view of the wide one, in its place (it
+     * dominates the latch's end). */
     anvil_opt_insert_before(step, next);
     step->op = ANVIL_OP_TRUNC;
     step->no_wrap = true;
     step->operands[0] = next->result;
     step->num_operands = 1;
-    if (!latch || !anvil_phi_add_incoming(widened->result, start_wide, preheader) || !anvil_phi_add_incoming(widened->result, next->result, latch))
-        return ANVIL_PASS_RUN_ERROR;
     if (test) {
         test->operands[0] = widened->result;
         test->operands[1] = bound_wide;

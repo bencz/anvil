@@ -119,6 +119,11 @@ typedef struct {
     unsigned frame_dwarf_register; /* frame_reg's number in the psABI's DWARF register mapping */
     int frame_bias;
     int min_gpr_move;
+    /* Integer operations and copies narrower than this compute at this
+     * width (the low bytes are the same; a 32-bit write defines the whole
+     * register, so what the isel facts know above a narrow value holds);
+     * shifts keep their own width. */
+    int min_operation_bytes;
     int outgoing_base;
     /* Where the incoming stack arguments start from the frame base, and
      * the register a dynamic allocation computes its size in. */

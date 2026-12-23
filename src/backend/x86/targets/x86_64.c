@@ -104,6 +104,7 @@ const anvil_backend_ops_t anvil_backend_x86_64 = {
     .division_cost = x86_division_cost,
     .select_spreads_constant_adds = x86_select_spreads_constant_adds,
     .compare_immediate = x86_64_compare_immediate,
+    .operation_immediate = x86_64_operation_immediate,
     .sibling_calls = x64_sibling_calls,
     .max_stack_alignment = x64_max_stack_alignment,
     .max_global_alignment = x64_max_global_alignment,

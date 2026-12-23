@@ -27,6 +27,7 @@
 #include "anvil/anvil_arm64_mir.h"
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_machine.h"
+#include "anvil/anvil_mainframe_mir.h"
 #include "anvil/anvil_opt.h"
 #include "anvil/anvil_mainframe_mir.h"
 #include "anvil/anvil_ppc_mir.h"
@@ -1554,6 +1555,51 @@ static void test_tested_operations_follow_the_target(void)
     }
 }
 
+/* SystemZ MachineIR: c = a < b, then an extension of an incoming byte or
+ * halfword into 64 bits, then two selects on c: one compare, which both
+ * selects read (no LTR of the boolean), and the extension in one
+ * instruction (LLGCR/LGBR/LLGHR/LGHR) where the extended-immediate
+ * facility is present, `one_form`, else by N or shifts. */
+static void test_systemz_extension_between(anvil_cpu_model_t cpu, unsigned bits, bool is_signed, bool one_form)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
+    anvil_ctx_set_cpu(ctx, cpu);
+    anvil_cpu_features_t features = anvil_ctx_get_cpu_features(ctx);
+    anvil_ctx_destroy(ctx);
+    anvil_mir_func_t *func = anvil_mir_func_create("extended");
+    anvil_mir_func_set_cpu_features(func, features);
+    anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64), b = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t x = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64), y = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t narrow = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, (uint16_t)bits), wide = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t c = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 8), s = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t u = anvil_mir_add_vreg_ex(func, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t compared[] = { a, b }, first[] = { c, x, y }, second[] = { c, y, x }, kept_values[] = { s, u, wide };
+    anvil_mir_vreg_t incoming[] = { a, b, x, y, narrow };
+    bool built = anvil_mir_set_vreg_signed(func, narrow, is_signed);
+    for (unsigned i = 0; i < 5 && built; i++)
+        built = anvil_mir_set_live_in(func, incoming[i], true) && anvil_mir_set_fixed_reg(func, incoming[i], 2 + i);
+    built = built && anvil_mir_add_instr(func, ANVIL_MIR_OP_CMP_LT, c, compared, 2) &&
+            anvil_mir_add_instr(func, is_signed ? ANVIL_MIR_OP_SEXT : ANVIL_MIR_OP_ZEXT, wide, &narrow, 1) &&
+            anvil_mir_add_instr(func, ANVIL_MIR_OP_SELECT, s, first, 3) && anvil_mir_add_instr(func, ANVIL_MIR_OP_SELECT, u, second, 3) &&
+            anvil_mir_add_instr(func, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept_values, 3) &&
+            anvil_mir_add_instr(func, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    char *text = NULL;
+    size_t length = 0;
+    bool emitted = built && anvil_mainframe_regalloc_mir_features(func, ANVIL_MAINFRAME_VARIANT_ZARCH, features) &&
+                   anvil_mainframe_emit_mir_features(func, ANVIL_MAINFRAME_VARIANT_ZARCH, features, &text, &length) && text;
+    static const char *const forms[2][2] = { { " LLGCR ", " LLGHR " }, { " LGBR ", " LGHR " } };
+    const char *form = forms[is_signed][bits == 16];
+    bool ok = emitted && count_occurrences(text, form) == (one_form ? 1u : 0u) && count_occurrences(text, " CGR ") == 1 && !count_occurrences(text, " LTR ");
+    char message[160];
+    snprintf(message, sizeof(message), "SystemZ cpu %d: a %u-bit %s extension between a compare and its selects leaves one compare", (int)cpu, bits,
+             is_signed ? "sign" : "zero");
+    CHECK(ok, message);
+    if (!ok && text)
+        fprintf(stderr, "%s\n", text);
+    free(text);
+    anvil_mir_func_destroy(func);
+}
+
 int main(void)
 {
     test_constant_arm_fixed_after_marking();
@@ -1572,6 +1618,11 @@ int main(void)
     test_form_cases();
     for (size_t w = 0; w < sizeof(writeback_cases) / sizeof(writeback_cases[0]); w++)
         test_writeback_between_readers(&writeback_cases[w]);
+    for (unsigned bits = 8; bits <= 16; bits *= 2)
+        for (int is_signed = 0; is_signed < 2; is_signed++) {
+            test_systemz_extension_between(ANVIL_CPU_ZARCH_Z196, bits, is_signed, true);
+            test_systemz_extension_between(ANVIL_CPU_ZARCH_Z900, bits, is_signed, false);
+        }
     const anvil_arch_t byte_archs[] = { ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64,
                                         ANVIL_ARCH_PPC64LE, ANVIL_ARCH_ZARCH, ANVIL_ARCH_S390, ANVIL_ARCH_S370 };
     for (size_t a = 0; a < sizeof(byte_archs) / sizeof(byte_archs[0]); a++) {

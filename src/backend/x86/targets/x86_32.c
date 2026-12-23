@@ -119,5 +119,6 @@ const anvil_backend_ops_t anvil_backend_x86 = {
     .division_cost = x86_division_cost,
     .select_spreads_constant_adds = x86_select_spreads_constant_adds,
     .compare_immediate = x86_32_compare_immediate,
+    .operation_immediate = x86_32_operation_immediate,
     .abi_support = (1u << ANVIL_ABI_SYSV) | (1u << ANVIL_ABI_DARWIN) | (1u << ANVIL_ABI_WIN64)
 };

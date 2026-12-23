@@ -29,7 +29,7 @@ for arg in "$@"; do
 done
 [ -f "$CSMITH_INCLUDE/csmith.h" ] || { echo "no csmith.h in $CSMITH_INCLUDE (--csmith-include=DIR)" >&2; exit 2; }
 [ -x "$MCC" ] || { echo "no MCC at $MCC (make -C samples/mcc, or --mcc=PATH)" >&2; exit 2; }
-[ ${#PROGRAMS[@]} -gt 0 ] || PROGRAMS=(csmith_9 csmith_12 csmith_31)
+[ ${#PROGRAMS[@]} -gt 0 ] || PROGRAMS=(csmith_9 csmith_12 csmith_31 diamonds)
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

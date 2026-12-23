@@ -190,7 +190,8 @@ static const update_case_t cases[] = {
     {ANVIL_ARCH_X86_64, 0, PROMOTED, 16, ANVIL_OP_ADD, false, 0, 1, "\taddw %", ", 2(%rdi)", "\tmovzwl 2(%rdi)", NULL},
     {ANVIL_ARCH_X86_64, 0, PROMOTED, 8, ANVIL_OP_SUB, true, 100, 0, "\tsubb $100, (%rdi)", NULL, "\tmovzbl (%rdi)", NULL},
     {ANVIL_ARCH_X86_64, 0, PROMOTED, 8, ANVIL_OP_OR, true, 0x1f0, 0, "\torb $", ", (%rdi)", "\tmovzbl (%rdi)", NULL},
-    {ANVIL_ARCH_X86_64, 0, PROMOTED_READ, 8, ANVIL_OP_ADD, false, 0, 0, "\tmovzbl (%rdi), %", NULL, "\taddb %", ", (%rdi)"},
+    /* Only the low byte of the wide sum is read (the product returned as T): demanded bits drop the zero extension. */
+    {ANVIL_ARCH_X86_64, 0, PROMOTED_READ, 8, ANVIL_OP_ADD, false, 0, 0, "\tmovsbl (%rdi), %", NULL, "\taddb %", ", (%rdi)"},
     {ANVIL_ARCH_X86_64, 0, PROMOTED_SIGNED, 16, ANVIL_OP_SUB, false, 0, 0, "\tsubw %", ", (%rdi)", "\tmovswl (%rdi)", NULL},
     {ANVIL_ARCH_X86_64, 0, LOAD_RIGHT, 32, ANVIL_OP_ADD, false, 0, 1, "\taddl %esi, 4(%rdi)", NULL, "\tmovl 4(%rdi)", NULL},
     {ANVIL_ARCH_X86_64, 0, LOAD_RIGHT, 8, ANVIL_OP_AND, true, 0x3c, 0, "\tandb $60, (%rdi)", NULL, "\tmovzbl (%rdi)", NULL},

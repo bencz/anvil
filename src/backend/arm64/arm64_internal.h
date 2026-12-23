@@ -232,6 +232,9 @@ extern const size_t arm64_vector_isa_count;
 /* Whether cmp/cmn on `width`-bit registers (32 or 64) takes `value`, an
  * operand of that width, as its immediate. */
 bool arm64_compare_immediate(int64_t value, unsigned width);
+/* Whether the add, sub, mul, and, or or xor `op` on `width`-bit registers
+ * (32 or 64) takes `value`, an operand of that width, as its immediate. */
+bool arm64_operation_immediate(anvil_op_t op, int64_t value, unsigned width);
 unsigned arm64_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 size_t arm64_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 

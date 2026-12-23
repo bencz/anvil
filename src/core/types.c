@@ -824,6 +824,11 @@ size_t anvil_ctx_aggregate_register_parts(anvil_ctx_t *ctx, anvil_cc_t cc, anvil
     return count <= ANVIL_ABI_MAX_PARTS && end == type->size ? count : 0;
 }
 
+bool anvil_ctx_operation_immediate(anvil_ctx_t *ctx, anvil_op_t op, int64_t value, unsigned bits)
+{
+    return ctx && ctx->backend && ctx->backend->ops->operation_immediate && ctx->backend->ops->operation_immediate(ctx->backend, op, value, bits);
+}
+
 bool anvil_cc_resolve(const anvil_ctx_t *ctx, anvil_cc_t requested,
                       anvil_cc_t *effective)
 {

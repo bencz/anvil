@@ -468,6 +468,12 @@ size_t anvil_ppc_backend_max_global_alignment(anvil_backend_t *be);
  * `wide` 64-bit operands take `value`, an operand of that width: a signed
  * or an unsigned 16-bit field. */
 bool ppc_compare_immediate(int64_t value, bool wide, bool is_unsigned);
+/* Whether the add, sub, mul, and, or, xor or shift `op` on 32-bit or
+ * `wide` 64-bit operands takes `value`, an operand of that width, as its
+ * immediate; `prefixed`: the ISA 3.1 prefixed forms (paddi of a 34-bit
+ * value) are usable. */
+bool ppc_operation_immediate(anvil_op_t op, int64_t value, bool wide, bool prefixed);
+bool anvil_ppc_backend_operation_immediate(anvil_backend_t *be, anvil_op_t op, int64_t value, unsigned bits);
 unsigned anvil_ppc_backend_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 size_t anvil_ppc_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 /* VSX/AltiVec vector instructions (ppc_vector.c). */
@@ -512,6 +518,7 @@ size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc);
     .division_cost = anvil_ppc_backend_division_cost,                         \
     .compare_immediate = anvil_ppc_backend_compare_immediate,       \
     .aggregate_register_parts = anvil_ppc_backend_aggregate_register_parts, \
+    .operation_immediate = anvil_ppc_backend_operation_immediate,   \
     .sibling_calls = anvil_ppc_backend_sibling_calls,               \
     .max_stack_alignment = anvil_ppc_backend_max_stack_alignment,   \
     .max_global_alignment = anvil_ppc_backend_max_global_alignment, \

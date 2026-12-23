@@ -73,6 +73,24 @@ static inline bool x86_64_compare_immediate(anvil_backend_t *be, int64_t value, 
     return (bits <= 32 || anvil_mir_isel_fits_int32(value)) && !x86_tuning_compare_stalls(be, value, bits);
 }
 
+/* anvil_backend_ops_t.operation_immediate on x86-64: add, sub, imul, and,
+ * or and xor take an imm32, sign-extended on 64-bit operands, as cmp does. */
+static inline bool x86_64_operation_immediate(anvil_backend_t *be, anvil_op_t op, int64_t value, unsigned bits)
+{
+    (void)op;
+    return x86_64_compare_immediate(be, value, bits, false);
+}
+
+/* anvil_backend_ops_t.operation_immediate on i386: an imm32, and a 64-bit
+ * operand works on each of its words against one, except a multiply (a
+ * product of pairs). */
+static inline bool x86_32_operation_immediate(anvil_backend_t *be, anvil_op_t op, int64_t value, unsigned bits)
+{
+    (void)be;
+    (void)value;
+    return op != ANVIL_OP_MUL || bits <= 32;
+}
+
 /* anvil_backend_ops_t.compare_immediate on i386: cmp takes an imm32, and a
  * 64-bit operand compares its two words, each against one. */
 static inline bool x86_32_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)

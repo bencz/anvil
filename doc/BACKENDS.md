@@ -91,6 +91,7 @@ order), the CPU model what the *implementation* adds.  Examples:
 | SystemZ `AHI`/`CHI`/`MHI` immediates | `ANVIL_FEATURE_ZARCH_IMMREL` (S/390 G1+, every z) | register forms or `C`/`CL` from a literal (S/370) |
 | SystemZ `NILF`/`OILF`/`XILF` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `N`/`O`/`X` from a literal |
 | SystemZ `AFI`/`AGFI` (adds and subtracts of a 32-bit constant; `systemz_add_immediate_form`), `ALFI`/`ALGFI` and `SLFI`/`SLGFI` for a carry chain's add or subtract of a constant (`systemz_carry_immediate`) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `AHI` within 16 bits, else the constant in a register |
+| SystemZ `LLGCR`/`LLGHR`/`LGBR`/`LGHR` (a byte or halfword extended into 64 bits by one instruction, which keeps the condition code; `systemz_extend_mnemonic`, every extension and normalization) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `N` or `SLL`/`SRA`, then `LLGFR`/`LGFR` |
 | SystemZ `CFI`/`CLFI`, `CGFI`/`CLGFI` (compares with a 32-bit immediate) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `C`/`CL` from a literal (32-bit), a register (64-bit) |
 | SystemZ compares of storage with a halfword immediate (`CHHSI`/`CHSI`/`CGHSI`, `CLHHSI`/`CLFHSI`/`CLGHSI`) | `ANVIL_FEATURE_ZARCH_GIE` (z10); `CLI` (a byte) on every model, `CLIY` with `ANVIL_FEATURE_ZARCH_LONGDISP` | the load, then a register compare with the immediate |
 | Scalar operations priced by table (`ANVIL_MIR_OP_SCALAR`: FMA, FSQRT, ROTL, UMULH/SMULH) | the same tables, `ANVIL_VECTOR_SHAPE_SCALAR` rows: x86-64 and i386 FMA3 (`ANVIL_FEATURE_X86_FMA`, VEX: `vfmadd213sd` when the result's register holds a multiplicand, else `vfmadd231sd` with the addend copied into it; on x86-64, and on i386 with the SSE2 unit (`fp_memory_operands`; the x87 one folds none), a load read only by it is its memory operand where the result's register holds another operand: the addend of `vfmadd213sd`, a multiplicand of `vfmadd231sd`, or of `vfmadd132sd` when the result's register holds the other one; vector FMA3 alike, on x86-64 and i386), `rol`; x86-64 `sqrtsd`, `mul`/`imul` into RDX:RAX; i386 `sqrtsd` with `ANVIL_FEATURE_X86_SSE2`, else x87 `fsqrt`, `mull`/`imull` (32-bit only: a 64-bit high half or rotate would be a register pair); ARM64 `fmadd`, `fsqrt`, `ror`, `umulh`/`smulh` (`umull`/`smull` + `lsr #32` for words); PowerPC `fmadd`, `fsqrt` with `ANVIL_FEATURE_PPC_FSQRT` (970, POWER), `rotlw`, `mulhwu`/`mulhw`, `rotld`/`mulhdu`/`mulhd` in 64-bit mode; z/Architecture `RLL`/`RLLG`, `MLR`/`MR`/`MLGR` into the R0:R1 pair, `MGRK` (`ANVIL_FEATURE_ZARCH_MISCEXT2`, z14) for a signed 64-bit high half; S/390 and S/370 `MR` (signed words only). A row's `form` (`anvil_vector_isa_t.form`, `ANVIL_VECTOR_FORM_PLAIN` or a backend's own values) tells the printer how to write a row whose sequence its mnemonic does not spell: x86 `X86_FORM_FMA3` and the accumulate forms (`X86_FORM_SUM_HALVES`, `X86_FORM_SUM_ABSOLUTE_DIFFERENCES`, `X86_FORM_MULTIPLY_ADD_WORDS`/`BYTES`, `X86_FORM_EXTEND_DWORDS`, `X86_FORM_INTERLEAVE_DWORDS`), ARM64 `ARM64_FORM_ACROSS` (an across-lane reduction) and `ARM64_FORM_HALVES` (halves folded with `ext`), PowerPC `PPC_FORM_VSX` (a VSX instruction, its operands named as VSX registers; a plain row is AltiVec), `PPC_FORM_FMA_VSX`, `PPC_FORM_SUM_GROUPS`/`PRODUCTS`, `PPC_FORM_WORDS`, SystemZ `SYSTEMZ_FORM_HIGH_PAIR`/`SYSTEMZ_FORM_HIGH_DISTINCT`. No printer reads a row's mnemonic text to choose what it prints: a sequence's other instructions come from the form and the lanes (the x86 FMA operand order, the PowerPC odd products) | priced 0: front ends keep their library call (FMA/FSQRT on G3/G4 and SystemZ); division by constants stays a division (a signed 64-bit one before z14; on S/390 and S/370 every one: no logical multiply, and `DR` costs less than the signed reciprocal, see the division cost row) |
@@ -198,12 +199,21 @@ byte-reversed loads, rotates, high multiplies, all ending in a 32-bit register
 write).  The isel facts also bound how many low bits a value
 defined once may occupy (`anvil_mir_isel_zero_extended`: a non-negative
 constant, an AND with one, a ZEXT, a load or reload the target prints
-zero-extending, a logical shift right, a compare's 0 or 1, integer or FP
-(`anvil_mir_op_is_any_compare`:
-every printer leaves the whole register 0 or 1;
-`condition_flags_regression` widens and stores each FP predicate's value
-on every target); then, for word-wide values whose operands are bounded
-and defined once, a shift left by a constant, an ADD, OR or XOR); an extension of such a
+zero-extending, a logical shift right (below a word, of an operand itself
+bounded within its width: a narrow form keeps the register's upper bits), a
+truncation of a value
+bounded within the truncated width, a bit count of an operand bounded within
+the count's width (at most that width: a count of a zero-extended byte needs
+no mask after it), a compare's 0 or 1, integer or FP
+(`anvil_mir_op_is_any_compare`: every printer leaves the whole register 0 or
+1; `condition_flags_regression` widens and stores each FP predicate's value
+on every target); then, for word-wide values whose operands are bounded and
+defined once, a shift left by a constant, an ADD, OR or XOR; every printer
+writing each of them whole, but for a narrower form the rule covers by
+asking its operand bounded (the shift right): x86-64 computes the other
+operations and copies below 32 bits at 32 bits, as i386 does; a printer
+whose 32-bit forms keep a 64-bit register's upper half, SystemZ, reads the
+facts within the low word only); an extension of such a
 value is a copy, a sign extension too when the bound is below the source's
 width (its sign bit is clear), so an index `((x & 15) << 4) + (x & 15)` in a
 signed `int` needs no `movslq` (x86-64) or `extsw` (PowerPC); ARM64 folds
@@ -242,8 +252,9 @@ pointer-wide value read only by an add shortly after is that add's scaled
 index on x86 (`leaq (%rdi,%rsi,8), %rax`, a constant addend the
 displacement), as ARM64 adds a shifted register; PowerPC and SystemZ have
 no shifted add, so the shift stays.  On 32-bit targets a 64-bit multiply by a
-constant whose high word is zero, or the low word's sign, multiplies no
-cross term by that word (`pair_origin`), and a select of two such operands of
+constant whose high word is zero, or the low word's sign, or by an operand
+of such an origin (below), multiplies no cross term by that word
+(`pair_origin`), and a select of two such operands of
 one kind (an extension and a constant that fits it, as `h ? (long long)c : 1`)
 is one too: it picks a whole pair, so its high word follows its low word, and
 the high word's select, read by nothing, goes.  A product of two registers read only by an add, or subtracted from
@@ -626,7 +637,16 @@ printers spell them as one add (subtract) setting the carry and one add
 (subtract) with carry (`anvil_mir_isel_carry_chain`, above).  A high half
 the operands' origins show to be zero is not added, and a negation is 0 - a
 through the same rule, its borrow `a.lo u> 0` with the constant on the
-right: i386 `negl; adcl $0; negl`, PPC32 `subfic; subfze`.  A target
+right: i386 `negl; adcl $0; negl`, PPC32 `subfic; subfze`.  An operand's
+origin is structural (an extension of a 32-bit value, a constant, a select
+of such operands) or comes from its value facts: codegen preparation marks
+each 64-bit result whose upper half is zero (`upper_half_zero`) or copies
+its lower half's sign (`upper_half_sign`).  A constant shift of such an
+operand reads its low word alone (`anvil_wide_shift`): `(u64)x << 3` is
+`x << 3` and `x >> 29` (arithmetically for a signed origin), a shift right
+of a zero-extended pair a shift of its low word with a zero high word, an
+arithmetic one of a sign-extended pair an arithmetic shift of the low word
+with the high word kept.  A target
 supplies one hook, `anvil_wide_target_t.call_helper`, to call the run-time
 helpers (multiply, divide, variable shifts, floating conversions) in its
 calling convention, and its ABI's helper names (`anvil_runtime_helpers_t`,
@@ -1128,9 +1148,13 @@ base). Not an FP argument (an FPR holds no address), nor one whose register
 is the result of a reader that is no compare (an operation receives its
 other operand there before it reads the storage). Any other
 argument's address goes to R14 and its value is loaded.
-Last, the preparation marks a narrow signed load whose sign no reader
-observes (`sign_unobserved`) and a leading or trailing count whose count of
-zero is never read (`operand_nonzero`; the proofs in doc/OPTIMIZATION.md).
+Last, the preparation makes a sign extension of a value its value facts
+prove non-negative a zero extension (never dearer: free after a 32-bit
+operation on x86-64, a zero high word for a register pair), marks a
+leading or trailing count whose count of zero is never read
+(`operand_nonzero`; the proofs in doc/OPTIMIZATION.md), and then a narrow
+signed load whose sign no reader observes (`sign_unobserved`), so a load
+whose extension became a zero extension loads zero-extended.
 
 Every backend listed above lowers source IR into target MachineIR and then runs
 the shared pipeline, one driver for all (`anvil_mir_allocate`,
@@ -1945,9 +1969,10 @@ the passes shape code for: `index_scales` and `index_scale_access` (scaled
 indexes the accesses fold), `address_increments` and
 `address_increment_bytes` (pre/post-increment accesses), `counter_branches`
 (decrement-and-branch counters), `narrow_results_zero_extended` (a
-32-bit operation leaves the 64-bit register zero above it: x86-64, ARM64)
-and `loop_align` (the loop alignment of a CPU model the table does not
-name, "Loop alignment" above),
+32-bit operation leaves the 64-bit register zero above it: x86-64, ARM64),
+`writes_imply_reads` (no protection allows a write without a read, so a store faults
+wherever a load of its bytes would: x86 and SystemZ) and `loop_align` (the loop
+alignment of a CPU model the table does not name, "Loop alignment" above),
 and the core's own target policy:
 `syntax` (the one assembly syntax printed), `wide_scalar_align` (the ABI
 alignment of 64-bit integers and doubles: four on i386) and `cc_rules` (per
@@ -1973,7 +1998,14 @@ runs sooner as (x << k) - x: x86, ARM64, and the PowerPC cores whose
 multiply takes four or more cycles, POWER8 to Power11),
 `select_spreads_constant_adds` (x86; SystemZ with distinct operands),
 `compare_immediate` (the constants a compare holds in the instruction, per
-target and CPU facility), `default_cpu` (the model the ABI's platform
+target and CPU facility), `operation_immediate` (the constants an add, sub,
+mul, AND, OR or XOR takes without a register: x86 an imm32, ARM64 an
+arithmetic or bitmask immediate, PowerPC `addi` (`paddi` with the prefixed
+forms), `mulli`, `andi.`, a
+rotate-and-mask, `ori`, `xori`, SystemZ `AHI`, `MHI`, a 32-bit logical
+operation's literal or `RISBG`; the same rule as each instruction
+selector's, which the known-bits pass reads when it picks a constant),
+`default_cpu` (the model the ABI's platform
 assumes: ARM64 Darwin `apple-m1`; no other backend implements it),
 `mem_lowering` (whether a block memory operation is expanded, called or kept
 for the backend's own instructions, a volatile one excepted: it never reaches

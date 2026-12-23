@@ -313,9 +313,9 @@ anvil_pass_result_t anvil_pass_sccp(anvil_func_t *func)
     /* Folded branches leave unreachable blocks and PHI inputs from edges
      * that no longer exist: removing them is part of this pass's result,
      * whether or not the pipeline schedules simplify-cfg itself. */
-    anvil_pass_result_t cleanup = anvil_pass_simplify_cfg(func);
-    if (cleanup == ANVIL_PASS_RUN_ERROR)
-        return cleanup;
+    bool cleaned;
+    if (!anvil_opt_clean_cfg(func, &cleaned))
+        return ANVIL_PASS_RUN_ERROR;
 
-    return changed || cleanup == ANVIL_PASS_RUN_CHANGED ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
+    return changed || cleaned ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }

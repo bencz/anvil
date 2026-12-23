@@ -235,8 +235,9 @@ typedef struct anvil_instr {
      * multiple of (memory_access.alignment is the first's; 0: nothing). */
     size_t source_alignment;
     anvil_atomic_info_t atomic;
-    /* ADD/SUB/MUL on integers: the exact result fits the result type under
-     * its signedness; TRUNC: exact, the source is the result extended
+    /* ADD/SUB/MUL/NEG on integers: the exact result fits the result type
+     * under its signedness; TRUNC: exact, the source is the result extended;
+     * SDIV/UDIV: exact, the dividend a multiple of the divisor
      * (anvil_set_no_wrap). */
     bool no_wrap;
     /* The marks of anvil_opt_prepare_codegen, set and cleared there and
@@ -244,9 +245,14 @@ typedef struct anvil_instr {
      * signed integer narrower than 64 bits whose sign no reader observes,
      * which a backend may load zero-extended.  operand_nonzero: a CTLZ or
      * CTTZ whose count of a zero operand is never read, which a backend may
-     * count without the zero case. */
+     * count without the zero case.  upper_half_zero, upper_half_sign: an
+     * integer result twice the target's word whose upper half is zero, or
+     * copies of its lower half's sign bit (both for a value of the lower
+     * half's non-negative signed range). */
     bool sign_unobserved;
     bool operand_nonzero;
+    bool upper_half_zero;
+    bool upper_half_sign;
     /* Where it comes from in the source (doc/IR.md, "Source locations"). */
     anvil_debug_loc_t loc;
     anvil_value_t *result;
@@ -1266,6 +1272,8 @@ const anvil_sched_model_t *anvil_ctx_schedule_model(anvil_ctx_t *ctx);
  * 0 without one, or when the parts it gives do not tile the object with
  * parts of the sizes that hook allows. */
 size_t anvil_ctx_aggregate_register_parts(anvil_ctx_t *ctx, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS]);
+/* anvil_backend_ops_t.operation_immediate for the context's CPU. */
+bool anvil_ctx_operation_immediate(anvil_ctx_t *ctx, anvil_op_t op, int64_t value, unsigned bits);
 /* anvil_backend_ops_t.register_count for the context's CPU (0 without a
  * target). */
 unsigned anvil_ctx_register_count(anvil_ctx_t *ctx, anvil_register_file_t file);

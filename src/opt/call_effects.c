@@ -130,15 +130,8 @@ bool anvil_opt_infer_call_effects(anvil_func_t *func)
     anvil_opt_cfg_t cfg;
     if (!anvil_opt_cfg_build(func, &cfg))
         return false;
-    /* Every cycle of blocks has an edge back to a block no later in
-     * reverse postorder; without proof that a loop ends, it may not. */
-    unsigned effects = 0;
-    for (size_t rank = 0; rank < cfg.reachable_count && !effects; rank++) {
-        size_t block = cfg.rpo[rank];
-        for (size_t edge = cfg.successor_offsets[block]; edge < cfg.successor_offsets[block + 1]; edge++)
-            if (cfg.rpo_rank[cfg.successors[edge]] <= rank)
-                effects |= ANVIL_EFFECT_MAY_NOT_RETURN;
-    }
+    /* Without proof that a loop ends, it may not. */
+    unsigned effects = anvil_opt_cfg_has_cycle(&cfg) ? ANVIL_EFFECT_MAY_NOT_RETURN : 0;
     for (size_t rank = 0; rank < cfg.reachable_count; rank++)
         for (const anvil_instr_t *instr = cfg.blocks[cfg.rpo[rank]]->first; instr; instr = instr->next)
             effects |= anvil_opt_instruction_effects(instr);

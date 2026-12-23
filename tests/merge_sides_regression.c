@@ -230,6 +230,84 @@ static void test_shape(anvil_arch_t arch, shape_t shape)
     anvil_ctx_destroy(built.ctx);
 }
 
+/* The sides' join is the entry, which also runs first without either:
+ *     entry: v = load p; br (v < 7), test, done
+ *     test: br (n < 0), left, right
+ *     left: store 7, p; br entry      right: store 7, p; br entry
+ *     done: ret v
+ * returns 9 for *p == 9; a store sunk into the entry would return 7.  The
+ * stores stay out of the entry. */
+static void test_entry_join(anvil_arch_t arch)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "entry_join");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *pointer = anvil_type_ptr(ctx, i32);
+    anvil_type_t *params[] = { pointer, i32 };
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_value_t *p = anvil_func_get_param(func, 0), *n = anvil_func_get_param(func, 1);
+    anvil_block_t *entry = anvil_func_get_entry(func), *test = anvil_block_create(func, "test"), *done = anvil_block_create(func, "done");
+    anvil_block_t *left = anvil_block_create(func, "left"), *right = anvil_block_create(func, "right");
+    anvil_set_insert_point(ctx, entry);
+    anvil_value_t *v = anvil_build_load(ctx, i32, p, "v");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, v, anvil_const_i32(ctx, 7), "small"), test, done);
+    anvil_set_insert_point(ctx, test);
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, n, anvil_const_i32(ctx, 0), "negative"), left, right);
+    for (int side = 0; side < 2; side++) {
+        anvil_set_insert_point(ctx, side ? right : left);
+        anvil_build_store(ctx, anvil_const_i32(ctx, 7), p);
+        anvil_build_br(ctx, entry);
+    }
+    anvil_set_insert_point(ctx, done);
+    anvil_build_ret(ctx, v);
+    char error[256] = { 0 };
+    check(anvil_func_verify(func, error, sizeof(error)), "the entry-join input is valid", arch, -1);
+    check(anvil_pass_simplify_cfg(func) != ANVIL_PASS_RUN_ERROR, "the pass runs on the entry join", arch, -1);
+    bool entry_stores = false;
+    for (const anvil_instr_t *instr = anvil_func_get_entry(func)->first; instr; instr = instr->next)
+        entry_stores |= instr->op == ANVIL_OP_STORE;
+    check(anvil_func_verify(func, error, sizeof(error)) && !entry_stores, "no store sinks into the entry", arch, -1);
+    char *output = NULL;
+    size_t length = 0;
+    check(anvil_module_codegen(module, &output, &length) == ANVIL_OK && output && length, "the entry join prints", arch, -1);
+    free(output);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* A condition chain computes its second test's work on every path:
+ *     entry: br (x u>= 48), S, X
+ *     S: t = add nowrap x, 1; br (x u<= 57), T, X
+ *     T: ret t      X: ret 0
+ * becomes one branch on (x u>= 48) & (x u<= 57) with t computed ahead of it,
+ * where x + 1 may wrap: t loses its no-wrap flag. */
+static void test_chain_flags(anvil_arch_t arch)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "chain_flags");
+    anvil_type_t *u32 = anvil_type_u32(ctx);
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, u32, &u32, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_value_t *x = anvil_func_get_param(func, 0);
+    anvil_block_t *entry = anvil_func_get_entry(func), *second = anvil_block_create(func, "second");
+    anvil_block_t *inside = anvil_block_create(func, "inside"), *outside = anvil_block_create(func, "outside");
+    anvil_set_insert_point(ctx, entry);
+    anvil_build_br_cond(ctx, anvil_build_cmp_uge(ctx, x, anvil_const_u32(ctx, 48), "low"), second, outside);
+    anvil_set_insert_point(ctx, second);
+    anvil_value_t *t = anvil_build_add(ctx, x, anvil_const_u32(ctx, 1), "t");
+    anvil_set_no_wrap(t, true);
+    anvil_build_br_cond(ctx, anvil_build_cmp_ule(ctx, x, anvil_const_u32(ctx, 57), "high"), inside, outside);
+    anvil_set_insert_point(ctx, inside);
+    anvil_build_ret(ctx, t);
+    anvil_set_insert_point(ctx, outside);
+    anvil_build_ret(ctx, anvil_const_u32(ctx, 0));
+    char error[256] = { 0 };
+    check(anvil_func_verify(func, error, sizeof(error)), "the chain input is valid", arch, -1);
+    check(anvil_pass_simplify_cfg(func) != ANVIL_PASS_RUN_ERROR, "the pass runs on the chain", arch, -1);
+    check(anvil_func_verify(func, error, sizeof(error)) && t->data.instr->parent == anvil_func_get_entry(func) && !anvil_is_no_wrap(t),
+          "the chained test's add runs ahead without its no-wrap flag", arch, -1);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* A loop's body and its exit share no work: with
  *     header: i = phi; br (i < n), body, exit
  *     body: x = n + 7; store x, p; i' = i + 1; br header
@@ -299,6 +377,8 @@ int main(void)
         for (int shape = 0; shape < SHAPE_COUNT; shape++)
             test_shape(archs[index], (shape_t)shape);
         test_allocation_failures(archs[index], SHAPE_SINK_TWO);
+        test_entry_join(archs[index]);
+        test_chain_flags(archs[index]);
         test_loop_exit_sides(archs[index]);
     }
     if (failures) {

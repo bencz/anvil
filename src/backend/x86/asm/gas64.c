@@ -798,6 +798,7 @@ static void x64_mode(x86_gas_t *gas, const void *user)
     gas->frame_reg = "rbp";
     gas->frame_dwarf_register = X86_64_DWARF_RBP;
     gas->min_gpr_move = 1;
+    gas->min_operation_bytes = 4;
     gas->outgoing_base = desc ? desc->shadow_space : 0;
     /* Above the saved RBP and the return address, and the callee's home area. */
     gas->incoming_base = X86_64_FRAME_RECORD_BYTES + gas->outgoing_base;

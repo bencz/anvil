@@ -60,6 +60,10 @@ static bool operand_width(const anvil_mir_isel_facts_t *facts, const uint8_t *de
     return *width != 0;
 }
 
+/* The narrowest operation the width facts trust to write its whole
+ * register: narrower forms may keep the register's upper bits. */
+enum { WHOLE_WRITE_BITS = 32 };
+
 /* Low bits of a GPR vreg's register that can be nonzero, from what its
  * single definition at `index` is (0: unknown). */
 static uint8_t value_width(const anvil_mir_isel_facts_t *facts, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info,
@@ -93,7 +97,7 @@ static uint8_t value_width(const anvil_mir_isel_facts_t *facts, const anvil_mir_
         unsigned left, right, width = 0;
         int64_t count = info->imm;
         bool counted = b == ANVIL_MIR_NO_VREG ? info->has_imm : anvil_mir_isel_constant(facts, b, &count);
-        if (def->size_bits < 32 || !operand_width(facts, definitions, a, false, 0, &left))
+        if (def->size_bits < WHOLE_WRITE_BITS || !operand_width(facts, definitions, a, false, 0, &left))
             return 0;
         if (info->op == ANVIL_MIR_OP_SHL)
             width = counted && count >= 0 && count < def->size_bits ? left + (unsigned)count : 0;
@@ -103,11 +107,34 @@ static uint8_t value_width(const anvil_mir_isel_facts_t *facts, const anvil_mir_
     }
     case ANVIL_MIR_OP_ZEXT:
         return source ? (uint8_t)source->size_bits : 0;
+    case ANVIL_MIR_OP_TRUNC: {
+        /* The register as it was: zero above the source's bound when that
+         * fits the narrower value. */
+        unsigned width;
+        return operand_width(facts, definitions, a, false, 0, &width) && width <= def->size_bits ? (uint8_t)width : 0;
+    }
+    case ANVIL_MIR_OP_SCALAR: {
+        /* A bit count is at most the operation's width, given an operand
+         * zero above that width (a form counting each word of the register,
+         * or the whole register, would count the rest too). */
+        unsigned width;
+        bool count = info->ir_op == ANVIL_OP_CTPOP || info->ir_op == ANVIL_OP_CTLZ || info->ir_op == ANVIL_OP_CTTZ;
+        return count && info->has_imm && info->imm > 0 && info->imm <= def->size_bits && operand_width(facts, definitions, a, false, 0, &width) &&
+                       width <= (unsigned)info->imm
+                   ? (uint8_t)bit_length((uint64_t)info->imm)
+                   : 0;
+    }
     case ANVIL_MIR_OP_LOAD:
     case ANVIL_MIR_OP_SPILL_LOAD:
         return zero_extends && zero_extends(ctx, info, def) ? (uint8_t)def->size_bits : 0;
-    case ANVIL_MIR_OP_SHR:
-        return source && anvil_mir_isel_constant(facts, b, &value) && value > 0 && value < source->size_bits ? (uint8_t)(source->size_bits - value) : 0;
+    case ANVIL_MIR_OP_SHR: {
+        /* A narrower form may keep the register's bits above the value:
+         * they are zero when the operand's are. */
+        unsigned width = source ? source->size_bits : 0;
+        if (source && def->size_bits < WHOLE_WRITE_BITS && !(operand_width(facts, definitions, a, false, 0, &width) && width <= source->size_bits))
+            return 0;
+        return source && anvil_mir_isel_constant(facts, b, &value) && value > 0 && value < width ? (uint8_t)(width - value) : 0;
+    }
     case ANVIL_MIR_OP_COPY:
         /* copy_of: the copied value, each side defined once (a bitcast's
          * signedness change); its width when it came earlier. */

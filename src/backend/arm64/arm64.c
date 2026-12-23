@@ -290,6 +290,14 @@ static bool arm64_takes_compare_immediate(anvil_backend_t *be, int64_t value, un
     return arm64_compare_immediate(value, bits > 32 ? 64 : 32);
 }
 
+/* anvil_backend_ops_t.operation_immediate: narrower operands work in a
+ * 32-bit register. */
+static bool arm64_takes_operation_immediate(anvil_backend_t *be, anvil_op_t op, int64_t value, unsigned bits)
+{
+    (void)be;
+    return arm64_operation_immediate(op, value, bits > 32 ? 64 : 32);
+}
+
 static anvil_cpu_model_t arm64_default_cpu(anvil_backend_t *be)
 {
     const arm64_abi_desc_t *abi = arm64_backend_abi(be->priv);
@@ -333,6 +341,7 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .shift_subtract_multiplies = arm64_shift_subtract_multiplies,
     .division_cost = arm64_division_cost,
     .compare_immediate = arm64_takes_compare_immediate,
+    .operation_immediate = arm64_takes_operation_immediate,
     .default_reloc_model = arm64_default_reloc_model,
     .sibling_calls = arm64_sibling_calls,
     .max_stack_alignment = arm64_max_stack_alignment,

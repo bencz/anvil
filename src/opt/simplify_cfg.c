@@ -784,6 +784,99 @@ static bool merge_sides(anvil_func_t *func, round_loops_t *loops, anvil_block_t 
     return true;
 }
 
+/* The most instructions a chained test's block may hold before its
+ * branch: what moves before the first test. */
+enum { CHAIN_SPECULATION_LIMIT = 3 };
+
+/* A two-way branch into a block S that only `block` enters, which does
+ * a little speculatable work and branches on, one of its targets shared
+ * with `block`'s other target X:
+ *     block: br c1, S, X       S: br c2, T, X     ->  br (c1 & c2), T, X
+ *     block: br c1, X, S       S: br c2, X, T     ->  br (c1 | c2), X, T
+ * and with S's targets the other way round, its condition (an integer
+ * compare only that branch reads) inverted.  The PHIs of X must take one
+ * value from `block` and S; T's take S's from `block` now.  Two tests
+ * of a range (`c >= '0' && c <= '9'`) then meet as one AND (strength
+ * reduction makes it one compare).  Returns false (context error set)
+ * only on allocation failure; *merged tells whether the IR changed. */
+static bool merge_condition_chain(anvil_func_t *func, anvil_block_t *block, bool *merged)
+{
+    *merged = false;
+    anvil_instr_t *term = block->last;
+    if (!term || term->op != ANVIL_OP_BR_COND || term->num_operands != 1 || term->true_block == term->false_block)
+        return true;
+    for (int side = 0; side < 2; side++) {
+        anvil_block_t *chained = side == 0 ? term->true_block : term->false_block;
+        anvil_block_t *shared = side == 0 ? term->false_block : term->true_block;
+        anvil_instr_t *test = chained->last;
+        if (chained == block || chained == func->entry || chained->num_preds != 1 || chained->preds[0] != block || !test ||
+            test->op != ANVIL_OP_BR_COND || test->num_operands != 1 || test->true_block == test->false_block ||
+            (test->true_block != shared && test->false_block != shared) || speculated_count(chained) > CHAIN_SPECULATION_LIMIT ||
+            (chained->first && chained->first->op == ANVIL_OP_PHI))
+            continue;
+        anvil_block_t *target = test->true_block == shared ? test->false_block : test->true_block;
+        if (target == chained || target == block || target == shared)
+            continue;
+        bool phis_agree = true;
+        for (anvil_instr_t *phi = shared->first; phi && phi->op == ANVIL_OP_PHI && phis_agree; phi = phi->next)
+            phis_agree = anvil_opt_same_operand(phi_incoming(phi, block), phi_incoming(phi, chained));
+        if (!phis_agree)
+            continue;
+        /* T is reached when the first test leads into S (c1 on side 0) and
+         * the second leads on to T: c2 must say the same (inverted when
+         * T is S's false target); side 0 takes T on c1 & c2, side 1 takes
+         * X on c1 | c2. */
+        bool target_on_true = test->true_block == target;
+        bool invert = side == 0 ? !target_on_true : target_on_true;
+        anvil_value_t *second = test->operands[0];
+        anvil_instr_t *compare = second->kind == ANVIL_VAL_INSTR ? second->data.instr : NULL;
+        anvil_op_t inverse = ANVIL_OP_NOP;
+        anvil_fcmp_pred_t inverse_pred;
+        if (invert && (!compare || compare->parent != chained || !anvil_op_is_compare(compare->op) ||
+                       !anvil_opt_inverse_compare(compare->op, compare->fcmp_pred, &inverse, &inverse_pred)))
+            continue;
+        /* Only tests that become one compare are worth the evaluation of
+         * the second on every path; the inverse is tried in place, and an
+         * inverted compare must have no other reader. */
+        anvil_op_t original = compare ? compare->op : ANVIL_OP_NOP;
+        if (invert)
+            compare->op = inverse;
+        bool combines = anvil_opt_tests_combine(term->operands[0], second, side == 1);
+        if (invert)
+            compare->op = original;
+        if (!combines || (invert && anvil_opt_count_readers(func, second, 2) != 1))
+            continue;
+        anvil_ctx_t *ctx = func->owner_ctx;
+        anvil_instr_t *combined = anvil_opt_make_instr(ctx, side == 0 ? ANVIL_OP_AND : ANVIL_OP_OR, anvil_type_i1(ctx), term->operands[0], second,
+                                                       "chain");
+        if (!combined)
+            return false;
+        if (invert)
+            compare->op = inverse;
+        /* The AND or OR reads the second test on every path, where the
+         * no-wrap and exact guarantees held only past the first. */
+        for (anvil_instr_t *instr = chained->first; instr != chained->last; instr = instr->next)
+            instr->no_wrap = false;
+        hoist_side(chained, term);
+        anvil_opt_insert_before(term, combined);
+        term->operands[0] = combined->result;
+        if (side == 0)
+            term->true_block = target;
+        else
+            term->false_block = target;
+        for (anvil_instr_t *phi = target->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
+            for (size_t item = 0; item < phi->num_phi_incoming; item++)
+                if (phi->phi_blocks[item] == chained)
+                    phi->phi_blocks[item] = block;
+        for (anvil_instr_t *phi = shared->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
+            anvil_opt_phi_remove_incoming(phi, chained);
+        remove_block(func, chained);
+        *merged = true;
+        return true;
+    }
+    return true;
+}
+
 /* If-conversion of a two-way branch whose sides do little:
  *     br_cond c, T, F  ->  T/F (speculatable work) ->  J: x = phi [a, T], [b, F]
  * becomes T's and F's work before the branch, x = select c, a, b and a
@@ -914,26 +1007,57 @@ static bool defined_in(const anvil_value_t *value, const anvil_block_t *block)
     return value && value->kind == ANVIL_VAL_INSTR && value->data.instr->parent == block;
 }
 
-/* Whether `value` (defined in `join`; NULL: every value `join` defines) is
- * used only in `join` and as the value a PHI of a successor takes from
- * `join`: one walk of the function either way. */
-static bool used_only_through(anvil_func_t *func, const anvil_value_t *value, const anvil_block_t *join)
+/* Whether the readers the def-use `uses` lists of `value` (defined in
+ * `join`) are in `join` or successor PHIs taking it from `join`. */
+static bool read_only_through(const anvil_def_use_t *uses, const anvil_value_t *value, const anvil_block_t *join)
 {
-    for (anvil_block_t *block = func->blocks; block; block = block->next) {
-        if (block == join)
+    size_t index = anvil_def_use_definition(uses, value);
+    if (index == SIZE_MAX)
+        return false;
+    for (size_t use = uses->use_offsets[index]; use < uses->use_offsets[index + 1]; use++) {
+        const anvil_instr_t *user = uses->instructions[uses->users[use]];
+        if (user->parent == join)
             continue;
-        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
-            for (size_t operand = 0; operand < instr->num_operands; operand++) {
-                const anvil_value_t *read = instr->operands[operand];
-                if (value ? read != value : !defined_in(read, join))
-                    continue;
-                if (instr->op != ANVIL_OP_PHI || instr->phi_blocks[operand] != join)
-                    return false;
-            }
-        }
+        for (size_t operand = 0; operand < user->num_operands; operand++)
+            if (user->operands[operand] == value && (user->op != ANVIL_OP_PHI || user->phi_blocks[operand] != join))
+                return false;
     }
     return true;
 }
+
+/* The def-use of the function, built on first use by the threading of one
+ * round of the pass (the IR does not change before its first thread, after
+ * which the round starts again). */
+typedef struct {
+    anvil_def_use_t uses;
+    bool built;
+} round_uses_t;
+
+static const anvil_def_use_t *round_uses(anvil_func_t *func, round_uses_t *round)
+{
+    if (!round->built && !anvil_def_use_build(func, &round->uses))
+        return NULL;
+    round->built = true;
+    return &round->uses;
+}
+
+static void round_uses_destroy(round_uses_t *round)
+{
+    if (round->built)
+        anvil_def_use_destroy(&round->uses);
+    round->built = false;
+}
+
+/* Whether every value `join` defines is read only in `join` or by successor
+ * PHIs taking it from `join`. */
+static bool defined_only_through(const anvil_def_use_t *uses, const anvil_block_t *join)
+{
+    for (const anvil_instr_t *instr = join->first; instr; instr = instr->next)
+        if (instr->result && !read_only_through(uses, instr->result, join))
+            return false;
+    return true;
+}
+
 
 /* The value `phi`, in a successor of `join`, takes once the edge from
  * `from` skips `join`: what it took from `join`, through `join`'s PHI;
@@ -988,8 +1112,6 @@ static bool mark_region(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, size_t joi
     stack[depth++] = target;
     while (depth) {
         size_t block = stack[--depth];
-        if (anvil_opt_cfg_dominates(cfg, target, block))
-            mark[block] = REGION_DOMINATED;
         for (size_t edge = cfg->successor_offsets[block]; edge < cfg->successor_offsets[block + 1]; edge++) {
             size_t successor = cfg->successors[edge];
             if (successor != join && !mark[successor]) {
@@ -999,6 +1121,18 @@ static bool mark_region(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, size_t joi
         }
     }
     free(stack);
+    /* In reverse postorder a block's immediate dominator comes first: a
+     * block of the region is dominated by `target` when it is `target` or
+     * its immediate dominator is (the tree walked only for one outside the
+     * region, `join`'s side of a loop), one step each instead of a walk up
+     * the tree per block. */
+    for (size_t rank = 0; rank < cfg->reachable_count; rank++) {
+        size_t block = cfg->rpo[rank], up = cfg->idom[block];
+        if (!mark[block])
+            continue;
+        if (block == target || (up < cfg->count && mark[up] ? mark[up] == REGION_DOMINATED : anvil_opt_cfg_dominates(cfg, target, block)))
+            mark[block] = REGION_DOMINATED;
+    }
     return true;
 }
 
@@ -1153,13 +1287,31 @@ static bool rotates_loop(const anvil_opt_cfg_t *cfg, const unsigned char *mark, 
     return false;
 }
 
-/* Sends `from`'s edge into `join` straight to `target` where the join's
- * PHIs can be repaired (repairable); *threaded tells whether it did.
- * False only on allocation failure. */
-static bool try_thread(anvil_func_t *func, thread_state_t *state, anvil_block_t *join, anvil_block_t *from, anvil_block_t *target, bool *threaded)
+/* Whether every loop keeps one entry once `from`'s edge into `join` goes
+ * straight to `target` (`mark`: the region mark_region gives them).  An
+ * edge from outside a loop `join` heads into the part of its body
+ * `target` leads to (rotates_loop) makes `target` a second entry, unless
+ * `from` is the header's only predecessor outside the loop: then
+ * `target` becomes its single entry and `join` part of its body. */
+static bool keeps_single_entry(const anvil_opt_cfg_t *cfg, const unsigned char *mark, const anvil_block_t *join, const anvil_block_t *from)
+{
+    if (!rotates_loop(cfg, mark, join, from))
+        return true;
+    size_t header = anvil_opt_cfg_index(cfg, join), source = anvil_opt_cfg_index(cfg, from);
+    for (size_t edge = cfg->predecessor_offsets[header]; edge < cfg->predecessor_offsets[header + 1]; edge++) {
+        size_t predecessor = cfg->predecessors[edge];
+        if (predecessor != source && !anvil_opt_cfg_dominates(cfg, header, predecessor))
+            return false;
+    }
+    return true;
+}
+
+/* The CFG of `func` with `join`'s PHI count, built on the state's first
+ * use, and the region from `join` through `target` marked.  False only on
+ * allocation failure. */
+static bool thread_state_mark(anvil_func_t *func, thread_state_t *state, anvil_block_t *join, anvil_block_t *target)
 {
     anvil_ctx_t *ctx = func->owner_ctx;
-    *threaded = false;
     if (!state->built) {
         for (anvil_instr_t *phi = join->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
             state->phi_count++;
@@ -1172,10 +1324,39 @@ static bool try_thread(anvil_func_t *func, thread_state_t *state, anvil_block_t 
             return false;
     }
     memset(state->needs, 0, (state->phi_count ? state->phi_count : 1) * sizeof(*state->needs));
-    if (!mark_region(ctx, &state->cfg, anvil_opt_cfg_index(&state->cfg, join), anvil_opt_cfg_index(&state->cfg, target), state->mark))
+    return mark_region(ctx, &state->cfg, anvil_opt_cfg_index(&state->cfg, join), anvil_opt_cfg_index(&state->cfg, target), state->mark);
+}
+
+/* Sends `from`'s edge into `join` straight to `target` where the join's
+ * PHIs can be repaired (repairable) and every loop keeps one entry
+ * (keeps_single_entry); *threaded tells whether it did.  False only on
+ * allocation failure. */
+static bool try_thread(anvil_func_t *func, thread_state_t *state, anvil_block_t *join, anvil_block_t *from, anvil_block_t *target, bool *threaded)
+{
+    anvil_ctx_t *ctx = func->owner_ctx;
+    *threaded = false;
+    if (!join->first || join->first->op != ANVIL_OP_PHI) {
+        /* Without PHIs, what `join` defines is read only inside it or by
+         * successor PHIs taking it from `join` (the callers' condition:
+         * an empty join, or decided_edges' read_only_through), so no use
+         * past it needs a repair: only target's PHIs need a value for it. */
+        for (anvil_instr_t *phi = target->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
+            if (!threaded_value(phi, join, from))
+                return true;
+        if (!thread_state_mark(func, state, join, target))
+            return false;
+        if (!keeps_single_entry(&state->cfg, state->mark, join, from))
+            return true;
+        if (!redirect_through(ctx, join, from, target))
+            return false;
+        *threaded = true;
+        return true;
+    }
+    if (!thread_state_mark(func, state, join, target))
         return false;
     if (!repairable(func, &state->cfg, state->mark, join, from, target, state->needs) ||
-        (any_needed(state->needs, state->phi_count) && rotates_loop(&state->cfg, state->mark, join, from)))
+        (any_needed(state->needs, state->phi_count) && rotates_loop(&state->cfg, state->mark, join, from)) ||
+        !keeps_single_entry(&state->cfg, state->mark, join, from))
         return true;
     if (!redirect_repairing(func, &state->cfg, state->mark, join, from, target, state->needs, state->phi_count))
         return false;
@@ -1190,7 +1371,7 @@ static bool try_thread(anvil_func_t *func, thread_state_t *state, anvil_block_t 
  * the branch where `repairable` allows (a loop's body and exit read its
  * header's PHIs).  Returns false (context error set) only on allocation
  * failure; *threaded tells whether the IR changed. */
-static bool thread_known_branch(anvil_func_t *func, anvil_block_t *join, bool *threaded)
+static bool thread_known_branch(anvil_func_t *func, round_uses_t *round, anvil_block_t *join, bool *threaded)
 {
     *threaded = false;
     anvil_instr_t *term = join->last;
@@ -1216,8 +1397,18 @@ static bool thread_known_branch(anvil_func_t *func, anvil_block_t *join, bool *t
     } else if (term->operands[0]->kind == ANVIL_VAL_INSTR && term->operands[0]->data.instr->parent == join) {
         decided = term->operands[0]->data.instr;
     }
-    if (!decided || (compare && !used_only_through(func, compare->result, join)))
+    bool constant_incoming = false;
+    for (size_t item = 0; decided && item < decided->num_phi_incoming; item++)
+        constant_incoming |= decided->operands[item]->kind == ANVIL_VAL_CONST_INT;
+    if (!constant_incoming)
         return true;
+    if (compare) {
+        const anvil_def_use_t *uses = round_uses(func, round);
+        if (!uses)
+            return false;
+        if (!read_only_through(uses, compare->result, join))
+            return true;
+    }
     anvil_ctx_t *ctx = func->owner_ctx;
     thread_state_t state = {0};
     bool ok = true;
@@ -1248,6 +1439,139 @@ static bool thread_known_branch(anvil_func_t *func, anvil_block_t *join, bool *t
         ok = try_thread(func, &state, join, from, target, threaded);  /* threaded: predecessor lists are stale */
     }
     thread_state_destroy(&state);
+    return ok;
+}
+
+
+/* The most times one run of the pass solves the value facts for
+ * threading (each solve threads every edge it decides); the cleanup after
+ * SCCP (anvil_opt_clean_cfg) solves none, the pipeline's own run following. */
+enum { RANGE_SOLVE_LIMIT = 8 };
+
+/* One edge the value facts decide: `from`'s edge into `join`, whose
+ * branch `term` then takes its true side when `taken`. */
+typedef struct {
+    anvil_block_t *join, *from;
+    anvil_instr_t *term;
+    bool taken;
+} ranged_edge_t;
+
+/* The integer compare a join with two or more predecessors holds after its
+ * PHIs, if any, and before the two-way branch on it, which is all it holds;
+ * NULL for any other block. */
+static anvil_instr_t *ranged_compare(const anvil_block_t *join)
+{
+    anvil_instr_t *term = join->last;
+    anvil_instr_t *compare = term && term->prev && term->prev->op != ANVIL_OP_PHI ? term->prev : NULL;
+    if (!term || term->op != ANVIL_OP_BR_COND || term->true_block == term->false_block || !compare || compare->num_operands != 2 ||
+        !anvil_op_is_compare(compare->op) || term->operands[0] != compare->result || (compare->prev && compare->prev->op != ANVIL_OP_PHI) ||
+        join->num_preds < 2)
+        return NULL;
+    return compare;
+}
+
+/* The edges into `join` on which the facts decide its branch, appended to
+ * edges[*count].  `join` holds a ranged_compare read only by its branch and
+ * by successor PHIs taking it from `join`; an operand that is a PHI of
+ * `join` is read as its value from each edge (a range a dominating test
+ * leaves, `x > 10` then `x > 5`). */
+static void decided_edges(const anvil_value_facts_t *facts, const anvil_def_use_t *uses, anvil_block_t *join, ranged_edge_t *edges,
+                          size_t *count)
+{
+    anvil_instr_t *term = join->last;
+    anvil_instr_t *compare = ranged_compare(join);
+    if (!compare || !read_only_through(uses, compare->result, join))
+        return;
+    for (size_t p = 0; p < join->num_preds; p++) {
+        anvil_block_t *from = join->preds[p];
+        if (from == join || !from->last)
+            continue;
+        anvil_int_facts_t sides[2];
+        bool known_sides = true;
+        for (size_t operand = 0; operand < 2 && known_sides; operand++) {
+            const anvil_value_t *value = compare->operands[operand];
+            if (value->kind == ANVIL_VAL_INSTR && value->data.instr->parent == join)
+                value = incoming_for(value->data.instr, from);
+            known_sides = value != NULL;
+            if (value)
+                sides[operand] = anvil_opt_facts_on_edge(facts, value, from, join);
+        }
+        int known = known_sides ? anvil_opt_facts_decide(compare->op, sides[0], sides[1]) : -1;
+        if (known >= 0)
+            edges[(*count)++] = (ranged_edge_t){ join, from, term, known != 0 };
+    }
+}
+
+/* Jump threading on value facts: a predecessor on whose edge the facts
+ * decide a join's branch (decided_edges) goes straight to the successor it
+ * chooses.  Without a ranged_compare in the function nothing is solved;
+ * otherwise the facts of the compares and of the branches into their
+ * joins are solved once (anvil_opt_value_facts_for) and every decided
+ * edge is threaded:
+ * threading an edge only moves the executions crossing it onto the new
+ * one, so an edge still there is crossed by fewer executions and keeps its
+ * decision, and the branch still chooses its side (whichever block it
+ * names by then).  *solves is how many more solves this run may make.
+ * Returns false (context error set) only on allocation failure; *threaded
+ * tells whether the IR changed. */
+static bool thread_ranged_branches(anvil_func_t *func, round_uses_t *round, unsigned *solves, bool *threaded)
+{
+    *threaded = false;
+    if (!*solves)
+        return true;
+    size_t candidates = 0, joins = 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        candidates += block->num_preds;
+        joins += ranged_compare(block) != NULL;
+    }
+    if (!joins)
+        return true;
+    (*solves)--;
+    const anvil_def_use_t *uses = round_uses(func, round);
+    anvil_opt_cfg_t cfg;
+    if (!uses || !anvil_opt_cfg_build(func, &cfg))
+        return false;
+    const anvil_value_t **queries = anvil_ctx_calloc(func->owner_ctx, joins + candidates, sizeof(*queries));
+    size_t asked = 0;
+    for (anvil_block_t *block = func->blocks; block && queries; block = block->next) {
+        anvil_instr_t *compare = ranged_compare(block);
+        if (!compare)
+            continue;
+        queries[asked++] = compare->result;
+        for (size_t p = 0; p < block->num_preds; p++) {
+            const anvil_instr_t *branch = block->preds[p]->last;
+            if (branch && (branch->op == ANVIL_OP_BR_COND || branch->op == ANVIL_OP_SWITCH) && branch->num_operands)
+                queries[asked++] = branch->operands[0];
+        }
+    }
+    anvil_value_facts_t *facts = queries ? anvil_opt_value_facts_for(func, uses, &cfg, queries, asked) : NULL;
+    free(queries);
+    ranged_edge_t *edges = facts ? anvil_ctx_calloc(func->owner_ctx, candidates ? candidates : 1, sizeof(*edges)) : NULL;
+    size_t count = 0;
+    if (edges) {
+        for (anvil_block_t *block = func->blocks; block; block = block->next)
+            decided_edges(facts, uses, block, edges, &count);
+    }
+    anvil_opt_value_facts_destroy(facts);
+    anvil_opt_cfg_destroy(&cfg);
+    round_uses_destroy(round);
+    if (!edges)
+        return false;
+    bool ok = true;
+    for (size_t k = 0; k < count && ok; k++) {
+        ranged_edge_t *edge = &edges[k];
+        anvil_instr_t *term = edge->term;
+        anvil_block_t *target = edge->taken ? term->true_block : term->false_block;
+        if (edge->join->last != term || term->true_block == term->false_block || target == edge->join ||
+            !anvil_opt_branches_to(edge->from, edge->join) || anvil_opt_branches_to(edge->from, target))
+            continue;
+        thread_state_t thread = {0};
+        bool done;
+        ok = try_thread(func, &thread, edge->join, edge->from, target, &done);
+        thread_state_destroy(&thread);
+        *threaded |= done;
+    }
+    free(edges);
     return ok;
 }
 
@@ -1357,7 +1681,7 @@ static int edge_implies(const anvil_value_t *cond, const anvil_block_t *from, co
  * elsewhere (a loop's exit test of the value its loop tested): an edge that
  * implies the condition goes straight to the successor it chooses.  Returns
  * false (context error set) only on allocation failure. */
-static bool thread_implied_branch(anvil_func_t *func, anvil_block_t *join, bool *threaded)
+static bool thread_implied_branch(anvil_func_t *func, round_uses_t *round, anvil_block_t *join, bool *threaded)
 {
     *threaded = false;
     anvil_instr_t *term = join->last;
@@ -1385,7 +1709,10 @@ static bool thread_implied_branch(anvil_func_t *func, anvil_block_t *join, bool 
         return true;  /* the next round threads the emptied join */
     }
     /* PHIs read only through the join let it go with its last edge. */
-    bool contained = used_only_through(func, NULL, join);
+    const anvil_def_use_t *uses = round_uses(func, round);
+    if (!uses)
+        return false;
+    bool contained = defined_only_through(uses, join);
     thread_state_t state = {0};
     bool ok = true;
     for (size_t p = 0; p < join->num_preds && ok && !*threaded; p++) {
@@ -1481,8 +1808,7 @@ static bool try_merge_blocks(anvil_func_t *func, anvil_block_t *block)
     return true;
 }
 
-/* Simplify CFG pass */
-anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
+static anvil_pass_result_t simplify_cfg(anvil_func_t *func, unsigned ranged_solves)
 {
     if (!func || !func->parent || !func->parent->ctx)
         return ANVIL_PASS_RUN_ERROR;
@@ -1526,9 +1852,24 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
                 changed = true;
             }
         }
+        /* Tests chained through a block that only tests become one, before
+         * threading takes the chain's edges apart. */
+        for (anvil_block_t *block = func->blocks; block && !any_changed; block = block->next) {
+            bool merged;
+            if (!merge_condition_chain(func, block, &merged)) {
+                block_index_destroy(&index);
+                return ANVIL_PASS_RUN_ERROR;
+            }
+            if (merged) {
+                any_changed = true;
+                changed = true;
+            }
+        }
+        round_uses_t round = {0};
         for (anvil_block_t *block = func->blocks; block && !any_changed; block = block->next) {
             bool threaded;
-            if (!thread_known_branch(func, block, &threaded) || (!threaded && !thread_implied_branch(func, block, &threaded))) {
+            if (!thread_known_branch(func, &round, block, &threaded) || (!threaded && !thread_implied_branch(func, &round, block, &threaded))) {
+                round_uses_destroy(&round);
                 block_index_destroy(&index);
                 return ANVIL_PASS_RUN_ERROR;
             }
@@ -1537,6 +1878,17 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
                 changed = true;
             }
         }
+        if (!any_changed) {
+            bool threaded;
+            if (!thread_ranged_branches(func, &round, &ranged_solves, &threaded)) {
+                round_uses_destroy(&round);
+                block_index_destroy(&index);
+                return ANVIL_PASS_RUN_ERROR;
+            }
+            any_changed |= threaded;
+            changed |= threaded;
+        }
+        round_uses_destroy(&round);
 
         if (any_changed) {
             block_index_destroy(&index);
@@ -1768,4 +2120,16 @@ done:
     free(worklist);
     block_index_destroy(&index);
     return status;
+}
+
+anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
+{
+    return simplify_cfg(func, RANGE_SOLVE_LIMIT);
+}
+
+bool anvil_opt_clean_cfg(anvil_func_t *func, bool *changed)
+{
+    anvil_pass_result_t result = simplify_cfg(func, 0);
+    *changed = result == ANVIL_PASS_RUN_CHANGED;
+    return result != ANVIL_PASS_RUN_ERROR;
 }

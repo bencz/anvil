@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "asm_text.h"
+
 static int failures = 0;
 
 #define CHECK(cond, msg) do { \

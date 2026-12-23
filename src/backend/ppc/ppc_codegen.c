@@ -293,6 +293,13 @@ size_t anvil_ppc_backend_aggregate_register_parts(anvil_backend_t *be, anvil_cc_
     return anvil_agg_register_parts(image, words, ppc_agg_target_of(desc), parts);
 }
 
+bool anvil_ppc_backend_operation_immediate(anvil_backend_t *be, anvil_op_t op, int64_t value, unsigned bits)
+{
+    const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);
+    bool prefixed = desc && (ppc_usable_features(desc, anvil_ctx_get_cpu_features(be->ctx)) & ANVIL_FEATURE_PPC_PREFIXED);
+    return desc && bits <= desc->word_size * 8 && ppc_operation_immediate(op, value, bits > 32, prefixed);
+}
+
 anvil_value_t *anvil_ppc_backend_build_va_arg(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name)
 {
     const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);

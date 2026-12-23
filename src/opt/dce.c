@@ -62,8 +62,6 @@ static bool dce_map_insert(anvil_ctx_t *ctx, dce_map_t *map,
     return false;
 }
 
-/* Ordinary loads can fault and volatile loads are observable: a load stays
- * unless load_cannot_fault proves the first false and it is not volatile. */
 static bool has_side_effects(const anvil_instr_t *instr)
 {
     if (anvil_op_is_atomic(instr->op))
@@ -82,15 +80,39 @@ static bool load_cannot_fault(const anvil_instr_t *instr)
            anvil_memory_cannot_fault(instr->operands[0], instr->result->type->size);
 }
 
+/* Whether a later access of `load`'s block repeats its fault: a load of the
+ * same address (the verifier gives every access through one pointer its
+ * pointee type, so it reads the same bytes), or a store there when
+ * `stores_repeat` (anvil_arch_info_t.writes_imply_reads), reached through
+ * instructions without effects or loads that cannot fault, so nothing
+ * observable runs between them. */
+static bool fault_repeated(const anvil_instr_t *load, bool stores_repeat)
+{
+    if (load->op != ANVIL_OP_LOAD || load->memory_access.is_volatile)
+        return false;
+    const anvil_value_t *address = load->operands[0];
+    for (const anvil_instr_t *next = load->next; next; next = next->next) {
+        const anvil_value_t *accessed = next->op == ANVIL_OP_LOAD ? next->operands[0] : next->op == ANVIL_OP_STORE && stores_repeat ? next->operands[1] : NULL;
+        if (accessed && accessed == address)
+            return true;
+        if (has_side_effects(next) && !load_cannot_fault(next))
+            return false;
+    }
+    return false;
+}
+
 /* Whether the instruction runs whatever reads its result: effects, control
- * flow, and anything without a result but a call. */
-static bool is_root(const anvil_instr_t *instr)
+ * flow, and anything without a result but a call.  Ordinary loads can fault
+ * and volatile loads are observable: a load stays unless it is not volatile
+ * and load_cannot_fault proves the first false or fault_repeated finds the
+ * same fault after it. */
+static bool is_root(const anvil_instr_t *instr, bool stores_repeat)
 {
     if (instr->op == ANVIL_OP_NOP)
         return false;
     if (!instr->result && instr->op != ANVIL_OP_CALL)
         return true;
-    return has_side_effects(instr) && !load_cannot_fault(instr);
+    return has_side_effects(instr) && !load_cannot_fault(instr) && !fault_repeated(instr, stores_repeat);
 }
 
 anvil_pass_result_t anvil_pass_dce(anvil_func_t *func)
@@ -151,8 +173,10 @@ anvil_pass_result_t anvil_pass_dce(anvil_func_t *func)
     }
 
     size_t tail = 0;
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    bool stores_repeat = arch && arch->writes_imply_reads;
     for (size_t i = 0; i < count; i++) {
-        if (is_root(nodes[i].instr)) {
+        if (is_root(nodes[i].instr, stores_repeat)) {
             nodes[i].live = true;
             worklist[tail++] = i;
         }

@@ -421,6 +421,10 @@ typedef struct {
     /* A 32-bit integer operation leaves the 64-bit register zero above
      * its result: an unsigned word widens for nothing. */
     bool narrow_results_zero_extended;
+    /* No protection lets a store write where a load may not read (page
+     * tables and protection keys have no write-only access): a store
+     * faults wherever a load of its bytes would. */
+    bool writes_imply_reads;
     /* The assembly syntax the architecture prints. */
     anvil_syntax_t syntax;
     /* The ABI alignment of 64-bit integers and doubles (their size is the
@@ -1297,7 +1301,7 @@ anvil_value_t *anvil_build_umulh(anvil_ctx_t *ctx, anvil_value_t *lhs, anvil_val
 anvil_value_t *anvil_build_smulh(anvil_ctx_t *ctx, anvil_value_t *lhs, anvil_value_t *rhs, const char *name);
 anvil_value_t *anvil_build_neg(anvil_ctx_t *ctx, anvil_value_t *val, const char *name);
 /* No-wrap: the frontend guarantees that the exact result of an integer
- * add, sub or mul (each lane of a vector) lies in the range of its type
+ * add, sub, mul or neg (each lane of a vector) lies in the range of its type
  * under the type's signedness: a signed type does not overflow, an unsigned
  * one does not carry or borrow.  A flagged operation whose exact result
  * falls outside that range is undefined behavior, which lets the optimizer
@@ -1776,6 +1780,11 @@ typedef struct anvil_backend_ops {
      * instruction itself, neither built in a register nor read from memory
      * (NULL: never). */
     bool (*compare_immediate)(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
+    /* Whether, on the current CPU, an add, sub, mul, and, or or xor (`op`)
+     * of two `bits`-wide integers takes `value` (its low `bits` bits) as
+     * its second operand without first building it in a register (NULL:
+     * never). */
+    bool (*operation_immediate)(anvil_backend_t *be, anvil_op_t op, int64_t value, unsigned bits);
     /* The largest alignment, for the current ABI, an object on the stack
      * (the stack's own alignment) and a global object (what the object
      * format places) can have (NULL: the types' natural ones only). */

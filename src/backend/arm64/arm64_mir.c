@@ -1000,6 +1000,37 @@ static bool mir_logical_imm(int64_t value, unsigned width)
     return transitions == 2;
 }
 
+/* The right operand of binary `op` on `width`-bit registers as an
+ * immediate (`value` in that width): an arithmetic one, a multiply by a
+ * shift form, a bitmask one, any shift count. */
+static bool mir_binary_immediate(anvil_mir_opcode_t op, int64_t value, unsigned width)
+{
+    unsigned shift;
+    switch (op) {
+    case ANVIL_MIR_OP_ADD:
+    case ANVIL_MIR_OP_SUB:
+        return mir_arith_imm(value);
+    case ANVIL_MIR_OP_MUL:
+        return anvil_mir_isel_mul_form(value, width, &shift) != ANVIL_MIR_MUL_MULTIPLY;
+    case ANVIL_MIR_OP_AND:
+    case ANVIL_MIR_OP_OR:
+    case ANVIL_MIR_OP_XOR:
+        return mir_logical_imm(value, width);
+    case ANVIL_MIR_OP_SHL:
+    case ANVIL_MIR_OP_SHR:
+    case ANVIL_MIR_OP_SAR:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool arm64_operation_immediate(anvil_op_t op, int64_t value, unsigned width)
+{
+    anvil_mir_opcode_t mir_op;
+    return anvil_ir_binary_op(op, &mir_op) && mir_binary_immediate(mir_op, mir_imm_in_width(value, width), width);
+}
+
 /* Mirrors the immediate forms chosen by mir_emit_binary and mir_emit_cmp. */
 static bool mir_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value)
 {
@@ -1025,19 +1056,14 @@ static bool mir_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
     switch (info->op) {
     case ANVIL_MIR_OP_ADD:
     case ANVIL_MIR_OP_SUB:
-        return use == 1 && mir_arith_imm(v);
-    case ANVIL_MIR_OP_MUL: {
-        unsigned shift;
-        return use == 1 && anvil_mir_isel_mul_form(v, width, &shift) != ANVIL_MIR_MUL_MULTIPLY;
-    }
+    case ANVIL_MIR_OP_MUL:
     case ANVIL_MIR_OP_AND:
     case ANVIL_MIR_OP_OR:
     case ANVIL_MIR_OP_XOR:
-        return use == 1 && mir_logical_imm(v, width);
     case ANVIL_MIR_OP_SHL:
     case ANVIL_MIR_OP_SHR:
     case ANVIL_MIR_OP_SAR:
-        return use == 1;
+        return use == 1 && mir_binary_immediate(info->op, v, width);
     case ANVIL_MIR_OP_SCALAR:
         return info->ir_op == ANVIL_OP_ROTL && use == 1;
     default: {

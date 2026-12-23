@@ -4,6 +4,7 @@
 #include <anvil/anvil_machine.h>
 #include <anvil/anvil_x86_64_mir.h>
 #include "platform/host.h"
+#include "asm_text.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -332,9 +333,7 @@ static void test_far_got_addend(void)
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         for (int negative = 0; negative < 2; negative++) {
             char *text = far_got_code(cases[i].arch, negative ? -48000 : 48000);
-            size_t offsets = 0;
-            for (const char *at = text ? strstr(text, "48000") : NULL; at; at = strstr(at + 1, "48000"))
-                offsets++;
+            size_t offsets = count_occurrences(text, "48000");
             bool spelled = text && offsets == 1 && strstr(text, cases[i].offset[negative]) && (negative || !strstr(text, "-48000"));
             CHECK(text && strstr(text, cases[i].got), "the external symbol's address comes from the GOT");
             CHECK(spelled, "the 48000-byte offset is added once after the GOT load, with its sign, in a form that holds it");

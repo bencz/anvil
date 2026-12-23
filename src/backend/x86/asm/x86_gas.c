@@ -1196,7 +1196,7 @@ static bool fold_scaled_index(x86_gas_t *gas, size_t index, const anvil_mir_inst
     else if (anvil_mir_isel_mul_form(count, bits, &shift) != ANVIL_MIR_MUL_SHIFT)
         return false;
     unsigned scale = shift < CHAR_BIT * sizeof(unsigned) ? 1u << shift : 0;
-    if (shift == 0 || !x86_address_mode(NULL, scale, 0, 0, ANVIL_MIR_INDEX_PLAIN))
+    if (scale < 2 || !x86_address_mode(NULL, scale, 0, 0, ANVIL_MIR_INDEX_PLAIN))
         return false;
     size_t reader = anvil_mir_isel_fold_reader(gas->mir, &gas->isel, index, SCALED_INDEX_WINDOW, false);
     anvil_mir_instr_info_t next;

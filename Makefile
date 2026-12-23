@@ -160,6 +160,8 @@ OPT_SRCS = \
 	$(SRC_DIR)/opt/licm.c \
 	$(SRC_DIR)/opt/loop_utils.c \
 	$(SRC_DIR)/opt/sccp.c \
+	$(SRC_DIR)/opt/value_facts.c \
+	$(SRC_DIR)/opt/demanded_bits.c \
 	$(SRC_DIR)/opt/known_bits.c \
 	$(SRC_DIR)/opt/opt.c \
 	$(SRC_DIR)/opt/const_fold.c \
@@ -260,6 +262,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/bit_count_regression \
 	$(BUILD_DIR)/tests/loop_preheader_regression \
 	$(BUILD_DIR)/tests/no_wrap_regression \
+	$(BUILD_DIR)/tests/value_range_regression \
 	$(BUILD_DIR)/tests/count_loop_regression \
 	$(BUILD_DIR)/tests/operand_fold_regression \
 	$(BUILD_DIR)/tests/memory_update_regression \

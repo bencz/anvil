@@ -220,7 +220,7 @@ parameter of the function, or a result of one of its instructions), before the o
 - Integer `add`, `sub`, `mul` and integer `neg` wrap modulo `2^N`, where `N`
   is the semantic bit width. Signed overflow is therefore not a separate IR
   event for these opcodes.
-- An integer `add`, `sub` or `mul` may carry the **no-wrap** flag
+- An integer `add`, `sub`, `mul` or `neg` may carry the **no-wrap** flag
   (`anvil_set_no_wrap`, dumped as `nowrap`): the frontend guarantees that
   the exact mathematical result (per lane, for vectors) lies in the range
   of the result type under its signedness: no signed overflow for a
@@ -231,7 +231,10 @@ parameter of the function, or a result of one of its instructions), before the o
   therefore treat a flagged operation as exact arithmetic: the extension
   of a flagged sum is the sum of the extensions, and a counter stepped by
   a flagged increment widens to a register-width one. Passes that rewrite
-  or merge flagged operations drop the flag unless it still holds.
+  or merge flagged operations drop the flag unless it still holds, and so
+  do those that move one where the guarantee was not given (a condition
+  chain's second test computed on every path); a select depends only on
+  the arm it takes, so if-conversion keeps the flags of its arms.
 - On an integer `trunc` the same flag means **exact**: the source equals
   the result extended by the result type's signedness (sign for a signed
   type, zero for an unsigned one), so no bits are lost. Otherwise the

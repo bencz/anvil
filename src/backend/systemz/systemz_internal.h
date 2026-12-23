@@ -34,6 +34,13 @@ static inline bool systemz_short_displacement(int64_t disp)
     return disp >= 0 && disp <= SYSTEMZ_SHORT_DISP_MAX;
 }
 
+/* The value an immediate has as the operand of a 32-bit or `wide` 64-bit
+ * operation: the 32-bit forms read its low word, sign-extended. */
+static inline int64_t systemz_imm_in_width(int64_t value, bool wide)
+{
+    return wide ? value : (int64_t)(int32_t)value;
+}
+
 /* A signed halfword immediate (RI and SIL forms). */
 static inline bool systemz_simm16(int64_t value)
 {
@@ -243,6 +250,12 @@ void anvil_systemz_backend_reset(anvil_backend_t *be);
 anvil_error_t anvil_systemz_backend_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char **output, size_t *len);
 anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len);
 bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
+bool anvil_systemz_backend_operation_immediate(anvil_backend_t *be, anvil_op_t op, int64_t value, unsigned bits);
+/* Whether the add, sub, mul, and, or or xor `op` on 32-bit or `wide`
+ * 64-bit operands takes `value`, an operand of that width, without
+ * building it in a register: in the instruction, or for a 32-bit logical
+ * operation from the literal pool. */
+bool systemz_operation_immediate(anvil_op_t op, int64_t value, bool wide, anvil_cpu_features_t features, bool has_64bit_gprs);
 bool anvil_systemz_backend_sibling_calls(anvil_backend_t *be);
 anvil_mem_lowering_t anvil_systemz_backend_mem_lowering(anvil_backend_t *be, const anvil_mem_request_t *request);
 size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be);
@@ -269,6 +282,7 @@ size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_t
     .indexed_displacement = anvil_systemz_indexed_displacement,                    \
     .select_spreads_constant_adds = anvil_systemz_select_spreads_constant_adds,   \
     .compare_immediate = anvil_systemz_backend_compare_immediate,                  \
+    .operation_immediate = anvil_systemz_backend_operation_immediate,              \
     .sibling_calls = anvil_systemz_backend_sibling_calls,                          \
     .max_stack_alignment = anvil_systemz_backend_max_stack_alignment,              \
     .preferred_vector_bytes = anvil_systemz_backend_preferred_vector_bytes,        \

@@ -26,6 +26,7 @@ static int failures = 0;
 typedef enum {
     LOAD_ADD,         /* a + *p (32-bit) */
     SHIFT_ADD,        /* a + (b << 3) (64-bit) */
+    SHIFT_ADD_WIDE,   /* a + (b << 32) (64-bit) */
     SHIFT_SUB,        /* a - (b >> 2) (64-bit, arithmetic) */
     EXTRACT,          /* (x >> 4) & 15 (32-bit) */
     MASK_SCALE,       /* zext(x & 255) << 2 (32 then 64 bits) */
@@ -84,6 +85,7 @@ static anvil_func_t *build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t sh
         params[0] = anvil_type_i16(ctx), params[1] = anvil_type_i16(ctx), result = i32;
         break;
     case SHIFT_ADD:
+    case SHIFT_ADD_WIDE:
     case SHIFT_SUB:
     case VARIABLE_SHIFT_WIDE:
     case SCALED_FAR:
@@ -131,6 +133,9 @@ static anvil_func_t *build(anvil_ctx_t *ctx, anvil_module_t **module, shape_t sh
         break;
     case SHIFT_ADD:
         value = anvil_build_add(ctx, a, anvil_build_shl(ctx, b, anvil_const_i64(ctx, 3), "s"), "sum");
+        break;
+    case SHIFT_ADD_WIDE:
+        value = anvil_build_add(ctx, a, anvil_build_shl(ctx, b, anvil_const_i64(ctx, 32), "s"), "sum");
         break;
     case SHIFT_SUB:
         value = anvil_build_sub(ctx, a, anvil_build_sar(ctx, b, anvil_const_i64(ctx, 2), "s"), "diff");
@@ -361,8 +366,10 @@ static const fold_case_t cases[] = {
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, ABOVE, "\tcmpl ", "(%esp), %e", "\tseta "},
     /* a + (b << k), k 1 to 3, is one lea with b as the scaled index on
      * x86, as ARM64 adds a shifted register (above); PowerPC and SystemZ
-     * have no such add and keep the shift. */
+     * have no such add and keep the shift.  A shift past 3 stays a shift:
+     * its scale is no index's (1 << 32 wraps to 0, which is none). */
     {ANVIL_ARCH_X86_64, 0, SHIFT_ADD, "\tleaq (%", ",8), %", "\tshlq"},
+    {ANVIL_ARCH_X86_64, 0, SHIFT_ADD_WIDE, "\tshlq $32, %", NULL, "\tleaq (%rdi,%rsi,"},
     {ANVIL_ARCH_X86_64, 0, SCALED_ADD, "\tleal (%", ",4), %", "\tshll"},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, SCALED_ADD, "\tleal (%", ",4), %", "\tshll"},
     {ANVIL_ARCH_ARM64, 0, SCALED_ADD, "\tadd w", ", lsl #2", "\tlsl "},
@@ -1154,7 +1161,13 @@ static bool clamp_case(anvil_arch_t arch, anvil_cpu_model_t cpu, const clamp_cas
     if (allowance == SIZE_MAX) {
         char *assembly = NULL;
         size_t length = 0;
-        ok = ok && selects == 2 && chained == (test->chained ? 1u : 0u) && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        /* A clamp to one value (lo == hi) is that value: the value facts
+         * of v between the tests leave it no other. */
+        bool single = test->outer_k == test->inner_k && test->outer_value == test->outer_k && test->inner_value == test->inner_k && !test->shared;
+        const anvil_value_t *returned = func->entry->last->num_operands ? func->entry->last->operands[0] : NULL;
+        bool shape = single ? selects == 0 && returned && returned->kind == ANVIL_VAL_CONST_INT && returned->data.i == test->outer_k
+                            : selects == 2 && chained == (test->chained ? 1u : 0u);
+        ok = ok && shape && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
         free(assembly);
     }
     anvil_module_destroy(module);
@@ -1328,10 +1341,6 @@ static void test_known_index_extension(void)
           "PowerPC 64: a masked, shifted and summed index needs no sign extension; x + 1 does");
 }
 
-/* for (j = start; j <= limit; j += 3) n++ in 64 bits on word-pair
- * targets: the loop's compare, read only by its branch, is branches on the
- * high words, then the low words, never a boolean (i386: no setcc; ppc32:
- * no condition register copied out for it; S/390: it builds). */
 /* The selects an x86 printer wrote: conditional moves, and branches over
  * the move of a constant arm (to a `_skip_` label, one per select). */
 static size_t x86_selects(const char *text)
@@ -1346,6 +1355,10 @@ static size_t x86_selects(const char *text)
     return count_occurrences(text, "\tcmov") + labels;
 }
 
+/* for (j = start; j <= limit; j += 3) n++ in 64 bits on word-pair
+ * targets: the loop's compare, read only by its branch, is branches on the
+ * high words, then the low words, never a boolean (i386: no setcc; ppc32:
+ * no condition register copied out for it; S/390: it builds). */
 static bool pair_branch_case(anvil_arch_t arch, const char *absent, size_t most)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);

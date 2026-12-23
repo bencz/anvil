@@ -129,6 +129,19 @@ bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value,
 {
     const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
     bool wide = bits > 32;
-    int64_t v = wide ? value : (int64_t)(int32_t)value;
+    int64_t v = systemz_imm_in_width(value, wide);
     return desc && be->ctx && (!wide || desc->has_64bit_gprs) && systemz_compare_immediate(v, wide, is_unsigned, anvil_ctx_get_cpu_features(be->ctx));
+}
+
+/* Without 64-bit registers a 64-bit operation works on each word, against
+ * a literal; its multiply is a run-time call. */
+bool anvil_systemz_backend_operation_immediate(anvil_backend_t *be, anvil_op_t op, int64_t value, unsigned bits)
+{
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
+    bool wide = bits > 32;
+    if (!desc || !be->ctx)
+        return false;
+    if (wide && !desc->has_64bit_gprs)
+        return op != ANVIL_OP_MUL;
+    return systemz_operation_immediate(op, value, wide, anvil_ctx_get_cpu_features(be->ctx), desc->has_64bit_gprs);
 }

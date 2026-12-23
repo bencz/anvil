@@ -33,15 +33,18 @@
  * returns gets a return of its own (return_after_calls), for the back end
  * to make it a sibling call.
  *
- * Last, narrow signed loads whose sign no reader observes are marked
- * (sign_unobserved) for the backends to load zero-extended, and leading
- * and trailing counts whose count of zero is never read (operand_nonzero:
- * the operand has a known one bit, a dominating test of it against zero,
- * or is a phi whose every incoming value is nonzero on its edge; or every
- * reader is a select taking the count only for a nonzero operand) for the
- * backends to count without the zero case.  These
- * marks are computed here, after the optimizer, because a pass that
- * rewrote or removed the guarding test or select would void them.
+ * Last, from value facts (doc/OPTIMIZATION.md), a sign extension of a
+ * value known non-negative where it runs becomes a zero extension, and
+ * leading and trailing counts whose count of zero is never read are marked
+ * (operand_nonzero: the operand's facts exclude zero, or every reader is a
+ * select taking the count only where its condition does) for the backends
+ * to count without the zero case; then narrow signed loads whose sign no
+ * reader observes are marked (sign_unobserved) for the backends to load
+ * zero-extended, so a load whose extension became a zero extension loads
+ * zero-extended.  The marks are computed here, after the optimizer,
+ * because a pass that rewrote or removed the guarding test or select would
+ * void them; the extension waits for the loop passes, which read one
+ * matching its source's signedness.
  */
 
 #include "anvil/anvil_internal.h"
@@ -271,21 +274,8 @@ static bool sign_relay(const anvil_instr_t *instr)
     if (!instr->result || !anvil_type_is_integer(instr->result->type) || !instr->num_operands)
         return false;
     unsigned width = anvil_type_bit_width(instr->result->type);
-    switch (instr->op) {
-    case ANVIL_OP_BITCAST:
-    case ANVIL_OP_ADD:
-    case ANVIL_OP_SUB:
-    case ANVIL_OP_MUL:
-    case ANVIL_OP_AND:
-    case ANVIL_OP_OR:
-    case ANVIL_OP_XOR:
-    case ANVIL_OP_SHL:
-    case ANVIL_OP_NEG:
-    case ANVIL_OP_NOT:
-        break;
-    default:
+    if (instr->op != ANVIL_OP_BITCAST && !anvil_opt_low_bits_from_low(instr->op))
         return false;
-    }
     for (size_t o = 0; o < instr->num_operands; o++)
         if (!anvil_type_is_integer(instr->operands[o]->type) || (o == 0 || instr->op != ANVIL_OP_SHL ? anvil_type_bit_width(instr->operands[o]->type) != width : false))
             return false;
@@ -518,7 +508,7 @@ static bool decompose_multiplies(anvil_func_t *func)
             next = instr->next;
             anvil_type_t *type = instr->result ? instr->result->type : NULL;
             if (instr->op != ANVIL_OP_MUL || instr->num_operands != 2 || !type || !anvil_type_is_integer(type) || type->size < 4 ||
-                type->size > (size_t)arch->word_size || instr->operands[1]->kind != ANVIL_VAL_CONST_INT)
+                anvil_opt_wider_than_word(ctx, type) || instr->operands[1]->kind != ANVIL_VAL_CONST_INT)
                 continue;
             unsigned bits = (unsigned)type->size * 8;
             uint64_t mask = anvil_opt_width_mask(bits);
@@ -593,7 +583,7 @@ static bool spread_constant_adds(anvil_func_t *func)
             next = instr->next;
             anvil_type_t *type = instr->result ? instr->result->type : NULL;
             if ((instr->op != ANVIL_OP_ADD && instr->op != ANVIL_OP_SUB) || instr->num_operands != 2 || !type || !anvil_type_is_integer(type) ||
-                type->size > (size_t)arch->word_size)
+                anvil_opt_wider_than_word(ctx, type))
                 continue;
             anvil_instr_t *cast;
             size_t side = constant_select_operand(func, instr, 0, &cast) ? 0 : 1;
@@ -737,85 +727,37 @@ static bool compare_unshifted(anvil_func_t *func)
     return true;
 }
 
-/* Whether `condition` being `outcome` proves `value` nonzero: it is a
- * compare of `value` with zero whose outcome for zero differs. */
-static bool condition_excludes_zero(const anvil_value_t *condition, bool outcome, const anvil_value_t *value)
-{
-    const anvil_instr_t *test = condition->kind == ANVIL_VAL_INSTR ? condition->data.instr : NULL;
-    if (!test || test->num_operands != 2 || !((test->operands[0] == value && anvil_opt_is_zero(test->operands[1])) ||
-                                              (test->operands[1] == value && anvil_opt_is_zero(test->operands[0]))))
-        return false;
-    return anvil_op_is_compare(test->op) && outcome != anvil_op_holds_for_equal(test->op);
-}
-
-/* Whether the edge from the branch ending `from` to `to` proves `value`
- * nonzero. */
-static bool edge_excludes_zero(const anvil_block_t *from, const anvil_block_t *to, const anvil_value_t *value)
-{
-    int outcome = anvil_opt_branch_outcome(from, to);
-    return outcome >= 0 && from->last->num_operands == 1 && condition_excludes_zero(from->last->operands[0], outcome == 1, value);
-}
-
-/* Whether `value` is nonzero wherever block `index` runs: an edge into a
- * block that dominates it, the edge its block's only way in, proves it.
- * The entry block is also entered by the call, through no edge. */
-static bool nonzero_in(const anvil_opt_cfg_t *cfg, size_t index, const anvil_value_t *value)
-{
-    while (index < cfg->count && cfg->idom[index] != SIZE_MAX && cfg->idom[index] != index) {
-        size_t first = cfg->predecessor_offsets[index];
-        if (cfg->predecessor_offsets[index + 1] == first + 1 &&
-            edge_excludes_zero(cfg->blocks[cfg->predecessors[first]], cfg->blocks[index], value))
-            return true;
-        index = cfg->idom[index];
-    }
-    return false;
-}
-
-static bool known_nonzero(const anvil_def_use_t *uses, const anvil_known_bits_t *facts, const anvil_value_t *value)
-{
-    return anvil_opt_value_known_bits(uses, facts, value).one != 0;
-}
-
 /* Whether every reader of `count` (a count of `operand`, or a bitcast of
- * one) is a select that takes it only when a compare proves `operand`
- * nonzero (x ? ctz(x) : k), or such a bitcast. */
-static bool read_only_when_nonzero(const anvil_def_use_t *uses, const anvil_value_t *count, const anvil_value_t *operand)
+ * one) is a select that takes it only where its condition proves
+ * `operand` nonzero (x ? ctz(x) : k), or such a bitcast. */
+static bool read_only_when_nonzero(const anvil_value_facts_t *facts, const anvil_def_use_t *uses, const anvil_value_t *count, const anvil_value_t *operand)
 {
     size_t index = anvil_def_use_definition(uses, count);
     if (index == SIZE_MAX || uses->use_offsets[index] == uses->use_offsets[index + 1])
         return false;
     for (size_t use = uses->use_offsets[index]; use < uses->use_offsets[index + 1]; use++) {
         const anvil_instr_t *reader = uses->instructions[uses->users[use]];
-        if (reader->op == ANVIL_OP_BITCAST && reader->result && read_only_when_nonzero(uses, reader->result, operand))
+        if (reader->op == ANVIL_OP_BITCAST && reader->result && read_only_when_nonzero(facts, uses, reader->result, operand))
             continue;
         if (reader->op != ANVIL_OP_SELECT || reader->num_operands != 3 || reader->operands[0] == count ||
-            (reader->operands[1] == count) == (reader->operands[2] == count) ||
-            !condition_excludes_zero(reader->operands[0], reader->operands[1] == count, operand))
+            (reader->operands[1] == count) == (reader->operands[2] == count))
+            return false;
+        anvil_int_facts_t taken = anvil_opt_facts_refine(facts, anvil_opt_facts_at(facts, operand, reader->parent), operand, reader->operands[0],
+                                                         reader->operands[1] == count);
+        if (!taken.umin)
             return false;
     }
     return true;
 }
 
 /* Whether the operand of count `instr` is never zero where its count is
- * read: a known one bit, a dominating test, a phi of values each nonzero
- * on its edge (a rotated loop's header: its entry guarded, its latch
- * testing the next value), or selects reading the count only for a
- * nonzero operand. */
-static bool count_operand_nonzero(const anvil_opt_cfg_t *cfg, const anvil_def_use_t *uses, const anvil_known_bits_t *facts, const anvil_instr_t *instr)
+ * read: its facts where the count runs exclude zero (a known one bit, a
+ * dominating test, a phi of values each nonzero on its edge), or selects
+ * read the count only for a nonzero operand. */
+static bool count_operand_nonzero(const anvil_value_facts_t *facts, const anvil_def_use_t *uses, const anvil_instr_t *instr)
 {
     const anvil_value_t *value = instr->operands[0];
-    if (known_nonzero(uses, facts, value) || nonzero_in(cfg, anvil_opt_cfg_index(cfg, instr->parent), value) || read_only_when_nonzero(uses, instr->result, value))
-        return true;
-    const anvil_instr_t *phi = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
-    if (!phi || phi->op != ANVIL_OP_PHI || phi->num_phi_incoming != phi->num_operands || !phi->num_operands || phi->parent == phi->parent->parent->entry)
-        return false;
-    for (size_t i = 0; i < phi->num_operands; i++) {
-        const anvil_value_t *incoming = phi->operands[i];
-        if (!known_nonzero(uses, facts, incoming) && !edge_excludes_zero(phi->phi_blocks[i], phi->parent, incoming) &&
-            !nonzero_in(cfg, anvil_opt_cfg_index(cfg, phi->phi_blocks[i]), incoming))
-            return false;
-    }
-    return true;
+    return anvil_opt_facts_at(facts, value, instr->parent).umin != 0 || read_only_when_nonzero(facts, uses, instr->result, value);
 }
 
 static bool is_count(const anvil_instr_t *instr)
@@ -823,13 +765,55 @@ static bool is_count(const anvil_instr_t *instr)
     return (instr->op == ANVIL_OP_CTLZ || instr->op == ANVIL_OP_CTTZ) && instr->num_operands == 1;
 }
 
-static bool mark_nonzero_counts(anvil_func_t *func)
+/* The width of the integer values whose halves are a target word each
+ * (0: the target has no such values). */
+static unsigned double_word_bits(const anvil_func_t *func)
+{
+    unsigned bits = 2 * anvil_opt_word_bits(func->owner_ctx);
+    return bits <= 64 ? bits : 0;
+}
+
+static bool double_word(const anvil_instr_t *instr, unsigned bits)
+{
+    return bits && instr->result && instr->result->type && anvil_type_is_integer(instr->result->type) &&
+           anvil_type_bit_width(instr->result->type) == bits;
+}
+
+/* The upper-half marks of a double-word result from its facts. */
+static void mark_upper_half(const anvil_value_facts_t *facts, anvil_instr_t *instr, unsigned bits)
+{
+    anvil_int_facts_t known = anvil_opt_facts_of(facts, instr->result);
+    unsigned half = bits / 2;
+    int64_t lowest, highest;
+    anvil_opt_int_limits(half, false, &lowest, &highest);
+    instr->upper_half_zero = known.umin <= known.umax && known.umax <= anvil_opt_width_mask(half);
+    instr->upper_half_sign = known.umin <= known.umax && known.smin >= lowest && known.smax <= highest;
+}
+
+/* A sign extension of a value known non-negative where it runs, which
+ * a zero extension computes as well; no target makes that one dearer. */
+static bool extends_nonnegative(const anvil_value_facts_t *facts, const anvil_instr_t *instr)
+{
+    const anvil_value_t *source = instr->num_operands == 1 ? instr->operands[0] : NULL;
+    return instr->op == ANVIL_OP_SEXT && source && anvil_type_is_integer(source->type) && source->type->kind != ANVIL_TYPE_I1 &&
+           anvil_opt_facts_at(facts, source, instr->parent).smin >= 0;
+}
+
+/* The rewrite and the marks read from value facts: sign extensions of
+ * non-negative values become zero extensions (here, after the loop passes,
+ * which read an extension matching its source's signedness), counts whose
+ * operand is never zero where they are read are marked, and so are the
+ * upper halves of double-word results. */
+static bool mark_value_facts(anvil_func_t *func)
 {
     bool any = false;
+    unsigned bits = double_word_bits(func);
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
             instr->operand_nonzero = false;
-            any |= is_count(instr);
+            instr->upper_half_zero = false;
+            instr->upper_half_sign = false;
+            any |= is_count(instr) || double_word(instr, bits) || instr->op == ANVIL_OP_SEXT;
         }
     }
     if (!any)
@@ -837,17 +821,23 @@ static bool mark_nonzero_counts(anvil_func_t *func)
     anvil_def_use_t uses;
     if (!anvil_def_use_build(func, &uses))
         return false;
-    anvil_known_bits_t *facts = anvil_opt_known_bits(func->parent->ctx, &uses);
     anvil_opt_cfg_t cfg;
-    bool built = facts && anvil_opt_cfg_build(func, &cfg);
-    for (anvil_block_t *block = func->blocks; built && block; block = block->next)
-        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
-            instr->operand_nonzero = is_count(instr) && count_operand_nonzero(&cfg, &uses, facts, instr);
+    bool built = anvil_opt_cfg_build(func, &cfg);
+    anvil_value_facts_t *facts = built ? anvil_opt_value_facts(func, &uses, &cfg) : NULL;
+    bool solved = facts != NULL;
+    for (anvil_block_t *block = func->blocks; facts && block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            instr->operand_nonzero = is_count(instr) && count_operand_nonzero(facts, &uses, instr);
+            if (extends_nonnegative(facts, instr))
+                instr->op = ANVIL_OP_ZEXT;
+            if (double_word(instr, bits))
+                mark_upper_half(facts, instr, bits);
+        }
+    anvil_opt_value_facts_destroy(facts);
     if (built)
         anvil_opt_cfg_destroy(&cfg);
-    free(facts);
     anvil_def_use_destroy(&uses);
-    return built;
+    return solved;
 }
 
 /* By-value aggregates moved in registers (aggregate_registers.c): the
@@ -984,9 +974,9 @@ bool anvil_opt_prepare_codegen(anvil_module_t *mod)
         }
         if (!sink_addresses(func) || !decompose_multiplies(func) || !spread_constant_adds(func) || !compare_unshifted(func) || !return_after_calls(func))
             return false;
-        mark_sign_unobserved(func);
-        if (!mark_nonzero_counts(func))
+        if (!mark_value_facts(func))
             return false;
+        mark_sign_unobserved(func);
     }
     return true;
 }

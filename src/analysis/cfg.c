@@ -230,6 +230,98 @@ bool anvil_opt_cfg_dominates(const anvil_opt_cfg_t *cfg, size_t dominator, size_
     return anvil_graph_dominates(&graph, dominator, block);
 }
 
+bool anvil_opt_cfg_has_cycle(const anvil_opt_cfg_t *cfg)
+{
+    for (size_t rank = 0; rank < cfg->reachable_count; rank++) {
+        size_t block = cfg->rpo[rank];
+        for (size_t edge = cfg->successor_offsets[block]; edge < cfg->successor_offsets[block + 1]; edge++)
+            if (cfg->rpo_rank[cfg->successors[edge]] <= rank)
+                return true;
+    }
+    return false;
+}
+
+void anvil_dominator_tree_destroy(anvil_dominator_tree_t *tree)
+{
+    if (!tree)
+        return;
+    free(tree->enter);
+    free(tree->leave);
+    memset(tree, 0, sizeof(*tree));
+}
+
+bool anvil_dominator_tree_build(const anvil_opt_cfg_t *cfg, anvil_dominator_tree_t *tree)
+{
+    if (!tree)
+        return false;
+    memset(tree, 0, sizeof(*tree));
+    if (!cfg || !cfg->count || cfg->entry >= cfg->count)
+        return false;
+    size_t count = cfg->count;
+    anvil_ctx_t *ctx = cfg->blocks[cfg->entry]->parent->owner_ctx;
+    tree->count = count;
+    tree->enter = anvil_ctx_calloc(ctx, count, sizeof(*tree->enter));
+    tree->leave = anvil_ctx_calloc(ctx, count, sizeof(*tree->leave));
+    size_t *offsets = anvil_ctx_calloc(ctx, count + 1, sizeof(*offsets));
+    size_t *children = anvil_ctx_calloc(ctx, count, sizeof(*children));
+    size_t *stack = anvil_ctx_calloc(ctx, count, sizeof(*stack));
+    size_t *cursor = anvil_ctx_calloc(ctx, count, sizeof(*cursor));
+    bool ok = tree->enter && tree->leave && offsets && children && stack && cursor;
+    for (size_t block = 0; ok && block < count; block++)
+    {
+        tree->enter[block] = SIZE_MAX;
+        tree->leave[block] = SIZE_MAX;
+        if (block != cfg->entry && cfg->idom[block] != SIZE_MAX)
+            offsets[cfg->idom[block] + 1]++;
+    }
+    for (size_t block = 0; ok && block < count; block++)
+    {
+        offsets[block + 1] += offsets[block];
+        cursor[block] = offsets[block];
+    }
+    for (size_t rank = 0; ok && rank < cfg->reachable_count; rank++)
+    {
+        size_t block = cfg->rpo[rank];
+        if (block != cfg->entry)
+            children[cursor[cfg->idom[block]]++] = block;
+    }
+    for (size_t block = 0; ok && block < count; block++)
+        cursor[block] = offsets[block];
+    size_t depth = 0;
+    size_t timer = 0;
+    if (ok)
+    {
+        stack[depth++] = cfg->entry;
+        tree->enter[cfg->entry] = timer++;
+    }
+    while (depth)
+    {
+        size_t block = stack[depth - 1];
+        if (cursor[block] < offsets[block + 1])
+        {
+            size_t child = children[cursor[block]++];
+            tree->enter[child] = timer++;
+            stack[depth++] = child;
+            continue;
+        }
+        tree->leave[block] = timer - 1;
+        depth--;
+    }
+    free(offsets);
+    free(children);
+    free(stack);
+    free(cursor);
+    if (!ok)
+        anvil_dominator_tree_destroy(tree);
+    return ok;
+}
+
+bool anvil_dominator_tree_dominates(const anvil_dominator_tree_t *tree, size_t dominator, size_t block)
+{
+    return dominator < tree->count && block < tree->count && tree->enter[dominator] != SIZE_MAX && tree->enter[block] != SIZE_MAX &&
+           tree->enter[dominator] <= tree->enter[block] && tree->leave[block] <= tree->leave[dominator];
+}
+
 bool anvil_loop_analysis_build(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t *analysis)
 {
     if (!cfg || !cfg->count || cfg->entry >= cfg->count)

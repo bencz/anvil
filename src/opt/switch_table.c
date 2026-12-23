@@ -141,8 +141,11 @@ static bool recognize(anvil_func_t *func, anvil_block_t *block, table_plan_t *pl
         if (c == 0 || key > high)
             high = key;
     }
+    /* high - low first: the span of a full 64-bit range wraps to zero. */
+    if (high - low >= TABLE_MAX_SPAN)
+        return false;
     uint64_t span = high - low + 1;
-    if (span > TABLE_MAX_SPAN || dispatch->num_switch_cases * 100 < span * TABLE_MIN_DENSITY_PERCENT)
+    if (dispatch->num_switch_cases * 100 < span * TABLE_MIN_DENSITY_PERCENT)
         return false;
     plan->low = is_signed ? low ^ sign : low;
     plan->span = span;

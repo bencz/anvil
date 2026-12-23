@@ -102,7 +102,8 @@ Evaluates constant expressions at compile time.
 | `select c, x, x` | `x` |
 | `select c, 1, 0` / `select c, -1, 0` (integers) | `zext c` / `sext c` (`c` itself for a boolean result) |
 | `select c, x + 1, x` / `select c, x - 1, x` | `x + zext c` / `x - zext c` (a counted condition is a sum) |
-| `select x != 0, e, k` / `select x == 0, k, e` (`x` integer) | `e`, when `e` evaluated at `x = 0` folds to `k` through operations none of them no-wrap (the fold wraps): `select x != 0, ctlz x, 32` (u32) is `ctlz x` |
+| `select c, 1, zext d` / `select c, zext d, 0` (`d` boolean) | `zext(c \| d)` / `zext(c & d)`: C's `c \|\| d` and `c && d` as values |
+| `select x != 0, e, k` / `select x == 0, k, e` (`x` integer) | `e`, when `e` evaluated at `x = 0` folds to `k` through integer operations, a no-wrap add, sub, mul or neg only where its exact result at `x = 0` fits (the fold wraps): `select x != 0, ctlz x, 32` (u32) is `ctlz x` |
 | `ctpop`/`ctlz`/`cttz`/`bswap` of a constant | the count (zero counts its width) or the swapped constant |
 | `sitofp 7` / `uitofp 7` | `7.0`, rounded to nearest on IEEE 754 targets; under HFP only an exact value (a magnitude below 2^24 for `f32`, up to 2^53 for `f64`) |
 | `select (a < b), a, b` and the other orders and predicates of an integer compare of the two arms | `smin a, b` (`smax`, `umin`, `umax`), where the target prices it: always on vectors, on scalars when neither arm is a constant (a clamp keeps its compare for the saturation and range recognizers); `anvil_opt_min_max_of` is the one reader, which the loop vectorizer's min/max reductions share |
@@ -147,6 +148,7 @@ keep every such compare.
 | `x ^ 0` | `x` |
 | `x ^ x` | `0` |
 | `x - x` | `0` |
+| `x - (x & c)` | `x & ~c`: the AND keeps a subset of `x`'s bits, so nothing borrows (`n - n % 8`, the end of a loop's whole vector steps; `fold_masked_difference`) |
 | `x << 0` | `x` |
 | `x >> 0` | `x` |
 | `(x + c1) - c2` (any of `+`, `-`) | `x + (c1 - c2)`, or `x` when the constants cancel (modulo the width; no-wrap kept when both had it and the constant fits) |
@@ -179,9 +181,16 @@ loop-carried sum nobody uses after the loop.
   may write memory, trap, unwind, not return or be observable
   (`anvil_opt_call_kept`; one that only reads memory goes when unused),
   divisions (they may trap), floating-point operations, atomics, and
-  loads, unless the load is not volatile and its whole range lies inside a
-  static alloca or a global that exists (not a weak declaration), so it
-  cannot fault
+  loads, unless the load is not volatile and either its whole range lies
+  inside a static alloca or a global that exists (not a weak declaration),
+  so it cannot fault, or a later load of the same address in its block, with
+  nothing effectful between them, faults wherever it would; a store there
+  does too on a target whose protection has no write-only access
+  (`anvil_arch_info_t.writes_imply_reads`: x86 and SystemZ; ARM64 permission
+  overlays, POWER protection keys and Book E pages can allow writes without
+  reads), so `*p = (u8)(*p | 0x1ff)` stores 255 and reads nothing there.
+  While DCE runs the later access stays; a pass removing it afterwards (dead
+  stores) moves the fault as it already does for stores
 - NOP instructions (left by other passes) are always removed
 - Every allocation precedes the sweep, which allocates nothing
 
@@ -217,6 +226,7 @@ Replaces expensive operations with cheaper equivalents.
 | `x % 2` | `x & 1` | Unsigned, power of 2 |
 | `x % 8` | `x & 7` | Unsigned, power of 2 |
 | `x / 8` (signed) | `(x + ((x >> 31) & 7)) >> 3` | Signed, power of 2 (bias rounds toward zero) |
+| `x % 8` (signed) | `x - ((x + ((x >> 31) & 7)) & -8)` | Signed, power of 2 (the biased value with its low bits cleared) |
 | `x / 10` (unsigned) | `umulh(x, 0xCCCCCCCD) >> 3` | Any other constant, where the target prices `UMULH` |
 | `x / 10` (unsigned 32-bit) | `trunc((zext x * 0xCCCCCCCD) >> 35)` | A multiplier below 2^32, where words widen for nothing in 64-bit registers (`anvil_arch_info_t.narrow_results_zero_extended`) |
 | `x / 7` (signed) | `q = smulh(x, m) + x; q >>= 2; q += q >>u 31` | Any other constant (`|d| >= 2`), where the target prices `SMULH` |
@@ -227,7 +237,10 @@ Replaces expensive operations with cheaper equivalents.
 | `a % b` with `a / b` in its block | `a - q * b`, `q` the division's | Divisor not constant; a division after the remainder moves up when no call lies between (the remainder traps for the same divisors) |
 | `a * b + c` (FP) | `fma(a, b, c)` | `anvil_func_set_fp_contraction` and a target FMA |
 | `x * 2.0`, `2.0 * x` (f32, f64; a vector of them times a splat of 2.0 where the target adds its lanes) | `x + x` | An IEEE format (`anvil_fp_format_is_ieee`): both round the exact `2x` alike in every mode, overflow alike, keep a zero's sign and quiet a NaN operand, so the value and the exceptions match; after the contractions, which keep `x * 2.0 + c` one FMA |
-| `lo <= x && x <= hi` | `(x - lo) u<= hi - lo` | Constants `lo <= hi` (an i1 `and` or the select forms) |
+| `lo <= x && x <= hi` | `(x - lo) u<= hi - lo` | Constants `lo <= hi` (an i1 `and` or the select forms); a narrow load `x` below |
+| `x < lo \|\| x > hi` | `(x - lo) u> hi - lo` | Constants `lo <= hi` (an i1 `or`); a narrow load `x` below |
+| either form on a narrow load `x` | `ext(x) - lo`, wider than `x` | One extension right after the load for all its checks: one there already, to any width up to the word's, or a new one to the word (the load extends for nothing, the offset needs no wrap to `x`'s width, two checks of the load merge, and an extension the code reads anyway needs no copy) |
+| `(x - lo) u<= s \|\| (x - (lo + k)) u<= s` | `((x & ~k) - lo) u<= s` | `k` one bit, both ranges inside one block of `2k` values below `k` (the letters of ASCII, `k = 32`) |
 | `select(x < lo, lo, select(x > hi, hi, x))` | `select(m < lo, lo, m)`, `m` the inner select | See below |
 | `ext(a) == ext(b)`, `sext(c) != C` | `a == b`, `c != C` | Extensions of one narrow type; a constant within the extended value's range |
 | `x + c == k`, `x - c != k` | `x == k - c`, `x != k + c` | Integer constants, modulo the width; the compare is the sum's only reader (`fold_offset_equalities`) |
@@ -1156,35 +1169,185 @@ the first vector. The vector loop runs when the start is element-aligned and
 `start - off` does not wrap the index, otherwise the scalar loop runs alone.
 Only one read-only stream, no stores and no accumulators.
 
-### Known Bits (`ANVIL_PASS_KNOWN_BITS`) - O2
+### Known Bits and Value Ranges (`ANVIL_PASS_KNOWN_BITS`) - O2
 
-`src/opt/known_bits.c`. For every integer value, it records which bits are
-known zero and which are known one. The facts come from AND, OR, XOR, NOT,
-ADD, SUB and NEG, truncations and extensions, shifts by constants, compares, PHIs
-and selects, bit counts (at most the bits that may be set, or the zeros
-before a known one bit: the bits above the count's bit length are zero),
-byte swaps (each byte's facts move with it), bitcasts between integers of one width, and loads from a
-read-only global the module defines (not weak or common) through GEPs that
-step over whole elements of the loaded type: such a load reads one element,
-whatever its indices, so it has the bits every element of the initializer
-shares (up to 4096 elements; a table of nibbles reads values below 16). They
-are solved to a fixpoint over a worklist. A value whose bits are all known becomes a constant.
-For a value that is not fully known:
-- a signed operation whose operand has its sign bit known zero becomes its
-  unsigned form: `sext` → `zext`, `sar` → `shr`, `sdiv` by 2^k → `shr` by
-  k, `smod` by 2^k → `and` with 2^k − 1;
+The analysis is `src/opt/value_facts.c` (`anvil_opt_value_facts`,
+`opt_utils.h`), one facility every pass can query. For every integer value
+it records which bits are known zero and which known one, and the value's
+unsigned and signed bounds (`anvil_int_facts_t`). The parts tighten each
+other after every rule, so they never disagree and no rule is written twice:
+bits bound both orders, an order whose range keeps one sign bounds the
+other, and the bits the unsigned bounds share above their first difference
+are known. Facts with an empty range mark a value that cannot occur where it
+is asked about (a path that cannot run).
+
+The rules:
+- bits: AND, OR, XOR, NOT, NEG, ADD and SUB, MUL (the low bits both operands
+  know, the trailing zeros added; a square has bit 1 clear), truncations and
+  extensions, shifts by constants, unsigned remainders by powers of two,
+  bit counts and byte swaps, bitcasts between integers of one width;
+- bounds: ADD, SUB and NEG (exact where both ends of the range wrap alike,
+  clamped to the type's range for a no-wrap operation), MUL and squares,
+  UMULH, divisions and remainders (a divisor range excluding zero; MIN / -1
+  taken as MAX), shifts by any count below the width, AND and OR, the
+  saturating operations, extensions and truncations (an exact truncation
+  keeps its source's range), CTLZ and CTPOP between their least and
+  greatest counts;
+- compares become constants where the operands' facts decide them;
+- PHIs and selects join their incoming facts; a select's arms are narrowed by
+  its condition (`x < 10 ? x : 10` is at most 10), and an arm the select
+  computes from the compared value is evaluated on that value so narrowed
+  (`x < 0 ? -x : x` with a no-wrap negation is not negative);
+- a load from a read-only global the module defines (not weak or common)
+  through GEPs that step over whole elements of the loaded type reads one
+  element, whatever its indices, so it has the bits and bounds every element
+  shares (up to 4096 elements; a table of nibbles reads values below 16).
+
+The solution is optimistic: every value starts unreached and sweeps in
+reverse postorder join new facts in until nothing changes. A PHI whose facts
+keep changing widens the bounds that moved to its type's limits after two
+changes (its low bits stay) and gives up after six, or at once past 24
+sweeps, and any value still changing past 48 sweeps gives up, so the sweeps
+end; two narrowing sweeps then recompute the facts widening forced, and what
+they feed, from the others, which takes back what widening lost (`for (i =
+0; i < 100; i += 3)` gives `i` 0 to 102). The sweeps after the first visit
+only the values whose operands changed; when those settle, one sweep over
+every value checks the fixpoint (a guard's operands change the facts of the
+values it guards without being their operands), sparse sweeps following
+while it changes anything. A function without a cycle needs one sweep, and
+one that widens nothing no narrowing. A pass that asks about a few values
+solves only what they read (`anvil_opt_value_facts_for`: their operands and
+the conditions of the guards and edges refining them, every other value
+unknown); jump threading asks so.
+
+Facts come from dominating branches as well (correlated values). The guard
+of a block is the condition on its only incoming edge from outside the
+region it dominates (its other predecessors are back edges): a two-way
+branch's condition and outcome, a switch case's value, or a switch's default
+(the selector is none of the cases, which narrows its range where cases sit
+at its ends). A value's facts where a block runs are its own facts refined
+by the guards on it that dominate the block, the 16 nearest (each value's
+guarded blocks are kept in dominator-tree order, each with the nearest one
+dominating it, so a query is a binary search and a walk of at most 64
+records up that chain; a dominator-tree numbering,
+`anvil_dominator_tree_build` in `src/analysis/cfg.c`, answers that in
+constant time): a compare with another value narrows one side by
+the other's facts, through added or subtracted constants, extensions and a
+mask compared for equality, and through ANDs, ORs and negations of
+conditions (`c - '0' u< 10` puts `c` within `'0'` to `'9'`). Each
+instruction's facts are computed from its operands' facts where it runs, so
+they hold wherever the value is read. A PHI reads each incoming value on its
+edge, refined by the branch or switch case that takes it.
+
+The pass rewrites, with the operands' facts where the instruction runs:
+- a value whose facts are one constant becomes that constant, and a
+  branch's or select's condition the facts where it is read decide becomes
+  that constant (`if (x > 10) { if (x > 5) ... }`; a switch table's clamp of
+  a selector its range keeps in the table goes);
+- a signed division or remainder of a dividend known non-negative by a
+  positive constant becomes the unsigned one between bitcasts, which
+  divides by a multiply of the high half without the sign fix-ups (`if
+  (n < 0) n = -n; n / 10`, with C's negation no-wrap);
+- an add, sub or mul whose exact result the operands' facts keep in its
+  type's range becomes no-wrap, which the extension distribution and the
+  counter widening of strength reduction read;
+- an operation wider than the target's word (`anvil_arch_info_t.word_size`:
+  register pairs, run-time calls for division) whose operands' facts fit
+  the word in the operation's signedness: a compare compares the
+  truncated operands, a division, remainder (not `MIN / -1`) or a multiply
+  whose product fits is done in the word and extended (a 64-bit `udiv` of
+  two 32-bit values on i386, PPC32 and the SystemZ targets with 32-bit
+  registers (S/370, S/370-XA, S/390) calls no `__udivdi3`); 64-bit targets
+  keep every operation.  Strength reduction leaves these narrowed forms:
+  it distributes an extension over a no-wrap operation, and widens a
+  compare of exact truncations, only to a type that fits the word;
+- a signed operation whose operand is known non-negative becomes its
+  unsigned form: `sar` → `shr`, `sdiv` by 2^k → `shr` by k, `smod` by 2^k
+  → `and` with 2^k − 1 (`if (x < 0) return; x / 4` shifts); a `sext`
+  stays, since the loop passes (counter widening, closed forms, streams,
+  the vectorizer) read an extension matching its source's signedness, and
+  becomes a `zext` in codegen preparation;
 - an AND whose constant clears only bits already known zero is replaced by
   its operand;
 - an extension of a truncation, `zext(trunc x)` or `sext(trunc x)` back to
   `x`'s type, is `x` when the bits the truncation dropped (for `sext`, from
   the narrow sign bit up) are known zero: a C `unsigned short` divided and
-  promoted again needs no new zero extension.
+  promoted again needs no new zero extension;
+- a switch whose default edge the selector's facts rule out (every value a
+  case, `switch (x & 7)` with eight cases) takes as its default the block
+  of a case strictly inside the cases' range (so a switch table keeps its
+  span), the block most cases reach, and drops the cases to that block, so
+  a switch table needs no clamp; blocks only the old default reached go;
+- `((x >> k) & m) << k`, the shift right logical or arithmetic, is
+  `x & (m << k)` where `m` fits the `width - k` bits the shift right
+  leaves.
+
+Then the demanded bits (`src/opt/demanded_bits.c`,
+`anvil_opt_demanded_bits`): the bits of each integer value some reader
+observes, solved backward from the readers that observe whole values
+(stores, calls, returns, compares, divisions, addresses). An AND reads of
+its operand the bits the other operand's facts do not clear, an OR the
+bits they do not set, except where this operand's facts fix the bit as
+well (then both operands stay demanded there, so whichever fact a rewrite
+relies on is at a bit its owner's readers observe, while no redirect below
+has changed those readers); XOR passes the demand
+through, a shift by a constant moves it, an add, sub, mul or negation
+reads every bit up to the highest demanded one, an extension or
+truncation the bits it keeps, a select's arms and a PHI's incoming values
+what their result's readers read. A no-wrap reader reads its operands
+whole: its flag, and the facts drawn from it, hold of the whole values.
+With it the pass rewrites:
+- an AND, OR or XOR that changes no demanded bit (its constant's effect
+  lies in bits nobody reads, or is known from the other operand's facts),
+  and `zext(trunc x)` or `sext(trunc x)` back to `x`'s type whose readers
+  read only the kept bits, become their operand;
+- a `sext` whose readers read none of the bits above its source becomes a
+  `zext` (in the pipeline, unlike R152's case: no address, compare or
+  division reads it, so the loop passes see no extension of the wrong
+  kind where they look);
+- a constant operand of an AND, OR, XOR, ADD, SUB or MUL keeps only the bits
+  that matter: of the constants that agree with it on every demanded bit
+  (for a bitwise operation the other bits clear or set, for an add, sub or
+  mul the low part zero- or sign-extended), one the target takes as an
+  immediate (`anvil_ctx_operation_immediate`) beats one it does not, then
+  the smaller magnitude wins (`(x & 0x7ffff) * 0x12345678 & 0xfffff`
+  multiplies by 0x45678; ARM64 keeps `x & 7` where only bits 0, 2 and 3
+  are read, since 5 is no bitmask immediate).
+
+The redirections read a def-use snapshot and the demand solved before
+them. A value a redirect hands to readers is not itself redirected (its
+readers changed), nor is a reader given a new operand: that operand's
+facts were solved for its own readers and may not hold at a bit the new
+reader observes (in `((u & ~8) | 1 | 8) & ~8`, once `u & ~8` reads as `u`
+and `| 8` as `| 1`, the last mask is needed again). The rewrites that
+change bits run only when there was no redirection, and the next run of
+the pass, on facts solved again, takes what remains.
+
+Last, operations that only truncations read compute in the narrow type
+(`narrow_webs`): from the operand of a truncation, the web of PHIs and of
+adds, subs, muls, ANDs, ORs, XORs and shifts left by a constant below the
+narrow width that it reads through such operations, less every member
+something other than a member or a truncation to at most the narrow width
+reads, is rebuilt in the narrow type (the low bits of these operations
+read only their operands' low bits), its operands from outside truncated
+(a PHI's at the end of the incoming block). It pays where the wide type
+is a register pair and the narrow one is not, otherwise where it reads an
+extension from outside (then read unextended) and every other operand
+from outside is a constant or an extension from at most the narrow width,
+but for no more operands than it narrows operations: C's `short` and `char` arithmetic
+promoted to `int` and truncated back, through joins and loops
+(`n <= 1 ? 1 : n * f(n - 1)` returns a 16-bit PHI of a 16-bit product),
+and a `long long` sum returned as an `unsigned` computes in 32 bits on
+i386 (no register pair). Within the word an operation costs the same at
+either width, so a web that drops no extension stays wide: narrowed, the
+`q + (q >> 63)` of a 64-bit division by a constant on ARM64 would no longer
+be one shifted add.
 
 C code that promotes a byte or a masked value to `int` and divides, reduces
 or shifts it then needs no sign fix-up.
 
-The analysis itself is `anvil_opt_known_bits` (`opt_utils.h`), which codegen
-preparation also reads.
+Codegen preparation reads the same facts (`operand_nonzero`,
+`upper_half_zero` and `upper_half_sign` below).
 
 ### Codegen Preparation (`anvil_opt_prepare_codegen`)
 
@@ -1212,21 +1375,27 @@ otherwise; the loads first, the stores after, a bitcast they leave unused
 removed; non-volatile accesses through an address of pointer type only, so
 not a global used as its own address): a struct
 copied in words then moves its floating fields without a transfer between
-register files, or a split into words on a 32-bit target.  It ends with marks the backends
-read: a narrow signed load whose sign nothing observes (`sign_unobserved`,
-doc/BACKENDS.md), and a `CTLZ` or `CTTZ` whose
+register files, or a split into words on a 32-bit target.  It ends with a rewrite and marks
+the backends read.  From value facts, a `sext` of a value known
+non-negative where it runs becomes a `zext` (a loop counter's `(long)i`; a
+zero extension is never dearer, and free after a 32-bit operation on
+x86-64 or a word pair's high half on i386 and PPC32), and a `CTLZ` or
+`CTTZ` whose
 operand is never zero where its count is read (`operand_nonzero`): the
-operand has a known one bit (`anvil_opt_known_bits`); an edge into a
-dominating block other than the entry (which the call also enters), the
-only edge into it, leaves a branch on a compare of the operand with zero
-that fails for zero (the body of `while (x)`, the false arm of
-`if (x == 0)`); the operand is a phi outside the entry block whose every
-incoming value is nonzero on its edge (a rotated loop: its guard on entry,
-its latch's test of the next value); or every reader of the count is a
-select taking it only when such a compare proves the operand nonzero
-(`x ? ctz(x) : k`), through bitcasts.  The backends then count without the zero case (x86 `bsf`/`bsr`
+operand's value facts where the count runs exclude zero (a known one bit, a
+guard such as the body of `while (x)` or the false arm of `if (x == 0)`, a
+phi of values each nonzero on its edge, as a rotated loop's guard and latch
+test give), or every reader of the count is a select taking it only when
+its condition excludes zero for the operand
+(`x ? ctz(x) : k`), through bitcasts; and, on a target whose word is half
+the width of an integer result, whether that result's upper half is zero
+(`upper_half_zero`) or its lower half's sign (`upper_half_sign`), which the
+word-pair lowering reads as the operand's origin (doc/BACKENDS.md).  The backends then count without the zero case (x86 `bsf`/`bsr`
 without their `cmov` or branch, a cheaper `CTTZ` where it comes from
-`CTLZ`, a word-pair count as a select).  The marks are computed here rather
+`CTLZ`, a word-pair count as a select).  After them, a narrow signed load
+whose sign nothing observes is marked (`sign_unobserved`, doc/BACKENDS.md),
+so one whose extension became a `zext` loads zero-extended.  The marks are
+computed here rather
 than by a pass of the pipeline because a later pass could hoist or
 if-convert the count past the test that proves them.  They hold for the IR
 as prepared, only while one code generation lowers it: `anvil_module_codegen`
@@ -1511,8 +1680,29 @@ Simplifies the control flow graph.
    new PHI there of the join's value and the value the threaded edge brought; a use reached from the successor any
    other way keeps the edge. A loop whose latch brings the counter value that leaves it (a closed form's) loses its
    back edge this way. An edge from outside a loop that would enter it past its header (rotating the loop) is
-   threaded only when no PHI needs such a repair: loop passes expect the header's test.
-6. **Shared side work** (`merge_sides`): where only the block of a two-way branch enters each side, what both sides
+   threaded only when no PHI needs such a repair: loop passes expect the header's test. A branch on a compare in a
+   join (read only by that branch and by successor PHIs taking it from the join) is threaded as well from each
+   predecessor on whose edge the operands' value facts (`anvil_opt_facts_on_edge`, a join PHI read as its value from
+   that edge) decide the compare: after `if (x > 10) g(); else h();`, `if (x > 5)` is taken from g's side without
+   the test, and a switch case entering the test alone decides it from the case value. This runs once the other
+   threadings find nothing; one solve of the facts threads every edge it decides (threading an edge only moves the
+   executions crossing it, so the other decided edges keep their outcome), at most eight solves a run, none when the
+   function holds no join of that shape, and none in the cleanup SCCP runs on the CFG it folded (`anvil_opt_clean_cfg`;
+   the pipeline's own run follows); a solve covers only the joins' compares and the branches into them
+   (`anvil_opt_value_facts_for`). A join without PHIs needs no repair (nothing past it can read a value the edge
+   skips). No threading leaves a loop two entries: an edge from outside a loop whose header is the join, sent into the
+   body, is threaded only when it is the header's one entry from outside (the threaded target becomes the loop's single
+   entry, `keeps_single_entry`), so later loop passes still see reducible loops.
+6. **Condition chains**: a two-way branch into a block that only it enters, holding at most three speculatable
+   instructions and a branch that shares one target with the first, is one branch on the AND (`br c1, S, X; S: br c2,
+   T, X`) or OR (`br c1, X, S; S: br c2, X, T`) of the two conditions, a second condition on the other side inverted
+   (an integer compare only that branch reads); the shared target's PHIs must take one value from both blocks. Only
+   pairs strength reduction makes one compare are merged (`anvil_opt_tests_combine`: two bounds of one value, or two
+   range checks one bit apart), so `c >= '0' && c <= '9'` becomes `(c - '0') u<= 9` and `isalpha`'s two ranges
+   `((c & ~32) - 'A') u<= 25`; tests of different values stay branches. Chains merge before jump threading, which
+   would otherwise take their edges apart. The second test's operations run on every path then, so they lose their
+   no-wrap and exact flags (doc/IR.md), which held only where the first test led to them.
+7. **Shared side work** (`merge_sides`): where only the block of a two-way branch enters each side, what both sides
    begin with, loads of one address, type and access (neither volatile) and pure operations of the same operands
    (`anvil_opt_same_expression`, the key CSE compares), moves before the branch, one copy kept; so do speculatable
    operations of operands defined outside the sides anywhere among the first 32 instructions of each (an instruction
@@ -1524,7 +1714,7 @@ Simplifies the control flow graph.
    a loop's body and its exit share no work, since the exit's copy, hoisted, would run on every pass and its value
    live across the loop. A C conditional assigning one element on both sides (`if (v > 0) b[i] = x + v; else b[i] = x -
    v;`) leaves sides that if-conversion folds into a select.
-7. **If-conversion**: two-way branches over small speculatable sides (`anvil_opt_speculatable`, shared with LICM: no
+8. **If-conversion**: two-way branches over small speculatable sides (`anvil_opt_speculatable`, shared with LICM: no
    trap, memory or FP-environment effect, and no shift whose count could reach the width, which is undefined) become
    selects
 7. **Preheaders**: when nothing else changes, every loop whose header is not the entry block and has a predecessor
@@ -1841,7 +2031,7 @@ The pass manager runs enabled built-in passes in an explicit order (defined by
 order. Opportunity-creating passes run first and DCE sweeps up at the end of each
 fixpoint iteration:
 
-1. SROA, mem2reg, SCCP, known bits
+1. SROA, mem2reg, SCCP, known bits and value ranges
 2. Copy propagation, constant folding, CSE, GVN, strength reduction
 3. Store-load propagation, dead stores, redundant loads
 4. CFG simplification, switch tables, tail recursion
@@ -1965,7 +2155,9 @@ The pass manager is **not** thread-safe. Each thread should have its own context
 | `src/opt/closed_form.c` | Closed forms of counting loops |
 | `src/opt/loop_idiom.c` | Loops filling or copying memory become block operations |
 | `src/opt/loop_utils.c` | Loop shapes shared by the loop passes: preheaders, counted loops and their trip counts |
-| `src/opt/known_bits.c` | Known bits |
+| `src/opt/value_facts.c` | Known bits and value ranges of integer values, with facts from dominating branches |
+| `src/opt/known_bits.c` | The known-bits pass: rewrites the value facts and the demanded bits allow |
+| `src/opt/demanded_bits.c` | Demanded bits: the bits of each integer value its readers observe |
 | `src/opt/sroa.c` | Scalar replacement of aggregates |
 | `src/opt/codegen_prepare.c` | Codegen preparation and the marks the backends read |
 | `src/opt/aggregate_registers.c` | Codegen preparation: by-value aggregates copied part by part where the target moves them in registers |

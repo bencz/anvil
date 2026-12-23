@@ -237,6 +237,16 @@ anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, boo
 anvil_op_t anvil_opt_min_max_of(anvil_op_t compare, const anvil_value_t *p, const anvil_value_t *q, const anvil_value_t *chosen,
                                 const anvil_value_t *other);
 
+/* simplify_cfg without jump threading on value facts, for a pass that
+ * cleans the CFG it changed before the pipeline's own run: false (context
+ * error set) only on failure, *changed whether the IR changed. */
+bool anvil_opt_clean_cfg(anvil_func_t *func, bool *changed);
+
+/* Whether strength reduction makes the AND of two boolean tests (or, with
+ * `either`, their OR) one compare: two tests bounding one value against
+ * constants, or two range checks whose starts differ in one bit. */
+bool anvil_opt_tests_combine(const anvil_value_t *first, const anvil_value_t *second, bool either);
+
 /* A detached PHI with room for `capacity` incoming values (appended with
  * anvil_opt_phi_append); NULL when an allocation fails. */
 static inline anvil_instr_t *anvil_opt_make_phi(anvil_ctx_t *ctx, anvil_type_t *type, size_t capacity, const char *name)
@@ -481,6 +491,14 @@ static inline bool anvil_opt_is_const_int(const anvil_value_t *val)
     return val && val->kind == ANVIL_VAL_CONST_INT;
 }
 
+/* Constants are not interned: two integer constants of one type and value
+ * are the same operand. */
+static inline bool anvil_opt_same_operand(const anvil_value_t *left, const anvil_value_t *right)
+{
+    return left == right || (anvil_opt_is_const_int(left) && anvil_opt_is_const_int(right) && left->data.i == right->data.i &&
+                             anvil_types_equal(left->type, right->type));
+}
+
 static inline bool anvil_opt_is_const_float(const anvil_value_t *val)
 {
     return val && val->kind == ANVIL_VAL_CONST_FLOAT;
@@ -560,14 +578,6 @@ static inline bool anvil_opt_is_all_ones(const anvil_value_t *val)
                                           : val->data.u;
     uint64_t mask = anvil_opt_width_mask(bits);
     return (value & mask) == mask;
-}
-
-/* Constants are not interned: two integer constants of one type and value
- * are the same operand. */
-static inline bool anvil_opt_same_operand(const anvil_value_t *left, const anvil_value_t *right)
-{
-    return left == right || (anvil_opt_is_const_int(left) && anvil_opt_is_const_int(right) && left->data.i == right->data.i &&
-                             anvil_types_equal(left->type, right->type));
 }
 
 /* The value the two-way branch ending `from` gives its condition on the
@@ -980,24 +990,121 @@ int anvil_opt_uses_replace(anvil_opt_uses_t *uses, anvil_value_t *old_val, anvil
 anvil_instr_t *anvil_opt_uses_next_reader(const anvil_opt_uses_t *uses, const anvil_value_t *value, size_t *cursor, bool *indexed);
 void anvil_opt_uses_destroy(anvil_opt_uses_t *uses);
 
+/* The width of an integer value, 0 for any other. */
+static inline unsigned anvil_opt_int_width(const anvil_value_t *value)
+{
+    return value && anvil_type_is_integer(value->type) ? anvil_type_bit_width(value->type) : 0;
+}
+
+/* The magnitude of `value` as an unsigned integer (INT64_MIN's included). */
+static inline uint64_t anvil_opt_magnitude(int64_t value)
+{
+    return value < 0 ? 0 - (uint64_t)value : (uint64_t)value;
+}
+
+/* Whether the low n bits of `op`'s result depend only on the low n bits
+ * of its operands (of the shifted value, for a shift left): add, sub, mul,
+ * negation and the bitwise operations. */
+static inline bool anvil_opt_low_bits_from_low(anvil_op_t op)
+{
+    switch (op) {
+    case ANVIL_OP_ADD:
+    case ANVIL_OP_SUB:
+    case ANVIL_OP_MUL:
+    case ANVIL_OP_NEG:
+    case ANVIL_OP_AND:
+    case ANVIL_OP_OR:
+    case ANVIL_OP_XOR:
+    case ANVIL_OP_NOT:
+    case ANVIL_OP_SHL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* The bits of the target's word, its integer registers' width (0: not
+ * known); a wider integer is a register pair. */
+static inline unsigned anvil_opt_word_bits(anvil_ctx_t *ctx)
+{
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    return arch && arch->word_size > 0 ? (unsigned)arch->word_size * 8 : 0;
+}
+
+/* Whether integers of `type` take more than one of the target's words. */
+static inline bool anvil_opt_wider_than_word(anvil_ctx_t *ctx, anvil_type_t *type)
+{
+    unsigned word = anvil_opt_word_bits(ctx);
+    return word && type && anvil_type_is_integer(type) && anvil_type_bit_width(type) > word;
+}
+
 /* Whether every call of `func` runs this body (anvil_symbol_binds_locally). */
 static inline bool anvil_opt_definition_final(const anvil_func_t *func)
 {
     return anvil_symbol_binds_locally(func->owner_ctx, func->value);
 }
 
-/* Bits of an integer known zero or one (known_bits.c). */
+/* Facts of an integer value (value_facts.c): the bits known zero and known
+ * one and its unsigned and signed bounds within its width (umin to umax,
+ * smin to smax), each part tightened by the others.  Facts with a bound
+ * above the other or a bit known both zero and one are empty: a value
+ * that cannot occur where it is asked about (a path that cannot run). */
 typedef struct {
     uint64_t zero;
     uint64_t one;
-} anvil_known_bits_t;
+    uint64_t umin;
+    uint64_t umax;
+    int64_t smin;
+    int64_t smax;
+} anvil_int_facts_t;
 
-/* The known bits of each instruction of `uses`' function, indexed as
- * uses->instructions (free() it); NULL when out of memory. */
-anvil_known_bits_t *anvil_opt_known_bits(anvil_ctx_t *ctx, const anvil_def_use_t *uses);
-/* `value`'s known bits from `facts`: a constant's all, a value the
- * function does not define none. */
-anvil_known_bits_t anvil_opt_value_known_bits(const anvil_def_use_t *uses, const anvil_known_bits_t *facts, const anvil_value_t *value);
+/* The facts of every integer value of a function: an optimistic sparse
+ * solution over its SSA graph in reverse postorder (PHIs widen at loops
+ * so it ends, then narrowing sweeps recover what widening lost), each
+ * instruction's facts computed from its operands' facts where it runs.
+ * Those are refined by the guards dominating its block: the only edge
+ * into a block from outside the region it dominates holds its branch's
+ * condition (a compare, an AND, OR or negation of them, a value compared
+ * through added constants, extensions or a mask) or a switch case. */
+typedef struct anvil_value_facts anvil_value_facts_t;
+
+/* Solves the facts of `func`; NULL when out of memory.  While they are
+ * queried the CFG must stay as `cfg` describes it and every instruction
+ * `uses` lists must stay in place: an instruction may be rewritten into
+ * one computing the same value (its readers may read an equal value
+ * instead), never erased or moved. */
+anvil_value_facts_t *anvil_opt_value_facts(anvil_func_t *func, const anvil_def_use_t *uses, const anvil_opt_cfg_t *cfg);
+/* The same facts for `queries` alone, solving only the values they read
+ * (operands, and the conditions of the guards and of the edges into a
+ * PHI's block that refine them); every other value is unknown, so a
+ * query's facts on an edge are refined as fully only when the condition
+ * of that edge's branch is a query too. */
+anvil_value_facts_t *anvil_opt_value_facts_for(anvil_func_t *func, const anvil_def_use_t *uses, const anvil_opt_cfg_t *cfg, const anvil_value_t *const *queries,
+                                               size_t count);
+void anvil_opt_value_facts_destroy(anvil_value_facts_t *facts);
+/* `value`'s facts wherever it is defined (a constant's exactly, a
+ * parameter or non-instruction nothing). */
+anvil_int_facts_t anvil_opt_facts_of(const anvil_value_facts_t *facts, const anvil_value_t *value);
+/* Its facts where `block` runs, refined by the guards that dominate it. */
+anvil_int_facts_t anvil_opt_facts_at(const anvil_value_facts_t *facts, const anvil_value_t *value, const anvil_block_t *block);
+/* Its facts on the edge from `from` into `to`: where `from` runs, refined
+ * by the branch or switch case taking that edge. */
+anvil_int_facts_t anvil_opt_facts_on_edge(const anvil_value_facts_t *facts, const anvil_value_t *value, const anvil_block_t *from, const anvil_block_t *to);
+/* The facts of `instr`'s result computed from its operands' facts where
+ * `block` (a block its definition dominates) runs. */
+anvil_int_facts_t anvil_opt_facts_evaluate_at(const anvil_value_facts_t *facts, const anvil_instr_t *instr, const anvil_block_t *block);
+/* `facts` of `value` narrowed by `condition` being `outcome`. */
+anvil_int_facts_t anvil_opt_facts_refine(const anvil_value_facts_t *facts, anvil_int_facts_t value_facts, const anvil_value_t *value,
+                                         const anvil_value_t *condition, bool outcome);
+/* Whether every exact result of integer add, sub or mul `op` of values
+ * with these facts lies in the range of a `width`-bit type of that
+ * signedness (what the no-wrap flag asserts). */
+bool anvil_opt_facts_exact(anvil_op_t op, anvil_int_facts_t left, anvil_int_facts_t right, unsigned width, bool is_unsigned);
+/* Whether integer compare `op` of values with these facts holds always
+ * (1) or never (0); -1 when the facts do not decide it. */
+int anvil_opt_facts_decide(anvil_op_t op, anvil_int_facts_t left, anvil_int_facts_t right);
+anvil_int_facts_t anvil_opt_facts_constant(uint64_t value, unsigned width);
+bool anvil_opt_facts_is_constant(anvil_int_facts_t facts, uint64_t *value);
 
 /* What a load of `type` at `address` reads from the value an earlier
  * access (a load, a store or a block fill, not volatile) left in memory,
@@ -1024,6 +1131,21 @@ bool anvil_opt_forward_plan(anvil_ctx_t *ctx, const anvil_instr_t *access, const
  * order where the access's value is available); NULL when an allocation
  * fails. */
 anvil_value_t *anvil_opt_forward_build(anvil_ctx_t *ctx, const anvil_opt_forward_t *plan, anvil_instr_t **steps, size_t *count);
+
+/* The demanded bits of every integer value of a function: the bits of it
+ * some reader observes, solved backward from the readers that observe
+ * whole values (stores, calls, returns, compares, divisions, addresses):
+ * an AND reads what the other operand's facts do not clear, a shift by a
+ * constant moves the demand, an add, sub, mul or negation reads every bit
+ * up to the highest demanded one, an extension or truncation the bits it
+ * keeps.  `uses` must stay unchanged while it is queried. */
+typedef struct anvil_demanded_bits anvil_demanded_bits_t;
+
+anvil_demanded_bits_t *anvil_opt_demanded_bits(anvil_func_t *func, const anvil_def_use_t *uses, const anvil_value_facts_t *facts);
+void anvil_opt_demanded_bits_destroy(anvil_demanded_bits_t *bits);
+/* The bits of `value` its readers observe (all for a value the function
+ * does not define). */
+uint64_t anvil_opt_demanded(const anvil_demanded_bits_t *bits, const anvil_value_t *value);
 
 anvil_func_t **anvil_opt_call_order(anvil_module_t *module);
 /* Sets each function's call_cycle: a member of a cycle of direct calls (a

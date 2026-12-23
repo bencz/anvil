@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "asm_text.h"
+
 static int failures;
 
 static void check(bool condition, const char *what)
@@ -1277,6 +1279,199 @@ static void zero_extended_count(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_
     anvil_ctx_destroy(ctx);
 }
 
+/* A count or byte swap of a `bits`-wide value truncated from a parameter
+ * is zero above that width, so its extension to 64 bits takes no mask; the
+ * truncated value's own extension keeps one: `mask` appears exactly
+ * `masks` times (once, or twice where the count's lowering masks its
+ * operand the same way). */
+static void narrow_count_in(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits, const char *mask, size_t masks)
+{
+    anvil_arch_t arch = anvil_ctx_get_arch_info(ctx)->arch;
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+    anvil_module_t *module = anvil_module_create(ctx, "narrow");
+    anvil_type_t *u64 = anvil_type_u64(ctx), *params[] = {u64, anvil_type_ptr(ctx, u64)};
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *out = anvil_func_get_param(func, 1);
+    anvil_value_t *narrow = anvil_build_trunc(ctx, anvil_func_get_param(func, 0), unsigned_type(ctx, bits), "narrow");
+    anvil_build_store(ctx, anvil_build_zext(ctx, build_bit(ctx, op, narrow), u64, "counted"), out);
+    anvil_value_t *next = anvil_build_gep(ctx, u64, out, (anvil_value_t *[]){anvil_const_i64(ctx, 1)}, 1, "next");
+    anvil_build_store(ctx, anvil_build_zext(ctx, narrow, u64, "kept"), next);
+    anvil_build_ret_void(ctx);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && count_occurrences(assembly, mask) == masks;
+    if (!valid)
+        fprintf(stderr, "narrow count extension: arch=%d op=%d bits=%u\n%s\n", (int)arch, (int)op, bits, assembly ? assembly : "");
+    check(valid, "the extension of a narrow count takes no mask");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+static void narrow_count_extension(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_op_t op, unsigned bits, const char *mask, size_t masks)
+{
+    narrow_count_in(target_ctx(arch, cpu), op, bits, mask, masks);
+}
+
+/* zext((uN)x >> 3) to 64 bits keeps its extension (`extension` appears
+ * `kept` times): x86 prints a narrow shift at its own width, keeping the
+ * bits above it.  zext(((uN)x & 0xf0) >> 4) takes one fewer (`bounded`),
+ * the shifted operand bounded within its width; the other targets' narrow
+ * shift lowering extends its result itself. */
+static void narrow_shift_extension(anvil_arch_t arch, anvil_cpu_model_t cpu, unsigned bits, const char *extension, size_t kept, size_t bounded)
+{
+    for (int masked = 0; masked < 2; masked++) {
+        anvil_ctx_t *ctx = target_ctx(arch, cpu);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+        anvil_module_t *module = anvil_module_create(ctx, "shifted");
+        anvil_type_t *u64 = anvil_type_u64(ctx), *params[] = { u64, anvil_type_ptr(ctx, u64) };
+        anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *narrow = anvil_build_trunc(ctx, anvil_func_get_param(func, 0), unsigned_type(ctx, bits), "narrow");
+        if (masked)
+            narrow = anvil_build_and(ctx, narrow, unsigned_constant(ctx, bits, 0xf0), "masked");
+        anvil_value_t *shifted = anvil_build_shr(ctx, narrow, unsigned_constant(ctx, bits, masked ? 4 : 3), "shifted");
+        anvil_build_store(ctx, anvil_build_zext(ctx, shifted, u64, "wide"), anvil_func_get_param(func, 1));
+        anvil_build_ret_void(ctx);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && count_occurrences(assembly, extension) == (masked ? bounded : kept);
+        if (!valid)
+            fprintf(stderr, "narrow shift extension: arch=%d bits=%u masked=%d\n%s\n", (int)arch, bits, masked, assembly ? assembly : "");
+        check(valid, masked ? "a narrow shift of a bounded operand needs no extension" : "a narrow shift of an unbounded operand keeps its extension");
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* A count or byte swap of a truncated parameter (and the truncation
+ * masked) kept across a call, then extended to 64 bits: the register
+ * keeping it is written whole, so the extension that the width facts drop
+ * finds nothing above the value (an 8- or 16-bit register copy would keep
+ * the bits the caller left there).  The x86-64 printer writes no narrow
+ * register. */
+static void narrow_result_across_call(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_op_t op, unsigned bits)
+{
+    anvil_ctx_t *ctx = target_ctx(arch, cpu);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+    anvil_module_t *module = anvil_module_create(ctx, "kept");
+    anvil_type_t *u64 = anvil_type_u64(ctx), *narrow = unsigned_type(ctx, bits);
+    anvil_value_t *use = anvil_module_add_extern(module, "use", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, u64, &u64, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *truncated = anvil_build_trunc(ctx, anvil_func_get_param(func, 0), narrow, "narrow");
+    anvil_value_t *counted = build_bit(ctx, op, truncated);
+    anvil_value_t *masked = anvil_build_and(ctx, truncated, unsigned_constant(ctx, bits, 15), "masked");
+    bool called = anvil_build_call_checked(ctx, use, NULL, 0, NULL, NULL);
+    anvil_value_t *sum = anvil_build_add(ctx, anvil_build_zext(ctx, counted, u64, "counted"), anvil_build_zext(ctx, masked, u64, "low"), "sum");
+    anvil_build_ret(ctx, sum);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = called && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    if (valid && arch == ANVIL_ARCH_X86_64)
+        valid = !has_line(assembly, "\tmovb %", NULL) && !has_line(assembly, "\tmovw %", NULL) && !has_line(assembly, "\tandb ", NULL) &&
+                !has_line(assembly, "\tandw ", NULL);
+    if (!valid)
+        fprintf(stderr, "narrow result across a call: arch=%d op=%d bits=%u\n%s\n", (int)arch, (int)op, bits, assembly ? assembly : "");
+    check(valid, "a narrow result kept across a call is written whole");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* SystemZ extends a byte or halfword in one instruction with the
+ * extended-immediate facility (z9), with a mask or two shifts and a word
+ * extension before it: each one-instruction form appears `count` times. */
+static void systemz_narrow_extensions(anvil_cpu_model_t cpu, anvil_cpu_features_t disabled, size_t count)
+{
+    static const char *const forms[] = { " LLGCR ", " LGBR ", " LLGHR ", " LGHR " };
+    anvil_ctx_t *ctx = target_ctx(ANVIL_ARCH_ZARCH, cpu);
+    if (disabled)
+        anvil_ctx_disable_feature(ctx, disabled);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+    anvil_module_t *module = anvil_module_create(ctx, "extend");
+    anvil_type_t *u64 = anvil_type_u64(ctx), *params[] = { u64, anvil_type_ptr(ctx, u64) };
+    anvil_type_t *narrow[] = { anvil_type_u8(ctx), anvil_type_i8(ctx), anvil_type_u16(ctx), anvil_type_i16(ctx) };
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    for (int i = 0; i < 4; i++) {
+        anvil_value_t *value = anvil_build_trunc(ctx, anvil_func_get_param(func, 0), narrow[i], "narrow");
+        value = i % 2 ? anvil_build_sext(ctx, value, u64, "wide") : anvil_build_zext(ctx, value, u64, "wide");
+        anvil_value_t *at = anvil_build_gep(ctx, u64, anvil_func_get_param(func, 1), (anvil_value_t *[]){ anvil_const_i64(ctx, i) }, 1, "at");
+        anvil_build_store(ctx, value, at);
+    }
+    anvil_build_ret_void(ctx);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK;
+    for (int i = 0; valid && i < 4; i++)
+        valid = count_occurrences(assembly, forms[i]) == count;
+    if (!valid)
+        fprintf(stderr, "systemz narrow extensions: cpu=%d\n%s\n", (int)cpu, assembly ? assembly : "");
+    check(valid, "SystemZ extends a byte or a halfword by the facility's form");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* A narrow load extended to the register, read after another use of the
+ * loaded value: the load extends (LLGC, LLGH, LGH on 64-bit models, LGB
+ * with the long-displacement facility; IC with SLL and SRA, or a cleared
+ * register, otherwise), so no 64-bit extension follows it but the LGFR
+ * after a 32-bit sign extension, and an extension the CPU lacks (LGBR,
+ * LLGCR without the extended-immediate facility) is never printed: the
+ * `absent` column checks that on z900 and S/390, and on z9 that the load
+ * takes no redundant extension after it. */
+static void systemz_loaded_extension(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+        unsigned bits;
+        bool is_signed;
+        const char *load, *absent, *other;
+        size_t others;
+    } cases[] = {
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 8, false, " LLGC ", " LLGCR ", " LLGFR ", 0 },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 8, true, " IC ", " LGBR ", " LGFR ", 1 },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 16, false, " LLGH ", " LLGHR ", " LLGFR ", 0 },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 16, true, " LGH ", " LGHR ", " LGFR ", 0 },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, 8, false, " LLGC ", " LLGCR ", " LLGFR ", 0 },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, 8, true, " LGB ", " LGBR ", " LGFR ", 0 },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, 16, false, " LLGH ", " LLGHR ", " LLGFR ", 0 },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, 16, true, " LGH ", " LGHR ", " LGFR ", 0 },
+        { ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, 8, true, " IC ", " LGFR ", " SRA ", 1 },
+        { ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, 16, true, " LH ", " LGFR ", " SRA ", 0 },
+    };
+    for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+        anvil_ctx_t *ctx = target_ctx(cases[k].arch, cases[k].cpu);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+        anvil_module_t *module = anvil_module_create(ctx, "loaded");
+        bool is_signed = cases[k].is_signed, wide = cases[k].arch == ANVIL_ARCH_ZARCH;
+        anvil_type_t *narrow = cases[k].bits == 8 ? (is_signed ? anvil_type_i8(ctx) : anvil_type_u8(ctx)) : (is_signed ? anvil_type_i16(ctx) : anvil_type_u16(ctx));
+        anvil_type_t *result = wide ? (is_signed ? anvil_type_i64(ctx) : anvil_type_u64(ctx)) : (is_signed ? anvil_type_i32(ctx) : anvil_type_u32(ctx));
+        anvil_type_t *params[] = { anvil_type_ptr(ctx, narrow), anvil_type_ptr(ctx, narrow) };
+        anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, result, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *loaded = anvil_build_load(ctx, narrow, anvil_func_get_param(func, 0), "loaded");
+        anvil_value_t *one = cases[k].bits == 8 ? (is_signed ? anvil_const_i8(ctx, 1) : anvil_const_u8(ctx, 1)) : (is_signed ? anvil_const_i16(ctx, 1) : anvil_const_u16(ctx, 1));
+        anvil_build_store(ctx, anvil_build_add(ctx, loaded, one, "next"), anvil_func_get_param(func, 1));
+        anvil_build_ret(ctx, is_signed ? anvil_build_sext(ctx, loaded, result, "wide") : anvil_build_zext(ctx, loaded, result, "wide"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && count_occurrences(assembly, cases[k].load) == 1 &&
+                     count_occurrences(assembly, cases[k].absent) == 0 && count_occurrences(assembly, cases[k].other) == cases[k].others;
+        if (!valid)
+            fprintf(stderr, "systemz loaded extension %zu:\n%s\n", k, assembly ? assembly : "");
+        check(valid, "a narrow load extends once, with instructions the CPU has");
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* Code generation of counts, byte swaps and reversed accesses on every
  * target with each context allocation failing in turn: an error or the
  * code, never a crash or unverifiable IR. */
@@ -1429,6 +1624,73 @@ int main(void)
     zero_extended_count(ANVIL_ARCH_ARM64, 0, ANVIL_OP_BSWAP, "rev w", "mov ");
     zero_extended_count(ANVIL_ARCH_ARM64, 0, ANVIL_OP_CTLZ, "clz w", "mov ");
     zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC, ANVIL_OP_CTTZ, "bsfl", "movl %e");
+    narrow_count_extension(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC, ANVIL_OP_CTPOP, 8, "movzbl", 2);
+    narrow_count_extension(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTTZ, 16, "movzwl", 2);
+    narrow_count_extension(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, ANVIL_OP_BSWAP, 16, "movzwl", 1);
+    narrow_count_extension(ANVIL_ARCH_ARM64, 0, ANVIL_OP_CTPOP, 8, "uxtb", 2);
+    narrow_count_extension(ANVIL_ARCH_ARM64, 0, ANVIL_OP_BSWAP, 16, "uxth", 2);
+    narrow_count_extension(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, ANVIL_OP_CTPOP, 8, "24, 31", 2);
+    narrow_count_extension(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, ANVIL_OP_CTTZ, 16, "16, 31", 2);
+    narrow_count_extension(ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, ANVIL_OP_BSWAP, 16, "16, 31", 1);
+    narrow_count_extension(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, ANVIL_OP_CTPOP, 8, "LLGCR", 2);
+    narrow_count_extension(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, ANVIL_OP_CTPOP, 8, "=X'000000FF'", 2);
+    narrow_count_extension(ANVIL_ARCH_S390, 0, ANVIL_OP_CTPOP, 8, "=X'000000FF'", 1);
+    narrow_count_extension(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, ANVIL_OP_CTPOP, 8, "24, 31", 2);
+    narrow_count_extension(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ANVIL_OP_CTPOP, 8, "LLGCR", 3);
+    narrow_count_extension(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z15, ANVIL_OP_CTPOP, 16, "LLGHR", 2);
+    narrow_count_extension(ANVIL_ARCH_S370, 0, ANVIL_OP_CTPOP, 8, "=X'000000FF'", 1);
+    /* A word count of an unbounded operand: popcntw counts each word of a
+     * 64-bit register, so its extension stays. */
+    narrow_count_extension(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, ANVIL_OP_CTPOP, 32, "rldicl", 2);
+    narrow_count_extension(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTPOP, 32, "movl", 1);
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+        const char *extension;
+        size_t kept, bounded;
+    } shift_targets[] = {
+        { ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC, "movz", 1, 0 },
+        { ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "movz", 1, 0 },
+        /* ubfx extracts the unbounded operand's field: its truncation's
+         * extension goes, the shift's stays. */
+        { ANVIL_ARCH_ARM64, 0, "uxt", 1, 1 },
+        { ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, "rlwinm", 2, 1 },
+        { ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "rlwinm", 2, 1 },
+        { ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, "rlwinm", 2, 1 },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, " LLG", 2, 1 },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, " LLGFR ", 2, 1 },
+        { ANVIL_ARCH_S390, 0, "=X'0000", 2, 1 },
+        { ANVIL_ARCH_S370, 0, "=X'0000", 2, 1 },
+    };
+    for (size_t t = 0; t < sizeof(shift_targets) / sizeof(shift_targets[0]); t++)
+        for (unsigned bits = 8; bits <= 16; bits *= 2)
+            narrow_shift_extension(shift_targets[t].arch, shift_targets[t].cpu, bits, shift_targets[t].extension, shift_targets[t].kept,
+                                   shift_targets[t].bounded);
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+    } kept_targets[] = { { ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC }, { ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL }, { ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4 },
+                         { ANVIL_ARCH_ARM64, 0 }, { ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4 }, { ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9 },
+                         { ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3 }, { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9 }, { ANVIL_ARCH_S390, 0 },
+                         { ANVIL_ARCH_S370, 0 } };
+    static const anvil_op_t kept_ops[] = { ANVIL_OP_CTPOP, ANVIL_OP_CTTZ, ANVIL_OP_BSWAP };
+    for (size_t t = 0; t < sizeof(kept_targets) / sizeof(kept_targets[0]); t++)
+        for (size_t o = 0; o < sizeof(kept_ops) / sizeof(kept_ops[0]); o++) {
+            narrow_result_across_call(kept_targets[t].arch, kept_targets[t].cpu, kept_ops[o], 16);
+            if (kept_ops[o] != ANVIL_OP_BSWAP)
+                narrow_result_across_call(kept_targets[t].arch, kept_targets[t].cpu, kept_ops[o], 8);
+        }
+    systemz_narrow_extensions(ANVIL_CPU_ZARCH_Z9, 0, 1);
+    systemz_narrow_extensions(ANVIL_CPU_ZARCH_Z900, 0, 0);
+    systemz_narrow_extensions(ANVIL_CPU_ZARCH_Z196, ANVIL_FEATURE_ZARCH_EIMM, 0);
+    /* A z196 without the extended-immediate facility: its population count
+     * of a byte ends in a copy and a mask, never LLGCR. */
+    for (int pass = 0; pass < 2; pass++) {
+        anvil_ctx_t *ctx = target_ctx(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196);
+        anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_ZARCH_EIMM);
+        narrow_count_in(ctx, ANVIL_OP_CTPOP, 8, pass ? "=X'000000FF'" : "LLGCR", pass ? 3 : 0);
+    }
+    systemz_loaded_extension();
     codegen_allocation_failures(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL);
     codegen_allocation_failures(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC);
     codegen_allocation_failures(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4);

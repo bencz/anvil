@@ -432,6 +432,8 @@ static void clear_codegen_marks(anvil_module_t *mod)
             for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
                 instr->sign_unobserved = false;
                 instr->operand_nonzero = false;
+                instr->upper_half_zero = false;
+                instr->upper_half_sign = false;
             }
         }
     }

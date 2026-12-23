@@ -54,7 +54,7 @@ static bool reduce_exact_division(anvil_ctx_t *ctx, anvil_instr_t *instr)
 {
     anvil_value_t *n = instr->operands[0], *divisor = instr->operands[1];
     anvil_type_t *type = n->type;
-    unsigned bits = type && anvil_type_is_integer(type) ? anvil_type_bit_width(type) : 0;
+    unsigned bits = anvil_opt_int_width(n);
     if (!instr->no_wrap || divisor->kind != ANVIL_VAL_CONST_INT || bits < 8 || bits > 64)
         return false;
     uint64_t mask = anvil_opt_width_mask(bits);
@@ -128,15 +128,13 @@ static bool reduce_signed_power(anvil_ctx_t *ctx, anvil_instr_t *instr, unsigned
     if (!biased)
         return false;
 
-    anvil_instr_t *quotient = NULL;
+    /* The remainder subtracts the biased value with its low bits cleared
+     * (the quotient shifted back). */
     anvil_instr_t *product = NULL;
     if (instr->op == ANVIL_OP_SMOD)
     {
-        quotient = anvil_opt_make_binary(ctx, ANVIL_OP_SAR, type, biased->result, amount, "division.reduce");
-        if (!quotient)
-            return false;
-
-        product = anvil_opt_make_binary(ctx, ANVIL_OP_SHL, type, quotient->result, amount, "division.reduce");
+        anvil_value_t *cleared = anvil_opt_make_const_int(ctx, type, (int64_t)(anvil_opt_width_mask(width) & ~anvil_opt_width_mask(shift)));
+        product = cleared ? anvil_opt_make_binary(ctx, ANVIL_OP_AND, type, biased->result, cleared, "division.reduce") : NULL;
         if (!product)
             return false;
     }
@@ -146,7 +144,6 @@ static bool reduce_signed_power(anvil_ctx_t *ctx, anvil_instr_t *instr, unsigned
     anvil_opt_insert_before(instr, biased);
     if (product)
     {
-        anvil_opt_insert_before(instr, quotient);
         anvil_opt_insert_before(instr, product);
         instr->op = ANVIL_OP_SUB;
         instr->operands[1] = product->result;
@@ -205,7 +202,7 @@ static division_magic_t signed_magic(int64_t d, unsigned bits)
 {
     uint64_t mask = anvil_opt_width_mask(bits);
     uint64_t two = anvil_opt_sign_bit(bits);
-    uint64_t ad = d < 0 ? 0 - (uint64_t)d : (uint64_t)d;
+    uint64_t ad = anvil_opt_magnitude(d);
     uint64_t t = two + (d < 0);
     uint64_t anc = t - 1 - t % ad;
     unsigned p = bits - 1;
@@ -402,7 +399,7 @@ static anvil_value_t *division_sequence(division_steps_t *steps, anvil_value_t *
          * register twice as wide: one widened product and one shift by
          * bits + s (no high-half multiply, no second shift). */
         const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
-        anvil_type_t *wide = arch && arch->narrow_results_zero_extended && !magic.add && (unsigned)arch->word_size * 8 >= 2 * bits && bits <= 32
+        anvil_type_t *wide = arch && arch->narrow_results_zero_extended && !magic.add && anvil_opt_word_bits(ctx) >= 2 * bits && bits <= 32
                                  ? anvil_type_u64(ctx)
                                  : NULL;
         if (wide) {
@@ -681,8 +678,7 @@ static anvil_value_t *with_constant(const anvil_value_t *value, anvil_op_t op, u
  * sum and mask in either order: CTPOP of x. */
 static bool reduce_population(anvil_ctx_t *ctx, anvil_instr_t *instr)
 {
-    anvil_type_t *type = instr->result->type;
-    unsigned bits = anvil_type_is_integer(type) ? anvil_type_bit_width(type) : 0;
+    unsigned bits = anvil_opt_int_width(instr->result);
     if ((bits != 32 && bits != 64) || !anvil_opt_is_int_constant(instr->operands[1], bits - 8))
         return false;
     anvil_value_t *bytes = with_constant(instr->operands[0], ANVIL_OP_MUL, anvil_repeated_pattern(0x01, 8, bits));
@@ -701,7 +697,7 @@ static bool reduce_population(anvil_ctx_t *ctx, anvil_instr_t *instr)
     const anvil_instr_t *difference = pairs && pairs->kind == ANVIL_VAL_INSTR && pairs->data.instr->op == ANVIL_OP_SUB ? pairs->data.instr : NULL;
     anvil_value_t *x = difference ? difference->operands[0] : NULL;
     anvil_value_t *halves = difference ? with_constant(difference->operands[1], ANVIL_OP_AND, anvil_repeated_pattern(0x5, 4, bits)) : NULL;
-    if (!x || !halves || with_constant(halves, ANVIL_OP_SHR, 1) != x || !anvil_types_equal(x->type, type) ||
+    if (!x || !halves || with_constant(halves, ANVIL_OP_SHR, 1) != x || !anvil_types_equal(x->type, instr->result->type) ||
         !anvil_bit_operation_native(ctx, ANVIL_OP_CTPOP, bits))
         return false;
     become_unary(instr, ANVIL_OP_CTPOP, x);
@@ -826,7 +822,9 @@ static anvil_value_t *extend_operand(anvil_ctx_t *ctx, const anvil_def_use_t *us
     return extension->result;
 }
 
-/* Every extension of a single-reader no-wrap operation, distributed. */
+/* Every extension of a single-reader no-wrap operation to a type that
+ * fits the target's word, distributed (a register pair costs more than
+ * the extension; known_bits narrows such operations to the word). */
 static anvil_pass_result_t distribute_extensions(anvil_func_t *func, anvil_ctx_t *ctx)
 {
     bool any = false;
@@ -842,7 +840,8 @@ static anvil_pass_result_t distribute_extensions(anvil_func_t *func, anvil_ctx_t
     for (anvil_block_t *block = func->blocks; block && ok; block = block->next) {
         for (anvil_instr_t *instr = block->first; instr && ok; instr = instr->next) {
             if ((instr->op != ANVIL_OP_SEXT && instr->op != ANVIL_OP_ZEXT) || instr->num_operands != 1 || !instr->result ||
-                !anvil_type_is_integer(instr->result->type) || !distributable(&uses, instr->op, instr->operands[0]))
+                !anvil_type_is_integer(instr->result->type) || anvil_opt_wider_than_word(ctx, instr->result->type) ||
+                !distributable(&uses, instr->op, instr->operands[0]))
                 continue;
             ok = distribute_extension(ctx, &uses, instr, 0);
             changed = true;
@@ -953,9 +952,7 @@ static bool remainder_fits(const anvil_value_t *value, const anvil_type_t *narro
     uint64_t limit = (uint64_t)max + 1;
     if (rem->op == ANVIL_OP_UMOD)
         return anvil_const_int_unsigned_value(rem->operands[1]) <= limit;
-    int64_t divisor = rem->operands[1]->data.i;
-    uint64_t magnitude = divisor < 0 ? 0 - (uint64_t)divisor : (uint64_t)divisor;
-    return narrow->is_signed && magnitude <= limit;
+    return narrow->is_signed && anvil_opt_magnitude(rem->operands[1]->data.i) <= limit;
 }
 
 /* Truncations of remainders that fit the narrow type are exact. */
@@ -981,8 +978,7 @@ static bool mark_exact_truncations(anvil_func_t *func)
 static anvil_pass_result_t widen_exact_phis(anvil_func_t *func, anvil_ctx_t *ctx)
 {
     bool changed = false;
-    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
-    size_t word = arch ? (size_t)arch->word_size : 0;
+    unsigned word = anvil_opt_word_bits(ctx);
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
         for (anvil_instr_t *phi = block->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next) {
             anvil_type_t *narrow = phi->result ? phi->result->type : NULL, *wide = NULL;
@@ -1007,7 +1003,7 @@ static anvil_pass_result_t widen_exact_phis(anvil_func_t *func, anvil_ctx_t *ctx
                             ok = extends_back(user, narrow, wide);
                             readers++;
                         }
-            if (!ok || !exact || !readers || wide->size > word)
+            if (!ok || !exact || !readers || anvil_type_bit_width(wide) > word)
                 continue;
             anvil_instr_t *widened = anvil_opt_make_phi(ctx, wide, phi->num_phi_incoming, phi->result->name);
             anvil_value_t **values = widened ? anvil_ctx_calloc(ctx, phi->num_phi_incoming, sizeof(*values)) : NULL;
@@ -1040,16 +1036,17 @@ static anvil_pass_result_t widen_exact_phis(anvil_func_t *func, anvil_ctx_t *ctx
  * exact truncations it compares: one side at least is one, the compare
  * holds for the wide type (an order compares by its type's signedness,
  * which a truncation may change: an order only where the wide type has the
- * narrow one's signedness), and the other side is an exact
- * truncation of the same wide type, a constant, or a value with an
- * extension_position. */
+ * narrow one's signedness), the wide values fit the target's word (a
+ * register pair compares in more steps than the narrow values; known_bits
+ * narrows such compares), and the other side is an exact truncation of the
+ * same wide type, a constant, or a value with an extension_position. */
 static bool compare_widens(const anvil_func_t *func, const anvil_instr_t *compare)
 {
     if (!anvil_op_is_compare(compare->op) || compare->num_operands != 2 || !compare->result || !anvil_type_is_integer(compare->operands[0]->type))
         return false;
     const anvil_value_t *left = exact_source(compare->operands[0]), *right = exact_source(compare->operands[1]);
     const anvil_value_t *wide = left ? left : right;
-    if (!wide || !anvil_sem_cmp_types(compare->op, wide->type, wide->type, compare->result->type))
+    if (!wide || !anvil_sem_cmp_types(compare->op, wide->type, wide->type, compare->result->type) || anvil_opt_wider_than_word(func->parent->ctx, wide->type))
         return false;
     if (anvil_op_is_order_compare(compare->op) && wide->type->is_signed != compare->operands[0]->type->is_signed)
         return false;
@@ -1366,71 +1363,151 @@ static anvil_pass_result_t chain_clamp(anvil_ctx_t *ctx, anvil_func_t *func, anv
     return ANVIL_PASS_RUN_UNCHANGED;
 }
 
+/* Two tests of one x against constants that bound it from both ends:
+ * lo <= x && x <= hi with lo <= hi, or (`either`) x <= h || x >= l with
+ * h + 1 < l, which fails exactly on [h + 1, l - 1].  *side is a side of
+ * the pair (its x and signedness); *low and *high are the range. */
+static bool range_pair(const anvil_value_t *first, const anvil_value_t *second, bool either, range_side_t *side, int64_t *low, int64_t *high)
+{
+    range_side_t a, b;
+    if (!range_side(first, &a) || !range_side(second, &b) || a.x != b.x || a.lower == b.lower || a.is_unsigned != b.is_unsigned)
+        return false;
+    const range_side_t *from = a.lower ? &a : &b, *to = a.lower ? &b : &a;
+    bool is_unsigned = from->is_unsigned;
+    int64_t from_key = range_key(from->bound, is_unsigned), to_key = range_key(to->bound, is_unsigned);
+    *side = *from;
+    if (!either) {
+        *low = from->bound;
+        *high = to->bound;
+        return from_key <= to_key;
+    }
+    if (to_key >= from_key || to_key + 1 == from_key)
+        return false;
+    *low = (int64_t)((uint64_t)to->bound + 1);
+    *high = (int64_t)((uint64_t)from->bound - 1);
+    return true;
+}
+
+/* Whether a range check of x computes its offset in an extension of x
+ * (load_extension): x is a narrow load, which every target loads extended by its signedness (the
+ * extension then costs nothing); the check orders it by that signedness
+ * (range_side), which the extension keeps.  The offset then needs no wrap
+ * to x's width, which a target computing in words masks. */
+static bool range_widens(anvil_ctx_t *ctx, const anvil_value_t *x)
+{
+    const anvil_instr_t *load = x->kind == ANVIL_VAL_INSTR ? x->data.instr : NULL;
+    return load && load->op == ANVIL_OP_LOAD && anvil_type_is_integer(x->type) && x->type->kind != ANVIL_TYPE_I1 &&
+           anvil_type_bit_width(x->type) < anvil_opt_word_bits(ctx);
+}
+
+/* The extension `op` of narrow load `x` that its range checks read, right
+ * after the load: one already there, to any width up to the word's (the
+ * offset of a value of x's width needs no wrap in any wider one), or
+ * *made to the word, `word` (NULL on allocation failure), to insert
+ * there.  The checks of one load then read one value, so two of them
+ * merge (merge_range_checks), and one the code reads anyway costs no
+ * copy. */
+static anvil_value_t *load_extension(anvil_ctx_t *ctx, anvil_value_t *x, anvil_op_t op, anvil_type_t *word, anvil_instr_t **made)
+{
+    *made = NULL;
+    for (anvil_instr_t *next = x->data.instr->next; next && (next->op == ANVIL_OP_ZEXT || next->op == ANVIL_OP_SEXT); next = next->next)
+        if (next->op == op && next->operands[0] == x && next->result && anvil_type_bit_width(next->result->type) <= anvil_type_bit_width(word))
+            return next->result;
+    *made = anvil_opt_make_instr(ctx, op, word, x, NULL, "range");
+    return *made ? (*made)->result : NULL;
+}
+
 /* lo <= x && x <= hi (an `and` of the two tests, or select(t1, t2, false))
  * with constants lo <= hi is one unsigned compare, (x - lo) u<= hi - lo:
- * values below lo wrap above hi - lo. */
-static bool reduce_range_check(anvil_ctx_t *ctx, anvil_instr_t *instr)
+ * values below lo wrap above hi - lo (in x's extension where range_widens).  x < lo || x > hi (an `or`) is the
+ * opposite one, (x - lo) u> hi - lo.  C's `t1 && t2` as a value reaches
+ * here as zext(t1 & t2) (anvil_opt_fold_select).  Returns an error only
+ * on allocation failure. */
+static anvil_pass_result_t reduce_range_check(anvil_ctx_t *ctx, anvil_instr_t *instr)
 {
     if (!instr->result)
-        return false;
+        return ANVIL_PASS_RUN_UNCHANGED;
     anvil_value_t *first = NULL, *second = NULL;
-    /* select(t1, zext(t2), 0): the C value of t1 && t2. */
-    bool widened = false;
-    if (instr->op == ANVIL_OP_SELECT && instr->num_operands == 3 && instr->result->type->kind != ANVIL_TYPE_I1 &&
-        anvil_type_is_integer(instr->result->type) && anvil_opt_is_zero(instr->operands[2]) && instr->operands[1]->kind == ANVIL_VAL_INSTR &&
-        instr->operands[1]->data.instr->op == ANVIL_OP_ZEXT && instr->operands[1]->data.instr->num_operands == 1 &&
-        instr->operands[1]->data.instr->operands[0]->type->kind == ANVIL_TYPE_I1) {
-        first = instr->operands[0];
-        second = instr->operands[1]->data.instr->operands[0];
-        widened = true;
-    } else if (instr->result->type->kind != ANVIL_TYPE_I1) {
-        return false;
-    } else if (instr->op == ANVIL_OP_AND && instr->num_operands == 2) {
+    bool either = false;
+    if (instr->result->type->kind != ANVIL_TYPE_I1) {
+        return ANVIL_PASS_RUN_UNCHANGED;
+    } else if ((instr->op == ANVIL_OP_AND || instr->op == ANVIL_OP_OR) && instr->num_operands == 2) {
         first = instr->operands[0];
         second = instr->operands[1];
+        either = instr->op == ANVIL_OP_OR;
     } else if (instr->op == ANVIL_OP_SELECT && instr->num_operands == 3 && instr->operands[2]->kind == ANVIL_VAL_CONST_INT &&
                instr->operands[2]->data.i == 0) {
         first = instr->operands[0];
         second = instr->operands[1];
     } else {
-        return false;
+        return ANVIL_PASS_RUN_UNCHANGED;
     }
-    range_side_t a, b;
-    if (!range_side(first, &a) || !range_side(second, &b) || a.x != b.x || a.lower == b.lower || a.is_unsigned != b.is_unsigned)
-        return false;
-    const range_side_t *low = a.lower ? &a : &b, *high = a.lower ? &b : &a;
-    if (low->is_unsigned ? (uint64_t)low->bound > (uint64_t)high->bound : low->bound > high->bound)
-        return false;
-    anvil_type_t *type = low->x->type, *unsigned_type = anvil_type_int_of_width(ctx, anvil_type_bit_width(type), false);
+    range_side_t side;
+    int64_t low, high;
+    if (!range_pair(first, second, either, &side, &low, &high))
+        return ANVIL_PASS_RUN_UNCHANGED;
+    anvil_instr_t *extended = NULL;
+    anvil_value_t *x = side.x;
+    if (range_widens(ctx, side.x)) {
+        anvil_type_t *word = anvil_type_int_of_width(ctx, anvil_opt_word_bits(ctx), !side.is_unsigned);
+        x = word ? load_extension(ctx, side.x, side.is_unsigned ? ANVIL_OP_ZEXT : ANVIL_OP_SEXT, word, &extended) : NULL;
+        if (!x)
+            return word ? ANVIL_PASS_RUN_ERROR : ANVIL_PASS_RUN_UNCHANGED;
+    }
+    anvil_type_t *type = x->type;
+    anvil_type_t *unsigned_type = anvil_type_int_of_width(ctx, anvil_type_bit_width(type), false);
     if (!unsigned_type)
-        return false;
-    anvil_value_t *lo = anvil_opt_make_const_int(ctx, type, low->bound);
-    anvil_value_t *span = anvil_opt_make_const_int(ctx, unsigned_type, (int64_t)((uint64_t)high->bound - (uint64_t)low->bound));
-    anvil_instr_t *offset = lo && span ? anvil_opt_make_binary(ctx, ANVIL_OP_SUB, type, low->x, lo, "division.reduce") : NULL;
-    if (!offset)
-        return false;
+        return ANVIL_PASS_RUN_UNCHANGED;
+    anvil_value_t *lo = anvil_opt_make_const_int(ctx, type, low);
+    anvil_value_t *span = anvil_opt_make_const_int(ctx, unsigned_type, (int64_t)((uint64_t)high - (uint64_t)low));
+    anvil_instr_t *offset = lo && span && x ? anvil_opt_make_binary(ctx, ANVIL_OP_SUB, type, x, lo, "division.reduce") : NULL;
+    bool cast = offset && !anvil_types_equal(type, unsigned_type);
+    anvil_instr_t *distance = cast ? anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, unsigned_type, offset->result, NULL, "range") : NULL;
+    anvil_value_t *checked = distance ? distance->result : offset ? offset->result : NULL;
+    if (!checked || (cast && !distance))
+        return ANVIL_PASS_RUN_ERROR;
+    if (extended)
+        anvil_opt_insert_before(side.x->data.instr->next, extended);
     anvil_opt_insert_before(instr, offset);
-    anvil_value_t *distance = offset->result;
-    if (type != unsigned_type && !anvil_types_equal(type, unsigned_type)) {
-        anvil_instr_t *cast = anvil_instr_create(ctx, ANVIL_OP_BITCAST, unsigned_type, "range");
-        if (!cast || !anvil_instr_add_operand(cast, offset->result))
-            return false;
-        anvil_opt_insert_before(instr, cast);
-        distance = cast->result;
-    }
-    if (widened) {
-        anvil_instr_t *inside = anvil_instr_create(ctx, ANVIL_OP_CMP_ULE, anvil_type_i1(ctx), "range");
-        if (!inside || !anvil_instr_add_operand(inside, distance) || !anvil_instr_add_operand(inside, span))
-            return false;
-        anvil_opt_insert_before(instr, inside);
-        become_unary(instr, ANVIL_OP_ZEXT, inside->result);
-        return true;
-    }
-    instr->op = ANVIL_OP_CMP_ULE;
-    instr->operands[0] = distance;
+    if (distance)
+        anvil_opt_insert_before(instr, distance);
+    instr->op = either ? ANVIL_OP_CMP_UGT : ANVIL_OP_CMP_ULE;
+    instr->operands[0] = checked;
     instr->operands[1] = span;
     instr->num_operands = 2;
     instr->no_wrap = false;
+    return ANVIL_PASS_RUN_CHANGED;
+}
+
+/* `value` as a reduced range check (x - lo) u<= span (reduce_range_check's
+ * form, through the bitcast to unsigned, or x u<= span itself): x, lo and
+ * span in x's width. */
+static bool reduced_range(const anvil_value_t *value, anvil_value_t **x, uint64_t *low, uint64_t *span)
+{
+    const anvil_instr_t *test = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!test || test->num_operands != 2 || (test->op != ANVIL_OP_CMP_ULE && test->op != ANVIL_OP_CMP_ULT) ||
+        test->operands[1]->kind != ANVIL_VAL_CONST_INT)
+        return false;
+    anvil_value_t *distance = test->operands[0];
+    unsigned bits = anvil_type_is_integer(distance->type) ? anvil_type_bit_width(distance->type) : 0;
+    if (!bits || distance->type->kind == ANVIL_TYPE_I1)
+        return false;
+    uint64_t mask = anvil_opt_width_mask(bits);
+    uint64_t bound = test->operands[1]->data.u & mask;
+    if (test->op == ANVIL_OP_CMP_ULT && bound == 0)
+        return false;
+    *span = test->op == ANVIL_OP_CMP_ULT ? bound - 1 : bound;
+    const anvil_instr_t *def = distance->kind == ANVIL_VAL_INSTR ? distance->data.instr : NULL;
+    if (def && def->op == ANVIL_OP_BITCAST && def->num_operands == 1 && def->operands[0]->kind == ANVIL_VAL_INSTR &&
+        anvil_type_is_integer(def->operands[0]->type) && anvil_type_bit_width(def->operands[0]->type) == bits)
+        def = def->operands[0]->data.instr;
+    if (def && def->op == ANVIL_OP_SUB && def->num_operands == 2 && def->operands[1]->kind == ANVIL_VAL_CONST_INT) {
+        *x = def->operands[0];
+        *low = def->operands[1]->data.u & mask;
+        return true;
+    }
+    *x = distance;
+    *low = 0;
     return true;
 }
 
@@ -1470,6 +1547,70 @@ static anvil_pass_result_t fold_offset_equalities(anvil_func_t *func, anvil_ctx_
     if (!ok)
         return ANVIL_PASS_RUN_ERROR;
     return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
+}
+
+/* Two range checks of x over ranges of one size whose starts differ in one
+ * bit k, each range keeping bit k as its start has it ('a' to 'z' and 'A'
+ * to 'Z', k = 32): x lies in either exactly when x without bit k lies in
+ * the lower one.  *x, *lower (the lower start), *bit and *span describe it. */
+static bool ranges_one_bit_apart(const anvil_value_t *first, const anvil_value_t *second, anvil_value_t **x, uint64_t *lower, uint64_t *bit,
+                                 uint64_t *span)
+{
+    anvil_value_t *checked[2];
+    uint64_t low[2], size[2];
+    if (!reduced_range(first, &checked[0], &low[0], &size[0]) || !reduced_range(second, &checked[1], &low[1], &size[1]) ||
+        checked[0] != checked[1] || size[0] != size[1] || low[0] == low[1])
+        return false;
+    uint64_t mask = anvil_opt_width_mask(anvil_type_bit_width(checked[0]->type));
+    *bit = low[0] ^ low[1];
+    *lower = low[0] < low[1] ? low[0] : low[1];
+    *x = checked[0];
+    *span = size[0];
+    /* Every value of the lower range has bit k clear (it lies below k in
+     * its block of 2k), so the upper range is the lower one plus k. */
+    return !(*bit & (*bit - 1)) && !(*lower & *bit) && (*lower & (2 * *bit - 1)) + *span < *bit && *span <= mask - *lower;
+}
+
+/* The OR of two range checks one bit apart (ranges_one_bit_apart) is
+ * ((x & ~k) - lo) u<= span.  Returns an error only on allocation
+ * failure. */
+static anvil_pass_result_t merge_range_checks(anvil_ctx_t *ctx, anvil_instr_t *instr)
+{
+    if (instr->op != ANVIL_OP_OR || instr->num_operands != 2 || !instr->result || instr->result->type->kind != ANVIL_TYPE_I1)
+        return ANVIL_PASS_RUN_UNCHANGED;
+    anvil_value_t *x;
+    uint64_t lower, bit, span;
+    if (!ranges_one_bit_apart(instr->operands[0], instr->operands[1], &x, &lower, &bit, &span))
+        return ANVIL_PASS_RUN_UNCHANGED;
+    unsigned bits = anvil_type_bit_width(x->type);
+    anvil_type_t *type = x->type, *unsigned_type = anvil_type_int_of_width(ctx, bits, false);
+    anvil_value_t *clear = anvil_opt_make_const_int(ctx, type, (int64_t)(~bit & anvil_opt_width_mask(bits)));
+    anvil_value_t *start = anvil_opt_make_const_int(ctx, type, (int64_t)lower);
+    anvil_value_t *size = unsigned_type ? anvil_opt_make_const_int(ctx, unsigned_type, (int64_t)span) : NULL;
+    anvil_instr_t *folded = clear && start && size ? anvil_opt_make_binary(ctx, ANVIL_OP_AND, type, x, clear, "range.fold") : NULL;
+    anvil_instr_t *offset = folded ? anvil_opt_make_binary(ctx, ANVIL_OP_SUB, type, folded->result, start, "range.offset") : NULL;
+    bool cast = offset && !anvil_types_equal(type, unsigned_type);
+    anvil_instr_t *distance = cast ? anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, unsigned_type, offset->result, NULL, "range") : NULL;
+    if (!offset || (cast && !distance))
+        return ANVIL_PASS_RUN_ERROR;
+    anvil_opt_insert_before(instr, folded);
+    anvil_opt_insert_before(instr, offset);
+    if (distance)
+        anvil_opt_insert_before(instr, distance);
+    instr->op = ANVIL_OP_CMP_ULE;
+    instr->operands[0] = distance ? distance->result : offset->result;
+    instr->operands[1] = size;
+    instr->no_wrap = false;
+    return ANVIL_PASS_RUN_CHANGED;
+}
+
+bool anvil_opt_tests_combine(const anvil_value_t *first, const anvil_value_t *second, bool either)
+{
+    range_side_t side;
+    int64_t low, high;
+    anvil_value_t *x;
+    uint64_t lower, bit, span;
+    return range_pair(first, second, either, &side, &low, &high) || (either && ranges_one_bit_apart(first, second, &x, &lower, &bit, &span));
 }
 
 anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
@@ -1524,7 +1665,14 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
                 }
                 changed |= chained == ANVIL_PASS_RUN_CHANGED;
             }
-            if ((instr->op == ANVIL_OP_AND || instr->op == ANVIL_OP_SELECT) && reduce_range_check(ctx, instr)) {
+            anvil_pass_result_t range = instr->op == ANVIL_OP_AND || instr->op == ANVIL_OP_OR || instr->op == ANVIL_OP_SELECT
+                                            ? reduce_range_check(ctx, instr)
+                                            : ANVIL_PASS_RUN_UNCHANGED;
+            if (range == ANVIL_PASS_RUN_UNCHANGED)
+                range = merge_range_checks(ctx, instr);
+            if (range == ANVIL_PASS_RUN_ERROR)
+                return range;
+            if (range == ANVIL_PASS_RUN_CHANGED) {
                 changed = true;
                 continue;
             }

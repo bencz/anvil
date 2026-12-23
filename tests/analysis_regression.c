@@ -36,6 +36,25 @@ static bool verify_frontiers(const anvil_opt_cfg_t *cfg)
     return valid;
 }
 
+/* The dominator-tree numbering agrees with the walk up the dominator tree
+ * for every pair of blocks, unreachable ones included. */
+static bool verify_dominator_tree(const anvil_opt_cfg_t *cfg)
+{
+    anvil_dominator_tree_t tree;
+    if (!anvil_dominator_tree_build(cfg, &tree))
+        return false;
+    bool valid = true;
+    for (size_t dominator = 0; dominator < cfg->count; dominator++)
+        for (size_t block = 0; block < cfg->count; block++)
+            if (anvil_dominator_tree_dominates(&tree, dominator, block) != anvil_opt_cfg_dominates(cfg, dominator, block))
+            {
+                fprintf(stderr, "dominator tree mismatch: dominator=%zu block=%zu\n", dominator, block);
+                valid = false;
+            }
+    anvil_dominator_tree_destroy(&tree);
+    return valid;
+}
+
 static bool test_graph(unsigned seed, bool nested)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
@@ -82,7 +101,7 @@ static bool test_graph(unsigned seed, bool nested)
     bool valid = anvil_opt_cfg_build(func, &cfg);
     if (valid)
     {
-        valid = verify_frontiers(&cfg);
+        valid = verify_frontiers(&cfg) && verify_dominator_tree(&cfg);
         anvil_loop_analysis_t loops;
         if (!anvil_loop_analysis_build(&cfg, &loops))
         {

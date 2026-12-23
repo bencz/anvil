@@ -65,6 +65,24 @@ bool anvil_opt_cfg_build(anvil_func_t *func, anvil_opt_cfg_t *cfg);
 void anvil_opt_cfg_destroy(anvil_opt_cfg_t *cfg);
 size_t anvil_opt_cfg_index(const anvil_opt_cfg_t *cfg, const anvil_block_t *block);
 bool anvil_opt_cfg_dominates(const anvil_opt_cfg_t *cfg, size_t dominator, size_t block);
+/* Whether the blocks the entry reaches form a cycle: every cycle has an
+ * edge back to a block no later in reverse postorder. */
+bool anvil_opt_cfg_has_cycle(const anvil_opt_cfg_t *cfg);
+
+/* A depth-first numbering of a CFG snapshot's dominator tree, for
+ * dominance in constant time (anvil_opt_cfg_dominates walks the tree):
+ * `dominator` dominates `block` exactly when block's interval [enter,
+ * leave] lies within dominator's.  SIZE_MAX in both for a block the entry
+ * does not reach. */
+typedef struct {
+    size_t *enter;
+    size_t *leave;
+    size_t count;
+} anvil_dominator_tree_t;
+
+bool anvil_dominator_tree_build(const anvil_opt_cfg_t *cfg, anvil_dominator_tree_t *tree);
+void anvil_dominator_tree_destroy(anvil_dominator_tree_t *tree);
+bool anvil_dominator_tree_dominates(const anvil_dominator_tree_t *tree, size_t dominator, size_t block);
 void anvil_func_invalidate_cfg(anvil_func_t *func);
 
 /* Derived analyses use the snapshot's dense block indices. Keep the CFG alive

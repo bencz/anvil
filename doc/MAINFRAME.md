@@ -301,15 +301,18 @@ of the block reading one compare's condition code
 symbol addresses and spill accesses whose slot address needs no add (a
 reload without extension; `systemz_frame_slot_direct`) keep it (`systemz_keeps_flags`, the moves by
 `systemz_move_keeps_cc`), and so does an
-extension printed as a copy, `LGFR` or `LLGFR` (`systemz_extend_form`:
-not a narrow value masked with `N` or shifted with `SLL`/`SRA`; a
-compare's 0 or 1 narrower than 32 bits extends to 64 bits as a copy, as
-it fills the register, unless a reload left it unextended);
-a ZEXT reader of the compare then reads the 0/1 value the printer sets
-right after it (`LOCGHI` or `LOCHI` from z13, `LOCGR` or `LOCR`, or `LA`
-around a branch), the
-selects the condition code. A narrow reload's
-extension (`XR`, `N`, `SRA`) or the add of a far slot's address (`ALR`/`ALGR`) ends what
+extension printed as a copy, `LGFR` or `LLGFR`, or with the
+extended-immediate facility `LLGCR`/`LLGHR`/`LGBR`/`LGHR` from the source
+register (`systemz_extend_form`: not a narrow value masked with `N` or
+shifted with `SLL`/`SRA`; a compare's 0 or 1 narrower than 32 bits extends
+to 64 bits as a copy, as it fills the register, unless a reload left it
+unextended; another value the isel facts bound within its low word is
+extended to 64 bits by `LLGFR` alone); a ZEXT reader of the compare then
+reads the 0/1 value the printer sets right after it (`LOCGHI` or `LOCHI`
+from z13, `LOCGR` or `LOCR`, or `LA` around a branch), the selects the
+condition code. A narrow reload's extension (`XR`, `N`, `SRA`; counted so
+too when the extended-immediate facility extends it by `LLGHR` or `LGBR`,
+which keep it) or the add of a far slot's address (`ALR`/`ALGR`) ends what
 the printer knows of it.  `x & c` with `c` within one halfword of the low
 word, tested against zero, is `TMLL`/`TMLH` (`ANVIL_FEATURE_ZARCH_IMMREL`,
 `anvil_mir_isel_and_test`): condition code 0 when the selected bits are

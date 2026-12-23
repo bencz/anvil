@@ -111,7 +111,7 @@ make clean && make
 # and those loops as loops.
 ./mcc -O2 -fno-math-errno -o output.s input.c
 
-# Signed int arithmetic (+, -, * on int and wider) cannot overflow in ISO C;
+# Signed int arithmetic (+, -, * and unary - on int and wider) cannot overflow in ISO C;
 # MCC tells ANVIL so (no-wrap), which lets it widen and reassociate index
 # arithmetic.  -fwrapv makes signed overflow wrap instead.
 ./mcc -O2 -fwrapv -o output.s input.c

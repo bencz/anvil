@@ -151,18 +151,46 @@ bool anvil_wide_multiply(anvil_mir_func_t *mir, const anvil_wide_target_t *targe
     return copy(mir, out->hi, high);
 }
 
+/* `def` = `value` shifted by a constant amount 1..31. */
+static bool shift_into(anvil_mir_func_t *mir, anvil_mir_opcode_t op, anvil_mir_vreg_t def, anvil_mir_vreg_t value, int64_t amount)
+{
+    anvil_mir_vreg_t count = imm(mir, amount);
+    return count != ANVIL_MIR_NO_VREG && op2(mir, op, def, value, count);
+}
+
 /* Shift of one half by a constant amount 1..31. */
 static anvil_mir_vreg_t shift_word(anvil_mir_func_t *mir, anvil_mir_opcode_t op, anvil_mir_vreg_t value, int64_t amount, bool is_signed)
 {
     anvil_mir_vreg_t result = word(mir, is_signed);
-    anvil_mir_vreg_t count = imm(mir, amount);
-    return count != ANVIL_MIR_NO_VREG && op2(mir, op, result, value, count) ? result : ANVIL_MIR_NO_VREG;
+    return result != ANVIL_MIR_NO_VREG && shift_into(mir, op, result, value, amount) ? result : ANVIL_MIR_NO_VREG;
 }
 
-static bool shift_known(anvil_mir_func_t *mir, anvil_op_t op, anvil_wide_pair_t a, int64_t n, anvil_wide_pair_t *out)
+/* A shift of a pair whose high half is zero (ZEXT) or its low half's sign
+ * (SEXT) reads the low half alone: x << n takes its high word from
+ * x.lo >> (32 - n) (arithmetically for SEXT), a logical or arithmetic
+ * shift right of a ZEXT pair has a zero high word, and an arithmetic one
+ * of a SEXT pair keeps it, its low word x.lo >> n arithmetically. */
+static bool shift_extended(anvil_mir_func_t *mir, anvil_op_t op, anvil_wide_pair_t a, anvil_wide_origin_t origin, int64_t n, anvil_wide_pair_t *out)
+{
+    bool sign = origin == ANVIL_WIDE_SEXT;
+    if (op == ANVIL_OP_SHL)
+        return shift_into(mir, ANVIL_MIR_OP_SHL, out->lo, a.lo, n) && shift_into(mir, sign ? ANVIL_MIR_OP_SAR : ANVIL_MIR_OP_SHR, out->hi, a.lo, 32 - n);
+    if (!sign && n >= 32)
+        return anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, out->lo, 0) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, out->hi, 0);
+    if (!sign)
+        return shift_into(mir, ANVIL_MIR_OP_SHR, out->lo, a.lo, n) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, out->hi, 0);
+    if (n >= 32)
+        return copy(mir, out->lo, a.hi) && copy(mir, out->hi, a.hi);
+    return shift_into(mir, ANVIL_MIR_OP_SAR, out->lo, a.lo, n) && copy(mir, out->hi, a.hi);
+}
+
+static bool shift_known(anvil_mir_func_t *mir, anvil_op_t op, anvil_wide_pair_t a, anvil_wide_origin_t origin, int64_t n, anvil_wide_pair_t *out)
 {
     if (n == 0)
         return copy(mir, out->hi, a.hi) && copy(mir, out->lo, a.lo);
+    bool reads_low_half = op == ANVIL_OP_SHL ? n < 32 : op == ANVIL_OP_SAR || origin == ANVIL_WIDE_ZEXT;
+    if (origin != ANVIL_WIDE_FULL && reads_low_half)
+        return shift_extended(mir, op, a, origin, n, out);
 
     if (op == ANVIL_OP_SHL) {
         if (n >= 32) {
@@ -196,16 +224,15 @@ static bool shift_known(anvil_mir_func_t *mir, anvil_op_t op, anvil_wide_pair_t 
            op2(mir, ANVIL_MIR_OP_OR, out->lo, low, spill) && copy(mir, out->hi, high);
 }
 
-bool anvil_wide_shift(anvil_mir_func_t *mir, const anvil_wide_target_t *target, anvil_op_t op,
-                      anvil_wide_pair_t a, anvil_mir_vreg_t count, bool count_known, int64_t known_count,
-                      bool is_unsigned, anvil_wide_pair_t *out)
+bool anvil_wide_shift(anvil_mir_func_t *mir, const anvil_wide_target_t *target, anvil_op_t op, anvil_wide_pair_t a, anvil_wide_origin_t a_origin,
+                      anvil_mir_vreg_t count, bool count_known, int64_t known_count, bool is_unsigned, anvil_wide_pair_t *out)
 {
     if (op != ANVIL_OP_SHL && op != ANVIL_OP_SHR && op != ANVIL_OP_SAR)
         return false;
     if (!anvil_wide_new(mir, is_unsigned, out))
         return false;
     if (count_known && known_count >= 0 && known_count < 64)
-        return shift_known(mir, op, a, known_count, out);
+        return shift_known(mir, op, a, a_origin, known_count, out);
 
     if (!target || count == ANVIL_MIR_NO_VREG)
         return false;

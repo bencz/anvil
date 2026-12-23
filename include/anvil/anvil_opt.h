@@ -40,7 +40,7 @@ typedef enum {
     ANVIL_PASS_SROA,            /* Split disjoint constant aggregate accesses (O2+) */
     ANVIL_PASS_LICM,            /* Hoist loop invariants, keep invariant cells in registers (O2+) */
     ANVIL_PASS_SCCP,            /* Sparse conditional integer constants (O2+) */
-    ANVIL_PASS_KNOWN_BITS,      /* Bit facts and unsigned range folding (O2+) */
+    ANVIL_PASS_KNOWN_BITS,      /* Known bits and value ranges folded (O2+) */
     ANVIL_PASS_INLINE,         /* Inlining of small internal functions and single call sites (O2+) */
     ANVIL_PASS_UNROLL,         /* Completely unroll small proven-trip loops (O2+) */
     ANVIL_PASS_VECTORIZE,      /* Pack independent memory streams with target costs (O3) */

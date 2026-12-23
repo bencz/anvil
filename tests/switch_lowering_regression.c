@@ -168,9 +168,37 @@ static void test_wide_selector(void)
     }
 }
 
+/* switch on a u64 selector with cases 0, 1, 2 and 2^64 - 1, default 9:
+ * the cases' span (2^64) is too wide for a table, whatever it wraps to in
+ * 64 bits, so the switch stays one. */
+static void test_full_range_cases(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "full");
+    anvil_type_t *u64 = anvil_type_u64(ctx), *u32 = anvil_type_u32(ctx);
+    anvil_func_t *func = anvil_func_create(module, "pick", anvil_type_func(ctx, u32, &u64, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *other = anvil_block_create(func, "other");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_instr_t *dispatch = anvil_build_switch(ctx, anvil_func_get_param(func, 0), other);
+    static const uint64_t values[] = {0, 1, 2, UINT64_MAX};
+    for (int c = 0; c < 4; c++) {
+        anvil_block_t *target = anvil_block_create(func, "case");
+        anvil_switch_add_case(dispatch, anvil_const_u64(ctx, values[c]), target);
+        anvil_set_insert_point(ctx, target);
+        anvil_build_ret(ctx, anvil_const_u32(ctx, (uint32_t)c + 1));
+    }
+    anvil_set_insert_point(ctx, other);
+    anvil_build_ret(ctx, anvil_const_u32(ctx, 9));
+    CHECK(anvil_pass_switch_table(func) == ANVIL_PASS_RUN_UNCHANGED && func->entry->last->op == ANVIL_OP_SWITCH,
+          "cases spanning the whole 64-bit range make no table");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     test_wide_selector();
+    test_full_range_cases();
     for (int code_default = 0; code_default < 2; code_default++) {
         bool completed = false;
         for (size_t allowance = 0; allowance < 400 && !completed; allowance++)

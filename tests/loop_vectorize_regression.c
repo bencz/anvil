@@ -674,8 +674,9 @@ static bool two_loops_with_preheaders(anvil_func_t *func)
  * PHI of j's starts, 0 or the first loop's final i). */
 typedef enum { ADJACENT_DIRECT, ADJACENT_BETWEEN, ADJACENT_GUARDED, ADJACENT_SHAPES } adjacent_shape_t;
 
-/* for (i < n) a[i] += 3; for (j < n) b[j] ^= 5;  The first loop's exit
- * test branches to the second loop's header (`shape`).  simplify_cfg
+/* for (i < n) a[i] += 3; for (j < m) b[j] ^= 5;  The first loop's exit
+ * test branches to the second loop's header (`shape`); its own limit keeps
+ * the second loop alive where it starts from the first's final i.  simplify_cfg
  * leaves both loops a preheader, with allocation failure at any point
  * leaving valid IR and a second run changing nothing, and the pipeline
  * vectorizes both loops (`vectors`: on a CPU with vectors; without, it
@@ -690,8 +691,8 @@ static bool run_adjacent_case(const target_case_t *target, bool vectors, adjacen
     anvil_module_t *module = anvil_module_create(ctx, "adjacent");
     anvil_type_t *i32 = anvil_type_i32(ctx);
     anvil_type_t *pointer = anvil_type_ptr(ctx, i32);
-    anvil_type_t *params[] = {pointer, pointer, i32};
-    anvil_func_t *func = anvil_func_create(module, "adjacent", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_type_t *params[] = {pointer, pointer, i32, i32};
+    anvil_func_t *func = anvil_func_create(module, "adjacent", anvil_type_func(ctx, anvil_type_void(ctx), params, 4, false), ANVIL_LINK_EXTERNAL);
     anvil_block_t *first = anvil_block_create(func, "first"), *first_body = anvil_block_create(func, "first.body");
     anvil_block_t *gap = between ? anvil_block_create(func, "between") : NULL;
     anvil_block_t *second = anvil_block_create(func, "second"), *second_body = anvil_block_create(func, "second.body");
@@ -719,7 +720,7 @@ static bool run_adjacent_case(const target_case_t *target, bool vectors, adjacen
     }
     anvil_set_insert_point(ctx, second);
     anvil_value_t *j = anvil_build_phi(ctx, i32, "j");
-    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, j, n, "more"), second_body, exit);
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, j, anvil_func_get_param(func, 3), "more"), second_body, exit);
     anvil_set_insert_point(ctx, second_body);
     anvil_value_t *b = anvil_build_gep(ctx, i32, anvil_func_get_param(func, 1), &j, 1, "b");
     anvil_build_store(ctx, anvil_build_xor(ctx, anvil_build_load(ctx, i32, b, "u"), anvil_const_i32(ctx, 5), "v"), b);

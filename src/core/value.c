@@ -1489,7 +1489,7 @@ size_t anvil_global_alignment(const anvil_value_t *global)
 
 static bool no_wrap_operation(const anvil_instr_t *instr)
 {
-    if (instr->op != ANVIL_OP_ADD && instr->op != ANVIL_OP_SUB && instr->op != ANVIL_OP_MUL && instr->op != ANVIL_OP_TRUNC &&
+    if (instr->op != ANVIL_OP_ADD && instr->op != ANVIL_OP_SUB && instr->op != ANVIL_OP_MUL && instr->op != ANVIL_OP_NEG && instr->op != ANVIL_OP_TRUNC &&
         instr->op != ANVIL_OP_SDIV && instr->op != ANVIL_OP_UDIV)
         return false;
     anvil_type_t *type = instr->result ? instr->result->type : NULL;
