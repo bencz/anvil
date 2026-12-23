@@ -50,7 +50,7 @@ static inline bool systemz_compare_immediate(int64_t value, bool wide, bool is_u
 {
     if (!is_unsigned && (features & ANVIL_FEATURE_ZARCH_IMMREL) && systemz_simm16(value))
         return true;
-    return (features & ANVIL_FEATURE_ZARCH_EIMM) && (!wide || (is_unsigned ? value >= 0 && value <= (int64_t)UINT32_MAX : value >= INT32_MIN && value <= INT32_MAX));
+    return (features & ANVIL_FEATURE_ZARCH_EIMM) && (!wide || (is_unsigned ? value >= 0 && value <= (int64_t)UINT32_MAX : anvil_mir_isel_fits_int32(value)));
 }
 
 static inline bool systemz_displacement_fits(int64_t disp, anvil_cpu_features_t features)

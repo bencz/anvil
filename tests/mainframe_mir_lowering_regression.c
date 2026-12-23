@@ -1976,22 +1976,78 @@ static void test_zarch_long_displacements_follow_cpu_model(void)
     }
 }
 
+/* The address of a local past LA's 12-bit displacement, passed to a call:
+ * one LAY from R11 within 20 signed bits on a CPU with long displacements
+ * (z990 on), otherwise the offset loaded and added (ALGR). */
+static void test_zarch_far_frame_address(void)
+{
+    enum { FAR_BYTES = 8192 };
+    static const struct {
+        anvil_cpu_model_t cpu;
+        bool lay;
+    } cases[] = {{ANVIL_CPU_ZARCH_Z196, true}, {ANVIL_CPU_ZARCH_Z990, true}, {ANVIL_CPU_ZARCH_Z900, false}};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = new_mainframe_ctx(ANVIL_ARCH_ZARCH);
+        if (!ctx)
+            continue;
+        CHECK(anvil_ctx_set_cpu(ctx, cases[c].cpu) == ANVIL_OK, "z/Architecture CPU model should be selectable");
+        anvil_module_t *mod = anvil_module_create(ctx, "far_local");
+        anvil_type_t *i8 = anvil_type_i8(ctx), *i64 = anvil_type_i64(ctx);
+        anvil_type_t *ptr = anvil_type_ptr(ctx, i64);
+        anvil_func_t *sink = anvil_func_declare(mod, "sink", anvil_type_func(ctx, anvil_type_void(ctx), &ptr, 1, false));
+        anvil_func_t *fn = anvil_func_create(mod, "far_local", anvil_type_func(ctx, i64, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+        anvil_value_t *bulk = anvil_build_alloca(ctx, anvil_type_array(ctx, i8, FAR_BYTES), "bulk");
+        anvil_value_t *far = anvil_build_alloca(ctx, i64, "far");
+        anvil_value_t *ignored = NULL;
+        anvil_value_t *bytes = anvil_build_bitcast(ctx, bulk, ptr, "bulk.words");
+        bool built = anvil_build_call_checked(ctx, anvil_func_get_value(sink), &bytes, 1, NULL, &ignored) &&
+                     anvil_build_call_checked(ctx, anvil_func_get_value(sink), &far, 1, NULL, &ignored);
+        CHECK(built && anvil_build_ret(ctx, anvil_build_load(ctx, i64, far, "kept")), "the far local function should build");
+        char *text = NULL;
+        size_t len = 0;
+        CHECK(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "a far local's address should emit HLASM");
+        if (text && cases[c].lay)
+            CHECK(strstr(text, "         LAY   ") && strstr(text, "(,R11)") && !strstr(text, "         ALGR  "),
+                  "a far local's address is one LAY from R11");
+        else if (text)
+            CHECK(!strstr(text, "         LAY   ") && strstr(text, "         ALGR  "), "without long displacements the offset is added");
+        if (failures && text)
+            fprintf(stderr, "%s\n", text);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* x & 1 tested by the branch with a value reloaded between the mask and
  * its compare.  A byte's reload clears the register first (XR), and a
- * reload from a slot past a displacement adds its address first (AR):
- * both write the condition code, so the compare is printed after them and
- * the code of the mask (RISBG, or a test under mask) does not decide the
- * branch.  A word's reload from a near slot (L) leaves the condition
- * code: the mask's decides. */
-enum { RELOAD_WORD, RELOAD_BYTE, RELOAD_FAR };
-
+ * reload from a slot past every displacement the CPU has adds its address
+ * first (ALGR): both write the condition code, so the compare is printed
+ * after them and the code of the mask (RISBG, or a test under mask) does
+ * not decide the branch.  A word's reload from a near slot (L), or from one
+ * that LAY reaches with the long-displacement facility, leaves the
+ * condition code: the mask's decides. */
 static void test_zarch_condition_code_across_reload(void)
 {
-    enum { LIVE = 20, FAR_FRAME = 8192 };
-    static const char *const names[] = {"tm_word", "tm_byte", "tm_far"};
-    for (int reload_kind = RELOAD_WORD; reload_kind <= RELOAD_FAR; reload_kind++) {
-        bool narrow = reload_kind == RELOAD_BYTE;
-        anvil_mir_func_t *mir = anvil_mir_func_create(names[reload_kind]);
+    enum { LIVE = 20, FAR_FRAME = 8192, BEYOND_LONG_FRAME = 1 << 20 };
+    static const struct {
+        const char *name;
+        bool narrow;
+        int frame;
+        anvil_cpu_model_t cpu;
+        bool again;
+        bool lay;
+    } cases[] = {
+        {"tm_word", false, 0, ANVIL_CPU_ZARCH_Z196, false, false},
+        {"tm_byte", true, 0, ANVIL_CPU_ZARCH_Z196, true, false},
+        {"tm_far", false, FAR_FRAME, ANVIL_CPU_ZARCH_Z196, false, true},
+        {"tm_far_z900", false, FAR_FRAME, ANVIL_CPU_ZARCH_Z900, true, false},
+        {"tm_beyond", false, BEYOND_LONG_FRAME, ANVIL_CPU_ZARCH_Z196, true, false},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        bool narrow = cases[c].narrow;
+        anvil_mir_func_t *mir = anvil_mir_func_create(cases[c].name);
         CHECK(mir != NULL, "test-under-mask MIR should be created");
         if (!mir)
             return;
@@ -2004,8 +2060,8 @@ static void test_zarch_condition_code_across_reload(void)
         anvil_mir_vreg_t zero = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32), set = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8);
         anvil_mir_vreg_t live[LIVE];
         anvil_mir_vreg_t seeds[] = {seed, seed};
-        if (reload_kind == RELOAD_FAR)
-            CHECK(anvil_mir_add_frame_slot(mir, FAR_FRAME, 8) >= 0, "a large frame object places the spill slots past a displacement");
+        if (cases[c].frame)
+            CHECK(anvil_mir_add_frame_slot(mir, cases[c].frame, 8) >= 0, "a large frame object places the spill slots past a displacement");
         bool built = anvil_mir_set_current_block(mir, entry) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, seed, 0) &&
                      anvil_mir_add_instr(mir, narrow ? ANVIL_MIR_OP_TRUNC : ANVIL_MIR_OP_ADD, value, seeds, narrow ? 1 : 2);
         for (size_t i = 0; i < LIVE; i++) {
@@ -2030,7 +2086,7 @@ static void test_zarch_condition_code_across_reload(void)
                 anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "sink", ANVIL_CC_MVS, false, 0) &&
                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
         CHECK(built, "test-under-mask MIR should build");
-        anvil_cpu_features_t features = anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z196);
+        anvil_cpu_features_t features = anvil_cpu_model_features(cases[c].cpu);
         char *text = NULL;
         size_t len = 0;
         bool emitted = built && anvil_mainframe_regalloc_mir_features(mir, ANVIL_MAINFRAME_VARIANT_ZARCH, features) &&
@@ -2047,16 +2103,24 @@ static void test_zarch_condition_code_across_reload(void)
         const char *mask = text ? strstr(text, "         RISBG ") : NULL;
         if (!mask && text)
             mask = strstr(text, "         TMLL  ");
+        /* A z900 has neither: the mask is an AND with a pool word. */
+        if (!mask && text)
+            mask = strstr(text, "         N     ");
         const char *reload = mask ? strstr(mask, narrow ? "         IC    " : "         L     ") : NULL;
         const char *branch = reload ? strstr(reload, "         J") : NULL;
         const char *compare = reload ? strstr(reload, "         CHI   ") : NULL;
         bool compared = compare && compare < branch;
         char message[96];
-        bool again = reload_kind != RELOAD_WORD;
-        snprintf(message, sizeof(message), "%s reload: the branch %s", names[reload_kind],
+        bool again = cases[c].again;
+        snprintf(message, sizeof(message), "%s reload: the branch %s", cases[c].name,
                  again ? "compares again after the reload" : "reads the mask's condition code");
         CHECK(branch && compared == again, message);
-        if (!(branch && compared == again) && text)
+        /* The reload's own address: a LAY between the mask and it. */
+        const char *lay_at = mask ? strstr(mask, "         LAY   R14,") : NULL;
+        bool lay = lay_at && reload && lay_at < reload;
+        snprintf(message, sizeof(message), "%s reload: the far slot's address %s", cases[c].name, cases[c].lay ? "is one LAY" : "takes no LAY");
+        CHECK(lay == cases[c].lay, message);
+        if (!(branch && compared == again && lay == cases[c].lay) && text)
             fprintf(stderr, "%s\n", text);
         free(text);
         anvil_mir_func_destroy(mir);
@@ -2066,6 +2130,7 @@ static void test_zarch_condition_code_across_reload(void)
 int main(void)
 {
     test_zarch_condition_code_across_reload();
+    test_zarch_far_frame_address();
     test_zarch_long_displacements_follow_cpu_model();
     test_mainframe_frame_allocation_separates_nested_calls();
     test_mainframe_materializes_call_values_before_bundle();

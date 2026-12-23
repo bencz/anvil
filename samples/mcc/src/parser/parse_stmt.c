@@ -364,16 +364,7 @@ static void skip_attributes(mcc_parser_t *p)
             mcc_error_at(p->ctx, p->peek->location,
                 "C23 statement attributes are not implemented by MCC");
         }
-        parse_advance(p);  /* Skip [[ */
-        int depth = 1;
-        while (depth > 0 && !parse_check(p, TOK_EOF)) {
-            if (parse_check(p, TOK_LBRACKET2)) {
-                depth++;
-            } else if (parse_check(p, TOK_RBRACKET2)) {
-                depth--;
-            }
-            parse_advance(p);
-        }
+        parse_skip_attribute_specifier(p);
     }
 }
 

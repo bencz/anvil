@@ -81,10 +81,9 @@ static void emit_va_register_save(anvil_strbuf_t *code, int frame_offset)
 
 static void emit_va_start(anvil_strbuf_t *code, const char *dst, int frame_offset, const anvil_mir_instr_info_t *instr)
 {
-    arm64_emit_mov_imm(code, "x16", frame_offset);
-    anvil_strbuf_append(code, "\tsub x17, x29, x16\n");
-    arm64_emit_mov_imm(code, "x16", (int64_t)instr->named_stack_bytes + 16);
-    anvil_strbuf_append(code, "\tadd x16, x29, x16\n\tstr x16, [x17]\n");
+    arm64_emit_add_offset(code, "x17", "x29", -(int64_t)frame_offset);
+    arm64_emit_add_offset(code, "x16", "x29", (int64_t)instr->named_stack_bytes + 16);
+    anvil_strbuf_append(code, "\tstr x16, [x17]\n");
     anvil_strbuf_append(code, "\tadd x16, x17, #96\n\tstr x16, [x17, #8]\n");
     anvil_strbuf_append(code, "\tadd x16, x17, #224\n\tstr x16, [x17, #16]\n");
     arm64_emit_mov_imm(code, "w16", -(int64_t)(8 - instr->named_gpr) * 8);
@@ -293,7 +292,7 @@ static void emit_symbol_got(anvil_strbuf_t *code, const char *dst, const char *s
 {
     anvil_strbuf_appendf(code, "\tadrp %s, :got:%s\n\tldr %s, [%s, :got_lo12:%s]\n", dst, symbol, dst, dst, symbol);
     if (addend)
-        arm64_emit_add_imm(code, dst, addend);
+        arm64_emit_add_offset(code, dst, dst, addend);
 }
 
 const arm64_abi_desc_t arm64_linux_abi = {

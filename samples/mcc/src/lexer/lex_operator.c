@@ -232,7 +232,8 @@ mcc_token_t *lex_operator(mcc_lexer_t *lex)
             
         case '[':
             if (lex->current == '[') {
-                /* C23: [[ attribute syntax */
+                /* C23: [[ attribute syntax; two consecutive left brackets
+                 * appear nowhere else (C23 6.7.12.1p2). */
                 lex_advance(lex);
                 tok = lex_make_token(lex, TOK_LBRACKET2);
             } else {
@@ -241,13 +242,9 @@ mcc_token_t *lex_operator(mcc_lexer_t *lex)
             break;
             
         case ']':
-            if (lex->current == ']') {
-                /* C23: ]] attribute syntax */
-                lex_advance(lex);
-                tok = lex_make_token(lex, TOK_RBRACKET2);
-            } else {
-                tok = lex_make_token(lex, TOK_RBRACKET);
-            }
+            /* Always one token: `]]` also closes nested subscripts
+             * (t[s[0]]); an attribute ends with two (C23 6.7.12.1). */
+            tok = lex_make_token(lex, TOK_RBRACKET);
             break;
             
         case '{':

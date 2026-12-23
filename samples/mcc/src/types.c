@@ -567,6 +567,12 @@ bool mcc_type_is_array(mcc_type_t *type)
     return type->kind == TYPE_ARRAY;
 }
 
+bool mcc_type_is_unsized_array(mcc_type_t *type)
+{
+    type = type ? mcc_type_through_typedefs(type) : NULL;
+    return type && type->kind == TYPE_ARRAY && type->data.array.length == 0 && !type->data.array.is_vla;
+}
+
 bool mcc_type_has_vla(mcc_type_t *type)
 {
     for (type = mcc_type_through_typedefs(type); type && type->kind == TYPE_ARRAY; type = mcc_type_through_typedefs(type->data.array.element))

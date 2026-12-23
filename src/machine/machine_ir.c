@@ -3229,11 +3229,15 @@ static void recompute_block_instr_ranges(anvil_mir_func_t *func)
 
 /* A definition that reads nothing and changes nothing (a constant, a
  * symbol's or a frame slot's address) can be recomputed wherever the value
- * would be reloaded. */
+ * would be reloaded, unless its printer needs a temporary of its own (the
+ * reload's register could be that temporary). */
 static bool rematerializable(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
 {
     if (instr->def == ANVIL_MIR_NO_VREG || instr->num_uses || instr_has_clobbers(instr))
         return false;
+    for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++)
+        if (instr->scratch[reg_class])
+            return false;
     switch (instr->op) {
     case ANVIL_MIR_OP_MOV:
         return instr->has_imm && !instr->symbol && func->vregs[instr->def].reg_class == ANVIL_MIR_REG_GPR;

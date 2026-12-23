@@ -44,6 +44,9 @@ bool parse_check(mcc_parser_t *p, mcc_token_type_t type);
 bool parse_match(mcc_parser_t *p, mcc_token_type_t type);
 mcc_token_t *parse_expect(mcc_parser_t *p, mcc_token_type_t type, const char *msg);
 void parse_synchronize(mcc_parser_t *p);
+/* Skips one attribute specifier [[ ... ]] (at TOK_LBRACKET2), its
+ * brackets balanced. */
+void parse_skip_attribute_specifier(mcc_parser_t *p);
 
 /* ============================================================
  * Type Parsing (parse_type.c)

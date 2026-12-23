@@ -385,15 +385,24 @@ static int systemz_spill_offset(const systemz_emit_t *emit, const anvil_mir_inst
     return instr->spill_slot >= 0 ? emit->spill_offsets[instr->spill_slot] : 0;
 }
 
+/* Whether LA or LAY reaches the frame slot at `offset`
+ * (systemz_emit_frame_address): no add, which would set the condition
+ * code. */
+static bool systemz_frame_slot_direct(const systemz_emit_t *emit, int offset)
+{
+    return systemz_displacement_fits(offset, emit->features);
+}
+
 /* Whether a move leaves the condition code (systemz_keeps_flags, the
  * target's anvil_mir_keeps_flags_fn): a register copy does; a spill or
- * reload does unless its slot lies past a displacement (the address is
- * added first) or the reload extends a narrow value (XR, SRA or N). */
+ * reload does unless its slot's address is added first
+ * (systemz_frame_slot_direct) or the reload extends a narrow value (XR,
+ * SRA or N). */
 static bool systemz_move_keeps_cc(systemz_emit_t *emit, const anvil_mir_instr_info_t *info)
 {
     if (info->op == ANVIL_MIR_OP_COPY)
         return true;
-    if (!systemz_short_displacement(systemz_spill_offset(emit, info)))
+    if (!systemz_frame_slot_direct(emit, systemz_spill_offset(emit, info)))
         return false;
     return info->op != ANVIL_MIR_OP_SPILL_LOAD || !systemz_narrow_needs_extension(emit, systemz_emit_vreg_info(emit, info->def), info->def);
 }
@@ -1951,11 +1960,14 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
     anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", op, source, address);
 }
 
-/* Register `reg` = R11 + offset (any offset: LA's displacement is 12 bits). */
+/* Register `reg` = R11 + offset, any offset: LA within its 12-bit
+ * displacement, LAY within the signed 20-bit one of the long-displacement
+ * facility (neither touches the condition code), otherwise the offset
+ * loaded and added with ALR or ALGR (which sets it). */
 void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
 {
-    if (systemz_short_displacement(offset)) {
-        anvil_strbuf_appendf(&emit->code, "         LA    %s,%d(,R11)\n", systemz_gpr_name(reg), offset);
+    if (systemz_frame_slot_direct(emit, offset)) {
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%d(,R11)\n", systemz_short_displacement(offset) ? "LA" : "LAY", systemz_gpr_name(reg), offset);
         return;
     }
     systemz_emit_load_imm(emit, reg, offset);
@@ -1963,8 +1975,8 @@ void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
 }
 
 /* Frame byte `offset` as a storage operand: a displacement from R11 when it
- * fits, otherwise based on emitter temporary `temp` (its address an add,
- * which sets the condition code). */
+ * fits, otherwise based on emitter temporary `temp` (its address from
+ * systemz_emit_frame_address). */
 static const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len)
 {
     if (systemz_short_displacement(offset)) {
@@ -2407,7 +2419,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
             systemz_emit_narrow_load_suffix(emit, info, instr.def);
             /* The extension's XR, N or SRA and a far slot's add set the
              * condition code. */
-            if (systemz_narrow_needs_extension(emit, info, instr.def) || !systemz_short_displacement(off))
+            if (systemz_narrow_needs_extension(emit, info, instr.def) || !systemz_frame_slot_direct(emit, off))
                 anvil_print_flags_reset(&emit->flags);
         }
         break;
@@ -2420,7 +2432,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
             const char *mem = systemz_frame_operand(emit, off, 14, operand, sizeof(operand));
             anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_store_op(emit, info->size_bits, info->reg_class, false), systemz_vreg_reg_name(emit, u0), mem);
             /* A far slot's address is added: the condition code changes. */
-            if (!systemz_short_displacement(off))
+            if (!systemz_frame_slot_direct(emit, off))
                 anvil_print_flags_reset(&emit->flags);
         }
         break;

@@ -2,6 +2,7 @@
  * registers hold 32 bits, of the operations, conversions and accesses on
  * 64-bit values, which travel as word pairs (ir_lower.h). */
 #include "ir_lower.h"
+#include "mir_isel.h"
 
 static bool is_shift(anvil_op_t op)
 {
@@ -85,7 +86,7 @@ static anvil_wide_origin_t pair_origin(const anvil_value_t *value, anvil_wide_or
 {
     if (value && value->kind == ANVIL_VAL_CONST_INT) {
         int64_t constant = value->data.i;
-        bool zero_extended = (uint64_t)constant <= UINT32_MAX, sign_extended = constant >= INT32_MIN && constant <= INT32_MAX;
+        bool zero_extended = (uint64_t)constant <= UINT32_MAX, sign_extended = anvil_mir_isel_fits_int32(constant);
         if (zero_extended && sign_extended)
             return other == ANVIL_WIDE_SEXT ? ANVIL_WIDE_SEXT : ANVIL_WIDE_ZEXT;
         return zero_extended ? ANVIL_WIDE_ZEXT : sign_extended ? ANVIL_WIDE_SEXT : ANVIL_WIDE_FULL;

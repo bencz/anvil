@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "asm_text.h"
+#include "platform/host.h"
 
 static int failures = 0;
 
@@ -1470,6 +1471,81 @@ static void test_ppc_vectors_across_calls_keep_preserved_registers(void)
     }
 }
 
+/* A local's address and va_start's state in a frame past 16 bits: addis
+ * from the stack or frame pointer and addi (ppc_emit_addi_large), not the
+ * offset built in r0 and added, assembled by clang and GNU as. */
+static void test_ppc_far_frame_offsets(void)
+{
+    enum { FAR_BYTES = 0x12340 };
+    /* POWER10 adds a far offset with one paddi (34 bits). */
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+        const char *add;
+        const char *clang_target;
+        const char *gnu_as;
+        const char *gnu_flags;
+    } targets[] = {
+        {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, "\taddis %r", "powerpc-linux-gnu", "powerpc64-linux-gnu-as", "-a32 -mbig"},
+        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, "\taddis %r", "powerpc64-linux-gnu", "powerpc64-linux-gnu-as", "-a64 -mbig"},
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, "\taddis %r", "powerpc64le-linux-gnu", "powerpc64le-linux-gnu-as", "-a64 -mlittle"},
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "\tpaddi %r", "powerpc64le-linux-gnu -mcpu=power10", "powerpc64le-linux-gnu-as", "-a64 -mlittle -mpower10"},
+    };
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+        anvil_ctx_t *ctx = new_ppc_ctx(targets[t].arch);
+        if (!ctx)
+            continue;
+        if (targets[t].cpu != ANVIL_CPU_GENERIC)
+            CHECK(anvil_ctx_set_cpu(ctx, targets[t].cpu) == ANVIL_OK, "the CPU model should be selectable");
+        anvil_module_t *mod = anvil_module_create(ctx, "far_frame");
+        anvil_type_t *i8 = anvil_type_i8(ctx), *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
+        anvil_type_t *ptr = anvil_type_ptr(ctx, i8);
+        anvil_func_t *sink = anvil_func_declare(mod, "sink", anvil_type_func(ctx, anvil_type_void(ctx), &ptr, 1, false));
+        anvil_func_t *fn = anvil_func_create(mod, "far_frame", anvil_type_func(ctx, i64, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+        anvil_value_t *bulk = anvil_build_alloca(ctx, anvil_type_array(ctx, i8, FAR_BYTES), "bulk");
+        anvil_value_t *far = anvil_build_alloca(ctx, i64, "far");
+        anvil_build_store(ctx, anvil_const_i64(ctx, 7), far);
+        anvil_value_t *ignored = NULL;
+        anvil_value_t *bytes = anvil_build_bitcast(ctx, bulk, ptr, "bulk.bytes");
+        anvil_value_t *far_bytes = anvil_build_bitcast(ctx, far, ptr, "far.bytes");
+        bool built = anvil_build_call_checked(ctx, anvil_func_get_value(sink), &bytes, 1, NULL, &ignored) &&
+                     anvil_build_call_checked(ctx, anvil_func_get_value(sink), &far_bytes, 1, NULL, &ignored) &&
+                     anvil_build_ret(ctx, anvil_build_load(ctx, i64, far, "kept"));
+        anvil_func_t *va = anvil_func_create(mod, "far_va", anvil_type_func(ctx, i64, &i32, 1, true), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(va));
+        anvil_value_t *va_bulk = anvil_build_alloca(ctx, anvil_type_array(ctx, i8, FAR_BYTES), "va.bulk");
+        anvil_value_t *va_bytes = anvil_build_bitcast(ctx, va_bulk, ptr, "va.bytes");
+        anvil_value_t *cursor = anvil_build_va_start(ctx, "ap");
+        anvil_value_t *storage = anvil_build_alloca(ctx, ptr, "ap.storage");
+        built = built && cursor && anvil_build_store(ctx, cursor, storage) &&
+                anvil_build_call_checked(ctx, anvil_func_get_value(sink), &va_bytes, 1, NULL, &ignored);
+        anvil_value_t *slot = built ? anvil_build_va_arg(ctx, storage, i64, "slot") : NULL;
+        built = built && slot && anvil_build_ret(ctx, anvil_build_load(ctx, i64, slot, "next"));
+        CHECK(built, "the far frame functions should build");
+        char *text = NULL;
+        size_t len = 0;
+        CHECK(built && anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "the far frame functions generate code");
+        if (text) {
+            check_contains(text, targets[t].add, "a far frame offset takes addis, or paddi on POWER10");
+            bool added_r0 = false;
+            for (const char *line = strstr(text, "\tadd %r"); line; line = strstr(line + 1, "\tadd %r")) {
+                const char *end = strchr(line, '\n');
+                const char *r0 = strstr(line, ", %r0");
+                added_r0 = added_r0 || (r0 && (!end || r0 < end));
+            }
+            CHECK(!added_r0, "no far frame offset is built in r0 and added");
+            CHECK(anvil_test_host.cross_assemble(text, targets[t].clang_target) <= 0, "the far frame assembles with clang");
+            CHECK(anvil_test_host.gnu_assemble(text, targets[t].gnu_as, targets[t].gnu_flags) <= 0, "the far frame assembles with GNU as");
+            if (failures)
+                fprintf(stderr, "%s\n", text);
+        }
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 int main(void)
 {
     test_ppc_vectors_across_calls_keep_preserved_registers();
@@ -1491,6 +1567,7 @@ int main(void)
     test_ppc_single_precision_ops_and_dynamic_alloca_backchain();
     test_ppc_emits_interleaved_block_ownership_correctly();
     test_ppc64_legalizes_unequal_width_pointer_casts();
+    test_ppc_far_frame_offsets();
 
     if (failures) {
         fprintf(stderr, "%d PowerPC MachineIR regression test(s) failed\n",

@@ -37,6 +37,14 @@ anvil_linkage_t codegen_symbol_linkage(const mcc_symbol_t *sym);
 /* Assembly name of a file-scope symbol (unique for internal linkage in a
  * multi-file compilation); `name` when the symbol has none. */
 const char *codegen_link_name(const mcc_symbol_t *sym, const char *name);
+/* The type of the object a variable symbol names: the symbol's own, except
+ * that an array of unknown size takes the file-scope declaration's size
+ * when a declaration of the translation unit gives one, so every reference
+ * agrees with the one global. */
+mcc_type_t *codegen_object_type(mcc_codegen_t *cg, const mcc_symbol_t *sym);
+/* An expression's type as codegen lowers it: for a variable, the type of
+ * the object it names (codegen_object_type). */
+mcc_type_t *codegen_expr_object_type(mcc_codegen_t *cg, const mcc_ast_node_t *expr);
 
 /* ============================================================
  * String Literal Management (codegen.c)

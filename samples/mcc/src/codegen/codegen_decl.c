@@ -229,8 +229,15 @@ size_t codegen_object_alignment(mcc_ast_node_t *var)
 /* Generate code for global variable */
 void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var)
 {
-    anvil_type_t *type = codegen_type(cg, var->data.var_decl.var_type);
     mcc_symbol_t *sym = var->data.var_decl.symbol;
+    /* A declaration without an initializer (extern, or a tentative
+     * definition) declares the object with its complete type, which a
+     * later declaration or the end of the unit gives an array of unknown
+     * size. */
+    mcc_type_t *object = var->data.var_decl.var_type;
+    if (sym && !var->data.var_decl.init)
+        object = codegen_object_type(cg, sym);
+    anvil_type_t *type = codegen_type(cg, object);
     anvil_linkage_t linkage = var->data.var_decl.is_static ||
         (sym && sym->storage == STORAGE_STATIC)
         ? ANVIL_LINK_INTERNAL : ANVIL_LINK_EXTERNAL;

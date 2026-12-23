@@ -20,6 +20,12 @@ static inline bool anvil_mir_isel_fits_int16(int64_t value)
     return value >= INT16_MIN && value <= INT16_MAX;
 }
 
+/* Whether `value` fits a signed 32-bit instruction field. */
+static inline bool anvil_mir_isel_fits_int32(int64_t value)
+{
+    return value >= INT32_MIN && value <= INT32_MAX;
+}
+
 /* Whether operand `use` of instruction `index` will be encoded as the
  * immediate `value` by the target's printer. */
 typedef bool (*anvil_mir_isel_takes_imm_fn)(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);

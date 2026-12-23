@@ -4,6 +4,7 @@
 
 #include "anvil/anvil.h"
 #include "anvil/anvil_machine.h"
+#include "../common/mir_isel.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -14,7 +15,7 @@ static inline bool x86_address_mode(void *user, unsigned scale, int64_t disp, ui
 {
     (void)user;
     (void)access_bits;
-    return extend == ANVIL_MIR_INDEX_PLAIN && (scale == 1 || scale == 2 || scale == 4 || scale == 8) && disp >= INT32_MIN && disp <= INT32_MAX;
+    return extend == ANVIL_MIR_INDEX_PLAIN && (scale == 1 || scale == 2 || scale == 4 || scale == 8) && anvil_mir_isel_fits_int32(disp);
 }
 
 /* anvil_backend_ops_t.indexed_displacement: any disp32, any width. */
@@ -48,7 +49,7 @@ static inline bool x86_64_compare_immediate(anvil_backend_t *be, int64_t value, 
 {
     (void)be;
     (void)is_unsigned;
-    return bits <= 32 || (value >= INT32_MIN && value <= INT32_MAX);
+    return bits <= 32 || anvil_mir_isel_fits_int32(value);
 }
 
 /* anvil_backend_ops_t.compare_immediate on i386: cmp takes an imm32, and a

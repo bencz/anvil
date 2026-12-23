@@ -164,8 +164,7 @@ typedef enum {
     TOK_NEWLINE,        /* Used by preprocessor */
     
     /* C23: Attribute syntax */
-    TOK_LBRACKET2,      /* [[ */
-    TOK_RBRACKET2,      /* ]] */
+    TOK_LBRACKET2,      /* [[ (an attribute ends with two TOK_RBRACKET) */
     
     TOK_COUNT
 } mcc_token_type_t;

@@ -110,6 +110,16 @@ test-codegen-multifile: $(TARGET) | $(TEST_OUTPUT_DIR)
 	else \
 		echo "FAILED"; exit 1; \
 	fi
+	@# One translation unit per file, linked and run: main_test.c's
+	@# `extern int weights[];` stays incomplete in its own unit.
+	@printf "  %-50s " "tests/multi_file/ (separately, linked, run)"
+	@for f in main_test math_funcs utils; do \
+		./$(TARGET) -std=c99 -I includes -o $(TEST_OUTPUT_DIR)/multi_file_$$f.s $(TESTDIR)/multi_file/$$f.c 2>/dev/null || { echo "FAILED ($$f)"; exit 1; }; \
+	done; \
+	gcc $(TEST_OUTPUT_DIR)/multi_file_main_test.s $(TEST_OUTPUT_DIR)/multi_file_math_funcs.s $(TEST_OUTPUT_DIR)/multi_file_utils.s \
+		-o $(TEST_OUTPUT_DIR)/multi_file 2>/dev/null || { echo "LINK FAILED"; exit 1; }; \
+	$(TEST_OUTPUT_DIR)/multi_file; status=$$?; \
+	if [ $$status -eq 170 ]; then echo "OK"; else echo "WRONG EXIT STATUS: $$status"; exit 1; fi
 	@echo ""
 
 # ============================================================

@@ -195,6 +195,29 @@ const char *codegen_link_name(const mcc_symbol_t *sym, const char *name)
     return sym && sym->link_name ? sym->link_name : name;
 }
 
+mcc_type_t *codegen_object_type(mcc_codegen_t *cg, const mcc_symbol_t *sym)
+{
+    if (!mcc_type_is_unsized_array(sym->type))
+        return sym->type;
+    mcc_type_t *type = mcc_type_through_typedefs(sym->type);
+    /* A block-scope extern, or a file-scope declaration before the one
+     * that sizes the array: the file-scope symbol holds the composite.  A
+     * block-scope object without linkage names another object. */
+    mcc_symbol_t *file = mcc_symtab_lookup(cg->symtab, sym->name);
+    if (file != sym && sym->storage != STORAGE_EXTERN)
+        return sym->type;
+    mcc_type_t *composite = file && file->kind == SYM_VAR ? mcc_type_through_typedefs(file->type) : NULL;
+    if (composite && composite->kind == TYPE_ARRAY && !mcc_type_is_unsized_array(composite) && mcc_type_is_compatible(composite, type))
+        return file->type;
+    return sym->type;
+}
+
+mcc_type_t *codegen_expr_object_type(mcc_codegen_t *cg, const mcc_ast_node_t *expr)
+{
+    const mcc_symbol_t *sym = expr->kind == AST_IDENT_EXPR ? expr->data.ident_expr.symbol : NULL;
+    return sym && sym->kind == SYM_VAR && mcc_type_is_unsized_array(expr->type) ? codegen_object_type(cg, sym) : expr->type;
+}
+
 anvil_linkage_t codegen_symbol_linkage(const mcc_symbol_t *sym)
 {
     return sym && sym->storage == STORAGE_STATIC

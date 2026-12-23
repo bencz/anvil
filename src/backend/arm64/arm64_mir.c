@@ -897,7 +897,7 @@ static int64_t mir_imm_in_width(int64_t value, unsigned width)
  * opposite instruction). */
 static bool mir_arith_imm(int64_t value)
 {
-    return value >= -4095 && value <= 4095;
+    return value >= -ARM64_ARITH_IMM_MAX && value <= ARM64_ARITH_IMM_MAX;
 }
 
 bool arm64_compare_immediate(int64_t value, unsigned width)
@@ -1143,12 +1143,8 @@ void arm64_emit_frame_access(anvil_strbuf_t *code,
 {
     if (offset <= 255) {
         anvil_strbuf_appendf(code, "\t%s %s, [x29, #-%d]\n", op, reg, offset);
-    } else if (offset <= 4095) {
-        anvil_strbuf_appendf(code, "\tsub x16, x29, #%d\n", offset);
-        anvil_strbuf_appendf(code, "\t%s %s, [x16]\n", op, reg);
     } else {
-        arm64_emit_mov_imm(code, "x16", offset);
-        anvil_strbuf_append(code, "\tsub x16, x29, x16\n");
+        arm64_emit_add_offset(code, "x16", "x29", -(int64_t)offset);
         anvil_strbuf_appendf(code, "\t%s %s, [x16]\n", op, reg);
     }
 }
@@ -1163,8 +1159,7 @@ static void mir_emit_sp_access(anvil_strbuf_t *code,
     if (offset <= 4095) {
         anvil_strbuf_appendf(code, "\t%s %s, [sp, #%d]\n", op, reg, offset);
     } else {
-        arm64_emit_mov_imm(code, "x16", offset);
-        anvil_strbuf_append(code, "\tadd x16, sp, x16\n");
+        arm64_emit_add_offset(code, "x16", "sp", offset);
         anvil_strbuf_appendf(code, "\t%s %s, [x16]\n", op, reg);
     }
 }
@@ -1185,8 +1180,7 @@ static bool mir_emit_incoming_stack_access(anvil_strbuf_t *code,
     if (offset <= 4095) {
         anvil_strbuf_appendf(code, "\t%s %s, [x29, #%d]\n", op, reg, offset);
     } else {
-        arm64_emit_mov_imm(code, "x16", offset);
-        anvil_strbuf_append(code, "\tadd x16, x29, x16\n");
+        arm64_emit_add_offset(code, "x16", "x29", offset);
         anvil_strbuf_appendf(code, "\t%s %s, [x16]\n", op, reg);
     }
     return true;
@@ -1246,8 +1240,7 @@ static void mir_emit_base_offset_access(anvil_strbuf_t *code,
         anvil_strbuf_appendf(code, "\t%.2su%s %s, [%s, #%lld]\n",
                              op, op + 2, reg, base, (long long)offset);
     } else {
-        arm64_emit_mov_imm(code, "x16", offset);
-        anvil_strbuf_appendf(code, "\tadd x16, %s, x16\n", base);
+        arm64_emit_add_offset(code, "x16", base, offset);
         anvil_strbuf_appendf(code, "\t%s %s, [x16]\n", op, reg);
     }
 }
@@ -1496,15 +1489,7 @@ static void mir_emit_frame_entry(arm64_mir_emit_t *emit)
         mir_push_saves(emit, emit->fpr_save_offsets, arm64_dreg_names, 8, 15, true, cfi);
         return;
     }
-    if (emit->frame_size > 0) {
-        if (emit->frame_size <= 4095) {
-            anvil_strbuf_appendf(&emit->code, "\tsub sp, sp, #%d\n",
-                                 emit->frame_size);
-        } else {
-            arm64_emit_mov_imm(&emit->code, "x16", emit->frame_size);
-            anvil_strbuf_append(&emit->code, "\tsub sp, sp, x16\n");
-        }
-    }
+    arm64_emit_add_offset(&emit->code, "sp", "sp", -(int64_t)emit->frame_size);
 
     mir_emit_variadic_register_save(emit);
     mir_emit_saves(emit, emit->gpr_save_offsets, arm64_xreg_names, 19, 28, true, cfi);
@@ -2727,13 +2712,7 @@ static void mir_emit_frame_addr(arm64_mir_emit_t *emit,
     const char *dst = mir_reg_name(emit, info->def);
     if (emit->failed) return;
 
-    int offset = emit->frame_slot_offsets[info->frame_slot];
-    if (offset <= 4095) {
-        anvil_strbuf_appendf(&emit->code, "\tsub %s, x29, #%d\n", dst, offset);
-    } else {
-        arm64_emit_mov_imm(&emit->code, "x16", offset);
-        anvil_strbuf_appendf(&emit->code, "\tsub %s, x29, x16\n", dst);
-    }
+    arm64_emit_add_offset(&emit->code, dst, "x29", -(int64_t)emit->frame_slot_offsets[info->frame_slot]);
 }
 
 static void mir_emit_dyn_alloca(arm64_mir_emit_t *emit,
@@ -2766,14 +2745,7 @@ static void mir_emit_dyn_alloca(arm64_mir_emit_t *emit,
     anvil_strbuf_append(&emit->code, "\tsub sp, sp, x16\n");
     /* Outgoing stack arguments stay at [sp, #0..outgoing_size): the block
      * starts above them (it reuses the old argument area). */
-    if (emit->outgoing_size == 0) {
-        anvil_strbuf_appendf(&emit->code, "\tmov %s, sp\n", dst);
-    } else if (emit->outgoing_size <= 4095) {
-        anvil_strbuf_appendf(&emit->code, "\tadd %s, sp, #%d\n", dst, emit->outgoing_size);
-    } else {
-        arm64_emit_mov_imm(&emit->code, "x17", emit->outgoing_size);
-        anvil_strbuf_appendf(&emit->code, "\tadd %s, sp, x17\n", dst);
-    }
+    arm64_emit_add_offset(&emit->code, dst, "sp", emit->outgoing_size);
 }
 
 static bool arm64_fp_immediate(int64_t value, uint16_t size_bits)
@@ -4168,14 +4140,35 @@ bool anvil_arm64_emit_mir(const anvil_mir_func_t *mir,
     return anvil_arm64_emit_mir_abi(mir, ANVIL_ABI_SYSV, output, len);
 }
 
-void arm64_emit_add_imm(anvil_strbuf_t *code, const char *reg, int64_t imm)
+void arm64_emit_add_offset(anvil_strbuf_t *code, const char *dst, const char *src, int64_t offset)
 {
-    if (imm > 0 && imm <= 4095) {
-        anvil_strbuf_appendf(code, "\tadd %s, %s, #%lld\n", reg, reg, (long long)imm);
-    } else if (imm < 0 && imm >= -4095) {
-        anvil_strbuf_appendf(code, "\tsub %s, %s, #%lld\n", reg, reg, (long long)-imm);
-    } else if (imm) {
-        arm64_emit_mov_imm(code, "x16", imm);
-        anvil_strbuf_appendf(code, "\tadd %s, %s, x16\n", reg, reg);
+    const int64_t shifted_limit = INT64_C(1) << (2 * ARM64_ARITH_IMM_SHIFT);
+    if (offset == 0) {
+        if (strcmp(dst, src) != 0)
+            anvil_strbuf_appendf(code, "\tmov %s, %s\n", dst, src);
+        return;
     }
+    const char *op = offset < 0 ? "sub" : "add";
+    if (offset > -shifted_limit && offset < shifted_limit) {
+        int64_t magnitude = offset < 0 ? -offset : offset;
+        int64_t high = magnitude >> ARM64_ARITH_IMM_SHIFT;
+        int64_t low = magnitude & ARM64_ARITH_IMM_MAX;
+        if (high == 0) {
+            anvil_strbuf_appendf(code, "\t%s %s, %s, #%lld\n", op, dst, src, (long long)low);
+            return;
+        }
+        if (low == 0 || arm64_mov_imm_count(magnitude, 64) > 1) {
+            anvil_strbuf_appendf(code, "\t%s %s, %s, #%lld, lsl #%d\n", op, dst, src, (long long)high, ARM64_ARITH_IMM_SHIFT);
+            if (low != 0)
+                anvil_strbuf_appendf(code, "\t%s %s, %s, #%lld\n", op, dst, dst, (long long)low);
+            return;
+        }
+    }
+    if (offset < 0 && offset != INT64_MIN) {
+        arm64_emit_mov_imm(code, "x16", -offset);
+    } else {
+        arm64_emit_mov_imm(code, "x16", offset);
+        op = "add";
+    }
+    anvil_strbuf_appendf(code, "\t%s %s, %s, x16\n", op, dst, src);
 }

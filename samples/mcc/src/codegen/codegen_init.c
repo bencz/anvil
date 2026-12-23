@@ -407,14 +407,14 @@ static anvil_value_t *object_address(mcc_codegen_t *cg, mcc_ast_node_t *e)
                 if (anvil_value_is_global(local)) global = local;
             } else if (sym && sym->kind == SYM_VAR) {
                 global = codegen_get_or_add_global(cg, codegen_link_name(sym, name),
-                                                   codegen_type(cg, sym->type),
+                                                   codegen_type(cg, codegen_object_type(cg, sym)),
                                                    codegen_symbol_linkage(sym));
             }
             return global ? anvil_const_symbol_addr(global) : NULL;
         }
         case AST_SUBSCRIPT_EXPR: {
             mcc_ast_node_t *base = e->data.subscript_expr.array;
-            mcc_type_t *base_type = mcc_type_through_typedefs(base->type);
+            mcc_type_t *base_type = mcc_type_through_typedefs(codegen_expr_object_type(cg, base));
             int64_t index;
             if (!integer_constant(e->data.subscript_expr.index, &index)) return NULL;
             anvil_value_t *indices[2] = {
@@ -483,7 +483,7 @@ static anvil_value_t *object_address(mcc_codegen_t *cg, mcc_ast_node_t *e)
 static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
 {
     if (!e) return NULL;
-    mcc_type_t *type = mcc_type_through_typedefs(e->type);
+    mcc_type_t *type = mcc_type_through_typedefs(codegen_expr_object_type(cg, e));
     switch (e->kind) {
         case AST_UNARY_EXPR:
             if (e->data.unary_expr.op != UNOP_ADDR) return NULL;

@@ -32,8 +32,9 @@ bool ppc_elf64_add_va_start(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const p
 
 void ppc_elf64_emit_va_register_save(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *va_start)
 {
-    for (int64_t word = va_start->imm / 8; word < 8; word++)
-        ppc_emit_mem_access(emit, "std", ppc_gpr_names[3 + word], ppc_gpr_names[PPC_FRAME_POINTER], emit->desc->incoming_arg_offset + word * 8);
+    for (int64_t word = va_start->imm / 8; word < (int64_t)emit->desc->num_gpr_arg_regs; word++)
+        ppc_emit_mem_access(emit, "std", ppc_gpr_names[emit->desc->gpr_arg_regs[word]], ppc_gpr_names[PPC_FRAME_POINTER],
+                            emit->desc->incoming_arg_offset + word * 8);
 }
 
 void ppc_elf64_emit_va_start(ppc_mir_emit_t *emit, int dst, const anvil_mir_instr_info_t *va_start)
@@ -73,7 +74,7 @@ bool ppc_cursor_va_copy_into(anvil_backend_t *be, anvil_value_t *destination, an
  * 32-bit SVR4: register counters and two areas.
  * ------------------------------------------------------------------ */
 
-enum { ELF32_STATE_BYTES = 16, ELF32_GPR_SAVE = 32, ELF32_FPR_SAVE = 64 };
+enum { ELF32_GPR_BYTES = 4, ELF32_FPR_BYTES = 8, ELF32_STATE_BYTES = 16, ELF32_GPR_SAVE = 8 * ELF32_GPR_BYTES, ELF32_FPR_SAVE = 8 * ELF32_FPR_BYTES };
 
 static anvil_type_t *elf32_state_type(anvil_ctx_t *ctx)
 {
@@ -103,9 +104,14 @@ static int64_t elf32_state_offset(ppc_mir_emit_t *emit, const anvil_mir_instr_in
 void ppc_elf32_emit_va_register_save(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *va_start)
 {
     int64_t save = elf32_state_offset(emit, va_start) + ELF32_STATE_BYTES;
-    for (int reg = 0; reg < 8 && !emit->failed; reg++) {
-        ppc_emit_mem_access(emit, "stw", ppc_gpr_names[3 + reg], ppc_gpr_names[PPC_FRAME_POINTER], save + reg * 4);
-        ppc_emit_mem_access(emit, "stfd", ppc_fpr_names[1 + reg], ppc_gpr_names[PPC_FRAME_POINTER], save + ELF32_GPR_SAVE + reg * 8);
+    if (emit->desc->num_gpr_arg_regs * ELF32_GPR_BYTES != ELF32_GPR_SAVE || emit->desc->num_fpr_arg_regs * ELF32_FPR_BYTES != ELF32_FPR_SAVE) {
+        emit->failed = true;
+        return;
+    }
+    for (size_t reg = 0; reg < emit->desc->num_gpr_arg_regs && !emit->failed; reg++) {
+        const char *base = ppc_gpr_names[PPC_FRAME_POINTER];
+        ppc_emit_mem_access(emit, "stw", ppc_gpr_names[emit->desc->gpr_arg_regs[reg]], base, save + (int64_t)reg * ELF32_GPR_BYTES);
+        ppc_emit_mem_access(emit, "stfd", ppc_fpr_names[emit->desc->fpr_arg_regs[reg]], base, save + ELF32_GPR_SAVE + (int64_t)reg * ELF32_FPR_BYTES);
     }
 }
 
@@ -114,7 +120,7 @@ void ppc_elf32_emit_va_start(ppc_mir_emit_t *emit, int dst, const anvil_mir_inst
 {
     int64_t state = elf32_state_offset(emit, va_start);
     const char *reg = ppc_gpr_names[dst];
-    if (emit->failed || va_start->named_gpr > 8 || va_start->named_fpr > 8 || va_start->named_stack_bytes > INT32_MAX) {
+    if (emit->failed || va_start->named_gpr > emit->desc->num_gpr_arg_regs || va_start->named_fpr > emit->desc->num_fpr_arg_regs || va_start->named_stack_bytes > INT32_MAX) {
         emit->failed = true;
         return;
     }

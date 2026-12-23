@@ -307,7 +307,7 @@ typedef enum {
     TOK_HASH, TOK_HASH_HASH,    /* # and ## (preprocessor) */
     TOK_ELLIPSIS,              /* ... */
     TOK_NEWLINE,              /* used by the preprocessor */
-    TOK_LBRACKET2, TOK_RBRACKET2,  /* [[ and ]] (C23 attributes) */
+    TOK_LBRACKET2,             /* [[ (C23 attributes; ]] stays two TOK_RBRACKET) */
 
     TOK_COUNT
 } mcc_token_type_t;

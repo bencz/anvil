@@ -174,8 +174,15 @@ void arm64_emit_mov_imm(anvil_strbuf_t *code, const char *reg, int64_t imm);
 /* Whether an assembler reads `name` (case aside) as a register where a
  * symbol may stand: the printers then quote it (anvil_gnu_symbol_spelling). */
 bool arm64_register_name(const char *name);
-/* reg += imm (64-bit register; x16 holds a large immediate). */
-void arm64_emit_add_imm(anvil_strbuf_t *code, const char *reg, int64_t imm);
+/* ADD and SUB (immediate) take an unsigned 12-bit field, shifted left by 0
+ * or 12. */
+enum { ARM64_ARITH_IMM_MAX = 4095, ARM64_ARITH_IMM_SHIFT = 12 };
+/* dst = src + offset for 64-bit registers (sp allowed): one ADD or SUB when
+ * the field holds |offset|, or |offset| >> 12 with the low 12 bits clear;
+ * two below 2^24 when building |offset| would take more than one
+ * instruction; otherwise through x16, which src may not then be (on a tie
+ * the move, which does not wait for src).  A move, or nothing, for 0. */
+void arm64_emit_add_offset(anvil_strbuf_t *code, const char *dst, const char *src, int64_t offset);
 void arm64_emit_frame_access(anvil_strbuf_t *code, const char *op, const char *reg, int offset);
 
 /* Register shape for the shared aggregate helpers. */

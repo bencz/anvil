@@ -3,6 +3,9 @@
  * Tests multi-file compilation support
  */
 
+/* Declared with an unknown size in main_test.c. */
+int weights[3] = {0, 1, 2};
+
 int abs_val(int x)
 {
     if (x < 0) {

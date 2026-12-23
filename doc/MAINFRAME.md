@@ -200,6 +200,10 @@ The RX forms (`L`, `ST`, `LH`, `IC`, `LE`, `LD`, ...) take an unsigned
 `STHY`, `ICY`, `STCY`, `LEY`, `LDY`, `STEY`, `STDY`) and the RXY loads
 (`LG`, `STG`, the extending `LGB`/`LLGC`/`LGH`/`LLGH`) a signed 20-bit one
 (-524288..524287); without it those RXY loads see only the low 12 bits.
+A frame slot's address (`systemz_emit_frame_address`) is `LA` within the
+12-bit displacement, `LAY` within the 20-bit one of the facility (neither
+touches the condition code), and otherwise the offset loaded and added to
+R11 (`ALR`/`ALGR`).
 `LGF`/`LLGF`, `LGH`/`LLGH` and `LLGC` are base z/Architecture instructions
 (marked N, new in z/Architecture, in the instruction list of the Principles of
 Operation, SA22-7832-03); `LB`/`LGB` came with the long-displacement facility
@@ -257,8 +261,8 @@ after an
 integer or FP compare (`CR`, `CDBR`, `CER`...), every select and the branch
 of the block reading one compare's condition code
 (`anvil_mir_isel_flag_readers`); copies, stores, general-register constants,
-symbol addresses and spill accesses within a 12-bit displacement (a reload
-without extension) keep it (`systemz_keeps_flags`, the moves by
+symbol addresses and spill accesses whose slot address needs no add (a
+reload without extension; `systemz_frame_slot_direct`) keep it (`systemz_keeps_flags`, the moves by
 `systemz_move_keeps_cc`), and so does an
 extension printed as a copy, `LGFR` or `LLGFR` (`systemz_extend_form`:
 not a narrow value masked with `N` or shifted with `SLL`/`SRA`; a
@@ -268,7 +272,7 @@ a ZEXT reader of the compare then reads the 0/1 value the printer sets
 right after it (`LOCGHI` or `LOCHI` from z13, `LOCGR` or `LOCR`, or `LA`
 around a branch), the
 selects the condition code. A narrow reload's
-extension (`XR`, `N`, `SRA`) or a far slot's address (`AR`/`AGR`) ends what
+extension (`XR`, `N`, `SRA`) or the add of a far slot's address (`ALR`/`ALGR`) ends what
 the printer knows of it.  `x & c` with `c` within one halfword of the low
 word, tested against zero, is `TMLL`/`TMLH` (`ANVIL_FEATURE_ZARCH_IMMREL`,
 `anvil_mir_isel_and_test`): condition code 0 when the selected bits are

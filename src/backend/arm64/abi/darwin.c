@@ -71,8 +71,7 @@ static bool add_va_start(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const arm6
 static void emit_va_start(anvil_strbuf_t *code, const char *dst, int frame_offset, const anvil_mir_instr_info_t *instr)
 {
     (void)frame_offset;
-    arm64_emit_mov_imm(code, "x16", instr->imm + 16);
-    anvil_strbuf_appendf(code, "\tadd %s, x29, x16\n", dst);
+    arm64_emit_add_offset(code, dst, "x29", instr->imm + 16);
 }
 
 /* Doubleword slots; an aggregate travels by value as the caller passes it
@@ -130,7 +129,7 @@ static void emit_symbol_got(anvil_strbuf_t *code, const char *dst, const char *s
 {
     anvil_strbuf_appendf(code, "\tadrp %s, %s@GOTPAGE\n\tldr %s, [%s, %s@GOTPAGEOFF]\n", dst, symbol, dst, dst, symbol);
     if (addend)
-        arm64_emit_add_imm(code, dst, addend);
+        arm64_emit_add_offset(code, dst, dst, addend);
 }
 
 const arm64_abi_desc_t arm64_darwin_abi = {

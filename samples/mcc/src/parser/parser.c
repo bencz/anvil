@@ -72,6 +72,20 @@ bool parse_match(mcc_parser_t *p, mcc_token_type_t type)
     return false;
 }
 
+void parse_skip_attribute_specifier(mcc_parser_t *p)
+{
+    int depth = 0;
+    do {
+        if (parse_check(p, TOK_LBRACKET2))
+            depth += 2;
+        else if (parse_check(p, TOK_LBRACKET))
+            depth++;
+        else if (parse_check(p, TOK_RBRACKET))
+            depth--;
+        parse_advance(p);
+    } while (depth > 0 && !parse_check(p, TOK_EOF));
+}
+
 mcc_token_t *parse_expect(mcc_parser_t *p, mcc_token_type_t type, const char *msg)
 {
     if (parse_check(p, type)) {

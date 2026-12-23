@@ -661,7 +661,7 @@ mcc_type_t *sema_analyze_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
             type = sema_resolve_initializer(sema, type, init);
             object = mcc_type_through_typedefs(type);
             sema_check_object_alignment(sema, object, 0, !mcc_symtab_is_global_scope(sema->symtab), "a compound literal", expr->location);
-            if (object->kind == TYPE_ARRAY && object->data.array.length == 0) {
+            if (mcc_type_is_unsized_array(object)) {
                 mcc_error_at(sema->ctx, expr->location,
                              "compound literal has incomplete array type");
                 return NULL;

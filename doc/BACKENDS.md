@@ -125,14 +125,15 @@ MachineIR printer the same facts: which GPR vregs hold a known constant (their
 only definition is a `MOV` of an immediate), how often each vreg is used, and
 which constant `MOV`s are still needed.  Each printer supplies one callback
 saying which operands it encodes as immediates (x86 imm32: any constant of a
-32-bit operation, modulo 2^32, and a sign-extended one of a 64-bit operation; ARM64 12-bit
-arithmetic and bitmask immediates, PowerPC 16-bit D-forms, SystemZ by CPU
-facility), so a folded constant never occupies a register.  `mir_isel.h` also
-holds `anvil_mir_isel_fits_int16` (a signed 16-bit field, PowerPC's and
-SystemZ's `simm16`); every printer, like MachineIR's frame layout, takes a
-value's bytes from `anvil_mir_size_bytes` (`anvil_internal.h`).  A zero extension
-from 32 bits in the same register prints nothing after an operation whose
-32-bit form clears the upper half (`anvil_mir_isel_writes_zero_extended`:
+32-bit operation, modulo 2^32, and a sign-extended one of a 64-bit
+operation; ARM64 12-bit arithmetic and bitmask immediates, PowerPC 16-bit
+D-forms, SystemZ by CPU facility), so a folded constant never occupies a
+register.  `mir_isel.h` also holds `anvil_mir_isel_fits_int16` (a signed
+16-bit field, PowerPC's and SystemZ's `simm16`); every printer, like
+MachineIR's frame layout, takes a value's bytes from `anvil_mir_size_bytes`
+(`anvil_internal.h`).  A zero extension from 32 bits in the same register
+prints nothing after an operation whose 32-bit form clears the upper half
+(`anvil_mir_isel_writes_zero_extended`:
 x86-64 and ARM64; their scalar forms too, bit counts, byte swaps and
 byte-reversed loads, rotates, high multiplies, all ending in a 32-bit register
 write).  The isel facts also bound how many low bits a value
@@ -703,9 +704,29 @@ names.
 Every printer, the HLASM ones included, spells the addend that follows a
 symbol through `anvil_asm_addend` (`src/backend/common/asm_addend.h`): `g+8`,
 `g-4`, nothing for none, in instructions and data alike. An address loaded
-from the GOT takes its addend in a separate add instead; on PowerPC that add
-is `ppc_emit_addi_large`, which goes through r0 for an addend beyond a
-16-bit immediate.
+from the GOT takes its addend in a separate add instead, through the
+printer's add of a known offset, which frame offsets use as well. On
+PowerPC that is `ppc_emit_addi_large`: `addi` within 16 signed bits,
+`paddi` within 34 on a CPU with prefixed instructions (POWER10), otherwise
+`addis` with the high half (rounded up when the low half is
+negative) and `addi` with the low half, any 32-bit offset in two
+instructions (PPC32 adds modulo 2^32, so every offset), and through r0 only
+for a 64-bit offset beyond that pair.  It takes neither register as r0,
+which `addi` and `addis` read as zero. On ARM64 it is
+`arm64_emit_add_offset`: one `add` or `sub` when the unsigned 12-bit field
+holds the magnitude, plain or shifted left 12, two (shifted, then plain)
+below 2^24 when building the magnitude would take more than one
+instruction, otherwise a negative offset's magnitude built in x16 and
+subtracted, or a positive one built and added. x86 adds the addend in one
+instruction (`leaq disp(%reg)` on x86-64, `addl $imm` on i386); x86-64
+builds an addend past 32 bits in R11, the instruction's printer scratch,
+with `movabsq` and adds it. A 32-bit target's addend fits 32 bits: a
+constant GEP takes its indices modulo 2^pointer_bits
+(`anvil_gep_const_step_offset`) and refuses an addend past the address
+width (`reloc_addend_fits_target`, `value.c`).
+SystemZ has no GOT addend (its addresses are address constants); its frame
+addresses are `LA`, `LAY` with long displacements, or a loaded offset added
+(MAINFRAME.md).
 
 `gnu_data.h` and `gnu_data.c` also hold the per-function literal pool
 (`anvil_gnu_literal_pool_t`) of the x86-64, i386, ARM64 and PowerPC printers:
@@ -1060,11 +1081,11 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   or `sym+disp(%rip)` (x86-64, no index), with no `lea`. ARM64 and PowerPC
   take a frame slot's address as the base of a plain (not indexed) access
   (`anvil_mir_isel_takes_frame_base`, their shared hook): `[x29, #-off]`
-  (`ldur`/`stur` below zero; past the immediate forms through x16, as any
-  large displacement), `off(%r31)` or `off(%r1)` (past 16 bits through r0;
-  a byte-reversed access, X-form only, through r0 unless the displacement
-  is 0); such an access
-  takes neither a pair, a post-index nor an update form.
+  (`ldur`/`stur` below zero; past the immediate forms through x16, its
+  address from `arm64_emit_add_offset`, as any large displacement),
+  `off(%r31)` or `off(%r1)` (past 16 bits through r0; a byte-reversed
+  access, X-form only, through r0 unless the displacement is 0); such an
+  access takes neither a pair, a post-index nor an update form.
   They build a global's address in two parts, a high part (`adrp`; `addis`
   on the TOC pointer or `lis`) and a low part (`add ..., :lo12:`;
   `addi ...@toc@l` or `@l`). When every use of the address is a plain
@@ -1128,7 +1149,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   overwrites while printing an instruction, before it has read its operands
   (x86-64: CL for a variable shift or rotate count, RDX:RAX for division and
   the high half of a product, R11/RAX for conversions to floating point and
-  dynamic allocation; `x64_annotate_printer_scratch`, next to the emitters;
+  dynamic allocation, R11 for a GOT address's addend past 32 bits and for
+  the `bsr`/`bsf` fix-up of a bit count; `x64_annotate_printer_scratch`, next to the emitters;
   i386: CL for a variable shift, `x86_annotate_printer_registers`, which also
   marks EDX:EAX of division and high products and EAX of dynamic allocation
   as clobbers, since those read their operands first; ARM64: x9 and x10 for
@@ -1224,9 +1246,10 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   its FPRs (R101), and the z13 vector facility's V0 to V15 are SystemZ's F0
   to F15 once its vectors are allocated (V4).
 - **Spill materialization** (`anvil_mir_materialize_spills`): inserts
-  `SPILL_LOAD`/`SPILL_STORE` (or recomputes the value) in a register of the
-  per-target scratch pool or, where every scratch register holds a value
-  there, in any other register of the class's pool that no value occupies
+  `SPILL_LOAD`/`SPILL_STORE` (or recomputes the value: a constant, a symbol's
+  or a frame slot's address whose printer needs no temporary of its own) in a
+  register of the per-target scratch pool or, where every scratch register
+  holds a value there, in any other register of the class's pool that no value occupies
   over the bundle (occupancy indexed per register: sorted ranges and their
   running end, two binary searches per query), checked per
   bundle (RET_VALUE_PART…RET, CALL…CALL_RESULT, a compare whose result has
@@ -2030,10 +2053,17 @@ The ARM64 backend includes several important features for robust code generation
    ldr x0, [x16]
    ```
 
-4. **Very Large Stack Frames (>4095 bytes)**: Materializes the frame size before adjusting `sp`:
+4. **Very Large Stack Frames (>4095 bytes)**: Adjusts `sp` through `arm64_emit_add_offset`: the shifted 12-bit field
+   and the low part when building the size would take two instructions, otherwise the size built in x16:
    ```asm
-   mov x16, #5920          ; Load large frame size
-   sub sp, sp, x16         ; Allocate stack space
+   ; 0x12350 bytes
+   sub sp, sp, #18, lsl #12
+   sub sp, sp, #848
+   ```
+   ```asm
+   ; 5920 bytes: one instruction builds the size
+   mov x16, #5920
+   sub sp, sp, x16
    ```
 
 5. **PHI and Switch Lowering**: PHI nodes are lowered into edge copies, including parallel-copy cycle handling. `switch` terminators with PHI-aware edge blocks: from four constant cases over a one-register selector, sorted runs (consecutive values with one destination as one unsigned range test) decided by a balanced tree of compares (`anvil_mir_lower_switch_tree`, shared by every lowerer); fewer cases, or a selector held in a register pair, a chain of compares.
@@ -2430,12 +2460,11 @@ that cannot stay in physical registers.
 ### Large Stack Frame Support
 
 ARM64 addressing has immediate range limits. For larger local, spill, incoming
-argument, or memory offsets, the emitter materializes an address through a
-scratch register:
+argument, or memory offsets, the emitter builds the address in the scratch
+register x16 (`arm64_emit_add_offset`):
 
 ```c
-mov x16, #8192
-sub x16, x29, x16
+sub x16, x29, #2, lsl #12
 ldr x19, [x16]
 ```
 

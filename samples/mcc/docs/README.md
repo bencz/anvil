@@ -137,7 +137,7 @@ make test-codegen-x86_64    # x86_64 code generation
 make test-codegen-arm64     # ARM64 code generation
 make test-codegen-arm64-macos  # ARM64 macOS code generation
 make test-codegen-s370      # S/370 code generation
-make test-codegen-multifile # Multi-file compilation
+make test-codegen-multifile # Multi-file compilation, also per file, linked and run
 make test-codegen-all-arch  # All architectures
 
 # Cross-Standard Tests

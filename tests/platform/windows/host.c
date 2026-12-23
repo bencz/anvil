@@ -48,6 +48,14 @@ static int assemble_i386(const char *assembly, const char *message)
     return cross_assemble(assembly, "i386-pc-linux-gnu");
 }
 
+static int gnu_assemble(const char *assembly, const char *tool, const char *flags)
+{
+    (void)assembly;
+    (void)flags;
+    fprintf(stderr, "[skip] GNU assembly (%s; not run on a Windows host)\n", tool);
+    return -1;
+}
+
 static int run_i386(const char *assembly, const char *driver, const char *message)
 {
     (void)assembly;
@@ -58,6 +66,7 @@ static int run_i386(const char *assembly, const char *driver, const char *messag
 
 const anvil_test_host_ops_t anvil_test_host = {
     .cross_assemble = cross_assemble,
+    .gnu_assemble = gnu_assemble,
     .assemble_i386 = assemble_i386,
     .run_i386 = run_i386,
 };

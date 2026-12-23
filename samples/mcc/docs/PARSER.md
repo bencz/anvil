@@ -648,7 +648,12 @@ typedef struct mcc_attribute {
 
 ### Parsing Attributes
 
-Attributes are parsed by `parse_attributes()` in `parse_decl.c`:
+Attributes are parsed by `parse_attributes()` in `parse_decl.c`, and the
+statement and parameter positions skip one specifier with
+`parse_skip_attribute_specifier()` (`parser.c`), its brackets balanced. The
+lexer makes `[[` one token, since two left brackets appear nowhere else in
+C, but `]` always one: `t[s[0]]` closes two subscripts, and an attribute
+ends with two `]` tokens.
 
 ```c
 /* Parse C23 attributes [[...]] and return attribute list */

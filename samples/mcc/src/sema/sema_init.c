@@ -466,8 +466,7 @@ mcc_type_t *sema_resolve_initializer(mcc_sema_t *sema, mcc_type_t *type,
     /* An array of unknown size takes its length from the initializer.  A
      * fresh array type is built so a shared (typedef) type is not mutated. */
     mcc_type_t *object = mcc_type_through_typedefs(type);
-    bool infer = object && object->kind == TYPE_ARRAY &&
-        object->data.array.length == 0 && !object->data.array.is_vla;
+    bool infer = mcc_type_is_unsized_array(type);
     size_t length = 0;
     resolve_braced(sema, &sink, type, NULL, 0, init, infer ? &length : NULL);
 

@@ -672,9 +672,10 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             
             /* Global variable - create global reference and load */
             if (sym && sym->kind == SYM_VAR) {
-                anvil_type_t *type = codegen_type(cg, sym->type);
+                mcc_type_t *object = codegen_object_type(cg, sym);
+                anvil_type_t *type = codegen_type(cg, object);
                 anvil_value_t *global = codegen_get_or_add_global(cg, codegen_link_name(sym, name), type, codegen_symbol_linkage(sym));
-                return codegen_load_object(cg, sym->type, global, "gload");
+                return codegen_load_object(cg, object, global, "gload");
             }
             
             /* Enum constant - return its integer value */
@@ -1483,7 +1484,7 @@ anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             
             /* Global variable - return global reference */
             if (sym && sym->kind == SYM_VAR) {
-                anvil_type_t *type = codegen_type(cg, sym->type);
+                anvil_type_t *type = codegen_type(cg, codegen_object_type(cg, sym));
                 anvil_value_t *global = codegen_get_or_add_global(cg, codegen_link_name(sym, name), type, codegen_symbol_linkage(sym));
                 return global;
             }
@@ -1504,7 +1505,7 @@ anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr)
              * pointer value already points at an element, so a single index
              * is the correct walk. */
             mcc_ast_node_t *array_expr = expr->data.subscript_expr.array;
-            mcc_type_t *array_type = mcc_type_through_typedefs(array_expr->type);
+            mcc_type_t *array_type = mcc_type_through_typedefs(codegen_expr_object_type(cg, array_expr));
 
             anvil_value_t *base;
             if (!array_type) return NULL;

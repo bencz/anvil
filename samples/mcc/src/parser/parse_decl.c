@@ -275,7 +275,7 @@ static mcc_attribute_t *parse_attributes(mcc_parser_t *p)
         parse_advance(p);  /* Skip [[ */
         
         /* Parse attributes inside [[ ]] */
-        while (!parse_check(p, TOK_RBRACKET2) && !parse_check(p, TOK_EOF)) {
+        while (!parse_check(p, TOK_RBRACKET) && !parse_check(p, TOK_EOF)) {
             if (parse_check(p, TOK_IDENT)) {
                 mcc_attribute_t *attr = mcc_alloc(p->ctx, sizeof(mcc_attribute_t));
                 attr->name = mcc_strdup(p->ctx, p->peek->text);
@@ -311,7 +311,8 @@ static mcc_attribute_t *parse_attributes(mcc_parser_t *p)
             }
         }
         
-        parse_expect(p, TOK_RBRACKET2, "]]");
+        parse_expect(p, TOK_RBRACKET, "]");
+        parse_expect(p, TOK_RBRACKET, "]");
     }
     
     return attrs;

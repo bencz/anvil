@@ -27,11 +27,18 @@ typedef struct {
 } x64_mir_emit_t;
 
 
+/* A GOT address's addend past a 32-bit displacement: built in R11 and
+ * added (x64_emit_symbol_addr). */
+static bool x64_got_addend_in_r11(const anvil_mir_instr_info_t *info)
+{
+    return info->symbol_got && info->has_imm && !anvil_mir_isel_fits_int32(info->imm);
+}
+
 /* The GPRs the emitters below overwrite before they have read all of an
  * instruction's operands or written its result: CL for a variable count,
  * RDX:RAX for division and the high half of a product, and the temporaries
- * of conversions to floating point, of dynamic allocation and of bsr/bsf's
- * count of zero. */
+ * of conversions to floating point, of dynamic allocation, of bsr/bsf's
+ * count of zero and of a GOT address's addend beyond 32 bits. */
 static uint64_t x64_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, const anvil_x64_abi_desc_t *desc,
                                         size_t index, const anvil_mir_instr_info_t *info)
 {
@@ -60,6 +67,8 @@ static uint64_t x64_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
         return source && source->size_bits > 32 ? r11 | rax : r11;
     case ANVIL_MIR_OP_DYN_ALLOCA:
         return desc->is_win64 ? r11 | rax | r10 : r11;
+    case ANVIL_MIR_OP_SYMBOL_ADDR:
+        return x64_got_addend_in_r11(info) ? r11 : 0;
     default:
         return 0;
     }
@@ -729,10 +738,17 @@ static void x64_emit_symbol_addr(x64_mir_emit_t *emit, const anvil_mir_instr_inf
     const char *prefix = x86_gas_symbol_ref_prefix(&emit->base, info->symbol);
     const char *dst = x86_gas_gpr(dst_phys, 8);
     if (info->symbol_got) {
-        /* The GOT slot holds the symbol's final address. */
+        /* The GOT slot holds the symbol's final address; an addend past a
+         * 32-bit displacement goes through R11 (x64_printer_gpr_scratch). */
         anvil_strbuf_appendf(&emit->base.code, "\tmovq %s%s@GOTPCREL(%%rip), %%%s\n", prefix, info->symbol, dst);
-        if (info->has_imm && info->imm != 0)
+        if (!info->has_imm || info->imm == 0)
+            return;
+        if (!x64_got_addend_in_r11(info)) {
             anvil_strbuf_appendf(&emit->base.code, "\tleaq %lld(%%%s), %%%s\n", (long long)info->imm, dst, dst);
+            return;
+        }
+        const char *scratch = x86_gas_gpr(X64_R11, 8);
+        anvil_strbuf_appendf(&emit->base.code, "\tmovabsq $%lld, %%%s\n\taddq %%%s, %%%s\n", (long long)info->imm, scratch, scratch, dst);
         return;
     }
     char addend[ANVIL_ASM_ADDEND_SIZE];

@@ -9,6 +9,9 @@ int subtract(int a, int b);
 int multiply(int a, int b);
 int square(int x);
 
+/* An array of unknown size here, sized by its definition in utils.c. */
+extern int weights[];
+
 int main(void)
 {
     int a = 10;
@@ -24,6 +27,7 @@ int main(void)
     result = add(result, multiply(a, b));
     result = add(result, subtract(a, b));
     result = add(result, add(a, b));
+    result = add(result, weights[2] * 10 - 20);   /* + 0 (a wrong address reading 0 gives -20) */
     
     return result;
 }

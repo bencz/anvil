@@ -454,6 +454,34 @@ static void analyze_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
 }
 ```
 
+### Objects of Incomplete Type
+
+Only a definition needs a complete object type (C11 6.2.5p22, 6.7p7).
+`sema_analyze_var_decl` accepts an `extern` declaration of any incomplete
+type (`extern int table[];`, at file or block scope) and a file-scope
+tentative definition of an array of unknown size with external linkage
+(`int counts[];`). A later declaration that gives the size completes the
+object: the file-scope symbol takes the composite type (C11 6.2.7p3), so
+`sizeof` after it sees the size and before it is still an error. A tentative
+definition that no declaration completes has one element at the end of the
+translation unit, with a warning (C11 6.9.2p2; `complete_tentative_array` in
+`sema.c`). An internal-linkage tentative definition, a block-scope
+definition of an incomplete type and an array whose element type is
+incomplete (`extern struct node nodes[];`, `int grid[3][];`, a
+variable-length `struct node a[n];`, C11 6.7.6.2p1) stay errors. Every test of an array of unknown size goes through typedefs
+(`mcc_type_is_unsized_array`). A block-scope `extern int t[];` after a sized
+file-scope `t` keeps its own incomplete type in sema (C11 6.2.7p4 would give
+it the composite), so `sizeof t` there is rejected; code generation still
+uses the composite. The open cases are listed in doc/REVIEW.md (R261).
+
+Code generation declares each such object once, with its final type:
+`codegen_object_type` gives a variable symbol's type with the file-scope
+composite's size when the symbol's own array type has none (a block-scope
+`extern`, or a use before the sizing declaration; a block-scope object
+without linkage is another object and keeps its own type), and
+`codegen_expr_object_type` applies it to an identifier expression, so every
+reference agrees with the one global.
+
 ## Type Checking Rules
 
 ### Assignment

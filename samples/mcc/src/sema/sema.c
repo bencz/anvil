@@ -80,6 +80,22 @@ static void record_alignment(mcc_sema_t *sema, mcc_ast_node_t *decl)
     }
 }
 
+/* An array of unknown size whose tentative definition no declaration
+ * completes has one element at the end of the translation unit (C11
+ * 6.9.2p2). */
+static void complete_tentative_array(mcc_sema_t *sema, mcc_ast_node_t *decl)
+{
+    mcc_symbol_t *sym = decl->data.var_decl.symbol;
+    if (!sym || sym->definition != decl || sym->definition_initialized || sym->storage == STORAGE_STATIC || !mcc_type_is_unsized_array(sym->type))
+        return;
+    mcc_type_t *type = mcc_type_through_typedefs(sym->type);
+    mcc_type_t *complete = mcc_type_array(sema->types, type->data.array.element, 1);
+    if (!complete)
+        return;
+    mcc_warning_at(sema->ctx, decl->location, "tentative array definition of '%s' assumed to have one element", decl->data.var_decl.name);
+    sym->type = complete;
+}
+
 static void check_definition_alignment(mcc_sema_t *sema, mcc_ast_node_t *decl)
 {
     mcc_symbol_t *sym = decl->data.var_decl.symbol;
@@ -97,6 +113,7 @@ bool mcc_sema_analyze(mcc_sema_t *sema, mcc_ast_node_t *ast)
         sema_analyze_decl(sema, ast->data.translation_unit.decls[i]);
     }
     each_file_object(sema, ast, record_alignment);
+    each_file_object(sema, ast, complete_tentative_array);
     each_file_object(sema, ast, check_definition_alignment);
     
     return !mcc_has_errors(sema->ctx);

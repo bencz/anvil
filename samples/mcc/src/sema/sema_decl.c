@@ -164,14 +164,24 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         mcc_error_at(sema->ctx, decl->location, "a variable-length array may not be initialized");
     
     /* Check for complete type. Exemptions:
+     *  - an extern declaration: it defines no object, and a declaration
+     *    of an object may have an incomplete type (C11 6.2.5p22, 6.7p7);
      *  - an array with an initializer: the size is inferred from the init.
+     *  - a file-scope tentative definition of an array with external
+     *    linkage: a later declaration or the end of the translation unit
+     *    completes it (C11 6.9.2p2; with internal linkage it must be
+     *    complete, 6.9.2p3).
      *  - a VLA: the "length is 0" at compile time is expected; the size
-     *    is determined at runtime by the length_expr. */
+     *    is determined at runtime by the length_expr.
+     * An array's element type must be complete in every case (6.7.6.2p1). */
     if (!sema_check_complete_type(sema, var_type, decl->location)) {
-        bool exempt = false;
-        if (mcc_type_is_array(var_type)) {
+        mcc_type_t *object = mcc_type_through_typedefs(var_type);
+        bool exempt = decl->data.var_decl.is_extern && !decl->data.var_decl.init;
+        if (mcc_type_is_array(object)) {
             if (decl->data.var_decl.init) exempt = true;
-            if (var_type->data.array.is_vla) exempt = true;
+            if (object->data.array.is_vla) exempt = true;
+            if (mcc_symtab_is_global_scope(sema->symtab) && !decl->data.var_decl.is_static) exempt = true;
+            if (!sema_check_complete_type(sema, object->data.array.element, decl->location)) exempt = false;
         }
         if (!exempt) {
             mcc_error_at(sema->ctx, decl->location,
@@ -273,15 +283,11 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         /* Complete an array of unknown bound from its initializer.  Keeping a
          * zero-length surrogate here made codegen emit a zero-sized global
          * for perfectly ordinary declarations such as `char s[] = "x"`. */
-        if (var_type->kind == TYPE_ARRAY &&
-            var_type->data.array.length == 0 &&
-            !var_type->data.array.is_vla) {
+        if (mcc_type_is_unsized_array(var_type)) {
             mcc_ast_node_t *init = decl->data.var_decl.init;
-            if (init->kind == AST_STRING_LIT &&
-                var_type->data.array.element->kind == TYPE_CHAR) {
-                mcc_type_t *complete = mcc_type_array(
-                    sema->types, var_type->data.array.element,
-                    strlen(init->data.string_lit.value) + 1);
+            mcc_type_t *element = mcc_type_through_typedefs(var_type)->data.array.element;
+            if (init->kind == AST_STRING_LIT && element->kind == TYPE_CHAR) {
+                mcc_type_t *complete = mcc_type_array(sema->types, element, strlen(init->data.string_lit.value) + 1);
                 if (complete) {
                     decl->data.var_decl.var_type = complete;
                     if (sym->type == var_type) sym->type = complete;
@@ -291,13 +297,22 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         }
         /* A string literal initializes an array of any character type
          * (C11 6.7.9p14), signed or unsigned char too. */
-        bool string_into_chars = decl->data.var_decl.init->kind == AST_STRING_LIT && var_type->kind == TYPE_ARRAY &&
-                                 var_type->data.array.element->kind == TYPE_CHAR;
+        mcc_type_t *object = mcc_type_through_typedefs(var_type);
+        bool string_into_chars = decl->data.var_decl.init->kind == AST_STRING_LIT && object->kind == TYPE_ARRAY &&
+                                 object->data.array.element->kind == TYPE_CHAR;
         if (init_type && !string_into_chars) {
             sema_check_assignment_compat(sema, var_type, init_type, decl->location);
         }
     }
-    
+
+    /* A later declaration completing an array of unknown size gives the
+     * object the composite type, the one with the size (C11 6.2.7p3): what
+     * follows sees the complete type. */
+    mcc_type_t *declared = decl->data.var_decl.var_type;
+    mcc_type_t *sized = mcc_type_through_typedefs(declared);
+    if (sym && sym->type != declared && mcc_type_is_unsized_array(sym->type) && mcc_type_is_array(sized) && sized->data.array.length != 0)
+        sym->type = declared;
+
     return true;
 }
 

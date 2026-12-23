@@ -213,6 +213,7 @@ bool sema_check_complete_type(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t
 {
     (void)loc;
     if (!type) return false;
+    type = mcc_type_through_typedefs(type);
     
     /* Void is incomplete */
     if (mcc_type_is_void(type)) {
@@ -223,11 +224,14 @@ bool sema_check_complete_type(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t
     if (mcc_type_is_array(type) && type->data.array.length == 0) {
         /* VLA: array with size expression but no constant length */
         if (type->data.array.is_vla && sema_has_vla(sema)) {
-            /* VLA is complete in C99 */
-            return true;
+            /* VLA is complete in C99, its element complete too. */
+            return sema_check_complete_type(sema, type->data.array.element, loc);
         }
         return false;
     }
+    /* So is an array of an incomplete element (C11 6.7.6.2p1). */
+    if (mcc_type_is_array(type))
+        return sema_check_complete_type(sema, type->data.array.element, loc);
     
     /* Forward-declared struct/union is incomplete */
     if (mcc_type_is_record(type) && !type->data.record.is_complete) {

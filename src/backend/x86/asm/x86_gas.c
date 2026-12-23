@@ -397,7 +397,7 @@ bool x86_gas_facts_imm(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t
         return false;
     if (narrow_operand(mir, wraps_imm32, vreg))
         value = (int32_t)value;
-    else if (value < INT32_MIN || value > INT32_MAX)
+    else if (!anvil_mir_isel_fits_int32(value))
         return false;
     *out = value;
     return true;
@@ -447,7 +447,7 @@ bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_
 {
     const x86_gas_t *gas = ctx;
     const anvil_mir_vreg_info_t *def = info->def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(gas->mir, info->def) : NULL;
-    bool fits = narrow_operand(gas->mir, gas->wraps_imm32, anvil_mir_get_instr_use(gas->mir, index, use)) || (value >= INT32_MIN && value <= INT32_MAX);
+    bool fits = narrow_operand(gas->mir, gas->wraps_imm32, anvil_mir_get_instr_use(gas->mir, index, use)) || anvil_mir_isel_fits_int32(value);
     int64_t other;
     /* x & 0xffffffff on 64 bits: movl (x86_gas_emit_gpr_arith). */
     if (info->op == ANVIL_MIR_OP_AND && use == 1 && value == UINT32_MAX && def && def->reg_class == ANVIL_MIR_REG_GPR && def->size_bits == 64)
@@ -688,7 +688,7 @@ bool x86_gas_takes_address(void *ctx, size_t index, const anvil_mir_instr_info_t
     (void)index;
     (void)address_align;
     bool base = use == anvil_mir_op_address_operand(info->op);
-    if (!base || offset < INT32_MIN || offset > INT32_MAX)
+    if (!base || !anvil_mir_isel_fits_int32(offset))
         return false;
     if (!symbol)
         return true;
@@ -1085,7 +1085,7 @@ static bool integer_compare(x86_gas_t *gas, size_t index, const anvil_mir_vreg_i
             anvil_print_flags_take(&gas->flags, &gas->code, a_phys, size))
             return false;
         int64_t shown = size == 8 ? (int64_t)next : size == 4 ? (int32_t)next : size == 2 ? (int16_t)next : (int8_t)next;
-        if (swap && next <= mask && shown >= INT32_MIN && shown <= INT32_MAX) {
+        if (swap && next <= mask && anvil_mir_isel_fits_int32(shown)) {
             imm = shown;
             *op = *op == ANVIL_MIR_OP_CMP_UGT ? ANVIL_MIR_OP_CMP_UGE : ANVIL_MIR_OP_CMP_ULT;
         }
@@ -1250,7 +1250,7 @@ static bool emit_and_as_test(x86_gas_t *gas, size_t index, const anvil_mir_instr
     if (info->op != ANVIL_MIR_OP_AND || gas->test_at != SIZE_MAX)
         return false;
     size_t reader = anvil_mir_isel_and_test(gas->mir, &gas->isel, index, x86_gas_keeps_flags, gas, &mask);
-    if (reader == SIZE_MAX || (size < width && ((uint64_t)mask >> (8 * size)) != 0) || (width == 8 && (mask < INT32_MIN || mask > INT32_MAX)))
+    if (reader == SIZE_MAX || (size < width && ((uint64_t)mask >> (8 * size)) != 0) || (width == 8 && !anvil_mir_isel_fits_int32(mask)))
         return false;
     if (width < 8)
         mask = width == 4 ? (int32_t)mask : width == 2 ? (int16_t)mask : (int8_t)mask;

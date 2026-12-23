@@ -292,6 +292,9 @@ bool mcc_type_is_array(mcc_type_t *type);
 /* The type a typedef names, through every level (the type itself when it is
  * no typedef). */
 mcc_type_t *mcc_type_through_typedefs(mcc_type_t *type);
+/* An array (through typedefs) of unknown size: no length and no
+ * variable-length dimension. */
+bool mcc_type_is_unsized_array(mcc_type_t *type);
 /* An array (through typedefs) with a variable-length dimension at any
  * level of its element arrays. */
 bool mcc_type_has_vla(mcc_type_t *type);

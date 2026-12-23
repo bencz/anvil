@@ -49,15 +49,31 @@ enum {
 };
 /* Each register file holds 32 (r0 to r31, f0 to f31, v0 to v31); the
  * nonvolatile general and floating registers start at r14 and f14, the
- * nonvolatile vector registers at v20; r1 is the stack pointer and r31 the
- * frame pointer of a function that needs one. */
+ * nonvolatile vector registers at v20; r1 is the stack pointer, r3 the first
+ * argument register, r12 the last one a call clobbers (r13 is the ELF64
+ * thread pointer, the ELF32 small data pointer) and r31 the frame pointer
+ * of a function that needs one.  r11 is the printer's
+ * temporary within one instruction (a frame size, a dynamic allocation's
+ * size, a pooled FP constant's address; ppc_annotate_printer_scratch), and
+ * r12 holds the caller's SP while a frame pointer is set up and released. */
 enum {
     PPC_NUM_REGISTERS = 32,
     PPC_FIRST_NONVOLATILE = 14,
     PPC_FIRST_NONVOLATILE_VECTOR = 20,
     PPC_STACK_POINTER = 1,
+    PPC_FIRST_ARG_GPR = 3,
+    PPC_PRINTER_TEMP_GPR = 11,
+    PPC_CALLER_SP_GPR = 12,
+    PPC_LAST_VOLATILE_GPR = 12,
     PPC_FRAME_POINTER = 31
 };
+
+/* What a call clobbers under every PowerPC ELF ABI: r0 and r3 to r12, f0 to
+ * f13, v0 to v19. */
+#define PPC_CALL_GPR_CLOBBERS \
+    ((UINT64_C(1) << PPC_SCRATCH_GPR) | ((UINT64_C(1) << (PPC_LAST_VOLATILE_GPR + 1)) - (UINT64_C(1) << PPC_FIRST_ARG_GPR)))
+#define PPC_CALL_FPR_CLOBBERS ((UINT64_C(1) << PPC_FIRST_NONVOLATILE) - 1)
+#define PPC_CALL_VECTOR_CLOBBERS ((UINT64_C(1) << PPC_FIRST_NONVOLATILE_VECTOR) - 1)
 
 /* An FP select printed without a branch at `select` from the FP compare
  * before it (ppc_fp_select_plan): `op` on left and right giving the mask
@@ -288,7 +304,9 @@ typedef struct anvil_ppc_abi_ops {
 } ppc_abi_ops_t;
 
 /* Emitter helpers for the ABI modules: `op reg, offset(base)` in any
- * displacement range, and dst = base + offset (both may use r0). */
+ * displacement range (through r0 beyond the displacement field), and
+ * dst = base + offset (neither r0; through r0 only for a 64-bit offset
+ * beyond addis and addi). */
 void ppc_emit_mem_access(ppc_mir_emit_t *emit, const char *op, const char *reg, const char *base, int64_t offset);
 void ppc_emit_addi_large(ppc_mir_emit_t *emit, int dst, int base, int64_t offset);
 extern const char *const ppc_gpr_names[PPC_NUM_REGISTERS];

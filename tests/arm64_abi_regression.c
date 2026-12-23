@@ -224,12 +224,91 @@ static void test_variadic_call_and_va_start(const abi_case_t *c)
     anvil_ctx_destroy(ctx);
 }
 
+/* A frame of about 0x12350 bytes: its allocation, the far object's address
+ * and the near slot's access past it take ADD or SUB with the 12-bit field
+ * shifted left 12, then the low part, never an offset built in x16
+ * (building such an offset takes two instructions). */
+static void test_large_frame_offsets(const abi_case_t *c)
+{
+    enum { FAR_BYTES = 0x12340 };
+    anvil_ctx_t *ctx = new_ctx(c->abi);
+    anvil_module_t *mod = anvil_module_create(ctx, "frame");
+    anvil_type_t *i8 = anvil_type_i8(ctx), *i64 = anvil_type_i64(ctx);
+    anvil_type_t *ptr = anvil_type_ptr(ctx, i8);
+    anvil_func_t *sink = anvil_func_declare(mod, "sink", anvil_type_func(ctx, anvil_type_void(ctx), &ptr, 1, false));
+    anvil_func_t *fn = anvil_func_create(mod, "far_frame", anvil_type_func(ctx, i64, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *far = anvil_build_alloca(ctx, anvil_type_array(ctx, i8, FAR_BYTES), "far");
+    anvil_value_t *near = anvil_build_alloca(ctx, i64, "near");
+    anvil_build_store(ctx, anvil_const_i64(ctx, 7), near);
+    anvil_value_t *argument = anvil_build_bitcast(ctx, far, ptr, "far.bytes");
+    anvil_value_t *ignored = NULL;
+    CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(sink), &argument, 1, NULL, &ignored), "the call should build");
+    CHECK(anvil_build_ret(ctx, anvil_build_load(ctx, i64, near, "kept")), "the large frame function should build");
+    char *text = NULL;
+    size_t len = 0;
+    CHECK(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "the large frame should generate code");
+    if (text) {
+        CHECK(strstr(text, "\tsub sp, sp, #18, lsl #12\n\tsub sp, sp, #"), "the frame is allocated by two SUB (immediate)");
+        CHECK(strstr(text, "x29, #18, lsl #12\n"), "a far frame offset from x29 takes the shifted field");
+        CHECK(!strstr(text, "mov x16") && !strstr(text, "movk"), "no frame offset is built in x16");
+        CHECK(anvil_test_host.cross_assemble(text, c->assembler_target) <= 0, "the large frame assembles for its platform");
+        if (failures)
+            fprintf(stderr, "%s\n", text);
+    }
+    free(text);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
+/* va_start in a frame of about 0x12350 bytes: AAPCS64 addresses its state
+ * below x29 with the shifted 12-bit field and the low part; Darwin's cursor
+ * is x29 + 16, one ADD. */
+static void test_large_variadic_frame(const abi_case_t *c)
+{
+    enum { FAR_BYTES = 0x12340 };
+    anvil_ctx_t *ctx = new_ctx(c->abi);
+    anvil_module_t *mod = anvil_module_create(ctx, "va_frame");
+    anvil_type_t *i8 = anvil_type_i8(ctx), *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
+    anvil_type_t *ptr = anvil_type_ptr(ctx, i8);
+    anvil_func_t *sink = anvil_func_declare(mod, "sink", anvil_type_func(ctx, anvil_type_void(ctx), &ptr, 1, false));
+    anvil_func_t *fn = anvil_func_create(mod, "far_va", anvil_type_func(ctx, i64, &i32, 1, true), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *far = anvil_build_alloca(ctx, anvil_type_array(ctx, i8, FAR_BYTES), "far");
+    anvil_value_t *argument = anvil_build_bitcast(ctx, far, ptr, "far.bytes");
+    anvil_value_t *ignored = NULL;
+    CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(sink), &argument, 1, NULL, &ignored), "the call should build");
+    anvil_value_t *cursor = anvil_build_va_start(ctx, "ap");
+    anvil_value_t *storage = anvil_build_alloca(ctx, ptr, "ap.storage");
+    anvil_build_store(ctx, cursor, storage);
+    anvil_value_t *slot = anvil_build_va_arg(ctx, storage, i64, "arg");
+    anvil_value_t *value = slot ? anvil_build_load(ctx, i64, slot, "value") : NULL;
+    CHECK(value && anvil_build_ret(ctx, value), "the variadic large frame function should build");
+    char *text = NULL;
+    size_t len = 0;
+    CHECK(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "the variadic large frame should generate code");
+    if (text) {
+        if (c->va_list_is_pointer)
+            CHECK(strstr(text, ", x29, #16\n") != NULL, "Darwin's va_start cursor is one ADD from x29");
+        else
+            CHECK(strstr(text, "\tsub x17, x29, #18, lsl #12\n\tsub x17, x17, #") != NULL, "AAPCS64's va_start state is two SUB from x29");
+        CHECK(anvil_test_host.cross_assemble(text, c->assembler_target) <= 0, "the variadic large frame assembles for its platform");
+        if (failures)
+            fprintf(stderr, "%s\n", text);
+    }
+    free(text);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         test_named_stack_arguments(&cases[i]);
         test_small_integer_extension(&cases[i]);
         test_variadic_call_and_va_start(&cases[i]);
+        test_large_frame_offsets(&cases[i]);
+        test_large_variadic_frame(&cases[i]);
     }
     if (failures) {
         fprintf(stderr, "%d ARM64 ABI regression check(s) failed\n", failures);

@@ -7,16 +7,10 @@
 #include <unistd.h>
 #include <sys/wait.h>
 
-static int cross_assemble(const char *assembly, const char *target)
+/* Runs `assembler` (a command line that takes the source, then -o and the
+ * object) on `assembly` in a temporary file. */
+static int assemble_with(const char *assembly, const char *assembler)
 {
-    if (!assembly)
-        return 1;
-
-    if (access("/usr/bin/clang", X_OK) != 0)
-    {
-        fprintf(stderr, "[skip] cross-assembly (%s; Clang unavailable)\n", target);
-        return -1;
-    }
     char source[] = "/tmp/anvil-fcmp-XXXXXX.s";
     int fd = mkstemps(source, 2);
     if (fd < 0)
@@ -35,11 +29,43 @@ static int cross_assemble(const char *assembly, const char *target)
     }
     char object[128], command[512];
     snprintf(object, sizeof(object), "%s.o", source);
-    snprintf(command, sizeof(command), "/usr/bin/clang --target=%s -c %s -o %s >/dev/null 2>&1", target, source, object);
+    snprintf(command, sizeof(command), "%s %s -o %s >/dev/null 2>&1", assembler, source, object);
     int status = system(command);
     unlink(source);
     unlink(object);
     return status == 0 ? 0 : 1;
+}
+
+static int cross_assemble(const char *assembly, const char *target)
+{
+    if (!assembly)
+        return 1;
+
+    if (access("/usr/bin/clang", X_OK) != 0)
+    {
+        fprintf(stderr, "[skip] cross-assembly (%s; Clang unavailable)\n", target);
+        return -1;
+    }
+    char assembler[160];
+    snprintf(assembler, sizeof(assembler), "/usr/bin/clang --target=%s -c", target);
+    return assemble_with(assembly, assembler);
+}
+
+static int gnu_assemble(const char *assembly, const char *tool, const char *flags)
+{
+    if (!assembly)
+        return 1;
+
+    char probe[160];
+    snprintf(probe, sizeof(probe), "%s --version >/dev/null 2>&1", tool);
+    if (system(probe) != 0)
+    {
+        fprintf(stderr, "[skip] GNU assembly (%s unavailable)\n", tool);
+        return -1;
+    }
+    char assembler[160];
+    snprintf(assembler, sizeof(assembler), "%s %s", tool, flags);
+    return assemble_with(assembly, assembler);
 }
 
 static int g_have_as = -1;
@@ -187,6 +213,7 @@ static int run_i386(const char *asm_text, const char *driver, const char *msg)
 
 const anvil_test_host_ops_t anvil_test_host = {
     .cross_assemble = cross_assemble,
+    .gnu_assemble = gnu_assemble,
     .assemble_i386 = assemble_i386,
     .run_i386 = run_i386,
 };

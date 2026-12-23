@@ -6,6 +6,8 @@
 typedef struct
 {
     int (*cross_assemble)(const char *assembly, const char *target);
+    /* A GNU assembler `tool` (on the path) with its `flags`. */
+    int (*gnu_assemble)(const char *assembly, const char *tool, const char *flags);
     int (*assemble_i386)(const char *assembly, const char *message);
     int (*run_i386)(const char *assembly, const char *driver, const char *message);
 } anvil_test_host_ops_t;

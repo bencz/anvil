@@ -121,6 +121,7 @@ static const char *token_names[] = {
     [TOK_RPAREN]        = ")",
     [TOK_LBRACKET]      = "[",
     [TOK_RBRACKET]      = "]",
+    [TOK_LBRACKET2]     = "[[",
     [TOK_LBRACE]        = "{",
     [TOK_RBRACE]        = "}",
     [TOK_HASH]          = "#",
