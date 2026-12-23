@@ -497,8 +497,7 @@ bool anvil_mir_isel_fp_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_v
 
 bool anvil_mir_isel_unheld_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, int64_t *out)
 {
-    const anvil_mir_vreg_info_t *info = facts && facts->mir ? anvil_mir_get_vreg_info(facts->mir, vreg) : NULL;
-    return info && info->registerless && anvil_mir_isel_constant(facts, vreg, out);
+    return anvil_mir_isel_in_place(facts, vreg) && anvil_mir_isel_constant(facts, vreg, out);
 }
 
 bool anvil_mir_isel_takes_frame_base(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset,
@@ -1416,6 +1415,12 @@ bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, anvil_mir_isel_fact
     bool ok = mark_copy_extensions(mir, facts, extension_copy, ctx) && mark_registerless(mir, facts);
     anvil_mir_isel_facts_destroy(facts);
     return ok;
+}
+
+bool anvil_mir_isel_in_place(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg)
+{
+    const anvil_mir_vreg_info_t *info = facts && facts->mir ? anvil_mir_get_vreg_info(facts->mir, vreg) : NULL;
+    return info && (info->registerless || !anvil_mir_isel_materialize(facts, vreg));
 }
 
 bool anvil_mir_isel_registerless_ok(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info)

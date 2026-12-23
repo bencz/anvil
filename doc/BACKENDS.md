@@ -391,8 +391,9 @@ open (doc/REVIEW.md P69).
 x86's conditions `a` and `be` read CF and ZF, which Intel cores rename
 apart, so their `cmov` and `set` take a micro-op more than those of `b` and
 `ae`, which read CF alone: an unsigned order that would need them compares
-the other way round, or against c + 1 for a constant c (x u> c is x u>= c +
-1, `cmpl $160; cmovael`), and x u> 0 is x != 0.  The printers also turn
+the other way round, or against c + 1 for a constant c below the width's
+maximum (x u> c is x u>= c + 1, `cmpl $160; cmovael`; for the maximum c + 1
+would wrap to 0), and x u> 0 is x != 0.  The printers also turn
 multiplication by a power of two into a shift, and fall through
 to the next block instead of jumping to it.  None of this changes the MIR
 contract; it is selection inside each backend's printer.  Counter loops
@@ -1171,7 +1172,12 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   halfword, general-instructions extension), going through R1 when the
   address has an index or a displacement the form does not reach. PowerPC
   has no store of an immediate and no zero register (`r0` reads as zero
-  only as a base), so its stored constants stay in registers. An address
+  only as a base), so its stored constants stay in registers. A value the
+  allocation adds afterwards (a constant rematerialized for a spill) is never
+  marked, yet its MOV prints nothing when every reader takes it in place
+  (`anvil_mir_isel_materialize`): readers that choose the in-place form ask
+  `anvil_mir_isel_in_place` (registerless, or not materialized), not the
+  mark alone. An address
   can be spelled in place too: the isel facts know a frame slot's address
   as they know a symbol's (`anvil_mir_isel_frame_address`), and the
   target's address hook (the `takes_symbol` argument, symbol NULL for a

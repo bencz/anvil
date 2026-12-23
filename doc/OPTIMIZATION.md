@@ -1190,6 +1190,11 @@ instructions (1024, `src/opt/inline.c`) to a caller in one run of
 `anvil_inline_budget_t` reset when the run ends), or in one run of
 `anvil_pass_inline` alone. A caller of a few hundred small calls therefore
 keeps the later ones as calls instead of taking more rounds than the bound.
+For the same reason (convergence within the bound) mem2reg sweeps the entry
+block's allocations again after promoting a slot of pointers: promoting a slot
+that holds another's address turns the loads through it into direct accesses
+of that other slot, so a chain of such slots (`int **p = &q`) collapses in one
+run instead of one link per iteration.
 Custom passes run only when the current level reaches their `min_level`.
 Manually enabled built-in passes still run at O0.
 

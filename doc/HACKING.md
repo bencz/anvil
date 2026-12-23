@@ -517,16 +517,19 @@ in `failures/<seed>`, a passing seed leaves nothing behind.
 
 `--reduce N` (or `reduce SEED CONFIG LEVEL` later) runs `cvise` with an
 interestingness test that keeps the failure kind fixed: the program must stay
-valid C that Clang accepts without the warnings that mark undefined behavior
-(uninitialized reads, missing returns, implicit declarations, bad pointer
-conversions) and fail the same way (for a rejection, a crash or an assembler
-error, with the same message); a case that runs (wrong code, a run crash or
-timeout) must also stay clean under ASan and UBSan, and under MemorySanitizer (a
-reduction can come to read memory never written, which the warnings see only in
-part). The sanitizers run on the host
-only: a case reduced for a 32-bit target can come to rely on behavior undefined
-there alone (a 32-bit `long` overflowing), so a reduced wrong-code case is checked
-against Clang for that target, and by reading, before it becomes a test. It reduces MCC's own
+valid C that Clang accepts with every warning off (`-Wno-everything`; `-w` would
+silence the next ones too) but those that mark undefined behavior, as errors
+(uninitialized reads, missing returns, implicit declarations, bad pointer and
+function pointer conversions, library functions redeclared, printf formats) and
+fail the same way (for a rejection, a crash or an assembler error, with the same
+message); a case that runs (wrong code, a run crash or timeout) must also stay
+clean under ASan and UBSan, and under MemorySanitizer (a reduction can come to read
+memory never written, which the warnings see only in part), and Clang's builds at
+`-O0` and `-O2` must agree (behavior left undefined often differs between them).
+The sanitizers run on the host only: a case reduced for a 32-bit target can come to
+rely on behavior undefined there alone (a 32-bit `long` overflowing), so a reduced
+wrong-code case is checked against Clang for that target, and by reading, before it
+becomes a test. It reduces MCC's own
 preprocessed program (`mcc -E`) when that still fails, so the result needs no
 headers. `bisect` compiles a reduced case at every level, then at the failing level
 once per optimization pass with that pass disabled (MCC's `-fdisable-pass=NAME`,

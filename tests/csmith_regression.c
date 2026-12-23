@@ -10,7 +10,12 @@
  *     and the pipeline failed to converge (-O2 and -O3);
  *   - a value with two views in its register, spilled alone to relieve a
  *     scratch shortage (i386 pentium4, -O1): the allocation verifier
- *     rejected the function. */
+ *     rejected the function;
+ *   - orders of an exact truncation compared in the wide type of the other
+ *     signedness: the verifier rejected the strength reduction (-O2);
+ *   - a chain of slots each holding the address of the next: mem2reg
+ *     promoted one link per pass manager iteration, and a chain longer than
+ *     the iteration limit failed to converge (-O2 and -O3). */
 #include <anvil/anvil.h>
 #include <anvil/anvil_opt.h>
 
@@ -190,6 +195,34 @@ static bool build_mixed_sign_compare(anvil_ctx_t *ctx, anvil_module_t *mod)
     return anvil_build_ret(ctx, anvil_build_add(ctx, anvil_build_add(ctx, negative, above, "sum"), minus_one, "total"));
 }
 
+#define CHAIN_LINKS 14
+
+/* i32 chain(i32 v) { i32 s0 = v; i32 *s1 = &s0; i32 **s2 = &s1; ...; return *...*s14; }:
+ * one mem2reg run promotes the whole chain (a second finds nothing left). */
+static bool build_pointer_chain(anvil_ctx_t *ctx, anvil_module_t *mod)
+{
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *types[CHAIN_LINKS + 1];
+    anvil_value_t *slots[CHAIN_LINKS + 1];
+    anvil_func_t *func = anvil_func_create(mod, "chain", anvil_type_func(ctx, i32, &i32, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    types[0] = i32;
+    for (size_t link = 0; link <= CHAIN_LINKS; link++) {
+        if (link)
+            types[link] = anvil_type_ptr(ctx, types[link - 1]);
+        slots[link] = anvil_build_alloca(ctx, types[link], "slot");
+    }
+    anvil_build_store(ctx, anvil_func_get_param(func, 0), slots[0]);
+    for (size_t link = 1; link <= CHAIN_LINKS; link++)
+        anvil_build_store(ctx, slots[link - 1], slots[link]);
+    anvil_value_t *value = slots[CHAIN_LINKS];
+    for (size_t link = CHAIN_LINKS + 1; link-- > 0;)
+        value = anvil_build_load(ctx, types[link], value, "link");
+    if (!anvil_build_ret(ctx, value))
+        return false;
+    return anvil_pass_mem2reg(func) == ANVIL_PASS_RUN_CHANGED && anvil_pass_mem2reg(func) == ANVIL_PASS_RUN_UNCHANGED;
+}
+
 int main(void)
 {
     static const struct {
@@ -217,6 +250,7 @@ int main(void)
         { "calls folding away near the inliner's limit", build_folding_calls },
         { "two views of a value spilled for scratch registers", build_view_spill },
         { "orders of an exact truncation into the other signedness", build_mixed_sign_compare },
+        { "a chain of slots holding each other's addresses", build_pointer_chain },
     };
     static const anvil_opt_level_t levels[] = { ANVIL_OPT_NONE, ANVIL_OPT_BASIC, ANVIL_OPT_STANDARD, ANVIL_OPT_AGGRESSIVE };
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {

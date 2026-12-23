@@ -606,8 +606,43 @@ static void test_win64_variadic_fp_shadow_and_nonvolatile_xmm(void)
     }
 }
 
+/* x u<= c prints as x u< c + 1 and x u> c as x u>= c + 1, but for the
+ * largest 64-bit c, whose c + 1 wraps to 0: x u<= max is always true and x u> max
+ * always false, which a test against 0 with setb or setae would invert. */
+static void test_x86_64_unsigned_order_against_the_maximum(void)
+{
+    anvil_ctx_t *ctx = new_x86_64_ctx();
+    if (!ctx) return;
+    anvil_module_t *mod = anvil_module_create(ctx, "unsigned_maximum");
+    anvil_type_t *u64 = anvil_type_u64(ctx);
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *type = anvil_type_func(ctx, i32, &u64, 1, false);
+    const char *names[] = { "at_most_max", "above_max" };
+    for (int index = 0; index < 2; index++) {
+        anvil_func_t *func = anvil_func_create(mod, names[index], type, ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *x = anvil_func_get_param(func, 0);
+        anvil_value_t *max = anvil_const_u64(ctx, UINT64_MAX);
+        anvil_value_t *order = index ? anvil_build_cmp_ugt(ctx, x, max, "order") : anvil_build_cmp_ule(ctx, x, max, "order");
+        anvil_build_ret(ctx, anvil_build_zext(ctx, order, i32, "result"));
+    }
+    char *text = NULL;
+    size_t length = 0;
+    CHECK(anvil_module_codegen(mod, &text, &length) == ANVIL_OK && text, "orders against the 64-bit maximum should generate");
+    if (text) {
+        check_contains(text, "cmpq $-1", "x u<= max and x u> max should compare with the maximum itself");
+        check_contains(text, "setbe ", "x u<= max should read below or equal");
+        check_contains(text, "seta ", "x u> max should read above");
+        CHECK(!strstr(text, "testq"), "no order against the maximum should become a test against 0");
+        free(text);
+    }
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
+    test_x86_64_unsigned_order_against_the_maximum();
     test_x86_64_lowers_integer_add_with_entry_abi_copies();
     test_x86_64_lowers_fp_add_uses_xmm_args();
     test_x86_64_lowers_div_mod_and_cmp_predicates();

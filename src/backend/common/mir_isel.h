@@ -78,8 +78,8 @@ bool anvil_mir_isel_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg
 /* The bits of the floating-point constant an FPR vreg holds (its one
  * definition a MOV of them, or a copy of a value that holds them). */
 bool anvil_mir_isel_fp_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, uint64_t *bits);
-/* The constant a GPR vreg holds in no register (registerless: each reader
- * took it as an immediate, anvil_mir_isel_mark_registerless). */
+/* The constant a GPR vreg holds in no register (anvil_mir_isel_in_place):
+ * each reader prints it as an immediate. */
 bool anvil_mir_isel_unheld_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, int64_t *out);
 /* The symbol address (plus offset) a GPR vreg holds. */
 bool anvil_mir_isel_symbol(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, const char **symbol, int64_t *offset);
@@ -248,6 +248,12 @@ bool anvil_mir_isel_mark_registerless(anvil_mir_func_t *mir, anvil_mir_isel_fact
  * as nothing, or as flags for the next branch): printers fail otherwise
  * rather than write a register that holds something else. */
 bool anvil_mir_isel_registerless_ok(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info);
+/* Whether no register holds `vreg`, so each reader prints its constant in
+ * place: marked registerless, or a definition the printer skips because
+ * every reader takes it in place (anvil_mir_isel_materialize).  A value made
+ * after the registerless marking (a constant rematerialized for a spill) can
+ * be the second without the first. */
+bool anvil_mir_isel_in_place(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg);
 
 /* Whether an instruction the printers print writes physical register
  * `phys` of `reg_class`: as its result or its printer scratch (constants

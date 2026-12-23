@@ -1348,7 +1348,8 @@ static void fuse(x86_gas_t *gas, size_t index, anvil_mir_cond_t cond)
  * own: the flags of the value just computed tell already).  An unsigned
  * order whose condition would read CF and ZF compares the other way round
  * (*op: the order the flags then hold), or against c + 1 for a constant c:
- * x u> c is x u>= c + 1. */
+ * x u> c is x u>= c + 1, for c below the width's maximum (c + 1 would wrap
+ * to 0: x u<= max is always true, x u< 0 always false). */
 static bool integer_compare(x86_gas_t *gas, size_t index, const anvil_mir_vreg_info_t *lhs_info, bool fuses, anvil_mir_opcode_t *op)
 {
     bool swap = reads_carry_and_zero(*op);

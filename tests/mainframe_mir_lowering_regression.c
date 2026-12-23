@@ -2136,8 +2136,41 @@ static void test_zarch_condition_code_across_reload(void)
     }
 }
 
+/* A byte constant kept in a fixed register (a constant rematerialized for a
+ * spill is one: the registerless marking never saw it) and only stored: the
+ * printer skips its MOV, as the store takes the byte in place (MVI), so the
+ * store must be the MVI, not an STC of the register the MOV never wrote. */
+static void test_systemz_stores_unmaterialized_byte_in_place(void)
+{
+    const anvil_mainframe_variant_t variants[] = { ANVIL_MAINFRAME_VARIANT_S390, ANVIL_MAINFRAME_VARIANT_ZARCH };
+    for (size_t v = 0; v < sizeof(variants) / sizeof(variants[0]); v++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("unmaterialized_byte");
+        uint16_t pointer_bits = variants[v] == ANVIL_MAINFRAME_VARIANT_ZARCH ? 64 : 32;
+        anvil_mir_vreg_t address = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, pointer_bits);
+        anvil_mir_vreg_t byte = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t store_uses[] = { byte, address };
+        CHECK(anvil_mir_set_fixed_reg(mir, byte, 5), "the byte should be fixed in R5");
+        CHECK(anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, address, 4096) &&
+              anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, byte, 66) &&
+              anvil_mir_add_instr(mir, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, store_uses, 2) &&
+              anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+              "the unmaterialized byte MIR should build");
+        CHECK(anvil_mainframe_regalloc_mir(mir, variants[v]), "the unmaterialized byte MIR should allocate");
+        char *text = NULL;
+        size_t len = 0;
+        CHECK(anvil_mainframe_emit_mir(mir, variants[v], &text, &len) && text, "the unmaterialized byte MIR should emit");
+        if (text) {
+            check_contains(text, "MVI   0(", "a byte the printer never loads into R5 should be stored in place");
+            CHECK(!strstr(text, "STC   R5"), "the store should not read R5, which nothing wrote");
+            free(text);
+        }
+        anvil_mir_func_destroy(mir);
+    }
+}
+
 int main(void)
 {
+    test_systemz_stores_unmaterialized_byte_in_place();
     test_zarch_condition_code_across_reload();
     test_zarch_far_frame_address();
     test_zarch_long_displacements_follow_cpu_model();

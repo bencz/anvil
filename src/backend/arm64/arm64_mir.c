@@ -2174,7 +2174,8 @@ static bool mir_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind, si
         return false;
     anvil_mir_vreg_t operand = kind == ANVIL_MIR_CARRY_CHAIN ? info.def : anvil_mir_get_instr_use(emit->mir, source, 0);
     const anvil_mir_vreg_info_t *sized = anvil_mir_get_vreg_info(emit->mir, operand), *incoming = anvil_mir_get_vreg_info(emit->mir, carry->incoming);
-    if (!sized || sized->reg_class != ANVIL_MIR_REG_GPR || (sized->size_bits != 32 && sized->size_bits != 64) || !incoming || incoming->registerless)
+    if (!sized || sized->reg_class != ANVIL_MIR_REG_GPR || (sized->size_bits != 32 && sized->size_bits != 64) || !incoming ||
+        anvil_mir_isel_in_place(&emit->isel, carry->incoming))
         return false;
     int64_t imm;
     return kind == ANVIL_MIR_CARRY_CHAIN ||
@@ -2245,7 +2246,8 @@ static void mir_emit_carry_step(arm64_mir_emit_t *emit, const anvil_mir_instr_in
     int64_t y;
     if (carry.chained != SIZE_MAX && !mir_folded(emit, carry.chained) && anvil_mir_get_instr_info(emit->mir, carry.chained, &chained)) {
         const anvil_mir_vreg_info_t *addend = anvil_mir_get_vreg_info(emit->mir, carry.addend);
-        bool in_register = addend && (!addend->registerless || (anvil_mir_isel_constant(&emit->isel, carry.addend, &y) && y == 0));
+        bool in_register = addend && (!anvil_mir_isel_in_place(&emit->isel, carry.addend) ||
+                                      (anvil_mir_isel_constant(&emit->isel, carry.addend, &y) && y == 0));
         if (in_register) {
             const char *to = mir_reg_name(emit, chained.def), *from = mir_stored_name(emit, carry.addend, size);
             if (!emit->failed)
@@ -3048,7 +3050,7 @@ static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvi
 }
 
 /* The register a store reads `value` from: the zero register for a
- * constant zero held in none (mir_takes_immediate). */
+ * constant zero held in none (mir_takes_immediate, anvil_mir_isel_unheld_constant). */
 static const char *mir_stored_name(arm64_mir_emit_t *emit, anvil_mir_vreg_t value, int size)
 {
     int64_t constant;

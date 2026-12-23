@@ -45,7 +45,8 @@ VALGRIND_ERROR = 99
 REDUCTION_WARNINGS = ["-Werror=uninitialized", "-Werror=sometimes-uninitialized", "-Werror=return-type", "-Werror=implicit-int",
                       "-Werror=implicit-function-declaration", "-Werror=int-conversion", "-Werror=array-bounds",
                       "-Werror=incompatible-pointer-types", "-Werror=int-to-pointer-cast", "-Werror=pointer-to-int-cast",
-                      "-Werror=main-return-type", "-Werror=tautological-compare", "-Werror=unsequenced"]
+                      "-Werror=main-return-type", "-Werror=unsequenced", "-Werror=format", "-Werror=incompatible-library-redeclaration",
+                      "-Werror=pointer-integer-compare", "-Werror=incompatible-function-pointer-types"]
 
 
 def _configs():
@@ -151,7 +152,7 @@ class Tools:
     def unavailable(self, config):
         """Why a configuration cannot run here, or None."""
         if not config["arch"]:
-            return "no MCC backend"
+            return "MCC emits no code for this Linux target"
         if config["runner"] == "qemu":
             arch = config["qemu_arch"]
             if arch not in self.sysroots:
@@ -207,7 +208,7 @@ class Tools:
         """The longest one interestingness check of a reduction may take: the sum of its stages' limits."""
         if kind.startswith("mcc-"):
             return 2 * self.mcc_timeout
-        return 7 * self.mcc_timeout + 2 * self.host_timeout + 2 * self.timeout(config)
+        return 8 * self.mcc_timeout + 2 * self.host_timeout + 3 * self.timeout(config)
 
 
 _HOST_FLAGS = None
@@ -305,7 +306,7 @@ def reference_build(tools, config, source, folder, extra=()):
 def sanitizer_clean(tools, source, folder, warnings=(), sanitizers="address,undefined"):
     """True when Clang's host -O0 build of source is clean under the sanitizers."""
     binary = folder / "sanitized"
-    command = [tools.cc, "-std=c99", "-O0", "-w", *warnings, "-fsanitize=" + sanitizers, "-fno-sanitize-recover=all",
+    command = [tools.cc, "-std=c99", "-O0", "-Wno-everything", *warnings, "-fsanitize=" + sanitizers, "-fno-sanitize-recover=all",
                "-I" + str(tools.csmith_include), source, "-o", binary, "-lm"]
     code, _, _ = execute(command, tools.mcc_timeout)
     if code != 0:
@@ -429,7 +430,7 @@ def interesting(spec, source):
     source = Path(source).resolve()
     kind = spec["kind"]
     # The reduced program must stay valid C that Clang accepts without the warnings of undefined behavior.
-    code, _, _ = execute([tools.cc, "-std=c99", "-fsyntax-only", "-w", *REDUCTION_WARNINGS, "-I" + str(tools.csmith_include), source],
+    code, _, _ = execute([tools.cc, "-std=c99", "-fsyntax-only", "-Wno-everything", *REDUCTION_WARNINGS, "-I" + str(tools.csmith_include), source],
                          tools.mcc_timeout)
     if code != 0:
         return False
@@ -447,7 +448,8 @@ def interesting(spec, source):
         if not clean:
             return False
     expected = reference_build(tools, config, source, folder)
-    if isinstance(expected, str):
+    # Behavior the program does not define often changes with Clang's level: both must agree.
+    if isinstance(expected, str) or reference_build(tools, config, source, folder, ["-O2"]) != expected:
         return False
     found = compile_and_run(tools, config, spec["level"], source, folder, "check", expected)
     if kind in ("asm-fail", "link-fail"):

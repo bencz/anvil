@@ -1247,7 +1247,8 @@ static bool systemz_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind
         return false;
     anvil_mir_vreg_t operand = kind == ANVIL_MIR_CARRY_CHAIN ? info.def : anvil_mir_get_instr_use(emit->mir, source, 0);
     const anvil_mir_vreg_info_t *sized = anvil_mir_get_vreg_info(emit->mir, operand), *incoming = anvil_mir_get_vreg_info(emit->mir, carry->incoming);
-    if (!sized || sized->reg_class != ANVIL_MIR_REG_GPR || (sized->size_bits != 32 && sized->size_bits != 64) || !incoming || incoming->registerless)
+    if (!sized || sized->reg_class != ANVIL_MIR_REG_GPR || (sized->size_bits != 32 && sized->size_bits != 64) || !incoming ||
+        anvil_mir_isel_in_place(&emit->isel, carry->incoming))
         return false;
     size_t involved[] = {source, carry->compare, carry->extension, carry->step, carry->chained};
     for (size_t i = 0; i < sizeof(involved) / sizeof(involved[0]); i++) {
@@ -1751,7 +1752,7 @@ static bool systemz_fold_widening(systemz_emit_t *emit, anvil_mir_instr_info_t i
         return false;
     anvil_mir_vreg_t other = rhs == instr.def ? lhs : rhs;
     const anvil_mir_vreg_info_t *result = anvil_mir_get_vreg_info(emit->mir, next.def), *kept = anvil_mir_get_vreg_info(emit->mir, other);
-    if (!result || !kept || result->reg_class != ANVIL_MIR_REG_GPR || result->size_bits != 64 || kept->registerless)
+    if (!result || !kept || result->reg_class != ANVIL_MIR_REG_GPR || result->size_bits != 64 || anvil_mir_isel_in_place(&emit->isel, other))
         return false;
     int dst = systemz_phys_reg(emit, next.def);
     if (dst == systemz_phys_reg(emit, source) && dst != systemz_phys_reg(emit, other))

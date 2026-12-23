@@ -257,37 +257,50 @@ anvil_pass_result_t anvil_pass_mem2reg(anvil_func_t *func)
         return ANVIL_PASS_RUN_UNCHANGED;
     }
 
+    /* Promoting a slot that holds the address of another turns the loads
+     * through it into direct accesses of that other slot, which may then be
+     * promoted too: sweep again after promoting a slot of pointers, so that a
+     * chain of pointers to slots (int **p = &q; int *q = &x) collapses in
+     * one run, not one link per pass manager iteration.  Each repeated
+     * sweep follows the removal of an allocation, so the sweeps are bounded
+     * by their count. */
     anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
-    for (anvil_instr_t *instr = func->entry->first; instr; instr = instr->next)
+    bool sweep = true;
+    while (sweep && result != ANVIL_PASS_RUN_ERROR)
     {
-        if (instr->op != ANVIL_OP_ALLOCA || instr->num_operands || !anvil_opt_scalar_type(instr->result->type->data.pointee))
-            continue;
-
-        promotion_block_t *states = anvil_ctx_calloc(ctx, cfg.count, sizeof(*states));
-        if (!states)
+        sweep = false;
+        for (anvil_instr_t *instr = func->entry->first; instr; instr = instr->next)
         {
-            result = ANVIL_PASS_RUN_ERROR;
-            break;
-        }
+            if (instr->op != ANVIL_OP_ALLOCA || instr->num_operands || !anvil_opt_scalar_type(instr->result->type->data.pointee))
+                continue;
 
-        if (collect_accesses(&cfg, instr->result, states) && definitely_initialized(&cfg, states))
-        {
-            compute_slot_liveness(&cfg, states);
-            if (!prepare_phis(func, &cfg, instr->result->type->data.pointee, states))
+            promotion_block_t *states = anvil_ctx_calloc(ctx, cfg.count, sizeof(*states));
+            if (!states)
             {
-                free(states);
                 result = ANVIL_PASS_RUN_ERROR;
                 break;
             }
 
-            insert_phis(func, &cfg, states);
-            rename_accesses(func, &cfg, instr->result, states);
-            remove_trivial_phis(func, &cfg, states);
-            anvil_opt_erase_instr(instr);
-            result = ANVIL_PASS_RUN_CHANGED;
-        }
+            if (collect_accesses(&cfg, instr->result, states) && definitely_initialized(&cfg, states))
+            {
+                compute_slot_liveness(&cfg, states);
+                if (!prepare_phis(func, &cfg, instr->result->type->data.pointee, states))
+                {
+                    free(states);
+                    result = ANVIL_PASS_RUN_ERROR;
+                    break;
+                }
 
-        free(states);
+                insert_phis(func, &cfg, states);
+                rename_accesses(func, &cfg, instr->result, states);
+                remove_trivial_phis(func, &cfg, states);
+                sweep = sweep || instr->result->type->data.pointee->kind == ANVIL_TYPE_PTR;
+                anvil_opt_erase_instr(instr);
+                result = ANVIL_PASS_RUN_CHANGED;
+            }
+
+            free(states);
+        }
     }
 
     anvil_opt_cfg_destroy(&cfg);

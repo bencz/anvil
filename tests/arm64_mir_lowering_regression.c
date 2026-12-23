@@ -1629,8 +1629,39 @@ static void test_arm64_mir_legalizer_rejects_unfixed_call_arguments(void)
     anvil_mir_func_destroy(mir);
 }
 
+/* A zero kept in a fixed register (a constant rematerialized for a spill is
+ * one: the registerless marking never saw it) and only stored: the printer
+ * skips its MOV, as the store takes the zero in place, so the store must
+ * print the zero register, not the register the MOV never wrote. */
+static void test_arm64_stores_unmaterialized_zero_from_zero_register(void)
+{
+    anvil_mir_func_t *mir = anvil_mir_func_create("arm64_unmaterialized_zero");
+    CHECK(mir != NULL, "ARM64 unmaterialized zero function should be created");
+    if (!mir) return;
+    anvil_mir_vreg_t address = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t zero = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 16);
+    anvil_mir_vreg_t store_uses[] = { zero, address };
+    CHECK(anvil_mir_set_fixed_reg(mir, zero, 12), "the zero should be fixed in x12");
+    CHECK(anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, address, 4096) &&
+          anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, zero, 0) &&
+          anvil_mir_add_instr(mir, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, store_uses, 2) &&
+          anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+          "the unmaterialized zero MIR should build");
+    CHECK(anvil_arm64_regalloc_mir(mir), "the unmaterialized zero MIR should allocate");
+    char *asm_text = NULL;
+    size_t asm_len = 0;
+    CHECK(anvil_arm64_emit_mir(mir, &asm_text, &asm_len) && asm_text, "the unmaterialized zero MIR should print");
+    if (asm_text) {
+        check_contains(asm_text, "strh wzr", "a zero the printer never moves into x12 should be stored from wzr");
+        CHECK(!strstr(asm_text, "strh w12"), "the store should not read x12, which nothing wrote");
+        free(asm_text);
+    }
+    anvil_mir_func_destroy(mir);
+}
+
 int main(void)
 {
+    test_arm64_stores_unmaterialized_zero_from_zero_register();
     test_arm64_lowers_integer_add_with_entry_abi_copies();
     test_arm64_lowers_fp_add_with_entry_abi_copies();
     test_arm64_lowers_constants_bitwise_and_mixed_call_abi();
