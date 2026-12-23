@@ -474,6 +474,12 @@ bool anvil_mir_isel_fp_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_v
     return true;
 }
 
+bool anvil_mir_isel_unheld_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, int64_t *out)
+{
+    const anvil_mir_vreg_info_t *info = facts && facts->mir ? anvil_mir_get_vreg_info(facts->mir, vreg) : NULL;
+    return info && info->registerless && anvil_mir_isel_constant(facts, vreg, out);
+}
+
 bool anvil_mir_isel_takes_frame_base(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset,
                                      uint32_t address_align)
 {

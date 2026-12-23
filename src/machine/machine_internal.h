@@ -7,6 +7,7 @@
 
 #include "anvil/anvil_machine.h"
 #include "anvil/anvil_analysis.h"
+#include "anvil/anvil_internal.h"
 
 typedef struct anvil_mir_instr {
     anvil_mir_opcode_t op;
@@ -120,7 +121,14 @@ struct anvil_mir_func {
     anvil_mir_string_literal_t *string_literals;
     size_t num_string_literals;
     size_t cap_string_literals;
+
+    /* anvil_mir_test_fail_alloc_after: anvil_mir_calloc fails once this
+     * many have succeeded. */
+    anvil_alloc_fail_t alloc_fail;
 };
+
+/* calloc for the passes, failing on request (anvil_mir_test_fail_alloc_after). */
+void *anvil_mir_calloc(anvil_mir_func_t *func, size_t count, size_t size);
 
 bool anvil_mir_valid_vreg(const anvil_mir_func_t *func, anvil_mir_vreg_t vreg);
 

@@ -45,6 +45,19 @@ anvil_mir_func_t *anvil_mir_func_create(const char *name)
     return func;
 }
 
+void anvil_mir_test_fail_alloc_after(anvil_mir_func_t *func, size_t successes)
+{
+    if (!func)
+        return;
+    func->alloc_fail.enabled = true;
+    func->alloc_fail.after = successes;
+}
+
+void *anvil_mir_calloc(anvil_mir_func_t *func, size_t count, size_t size)
+{
+    return anvil_alloc_fail_next(&func->alloc_fail) ? NULL : calloc(count, size);
+}
+
 void anvil_mir_func_destroy(anvil_mir_func_t *func)
 {
     if (!func) return;
@@ -3568,11 +3581,11 @@ bool anvil_mir_gather_flag_readers(anvil_mir_func_t *func, anvil_mir_keeps_flags
 {
     if (!func || !keeps || !func->num_vregs)
         return func != NULL;
-    uint8_t *uses = calloc(func->num_vregs, 1);
-    bool *up = calloc(func->num_instrs + 1, sizeof(*up));
-    bool *down = calloc(func->num_instrs + 1, sizeof(*down));
-    bool *group = calloc(func->num_instrs + 1, sizeof(*group));
-    anvil_mir_instr_t *moved = calloc(func->num_instrs + 1, sizeof(*moved));
+    uint8_t *uses = anvil_mir_calloc(func, func->num_vregs, 1);
+    bool *up = anvil_mir_calloc(func, func->num_instrs + 1, sizeof(*up));
+    bool *down = anvil_mir_calloc(func, func->num_instrs + 1, sizeof(*down));
+    bool *group = anvil_mir_calloc(func, func->num_instrs + 1, sizeof(*group));
+    anvil_mir_instr_t *moved = anvil_mir_calloc(func, func->num_instrs + 1, sizeof(*moved));
     if (!uses || !up || !down || !group || !moved) {
         free(uses);
         free(up);

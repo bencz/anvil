@@ -71,6 +71,9 @@ bool anvil_mir_isel_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg
 /* The bits of the floating-point constant an FPR vreg holds (its one
  * definition a MOV of them, or a copy of a value that holds them). */
 bool anvil_mir_isel_fp_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, uint64_t *bits);
+/* The constant a GPR vreg holds in no register (registerless: each reader
+ * took it as an immediate, anvil_mir_isel_mark_registerless). */
+bool anvil_mir_isel_unheld_constant(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, int64_t *out);
 /* The symbol address (plus offset) a GPR vreg holds. */
 bool anvil_mir_isel_symbol(const anvil_mir_isel_facts_t *facts, anvil_mir_vreg_t vreg, const char **symbol, int64_t *offset);
 /* The frame slot whose address (plus offset) a GPR vreg holds. */

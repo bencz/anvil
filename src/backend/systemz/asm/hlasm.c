@@ -33,6 +33,8 @@ typedef enum {
     SYSTEMZ_COMPARE_FULLWORD_IMMEDIATE,
     SYSTEMZ_COMPARE_LOGICAL_FULLWORD_IMMEDIATE,
     SYSTEMZ_LOAD_IMMEDIATE,
+    SYSTEMZ_LOAD_ON_CONDITION,
+    SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION,
     SYSTEMZ_NEGATE,
     SYSTEMZ_TEST,
     SYSTEMZ_ADD_CARRY,
@@ -78,6 +80,8 @@ static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_COMPARE_FULLWORD_IMMEDIATE] = {"CFI", "CGFI", NULL},
     [SYSTEMZ_COMPARE_LOGICAL_FULLWORD_IMMEDIATE] = {"CLFI", "CLGFI", NULL},
     [SYSTEMZ_LOAD_IMMEDIATE] = {"LHI", "LGHI", NULL},
+    [SYSTEMZ_LOAD_ON_CONDITION] = {"LOCR", "LOCGR", NULL},
+    [SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION] = {"LOCHI", "LOCGHI", NULL},
     [SYSTEMZ_NEGATE] = {"LCR", "LCGR", NULL},
     [SYSTEMZ_TEST] = {"LTR", "LTGR", NULL},
     [SYSTEMZ_ADD_CARRY] = {"ALCR", "ALCGR", NULL},
@@ -606,6 +610,12 @@ static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_ins
         return stored && stored->reg_class == ANVIL_MIR_REG_GPR && systemz_stores_immediate(emit, stored->size_bits, value);
     }
     const anvil_mir_vreg_info_t *def = info->def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, info->def) : NULL;
+    /* A select's 16-bit arm: LOCGHI or LOCHI under the condition (load on
+     * condition 2, which the CPU table makes imply load on condition, the
+     * select printer's path), its other arm loaded or copied first. */
+    if (info->op == ANVIL_MIR_OP_SELECT)
+        return def && def->reg_class == ANVIL_MIR_REG_GPR && info->num_uses == 3 && (use == 1 || use == 2) &&
+               (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE2) && systemz_simm16(value);
     if (!def || def->reg_class != ANVIL_MIR_REG_GPR || info->num_uses != 2 || use != 1)
         return false;
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, index, 0);
@@ -790,6 +800,14 @@ static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir
      * forms keep the upper half). */
     if (op == ANVIL_MIR_OP_ZEXT && (!emit->desc->has_64bit_gprs || dst_info->size_bits <= 32) && anvil_mir_isel_zero_extended(&emit->isel, src) &&
         !systemz_load_left_unextended(emit, src))
+        return SYSTEMZ_EXTEND_COPY;
+    /* A compare's 0 or 1 fills the register (systemz_emit_compare_value: LA,
+     * which writes all 64 bits only in AMODE 64, LOCGHI, LOCGR), and a
+     * reload of it is extended where its readers need more than its own
+     * bits. */
+    bool la_fills = !emit->desc->has_64bit_gprs || strcmp(emit->desc->amode, "64") == 0;
+    if (op == ANVIL_MIR_OP_ZEXT && la_fills && anvil_mir_op_is_any_compare(anvil_mir_isel_def_op(&emit->isel, src)) &&
+        !anvil_mir_isel_low_bits_only(&emit->isel, src))
         return SYSTEMZ_EXTEND_COPY;
     /* A narrow load printed extended by its signedness (an extending load,
      * or its suffix: to the whole register) needs no other. */
@@ -1073,16 +1091,23 @@ static unsigned systemz_compare_mask(systemz_emit_t *emit, size_t index, const a
 }
 
 /* The result of the compare at `index` (`instr`) from the condition code,
- * which it keeps (LA and LOCGR leave it): 1 where the compare's mask
- * holds, else 0. */
+ * which it keeps (LA, LOCGR and LOCGHI leave it): 1 where the compare's
+ * mask holds, else 0. */
 static void systemz_emit_compare_value(systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instr)
 {
     const char *dst = systemz_vreg_reg_name(emit, instr->def);
     unsigned mask = systemz_compare_mask(emit, index, instr);
     /* With load on condition, no branch: 0, then 1 where the condition
-     * holds (the branch's mask). */
-    if ((emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE) && emit->desc->has_64bit_gprs) {
-        anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n         LA    R1,1\n         LOCGR %s,R1,%u\n", dst, dst, mask);
+     * holds (the branch's mask), loaded by LOCGHI (load on condition 2)
+     * or from R1. */
+    if (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE2) {
+        anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n         %-5s %s,1,%u\n", dst, systemz_register_form(emit, SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION), dst,
+                             mask);
+        return;
+    }
+    if (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE) {
+        anvil_strbuf_appendf(&emit->code, "         LA    %s,0\n         LA    R1,1\n         %-5s %s,R1,%u\n", dst,
+                             systemz_register_form(emit, SYSTEMZ_LOAD_ON_CONDITION), dst, mask);
         return;
     }
     char end_label[SYSTEMZ_INTERNAL_LABEL_CAP];
@@ -1902,7 +1927,7 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
         systemz_memory_operand(emit, instr, index, 1, -1, &overlaps, address, sizeof(address));
     const char *source = systemz_vreg_reg_name(emit, value);
     int64_t imm;
-    if (info->registerless && anvil_mir_isel_constant(&emit->isel, value, &imm)) {
+    if (anvil_mir_isel_unheld_constant(&emit->isel, value, &imm)) {
         /* A constant held in no register: a storage-immediate store when
          * the address is a base and a displacement the form reaches (SI and
          * SIL: 12 bits unsigned; MVIY: 20 bits signed), else through R1. */
@@ -2416,19 +2441,41 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         bool fused = emit->fused;
         emit->fused = fused && index < emit->fused_last;
         const anvil_mir_vreg_info_t *def_info = systemz_emit_vreg_info(emit, instr.def);
-        if (def_info && def_info->reg_class == ANVIL_MIR_REG_GPR && emit->desc->has_64bit_gprs &&
-            (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE)) {
+        if (def_info && def_info->reg_class == ANVIL_MIR_REG_GPR && (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE)) {
+            const char *load = systemz_register_form(emit, SYSTEMZ_LOAD_ON_CONDITION);
+            const char *load_immediate = systemz_register_form(emit, SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION);
             if (!fused)
                 anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_form(SYSTEMZ_TEST, systemz_operand_wide(emit, u0)), systemz_vreg_reg_name(emit, u0),
                                      systemz_vreg_reg_name(emit, u0));
             int dst = systemz_phys_reg(emit, instr.def);
+            int64_t then_constant = 0, else_constant = 0;
+            /* Arms taken as immediates (systemz_takes_immediate). */
+            bool constant_then = anvil_mir_isel_unheld_constant(&emit->isel, u1, &then_constant);
+            bool constant_else = anvil_mir_isel_unheld_constant(&emit->isel, u2, &else_constant);
+            if (constant_else && !constant_then) {
+                if (dst != systemz_phys_reg(emit, u1))
+                    systemz_emit_copy(emit, instr.def, u1);
+                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld,%u\n", load_immediate, systemz_vreg_reg_name(emit, instr.def), (long long)else_constant,
+                                     SYSTEMZ_CC_ANY ^ mask);
+                break;
+            }
+            if (constant_then) {
+                /* LHI, LGHI and copies keep the condition code. */
+                if (constant_else)
+                    systemz_emit_load_imm(emit, dst, else_constant);
+                else if (dst != systemz_phys_reg(emit, u2))
+                    systemz_emit_copy(emit, instr.def, u2);
+                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%lld,%u\n", load_immediate, systemz_vreg_reg_name(emit, instr.def), (long long)then_constant, mask);
+                break;
+            }
             if (dst == systemz_phys_reg(emit, u1)) {
-                anvil_strbuf_appendf(&emit->code, "         LOCGR %s,%s,%u\n", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, u2), SYSTEMZ_CC_ANY ^ mask);
+                anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%u\n", load, systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, u2),
+                                     SYSTEMZ_CC_ANY ^ mask);
                 break;
             }
             if (dst != systemz_phys_reg(emit, u2))
                 systemz_emit_copy(emit, instr.def, u2);
-            anvil_strbuf_appendf(&emit->code, "         LOCGR %s,%s,%u\n", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, u1), mask);
+            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%u\n", load, systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, u1), mask);
             break;
         }
         char end_label[SYSTEMZ_INTERNAL_LABEL_CAP];

@@ -700,9 +700,9 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | `ANVIL_FEATURE_PPC_64BIT` | `64bit` | | `fcfid`/`fctidz` (`ppc_emit.c`) |
 | `ANVIL_FEATURE_PPC_FPCVT` | `fpcvt` | | `fcfids`/`fcfidu`/`fctiwuz`/`fctiduz` |
 | `ANVIL_FEATURE_PPC_FSQRT` | `fsqrt` | | `fsqrt(s)` (`ppc_vector.c`) |
-| `ANVIL_FEATURE_PPC_ISEL` | `isel` | | `isel` selects |
+| `ANVIL_FEATURE_PPC_ISEL` | `isel` | | `isel` selects (a 0 arm needs no register) |
 | `ANVIL_FEATURE_PPC_ISA300` | `isa-v30-instructions` | | `maddld`, `cnttzw`/`cnttzd`, `modsw`/`modsd`/`moduw`/`modud`, `extswsli` |
-| `ANVIL_FEATURE_PPC_ISA310` | `isa-v31-instructions` | isa-v30-instructions | `brw`/`brd`, `setbc`/`setbcr` |
+| `ANVIL_FEATURE_PPC_ISA310` | `isa-v31-instructions` | isa-v30-instructions | `brw`/`brd`, `setbc`/`setbcr`/`setnbc`/`setnbcr` compare values and selects of 0 and 1 or -1 |
 | `ANVIL_FEATURE_PPC_POPCNTB` | `popcntb` | | `popcntb` population counts |
 | `ANVIL_FEATURE_PPC_POPCNTD` | `popcntd` | popcntb | `popcntw`/`popcntd` |
 | `ANVIL_FEATURE_PPC_LDBRX` | `ldbrx` | | `ldbrx`/`stdbrx` |
@@ -732,12 +732,12 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | `ANVIL_FEATURE_ZARCH_EIMM` | `extended-immediate` | | 32-bit immediates |
 | `ANVIL_FEATURE_ZARCH_GIE` | `general-instructions-extension` | | storage-immediate moves and compares |
 | `ANVIL_FEATURE_ZARCH_DISTINCT` | `distinct-ops` | | three-operand forms |
-| `ANVIL_FEATURE_ZARCH_LOADSTORE` | `load-store-on-cond` | | `LOCGR` selects |
+| `ANVIL_FEATURE_ZARCH_LOADSTORE` | `load-store-on-cond` | | `LOCGR` selects and compare values (`LOCR` on the S/390 target) |
 | `ANVIL_FEATURE_ZARCH_DFP`, `_HIGHWORD`, `_INTERLOCKED`, `_POPCOUNT`, `_MISCEXT`, `_MISCEXT2`, `_MISCEXT3`, `_NNPA` | `dfp`, `high-word`, `interlocked-access1`, `population-count`, `miscellaneous-extensions(-2, -3)`, `nnp-assist` | | (no reader yet) |
 | `ANVIL_FEATURE_ZARCH_VECTOR` | `vector` | | planned (V1 on SystemZ) |
 | `ANVIL_FEATURE_ZARCH_VECTOR_ENH1`, `_ENH2`, `_ENH3` | `vector-enhancements-1`, `-2`, `-3` | vector, enh. 1, enh. 2 | planned (V1, V14) |
 | `ANVIL_FEATURE_ZARCH_FPEXT` | `fp-extension` | bfp | planned (unsigned conversions `CELFBR`, `CLFDBR`...) |
-| `ANVIL_FEATURE_ZARCH_LOADSTORE2` | `load-store-on-cond-2` | load-store-on-cond | planned (`LOCHI` selects of constants) |
+| `ANVIL_FEATURE_ZARCH_LOADSTORE2` | `load-store-on-cond-2` | load-store-on-cond | `LOCGHI` (`LOCHI` on the S/390 target) selects of a 16-bit constant and compare values |
 | `ANVIL_FEATURE_ZARCH_INTERLOCKED2` | `interlocked-access2` | interlocked-access1 | planned (atomics) |
 | `ANVIL_FEATURE_ZARCH_HFPM` | `hfp-multiply-add` | | planned (V9 under HFP) |
 | `ANVIL_FEATURE_ZARCH_EXECUTE_EXT` | `execute-extensions` | | planned (`EXRL` moves of a variable length) |

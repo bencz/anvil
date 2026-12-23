@@ -537,6 +537,24 @@ static inline unsigned anvil_bit_length(uint64_t value)
 }
 
 /* Context structure */
+/* Allocation-failure injection for tests: once enabled, `after`
+ * allocations succeed and the next ones fail. */
+typedef struct {
+    bool enabled;
+    size_t after;
+} anvil_alloc_fail_t;
+
+/* Whether the allocation being made fails, counting it down. */
+static inline bool anvil_alloc_fail_next(anvil_alloc_fail_t *fail)
+{
+    if (!fail->enabled)
+        return false;
+    if (fail->after == 0)
+        return true;
+    fail->after--;
+    return false;
+}
+
 struct anvil_ctx {
     anvil_arch_t arch;
     anvil_output_t output;
@@ -605,8 +623,7 @@ struct anvil_ctx {
     /* Error handling */
     char error_msg[256];
     anvil_error_t last_error;
-    bool alloc_fail_enabled;
-    size_t alloc_fail_after;
+    anvil_alloc_fail_t alloc_fail;
     
     /* Optimization */
     struct anvil_pass_manager *pass_manager;
@@ -905,6 +922,10 @@ void *anvil_ctx_realloc(anvil_ctx_t *ctx, void *ptr, size_t size);
 char *anvil_ctx_strdup(anvil_ctx_t *ctx, const char *str);
 void anvil_test_fail_alloc_after(anvil_ctx_t *ctx, size_t successes);
 void anvil_test_disable_alloc_fail(anvil_ctx_t *ctx);
+/* The same for a MachineIR function's passes (those allocating through
+ * anvil_mir_calloc: the flag-reader gathering). */
+struct anvil_mir_func;
+void anvil_mir_test_fail_alloc_after(struct anvil_mir_func *func, size_t successes);
 
 /* Type utilities */
 void anvil_type_init_sizes(anvil_ctx_t *ctx);

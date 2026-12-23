@@ -942,6 +942,13 @@ static bool mir_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
         return stored && stored->reg_class == ANVIL_MIR_REG_GPR && value == 0;
     }
     const anvil_mir_vreg_info_t *def = info->def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(mir, info->def) : NULL;
+    /* A select's arm of 0, 1, or -1 on 32 or 64 bits: the zero register,
+     * or csinc or csinv of it (mir_emit_select). */
+    if (info->op == ANVIL_MIR_OP_SELECT) {
+        int64_t arm = def ? mir_imm_in_width(value, mir_gpr_width(mir, info->def)) : 0;
+        return def && def->reg_class == ANVIL_MIR_REG_GPR && info->num_uses == 3 && (use == 1 || use == 2) &&
+               (arm == 0 || arm == 1 || (arm == -1 && (def->size_bits == 32 || def->size_bits == 64)));
+    }
     if (!def || def->reg_class != ANVIL_MIR_REG_GPR || info->num_uses != 2)
         return false;
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(mir, index, 0);
@@ -3018,8 +3025,8 @@ static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvi
  * constant zero held in none (mir_takes_immediate). */
 static const char *mir_stored_name(arm64_mir_emit_t *emit, anvil_mir_vreg_t value, int size)
 {
-    const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->mir, value);
-    if (info && info->registerless && info->reg_class == ANVIL_MIR_REG_GPR)
+    int64_t constant;
+    if (anvil_mir_isel_unheld_constant(&emit->isel, value, &constant) && constant == 0)
         return size <= 4 ? "wzr" : "xzr";
     return mir_reg_name(emit, value);
 }
@@ -3431,6 +3438,39 @@ static void mir_emit_cast(arm64_mir_emit_t *emit,
     }
 }
 
+/* A select's arm: its register, the zero register for a constant 0 taken
+ * as an immediate (mir_takes_immediate), NULL for another constant
+ * (*constant: 1 or -1 by the hook). */
+static const char *mir_select_operand(arm64_mir_emit_t *emit, anvil_mir_vreg_t vreg, unsigned width, int64_t *constant)
+{
+    *constant = 0;
+    if (anvil_mir_isel_unheld_constant(&emit->isel, vreg, constant)) {
+        *constant = mir_imm_in_width(*constant, width);
+        return *constant == 0 ? (width > 32 ? "xzr" : "wzr") : NULL;
+    }
+    return mir_reg_name(emit, vreg);
+}
+
+/* dst = cond ? then_reg : else_reg where arm `arm` (1: then, 2: else) is
+ * `form` of `source` (csinc: source + 1, csinv: ~source, csneg: -source)
+ * and one code decides cond: printed as that instruction.  False, printing
+ * nothing, where it takes more codes. */
+static bool mir_emit_arm_select(arm64_mir_emit_t *emit, anvil_mir_cond_t cond, unsigned arm, const char *form, const char *dst, const char *then_reg,
+                                const char *else_reg, const char *source)
+{
+    anvil_mir_cond_union_t decided;
+    bool inverted = false, decides = anvil_mir_cond_decide(&conditions, cond, &decided, &inverted);
+    bool folded_taken = (arm == 1) != inverted;
+    const anvil_mir_cond_code_t *code = decides && decided.count == 1 ? decided.code[0] : NULL;
+    if (code && folded_taken)
+        code = anvil_mir_cond_code_inverse(&conditions, code, (anvil_mir_order_t)cond.order);
+    if (!code)
+        return false;
+    const char *kept = folded_taken ? (inverted ? then_reg : else_reg) : (inverted ? else_reg : then_reg);
+    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", form, dst, kept, source, code->name);
+    return true;
+}
+
 static void mir_emit_select(arm64_mir_emit_t *emit,
                             size_t instr_index,
                             const anvil_mir_instr_info_t *info)
@@ -3448,8 +3488,10 @@ static void mir_emit_select(arm64_mir_emit_t *emit,
     const anvil_mir_vreg_info_t *def_info = mir_vreg_info_checked(emit, info->def);
     const char *cond_reg = mir_reg_name(emit, cond_vreg);
     const char *dst = mir_reg_name(emit, info->def);
-    const char *then_reg = mir_reg_name(emit, then_v);
-    const char *else_reg = mir_reg_name(emit, else_v);
+    unsigned width = mir_gpr_width(emit->mir, info->def);
+    int64_t then_constant, else_constant;
+    const char *then_reg = mir_select_operand(emit, then_v, width, &then_constant);
+    const char *else_reg = mir_select_operand(emit, else_v, width, &else_constant);
     if (!def_info || emit->failed) return;
 
     /* On the flags of the fused compare right before, or of the boolean. */
@@ -3460,24 +3502,36 @@ static void mir_emit_select(arm64_mir_emit_t *emit,
         anvil_strbuf_appendf(&emit->code, "\tcmp %s, #0\n", cond_reg);
     emit->fused = emit->fused && instr_index < emit->fused_last;
     const char *op = def_info->reg_class == ANVIL_MIR_REG_FPR ? "fcsel" : "csel";
-    if (instr_index == emit->arm_at) {
+    bool folding = instr_index == emit->arm_at;
+    if (!then_reg || !else_reg) {
+        /* An arm of 1 or -1: csinc or csinv of the zero register on one
+         * code, else moved into x17 (then) or x16 (else; x17 beside an arm
+         * folded below, which may use x16). */
+        const char *zero = width > 32 ? "xzr" : "wzr";
+        unsigned arm = then_reg ? 2u : 1u;
+        int64_t constant = arm == 1 ? then_constant : else_constant;
+        if (!folding && (!then_reg != !else_reg) && (constant == 1 || constant == -1) &&
+            mir_emit_arm_select(emit, cond, arm, mir_arm_forms[constant == 1 ? MIR_ARM_INCREMENT : MIR_ARM_INVERT].select, dst,
+                                then_reg ? then_reg : zero, else_reg ? else_reg : zero, zero))
+            return;
+        if (!then_reg) {
+            then_reg = mir_gpr_scratch_name(def_info->size_bits, ARM64_X17);
+            arm64_emit_mov_imm(&emit->code, then_reg, then_constant);
+        }
+        if (!else_reg) {
+            else_reg = mir_gpr_scratch_name(def_info->size_bits, folding ? ARM64_X17 : ARM64_X16);
+            arm64_emit_mov_imm(&emit->code, else_reg, else_constant);
+        }
+    }
+    if (folding) {
         /* One arm is x + 1, ~x or -x: csinc, csinv or csneg on one code;
          * else computed into x16 first. */
         emit->arm_at = SIZE_MAX;
-        anvil_mir_cond_union_t decided;
-        bool inverted = false, decides = anvil_mir_cond_decide(&conditions, cond, &decided, &inverted);
         const char *source = mir_reg_name(emit, emit->arm_source);
-        bool folded_taken = (emit->arm == 1) != inverted;
-        const anvil_mir_cond_code_t *code = decides && decided.count == 1 ? decided.code[0] : NULL;
-        if (code && folded_taken)
-            code = anvil_mir_cond_code_inverse(&conditions, code, (anvil_mir_order_t)cond.order);
         if (emit->failed)
             return;
-        if (code) {
-            const char *kept = folded_taken ? (inverted ? then_reg : else_reg) : (inverted ? else_reg : then_reg);
-            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", mir_arm_forms[emit->arm_op].select, dst, kept, source, code->name);
+        if (mir_emit_arm_select(emit, cond, emit->arm, mir_arm_forms[emit->arm_op].select, dst, then_reg, else_reg, source))
             return;
-        }
         const char *scratch = mir_gpr_scratch_name(def_info->size_bits, ARM64_X16);
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s%s\n", mir_arm_forms[emit->arm_op].alone, scratch, source, mir_arm_forms[emit->arm_op].operand);
         if (emit->arm == 1)

@@ -138,8 +138,12 @@ byte-reversed loads, rotates, high multiplies, all ending in a 32-bit register
 write).  The isel facts also bound how many low bits a value
 defined once may occupy (`anvil_mir_isel_zero_extended`: a non-negative
 constant, an AND with one, a ZEXT, a narrow unsigned load, a logical shift
-right; then, for word-wide values whose operands are bounded and defined
-once, a shift left by a constant, an ADD, OR or XOR); an extension of such a
+right, a compare's 0 or 1, integer or FP
+(`anvil_mir_op_is_any_compare`:
+every printer leaves the whole register 0 or 1;
+`condition_flags_regression` widens and stores each FP predicate's value
+on every target); then, for word-wide values whose operands are bounded
+and defined once, a shift left by a constant, an ADD, OR or XOR); an extension of such a
 value is a copy, a sign extension too when the bound is below the source's
 width (its sign bit is clear), so an index `((x & 15) << 4) + (x & 15)` in a
 signed `int` needs no `movslq` (x86-64) or `extsw` (PowerPC); ARM64 folds
@@ -287,7 +291,7 @@ extensions printed with no mask or shift, `systemz_extend_form`).  A `ZEXT` read
 0/1 value, which the printer sets from the flags right after the compare,
 keeping them (x86 `setcc`, ARM64 `cset`, PowerPC `setbc`, `isel`,
 `mfocrf` or `mfcr`, `ppc_emit_cr_bit_value`,
-SystemZ `LOCGR` or a branch); on ARM64 a single one whose only reader is
+SystemZ `LOCGHI`/`LOCHI`, `LOCGR`/`LOCR` or a branch); on ARM64 a single one whose only reader is
 an add before the last reader is `cinc` there instead
 (`anvil_mir_isel_flag_reader_add`).  Every ARM64 fold takes an instruction
 only where no other prints it (`mir_claimed`: a folded shift, product or
@@ -301,12 +305,12 @@ add printed as `cinc`.
 The compare is printed once and every reader branches
 (x86 `j<cc>`, ARM64 `b.<cc>`, PowerPC `b<cc>`/`bc`, SystemZ `BRC` under the
 compare's mask) or selects (x86 `cmov`, ARM64 `csel`/`fcsel`, PowerPC `isel`
-with `ANVIL_FEATURE_PPC_ISEL`, SystemZ `LOCGR` with
-`ANVIL_FEATURE_ZARCH_LOADSTORE`, or, where the CPU has no conditional move,
+with `ANVIL_FEATURE_PPC_ISEL`, SystemZ `LOCGR` (`LOCR` on the S/390
+target's 32-bit registers) with `ANVIL_FEATURE_ZARCH_LOADSTORE`, or, where the CPU has no conditional move,
 one branch on the flags around one copy) on its flags; a 0/1 value is
 `setcc` (x86), `cset` (ARM64), `setbc`/`setbcr`, `isel`, or `mfocrf` or
-`mfcr` and `rlwinm` (PowerPC),
-`LOCGR` or a branch around `LA` (SystemZ).  Before allocation
+`mfcr` and `rlwinm` (PowerPC), `LOCGHI`/`LOCHI`, `LOCGR`/`LOCR` or a
+branch around `LA` (SystemZ).  Before allocation
 `anvil_mir_gather_flag_readers` moves each instruction between a compare
 and its last reader that the target says changes the flags (a zero
 constant on x86, an add on SystemZ, another compare): to before the
@@ -322,11 +326,24 @@ an integer compare, or an FP one but `oeq` with the constant in the else
 arm and `une` with it in the then arm, which no codes decide that way
 round; `cmov` from the register arm under the codes, or, where the
 destination already holds the register arm, a branch over the move under
-each code; REVIEW R130 times those branches).  The other targets
-still give a constant arm a register: ARM64 could select 0, 1 and -1 from
-the zero register (`csel`, `csinc`, `csinv`), PowerPC 0 through `isel`
-reading r0 as zero, SystemZ a 16-bit constant with `LOCHI`/`LOCGHI`
-(`ANVIL_FEATURE_ZARCH_LOADSTORE2`); REVIEW R131.  `x & c` tested against
+each code; REVIEW R130 times those branches).  The other targets take
+a constant arm as an immediate too, each through its takes-immediate hook
+and select printer: ARM64 0 as the zero register, 1, and -1 on 32 or 64
+bits, as `csinc`/`csinv` of it where one code decides the condition, else
+moved into x16 or x17 (`mir_select_operand`, `mir_emit_arm_select`, which
+the `x + 1`, `~x` and `-x` arms share); PowerPC without `isel` any 16-bit
+constant, loaded by the branch's copy (`li`), with `isel` 0 (`isel`'s first
+source r0 reads as zero, else `li %r0, 0`), and with ISA 3.1
+(`ANVIL_FEATURE_PPC_ISA310`, POWER10) 1 or -1 beside a 0 arm as
+`setbc`/`setbcr`/`setnbc`/`setnbcr`, printed by `ppc_emit_cr_bit_value`
+as a compare's 0/1 value is (`ppc_select_takes_constant`; where the 0 arm keeps a register,
+read elsewhere, the 1 or -1 is loaded on the branch path); SystemZ with
+load on condition 2 (`ANVIL_FEATURE_ZARCH_LOADSTORE2`, z13) a 16-bit
+constant as `LOCGHI` (`LOCHI` on the S/390 target, whose registers are
+32 bits) under the condition after loading or copying the other arm, and
+a compare's 0/1 value as `LA` and `LOCGHI`; older models keep the
+register. S/370 models have no load on condition.
+`x & c` tested against
 zero (`anvil_mir_isel_and_test`: its only reader the == 0 or != 0 compare,
 whose readers read its flags, the flags kept from the AND on) is a test that
 writes no allocated register: x86 `test $c`, ARM64 `tst` (a bitmask
@@ -1016,7 +1033,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   an immediate and compares (integer or FP) only the next branch or select
   reads (`anvil_mir_sink_compares` first; every printer branches or selects
   on their flags) get a nominal register the allocator never reserves;
-  printers fail rather than write one. A compare a select reads takes no
+  printers fail rather than write one, and read such a constant's value
+  with `anvil_mir_isel_unheld_constant`. A compare a select reads takes no
   register at the point where the select's arms are live (i386 hex: the
   counter, the hash, the byte and both digits then fit the seven
   registers). The allocation that retries with selects apart from their
@@ -2327,7 +2345,8 @@ O0 and Og keep every call.
 
 - x86-64, i386: `lock xadd`, `xchg`, `lock cmpxchg` (a loop for and/or/xor
   whose old value is read); a read-modify-write whose result nothing reads is
-  one `lock add/sub/and/or/xor`.
+  one `lock add/sub/and/or/xor`.  i386 refuses 64-bit atomics (a
+  `cmpxchg8b` loop is open).
 - ARM64: with `ANVIL_FEATURE_ARM64_ATOMICS` (ARMv8.1 LSE) `ldadd`, `ldclr`
   (and of the complement), `ldeor`, `ldset`, `swp` and `cas`, a subtract as
   `ldadd` of the negation, with the `a`/`l`/`al` suffix the order asks;

@@ -251,7 +251,9 @@ Conditions are branch masks over condition codes 0 (equal), 1 (low), 2
 unordered predicates of an HFP compare hold exactly where their ordered
 part does): a compare's mask is its outcome set (`systemz_cond_mask`), an
 integer one widened with code 3 where that names a mnemonic (`BNE` 7,
-`BNH` 13, `BNL` 11).  `BRC`/`BC` and `LOCGR` read it directly after an
+`BNH` 13, `BNL` 11).  `BRC`/`BC`, `LOCGR` and `LOCGHI` (`LOCR` and
+`LOCHI` on the S/390 target with a z/Architecture model) read it directly
+after an
 integer or FP compare (`CR`, `CDBR`, `CER`...), every select and the branch
 of the block reading one compare's condition code
 (`anvil_mir_isel_flag_readers`); copies, stores, general-register constants,
@@ -259,10 +261,13 @@ symbol addresses and spill accesses within a 12-bit displacement (a reload
 without extension) keep it (`systemz_keeps_flags`, the moves by
 `systemz_move_keeps_cc`), and so does an
 extension printed as a copy, `LGFR` or `LLGFR` (`systemz_extend_form`:
-not a narrow value masked with `N` or shifted with `SLL`/`SRA`); a ZEXT
-reader of the compare then reads the 0/1 value the printer sets right
-after it (`LOCGR`, or `LA` around a branch), the selects the condition
-code. A narrow reload's
+not a narrow value masked with `N` or shifted with `SLL`/`SRA`; a
+compare's 0 or 1 narrower than 32 bits extends to 64 bits as a copy, as
+it fills the register, unless a reload left it unextended);
+a ZEXT reader of the compare then reads the 0/1 value the printer sets
+right after it (`LOCGHI` or `LOCHI` from z13, `LOCGR` or `LOCR`, or `LA`
+around a branch), the
+selects the condition code. A narrow reload's
 extension (`XR`, `N`, `SRA`) or a far slot's address (`AR`/`AGR`) ends what
 the printer knows of it.  `x & c` with `c` within one halfword of the low
 word, tested against zero, is `TMLL`/`TMLH` (`ANVIL_FEATURE_ZARCH_IMMREL`,

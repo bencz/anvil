@@ -1049,10 +1049,7 @@ anvil_block_t *anvil_get_insert_block(anvil_ctx_t *ctx)
 
 static bool alloc_should_fail(anvil_ctx_t *ctx)
 {
-    if (!ctx || !ctx->alloc_fail_enabled) return false;
-    if (ctx->alloc_fail_after == 0) return true;
-    ctx->alloc_fail_after--;
-    return false;
+    return ctx && anvil_alloc_fail_next(&ctx->alloc_fail);
 }
 
 void *anvil_ctx_malloc(anvil_ctx_t *ctx, size_t size)
@@ -1114,15 +1111,15 @@ char *anvil_ctx_strdup(anvil_ctx_t *ctx, const char *str)
 void anvil_test_fail_alloc_after(anvil_ctx_t *ctx, size_t successes)
 {
     if (!ctx) return;
-    ctx->alloc_fail_enabled = true;
-    ctx->alloc_fail_after = successes;
+    ctx->alloc_fail.enabled = true;
+    ctx->alloc_fail.after = successes;
 }
 
 void anvil_test_disable_alloc_fail(anvil_ctx_t *ctx)
 {
     if (!ctx) return;
-    ctx->alloc_fail_enabled = false;
-    ctx->alloc_fail_after = 0;
+    ctx->alloc_fail.enabled = false;
+    ctx->alloc_fail.after = 0;
 }
 
 /* ============================================================================
