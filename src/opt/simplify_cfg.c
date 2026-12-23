@@ -1040,8 +1040,7 @@ static bool thread_known_branch(anvil_func_t *func, anvil_block_t *join, bool *t
     anvil_instr_t *decided = NULL;   /* the PHI the branch depends on */
     anvil_value_t *constant = NULL;
     if (compare) {
-        if (term->operands[0] != compare->result || compare->num_operands != 2 || compare->op < ANVIL_OP_CMP_EQ ||
-            compare->op > ANVIL_OP_CMP_UGE)
+        if (term->operands[0] != compare->result || compare->num_operands != 2 || !anvil_op_is_compare(compare->op))
             return true;
         for (size_t operand = 0; operand < 2; operand++) {
             anvil_value_t *value = compare->operands[operand];

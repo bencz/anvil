@@ -95,6 +95,31 @@ static inline bool anvil_op_has(anvil_op_t op, unsigned flags)
 {
     return (anvil_op_info(op)->flags & flags) != 0;
 }
+
+/* An integer compare (CMP_EQ to CMP_UGE), one of order (CMP_LT to
+ * CMP_UGE), one of unsigned order (CMP_ULT to CMP_UGE), and an integer or
+ * FP compare (FCMP too); the MachineIR names (anvil_mir_op_is_compare,
+ * anvil_mir_op_is_any_compare) mean the same. */
+static inline bool anvil_op_is_compare(anvil_op_t op)
+{
+    return op >= ANVIL_OP_CMP_EQ && op <= ANVIL_OP_CMP_UGE;
+}
+
+static inline bool anvil_op_is_order_compare(anvil_op_t op)
+{
+    return op >= ANVIL_OP_CMP_LT && op <= ANVIL_OP_CMP_UGE;
+}
+
+static inline bool anvil_op_is_unsigned_compare(anvil_op_t op)
+{
+    return op >= ANVIL_OP_CMP_ULT && op <= ANVIL_OP_CMP_UGE;
+}
+
+static inline bool anvil_op_is_any_compare(anvil_op_t op)
+{
+    return op == ANVIL_OP_FCMP || anvil_op_is_compare(op);
+}
+
 bool anvil_atomic_info_valid(anvil_op_t op, const anvil_atomic_info_t *info);
 bool anvil_atomic_type_valid(const anvil_type_t *type);
 anvil_block_t *anvil_block_prepare(anvil_func_t *func, const char *name);

@@ -436,9 +436,14 @@ at most the object format's (`anvil_obj_format_t.max_alignment`), and
 HLASM at most a doubleword (`SYSTEMZ_HLASM_MAX_DATA_ALIGN`: `DS 0D`).  The IR-to-MIR operation tables
 (`anvil_ir_binary_op`, `anvil_ir_unary_op`, `anvil_ir_cast_op`) and a
 call's direct target (`anvil_ir_call_symbol`,
-`anvil_sem_callee_func_type`, from the core) are shared too; so are the MachineIR compare predicates
-(`anvil_mir_op_is_compare` for integers, `anvil_mir_op_is_any_compare`
-with FCMP, in `anvil_machine.h`). Block labels have one rule
+`anvil_sem_callee_func_type`, from the core) are shared too; so are the
+compare predicates, for MachineIR (`anvil_mir_op_is_compare` for
+integers, `anvil_mir_op_is_any_compare` with FCMP, in `anvil_machine.h`)
+and for the IR (`anvil_op_is_compare` for integers, of the same name's
+meaning, `anvil_op_is_order_compare`, `anvil_op_is_unsigned_compare`,
+`anvil_op_is_any_compare` with FCMP, in `anvil_internal.h`, which rely on
+the integer compares staying contiguous from CMP_EQ to CMP_UGE in
+`anvil_op_t`). Block labels have one rule
 (`anvil_obj_emit_block_label`, x86, ARM64 and PowerPC): the format's local
 prefix, `.`, the function name's length and the name, `_`, the block name
 made of symbol characters, `_` and the block index; a MachineIR string

@@ -2575,7 +2575,7 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
             ppc_vector_three(emit, "xxlor", d->phys_reg, work, work);
         return;
     }
-    if (info->ir_op >= ANVIL_OP_CMP_EQ && info->ir_op <= ANVIL_OP_CMP_UGE) {
+    if (anvil_op_is_compare(info->ir_op)) {
         ppc_vector_int_compare(emit, isa, info->ir_op, d->phys_reg, a->phys_reg, b->phys_reg);
         return;
     }

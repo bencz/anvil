@@ -1881,7 +1881,7 @@ static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const an
             anvil_strbuf_appendf(&emit->code, "\tmov v%d.16b, v%d.16b\n", d->phys_reg, work);
         return;
     }
-    if (info->ir_op >= ANVIL_OP_CMP_EQ && info->ir_op <= ANVIL_OP_CMP_UGE) {
+    if (anvil_op_is_compare(info->ir_op)) {
         neon_int_compare(emit, isa, info, d->phys_reg, a->phys_reg, b->phys_reg);
         return;
     }

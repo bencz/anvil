@@ -338,11 +338,11 @@ static bool narrow_compare(const lv_plan *plan, const anvil_instr_t *instr, anvi
         [ANVIL_OP_CMP_LT] = ANVIL_OP_CMP_ULT, [ANVIL_OP_CMP_LE] = ANVIL_OP_CMP_ULE,
         [ANVIL_OP_CMP_GT] = ANVIL_OP_CMP_UGT, [ANVIL_OP_CMP_GE] = ANVIL_OP_CMP_UGE,
     };
-    bool order = instr->op != ANVIL_OP_CMP_EQ && instr->op != ANVIL_OP_CMP_NE;
+    bool order = anvil_op_is_order_compare(instr->op);
     bool signed_order = instr->op >= ANVIL_OP_CMP_LT && instr->op <= ANVIL_OP_CMP_GE;
     *op = extend == ANVIL_OP_ZEXT && signed_order ? unsigned_order[instr->op] : instr->op;
     /* The lane type's signedness must match the order compared. */
-    bool unsigned_lanes = *op >= ANVIL_OP_CMP_ULT && *op <= ANVIL_OP_CMP_UGE;
+    bool unsigned_lanes = anvil_op_is_unsigned_compare(*op);
     return !order || unsigned_lanes == !plan->element->is_signed;
 }
 
@@ -423,7 +423,7 @@ static bool match_clamp(lv_plan *plan, size_t index, const anvil_instr_t *select
                                             [ANVIL_OP_CMP_GT] = ANVIL_OP_CMP_LT, [ANVIL_OP_CMP_GE] = ANVIL_OP_CMP_LE,
                                             [ANVIL_OP_CMP_ULT] = ANVIL_OP_CMP_UGT, [ANVIL_OP_CMP_ULE] = ANVIL_OP_CMP_UGE,
                                             [ANVIL_OP_CMP_UGT] = ANVIL_OP_CMP_ULT, [ANVIL_OP_CMP_UGE] = ANVIL_OP_CMP_ULE};
-        if (op < ANVIL_OP_CMP_LT || op > ANVIL_OP_CMP_UGE)
+        if (!anvil_op_is_order_compare(op))
             return false;
         op = mirror[op];
     }
@@ -436,7 +436,7 @@ static bool match_clamp(lv_plan *plan, size_t index, const anvil_instr_t *select
     }
     /* Unsigned comparisons agree with signed ones only on non-negative
      * values: an unsigned clamp of a signed range is no saturation. */
-    if (op >= ANVIL_OP_CMP_ULT && plan->element->is_signed)
+    if (anvil_op_is_unsigned_compare(op) && plan->element->is_signed)
         return false;
 
     unsigned bits = (unsigned)plan->element->size * 8;

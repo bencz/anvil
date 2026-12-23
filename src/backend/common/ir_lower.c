@@ -32,7 +32,7 @@ bool anvil_vector_mir_form(anvil_ctx_t *ctx, const anvil_instr_t *instr, anvil_v
     /* A comparison or a lane-mask select is asked about (and runs on) the
      * vectors it compares or selects; its result is their mask. */
     bool select = instr->op == ANVIL_OP_SELECT;
-    bool compare = instr->op == ANVIL_OP_FCMP || (instr->op >= ANVIL_OP_CMP_EQ && instr->op <= ANVIL_OP_CMP_UGE);
+    bool compare = anvil_op_is_any_compare(instr->op);
     if (select && instr->num_operands == 3 && instr->operands[0]->type->kind != ANVIL_TYPE_VECTOR)
         return false;
     anvil_type_t *type = instr->result->type;

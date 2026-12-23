@@ -158,8 +158,7 @@ static bool mask_value(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg, unsig
         if (!anvil_mir_get_instr_info(mir, at, &info) || info.def != vreg)
             continue;
         defined = true;
-        bool compare = info.op == ANVIL_MIR_OP_VECTOR &&
-                       (info.ir_op == ANVIL_OP_FCMP || (info.ir_op >= ANVIL_OP_CMP_EQ && info.ir_op <= ANVIL_OP_CMP_UGE));
+        bool compare = info.op == ANVIL_MIR_OP_VECTOR && anvil_op_is_any_compare(info.ir_op);
         if (compare)
             continue;
         if (info.op == ANVIL_MIR_OP_VECTOR && (info.ir_op == ANVIL_OP_AND || info.ir_op == ANVIL_OP_OR || info.ir_op == ANVIL_OP_XOR) &&

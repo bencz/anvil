@@ -2896,7 +2896,7 @@ static void test_narrow_extended_compare(void)
         size_t narrow_compares = 0, wide_compares = 0;
         for (anvil_block_t *b = func->blocks; b; b = b->next)
             for (anvil_instr_t *instr = b->first; instr; instr = instr->next)
-                if (instr->op >= ANVIL_OP_CMP_EQ && instr->op <= ANVIL_OP_CMP_UGE) {
+                if (anvil_op_is_compare(instr->op)) {
                     bool is_narrow = anvil_type_bit_width(instr->operands[0]->type) == 8;
                     /* the signed order of zero-extended bytes is their unsigned order */
                     is_narrow &= !cases[index].zero_extend || cases[index].op != 1 || instr->op == ANVIL_OP_CMP_ULT;

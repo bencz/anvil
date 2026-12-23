@@ -864,7 +864,7 @@ static bool fold_exact_truncations(anvil_func_t *func, anvil_ctx_t *ctx)
     bool changed = false;
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
-            bool compare = instr->op >= ANVIL_OP_CMP_EQ && instr->op <= ANVIL_OP_CMP_UGE && instr->num_operands == 2;
+            bool compare = anvil_op_is_compare(instr->op) && instr->num_operands == 2;
             if (compare) {
                 anvil_value_t *left = exact_source(instr->operands[0]), *right = exact_source(instr->operands[1]);
                 anvil_value_t *wide = left ? left : right;
@@ -906,10 +906,10 @@ static bool fold_exact_truncations(anvil_func_t *func, anvil_ctx_t *ctx)
  * truncations are left to fold_exact_truncations, which widens them. */
 static bool narrow_extended_compare(anvil_ctx_t *ctx, anvil_instr_t *instr)
 {
-    if (instr->op < ANVIL_OP_CMP_EQ || instr->op > ANVIL_OP_CMP_UGE || instr->num_operands != 2)
+    if (!anvil_op_is_compare(instr->op) || instr->num_operands != 2)
         return false;
     bool equality = instr->op == ANVIL_OP_CMP_EQ || instr->op == ANVIL_OP_CMP_NE;
-    bool unsigned_order = instr->op >= ANVIL_OP_CMP_ULT && instr->op <= ANVIL_OP_CMP_UGE;
+    bool unsigned_order = anvil_op_is_unsigned_compare(instr->op);
     anvil_op_t kind = ANVIL_OP_NOP;
     anvil_type_t *narrow = NULL;
     anvil_value_t *sides[2] = {NULL, NULL};
@@ -1010,7 +1010,7 @@ static bool range_side(const anvil_value_t *value, range_side_t *side)
     if (bits == 0 || bits > 64)
         return false;
     side->x = a;
-    side->is_unsigned = op >= ANVIL_OP_CMP_ULT && op <= ANVIL_OP_CMP_UGE;
+    side->is_unsigned = anvil_op_is_unsigned_compare(op);
     if (side->is_unsigned == a->type->is_signed)
         return false;
     /* The constant as a value of x's width and signedness. */

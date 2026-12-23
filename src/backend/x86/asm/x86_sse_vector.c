@@ -561,7 +561,7 @@ void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, si
         sse_fcmp(p, isa, info, lhs, rhs);
         return;
     }
-    if (info->ir_op >= ANVIL_OP_CMP_EQ && info->ir_op <= ANVIL_OP_CMP_UGE) {
+    if (anvil_op_is_compare(info->ir_op)) {
         sse_int_compare(p, isa, info, lhs, rhs);
         return;
     }

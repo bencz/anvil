@@ -67,7 +67,7 @@ will get implicit-declaration warnings/errors for `strdup`.
 anvil/
 ├── include/anvil/
 │   ├── anvil.h              # Public API
-│   ├── anvil_internal.h     # Internal structures; integer width helpers (anvil_opt_width_mask, anvil_opt_sign_bit, anvil_opt_sign_extend, anvil_opt_extend, anvil_opt_int_limits)
+│   ├── anvil_internal.h     # Internal structures; integer width helpers (anvil_opt_width_mask, anvil_opt_sign_bit, anvil_opt_sign_extend, anvil_opt_extend, anvil_opt_int_limits); compare predicates (anvil_op_is_*compare)
 │   ├── anvil_cpu.h          # CPU models + feature flags
 │   ├── anvil_debug.h        # IR dump/print API
 │   ├── anvil_opt.h          # Optimization API

@@ -1376,13 +1376,13 @@ bool anvil_sem_cmp_types(anvil_op_t op, const anvil_type_t *lhs,
     const anvil_type_t *lane = sem_lane_type(lhs);
     if (op == ANVIL_OP_FCMP)
         return anvil_type_is_floating((anvil_type_t *)lane);
-    if (op < ANVIL_OP_CMP_EQ || op > ANVIL_OP_CMP_UGE) return false;
+    if (!anvil_op_is_compare(op)) return false;
     if (op == ANVIL_OP_CMP_EQ || op == ANVIL_OP_CMP_NE)
         return anvil_type_is_integer((anvil_type_t *)lane) ||
                lane->kind == ANVIL_TYPE_PTR;
     if (!anvil_type_is_integer((anvil_type_t *)lane)) return false;
     if (lane->kind == ANVIL_TYPE_I1) return false;
-    if (op >= ANVIL_OP_CMP_ULT) return !lane->is_signed;
+    if (anvil_op_is_unsigned_compare(op)) return !lane->is_signed;
     return lane->is_signed;
 }
 

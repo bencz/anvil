@@ -645,7 +645,7 @@ typedef struct {
  * k)).  NULL otherwise. */
 static anvil_instr_t *unshifted_compare(anvil_ctx_t *ctx, const anvil_instr_t *compare, anvil_instr_t **cast, unshifted_t *plan)
 {
-    if (compare->op < ANVIL_OP_CMP_LT || compare->op > ANVIL_OP_CMP_UGE || compare->num_operands != 2 || compare->operands[0]->kind != ANVIL_VAL_INSTR ||
+    if (!anvil_op_is_order_compare(compare->op) || compare->num_operands != 2 || compare->operands[0]->kind != ANVIL_VAL_INSTR ||
         compare->operands[1]->kind != ANVIL_VAL_CONST_INT)
         return NULL;
     anvil_instr_t *shift = compare->operands[0]->data.instr;
@@ -661,7 +661,7 @@ static anvil_instr_t *unshifted_compare(anvil_ctx_t *ctx, const anvil_instr_t *c
         return NULL;
     unsigned bits = anvil_type_bit_width(type);
     uint64_t amount = anvil_const_int_unsigned_value(shift->operands[1]);
-    bool logical = shift->op == ANVIL_OP_SHR, is_unsigned = compare->op >= ANVIL_OP_CMP_ULT;
+    bool logical = shift->op == ANVIL_OP_SHR, is_unsigned = anvil_op_is_unsigned_compare(compare->op);
     if (bits == 0 || bits > 64 || amount == 0 || amount >= bits || (is_unsigned && !logical))
         return NULL;
     uint64_t mask = anvil_opt_width_mask(bits), sign = anvil_opt_sign_bit(bits);
