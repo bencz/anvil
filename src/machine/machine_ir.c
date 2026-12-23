@@ -875,6 +875,16 @@ size_t anvil_mir_num_vregs(const anvil_mir_func_t *func)
     return func ? func->num_vregs : 0;
 }
 
+uint16_t anvil_mir_widest_vreg_bits(const anvil_mir_func_t *func, anvil_mir_reg_class_t reg_class)
+{
+    uint16_t widest = 0;
+    for (size_t vreg = 0; func && vreg < func->num_vregs; vreg++) {
+        if (func->vregs[vreg].reg_class == reg_class && func->vregs[vreg].size_bits > widest)
+            widest = func->vregs[vreg].size_bits;
+    }
+    return widest;
+}
+
 size_t anvil_mir_num_instrs(const anvil_mir_func_t *func)
 {
     return func ? func->num_instrs : 0;

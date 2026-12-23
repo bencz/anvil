@@ -605,8 +605,8 @@ static void x64_fp_unary(void *user, anvil_mir_opcode_t op, anvil_mir_vreg_t def
 }
 
 /* SSE conversions; into an XMM register they merge into its upper bits,
- * so it is zeroed first (or, VEX encoded, the upper bits come from the
- * source), breaking the dependency on its old value. */
+ * so it is zeroed first, breaking the dependency on its old value.  The
+ * VEX FPEXT and FPTRUNC take those bits from their FP source instead. */
 static void x64_fp_convert(void *user, anvil_mir_opcode_t op, anvil_mir_vreg_t def, anvil_mir_vreg_t src)
 {
     x64_mir_emit_t *emit = user;

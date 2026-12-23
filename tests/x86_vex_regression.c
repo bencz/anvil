@@ -95,6 +95,25 @@ static char *wide_across_call(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_ab
     return assembly;
 }
 
+/* The register the `nth` vector load (vmovups from memory) writes, into
+ * `out`. */
+static bool load_register(const char *assembly, int nth, char *out, size_t size)
+{
+    const char *at = assembly;
+    for (int found = 0; at && (at = strstr(at, "\tvmovups (")) != NULL; at++, found++) {
+        const char *name = strstr(at, "), ");
+        const char *end = name ? strchr(name, '\n') : NULL;
+        if (found < nth)
+            continue;
+        if (!end || (size_t)(end - name - 3) >= size)
+            return false;
+        memcpy(out, name + 3, (size_t)(end - name - 3));
+        out[end - name - 3] = '\0';
+        return true;
+    }
+    return false;
+}
+
 typedef enum {
     LANES_SPLAT_ADD,  /* out = a + splat(x) */
     LANES_REDUCE,     /* *sum = reduce_add(a) */
@@ -355,11 +374,14 @@ static void test_lanes(anvil_arch_t arch, const char *label)
         {ANVIL_FCMP_ULE, 0xa}, {ANVIL_FCMP_ONE, 0xc}, {ANVIL_FCMP_OGE, 0xd}, {ANVIL_FCMP_OGT, 0xe},
     };
     for (size_t i = 0; i < sizeof(predicates) / sizeof(predicates[0]); i++) {
-        char expected[32];
-        snprintf(expected, sizeof(expected), "\tvcmpps $%d,", predicates[i].immediate);
+        char a[16] = "", b[16] = "", expected[64], blend[48];
         assembly = lanes(arch, ANVIL_CPU_X86_64_HASWELL, LANES_FCMP, true, predicates[i].predicate);
-        snprintf(message, sizeof(message), "%s AVX: FCMP predicate %d as one vcmpps $%d", label, (int)predicates[i].predicate, predicates[i].immediate);
-        check(assembly && has_line(assembly, expected, "%ymm") && count_lines(assembly, "\tvcmpps") == 1 && has_line(assembly, "\tvpblendvb", "%ymm"),
+        bool loaded = load_register(assembly, 0, a, sizeof(a)) && load_register(assembly, 1, b, sizeof(b));
+        snprintf(expected, sizeof(expected), "\tvcmpps $%d, %s, %s,", predicates[i].immediate, b, a);
+        snprintf(blend, sizeof(blend), ", %s, %s, ", a, b);
+        snprintf(message, sizeof(message), "%s AVX: FCMP predicate %d as one vcmpps $%d of a and b, a blend choosing a where it holds", label,
+                 (int)predicates[i].predicate, predicates[i].immediate);
+        check(assembly && loaded && has_line(assembly, expected, "%ymm") && count_lines(assembly, "\tvcmpps") == 1 && has_line(assembly, "\tvpblendvb", blend),
               message, assembly);
         free(assembly);
     }

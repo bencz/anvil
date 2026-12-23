@@ -39,7 +39,7 @@ typedef struct {
 bool x86_sse_vex(anvil_cpu_features_t features);
 
 /* The register file width, in bytes, holding a vreg of `size_bits`: 16
- * (xmm) up to 128 bits, 32 (ymm), 64 (zmm). */
+ * (xmm) up to 128 bits, 32 (ymm) above. */
 unsigned x86_sse_register_bytes(unsigned size_bits);
 
 /* An FP value of `bytes` between a register and memory: the scalar move,

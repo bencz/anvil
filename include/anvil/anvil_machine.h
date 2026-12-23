@@ -641,6 +641,8 @@ bool anvil_mir_add_cond_branch(anvil_mir_func_t *func,
                                anvil_mir_block_t false_block);
 
 size_t anvil_mir_num_vregs(const anvil_mir_func_t *func);
+/* The widest vreg of `reg_class` in `func`, in bits (0 without one). */
+uint16_t anvil_mir_widest_vreg_bits(const anvil_mir_func_t *func, anvil_mir_reg_class_t reg_class);
 size_t anvil_mir_num_instrs(const anvil_mir_func_t *func);
 bool anvil_mir_get_instr_info(const anvil_mir_func_t *func, size_t index,
                               anvil_mir_instr_info_t *out_info);

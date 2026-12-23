@@ -64,18 +64,6 @@ static uint64_t x86_printer_gpr_clobbers(const anvil_mir_instr_info_t *info)
     }
 }
 
-/* Whether an FPR vreg holds a vector: the x87 unit moves and spills only
- * scalars, so such a function prints only with the SSE2 unit. */
-static bool x86_has_vector_vregs(const anvil_mir_func_t *mir)
-{
-    for (anvil_mir_vreg_t vreg = 0; vreg < anvil_mir_num_vregs(mir); vreg++) {
-        const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(mir, vreg);
-        if (info && info->reg_class == ANVIL_MIR_REG_FPR && info->size_bits > 64)
-            return true;
-    }
-    return false;
-}
-
 x86_sse_printer_t x86_sse_unit_printer(x86_mir_emit_t *emit)
 {
     return (x86_sse_printer_t){
@@ -855,7 +843,9 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
     /* Floating point in SSE2 registers where the CPU model has them,
      * otherwise on the x87 FPU. */
     emit.fp = (features & ANVIL_FEATURE_X86_SSE2) ? &x86_fp_sse2_unit : &x86_fp_x87_unit;
-    if (emit.fp == &x86_fp_x87_unit && x86_has_vector_vregs(mir))
+    /* The x87 unit moves and spills only scalars: a function holding
+     * vectors prints only with the SSE2 unit. */
+    if (emit.fp == &x86_fp_x87_unit && anvil_mir_widest_vreg_bits(mir, ANVIL_MIR_REG_FPR) > 64)
         return false;
     x86_mode(&emit.base, plat);
     /* The SSE encoding and the vector rows follow the MIR's features, as

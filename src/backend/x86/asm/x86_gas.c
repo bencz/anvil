@@ -73,13 +73,12 @@ static void emit_memory_compare(anvil_strbuf_t *code, const char *suffix, const 
 }
 
 /* AT&T register operands: the general registers by width (1, 2, 4, 8
- * bytes) and the vector registers by width (xmm, ymm, zmm); a register's
+ * bytes) and the vector registers by width (xmm, ymm); a register's
  * name is its operand without the %. */
-#define X86_VECTOR_NAMES(p)                                                                                                         \
-    {p "0",  p "1",  p "2",  p "3",  p "4",  p "5",  p "6",  p "7",  p "8",  p "9",  p "10", p "11", p "12", p "13", p "14", p "15", \
-     p "16", p "17", p "18", p "19", p "20", p "21", p "22", p "23", p "24", p "25", p "26", p "27", p "28", p "29", p "30", p "31"}
+#define X86_VECTOR_NAMES(p) \
+    {p "0", p "1", p "2", p "3", p "4", p "5", p "6", p "7", p "8", p "9", p "10", p "11", p "12", p "13", p "14", p "15"}
 
-static const char *const vector_operands[3][X86_GAS_VECTOR_REGS] = {X86_VECTOR_NAMES("%xmm"), X86_VECTOR_NAMES("%ymm"), X86_VECTOR_NAMES("%zmm")};
+static const char *const vector_operands[2][X86_GAS_VECTOR_REGS] = {X86_VECTOR_NAMES("%xmm"), X86_VECTOR_NAMES("%ymm")};
 static const char *const gpr_operands[4][16] = {
     {"%al", "%cl", "%dl", "%bl", "%spl", "%bpl", "%sil", "%dil", "%r8b", "%r9b", "%r10b", "%r11b", "%r12b", "%r13b", "%r14b", "%r15b"},
     {"%ax", "%cx", "%dx", "%bx", "%sp", "%bp", "%si", "%di", "%r8w", "%r9w", "%r10w", "%r11w", "%r12w", "%r13w", "%r14w", "%r15w"},
@@ -98,7 +97,7 @@ const char *x86_gas_vector_operand(int phys, unsigned bytes)
 {
     if (phys < 0 || phys >= X86_GAS_VECTOR_REGS)
         return "?";
-    return vector_operands[x86_sse_register_bytes(bytes * 8) / 32][phys];
+    return vector_operands[x86_sse_register_bytes(bytes * 8) > 16][phys];
 }
 
 const char *x86_gas_gpr_operand(int phys, int bytes)
@@ -111,11 +110,7 @@ const char *x86_gas_gpr_operand(int phys, int bytes)
 void x86_gas_init_vectors(x86_gas_t *gas, anvil_cpu_features_t features)
 {
     gas->vex = x86_sse_vex(features);
-    gas->upper_vectors = false;
-    for (anvil_mir_vreg_t vreg = 0; vreg < anvil_mir_num_vregs(gas->mir); vreg++) {
-        const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(gas->mir, vreg);
-        gas->upper_vectors |= info && info->reg_class == ANVIL_MIR_REG_FPR && x86_sse_register_bytes(info->size_bits) > 16;
-    }
+    gas->upper_vectors = x86_sse_register_bytes(anvil_mir_widest_vreg_bits(gas->mir, ANVIL_MIR_REG_FPR)) > 16;
 }
 
 void x86_gas_clear_upper_vectors(x86_gas_t *gas)

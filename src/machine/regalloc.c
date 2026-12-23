@@ -1777,7 +1777,6 @@ static bool linear_scan_classes_once(
 static void cold_split_classes(const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs, bool *split)
 {
     uint64_t clobbered[ANVIL_MIR_REG_CLASS_COUNT] = {0};
-    uint16_t widest[ANVIL_MIR_REG_CLASS_COUNT] = {0};
     for (size_t index = 0; index < func->num_instrs; index++) {
         const anvil_mir_instr_t *instr = &func->instrs[index];
         if (instr->op == ANVIL_MIR_OP_CALL && instr->block < func->num_blocks && func->blocks[instr->block].cold) {
@@ -1785,18 +1784,14 @@ static void cold_split_classes(const anvil_mir_func_t *func, const anvil_regallo
                 clobbered[reg_class] |= instr->clobbers[reg_class];
         }
     }
-    for (size_t vreg = 0; vreg < func->num_vregs; vreg++) {
-        size_t reg_class = func->vregs[vreg].reg_class;
-        if (reg_class < ANVIL_MIR_REG_CLASS_COUNT && func->vregs[vreg].size_bits > widest[reg_class])
-            widest[reg_class] = func->vregs[vreg].size_bits;
-    }
     for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++) {
         const anvil_regalloc_class_config_t *config = config_for_class(configs, num_configs, (anvil_mir_reg_class_t)reg_class);
+        uint16_t widest = anvil_mir_widest_vreg_bits(func, (anvil_mir_reg_class_t)reg_class);
         bool survivor = false;
         for (int index = 0; config && index < config->num_phys_regs; index++) {
             int reg = phys_reg_at(config, index);
             survivor |= reg >= 0 && reg < 64 && !(clobbered[reg_class] >> reg & 1) &&
-                        !anvil_mir_loses_upper_bits(config->partially_preserved, config->preserved_bits, reg, widest[reg_class]);
+                        !anvil_mir_loses_upper_bits(config->partially_preserved, config->preserved_bits, reg, widest);
         }
         split[reg_class] = !survivor;
     }

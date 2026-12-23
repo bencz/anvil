@@ -12,7 +12,7 @@ bool x86_sse_vex(anvil_cpu_features_t features)
 
 unsigned x86_sse_register_bytes(unsigned size_bits)
 {
-    return size_bits > 256 ? 64 : size_bits > 128 ? 32 : 16;
+    return size_bits > 128 ? 32 : 16;
 }
 
 static char sse_lane_suffix(int64_t lane_bits)
@@ -285,25 +285,15 @@ static void sse_int_compare(x86_sse_printer_t *p, const anvil_vector_isa_t *isa,
 
 /* cmpps/cmppd predicates by their immediate (the code's name): eq lt le
  * unord neq nlt nle ord, the unordered outcome included in neq, nlt and
- * nle; value 1: operands swapped (b < a is a > b). */
+ * nle; value 1: operands swapped (b < a is a > b).  The legacy forms take
+ * the swapped four and immediates up to 7 (SSE_LEGACY_COMPARES); the VEX
+ * forms immediates up to 15 from SSE_VEX_FIRST, every outcome set in one
+ * compare. */
 static const anvil_mir_cond_code_t sse_fp_compares[] = {
-    {"0", MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
-    {"1", MIR_LT, ANVIL_MIR_ORDERS_FP, 0},
-    {"2", MIR_LT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
-    {"3", MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
-    {"4", MIR_LT | MIR_GT | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
-    {"5", MIR_GT | MIR_EQ | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
-    {"6", MIR_GT | MIR_UN, ANVIL_MIR_ORDERS_FP, 0},
-    {"7", MIR_LT | MIR_GT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
     {"1", MIR_GT, ANVIL_MIR_ORDERS_FP, 1},
     {"2", MIR_GT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 1},
     {"5", MIR_LT | MIR_EQ | MIR_UN, ANVIL_MIR_ORDERS_FP, 1},
     {"6", MIR_LT | MIR_UN, ANVIL_MIR_ORDERS_FP, 1},
-};
-
-/* The VEX forms' predicates (vcmpps/vcmppd immediates up to 15): every
- * outcome set in one compare. */
-static const anvil_mir_cond_code_t sse_vex_fp_compares[] = {
     {"0", MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
     {"1", MIR_LT, ANVIL_MIR_ORDERS_FP, 0},
     {"2", MIR_LT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
@@ -319,6 +309,8 @@ static const anvil_mir_cond_code_t sse_vex_fp_compares[] = {
     {"13", MIR_GT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 0},
     {"14", MIR_GT, ANVIL_MIR_ORDERS_FP, 0},
 };
+#define SSE_VEX_FIRST 4
+#define SSE_LEGACY_COMPARES (SSE_VEX_FIRST + 8)
 
 /* Whether a compare's operands may be exchanged: its outcomes hold less
  * exactly when they hold greater. */
@@ -341,8 +333,8 @@ static bool sse_needs_temp(x86_sse_printer_t *p, const anvil_mir_cond_code_t *co
 static void sse_fcmp(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t lhs,
                      anvil_mir_vreg_t rhs)
 {
-    static const anvil_mir_cond_table_t legacy = {sse_fp_compares, sizeof(sse_fp_compares) / sizeof(sse_fp_compares[0])};
-    static const anvil_mir_cond_table_t vex = {sse_vex_fp_compares, sizeof(sse_vex_fp_compares) / sizeof(sse_vex_fp_compares[0])};
+    static const anvil_mir_cond_table_t legacy = {sse_fp_compares, SSE_LEGACY_COMPARES};
+    static const anvil_mir_cond_table_t vex = {sse_fp_compares + SSE_VEX_FIRST, sizeof(sse_fp_compares) / sizeof(sse_fp_compares[0]) - SSE_VEX_FIRST};
     anvil_mir_vector_fcmp_t plan;
     const char *dst = sse_reg(p, info->def);
     unsigned bytes = sse_bytes(p, info->def);
