@@ -220,7 +220,7 @@ parameter of the function, or a result of one of its instructions), before the o
 - Integer `add`, `sub`, `mul` and integer `neg` wrap modulo `2^N`, where `N`
   is the semantic bit width. Signed overflow is therefore not a separate IR
   event for these opcodes.
-- An integer `add`, `sub`, `mul` or `neg` may carry the **no-wrap** flag
+- An integer `add`, `sub`, `mul`, `neg` or `abs` may carry the **no-wrap** flag
   (`anvil_set_no_wrap`, dumped as `nowrap`): the frontend guarantees that
   the exact mathematical result (per lane, for vectors) lies in the range
   of the result type under its signedness: no signed overflow for a
@@ -668,7 +668,10 @@ instruction of the expansion and the call but the PHIs carries the
 operation's source location.  The expansion's accesses carry the natural
 alignment of their types (the IR has no smaller one) at any byte offset, and
 the `dst_align`/`src_align` attributes are not read yet: every target takes
-misaligned scalar loads and stores, and the vector unit is used only where
+misaligned scalar loads and stores (ppc64le before POWER8 only through the
+operating system's alignment interrupt handler, slowly; load combining, which
+adds such accesses, reads `anvil_ctx_misaligned_integer_access` and stays out
+there), and the vector unit is used only where
 its loads and stores take any address (x86 `movups`, ARM64 NEON, PowerPC VSX
 `lxvd2x`; not AltiVec's `lvx`).
 
@@ -952,6 +955,41 @@ The bytes of a 16-, 32- or 64-bit integer in reverse order
 prices the lane form. A 32- or 64-bit load whose only reader is a byte swap,
 or a store of one, becomes a byte-reversed access where the target prices it
 (`ANVIL_VECTOR_SHAPE_LOAD`/`STORE`); volatile accesses stay as written.
+
+#### abs
+
+```
+%result = abs i32 %value
+```
+
+The absolute value of an integer, or of each lane of an integer vector
+(`anvil_build_abs`; not `i1`), wrapping: the most negative value is itself,
+as `0 - x` gives. On a no-wrap `abs` of a signed type (formed from a
+select whose negation is no-wrap) the result is undefined, as for any
+no-wrap operation above, when the operand is the most negative value, so
+the optimizer takes the result as never negative; the expansion below keeps
+the flag on its subtract, and no backend reads it. On an `abs` of an
+unsigned type the flag promises nothing, and no pass reads it there.
+Every integer scalar lowers on every target; a vector where the backend
+prices it on its lanes or prices the lane operations of
+the expansion below. Where the backend does not price it (the scalar shape
+for a scalar, the lane shape for a vector), the shared lowering
+(`anvil_ir_legalize_operations`, before a function lowers) writes
+`(x ^ s) - s`, `s` the sign mask of x: `x >> (w - 1)` arithmetic (every
+scalar, register pairs included), for lanes without that shift `x < 0`
+(signed lanes) or `0 - (x >>u (w - 1))`, zero being `x ^ x`, or for
+unsigned lanes `x >=u` a broadcast of the sign bit (x86 bytes before
+SSSE3: `pminub`+`pcmpeqb`). A shift's or rotate's count held in a register
+pair counts by its low word, a lane shift's one count too.
+`anvil_opt_fold_select` (constant folding and the if-conversion of
+`simplify_cfg`) forms it from `select(x < 0, -x, x)` and its spellings
+(`x <= 0`, `x > 0`, `x >= 0` with the arms swapped, 0 on either side, the
+compare on the value x sign-extends) where the target prices it, and
+writes the same expansion where it does not. The loop vectorizer computes it in the
+lanes, also on narrow lanes C widened by a sign extension (the low bits of
+`|sext(x)|` are the lane's wrapping absolute value). Constant folding and
+known bits (a clear sign bit keeps the value; otherwise the low zeros and
+the lowest one survive) cover it.
 
 #### add_sat_u / add_sat_s / sub_sat_u / sub_sat_s
 
@@ -1828,8 +1866,8 @@ ANVIL IR values can be one of several kinds:
 
 | Category | Operations |
 |----------|------------|
-| **Arithmetic** | add, sub, mul, umulh, smulh, sdiv, udiv, smod, umod, neg |
-| **Bitwise** | and, or, xor, not, shl, shr, sar |
+| **Arithmetic** | add, sub, mul, umulh, smulh, sdiv, udiv, smod, umod, neg, abs |
+| **Bitwise** | and, or, xor, not, shl, shr, sar, rotl |
 | **Comparison** | cmp_eq, cmp_ne, cmp_lt, cmp_le, cmp_gt, cmp_ge, cmp_ult, cmp_ule, cmp_ugt, cmp_uge |
 | **Memory** | alloca (incl. dynamic), load, store, gep, struct_gep |
 | **Control Flow** | br, br_cond, switch, call, ret (ret_void is ret with no operand) |

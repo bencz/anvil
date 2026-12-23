@@ -71,9 +71,18 @@ static int run_i386(const char *assembly, const char *driver, const char *messag
     return -1;
 }
 
+static int run_x86_64(const char *assembly, const char *driver, const char *message)
+{
+    (void)assembly;
+    (void)driver;
+    fprintf(stderr, "[skip] %s (requires an x86-64 SysV execution host)\n", message);
+    return -1;
+}
+
 const anvil_test_host_ops_t anvil_test_host = {
     .cross_assemble = cross_assemble,
     .gnu_assemble = gnu_assemble,
     .assemble_i386 = assemble_i386,
     .run_i386 = run_i386,
+    .run_x86_64 = run_x86_64,
 };

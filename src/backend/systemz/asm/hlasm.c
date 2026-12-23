@@ -19,6 +19,11 @@ typedef enum {
     SYSTEMZ_AND_DISTINCT,
     SYSTEMZ_OR_DISTINCT,
     SYSTEMZ_XOR_DISTINCT,
+    SYSTEMZ_AND_COMPLEMENT,
+    SYSTEMZ_OR_COMPLEMENT,
+    SYSTEMZ_NOT_XOR,
+    SYSTEMZ_NOT_AND,
+    SYSTEMZ_NOT_OR,
     SYSTEMZ_SHL,
     SYSTEMZ_SHR,
     SYSTEMZ_SAR,
@@ -69,6 +74,11 @@ static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_AND_DISTINCT] = {"NRK", "NGRK", NULL},
     [SYSTEMZ_OR_DISTINCT] = {"ORK", "OGRK", NULL},
     [SYSTEMZ_XOR_DISTINCT] = {"XRK", "XGRK", NULL},
+    [SYSTEMZ_AND_COMPLEMENT] = {"NCRK", "NCGRK", NULL},
+    [SYSTEMZ_OR_COMPLEMENT] = {"OCRK", "OCGRK", NULL},
+    [SYSTEMZ_NOT_XOR] = {"NXRK", "NXGRK", NULL},
+    [SYSTEMZ_NOT_AND] = {"NNRK", "NNGRK", NULL},
+    [SYSTEMZ_NOT_OR] = {"NORK", "NOGRK", NULL},
     [SYSTEMZ_SHL] = {"SLL", "SLLG", NULL},
     [SYSTEMZ_SHR] = {"SRL", "SRLG", NULL},
     [SYSTEMZ_SAR] = {"SRA", "SRAG", NULL},
@@ -608,10 +618,11 @@ static int systemz_pow2_shift(int64_t value, bool wide)
 
 /* Whether the CPU has RISBG (rotate then insert selected bits, z10's
  * general-instructions extension) and it computes `rm` (one run of mask
- * bits; the others are zeroed). */
+ * bits, wrapping from bit 63 to bit 0 when begin > end; the others are
+ * zeroed). */
 static bool systemz_mask_run(anvil_cpu_features_t features, bool has_64bit_gprs, const anvil_rotate_mask_t *rm, unsigned *begin, unsigned *end)
 {
-    return (features & ANVIL_FEATURE_ZARCH_GIE) && has_64bit_gprs && rm->width == 64 && anvil_rotate_mask_run(rm, begin, end);
+    return (features & ANVIL_FEATURE_ZARCH_GIE) && has_64bit_gprs && rm->width == 64 && anvil_rotate_mask_range(rm, begin, end);
 }
 
 static bool systemz_rotate_mask_form(const systemz_emit_t *emit, const anvil_rotate_mask_t *rm, unsigned *begin, unsigned *end)
@@ -814,6 +825,162 @@ static void systemz_emit_risbg(systemz_emit_t *emit, anvil_mir_vreg_t def, anvil
     anvil_print_flags_set(&emit->flags, systemz_phys_reg(emit, def), info && info->size_bits > 32 ? 8 : 4);
 }
 
+/* Whether a pending fold, a carry chain or the loop counter already
+ * claims instruction `index`: one printing there, or one printing it as
+ * part of another.  SIZE_MAX is none. */
+static bool systemz_claimed(const systemz_emit_t *emit, size_t index)
+{
+    if (index == SIZE_MAX)
+        return false;
+    size_t pending[] = {emit->rotate_target, emit->rotate_skip, emit->extension_skip, emit->load_target, emit->widen_target, emit->tm_at,
+                        emit->insert.insert, emit->complement_at, emit->widening_at};
+    for (size_t p = 0; p < sizeof(pending) / sizeof(pending[0]); p++)
+        if (pending[p] == index)
+            return true;
+    return anvil_bitfield_insert_member(&emit->insert, index) || (emit->counter_roles && emit->counter_roles[index] != ANVIL_MIR_COUNTER_NONE) ||
+           anvil_mir_isel_carry_claims(&emit->carry, index);
+}
+
+/* A shift or mask whose only reader shortly after is another such: both
+ * print as one RISBG at the reader. */
+static bool systemz_start_rotate_pair(systemz_emit_t *emit, size_t index)
+{
+    size_t reader, between;
+    anvil_mir_vreg_t source;
+    anvil_rotate_mask_t rm;
+    unsigned begin, end;
+    bool counter = emit->counter_roles && emit->counter_roles[index] != ANVIL_MIR_COUNTER_NONE;
+    if (emit->rotate_target != SIZE_MAX || counter || !anvil_mir_rotate_mask_pair(emit->mir, &emit->isel, index, 64, &rm, &reader, &between, &source) ||
+        !systemz_rotate_mask_form(emit, &rm, &begin, &end) || systemz_claimed(emit, reader) || (between != SIZE_MAX && systemz_claimed(emit, between)))
+        return false;
+    emit->rotate_target = reader;
+    emit->rotate_skip = between;
+    emit->rotate_source = source;
+    emit->rotate = rm;
+    return true;
+}
+
+static bool systemz_spells_insert(void *ctx, const anvil_rotate_mask_t *rm)
+{
+    unsigned begin, end;
+    return systemz_rotate_mask_form(ctx, rm, &begin, &end);
+}
+
+/* The first instruction of a bit-field insert (anvil_mir_bitfield_insert)
+ * no pending fold reads: the others print nothing, the OR one RISBG that
+ * keeps the bits outside the field (I4 without the zero bit). */
+static bool systemz_start_insert(systemz_emit_t *emit, size_t index)
+{
+    anvil_bitfield_insert_t found;
+    if (emit->insert.insert != SIZE_MAX || !anvil_mir_bitfield_insert(emit->mir, &emit->isel, index, 64, systemz_spells_insert, emit, &found))
+        return false;
+    for (size_t m = 0; m <= found.count; m++)
+        if (systemz_claimed(emit, m < found.count ? found.members[m] : found.insert))
+            return false;
+    emit->insert = found;
+    return true;
+}
+
+/* A sign extension of a word read only by a 64-bit MUL (anvil_mir_isel_widening_multiply,
+ * the right operand taken first): prints nothing, the MUL MSGFR, which
+ * multiplies by the word sign-extended.  Not with a factor not printed in
+ * its register (anvil_mir_isel_in_place: a constant the MUL
+ * takes as an immediate), nor when the product's register holds the word
+ * but not the other factor (copying the factor there first would lose
+ * it). */
+static bool systemz_start_widening(systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info)
+{
+    if (info->op != ANVIL_MIR_OP_SEXT || !emit->desc->has_64bit_gprs || emit->widening_at != SIZE_MAX)
+        return false;
+    size_t at = anvil_mir_isel_widening_reader(emit->mir, &emit->isel, index);
+    anvil_mir_widening_t found;
+    unsigned side = 2;
+    while (side > 0 && (at == SIZE_MAX || !anvil_mir_isel_widening_multiply(emit->mir, &emit->isel, at, ANVIL_MIR_WIDENING_OPERAND(side - 1), &found) ||
+                        found.extension[side - 1] != index || !found.is_signed[side - 1]))
+        side--;
+    if (side == 0)
+        return false;
+    anvil_mir_instr_info_t mul;
+    anvil_mir_vreg_t factor = anvil_mir_get_instr_use(emit->mir, at, 2 - side), word = found.source[side - 1];
+    if (!anvil_mir_get_instr_info(emit->mir, at, &mul) || systemz_claimed(emit, index) || systemz_claimed(emit, at) ||
+        anvil_mir_isel_in_place(&emit->isel, factor) ||
+        (systemz_phys_reg(emit, mul.def) == systemz_phys_reg(emit, word) && systemz_phys_reg(emit, mul.def) != systemz_phys_reg(emit, factor)))
+        return false;
+    emit->widening_at = at;
+    emit->widening_factor = factor;
+    emit->widening_word = word;
+    return true;
+}
+
+static void systemz_emit_widening(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
+{
+    emit->widening_at = SIZE_MAX;
+    if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, emit->widening_factor))
+        systemz_emit_copy(emit, instr.def, emit->widening_factor);
+    anvil_strbuf_appendf(&emit->code, "         MSGFR %s,%s\n", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, emit->widening_word));
+}
+
+/* With the miscellaneous-instruction-extensions facility 3 (z15), a
+ * complement fold (anvil_mir_isel_complement): NCRK, OCRK or NXRK
+ * (r2 op ~r3) at the logic operation, NNRK, NORK or NXRK at the complement
+ * of one. */
+static bool systemz_start_complement(systemz_emit_t *emit, size_t index)
+{
+    if (!(emit->features & ANVIL_FEATURE_ZARCH_MISCEXT3) || !emit->desc->has_64bit_gprs || emit->complement_at != SIZE_MAX)
+        return false;
+    static const systemz_form_t forms[2][3] = {{SYSTEMZ_AND_COMPLEMENT, SYSTEMZ_OR_COMPLEMENT, SYSTEMZ_NOT_XOR},
+                                               {SYSTEMZ_NOT_AND, SYSTEMZ_NOT_OR, SYSTEMZ_NOT_XOR}};
+    anvil_mir_isel_complement_t found;
+    if (!anvil_mir_isel_complement(emit->mir, &emit->isel, index, &found) || systemz_claimed(emit, index) || systemz_claimed(emit, found.at))
+        return false;
+    emit->complement_at = found.at;
+    emit->complement_form = forms[found.result][found.logic == ANVIL_MIR_OP_AND ? 0 : found.logic == ANVIL_MIR_OP_OR ? 1 : 2];
+    emit->complement_operands[0] = found.operands[0];
+    emit->complement_operands[1] = found.operands[1];
+    return true;
+}
+
+/* Whether a complement fold (systemz_start_complement) prints the logic
+ * operation at `reader`, of which `other` is the operand besides a load:
+ * the load then stays a register, as NCRK and its kin read two. */
+static bool systemz_complement_reads(const systemz_emit_t *emit, size_t reader, anvil_mir_vreg_t other)
+{
+    if (!(emit->features & ANVIL_FEATURE_ZARCH_MISCEXT3) || !emit->desc->has_64bit_gprs)
+        return false;
+    anvil_mir_isel_complement_t found;
+    if (anvil_mir_isel_complement(emit->mir, &emit->isel, reader, &found))
+        return true;
+    size_t definition = anvil_mir_isel_definition_before(emit->mir, reader, other, ANVIL_MIR_ISEL_FOLD_WINDOW);
+    return definition != SIZE_MAX && anvil_mir_isel_complement(emit->mir, &emit->isel, definition, &found) && found.at == reader;
+}
+
+static void systemz_emit_complement(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
+{
+    emit->complement_at = SIZE_MAX;
+    bool wide = systemz_operand_wide(emit, emit->complement_operands[0]);
+    anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s,%s\n", systemz_form((systemz_form_t)emit->complement_form, wide),
+                         systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, emit->complement_operands[0]),
+                         systemz_vreg_reg_name(emit, emit->complement_operands[1]));
+    anvil_print_flags_set(&emit->flags, systemz_phys_reg(emit, instr.def), wide ? 8 : 4);
+}
+
+/* The OR of a bit-field insert: base copied into the result unless there,
+ * then RISBG moving the field in. */
+static void systemz_emit_insert(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
+{
+    anvil_bitfield_insert_t insert = emit->insert;
+    emit->insert.insert = SIZE_MAX;
+    unsigned begin, end;
+    if (!systemz_rotate_mask_form(emit, &insert.rm, &begin, &end)) {
+        emit->code.failed = true;
+        return;
+    }
+    const char *dst = systemz_vreg_reg_name(emit, instr.def);
+    if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, insert.base))
+        anvil_strbuf_appendf(&emit->code, "         LGR   %s,%s\n", dst, systemz_vreg_reg_name(emit, insert.base));
+    anvil_strbuf_appendf(&emit->code, "         RISBG %s,%s,%u,%u,%u\n", dst, systemz_vreg_reg_name(emit, insert.field), begin, end, insert.rm.rotate);
+}
+
 /* A shift by a constant or an AND with one as RISBG: the one reading
  * another such or a zero extension (which printed nothing), one whose
  * only reader shortly after is such (printing nothing), or one alone
@@ -832,18 +999,9 @@ static bool systemz_emit_rotate_mask(systemz_emit_t *emit, anvil_mir_instr_info_
     if (!info || info->reg_class != ANVIL_MIR_REG_GPR || !(emit->features & ANVIL_FEATURE_ZARCH_GIE) || !emit->desc->has_64bit_gprs)
         return false;
     unsigned bits = systemz_operand_wide(emit, lhs) ? 64 : 32;
-    size_t reader, between;
-    anvil_mir_vreg_t source;
     anvil_rotate_mask_t rm;
-    bool counter = emit->counter_roles && emit->counter_roles[index] != ANVIL_MIR_COUNTER_NONE;
-    if (emit->rotate_target == SIZE_MAX && !counter && anvil_mir_rotate_mask_pair(emit->mir, &emit->isel, index, 64, &rm, &reader, &between, &source) &&
-        systemz_rotate_mask_form(emit, &rm, &begin, &end)) {
-        emit->rotate_target = reader;
-        emit->rotate_skip = between;
-        emit->rotate_source = source;
-        emit->rotate = rm;
+    if (systemz_start_rotate_pair(emit, index))
         return true;
-    }
     /* One operation alone: a 64-bit AND with a contiguous mask (no other
      * immediate form), or one writing a register other than its operand's
      * (RISBG needs no copy first). */
@@ -1014,7 +1172,7 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
     if (instr.op == ANVIL_MIR_OP_AND && (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) && emit->tm_at == SIZE_MAX && bits != 0 &&
         ((bits & ~UINT64_C(0xFFFF)) == 0 || (bits & ~UINT64_C(0xFFFF0000)) == 0)) {
         size_t reader = anvil_mir_isel_and_test(emit->mir, &emit->isel, index, systemz_keeps_flags, emit, &mask);
-        if (reader != SIZE_MAX) {
+        if (reader != SIZE_MAX && !systemz_claimed(emit, reader)) {
             bool low = (bits & ~UINT64_C(0xFFFF)) == 0;
             anvil_strbuf_appendf(&emit->code, "         %-5s %s,X'%04llX'\n", low ? "TMLL" : "TMLH", systemz_vreg_reg_name(emit, lhs),
                                  (unsigned long long)(low ? bits : bits >> 16));
@@ -1346,9 +1504,8 @@ static bool systemz_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind
     size_t involved[] = {source, carry->compare, carry->extension, carry->step, carry->chained, carry->constant};
     for (size_t i = 0; i < sizeof(involved) / sizeof(involved[0]); i++) {
         size_t at = involved[i];
-        bool storage = at == source && kind == ANVIL_MIR_CARRY_CHAIN;
-        if (at != SIZE_MAX && (at == emit->rotate_target || (at == emit->load_target && !storage) ||
-                               (emit->counter_roles && emit->counter_roles[at] != ANVIL_MIR_COUNTER_NONE)))
+        bool storage = at == source && kind == ANVIL_MIR_CARRY_CHAIN && at == emit->load_target;
+        if (!storage && systemz_claimed(emit, at))
             return false;
     }
     return kind == ANVIL_MIR_CARRY_CHAIN || info.op == ANVIL_MIR_OP_CMP_ULT || info.op == ANVIL_MIR_OP_CMP_UGT;
@@ -1828,10 +1985,11 @@ static void systemz_emit_numeric_cast(systemz_emit_t *emit, anvil_mir_instr_info
 /* Before allocation (anvil_mir_isel_mark_registerless): whether the
  * extension `op` of `src` prints as a copy.  The rule reads the facts
  * through the printer state, which must hold them. */
-static bool systemz_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+static bool systemz_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
                                      const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info)
 {
     systemz_emit_t *emit = ctx;
+    (void)index;
     return facts == &emit->isel && systemz_extend_form(emit, op, src, src_info, dst_info) == SYSTEMZ_EXTEND_COPY;
 }
 
@@ -1854,9 +2012,7 @@ static bool systemz_fold_widening(systemz_emit_t *emit, anvil_mir_instr_info_t i
     size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
     anvil_mir_instr_info_t next;
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, reader, &next) || (next.op != ANVIL_MIR_OP_ADD && next.op != ANVIL_MIR_OP_SUB) ||
-        next.num_uses != 2 || reader == emit->rotate_target || reader == emit->load_target ||
-        (emit->counter_roles && emit->counter_roles[reader] != ANVIL_MIR_COUNTER_NONE) || anvil_mir_isel_carry_claims(&emit->carry, reader) ||
-        anvil_mir_isel_reads_carry(emit->mir, &emit->isel, reader))
+        next.num_uses != 2 || systemz_claimed(emit, reader) || anvil_mir_isel_reads_carry(emit->mir, &emit->isel, reader))
         return false;
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, reader, 0), rhs = anvil_mir_get_instr_use(emit->mir, reader, 1);
     if (lhs == rhs || (rhs != instr.def && !(next.op == ANVIL_MIR_OP_ADD && lhs == instr.def)))
@@ -2024,7 +2180,7 @@ static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
         reader = anvil_mir_isel_load_operand(emit->mir, &emit->isel, index, &other);
     anvil_mir_instr_info_t next;
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, reader, &next) ||
-        (emit->counter_roles && emit->counter_roles[reader] != ANVIL_MIR_COUNTER_NONE) || reader == emit->rotate_target || reader == emit->widen_target ||
+        systemz_claimed(emit, reader) || (gpr && systemz_complement_reads(emit, reader, other)) ||
         (gpr && next.op == ANVIL_MIR_OP_MUL && info->size_bits != 64) || (gpr && anvil_mir_isel_constant(&emit->isel, other, &value)) ||
         (incoming && !systemz_parameter_in_place(emit, instr, reader)))
         return false;
@@ -2192,7 +2348,7 @@ static void systemz_emit_load_operation(systemz_emit_t *emit, anvil_mir_instr_in
 static void systemz_emit_reversed_access(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t value, size_t base_use)
 {
     size_t count;
-    const anvil_vector_isa_t *table = systemz_scalar_table(emit->desc, &count);
+    const anvil_vector_isa_t *table = systemz_scalar_table(&count);
     const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(table, count, emit->mir, index, &instr, emit->features);
     if (!isa) {
         emit->code.failed = true;
@@ -2224,7 +2380,7 @@ static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
      * compare reads through, systemz_fold_compare_immediate). */
     anvil_mir_instr_info_t extension;
     size_t reader = emit->desc->has_64bit_gprs && emit->extension_skip == SIZE_MAX ? anvil_mir_isel_extending_reader(emit->mir, &emit->isel, index, &extension) : SIZE_MAX;
-    if (reader != SIZE_MAX) {
+    if (reader != SIZE_MAX && !systemz_claimed(emit, reader)) {
         bool sign = extension.op == ANVIL_MIR_OP_SEXT;
         const char *op = info->size_bits == 32 ? (sign ? "LGF" : "LLGF") : systemz_narrow_extending_load(emit, info->size_bits, sign);
         if (op && relative)
@@ -2552,6 +2708,26 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
         emit->extension_skip = SIZE_MAX;
         return;
     }
+    if (index == emit->widening_at) {
+        systemz_emit_widening(emit, instr);
+        return;
+    }
+    if (role == ANVIL_MIR_COUNTER_NONE && systemz_start_widening(emit, index, &instr))
+        return;
+    if (index == emit->complement_at) {
+        systemz_emit_complement(emit, instr);
+        return;
+    }
+    if (role == ANVIL_MIR_COUNTER_NONE && systemz_start_complement(emit, index))
+        return;
+    if (anvil_bitfield_insert_member(&emit->insert, index))
+        return;
+    if (index == emit->insert.insert) {
+        systemz_emit_insert(emit, instr);
+        return;
+    }
+    if (role == ANVIL_MIR_COUNTER_NONE && systemz_start_insert(emit, index))
+        return;
     if (role == ANVIL_MIR_COUNTER_TEST) {
         emit->counter_vreg = anvil_mir_get_instr_use(emit->mir, index, 0);
         emit->counter_branch = systemz_vreg_reg_name(emit, emit->counter_vreg);
@@ -2632,16 +2808,20 @@ static void systemz_emit_bit_operation(systemz_emit_t *emit, const anvil_vector_
     systemz_emit_integer_normalize(emit, dst, 8, false);
 }
 
-/* A SCALAR operation of the variant's table: RLL/RLLG, the count an
- * immediate displacement or a base register (never R0, outside the pools);
- * a multiply's high half from the R0/R1 pair (systemz_scalar.c); the bit
- * counts and byte swaps. */
+/* A SCALAR operation of the variant's table: LPR/LPGR; RLL/RLLG, the
+ * count an immediate displacement or a base register (never R0, outside
+ * the pools); a multiply's high half from the R0/R1 pair
+ * (systemz_scalar.c); the bit counts and byte swaps. */
 static void systemz_emit_scalar(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     size_t count;
-    const anvil_vector_isa_t *table = systemz_scalar_table(emit->desc, &count);
+    const anvil_vector_isa_t *table = systemz_scalar_table(&count);
     const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(table, count, emit->mir, index, &instr, emit->features);
     anvil_mir_vreg_t value = anvil_mir_get_instr_use(emit->mir, index, 0), amount = anvil_mir_get_instr_use(emit->mir, index, 1);
+    if (isa && instr.ir_op == ANVIL_OP_ABS && value != ANVIL_MIR_NO_VREG) {
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", isa->mnemonic, systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, value));
+        return;
+    }
     bool high = isa && (isa->form == SYSTEMZ_FORM_HIGH_PAIR || isa->form == SYSTEMZ_FORM_HIGH_DISTINCT);
     if (!isa || value == ANVIL_MIR_NO_VREG || ((instr.ir_op == ANVIL_OP_ROTL || high) && amount == ANVIL_MIR_NO_VREG)) {
         emit->code.failed = true;
@@ -3247,6 +3427,7 @@ bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t 
     systemz_emit_t emit;
     memset(&emit, 0, sizeof(emit));
     emit.rotate_target = emit.rotate_skip = emit.extension_skip = emit.load_target = emit.widen_target = emit.tm_at = emit.fp_bound_at = SIZE_MAX;
+    emit.insert.insert = emit.complement_at = emit.widening_at = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.carry);
     emit.desc = desc;
     emit.ret_low_word = ANVIL_MIR_NO_VREG;

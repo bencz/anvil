@@ -216,21 +216,23 @@ static bool eval_binary(mcc_sema_t *sema, mcc_ast_node_t *expr,
 
     uint64_t raw = 0;
     int64_t signed_result = 0;
+    /* -fwrapv defines signed overflow as wrapping, as unsigned arithmetic. */
+    bool wraps = is_unsigned || sema->ctx->options.wrapv;
     switch (op) {
         case BINOP_ADD:
-            if (is_unsigned) raw = lhs + rhs;
+            if (wraps) raw = lhs + rhs;
             else if (__builtin_add_overflow(slhs, srhs, &signed_result) ||
                      !signed_fits(signed_result, bits)) goto signed_overflow;
             else raw = (uint64_t)signed_result;
             break;
         case BINOP_SUB:
-            if (is_unsigned) raw = lhs - rhs;
+            if (wraps) raw = lhs - rhs;
             else if (__builtin_sub_overflow(slhs, srhs, &signed_result) ||
                      !signed_fits(signed_result, bits)) goto signed_overflow;
             else raw = (uint64_t)signed_result;
             break;
         case BINOP_MUL:
-            if (is_unsigned) raw = lhs * rhs;
+            if (wraps) raw = lhs * rhs;
             else if (__builtin_mul_overflow(slhs, srhs, &signed_result) ||
                      !signed_fits(signed_result, bits)) goto signed_overflow;
             else raw = (uint64_t)signed_result;
@@ -260,7 +262,7 @@ static bool eval_binary(mcc_sema_t *sema, mcc_ast_node_t *expr,
             if (op == BINOP_RSHIFT) {
                 raw = is_unsigned ? lhs >> amount
                                   : (uint64_t)(slhs >> amount);
-            } else if (is_unsigned) {
+            } else if (wraps) {
                 raw = lhs << amount;
             } else {
                 if (slhs < 0 || (amount &&
@@ -311,13 +313,21 @@ static bool eval_const_bits(mcc_sema_t *sema, mcc_ast_node_t *expr,
             if (!eval_const_bits(sema, expr->data.unary_expr.operand, &raw))
                 return false;
             unsigned bits = integer_bits(sema, expr->type);
-            raw = normalize(raw, bits);
+            mcc_type_t *operand_type = expr->data.unary_expr.operand->type;
+            bool integer_operand = operand_type && mcc_type_is_integer(operand_type);
+            /* ! tests the operand at its own width (an int result). */
+            if (expr->data.unary_expr.op == UNOP_NOT) {
+                *result = (integer_operand ? normalize(raw, integer_bits(sema, operand_type)) : raw) == 0;
+                return true;
+            }
+            /* The operand converted to the promoted type: a signed
+             * narrow operand sign-extends. */
+            raw = integer_operand ? convert_integer(sema, raw, operand_type, bits) : normalize(raw, bits);
             switch (expr->data.unary_expr.op) {
                 case UNOP_POS: break;
-                case UNOP_NOT: raw = !raw; break;
                 case UNOP_BIT_NOT: raw = ~raw; break;
                 case UNOP_NEG:
-                    if (!integer_unsigned(expr->type) &&
+                    if (!integer_unsigned(expr->type) && !sema->ctx->options.wrapv &&
                         signed_value(raw, bits) == signed_minimum(bits)) {
                         mcc_error_at(sema->ctx, expr->location,
                                      "signed overflow in constant expression");

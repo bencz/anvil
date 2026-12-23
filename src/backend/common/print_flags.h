@@ -37,7 +37,8 @@ void anvil_print_flags_reset(anvil_print_flags_t *flags);
 void anvil_print_flags_set(anvil_print_flags_t *flags, int phys, int bytes);
 
 /* It wrote `phys` with the mnemonic at code offset `at` of `length` chars;
- * `spelling` is its form that also sets the flags. */
+ * `spelling` is its form that also sets the flags, kept as given (a string
+ * that outlives the offer, such as a literal). */
 void anvil_print_flags_offer(anvil_print_flags_t *flags, int phys, int bytes, size_t at, size_t length, const char *spelling);
 
 /* After MIR instruction `info` at `index` (`printed`: whether it emitted

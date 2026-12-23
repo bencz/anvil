@@ -1,5 +1,6 @@
 /* Cross-backend regression for the formal typed GEP walk. */
 #include <anvil/anvil.h>
+#include <anvil/anvil_internal.h>
 #include <anvil/anvil_machine.h>
 #include <anvil/anvil_arm64_mir.h>
 #include <anvil/anvil_x86_mir.h>
@@ -8,6 +9,8 @@
 #include <anvil/anvil_mainframe_mir.h>
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static int failures;
 #define CHECK(c, m) do { if (!(c)) { fprintf(stderr, "[FAIL] %s\n", (m)); failures++; } } while (0)
@@ -182,8 +185,101 @@ static void run_arch(anvil_arch_t arch, const char *name)
     anvil_ctx_destroy(ctx);
 }
 
+/* u16 f(u16 *p, idx x) { return p[x << count]; } with idx as wide as a
+ * pointer (narrow: half as wide, extended), the shift also returned added
+ * where `shared`, computed in the block before the GEP's where `apart`.
+ * The element's scale of 2 and the shift are one shift by count + 1 where
+ * the GEP in the shift's block is its only reader, the index pointer-wide
+ * and the scale still a pointer-wide value. */
+typedef struct {
+    anvil_arch_t arch;
+    unsigned count;
+    bool narrow;
+    bool shared;
+    bool apart;
+    const char *expect;
+    const char *reject;
+} shifted_index_case_t;
+
+static const shifted_index_case_t shifted_index_cases[] = {
+    {ANVIL_ARCH_X86, 4, false, false, false, "shll $5", "shll $4"},
+    {ANVIL_ARCH_X86, 4, false, true, false, "shll $4", "shll $5"},
+    {ANVIL_ARCH_X86, 4, false, false, true, "shll $4", "shll $5"},
+    {ANVIL_ARCH_X86, 29, false, false, false, "shll $30", "shll $29"},
+    {ANVIL_ARCH_X86, 30, false, false, false, "shll $30", "$31"},
+    {ANVIL_ARCH_X86_64, 4, false, false, false, "shlq $5", "shlq $4"},
+    {ANVIL_ARCH_X86_64, 4, true, false, false, "shll $4", "$5"},
+    {ANVIL_ARCH_ARM64, 4, false, false, false, "x1, #5", "#4"},
+    {ANVIL_ARCH_PPC32, 4, false, false, false, "slwi %r11, %r4, 5", "%r4, 4"},
+    {ANVIL_ARCH_PPC64, 4, false, false, false, "sldi %r11, %r4, 5", "%r4, 4"},
+    {ANVIL_ARCH_PPC64LE, 4, false, false, false, "sldi %r11, %r4, 5", "%r4, 4"},
+    {ANVIL_ARCH_ZARCH, 4, false, false, false, "SLLG  R3,R3,5", "R3,4"},
+    {ANVIL_ARCH_S390, 4, false, false, false, "SLL   R3,5", "R3,4"},
+    {ANVIL_ARCH_S370, 4, false, false, false, "SLL   R3,5", "R3,4"},
+    {ANVIL_ARCH_S370_XA, 4, false, false, false, "SLL   R3,5", "R3,4"},
+};
+
+/* `allowance` allocations succeed before one fails (SIZE_MAX: none fails). */
+static bool shifted_index_case_with(const shifted_index_case_t *target, size_t allowance)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "shifted");
+    unsigned bits = (unsigned)anvil_ctx_get_arch_info(ctx)->ptr_size * 8 / (target->narrow ? 2 : 1);
+    anvil_type_t *index_type = bits == 64 ? anvil_type_i64(ctx) : bits == 32 ? anvil_type_i32(ctx) : anvil_type_i16(ctx);
+    anvil_type_t *element = anvil_type_u16(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, element), index_type};
+    anvil_type_t *result = target->shared ? index_type : element;
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, result, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    int count = (int)target->count;
+    anvil_value_t *amount = bits == 64 ? anvil_const_i64(ctx, count) : bits == 32 ? anvil_const_i32(ctx, count) : anvil_const_i16(ctx, (int16_t)count);
+    anvil_value_t *index = anvil_build_shl(ctx, anvil_func_get_param(func, 1), amount, "index");
+    if (target->apart) {
+        anvil_block_t *next = anvil_block_create(func, "next");
+        anvil_build_br(ctx, next);
+        anvil_set_insert_point(ctx, next);
+    }
+    anvil_value_t *loaded = anvil_build_load(ctx, element, anvil_build_gep(ctx, element, anvil_func_get_param(func, 0), &index, 1, "element"), "loaded");
+    anvil_build_ret(ctx, target->shared ? anvil_build_add(ctx, anvil_build_zext(ctx, loaded, index_type, "wide"), index, "sum") : loaded);
+    char *assembly = NULL;
+    size_t length = 0;
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_error_t status = anvil_module_codegen(module, &assembly, &length);
+    anvil_test_disable_alloc_fail(ctx);
+    bool generated = status == ANVIL_OK && assembly;
+    bool valid = allowance != SIZE_MAX ? (generated ? strstr(assembly, target->expect) && !strstr(assembly, target->reject) : status != ANVIL_OK)
+                                       : generated && strstr(assembly, target->expect) && !strstr(assembly, target->reject);
+    if (!valid)
+        fprintf(stderr, "shifted index: arch=%d count=%u narrow=%d shared=%d apart=%d expect=%s reject=%s\n%s\n", (int)target->arch, target->count,
+                target->narrow, target->shared, target->apart, target->expect, target->reject, assembly ? assembly : "");
+    CHECK(valid, "a shifted GEP index scales by the shift");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return generated;
+}
+
+static void shifted_index_case(const shifted_index_case_t *target)
+{
+    shifted_index_case_with(target, SIZE_MAX);
+}
+
+/* Every allocation of code generation failing in turn: an error, or the
+ * same code once enough succeed. */
+static void shifted_index_allocation_failures(void)
+{
+    bool completed = false;
+    for (size_t allowance = 0; allowance < 2000 && !completed; allowance++)
+        completed = shifted_index_case_with(&shifted_index_cases[0], allowance);
+    CHECK(completed, "shifted index allocation failures run to completion");
+}
+
 int main(void)
 {
+    for (size_t i = 0; i < sizeof(shifted_index_cases) / sizeof(shifted_index_cases[0]); i++)
+        shifted_index_case(&shifted_index_cases[i]);
+    shifted_index_allocation_failures();
     run_arch(ANVIL_ARCH_ARM64, "ARM64");
     run_arch(ANVIL_ARCH_X86, "x86");
     run_arch(ANVIL_ARCH_X86_64, "x86-64");

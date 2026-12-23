@@ -862,6 +862,69 @@ static void test_bit_branch(void)
     }
 }
 
+/* (x & 16) ? a + b : a - b with the add and subtract between the AND and
+ * its compare: the branch reads the flags of a test or compare printed right
+ * before it, never a test at the AND, as the add and subtract after it set
+ * the flags. */
+static void test_bit_branch_flags(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+        const char *branch;
+        const char *tests[3];
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\tj", {"\ttest", "\tcmp"}},
+        {ANVIL_ARCH_X86, ANVIL_CPU_GENERIC, "\tj", {"\ttest", "\tcmp"}},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, "         J", {"         TML", "         CHI ", "         LTR "}},
+    };
+    static const anvil_opt_level_t levels[] = {ANVIL_OPT_NONE, ANVIL_OPT_STANDARD};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (size_t l = 0; l < sizeof(levels) / sizeof(levels[0]); l++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+            if (cases[c].cpu != ANVIL_CPU_GENERIC)
+                anvil_ctx_set_cpu(ctx, cases[c].cpu);
+            anvil_ctx_set_opt_level(ctx, levels[l]);
+            anvil_module_t *module = anvil_module_create(ctx, "FLAGS");
+            anvil_type_t *u32 = anvil_type_u32(ctx);
+            anvil_type_t *params[] = {u32, u32, u32};
+            anvil_func_t *func = anvil_func_create(module, "F", anvil_type_func(ctx, u32, params, 3, false), ANVIL_LINK_EXTERNAL);
+            anvil_block_t *set = anvil_block_create(func, "set"), *clear = anvil_block_create(func, "clear");
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *x = anvil_func_get_param(func, 0), *a = anvil_func_get_param(func, 1), *b = anvil_func_get_param(func, 2);
+            anvil_value_t *bit = anvil_build_and(ctx, x, anvil_const_u32(ctx, 16), "bit");
+            anvil_value_t *sum = anvil_build_add(ctx, a, b, "sum");
+            anvil_value_t *difference = anvil_build_sub(ctx, a, b, "difference");
+            anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, bit, anvil_const_u32(ctx, 0), "on"), set, clear);
+            anvil_set_insert_point(ctx, set);
+            anvil_build_ret(ctx, sum);
+            anvil_set_insert_point(ctx, clear);
+            anvil_build_ret(ctx, difference);
+            char *assembly = NULL;
+            size_t length = 0;
+            bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+            const char *branch = NULL;
+            for (const char *line = built ? strchr(assembly, '\n') : NULL; line && !branch; line = strchr(line + 1, '\n'))
+                if (strncmp(line + 1, cases[c].branch, strlen(cases[c].branch)) == 0)
+                    branch = line + 1;
+            const char *previous = branch && branch - 1 > assembly ? branch - 2 : NULL;
+            while (previous && previous > assembly && previous[-1] != '\n')
+                previous--;
+            bool ok = false;
+            for (size_t t = 0; previous && t < sizeof(cases[c].tests) / sizeof(cases[c].tests[0]) && cases[c].tests[t]; t++)
+                ok |= strncmp(previous, cases[c].tests[t], strlen(cases[c].tests[t])) == 0;
+            char message[128];
+            snprintf(message, sizeof(message), "arch %d level %d: a test or compare is right before the bit's branch", (int)cases[c].arch, (int)levels[l]);
+            CHECK(ok, message);
+            if (!ok && assembly)
+                fprintf(stderr, "%s\n", assembly);
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+    }
+}
+
 /* The last occurrence of `needle` in `text` before `end` (NULL: none). */
 static const char *last_before(const char *text, const char *end, const char *needle)
 {
@@ -4067,6 +4130,36 @@ static void test_x86_carry_add_keeps_its_load(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* x + (a u< *p) on x86: a load folds into the compare, a memory operand
+ * of cmp (on i386 *p or the incoming argument a), and the add still takes
+ * the compare's carry (adc $0, no setb). */
+static void test_x86_carry_compare_keeps_its_folded_load(void)
+{
+    static const anvil_arch_t archs[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86};
+    for (size_t a = 0; a < sizeof(archs) / sizeof(archs[0]); a++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(archs[a], NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "carry_compare_load");
+        anvil_type_t *u32 = anvil_type_u32(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, u32), u32, u32};
+        anvil_func_t *func = anvil_func_create(module, "count", anvil_type_func(ctx, u32, params, 3, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *bound = anvil_build_load(ctx, u32, anvil_func_get_param(func, 0), "bound");
+        anvil_value_t *below = anvil_build_cmp_ult(ctx, anvil_func_get_param(func, 1), bound, "below");
+        anvil_build_ret(ctx, anvil_build_add(ctx, anvil_func_get_param(func, 2), anvil_build_zext(ctx, below, u32, "carry"), "sum"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, "\tadcl $0, ") &&
+                     !strstr(assembly, "\tsetb ") && (strstr(assembly, "\tcmpl (") || (archs[a] == ANVIL_ARCH_X86 && strstr(assembly, ", 8(%esp)\n\tadcl")));
+        CHECK(valid, archs[a] == ANVIL_ARCH_X86 ? "i386: a compare with a folded load still feeds adc" : "x86-64: a compare with a folded load still feeds adc");
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* i386 passes constant arguments on the stack as immediates: callee(7, 0)
  * stores $7 and $0 into the outgoing area, with no register for them. */
 static void test_x86_constant_stack_arguments(void)
@@ -4576,6 +4669,7 @@ int main(void)
     test_storage_immediate_compares();
     test_systemz_carry_and_shift();
     test_x86_carry_add_keeps_its_load();
+    test_x86_carry_compare_keeps_its_folded_load();
     test_x86_constant_stack_arguments();
     test_in_place_unary();
     test_x86_64_stack_argument_fold();
@@ -4586,6 +4680,7 @@ int main(void)
     test_record_of_narrow_and();
     test_bit_branch();
     test_bit_test_flags_kept();
+    test_bit_branch_flags();
     test_early_return_before_frame();
     test_systemz_compare_value();
     test_systemz_compare_select();

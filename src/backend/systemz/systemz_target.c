@@ -65,7 +65,7 @@ anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func
 size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element)
 {
     size_t count;
-    const anvil_vector_isa_t *table = systemz_scalar_table(systemz_backend_desc(be), &count);
+    const anvil_vector_isa_t *table = systemz_scalar_table(&count);
     return anvil_vector_isa_widest_bytes(table, count, be->ctx, element);
 }
 
@@ -96,12 +96,12 @@ anvil_mem_lowering_t anvil_systemz_backend_mem_lowering(anvil_backend_t *be, con
     return ANVIL_MEM_LOWER_EXPAND;
 }
 
-/* The variant's scalar table (systemz_scalar.c): no vector operation. */
+/* The scalar table (systemz_scalar.c): no vector operation. */
 unsigned anvil_systemz_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
 {
     size_t count;
-    const anvil_vector_isa_t *table = systemz_scalar_table(systemz_backend_desc(be), &count);
-    return anvil_vector_isa_cost(table, count, be->ctx, operation, type, shape);
+    const anvil_vector_isa_t *table = systemz_scalar_table(&count);
+    return be ? anvil_vector_isa_cost(table, count, be->ctx, operation, type, shape) : 0;
 }
 
 /* On z/Architecture models, divisions take tens of cycles beside a

@@ -134,11 +134,15 @@ static bool describe_location(const anvil_value_t *pointer, size_t size, bool pe
         else if (base->data.instr->op != ANVIL_OP_BITCAST)
         {
             /* A variable index: this address is the root, constant offsets
-             * from it still apart; or, peeled, the index joins the location. */
+             * from it still apart; or, peeled, the index joins the location
+             * (add_gep_offset stops there with the constant steps before it
+             * added: variable_index starts over). */
             int64_t offset = location->offset;
-            if (!add_gep_offset(base->data.instr, &offset) &&
-                (!peel || location->index || !anvil_memory_variable_index(base->data.instr, &offset, &location->index, &location->scale)))
-                break;
+            if (!add_gep_offset(base->data.instr, &offset)) {
+                offset = location->offset;
+                if (!peel || location->index || !anvil_memory_variable_index(base->data.instr, &offset, &location->index, &location->scale))
+                    break;
+            }
             location->offset = offset;
         }
         location->base = source;
@@ -174,6 +178,15 @@ bool anvil_memory_offset(const anvil_value_t *pointer, const anvil_value_t **roo
         return false;
     *root = location.base;
     *offset = location.offset;
+    return true;
+}
+
+bool anvil_memory_indexed_offset(const anvil_value_t *pointer, anvil_memory_address_t *address)
+{
+    memory_location_t location;
+    if (!address || !describe_location(pointer, 1, true, &location))
+        return false;
+    *address = (anvil_memory_address_t){location.base, location.index, location.index ? location.scale : 0, location.offset};
     return true;
 }
 

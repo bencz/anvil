@@ -221,9 +221,9 @@ typedef enum {
 
 2. Describe it in `src/core/op_info.c`: its dump name, its flags (`ANVIL_OPF_RESULT` when it defines a value, `PURE`,
    `COMMUTATIVE`, `TRAPS`, `MEMORY`, `FP_ENV`, `TERMINATOR`, `LANES` when the shared lowering gives it a lane-wise vector
-   form) and its operand counts (`FIXED(n)`, `AT_LEAST(n)` or `RANGE(least, most)`). The verifier checks the operand count, the result's
-   presence and every operand's owner from this entry before the operation's own rules; CSE and the vector lowering
-   read the counts too.
+   form, `COUNT` when its second operand is a shift amount of any integer width) and its operand counts (`FIXED(n)`,
+   `AT_LEAST(n)` or `RANGE(least, most)`). The verifier checks the operand count, the result's presence and every
+   operand's owner from this entry before the operation's own rules; CSE and the vector lowering read the counts too.
 
 ```c
     [ANVIL_OP_NEW_OP] = {"new_op", ANVIL_OPF_PURE | ANVIL_OPF_RESULT, FIXED(1)},

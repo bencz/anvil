@@ -6,6 +6,8 @@
 #include "switch_lower.h"
 #include "wide_mir.h"
 
+#include "anvil/anvil_analysis.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -243,6 +245,7 @@ void anvil_ir_lower_destroy(anvil_ir_lower_t *lower)
     anvil_lower_map_destroy(&lower->constants);
     anvil_lower_map_destroy(&lower->reversed);
     anvil_lower_map_destroy(&lower->incoming_words);
+    anvil_lower_map_destroy(&lower->shifted_indices);
 }
 
 bool anvil_ir_record_incoming_word(anvil_ir_lower_t *lower, const anvil_value_t *value, anvil_mir_vreg_t word)
@@ -648,6 +651,46 @@ static anvil_mir_vreg_t pointer_register(anvil_ir_lower_t *lower, anvil_value_t 
     return value != ANVIL_MIR_NO_VREG ? anvil_ir_pointer_width(lower, value, false) : ANVIL_MIR_NO_VREG;
 }
 
+/* `gep`'s variable index `index` as x << c: a constant c, the shift in
+ * the GEP's block (one hoisted out of a loop stays there, read through a
+ * scaled address) and as wide as a pointer (the address wraps alike), the
+ * scale times 2^c still a pointer-wide value. */
+static bool shifted_index(const anvil_ir_lower_t *lower, const anvil_instr_t *gep, const anvil_value_t *index, size_t scale)
+{
+    const anvil_instr_t *shift = index->kind == ANVIL_VAL_INSTR ? index->data.instr : NULL;
+    if (!shift || shift->op != ANVIL_OP_SHL || shift->num_operands != 2 || shift->operands[1]->kind != ANVIL_VAL_CONST_INT || shift->parent != gep->parent ||
+        !anvil_type_is_integer(index->type) || anvil_ir_is_pair(lower, index->type) || anvil_type_bit_width(index->type) != lower->pointer_bits)
+        return false;
+    uint64_t count = anvil_const_int_unsigned_value(shift->operands[1]);
+    uint64_t largest = anvil_opt_width_mask(lower->pointer_bits) >> 1;
+    return count && count < lower->pointer_bits && scale && scale <= (largest >> count);
+}
+
+bool anvil_ir_plan_shifted_indices(anvil_ir_lower_t *lower)
+{
+    anvil_def_use_t readers;
+    bool built = false, ok = true;
+    for (anvil_block_t *block = lower->func->blocks; block && ok; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr && ok; instr = instr->next) {
+            anvil_type_t *walk = instr->aux_type;
+            for (size_t operand = 1; instr->op == ANVIL_OP_GEP && walk && operand < instr->num_operands && ok; operand++) {
+                anvil_value_t *index = instr->operands[operand];
+                anvil_gep_step_t step;
+                if (!anvil_gep_analyze_step(&walk, index, operand - 1, &step))
+                    break;
+                if (index->kind == ANVIL_VAL_CONST_INT || step.kind != ANVIL_GEP_STEP_SCALE || !shifted_index(lower, instr, index, step.amount))
+                    continue;
+                if (!built)
+                    ok = built = anvil_def_use_build(lower->func, &readers);
+                if (ok && anvil_def_use_count(&readers, index) == 1)
+                    ok = anvil_lower_map_put(&lower->shifted_indices, index, 1, 0, false);
+            }
+        }
+    if (built)
+        anvil_def_use_destroy(&readers);
+    return ok;
+}
+
 bool anvil_ir_lower_gep(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 {
     if (instr->num_operands < 2 || !instr->result || !instr->aux_type)
@@ -673,6 +716,10 @@ bool anvil_ir_lower_gep(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
         if (step.kind != ANVIL_GEP_STEP_SCALE)
             return false;
         all_constant = false;
+        if (anvil_lower_map_find(&lower->shifted_indices, index_value)) {
+            step.amount <<= anvil_const_int_unsigned_value(index_value->data.instr->operands[1]);
+            index_value = index_value->data.instr->operands[0];
+        }
         anvil_mir_vreg_t index = anvil_ir_address_word(lower, index_value, index_value->type->is_signed);
         anvil_mir_vreg_t scaled = index;
         if (index != ANVIL_MIR_NO_VREG && step.amount != 1) {

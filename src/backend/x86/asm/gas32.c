@@ -41,7 +41,12 @@ static uint64_t x86_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
                    ? UINT64_C(1) << X86_ECX
                    : 0;
     case ANVIL_MIR_OP_SCALAR:
-        /* A rotation by a variable count reads it from CL. */
+        /* A rotation by a variable count reads it from CL; ABS works in
+         * ECX (x86_gas_emit_abs). */
+        if (info->ir_op == ANVIL_OP_ABS) {
+            const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(x86_scalar_isa, x86_scalar_isa_count, mir, index, info, anvil_mir_func_cpu_features(mir));
+            return isa && x86_gas_abs_scratch(mir, index, isa->mnemonic) ? UINT64_C(1) << X86_ECX : 0;
+        }
         if (info->ir_op == ANVIL_OP_ROTL)
             return !x86_gas_facts_imm(mir, facts, true, anvil_mir_get_instr_use(mir, index, 1), &count) ? UINT64_C(1) << X86_ECX : 0;
         return x86_bit_scan_cmov(mir, index, info) ? UINT64_C(1) << X86_ECX : 0;
@@ -503,6 +508,10 @@ static void x86_emit_scalar(x86_mir_emit_t *emit, size_t instr_index, const anvi
         x86_emit_sse(emit, isa, instr_index, info);
         return;
     }
+    if (info->ir_op == ANVIL_OP_ABS) {
+        x86_gas_emit_abs(&emit->base, instr_index, info, isa->mnemonic, X86_ECX);
+        return;
+    }
     if (info->ir_op != ANVIL_OP_UMULH && info->ir_op != ANVIL_OP_SMULH) {
         emit->fp->apply(emit, isa->mnemonic, info->def, a);
         return;
@@ -914,7 +923,7 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
     memset(&emit, 0, sizeof(emit));
     emit.base.test_at = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.base.carry);
-    emit.base.fold_target = emit.base.scaled_add = emit.base.fold_extension = SIZE_MAX;
+    emit.base.fold_target = emit.base.scaled_add = emit.base.fold_extension = emit.base.complement_at = SIZE_MAX;
     emit.base.mir = mir;
     emit.source_func = func;
     emit.desc = desc;

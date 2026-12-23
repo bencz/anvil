@@ -1113,6 +1113,23 @@ static anvil_int_facts_t facts_of_operation(const anvil_instr_t *instr, anvil_in
         bounds.smin = ~left.smax;
         bounds.smax = ~left.smin;
         break;
+    case ANVIL_OP_ABS:
+        /* A value with its sign bit clear is its own; otherwise the low
+         * zeros and the lowest one survive negation.  A no-wrap ABS (its
+         * operand never the most negative value) is never negative. */
+        if (left.zero & anvil_opt_sign_bit(width)) {
+            bits = left;
+            bounds = left;
+        } else {
+            uint64_t low_zeros = left.zero & ~(left.zero + 1);
+            bits.zero = low_zeros;
+            bits.one = left.one & (low_zeros + 1);
+        }
+        if (no_wrap && !is_unsigned) {
+            bits.zero |= anvil_opt_sign_bit(width);
+            bounds.smin = bounds.smin > 0 ? bounds.smin : 0;
+        }
+        break;
     case ANVIL_OP_NEG:
         bits = sum_bits(anvil_opt_facts_constant(0, width), left, width, true);
         bounds = sum_bounds(anvil_opt_facts_constant(0, width), left, width, true, no_wrap && is_unsigned, no_wrap && !is_unsigned);
@@ -1121,6 +1138,11 @@ static anvil_int_facts_t facts_of_operation(const anvil_instr_t *instr, anvil_in
     case ANVIL_OP_SUB:
         bits = sum_bits(left, right, width, instr->op == ANVIL_OP_SUB);
         bounds = sum_bounds(left, right, width, instr->op == ANVIL_OP_SUB, no_wrap && is_unsigned, no_wrap && !is_unsigned);
+        /* A no-wrap absolute value written out, as a no-wrap ABS. */
+        if (no_wrap && !is_unsigned && anvil_opt_sign_mask_magnitude(instr)) {
+            bits.zero |= anvil_opt_sign_bit(width);
+            bounds.smin = bounds.smin > 0 ? bounds.smin : 0;
+        }
         break;
     case ANVIL_OP_MUL: {
         bool square = instr->num_operands == 2 && instr->operands[0] == instr->operands[1];

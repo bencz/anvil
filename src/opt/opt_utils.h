@@ -218,15 +218,31 @@ static inline bool anvil_opt_is_int_constant(const anvil_value_t *value, int64_t
     return value->kind == ANVIL_VAL_CONST_INT && value->data.i == constant;
 }
 
+/* Whether `instr` is (x ^ s) - s, s = x >> (w - 1) arithmetic: the
+ * absolute value as const_fold.c's write_abs spells it on a scalar. */
+static inline bool anvil_opt_sign_mask_magnitude(const anvil_instr_t *instr)
+{
+    if (instr->op != ANVIL_OP_SUB || instr->num_operands != 2 || !instr->result || instr->operands[0]->kind != ANVIL_VAL_INSTR ||
+        instr->operands[1]->kind != ANVIL_VAL_INSTR || !anvil_type_is_integer(instr->result->type))
+        return false;
+    const anvil_instr_t *flipped = instr->operands[0]->data.instr, *sign = instr->operands[1]->data.instr;
+    if (sign->op != ANVIL_OP_SAR || sign->num_operands != 2 || !anvil_opt_is_int_constant(sign->operands[1], (int64_t)anvil_type_bit_width(instr->result->type) - 1) ||
+        flipped->op != ANVIL_OP_XOR || flipped->num_operands != 2)
+        return false;
+    const anvil_value_t *x = sign->operands[0];
+    return (flipped->operands[0] == x && flipped->operands[1] == instr->operands[1]) || (flipped->operands[1] == x && flipped->operands[0] == instr->operands[1]);
+}
+
 /* The simpler form of SELECT `instr` (in a block): equal arms are that
  * arm, a known condition picks one, x != 0 ? e(x) : e(0) is e(x) (e integer
  * operations of x, such as a bit count), a select of a comparison of its
  * arms becomes their minimum or maximum in place (*changed) where the
  * target prices it (vectors; scalars of two variables), select(c, 1, 0) is
  * zext(c),
- * select(c, -1, 0) sext(c) (both inserted before it), and select(c, x +/- 1,
- * x) becomes x +/- zext(c) in place (*changed).  NULL when nothing folds
- * or an allocation fails.  Constant folding and the if-conversion of
+ * select(c, -1, 0) sext(c) (both inserted before it), select(c, x +/- 1,
+ * x) becomes x +/- zext(c) and select(x < 0, -x, x) the absolute value
+ * (ABS where the target prices it) in place (*changed).  NULL when nothing
+ * folds or an allocation fails.  Constant folding and the if-conversion of
  * simplify_cfg apply it (const_fold.c). */
 anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, bool *changed);
 
@@ -246,6 +262,11 @@ bool anvil_opt_clean_cfg(anvil_func_t *func, bool *changed);
  * `either`, their OR) one compare: two tests bounding one value against
  * constants, or two range checks whose starts differ in one bit. */
 bool anvil_opt_tests_combine(const anvil_value_t *first, const anvil_value_t *second, bool either);
+
+/* The cost of the absolute value of `vector`'s lanes (a vector type only): the target's ABS
+ * lane form, else the sequence the legalization writes in its place (the
+ * sign mask, XOR and SUB); 0 when it has neither (const_fold.c). */
+unsigned anvil_opt_abs_lanes_cost(anvil_ctx_t *ctx, anvil_type_t *vector);
 
 /* A detached PHI with room for `capacity` incoming values (appended with
  * anvil_opt_phi_append); NULL when an allocation fails. */
@@ -665,6 +686,7 @@ static inline bool anvil_opt_pure(const anvil_instr_t *instr)
     case ANVIL_OP_UMULH:
     case ANVIL_OP_SMULH:
     case ANVIL_OP_NEG:
+    case ANVIL_OP_ABS:
     case ANVIL_OP_AND:
     case ANVIL_OP_OR:
     case ANVIL_OP_XOR:

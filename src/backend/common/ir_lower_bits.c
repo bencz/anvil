@@ -4,7 +4,8 @@
  * has: a count of a narrow integer from its 32-bit zero extension, a
  * 64-bit value on a word-pair target from its words, a trailing count
  * from the population or leading count of the zeros below the lowest one
- * bit, a 32-bit leading count from a 64-bit one, a 64-bit byte swap from
+ * bit or by a de Bruijn lookup (anvil_bit_route: the cheapest), a 32-bit
+ * leading count from a 64-bit one, a 64-bit byte swap from
  * the 32-bit ones of its halves.  What remains is the generic sequence
  * (population count by the SWAR sum and a multiply, leading count as the
  * population of the complement of the value with every bit below its
@@ -15,6 +16,8 @@
  * only a store writes, folds into the access where the table prices it in
  * the LOAD or STORE shape: a byte-reversed access (MIR byte_reversed). */
 #include "ir_lower.h"
+
+#include <string.h>
 
 enum { PAIR_WORD_BITS = ANVIL_IR_PAIR_WORD_BYTES * 8 };
 
@@ -115,11 +118,69 @@ static anvil_mir_vreg_t leading(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, uns
     return less ? with_constant(lower, ANVIL_MIR_OP_SUB, bits, count, less) : count;
 }
 
+uint64_t anvil_ir_trailing_table(unsigned bits, char table[ANVIL_IR_TRAILING_TABLE_BYTES], unsigned *shift)
+{
+    /* De Bruijn sequences whose top log2(bits) bits are zero: 1 indexes
+     * entry 0, as 0 does. */
+    uint64_t multiplier = bits == 64 ? UINT64_C(0x03F79D71B4CB0A89) : UINT64_C(0x077CB531);
+    *shift = bits - (anvil_bit_length(bits) - 1);
+    for (unsigned count = 0; count < bits; count++)
+        table[((multiplier << count) & anvil_opt_width_mask(bits)) >> *shift] = (char)(count + 1);
+    table[bits] = '\0';
+    return multiplier;
+}
+
+/* The label of `value` among the function's string literals, added when
+ * none holds it yet. */
+static bool function_literal(anvil_mir_func_t *mir, const char *value, const char **label)
+{
+    anvil_mir_string_literal_info_t info;
+    for (size_t at = 0; at < anvil_mir_num_string_literals(mir); at++) {
+        if (anvil_mir_get_string_literal_info(mir, at, &info) && strcmp(info.value, value) == 0) {
+            *label = info.label;
+            return true;
+        }
+    }
+    return anvil_mir_add_string_literal(mir, value, label) >= 0;
+}
+
+/* The trailing count of x by its de Bruijn lookup: (x & -x) times the
+ * sequence leaves the lowest one bit's index in the top log2(bits) bits,
+ * which index the function's literal of the counts plus one, one per
+ * width however many counts read it (a string literal: no count byte may
+ * be its terminating zero).  A zero operand indexes entry 0, the count of
+ * 1; where it may be one, the width is added to that 0 under
+ * (x & -x) - 1, all ones only then. */
+static anvil_mir_vreg_t table_trailing(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, unsigned bits, bool nonzero)
+{
+    char table[ANVIL_IR_TRAILING_TABLE_BYTES];
+    unsigned shift;
+    uint64_t multiplier = anvil_ir_trailing_table(bits, table, &shift);
+    const char *label = NULL;
+    anvil_mir_vreg_t lowest = instr(lower, ANVIL_MIR_OP_AND, bits, x, instr(lower, ANVIL_MIR_OP_NEG, bits, x, ANVIL_MIR_NO_VREG));
+    anvil_mir_vreg_t index = with_constant(lower, ANVIL_MIR_OP_SHR, bits, with_constant(lower, ANVIL_MIR_OP_MUL, bits, lowest, multiplier), shift);
+    anvil_mir_vreg_t base = index != ANVIL_MIR_NO_VREG && function_literal(lower->mir, table, &label)
+                                ? anvil_ir_symbol_address(lower, label, NULL)
+                                : ANVIL_MIR_NO_VREG;
+    anvil_mir_vreg_t offset = base != ANVIL_MIR_NO_VREG ? anvil_ir_resize(lower, index, (uint16_t)lower->pointer_bits) : ANVIL_MIR_NO_VREG;
+    anvil_mir_vreg_t address = instr(lower, ANVIL_MIR_OP_ADD, lower->pointer_bits, base, offset);
+    anvil_mir_vreg_t entry = address != ANVIL_MIR_NO_VREG ? new_word(lower, 8) : ANVIL_MIR_NO_VREG;
+    if (entry == ANVIL_MIR_NO_VREG || !anvil_ir_add_access(lower, ANVIL_MIR_OP_LOAD, entry, &address, 1, 0))
+        return ANVIL_MIR_NO_VREG;
+    anvil_mir_vreg_t count = with_constant(lower, ANVIL_MIR_OP_SUB, bits, anvil_ir_resize(lower, entry, (uint16_t)bits), 1);
+    if (nonzero)
+        return count;
+    anvil_mir_vreg_t empty = with_constant(lower, ANVIL_MIR_OP_SAR, bits, with_constant(lower, ANVIL_MIR_OP_SUB, bits, lowest, 1), bits - 1);
+    return instr(lower, ANVIL_MIR_OP_ADD, bits, count, with_constant(lower, ANVIL_MIR_OP_AND, bits, empty, bits));
+}
+
 static anvil_mir_vreg_t trailing(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, unsigned bits, bool nonzero)
 {
     anvil_bit_route_t how = route(lower, ANVIL_OP_CTTZ, bits);
     if (how == ANVIL_BIT_ROUTE_PRICED)
         return scalar(lower, ANVIL_OP_CTTZ, bits, x, nonzero);
+    if (how == ANVIL_BIT_ROUTE_TABLE)
+        return table_trailing(lower, x, bits, nonzero);
     if (how == ANVIL_BIT_ROUTE_LEADING && nonzero) {
         /* x & -x keeps the lowest one alone: its index is bits - 1 less
          * its leading zeros. */
@@ -129,7 +190,7 @@ static anvil_mir_vreg_t trailing(anvil_ir_lower_t *lower, anvil_mir_vreg_t x, un
     /* ~x & (x - 1): ones exactly where x has its trailing zeros. */
     anvil_mir_vreg_t below = instr(lower, ANVIL_MIR_OP_AND, bits, instr(lower, ANVIL_MIR_OP_NOT, bits, x, ANVIL_MIR_NO_VREG),
                                    with_constant(lower, ANVIL_MIR_OP_SUB, bits, x, 1));
-    if (how != ANVIL_BIT_ROUTE_LEADING)
+    if (how == ANVIL_BIT_ROUTE_POPULATION)
         return population(lower, below, bits);
     return instr(lower, ANVIL_MIR_OP_SUB, bits, constant(lower, bits, bits), leading(lower, below, bits, 0, false));
 }

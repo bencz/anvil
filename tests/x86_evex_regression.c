@@ -222,8 +222,9 @@ static void check_rows(void)
         snprintf(message, sizeof(message), "rows on cpu %d (arch %d, missing %llx)", (int)cpus[entry].cpu, (int)cpus[entry].arch,
                  (unsigned long long)cpus[entry].missing);
         check((anvil_vector_shape_cost(ctx, ANVIL_OP_SAR, quads, ANVIL_VECTOR_SHAPE_LANES) != 0) == evex, message, "64-bit lane shift");
-        /* i386 takes no 64-bit count or reduction result: a register pair. */
-        check((anvil_vector_shape_cost(ctx, ANVIL_OP_SAR, quads, ANVIL_VECTOR_SHAPE_UNIFORM) != 0) == (evex && !i386), message, "64-bit uniform shift");
+        /* i386 takes no 64-bit reduction result (a register pair); a count
+         * in a pair counts by its low word (`vmovd` of it). */
+        check((anvil_vector_shape_cost(ctx, ANVIL_OP_SAR, quads, ANVIL_VECTOR_SHAPE_UNIFORM) != 0) == evex, message, "64-bit uniform shift");
         check((anvil_vector_shape_cost(ctx, ANVIL_OP_MUL, quads, ANVIL_VECTOR_SHAPE_LANES) != 0) == evex, message, "64-bit multiply");
         check((anvil_vector_shape_cost(ctx, ANVIL_OP_CMP_ULT, unsigned_quads, ANVIL_VECTOR_SHAPE_LANES) != 0) == evex, message, "64-bit unsigned compare");
         check((anvil_vector_shape_cost(ctx, ANVIL_OP_REDUCE_UMAX, unsigned_quads, ANVIL_VECTOR_SHAPE_LANES) != 0) == (evex && !i386), message,

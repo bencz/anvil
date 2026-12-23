@@ -112,6 +112,9 @@ struct anvil_ir_lower {
      * own vreg, the INCOMING_STACK_ARG's result, is what an argument passed
      * on in place must be (anvil_mir_optimize_before_allocation). */
     anvil_lower_map_t incoming_words;
+    /* GEP indices x << c the GEP scales x for instead
+     * (anvil_ir_plan_shifted_indices). */
+    anvil_lower_map_t shifted_indices;
     /* Sibling calls: whether the function may make them
      * (anvil_func_makes_sibling_calls), the bytes of its incoming
      * stack-argument area (lower_params records them; a callee's stack
@@ -234,12 +237,24 @@ bool anvil_ir_lower_switch(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
  * (ir_lower_bits.c). */
 bool anvil_ir_bit_instr(const anvil_instr_t *instr);
 bool anvil_ir_lower_bit_instr(anvil_ir_lower_t *lower, const anvil_instr_t *bit);
+/* The de Bruijn lookup of a `bits`-bit trailing count (32 or 64,
+ * ANVIL_BIT_ROUTE_TABLE): returns the multiplier m and fills `table`, a
+ * string of `bits` bytes, where for x != 0 the byte at
+ * ((x & -x) * m mod 2^bits) >> *shift (bits - log2(bits)) is x's count
+ * plus one. */
+enum { ANVIL_IR_TRAILING_TABLE_BYTES = 65 };
+uint64_t anvil_ir_trailing_table(unsigned bits, char table[ANVIL_IR_TRAILING_TABLE_BYTES], unsigned *shift);
 /* Records which BSWAPs fold into accesses: one of a 32- or 64-bit load
  * nothing else reads, or whose result is read only by a store writing it,
  * where the target prices BSWAP in the LOAD or STORE shape. */
 bool anvil_ir_plan_reversed_accesses(anvil_ir_lower_t *lower);
 /* The BSWAP a load or store performs as a byte-reversed access, or NULL. */
 const anvil_instr_t *anvil_ir_reversed_access(const anvil_ir_lower_t *lower, const anvil_instr_t *access);
+
+/* Records the GEP indices computed as x << c (a constant c), as wide as a
+ * pointer, in the GEP's block, that nothing else reads: the GEP scales x by
+ * 2^c more instead of reading the shift. */
+bool anvil_ir_plan_shifted_indices(anvil_ir_lower_t *lower);
 
 /* Frees what anvil_ir_lower_t owns (the maps). */
 void anvil_ir_lower_destroy(anvil_ir_lower_t *lower);

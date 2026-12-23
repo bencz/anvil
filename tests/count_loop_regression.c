@@ -971,23 +971,19 @@ static void test_runtime_unroll_policy(void)
     CHECK(unrolled_loads(ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, 2) == 5, "G3: a body of seven, its counter branch one slot, runs four copies");
 }
 
-/* Whether `assembly` sets a register to -x and moves x itself into CTR
- * right after (`neg %rJ, %rX` then `mtctr %rX`). */
+/* Whether `assembly` moves x itself into CTR and then sets a register to
+ * -x (`mtctr %rX` then `neg %rJ, %rX`, J possibly X). */
 static bool negated_count_moves_source(const char *assembly)
 {
-    for (const char *at = assembly; at && (at = strstr(at, "\tneg %r")); at++) {
-        const char *comma = strchr(at, ',');
-        const char *end = comma ? strchr(comma, '\n') : NULL;
-        if (!end || comma[1] != ' ')
+    for (const char *at = assembly; at && (at = strstr(at, "\tmtctr %r")); at++) {
+        const char *source = at + strlen("\tmtctr ");
+        const char *end = strchr(source, '\n');
+        size_t length = end ? (size_t)(end - source) : 0;
+        if (length == 0 || length >= 16 || strncmp(end + 1, "\tneg %r", strlen("\tneg %r")) != 0)
             continue;
-        char source[16], expected[32];
-        size_t length = (size_t)(end - (comma + 2));
-        if (length == 0 || length >= sizeof(source))
-            continue;
-        memcpy(source, comma + 2, length);
-        source[length] = '\0';
-        snprintf(expected, sizeof(expected), "\n\tmtctr %s\n", source);
-        if (strncmp(end, expected, strlen(expected)) == 0)
+        const char *comma = strchr(end + 1, ',');
+        const char *line_end = comma ? strchr(comma, '\n') : NULL;
+        if (line_end && comma[1] == ' ' && (size_t)(line_end - (comma + 2)) == length && strncmp(comma + 2, source, length) == 0)
             return true;
     }
     return false;

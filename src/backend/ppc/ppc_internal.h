@@ -153,6 +153,15 @@ typedef struct {
     size_t rotate_target, rotate_skip;  /* rotate_skip: a zero extension between */
     anvil_mir_vreg_t rotate_source;
     anvil_rotate_mask_t rotate;
+    /* A bit-field insert printed at its OR (insert.insert; SIZE_MAX: none
+     * pending), its other members printing nothing. */
+    anvil_bitfield_insert_t insert;
+    /* A complement folded into the logic operation reading it (andc, orc,
+     * eqv), or a logic operation into its complement (nand, nor, eqv): the
+     * one printing both (SIZE_MAX: none), its record form and operands. */
+    size_t complement_at;
+    const char *complement_record;
+    anvil_mir_vreg_t complement_operands[2];
     /* A product folded into the add at madd_target (`maddld d, a, b, c`):
      * its factors and the add's other operand. */
     size_t madd_target;
@@ -161,6 +170,11 @@ typedef struct {
      * (`extswsli d, source, n`). */
     size_t extswsli_target;
     anvil_mir_vreg_t extswsli_source;
+    /* A 64-bit product of two sign-extended words printed at widening_at
+     * as mullw of the words (SIZE_MAX: none), the second extension
+     * (widening_skip) printing nothing as the first. */
+    size_t widening_at, widening_skip;
+    anvil_mir_vreg_t widening_sources[2];
     /* Carry chains and steps (anvil_mir_isel_carry_next): CA is the carry
      * of addc, addic or subfc (for a subtract: 1 when nothing is
      * borrowed), which the step reads. */
@@ -180,6 +194,9 @@ typedef struct {
     anvil_gnu_literal_pool_t literals;
     /* Per vreg: some instruction reads more than its low word. */
     bool *read_wide;
+    /* The function's natural loops: a mask that takes two instructions
+     * stays in a register inside them (ppc_takes_immediate). */
+    anvil_mir_natural_loops_t *loops;
     bool failed;
 } ppc_mir_emit_t;
 
@@ -523,8 +540,8 @@ enum {
 };
 /* The variant descriptor of a PowerPC backend. */
 const anvil_ppc_target_desc_t *ppc_backend_desc(const anvil_backend_t *be);
-/* Entries the variant may use (64-bit mode adds doubleword-GPR forms). */
-size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc);
+/* Its entries (the doubleword-GPR forms need ANVIL_FEATURE_PPC_64BIT_MODE). */
+extern const size_t ppc_vector_isa_count;
 
 #define ANVIL_PPC_BACKEND_OPS                                       \
     .init = anvil_ppc_backend_init,                                 \

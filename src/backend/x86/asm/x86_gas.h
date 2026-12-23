@@ -91,6 +91,10 @@ typedef struct {
     size_t scaled_add;
     anvil_mir_vreg_t scaled_value, scaled_index;
     unsigned scale;
+    /* With BMI1: a complement read only by an AND prints nothing, the AND
+     * at complement_at (SIZE_MAX: none) andn of complement_source. */
+    size_t complement_at;
+    anvil_mir_vreg_t complement_source, complement_other;
     /* The mode, as each printer states it: the pointer width, the stack
      * pointer, the register frame displacements count from and what is
      * added to them (set once the frame is laid out), the narrowest move of
@@ -294,6 +298,11 @@ void x86_gas_emit_copy(x86_gas_t *gas, anvil_mir_vreg_t dst, anvil_mir_vreg_t sr
  * the value's width. */
 bool x86_gas_load_zero_extends(void *ctx, const anvil_mir_instr_info_t *info, const anvil_mir_vreg_info_t *def);
 void x86_gas_emit_mov(x86_gas_t *gas, const anvil_mir_instr_info_t *info);
+/* ABS from the scalar table's row (`mnemonic`): mov, neg, cmovs, or the
+ * sign-spread form (sar, xor, sub); `scratch` a register the instruction
+ * declares as printer scratch where x86_gas_abs_scratch says so. */
+bool x86_gas_abs_scratch(const anvil_mir_func_t *mir, size_t index, const char *mnemonic);
+void x86_gas_emit_abs(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const char *mnemonic, int scratch);
 /* NEG, NOT and FABS. */
 void x86_gas_emit_unary(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 /* ZEXT and SEXT of a general register: nothing or a copy where the value

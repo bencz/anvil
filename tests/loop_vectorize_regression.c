@@ -648,6 +648,89 @@ static bool run_saturate_case(const saturate_case_t *test)
     return valid;
 }
 
+/* d[i] = |a[i]|: the absolute value of the lanes (ABS), of i32 elements
+ * and i64 directly and of narrow ones widened to i32 as C promotes them, where
+ * the target has the lane form or the sequence that replaces it (an
+ * arithmetic shift or a signed compare with zero for the sign mask, x86
+ * before SSSE3 and AVX-512).  The absolute value of a zero-extended lane is
+ * no lane operation (its sign is not the lane's): it stays scalar, as it
+ * does without either form. */
+typedef struct {
+    anvil_arch_t arch;
+    anvil_cpu_model_t cpu;
+    unsigned bits;
+    bool zero_extend;
+    const char *expected;   /* NULL: stays scalar */
+} abs_case_t;
+
+static const abs_case_t abs_cases[] = {
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 8, false, "pabsb"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 16, false, "pabsw"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, false, "pabsd"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 16, true, NULL},
+    {ANVIL_ARCH_X86_64, 0, 16, false, "psraw"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 32, false, "psrad"},
+    {ANVIL_ARCH_ARM64, 0, 8, false, "abs v"},
+    {ANVIL_ARCH_ARM64, 0, 32, false, "abs v"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 16, false, "vmaxsh"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 32, false, "vmaxsw"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, 8, false, "vmaxsb"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 64, false, "vmaxsd"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER7, 64, false, NULL},
+    {ANVIL_ARCH_ARM64, 0, 64, false, "abs v"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 64, false, "pcmpgtq"},
+};
+
+static bool run_abs_case(const abs_case_t *test)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(test->arch, NULL);
+    if (test->cpu)
+        anvil_ctx_set_cpu(ctx, test->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "absolute");
+    anvil_type_t *element = integer_type(ctx, test->bits, true), *wide = anvil_type_i32(ctx), *index_type = anvil_type_i32(ctx);
+    anvil_type_t *pointer = anvil_type_ptr(ctx, element);
+    anvil_type_t *params[] = {pointer, pointer, index_type};
+    anvil_func_t *func = anvil_func_create(module, "absolute", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *index = anvil_build_phi(ctx, index_type, "i");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, index, anvil_func_get_param(func, 2), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *lane = anvil_build_load(ctx, element, anvil_build_gep(ctx, element, anvil_func_get_param(func, 0), &index, 1, "address"), "lane");
+    anvil_value_t *value;
+    if (test->bits >= 32) {
+        value = anvil_build_abs(ctx, lane, "absolute");
+    } else {
+        anvil_value_t *widened = test->zero_extend ? anvil_build_zext(ctx, lane, wide, "widened") : anvil_build_sext(ctx, lane, wide, "widened");
+        value = anvil_build_trunc(ctx, anvil_build_abs(ctx, widened, "absolute"), element, "narrow");
+    }
+    anvil_build_store(ctx, value, anvil_build_gep(ctx, element, anvil_func_get_param(func, 1), &index, 1, "out"));
+    anvil_value_t *next = anvil_build_add(ctx, index, anvil_const_i32(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(index, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(index, next, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+
+    anvil_pass_result_t status = anvil_pass_loop_vectorize(func);
+    char error[256] = {0};
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_func_verify(func, error, sizeof(error)) && status == (test->expected ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED) &&
+                 anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && (!test->expected || (assembly && strstr(assembly, test->expected)));
+    if (!valid) {
+        fprintf(stderr, "abs failure: arch=%d bits=%u zext=%d status=%d error=%s\n%s\n", (int)test->arch, test->bits, test->zero_extend, status, error,
+                assembly ? assembly : "");
+        anvil_dump_module(stderr, module);
+    }
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 /* x * y + z contracts into one FMA only with the policy and where the
  * target has it (x86-64: FMA3; ARM64 and PowerPC always), on `cpu` less
  * the features `disabled`. */
@@ -1573,6 +1656,10 @@ int main(void)
     }
     for (size_t test = 0; test < sizeof(saturate_cases) / sizeof(saturate_cases[0]); test++) {
         if (!run_saturate_case(&saturate_cases[test]))
+            return 1;
+    }
+    for (size_t test = 0; test < sizeof(abs_cases) / sizeof(abs_cases[0]); test++) {
+        if (!run_abs_case(&abs_cases[test]))
             return 1;
     }
     for (size_t test = 0; test < sizeof(accumulate_cases) / sizeof(accumulate_cases[0]); test++) {

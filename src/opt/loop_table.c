@@ -78,7 +78,7 @@ static bool simulated(anvil_op_t op)
     case ANVIL_OP_SMIN: case ANVIL_OP_SMAX: case ANVIL_OP_UMIN: case ANVIL_OP_UMAX:
     case ANVIL_OP_CMP_EQ: case ANVIL_OP_CMP_NE: case ANVIL_OP_CMP_LT: case ANVIL_OP_CMP_LE: case ANVIL_OP_CMP_GT: case ANVIL_OP_CMP_GE:
     case ANVIL_OP_CMP_ULT: case ANVIL_OP_CMP_ULE: case ANVIL_OP_CMP_UGT: case ANVIL_OP_CMP_UGE:
-    case ANVIL_OP_NEG: case ANVIL_OP_NOT: case ANVIL_OP_CTPOP: case ANVIL_OP_CTLZ: case ANVIL_OP_CTTZ: case ANVIL_OP_BSWAP:
+    case ANVIL_OP_NEG: case ANVIL_OP_ABS: case ANVIL_OP_NOT: case ANVIL_OP_CTPOP: case ANVIL_OP_CTLZ: case ANVIL_OP_CTTZ: case ANVIL_OP_BSWAP:
     case ANVIL_OP_TRUNC: case ANVIL_OP_ZEXT: case ANVIL_OP_SEXT:
     case ANVIL_OP_SELECT: case ANVIL_OP_PHI: case ANVIL_OP_BR: case ANVIL_OP_BR_COND: case ANVIL_OP_GEP:
         return true;

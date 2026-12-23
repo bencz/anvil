@@ -387,7 +387,8 @@ Gets the current CPU model.
 anvil_cpu_features_t anvil_ctx_get_cpu_features(anvil_ctx_t *ctx);
 ```
 
-Gets the CPU features for the current CPU model (including any manual overrides).
+Gets the CPU features for the current CPU model (including any manual overrides), less those the
+architecture's mode lacks (`anvil_cpu_arch_feature_mask`).
 
 **Parameters:**
 - `ctx`: Context
@@ -460,7 +461,11 @@ Every feature that builds on it goes too, whether the model or an
 enabled feature brought it: disabling AVX removes AVX2, FMA, F16C, VAES,
 VPCLMULQDQ, AVX-VNNI and AVX-512, and keeps SSE4.2, AES, PCLMUL and the
 scalar extensions. A later `anvil_ctx_enable_feature` of one of them
-enables it again with what it needs.
+enables it again with what it needs. A target mode's own feature
+(`ANVIL_FEATURE_PPC_64BIT_MODE` on 64-bit PowerPC, big and little endian;
+`ANVIL_FEATURE_ZARCH_64BIT` on z/Architecture) and the features it needs
+are never disabled in that mode: the call, or an `anvil_ctx_set_cpu_by_name`
+part such as `no64bit`, returns `ANVIL_ERR_INVALID_ARG` and changes nothing.
 
 **Parameters:**
 - `ctx`: Context
@@ -574,7 +579,10 @@ A feature `arch` has by its name, a feature's name, and every bit `arch`
 has: its family's, less those some modes of the family lack. CMPXCHG16B,
 APX and CMPccXADD exist in 64-bit mode only, so i386 has none of them
 (`cx16` is refused there, though clang and GCC take `-mcx16` with `-m32`),
-and an x86-64 model selected for i386 drops them. Names follow clang and
+and an x86-64 model selected for i386 drops them; likewise a 64-bit
+PowerPC model selected for 32-bit PowerPC drops `ANVIL_FEATURE_PPC_64BIT_MODE`
+and a z/Architecture model selected for S/390 drops
+`ANVIL_FEATURE_ZARCH_64BIT`, that code keeping 32-bit registers. Names follow clang and
 GCC where they have one (the `-m<feature>` and target-feature spellings):
 `avx512vl`, `sse4.1`, `power8-vector`, `vector-enhancements-1`, `sve2`.
 The tables below list them.
@@ -653,7 +661,7 @@ ppc32 only; 64-bit models on every PowerPC architecture.
 | `power5+` | `ANVIL_CPU_PPC64_POWER5P` | power5 + FPRND |
 | `power6` | `ANVIL_CPU_PPC64_POWER6` | power5+ + ALTIVEC, CMPB, DFP, FCPSGN, LFIWAX |
 | `power7` | `ANVIL_CPU_PPC64_POWER7` | power6 + VSX, FPCVT, POPCNTD, ISEL, LDBRX |
-| `power8` | `ANVIL_CPU_PPC64_POWER8` | power7 + POWER8_VEC, DIRECT_MOVE, PARTWORD_ATOMICS, HTM |
+| `power8` | `ANVIL_CPU_PPC64_POWER8` | power7 + POWER8_VEC, DIRECT_MOVE, PARTWORD_ATOMICS, HTM, ISA207 |
 | `power9` | `ANVIL_CPU_PPC64_POWER9` | power8 + POWER9_VEC, ISA300 |
 | `power10`, `power11` | `_PPC64_POWER10`, `_PPC64_POWER11` | power9 without HTM + POWER10_VEC, PREFIXED, PCREL, MMA, ISA310 |
 
@@ -748,10 +756,12 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | Feature | Name | Needs | Read by |
 |---|---|---|---|
 | `ANVIL_FEATURE_PPC_64BIT` | `64bit` | | `fcfid`/`fctidz` (`ppc_emit.c`) |
+| `ANVIL_FEATURE_PPC_64BIT_MODE` | `64bit-mode` | 64bit | 64-bit modes only: doubleword general registers, so GPR splats and reductions (`mtvsrd`/`mfvsrd`), `mulhd`/`mulhdu`, `rotld`, 64-bit `sradi` absolute values (`ppc_vector.c`) |
 | `ANVIL_FEATURE_PPC_FPCVT` | `fpcvt` | | `fcfids`/`fcfidu`/`fctiwuz`/`fctiduz` |
 | `ANVIL_FEATURE_PPC_FSQRT` | `fsqrt` | | `fsqrt(s)` (`ppc_vector.c`) |
 | `ANVIL_FEATURE_PPC_ISEL` | `isel` | | `isel` selects (a 0 arm needs no register) |
-| `ANVIL_FEATURE_PPC_ISA300` | `isa-v30-instructions` | | `maddld`, `cnttzw`/`cnttzd`, `modsw`/`modsd`/`moduw`/`modud`, `extswsli` |
+| `ANVIL_FEATURE_PPC_ISA207` | `isa-v207-instructions` | | little-endian integer accesses at any address (`misaligned_integer_features` of ppc64le: bytes loaded one by one become one load) |
+| `ANVIL_FEATURE_PPC_ISA300` | `isa-v30-instructions` | isa-v207-instructions | `maddld`, `cnttzw`/`cnttzd`, `modsw`/`modsd`/`moduw`/`modud`, `extswsli` |
 | `ANVIL_FEATURE_PPC_ISA310` | `isa-v31-instructions` | isa-v30-instructions | `brw`/`brd`, `setbc`/`setbcr`/`setnbc`/`setnbcr` compare values and selects of 0 and 1 or -1 |
 | `ANVIL_FEATURE_PPC_POPCNTB` | `popcntb` | | `popcntb` population counts |
 | `ANVIL_FEATURE_PPC_POPCNTD` | `popcntd` | popcntb | `popcntw`/`popcntd` |
@@ -779,11 +789,13 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | `ANVIL_FEATURE_ZARCH_BFP` | `bfp` | | the FPR pools, IEEE floating point |
 | `ANVIL_FEATURE_ZARCH_HFP_EXT` | `hfp-extensions` | | HFP conversions (`CDFR`, `CFDR`) |
 | `ANVIL_FEATURE_ZARCH_LONGDISP` | `long-displacement` | | 20-bit displacements |
-| `ANVIL_FEATURE_ZARCH_EIMM` | `extended-immediate` | | 32-bit immediates |
+| `ANVIL_FEATURE_ZARCH_EIMM` | `extended-immediate` | | 32-bit immediates, `FLOGR` |
 | `ANVIL_FEATURE_ZARCH_GIE` | `general-instructions-extension` | | storage-immediate moves and compares |
 | `ANVIL_FEATURE_ZARCH_DISTINCT` | `distinct-ops` | | three-operand forms |
 | `ANVIL_FEATURE_ZARCH_LOADSTORE` | `load-store-on-cond` | | `LOCGR` selects and compare values (`LOCR` on the S/390 target) |
-| `ANVIL_FEATURE_ZARCH_DFP`, `_HIGHWORD`, `_INTERLOCKED`, `_POPCOUNT`, `_MISCEXT`, `_MISCEXT2`, `_MISCEXT3`, `_NNPA` | `dfp`, `high-word`, `interlocked-access1`, `population-count`, `miscellaneous-extensions(-2, -3)`, `nnp-assist` | | (no reader yet) |
+| `ANVIL_FEATURE_ZARCH_POPCOUNT` | `population-count` | | `POPCNT` |
+| `ANVIL_FEATURE_ZARCH_MISCEXT3` | `miscellaneous-extensions-3` | | `NCRK`/`OCRK`/`NXRK`/`NNRK`/`NORK` and their `G` forms, `POPCNT` counting the whole register |
+| `ANVIL_FEATURE_ZARCH_DFP`, `_HIGHWORD`, `_INTERLOCKED`, `_MISCEXT`, `_MISCEXT2`, `_NNPA` | `dfp`, `high-word`, `interlocked-access1`, `miscellaneous-extensions(-2)`, `nnp-assist` | | (no reader yet) |
 | `ANVIL_FEATURE_ZARCH_VECTOR` | `vector` | | planned (V1 on SystemZ) |
 | `ANVIL_FEATURE_ZARCH_VECTOR_ENH1`, `_ENH2`, `_ENH3` | `vector-enhancements-1`, `-2`, `-3` | vector, enh. 1, enh. 2 | planned (V1, V14) |
 | `ANVIL_FEATURE_ZARCH_FPEXT` | `fp-extension` | bfp | planned (unsigned conversions `CELFBR`, `CLFDBR`...) |
@@ -795,6 +807,7 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | `ANVIL_FEATURE_ZARCH_DFP_ZONED`, `_DFP_PACKED` | `dfp-zoned-conversion`, `dfp-packed-conversion` | dfp | planned (decimal conversions) |
 | `ANVIL_FEATURE_ZARCH_LZRB` | `load-and-zero-rightmost-byte` | | planned (string scans) |
 | `ANVIL_FEATURE_ZARCH_VECTOR_PD`, `_ENH`, `_ENH2`, `_ENH3` | `vector-packed-decimal`, `-enhancement`, `-enhancement-2`, `-enhancement-3` | vector, then each the previous | planned (decimal arithmetic in vector registers) |
+| `ANVIL_FEATURE_ZARCH_64BIT` | `64bit` | | z/Architecture mode only: `LPGR`, `RLL`/`RLLG`, `FLOGR` and `POPCNT` (with their own features), `LRVR`/`LRVGR`/`LRV`/`LRVG`/`STRV`/`STRVG`, never for S/390 code |
 | `ANVIL_FEATURE_ZARCH_MISCEXT4` | `miscellaneous-extensions-4` | | planned (V12 `BDEPG`/`BEXTG`/`CLZG`) |
 
 #### ARM64 Features
@@ -1671,6 +1684,16 @@ anvil_value_t *anvil_build_neg(anvil_ctx_t *ctx, anvil_value_t *val,
                                 const char *name);
 ```
 Integer or float negation.
+
+```c
+anvil_value_t *anvil_build_abs(anvil_ctx_t *ctx, anvil_value_t *val,
+                                const char *name);
+```
+Wrapping absolute value of an integer or of each lane of an integer vector
+(the most negative value stays itself). Every integer scalar lowers on every
+target; a vector lowers where the target prices ABS on its lanes or the
+`(x ^ s) - s` sequence that replaces it (`anvil.h` lists the sign masks), and
+the loop vectorizer prices either.
 
 ### Bitwise Operations
 
@@ -3048,6 +3071,8 @@ typedef struct {
     unsigned fp_formats;    // ANVIL_FP_FORMAT_BIT of each format offered
     anvil_cpu_features_t ieee_features;        // CPU features the IEEE formats need
     anvil_cpu_features_t exact_float_features; // CPU features under which floating loads, stores and copies keep every bit pattern
+    bool misaligned_integer_access; // Integer accesses of 2 to 8 bytes at any address,
+    anvil_cpu_features_t misaligned_integer_features; // on a CPU with these features
     // ... address and loop forms, syntax, data layout and convention rules (doc/BACKENDS.md, "Architecture Information")
 } anvil_arch_info_t;
 ```

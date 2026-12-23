@@ -148,18 +148,21 @@ static int have_m32(void)
     return g_have_m32;
 }
 
-static int run_i386(const char *asm_text, const char *driver, const char *msg)
+static int g_have_x86_64 = -1;
+
+static int have_x86_64(void)
 {
-
-    if (!asm_text || !have_as() || !have_m32())
+    if (g_have_x86_64 < 0)
     {
-        if (!have_as() || !have_m32())
-        {
-            fprintf(stderr, "[skip] %s (no 32-bit toolchain)\n", msg);
-        }
-        return -1;
+        g_have_x86_64 = system("test \"$(uname -m)\" = x86_64") == 0 ? 1 : 0;
     }
+    return g_have_x86_64;
+}
 
+/* Assembles `asm_text` (`as_flag`), links it with the C `driver` (`cc_flag`)
+ * and runs the program: its exit status. */
+static int run_x86(const char *asm_text, const char *driver, const char *as_flag, const char *cc_flag)
+{
     char as_src[] = "/tmp/anvil_x86_run_XXXXXX";
     int fd = mkstemp(as_src);
     if (fd < 0)
@@ -194,10 +197,10 @@ static int run_i386(const char *asm_text, const char *driver, const char *msg)
 
     char cmd[1024];
     snprintf(cmd, sizeof(cmd),
-             "as --32 %s -o %s.o 2>/dev/null && "
-             "gcc -m32 -x c %s -x none %s.o -o %s.bin -lm 2>/dev/null && "
+             "as %s %s -o %s.o 2>/dev/null && "
+             "gcc %s -x c %s -x none %s.o -o %s.bin -lm 2>/dev/null && "
              "%s.bin",
-             as_src, as_src, drv_src, as_src, as_src, as_src);
+             as_flag, as_src, as_src, cc_flag, drv_src, as_src, as_src, as_src);
     int rc = system(cmd);
 
     char tmp[600];
@@ -211,9 +214,36 @@ static int run_i386(const char *asm_text, const char *driver, const char *msg)
     return rc != -1 && WIFEXITED(rc) ? WEXITSTATUS(rc) : 1;
 }
 
+static int run_i386(const char *asm_text, const char *driver, const char *msg)
+{
+    if (!asm_text || !have_as() || !have_m32())
+    {
+        if (!have_as() || !have_m32())
+        {
+            fprintf(stderr, "[skip] %s (no 32-bit toolchain)\n", msg);
+        }
+        return -1;
+    }
+    return run_x86(asm_text, driver, "--32", "-m32");
+}
+
+static int run_x86_64(const char *asm_text, const char *driver, const char *msg)
+{
+    if (!asm_text || !have_as() || !have_x86_64())
+    {
+        if (!have_as() || !have_x86_64())
+        {
+            fprintf(stderr, "[skip] %s (not an x86-64 host)\n", msg);
+        }
+        return -1;
+    }
+    return run_x86(asm_text, driver, "--64", "-m64");
+}
+
 const anvil_test_host_ops_t anvil_test_host = {
     .cross_assemble = cross_assemble,
     .gnu_assemble = gnu_assemble,
     .assemble_i386 = assemble_i386,
     .run_i386 = run_i386,
+    .run_x86_64 = run_x86_64,
 };

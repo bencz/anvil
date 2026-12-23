@@ -317,6 +317,7 @@ typedef enum {
      * memory and a load gives them zero. */
     ANVIL_OP_MASKED_LOAD,
     ANVIL_OP_MASKED_STORE,
+    ANVIL_OP_ABS,            /* Integer absolute value; the most negative value is itself */
 
     ANVIL_OP_COUNT
 } anvil_op_t;
@@ -433,6 +434,12 @@ typedef struct {
     /* Where hot loop headers are aligned, in bytes, when the CPU model
      * prefers nothing of its own (1: not aligned). */
     uint8_t loop_align;
+    /* An integer load or store of 2 to 8 bytes may access any address (as
+     * packed members do), so bytes loaded one by one from consecutive
+     * addresses may be one load: on a CPU with every feature of
+     * `misaligned_integer_features`. */
+    bool misaligned_integer_access;
+    anvil_cpu_features_t misaligned_integer_features;
     /* Calling conventions: under the ABIs in `abis` (ANVIL_ABI_BIT), the
      * default convention and those in `synonyms` (ANVIL_CC_BIT) mean `cc`,
      * those in `own` stay what they are, and any other is refused. */
@@ -573,7 +580,9 @@ anvil_cpu_features_t anvil_ctx_get_cpu_features(anvil_ctx_t *ctx);
 /* Check if a specific feature is available */
 bool anvil_ctx_has_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature);
 
-/* Manually enable/disable specific features (overrides CPU model defaults) */
+/* Manually enable/disable specific features (overrides CPU model defaults);
+ * a target mode's own feature (64-bit mode) and what it needs are never
+ * disabled in that mode (ANVIL_ERR_INVALID_ARG). */
 anvil_error_t anvil_ctx_enable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature);
 anvil_error_t anvil_ctx_disable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature);
 
@@ -1315,18 +1324,32 @@ anvil_value_t *anvil_build_umod(anvil_ctx_t *ctx, anvil_value_t *lhs, anvil_valu
 anvil_value_t *anvil_build_umulh(anvil_ctx_t *ctx, anvil_value_t *lhs, anvil_value_t *rhs, const char *name);
 anvil_value_t *anvil_build_smulh(anvil_ctx_t *ctx, anvil_value_t *lhs, anvil_value_t *rhs, const char *name);
 anvil_value_t *anvil_build_neg(anvil_ctx_t *ctx, anvil_value_t *val, const char *name);
+/* |val| of an integer (or each lane of an integer vector), wrapping: the
+ * most negative value stays itself, as 0 - x does (an unsigned value read
+ * as two's complement).  Every integer scalar lowers on every target: where
+ * the target prices no instruction for it (anvil_vector_shape_cost) it is
+ * (x ^ s) - s, s the sign mask of x.  A vector lowers where the target
+ * prices ABS on its lanes, or their XOR, SUB and one sign mask: an
+ * arithmetic shift by one count, a signed compare with zero (signed lanes),
+ * a logical shift by one count subtracted from zero, or an unsigned compare
+ * with a broadcast sign bit (unsigned lanes). */
+anvil_value_t *anvil_build_abs(anvil_ctx_t *ctx, anvil_value_t *val, const char *name);
 /* No-wrap: the frontend guarantees that the exact result of an integer
- * add, sub, mul or neg (each lane of a vector) lies in the range of its type
- * under the type's signedness: a signed type does not overflow, an unsigned
- * one does not carry or borrow.  A flagged operation whose exact result
- * falls outside that range is undefined behavior, which lets the optimizer
- * treat it as exact arithmetic (an extension of the sum is the sum of the
- * extensions; a narrow counter widens).  On an integer trunc the flag
- * means exact: the source is the extension of the result under the
- * result type's signedness (no bits are lost); on an integer sdiv or udiv
- * it means exact too: the dividend is a multiple of the divisor (a
- * pointer difference divided by the element size).  Fails on any other
- * value. */
+ * add, sub, mul, neg or abs (each lane of a vector) lies in the range of
+ * its type under the type's signedness: a signed type does not overflow,
+ * an unsigned one does not carry or borrow.  Where the guarantee fails the
+ * operation does not trap, but its result is undefined (and so is every
+ * value computed from it); it stays safe to execute speculatively.  That
+ * lets the optimizer treat it as exact arithmetic (an extension of the sum
+ * is the sum of the extensions; a narrow counter widens).  On an integer
+ * trunc the flag means exact: the source is the extension of the result
+ * under the result type's signedness (no bits are lost); on an integer
+ * sdiv or udiv it means exact too: the dividend is a multiple of the
+ * divisor (a pointer difference divided by the element size); on an abs
+ * of a signed type it means the operand is not that type's most negative
+ * value (the result being undefined if it is), so the result is never
+ * negative; on an abs of an unsigned type it promises nothing, and no pass
+ * reads it there.  Fails on any other value. */
 bool anvil_set_no_wrap(anvil_value_t *value, bool no_wrap);
 bool anvil_is_no_wrap(const anvil_value_t *value);
 
@@ -1369,9 +1392,12 @@ const char *anvil_alias_class_name(const anvil_alias_class_t *alias_class);
 /* Whether `outer` is `inner` or contains it. */
 bool anvil_alias_class_contains(const anvil_alias_class_t *outer, const anvil_alias_class_t *inner);
 
-/* Zero alignment means the natural alignment of the accessed type. An explicit
- * alignment is a caller guarantee and must be a power of two at least as large
- * as the natural alignment. Volatile accesses remain observable and ordered
+/* Zero alignment means the natural alignment of the accessed type; an integer
+ * access may still be at any address where the CPU takes such accesses
+ * (anvil_arch_info_t.misaligned_integer_access with its features), as packed
+ * members and bytes assembled into one load are. An explicit alignment is a
+ * caller guarantee and must be a power of two at least as large as the
+ * natural alignment. Volatile accesses remain observable and ordered
  * relative to other volatile accesses; volatile does not imply atomicity.
  * `alias_class` (NULL: none) is the class of the memory the access reads or
  * writes, a caller guarantee as the alignment is. */

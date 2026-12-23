@@ -701,7 +701,7 @@ static bool arm64_expensive_constant(void *user, anvil_mir_reg_class_t reg_class
 }
 
 static bool mir_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);
-static bool mir_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+static bool mir_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
                                  const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info);
 
 static bool arm64_allocation_verify(const anvil_mir_func_t *mir, const void *user)
@@ -910,6 +910,13 @@ typedef struct {
     size_t madd_target;
     anvil_mir_vreg_t madd_factors[2], madd_addend;
     bool madd_subtract;
+    /* A product of two extended words (anvil_mir_isel_widening_multiply)
+     * printed at widening_at (SIZE_MAX: none) from the words, the
+     * extensions skipped: smull or umull, or with a multiply-add after it
+     * smaddl, smsubl, umaddl or umsubl (madd_widening: 's' or 'u', else 0). */
+    size_t widening_at;
+    anvil_mir_vreg_t widening_sources[2];
+    char widening_kind, madd_widening;
     /* In-place adds printed as the pre-index writeback of the access after
      * them (`ldr w0, [x1, #k]!`): k by access, 0 for none. */
     int16_t *pre_disp;
@@ -925,6 +932,15 @@ typedef struct {
     anvil_mir_vreg_t field_source;
     const char *field_op;
     unsigned field_lsb, field_width, field_bits;
+    /* A bit-field insert printed at its OR (insert.insert; SIZE_MAX: none
+     * pending), its other members skipped. */
+    anvil_bitfield_insert_t insert;
+    /* A complement folded into the logic operation reading it (bic, orn,
+     * eon), or an eor into its complement (eon): the one printing both
+     * (SIZE_MAX: none), its form and operands. */
+    size_t complement_at;
+    const char *complement_form;
+    anvil_mir_vreg_t complement_operands[2];
     bool failed;
 } arm64_mir_emit_t;
 
@@ -973,8 +989,9 @@ bool arm64_compare_immediate(int64_t value, unsigned width)
     return mir_arith_imm(mir_imm_in_width(value, width));
 }
 
-/* AND/ORR/EOR bitmask immediate: a rotated run of ones replicated over
- * 2..64-bit elements, neither all zeros nor all ones. */
+/* AND/ORR/EOR bitmask immediate: a run of ones, wrapping or not
+ * (anvil_rotate_mask_bit_range), replicated over 2..64-bit elements,
+ * neither all zeros nor all ones. */
 static bool mir_logical_imm(int64_t value, unsigned width)
 {
     uint64_t bits = width == 32 ? (uint64_t)(uint32_t)value : (uint64_t)value;
@@ -989,15 +1006,8 @@ static bool mir_logical_imm(int64_t value, unsigned width)
             break;
         size = half;
     }
-    uint64_t mask = anvil_opt_width_mask(size);
-    uint64_t element = bits & mask;
-    unsigned transitions = 0;
-    for (unsigned i = 0; i < size; i++) {
-        unsigned here = (unsigned)((element >> i) & 1u);
-        unsigned next = (unsigned)((element >> ((i + 1) % size)) & 1u);
-        transitions += here != next;
-    }
-    return transitions == 2;
+    unsigned begin, end;
+    return anvil_rotate_mask_bit_range(bits, size, &begin, &end);
 }
 
 /* The right operand of binary `op` on `width`-bit registers as an
@@ -1899,6 +1909,13 @@ static void mir_emit_scalar(arm64_mir_emit_t *emit, size_t instr_index, const an
                              NEON_TEMP, names[1], isa->mnemonic, NEON_TEMP, NEON_TEMP, NEON_TEMP, NEON_TEMP, arm64_wreg_names[d->phys_reg], NEON_TEMP);
         return;
     }
+    if (info->ir_op == ANVIL_OP_ABS) {
+        if (names[0] && names[1])
+            anvil_strbuf_appendf(&emit->code, "\tcmp %s, #0\n\t%s %s, %s, mi\n", names[1], isa->mnemonic, names[0], names[1]);
+        else
+            emit->failed = true;
+        return;
+    }
     if ((info->ir_op == ANVIL_OP_UMULH || info->ir_op == ANVIL_OP_SMULH) && info->imm == 32) {
         /* The upper word of the 64-bit product, zero-extended like any
          * 32-bit result. */
@@ -2133,7 +2150,7 @@ static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const an
         neon_int_compare(emit, isa, info, d->phys_reg, a->phys_reg, b->phys_reg);
         return;
     }
-    bool shift = info->ir_op == ANVIL_OP_SHL || info->ir_op == ANVIL_OP_SHR || info->ir_op == ANVIL_OP_SAR;
+    bool shift = anvil_op_is_shift(info->ir_op);
     if (!shift) {
         bool bitwise = info->ir_op == ANVIL_OP_AND || info->ir_op == ANVIL_OP_OR || info->ir_op == ANVIL_OP_XOR;
         const char *lanes = bitwise ? "16b" : t;
@@ -2160,17 +2177,55 @@ static void mir_emit_vector(arm64_mir_emit_t *emit, size_t instr_index, const an
 
 static bool mir_pre_index(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info);
 
-/* Whether instruction `index` prints as part of another (a folded shift,
- * extension, product or bitfield, cinc, csetm, a select's arm, an AND's
- * test, a pair's second access, a post-indexed access's add), or of a
- * carry chain as well (mir_claimed: every fold asks it before taking an
- * instruction; the folds taking an access also check its pre_disp and
- * that its base is a whole address, anvil_mir_isel_whole_address). */
+/* A pending fold: the instruction it prints at (SIZE_MAX: none pending)
+ * and the values it then reads from registers. */
+typedef struct {
+    size_t at;
+    anvil_mir_vreg_t reads[2];
+} mir_pending_fold_t;
+
+enum { MIR_PENDING_FOLDS = 11 };
+
+/* Every fold that may be pending, with its reads (cinc reads its operands
+ * where they were defined, csetm and an AND's test the flags: none
+ * listed). */
+static void mir_pending_folds(const arm64_mir_emit_t *emit, mir_pending_fold_t folds[MIR_PENDING_FOLDS])
+{
+    const mir_pending_fold_t pending[] = {
+        {emit->shift_target, {emit->shift_source, ANVIL_MIR_NO_VREG}},
+        {emit->madd_target, {emit->madd_factors[0], emit->madd_factors[1]}},
+        {emit->field_target, {emit->field_source, ANVIL_MIR_NO_VREG}},
+        {emit->cinc_at, {ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG}},
+        {emit->csetm_at, {ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG}},
+        {emit->arm_at, {emit->arm_source, ANVIL_MIR_NO_VREG}},
+        {emit->test_at, {ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG}},
+        {emit->bit_test_at, {emit->bit_source, ANVIL_MIR_NO_VREG}},
+        {emit->insert.insert, {emit->insert.base, emit->insert.field}},
+        {emit->complement_at, {emit->complement_operands[0], emit->complement_operands[1]}},
+        {emit->widening_at, {emit->widening_sources[0], emit->widening_sources[1]}},
+    };
+    _Static_assert(sizeof(pending) / sizeof(pending[0]) == MIR_PENDING_FOLDS, "every pending fold listed");
+    memcpy(folds, pending, sizeof(pending));
+}
+
+/* Whether instruction `index` prints as part of another: a pending fold
+ * printing there or taking it (a folded shift, extension, product,
+ * bitfield, insert, complement or widening product, cinc, csetm, a
+ * select's arm, an AND's test, a bit test), or skipped (a pair's second
+ * access, a post-indexed access's add); or of a carry chain as well
+ * (mir_claimed: every fold asks it before taking an instruction; the folds
+ * taking an access also check its pre_disp and that its base is a whole
+ * address, anvil_mir_isel_whole_address). */
 static bool mir_folded(const arm64_mir_emit_t *emit, size_t index)
 {
-    return index == emit->shift_target || index == emit->madd_target || index == emit->field_target || index == emit->cinc_at ||
-           index == emit->csetm_at || index == emit->arm_at || index == emit->test_at || index == emit->bit_test_at ||
-           (emit->skip && emit->skip[index]);
+    if (index == SIZE_MAX)
+        return false;
+    mir_pending_fold_t pending[MIR_PENDING_FOLDS];
+    mir_pending_folds(emit, pending);
+    for (size_t p = 0; p < MIR_PENDING_FOLDS; p++)
+        if (pending[p].at == index)
+            return true;
+    return emit->skip && emit->skip[index];
 }
 
 static bool mir_claimed(const arm64_mir_emit_t *emit, size_t index)
@@ -2216,30 +2271,131 @@ static bool mir_fold_shift(arm64_mir_emit_t *emit, size_t instr_index, const anv
     return true;
 }
 
-/* A rotate-and-mask as one unsigned bitfield move: the field the mask
- * keeps comes from one run of source bits, landing at bit 0 (ubfx) or
- * taken from bit 0 (ubfiz). */
-static bool mir_unsigned_field(const anvil_rotate_mask_t *rm, const char **op, unsigned *lsb, unsigned *width)
+/* A rotate-and-mask as one bitfield move: the field the mask keeps comes
+ * from one run of source bits, landing at bit 0 (ubfx, bfxil: `at_zero`)
+ * or taken from bit 0 (ubfiz, bfi). */
+static bool mir_field_shape(const anvil_rotate_mask_t *rm, bool *at_zero, unsigned *lsb, unsigned *width)
 {
     unsigned begin, end;
     if (!anvil_rotate_mask_run(rm, &begin, &end))
         return false;
     unsigned w = rm->width, lo = w - 1 - end, hi = w - 1 - begin;
     unsigned from = (lo + w - rm->rotate) % w, to = (hi + w - rm->rotate) % w;
-    if (from > to)
+    if (from > to || (lo != 0 && from != 0))
         return false;
     *width = hi - lo + 1;
-    if (lo == 0) {
-        *op = "ubfx";
-        *lsb = from;
-        return true;
+    *at_zero = lo == 0;
+    *lsb = lo == 0 ? from : lo;
+    return true;
+}
+
+static bool mir_unsigned_field(const anvil_rotate_mask_t *rm, const char **op, unsigned *lsb, unsigned *width)
+{
+    bool at_zero;
+    if (!mir_field_shape(rm, &at_zero, lsb, width))
+        return false;
+    *op = at_zero ? "ubfx" : "ubfiz";
+    return true;
+}
+
+static bool mir_spells_insert(void *ctx, const anvil_rotate_mask_t *rm)
+{
+    (void)ctx;
+    bool at_zero;
+    unsigned lsb, width;
+    return mir_field_shape(rm, &at_zero, &lsb, &width);
+}
+
+/* The first instruction of a bit-field insert (anvil_mir_bitfield_insert)
+ * no pending fold reads: the others print nothing, the OR bfi or bfxil. */
+static bool mir_start_insert(arm64_mir_emit_t *emit, size_t instr_index)
+{
+    if (!emit->skip || emit->insert.insert != SIZE_MAX)
+        return false;
+    anvil_bitfield_insert_t found;
+    if (!anvil_mir_bitfield_insert(emit->mir, &emit->isel, instr_index, 32, mir_spells_insert, NULL, &found))
+        return false;
+    if (mir_claimed(emit, found.insert))
+        return false;
+    for (size_t m = 0; m < found.count; m++) {
+        if (mir_claimed(emit, found.members[m]))
+            return false;
     }
-    if (from == 0) {
-        *op = "ubfiz";
-        *lsb = lo;
-        return true;
+    for (size_t m = 0; m < found.count; m++)
+        emit->skip[found.members[m]] = found.members[m] != instr_index;
+    emit->insert = found;
+    return true;
+}
+
+/* The first extension of a product of two words extended alike
+ * (anvil_mir_isel_widening_multiply): both print nothing, the product
+ * smull or umull. */
+static bool mir_start_widening(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
+{
+    if ((info->op != ANVIL_MIR_OP_SEXT && info->op != ANVIL_MIR_OP_ZEXT) || !emit->skip || emit->widening_at != SIZE_MAX)
+        return false;
+    anvil_mir_widening_t found;
+    size_t other, at = anvil_mir_isel_widening_start(emit->mir, &emit->isel, instr_index, &found, &other);
+    if (at == SIZE_MAX || found.is_signed[0] != found.is_signed[1] || mir_claimed(emit, instr_index) || mir_claimed(emit, other) || mir_claimed(emit, at))
+        return false;
+    emit->skip[other] = true;
+    emit->widening_at = at;
+    emit->widening_sources[0] = found.source[0];
+    emit->widening_sources[1] = found.source[1];
+    emit->widening_kind = found.is_signed[0] ? 's' : 'u';
+    return true;
+}
+
+/* A complement fold (anvil_mir_isel_complement): bic, orn or eon at the
+ * logic operation, eon at the complement of an XOR (no complemented AND
+ * or OR). */
+static bool mir_start_complement(arm64_mir_emit_t *emit, size_t instr_index)
+{
+    anvil_mir_isel_complement_t found;
+    if (emit->complement_at != SIZE_MAX || !emit->skip || !anvil_mir_isel_complement(emit->mir, &emit->isel, instr_index, &found) ||
+        (found.result && found.logic != ANVIL_MIR_OP_XOR) || mir_claimed(emit, instr_index) || mir_claimed(emit, found.at))
+        return false;
+    emit->complement_at = found.at;
+    emit->complement_form = found.logic == ANVIL_MIR_OP_AND ? "bic" : found.logic == ANVIL_MIR_OP_OR ? "orn" : "eon";
+    emit->complement_operands[0] = found.operands[0];
+    emit->complement_operands[1] = found.operands[1];
+    return true;
+}
+
+static void mir_emit_complement(arm64_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
+{
+    emit->complement_at = SIZE_MAX;
+    const char *dst = mir_reg_name(emit, info->def), *a = mir_reg_name(emit, emit->complement_operands[0]);
+    const char *b = mir_reg_name(emit, emit->complement_operands[1]);
+    if (!emit->failed)
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", emit->complement_form, dst, a, b);
+}
+
+/* The OR of a bit-field insert: base copied into the result unless there,
+ * then the field moved in. */
+static void mir_emit_insert(arm64_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
+{
+    anvil_bitfield_insert_t insert = emit->insert;
+    emit->insert.insert = SIZE_MAX;
+    const anvil_regalloc_assignment_t *to = anvil_mir_get_assignment(emit->mir, info->def);
+    const anvil_regalloc_assignment_t *base = anvil_mir_get_assignment(emit->mir, insert.base);
+    const anvil_regalloc_assignment_t *field = anvil_mir_get_assignment(emit->mir, insert.field);
+    bool at_zero;
+    unsigned lsb, width;
+    const anvil_regalloc_assignment_t *registers[] = {to, base, field};
+    bool named = mir_field_shape(&insert.rm, &at_zero, &lsb, &width);
+    for (size_t r = 0; r < sizeof(registers) / sizeof(registers[0]) && named; r++)
+        named = registers[r] && registers[r]->phys_reg >= 0 && registers[r]->phys_reg < ARM64_GENERAL_REGISTERS;
+    if (!named) {
+        emit->failed = true;
+        return;
     }
-    return false;
+    int bytes = anvil_mir_size_bytes(insert.rm.width);
+    const char *dst = mir_gpr_name_for_size(to->phys_reg, bytes);
+    if (to->phys_reg != base->phys_reg)
+        anvil_strbuf_appendf(&emit->code, "\tmov %s, %s\n", dst, mir_gpr_name_for_size(base->phys_reg, bytes));
+    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, #%u, #%u\n", at_zero ? "bfxil" : "bfi", dst, mir_gpr_name_for_size(field->phys_reg, bytes), lsb,
+                         width);
 }
 
 /* `op d, source, #lsb, #width` printed at `reader` in place of it. */
@@ -2380,7 +2536,8 @@ static bool mir_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind, si
 {
     arm64_mir_emit_t *emit = printer;
     anvil_mir_instr_info_t info;
-    if (!emit->skip || mir_claimed(emit, source) || mir_claimed(emit, carry->step) || !anvil_mir_get_instr_info(emit->mir, source, &info))
+    if (!emit->skip || mir_claimed(emit, source) || mir_claimed(emit, carry->compare) || mir_claimed(emit, carry->extension) || mir_claimed(emit, carry->step) ||
+        !anvil_mir_get_instr_info(emit->mir, source, &info))
         return false;
     anvil_mir_vreg_t operand = kind == ANVIL_MIR_CARRY_CHAIN ? info.def : anvil_mir_get_instr_use(emit->mir, source, 0);
     const anvil_mir_vreg_info_t *sized = anvil_mir_get_vreg_info(emit->mir, operand), *incoming = anvil_mir_get_vreg_info(emit->mir, carry->incoming);
@@ -2521,7 +2678,34 @@ static void mir_emit_binary(arm64_mir_emit_t *emit,
         const char *f0 = mir_reg_name(emit, emit->madd_factors[0]), *f1 = mir_reg_name(emit, emit->madd_factors[1]);
         const char *c = mir_reg_name(emit, emit->madd_addend);
         if (!emit->failed)
-            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s, %s\n", emit->madd_subtract ? "msub" : "madd", dst, f0, f1, c);
+            anvil_strbuf_appendf(&emit->code, "\t%s%s%s %s, %s, %s, %s\n", emit->madd_widening == 's' ? "s" : emit->madd_widening == 'u' ? "u" : "",
+                                 emit->madd_subtract ? "msub" : "madd", emit->madd_widening ? "l" : "", dst, f0, f1, c);
+        emit->madd_widening = 0;
+        return;
+    }
+
+    if (instr_index == emit->widening_at) {
+        /* The extensions printed nothing: the product of the words, added
+         * to or subtracted from a register by the add after it when that
+         * finds the words still there. */
+        emit->widening_at = SIZE_MAX;
+        bool subtract;
+        anvil_mir_vreg_t addend;
+        size_t reader = anvil_mir_isel_multiply_add(emit->mir, &emit->isel, instr_index, &subtract, &addend);
+        if (reader != SIZE_MAX && emit->madd_target == SIZE_MAX && !mir_claimed(emit, reader) &&
+            anvil_mir_isel_keeps(emit->mir, &emit->isel, instr_index, reader, emit->widening_sources[0]) &&
+            anvil_mir_isel_keeps(emit->mir, &emit->isel, instr_index, reader, emit->widening_sources[1])) {
+            emit->madd_target = reader;
+            emit->madd_factors[0] = emit->widening_sources[0];
+            emit->madd_factors[1] = emit->widening_sources[1];
+            emit->madd_addend = addend;
+            emit->madd_subtract = subtract;
+            emit->madd_widening = emit->widening_kind;
+            return;
+        }
+        const char *f0 = mir_reg_name(emit, emit->widening_sources[0]), *f1 = mir_reg_name(emit, emit->widening_sources[1]);
+        if (!emit->failed)
+            anvil_strbuf_appendf(&emit->code, "\t%smull %s, %s, %s\n", emit->widening_kind == 's' ? "s" : "u", dst, f0, f1);
         return;
     }
 
@@ -3198,6 +3382,20 @@ static void mir_emit_indexed_access(arm64_mir_emit_t *emit, size_t instr_index, 
 
 static bool mir_rhs_immediate(arm64_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, int64_t *out);
 
+/* Whether a pending fold reads general register `phys` when it prints, at
+ * an instruction later than the one that defined the value: its read moved
+ * past whatever prints in between. */
+static bool mir_pending_reads_gpr(const arm64_mir_emit_t *emit, int phys)
+{
+    mir_pending_fold_t pending[MIR_PENDING_FOLDS];
+    mir_pending_folds(emit, pending);
+    for (size_t p = 0; p < MIR_PENDING_FOLDS; p++)
+        for (size_t r = 0; pending[p].at != SIZE_MAX && r < 2; r++)
+            if (anvil_mir_isel_holds_gpr(emit->mir, pending[p].reads[r], phys))
+                return true;
+    return false;
+}
+
 /* An access at [base] whose register's next use in the block is
  * `add base, base, #k` (k a `multiple` in low..high): the post-indexed
  * form does both; a load's target is not the base.  Returns k and marks
@@ -3209,7 +3407,7 @@ static bool mir_post_index(arm64_mir_emit_t *emit, size_t instr_index, anvil_mir
     const anvil_regalloc_assignment_t *v = anvil_mir_get_assignment(emit->mir, value);
     const anvil_mir_vreg_info_t *vi = anvil_mir_get_vreg_info(emit->mir, value);
     if (!b || !v || !vi || b->spilled || v->spilled || (vi->reg_class == ANVIL_MIR_REG_GPR && v->phys_reg == b->phys_reg) ||
-        !anvil_mir_isel_whole_address(&emit->isel, base))
+        !anvil_mir_isel_whole_address(&emit->isel, base) || mir_pending_reads_gpr(emit, b->phys_reg))
         return false;
     bool writes;
     anvil_mir_instr_info_t next;
@@ -3540,10 +3738,11 @@ static arm64_extend_form_t mir_extend_form(const anvil_mir_isel_facts_t *facts, 
     return anvil_mir_isel_writes_zero_extended(src_op) && !(src_op == ANVIL_MIR_OP_LOAD && src_info->is_signed) ? ARM64_EXTEND_COPY : ARM64_EXTEND_MOV_W;
 }
 
-static bool mir_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+static bool mir_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
                                  const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info)
 {
     (void)ctx;
+    (void)index;
     return mir_extend_form(facts, src, src_info, anvil_mir_size_bytes(src_info->size_bits), anvil_mir_size_bytes(dst_info->size_bits), op == ANVIL_MIR_OP_SEXT) ==
            ARM64_EXTEND_COPY;
 }
@@ -3633,6 +3832,10 @@ static void mir_emit_gpr_extend(arm64_mir_emit_t *emit,
     int dst_size = anvil_mir_size_bytes(dst_info->size_bits);
     bool same = dst_assignment->phys_reg == src_assignment->phys_reg;
     arm64_extend_form_t form = mir_extend_form(&emit->isel, src, src_info, src_size, dst_size, sign_extend);
+    /* A zero extension shifted or masked by its only reader: one ubfiz or
+     * ubfx there. */
+    if (!sign_extend && dst_size == 8 && mir_fold_field(emit, instr_index, info, 0))
+        return;
     /* An extension printing nothing (a copy in its own register) saves no
      * instruction as the reader's extended operand, which some cores run
      * a cycle slower than a plain one. */
@@ -4175,6 +4378,20 @@ static void mir_emit_instr(arm64_mir_emit_t *emit,
             mir_emit_carry_step(emit, info);
             return;
     }
+    if (instr_index == emit->complement_at) {
+        mir_emit_complement(emit, info);
+        return;
+    }
+    if (mir_start_complement(emit, instr_index))
+        return;
+    if (mir_start_widening(emit, instr_index, info))
+        return;
+    if (instr_index == emit->insert.insert) {
+        mir_emit_insert(emit, info);
+        return;
+    }
+    if (mir_start_insert(emit, instr_index))
+        return;
     switch (info->op) {
         case ANVIL_MIR_OP_VA_START:
             mir_emit_va_start(emit, info);
@@ -4357,6 +4574,7 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
     emit.field_target = SIZE_MAX;
     emit.bit_test_at = emit.test_at = SIZE_MAX;
     emit.cinc_at = emit.csetm_at = emit.arm_at = SIZE_MAX;
+    emit.insert.insert = emit.complement_at = emit.widening_at = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.carry);
     emit.mir = mir;
     emit.abi = arm64_get_abi_desc(abi);

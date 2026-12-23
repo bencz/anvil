@@ -27,11 +27,17 @@
  * selecting (spread_constant_adds).  An order of x >> k against a
  * constant compares x against the constant moved left, where the compare
  * holds that constant and the shift has no other readers
- * (compare_unshifted).
+ * (compare_unshifted), and an extension of x < 0 is x's sign bit shifted
+ * down (shift_sign_tests).
  *
  * A call in return position whose block branches to a block that only
  * returns gets a return of its own (return_after_calls), for the back end
  * to make it a sibling call.
+ *
+ * An OR of a field shifted into place (by a constant, perhaps masked
+ * after) and a value that is not reads the other value first
+ * (order_inserts): a two-address target then writes the result over it,
+ * the register a bit-field insert of the field writes (rotate_mask.h).
  *
  * Last, from value facts (doc/OPTIMIZATION.md), a sign extension of a
  * value known non-negative where it runs becomes a zero extension, and
@@ -280,6 +286,28 @@ static bool sign_relay(const anvil_instr_t *instr)
         if (!anvil_type_is_integer(instr->operands[o]->type) || (o == 0 || instr->op != ANVIL_OP_SHL ? anvil_type_bit_width(instr->operands[o]->type) != width : false))
             return false;
     return true;
+}
+
+static bool shifted_field(const anvil_value_t *value)
+{
+    const anvil_instr_t *instr = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (instr && instr->op == ANVIL_OP_AND && instr->num_operands == 2 && anvil_opt_is_const_int(instr->operands[1]))
+        instr = instr->operands[0]->kind == ANVIL_VAL_INSTR ? instr->operands[0]->data.instr : NULL;
+    return instr && (instr->op == ANVIL_OP_SHL || instr->op == ANVIL_OP_SHR) && instr->num_operands == 2 && anvil_opt_is_const_int(instr->operands[1]);
+}
+
+static void order_inserts(anvil_func_t *func)
+{
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (instr->op != ANVIL_OP_OR || instr->num_operands != 2 || !anvil_type_is_integer(instr->result->type) ||
+                !shifted_field(instr->operands[0]) || shifted_field(instr->operands[1]))
+                continue;
+            anvil_value_t *field = instr->operands[0];
+            instr->operands[0] = instr->operands[1];
+            instr->operands[1] = field;
+        }
+    }
 }
 
 static void mark_sign_unobserved(anvil_func_t *func)
@@ -727,6 +755,57 @@ static bool compare_unshifted(anvil_func_t *func)
     return true;
 }
 
+/* The x of `test` when it is x < 0 or 0 > x on a scalar integer x (a
+ * signed order), else NULL. */
+static anvil_value_t *sign_tested(const anvil_value_t *test)
+{
+    const anvil_instr_t *compare = test->kind == ANVIL_VAL_INSTR ? test->data.instr : NULL;
+    if (!compare || compare->num_operands != 2)
+        return NULL;
+    anvil_value_t *x = compare->op == ANVIL_OP_CMP_LT && anvil_opt_is_zero(compare->operands[1])   ? compare->operands[0]
+                     : compare->op == ANVIL_OP_CMP_GT && anvil_opt_is_zero(compare->operands[0]) ? compare->operands[1]
+                                                                                                    : NULL;
+    return x && anvil_type_is_integer(x->type) && x->type->kind != ANVIL_TYPE_I1 ? x : NULL;
+}
+
+/* An extension of x < 0 to an integer is x's sign bit shifted down: x >>
+ * (w - 1), logical for a zero extension and arithmetic for a sign
+ * extension, then extended, truncated or reinterpreted to the result's
+ * width (no compare and no flag moved into a register).  Scalars only, and
+ * after the vectorizer, which reads the extension as a select of the
+ * compare; the compare goes when nothing else reads it.  False only on
+ * allocation failure, each rewrite made before it complete. */
+static bool shift_sign_tests(anvil_func_t *func)
+{
+    anvil_ctx_t *ctx = func->parent ? func->parent->ctx : NULL;
+    for (anvil_block_t *block = func->blocks; ctx && block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if ((instr->op != ANVIL_OP_ZEXT && instr->op != ANVIL_OP_SEXT) || instr->num_operands != 1 || !instr->result ||
+                !anvil_type_is_integer(instr->result->type) || !instr->operands[0]->type || instr->operands[0]->type->kind != ANVIL_TYPE_I1)
+                continue;
+            anvil_value_t *x = sign_tested(instr->operands[0]);
+            if (!x)
+                continue;
+            unsigned width = anvil_type_bit_width(x->type), bits = anvil_type_bit_width(instr->result->type);
+            anvil_value_t *count = anvil_opt_make_const_int(ctx, x->type, (int64_t)width - 1);
+            anvil_instr_t *shift = count ? anvil_opt_make_instr(ctx, instr->op == ANVIL_OP_SEXT ? ANVIL_OP_SAR : ANVIL_OP_SHR, x->type, x, count, "sign.bit")
+                                         : NULL;
+            if (!shift)
+                return false;
+            anvil_value_t *test = instr->operands[0];
+            anvil_opt_insert_before(instr, shift);
+            if (bits < width)
+                instr->op = ANVIL_OP_TRUNC;
+            else if (bits == width)
+                instr->op = ANVIL_OP_BITCAST;
+            instr->operands[0] = shift->result;
+            if (anvil_opt_count_readers(func, test, 1) == 0)
+                anvil_opt_erase_instr(test->data.instr);
+        }
+    }
+    return true;
+}
+
 /* Whether every reader of `count` (a count of `operand`, or a bitcast of
  * one) is a select that takes it only where its condition proves
  * `operand` nonzero (x ? ctz(x) : k), or such a bitcast. */
@@ -972,8 +1051,10 @@ bool anvil_opt_prepare_codegen(anvil_module_t *mod)
             if (hoisted == ANVIL_PASS_RUN_ERROR || (hoisted == ANVIL_PASS_RUN_CHANGED && anvil_pass_dce(func) == ANVIL_PASS_RUN_ERROR))
                 return false;
         }
-        if (!sink_addresses(func) || !decompose_multiplies(func) || !spread_constant_adds(func) || !compare_unshifted(func) || !return_after_calls(func))
+        if (!sink_addresses(func) || !decompose_multiplies(func) || !spread_constant_adds(func) || !compare_unshifted(func) || !shift_sign_tests(func) ||
+            !return_after_calls(func))
             return false;
+        order_inserts(func);
         if (!mark_value_facts(func))
             return false;
         mark_sign_unobserved(func);

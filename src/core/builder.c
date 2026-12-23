@@ -105,8 +105,7 @@ static anvil_value_t *build_binop(anvil_ctx_t *ctx, anvil_op_t op,
         return NULL;
     }
     
-    bool sem_ok = (op == ANVIL_OP_SHL || op == ANVIL_OP_SHR ||
-                   op == ANVIL_OP_SAR || op == ANVIL_OP_ROTL)
+    bool sem_ok = anvil_op_has(op, ANVIL_OPF_COUNT)
         ? anvil_sem_shift_types(lhs->type, rhs->type, lhs->type)
         : anvil_sem_binary_types(op, lhs->type, rhs->type, lhs->type);
     if (!sem_ok) {
@@ -247,6 +246,11 @@ anvil_value_t *anvil_build_umod(anvil_ctx_t *ctx, anvil_value_t *lhs, anvil_valu
 anvil_value_t *anvil_build_neg(anvil_ctx_t *ctx, anvil_value_t *val, const char *name)
 {
     return build_unop(ctx, ANVIL_OP_NEG, val, name);
+}
+
+anvil_value_t *anvil_build_abs(anvil_ctx_t *ctx, anvil_value_t *val, const char *name)
+{
+    return build_unop(ctx, ANVIL_OP_ABS, val, name);
 }
 
 /* Bitwise operations */

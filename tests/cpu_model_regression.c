@@ -195,8 +195,19 @@ static void test_ppc_sets(void)
           "e6500: AltiVec without VSX", NULL);
     anvil_cpu_features_t power6 = anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER6);
     check(has(power6, ANVIL_FEATURE_PPC_FCPSGN | ANVIL_FEATURE_PPC_LFIWAX | ANVIL_FEATURE_PPC_MFOCRF) && !(power6 & ANVIL_FEATURE_PPC_VSX), "power6", NULL);
-    check(has(anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER8), ANVIL_FEATURE_PPC_DIRECT_MOVE | ANVIL_FEATURE_PPC_PARTWORD_ATOMICS | ANVIL_FEATURE_PPC_HTM),
+    check(has(anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER8),
+              ANVIL_FEATURE_PPC_DIRECT_MOVE | ANVIL_FEATURE_PPC_PARTWORD_ATOMICS | ANVIL_FEATURE_PPC_HTM | ANVIL_FEATURE_PPC_ISA207),
           "power8", NULL);
+    static const anvil_cpu_model_t isa207_models[] = { ANVIL_CPU_PPC64_POWER9, ANVIL_CPU_PPC64_POWER10, ANVIL_CPU_PPC64_POWER11 };
+    for (size_t m = 0; m < sizeof(isa207_models) / sizeof(isa207_models[0]); m++)
+        check(has(anvil_cpu_model_features(isa207_models[m]), ANVIL_FEATURE_PPC_ISA207), "POWER9 and later: ISA 2.07", NULL);
+    check(!(anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER7) & ANVIL_FEATURE_PPC_ISA207), "power7: before ISA 2.07", NULL);
+    anvil_ctx_t *isa_ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE, NULL);
+    check(isa_ctx && anvil_ctx_set_cpu(isa_ctx, ANVIL_CPU_PPC64_POWER9) == ANVIL_OK && anvil_ctx_disable_feature(isa_ctx, ANVIL_FEATURE_PPC_ISA207) == ANVIL_OK &&
+              !anvil_ctx_has_feature(isa_ctx, ANVIL_FEATURE_PPC_ISA300) && anvil_ctx_set_cpu(isa_ctx, ANVIL_CPU_PPC64_POWER7) == ANVIL_OK &&
+              anvil_ctx_enable_feature(isa_ctx, ANVIL_FEATURE_PPC_ISA300) == ANVIL_OK && anvil_ctx_has_feature(isa_ctx, ANVIL_FEATURE_PPC_ISA207),
+          "ISA 3.0 needs ISA 2.07", NULL);
+    anvil_ctx_destroy(isa_ctx);
     check(has(anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER9), ANVIL_FEATURE_PPC_HTM), "power9 keeps transactional memory", NULL);
     anvil_cpu_features_t power10 = anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER10);
     check(has(power10, ANVIL_FEATURE_PPC_PREFIXED | ANVIL_FEATURE_PPC_PCREL | ANVIL_FEATURE_PPC_POWER10_VEC | ANVIL_FEATURE_PPC_MMA) &&
@@ -495,18 +506,49 @@ static void test_ppc_overrides(void)
           "the multiply tuning is the core's", NULL);
     anvil_ctx_destroy(ctx);
 
-    /* The PowerPC table ends with the rows for 64-bit mode only, which a
-     * 32-bit ABI drops: the last row before them stays, the first goes. */
-    static const anvil_arch_t word_sizes[] = { ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC32 };
-    for (size_t i = 0; i < sizeof word_sizes / sizeof word_sizes[0]; i++) {
-        ctx = context(word_sizes[i], ANVIL_CPU_PPC64_POWER8);
-        bool wide = word_sizes[i] == ANVIL_ARCH_PPC64;
-        anvil_type_t *ints = anvil_type_vector(ctx, anvil_type_i32(ctx), 4);
+    /* Doubleword general registers exist in the 64-bit modes only: 32-bit
+     * code on a POWER8 keeps their low words, so it reduces lanes into no
+     * GPR and has no doubleword product or rotate; vector lanes stay. */
+    anvil_cpu_features_t found = 0;
+    check(!(anvil_cpu_arch_feature_mask(ANVIL_ARCH_PPC32) & ANVIL_FEATURE_PPC_64BIT_MODE) &&
+              has(anvil_cpu_arch_feature_mask(ANVIL_ARCH_PPC64) & anvil_cpu_arch_feature_mask(ANVIL_ARCH_PPC64LE), ANVIL_FEATURE_PPC_64BIT_MODE),
+          "64-bit mode is a feature of the 64-bit modes only", NULL);
+    check(!anvil_cpu_feature_lookup(ANVIL_ARCH_PPC32, "64bit-mode", &found) && anvil_cpu_feature_lookup(ANVIL_ARCH_PPC64, "64bit-mode", &found) &&
+              found == ANVIL_FEATURE_PPC_64BIT_MODE,
+          "it is named in 64-bit mode only", NULL);
+    static const anvil_arch_t ppc_modes[] = { ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE };
+    for (size_t i = 0; i < sizeof ppc_modes / sizeof ppc_modes[0]; i++) {
+        bool wide = ppc_modes[i] != ANVIL_ARCH_PPC32;
+        const char *mode = anvil_arch_get_info(ppc_modes[i])->name;
+        ctx = context(ppc_modes[i], ANVIL_CPU_PPC64_POWER8);
+        words = anvil_type_vector(ctx, anvil_type_i32(ctx), 4);
         anvil_type_t *doublewords = anvil_type_vector(ctx, anvil_type_i64(ctx), 2);
-        check(anvil_vector_shape_cost(ctx, ANVIL_OP_FPTOUI, ints, ANVIL_VECTOR_SHAPE_NARROW) != 0, "the last row before the 64-bit ones", NULL);
-        check((anvil_vector_operation_cost(ctx, ANVIL_OP_SPLAT, doublewords) != 0) == wide, "a doubleword GPR splat in 64-bit mode only", NULL);
-        check((anvil_vector_operation_cost(ctx, ANVIL_OP_REDUCE_OR, ints) != 0) == wide, "a lane-mask test in 64-bit mode only", NULL);
-        check((anvil_vector_operation_cost(ctx, ANVIL_OP_REDUCE_MUL, ints) != 0) == wide, "a lane product in 64-bit mode only", NULL);
+        check(anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_64BIT_MODE) == wide && anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_64BIT) &&
+                  anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_DIRECT_MOVE),
+              "power8 keeps its 64-bit implementation and direct moves in every mode", mode);
+        check(anvil_ctx_enable_feature(ctx, ANVIL_FEATURE_PPC_64BIT_MODE) == (wide ? ANVIL_OK : ANVIL_ERR_INVALID_ARG),
+              "32-bit mode refuses 64-bit mode", mode);
+        if (wide) {
+            check(anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_PPC_64BIT_MODE) == ANVIL_ERR_INVALID_ARG &&
+                      anvil_ctx_disable_feature(ctx, ANVIL_FEATURE_PPC_64BIT) == ANVIL_ERR_INVALID_ARG &&
+                      anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_64BIT_MODE) && anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_64BIT),
+                  "64-bit mode and the 64-bit implementation it needs are never disabled in 64-bit mode", mode);
+            /* Refused before any part applies: the model and AltiVec stay. */
+            check(anvil_ctx_set_cpu_by_name(ctx, "power7+noaltivec+no64bit") == ANVIL_ERR_INVALID_ARG &&
+                      anvil_ctx_get_cpu(ctx) == ANVIL_CPU_PPC64_POWER8 && anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_ALTIVEC) &&
+                      anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_64BIT_MODE),
+                  "a part disabling the mode fails the whole name", mode);
+        } else {
+            check(anvil_ctx_set_cpu_by_name(ctx, "power8+no64bit") == ANVIL_OK && !anvil_ctx_has_feature(ctx, ANVIL_FEATURE_PPC_64BIT) &&
+                      anvil_ctx_set_cpu_by_name(ctx, "power8") == ANVIL_OK,
+                  "32-bit mode may drop the 64-bit implementation", mode);
+        }
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_REDUCE_ADD, words) != 0) == wide, "a reduction into a GPR needs 64-bit mode", mode);
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_SPLAT, doublewords) != 0) == wide, "a doubleword splat needs 64-bit mode", mode);
+        check(anvil_vector_operation_cost(ctx, ANVIL_OP_ADD, words) != 0, "lane arithmetic needs no 64-bit mode", mode);
+        check(anvil_vector_shape_cost(ctx, ANVIL_OP_FPTOUI, words, ANVIL_VECTOR_SHAPE_NARROW) != 0, "a narrowing conversion needs no 64-bit mode", mode);
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_REDUCE_OR, words) != 0) == wide, "a lane-mask test needs 64-bit mode", mode);
+        check((anvil_vector_operation_cost(ctx, ANVIL_OP_REDUCE_MUL, words) != 0) == wide, "a lane product needs 64-bit mode", mode);
         anvil_ctx_destroy(ctx);
     }
 

@@ -119,6 +119,14 @@ test-negative: $(TARGET)
 		echo "  $$option missing argument: REJECTED"; \
 	done
 
+# -fwrapv: signed overflow wraps in constant expressions (rejected without it).
+test-wrapv: $(TARGET)
+	@./$(TARGET) -std=c11 -fwrapv -I includes -fsyntax-only $(TESTDIR)/wrapv/constant_wrap.c >/dev/null 2>&1 || \
+		{ echo "  -fwrapv constant overflow: REJECTED"; exit 1; }
+	@if ./$(TARGET) -std=c11 -I includes -fsyntax-only $(TESTDIR)/wrapv/constant_wrap.c >/dev/null 2>&1; then \
+		echo "  constant overflow without -fwrapv: FALSE GREEN"; exit 1; fi
+	@echo "  -fwrapv constant overflow: wraps"
+
 test-unit:
 	@mkdir -p $(OBJDIR)
 	@$(CC) $(CFLAGS) $(TESTDIR)/unit/context_target.c src/context.c src/c_std.c \

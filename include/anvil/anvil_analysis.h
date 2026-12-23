@@ -221,6 +221,10 @@ void anvil_def_use_destroy(anvil_def_use_t *graph);
 size_t anvil_def_use_definition(const anvil_def_use_t *graph, const anvil_value_t *value);
 /* How many operands read `value` (0 when the function does not define it). */
 size_t anvil_def_use_count(const anvil_def_use_t *graph, const anvil_value_t *value);
+/* Whether an instruction listed as reading `value` at the build still does:
+ * it is in a block and has `value` among its operands (true for a value the
+ * function did not define at the build: its readers are unknown). */
+bool anvil_def_use_still_read(const anvil_def_use_t *graph, const anvil_value_t *value);
 
 typedef enum {
     ANVIL_ALIAS_MAY,
@@ -281,6 +285,19 @@ bool anvil_memory_offset(const anvil_value_t *pointer, const anvil_value_t **roo
  * other indices add to *offset, and the index's scale.  Two addresses with
  * one base and one index value are then apart by their offsets. */
 bool anvil_memory_variable_index(const anvil_instr_t *instr, int64_t *offset, const anvil_value_t **index, size_t *scale);
+/* An address as root + index * scale + offset (index NULL, scale 0: none). */
+typedef struct {
+    const anvil_value_t *root;
+    const anvil_value_t *index;
+    size_t scale;
+    int64_t offset;
+} anvil_memory_address_t;
+/* `pointer` as above, except that the first GEP met (walking from
+ * `pointer` to its root) whose only variable index is its last one records
+ * that index, its constant terms peeled where exact, as the alias analysis
+ * does: two addresses with one root, index and scale are apart by their
+ * offsets. */
+bool anvil_memory_indexed_offset(const anvil_value_t *pointer, anvil_memory_address_t *address);
 /* Whether a GEP index computed by `term` (an integer operation) splits
  * into its operands as indices: the index is pointer-wide (the address
  * wraps alike) or the operation no-wrap (the GEP's extension of the index

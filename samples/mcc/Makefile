@@ -41,7 +41,7 @@ install: $(TARGET)
 # ============================================================
 
 # Run all tests (syntax + codegen + cross-standard)
-test-all: test-unit test-branch-hints test-build-deps test-driver test-syntax test-headers test-negative test-codegen test-codegen-multifile \
+test-all: test-unit test-branch-hints test-build-deps test-driver test-syntax test-headers test-negative test-wrapv test-codegen test-codegen-multifile \
           test-cross test-layout-matrix test-debug-info test-builtins
 	@echo ""
 	@echo "=========================================="
@@ -73,6 +73,7 @@ help:
 	@echo "  test-syntax-gnu  Run GNU extension syntax tests"
 	@echo "  test-syntax-legacy  Run legacy tests (tests/*.c)"
 	@echo "  test-negative     Require unsupported/invalid programs to fail"
+	@echo "  test-wrapv        Signed overflow wraps in constants under -fwrapv"
 	@echo "  test-unit         Run allocator/target contract unit tests"
 	@echo "  test-branch-hints Check __builtin_expect weights in the IR dump"
 	@echo ""
@@ -104,7 +105,7 @@ help:
 
 .PHONY: all clean install test test-all test-quick help
 .PHONY: test-syntax test-syntax-c89 test-syntax-c99 test-syntax-c11 test-syntax-c23 test-syntax-gnu test-syntax-legacy
-.PHONY: test-cross test-headers test-negative test-unit test-branch-hints test-build-deps test-driver
+.PHONY: test-cross test-headers test-negative test-wrapv test-unit test-branch-hints test-build-deps test-driver
 .PHONY: test-codegen test-codegen-basic test-codegen-multifile
 .PHONY: test-codegen-x86_64 test-codegen-arm64 test-codegen-arm64-macos
 .PHONY: test-codegen-ppc32 test-codegen-ppc64 test-codegen-ppc64le test-codegen-s370 test-codegen-all-arch

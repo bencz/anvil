@@ -27,6 +27,21 @@ size_t anvil_def_use_count(const anvil_def_use_t *graph, const anvil_value_t *va
     return definition == SIZE_MAX ? 0 : graph->use_offsets[definition + 1] - graph->use_offsets[definition];
 }
 
+bool anvil_def_use_still_read(const anvil_def_use_t *graph, const anvil_value_t *value)
+{
+    size_t definition = anvil_def_use_definition(graph, value);
+    if (definition == SIZE_MAX)
+        return true;
+    for (size_t use = graph->use_offsets[definition]; use < graph->use_offsets[definition + 1]; use++)
+    {
+        const anvil_instr_t *instr = graph->instructions[graph->users[use]];
+        for (size_t operand = 0; instr->parent && operand < instr->num_operands; operand++)
+            if (instr->operands[operand] == value)
+                return true;
+    }
+    return false;
+}
+
 void anvil_def_use_destroy(anvil_def_use_t *graph)
 {
     if (!graph)

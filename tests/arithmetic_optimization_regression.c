@@ -178,6 +178,151 @@ static bool constant_chains(void)
     return true;
 }
 
+/* `value` computed for x = `input`, `bits` wide: x, a constant, or
+ * shifts and masks by constants of values computed so; false otherwise. */
+static bool shift_value(const anvil_value_t *value, const anvil_value_t *x, unsigned bits, uint64_t input, uint64_t *out)
+{
+    uint64_t mask = bits == 64 ? ~0ull : (1ull << bits) - 1;
+    if (value == x) {
+        *out = input & mask;
+        return true;
+    }
+    if (value->kind == ANVIL_VAL_CONST_INT) {
+        *out = (uint64_t)value->data.i & mask;
+        return true;
+    }
+    const anvil_instr_t *instr = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    uint64_t a, b;
+    if (!instr || instr->num_operands != 2 || !shift_value(instr->operands[0], x, bits, input, &a) || !shift_value(instr->operands[1], x, bits, input, &b))
+        return false;
+    uint64_t sign = 1ull << (bits - 1);
+    switch (instr->op) {
+    case ANVIL_OP_AND:
+        *out = a & b;
+        return true;
+    case ANVIL_OP_SHL:
+        *out = b < bits ? (a << b) & mask : 0;
+        return b < bits;
+    case ANVIL_OP_SHR:
+        *out = a >> b;
+        return b < bits;
+    case ANVIL_OP_SAR:
+        *out = (a & sign) ? ((a >> b) | ~(mask >> b)) & mask : a >> b;
+        return b < bits;
+    default:
+        return false;
+    }
+}
+
+static anvil_value_t *shift_count(anvil_ctx_t *ctx, unsigned bits, bool is_signed, unsigned count)
+{
+    if (bits == 8)
+        return is_signed ? anvil_const_i8(ctx, (int8_t)count) : anvil_const_u8(ctx, (uint8_t)count);
+    if (bits == 32)
+        return is_signed ? anvil_const_i32(ctx, (int32_t)count) : anvil_const_u32(ctx, count);
+    return is_signed ? anvil_const_i64(ctx, count) : anvil_const_u64(ctx, count);
+}
+
+/* first(x, a) then second(_, b), the shifts by constants, folds to the
+ * one shift by their sum (capped for arithmetic ones, zero past the width
+ * for the others) or to the mask of the bits a shift back keeps; another
+ * mix stays two shifts.  Every result computes the chain's value. */
+static bool shift_chain_case(anvil_arch_t arch, unsigned bits, bool is_signed, anvil_op_t first, unsigned a, anvil_op_t second, unsigned b)
+{
+    static const uint64_t samples[] = { 0, 1, 0x80, 0xff, 0x7f, 0x5a, 0x8000000000000001ull, 0xfedcba9876543210ull, 0x80000000ull, 0x7fffffffull };
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "shift_chain");
+    anvil_type_t *type = bits == 8 ? (is_signed ? anvil_type_i8(ctx) : anvil_type_u8(ctx)) : bits == 32 ? (is_signed ? anvil_type_i32(ctx) : anvil_type_u32(ctx))
+                                                                                                         : (is_signed ? anvil_type_i64(ctx) : anvil_type_u64(ctx));
+    anvil_func_t *function = anvil_func_create(module, "chain", anvil_type_func(ctx, type, &type, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+    anvil_value_t *x = anvil_func_get_param(function, 0);
+    anvil_value_t *count_a = shift_count(ctx, bits, is_signed, a), *count_b = shift_count(ctx, bits, is_signed, b);
+    anvil_value_t *inner = first == ANVIL_OP_SHL ? anvil_build_shl(ctx, x, count_a, "inner") : first == ANVIL_OP_SHR ? anvil_build_shr(ctx, x, count_a, "inner")
+                                                                                                                       : anvil_build_sar(ctx, x, count_a, "inner");
+    anvil_value_t *outer = second == ANVIL_OP_SHL ? anvil_build_shl(ctx, inner, count_b, "outer") : second == ANVIL_OP_SHR ? anvil_build_shr(ctx, inner, count_b, "outer")
+                                                                                                                              : anvil_build_sar(ctx, inner, count_b, "outer");
+    anvil_build_ret(ctx, outer);
+    uint64_t expected[sizeof(samples) / sizeof(samples[0]) + 256];
+    size_t inputs = bits == 8 ? 256 : sizeof(samples) / sizeof(samples[0]);
+    bool valid = true;
+    for (size_t i = 0; i < inputs; i++)
+        valid &= shift_value(outer, x, bits, bits == 8 ? i : samples[i], &expected[i]);
+    while (anvil_pass_const_fold(function) == ANVIL_PASS_RUN_CHANGED)
+        ;
+    const anvil_value_t *result = function->entry->last->operands[0];
+    for (size_t i = 0; i < inputs && valid; i++) {
+        uint64_t got;
+        valid = shift_value(result, x, bits, bits == 8 ? i : samples[i], &got) && got == expected[i];
+    }
+    bool same = first == second, back = a == b && (second == ANVIL_OP_SHL ? first != ANVIL_OP_SHL : second == ANVIL_OP_SHR && first == ANVIL_OP_SHL);
+    const anvil_instr_t *folded = result->kind == ANVIL_VAL_INSTR ? result->data.instr : NULL;
+    if (same && second != ANVIL_OP_SAR && a + b >= bits)
+        valid &= result->kind == ANVIL_VAL_CONST_INT && result->data.i == 0;
+    else if (same || back)
+        valid &= folded && folded->operands[0] == x && folded->op == (back ? ANVIL_OP_AND : second);
+    else
+        valid &= folded && folded->operands[0] != x;
+    valid &= anvil_func_verify(function, NULL, 0);
+    if (!valid)
+        fprintf(stderr, "shift chain failed: arch=%d bits=%u signed=%d first=%d a=%u second=%d b=%u\n", (int)arch, bits, is_signed, (int)first, a, (int)second, b);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+/* (x << 3) << 2 and (x >> 4) << 4 with every allocation failing in turn:
+ * verifiable IR, and the fold once enough succeed. */
+static bool shift_chain_allocation_failures(void)
+{
+    bool completed = false, valid = true;
+    for (size_t allowance = 0; allowance < 200 && !completed; allowance++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "shift_failure");
+        anvil_type_t *type = anvil_type_u32(ctx);
+        anvil_func_t *function = anvil_func_create(module, "chain", anvil_type_func(ctx, type, &type, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+        anvil_value_t *x = anvil_func_get_param(function, 0);
+        anvil_value_t *sum = anvil_build_shl(ctx, anvil_build_shl(ctx, x, anvil_const_u32(ctx, 3), "a"), anvil_const_u32(ctx, 2), "b");
+        anvil_value_t *mask = anvil_build_shl(ctx, anvil_build_shr(ctx, x, anvil_const_u32(ctx, 4), "c"), anvil_const_u32(ctx, 4), "d");
+        anvil_build_ret(ctx, anvil_build_xor(ctx, sum, mask, "both"));
+        anvil_test_fail_alloc_after(ctx, allowance);
+        anvil_pass_result_t status = anvil_pass_const_fold(function);
+        anvil_test_disable_alloc_fail(ctx);
+        anvil_ctx_clear_error(ctx);
+        valid &= anvil_func_verify(function, NULL, 0);
+        completed = status == ANVIL_PASS_RUN_CHANGED;
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    if (!valid || !completed)
+        fprintf(stderr, "shift chain allocation failures: valid=%d completed=%d\n", valid, completed);
+    return valid && completed;
+}
+
+static bool shift_chains(void)
+{
+    static const anvil_op_t shifts[] = { ANVIL_OP_SHL, ANVIL_OP_SHR, ANVIL_OP_SAR };
+    static const unsigned wide_counts[] = { 1, 4, 16, 31, 33, 63 };
+    bool valid = true;
+    for (int is_signed = 0; is_signed < 2; is_signed++)
+        for (size_t f = 0; f < 3; f++)
+            for (size_t s = 0; s < 3; s++) {
+                for (unsigned a = 1; a < 8; a++)
+                    for (unsigned b = 1; b < 8; b++)
+                        valid &= shift_chain_case(ANVIL_ARCH_X86_64, 8, is_signed, shifts[f], a, shifts[s], b);
+                for (size_t a = 0; a < 6; a++)
+                    for (size_t b = 0; b < 6; b++) {
+                        if (wide_counts[a] < 32 && wide_counts[b] < 32)
+                            valid &= shift_chain_case(ANVIL_ARCH_X86_64, 32, is_signed, shifts[f], wide_counts[a], shifts[s], wide_counts[b]);
+                        valid &= shift_chain_case(ANVIL_ARCH_X86_64, 64, is_signed, shifts[f], wide_counts[a], shifts[s], wide_counts[b]);
+                    }
+            }
+    for (anvil_arch_t arch = ANVIL_ARCH_X86; arch < ANVIL_ARCH_COUNT; arch++)
+        valid &= shift_chain_case(arch, 32, false, ANVIL_OP_SHR, 4, ANVIL_OP_SHL, 4) && shift_chain_case(arch, 32, false, ANVIL_OP_SHL, 4, ANVIL_OP_SHL, 1);
+    return valid && shift_chain_allocation_failures();
+}
+
 /* The value an integer cast gives `value` (`from` bits wide) at `to` bits. */
 static uint64_t cast_value(anvil_op_t op, unsigned from, unsigned to, uint64_t value)
 {
@@ -579,6 +724,80 @@ static bool negation_folds(void)
     return valid;
 }
 
+/* Every spelling of an absolute value as a select is ABS where the target
+ * prices it, otherwise (x ^ s) - s (a word pair's, at 64 bits on 32-bit
+ * targets): zero on either side, strict or not, and a compare of the
+ * narrow value x extends; the negated value on the wrong arm, or x a zero
+ * extension, stays a select. */
+static anvil_value_t *abs_spelling(anvil_ctx_t *ctx, int shape, anvil_value_t *narrow, anvil_value_t *x, anvil_value_t *minus)
+{
+    anvil_value_t *zero = x->type->size == 8 ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0), *narrow_zero = anvil_const_i16(ctx, 0);
+    switch (shape) {
+    case 0:
+        return anvil_build_select(ctx, anvil_build_cmp_lt(ctx, x, zero, "c"), minus, x, "r");
+    case 1:
+        return anvil_build_select(ctx, anvil_build_cmp_gt(ctx, zero, x, "c"), minus, x, "r");
+    case 2:
+        return anvil_build_select(ctx, anvil_build_cmp_lt(ctx, zero, x, "c"), x, minus, "r");
+    case 3:
+        return anvil_build_select(ctx, anvil_build_cmp_le(ctx, x, zero, "c"), minus, x, "r");
+    case 4:
+        return anvil_build_select(ctx, anvil_build_cmp_gt(ctx, x, zero, "c"), x, minus, "r");
+    case 5:
+        return anvil_build_select(ctx, anvil_build_cmp_le(ctx, zero, x, "c"), x, minus, "r");
+    case 6:
+        return anvil_build_select(ctx, anvil_build_cmp_ge(ctx, x, zero, "c"), x, minus, "r");
+    case 7:
+        return anvil_build_select(ctx, anvil_build_cmp_ge(ctx, zero, x, "c"), minus, x, "r");
+    case 8:
+        return anvil_build_select(ctx, anvil_build_cmp_lt(ctx, narrow, narrow_zero, "c"), minus, x, "r");
+    case 9:
+        return anvil_build_select(ctx, anvil_build_cmp_lt(ctx, x, zero, "c"), x, minus, "r");
+    default:
+        return anvil_build_select(ctx, anvil_build_cmp_lt(ctx, narrow, narrow_zero, "c"), minus, x, "r");
+    }
+}
+
+enum { ABS_SPELLINGS = 9, ABS_SHAPES = 11 };
+
+static bool abs_spelling_case(anvil_arch_t arch, bool wide, int shape, bool *written)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "abs");
+    anvil_type_t *type = wide ? anvil_type_i64(ctx) : anvil_type_i32(ctx), *params[] = {anvil_type_i16(ctx)};
+    anvil_func_t *function = anvil_func_create(module, "magnitude", anvil_type_func(ctx, type, params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+    anvil_value_t *narrow = anvil_func_get_param(function, 0);
+    anvil_value_t *x = shape == ABS_SHAPES - 1 ? anvil_build_zext(ctx, narrow, type, "x") : anvil_build_sext(ctx, narrow, type, "x");
+    anvil_build_ret(ctx, abs_spelling(ctx, shape, narrow, x, anvil_build_neg(ctx, x, "minus")));
+    anvil_pass_const_fold(function);
+    anvil_value_t *returned = function->entry->last->operands[0];
+    anvil_op_t op = returned->kind == ANVIL_VAL_INSTR ? returned->data.instr->op : ANVIL_OP_NOP;
+    bool ok = shape < ABS_SPELLINGS ? (op == ANVIL_OP_ABS && returned->data.instr->operands[0] == x) || op == ANVIL_OP_SUB : op == ANVIL_OP_SELECT;
+    *written |= shape < ABS_SPELLINGS && op == ANVIL_OP_SUB;
+    char error[256] = {0};
+    ok &= anvil_func_verify(function, error, sizeof(error));
+    if (!ok)
+        fprintf(stderr, "abs spelling %d on arch %d (%d bits): op %d %s\n", shape, (int)arch, wide ? 64 : 32, (int)op, error);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return ok;
+}
+
+static bool abs_spellings(void)
+{
+    bool valid = true, written = false;
+    for (int wide = 0; wide < 2; wide++) {
+        for (anvil_arch_t arch = ANVIL_ARCH_X86; arch < ANVIL_ARCH_COUNT; arch++) {
+            for (int shape = 0; shape < ABS_SHAPES; shape++)
+                valid &= abs_spelling_case(arch, wide, shape, &written);
+        }
+    }
+    if (!written)
+        fprintf(stderr, "abs spellings: no target wrote the sign mask form\n");
+    return valid && written;
+}
+
 /* (a < b) == 0 is a >= b, (a < b) != 0 is a < b; an FP compare stays. */
 static bool boolean_compares(void)
 {
@@ -881,7 +1100,7 @@ int main(void)
 
     return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() &&
                    widened_division() && mul_high_folds() && constant_loads() && bitcast_folds() && select_folds() && negation_folds() && boolean_compares() &&
-                   widened_carried() && division_pricing() && reciprocal_allocation_failures() && offset_equalities() && doubling_folds()
+                   widened_carried() && division_pricing() && reciprocal_allocation_failures() && offset_equalities() && doubling_folds() && shift_chains() && abs_spellings()
                ? 0
                : 1;
 }

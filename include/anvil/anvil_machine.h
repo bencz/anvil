@@ -577,7 +577,12 @@ const char *anvil_mir_func_name(const anvil_mir_func_t *func);
 void anvil_mir_func_set_linkage(anvil_mir_func_t *func, anvil_linkage_t linkage);
 /* The CPU features of the processor the function is lowered for; legality
  * and printers choose instructions by them.  Lowering sets them from the
- * context; 0 (no optional feature) by default. */
+ * context; 0 (no optional feature) by default.  They are the features of
+ * the target's mode, as the context keeps them (anvil_ctx_get_cpu_features:
+ * a feature another mode of the family has, and what needs it, left out),
+ * so a mode feature (64-bit mode), which no context request disables in
+ * its mode, is there exactly where that mode's forms may print; a caller
+ * setting its own mask must include its mode's features. */
 void anvil_mir_func_set_cpu_features(anvil_mir_func_t *func, anvil_cpu_features_t features);
 /* The CPU model the function is tuned for: printers read the model's
  * performance facts where its features say only what it can run.

@@ -195,6 +195,20 @@ typedef struct {
     anvil_mir_fp_select_t fp_bound;
     anvil_mir_vreg_t rotate_source;
     anvil_rotate_mask_t rotate;
+    /* A bit-field insert printed at its OR (insert.insert; SIZE_MAX: none
+     * pending), its other members printing nothing. */
+    anvil_bitfield_insert_t insert;
+    /* A complement folded into the logic operation reading it (NCRK, OCRK,
+     * NXRK), or a logic operation into its complement (NNRK, NORK, NXRK):
+     * the one printing both (SIZE_MAX: none), its form and operands. */
+    size_t complement_at;
+    int complement_form;
+    anvil_mir_vreg_t complement_operands[2];
+    /* A 64-bit product of a sign-extended word (anvil_mir_isel_widening_multiply):
+     * MSGFR at widening_at (SIZE_MAX: none) of the other factor and the
+     * word, the extension printing nothing. */
+    size_t widening_at;
+    anvil_mir_vreg_t widening_factor, widening_word;
 } systemz_emit_t;
 
 /* These linkage emitters require the HLASM printer and a caller-owned arena.
@@ -359,9 +373,9 @@ enum {
     SYSTEMZ_FORM_HIGH_DISTINCT,
 };
 
-/* The scalar operations a variant prices (systemz_scalar.c), and the
- * backend's cost hooks. */
-const anvil_vector_isa_t *systemz_scalar_table(const anvil_mainframe_target_desc_t *desc, size_t *count);
+/* The scalar operations (systemz_scalar.c, gated by CPU features), and the
+ * backends' cost hooks. */
+const anvil_vector_isa_t *systemz_scalar_table(size_t *count);
 unsigned anvil_systemz_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 unsigned anvil_systemz_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type);
 

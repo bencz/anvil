@@ -16,11 +16,22 @@ bool anvil_ir_low_bit(anvil_ir_lower_t *lower, anvil_mir_vreg_t value, anvil_mir
            anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_AND, def, uses, 2);
 }
 
+/* A shift's or rotate's count: one held in a word pair counts by its low
+ * word (a shift's count is below the width it shifts; a rotate's counts
+ * modulo that width, a power of two that divides 2^32). */
+static anvil_mir_vreg_t lower_count(anvil_ir_lower_t *lower, anvil_value_t *count)
+{
+    return anvil_ir_is_pair(lower, count->type) ? anvil_ir_address_word(lower, count, false) : anvil_ir_lower_value(lower, count);
+}
+
 static bool lower_vector(anvil_ir_lower_t *lower, const anvil_instr_t *instr, const anvil_vector_mir_form_t *form)
 {
     anvil_mir_vreg_t uses[ANVIL_VECTOR_MAX_USES] = {ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG};
-    for (size_t operand = 0; operand < form->num_uses; operand++)
-        uses[operand] = anvil_ir_lower_value(lower, instr->operands[operand]);
+    bool counted = anvil_op_has(instr->op, ANVIL_OPF_COUNT);
+    for (size_t operand = 0; operand < form->num_uses; operand++) {
+        anvil_value_t *value = instr->operands[operand];
+        uses[operand] = counted && operand == 1 ? lower_count(lower, value) : anvil_ir_lower_value(lower, value);
+    }
     anvil_mir_vreg_t def = form->supported ? lower->vreg_for_type(lower, instr->result->type) : ANVIL_MIR_NO_VREG;
     return anvil_vector_mir_emit(lower->mir, form, def, uses) && anvil_lower_vreg_put(&lower->values, instr->result, def);
 }
@@ -28,9 +39,9 @@ static bool lower_vector(anvil_ir_lower_t *lower, const anvil_instr_t *instr, co
 static bool lower_binary(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anvil_mir_opcode_t mir_op)
 {
     anvil_mir_vreg_t lhs = anvil_ir_lower_value(lower, instr->operands[0]);
-    /* A shift count held in a word pair counts by its low word. */
-    anvil_mir_vreg_t rhs = anvil_ir_is_pair(lower, instr->operands[1]->type) ? anvil_ir_address_word(lower, instr->operands[1], false)
-                                                                             : anvil_ir_lower_value(lower, instr->operands[1]);
+    /* Of an operation on one register, a second operand in a word pair is
+     * a shift count. */
+    anvil_mir_vreg_t rhs = lower_count(lower, instr->operands[1]);
     anvil_mir_vreg_t def = instr->result ? lower->vreg_for_type(lower, instr->result->type) : ANVIL_MIR_NO_VREG;
     if (lhs == ANVIL_MIR_NO_VREG || rhs == ANVIL_MIR_NO_VREG || def == ANVIL_MIR_NO_VREG)
         return false;
@@ -384,13 +395,13 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
     anvil_opt_cfg_t cfg;
     anvil_loop_analysis_t loops = {0};
     anvil_branch_profile_t profile = {0};
-    bool built = anvil_opt_cfg_build(func, &cfg);
+    bool built = anvil_ir_legalize_operations(func) && anvil_opt_cfg_build(func, &cfg);
     bool profiled = built && anvil_loop_analysis_build(&cfg, &loops) && anvil_branch_profile_build(&cfg, &loops, &profile);
     lower->cfg = built ? &cfg : NULL;
     lower->profile = profiled ? &profile : NULL;
     bool ok = profiled && values_fit_stack(lower) && anvil_opt_cfg_build_layout(&cfg, &loops, profile.cold) && anvil_lower_create_blocks(lower->mir, func, &lower->blocks) &&
               anvil_mir_set_current_block(lower->mir, anvil_lower_block_get(&lower->blocks, func->entry)) && lower->lower_params(lower) &&
-              anvil_ir_prepare_phis(lower) && anvil_ir_plan_reversed_accesses(lower);
+              anvil_ir_prepare_phis(lower) && anvil_ir_plan_reversed_accesses(lower) && anvil_ir_plan_shifted_indices(lower);
     /* Blocks that rarely run (cold, calling a cold or noreturn function, or
      * leading only to such blocks) are cold in MachineIR too. */
     for (size_t block = 0; ok && block < cfg.count; block++) {

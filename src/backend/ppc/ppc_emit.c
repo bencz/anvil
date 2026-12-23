@@ -1293,9 +1293,9 @@ static int ppc_pow2_shift(int64_t value, bool wide)
 }
 
 /* The rotate-and-mask instruction computing `rm`, if one does: rlwinm on
- * 32-bit operands (mask bits begin..end), rldicl/rldicr/rldic (masks
- * ending at either end, or at the rotation) on 64-bit ones, with its one
- * mask operand. */
+ * 32-bit operands (mask bits begin..end, wrapping when begin > end),
+ * rldicl/rldicr/rldic (masks ending at either end, or at the rotation) on
+ * 64-bit ones, with its one mask operand. */
 typedef struct {
     const char *mnemonic, *record;
     unsigned begin, end;
@@ -1305,11 +1305,13 @@ typedef struct {
 static bool ppc_rotate_mask_form(const anvil_rotate_mask_t *rm, ppc_rotate_form_t *form)
 {
     unsigned begin, end;
-    if (!anvil_rotate_mask_run(rm, &begin, &end))
+    if (!anvil_rotate_mask_range(rm, &begin, &end))
         return false;
     *form = (ppc_rotate_form_t){NULL, NULL, begin, end, false};
     if (rm->width == 32)
         *form = (ppc_rotate_form_t){"rlwinm", "rlwinm.", begin, end, true};
+    else if (begin > end)
+        return false;
     else if (end == 63)
         *form = (ppc_rotate_form_t){"rldicl", "rldicl.", begin, 0, false};
     else if (begin == 0)
@@ -1319,10 +1321,18 @@ static bool ppc_rotate_mask_form(const anvil_rotate_mask_t *rm, ppc_rotate_form_
     return form->mnemonic != NULL;
 }
 
+/* Whether `rm` prints in at most two rotate-and-masks: any run, wrapping
+ * or not (a 64-bit one no single form takes in two, ppc_emit_rotate_mask). */
+static bool ppc_rotate_mask_prints(const anvil_rotate_mask_t *rm)
+{
+    unsigned begin, end;
+    return anvil_rotate_mask_range(rm, &begin, &end);
+}
+
 /* The right operand of binary `op` on 32-bit or `wide` 64-bit operands as
  * an immediate (`value` in that width): addi, a negated addi (paddi of a
- * 34-bit value where `prefixed`), mulli or a shift, andi. or a
- * rotate-and-mask, ori, xori, any shift count. */
+ * 34-bit value where `prefixed`), mulli or a shift, andi. or one or two
+ * rotate-and-masks, ori, xori, any shift count. */
 static bool ppc_binary_immediate(anvil_mir_opcode_t op, int64_t value, bool wide, bool prefixed)
 {
     switch (op) {
@@ -1333,9 +1343,9 @@ static bool ppc_binary_immediate(anvil_mir_opcode_t op, int64_t value, bool wide
     case ANVIL_MIR_OP_MUL:
         return ppc_pow2_shift(value, wide) >= 0 || ppc_simm16(value);
     case ANVIL_MIR_OP_AND: {
+        /* andi., or a rotate-and-mask by 0 for a mask of one run. */
         anvil_rotate_mask_t rm;
-        ppc_rotate_form_t form;
-        return ppc_uimm16(value) || (anvil_rotate_mask_of(op, value, wide ? 64 : 32, wide ? 64 : 32, &rm) && ppc_rotate_mask_form(&rm, &form));
+        return ppc_uimm16(value) || (anvil_rotate_mask_of(op, value, wide ? 64 : 32, wide ? 64 : 32, &rm) && ppc_rotate_mask_prints(&rm));
     }
     case ANVIL_MIR_OP_OR:
     case ANVIL_MIR_OP_XOR:
@@ -1347,6 +1357,41 @@ static bool ppc_binary_immediate(anvil_mir_opcode_t op, int64_t value, bool wide
     default:
         return false;
     }
+}
+
+/* On 64-bit PowerPC a 32-bit form that leaves the high word nonzero (a
+ * wrapping rlwinm repeats the rotated word there, rlwimi keeps the base's)
+ * is cleared after where the isel facts call result `def` zero-extended,
+ * which its readers rely on (ppc_clear_high_word). */
+static bool ppc_clears_high_word(const ppc_mir_emit_t *emit, anvil_mir_vreg_t def)
+{
+    return ppc_is_64(emit) && anvil_mir_isel_zero_extended(&emit->isel, def);
+}
+
+/* Whether rotate-and-mask `form` wraps around a 32-bit word. */
+static bool ppc_rotate_form_wraps(const ppc_rotate_form_t *form)
+{
+    return form->both && form->begin > form->end;
+}
+
+/* Whether AND with mask `value` (in its width) into `def` prints in one
+ * instruction: andi. or one rotate-and-mask form, and no high-word clear
+ * after a wrapping one (ppc_emit_rotate_mask). */
+static bool ppc_mask_prints_alone(const ppc_mir_emit_t *emit, int64_t value, bool wide, anvil_mir_vreg_t def)
+{
+    anvil_rotate_mask_t rm;
+    ppc_rotate_form_t form;
+    if (ppc_uimm16(value))
+        return true;
+    if (!anvil_rotate_mask_of(ANVIL_MIR_OP_AND, value, wide ? 64 : 32, wide ? 64 : 32, &rm) || !ppc_rotate_mask_form(&rm, &form))
+        return false;
+    return !ppc_rotate_form_wraps(&form) || !ppc_clears_high_word(emit, def);
+}
+
+/* Whether `block` lies in a loop (or the loops are unknown). */
+static bool ppc_in_loop(const ppc_mir_emit_t *emit, anvil_mir_block_t block)
+{
+    return !emit->loops || anvil_mir_natural_loop_innermost(emit->loops, block) != SIZE_MAX;
 }
 
 bool ppc_operation_immediate(anvil_op_t op, int64_t value, bool wide, bool prefixed)
@@ -1378,10 +1423,14 @@ static bool ppc_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
     if (use != 1)
         return false;
     switch (info->op) {
+    case ANVIL_MIR_OP_AND:
+        /* A mask taking two instructions in place only outside loops: in
+         * one, its constant's register, hoisted out of the loop
+         * (anvil_mir_hoist_materialized_constants), leaves one AND. */
+        return ppc_binary_immediate(info->op, v, wide, ppc_prefixed(emit)) && (ppc_mask_prints_alone(emit, v, wide, info->def) || !ppc_in_loop(emit, info->block));
     case ANVIL_MIR_OP_ADD:
     case ANVIL_MIR_OP_SUB:
     case ANVIL_MIR_OP_MUL:
-    case ANVIL_MIR_OP_AND:
     case ANVIL_MIR_OP_OR:
     case ANVIL_MIR_OP_XOR:
     case ANVIL_MIR_OP_SHL:
@@ -1491,19 +1540,58 @@ static void ppc_offer_record(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t 
         anvil_print_flags_offer(&emit->flags, assignment->phys_reg, bytes, at, length, spelling);
 }
 
-/* Prints rotate-and-mask `rm` of `src` into the result of `info`. */
+/* The high word cleared after a 32-bit form that leaves it nonzero, where
+ * ppc_clears_high_word holds; CR0 may then come from the clearing. */
+static void ppc_clear_high_word(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info, const char *dst)
+{
+    if (!ppc_clears_high_word(emit, info->def))
+        return;
+    ppc_offer_record(emit, info, emit->code.len + 1, strlen("rldicl"), "rldicl.");
+    anvil_strbuf_appendf(&emit->code, "\trldicl %s, %s, 0, 32\n", dst, dst);
+}
+
+/* Prints rotate-and-mask `rm` of `src` into the result of `info`: one
+ * instruction, or for a 64-bit mask no one form takes two: rldicl then
+ * rldicr for a run inside the register; for one wrapping around, rldicl
+ * rotating it to end at bit 63 (by end + 1 more) and a rotation back. */
 static bool ppc_emit_rotate_mask(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info, const char *dst, const char *src,
                                  const anvil_rotate_mask_t *rm)
 {
     ppc_rotate_form_t form;
-    if (!ppc_rotate_mask_form(rm, &form))
+    unsigned begin, end;
+    if (ppc_rotate_mask_form(rm, &form)) {
+        bool wraps = ppc_rotate_form_wraps(&form);
+        if (!wraps || !ppc_is_64(emit))
+            ppc_offer_record(emit, info, emit->code.len + 1, strlen(form.mnemonic), form.record);
+        if (form.both)
+            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %u, %u, %u\n", form.mnemonic, dst, src, rm->rotate, form.begin, form.end);
+        else
+            anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %u, %u\n", form.mnemonic, dst, src, rm->rotate, form.begin);
+        if (wraps)
+            ppc_clear_high_word(emit, info, dst);
+        return true;
+    }
+    if (rm->width != 64 || !anvil_rotate_mask_range(rm, &begin, &end))
         return false;
-    ppc_offer_record(emit, info, emit->code.len + 1, strlen(form.mnemonic), form.record);
-    if (form.both)
-        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %u, %u, %u\n", form.mnemonic, dst, src, rm->rotate, form.begin, form.end);
-    else
-        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %u, %u\n", form.mnemonic, dst, src, rm->rotate, form.begin);
+    if (begin <= end) {
+        anvil_strbuf_appendf(&emit->code, "\trldicl %s, %s, %u, %u\n", dst, src, rm->rotate, begin);
+        ppc_offer_record(emit, info, emit->code.len + 1, strlen("rldicr"), "rldicr.");
+        anvil_strbuf_appendf(&emit->code, "\trldicr %s, %s, 0, %u\n", dst, dst, end);
+    } else {
+        anvil_strbuf_appendf(&emit->code, "\trldicl %s, %s, %u, %u\n", dst, src, (rm->rotate + end + 1) % 64, begin - end - 1);
+        ppc_offer_record(emit, info, emit->code.len + 1, strlen("rldicl"), "rldicl.");
+        anvil_strbuf_appendf(&emit->code, "\trldicl %s, %s, %u, 0\n", dst, dst, 63 - end);
+    }
     return true;
+}
+
+static bool ppc_spells_insert(void *ctx, const anvil_rotate_mask_t *rm)
+{
+    (void)ctx;
+    unsigned begin, end;
+    if (!anvil_rotate_mask_range(rm, &begin, &end))
+        return false;
+    return rm->width == 32 || (begin <= end && end == 63 - rm->rotate);
 }
 
 static bool ppc_counter_free(const ppc_mir_emit_t *emit, size_t index)
@@ -1511,11 +1599,170 @@ static bool ppc_counter_free(const ppc_mir_emit_t *emit, size_t index)
     return index == SIZE_MAX || !emit->counter_roles || emit->counter_roles[index] == ANVIL_MIR_COUNTER_NONE;
 }
 
+/* Whether instruction `index` prints as part of another: a pending fold
+ * printing there or taking it, the loop counter, or an access with update;
+ * or of a carry chain as well (ppc_claimed).  SIZE_MAX is none. */
+static bool ppc_folded(const ppc_mir_emit_t *emit, size_t index)
+{
+    if (index == SIZE_MAX)
+        return false;
+    size_t pending[] = {emit->rotate_target, emit->rotate_skip, emit->madd_target, emit->insert.insert, emit->complement_at, emit->widening_at,
+                        emit->widening_skip, emit->test_at};
+    for (size_t p = 0; p < sizeof(pending) / sizeof(pending[0]); p++)
+        if (pending[p] == index)
+            return true;
+    return anvil_bitfield_insert_member(&emit->insert, index) || !ppc_counter_free(emit, index) || emit->update_disps[index] != PPC_NO_UPDATE;
+}
+
+static bool ppc_claimed(const ppc_mir_emit_t *emit, size_t index)
+{
+    return ppc_folded(emit, index) || anvil_mir_isel_carry_claims(&emit->carry, index);
+}
+
+/* The first instruction of a bit-field insert (anvil_mir_bitfield_insert)
+ * no pending fold reads: the others print nothing, the OR rlwimi or
+ * rldimi (whose mask ends where the rotation puts the field's bit 0). */
+static bool ppc_start_insert(ppc_mir_emit_t *emit, size_t instr_index)
+{
+    anvil_bitfield_insert_t found;
+    if (emit->insert.insert != SIZE_MAX || !anvil_mir_bitfield_insert(emit->mir, &emit->isel, instr_index, 32, ppc_spells_insert, NULL, &found))
+        return false;
+    for (size_t m = 0; m <= found.count; m++)
+        if (ppc_claimed(emit, m < found.count ? found.members[m] : found.insert))
+            return false;
+    emit->insert = found;
+    return true;
+}
+
+/* The OR of a bit-field insert: base copied into the result unless there,
+ * then the field rotated and inserted under the mask. */
+static void ppc_emit_insert(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
+{
+    anvil_bitfield_insert_t insert = emit->insert;
+    emit->insert.insert = SIZE_MAX;
+    const char *dst = ppc_reg_name(emit, info->def), *base = ppc_reg_name(emit, insert.base), *field = ppc_reg_name(emit, insert.field);
+    unsigned begin, end;
+    if (emit->failed || !anvil_rotate_mask_range(&insert.rm, &begin, &end)) {
+        emit->failed = true;
+        return;
+    }
+    if (strcmp(dst, base) != 0)
+        anvil_strbuf_appendf(&emit->code, "\tmr %s, %s\n", dst, base);
+    if (insert.rm.width == 64) {
+        anvil_strbuf_appendf(&emit->code, "\trldimi %s, %s, %u, %u\n", dst, field, insert.rm.rotate, begin);
+        return;
+    }
+    anvil_strbuf_appendf(&emit->code, "\trlwimi %s, %s, %u, %u, %u\n", dst, field, insert.rm.rotate, begin, end);
+    /* The high word is base's, but under a wrapping mask. */
+    if (begin > end || !anvil_mir_isel_zero_extended(&emit->isel, insert.base))
+        ppc_clear_high_word(emit, info, dst);
+}
+
+/* A complement fold (anvil_mir_isel_complement): andc, orc or eqv at the
+ * logic operation, nand, nor or eqv at the complement of one. */
+static bool ppc_start_complement(ppc_mir_emit_t *emit, size_t instr_index)
+{
+    static const char *const records[2][3] = {{"andc.", "orc.", "eqv."}, {"nand.", "nor.", "eqv."}};
+    anvil_mir_isel_complement_t found;
+    if (emit->complement_at != SIZE_MAX || !anvil_mir_isel_complement(emit->mir, &emit->isel, instr_index, &found) || ppc_claimed(emit, instr_index) ||
+        ppc_claimed(emit, found.at))
+        return false;
+    emit->complement_at = found.at;
+    emit->complement_record = records[found.result][found.logic == ANVIL_MIR_OP_AND ? 0 : found.logic == ANVIL_MIR_OP_OR ? 1 : 2];
+    emit->complement_operands[0] = found.operands[0];
+    emit->complement_operands[1] = found.operands[1];
+    return true;
+}
+
+static void ppc_emit_complement(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
+{
+    emit->complement_at = SIZE_MAX;
+    const char *dst = ppc_reg_name(emit, info->def), *a = ppc_reg_name(emit, emit->complement_operands[0]);
+    const char *b = ppc_reg_name(emit, emit->complement_operands[1]);
+    if (emit->failed)
+        return;
+    /* The mnemonic is the record form without its dot. */
+    size_t length = strlen(emit->complement_record) - 1;
+    ppc_offer_record(emit, info, emit->code.len + 1, length, emit->complement_record);
+    anvil_strbuf_appendf(&emit->code, "\t%.*s %s, %s, %s\n", (int)length, emit->complement_record, dst, a, b);
+}
+
+static bool ppc_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+                                 const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info);
+
+/* Whether the sign extension at `index` prints an instruction: its own, or
+ * the mr of a copy of a value already extended into another register
+ * (ppc_emit_gpr_extend). */
+static bool ppc_extension_prints(ppc_mir_emit_t *emit, size_t index)
+{
+    anvil_mir_instr_info_t extension;
+    if (!anvil_mir_get_instr_info(emit->mir, index, &extension))
+        return false;
+    anvil_mir_vreg_t src = anvil_mir_get_instr_use(emit->mir, index, 0);
+    const anvil_mir_vreg_info_t *src_info = src == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(emit->mir, src);
+    const anvil_mir_vreg_info_t *dst_info = anvil_mir_get_vreg_info(emit->mir, extension.def);
+    if (!src_info || !dst_info)
+        return false;
+    return !ppc_extension_copies(emit, &emit->isel, index, extension.op, src, src_info, dst_info) ||
+           strcmp(ppc_reg_name(emit, extension.def), ppc_reg_name(emit, src)) != 0;
+}
+
+/* The first sign extension of a 64-bit product of two words extended so
+ * (anvil_mir_isel_widening_multiply): both print nothing, the product
+ * mullw, which in 64-bit mode leaves the whole signed product of the low
+ * words.  No unsigned form (mulhwu gives only the high word).  Only where
+ * an extension would print: of words already extended in place, mulld
+ * costs the same and stays free to become maddld. */
+static bool ppc_start_widening(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
+{
+    if (info->op != ANVIL_MIR_OP_SEXT || !ppc_is_64(emit) || emit->widening_at != SIZE_MAX)
+        return false;
+    anvil_mir_widening_t found;
+    size_t other, at = anvil_mir_isel_widening_start(emit->mir, &emit->isel, instr_index, &found, &other);
+    if (at == SIZE_MAX || !found.is_signed[0] || !found.is_signed[1] || ppc_claimed(emit, instr_index) || ppc_claimed(emit, other) ||
+        ppc_claimed(emit, at) || (!ppc_extension_prints(emit, instr_index) && !ppc_extension_prints(emit, other)))
+        return false;
+    emit->widening_at = at;
+    emit->widening_skip = other;
+    emit->widening_sources[0] = found.source[0];
+    emit->widening_sources[1] = found.source[1];
+    return true;
+}
+
+static void ppc_emit_widening(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
+{
+    emit->widening_at = SIZE_MAX;
+    const char *dst = ppc_reg_name(emit, info->def), *a = ppc_reg_name(emit, emit->widening_sources[0]);
+    const char *b = ppc_reg_name(emit, emit->widening_sources[1]);
+    if (!emit->failed)
+        anvil_strbuf_appendf(&emit->code, "\tmullw %s, %s, %s\n", dst, a, b);
+}
+
+/* The shift, mask or zero extension at `instr_index` composed with its
+ * only reader into one rotate-and-mask (anvil_mir_rotate_mask_pair) the
+ * reader prints: this one prints nothing. */
+static bool ppc_start_rotate_pair(ppc_mir_emit_t *emit, size_t instr_index)
+{
+    size_t reader, between;
+    anvil_mir_vreg_t source;
+    anvil_rotate_mask_t rm;
+    ppc_rotate_form_t form;
+    if (emit->rotate_target != SIZE_MAX || !ppc_counter_free(emit, instr_index) ||
+        !anvil_mir_rotate_mask_pair(emit->mir, &emit->isel, instr_index, 32, &rm, &reader, &between, &source) || !ppc_rotate_mask_form(&rm, &form) ||
+        ppc_claimed(emit, reader) || (between != SIZE_MAX && ppc_claimed(emit, between)))
+        return false;
+    emit->rotate_target = reader;
+    emit->rotate_skip = between;
+    emit->rotate_source = source;
+    emit->rotate = rm;
+    return true;
+}
+
 /* Whether the instruction chained to a carry step prints with it: none
  * folds it otherwise. */
 static bool ppc_chained_free(const ppc_mir_emit_t *emit, const anvil_mir_isel_carry_t *carry)
 {
-    return carry->chained != SIZE_MAX && carry->chained != emit->madd_target && carry->chained != emit->rotate_target;
+    return carry->chained != SIZE_MAX && !ppc_folded(emit, carry->chained);
 }
 
 /* Whether y, chained to a carry step, is in a register. */
@@ -1557,10 +1804,9 @@ static bool ppc_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind, si
         return false;
     anvil_mir_vreg_t operand = kind == ANVIL_MIR_CARRY_CHAIN ? info.def : anvil_mir_get_instr_use(emit->mir, source, 0);
     const anvil_mir_vreg_info_t *sized = anvil_mir_get_vreg_info(emit->mir, operand);
-    if (!sized || sized->size_bits != (ppc_is_64(emit) ? 64u : 32u) || source == emit->rotate_target || source == emit->madd_target ||
-        !ppc_counter_free(emit, source) || !ppc_counter_free(emit, carry->compare) || !ppc_counter_free(emit, carry->step) ||
-        !ppc_counter_free(emit, carry->chained) || !ppc_counter_free(emit, carry->constant) || carry->step == emit->madd_target ||
-        carry->step == emit->rotate_target)
+    if (!sized || sized->size_bits != (ppc_is_64(emit) ? 64u : 32u) || ppc_claimed(emit, source) || ppc_claimed(emit, carry->compare) ||
+        ppc_claimed(emit, carry->extension) || ppc_claimed(emit, carry->step) || !ppc_counter_free(emit, carry->chained) ||
+        !ppc_counter_free(emit, carry->constant))
         return false;
     if (ppc_incoming_immediate(emit, carry, &constant) &&
         (!ppc_simm16(constant) || (constant == 0 && !carry->subtract && !ppc_addend_in_register(emit, carry))))
@@ -1694,31 +1940,12 @@ static bool ppc_and_test(ppc_mir_emit_t *emit, size_t instr_index, const char *s
         return false;
     size_t reader = anvil_mir_isel_and_test(emit->mir, &emit->isel, instr_index, ppc_keeps_flags, NULL, &mask);
     uint64_t bits = wide ? (uint64_t)mask : (uint32_t)mask;
-    if (reader == SIZE_MAX || !bits || ((bits & ~UINT64_C(0xFFFF)) && (bits & ~UINT64_C(0xFFFF0000))))
+    if (reader == SIZE_MAX || ppc_claimed(emit, reader) || !bits || ((bits & ~UINT64_C(0xFFFF)) && (bits & ~UINT64_C(0xFFFF0000))))
         return false;
     bool low = (bits & ~UINT64_C(0xFFFF)) == 0;
     anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %llu\n", low ? "andi." : "andis.", ppc_gpr_names[0], source,
                          (unsigned long long)(low ? bits : bits >> 16));
     emit->test_at = reader;
-    return true;
-}
-
-/* The shift, mask or zero extension at `instr_index` composed with its
- * only reader into one rotate-and-mask (anvil_mir_rotate_mask_pair) the
- * reader prints: this one prints nothing. */
-static bool ppc_defer_rotate_mask(ppc_mir_emit_t *emit, size_t instr_index)
-{
-    size_t reader, between;
-    anvil_mir_vreg_t source;
-    anvil_rotate_mask_t rm;
-    ppc_rotate_form_t form;
-    if (emit->rotate_target != SIZE_MAX || !anvil_mir_rotate_mask_pair(emit->mir, &emit->isel, instr_index, 32, &rm, &reader, &between, &source) ||
-        !ppc_rotate_mask_form(&rm, &form))
-        return false;
-    emit->rotate_target = reader;
-    emit->rotate_skip = between;
-    emit->rotate_source = source;
-    emit->rotate = rm;
     return true;
 }
 
@@ -1797,8 +2024,7 @@ static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         bool subtract;
         anvil_mir_vreg_t addend;
         size_t reader = anvil_mir_isel_multiply_add(emit->mir, &emit->isel, instr_index, &subtract, &addend);
-        if (reader != SIZE_MAX && !subtract && reader != emit->rotate_target &&
-            ppc_counter_free(emit, reader)) {
+        if (reader != SIZE_MAX && !subtract && !ppc_claimed(emit, reader)) {
             emit->madd_target = reader;
             emit->madd_factors[0] = lhs;
             emit->madd_factors[1] = rhs;
@@ -1815,7 +2041,7 @@ static void ppc_emit_binary(ppc_mir_emit_t *emit, size_t instr_index, const anvi
             emit->failed = true;
         return;
     }
-    if (!counter && ppc_defer_rotate_mask(emit, instr_index))
+    if (ppc_start_rotate_pair(emit, instr_index))
         return;
 
     bool wide = ppc_is_64(emit) && def_info->size_bits > 32;
@@ -2529,9 +2755,6 @@ static void ppc_emit_mov_fpr_imm(ppc_mir_emit_t *emit, const anvil_mir_instr_inf
  * whose low word depends on its operands' low words alone); or wide. */
 typedef enum { PPC_READS_WORDS, PPC_READS_STORED_WORD, PPC_READS_AS_RESULT, PPC_READS_WIDE } ppc_operand_reads_t;
 
-static bool ppc_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
-                                 const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info);
-
 static ppc_operand_reads_t ppc_operand_reads(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info)
 {
     anvil_mir_vreg_t operand = info->num_uses > 0 ? anvil_mir_get_instr_use(emit->mir, index, 0) : ANVIL_MIR_NO_VREG;
@@ -2554,7 +2777,7 @@ static ppc_operand_reads_t ppc_operand_reads(ppc_mir_emit_t *emit, size_t index,
         /* extsw, clrldi and the narrower ones read the low word; an
          * extension printed as a copy passes the whole register on. */
         return def && lhs && lhs->reg_class == ANVIL_MIR_REG_GPR && def->reg_class == ANVIL_MIR_REG_GPR &&
-                       !ppc_extension_copies(emit, &emit->isel, info->op, operand, lhs, def)
+                       !ppc_extension_copies(emit, &emit->isel, index, info->op, operand, lhs, def)
                    ? PPC_READS_WORDS
                    : PPC_READS_WIDE;
     case ANVIL_MIR_OP_ADD:
@@ -2878,11 +3101,17 @@ static void ppc_emit_vector_accumulate(ppc_mir_emit_t *emit, const anvil_vector_
 static void ppc_emit_scalar(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     const anvil_vector_isa_t *isa =
-        anvil_vector_isa_for_mir(ppc_vector_isa, ppc_vector_isa_count(emit->desc), emit->mir, instr_index, info, anvil_mir_func_cpu_features(emit->mir));
+        anvil_vector_isa_for_mir(ppc_vector_isa, ppc_vector_isa_count, emit->mir, instr_index, info, anvil_mir_func_cpu_features(emit->mir));
     const char *names[4] = {NULL};
     for (size_t operand = 0; isa && operand <= info->num_uses && operand < 4; operand++) {
         anvil_mir_vreg_t vreg = operand ? anvil_mir_get_instr_use(emit->mir, instr_index, operand - 1) : info->def;
         names[operand] = vreg == ANVIL_MIR_NO_VREG ? NULL : ppc_reg_name(emit, vreg);
+    }
+    if (isa && info->ir_op == ANVIL_OP_ABS && names[0] && names[1]) {
+        /* r0 is never allocated: the sign spread lives there. */
+        anvil_strbuf_appendf(&emit->code, "\t%s %%r0, %s, %d\n\txor %s, %s, %%r0\n\tsubf %s, %%r0, %s\n", isa->mnemonic, names[1], (int)info->imm - 1,
+                             names[0], names[1], names[0], names[0]);
+        return;
     }
     int64_t count;
     if (isa && info->ir_op == ANVIL_OP_ROTL && names[0] && names[1] &&
@@ -2979,7 +3208,7 @@ static void ppc_emit_masked_access(ppc_mir_emit_t *emit, const anvil_vector_isa_
 static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     const anvil_vector_isa_t *isa =
-        anvil_vector_isa_for_mir(ppc_vector_isa, ppc_vector_isa_count(emit->desc), emit->mir, instr_index, info, anvil_mir_func_cpu_features(emit->mir));
+        anvil_vector_isa_for_mir(ppc_vector_isa, ppc_vector_isa_count, emit->mir, instr_index, info, anvil_mir_func_cpu_features(emit->mir));
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, instr_index, 0);
     if (!isa || lhs == ANVIL_MIR_NO_VREG) {
         emit->failed = true;
@@ -3004,6 +3233,19 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     const char *m = isa->mnemonic;
     if (d && a && (info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_LOW || info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_HIGH)) {
         ppc_vector_convert(emit, isa, info, emit->order_free && emit->order_free[instr_index], d->phys_reg, a->phys_reg, -1);
+        return;
+    }
+    if (d && a && info->ir_op == ANVIL_OP_ABS) {
+        anvil_vector_key_t key = {.operation = ANVIL_OP_SUB, .lane_bits = isa->lane_bits, .shape = ANVIL_VECTOR_SHAPE_LANES};
+        const anvil_vector_isa_t *negate =
+            anvil_vector_isa_find(ppc_vector_isa, ppc_vector_isa_count, &key, anvil_mir_func_cpu_features(emit->mir));
+        if (!negate) {
+            emit->failed = true;
+            return;
+        }
+        ppc_vector_three(emit, false, "vxor", PPC_VECTOR_TEMP, PPC_VECTOR_TEMP, PPC_VECTOR_TEMP);
+        ppc_vector_three(emit, ppc_row_vsx(negate), negate->mnemonic, PPC_VECTOR_TEMP, PPC_VECTOR_TEMP, a->phys_reg);
+        ppc_vector_three(emit, ppc_row_vsx(isa), m, d->phys_reg, a->phys_reg, PPC_VECTOR_TEMP);
         return;
     }
     if (d && a && info->num_uses == 1) {
@@ -3138,7 +3380,7 @@ static void ppc_emit_reversed_access(ppc_mir_emit_t *emit, size_t instr_index, c
                                      anvil_mir_vreg_t ptr, size_t index_use)
 {
     const anvil_vector_isa_t *isa =
-        anvil_vector_isa_for_mir(ppc_vector_isa, ppc_vector_isa_count(emit->desc), emit->mir, instr_index, info, anvil_mir_func_cpu_features(emit->mir));
+        anvil_vector_isa_for_mir(ppc_vector_isa, ppc_vector_isa_count, emit->mir, instr_index, info, anvil_mir_func_cpu_features(emit->mir));
     const char *base = ppc_reg_name(emit, ptr);
     int64_t frame = 0;
     bool on_frame = ppc_frame_base(emit, ptr, &base, &frame);
@@ -3256,9 +3498,10 @@ static bool ppc_extension_is_copy(const ppc_mir_emit_t *emit, const anvil_mir_is
     return src_size > 2 && !(ppc_is_64(emit) && dst_size > 4 && src_size <= 4);
 }
 
-static bool ppc_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+static bool ppc_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
                                  const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info)
 {
+    (void)index;
     return ppc_extension_is_copy(ctx, facts, src, src_info, anvil_mir_size_bytes(src_info->size_bits), anvil_mir_size_bytes(dst_info->size_bits),
                                  op == ANVIL_MIR_OP_SEXT);
 }
@@ -3284,6 +3527,10 @@ static void ppc_emit_gpr_extend(ppc_mir_emit_t *emit, size_t instr_index, const 
 
     int src_size = anvil_mir_size_bytes(src_info->size_bits);
     int dst_size = anvil_mir_size_bytes(dst_info->size_bits);
+    /* A zero extension shifted or masked by its only reader: one
+     * rotate-and-mask there. */
+    if (!sign_extend && ppc_start_rotate_pair(emit, instr_index))
+        return;
     if (ppc_extension_is_copy(emit, &emit->isel, src, src_info, src_size, dst_size, sign_extend)) {
         if (strcmp(dst, s) != 0)
             anvil_strbuf_appendf(&emit->code, "\tmr %s, %s\n", dst, s);
@@ -3303,8 +3550,6 @@ static void ppc_emit_gpr_extend(ppc_mir_emit_t *emit, size_t instr_index, const 
         emit->extswsli_source = src;
         return;
     }
-    if (!sign_extend && ppc_counter_free(emit, instr_index) && ppc_defer_rotate_mask(emit, instr_index))
-        return;
     if (sign_extend)
         anvil_strbuf_appendf(&emit->code, "\texts%c %s, %s\n", src_size <= 1 ? 'b' : src_size <= 2 ? 'h' : 'w', dst, s);
     else if (src_size <= 2)
@@ -3909,8 +4154,11 @@ bool anvil_ppc_mark_registerless(anvil_mir_func_t *mir, const anvil_ppc_target_d
     probe.mir = mir;
     probe.desc = desc;
     probe.features = features;
-    return anvil_mir_gather_flag_readers(mir, ppc_keeps_flags, NULL) &&
-           anvil_mir_isel_mark_registerless(mir, &probe.isel, ppc_takes_immediate, ppc_takes_symbol, ppc_load_zero_extends, ppc_extension_copies, &probe);
+    probe.loops = anvil_mir_natural_loops_create(mir);
+    bool ok = probe.loops && anvil_mir_gather_flag_readers(mir, ppc_keeps_flags, NULL) &&
+              anvil_mir_isel_mark_registerless(mir, &probe.isel, ppc_takes_immediate, ppc_takes_symbol, ppc_load_zero_extends, ppc_extension_copies, &probe);
+    anvil_mir_natural_loops_destroy(probe.loops);
+    return ok;
 }
 
 /* A counter loop (anvil_mir_counter_loops) counts in CTR: -j (j counting
@@ -3949,6 +4197,30 @@ static void ppc_emit_instr(ppc_mir_emit_t *emit, size_t instr_index, const anvil
         emit->rotate_skip = SIZE_MAX;
         return;
     }
+    if (instr_index == emit->widening_skip) {
+        emit->widening_skip = SIZE_MAX;
+        return;
+    }
+    if (instr_index == emit->widening_at) {
+        ppc_emit_widening(emit, info);
+        return;
+    }
+    if (role == ANVIL_MIR_COUNTER_NONE && ppc_start_widening(emit, instr_index, info))
+        return;
+    if (instr_index == emit->complement_at) {
+        ppc_emit_complement(emit, info);
+        return;
+    }
+    if (role == ANVIL_MIR_COUNTER_NONE && ppc_start_complement(emit, instr_index))
+        return;
+    if (anvil_bitfield_insert_member(&emit->insert, instr_index))
+        return;
+    if (instr_index == emit->insert.insert) {
+        ppc_emit_insert(emit, info);
+        return;
+    }
+    if (role == ANVIL_MIR_COUNTER_NONE && ppc_start_insert(emit, instr_index))
+        return;
     if (role == ANVIL_MIR_COUNTER_TEST) {
         emit->fused_counter = true;
         emit->fused_counter_test = info->op;
@@ -3965,15 +4237,15 @@ static void ppc_emit_instr(ppc_mir_emit_t *emit, size_t instr_index, const anvil
         return;
     }
     if (role == ANVIL_MIR_COUNTER_INIT) {
-        /* j = -x counts x: CTR takes x, and j is set only where something
-         * but the loop's step and test (which print nothing) reads it. */
+        /* j = -x counts x: CTR takes x, before j (which may take x's
+         * register) is set, and only where something but the loop's step
+         * and test (which print nothing) reads it. */
         const anvil_mir_vreg_info_t *counter = anvil_mir_get_vreg_info(emit->mir, info->def);
         anvil_mir_vreg_t negated = anvil_mir_counter_negated(emit->mir, instr_index, info);
-        if (negated != ANVIL_MIR_NO_VREG && counter && counter->size_bits == (unsigned)emit->desc->word_size * 8 &&
-            strcmp(ppc_reg_name(emit, negated), ppc_reg_name(emit, info->def)) != 0) {
+        if (negated != ANVIL_MIR_NO_VREG && counter && counter->size_bits == (unsigned)emit->desc->word_size * 8) {
+            anvil_strbuf_appendf(&emit->code, "\tmtctr %s\n", ppc_reg_name(emit, negated));
             if (emit->isel.use_count[info->def] > 2)
                 ppc_emit_instr_body(emit, instr_index, info);
-            anvil_strbuf_appendf(&emit->code, "\tmtctr %s\n", ppc_reg_name(emit, negated));
             return;
         }
     }
@@ -4221,6 +4493,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     ppc_mir_emit_t emit;
     memset(&emit, 0, sizeof(emit));
     emit.rotate_target = emit.rotate_skip = emit.madd_target = emit.extswsli_target = emit.fp_select.select = SIZE_MAX;
+    emit.insert.insert = emit.complement_at = emit.widening_at = emit.widening_skip = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.carry);
     emit.desc = desc;
     emit.features = ppc_usable_features(desc, features);
@@ -4251,7 +4524,9 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     /* The facts first: the frame saves the registers printed code writes,
      * and keeps CTR (which calls clobber) where a counter loop's cold calls
      * do. */
-    if (!emit.counter_roles || !emit.update_disps || (desc->little_endian && (!emit.order_free || !anvil_mir_lane_order_free(mir, PPC_DOUBLEWORD_BITS, emit.order_free))) ||
+    emit.loops = anvil_mir_natural_loops_create(mir);
+    if (!emit.loops || !emit.counter_roles || !emit.update_disps ||
+        (desc->little_endian && (!emit.order_free || !anvil_mir_lane_order_free(mir, PPC_DOUBLEWORD_BITS, emit.order_free))) ||
         !anvil_mir_isel_facts_build(&emit.isel, mir, ppc_takes_immediate, ppc_takes_symbol, ppc_load_zero_extends, &emit) ||
         !anvil_mir_isel_low_parts_build(&emit.isel, ppc_takes_low_part, &emit) || !ppc_word_reads_build(&emit) ||
         !anvil_mir_counter_loops(mir, &emit.isel, true, false, emit.desc->word_size * 8, 0, emit.counter_roles) || !ppc_prepare_frame(&emit) ||
@@ -4266,6 +4541,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
         free(emit.spill_offsets);
         free(emit.frame_slot_offsets);
         anvil_mir_isel_facts_destroy(&emit.isel);
+        anvil_mir_natural_loops_destroy(emit.loops);
         return false;
     }
 
@@ -4323,6 +4599,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     free(emit.spill_offsets);
     free(emit.frame_slot_offsets);
     anvil_mir_isel_facts_destroy(&emit.isel);
+    anvil_mir_natural_loops_destroy(emit.loops);
     anvil_mir_layout_destroy(&emit.layout);
     free(emit.counter_roles);
     free(emit.order_free);

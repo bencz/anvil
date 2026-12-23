@@ -8,6 +8,7 @@
 #include "x86_tuning.h"
 
 #define SSE2 ANVIL_FEATURE_X86_SSE2
+#define CMOV ANVIL_FEATURE_X86_CMOV
 #define S ANVIL_VECTOR_SHAPE_SCALAR
 #define LD ANVIL_VECTOR_SHAPE_LOAD
 #define ST ANVIL_VECTOR_SHAPE_STORE
@@ -37,17 +38,21 @@ const anvil_vector_isa_t x86_scalar_isa[] = {
     {ANVIL_OP_BSWAP, 32, INT, S, ANVIL_FEATURE_X86_I486, 1, "bswapl", 0, PLAIN},
     {ANVIL_OP_BSWAP, 32, INT, LD, ANVIL_FEATURE_X86_MOVBE, 1, "movbel", 0, PLAIN},
     {ANVIL_OP_BSWAP, 32, INT, ST, ANVIL_FEATURE_X86_MOVBE, 1, "movbel", 0, PLAIN},
+    /* |x| (x86_gas_emit_abs): mov, neg, cmovs on P6 and later, otherwise
+     * (x ^ s) - s with s the sign spread. */
+    {ANVIL_OP_ABS, 32, INT, S, CMOV, 3, "cmovsl", 0, PLAIN},
+    {ANVIL_OP_ABS, 32, INT, S, 0, 4, "sarl", 0, PLAIN},
 };
 
 const size_t x86_scalar_isa_count = sizeof(x86_scalar_isa) / sizeof(x86_scalar_isa[0]);
 
 /* Lane operations whose scalar side (a broadcast source, a reduction
- * result, a shift count) would be a 64-bit integer: a register pair here. */
-static bool needs_wide_scalar(anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
+ * result) would be a 64-bit integer: a register pair here.  A shift count
+ * is not: a count in a pair counts by its low word (the shared lowering). */
+static bool needs_wide_scalar(anvil_op_t operation, anvil_type_t *type)
 {
     anvil_type_t *lane = anvil_type_vector_element(type);
-    return lane && anvil_type_is_integer(lane) && anvil_type_bit_width(lane) > 32 &&
-           (operation == ANVIL_OP_SPLAT || anvil_op_is_reduction(operation) || shape == ANVIL_VECTOR_SHAPE_UNIFORM);
+    return lane && anvil_type_is_integer(lane) && anvil_type_bit_width(lane) > 32 && (operation == ANVIL_OP_SPLAT || anvil_op_is_reduction(operation));
 }
 
 /* Vectors live in the XMM registers of the SSE2 FP unit: without SSE2 the
@@ -61,7 +66,7 @@ unsigned x86_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_typ
 {
     if (anvil_vector_shape_is_scalar(shape))
         return anvil_vector_isa_cost(x86_scalar_isa, x86_scalar_isa_count, be->ctx, operation, type, shape);
-    if (!x86_has_vectors(anvil_ctx_get_cpu_features(be->ctx)) || needs_wide_scalar(operation, type, shape))
+    if (!x86_has_vectors(anvil_ctx_get_cpu_features(be->ctx)) || needs_wide_scalar(operation, type))
         return 0;
     return x86_tuned_vector_cost(be, operation, anvil_vector_isa_cost(x86_sse_isa, x86_sse_isa_count, be->ctx, operation, type, shape));
 }

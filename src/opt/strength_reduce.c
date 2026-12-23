@@ -9,6 +9,9 @@
  *   reciprocal, where the target has it
  * - (x << k) | (x >> (width - k)) -> rotate left, where the target has it
  * - the bytes of a value reversed by shifts, masks and ORs -> byte swap,
+ *   bytes loaded from consecutive addresses and ORed in place -> one load
+ *   (and its byte swap in the order opposite to the target's), where the
+ *   target takes integer accesses at any address,
  *   and the SWAR population count (pairs, nibbles, bytes summed by a
  *   multiply) -> CTPOP, where the target computes them without the
  *   generic sequence (anvil_bit_operation_native)
@@ -544,19 +547,44 @@ static bool reduce_rotate(anvil_ctx_t *ctx, anvil_instr_t *instr)
     return false;
 }
 
-/* A byte of a value made of another's bytes (byte_sources) that is zero. */
-enum { BYTE_ZERO = 0xff, BYTE_SEARCH_DEPTH = 12 };
+/* A byte of a value made of other values' bytes (byte_sources) that is
+ * zero; the values whose bytes it takes, at most BYTE_LEAVES; the widest
+ * value followed, in bytes. */
+enum { BYTE_ZERO = 0xff, BYTE_SEARCH_DEPTH = 12, BYTE_LEAVES = 8, BYTE_WIDEST = 8 };
+
+typedef struct {
+    const anvil_value_t *values[BYTE_LEAVES];
+    unsigned count;
+} byte_leaves_t;
+
+/* A map entry: byte `byte` of leaf `leaf` (below BYTE_ZERO). */
+static uint8_t byte_of(unsigned leaf, unsigned byte)
+{
+    return (uint8_t)(leaf * BYTE_WIDEST + byte);
+}
+
+/* The leaf and the byte of a map entry (byte_of). */
+static unsigned byte_leaf(uint8_t entry)
+{
+    return entry / BYTE_WIDEST;
+}
+
+static unsigned byte_index(uint8_t entry)
+{
+    return entry % BYTE_WIDEST;
+}
 
 /* The bytes of integer `value` (at most 8), least significant first, as
- * the bytes of one source value (*source: the first leaf met) or zero,
- * through what a byte swap is written with: shifts by whole bytes, masks
- * of whole bytes, ORs of disjoint bytes, zero extensions and truncations.
- * Any other value is the source of its own bytes. */
-static bool byte_sources(const anvil_value_t *value, unsigned depth, const anvil_value_t **source, uint8_t map[8])
+ * bytes of the leaf values (leaves: in the order first met) or zero,
+ * through what byte swaps and byte assembly are written with: shifts by
+ * whole bytes, masks of whole bytes, ORs of disjoint bytes, zero
+ * extensions, truncations and integer reinterpretations.  Any other value
+ * is a leaf of its own bytes. */
+static bool byte_sources(const anvil_value_t *value, unsigned depth, byte_leaves_t *leaves, uint8_t map[BYTE_WIDEST])
 {
     unsigned bytes = (unsigned)value->type->size;
     const anvil_instr_t *instr = value->kind == ANVIL_VAL_INSTR && depth ? value->data.instr : NULL;
-    uint8_t inner[8], other[8];
+    uint8_t inner[BYTE_WIDEST], other[BYTE_WIDEST];
     switch (instr ? instr->op : ANVIL_OP_NOP) {
     case ANVIL_OP_SHL:
     case ANVIL_OP_SHR: {
@@ -564,7 +592,7 @@ static bool byte_sources(const anvil_value_t *value, unsigned depth, const anvil
         uint64_t count = anvil_const_int_unsigned_value(amount);
         if (amount->kind != ANVIL_VAL_CONST_INT || count % 8 || count >= bytes * 8u)
             break;
-        if (!byte_sources(instr->operands[0], depth - 1, source, inner))
+        if (!byte_sources(instr->operands[0], depth - 1, leaves, inner))
             return false;
         unsigned shift = (unsigned)count / 8;
         for (unsigned i = 0; i < bytes; i++)
@@ -579,14 +607,14 @@ static bool byte_sources(const anvil_value_t *value, unsigned depth, const anvil
             whole = ((mask >> (8 * i)) & 0xff) == 0 || ((mask >> (8 * i)) & 0xff) == 0xff;
         if (!whole)
             break;
-        if (!byte_sources(instr->operands[1 - side], depth - 1, source, inner))
+        if (!byte_sources(instr->operands[1 - side], depth - 1, leaves, inner))
             return false;
         for (unsigned i = 0; i < bytes; i++)
             map[i] = (mask >> (8 * i)) & 0xff ? inner[i] : BYTE_ZERO;
         return true;
     }
     case ANVIL_OP_OR:
-        if (!byte_sources(instr->operands[0], depth - 1, source, inner) || !byte_sources(instr->operands[1], depth - 1, source, other))
+        if (!byte_sources(instr->operands[0], depth - 1, leaves, inner) || !byte_sources(instr->operands[1], depth - 1, leaves, other))
             return false;
         for (unsigned i = 0; i < bytes; i++) {
             if (inner[i] != BYTE_ZERO && other[i] != BYTE_ZERO)
@@ -595,12 +623,13 @@ static bool byte_sources(const anvil_value_t *value, unsigned depth, const anvil
         }
         return true;
     case ANVIL_OP_ZEXT:
-    case ANVIL_OP_TRUNC: {
+    case ANVIL_OP_TRUNC:
+    case ANVIL_OP_BITCAST: {
         const anvil_value_t *operand = instr->operands[0];
         unsigned narrow = (unsigned)operand->type->size;
-        if (!anvil_type_is_integer(operand->type) || operand->type->kind == ANVIL_TYPE_I1 || narrow > 8)
+        if (!anvil_type_is_integer(operand->type) || operand->type->kind == ANVIL_TYPE_I1 || narrow > BYTE_WIDEST)
             break;
-        if (!byte_sources(operand, depth - 1, source, inner))
+        if (!byte_sources(operand, depth - 1, leaves, inner))
             return false;
         for (unsigned i = 0; i < bytes; i++)
             map[i] = i < narrow ? inner[i] : BYTE_ZERO;
@@ -609,11 +638,16 @@ static bool byte_sources(const anvil_value_t *value, unsigned depth, const anvil
     default:
         break;
     }
-    if (*source && *source != value)
-        return false;
-    *source = value;
+    unsigned leaf = 0;
+    while (leaf < leaves->count && leaves->values[leaf] != value)
+        leaf++;
+    if (leaf == leaves->count) {
+        if (leaves->count == BYTE_LEAVES)
+            return false;
+        leaves->values[leaves->count++] = value;
+    }
     for (unsigned i = 0; i < bytes; i++)
-        map[i] = (uint8_t)i;
+        map[i] = byte_of(leaf, i);
     return true;
 }
 
@@ -626,36 +660,223 @@ static void become_unary(anvil_instr_t *instr, anvil_op_t op, anvil_value_t *ope
     instr->operands[0] = operand;
 }
 
+/* `instr` (2 to 8 bytes) as the low `*bytes` bytes of its leaves, zero
+ * above them; false when another byte reads nothing or the bytes do not
+ * end at a power of two. */
+static bool assembled_bytes(const anvil_instr_t *instr, byte_leaves_t *leaves, uint8_t map[BYTE_WIDEST], unsigned *bytes)
+{
+    anvil_type_t *type = instr->result ? instr->result->type : NULL;
+    if (!type || !anvil_type_is_integer(type) || type->kind == ANVIL_TYPE_I1 || type->size < 2 || type->size > BYTE_WIDEST)
+        return false;
+    *leaves = (byte_leaves_t){{NULL}, 0};
+    if (!byte_sources(instr->result, BYTE_SEARCH_DEPTH, leaves, map) || leaves->values[0] == instr->result)
+        return false;
+    unsigned low = 0;
+    while (low < type->size && map[low] != BYTE_ZERO)
+        low++;
+    for (unsigned i = low; i < type->size; i++)
+        if (map[i] != BYTE_ZERO)
+            return false;
+    *bytes = low;
+    return low == 2 || low == 4 || low == 8;
+}
+
+/* Rewrites `instr` in place as the zero extension of `value`, narrower
+ * than its result, or its reinterpretation as the result's type. */
+static void become_extension(anvil_instr_t *instr, anvil_value_t *value)
+{
+    become_unary(instr, value->type->size == instr->result->type->size ? ANVIL_OP_BITCAST : ANVIL_OP_ZEXT, value);
+}
+
 /* An OR or truncation whose bytes are those of one 2-, 4- or 8-byte value
  * in reverse order, zero above them: that value's BSWAP (extended or
  * reinterpreted to the result's type). */
 static bool reduce_byte_swap(anvil_ctx_t *ctx, anvil_instr_t *instr)
 {
-    anvil_type_t *type = instr->result ? instr->result->type : NULL;
-    const anvil_value_t *source = NULL;
-    uint8_t map[8];
-    if (!type || !anvil_type_is_integer(type) || type->kind == ANVIL_TYPE_I1 || type->size < 2 || type->size > 8 ||
-        !byte_sources(instr->result, BYTE_SEARCH_DEPTH, &source, map) || source == instr->result)
+    byte_leaves_t leaves;
+    uint8_t map[BYTE_WIDEST];
+    unsigned bytes;
+    if (!assembled_bytes(instr, &leaves, map, &bytes) || leaves.count != 1)
         return false;
-    unsigned bytes = (unsigned)source->type->size;
-    if (!anvil_type_is_integer(source->type) || (bytes != 2 && bytes != 4 && bytes != 8) || bytes > type->size ||
-        !anvil_bit_operation_native(ctx, ANVIL_OP_BSWAP, bytes * 8))
+    const anvil_value_t *source = leaves.values[0];
+    if (!anvil_type_is_integer(source->type) || source->type->size != bytes || !anvil_bit_operation_native(ctx, ANVIL_OP_BSWAP, bytes * 8))
         return false;
-    for (unsigned i = 0; i < type->size; i++) {
-        if (map[i] != (i < bytes ? bytes - 1 - i : BYTE_ZERO))
+    for (unsigned i = 0; i < bytes; i++) {
+        if (map[i] != byte_of(0, bytes - 1 - i))
             return false;
     }
     anvil_value_t *swapped = (anvil_value_t *)source;
+    anvil_type_t *type = instr->result->type;
     if (!anvil_types_equal(source->type, type)) {
         anvil_instr_t *swap = anvil_opt_make_instr(ctx, ANVIL_OP_BSWAP, source->type, swapped, NULL, "bswap");
         if (!swap)
             return false;
         anvil_opt_insert_before(instr, swap);
-        become_unary(instr, bytes == type->size ? ANVIL_OP_BITCAST : ANVIL_OP_ZEXT, swap->result);
+        become_extension(instr, swap->result);
         return true;
     }
     become_unary(instr, ANVIL_OP_BSWAP, swapped);
     return true;
+}
+
+/* Whether `leaf` is a plain load in `instr`'s block of an integer of 1, 2
+ * or 4 bytes, its address `*address`. */
+static bool byte_load(const anvil_value_t *leaf, const anvil_instr_t *instr, anvil_memory_address_t *address)
+{
+    const anvil_instr_t *load = leaf->kind == ANVIL_VAL_INSTR ? leaf->data.instr : NULL;
+    if (!load || load->op != ANVIL_OP_LOAD || load->parent != instr->parent || load->memory_access.is_volatile || load->num_operands != 1)
+        return false;
+    anvil_type_t *type = leaf->type;
+    if (!anvil_type_is_integer(type) || type->kind == ANVIL_TYPE_I1 || (type->size != 1 && type->size != 2 && type->size != 4))
+        return false;
+    return anvil_memory_indexed_offset(load->operands[0], address);
+}
+
+/* Erases `value` when nothing reads it (`readers`, a snapshot from before
+ * the rewrites: an instruction they add reads only values they add or the
+ * loads' addresses, never one erased here), an instruction byte_sources
+ * reads through or one of the `count` loads in `covered`, and then what it
+ * read the same way (a covered load's bytes are read by the load replacing
+ * them, so it may go even where it could fault). */
+static void erase_unread_bytes(const anvil_def_use_t *readers, anvil_value_t *value, const anvil_value_t *const *covered, unsigned count, unsigned depth)
+{
+    anvil_instr_t *instr = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!instr || !instr->parent || !depth || anvil_def_use_still_read(readers, value))
+        return;
+    bool through = instr->op == ANVIL_OP_OR || instr->op == ANVIL_OP_SHL || instr->op == ANVIL_OP_SHR || instr->op == ANVIL_OP_AND ||
+                   instr->op == ANVIL_OP_ZEXT || instr->op == ANVIL_OP_TRUNC || instr->op == ANVIL_OP_BITCAST;
+    bool load = false;
+    for (unsigned c = 0; c < count; c++)
+        load |= covered[c] == value;
+    if (!through && !load)
+        return;
+    anvil_value_t *operands[2] = {instr->operands[0], instr->num_operands > 1 ? instr->operands[1] : NULL};
+    anvil_opt_erase_instr(instr);
+    for (unsigned o = 0; through && o < 2; o++)
+        if (operands[o])
+            erase_unread_bytes(readers, operands[o], covered, count, depth - 1);
+}
+
+/* Whether nothing from the first of the leaf loads to `instr`, in their
+ * block, may change memory (anvil_opt_may_change_memory). */
+static bool loads_unchanged(const anvil_instr_t *instr, const byte_leaves_t *leaves)
+{
+    unsigned found = 0;
+    for (const anvil_instr_t *at = instr->prev; at && found < leaves->count; at = at->prev) {
+        for (unsigned leaf = 0; leaf < leaves->count; leaf++)
+            found += leaves->values[leaf] == at->result;
+        if (found < leaves->count && anvil_opt_may_change_memory(at))
+            return false;
+    }
+    return found == leaves->count;
+}
+
+/* An OR whose low 2, 4 or 8 bytes are bytes loaded from consecutive
+ * addresses, each once, zero above them (p[0] | p[1] << 8 ..., in either
+ * order): one load of the whole, where the target takes integer accesses
+ * at any address (anvil_ctx_misaligned_integer_access); in the
+ * order opposite to the target's, the load's BSWAP where native (which
+ * the targets lower as a byte-reversed access where they have one). */
+static anvil_pass_result_t reduce_load_combine(anvil_ctx_t *ctx, anvil_instr_t *instr, anvil_def_use_t *readers, bool *built)
+{
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    byte_leaves_t leaves;
+    uint8_t map[BYTE_WIDEST];
+    unsigned bytes;
+    if (!arch || !anvil_ctx_misaligned_integer_access(ctx) || !assembled_bytes(instr, &leaves, map, &bytes) || leaves.count < 2)
+        return ANVIL_PASS_RUN_UNCHANGED;
+    anvil_memory_address_t addresses[BYTE_LEAVES];
+    for (unsigned leaf = 0; leaf < leaves.count; leaf++) {
+        if (!byte_load(leaves.values[leaf], instr, &addresses[leaf]) || addresses[leaf].root != addresses[0].root ||
+            addresses[leaf].index != addresses[0].index || addresses[leaf].scale != addresses[0].scale)
+            return ANVIL_PASS_RUN_UNCHANGED;
+    }
+    bool big = arch->endian == ANVIL_ENDIAN_BIG;
+    int64_t at[BYTE_WIDEST] = {0};
+    for (unsigned i = 0; i < bytes; i++) {
+        unsigned leaf = byte_leaf(map[i]), byte = byte_index(map[i]);
+        unsigned size = (unsigned)leaves.values[leaf]->type->size;
+        at[i] = addresses[leaf].offset + (int64_t)(big ? size - 1 - byte : byte);
+    }
+    bool ascending = true, descending = true;
+    for (unsigned i = 1; i < bytes; i++) {
+        ascending &= at[i] == at[0] + (int64_t)i;
+        descending &= at[i] == at[0] - (int64_t)i;
+    }
+    if (!ascending && !descending)
+        return ANVIL_PASS_RUN_UNCHANGED;
+    int64_t lowest = ascending ? at[0] : at[bytes - 1];
+    unsigned first = 0;
+    while (first < leaves.count && addresses[first].offset != lowest)
+        first++;
+    /* Little-endian order (the least significant byte lowest) is the
+     * target's own on a little-endian one. */
+    bool swap = ascending == big;
+    /* The result's type, or an unsigned one its zero extension reads. */
+    anvil_type_t *wide = bytes == instr->result->type->size ? instr->result->type : anvil_type_int_of_width(ctx, bytes * 8, false);
+    if (first == leaves.count || !wide || (swap && !anvil_bit_operation_native(ctx, ANVIL_OP_BSWAP, bytes * 8)) || !loads_unchanged(instr, &leaves))
+        return ANVIL_PASS_RUN_UNCHANGED;
+    /* The loads every byte of which the new load reads. */
+    const anvil_value_t *covered[BYTE_LEAVES];
+    unsigned count = 0;
+    for (unsigned leaf = 0; leaf < leaves.count; leaf++) {
+        unsigned used = 0;
+        for (unsigned i = 0; i < bytes; i++)
+            used += byte_leaf(map[i]) == leaf;
+        if (used == leaves.values[leaf]->type->size)
+            covered[count++] = leaves.values[leaf];
+    }
+    anvil_value_t *read[2] = {instr->operands[0], instr->operands[1]};
+    anvil_value_t *address = leaves.values[first]->data.instr->operands[0];
+    anvil_type_t *pointer_type = anvil_type_ptr(ctx, wide);
+    if (!pointer_type)
+        return ANVIL_PASS_RUN_ERROR;
+    bool whole = anvil_types_equal(wide, instr->result->type), cast_needed = !anvil_types_equal(address->type, pointer_type);
+    anvil_instr_t *cast = cast_needed ? anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, pointer_type, address, NULL, "combined.address") : NULL;
+    anvil_value_t *pointer = cast ? cast->result : address;
+    /* The OR itself becomes the load when nothing follows it. */
+    anvil_instr_t *load = !whole || swap ? anvil_opt_make_instr(ctx, ANVIL_OP_LOAD, wide, pointer, NULL, "combined") : NULL;
+    anvil_instr_t *reversed = load && swap && !whole ? anvil_opt_make_instr(ctx, ANVIL_OP_BSWAP, wide, load->result, NULL, "combined.swap") : NULL;
+    if ((cast_needed && !cast) || ((!whole || swap) && !load) || (swap && !whole && !reversed))
+        return ANVIL_PASS_RUN_ERROR;
+    if (!*built && !(*built = anvil_def_use_build(instr->parent->parent, readers)))
+        return ANVIL_PASS_RUN_ERROR;
+    if (cast)
+        anvil_opt_insert_before(instr, cast);
+    if (!load) {
+        instr->memory_access = (anvil_memory_access_t){0};
+        become_unary(instr, ANVIL_OP_LOAD, pointer);
+    } else {
+        anvil_opt_insert_before(instr, load);
+        if (reversed)
+            anvil_opt_insert_before(instr, reversed);
+        if (whole)
+            become_unary(instr, ANVIL_OP_BSWAP, load->result);
+        else
+            become_extension(instr, reversed ? reversed->result : load->result);
+    }
+    for (unsigned o = 0; o < 2; o++)
+        erase_unread_bytes(readers, read[o], covered, count, BYTE_SEARCH_DEPTH);
+    return ANVIL_PASS_RUN_CHANGED;
+}
+
+/* reduce_load_combine over `func`, each block from its end: the widest
+ * assembly is met before the narrower ones inside it, which it erases.
+ * The readers are built at the first rewrite. */
+static anvil_pass_result_t combine_loads(anvil_func_t *func, anvil_ctx_t *ctx)
+{
+    anvil_def_use_t readers;
+    bool built = false;
+    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
+    for (anvil_block_t *block = func->blocks; block && result != ANVIL_PASS_RUN_ERROR; block = block->next)
+        for (anvil_instr_t *instr = block->last; instr && result != ANVIL_PASS_RUN_ERROR; instr = instr->prev) {
+            anvil_pass_result_t combined = instr->op == ANVIL_OP_OR ? reduce_load_combine(ctx, instr, &readers, &built) : ANVIL_PASS_RUN_UNCHANGED;
+            if (combined != ANVIL_PASS_RUN_UNCHANGED)
+                result = combined;
+        }
+    if (built)
+        anvil_def_use_destroy(&readers);
+    return result;
 }
 
 /* `value` as op(a, `constant`), the constant on either side of a
@@ -778,13 +999,16 @@ enum { SR_EXTEND_DEPTH = 4 };
 static anvil_value_t *extend_operand(anvil_ctx_t *ctx, const anvil_def_use_t *uses, anvil_instr_t *position, anvil_op_t ext,
                                      anvil_type_t *wide, anvil_value_t *value, unsigned depth);
 
-/* The no-wrap operation `ext` (an extension) may distribute over. */
+/* The no-wrap operation `ext` (an extension) may distribute over.  Not a
+ * written-out absolute value, never negative: its extension is a zero
+ * extension (value facts), one operation where the distributed one is
+ * three. */
 static anvil_instr_t *distributable(const anvil_def_use_t *uses, anvil_op_t ext, const anvil_value_t *value)
 {
     anvil_instr_t *narrow = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
     if (!narrow || !narrow->no_wrap || narrow->num_operands != 2 || !narrow->result || !anvil_type_is_integer(narrow->result->type) ||
         (narrow->op != ANVIL_OP_ADD && narrow->op != ANVIL_OP_SUB && narrow->op != ANVIL_OP_MUL) ||
-        narrow->result->type->is_signed != (ext == ANVIL_OP_SEXT))
+        narrow->result->type->is_signed != (ext == ANVIL_OP_SEXT) || anvil_opt_sign_mask_magnitude(narrow))
         return NULL;
     return anvil_def_use_count(uses, value) == 1 ? narrow : NULL;
 }
@@ -1641,6 +1865,10 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
     if (moved == ANVIL_PASS_RUN_ERROR)
         return moved;
     changed |= moved == ANVIL_PASS_RUN_CHANGED;
+    anvil_pass_result_t combined = combine_loads(func, ctx);
+    if (combined == ANVIL_PASS_RUN_ERROR)
+        return combined;
+    changed |= combined == ANVIL_PASS_RUN_CHANGED;
     division_remainders_t remainders;
     if (!collect_remainders(ctx, func, &remainders))
         return ANVIL_PASS_RUN_ERROR;

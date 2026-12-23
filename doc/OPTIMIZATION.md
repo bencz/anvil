@@ -119,6 +119,7 @@ Evaluates constant expressions at compile time.
 | `ctpop`/`ctlz`/`cttz`/`bswap` of a constant | the count (zero counts its width) or the swapped constant |
 | `sitofp 7` / `uitofp 7` | `7.0`, rounded to nearest on IEEE 754 targets; under HFP only an exact value (a magnitude below 2^24 for `f32`, up to 2^53 for `f64`) |
 | `select (a < b), a, b` and the other orders and predicates of an integer compare of the two arms | `smin a, b` (`smax`, `umin`, `umax`), where the target prices it: always on vectors, on scalars when neither arm is a constant (a clamp keeps its compare for the saturation and range recognizers); `anvil_opt_min_max_of` is the one reader, which the loop vectorizer's min/max reductions share |
+| `select x < 0, -x, x` (and `x <= 0`, `x > 0`, `x >= 0` with the arms swapped, 0 on either side, the compare on the value x sign-extends) | `abs x` where the target prices it, else `(x ^ s) - s`, `s = x >> (w - 1)` |
 | `bitcast T (bitcast U x)` | `bitcast T x`, or `x` when `x` has type `T` (a function pointer cast back is the function: its call is direct and may be inlined) |
 | `fcmp olt v, c` / `fcmp uge v, c` (IEEE 754, `c <= 0`, `v` never ordered below zero) | `false` / `true`, the operands either way round (`fcmp ogt c, v`, `fcmp ule c, v`) |
 | `neg (neg x)` | `x` |
@@ -163,6 +164,9 @@ keep every such compare.
 | `x - (x & c)` | `x & ~c`: the AND keeps a subset of `x`'s bits, so nothing borrows (`n - n % 8`, the end of a loop's whole vector steps; `fold_masked_difference`) |
 | `x << 0` | `x` |
 | `x >> 0` | `x` |
+| `(x << a) << b`, `(x >>u a) >>u b` (constants below the width w) | `x << (a + b)`, `x >>u (a + b)`; `0` when `a + b >= w` |
+| `(x >>s a) >>s b` | `x >>s min(a + b, w - 1)` |
+| `(x >> c) << c` (either right shift), `(x << c) >>u c` | `x & (-1 << c)`, `x & (-1 >>u c)` (`fold_shift_chain`) |
 | `(x + c1) - c2` (any of `+`, `-`) | `x + (c1 - c2)`, or `x` when the constants cancel (modulo the width; no-wrap kept when both had it and the constant fits) |
 | `c op x`, op commutative (`anvil_opt_commutative`) | `x op c`: the constant on the right, where strength reduction and the targets' immediate forms look |
 | `sext(sext x)`, `zext(zext x)`, `sext(zext x)` | one extension of `x` (`sext` of a `zext` is the `zext`: its top bit is clear); `zext(sext x)` stays |
@@ -264,7 +268,8 @@ Replaces expensive operations with cheaper equivalents.
 | `gep T p, x + c` | `gep T (gep T p, c), x` | One index, exact at its width: pointer-wide or no-wrap (`anvil_memory_index_term`, shared with alias analysis); the bytes of `c` fit |
 | `gep T p, trunc w` | `gep T p, w` | No-wrap (exact) truncation; `w` pointer-wide, or narrower with the index's signedness |
 | `trunc w < n`, `ext(trunc w)` | `w < ext(n)`, `w` | No-wrap (exact) truncation; the other side a constant, another exact truncation or a value extended once where it is defined; a compare only where it holds for the wide type (an order compares by its type's signedness, which the truncation may change) and every reader of the truncation is a compare that folds too (both wide sides of one type) or an extension back, so the truncation dies (a narrow view also read elsewhere keeps its compares narrow: both values live would cost a register copy each, as after a widened loop whose narrow counter goes on into an outer loop) |
-| `(x >> 24) \| ((x >> 8) & 0xff00) \| ((x << 8) & 0xff0000) \| (x << 24)` | `bswap x` | An `or` (or a `trunc` of one) whose bytes are each one byte of a 2-, 4- or 8-byte source, in reverse order: shifts by whole bytes, whole-byte masks, disjoint ors and extensions (a 16-bit swap computed in `int`); the target computes the swap natively (`anvil_bit_operation_native`) |
+| `(x >> 24) \| ((x >> 8) & 0xff00) \| ((x << 8) & 0xff0000) \| (x << 24)` | `bswap x` | An `or` (or a `trunc` of one) whose bytes are each one byte of a 2-, 4- or 8-byte source, in reverse order: shifts by whole bytes, whole-byte masks, disjoint ors, extensions and integer reinterpretations (a 16-bit swap computed in `int`); the target computes the swap natively (`anvil_bit_operation_native`) |
+| `p[0] \| p[1] << 8 \| p[2] << 16 \| p[3] << 24` (bytes) | `load p` (little-endian target), `bswap (load p)` (big-endian) | An `or` whose low 2, 4 or 8 bytes are each one byte loaded from consecutive addresses of one root and index (`anvil_memory_indexed_offset`), in ascending or descending order, zero above them (then the load's zero extension); the loads (1, 2 or 4 bytes, not volatile) in the `or`'s block with nothing that may change memory from the first to it; the CPU takes integer accesses at any address (`anvil_ctx_misaligned_integer_access`) and, in the order opposite to its own, computes the swap natively, which the lowering makes a byte-reversed load where the target has one (`lwbrx`, `LRV`, `movbe`). Each block is searched from its end, so the widest assembly is taken whole; the loads it reads are erased with the bytes they assembled (`erase_unread_bytes`), the new load reading each of their bytes |
 | `(((x - ((x >> 1) & m1)) ...) * 0x01..01) >> (w - 8)` | `ctpop x` | The SWAR population count at 32 or 64 bits, its masks derived from the width; where `ctpop` is native |
 
 The select row (`chain_clamp`) takes two selects on one value x, each
@@ -1100,6 +1105,12 @@ and 0 is the mask (all ones where the compare holds) and 1, of -1 and 0 the
 mask itself, and an add of `mask & 1` subtracts the mask instead (a mask lane
 is 0 or -1), so a conditional count is a compare and a subtract per vector.
 A select between two invariants of the lanes' own type is a lane.
+An absolute value is a lane operation; of narrow lanes C widened by a sign
+extension too (`(short)abs(x)` of a `short`: the low bits of `|sext(x)|` are
+the lane's wrapping absolute value), not of a zero extension. It is priced as
+the target's lane form, else as the `(x ^ s) - s` sequence the shared lowering
+writes in its place (`anvil_opt_abs_lanes_cost`, one form choice with that
+lowering).
 
 A loop whose lanes change width (`int32 c[i] = a8[i] * 3 + b16[i]`,
 `c16[i] = (short)(a32[i] + b64[i])`, `f[i] = (float)d[i]`), which the
@@ -1205,7 +1216,9 @@ The rules:
 - bits: AND, OR, XOR, NOT, NEG, ADD and SUB, MUL (the low bits both operands
   know, the trailing zeros added; a square has bit 1 clear), truncations and
   extensions, shifts by constants, unsigned remainders by powers of two,
-  bit counts and byte swaps, bitcasts between integers of one width;
+  bit counts and byte swaps, bitcasts between integers of one width, ABS (a
+  clear sign bit keeps the operand's facts, otherwise its low zeros and
+  lowest one survive);
 - bounds: ADD, SUB and NEG (exact where both ends of the range wrap alike,
   clamped to the type's range for a no-wrap operation), MUL and squares,
   UMULH, divisions and remainders (a divisor range excluding zero; MIN / -1
@@ -1395,7 +1408,13 @@ otherwise; the loads first, the stores after, a bitcast they leave unused
 removed; non-volatile accesses through an address of pointer type only, so
 not a global used as its own address): a struct
 copied in words then moves its floating fields without a transfer between
-register files, or a split into words on a 32-bit target.  It ends with a rewrite and marks
+register files, or a split into words on a 32-bit target.  A `zext` or
+`sext` of `x < 0` (or `0 > x`) on a scalar integer is `x`'s sign bit
+shifted down, a logical shift by the width less one for the zero extension
+and an arithmetic one for the sign extension, then extended, truncated or
+reinterpreted to the result's width (`shift_sign_tests`: no compare and no
+flag moved into a register, on every target; after the vectorizer, which
+reads such an extension as a select of the compare).  It ends with a rewrite and marks
 the backends read.  From value facts, a `sext` of a value known
 non-negative where it runs becomes a `zext` (a loop counter's `(long)i`; a
 zero extension is never dearer, and free after a 32-bit operation on

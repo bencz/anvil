@@ -10,13 +10,20 @@
  *     word, the count a variable or a constant;
  *   - a 32-bit value sign-extended to a pair copies its low word, also when
  *     making the pair grows the function's vreg table (the extension read
- *     the source's width through a pointer into the table it reallocated). */
+ *     the source's width through a pointer into the table it reallocated);
+ *   - lanes shifted by one 64-bit count shift by the count's low word
+ *     (i386 SSE2 psllq/psrlq, executed), and a 32-bit value rotated by a
+ *     64-bit count rotates by it, wherever the target prices the rotate
+ *     (executed on i386). */
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_x86_mir.h"
 #include "anvil/anvil_ppc_mir.h"
 #include "anvil/anvil_mainframe_mir.h"
+#include "anvil/anvil_opt.h"
+#include "platform/host.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int failures;
 #define CHECK(cond, msg)                         \
@@ -156,10 +163,124 @@ static void test_target(const target_t *target)
     anvil_ctx_destroy(ctx);
 }
 
+static const char lane_shift_driver[] =
+    "#include <stdint.h>\n"
+    "#include <stdio.h>\n"
+    "extern void shift_left(uint64_t *, uint64_t), shift_right(uint64_t *, uint64_t);\n"
+    "int main(void) {\n"
+    "    static const uint64_t counts[] = {0, 1, 13, 32, 63};\n"
+    "    for (unsigned c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {\n"
+    "        uint64_t __attribute__((aligned(16))) l[2] = {0x8123456789abcdefull, 3}, r[2] = {0x8123456789abcdefull, 3};\n"
+    "        shift_left(l, counts[c]);\n"
+    "        shift_right(r, counts[c]);\n"
+    "        if (l[0] != 0x8123456789abcdefull << counts[c] || l[1] != 3ull << counts[c] || r[0] != 0x8123456789abcdefull >> counts[c] ||\n"
+    "            r[1] != 3ull >> counts[c]) { printf(\"count %llu\\n\", (unsigned long long)counts[c]); return 1; }\n"
+    "    }\n"
+    "    return 0;\n"
+    "}\n";
+
+/* `name`(p, n): *p = *p << n or >> n, two u64 lanes by one u64 count. */
+static void add_lane_shift(anvil_ctx_t *ctx, anvil_module_t *module, const char *name, bool left)
+{
+    anvil_type_t *u64 = anvil_type_u64(ctx), *lanes = anvil_type_vector(ctx, u64, 2);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, lanes), u64};
+    anvil_func_t *func = anvil_func_create(module, name, anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *value = anvil_build_load(ctx, lanes, anvil_func_get_param(func, 0), "value");
+    anvil_value_t *count = anvil_func_get_param(func, 1);
+    anvil_value_t *shifted = left ? anvil_build_shl(ctx, value, count, "shifted") : anvil_build_shr(ctx, value, count, "shifted");
+    anvil_build_store(ctx, shifted, anvil_func_get_param(func, 0));
+    anvil_build_ret_void(ctx);
+}
+
+static void test_lane_shift_count(void)
+{
+    static const anvil_opt_level_t levels[] = {ANVIL_OPT_NONE, ANVIL_OPT_STANDARD};
+    for (size_t l = 0; l < sizeof(levels) / sizeof(levels[0]); l++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86, NULL);
+        if (!ctx || anvil_ctx_set_cpu(ctx, ANVIL_CPU_X86_PENTIUM4) != ANVIL_OK) {
+            CHECK(false, "i386 Pentium 4 context");
+            anvil_ctx_destroy(ctx);
+            continue;
+        }
+        anvil_ctx_set_opt_level(ctx, levels[l]);
+        anvil_module_t *module = anvil_module_create(ctx, "lanes");
+        add_lane_shift(ctx, module, "shift_left", true);
+        add_lane_shift(ctx, module, "shift_right", false);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        char message[128];
+        snprintf(message, sizeof(message), "i386 Pentium 4 O%d: u64 lanes shift by a u64 count", levels[l] ? 2 : 0);
+        CHECK(generated && strstr(assembly, "\tpsllq ") && strstr(assembly, "\tpsrlq "), message);
+        if (generated)
+            CHECK(anvil_test_host.run_i386(assembly, lane_shift_driver, message) <= 0, message);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+static const char rotate_driver[] =
+    "#include <stdint.h>\n"
+    "#include <stdio.h>\n"
+    "extern uint32_t rotate(uint32_t, uint64_t);\n"
+    "int main(void) {\n"
+    "    static const uint64_t counts[] = {0, 1, 13, 31, 32, 33, 0x100000005ull, 0xffffffff0000001full};\n"
+    "    for (unsigned c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {\n"
+    "        unsigned k = (unsigned)(counts[c] % 32);\n"
+    "        uint32_t want = k ? (0x80123457u << k) | (0x80123457u >> (32 - k)) : 0x80123457u;\n"
+    "        if (rotate(0x80123457u, counts[c]) != want) { printf(\"count %llu\\n\", (unsigned long long)counts[c]); return 1; }\n"
+    "    }\n"
+    "    return 0;\n"
+    "}\n";
+
+/* rotate(x, n): x rotated left by a u64 count, on every pair target that
+ * prices a 32-bit rotate (the count lowered from its low word). */
+static void test_rotate_count(const target_t *target)
+{
+    static const anvil_opt_level_t levels[] = {ANVIL_OPT_NONE, ANVIL_OPT_STANDARD};
+    for (size_t l = 0; l < sizeof(levels) / sizeof(levels[0]); l++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+        if (!ctx || anvil_ctx_set_cpu(ctx, target->cpu) != ANVIL_OK) {
+            CHECK(false, "rotate context");
+            anvil_ctx_destroy(ctx);
+            continue;
+        }
+        anvil_ctx_set_opt_level(ctx, levels[l]);
+        anvil_type_t *u32 = anvil_type_u32(ctx), *u64 = anvil_type_u64(ctx);
+        char message[128];
+        snprintf(message, sizeof(message), "%s O%d: a u32 rotated by a u64 count", target->name, levels[l] ? 2 : 0);
+        bool priced = anvil_vector_shape_cost(ctx, ANVIL_OP_ROTL, u32, ANVIL_VECTOR_SHAPE_SCALAR) != 0;
+        CHECK(priced || target->arch == ANVIL_ARCH_S390, message);
+        if (!priced) {
+            anvil_ctx_destroy(ctx);
+            continue;
+        }
+        anvil_module_t *module = anvil_module_create(ctx, "rotate");
+        anvil_type_t *params[] = {u32, u64};
+        anvil_func_t *func = anvil_func_create(module, "rotate", anvil_type_func(ctx, u32, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_build_ret(ctx, anvil_build_rotl(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "rotated"));
+        char *assembly = NULL;
+        size_t length = 0;
+        bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        CHECK(generated, message);
+        if (generated && target->arch == ANVIL_ARCH_X86)
+            CHECK(anvil_test_host.run_i386(assembly, rotate_driver, message) <= 0, message);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 int main(void)
 {
-    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++)
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
         test_target(&targets[t]);
+        test_rotate_count(&targets[t]);
+    }
+    test_lane_shift_count();
     if (failures) {
         fprintf(stderr, "%d pair lowering regression check(s) failed\n", failures);
         return 1;

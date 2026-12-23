@@ -230,7 +230,9 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_PPC_PARTWORD_ATOMICS (1ULL << 25) /* lbarx/lharx, stbcx./sthcx. (ISA 2.07) */
 #define ANVIL_FEATURE_PPC_PREFIXED      (1ULL << 26)  /* prefixed instructions: pld, paddi (ISA 3.1) */
 #define ANVIL_FEATURE_PPC_POWER10_VEC   (1ULL << 27)  /* ISA 3.1 vector instructions */
-/* Room for 36 more PPC features (bits 28-63) */
+#define ANVIL_FEATURE_PPC_64BIT_MODE    (1ULL << 28)  /* 64-bit mode: doubleword general registers (mfvsrd, mulhd, rotld) */
+#define ANVIL_FEATURE_PPC_ISA207        (1ULL << 29)  /* ISA 2.07 (POWER8): little-endian integer accesses at any address */
+/* Room for 34 more PPC features (bits 30-63) */
 
 /* ----------------------------------------------------------------------------
  * IBM Mainframe Features (bits 0-63, z/Arch namespace)
@@ -270,7 +272,8 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH3 (1ULL << 32) /* Vector packed decimal enhancement 3: VTZ, 128-bit conversions (z17) */
 #define ANVIL_FEATURE_ZARCH_VECTOR_ENH3 (1ULL << 33)  /* Vector enhancements 3: VGEM, 128-bit lanes (z17) */
 #define ANVIL_FEATURE_ZARCH_MISCEXT4    (1ULL << 34)  /* Miscellaneous extensions 4: BDEPG, BEXTG, CLZG (z17) */
-/* Room for 29 more z/Arch features (bits 35-63) */
+#define ANVIL_FEATURE_ZARCH_64BIT       (1ULL << 35)  /* z/Architecture mode: 64-bit registers, LPGR, RLL/RLLG, FLOGR, POPCNT, LRV*, STRV* (z900) */
+/* Room for 28 more z/Arch features (bits 36-63) */
 
 /* ----------------------------------------------------------------------------
  * ARM64 Features (bits 0-63, ARM64 namespace)

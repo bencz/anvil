@@ -107,6 +107,9 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     /* Rotates: by an immediate, or by CL (an emitter temporary). */
     {ANVIL_OP_ROTL, 32, INT, S, 0, 1, "roll", 0, PLAIN},
     {ANVIL_OP_ROTL, 64, INT, S, 0, 1, "rolq", 0, PLAIN},
+    /* |x|: mov, neg, cmovs (x86_gas_emit_abs). */
+    {ANVIL_OP_ABS, 32, INT, S, 0, 3, "cmovsl", 0, PLAIN},
+    {ANVIL_OP_ABS, 64, INT, S, 0, 3, "cmovsq", 0, PLAIN},
     /* High half of a product: one-operand mul/imul into rdx:rax. */
     {ANVIL_OP_UMULH, 32, INT, S, 0, 3, "mull", 0, PLAIN},
     {ANVIL_OP_UMULH, 64, INT, S, 0, 3, "mulq", 0, PLAIN},
@@ -161,6 +164,10 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     INT_ROWS(ANVIL_OP_SUB, 16, L, SSE2, 1, "psubw"),
     INT_ROWS(ANVIL_OP_SUB, 32, L, SSE2, 1, "psubd"),
     INT_ROWS(ANVIL_OP_SUB, 64, L, SSE2, 1, "psubq"),
+    /* No 64-bit lanes before AVX-512. */
+    INT_ROWS(ANVIL_OP_ABS, 8, L, SSSE3, 1, "pabsb"),
+    INT_ROWS(ANVIL_OP_ABS, 16, L, SSSE3, 1, "pabsw"),
+    INT_ROWS(ANVIL_OP_ABS, 32, L, SSSE3, 1, "pabsd"),
     INT_ROWS(ANVIL_OP_MUL, 16, L, SSE2, 1, "pmullw"),
     INT_ROWS(ANVIL_OP_MUL, 32, L, SSE41, 2, "pmulld"),
     /* Three micro-operations on the Intel cores, one on Zen 4. */

@@ -55,6 +55,9 @@ const anvil_vector_isa_t arm64_vector_isa[] = {
     /* Rotate left as ror by the negated count. */
     {ANVIL_OP_ROTL, 32, INT, S, 0, 2, "ror", 0, PLAIN},
     {ANVIL_OP_ROTL, 64, INT, S, 0, 2, "ror", 0, PLAIN},
+    /* |x|: cmp x, #0 then cneg on mi. */
+    {ANVIL_OP_ABS, 32, INT, S, 0, 2, "cneg", 0, PLAIN},
+    {ANVIL_OP_ABS, 64, INT, S, 0, 2, "cneg", 0, PLAIN},
     /* High half of a product; 32-bit takes the 64-bit product's upper
      * word (umull/smull, then lsr #32). */
     {ANVIL_OP_UMULH, 32, INT, S, 0, 2, "umull", 0, PLAIN},
@@ -102,6 +105,7 @@ const anvil_vector_isa_t arm64_vector_isa[] = {
     {ANVIL_OP_BSWAP, 16, INT, L, NEON, 1, "rev16", V128, PLAIN},
     {ANVIL_OP_BSWAP, 32, INT, L, NEON, 1, "rev32", V128, PLAIN},
     {ANVIL_OP_BSWAP, 64, INT, L, NEON, 1, "rev64", V128, PLAIN},
+    {ANVIL_OP_ABS, 0, INT, L, NEON, 1, "abs", V128, PLAIN},
     {ANVIL_OP_MUL, 8, INT, L, NEON, 1, "mul", V128, PLAIN},
     {ANVIL_OP_MUL, 16, INT, L, NEON, 1, "mul", V128, PLAIN},
     {ANVIL_OP_MUL, 32, INT, L, NEON, 1, "mul", V128, PLAIN},

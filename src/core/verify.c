@@ -1253,6 +1253,7 @@ static bool verify_instr(const anvil_module_t *mod,
             return verify_cmp(func, instr, error, error_len);
 
         case ANVIL_OP_NEG:
+        case ANVIL_OP_ABS:
         case ANVIL_OP_NOT:
         case ANVIL_OP_FNEG:
         case ANVIL_OP_FABS:

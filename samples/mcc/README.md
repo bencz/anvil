@@ -125,7 +125,8 @@ make clean && make
 
 # Signed int arithmetic (+, -, * and unary - on int and wider) cannot overflow in ISO C;
 # MCC tells ANVIL so (no-wrap), which lets it widen and reassociate index
-# arithmetic.  -fwrapv makes signed overflow wrap instead.
+# arithmetic.  -fwrapv makes signed overflow wrap instead, in constant
+# expressions too (without it an overflowing constant is an error).
 ./mcc -O2 -fwrapv -o output.s input.c
 
 # Source-level debug information in DWARF: the line table (each statement and

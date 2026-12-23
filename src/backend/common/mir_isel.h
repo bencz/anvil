@@ -240,6 +240,10 @@ bool anvil_mir_isel_flag_reader_add(const anvil_mir_func_t *mir, const anvil_mir
 size_t anvil_mir_isel_and_test(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_keeps_flags_fn keeps,
                                void *ctx, int64_t *mask);
 
+/* The instruction defining `vreg` nearest before `index` in its block, at
+ * most `window` back; SIZE_MAX when there is none. */
+size_t anvil_mir_isel_definition_before(const anvil_mir_func_t *mir, size_t index, anvil_mir_vreg_t vreg, size_t window);
+
 /* Folding an instruction into its reader (a load as a memory operand, a
  * shift as a shifted operand): the instruction reading `index`'s result,
  * its only reader, at most `window` instructions on in the same block,
@@ -248,11 +252,16 @@ size_t anvil_mir_isel_and_test(const anvil_mir_func_t *mir, const anvil_mir_isel
  * there is none.  Needs the register assignment. */
 size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window, bool memory);
 
-/* Whether the printer prints a ZEXT or SEXT (`op`) of `src` as a copy of
- * it (nothing when both share a register), by the same rule its extension
- * emitter follows. */
-typedef bool (*anvil_mir_isel_extension_copy_fn)(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
+/* Whether the printer prints the ZEXT or SEXT (`op`) of `src` at
+ * instruction `index` as a copy of it (nothing when both share a
+ * register), by the same rule its extension emitter follows. */
+typedef bool (*anvil_mir_isel_extension_copy_fn)(void *ctx, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
                                                  const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info);
+
+/* Whether the ZEXT or SEXT at `index` adds bits no reader observes: its
+ * only reader shifts it left by a constant at least that many bits (and
+ * less than its width), so a copy of its source would do. */
+bool anvil_mir_isel_extension_unobserved(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index);
 
 /* Before allocation: sinks compares to their branches
  * (anvil_mir_sink_compares), then, with facts built in `facts` by the
@@ -362,14 +371,66 @@ bool anvil_mir_isel_storage_compare(unsigned bits, anvil_mir_opcode_t extension,
                                     int64_t *storage, anvil_mir_opcode_t *storage_op);
 
 /* The ADD or SUB that may compute the product at `index` in one
- * multiply-add: the integer MUL of two values in registers (neither
- * registerless, so no immediate or shift form) whose only reader shortly
- * after, with neither factor's register written between
- * (anvil_mir_isel_fold_reader), adds it to another value of its width in a
- * register (either side) or subtracts it from one (*subtract); that value
- * in *addend.  SIZE_MAX when there is none. */
+ * multiply-add: the integer MUL of two values printed in their registers
+ * (not anvil_mir_isel_in_place: no immediate or shift form) whose
+ * only reader shortly after, with neither factor's register written between
+ * (anvil_mir_isel_fold_reader), adds it to another value of its width
+ * printed in its register (either side) or subtracts it from one
+ * (*subtract); that value in *addend.  SIZE_MAX when there is none. */
 size_t anvil_mir_isel_multiply_add(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, bool *subtract,
                                    anvil_mir_vreg_t *addend);
+
+/* An AND, OR or XOR of two values in registers with a complement (NOT, or
+ * XOR with all ones of the width) folded in, one instruction at `at`:
+ * operands[0] logic ~operands[1] (`result` false), or ~(operands[0] logic
+ * operands[1]) (`result` true). */
+typedef struct {
+    size_t at;
+    anvil_mir_opcode_t logic;
+    bool result;
+    anvil_mir_vreg_t operands[2];
+} anvil_mir_isel_complement_t;
+
+/* The complement fold starting at `index`, which prints nothing: a
+ * complement whose only reader shortly after (anvil_mir_isel_fold_reader)
+ * is an AND, OR or XOR of its width with another value in a register, or
+ * else a logic operation whose only reader shortly after is its
+ * complement, neither operand's register written between.  False when
+ * there is none. */
+bool anvil_mir_isel_complement(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_isel_complement_t *found);
+
+/* Operands of a 64-bit multiply that extend 32-bit values (lhs, rhs). */
+typedef struct {
+    size_t extension[2];       /* the SEXT or ZEXT defining it; SIZE_MAX: not taken */
+    anvil_mir_vreg_t source[2];
+    bool is_signed[2];
+} anvil_mir_widening_t;
+/* The bit selecting use `use` (0: lhs, 1: rhs) of a widening multiply, and
+ * both of them. */
+#define ANVIL_MIR_WIDENING_OPERAND(use) (1u << (use))
+#define ANVIL_MIR_WIDENING_BOTH (ANVIL_MIR_WIDENING_OPERAND(0) | ANVIL_MIR_WIDENING_OPERAND(1))
+/* Whether the general-register MUL at `index`, 64 bits wide, has each
+ * operand selected by `operands` (ANVIL_MIR_WIDENING_OPERAND; distinct values)
+ * defined shortly before in its block by a SEXT or ZEXT from 32 bits read
+ * only by it, the source in a register nothing writes before the MUL with
+ * those extensions left unprinted: a widening multiply of the sources
+ * computes the product. */
+bool anvil_mir_isel_widening_multiply(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, unsigned operands,
+                                      anvil_mir_widening_t *out);
+/* The MUL the 32-to-64-bit extension at `index` feeds as above, its only
+ * reader shortly after (SIZE_MAX: none). */
+size_t anvil_mir_isel_widening_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index);
+/* The MUL of a product of two extended words (both operands, as above)
+ * whose earlier extension is `index`, *found its operands and *later the
+ * other extension; SIZE_MAX when `index` starts none (*later unwritten).  A printer folding
+ * both extensions into the product starts there. */
+size_t anvil_mir_isel_widening_start(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_widening_t *found,
+                                     size_t *later);
+
+/* Whether a later instruction of `index`'s block reads `vreg` before any
+ * redefines it, so the result at `index` never shares its register (false
+ * says nothing of a value live out of the block). */
+bool anvil_mir_isel_read_later(const anvil_mir_func_t *mir, size_t index, anvil_mir_vreg_t vreg);
 
 /* The first instruction after `index` in its block that prints anything
  * (constants never materialized print nothing); SIZE_MAX when there is
@@ -387,6 +448,11 @@ bool anvil_mir_isel_register_listed(const int *regs, size_t count, int reg);
  * that extends a narrow value, or reaches its slot through an address
  * computed first, may write them). */
 bool anvil_mir_isel_moves_data(anvil_mir_opcode_t op);
+
+/* After allocation: whether `vreg` occupies general register `phys` or
+ * storage it shares (a registerless value holds none, whatever the
+ * allocator named). */
+bool anvil_mir_isel_holds_gpr(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg, int phys);
 
 /* After allocation: the first instruction after `index` in its block that
  * reads or writes general register `phys` (a registerless value holds
@@ -407,6 +473,10 @@ size_t anvil_mir_isel_extending_reader(const anvil_mir_func_t *mir, const anvil_
  * register holding `vreg` (or clobbers it, or calls); constants never
  * materialized write nothing. */
 bool anvil_mir_isel_keeps(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to, anvil_mir_vreg_t vreg);
+/* The same, with the `count` instructions of `unprinted` writing nothing
+ * (a printer prints them as part of another; a call is still a call). */
+bool anvil_mir_isel_keeps_past(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to, anvil_mir_vreg_t vreg,
+                               const size_t *unprinted, size_t count);
 
 /* How a multiply by the constant `value` (`width` bits) runs without a
  * multiplier: by 2^shift, a shift; by 2^shift + 1 (shift >= 1), x + (x <<

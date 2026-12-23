@@ -5,6 +5,7 @@
 #include "asm_text.h"
 #include <anvil/anvil.h>
 #include <anvil/anvil_machine.h>
+#include <anvil/anvil_opt.h>
 #include <anvil/anvil_mainframe_mir.h>
 #include <anvil/anvil_opt.h>
 
@@ -2294,6 +2295,63 @@ static void test_mainframe_bitcast_between_register_files(void)
     }
 }
 
+/* S/390 code on a z/Architecture CPU keeps to 31-bit registers: the CPU's
+ * 64-bit feature is not effective there, so a 64-bit absolute value and
+ * rotate lower as register pairs, never LPGR or RLLG. */
+static void test_s390_on_zarch_cpu(void)
+{
+    static const anvil_cpu_model_t cpus[] = {ANVIL_CPU_ZARCH_Z900, ANVIL_CPU_ZARCH_Z15};
+    static const anvil_opt_level_t levels[] = {ANVIL_OPT_NONE, ANVIL_OPT_STANDARD};
+    for (size_t c = 0; c < sizeof(cpus) / sizeof(cpus[0]); c++) {
+        for (size_t l = 0; l < sizeof(levels) / sizeof(levels[0]); l++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S390, NULL);
+            if (!ctx)
+                continue;
+            anvil_ctx_set_cpu(ctx, cpus[c]);
+            anvil_ctx_set_opt_level(ctx, levels[l]);
+            CHECK(!(anvil_ctx_get_cpu_features(ctx) & ANVIL_FEATURE_ZARCH_64BIT), "S/390 on a z/Architecture CPU has no 64-bit registers");
+            anvil_module_t *mod = anvil_module_create(ctx, "WIDE");
+            anvil_type_t *i64 = anvil_type_i64(ctx), *u64 = anvil_type_u64(ctx);
+            anvil_type_t *signed_params[] = {i64}, *unsigned_params[] = {u64};
+            anvil_func_t *magnitude = anvil_func_create(mod, "MAGNITUD", anvil_type_func(ctx, i64, signed_params, 1, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, anvil_func_get_entry(magnitude));
+            anvil_build_ret(ctx, anvil_build_abs(ctx, anvil_func_get_param(magnitude, 0), "abs"));
+            anvil_func_t *rotate = anvil_func_create(mod, "ROTATE", anvil_type_func(ctx, u64, unsigned_params, 1, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, anvil_func_get_entry(rotate));
+            anvil_value_t *x = anvil_func_get_param(rotate, 0);
+            anvil_value_t *high = anvil_build_shl(ctx, x, anvil_const_u64(ctx, 13), "high");
+            anvil_value_t *low = anvil_build_shr(ctx, x, anvil_const_u64(ctx, 51), "low");
+            anvil_build_ret(ctx, anvil_build_or(ctx, high, low, "rotated"));
+            char *asm_text = NULL;
+            size_t asm_len = 0;
+            bool built = anvil_module_codegen(mod, &asm_text, &asm_len) == ANVIL_OK && asm_text;
+            CHECK(built, "S/390 on a z/Architecture CPU lowers a 64-bit absolute value and rotate");
+            CHECK(!built || (!strstr(asm_text, " LPGR ") && !strstr(asm_text, " RLLG ") && !strstr(asm_text, " RLL ")),
+                  "S/390 on a z/Architecture CPU prints no z/Architecture-mode instruction");
+            free(asm_text);
+            anvil_module_destroy(mod);
+            anvil_ctx_destroy(ctx);
+        }
+    }
+    anvil_ctx_t *zarch = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
+    if (zarch) {
+        anvil_ctx_set_cpu(zarch, ANVIL_CPU_ZARCH_Z900);
+        CHECK(anvil_ctx_get_cpu_features(zarch) & ANVIL_FEATURE_ZARCH_64BIT, "z/Architecture on a z900 has 64-bit registers");
+        CHECK(anvil_ctx_disable_feature(zarch, ANVIL_FEATURE_ZARCH_64BIT) == ANVIL_ERR_INVALID_ARG &&
+                  (anvil_ctx_get_cpu_features(zarch) & ANVIL_FEATURE_ZARCH_64BIT),
+              "z/Architecture mode never loses its 64-bit registers");
+        CHECK(anvil_ctx_set_cpu_by_name(zarch, "z15+nomiscellaneous-extensions-3+no64bit") == ANVIL_ERR_INVALID_ARG && anvil_ctx_get_cpu(zarch) == ANVIL_CPU_ZARCH_Z900,
+              "a CPU name disabling z/Architecture mode is refused before any part applies");
+        anvil_ctx_destroy(zarch);
+    }
+    anvil_ctx_t *esa = anvil_ctx_create_for_target(ANVIL_ARCH_S390, NULL);
+    if (esa) {
+        anvil_ctx_set_cpu(esa, ANVIL_CPU_ZARCH_Z900);
+        CHECK(anvil_ctx_disable_feature(esa, ANVIL_FEATURE_ZARCH_64BIT) == ANVIL_OK, "S/390 has no 64-bit mode feature to keep");
+        anvil_ctx_destroy(esa);
+    }
+}
+
 int main(void)
 {
     test_systemz_stores_unmaterialized_byte_in_place();
@@ -2301,6 +2359,7 @@ int main(void)
     test_mainframe_bitcast_between_register_files();
     test_zarch_condition_code_across_reload();
     test_zarch_far_frame_address();
+    test_s390_on_zarch_cpu();
     test_zarch_long_displacements_follow_cpu_model();
     test_mainframe_frame_allocation_separates_nested_calls();
     test_mainframe_materializes_call_values_before_bundle();

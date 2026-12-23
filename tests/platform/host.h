@@ -10,6 +10,8 @@ typedef struct
     int (*gnu_assemble)(const char *assembly, const char *tool, const char *flags);
     int (*assemble_i386)(const char *assembly, const char *message);
     int (*run_i386)(const char *assembly, const char *driver, const char *message);
+    /* x86-64 SysV code with a C driver, on an x86-64 host. */
+    int (*run_x86_64)(const char *assembly, const char *driver, const char *message);
 } anvil_test_host_ops_t;
 
 extern const anvil_test_host_ops_t anvil_test_host;

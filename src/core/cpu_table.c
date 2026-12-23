@@ -154,7 +154,9 @@ SCHED_MODEL(sched_z13,         "z13",           6, OUT_OF_ORDER, 4, 2, 2, 2,  1,
 /* Each machine adds to its predecessor's facilities. */
 #define ZARCH_ESA390 (ANVIL_FEATURE_ZARCH_IMMREL | ANVIL_FEATURE_ZARCH_STRING | ANVIL_FEATURE_ZARCH_CMPMVE)
 #define ZARCH_G5 (ZARCH_ESA390 | ANVIL_FEATURE_ZARCH_HFP_EXT | ANVIL_FEATURE_ZARCH_BFP)
-#define ZARCH_Z990 (ZARCH_G5 | ANVIL_FEATURE_ZARCH_LONGDISP | ANVIL_FEATURE_ZARCH_HFPM)
+/* z/Architecture: the G5's instructions and 64-bit registers. */
+#define ZARCH_Z900 (ZARCH_G5 | ANVIL_FEATURE_ZARCH_64BIT)
+#define ZARCH_Z990 (ZARCH_Z900 | ANVIL_FEATURE_ZARCH_LONGDISP | ANVIL_FEATURE_ZARCH_HFPM)
 #define ZARCH_Z9 (ZARCH_Z990 | ANVIL_FEATURE_ZARCH_EIMM | ANVIL_FEATURE_ZARCH_DFP)
 #define ZARCH_Z10 (ZARCH_Z9 | ANVIL_FEATURE_ZARCH_GIE | ANVIL_FEATURE_ZARCH_EXECUTE_EXT)
 #define ZARCH_Z196 (ZARCH_Z10 | ANVIL_FEATURE_ZARCH_HIGHWORD | ANVIL_FEATURE_ZARCH_INTERLOCKED | ANVIL_FEATURE_ZARCH_DISTINCT | \
@@ -167,12 +169,13 @@ SCHED_MODEL(sched_z13,         "z13",           6, OUT_OF_ORDER, 4, 2, 2, 2,  1,
 
 /* The graphics group (fsel, fres, frsqrte, stfiwx) and the time base. */
 #define PPC_CLASSIC (ANVIL_FEATURE_PPC_GFXOPT | ANVIL_FEATURE_PPC_MFTB)
-#define PPC_POWER4 (PPC_CLASSIC | ANVIL_FEATURE_PPC_64BIT | ANVIL_FEATURE_PPC_FSQRT | ANVIL_FEATURE_PPC_MFOCRF)
+#define PPC_POWER4 (PPC_CLASSIC | ANVIL_FEATURE_PPC_64BIT | ANVIL_FEATURE_PPC_64BIT_MODE | ANVIL_FEATURE_PPC_FSQRT | ANVIL_FEATURE_PPC_MFOCRF)
 #define PPC_POWER5 (PPC_POWER4 | ANVIL_FEATURE_PPC_POPCNTB)
 #define PPC_POWER5X (PPC_POWER5 | ANVIL_FEATURE_PPC_FPRND)
 #define PPC_POWER6 (PPC_POWER5X | ANVIL_FEATURE_PPC_ALTIVEC | ANVIL_FEATURE_PPC_CMPB | ANVIL_FEATURE_PPC_DFP | ANVIL_FEATURE_PPC_FCPSGN | ANVIL_FEATURE_PPC_LFIWAX)
 #define PPC_POWER7 (PPC_POWER6 | ANVIL_FEATURE_PPC_FPCVT | ANVIL_FEATURE_PPC_VSX | ANVIL_FEATURE_PPC_POPCNTD | ANVIL_FEATURE_PPC_ISEL | ANVIL_FEATURE_PPC_LDBRX)
-#define PPC_POWER8 (PPC_POWER7 | ANVIL_FEATURE_PPC_HTM | ANVIL_FEATURE_PPC_POWER8_VEC | ANVIL_FEATURE_PPC_DIRECT_MOVE | ANVIL_FEATURE_PPC_PARTWORD_ATOMICS)
+#define PPC_POWER8 (PPC_POWER7 | ANVIL_FEATURE_PPC_HTM | ANVIL_FEATURE_PPC_POWER8_VEC | ANVIL_FEATURE_PPC_DIRECT_MOVE | ANVIL_FEATURE_PPC_PARTWORD_ATOMICS | \
+                    ANVIL_FEATURE_PPC_ISA207)
 #define PPC_POWER9 (PPC_POWER8 | ANVIL_FEATURE_PPC_POWER9_VEC | ANVIL_FEATURE_PPC_ISA300)
 /* POWER10 dropped transactional memory. */
 #define PPC_POWER10 ((PPC_POWER9 & ~ANVIL_FEATURE_PPC_HTM) | ANVIL_FEATURE_PPC_MMA | ANVIL_FEATURE_PPC_PCREL | ANVIL_FEATURE_PPC_PREFIXED | \
@@ -318,9 +321,10 @@ static const cpu_model_info_t cpu_model_table[] = {
     /* Nothing compiler-visible beyond POWER10 (GCC and LLVM agree). */
     { ANVIL_CPU_PPC64_POWER11, "power11", ANVIL_ARCH_PPC64, PPC_POWER10, &sched_power10, LOOP_PPC_POWER8 },
     { ANVIL_CPU_PPC64_E5500, "e5500", ANVIL_ARCH_PPC64,
-        ANVIL_FEATURE_PPC_64BIT | PPC_CLASSIC | ANVIL_FEATURE_PPC_ISEL | ANVIL_FEATURE_PPC_MFOCRF, &sched_e5500, LOOP_PPC_EMBEDDED },
+        ANVIL_FEATURE_PPC_64BIT | ANVIL_FEATURE_PPC_64BIT_MODE | PPC_CLASSIC | ANVIL_FEATURE_PPC_ISEL | ANVIL_FEATURE_PPC_MFOCRF, &sched_e5500, LOOP_PPC_EMBEDDED },
     { ANVIL_CPU_PPC64_E6500, "e6500", ANVIL_ARCH_PPC64,
-        ANVIL_FEATURE_PPC_64BIT | PPC_CLASSIC | ANVIL_FEATURE_PPC_ISEL | ANVIL_FEATURE_PPC_MFOCRF | ANVIL_FEATURE_PPC_ALTIVEC, &sched_e5500, LOOP_PPC_EMBEDDED },
+        ANVIL_FEATURE_PPC_64BIT | ANVIL_FEATURE_PPC_64BIT_MODE | PPC_CLASSIC | ANVIL_FEATURE_PPC_ISEL | ANVIL_FEATURE_PPC_MFOCRF |
+            ANVIL_FEATURE_PPC_ALTIVEC, &sched_e5500, LOOP_PPC_EMBEDDED },
 
     /* IBM mainframes: the facilities the Principles of Operation
      * (SA22-7832) lists for each machine, checked against LLVM's
@@ -334,7 +338,7 @@ static const cpu_model_info_t cpu_model_table[] = {
     /* G5 brought the BFP and HFP-extension facilities. */
     { ANVIL_CPU_S390_G5, "g5", ANVIL_ARCH_S390, ZARCH_G5, &sched_s390_g5, LOOP_MAINFRAME_SCALAR },
     { ANVIL_CPU_S390_G6, "g6", ANVIL_ARCH_S390, ZARCH_G5, &sched_s390_g5, LOOP_MAINFRAME_SCALAR },
-    { ANVIL_CPU_ZARCH_Z900, "z900", ANVIL_ARCH_ZARCH, ZARCH_G5, &sched_z900, LOOP_MAINFRAME_SCALAR },
+    { ANVIL_CPU_ZARCH_Z900, "z900", ANVIL_ARCH_ZARCH, ZARCH_Z900, &sched_z900, LOOP_MAINFRAME_SCALAR },
     { ANVIL_CPU_ZARCH_Z990, "z990", ANVIL_ARCH_ZARCH, ZARCH_Z990, &sched_z990, LOOP_MAINFRAME_INORDER },
     { ANVIL_CPU_ZARCH_Z9, "z9", ANVIL_ARCH_ZARCH, ZARCH_Z9, &sched_z990, LOOP_MAINFRAME_INORDER },
     { ANVIL_CPU_ZARCH_Z10, "z10", ANVIL_ARCH_ZARCH, ZARCH_Z10, &sched_z10, LOOP_MAINFRAME_INORDER },
@@ -588,11 +592,17 @@ static const struct {
 
 /* Every feature of a family: its name (as clang and GCC spell it where
  * they have one) and the features it needs (the instructions extend
- * theirs); FEATURE_IN for one only some modes of the family have. */
+ * theirs); FEATURE_IN for one only some modes of the family have, MODE for
+ * the feature those modes are. */
 #define FEATURE(bit, spelling, base) { .name = spelling, .feature = bit, .needs = base }
 #define FEATURE_IN(bit, spelling, base, modes) { .name = spelling, .feature = bit, .needs = base, .archs = modes }
+#define MODE(bit, spelling, base, modes) { .name = spelling, .feature = bit, .needs = base, .archs = modes, .mode = true }
 /* Encodings that exist in 64-bit mode only. */
 #define X86_64_ONLY (1u << ANVIL_ARCH_X86_64)
+/* z/Architecture mode only: ESA/390 code on such a CPU has 32-bit registers. */
+#define ZARCH_ONLY (1u << ANVIL_ARCH_ZARCH)
+/* 64-bit PowerPC modes only: 32-bit code keeps the low words of the registers. */
+#define PPC64_ONLY ((1u << ANVIL_ARCH_PPC64) | (1u << ANVIL_ARCH_PPC64LE))
 
 static const anvil_cpu_feature_info_t x86_features[] = {
     FEATURE(ANVIL_FEATURE_X86_I486, "i486", 0),
@@ -648,6 +658,7 @@ static const anvil_cpu_feature_info_t x86_features[] = {
 
 static const anvil_cpu_feature_info_t ppc_features[] = {
     FEATURE(ANVIL_FEATURE_PPC_64BIT, "64bit", 0),
+    MODE(ANVIL_FEATURE_PPC_64BIT_MODE, "64bit-mode", ANVIL_FEATURE_PPC_64BIT, PPC64_ONLY),
     FEATURE(ANVIL_FEATURE_PPC_FSQRT, "fsqrt", 0),
     FEATURE(ANVIL_FEATURE_PPC_FPCVT, "fpcvt", 0),
     FEATURE(ANVIL_FEATURE_PPC_MFTB, "mftb", 0),
@@ -660,7 +671,8 @@ static const anvil_cpu_feature_info_t ppc_features[] = {
     FEATURE(ANVIL_FEATURE_PPC_FCPSGN, "fcpsgn", 0),
     FEATURE(ANVIL_FEATURE_PPC_DFP, "dfp", 0),
     FEATURE(ANVIL_FEATURE_PPC_HTM, "htm", 0),
-    FEATURE(ANVIL_FEATURE_PPC_ISA300, "isa-v30-instructions", 0),
+    FEATURE(ANVIL_FEATURE_PPC_ISA207, "isa-v207-instructions", 0),
+    FEATURE(ANVIL_FEATURE_PPC_ISA300, "isa-v30-instructions", ANVIL_FEATURE_PPC_ISA207),
     FEATURE(ANVIL_FEATURE_PPC_ISA310, "isa-v31-instructions", ANVIL_FEATURE_PPC_ISA300),
     FEATURE(ANVIL_FEATURE_PPC_ALTIVEC, "altivec", 0),
     FEATURE(ANVIL_FEATURE_PPC_VSX, "vsx", ANVIL_FEATURE_PPC_ALTIVEC),
@@ -718,6 +730,7 @@ static const anvil_cpu_feature_info_t zarch_features[] = {
     FEATURE(ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH3, "vector-packed-decimal-enhancement-3", ANVIL_FEATURE_ZARCH_VECTOR_PD_ENH2),
     FEATURE(ANVIL_FEATURE_ZARCH_VECTOR_ENH3, "vector-enhancements-3", ANVIL_FEATURE_ZARCH_VECTOR_ENH2),
     FEATURE(ANVIL_FEATURE_ZARCH_MISCEXT4, "miscellaneous-extensions-4", 0),
+    MODE(ANVIL_FEATURE_ZARCH_64BIT, "64bit", 0, ZARCH_ONLY),
     { .name = NULL }
 };
 
@@ -771,7 +784,10 @@ static const anvil_cpu_feature_info_t arm64_features[] = {
 
 #undef FEATURE
 #undef FEATURE_IN
+#undef MODE
 #undef X86_64_ONLY
+#undef ZARCH_ONLY
+#undef PPC64_ONLY
 
 /* The architectures sharing one feature namespace, and its features. */
 static const struct {
@@ -946,6 +962,15 @@ const char *anvil_cpu_model_name(anvil_cpu_model_t cpu)
 anvil_cpu_features_t anvil_cpu_arch_feature_mask(anvil_arch_t arch)
 {
     return cpu_features_in_modes(anvil_cpu_feature_table(arch), cpu_arch_bit(arch));
+}
+
+anvil_cpu_features_t anvil_cpu_mode_features(anvil_arch_t arch)
+{
+    anvil_cpu_features_t modes = 0;
+    for (const anvil_cpu_feature_info_t *table = anvil_cpu_feature_table(arch); table && table->name; table++)
+        if (table->mode && (table->archs & cpu_arch_bit(arch)))
+            modes |= table->feature;
+    return anvil_cpu_features_needed(arch, modes);
 }
 
 anvil_cpu_model_t anvil_arch_default_cpu(anvil_arch_t arch)

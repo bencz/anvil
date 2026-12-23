@@ -1024,6 +1024,24 @@ static bool silent(const anvil_mir_isel_facts_t *facts, const anvil_mir_instr_in
            !anvil_mir_isel_materialize(facts, info->def);
 }
 
+bool anvil_mir_isel_read_later(const anvil_mir_func_t *mir, size_t index, anvil_mir_vreg_t vreg)
+{
+    anvil_mir_instr_info_t info, next;
+    if (vreg == ANVIL_MIR_NO_VREG || !anvil_mir_get_instr_info(mir, index, &info))
+        return false;
+    for (size_t at = index + 1; at < anvil_mir_num_instrs(mir); at++) {
+        if (!anvil_mir_get_instr_info(mir, at, &next) || next.block != info.block)
+            return false;
+        for (size_t u = 0; u < next.num_uses; u++) {
+            if (anvil_mir_get_instr_use(mir, at, u) == vreg)
+                return true;
+        }
+        if (next.def == vreg)
+            return false;
+    }
+    return false;
+}
+
 size_t anvil_mir_isel_next_printed(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index)
 {
     anvil_mir_instr_info_t info, next;
@@ -1255,6 +1273,12 @@ size_t anvil_mir_isel_and_test(const anvil_mir_func_t *mir, const anvil_mir_isel
 
 bool anvil_mir_isel_keeps(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to, anvil_mir_vreg_t vreg)
 {
+    return anvil_mir_isel_keeps_past(mir, facts, from, to, vreg, NULL, 0);
+}
+
+bool anvil_mir_isel_keeps_past(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t from, size_t to, anvil_mir_vreg_t vreg,
+                               const size_t *unprinted, size_t count)
+{
     const anvil_mir_vreg_info_t *held = vreg == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, vreg);
     int phys = fold_phys(mir, vreg);
     if (held && phys == -2)
@@ -1266,12 +1290,22 @@ bool anvil_mir_isel_keeps(const anvil_mir_func_t *mir, const anvil_mir_isel_fact
         if (!anvil_mir_get_instr_info(mir, at, &next) || next.op == ANVIL_MIR_OP_CALL || next.op == ANVIL_MIR_OP_DYN_ALLOCA ||
             next.op == ANVIL_MIR_OP_CALL_STACK_ARG)
             return false;
-        if (silent(facts, &next))
+        bool skipped = silent(facts, &next);
+        for (size_t u = 0; u < count && !skipped; u++)
+            skipped = unprinted[u] == at;
+        if (skipped)
             continue;
         if (overwrites_register(mir, &next, held->reg_class, phys))
             return false;
     }
     return true;
+}
+
+bool anvil_mir_isel_holds_gpr(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg, int phys)
+{
+    const anvil_mir_vreg_info_t *held = vreg == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, vreg);
+    int read = fold_phys(mir, vreg);
+    return held && phys >= 0 && read >= 0 && anvil_mir_registers_overlap(mir, held->reg_class, read, ANVIL_MIR_REG_GPR, phys);
 }
 
 size_t anvil_mir_isel_next_gpr_access(const anvil_mir_func_t *mir, size_t index, int phys, bool *writes)
@@ -1285,10 +1319,7 @@ size_t anvil_mir_isel_next_gpr_access(const anvil_mir_func_t *mir, size_t index,
             return SIZE_MAX;
         bool reads = false;
         for (size_t use = 0; use < next.num_uses && !reads; use++) {
-            anvil_mir_vreg_t vreg = anvil_mir_get_instr_use(mir, at, use);
-            const anvil_mir_vreg_info_t *held = vreg == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, vreg);
-            int read = fold_phys(mir, vreg);
-            reads = held && read >= 0 && anvil_mir_registers_overlap(mir, held->reg_class, read, ANVIL_MIR_REG_GPR, phys);
+            reads = anvil_mir_isel_holds_gpr(mir, anvil_mir_get_instr_use(mir, at, use), phys);
         }
         bool written = overwrites_register(mir, &next, ANVIL_MIR_REG_GPR, phys);
         if (reads || written) {
@@ -1493,6 +1524,173 @@ size_t anvil_mir_isel_multiply_add(const anvil_mir_func_t *mir, const anvil_mir_
     return anvil_mir_isel_in_place(facts, *addend) ? SIZE_MAX : reader;
 }
 
+/* Whether the instruction at `index` (`info`) complements one value of
+ * its width, given in *source. */
+static bool complement_of(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info,
+                          anvil_mir_vreg_t *source)
+{
+    const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
+    if (!def || def->reg_class != ANVIL_MIR_REG_GPR || def->size_bits == 0 || def->size_bits > 64)
+        return false;
+    if (info->op == ANVIL_MIR_OP_NOT && info->num_uses == 1) {
+        *source = anvil_mir_get_instr_use(mir, index, 0);
+        return *source != ANVIL_MIR_NO_VREG;
+    }
+    /* An XOR the facts call zero above its width leaves the register's
+     * upper bits zero, which a complement of the whole register would not. */
+    if (info->op != ANVIL_MIR_OP_XOR || info->num_uses != 2 || info->has_imm || anvil_mir_isel_zero_extended(facts, info->def))
+        return false;
+    uint64_t ones = anvil_opt_width_mask(def->size_bits);
+    for (size_t side = 0; side < 2; side++) {
+        int64_t value;
+        if (anvil_mir_isel_constant(facts, anvil_mir_get_instr_use(mir, index, side), &value) && ((uint64_t)value & ones) == ones) {
+            *source = anvil_mir_get_instr_use(mir, index, 1 - side);
+            return *source != ANVIL_MIR_NO_VREG;
+        }
+    }
+    return false;
+}
+
+/* Whether `info` is an AND, OR or XOR of two distinct values in registers,
+ * as wide as `bits`. */
+static bool register_logic(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info,
+                           unsigned bits)
+{
+    if ((info->op != ANVIL_MIR_OP_AND && info->op != ANVIL_MIR_OP_OR && info->op != ANVIL_MIR_OP_XOR) || info->num_uses != 2 || info->has_imm ||
+        info->def == ANVIL_MIR_NO_VREG)
+        return false;
+    const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info->def);
+    anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(mir, index, 0), rhs = anvil_mir_get_instr_use(mir, index, 1);
+    return def && lhs != rhs && def->reg_class == ANVIL_MIR_REG_GPR && def->size_bits == bits && !anvil_mir_isel_in_place(facts, lhs) &&
+           !anvil_mir_isel_in_place(facts, rhs);
+}
+
+/* The complement at `index` read only by a logic operation: that reader,
+ * the complemented value in *source and the reader's other operand in
+ * *other. */
+static size_t complement_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_vreg_t *source,
+                                anvil_mir_vreg_t *other)
+{
+    anvil_mir_instr_info_t info, next;
+    if (!anvil_mir_get_instr_info(mir, index, &info) || !complement_of(mir, facts, index, &info, source))
+        return SIZE_MAX;
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
+    if (anvil_mir_isel_in_place(facts, *source) || reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, reader, &next) ||
+        !register_logic(mir, facts, reader, &next, anvil_mir_get_vreg_info(mir, info.def)->size_bits))
+        return SIZE_MAX;
+    anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(mir, reader, 0);
+    *other = lhs == info.def ? anvil_mir_get_instr_use(mir, reader, 1) : lhs;
+    return reader;
+}
+
+/* The logic operation at `index` read only by its complement: that
+ * reader. */
+static size_t complemented_logic(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index)
+{
+    anvil_mir_instr_info_t info, next;
+    anvil_mir_vreg_t source;
+    const anvil_mir_vreg_info_t *def;
+    if (!anvil_mir_get_instr_info(mir, index, &info) || info.def == ANVIL_MIR_NO_VREG || !(def = anvil_mir_get_vreg_info(mir, info.def)) ||
+        !register_logic(mir, facts, index, &info, def->size_bits))
+        return SIZE_MAX;
+    size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
+    if (reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, reader, &next) || !complement_of(mir, facts, reader, &next, &source) || source != info.def)
+        return SIZE_MAX;
+    const anvil_mir_vreg_info_t *result = anvil_mir_get_vreg_info(mir, next.def);
+    return result->size_bits == def->size_bits ? reader : SIZE_MAX;
+}
+
+bool anvil_mir_isel_complement(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_isel_complement_t *found)
+{
+    anvil_mir_vreg_t source, other;
+    anvil_mir_instr_info_t logic;
+    size_t at = complement_reader(mir, facts, index, &source, &other);
+    if (at != SIZE_MAX && anvil_mir_get_instr_info(mir, at, &logic)) {
+        *found = (anvil_mir_isel_complement_t){at, logic.op, false, {other, source}};
+        return true;
+    }
+    at = complemented_logic(mir, facts, index);
+    if (at == SIZE_MAX || !anvil_mir_get_instr_info(mir, index, &logic))
+        return false;
+    *found = (anvil_mir_isel_complement_t){at, logic.op, true, {anvil_mir_get_instr_use(mir, index, 0), anvil_mir_get_instr_use(mir, index, 1)}};
+    return true;
+}
+
+/* Whether `info` (at `index`) extends a 32-bit general-register value in a
+ * register to 64 bits; not a load only it reads, which printers load
+ * extended into the extension's register instead
+ * (anvil_mir_isel_extending_reader). */
+static bool widening_extension(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info,
+                               anvil_mir_vreg_t *source)
+{
+    if ((info->op != ANVIL_MIR_OP_SEXT && info->op != ANVIL_MIR_OP_ZEXT) || info->num_uses != 1 || info->def == ANVIL_MIR_NO_VREG)
+        return false;
+    *source = anvil_mir_get_instr_use(mir, index, 0);
+    const anvil_mir_vreg_info_t *wide = anvil_mir_get_vreg_info(mir, info->def);
+    const anvil_mir_vreg_info_t *narrow = *source == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, *source);
+    return wide && narrow && wide->reg_class == ANVIL_MIR_REG_GPR && narrow->reg_class == ANVIL_MIR_REG_GPR && wide->size_bits == 64 &&
+           narrow->size_bits == 32 && !anvil_mir_isel_in_place(facts, *source) && *source < facts->num_vregs &&
+           !(anvil_mir_isel_def_op(facts, *source) == ANVIL_MIR_OP_LOAD && facts->use_count[*source] == 1);
+}
+
+size_t anvil_mir_isel_widening_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index)
+{
+    anvil_mir_instr_info_t info, reader;
+    anvil_mir_vreg_t source;
+    if (!anvil_mir_get_instr_info(mir, index, &info) || !widening_extension(mir, facts, index, &info, &source))
+        return SIZE_MAX;
+    size_t at = anvil_mir_isel_only_reader(mir, facts, index, ANVIL_MIR_ISEL_FOLD_WINDOW);
+    return at != SIZE_MAX && anvil_mir_get_instr_info(mir, at, &reader) && reader.op == ANVIL_MIR_OP_MUL ? at : SIZE_MAX;
+}
+
+size_t anvil_mir_isel_widening_start(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_widening_t *found,
+                                     size_t *later)
+{
+    size_t at = anvil_mir_isel_widening_reader(mir, facts, index);
+    if (at == SIZE_MAX || !anvil_mir_isel_widening_multiply(mir, facts, at, ANVIL_MIR_WIDENING_BOTH, found))
+        return SIZE_MAX;
+    bool lhs_first = found->extension[0] < found->extension[1];
+    if (found->extension[lhs_first ? 0 : 1] != index)
+        return SIZE_MAX;
+    *later = found->extension[lhs_first ? 1 : 0];
+    return at;
+}
+
+bool anvil_mir_isel_widening_multiply(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, unsigned operands,
+                                      anvil_mir_widening_t *out)
+{
+    anvil_mir_instr_info_t mul, info;
+    if (!anvil_mir_get_instr_info(mir, index, &mul) || mul.op != ANVIL_MIR_OP_MUL || mul.num_uses != 2 || mul.has_imm || mul.def == ANVIL_MIR_NO_VREG)
+        return false;
+    const anvil_mir_vreg_info_t *product = anvil_mir_get_vreg_info(mir, mul.def);
+    anvil_mir_vreg_t uses[2] = {anvil_mir_get_instr_use(mir, index, 0), anvil_mir_get_instr_use(mir, index, 1)};
+    if (!product || product->reg_class != ANVIL_MIR_REG_GPR || product->size_bits != 64 || uses[0] == uses[1])
+        return false;
+    size_t unprinted[2];
+    size_t count = 0;
+    for (size_t u = 0; u < 2; u++) {
+        out->extension[u] = SIZE_MAX;
+        out->source[u] = ANVIL_MIR_NO_VREG;
+        out->is_signed[u] = false;
+        if (!(operands & ANVIL_MIR_WIDENING_OPERAND(u)))
+            continue;
+        if (uses[u] >= facts->num_vregs || facts->use_count[uses[u]] != 1)
+            return false;
+        size_t at = anvil_mir_isel_definition_before(mir, index, uses[u], ANVIL_MIR_ISEL_FOLD_WINDOW);
+        if (at == SIZE_MAX || !anvil_mir_get_instr_info(mir, at, &info) || !widening_extension(mir, facts, at, &info, &out->source[u]))
+            return false;
+        out->extension[u] = at;
+        out->is_signed[u] = info.op == ANVIL_MIR_OP_SEXT;
+        unprinted[count++] = out->extension[u];
+    }
+    for (size_t u = 0; u < 2; u++) {
+        if (out->extension[u] != SIZE_MAX &&
+            !anvil_mir_isel_keeps_past(mir, facts, out->extension[u], index, out->source[u], unprinted, count))
+            return false;
+    }
+    return count > 0;
+}
+
 size_t anvil_mir_isel_saved_registers(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, anvil_mir_reg_class_t reg_class, const int *pool,
                                       size_t count, uint64_t call_clobbers, int *saved)
 {
@@ -1503,6 +1701,20 @@ size_t anvil_mir_isel_saved_registers(const anvil_mir_func_t *mir, const anvil_m
             saved[found++] = reg;
     }
     return found;
+}
+
+size_t anvil_mir_isel_definition_before(const anvil_mir_func_t *mir, size_t index, anvil_mir_vreg_t vreg, size_t window)
+{
+    anvil_mir_instr_info_t info, earlier;
+    if (vreg == ANVIL_MIR_NO_VREG || !anvil_mir_get_instr_info(mir, index, &info))
+        return SIZE_MAX;
+    for (size_t back = 1; back <= window && back <= index; back++) {
+        if (!anvil_mir_get_instr_info(mir, index - back, &earlier) || earlier.block != info.block)
+            return SIZE_MAX;
+        if (earlier.def == vreg)
+            return index - back;
+    }
+    return SIZE_MAX;
 }
 
 size_t anvil_mir_isel_only_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window)
@@ -1581,6 +1793,22 @@ static bool mark_registerless(anvil_mir_func_t *mir, const anvil_mir_isel_facts_
     return ok;
 }
 
+bool anvil_mir_isel_extension_unobserved(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index)
+{
+    anvil_mir_instr_info_t info, reader;
+    if (!anvil_mir_get_instr_info(mir, index, &info) || (info.op != ANVIL_MIR_OP_ZEXT && info.op != ANVIL_MIR_OP_SEXT) || info.num_uses != 1 ||
+        info.def == ANVIL_MIR_NO_VREG)
+        return false;
+    const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info.def), *source = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, 0));
+    size_t at = anvil_mir_isel_only_reader(mir, facts, index, ANVIL_MIR_ISEL_FOLD_WINDOW);
+    int64_t count;
+    return def && source && def->reg_class == ANVIL_MIR_REG_GPR && source->reg_class == ANVIL_MIR_REG_GPR && source->size_bits < def->size_bits &&
+           at != SIZE_MAX && anvil_mir_get_instr_info(mir, at, &reader) && reader.op == ANVIL_MIR_OP_SHL && reader.num_uses == 2 &&
+           anvil_mir_get_instr_use(mir, at, 0) == info.def && anvil_mir_get_instr_use(mir, at, 1) != info.def &&
+           anvil_mir_isel_constant(facts, anvil_mir_get_instr_use(mir, at, 1), &count) && count >= def->size_bits - source->size_bits &&
+           count < def->size_bits;
+}
+
 static bool mark_copy_extensions(anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, anvil_mir_isel_extension_copy_fn extension_copy, void *ctx)
 {
     for (size_t at = 0; extension_copy && at < anvil_mir_num_instrs(mir); at++) {
@@ -1592,7 +1820,7 @@ static bool mark_copy_extensions(anvil_mir_func_t *mir, const anvil_mir_isel_fac
         anvil_mir_vreg_t src = anvil_mir_get_instr_use(mir, at, 0);
         const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info.def), *source = anvil_mir_get_vreg_info(mir, src);
         if (def && source && def->reg_class == ANVIL_MIR_REG_GPR && source->reg_class == ANVIL_MIR_REG_GPR &&
-            extension_copy(ctx, facts, info.op, src, source, def) && !anvil_mir_set_instr_prints_copy(mir, at, true))
+            extension_copy(ctx, facts, at, info.op, src, source, def) && !anvil_mir_set_instr_prints_copy(mir, at, true))
             return false;
     }
     return true;

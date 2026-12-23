@@ -81,9 +81,9 @@ bool anvil_ppc_verify_mir_legal(const anvil_mir_func_t *mir, anvil_ppc_variant_t
         .stack_arg_align = 4,
         .select_classes = ANVIL_IR_SELECT_EVERY_CLASS,
         .scalar_isa = ppc_vector_isa,
-        .scalar_isa_count = ppc_vector_isa_count(desc),
+        .scalar_isa_count = ppc_vector_isa_count,
         .vector_isa = ppc_vector_isa,
-        .vector_isa_count = ppc_vector_isa_count(desc),
+        .vector_isa_count = ppc_vector_isa_count,
         .hook = ppc_legal_hook,
         .user = desc,
     };

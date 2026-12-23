@@ -8194,6 +8194,75 @@ static bool mir_drop_in_place_stack_args(anvil_mir_func_t *func)
     return true;
 }
 
+/* Whether `value` is the constant `bits` (at its width) and nothing else
+ * defines it (`definitions` counts each value's definitions up to 2). */
+static bool mir_only_constant(const anvil_mir_func_t *func, const size_t *defined_at, const uint8_t *definitions, anvil_mir_vreg_t value,
+                              uint64_t bits)
+{
+    if (value >= func->num_vregs || definitions[value] != 1)
+        return false;
+    const anvil_mir_instr_t *def = &func->instrs[defined_at[value]];
+    uint64_t mask = anvil_opt_width_mask(func->vregs[value].size_bits);
+    return def->op == ANVIL_MIR_OP_MOV && def->has_imm && !def->symbol && def->num_uses == 0 && (((uint64_t)def->imm ^ bits) & mask) == 0;
+}
+
+/* x | 0, x ^ 0, x + 0, x - 0, shifts by 0 and x & ~0 of general registers
+ * (either operand of the commutative ones) are copies of x, x & 0 and
+ * x | ~0 the constant: word-pair lowerings make them, from the constant
+ * word of an extension, a mask or a shift by a word. */
+static bool mir_identities_to_copies(anvil_mir_func_t *func)
+{
+    if (!func->num_instrs || !func->num_vregs)
+        return true;
+    size_t *defined_at = anvil_mir_calloc(func, func->num_vregs, sizeof(size_t));
+    uint8_t *definitions = anvil_mir_calloc(func, func->num_vregs, sizeof(uint8_t));
+    if (!defined_at || !definitions) {
+        free(defined_at);
+        free(definitions);
+        return false;
+    }
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        anvil_mir_vreg_t def = func->instrs[i].def;
+        if (def < func->num_vregs && definitions[def] < 2) {
+            definitions[def]++;
+            defined_at[def] = i;
+        }
+    }
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        anvil_mir_instr_t *instr = &func->instrs[i];
+        anvil_mir_opcode_t op = instr->op;
+        bool commutes = op == ANVIL_MIR_OP_OR || op == ANVIL_MIR_OP_XOR || op == ANVIL_MIR_OP_ADD || op == ANVIL_MIR_OP_AND;
+        bool right_only = op == ANVIL_MIR_OP_SUB || op == ANVIL_MIR_OP_SHL || op == ANVIL_MIR_OP_SHR || op == ANVIL_MIR_OP_SAR;
+        if ((!commutes && !right_only) || instr->num_uses != 2 || instr->def >= func->num_vregs || instr->has_imm || instr->symbol ||
+            func->vregs[instr->def].reg_class != ANVIL_MIR_REG_GPR)
+            continue;
+        uint64_t identity = op == ANVIL_MIR_OP_AND ? UINT64_MAX : 0;
+        bool absorbs = op == ANVIL_MIR_OP_AND || op == ANVIL_MIR_OP_OR;
+        for (size_t side = 2; absorbs && side-- > 0;) {
+            if (!mir_only_constant(func, defined_at, definitions, instr->uses[side], ~identity))
+                continue;
+            instr->op = ANVIL_MIR_OP_MOV;
+            instr->has_imm = true;
+            instr->imm = (int64_t)~identity;
+            instr->num_uses = 0;
+            break;
+        }
+        for (size_t side = 2; instr->num_uses == 2 && side-- > 0;) {
+            anvil_mir_vreg_t kept = instr->uses[1 - side];
+            if ((side == 0 && !commutes) || kept >= func->num_vregs || func->vregs[kept].reg_class != ANVIL_MIR_REG_GPR ||
+                func->vregs[kept].size_bits != func->vregs[instr->def].size_bits || !mir_only_constant(func, defined_at, definitions, instr->uses[side], identity))
+                continue;
+            instr->op = ANVIL_MIR_OP_COPY;
+            instr->uses[0] = kept;
+            instr->num_uses = 1;
+            break;
+        }
+    }
+    free(defined_at);
+    free(definitions);
+    return true;
+}
+
 /* An operation with no effect but its result, which cannot trap. */
 static bool mir_pure_opcode(anvil_mir_opcode_t op)
 {
@@ -8605,6 +8674,8 @@ bool anvil_mir_optimize_before_allocation(anvil_mir_func_t *func, anvil_mir_addr
     if (!func || !mir_drop_in_place_stack_args(func))
         return false;
     mir_bitcasts_to_copies(func);
+    if (!mir_identities_to_copies(func))
+        return false;
     /* Blocks numbered in layout order; test blocks shrink before they are
      * measured for duplication. */
     /* PHI moves fold into their sources before a test block's copy gives

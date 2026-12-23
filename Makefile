@@ -273,6 +273,8 @@ TESTS = \
 	$(BUILD_DIR)/tests/condition_flags_regression \
 	$(BUILD_DIR)/tests/schedule_regression \
 	$(BUILD_DIR)/tests/fp_select_regression \
+	$(BUILD_DIR)/tests/bit_idiom_regression \
+	$(BUILD_DIR)/tests/abs_lowering_regression \
 	$(BUILD_DIR)/tests/switch_lowering_regression \
 	$(BUILD_DIR)/tests/branch_layout_regression \
 	$(BUILD_DIR)/tests/frame_object_regression \

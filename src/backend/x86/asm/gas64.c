@@ -70,6 +70,10 @@ static uint64_t x64_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
             return x86_gas_facts_imm(mir, facts, false, anvil_mir_get_instr_use(mir, index, 1), &count) ? 0 : rcx;
         if (x86_gas_bit_scan_at(mir, index, info, x86_sse_isa, x86_sse_isa_count))
             return r11;
+        if (info->ir_op == ANVIL_OP_ABS) {
+            const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(x86_sse_isa, x86_sse_isa_count, mir, index, info, anvil_mir_func_cpu_features(mir));
+            return isa && x86_gas_abs_scratch(mir, index, isa->mnemonic) ? r11 : 0;
+        }
         return info->ir_op == ANVIL_OP_UMULH || info->ir_op == ANVIL_OP_SMULH ? rax | rdx : 0;
     case ANVIL_MIR_OP_UITOFP:
         return source && source->size_bits > 32 ? r11 | rax : r11;
@@ -585,6 +589,10 @@ static void x64_emit_vector(x64_mir_emit_t *emit, size_t instr_index, const anvi
         x86_gas_emit_bit_operation(&emit->base, instr_index, info, isa, X64_R11);
         return;
     }
+    if (info->ir_op == ANVIL_OP_ABS && info->op == ANVIL_MIR_OP_SCALAR) {
+        x86_gas_emit_abs(&emit->base, instr_index, info, isa->mnemonic, X64_R11);
+        return;
+    }
     if (info->ir_op == ANVIL_OP_UMULH || info->ir_op == ANVIL_OP_SMULH) {
         /* RAX and RDX are emitter temporaries: a into RAX, the high half
          * from RDX, where the result may be. */
@@ -1013,7 +1021,7 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
     emit.base.mir = mir;
     emit.base.test_at = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.base.carry);
-    emit.base.fold_target = emit.base.scaled_add = emit.base.fold_extension = SIZE_MAX;
+    emit.base.fold_target = emit.base.scaled_add = emit.base.fold_extension = emit.base.complement_at = SIZE_MAX;
     emit.base.fp_select.select = SIZE_MAX;
     emit.desc = desc;
     emit.base.syntax = syntax == ANVIL_SYNTAX_DEFAULT ? ANVIL_SYNTAX_GAS : syntax;

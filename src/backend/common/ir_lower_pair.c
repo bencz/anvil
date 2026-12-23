@@ -4,11 +4,6 @@
 #include "ir_lower.h"
 #include "mir_isel.h"
 
-static bool is_shift(anvil_op_t op)
-{
-    return op == ANVIL_OP_SHL || op == ANVIL_OP_SHR || op == ANVIL_OP_SAR;
-}
-
 static bool copy(anvil_ir_lower_t *lower, anvil_mir_vreg_t def, anvil_mir_vreg_t value)
 {
     anvil_mir_vreg_t uses[] = {value};
@@ -147,7 +142,7 @@ static bool pair_binary(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anv
 {
     anvil_wide_pair_t a, b, out;
     anvil_value_t *count = instr->operands[1];
-    bool shift = is_shift(instr->op);
+    bool shift = anvil_op_has(instr->op, ANVIL_OPF_COUNT);
     if (!instr->result || !anvil_ir_value_pair(lower, instr->operands[0], &a))
         return false;
     if (shift && !anvil_ir_is_pair(lower, count->type)) {
@@ -356,8 +351,8 @@ bool anvil_ir_pair_instr(const anvil_ir_lower_t *lower, const anvil_instr_t *ins
                      (instr->num_operands == 1 && anvil_ir_cast_op(instr->op, &mir_op) && !anvil_cast_keeps_value(instr));
     if (!operation)
         return false;
-    /* A shift's count may be wider than the value it shifts. */
-    size_t operands = is_shift(instr->op) ? 1 : instr->num_operands;
+    /* A count may be wider than the value it shifts or rotates. */
+    size_t operands = anvil_op_has(instr->op, ANVIL_OPF_COUNT) ? 1 : instr->num_operands;
     for (size_t operand = 0; operand < operands; operand++)
         if (anvil_ir_is_pair(lower, instr->operands[operand]->type))
             return true;

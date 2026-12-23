@@ -44,6 +44,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 16,
         .wide_scalar_align = 4, /* i386 SysV: four, preferring eight */
+        .misaligned_integer_access = true, /* any address */
         /* WIN64 also selects the COFF platform of both x86 widths. */
         .cc_rules = {{UNIX_ABIS | ANVIL_ABI_BIT(ANVIL_ABI_WIN64), ANVIL_CC_CDECL, ANVIL_CC_BIT(ANVIL_CC_CDECL),
                        ANVIL_CC_BIT(ANVIL_CC_STDCALL) | ANVIL_CC_BIT(ANVIL_CC_FASTCALL)}}
@@ -77,6 +78,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 16,
         .wide_scalar_align = 8,
+        .misaligned_integer_access = true, /* any address */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_WIN64), ANVIL_CC_WIN64, ANVIL_CC_BIT(ANVIL_CC_CDECL) | ANVIL_CC_BIT(ANVIL_CC_WIN64), 0},
                      {UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
@@ -108,6 +110,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
+        .misaligned_integer_access = true, /* byte-oriented operands since System/370 */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
     [ANVIL_ARCH_S370_XA] = {
@@ -138,6 +141,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
+        .misaligned_integer_access = true, /* byte-oriented operands */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
     [ANVIL_ARCH_S390] = {
@@ -168,6 +172,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
+        .misaligned_integer_access = true, /* byte-oriented operands */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
     [ANVIL_ARCH_ZARCH] = {
@@ -198,6 +203,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
+        .misaligned_integer_access = true, /* byte-oriented operands */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
     },
     [ANVIL_ARCH_PPC32] = {
@@ -227,6 +233,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 1,
         .wide_scalar_align = 8,
+        .misaligned_integer_access = true, /* the integer loads and stores of big-endian mode */
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
     [ANVIL_ARCH_PPC64] = {
@@ -256,6 +263,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 16,
         .wide_scalar_align = 8,
+        .misaligned_integer_access = true, /* the integer loads and stores of big-endian mode */
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
     [ANVIL_ARCH_PPC64LE] = {
@@ -285,6 +293,11 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 16,
         .wide_scalar_align = 8,
+        /* ISA 2.07 (POWER8) and later, in either byte order: earlier
+         * models take an alignment interrupt for a little-endian access
+         * that is not aligned. */
+        .misaligned_integer_access = true,
+        .misaligned_integer_features = ANVIL_FEATURE_PPC_ISA207,
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
     [ANVIL_ARCH_ARM64] = {
@@ -315,6 +328,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .loop_align = 16,
         .wide_scalar_align = 8,
+        .misaligned_integer_access = true, /* normal memory */
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     }
 };
@@ -1300,6 +1314,11 @@ anvil_error_t anvil_ctx_set_cpu_by_name(anvil_ctx_t *ctx, const char *name)
             anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "Unknown CPU feature '%.*s' for %s", (int)length, part, arch_info_table[ctx->arch].name);
             return ANVIL_ERR_INVALID_ARG;
         }
+        if (removed && (feature & anvil_cpu_mode_features(ctx->arch))) {
+            anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "CPU feature '%.*s' is the mode of %s or what it needs: it cannot be disabled", (int)length, part,
+                            arch_info_table[ctx->arch].name);
+            return ANVIL_ERR_INVALID_ARG;
+        }
     }
     /* A named model starts from its own set; features alone add to the
      * current overrides. */
@@ -1350,6 +1369,12 @@ bool anvil_ctx_has_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature)
     return (ctx->cpu_features & feature) == feature;
 }
 
+bool anvil_ctx_misaligned_integer_access(anvil_ctx_t *ctx)
+{
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    return arch && arch->misaligned_integer_access && anvil_ctx_has_feature(ctx, arch->misaligned_integer_features);
+}
+
 anvil_error_t anvil_ctx_enable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t feature)
 {
     if (!ctx) return ANVIL_ERR_INVALID_ARG;
@@ -1384,6 +1409,10 @@ anvil_error_t anvil_ctx_disable_feature(anvil_ctx_t *ctx, anvil_cpu_features_t f
         return ANVIL_ERR_NO_TARGET;
     }
     
+    if (feature & anvil_cpu_mode_features(ctx->arch)) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "CPU feature is the target's mode or what it needs: it cannot be disabled");
+        return ANVIL_ERR_INVALID_ARG;
+    }
     /* The latest request wins: what needs the feature is no longer enabled. */
     ctx->features_disabled |= feature;
     ctx->features_enabled &= ~anvil_cpu_features_dependent(ctx->arch, feature);

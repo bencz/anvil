@@ -452,6 +452,12 @@ static anvil_value_t *try_fold_unop(anvil_ctx_t *ctx, anvil_op_t op,
             case ANVIL_OP_CTTZ:
             case ANVIL_OP_BSWAP:
                 return make_const_int(ctx, type, (int64_t)anvil_opt_bit_operation(op, (uint64_t)v, type_int_bits(type)));
+            case ANVIL_OP_ABS: {
+                unsigned bits = type_int_bits(type);
+                int64_t value = anvil_opt_sign_extend((uint64_t)v, bits);
+                uint64_t result = (value < 0 ? UINT64_C(0) - (uint64_t)value : (uint64_t)value) & anvil_opt_width_mask(bits);
+                return make_const_int(ctx, type, (int64_t)result);
+            }
             default: break;
         }
     }
@@ -538,6 +544,7 @@ anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *ins
         case ANVIL_OP_CMP_UGE:
             return try_fold_cmp(ctx, instr->op, left, right);
         case ANVIL_OP_NEG:
+        case ANVIL_OP_ABS:
         case ANVIL_OP_NOT:
         case ANVIL_OP_CTPOP:
         case ANVIL_OP_CTLZ:
@@ -652,6 +659,56 @@ static anvil_pass_result_t fold_masked_difference(anvil_ctx_t *ctx, anvil_instr_
     instr->operands[1] = kept;
     instr->no_wrap = false;
     return ANVIL_PASS_RUN_CHANGED;
+}
+
+/* A shift by a constant of a shift by a constant, each below the width w:
+ * two shifts one way are one by the sum (zero from w on; an arithmetic
+ * one stops at w - 1), and a shift back by the same count clears what the
+ * first shifted out: (x >> c) << c is x & (-1 << c), (x << c) >>u c is
+ * x & (-1 >>u c).  Rewrites `instr` in place, or sets *replacement to
+ * zero; an allocation failure changes nothing and leaves the context's
+ * error, which anvil_pass_const_fold returns. */
+static bool fold_shift_chain(anvil_ctx_t *ctx, anvil_instr_t *instr, anvil_value_t **replacement)
+{
+    anvil_type_t *type = instr->result->type;
+    if (!anvil_op_is_shift(instr->op) || !anvil_type_is_integer(type) || type->kind == ANVIL_TYPE_I1 || !anvil_opt_is_const_int(instr->operands[1]) ||
+        instr->operands[0]->kind != ANVIL_VAL_INSTR)
+        return false;
+    anvil_instr_t *inner = instr->operands[0]->data.instr;
+    unsigned bits = type_int_bits(type);
+    if (!anvil_op_is_shift(inner->op) || inner->num_operands != 2 || !anvil_opt_is_const_int(inner->operands[1]) || !anvil_types_equal(inner->result->type, type) ||
+        !bits)
+        return false;
+    uint64_t first = anvil_const_int_unsigned_value(inner->operands[1]), second = anvil_const_int_unsigned_value(instr->operands[1]);
+    if (first >= bits || second >= bits || !first || !second)
+        return false;
+    anvil_value_t *amount = NULL, *mask = NULL;
+    if (inner->op == instr->op) {
+        uint64_t sum = first + second;
+        if (sum >= bits && instr->op != ANVIL_OP_SAR) {
+            *replacement = anvil_opt_make_const_int(ctx, type, 0);
+            return *replacement != NULL;
+        }
+        amount = anvil_opt_make_const_int(ctx, instr->operands[1]->type, (int64_t)(sum < bits ? sum : bits - 1));
+        if (!amount)
+            return false;
+        instr->operands[1] = amount;
+    } else if (first == second && instr->op == ANVIL_OP_SHL) {
+        mask = anvil_opt_make_const_int(ctx, type, (int64_t)((anvil_opt_width_mask(bits) << first) & anvil_opt_width_mask(bits)));
+    } else if (first == second && instr->op == ANVIL_OP_SHR && inner->op == ANVIL_OP_SHL) {
+        mask = anvil_opt_make_const_int(ctx, type, (int64_t)(anvil_opt_width_mask(bits) >> first));
+    } else {
+        return false;
+    }
+    if (!amount) {
+        if (!mask)
+            return false;
+        instr->op = ANVIL_OP_AND;
+        instr->operands[1] = mask;
+    }
+    instr->operands[0] = inner->operands[0];
+    instr->no_wrap = false;
+    return true;
 }
 
 /* An integer cast of an integer cast reads the first cast's source: an
@@ -928,6 +985,165 @@ static bool select_min_max(anvil_ctx_t *ctx, anvil_instr_t *instr)
     return true;
 }
 
+/* Whether `value` is -x: neg x, or 0 - x. */
+static bool negation_of(const anvil_value_t *value, const anvil_value_t *x)
+{
+    const anvil_instr_t *instr = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!instr)
+        return false;
+    if (instr->op == ANVIL_OP_NEG)
+        return instr->num_operands == 1 && instr->operands[0] == x;
+    return instr->op == ANVIL_OP_SUB && instr->num_operands == 2 && instr->operands[1] == x && anvil_opt_is_int_constant(instr->operands[0], 0);
+}
+
+/* How write_abs forms the sign mask s of a type's value. */
+typedef enum { ABS_NONE, ABS_SHIFT, ABS_COMPARE, ABS_LOGICAL, ABS_AT_LEAST } abs_form_t;
+
+/* The sign mask of x (all ones in a negative value or lane, else zero):
+ * x >> (w - 1) arithmetic, which every integer scalar has (a value in a
+ * register pair among them); lanes without that shift take x < 0 (signed
+ * lanes) or 0 - (x >>u (w - 1)), zero being x ^ x, or x >=u a broadcast of
+ * the sign bit (unsigned lanes).  `cost` is the lanes' whole sequence with
+ * (x ^ s) - s; ABS_NONE when the target prices none of these. */
+static abs_form_t abs_form(anvil_ctx_t *ctx, anvil_type_t *type, unsigned *cost)
+{
+    *cost = 0;
+    if (type->kind != ANVIL_TYPE_VECTOR)
+        return ABS_SHIFT;
+    bool is_signed = type->data.vector.element->is_signed;
+    unsigned flip = anvil_vector_shape_cost(ctx, ANVIL_OP_XOR, type, ANVIL_VECTOR_SHAPE_LANES);
+    unsigned subtract = anvil_vector_shape_cost(ctx, ANVIL_OP_SUB, type, ANVIL_VECTOR_SHAPE_LANES);
+    if (!flip || !subtract)
+        return ABS_NONE;
+    unsigned shift = anvil_vector_shape_cost(ctx, ANVIL_OP_SAR, type, ANVIL_VECTOR_SHAPE_UNIFORM);
+    unsigned less = is_signed ? anvil_vector_shape_cost(ctx, ANVIL_OP_CMP_LT, type, ANVIL_VECTOR_SHAPE_LANES) : 0;
+    unsigned logical = anvil_vector_shape_cost(ctx, ANVIL_OP_SHR, type, ANVIL_VECTOR_SHAPE_UNIFORM);
+    unsigned splat = is_signed ? 0 : anvil_vector_operation_cost(ctx, ANVIL_OP_SPLAT, type);
+    unsigned at_least = splat ? anvil_vector_shape_cost(ctx, ANVIL_OP_CMP_UGE, type, ANVIL_VECTOR_SHAPE_LANES) : 0;
+    abs_form_t form = shift ? ABS_SHIFT : less ? ABS_COMPARE : logical ? ABS_LOGICAL : at_least ? ABS_AT_LEAST : ABS_NONE;
+    unsigned mask = form == ABS_SHIFT ? shift : form == ABS_COMPARE ? flip + less : form == ABS_LOGICAL ? flip + logical + subtract : splat + at_least;
+    *cost = form == ABS_NONE ? 0 : mask + flip + subtract;
+    return form;
+}
+
+unsigned anvil_opt_abs_lanes_cost(anvil_ctx_t *ctx, anvil_type_t *vector)
+{
+    unsigned own = anvil_vector_shape_cost(ctx, ANVIL_OP_ABS, vector, ANVIL_VECTOR_SHAPE_LANES), written;
+    if (own)
+        return own;
+    return abs_form(ctx, vector, &written) == ABS_NONE ? 0 : written;
+}
+
+/* |x| written in place of `instr` (its result x's type) as (x ^ s) - s,
+ * the operations of the sign mask s (abs_form) inserted before it; the
+ * subtract keeps `instr`'s no-wrap flag on a signed type.  False,
+ * nothing changed, when the target prices no form for x's lanes, or on
+ * allocation failure, which leaves the context's error for the pass to
+ * return (const folding, simplify_cfg, the legalization). */
+static bool write_abs(anvil_ctx_t *ctx, anvil_instr_t *instr, anvil_value_t *x)
+{
+    anvil_type_t *type = x->type;
+    bool lanes = type->kind == ANVIL_TYPE_VECTOR;
+    anvil_type_t *element = lanes ? type->data.vector.element : type;
+    unsigned cost;
+    abs_form_t form = abs_form(ctx, type, &cost);
+    if (form == ABS_NONE)
+        return false;
+    bool shift = form == ABS_SHIFT, compare = form == ABS_COMPARE, logical = form == ABS_LOGICAL, at_least = form == ABS_AT_LEAST;
+    unsigned width = anvil_type_bit_width(element);
+    anvil_value_t *sign_bit = at_least ? anvil_opt_make_const_int(ctx, element, (int64_t)anvil_opt_sign_bit(width)) : NULL;
+    anvil_instr_t *bits = sign_bit ? anvil_opt_make_instr(ctx, ANVIL_OP_SPLAT, type, sign_bit, NULL, "abs.sign_bit") : NULL;
+    /* A lane shift's one count fits any width: never a register pair. */
+    anvil_type_t *count_type = lanes ? anvil_type_i32(ctx) : element;
+    anvil_value_t *count = shift || logical ? anvil_opt_make_const_int(ctx, count_type, (int64_t)width - 1) : NULL;
+    anvil_instr_t *zero = compare || logical ? anvil_opt_make_instr(ctx, ANVIL_OP_XOR, type, x, x, "abs.zero") : NULL;
+    anvil_instr_t *high = logical && count ? anvil_opt_make_instr(ctx, ANVIL_OP_SHR, type, x, count, "abs.high") : NULL;
+    anvil_instr_t *sign = shift ? (count ? anvil_opt_make_instr(ctx, ANVIL_OP_SAR, type, x, count, "sign") : NULL)
+                        : compare ? (zero ? anvil_opt_make_instr(ctx, ANVIL_OP_CMP_LT, type, x, zero->result, "sign") : NULL)
+                        : logical ? (zero && high ? anvil_opt_make_instr(ctx, ANVIL_OP_SUB, type, zero->result, high->result, "sign") : NULL)
+                        : bits ? anvil_opt_make_instr(ctx, ANVIL_OP_CMP_UGE, type, x, bits->result, "sign") : NULL;
+    anvil_instr_t *flipped = sign ? anvil_opt_make_instr(ctx, ANVIL_OP_XOR, type, x, sign->result, "flipped") : NULL;
+    if (!flipped || !anvil_instr_reserve_operands(instr, 2))
+        return false;
+    if (zero)
+        anvil_opt_insert_before(instr, zero);
+    if (high)
+        anvil_opt_insert_before(instr, high);
+    if (bits)
+        anvil_opt_insert_before(instr, bits);
+    anvil_opt_insert_before(instr, sign);
+    anvil_opt_insert_before(instr, flipped);
+    /* A no-wrap ABS of a signed x: x ^ s is at most the largest value
+     * and s is 0 or -1, so the subtract is exact. */
+    instr->op = ANVIL_OP_SUB;
+    instr->no_wrap = instr->no_wrap && anvil_type_is_signed(element);
+    instr->operands[0] = flipped->result;
+    instr->operands[1] = sign->result;
+    instr->num_operands = 2;
+    return true;
+}
+
+bool anvil_ir_legalize_operations(anvil_func_t *func)
+{
+    anvil_ctx_t *ctx = func->owner_ctx;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (instr->op != ANVIL_OP_ABS || instr->num_operands != 1)
+                continue;
+            anvil_type_t *type = instr->result->type;
+            anvil_vector_shape_t shape = type->kind == ANVIL_TYPE_VECTOR ? ANVIL_VECTOR_SHAPE_LANES : ANVIL_VECTOR_SHAPE_SCALAR;
+            if (anvil_vector_shape_cost(ctx, ANVIL_OP_ABS, type, shape) || write_abs(ctx, instr, instr->operands[0]))
+                continue;
+            /* An allocation failure has said so; otherwise the target prices neither the form nor the sequence. */
+            if (anvil_ctx_get_last_error(ctx) == ANVIL_OK)
+                anvil_set_error(ctx, ANVIL_ERR_CODEGEN, "the target prices neither an absolute value of this type nor its sign-mask sequence");
+            return false;
+        }
+    }
+    return true;
+}
+
+/* select(x < 0, -x, x) and its spellings (x <= 0, x > 0 and x >= 0 with
+ * the arms the other way, 0 on either side of the signed compare, which
+ * may test the value x sign-extends): the absolute value in place, where
+ * the target prices it, otherwise written by write_abs.  At x = 0 both
+ * arms agree; the most negative x gives itself either way. */
+static bool select_abs(anvil_ctx_t *ctx, anvil_instr_t *instr)
+{
+    anvil_type_t *type = instr->result->type;
+    const anvil_instr_t *compare = instr->operands[0]->kind == ANVIL_VAL_INSTR ? instr->operands[0]->data.instr : NULL;
+    if (!compare || compare->num_operands != 2 ||
+        (compare->op != ANVIL_OP_CMP_LT && compare->op != ANVIL_OP_CMP_LE && compare->op != ANVIL_OP_CMP_GT && compare->op != ANVIL_OP_CMP_GE))
+        return false;
+    bool zero_right = anvil_opt_is_int_constant(compare->operands[1], 0), zero_left = anvil_opt_is_int_constant(compare->operands[0], 0);
+    if (zero_right == zero_left)
+        return false;
+    const anvil_value_t *tested = compare->operands[zero_right ? 0 : 1];
+    bool below = compare->op == ANVIL_OP_CMP_LT || compare->op == ANVIL_OP_CMP_LE;
+    /* Whether the compare holds where x is below zero. */
+    bool negative = zero_right ? below : !below;
+    anvil_value_t *x = instr->operands[negative ? 2 : 1], *negative_arm = instr->operands[negative ? 1 : 2];
+    bool extends = x->kind == ANVIL_VAL_INSTR && x->data.instr->op == ANVIL_OP_SEXT && x->data.instr->operands[0] == tested;
+    if (!anvil_types_equal(x->type, type) || (tested != x && !extends) || !negation_of(negative_arm, x))
+        return false;
+    /* A signed no-wrap negation keeps x from the most negative value: so
+     * does the absolute value (write_abs keeps it on its subtract). */
+    bool no_wrap = negative_arm->kind == ANVIL_VAL_INSTR && negative_arm->data.instr->no_wrap && anvil_type_is_signed(type);
+    if (anvil_vector_shape_cost(ctx, ANVIL_OP_ABS, type, ANVIL_VECTOR_SHAPE_SCALAR)) {
+        instr->op = ANVIL_OP_ABS;
+        instr->no_wrap = no_wrap;
+        instr->operands[0] = x;
+        instr->num_operands = 1;
+        return true;
+    }
+    bool was_no_wrap = instr->no_wrap;
+    instr->no_wrap = no_wrap;
+    if (write_abs(ctx, instr, x))
+        return true;
+    instr->no_wrap = was_no_wrap;
+    return false;
+}
+
 /* Scalar integer selects on a boolean only, and minimum/maximum selects
  * (opt_utils.h). */
 anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, bool *changed)
@@ -979,8 +1195,10 @@ anvil_value_t *anvil_opt_fold_select(anvil_ctx_t *ctx, anvil_instr_t *instr, boo
     anvil_value_t *base = NULL;
     anvil_op_t step = steps_by_one(then, ANVIL_OP_ADD, &base) && base == otherwise ? ANVIL_OP_ADD
                     : steps_by_one(then, ANVIL_OP_SUB, &base) && base == otherwise ? ANVIL_OP_SUB : ANVIL_OP_NOP;
-    if (extension == ANVIL_OP_NOP && step == ANVIL_OP_NOP)
+    if (extension == ANVIL_OP_NOP && step == ANVIL_OP_NOP) {
+        *changed = select_abs(ctx, instr) || *changed;
         return NULL;
+    }
     anvil_instr_t *widened = anvil_opt_make_instr(ctx, extension == ANVIL_OP_NOP ? ANVIL_OP_ZEXT : extension, type, condition, NULL, "select.bit");
     if (!widened)
         return NULL;
@@ -1111,7 +1329,7 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                 continue;
             }
             anvil_pass_result_t difference = ANVIL_PASS_RUN_UNCHANGED;
-            if (instr->num_operands == 2 && fold_constant_chain(ctx, instr, &folded)) {
+            if (instr->num_operands == 2 && (fold_constant_chain(ctx, instr, &folded) || fold_shift_chain(ctx, instr, &folded))) {
                 changed = true;
             } else if ((difference = fold_masked_difference(ctx, instr)) != ANVIL_PASS_RUN_UNCHANGED) {
                 if (difference == ANVIL_PASS_RUN_ERROR)
@@ -1192,6 +1410,7 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                         if (!folded && fold_negation(ctx, &uses, instr, &folded) && !folded)
                             changed = true;
                         break;
+                    case ANVIL_OP_ABS:
                     case ANVIL_OP_NOT:
                     case ANVIL_OP_CTPOP:
                     case ANVIL_OP_CTLZ:

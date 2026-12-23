@@ -997,6 +997,40 @@ static anvil_value_t *marked_no_wrap(anvil_value_t *value)
     return value;
 }
 
+/* (*p)[1][i] against ((u8 *)p)[i + 4] and ((u8 *)p)[i + 5], p a pointer to
+ * [4 x [4 x u8]] and i pointer-wide: the GEP whose constant steps come
+ * before its variable index counts them once (the same byte, then the
+ * next), in alias queries and in what anvil_memory_indexed_offset says. */
+static void test_mixed_index_aliasing(anvil_arch_t arch)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "mixed_index_aliasing");
+    anvil_type_t *u8 = anvil_type_u8(ctx), *rows = anvil_type_array(ctx, anvil_type_array(ctx, u8, 4), 4);
+    bool wide = anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
+    anvil_type_t *index_type = wide ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *params[] = { anvil_type_ptr(ctx, rows), index_type };
+    anvil_func_t *func = anvil_func_create(module, "mixed", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *p = anvil_func_get_param(func, 0), *i = anvil_func_get_param(func, 1);
+    anvil_value_t *zero = wide ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0), *one = wide ? anvil_const_i64(ctx, 1) : anvil_const_i32(ctx, 1);
+    anvil_value_t *steps[] = { zero, one, i };
+    anvil_value_t *nested = anvil_build_gep(ctx, rows, p, steps, 3, "nested");
+    anvil_value_t *bytes = anvil_build_bitcast(ctx, p, anvil_type_ptr(ctx, u8), "bytes");
+    anvil_value_t *plus4 = anvil_build_add(ctx, i, wide ? anvil_const_i64(ctx, 4) : anvil_const_i32(ctx, 4), "plus4");
+    anvil_value_t *plus5 = anvil_build_add(ctx, i, wide ? anvil_const_i64(ctx, 5) : anvil_const_i32(ctx, 5), "plus5");
+    anvil_value_t *same = anvil_build_gep(ctx, u8, bytes, &plus4, 1, "same");
+    anvil_value_t *next = anvil_build_gep(ctx, u8, bytes, &plus5, 1, "next");
+    anvil_build_ret_void(ctx);
+    check(anvil_memory_alias(nested, 1, same, 1) == ANVIL_ALIAS_MUST, "(*p)[1][i] and ((u8 *)p)[i + 4] alias");
+    check(anvil_memory_alias(nested, 1, next, 1) == ANVIL_ALIAS_NO, "(*p)[1][i] and ((u8 *)p)[i + 5] do not alias");
+    anvil_memory_address_t at_nested, at_same;
+    check(anvil_memory_indexed_offset(nested, &at_nested) && anvil_memory_indexed_offset(same, &at_same) && at_nested.root == at_same.root &&
+              at_nested.index == at_same.index && at_nested.offset == 4 && at_same.offset == 4,
+          "a nested GEP's constant steps count once");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* p[i] against p[i - 1], p[i + 1 - 1] and p[j], with i and j unknown: one
  * base and one index value are apart by the peeled constants (a narrow
  * index only without wrap); a load of p[i] survives a store to p[i - 1]. */
@@ -2270,6 +2304,7 @@ int main(void)
         test_memory_aliasing(targets[index], false);
         test_memory_aliasing(targets[index], true);
         test_index_aliasing(targets[index]);
+        test_mixed_index_aliasing(targets[index]);
     }
 
     return failures ? 1 : 0;

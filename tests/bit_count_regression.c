@@ -3,7 +3,8 @@
  * model has (and the fallback on a model without it), byte-reversed loads
  * and stores, lane-wise forms; the idioms the optimizer recognizes (byte
  * swaps by shifts, the SWAR population count, a select of a count at zero,
- * loops clearing or shifting out bits); counts of operands known nonzero,
+ * loops clearing or shifting out bits, bytes loaded one by one and
+ * assembled into a word); counts of operands known nonzero,
  * without the zero case; the x86 CPU models' features; and allocation
  * failures in the passes that rewrite them and in code generation. */
 #include <anvil/anvil_internal.h>
@@ -14,6 +15,7 @@
 #include <anvil/anvil_x86_64_mir.h>
 #include <anvil/anvil_x86_mir.h>
 #include <anvil/anvil_opt.h>
+#include "../src/backend/common/ir_lower.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -222,6 +224,14 @@ static const target_case_t target_cases[] = {
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z15, ANVIL_OP_CTPOP, 32, "LLGFR R1", NULL},
     {ANVIL_ARCH_S390, 0, ANVIL_OP_BSWAP, 32, "SRL", "LRVR"},
     {ANVIL_ARCH_S370, 0, ANVIL_OP_CTPOP, 32, "SRL", "POPCNT"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ANVIL_OP_CTTZ, 32, "FLOGR", "POPCNT"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z14, ANVIL_OP_CTTZ, 64, "FLOGR", "POPCNT"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z15, ANVIL_OP_CTTZ, 32, "POPCNT", "FLOGR"},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z15, ANVIL_OP_CTTZ, 64, "POPCNT", "FLOGR"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5, ANVIL_OP_CTTZ, 32, "cntlzw", "popcnt"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER5, ANVIL_OP_CTTZ, 64, "cntlzd", "popcnt"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, ANVIL_OP_CTTZ, 32, "popcntw", "cntlzw"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, ANVIL_OP_CTTZ, 64, "popcntd", "cntlzd"},
 };
 
 static anvil_ctx_t *target_ctx(anvil_arch_t arch, anvil_cpu_model_t cpu)
@@ -557,6 +567,206 @@ static void idiom_case(anvil_arch_t arch, anvil_cpu_model_t cpu, idiom_t idiom, 
     check(valid, "idiom recognition");
     anvil_module_destroy(module);
     anvil_ctx_destroy(ctx);
+}
+
+/* Words assembled from loaded bytes, and near misses. */
+typedef enum {
+    BYTES_LE32,       /* p[0] | p[1] << 8 | p[2] << 16 | p[3] << 24 */
+    BYTES_BE32,       /* p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3] */
+    BYTES_LE16_IN32,  /* p[0] | p[1] << 8, a u32 */
+    BYTES_LE64,
+    BYTES_BE16,       /* a u16 */
+    BYTES_HALVES,     /* h[0] << 16 | h[1], two u16 loads */
+    BYTES_HALVES_LE,  /* h[0] | h[1] << 16 */
+    BYTES_PARTIAL,    /* (((u16 *)p)[0] & 0xff) | p[1] << 8: one byte of a u16 load, a u32 */
+    BYTES_INDEXED,    /* p[i] | p[i + 1] << 8 ..., i a parameter */
+    BYTES_STORE,      /* a store between the loads, before the first OR */
+    BYTES_VOLATILE,   /* one load volatile */
+    BYTES_ROOTS,      /* p[0], q[1], p[2], p[3] */
+    BYTES_GAP,        /* p[0], p[1], p[3], p[4] */
+    BYTES_REUSED,     /* p[1] also returned on its own */
+    BYTES_SHARED,     /* w = p[0] | p[1] << 8, then w | p[2] << 16 | p[3] << 24, added to w */
+} bytes_shape_t;
+
+/* u f(u8 *p, u8 *q, idx i) { return <shape>; } */
+static anvil_func_t *build_bytes(anvil_ctx_t *ctx, anvil_module_t *module, bytes_shape_t shape)
+{
+    unsigned count = shape == BYTES_LE64 ? 8 : shape == BYTES_LE16_IN32 || shape == BYTES_BE16 || shape == BYTES_PARTIAL ? 2 : 4;
+    anvil_type_t *result = shape == BYTES_LE64 ? anvil_type_u64(ctx) : shape == BYTES_BE16 ? anvil_type_u16(ctx) : anvil_type_u32(ctx);
+    bool halves = shape == BYTES_HALVES || shape == BYTES_HALVES_LE;
+    anvil_type_t *element = halves ? anvil_type_u16(ctx) : anvil_type_u8(ctx);
+    anvil_type_t *index_type = anvil_ctx_get_arch_info(ctx)->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, element), anvil_type_ptr(ctx, element), index_type};
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, result, params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *p = anvil_func_get_param(func, 0), *q = anvil_func_get_param(func, 1), *i = anvil_func_get_param(func, 2);
+    if (halves)
+        count = 2;
+    anvil_value_t *word = NULL, *second = NULL, *pair = NULL;
+    for (unsigned at = 0; at < count; at++) {
+        int64_t offset = shape == BYTES_GAP && at >= 2 ? at + 1 : at;
+        anvil_value_t *index = anvil_ctx_get_arch_info(ctx)->ptr_size == 8 ? anvil_const_i64(ctx, offset) : anvil_const_i32(ctx, (int32_t)offset);
+        if (shape == BYTES_INDEXED)
+            index = anvil_build_add(ctx, i, index, "index");
+        anvil_value_t *base = shape == BYTES_ROOTS && at == 1 ? q : p;
+        anvil_value_t *address = anvil_build_gep(ctx, element, base, &index, 1, "address");
+        anvil_memory_access_t access = {.is_volatile = shape == BYTES_VOLATILE && at == 2};
+        anvil_type_t *u16 = anvil_type_u16(ctx);
+        anvil_value_t *loaded = shape == BYTES_PARTIAL && at == 0
+                                    ? anvil_build_load(ctx, u16, anvil_build_bitcast(ctx, p, anvil_type_ptr(ctx, u16), "halves"), "half")
+                                    : anvil_build_load_ex(ctx, element, address, &access, "loaded");
+        if (shape == BYTES_STORE && at == 1)
+            anvil_build_store(ctx, anvil_const_u8(ctx, 0), q);
+        if (at == 1)
+            second = loaded;
+        anvil_value_t *wide = loaded->type == result ? loaded : anvil_build_zext(ctx, loaded, result, "wide");
+        if (shape == BYTES_PARTIAL && at == 0)
+            wide = anvil_build_and(ctx, wide, anvil_const_u32(ctx, 0xff), "low");
+        bool big = shape == BYTES_BE32 || shape == BYTES_BE16 || shape == BYTES_HALVES;
+        unsigned shift = (big ? count - 1 - at : at) * (unsigned)element->size * 8;
+        anvil_value_t *amount = result->size == 8 ? anvil_const_u64(ctx, shift) : result->size == 2 ? anvil_const_u16(ctx, (uint16_t)shift)
+                                                                                                    : anvil_const_u32(ctx, shift);
+        anvil_value_t *placed = shift ? anvil_build_shl(ctx, wide, amount, "placed") : wide;
+        word = word ? anvil_build_or(ctx, word, placed, "word") : placed;
+        if (at == 1)
+            pair = word;
+    }
+    if (shape == BYTES_REUSED)
+        word = anvil_build_add(ctx, word, anvil_build_zext(ctx, second, result, "again"), "sum");
+    if (shape == BYTES_SHARED)
+        word = anvil_build_add(ctx, word, pair, "sum");
+    anvil_build_ret(ctx, word);
+    return func;
+}
+
+static size_t count_op(anvil_func_t *func, anvil_op_t op)
+{
+    size_t count = 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            count += instr->op == op;
+    return count;
+}
+
+/* strength_reduce makes the assembly one load (and its byte swap in the
+ * order opposite to the target's, where native; its zero extension where
+ * narrower), erasing the byte loads, or leaves it, on `cpu` with the
+ * features `on` enabled and `off` disabled. */
+static void bytes_feature_case(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_cpu_features_t on, anvil_cpu_features_t off, bytes_shape_t shape,
+                               anvil_op_t expected, size_t loads)
+{
+    anvil_ctx_t *ctx = target_ctx(arch, cpu);
+    check((!on || anvil_ctx_enable_feature(ctx, on) == ANVIL_OK) && (!off || anvil_ctx_disable_feature(ctx, off) == ANVIL_OK), "bytes: features set");
+    anvil_module_t *module = anvil_module_create(ctx, "bytes");
+    anvil_func_t *func = build_bytes(ctx, module, shape);
+    bool valid = anvil_pass_strength_reduce(func) != ANVIL_PASS_RUN_ERROR && anvil_pass_dce(func) != ANVIL_PASS_RUN_ERROR && anvil_func_verify(func, NULL, 0);
+    anvil_op_t got = returned_op(func);
+    valid &= got == expected && count_op(func, ANVIL_OP_LOAD) == loads;
+    if (!valid)
+        fprintf(stderr, "bytes: arch=%d cpu=%d shape=%d got=%d loads=%zu\n", (int)arch, (int)cpu, (int)shape, (int)got, count_op(func, ANVIL_OP_LOAD));
+    check(valid, "loaded bytes assembled");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+static void bytes_case(anvil_arch_t arch, anvil_cpu_model_t cpu, bytes_shape_t shape, anvil_op_t expected, size_t loads)
+{
+    bytes_feature_case(arch, cpu, 0, 0, shape, expected, loads);
+}
+
+/* Every target's code for a word assembled from bytes in either order:
+ * one wide load, byte-reversed where the order is not the target's. */
+typedef struct {
+    anvil_arch_t arch;
+    anvil_cpu_model_t cpu;
+    bytes_shape_t shape;
+    const char *expect;
+    const char *reject;
+} bytes_code_case_t;
+
+static const bytes_code_case_t bytes_code_cases[] = {
+    {ANVIL_ARCH_X86_64, 0, BYTES_LE32, "movl (%rdi), %eax", "movzb"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, BYTES_BE32, "movbel (%rdi)", "movzb"},
+    {ANVIL_ARCH_X86_64, 0, BYTES_LE64, "movq (%rdi), %rax", "movzb"},
+    {ANVIL_ARCH_X86, 0, BYTES_LE32, "movl (%", "movzb"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, BYTES_BE32, "bswapl", "movzb"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_I386, BYTES_BE32, "movzb", "bswap"},
+    {ANVIL_ARCH_X86, 0, BYTES_LE64, "movl 4(%", "movzb"},
+    {ANVIL_ARCH_ARM64, 0, BYTES_LE32, "ldr w0, [x0]", "ldrb"},
+    {ANVIL_ARCH_ARM64, 0, BYTES_BE32, "rev w", "ldrb"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, BYTES_LE32, "lwz ", "lbz"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, BYTES_BE32, "lwbrx", "lbz"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, BYTES_BE32, "lwz ", "lbz"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, BYTES_LE64, "ldbrx", "lbz"},
+    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, BYTES_LE32, "lwbrx", "lbz"},
+    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, BYTES_BE32, "lwz ", "lbz"},
+    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, BYTES_LE64, "lwz %r12, 4(%r3)", "lbz"},
+    {ANVIL_ARCH_ZARCH, 0, BYTES_LE32, "LRV ", "LLC "},
+    {ANVIL_ARCH_ZARCH, 0, BYTES_BE32, "         L     ", "LLC "},
+    {ANVIL_ARCH_S390, 0, BYTES_BE32, "         L     ", "IC "},
+    {ANVIL_ARCH_S370_XA, 0, BYTES_BE32, "         L     ", "IC "},
+    {ANVIL_ARCH_S370, 0, BYTES_BE32, "         L     ", "IC "},
+};
+
+static void bytes_code_case(const bytes_code_case_t *target)
+{
+    anvil_ctx_t *ctx = target_ctx(target->arch, target->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "bytes");
+    anvil_func_t *func = build_bytes(ctx, module, target->shape);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_pass_strength_reduce(func) != ANVIL_PASS_RUN_ERROR && anvil_pass_dce(func) != ANVIL_PASS_RUN_ERROR && anvil_func_verify(func, NULL, 0) &&
+                 anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly_matches(assembly, target->expect, target->reject);
+    if (!valid)
+        fprintf(stderr, "bytes code: arch=%d cpu=%d shape=%d expect=%s reject=%s\n%s\n", (int)target->arch, (int)target->cpu, (int)target->shape, target->expect,
+                target->reject, assembly ? assembly : "");
+    check(valid, "assembled bytes code");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* The order of every target and whether it swaps: the shapes on each. */
+static void bytes_cases(void)
+{
+    for (anvil_arch_t arch = ANVIL_ARCH_X86; arch < ANVIL_ARCH_COUNT; arch++) {
+        anvil_ctx_t *ctx = target_ctx(arch, 0);
+        bool big = anvil_ctx_get_arch_info(ctx)->endian == ANVIL_ENDIAN_BIG;
+        bool swap32 = anvil_bit_operation_native(ctx, ANVIL_OP_BSWAP, 32), swap64 = anvil_bit_operation_native(ctx, ANVIL_OP_BSWAP, 64);
+        bool swap16 = anvil_bit_operation_native(ctx, ANVIL_OP_BSWAP, 16);
+        anvil_ctx_destroy(ctx);
+        bytes_case(arch, 0, BYTES_LE32, big ? (swap32 ? ANVIL_OP_BSWAP : ANVIL_OP_OR) : ANVIL_OP_LOAD, big && !swap32 ? 4 : 1);
+        bytes_case(arch, 0, BYTES_BE32, big ? ANVIL_OP_LOAD : (swap32 ? ANVIL_OP_BSWAP : ANVIL_OP_OR), !big && !swap32 ? 4 : 1);
+        bytes_case(arch, 0, BYTES_LE16_IN32, big && !swap16 ? ANVIL_OP_OR : ANVIL_OP_ZEXT, big && !swap16 ? 2 : 1);
+        bytes_case(arch, 0, BYTES_LE64, big ? (swap64 ? ANVIL_OP_BSWAP : ANVIL_OP_OR) : ANVIL_OP_LOAD, big && !swap64 ? 8 : 1);
+        bytes_case(arch, 0, BYTES_BE16, big ? ANVIL_OP_LOAD : (swap16 ? ANVIL_OP_BSWAP : ANVIL_OP_OR), !big && !swap16 ? 2 : 1);
+        bytes_case(arch, 0, BYTES_HALVES, big ? ANVIL_OP_LOAD : ANVIL_OP_OR, big ? 1 : 2);
+        bytes_case(arch, 0, BYTES_HALVES_LE, big ? ANVIL_OP_OR : ANVIL_OP_LOAD, big ? 2 : 1);
+        /* On a little-endian target the low byte of the u16 is p[0] and
+         * p[1] its high byte, so the whole is the u16 extended (one load);
+         * on a big-endian one the low byte of the u16 is the byte p[1] loads
+         * again, and both loads stay. */
+        bytes_case(arch, 0, BYTES_PARTIAL, big ? ANVIL_OP_OR : ANVIL_OP_ZEXT, big ? 2 : 1);
+        bytes_case(arch, 0, BYTES_INDEXED, big ? (swap32 ? ANVIL_OP_BSWAP : ANVIL_OP_OR) : ANVIL_OP_LOAD, big && !swap32 ? 4 : 1);
+        bytes_case(arch, 0, BYTES_STORE, ANVIL_OP_OR, 4);
+        /* The first two bytes are still one load where they combine. */
+        size_t pair = big && !swap16 ? 4 : 3;
+        bytes_case(arch, 0, BYTES_VOLATILE, ANVIL_OP_OR, pair);
+        bytes_case(arch, 0, BYTES_ROOTS, ANVIL_OP_OR, 4);
+        bytes_case(arch, 0, BYTES_GAP, ANVIL_OP_OR, pair);
+        bytes_case(arch, 0, BYTES_REUSED, ANVIL_OP_ADD, big && !swap32 ? 4 : 2);
+        /* The word and the pair it contains, each one load. */
+        bytes_case(arch, 0, BYTES_SHARED, ANVIL_OP_ADD, big && !swap32 ? 4 : 2);
+    }
+    /* Before ISA 2.07 (POWER8) a little-endian access must be aligned;
+     * another POWER8 feature does not lift that. */
+    bytes_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER7, BYTES_LE32, ANVIL_OP_OR, 4);
+    bytes_feature_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER7, ANVIL_FEATURE_PPC_PARTWORD_ATOMICS, 0, BYTES_LE32, ANVIL_OP_OR, 4);
+    bytes_feature_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER7, ANVIL_FEATURE_PPC_ISA207, 0, BYTES_LE32, ANVIL_OP_LOAD, 1);
+    bytes_feature_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 0, ANVIL_FEATURE_PPC_ISA207, BYTES_LE32, ANVIL_OP_OR, 4);
+    bytes_case(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, BYTES_LE32, ANVIL_OP_LOAD, 1);
+    for (size_t i = 0; i < sizeof(bytes_code_cases) / sizeof(bytes_code_cases[0]); i++)
+        bytes_code_case(&bytes_code_cases[i]);
 }
 
 /* x != 0 ? count(x) : width (and x == 0 ? width : count(x)) is the count;
@@ -1255,6 +1465,59 @@ static bool moves_to_itself(const char *assembly, const char *mnemonic)
     return false;
 }
 
+/* The de Bruijn lookup's multiplier and table give every one bit's index,
+ * a zero operand entry 0 (the count of 1, which the zero correction makes
+ * the width), and no count byte is the literal's terminator. */
+static void trailing_table_math(unsigned bits)
+{
+    char table[ANVIL_IR_TRAILING_TABLE_BYTES];
+    unsigned shift;
+    uint64_t multiplier = anvil_ir_trailing_table(bits, table, &shift);
+    uint64_t mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+    bool valid = shift == (bits == 64 ? 58u : 27u) && strlen(table) == bits && table[0] == 1;
+    for (unsigned count = 0; count < bits; count++)
+        valid = valid && table[((multiplier << count) & mask) >> shift] == (char)(count + 1);
+    check(valid, "de Bruijn trailing count table");
+}
+
+/* u<bits> f(u<bits> x) { return cttz(x); } (of x | 1 << 20 at 32 or 64
+ * bits where `nonzero`; a narrow value's count is never of zero) where
+ * neither a population nor a leading count is priced: the `word`-bit table
+ * (a narrow value's is its 32-bit extension's, a word pair's its words')
+ * is the literal (once, though a word pair counts each word), read with
+ * the multiplier, a zero operand's correction only where it may be zero. */
+static void trailing_table_case(anvil_arch_t arch, anvil_cpu_model_t cpu, unsigned bits, unsigned word, bool nonzero, const char *multiply,
+                                const char *correction)
+{
+    anvil_ctx_t *ctx = target_ctx(arch, cpu);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+    anvil_module_t *module = anvil_module_create(ctx, "table");
+    anvil_type_t *type = unsigned_type(ctx, bits);
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, type, &type, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *x = anvil_func_get_param(func, 0);
+    if (nonzero && bits >= 32)
+        x = anvil_build_or(ctx, x, bits == 64 ? anvil_const_u64(ctx, UINT64_C(1) << 20) : anvil_const_u32(ctx, UINT32_C(1) << 20), "odd");
+    anvil_build_ret(ctx, anvil_build_cttz(ctx, x, "count"));
+    char table[ANVIL_IR_TRAILING_TABLE_BYTES], literal[2 * ANVIL_IR_TRAILING_TABLE_BYTES + 1];
+    unsigned shift;
+    anvil_ir_trailing_table(word, table, &shift);
+    for (unsigned b = 0; b < 24; b++)
+        snprintf(literal + 2 * b, 3, "%02X", (unsigned char)table[b]);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly_matches(assembly, literal, "FLOGR") &&
+                 assembly_matches(assembly, multiply, "POPCNT") && (nonzero ? !strstr(assembly, correction) : strstr(assembly, correction) != NULL);
+    valid = valid && !strstr(strstr(assembly, literal) + 1, literal);
+    if (!valid)
+        fprintf(stderr, "trailing table: arch=%d cpu=%d bits=%u nonzero=%d expect=%s\n%s\n", (int)arch, (int)cpu, bits, (int)nonzero, literal,
+                assembly ? assembly : "");
+    check(valid, "trailing count by its de Bruijn table");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* A 32-bit count or byte swap clears the upper half of its register: its
  * zero extension to 64 bits in the same register prints nothing. */
 static void zero_extended_count(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_op_t op, const char *expect, const char *move)
@@ -1513,14 +1776,17 @@ static void codegen_allocation_failures(anvil_arch_t arch, anvil_cpu_model_t cpu
 /* Every allocation failing in turn leaves verifiable IR. */
 static void allocation_failures(void)
 {
-    for (int which = 0; which < 3; which++) {
+    for (int which = 0; which < 7; which++) {
         bool completed = false;
         for (size_t allowance = 0; allowance < 200 && !completed; allowance++) {
-            anvil_ctx_t *ctx = target_ctx(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL);
+            /* The last: a narrower swapped load, zero extended. */
+            anvil_ctx_t *ctx = which == 5 ? target_ctx(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7) : target_ctx(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL);
             anvil_module_t *module = anvil_module_create(ctx, "failure");
             anvil_func_t *func;
             if (which == 2)
                 func = build_bit_loop(ctx, module, 32, ANVIL_OP_AND, 1);
+            else if (which >= 3)
+                func = build_bytes(ctx, module, which == 4 ? BYTES_BE32 : which == 6 ? BYTES_LE32 : BYTES_LE16_IN32);
             else
                 build_idiom(ctx, module, which == 0 ? IDIOM_SWAP16 : IDIOM_SWAR64, &func);
             anvil_test_fail_alloc_after(ctx, allowance);
@@ -1584,6 +1850,8 @@ int main(void)
     idiom_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, IDIOM_SWAR64_WRONG_SHIFT, ANVIL_OP_SHR);
     idiom_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, IDIOM_SWAR64_WRONG_SUM, ANVIL_OP_SHR);
 
+    bytes_cases();
+
     select_case(ANVIL_OP_CTLZ, false, 64, true);
     select_case(ANVIL_OP_CTTZ, true, 64, true);
     select_case(ANVIL_OP_CTPOP, false, 0, true);
@@ -1618,6 +1886,15 @@ int main(void)
     changed_after_codegen(ANVIL_ARCH_ARM64, 0, LOWER_ARM64);
     changed_after_codegen(ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER4, LOWER_PPC64);
     changed_after_codegen(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, LOWER_ZARCH);
+    trailing_table_math(32);
+    trailing_table_math(64);
+    trailing_table_case(ANVIL_ARCH_S370, 0, 32, 32, false, "=F'125613361'", "SRA ");
+    trailing_table_case(ANVIL_ARCH_S370, 0, 32, 32, true, "=F'125613361'", "SRA ");
+    trailing_table_case(ANVIL_ARCH_S370_XA, 0, 64, 32, false, "=F'125613361'", "SRA ");
+    trailing_table_case(ANVIL_ARCH_S390, 0, 32, 32, false, "=F'125613361'", "SRA ");
+    trailing_table_case(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 64, 64, false, "=FD'285870213051386505'", "SRAG");
+    trailing_table_case(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 64, 64, true, "=FD'285870213051386505'", "SRAG");
+    trailing_table_case(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 16, 32, true, "=F'125613361'", "SRA ");
     zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTTZ, "tzcntl", "movl ");
     zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_OP_CTPOP, "popcntl", "movl ");
     zero_extended_count(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_GENERIC, ANVIL_OP_BSWAP, "bswapl", "movl ");
@@ -1654,9 +1931,12 @@ int main(void)
         /* ubfx extracts the unbounded operand's field: its truncation's
          * extension goes, the shift's stays. */
         { ANVIL_ARCH_ARM64, 0, "uxt", 1, 1 },
-        { ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, "rlwinm", 2, 1 },
-        { ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "rlwinm", 2, 1 },
-        { ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, "rlwinm", 2, 1 },
+        /* PowerPC prints the bounded operand's shift as a rotate-and-mask of
+         * its known field (`rlwinm r, r, 28, 28, 31`, where srwi is 28, 4,
+         * 31): one rlwinm each besides the extension. */
+        { ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER7, "rlwinm", 2, 2 },
+        { ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "rlwinm", 2, 2 },
+        { ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, "rlwinm", 2, 2 },
         { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, " LLG", 2, 1 },
         { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, " LLGFR ", 2, 1 },
         { ANVIL_ARCH_S390, 0, "=X'0000", 2, 1 },

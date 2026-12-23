@@ -83,6 +83,7 @@ enum {
     ANVIL_OPF_PURE = 1u << 5,        /* its result depends on its operands alone: two alike compute one value */
     ANVIL_OPF_RESULT = 1u << 6,      /* defines a value (a call's callee type decides instead) */
     ANVIL_OPF_LANES = 1u << 7,       /* has a lane-wise vector form (anvil_vector_mir_form); a fixed operand count */
+    ANVIL_OPF_COUNT = 1u << 8,       /* its second operand is a shift amount, of any integer width (shifts, rotates) */
 };
 
 #define ANVIL_OP_OPERANDS_UNBOUNDED UCHAR_MAX
@@ -181,6 +182,13 @@ static inline anvil_op_t anvil_op_swapped_compare(anvil_op_t op)
 static inline bool anvil_op_holds_for_equal(anvil_op_t op)
 {
     return op == ANVIL_OP_CMP_EQ || op == ANVIL_OP_CMP_LE || op == ANVIL_OP_CMP_GE || op == ANVIL_OP_CMP_ULE || op == ANVIL_OP_CMP_UGE;
+}
+
+
+/* SHL, SHR or SAR: the operations with a count but rotates. */
+static inline bool anvil_op_is_shift(anvil_op_t op)
+{
+    return anvil_op_has(op, ANVIL_OPF_COUNT) && op != ANVIL_OP_ROTL;
 }
 
 bool anvil_atomic_info_valid(anvil_op_t op, const anvil_atomic_info_t *info);
@@ -696,9 +704,11 @@ bool anvil_bit_form_priced(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
 
 /* How the shared lowering (ir_lower_bits.c) computes a bit operation on a
  * word (32 or 64 bits): the target's form, a 32-bit leading count from the
- * 64-bit one, a trailing count from the population or the leading count of
- * the zeros below the lowest one bit, a 64-bit byte swap from the 32-bit
- * ones of its halves, or the generic sequence.  It lives in the core, not
+ * 64-bit one, a trailing count without a form of its own from the
+ * population or the leading count of the zeros below the lowest one bit or
+ * by a de Bruijn lookup (the cheapest by the target's prices of the
+ * counts), a 64-bit byte swap from the 32-bit ones of its halves, or the
+ * generic sequence.  It lives in the core, not
  * the backends' shared lowering, because the optimizer asks it too
  * (anvil_bit_operation_native: an idiom becomes CTPOP, CTLZ, CTTZ or BSWAP
  * only where that is not the generic sequence), and the optimizer does
@@ -710,6 +720,7 @@ typedef enum {
     ANVIL_BIT_ROUTE_POPULATION,
     ANVIL_BIT_ROUTE_LEADING,
     ANVIL_BIT_ROUTE_HALVES,
+    ANVIL_BIT_ROUTE_TABLE,
 } anvil_bit_route_t;
 
 anvil_bit_route_t anvil_bit_route(anvil_ctx_t *ctx, anvil_op_t op, unsigned bits);
@@ -1113,6 +1124,12 @@ bool anvil_value_is_constant_dag(const anvil_value_t *value,
 bool anvil_global_initializer_valid(const anvil_module_t *module, const anvil_type_t *type, const anvil_value_t *init);
 void anvil_global_install_initializer(anvil_value_t *global, anvil_value_t *init);
 
+/* Before lowering `func`: every ABS its target does not price (the scalar
+ * shape for a scalar, the lane shape for a vector) becomes (x ^ s) - s, s
+ * the sign mask of x, from operations it lowers.  False on allocation
+ * failure, or for lanes with no priced sign mask, XOR or SUB. */
+bool anvil_ir_legalize_operations(anvil_func_t *func);
+
 /* Instruction creation */
 anvil_instr_t *anvil_instr_create(anvil_ctx_t *ctx, anvil_op_t op,
                                    anvil_type_t *type, const char *name);
@@ -1261,6 +1278,9 @@ anvil_type_t *anvil_sem_callee_func_type(const anvil_value_t *callee);
 anvil_cc_t anvil_ctx_local_call_convention(anvil_ctx_t *ctx);
 /* anvil_backend_ops_t.indexed_displacement for the context's target. */
 bool anvil_ctx_indexed_displacement(anvil_ctx_t *ctx, int64_t displacement, size_t access_bytes);
+/* Whether the context's CPU takes an integer access of 2 to 8 bytes at any
+ * address (anvil_arch_info_t.misaligned_integer_access and its features). */
+bool anvil_ctx_misaligned_integer_access(anvil_ctx_t *ctx);
 /* anvil_backend_ops_t.shift_subtract_multiplies for the context's CPU. */
 bool anvil_ctx_shift_subtract_multiplies(anvil_ctx_t *ctx);
 /* The price of a division a target computes in a run-time routine (a call
@@ -1374,8 +1394,10 @@ bool anvil_cpu_arch_runs(anvil_arch_t model_arch, anvil_arch_t arch);
  * removes it), the name under which the target's assembler must be told
  * of the extension before it takes its instructions (NULL: none), whether
  * the target's printer emits such instructions (the module then announces
- * the extension), and the architectures of the family that have it (a
- * mask of 1 << anvil_arch_t; 0: all of them). */
+ * the extension), the architectures of the family that have it (a mask
+ * of 1 << anvil_arch_t; 0: all of them), and whether it is those modes
+ * themselves (64-bit mode: every CPU running them has it, and it is never
+ * disabled there). */
 typedef struct {
     const char *name;
     anvil_cpu_features_t feature;
@@ -1383,6 +1405,7 @@ typedef struct {
     const char *assembler_extension;
     bool printed;
     unsigned archs;
+    bool mode;
 } anvil_cpu_feature_info_t;
 /* The features of the family `arch` belongs to, ended by a NULL name (NULL:
  * a family without features). */
@@ -1403,6 +1426,9 @@ typedef struct {
 } anvil_cpu_loop_costs_t;
 /* The loop costs of `model` (an unknown one: those of no model). */
 anvil_cpu_loop_costs_t anvil_cpu_loop_costs(anvil_cpu_model_t model);
+/* The mode features of `arch` (anvil_cpu_feature_info_t.mode) with what
+ * they need: none of them may be disabled in it. */
+anvil_cpu_features_t anvil_cpu_mode_features(anvil_arch_t arch);
 
 /* Whether an object of `type` may be aligned to `align` (0: its own): a
  * power of two at least the type's alignment. */

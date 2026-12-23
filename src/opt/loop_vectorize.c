@@ -646,11 +646,6 @@ static bool match_clamp(lv_plan *plan, size_t index, const anvil_instr_t *select
     return true;
 }
 
-static bool is_shift(anvil_op_t op)
-{
-    return op == ANVIL_OP_SHL || op == ANVIL_OP_SHR || op == ANVIL_OP_SAR;
-}
-
 static bool set_element(lv_plan *plan, anvil_type_t *type)
 {
     if (!plan->element) {
@@ -781,6 +776,15 @@ static bool classify_block(lv_plan *plan, size_t block)
                 return false;
             class = LV_VECTOR;
             break;
+        case ANVIL_OP_ABS:
+            /* |sext(lane)| keeps the lane's wrapping absolute value in its
+             * low bits (any other widened operand's sign is not the lane's). */
+            if (plan->element && operand_class(plan, instr->operands[0]) == LV_WIDE && instr->operands[0]->data.instr->op == ANVIL_OP_SEXT &&
+                instr->result->type->size > plan->element->size) {
+                class = LV_WIDE;
+                break;
+            }
+            /* fall through */
         case ANVIL_OP_FMA:
         case ANVIL_OP_FSQRT:
         case ANVIL_OP_CTPOP:
@@ -1289,8 +1293,8 @@ static bool match_open_loop(lv_plan *plan, const anvil_opt_cfg_t *cfg, const anv
 }
 
 /* The cost of one scalar operation in the cost hook's units: the target's
- * price for the operations it prices on single values (FMA, FSQRT, the bit
- * counts). */
+ * price for the operations it prices on single values (FMA, FSQRT, ABS, the
+ * bit counts). */
 static unsigned scalar_cost(lv_plan *plan, const anvil_instr_t *instr)
 {
     unsigned target = instr->result ? anvil_vector_shape_cost(plan->ctx, instr->op, instr->result->type, ANVIL_VECTOR_SHAPE_SCALAR) : 0;
@@ -1611,14 +1615,15 @@ static anvil_pass_result_t vector_costs(lv_plan *plan, size_t bytes)
         if ((class != LV_VECTOR && class != LV_STORE && class != LV_WIDE && class != LV_MASK) || lane_identity(plan, index))
             continue;
         anvil_op_t lane_op = class == LV_MASK ? plan->lane_op[index] : instr->op;
-        unsigned cost = is_shift(instr->op) && !in_loop(plan, instr->operands[1]) ? invariant_shift_cost(plan, index, plan->vector)
-                                                                                 : anvil_vector_operation_cost(plan->ctx, lane_op, plan->vector);
+        unsigned cost = anvil_op_has(instr->op, ANVIL_OPF_COUNT) && !in_loop(plan, instr->operands[1]) ? invariant_shift_cost(plan, index, plan->vector)
+                        : lane_op == ANVIL_OP_ABS                                                     ? anvil_opt_abs_lanes_cost(plan->ctx, plan->vector)
+                                                                                                      : anvil_vector_operation_cost(plan->ctx, lane_op, plan->vector);
         if (!cost)
             return ANVIL_PASS_RUN_UNCHANGED;
         plan->vector_cost += cost;
         /* Invariant lane operands are broadcast once, before the loop. */
         size_t first = instr->op == ANVIL_OP_LOAD ? instr->num_operands : instr->op == ANVIL_OP_SELECT ? 1 : 0;
-        size_t last = instr->op == ANVIL_OP_STORE || is_shift(instr->op) ? 1 : instr->num_operands;
+        size_t last = instr->op == ANVIL_OP_STORE || anvil_op_has(instr->op, ANVIL_OPF_COUNT) ? 1 : instr->num_operands;
         for (size_t operand = first; operand < last; operand++) {
             if (in_loop(plan, instr->operands[operand]))
                 continue;
@@ -2371,9 +2376,10 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
             }
             if (plan->classes[position] == LV_WIDE) {
                 anvil_op_t op = min_max_reduce(instr->op) != ANVIL_OP_NOP ? plan->lane_op[position] : instr->op;
-                operands[0] = narrow_value(plan, map, preheader, instr->operands[0]);
-                operands[1] = narrow_value(plan, map, preheader, instr->operands[1]);
-                made = operands[0] && operands[1] ? make(plan, body, op, plan->vector, operands, 2) : NULL;
+                size_t count = instr->num_operands;
+                for (size_t operand = 0; operand < count; operand++)
+                    operands[operand] = narrow_value(plan, map, preheader, instr->operands[operand]);
+                made = operands[0] && (count < 2 || operands[1]) ? make(plan, body, op, plan->vector, operands, count) : NULL;
                 break;
             }
             if (instr->op == ANVIL_OP_LOAD) {
@@ -2572,7 +2578,7 @@ static bool mixed_lane_operation(const anvil_instr_t *instr)
     case ANVIL_OP_FMA:
         return true;
     default:
-        return lane_arithmetic(instr->op) || is_shift(instr->op);
+        return lane_arithmetic(instr->op) || anvil_op_is_shift(instr->op);
     }
 }
 
@@ -2634,7 +2640,7 @@ static bool classify_mixed(lv_plan *plan)
         } else if (mixed_lane_operation(instr) && anvil_op_operand_count_valid(instr->op, instr->num_operands)) {
             for (size_t operand = 0; operand < instr->num_operands; operand++) {
                 const anvil_value_t *value = instr->operands[operand];
-                bool count = is_shift(instr->op) && operand == 1 && !in_loop(plan, value);
+                bool count = anvil_op_is_shift(instr->op) && operand == 1 && !in_loop(plan, value);
                 if (count ? !anvil_type_is_integer(value->type) : !mixed_operand(plan, value, type))
                     return false;
             }
@@ -2796,14 +2802,14 @@ static anvil_pass_result_t mixed_costs(lv_plan *plan, size_t bytes)
                 return ANVIL_PASS_RUN_ERROR;
         } else {
             anvil_op_t lane_op = class == LV_MASK ? plan->lane_op[index] : instr->op;
-            bool invariant_count = is_shift(instr->op) && !in_loop(plan, instr->operands[1]);
+            bool invariant_count = anvil_op_is_shift(instr->op) && !in_loop(plan, instr->operands[1]);
             cost = (invariant_count ? invariant_shift_cost(plan, index, vector) : anvil_vector_operation_cost(plan->ctx, lane_op, vector)) * parts;
         }
         if (!cost)
             return ANVIL_PASS_RUN_UNCHANGED;
         plan->vector_cost += cost;
         size_t first = instr->op == ANVIL_OP_LOAD || class == LV_CONVERT ? instr->num_operands : instr->op == ANVIL_OP_SELECT ? 1 : 0;
-        size_t last = instr->op == ANVIL_OP_STORE || is_shift(instr->op) ? 1 : instr->num_operands;
+        size_t last = instr->op == ANVIL_OP_STORE || anvil_op_is_shift(instr->op) ? 1 : instr->num_operands;
         for (size_t operand = first; operand < last; operand++) {
             if (in_loop(plan, instr->operands[operand]))
                 continue;
@@ -2953,7 +2959,7 @@ static bool build_mixed_body(lv_plan *plan, lv_list *body, lv_list *preheader, a
         for (size_t operand = first; built && operand < instr->num_operands; operand++) {
             const anvil_value_t *value = instr->operands[operand];
             bool address = (instr->op == ANVIL_OP_LOAD && operand == 0) || (instr->op == ANVIL_OP_STORE && operand == 1);
-            bool count = is_shift(instr->op) && operand == 1 && plan->uniform[position];
+            bool count = anvil_op_is_shift(instr->op) && operand == 1 && plan->uniform[position];
             for (size_t part = 0; (address || count) && part < parts; part++)
                 values[operand][part] = count ? (anvil_value_t *)value : map_get(&maps[part], value);
             if (!address && !count)
