@@ -629,6 +629,83 @@ static void gep_peel_case(anvil_arch_t arch, peel_shape_t shape, bool signed_ind
     anvil_ctx_destroy(ctx);
 }
 
+/* t = trunc w (exact), c = t < n: the compare reads w (and n extended)
+ * when every reader of t is one so folded (TRUNC_COMPARED; with sext t
+ * back to w's type, TRUNC_EXTENDED_BACK, whose readers then read w), so t
+ * dies; with another reader (t + 1, TRUNC_READ_ELSEWHERE) or a second
+ * compare that cannot widen (t < trunc u of a u64 u, TRUNC_UNWIDENED_PARTNER:
+ * the wide types differ) the compare keeps t, which leaves one value live
+ * instead of w and t both (a copy each, after a widened loop whose narrow
+ * counter goes on into an outer loop).  t of a u64 x keeps the signed
+ * order narrow (TRUNC_UNSIGNED_SOURCE: no signed order of u64 values);
+ * t < sext(trunc(trunc x)) (TRUNC_REWRITTEN_PARTNER, both truncations
+ * exact) compares w with the extended other side, whose extension back
+ * then reads the i32 view of x: the compare is folded as planned, before
+ * that rewrite.  Allocation failure leaves valid IR. */
+typedef enum {
+    TRUNC_COMPARED,
+    TRUNC_EXTENDED_BACK,
+    TRUNC_READ_ELSEWHERE,
+    TRUNC_UNWIDENED_PARTNER,
+    TRUNC_UNSIGNED_SOURCE,
+    TRUNC_REWRITTEN_PARTNER,
+    TRUNC_SHAPES
+} trunc_shape_t;
+
+static bool exact_truncation_case(anvil_arch_t arch, trunc_shape_t shape, size_t allowance)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_type_t *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
+    anvil_type_t *params[] = {i64, i32, anvil_type_u64(ctx)};
+    anvil_module_t *mod = NULL;
+    anvil_func_t *fn = new_func(ctx, &mod, "views", i64, params, 3);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *w = anvil_func_get_param(fn, 0), *n = anvil_func_get_param(fn, 1), *x = anvil_func_get_param(fn, 2);
+    anvil_value_t *source = shape == TRUNC_UNSIGNED_SOURCE ? x : w;
+    anvil_value_t *t = anvil_build_trunc(ctx, source, i32, "t");
+    anvil_set_no_wrap(t, true);
+    anvil_value_t *other = n, *view = NULL;
+    if (shape == TRUNC_REWRITTEN_PARTNER) {
+        view = anvil_build_trunc(ctx, x, i32, "view");
+        anvil_set_no_wrap(view, true);
+        anvil_value_t *half = anvil_build_trunc(ctx, view, anvil_type_i16(ctx), "half");
+        anvil_set_no_wrap(half, true);
+        other = anvil_build_sext(ctx, half, i32, "other");
+    }
+    anvil_value_t *c = anvil_build_cmp_lt(ctx, t, other, "c");
+    anvil_value_t *chosen = shape == TRUNC_READ_ELSEWHERE ? anvil_build_sext(ctx, anvil_build_add(ctx, t, anvil_const_i32(ctx, 1), "other"), i64, "o")
+                          : shape == TRUNC_EXTENDED_BACK  ? anvil_build_sext(ctx, t, i64, "back")
+                                                          : anvil_build_sext(ctx, n, i64, "limit");
+    anvil_value_t *r = anvil_build_select(ctx, c, chosen, anvil_const_i64(ctx, 0), "r");
+    anvil_value_t *result = r;
+    if (shape == TRUNC_UNWIDENED_PARTNER) {
+        anvil_value_t *u = anvil_build_trunc(ctx, x, i32, "u");
+        anvil_set_no_wrap(u, true);
+        result = anvil_build_select(ctx, anvil_build_cmp_lt(ctx, t, u, "partner"), r, anvil_const_i64(ctx, 1), "both");
+    }
+    anvil_build_ret(ctx, result);
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_strength_reduce(fn);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+    bool completed = status != ANVIL_PASS_RUN_ERROR;
+    const anvil_instr_t *compare = c->data.instr;
+    static const char *const shapes[] = {"read only by a compare", "also extended back", "read elsewhere", "also compared unwidened",
+                                         "of an unsigned value", "against a rewritten value"};
+    char message[160];
+    bool narrow = shape == TRUNC_READ_ELSEWHERE || shape == TRUNC_UNWIDENED_PARTNER || shape == TRUNC_UNSIGNED_SOURCE;
+    snprintf(message, sizeof(message), "arch %d: an exact truncation %s compares %s (allowance %zu)", (int)arch, shapes[shape],
+             narrow ? "narrow" : "wide", allowance);
+    bool folded = compare->operands[0] == source && (shape != TRUNC_EXTENDED_BACK || r->data.instr->operands[1] == w) &&
+                  (shape != TRUNC_REWRITTEN_PARTNER || compare->operands[1]->data.instr->operands[0] == view);
+    CHECK(valid(fn) && (!completed || folded == !narrow), message);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+    return completed;
+}
+
 /* gep double p, x + 2^61 (i64 x): the constant's bytes overflow, so the
  * index stays computed at run time (wrapping) instead of becoming a
  * constant GEP no target can lower. */
@@ -676,6 +753,14 @@ int main(void)
     test_api_verifier_and_dump();
     test_exact_division();
     test_cse_intersects();
+    static const anvil_arch_t truncation_targets[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC64,
+                                                      ANVIL_ARCH_PPC64LE, ANVIL_ARCH_PPC32, ANVIL_ARCH_ZARCH, ANVIL_ARCH_S390};
+    for (size_t target = 0; target < sizeof(truncation_targets) / sizeof(truncation_targets[0]); target++)
+        for (trunc_shape_t shape = TRUNC_COMPARED; shape < TRUNC_SHAPES; shape++)
+            exact_truncation_case(truncation_targets[target], shape, SIZE_MAX);
+    for (trunc_shape_t shape = TRUNC_COMPARED; shape < TRUNC_SHAPES; shape++)
+        for (size_t allowance = 0; !exact_truncation_case(ANVIL_ARCH_PPC64, shape, allowance); allowance++)
+            ;
     distribution_case(ANVIL_OP_ADD, true, false, true, true);
     distribution_case(ANVIL_OP_SUB, true, false, true, true);
     distribution_case(ANVIL_OP_MUL, true, false, true, true);

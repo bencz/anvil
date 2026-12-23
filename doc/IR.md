@@ -235,8 +235,10 @@ parameter of the function, or a result of one of its instructions), before the o
 - On an integer `trunc` the same flag means **exact**: the source equals
   the result extended by the result type's signedness (sign for a signed
   type, zero for an unsigned one), so no bits are lost. Otherwise the
-  result is undefined, as above. Compares and extensions of exact
-  truncations fold to the wide values.
+  result is undefined, as above. Extensions of exact truncations back to
+  the wide type fold to the wide values, and so do compares of them where
+  the compare holds for the wide type and the truncation then dies
+  (doc/OPTIMIZATION.md).
 - On an integer `sdiv` or `udiv` the flag also means **exact**: the
   dividend is a multiple of the divisor (a pointer difference divided by
   the element size). Otherwise the result is undefined. An exact division

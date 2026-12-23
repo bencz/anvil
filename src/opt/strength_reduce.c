@@ -19,7 +19,8 @@
  *   only reader: the wide operation is exact as well, and the pieces it
  *   exposes (an invariant part of an index, an induction variable's own
  *   extension) are what loop passes and address modes take apart
- * - compares and extensions of exact truncations -> the wide values
+ * - compares and extensions of exact truncations -> the wide values (the
+ *   compares where the truncation then dies)
  * - gep p, x + c -> gep (gep p, c), x, and exact truncations out of GEP
  *   indices
  */
@@ -826,6 +827,15 @@ static anvil_value_t *exact_source(const anvil_value_t *value)
     return trunc && trunc->op == ANVIL_OP_TRUNC && trunc->no_wrap && trunc->num_operands == 1 ? trunc->operands[0] : NULL;
 }
 
+/* Whether `user` extends a value of type `narrow` back to `wide` by
+ * `narrow`'s signedness: of an exact truncation from `wide`, that is the
+ * truncation's source. */
+static bool extends_back(const anvil_instr_t *user, const anvil_type_t *narrow, const anvil_type_t *wide)
+{
+    return user->op == (narrow->is_signed ? ANVIL_OP_SEXT : ANVIL_OP_ZEXT) && user->num_operands == 1 && user->result &&
+           anvil_types_equal(user->result->type, wide);
+}
+
 /* Single-index GEPs give their index's constant parts to the address: an
  * exact truncation the GEP would extend back indexes as its wide source
  * (pointer-wide, or extended alike), and a constant term
@@ -868,23 +878,26 @@ static anvil_pass_result_t peel_gep_indices(anvil_func_t *func, anvil_ctx_t *ctx
     return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }
 
-/* `value` extended to `wide` (sign or zero) right where it is defined (a
- * parameter: at the function's start), so the extension runs once, outside
- * any loop the value is invariant in. */
-static anvil_value_t *extended_once(anvil_func_t *func, anvil_ctx_t *ctx, anvil_value_t *value, anvil_type_t *wide, bool sign)
+/* Where an extension of `value` runs once: right where it is defined (a
+ * parameter: at the function's start), outside any loop the value is
+ * invariant in.  NULL when there is no such place. */
+static anvil_instr_t *extension_position(const anvil_func_t *func, const anvil_value_t *value)
 {
     anvil_instr_t *position = NULL;
-    if (value->kind == ANVIL_VAL_PARAM) {
+    if (value->kind == ANVIL_VAL_PARAM)
         position = func->blocks ? func->blocks->first : NULL;
-        while (position && position->op == ANVIL_OP_PHI)
-            position = position->next;
-    } else if (value->kind == ANVIL_VAL_INSTR && value->data.instr->parent) {
+    else if (value->kind == ANVIL_VAL_INSTR && value->data.instr->parent)
         position = value->data.instr->next;
-        while (position && position->op == ANVIL_OP_PHI)
-            position = position->next;
-    }
-    if (!position)
-        return NULL;
+    while (position && position->op == ANVIL_OP_PHI)
+        position = position->next;
+    return position;
+}
+
+/* `value` extended to `wide` (sign or zero) at its extension_position,
+ * which exists; NULL only on allocation failure. */
+static anvil_value_t *extended_once(anvil_func_t *func, anvil_ctx_t *ctx, anvil_value_t *value, anvil_type_t *wide, bool sign)
+{
+    anvil_instr_t *position = extension_position(func, value);
     anvil_instr_t *extension = anvil_instr_create(ctx, sign ? ANVIL_OP_SEXT : ANVIL_OP_ZEXT, wide, value->name);
     if (!extension || !anvil_instr_add_operand(extension, value))
         return NULL;
@@ -954,13 +967,12 @@ static anvil_pass_result_t widen_exact_phis(anvil_func_t *func, anvil_ctx_t *ctx
                     ok = phi->operands[k]->kind == ANVIL_VAL_CONST_INT;
                 }
             }
-            anvil_op_t extension = narrow->is_signed ? ANVIL_OP_SEXT : ANVIL_OP_ZEXT;
             size_t readers = 0;
             for (anvil_block_t *b = func->blocks; ok && exact && b; b = b->next)
                 for (anvil_instr_t *user = b->first; ok && user; user = user->next)
                     for (size_t o = 0; ok && o < user->num_operands; o++)
                         if (user->operands[o] == phi->result) {
-                            ok = user->op == extension && user->result && anvil_types_equal(user->result->type, wide);
+                            ok = extends_back(user, narrow, wide);
                             readers++;
                         }
             if (!ok || !exact || !readers || wide->size > word)
@@ -970,7 +982,7 @@ static anvil_pass_result_t widen_exact_phis(anvil_func_t *func, anvil_ctx_t *ctx
             for (size_t k = 0; values && k < phi->num_phi_incoming; k++) {
                 anvil_value_t *incoming = phi->operands[k];
                 values[k] = incoming->kind == ANVIL_VAL_CONST_INT
-                                ? anvil_opt_make_const_int(ctx, wide, narrow->is_signed ? incoming->data.i : (int64_t)anvil_const_int_unsigned_value(incoming))
+                                ? anvil_opt_make_const_int(ctx, wide, anvil_const_int_signed_value(incoming))
                                 : exact_source(incoming);
                 if (!values[k]) {
                     values = NULL;
@@ -984,7 +996,7 @@ static anvil_pass_result_t widen_exact_phis(anvil_func_t *func, anvil_ctx_t *ctx
             anvil_opt_insert_before(phi, widened);
             for (anvil_block_t *b = func->blocks; b; b = b->next)
                 for (anvil_instr_t *user = b->first; user; user = user->next)
-                    if (user->op == extension && user->num_operands == 1 && user->operands[0] == phi->result)
+                    if (extends_back(user, narrow, wide) && user->operands[0] == phi->result)
                         anvil_opt_replace_uses_in_func(func, user->result, widened->result);
             changed = true;
         }
@@ -992,54 +1004,141 @@ static anvil_pass_result_t widen_exact_phis(anvil_func_t *func, anvil_ctx_t *ctx
     return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }
 
-/* Exact truncations fold away where the wide value serves: a compare of
- * two, or of one and another value (a constant, or a value extended once
- * where it is defined), compares the wide values, the narrow
- * values being their extensions by the narrow type's signedness, which is
- * the compare's (an order only where the wide type has that signedness
- * too: the IR orders a type by its own signedness);
- * an extension of one by that signedness back to the wide type is the
- * wide value. */
-static bool fold_exact_truncations(anvil_func_t *func, anvil_ctx_t *ctx)
+/* Whether the integer compare `compare` can read the wide values of the
+ * exact truncations it compares: one side at least is one, the compare
+ * holds for the wide type (an order compares by its type's signedness,
+ * which a truncation may change: an order only where the wide type has the
+ * narrow one's signedness), and the other side is an exact
+ * truncation of the same wide type, a constant, or a value with an
+ * extension_position. */
+static bool compare_widens(const anvil_func_t *func, const anvil_instr_t *compare)
 {
-    bool changed = false;
-    for (anvil_block_t *block = func->blocks; block; block = block->next) {
-        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
-            bool compare = anvil_op_is_compare(instr->op) && instr->num_operands == 2;
-            if (compare) {
-                anvil_value_t *left = exact_source(instr->operands[0]), *right = exact_source(instr->operands[1]);
-                anvil_value_t *wide = left ? left : right;
-                if (!wide || !anvil_type_is_integer(instr->operands[0]->type))
-                    continue;
-                bool is_signed = instr->operands[0]->type->is_signed;
-                bool order = instr->op != ANVIL_OP_CMP_EQ && instr->op != ANVIL_OP_CMP_NE;
-                if (order && wide->type->is_signed != is_signed)
-                    continue;
-                anvil_value_t *sides[2] = {left, right};
-                for (size_t side = 0; side < 2; side++) {
-                    anvil_value_t *operand = instr->operands[side];
-                    if (!sides[side] && operand->kind == ANVIL_VAL_CONST_INT)
-                        sides[side] = anvil_opt_make_const_int(ctx, wide->type, is_signed ? operand->data.i : (int64_t)anvil_const_int_unsigned_value(operand));
-                    else if (!sides[side])
-                        sides[side] = extended_once(func, ctx, operand, wide->type, is_signed);
+    if (!anvil_op_is_compare(compare->op) || compare->num_operands != 2 || !compare->result || !anvil_type_is_integer(compare->operands[0]->type))
+        return false;
+    const anvil_value_t *left = exact_source(compare->operands[0]), *right = exact_source(compare->operands[1]);
+    const anvil_value_t *wide = left ? left : right;
+    if (!wide || !anvil_sem_cmp_types(compare->op, wide->type, wide->type, compare->result->type))
+        return false;
+    if (anvil_op_is_order_compare(compare->op) && wide->type->is_signed != compare->operands[0]->type->is_signed)
+        return false;
+    if (left && right)
+        return anvil_types_equal(left->type, right->type);
+    const anvil_value_t *other = compare->operands[left ? 1 : 0];
+    return other->kind == ANVIL_VAL_CONST_INT || extension_position(func, other);
+}
+
+/* `compare`, planned by plan_widened_compares, reads the wide values: the
+ * exact truncations' sources, a constant or the other value extended by
+ * the narrow type's signedness.  False only on allocation failure. */
+static bool widen_compare(anvil_func_t *func, anvil_ctx_t *ctx, anvil_instr_t *compare)
+{
+    anvil_value_t *sides[2] = {exact_source(compare->operands[0]), exact_source(compare->operands[1])};
+    anvil_value_t *wide = sides[0] ? sides[0] : sides[1];
+    for (size_t side = 0; side < 2; side++) {
+        anvil_value_t *operand = compare->operands[side];
+        if (!sides[side] && operand->kind == ANVIL_VAL_CONST_INT)
+            sides[side] = anvil_opt_make_const_int(ctx, wide->type, anvil_const_int_signed_value(operand));
+        else if (!sides[side])
+            sides[side] = extended_once(func, ctx, operand, wide->type, operand->type->is_signed);
+        if (!sides[side])
+            return false;
+    }
+    compare->operands[0] = sides[0];
+    compare->operands[1] = sides[1];
+    return true;
+}
+
+/* Whether every reader of the exact truncation `narrow` of `wide` is a
+ * compare planned to widen (`widens`, by def-use index) or an extension of
+ * it back to `wide`'s type by its signedness: folding then lets the
+ * truncation die, where folding some readers would keep both values live
+ * (a register copy each, as after a widened loop whose counter's narrow
+ * view goes on into an outer one). */
+static bool folds_entirely(const anvil_def_use_t *uses, const bool *widens, const anvil_value_t *narrow, const anvil_value_t *wide)
+{
+    size_t definition = anvil_def_use_definition(uses, narrow);
+    if (definition == SIZE_MAX)
+        return false;
+    for (size_t use = uses->use_offsets[definition]; use < uses->use_offsets[definition + 1]; use++) {
+        if (!widens[uses->users[use]] && !extends_back(uses->instructions[uses->users[use]], narrow->type, wide->type))
+            return false;
+    }
+    return true;
+}
+
+/* Which compares widen (`widens`, by def-use index): those compare_widens
+ * accepts whose exact truncations then die, a compare dropped when one of
+ * its truncations is read by something that stays narrow, until no
+ * compare drops. */
+static void plan_widened_compares(const anvil_func_t *func, const anvil_def_use_t *uses, bool *widens)
+{
+    for (size_t index = 0; index < uses->count; index++)
+        widens[index] = compare_widens(func, uses->instructions[index]);
+    for (bool dropped = true; dropped;) {
+        dropped = false;
+        for (size_t index = 0; index < uses->count; index++) {
+            const anvil_instr_t *compare = uses->instructions[index];
+            for (size_t side = 0; side < 2 && widens[index]; side++) {
+                const anvil_value_t *wide = exact_source(compare->operands[side]);
+                if (wide && !folds_entirely(uses, widens, compare->operands[side], wide)) {
+                    widens[index] = false;
+                    dropped = true;
                 }
-                if (!sides[0] || !sides[1] || !anvil_types_equal(sides[0]->type, sides[1]->type))
-                    continue;
-                instr->operands[0] = sides[0];
-                instr->operands[1] = sides[1];
-                changed = true;
-                continue;
-            }
-            if ((instr->op == ANVIL_OP_SEXT || instr->op == ANVIL_OP_ZEXT) && instr->num_operands == 1 && instr->result) {
-                anvil_value_t *wide = exact_source(instr->operands[0]);
-                if (wide && anvil_types_equal(wide->type, instr->result->type) &&
-                    instr->operands[0]->type->is_signed == (instr->op == ANVIL_OP_SEXT) &&
-                    anvil_opt_replace_uses_in_func(func, instr->result, wide) > 0)
-                    changed = true;
             }
         }
     }
-    return changed;
+}
+
+/* Exact truncations fold away where the wide value serves.  A compare of
+ * two, or of one and another value (a constant, or a value extended once
+ * where it is defined), compares the wide values, the narrow values being
+ * their extensions by the narrow type's signedness, where the compare
+ * holds for the wide type and the truncations then die
+ * (plan_widened_compares).  An extension of one back to the wide type by
+ * that signedness is the wide value.  The plan allocates nothing; a
+ * failed allocation while folding is an error, the folds made before it
+ * kept. */
+static anvil_pass_result_t fold_exact_truncations(anvil_func_t *func, anvil_ctx_t *ctx)
+{
+    bool exact = false;
+    for (anvil_block_t *block = func->blocks; block && !exact; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr && !exact; instr = instr->next)
+            exact = instr->op == ANVIL_OP_TRUNC && instr->no_wrap;
+    anvil_def_use_t uses = {0};
+    bool *widens = NULL;
+    if (exact) {
+        if (!anvil_def_use_build(func, &uses))
+            return ANVIL_PASS_RUN_ERROR;
+        widens = anvil_ctx_calloc(ctx, uses.count ? uses.count : 1, sizeof(*widens));
+        if (!widens) {
+            anvil_def_use_destroy(&uses);
+            return ANVIL_PASS_RUN_ERROR;
+        }
+        plan_widened_compares(func, &uses, widens);
+    }
+    /* The compares first, as planned: folding the extensions back changes
+     * operands the plan saw. */
+    bool changed = false, failed = false;
+    for (anvil_block_t *block = func->blocks; block && widens && !failed; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr && !failed; instr = instr->next) {
+            size_t index = instr->result ? anvil_def_use_definition(&uses, instr->result) : SIZE_MAX;
+            if (index != SIZE_MAX && widens[index]) {
+                failed = !widen_compare(func, ctx, instr);
+                changed = true;
+            }
+        }
+    }
+    for (anvil_block_t *block = func->blocks; block && !failed; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            anvil_value_t *wide = instr->num_operands == 1 ? exact_source(instr->operands[0]) : NULL;
+            if (wide && extends_back(instr, instr->operands[0]->type, wide->type) && anvil_opt_replace_uses_in_func(func, instr->result, wide) > 0)
+                changed = true;
+        }
+    }
+    free(widens);
+    if (exact)
+        anvil_def_use_destroy(&uses);
+    return failed ? ANVIL_PASS_RUN_ERROR : changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }
 
 /* A compare of extensions of one narrow type (or of one and a constant it
@@ -1357,7 +1456,10 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
     if (widened == ANVIL_PASS_RUN_ERROR)
         return widened;
     changed |= widened == ANVIL_PASS_RUN_CHANGED;
-    changed |= fold_exact_truncations(func, ctx);
+    anvil_pass_result_t folded = fold_exact_truncations(func, ctx);
+    if (folded == ANVIL_PASS_RUN_ERROR)
+        return folded;
+    changed |= folded == ANVIL_PASS_RUN_CHANGED;
     anvil_pass_result_t peeled = peel_gep_indices(func, ctx);
     if (peeled == ANVIL_PASS_RUN_ERROR)
         return peeled;
