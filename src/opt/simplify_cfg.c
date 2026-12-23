@@ -515,15 +515,7 @@ static bool simplify_const_branch(anvil_block_t *block)
         rewrite_phi_predecessor(dead_target, block, NULL, 0);
     }
 
-    /* Convert to unconditional branch. Free the condition operand array
-     * so the BR_COND's allocation doesn't leak. */
-    term->op = ANVIL_OP_BR;
-    term->true_block = target;
-    term->false_block = NULL;
-    anvil_branch_drop_weights(term);
-    free(term->operands);
-    term->operands = NULL;
-    term->num_operands = 0;
+    anvil_opt_make_jump(term, target);
 
     return true;
 }
@@ -640,13 +632,7 @@ static bool fold_two_way_branch(anvil_func_t *func, anvil_block_t *block, bool *
     }
     free(selects);
 
-    term->op = ANVIL_OP_BR;
-    term->true_block = join;
-    term->false_block = NULL;
-    anvil_branch_drop_weights(term);
-    free(term->operands);
-    term->operands = NULL;
-    term->num_operands = 0;
+    anvil_opt_make_jump(term, join);
     if (via_true != block)
         remove_block(func, via_true);
     if (via_false != block)

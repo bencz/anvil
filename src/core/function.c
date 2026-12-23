@@ -305,6 +305,7 @@ anvil_func_t *anvil_func_create(anvil_module_t *mod, const char *name,
      * anvil_func_set_fp_vectorization). */
     func->fp_vectorization = true;
     func->tail_calls = true;
+    func->loop_idioms = true;
     
     /* Add to module's function list */
     func->next = mod->funcs;
@@ -406,6 +407,7 @@ anvil_func_t *anvil_func_declare_linkage(anvil_module_t *mod,
      * anvil_func_set_fp_vectorization). */
     func->fp_vectorization = true;
     func->tail_calls = true;
+    func->loop_idioms = true;
     
     /* Add to module's function list */
     func->next = mod->funcs;
@@ -450,6 +452,12 @@ void anvil_func_set_tail_calls(anvil_func_t *func, bool enabled)
 {
     if (func)
         func->tail_calls = enabled;
+}
+
+void anvil_func_set_loop_idioms(anvil_func_t *func, bool enabled)
+{
+    if (func)
+        func->loop_idioms = enabled;
 }
 
 bool anvil_func_frame_reusable(const anvil_func_t *func)

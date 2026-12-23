@@ -60,7 +60,8 @@ case "$ARCH" in
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
 [ ${#KERNELS[@]} -eq 0 ] && KERNELS=(fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails fpmix fpconst bits edges
-                                     states threshold conditions blocks widesum poly bytesum find forward product hinted convert widen narrow minmax stride2 adjacent factors lanes64 transpose countdown complex variadic byval)
+                                     states threshold conditions blocks widesum poly bytesum find forward product hinted convert widen narrow minmax stride2 adjacent
+                                     factors lanes64 transpose countdown complex variadic byval blocks_inline structs idioms)
 
 # The reference compiler's and qemu's CPU for ANVIL's model MODEL with the
 # feature changes FEATURES ("+avx512vl+nosse4a").  A feature the compiler
@@ -199,9 +200,9 @@ GEN_FLAGS=(--arch="$ARCH" "$OPT")
 REPORT=$MODE
 [ "$HOST_INSNS" = 1 ] && REPORT=count
 if [ "$REPORT" = time ]; then
-    printf "%-8s %10s %10s %7s\n" kernel "$CC(ms)" "anvil(ms)" ratio
+    printf "%-13s %10s %10s %7s\n" kernel "$CC(ms)" "anvil(ms)" ratio
 else
-    printf "%-8s %12s %12s %7s\n" kernel "$CC(insns)" "anvil(insns)" ratio
+    printf "%-13s %12s %12s %7s\n" kernel "$CC(insns)" "anvil(insns)" ratio
 fi
 status=0
 for k in "${KERNELS[@]}"; do
@@ -224,10 +225,10 @@ for k in "${KERNELS[@]}"; do
     fi
     if [ "$REPORT" = time ]; then
         ref=$(best_ms "$WORK/$k.ref"); anvil=$(best_ms "$WORK/$k.anvil")
-        printf "%-8s %10s %10s %7s\n" "$k" "$ref" "$anvil" "$(awk -v a="$anvil" -v r="$ref" 'BEGIN { printf "%.2fx", r ? a / r : 0 }')"
+        printf "%-13s %10s %10s %7s\n" "$k" "$ref" "$anvil" "$(awk -v a="$anvil" -v r="$ref" 'BEGIN { printf "%.2fx", r ? a / r : 0 }')"
     else
         ref=$(insns "$WORK/$k.ref"); anvil=$(insns "$WORK/$k.anvil")
-        printf "%-8s %12s %12s %7s\n" "$k" "$ref" "$anvil" "$(awk -v a="$anvil" -v r="$ref" 'BEGIN { printf "%.2fx", r ? a / r : 0 }')"
+        printf "%-13s %12s %12s %7s\n" "$k" "$ref" "$anvil" "$(awk -v a="$anvil" -v r="$ref" 'BEGIN { printf "%.2fx", r ? a / r : 0 }')"
     fi
 done
 exit $status

@@ -104,10 +104,11 @@ make clean && make
 # for them, so ANVIL keeps loads across them and drops unused pure calls;
 # memcpy, memmove, memset and memcmp run as ANVIL's block operations
 # (inline for small constant sizes), as do copies and zeroing of large
-# structs;
+# structs, and loops that only fill or copy memory one element per pass;
 # a call that never returns (exit, abort, a _Noreturn function) is laid out
 # as a cold path.  -fno-math-errno also clears the math routines' errno
-# write; -fno-builtin / -ffreestanding keep every library call as written.
+# write; -fno-builtin / -ffreestanding keep every library call as written
+# and those loops as loops.
 ./mcc -O2 -fno-math-errno -o output.s input.c
 
 # Signed int arithmetic (+, -, * on int and wider) cannot overflow in ISO C;

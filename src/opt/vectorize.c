@@ -384,7 +384,7 @@ static anvil_value_t *vector_address(slp_tree *tree, anvil_instr_t *anchor, anvi
         anvil_value_t *base = (anvil_value_t *)root;
         anvil_instr_t *cast = bytes ? emit(tree, anchor, ANVIL_OP_BITCAST, bytes, &base, 1) : NULL;
         const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(tree->ctx);
-        anvil_value_t *displacement = arch ? anvil_opt_make_const_int(tree->ctx, arch->ptr_size == 8 ? anvil_type_i64(tree->ctx) : anvil_type_i32(tree->ctx), offset) : NULL;
+        anvil_value_t *displacement = arch ? anvil_opt_make_const_int(tree->ctx, anvil_opt_address_integer(tree->ctx, true), offset) : NULL;
         anvil_value_t *gep_ops[] = {cast ? cast->result : NULL, displacement};
         anvil_instr_t *gep = cast && displacement ? emit(tree, anchor, ANVIL_OP_GEP, bytes, gep_ops, 2) : NULL;
         if (!gep)

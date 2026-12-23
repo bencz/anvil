@@ -19,6 +19,7 @@
  * counts bits without the generic sequence (anvil_bit_operation_native). */
 #include "anvil/anvil_analysis.h"
 #include "anvil/anvil_opt.h"
+#include "loop_utils.h"
 #include "opt_utils.h"
 #include "loop_utils.h"
 
@@ -260,24 +261,9 @@ static bool rewrite(anvil_ctx_t *ctx, closed_loop_t *plan)
         closed_term_t *term = &plan->terms[index];
         first_made[index] = made_count;
         anvil_type_t *type = term->update->result->type;
-        anvil_value_t *count = trips;
-        if (!anvil_types_equal(type, count_type))
-        {
-            anvil_op_t resize = anvil_opt_resize_op(anvil_type_bit_width(count_type), anvil_type_bit_width(type), false);
-            anvil_instr_t *cast = anvil_opt_make_instr(ctx, resize, type, trips, NULL, "closed");
-            if (!cast)
-                return false;
-            made[made_count++] = cast;
-            count = cast->result;
-        }
-        else if (!anvil_types_equal(type, count_type))
-        {
-            anvil_instr_t *cast = anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, type, trips, NULL, "closed");
-            if (!cast)
-                return false;
-            made[made_count++] = cast;
-            count = cast->result;
-        }
+        anvil_value_t *count = anvil_opt_unsigned_as(ctx, trips, type, made, &made_count);
+        if (!count)
+            return false;
         anvil_value_t *addend = term->update->operands[term->addend];
         anvil_instr_t *product = anvil_opt_is_one(addend) ? NULL : anvil_opt_make_instr(ctx, ANVIL_OP_MUL, type, addend, count, "closed");
         if (!anvil_opt_is_one(addend) && !product)

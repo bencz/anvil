@@ -51,6 +51,7 @@ typedef enum {
     ANVIL_PASS_LOOP_TABLE,     /* Loops storing constants per index become read-only tables (O2+) */
     ANVIL_PASS_SWITCH_TABLE,   /* Switches choosing constants become table lookups (O2+) */
     ANVIL_PASS_CLOSED_FORM,    /* Loops counting to zero that only add invariants run in closed form (O2+) */
+    ANVIL_PASS_LOOP_IDIOM,     /* Loops filling or copying memory become block operations (O2+) */
     ANVIL_PASS_COUNT
 } anvil_pass_id_t;
 
@@ -231,6 +232,9 @@ anvil_pass_result_t anvil_pass_runtime_unroll(anvil_func_t *func);
 anvil_pass_result_t anvil_pass_loop_table(anvil_func_t *func);
 anvil_pass_result_t anvil_pass_switch_table(anvil_func_t *func);
 anvil_pass_result_t anvil_pass_closed_form(anvil_func_t *func);
+/* Counted loops that only fill or copy memory one element per iteration
+ * become block memory operations (anvil_func_set_loop_idioms). */
+anvil_pass_result_t anvil_pass_loop_idiom(anvil_func_t *func);
 
 /* After optimization, before a backend lowers the module: recomputes each
  * address (GEP) in the other blocks that load or store through it, so the

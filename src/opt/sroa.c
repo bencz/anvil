@@ -8,7 +8,20 @@
  * assembles them: a load ors their bits together at their places in the
  * target's byte order, a store takes each slice's bits out of its value;
  * a store must cover whole slices without gaps, a load reads the bytes no
- * slice holds as zero. */
+ * slice holds as zero.
+ *
+ * A block copy, move or fill of a constant size between the aggregate and
+ * other memory becomes the loads and stores of the slices inside its range
+ * (a slice it overlaps must lie inside it), at the matching offsets of the
+ * other pointer; a fill stores its byte replicated.  The bytes of such a
+ * range no access reaches become integer slices where a block operation
+ * writes them; a copy out of the aggregate skips the bytes none writes
+ * (they are uninitialized).  A copy onto itself goes.  A scalar allocation
+ * a block operation touches splits the same way, for mem2reg.  A compare, a
+ * volatile operation, one of a variable size, one between two places of the
+ * aggregate or one of more slices than the lowering makes accesses keeps it
+ * in memory. */
+#include "anvil/anvil_analysis.h"
 #include "anvil/anvil_opt.h"
 #include "opt_utils.h"
 
@@ -43,13 +56,25 @@ typedef struct {
     anvil_value_t *value;
 } aggregate_rewrite_t;
 
+/* A block memory operation on the aggregate, at `offset` for `size` bytes
+ * (its destination's when `writes`).  `self`: a copy or move onto itself. */
+typedef struct {
+    anvil_instr_t *op;
+    size_t offset;
+    size_t size;
+    bool writes;
+    bool self;
+} aggregate_block_t;
+
 typedef struct {
     aggregate_address_t *addresses;
     aggregate_range_t *ranges;
     aggregate_rewrite_t *rewrites;
+    aggregate_block_t *blocks;
     size_t address_count;
     size_t range_count;
     size_t rewrite_count;
+    size_t block_count;
     size_t capacity;
     size_t object_size;
     bool big_endian;
@@ -59,6 +84,11 @@ typedef struct {
  * extension, shift, or; a store: shift, truncation, conversion, store) and
  * besides them (the value's or the result's conversion). */
 enum { WIDE_PER_SLICE = 5, WIDE_EXTRA = 1 };
+
+/* The instructions a block operation makes per slice (a copy: the other
+ * pointer's byte view, offset and typed address, the load and the store; a
+ * fill: the byte extended, replicated, converted, and the store). */
+enum { BLOCK_PER_SLICE = 5 };
 
 static bool address_offset(const anvil_instr_t *instr, size_t base, size_t *offset)
 {
@@ -133,6 +163,33 @@ static bool register_access(aggregate_plan_t *plan, aggregate_address_t *address
     return true;
 }
 
+/* Block operation `instr` reaching the aggregate through `address` as its
+ * `operand`: its range recorded, or its copy onto itself marked. */
+static bool register_block(aggregate_plan_t *plan, const aggregate_address_t *address, anvil_instr_t *instr, size_t operand)
+{
+    const anvil_value_t *pointer;
+    size_t size;
+    if (instr->op == ANVIL_OP_MEM_COMPARE || instr->memory_access.is_volatile || !anvil_memory_block_range(instr, operand, &pointer, &size) ||
+        size == ANVIL_MEMORY_SIZE_UNKNOWN || address->offset > plan->object_size || size > plan->object_size - address->offset)
+        return false;
+
+    for (size_t index = 0; index < plan->block_count; index++)
+    {
+        aggregate_block_t *block = &plan->blocks[index];
+        if (block->op != instr)
+            continue;
+        if (block->offset != address->offset)
+            return false;
+        block->self = true;
+        return true;
+    }
+
+    if (plan->block_count == plan->capacity)
+        return false;
+    plan->blocks[plan->block_count++] = (aggregate_block_t){ .op = instr, .offset = address->offset, .size = size, .writes = operand == ANVIL_MEM_OPERAND_DST };
+    return true;
+}
+
 /* The addresses `instr` derives from address `address_index` of the plan,
  * and the accesses through it; false when it reads the address otherwise. */
 static bool collect_address_reader(aggregate_plan_t *plan, size_t address_index, anvil_instr_t *instr)
@@ -162,10 +219,15 @@ static bool collect_address_reader(aggregate_plan_t *plan, size_t address_index,
             if (instr->memory_access.is_volatile || !register_access(plan, address, instr->op == ANVIL_OP_STORE))
                 return false;
         }
+        else if (anvil_op_is_mem(instr->op) && operand != ANVIL_MEM_OPERAND_SIZE)
+        {
+            if (!register_block(plan, address, instr, operand))
+                return false;
+        }
         else
         {
-            /* Address identity, escapes, bulk copies and reinterpretation
-             * may observe layout or aliasing that splitting would change. */
+            /* Address identity, escapes and reinterpretation may
+             * observe layout or aliasing that splitting would change. */
             return false;
         }
     }
@@ -260,6 +322,110 @@ static bool integer_slices(anvil_ctx_t *ctx, const anvil_arch_info_t *arch, aggr
         slice->type = anvil_type_int_of_width(ctx, (unsigned)(8 * slice->size), false);
         if (!slice->type)
             return false;
+    }
+    return true;
+}
+
+/* The slice holding byte `at`, SIZE_MAX for none. */
+static size_t slice_at(const aggregate_plan_t *plan, size_t at)
+{
+    for (size_t index = 0; index < plan->range_count; index++)
+    {
+        const aggregate_range_t *range = &plan->ranges[index];
+        if (range->slice && range->offset <= at && at - range->offset < range->size)
+            return index;
+    }
+    return SIZE_MAX;
+}
+
+/* Where the bytes from `at` (no slice's) stop being alike: the first start
+ * or end of a range or of a block operation's range past `at`, `end` at
+ * most.  A slice made there lies inside or outside each of them. */
+static size_t gap_end(const aggregate_plan_t *plan, size_t at, size_t end)
+{
+    size_t stop = end;
+    for (size_t index = 0; index < plan->range_count + plan->block_count; index++)
+    {
+        bool range = index < plan->range_count;
+        const aggregate_block_t *block = range ? NULL : &plan->blocks[index - plan->range_count];
+        if (block && block->self)
+            continue;
+        size_t first = range ? plan->ranges[index].offset : block->offset;
+        size_t last = first + (range ? plan->ranges[index].size : block->size);
+        if (first > at && first < stop)
+            stop = first;
+        if (last > at && last < stop)
+            stop = last;
+    }
+    return stop;
+}
+
+/* Whether a block operation writes byte `at` of the aggregate. */
+static bool block_written(const aggregate_plan_t *plan, size_t at)
+{
+    for (size_t index = 0; index < plan->block_count; index++)
+    {
+        const aggregate_block_t *block = &plan->blocks[index];
+        if (block->writes && !block->self && block->offset <= at && at - block->offset < block->size)
+            return true;
+    }
+    return false;
+}
+
+/* The slices of the block operations' ranges: each slice one overlaps lies
+ * inside it and holds no boolean (else `*fits` is false), and its bytes
+ * move as bits; the bytes no slice holds that a block operation writes get
+ * integer slices, `word` wide at most and aligned to their size.  At most
+ * ANVIL_OPT_MEM_STRAIGHT_ACCESSES slices per operation.  False only on a failed
+ * allocation. */
+static bool cover_blocks(anvil_ctx_t *ctx, const anvil_arch_info_t *arch, aggregate_plan_t *plan, bool *fits)
+{
+    *fits = !plan->block_count || arch;
+    size_t room = plan->capacity;
+    size_t word = arch ? anvil_opt_mem_scalar_bytes(arch) : 0;
+    for (size_t index = 0; *fits && index < plan->block_count; index++)
+    {
+        const aggregate_block_t *block = &plan->blocks[index];
+        size_t slices = 0, end = block->offset + block->size;
+        for (size_t at = block->offset; !block->self && *fits && at < end;)
+        {
+            size_t found = slice_at(plan, at);
+            if (found != SIZE_MAX)
+            {
+                aggregate_range_t *slice = &plan->ranges[found];
+                *fits = slice->offset >= block->offset && slice->offset + slice->size <= end && slice->type->kind != ANVIL_TYPE_I1 &&
+                        ++slices <= ANVIL_OPT_MEM_STRAIGHT_ACCESSES;
+                slice->bits_stored = true;
+                at = slice->offset + slice->size;
+                continue;
+            }
+            size_t stop = gap_end(plan, at, end);
+            if (!block_written(plan, at))
+            {
+                at = stop;
+                continue;
+            }
+            size_t width = word;
+            while (width > 1 && (at % width || width > stop - at))
+                width /= 2;
+            if (plan->range_count == room)
+            {
+                if (room > SIZE_MAX / 2 / sizeof(*plan->ranges))
+                    return false;
+                aggregate_range_t *grown = anvil_ctx_realloc(ctx, plan->ranges, 2 * room * sizeof(*plan->ranges));
+                if (!grown)
+                    return false;
+                plan->ranges = grown;
+                room *= 2;
+            }
+            anvil_type_t *type = anvil_type_int_of_width(ctx, (unsigned)(8 * width), false);
+            if (!type)
+                return false;
+            plan->ranges[plan->range_count++] =
+                (aggregate_range_t){ .offset = at, .size = width, .type = type, .slice = true, .stored = true, .bits_stored = true };
+            *fits = ++slices <= ANVIL_OPT_MEM_STRAIGHT_ACCESSES;
+            at += width;
+        }
     }
     return true;
 }
@@ -396,6 +562,82 @@ static bool prepare_wide(anvil_ctx_t *ctx, const aggregate_plan_t *plan, aggrega
     return true;
 }
 
+/* One slice of a block operation: a fill's byte replicated and stored in
+ * it, or its bytes loaded from or stored to the other pointer. */
+static bool prepare_block_slice(anvil_ctx_t *ctx, const aggregate_block_t *block, aggregate_rewrite_t *rewrite, const aggregate_range_t *slice)
+{
+    anvil_instr_t *op = block->op;
+    anvil_value_t *allocation = slice->allocation->result;
+    anvil_type_t *store_type = anvil_type_void(ctx);
+    if (op->op == ANVIL_OP_MEM_FILL)
+    {
+        anvil_value_t *byte = op->operands[ANVIL_MEM_OPERAND_SRC], *bits = byte;
+        anvil_type_t *integer = anvil_type_int_of_width(ctx, (unsigned)(8 * slice->size), false);
+        if (!integer)
+            return false;
+        if (anvil_opt_is_const_int(byte))
+        {
+            bits = anvil_opt_make_const_int(ctx, integer, (int64_t)anvil_opt_replicated_byte((uint8_t)anvil_const_int_bits(byte), (unsigned)slice->size));
+        }
+        else if (slice->size > 1)
+        {
+            anvil_instr_t *wide = made(ctx, rewrite, ANVIL_OP_ZEXT, integer, byte, NULL, "scalarized.bits");
+            anvil_value_t *ones = anvil_opt_make_const_int(ctx, integer, (int64_t)anvil_opt_replicated_byte(1, (unsigned)slice->size));
+            anvil_instr_t *spread = wide && ones ? made(ctx, rewrite, ANVIL_OP_MUL, integer, wide->result, ones, "scalarized.bits") : NULL;
+            bits = spread ? spread->result : NULL;
+        }
+        if (bits && !anvil_types_equal(bits->type, slice->type))
+        {
+            anvil_instr_t *cast = made(ctx, rewrite, scalar_conversion(bits->type, slice->type), slice->type, bits, NULL, "scalarized.value");
+            bits = cast ? cast->result : NULL;
+        }
+        return bits && made(ctx, rewrite, ANVIL_OP_STORE, store_type, bits, allocation, NULL);
+    }
+
+    size_t offset = slice->offset - block->offset;
+    if (block->writes)
+    {
+        anvil_instr_t *source = anvil_opt_offset_address(ctx, op->operands[ANVIL_MEM_OPERAND_SRC], offset, slice->type, rewrite->made, &rewrite->count);
+        anvil_instr_t *load = source ? made(ctx, rewrite, ANVIL_OP_LOAD, slice->type, source->result, NULL, "scalarized.load") : NULL;
+        return load && made(ctx, rewrite, ANVIL_OP_STORE, store_type, load->result, allocation, NULL);
+    }
+    anvil_instr_t *load = made(ctx, rewrite, ANVIL_OP_LOAD, slice->type, allocation, NULL, "scalarized.load");
+    anvil_instr_t *target = load ? anvil_opt_offset_address(ctx, op->operands[ANVIL_MEM_OPERAND_DST], offset, slice->type, rewrite->made, &rewrite->count) : NULL;
+    return target && made(ctx, rewrite, ANVIL_OP_STORE, store_type, load->result, target->result, NULL);
+}
+
+/* Each block operation's rewrite: its slices' loads and stores in offset
+ * order (a copy onto itself: none). */
+static bool prepare_blocks(anvil_ctx_t *ctx, aggregate_plan_t *plan)
+{
+    for (size_t index = 0; index < plan->block_count; index++)
+    {
+        const aggregate_block_t *block = &plan->blocks[index];
+        if (plan->rewrite_count == plan->capacity)
+            return false;
+        aggregate_rewrite_t *rewrite = &plan->rewrites[plan->rewrite_count++];
+        *rewrite = (aggregate_rewrite_t){ .access = block->op };
+        size_t slices = 0, end = block->offset + block->size;
+        for (size_t other = 0; !block->self && other < plan->range_count; other++)
+            slices += plan->ranges[other].slice && plan->ranges[other].offset >= block->offset && plan->ranges[other].offset < end;
+        if (slices && !(rewrite->made = anvil_ctx_calloc(ctx, BLOCK_PER_SLICE * slices, sizeof(*rewrite->made))))
+            return false;
+        for (size_t at = block->offset; slices && at < end;)
+        {
+            size_t found = slice_at(plan, at);
+            if (found == SIZE_MAX)
+            {
+                at = gap_end(plan, at, end);
+                continue;
+            }
+            if (!prepare_block_slice(ctx, block, rewrite, &plan->ranges[found]))
+                return false;
+            at = plan->ranges[found].offset + plan->ranges[found].size;
+        }
+    }
+    return true;
+}
+
 static bool prepare_slices(anvil_func_t *func, aggregate_plan_t *plan)
 {
     anvil_ctx_t *ctx = func->parent->ctx;
@@ -412,6 +654,11 @@ static bool prepare_slices(anvil_func_t *func, aggregate_plan_t *plan)
         if (!range->allocation)
             return false;
     }
+
+    /* The block operations' rewrites go first: an operation may read a load
+     * another rewrite replaces, whose new value then reaches its copies. */
+    if (!prepare_blocks(ctx, plan))
+        return false;
 
     /* The accesses of another type than their slice's and the wide ones. */
     for (size_t index = 0; index < plan->address_count; index++)
@@ -488,6 +735,60 @@ static void free_plan(aggregate_plan_t *plan)
     free(plan->addresses);
     free(plan->ranges);
     free(plan->rewrites);
+    free(plan->blocks);
+}
+
+/* The roots (anvil_memory_offset) of the block operations' pointers, into
+ * `*roots` (NULL for none). */
+static bool block_roots(anvil_ctx_t *ctx, anvil_func_t *func, const anvil_value_t ***roots, size_t *count)
+{
+    size_t capacity = 0;
+    *roots = NULL;
+    *count = 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            capacity += anvil_op_is_mem(instr->op) ? ANVIL_MEM_OPERAND_SRC - ANVIL_MEM_OPERAND_DST + 1 : 0;
+    if (!capacity)
+        return true;
+    *roots = anvil_ctx_calloc(ctx, capacity, sizeof(**roots));
+    if (!*roots)
+        return false;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            for (size_t operand = ANVIL_MEM_OPERAND_DST; anvil_op_is_mem(instr->op) && operand <= ANVIL_MEM_OPERAND_SRC; operand++)
+            {
+                const anvil_value_t *pointer, *root;
+                size_t size;
+                int64_t offset;
+                if (anvil_memory_block_range(instr, operand, &pointer, &size) && anvil_memory_offset(pointer, &root, &offset))
+                    (*roots)[(*count)++] = root;
+            }
+    return true;
+}
+
+static bool block_root(const anvil_value_t *const *roots, size_t count, const anvil_value_t *value)
+{
+    for (size_t index = 0; index < count; index++)
+        if (roots[index] == value)
+            return true;
+    return false;
+}
+
+/* The function's instructions: a bound of every list of a plan. */
+static bool instruction_count(anvil_func_t *func, size_t *count)
+{
+    *count = 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+        {
+            if (*count == SIZE_MAX)
+            {
+                anvil_set_error(func->parent->ctx, ANVIL_ERR_NOMEM, "Aggregate analysis size overflow");
+                return false;
+            }
+            (*count)++;
+        }
+    return true;
 }
 
 anvil_pass_result_t anvil_pass_sroa(anvil_func_t *func)
@@ -500,22 +801,12 @@ anvil_pass_result_t anvil_pass_sroa(anvil_func_t *func)
     if (func->is_declaration || !func->entry)
         return ANVIL_PASS_RUN_UNCHANGED;
 
-    size_t capacity = 0;
-    for (anvil_block_t *block = func->blocks; block; block = block->next)
-    {
-        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
-        {
-            if (capacity == SIZE_MAX)
-            {
-                anvil_set_error(ctx, ANVIL_ERR_NOMEM, "Aggregate analysis size overflow");
-                return ANVIL_PASS_RUN_ERROR;
-            }
-
-            capacity++;
-        }
-    }
-
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    const anvil_value_t **roots;
+    size_t root_count;
+    if (!block_roots(ctx, func, &roots, &root_count))
+        return ANVIL_PASS_RUN_ERROR;
+
     anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
     anvil_opt_uses_t uses;
     anvil_opt_uses_build(&uses, func);
@@ -524,19 +815,32 @@ anvil_pass_result_t anvil_pass_sroa(anvil_func_t *func)
         if (instr->op != ANVIL_OP_ALLOCA || instr->num_operands)
             continue;
 
+        /* A scalar one only where a block operation touches it: mem2reg
+         * promotes the others. */
         anvil_type_t *type = instr->result->type->data.pointee;
-        if (type->kind != ANVIL_TYPE_STRUCT && type->kind != ANVIL_TYPE_ARRAY)
+        bool aggregate = type->kind == ANVIL_TYPE_STRUCT || type->kind == ANVIL_TYPE_ARRAY;
+        if (!aggregate && !(scalar_access_type(type) && block_root(roots, root_count, instr->result)))
             continue;
+
+        /* Counted for each object: splitting one turns its block
+         * operations into accesses to the others. */
+        size_t capacity;
+        if (!instruction_count(func, &capacity))
+        {
+            result = ANVIL_PASS_RUN_ERROR;
+            break;
+        }
 
         aggregate_plan_t plan = { .capacity = capacity, .object_size = type->size, .big_endian = arch && arch->endian == ANVIL_ENDIAN_BIG };
         plan.addresses = anvil_ctx_calloc(ctx, capacity, sizeof(*plan.addresses));
         plan.ranges = anvil_ctx_calloc(ctx, capacity, sizeof(*plan.ranges));
         plan.rewrites = anvil_ctx_calloc(ctx, capacity, sizeof(*plan.rewrites));
-        if (!plan.addresses || !plan.ranges || !plan.rewrites)
+        plan.blocks = anvil_ctx_calloc(ctx, capacity, sizeof(*plan.blocks));
+        if (!plan.addresses || !plan.ranges || !plan.rewrites || !plan.blocks)
         {
             free_plan(&plan);
-            anvil_opt_uses_destroy(&uses);
-            return ANVIL_PASS_RUN_ERROR;
+            result = ANVIL_PASS_RUN_ERROR;
+            break;
         }
 
         plan.addresses[plan.address_count++] = (aggregate_address_t){ .pointer = instr->result, .range = SIZE_MAX };
@@ -544,7 +848,12 @@ anvil_pass_result_t anvil_pass_sroa(anvil_func_t *func)
         for (size_t index = 0; eligible && index < plan.address_count; index++)
             eligible = collect_address_users(func, &uses, &plan, index);
 
-        if (eligible && partition_ranges(&plan))
+        bool fits = eligible && partition_ranges(&plan);
+        if (fits && !cover_blocks(ctx, arch, &plan, &fits))
+        {
+            result = ANVIL_PASS_RUN_ERROR;
+        }
+        else if (fits)
         {
             if (integer_slices(ctx, arch, &plan) && prepare_slices(func, &plan))
             {
@@ -562,8 +871,9 @@ anvil_pass_result_t anvil_pass_sroa(anvil_func_t *func)
             break;
     }
 
+    free(roots);
     anvil_opt_uses_destroy(&uses);
-    if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
-        return ANVIL_PASS_RUN_ERROR;
+    if (result != ANVIL_PASS_RUN_ERROR && anvil_ctx_get_last_error(ctx) != ANVIL_OK)
+        result = ANVIL_PASS_RUN_ERROR;
     return result;
 }

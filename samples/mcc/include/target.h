@@ -29,6 +29,11 @@ typedef struct
      * aligned unit of its declared type holding it, where no other member
      * shares that unit (AAPCS64 8.1.8.5). */
     bool volatile_bitfield_containers;
+    /* The C library's memmove is slower than ANVIL's expansion (the i386
+     * glibc measured, 2.44 i686 with no variants chosen at run time: `rep
+     * movsl` in both directions), so block moves are not sent to it
+     * (docs/CODEGEN.md gives the measurements). */
+    bool slow_library_move;
     const char *size_type;
     const char *ptrdiff_type;
     const char *wchar_type;

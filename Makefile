@@ -149,6 +149,7 @@ OPT_SRCS = \
 	$(SRC_DIR)/opt/tail_recursion.c \
 	$(SRC_DIR)/opt/runtime_unroll.c \
 	$(SRC_DIR)/opt/closed_form.c \
+	$(SRC_DIR)/opt/loop_idiom.c \
 	$(SRC_DIR)/opt/loop_table.c \
 	$(SRC_DIR)/opt/switch_table.c \
 	$(SRC_DIR)/opt/codegen_prepare.c \
@@ -270,6 +271,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/printer_data_regression \
 	$(BUILD_DIR)/tests/decimal_regression \
 	$(BUILD_DIR)/tests/mem_ops_regression \
+	$(BUILD_DIR)/tests/loop_idiom_regression \
 	$(BUILD_DIR)/tests/decimal_routine_regression \
 	$(BUILD_DIR)/tests/arch_info_regression \
 	$(BUILD_DIR)/tests/context_error_regression \

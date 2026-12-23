@@ -188,8 +188,6 @@ static void passes_see_writes(void)
         anvil_build_ret(f.ctx, result);
         anvil_pass_dead_store(f.func);
         anvil_pass_dce(f.func);
-        anvil_pass_mem2reg(f.func);
-        anvil_pass_sroa(f.func);
         CHECK(count_ops(f.func, ANVIL_OP_STORE) == 1 && count_mem_ops(f.func) == 1, "a store a block read sees stays (%s)",
               anvil_op_info(readers[r])->name);
         CHECK(verified(f.mod), "the passes leave verifiable IR");
@@ -741,6 +739,393 @@ static void dse_covering_destination(void)
     }
 }
 
+/* SROA, mem2reg and the cleanups; whether SROA changed the function. */
+static bool split(fixture_t *f)
+{
+    bool changed = anvil_pass_sroa(f->func) == ANVIL_PASS_RUN_CHANGED;
+    anvil_pass_mem2reg(f->func);
+    anvil_pass_const_fold(f->func);
+    anvil_pass_copy_prop(f->func);
+    anvil_pass_dce(f->func);
+    return changed;
+}
+
+static const anvil_value_t *returned_value(const fixture_t *f)
+{
+    for (const anvil_block_t *block = f->func->blocks; block; block = block->next)
+        if (block->last && block->last->op == ANVIL_OP_RET && block->last->num_operands)
+            return block->last->operands[0];
+    return NULL;
+}
+
+static anvil_value_t *byte_at(fixture_t *f, anvil_value_t *pointer, int64_t offset, const char *name)
+{
+    anvil_value_t *bytes = anvil_build_bitcast(f->ctx, pointer, f->bytes, name);
+    anvil_value_t *index[] = {anvil_const_i64(f->ctx, offset)};
+    return offset ? anvil_build_gep(f->ctx, anvil_type_i8(f->ctx), bytes, index, 1, name) : bytes;
+}
+
+/* Small constant copies and fills of a local split into its slices on every target: the local and the operations go,
+ * the fields flow as values. */
+static void sroa_splits_blocks(anvil_arch_t arch)
+{
+    /* struct {i32 a; f64 b} t = *p0; return t.a: a load of p0's first word. */
+    fixture_t f = fixture(arch, anvil_type_i32, "copy_in");
+    anvil_type_t *pair_fields[] = {anvil_type_i32(f.ctx), anvil_type_f64(f.ctx)};
+    anvil_type_t *pair = anvil_type_struct(f.ctx, "pair", pair_fields, 2);
+    anvil_value_t *t = anvil_build_alloca(f.ctx, pair, "t");
+    anvil_build_mem_copy(f.ctx, byte_at(&f, t, 0, "t.bytes"), param(&f, 0), size_constant(&f, pair->size), NULL);
+    anvil_build_ret(f.ctx, anvil_build_load(f.ctx, anvil_type_i32(f.ctx), anvil_build_struct_gep(f.ctx, pair, t, 0, "a.at"), "a"));
+    CHECK(split(&f), "a copy into a struct splits (arch %d)", arch);
+    const anvil_value_t *value = returned_value(&f);
+    CHECK(count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && value && value->kind == ANVIL_VAL_INSTR &&
+              value->data.instr->op == ANVIL_OP_LOAD && verified(f.mod),
+          "the field is a load of the source (arch %d)", arch);
+    release(&f);
+
+    /* struct {i64; i32; i16; i8} t = *p0; *p1 = t: loads of p0 stored to p1, padding included. */
+    f = fixture(arch, anvil_type_i32, "through");
+    anvil_type_t *mixed_fields[] = {anvil_type_i64(f.ctx), anvil_type_i32(f.ctx), anvil_type_i16(f.ctx), anvil_type_i8(f.ctx)};
+    anvil_type_t *mixed = anvil_type_struct(f.ctx, "mixed", mixed_fields, 4);
+    t = anvil_build_alloca(f.ctx, mixed, "t");
+    anvil_build_mem_copy(f.ctx, byte_at(&f, t, 0, "in"), param(&f, 0), size_constant(&f, mixed->size), NULL);
+    anvil_build_mem_move(f.ctx, param(&f, 1), byte_at(&f, t, 0, "out"), size_constant(&f, mixed->size), NULL);
+    anvil_build_ret(f.ctx, anvil_const_i32(f.ctx, 0));
+    CHECK(split(&f), "a copy through a struct splits (arch %d)", arch);
+    size_t loads = count_ops(f.func, ANVIL_OP_LOAD), stores = count_ops(f.func, ANVIL_OP_STORE);
+    CHECK(count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && loads && loads == stores && verified(f.mod),
+          "the copy through is loads and stores (arch %d: %zu, %zu)", arch, loads, stores);
+    release(&f);
+
+    /* i32 t[4]; fill t with 0x5A; return t[2]: the constant. */
+    f = fixture(arch, anvil_type_i32, "fill");
+    anvil_type_t *words = anvil_type_array(f.ctx, anvil_type_i32(f.ctx), 4);
+    t = anvil_build_alloca(f.ctx, words, "t");
+    anvil_build_mem_fill(f.ctx, byte_at(&f, t, 0, "t.bytes"), anvil_const_u8(f.ctx, 0x5A), size_constant(&f, 16), NULL);
+    anvil_value_t *two[] = {anvil_const_i64(f.ctx, 0), anvil_const_i64(f.ctx, 2)};
+    anvil_build_ret(f.ctx, anvil_build_load(f.ctx, anvil_type_i32(f.ctx), anvil_build_gep(f.ctx, words, t, two, 2, "t2"), "word"));
+    CHECK(split(&f), "a fill splits (arch %d)", arch);
+    value = returned_value(&f);
+    CHECK(count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && value && value->kind == ANVIL_VAL_CONST_INT && (anvil_const_int_bits(value) & 0xFFFFFFFFu) == 0x5A5A5A5Au &&
+              verified(f.mod),
+          "the filled word is 0x5A5A5A5A (arch %d)", arch);
+    release(&f);
+
+    /* struct {ptr; f32; i16} t; fill t with a run-time byte; return (i32)t.c: the byte replicated by a multiplication. */
+    f = fixture(arch, anvil_type_i32, "fill_variable");
+    anvil_type_t *kinds_fields[] = {f.bytes, anvil_type_f32(f.ctx), anvil_type_i16(f.ctx)};
+    anvil_type_t *kinds = anvil_type_struct(f.ctx, "kinds", kinds_fields, 3);
+    t = anvil_build_alloca(f.ctx, kinds, "t");
+    anvil_value_t *byte = anvil_build_trunc(f.ctx, param(&f, 2), anvil_type_u8(f.ctx), "byte");
+    anvil_build_mem_fill(f.ctx, byte_at(&f, t, 0, "t.bytes"), byte, size_constant(&f, kinds->size), NULL);
+    anvil_value_t *c = anvil_build_load(f.ctx, anvil_type_i16(f.ctx), anvil_build_struct_gep(f.ctx, kinds, t, 2, "c.at"), "c");
+    anvil_value_t *b = anvil_build_load(f.ctx, anvil_type_f32(f.ctx), anvil_build_struct_gep(f.ctx, kinds, t, 1, "b.at"), "b");
+    anvil_value_t *a = anvil_build_load(f.ctx, f.bytes, anvil_build_struct_gep(f.ctx, kinds, t, 0, "a.at"), "a");
+    anvil_build_store(f.ctx, b, anvil_build_bitcast(f.ctx, param(&f, 1), anvil_type_ptr(f.ctx, anvil_type_f32(f.ctx)), "b.out"));
+    anvil_build_store(f.ctx, a, anvil_build_bitcast(f.ctx, param(&f, 0), anvil_type_ptr(f.ctx, f.bytes), "a.out"));
+    anvil_build_ret(f.ctx, anvil_build_sext(f.ctx, c, anvil_type_i32(f.ctx), "c.wide"));
+    CHECK(split(&f), "a fill of a run-time byte splits (arch %d)", arch);
+    CHECK(count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && count_ops(f.func, ANVIL_OP_MUL) >= 1 && verified(f.mod),
+          "the byte is replicated into pointer, floating and integer fields (arch %d)", arch);
+    release(&f);
+
+    /* i32 t[4]; copy the global table (16 bytes) into t and t to it at 4: loads and stores of the global's address. */
+    f = fixture(arch, anvil_type_i32, "global");
+    anvil_value_t *table = anvil_module_add_global(f.mod, "table", anvil_type_array(f.ctx, anvil_type_i8(f.ctx), 20), ANVIL_LINK_EXTERNAL);
+    t = anvil_build_alloca(f.ctx, anvil_type_array(f.ctx, anvil_type_i32(f.ctx), 4), "t");
+    anvil_build_mem_copy(f.ctx, byte_at(&f, t, 0, "t.bytes"), table, size_constant(&f, 16), NULL);
+    anvil_value_t *index4[] = {anvil_const_i64(f.ctx, 0), anvil_const_i64(f.ctx, 4)};
+    anvil_value_t *later = anvil_build_gep(f.ctx, anvil_type_array(f.ctx, anvil_type_i8(f.ctx), 20), table, index4, 2, "later");
+    anvil_build_mem_copy(f.ctx, later, byte_at(&f, t, 0, "t.out"), size_constant(&f, 16), NULL);
+    anvil_build_ret(f.ctx, anvil_const_i32(f.ctx, 0));
+    CHECK(split(&f) && count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && verified(f.mod), "a copy from and to a global splits (arch %d)",
+          arch);
+    char *assembly = NULL;
+    size_t length = 0;
+    CHECK(anvil_module_codegen(f.mod, &assembly, &length) == ANVIL_OK, "the split copies compile (arch %d)", arch);
+    free(assembly);
+    release(&f);
+
+    /* i32 x; copy 4 bytes of p0 into x; return x: a scalar the copy touches is promoted. */
+    f = fixture(arch, anvil_type_i32, "scalar");
+    t = anvil_build_alloca(f.ctx, anvil_type_i32(f.ctx), "x");
+    anvil_build_mem_copy(f.ctx, byte_at(&f, t, 0, "x.bytes"), param(&f, 0), size_constant(&f, 4), NULL);
+    anvil_build_ret(f.ctx, anvil_build_load(f.ctx, anvil_type_i32(f.ctx), t, "x.value"));
+    CHECK(split(&f) && count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && verified(f.mod),
+          "a scalar a copy fills is promoted (arch %d)", arch);
+    release(&f);
+
+    /* t.a = 9; copy or move t onto itself (through two addresses for the move); return t.a: 9. */
+    for (int move = 0; move < 2; move++) {
+        f = fixture(arch, anvil_type_i32, "itself");
+        pair_fields[0] = anvil_type_i32(f.ctx);
+        pair_fields[1] = anvil_type_f64(f.ctx);
+        pair = anvil_type_struct(f.ctx, "pair", pair_fields, 2);
+        t = anvil_build_alloca(f.ctx, pair, "t");
+        anvil_build_store(f.ctx, anvil_const_i32(f.ctx, 9), anvil_build_struct_gep(f.ctx, pair, t, 0, "a.at"));
+        anvil_value_t *whole = byte_at(&f, t, 0, "t.bytes");
+        if (move)
+            anvil_build_mem_move(f.ctx, byte_at(&f, t, 0, "t.again"), whole, size_constant(&f, pair->size), NULL);
+        else
+            anvil_build_mem_copy(f.ctx, whole, whole, size_constant(&f, pair->size), NULL);
+        anvil_build_ret(f.ctx, anvil_build_load(f.ctx, anvil_type_i32(f.ctx), anvil_build_struct_gep(f.ctx, pair, t, 0, "a.again"), "a"));
+        CHECK(split(&f), "a %s onto itself splits (arch %d)", move ? "move" : "copy", arch);
+        value = returned_value(&f);
+        CHECK(count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && value && value->kind == ANVIL_VAL_CONST_INT &&
+                  anvil_const_int_bits(value) == 9 && verified(f.mod),
+              "a %s onto itself goes (arch %d)", move ? "move" : "copy", arch);
+        release(&f);
+    }
+
+    /* struct {i32 a; i32 b} t = *p0; return t.b: a load of p0 plus 4, on either byte order. */
+    f = fixture(arch, anvil_type_i32, "offset");
+    anvil_type_t *ab_fields[] = {anvil_type_i32(f.ctx), anvil_type_i32(f.ctx)};
+    anvil_type_t *ab = anvil_type_struct(f.ctx, "ab", ab_fields, 2);
+    t = anvil_build_alloca(f.ctx, ab, "t");
+    anvil_build_mem_copy(f.ctx, byte_at(&f, t, 0, "t.bytes"), param(&f, 0), size_constant(&f, 8), NULL);
+    anvil_build_ret(f.ctx, anvil_build_load(f.ctx, anvil_type_i32(f.ctx), anvil_build_struct_gep(f.ctx, ab, t, 1, "b.at"), "b"));
+    CHECK(split(&f), "a copy into a pair splits (arch %d)", arch);
+    value = returned_value(&f);
+    const anvil_value_t *root = NULL;
+    int64_t at = -1;
+    CHECK(value && value->kind == ANVIL_VAL_INSTR && value->data.instr->op == ANVIL_OP_LOAD &&
+              anvil_memory_offset(value->data.instr->operands[0], &root, &at) && root == param(&f, 0) && at == 4 && verified(f.mod),
+          "the second field is the load at the source's offset 4 (arch %d)", arch);
+    release(&f);
+
+    /* Two locals, a and b, created in either order: b.x = 5; b.y = 6; a = b; return a.y: 6. */
+    for (int order = 0; order < 2; order++) {
+        f = fixture(arch, anvil_type_i32, "locals");
+        anvil_type_t *xy_fields[] = {anvil_type_i32(f.ctx), anvil_type_i32(f.ctx)};
+        anvil_type_t *xy = anvil_type_struct(f.ctx, "xy", xy_fields, 2);
+        anvil_value_t *first = anvil_build_alloca(f.ctx, xy, "first"), *second = anvil_build_alloca(f.ctx, xy, "second");
+        anvil_value_t *a = order ? second : first, *b = order ? first : second;
+        anvil_build_store(f.ctx, anvil_const_i32(f.ctx, 5), anvil_build_struct_gep(f.ctx, xy, b, 0, "b.x"));
+        anvil_build_store(f.ctx, anvil_const_i32(f.ctx, 6), anvil_build_struct_gep(f.ctx, xy, b, 1, "b.y"));
+        anvil_build_mem_copy(f.ctx, byte_at(&f, a, 0, "a.bytes"), byte_at(&f, b, 0, "b.bytes"), size_constant(&f, 8), NULL);
+        anvil_build_ret(f.ctx, anvil_build_load(f.ctx, anvil_type_i32(f.ctx), anvil_build_struct_gep(f.ctx, xy, a, 1, "a.y"), "y"));
+        bool changed = split(&f);
+        changed |= split(&f);
+        value = returned_value(&f);
+        CHECK(changed && count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && value && value->kind == ANVIL_VAL_CONST_INT && anvil_const_int_bits(value) == 6 &&
+                  verified(f.mod),
+              "a copy between two locals splits both (order %d, arch %d)", order, arch);
+        release(&f);
+    }
+
+    /* i8 t[16]: t[0] = 5 as an i8, v = t[0] read as a u8 (a load the slice's conversion replaces); fill t[4..8) with v and
+     * read it; t[8..] holds p0 stored as an integer (a converted store) and q = it read as a pointer; copy 4 bytes of q
+     * into t[4..8) and read them: the fill's byte is a load another rewrite replaces, the copy's pointer a value a
+     * converted store wrote. */
+    f = fixture(arch, anvil_type_i32, "rewritten");
+    anvil_type_t *uptr = f.size;
+    t = anvil_build_alloca(f.ctx, anvil_type_array(f.ctx, anvil_type_i8(f.ctx), 16), "t");
+    anvil_build_store(f.ctx, anvil_const_i8(f.ctx, 5), byte_at(&f, t, 0, "t0"));
+    anvil_value_t *v = anvil_build_load(f.ctx, anvil_type_u8(f.ctx), anvil_build_bitcast(f.ctx, byte_at(&f, t, 0, "t0.again"),
+                                                                                          anvil_type_ptr(f.ctx, anvil_type_u8(f.ctx)), "t0.u8"), "v");
+    anvil_build_mem_fill(f.ctx, byte_at(&f, t, 4, "t4"), v, size_constant(&f, 4), NULL);
+    anvil_value_t *slot = anvil_build_bitcast(f.ctx, byte_at(&f, t, 8, "t8"), anvil_type_ptr(f.ctx, uptr), "t8.int");
+    anvil_build_store(f.ctx, anvil_build_ptrtoint(f.ctx, param(&f, 0), uptr, "p0.int"), slot);
+    anvil_value_t *q = anvil_build_load(f.ctx, f.bytes, anvil_build_bitcast(f.ctx, byte_at(&f, t, 8, "t8.again"), anvil_type_ptr(f.ctx, f.bytes), "t8.ptr"), "q");
+    anvil_value_t *filled = anvil_build_load(f.ctx, anvil_type_i32(f.ctx), anvil_build_bitcast(f.ctx, byte_at(&f, t, 4, "t4.again"),
+                                                                                                anvil_type_ptr(f.ctx, anvil_type_i32(f.ctx)), "t4.i32"), "filled");
+    anvil_build_mem_copy(f.ctx, byte_at(&f, t, 4, "t4.copy"), q, size_constant(&f, 4), NULL);
+    anvil_value_t *copied = anvil_build_load(f.ctx, anvil_type_i32(f.ctx), anvil_build_bitcast(f.ctx, byte_at(&f, t, 4, "t4.last"),
+                                                                                                anvil_type_ptr(f.ctx, anvil_type_i32(f.ctx)), "t4.i32.last"), "copied");
+    anvil_build_ret(f.ctx, anvil_build_xor(f.ctx, filled, copied, "both"));
+    CHECK(split(&f) && count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && verified(f.mod),
+          "operations reading rewritten loads split (arch %d)", arch);
+    const anvil_value_t *both = returned_value(&f);
+    const anvil_instr_t *xor_instr = both && both->kind == ANVIL_VAL_INSTR ? both->data.instr : NULL;
+    bool constant_fill = false, load_of_p0 = false;
+    for (size_t side = 0; xor_instr && xor_instr->op == ANVIL_OP_XOR && side < 2; side++) {
+        const anvil_value_t *operand = xor_instr->operands[side];
+        constant_fill |= operand->kind == ANVIL_VAL_CONST_INT && (anvil_const_int_bits(operand) & 0xFFFFFFFFu) == 0x05050505u;
+        /* The pointer read back is inttoptr(ptrtoint p0). */
+        const anvil_instr_t *cast = NULL;
+        if (operand->kind == ANVIL_VAL_INSTR && operand->data.instr->op == ANVIL_OP_LOAD && anvil_memory_offset(operand->data.instr->operands[0], &root, &at) &&
+            at == 0 && root->kind == ANVIL_VAL_INSTR)
+            cast = root->data.instr;
+        load_of_p0 |= cast && cast->op == ANVIL_OP_INTTOPTR && cast->operands[0]->kind == ANVIL_VAL_INSTR &&
+                      cast->operands[0]->data.instr->op == ANVIL_OP_PTRTOINT && cast->operands[0]->data.instr->operands[0] == param(&f, 0);
+    }
+    CHECK(constant_fill && load_of_p0, "the fill stores the loaded byte and the copy reads the loaded pointer (arch %d)", arch);
+    release(&f);
+
+    /* i8 t[2]; fill t with a run-time u8 byte; return t[1]: one-byte slices take the byte as it is. */
+    f = fixture(arch, anvil_type_i32, "byte");
+    t = anvil_build_alloca(f.ctx, anvil_type_array(f.ctx, anvil_type_i8(f.ctx), 2), "t");
+    anvil_build_mem_fill(f.ctx, byte_at(&f, t, 0, "t.bytes"), anvil_build_trunc(f.ctx, param(&f, 2), anvil_type_u8(f.ctx), "fill.byte"), size_constant(&f, 2), NULL);
+    anvil_build_ret(f.ctx, anvil_build_sext(f.ctx, anvil_build_load(f.ctx, anvil_type_i8(f.ctx), byte_at(&f, t, 1, "t1"), "second"), anvil_type_i32(f.ctx), "wide"));
+    CHECK(split(&f) && count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && count_ops(f.func, ANVIL_OP_MUL) == 0 && verified(f.mod),
+          "a run-time fill of single bytes splits (arch %d)", arch);
+    release(&f);
+
+    /* u8 t[16]; fill t with 1; copy 8 bytes of p0 into t[4..12); copy t to p1: slices cut at 4 and 12, four stores. */
+    f = fixture(arch, anvil_type_i32, "bounds");
+    t = anvil_build_alloca(f.ctx, anvil_type_array(f.ctx, anvil_type_i8(f.ctx), 16), "t");
+    anvil_build_mem_fill(f.ctx, byte_at(&f, t, 0, "t.bytes"), anvil_const_u8(f.ctx, 1), size_constant(&f, 16), NULL);
+    anvil_build_mem_copy(f.ctx, byte_at(&f, t, 4, "t4"), param(&f, 0), size_constant(&f, 8), NULL);
+    anvil_build_mem_copy(f.ctx, param(&f, 1), byte_at(&f, t, 0, "t.out"), size_constant(&f, 16), NULL);
+    anvil_build_ret(f.ctx, anvil_const_i32(f.ctx, 0));
+    CHECK(split(&f) && count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && count_ops(f.func, ANVIL_OP_STORE) == 4 && verified(f.mod),
+          "slices are cut at both operations' bounds (arch %d)", arch);
+    release(&f);
+
+    /* i8 t[16]; t[0] = 7; copy t to p0: the uninitialized bytes are not stored. */
+    f = fixture(arch, anvil_type_i32, "uninitialized");
+    t = anvil_build_alloca(f.ctx, anvil_type_array(f.ctx, anvil_type_i8(f.ctx), 16), "t");
+    anvil_build_store(f.ctx, anvil_const_i8(f.ctx, 7), byte_at(&f, t, 0, "first"));
+    anvil_build_mem_copy(f.ctx, param(&f, 0), byte_at(&f, t, 0, "t.bytes"), size_constant(&f, 16), NULL);
+    anvil_build_ret(f.ctx, anvil_const_i32(f.ctx, 0));
+    CHECK(split(&f) && count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && count_ops(f.func, ANVIL_OP_STORE) == 1 &&
+              verified(f.mod),
+          "a copy out stores the written byte alone (arch %d)", arch);
+    release(&f);
+
+    /* struct {i32 a; i32 b} t; t.a = 1; copy 4 bytes of p0 into t.b's bytes; return the 8 bytes as an i64: a wide load over
+     * the field's slice and the copy's. */
+    f = fixture(arch, anvil_type_i64, "wide");
+    anvil_type_t *halves_fields[] = {anvil_type_i32(f.ctx), anvil_type_i32(f.ctx)};
+    anvil_type_t *halves = anvil_type_struct(f.ctx, "halves", halves_fields, 2);
+    t = anvil_build_alloca(f.ctx, halves, "t");
+    anvil_build_store(f.ctx, anvil_const_i32(f.ctx, 1), anvil_build_struct_gep(f.ctx, halves, t, 0, "a.at"));
+    anvil_build_mem_copy(f.ctx, byte_at(&f, t, 4, "b.bytes"), param(&f, 0), size_constant(&f, 4), NULL);
+    anvil_build_ret(f.ctx, anvil_build_load(f.ctx, anvil_type_i64(f.ctx), anvil_build_bitcast(f.ctx, t, anvil_type_ptr(f.ctx, anvil_type_i64(f.ctx)), "all"),
+                                            "all.value"));
+    CHECK(split(&f) && count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && count_mem_ops(f.func) == 0 && count_ops(f.func, ANVIL_OP_LOAD) == 1 &&
+              count_ops(f.func, ANVIL_OP_OR) == 1 && verified(f.mod),
+          "a wide load reads the copied bytes (arch %d)", arch);
+    release(&f);
+
+    /* i8 t[N]; copy p0 into t; copy t to p1: N of 8 words splits, a larger one stays
+     * (ANVIL_OPT_MEM_STRAIGHT_ACCESSES slices of anvil_opt_mem_scalar_bytes, src/opt/opt_utils.h). */
+    for (int larger = 0; larger < 2; larger++) {
+        f = fixture(arch, anvil_type_i32, "limit");
+        size_t word = anvil_ctx_get_arch_info(f.ctx)->word_size >= 8 ? 8 : 4;
+        size_t bytes = 8 * word + (larger ? word : 0);
+        t = anvil_build_alloca(f.ctx, anvil_type_array(f.ctx, anvil_type_i8(f.ctx), bytes), "t");
+        anvil_build_mem_copy(f.ctx, byte_at(&f, t, 0, "in"), param(&f, 0), size_constant(&f, bytes), NULL);
+        anvil_build_mem_copy(f.ctx, param(&f, 1), byte_at(&f, t, 0, "out"), size_constant(&f, bytes), NULL);
+        anvil_build_ret(f.ctx, anvil_const_i32(f.ctx, 0));
+        CHECK(split(&f) == !larger && count_mem_ops(f.func) == (larger ? 2 : 0) && verified(f.mod), "a copy of %zu bytes %s (arch %d)", bytes,
+              larger ? "stays" : "splits", arch);
+        release(&f);
+    }
+}
+
+/* What keeps a local in memory: a compare, a volatile or variable-sized operation, a copy between two places of it, a slice
+ * an operation's range cuts, a boolean slice. */
+static void sroa_keeps_blocks(void)
+{
+    enum { COMPARE, VOLATILE, VARIABLE, INSIDE, CUT, BOOLEAN, SHAPES };
+    for (int shape = COMPARE; shape < SHAPES; shape++) {
+        fixture_t f = fixture(ANVIL_ARCH_X86_64, anvil_type_i32, "keeps");
+        anvil_value_t *t = anvil_build_alloca(f.ctx, anvil_type_array(f.ctx, anvil_type_i32(f.ctx), 4), "t");
+        anvil_value_t *bytes = byte_at(&f, t, 0, "t.bytes");
+        anvil_value_t *first = anvil_build_bitcast(f.ctx, t, anvil_type_ptr(f.ctx, anvil_type_i32(f.ctx)), "first.at");
+        anvil_value_t *result = anvil_build_load(f.ctx, anvil_type_i32(f.ctx), first, "first");
+        anvil_mem_op_attrs_t observable = {.is_volatile = true};
+        if (shape == COMPARE)
+            result = anvil_build_mem_compare(f.ctx, bytes, param(&f, 0), size_constant(&f, 16), NULL, "order");
+        else if (shape == VOLATILE)
+            anvil_build_mem_copy(f.ctx, bytes, param(&f, 0), size_constant(&f, 16), &observable);
+        else if (shape == VARIABLE)
+            anvil_build_mem_copy(f.ctx, bytes, param(&f, 0), param(&f, 2), NULL);
+        else if (shape == INSIDE)
+            anvil_build_mem_move(f.ctx, bytes, byte_at(&f, t, 4, "later"), size_constant(&f, 12), NULL);
+        else if (shape == CUT)
+            anvil_build_mem_copy(f.ctx, byte_at(&f, t, 2, "middle"), param(&f, 0), size_constant(&f, 4), NULL);
+        else
+            anvil_build_store(f.ctx, anvil_const_i1(f.ctx, true), anvil_build_bitcast(f.ctx, byte_at(&f, t, 4, "flag"), anvil_type_ptr(f.ctx, anvil_type_i1(f.ctx)), "flag.at"));
+        if (shape == BOOLEAN)
+            anvil_build_mem_fill(f.ctx, byte_at(&f, t, 4, "flags"), anvil_const_u8(f.ctx, 0), size_constant(&f, 4), NULL);
+        anvil_build_ret(f.ctx, result);
+        CHECK(!split(&f) && count_ops(f.func, ANVIL_OP_ALLOCA) == 1 && count_mem_ops(f.func) == 1 && verified(f.mod), "shape %d keeps the local", shape);
+        release(&f);
+    }
+
+    /* i32 x = 3; a compare, a volatile copy or a copy of a run-time size of x: SROA keeps it, and so does mem2reg. */
+    for (int shape = COMPARE; shape <= VARIABLE; shape++) {
+        fixture_t f = fixture(ANVIL_ARCH_ARM64, anvil_type_i32, "keeps_scalar");
+        anvil_value_t *x = anvil_build_alloca(f.ctx, anvil_type_i32(f.ctx), "x");
+        anvil_build_store(f.ctx, anvil_const_i32(f.ctx, 3), x);
+        anvil_value_t *bytes = byte_at(&f, x, 0, "x.bytes");
+        anvil_value_t *result = anvil_const_i32(f.ctx, 0);
+        anvil_mem_op_attrs_t observable = {.is_volatile = true};
+        if (shape == COMPARE)
+            result = anvil_build_mem_compare(f.ctx, bytes, param(&f, 0), size_constant(&f, 4), NULL, "order");
+        else
+            anvil_build_mem_copy(f.ctx, param(&f, 0), bytes, shape == VARIABLE ? param(&f, 2) : size_constant(&f, 4), shape == VOLATILE ? &observable : NULL);
+        anvil_build_ret(f.ctx, result);
+        CHECK(!split(&f) && count_ops(f.func, ANVIL_OP_ALLOCA) == 1 && count_ops(f.func, ANVIL_OP_STORE) == 1 && count_mem_ops(f.func) == 1 && verified(f.mod),
+              "shape %d keeps the scalar in memory", shape);
+        release(&f);
+    }
+}
+
+/* On an i386 without SSE2 (x87 loads quiet a signalling NaN) a copy moves a floating field's bytes as an integer; with
+ * SSE2 the field stays floating. */
+static void sroa_block_float_bits(void)
+{
+    for (int exact = 0; exact < 2; exact++) {
+        fixture_t f = fixture(ANVIL_ARCH_X86, anvil_type_i32, "bits");
+        CHECK(anvil_ctx_set_cpu(f.ctx, exact ? ANVIL_CPU_X86_PENTIUM4 : ANVIL_CPU_X86_I486) == ANVIL_OK, "the CPU is set");
+        anvil_type_t *fields[] = {anvil_type_f64(f.ctx)};
+        anvil_type_t *real = anvil_type_struct(f.ctx, "real", fields, 1);
+        anvil_value_t *t = anvil_build_alloca(f.ctx, real, "t");
+        anvil_build_store(f.ctx, anvil_const_f64(f.ctx, 1.5), anvil_build_struct_gep(f.ctx, real, t, 0, "d.at"));
+        anvil_build_mem_copy(f.ctx, param(&f, 0), byte_at(&f, t, 0, "t.bytes"), size_constant(&f, 8), NULL);
+        anvil_build_ret(f.ctx, anvil_const_i32(f.ctx, 0));
+        CHECK(split(&f) && count_ops(f.func, ANVIL_OP_ALLOCA) == 0 && verified(f.mod), "the floating field splits (exact %d)", exact);
+        anvil_type_t *stored = NULL;
+        for (const anvil_instr_t *instr = f.func->entry->first; instr; instr = instr->next)
+            if (instr->op == ANVIL_OP_STORE)
+                stored = instr->operands[0]->type;
+        CHECK(stored && anvil_type_is_floating(stored) == (exact != 0), "the copy stores %s (exact %d)", exact ? "a double" : "the bits", exact);
+        release(&f);
+    }
+}
+
+/* Every allocation of SROA failing in turn over a copy in, a copy out and a run-time fill, and over copies making more
+ * slices than the function has instructions (the slice list grows): verifiable IR each time. */
+static void sroa_block_failures(void)
+{
+    bool completed = false;
+    for (size_t allowance = 0; allowance < 2000 && !completed; allowance++) {
+        fixture_t f = fixture(ANVIL_ARCH_PPC32, anvil_type_i32, "failing");
+        anvil_type_t *fields[] = {anvil_type_i8(f.ctx), anvil_type_f64(f.ctx), anvil_type_i16(f.ctx)};
+        anvil_type_t *record = anvil_type_struct(f.ctx, "record", fields, 3);
+        enum { PIECES = 6, PIECE = 32 };
+        anvil_value_t *w = anvil_build_alloca(f.ctx, anvil_type_array(f.ctx, anvil_type_i8(f.ctx), PIECES * PIECE), "w");
+        for (int piece = 0; piece < PIECES; piece++)
+            anvil_build_mem_copy(f.ctx, byte_at(&f, w, piece * PIECE, "piece"), param(&f, 1), size_constant(&f, PIECE), NULL);
+        anvil_value_t *t = anvil_build_alloca(f.ctx, record, "t");
+        anvil_value_t *u = anvil_build_alloca(f.ctx, anvil_type_array(f.ctx, anvil_type_i8(f.ctx), 24), "u");
+        anvil_build_mem_copy(f.ctx, byte_at(&f, t, 0, "in"), param(&f, 0), size_constant(&f, record->size), NULL);
+        anvil_value_t *loaded = anvil_build_load(f.ctx, anvil_type_i16(f.ctx), anvil_build_struct_gep(f.ctx, record, t, 2, "c.at"), "c");
+        anvil_build_mem_copy(f.ctx, param(&f, 1), byte_at(&f, t, 0, "out"), size_constant(&f, record->size), NULL);
+        anvil_build_mem_fill(f.ctx, byte_at(&f, u, 0, "u.bytes"), anvil_build_trunc(f.ctx, param(&f, 2), anvil_type_u8(f.ctx), "byte"), size_constant(&f, 24), NULL);
+        anvil_build_mem_copy(f.ctx, param(&f, 0), byte_at(&f, u, 0, "u.out"), size_constant(&f, 24), NULL);
+        anvil_build_ret(f.ctx, anvil_build_sext(f.ctx, loaded, anvil_type_i32(f.ctx), "wide"));
+        size_t instructions = 0;
+        for (anvil_op_t op = 0; op < ANVIL_OP_COUNT; op++)
+            instructions += count_ops(f.func, op);
+        anvil_test_fail_alloc_after(f.ctx, allowance);
+        anvil_pass_result_t status = anvil_pass_sroa(f.func);
+        anvil_test_disable_alloc_fail(f.ctx);
+        bool valid = verified(f.mod);
+        completed = status == ANVIL_PASS_RUN_CHANGED && count_mem_ops(f.func) == 0;
+        CHECK(!completed || count_ops(f.func, ANVIL_OP_ALLOCA) > instructions, "the copies make more slices than there were instructions");
+        CHECK(valid, "allowance %zu leaves verifiable IR", allowance);
+        CHECK(completed || status == ANVIL_PASS_RUN_ERROR || status == ANVIL_PASS_RUN_CHANGED, "allowance %zu fails for memory alone", allowance);
+        release(&f);
+        if (!valid)
+            return;
+    }
+    CHECK(completed, "SROA splits the operations with enough memory");
+}
+
 /* Every allocation of the lowering failing in turn: verifiable IR each time, then success. */
 static void allocation_failures(void)
 {
@@ -768,6 +1153,45 @@ static void allocation_failures(void)
                 return;
         }
         CHECK(completed, "the lowering completes with enough memory (routines %d)", routines);
+    }
+}
+
+/* The loops of a variable-size fill and move, at O2 with no routine: where accesses advance their base, a loop
+ * counts its passes and the late streams make it a counter loop of accesses that advance (`present`); where they
+ * fold an index, and for vectors wider than an access that advances (PPC64LE's VSX), the index is the byte offset,
+ * with no shift per pass (`absent`). */
+static void loop_forms(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *present[3];
+        const char *absent;
+    } targets[] = {
+        {ANVIL_ARCH_PPC32, {"\tbdnz ", "\tstwu ", "\tlwzu "}, NULL},
+        {ANVIL_ARCH_PPC64, {"\tbdnz ", "\tstdu ", "\tldu "}, NULL},
+        {ANVIL_ARCH_PPC64LE, {"\tstxvd2x ", "\tlxvd2x ", NULL}, NULL},
+        {ANVIL_ARCH_ARM64, {"\tstp q", "], #32", "], #-32"}, NULL},
+        {ANVIL_ARCH_X86_64, {"\tmovups ", NULL, NULL}, "\tshl"},
+        {ANVIL_ARCH_X86, {NULL, NULL, NULL}, "\tshl"},
+        {ANVIL_ARCH_ZARCH, {NULL, NULL, NULL}, " SLLG "},
+    };
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+        fixture_t f = fixture(targets[t].arch, anvil_type_void, "loops");
+        anvil_ctx_set_opt_level(f.ctx, ANVIL_OPT_STANDARD);
+        anvil_build_mem_fill(f.ctx, param(&f, 0), anvil_const_u8(f.ctx, 0x40), param(&f, 2), NULL);
+        anvil_build_mem_move(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), NULL);
+        anvil_build_ret_void(f.ctx);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool ok = anvil_module_codegen(f.mod, &assembly, &length) == ANVIL_OK && assembly;
+        for (size_t i = 0; ok && i < 3; i++)
+            ok = !targets[t].present[i] || strstr(assembly, targets[t].present[i]);
+        ok = ok && (!targets[t].absent || !strstr(assembly, targets[t].absent));
+        CHECK(ok, "arch %d: the fill and move loops take the target's address forms", (int)targets[t].arch);
+        if (!ok && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        release(&f);
     }
 }
 
@@ -811,6 +1235,7 @@ int main(void)
     passes_see_writes();
     passes_use_ranges();
     lowering_shapes();
+    loop_forms();
     defined_routine();
     lowering_locations();
     dse_trapping_cover();
@@ -820,6 +1245,11 @@ int main(void)
     passes_respect_blocks();
     licm_calls();
     alias_facts();
+    for (int arch = 0; arch < ANVIL_ARCH_COUNT; arch++)
+        sroa_splits_blocks((anvil_arch_t)arch);
+    sroa_keeps_blocks();
+    sroa_block_float_bits();
+    sroa_block_failures();
     allocation_failures();
     every_target();
     if (failures) {

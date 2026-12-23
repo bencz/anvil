@@ -32,7 +32,7 @@ static void print_usage(const char *prog)
     printf("  -fno-fp-vectorize Keep FP code scalar (FP lane packing is the default: same results, exception order may change)\n");
     printf("  -fassociative-math  Allow reordering FP additions (vectorized FP sums)\n");
     printf("  -ffp-contract=fast  Allow fusing a*b+c into one multiply-add (one rounding)\n");
-    printf("  -fno-builtin, -ffreestanding  Treat standard library names as ordinary functions\n");
+    printf("  -fno-builtin, -ffreestanding  Treat standard library names as ordinary functions; keep memory loops as loops\n");
     printf("  -fschedule-insns  Schedule instructions by the CPU model on every model (default: in-order models from -O2)\n");
     printf("  -fno-schedule-insns  Keep the instructions in their generated order\n");
     printf("  -fno-math-errno   Math routines need not set errno (sqrt becomes one instruction)\n");

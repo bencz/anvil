@@ -1,8 +1,8 @@
 /* memcpy, memmove, memset and memcmp at constant and run-time sizes,
  * overlapping both ways, called and through their addresses, their
  * __builtin_ forms, arguments evaluated once and converted, and copies and
- * zeroing of objects too large to unroll: assigned to themselves, passed by
- * value, unions, partial initializers and volatile ones. */
+ * zeroing of large objects: assigned to themselves, passed by value, unions,
+ * partial initializers and volatile ones. */
 #include <stdio.h>
 #include <string.h>
 
@@ -52,7 +52,8 @@ static struct big make_big(long seed)
 
 static void *(*volatile copy_routine)(void *, const void *, size_t) = memcpy;
 
-/* At the unrolling limit (64 units) and past it, in words and in bytes. */
+/* At a volatile copy's unrolling limit (64 units) and past it, in words and
+ * in bytes. */
 struct units64 {
     long words[64];
 };

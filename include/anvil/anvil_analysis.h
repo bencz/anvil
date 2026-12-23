@@ -237,6 +237,11 @@ bool anvil_memory_covers(const anvil_value_t *outer, size_t outer_size, const an
  * is the first value that is none of those.  Two accesses through one root
  * (where one dominates the other) are apart by their offsets. */
 bool anvil_memory_offset(const anvil_value_t *pointer, const anvil_value_t **root, int64_t *offset);
+/* A GEP whose only variable index is its last one: that index with its
+ * constant terms peeled (anvil_memory_index_term), the bytes they and the
+ * other indices add to *offset, and the index's scale.  Two addresses with
+ * one base and one index value are then apart by their offsets. */
+bool anvil_memory_variable_index(const anvil_instr_t *instr, int64_t *offset, const anvil_value_t **index, size_t *scale);
 /* Whether a GEP index computed by `term` (an integer operation) splits
  * into its operands as indices: the index is pointer-wide (the address
  * wraps alike) or the operation no-wrap (the GEP's extension of the index

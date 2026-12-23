@@ -1249,6 +1249,23 @@ so the paths reaching it are unlikely and placed after the rest; the blocks
 of an inlined copy of either, and the code after the inlined call, are
 cold.
 
+### anvil_func_set_loop_idioms
+
+```c
+void anvil_func_set_loop_idioms(anvil_func_t *func, bool enabled);
+```
+
+Permits loop idiom recognition in `func` (enabled by default): from
+`ANVIL_OPT_STANDARD` a loop that only fills or copies memory one element per
+pass becomes a block memory operation, which may be a call of the routine the
+module registers (`anvil_module_set_mem_routine`). Disable it where loops must
+stay loops, as in a front end's freestanding or no-builtin mode. A function with the idioms disabled is not inlined into
+one that has them.
+
+**Parameters:**
+- `func`: Function
+- `enabled`: Whether loops may become block memory operations
+
 ## Block API
 
 Basic blocks are sequences of instructions.

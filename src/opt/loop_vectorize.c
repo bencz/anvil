@@ -2030,8 +2030,7 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **c
         return NULL;
     bool checked = inherited != NULL;
 
-    size_t pointer_size = anvil_type_size(plan->streams[0]->result->type);
-    anvil_type_t *address_type = pointer_size == 8 ? ctx->type_i64 : ctx->type_i32;
+    anvil_type_t *address_type = anvil_opt_address_integer(ctx, true);
     /* The body copies' operations interleave (build_body): a later copy
      * reads before an earlier one stores, so the streams must be apart by
      * every copy's lanes (mixed widths: those of the widest stream; streams
@@ -2055,10 +2054,10 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **c
                 continue;
             }
             /* |d| >= reach as one unsigned compare: d + reach - 1 u>= 2 * reach - 1. */
-            anvil_type_t *unsigned_address = pointer_size == 8 ? anvil_type_u64(ctx) : anvil_type_u32(ctx);
+            anvil_type_t *unsigned_address = anvil_opt_address_integer(ctx, false);
             anvil_value_t *bias = anvil_opt_make_const_int(ctx, unsigned_address, reach - 1);
             anvil_value_t *span = anvil_opt_make_const_int(ctx, unsigned_address, 2 * reach - 1);
-            anvil_value_t *zero = pointer_size == 8 ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0);
+            anvil_value_t *zero = anvil_opt_make_const_int(ctx, address_type, 0);
             anvil_value_t *distance_ops[] = {addresses[b], addresses[a]};
             anvil_instr_t *distance = make(plan, list, ANVIL_OP_SUB, address_type, distance_ops, 2);
             anvil_instr_t *bits = distance ? make(plan, list, ANVIL_OP_BITCAST, unsigned_address, &distance->result, 1) : NULL;
@@ -2087,7 +2086,7 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **c
             return NULL;
         anvil_value_t *low_ops[] = {addresses[stream], anvil_opt_make_const_int(ctx, address_type, (int64_t)plan->vector->size - 1)};
         anvil_instr_t *low = make(plan, list, ANVIL_OP_AND, address_type, low_ops, 2);
-        anvil_value_t *aligned_ops[] = {low ? low->result : NULL, pointer_size == 8 ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0)};
+        anvil_value_t *aligned_ops[] = {low ? low->result : NULL, anvil_opt_make_const_int(ctx, address_type, 0)};
         anvil_instr_t *aligned = low ? make(plan, list, ANVIL_OP_CMP_EQ, ctx->type_i1, aligned_ops, 2) : NULL;
         if (!aligned || !(safe = all_of(plan, list, safe, aligned->result)))
             return NULL;
@@ -3645,7 +3644,7 @@ static anvil_pass_result_t index_pointer_search(anvil_func_t *func, const anvil_
     if (!searchable)
         return ANVIL_PASS_RUN_UNCHANGED;
 
-    anvil_type_t *index_type = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *index_type = anvil_opt_address_integer(ctx, true);
     anvil_value_t *zero = anvil_opt_make_const_int(ctx, index_type, 0), *one = anvil_opt_make_const_int(ctx, index_type, 1);
     anvil_instr_t *counter = zero && one ? anvil_opt_make_phi(ctx, index_type, 2, "search.index") : NULL;
     anvil_instr_t *advance = counter ? anvil_instr_create(ctx, ANVIL_OP_ADD, index_type, "search.next") : NULL;
@@ -3693,8 +3692,7 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
     anvil_type_t *mask = anvil_type_vector_mask(ctx, plan->vector);
     anvil_type_t *lane = mask ? anvil_type_vector_element(mask) : NULL;
     anvil_type_t *mask_pointer = mask ? anvil_type_ptr(ctx, mask) : NULL;
-    size_t pointer_size = anvil_type_size(plan->streams[0]->result->type);
-    anvil_type_t *address_type = pointer_size == 8 ? ctx->type_i64 : ctx->type_i32;
+    anvil_type_t *address_type = anvil_opt_address_integer(ctx, true);
     size_t size = plan->element->size, lanes = plan->lanes;
     unsigned log2 = 0;
     while (((size_t)1 << log2) < size)

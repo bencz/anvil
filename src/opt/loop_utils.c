@@ -285,3 +285,263 @@ unsigned anvil_opt_unroll_factor(const anvil_unroll_policy_t *policy, unsigned c
         factor *= 2;
     return factor;
 }
+
+bool anvil_opt_in_loop(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, const anvil_value_t *value)
+{
+    if (value->kind != ANVIL_VAL_INSTR || !value->data.instr || !value->data.instr->parent)
+        return false;
+    size_t block = anvil_opt_cfg_index(cfg, value->data.instr->parent);
+    return block != SIZE_MAX && anvil_loop_contains(loops, loop, block);
+}
+
+/* `phi` stepping by a constant from the preheader's value: an integer by
+ * an add or a sub of it, a pointer by a GEP of one constant index. */
+static bool induction_variable(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, const anvil_opt_counted_loop_t *counted,
+                               anvil_instr_t *phi, anvil_opt_loop_iv_t *iv)
+{
+    if (phi->num_phi_incoming != 2)
+        return false;
+    size_t back = phi->phi_blocks[0] == counted->body ? 0 : 1;
+    if (phi->phi_blocks[back] != counted->body || phi->phi_blocks[1 - back] != counted->preheader || !anvil_opt_in_loop(cfg, loops, loop, phi->operands[back]))
+        return false;
+    anvil_instr_t *step = phi->operands[back]->data.instr;
+    anvil_type_t *type = phi->result->type;
+    *iv = (anvil_opt_loop_iv_t){ .phi = phi, .step = step, .start = phi->operands[1 - back] };
+    if (step->num_operands != 2)
+        return false;
+    if (type->kind == ANVIL_TYPE_PTR)
+    {
+        anvil_type_t *current = step->aux_type;
+        anvil_gep_step_t walk;
+        const anvil_value_t *index = step->operands[1];
+        int64_t bytes;
+        if (step->op != ANVIL_OP_GEP || step->operands[0] != phi->result || index->kind != ANVIL_VAL_CONST_INT ||
+            !anvil_gep_analyze_step(&current, index, 0, &walk) || !anvil_gep_const_step_offset(&walk, index, &bytes) || !bytes)
+            return false;
+        /* A step the pointer's width holds as a signed distance: an unsigned index of the top bits set (a step down
+         * at run time on a narrow pointer) is a step far up for the analyses. */
+        int64_t reach = (int64_t)(UINT64_MAX >> (65 - 8 * type->size));
+        if (bytes > reach || bytes < -reach)
+            return false;
+        iv->element = step->aux_type;
+        iv->amount = anvil_opt_extend(anvil_const_int_bits(index), anvil_type_bit_width(index->type), index->type->is_signed);
+        iv->bytes = bytes;
+        return true;
+    }
+    if (!anvil_type_is_integer(type) || type->kind == ANVIL_TYPE_I1 || (step->op != ANVIL_OP_ADD && step->op != ANVIL_OP_SUB))
+        return false;
+    size_t side = step->operands[0] == phi->result ? 1 : 0;
+    const anvil_value_t *constant = step->operands[side];
+    if (step->operands[1 - side] != phi->result || constant->kind != ANVIL_VAL_CONST_INT || (step->op == ANVIL_OP_SUB && side != 1))
+        return false;
+    int64_t amount = anvil_opt_sign_extend(anvil_const_int_bits(constant), anvil_type_bit_width(type));
+    if (!amount || amount == INT64_MIN)
+        return false;
+    iv->amount = step->op == ANVIL_OP_SUB ? -amount : amount;
+    return true;
+}
+
+/* Whether the passes of a loop that runs while `iv stay limit` are known
+ * where it starts. */
+static bool counts(const anvil_opt_loop_iv_t *iv, anvil_op_t stay, const anvil_value_t *limit)
+{
+    if (iv->element)
+        return stay == ANVIL_OP_CMP_NE || stay == (iv->bytes > 0 ? ANVIL_OP_CMP_ULT : ANVIL_OP_CMP_UGT);
+    bool up = iv->amount == 1;
+    if (!up && iv->amount != -1)
+        return false;
+    switch (stay) {
+    case ANVIL_OP_CMP_NE:
+        return true;
+    case ANVIL_OP_CMP_LT: case ANVIL_OP_CMP_ULT:
+        return up;
+    case ANVIL_OP_CMP_GT: case ANVIL_OP_CMP_UGT:
+        return !up;
+    case ANVIL_OP_CMP_LE: case ANVIL_OP_CMP_ULE: case ANVIL_OP_CMP_GE: case ANVIL_OP_CMP_UGE: {
+        /* One pass more than the strict test, never at the end of the
+         * range, where the variable would wrap and the loop not end. */
+        unsigned bits = anvil_type_bit_width(iv->phi->result->type);
+        bool is_unsigned = stay >= ANVIL_OP_CMP_ULT;
+        bool upper = stay == ANVIL_OP_CMP_LE || stay == ANVIL_OP_CMP_ULE;
+        int64_t min, max;
+        anvil_opt_int_limits(bits, is_unsigned, &min, &max);
+        if (upper != up || limit->kind != ANVIL_VAL_CONST_INT)
+            return false;
+        return anvil_opt_extend(anvil_const_int_bits(limit), bits, !is_unsigned) != (upper ? max : min);
+    }
+    default:
+        return false;
+    }
+}
+
+bool anvil_opt_counted_loop(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, anvil_opt_counted_loop_t *counted)
+{
+    const anvil_loop_info_t *info = &loops->loops[loop];
+    if (info->member_count != 2 || info->latch_count != 1 || info->exit_edge_count != 1 || info->preheader == SIZE_MAX)
+        return false;
+    *counted = (anvil_opt_counted_loop_t){ .header = cfg->blocks[info->header], .preheader = cfg->blocks[info->preheader] };
+    anvil_instr_t *branch = counted->header->last;
+    if (!counted->preheader->last || counted->preheader->last->op != ANVIL_OP_BR || !branch || branch->op != ANVIL_OP_BR_COND ||
+        branch->operands[0]->kind != ANVIL_VAL_INSTR)
+        return false;
+    bool true_stays = anvil_loop_contains(loops, loop, anvil_opt_cfg_index(cfg, branch->true_block));
+    counted->body = true_stays ? branch->true_block : branch->false_block;
+    counted->exit = true_stays ? branch->false_block : branch->true_block;
+    counted->compare = branch->operands[0]->data.instr;
+    anvil_instr_t *latch_branch = counted->body->last;
+    if (counted->body == counted->header || anvil_loop_contains(loops, loop, anvil_opt_cfg_index(cfg, counted->exit)) ||
+        counted->compare->parent != counted->header || counted->compare->num_operands != 2 || !latch_branch || latch_branch->op != ANVIL_OP_BR ||
+        latch_branch->true_block != counted->header)
+        return false;
+
+    for (anvil_instr_t *instr = counted->header->first; instr != branch; instr = instr->next)
+    {
+        if (instr->op != ANVIL_OP_PHI) {
+            if (!anvil_opt_pure(instr))
+                return false;
+            continue;
+        }
+        counted->phi_count++;
+        if (counted->iv_count < ANVIL_OPT_LOOP_IV_LIMIT && induction_variable(cfg, loops, loop, counted, instr, &counted->ivs[counted->iv_count]))
+            counted->iv_count++;
+    }
+
+    /* The tested variable (a pointer through a pointer-wide ptrtoint)
+     * against an invariant: mirrored to put the variable first, inverted
+     * when the branch stays on false. */
+    anvil_fcmp_pred_t pred = counted->compare->fcmp_pred;
+    anvil_op_t stay = counted->compare->op;
+    if (!true_stays && !anvil_opt_inverse_compare(stay, pred, &stay, &pred))
+        return false;
+    size_t pointer_size = counted->header->parent->owner_ctx->data_layout.pointer.size;
+    for (size_t side = 0; side < 2; side++)
+    {
+        const anvil_value_t *tested = counted->compare->operands[side];
+        anvil_value_t *limit = counted->compare->operands[1 - side];
+        const anvil_instr_t *cast = tested->kind == ANVIL_VAL_INSTR ? tested->data.instr : NULL;
+        if (cast && cast->op == ANVIL_OP_PTRTOINT && cast->parent == counted->header && tested->type->size == pointer_size)
+            tested = cast->operands[0];
+        anvil_op_t op = side == 1 ? anvil_op_swapped_compare(stay) : stay;
+        if (anvil_opt_in_loop(cfg, loops, loop, limit) || op == ANVIL_OP_NOP)
+            continue;
+        for (size_t index = 0; index < counted->iv_count; index++)
+            if (counted->ivs[index].phi->result == tested && counts(&counted->ivs[index], op, limit)) {
+                counted->tested = index;
+                counted->stay = op;
+                counted->limit = limit;
+                return true;
+            }
+    }
+    return false;
+}
+
+anvil_value_t *anvil_opt_unsigned_as(anvil_ctx_t *ctx, anvil_value_t *value, anvil_type_t *type, anvil_instr_t **made, size_t *count)
+{
+    if (anvil_types_equal(value->type, type))
+        return value;
+    anvil_op_t op = type->size > value->type->size ? ANVIL_OP_ZEXT : type->size < value->type->size ? ANVIL_OP_TRUNC : ANVIL_OP_BITCAST;
+    anvil_instr_t *cast = anvil_opt_make_instr(ctx, op, type, value, NULL, "count");
+    if (!cast)
+        return NULL;
+    made[(*count)++] = cast;
+    return cast->result;
+}
+
+/* A pointer (a data global included) or a pointer-wide integer as the
+ * pointer-wide unsigned integer. */
+static anvil_value_t *address_bits(anvil_ctx_t *ctx, anvil_value_t *value, anvil_instr_t **made, size_t *count)
+{
+    anvil_type_t *bits = anvil_opt_address_integer(ctx, false);
+    if (value->type->kind != ANVIL_TYPE_PTR && value->kind != ANVIL_VAL_GLOBAL)
+        return anvil_opt_unsigned_as(ctx, value, bits, made, count);
+    anvil_type_t *byte = anvil_type_u8(ctx);
+    anvil_type_t *bytes = byte ? anvil_type_ptr(ctx, byte) : NULL;
+    if (value->kind == ANVIL_VAL_GLOBAL && !(value = bytes ? anvil_opt_global_bytes(value, bytes) : NULL))
+        return NULL;
+    anvil_instr_t *cast = anvil_opt_make_instr(ctx, ANVIL_OP_PTRTOINT, bits, value, NULL, "count.address");
+    if (!cast)
+        return NULL;
+    made[(*count)++] = cast;
+    return cast->result;
+}
+
+/* `left op right`; x - 0 and 0 + x need no instruction. */
+static anvil_value_t *binary(anvil_ctx_t *ctx, anvil_op_t op, anvil_type_t *type, anvil_value_t *left, anvil_value_t *right, anvil_instr_t **made,
+                             size_t *count)
+{
+    if (left && right && (op == ANVIL_OP_SUB || op == ANVIL_OP_ADD) && anvil_opt_is_zero(right))
+        return left;
+    if (left && right && op == ANVIL_OP_ADD && anvil_opt_is_zero(left))
+        return right;
+    anvil_instr_t *instr = left && right ? anvil_opt_make_binary(ctx, op, type, left, right, "count") : NULL;
+    if (!instr)
+        return NULL;
+    made[(*count)++] = instr;
+    return instr->result;
+}
+
+anvil_value_t *anvil_opt_counted_trips(anvil_ctx_t *ctx, const anvil_opt_counted_loop_t *counted, anvil_instr_t **made, size_t *count)
+{
+    const anvil_opt_loop_iv_t *iv = &counted->ivs[counted->tested];
+    anvil_op_t stay = counted->stay;
+    anvil_value_t *start = iv->start, *limit = counted->limit;
+    bool up = iv->element ? iv->bytes > 0 : iv->amount > 0;
+    uint64_t magnitude = 1;
+    if (iv->element) {
+        magnitude = up ? (uint64_t)iv->bytes : -(uint64_t)iv->bytes;
+        if (!(start = address_bits(ctx, start, made, count)) || !(limit = address_bits(ctx, limit, made, count)))
+            return NULL;
+    }
+    anvil_type_t *type = start->type;
+    bool bounded = stay != ANVIL_OP_CMP_NE;
+    bool inclusive = stay == ANVIL_OP_CMP_LE || stay == ANVIL_OP_CMP_ULE || stay == ANVIL_OP_CMP_GE || stay == ANVIL_OP_CMP_UGE;
+    anvil_value_t *passes = up ? binary(ctx, ANVIL_OP_SUB, type, limit, start, made, count) : binary(ctx, ANVIL_OP_SUB, type, start, limit, made, count);
+    /* p u< e stepping s bytes makes ceil((e - p) / s) passes. */
+    if (inclusive || (bounded && magnitude > 1))
+        passes = binary(ctx, ANVIL_OP_ADD, type, passes, anvil_opt_make_const_int(ctx, type, inclusive ? 1 : (int64_t)(magnitude - 1)), made, count);
+    int shift;
+    if (passes && magnitude > 1) {
+        bool power = anvil_opt_power_of_two_bits(magnitude, &shift);
+        anvil_value_t *divisor = anvil_opt_make_const_int(ctx, type, power ? shift : (int64_t)magnitude);
+        anvil_instr_t *divide = divisor ? anvil_opt_make_binary(ctx, power ? ANVIL_OP_SHR : ANVIL_OP_UDIV, type, passes, divisor, "count") : NULL;
+        if (!divide)
+            return NULL;
+        /* p != e: the distance is a multiple of the step. */
+        divide->no_wrap = !power && !bounded;
+        made[(*count)++] = divide;
+        passes = divide->result;
+    }
+    /* 0 u< n (n u> 0) fails only for n = 0, which makes no pass either way. */
+    bool from_zero = (stay == ANVIL_OP_CMP_ULT && anvil_opt_is_zero(start)) || (stay == ANVIL_OP_CMP_UGT && anvil_opt_is_zero(limit));
+    if (!passes || !bounded || from_zero)
+        return passes;
+    anvil_value_t *enters = binary(ctx, stay, ctx->type_i1, start, limit, made, count);
+    anvil_value_t *zero = anvil_opt_make_const_int(ctx, type, 0);
+    anvil_instr_t *select = enters && zero ? anvil_instr_create(ctx, ANVIL_OP_SELECT, type, "count") : NULL;
+    if (!select || !anvil_instr_add_operand(select, enters) || !anvil_instr_add_operand(select, passes) || !anvil_instr_add_operand(select, zero))
+        return NULL;
+    made[(*count)++] = select;
+    return select->result;
+}
+
+anvil_value_t *anvil_opt_iv_after(anvil_ctx_t *ctx, const anvil_opt_loop_iv_t *iv, anvil_value_t *passes, anvil_instr_t **made, size_t *count)
+{
+    /* A pointer moves by a signed index of `amount` elements per pass (an unsigned one would be a GEP far above
+     * the base for the analyses and the verifier); an integer goes down by |amount| per pass. */
+    anvil_type_t *type = iv->element ? anvil_opt_address_integer(ctx, true) : iv->phi->result->type;
+    anvil_value_t *steps = anvil_opt_unsigned_as(ctx, passes, type, made, count);
+    bool down = !iv->element && iv->amount < 0;
+    int64_t factor = down ? -iv->amount : iv->amount;
+    if (steps && factor != 1)
+        steps = binary(ctx, ANVIL_OP_MUL, type, steps, anvil_opt_make_const_int(ctx, type, factor), made, count);
+    if (!steps)
+        return NULL;
+    if (!iv->element)
+        return binary(ctx, down ? ANVIL_OP_SUB : ANVIL_OP_ADD, type, iv->start, steps, made, count);
+    anvil_instr_t *address = anvil_opt_make_instr(ctx, ANVIL_OP_GEP, iv->phi->result->type, iv->start, steps, "iv.end");
+    if (!address)
+        return NULL;
+    address->aux_type = iv->element;
+    made[(*count)++] = address;
+    return address->result;
+}

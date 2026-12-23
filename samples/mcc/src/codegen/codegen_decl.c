@@ -61,6 +61,8 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
     anvil_func_set_fp_vectorization(cg->current_func, cg->mcc_ctx->options.fp_vectorization);
     anvil_func_set_fp_reassociation(cg->current_func, cg->mcc_ctx->options.fp_reassociation);
     anvil_func_set_fp_contraction(cg->current_func, cg->mcc_ctx->options.fp_contraction);
+    /* -fno-builtin and -ffreestanding: loops do not become the memory routines. */
+    anvil_func_set_loop_idioms(cg->current_func, !cg->mcc_ctx->options.no_builtin);
     cg->current_func_name = func->data.func_decl.name;  /* For __func__ (C99) */
     cg->current_return_type = func->data.func_decl.func_type;
     cg->current_result_pointer = hidden ? anvil_func_get_param(cg->current_func, 0) : NULL;

@@ -760,21 +760,48 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   them in read-only storage and the optimizer folds loads at constant offsets
   from their initializers, `const` struct and union objects included (their
   qualifiers live on a variant of the type, docs/TYPES.md). A struct or union
-  is copied unit by unit from and to its address (`codegen_copy_object`), and
-  zeroed the same way (`codegen_zero_object`), up to 64 units; a larger one is
-  an ANVIL block copy or fill (`anvil_build_mem_copy`, `anvil_build_mem_fill`;
-  a copy of a volatile object stays a loop of its units), which ANVIL expands
-  or sends to `memcpy` and `memset`. A struct assigned to itself is a copy
+  is copied from and to its address as an ANVIL block copy
+  (`codegen_copy_object`, `anvil_build_mem_copy`) and zeroed as a block fill
+  (`codegen_zero_object`, `anvil_build_mem_fill`), whatever its size: ANVIL's
+  SROA splits those of a small local object into its fields, and the lowering
+  expands the others or sends them to `memcpy` and `memset`. A copy of a
+  volatile object accesses it in its widest aligned units (unrolled up to 64,
+  a loop above). A struct assigned to itself is a copy
   onto itself, which ANVIL's copy allows. A global's address is a zero GEP of
   it (`codegen_object_address`), as for `&global`.
 - **Block memory routines.** The module registers `memcpy`, `memmove`,
   `memset` and `memcmp` as ANVIL's routines for the block operations it does
-  not expand (`anvil_module_set_mem_routine`, `memory_routines` in
+  not expand (`anvil_module_set_mem_routine`, `codegen_create_module` in
   `codegen.c`), with or without `-fno-builtin` (GCC and clang call them
-  for large copies even freestanding). Unless `-fno-builtin`/
-  `-ffreestanding`, a direct call of one of them with its standard shape is
+  for large copies even freestanding). The i386 target leaves `memmove`
+  out (`slow_library_move` in its target model, `target.c`): the i386
+  glibc measured (2.44, i686, whose routines have no SSE variants chosen at
+  run time) moves with `rep movsl` in both directions (backward after
+  `std`), and ANVIL's expansion beats it. Measured in user cycles, three
+  runs on a loaded machine (provisional until a run on an idle one; the
+  runs of one case differ by up to 20 percent), clang calling `memmove` /
+  MCC calling it / MCC
+  inline, on the default Pentium 4 (16-byte SSE2 loops): a 1 MiB move up by
+  4 bytes, 400 times, 190M / 184M / 64M; the same down, 171M / 174M / 65M;
+  moves of 1 to 300 bytes, 4 million times, 1268M / 1295M / 149M; moves of
+  4 to 36 KiB, 40000 times, 341M / 345M / 78M; the bench kernel `idioms`
+  (sorted insertions shift by one), clang 15.5M, MCC calling 31.3M, MCC
+  inline 14.3M. On the i486 (4-byte loops) the expansion is as fast for 1
+  MiB (173M to 218M against 187M to 218M) and faster below (369M against
+  1283M for 1 to 300 bytes, 299M to 318M against 340M to 364M for 4 to 36
+  KiB). The other routines stay registered: `memset` and `memcmp` of the
+  same library win at some sizes (a 1 MiB `memset` 51M called against 58M
+  inline; `memcmp` 200M against 328M for 1 MiB, 350M against 540M for 1
+  to 300 bytes); `memcpy` loses to the expansion (182M called against 98M
+  inline for 1 MiB, 376M against 141M for 1 to 300 bytes) and stays
+  registered until the i386 copy forms are settled (doc/REVIEW.md, R213
+  and R219). Leaving `memmove` out changes the i386 code of one bench
+  kernel (`tests/bench`), `idioms`. `builtins/memory_moves.c` in
+  `tests/run_builtin_tests.sh` checks which targets call it. Unless
+  `-fno-builtin`/`-ffreestanding`, a direct call of one of them with its standard shape is
   the matching block operation (`codegen_memory_routine`): small and
-  constant sizes become inline loads and stores, the others call the routine;
+  constant sizes become inline loads and stores, the others call the routine
+  where one is registered;
   `memset` stores its value converted to `unsigned char`, `memcpy`,
   `memmove` and `memset` return their first argument. `__builtin_memcpy`,
   `__builtin_memmove`, `__builtin_memset` and `__builtin_memcmp` (declared
@@ -801,6 +828,14 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   (`codegen_mark_function`): ANVIL makes the paths calling them unlikely and
   places them out of the way. The hint reads through casts that keep the
   value (to an integer type no narrower).
+- **Loop idioms.** Each function permits ANVIL's loop idiom recognition
+  (`anvil_func_set_loop_idioms`, `codegen_decl.c`) unless `-fno-builtin`/
+  `-ffreestanding`: a loop that only fills or copies memory one element per
+  pass becomes a block operation, which a run-time size sends to `memset`,
+  `memcpy` or `memmove` where registered (above) as clang's loop idiom
+  recognition does; under those flags such loops stay loops
+  (`builtins/memory_loops.c` in
+  `tests/run_builtin_tests.sh`).
 - **Library routine effects.** Unless `-fno-builtin`/`-ffreestanding`, an
   external declaration of a standard routine with its standard shape (the
   name is reserved, C11 7.1.3) gets the effects C fixes for it

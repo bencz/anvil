@@ -37,44 +37,17 @@ static bool part_list(anvil_ctx_t *ctx, anvil_cc_t cc, anvil_type_t *pointer, bo
     return true;
 }
 
-/* The address of a part of the object `base` points to: a byte view of
- * it, moved by the part's offset, as a pointer to the part's type. */
-static anvil_instr_t *part_address(anvil_ctx_t *ctx, anvil_value_t *base, const anvil_abi_part_t *part, anvil_type_t *type, anvil_instr_t **made,
-                                   size_t *count)
-{
-    anvil_type_t *typed = anvil_type_ptr(ctx, type);
-    if (!typed)
-        return NULL;
-    if (part->offset) {
-        anvil_type_t *byte = anvil_type_u8(ctx);
-        anvil_type_t *bytes = byte ? anvil_type_ptr(ctx, byte) : NULL;
-        anvil_value_t *offset = anvil_const_i32(ctx, (int32_t)part->offset);
-        anvil_instr_t *view = bytes ? anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, bytes, base, NULL, "part.bytes") : NULL;
-        anvil_instr_t *at = view && offset ? anvil_opt_make_instr(ctx, ANVIL_OP_GEP, bytes, view->result, offset, "part.at") : NULL;
-        if (!at)
-            return NULL;
-        at->aux_type = byte;
-        made[(*count)++] = view;
-        made[(*count)++] = at;
-        base = at->result;
-    }
-    anvil_instr_t *address = anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, typed, base, NULL, "part.address");
-    if (address)
-        made[(*count)++] = address;
-    return address;
-}
-
 /* The instructions copying every part from `from` to `to` (both pointers
  * to the aggregate), in order, into `made`. */
 static bool copy_parts(anvil_ctx_t *ctx, const part_list_t *list, anvil_value_t *from, anvil_value_t *to, anvil_instr_t **made, size_t *count)
 {
     for (size_t index = 0; index < list->count; index++) {
-        anvil_instr_t *source = part_address(ctx, from, &list->parts[index], list->types[index], made, count);
+        anvil_instr_t *source = anvil_opt_offset_address(ctx, from, list->parts[index].offset, list->types[index], made, count);
         anvil_instr_t *value = source ? anvil_opt_make_instr(ctx, ANVIL_OP_LOAD, list->types[index], source->result, NULL, "part") : NULL;
         if (!value)
             return false;
         made[(*count)++] = value;
-        anvil_instr_t *target = part_address(ctx, to, &list->parts[index], list->types[index], made, count);
+        anvil_instr_t *target = anvil_opt_offset_address(ctx, to, list->parts[index].offset, list->types[index], made, count);
         anvil_instr_t *store = target ? anvil_opt_make_instr(ctx, ANVIL_OP_STORE, ctx->type_void, value->result, target->result, NULL) : NULL;
         if (!store)
             return false;

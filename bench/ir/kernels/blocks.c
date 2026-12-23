@@ -3,12 +3,23 @@
  *     memcpy(dst + 64, src, n); memset(dst + 64 + n, 0x20, 16);
  *     return memcmp(dst + 64, src + 1, n);
  * Block memory operations of small constant sizes (straight code) and of
- * sizes known only when they run (loops, or the routine where one is
- * registered; none is here); the driver gives sizes from 1 to 4096. */
+ * sizes known only when they run; the driver gives sizes from 1 to 4096.
+ * `blocks` registers the C library's routines, which the reference calls
+ * for the run-time sizes; `blocks_inline` registers none, so the lowering
+ * makes loops of them. */
 #include "../kit.h"
 
-bool bench_build_blocks(bench_t *b)
+static bool build(bench_t *b, bool routines)
 {
+    static const struct {
+        anvil_op_t op;
+        const char *name;
+    } library[] = {
+        {ANVIL_OP_MEM_COPY, "memcpy"}, {ANVIL_OP_MEM_FILL, "memset"}, {ANVIL_OP_MEM_COMPARE, "memcmp"},
+    };
+    for (size_t i = 0; routines && i < sizeof library / sizeof library[0]; i++)
+        if (!anvil_module_set_mem_routine(b->mod, library[i].op, library[i].name))
+            return false;
     anvil_ctx_t *ctx = b->ctx;
     anvil_type_t *bytes = anvil_type_ptr(ctx, b->u8);
     anvil_type_t *params[] = {bytes, bytes, b->uindex};
@@ -27,4 +38,14 @@ bool bench_build_blocks(bench_t *b)
                  anvil_build_mem_fill(ctx, tail, anvil_const_u8(ctx, 0x20), bench_index_const(b, b->uindex, 16), NULL) &&
                  (order = anvil_build_mem_compare(ctx, body, next, n, NULL, "order")) != NULL;
     return built && anvil_build_ret(ctx, order);
+}
+
+bool bench_build_blocks(bench_t *b)
+{
+    return build(b, true);
+}
+
+bool bench_build_blocks_inline(bench_t *b)
+{
+    return build(b, false);
 }

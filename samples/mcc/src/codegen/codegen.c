@@ -556,11 +556,16 @@ static bool codegen_create_module(mcc_codegen_t *cg)
     if (cg->anvil_mod && options->debug_info && options->num_input_files)
         anvil_module_add_debug_file(cg->anvil_mod, options->input_files[0], options->debug_directory);
     codegen_debug_module(cg);
-    /* The C library provides the memory routines even freestanding, as GCC and clang assume. */
-    for (int routine = 0; cg->anvil_mod && routine < MCC_MEMORY_NONE; routine++)
+    /* The C library provides the memory routines even freestanding, as GCC and clang assume; a slow one stays
+     * unregistered (mcc_target_model_t). */
+    bool slow_move = mcc_target_model(options->arch)->slow_library_move;
+    for (int routine = 0; cg->anvil_mod && routine < MCC_MEMORY_NONE; routine++) {
+        if (routine == MCC_MEMORY_MOVE && slow_move)
+            continue;
         if (!anvil_module_set_mem_routine(cg->anvil_mod, codegen_memory_operation((mcc_memory_routine_t)routine),
                                           mcc_memory_routine_name((mcc_memory_routine_t)routine)))
             return false;
+    }
     return cg->anvil_mod != NULL;
 }
 

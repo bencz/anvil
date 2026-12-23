@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 /* Shared, target-width-aware evaluator. NULL means unsupported or unsafe to fold. */
 anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *instr, anvil_value_t *left, anvil_value_t *right);
@@ -167,6 +168,46 @@ static inline anvil_instr_t *anvil_opt_make_instr(anvil_ctx_t *ctx, anvil_op_t o
     return instr;
 }
 
+/* Data global `global` as an operand of an instruction that takes no
+ * global (anvil_sem_operand_is_address: a bitcast, an arithmetic one): its
+ * address as a constant `byte_pointer`. */
+static inline anvil_value_t *anvil_opt_global_bytes(anvil_value_t *global, anvil_type_t *byte_pointer)
+{
+    anvil_value_t *address = anvil_const_symbol_addr(global);
+    return address ? anvil_const_ptr_cast(address, byte_pointer) : NULL;
+}
+
+/* The address `offset` bytes past `base` (a pointer or a data global) as a
+ * pointer to `type`: a byte view of `base`, the GEP and the typed pointer,
+ * each instruction appended to `made` (at `*count`); the last one, NULL on
+ * failure. */
+static inline anvil_instr_t *anvil_opt_offset_address(anvil_ctx_t *ctx, anvil_value_t *base, size_t offset, anvil_type_t *type, anvil_instr_t **made,
+                                                      size_t *count)
+{
+    anvil_type_t *typed = anvil_type_ptr(ctx, type);
+    anvil_type_t *byte = anvil_type_u8(ctx);
+    anvil_type_t *bytes = byte ? anvil_type_ptr(ctx, byte) : NULL;
+    if (!typed || !bytes || offset > INT32_MAX)
+        return NULL;
+    if (base->kind == ANVIL_VAL_GLOBAL && !(base = anvil_opt_global_bytes(base, bytes)))
+        return NULL;
+    if (offset) {
+        anvil_value_t *at_offset = anvil_const_i32(ctx, (int32_t)offset);
+        anvil_instr_t *view = anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, bytes, base, NULL, "offset.bytes");
+        anvil_instr_t *at = view && at_offset ? anvil_opt_make_instr(ctx, ANVIL_OP_GEP, bytes, view->result, at_offset, "offset.at") : NULL;
+        if (!at)
+            return NULL;
+        at->aux_type = byte;
+        made[(*count)++] = view;
+        made[(*count)++] = at;
+        base = at->result;
+    }
+    anvil_instr_t *address = anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, typed, base, NULL, "offset.address");
+    if (address)
+        made[(*count)++] = address;
+    return address;
+}
+
 static inline bool anvil_opt_is_int_constant(const anvil_value_t *value, int64_t constant)
 {
     return value->kind == ANVIL_VAL_CONST_INT && value->data.i == constant;
@@ -289,6 +330,21 @@ static inline bool anvil_opt_phi_remove_incoming(anvil_instr_t *phi, const anvil
     return false;
 }
 
+/* The terminator `branch` becomes a jump to `target`, its operands released
+ * (nothing is allocated); the PHIs of the blocks it no longer reaches are
+ * the caller's. */
+static inline void anvil_opt_make_jump(anvil_instr_t *branch, anvil_block_t *target)
+{
+    branch->op = ANVIL_OP_BR;
+    branch->true_block = target;
+    branch->false_block = NULL;
+    anvil_branch_drop_weights(branch);
+    free(branch->operands);
+    branch->operands = NULL;
+    branch->num_operands = 0;
+    branch->operands_capacity = 0;
+}
+
 /* Both operands are required: a missing one (a constant that could not be
  * made) fails like an allocation. */
 static inline anvil_instr_t *anvil_opt_make_binary(anvil_ctx_t *ctx, anvil_op_t op, anvil_type_t *type, anvil_value_t *left, anvil_value_t *right,
@@ -404,6 +460,13 @@ static inline bool anvil_opt_inverse_compare(anvil_op_t op, anvil_fcmp_pred_t pr
     }
 }
 
+/* The integer as wide as a pointer, signed or unsigned. */
+static inline anvil_type_t *anvil_opt_address_integer(anvil_ctx_t *ctx, bool is_signed)
+{
+    bool wide = ctx->data_layout.pointer.size == 8;
+    return is_signed ? (wide ? anvil_type_i64(ctx) : anvil_type_i32(ctx)) : (wide ? anvil_type_u64(ctx) : anvil_type_u32(ctx));
+}
+
 /* ---------------------------------------------------------------------------
  * Constant queries
  * ------------------------------------------------------------------------- */
@@ -439,6 +502,20 @@ static inline bool anvil_opt_is_zero(const anvil_value_t *val)
 static inline uint64_t anvil_opt_replicated_byte(uint8_t byte, unsigned bytes)
 {
     return (UINT64_MAX / 0xFF >> (64 - 8 * bytes)) * byte;
+}
+
+/* The most accesses a block memory operation of a constant size becomes in
+ * straight code: the lowering's chunks, SROA's slices of one operation
+ * (more stay a block operation, a loop or a call: as values they would
+ * outnumber the registers). */
+enum { ANVIL_OPT_MEM_STRAIGHT_ACCESSES = 8 };
+
+/* The widest scalar access a block memory operation takes apart into:
+ * the target's word, 8 bytes at most, a power of two. */
+static inline unsigned anvil_opt_mem_scalar_bytes(const anvil_arch_info_t *arch)
+{
+    unsigned word = (unsigned)arch->word_size;
+    return word >= 8 ? 8 : word >= 4 ? 4 : word >= 2 ? 2 : 1;
 }
 
 /* Whether block memory operation `instr` touches no byte: a constant size of zero. */

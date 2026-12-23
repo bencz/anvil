@@ -1099,6 +1099,13 @@ void anvil_func_set_fp_contraction(anvil_func_t *func, bool enabled);
  * frame must stay while its calls run: one calling a routine that returns
  * twice into it, or whose frames a debugger or a run-time walks. */
 void anvil_func_set_tail_calls(anvil_func_t *func, bool enabled);
+/* Permit loop idiom recognition (ANVIL_PASS_LOOP_IDIOM): a counted loop
+ * that only fills or copies memory one element per iteration becomes a
+ * block memory operation, which code generation may make a call of the
+ * module's routine (anvil_module_set_mem_routine).  Enabled by default;
+ * disable it where such loops must stay loops: a front end's freestanding
+ * or no-builtin mode. */
+void anvil_func_set_loop_idioms(anvil_func_t *func, bool enabled);
 
 /* Get function parameter */
 anvil_value_t *anvil_func_get_param(anvil_func_t *func, size_t index);

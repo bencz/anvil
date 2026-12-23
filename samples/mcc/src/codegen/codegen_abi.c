@@ -81,8 +81,8 @@ static anvil_type_t *index_type(mcc_codegen_t *cg)
 typedef bool (*object_unit_fn)(mcc_codegen_t *cg, anvil_type_t *unit,
                                anvil_value_t *index, void *user);
 
-/* The most units an object walk unrolls; a larger copy or zeroing is a block
- * memory operation (a copy of a volatile object stays a loop of its units). */
+/* The most units a copy of a volatile object unrolls; a larger one is a loop
+ * of its units.  Every other copy or zeroing is a block memory operation. */
 enum { OBJECT_UNROLLED_UNITS = 64 };
 
 /* Applies `fn` to every `unit`-typed slot of an object of `count` units:
@@ -152,9 +152,8 @@ static bool copy_unit(mcc_codegen_t *cg, anvil_type_t *unit, anvil_value_t *inde
 }
 
 /* The widest unit that divides both the size and the alignment of an
- * object of `type`, and that the target handles natively: copies and
- * zeroing move whole words, which the optimizer sees as the fields'
- * own accesses (a byte at a time, a struct could never live in registers). */
+ * object of `type`, and that the target handles natively: a volatile
+ * object's copy accesses it in these units. */
 static anvil_type_t *object_unit(mcc_codegen_t *cg, mcc_type_t *type, size_t *width)
 {
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(cg->anvil_ctx);
@@ -177,21 +176,15 @@ bool codegen_copy_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *sou
     if (!source || !destination)
         return false;
 
-    size_t width;
-    anvil_type_t *unit = object_unit(cg, type, &width);
     size_t size = mcc_type_sizeof(type);
-    if (size / width > OBJECT_UNROLLED_UNITS && !(access && access->is_volatile)) {
+    if (!(access && access->is_volatile)) {
         anvil_mem_op_attrs_t attrs = {.dst_align = mcc_type_alignof(type), .src_align = mcc_type_alignof(type)};
         return anvil_build_mem_copy(cg->anvil_ctx, destination, source, codegen_const_int_for_type(cg, index_type(cg), (int64_t)size), &attrs);
     }
+    size_t width;
+    anvil_type_t *unit = object_unit(cg, type, &width);
     copy_state_t state = { source, destination, access };
     return for_each_object_unit(cg, unit, size / width, "copy", copy_unit, &state);
-}
-
-static bool zero_unit(mcc_codegen_t *cg, anvil_type_t *unit, anvil_value_t *index, void *user)
-{
-    anvil_value_t *destination = user;
-    return anvil_build_store(cg->anvil_ctx, codegen_const_int_for_type(cg, unit, 0), unit_pointer(cg, destination, unit, index));
 }
 
 bool codegen_zero_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *destination)
@@ -200,15 +193,9 @@ bool codegen_zero_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *des
     if (!destination)
         return false;
 
-    size_t width;
-    anvil_type_t *unit = object_unit(cg, type, &width);
-    size_t size = mcc_type_sizeof(type);
-    if (size / width > OBJECT_UNROLLED_UNITS) {
-        anvil_mem_op_attrs_t attrs = {.dst_align = mcc_type_alignof(type)};
-        return anvil_build_mem_fill(cg->anvil_ctx, destination, anvil_const_u8(cg->anvil_ctx, 0), codegen_const_int_for_type(cg, index_type(cg), (int64_t)size),
-                                    &attrs);
-    }
-    return for_each_object_unit(cg, unit, size / width, "zero", zero_unit, destination);
+    anvil_mem_op_attrs_t attrs = {.dst_align = mcc_type_alignof(type)};
+    return anvil_build_mem_fill(cg->anvil_ctx, destination, anvil_const_u8(cg->anvil_ctx, 0), codegen_const_int_for_type(cg, index_type(cg), (int64_t)mcc_type_sizeof(type)),
+                                &attrs);
 }
 
 anvil_value_t *codegen_abi_pack(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const anvil_abi_value_plan_t *plan)

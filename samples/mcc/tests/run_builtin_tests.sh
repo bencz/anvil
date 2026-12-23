@@ -6,6 +6,16 @@
 #                        remains (ANVIL expands the block operations), and
 #                        the four calls stay under -fno-builtin;
 #   memory_builtins.c    their __builtin_ forms: no call either way;
+#   memory_loops.c       a fill loop and a copy loop at run-time sizes: a
+#                        memset and a memcpy call (loop idioms; the SystemZ
+#                        family performs them inline), loops under
+#                        -fno-builtin;
+#   memory_moves.c       a memmove of a run-time size: a call, inline on
+#                        i386 (its C library's memmove is slower) and the
+#                        SystemZ family, a call under -fno-builtin;
+#   memory_pointer_loops.c  copies through pointers stepped in lockstep
+#                        (int, short and long long elements, restrict and
+#                        const): they compile, with and without the flag;
 #   memory_nonstandard.c two of the names declared with another shape:
 #                        ordinary functions, both calls stay either way;
 #   memory_builtin_mismatch.c  a builtin declared with another prototype:
@@ -41,12 +51,32 @@ check() {
     fi
 }
 
+# A source that must compile, whatever routine calls it makes.
+compiles() {
+    if ! "$MCC" -arch="$1" -std=c11 -I"$SCRIPT_DIR/../includes" -O2 $3 -o "$OUTPUT_DIR/$2.$1$3.s" "$SCRIPT_DIR/builtins/$2.c" >/dev/null 2>&1; then
+        echo "FAIL $1 $2 $3: compilation"
+        failed=1
+    fi
+}
+
 for arch in $ARCHES; do
     check "$arch" memory_routines "" 0
     check "$arch" memory_routines -fno-builtin 4
     check "$arch" memory_builtins "" 0
     check "$arch" memory_builtins -fno-builtin 0
+    case "$arch" in
+    zarch|s390|s370_xa|s370) check "$arch" memory_loops "" 0 ;;
+    *) check "$arch" memory_loops "" 2 ;;
+    esac
+    check "$arch" memory_loops -fno-builtin 0
+    case "$arch" in
+    x86|zarch|s390|s370_xa|s370) check "$arch" memory_moves "" 0 ;;
+    *) check "$arch" memory_moves "" 1 ;;
+    esac
+    check "$arch" memory_moves -fno-builtin 1
     check "$arch" memory_nonstandard "" 2
+    compiles "$arch" memory_pointer_loops ""
+    compiles "$arch" memory_pointer_loops -fno-builtin
     check "$arch" memory_nonstandard -fno-builtin 2
     if "$MCC" -arch="$arch" -std=c11 -O2 -o "$OUTPUT_DIR/mismatch.s" "$SCRIPT_DIR/builtins/memory_builtin_mismatch.c" >/dev/null 2>&1; then
         echo "FAIL $arch memory_builtin_mismatch: accepted"

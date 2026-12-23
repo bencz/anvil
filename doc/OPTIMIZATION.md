@@ -61,7 +61,7 @@ level is a strict superset of the one below it.
 | O0 | `ANVIL_OPT_NONE` | None (default) |
 | Og | `ANVIL_OPT_DEBUG` | copy_prop, store_load_prop |
 | O1 | `ANVIL_OPT_BASIC` | Og + const_fold, dce; code generation makes sibling calls |
-| O2 | `ANVIL_OPT_STANDARD` | O1 + simplify_cfg, strength_reduce, dead_store, load_elim, cse, switch-table, tail recursion, inline (small bodies, internal or external and not preemptible, and internal single call sites, within a growth budget per caller; a function on a cycle of calls only at its only call), licm, closed-form, loop-vectorize; unrolling |
+| O2 | `ANVIL_OPT_STANDARD` | O1 + simplify_cfg, strength_reduce, dead_store, load_elim, cse, switch-table, tail recursion, inline (small bodies, internal or external and not preemptible, and internal single call sites, within a growth budget per caller; a function on a cycle of calls only at its only call), licm, loop-idiom, closed-form, loop-vectorize; unrolling |
 | O3 | `ANVIL_OPT_AGGRESSIVE` | O2 + twice the inlined body sizes (the caller's growth budget stays), vectorize (SLP) |
 
 The two vectorizers create vector operations only where the backend's
@@ -80,7 +80,8 @@ as the scalar loop, the policy exists for exception-flag and denormal
 behaviour.  Reductions (a vectorized sum) also need
 `anvil_func_set_fp_reassociation`, off by default.  Inlining copies a callee
 only into a caller with the same floating-point policies, so the inlined code
-keeps its own.
+keeps its own; a callee whose loops must stay loops
+(`anvil_func_set_loop_idioms`) goes only into a caller whose loops stay too.
 
 ## Available Passes
 
@@ -551,6 +552,64 @@ highest (T = w - `ctlz c`), `c << 1` its lowest (T = w - `cttz c`). These
 forms apply where the target computes the count natively
 (`anvil_bit_operation_native`); elsewhere the loop is cheaper than the
 generic count. `for (n = 0; x; x &= x - 1) n++` becomes `n = ctpop x`.
+
+### Loop Idioms (`ANVIL_PASS_LOOP_IDIOM`) - O2
+
+`src/opt/loop_idiom.c`. A loop of a header and one body block that only
+fills or copies memory, one element per pass, becomes block memory
+operations (doc/IR.md, "Block Memory Operations") at the end of its
+preheader, and its header then branches to the exit: `for (i = 0; i < n;
+i++) a[i] = 0` is a fill of `a` by `n` elements (none when `n` is not
+positive), `while (n--) *d++ = *s++` a copy. The loop is a counted loop
+(`anvil_opt_counted_loop`, `src/opt/loop_utils.c`, the counted-loop record
+meant for every loop pass; the others keep their own matchers for now,
+doc/REVIEW.md R32): its header has only PHIs, pure work and the test of an
+induction variable against an invariant, and every header PHI is an
+induction variable stepped by a constant in the body. The tests it counts
+(`anvil_opt_counted_trips`) are `<`, `u<`, `!=` and, with a constant
+below the type's maximum, `<=`, `u<=` for a step of +1; the mirrored ones
+for -1; `!=` for a pointer, and `u<` going up or `u>` going down through a
+pointer-wide `ptrtoint` (`p < end`). The trip count is zero when the loop
+is not entered; a pointer's distance divides by its step in bytes (a shift
+for a power of two, else an unsigned division, exact for `!=`), and a step
+must lie within the pointer's signed range.
+
+The body holds at most four non-volatile stores, pure instructions and the
+loads that feed them, each read once. A stored value is a fill when it is
+the same bytes every pass: an invariant `i8`/`u8`, or a constant integer,
+null pointer or +0.0 whose bytes are all one byte (`-0.0`, `0x01020304`
+and invariant wider values stay loops; `anvil_opt_replicated_byte` gives
+the bytes). A copy stores a load. Each address is a stream: a pointer
+induction variable at a constant offset, or a GEP of an invariant base whose
+one variable index (`anvil_memory_variable_index`) is an induction
+variable, directly or through a pointer-wide extension that sees its values
+in order (a no-wrap step of the extension's signedness, or the loop's own
+test of that signedness bounding the index). A stream advances by its
+element's size, up or down, and each access is a whole element (integers
+other than `i1`, pointers, `f32`, `f64`). Different stores, and a copy's
+source and destination, must lie in different objects
+(`anvil_memory_alias` of their origins: the pointer's start or the GEP's
+base) or the source must be read-only; a copy within one object at a known
+distance is a move where each element is read before a store could reach
+it (the source above the destination going up, below it going down) and a
+copy at no distance, the other way round it repeats a pattern and stays a
+loop. Each operation starts at the lowest address its stream reaches (the
+last pass's going down; for a loop that never runs the first pass's, so the
+routine takes an address of the object even for no bytes, as C's routines
+require), its size the trip count times the element's size, its alignment
+the store's and the load's.
+
+The rewrite makes every value first (the trip count, the sizes, the
+addresses from the induction variables' starts, the final values), then
+inserts them, gives each header PHI its final value and only the preheader's
+edge, turns the header's branch into the exit's and unlinks the body: the
+loop is gone and the PHIs hold what it left. An allocation failure before
+that leaves the loop whole. It runs after LICM, whose hoisting gives the
+invariant bounds and values, and before closed forms and the vectorizer,
+which would otherwise take these loops. A function opts out with
+`anvil_func_set_loop_idioms(func, false)`, as a front end's freestanding or
+no-builtin mode does when its block operations become calls of the library
+routines it may not assume (MCC: `-fno-builtin`, `-ffreestanding`).
 
 ### Complete Unrolling (`ANVIL_PASS_UNROLL`) - O2
 
@@ -1063,8 +1122,9 @@ of its constant size or of unknown length: the alias facts answer through
 (`src/analysis/alias.c`), which load elimination, dead store elimination,
 LICM's promotion, the SLP vectorizer, CSE's call invalidation
 (`anvil_opt_may_change_memory`, `anvil_opt_changes_call_memory`) and call
-effects read; DCE keeps every operation, and mem2reg and SROA leave alone an
-alloca an operation touches.  Three passes also draw values from them:
+effects read; DCE keeps every operation, and mem2reg leaves alone an alloca
+an operation touches, which SROA splits ("Scalar Replacement of
+Aggregates").  Three passes also draw values from them:
 constant folding erases an operation of a constant size of zero (a
 compare's result becomes 0; `anvil_opt_erase_empty_mem_op`, which the
 lowering shares for O0); dead store elimination removes a store or a
@@ -1087,8 +1147,9 @@ the operation as it was.
 `src/opt/sroa.c`. A struct or array allocated in the entry block splits into
 one scalar allocation per accessed field, which mem2reg then promotes. Every
 use of its address must be a constant-index GEP or STRUCT_GEP, a pointer
-BITCAST (same offset), or a non-volatile scalar load or store. Any other use
-(an escape, an aggregate access, a variable index) keeps the object whole.
+BITCAST (same offset), a non-volatile scalar load or store, or a block
+operation it can split (below). Any other use (an escape, an aggregate
+access, a variable index) keeps the object whole.
 Accesses at one offset share a slice when their types are equal, or when both
 are scalars of the same size (not `i1`): integers of either signedness,
 floating point and pointers alike. A copy of a struct in words then reads the
@@ -1123,6 +1184,35 @@ it into direct loads and stores of that slot, so a chain of pointers to
 pointers (`int **q = &p`) is promoted in one run instead of one level per
 pipeline iteration, which would reach the iteration limit at nine levels. Each
 repeated walk follows the removal of an allocation, so the walks are bounded.
+
+A non-volatile block copy, move or fill of a constant size between the
+object and other memory (doc/IR.md, "Block Memory Operations") splits too,
+as do scalar allocations such an operation touches (into slices mem2reg
+then promotes: `memcpy(&x, p, sizeof x)` becomes a load). The other
+pointer cannot point into the object, whose every address use is known, so
+a move is a copy. Each slice the operation's range overlaps must lie inside
+it and not be an `i1`; the bytes of the range that no slice holds become
+integer slices where some block operation writes them, at most the widest
+scalar of the lowering (`anvil_opt_mem_scalar_bytes`: the word, 8 bytes at
+most) and aligned to their size, cut at every range's and operation's
+bounds so that each lies inside or outside each of them. A copy into the
+object becomes, per slice in offset order, a load of the slice's type from
+the source at the slice's offset in the range (`anvil_opt_offset_address`;
+like the lowering's chunks, it claims the type's natural alignment, which
+every target takes at any address) and a store into the slice; a copy out
+of it the reverse, skipping the bytes no write reaches (they are
+uninitialized, so the destination may keep its own); a fill stores its byte replicated into each slice (a constant, or a
+zero extension multiplied by `0x0101...`), converted to the slice's type;
+a copy onto itself (both pointers at one offset) goes. A slice a block
+operation touches counts as written with bits, so where floating loads are
+not exact it holds an integer. One operation becomes at most as many slices
+as the lowering makes straight accesses (`ANVIL_OPT_MEM_STRAIGHT_ACCESSES`):
+more values would outnumber the registers between a copy in and a copy out,
+where the operations kept whole move the bytes in vectors, a loop or a call.
+A compare, a volatile operation, one of a variable size, one between two
+places of the object, or a larger one keeps the object whole. The
+operations' rewrites come before the accesses' own, so a load one of them
+reads that another rewrite replaces reaches the new instructions.
 
 ### Switch Tables (`ANVIL_PASS_SWITCH_TABLE`) - O2
 
@@ -1619,7 +1709,7 @@ fixpoint iteration:
 2. Copy propagation, constant folding, CSE, GVN, strength reduction
 3. Store-load propagation, dead stores, redundant loads
 4. CFG simplification, switch tables, tail recursion
-5. LICM (with scalar promotion), closed forms, complete unrolling, loop tables
+5. LICM (with scalar promotion), loop idioms, closed forms, complete unrolling, loop tables
 6. Loop vectorization, loop strength reduction, runtime unrolling
 7. Inlining, SLP vectorization
 8. Dead code elimination
@@ -1737,6 +1827,8 @@ The pass manager is **not** thread-safe. Each thread should have its own context
 | `src/opt/call_order.c` | Callee-first order of a module, cycles of calls |
 | `src/opt/call_effects.c` | Call effects of defined functions |
 | `src/opt/closed_form.c` | Closed forms of counting loops |
+| `src/opt/loop_idiom.c` | Loops filling or copying memory become block operations |
+| `src/opt/loop_utils.c` | Loop shapes shared by the loop passes: preheaders, counted loops and their trip counts |
 | `src/opt/known_bits.c` | Known bits |
 | `src/opt/sroa.c` | Scalar replacement of aggregates |
 | `src/opt/codegen_prepare.c` | Codegen preparation and the marks the backends read |

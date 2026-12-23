@@ -109,13 +109,6 @@ static bool joins_stream(const ls_stream_t *streams, size_t count, const anvil_v
     return false;
 }
 
-static bool in_loop(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, const anvil_value_t *value)
-{
-    if (value->kind != ANVIL_VAL_INSTR || !value->data.instr || !value->data.instr->parent)
-        return false;
-    size_t block = anvil_opt_cfg_index(cfg, value->data.instr->parent);
-    return block != SIZE_MAX && anvil_loop_contains(loops, loop, block);
-}
 
 /* Whether a scaled index may absorb `size` bytes: only powers of two up to 8
  * may (the bound index_scale_access, an access's own size, does not state). */
@@ -469,7 +462,7 @@ static bool place_advance(anvil_ctx_t *ctx, const anvil_arch_info_t *arch, ls_st
      * however many read the stream); pre-increment otherwise. */
     bool post = (arch->address_increments & ANVIL_ADDRESS_POST_INCREMENT) != 0;
     /* A signed index: the IV's type may be unsigned. */
-    anvil_type_t *signed_index = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *signed_index = anvil_opt_address_integer(ctx, true);
     int64_t delta = 0;
     if (stream_offset(stream, post ? last : first, &delta) && delta != 0 && !rebase_stream(ctx, stream, preheader, signed_index, delta))
         return false;
@@ -539,7 +532,7 @@ static anvil_pass_result_t count_to_zero(anvil_func_t *func, const anvil_opt_cfg
         anvil_value_t *candidate = test->operands[side];
         /* i < n only with i on the left. */
         if ((side == 1 && test->op != ANVIL_OP_CMP_NE) || candidate->kind != ANVIL_VAL_INSTR || candidate->data.instr->op != ANVIL_OP_PHI ||
-            candidate->data.instr->parent != header || in_loop(cfg, loops, loop, test->operands[1 - side]))
+            candidate->data.instr->parent != header || anvil_opt_in_loop(cfg, loops, loop, test->operands[1 - side]))
             continue;
         phi = candidate->data.instr;
         bound = test->operands[1 - side];
@@ -555,7 +548,7 @@ static anvil_pass_result_t count_to_zero(anvil_func_t *func, const anvil_opt_cfg
             next = phi->operands[item];
     }
     anvil_instr_t *step = next && next->kind == ANVIL_VAL_INSTR ? next->data.instr : NULL;
-    if (!start || !step || step->op != ANVIL_OP_ADD || step->num_operands != 2 || !in_loop(cfg, loops, loop, next))
+    if (!start || !step || step->op != ANVIL_OP_ADD || step->num_operands != 2 || !anvil_opt_in_loop(cfg, loops, loop, next))
         return ANVIL_PASS_RUN_UNCHANGED;
     anvil_value_t *amount = step->operands[0] == iv ? step->operands[1] : step->operands[1] == iv ? step->operands[0] : NULL;
     if (!amount || amount->kind != ANVIL_VAL_CONST_INT || amount->data.i <= 0 || (amount->data.i != 1 && test->op != ANVIL_OP_CMP_NE))
@@ -587,7 +580,7 @@ static anvil_pass_result_t count_to_zero(anvil_func_t *func, const anvil_opt_cfg
                     continue;
                 }
                 if (instr->op != ANVIL_OP_GEP || instr->num_operands != 2 || operand != 1 || !instr->aux_type ||
-                    !in_loop(cfg, loops, loop, instr->result) || in_loop(cfg, loops, loop, instr->operands[0]))
+                    !anvil_opt_in_loop(cfg, loops, loop, instr->result) || anvil_opt_in_loop(cfg, loops, loop, instr->operands[0]))
                     return ANVIL_PASS_RUN_UNCHANGED;
                 size_t found = 0;
                 while (found < num_bases && !(bases[found].base == instr->operands[0] && anvil_types_equal(bases[found].element, instr->aux_type)))
@@ -609,7 +602,7 @@ static anvil_pass_result_t count_to_zero(anvil_func_t *func, const anvil_opt_cfg
     /* The counter is signed (it runs through negative values; an unsigned
      * index's distance is reinterpreted). */
     anvil_type_t *type = iv->type;
-    anvil_type_t *counting = type->is_signed ? type : pointer_bits == 64 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *counting = type->is_signed ? type : anvil_opt_address_integer(ctx, true);
     anvil_value_t *zero = anvil_opt_make_const_int(ctx, counting, 0);
     anvil_instr_t *distance = zero ? anvil_opt_make_binary(ctx, ANVIL_OP_SUB, type, start, bound, "count.start") : NULL;
     if (!distance)
@@ -725,7 +718,7 @@ typedef struct {
 static bool streamable_gep(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, const anvil_arch_info_t *arch,
                            const anvil_instr_t *gep, const anvil_value_t *index, const ls_exactness_t *exact)
 {
-    if (gep->op != ANVIL_OP_GEP || gep->num_operands < 2 || !gep->aux_type || in_loop(cfg, loops, loop, gep->operands[0]) ||
+    if (gep->op != ANVIL_OP_GEP || gep->num_operands < 2 || !gep->aux_type || anvil_opt_in_loop(cfg, loops, loop, gep->operands[0]) ||
         gep->operands[0]->kind == ANVIL_VAL_CONST_INT)
         return false;
     size_t level = gep->num_operands >= 3 && gep->aux_type->kind == ANVIL_TYPE_ARRAY && anvil_opt_is_zero(gep->operands[1]) ? 2 : 1;
@@ -816,10 +809,10 @@ static bool loop_of(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loo
 }
 
 /* `iv` rebuilt before `user` from stream `stream`: start + (p - p0) >> log2(sizeof(T)). */
-static anvil_value_t *iv_from_stream(anvil_ctx_t *ctx, const anvil_arch_info_t *arch, const ls_stream_t *stream, anvil_block_t *preheader,
+static anvil_value_t *iv_from_stream(anvil_ctx_t *ctx, const ls_stream_t *stream, anvil_block_t *preheader,
                                      anvil_value_t *start, anvil_type_t *iv_type, anvil_instr_t *user, anvil_value_t **first_address)
 {
-    anvil_type_t *intptr = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *intptr = anvil_opt_address_integer(ctx, true);
     anvil_value_t *initial = NULL;
     for (size_t item = 0; item < stream->phi->num_phi_incoming; item++)
         if (stream->phi->phi_blocks[item] == preheader)
@@ -873,7 +866,7 @@ static anvil_value_t *iv_from_stream(anvil_ctx_t *ctx, const anvil_arch_info_t *
 /* After the streams replaced every in-loop index: `phi`'s readers after
  * the loop (and those of its casts) read it rebuilt from a stream, and the
  * IV, its step and its casts go. */
-static bool eliminate_iv(anvil_func_t *func, const anvil_arch_info_t *arch, const ls_stream_t *stream, anvil_block_t *preheader,
+static bool eliminate_iv(anvil_func_t *func, const ls_stream_t *stream, anvil_block_t *preheader,
                          anvil_block_t *latch, anvil_instr_t *phi, anvil_instr_t *step, anvil_value_t *start)
 {
     anvil_ctx_t *ctx = func->owner_ctx;
@@ -892,7 +885,7 @@ static bool eliminate_iv(anvil_func_t *func, const anvil_arch_info_t *arch, cons
                                           : NULL;
                 if (operand != phi->result && !cast)
                     continue;
-                anvil_value_t *value = iv_from_stream(ctx, arch, stream, preheader, start, phi->result->type, user, &first_address);
+                anvil_value_t *value = iv_from_stream(ctx, stream, preheader, start, phi->result->type, user, &first_address);
                 if (!value)
                     return false;
                 if (cast) {
@@ -1188,7 +1181,7 @@ static anvil_pass_result_t share_lockstep_index(anvil_func_t *func, const anvil_
         return ANVIL_PASS_RUN_UNCHANGED;
 
     anvil_ctx_t *ctx = func->owner_ctx;
-    anvil_type_t *index_type = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *index_type = anvil_opt_address_integer(ctx, true);
     anvil_value_t *zero = anvil_opt_make_const_int(ctx, index_type, 0), *amount = anvil_opt_make_const_int(ctx, index_type, elements);
     anvil_instr_t *index = zero && amount ? anvil_opt_make_phi(ctx, index_type, 2, "lockstep") : NULL;
     anvil_instr_t *next = index ? anvil_opt_make_binary(ctx, ANVIL_OP_ADD, index_type, index->result, amount, "lockstep.next") : NULL;
@@ -1230,7 +1223,7 @@ static anvil_pass_result_t share_index_bases(anvil_func_t *func, const anvil_opt
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
     if (!arch || !anvil_ctx_indexed_displacement(ctx, 0, 1))
         return ANVIL_PASS_RUN_UNCHANGED;
-    anvil_type_t *offset_type = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *offset_type = anvil_opt_address_integer(ctx, true);
     anvil_instr_t *anchors[LS_SHARED_BASES];
     ls_form_t forms[LS_SHARED_BASES];
     size_t count = 0;
@@ -1240,7 +1233,7 @@ static anvil_pass_result_t share_index_bases(anvil_func_t *func, const anvil_opt
             continue;
         for (anvil_instr_t *gep = cfg->blocks[member]->first; gep; gep = gep->next) {
             if (gep->op != ANVIL_OP_GEP || gep->num_operands != 2 || !gep->aux_type || !gep->result || gep->operands[1]->kind == ANVIL_VAL_CONST_INT ||
-                in_loop(cfg, loops, loop, gep->operands[0]))
+                anvil_opt_in_loop(cfg, loops, loop, gep->operands[0]))
                 continue;
             ls_form_t form;
             address_form(gep->operands[0], gep->aux_type, &form);
@@ -1336,6 +1329,9 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
     anvil_ctx_t *ctx = func->owner_ctx;
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
     size_t pointer_bits = arch ? arch->ptr_size * 8 : 64;
+    /* The streams' constant GEP indices: signed, as a step down or an offset below the base is negative whatever the
+     * IV's signedness. */
+    anvil_type_t *offsets = anvil_opt_address_integer(ctx, true);
     anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
     if (late && arch && arch->counter_branches && arch->address_increments && (pointer_bits == 64 || pointer_bits == 32)) {
         anvil_pass_result_t met = converge_to_count(func, cfg, loops, loop, arch, header, preheader, latch, test, continues_on_true, pointer_bits);
@@ -1375,10 +1371,10 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
         anvil_value_t *amount = step->operands[0] == phi->result ? step->operands[1] : NULL;
         /* A constant step, or a loop-invariant one of a no-wrap step (its
          * extension computed once, before the loop). */
-        if (!amount || (amount->kind != ANVIL_VAL_CONST_INT && (!step->no_wrap || in_loop(cfg, loops, loop, amount))))
+        if (!amount || (amount->kind != ANVIL_VAL_CONST_INT && (!step->no_wrap || anvil_opt_in_loop(cfg, loops, loop, amount))))
             continue;
         bool bounded = step->op == ANVIL_OP_ADD && amount->kind == ANVIL_VAL_CONST_INT && anvil_opt_is_one(amount) && test && continues_on_true && test->num_operands == 2 &&
-                       test->operands[0] == phi->result && !in_loop(cfg, loops, loop, test->operands[1]) &&
+                       test->operands[0] == phi->result && !anvil_opt_in_loop(cfg, loops, loop, test->operands[1]) &&
                        test->op == (phi->result->type->is_signed ? ANVIL_OP_CMP_LT : ANVIL_OP_CMP_ULT);
         if (!bounded && !step->no_wrap)
             continue;
@@ -1409,7 +1405,7 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
         bool unit = amount == 1;
         const anvil_value_t *iv = phi->result;
         bool bounded = false, unsigned_bound = false;
-        if (test && continues_on_true && test->num_operands == 2 && !in_loop(cfg, loops, loop, test->operands[1]) && test->operands[0] == iv &&
+        if (test && continues_on_true && test->num_operands == 2 && !anvil_opt_in_loop(cfg, loops, loop, test->operands[1]) && test->operands[0] == iv &&
             (test->op == ANVIL_OP_CMP_LT || test->op == ANVIL_OP_CMP_ULT)) {
             bounded = true;
             unsigned_bound = test->op == ANVIL_OP_CMP_ULT;
@@ -1457,7 +1453,7 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                 /* A step other than 1: the pointer-wide IV itself only. */
                 if (gep->op != ANVIL_OP_GEP || gep->num_operands <= level || !element ||
                     !(eliminate || frees_counter || joins || stream_pays(arch, element, scale, gep, late)) ||
-                    in_loop(cfg, loops, loop, gep->operands[0]) || gep->operands[0]->kind == ANVIL_VAL_CONST_INT ||
+                    anvil_opt_in_loop(cfg, loops, loop, gep->operands[0]) || gep->operands[0]->kind == ANVIL_VAL_CONST_INT ||
                     (scale == 1 && (!exact_index(gep->operands[level], iv, pointer_bits, bounded && unit, unsigned_bound) ||
                                     (!unit && (gep->operands[level] != iv || anvil_type_bit_width(iv->type) != pointer_bits)))) ||
                     (scale > 1 && (amount > LS_SCALE_MAX || amount < -LS_SCALE_MAX)))
@@ -1489,7 +1485,7 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                     if (level == 1 && scale == 1 && index == iv && !rebase_origin(ctx, &origin_base, &first_index, element, pointer_bits))
                         return ANVIL_PASS_RUN_ERROR;
                     if (scale > 1 && start->kind == ANVIL_VAL_CONST_INT) {
-                        first_index = anvil_opt_make_const_int(ctx, index->type, (int64_t)((uint64_t)start->data.i * (uint64_t)scale));
+                        first_index = anvil_opt_make_const_int(ctx, offsets, (int64_t)((uint64_t)start->data.i * (uint64_t)scale));
                         if (!first_index)
                             return ANVIL_PASS_RUN_ERROR;
                     } else if (scale > 1) {
@@ -1564,7 +1560,7 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
         }
         /* Every index became a stream (none was refused): the IV goes. */
         if (eliminate && num_streams && !iv_indexes_left(phi, step_instr, latch)) {
-            if (!eliminate_iv(func, arch, &streams[0], preheader, latch, phi, step_instr, start))
+            if (!eliminate_iv(func, &streams[0], preheader, latch, phi, step_instr, start))
                 return ANVIL_PASS_RUN_ERROR;
             return ANVIL_PASS_RUN_CHANGED;  /* the header's PHIs changed */
         }

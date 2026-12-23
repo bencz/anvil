@@ -71,6 +71,61 @@ anvil_unroll_policy_t anvil_opt_unroll_policy(anvil_ctx_t *ctx);
  * (loop_utils.c), within the limit and the budget (1: none). */
 unsigned anvil_opt_unroll_factor(const anvil_unroll_policy_t *policy, unsigned cost);
 
+/* Whether `value` is an instruction of a block of loop `loop`. */
+bool anvil_opt_in_loop(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, const anvil_value_t *value);
+
+/* A counted loop: a header of PHIs, pure instructions, an integer
+ * comparison and the branch into the body or out of the loop, and one body
+ * block, which branches back; the preheader ends in a branch to the
+ * header.  An induction variable steps by a constant per pass: an integer
+ * PHI by an add or a sub of a constant, a pointer PHI by a GEP of one
+ * constant index.  The loop leaves when the comparison of one of them (a
+ * pointer through its ptrtoint) with an invariant `limit` fails:
+ *
+ *     step +1: v < n, v u< n, v != n; v <= n, v u<= n for a constant n
+ *              below the largest value
+ *     step -1: v > n, v u> n, v != n; v >= n, v u>= n for a constant n
+ *              above the smallest value
+ *     pointer: p != e, and p u< e (p u> e) stepping up (down)
+ *
+ * so its trip count is known when it starts (anvil_opt_counted_trips). */
+enum { ANVIL_OPT_LOOP_IV_LIMIT = 8, ANVIL_OPT_LOOP_MADE_LIMIT = 8 };
+
+typedef struct {
+    anvil_instr_t *phi, *step;
+    anvil_value_t *start;
+    /* Per pass: units of an integer, or elements of `element` (NULL for an
+     * integer) for a pointer. */
+    int64_t amount;
+    anvil_type_t *element;
+    int64_t bytes;              /* a pointer's bytes per pass */
+} anvil_opt_loop_iv_t;
+
+typedef struct {
+    anvil_block_t *preheader, *header, *body, *exit;
+    anvil_instr_t *compare;
+    /* The body runs while ivs[tested] (or its ptrtoint) `stay` limit. */
+    anvil_op_t stay;
+    size_t tested;
+    anvil_value_t *limit;
+    anvil_opt_loop_iv_t ivs[ANVIL_OPT_LOOP_IV_LIMIT];
+    size_t iv_count;
+    size_t phi_count;           /* the header's PHIs, induction variables or not */
+} anvil_opt_counted_loop_t;
+
+bool anvil_opt_counted_loop(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, anvil_opt_counted_loop_t *counted);
+/* The passes the body makes, computed where the preheader ends: a value of
+ * the tested integer's type, or the pointer-wide unsigned integer for a
+ * pointer, read unsigned.  Each detached instruction is appended to `made`
+ * (at `*count`, at most ANVIL_OPT_LOOP_MADE_LIMIT); NULL on failure. */
+anvil_value_t *anvil_opt_counted_trips(anvil_ctx_t *ctx, const anvil_opt_counted_loop_t *counted, anvil_instr_t **made, size_t *count);
+/* `iv` after `passes` passes (an unsigned integer of any width), the same
+ * way: start + amount * passes, modulo its width. */
+anvil_value_t *anvil_opt_iv_after(anvil_ctx_t *ctx, const anvil_opt_loop_iv_t *iv, anvil_value_t *passes, anvil_instr_t **made, size_t *count);
+/* Unsigned integer `value` as `type`: extended with zeros, truncated, or
+ * the same bits; appended to `made` when an instruction is needed. */
+anvil_value_t *anvil_opt_unsigned_as(anvil_ctx_t *ctx, anvil_value_t *value, anvil_type_t *type, anvil_instr_t **made, size_t *count);
+
 /* loop_strength.c, after the optimization pipeline
  * (anvil_opt_prepare_codegen): pointer streams for targets whose accesses
  * advance their own base, then the counters they leave count to zero. */

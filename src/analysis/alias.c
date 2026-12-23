@@ -75,11 +75,7 @@ bool anvil_memory_index_term(const anvil_instr_t *term, size_t scale, size_t poi
     return true;
 }
 
-/* A GEP whose only variable index is its last one: that index with its
- * constant terms peeled into *offset, its scale, and the other indices'
- * offset.  Two addresses with one base and one index value are then apart
- * by their offsets. */
-static bool variable_index(const anvil_instr_t *instr, int64_t *offset, const anvil_value_t **index, size_t *scale)
+bool anvil_memory_variable_index(const anvil_instr_t *instr, int64_t *offset, const anvil_value_t **index, size_t *scale)
 {
     if (instr->op != ANVIL_OP_GEP || instr->num_operands < 2)
         return false;
@@ -110,7 +106,7 @@ static bool variable_index(const anvil_instr_t *instr, int64_t *offset, const an
     return true;
 }
 
-/* `peel`: a GEP with one variable index records it (variable_index)
+/* `peel`: a GEP with one variable index records it (anvil_memory_variable_index)
  * instead of becoming the root. */
 static bool describe_location(const anvil_value_t *pointer, size_t size, bool peel, memory_location_t *location)
 {
@@ -138,7 +134,7 @@ static bool describe_location(const anvil_value_t *pointer, size_t size, bool pe
              * from it still apart; or, peeled, the index joins the location. */
             int64_t offset = location->offset;
             if (!add_gep_offset(base->data.instr, &offset) &&
-                (!peel || location->index || !variable_index(base->data.instr, &offset, &location->index, &location->scale)))
+                (!peel || location->index || !anvil_memory_variable_index(base->data.instr, &offset, &location->index, &location->scale)))
                 break;
             location->offset = offset;
         }

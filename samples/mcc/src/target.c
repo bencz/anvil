@@ -117,6 +117,7 @@ static const mcc_target_macro_t zarch_macros[] = {
 static const mcc_target_model_t x86_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
+    .slow_library_move = true,
     .size_type = "unsigned long",
     .ptrdiff_type = "long",
     .wchar_type = "int",

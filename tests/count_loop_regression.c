@@ -201,6 +201,8 @@ static void test_unsigned_index_stream(void)
     anvil_type_t *u64 = anvil_type_u64(ctx), *u32 = anvil_type_u32(ctx);
     anvil_type_t *params[] = {anvil_type_ptr(ctx, u32), u64};
     anvil_func_t *func = anvil_func_create(module, "clear", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    /* The loop stays a loop instead of a fill. */
+    anvil_func_set_loop_idioms(func, false);
     anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
     anvil_set_insert_point(ctx, func->entry);
     anvil_build_br(ctx, header);
@@ -1263,6 +1265,8 @@ static void test_loop_table_of_one_value(void)
     anvil_module_t *module = anvil_module_create(ctx, "tables");
     anvil_type_t *params[] = {anvil_type_ptr(ctx, u32)};
     anvil_func_t *func = anvil_func_create(module, "zeros", anvil_type_func(ctx, anvil_type_void(ctx), params, 1, false), ANVIL_LINK_EXTERNAL);
+    /* The loop storing the folded constant stays a loop instead of a fill. */
+    anvil_func_set_loop_idioms(func, false);
     anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
     char name[64];
     snprintf(name, sizeof(name), "zeros.table.%u", (unsigned)header->id);
@@ -1993,6 +1997,53 @@ static bool starts_inner_stream(const anvil_opt_cfg_t *cfg, const anvil_loop_ana
                 readers++;
             }
     return readers > 0;
+}
+
+/* for (i = n; i != 0; i--) out[2 * i] = i, with an unsigned pointer-wide
+ * i, on every target: the stream walks down by two bytes, a negative
+ * constant step of its GEPs (signed, whatever the IV's signedness), and the
+ * function verifies and generates. */
+static void test_scaled_index_stream_down(void)
+{
+    for (int target = ANVIL_ARCH_X86; target < ANVIL_ARCH_COUNT; target++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target((anvil_arch_t)target, NULL);
+        if (!ctx)
+            continue;
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+        anvil_type_t *index = arch->ptr_size == 8 ? anvil_type_u64(ctx) : anvil_type_u32(ctx), *u8 = anvil_type_u8(ctx);
+        anvil_value_t *zero = arch->ptr_size == 8 ? anvil_const_u64(ctx, 0) : anvil_const_u32(ctx, 0);
+        anvil_value_t *one = arch->ptr_size == 8 ? anvil_const_u64(ctx, 1) : anvil_const_u32(ctx, 1);
+        anvil_module_t *module = anvil_module_create(ctx, "scaled_down");
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, u8), index};
+        anvil_func_t *func = anvil_func_create(module, "spread", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+        anvil_value_t *out = anvil_func_get_param(func, 0);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_build_br(ctx, header);
+        anvil_set_insert_point(ctx, header);
+        anvil_value_t *i = anvil_build_phi(ctx, index, "i");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, i, zero, "more"), body, exit);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *twice = anvil_build_add(ctx, i, i, "twice");
+        anvil_build_store(ctx, anvil_build_trunc(ctx, i, u8, "low"), anvil_build_gep(ctx, u8, out, &twice, 1, "even.at"));
+        anvil_value_t *next = anvil_build_sub(ctx, i, one, "next");
+        anvil_build_br(ctx, header);
+        anvil_phi_add_incoming(i, anvil_func_get_param(func, 1), func->entry);
+        anvil_phi_add_incoming(i, next, body);
+        anvil_set_insert_point(ctx, exit);
+        anvil_build_ret_void(ctx);
+        char *assembly = NULL;
+        size_t length = 0;
+        anvil_error_t error = anvil_module_codegen(module, &assembly, &length);
+        char message[200];
+        snprintf(message, sizeof(message), "arch %d: out[2 * i] with an unsigned i stepping down generates (%s)", target,
+                 error == ANVIL_OK ? "ok" : anvil_ctx_get_error(ctx));
+        CHECK(error == ANVIL_OK && assembly, message);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
 }
 
 /* for (k = 0; k < n; k += 2 * s) for (j = 0, c = 1; j < s; j++) t[k + j] = t[k + j] * c + t[k + j + s], c ^= t[k + j]
@@ -2946,6 +2997,7 @@ int main(void)
     test_stream_origin_rebased();
     test_nested_streams_hoist_invariant_steps();
     test_scaled_index_stream();
+    test_scaled_index_stream_down();
     test_stream_with_neighbour();
     test_branching_counter_loop();
     test_lockstep_pointers();

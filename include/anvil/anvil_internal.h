@@ -509,6 +509,8 @@ struct anvil_func {
     bool fp_contraction;
     /* anvil_func_set_tail_calls */
     bool tail_calls;
+    /* anvil_func_set_loop_idioms */
+    bool loop_idioms;
     /* anvil_func_set_debug_loc, anvil_func_set_debug_type */
     anvil_debug_loc_t debug_loc;
     anvil_debug_type_t *debug_type;
