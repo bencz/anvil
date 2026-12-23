@@ -39,6 +39,8 @@ enum {
     LV_GEP_OPERANDS = 8,
     /* Cost model, in the cost hook's units (a scalar operation costs 1). */
     LV_ASSUMED_TRIPS = 64,      /* trip count when it is not a constant */
+    LV_RESUMED_TRIPS = 4,       /* the same for an open search resuming a position its enclosing loop carries */
+    LV_FOLLOW_STEPS = 16,       /* values visited from a resumed start back to the index */
     LV_LOOP_OVERHEAD = 2,       /* increment, compare and branch per iteration */
     LV_SETUP_COST = 4,          /* vector end computation */
     LV_CHECK_COST = 6,          /* one run-time overlap check */
@@ -1347,11 +1349,78 @@ static bool constant_trips(const lv_plan *plan, uint64_t *trips)
     return true;
 }
 
+/* The values follows_index visited, each at most once (PHIs form cycles). */
+typedef struct {
+    const anvil_value_t *seen[LV_FOLLOW_STEPS];
+    size_t count;
+} lv_walk;
+
+/* The source of `value` when it is an integer cast (SEXT, ZEXT, TRUNC),
+ * else NULL. */
+static const anvil_value_t *resized_from(const anvil_value_t *value)
+{
+    if (value->kind != ANVIL_VAL_INSTR || !value->data.instr)
+        return NULL;
+    anvil_op_t op = value->data.instr->op;
+    return op == ANVIL_OP_SEXT || op == ANVIL_OP_ZEXT || op == ANVIL_OP_TRUNC ? value->data.instr->operands[0] : NULL;
+}
+
+/* Whether `value` is `index`, or follows from it through PHIs, integer
+ * casts and steps by a constant, visiting at most LV_FOLLOW_STEPS values. */
+static bool follows_index(const anvil_value_t *value, const anvil_value_t *index, lv_walk *walk)
+{
+    if (value == index)
+        return true;
+    if (walk->count == LV_FOLLOW_STEPS || value->kind != ANVIL_VAL_INSTR || !value->data.instr)
+        return false;
+    for (size_t at = 0; at < walk->count; at++) {
+        if (walk->seen[at] == value)
+            return false;
+    }
+    walk->seen[walk->count++] = value;
+    const anvil_value_t *source = resized_from(value);
+    if (source)
+        return follows_index(source, index, walk);
+    const anvil_instr_t *instr = value->data.instr;
+    switch (instr->op) {
+    case ANVIL_OP_PHI:
+        for (size_t incoming = 0; incoming < instr->num_phi_incoming; incoming++) {
+            if (follows_index(instr->operands[incoming], index, walk))
+                return true;
+        }
+        return false;
+    case ANVIL_OP_ADD:
+    case ANVIL_OP_SUB:
+        return (instr->operands[1]->kind == ANVIL_VAL_CONST_INT && follows_index(instr->operands[0], index, walk)) ||
+               (instr->op == ANVIL_OP_ADD && instr->operands[0]->kind == ANVIL_VAL_CONST_INT && follows_index(instr->operands[1], index, walk));
+    default:
+        return false;
+    }
+}
+
+/* Whether an open search resumes a position its enclosing loop carries:
+ * its start (through integer casts) is a PHI that the search's own final
+ * index reaches again (a partition's scans, a tokenizer's scan of the next
+ * token), so its entries share one range and each runs a few iterations.
+ * A counted loop's limit bounds each entry instead (a loop over chunks). */
+static bool resumes_position(const lv_plan *plan)
+{
+    if (!plan->open)
+        return false;
+    const anvil_value_t *start = plan->start;
+    while (resized_from(start))
+        start = resized_from(start);
+    if (start->kind != ANVIL_VAL_INSTR || !start->data.instr || start->data.instr->op != ANVIL_OP_PHI)
+        return false;
+    lv_walk walk = {.count = 0};
+    return follows_index(start, plan->phi->result, &walk);
+}
+
 /* The (known or assumed) trip count. */
 static uint64_t estimated_trips(const lv_plan *plan)
 {
     uint64_t trips;
-    return constant_trips(plan, &trips) ? trips : LV_ASSUMED_TRIPS;
+    return constant_trips(plan, &trips) ? trips : resumes_position(plan) ? LV_RESUMED_TRIPS : LV_ASSUMED_TRIPS;
 }
 
 /* The cost of the vector loop, its setup and the scalar remainder for the

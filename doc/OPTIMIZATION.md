@@ -654,9 +654,15 @@ remainder loop alone. Every operation's legality and cost come from
 loop: each width up to the preferred one at which every operation runs is
 priced (`vector_costs`), and the one whose vector loop, setup and scalar
 remainder cost least for the known or assumed trip count wins, the narrower
-on a tie (`choose_width`). The alignment tests of early exits and searches,
-the protection-block check and the displacement folds of body copies use
-the chosen width.
+on a tie (`choose_width`). An unknown trip count is assumed to be 64, or 4
+for an open search (below) resuming a position its enclosing loop carries
+(`resumes_position`: its start, through integer casts, is a PHI that its
+own final index reaches again through PHIs, integer casts and constant
+steps, as in a partition's scans or a tokenizer's scan of the next token),
+whose entries share one range; a counted loop's limit bounds each entry (a
+loop over chunks). The alignment tests of early exits and searches, the
+protection-block check and the displacement folds of body copies use the
+chosen width.
 
 A compare's zero extension in the body (`count += a[i] > 0`, which the
 select folds of constant folding and of if-conversion make of
@@ -679,10 +685,11 @@ in a single-width plan, over the widest stream's bytes; two of different
 sizes move apart or together every iteration, so the check asks that their
 whole ranges, from the first address to the one at the limit, do not meet.
 A cast of an invariant left in the body keeps the loop scalar. A cast
-becomes the lane conversion steps the target prices (`plan_conversion`): a conversion at one width (`LANES`), each part's low
-and high halves into lanes twice as wide (`WIDEN_LOW`/`WIDEN_HIGH`), or two
-parts into lanes half as wide (`NARROW`). Integer resizes go one width at a
-time; a conversion between integers and FP of different widths is priced
+becomes the lane conversion steps the target prices (`plan_conversion`): a
+conversion at one width (`LANES`), each part's low and high halves into
+lanes twice as wide (`WIDEN_LOW`/`WIDEN_HIGH`), or two parts into lanes half
+as wide (`NARROW`). Integer resizes go one width at a time; a conversion
+between integers and FP of different widths is priced
 both ways (resize the integers, then convert at one width; or convert while
 widening or narrowing one step) and the cheaper is taken. The width is
 chosen as for one lane type, with every part holding at least two lanes.
@@ -995,7 +1002,9 @@ Simplifies the control flow graph.
 
 1. **Constant Branch Folding**: Converts conditional branches with constant conditions to unconditional branches
 2. **Empty Block Removal**: Removes blocks that only contain an unconditional branch; a predecessor that already
-   reaches the destination gets a second edge unless the destination's PHIs would need two values from it
+   reaches the destination gets a second edge unless the destination's PHIs would need two values from it. A loop's
+   preheader stays when the header would be left without one (`anvil_opt_preheader_needed`: it has several
+   predecessors, or one with another successor)
 3. **Block Merging**: Merges a block with its single successor if the successor has only one predecessor
 4. **Unreachable Code Removal**: Removes blocks not reachable from the entry block
 5. **Jump Threading**: a branch on a PHI of constants (or a compare of one with a constant) sends each predecessor
@@ -1011,6 +1020,12 @@ Simplifies the control flow graph.
 6. **If-conversion**: two-way branches over small speculatable sides (`anvil_opt_speculatable`, shared with LICM: no
    trap, memory or FP-environment effect, and no shift whose count could reach the width, which is undefined) become
    selects
+7. **Preheaders**: when nothing else changes, every loop whose header is not the entry block and has a predecessor
+   outside the loop gets a preheader
+   (`anvil_opt_ensure_preheaders`, `src/opt/loop_utils.c`, which the late loop strength reduction shares): the
+   canonical form the loop passes read, whatever the front end left between two loops (a loop entered straight from
+   another loop's exit test, or from several blocks, has none until then). Rule 2 keeps it, so the fixpoint does
+   not make and remove one in turn
 
 The pass is aware of all source IR terminators: `br`, `br_cond`, and `switch`.
 Switch defaults and case targets are included in reachability analysis,

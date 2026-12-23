@@ -179,7 +179,8 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func);
 /* Dead code elimination: remove unused instructions */
 anvil_pass_result_t anvil_pass_dce(anvil_func_t *func);
 
-/* Simplify CFG: merge blocks, remove unreachable code */
+/* Simplify CFG: merge blocks, remove unreachable code; every loop entered
+ * from outside is left a preheader */
 anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func);
 
 /* Strength reduction: replace expensive ops with cheaper ones */

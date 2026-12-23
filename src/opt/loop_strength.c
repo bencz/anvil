@@ -1581,53 +1581,11 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
     return counted == ANVIL_PASS_RUN_UNCHANGED ? result : counted;
 }
 
-/* After the pipeline (`late`, where no CFG simplification removes them
- * again) every loop entered from outside gets a preheader, the block the
- * rewrites below start their values in. */
-static anvil_pass_result_t ensure_preheaders(anvil_func_t *func)
-{
-    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
-    for (bool created = true; created;) {
-        created = false;
-        anvil_opt_cfg_t cfg;
-        anvil_loop_analysis_t loops;
-        if (!anvil_opt_cfg_build(func, &cfg))
-            return ANVIL_PASS_RUN_ERROR;
-        if (!anvil_loop_analysis_build(&cfg, &loops)) {
-            anvil_opt_cfg_destroy(&cfg);
-            return ANVIL_PASS_RUN_ERROR;
-        }
-        for (size_t loop = 0; loop < loops.count && !created; loop++) {
-            const anvil_loop_info_t *info = &loops.loops[loop];
-            if (info->preheader != SIZE_MAX || info->latch_count != 1 || cfg.blocks[info->header] == func->entry)
-                continue;
-            /* Some predecessor of the header outside the loop. */
-            bool entered = false;
-            for (size_t at = cfg.predecessor_offsets[info->header]; at < cfg.predecessor_offsets[info->header + 1]; at++)
-                entered |= !anvil_loop_contains(&loops, loop, cfg.predecessors[at]);
-            if (!entered)
-                continue;
-            if (!anvil_opt_create_preheader(&cfg, &loops, loop)) {
-                anvil_loop_analysis_destroy(&loops);
-                anvil_opt_cfg_destroy(&cfg);
-                return ANVIL_PASS_RUN_ERROR;
-            }
-            created = true;
-            result = ANVIL_PASS_RUN_CHANGED;
-        }
-        anvil_loop_analysis_destroy(&loops);
-        anvil_opt_cfg_destroy(&cfg);
-        if (created)
-            anvil_func_invalidate_cfg(func);
-    }
-    return result;
-}
-
 static anvil_pass_result_t loop_strength(anvil_func_t *func, bool late)
 {
     if (!func || !func->owner_ctx || !func->entry)
         return ANVIL_PASS_RUN_ERROR;
-    anvil_pass_result_t prepared = late ? ensure_preheaders(func) : ANVIL_PASS_RUN_UNCHANGED;
+    anvil_pass_result_t prepared = late ? anvil_opt_ensure_preheaders(func) : ANVIL_PASS_RUN_UNCHANGED;
     if (prepared == ANVIL_PASS_RUN_ERROR)
         return prepared;
     anvil_opt_cfg_t cfg;

@@ -3,6 +3,7 @@
  * shape forbids it, and allocation failure at any point leaves valid IR. */
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_opt.h>
+#include <anvil/anvil_analysis.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -616,8 +617,301 @@ static bool run_contract_case(anvil_arch_t arch, anvil_cpu_model_t cpu, anvil_cp
     return valid;
 }
 
+/* Whether `func` holds an `op` on vectors. */
+static bool has_lanes(anvil_func_t *func, anvil_op_t op)
+{
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (instr->op == op && instr->result && instr->result->type->kind == ANVIL_TYPE_VECTOR)
+                return true;
+        }
+    }
+    return false;
+}
+
+/* Whether `func` holds two loops, each with a preheader. */
+static bool two_loops_with_preheaders(anvil_func_t *func)
+{
+    anvil_opt_cfg_t cfg;
+    anvil_loop_analysis_t loops;
+    if (!anvil_opt_cfg_build(func, &cfg))
+        return false;
+    if (!anvil_loop_analysis_build(&cfg, &loops)) {
+        anvil_opt_cfg_destroy(&cfg);
+        return false;
+    }
+    bool all = loops.count == 2;
+    for (size_t loop = 0; loop < loops.count; loop++)
+        all &= loops.loops[loop].preheader != SIZE_MAX;
+    anvil_loop_analysis_destroy(&loops);
+    anvil_opt_cfg_destroy(&cfg);
+    return all;
+}
+
+/* How the second loop is entered: straight from the first loop's exit
+ * test, through an empty block (the form a C front end leaves), or from
+ * that test and from a guard in the entry block that skips the first loop
+ * (the preheader made for the header's two outside predecessors takes a
+ * PHI of j's starts, 0 or the first loop's final i). */
+typedef enum { ADJACENT_DIRECT, ADJACENT_BETWEEN, ADJACENT_GUARDED, ADJACENT_SHAPES } adjacent_shape_t;
+
+/* for (i < n) a[i] += 3; for (j < n) b[j] ^= 5;  The first loop's exit
+ * test branches to the second loop's header (`shape`).  simplify_cfg
+ * leaves both loops a preheader, with allocation failure at any point
+ * leaving valid IR and a second run changing nothing, and the pipeline
+ * vectorizes both loops (`vectors`: on a CPU with vectors; without, it
+ * only compiles them). */
+static bool run_adjacent_case(const target_case_t *target, bool vectors, adjacent_shape_t shape, size_t allowance, bool *completed)
+{
+    bool between = shape == ADJACENT_BETWEEN, guarded = shape == ADJACENT_GUARDED;
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    if (target->cpu)
+        anvil_ctx_set_cpu(ctx, target->cpu);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *module = anvil_module_create(ctx, "adjacent");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *pointer = anvil_type_ptr(ctx, i32);
+    anvil_type_t *params[] = {pointer, pointer, i32};
+    anvil_func_t *func = anvil_func_create(module, "adjacent", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *first = anvil_block_create(func, "first"), *first_body = anvil_block_create(func, "first.body");
+    anvil_block_t *gap = between ? anvil_block_create(func, "between") : NULL;
+    anvil_block_t *second = anvil_block_create(func, "second"), *second_body = anvil_block_create(func, "second.body");
+    anvil_block_t *exit = anvil_block_create(func, "exit");
+    anvil_value_t *n = anvil_func_get_param(func, 2);
+
+    anvil_set_insert_point(ctx, func->entry);
+    if (guarded)
+        anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, anvil_const_i32(ctx, 0), n, "some"), first, second);
+    else
+        anvil_build_br(ctx, first);
+    anvil_set_insert_point(ctx, first);
+    anvil_value_t *i = anvil_build_phi(ctx, i32, "i");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, n, "more"), first_body, gap ? gap : second);
+    anvil_set_insert_point(ctx, first_body);
+    anvil_value_t *a = anvil_build_gep(ctx, i32, anvil_func_get_param(func, 0), &i, 1, "a");
+    anvil_build_store(ctx, anvil_build_add(ctx, anvil_build_load(ctx, i32, a, "x"), anvil_const_i32(ctx, 3), "y"), a);
+    anvil_value_t *i_next = anvil_build_add(ctx, i, anvil_const_i32(ctx, 1), "i.next");
+    anvil_build_br(ctx, first);
+    anvil_phi_add_incoming(i, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(i, i_next, first_body);
+    if (gap) {
+        anvil_set_insert_point(ctx, gap);
+        anvil_build_br(ctx, second);
+    }
+    anvil_set_insert_point(ctx, second);
+    anvil_value_t *j = anvil_build_phi(ctx, i32, "j");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, j, n, "more"), second_body, exit);
+    anvil_set_insert_point(ctx, second_body);
+    anvil_value_t *b = anvil_build_gep(ctx, i32, anvil_func_get_param(func, 1), &j, 1, "b");
+    anvil_build_store(ctx, anvil_build_xor(ctx, anvil_build_load(ctx, i32, b, "u"), anvil_const_i32(ctx, 5), "v"), b);
+    anvil_value_t *j_next = anvil_build_add(ctx, j, anvil_const_i32(ctx, 1), "j.next");
+    anvil_build_br(ctx, second);
+    anvil_phi_add_incoming(j, guarded ? i : anvil_const_i32(ctx, 0), gap ? gap : first);
+    if (guarded)
+        anvil_phi_add_incoming(j, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(j, j_next, second_body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_simplify_cfg(func);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+
+    char error[256] = {0};
+    bool valid = anvil_func_verify(func, error, sizeof(error));
+    *completed = status != ANVIL_PASS_RUN_ERROR;
+    if (*completed) {
+        valid &= two_loops_with_preheaders(func) && anvil_pass_simplify_cfg(func) == ANVIL_PASS_RUN_UNCHANGED;
+        valid &= anvil_module_optimize(module) == ANVIL_OK && anvil_func_verify(func, error, sizeof(error));
+        valid &= !vectors || (has_lanes(func, ANVIL_OP_ADD) && has_lanes(func, ANVIL_OP_XOR));
+        char *assembly = NULL;
+        size_t length = 0;
+        valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK;
+        free(assembly);
+    }
+    if (!valid) {
+        fprintf(stderr, "adjacent loops failure: arch=%d shape=%d allowance=%zu status=%d error=%s context=%s\n", (int)target->arch, (int)shape,
+                allowance, status, error, anvil_ctx_get_error(ctx));
+        anvil_dump_module(stderr, module);
+    }
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+/* if (c) *p = 1; while (*p) *p -= 1;  A loop without header PHIs entered
+ * from two blocks: the preheader simplify_cfg makes holds only its branch,
+ * and empty-block removal keeps it (removing it would leave the header two
+ * outside predecessors again), with allocation failure at any point
+ * leaving valid IR and a second run changing nothing. */
+static bool run_memory_loop_case(anvil_arch_t arch, size_t allowance, bool *completed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "memory_loop");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), i32};
+    anvil_func_t *func = anvil_func_create(module, "memory_loop", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *set = anvil_block_create(func, "set"), *header = anvil_block_create(func, "header");
+    anvil_block_t *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_value_t *p = anvil_func_get_param(func, 0);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, anvil_func_get_param(func, 1), anvil_const_i32(ctx, 0), "c"), set, header);
+    anvil_set_insert_point(ctx, set);
+    anvil_build_store(ctx, anvil_const_i32(ctx, 1), p);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *x = anvil_build_load(ctx, i32, p, "x");
+    anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, x, anvil_const_i32(ctx, 0), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_build_store(ctx, anvil_build_sub(ctx, x, anvil_const_i32(ctx, 1), "less"), p);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_simplify_cfg(func);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+    char error[256] = {0};
+    bool valid = anvil_func_verify(func, error, sizeof(error));
+    *completed = status != ANVIL_PASS_RUN_ERROR;
+    if (*completed) {
+        anvil_opt_cfg_t cfg;
+        anvil_loop_analysis_t loops;
+        bool built = anvil_opt_cfg_build(func, &cfg);
+        if (built && anvil_loop_analysis_build(&cfg, &loops)) {
+            valid &= loops.count == 1 && loops.loops[0].preheader != SIZE_MAX;
+            anvil_loop_analysis_destroy(&loops);
+        } else {
+            valid = false;
+        }
+        if (built)
+            anvil_opt_cfg_destroy(&cfg);
+        valid &= anvil_pass_simplify_cfg(func) == ANVIL_PASS_RUN_UNCHANGED && anvil_func_verify(func, error, sizeof(error));
+    }
+    if (!valid) {
+        fprintf(stderr, "memory loop failure: arch=%d allowance=%zu status=%d error=%s\n", (int)arch, allowance, status, error);
+        anvil_dump_module(stderr, module);
+    }
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+typedef enum {
+    RESUMED,      /* i = j + 1: stays scalar */
+    FRESH,        /* i = i + 1: vectorizes */
+    RESUMED_WIDE, /* the search's index 64-bit, j = sext(i), i = trunc(j) + 1: stays scalar */
+    CHUNKED,      /* a counted loop over halfwords, for (j = i; j < min(i + 64, n); j++) a[j]++, i = j: vectorizes */
+    NESTED,       /* RESUMED in for (r = 0; r < 2; r++), i starting where the round before ended: stays scalar */
+    RESUME_MODES
+} resume_mode_t;
+
+/* for (i = 0; i < n; i = j + 1 or i + 1) for (j = i; a[j] < k; j++);
+ * An open search inside a loop.  Resuming where the previous search ended
+ * (a partition's or a tokenizer's scans), its entries share one range and
+ * each runs a few iterations: it stays scalar, whatever casts its index
+ * takes.  Starting each search from the outer index stepped by itself, it
+ * vectorizes, as does a counted loop over chunks resuming the previous
+ * chunk's end, which its limit bounds.  Nested in rounds, the start's PHIs
+ * form a cycle through the rounds' PHI, which the walk back to the search's
+ * index must step past. */
+static bool run_resumed_case(const target_case_t *target, resume_mode_t mode)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    if (target->cpu)
+        anvil_ctx_set_cpu(ctx, target->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "resumed");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *index_type = mode == RESUMED_WIDE ? anvil_type_i64(ctx) : i32;
+    /* Halfwords for the chunks: more lanes than the short count assumed
+     * for a resumed search. */
+    anvil_type_t *element = mode == CHUNKED ? anvil_type_i16(ctx) : i32;
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, element), i32, i32};
+    anvil_func_t *func = anvil_func_create(module, "scans", anvil_type_func(ctx, i32, params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *outer = anvil_block_create(func, "outer"), *enter = anvil_block_create(func, "enter");
+    anvil_block_t *scan = anvil_block_create(func, "scan"), *latch = anvil_block_create(func, "latch");
+    anvil_block_t *found = anvil_block_create(func, "found"), *done = anvil_block_create(func, "done");
+    anvil_block_t *rounds = mode == NESTED ? anvil_block_create(func, "rounds") : NULL;
+    anvil_block_t *step = mode == NESTED ? anvil_block_create(func, "step") : NULL;
+    anvil_block_t *finish = mode == NESTED ? anvil_block_create(func, "finish") : NULL;
+    anvil_value_t *base = anvil_func_get_param(func, 0), *n = anvil_func_get_param(func, 1);
+    anvil_value_t *round = NULL, *resumed = NULL;
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, rounds ? rounds : outer);
+    if (rounds) {
+        anvil_set_insert_point(ctx, rounds);
+        round = anvil_build_phi(ctx, i32, "r");
+        resumed = anvil_build_phi(ctx, i32, "p");
+        anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, round, anvil_const_i32(ctx, 2), "again"), outer, finish);
+    }
+    anvil_set_insert_point(ctx, outer);
+    anvil_value_t *i = anvil_build_phi(ctx, i32, "i");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, n, "more"), enter, done);
+    anvil_set_insert_point(ctx, enter);
+    anvil_value_t *start = mode == RESUMED_WIDE ? anvil_build_sext(ctx, i, index_type, "start") : i;
+    anvil_value_t *chunk = anvil_build_add(ctx, i, anvil_const_i32(ctx, 64), "chunk");
+    anvil_value_t *end = anvil_build_select(ctx, anvil_build_cmp_lt(ctx, chunk, n, "short"), chunk, n, "end");
+    anvil_build_br(ctx, scan);
+    anvil_set_insert_point(ctx, scan);
+    anvil_value_t *j = anvil_build_phi(ctx, index_type, "j");
+    anvil_value_t *at = mode == CHUNKED ? NULL : anvil_build_gep(ctx, i32, base, &j, 1, "at");
+    anvil_value_t *x = at ? anvil_build_load(ctx, i32, at, "x") : NULL;
+    anvil_value_t *stays = mode == CHUNKED ? anvil_build_cmp_lt(ctx, j, end, "inside") : anvil_build_cmp_lt(ctx, x, anvil_func_get_param(func, 2), "below");
+    anvil_build_br_cond(ctx, stays, latch, found);
+    anvil_set_insert_point(ctx, latch);
+    if (mode == CHUNKED) {
+        at = anvil_build_gep(ctx, element, base, &j, 1, "at");
+        anvil_build_store(ctx, anvil_build_add(ctx, anvil_build_load(ctx, element, at, "y"), anvil_const_i16(ctx, 1), "z"), at);
+    }
+    anvil_value_t *j1 = anvil_build_add(ctx, j, mode == RESUMED_WIDE ? anvil_const_i64(ctx, 1) : anvil_const_i32(ctx, 1), "j1");
+    anvil_build_br(ctx, scan);
+    anvil_set_insert_point(ctx, found);
+    anvil_value_t *last = mode == RESUMED_WIDE ? anvil_build_trunc(ctx, j, i32, "last") : j;
+    anvil_value_t *next = mode == CHUNKED ? last : anvil_build_add(ctx, mode == FRESH ? i : last, anvil_const_i32(ctx, 1), "next");
+    anvil_build_br(ctx, outer);
+    anvil_phi_add_incoming(i, resumed ? resumed : anvil_const_i32(ctx, 0), rounds ? rounds : func->entry);
+    anvil_phi_add_incoming(i, next, found);
+    anvil_phi_add_incoming(j, start, enter);
+    anvil_phi_add_incoming(j, j1, latch);
+    anvil_set_insert_point(ctx, done);
+    if (rounds) {
+        anvil_build_br(ctx, step);
+        anvil_set_insert_point(ctx, step);
+        anvil_value_t *round1 = anvil_build_add(ctx, round, anvil_const_i32(ctx, 1), "r1");
+        anvil_build_br(ctx, rounds);
+        anvil_phi_add_incoming(round, anvil_const_i32(ctx, 0), func->entry);
+        anvil_phi_add_incoming(round, round1, step);
+        anvil_phi_add_incoming(resumed, anvil_const_i32(ctx, 0), func->entry);
+        anvil_phi_add_incoming(resumed, i, step);
+        anvil_set_insert_point(ctx, finish);
+    }
+    anvil_build_ret(ctx, rounds ? resumed : i);
+
+    bool vectorizes = mode == FRESH || mode == CHUNKED;
+    anvil_pass_result_t status = anvil_pass_loop_vectorize(func);
+    char error[256] = {0};
+    bool valid = anvil_func_verify(func, error, sizeof(error)) && status == (vectorizes ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED);
+    if (!valid) {
+        fprintf(stderr, "resumed search failure: arch=%d mode=%d status=%d error=%s\n", (int)target->arch, (int)mode, status, error);
+        anvil_dump_module(stderr, module);
+    }
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 int main(void)
 {
+    for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
+        for (resume_mode_t mode = RESUMED; mode < RESUME_MODES; mode++) {
+            if (!run_resumed_case(&targets[target], mode))
+                return 1;
+        }
+    }
     if (!run_scalar_count_case())
         return 1;
     for (size_t test = 0; test < sizeof(saturate_cases) / sizeof(saturate_cases[0]); test++) {
@@ -686,6 +980,32 @@ int main(void)
     if (!run_accumulate_case(&k10, SIZE_MAX, &k10_completed) || !k10_completed ||
         !run_contract_case(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, ANVIL_FEATURE_X86_FMA, true, NULL))
         return 1;
+    /* Without vectors: 32-bit PowerPC's default CPU, the SystemZ family. */
+    static const target_case_t plain[] = {{ANVIL_ARCH_PPC32, 0, {{NULL}}}, {ANVIL_ARCH_ZARCH, 0, {{NULL}}}, {ANVIL_ARCH_S390, 0, {{NULL}}},
+                                          {ANVIL_ARCH_S370_XA, 0, {{NULL}}}, {ANVIL_ARCH_S370, 0, {{NULL}}}};
+    size_t vector_targets = sizeof(targets) / sizeof(targets[0]);
+    for (size_t target = 0; target < vector_targets + sizeof(plain) / sizeof(plain[0]); target++) {
+        const target_case_t *tested = target < vector_targets ? &targets[target] : &plain[target - vector_targets];
+        for (int shape = 0; shape < ADJACENT_SHAPES; shape++) {
+            bool completed = false;
+            for (size_t allowance = 0; allowance < 200 && !completed; allowance++) {
+                if (!run_adjacent_case(tested, target < vector_targets, (adjacent_shape_t)shape, allowance, &completed))
+                    return 1;
+            }
+            if (!completed)
+                return 1;
+        }
+    }
+    for (size_t target = 0; target < vector_targets + sizeof(plain) / sizeof(plain[0]); target++) {
+        anvil_arch_t arch = target < vector_targets ? targets[target].arch : plain[target - vector_targets].arch;
+        bool completed = false;
+        for (size_t allowance = 0; allowance < 100 && !completed; allowance++) {
+            if (!run_memory_loop_case(arch, allowance, &completed))
+                return 1;
+        }
+        if (!completed)
+            return 1;
+    }
     puts("loop vectorize regression: PASS");
     return 0;
 }

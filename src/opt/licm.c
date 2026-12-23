@@ -572,8 +572,8 @@ rebuild:
         size_t preheader = loops.loops[loop].preheader;
         if (preheader == SIZE_MAX)
         {
-            /* Avoid creating empty preheaders that simplify-cfg would remove
-             * again on every fixed-point iteration. */
+            /* A preheader only for a loop with something to move
+             * (simplify_cfg gives every loop one in the pipeline). */
             promotion_plan plan;
             bool has_root = has_hoistable_root(&cfg, &loops, loop, pointer_bits, &readers);
             readers_drop(&readers);

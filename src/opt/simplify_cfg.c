@@ -4,14 +4,16 @@
  * Simplifies the control flow graph:
  * - Removes unreachable blocks
  * - Merges blocks with single predecessor/successor
- * - Removes empty blocks (just a branch)
+ * - Removes empty blocks (just a branch), except a loop's needed preheader
  * - Simplifies conditional branches with constant conditions
+ * - Gives every loop entered from outside a preheader
  */
 
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_opt.h"
 #include "anvil/anvil_analysis.h"
 #include "opt_utils.h"
+#include "loop_utils.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -1216,6 +1218,14 @@ static bool thread_implied_branch(anvil_func_t *func, anvil_block_t *join, bool 
     return ok;  /* threaded: predecessor lists are now stale */
 }
 
+static void release_loops(anvil_opt_cfg_t *cfg, anvil_loop_analysis_t *loops, bool analysed)
+{
+    if (!analysed)
+        return;
+    anvil_loop_analysis_destroy(loops);
+    anvil_opt_cfg_destroy(cfg);
+}
+
 /* Merge block with its single successor if possible */
 static bool try_merge_blocks(anvil_func_t *func, anvil_block_t *block)
 {
@@ -1362,17 +1372,39 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
             continue;
         }
         
-        /* Remove empty blocks (blocks with just a branch) */
+        /* Remove empty blocks (blocks with just a branch), except a loop's
+         * preheader whose edges would reach the header without one.  The
+         * loop analysis is built only when a block may be such a preheader:
+         * its target has several predecessors, and it has not exactly one
+         * predecessor ending in an unconditional branch (that predecessor
+         * becomes the preheader). */
+        anvil_opt_cfg_t cfg;
+        anvil_loop_analysis_t loops;
+        bool analysed = false;
         for (anvil_block_t *block = func->blocks; block; block = block->next) {
             /* Don't remove entry block */
             if (block == func->entry) continue;
             
             if (is_empty_block(block)) {
                 anvil_block_t *target = block->last->true_block;
-                if (target && target != block) {
+                bool lone_entry = block->num_preds == 1 && block->preds[0]->last && block->preds[0]->last->op == ANVIL_OP_BR;
+                if (target && target != block && count_preds(func, target) > 1 && !lone_entry && !analysed) {
+                    if (!anvil_opt_cfg_build(func, &cfg)) {
+                        block_index_destroy(&index);
+                        return ANVIL_PASS_RUN_ERROR;
+                    }
+                    if (!anvil_loop_analysis_build(&cfg, &loops)) {
+                        anvil_opt_cfg_destroy(&cfg);
+                        block_index_destroy(&index);
+                        return ANVIL_PASS_RUN_ERROR;
+                    }
+                    analysed = true;
+                }
+                if (target && target != block && !(analysed && anvil_opt_preheader_needed(&cfg, &loops, block))) {
                     anvil_block_t **old_preds = NULL;
                     size_t num_old_preds = 0;
                     if (!copy_block_preds(block, &old_preds, &num_old_preds)) {
+                        release_loops(&cfg, &loops, analysed);
                         block_index_destroy(&index);
                         return ANVIL_PASS_RUN_ERROR;
                     }
@@ -1399,6 +1431,7 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
                     if (!rewrite_phi_predecessor(target, block, old_preds,
                                                  num_old_preds)) {
                         free(old_preds);
+                        release_loops(&cfg, &loops, analysed);
                         block_index_destroy(&index);
                         return ANVIL_PASS_RUN_ERROR;
                     }
@@ -1411,6 +1444,7 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
                 }
             }
         }
+        release_loops(&cfg, &loops, analysed);
 
         if (any_changed) {
             block_index_destroy(&index);
@@ -1473,7 +1507,12 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
     
     if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
         return ANVIL_PASS_RUN_ERROR;
-    return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
+    /* The canonical form loop passes start from: every loop entered from
+     * outside has a preheader, kept above. */
+    anvil_pass_result_t preheaders = anvil_opt_ensure_preheaders(func);
+    if (preheaders == ANVIL_PASS_RUN_ERROR)
+        return preheaders;
+    return changed || preheaders == ANVIL_PASS_RUN_CHANGED ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
 }
 
 anvil_error_t anvil_func_remove_unreachable_blocks(anvil_func_t *func)

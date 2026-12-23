@@ -142,3 +142,57 @@ fail:
     free(prepared);
     return NULL;
 }
+
+anvil_pass_result_t anvil_opt_ensure_preheaders(anvil_func_t *func)
+{
+    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
+    for (bool created = true; created;) {
+        created = false;
+        anvil_opt_cfg_t cfg;
+        anvil_loop_analysis_t loops;
+        if (!anvil_opt_cfg_build(func, &cfg))
+            return ANVIL_PASS_RUN_ERROR;
+        if (!anvil_loop_analysis_build(&cfg, &loops)) {
+            anvil_opt_cfg_destroy(&cfg);
+            return ANVIL_PASS_RUN_ERROR;
+        }
+        for (size_t loop = 0; loop < loops.count && !created; loop++) {
+            const anvil_loop_info_t *info = &loops.loops[loop];
+            if (info->preheader != SIZE_MAX || cfg.blocks[info->header] == func->entry)
+                continue;
+            /* Some predecessor of the header outside the loop. */
+            bool entered = false;
+            for (size_t at = cfg.predecessor_offsets[info->header]; at < cfg.predecessor_offsets[info->header + 1]; at++)
+                entered |= !anvil_loop_contains(&loops, loop, cfg.predecessors[at]);
+            if (!entered)
+                continue;
+            if (!anvil_opt_create_preheader(&cfg, &loops, loop)) {
+                anvil_loop_analysis_destroy(&loops);
+                anvil_opt_cfg_destroy(&cfg);
+                return ANVIL_PASS_RUN_ERROR;
+            }
+            created = true;
+            result = ANVIL_PASS_RUN_CHANGED;
+        }
+        anvil_loop_analysis_destroy(&loops);
+        anvil_opt_cfg_destroy(&cfg);
+        if (created)
+            anvil_func_invalidate_cfg(func);
+    }
+    return result;
+}
+
+bool anvil_opt_preheader_needed(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_block_t *block)
+{
+    size_t index = anvil_opt_cfg_index(cfg, block);
+    for (size_t loop = 0; index != SIZE_MAX && loop < loops->count; loop++) {
+        if (loops->loops[loop].preheader != index)
+            continue;
+        size_t entries = cfg->predecessor_offsets[index + 1] - cfg->predecessor_offsets[index];
+        if (entries != 1)
+            return true;
+        size_t from = cfg->predecessors[cfg->predecessor_offsets[index]];
+        return cfg->successor_offsets[from + 1] - cfg->successor_offsets[from] != 1;
+    }
+    return false;
+}
