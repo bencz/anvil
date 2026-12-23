@@ -93,6 +93,10 @@ struct anvil_mir_func {
     /* Per register key, the key sharing its storage (the allocation's
      * anvil_regalloc_alias_t), SIZE_MAX for none; NULL: no aliases. */
     size_t *register_aliases;
+    /* Per class, the registers calls preserve only in their low
+     * `preserved_bits` (the allocation's class configs). */
+    uint64_t partially_preserved[ANVIL_MIR_REG_CLASS_COUNT];
+    uint16_t preserved_bits[ANVIL_MIR_REG_CLASS_COUNT];
     anvil_mir_spill_slot_info_t *spill_slots;
     size_t num_spills;
     size_t cap_spills;
@@ -202,6 +206,35 @@ static inline bool anvil_mir_loses_upper_bits(uint64_t partially_preserved, uint
 {
     return reg >= 0 && reg < ANVIL_MIR_CLASS_REGISTERS && (partially_preserved >> reg & 1) && size_bits > preserved_bits;
 }
+
+/* The classes whose registers `instr` clobbers (bit per class): a call's. */
+static inline unsigned anvil_mir_clobbered_classes(const anvil_mir_instr_t *instr)
+{
+    unsigned classes = 0;
+    for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
+        classes |= instr->clobbers[c] ? 1u << c : 0;
+    return classes;
+}
+
+/* Whether calls clobbering the classes in `call_classes` destroy a value of
+ * `size_bits` in register `reg` of `reg_class`, or in its alias, which they
+ * preserve only in its low bits (the allocation's partially_preserved). */
+static inline bool anvil_mir_call_loses_upper_bits(const anvil_mir_func_t *func, unsigned call_classes, anvil_mir_reg_class_t reg_class, int reg,
+                                                   uint16_t size_bits)
+{
+    if (reg < 0 || reg >= ANVIL_MIR_CLASS_REGISTERS)
+        return false;
+    if ((call_classes >> reg_class & 1) &&
+        anvil_mir_loses_upper_bits(func->partially_preserved[reg_class], func->preserved_bits[reg_class], reg, size_bits))
+        return true;
+    size_t alias = anvil_mir_register_alias(func, anvil_mir_register_key(reg_class, reg));
+    if (alias == SIZE_MAX)
+        return false;
+    anvil_mir_reg_class_t other = anvil_mir_register_key_class(alias);
+    return (call_classes >> other & 1) &&
+           anvil_mir_loses_upper_bits(func->partially_preserved[other], func->preserved_bits[other], anvil_mir_register_key_reg(alias), size_bits);
+}
+
 bool anvil_mir_prepare_assignments(anvil_mir_func_t *func);
 /* Operations a two-address form computes into their first operand. */
 bool anvil_mir_op_overwrites_first(anvil_mir_opcode_t op);

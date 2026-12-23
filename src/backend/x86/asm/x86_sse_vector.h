@@ -23,10 +23,9 @@ typedef struct {
     const anvil_mir_func_t *mir;
     int num_xmm;                /* vector registers the printer may name */
     bool gpr64;                 /* 64-bit general registers exist */
-    /* The CPU features the function was lowered for, and whether they
-     * include AVX (x86_sse_vex). */
+    /* The CPU features the function was lowered for (VEX forms with AVX,
+     * x86_sse_vex). */
     anvil_cpu_features_t features;
-    bool vex;
     /* Vector registers the printer may overwrite at any instruction
      * (`temp`) and at those declaring it as scratch (`temp2`: reductions
      * and accumulations). */
@@ -39,7 +38,8 @@ typedef struct {
 bool x86_sse_vex(anvil_cpu_features_t features);
 
 /* The register file width, in bytes, holding a vreg of `size_bits`: 16
- * (xmm) up to 128 bits, 32 (ymm) above. */
+ * (xmm) up to 128 bits, 32 (ymm) up to 256; 0 for a wider one, which no
+ * register holds (the printers fail). */
 unsigned x86_sse_register_bytes(unsigned size_bits);
 
 /* An FP value of `bytes` between a register and memory: the scalar move,

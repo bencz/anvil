@@ -221,6 +221,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/loop_vectorize_regression \
 	$(BUILD_DIR)/tests/vector_width_regression \
 	$(BUILD_DIR)/tests/x86_vex_regression \
+	$(BUILD_DIR)/tests/partial_preservation_regression \
 	$(BUILD_DIR)/tests/scalar_operation_regression \
 	$(BUILD_DIR)/tests/bit_count_regression \
 	$(BUILD_DIR)/tests/loop_preheader_regression \

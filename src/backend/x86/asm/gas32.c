@@ -71,7 +71,6 @@ x86_sse_printer_t x86_sse_unit_printer(x86_mir_emit_t *emit)
         .mir = emit->base.mir,
         .num_xmm = X86_NUM_FPR,
         .features = anvil_mir_func_cpu_features(emit->base.mir),
-        .vex = emit->base.vex,
         .temp = X86_SSE_TEMP,
         .temp2 = X86_SSE_TEMP2,
     };

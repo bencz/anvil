@@ -925,7 +925,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   when the MachineIR verifier also checks the allocation itself
   (`anvil_mir_verify_registers`, `verify_alloc.c`): following each block,
   every read of a value in a register must find it there (no other value's
-  write, call clobber or printer scratch in between; a copy, truncation or
+  write, call clobber, call keeping only the low bits of a wider value, or
+  printer scratch in between; a copy, truncation or
   extension view in its operand's register keeps the contents), and every
   value live out of a block must still be in its register at the end. The
   walk of register contents is one (`anvil_mir_register_walk_t`), shared
@@ -1218,7 +1219,15 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   between a register and a spill slot becomes the store or load itself. With
   `printer_declares_writes` on a scratch config (x86), a register keeps
   serving the value it reloaded or stored for later uses in its block until
-  something declared writes it.
+  something declared writes it, or a call keeps only the register's low bits
+  of it (a partially preserved register holding a wider value; the
+  allocation records the class configs' `partially_preserved` and
+  `preserved_bits` on the function, and `anvil_mir_call_loses_upper_bits`
+  is the one rule, aliases included, shared with the loop split and the
+  register walk). It fires for Win64 YMM values in xmm6 to xmm15 and AAPCS64
+  128-bit values in v8 to v15; PowerPC's f14 to f31 keep 64 bits, which
+  every FPR value fits (a vector reaches them only through an alias), and
+  i386 and SystemZ preserve no register in part.
   `anvil_regalloc_allocate` runs both: with the spill scratch registers in the
   pool first, reloading where nothing occupies them; where a bundle's reloads
   do not fit, the values occupying scratch registers there are spilled

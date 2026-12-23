@@ -3724,23 +3724,6 @@ static int compare_split_candidates(const void *left, const void *right)
     return a->value < b->value ? -1 : a->value > b->value;
 }
 
-/* Whether a value of `size_bits` in register `reg` of `reg_class` loses
- * bits at a call of the loop (calls[class]: an instruction there clobbers
- * that class): the register, or its alias, is preserved only in part. */
-static bool split_loses_upper_bits(const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs, const bool *calls,
-                                   anvil_mir_reg_class_t reg_class, int reg, uint16_t size_bits)
-{
-    const anvil_regalloc_class_config_t *config = spill_config_for_class(configs, num_configs, reg_class);
-    if (config && calls[reg_class] && anvil_mir_loses_upper_bits(config->partially_preserved, config->preserved_bits, reg, size_bits))
-        return true;
-    anvil_mir_reg_class_t other_class;
-    int other_reg;
-    if (!anvil_mir_get_register_alias(func, reg_class, reg, &other_class, &other_reg))
-        return false;
-    const anvil_regalloc_class_config_t *other = spill_config_for_class(configs, num_configs, other_class);
-    return other && calls[other_class] && anvil_mir_loses_upper_bits(other->partially_preserved, other->preserved_bits, other_reg, size_bits);
-}
-
 static bool mir_in_loop(const mir_split_ctx_t *ctx, size_t l, anvil_mir_block_t block)
 {
     return anvil_loop_contains(&ctx->natural->loops, ctx->loops[l].index, block);
@@ -3858,7 +3841,7 @@ static void mir_note_meeting(const mir_split_ctx_t *ctx, anvil_mir_block_t block
  * block; a landing block: what lives into its target), and lists the
  * loops that meet it (overlapping it or joined to it by a branch: their
  * splits' copies may share an edge with its own) by stamping them. */
-static void mir_split_loop_occupancy(const mir_split_ctx_t *ctx, size_t l, uint64_t *used, bool *calls, size_t *meet_stamp, size_t *meeting,
+static void mir_split_loop_occupancy(const mir_split_ctx_t *ctx, size_t l, uint64_t *used, unsigned *call_classes, size_t *meet_stamp, size_t *meeting,
                                      size_t *num_meeting)
 {
     const anvil_mir_func_t *func = ctx->func;
@@ -3871,8 +3854,7 @@ static void mir_split_loop_occupancy(const mir_split_ctx_t *ctx, size_t l, uint6
         for (size_t at = ctx->block_start[block]; at < ctx->block_start[block + 1]; at++) {
             const anvil_mir_instr_t *instr = &func->instrs[ctx->block_instrs[at]];
             mir_mark_instr(func, instr, used);
-            for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++)
-                calls[reg_class] |= instr->clobbers[reg_class] != 0;
+            *call_classes |= anvil_mir_clobbered_classes(instr);
             anvil_mir_block_t targets[2];
             size_t count = mir_branch_targets(instr, targets);
             for (size_t t = 0; t < count; t++) {
@@ -4020,10 +4002,10 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
 
     for (size_t l = 0; ok && l < num_loops; l++) {
         uint64_t used[ANVIL_MIR_REG_CLASS_COUNT] = {0};
-        bool calls[ANVIL_MIR_REG_CLASS_COUNT] = {false};
+        unsigned call_classes = 0;
         size_t num_candidates = 0, num_meeting = 0;
         ctx.split_begin[l] = ctx.num_splits;
-        mir_split_loop_occupancy(&ctx, l, used, calls, meet_stamp, meeting, &num_meeting);
+        mir_split_loop_occupancy(&ctx, l, used, &call_classes, meet_stamp, meeting, &num_meeting);
         for (size_t member = ctx.member_start[l]; member < ctx.member_start[l + 1]; member++) {
             size_t block = ctx.members[member];
             for (size_t at = ctx.block_start[block]; at < ctx.block_start[block + 1]; at++) {
@@ -4083,7 +4065,7 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
                         continue;
                     if (scratch_value_narrow(config, info->size_bits) && !scratch_phys_narrow(config, reg))
                         continue;
-                    if (split_loses_upper_bits(func, configs, num_configs, calls, info->reg_class, reg, info->size_bits))
+                    if (anvil_mir_call_loses_upper_bits(func, call_classes, info->reg_class, reg, info->size_bits))
                         continue;
                     chosen = reg;
                 }
@@ -4694,9 +4676,18 @@ static void reload_cache_note(reload_cache_t *cache, const anvil_mir_func_t *fun
 /* What an instruction writes: its result's register (a registerless
  * result's nominal register too, as before aliases: forgetting a register
  * is always safe), its clobbers and its printer scratch, and their
- * aliases. */
+ * aliases; and, at a call, the registers it preserves only in bits narrower
+ * than the value cached there. */
 static void reload_cache_forget_writes(reload_cache_t *cache, const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
 {
+    unsigned call_classes = anvil_mir_clobbered_classes(instr);
+    for (size_t c = 0; call_classes && c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
+        for (int r = 0; r < ANVIL_MIR_CLASS_REGISTERS; r++) {
+            anvil_mir_vreg_t value = cache->value[c][r];
+            if (value != ANVIL_MIR_NO_VREG && anvil_mir_call_loses_upper_bits(func, call_classes, (anvil_mir_reg_class_t)c, r, func->vregs[value].size_bits))
+                cache->value[c][r] = ANVIL_MIR_NO_VREG;
+        }
+    }
     uint64_t written[ANVIL_MIR_REG_CLASS_COUNT];
     anvil_mir_instr_destroys(func, instr, written);
     const anvil_regalloc_assignment_t *result = instr->def != ANVIL_MIR_NO_VREG ? &func->assignments[instr->def] : NULL;

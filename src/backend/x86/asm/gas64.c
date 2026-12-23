@@ -358,11 +358,12 @@ static const char *x64_fp_operand(x86_gas_t *gas, anvil_mir_vreg_t vreg)
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(gas->mir, vreg);
     int phys = x86_gas_phys_of(gas, vreg);
-    if (!info || phys < 0 || phys >= X64_NUM_FPR) {
+    unsigned bytes = info ? x86_sse_register_bytes(info->size_bits) : 0;
+    if (!bytes || phys < 0 || phys >= X64_NUM_FPR) {
         gas->failed = true;
         return "?";
     }
-    return x86_gas_vector_operand(phys, x86_sse_register_bytes(info->size_bits));
+    return x86_gas_vector_operand(phys, bytes);
 }
 
 /* An FP register to or from memory (the shared spill and stack-argument
@@ -518,7 +519,6 @@ static x86_sse_printer_t x64_sse_printer(x64_mir_emit_t *emit)
         .num_xmm = X64_NUM_FPR,
         .gpr64 = true,
         .features = anvil_mir_func_cpu_features(emit->base.mir),
-        .vex = emit->base.vex,
         .temp = emit->desc->sse_temps[0],
         .temp2 = emit->desc->sse_temps[1],
     };

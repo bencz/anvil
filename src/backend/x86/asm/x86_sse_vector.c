@@ -12,7 +12,12 @@ bool x86_sse_vex(anvil_cpu_features_t features)
 
 unsigned x86_sse_register_bytes(unsigned size_bits)
 {
-    return size_bits > 128 ? 32 : 16;
+    return size_bits > 256 ? 0 : size_bits > 128 ? 32 : 16;
+}
+
+static bool sse_vex(const x86_sse_printer_t *p)
+{
+    return x86_sse_vex(p->features);
 }
 
 static char sse_lane_suffix(int64_t lane_bits)
@@ -70,7 +75,9 @@ static unsigned sse_bytes(x86_sse_printer_t *p, anvil_mir_vreg_t vreg)
         p->failed = true;
         return 16;
     }
-    return x86_sse_register_bytes(info->size_bits);
+    unsigned bytes = x86_sse_register_bytes(info->size_bits);
+    p->failed |= bytes == 0;
+    return bytes ? bytes : 16;
 }
 
 /* A vector vreg's register at `bytes`, and at its own width. */
@@ -115,12 +122,12 @@ static const char *sse_gpr_of(x86_sse_printer_t *p, anvil_mir_vreg_t vreg, unsig
 
 static void sse_op2(x86_sse_printer_t *p, const char *mnemonic, const char *src, const char *dst)
 {
-    x86_sse_print2(p->code, p->vex, mnemonic, src, dst);
+    x86_sse_print2(p->code, sse_vex(p), mnemonic, src, dst);
 }
 
 static void sse_op3(x86_sse_printer_t *p, const char *mnemonic, const char *src, const char *src1, const char *dst)
 {
-    if (!x86_sse_print3(p->code, p->vex, mnemonic, src, src1, dst))
+    if (!x86_sse_print3(p->code, sse_vex(p), mnemonic, src, src1, dst))
         p->failed = true;
 }
 
@@ -134,7 +141,7 @@ static void sse_copy(x86_sse_printer_t *p, const char *src, const char *dst)
  * form takes a source apart, the legacy one shifts its register in place. */
 static void sse_shift_imm(x86_sse_printer_t *p, const char *mnemonic, const char *src, const char *dst)
 {
-    if (p->vex) {
+    if (sse_vex(p)) {
         sse_op2(p, mnemonic, src, dst);
         return;
     }
@@ -156,7 +163,7 @@ void x86_sse_emit_destructive(x86_sse_printer_t *p, const char *mnemonic, anvil_
     const char *dst = sse_reg(p, def), *a = sse_reg(p, lhs), *b = sse_reg(p, rhs);
     if (p->failed)
         return;
-    if (p->vex) {
+    if (sse_vex(p)) {
         sse_op3(p, mnemonic, b, a, dst);
         return;
     }
@@ -195,7 +202,7 @@ static void sse_splat(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const
             return;
         if (avx2) {
             sse_op2(p, wide_lane ? (bytes > 16 ? "broadcastsd" : "movddup") : "broadcastss", s, dst);
-        } else if (p->vex) {
+        } else if (sse_vex(p)) {
             sse_op2(p, wide_lane ? "movddup" : "permilps $0,", s, low);
             if (bytes > 16)
                 anvil_strbuf_appendf(p->code, "\tvinsertf128 $1, %s, %s, %s\n", low, dst, dst);
@@ -324,7 +331,7 @@ static bool sse_symmetric(const anvil_mir_cond_code_t *code)
 static bool sse_needs_temp(x86_sse_printer_t *p, const anvil_mir_cond_code_t *code, anvil_mir_vreg_t def, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
 {
     anvil_mir_vreg_t left = code->value ? rhs : lhs, right = code->value ? lhs : rhs;
-    return !p->vex && !sse_symmetric(code) && sse_overlaps_rhs(p, def, left, right);
+    return !sse_vex(p) && !sse_symmetric(code) && sse_overlaps_rhs(p, def, left, right);
 }
 
 /* Planned by anvil_mir_vector_fcmp: of two compares, the first into the
@@ -338,7 +345,7 @@ static void sse_fcmp(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const 
     anvil_mir_vector_fcmp_t plan;
     const char *dst = sse_reg(p, info->def);
     unsigned bytes = sse_bytes(p, info->def);
-    if (p->failed || !anvil_mir_vector_fcmp(p->vex ? &vex : &legacy, info->fcmp_pred, &plan)) {
+    if (p->failed || !anvil_mir_vector_fcmp(sse_vex(p) ? &vex : &legacy, info->fcmp_pred, &plan)) {
         p->failed = true;
         return;
     }
@@ -383,7 +390,7 @@ static void sse_select(x86_sse_printer_t *p, size_t index, const anvil_mir_instr
     const char *dst = sse_reg(p, info->def), *m = sse_reg(p, mask), *a = sse_reg(p, then_value), *b = sse_reg(p, else_value);
     if (p->failed)
         return;
-    if (p->vex) {
+    if (sse_vex(p)) {
         anvil_strbuf_appendf(p->code, "\tvpblendvb %s, %s, %s, %s\n", m, a, b, dst);
         return;
     }
@@ -543,7 +550,7 @@ void x86_sse_emit_vector(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, si
             sse_op2(p, isa->mnemonic, source, dst);
             return;
         }
-        x86_sse_print_low_lane(p->code, p->vex, isa->mnemonic, source, dst);
+        x86_sse_print_low_lane(p->code, sse_vex(p), isa->mnemonic, source, dst);
         return;
     }
     if (rhs == ANVIL_MIR_NO_VREG) {

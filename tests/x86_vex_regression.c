@@ -455,6 +455,9 @@ static void test_mir_entry(void)
     check(printed && has_line(assembly, "\tpopcntl", NULL), "i386: a Haswell MIR's population count prints popcnt through the entry point without a CPU model",
           assembly);
     free(assembly);
+    assembly = i386_from_mir(ANVIL_CPU_X86_64_SKYLAKE_AVX512, 16, 0, &printed);
+    check(!printed, "i386: a 512-bit vector, which no XMM or YMM register holds, is refused (by the lowering first, then by the printers)", assembly);
+    free(assembly);
     assembly = i386_from_mir(ANVIL_CPU_X86_PENTIUM4, 4, anvil_cpu_model_features(ANVIL_CPU_X86_I486), &printed);
     check(!printed, "i386: the x87 unit refuses a function holding vectors", assembly);
     free(assembly);

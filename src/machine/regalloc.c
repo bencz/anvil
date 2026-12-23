@@ -41,8 +41,6 @@ typedef struct {
      * (calls), for registers a call preserves only partially. */
     size_t *calls[ANVIL_MIR_REG_CLASS_COUNT];
     size_t num_calls[ANVIL_MIR_REG_CLASS_COUNT];
-    uint64_t partial[ANVIL_MIR_REG_CLASS_COUNT];
-    uint16_t preserved_bits[ANVIL_MIR_REG_CLASS_COUNT];
     /* anvil_regalloc_class_config_t.narrow_bits/narrow_regs per class. */
     uint16_t narrow_bits[ANVIL_MIR_REG_CLASS_COUNT];
     uint64_t narrow_regs[ANVIL_MIR_REG_CLASS_COUNT];
@@ -79,7 +77,8 @@ static void clobber_map_destroy(clobber_map_t *map)
     }
 }
 
-/* Records the call positions and partially preserved registers. */
+/* Records the call positions for the classes with partially preserved
+ * registers (func->partially_preserved). */
 static bool clobber_map_add_partial(clobber_map_t *map, const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs)
 {
     map->func = func;
@@ -89,10 +88,8 @@ static bool clobber_map_add_partial(clobber_map_t *map, const anvil_mir_func_t *
             map->narrow_bits[c] = configs[i].narrow_bits;
             map->narrow_regs[c] = configs[i].narrow_regs;
         }
-        if (c >= ANVIL_MIR_REG_CLASS_COUNT || !configs[i].partially_preserved)
+        if (c >= ANVIL_MIR_REG_CLASS_COUNT || !func->partially_preserved[c])
             continue;
-        map->partial[c] = configs[i].partially_preserved;
-        map->preserved_bits[c] = configs[i].preserved_bits;
         map->calls[c] = malloc((func->num_instrs ? func->num_instrs : 1) * sizeof(size_t));
         if (!map->calls[c])
             return false;
@@ -238,7 +235,8 @@ static bool storage_survives_clobbers(const clobber_map_t *map, anvil_mir_reg_cl
     /* A value wider than a partially preserved register keeps must not
      * cross any call. */
     if (map->func && interval->vreg < map->func->num_vregs &&
-        anvil_mir_loses_upper_bits(map->partial[reg_class], map->preserved_bits[reg_class], reg, map->func->vregs[interval->vreg].size_bits)) {
+        anvil_mir_loses_upper_bits(map->func->partially_preserved[reg_class], map->func->preserved_bits[reg_class], reg,
+                                   map->func->vregs[interval->vreg].size_bits)) {
         const size_t *calls = map->calls[reg_class];
         size_t low = 0, high = map->num_calls[reg_class];
         while (low < high) {
@@ -1460,6 +1458,11 @@ static bool linear_scan_classes_once(
     if (!set_register_aliases(func, configs, num_configs)) {
         anvil_mir_clear_allocations(func);
         return false;
+    }
+    for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++) {
+        const anvil_regalloc_class_config_t *config = config_for_class(configs, num_configs, (anvil_mir_reg_class_t)c);
+        func->partially_preserved[c] = config ? config->partially_preserved : 0;
+        func->preserved_bits[c] = config ? config->preserved_bits : 0;
     }
     if (func->num_vregs == 0) return true;
 

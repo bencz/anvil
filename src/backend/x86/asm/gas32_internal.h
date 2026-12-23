@@ -94,11 +94,15 @@ static inline const anvil_mir_vreg_info_t *x86_vreg_info_checked(x86_mir_emit_t 
     return info;
 }
 
-/* Width in bytes of an FPR vreg (4, 8, or 16 to 64 for a vector), or 0 after
- * marking failure. */
+/* Width in bytes of an FPR vreg (4, 8, or 16 and 32 for a vector), or 0 after
+ * marking failure (a vector no register holds included). */
 static inline int x86_fp_size(x86_mir_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_mir_vreg_info_t *info = x86_vreg_info_checked(emit, vreg);
+    if (info && !x86_sse_register_bytes(info->size_bits)) {
+        emit->base.failed = true;
+        return 0;
+    }
     return info ? anvil_mir_size_bytes(info->size_bits) : 0;
 }
 

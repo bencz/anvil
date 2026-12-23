@@ -144,7 +144,8 @@ typedef struct {
 /* A general register's name at `bytes` (1, 2, 4 or 8; "?" out of range). */
 const char *x86_gas_gpr(int phys, int bytes);
 /* The same as AT&T operands (with their %): a general register, and the
- * vector register `phys` at `bytes` (16 or less: xmm, 32: ymm). */
+ * vector register `phys` at `bytes` (16 or less: xmm, 32: ymm; "?" for a
+ * wider one, which the caller refuses). */
 const char *x86_gas_gpr_operand(int phys, int bytes);
 const char *x86_gas_vector_operand(int phys, unsigned bytes);
 /* Sets `vex` and `upper_vectors` for the function's CPU `features` and

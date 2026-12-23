@@ -236,6 +236,14 @@ static void walk_overwrite(anvil_mir_register_walk_t *walk, size_t key)
 void anvil_mir_register_walk_step(anvil_mir_register_walk_t *walk, const anvil_mir_instr_t *instr)
 {
     const anvil_mir_func_t *func = walk->func;
+    /* A call keeps only the low bits of a partially preserved register. */
+    unsigned call_classes = anvil_mir_clobbered_classes(instr);
+    for (size_t key = 0; call_classes && key < ANVIL_MIR_REGISTER_KEYS; key++) {
+        anvil_mir_vreg_t owner = walk->owner[key];
+        if (owner != ANVIL_MIR_NO_VREG && owner < func->num_vregs &&
+            anvil_mir_call_loses_upper_bits(func, call_classes, anvil_mir_register_key_class(key), anvil_mir_register_key_reg(key), func->vregs[owner].size_bits))
+            walk_overwrite(walk, key);
+    }
     for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++) {
         uint64_t written = anvil_mir_instr_overwrites(func, instr, (anvil_mir_reg_class_t)reg_class);
         for (size_t reg = 0; written; reg++, written >>= 1) {

@@ -95,9 +95,10 @@ const char *x86_gas_gpr(int phys, int bytes)
 
 const char *x86_gas_vector_operand(int phys, unsigned bytes)
 {
-    if (phys < 0 || phys >= X86_GAS_VECTOR_REGS)
+    unsigned register_bytes = x86_sse_register_bytes(bytes * 8);
+    if (phys < 0 || phys >= X86_GAS_VECTOR_REGS || !register_bytes)
         return "?";
-    return vector_operands[x86_sse_register_bytes(bytes * 8) > 16][phys];
+    return vector_operands[register_bytes > 16][phys];
 }
 
 const char *x86_gas_gpr_operand(int phys, int bytes)
