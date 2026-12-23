@@ -634,12 +634,71 @@ tabulated loop loads its values, which leaves it alone.
 ### Runtime Unrolling (`ANVIL_PASS_RUNTIME_UNROLL`) - O2
 
 `src/opt/runtime_unroll.c`. A loop of a header and a body counting up to
-zero (after loop strength reduction) with a small body and no calls runs,
-where `anvil_arch_info_t.small_loop_unroll` asks for it (PowerPC), a loop of
-U body copies per test first (its own counter, values stepped by a constant
-c as v + k*c, addresses as (base + v) + k*c), then the original loop for the
-remaining iterations. One run takes every such loop (the unrolled headers
-are marked and not taken again).
+zero (after loop strength reduction) with a small body and no calls runs a
+loop of U body copies per test first (its own counter, values stepped by a
+constant c as v + k*c, addresses as (base + v) + k*c), then the original
+loop for the remaining iterations. One run takes every such loop (the
+unrolled headers are marked and not taken again). U follows the unroll policy below for
+the body's cost: its instructions other than GEPs, conversions and the
+counter's step, which fold into their readers or are loop control.
+
+### Unroll Policy
+
+`anvil_opt_unroll_policy` and `anvil_opt_unroll_factor`
+(`src/opt/loop_utils.c`) decide partial and runtime unrolling from the CPU
+model's loop costs (`anvil_cpu_loop_costs`, a column of the CPU table in
+`src/core/cpu_table.c`, each value with its source): the loop buffer (the
+micro-ops a loop may hold and still be replayed without fetching and
+decoding it again; LLVM's `LoopMicroOpBufferSize` where it has one) and the
+issue slots a correctly predicted taken branch leaves empty (its bubble in
+cycles times the issue width). From them and the target's
+`counter_branches`:
+
+- control: the loop control's instructions per iteration, a step and a
+  branch on it (2), or a counter branch alone (1);
+- budget: the instructions the copies and their control may reach, the
+  loop buffer, or 48 (under 200 bytes of code) without one;
+- overhead: control plus the taken branch's slots;
+- limit: the largest power of two up to 8 at which copies of the smallest
+  body (2 instructions) fit the budget.
+
+A body of cost C gets the fewest copies U, a power of two (the rounds of
+the unrolled loop are a shift), at which the control costs at most an
+eighth of the unrolled iteration (U * C >= 7 * overhead), while U is
+within the limit and U * C + control within the budget; U = 1 leaves the
+loop alone.
+
+| Target | CPU models (loop buffer, slots) | Limit | Copies of a body of 4, 6, 10 |
+| --- | --- | --- | --- |
+| x86-64 | generic, x86-64-v2 to v4, Nehalem to Ivy Bridge (28, 0) | 8 | 4, 4, 2 |
+| x86-64 | Core 2 (18, 0) | 8 | 4, 2, 1 |
+| x86-64 | Haswell to Rocket Lake (50, 0); Golden Cove and later (72, 0); Zen 3 (96, 0), Zen 4 and 5 (108, 0) | 8 | 4, 4, 2 |
+| x86-64 | Nocona, Zen, Zen 2, Sierra Forest, Clearwater Forest (0, 0) | 8 | 4, 4, 2 |
+| x86-64 | K8, K10 (0, 3); Bulldozer, Piledriver (0, 4) | 8 | 8, 4, 4 |
+| i386 | i386 (0, 4); i486 (0, 2); Pentium Pro to III, Athlon (0, 3); K6 (0, 2) | 8 | 8, 4, 4 |
+| i386 | Pentium, Pentium MMX, Pentium 4 (0, 0) | 8 | 4, 4, 2 |
+| ARM64 | generic, every architecture level, Cortex-A57 to X925, Neoverse (16, 0) | 4 | 2, 2, 1 |
+| ARM64 | Ampere1, 1A, 1B (32, 0) | 8 | 4, 4, 2 |
+| ARM64 | Apple M1 to M4, Oryon (0, 0) | 8 | 4, 4, 2 |
+| ARM64 | Cortex-A53, A55 (0, 2); A510, A520 (0, 3) | 8 | 8, 4, 4 |
+| PPC32 | G3, G4, G4e (0, 0) | 8 | 2, 2, 1 |
+| PPC32 | 601 (0, 3), 603 (0, 2), 604 (0, 4), e500mc, 440, 476 (0, 2) | 8 | 8, 4, 4 |
+| PPC64, PPC64LE | 970, POWER4, POWER5 (0, 4); POWER6, e5500, e6500 (0, 2); POWER8 to Power11 (60, 2) | 8 | 8, 4, 4 |
+| PPC64, PPC64LE | POWER7 (40, 2) | 8 | 8, 4, 2 |
+| S/370, S/390, z/Architecture | S/370 to z900 (0, 1) | 8 | 4, 4, 2 |
+| z/Architecture | z990, z9, z10 (0, 2) | 8 | 8, 4, 4 |
+| z/Architecture | z196 to z17 (0, 0) | 8 | 2, 2, 1 |
+
+The x86 and ARM64 rows count a step and a branch (control 2); PowerPC and
+the mainframes branch on a counter (control 1). Clang 23 at -O2 unrolls
+crc32's byte loop (a body of about 6) twice on generic x86-64, Core 2 and
+Sandy Bridge, four times on Haswell, Skylake, Ice Lake, POWER7 to POWER9
+and z10 to z16, eight times on Alder Lake, Zen 3 and Zen 4, and not at all
+on i386, ARM64, 32-bit PowerPC, the 970, POWER10, K8, Zen, Zen 2,
+Bulldozer, the Atoms and Silvermont: it unrolls only where it has a loop
+buffer size or a target rule, and fills it. ANVIL unrolls on every model,
+stopping once the control is an eighth of the iteration, and more where a
+taken branch idles the front end.
 
 ### Loop Vectorization (`ANVIL_PASS_LOOP_VECTORIZE`) - O2
 

@@ -1890,8 +1890,7 @@ stack direction, the floating-point formats, and the address and loop forms
 the passes shape code for: `index_scales` and `index_scale_access` (scaled
 indexes the accesses fold), `address_increments` and
 `address_increment_bytes` (pre/post-increment accesses), `counter_branches`
-(decrement-and-branch counters), `small_loop_unroll`
-(body copies per iteration for small counted loops), `narrow_results_zero_extended` (a
+(decrement-and-branch counters), `narrow_results_zero_extended` (a
 32-bit operation leaves the 64-bit register zero above it: x86-64, ARM64)
 and `loop_align` (the loop alignment of a CPU model the table does not
 name, "Loop alignment" above),

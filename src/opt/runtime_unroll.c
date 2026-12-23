@@ -4,12 +4,13 @@
  * A loop of a header and a body counting j up to zero (j != 0 tested in the
  * header, j + 1 in the body: count_to_zero's shape), with a small body and
  * no calls, gets in front of it a loop running U copies of the body per
- * iteration while j <= -U (at least U iterations left), U being the
- * target's anvil_arch_info_t.small_loop_unroll; the original loop then runs
- * what is left.  Each copy reads the loop-carried values the previous copy
- * produced; a value stepped by a constant c is v + k*c in copy k (one step
- * per iteration for the late passes: streams with offsets, the counter).
- * Loop control then costs one test and branch per U iterations.
+ * iteration while j <= -U (at least U iterations left), U following the
+ * CPU's unroll policy for the body's size (anvil_opt_unroll_factor); the
+ * original loop then runs what is left.  Each copy reads the loop-carried
+ * values the previous copy produced; a value stepped by a constant c is
+ * v + k*c in copy k (one step per iteration for the late passes: streams
+ * with offsets, the counter).  Loop control then costs one test and branch
+ * per U iterations.
  */
 
 #include "anvil/anvil_internal.h"
@@ -21,7 +22,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-enum { RU_BODY_LIMIT = 16, RU_PHI_LIMIT = 8, RU_FACTOR_LIMIT = 8 };
+enum { RU_BODY_LIMIT = 16, RU_PHI_LIMIT = 8 };
 
 typedef struct {
     anvil_block_t *header, *body, *preheader;
@@ -114,6 +115,20 @@ static bool recognize(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *l
         plan->instrs[plan->count++] = instr;
     }
     return plan->count > 0;
+}
+
+/* The instructions a body copy costs: address arithmetic and conversions
+ * mostly fold into their readers, the counter's step is loop control. */
+static unsigned body_cost(const ru_plan *plan)
+{
+    unsigned cost = 0;
+    for (size_t i = 0; i < plan->count; i++) {
+        const anvil_instr_t *instr = plan->instrs[i];
+        bool folds = instr->op == ANVIL_OP_GEP || instr->op == ANVIL_OP_ZEXT || instr->op == ANVIL_OP_SEXT || instr->op == ANVIL_OP_TRUNC ||
+                     instr->op == ANVIL_OP_BITCAST;
+        cost += !folds && instr->result != plan->nexts[plan->counter];
+    }
+    return cost;
 }
 
 /* `instr` at the end of the preheader. */
@@ -308,7 +323,11 @@ static bool unroll_loop(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const an
     ru_plan plan;
     if (!recognize(cfg, loops, loop, &plan))
         return false;
-    *failed = !unroll(func, &plan, *(const unsigned *)state);
+    /* A power of two: the rounds are a shift. */
+    unsigned factor = anvil_opt_unroll_factor(state, body_cost(&plan));
+    if (factor < 2)
+        return false;
+    *failed = !unroll(func, &plan, factor);
     return !*failed;
 }
 
@@ -316,14 +335,9 @@ anvil_pass_result_t anvil_pass_runtime_unroll(anvil_func_t *func)
 {
     if (!func || !func->owner_ctx || !func->entry)
         return ANVIL_PASS_RUN_ERROR;
-    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(func->owner_ctx);
-    unsigned factor = arch ? arch->small_loop_unroll : 1;
-    if (factor < 2)
+    anvil_unroll_policy_t policy = anvil_opt_unroll_policy(func->owner_ctx);
+    if (policy.factor_limit < 2)
         return ANVIL_PASS_RUN_UNCHANGED;
-    if (factor > RU_FACTOR_LIMIT)
-        factor = RU_FACTOR_LIMIT;
-    while (factor & (factor - 1))
-        factor &= factor - 1;  /* a power of two: the rounds are a shift */
     /* The unrolled headers are marked, so no loop is taken twice. */
-    return anvil_opt_rewrite_loops(func, false, unroll_loop, &factor);
+    return anvil_opt_rewrite_loops(func, false, unroll_loop, &policy);
 }

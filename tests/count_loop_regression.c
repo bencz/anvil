@@ -774,7 +774,71 @@ static void test_meeting_indexes(void)
     anvil_ctx_destroy(ctx);
 }
 
-/* x ^= p[i] for i < n on PowerPC (small_loop_unroll 4): four body copies
+/* fold(p, n): x = (x << 1) ^ p[i] for i < n, then `extra` multiply-adds of x
+ * per byte, optimized at O2; how many byte loads the function keeps (one:
+ * not unrolled). */
+static size_t unrolled_loads(anvil_arch_t arch, anvil_cpu_model_t cpu, int extra)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    if (cpu != ANVIL_CPU_GENERIC)
+        anvil_ctx_set_cpu(ctx, cpu);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    bool wide = anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
+    anvil_type_t *u8 = anvil_type_u8(ctx), *u32 = anvil_type_u32(ctx), *index = wide ? anvil_type_u64(ctx) : u32;
+    anvil_module_t *module = anvil_module_create(ctx, "fold");
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, u8), index};
+    anvil_func_t *func = anvil_func_create(module, "fold", anvil_type_func(ctx, u32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *i = anvil_build_phi(ctx, index, "i"), *x = anvil_build_phi(ctx, u32, "x");
+    anvil_build_br_cond(ctx, anvil_build_cmp_ult(ctx, i, anvil_func_get_param(func, 1), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *byte = anvil_build_load(ctx, u8, anvil_build_gep(ctx, u8, anvil_func_get_param(func, 0), &i, 1, "at"), "byte");
+    anvil_value_t *mixed = anvil_build_xor(ctx, anvil_build_shl(ctx, x, anvil_const_u32(ctx, 1), "shifted"), anvil_build_zext(ctx, byte, u32, "wide"), "mixed");
+    for (int k = 0; k < extra; k++)
+        mixed = anvil_build_add(ctx, anvil_build_mul(ctx, mixed, anvil_const_u32(ctx, 3 + 2 * (uint32_t)k), "scaled"), x, "mixed");
+    anvil_value_t *one = wide ? anvil_const_u64(ctx, 1) : anvil_const_u32(ctx, 1), *zero = wide ? anvil_const_u64(ctx, 0) : anvil_const_u32(ctx, 0);
+    anvil_value_t *next = anvil_build_add(ctx, i, one, "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(i, zero, func->entry);
+    anvil_phi_add_incoming(i, next, body);
+    anvil_phi_add_incoming(x, anvil_const_u32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(x, mixed, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, x);
+    size_t loads = 0;
+    char error[256] = {0};
+    if (anvil_module_optimize(module) == ANVIL_OK && anvil_func_verify(func, error, sizeof(error)))
+        for (anvil_block_t *block = func->blocks; block; block = block->next)
+            for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+                loads += instr->op == ANVIL_OP_LOAD;
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return loads;
+}
+
+/* Runtime unrolling follows each CPU's loop costs, on every target: a
+ * small body gets copies everywhere, more where loop control costs more
+ * (the 80386's taken branch against a Skylake's free one); a body whose
+ * loop control is already under an eighth of it, or one a small loop
+ * buffer would not hold copied, stays. */
+static void test_runtime_unroll_policy(void)
+{
+    for (anvil_arch_t arch = ANVIL_ARCH_X86; arch < ANVIL_ARCH_COUNT; arch++) {
+        char message[160];
+        snprintf(message, sizeof(message), "arch %d: a small counted loop runs unrolled", (int)arch);
+        CHECK(unrolled_loads(arch, ANVIL_CPU_GENERIC, 0) >= 3, message);
+    }
+    CHECK(unrolled_loads(ANVIL_ARCH_X86, ANVIL_CPU_X86_I386, 1) > unrolled_loads(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SKYLAKE, 1),
+          "the 80386 unrolls more than Skylake");
+    CHECK(unrolled_loads(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SKYLAKE, 6) == 1, "Skylake: a body of fifteen operations stays");
+    CHECK(unrolled_loads(ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_CORTEX_A57, 3) == 1, "Cortex-A57: copies beyond its 16-entry loop buffer stay");
+    CHECK(unrolled_loads(ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_CORTEX_A53, 3) >= 3, "Cortex-A53 (no loop buffer, in order) unrolls the same body");
+}
+
+/* x ^= p[i] for i < n on PowerPC (POWER8's loop costs): four body copies
  * per test, the unrolled loop counting in CTR over one byte stream with
  * offsets (lbzu 4(p), lbz 1..3(p)), then the original loop for the rest. */
 static void test_runtime_unroll(void)
@@ -1737,12 +1801,34 @@ static void test_scaled_index_stream(void)
     }
 }
 
+/* Whether `gep` only starts a pointer of a loop nested in `loop`: every
+ * reader a PHI of that loop's header. */
+static bool starts_inner_stream(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, const anvil_instr_t *gep)
+{
+    size_t readers = 0;
+    for (size_t block = 0; block < cfg->count; block++)
+        for (const anvil_instr_t *instr = cfg->blocks[block]->first; instr; instr = instr->next)
+            for (size_t operand = 0; operand < instr->num_operands; operand++) {
+                if (instr->operands[operand] != gep->result)
+                    continue;
+                size_t inner = loops->loop_of_header[block];
+                if (instr->op != ANVIL_OP_PHI || inner == SIZE_MAX || inner == loop || !anvil_loop_contains(loops, loop, block))
+                    return false;
+                readers++;
+            }
+    return readers > 0;
+}
+
 /* for (k = 0; k < n; k += 2 * s) for (j = 0, c = 1; j < s; j++) t[k + j] = t[k + j] * c + t[k + j + s], c ^= t[k + j]
  * on every target: after the optimizer and codegen preparation (streams
  * where accesses advance their base), no address in the outer loop, outside
  * the inner one, steps by a value the outer loop does not change: that step
  * is taken once before the outer loop (LICM's split and swap of GEPs, run
- * again after late loop strength reduction), and the code generates. */
+ * again after late loop strength reduction), and the code generates.  The
+ * one exception is where an inner loop runs unrolled over pointers (a
+ * counter branch frees its index): each pointer starts at the outer
+ * loop's address plus the invariant start of the count, one step as the
+ * index form would take, while the remainder loop keeps the address. */
 static void test_nested_streams_hoist_invariant_steps(void)
 {
     static const anvil_arch_t arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC64LE,
@@ -1814,7 +1900,7 @@ static void test_nested_streams_hoist_invariant_steps(void)
                     const anvil_value_t *last = instr->op == ANVIL_OP_GEP ? instr->operands[instr->num_operands - 1] : NULL;
                     bool outside = last && (last->kind == ANVIL_VAL_PARAM ||
                                             (last->kind == ANVIL_VAL_INSTR && !anvil_loop_contains(&loops, loop, anvil_opt_cfg_index(&cfg, last->data.instr->parent))));
-                    stray += outside;
+                    stray += outside && !starts_inner_stream(&cfg, &loops, loop, instr);
                 }
             }
         }
@@ -2059,6 +2145,7 @@ int main(void)
     test_runtime_unroll_many(ANVIL_ARCH_PPC64);
     test_runtime_unroll_many(ANVIL_ARCH_PPC32);
     test_runtime_unroll_allocation();
+    test_runtime_unroll_policy();
     test_meeting_indexes();
     test_counted_stream_frees_counter();
     test_invariant_step_widens();

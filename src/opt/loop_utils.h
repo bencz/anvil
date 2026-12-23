@@ -43,6 +43,28 @@ typedef anvil_pass_result_t (*anvil_opt_loop_visit_t)(anvil_func_t *func, const 
  * loop changed, RUN_ERROR as soon as one fails. */
 anvil_pass_result_t anvil_opt_each_loop(anvil_func_t *func, anvil_opt_loop_visit_t visit, void *state);
 
+/* Partial and runtime unrolling on the context's CPU, from its loop costs
+ * (anvil_cpu_loop_costs; doc/OPTIMIZATION.md, "Unroll Policy"). */
+typedef struct {
+    /* Most body copies per test, a power of two (1: no unrolling). */
+    unsigned factor_limit;
+    /* Instructions the copies and their loop control may reach: the loop
+     * buffer, or UNROLL_FETCH_BUDGET without one. */
+    unsigned budget;
+    /* Instructions of one iteration's loop control: a step and a branch on
+     * it, or a counter branch alone. */
+    unsigned control;
+    /* Issue slots the loop control costs per iteration: its instructions
+     * and the slots the taken branch leaves empty. */
+    unsigned overhead;
+} anvil_unroll_policy_t;
+
+anvil_unroll_policy_t anvil_opt_unroll_policy(anvil_ctx_t *ctx);
+/* Body copies per test for a body of `cost` instructions: the fewest at
+ * which the loop control costs at most an eighth of an iteration, within
+ * the limit and the budget (1: none). */
+unsigned anvil_opt_unroll_factor(const anvil_unroll_policy_t *policy, unsigned cost);
+
 /* loop_strength.c, after the optimization pipeline
  * (anvil_opt_prepare_codegen): pointer streams for targets whose accesses
  * advance their own base, then the counters they leave count to zero. */

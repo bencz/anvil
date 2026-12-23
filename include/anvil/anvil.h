@@ -409,9 +409,6 @@ typedef struct {
     bool index_scale_access;
     uint8_t address_increments;
     uint8_t address_increment_bytes;  /* the widest access with those forms */
-    /* Body copies per iteration for small counted loops, where the loop
-     * control costs enough to unroll it at run time (1: none). */
-    uint8_t small_loop_unroll;
     /* A counter counting down to zero is decremented, tested and branched
      * on by one instruction (a counter register or branch on count): a
      * loop whose index only counts needs no add and compare of its own. */

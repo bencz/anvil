@@ -240,3 +240,29 @@ anvil_pass_result_t anvil_opt_each_loop(anvil_func_t *func, anvil_opt_loop_visit
         anvil_func_invalidate_cfg(func);
     return result;
 }
+
+/* Without a loop buffer the copies are fetched every iteration anyway;
+ * this bounds their growth (under 200 bytes of code). */
+enum { UNROLL_FACTOR_LIMIT = 8, UNROLL_FETCH_BUDGET = 48, UNROLL_CONTROL_SHARE = 8, UNROLL_SMALLEST_BODY = 2 };
+
+anvil_unroll_policy_t anvil_opt_unroll_policy(anvil_ctx_t *ctx)
+{
+    anvil_cpu_loop_costs_t costs = anvil_cpu_loop_costs(ctx->cpu_model);
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    anvil_unroll_policy_t policy = { .factor_limit = 1 };
+    policy.control = arch && arch->counter_branches ? 1 : 2;
+    policy.budget = costs.loop_buffer ? costs.loop_buffer : UNROLL_FETCH_BUDGET;
+    policy.overhead = policy.control + costs.taken_branch;
+    while (policy.factor_limit < UNROLL_FACTOR_LIMIT && 2 * policy.factor_limit * UNROLL_SMALLEST_BODY + policy.control <= policy.budget)
+        policy.factor_limit *= 2;
+    return policy;
+}
+
+unsigned anvil_opt_unroll_factor(const anvil_unroll_policy_t *policy, unsigned cost)
+{
+    unsigned factor = 1;
+    while (cost && factor * cost < (UNROLL_CONTROL_SHARE - 1) * policy->overhead && factor < policy->factor_limit &&
+           2 * factor * cost + policy->control <= policy->budget)
+        factor *= 2;
+    return factor;
+}

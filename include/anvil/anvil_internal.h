@@ -1318,6 +1318,18 @@ const anvil_cpu_feature_info_t *anvil_cpu_feature_table(anvil_arch_t arch);
  * needs one of them, in the family of `arch`. */
 anvil_cpu_features_t anvil_cpu_features_needed(anvil_arch_t arch, anvil_cpu_features_t features);
 anvil_cpu_features_t anvil_cpu_features_dependent(anvil_arch_t arch, anvil_cpu_features_t features);
+/* What loop control costs on a CPU model, the inputs of the unroll policy
+ * (anvil_opt_unroll_policy): the micro-ops a loop may hold and still be
+ * replayed by the front end without fetching and decoding it again (its
+ * loop buffer; 0: none), and the issue slots a correctly predicted taken
+ * branch leaves empty (the cycles it idles the front end times the issue
+ * width). */
+typedef struct {
+    uint16_t loop_buffer;
+    uint8_t taken_branch;
+} anvil_cpu_loop_costs_t;
+/* The loop costs of `model` (an unknown one: those of no model). */
+anvil_cpu_loop_costs_t anvil_cpu_loop_costs(anvil_cpu_model_t model);
 
 /* Whether an object of `type` may be aligned to `align` (0: its own): a
  * power of two at least the type's alignment. */
