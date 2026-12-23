@@ -1248,9 +1248,12 @@ typedef struct {
 } remainder_case_t;
 
 static const remainder_case_t remainder_cases[] = {
-    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 0, 0, 1, true, "vmaskmovps %ymm", NULL},
+    /* Haswell: a loop of two loads and a store leaves at most 7 elements,
+     * which a 128-bit epilogue runs for less than one or two masked
+     * iterations of three masked accesses; a sum's masked loads pay. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 0, 0, 2, false, "vaddps (%rdi,%r9,4), %xmm", "vmaskmov"},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, false, true, 0, 0, 1, true, "vmaskmovps (", NULL},
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 0, 0, 1, true, "vmaskmovps %ymm", NULL},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 0, 0, 2, false, "vaddps (%ebp,%edx,4), %xmm", "vmaskmov"},
     /* Zen 3: a masked store is microcoded (a 128-bit epilogue instead);
      * the masked load stays cheap. */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_ZEN3, 32, false, false, 0, 0, 2, false, "vpaddd (%rdi,%r9,4), %xmm", "vmaskmov"},
@@ -1265,7 +1268,9 @@ static const remainder_case_t remainder_cases[] = {
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 32, false, true, 0, 0, 1, false, NULL, "vmaskmov"},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 8, false, false, 0, 0, 1, false, NULL, "vmaskmov"},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 8, false, false, 0, 0, 1, true, "stxvl", NULL},
-    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER9, 32, true, false, 0, 0, 1, true, "lxvl", NULL},
+    /* Four float lanes: at most three scalar iterations cost less than a
+     * masked one. */
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER9, 32, true, false, 0, 0, 1, false, NULL, "lxvl"},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 32, true, false, 0, 0, 1, false, NULL, "lxvl"},
     {ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_NEOVERSE_V1, 16, false, false, 0, 0, 1, true, "whilelo p0.h", NULL},
     {ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_NEOVERSE_N1, 16, false, false, 0, 0, 1, false, NULL, "whilelo"},
@@ -1277,10 +1282,12 @@ static const remainder_case_t remainder_cases[] = {
     {ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_NEOVERSE_V1, 16, false, true, 0, REMAINDER_WIDEN, 1, true, "ld1h", NULL},
     /* The index read after the loop, through the exit's merge; an exit
      * PHI, where the tail goes back through the scalar loop's test. */
-    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, false, false, 0, REMAINDER_INDEX, 1, true, "vmaskmovps %ymm", NULL},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 8, false, false, 0, REMAINDER_INDEX, 1, true, "stxvl", NULL},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, false, true, 0, REMAINDER_EXIT_PHI, 1, true, "vmaskmovps (", NULL},
     /* A constant count: 29 iterations, 3 vectors of 8 and 5 left. */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 29, 0, 1, true, "vmaskmovps %ymm", NULL},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 29, 0, 1, true, "vmaskmovps %ymm", NULL},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 29, REMAINDER_INDEX, 1, true, "vmaskmovps %ymm", NULL},
 };
 
 static bool run_remainder_case(const remainder_case_t *test, size_t allowance, bool *completed)

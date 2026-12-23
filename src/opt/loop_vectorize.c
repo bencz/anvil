@@ -53,6 +53,16 @@ enum {
     LV_TAIL_ENTRY = 3,          /* the masked tail's remaining count, test and branch */
     LV_TAIL_SKIP = 1,           /* the tail's test and branch with nothing remaining */
     LV_TAIL_COUNT = 2,          /* a masked iteration's lane count, min(remaining, lanes) */
+    /* A masked iteration's update of the remaining count, and its back
+     * edge: the count's copy and the jump (the latch also leaves to the
+     * join). */
+    LV_TAIL_STEP = 1,
+    LV_TAIL_LATCH = 2,
+    /* The masked accesses' index extended and scaled to bytes once, and
+     * each access's base added: they take their address in a register
+     * (R251). */
+    LV_TAIL_INDEX = 2,
+    LV_TAIL_ADDRESS = 1,
     LV_MASK_BUILD = 1,          /* the count's conversion to the mask lanes */
     LV_WIDTH_LIMIT = 8,         /* narrower widths kept as epilogue candidates */
     /* An epilogue's entry, run on every call whether iterations remain or
@@ -1442,7 +1452,8 @@ static bool lane_identity(const lv_plan *plan, size_t index)
  * accesses, its lane count and, for the mask form or for reductions, the
  * lane mask (the lane numbers compared with the count) and a select per
  * reduction (keeping the accumulator's lanes past the count, or zeroing an
- * accumulated lane there).  The accesses take the count (UNIFORM) or the
+ * accumulated lane there), with the remaining count's update and each masked
+ * access's own address.  The accesses take the count (UNIFORM) or the
  * mask (LANES), whichever the target prices lower.  None for early exits,
  * open searches and mixed widths, or where an access has no masked form. */
 static void price_tail(lv_plan *plan)
@@ -1451,7 +1462,7 @@ static void price_tail(lv_plan *plan)
     anvil_type_t *mask = anvil_type_vector_mask(plan->ctx, plan->vector);
     if (plan->chain_count > 1 || plan->open || plan->mixed || !mask)
         return;
-    unsigned plain = 0, by_count = 0, by_mask = 0;
+    unsigned plain = 0, by_count = 0, by_mask = 0, accesses = 0;
     bool count_form = true, mask_form = true;
     for (size_t index = 0; index < plan->count; index++) {
         bool store = plan->classes[index] == LV_STORE;
@@ -1463,6 +1474,7 @@ static void price_tail(lv_plan *plan)
         plain += anvil_vector_operation_cost(plan->ctx, store ? ANVIL_OP_STORE : ANVIL_OP_LOAD, plan->vector);
         by_count += counted;
         by_mask += masked;
+        accesses++;
         count_form = count_form && counted;
         mask_form = mask_form && masked;
     }
@@ -1486,7 +1498,8 @@ static void price_tail(lv_plan *plan)
     unsigned counted = by_count + (needs_mask ? build : 0), masked = by_mask + build;
     plan->tail_count = count_form && (!mask_form || counted <= masked);
     plan->tail_mask = !plan->tail_count || needs_mask;
-    plan->tail_cost = plan->vector_cost - plain + (plan->tail_count ? counted : masked) + keep + LV_TAIL_COUNT;
+    plan->tail_cost = plan->vector_cost - plain + (plan->tail_count ? counted : masked) + keep + LV_TAIL_COUNT + LV_TAIL_STEP + LV_TAIL_LATCH +
+                      LV_TAIL_INDEX + accesses * LV_TAIL_ADDRESS;
 }
 
 /* RUN_CHANGED when the target can run every operation on vectors of

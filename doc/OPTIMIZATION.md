@@ -727,10 +727,14 @@ each entry, a loop over chunks); otherwise an assumed 64 plus 0 to one step
 less one (an open search: 64). The
 masked tail's price (`price_tail`) is the vector body with the masked access
 forms (`anvil_vector_shape_cost`, the count in the `UNIFORM` shape, the mask in
-`LANES`), the mask build where the target needs one, and the reductions'
-selects; the target's cost hook prices each form for the CPU, so a CPU whose
-masked stores are slow (microcoded) prices them high and takes an epilogue or
-the scalar loop instead. A header with no remainder left is marked
+`LANES`), the mask build where the target needs one, the reductions'
+selects, the lane count, the remaining count's update and the back edge (its
+copy and jump), and the accesses' addresses (the index scaled once, each base
+added: a masked access takes its address in a register, R251); the target's
+cost hook prices each form for the CPU, so a CPU whose masked stores are slow
+(microcoded) prices them high and takes an epilogue or the scalar loop
+instead. The scalar remainder is priced by its iterations alone, its loop's
+entry not counted (R259). A header with no remainder left is marked
 `vectorized` so later runs leave it alone; runtime unrolling leaves an
 epilogue's header alone too.
 
