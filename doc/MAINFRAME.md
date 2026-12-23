@@ -332,6 +332,17 @@ lowering, the MIR address folds and the legality
 verifier all read the facility from the function's CPU features
 (`anvil_mir_func_cpu_features`), so no form a CPU lacks reaches the printer.
 
+A BITCAST between a general and a floating register (an IR bitcast between
+an integer and a floating type, or a frame store forwarded to a load into
+the other register file, doc/BACKENDS.md) stores the source to the frame's
+floating temporary (`fp_temp_offset` from R11, which the HFP conversions
+also use) and loads it into the destination: `ST` and `LE` or `STE` and `L`
+for a word (a short floating value is the left word of its FPR), `STG` and
+`LD` or `STD` and `LG` for a doubleword on z/Architecture. A 64-bit value
+on the 31-bit targets is a word pair, which the shared pair lowering moves
+through a frame slot. The z9's direct moves (`LDGR`, `LGDR`) are not used:
+no CPU feature names the facility yet.
+
 ## Decimal arithmetic
 
 The decimal operations (doc/IR.md, "Decimal arithmetic") are calls of run-time

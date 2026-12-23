@@ -3,8 +3,9 @@
 # tests/aggregate_abi_codegen.c calls and is called by
 # tests/aggregate_abi_shim.c built with the platform compiler.  x86_64 runs
 # natively, i386 through cc -m32, other targets through clang, ld.lld and
-# qemu-user as freestanding Linux programs.  A target is skipped when its
-# toolchain or emulator is missing; any failure fails the run.
+# qemu-user as freestanding Linux programs, each unoptimized and at -O2.  A
+# target is skipped when its toolchain or emulator is missing; any failure
+# fails the run.
 #
 # Usage: run_aggregate_abi.sh <build-dir>
 set -uo pipefail
@@ -16,6 +17,7 @@ lld=ld.lld
 tmpdir="$(mktemp -d /tmp/anvil-aggregate-abi.XXXXXX)"
 trap 'rm -rf "$tmpdir"' EXIT
 failed=0
+opt=""
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -31,12 +33,12 @@ qemu_for() {
 }
 
 generate() {    # target
-    "$gen" "$1" "$tmpdir/$1.s" >"$tmpdir/$1.gen.log" 2>&1
+    "$gen" "$1" "$tmpdir/$1.s" $opt >"$tmpdir/$1.gen.log" 2>&1
     local status=$?
     if [ "$status" -eq 2 ]; then
-        echo "aggregate ABI $1: skipped (target does not lower BYVAL/SRET)"
+        echo "aggregate ABI $1${opt:+ $opt}: skipped (target does not lower BYVAL/SRET)"
     elif [ "$status" -ne 0 ]; then
-        echo "aggregate ABI $1: FAILED (generator)"
+        echo "aggregate ABI $1${opt:+ $opt}: FAILED (generator)"
         cat "$tmpdir/$1.gen.log"
         failed=1
     fi
@@ -45,9 +47,9 @@ generate() {    # target
 
 report() {      # target status
     if [ "$2" -eq 0 ]; then
-        echo "aggregate ABI $1: passed"
+        echo "aggregate ABI $1${opt:+ $opt}: passed"
     else
-        echo "aggregate ABI $1: FAILED (check $2)"
+        echo "aggregate ABI $1${opt:+ $opt}: FAILED (check $2)"
         failed=1
     fi
 }
@@ -56,12 +58,12 @@ native() {      # target cc-flags...
     local target="$1"
     shift
     if ! echo 'int main(void){return 0;}' | "$cc" "$@" -x c - -o "$tmpdir/probe" >/dev/null 2>&1; then
-        echo "aggregate ABI $target: skipped (no $cc $* toolchain)"
+        echo "aggregate ABI $target${opt:+ $opt}: skipped (no $cc $* toolchain)"
         return
     fi
     generate "$target" || return
     if ! "$cc" "$@" "$tmpdir/$target.s" tests/aggregate_abi_shim.c -o "$tmpdir/$target"; then
-        echo "aggregate ABI $target: FAILED (link)"
+        echo "aggregate ABI $target${opt:+ $opt}: FAILED (link)"
         failed=1
         return
     fi
@@ -72,12 +74,12 @@ native() {      # target cc-flags...
 emulated() {    # target triple qemu-name linker clang-flags...
     local target="$1" triple="$2" qemu linker="$4"
     if ! qemu="$(qemu_for "$3")"; then
-        echo "aggregate ABI $target: skipped (qemu-$3 unavailable)"
+        echo "aggregate ABI $target${opt:+ $opt}: skipped (qemu-$3 unavailable)"
         return
     fi
     shift 4
     if ! have "$clang" || ! have "$linker"; then
-        echo "aggregate ABI $target: skipped ($clang/$linker unavailable)"
+        echo "aggregate ABI $target${opt:+ $opt}: skipped ($clang/$linker unavailable)"
         return
     fi
     generate "$target" || return
@@ -88,7 +90,7 @@ emulated() {    # target triple qemu-name linker clang-flags...
        ! "$clang" "${flags[@]}" -c tests/platform/freestanding_start.c -o "$tmpdir/$target.start.o" ||
        ! "$linker" -static -e _start "$tmpdir/$target.start.o" "$tmpdir/$target.shim.o" \
             "$tmpdir/$target.anvil.o" -o "$tmpdir/$target"; then
-        echo "aggregate ABI $target: FAILED (build)"
+        echo "aggregate ABI $target${opt:+ $opt}: FAILED (build)"
         failed=1
         return
     fi
@@ -96,13 +98,15 @@ emulated() {    # target triple qemu-name linker clang-flags...
     report "$target" $?
 }
 
-if [ "$(uname -m)" = x86_64 ]; then
-    native x86_64
-    native i386 -m32
-fi
-emulated aarch64 aarch64-linux-gnu aarch64 "$lld"
-emulated ppc32 powerpc-linux-gnu ppc "$lld"
-# ld.lld does not link the ELFv1 ABI.
-emulated ppc64 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
-emulated ppc64le powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
+for opt in "" -O2; do
+    if [ "$(uname -m)" = x86_64 ]; then
+        native x86_64
+        native i386 -m32
+    fi
+    emulated aarch64 aarch64-linux-gnu aarch64 "$lld"
+    emulated ppc32 powerpc-linux-gnu ppc "$lld"
+    # ld.lld does not link the ELFv1 ABI.
+    emulated ppc64 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
+    emulated ppc64le powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
+done
 exit "$failed"

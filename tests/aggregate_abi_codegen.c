@@ -4,6 +4,7 @@
  * them and is called by them.  Integers are pointer-sized, besides the
  * narrow ones, so the same harness serves every target. */
 #include <anvil/anvil.h>
+#include <anvil/anvil_opt.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,7 +81,8 @@ static bool set_field(gen_t *g, anvil_type_t *rec, anvil_value_t *ptr,
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) return fail("usage: aggregate_abi_codegen <target> <out.s>", NULL);
+    bool optimize = argc == 4 && strcmp(argv[3], "-O2") == 0;
+    if (argc != 3 && !optimize) return fail("usage: aggregate_abi_codegen <target> <out.s> [-O2]", NULL);
     static const struct { const char *name; anvil_arch_t arch; } targets[] = {
         { "x86_64", ANVIL_ARCH_X86_64 }, { "i386", ANVIL_ARCH_X86 },
         { "aarch64", ANVIL_ARCH_ARM64 }, { "ppc32", ANVIL_ARCH_PPC32 },
@@ -633,6 +635,8 @@ int main(int argc, char **argv)
 
     char *output = NULL;
     size_t length = 0;
+    if (optimize && (anvil_ctx_set_opt_level(g.ctx, ANVIL_OPT_STANDARD) != ANVIL_OK || anvil_module_optimize(g.mod) != ANVIL_OK))
+        return fail("optimize", g.ctx);
     if (anvil_module_codegen(g.mod, &output, &length) != ANVIL_OK)
         return fail("codegen", g.ctx);
     FILE *out = fopen(argv[2], "w");

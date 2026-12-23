@@ -279,9 +279,7 @@ static anvil_pass_result_t widen_iv(anvil_func_t *func, anvil_instr_t *phi, anvi
     next->no_wrap = step->no_wrap;
     narrow->no_wrap = true;
     anvil_opt_insert_before(header->first, widened);
-    anvil_instr_t *body = header->first;
-    while (body && body->op == ANVIL_OP_PHI)
-        body = body->next;
+    anvil_instr_t *body = anvil_opt_after_phis(header->first);
     if (!body)
         return ANVIL_PASS_RUN_ERROR;
     anvil_opt_insert_before(body, narrow);
@@ -1207,9 +1205,7 @@ static anvil_pass_result_t share_lockstep_index(anvil_func_t *func, const anvil_
     anvil_opt_phi_append(index, next->result, latch);
     anvil_opt_insert_before(header->first, index);
     anvil_opt_insert_before(latch->last, next);
-    anvil_instr_t *after_phis = header->first;
-    while (after_phis && after_phis->op == ANVIL_OP_PHI)
-        after_phis = after_phis->next;
+    anvil_instr_t *after_phis = anvil_opt_after_phis(header->first);
     for (size_t k = 0; k < count; k++) {
         anvil_instr_t *address = addresses[k];
         anvil_opt_insert_before(after_phis, address);

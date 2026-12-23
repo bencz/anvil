@@ -508,6 +508,11 @@ static void test_ppc32_splits_i64_locals_into_word_pairs(void)
             anvil_build_store(ctx, anvil_const_i64(ctx, 1234605616436508552LL),
                               lhs_slot);
             anvil_build_store(ctx, anvil_const_i64(ctx, -5), rhs_slot);
+            /* The loads in another block: within one, the stored constants
+             * would be forwarded and compared as constants. */
+            anvil_block_t *next = anvil_block_create(fn, "next");
+            anvil_build_br(ctx, next);
+            anvil_set_insert_point(ctx, next);
             anvil_value_t *lhs = anvil_build_load(ctx, i64, lhs_slot, "lhs");
             anvil_value_t *rhs = anvil_build_load(ctx, i64, rhs_slot, "rhs");
             anvil_value_t *cmp = anvil_build_cmp_gt(ctx, lhs, rhs, "gt");
@@ -1626,9 +1631,131 @@ static void test_ppc_multiply_add_reads_no_unmaterialized_constant(void)
     }
 }
 
+/* One function of a module for `arch`, shaped by `rule`: the frame of its
+ * own is a 16-word local array it stores into and loads from at variable
+ * indexes (for the sibling call, which an alloca rules out, more values
+ * live at once than the volatile registers hold). */
+typedef enum {
+    FRAME_LEAF,       /* a frame of its own, no call */
+    FRAME_CALLER,     /* an ordinary call */
+    FRAME_SIBLING,    /* a frame of its own and a sibling call */
+    FRAME_ADDRESS,    /* a frame of its own and a global's address, position independent */
+    FRAME_CONVERSION  /* a frame of its own and a double to i64 conversion */
+} frame_rule_t;
+
+static char *frame_rule_assembly(anvil_arch_t arch, anvil_abi_t abi, frame_rule_t rule)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    if (!ctx || (abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(ctx, abi) != ANVIL_OK) ||
+        (rule == FRAME_ADDRESS && anvil_ctx_set_reloc_model(ctx, ANVIL_RELOC_PIC) != ANVIL_OK)) {
+        anvil_ctx_destroy(ctx);
+        return NULL;
+    }
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *module = anvil_module_create(ctx, "frame_rules");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *params[] = {i32, i32};
+    anvil_func_t *func = anvil_func_create(module, "subject", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *i = anvil_func_get_param(func, 0), *j = anvil_func_get_param(func, 1), *result = NULL;
+    /* Defined in the module, where the TOC ABIs make sibling calls, and too
+     * large to inline. */
+    anvil_func_t *callee = anvil_func_create(module, "callee", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(callee));
+    anvil_value_t *bits = anvil_build_xor(ctx, anvil_func_get_param(callee, 0), anvil_func_get_param(callee, 1), "bits");
+    for (int k = 0; k < 40; k++)
+        bits = anvil_build_xor(ctx, anvil_build_mul(ctx, bits, bits, "square"), anvil_const_i32(ctx, k), "mixed");
+    anvil_build_ret(ctx, bits);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *args[] = {i, j};
+    if (rule == FRAME_CALLER) {
+        anvil_build_call_checked(ctx, anvil_func_get_value(callee), args, 2, "result", &result);
+        result = anvil_build_add(ctx, result, i, "sum");
+    } else if (rule == FRAME_SIBLING) {
+        /* More values live at once than the volatile registers hold: the
+         * frame saves callee-saved ones (an alloca would rule the sibling
+         * call out). */
+        enum { LIVE = 28 };
+        anvil_value_t *live[LIVE];
+        for (int k = 0; k < LIVE; k++)
+            live[k] = anvil_build_xor(ctx, anvil_build_mul(ctx, i, anvil_const_i32(ctx, 7 * k + 3), "scaled"), anvil_build_add(ctx, j, anvil_const_i32(ctx, k), "shifted"), "live");
+        result = live[LIVE - 1];
+        for (int k = LIVE - 2; k >= 0; k--)
+            result = anvil_build_mul(ctx, result, live[k], "product");
+    } else {
+        anvil_type_t *array = anvil_type_array(ctx, i32, 16);
+        anvil_value_t *table = anvil_build_alloca(ctx, array, "table");
+        anvil_value_t *mask = anvil_const_i32(ctx, 15);
+        anvil_value_t *store_at[] = {anvil_const_i32(ctx, 0), anvil_build_and(ctx, i, mask, "at")};
+        anvil_value_t *load_at[] = {anvil_const_i32(ctx, 0), anvil_build_and(ctx, j, mask, "from")};
+        anvil_build_store(ctx, j, anvil_build_gep(ctx, array, table, store_at, 2, "slot"));
+        result = anvil_build_load(ctx, i32, anvil_build_gep(ctx, array, table, load_at, 2, "read"), "value");
+    }
+    if (rule == FRAME_SIBLING) {
+        args[0] = result;
+        anvil_build_call_checked(ctx, anvil_func_get_value(callee), args, 2, "result", &result);
+    } else if (rule == FRAME_ADDRESS) {
+        anvil_value_t *global = anvil_module_add_global(module, "shared", i32, ANVIL_LINK_EXTERNAL);
+        result = anvil_build_add(ctx, result, anvil_build_load(ctx, i32, global, "shared"), "sum");
+    } else if (rule == FRAME_CONVERSION) {
+        anvil_value_t *real = anvil_build_sitofp(ctx, result, anvil_type_f64(ctx), "real");
+        anvil_value_t *wide = anvil_build_fptosi(ctx, anvil_build_fmul(ctx, real, real, "square"), anvil_type_i64(ctx), "wide");
+        result = anvil_build_trunc(ctx, anvil_build_shr(ctx, wide, anvil_const_i64(ctx, 32), "high"), i32, "narrow");
+    }
+    anvil_build_ret(ctx, result);
+    char *assembly = NULL;
+    size_t length = 0;
+    if (anvil_module_codegen(module, &assembly, &length) != ANVIL_OK) {
+        free(assembly);
+        assembly = NULL;
+    }
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return assembly;
+}
+
+/* A frame keeps LR only when the code changes it: a leaf with a frame of
+ * its own neither saves nor restores LR (nor describes it to the
+ * unwinder), and neither does one whose only call is a sibling call, which
+ * leaves through a branch with LR intact; a function that calls, calls a
+ * conversion helper or reads its own address with bcl (ppc32 position
+ * independent code) does, on every PowerPC ABI. */
+static void test_ppc_frames_save_lr_only_for_calls(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE};
+    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
+        for (frame_rule_t rule = FRAME_LEAF; rule <= FRAME_CONVERSION; rule++) {
+            char *text = frame_rule_assembly(arches[a], ANVIL_ABI_DEFAULT, rule);
+            CHECK(text != NULL, "frame-rule functions should compile");
+            if (!text)
+                continue;
+            bool changes_lr = rule == FRAME_CALLER || strstr(text, "\tbl ") || strstr(text, "\tbcl ");
+            if (rule != FRAME_CALLER)
+                CHECK(strstr(text, "\tstwu %r1") || strstr(text, "\tstdu %r1"), "the function keeps its frame");
+            if (rule == FRAME_LEAF || rule == FRAME_SIBLING)
+                CHECK(!changes_lr, "a leaf, or a function whose only call is a sibling call, should not change LR");
+            if (rule == FRAME_SIBLING)
+                check_contains(text, "\tb callee", "the sibling call should be a branch");
+            if (rule == FRAME_ADDRESS && arches[a] == ANVIL_ARCH_PPC32)
+                check_contains(text, "\tbcl ", "ppc32 position-independent code should read its address with bcl");
+            if (rule == FRAME_CONVERSION && arches[a] == ANVIL_ARCH_PPC32)
+                check_contains(text, "\tbl ", "a ppc32 double to i64 conversion should call its helper");
+            if (changes_lr) {
+                check_contains(text, "\tmflr %r0\n", "a function that changes LR should save it");
+                check_contains(text, "\tmtlr %r0\n", "a function that changes LR should restore it");
+            } else {
+                check_not_contains(text, "mflr", "a function that keeps LR should not save it");
+                check_not_contains(text, "mtlr", "a function that keeps LR should not restore it");
+                check_not_contains(text, ".cfi_offset 65", "a function that keeps LR should not describe an LR save");
+            }
+            free(text);
+        }
+    }
+}
+
 int main(void)
 {
     test_ppc_multiply_add_reads_no_unmaterialized_constant();
+    test_ppc_frames_save_lr_only_for_calls();
     test_ppc_vectors_across_calls_keep_preserved_registers();
     test_ppc_descriptors_capture_real_variant_differences();
     test_ppc32_lowers_i32_add_with_fixed_abi_regs();
@@ -1650,6 +1777,7 @@ int main(void)
     test_ppc64_legalizes_unequal_width_pointer_casts();
     test_ppc_far_frame_offsets();
     test_ppc64_word_constant_read_as_word();
+    test_ppc_frames_save_lr_only_for_calls();
 
     if (failures) {
         fprintf(stderr, "%d PowerPC MachineIR regression test(s) failed\n",

@@ -14,6 +14,7 @@
  *   generic sequence (anvil_bit_operation_native)
  * - a*b + c -> fused multiply-add, where the function permits contraction
  *   and the target has it
+ * - x * 2.0 -> x + x for an IEEE scalar
  * - ext(a op b) -> ext(a) op ext(b) for a no-wrap add, sub or mul whose
  *   extension (sign for a signed type, zero for an unsigned one) is its
  *   only reader: the wide operation is exact as well, and the pieces it
@@ -723,6 +724,37 @@ static int contractible_side(anvil_ctx_t *ctx, const anvil_def_use_t *uses, cons
             return side;
     }
     return -1;
+}
+
+/* x * 2.0 (either order, a splat of it for vectors) into x + x: in IEEE
+ * arithmetic both round the exact 2x the same way in every rounding mode,
+ * overflow alike, keep the sign of a zero and return a NaN operand
+ * quieted, so the sum is the same value with the same exceptions, and
+ * needs no constant.  Not under another format (the S/370 hexadecimal one
+ * truncates). */
+static bool reduce_doubling(anvil_ctx_t *ctx, anvil_instr_t *instr)
+{
+    anvil_type_t *type = instr->result ? instr->result->type : NULL;
+    bool vector = type && type->kind == ANVIL_TYPE_VECTOR;
+    anvil_type_t *element = vector ? type->data.vector.element : type;
+    if (instr->op != ANVIL_OP_FMUL || instr->num_operands != 2 || !element || (element->kind != ANVIL_TYPE_F32 && element->kind != ANVIL_TYPE_F64) ||
+        !anvil_fp_format_is_ieee(anvil_ctx_get_fp_format(ctx)) || (vector && !anvil_vector_shape_cost(ctx, ANVIL_OP_FADD, type, ANVIL_VECTOR_SHAPE_LANES)))
+        return false;
+    for (int side = 0; side < 2; side++) {
+        const anvil_value_t *factor = instr->operands[side];
+        if (vector)
+            factor = factor->kind == ANVIL_VAL_INSTR && factor->data.instr->op == ANVIL_OP_SPLAT && factor->data.instr->num_operands == 1
+                         ? factor->data.instr->operands[0]
+                         : NULL;
+        if (factor && anvil_opt_is_const_float(factor) && anvil_opt_get_const_float(factor) == 2.0) {
+            anvil_value_t *other = instr->operands[1 - side];
+            instr->op = ANVIL_OP_FADD;
+            instr->operands[0] = other;
+            instr->operands[1] = other;
+            return true;
+        }
+    }
+    return false;
 }
 
 /* fadd(fmul(a, b), c) into fma(a, b, c); the product goes away. */
@@ -1625,6 +1657,11 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
         if (!ok)
             return ANVIL_PASS_RUN_ERROR;
     }
+
+    /* After the contractions, which take a product by 2.0 whole. */
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            changed |= reduce_doubling(ctx, instr);
 
     if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
         return ANVIL_PASS_RUN_ERROR;

@@ -153,6 +153,7 @@ OPT_SRCS = \
 	$(SRC_DIR)/opt/switch_table.c \
 	$(SRC_DIR)/opt/codegen_prepare.c \
 	$(SRC_DIR)/opt/mem_lower.c \
+	$(SRC_DIR)/opt/aggregate_registers.c \
 	$(SRC_DIR)/opt/mem2reg.c \
 	$(SRC_DIR)/opt/sroa.c \
 	$(SRC_DIR)/opt/licm.c \

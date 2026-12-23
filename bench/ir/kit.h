@@ -46,6 +46,8 @@ void bench_loop_close(bench_loop_t *loop, anvil_value_t **next);
 
 /* Element `index` of an array of `elem` at `base` (a GEP). */
 anvil_value_t *bench_elem(bench_t *b, anvil_type_t *elem, anvil_value_t *base, anvil_value_t *index);
+/* Field `index`, of `type`, of the `record` at `object` (a load). */
+anvil_value_t *bench_field(bench_t *b, anvil_type_t *record, anvil_value_t *object, unsigned index, anvil_type_t *type);
 anvil_value_t *bench_call(bench_t *b, anvil_func_t *callee, anvil_value_t **args, size_t num_args);
 /* `value` as `type` (an index type): sign- or zero-extended when narrower. */
 anvil_value_t *bench_to_index(bench_t *b, anvil_value_t *value, anvil_type_t *type, bool sign);

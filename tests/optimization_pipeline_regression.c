@@ -1086,6 +1086,193 @@ static void test_word_copy(anvil_arch_t arch, bool sweep)
     }
 }
 
+/* A struct written by field and copied in words of another type of the
+ * same size: f64 fields copied as u64 (shape 0), pointer fields copied as
+ * integers of the pointer's size (shape 1), an f32 and an i32 field copied
+ * as u32 (shape 2).  The accesses of the other type share the field's slice
+ * through value bitcasts, so no stack allocation remains on any target, and
+ * allocation failure at any point leaves valid IR. */
+static bool run_mixed_word_copy_case(anvil_arch_t arch, int shape, size_t allowance, bool *completed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "mixed_word_copy");
+    anvil_type_t *f64 = anvil_type_f64(ctx), *f32 = anvil_type_f32(ctx), *i32 = anvil_type_i32(ctx);
+    anvil_type_t *pointer = anvil_type_ptr(ctx, i32);
+    anvil_type_t *word = shape == 0 ? anvil_type_u64(ctx) : shape == 1 ? (pointer->size == 4 ? anvil_type_u32(ctx) : anvil_type_u64(ctx)) : anvil_type_u32(ctx);
+    anvil_type_t *fields[2] = { shape == 0 ? f64 : shape == 1 ? pointer : f32, shape == 0 ? f64 : shape == 1 ? pointer : i32 };
+    anvil_type_t *record = anvil_type_struct(ctx, "record", fields, 2);
+    anvil_type_t *result = shape == 0 ? f64 : shape == 1 ? pointer : f32;
+    anvil_type_t *params[] = { fields[0], fields[1] };
+    anvil_func_t *func = anvil_func_create(module, "mixed_word_copy", anvil_type_func(ctx, result, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *a = anvil_build_alloca(ctx, record, "a"), *b = anvil_build_alloca(ctx, record, "b");
+    anvil_build_store(ctx, anvil_func_get_param(func, 0), anvil_build_struct_gep(ctx, record, a, 0, "a0"));
+    anvil_build_store(ctx, anvil_func_get_param(func, 1), anvil_build_struct_gep(ctx, record, a, 1, "a1"));
+    anvil_value_t *from = anvil_build_bitcast(ctx, a, anvil_type_ptr(ctx, word), "from");
+    anvil_value_t *to = anvil_build_bitcast(ctx, b, anvil_type_ptr(ctx, word), "to");
+    for (int index = 0; index < 2; index++) {
+        anvil_value_t *at = anvil_const_i32(ctx, index);
+        anvil_value_t *source = anvil_build_gep(ctx, word, from, &at, 1, "src");
+        anvil_value_t *target = anvil_build_gep(ctx, word, to, &at, 1, "dst");
+        anvil_build_store(ctx, anvil_build_load(ctx, word, source, "word"), target);
+    }
+    anvil_value_t *x = anvil_build_load(ctx, fields[0], anvil_build_struct_gep(ctx, record, b, 0, "b0"), "x");
+    anvil_value_t *y = anvil_build_load(ctx, fields[1], anvil_build_struct_gep(ctx, record, b, 1, "b1"), "y");
+    anvil_value_t *value = shape == 0 ? anvil_build_fadd(ctx, x, y, "sum")
+                         : shape == 1 ? anvil_build_select(ctx, anvil_build_cmp_eq(ctx, x, y, "same"), x, y, "pick")
+                                      : anvil_build_fadd(ctx, x, anvil_build_sitofp(ctx, y, f32, "real"), "sum");
+    anvil_build_ret(ctx, value);
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_sroa(func);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+    char error[256] = { 0 };
+    bool valid = anvil_func_verify(func, error, sizeof(error));
+    *completed = status != ANVIL_PASS_RUN_ERROR;
+    if (*completed) {
+        valid &= status == ANVIL_PASS_RUN_CHANGED && anvil_pass_mem2reg(func) == ANVIL_PASS_RUN_CHANGED &&
+                 count_opcode(func, ANVIL_OP_ALLOCA) == 0 && anvil_func_verify(func, error, sizeof(error));
+        char *assembly = NULL;
+        size_t length = 0;
+        valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && length > 0;
+        free(assembly);
+    }
+    if (!valid)
+        fprintf(stderr, "mixed word copy SROA failure: arch=%d shape=%d allowance=%zu status=%d error=%s %s\n", (int)arch, shape, allowance, status, error,
+                anvil_ctx_get_error(ctx) ? anvil_ctx_get_error(ctx) : "");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+static void test_mixed_word_copy(anvil_arch_t arch, bool sweep)
+{
+    for (int shape = 0; shape < 3; shape++) {
+        bool completed = false;
+        for (size_t allowance = sweep ? 0 : SIZE_MAX; !completed; allowance = allowance == SIZE_MAX ? SIZE_MAX : allowance + 1) {
+            check(run_mixed_word_copy_case(arch, shape, allowance, &completed), "SROA splits a struct copied in words of another type");
+            if (allowance == SIZE_MAX || allowance > 400)
+                break;
+        }
+        check(completed, "SROA of a mixed word copy completes");
+    }
+}
+
+/* Accesses spanning several fields, a register-sized part of a small struct
+ * passed by value: a load assembles the fields in the target's byte order
+ * (the bytes no field holds read as zero), a store splits its value into
+ * them.  Shapes: 0 {u32, u32} read as u64 (constant fields, so the folded
+ * result shows the byte order); 1 the same written as u64 and read by
+ * field; 2 {f32, f32} written and read as u64; 3 {u8, u16} read as u32 over
+ * the padding byte; 4 {u16, u16, u32} read as u64 and as u32 at offset 0.
+ * Shapes 5 ({u8, u16} written as u32, the padding byte held by no field)
+ * and 6 (a u32 at offset 2 of shape 4's record, holding part of its last
+ * field) keep the object. */
+static bool run_wide_access_case(anvil_arch_t arch, int shape, size_t allowance, bool *completed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "wide_access");
+    anvil_type_t *u8 = anvil_type_u8(ctx), *u16 = anvil_type_u16(ctx), *u32 = anvil_type_u32(ctx), *u64 = anvil_type_u64(ctx), *f32 = anvil_type_f32(ctx);
+    anvil_type_t *pairs[2] = { shape == 2 ? f32 : u32, shape == 2 ? f32 : u32 };
+    anvil_type_t *small[2] = { u8, u16 };
+    anvil_type_t *triple[3] = { u16, u16, u32 };
+    anvil_type_t *record = shape <= 2 ? anvil_type_struct(ctx, "pair", pairs, 2)
+                         : shape == 3 || shape == 5 ? anvil_type_struct(ctx, "small", small, 2) : anvil_type_struct(ctx, "triple", triple, 3);
+    anvil_type_t *params[] = { u64 };
+    anvil_func_t *func = anvil_func_create(module, "wide_access", anvil_type_func(ctx, u64, params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *object = anvil_build_alloca(ctx, record, "object");
+    anvil_value_t *param = anvil_func_get_param(func, 0), *value = NULL;
+    anvil_value_t *as_u64 = anvil_build_bitcast(ctx, object, anvil_type_ptr(ctx, u64), "as_u64");
+    anvil_value_t *as_u32 = anvil_build_bitcast(ctx, object, anvil_type_ptr(ctx, u32), "as_u32");
+    if (shape == 0 || shape == 3 || shape == 4) {
+        anvil_value_t *constants[3] = { shape == 0 ? anvil_const_u32(ctx, 0x11223344u) : shape == 3 ? anvil_const_u8(ctx, 0x11) : anvil_const_u16(ctx, 0x1111),
+                                        shape == 0 ? anvil_const_u32(ctx, 0x55667788u) : shape == 3 ? anvil_const_u16(ctx, 0x2233) : anvil_const_u16(ctx, 0x2222),
+                                        anvil_const_u32(ctx, 0x33333333u) };
+        for (unsigned field = 0; field < (shape == 4 ? 3u : 2u); field++)
+            anvil_build_store(ctx, constants[field], anvil_build_struct_gep(ctx, record, object, field, "field"));
+        value = shape == 3 ? anvil_build_zext(ctx, anvil_build_load(ctx, u32, as_u32, "whole"), u64, "wide") : anvil_build_load(ctx, u64, as_u64, "whole");
+        if (shape == 4)
+            value = anvil_build_xor(ctx, value, anvil_build_zext(ctx, anvil_build_load(ctx, u32, as_u32, "half"), u64, "wide"), "mixed");
+    } else if (shape == 1 || shape == 2) {
+        anvil_build_store(ctx, param, as_u64);
+        anvil_value_t *x = anvil_build_load(ctx, pairs[0], anvil_build_struct_gep(ctx, record, object, 0, "x.at"), "x");
+        anvil_value_t *y = anvil_build_load(ctx, pairs[1], anvil_build_struct_gep(ctx, record, object, 1, "y.at"), "y");
+        if (shape == 2) {
+            anvil_value_t *sum = anvil_build_fadd(ctx, x, y, "sum");
+            anvil_build_store(ctx, sum, anvil_build_struct_gep(ctx, record, object, 1, "y.at"));
+            value = anvil_build_load(ctx, u64, as_u64, "whole");
+        } else {
+            value = anvil_build_or(ctx, anvil_build_zext(ctx, x, u64, "low"), anvil_build_shl(ctx, anvil_build_zext(ctx, y, u64, "high"), anvil_const_u64(ctx, 32), "up"),
+                                   "joined");
+        }
+    } else {
+        anvil_value_t *at = anvil_const_i32(ctx, 2);
+        anvil_value_t *bytes = anvil_build_bitcast(ctx, object, anvil_type_ptr(ctx, u8), "bytes");
+        anvil_value_t *address = shape == 5 ? as_u32 : anvil_build_bitcast(ctx, anvil_build_gep(ctx, u8, bytes, &at, 1, "at"), anvil_type_ptr(ctx, u32), "across");
+        anvil_build_store(ctx, anvil_build_trunc(ctx, param, u32, "narrow"), address);
+        if (shape == 6)
+            anvil_build_store(ctx, anvil_const_u32(ctx, 7), anvil_build_struct_gep(ctx, record, object, 2, "last"));
+        anvil_value_t *first = shape == 5 ? anvil_build_zext(ctx, anvil_build_load(ctx, u8, bytes, "first"), u64, "wide")
+                                          : anvil_build_load(ctx, u64, as_u64, "whole");
+        value = first;
+    }
+    anvil_build_ret(ctx, value);
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_sroa(func);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+    char error[256] = { 0 };
+    bool valid = anvil_func_verify(func, error, sizeof(error));
+    *completed = status != ANVIL_PASS_RUN_ERROR;
+    if (*completed && shape >= 5) {
+        valid &= status == ANVIL_PASS_RUN_UNCHANGED && count_opcode(func, ANVIL_OP_ALLOCA) == 1;
+    } else if (*completed) {
+        valid &= status == ANVIL_PASS_RUN_CHANGED && anvil_pass_mem2reg(func) == ANVIL_PASS_RUN_CHANGED && count_opcode(func, ANVIL_OP_ALLOCA) == 0 &&
+                 anvil_func_verify(func, error, sizeof(error));
+        if (shape == 0 || shape == 3 || shape == 4) {
+            bool big = anvil_ctx_get_arch_info(ctx)->endian == ANVIL_ENDIAN_BIG;
+            uint64_t expected = shape == 0 ? (big ? UINT64_C(0x1122334455667788) : UINT64_C(0x5566778811223344))
+                              : shape == 3 ? (big ? UINT64_C(0x11002233) : UINT64_C(0x22330011))
+                                           : (big ? UINT64_C(0x1111222233333333) ^ UINT64_C(0x11112222) : UINT64_C(0x3333333322221111) ^ UINT64_C(0x22221111));
+            for (int round = 0; round < 4; round++) {
+                anvil_pass_const_fold(func);
+                anvil_pass_copy_prop(func);
+                anvil_pass_dce(func);
+            }
+            anvil_value_t *returned = func->entry->last->op == ANVIL_OP_RET ? func->entry->last->operands[0] : NULL;
+            valid &= returned && returned->kind == ANVIL_VAL_CONST_INT && returned->data.u == expected;
+        }
+        char *assembly = NULL;
+        size_t length = 0;
+        valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && length > 0;
+        free(assembly);
+    }
+    if (!valid)
+        fprintf(stderr, "wide access SROA failure: arch=%d shape=%d allowance=%zu status=%d error=%s %s\n", (int)arch, shape, allowance, status, error,
+                anvil_ctx_get_error(ctx) ? anvil_ctx_get_error(ctx) : "");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+static void test_wide_access(anvil_arch_t arch, bool sweep)
+{
+    for (int shape = 0; shape < 7; shape++) {
+        bool completed = false;
+        for (size_t allowance = sweep ? 0 : SIZE_MAX; !completed; allowance = allowance == SIZE_MAX ? SIZE_MAX : allowance + 1) {
+            check(run_wide_access_case(arch, shape, allowance, &completed), "SROA assembles and splits accesses spanning several fields");
+            if (allowance == SIZE_MAX || allowance > 600)
+                break;
+        }
+        check(completed, "SROA of accesses spanning several fields completes");
+    }
+}
+
 /* c ? x << n : 0: a shift by a count at or above the width is undefined, so
  * if-conversion may run x << n unconditionally only for a constant count
  * below the width, never a variable one. */
@@ -1637,10 +1824,65 @@ static void test_pass_lookup(void)
     check(anvil_pass_find("inline") == ANVIL_PASS_INLINE, "the inliner is found by its name");
 }
 
+/* A union written as u64 on one path and as f64 on the other, read as
+ * u64: the slice keeps the floating type where the CPU has the
+ * architecture's exact_float_features (x86-64; i386 with SSE2), and is the
+ * u64 on an i386 without them, whose floating loads quiet a signalling
+ * NaN: there no floating value carries the integer's bits. */
+static void test_exact_float_slices(anvil_arch_t arch, anvil_cpu_model_t cpu, bool exact)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    check(ctx && (cpu == ANVIL_CPU_GENERIC || anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK), "context for exact floating slices");
+    anvil_module_t *module = anvil_module_create(ctx, "exact_float");
+    anvil_type_t *u64 = anvil_type_u64(ctx), *f64 = anvil_type_f64(ctx), *i32 = anvil_type_i32(ctx);
+    anvil_type_t *fields[] = { f64 };
+    anvil_type_t *both = anvil_type_struct(ctx, "both", fields, 1);
+    anvil_type_t *params[] = { i32, u64, f64 };
+    anvil_func_t *func = anvil_func_create(module, "merged", anvil_type_func(ctx, u64, params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *bits = anvil_block_create(func, "bits"), *real = anvil_block_create(func, "real"), *join = anvil_block_create(func, "join");
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *object = anvil_build_alloca(ctx, both, "object");
+    anvil_value_t *as_u64 = anvil_build_bitcast(ctx, object, anvil_type_ptr(ctx, u64), "as_u64");
+    anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, anvil_func_get_param(func, 0), anvil_const_i32(ctx, 0), "which"), bits, real);
+    anvil_set_insert_point(ctx, bits);
+    anvil_build_store(ctx, anvil_func_get_param(func, 1), as_u64);
+    anvil_build_br(ctx, join);
+    anvil_set_insert_point(ctx, real);
+    anvil_build_store(ctx, anvil_func_get_param(func, 2), anvil_build_struct_gep(ctx, both, object, 0, "d.at"));
+    anvil_build_br(ctx, join);
+    anvil_set_insert_point(ctx, join);
+    anvil_build_ret(ctx, anvil_build_load(ctx, u64, as_u64, "value"));
+
+    char error[256] = "";
+    bool split = anvil_pass_sroa(func) == ANVIL_PASS_RUN_CHANGED && anvil_pass_mem2reg(func) == ANVIL_PASS_RUN_CHANGED &&
+                 count_opcode(func, ANVIL_OP_ALLOCA) == 0 && anvil_func_verify(func, error, sizeof(error));
+    check(split, "a union written with two types on two paths is promoted");
+    bool floating = false;
+    for (const anvil_block_t *block = func->blocks; block; block = block->next)
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            floating |= instr->op == ANVIL_OP_PHI && anvil_type_is_floating(instr->result->type);
+    check(floating == exact, exact ? "exact floating registers keep the floating slice" : "inexact floating registers hold the bits as an integer");
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     test_pass_lookup();
+    test_exact_float_slices(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, true);
+    test_exact_float_slices(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, true);
+    test_exact_float_slices(ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, false);
+    test_exact_float_slices(ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, true);
+    test_exact_float_slices(ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, true);
+    test_exact_float_slices(ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, true);
+    test_exact_float_slices(ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, true);
+    test_exact_float_slices(ANVIL_ARCH_S370, ANVIL_CPU_GENERIC, true);
+    test_exact_float_slices(ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, true);
+    test_exact_float_slices(ANVIL_ARCH_ZARCH, ANVIL_CPU_GENERIC, true);
     test_word_copy(ANVIL_ARCH_X86_64, true);
+    test_mixed_word_copy(ANVIL_ARCH_X86_64, true);
+    test_wide_access(ANVIL_ARCH_X86_64, true);
+    test_wide_access(ANVIL_ARCH_PPC64, true);
     test_inline_fp_policy();
     test_promotion_of_cells(ANVIL_ARCH_X86_64, true);
     test_closed_form(ANVIL_ARCH_X86_64, true);
@@ -1675,6 +1917,8 @@ int main(void)
         test_scalar_replacement(targets[index], false);
         test_scalar_replacement(targets[index], true);
         test_word_copy(targets[index], false);
+        test_mixed_word_copy(targets[index], false);
+        test_wide_access(targets[index], false);
         test_loop_motion(targets[index]);
         test_conditional_constants(targets[index]);
         test_bit_facts(targets[index]);

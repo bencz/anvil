@@ -302,6 +302,16 @@ static anvil_reloc_model_t arm64_default_reloc_model(anvil_backend_t *be)
     return abi ? abi->default_reloc : ANVIL_RELOC_STATIC;
 }
 
+static size_t arm64_aggregate_register_parts(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS])
+{
+    (void)cc;
+    const arm64_abi_desc_t *abi = be->ctx ? arm64_get_abi_desc(be->ctx->abi) : NULL;
+    arm64_agg_plan_t plan;
+    if (!abi || !abi->classify_aggregate(type, is_return, &plan) || plan.placement != ARM64_AGG_REGS)
+        return 0;
+    return anvil_agg_register_parts(plan.parts, plan.num_parts, arm64_agg_target, parts);
+}
+
 const anvil_backend_ops_t anvil_backend_arm64 = {
     .name = "ARM64",
     .arch = ANVIL_ARCH_ARM64,
@@ -328,4 +338,5 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .max_stack_alignment = arm64_max_stack_alignment,
     .max_global_alignment = arm64_max_global_alignment,
     .default_cpu = arm64_default_cpu,
+    .aggregate_register_parts = arm64_aggregate_register_parts,
 };

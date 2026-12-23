@@ -2938,6 +2938,10 @@ typedef struct {
     anvil_abi_t abi;        // OS ABI / platform variant
     bool has_condition_codes;
     bool has_delay_slots;
+    unsigned fp_formats;    // ANVIL_FP_FORMAT_BIT of each format offered
+    anvil_cpu_features_t ieee_features;        // CPU features the IEEE formats need
+    anvil_cpu_features_t exact_float_features; // CPU features under which floating loads, stores and copies keep every bit pattern
+    // ... address and loop forms, syntax, data layout and convention rules (doc/BACKENDS.md, "Architecture Information")
 } anvil_arch_info_t;
 ```
 
@@ -2970,6 +2974,8 @@ typedef struct anvil_backend_ops {
     unsigned (*register_count)(anvil_backend_t *be, anvil_register_file_t file); // optional
     anvil_cpu_model_t (*default_cpu)(anvil_backend_t *be); // optional
     unsigned (*division_cost)(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type); // optional
+    size_t (*aggregate_register_parts)(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return,
+                                       anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS]); // optional
 } anvil_backend_ops_t;
 ```
 
@@ -2993,6 +2999,7 @@ means what its row says.
 | `widest_vector_bytes` | Optional: the widest vector of a lane type the CPU runs, which a width limit the user sets may reach past the tuning (NULL: `preferred_vector_bytes`) |
 | `register_count` | Optional: the CPU's general or vector registers (NULL: `num_gpr`/`num_fpr`) |
 | `default_cpu` | Optional: the CPU model the current ABI's platform assumes when the client names none (NULL or `ANVIL_CPU_GENERIC`: `anvil_arch_default_cpu`) |
+| `aggregate_register_parts` | Optional: the parts (`anvil_abi_part_t`: offset, size, floating or general register; at most `ANVIL_ABI_MAX_PARTS`, in order, covering the object) in which a BYVAL argument or SRET result of `type` under convention `cc` moves between memory and registers, each one load or store; 0 when the ABI moves it another way. Code generation preparation then copies such aggregates part by part at calls and function boundaries (doc/OPTIMIZATION.md, "Codegen Preparation") |
 | `priv` | Private backend data |
 | `classify_abi_value` | How the ABI passes or returns a `type` other than an integer, floating-point or pointer one (`anvil_abi_value_plan_t`: registers, memory, pieces; NULL: refused) |
 | `build_va_arg` | The next variadic argument of `type` from the cursor at `cursor_storage` (NULL: `va_arg` is refused) |

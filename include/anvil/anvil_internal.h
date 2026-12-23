@@ -1248,6 +1248,10 @@ bool anvil_ctx_compare_immediate(anvil_ctx_t *ctx, int64_t value, unsigned bits,
  * by (anvil_ctx_set_scheduling, the optimization level and the CPU model's
  * anvil_cpu_sched_model), NULL for none. */
 const anvil_sched_model_t *anvil_ctx_schedule_model(anvil_ctx_t *ctx);
+/* anvil_backend_ops_t.aggregate_register_parts for the context's target:
+ * 0 without one, or when the parts it gives do not tile the object with
+ * parts of the sizes that hook allows. */
+size_t anvil_ctx_aggregate_register_parts(anvil_ctx_t *ctx, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS]);
 /* anvil_backend_ops_t.register_count for the context's CPU (0 without a
  * target). */
 unsigned anvil_ctx_register_count(anvil_ctx_t *ctx, anvil_register_file_t file);

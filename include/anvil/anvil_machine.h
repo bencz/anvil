@@ -243,6 +243,12 @@ typedef struct {
      * debug information locates the source variables declared on it there.
      * NULL: none. */
     const anvil_value_t *source;
+    /* An object in the incoming argument area, `incoming_offset` bytes
+     * into it (the offsets INCOMING_STACK_ARG reads): it takes no frame
+     * bytes, and anvil_mir_layout_slots places it at the printer's
+     * incoming base (anvil_mir_add_incoming_slot). */
+    bool incoming;
+    int64_t incoming_offset;
 } anvil_mir_frame_slot_info_t;
 
 typedef struct {
@@ -533,7 +539,9 @@ size_t anvil_mir_block_cycles(anvil_mir_func_t *func, anvil_mir_block_t block);
 
 /* The optional passes every backend runs before allocation, in order: a
  * sibling call's stack arguments already in their slots dropped (the
- * function's own incoming arguments passed on in place), local value
+ * function's own incoming arguments passed on in place), forwarding of
+ * stores into private frame slots to the loads of their bytes in the block
+ * (a slot nothing then reads loses its stores and its bytes), local value
  * numbering (which also folds conversions of constants), address folding
  * with the target's `legal` modes (NULL: none), hoisting of `expensive`
  * constants out of loops (NULL: none), loop rotation by branch-target
@@ -597,6 +605,11 @@ void anvil_mir_func_set_incoming_args_reloadable(anvil_mir_func_t *func, bool re
  * their own only while the frame stays within half of it (the other half
  * left to spill slots and saved registers); 0 by default: never. */
 void anvil_mir_func_set_frame_reach(anvil_mir_func_t *func, int64_t bytes);
+/* Whether every frame slot keeps its stores and its bytes: no load from a
+ * slot becomes a copy of the value stored there (anvil_mir_optimize_before_allocation),
+ * so a debugger finds each variable in its memory at every point.  Lowering
+ * sets it below ANVIL_OPT_BASIC; false by default. */
+void anvil_mir_func_set_keep_frame_memory(anvil_mir_func_t *func, bool keep);
 anvil_cpu_features_t anvil_mir_func_cpu_features(const anvil_mir_func_t *func);
 anvil_cpu_model_t anvil_mir_func_cpu_model(const anvil_mir_func_t *func);
 anvil_linkage_t anvil_mir_func_linkage(const anvil_mir_func_t *func);
@@ -631,10 +644,12 @@ size_t anvil_mir_num_blocks(const anvil_mir_func_t *func);
 bool anvil_mir_set_block_cold(anvil_mir_func_t *func, anvil_mir_block_t block, bool cold);
 /* Whether the function needs a frame record (return address and frame
  * pointer saved, stack pointer moved) even with no frame bytes of its own:
- * it calls (a sibling call aside), allocates dynamically, reads or writes
- * its stack-passed arguments or starts a variadic cursor.  A function
+ * it calls (a sibling call aside), allocates dynamically, writes stack
+ * arguments (a sibling call's) or starts a variadic cursor.  A function
  * needing none and owning no frame bytes may omit its prologue and
- * epilogue. */
+ * epilogue; it never moves the stack pointer, so the printer reads its
+ * stack-passed arguments (INCOMING_STACK_ARG, incoming frame slots) from
+ * there. */
 bool anvil_mir_needs_frame_record(const anvil_mir_func_t *func);
 /* Marks in `headers` (one per block) the first printed block, in block
  * order, of each natural loop a branch from a block that is not cold
@@ -744,7 +759,16 @@ int anvil_mir_add_frame_slot(anvil_mir_func_t *func,
                              uint32_t align_bytes);
 /* Frame slot `frame_slot` is the memory of IR value `source` (an alloca). */
 bool anvil_mir_set_frame_slot_source(anvil_mir_func_t *func, int frame_slot, const anvil_value_t *source);
-/* Lays the frame slots out from byte offset `start` upward, each slot's
+/* A frame slot that is the `size_bytes` the caller left `offset` bytes into
+ * the incoming argument area, aligned to `align_bytes` there: a by-value
+ * argument the callee reads in place.  It takes no frame bytes, and it is
+ * never private to the frame (the caller wrote it). */
+int anvil_mir_add_incoming_slot(anvil_mir_func_t *func, size_t size_bytes, uint32_t align_bytes, int64_t offset);
+/* Whether a frame slot other than an incoming one takes frame bytes (a
+ * slot whose stores went keeps none). */
+bool anvil_mir_has_local_frame_slots(const anvil_mir_func_t *func);
+/* Lays the frame slots out from byte offset `start` upward (incoming slots
+ * aside: their offsets are left 0), each slot's
  * address aligned to its alignment (`default_align` when 0): the address is
  * the frame base plus the offset, or minus it when `record_end` (frames
  * addressed downward from a frame pointer: offsets[i] then receives the
@@ -774,6 +798,11 @@ typedef struct {
     /* How far the frame base lies above a multiple of frame_max_align (the
      * stack alignment). */
     uint32_t frame_base_misalign;
+    /* How far the incoming argument area lies above the frame base: an
+     * incoming slot k bytes into it is at base + incoming_base + k, so it
+     * receives the offset -(incoming_base + k) when record_end, else
+     * incoming_base + k. */
+    int32_t incoming_base;
 } anvil_mir_slot_rules_t;
 /* Allocates the frame and the spill slots' offsets (at least one entry
  * each, zeroed), lays the frame slots out from `start` and the spill slots

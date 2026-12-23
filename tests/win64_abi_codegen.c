@@ -163,6 +163,25 @@ int main(int argc, char **argv)
     if (!quotient || !anvil_build_store(ctx, anvil_const_i64(ctx, 2), observed) || !anvil_build_ret(ctx, quotient))
         return fail("potentially trapping division");
 
+    /* A { i32, i32 } by value after four integers, which the caller leaves
+     * in its stack area and the callee reads there. */
+    anvil_type_t *i32 = anvil_type_i32(ctx), *halves[] = { i32, i32 };
+    anvil_type_t *pair = anvil_type_struct(ctx, "pair", halves, 2);
+    anvil_type_t *late_params[] = { i64, i64, i64, i64, anvil_type_ptr(ctx, pair) };
+    const anvil_param_attr_t late_attrs[] = { ANVIL_PARAM_PLAIN, ANVIL_PARAM_PLAIN, ANVIL_PARAM_PLAIN, ANVIL_PARAM_PLAIN, ANVIL_PARAM_BYVAL };
+    anvil_func_t *late = anvil_func_create(mod, "anvil_late_pair", anvil_type_func_attrs(ctx, i64, late_params, late_attrs, 5, false, ANVIL_CC_DEFAULT),
+                                           ANVIL_LINK_EXTERNAL);
+    if (!late)
+        return fail("late pair function");
+    anvil_set_insert_point(ctx, anvil_func_get_entry(late));
+    anvil_value_t *object = anvil_func_get_param(late, 4);
+    anvil_value_t *lo = anvil_build_load(ctx, i32, anvil_build_struct_gep(ctx, pair, object, 0, "lo.at"), "lo");
+    anvil_value_t *hi = anvil_build_load(ctx, i32, anvil_build_struct_gep(ctx, pair, object, 1, "hi.at"), "hi");
+    anvil_value_t *product = anvil_build_sext(ctx, anvil_build_mul(ctx, lo, hi, "product"), i64, "wide");
+    anvil_value_t *late_sum = anvil_build_add(ctx, anvil_build_sub(ctx, product, anvil_func_get_param(late, 0), "less"), anvil_func_get_param(late, 3), "late");
+    if (!late_sum || !anvil_build_ret(ctx, late_sum))
+        return fail("could not build late pair function");
+
     anvil_pass_manager_t *optimizer = anvil_pass_manager_create(ctx);
     if (!optimizer || anvil_pass_manager_set_level(optimizer, ANVIL_OPT_AGGRESSIVE) != ANVIL_OK ||
         anvil_pass_manager_run_func(optimizer, trap) == ANVIL_PASS_RUN_ERROR)

@@ -1144,9 +1144,7 @@ static bool match_loop(lv_plan *plan, const anvil_opt_cfg_t *cfg, const anvil_lo
         return false;
 
     /* PHIs (the index and accumulators), the trip test and its branch. */
-    anvil_instr_t *compare = plan->header->first;
-    while (compare && compare->op == ANVIL_OP_PHI)
-        compare = compare->next;
+    anvil_instr_t *compare = anvil_opt_after_phis(plan->header->first);
     anvil_instr_t *branch = compare ? compare->next : NULL;
     if (!compare || compare == plan->header->first || !branch || branch != plan->header->last || branch->op != ANVIL_OP_BR_COND ||
         branch->operands[0] != compare->result || compare->num_operands != 2)

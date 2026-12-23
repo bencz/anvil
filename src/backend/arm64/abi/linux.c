@@ -58,38 +58,56 @@ static arm64_arg_loc_t assign_aggregate(const arm64_abi_desc_t *desc, arm64_arg_
  *
  * va_start builds, in a 224-byte frame object, the cursor
  *   { stack, gr_top, vr_top, gr_offs, vr_offs }   (32 bytes)
- * followed by the saved x0-x7 (64 bytes) and q0-q7 (128 bytes), which the
- * prologue stores.
+ * followed by the save areas of x0-x7 (64 bytes) and q0-q7 (128 bytes),
+ * where the prologue stores the registers past the named arguments.
  * ------------------------------------------------------------------ */
+
+enum {
+    VA_GPR_SAVE = 32,
+    VA_FPR_SAVE = VA_GPR_SAVE + ARM64_NUM_ARG_REGS * 8,
+    VA_AREA_END = VA_FPR_SAVE + ARM64_NUM_ARG_REGS * 16,
+};
 
 static bool add_va_start(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const arm64_arg_state_t *named)
 {
-    int slot = anvil_mir_add_frame_slot(mir, 224, 16);
+    int slot = anvil_mir_add_frame_slot(mir, VA_AREA_END, 16);
     return slot >= 0 &&
            anvil_mir_add_va_start(mir, def, slot, (unsigned)named->gpr, (unsigned)named->fpr, (size_t)named->stack);
 }
 
-static void emit_va_register_save(anvil_strbuf_t *code, int frame_offset)
+/* The registers past the named arguments, in pairs from the object's
+ * address in x16: va_arg reads from gr_offs and vr_offs on. */
+static void emit_va_register_save(anvil_strbuf_t *code, int frame_offset, const anvil_mir_instr_info_t *instr)
 {
-    for (unsigned reg = 0; reg < 8; reg++) {
-        arm64_emit_frame_access(code, "str", arm64_xreg_names[reg], frame_offset - 32 - (int)reg * 8);
-        char vector[8];
-        snprintf(vector, sizeof(vector), "q%u", reg);
-        arm64_emit_frame_access(code, "str", vector, frame_offset - 96 - (int)reg * 16);
+    if (instr->named_gpr >= ARM64_NUM_ARG_REGS && instr->named_fpr >= ARM64_NUM_ARG_REGS)
+        return;
+    arm64_emit_add_offset(code, "x16", "x29", -(int64_t)frame_offset);
+    for (unsigned reg = instr->named_gpr; reg < ARM64_NUM_ARG_REGS; reg += 2) {
+        if (reg + 1 < ARM64_NUM_ARG_REGS)
+            anvil_strbuf_appendf(code, "\tstp %s, %s, [x16, #%u]\n", arm64_xreg_names[reg], arm64_xreg_names[reg + 1], VA_GPR_SAVE + reg * 8);
+        else
+            anvil_strbuf_appendf(code, "\tstr %s, [x16, #%u]\n", arm64_xreg_names[reg], VA_GPR_SAVE + reg * 8);
+    }
+    for (unsigned reg = instr->named_fpr; reg < ARM64_NUM_ARG_REGS; reg += 2) {
+        if (reg + 1 < ARM64_NUM_ARG_REGS)
+            anvil_strbuf_appendf(code, "\tstp q%u, q%u, [x16, #%u]\n", reg, reg + 1, VA_FPR_SAVE + reg * 16);
+        else
+            anvil_strbuf_appendf(code, "\tstr q%u, [x16, #%u]\n", reg, VA_FPR_SAVE + reg * 16);
     }
 }
 
+/* gr_offs and vr_offs, adjacent words, are stored as one doubleword. */
 static void emit_va_start(anvil_strbuf_t *code, const char *dst, int frame_offset, const anvil_mir_instr_info_t *instr)
 {
     arm64_emit_add_offset(code, "x17", "x29", -(int64_t)frame_offset);
     arm64_emit_add_offset(code, "x16", "x29", (int64_t)instr->named_stack_bytes + ARM64_FRAME_RECORD_BYTES);
     anvil_strbuf_append(code, "\tstr x16, [x17]\n");
-    anvil_strbuf_append(code, "\tadd x16, x17, #96\n\tstr x16, [x17, #8]\n");
-    anvil_strbuf_append(code, "\tadd x16, x17, #224\n\tstr x16, [x17, #16]\n");
-    arm64_emit_mov_imm(code, "w16", -(int64_t)(8 - instr->named_gpr) * 8);
-    anvil_strbuf_append(code, "\tstr w16, [x17, #24]\n");
-    arm64_emit_mov_imm(code, "w16", -(int64_t)(8 - instr->named_fpr) * 16);
-    anvil_strbuf_append(code, "\tstr w16, [x17, #28]\n");
+    anvil_strbuf_appendf(code, "\tadd x16, x17, #%d\n\tstr x16, [x17, #8]\n", VA_FPR_SAVE);
+    anvil_strbuf_appendf(code, "\tadd x16, x17, #%d\n\tstr x16, [x17, #16]\n", VA_AREA_END);
+    uint32_t gr_offs = (uint32_t)-(int32_t)((ARM64_NUM_ARG_REGS - instr->named_gpr) * 8);
+    uint32_t vr_offs = (uint32_t)-(int32_t)((ARM64_NUM_ARG_REGS - instr->named_fpr) * 16);
+    arm64_emit_mov_imm(code, "x16", (int64_t)((uint64_t)vr_offs << 32 | gr_offs));
+    anvil_strbuf_append(code, "\tstr x16, [x17, #24]\n");
     anvil_strbuf_appendf(code, "\tmov %s, x17\n", dst);
 }
 

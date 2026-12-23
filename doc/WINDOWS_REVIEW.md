@@ -148,6 +148,9 @@ ABI, `long`, `size_t`, `ptrdiff_t`, `wchar_t` e macros predefinidas. Os headers
 3. **Unwind com frame dinâmico.** Win64 usa RBP na base do frame fixo,
    `.seh_setframe` e epílogo reconhecível pelo unwinder. Os deslocamentos de
    slots, saves/restores e argumentos recebidos foram ajustados juntos.
+   Uma função folha sem bytes de frame (não chama, não move RSP nem escreve
+   registrador não volátil) não monta frame nem emite `.seh_proc`: é uma
+   função folha das regras de unwind, sem dados de unwind.
    Uma exceção Windows atravessa um frame gerado com `alloca_dyn` e é capturada
    por `__except` no caller nativo.
 4. **Operações FP destrutivas.** Quando o resultado recebia o registrador do
@@ -178,7 +181,8 @@ os demais usam cópia do caller alinhada a 16 bytes, com ponteiro oculto no
 retorno. A matriz cruza caller/callee MCC e Clang em ambos os sentidos.
 
 O callee variádico Win64 usa `va_start` em IR/MIR e salva os registradores
-de entrada nos slots da ABI antes de executar o corpo. `va_arg` usa o
+de entrada posteriores aos argumentos nomeados nos slots da ABI antes de
+executar o corpo. `va_arg` usa o
 serviço do backend; os testes incluem FP, agregados, `va_copy`, parâmetros
 nomeados na pilha, retorno indireto e VLA. Outros formatos de `va_list`
 não foram implementados.

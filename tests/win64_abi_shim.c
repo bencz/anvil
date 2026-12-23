@@ -16,6 +16,8 @@ extern long long anvil_unwind(long long, long long (*)(void));
 extern double anvil_negative_abs_a(double);
 extern double anvil_negative_abs_b(double);
 extern long long anvil_store_before_trap(long long *, long long);
+struct pair { int lo, hi; };
+extern long long anvil_late_pair(long long, long long, long long, long long, struct pair);
 
 #ifdef _WIN32
 static DWORD WINAPI stack_thread(void *arg)
@@ -108,6 +110,8 @@ int main(void)
 #endif
 #endif
     if (anvil_sum5(1, 2, 3, 4, 5) != 15) return 10;
+    struct pair late = { -7, 9 };
+    if (anvil_late_pair(5, 6, 7, 8, late) != -60) return 23;
     if (anvil_call_variadic() != 777) return 11;
     uint64_t expected[2] = {UINT64_C(0x0123456789abcdef), UINT64_C(0xfedcba9876543210)};
     uint64_t observed[2] = {0, 0};

@@ -787,15 +787,16 @@ static void test_arm64_module_codegen_loads_incoming_stack_arguments_through_mir
     if (asm_text) {
         CHECK(find_block_label(asm_text, "mir_incoming_stack_sum", "entry") != NULL,
               "incoming stack integer function should be emitted through MIR");
+        /* Leaves without a frame: the caller's area from sp. */
         CHECK(strstr(asm_text, "\tldr x") != NULL &&
-              strstr(asm_text, "[x29, #16]\n") != NULL &&
-              strstr(asm_text, "[x29, #24]\n") != NULL,
-              "incoming integer stack args should load from x29-positive ABI slots");
+              strstr(asm_text, "[sp, #0]\n") != NULL &&
+              strstr(asm_text, "[sp, #8]\n") != NULL && strstr(asm_text, "x29") == NULL,
+              "incoming integer stack args should load from the caller's area through sp");
         CHECK(find_block_label(asm_text, "mir_incoming_stack_fp", "entry") != NULL,
               "incoming stack FP function should be emitted through MIR");
         CHECK(strstr(asm_text, "\tldr d") != NULL &&
-              strstr(asm_text, "[x29, #16]\n") != NULL,
-              "incoming FP stack args should load from x29-positive ABI slots");
+              strstr(asm_text, "[sp, #0]\n") != NULL,
+              "incoming FP stack args should load from the caller's area through sp");
         free(asm_text);
     }
 
@@ -899,6 +900,11 @@ static void test_arm64_module_codegen_folds_constant_gep_into_load_store_offsets
                                      anvil_const_i64(ctx, 2) };
         anvil_value_t *slot = anvil_build_gep(ctx, array_i64_4, items, indices, 2, "slot");
         anvil_build_store(ctx, anvil_const_i64(ctx, 88), slot);
+        /* The load in another block: within one, the stored value would be
+         * forwarded and neither access emitted. */
+        anvil_block_t *next = anvil_block_create(fn, "next");
+        anvil_build_br(ctx, next);
+        anvil_set_insert_point(ctx, next);
         anvil_value_t *loaded = anvil_build_load(ctx, i64, slot, "loaded");
         anvil_build_ret(ctx, loaded);
     }

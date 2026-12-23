@@ -73,36 +73,34 @@ static anvil_mir_vreg_t x64_add_vreg_for_type(x64_mir_lower_t *lower, anvil_type
 
 /* Parts move through the shared helpers, which never emit shifts: those
  * would need the emitter's RAX/RCX scratch registers. */
-static const anvil_agg_target_t X64_AGG_TARGET = {8, false};
-
 static anvil_mir_vreg_t agg_frame_object(x64_mir_lower_t *lower, size_t size, size_t align)
 {
-    return anvil_agg_frame_object(lower->base.mir, size, align, X64_AGG_TARGET);
+    return anvil_agg_frame_object(lower->base.mir, size, align, x64_agg_target);
 }
 
 static anvil_mir_vreg_t agg_load_part(x64_mir_lower_t *lower, const x64_agg_part_t *part, anvil_mir_vreg_t base)
 {
-    return anvil_agg_load_part(lower->base.mir, part, base, X64_AGG_TARGET);
+    return anvil_agg_load_part(lower->base.mir, part, base, x64_agg_target);
 }
 
 static bool agg_store_part(x64_mir_lower_t *lower, const x64_agg_part_t *part, anvil_mir_vreg_t value, anvil_mir_vreg_t base)
 {
-    return anvil_agg_store_part(lower->base.mir, part, value, base, X64_AGG_TARGET);
+    return anvil_agg_store_part(lower->base.mir, part, value, base, x64_agg_target);
 }
 
 static x64_agg_part_t agg_chunk(size_t size, size_t offset)
 {
-    return anvil_agg_chunk(size, offset, X64_AGG_TARGET);
+    return anvil_agg_chunk(size, offset, x64_agg_target);
 }
 
 static bool agg_copy(x64_mir_lower_t *lower, anvil_mir_vreg_t from, anvil_mir_vreg_t to, size_t size)
 {
-    return anvil_agg_copy(lower->base.mir, from, to, size, X64_AGG_TARGET);
+    return anvil_agg_copy(lower->base.mir, from, to, size, x64_agg_target);
 }
 
 static uint16_t agg_part_bits(const x64_agg_part_t *part)
 {
-    return anvil_agg_part_bits(part, X64_AGG_TARGET);
+    return anvil_agg_part_bits(part, x64_agg_target);
 }
 
 /* An incoming argument as an ordinary virtual register.  Where it arrives
@@ -156,10 +154,16 @@ static bool lower_params(x64_mir_lower_t *lower)
 
             if (attr == ANVIL_PARAM_BYVAL && plan.placement != X64_AGG_REFERENCE) {
                 /* The callee's own copy, filled from registers or from the
-                 * caller's stack argument area. */
-                anvil_mir_vreg_t object = agg_frame_object(lower, plan.size, plan.align);
+                 * caller's stack argument area, or the caller's stack copy
+                 * read in place. */
                 int regs[2];
                 x64_arg_loc_t loc = x64_assign_aggregate(desc, &state, &plan, regs);
+                anvil_mir_vreg_t object = ANVIL_MIR_NO_VREG;
+                if (loc.reg < 0 && !anvil_ir_byval_in_place(&lower->base, param, plan.size, plan.align, loc.offset, x64_agg_target, &object))
+                    return false;
+                bool in_place = object != ANVIL_MIR_NO_VREG;
+                if (!in_place)
+                    object = agg_frame_object(lower, plan.size, plan.align);
                 if (object == ANVIL_MIR_NO_VREG)
                     return false;
                 if (loc.reg >= 0) {
@@ -170,7 +174,7 @@ static bool lower_params(x64_mir_lower_t *lower)
                             return false;
                     }
                 } else {
-                    for (size_t offset = 0; offset < plan.size; offset += 8) {
+                    for (size_t offset = 0; !in_place && offset < plan.size; offset += 8) {
                         x64_agg_part_t chunk = agg_chunk(plan.size, offset);
                         anvil_mir_vreg_t value = lower_incoming_value(lower, -1, loc.offset + (int64_t)offset, ANVIL_MIR_REG_GPR, 64, false);
                         if (value == ANVIL_MIR_NO_VREG || !agg_store_part(lower, &chunk, value, object))

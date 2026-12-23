@@ -652,7 +652,10 @@ The lowering of pair operations is shared too
 (`src/backend/common/ir_lower_pair.c`): binary operations, shifts by a count
 of any width, compares, NEG/NOT, conversions to, from and between pairs (a
 truncation to i1 keeps the low bit; a bitcast of a constant stays a
-constant, materialized at each use), and loads and stores word by word in
+constant, materialized at each use; a bitcast between a 64-bit floating
+value and a pair goes through a frame slot, the words in memory order,
+as no instruction moves a floating register into two general ones on
+those targets), and loads and stores word by word in
 the target's byte order, their displacements folded where the target takes
 both.  The target only says which types are pairs (`pair_type`) and how
 the helpers are called; calls, returns and parameters stay with each ABI.
@@ -1140,8 +1143,9 @@ its register pools:
 ```
 verify-legal  ->  call and instruction clobbers  ->
 anvil_mir_optimize_before_allocation (in-place sibling arguments,
-order_blocks, address constants, local_cse, dead values, frame offsets,
-fold_address_arithmetic, hoist_loop_constants, coalescing,
+frame-store forwarding, order_blocks, address constants, local_cse, dead
+values, frame offsets, fold_address_arithmetic, hoist_loop_constants,
+coalescing,
 duplicate_branch_targets, exit-copy sinking, dead pure values)  ->
 fold_memory_updates  ->  order_blocks  ->  coalesce_copies  ->  split_early_return
 ->  tested operations to their compares (anvil_mir_sink_tested_operations)
@@ -1236,6 +1240,26 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   `MachineBlockPlacement::alignBlocks` applies): the padding runs on every
   fall-in. The model decides only the size, never whether a loop is
   aligned.
+- **Frame-store forwarding** (`mir_forward_frame_stores`): a frame slot is
+  private when every address of it is a FRAME_ADDR whose value only plain
+  loads and stores (not indexed, volatile, byte-reversed or widening) take
+  as their base, and no other instruction names the slot.  In a block, a
+  load from a private slot of the bytes a store there wrote, of the same
+  width, with no store to those bytes and no redefinition of the stored
+  value between them, becomes a copy of that value (a BITCAST when one is a
+  general and the other a floating register; every printer moves a BITCAST
+  between the register files: x86-64, i386 with SSE2 and ARM64 directly,
+  i386 x87 through the floating value's memory home, PowerPC by direct
+  moves where the CPU has them and through a frame slot otherwise, SystemZ
+  through the frame's floating temporary).  A private slot no
+  load reads then loses its stores and its bytes (size 0).  The by-value
+  aggregates moved in registers leave their frame objects this way.  The
+  pass walks the instructions once, the stores it knows reset where a
+  block's run of instructions begins.  It does nothing in a function that
+  keeps its frame memory (`anvil_mir_func_set_keep_frame_memory`), which
+  the shared lowering driver sets below `ANVIL_OPT_BASIC`: unoptimized code
+  keeps each variable in its memory, where its debug information places it,
+  and runs no codegen preparation, so it has no part copies to forward.
 - **Branch-target duplication** (`anvil_mir_duplicate_branch_targets`): a jump
   to a small test block (pure instructions and a conditional branch) becomes a
   copy of it, keeping one incoming edge, so top-tested loops branch back from
@@ -1319,8 +1343,11 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   the first register that holds it; symbol and frame slot addresses alike. Pure values
   nothing reads (a call's unused result copied out of its register, a
   select whose result went unused, as a 64-bit select's high word
-  on a 32-bit target when only its low word is multiplied, an incoming stack
-  parameter nothing reads) go before allocation (`mir_remove_dead_values`).
+  on a 32-bit target when only its low word is multiplied) go before
+  allocation (`mir_remove_dead_values`), and so do reads nothing reads
+  that cannot fault: an incoming stack argument, a plain load within a
+  frame slot through its one FRAME_ADDR (a by-value argument's part the
+  body never reads).
 - **Frame addresses across calls** (`anvil_mir_materialize_frame_addresses`,
   after the printer annotations, before the registerless marking): a frame
   slot's address (one FRAME_ADDR, not fixed) live across a call (as the
@@ -1910,7 +1937,10 @@ shared isel facts (`src/backend/common/mir_isel.h`).
 `anvil_arch_info_t` (`include/anvil/anvil.h`, one entry per architecture in
 `src/core/context.c`, read through `anvil_ctx_get_arch_info`) holds the
 static facts: pointer, address and word sizes, register counts, endianness,
-stack direction, the floating-point formats, and the address and loop forms
+stack direction, the floating-point formats, `exact_float_features` (the
+CPU features under which floating loads, stores and copies keep every bit
+pattern, a signalling NaN included: SSE2 on i386, whose x87 loads quiet one;
+none needed elsewhere), and the address and loop forms
 the passes shape code for: `index_scales` and `index_scale_access` (scaled
 indexes the accesses fold), `address_increments` and
 `address_increment_bytes` (pre/post-increment accesses), `counter_branches`
@@ -2611,7 +2641,11 @@ The ARM64 backend includes several important features for robust code generation
 - First 8 float args: F1-F8
 - Return value: R3 (integer), F1 (float)
 - Frame pointer: R31
-- Link register: LR (saved via mflr/mtlr)
+- Link register: LR, saved via mflr/mtlr in the caller's LR save word by a
+  frame whose code changes LR (every PowerPC ABI): a call that returns
+  there, a runtime helper's call or the `bcl` of a 32-bit position-independent
+  address; a frame of a function that calls nothing (or only as a sibling
+  call) leaves LR alone
 - Stack pointer: R1 (16-byte aligned)
 
 **PowerPC 64-bit BE (ELFv1):**
@@ -2662,6 +2696,101 @@ before extending or integrating this target family.
 **SystemZ arena convention:**
 - Integer: R15 (31-bit targets: a 64-bit integer in R15 high, R0 low)
 - Float: F0
+
+### Aggregates by value in registers
+
+A BYVAL argument or SRET result is a pointer in the IR.  Each lowerer
+classifies its aggregate with its ABI module and moves the parts between
+frame objects and registers through the shared helpers
+(`common/aggregate_mir`): the callee's own copy of a BYVAL argument, filled
+from the argument registers; the local object an SRET result in registers
+lives in until RET loads it; at a call, the caller's object the result
+registers are stored into, and the loads of a BYVAL argument's parts.  The
+same classification answers `anvil_backend_ops_t.aggregate_register_parts`
+(`anvil_agg_register_parts` turns a plan's parts into the hook's, 0 when a
+part needs more than one access: an integer part of no natural size, or
+not at its register's low-order end):
+
+| ABI | Arguments | Results |
+|-----|-----------|---------|
+| x86-64 SysV, Darwin | up to 16 bytes, one GPR or XMM per eightbyte (`x64_classify_aggregate`) | the same, RAX/RDX, XMM0/XMM1 |
+| x86-64 Win64 | 1, 2, 4 or 8 bytes in one GPR | the same, RAX |
+| i386 SysV (Linux) | none (stack) | none (hidden pointer) |
+| i386 Darwin, Win32 | none (stack) | 1, 2, 4 or 8 bytes in EAX[:EDX], a one-member float or double in ST(0) |
+| AAPCS64 (Linux, Darwin) | an HFA of up to 4 members in v registers, else up to 16 bytes in 1 or 2 x registers | the same |
+| PowerPC ELFv2 (ppc64le) | a homogeneous floating aggregate of up to 8 members in FPRs; else its parameter image of up to 8 doublewords in GPRs | up to 16 bytes in r3/r4, a homogeneous floating one in FPRs |
+| PowerPC ELFv1 (ppc64) | the parameter image of up to 8 doublewords in GPRs, whole doublewords or an aggregate of 1, 2 or 4 bytes (right-justified) | none (hidden pointer) |
+| PowerPC ELF32 (ppc32) | none (a reference to a copy) | none (hidden pointer) |
+| SystemZ arena convention | none (the hook is not set: R1 address lists) | none |
+
+Where the hook names parts, code generation preparation (doc/OPTIMIZATION.md)
+copies the aggregate part by part between the target's object and one of
+the function's own at each boundary and splits the latter, so the fields
+reach the registers as scalars: a `{ int, int }` result on x86-64 is one
+`shl`/`or` of its fields into RAX, a `{ double, double }` sum two `addsd`.
+The target's objects are left with, in one block, a store of each part and
+a load of it, which MachineIR forwards before allocation (below): they keep
+no frame bytes.  An argument the registers do not hold (they ran out) still
+travels in memory, copied from the function's object as before.
+
+### Aggregates by value in memory
+
+A BYVAL argument the caller leaves in its stack-argument area is the
+caller's copy, which the callee owns.  The callee reads it there when the
+function only reads the object (`anvil_memory_only_read`,
+`src/analysis/alias.c`: every use of the parameter and of the addresses
+computed from it is pointer arithmetic, a load's address, a block copy's
+source, a block compare's operand or a call's by-value argument; a store,
+another call argument, a phi, a compare or a conversion to an integer of
+the address keeps the copy) and the area aligns it to its type (the
+offset's alignment, at most the stack's).  The lowerer then gives the
+parameter the address of an incoming frame slot
+(`anvil_ir_byval_in_place`, `anvil_mir_add_incoming_slot`): it takes no
+frame bytes, the shared slot layout places it at the printer's incoming
+base (`anvil_mir_slot_rules_t.incoming_base`, where INCOMING_STACK_ARG
+reads), and it is never private to the frame.  Neither it nor
+INCOMING_STACK_ARG asks for a frame record (`anvil_mir_needs_frame_record`):
+a function without a frame never moves the stack pointer, so the printers
+read the area from it, at the offset the frame pointer would have had
+(x86-64: `%rsp` with the frame bias of the `%rbp` slot it does not push, so the
+SysV first stack argument is at `8(%rsp)`; ARM64: `sp` less the frame record's
+16 bytes; PowerPC: `r1`, the caller's stack pointer, as the frame base
+already is without a frame; i386 already addresses its frame from `%esp`
+when it omits the frame pointer).
+Nothing else writes the area: a function with by-value parameters makes
+no sibling call (`anvil_func_frame_reusable`).  Otherwise the lowerer
+copies the argument into an object of its own.
+
+| ABI | Read in place |
+|-----|---------------|
+| x86-64 SysV, Darwin | an aggregate of the memory class, or one whose registers ran out |
+| x86-64 Win64 | an aggregate of 1, 2, 4 or 8 bytes past the fourth argument (larger ones travel by reference) |
+| i386 (Linux, Darwin, Win32) | every BYVAL argument whose offset aligns its type (a 4-byte-aligned area: up to 4-byte alignment, more when the offset happens to give it) |
+| AAPCS64 (Linux, Darwin) | an aggregate of up to 16 bytes whose registers ran out (larger ones travel by reference) |
+| PowerPC ELFv1, ELFv2 | an image wholly in the parameter save area past r10 that starts at the object's first byte (not a right-justified aggregate under 8 bytes on ppc64) |
+| PowerPC ELF32 | none: a reference to a copy |
+| SystemZ arena convention | none: the caller passes the address of its copy |
+
+### Variadic prologues
+
+A variadic callee whose ABI reads unnamed arguments from a register save
+area homes, in its prologue (at the entry, or at the frame block when a
+frameless prefix comes first), only the argument registers past the named
+arguments: `va_arg` starts at the counters `va_start` sets and never reads
+the earlier slots. Each `va_start` with a save area of its own has its own
+homing (a function may call `va_start` again). Where the counters are
+adjacent bytes or words, `va_start` stores them as one word or doubleword
+(on x86-64 two 32-bit immediates are as short as one 64-bit constant and
+its store, so they stay two stores).
+
+| ABI | Save area | Prologue | `va_start` |
+| --- | --- | --- | --- |
+| SysV x86-64 (Linux, Darwin) | 176 bytes: 6 GPRs, 8 XMM | GPRs past the named ones; XMM past the named ones behind `testb %al, %al; je` (AL bounds the vector registers the caller passed) | `gp_offset` and `fp_offset` as two immediates |
+| Win64 | the caller's 32-byte home area | RCX, RDX, R8, R9 past the named arguments | a pointer to the first unnamed slot |
+| AAPCS64 (Linux) | 224-byte object: cursor, 8 GPRs, 8 Q | `stp` pairs from the first unnamed X and Q register, through one base register | `gr_offs` and `vr_offs` in one `str` |
+| PowerPC 32-bit SVR4 | 96 bytes: r3 to r10, f1 to f8 | GPRs past the named ones; FPRs past the named ones behind `bne 1` (CR bit 6, which the caller sets when it passes floating-point arguments in FPRs) | both counters and the reserved halfword in one `stw` |
+| PowerPC 64-bit ELFv1, ELFv2 | the caller's parameter save area | r3 to r10 past the named doublewords | a pointer into the area |
+| i386, Darwin ARM64, SystemZ MVS | none: unnamed arguments are in memory (the MVS parameter list) | nothing | a pointer to the first unnamed argument |
 
 ## Register Allocation
 
@@ -3284,10 +3413,10 @@ full 32-bit destination and need no fixup.
 - **`u64 -> floating point` is simplified.** `UITOFP` uses the signed
   `cvtsi2ss/cvtsi2sd` path, treating the unsigned source as signed (no full
   unsigned-64 fixup).
-- **struct-by-value is limited.** Aggregates are handled by address (GEP /
-  struct-GEP); there is no System V field-classification of structs into
-  registers. Stack arguments use fixed 8-byte (x86-64) / 4-byte-rounded (x86)
-  slots.
+- **Aggregates by value in memory are copied when written.** A BYVAL
+  argument passed on the stack is read in place unless the callee writes it,
+  lets its address go or needs more alignment than its offset gives ("Aggregates
+  by value in memory"); then it is copied into the callee's own frame object.
 - **Win64 is execution-tested bidirectionally** with a MinGW C shim under Wine:
   C calls Anvil-generated code, Anvil calls a C variadic function, and the gate
   checks stack arguments, shadow space and nonvolatile XMM preservation. Darwin

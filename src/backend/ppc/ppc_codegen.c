@@ -273,6 +273,26 @@ bool anvil_ppc_backend_compare_immediate(anvil_backend_t *be, int64_t value, uns
     return desc && bits <= desc->word_size * 8 && ppc_compare_immediate(value, bits > 32, is_unsigned);
 }
 
+/* Results in r3/r4 or FPRs, homogeneous floating arguments in FPRs and
+ * the other arguments' parameter images in GPRs, each part one access. */
+size_t anvil_ppc_backend_aggregate_register_parts(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS])
+{
+    (void)cc;
+    const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);
+    ppc_agg_plan_t plan;
+    if (!desc || !desc->abi_ops->classify_aggregate(type, is_return, &plan))
+        return 0;
+    anvil_agg_part_t image[ANVIL_ABI_MAX_PARTS];
+    size_t words = ppc_image_words(desc, plan.size);
+    if (plan.placement == PPC_AGG_REGS)
+        return anvil_agg_register_parts(plan.parts, plan.num_parts, ppc_agg_target_of(desc), parts);
+    if (plan.placement != PPC_AGG_IMAGE || words > ANVIL_ABI_MAX_PARTS)
+        return 0;
+    for (size_t index = 0; index < words; index++)
+        image[index] = ppc_image_part(desc, plan.size, index);
+    return anvil_agg_register_parts(image, words, ppc_agg_target_of(desc), parts);
+}
+
 anvil_value_t *anvil_ppc_backend_build_va_arg(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name)
 {
     const anvil_ppc_target_desc_t *desc = ppc_backend_desc(be);

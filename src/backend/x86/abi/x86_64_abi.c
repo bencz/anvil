@@ -155,16 +155,31 @@ const anvil_x64_abi_desc_t *anvil_x64_get_abi_desc(anvil_abi_t abi)
     return NULL;
 }
 
-anvil_abi_t anvil_x64_function_abi(anvil_abi_t context_abi, const anvil_func_t *func)
+const anvil_agg_target_t x64_agg_target = {8, false};
+
+anvil_abi_t anvil_x64_cc_abi(anvil_abi_t context_abi, anvil_cc_t cc)
 {
     anvil_abi_t abi = context_abi;
-    if (func && func->type && func->type->kind == ANVIL_TYPE_FUNC) {
-        if (func->type->data.func.cc == ANVIL_CC_WIN64)
-            abi = ANVIL_ABI_WIN64;
-        else if (func->type->data.func.cc == ANVIL_CC_SYSV && abi != ANVIL_ABI_DARWIN)
-            abi = ANVIL_ABI_SYSV;
-    }
+    if (cc == ANVIL_CC_WIN64)
+        abi = ANVIL_ABI_WIN64;
+    else if (cc == ANVIL_CC_SYSV && abi != ANVIL_ABI_DARWIN)
+        abi = ANVIL_ABI_SYSV;
     return abi == ANVIL_ABI_DEFAULT ? ANVIL_ABI_SYSV : abi;
+}
+
+anvil_abi_t anvil_x64_function_abi(anvil_abi_t context_abi, const anvil_func_t *func)
+{
+    bool typed = func && func->type && func->type->kind == ANVIL_TYPE_FUNC;
+    return anvil_x64_cc_abi(context_abi, typed ? func->type->data.func.cc : ANVIL_CC_DEFAULT);
+}
+
+size_t x64_aggregate_register_parts(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS])
+{
+    const anvil_x64_abi_desc_t *desc = be && be->ctx ? anvil_x64_get_abi_desc(anvil_x64_cc_abi(be->ctx->abi, cc)) : NULL;
+    x64_agg_plan_t plan;
+    if (!desc || !x64_classify_aggregate(desc, type, is_return, &plan) || plan.placement != X64_AGG_REGS)
+        return 0;
+    return anvil_agg_register_parts(plan.parts, plan.num_parts, x64_agg_target, parts);
 }
 
 anvil_error_t x64_classify_abi_value(anvil_backend_t *be, anvil_type_t *type, bool is_return, anvil_abi_value_plan_t *plan)

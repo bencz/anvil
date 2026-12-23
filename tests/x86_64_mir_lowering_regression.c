@@ -667,10 +667,65 @@ static void test_x86_64_mask_of_a_constant_reads_it_from_a_register(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* `subject(a, b)`, a + b or a call of an external function, compiled for
+ * Win64. */
+static char *win64_frame_assembly(bool calls)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    if (!ctx || anvil_ctx_set_abi(ctx, ANVIL_ABI_WIN64) != ANVIL_OK) {
+        anvil_ctx_destroy(ctx);
+        return NULL;
+    }
+    anvil_module_t *module = anvil_module_create(ctx, "win64_frames");
+    anvil_type_t *i64 = anvil_type_i64(ctx), *params[] = {i64, i64};
+    anvil_func_t *func = anvil_func_create(module, "subject", anvil_type_func(ctx, i64, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *a = anvil_func_get_param(func, 0), *b = anvil_func_get_param(func, 1), *result = NULL;
+    if (calls) {
+        anvil_func_t *callee = anvil_func_declare(module, "callee", anvil_type_func(ctx, i64, params, 2, false));
+        anvil_value_t *args[] = {b, a};
+        anvil_build_call_checked(ctx, anvil_func_get_value(callee), args, 2, "result", &result);
+    } else {
+        result = anvil_build_add(ctx, a, b, "sum");
+    }
+    anvil_build_ret(ctx, result);
+    char *assembly = NULL;
+    size_t length = 0;
+    if (anvil_module_codegen(module, &assembly, &length) != ANVIL_OK) {
+        free(assembly);
+        assembly = NULL;
+    }
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return assembly;
+}
+
+/* A Win64 function that calls nothing and needs no frame bytes is a leaf
+ * function of the unwind rules: no prologue and no unwind data; one that
+ * calls keeps both. */
+static void test_win64_leaf_needs_no_frame(void)
+{
+    char *leaf = win64_frame_assembly(false);
+    char *caller = win64_frame_assembly(true);
+    CHECK(leaf && caller, "Win64 frame-rule functions should compile");
+    if (leaf) {
+        CHECK(!strstr(leaf, "pushq %rbp") && !strstr(leaf, ".seh_proc") && !strstr(leaf, ".seh_endproc"), "a Win64 leaf should keep no frame and no unwind data");
+        check_contains(leaf, "\tret\n", "the Win64 leaf should return");
+    }
+    if (caller) {
+        check_contains(caller, "\t.seh_proc subject\n", "a Win64 function that calls should describe its frame");
+        check_contains(caller, "\t.seh_endprologue\n", "a Win64 function that calls should end its prologue");
+        check_contains(caller, "\t.seh_endproc\n", "a Win64 function that calls should close its unwind data");
+    }
+    free(leaf);
+    free(caller);
+}
+
 int main(void)
 {
     test_x86_64_mask_of_a_constant_reads_it_from_a_register();
     test_x86_64_unsigned_order_against_the_maximum();
+    test_win64_leaf_needs_no_frame();
     test_x86_64_lowers_integer_add_with_entry_abi_copies();
     test_x86_64_lowers_fp_add_uses_xmm_args();
     test_x86_64_lowers_div_mod_and_cmp_predicates();

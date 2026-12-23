@@ -1,5 +1,6 @@
 /* Aggregates as unnamed (variadic) arguments: the call-site attribute API,
- * its verification, and every target's va_arg of an aggregate. */
+ * its verification, and every target's va_arg of an aggregate; the
+ * variadic prologue of every ABI with a register save area. */
 #include <anvil/anvil.h>
 
 #include <stdio.h>
@@ -59,6 +60,79 @@ static void test_target(const target_t *t)
     anvil_ctx_destroy(ctx);
 }
 
+typedef struct {
+    anvil_arch_t arch;
+    anvil_abi_t abi;
+    unsigned integers, floats;  /* named i64 and f64 parameters */
+    unsigned starts;            /* va_start (each read once) */
+    const char *present[4];
+    const char *absent[3];
+    const char *each;           /* printed once for each va_start */
+} prologue_case_t;
+
+static size_t occurrences(const char *text, const char *pattern)
+{
+    size_t count = 0;
+    for (const char *at = strstr(text, pattern); at; at = strstr(at + 1, pattern))
+        count++;
+    return count;
+}
+
+/* double prologue(named i64s, named f64s, ...): one va_start per cursor,
+ * the sum of one double va_arg from each. The prologue homes only the
+ * registers past the named arguments, for every va_start with a save area
+ * of its own, and guards the FPR saves by the caller's hint where the ABI
+ * has one; va_start stores adjacent counters in one store where the ABI's
+ * layout allows. */
+static void test_variadic_prologue(const prologue_case_t *c)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create();
+    CHECK(ctx && anvil_ctx_set_target(ctx, c->arch) == ANVIL_OK && anvil_ctx_set_abi(ctx, c->abi) == ANVIL_OK, "target should be selectable");
+    anvil_module_t *mod = anvil_module_create(ctx, "variadic_prologue");
+    anvil_type_t *f64 = anvil_type_f64(ctx);
+    anvil_type_t *named[16];
+    unsigned count = 0;
+    while (count < c->integers)
+        named[count++] = anvil_type_i64(ctx);
+    while (count < c->integers + c->floats)
+        named[count++] = f64;
+    anvil_func_t *fn = anvil_func_create(mod, "prologue", anvil_type_func(ctx, f64, named, count, true), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *sum = anvil_const_f64(ctx, 0.0);
+    for (unsigned start = 0; start < c->starts; start++) {
+        anvil_value_t *storage = anvil_build_alloca(ctx, anvil_type_ptr(ctx, anvil_type_i8(ctx)), "ap");
+        anvil_build_store(ctx, anvil_build_va_start(ctx, "start"), storage);
+        anvil_value_t *slot = anvil_build_va_arg(ctx, storage, f64, "slot");
+        CHECK(slot != NULL, "va_arg of a double should build");
+        if (slot)
+            sum = anvil_build_fadd(ctx, sum, anvil_build_load(ctx, f64, slot, "value"), "sum");
+    }
+    CHECK(anvil_build_ret(ctx, sum), "the sum should return");
+
+    char *text = NULL;
+    size_t len = 0;
+    CHECK(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "a variadic callee should generate code");
+    if (text && c->each && occurrences(text, c->each) != c->starts) {
+        fprintf(stderr, "[FAIL] variadic prologue prints '%s' %zu times for %u va_start:\n%s\n", c->each, occurrences(text, c->each), c->starts, text);
+        failures++;
+    }
+    for (size_t i = 0; text && i < sizeof(c->present) / sizeof(c->present[0]) && c->present[i]; i++) {
+        if (!strstr(text, c->present[i])) {
+            fprintf(stderr, "[FAIL] variadic prologue lacks '%s':\n%s\n", c->present[i], text);
+            failures++;
+        }
+    }
+    for (size_t i = 0; text && i < sizeof(c->absent) / sizeof(c->absent[0]) && c->absent[i]; i++) {
+        if (strstr(text, c->absent[i])) {
+            fprintf(stderr, "[FAIL] variadic prologue has '%s':\n%s\n", c->absent[i], text);
+            failures++;
+        }
+    }
+    free(text);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 static void test_call_site_rules(void)
 {
     anvil_ctx_t *ctx = anvil_ctx_create();
@@ -97,9 +171,32 @@ int main(void)
         { ANVIL_ARCH_PPC32, ANVIL_ABI_SYSV }, { ANVIL_ARCH_PPC64, ANVIL_ABI_SYSV }, { ANVIL_ARCH_PPC64LE, ANVIL_ABI_SYSV },
         { ANVIL_ARCH_S370, ANVIL_ABI_MVS }, { ANVIL_ARCH_S390, ANVIL_ABI_MVS }, { ANVIL_ARCH_ZARCH, ANVIL_ABI_MVS },
     };
+    /* One i64 and one f64 named: gp_offset 8 and fp_offset 64 (SysV),
+     * gr_offs -56 and vr_offs -112 (AAPCS64), counters 2 and 1 (PowerPC
+     * 32-bit, the i64 a register pair). With every register named, no
+     * guard and no save. */
+    static const prologue_case_t prologues[] = {
+        { ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, 1, 1, 1, { "movups %xmm1, ", "movq %rsi, ", "movl $8, ", "movl $64, " }, { "movups %xmm0, ", "movq %rdi, " },
+          "\ttestb %al, %al\n\tje " },
+        { ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, 1, 1, 2, { "movups %xmm7, " }, { "movq %rdi, " }, "\ttestb %al, %al\n\tje " },
+        { ANVIL_ARCH_X86_64, ANVIL_ABI_SYSV, 6, 8, 1, { "movl $48, ", "movl $176, " }, { "testb %al", "movups %xmm", "movq %r9, " }, NULL },
+        { ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, 1, 1, 1, { "movups %xmm7, ", "movq %r9, " }, { "movups %xmm0, " }, "\ttestb %al, %al\n\tje " },
+        { ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, 1, 1, 1, { "movq %r8, ", "movq %r9, " }, { "movq %rcx, ", "movq %rdx, " }, NULL },
+        { ANVIL_ARCH_ARM64, ANVIL_ABI_SYSV, 1, 1, 1, { "stp x1, x2, [x16, #40]", "stp q1, q2, [x16, #112]", "str q7, [x16, #208]" }, { "q0, [", "x0, [x16" },
+          "\tstr x16, [x17, #24]\n" },
+        { ANVIL_ARCH_ARM64, ANVIL_ABI_SYSV, 1, 1, 2, { "str x7, [x16, #88]" }, { NULL }, "\tstp q1, q2, [x16, #112]\n" },
+        { ANVIL_ARCH_ARM64, ANVIL_ABI_SYSV, 8, 8, 1, { NULL }, { "[x16, #", "stp q", "str q" }, NULL },
+        { ANVIL_ARCH_PPC32, ANVIL_ABI_SYSV, 1, 1, 1, { "stfd %f2, ", "stw %r5, ", ", 513\n" }, { "stfd %f1, " }, "\tbne 1, .Lprologue_va_" },
+        { ANVIL_ARCH_PPC32, ANVIL_ABI_SYSV, 1, 1, 2, { "stfd %f8, " }, { NULL }, "\tbne 1, .Lprologue_va_" },
+        { ANVIL_ARCH_PPC32, ANVIL_ABI_SYSV, 0, 8, 1, { "stw %r3, " }, { "bne 1,", "stfd %f8, " }, NULL },
+        { ANVIL_ARCH_PPC64, ANVIL_ABI_SYSV, 1, 1, 1, { "std %r5, ", "std %r10, " }, { "std %r3, ", "std %r4, " }, NULL },
+        { ANVIL_ARCH_PPC64, ANVIL_ABI_SYSV, 1, 1, 2, { "std %r10, " }, { NULL }, NULL },
+    };
     test_call_site_rules();
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
         test_target(&targets[i]);
+    for (size_t i = 0; i < sizeof(prologues) / sizeof(prologues[0]); i++)
+        test_variadic_prologue(&prologues[i]);
     if (failures) {
         fprintf(stderr, "%d variadic aggregate check(s) failed\n", failures);
         return 1;

@@ -301,43 +301,44 @@ static void test_large_variadic_frame(const abi_case_t *c)
     anvil_ctx_destroy(ctx);
 }
 
-/* AAPCS64's va_start stores the argument registers below x29: across
- * frames of growing locals one of them lands at exactly 256 bytes, which
- * the unscaled form (signed 9 bits, down to -256) takes directly. */
+/* A volatile local below an array the function passes to a call: across
+ * frames of growing arrays its slot lands at exactly 256 bytes below x29,
+ * which the unscaled form (signed 9 bits, down to -256) takes directly;
+ * one slot further it goes through x16. */
 static void test_frame_access_unscaled_bound(const abi_case_t *c)
 {
-    if (c->va_list_is_pointer)
-        return;
-    bool direct = false, through_x16 = false;
-    for (unsigned bytes = 16; bytes <= 320; bytes += 16) {
+    bool direct = false, through_x16 = false, past_through_x16 = false;
+    for (unsigned bytes = 8; bytes <= 320; bytes += 8) {
         anvil_ctx_t *ctx = new_ctx(c->abi);
-        anvil_module_t *mod = anvil_module_create(ctx, "va_bound");
-        anvil_type_t *i8 = anvil_type_i8(ctx), *i32 = anvil_type_i32(ctx), *i64 = anvil_type_i64(ctx);
+        anvil_module_t *mod = anvil_module_create(ctx, "frame_bound");
+        anvil_type_t *i8 = anvil_type_i8(ctx), *i64 = anvil_type_i64(ctx);
         anvil_type_t *ptr = anvil_type_ptr(ctx, i8);
         anvil_func_t *sink = anvil_func_declare(mod, "sink", anvil_type_func(ctx, anvil_type_void(ctx), &ptr, 1, false));
-        anvil_func_t *fn = anvil_func_create(mod, "va_bound", anvil_type_func(ctx, i64, &i32, 1, true), ANVIL_LINK_EXTERNAL);
+        anvil_func_t *fn = anvil_func_create(mod, "frame_bound", anvil_type_func(ctx, i64, &i64, 1, false), ANVIL_LINK_EXTERNAL);
         anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
         anvil_value_t *locals = anvil_build_alloca(ctx, anvil_type_array(ctx, i8, bytes), "locals");
+        anvil_value_t *cell = anvil_build_alloca(ctx, i64, "cell");
+        anvil_memory_access_t access = {0, true};
+        CHECK(anvil_build_store_ex(ctx, anvil_func_get_param(fn, 0), cell, &access), "the volatile store should build");
         anvil_value_t *argument = anvil_build_bitcast(ctx, locals, ptr, "locals.bytes");
         anvil_value_t *ignored = NULL;
         CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(sink), &argument, 1, NULL, &ignored), "the call should build");
-        anvil_value_t *storage = anvil_build_alloca(ctx, ptr, "ap.storage");
-        anvil_build_store(ctx, anvil_build_va_start(ctx, "ap"), storage);
-        anvil_value_t *slot = anvil_build_va_arg(ctx, storage, i64, "arg");
-        anvil_value_t *value = slot ? anvil_build_load(ctx, i64, slot, "value") : NULL;
-        CHECK(value && anvil_build_ret(ctx, value), "the variadic function should build");
+        anvil_value_t *value = anvil_build_load_ex(ctx, i64, cell, &access, "value");
+        CHECK(value && anvil_build_ret(ctx, value), "the function should build");
         char *text = NULL;
         size_t len = 0;
-        CHECK(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "the variadic function should generate code");
+        CHECK(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "the function should generate code");
         if (text) {
             direct = direct || strstr(text, ", [x29, #-256]\n") != NULL;
             through_x16 = through_x16 || strstr(text, "\tsub x16, x29, #256\n") != NULL;
+            past_through_x16 = past_through_x16 || strstr(text, "\tsub x16, x29, #264\n") != NULL;
         }
         free(text);
         anvil_module_destroy(mod);
         anvil_ctx_destroy(ctx);
     }
     CHECK(direct && !through_x16, "a frame access 256 bytes below x29 takes the unscaled form");
+    CHECK(past_through_x16, "a frame access 264 bytes below x29 goes through x16");
 }
 
 /* A dynamic allocation in a function whose calls pass more than 4095

@@ -147,12 +147,21 @@ static bool lower_outgoing_value(arm64_mir_lower_t *lower, arm64_arg_loc_t loc, 
     return true;
 }
 
-/* Fills the callee's copy of a BYVAL argument from its registers or from
- * the caller's stack argument area. */
-static bool lower_incoming_aggregate(arm64_mir_lower_t *lower, const arm64_agg_plan_t *plan,
-                                     anvil_mir_vreg_t object, arm64_arg_state_t *state)
+/* The object of BYVAL `param`: the callee's own copy, filled from the
+ * argument registers or the caller's stack argument area, or the caller's
+ * stack copy read in place. */
+static anvil_mir_vreg_t lower_incoming_aggregate(arm64_mir_lower_t *lower, const arm64_agg_plan_t *plan, const anvil_value_t *param,
+                                                 arm64_arg_state_t *state)
 {
     arm64_arg_loc_t loc = lower->abi->assign_aggregate(lower->abi, state, plan, false);
+    anvil_mir_vreg_t object = ANVIL_MIR_NO_VREG;
+    if (loc.reg < 0 && !anvil_ir_byval_in_place(&lower->base, param, plan->size, plan->align, loc.offset, arm64_agg_target, &object))
+        return ANVIL_MIR_NO_VREG;
+    if (object != ANVIL_MIR_NO_VREG)
+        return object;
+    object = anvil_agg_frame_object(lower->base.mir, plan->size, plan->align, arm64_agg_target);
+    if (object == ANVIL_MIR_NO_VREG)
+        return ANVIL_MIR_NO_VREG;
     if (loc.reg >= 0) {
         for (unsigned part = 0; part < plan->num_parts; part++) {
             const anvil_agg_part_t *p = &plan->parts[part];
@@ -160,9 +169,9 @@ static bool lower_incoming_aggregate(arm64_mir_lower_t *lower, const arm64_agg_p
             anvil_mir_vreg_t value = lower_incoming_value(lower, part_loc, p->fp ? ANVIL_MIR_REG_FPR : ANVIL_MIR_REG_GPR,
                                                           anvil_agg_part_bits(p, arm64_agg_target), false, 0);
             if (value == ANVIL_MIR_NO_VREG || !anvil_agg_store_part(lower->base.mir, p, value, object, arm64_agg_target))
-                return false;
+                return ANVIL_MIR_NO_VREG;
         }
-        return true;
+        return object;
     }
 
     for (size_t offset = 0; offset < plan->size; offset += arm64_agg_target.word) {
@@ -170,9 +179,9 @@ static bool lower_incoming_aggregate(arm64_mir_lower_t *lower, const arm64_agg_p
         arm64_arg_loc_t chunk_loc = { -1, loc.offset + (int64_t)offset };
         anvil_mir_vreg_t value = lower_incoming_value(lower, chunk_loc, ANVIL_MIR_REG_GPR, 64, false, 0);
         if (value == ANVIL_MIR_NO_VREG || !anvil_agg_store_part(lower->base.mir, &chunk, value, object, arm64_agg_target))
-            return false;
+            return ANVIL_MIR_NO_VREG;
     }
-    return true;
+    return object;
 }
 
 /* Passes the object at `src` in argument registers or stack slots. */
@@ -222,17 +231,16 @@ static bool lower_params(arm64_mir_lower_t *lower)
             if (!abi->classify_aggregate(param->type->data.pointee, attr == ANVIL_PARAM_SRET, &plan))
                 return false;
             if (plan.placement == ARM64_AGG_REGS) {
-                /* The callee's own copy of the argument, or the local
-                 * result object RET loads into the return registers. */
-                anvil_mir_vreg_t object = anvil_agg_frame_object(lower->base.mir, plan.size, plan.align, arm64_agg_target);
+                /* The argument's object, or the local result object RET
+                 * loads into the return registers. */
+                anvil_mir_vreg_t object = attr == ANVIL_PARAM_SRET ? anvil_agg_frame_object(lower->base.mir, plan.size, plan.align, arm64_agg_target)
+                                                                   : lower_incoming_aggregate(lower, &plan, param, &state);
                 if (object == ANVIL_MIR_NO_VREG || !anvil_lower_vreg_put(&lower->base.values, param, object))
                     return false;
                 if (attr == ANVIL_PARAM_SRET) {
                     lower->sret_in_regs = true;
                     lower->sret_plan = plan;
                     lower->sret_object = object;
-                } else if (!lower_incoming_aggregate(lower, &plan, object, &state)) {
-                    return false;
                 }
                 continue;
             }
@@ -805,7 +813,8 @@ bool anvil_arm64_regalloc_mir(anvil_mir_func_t *mir)
         .num_configs = sizeof(configs) / sizeof(configs[0]),
         .scratch_configs = scratch_configs,
         .num_scratch_configs = sizeof(scratch_configs) / sizeof(scratch_configs[0]),
-        /* Read through the frame record (x29), anywhere in the body. */
+        /* Read through the frame record (x29), or sp in a function without
+         * a frame (which never moves sp), anywhere in the body. */
         .incoming_args_reloadable = true,
         /* adrp + add (or adrp + ldr through the GOT). */
         .symbol_addresses_expensive = true,
@@ -1223,27 +1232,6 @@ static void mir_emit_sp_access(anvil_strbuf_t *code,
     }
 }
 
-/* An access of the caller's stack argument at byte `argument` of its area,
- * which starts above the frame record (x29, x30) that x29 addresses; false
- * when the offset does not fit.  A far offset goes through x16, the
- * indirect call register: a sibling call's stack arguments may be stored
- * so, since its lowering copies the target into x16 after them. */
-static bool mir_emit_incoming_stack_access(anvil_strbuf_t *code,
-                                           const char *op,
-                                           const char *reg,
-                                           int64_t argument)
-{
-    int offset = 0;
-    if (!anvil_mir_isel_stack_offset(argument, ARM64_FRAME_RECORD_BYTES, &offset))
-        return false;
-    if (offset <= ARM64_SCALED_OFFSET_MAX) {
-        anvil_strbuf_appendf(code, "\t%s %s, [x29, #%d]\n", op, reg, offset);
-    } else {
-        arm64_emit_add_offset(code, "x16", "x29", offset);
-        anvil_strbuf_appendf(code, "\t%s %s, [x16]\n", op, reg);
-    }
-    return true;
-}
 
 static const char *mir_load_op(anvil_mir_reg_class_t reg_class,
                                int size,
@@ -1394,6 +1382,38 @@ static const char *mir_cmp_cond(anvil_mir_opcode_t op)
     return code ? code->name : "ne";
 }
 
+/* The register frame offsets count from: x29, or sp in a function without
+ * a frame, which never moves sp and so would set x29 a frame record below
+ * it; `*displacement` (from x29) becomes one from that register. */
+static const char *mir_frame_register(const arm64_mir_emit_t *emit, int64_t *displacement)
+{
+    if (emit->has_frame)
+        return "x29";
+    *displacement -= ARM64_FRAME_RECORD_BYTES;
+    return "sp";
+}
+
+/* An access of the caller's stack argument at byte `argument` of its area,
+ * which starts above the frame record (x29, x30) that x29 addresses; false
+ * when the offset does not fit.  A far offset goes through x16, the
+ * indirect call register: a sibling call's stack arguments may be stored
+ * so, since its lowering copies the target into x16 after them. */
+static bool mir_emit_incoming_stack_access(arm64_mir_emit_t *emit, const char *op, const char *reg, int64_t argument)
+{
+    int record_offset = 0;
+    if (!anvil_mir_isel_stack_offset(argument, ARM64_FRAME_RECORD_BYTES, &record_offset))
+        return false;
+    int64_t offset = record_offset;
+    const char *base = mir_frame_register(emit, &offset);
+    if (offset <= ARM64_SCALED_OFFSET_MAX) {
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, [%s, #%lld]\n", op, reg, base, (long long)offset);
+    } else {
+        arm64_emit_add_offset(&emit->code, "x16", base, offset);
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, [x16]\n", op, reg);
+    }
+    return true;
+}
+
 static bool mir_prepare_frame(arm64_mir_emit_t *emit)
 {
     for (size_t i = 0; i < ARM64_NUMBERED_REGISTERS; i++) {
@@ -1419,7 +1439,7 @@ static bool mir_prepare_frame(arm64_mir_emit_t *emit)
         emit->fpr_save_offsets[saved[c]] = offset += 8;
 
     /* Addressed downward from x29. */
-    anvil_mir_slot_rules_t rules = {8, emit->abi->stack_alignment, 8, 8, true, 0};
+    anvil_mir_slot_rules_t rules = {8, emit->abi->stack_alignment, 8, 8, true, 0, ARM64_FRAME_RECORD_BYTES};
     if (!anvil_mir_layout_slots(emit->mir, offset, &rules, &emit->frame_slot_offsets, &emit->num_frame_slot_offsets, &emit->spill_offsets,
                                 &emit->num_spill_offsets, &offset))
         return false;
@@ -1486,7 +1506,7 @@ static void mir_emit_variadic_register_save(arm64_mir_emit_t *emit)
             return;
         }
         if (instruction.op == ANVIL_MIR_OP_VA_START && instruction.frame_slot >= 0)
-            emit->abi->emit_va_register_save(&emit->code, emit->frame_slot_offsets[instruction.frame_slot]);
+            emit->abi->emit_va_register_save(&emit->code, emit->frame_slot_offsets[instruction.frame_slot], &instruction);
     }
 }
 
@@ -2921,7 +2941,9 @@ static void mir_emit_frame_addr(arm64_mir_emit_t *emit,
     const char *dst = mir_reg_name(emit, info->def);
     if (emit->failed) return;
 
-    arm64_emit_add_offset(&emit->code, dst, "x29", (info->has_imm ? info->imm : 0) - (int64_t)emit->frame_slot_offsets[info->frame_slot]);
+    int64_t displacement = (info->has_imm ? info->imm : 0) - (int64_t)emit->frame_slot_offsets[info->frame_slot];
+    const char *base = mir_frame_register(emit, &displacement);
+    arm64_emit_add_offset(&emit->code, dst, base, displacement);
 }
 
 static void mir_emit_dyn_alloca(arm64_mir_emit_t *emit,
@@ -3212,15 +3234,15 @@ static const char *mir_stored_name(arm64_mir_emit_t *emit, anvil_mir_vreg_t valu
     return mir_reg_name(emit, value);
 }
 
-static bool mir_frame_base(arm64_mir_emit_t *emit, anvil_mir_vreg_t base, int64_t *offset);
+static const char *mir_frame_base(arm64_mir_emit_t *emit, anvil_mir_vreg_t base, int64_t *offset);
 
 /* The access right after instruction `index` (base `base`, the loaded or
  * stored `value`, `size` bytes at `offset`) when the two make one ldp/stp:
  * the same kind, plain, through the same base register at offset + size,
  * of the same class and width, and for loads into distinct registers
  * other than the base.  With `frame`, `base` is a frame address in no
- * register (mir_frame_base) and `offset` counts from x29, as the next
- * access's must.  Marks it printed and prints the pair, written back when
+ * register (mir_frame_base) and `offset` counts from the frame register
+ * (x29, or sp without a frame), as the next access's must.  Marks it printed and prints the pair, written back when
  * it starts at [base] and an in-place add of the base follows. */
 static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t base, anvil_mir_vreg_t value,
                           int size, int64_t offset, bool load, bool frame)
@@ -3235,7 +3257,8 @@ static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_
     anvil_mir_vreg_t next_base = anvil_mir_get_instr_use(emit->mir, next_index, anvil_mir_op_address_operand(next.op));
     anvil_mir_vreg_t next_value = load ? next.def : anvil_mir_get_instr_use(emit->mir, next_index, 0);
     int64_t next_offset = 0;
-    if (frame ? !mir_frame_base(emit, next_base, &next_offset) : !anvil_mir_isel_whole_address(&emit->isel, next_base))
+    const char *frame_register = NULL;
+    if (frame ? !(frame_register = mir_frame_base(emit, next_base, &next_offset)) : !anvil_mir_isel_whole_address(&emit->isel, next_base))
         return false;
     if (next_offset + (next.has_imm ? next.imm : 0) != offset + size)
         return false;
@@ -3246,7 +3269,7 @@ static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_
     if ((!frame && (!b || !nb || b->spilled || nb->spilled || b->phys_reg != nb->phys_reg)) || !v || !nv || !vi || !nvi || v->spilled || nv->spilled ||
         vi->reg_class != nvi->reg_class || anvil_mir_size_bytes(nvi->size_bits) != size)
         return false;
-    /* x29, a frame's base, is in no pool: no value shares it. */
+    /* The frame register (x29 or sp) is in no pool: no value shares it. */
     bool gpr = vi->reg_class == ANVIL_MIR_REG_GPR, shares_base = !frame && gpr && (v->phys_reg == b->phys_reg || nv->phys_reg == b->phys_reg);
     /* Plain loads only (no sign extension); w/x by width. */
     if (load && gpr && ((vi->is_signed && size < 8) || (nvi->is_signed && size < 8)))
@@ -3255,7 +3278,7 @@ static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_
         return false;
     const char *first = load ? mir_reg_name(emit, value) : mir_stored_name(emit, value, size);
     const char *second = load ? mir_reg_name(emit, next_value) : mir_stored_name(emit, next_value, size);
-    const char *base_name = frame ? "x29" : mir_reg_name(emit, base);
+    const char *base_name = frame ? frame_register : mir_reg_name(emit, base);
     if (emit->failed)
         return false;
     emit->skip[next_index] = true;
@@ -3292,19 +3315,20 @@ static bool mir_slot_location(const void *printer, int slot, unsigned *dwarf_reg
 }
 
 /* An access base held in no register (anvil_mir_isel_takes_frame_base):
- * a frame slot's address, x29 plus `*offset`. */
-static bool mir_frame_base(arm64_mir_emit_t *emit, anvil_mir_vreg_t base, int64_t *offset)
+ * a frame slot's address, the frame register (returned) plus `*offset`;
+ * NULL otherwise. */
+static const char *mir_frame_base(arm64_mir_emit_t *emit, anvil_mir_vreg_t base, int64_t *offset)
 {
     int slot;
     int64_t extra;
     if (anvil_mir_isel_materialize(&emit->isel, base) || !anvil_mir_isel_frame_address(&emit->isel, base, &slot, &extra))
-        return false;
+        return NULL;
     if (slot < 0 || (size_t)slot >= emit->num_frame_slot_offsets) {
         emit->failed = true;
-        return false;
+        return NULL;
     }
     *offset = extra + mir_slot_displacement(emit, slot);
-    return true;
+    return mir_frame_register(emit, offset);
 }
 
 static void mir_emit_load(arm64_mir_emit_t *emit,
@@ -3350,10 +3374,11 @@ static void mir_emit_load(arm64_mir_emit_t *emit,
     if (def_info->reg_class == ANVIL_MIR_REG_GPR)
         dst = mir_gpr_name_for_size(dst_phys, x_form ? 8 : 4);
     int64_t frame = 0;
-    if (mir_frame_base(emit, ptr, &frame)) {
+    const char *frame_base = mir_frame_base(emit, ptr, &frame);
+    if (frame_base) {
         int64_t at = frame + (info->has_imm ? info->imm : 0);
         if (loaded != info->def || !mir_emit_pair(emit, instr_index, info, ptr, info->def, size, at, true, true))
-            mir_emit_base_offset_access(&emit->code, mir_load_op(def_info->reg_class, size, is_signed), dst, "x29", size, at);
+            mir_emit_base_offset_access(&emit->code, mir_load_op(def_info->reg_class, size, is_signed), dst, frame_base, size, at);
         return;
     }
     if (info->index_scale) {
@@ -3401,9 +3426,10 @@ static void mir_emit_store(arm64_mir_emit_t *emit, size_t instr_index)
         offset = info.imm;
     }
     int64_t frame = 0;
-    if (mir_frame_base(emit, ptr, &frame)) {
+    const char *frame_base = mir_frame_base(emit, ptr, &frame);
+    if (frame_base) {
         if (!mir_emit_pair(emit, instr_index, &info, ptr, value, size, frame + offset, false, true))
-            mir_emit_base_offset_access(&emit->code, mir_store_op(value_info->reg_class, size), src, "x29", size, frame + offset);
+            mir_emit_base_offset_access(&emit->code, mir_store_op(value_info->reg_class, size), src, frame_base, size, frame + offset);
         return;
     }
     if (info.index_scale) {
@@ -3432,7 +3458,7 @@ static void mir_emit_store(arm64_mir_emit_t *emit, size_t instr_index)
 static void mir_emit_incoming_stack_arg(arm64_mir_emit_t *emit,
                                         const anvil_mir_instr_info_t *info)
 {
-    if (!emit->has_frame || !info->has_imm) {
+    if (!info->has_imm) {
         emit->failed = true;
         return;
     }
@@ -3449,7 +3475,7 @@ static void mir_emit_incoming_stack_arg(arm64_mir_emit_t *emit,
         dst = arm64_xreg_names[def_assignment->phys_reg];
     }
 
-    if (!mir_emit_incoming_stack_access(&emit->code, mir_load_op(def_info->reg_class, size, def_info->is_signed), dst, info->imm))
+    if (!mir_emit_incoming_stack_access(emit, mir_load_op(def_info->reg_class, size, def_info->is_signed), dst, info->imm))
         emit->failed = true;
 }
 
@@ -3822,7 +3848,7 @@ static void mir_emit_call_stack_arg(arm64_mir_emit_t *emit,
     int size = anvil_mir_size_bytes(value_info->size_bits);
     /* A sibling call's argument: where the function's own arrived. */
     if (info->tail)
-        emit->failed |= !mir_emit_incoming_stack_access(&emit->code, mir_store_op(value_info->reg_class, size), src, info->imm);
+        emit->failed |= !mir_emit_incoming_stack_access(emit, mir_store_op(value_info->reg_class, size), src, info->imm);
     else
         mir_emit_sp_access(&emit->code, mir_store_op(value_info->reg_class, size), src, offset);
 }

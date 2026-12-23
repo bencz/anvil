@@ -100,8 +100,10 @@ typedef struct {
 } anvil_x64_abi_desc_t;
 
 const anvil_x64_abi_desc_t *anvil_x64_get_abi_desc(anvil_abi_t abi);
-/* The ABI a function definition follows: its calling convention's
- * (Darwin keeps its own for SysV), else the context's (SysV by default). */
+/* The ABI code of convention `cc` follows: the convention's (Darwin keeps
+ * its own for SysV), else the context's (SysV by default); for a function
+ * definition, its type's convention. */
+anvil_abi_t anvil_x64_cc_abi(anvil_abi_t context_abi, anvil_cc_t cc);
 anvil_abi_t anvil_x64_function_abi(anvil_abi_t context_abi, const anvil_func_t *func);
 
 /* Records on each instruction the GPRs the printer uses as temporaries
@@ -185,6 +187,10 @@ size_t x64_widest_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 unsigned x64_register_count(anvil_backend_t *be, anvil_register_file_t file);
 
 anvil_error_t x64_classify_abi_value(anvil_backend_t *be, anvil_type_t *type, bool is_return, anvil_abi_value_plan_t *plan);
+size_t x64_aggregate_register_parts(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS]);
+
+/* General registers' width and byte order for the shared aggregate helpers. */
+extern const anvil_agg_target_t x64_agg_target;
 
 /* Before allocation: the values gas64.c never puts in a register
  * (anvil_mir_isel_mark_registerless under its immediate rules). */

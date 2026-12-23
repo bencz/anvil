@@ -352,7 +352,7 @@ void x86_gas_emit_call_stack_arg(x86_gas_t *gas, size_t index, const anvil_mir_i
 /* "<prefix><function>_<block name>", as a definition or a reference. */
 bool x86_gas_emit_label(anvil_strbuf_t *code, const char *label_prefix, const anvil_mir_func_t *mir, anvil_mir_block_t block);
 /* The frame registers' DWARF numbers (the x86-64 and i386 psABIs). */
-enum { X86_64_DWARF_RBP = 6, X86_32_DWARF_ESP = 4, X86_32_DWARF_EBP = 5 };
+enum { X86_64_DWARF_RBP = 6, X86_64_DWARF_RSP = 7, X86_32_DWARF_ESP = 4, X86_32_DWARF_EBP = 5 };
 
 /* anvil_dwarf_slot_location_fn of the printers (an x86_gas_t). */
 bool x86_gas_slot_location(const void *printer, int slot, unsigned *dwarf_register, int64_t *offset);

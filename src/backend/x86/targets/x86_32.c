@@ -79,6 +79,18 @@ static anvil_cc_t x86_local_call_convention(anvil_backend_t *be)
     return plat ? plat->local_cc : ANVIL_CC_DEFAULT;
 }
 
+/* Results in EAX[:EDX] or ST(0) where the platform returns small
+ * aggregates in registers; arguments always travel in memory. */
+static size_t x86_aggregate_register_parts(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS])
+{
+    (void)cc;
+    x86_agg_plan_t plan;
+    const anvil_x86_plat_desc_t *plat = anvil_x86_get_plat_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
+    if (!x86_classify_aggregate(plat, type, is_return, &plan) || plan.placement != X86_AGG_REGS)
+        return 0;
+    return anvil_agg_register_parts(plan.parts, plan.num_parts, x86_agg_target, parts);
+}
+
 const anvil_backend_ops_t anvil_backend_x86 = {
     .name = "x86",
     .arch = ANVIL_ARCH_X86,
@@ -98,6 +110,7 @@ const anvil_backend_ops_t anvil_backend_x86 = {
     .preferred_vector_bytes = x86_preferred_vector_bytes,
     .widest_vector_bytes = x86_widest_vector_bytes,
     .local_call_convention = x86_local_call_convention,
+    .aggregate_register_parts = x86_aggregate_register_parts,
     .sibling_calls = x86_sibling_calls,
     .max_stack_alignment = x86_max_stack_alignment,
     .max_global_alignment = x86_max_global_alignment,

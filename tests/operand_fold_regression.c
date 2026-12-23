@@ -4165,7 +4165,8 @@ static void test_scaled_index_rewritten(void)
 }
 
 /* An x86-64 argument past the sixth register, read once, is the reader's
- * memory operand in its stack slot. */
+ * memory operand in its stack slot, addressed from %rsp in a leaf that
+ * keeps no frame record (R239). */
 static void test_x86_64_stack_argument_fold(void)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
@@ -4178,8 +4179,8 @@ static void test_x86_64_stack_argument_fold(void)
     anvil_build_ret(ctx, anvil_build_add(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 6), "sum"));
     char *assembly = NULL;
     size_t length = 0;
-    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && has_line(assembly, "\taddq ", "(%rbp), %r") &&
-                 !has_line(assembly, "\tmovq ", "(%rbp), %r");
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && has_line(assembly, "\taddq ", "(%rsp), %r") &&
+                 !has_line(assembly, "\tmovq ", "(%rsp), %r") && !has_line(assembly, "\tpushq %rbp", NULL);
     CHECK(valid, "x86-64: the seventh argument is the add's memory operand");
     if (!valid && assembly)
         fprintf(stderr, "%s\n", assembly);

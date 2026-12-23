@@ -160,6 +160,45 @@ static bool pair_unary(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
     return ok && record_pair(lower, instr->result, out);
 }
 
+static void memory_order(const anvil_ir_lower_t *lower, anvil_wide_pair_t pair, anvil_mir_vreg_t words[2]);
+
+/* A 64-bit floating value reinterpreted as a word pair, or a pair as one:
+ * through a frame slot holding its bytes, the words in memory order. */
+static bool pair_fp_bits(anvil_ir_lower_t *lower, const anvil_instr_t *instr, bool to_pair)
+{
+    int slot = anvil_mir_add_frame_slot(lower->mir, 2 * ANVIL_IR_PAIR_WORD_BYTES, 2 * ANVIL_IR_PAIR_WORD_BYTES);
+    anvil_mir_vreg_t base = anvil_mir_add_vreg_typed(lower->mir, ANVIL_MIR_REG_GPR, (uint16_t)lower->pointer_bits, false);
+    anvil_wide_pair_t pair;
+    anvil_mir_vreg_t words[2];
+    if (slot < 0 || base == ANVIL_MIR_NO_VREG || !anvil_mir_add_frame_addr(lower->mir, base, slot))
+        return false;
+    if (to_pair) {
+        anvil_mir_vreg_t value = anvil_ir_lower_value(lower, instr->operands[0]);
+        anvil_mir_vreg_t uses[] = {value, base};
+        if (value == ANVIL_MIR_NO_VREG || !anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, uses, 2) ||
+            !anvil_wide_new(lower->mir, anvil_wide_value_unsigned(instr->result), &pair))
+            return false;
+        memory_order(lower, pair, words);
+        for (int word = 0; word < 2; word++) {
+            anvil_mir_vreg_t load_uses[] = {base};
+            if (!anvil_ir_add_access(lower, ANVIL_MIR_OP_LOAD, words[word], load_uses, 1, word * ANVIL_IR_PAIR_WORD_BYTES))
+                return false;
+        }
+        return record_pair(lower, instr->result, pair);
+    }
+    anvil_mir_vreg_t result = lower->vreg_for_type(lower, instr->result->type);
+    anvil_mir_vreg_t uses[] = {base};
+    if (result == ANVIL_MIR_NO_VREG || !anvil_ir_value_pair(lower, instr->operands[0], &pair))
+        return false;
+    memory_order(lower, pair, words);
+    for (int word = 0; word < 2; word++) {
+        anvil_mir_vreg_t store_uses[] = {words[word], base};
+        if (!anvil_ir_add_access(lower, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, store_uses, 2, word * ANVIL_IR_PAIR_WORD_BYTES))
+            return false;
+    }
+    return anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_LOAD, result, uses, 1) && anvil_lower_vreg_put(&lower->values, instr->result, result);
+}
+
 /* Conversions to, from or between word pairs. */
 static bool pair_cast(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anvil_mir_opcode_t mir_op)
 {
@@ -168,6 +207,8 @@ static bool pair_cast(anvil_ir_lower_t *lower, const anvil_instr_t *instr, anvil
     bool from_fp = mir_op == ANVIL_MIR_OP_FPTOSI || mir_op == ANVIL_MIR_OP_FPTOUI;
     bool to_fp = mir_op == ANVIL_MIR_OP_SITOFP || mir_op == ANVIL_MIR_OP_UITOFP;
     anvil_wide_pair_t a, out;
+    if (mir_op == ANVIL_MIR_OP_BITCAST && (anvil_type_is_floating(source->type) || anvil_type_is_floating(to)))
+        return pair_fp_bits(lower, instr, anvil_type_is_floating(source->type));
     if (!anvil_ir_is_pair(lower, source->type)) {
         /* To 64 bits: an extension (a pointer zero-extends) or an FP conversion. */
         anvil_mir_vreg_t value = anvil_ir_lower_value(lower, source);

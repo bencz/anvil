@@ -14,6 +14,7 @@
  */
 
 #include "../ppc_internal.h"
+#include "../../common/obj_format.h"
 #include "../../common/va_cursor.h"
 
 static bool ppc_va_scalar(anvil_type_t *type)
@@ -30,8 +31,9 @@ bool ppc_elf64_add_va_start(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const p
     return anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_VA_START, def, named->stack);
 }
 
-void ppc_elf64_emit_va_register_save(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *va_start)
+void ppc_elf64_emit_va_register_save(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *va_start)
 {
+    (void)index;
     for (int64_t word = va_start->imm / 8; word < (int64_t)emit->desc->num_gpr_arg_regs; word++)
         ppc_emit_mem_access(emit, "std", ppc_gpr_names[emit->desc->gpr_arg_regs[word]], ppc_gpr_names[PPC_FRAME_POINTER],
                             emit->desc->incoming_arg_offset + word * 8);
@@ -99,20 +101,28 @@ static int64_t elf32_state_offset(ppc_mir_emit_t *emit, const anvil_mir_instr_in
     return -(int64_t)emit->frame_slot_offsets[va_start->frame_slot];
 }
 
-/* All eight GPRs and FPRs: storing an unused FPR is harmless, so the CR6
- * hint the caller sets is not needed. */
-void ppc_elf32_emit_va_register_save(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *va_start)
+/* The registers past the named arguments (va_arg reads from the counters
+ * on). The caller sets CR bit 6 (CR1 EQ) when it passes floating-point
+ * arguments in FPRs and clears it otherwise, so without it the FPR saves
+ * are skipped. */
+void ppc_elf32_emit_va_register_save(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *va_start)
 {
     int64_t save = elf32_state_offset(emit, va_start) + ELF32_STATE_BYTES;
-    if (emit->desc->num_gpr_arg_regs * ELF32_GPR_BYTES != ELF32_GPR_SAVE || emit->desc->num_fpr_arg_regs * ELF32_FPR_BYTES != ELF32_FPR_SAVE) {
+    size_t gprs = emit->desc->num_gpr_arg_regs, fprs = emit->desc->num_fpr_arg_regs;
+    if (gprs * ELF32_GPR_BYTES != ELF32_GPR_SAVE || fprs * ELF32_FPR_BYTES != ELF32_FPR_SAVE || va_start->named_gpr > gprs || va_start->named_fpr > fprs) {
         emit->failed = true;
         return;
     }
-    for (size_t reg = 0; reg < emit->desc->num_gpr_arg_regs && !emit->failed; reg++) {
-        const char *base = ppc_gpr_names[PPC_FRAME_POINTER];
+    const char *base = ppc_gpr_names[PPC_FRAME_POINTER];
+    for (size_t reg = va_start->named_gpr; reg < gprs; reg++)
         ppc_emit_mem_access(emit, "stw", ppc_gpr_names[emit->desc->gpr_arg_regs[reg]], base, save + (int64_t)reg * ELF32_GPR_BYTES);
+    if (va_start->named_fpr >= fprs)
+        return;
+    const char *prefix = anvil_obj_format_elf.local_label_prefix, *name = anvil_mir_func_name(emit->mir);
+    anvil_strbuf_appendf(&emit->code, "\tbne 1, %s%s_va_%zu\n", prefix, name, index);
+    for (size_t reg = va_start->named_fpr; reg < fprs; reg++)
         ppc_emit_mem_access(emit, "stfd", ppc_fpr_names[emit->desc->fpr_arg_regs[reg]], base, save + ELF32_GPR_SAVE + (int64_t)reg * ELF32_FPR_BYTES);
-    }
+    anvil_strbuf_appendf(&emit->code, "%s%s_va_%zu:\n", prefix, name, index);
 }
 
 /* Fills the state through `dst`, then points `dst` at it. */
@@ -124,10 +134,9 @@ void ppc_elf32_emit_va_start(ppc_mir_emit_t *emit, int dst, const anvil_mir_inst
         emit->failed = true;
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "\tli %s, %u\n", reg, va_start->named_gpr);
-    ppc_emit_mem_access(emit, "stb", reg, ppc_gpr_names[PPC_FRAME_POINTER], state);
-    anvil_strbuf_appendf(&emit->code, "\tli %s, %u\n", reg, va_start->named_fpr);
-    ppc_emit_mem_access(emit, "stb", reg, ppc_gpr_names[PPC_FRAME_POINTER], state + 1);
+    /* The two counters and the reserved halfword as one big-endian word. */
+    anvil_strbuf_appendf(&emit->code, "\tlis %s, %u\n", reg, va_start->named_gpr << 8 | va_start->named_fpr);
+    ppc_emit_mem_access(emit, "stw", reg, ppc_gpr_names[PPC_FRAME_POINTER], state);
     ppc_emit_addi_large(emit, dst, PPC_FRAME_POINTER, emit->desc->incoming_arg_offset + (int64_t)va_start->named_stack_bytes);
     ppc_emit_mem_access(emit, "stw", reg, ppc_gpr_names[PPC_FRAME_POINTER], state + 4);
     ppc_emit_addi_large(emit, dst, PPC_FRAME_POINTER, state + ELF32_STATE_BYTES);

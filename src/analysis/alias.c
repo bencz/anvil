@@ -198,6 +198,43 @@ bool anvil_memory_read_only(const anvil_value_t *pointer)
     return anvil_global_is_constant(anvil_memory_root(pointer));
 }
 
+static bool reads_operand(const anvil_instr_t *instr, size_t operand)
+{
+    switch (instr->op) {
+    case ANVIL_OP_LOAD:
+        return operand == 0;
+    case ANVIL_OP_MEM_COPY:
+    case ANVIL_OP_MEM_MOVE:
+        return operand == 1;
+    case ANVIL_OP_MEM_COMPARE:
+        return operand < 2;
+    case ANVIL_OP_CALL:
+        /* A by-value argument: the call passes a copy of the object. */
+        return operand > 0 && anvil_call_arg_attr(instr, anvil_sem_callee_func_type(instr->operands[0]), operand - 1) == ANVIL_PARAM_BYVAL;
+    default:
+        return false;
+    }
+}
+
+bool anvil_memory_only_read(const anvil_func_t *func, const anvil_value_t *pointer)
+{
+    if (!func || !pointer)
+        return false;
+    for (const anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            for (size_t operand = 0; operand < instr->num_operands; operand++) {
+                const anvil_value_t *value = instr->operands[operand];
+                if (!value || !value->type || value->type->kind != ANVIL_TYPE_PTR || anvil_memory_root(value) != pointer)
+                    continue;
+                bool arithmetic = operand == 0 && instr->result && instr->result->type->kind == ANVIL_TYPE_PTR && address_source(instr->result) == value;
+                if (!arithmetic && !reads_operand(instr, operand))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool anvil_memory_cannot_fault(const anvil_value_t *pointer, size_t size)
 {
     const anvil_value_t *object;

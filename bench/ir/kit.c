@@ -65,6 +65,11 @@ anvil_value_t *bench_elem(bench_t *b, anvil_type_t *elem, anvil_value_t *base, a
     return anvil_build_gep(b->ctx, elem, base, indices, 1, "elem");
 }
 
+anvil_value_t *bench_field(bench_t *b, anvil_type_t *record, anvil_value_t *object, unsigned index, anvil_type_t *type)
+{
+    return anvil_build_load(b->ctx, type, anvil_build_struct_gep(b->ctx, record, object, index, "field.at"), "field");
+}
+
 anvil_value_t *bench_call(bench_t *b, anvil_func_t *callee, anvil_value_t **args, size_t num_args)
 {
     anvil_value_t *result = NULL;

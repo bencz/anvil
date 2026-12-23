@@ -395,6 +395,11 @@ typedef struct {
     bool has_delay_slots;
     unsigned fp_formats;     /* ANVIL_FP_FORMAT_BIT of each format offered */
     anvil_cpu_features_t ieee_features; /* CPU features the IEEE formats need */
+    /* CPU features under which floating loads, stores and register copies
+     * keep every bit pattern, a signalling NaN included (0: always).
+     * Without them a load may convert into a wider register format, and a
+     * floating value keeps only bits that floating operations produce. */
+    anvil_cpu_features_t exact_float_features;
     /* Memory protection granularity in bytes (a power of two; the page or
      * storage-key block size): an access within one aligned block of this
      * size cannot fault when another byte of the block is accessible.  0
@@ -1604,6 +1609,19 @@ typedef struct {
 
 anvil_error_t anvil_abi_classify_value(anvil_ctx_t *ctx, anvil_type_t *type, bool is_return, anvil_abi_value_plan_t *plan);
 
+/* A part of an aggregate passed (BYVAL) or returned (SRET) by value in
+ * registers: bytes [offset, offset + size) of the object, moved by one
+ * load or store between memory and one register, a floating one (4 or 8
+ * bytes) or a general one (1, 2, 4 or 8 bytes, as wide as the register at
+ * most). */
+typedef struct {
+    size_t offset;
+    size_t size;
+    bool fp;
+} anvil_abi_part_t;
+
+enum { ANVIL_ABI_MAX_PARTS = 8 };
+
 /* Register files a pass weighs its register pressure against. */
 typedef enum {
     ANVIL_REGISTERS_GENERAL,   /* integer and address registers */
@@ -1755,6 +1773,15 @@ typedef struct anvil_backend_ops {
      * scale); a remainder costs what its quotient does where one
      * instruction yields both (0 or NULL: not known). */
     unsigned (*division_cost)(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type);
+    /* The parts a by-value aggregate of `type` moves in under convention
+     * `cc` when its ABI classifies it into registers (an argument: while
+     * registers are left), at most ANVIL_ABI_MAX_PARTS, in order and
+     * covering the object; 0 when it moves another way (memory, a
+     * reference, a part no single access moves).  Code generation
+     * preparation then copies the aggregate part by part at the call or
+     * function boundary, so that its fields stay in registers (NULL:
+     * none). */
+    size_t (*aggregate_register_parts)(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS]);
 } anvil_backend_ops_t;
 
 /* Register a custom backend */

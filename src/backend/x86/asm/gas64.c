@@ -15,6 +15,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The saved RBP's slot of the frame record (X86_64_FRAME_RECORD_BYTES):
+ * RSP sits that far above where RBP would point in a function without a
+ * frame. */
+enum { X64_RBP_SLOT_BYTES = 8 };
+
 typedef struct {
     x86_gas_t base;
     const anvil_x64_abi_desc_t *desc;
@@ -129,7 +134,7 @@ static bool x64_prepare_frame(x64_mir_emit_t *emit)
         emit->fpr_save_offsets[saved[c]] = offset = anvil_align_int(offset, 16) + 16;
 
     /* Addressed downward from RBP. */
-    anvil_mir_slot_rules_t rules = {8, emit->desc->stack_alignment, 8, 8, true, 0};
+    anvil_mir_slot_rules_t rules = {8, emit->desc->stack_alignment, 8, 8, true, 0, emit->base.incoming_base};
     if (!anvil_mir_layout_slots(emit->base.mir, offset, &rules, &emit->base.frame_slot_offsets, &emit->base.num_frame_slot_offsets, &emit->base.spill_offsets,
                                 &emit->base.num_spill_offsets, &offset))
         return false;
@@ -138,8 +143,17 @@ static bool x64_prepare_frame(x64_mir_emit_t *emit)
     emit->base.frame_size = anvil_align_int(offset, 16);
     emit->base.frame_bias = emit->desc->is_win64 ? emit->base.frame_size : 0;
     /* A leaf with no frame bytes runs on the caller's frame (no RBP setup).
-     * Win64 keeps its prologue: the unwind directives describe it. */
-    emit->has_frame = emit->base.frame_size > 0 || emit->desc->is_win64 || anvil_mir_needs_frame_record(emit->base.mir);
+     * On Win64 it is a leaf function of the unwind rules: it calls nothing
+     * and changes neither RSP nor a nonvolatile register, so it needs no
+     * unwind data (no .seh_proc). */
+    emit->has_frame = emit->base.frame_size > 0 || anvil_mir_needs_frame_record(emit->base.mir);
+    /* Without a frame RSP stays at the return address, one RBP slot above
+     * where RBP would point: frame offsets (the incoming area's) count
+     * from there. */
+    emit->base.frame_reg = emit->has_frame ? "rbp" : "rsp";
+    emit->base.frame_dwarf_register = emit->has_frame ? X86_64_DWARF_RBP : X86_64_DWARF_RSP;
+    if (!emit->has_frame)
+        emit->base.frame_bias = -X64_RBP_SLOT_BYTES;
     return true;
 }
 
@@ -198,7 +212,8 @@ static void x64_emit_prologue(x64_mir_emit_t *emit)
         anvil_obj_emit_binding(&emit->base.code, emit->desc->format, anvil_mir_func_linkage(emit->base.mir), symbol);
         anvil_strbuf_appendf(&emit->base.code, "\t.def %s%s; .scl %d; .type 32; .endef\n", prefix, name,
                              anvil_mir_func_linkage(emit->base.mir) == ANVIL_LINK_INTERNAL ? 3 : 2);
-        anvil_strbuf_appendf(&emit->base.code, "\t.seh_proc %s%s\n", prefix, name);
+        if (emit->has_frame)
+            anvil_strbuf_appendf(&emit->base.code, "\t.seh_proc %s%s\n", prefix, name);
         anvil_strbuf_appendf(&emit->base.code, "%s%s:\n", prefix, name);
     } else {
         anvil_strbuf_append(&emit->base.code, emit->desc->format->text_section);
@@ -280,24 +295,32 @@ static void x64_emit_frame_entry(x64_mir_emit_t *emit)
                 return;
             }
 
+            /* Only the registers past the named arguments: va_arg starts
+             * at gp_offset and fp_offset.  %al bounds the vector registers
+             * the caller passes, so with none the XMM saves are skipped. */
             int save = -emit->base.frame_slot_offsets[info.frame_slot] + 32;
             const char *registers[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
-            for (int slot = 0; slot < 6; slot++)
-                anvil_strbuf_appendf(&emit->base.code, "\tmovq %%%s, %d(%%rbp)\n", registers[slot], save + slot * 8);
-
-            for (int slot = 0; slot < 8; slot++)
-                x86_sse_print2(&emit->base.code, emit->base.vex, "movups", x86_gas_vector_operand(slot, 16), x64_rbp_operand(emit, save + 48 + slot * 16));
-
+            for (unsigned slot = info.named_gpr; slot < 6; slot++)
+                anvil_strbuf_appendf(&emit->base.code, "\tmovq %%%s, %d(%%rbp)\n", registers[slot], save + (int)slot * 8);
+            if (info.named_fpr >= 8)
+                continue;
+            const char *prefix = emit->desc->format->local_label_prefix, *name = anvil_mir_func_name(emit->base.mir);
+            anvil_strbuf_appendf(&emit->base.code, "\ttestb %%al, %%al\n\tje %s%s_va_%zu\n", prefix, name, index);
+            for (unsigned slot = info.named_fpr; slot < 8; slot++)
+                x86_sse_print2(&emit->base.code, emit->base.vex, "movups", x86_gas_vector_operand((int)slot, 16), x64_rbp_operand(emit, save + 48 + (int)slot * 16));
+            anvil_strbuf_appendf(&emit->base.code, "%s%s_va_%zu:\n", prefix, name, index);
             continue;
         }
 
-        /* The home area past the frame record: a slot per register argument. */
+        /* The home area past the frame record: a slot per register argument,
+         * written only past the named ones (va_arg starts there). */
         int home_bytes = emit->desc->num_int_arg_regs * emit->base.pointer_bytes;
         if (!emit->desc->is_win64 || emit->base.frame_size > INT_MAX - X86_64_FRAME_RECORD_BYTES - home_bytes) {
             emit->base.failed = true;
             return;
         }
-        for (int slot = 0; slot < emit->desc->num_int_arg_regs; slot++)
+        int first_unnamed = info.has_imm && info.imm > 0 ? (info.imm < emit->desc->num_int_arg_regs ? (int)info.imm : emit->desc->num_int_arg_regs) : 0;
+        for (int slot = first_unnamed; slot < emit->desc->num_int_arg_regs; slot++)
             anvil_strbuf_appendf(&emit->base.code, "\tmovq %%%s, %s\n", x86_gas_gpr(emit->desc->int_arg_regs[slot], emit->base.pointer_bytes),
                                  x86_gas_frame(&emit->base, X86_64_FRAME_RECORD_BYTES + slot * emit->base.pointer_bytes));
 
@@ -1053,7 +1076,8 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
     if (!emit.base.failed && !emit.base.code.failed && emit.desc->format->cfi)
         anvil_strbuf_append(&emit.base.code, "\t.cfi_endproc\n");
     if (!emit.base.failed && !emit.base.code.failed && emit.desc->is_win64) {
-        anvil_strbuf_append(&emit.base.code, "\t.seh_endproc\n");
+        if (emit.has_frame)
+            anvil_strbuf_append(&emit.base.code, "\t.seh_endproc\n");
     } else if (!emit.base.failed && !emit.base.code.failed && !emit.desc->is_darwin) {
         const char *prefix = emit.base.symbol_prefix;
         const char *name = anvil_mir_func_name(mir);

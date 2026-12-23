@@ -165,7 +165,7 @@ static bool systemz_prepare_frame(systemz_emit_t *emit)
 {
     size_t num_instrs = anvil_mir_num_instrs(emit->mir), num_frame, num_spills;
     int offset;
-    anvil_mir_slot_rules_t rules = {1, emit->desc->stack_alignment, 0, emit->desc->stack_alignment, false, 0};
+    anvil_mir_slot_rules_t rules = {1, emit->desc->stack_alignment, 0, emit->desc->stack_alignment, false, 0, 0};
     if (!anvil_mir_layout_slots(emit->mir, (int)emit->desc->local_area_offset, &rules, &emit->frame_offsets, &num_frame, &emit->spill_offsets, &num_spills, &offset))
         return false;
     emit->call_arg_value_offsets = malloc((num_instrs ? num_instrs : 1) * sizeof(*emit->call_arg_value_offsets));
@@ -463,6 +463,20 @@ static void systemz_emit_copy(systemz_emit_t *emit, anvil_mir_vreg_t dst, anvil_
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, dst);
     if (!info)
         return;
+    const anvil_mir_vreg_info_t *from = systemz_emit_vreg_info(emit, src);
+    /* Between the general and floating registers (a bitcast) the bits go
+     * through the frame's floating temporary: the models before the z9
+     * have no direct move.  A short floating value is the left word of its
+     * FPR, where LE puts it and STE takes it. */
+    if (from && from->reg_class != info->reg_class) {
+        bool wide = info->size_bits == 64;
+        bool into_fpr = info->reg_class == ANVIL_MIR_REG_FPR;
+        const char *store = into_fpr ? (wide ? "STG" : "ST") : (wide ? "STD" : "STE");
+        const char *load = into_fpr ? (wide ? "LD" : "LE") : (wide ? "LG" : "L");
+        anvil_strbuf_appendf(&emit->code, "         %-5s %s,%u(,R11)\n         %-5s %s,%u(,R11)\n", store, systemz_vreg_reg_name(emit, src),
+                             emit->desc->fp_temp_offset, load, systemz_vreg_reg_name(emit, dst), emit->desc->fp_temp_offset);
+        return;
+    }
     /* Into its own register: nothing moves. */
     if (strcmp(systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src)) == 0)
         return;

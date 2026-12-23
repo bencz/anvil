@@ -9,6 +9,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_analysis.h"
 #include "anvil/anvil_machine.h"
+#include "aggregate_mir.h"
 #include "lower_map.h"
 #include "decimal_mir.h"
 #include "wide_mir.h"
@@ -292,6 +293,19 @@ const anvil_instr_t *anvil_ir_sibling_exit(const anvil_ir_lower_t *lower, const 
  * store, and `reserved` bytes from the area's start the callee may use
  * besides them, fit the function's incoming stack-argument area. */
 bool anvil_ir_sibling_args_fit(const anvil_ir_lower_t *lower, size_t first, int64_t reserved);
+
+/* A BYVAL parameter the caller left in the incoming stack-argument area,
+ * `offset` bytes in: the object is the caller's copy, read in place, when
+ * the function only reads it (anvil_memory_only_read) and the area, which
+ * starts aligned to the stack (stack_alignment), aligns it to the type's
+ * alignment `align`.  Then *object receives the address (a word of
+ * `target`) of an incoming frame slot over those bytes; otherwise it
+ * stays ANVIL_MIR_NO_VREG and the lowerer copies the argument into an
+ * object of its own.  False on allocation failure.  Nothing else writes
+ * the area: a function with by-value parameters makes no sibling call
+ * (anvil_func_frame_reusable), whose stack arguments would. */
+bool anvil_ir_byval_in_place(anvil_ir_lower_t *lower, const anvil_value_t *param, size_t size, size_t align, int64_t offset,
+                             anvil_agg_target_t target, anvil_mir_vreg_t *object);
 /* Ends the CALL just added (without a result) as a sibling call replacing
  * `exit`: it and the stack arguments from instruction `first` are marked
  * (anvil_mir_set_instr_tail) and the RET follows, with `ret_imm` when

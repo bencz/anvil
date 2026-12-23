@@ -32,6 +32,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .has_delay_slots = false,
         .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_IEEE754),
         .ieee_features = 0,
+        .exact_float_features = ANVIL_FEATURE_X86_SSE2, /* x87 loads quiet a signalling NaN */
         .access_fault_granularity = 4096, /* 4 KB pages */
         /* base + index * 1/2/4/8 */
         .index_scales = 0x0F,
@@ -62,6 +63,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .has_delay_slots = false,
         .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_IEEE754),
         .ieee_features = 0,
+        .exact_float_features = 0,
         .access_fault_granularity = 4096, /* 4 KB pages */
         /* base + index * 1/2/4/8 */
         .index_scales = 0x0F,
@@ -92,6 +94,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .has_delay_slots = false,
         .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_HFP),
         .ieee_features = 0,
+        .exact_float_features = 0,
         .access_fault_granularity = 2048, /* 2 KB storage-key blocks */
         /* D(X,B): an unscaled index */
         .index_scales = 0x01,
@@ -120,6 +123,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .has_delay_slots = false,
         .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_HFP),
         .ieee_features = 0,
+        .exact_float_features = 0,
         .access_fault_granularity = 2048, /* 2 KB storage-key blocks */
         /* D(X,B): an unscaled index */
         .index_scales = 0x01,
@@ -148,6 +152,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .has_delay_slots = false,
         .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_HFP) | ANVIL_FP_FORMAT_BIT(ANVIL_FP_IEEE754),
         .ieee_features = ANVIL_FEATURE_ZARCH_BFP,
+        .exact_float_features = 0,
         .access_fault_granularity = 4096, /* 4 KB pages */
         /* D(X,B): an unscaled index */
         .index_scales = 0x01,
@@ -176,6 +181,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .has_delay_slots = false,
         .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_HFP) | ANVIL_FP_FORMAT_BIT(ANVIL_FP_IEEE754) | ANVIL_FP_FORMAT_BIT(ANVIL_FP_HFP_IEEE),
         .ieee_features = ANVIL_FEATURE_ZARCH_BFP,
+        .exact_float_features = 0,
         .access_fault_granularity = 4096, /* 4 KB pages */
         /* D(X,B): an unscaled index */
         .index_scales = 0x01,
@@ -204,6 +210,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .has_delay_slots = false,
         .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_IEEE754),
         .ieee_features = 0,
+        .exact_float_features = 0,
         .access_fault_granularity = 4096, /* 4 KB pages */
         /* indexed forms unscaled; update forms */
         .index_scales = 0x01,
@@ -232,6 +239,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .has_delay_slots = false,
         .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_IEEE754),
         .ieee_features = 0,
+        .exact_float_features = 0,
         .access_fault_granularity = 4096, /* 4 KB pages */
         /* indexed forms unscaled; update forms */
         .index_scales = 0x01,
@@ -260,6 +268,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .has_delay_slots = false,
         .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_IEEE754),
         .ieee_features = 0,
+        .exact_float_features = 0,
         .access_fault_granularity = 4096, /* 4 KB pages */
         /* indexed forms unscaled; update forms */
         .index_scales = 0x01,
@@ -288,6 +297,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .has_delay_slots = false,
         .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_IEEE754),
         .ieee_features = 0,
+        .exact_float_features = 0,
         .access_fault_granularity = 4096, /* 4 KB pages */
         /* register offset scaled by the access size; pre/post-index */
         .index_scales = 0x01,

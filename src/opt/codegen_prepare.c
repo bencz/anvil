@@ -850,6 +850,113 @@ static bool mark_nonzero_counts(anvil_func_t *func)
     return built;
 }
 
+/* By-value aggregates moved in registers (aggregate_registers.c): the
+ * function's own objects split and promoted, the parts' assembly folded. */
+static bool registers_for_aggregates(anvil_func_t *func)
+{
+    anvil_pass_manager_t *pm = anvil_ctx_get_pass_manager(func->parent->ctx);
+    bool changed = false;
+    if (!anvil_pass_manager_is_enabled(pm, ANVIL_PASS_SROA) || !anvil_pass_manager_is_enabled(pm, ANVIL_PASS_MEM2REG))
+        return true;
+    if (!anvil_opt_aggregate_registers(func, &changed))
+        return false;
+    const struct {
+        anvil_pass_id_t id;
+        anvil_pass_result_t (*run)(anvil_func_t *);
+    } cleanup[] = {
+        {ANVIL_PASS_SROA, anvil_pass_sroa},
+        {ANVIL_PASS_MEM2REG, anvil_pass_mem2reg},
+        {ANVIL_PASS_CONST_FOLD, anvil_pass_const_fold},
+        {ANVIL_PASS_COPY_PROP, anvil_pass_copy_prop},
+        {ANVIL_PASS_DCE, anvil_pass_dce},
+    };
+    for (size_t index = 0; changed && index < sizeof(cleanup) / sizeof(cleanup[0]); index++)
+        if (anvil_pass_manager_is_enabled(pm, cleanup[index].id) && cleanup[index].run(func) == ANVIL_PASS_RUN_ERROR)
+            return false;
+    return true;
+}
+
+/* A bitcast between an integer and a floating value of one size. */
+static bool crosses_register_files(const anvil_value_t *value)
+{
+    const anvil_instr_t *cast = value && value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!cast || cast->op != ANVIL_OP_BITCAST || cast->num_operands != 1 || !cast->result)
+        return false;
+    anvil_type_t *from = cast->operands[0]->type, *to = cast->result->type;
+    bool integers = anvil_type_is_integer(from) && from->kind != ANVIL_TYPE_I1 && anvil_type_is_floating(to);
+    return (integers || (anvil_type_is_floating(from) && anvil_type_is_integer(to) && to->kind != ANVIL_TYPE_I1)) && from->size == to->size;
+}
+
+/* The load a bitcast between an integer and a floating type alone reads
+ * (`load`), or the store of such a bitcast (`instr` itself): through an
+ * address of pointer type, neither volatile. */
+static anvil_instr_t *unconverted_access(anvil_instr_t *instr, bool loads, const anvil_def_use_t *uses)
+{
+    if (loads) {
+        anvil_instr_t *load = instr->op == ANVIL_OP_BITCAST && crosses_register_files(instr->result) && instr->operands[0]->kind == ANVIL_VAL_INSTR
+                                  ? instr->operands[0]->data.instr
+                                  : NULL;
+        if (!load || load->op != ANVIL_OP_LOAD || load->num_operands != 1 || anvil_def_use_count(uses, load->result) != 1)
+            return NULL;
+        return !load->memory_access.is_volatile && load->operands[0]->type->kind == ANVIL_TYPE_PTR ? load : NULL;
+    }
+    bool store = instr->op == ANVIL_OP_STORE && instr->num_operands == 2 && !instr->memory_access.is_volatile && crosses_register_files(instr->operands[0]);
+    return store && instr->operands[1]->type->kind == ANVIL_TYPE_PTR ? instr : NULL;
+}
+
+/* A load only a bitcast between an integer and a floating type reads loads
+ * the bitcast's type, and then a store of such a bitcast stores its operand,
+ * through the address cast to point to it: the same bytes move without a
+ * transfer between register files, nor a split into words of a value wider
+ * than the general registers (the copy of a struct in words, its fields
+ * floating), where floating loads and stores keep every bit pattern (the
+ * architecture's exact_float_features).  The loads go first: each one's
+ * single use is counted before a store rewrite adds a use of a load. */
+static bool access_unconverted(anvil_func_t *func)
+{
+    anvil_ctx_t *ctx = func->parent->ctx;
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    /* A floating access of bits only a transfer between register files
+     * keeps exactly would lose them where floating loads need not. */
+    if (!arch || !anvil_ctx_has_feature(ctx, arch->exact_float_features))
+        return true;
+    anvil_def_use_t uses;
+    if (!anvil_def_use_build(func, &uses))
+        return false;
+    bool ok = true;
+    bool stored = false;
+    for (int loads = 1; ok && loads >= 0; loads--)
+        for (anvil_block_t *block = func->blocks; ok && block; block = block->next)
+            for (anvil_instr_t *instr = block->first, *next; ok && instr; instr = next) {
+                next = instr->next;
+                anvil_instr_t *access = unconverted_access(instr, loads, &uses);
+                if (!access)
+                    continue;
+                anvil_type_t *type = loads ? instr->result->type : instr->operands[0]->data.instr->operands[0]->type;
+                anvil_type_t *pointer = anvil_type_ptr(ctx, type);
+                anvil_value_t *address = access->operands[loads ? 0 : 1];
+                anvil_instr_t *cast = pointer ? anvil_opt_make_instr(ctx, ANVIL_OP_BITCAST, pointer, address, NULL, "unconverted.address") : NULL;
+                anvil_instr_t *read = cast && loads ? anvil_opt_make_instr(ctx, ANVIL_OP_LOAD, type, cast->result, NULL, "unconverted") : NULL;
+                ok = cast && (!loads || (read && anvil_instr_copy_attributes(read, access)));
+                if (!ok)
+                    break;
+                anvil_opt_insert_before(access, cast);
+                if (!loads) {
+                    instr->operands[0] = instr->operands[0]->data.instr->operands[0];
+                    instr->operands[1] = cast->result;
+                    stored = true;
+                    continue;
+                }
+                anvil_opt_insert_before(access, read);
+                anvil_opt_replace_uses_in_func(func, instr->result, read->result);
+                anvil_opt_erase_instr(instr);
+                anvil_opt_erase_instr(access);
+            }
+    anvil_def_use_destroy(&uses);
+    /* A bitcast only stores read is left without a use. */
+    return ok && (!stored || anvil_pass_dce(func) != ANVIL_PASS_RUN_ERROR);
+}
+
 bool anvil_opt_prepare_codegen(anvil_module_t *mod)
 {
     if (!mod)
@@ -861,6 +968,8 @@ bool anvil_opt_prepare_codegen(anvil_module_t *mod)
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
         if (func->is_declaration)
             continue;
+        if (!registers_for_aggregates(func) || !access_unconverted(func))
+            return false;
         anvil_pass_result_t streams = anvil_opt_loop_strength_late(func);
         if (streams == ANVIL_PASS_RUN_ERROR)
             return false;

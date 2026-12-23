@@ -86,6 +86,7 @@ const anvil_backend_ops_t anvil_backend_x86_64 = {
     .codegen_func = x64_codegen_func,
     .get_arch_info = anvil_backend_arch_info,
     .classify_abi_value = x64_classify_abi_value,
+    .aggregate_register_parts = x64_aggregate_register_parts,
     .build_va_arg = anvil_x64_build_va_arg,
     .build_va_copy = anvil_x64_build_va_copy,
     .build_va_copy_into = anvil_x64_build_va_copy_into,

@@ -803,10 +803,12 @@ bool ppc_annotate_printer_scratch(anvil_mir_func_t *mir, const anvil_ppc_target_
     return true;
 }
 
-/* What the printer itself adds that needs a frame record beyond
- * anvil_mir_needs_frame_record: calls to conversion helpers, and the
- * bcl/mflr of 32-bit position-independent addresses (they change LR). */
-static bool ppc_printer_needs_frame_record(const ppc_mir_emit_t *emit)
+/* Whether the code changes LR.  What the printer itself adds, which needs
+ * a frame record beyond anvil_mir_needs_frame_record: calls to conversion
+ * helpers and the bcl/mflr of 32-bit position-independent addresses; with
+ * `calls`, also every call that returns here (a function or a runtime
+ * helper; a sibling call branches with the caller's LR). */
+static bool ppc_changes_lr(const ppc_mir_emit_t *emit, bool calls)
 {
     for (size_t i = 0; i < anvil_mir_num_instrs(emit->mir); i++) {
         anvil_mir_instr_info_t info;
@@ -817,6 +819,8 @@ static bool ppc_printer_needs_frame_record(const ppc_mir_emit_t *emit)
         /* An address built from the bcl/mflr address moves LR. */
         if ((info.op == ANVIL_MIR_OP_SYMBOL_ADDR || ppc_fp_constant_from_pool(emit->mir, emit->features, &info)) && !ppc_symbol_splits(emit) &&
             !ppc_pc_relative(emit->desc, emit->features))
+            return true;
+        if (calls && !info.tail && anvil_mir_isel_calls(&info))
             return true;
     }
     return false;
@@ -930,7 +934,7 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
     for (size_t c = 0; c < count; c++)
         emit->vector_save_offsets[saved[c]] = offset = anvil_align_int(offset, (int)emit->desc->abi_ops->vector_save_alignment) + PPC_VECTOR_BYTES;
 
-    anvil_mir_slot_rules_t rules = {(uint32_t)word, emit->desc->stack_alignment, 0, PPC_VECTOR_BYTES, true, 0};
+    anvil_mir_slot_rules_t rules = {(uint32_t)word, emit->desc->stack_alignment, 0, PPC_VECTOR_BYTES, true, 0, (int32_t)emit->desc->incoming_arg_offset};
     if (!anvil_mir_layout_slots(emit->mir, offset, &rules, &emit->frame_slot_offsets, &emit->num_frame_slot_offsets, &emit->spill_offsets, &emit->num_spill_offsets,
                                 &offset))
         return false;
@@ -951,11 +955,12 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
     /* Own bytes beyond r31's slot (the linkage area of outgoing_end only
      * matters to a function that calls). */
     emit->has_frame = offset > (emit->frame_pointer ? word : 0) || emit->outgoing_size > 0 || anvil_mir_needs_frame_record(emit->mir) ||
-                      ppc_printer_needs_frame_record(emit) || ppc_instr_needs_fp_scratch(emit);
+                      ppc_changes_lr(emit, false) || ppc_instr_needs_fp_scratch(emit);
     if (!emit->has_frame) {
         emit->frame_size = 0;
         return true;
     }
+    emit->saves_lr = ppc_changes_lr(emit, true);
 
     if (needed < (int)emit->desc->min_frame_size) {
         needed = (int)emit->desc->min_frame_size;
@@ -1015,13 +1020,15 @@ static void ppc_emit_prologue(ppc_mir_emit_t *emit)
     ppc_emit_frame_entry(emit);
 }
 
-/* The frame: LR, the stack frame, saves and va_start's homing (at the
- * entry, or at the frame block). */
+/* The frame: LR (when the code changes it), the stack frame, saves and
+ * va_start's homing (at the entry, or at the frame block). */
 static void ppc_emit_frame_entry(ppc_mir_emit_t *emit)
 {
-    anvil_strbuf_append(&emit->code, "\tmflr %r0\n");
-    anvil_strbuf_appendf(&emit->code, "\t%s %%r0, %u(%%r1)\n", ppc_register_form(emit, PPC_STORE), emit->desc->lr_save_offset);
-    anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %d, %u\n", PPC_DWARF_LR, emit->desc->lr_save_offset);
+    if (emit->saves_lr) {
+        anvil_strbuf_append(&emit->code, "\tmflr %r0\n");
+        anvil_strbuf_appendf(&emit->code, "\t%s %%r0, %u(%%r1)\n", ppc_register_form(emit, PPC_STORE), emit->desc->lr_save_offset);
+        anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %d, %u\n", PPC_DWARF_LR, emit->desc->lr_save_offset);
+    }
 
     if (emit->frame_pointer) {
         /* r12 (dead at entry once the TOC is set) keeps the old SP, so r31
@@ -1061,16 +1068,18 @@ static void ppc_emit_frame_entry(ppc_mir_emit_t *emit)
     }
 
     /* A variadic callee homes its argument registers for va_arg before
-     * anything can overwrite them. */
+     * anything can overwrite them: into each va_start's own frame object,
+     * or once into the caller's area. */
+    bool homed = false;
     for (size_t index = 0; index < anvil_mir_num_instrs(emit->mir); index++) {
         anvil_mir_instr_info_t info;
-        if (anvil_mir_get_instr_info(emit->mir, index, &info) && info.op == ANVIL_MIR_OP_VA_START) {
-            if (!emit->desc->abi_ops->emit_va_register_save)
-                emit->failed = true;
-            else
-                emit->desc->abi_ops->emit_va_register_save(emit, &info);
-            break;
-        }
+        if (!anvil_mir_get_instr_info(emit->mir, index, &info) || info.op != ANVIL_MIR_OP_VA_START || (homed && info.frame_slot < 0))
+            continue;
+        if (!emit->desc->abi_ops->emit_va_register_save)
+            emit->failed = true;
+        else
+            emit->desc->abi_ops->emit_va_register_save(emit, index, &info);
+        homed = true;
     }
 }
 
@@ -1101,8 +1110,10 @@ static void ppc_emit_epilogue(ppc_mir_emit_t *emit, const char *exit)
         }
 
         if (emit->frame_pointer) {
-            anvil_strbuf_appendf(&emit->code, "\t%s %%r0, %u(%%r31)\n", ppc_register_form(emit, PPC_LOAD), emit->desc->lr_save_offset);
-            anvil_strbuf_appendf(&emit->code, "\tmtlr %%r0\n\t.cfi_restore %d\n", PPC_DWARF_LR);
+            if (emit->saves_lr) {
+                anvil_strbuf_appendf(&emit->code, "\t%s %%r0, %u(%%r31)\n", ppc_register_form(emit, PPC_LOAD), emit->desc->lr_save_offset);
+                anvil_strbuf_appendf(&emit->code, "\tmtlr %%r0\n\t.cfi_restore %d\n", PPC_DWARF_LR);
+            }
             /* r31 holds the caller's SP: reload r31 while the frame is
              * still allocated, then release it (also after dynamic
              * allocation). */
@@ -1112,8 +1123,10 @@ static void ppc_emit_epilogue(ppc_mir_emit_t *emit, const char *exit)
             anvil_strbuf_appendf(&emit->code, "\t.cfi_restore %d\n", PPC_FRAME_POINTER);
             ppc_emit_cfa_move(emit, PPC_STACK_POINTER, PPC_CALLER_SP_GPR);
         } else {
-            ppc_emit_mem_access(emit, ppc_register_form(emit, PPC_LOAD), "%r0", "%r1", (int64_t)emit->frame_size + emit->desc->lr_save_offset);
-            anvil_strbuf_appendf(&emit->code, "\tmtlr %%r0\n\t.cfi_restore %d\n", PPC_DWARF_LR);
+            if (emit->saves_lr) {
+                ppc_emit_mem_access(emit, ppc_register_form(emit, PPC_LOAD), "%r0", "%r1", (int64_t)emit->frame_size + emit->desc->lr_save_offset);
+                anvil_strbuf_appendf(&emit->code, "\tmtlr %%r0\n\t.cfi_restore %d\n", PPC_DWARF_LR);
+            }
             /* Release the frame: an add, or the back chain beyond reach. */
             if (ppc_simm16(emit->frame_size))
                 anvil_strbuf_appendf(&emit->code, "\taddi %%r1, %%r1, %d\n", emit->frame_size);
@@ -2260,9 +2273,18 @@ static void ppc_emit_unary(ppc_mir_emit_t *emit, size_t instr_index, const anvil
     }
 }
 
+/* Whether frame slot `slot` has an address: any slot of a frame, and in a
+ * function without one (r1 then the caller's SP) an incoming slot. */
+static bool ppc_slot_addressable(const ppc_mir_emit_t *emit, int slot)
+{
+    anvil_mir_frame_slot_info_t info;
+    return slot >= 0 && (size_t)slot < emit->num_frame_slot_offsets &&
+           (emit->has_frame || (anvil_mir_get_frame_slot_info(emit->mir, slot, &info) && info.incoming));
+}
+
 void ppc_emit_frame_slot_address(ppc_mir_emit_t *emit, int dst, int frame_slot, int64_t addend)
 {
-    if (!emit->has_frame || frame_slot < 0 || (size_t)frame_slot >= emit->num_frame_slot_offsets) {
+    if (!ppc_slot_addressable(emit, frame_slot)) {
         emit->failed = true;
         return;
     }
@@ -2976,7 +2998,7 @@ static bool ppc_frame_base(ppc_mir_emit_t *emit, anvil_mir_vreg_t base, const ch
     int64_t extra;
     if (anvil_mir_isel_materialize(&emit->isel, base) || !anvil_mir_isel_frame_address(&emit->isel, base, &slot, &extra))
         return false;
-    if (!emit->has_frame || slot < 0 || (size_t)slot >= emit->num_frame_slot_offsets) {
+    if (!ppc_slot_addressable(emit, slot)) {
         emit->failed = true;
         return false;
     }
@@ -3083,7 +3105,7 @@ static void ppc_emit_store(ppc_mir_emit_t *emit, size_t instr_index)
 static void ppc_emit_incoming_stack_arg(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
 {
     int frame_offset = 0;
-    if (!emit->has_frame || !info->has_imm || !anvil_mir_isel_stack_offset(info->imm, (int)emit->desc->incoming_arg_offset, &frame_offset)) {
+    if (!info->has_imm || !anvil_mir_isel_stack_offset(info->imm, (int)emit->desc->incoming_arg_offset, &frame_offset)) {
         emit->failed = true;
         return;
     }

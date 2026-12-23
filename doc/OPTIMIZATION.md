@@ -225,6 +225,7 @@ Replaces expensive operations with cheaper equivalents.
 | `cmp t, u`, `t` an exact truncation of `x` | `x` against `u` extended by `t`'s signedness (a constant widened) | An order only where `x`'s type has `t`'s signedness |
 | `a % b` with `a / b` in its block | `a - q * b`, `q` the division's | Divisor not constant; a division after the remainder moves up when no call lies between (the remainder traps for the same divisors) |
 | `a * b + c` (FP) | `fma(a, b, c)` | `anvil_func_set_fp_contraction` and a target FMA |
+| `x * 2.0`, `2.0 * x` (f32, f64; a vector of them times a splat of 2.0 where the target adds its lanes) | `x + x` | An IEEE format (`anvil_fp_format_is_ieee`): both round the exact `2x` alike in every mode, overflow alike, keep a zero's sign and quiet a NaN operand, so the value and the exceptions match; after the contractions, which keep `x * 2.0 + c` one FMA |
 | `lo <= x && x <= hi` | `(x - lo) u<= hi - lo` | Constants `lo <= hi` (an i1 `and` or the select forms) |
 | `select(x < lo, lo, select(x > hi, hi, x))` | `select(m < lo, lo, m)`, `m` the inner select | See below |
 | `ext(a) == ext(b)`, `sext(c) != C` | `a == b`, `c != C` | Extensions of one narrow type; a constant within the extended value's range |
@@ -408,7 +409,12 @@ index. Constant offsets from one root decide by their ranges; two different
 roots that are each a global variable or a stack allocation never alias,
 whatever their indexes, as pointers keep their object's provenance through
 address arithmetic (doc/IR.md); anything else (a pointer parameter, a loaded
-pointer) may alias.
+pointer) may alias. Whether a function only reads the object a pointer
+addresses (`anvil_memory_only_read`: every use of it and of the addresses
+computed from it is pointer arithmetic, a load's address, a block copy's
+source, a block compare's operand or a call's by-value argument) lets the
+code generators read a by-value argument in the caller's copy
+(doc/BACKENDS.md, "Aggregates by value in memory").
 
 ### Common Subexpression Elimination (`ANVIL_PASS_COMMON_SUBEXPR`)
 
@@ -1003,7 +1009,29 @@ preparation also reads.
 
 `src/opt/codegen_prepare.c` runs once after the pipeline, at O1 and above,
 before a backend lowers the module; its rewrites are described with the
-MachineIR pipeline in doc/BACKENDS.md.  It ends with marks the backends
+MachineIR pipeline in doc/BACKENDS.md.  It starts with the aggregates passed
+or returned by value that the target moves in registers
+(`src/opt/aggregate_registers.c`, where SROA and mem2reg are enabled): the
+target names their parts (`anvil_backend_ops_t.aggregate_register_parts`,
+from each ABI descriptor's classification), and the function works on an
+object of its own, copied part by part at the boundary: a BYVAL parameter's
+at the entry (unless a branch returns to the entry block), an SRET
+parameter's into the target's object before each return, a call's BYVAL
+argument into a fresh object just before the call and its SRET result out
+of one just after (declared parameters only, not variadic ones).  SROA,
+mem2reg, constant folding, copy propagation and DCE (those enabled) then run
+on the function, so the fields flow as scalars and the target's objects keep one
+store and one load of each part, which MachineIR forwards (doc/BACKENDS.md,
+"Aggregates by value in registers").  Then a load read only by a bitcast
+between an integer and a floating type of one size loads the bitcast's type,
+and a store of such a bitcast stores its operand, through the address cast
+to point to it (`access_unconverted`, where the CPU has the architecture's
+`exact_float_features`, as a floating access would not keep the bits
+otherwise; the loads first, the stores after, a bitcast they leave unused
+removed; non-volatile accesses through an address of pointer type only, so
+not a global used as its own address): a struct
+copied in words then moves its floating fields without a transfer between
+register files, or a split into words on a 32-bit target.  It ends with marks the backends
 read: a narrow signed load whose sign nothing observes (`sign_unobserved`,
 doc/BACKENDS.md), and a `CTLZ` or `CTTZ` whose
 operand is never zero where its count is read (`operand_nonzero`): the
@@ -1062,11 +1090,27 @@ use of its address must be a constant-index GEP or STRUCT_GEP, a pointer
 BITCAST (same offset), or a non-volatile scalar load or store. Any other use
 (an escape, an aggregate access, a variable index) keeps the object whole.
 Accesses at one offset share a slice when their types are equal, or when both
-are integers of the same size (not `i1`). A copy of a struct in words then
-reads the fields that its code writes. Such an access whose type is not its
-slice's goes through a value BITCAST: a load becomes a load of the slice type
-plus a bitcast, a store stores the bitcast value. Partly overlapping accesses
-keep the object whole. Every instruction and allocation precedes the rewrite.
+are scalars of the same size (not `i1`): integers of either signedness,
+floating point and pointers alike. A copy of a struct in words then reads the
+fields that its code writes, whatever their types (`double` fields copied as
+`u64`, pointers as integers of their size, a union read as another member of
+its size). The slice takes the first floating or pointer type among its
+accesses, else the first integer one, as the integer accesses are the copies;
+where the CPU lacks the architecture's `exact_float_features` (its floating
+loads need not keep every bit pattern, doc/BACKENDS.md), a floating slice
+that a store of another type writes (an integer or pointer of its size, or a
+wider access over it) becomes the integer of its size. Such an access whose type is not its slice's goes through a value BITCAST: a
+load becomes a load of the slice type plus a bitcast, a store stores the
+bitcast value. The slices are the accessed ranges that contain no other one;
+a wider access over several of them (a register-sized part of a small struct
+copied by value, `{ int, int }` read as a `u64`) assembles them: a load
+zero-extends each slice's bits into an unsigned integer of its size, shifts
+them to their place in the target's byte order and ors them together (bytes
+no slice holds read as zero), then converts the result to its type; a store
+takes each slice's bits out of its value by shifts and truncations. A wide
+store must cover its slices without a gap, and no wide access may hold an
+`i1` slice. Partly overlapping accesses keep the object whole. Every
+instruction and allocation precedes the rewrite.
 
 ### Promotion to SSA (`ANVIL_PASS_MEM2REG`) - O1
 
@@ -1696,3 +1740,4 @@ The pass manager is **not** thread-safe. Each thread should have its own context
 | `src/opt/known_bits.c` | Known bits |
 | `src/opt/sroa.c` | Scalar replacement of aggregates |
 | `src/opt/codegen_prepare.c` | Codegen preparation and the marks the backends read |
+| `src/opt/aggregate_registers.c` | Codegen preparation: by-value aggregates copied part by part where the target moves them in registers |

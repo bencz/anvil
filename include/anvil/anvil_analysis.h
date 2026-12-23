@@ -254,6 +254,14 @@ const anvil_value_t *anvil_memory_root(const anvil_value_t *pointer);
 /* Whether `pointer` addresses a read-only global (anvil_global_set_constant)
  * through any address arithmetic: nothing writes the memory it reads. */
 bool anvil_memory_read_only(const anvil_value_t *pointer);
+/* Whether `func` only reads the object `pointer` (a parameter, say)
+ * addresses: every use of it and of the addresses computed from it
+ * (anvil_memory_root) is pointer arithmetic, the address of a load, the
+ * source of a block copy or move, an operand of a block compare or a call's
+ * by-value argument (the call passes a copy).  Then nothing in the function
+ * writes the object or lets its address go elsewhere (a store of it, any
+ * other call argument, a phi, a compare, a conversion to an integer). */
+bool anvil_memory_only_read(const anvil_func_t *func, const anvil_value_t *pointer);
 /* Succeeds only for a complete range inside a known stack/global object. */
 bool anvil_memory_bounded_range(const anvil_value_t *pointer, size_t size, const anvil_value_t **object, size_t *offset);
 /* Whether an access of `size` bytes at `pointer` cannot fault: its range

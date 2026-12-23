@@ -2,6 +2,7 @@
 #include <anvil/anvil_opt.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static bool narrow_case(int value, bool modulo)
 {
@@ -778,6 +779,95 @@ static bool offset_equalities(void)
     return true;
 }
 
+/* x * 2.0 and 2.0 * x (f64, f32) become x + x under IEEE arithmetic on
+ * every target; a product by 2.5 or -2.0 stays, and so does every product
+ * under the hexadecimal format (S/370, and z/Architecture set to it).
+ * With contraction on a target with FMA, x * 2.0 + c is one FMA.  A
+ * <2 x double> times a splat of 2.0 becomes a lane add where the target
+ * adds those lanes (checked in the IR alone: a target without the vector
+ * unit takes no such product to code generation). */
+static bool doubling_folds(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_fp_format_t format;
+        bool ieee;
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, ANVIL_FP_UNSPECIFIED, true}, {ANVIL_ARCH_X86, ANVIL_FP_UNSPECIFIED, true}, {ANVIL_ARCH_ARM64, ANVIL_FP_UNSPECIFIED, true},
+        {ANVIL_ARCH_PPC32, ANVIL_FP_UNSPECIFIED, true},  {ANVIL_ARCH_PPC64, ANVIL_FP_UNSPECIFIED, true}, {ANVIL_ARCH_PPC64LE, ANVIL_FP_UNSPECIFIED, true},
+        {ANVIL_ARCH_ZARCH, ANVIL_FP_UNSPECIFIED, true},  {ANVIL_ARCH_ZARCH, ANVIL_FP_HFP, false},       {ANVIL_ARCH_S370, ANVIL_FP_UNSPECIFIED, false},
+    };
+    bool valid = true;
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+        if (cases[c].format != ANVIL_FP_UNSPECIFIED)
+            anvil_ctx_set_fp_format(ctx, cases[c].format);
+        anvil_module_t *module = anvil_module_create(ctx, "doubling");
+        anvil_type_t *f64 = anvil_type_f64(ctx), *f32 = anvil_type_f32(ctx);
+        anvil_type_t *params[] = {f64, f32};
+        anvil_func_t *function = anvil_func_create(module, "twice", anvil_type_func(ctx, f64, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+        anvil_value_t *x = anvil_func_get_param(function, 0), *y = anvil_func_get_param(function, 1);
+        anvil_value_t *wide = anvil_build_fmul(ctx, x, anvil_const_f64(ctx, 2.0), "wide");
+        anvil_value_t *narrow = anvil_build_fpext(ctx, anvil_build_fmul(ctx, anvil_const_f32(ctx, 2.0f), y, "narrow"), f64, "narrow.wide");
+        anvil_value_t *kept = anvil_build_fmul(ctx, x, anvil_const_f64(ctx, 2.5), "kept");
+        anvil_value_t *negated = anvil_build_fmul(ctx, x, anvil_const_f64(ctx, -2.0), "negated");
+        anvil_value_t *sum = anvil_build_fadd(ctx, anvil_build_fadd(ctx, wide, narrow, "first"), anvil_build_fadd(ctx, kept, negated, "second"), "sum");
+        anvil_build_ret(ctx, sum);
+
+        anvil_func_t *fused = anvil_func_create(module, "fused", anvil_type_func(ctx, f64, params, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_func_set_fp_contraction(fused, true);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(fused));
+        anvil_value_t *z = anvil_func_get_param(fused, 0);
+        anvil_build_ret(ctx, anvil_build_fadd(ctx, anvil_build_fmul(ctx, z, anvil_const_f64(ctx, 2.0), "product"), anvil_const_f64(ctx, 1.5), "fused"));
+
+        anvil_module_t *vector_module = anvil_module_create(ctx, "doubling_lanes");
+        anvil_type_t *lanes_type = anvil_type_vector(ctx, f64, 2);
+        anvil_func_t *lanes = anvil_func_create(vector_module, "lanes", anvil_type_func(ctx, lanes_type, &lanes_type, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(lanes));
+        anvil_value_t *two = anvil_build_splat(ctx, anvil_const_f64(ctx, 2.0), lanes_type, "two");
+        anvil_build_ret(ctx, anvil_build_fmul(ctx, two, anvil_func_get_param(lanes, 0), "doubled"));
+
+        anvil_pass_result_t status = anvil_pass_strength_reduce(function);
+        anvil_pass_result_t fused_status = anvil_pass_strength_reduce(fused);
+        anvil_pass_result_t lanes_status = anvil_pass_strength_reduce(lanes);
+        bool adds_lanes = cases[c].ieee && anvil_vector_shape_cost(ctx, ANVIL_OP_FADD, lanes_type, ANVIL_VECTOR_SHAPE_LANES) != 0;
+        size_t lane_products = 0, lane_doublings = 0;
+        for (anvil_instr_t *instr = lanes->entry->first; instr; instr = instr->next) {
+            lane_products += instr->op == ANVIL_OP_FMUL;
+            lane_doublings += instr->op == ANVIL_OP_FADD && instr->operands[0] == anvil_func_get_param(lanes, 0) && instr->operands[1] == instr->operands[0];
+        }
+        size_t products = 0, doublings = 0, fmas = 0, fused_doublings = 0;
+        for (anvil_instr_t *instr = function->entry->first; instr; instr = instr->next) {
+            products += instr->op == ANVIL_OP_FMUL;
+            doublings += instr->op == ANVIL_OP_FADD && instr->operands[0] == instr->operands[1] && (instr->operands[0] == x || instr->operands[0] == y);
+        }
+        for (anvil_instr_t *instr = fused->entry->first; instr; instr = instr->next) {
+            fmas += instr->op == ANVIL_OP_FMA;
+            fused_doublings += instr->op == ANVIL_OP_FADD && instr->operands[0] == instr->operands[1];
+        }
+        bool has_fma = anvil_vector_shape_cost(ctx, ANVIL_OP_FMA, f64, ANVIL_VECTOR_SHAPE_SCALAR) != 0;
+        char error[256] = {0};
+        char *assembly = NULL;
+        size_t length = 0;
+        bool ok = anvil_func_verify(function, error, sizeof(error)) && anvil_func_verify(fused, error, sizeof(error)) &&
+                  (cases[c].ieee ? status == ANVIL_PASS_RUN_CHANGED && products == 2 && doublings == 2 : products == 4 && doublings == 0) &&
+                  fused_status != ANVIL_PASS_RUN_ERROR && (has_fma ? fmas == 1 && fused_doublings == 0 : fused_doublings == (cases[c].ieee ? 1u : 0u)) &&
+                  lanes_status != ANVIL_PASS_RUN_ERROR && anvil_func_verify(lanes, error, sizeof(error)) &&
+                  (adds_lanes ? lane_products == 0 && lane_doublings == 1 : lane_products == 1 && lane_doublings == 0) &&
+                  anvil_module_codegen(module, &assembly, &length) == ANVIL_OK;
+        if (!ok)
+            fprintf(stderr, "doubling arch %d format %d: status=%d products=%zu doublings=%zu fmas=%zu fused=%zu lanes=%zu/%zu error=%s\n",
+                    (int)cases[c].arch, (int)cases[c].format, status, products, doublings, fmas, fused_doublings, lane_products, lane_doublings, error);
+        valid &= ok;
+        free(assembly);
+        anvil_module_destroy(vector_module);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    return valid;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -791,7 +881,7 @@ int main(void)
 
     return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() &&
                    widened_division() && mul_high_folds() && constant_loads() && bitcast_folds() && select_folds() && negation_folds() && boolean_compares() &&
-                   widened_carried() && division_pricing() && reciprocal_allocation_failures() && offset_equalities()
+                   widened_carried() && division_pricing() && reciprocal_allocation_failures() && offset_equalities() && doubling_folds()
                ? 0
                : 1;
 }

@@ -1140,6 +1140,11 @@ static void test_local_array_i8_store_address(void)
             anvil_value_t *p1 = anvil_build_gep(ctx, arr, buf, idx1, 2, "p1");
             anvil_build_store(ctx, a, p0);
             anvil_build_store(ctx, b, p1);
+            /* The loads in another block: within one, the stored values
+             * would be forwarded and the array left unused. */
+            anvil_block_t *next = anvil_block_create(fn, "next");
+            anvil_build_br(ctx, next);
+            anvil_set_insert_point(ctx, next);
             anvil_value_t *l0 = anvil_build_load(ctx, i8, p0, "l0");
             anvil_value_t *l1 = anvil_build_load(ctx, i8, p1, "l1");
             anvil_value_t *e0 = anvil_build_sext(ctx, l0, i32, "e0");
@@ -1191,6 +1196,9 @@ static void test_small_struct_return_pair(void)
             anvil_value_t *fy = anvil_build_struct_gep(ctx, pt, p, 1, "fy");
             anvil_build_store(ctx, a, fx);
             anvil_build_store(ctx, b, fy);
+            anvil_block_t *next = anvil_block_create(fn, "next");
+            anvil_build_br(ctx, next);
+            anvil_set_insert_point(ctx, next);
             anvil_value_t *v = anvil_build_load(ctx, pt, p, "v");
             anvil_build_ret(ctx, v);
 

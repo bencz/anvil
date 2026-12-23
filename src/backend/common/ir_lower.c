@@ -1,4 +1,5 @@
 #include "ir_lower.h"
+#include "anvil/anvil_analysis.h"
 #include "mir_isel.h"
 #include "narrow_mir.h"
 #include "parallel_move.h"
@@ -202,6 +203,21 @@ bool anvil_ir_sibling_args_fit(const anvil_ir_lower_t *lower, size_t first, int6
     int reach = 0;
     return anvil_mir_stack_args_reach(lower->mir, first, 1, &reach) && reach <= lower->incoming_stack_bytes &&
            reserved <= lower->incoming_stack_bytes;
+}
+
+bool anvil_ir_byval_in_place(anvil_ir_lower_t *lower, const anvil_value_t *param, size_t size, size_t align, int64_t offset,
+                             anvil_agg_target_t target, anvil_mir_vreg_t *object)
+{
+    *object = ANVIL_MIR_NO_VREG;
+    /* The alignment the area gives the offset: its lowest set bit, at most
+     * the stack's. */
+    uint64_t placed = offset > 0 ? (uint64_t)offset & (~(uint64_t)offset + 1) : lower->stack_alignment;
+    if (placed > lower->stack_alignment)
+        placed = lower->stack_alignment;
+    if (!size || offset < 0 || align > placed || !anvil_memory_only_read(lower->func, param))
+        return true;
+    *object = anvil_agg_slot_address(lower->mir, anvil_mir_add_incoming_slot(lower->mir, size, (uint32_t)placed, offset), target);
+    return *object != ANVIL_MIR_NO_VREG;
 }
 
 bool anvil_ir_finish_sibling_call(anvil_ir_lower_t *lower, const anvil_instr_t *exit, size_t first, bool has_ret_imm, int64_t ret_imm)

@@ -9,9 +9,13 @@ anvil_mir_vreg_t anvil_agg_frame_object(anvil_mir_func_t *mir, size_t size, size
         return ANVIL_MIR_NO_VREG;
     if (align < 8)
         align = 8;
-    int slot = anvil_mir_add_frame_slot(mir, size, (uint32_t)align);
-    anvil_mir_vreg_t address = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, (uint16_t)(target.word * 8), false);
-    if (slot < 0 || address == ANVIL_MIR_NO_VREG || !anvil_mir_add_frame_addr(mir, address, slot))
+    return anvil_agg_slot_address(mir, anvil_mir_add_frame_slot(mir, size, (uint32_t)align), target);
+}
+
+anvil_mir_vreg_t anvil_agg_slot_address(anvil_mir_func_t *mir, int slot, anvil_agg_target_t target)
+{
+    anvil_mir_vreg_t address = slot >= 0 ? anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, (uint16_t)(target.word * 8), false) : ANVIL_MIR_NO_VREG;
+    if (address == ANVIL_MIR_NO_VREG || !anvil_mir_add_frame_addr(mir, address, slot))
         return ANVIL_MIR_NO_VREG;
     return address;
 }
@@ -108,6 +112,18 @@ anvil_agg_part_t anvil_agg_chunk(size_t size, size_t offset, anvil_agg_target_t 
 {
     size_t left = size - offset;
     return (anvil_agg_part_t){false, (unsigned)(left < target.word ? left : target.word), (unsigned)offset, 0};
+}
+
+size_t anvil_agg_register_parts(const anvil_agg_part_t *parts, size_t count, anvil_agg_target_t target, anvil_abi_part_t out[ANVIL_ABI_MAX_PARTS])
+{
+    if (count > ANVIL_ABI_MAX_PARTS)
+        return 0;
+    for (size_t index = 0; index < count; index++) {
+        if (!parts[index].fp && !direct(&parts[index], target))
+            return 0;
+        out[index] = (anvil_abi_part_t){parts[index].offset, parts[index].size, parts[index].fp};
+    }
+    return count;
 }
 
 bool anvil_agg_copy(anvil_mir_func_t *mir, anvil_mir_vreg_t from, anvil_mir_vreg_t to,

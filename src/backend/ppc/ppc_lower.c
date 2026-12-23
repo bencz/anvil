@@ -91,22 +91,6 @@ static anvil_agg_target_t ppc_agg_target(const ppc_mir_lower_t *lower)
     return ppc_agg_target_of(lower->desc);
 }
 
-/* Doubleword `index` of an aggregate's parameter image.  A whole aggregate
- * smaller than a doubleword is right-justified on big-endian targets. */
-static anvil_agg_part_t ppc_image_part(const ppc_mir_lower_t *lower, const ppc_agg_plan_t *plan, size_t index)
-{
-    anvil_agg_target_t target = ppc_agg_target(lower);
-    anvil_agg_part_t part = anvil_agg_chunk(plan->size, index * target.word, target);
-    if (plan->size < target.word && target.big_endian)
-        part.pad = target.word - part.size;
-    return part;
-}
-
-static size_t ppc_image_words(const ppc_mir_lower_t *lower, const ppc_agg_plan_t *plan)
-{
-    return (plan->size + lower->desc->word_size - 1) / lower->desc->word_size;
-}
-
 /* Leading members of a homogeneous floating aggregate that still get FPRs:
  * ELFv2 passes as many as fit, the rest in the doublewords of the image
  * from the first member left over (GPRs, then the stack). */
@@ -152,6 +136,31 @@ static anvil_mir_vreg_t ppc_incoming_value(ppc_mir_lower_t *lower, ppc_arg_loc_t
     return anvil_mir_add_instr_imm(lower->base.mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, loc.offset) ? value : ANVIL_MIR_NO_VREG;
 }
 
+/* BYVAL `param` read where the caller left it: when its whole image lies in
+ * memory from the object's first byte (no right-justified pad) and the
+ * function only reads it (anvil_ir_byval_in_place), *object receives its
+ * address and the state moves past the image; otherwise *object stays
+ * ANVIL_MIR_NO_VREG and the state is unchanged.  False on allocation
+ * failure. */
+static bool ppc_incoming_in_place(ppc_mir_lower_t *lower, const ppc_agg_plan_t *plan, const anvil_value_t *param, ppc_arg_state_t *state,
+                                  anvil_mir_vreg_t *object)
+{
+    *object = ANVIL_MIR_NO_VREG;
+    bool image = plan->placement == PPC_AGG_IMAGE || (plan->placement == PPC_AGG_REGS && ppc_hfa_parts_in_fprs(lower, plan, state) == 0);
+    if (!image || ppc_image_part(lower->desc, plan->size, 0).pad)
+        return true;
+    ppc_arg_state_t probe = *state;
+    probe.stack = (probe.stack + (int64_t)plan->slot_align - 1) & ~((int64_t)plan->slot_align - 1);
+    int64_t offset = probe.stack;
+    if (ppc_assign_word(lower, &probe).reg >= 0)
+        return true;
+    if (!anvil_ir_byval_in_place(&lower->base, param, plan->size, plan->align, offset, ppc_agg_target(lower), object))
+        return false;
+    if (*object != ANVIL_MIR_NO_VREG)
+        state->stack = offset + (int64_t)ppc_image_words(lower->desc, plan->size) * 8;
+    return true;
+}
+
 /* Fills the callee's copy of a BYVAL argument. */
 static bool lower_incoming_aggregate(ppc_mir_lower_t *lower, const ppc_agg_plan_t *plan, anvil_mir_vreg_t object, ppc_arg_state_t *state)
 {
@@ -171,7 +180,7 @@ static bool lower_incoming_aggregate(ppc_mir_lower_t *lower, const ppc_agg_plan_
                 return false;
         }
         if (in_fprs == plan->num_parts) {
-            state->stack += (int64_t)ppc_image_words(lower, plan) * 8;
+            state->stack += (int64_t)ppc_image_words(lower->desc, plan->size) * 8;
             return true;
         }
         /* The members past the last FPR arrive in their own doublewords. */
@@ -183,8 +192,8 @@ static bool lower_incoming_aggregate(ppc_mir_lower_t *lower, const ppc_agg_plan_
 
     if (first_word == 0)
         state->stack = (state->stack + (int64_t)plan->slot_align - 1) & ~((int64_t)plan->slot_align - 1);
-    for (size_t index = first_word; index < ppc_image_words(lower, plan); index++) {
-        anvil_agg_part_t part = ppc_image_part(lower, plan, index);
+    for (size_t index = first_word; index < ppc_image_words(lower->desc, plan->size); index++) {
+        anvil_agg_part_t part = ppc_image_part(lower->desc, plan->size, index);
         if (index == first_word && received) {
             part.offset += (unsigned)received;
             part.size -= (unsigned)received;
@@ -213,16 +222,22 @@ static bool lower_params(ppc_mir_lower_t *lower)
             if (!lower->desc->abi_ops->classify_aggregate(param->type->data.pointee, attr == ANVIL_PARAM_SRET, &plan))
                 return false;
             if (plan.placement == PPC_AGG_REGS || plan.placement == PPC_AGG_IMAGE) {
-                /* The callee's own copy of the argument, or the local
-                 * result object RET loads into the return registers. */
-                anvil_mir_vreg_t object = anvil_agg_frame_object(lower->base.mir, plan.size, plan.align, ppc_agg_target(lower));
+                /* The caller's copy read in place, the callee's own copy of
+                 * the argument, or the local result object RET loads into
+                 * the return registers. */
+                anvil_mir_vreg_t object = ANVIL_MIR_NO_VREG;
+                if (attr == ANVIL_PARAM_BYVAL && !ppc_incoming_in_place(lower, &plan, param, &state, &object))
+                    return false;
+                bool in_place = object != ANVIL_MIR_NO_VREG;
+                if (!in_place)
+                    object = anvil_agg_frame_object(lower->base.mir, plan.size, plan.align, ppc_agg_target(lower));
                 if (object == ANVIL_MIR_NO_VREG || !anvil_lower_vreg_put(&lower->base.values, param, object))
                     return false;
                 if (attr == ANVIL_PARAM_SRET) {
                     lower->sret_in_regs = true;
                     lower->sret_plan = plan;
                     lower->sret_object = object;
-                } else if (!lower_incoming_aggregate(lower, &plan, object, &state)) {
+                } else if (!in_place && !lower_incoming_aggregate(lower, &plan, object, &state)) {
                     return false;
                 }
                 continue;
@@ -401,7 +416,7 @@ static bool lower_outgoing_aggregate(ppc_mir_lower_t *lower, const ppc_agg_plan_
                 return false;
         }
         if (in_fprs == plan->num_parts) {
-            state->stack += (int64_t)ppc_image_words(lower, plan) * 8;
+            state->stack += (int64_t)ppc_image_words(lower->desc, plan->size) * 8;
             return true;
         }
         state->fpr = desc->num_fpr_arg_regs;
@@ -411,8 +426,8 @@ static bool lower_outgoing_aggregate(ppc_mir_lower_t *lower, const ppc_agg_plan_
 
     if (first_word == 0)
         state->stack = (state->stack + (int64_t)plan->slot_align - 1) & ~((int64_t)plan->slot_align - 1);
-    for (size_t index = first_word; index < ppc_image_words(lower, plan); index++) {
-        anvil_agg_part_t part = ppc_image_part(lower, plan, index);
+    for (size_t index = first_word; index < ppc_image_words(lower->desc, plan->size); index++) {
+        anvil_agg_part_t part = ppc_image_part(lower->desc, plan->size, index);
         anvil_mir_vreg_t value = anvil_agg_load_part(lower->base.mir, &part, src, target);
         if (value == ANVIL_MIR_NO_VREG || !ppc_outgoing_value(lower, ppc_assign_word(lower, state), value, args))
             return false;

@@ -162,6 +162,12 @@ void anvil_mir_func_set_frame_reach(anvil_mir_func_t *func, int64_t bytes)
         func->frame_reach = bytes;
 }
 
+void anvil_mir_func_set_keep_frame_memory(anvil_mir_func_t *func, bool keep)
+{
+    if (func)
+        func->keep_frame_memory = keep;
+}
+
 void anvil_mir_func_set_recompute_costs(anvil_mir_func_t *func, anvil_mir_expensive_constant_fn expensive, void *user, bool symbol_addresses_expensive)
 {
     if (func) {
@@ -413,7 +419,6 @@ bool anvil_mir_needs_frame_record(const anvil_mir_func_t *func)
             break;
         case ANVIL_MIR_OP_CALL_STACK_ARG:
         case ANVIL_MIR_OP_DYN_ALLOCA:
-        case ANVIL_MIR_OP_INCOMING_STACK_ARG:
         case ANVIL_MIR_OP_VA_START:
             return true;
         default:
@@ -789,6 +794,26 @@ bool anvil_mir_set_frame_slot_source(anvil_mir_func_t *func, int frame_slot, con
     return true;
 }
 
+int anvil_mir_add_incoming_slot(anvil_mir_func_t *func, size_t size_bytes, uint32_t align_bytes, int64_t offset)
+{
+    if (offset < 0 || offset > INT_MAX - (int64_t)size_bytes)
+        return -1;
+    int slot = anvil_mir_add_frame_slot(func, size_bytes, align_bytes);
+    if (slot >= 0) {
+        func->frame_slots[slot].incoming = true;
+        func->frame_slots[slot].incoming_offset = offset;
+    }
+    return slot;
+}
+
+bool anvil_mir_has_local_frame_slots(const anvil_mir_func_t *func)
+{
+    for (size_t slot = 0; func && slot < func->num_frame_slots; slot++)
+        if (!func->frame_slots[slot].incoming && func->frame_slots[slot].size_bytes)
+            return true;
+    return false;
+}
+
 bool anvil_mir_layout_frame_slots(const anvil_mir_func_t *func,
                                   int start,
                                   uint32_t default_align,
@@ -803,6 +828,10 @@ bool anvil_mir_layout_frame_slots(const anvil_mir_func_t *func,
     int64_t offset = start;
     for (size_t i = 0; i < func->num_frame_slots; i++) {
         const anvil_mir_frame_slot_info_t *slot = &func->frame_slots[i];
+        if (slot->incoming) {
+            offsets[i] = 0;
+            continue;
+        }
         uint32_t align = slot->align_bytes ? slot->align_bytes : default_align;
         if (align == 0)
             align = 1;
@@ -869,6 +898,18 @@ bool anvil_mir_layout_slots(const anvil_mir_func_t *func, int start, const anvil
         free(frame);
         free(spill);
         return false;
+    }
+    /* Address = base - offset when record_end, base + offset otherwise. */
+    for (size_t i = 0; i < frames; i++) {
+        const anvil_mir_frame_slot_info_t *slot = &func->frame_slots[i];
+        int64_t place = (int64_t)rules->incoming_base + slot->incoming_offset;
+        if (slot->incoming && place > INT_MAX) {
+            free(frame);
+            free(spill);
+            return false;
+        }
+        if (slot->incoming)
+            frame[i] = (int)(rules->record_end ? -place : place);
     }
     *frame_offsets = frame;
     *num_frame = frames;
@@ -8172,20 +8213,62 @@ static bool mir_pure_operation(const anvil_mir_instr_t *instr)
     return true;
 }
 
+/* A read that cannot fault: an incoming stack argument, or a plain load
+ * within a frame slot through its address (`slot_of`, as
+ * mir_frame_addresses gives it). */
+static bool mir_read_cannot_fault(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, const int *slot_of)
+{
+    if (instr->op == ANVIL_MIR_OP_INCOMING_STACK_ARG)
+        return true;
+    if (instr->op != ANVIL_MIR_OP_LOAD || instr->num_uses != 1 || instr->uses[0] >= func->num_vregs || slot_of[instr->uses[0]] < 0 ||
+        instr->memory_access.is_volatile || instr->index_scale || instr->symbol)
+        return false;
+    int64_t offset = instr->has_imm ? instr->imm : 0;
+    size_t size = anvil_mir_size_bytes(func->vregs[instr->def].size_bits);
+    size_t slot = func->frame_slots[slot_of[instr->uses[0]]].size_bytes;
+    return offset >= 0 && (uint64_t)offset <= slot && size <= slot - (size_t)offset;
+}
+
+/* The frame slot each value holds the address of when FRAME_ADDR of that
+ * slot alone defines it (-1: none). */
+static void mir_frame_addresses(const anvil_mir_func_t *func, int *slot_of)
+{
+    for (size_t v = 0; v < func->num_vregs; v++)
+        slot_of[v] = -1;
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        if (instr->def >= func->num_vregs)
+            continue;
+        bool frame = instr->op == ANVIL_MIR_OP_FRAME_ADDR && !instr->symbol && !instr->num_uses && !instr->has_imm && instr->frame_slot >= 0 &&
+                     (size_t)instr->frame_slot < func->num_frame_slots;
+        int *slot = &slot_of[instr->def];
+        if (frame && *slot == -1)
+            *slot = instr->frame_slot;
+        else if (!frame || *slot != instr->frame_slot)
+            *slot = -2;
+    }
+    for (size_t v = 0; v < func->num_vregs; v++)
+        if (slot_of[v] < 0 || func->vregs[v].has_fixed_reg || func->vregs[v].is_live_in)
+            slot_of[v] = -1;
+}
+
 /* Pure operations whose results nothing reads (the copy out of a call's
- * result register when the result goes unused, say) go, and then what only
- * they read. */
+ * result register when the result goes unused, say) go, and reads that
+ * cannot fault, and then what only they read. */
 static bool mir_remove_dead_values(anvil_mir_func_t *func)
 {
     if (!func->num_instrs || !func->num_vregs)
         return true;
     size_t *uses = calloc(func->num_vregs, sizeof(size_t));
     bool *dead = calloc(func->num_instrs, sizeof(bool));
-    if (!uses || !dead) {
+    int *slot_of = calloc(func->num_vregs, sizeof(int));
+    if (!uses || !dead || !slot_of) {
         free(uses);
         free(dead);
+        free(slot_of);
         return false;
     }
+    mir_frame_addresses(func, slot_of);
     for (size_t i = 0; i < func->num_instrs; i++)
         for (size_t u = 0; u < func->instrs[i].num_uses; u++)
             if (func->instrs[i].uses[u] < func->num_vregs)
@@ -8196,7 +8279,8 @@ static bool mir_remove_dead_values(anvil_mir_func_t *func)
         for (size_t i = func->num_instrs; i-- > 0;) {
             const anvil_mir_instr_t *instr = &func->instrs[i];
             anvil_mir_vreg_t def = instr->def;
-            if (dead[i] || def >= func->num_vregs || uses[def] || func->vregs[def].has_fixed_reg || func->vregs[def].is_live_in || !mir_pure_operation(instr))
+            if (dead[i] || def >= func->num_vregs || uses[def] || func->vregs[def].has_fixed_reg || func->vregs[def].is_live_in ||
+                (!mir_pure_operation(instr) && !mir_read_cannot_fault(func, instr, slot_of)))
                 continue;
             dead[i] = true;
             again = true;
@@ -8210,6 +8294,7 @@ static bool mir_remove_dead_values(anvil_mir_func_t *func)
         mir_remove_marked(func, dead);
     free(uses);
     free(dead);
+    free(slot_of);
     return true;
 }
 
@@ -8286,6 +8371,205 @@ static bool mir_fold_frame_offsets(anvil_mir_func_t *func)
     return true;
 }
 
+/* Frame slots no address of which escapes: every FRAME_ADDR of the slot
+ * defines a value only that instruction defines, read only as the base of
+ * plain loads and stores (not indexed, volatile, byte-reversed or
+ * widening), and no other instruction names the slot.  `slot_of` maps each
+ * frame address to its slot (-1: none); `escapes` marks the other slots. */
+static void mir_private_frame_slots(const anvil_mir_func_t *func, int *slot_of, bool *escapes)
+{
+    for (size_t v = 0; v < func->num_vregs; v++)
+        slot_of[v] = -1;
+    for (size_t s = 0; s < func->num_frame_slots; s++)
+        if (func->frame_slots[s].incoming)
+            escapes[s] = true;
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        bool names_slot = instr->frame_slot >= 0 && (size_t)instr->frame_slot < func->num_frame_slots;
+        if (instr->op != ANVIL_MIR_OP_FRAME_ADDR || instr->symbol || instr->def >= func->num_vregs || func->vregs[instr->def].has_fixed_reg) {
+            if (names_slot)
+                escapes[instr->frame_slot] = true;
+            continue;
+        }
+        if (!names_slot)
+            continue;
+        if (slot_of[instr->def] >= 0 && slot_of[instr->def] != instr->frame_slot) {
+            escapes[slot_of[instr->def]] = true;
+            escapes[instr->frame_slot] = true;
+        }
+        slot_of[instr->def] = instr->frame_slot;
+    }
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        if (instr->def < func->num_vregs && slot_of[instr->def] >= 0 && instr->op != ANVIL_MIR_OP_FRAME_ADDR)
+            escapes[slot_of[instr->def]] = true;
+        bool plain = !instr->memory_access.is_volatile && !instr->byte_reversed && !instr->index_scale && !instr->widening && !instr->has_operand_reg &&
+                     !instr->has_result_reg && !instr->symbol;
+        for (size_t u = 0; u < instr->num_uses; u++) {
+            anvil_mir_vreg_t use = instr->uses[u];
+            if (use >= func->num_vregs || slot_of[use] < 0)
+                continue;
+            bool base = plain && ((instr->op == ANVIL_MIR_OP_LOAD && u == 0 && instr->num_uses == 1) || (instr->op == ANVIL_MIR_OP_STORE && u == 1 && instr->num_uses == 2));
+            if (!base)
+                escapes[slot_of[use]] = true;
+        }
+    }
+}
+
+/* A store into a private frame slot whose bytes a later load in the block
+ * may read from the stored value. */
+typedef struct {
+    int slot;
+    int64_t offset;
+    int64_t bytes;
+    anvil_mir_vreg_t value;
+} mir_frame_store_t;
+
+enum { MIR_FRAME_STORES = 32 };
+
+static int64_t mir_access_offset(const anvil_mir_instr_t *instr)
+{
+    return instr->has_imm ? instr->imm : 0;
+}
+
+/* A load from a private frame slot after a store of the same bytes in its
+ * block, of the same width, with nothing between them writing those bytes
+ * or redefining the stored value, is a copy of that value (a BITCAST from
+ * the other of the general and floating classes); a private slot no load
+ * reads then loses its stores and its bytes.
+ * The aggregate temporaries of calls, parameters and returns go this way
+ * once the IR moves their parts in registers; none goes while the function
+ * keeps its frame memory (anvil_mir_func_set_keep_frame_memory). */
+static bool mir_forward_frame_stores(anvil_mir_func_t *func)
+{
+    if (!func)
+        return false;
+    if (!func->num_frame_slots || !func->num_vregs || func->keep_frame_memory)
+        return true;
+    int *slot_of = malloc(func->num_vregs * sizeof(*slot_of));
+    bool *escapes = calloc(func->num_frame_slots, sizeof(*escapes));
+    bool *read = calloc(func->num_frame_slots, sizeof(*read));
+    bool *addressed = calloc(func->num_frame_slots, sizeof(*addressed));
+    bool *dead = calloc(func->num_instrs ? func->num_instrs : 1, sizeof(*dead));
+    if (!slot_of || !escapes || !read || !addressed || !dead) {
+        free(slot_of);
+        free(escapes);
+        free(read);
+        free(addressed);
+        free(dead);
+        return false;
+    }
+    mir_private_frame_slots(func, slot_of, escapes);
+
+    bool changed = false;
+    mir_frame_store_t stores[MIR_FRAME_STORES];
+    size_t count = 0;
+    /* A run of one block's instructions executes in order: the stores
+     * known are those since the run began. */
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        anvil_mir_instr_t *instr = &func->instrs[i];
+        if (i == 0 || instr->block != func->instrs[i - 1].block)
+            count = 0;
+        bool access = (instr->op == ANVIL_MIR_OP_LOAD && instr->num_uses == 1) || (instr->op == ANVIL_MIR_OP_STORE && instr->num_uses == 2);
+        anvil_mir_vreg_t base = access ? instr->uses[instr->op == ANVIL_MIR_OP_LOAD ? 0 : 1] : ANVIL_MIR_NO_VREG;
+        int slot = base < func->num_vregs ? slot_of[base] : -1;
+        anvil_mir_vreg_t value = instr->op == ANVIL_MIR_OP_LOAD ? instr->def : access ? instr->uses[0] : ANVIL_MIR_NO_VREG;
+        if (slot >= 0 && !escapes[slot] && value < func->num_vregs) {
+            const anvil_mir_vreg_info_t *info = &func->vregs[value];
+            int64_t offset = mir_access_offset(instr), bytes = (int64_t)anvil_mir_size_bytes(info->size_bits);
+            if (instr->op == ANVIL_MIR_OP_LOAD) {
+                size_t found = count;
+                bool same_class = false;
+                for (size_t k = 0; k < count && found == count; k++) {
+                    const anvil_mir_vreg_info_t *stored = &func->vregs[stores[k].value];
+                    bool scalar_classes = (stored->reg_class == ANVIL_MIR_REG_GPR || stored->reg_class == ANVIL_MIR_REG_FPR) &&
+                                          (info->reg_class == ANVIL_MIR_REG_GPR || info->reg_class == ANVIL_MIR_REG_FPR);
+                    if (stores[k].slot == slot && stores[k].offset == offset && stores[k].bytes == bytes && stored->size_bits == info->size_bits &&
+                        (stored->reg_class == info->reg_class || scalar_classes)) {
+                        found = k;
+                        same_class = stored->reg_class == info->reg_class;
+                    }
+                }
+                if (found < count) {
+                    instr->op = same_class ? ANVIL_MIR_OP_COPY : ANVIL_MIR_OP_BITCAST;
+                    instr->uses[0] = stores[found].value;
+                    instr->has_imm = false;
+                    instr->imm = 0;
+                    instr->memory_access = (anvil_memory_access_t){0};
+                    changed = true;
+                }
+            } else {
+                size_t kept = 0;
+                for (size_t k = 0; k < count; k++)
+                    if (stores[k].slot != slot || stores[k].offset + stores[k].bytes <= offset || offset + bytes <= stores[k].offset)
+                        stores[kept++] = stores[k];
+                count = kept;
+                const anvil_mir_vreg_info_t *stored = &func->vregs[value];
+                if (!stored->has_fixed_reg && !stored->is_live_in && value != base) {
+                    if (count == MIR_FRAME_STORES) {
+                        memmove(stores, stores + 1, (count - 1) * sizeof(*stores));
+                        count--;
+                    }
+                    stores[count++] = (mir_frame_store_t){slot, offset, bytes, value};
+                }
+            }
+        }
+        /* A value redefined no longer is what its store wrote. */
+        if (instr->def != ANVIL_MIR_NO_VREG) {
+            size_t kept = 0;
+            for (size_t k = 0; k < count; k++)
+                if (stores[k].value != instr->def)
+                    stores[kept++] = stores[k];
+            count = kept;
+        }
+    }
+
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        if (instr->op == ANVIL_MIR_OP_LOAD && instr->num_uses == 1 && instr->uses[0] < func->num_vregs && slot_of[instr->uses[0]] >= 0)
+            read[slot_of[instr->uses[0]]] = true;
+    }
+    size_t removed = 0;
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        int slot = instr->op == ANVIL_MIR_OP_STORE && instr->num_uses == 2 && instr->uses[1] < func->num_vregs ? slot_of[instr->uses[1]] : -1;
+        if (slot >= 0 && !escapes[slot] && !read[slot]) {
+            dead[i] = true;
+            removed++;
+        }
+    }
+    for (size_t v = 0; v < func->num_vregs; v++)
+        if (slot_of[v] >= 0)
+            addressed[slot_of[v]] = true;
+    for (size_t s = 0; s < func->num_frame_slots; s++)
+        if (!escapes[s] && !read[s] && addressed[s]) {
+            func->frame_slots[s].size_bytes = 0;
+            func->frame_slots[s].align_bytes = 1;
+            changed = true;
+        }
+    if (removed) {
+        size_t kept = 0;
+        for (size_t i = 0; i < func->num_instrs; i++) {
+            if (dead[i]) {
+                free_instr_contents(&func->instrs[i]);
+                continue;
+            }
+            func->instrs[kept++] = func->instrs[i];
+        }
+        func->num_instrs = kept;
+        recompute_block_instr_ranges(func);
+        changed = true;
+    }
+    free(slot_of);
+    free(escapes);
+    free(read);
+    free(addressed);
+    free(dead);
+    if (changed)
+        anvil_mir_clear_allocations(func);
+    return true;
+}
+
 bool anvil_mir_optimize_before_allocation(anvil_mir_func_t *func, anvil_mir_address_mode_fn legal, anvil_mir_expensive_constant_fn expensive,
                                           void *user)
 {
@@ -8297,8 +8581,8 @@ bool anvil_mir_optimize_before_allocation(anvil_mir_func_t *func, anvil_mir_addr
     /* PHI moves fold into their sources before a test block's copy gives
      * those sources a second definition.  The copies value numbering
      * leaves unread go before the address folds count readers. */
-    return anvil_mir_order_blocks(func) && (!legal || mir_distribute_address_constants(func, legal, user)) && anvil_mir_local_cse(func) &&
-           mir_remove_dead_values(func) && mir_fold_frame_offsets(func) &&
+    return mir_forward_frame_stores(func) && anvil_mir_order_blocks(func) && (!legal || mir_distribute_address_constants(func, legal, user)) &&
+           anvil_mir_local_cse(func) && mir_remove_dead_values(func) && mir_fold_frame_offsets(func) &&
            (!legal || anvil_mir_fold_address_arithmetic(func, legal, user)) &&
            anvil_mir_hoist_loop_constants(func, expensive, user) && mir_coalesce(func, true) && anvil_mir_duplicate_branch_targets(func, 4) &&
            mir_sink_exit_copies(func) && mir_remove_dead_values(func);

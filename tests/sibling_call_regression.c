@@ -40,7 +40,8 @@ static const target_t targets[] = {
     {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "\tb ", "\tbl ", NULL, true, false, NULL, true, ANVIL_CPU_GENERIC},
 };
 
-/* The printed function `name`: from its label to the next blank line. */
+/* The printed function `name`: from its label to the next blank line, the
+ * last line's newline included. */
 static char *function_text(const char *assembly, const char *name)
 {
     char label[64];
@@ -49,7 +50,7 @@ static char *function_text(const char *assembly, const char *name)
         const char *start = strstr(assembly, label);
         if (start) {
             const char *end = strstr(start + 1, "\n\n");
-            size_t length = end ? (size_t)(end - start) : strlen(start);
+            size_t length = end ? (size_t)(end - start) + 1 : strlen(start);
             char *text = malloc(length + 1);
             if (text) {
                 memcpy(text, start, length);

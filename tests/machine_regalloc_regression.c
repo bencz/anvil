@@ -952,6 +952,49 @@ static void test_dead_values_removed(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* Reads that cannot fault go like pure values when nothing reads them: an
+ * incoming stack argument, and a plain load within a frame slot (a local
+ * one or one over the incoming area).  A volatile load, one past the
+ * slot's end and one through an address with a second definition stay. */
+static void test_dead_reads_removed(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("mir_dead_reads");
+    int local = anvil_mir_add_frame_slot(fn, 16, 8), incoming = anvil_mir_add_incoming_slot(fn, 8, 8, 16);
+    anvil_mir_vreg_t argument = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t local_address = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t incoming_address = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t twice = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t loads[6];
+    for (size_t i = 0; i < 6; i++)
+        loads[i] = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_vreg_t local_use[] = {local_address}, incoming_use[] = {incoming_address}, twice_use[] = {twice};
+    anvil_memory_access_t observed = {0, true};
+    bool built = local >= 0 && incoming >= 0 && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, argument, 0) &&
+                 anvil_mir_add_frame_addr(fn, local_address, local) && anvil_mir_add_frame_addr(fn, incoming_address, incoming) &&
+                 anvil_mir_add_frame_addr(fn, twice, local) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, twice, 4096) &&
+                 anvil_mir_add_instr_imm_uses(fn, ANVIL_MIR_OP_LOAD, loads[0], local_use, 1, 8) &&
+                 anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, loads[1], incoming_use, 1) &&
+                 anvil_mir_add_instr_imm_uses(fn, ANVIL_MIR_OP_LOAD, loads[2], local_use, 1, 12) &&
+                 anvil_mir_add_instr_imm_uses(fn, ANVIL_MIR_OP_LOAD, loads[3], incoming_use, 1, -8) &&
+                 anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, loads[4], twice_use, 1);
+    size_t volatile_at = anvil_mir_num_instrs(fn);
+    built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, loads[5], local_use, 1) && anvil_mir_annotate_memory(fn, volatile_at, &observed) &&
+            anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    CHECK(built, "dead-read MIR should build");
+    char error[256] = {0};
+    CHECK(anvil_mir_optimize_before_allocation(fn, NULL, NULL, NULL) && anvil_mir_verify(fn, error, sizeof(error)), "dead reads should go, leaving valid MachineIR");
+    bool defined[6] = {false}, incoming_read = false;
+    anvil_mir_instr_info_t info;
+    for (size_t i = 0; i < anvil_mir_num_instrs(fn) && anvil_mir_get_instr_info(fn, i, &info); i++) {
+        incoming_read |= info.op == ANVIL_MIR_OP_INCOMING_STACK_ARG;
+        for (size_t l = 0; l < 6; l++)
+            defined[l] |= info.op == ANVIL_MIR_OP_LOAD && info.def == loads[l];
+    }
+    CHECK(!incoming_read && !defined[0] && !defined[1], "the unread incoming argument and the in-bounds frame loads go");
+    CHECK(defined[2] && defined[3] && defined[4] && defined[5], "loads past a slot, through a redefined address or volatile stay");
+    anvil_mir_func_destroy(fn);
+}
+
 /* Extending or truncating a constant known in the block is a MOV of the
  * converted constant: its users may take it as an immediate again. */
 static void test_local_cse_folds_conversions_of_constants(void)
@@ -3508,9 +3551,90 @@ static void test_pool_registers(void)
           "a mask leaves out listed registers beyond its width, and no negative number is a member");
 }
 
+/* A load from a private frame slot after a store of the same bytes in its
+ * block becomes a copy of the stored value (a BITCAST from the other
+ * register file), and a slot no load reads then loses its stores and its
+ * bytes.  Each other shape keeps the load: a narrower load, a store over
+ * part of the bytes between, the stored value redefined between, a
+ * volatile load, an address that escapes (stored, or passed to a call), a
+ * load in another block, a load at another offset, a store through a
+ * second address of the slot between, a function keeping its frame memory
+ * (unoptimized code). */
+static void test_frame_store_forwarding(void)
+{
+    enum { SAME_CLASS, OTHER_CLASS, NARROWER, OVERLAPPED, REDEFINED, VOLATILE, ESCAPED, CALLED, OTHER_BLOCK, OTHER_OFFSET, SECOND_ADDRESS, KEPT, SHAPES };
+    for (int shape = 0; shape < SHAPES; shape++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_frame_forwarding");
+        anvil_mir_func_set_keep_frame_memory(fn, shape == KEPT);
+        int slot = anvil_mir_add_frame_slot(fn, 16, 8);
+        anvil_mir_vreg_t address = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t value = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t part = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_reg_class_t reload_class = shape == OTHER_CLASS ? ANVIL_MIR_REG_FPR : ANVIL_MIR_REG_GPR;
+        anvil_mir_vreg_t loaded = anvil_mir_add_vreg_ex(fn, reload_class, shape == NARROWER ? 32 : 64);
+        anvil_mir_vreg_t out = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t again = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t again_uses[] = { part, again }, call_uses[] = { address };
+        anvil_mir_vreg_t store_uses[] = { value, address }, part_uses[] = { part, address }, load_uses[] = { address };
+        anvil_mir_vreg_t out_uses[] = { loaded, out }, escape_uses[] = { address, out };
+        const anvil_memory_access_t observed = { .is_volatile = true };
+        bool built = slot >= 0 && anvil_mir_add_frame_addr(fn, address, slot) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, value, 7) &&
+                     anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, out, 4096) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, store_uses, 2);
+        if (shape == OVERLAPPED)
+            built = built && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, part, 9) &&
+                    anvil_mir_add_instr_imm_uses(fn, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, part_uses, 2, 4);
+        if (shape == REDEFINED)
+            built = built && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, value, 9);
+        if (shape == ESCAPED)
+            built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, escape_uses, 2);
+        if (shape == CALLED)
+            built = built && anvil_mir_add_call(fn, ANVIL_MIR_NO_VREG, call_uses, 1, "callee", ANVIL_CC_SYSV, false, 0);
+        if (shape == SECOND_ADDRESS)
+            built = built && anvil_mir_add_frame_addr(fn, again, slot) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, part, 9) &&
+                    anvil_mir_add_instr(fn, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, again_uses, 2);
+        if (shape == OTHER_BLOCK) {
+            anvil_mir_block_t entry = anvil_mir_current_block(fn);
+            anvil_mir_block_t next = anvil_mir_add_block(fn, "next");
+            built = built && anvil_mir_set_current_block(fn, entry) && anvil_mir_add_branch(fn, next) && anvil_mir_set_current_block(fn, next);
+        }
+        size_t load_index = anvil_mir_num_instrs(fn);
+        built = built && (shape == OTHER_OFFSET ? anvil_mir_add_instr_imm_uses(fn, ANVIL_MIR_OP_LOAD, loaded, load_uses, 1, 8)
+                                                : anvil_mir_add_instr(fn, ANVIL_MIR_OP_LOAD, loaded, load_uses, 1));
+        if (shape == VOLATILE)
+            built = built && anvil_mir_annotate_memory(fn, load_index, &observed);
+        built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, out_uses, 2) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        CHECK(built, "frame-store forwarding MIR should build");
+        char error[256] = { 0 };
+        bool valid = built && anvil_mir_verify(fn, error, sizeof(error)) && anvil_mir_optimize_before_allocation(fn, NULL, NULL, NULL) &&
+                     anvil_mir_verify(fn, error, sizeof(error));
+        if (!valid)
+            fprintf(stderr, "shape %d: %s\n", shape, error);
+        CHECK(valid, "frame-store forwarding should leave valid MachineIR");
+        size_t loads = 0, bitcasts = 0, stores = 0;
+        anvil_mir_instr_info_t info;
+        for (size_t i = 0; valid && i < anvil_mir_num_instrs(fn) && anvil_mir_get_instr_info(fn, i, &info); i++) {
+            loads += info.op == ANVIL_MIR_OP_LOAD;
+            bitcasts += info.op == ANVIL_MIR_OP_BITCAST;
+            stores += info.op == ANVIL_MIR_OP_STORE;
+        }
+        anvil_mir_frame_slot_info_t frame = { 0 };
+        bool sized = anvil_mir_get_frame_slot_info(fn, slot, &frame);
+        if (shape == SAME_CLASS || shape == OTHER_CLASS) {
+            CHECK(loads == 0 && stores == 1 && sized && frame.size_bytes == 0, "a load after a store of its bytes should copy the value, the slot dropped");
+            CHECK((shape == OTHER_CLASS) == (bitcasts == 1), "a value read into the other register file should be a BITCAST");
+        } else {
+            CHECK(loads == 1 && sized && frame.size_bytes == 16 && (shape != KEPT || stores == 2),
+                  "the load and the slot should stay when the bytes may differ or be observed");
+        }
+        anvil_mir_func_destroy(fn);
+    }
+}
+
 int main(void)
 {
     test_pool_registers();
+    test_frame_store_forwarding();
     test_aliased_registers_share_storage();
     test_aliased_registers_and_reloads();
     test_aliased_registers_in_loop_splits();
@@ -3552,6 +3676,7 @@ int main(void)
     test_operands_read_from_a_fixed_register_live_there();
     test_extensions_printed_as_copies_share_registers();
     test_dead_values_removed();
+    test_dead_reads_removed();
     test_address_offset_joins_displacement();
     test_address_folds_through_copies();
     test_address_folding_absorbs_index_extension();

@@ -312,6 +312,14 @@ static inline bool anvil_opt_commutative(anvil_op_t op)
     return anvil_op_has(op, ANVIL_OPF_COMMUTATIVE);
 }
 
+/* The first instruction from `instr` on that is not a PHI (NULL: none). */
+static inline anvil_instr_t *anvil_opt_after_phis(anvil_instr_t *instr)
+{
+    while (instr && instr->op == ANVIL_OP_PHI)
+        instr = instr->next;
+    return instr;
+}
+
 /* Links a detached instruction into `position`'s block just before it.  An
  * instruction other than a PHI without a source location takes
  * `position`'s (doc/OPTIMIZATION.md, "Source locations"). */
@@ -952,5 +960,13 @@ bool anvil_opt_initializer_names(const anvil_value_t *value, const anvil_value_t
  * call (in convention *cc when cc is given): no other operand and no
  * initializer names it.  *calls (when given) receives their number. */
 bool anvil_opt_direct_calls(const anvil_module_t *mod, const anvil_func_t *func, const anvil_cc_t *cc, size_t *calls);
+
+/* Code generation preparation: a by-value aggregate the target moves in
+ * registers (anvil_ctx_aggregate_register_parts) is copied part by part
+ * between the target's object and one of the function's own at the call
+ * or function boundary, so that SROA splits the latter
+ * (aggregate_registers.c).  *changed when a copy was made; false when an
+ * allocation fails. */
+bool anvil_opt_aggregate_registers(anvil_func_t *func, bool *changed);
 
 #endif /* ANVIL_OPT_UTILS_H */

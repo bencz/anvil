@@ -31,6 +31,9 @@ typedef struct {
 /* Address (a word-sized register) of a new frame object of `size` bytes. */
 anvil_mir_vreg_t anvil_agg_frame_object(anvil_mir_func_t *mir, size_t size, size_t align,
                                         anvil_agg_target_t target);
+/* Address (a word-sized register) of frame slot `slot`; ANVIL_MIR_NO_VREG
+ * when `slot` is negative (a failed allocation) or on allocation failure. */
+anvil_mir_vreg_t anvil_agg_slot_address(anvil_mir_func_t *mir, int slot, anvil_agg_target_t target);
 
 /* Register width in bits for a part: 32/64 for floating parts, the word
  * width for integer parts. */
@@ -48,6 +51,12 @@ bool anvil_agg_store_part(anvil_mir_func_t *mir, const anvil_agg_part_t *part,
 /* Integer part [offset, offset + word) of an object of `size` bytes, as laid
  * out in memory (left-justified). */
 anvil_agg_part_t anvil_agg_chunk(size_t size, size_t offset, anvil_agg_target_t target);
+
+/* A register classification's parts as anvil_backend_ops_t
+ * aggregate_register_parts gives them: 0 when one needs more than one
+ * access (an integer part of no natural size, or not at the register's
+ * low-order end) or there are too many. */
+size_t anvil_agg_register_parts(const anvil_agg_part_t *parts, size_t count, anvil_agg_target_t target, anvil_abi_part_t out[ANVIL_ABI_MAX_PARTS]);
 
 /* Copies `size` bytes using the widest naturally sized accesses. */
 bool anvil_agg_copy(anvil_mir_func_t *mir, anvil_mir_vreg_t from, anvil_mir_vreg_t to,

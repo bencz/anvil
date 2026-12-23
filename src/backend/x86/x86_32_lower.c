@@ -101,9 +101,16 @@ static bool lower_params(x86_mir_lower_t *lower)
             if (!x86_classify_aggregate(lower->plat, param->type->data.pointee, attr == ANVIL_PARAM_SRET, &plan))
                 return false;
             if (plan.placement != X86_AGG_INDIRECT) {
-                /* The callee's own copy of a stack argument, or the local
-                 * result object RET loads into the result registers. */
-                anvil_mir_vreg_t object = anvil_agg_frame_object(lower->base.mir, plan.size, plan.align, x86_agg_target);
+                /* The caller's copy of a stack argument read in place, the
+                 * callee's own copy, or the local result object RET loads
+                 * into the result registers. */
+                anvil_mir_vreg_t object = ANVIL_MIR_NO_VREG;
+                if (attr == ANVIL_PARAM_BYVAL &&
+                    !anvil_ir_byval_in_place(&lower->base, param, plan.size, plan.align, stack_offset, x86_agg_target, &object))
+                    return false;
+                bool in_place = object != ANVIL_MIR_NO_VREG;
+                if (!in_place)
+                    object = anvil_agg_frame_object(lower->base.mir, plan.size, plan.align, x86_agg_target);
                 if (object == ANVIL_MIR_NO_VREG || !anvil_lower_vreg_put(&lower->base.values, param, object))
                     return false;
                 if (attr == ANVIL_PARAM_SRET) {
@@ -112,7 +119,7 @@ static bool lower_params(x86_mir_lower_t *lower)
                     lower->sret_object = object;
                     continue;
                 }
-                for (size_t offset = 0; offset < plan.size; offset += 4) {
+                for (size_t offset = 0; !in_place && offset < plan.size; offset += 4) {
                     anvil_agg_part_t chunk = anvil_agg_chunk(plan.size, offset, x86_agg_target);
                     anvil_mir_vreg_t value = x86_add_i32_vreg(lower, false);
                     if (value == ANVIL_MIR_NO_VREG ||

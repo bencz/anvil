@@ -808,6 +808,22 @@ bool anvil_ctx_compare_immediate(anvil_ctx_t *ctx, int64_t value, unsigned bits,
     return ctx && ctx->backend && ctx->backend->ops->compare_immediate && ctx->backend->ops->compare_immediate(ctx->backend, value, bits, is_unsigned);
 }
 
+size_t anvil_ctx_aggregate_register_parts(anvil_ctx_t *ctx, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS])
+{
+    if (!ctx || !ctx->backend || !ctx->backend->ops->aggregate_register_parts || !type || !type->size)
+        return 0;
+    size_t count = ctx->backend->ops->aggregate_register_parts(ctx->backend, cc, type, is_return, parts);
+    size_t end = 0;
+    for (size_t index = 0; index < count && count <= ANVIL_ABI_MAX_PARTS; index++) {
+        size_t size = parts[index].size;
+        bool sized = parts[index].fp ? size == 4 || size == 8 : size == 1 || size == 2 || size == 4 || size == 8;
+        if (!sized || parts[index].offset != end)
+            return 0;
+        end += size;
+    }
+    return count <= ANVIL_ABI_MAX_PARTS && end == type->size ? count : 0;
+}
+
 bool anvil_cc_resolve(const anvil_ctx_t *ctx, anvil_cc_t requested,
                       anvil_cc_t *effective)
 {

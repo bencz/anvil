@@ -89,7 +89,7 @@ typedef struct arm64_abi_desc {
      * named parameters used, its prologue register save (NULL when the
      * ABI has none) and its emission, and the IR-level va_arg / va_copy. */
     bool (*add_va_start)(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const arm64_arg_state_t *named);
-    void (*emit_va_register_save)(anvil_strbuf_t *code, int frame_offset);
+    void (*emit_va_register_save)(anvil_strbuf_t *code, int frame_offset, const anvil_mir_instr_info_t *instr);
     void (*emit_va_start)(anvil_strbuf_t *code, const char *dst, int frame_offset,
                           const anvil_mir_instr_info_t *instr);
     anvil_value_t *(*build_va_arg)(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name);

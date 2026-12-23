@@ -6,6 +6,7 @@
 #include <anvil/anvil.h>
 #include <anvil/anvil_machine.h>
 #include <anvil/anvil_mainframe_mir.h>
+#include <anvil/anvil_opt.h>
 
 #include <stdio.h>
 #include <stdint.h>
@@ -401,7 +402,12 @@ static void test_s370_i64_constant_store_uses_big_endian_word_halves(void)
             anvil_value_t *neg = anvil_build_neg(ctx, anvil_const_i64(ctx, 5),
                                                  "neg");
             anvil_build_store(ctx, neg, slot);
-            anvil_build_ret(ctx, anvil_const_i32(ctx, 0));
+            /* Read in another block: a slot nothing reads loses its
+             * stores, and one block would forward them. */
+            anvil_block_t *next = anvil_block_create(fn, "next");
+            anvil_build_br(ctx, next);
+            anvil_set_insert_point(ctx, next);
+            anvil_build_ret(ctx, anvil_build_trunc(ctx, anvil_build_load(ctx, i64, slot, "value"), i32, "low"));
 
             char *asm_text = NULL;
             size_t asm_len = 0;
@@ -539,8 +545,12 @@ static void test_mainframe_frame_allocation_separates_nested_calls(void)
               "mainframe local frame address should be represented");
         CHECK(anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, value, 7),
               "mainframe local frame test should define its value");
+        /* Volatile: a store into a frame slot nothing reads would go. */
+        const anvil_memory_access_t observed = { .is_volatile = true };
+        size_t store_index = anvil_mir_num_instrs(mir);
         CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_STORE,
-                                  ANVIL_MIR_NO_VREG, store_uses, 2),
+                                  ANVIL_MIR_NO_VREG, store_uses, 2) &&
+              anvil_mir_annotate_memory(mir, store_index, &observed),
               "mainframe local frame test should store into its frame");
         CHECK(anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0,
                                  "nested_callee", ANVIL_CC_MVS, false, 0),
@@ -2215,10 +2225,78 @@ static void test_zarch_carry_and_widening_read_no_unmaterialized_constant(void)
     }
 }
 
+/* A bitcast between the general and floating registers, and a value
+ * stored from one file and loaded into the other in one block (forwarded
+ * as such a bitcast before allocation), move the bits through the frame's
+ * floating temporary on every model, in both directions and both widths
+ * the general registers hold. */
+static void test_mainframe_bitcast_between_register_files(void)
+{
+    const struct {
+        anvil_arch_t arch;
+        bool wide;
+        const char *temporary;
+    } cases[] = {
+        { ANVIL_ARCH_S370, false, ",72(,R11)\n" },
+        { ANVIL_ARCH_S370_XA, false, ",72(,R11)\n" },
+        { ANVIL_ARCH_S390, false, ",72(,R11)\n" },
+        { ANVIL_ARCH_ZARCH, true, ",144(,R11)\n" },
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = new_mainframe_ctx(cases[c].arch);
+        if (!ctx)
+            continue;
+        /* Optimized: unoptimized code keeps PUN's slot (anvil_mir_func_set_keep_frame_memory). */
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+        anvil_module_t *mod = anvil_module_create(ctx, "register_files");
+        size_t widths = cases[c].wide ? 2 : 1;
+        for (size_t w = 0; mod && w < widths; w++) {
+            anvil_type_t *integer = w ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+            anvil_type_t *floating = w ? anvil_type_f64(ctx) : anvil_type_f32(ctx);
+            anvil_type_t *to_float = anvil_type_func(ctx, floating, &integer, 1, false);
+            anvil_type_t *to_integer = anvil_type_func(ctx, integer, &floating, 1, false);
+            char name[32];
+            snprintf(name, sizeof(name), "BITF%zu", w);
+            anvil_func_t *fn = anvil_func_create(mod, name, to_float, ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+            anvil_build_ret(ctx, anvil_build_bitcast(ctx, anvil_func_get_param(fn, 0), floating, "bits"));
+            snprintf(name, sizeof(name), "BITI%zu", w);
+            fn = anvil_func_create(mod, name, to_integer, ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+            anvil_build_ret(ctx, anvil_build_bitcast(ctx, anvil_func_get_param(fn, 0), integer, "bits"));
+            snprintf(name, sizeof(name), "PUN%zu", w);
+            fn = anvil_func_create(mod, name, to_float, ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+            anvil_value_t *slot = anvil_build_alloca(ctx, integer, "slot");
+            anvil_build_store(ctx, anvil_func_get_param(fn, 0), slot);
+            anvil_value_t *view = anvil_build_bitcast(ctx, slot, anvil_type_ptr(ctx, floating), "view");
+            anvil_build_ret(ctx, anvil_build_load(ctx, floating, view, "value"));
+        }
+        char *asm_text = NULL;
+        size_t asm_len = 0;
+        CHECK(mod && anvil_module_codegen(mod, &asm_text, &asm_len) == ANVIL_OK, "bitcasts between register files should codegen");
+        for (size_t w = 0; asm_text && w < widths; w++) {
+            char into_fpr[64];
+            char into_gpr[64];
+            snprintf(into_fpr, sizeof(into_fpr), "%s         %s F", cases[c].temporary, w ? "LD   " : "LE   ");
+            snprintf(into_gpr, sizeof(into_gpr), "%s         %s R", cases[c].temporary, w ? "LG   " : "L    ");
+            CHECK(count_occurrences(asm_text, into_fpr) >= 2, "a general register's bits should reach an FPR through the temporary");
+            CHECK(strstr(asm_text, into_gpr) != NULL, "an FPR's bits should reach a general register through the temporary");
+            CHECK(strstr(asm_text, w ? "         LDR   F0,R" : "         LER   F0,R") == NULL &&
+                      strstr(asm_text, w ? "LGR   R2,F" : "LR    R2,F") == NULL,
+                  "no register copy should name the other register file");
+        }
+        free(asm_text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 int main(void)
 {
     test_systemz_stores_unmaterialized_byte_in_place();
     test_zarch_carry_and_widening_read_no_unmaterialized_constant();
+    test_mainframe_bitcast_between_register_files();
     test_zarch_condition_code_across_reload();
     test_zarch_far_frame_address();
     test_zarch_long_displacements_follow_cpu_model();

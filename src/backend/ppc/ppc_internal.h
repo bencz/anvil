@@ -114,6 +114,9 @@ typedef struct {
     int counter_save_offset;
     size_t label_counter;
     bool has_frame;
+    /* The frame keeps LR in the caller's LR save word: the function calls
+     * (not as a sibling call) or changes LR itself (ppc_changes_lr). */
+    bool saves_lr;
     /* r31 holds the caller's SP (dynamic allocation moves r1, va_start's
      * homing addresses through it); otherwise frame accesses use r1. */
     bool frame_pointer;
@@ -300,10 +303,12 @@ typedef struct anvil_ppc_abi_ops {
     unsigned vector_save_alignment;
 
     /* Variadic callees: the MachineIR va_start for the named arguments'
-     * state, the prologue's homing of argument registers, va_start itself
-     * (into GPR `dst`), and the IR expansions of va_arg and va_copy. */
+     * state, the prologue's homing of argument registers (for each
+     * va_start with a frame object of its own, else once, for the
+     * instruction at `index`), va_start itself (into GPR `dst`), and the
+     * IR expansions of va_arg and va_copy. */
     bool (*add_va_start)(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const ppc_arg_state_t *named);
-    void (*emit_va_register_save)(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *va_start);
+    void (*emit_va_register_save)(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *va_start);
     void (*emit_va_start)(ppc_mir_emit_t *emit, int dst, const anvil_mir_instr_info_t *va_start);
     anvil_value_t *(*build_va_arg)(anvil_backend_t *be, const anvil_ppc_target_desc_t *desc, anvil_value_t *storage, anvil_type_t *type,
                                    const char *name);
@@ -329,14 +334,14 @@ const char *ppc_fpr_vsr(int fpr);
 
 /* Variadic callee support (abi/varargs.c). */
 bool ppc_elf64_add_va_start(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const ppc_arg_state_t *named);
-void ppc_elf64_emit_va_register_save(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *va_start);
+void ppc_elf64_emit_va_register_save(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *va_start);
 void ppc_elf64_emit_va_start(ppc_mir_emit_t *emit, int dst, const anvil_mir_instr_info_t *va_start);
 anvil_value_t *ppc_elf64_build_va_arg(anvil_backend_t *be, const anvil_ppc_target_desc_t *desc, anvil_value_t *storage, anvil_type_t *type,
                                       const char *name);
 anvil_value_t *ppc_cursor_va_copy(anvil_backend_t *be, anvil_value_t *cursor, const char *name);
 bool ppc_cursor_va_copy_into(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor);
 bool ppc_elf32_add_va_start(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const ppc_arg_state_t *named);
-void ppc_elf32_emit_va_register_save(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *va_start);
+void ppc_elf32_emit_va_register_save(ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *va_start);
 void ppc_elf32_emit_va_start(ppc_mir_emit_t *emit, int dst, const anvil_mir_instr_info_t *va_start);
 anvil_value_t *ppc_elf32_build_va_arg(anvil_backend_t *be, const anvil_ppc_target_desc_t *desc, anvil_value_t *storage, anvil_type_t *type,
                                       const char *name);
@@ -396,6 +401,23 @@ static inline anvil_agg_target_t ppc_agg_target_of(const anvil_ppc_target_desc_t
     return (anvil_agg_target_t){desc->word_size, !desc->little_endian};
 }
 
+/* Doubleword `index` of the parameter image of an aggregate of `size`
+ * bytes.  A whole aggregate smaller than a doubleword is right-justified on
+ * big-endian targets. */
+static inline anvil_agg_part_t ppc_image_part(const anvil_ppc_target_desc_t *desc, size_t size, size_t index)
+{
+    anvil_agg_target_t target = ppc_agg_target_of(desc);
+    anvil_agg_part_t part = anvil_agg_chunk(size, index * target.word, target);
+    if (size < target.word && target.big_endian)
+        part.pad = target.word - part.size;
+    return part;
+}
+
+static inline size_t ppc_image_words(const anvil_ppc_target_desc_t *desc, size_t size)
+{
+    return (size + desc->word_size - 1) / desc->word_size;
+}
+
 /* Whether a conversion at `index` calls a run-time helper on a CPU with
  * `features` (the printer expands it into a call). */
 bool ppc_conversion_calls_helper(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info, anvil_cpu_features_t features);
@@ -438,6 +460,7 @@ bool anvil_ppc_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *ty
 bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be);
 unsigned anvil_ppc_backend_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type);
 bool anvil_ppc_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
+size_t anvil_ppc_backend_aggregate_register_parts(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS]);
 bool anvil_ppc_backend_sibling_calls(anvil_backend_t *be);
 size_t anvil_ppc_backend_max_stack_alignment(anvil_backend_t *be);
 size_t anvil_ppc_backend_max_global_alignment(anvil_backend_t *be);
@@ -488,6 +511,7 @@ size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc);
     .shift_subtract_multiplies = anvil_ppc_backend_shift_subtract_multiplies, \
     .division_cost = anvil_ppc_backend_division_cost,                         \
     .compare_immediate = anvil_ppc_backend_compare_immediate,       \
+    .aggregate_register_parts = anvil_ppc_backend_aggregate_register_parts, \
     .sibling_calls = anvil_ppc_backend_sibling_calls,               \
     .max_stack_alignment = anvil_ppc_backend_max_stack_alignment,   \
     .max_global_alignment = anvil_ppc_backend_max_global_alignment, \
