@@ -281,6 +281,7 @@ void anvil_module_destroy(anvil_module_t *mod)
 
     /* Destroy string table */
     free(mod->strings.strings);
+    anvil_module_free_debug_info(mod);
     free(mod->symbol_buckets);
     free(mod->symbols);
     
@@ -436,9 +437,21 @@ static void clear_codegen_marks(anvil_module_t *mod)
     }
 }
 
+static anvil_error_t module_codegen(anvil_module_t *mod, char **output, size_t *len);
+
 anvil_error_t anvil_module_codegen(anvil_module_t *mod, char **output, size_t *len)
 {
     if (!mod || !output) return ANVIL_ERR_INVALID_ARG;
+    /* Optimization and backend preparation create instructions from others,
+     * never at the builder's location. */
+    anvil_debug_loc_t builder_loc = anvil_debug_loc_suspend(mod->ctx);
+    anvil_error_t result = module_codegen(mod, output, len);
+    anvil_debug_loc_resume(mod->ctx, builder_loc);
+    return result;
+}
+
+static anvil_error_t module_codegen(anvil_module_t *mod, char **output, size_t *len)
+{
     if (len) *len = 0;
     *output = NULL;
     

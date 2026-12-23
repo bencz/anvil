@@ -423,13 +423,15 @@ static bool remove_dead_functions(anvil_module_t *mod)
 /* The value block `target` (PHIs, then a return) returns when entered from
  * `from` after `call`: the call's result, directly or through a PHI, or
  * nothing.  False when it is something else, or the block more than that. */
-static bool returns_call(const anvil_block_t *target, const anvil_block_t *from, const anvil_instr_t *call, anvil_value_t **value)
+static bool returns_call(const anvil_block_t *target, const anvil_block_t *from, const anvil_instr_t *call, anvil_value_t **value,
+                         const anvil_instr_t **returned)
 {
     const anvil_instr_t *ret = target->first;
     while (ret && (ret->op == ANVIL_OP_PHI || ret->op == ANVIL_OP_NOP))
         ret = ret->next;
     if (!ret || ret->op != ANVIL_OP_RET)
         return false;
+    *returned = ret;
     *value = ret->num_operands ? ret->operands[0] : NULL;
     const anvil_instr_t *phi = *value && (*value)->kind == ANVIL_VAL_INSTR ? (*value)->data.instr : NULL;
     if (phi && phi->op == ANVIL_OP_PHI && phi->parent == target) {
@@ -456,7 +458,8 @@ static bool return_after_calls(anvil_func_t *func)
             call = call->prev;
         anvil_block_t *target = branch && branch->op == ANVIL_OP_BR ? branch->true_block : NULL;
         anvil_value_t *value;
-        if (!target || target == block || !anvil_call_args_plain(call) || !returns_call(target, block, call, &value))
+        const anvil_instr_t *original;
+        if (!target || target == block || !anvil_call_args_plain(call) || !returns_call(target, block, call, &value, &original))
             continue;
         anvil_instr_t *ret = anvil_instr_create(ctx, ANVIL_OP_RET, ctx->type_void, NULL);
         if (!ret || (value && !anvil_instr_add_operand(ret, value))) {
@@ -466,6 +469,7 @@ static bool return_after_calls(anvil_func_t *func)
                 anvil_func_invalidate_cfg(func);
             return false;
         }
+        ret->loc = original->loc;
         anvil_opt_insert_before(branch, ret);
         anvil_opt_erase_instr(branch);
         for (anvil_instr_t *phi = target->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)

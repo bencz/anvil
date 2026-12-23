@@ -140,6 +140,10 @@ typedef struct {
     /* While building the body: invariants already broadcast (shared by
      * the body copies). */
     struct lv_map_s *invariants;
+    /* While building the body and the reductions' tails: the scalar
+     * instruction (a reduction's PHI for its tail) whose source location
+     * what make() creates takes. */
+    const anvil_instr_t *origin;
 } lv_plan;
 
 static anvil_block_t *latch(const lv_plan *plan)
@@ -1374,6 +1378,8 @@ static anvil_instr_t *make(lv_plan *plan, lv_list *list, anvil_op_t op, anvil_ty
     anvil_instr_t *instr = anvil_instr_create(plan->ctx, op, type ? type : plan->ctx->type_void, type ? "vec" : NULL);
     if (!instr || (count && !anvil_instr_add_operands(instr, operands, count)))
         return NULL;
+    if (plan->origin)
+        instr->loc = plan->origin->loc;
     list->items[list->count++] = instr;
     return instr;
 }
@@ -1608,6 +1614,7 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
         }
     }
     plan->invariants = &invariants;
+    plan->origin = NULL;
     bool built = true;
 
     /* Each operation of every copy before the next operation: the copies'
@@ -1617,6 +1624,7 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
         size_t position = at / copies, copy = at % copies;
         lv_map *map = &maps[copy];
         anvil_instr_t *instr = plan->instrs[position];
+        plan->origin = instr;
         lv_list *body = &bodies[plan->block_of[position]];
         anvil_value_t *operands[LV_GEP_OPERANDS] = {0};
         anvil_instr_t *made = NULL;
@@ -1754,6 +1762,7 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
             built = false;
     }
     plan->invariants = NULL;
+    plan->origin = NULL;
     if (!built)
         return false;
 
@@ -1889,10 +1898,12 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     }
     bool body_built = build_body(plan, bodies, setup, copies, firsts, hits, (anvil_value_t *const (*)[LV_REDUCTION_LIMIT])accumulator_values, updated);
     plan->invariants = NULL;
+    plan->origin = NULL;
     if (!body_built)
         goto done;
     for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
         const lv_reduction *r = &plan->reductions[reduction];
+        plan->origin = r->phi;
         anvil_type_t *scalar = r->phi->result->type, *lane = anvil_type_vector_element(accumulator_vector(plan, r));
         anvil_value_t *total = NULL;
         for (size_t copy = 0; copy < copies; copy++) {
@@ -1917,6 +1928,7 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
             goto done;
         finished[reduction] = combined->result;
     }
+    plan->origin = NULL;
     for (size_t block = 0; block < blocks; block++) {
         if (!(vector_bodies[block] = anvil_block_prepare(plan->func, "vec.body")))
             goto done;
@@ -2010,6 +2022,7 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     result = ANVIL_PASS_RUN_CHANGED;
 
 done:
+    plan->origin = NULL;
     free(setup);
     free(bodies);
     free(tail);
@@ -2208,6 +2221,7 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
     anvil_value_t *firsts[LV_INTERLEAVE] = {index->result};
     bool body_built = build_body(plan, bodies, setup, 1, firsts, hits, (anvil_value_t *const (*)[LV_REDUCTION_LIMIT])no_accumulators, no_updates);
     plan->invariants = NULL;
+    plan->origin = NULL;
     plan->keep = NULL;
     if (!body_built || !hits[0])
         goto done;

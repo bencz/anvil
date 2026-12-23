@@ -13,9 +13,10 @@ This document specifies the ANVIL IR (Intermediate Representation).
 7. [Floating-Point Instructions](#floating-point-instructions)
 8. [Decimal Arithmetic](#decimal-arithmetic)
 9. [Well-Formedness Rules](#well-formedness-rules)
-10. [Example IR](#example-ir)
-11. [IR Debug/Dump API](#ir-debugdump-api)
-12. [Lowering to Assembly](#lowering-to-assembly)
+10. [Source Locations](#source-locations)
+11. [Example IR](#example-ir)
+12. [IR Debug/Dump API](#ir-debugdump-api)
+13. [Lowering to Assembly](#lowering-to-assembly)
 
 ## Overview
 
@@ -1196,6 +1197,38 @@ x86-64, i386, Win64, ARM64 and PowerPC (also under qemu's POWER8 and POWER9).
 3. Store value type must match pointer element type
 4. Function call arguments must match parameter types
 
+## Source Locations
+
+A module holds a debug file table (`anvil_module_add_debug_file`): source
+files numbered from 1, each a name and an optional directory. Every
+instruction and every function carries a location `anvil_debug_loc_t`: a file
+of that table, a line and a column (both from 1, 0 when not known). File 0 is
+no location, with line and column 0. The verifier rejects a location naming a
+file the module does not hold, and line or column numbers without a file.
+
+The builder gives each instruction it inserts its current location
+(`anvil_set_debug_loc`); `anvil_func_set_debug_loc` places the function itself
+(its declaration: the line its prologue maps to). Locations only describe the
+code: no pass reads them to decide a transformation, and a module without
+debug files compiles to the same output as before they existed.
+
+The optimizer keeps them (doc/OPTIMIZATION.md, "Source locations"):
+
+- An instruction that replaces or expands another takes that one's location;
+  a copy (unrolling, inlining, loop versions) keeps its original's.
+- An instruction moved (hoisted, sunk, merged into another block) keeps its
+  own.
+- Where several instructions become one (CSE, value numbering, load
+  elimination), the one that stays keeps its own location: the choice is the
+  pass's deterministic choice of the instruction to keep.
+- PHIs a pass creates, and control flow it builds in blocks of its own
+  (preheaders, loop versions' tests, promoted values' joins), have no
+  location; code a pass places before a block's terminator takes the
+  terminator's.
+- An inlined body keeps the callee's lines; the call it replaces gives its
+  location to the branch into that body. Where it was inlined
+  (`DW_TAG_inlined_subroutine`) is not recorded (doc/REVIEW.md, R141).
+
 ## Example IR
 
 ### Simple Addition Function
@@ -1481,6 +1514,8 @@ merge:
 | Conditional branch | `br_cond %cond, label %t, label %f` | `br_cond %cmp, label %then, label %else` |
 | PHI node | `%r = phi type [val, block]...` | `%i = phi i32 [0, %entry], [%next, %loop]` |
 | Return | `ret value` or `ret_void` | `ret %result` |
+| Debug file | `; debug file N: "name" in "directory"` (after the header) | `; debug file 1: "main.c" in "/src"` |
+| Source location | ` !loc(file:line:column)` at the end of an instruction or a function header | `%sum = add i32 %a, %b !loc(1:4:9)` |
 
 ## Advanced Examples
 

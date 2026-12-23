@@ -15,9 +15,10 @@ Complete API reference for the ANVIL library.
 9. [Constants API](#constants-api)
 10. [Global Variables API](#global-variables-api)
 11. [Optimization API](#optimization-api)
-12. [Debug/Dump API](#debugdump-api)
-13. [Enumerations](#enumerations)
-14. [Structures](#structures)
+12. [Source-Level Debug Information](#source-level-debug-information)
+13. [Debug/Dump API](#debugdump-api)
+14. [Enumerations](#enumerations)
+15. [Structures](#structures)
 
 ## Context API
 
@@ -2407,6 +2408,69 @@ anvil_pass_result_t anvil_pass_copy_prop(anvil_func_t *func);
 anvil_pass_result_t anvil_pass_dead_store(anvil_func_t *func);
 anvil_pass_result_t anvil_pass_load_elim(anvil_func_t *func);
 anvil_pass_result_t anvil_pass_cse(anvil_func_t *func);
+```
+
+## Source-Level Debug Information
+
+A front end describes where its code comes from; code generation turns that
+into the target's debug information. The IR side is in doc/IR.md ("Source
+locations").
+
+### Debug files
+
+```c
+unsigned anvil_module_add_debug_file(anvil_module_t *mod, const char *name, const char *directory);
+size_t anvil_module_debug_file_count(const anvil_module_t *mod);
+bool anvil_module_debug_file(const anvil_module_t *mod, unsigned file, const char **name, const char **directory);
+```
+
+`anvil_module_add_debug_file` adds a source file to the module's table and
+returns its number, from 1; adding the same name and directory again returns
+the same number. `directory` (NULL or empty: none) is where a relative name is
+found. It returns 0 for a missing or empty name and when memory runs out, in
+which case the table is unchanged. `anvil_module_debug_file` gives a file's
+name and directory (NULL when it has none).
+
+### Locations
+
+```c
+typedef struct anvil_debug_loc {
+    unsigned file;   /* 0: no location */
+    unsigned line;   /* from 1; 0: not known */
+    unsigned column; /* from 1; 0: not known */
+} anvil_debug_loc_t;
+
+void anvil_set_debug_loc(anvil_ctx_t *ctx, unsigned file, unsigned line, unsigned column);
+void anvil_clear_debug_loc(anvil_ctx_t *ctx);
+anvil_debug_loc_t anvil_get_debug_loc(const anvil_ctx_t *ctx);
+anvil_debug_loc_t anvil_instr_get_debug_loc(const anvil_instr_t *instr);
+anvil_debug_loc_t anvil_value_get_debug_loc(const anvil_value_t *value);
+anvil_error_t anvil_func_set_debug_loc(anvil_func_t *func, unsigned file, unsigned line, unsigned column);
+anvil_debug_loc_t anvil_func_get_debug_loc(const anvil_func_t *func);
+```
+
+The builder has a current location: every instruction built after
+`anvil_set_debug_loc` takes it, until the next call or
+`anvil_clear_debug_loc` (a file of 0 also clears it). The location is not
+checked when it is set: the verifier rejects an instruction whose file the
+module does not hold. The optimizer's passes and code generation ignore the
+builder's location while they run (they give what they create the location of
+the instruction it comes from) and leave it as they found it; a custom pass
+the pass manager runs starts with none.
+`anvil_value_get_debug_loc` gives the location of the instruction defining a
+value, and no location for any other value. `anvil_func_set_debug_loc` places
+a function's declaration; it fails with `ANVIL_ERR_INVALID_ARG` for a file the
+function's module does not hold.
+
+```c
+unsigned file = anvil_module_add_debug_file(mod, "sum.c", "/home/me/src");
+anvil_func_set_debug_loc(func, file, 3, 1);
+anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+anvil_set_debug_loc(ctx, file, 4, 12);
+anvil_value_t *sum = anvil_build_add(ctx, a, b, "sum"); /* line 4, column 12 */
+anvil_set_debug_loc(ctx, file, 5, 5);
+anvil_build_ret(ctx, sum);                              /* line 5 */
+anvil_clear_debug_loc(ctx);
 ```
 
 ## Debug/Dump API

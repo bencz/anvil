@@ -247,6 +247,7 @@ static bool inline_call(anvil_func_t *caller, anvil_func_t *callee, anvil_instr_
     anvil_block_split_after(original, call, continuation);
     anvil_opt_erase_instr(call);
     branch->true_block = plan.blocks[plan.cfg.entry];
+    branch->loc = call->loc;
     anvil_block_append_prepared(original, branch);
 
     for (size_t block = 0; block < plan.cfg.count; block++)

@@ -308,6 +308,8 @@ bool anvil_instr_insert(anvil_ctx_t *ctx, anvil_instr_t *instr)
         if (block->last == point) block->last = instr;
     }
     ctx->insert_point = instr;
+    if (!anvil_debug_loc_known(instr->loc))
+        instr->loc = ctx->debug_loc;
     if (instr->result)
         instr->result->owner_module = block->parent->parent;
     return true;
@@ -1503,6 +1505,7 @@ bool anvil_instr_copy_attributes(anvil_instr_t *copy, const anvil_instr_t *origi
     copy->atomic = original->atomic;
     copy->no_wrap = original->no_wrap;
     copy->aux_type = original->aux_type;
+    copy->loc = original->loc;
     if (original->call_arg_attrs && original->num_operands > 1) {
         size_t count = original->num_operands - 1;
         copy->call_arg_attrs = malloc(count);

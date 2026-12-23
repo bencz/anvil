@@ -39,6 +39,7 @@ CORE_SRCS = \
 	$(SRC_DIR)/core/strbuf.c \
 	$(SRC_DIR)/core/backend.c \
 	$(SRC_DIR)/core/ir_dump.c \
+	$(SRC_DIR)/core/debug_info.c \
 	$(SRC_DIR)/core/op_info.c \
 	$(SRC_DIR)/core/verify.c
 
@@ -211,6 +212,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/atomic_regression \
 	$(BUILD_DIR)/tests/sibling_call_regression \
 	$(BUILD_DIR)/tests/inline_regression \
+	$(BUILD_DIR)/tests/debug_loc_regression \
 	$(BUILD_DIR)/tests/unroll_regression \
 	$(BUILD_DIR)/tests/interval_split_regression \
 	$(BUILD_DIR)/tests/vector_regression \

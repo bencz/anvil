@@ -397,7 +397,12 @@ static anvil_pass_result_t run_one_pass_checked(anvil_pass_manager_t *pm,
                                         anvil_func_t *func,
                                         const anvil_pass_info_t *pass)
 {
+    /* What a pass creates takes the location of what it replaces, never
+     * the builder's: each pass starts with none (a custom pass building IR
+     * sets its own, which ends with it). */
+    anvil_debug_loc_t builder_loc = anvil_debug_loc_suspend(pm->ctx);
     anvil_pass_result_t result = pass->run(func);
+    anvil_debug_loc_resume(pm->ctx, builder_loc);
     if (anvil_ctx_get_last_error(pm->ctx) != ANVIL_OK) {
         return ANVIL_PASS_RUN_ERROR;
     }

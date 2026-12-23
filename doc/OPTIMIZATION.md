@@ -1140,6 +1140,48 @@ bound is never reported as successful.
 Custom passes run only when the current level reaches their `min_level`.
 Manually enabled built-in passes still run at O0.
 
+### Source Locations
+
+Passes keep the source locations of doc/IR.md ("Source locations") through
+the shared helpers, not a rule of their own:
+
+- `anvil_instr_copy_attributes` copies the location with the other
+  attributes, so a copy (unrolling, runtime unrolling, inlining, loop
+  versions, LICM's promoted store) keeps its original's.
+- `anvil_opt_insert_before(position, instr)` gives an instruction without a
+  location (a PHI excepted) the location of `position`. Placed before the
+  instruction it replaces or expands (strength reduction, SROA's scalar
+  slots), it takes that one's line; placed before a terminator (code a loop
+  pass puts in a preheader or a latch), the terminator's; placed at the head
+  of the entry block (LICM's promoted slots), the first instruction's; moved
+  there with no location of its own (a hoisted side block), the position's.
+  Codegen preparation's address copies, sunk next to the accesses that fold
+  them, take the access's line, and the SLP vectorizer's vector operations
+  the line of the store group they feed.
+- The loop vectorizer's vector operations take the location of the scalar
+  instruction they widen (`lv_plan.origin`), the reductions' tails after the
+  loop their PHI's. The inliner's branch into the body takes the call's, the
+  return codegen preparation copies into a block ending in a call the
+  original return's, and LICM's store marks the store's.
+- A moved instruction with a location keeps it; a merged one keeps the
+  location of the instruction that stays.
+
+Each pass the pass manager runs starts with the builder's current location
+cleared and gives it back afterwards, and `anvil_module_codegen` does the same
+for code generation: an instruction a pass or a custom pass builds through
+the builder API takes no stale location (a custom pass may set its own, which
+ends with it). The built-in passes create their instructions directly, never
+through the builder, so they take no builder location when a front end calls
+one on its own either. `debug_loc_regression` builds a program over two files
+and checks, on every target and at O0 to O3, that every location left names
+one of the program's lines, that the return keeps its line, that the
+multiply or the shift replacing it keeps its line, that the inliner's branch
+takes the call's line and that the inlined body keeps the callee's lines;
+that code generation and a pass called on its own leave no builder location
+behind; that code generation gives the same text with and without
+locations; and with allocations failing at every point of an O3 run, that
+the IR still verifies and its locations still name the module's files.
+
 ### Thread Safety
 
 The pass manager is **not** thread-safe. Each thread should have its own context and pass manager.

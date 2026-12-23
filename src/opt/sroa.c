@@ -207,22 +207,8 @@ static bool prepare_slices(anvil_func_t *func, aggregate_plan_t *plan)
 
 static void apply_slices(anvil_func_t *func, anvil_instr_t *allocation, aggregate_plan_t *plan)
 {
-    anvil_block_t *entry = allocation->parent;
     for (size_t index = 0; index < plan->slice_count; index++)
-    {
-        anvil_instr_t *scalar = plan->slices[index].allocation;
-        scalar->parent = entry;
-        scalar->owner_module = func->parent;
-        scalar->result->owner_module = func->parent;
-        scalar->prev = allocation->prev;
-        scalar->next = allocation;
-        if (allocation->prev)
-            allocation->prev->next = scalar;
-        else
-            entry->first = scalar;
-
-        allocation->prev = scalar;
-    }
+        anvil_opt_insert_before(allocation, plan->slices[index].allocation);
 
     /* Accesses of another type than their slice's: through the value
      * bitcasts made beforehand (a load replaced by one of the slice's type). */

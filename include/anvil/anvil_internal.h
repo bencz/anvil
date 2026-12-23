@@ -156,6 +156,8 @@ typedef struct anvil_instr {
      * count without the zero case. */
     bool sign_unobserved;
     bool operand_nonzero;
+    /* Where it comes from in the source (doc/IR.md, "Source locations"). */
+    anvil_debug_loc_t loc;
     anvil_value_t *result;
     anvil_value_t **operands;
     size_t num_operands;
@@ -383,6 +385,8 @@ struct anvil_func {
     bool fp_contraction;
     /* anvil_func_set_tail_calls */
     bool tail_calls;
+    /* anvil_func_set_debug_loc */
+    anvil_debug_loc_t debug_loc;
     struct anvil_cfg *cfg_cache;
 
     /* Open-addressing table of the names of every block created for this
@@ -406,6 +410,12 @@ typedef struct anvil_global {
     anvil_value_t *value;
     struct anvil_global *next;
 } anvil_global_t;
+
+/* A source file of a module's debug file table (anvil_module_add_debug_file). */
+typedef struct anvil_debug_file {
+    char *name;
+    char *directory; /* NULL: none */
+} anvil_debug_file_t;
 
 /* Module structure */
 struct anvil_module {
@@ -431,6 +441,11 @@ struct anvil_module {
         size_t cap;
     } strings;
     
+    /* The debug file table: file N is debug_files[N - 1]. */
+    anvil_debug_file_t *debug_files;
+    size_t num_debug_files;
+    size_t debug_file_capacity;
+
     struct anvil_module *next;
 
     /* The routines of the block memory operations, indexed by
@@ -521,6 +536,8 @@ struct anvil_ctx {
     /* Current insertion cursor. New instructions are inserted after it. */
     anvil_block_t *insert_block;
     anvil_instr_t *insert_point;
+    /* The location instructions built next take (anvil_set_debug_loc). */
+    anvil_debug_loc_t debug_loc;
     
     /* Type cache */
     anvil_type_t *type_void;
@@ -821,7 +838,8 @@ bool anvil_instr_add_operands(anvil_instr_t *instr,
 bool anvil_instr_insert(anvil_ctx_t *ctx, anvil_instr_t *instr);
 void anvil_instr_discard_new(anvil_ctx_t *ctx, anvil_instr_t *instr);
 /* Copies an instruction's non-operand attributes (predicate, convention,
- * memory and atomic info, aux type, call-site argument attributes). */
+ * memory and atomic info, aux type, call-site argument attributes, source
+ * location). */
 bool anvil_instr_copy_attributes(anvil_instr_t *copy, const anvil_instr_t *original);
 /* No flag, or one on an integer ADD/SUB/MUL or TRUNC. */
 bool anvil_instr_no_wrap_valid(const anvil_instr_t *instr);
@@ -833,6 +851,21 @@ anvil_param_attr_t anvil_call_arg_attr(const anvil_instr_t *call, const anvil_ty
 bool anvil_call_args_plain(const anvil_instr_t *call);
 void anvil_ir_free_all(anvil_ctx_t *ctx);
 void anvil_func_free_all(anvil_ctx_t *ctx);
+
+/* Source locations (debug_info.c). */
+static inline bool anvil_debug_loc_known(anvil_debug_loc_t loc)
+{
+    return loc.file != 0;
+}
+
+/* Whether `loc` is no location or names a file of `mod`'s table. */
+bool anvil_debug_loc_valid(const anvil_module_t *mod, anvil_debug_loc_t loc);
+/* The builder's location, cleared while the optimizer or code generation
+ * run (they create instructions from others, not from the cursor);
+ * anvil_debug_loc_resume gives back what anvil_debug_loc_suspend returned. */
+anvil_debug_loc_t anvil_debug_loc_suspend(anvil_ctx_t *ctx);
+void anvil_debug_loc_resume(anvil_ctx_t *ctx, anvil_debug_loc_t saved);
+void anvil_module_free_debug_info(anvil_module_t *mod);
 
 void *anvil_ctx_malloc(anvil_ctx_t *ctx, size_t size);
 void *anvil_ctx_calloc(anvil_ctx_t *ctx, size_t count, size_t size);

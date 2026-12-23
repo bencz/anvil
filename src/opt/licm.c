@@ -516,6 +516,7 @@ static anvil_pass_result_t promote_memory(anvil_ctx_t *ctx, anvil_func_t *func, 
             continue;
         }
         access->operands[1] = slot->result;
+        marks[index]->loc = access->loc;
         if (access->next)
             anvil_opt_insert_before(access->next, marks[index]);
     }

@@ -505,6 +505,7 @@ src/
 │   ├── builder.c      # IR builder
 │   ├── verify.c       # Source IR verifier (run before codegen)
 │   ├── ir_dump.c      # IR debug/dump (anvil_print_module, etc.)
+│   ├── debug_info.c   # Source locations: debug file table, builder location
 │   ├── cpu_table.c    # CPU model / feature tables
 │   ├── strbuf.c       # String buffer utilities
 │   └── backend.c      # Backend registry

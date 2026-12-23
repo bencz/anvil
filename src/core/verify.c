@@ -1157,6 +1157,10 @@ static bool verify_instr(const anvil_module_t *mod,
                            "function %s contains an invalid opcode",
                            func_name(func));
     }
+    if (!anvil_debug_loc_valid(mod, instr->loc))
+        return anvil_format_failure(error, error_len, instr->loc.file ? "function %s has an instruction located in debug file %u, which the module does not hold"
+                                                                      : "function %s has an instruction with a line but no debug file (%u)",
+                                    func_name(func), instr->loc.file);
     /* An alloca's alignment is the object's (anvil_build_alloca_aligned). */
     size_t alignment = instr->memory_access.alignment;
     bool access = instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_STORE || anvil_op_is_mem(instr->op);
@@ -1413,6 +1417,10 @@ static bool verify_function_shape(const anvil_func_t *func,
                            "function %s has a malformed callable value",
                            func_name(func));
     }
+    if (!anvil_debug_loc_valid(func->parent, func->debug_loc))
+        return anvil_format_failure(error, error_len, func->debug_loc.file ? "function %s is located in debug file %u, which its module does not hold"
+                                                                           : "function %s has a line but no debug file (%u)",
+                                    func_name(func), func->debug_loc.file);
     if ((unsigned)func->linkage > (unsigned)ANVIL_LINK_WEAK) {
         return anvil_format_failure(error, error_len,
                            "function %s has invalid linkage", func_name(func));

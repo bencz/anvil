@@ -316,6 +316,19 @@ void anvil_dump_value(FILE *out, anvil_value_t *val)
     }
 }
 
+/* A source location (doc/IR.md, "Source locations"), when known. */
+static void dump_loc(FILE *out, anvil_debug_loc_t loc)
+{
+    if (anvil_debug_loc_known(loc))
+        fprintf(out, " !loc(%u:%u:%u)", loc.file, loc.line, loc.column);
+}
+
+static void dump_line_end(FILE *out, anvil_debug_loc_t loc)
+{
+    dump_loc(out, loc);
+    fprintf(out, "\n");
+}
+
 /* Print instruction to file */
 void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
 {
@@ -383,7 +396,7 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
                         ? instr->switch_blocks[i]->name
                         : "?");
         }
-        fprintf(out, "\n");
+        dump_line_end(out, instr->loc);
         return;
     }
     
@@ -412,7 +425,7 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
                     instr->phi_blocks[i]->name
                         ? instr->phi_blocks[i]->name : "?");
         }
-        fprintf(out, "\n");
+        dump_line_end(out, instr->loc);
         return;
     }
     
@@ -440,7 +453,7 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
         anvil_dump_type(out, instr->aux_type);
     }
     
-    fprintf(out, "\n");
+    dump_line_end(out, instr->loc);
 }
 
 /* Print basic block to file */
@@ -513,6 +526,7 @@ void anvil_dump_func(FILE *out, anvil_func_t *func)
         }
     }
     fprintf(out, ")");
+    dump_loc(out, func->debug_loc);
     
     if (func->is_declaration) {
         fprintf(out, "\n\n");
@@ -571,6 +585,17 @@ void anvil_dump_module(FILE *out, anvil_module_t *mod)
     
     fprintf(out, "; ModuleID = '%s'\n", mod->name ? mod->name : "?");
     fprintf(out, "; Functions: %zu, Globals: %zu\n\n", mod->num_funcs, mod->num_globals);
+    for (size_t i = 0; i < mod->num_debug_files; i++) {
+        fprintf(out, "; debug file %zu: \"", i + 1);
+        print_escaped_string(out, mod->debug_files[i].name);
+        if (mod->debug_files[i].directory) {
+            fprintf(out, "\" in \"");
+            print_escaped_string(out, mod->debug_files[i].directory);
+        }
+        fprintf(out, "\"\n");
+    }
+    if (mod->num_debug_files)
+        fprintf(out, "\n");
 
     /* Identified types are declarations in their own right. Printing the
      * nominal name at use sites without its body loses recursive layout. */

@@ -624,6 +624,48 @@ bool anvil_module_verify(const anvil_module_t *mod, char *error, size_t error_le
 bool anvil_func_verify(const anvil_func_t *func, char *error, size_t error_len);
 
 /* ============================================================================
+ * Source locations (doc/API.md, "Source-level debug information")
+ * ============================================================================ */
+
+/* A place in the source: a file of the module's debug file table, a line
+ * and a column, both counted from 1.  File 0 is no location (its line and
+ * column are 0); a line or column of 0 in a file is not known. */
+typedef struct anvil_debug_loc {
+    unsigned file;
+    unsigned line;
+    unsigned column;
+} anvil_debug_loc_t;
+
+/* Adds a source file to the module's debug file table and returns its
+ * number (from 1); the same name and directory give the same number.
+ * `directory` (NULL: none) is where a relative `name` is found.  0 when
+ * `name` is NULL or empty, or memory runs out. */
+unsigned anvil_module_add_debug_file(anvil_module_t *mod, const char *name, const char *directory);
+size_t anvil_module_debug_file_count(const anvil_module_t *mod);
+/* File `file`'s name and directory (NULL: none); false for a number the
+ * table does not hold. */
+bool anvil_module_debug_file(const anvil_module_t *mod, unsigned file, const char **name, const char **directory);
+
+/* The builder's current location: every instruction built afterwards takes
+ * it until it changes or is cleared (file 0 clears it).  The optimizer and
+ * code generation do not use it: what they create takes the location of
+ * the instruction it replaces or expands. */
+void anvil_set_debug_loc(anvil_ctx_t *ctx, unsigned file, unsigned line, unsigned column);
+void anvil_clear_debug_loc(anvil_ctx_t *ctx);
+anvil_debug_loc_t anvil_get_debug_loc(const anvil_ctx_t *ctx);
+
+/* An instruction's location; for a value, that of the instruction defining
+ * it (no location for any other value). */
+anvil_debug_loc_t anvil_instr_get_debug_loc(const anvil_instr_t *instr);
+anvil_debug_loc_t anvil_value_get_debug_loc(const anvil_value_t *value);
+
+/* Where a function is declared: the line its prologue maps to and its
+ * debug entry's.  ANVIL_ERR_INVALID_ARG for a file its module does not
+ * hold. */
+anvil_error_t anvil_func_set_debug_loc(anvil_func_t *func, unsigned file, unsigned line, unsigned column);
+anvil_debug_loc_t anvil_func_get_debug_loc(const anvil_func_t *func);
+
+/* ============================================================================
  * Type API
  * ============================================================================ */
 

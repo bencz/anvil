@@ -156,6 +156,9 @@ anvil_pass_result_t anvil_pass_tail_recursion(anvil_func_t *func)
     /* The entry's code moves to a loop header right after it; the entry
      * keeps only the jump there (names and the entry stay put). */
     anvil_block_t *entry = func->entry;
+    anvil_instr_t *jump = anvil_instr_create(ctx, ANVIL_OP_BR, ctx->type_void, NULL);
+    if (!jump)
+        return ANVIL_PASS_RUN_ERROR;
     anvil_block_t *header = anvil_block_create(func, "tre.header");
     if (!header)
         return ANVIL_PASS_RUN_ERROR;
@@ -187,9 +190,8 @@ anvil_pass_result_t anvil_pass_tail_recursion(anvil_func_t *func)
         if (sites[site].block == entry)
             sites[site].block = header;
     }
-    anvil_set_insert_point(ctx, entry);
-    if (!anvil_build_br(ctx, header))
-        return ANVIL_PASS_RUN_ERROR;
+    jump->true_block = header;
+    anvil_block_append_prepared(entry, jump);
 
     /* Parameters and the accumulator become header PHIs. */
     anvil_instr_t **params = calloc(func->num_params ? func->num_params : 1, sizeof(*params));

@@ -240,10 +240,14 @@ static inline bool anvil_opt_commutative(anvil_op_t op)
     return anvil_op_has(op, ANVIL_OPF_COMMUTATIVE);
 }
 
-/* Links a detached instruction into `position`'s block just before it. */
+/* Links a detached instruction into `position`'s block just before it.  An
+ * instruction other than a PHI without a source location takes
+ * `position`'s (doc/OPTIMIZATION.md, "Source locations"). */
 static inline void anvil_opt_insert_before(anvil_instr_t *position, anvil_instr_t *instr)
 {
     anvil_block_t *block = position->parent;
+    if (!anvil_debug_loc_known(instr->loc) && instr->op != ANVIL_OP_PHI)
+        instr->loc = position->loc;
     instr->parent = block;
     instr->owner_module = block->owner_module;
     if (instr->result)
