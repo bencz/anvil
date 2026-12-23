@@ -93,8 +93,9 @@ static bool in_loop_block(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_
     return index != SIZE_MAX && anvil_loop_contains(loops, loop, index);
 }
 
-static anvil_pass_result_t table_loop(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop)
+static anvil_pass_result_t table_loop(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, void *visit_state)
 {
+    (void)visit_state;
     const anvil_loop_info_t *info = &loops->loops[loop];
     if (info->latch_count != 1 || info->preheader == SIZE_MAX)
         return ANVIL_PASS_RUN_UNCHANGED;
@@ -282,20 +283,6 @@ anvil_pass_result_t anvil_pass_loop_table(anvil_func_t *func)
 {
     if (!func || !func->owner_ctx || !func->entry || !func->parent)
         return ANVIL_PASS_RUN_ERROR;
-    anvil_opt_cfg_t cfg;
-    anvil_loop_analysis_t loops;
-    if (!anvil_opt_cfg_build(func, &cfg))
-        return ANVIL_PASS_RUN_ERROR;
-    if (!anvil_loop_analysis_build(&cfg, &loops)) {
-        anvil_opt_cfg_destroy(&cfg);
-        return ANVIL_PASS_RUN_ERROR;
-    }
-    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
-    for (size_t loop = 0; loop < loops.count && result == ANVIL_PASS_RUN_UNCHANGED; loop++)
-        result = table_loop(func, &cfg, &loops, loop);
-    anvil_loop_analysis_destroy(&loops);
-    anvil_opt_cfg_destroy(&cfg);
-    if (result == ANVIL_PASS_RUN_CHANGED)
-        anvil_func_invalidate_cfg(func);
-    return result;
+    /* A tabulation adds instructions, never blocks. */
+    return anvil_opt_each_loop(func, table_loop, NULL);
 }

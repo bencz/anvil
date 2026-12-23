@@ -50,29 +50,16 @@ anvil_block_t *anvil_opt_create_preheader(const anvil_opt_cfg_t *cfg, const anvi
         size_t index = 0;
         for (anvil_instr_t *phi = header->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
         {
-            anvil_instr_t *incoming = anvil_instr_create(ctx, ANVIL_OP_PHI, phi->result->type, "loop.entry");
+            anvil_instr_t *incoming = anvil_opt_make_phi(ctx, phi->result->type, outside_count, "loop.entry");
             if (!incoming)
                 goto fail;
 
             prepared[index++] = incoming;
-            if (!anvil_instr_reserve_operands(incoming, outside_count))
-                goto fail;
-
-            incoming->phi_blocks = anvil_ctx_calloc(ctx, outside_count, sizeof(*incoming->phi_blocks));
-            if (!incoming->phi_blocks)
-                goto fail;
-
-            incoming->phi_capacity = outside_count;
             for (size_t item = 0; item < phi->num_phi_incoming; item++)
             {
-                if (!outside_loop(cfg, loops, loop, phi->phi_blocks[item]))
-                    continue;
-
-                size_t out = incoming->num_phi_incoming++;
-                incoming->operands[out] = phi->operands[item];
-                incoming->phi_blocks[out] = phi->phi_blocks[item];
+                if (outside_loop(cfg, loops, loop, phi->phi_blocks[item]))
+                    anvil_opt_phi_append(incoming, phi->operands[item], phi->phi_blocks[item]);
             }
-            incoming->num_operands = incoming->num_phi_incoming;
         }
     }
 
@@ -143,43 +130,27 @@ fail:
     return NULL;
 }
 
+static bool give_preheader(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_def_use_t *uses, size_t loop,
+                           void *state, bool *failed)
+{
+    (void)uses;
+    (void)state;
+    const anvil_loop_info_t *info = &loops->loops[loop];
+    if (info->preheader != SIZE_MAX || cfg->blocks[info->header] == func->entry)
+        return false;
+    /* Some predecessor of the header outside the loop. */
+    bool entered = false;
+    for (size_t at = cfg->predecessor_offsets[info->header]; at < cfg->predecessor_offsets[info->header + 1]; at++)
+        entered |= !anvil_loop_contains(loops, loop, cfg->predecessors[at]);
+    if (!entered)
+        return false;
+    *failed = !anvil_opt_create_preheader(cfg, loops, loop);
+    return !*failed;
+}
+
 anvil_pass_result_t anvil_opt_ensure_preheaders(anvil_func_t *func)
 {
-    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
-    for (bool created = true; created;) {
-        created = false;
-        anvil_opt_cfg_t cfg;
-        anvil_loop_analysis_t loops;
-        if (!anvil_opt_cfg_build(func, &cfg))
-            return ANVIL_PASS_RUN_ERROR;
-        if (!anvil_loop_analysis_build(&cfg, &loops)) {
-            anvil_opt_cfg_destroy(&cfg);
-            return ANVIL_PASS_RUN_ERROR;
-        }
-        for (size_t loop = 0; loop < loops.count && !created; loop++) {
-            const anvil_loop_info_t *info = &loops.loops[loop];
-            if (info->preheader != SIZE_MAX || cfg.blocks[info->header] == func->entry)
-                continue;
-            /* Some predecessor of the header outside the loop. */
-            bool entered = false;
-            for (size_t at = cfg.predecessor_offsets[info->header]; at < cfg.predecessor_offsets[info->header + 1]; at++)
-                entered |= !anvil_loop_contains(&loops, loop, cfg.predecessors[at]);
-            if (!entered)
-                continue;
-            if (!anvil_opt_create_preheader(&cfg, &loops, loop)) {
-                anvil_loop_analysis_destroy(&loops);
-                anvil_opt_cfg_destroy(&cfg);
-                return ANVIL_PASS_RUN_ERROR;
-            }
-            created = true;
-            result = ANVIL_PASS_RUN_CHANGED;
-        }
-        anvil_loop_analysis_destroy(&loops);
-        anvil_opt_cfg_destroy(&cfg);
-        if (created)
-            anvil_func_invalidate_cfg(func);
-    }
-    return result;
+    return anvil_opt_rewrite_loops(func, false, give_preheader, NULL);
 }
 
 bool anvil_opt_preheader_needed(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_block_t *block)
@@ -195,4 +166,61 @@ bool anvil_opt_preheader_needed(const anvil_opt_cfg_t *cfg, const anvil_loop_ana
         return cfg->successor_offsets[from + 1] - cfg->successor_offsets[from] != 1;
     }
     return false;
+}
+
+anvil_pass_result_t anvil_opt_rewrite_loops(anvil_func_t *func, bool def_use, anvil_opt_loop_rewrite_t rewrite, void *state)
+{
+    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
+    for (;;) {
+        anvil_opt_cfg_t cfg;
+        anvil_loop_analysis_t loops;
+        anvil_def_use_t uses;
+        if (!anvil_opt_cfg_build(func, &cfg))
+            return ANVIL_PASS_RUN_ERROR;
+        if (!anvil_loop_analysis_build(&cfg, &loops)) {
+            anvil_opt_cfg_destroy(&cfg);
+            return ANVIL_PASS_RUN_ERROR;
+        }
+        if (def_use && !anvil_def_use_build(func, &uses)) {
+            anvil_loop_analysis_destroy(&loops);
+            anvil_opt_cfg_destroy(&cfg);
+            return ANVIL_PASS_RUN_ERROR;
+        }
+        bool rewritten = false, failed = false;
+        for (size_t loop = 0; loop < loops.count && !rewritten && !failed; loop++)
+            rewritten = rewrite(func, &cfg, &loops, def_use ? &uses : NULL, loop, state, &failed);
+        if (def_use)
+            anvil_def_use_destroy(&uses);
+        anvil_loop_analysis_destroy(&loops);
+        anvil_opt_cfg_destroy(&cfg);
+        if (failed)
+            return ANVIL_PASS_RUN_ERROR;
+        if (!rewritten)
+            return result;
+        anvil_func_invalidate_cfg(func);
+        result = ANVIL_PASS_RUN_CHANGED;
+    }
+}
+
+anvil_pass_result_t anvil_opt_each_loop(anvil_func_t *func, anvil_opt_loop_visit_t visit, void *state)
+{
+    anvil_opt_cfg_t cfg;
+    anvil_loop_analysis_t loops;
+    if (!anvil_opt_cfg_build(func, &cfg))
+        return ANVIL_PASS_RUN_ERROR;
+    if (!anvil_loop_analysis_build(&cfg, &loops)) {
+        anvil_opt_cfg_destroy(&cfg);
+        return ANVIL_PASS_RUN_ERROR;
+    }
+    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
+    for (size_t loop = 0; loop < loops.count && result != ANVIL_PASS_RUN_ERROR; loop++) {
+        anvil_pass_result_t status = visit(func, &cfg, &loops, loop, state);
+        if (status != ANVIL_PASS_RUN_UNCHANGED)
+            result = status;
+    }
+    anvil_loop_analysis_destroy(&loops);
+    anvil_opt_cfg_destroy(&cfg);
+    if (result == ANVIL_PASS_RUN_CHANGED)
+        anvil_func_invalidate_cfg(func);
+    return result;
 }

@@ -55,7 +55,7 @@ static bool constant_step(const anvil_instr_t *phi, const anvil_value_t *next, i
 static bool recognize(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, ru_plan *plan)
 {
     const anvil_loop_info_t *info = &loops->loops[loop];
-    if (info->latch_count != 1 || info->preheader == SIZE_MAX)
+    if (info->latch_count != 1 || info->preheader == SIZE_MAX || cfg->blocks[info->header]->vectorized || cfg->blocks[info->header]->unrolled)
         return false;
     anvil_block_t *header = cfg->blocks[info->header], *body = NULL;
     size_t members = 0;
@@ -67,7 +67,7 @@ static bool recognize(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *l
             body = cfg->blocks[b];
     }
     anvil_block_t *preheader = cfg->blocks[info->preheader];
-    if (members != 2 || !body || header->vectorized || header->unrolled || !preheader->last || preheader->last->op != ANVIL_OP_BR ||
+    if (members != 2 || !body || !preheader->last || preheader->last->op != ANVIL_OP_BR ||
         preheader->last->true_block != header || !header->last || header->last->op != ANVIL_OP_BR_COND || header->last->true_block != body ||
         !body->last || body->last->op != ANVIL_OP_BR || body->last->true_block != header)
         return false;
@@ -180,13 +180,15 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
             return false;
     }
 
-    anvil_instr_t *counter = anvil_instr_create(ctx, ANVIL_OP_PHI, counting, "unroll.count");
+    /* Room for the new PHIs' two incoming values each: the commit below
+     * appends them and cannot fail. */
+    anvil_instr_t *counter = anvil_opt_make_phi(ctx, counting, 2, "unroll.count");
     anvil_instr_t *phis[RU_PHI_LIMIT];
     anvil_value_t *values[RU_PHI_LIMIT];
     if (!counter)
         return false;
     for (size_t p = 0; p < plan->num_phis; p++) {
-        if (!(phis[p] = anvil_instr_create(ctx, ANVIL_OP_PHI, plan->phis[p]->result->type, "unrolled")))
+        if (!(phis[p] = anvil_opt_make_phi(ctx, plan->phis[p]->result->type, 2, "unrolled")))
             return false;
         values[p] = phis[p]->result;
     }
@@ -277,12 +279,12 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
     anvil_func_insert_block_after(func, plan->preheader, head);
     anvil_func_insert_block_after(func, head, work);
     anvil_block_append_prepared(head, counter);
-    if (!anvil_phi_add_incoming(counter->result, first, plan->preheader) || !anvil_phi_add_incoming(counter->result, advance->result, work))
-        return false;
+    anvil_opt_phi_append(counter, first, plan->preheader);
+    anvil_opt_phi_append(counter, advance->result, work);
     for (size_t p = 0; p < plan->num_phis; p++) {
         anvil_block_append_prepared(head, phis[p]);
-        if (!anvil_phi_add_incoming(phis[p]->result, plan->starts[p], plan->preheader) || !anvil_phi_add_incoming(phis[p]->result, values[p], work))
-            return false;
+        anvil_opt_phi_append(phis[p], plan->starts[p], plan->preheader);
+        anvil_opt_phi_append(phis[p], values[p], work);
         anvil_instr_t *phi = plan->phis[p];
         for (size_t item = 0; item < phi->num_phi_incoming; item++) {
             if (phi->phi_blocks[item] == plan->preheader) {
@@ -296,8 +298,18 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
     plan->preheader->last->true_block = head;
     plan->header->unrolled = true;
     head->unrolled = true;
-    anvil_func_invalidate_cfg(func);
     return true;
+}
+
+static bool unroll_loop(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_def_use_t *uses, size_t loop,
+                        void *state, bool *failed)
+{
+    (void)uses;
+    ru_plan plan;
+    if (!recognize(cfg, loops, loop, &plan))
+        return false;
+    *failed = !unroll(func, &plan, *(const unsigned *)state);
+    return !*failed;
 }
 
 anvil_pass_result_t anvil_pass_runtime_unroll(anvil_func_t *func)
@@ -312,23 +324,6 @@ anvil_pass_result_t anvil_pass_runtime_unroll(anvil_func_t *func)
         factor = RU_FACTOR_LIMIT;
     while (factor & (factor - 1))
         factor &= factor - 1;  /* a power of two: the rounds are a shift */
-    anvil_opt_cfg_t cfg;
-    anvil_loop_analysis_t loops;
-    if (!anvil_opt_cfg_build(func, &cfg))
-        return ANVIL_PASS_RUN_ERROR;
-    if (!anvil_loop_analysis_build(&cfg, &loops)) {
-        anvil_opt_cfg_destroy(&cfg);
-        return ANVIL_PASS_RUN_ERROR;
-    }
-    /* One loop per run: the pipeline runs again after a change. */
-    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
-    for (size_t loop = 0; loop < loops.count && result == ANVIL_PASS_RUN_UNCHANGED; loop++) {
-        ru_plan plan;
-        if (!recognize(&cfg, &loops, loop, &plan))
-            continue;
-        result = unroll(func, &plan, factor) ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_ERROR;
-    }
-    anvil_loop_analysis_destroy(&loops);
-    anvil_opt_cfg_destroy(&cfg);
-    return result;
+    /* The unrolled headers are marked, so no loop is taken twice. */
+    return anvil_opt_rewrite_loops(func, false, unroll_loop, &factor);
 }

@@ -137,16 +137,11 @@ static bool prepare_phis(anvil_func_t *func, const anvil_opt_cfg_t *cfg, anvil_t
         if (!states[block].live_in || predecessors < 2)
             continue;
 
-        anvil_instr_t *phi = anvil_instr_create(ctx, ANVIL_OP_PHI, type, "promoted");
+        anvil_instr_t *phi = anvil_opt_make_phi(ctx, type, predecessors, "promoted");
         if (!phi)
             return false;
 
         states[block].phi = phi;
-        phi->phi_blocks = anvil_ctx_calloc(ctx, predecessors, sizeof(*phi->phi_blocks));
-        if (!phi->phi_blocks || !anvil_instr_reserve_operands(phi, predecessors))
-            return false;
-
-        phi->phi_capacity = predecessors;
     }
 
     return true;

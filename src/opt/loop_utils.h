@@ -16,6 +16,26 @@ anvil_pass_result_t anvil_opt_ensure_preheaders(anvil_func_t *func);
  * leave the loop without one if its edges went straight to the header: it
  * has several predecessors, or one with another successor. */
 bool anvil_opt_preheader_needed(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_block_t *block);
+/* A rewrite of one loop for anvil_opt_rewrite_loops: true when it rewrote
+ * `loop`; on allocation failure false with *failed set. `uses` is NULL
+ * unless def-use chains were asked for. */
+typedef bool (*anvil_opt_loop_rewrite_t)(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops,
+                                         const anvil_def_use_t *uses, size_t loop, void *state, bool *failed);
+/* Offers each loop to `rewrite` until it rewrites one, then rebuilds the CFG
+ * and the loop analysis (and def-use chains with `def_use`) and starts
+ * again, until no loop is rewritten: every loop in one run, so the
+ * pipeline's fixpoint does not take one iteration per loop. A rewrite must
+ * leave its loop in a form `rewrite` takes at most a bounded number of
+ * times more (an unrolled or vectorized header is marked, a loop given a
+ * preheader has one). RUN_ERROR on allocation failure. */
+anvil_pass_result_t anvil_opt_rewrite_loops(anvil_func_t *func, bool def_use, anvil_opt_loop_rewrite_t rewrite, void *state);
+/* A rewrite of one loop for anvil_opt_each_loop that adds no block, so the
+ * analysis stays valid for the loops after it. */
+typedef anvil_pass_result_t (*anvil_opt_loop_visit_t)(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop,
+                                                      void *state);
+/* `visit` on every loop over one CFG and loop analysis: RUN_CHANGED when a
+ * loop changed, RUN_ERROR as soon as one fails. */
+anvil_pass_result_t anvil_opt_each_loop(anvil_func_t *func, anvil_opt_loop_visit_t visit, void *state);
 
 /* loop_strength.c, after the optimization pipeline
  * (anvil_opt_prepare_codegen): pointer streams for targets whose accesses

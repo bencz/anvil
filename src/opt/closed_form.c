@@ -20,6 +20,7 @@
 #include "anvil/anvil_analysis.h"
 #include "anvil/anvil_opt.h"
 #include "opt_utils.h"
+#include "loop_utils.h"
 
 #include <stdlib.h>
 
@@ -335,6 +336,18 @@ static bool rewrite(anvil_ctx_t *ctx, closed_loop_t *plan)
     return true;
 }
 
+static bool close_loop(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_def_use_t *uses, size_t loop,
+                       void *state, bool *failed)
+{
+    (void)state;
+    anvil_ctx_t *ctx = func->parent->ctx;
+    closed_loop_t plan;
+    if (!recognize(ctx, cfg, loops, uses, loop, &plan))
+        return false;
+    *failed = !rewrite(ctx, &plan);
+    return !*failed;
+}
+
 anvil_pass_result_t anvil_pass_closed_form(anvil_func_t *func)
 {
     if (!func || !func->parent)
@@ -344,42 +357,5 @@ anvil_pass_result_t anvil_pass_closed_form(anvil_func_t *func)
     if (func->is_declaration || !func->blocks)
         return ANVIL_PASS_RUN_UNCHANGED;
 
-    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
-    for (;;)
-    {
-        anvil_opt_cfg_t cfg;
-        anvil_loop_analysis_t loops;
-        anvil_def_use_t uses;
-        if (!anvil_opt_cfg_build(func, &cfg))
-            return ANVIL_PASS_RUN_ERROR;
-        if (!anvil_loop_analysis_build(&cfg, &loops))
-        {
-            anvil_opt_cfg_destroy(&cfg);
-            return ANVIL_PASS_RUN_ERROR;
-        }
-        if (!anvil_def_use_build(func, &uses))
-        {
-            anvil_loop_analysis_destroy(&loops);
-            anvil_opt_cfg_destroy(&cfg);
-            return ANVIL_PASS_RUN_ERROR;
-        }
-        bool rewritten = false, failed = false;
-        for (size_t loop = 0; loop < loops.count && !rewritten; loop++)
-        {
-            closed_loop_t plan;
-            if (!recognize(ctx, &cfg, &loops, &uses, loop, &plan))
-                continue;
-            failed = !rewrite(ctx, &plan);
-            rewritten = !failed;
-            break;
-        }
-        anvil_def_use_destroy(&uses);
-        anvil_loop_analysis_destroy(&loops);
-        anvil_opt_cfg_destroy(&cfg);
-        if (failed)
-            return ANVIL_PASS_RUN_ERROR;
-        if (!rewritten)
-            return result;
-        result = ANVIL_PASS_RUN_CHANGED;
-    }
+    return anvil_opt_rewrite_loops(func, true, close_loop, NULL);
 }

@@ -619,7 +619,9 @@ the loop does not compute (a constant, as when known bits fold the load of a
 table of one value) is left alone. The table is an internal global named
 after the function and the loop (`anvil_opt_add_internal_global`, which adds
 a number when a symbol already has the name; the vectorizer's lane tables
-and the switch tables are made the same way).
+and the switch tables are made the same way). One run tries every loop over
+one loop analysis (a tabulation adds instructions, never blocks); a
+tabulated loop loads its values, which leaves it alone.
 
 ### Runtime Unrolling (`ANVIL_PASS_RUNTIME_UNROLL`) - O2
 
@@ -628,7 +630,8 @@ zero (after loop strength reduction) with a small body and no calls runs,
 where `anvil_arch_info_t.small_loop_unroll` asks for it (PowerPC), a loop of
 U body copies per test first (its own counter, values stepped by a constant
 c as v + k*c, addresses as (base + v) + k*c), then the original loop for the
-remaining iterations.
+remaining iterations. One run takes every such loop (the unrolled headers
+are marked and not taken again).
 
 ### Loop Vectorization (`ANVIL_PASS_LOOP_VECTORIZE`) - O2
 
@@ -1365,6 +1368,18 @@ instructions (1024, `src/opt/inline.c`) to a caller in one run of
 keeps the later ones as calls instead of taking more rounds than the bound.
 Custom passes run only when the current level reaches their `min_level`.
 Manually enabled built-in passes still run at O0.
+
+A pass that rewrites loops takes every loop in one run, so a function with
+more loops than the bound still converges. Closed forms, runtime unrolling
+and the loop vectorizer rewrite one loop at a time through
+`anvil_opt_rewrite_loops` (`src/opt/loop_utils.c`), which rebuilds the CFG
+and the loop analysis (and def-use chains where asked) after each rewrite
+and offers the loops again until none is rewritten; a rewrite leaves its
+loop in a form taken at most a bounded number of times more (an unrolled or
+vectorized header is marked; an indexed search is vectorized next).
+`anvil_opt_ensure_preheaders` runs the same way. Loop strength reduction and
+loop tables, which add no blocks, visit every loop over one analysis
+(`anvil_opt_each_loop`).
 
 ### Source Locations
 

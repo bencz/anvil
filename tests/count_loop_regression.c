@@ -814,6 +814,160 @@ static void test_runtime_unroll(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* The number of loops a many-loop case builds: more than the pipeline's
+ * iterations, which a pass rewriting one loop per run would outlast. */
+static size_t loops_past_iteration_limit(anvil_ctx_t *ctx)
+{
+    return (size_t)anvil_pass_manager_get_iteration_limit(anvil_ctx_get_pass_manager(ctx)) + 2;
+}
+
+/* `count` such loops one after another, each folding the previous one's
+ * result. */
+static anvil_module_t *build_folds(anvil_ctx_t *ctx, size_t count)
+{
+    const anvil_arch_info_t *info = anvil_ctx_get_arch_info(ctx);
+    anvil_type_t *u8 = anvil_type_u8(ctx), *u32 = anvil_type_u32(ctx);
+    anvil_type_t *index = info->ptr_size == 8 ? anvil_type_u64(ctx) : u32;
+    anvil_module_t *module = anvil_module_create(ctx, "folds");
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, u8), index};
+    anvil_func_t *func = anvil_func_create(module, "folds", anvil_type_func(ctx, u32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_value_t *zero = info->ptr_size == 8 ? anvil_const_u64(ctx, 0) : anvil_const_u32(ctx, 0);
+    anvil_value_t *one = info->ptr_size == 8 ? anvil_const_u64(ctx, 1) : anvil_const_u32(ctx, 1);
+    anvil_block_t *before = func->entry;
+    anvil_value_t *x0 = anvil_const_u32(ctx, 0);
+    for (size_t k = 0; k < count; k++) {
+        anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+        anvil_set_insert_point(ctx, before);
+        anvil_build_br(ctx, header);
+        anvil_set_insert_point(ctx, header);
+        anvil_value_t *i = anvil_build_phi(ctx, index, "i"), *x = anvil_build_phi(ctx, u32, "x");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ult(ctx, i, anvil_func_get_param(func, 1), "more"), body, exit);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *byte = anvil_build_load(ctx, u8, anvil_build_gep(ctx, u8, anvil_func_get_param(func, 0), &i, 1, "at"), "byte");
+        anvil_value_t *shifted = anvil_build_shl(ctx, x, anvil_const_u32(ctx, (uint32_t)(k % 3 + 1)), "shifted");
+        anvil_value_t *mixed = anvil_build_xor(ctx, shifted, anvil_build_zext(ctx, byte, u32, "wide"), "mixed");
+        anvil_value_t *next = anvil_build_add(ctx, i, one, "next");
+        anvil_build_br(ctx, header);
+        anvil_phi_add_incoming(i, zero, before);
+        anvil_phi_add_incoming(i, next, body);
+        anvil_phi_add_incoming(x, x0, before);
+        anvil_phi_add_incoming(x, mixed, body);
+        before = exit;
+        x0 = x;
+    }
+    anvil_set_insert_point(ctx, before);
+    anvil_build_ret(ctx, x0);
+    return module;
+}
+
+/* More such loops than pipeline iterations, on every target that unrolls
+ * small loops: runtime unrolling takes them all in one run, so the
+ * pipeline converges. */
+static void test_runtime_unroll_many(anvil_arch_t arch)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    size_t count = loops_past_iteration_limit(ctx);
+    anvil_module_t *module = build_folds(ctx, count);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    size_t counted = 0;
+    for (const char *at = assembly; built && (at = strstr(at, "\tbdnz ")); at++)
+        counted++;
+    CHECK(built && counted >= 2 * count, "runtime unrolling: more loops than pipeline iterations, each unrolled and its remainder, counted in CTR");
+    if (!built)
+        fprintf(stderr, "arch %d: %s\n", (int)arch, anvil_ctx_get_error(ctx));
+    else if (counted < 2 * count)
+        fprintf(stderr, "arch %d: %zu counted loops in\n%s\n", (int)arch, counted, assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* Runtime unrolling of two loops with allocation failing after each count
+ * of successes: the function stays valid; once nothing fails both loops are
+ * unrolled in one run (the rest of the pipeline ran first). */
+static void test_runtime_unroll_allocation(void)
+{
+    bool ok = true, completed = false;
+    for (size_t allowance = 0; ok && !completed && allowance < 20000; allowance++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_pass_manager_disable(anvil_ctx_get_pass_manager(ctx), ANVIL_PASS_RUNTIME_UNROLL);
+        anvil_module_t *module = build_folds(ctx, 2);
+        anvil_func_t *func = module->funcs;
+        ok = anvil_module_optimize(module) == ANVIL_OK;
+        size_t blocks = 0;
+        for (const anvil_block_t *block = func->blocks; block; block = block->next)
+            blocks++;
+        anvil_test_fail_alloc_after(ctx, allowance);
+        anvil_pass_result_t result = anvil_pass_runtime_unroll(func);
+        anvil_test_disable_alloc_fail(ctx);
+        anvil_ctx_clear_error(ctx);
+        char error[256] = {0};
+        ok = ok && anvil_module_verify(module, error, sizeof(error));
+        completed = result != ANVIL_PASS_RUN_ERROR;
+        size_t after = 0;
+        for (const anvil_block_t *block = func->blocks; block; block = block->next)
+            after++;
+        /* Each unrolled loop adds its header and body. */
+        if (ok && completed)
+            ok = result == ANVIL_PASS_RUN_CHANGED && after == blocks + 4;
+        if (!ok)
+            fprintf(stderr, "allowance %zu: result %d, %zu blocks to %zu, %s\n", allowance, (int)result, blocks, after, error);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    CHECK(ok && completed, "runtime unrolling under allocation failure leaves valid IR, and unrolls every loop in one run");
+}
+
+/* More table loops than pipeline iterations, loop k filling t[32k + i]
+ * with (i * (k + 3)) ^ (i >> 1): loop tables takes them all in one run, so
+ * the pipeline converges, and each becomes its own table. */
+static void test_loop_table_many(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_type_t *u32 = anvil_type_u32(ctx), *u64 = anvil_type_u64(ctx);
+    size_t count = loops_past_iteration_limit(ctx);
+    anvil_module_t *module = anvil_module_create(ctx, "tables");
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, u32)};
+    anvil_func_t *func = anvil_func_create(module, "fill", anvil_type_func(ctx, anvil_type_void(ctx), params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *before = func->entry;
+    for (size_t k = 0; k < count; k++) {
+        anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+        anvil_set_insert_point(ctx, before);
+        anvil_value_t *offset = anvil_const_u64(ctx, 32 * k);
+        anvil_value_t *base = anvil_build_gep(ctx, u32, anvil_func_get_param(func, 0), &offset, 1, "base");
+        anvil_build_br(ctx, header);
+        anvil_set_insert_point(ctx, header);
+        anvil_value_t *i = anvil_build_phi(ctx, u64, "i");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ult(ctx, i, anvil_const_u64(ctx, 32), "more"), body, exit);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *narrow = anvil_build_trunc(ctx, i, u32, "narrow");
+        anvil_value_t *value = anvil_build_xor(ctx, anvil_build_mul(ctx, narrow, anvil_const_u32(ctx, (uint32_t)k + 3), "times"),
+                                               anvil_build_shr(ctx, narrow, anvil_const_u32(ctx, 1), "half"), "value");
+        anvil_build_store(ctx, value, anvil_build_gep(ctx, u32, base, &i, 1, "at"));
+        anvil_value_t *next = anvil_build_add(ctx, i, anvil_const_u64(ctx, 1), "next");
+        anvil_build_br(ctx, header);
+        anvil_phi_add_incoming(i, anvil_const_u64(ctx, 0), before);
+        anvil_phi_add_incoming(i, next, body);
+        before = exit;
+    }
+    anvil_set_insert_point(ctx, before);
+    anvil_build_ret_void(ctx);
+    bool optimized = anvil_module_optimize(module) == ANVIL_OK;
+    size_t tables = 0;
+    for (anvil_global_t *g = module->globals; g; g = g->next)
+        tables += g->value->name && strstr(g->value->name, ".table.") && g->value->data.global.is_constant;
+    CHECK(optimized && tables == count, "loop tables: more table loops than pipeline iterations, each its own read-only table");
+    if (!optimized || tables != count)
+        fprintf(stderr, "%s; %zu tables of %zu\n", optimized ? "optimized" : anvil_ctx_get_error(ctx), tables, count);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 /* for (i = 0; i < 32; i++) t[i] = (i * 7) ^ (i >> 1): at O2 the loop is run
  * at compile time; t is filled from a read-only table holding exactly
  * those values. */
@@ -1763,7 +1917,12 @@ int main(void)
     test_lockstep_allocation_failures();
     test_loop_table();
     test_loop_table_of_one_value();
+    test_loop_table_many();
     test_runtime_unroll();
+    test_runtime_unroll_many(ANVIL_ARCH_PPC64LE);
+    test_runtime_unroll_many(ANVIL_ARCH_PPC64);
+    test_runtime_unroll_many(ANVIL_ARCH_PPC32);
+    test_runtime_unroll_allocation();
     test_meeting_indexes();
     test_counted_stream_frees_counter();
     test_invariant_step_widens();

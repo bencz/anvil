@@ -26,6 +26,7 @@
 #include "anvil/anvil_analysis.h"
 #include "anvil/anvil_opt.h"
 #include "opt_utils.h"
+#include "loop_utils.h"
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -1530,14 +1531,7 @@ static anvil_value_t *index_const(lv_plan *plan, int64_t value)
 
 static anvil_instr_t *make_phi(lv_plan *plan, anvil_type_t *type)
 {
-    anvil_instr_t *phi = anvil_instr_create(plan->ctx, ANVIL_OP_PHI, type, "vec.index");
-    if (!phi || !anvil_instr_reserve_operands(phi, 2))
-        return NULL;
-    phi->phi_blocks = anvil_ctx_calloc(plan->ctx, 2, sizeof(*phi->phi_blocks));
-    if (!phi->phi_blocks)
-        return NULL;
-    phi->phi_capacity = 2;
-    return phi;
+    return anvil_opt_make_phi(plan->ctx, type, 2, "vec.index");
 }
 
 /* A stream's address at loop index `at` (the start: the first
@@ -2728,29 +2722,21 @@ static anvil_pass_result_t index_pointer_search(anvil_func_t *func, const anvil_
 
     anvil_type_t *index_type = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
     anvil_value_t *zero = anvil_opt_make_const_int(ctx, index_type, 0), *one = anvil_opt_make_const_int(ctx, index_type, 1);
-    anvil_instr_t *counter = zero && one ? anvil_instr_create(ctx, ANVIL_OP_PHI, index_type, "search.index") : NULL;
+    anvil_instr_t *counter = zero && one ? anvil_opt_make_phi(ctx, index_type, 2, "search.index") : NULL;
     anvil_instr_t *advance = counter ? anvil_instr_create(ctx, ANVIL_OP_ADD, index_type, "search.next") : NULL;
     anvil_instr_t *address = advance ? anvil_instr_create(ctx, ANVIL_OP_GEP, phi->result->type, "search.at") : NULL;
-    anvil_block_t **incoming = address ? anvil_ctx_calloc(ctx, 2, sizeof(*incoming)) : NULL;
-    if (!incoming || !anvil_instr_reserve_operands(counter, 2) || !anvil_instr_add_operand(advance, counter->result) ||
-        !anvil_instr_add_operand(advance, one) || !anvil_instr_add_operand(address, base) || !anvil_instr_add_operand(address, counter->result)) {
-        free(incoming);
+    if (!address || !anvil_instr_add_operand(advance, counter->result) || !anvil_instr_add_operand(advance, one) || !anvil_instr_add_operand(address, base) ||
+        !anvil_instr_add_operand(address, counter->result))
         return ANVIL_PASS_RUN_ERROR;
-    }
     /* Everything allocated: the rewrite below cannot fail. */
-    counter->phi_blocks = incoming;
-    counter->phi_capacity = 2;
-    counter->operands[0] = zero;
-    counter->phi_blocks[0] = preheader;
+    anvil_opt_phi_append(counter, zero, preheader);
     advance->no_wrap = true;
     address->aux_type = element;
     anvil_opt_insert_before(header->first, counter);
     anvil_opt_insert_before(step, advance);
     anvil_instr_t *after = phi->next;
     anvil_opt_insert_before(after, address);
-    counter->operands[1] = advance->result;
-    counter->phi_blocks[1] = latch_block;
-    counter->num_operands = counter->num_phi_incoming = 2;
+    anvil_opt_phi_append(counter, advance->result, latch_block);
     anvil_opt_replace_uses_in_func(func, phi->result, address->result);
     anvil_opt_erase_instr(step);
     anvil_opt_erase_instr(phi);
@@ -2886,17 +2872,8 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
     /* Room for the preheader branch's condition and the scalar PHI's
      * third incoming value: nothing allocates once the commit begins. */
     anvil_instr_t *entry = plan->preheader->last, *scalar = plan->phi;
-    if (!anvil_instr_reserve_operands(entry, 1) || !anvil_instr_reserve_operands(scalar, scalar->num_operands + 1))
+    if (!anvil_instr_reserve_operands(entry, 1) || !anvil_opt_phi_reserve(ctx, scalar, scalar->num_phi_incoming + 1))
         goto done;
-    if (scalar->phi_capacity < scalar->num_phi_incoming + 1) {
-        anvil_block_t **blocks = anvil_ctx_malloc(ctx, (scalar->num_phi_incoming + 1) * sizeof(*blocks));
-        if (!blocks)
-            goto done;
-        memcpy(blocks, scalar->phi_blocks, scalar->num_phi_incoming * sizeof(*blocks));
-        free(scalar->phi_blocks);
-        scalar->phi_blocks = blocks;
-        scalar->phi_capacity = scalar->num_phi_incoming + 1;
-    }
 
     /* Commit. */
     for (size_t item = 0; item < setup->count; item++)
@@ -2944,6 +2921,50 @@ done:
     return result;
 }
 
+static bool vectorize_at(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_def_use_t *uses, size_t loop,
+                         void *state, bool *failed)
+{
+    (void)uses;
+    (void)state;
+    anvil_pass_result_t status = index_pointer_search(func, cfg, loops, loop);
+    if (status != ANVIL_PASS_RUN_UNCHANGED) {
+        *failed = status == ANVIL_PASS_RUN_ERROR;
+        return status == ANVIL_PASS_RUN_CHANGED;
+    }
+    lv_plan *plan = calloc(1, sizeof(*plan));
+    if (!plan) {
+        *failed = true;
+        return false;
+    }
+    plan->func = func;
+    plan->ctx = func->owner_ctx;
+    bool matched = match_loop(plan, cfg, loops, loop);
+    if (!matched) {
+        /* An open search, from a fresh plan. */
+        memset(plan, 0, sizeof(*plan));
+        plan->func = func;
+        plan->ctx = func->owner_ctx;
+        matched = match_open_loop(plan, cfg, loops, loop);
+    }
+    anvil_instr_t *selects[LV_BODY_LIMIT];
+    size_t num_selects = 0;
+    if (matched && !masks_as_selects(plan, selects, &num_selects))
+        status = ANVIL_PASS_RUN_ERROR;
+    else if (matched && classify_body(plan) && match_reductions(plan) && plan->num_streams)
+        status = choose_width(plan);
+    if (matched && status == ANVIL_PASS_RUN_UNCHANGED)
+        status = choose_mixed(plan);
+    if (status == ANVIL_PASS_RUN_CHANGED) {
+        plan->interleave = plan->open || plan->mixed ? 1 : interleave(plan);
+        status = !profitable(plan) ? ANVIL_PASS_RUN_UNCHANGED : plan->open ? vectorize_open(plan) : vectorize_loop(plan);
+    }
+    if (status != ANVIL_PASS_RUN_CHANGED)
+        selects_as_masks(selects, num_selects);
+    free(plan);
+    *failed = status == ANVIL_PASS_RUN_ERROR;
+    return status == ANVIL_PASS_RUN_CHANGED;
+}
+
 anvil_pass_result_t anvil_pass_loop_vectorize(anvil_func_t *func)
 {
     if (!func || !func->parent || !func->owner_ctx)
@@ -2952,68 +2973,7 @@ anvil_pass_result_t anvil_pass_loop_vectorize(anvil_func_t *func)
     if (!backend || !backend->ops || !backend->ops->vector_operation_cost)
         return ANVIL_PASS_RUN_UNCHANGED;
 
-    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
-    for (bool changed = true; changed;) {
-        changed = false;
-        anvil_opt_cfg_t cfg;
-        anvil_loop_analysis_t loops;
-        if (!anvil_opt_cfg_build(func, &cfg))
-            return ANVIL_PASS_RUN_ERROR;
-        if (!anvil_loop_analysis_build(&cfg, &loops)) {
-            anvil_opt_cfg_destroy(&cfg);
-            return ANVIL_PASS_RUN_ERROR;
-        }
-        for (size_t loop = 0; loop < loops.count && !changed; loop++) {
-            lv_plan *plan = calloc(1, sizeof(*plan));
-            if (!plan) {
-                result = ANVIL_PASS_RUN_ERROR;
-                break;
-            }
-            plan->func = func;
-            plan->ctx = func->owner_ctx;
-            anvil_pass_result_t status = index_pointer_search(func, &cfg, &loops, loop);
-            if (status != ANVIL_PASS_RUN_UNCHANGED) {
-                /* Indexed now: the next round matches it. */
-                result = status;
-                changed = status == ANVIL_PASS_RUN_CHANGED;
-                free(plan);
-                if (result == ANVIL_PASS_RUN_ERROR)
-                    break;
-                continue;
-            }
-            bool matched = match_loop(plan, &cfg, &loops, loop);
-            if (!matched) {
-                /* An open search, from a fresh plan. */
-                memset(plan, 0, sizeof(*plan));
-                plan->func = func;
-                plan->ctx = func->owner_ctx;
-                matched = match_open_loop(plan, &cfg, &loops, loop);
-            }
-            anvil_instr_t *selects[LV_BODY_LIMIT];
-            size_t num_selects = 0;
-            if (matched && !masks_as_selects(plan, selects, &num_selects))
-                status = ANVIL_PASS_RUN_ERROR;
-            else if (matched && classify_body(plan) && match_reductions(plan) && plan->num_streams)
-                status = choose_width(plan);
-            if (matched && status == ANVIL_PASS_RUN_UNCHANGED)
-                status = choose_mixed(plan);
-            if (status == ANVIL_PASS_RUN_CHANGED) {
-                plan->interleave = plan->open || plan->mixed ? 1 : interleave(plan);
-                status = !profitable(plan) ? ANVIL_PASS_RUN_UNCHANGED : plan->open ? vectorize_open(plan) : vectorize_loop(plan);
-            }
-            if (status != ANVIL_PASS_RUN_CHANGED)
-                selects_as_masks(selects, num_selects);
-            if (status != ANVIL_PASS_RUN_UNCHANGED)
-                result = status;
-            changed = status == ANVIL_PASS_RUN_CHANGED;
-            free(plan);
-            if (result == ANVIL_PASS_RUN_ERROR)
-                break;
-        }
-        anvil_loop_analysis_destroy(&loops);
-        anvil_opt_cfg_destroy(&cfg);
-        if (result == ANVIL_PASS_RUN_ERROR)
-            return result;
-    }
-    return result;
+    /* A vectorized loop's header is marked, and an indexed search is matched
+     * by the next round. */
+    return anvil_opt_rewrite_loops(func, false, vectorize_at, NULL);
 }

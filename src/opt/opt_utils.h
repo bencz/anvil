@@ -182,6 +182,23 @@ static inline anvil_instr_t *anvil_opt_make_phi(anvil_ctx_t *ctx, anvil_type_t *
     return phi;
 }
 
+/* Room in `phi` for `count` incoming values in all, so that adding them
+ * (anvil_phi_add_incoming, anvil_opt_phi_append) cannot fail on allocation;
+ * false when an allocation fails. */
+static inline bool anvil_opt_phi_reserve(anvil_ctx_t *ctx, anvil_instr_t *phi, size_t count)
+{
+    if (!anvil_instr_reserve_operands(phi, count))
+        return false;
+    if (phi->phi_capacity >= count)
+        return true;
+    anvil_block_t **blocks = anvil_ctx_realloc(ctx, phi->phi_blocks, count * sizeof(*blocks));
+    if (!blocks)
+        return false;
+    phi->phi_blocks = blocks;
+    phi->phi_capacity = count;
+    return true;
+}
+
 /* Appends an incoming value to a PHI made by anvil_opt_make_phi, within
  * its capacity. */
 static inline void anvil_opt_phi_append(anvil_instr_t *phi, anvil_value_t *value, anvil_block_t *block)

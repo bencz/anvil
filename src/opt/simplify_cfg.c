@@ -698,22 +698,6 @@ static bool simplify_branch_condition(anvil_instr_t *term)
     }
 }
 
-/* Room for one more incoming value in a PHI (allocation only). */
-static bool phi_reserve_incoming(anvil_ctx_t *ctx, anvil_instr_t *phi)
-{
-    size_t needed = phi->num_phi_incoming + 1;
-    if (!anvil_instr_reserve_operands(phi, needed))
-        return false;
-    if (phi->phi_capacity >= needed)
-        return true;
-    anvil_block_t **blocks = anvil_ctx_realloc(ctx, phi->phi_blocks, needed * sizeof(*blocks));
-    if (!blocks)
-        return false;
-    phi->phi_blocks = blocks;
-    phi->phi_capacity = needed;
-    return true;
-}
-
 static anvil_value_t *incoming_for(const anvil_instr_t *phi, const anvil_block_t *block)
 {
     for (size_t item = 0; item < phi->num_phi_incoming; item++) {
@@ -766,7 +750,7 @@ static anvil_value_t *threaded_value(const anvil_instr_t *phi, const anvil_block
 static bool redirect_through(anvil_ctx_t *ctx, anvil_block_t *join, anvil_block_t *from, anvil_block_t *target)
 {
     for (anvil_instr_t *phi = target->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next) {
-        if (!phi_reserve_incoming(ctx, phi))
+        if (!anvil_opt_phi_reserve(ctx, phi, phi->num_phi_incoming + 1))
             return false;
     }
     for (anvil_instr_t *phi = target->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next) {
@@ -895,17 +879,13 @@ static bool redirect_repairing(anvil_func_t *func, const anvil_opt_cfg_t *cfg, c
     for (anvil_instr_t *phi = join->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next, k++) {
         if (!needs[k])
             continue;
-        anvil_instr_t *repair = anvil_instr_create(ctx, ANVIL_OP_PHI, phi->result->type, phi->result->name);
-        if (!repair || !(repair->phi_blocks = anvil_ctx_calloc(ctx, 2, sizeof(*repair->phi_blocks))) || !anvil_instr_reserve_operands(repair, 2)) {
+        anvil_instr_t *repair = anvil_opt_make_phi(ctx, phi->result->type, 2, phi->result->name);
+        if (!repair) {
             free(repairs);
             return false;
         }
-        repair->phi_capacity = 2;
-        repair->operands[0] = phi->result;
-        repair->phi_blocks[0] = join;
-        repair->operands[1] = incoming_for(phi, from);
-        repair->phi_blocks[1] = from;
-        repair->num_operands = repair->num_phi_incoming = 2;
+        anvil_opt_phi_append(repair, phi->result, join);
+        anvil_opt_phi_append(repair, incoming_for(phi, from), from);
         repairs[k] = repair;
     }
     if (!redirect_through(ctx, join, from, target)) {

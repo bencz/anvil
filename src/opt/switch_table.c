@@ -271,20 +271,8 @@ static anvil_pass_result_t rewrite(anvil_func_t *func, table_plan_t *plan)
     /* Room in each PHI for the new edge, before anything changes. */
     anvil_block_t *from = lookup ? lookup : plan->block;
     for (size_t p = 0; p < plan->num_phis && !plan->returns; p++)
-        if (!anvil_instr_reserve_operands(plan->phis[p], plan->phis[p]->num_operands + 1))
+        if (!anvil_opt_phi_reserve(ctx, plan->phis[p], plan->phis[p]->num_phi_incoming + 1))
             return ANVIL_PASS_RUN_ERROR;
-    for (size_t p = 0; p < plan->num_phis && !plan->returns; p++) {
-        anvil_instr_t *phi = plan->phis[p];
-        if (phi->phi_capacity < phi->num_phi_incoming + 1) {
-            anvil_block_t **blocks = anvil_ctx_malloc(ctx, (phi->num_phi_incoming + 1) * sizeof(*blocks));
-            if (!blocks)
-                return ANVIL_PASS_RUN_ERROR;
-            memcpy(blocks, phi->phi_blocks, phi->num_phi_incoming * sizeof(*blocks));
-            free(phi->phi_blocks);
-            phi->phi_blocks = blocks;
-            phi->phi_capacity = phi->num_phi_incoming + 1;
-        }
-    }
 
     anvil_block_t *fallback = dispatch->true_block;
     anvil_op_t ending = lookup ? ANVIL_OP_BR_COND : plan->returns ? ANVIL_OP_RET : ANVIL_OP_BR;

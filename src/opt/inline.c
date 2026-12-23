@@ -234,15 +234,10 @@ static bool inline_call(anvil_func_t *caller, anvil_func_t *callee, anvil_instr_
     anvil_instr_t *result = NULL;
     if (call->result)
     {
-        result = anvil_instr_create(ctx, ANVIL_OP_PHI, call->result->type, "inline.result");
-        if (!result || !anvil_instr_reserve_operands(result, plan.cfg.count))
+        result = anvil_opt_make_phi(ctx, call->result->type, plan.cfg.count, "inline.result");
+        if (!result)
             goto done;
 
-        result->phi_blocks = anvil_ctx_calloc(ctx, plan.cfg.count, sizeof(*result->phi_blocks));
-        if (!result->phi_blocks)
-            goto done;
-
-        result->phi_capacity = plan.cfg.count;
         anvil_block_append_prepared(continuation, result);
     }
 

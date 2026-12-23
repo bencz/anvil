@@ -1581,6 +1581,11 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
     return counted == ANVIL_PASS_RUN_UNCHANGED ? result : counted;
 }
 
+static anvil_pass_result_t reduce_each(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, void *state)
+{
+    return reduce_loop(func, cfg, loops, loop, *(const bool *)state);
+}
+
 static anvil_pass_result_t loop_strength(anvil_func_t *func, bool late)
 {
     if (!func || !func->owner_ctx || !func->entry)
@@ -1588,24 +1593,7 @@ static anvil_pass_result_t loop_strength(anvil_func_t *func, bool late)
     anvil_pass_result_t prepared = late ? anvil_opt_ensure_preheaders(func) : ANVIL_PASS_RUN_UNCHANGED;
     if (prepared == ANVIL_PASS_RUN_ERROR)
         return prepared;
-    anvil_opt_cfg_t cfg;
-    anvil_loop_analysis_t loops;
-    if (!anvil_opt_cfg_build(func, &cfg))
-        return ANVIL_PASS_RUN_ERROR;
-    if (!anvil_loop_analysis_build(&cfg, &loops)) {
-        anvil_opt_cfg_destroy(&cfg);
-        return ANVIL_PASS_RUN_ERROR;
-    }
-    anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
-    for (size_t loop = 0; loop < loops.count && result != ANVIL_PASS_RUN_ERROR; loop++) {
-        anvil_pass_result_t status = reduce_loop(func, &cfg, &loops, loop, late);
-        if (status != ANVIL_PASS_RUN_UNCHANGED)
-            result = status;
-    }
-    anvil_loop_analysis_destroy(&loops);
-    anvil_opt_cfg_destroy(&cfg);
-    if (result == ANVIL_PASS_RUN_CHANGED)
-        anvil_func_invalidate_cfg(func);
+    anvil_pass_result_t result = anvil_opt_each_loop(func, reduce_each, &late);
     return result == ANVIL_PASS_RUN_UNCHANGED ? prepared : result;
 }
 
