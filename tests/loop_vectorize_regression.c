@@ -904,8 +904,97 @@ static bool run_resumed_case(const target_case_t *target, resume_mode_t mode)
     return valid;
 }
 
+/* for (i = 0; test(i); i++) c[i] = a[i] + 5: the vector index's step
+ * and the body copies' offsets (i + k * lanes) are exact (no-wrap) where
+ * i < n bounds it (signed i32 and <, unsigned and u<) or the scalar step
+ * is exact; under a wrapping i != n they may wrap.  With an early exit
+ * (STEP_EXACT_NOT_EQUAL_EXIT: for (i = 0; i != n; i++) if (a[i] == 7)
+ * return i, the scalar step exact) the step is exact, and there are no
+ * copies whose offsets could pass the lane that leaves. */
+typedef enum { STEP_SIGNED_BELOW, STEP_UNSIGNED_BELOW, STEP_NOT_EQUAL, STEP_EXACT_NOT_EQUAL, STEP_EXACT_NOT_EQUAL_EXIT, STEP_SHAPES } step_shape_t;
+
+static bool run_index_step_case(const target_case_t *target, step_shape_t shape)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    if (target->cpu)
+        anvil_ctx_set_cpu(ctx, target->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "index_step");
+    anvil_type_t *element = anvil_type_i32(ctx), *pointer = anvil_type_ptr(ctx, element);
+    anvil_type_t *index_type = shape == STEP_UNSIGNED_BELOW ? anvil_type_u32(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *params[] = {pointer, pointer, index_type};
+    bool early_exit = shape == STEP_EXACT_NOT_EQUAL_EXIT;
+    anvil_type_t *result_type = early_exit ? index_type : anvil_type_void(ctx);
+    anvil_func_t *func = anvil_func_create(module, "step", anvil_type_func(ctx, result_type, params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_block_t *latch = early_exit ? anvil_block_create(func, "latch") : body, *found = early_exit ? anvil_block_create(func, "found") : NULL;
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *index = anvil_build_phi(ctx, index_type, "i"), *limit = anvil_func_get_param(func, 2);
+    anvil_value_t *more = shape == STEP_SIGNED_BELOW ? anvil_build_cmp_lt(ctx, index, limit, "more")
+                        : shape == STEP_UNSIGNED_BELOW ? anvil_build_cmp_ult(ctx, index, limit, "more")
+                                                       : anvil_build_cmp_ne(ctx, index, limit, "more");
+    anvil_build_br_cond(ctx, more, body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *a = anvil_build_load(ctx, element, anvil_build_gep(ctx, element, anvil_func_get_param(func, 0), &index, 1, "a.address"), "a");
+    if (early_exit) {
+        anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, a, anvil_const_i32(ctx, 7), "hit"), found, latch);
+        anvil_set_insert_point(ctx, found);
+        anvil_build_ret(ctx, index);
+        anvil_set_insert_point(ctx, latch);
+    } else {
+        anvil_build_store(ctx, anvil_build_add(ctx, a, anvil_const_i32(ctx, 5), "sum"),
+                          anvil_build_gep(ctx, element, anvil_func_get_param(func, 1), &index, 1, "c.address"));
+    }
+    anvil_value_t *one = shape == STEP_UNSIGNED_BELOW ? anvil_const_u32(ctx, 1) : anvil_const_i32(ctx, 1);
+    anvil_value_t *next = anvil_build_add(ctx, index, one, "next");
+    anvil_set_no_wrap(next, shape == STEP_EXACT_NOT_EQUAL || early_exit);
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(index, shape == STEP_UNSIGNED_BELOW ? anvil_const_u32(ctx, 0) : anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(index, next, latch);
+    anvil_set_insert_point(ctx, exit);
+    if (early_exit)
+        anvil_build_ret(ctx, anvil_const_i32(ctx, -1));
+    else
+        anvil_build_ret_void(ctx);
+
+    bool valid = anvil_pass_loop_vectorize(func) == ANVIL_PASS_RUN_CHANGED && anvil_func_verify(func, NULL, 0);
+    /* The vector index: the integer PHI of vec.header; its adds are the
+     * step and the body copies' offsets. */
+    const anvil_value_t *vector_index = NULL;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        if (block->name && strcmp(block->name, "vec.header") == 0 && block->first && block->first->op == ANVIL_OP_PHI &&
+            anvil_type_is_integer(block->first->result->type))
+            vector_index = block->first->result;
+    bool exact = shape != STEP_NOT_EQUAL;
+    size_t adds = 0, matching = 0;
+    for (anvil_block_t *block = func->blocks; block && vector_index; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (instr->op != ANVIL_OP_ADD || instr->operands[0] != vector_index)
+                continue;
+            adds++;
+            matching += instr->no_wrap == exact;
+        }
+    }
+    valid = valid && adds > 0 && matching == adds && (!early_exit || adds == 1);
+    if (!valid) {
+        fprintf(stderr, "loop vectorize index step failure: arch=%d shape=%d: %zu of %zu index adds as expected\n", (int)target->arch, (int)shape,
+                matching, adds);
+        anvil_dump_module(stderr, module);
+    }
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 int main(void)
 {
+    for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
+        for (step_shape_t shape = STEP_SIGNED_BELOW; shape < STEP_SHAPES; shape++) {
+            if (!run_index_step_case(&targets[target], shape))
+                return 1;
+        }
+    }
     for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
         for (resume_mode_t mode = RESUMED; mode < RESUME_MODES; mode++) {
             if (!run_resumed_case(&targets[target], mode))

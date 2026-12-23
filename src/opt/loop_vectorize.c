@@ -2739,6 +2739,15 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     anvil_block_t *vector_exit = anvil_block_prepare(plan->func, "vec.exit");
     if (!end || !index || !vector_header || !vector_exit)
         goto done;
+    /* The index stays below the vector end, which lies between the start
+     * and n (vector_end), a multiple of lanes * copies from the start:
+     * i + k * lanes and the step are exact where the scalar step is, or
+     * where i < n bounds it (an order compares by its type's signedness,
+     * anvil_sem_cmp_types).  Only a loop without early exits has copies
+     * (interleave), so the scalar loop takes every lane's step.  Loop
+     * strength reduction then widens the index and turns its accesses into
+     * streams (open searches, with no end, are vectorize_open's). */
+    bool exact = plan->increment->no_wrap || plan->bounded;
     anvil_value_t *firsts[LV_INTERLEAVE] = {0};
     for (size_t copy = 0; copy < copies; copy++) {
         /* Copy k works on lanes i + k * lanes onwards. */
@@ -2748,6 +2757,7 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
             anvil_instr_t *offset = make(plan, &bodies[0], ANVIL_OP_ADD, index_type, ops, 2);
             if (!offset)
                 goto done;
+            offset->no_wrap = exact;
             firsts[copy] = offset->result;
         }
     }
@@ -2804,6 +2814,8 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     anvil_value_t *step_ops[] = {index->result, index_const(plan, (int64_t)(plan->lanes * copies))};
     anvil_instr_t *step = make(plan, last, ANVIL_OP_ADD, index_type, step_ops, 2);
     anvil_instr_t *back = make(plan, last, ANVIL_OP_BR, NULL, NULL, 0);
+    if (step)
+        step->no_wrap = exact;
     anvil_value_t *more_ops[] = {index->result, end};
     anvil_instr_t *more = make(plan, setup, ANVIL_OP_CMP_NE, ctx->type_i1, more_ops, 2);
     anvil_instr_t *test = more ? make(plan, setup, ANVIL_OP_BR_COND, NULL, &more->result, 1) : NULL;

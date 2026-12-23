@@ -579,7 +579,11 @@ from a stream) or only the loop test does on a target with counter branches
 CTR, SystemZ BRCTG); counted loops then count to zero. The printers count a
 loop in the counter register when its counter steps by one to zero, up or
 down, whatever other exits the loop has (counted loops with breaks;
-doc/BACKENDS.md, `anvil_mir_counter_loops`). Pointers advancing in
+doc/BACKENDS.md, `anvil_mir_counter_loops`). A stream of such a
+loop starts at `&B[s]` where counting to zero rebased its base to `&B[n]` and
+the count starts at `s - n` or that difference reinterpreted (an unsigned
+index counts in a signed count; pointer-wide, so the address is the same),
+not at `&B[n] + (s - n)` (`rebase_origin`). Pointers advancing in
 lockstep (two or more header PHIs stepped by the same count of elements of
 one size, each start a pointer to its element, read in the loop only as
 addresses or through a constant displacement the target folds) become
@@ -645,27 +649,31 @@ body:   straight-line lane-wise arithmetic over base[..., %i] accesses
 
 gets a vector copy (`vec.header`/`vec.body`, vectors of the element type)
 that runs while a whole vector of iterations remains; the original loop,
-entered with the vector index, runs the rest. Accesses are GEPs whose last
-index is the loop index (or its extension) and whose other operands are
-invariant, so consecutive iterations are adjacent. Invariant operands become
-one `splat` in the preheader. Streams that are stored through and whose
-distance is unknown are checked once in the preheader: when two first-iteration
-addresses are closer than one vector (and not equal), the vector loop runs zero
-iterations. The original header is marked `vectorized` so later runs leave the
-remainder loop alone. Every operation's legality and cost come from
-`vector_operation_cost`; the pass knows no target. The width is chosen per
-loop: each width up to the preferred one at which every operation runs is
-priced (`vector_costs`), and the one whose vector loop, setup and scalar
-remainder cost least for the known or assumed trip count wins, the narrower
-on a tie (`choose_width`). An unknown trip count is assumed to be 64, or 4
-for an open search (below) resuming a position its enclosing loop carries
-(`resumes_position`: its start, through integer casts, is a PHI that its
-own final index reaches again through PHIs, integer casts and constant
-steps, as in a partition's scans or a tokenizer's scan of the next token),
-whose entries share one range; a counted loop's limit bounds each entry (a
-loop over chunks). The alignment tests of early exits and searches, the
-protection-block check and the displacement folds of body copies use the
-chosen width.
+entered with the vector index, runs the rest. The vector index's step and the
+body copies' offsets (`i + k * lanes`) are no-wrap where the scalar step is,
+or where `i < n` (or `i u< n`) bounds the loop: the index stays below the
+vector end, which lies between the start and `n`, and an order compares by its
+type's signedness. Loop strength reduction then widens the index and makes its
+accesses streams or a count to zero, with no extension per iteration. Accesses
+are GEPs whose last index is the loop index (or its extension) and whose other
+operands are invariant, so consecutive iterations are adjacent. Invariant
+operands become one `splat` in the preheader. Streams that are stored through
+and whose distance is unknown are checked once in the preheader: when two
+first-iteration addresses are closer than one vector (and not equal), the
+vector loop runs zero iterations. The original header is marked `vectorized`
+so later runs leave the remainder loop alone. Every operation's legality and
+cost come from `vector_operation_cost`; the pass knows no target. The width is
+chosen per loop: each width up to the preferred one at which every operation
+runs is priced (`vector_costs`), and the one whose vector loop, setup and
+scalar remainder cost least for the known or assumed trip count wins, the
+narrower on a tie (`choose_width`). An unknown trip count is assumed to be 64,
+or 4 for an open search (below) resuming a position its enclosing loop carries
+(`resumes_position`: its start, through integer casts, is a PHI that its own
+final index reaches again through PHIs, integer casts and constant steps, as
+in a partition's scans or a tokenizer's scan of the next token), whose entries
+share one range; a counted loop's limit bounds each entry (a loop over
+chunks). The alignment tests of early exits and searches, the protection-block
+check and the displacement folds of body copies use the chosen width.
 
 A compare's zero extension in the body (`count += a[i] > 0`, which the
 select folds of constant folding and of if-conversion make of
