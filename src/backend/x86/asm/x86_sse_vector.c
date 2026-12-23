@@ -640,21 +640,20 @@ static void sse_reduce(x86_sse_printer_t *p, size_t index, const anvil_vector_is
         sse_op3(p, m, x, t1, t1);
         x = t1;
     }
-    /* The quadwords swapped and folded: t1 holds the result's lanes from
-     * here on. */
+    /* The quadwords swapped and folded (the first step of
+     * anvil_vector_fold_steps): t1 holds the result's lanes from here on. */
     const char *swapped = strcmp(x, t1) == 0 ? t2 : t1;
     sse_op2(p, "pshufd $0x4e,", x, swapped);
     sse_op3(p, m, strcmp(swapped, t1) == 0 ? x : swapped, t1, t1);
-    if (info->imm <= 32) {
-        sse_op2(p, "pshufd $0x55,", t1, t2);
-        sse_op3(p, m, t2, t1, t1);
-    }
-    if (info->imm <= 16) {
-        sse_op2(p, "pshuflw $0x55,", t1, t2);
-        sse_op3(p, m, t2, t1, t1);
-    }
-    if (info->imm <= 8) {
-        sse_shift_imm(p, "psrlw $8,", t1, t2);
+    /* The planner's later folds: the second word, halfword or byte brought
+     * down to the first and combined. */
+    unsigned steps[ANVIL_VECTOR_FOLD_STEPS_MAX];
+    size_t count = anvil_vector_fold_steps((unsigned)info->imm, false, steps);
+    for (size_t step = 1; step < count; step++) {
+        if (steps[step] == 1)
+            sse_shift_imm(p, "psrlw $8,", t1, t2);
+        else
+            sse_op2(p, steps[step] == 4 ? "pshufd $0x55," : "pshuflw $0x55,", t1, t2);
         sse_op3(p, m, t2, t1, t1);
     }
     if (result->reg_class == ANVIL_MIR_REG_FPR)

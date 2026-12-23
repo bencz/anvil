@@ -143,6 +143,16 @@ void anvil_vector_compare_from_eq_gt(anvil_op_t op, bool *swap, bool *complement
     *complement = op == ANVIL_OP_CMP_NE || op == ANVIL_OP_CMP_GE || op == ANVIL_OP_CMP_LE || op == ANVIL_OP_CMP_UGE || op == ANVIL_OP_CMP_ULE;
 }
 
+size_t anvil_vector_fold_steps(unsigned lane_bits, bool halves_only, unsigned bytes[ANVIL_VECTOR_FOLD_STEPS_MAX])
+{
+    enum { VECTOR_BYTES = 16 };
+    size_t count = 0;
+    bytes[count++] = VECTOR_BYTES / 2;
+    for (unsigned step = VECTOR_BYTES / 4; !halves_only && step >= lane_bits / 8 && step > 0; step /= 2)
+        bytes[count++] = step;
+    return count;
+}
+
 bool anvil_vector_isa_print(anvil_strbuf_t *code, const char *mnemonic, const char *const *operands, size_t count)
 {
     for (size_t operand = 0; operand < count; operand++) {

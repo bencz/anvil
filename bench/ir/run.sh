@@ -66,7 +66,7 @@ if [ ${#KERNELS[@]} -eq 0 ]; then
     for k in fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails fpmix fpconst bits edges \
              states threshold conditions blocks widesum poly bytesum find forward product hinted convert widen narrow minmax stride2 adjacent \
              factors lanes64 transpose countdown complex variadic byval blocks_inline structs idioms sort3 scaled tables sides ranges words \
-             fpselect bitfield bytes pack; do
+             fpselect bitfield bytes pack sums; do
         [ "$k" = "$UNRUNNABLE" ] || KERNELS+=("$k")
     done
 fi

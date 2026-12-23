@@ -589,7 +589,9 @@ a model before the z13 has no vector type in a register: the cost hook
 answers 0, the vectorizer keeps the loop scalar, and vector IR fails to
 lower. On the z13 `anvil_vector_preferred_bytes` is 16 for every lane type.
 The forms (asm/vector.c), each naming its result first and leaving the
-condition code alone:
+condition code alone, but for a lane mask's OR on z/Architecture, whose
+`LCGR`, `OGR` and `SRAG` set it (the flags pass counts every vector
+instruction as changing it):
 
 | Operation | Form |
 | --- | --- |
@@ -603,19 +605,24 @@ condition code alone:
 | compares | `VCEQ*`, `VCH*` signed, `VCHL*` logical, swapped for `<` and complemented by `VNO` for `!=`, `>=` and `<=` (`anvil_vector_compare_from_eq_gt`, shared with PowerPC and x86) |
 | select | `VSEL` (the then lanes where the mask is one) |
 | doubleword BFP | `VFADB`, `VFSDB`, `VFMDB`, `VFDDB`, `VFMADB` (a * b + c into a fourth register), `VFSQDB`, `VFLCDB`, `VFLPDB`; compares `VFCEDB`, `VFCHDB`, `VFCHEDB` planned by `anvil_mir_vector_fcmp`, two into V0 and `VO` for `one`, `VNO` for the unordered predicates, `VGBM` for the constant ones |
+| word BFP (z14, `ANVIL_FEATURE_ZARCH_VECTOR_ENH1`) | the same forms with `SB` for `DB`: `VFASB`, `VFSSB`, `VFMSB`, `VFDSB`, `VFMASB`, `VFSQSB`, `VFLCSB`, `VFLPSB`, `VFCESB`, `VFCHSB`, `VFCHESB` |
+| reductions | the rotations of `anvil_vector_fold_steps` (shared with x86, ARM64 and PowerPC): the vector rotated by 8 bytes (`VSLDB` of it with itself) into V0 and combined with it, V0 then rotated by 4, 2 and 1 bytes into V29 and combined, down to the lane width, so every lane holds the result: `VA*` (add), `VO`, `VN`, `VX`, `VMN*`/`VMX*` (signed min, max), `VMNL*`/`VMXL*` (logical), `VFADB`, `VFASB` (z14); a general register takes element 0 (`VLGV*`; on the S/390 target, whose linkage saves only the low words, into R0, then `LR`, which the cost hook counts), an FPR is element 0, which the last combine writes. Doubleword lanes reduce into a 64-bit register only (z/Architecture targets). The OR of a lane mask (a compare's lanes, `anvil_vector_mir_is_mask`) stops after the halves on z/Architecture: `VLGVG` of the folded doubleword into R0, then `LCGR`, `OGR` and `SRAG` by 63 make it all ones or zero |
+| accumulations of narrow lanes (`ACCUM_ZEXT`/`ACCUM_SEXT`) | zero-extended into words or doublewords: `VGBM` of zero, the logical sums of their groups plus it (`VSUMB` bytes into words, `VSUMGH` halfwords into doublewords, `VSUMH` halfwords into words, `VSUMGF` words into doublewords; bytes into doublewords `VSUMB` then `VSUMGF`, the zero in V29), then `VA*` to the accumulator; sign-extended by two, and zero-extended bytes into halfwords: `VREPI*` of 1 into V29, `VMAE*` (signed) or `VMALE*` (logical) of the even lanes into V0 plus the accumulator, `VMAO*`/`VMALO*` of the odd lanes plus V0; sign-extended by four (bytes into words, halfwords into doublewords): `VME*` and `VMAO*` of the lanes with ones into V0, then `VMAE*` and `VMAO*` of V0's lanes with ones (`VREPI*` again) plus the accumulator. A sign extension by eight has no form |
 | broadcast | from an FPR `VREPF`/`VREPG` of element 0 (an FPR's value is its vector register's first element); a general register's low bits `VLVG*` into element 0, then `VREP*`; a doubleword `VLVGP` of the register twice; a constant a signed halfword holds after its lane's extension `VREPI*` |
 
-The FP lanes compute only IEEE values (`anvil_fp_format_is_ieee`): under
-HFP the vectors load, store, broadcast and select doublewords and compute
-integer lanes. Single-precision arithmetic and `VFMAX`/`VFMIN` need the
-z14's vector enhancements 1 (f32 lanes load, store, broadcast and select on
-the z13; their arithmetic is not priced yet); reductions (`VSUM*`, integer
-`VMN`/`VMX`, permutes; all z13) are not printed yet. The S/390 target on a
-z/Architecture CPU (`-mcpu=z13`, AMODE 31 in z/Architecture mode) has the
-vector facility as well, less the rows that need a 64-bit general register
-(the doubleword broadcast and the doubleword lanes' common shift count,
-marked ESAME and last in the table, `systemz_isa_table`); a doubleword lives
-in a word pair there.
+The FP lanes compute only IEEE values (`anvil_fp_format_is_ieee`): under HFP
+the vectors load, store, broadcast and select doublewords and compute integer
+lanes. Single-precision lanes load, store, broadcast and select on the z13 and
+compute from the z14 (vector enhancements 1). The lane forms the IR has no
+operation for wait on a generic recognition: lane-wise `VMN`/`VMX` (z13) and
+`VFMIN`/`VFMAX` (z14) for a select of a compare of its own arms,
+`VFMS`/`VFNMA` for a multiply-add of a negated addend (doc/REVIEW.md, R270).
+The S/390 target on a z/Architecture CPU (`-mcpu=z13`, AMODE 31 in
+z/Architecture mode) has the vector facility as well, less the rows that need
+a 64-bit general register, marked `ANVIL_FEATURE_ZARCH_64BIT` and last in the table
+(`systemz_isa_table`): the doubleword broadcast, the doubleword lanes' common
+shift count and their reductions into a register (a doubleword lives in a word
+pair there).
 
 Vectors are their own register class (`ANVIL_MIR_REG_VECTOR`), present in a
 function's allocation only when it has vectors, so code without them is
@@ -626,13 +633,21 @@ double and a vector in one register never, and a write of V8 is a write of
 F8, which the Linux prologue saves (`anvil_mir_isel_saved_registers` over the
 FPRs). V0 (F0) is the printer's temporary, V14 and V15 stay out (F14 and F15
 are the FPR spill scratch registers, which may have no alias), and V30 and
-V31 are the vector spill scratch. A spill slot is 16 bytes, reached through
-R14 past 4095 bytes (`systemz_frame_operand`); an access past 4095 bytes
-from its base takes its address in a register first, the lowering and the
-MIR folds asking with the access's size (`systemz_access_displacement_fits`;
-the shared lowering's `displacement_fits` hook takes it). HLASM names the
-registers through `V0`-`V31` equates the module defines; GNU as reads
-`%v0`-`%v31`. Every vector instruction is 6 bytes (the `V` prefix in
+V31 are the vector spill scratch. A reduction of lanes narrower than a
+doubleword, an accumulation by the even and odd lanes and one of bytes into
+doublewords work through a second temporary, V29 from the pool, which the
+instruction declares its scratch before allocation
+(`systemz_vector_needs_scratch`, `anvil_mir_set_instr_scratch`), so no value
+lives in it there. A lane mask's OR declares it too: the mask fact follows
+the compare's definition, which a spill's reload replaces, and the printer
+then folds the lanes in full. A spill slot
+is 16 bytes, reached through R14 past 4095 bytes (`systemz_frame_operand`);
+an access past 4095 bytes from its base takes its address in a register
+first, the lowering and the MIR folds asking with the access's size
+(`systemz_access_displacement_fits`; the shared lowering's
+`displacement_fits` hook takes it). HLASM names the registers through
+`V0`-`V31` equates the module defines; GNU as reads `%v0`-`%v31`. Every
+vector instruction is 6 bytes (the `V` prefix in
 `systemz_instruction_bytes`).
 
 ## Decimal arithmetic

@@ -3034,11 +3034,14 @@ static void ppc_emit_vector_reduce(ppc_mir_emit_t *emit, size_t instr_index, con
         return;
     int t = PPC_VECTOR_TEMP, t2 = PPC_VECTOR_TEMP2, v = vector->phys_reg;
     bool halfword_product = info->ir_op == ANVIL_OP_REDUCE_MUL && info->imm == 16;
+    bool mask = info->ir_op == ANVIL_OP_REDUCE_OR && anvil_vector_mir_is_mask(emit->mir, instr_index, source);
+    unsigned bytes[ANVIL_VECTOR_FOLD_STEPS_MAX];
+    size_t steps = anvil_vector_fold_steps((unsigned)info->imm, mask, bytes);
+    /* The halves swap as doublewords (xxpermdi), the rest rotate (vsldoi). */
     ppc_vector_permdi(emit, t, v, v, 2);
     ppc_reduce_step(emit, isa, halfword_product, t, v);
-    bool mask = info->ir_op == ANVIL_OP_REDUCE_OR && anvil_vector_mir_is_mask(emit->mir, instr_index, source);
-    for (int64_t bytes = 4; !mask && bytes >= info->imm / 8; bytes /= 2) {
-        anvil_strbuf_appendf(&emit->code, "\tvsldoi %s, %s, %s, %lld\n", ppc_vr_names[t2], ppc_vr_names[t], ppc_vr_names[t], (long long)bytes);
+    for (size_t step = 1; step < steps; step++) {
+        anvil_strbuf_appendf(&emit->code, "\tvsldoi %s, %s, %s, %u\n", ppc_vr_names[t2], ppc_vr_names[t], ppc_vr_names[t], bytes[step]);
         ppc_reduce_step(emit, isa, halfword_product, t, t2);
     }
     if (result_info->reg_class == ANVIL_MIR_REG_FPR) {

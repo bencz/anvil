@@ -107,6 +107,18 @@ bool anvil_vector_mir_operands_legal(const anvil_mir_func_t *mir, size_t index, 
  * >). */
 void anvil_vector_compare_from_eq_gt(anvil_op_t op, bool *swap, bool *complement);
 
+/* The most rotations anvil_vector_fold_steps returns. */
+enum { ANVIL_VECTOR_FOLD_STEPS_MAX = 4 };
+
+/* A horizontal reduction of a 16-byte vector by folds: the vector combined
+ * with itself rotated by half its bytes, then the running value with itself
+ * moved by 4, 2 and 1 bytes, down to the lane width (a rotation leaves the
+ * result in every lane, a shuffle or shift at least in the first).  Fills
+ * `bytes` with the distances in order and returns their number;
+ * `halves_only` stops after the first (a lane mask, whose OR any doubleword
+ * shows). */
+size_t anvil_vector_fold_steps(unsigned lane_bits, bool halves_only, unsigned bytes[ANVIL_VECTOR_FOLD_STEPS_MAX]);
+
 /* Appends "\tMNEMONIC r0, r1, ..." for a three-address target, the
  * destination first; false when an operand name is missing (count <= 4). */
 bool anvil_vector_isa_print(anvil_strbuf_t *code, const char *mnemonic, const char *const *operands, size_t count);

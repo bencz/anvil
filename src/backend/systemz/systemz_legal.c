@@ -252,6 +252,24 @@ static bool systemz_has_vectors(const anvil_mir_func_t *mir)
     return false;
 }
 
+/* The vector instructions the printer works through a second temporary
+ * (systemz_vector_needs_scratch) declare it their scratch. */
+static bool systemz_declare_vector_scratch(anvil_mir_func_t *mir, anvil_cpu_features_t features)
+{
+    size_t count;
+    const anvil_vector_isa_t *table = systemz_isa_table(&count);
+    for (size_t index = 0; index < anvil_mir_num_instrs(mir); index++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(mir, index, &info))
+            return false;
+        const anvil_vector_isa_t *isa = info.op == ANVIL_MIR_OP_VECTOR ? anvil_vector_isa_for_mir(table, count, mir, index, &info, features) : NULL;
+        if (systemz_vector_needs_scratch(isa, &info) &&
+            !anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_VECTOR, info.scratch[ANVIL_MIR_REG_VECTOR] | UINT64_C(1) << SYSTEMZ_VECTOR_SCRATCH))
+            return false;
+    }
+    return true;
+}
+
 bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_cpu_features_t features)
 {
     const anvil_mainframe_target_desc_t *desc = anvil_mainframe_get_target_desc(variant);
@@ -286,14 +304,18 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
          .partially_preserved = abi->call_vector_partial, .preserved_bits = SYSTEMZ_FPR_BITS, .aliases = systemz_vector_fprs,
          .num_aliases = SYSTEMZ_NUM_VECTOR_FPRS}};
     /* hlasm.c's temporaries (R0, R1, R14, R15, F0, V0) are outside the
-     * pools: it writes pool registers only as results or across calls. */
+     * pools: it writes pool registers only as results, across calls or as
+     * an instruction's declared scratch (V29, systemz_declare_vector_scratch). */
     anvil_regalloc_class_config_t scratch_configs[] = {
         {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)desc->num_scratch_gpr_regs, .phys_regs = desc->scratch_gpr_regs,
          .printer_declares_writes = true},
         {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = num_scratch_fprs, .phys_regs = scratch_fprs, .printer_declares_writes = true},
         {.reg_class = ANVIL_MIR_REG_VECTOR, .num_phys_regs = SYSTEMZ_NUM_SCRATCH_VECTOR_REGS, .phys_regs = systemz_scratch_vector_regs,
          .printer_declares_writes = true}};
-    size_t num_classes = sizeof(configs) / sizeof(configs[0]) - (systemz_has_vectors(mir) ? 0 : 1);
+    bool vectors = systemz_has_vectors(mir);
+    if (vectors && !systemz_declare_vector_scratch(mir, features))
+        return false;
+    size_t num_classes = sizeof(configs) / sizeof(configs[0]) - (vectors ? 0 : 1);
     anvil_mir_allocation_t allocation = {
         .verify = systemz_allocation_verify,
         .address_mode = systemz_address_mode,

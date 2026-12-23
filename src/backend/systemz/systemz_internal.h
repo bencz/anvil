@@ -169,6 +169,9 @@ enum {
  * in their leftmost doublewords.  V0, which is F0, is the printer's vector
  * temporary as F0 is its FP one. */
 enum { SYSTEMZ_VECTOR_REGS = 32, SYSTEMZ_VECTOR_BYTES = 16, SYSTEMZ_VECTOR_TEMP = 0, SYSTEMZ_FPR_BITS = 64 };
+/* A second vector temporary, from the pool (no FPR shares it), for the
+ * instructions that declare it their scratch (systemz_vector_needs_scratch). */
+enum { SYSTEMZ_VECTOR_SCRATCH = 29 };
 
 /* Condition-code masks (BC's M1, a bit per code, 8 for code 0 to 1 for
  * code 3): equal or zero, low or minus, high or plus, the fourth (overflow;
@@ -746,6 +749,12 @@ void systemz_emit_decimal(systemz_emit_t *emit, anvil_mir_instr_info_t instr, si
  * instruction (a broadcast's VREPI, a common shift count's displacement). */
 void systemz_emit_vector(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
 bool systemz_vector_takes_immediate(const systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);
+/* Whether the printer may work MIR instruction `info`, of table row `isa`,
+ * through SYSTEMZ_VECTOR_SCRATCH besides V0 (a reduction of lanes narrower
+ * than a doubleword, an accumulation by the even and odd lanes, bytes summed
+ * into doublewords), which the allocator is told is its scratch
+ * (anvil_mir_set_instr_scratch). */
+bool systemz_vector_needs_scratch(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info);
 /* A function in its target's syntax; `ctx` (NULL: none) receives the
  * reason it cannot be printed. */
 bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_fp_format_t fp_format,

@@ -1,7 +1,13 @@
 /* The vector facility's operations (z13): MIR VECTOR instructions printed
  * from the variant's table (systemz_isa.c).  Every form names its result
- * first and leaves the condition code alone; V0 (F0) is the temporary. */
+ * first; the vector instructions leave the condition code alone, but a lane
+ * mask's OR ends in general-register ones that set it, so the flags pass
+ * (systemz_keeps_flags) counts every VECTOR as changing it.  V0 (F0) is the
+ * temporary, and SYSTEMZ_VECTOR_SCRATCH a second one where the instruction
+ * declares it. */
 #include "../systemz_internal.h"
+
+#include <stdio.h>
 
 /* The element-size letter of a mnemonic (VLVGF, VREPIB...). */
 static char systemz_vector_size_letter(int64_t lane_bits)
@@ -122,6 +128,131 @@ static void systemz_vector_fcmp(systemz_emit_t *emit, const anvil_mir_instr_info
         emit->code.failed = true;
 }
 
+/* Whether an accumulation (ACCUM_*) sums its narrow lanes' groups
+ * logically (VSUM*: a zero extension into words or doublewords), else
+ * multiplies its even and odd lanes by ones and adds (VMAE, VMAO and their
+ * logical forms). */
+static bool systemz_accumulation_sums(const anvil_mir_instr_info_t *info)
+{
+    return info->ir_op == ANVIL_OP_ACCUM_ZEXT && info->imm >= 32;
+}
+
+/* A reduction declares the scratch for every rotation past the first, a
+ * lane mask's OR too: the mask fact the printer reads follows the source's
+ * definitions (anvil_vector_mir_is_mask), which a spill's reload replaces,
+ * so the printer may have to fold a mask down to its lanes. */
+bool systemz_vector_needs_scratch(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info)
+{
+    if (!isa || info->op != ANVIL_MIR_OP_VECTOR || !info->has_imm)
+        return false;
+    if (anvil_op_is_reduction(info->ir_op)) {
+        unsigned bytes[ANVIL_VECTOR_FOLD_STEPS_MAX];
+        return anvil_vector_fold_steps((unsigned)info->imm, false, bytes) > 1;
+    }
+    return info->widening && (!systemz_accumulation_sums(info) || info->widening == 8);
+}
+
+/* A reduction (systemz_isa.c): the rotations of anvil_vector_fold_steps,
+ * each VSLDB of the running value with itself (the source first, into V0;
+ * then V0 into SYSTEMZ_VECTOR_SCRATCH) combined into V0 by the row's
+ * operation, every lane then holding the result.  An FPR result is element
+ * 0 of its vector register, which the last combine writes; a general
+ * register takes element 0 (VLGV), which writes the whole 64-bit register:
+ * on a 31-bit target, whose linkage saves only the low words (STM), R0
+ * takes it and LR the result.  A lane mask's OR is any bit of the folded
+ * doubleword, made all ones or zero (LCGR, OGR, SRAG): its lanes are all
+ * ones or zero and narrower than it, so it is never the most negative
+ * doubleword and LCGR never overflows (an MVS program mask may enable the
+ * fixed-point overflow interruption). */
+static void systemz_vector_reduce(systemz_emit_t *emit, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *instr, size_t index,
+                                  const char *dst)
+{
+    anvil_mir_vreg_t source = anvil_mir_get_instr_use(emit->mir, index, 0);
+    const anvil_mir_vreg_info_t *result = anvil_mir_get_vreg_info(emit->mir, instr->def);
+    if (!result) {
+        emit->code.failed = true;
+        return;
+    }
+    bool fpr = result->reg_class == ANVIL_MIR_REG_FPR;
+    /* A lane mask's OR stops after the halves where a doubleword register
+     * takes the result. */
+    bool halves_only = instr->ir_op == ANVIL_OP_REDUCE_OR && emit->desc->has_64bit_gprs && anvil_vector_mir_is_mask(emit->mir, index, source);
+    unsigned bytes[ANVIL_VECTOR_FOLD_STEPS_MAX];
+    size_t steps = anvil_vector_fold_steps((unsigned)instr->imm, halves_only, bytes);
+    const char *t = systemz_vr(emit, SYSTEMZ_VECTOR_TEMP), *s = systemz_vreg_reg_name(emit, source);
+    const char *last = fpr ? systemz_vr(emit, systemz_phys_reg(emit, instr->def)) : t;
+    for (size_t step = 0; step < steps; step++) {
+        const char *from = step ? t : s, *rotated = step ? systemz_vr(emit, SYSTEMZ_VECTOR_SCRATCH) : t;
+        systemz_op(emit, "VSLDB", "%s,%s,%s,%u", rotated, from, from, bytes[step]);
+        systemz_op(emit, isa->mnemonic, "%s,%s,%s", step + 1 == steps ? last : t, t, step ? rotated : s);
+    }
+    if (fpr)
+        return;
+    char op[SYSTEMZ_MNEMONIC_CAP];
+    const char *r0 = systemz_temp(emit, 0);
+    if (halves_only && instr->imm < 64) {
+        systemz_op(emit, "VLGVG", "%s,%s,0", r0, t);
+        systemz_op(emit, "LCGR", "%s,%s", dst, r0);
+        systemz_op(emit, "OGR", "%s,%s", dst, r0);
+        systemz_op(emit, "SRAG", "%s,%s,63", dst, dst);
+        return;
+    }
+    snprintf(op, sizeof(op), "VLGV%c", systemz_vector_size_letter(instr->imm));
+    if (emit->desc->has_64bit_gprs) {
+        systemz_op(emit, op, "%s,%s,0", dst, t);
+        return;
+    }
+    systemz_op(emit, op, "%s,%s,0", r0, t);
+    systemz_op(emit, "LR", "%s,%s", dst, r0);
+}
+
+/* d = a + the narrow lanes of x (ACCUM_*, imm the lanes of a), through V0
+ * and SYSTEMZ_VECTOR_SCRATCH: the logical sums of their groups plus zero
+ * added to a (bytes into doublewords: VSUMB then VSUMGF); or the products
+ * of x's even lanes, then its odd lanes, with ones added to a (VMAE, VMAO);
+ * a sign extension by four takes the products with ones of the bytes or
+ * halfwords into V0 (VME, VMAO), then the same of V0's lanes into d. */
+static void systemz_vector_accumulate(systemz_emit_t *emit, const anvil_mir_instr_info_t *instr, const char *d, const char *a, const char *x)
+{
+    const char *t = systemz_vr(emit, SYSTEMZ_VECTOR_TEMP), *scratch = systemz_vr(emit, SYSTEMZ_VECTOR_SCRATCH);
+    int64_t narrow = instr->imm / instr->widening;
+    char op[SYSTEMZ_MNEMONIC_CAP];
+    if (systemz_accumulation_sums(instr)) {
+        bool twice = instr->widening == 8;
+        const char *zero = twice ? scratch : t;
+        systemz_op(emit, "VGBM", "%s,0", zero);
+        snprintf(op, sizeof(op), "VSUM%s%c", instr->imm == 64 && !twice ? "G" : "", systemz_vector_size_letter(narrow));
+        systemz_op(emit, op, "%s,%s,%s", t, x, zero);
+        if (twice)
+            systemz_op(emit, "VSUMGF", "%s,%s,%s", t, t, zero);
+        snprintf(op, sizeof(op), "VA%c", systemz_vector_size_letter(instr->imm));
+        systemz_op(emit, op, "%s,%s,%s", d, a, t);
+        return;
+    }
+    const char *logical = instr->ir_op == ANVIL_OP_ACCUM_ZEXT ? "L" : "";
+    char size = systemz_vector_size_letter(narrow);
+    snprintf(op, sizeof(op), "VREPI%c", size);
+    systemz_op(emit, op, "%s,1", scratch);
+    if (instr->widening == 4) {
+        snprintf(op, sizeof(op), "VME%c", size);
+        systemz_op(emit, op, "%s,%s,%s", t, x, scratch);
+        snprintf(op, sizeof(op), "VMAO%c", size);
+        systemz_op(emit, op, "%s,%s,%s,%s", t, x, scratch, t);
+        size = systemz_vector_size_letter(narrow * 2);
+        snprintf(op, sizeof(op), "VREPI%c", size);
+        systemz_op(emit, op, "%s,1", scratch);
+        snprintf(op, sizeof(op), "VMAE%c", size);
+        systemz_op(emit, op, "%s,%s,%s,%s", d, t, scratch, a);
+        snprintf(op, sizeof(op), "VMAO%c", size);
+        systemz_op(emit, op, "%s,%s,%s,%s", d, t, scratch, d);
+        return;
+    }
+    snprintf(op, sizeof(op), "VMA%sE%c", logical, size);
+    systemz_op(emit, op, "%s,%s,%s,%s", t, x, scratch, a);
+    snprintf(op, sizeof(op), "VMA%sO%c", logical, size);
+    systemz_op(emit, op, "%s,%s,%s,%s", d, x, scratch, t);
+}
+
 void systemz_emit_vector(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     size_t count;
@@ -131,15 +262,27 @@ void systemz_emit_vector(systemz_emit_t *emit, anvil_mir_instr_info_t instr, siz
         emit->code.failed = true;
         return;
     }
+    if (systemz_vector_needs_scratch(isa, &instr) && !((instr.scratch[ANVIL_MIR_REG_VECTOR] >> SYSTEMZ_VECTOR_SCRATCH) & 1)) {
+        emit->code.failed = true;
+        return;
+    }
     const char *dst = systemz_vreg_reg_name(emit, instr.def);
     if (instr.ir_op == ANVIL_OP_SPLAT) {
         systemz_vector_splat(emit, isa, &instr, index, dst);
+        return;
+    }
+    if (anvil_op_is_reduction(instr.ir_op)) {
+        systemz_vector_reduce(emit, isa, &instr, index, dst);
         return;
     }
     const char *operand[3] = {NULL, NULL, NULL};
     for (size_t use = 0; use < instr.num_uses; use++)
         operand[use] = systemz_vreg_reg_name(emit, anvil_mir_get_instr_use(emit->mir, index, use));
     const char *a = operand[0], *b = operand[1], *c = operand[2];
+    if (instr.widening) {
+        systemz_vector_accumulate(emit, &instr, dst, a, b);
+        return;
+    }
     if (instr.num_uses == 1) {
         if (instr.ir_op == ANVIL_OP_NOT)
             systemz_op(emit, isa->mnemonic, "%s,%s,%s", dst, a, a);

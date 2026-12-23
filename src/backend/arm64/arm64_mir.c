@@ -1831,11 +1831,13 @@ static void neon_reduce(arm64_mir_emit_t *emit, size_t instr_index, const anvil_
         /* Halves folded: 8 bytes, then 4, 2 and 1 down to the lane; a
          * multiply by lanes, the bitwise operations by bytes. */
         const char *c = info->ir_op == ANVIL_OP_REDUCE_MUL ? t : "16b";
-        anvil_strbuf_appendf(&emit->code, "\text v%d.16b, v%d.16b, v%d.16b, #8\n\t%s v%d.%s, v%d.%s, v%d.%s\n", t1, vector, vector,
-                             isa->mnemonic, t1, c, t1, c, vector, c);
-        for (int64_t bytes = 4; bytes >= info->imm / 8; bytes /= 2)
-            anvil_strbuf_appendf(&emit->code, "\text v%d.16b, v%d.16b, v%d.16b, #%lld\n\t%s v%d.%s, v%d.%s, v%d.%s\n", t2, t1, t1,
-                                 (long long)bytes, isa->mnemonic, t1, c, t1, c, t2, c);
+        unsigned bytes[ANVIL_VECTOR_FOLD_STEPS_MAX];
+        size_t steps = anvil_vector_fold_steps((unsigned)info->imm, false, bytes);
+        for (size_t step = 0; step < steps; step++) {
+            int from = step ? t1 : vector, rotated = step ? t2 : t1;
+            anvil_strbuf_appendf(&emit->code, "\text v%d.16b, v%d.16b, v%d.16b, #%u\n\t%s v%d.%s, v%d.%s, v%d.%s\n", rotated, from, from, bytes[step],
+                                 isa->mnemonic, t1, c, t1, c, step ? rotated : from, c);
+        }
     } else {
         emit->failed = true;
         return;

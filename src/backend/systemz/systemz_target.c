@@ -19,7 +19,9 @@ const int systemz_s390_scratch_fprs[] = {14, 15};
  * storage, then V1-V13, which are F1-F13 (an FPR is its vector register's
  * leftmost doubleword).  V0 (F0) is the printer's temporary, V14 and V15
  * are the FPR spill scratch registers F14 and F15 (which share storage
- * with no other register), and V30 and V31 the vector spill scratch. */
+ * with no other register), and V30 and V31 the vector spill scratch.
+ * V29 (SYSTEMZ_VECTOR_SCRATCH) is a pool register the instructions that
+ * need a second temporary declare their scratch. */
 const int systemz_vector_regs[] = {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
 const int systemz_scratch_vector_regs[] = {30, 31};
 const anvil_regalloc_alias_t systemz_vector_fprs[] = {
@@ -135,7 +137,11 @@ unsigned anvil_systemz_vector_operation_cost(anvil_backend_t *be, anvil_op_t ope
     if (operation == ANVIL_OP_ABS && shape == ANVIL_VECTOR_SHAPE_SCALAR && element && !anvil_type_is_floating(element) &&
         !(desc && desc->abi_ops->overflow_masked))
         return 0;
-    return anvil_vector_isa_cost(table, count, be->ctx, operation, type, shape);
+    unsigned cost = anvil_vector_isa_cost(table, count, be->ctx, operation, type, shape);
+    /* A 31-bit target's integer reduction takes its result through R0 (LR, asm/vector.c). */
+    if (cost && desc && !desc->has_64bit_gprs && anvil_op_is_reduction(operation) && element && !anvil_type_is_floating(element))
+        cost++;
+    return cost;
 }
 
 anvil_mem_lowering_t anvil_systemz_backend_mem_lowering(anvil_backend_t *be, const anvil_mem_request_t *request)

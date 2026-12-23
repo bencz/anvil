@@ -1,6 +1,7 @@
 /*
- * Regression tests for the SystemZ vector facility (z13): each form the
- * table prints, in the Linux s390x form and in HLASM; the CPU models and
+ * Regression tests for the SystemZ vector facility (z13, single precision
+ * from the z14): each form the table prints, reductions and accumulations
+ * included, in the Linux s390x form and in HLASM; the CPU models and
  * targets without it; the vector registers that are FPRs (the allocator's
  * aliases, the saved FPRs, calls); displacements; allocation failures.
  * tests/run_qemu.py --arch=s390x --corpus runs vectorized code under qemu.
@@ -9,6 +10,7 @@
 #include <anvil/anvil.h>
 #include <anvil/anvil_cpu.h>
 #include <anvil/anvil_internal.h>
+#include <anvil/anvil_mainframe_mir.h>
 #include <anvil/anvil_opt.h>
 
 #include <stdbool.h>
@@ -56,15 +58,21 @@ static char *codegen(anvil_module_t *mod)
     return text;
 }
 
-typedef enum { LANE_I8, LANE_I16, LANE_I32, LANE_U32, LANE_I64, LANE_U64, LANE_F64 } lane_kind_t;
+typedef enum { LANE_I8, LANE_U8, LANE_I16, LANE_U16, LANE_I32, LANE_U32, LANE_I64, LANE_U64, LANE_F32, LANE_F64 } lane_kind_t;
 
 static anvil_type_t *lane_type(anvil_ctx_t *ctx, lane_kind_t kind)
 {
     switch (kind) {
     case LANE_I8:
         return anvil_type_i8(ctx);
+    case LANE_U8:
+        return anvil_type_u8(ctx);
     case LANE_I16:
         return anvil_type_i16(ctx);
+    case LANE_U16:
+        return anvil_type_u16(ctx);
+    case LANE_F32:
+        return anvil_type_f32(ctx);
     case LANE_I32:
         return anvil_type_i32(ctx);
     case LANE_U32:
@@ -359,6 +367,29 @@ FCMP_CASE(fcmp_ueq, ANVIL_FCMP_UEQ)
 FCMP_CASE(fcmp_une, ANVIL_FCMP_UNE)
 FCMP_CASE(fcmp_false, ANVIL_FCMP_FALSE)
 FCMP_CASE(fcmp_true, ANVIL_FCMP_TRUE)
+#define REDUCE_CASE(name, op)                                                                                                  \
+    static anvil_value_t *name(anvil_ctx_t *ctx, anvil_value_t *a, anvil_value_t *b, anvil_value_t *c, anvil_value_t *s) \
+    {                                                                                                                      \
+        (void)b, (void)c, (void)s;                                                                                         \
+        return anvil_build_reduce(ctx, op, a, "r");                                                                        \
+    }
+REDUCE_CASE(reduce_add, ANVIL_OP_REDUCE_ADD)
+REDUCE_CASE(reduce_or, ANVIL_OP_REDUCE_OR)
+REDUCE_CASE(reduce_and, ANVIL_OP_REDUCE_AND)
+REDUCE_CASE(reduce_xor, ANVIL_OP_REDUCE_XOR)
+REDUCE_CASE(reduce_smin, ANVIL_OP_REDUCE_SMIN)
+REDUCE_CASE(reduce_smax, ANVIL_OP_REDUCE_SMAX)
+REDUCE_CASE(reduce_umin, ANVIL_OP_REDUCE_UMIN)
+REDUCE_CASE(reduce_umax, ANVIL_OP_REDUCE_UMAX)
+REDUCE_CASE(reduce_fadd, ANVIL_OP_REDUCE_FADD)
+
+/* Whether any lane of a == b: the OR of a lane mask. */
+static anvil_value_t *any_equal(anvil_ctx_t *ctx, anvil_value_t *a, anvil_value_t *b, anvil_value_t *c, anvil_value_t *s)
+{
+    (void)c;
+    (void)s;
+    return anvil_build_reduce(ctx, ANVIL_OP_REDUCE_OR, anvil_build_cmp_eq(ctx, a, b, "m"), "any");
+}
 
 /* A case's printed statements in the GNU syntax: each needle in order,
  * where A, B and C stand for the vector registers in[0], in[1] and in[2]
@@ -367,7 +398,7 @@ typedef struct {
     const char *what;
     lane_kind_t kind;
     vector_build_t build;
-    const char *needles[4];
+    const char *needles[6];
 } vector_case_t;
 
 static const vector_case_t cases[] = {
@@ -431,6 +462,36 @@ static const vector_case_t cases[] = {
     {"fcmp une", LANE_F64, fcmp_une, {"\tvfcedb\t%v*,A,B\n", "\tvno\t"}},
     {"fcmp false", LANE_F64, fcmp_false, {"\tvgbm\t%v*,0\n"}},
     {"fcmp true", LANE_F64, fcmp_true, {"\tvgbm\t%v*,65535\n"}},
+    /* Reductions fold the vector by rotations of 8, 4, 2 and 1 bytes
+     * (V0, then V29, the scratch the instruction declares). */
+    {"i64 add reduction", LANE_I64, reduce_add, {"\tvsldb\t%v0,A,A,8\n", "\tvag\t%v0,%v0,A\n", "\tvlgvg\t%r"}},
+    {"i32 add reduction", LANE_I32, reduce_add,
+     {"\tvsldb\t%v0,A,A,8\n", "\tvaf\t%v0,%v0,A\n", "\tvsldb\t%v29,%v0,%v0,4\n", "\tvaf\t%v0,%v0,%v29\n", "\tvlgvf\t%r"}},
+    {"i8 or reduction", LANE_I8, reduce_or,
+     {"\tvo\t%v0,%v0,A\n", "\tvsldb\t%v29,%v0,%v0,4\n", "\tvsldb\t%v29,%v0,%v0,2\n", "\tvsldb\t%v29,%v0,%v0,1\n", "\tvo\t%v0,%v0,%v29\n", "\tvlgvb\t%r"}},
+    {"i16 and reduction", LANE_I16, reduce_and, {"\tvn\t%v0,%v0,A\n", "\tvsldb\t%v29,%v0,%v0,2\n", "\tvn\t%v0,%v0,%v29\n", "\tvlgvh\t%r"}},
+    {"u64 xor reduction", LANE_U64, reduce_xor, {"\tvx\t%v0,%v0,A\n", "\tvlgvg\t%r"}},
+    {"i8 smin reduction", LANE_I8, reduce_smin, {"\tvmnb\t%v0,%v0,A\n", "\tvmnb\t%v0,%v0,%v29\n", "\tvlgvb\t%r"}},
+    {"i16 smax reduction", LANE_I16, reduce_smax, {"\tvmxh\t%v0,%v0,A\n", "\tvlgvh\t%r"}},
+    {"u32 umin reduction", LANE_U32, reduce_umin, {"\tvmnlf\t%v0,%v0,A\n", "\tvlgvf\t%r"}},
+    {"u64 umax reduction", LANE_U64, reduce_umax, {"\tvmxlg\t%v0,%v0,A\n", "\tvlgvg\t%r"}},
+    {"f64 add reduction", LANE_F64, reduce_fadd, {"\tvsldb\t%v0,A,A,8\n", "\tvfadb\t%v*,%v0,A\n", "\tstd\t%f"}},
+};
+
+/* Single precision (z14, vector enhancements 1); the z13 has none of it. */
+static const vector_case_t single_cases[] = {
+    {"f32 fadd", LANE_F32, fadd, {"\tvfasb\t%v*,A,B\n"}},
+    {"f32 fsub", LANE_F32, fsub, {"\tvfssb\t%v*,A,B\n"}},
+    {"f32 fmul", LANE_F32, fmul, {"\tvfmsb\t%v*,A,B\n"}},
+    {"f32 fdiv", LANE_F32, fdiv, {"\tvfdsb\t%v*,A,B\n"}},
+    {"f32 fma", LANE_F32, fma_, {"\tvfmasb\t%v*,A,B,C\n"}},
+    {"f32 fsqrt", LANE_F32, fsqrt, {"\tvfsqsb\t%v*,A\n"}},
+    {"f32 fneg", LANE_F32, fneg, {"\tvflcsb\t%v*,A\n"}},
+    {"f32 fabs", LANE_F32, fabs_, {"\tvflpsb\t%v*,A\n"}},
+    {"f32 fcmp olt", LANE_F32, fcmp_olt, {"\tvfchsb\t%v*,B,A\n"}},
+    {"f32 fcmp one", LANE_F32, fcmp_one, {"\tvfchsb\t%v0,", "\tvfchsb\t%v", "\tvo\t"}},
+    {"f32 add reduction", LANE_F32, reduce_fadd,
+     {"\tvsldb\t%v0,A,A,8\n", "\tvfasb\t%v0,%v0,A\n", "\tvsldb\t%v29,%v0,%v0,4\n", "\tvfasb\t%v*,%v0,%v29\n", "\tste\t%f"}},
 };
 
 /* The register "vl %vN,<displacement>(" loads into, or -1. */
@@ -488,17 +549,19 @@ static bool contains_from(const char **at, const char *needle, const int *regist
     return false;
 }
 
-static void test_forms_on_z13(void)
+/* Each case printed on `cpu`, and refused on `older_cpu`, which lacks its
+ * facility. */
+static void test_forms(const vector_case_t *table, size_t count, anvil_cpu_model_t cpu, anvil_cpu_model_t older_cpu)
 {
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        const vector_case_t *test = &cases[i];
-        anvil_ctx_t *ctx = linux_ctx(ANVIL_CPU_ZARCH_Z13);
+    for (size_t i = 0; i < count; i++) {
+        const vector_case_t *test = &table[i];
+        anvil_ctx_t *ctx = linux_ctx(cpu);
         if (!ctx)
             return;
         anvil_module_t *mod = vector_module(ctx, test->kind, test->build);
         char *text = codegen(mod);
         char message[160];
-        snprintf(message, sizeof(message), "z13 prints %s", test->what);
+        snprintf(message, sizeof(message), "%s prints %s", anvil_cpu_model_name(cpu), test->what);
         CHECK(text != NULL, message);
         int registers[3] = {-1, -1, -1};
         for (int operand = 0; text && operand < 3; operand++)
@@ -514,12 +577,11 @@ static void test_forms_on_z13(void)
         free(text);
         anvil_module_destroy(mod);
 
-        /* zEC12 lacks the facility: the vectors have no register. */
-        anvil_ctx_t *older = linux_ctx(ANVIL_CPU_ZARCH_ZEC12);
+        anvil_ctx_t *older = linux_ctx(older_cpu);
         if (older) {
             mod = vector_module(older, test->kind, test->build);
             text = codegen(mod);
-            snprintf(message, sizeof(message), "zEC12 has no form for %s", test->what);
+            snprintf(message, sizeof(message), "%s has no form for %s", anvil_cpu_model_name(older_cpu), test->what);
             CHECK(text == NULL, message);
             free(text);
             anvil_module_destroy(mod);
@@ -532,10 +594,10 @@ static void test_forms_on_z13(void)
 /* The cost hook answers by the CPU, the target and the FP format. */
 static void test_pricing(void)
 {
-    anvil_ctx_t *z13 = linux_ctx(ANVIL_CPU_ZARCH_Z13), *zec12 = linux_ctx(ANVIL_CPU_ZARCH_ZEC12);
-    anvil_ctx_t *esa = systemz_ctx(ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z13, ANVIL_FP_UNSPECIFIED);
+    anvil_ctx_t *z13 = linux_ctx(ANVIL_CPU_ZARCH_Z13), *zec12 = linux_ctx(ANVIL_CPU_ZARCH_ZEC12), *z14 = linux_ctx(ANVIL_CPU_ZARCH_Z14);
+    anvil_ctx_t *esa = systemz_ctx(ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z13, ANVIL_FP_IEEE754);
     anvil_ctx_t *hfp = systemz_ctx(ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z13, ANVIL_FP_HFP);
-    if (!z13 || !zec12 || !esa || !hfp)
+    if (!z13 || !zec12 || !z14 || !esa || !hfp)
         return;
     anvil_type_t *i32x4 = vector_of(z13, LANE_I32), *i64x2 = vector_of(z13, LANE_I64), *f64x2 = vector_of(z13, LANE_F64);
     anvil_type_t *f32x4 = anvil_type_vector(z13, anvil_type_f32(z13), 4);
@@ -547,21 +609,50 @@ static void test_pricing(void)
     CHECK(anvil_vector_operation_cost(z13, ANVIL_OP_FADD, f64x2) != 0, "z13 adds BFP doublewords");
     CHECK(anvil_vector_operation_cost(z13, ANVIL_OP_FADD, f32x4) == 0 && anvil_vector_operation_cost(z13, ANVIL_OP_LOAD, f32x4) != 0,
           "single-precision lanes are only moved on z13");
+    CHECK(anvil_vector_operation_cost(z14, ANVIL_OP_FADD, anvil_type_vector(z14, anvil_type_f32(z14), 4)) != 0 &&
+              anvil_vector_operation_cost(z14, ANVIL_OP_REDUCE_FADD, anvil_type_vector(z14, anvil_type_f32(z14), 4)) != 0 &&
+              anvil_vector_operation_cost(z13, ANVIL_OP_REDUCE_FADD, f32x4) == 0,
+          "z14 computes single-precision lanes");
+    CHECK(anvil_vector_operation_cost(z13, ANVIL_OP_REDUCE_ADD, i32x4) != 0 && anvil_vector_operation_cost(z13, ANVIL_OP_REDUCE_UMAX, i64x2) != 0 &&
+              anvil_vector_operation_cost(z13, ANVIL_OP_REDUCE_FADD, f64x2) != 0,
+          "z13 reduces integer and doubleword lanes");
+    anvil_type_t *u64x2 = vector_of(z13, LANE_U64);
+    CHECK(anvil_vector_shape_cost(z13, ANVIL_OP_ACCUM_ZEXT, i32x4, ANVIL_VECTOR_SHAPE_WIDEN4) != 0 &&
+              anvil_vector_shape_cost(z13, ANVIL_OP_ACCUM_SEXT, i64x2, ANVIL_VECTOR_SHAPE_WIDEN2) != 0 &&
+              anvil_vector_shape_cost(z13, ANVIL_OP_ACCUM_SEXT, i32x4, ANVIL_VECTOR_SHAPE_WIDEN4) != 0 &&
+              anvil_vector_shape_cost(z13, ANVIL_OP_ACCUM_ZEXT, u64x2, ANVIL_VECTOR_SHAPE_WIDEN8) != 0 &&
+              anvil_vector_shape_cost(z13, ANVIL_OP_ACCUM_SEXT, i64x2, ANVIL_VECTOR_SHAPE_WIDEN8) == 0,
+          "narrow lanes accumulate into twice and four times their width, logically into eight times");
 
     anvil_type_t *esa_i64x2 = vector_of(esa, LANE_I64);
     CHECK(anvil_vector_operation_cost(esa, ANVIL_OP_ADD, esa_i64x2) != 0, "a 31-bit target on a z13 adds doubleword lanes");
+    CHECK(anvil_vector_operation_cost(esa, ANVIL_OP_REDUCE_ADD, esa_i64x2) == 0 && anvil_vector_operation_cost(esa, ANVIL_OP_REDUCE_ADD, vector_of(esa, LANE_I32)) != 0 &&
+              anvil_vector_operation_cost(esa, ANVIL_OP_REDUCE_FADD, vector_of(esa, LANE_F64)) != 0,
+          "a 31-bit target reduces no doubleword lanes into a register");
     CHECK(anvil_vector_operation_cost(esa, ANVIL_OP_SPLAT, esa_i64x2) == 0, "a 31-bit target broadcasts no doubleword register");
+    CHECK(anvil_vector_operation_cost(esa, ANVIL_OP_REDUCE_ADD, vector_of(esa, LANE_I32)) == anvil_vector_operation_cost(z13, ANVIL_OP_REDUCE_ADD, i32x4) + 1,
+          "a 31-bit target's integer reduction costs its copy from R0 more");
     CHECK(anvil_vector_shape_cost(esa, ANVIL_OP_SHL, esa_i64x2, ANVIL_VECTOR_SHAPE_UNIFORM) == 0 &&
               anvil_vector_shape_cost(z13, ANVIL_OP_SHL, i64x2, ANVIL_VECTOR_SHAPE_UNIFORM) != 0,
           "a doubleword lanes' common count needs a 64-bit register");
 
     anvil_type_t *hfp_f64x2 = vector_of(hfp, LANE_F64);
-    CHECK(anvil_vector_operation_cost(hfp, ANVIL_OP_FADD, hfp_f64x2) == 0, "HFP values have no vector arithmetic");
+    CHECK(anvil_vector_operation_cost(hfp, ANVIL_OP_FADD, hfp_f64x2) == 0 && anvil_vector_operation_cost(hfp, ANVIL_OP_REDUCE_FADD, hfp_f64x2) == 0,
+          "HFP values have no vector arithmetic");
+    anvil_ctx_t *hfp14 = systemz_ctx(ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z14, ANVIL_FP_HFP);
+    if (hfp14) {
+        anvil_type_t *hfp_f32x4 = vector_of(hfp14, LANE_F32);
+        CHECK(anvil_vector_operation_cost(hfp14, ANVIL_OP_FADD, hfp_f32x4) == 0 && anvil_vector_operation_cost(hfp14, ANVIL_OP_REDUCE_FADD, hfp_f32x4) == 0 &&
+                  anvil_vector_operation_cost(hfp14, ANVIL_OP_LOAD, hfp_f32x4) != 0,
+              "HFP single-precision values have no vector arithmetic on a z14");
+        anvil_ctx_destroy(hfp14);
+    }
     CHECK(anvil_vector_operation_cost(hfp, ANVIL_OP_LOAD, hfp_f64x2) != 0 && anvil_vector_operation_cost(hfp, ANVIL_OP_SPLAT, hfp_f64x2) != 0 &&
               anvil_vector_operation_cost(hfp, ANVIL_OP_ADD, vector_of(hfp, LANE_I32)) != 0,
           "HFP values move through vectors, integer lanes compute");
     anvil_ctx_destroy(z13);
     anvil_ctx_destroy(zec12);
+    anvil_ctx_destroy(z14);
     anvil_ctx_destroy(esa);
     anvil_ctx_destroy(hfp);
 }
@@ -899,13 +990,330 @@ static void test_hlasm_register_operands(void)
     }
 }
 
-static void test_allocation_failures(void)
+/* f(out, in): out = acc + the narrow lanes of in + 16, acc being in's
+ * first 16 bytes. */
+static anvil_module_t *accumulate_module(anvil_ctx_t *ctx, anvil_op_t op, lane_kind_t acc_kind, lane_kind_t narrow_kind)
+{
+    anvil_module_t *mod = anvil_module_create(ctx, "accumulate");
+    anvil_type_t *acc_type = vector_of(ctx, acc_kind), *narrow = vector_of(ctx, narrow_kind), *bytes = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, acc_type), bytes};
+    anvil_func_t *fn = anvil_func_create(mod, "f", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *in = anvil_func_get_param(fn, 1), *sixteen = anvil_const_i64(ctx, 16);
+    anvil_value_t *acc = anvil_build_load(ctx, acc_type, anvil_build_bitcast(ctx, in, anvil_type_ptr(ctx, acc_type), "a"), "acc");
+    anvil_value_t *lanes_at = anvil_build_bitcast(ctx, anvil_build_gep(ctx, anvil_type_i8(ctx), in, &sixteen, 1, "at"), anvil_type_ptr(ctx, narrow), "n");
+    anvil_value_t *sum = anvil_build_accumulate(ctx, op, acc, anvil_build_load(ctx, narrow, lanes_at, "lanes"), "sum");
+    CHECK(sum && anvil_build_store(ctx, sum, anvil_func_get_param(fn, 0)), "the accumulation should build");
+    anvil_build_ret_void(ctx);
+    return mod;
+}
+
+/* Each accumulation's forms in order, A the accumulator's register and B
+ * the narrow lanes'; none on a zEC12. */
+static void test_accumulations(void)
+{
+    static const struct {
+        anvil_op_t op;
+        lane_kind_t acc, narrow;
+        const char *needles[3];
+    } accumulations[] = {
+        {ANVIL_OP_ACCUM_ZEXT, LANE_U32, LANE_U8, {"\tvgbm\t%v0,0\n", "\tvsumb\t%v0,B,%v0\n", "\tvaf\t%v*,A,%v0\n"}},
+        {ANVIL_OP_ACCUM_ZEXT, LANE_U64, LANE_U16, {"\tvgbm\t%v0,0\n", "\tvsumgh\t%v0,B,%v0\n", "\tvag\t%v*,A,%v0\n"}},
+        {ANVIL_OP_ACCUM_ZEXT, LANE_U32, LANE_U16, {"\tvgbm\t%v0,0\n", "\tvsumh\t%v0,B,%v0\n", "\tvaf\t%v*,A,%v0\n"}},
+        {ANVIL_OP_ACCUM_ZEXT, LANE_U64, LANE_U32, {"\tvgbm\t%v0,0\n", "\tvsumgf\t%v0,B,%v0\n", "\tvag\t%v*,A,%v0\n"}},
+        {ANVIL_OP_ACCUM_ZEXT, LANE_U16, LANE_U8, {"\tvrepib\t%v29,1\n", "\tvmaleb\t%v0,B,%v29,A\n", "\tvmalob\t%v*,B,%v29,%v0\n"}},
+        {ANVIL_OP_ACCUM_SEXT, LANE_I16, LANE_I8, {"\tvrepib\t%v29,1\n", "\tvmaeb\t%v0,B,%v29,A\n", "\tvmaob\t%v*,B,%v29,%v0\n"}},
+        {ANVIL_OP_ACCUM_SEXT, LANE_I32, LANE_I16, {"\tvrepih\t%v29,1\n", "\tvmaeh\t%v0,B,%v29,A\n", "\tvmaoh\t%v*,B,%v29,%v0\n"}},
+        {ANVIL_OP_ACCUM_SEXT, LANE_I64, LANE_I32, {"\tvrepif\t%v29,1\n", "\tvmaef\t%v0,B,%v29,A\n", "\tvmaof\t%v*,B,%v29,%v0\n"}},
+        {ANVIL_OP_ACCUM_ZEXT, LANE_U64, LANE_U8, {"\tvsumb\t%v0,B,%v29\n", "\tvsumgf\t%v0,%v0,%v29\n", "\tvag\t%v*,A,%v0\n"}},
+        {ANVIL_OP_ACCUM_SEXT, LANE_I32, LANE_I8, {"\tvmeb\t%v0,B,%v29\n", "\tvmaob\t%v0,B,%v29,%v0\n", "\tvmaeh\t%v*,%v0,%v29,A\n"}},
+        {ANVIL_OP_ACCUM_SEXT, LANE_I64, LANE_I16, {"\tvmeh\t%v0,B,%v29\n", "\tvmaoh\t%v0,B,%v29,%v0\n", "\tvmaef\t%v*,%v0,%v29,A\n"}},
+    };
+    for (size_t i = 0; i < sizeof(accumulations) / sizeof(accumulations[0]); i++) {
+        anvil_ctx_t *ctx = linux_ctx(ANVIL_CPU_ZARCH_Z13);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = accumulate_module(ctx, accumulations[i].op, accumulations[i].acc, accumulations[i].narrow);
+        char *text = codegen(mod);
+        CHECK(text != NULL, "an accumulation of narrow lanes should emit");
+        int registers[3] = {text ? loaded_register(text, 0) : -1, text ? loaded_register(text, 16) : -1, -1};
+        const char *at = text;
+        for (size_t n = 0; text && n < 3; n++) {
+            if (!contains_from(&at, accumulations[i].needles[n], registers)) {
+                CHECK(false, "an accumulation of narrow lanes prints its forms in order");
+                fprintf(stderr, "  missing %s (acc %%v%d, lanes %%v%d)\n%s\n", accumulations[i].needles[n], registers[0], registers[1], text);
+                break;
+            }
+        }
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+
+        anvil_ctx_t *older = linux_ctx(ANVIL_CPU_ZARCH_ZEC12);
+        if (!older)
+            return;
+        mod = accumulate_module(older, accumulations[i].op, accumulations[i].acc, accumulations[i].narrow);
+        text = codegen(mod);
+        CHECK(text == NULL, "zEC12 has no accumulation of narrow lanes");
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(older);
+    }
+}
+
+/* The reductions, accumulations and single-precision forms in HLASM, on
+ * z/Architecture under MVS and on the S/390 target run on a z14, whose
+ * integer reductions extract into R0 (VLGV writes the whole 64-bit
+ * register, the 31-bit linkage saves the low words only) and copy the
+ * word (LR); doubleword lanes reduce into no register there. */
+static void test_hlasm_reductions(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        lane_kind_t kind;
+        vector_build_t build;
+        const char *present[2];
+    } lanes[] = {
+        {ANVIL_ARCH_ZARCH, LANE_I8, reduce_umax, {"         VMXLB V0,V0,V29\n", "         VLGVB R"}},
+        {ANVIL_ARCH_ZARCH, LANE_I16, reduce_add, {"         VAH   V0,V0,V29\n", "         VLGVH R"}},
+        {ANVIL_ARCH_ZARCH, LANE_F32, fadd, {"         VFASB V", NULL}},
+        {ANVIL_ARCH_S390, LANE_F64, reduce_fadd, {"         VSLDB V0,V", "         VFADB V"}},
+        {ANVIL_ARCH_S390, LANE_F32, reduce_fadd, {"         VSLDB V29,V0,V0,4\n", "         VFASB V"}},
+        {ANVIL_ARCH_S390, LANE_I32, reduce_add, {"         VLGVF R0,V0,0\n         LR    R", NULL}},
+        {ANVIL_ARCH_S390, LANE_I8, reduce_smin, {"         VLGVB R0,V0,0\n         LR    R", NULL}},
+        {ANVIL_ARCH_ZARCH, LANE_I64, reduce_add, {"         VAG   V0,V0,V", "         VLGVG R"}},
+    };
+    for (size_t i = 0; i < sizeof(lanes) / sizeof(lanes[0]); i++) {
+        anvil_ctx_t *ctx = systemz_ctx(lanes[i].arch, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z14, ANVIL_FP_IEEE754);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = vector_module(ctx, lanes[i].kind, lanes[i].build);
+        char *text = codegen(mod);
+        int before = failures;
+        CHECK(text && strstr(text, lanes[i].present[0]) && (!lanes[i].present[1] || strstr(text, lanes[i].present[1])),
+              "HLASM prints the reductions and single-precision forms");
+        if (failures != before && text)
+            fprintf(stderr, "%s\n", text);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+    anvil_ctx_t *esa13 = systemz_ctx(ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z13, ANVIL_FP_IEEE754);
+    if (!esa13)
+        return;
+    anvil_module_t *words = vector_module(esa13, LANE_I32, reduce_add);
+    char *z13_text = codegen(words);
+    CHECK(z13_text && strstr(z13_text, "         VLGVF R0,V0,0\n         LR    R"), "the S/390 target on a z13 reduces words through R0");
+    free(z13_text);
+    anvil_module_destroy(words);
+    anvil_ctx_destroy(esa13);
+    anvil_ctx_t *esa = systemz_ctx(ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z14, ANVIL_FP_IEEE754);
+    if (!esa)
+        return;
+    anvil_module_t *wide = vector_module(esa, LANE_I64, reduce_add);
+    char *refused = codegen(wide);
+    CHECK(refused == NULL, "the S/390 target reduces no doubleword lanes into a register");
+    free(refused);
+    anvil_module_destroy(wide);
+    anvil_ctx_destroy(esa);
+    static const struct {
+        anvil_arch_t arch;
+        anvil_op_t op;
+        lane_kind_t acc, narrow;
+        const char *present[2];
+    } sums[] = {
+        {ANVIL_ARCH_ZARCH, ANVIL_OP_ACCUM_ZEXT, LANE_U32, LANE_U8, {"         VSUMB V0,V", "         VAF   V"}},
+        {ANVIL_ARCH_S390, ANVIL_OP_ACCUM_ZEXT, LANE_U16, LANE_U8, {"         VMALEB V0,V", "         VMALOB V"}},
+        {ANVIL_ARCH_ZARCH, ANVIL_OP_ACCUM_SEXT, LANE_I32, LANE_I16, {"         VMAEH V0,V", "         VMAOH V"}},
+        {ANVIL_ARCH_S390, ANVIL_OP_ACCUM_ZEXT, LANE_U64, LANE_U16, {"         VSUMGH V0,V", "         VAG   V"}},
+        {ANVIL_ARCH_S390, ANVIL_OP_ACCUM_SEXT, LANE_I32, LANE_I8, {"         VMEB  V0,V", "         VMAOH V"}},
+    };
+    for (size_t i = 0; i < sizeof(sums) / sizeof(sums[0]); i++) {
+        anvil_ctx_t *ctx = systemz_ctx(sums[i].arch, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z14, ANVIL_FP_UNSPECIFIED);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = accumulate_module(ctx, sums[i].op, sums[i].acc, sums[i].narrow);
+        char *text = codegen(mod);
+        int before = failures;
+        CHECK(text && strstr(text, sums[i].present[0]) && strstr(text, sums[i].present[1]), "HLASM prints the accumulations");
+        if (failures != before && text)
+            fprintf(stderr, "%s\n", text);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* `live` vectors loaded, the first reduced and narrow lanes accumulated
+ * into the second, then all stored: V29, the reduction's and the
+ * accumulation's scratch, holds none of them there (the allocation's
+ * verifier). */
+static anvil_module_t *reduction_pressure_module(anvil_ctx_t *ctx)
+{
+    enum { LIVE = 26 };
+    anvil_module_t *mod = anvil_module_create(ctx, "reduce");
+    anvil_type_t *vector = vector_of(ctx, LANE_I32), *pointer = anvil_type_ptr(ctx, vector), *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {pointer, pointer, anvil_type_ptr(ctx, i32)};
+    anvil_func_t *fn = anvil_func_create(mod, "f", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *values[LIVE];
+    for (int i = 0; i < LIVE; i++) {
+        anvil_value_t *index = anvil_const_i64(ctx, i);
+        values[i] = anvil_build_load(ctx, vector, anvil_build_gep(ctx, vector, anvil_func_get_param(fn, 0), &index, 1, "at"), "v");
+    }
+    anvil_build_store(ctx, anvil_build_reduce(ctx, ANVIL_OP_REDUCE_SMAX, values[0], "m"), anvil_func_get_param(fn, 2));
+    anvil_type_t *halves = vector_of(ctx, LANE_I16);
+    anvil_value_t *past = anvil_const_i64(ctx, LIVE);
+    anvil_value_t *narrow = anvil_build_load(
+        ctx, halves, anvil_build_bitcast(ctx, anvil_build_gep(ctx, vector, anvil_func_get_param(fn, 0), &past, 1, "past"), anvil_type_ptr(ctx, halves), "h"),
+        "narrow");
+    values[1] = anvil_build_accumulate(ctx, ANVIL_OP_ACCUM_SEXT, values[1], narrow, "acc");
+    for (int i = 0; i < LIVE; i++) {
+        anvil_value_t *index = anvil_const_i64(ctx, i);
+        anvil_build_store(ctx, anvil_build_add(ctx, values[i], values[LIVE - 1 - i], "s"), anvil_build_gep(ctx, vector, anvil_func_get_param(fn, 1), &index, 1, "to"));
+    }
+    anvil_build_ret_void(ctx);
+    return mod;
+}
+
+/* A compare live across more vectors than the registers hold, its lane
+ * mask's OR last: the compare spills, so the OR reads a reload, which is no
+ * longer known to be a mask. */
+static anvil_module_t *mask_spill_module(anvil_ctx_t *ctx)
+{
+    enum { LIVE = 30 };
+    anvil_module_t *mod = anvil_module_create(ctx, "spilled_mask");
+    anvil_type_t *vector = vector_of(ctx, LANE_I32), *pointer = anvil_type_ptr(ctx, vector), *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {pointer, pointer, anvil_type_ptr(ctx, i32)};
+    anvil_func_t *fn = anvil_func_create(mod, "f", anvil_type_func(ctx, anvil_type_void(ctx), params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *values[LIVE];
+    for (int i = 0; i < LIVE; i++) {
+        anvil_value_t *index = anvil_const_i64(ctx, i);
+        values[i] = anvil_build_load(ctx, vector, anvil_build_gep(ctx, vector, anvil_func_get_param(fn, 0), &index, 1, "at"), "v");
+    }
+    anvil_value_t *mask = anvil_build_cmp_eq(ctx, values[0], values[1], "m");
+    for (int i = 0; i < LIVE; i++) {
+        anvil_value_t *index = anvil_const_i64(ctx, i);
+        anvil_build_store(ctx, anvil_build_add(ctx, values[i], values[LIVE - 1 - i], "s"), anvil_build_gep(ctx, vector, anvil_func_get_param(fn, 1), &index, 1, "to"));
+    }
+    anvil_value_t *any = anvil_build_reduce(ctx, ANVIL_OP_REDUCE_OR, mask, "any");
+    anvil_build_store(ctx, anvil_build_trunc(ctx, any, i32, "word"), anvil_func_get_param(fn, 2));
+    anvil_build_ret_void(ctx);
+    return mod;
+}
+
+/* Whether any lane of a compare is set: on z/Architecture the halves' OR
+ * decides (any bit of its doubleword, made all ones or zero by LCGR, OGR and
+ * SRAG); the 31-bit target, whose general registers keep words, folds down
+ * to the lane and copies it from R0.  A spilled mask prints too. */
+static void test_mask_reductions(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_abi_t abi;
+        const char *needles[4];
+        const char *absent;
+    } cases[] = {
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, {"\tvceqf\t", "\tvsldb\t%v0,", "\tvlgvg\t%r0,%v0,0\n\tlcgr\t%r", "\tsrag\t%r"}, "\tvsldb\t%v29,"},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, {"         VCEQF ", "         VSLDB V0,", "         VLGVG R0,V0,0\n         LCGR  R", "         SRAG  R"}, "VSLDB V29,"},
+        {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, {"         VCEQF ", "         VSLDB V29,V0,V0,4\n", "         VLGVF R0,V0,0\n         LR    R", NULL}, "LCGR"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        anvil_ctx_t *ctx = systemz_ctx(cases[i].arch, cases[i].abi, ANVIL_CPU_ZARCH_Z13, ANVIL_FP_UNSPECIFIED);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = vector_module(ctx, LANE_I32, any_equal);
+        char *text = codegen(mod);
+        int before = failures;
+        bool found = text && !strstr(text, cases[i].absent);
+        for (size_t n = 0; found && n < sizeof(cases[i].needles) / sizeof(cases[i].needles[0]) && cases[i].needles[n]; n++)
+            found = strstr(text, cases[i].needles[n]) != NULL;
+        CHECK(found, "a lane mask's OR folds as its target needs");
+        if (failures != before && text)
+            fprintf(stderr, "case %zu:\n%s\n", i, text);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+    static const anvil_abi_t abis[] = {ANVIL_ABI_SYSV, ANVIL_ABI_DEFAULT};
+    for (size_t i = 0; i < sizeof(abis) / sizeof(abis[0]); i++) {
+        anvil_ctx_t *ctx = systemz_ctx(ANVIL_ARCH_ZARCH, abis[i], ANVIL_CPU_ZARCH_Z13, ANVIL_FP_UNSPECIFIED);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = mask_spill_module(ctx);
+        char *text = codegen(mod);
+        CHECK(text && strstr(text, abis[i] == ANVIL_ABI_SYSV ? "\tvsldb\t%v29,%v0,%v0,4\n" : "         VSLDB V29,V0,V0,4\n"),
+              "a spilled mask's OR folds down to its lanes");
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* The printer refuses a reduction whose instruction does not declare V29
+ * its scratch: one allocated for a z13, which has no single-precision
+ * sums, printed for a z14. */
+static void test_undeclared_scratch(void)
+{
+    anvil_ctx_t *ctx = linux_ctx(ANVIL_CPU_ZARCH_Z14);
+    if (!ctx)
+        return;
+    anvil_module_t *mod = anvil_module_create(ctx, "undeclared");
+    anvil_type_t *vector = vector_of(ctx, LANE_F32), *f32 = anvil_type_f32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, vector), anvil_type_ptr(ctx, f32)};
+    anvil_func_t *fn = anvil_func_create(mod, "f", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *lanes = anvil_build_load(ctx, vector, anvil_func_get_param(fn, 0), "v");
+    anvil_build_store(ctx, anvil_build_reduce(ctx, ANVIL_OP_REDUCE_FADD, lanes, "sum"), anvil_func_get_param(fn, 1));
+    anvil_build_ret_void(ctx);
+    anvil_mir_func_t *mir = anvil_mainframe_lower_func_to_mir(fn, ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX);
+    bool allocated = mir && anvil_mainframe_regalloc_mir_features(mir, ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX, anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z13));
+    CHECK(allocated, "a single-precision sum allocates");
+    char *text = NULL;
+    size_t length = 0;
+    CHECK(allocated && !anvil_mainframe_emit_mir_features(mir, ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX, anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z14), &text, &length),
+          "a reduction without its declared scratch is refused");
+    free(text);
+    if (mir)
+        anvil_mir_func_destroy(mir);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
+/* A reduction and an accumulation beside 26 live vectors take V29 for
+ * their folds and products. */
+static void test_reduction_scratch(void)
+{
+    static const anvil_abi_t abis[] = {ANVIL_ABI_SYSV, ANVIL_ABI_DEFAULT};
+    for (size_t i = 0; i < sizeof(abis) / sizeof(abis[0]); i++) {
+        anvil_ctx_t *ctx = systemz_ctx(ANVIL_ARCH_ZARCH, abis[i], ANVIL_CPU_ZARCH_Z13, ANVIL_FP_UNSPECIFIED);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = reduction_pressure_module(ctx);
+        char *text = codegen(mod);
+        int before = failures;
+        bool linux_form = abis[i] == ANVIL_ABI_SYSV;
+        CHECK(text && strstr(text, linux_form ? "\tvsldb\t%v29,%v0,%v0,4\n" : "         VSLDB V29,V0,V0,4\n") &&
+                  strstr(text, linux_form ? "\tvlgvf\t%r" : "         VLGVF R") && strstr(text, linux_form ? "\tvmaoh\t%v" : "         VMAOH V"),
+              "a reduction and an accumulation under pressure work through their scratch");
+        if (failures != before && text)
+            fprintf(stderr, "%s\n", text);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* Every allocation failure in the codegen of `build`'s module leaves no
+ * text, and the first run that succeeds prints an unbroken run's. */
+static void test_allocation_failures_of(anvil_module_t *(*build)(anvil_ctx_t *ctx))
 {
     enum { SWEEP_LIMIT = 200000 };
     anvil_ctx_t *ctx = linux_ctx(ANVIL_CPU_ZARCH_Z13);
     if (!ctx)
         return;
-    anvil_module_t *mod = pressure_module(ctx);
+    anvil_module_t *mod = build(ctx);
     char *reference = codegen(mod);
     anvil_module_destroy(mod);
     anvil_ctx_destroy(ctx);
@@ -915,7 +1323,7 @@ static void test_allocation_failures(void)
         ctx = linux_ctx(ANVIL_CPU_ZARCH_Z13);
         if (!ctx)
             break;
-        mod = pressure_module(ctx);
+        mod = build(ctx);
         char *text = NULL;
         size_t len = 0;
         anvil_test_fail_alloc_after(ctx, fail_after);
@@ -935,9 +1343,21 @@ static void test_allocation_failures(void)
     free(reference);
 }
 
+static void test_allocation_failures(void)
+{
+    test_allocation_failures_of(pressure_module);
+    test_allocation_failures_of(reduction_pressure_module);
+}
+
 int main(void)
 {
-    test_forms_on_z13();
+    test_forms(cases, sizeof(cases) / sizeof(cases[0]), ANVIL_CPU_ZARCH_Z13, ANVIL_CPU_ZARCH_ZEC12);
+    test_forms(single_cases, sizeof(single_cases) / sizeof(single_cases[0]), ANVIL_CPU_ZARCH_Z14, ANVIL_CPU_ZARCH_Z13);
+    test_accumulations();
+    test_hlasm_reductions();
+    test_undeclared_scratch();
+    test_mask_reductions();
+    test_reduction_scratch();
     test_pricing();
     test_hlasm_forms();
     test_loops_vectorize_by_model();

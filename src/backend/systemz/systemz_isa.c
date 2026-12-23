@@ -38,6 +38,10 @@
 #define L ANVIL_VECTOR_SHAPE_LANES
 #define U ANVIL_VECTOR_SHAPE_UNIFORM
 #define VEC ANVIL_FEATURE_ZARCH_VECTOR
+#define ENH1 ANVIL_FEATURE_ZARCH_VECTOR_ENH1
+#define W2 ANVIL_VECTOR_SHAPE_WIDEN2
+#define W4 ANVIL_VECTOR_SHAPE_WIDEN4
+#define W8 ANVIL_VECTOR_SHAPE_WIDEN8
 #define V128 ANVIL_MIR_WIDTH(128)
 
 /* A row found first wins: MLR serves an unsigned word on z/Architecture,
@@ -77,7 +81,8 @@ static const anvil_vector_isa_t systemz_isa[] = {
 
     /* The vector facility (z13): 16-byte vectors in V0-V31, printed by
      * asm/vector.c.  VL and VST take any alignment.  The FP lanes are BFP
-     * doublewords (IEEE values only: the cost hook). */
+     * (IEEE values only: the cost hook), doublewords from the z13, words
+     * from the z14. */
     {ANVIL_OP_LOAD, 0, ANY, L, VEC, 1, "VL", V128, PLAIN},
     {ANVIL_OP_STORE, 0, ANY, L, VEC, 1, "VST", V128, PLAIN},
 
@@ -205,6 +210,70 @@ static const anvil_vector_isa_t systemz_isa[] = {
     {ANVIL_OP_FSQRT, 64, FP, L, VEC, 4, "VFSQDB", V128, PLAIN},
     {ANVIL_OP_FNEG, 64, FP, L, VEC, 1, "VFLCDB", V128, PLAIN},
     {ANVIL_OP_FABS, 64, FP, L, VEC, 1, "VFLPDB", V128, PLAIN},
+    /* Single precision needs the vector-enhancements facility 1 (z14). */
+    {ANVIL_OP_FCMP, 32, FP, L, VEC | ENH1, 2, "VFC*SB", V128, PLAIN},
+    {ANVIL_OP_FADD, 32, FP, L, VEC | ENH1, 1, "VFASB", V128, PLAIN},
+    {ANVIL_OP_FSUB, 32, FP, L, VEC | ENH1, 1, "VFSSB", V128, PLAIN},
+    {ANVIL_OP_FMUL, 32, FP, L, VEC | ENH1, 1, "VFMSB", V128, PLAIN},
+    {ANVIL_OP_FDIV, 32, FP, L, VEC | ENH1, 4, "VFDSB", V128, PLAIN},
+    {ANVIL_OP_FMA, 32, FP, L, VEC | ENH1, 1, "VFMASB", V128, PLAIN},
+    {ANVIL_OP_FSQRT, 32, FP, L, VEC | ENH1, 4, "VFSQSB", V128, PLAIN},
+    {ANVIL_OP_FNEG, 32, FP, L, VEC | ENH1, 1, "VFLCSB", V128, PLAIN},
+    {ANVIL_OP_FABS, 32, FP, L, VEC | ENH1, 1, "VFLPSB", V128, PLAIN},
+
+    /* Reductions: the vector rotated by 8 bytes (VSLDB of it with itself)
+     * and combined with it by the row's lane operation, then rotated by 4,
+     * 2 and 1 bytes and combined, down to the lane width, so every lane
+     * holds the result (anvil_vector_fold_steps, asm/vector.c).  An FPR
+     * result is element 0, a general register takes it by VLGV (doublewords
+     * in the 64-bit tail).  The cost counts two instructions for each of the
+     * planner's folds (four for bytes, one for doublewords) and the move out
+     * (none for an FPR result; the 31-bit target's copy from R0 adds one in
+     * anvil_systemz_vector_operation_cost). */
+    {ANVIL_OP_REDUCE_ADD, 8, INT, L, VEC, 9, "VAB", V128, PLAIN},
+    {ANVIL_OP_REDUCE_ADD, 16, INT, L, VEC, 7, "VAH", V128, PLAIN},
+    {ANVIL_OP_REDUCE_ADD, 32, INT, L, VEC, 5, "VAF", V128, PLAIN},
+    {ANVIL_OP_REDUCE_OR, 8, INT, L, VEC, 9, "VO", V128, PLAIN},
+    {ANVIL_OP_REDUCE_OR, 16, INT, L, VEC, 7, "VO", V128, PLAIN},
+    {ANVIL_OP_REDUCE_OR, 32, INT, L, VEC, 5, "VO", V128, PLAIN},
+    {ANVIL_OP_REDUCE_AND, 8, INT, L, VEC, 9, "VN", V128, PLAIN},
+    {ANVIL_OP_REDUCE_AND, 16, INT, L, VEC, 7, "VN", V128, PLAIN},
+    {ANVIL_OP_REDUCE_AND, 32, INT, L, VEC, 5, "VN", V128, PLAIN},
+    {ANVIL_OP_REDUCE_XOR, 8, INT, L, VEC, 9, "VX", V128, PLAIN},
+    {ANVIL_OP_REDUCE_XOR, 16, INT, L, VEC, 7, "VX", V128, PLAIN},
+    {ANVIL_OP_REDUCE_XOR, 32, INT, L, VEC, 5, "VX", V128, PLAIN},
+    {ANVIL_OP_REDUCE_SMIN, 8, INT, L, VEC, 9, "VMNB", V128, PLAIN},
+    {ANVIL_OP_REDUCE_SMIN, 16, INT, L, VEC, 7, "VMNH", V128, PLAIN},
+    {ANVIL_OP_REDUCE_SMIN, 32, INT, L, VEC, 5, "VMNF", V128, PLAIN},
+    {ANVIL_OP_REDUCE_SMAX, 8, INT, L, VEC, 9, "VMXB", V128, PLAIN},
+    {ANVIL_OP_REDUCE_SMAX, 16, INT, L, VEC, 7, "VMXH", V128, PLAIN},
+    {ANVIL_OP_REDUCE_SMAX, 32, INT, L, VEC, 5, "VMXF", V128, PLAIN},
+    {ANVIL_OP_REDUCE_UMIN, 8, INT, L, VEC, 9, "VMNLB", V128, PLAIN},
+    {ANVIL_OP_REDUCE_UMIN, 16, INT, L, VEC, 7, "VMNLH", V128, PLAIN},
+    {ANVIL_OP_REDUCE_UMIN, 32, INT, L, VEC, 5, "VMNLF", V128, PLAIN},
+    {ANVIL_OP_REDUCE_UMAX, 8, INT, L, VEC, 9, "VMXLB", V128, PLAIN},
+    {ANVIL_OP_REDUCE_UMAX, 16, INT, L, VEC, 7, "VMXLH", V128, PLAIN},
+    {ANVIL_OP_REDUCE_UMAX, 32, INT, L, VEC, 5, "VMXLF", V128, PLAIN},
+    {ANVIL_OP_REDUCE_FADD, 64, FP, L, VEC, 2, "VFADB", V128, PLAIN},
+    {ANVIL_OP_REDUCE_FADD, 32, FP, L, VEC | ENH1, 4, "VFASB", V128, PLAIN},
+
+    /* Accumulations of narrow lanes (asm/vector.c prints them): zero-extended
+     * into words or doublewords by the logical sums of their groups (VSUMB,
+     * VSUMH, VSUMGH, VSUMGF; bytes into doublewords VSUMB then VSUMGF) and an
+     * add; otherwise by the multiply-and-add of the even and of the odd lanes
+     * by ones (VMAE and VMAO, logical VMALE and VMALO), in two rounds for a
+     * sign extension by four.  The mnemonic names the first form. */
+    {ANVIL_OP_ACCUM_ZEXT, 32, INT, W4, VEC, 3, "VSUMB", V128, PLAIN},
+    {ANVIL_OP_ACCUM_ZEXT, 64, INT, W4, VEC, 3, "VSUMGH", V128, PLAIN},
+    {ANVIL_OP_ACCUM_ZEXT, 64, INT, W8, VEC, 4, "VSUMB", V128, PLAIN},
+    {ANVIL_OP_ACCUM_ZEXT, 32, INT, W2, VEC, 3, "VSUMH", V128, PLAIN},
+    {ANVIL_OP_ACCUM_ZEXT, 64, INT, W2, VEC, 3, "VSUMGF", V128, PLAIN},
+    {ANVIL_OP_ACCUM_ZEXT, 16, INT, W2, VEC, 3, "VMALEB", V128, PLAIN},
+    {ANVIL_OP_ACCUM_SEXT, 16, INT, W2, VEC, 3, "VMAEB", V128, PLAIN},
+    {ANVIL_OP_ACCUM_SEXT, 32, INT, W2, VEC, 3, "VMAEH", V128, PLAIN},
+    {ANVIL_OP_ACCUM_SEXT, 64, INT, W2, VEC, 3, "VMAEF", V128, PLAIN},
+    {ANVIL_OP_ACCUM_SEXT, 32, INT, W4, VEC, 6, "VMEB", V128, PLAIN},
+    {ANVIL_OP_ACCUM_SEXT, 64, INT, W4, VEC, 6, "VMEH", V128, PLAIN},
 
     /* Broadcasts: an FPR scalar is element 0 of its vector register (VREP
      * from it); a general register's low bits go in by VLVG, then VREP; a
@@ -217,12 +286,21 @@ static const anvil_vector_isa_t systemz_isa[] = {
 
     /* 64-bit general registers only (a 31-bit target holds a doubleword in
      * a word pair: z/Architecture mode): the doubleword broadcast (VLVGP of
-     * the register twice) and the doubleword lanes' common shift counts. */
+     * the register twice), the doubleword lanes' common shift counts and
+     * their reductions into a general register. */
     {ANVIL_OP_SPLAT, 64, INT, L, VEC | Z64, 1, "VLVGP", V128, PLAIN},
     {ANVIL_OP_SHL, 64, INT, U, VEC | Z64, 1, "VESLG", V128, PLAIN},
     {ANVIL_OP_SHR, 64, INT, U, VEC | Z64, 1, "VESRLG", V128, PLAIN},
     {ANVIL_OP_SAR, 64, INT, U, VEC | Z64, 1, "VESRAG", V128, PLAIN},
     {ANVIL_OP_ROTL, 64, INT, U, VEC | Z64, 1, "VERLLG", V128, PLAIN},
+    {ANVIL_OP_REDUCE_ADD, 64, INT, L, VEC | Z64, 3, "VAG", V128, PLAIN},
+    {ANVIL_OP_REDUCE_OR, 64, INT, L, VEC | Z64, 3, "VO", V128, PLAIN},
+    {ANVIL_OP_REDUCE_AND, 64, INT, L, VEC | Z64, 3, "VN", V128, PLAIN},
+    {ANVIL_OP_REDUCE_XOR, 64, INT, L, VEC | Z64, 3, "VX", V128, PLAIN},
+    {ANVIL_OP_REDUCE_SMIN, 64, INT, L, VEC | Z64, 3, "VMNG", V128, PLAIN},
+    {ANVIL_OP_REDUCE_SMAX, 64, INT, L, VEC | Z64, 3, "VMXG", V128, PLAIN},
+    {ANVIL_OP_REDUCE_UMIN, 64, INT, L, VEC | Z64, 3, "VMNLG", V128, PLAIN},
+    {ANVIL_OP_REDUCE_UMAX, 64, INT, L, VEC | Z64, 3, "VMXLG", V128, PLAIN},
 };
 
 const anvil_vector_isa_t *systemz_isa_table(size_t *count)
