@@ -1149,11 +1149,20 @@ static void test_mainframe_numeric_conversions_use_target_isa(void)
         const char *fptosi;
         const char *fpext;
         const char *fptrunc;
+        /* The f32 +Inf, f32 -Inf and f64 NaN constants: HFP has neither, so
+           they saturate to the largest magnitude; BFP keeps the IEEE image. */
+        const char *pos_inf;
+        const char *neg_inf;
+        const char *nan;
     } cases[] = {
-        { ANVIL_MAINFRAME_VARIANT_S370, 32, "=X'4E000000'", "=F'312'", "SDR ", "LEDR" },
-        { ANVIL_MAINFRAME_VARIANT_S370_XA, 32, "=X'4E000000'", "=F'312'", "SDR ", "LEDR" },
-        { ANVIL_MAINFRAME_VARIANT_S390, 32, "CEFR", "CFDR", "LDER", "LEDR" },
-        { ANVIL_MAINFRAME_VARIANT_ZARCH, 64, "CEGBR", "CGDBR", "LDEBR", "LEDBR" },
+        { ANVIL_MAINFRAME_VARIANT_S370, 32, "=X'4E000000'", "=F'312'", "SDR ", "LEDR",
+          "=X'7FFFFFFF'", "=X'FFFFFFFF'", "=XL8'7FFFFFFFFFFFFFFF'" },
+        { ANVIL_MAINFRAME_VARIANT_S370_XA, 32, "=X'4E000000'", "=F'312'", "SDR ", "LEDR",
+          "=X'7FFFFFFF'", "=X'FFFFFFFF'", "=XL8'7FFFFFFFFFFFFFFF'" },
+        { ANVIL_MAINFRAME_VARIANT_S390, 32, "CEFR", "CFDR", "LDER", "LEDR",
+          "=X'7FFFFFFF'", "=X'FFFFFFFF'", "=XL8'7FFFFFFFFFFFFFFF'" },
+        { ANVIL_MAINFRAME_VARIANT_ZARCH, 64, "CEGBR", "CGDBR", "LDEBR", "LEDBR",
+          "=X'7F800000'", "=X'FF800000'", "=XL8'7FF8000000000001'" },
     };
     /* These values exercise both integer precision cliffs and the FP poison
        domain routed to the helpers (NaN/Inf/out-of-range are never folded). */
@@ -1195,6 +1204,11 @@ static void test_mainframe_numeric_conversions_use_target_isa(void)
             mir, ANVIL_MIR_REG_FPR, 64, true);
         anvil_mir_vreg_t trunc = anvil_mir_add_vreg_typed(
             mir, ANVIL_MIR_REG_FPR, 32, true);
+        anvil_mir_vreg_t neg_inf = anvil_mir_add_vreg_typed(
+            mir, ANVIL_MIR_REG_FPR, 32, true);
+        anvil_mir_vreg_t neg_ext = anvil_mir_add_vreg_typed(
+            mir, ANVIL_MIR_REG_FPR, 64, true);
+        anvil_mir_vreg_t use_neg_inf[] = { neg_inf };
         anvil_mir_vreg_t use_si[] = { si }, use_ui[] = { ui };
         anvil_mir_vreg_t use_f32[] = { f32 }, use_f64[] = { f64 };
         CHECK(anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, si,
@@ -1203,14 +1217,17 @@ static void test_mainframe_numeric_conversions_use_target_isa(void)
               anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, ui, -1) &&
               anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, f32, 0x7f800000) &&
               anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, f64,
-                                      INT64_C(0x7ff8000000000001)),
+                                      INT64_C(0x7ff8000000000001)) &&
+              anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, neg_inf,
+                                      (int64_t)UINT32_C(0xff800000)),
               "numeric conversion boundary sources should be defined");
         CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_SITOFP, to_f32, use_si, 1) &&
               anvil_mir_add_instr(mir, ANVIL_MIR_OP_UITOFP, to_f64, use_ui, 1) &&
               anvil_mir_add_instr(mir, ANVIL_MIR_OP_FPTOSI, to_si, use_f64, 1) &&
               anvil_mir_add_instr(mir, ANVIL_MIR_OP_FPTOUI, to_ui, use_f32, 1) &&
               anvil_mir_add_instr(mir, ANVIL_MIR_OP_FPEXT, ext, use_f32, 1) &&
-              anvil_mir_add_instr(mir, ANVIL_MIR_OP_FPTRUNC, trunc, use_f64, 1),
+              anvil_mir_add_instr(mir, ANVIL_MIR_OP_FPTRUNC, trunc, use_f64, 1) &&
+              anvil_mir_add_instr(mir, ANVIL_MIR_OP_FPEXT, neg_ext, use_neg_inf, 1),
               "all numeric conversion classes should be represented");
         CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET,
                                   ANVIL_MIR_NO_VREG, NULL, 0),
@@ -1238,6 +1255,12 @@ static void test_mainframe_numeric_conversions_use_target_isa(void)
                                     ? "=X'8000000000000000'"
                                     : "=X'80000000'",
                            "unsigned FP-to-int must split around the signed boundary");
+            check_contains(text, cases[c].pos_inf,
+                           "an f32 +Inf constant must load the target's largest or IEEE image");
+            check_contains(text, cases[c].neg_inf,
+                           "an f32 -Inf constant must load the target's most negative or IEEE image");
+            check_contains(text, cases[c].nan,
+                           "an f64 NaN constant must load the target's largest or IEEE image");
             CHECK(count_occurrences(text, "BALR  R14,R15") == 0,
                   "numeric conversions must not depend on unresolved helper symbols");
             CHECK(strstr(text, "requires target-specific runtime support") == NULL,

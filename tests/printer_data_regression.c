@@ -131,27 +131,8 @@ static void test_addend_text(void)
     CHECK(!strcmp(anvil_asm_addend(text, INT64_MIN), "-9223372036854775808"), "the most negative addend is spelled whole");
 }
 
-/* `name`, a function of no parameters returning the address one i32 before
- * `table`, or the i32 there when `load`. */
-static bool before_function(anvil_ctx_t *ctx, anvil_module_t *module, anvil_value_t *table, const char *name, bool load)
-{
-    anvil_type_t *i32 = anvil_type_i32(ctx);
-    anvil_type_t *result = load ? i32 : anvil_type_ptr(ctx, i32);
-    anvil_func_t *func = anvil_func_create(module, name, anvil_type_func(ctx, result, NULL, 0, false), ANVIL_LINK_EXTERNAL);
-    if (!func)
-        return false;
-    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
-    anvil_value_t *index[] = {anvil_const_i32(ctx, -1)};
-    anvil_value_t *element = anvil_build_gep(ctx, i32, table, index, 1, "element");
-    anvil_value_t *value = load && element ? anvil_build_load(ctx, i32, element, "value") : element;
-    return value && anvil_build_ret(ctx, value);
-}
-
-/* The address one i32 before an internal global, in a data relocation and
- * in the code that takes it ("address") and loads from it ("value"): the
- * printers spell the negative addend after the symbol, in the data on every
- * target and in at least one instruction on the GNU-syntax ones (SystemZ
- * computes both addresses with an index register). */
+/* A global holding the address one i32 before another: its relocation
+ * carries a negative addend (test_code_addends checks the code). */
 static void test_negative_addend(anvil_arch_t arch, const char *name)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -162,33 +143,104 @@ static void test_negative_addend(anvil_arch_t arch, const char *name)
     anvil_value_t *before = table ? anvil_const_gep(anvil_const_symbol_addr(table), i32, index, 1) : NULL;
     anvil_value_t *holder = before ? anvil_module_add_global(module, "holder", anvil_value_get_type(before), ANVIL_LINK_EXTERNAL) : NULL;
     char message[160];
-    snprintf(message, sizeof(message), "%s: an address before a global initializes a global and is taken by code", name);
-    CHECK(holder && anvil_global_set_initializer(table, anvil_const_i32(ctx, 7)) && anvil_global_set_initializer(holder, before) &&
-              before_function(ctx, module, table, "address", false) && before_function(ctx, module, table, "value", true),
-          message);
+    snprintf(message, sizeof(message), "%s: an address before a global initializes a global", name);
+    CHECK(holder && anvil_global_set_initializer(table, anvil_const_i32(ctx, 7)) && anvil_global_set_initializer(holder, before), message);
     char *assembly = NULL;
     size_t length = 0;
     bool built = holder && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
-    bool hlasm = hlasm_target(arch);
-    const char *data = hlasm ? "(TABLE-4)\n" : " table-4\n";
-    const char *spelled = hlasm ? "TABLE-4" : "table-4";
-    size_t uses = 0;
-    for (const char *at = built ? strstr(assembly, spelled) : NULL; at; at = strstr(at + 1, spelled))
-        uses++;
+    const char *data = hlasm_target(arch) ? "(TABLE-4)\n" : " table-4\n";
     snprintf(message, sizeof(message), "%s: the relocation keeps its negative addend", name);
     CHECK(built && strstr(assembly, data), message);
-    size_t expected = hlasm ? 1 : 2;
-    if (!hlasm) {
-        snprintf(message, sizeof(message), "%s: the code addresses the global with its negative addend", name);
-        CHECK(uses >= expected, message);
-    }
-    if (built && (!strstr(assembly, data) || uses < expected))
+    if (built && !strstr(assembly, data))
         fprintf(stderr, "%s\n", assembly);
     if (!built)
         fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
     free(assembly);
     anvil_module_destroy(module);
     anvil_ctx_destroy(ctx);
+}
+
+/* The address one i32 before an internal global as a relocatable constant
+ * in code: returned ("address") and read ("value", through a GEP).  Each
+ * target's symbol operand spells the negative addend, in position-dependent
+ * and position-independent code, and on SystemZ with the relative-long
+ * loads of z10. */
+static void test_code_addends(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_abi_t abi;
+        const char *cpu;
+        anvil_reloc_model_t reloc;
+        const char *name;
+        const char *lines[2][2];
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_STATIC, "x86-64", {{"\tleaq", "table-4(%rip)"}, {"\tmovl", "table-4(%rip)"}}},
+        {ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_PIC, "x86-64 PIC", {{"\tleaq", "table-4(%rip)"}, {"\tmovl", "table-4(%rip)"}}},
+        {ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, NULL, ANVIL_RELOC_STATIC, "x86-64 Darwin", {{"\tleaq", "_table-4(%rip)"}, {"\tmovl", "_table-4(%rip)"}}},
+        {ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, NULL, ANVIL_RELOC_STATIC, "x86-64 Win64", {{"\tleaq", "table-4(%rip)"}, {"\tmovl", "table-4(%rip)"}}},
+        {ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_STATIC, "i386", {{"\tmovl", "$table-4,"}, {"\tmovl", " table-4,"}}},
+        {ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_PIC, "i386 PIC", {{"\tleal", "table@GOTOFF-4("}, {NULL, NULL}}},
+        {ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_STATIC, "ARM64", {{"\tadd", ":lo12:table-4"}, {"\tldr", ":lo12:table-4]"}}},
+        {ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_PIC, "ARM64 PIC", {{"\tadd", ":lo12:table-4"}, {"\tldr", ":lo12:table-4]"}}},
+        {ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, NULL, ANVIL_RELOC_STATIC, "ARM64 Darwin", {{"\tadd", "_table-4@PAGEOFF"}, {"\tldr", "_table-4@PAGEOFF]"}}},
+        {ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_STATIC, "ppc32", {{"\taddi", "table-4@l"}, {"\tlwz", "table-4@l("}}},
+        {ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_PIC, "ppc32 PIC", {{"\taddi ", "(table-4-.L"}, {"\tlwz", ", -4(%r"}}},
+        {ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_STATIC, "ppc64", {{"\taddi", "table-4@toc@l"}, {"\tlwa", "table-4@toc@l("}}},
+        {ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_STATIC, "ppc64le", {{"\taddi", "table-4@toc@l"}, {"\tlwa", "table-4@toc@l("}}},
+        {ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_PIC, "ppc64 PIC", {{"\taddi", "table-4@toc@l"}, {"\tlwa", "table-4@toc@l("}}},
+        {ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_PIC, "ppc64le PIC", {{"\taddi", "table-4@toc@l"}, {"\tlwa", "table-4@toc@l("}}},
+        {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_STATIC, "S/370", {{"         L     ", "=A(TABLE-4)"}, {NULL, NULL}}},
+        {ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_STATIC, "S/370-XA", {{"         L     ", "=A(TABLE-4)"}, {NULL, NULL}}},
+        {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_STATIC, "S/390", {{"         L     ", "=A(TABLE-4)"}, {NULL, NULL}}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, NULL, ANVIL_RELOC_STATIC, "z/Architecture", {{"         LARL  ", ",TABLE-4"}, {NULL, NULL}}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, "z10", ANVIL_RELOC_STATIC, "z/Architecture z10", {{"         LARL  ", ",TABLE-4"}, {"         LRL   ", ",TABLE-4"}}},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+        anvil_cpu_model_t cpu;
+        char message[160];
+        snprintf(message, sizeof(message), "%s: the target takes the CPU model, ABI and relocation model", cases[c].name);
+        CHECK(ctx && (!cases[c].cpu || (anvil_cpu_model_lookup(cases[c].arch, cases[c].cpu, &cpu) && anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK)) &&
+                  (cases[c].abi == ANVIL_ABI_DEFAULT || anvil_ctx_set_abi(ctx, cases[c].abi) == ANVIL_OK) &&
+                  anvil_ctx_set_reloc_model(ctx, cases[c].reloc) == ANVIL_OK,
+              message);
+        if (!ctx)
+            continue;
+        anvil_module_t *module = anvil_module_create(ctx, "addends");
+        anvil_type_t *i32 = anvil_type_i32(ctx);
+        anvil_type_t *array = anvil_type_array(ctx, i32, 4);
+        anvil_value_t *table = anvil_module_add_global(module, "table", array, ANVIL_LINK_INTERNAL);
+        anvil_value_t *index[] = {anvil_const_i32(ctx, 0), anvil_const_i32(ctx, -1)};
+        anvil_value_t *before = table ? anvil_const_gep(anvil_const_symbol_addr(table), array, index, 2) : NULL;
+        anvil_func_t *address = anvil_func_create(module, "address", anvil_type_func(ctx, anvil_type_ptr(ctx, i32), NULL, 0, false), ANVIL_LINK_EXTERNAL);
+        anvil_func_t *value = anvil_func_create(module, "value", anvil_type_func(ctx, i32, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+        bool made = before && address && value && anvil_global_set_initializer(table, anvil_const_zero(ctx, array));
+        if (made) {
+            anvil_set_insert_point(ctx, anvil_func_get_entry(address));
+            made = anvil_build_ret(ctx, before);
+            anvil_set_insert_point(ctx, anvil_func_get_entry(value));
+            anvil_value_t *element = anvil_build_gep(ctx, array, table, index, 2, "element");
+            anvil_value_t *loaded = element ? anvil_build_load(ctx, i32, element, "loaded") : NULL;
+            made = made && loaded && anvil_build_ret(ctx, loaded);
+        }
+        char *assembly = NULL;
+        size_t length = 0;
+        bool built = made && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        bool spelled = built;
+        for (size_t l = 0; l < 2; l++)
+            if (cases[c].lines[l][0])
+                spelled = spelled && has_line(assembly, cases[c].lines[l][0], cases[c].lines[l][1]);
+        snprintf(message, sizeof(message), "%s: the code spells the negative addend after the symbol", cases[c].name);
+        CHECK(spelled, message);
+        if (built && !spelled)
+            fprintf(stderr, "%s\n", assembly);
+        if (!built)
+            fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
 }
 
 /* A function `name` branching from its entry to blocks `first` and `second`. */
@@ -375,6 +427,7 @@ int main(void)
             test_labels(all[i].arch, ANVIL_ABI_DEFAULT, all[i].name);
     }
     test_addend_text();
+    test_code_addends();
     test_labels(ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, "x86-64 Win64");
     test_labels(ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, "x86-64 Darwin");
     test_labels(ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, "ARM64 Darwin");

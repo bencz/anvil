@@ -81,7 +81,7 @@ bool anvil_ppc_verify_mir_legal(const anvil_mir_func_t *mir, anvil_ppc_variant_t
         .name = "PowerPC",
         .widths = {[ANVIL_MIR_REG_GPR] = gpr_widths, [ANVIL_MIR_REG_FPR] = ANVIL_MIR_WIDTH(32) | ANVIL_MIR_WIDTH(64),
                    [ANVIL_MIR_REG_VECTOR] = ANVIL_MIR_WIDTH(128)},
-        .num_regs = {[ANVIL_MIR_REG_GPR] = 32, [ANVIL_MIR_REG_FPR] = 32, [ANVIL_MIR_REG_VECTOR] = 32},
+        .num_regs = {[ANVIL_MIR_REG_GPR] = PPC_NUM_REGISTERS, [ANVIL_MIR_REG_FPR] = PPC_NUM_REGISTERS, [ANVIL_MIR_REG_VECTOR] = PPC_NUM_REGISTERS},
         .pointer_bits = (uint16_t)(desc->word_size * 8),
         /* Word aligned; a 64-bit ABI single float sits in the low word of its doubleword. */
         .stack_arg_align = 4,
@@ -187,7 +187,8 @@ bool anvil_ppc_regalloc_mir_features(anvil_mir_func_t *mir, anvil_ppc_variant_t 
         {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)desc->num_alloc_gpr_regs, .phys_regs = desc->alloc_gpr_regs,
          .select_copies = !(features & ANVIL_FEATURE_PPC_ISEL)},
         {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = (int)desc->num_alloc_fpr_regs, .phys_regs = desc->alloc_fpr_regs,
-         .partially_preserved = ~UINT64_C(0) << 14 & UINT64_C(0xFFFFFFFF), .preserved_bits = 64, .select_copies = true},
+         .partially_preserved = ~UINT64_C(0) << PPC_FIRST_NONVOLATILE & ((UINT64_C(1) << PPC_NUM_REGISTERS) - 1), .preserved_bits = 64,
+         .select_copies = true},
         {.reg_class = ANVIL_MIR_REG_VECTOR, .num_phys_regs = PPC_NUM_ALLOC_VECTOR_REGS, .phys_regs = ppc_alloc_vector_regs},
     };
     /* ppc_emit.c declares every write to the GPR and FPR scratch registers

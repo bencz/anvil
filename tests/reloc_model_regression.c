@@ -109,10 +109,63 @@ static void test_model_selection(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* int far_table[20000]; int *far(void) { return &far_table[12000]; } with
+ * the address a relocatable constant: position-independent code loads the
+ * external symbol from the GOT and adds an offset beyond a 16-bit immediate,
+ * through r0 (ppc_emit_addi_large). */
+static void test_far_got_addend(void)
+{
+    /* The GOT load and the instruction carrying the 48000-byte offset, which
+     * no 16-bit (PowerPC) or 12-bit (ARM64) immediate holds. */
+    static const struct {
+        anvil_arch_t arch;
+        const char *assembler_target;
+        const char *got;
+        const char *offset;
+    } cases[] = {
+        {ANVIL_ARCH_PPC32, "powerpc-linux-gnu", "far_table@got", "ori %r0, %r0, 48000\n"},
+        {ANVIL_ARCH_PPC64, "powerpc64-linux-gnu", "far_table@got", "ori %r0, %r0, 48000\n"},
+        {ANVIL_ARCH_PPC64LE, "powerpc64le-linux-gnu", "far_table@got", "ori %r0, %r0, 48000\n"},
+        {ANVIL_ARCH_ARM64, "aarch64-linux-gnu", ":got_lo12:far_table", "#48000\n"},
+        {ANVIL_ARCH_X86_64, "x86_64-linux-gnu", "far_table@GOTPCREL(%rip)", "48000"},
+        {ANVIL_ARCH_X86, "i386-linux-gnu", "far_table@GOT(", "48000"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[i].arch, NULL);
+        char *text = NULL;
+        size_t len = 0;
+        if (ctx && anvil_ctx_set_reloc_model(ctx, ANVIL_RELOC_PIC) == ANVIL_OK) {
+            anvil_module_t *mod = anvil_module_create(ctx, "far");
+            anvil_type_t *i32 = anvil_type_i32(ctx);
+            anvil_type_t *array = anvil_type_array(ctx, i32, 20000);
+            anvil_value_t *table = anvil_module_add_extern(mod, "far_table", array);
+            anvil_value_t *index[] = {anvil_const_i32(ctx, 0), anvil_const_i32(ctx, 12000)};
+            anvil_value_t *element = table ? anvil_const_gep(anvil_const_symbol_addr(table), array, index, 2) : NULL;
+            anvil_func_t *far = anvil_func_create(mod, "far", anvil_type_func(ctx, anvil_type_ptr(ctx, i32), NULL, 0, false), ANVIL_LINK_EXTERNAL);
+            if (far)
+                anvil_set_insert_point(ctx, anvil_func_get_entry(far));
+            if (!element || !far || !anvil_build_ret(ctx, element) || anvil_module_codegen(mod, &text, &len) != ANVIL_OK)
+                text = NULL;
+        }
+        size_t offsets = 0;
+        for (const char *at = text ? strstr(text, "48000") : NULL; at; at = strstr(at + 1, "48000"))
+            offsets++;
+        CHECK(text && strstr(text, cases[i].got), "the external symbol's address comes from the GOT");
+        CHECK(offsets == 1 && strstr(text, cases[i].offset), "the 48000-byte offset is added once after the GOT load, in a form that holds it");
+        if (text && !(offsets == 1 && strstr(text, cases[i].offset)))
+            fprintf(stderr, "%s\n", text);
+        if (text)
+            CHECK(anvil_test_host.cross_assemble(text, cases[i].assembler_target) <= 0, "the far GOT addend assembles");
+        free(text);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 int main(void)
 {
     test_model_selection();
     test_reloc_models();
+    test_far_got_addend();
     if (failures) {
         fprintf(stderr, "%d relocation model check(s) failed\n", failures);
         return 1;

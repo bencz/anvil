@@ -29,13 +29,14 @@ ppc_arg_loc_t ppc_elf64_assign_fpr(const anvil_ppc_target_desc_t *desc, ppc_arg_
     return loc;
 }
 
-void ppc_elf64_emit_symbol_address(ppc_mir_emit_t *emit, const char *dst, const char *symbol, int64_t addend, bool got)
+void ppc_elf64_emit_symbol_address(ppc_mir_emit_t *emit, int dst, const char *symbol, int64_t addend, bool got)
 {
+    const char *reg = ppc_gpr_names[dst];
     if (!got) {
-        ppc_emit_symbol_parts(emit, dst, symbol, addend);
+        ppc_emit_symbol_parts(emit, reg, symbol, addend);
         return;
     }
-    anvil_strbuf_appendf(&emit->code, "\taddis %s, %%r2, %s@got@ha\n\tld %s, %s@got@l(%s)\n", dst, symbol, dst, symbol, dst);
+    anvil_strbuf_appendf(&emit->code, "\taddis %s, %%r2, %s@got@ha\n\tld %s, %s@got@l(%s)\n", reg, symbol, reg, symbol, reg);
     if (addend)
-        ppc_emit_addi_large(emit, (int)strtol(dst + 2, NULL, 10), (int)strtol(dst + 2, NULL, 10), addend);
+        ppc_emit_addi_large(emit, dst, dst, addend);
 }

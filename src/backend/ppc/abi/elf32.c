@@ -37,22 +37,23 @@ static void emit_direct_call(ppc_mir_emit_t *emit, const char *symbol, bool via_
 
 /* Static code uses absolute addresses; position-independent code reaches
  * its own symbols PC-relatively and the others through the GOT. */
-static void emit_symbol_address(ppc_mir_emit_t *emit, const char *dst, const char *symbol, int64_t addend, bool got)
+static void emit_symbol_address(ppc_mir_emit_t *emit, int dst, const char *symbol, int64_t addend, bool got)
 {
+    const char *reg = ppc_gpr_names[dst];
     if (ppc_symbol_splits(emit)) {
-        ppc_emit_symbol_parts(emit, dst, symbol, addend);
+        ppc_emit_symbol_parts(emit, reg, symbol, addend);
         return;
     }
     char target[512];
     char text[ANVIL_ASM_ADDEND_SIZE];
     snprintf(target, sizeof(target), "%s%s", symbol, anvil_asm_addend(text, addend));
     if (!got) {
-        elf32_pc_relative(emit, dst, target);
+        elf32_pc_relative(emit, reg, target);
     } else {
-        elf32_pc_relative(emit, dst, "_GLOBAL_OFFSET_TABLE_");
-        anvil_strbuf_appendf(&emit->code, "\tlwz %s, %s@got(%s)\n", dst, symbol, dst);
+        elf32_pc_relative(emit, reg, "_GLOBAL_OFFSET_TABLE_");
+        anvil_strbuf_appendf(&emit->code, "\tlwz %s, %s@got(%s)\n", reg, symbol, reg);
         if (addend)
-            anvil_strbuf_appendf(&emit->code, "\taddi %s, %s, %lld\n", dst, dst, (long long)addend);
+            ppc_emit_addi_large(emit, dst, dst, addend);
     }
 }
 
@@ -127,8 +128,8 @@ static void emit_variadic_call_setup(ppc_mir_emit_t *emit, bool fp_in_regs)
 
 const ppc_abi_ops_t ppc_elf32_abi_ops = {
     .call_gpr_clobbers = UINT64_C(1) | (UINT64_C(0x3ff) << 3),
-    .call_fpr_clobbers = (UINT64_C(1) << 14) - 1,
-    .call_vector_clobbers = (UINT64_C(1) << 20) - 1,
+    .call_fpr_clobbers = (UINT64_C(1) << PPC_FIRST_NONVOLATILE) - 1,
+    .call_vector_clobbers = (UINT64_C(1) << PPC_FIRST_NONVOLATILE_VECTOR) - 1,
     .add_va_start = ppc_elf32_add_va_start,
     .emit_va_register_save = ppc_elf32_emit_va_register_save,
     .emit_va_start = ppc_elf32_emit_va_start,

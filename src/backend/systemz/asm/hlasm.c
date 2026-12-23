@@ -151,11 +151,6 @@ static const char *systemz_vreg_reg_name(systemz_emit_t *emit, anvil_mir_vreg_t 
     return info && info->reg_class == ANVIL_MIR_REG_FPR ? systemz_fpr_name(reg) : systemz_gpr_name(reg);
 }
 
-static int systemz_size_bytes(uint16_t bits)
-{
-    return bits <= 8 ? 1 : bits <= 16 ? 2 : bits <= 32 ? 4 : 8;
-}
-
 static bool systemz_prepare_frame(systemz_emit_t *emit)
 {
     size_t num_instrs = anvil_mir_num_instrs(emit->mir), num_frame, num_spills;
@@ -197,7 +192,7 @@ static bool systemz_prepare_frame(systemz_emit_t *emit)
             const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, value);
             if (!info)
                 return false;
-            int size = systemz_size_bytes(info->size_bits);
+            int size = anvil_mir_size_bytes(info->size_bits);
             int align = size > 8 ? 8 : size;
             value_bytes = anvil_align_int(value_bytes, align);
             emit->call_arg_value_offsets[i] = value_bytes;
@@ -283,15 +278,15 @@ static bool systemz_use_ieee_fp(systemz_emit_t *emit);
 static void systemz_emit_load_fp_imm(systemz_emit_t *emit, int reg, uint16_t size_bits, int64_t imm)
 {
     uint64_t bits = anvil_mir_isel_fp_bits(size_bits, imm);
-    size_t size = (size_t)systemz_size_bytes(size_bits);
+    size_t size = (size_t)anvil_mir_size_bytes(size_bits);
     bool single = size == sizeof(float);
     if (!systemz_use_ieee_fp(emit)) {
         double value = anvil_fp_ieee_value(bits, size);
         if (!anvil_fp_hfp_bits(value, size, &bits)) {
             /* HFP has no infinities or NaNs: saturate to the largest
-             * magnitude (NaN as positive). */
-            uint64_t max = single ? UINT64_C(0x7fffffff) : UINT64_C(0x7fffffffffffffff);
-            uint64_t sign = single ? UINT64_C(0x80000000) : UINT64_C(0x8000000000000000);
+             * magnitude, every bit below the sign (NaN as positive). */
+            uint64_t sign = anvil_opt_sign_bit(size_bits);
+            uint64_t max = sign - 1;
             bits = value < 0 ? (max | sign) : max;
         }
     }
@@ -567,7 +562,7 @@ static bool systemz_takes_symbol(void *ctx, size_t index, const anvil_mir_instr_
         return false;
     const anvil_mir_vreg_info_t *value = anvil_mir_get_vreg_info(emit->mir, anvil_mir_isel_accessed_value(emit->mir, index, info, use));
     return value && value->reg_class == ANVIL_MIR_REG_GPR && (value->size_bits == 16 || value->size_bits == 32 || value->size_bits == 64) &&
-           address_align >= (uint32_t)systemz_size_bytes(value->size_bits);
+           address_align >= (uint32_t)anvil_mir_size_bytes(value->size_bits);
 }
 
 /* The relative-long form of a storage load or store (NULL: none). */

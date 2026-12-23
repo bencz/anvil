@@ -575,6 +575,12 @@ static inline uint64_t anvil_hash_bytes(const void *data, size_t length)
     return hash;
 }
 
+/* The whole bytes a MachineIR value or slot of `size_bits` bits occupies. */
+static inline int anvil_mir_size_bytes(uint16_t size_bits)
+{
+    return (size_bits + 7) / 8;
+}
+
 /* Integers `bits` wide, for every pass and lowering: `bits` counts from 0
  * (no bits: an empty mask, the value 0, limits 0) and 64 or more means 64. */
 

@@ -36,6 +36,17 @@
 /* Every instruction is 4 bytes; bc reaches +-32 KiB (BD, 14 bits of words).
  * r0 is the printer's scratch register, never allocated. */
 enum { PPC_INSTRUCTION_BYTES = 4, PPC_CONDITIONAL_BRANCH_RANGE = 32 * 1024, PPC_SCRATCH_GPR = 0 };
+/* Each register file holds 32 (r0 to r31, f0 to f31, v0 to v31); the
+ * nonvolatile general and floating registers start at r14 and f14, the
+ * nonvolatile vector registers at v20; r1 is the stack pointer and r31 the
+ * frame pointer of a function that needs one. */
+enum {
+    PPC_NUM_REGISTERS = 32,
+    PPC_FIRST_NONVOLATILE = 14,
+    PPC_FIRST_NONVOLATILE_VECTOR = 20,
+    PPC_STACK_POINTER = 1,
+    PPC_FRAME_POINTER = 31
+};
 
 typedef struct {
     const anvil_ppc_target_desc_t *desc;
@@ -47,8 +58,8 @@ typedef struct {
     size_t num_spill_offsets;
     int *frame_slot_offsets;
     size_t num_frame_slot_offsets;
-    int gpr_save_offsets[32];
-    int fpr_save_offsets[32];
+    int gpr_save_offsets[PPC_NUM_REGISTERS];
+    int fpr_save_offsets[PPC_NUM_REGISTERS];
     int outgoing_size;
     int frame_size;
     /* The slot a move between a GPR and an FPR goes through (-1: none). */
@@ -167,8 +178,9 @@ typedef struct anvil_ppc_abi_ops {
     /* `bl symbol`; `via_got`: the callee may live in another module and
      * the code is position-independent. */
     void (*emit_direct_call)(ppc_mir_emit_t *emit, const char *symbol, bool via_got);
-    /* dst = &symbol + addend, from the GOT when `got`. */
-    void (*emit_symbol_address)(ppc_mir_emit_t *emit, const char *dst, const char *symbol, int64_t addend, bool got);
+    /* GPR dst = &symbol + addend, from the GOT when `got` (the addend then
+     * added by ppc_emit_addi_large). */
+    void (*emit_symbol_address)(ppc_mir_emit_t *emit, int dst, const char *symbol, int64_t addend, bool got);
     /* A symbol's address in two parts (ppc_symbol_splits): `addis dst,
      * symbol_high_base, S<symbol_high>` (`lis dst, S<symbol_high>` without
      * a base), then the low part `S<symbol_low>`, an addi's immediate or a
@@ -232,8 +244,8 @@ typedef struct anvil_ppc_abi_ops {
  * displacement range, and dst = base + offset (both may use r0). */
 void ppc_emit_mem_access(ppc_mir_emit_t *emit, const char *op, const char *reg, const char *base, int64_t offset);
 void ppc_emit_addi_large(ppc_mir_emit_t *emit, int dst, int base, int64_t offset);
-extern const char *const ppc_gpr_names[32];
-extern const char *const ppc_fpr_names[32];
+extern const char *const ppc_gpr_names[PPC_NUM_REGISTERS];
+extern const char *const ppc_fpr_names[PPC_NUM_REGISTERS];
 /* A vector-class register as a VSX instruction names it (vs32 + n) and as an AltiVec one does (v n); an FPR's VSX
  * register (vs n). */
 const char *ppc_vector_vsr(int vr);
@@ -265,7 +277,7 @@ bool anvil_ppc_backend_build_va_copy_into(anvil_backend_t *be, anvil_value_t *de
 /* Parameter save area assignment shared by the 64-bit ELF ABIs. */
 ppc_arg_loc_t ppc_elf64_assign_word(const anvil_ppc_target_desc_t *desc, ppc_arg_state_t *state);
 /* TOC-relative address, or the TOC-addressed GOT entry. */
-void ppc_elf64_emit_symbol_address(ppc_mir_emit_t *emit, const char *dst, const char *symbol, int64_t addend, bool got);
+void ppc_elf64_emit_symbol_address(ppc_mir_emit_t *emit, int dst, const char *symbol, int64_t addend, bool got);
 /* Whether the ABI and the relocation model build symbol addresses in two
  * parts (ppc_abi_ops_t.symbol_high), and both parts into dst. */
 bool ppc_symbol_splits(const ppc_mir_emit_t *emit);
@@ -369,7 +381,7 @@ extern const int ppc_gpr_arg_regs[8];
 extern const int ppc32_fpr_arg_regs[8];
 extern const int ppc64_fpr_arg_regs[13];
 extern const int ppc_alloc_gpr_regs[27];
-extern const int ppc_alloc_fpr_regs[32];
+extern const int ppc_alloc_fpr_regs[PPC_NUM_REGISTERS];
 extern const int ppc_scratch_gpr_regs[3];
 extern const int ppc_scratch_fpr_regs[2];
 /* bc's BO operand for a branch where its CR bit is set, and where it is

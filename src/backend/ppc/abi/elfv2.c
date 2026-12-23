@@ -80,8 +80,8 @@ static bool classify_aggregate(anvil_type_t *type, bool is_return, ppc_agg_plan_
 
 const ppc_abi_ops_t ppc_elfv2_abi_ops = {
     .call_gpr_clobbers = UINT64_C(1) | (UINT64_C(0x3ff) << 3),
-    .call_fpr_clobbers = (UINT64_C(1) << 14) - 1,
-    .call_vector_clobbers = (UINT64_C(1) << 20) - 1,
+    .call_fpr_clobbers = (UINT64_C(1) << PPC_FIRST_NONVOLATILE) - 1,
+    .call_vector_clobbers = (UINT64_C(1) << PPC_FIRST_NONVOLATILE_VECTOR) - 1,
     .add_va_start = ppc_elf64_add_va_start,
     .emit_va_register_save = ppc_elf64_emit_va_register_save,
     .emit_va_start = ppc_elf64_emit_va_start,

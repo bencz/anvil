@@ -33,12 +33,12 @@ bool ppc_elf64_add_va_start(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const p
 void ppc_elf64_emit_va_register_save(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *va_start)
 {
     for (int64_t word = va_start->imm / 8; word < 8; word++)
-        ppc_emit_mem_access(emit, "std", ppc_gpr_names[3 + word], "%r31", emit->desc->incoming_arg_offset + word * 8);
+        ppc_emit_mem_access(emit, "std", ppc_gpr_names[3 + word], ppc_gpr_names[PPC_FRAME_POINTER], emit->desc->incoming_arg_offset + word * 8);
 }
 
 void ppc_elf64_emit_va_start(ppc_mir_emit_t *emit, int dst, const anvil_mir_instr_info_t *va_start)
 {
-    ppc_emit_addi_large(emit, dst, 31, emit->desc->incoming_arg_offset + va_start->imm);
+    ppc_emit_addi_large(emit, dst, PPC_FRAME_POINTER, emit->desc->incoming_arg_offset + va_start->imm);
 }
 
 /* Unnamed aggregates sit in the save area as the caller places them (the
@@ -104,8 +104,8 @@ void ppc_elf32_emit_va_register_save(ppc_mir_emit_t *emit, const anvil_mir_instr
 {
     int64_t save = elf32_state_offset(emit, va_start) + ELF32_STATE_BYTES;
     for (int reg = 0; reg < 8 && !emit->failed; reg++) {
-        ppc_emit_mem_access(emit, "stw", ppc_gpr_names[3 + reg], "%r31", save + reg * 4);
-        ppc_emit_mem_access(emit, "stfd", ppc_fpr_names[1 + reg], "%r31", save + ELF32_GPR_SAVE + reg * 8);
+        ppc_emit_mem_access(emit, "stw", ppc_gpr_names[3 + reg], ppc_gpr_names[PPC_FRAME_POINTER], save + reg * 4);
+        ppc_emit_mem_access(emit, "stfd", ppc_fpr_names[1 + reg], ppc_gpr_names[PPC_FRAME_POINTER], save + ELF32_GPR_SAVE + reg * 8);
     }
 }
 
@@ -119,14 +119,14 @@ void ppc_elf32_emit_va_start(ppc_mir_emit_t *emit, int dst, const anvil_mir_inst
         return;
     }
     anvil_strbuf_appendf(&emit->code, "\tli %s, %u\n", reg, va_start->named_gpr);
-    ppc_emit_mem_access(emit, "stb", reg, "%r31", state);
+    ppc_emit_mem_access(emit, "stb", reg, ppc_gpr_names[PPC_FRAME_POINTER], state);
     anvil_strbuf_appendf(&emit->code, "\tli %s, %u\n", reg, va_start->named_fpr);
-    ppc_emit_mem_access(emit, "stb", reg, "%r31", state + 1);
-    ppc_emit_addi_large(emit, dst, 31, emit->desc->incoming_arg_offset + (int64_t)va_start->named_stack_bytes);
-    ppc_emit_mem_access(emit, "stw", reg, "%r31", state + 4);
-    ppc_emit_addi_large(emit, dst, 31, state + ELF32_STATE_BYTES);
-    ppc_emit_mem_access(emit, "stw", reg, "%r31", state + 8);
-    ppc_emit_addi_large(emit, dst, 31, state);
+    ppc_emit_mem_access(emit, "stb", reg, ppc_gpr_names[PPC_FRAME_POINTER], state + 1);
+    ppc_emit_addi_large(emit, dst, PPC_FRAME_POINTER, emit->desc->incoming_arg_offset + (int64_t)va_start->named_stack_bytes);
+    ppc_emit_mem_access(emit, "stw", reg, ppc_gpr_names[PPC_FRAME_POINTER], state + 4);
+    ppc_emit_addi_large(emit, dst, PPC_FRAME_POINTER, state + ELF32_STATE_BYTES);
+    ppc_emit_mem_access(emit, "stw", reg, ppc_gpr_names[PPC_FRAME_POINTER], state + 8);
+    ppc_emit_addi_large(emit, dst, PPC_FRAME_POINTER, state);
 }
 
 static anvil_value_t *elf32_align8(anvil_ctx_t *ctx, anvil_value_t *address)

@@ -80,18 +80,6 @@ bool x64_annotate_printer_scratch(anvil_mir_func_t *mir, const anvil_x64_abi_des
     return ok;
 }
 
-static int x64_size_bytes(uint16_t size_bits)
-{
-    if (size_bits == 0)
-        return 8;
-    int size = (int)((size_bits + 7) / 8);
-    if (size <= 0)
-        return 8;
-    if (size > 16)
-        return 16;
-    return size;
-}
-
 static const anvil_mir_vreg_info_t *x64_vreg_info_checked(x64_mir_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->base.mir, vreg);
@@ -125,7 +113,7 @@ static const char *x64_reg_name(x64_mir_emit_t *emit, anvil_mir_vreg_t vreg)
         return x86_gas_xmm(assignment->phys_reg);
     }
 
-    int size = x64_size_bytes(info->size_bits);
+    int size = anvil_mir_size_bytes(info->size_bits);
     return x86_gas_gpr(assignment->phys_reg, size);
 }
 
@@ -383,7 +371,7 @@ static void x64_fp_move(x86_gas_t *gas, anvil_mir_vreg_t vreg, const char *mem, 
         gas->failed = true;
         return;
     }
-    const char *op = x64_fp_mov_op(x64_size_bytes(info->size_bits));
+    const char *op = x64_fp_mov_op(anvil_mir_size_bytes(info->size_bits));
     if (load)
         anvil_strbuf_appendf(&gas->code, "\t%s %s, %%%s\n", op, mem, x86_gas_xmm(phys));
     else
@@ -399,7 +387,7 @@ static void x64_fp_compare(void *user, anvil_mir_vreg_t a, anvil_mir_vreg_t b)
         gas->failed = true;
         return;
     }
-    anvil_strbuf_appendf(&gas->code, "\t%s %%%s, %%%s\n", x64_size_bytes(info->size_bits) <= 4 ? "ucomiss" : "ucomisd", x86_gas_xmm(b_phys), x86_gas_xmm(a_phys));
+    anvil_strbuf_appendf(&gas->code, "\t%s %%%s, %%%s\n", anvil_mir_size_bytes(info->size_bits) <= 4 ? "ucomiss" : "ucomisd", x86_gas_xmm(b_phys), x86_gas_xmm(a_phys));
 }
 
 static void x64_fp_load(void *gas, anvil_mir_vreg_t vreg, const char *mem)
@@ -435,10 +423,10 @@ static void x64_fp_copy(void *user, anvil_mir_vreg_t dst, anvil_mir_vreg_t src)
         if (dst_phys != src_phys)
             anvil_strbuf_appendf(&emit->base.code, "\t%s %%%s, %%%s\n", x64_fp_copy_op(), x86_gas_xmm(src_phys), x86_gas_xmm(dst_phys));
     } else if (dst_info->reg_class == ANVIL_MIR_REG_FPR) {
-        int size = x64_size_bytes(dst_info->size_bits);
+        int size = anvil_mir_size_bytes(dst_info->size_bits);
         anvil_strbuf_appendf(&emit->base.code, "\t%s %%%s, %%%s\n", size <= 4 ? "movd" : "movq", x86_gas_gpr(src_phys, size <= 4 ? 4 : 8), x86_gas_xmm(dst_phys));
     } else {
-        int size = x64_size_bytes(src_info->size_bits);
+        int size = anvil_mir_size_bytes(src_info->size_bits);
         anvil_strbuf_appendf(&emit->base.code, "\t%s %%%s, %%%s\n", size <= 4 ? "movd" : "movq", x86_gas_xmm(src_phys), x86_gas_gpr(dst_phys, size <= 4 ? 4 : 8));
     }
 }
@@ -453,13 +441,14 @@ static void x64_fp_constant(void *user, anvil_mir_vreg_t dst, uint64_t bits)
     if (!info || emit->base.failed)
         return;
     const char *xmm = x86_gas_xmm(dst_phys);
-    bool single = x64_size_bytes(info->size_bits) <= 4;
+    int size = anvil_mir_size_bytes(info->size_bits);
+    bool single = size <= 4;
     bits = anvil_mir_isel_fp_bits(info->size_bits, (int64_t)bits);
     if (bits == 0) {
         anvil_strbuf_appendf(&emit->base.code, "\txorps %%%s, %%%s\n", xmm, xmm);
         return;
     }
-    const char *label = x86_gas_literal(&emit->base, bits, 0, single ? 4 : 8);
+    const char *label = x86_gas_literal(&emit->base, bits, 0, (unsigned)size);
     if (label)
         anvil_strbuf_appendf(&emit->base.code, "\t%s %s(%%rip), %%%s\n", single ? "movss" : "movsd", label, xmm);
 }
@@ -588,7 +577,7 @@ static void x64_fp_binary(void *user, anvil_mir_opcode_t op, anvil_mir_vreg_t de
 {
     x64_mir_emit_t *emit = user;
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->base.mir, def);
-    bool single = info && x64_size_bytes(info->size_bits) <= 4;
+    bool single = info && anvil_mir_size_bytes(info->size_bits) <= 4;
     const char *mnemonic = op == ANVIL_MIR_OP_ADD ? (single ? "addss" : "addsd") : op == ANVIL_MIR_OP_SUB ? (single ? "subss" : "subsd")
                          : op == ANVIL_MIR_OP_MUL ? (single ? "mulss" : "mulsd") : op == ANVIL_MIR_OP_DIV || op == ANVIL_MIR_OP_FDIV ? (single ? "divss" : "divsd")
                                                                                                                                    : NULL;
@@ -608,7 +597,7 @@ static void x64_fp_unary(void *user, anvil_mir_opcode_t op, anvil_mir_vreg_t def
     int dst_phys = x86_gas_phys_of(&emit->base, def), src_phys = x86_gas_phys_of(&emit->base, src);
     if (!info || emit->base.failed)
         return;
-    bool single = x64_size_bytes(info->size_bits) <= 4, neg = op == ANVIL_MIR_OP_NEG;
+    bool single = anvil_mir_size_bytes(info->size_bits) <= 4, neg = op == ANVIL_MIR_OP_NEG;
     const char *dst = x86_gas_xmm(dst_phys);
     anvil_strbuf_appendf(&emit->base.code, "\t%s %%%s, %%%s\n", x64_fp_copy_op(), x86_gas_xmm(src_phys), dst);
     const char *mask = x86_gas_sign_mask(&emit->base, neg, single);
@@ -631,8 +620,8 @@ static void x64_fp_convert(void *user, anvil_mir_opcode_t op, anvil_mir_vreg_t d
             emit->base.failed = true;
             return;
         }
-        int dst_size = x64_size_bytes(dst_info->size_bits);
-        int src_size = x64_size_bytes(src_info->size_bits);
+        int dst_size = anvil_mir_size_bytes(dst_info->size_bits);
+        int src_size = anvil_mir_size_bytes(src_info->size_bits);
         if (src_size < 4)
             src_size = 4;
         const char *dst = x64_reg_name(emit, def);
@@ -648,8 +637,8 @@ static void x64_fp_convert(void *user, anvil_mir_opcode_t op, anvil_mir_vreg_t d
             emit->base.failed = true;
             return;
         }
-        int dst_size = x64_size_bytes(dst_info->size_bits);
-        int src_size = x64_size_bytes(src_info->size_bits);
+        int dst_size = anvil_mir_size_bytes(dst_info->size_bits);
+        int src_size = anvil_mir_size_bytes(src_info->size_bits);
         const char *dst = x64_reg_name(emit, def);
         if (emit->base.failed)
             return;
@@ -677,8 +666,8 @@ static void x64_fp_convert(void *user, anvil_mir_opcode_t op, anvil_mir_vreg_t d
             emit->base.failed = true;
             return;
         }
-        int src_size = x64_size_bytes(src_info->size_bits);
-        int dst_size = x64_size_bytes(dst_info->size_bits);
+        int src_size = anvil_mir_size_bytes(src_info->size_bits);
+        int dst_size = anvil_mir_size_bytes(dst_info->size_bits);
         if (dst_size < 4)
             dst_size = 4;
         const char *s = x64_reg_name(emit, src);
@@ -853,7 +842,7 @@ static void x64_emit_ret(x64_mir_emit_t *emit, size_t instr_index, const anvil_m
                 anvil_strbuf_appendf(&emit->base.code, "\t%s %%%s, %%%s\n", x64_fp_copy_op(), x86_gas_xmm(ret_phys), x86_gas_xmm(emit->desc->fp_ret_reg));
             }
         } else {
-            int size = x64_size_bytes(ret_info->size_bits);
+            int size = anvil_mir_size_bytes(ret_info->size_bits);
             if (size < 4)
                 size = 4;
             if (ret_phys != emit->desc->int_ret_reg) {

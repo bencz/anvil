@@ -645,7 +645,7 @@ bool anvil_mir_layout_spill_slots(const anvil_mir_func_t *func, int start, uint3
         return false;
     int64_t offset = start;
     for (size_t i = 0; i < func->num_spills; i++) {
-        int64_t size = (func->spill_slots[i].size_bits + 7) / 8;
+        int64_t size = anvil_mir_size_bytes(func->spill_slots[i].size_bits);
         int64_t align = unit ? unit : size < max_align ? size : max_align;
         if (align <= 0)
             align = 1;
@@ -701,7 +701,7 @@ static bool mir_stack_args_reach(const anvil_mir_func_t *func, size_t first, boo
         const anvil_mir_vreg_info_t *value = anvil_mir_get_vreg_info(func, instr->uses[0]);
         if (!value)
             return false;
-        int64_t size = round_up((value->size_bits + 7) / 8, slot_bytes);
+        int64_t size = round_up(anvil_mir_size_bytes(value->size_bits), slot_bytes);
         int64_t slot_end = instr->imm + (size > slot_bytes ? size : slot_bytes);
         if (slot_end > INT_MAX)
             return false;
@@ -1029,7 +1029,7 @@ bool anvil_mir_annotate_memory(anvil_mir_func_t *func, size_t first, const anvil
         if (!anvil_mir_valid_vreg(func, value))
             return false;
 
-        size_t width = (func->vregs[value].size_bits + 7u) / 8u;
+        size_t width = (size_t)anvil_mir_size_bytes(func->vregs[value].size_bits);
         while (instr->memory_access.alignment > width)
             instr->memory_access.alignment /= 2;
     }

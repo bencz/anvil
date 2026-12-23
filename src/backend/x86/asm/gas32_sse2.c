@@ -54,14 +54,14 @@ static void constant(x86_mir_emit_t *emit, anvil_mir_vreg_t dst, uint64_t bits)
     const char *reg = xmm(emit, dst);
     if (!info || emit->base.failed)
         return;
-    int size = x86_size_bytes(info->size_bits);
+    int size = anvil_mir_size_bytes(info->size_bits);
     bits = anvil_mir_isel_fp_bits(info->size_bits, (int64_t)bits);
     if (bits == 0) {
         anvil_strbuf_appendf(&emit->base.code, "\txorps %%%s, %%%s\n", reg, reg);
         return;
     }
     if (emit->reloc == ANVIL_RELOC_STATIC) {
-        const char *label = x86_gas_literal(&emit->base, bits, 0, size <= 4 ? 4 : 8);
+        const char *label = x86_gas_literal(&emit->base, bits, 0, (unsigned)size);
         if (label)
             anvil_strbuf_appendf(&emit->base.code, "\t%s %s, %%%s\n", mov_op(size), label, reg);
         return;

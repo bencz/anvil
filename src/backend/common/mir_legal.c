@@ -153,7 +153,7 @@ static bool stack_arg(const anvil_mir_legal_target_t *target, const anvil_mir_fu
     if (!align) {
         anvil_mir_vreg_t value = instr->op == ANVIL_MIR_OP_CALL_STACK_ARG ? anvil_mir_get_instr_use(mir, index, 0) : instr->def;
         const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(mir, value);
-        align = info ? (info->size_bits + 7) / 8 : 8;
+        align = info ? anvil_mir_size_bytes(info->size_bits) : 8;
         if (align > 8)
             align = 8;
     }

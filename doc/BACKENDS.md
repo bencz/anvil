@@ -118,7 +118,10 @@ which constant `MOV`s are still needed.  Each printer supplies one callback
 saying which operands it encodes as immediates (x86 imm32: any constant of a
 32-bit operation, modulo 2^32, and a sign-extended one of a 64-bit operation; ARM64 12-bit
 arithmetic and bitmask immediates, PowerPC 16-bit D-forms, SystemZ by CPU
-facility), so a folded constant never occupies a register.  A zero extension
+facility), so a folded constant never occupies a register.  `mir_isel.h` also
+holds `anvil_mir_isel_fits_int16` (a signed 16-bit field, PowerPC's and
+SystemZ's `simm16`); every printer, like MachineIR's frame layout, takes a
+value's bytes from `anvil_mir_size_bytes` (`anvil_internal.h`).  A zero extension
 from 32 bits in the same register prints nothing after an operation whose
 32-bit form clears the upper half (`anvil_mir_isel_writes_zero_extended`:
 x86-64 and ARM64; their scalar forms too, bit counts, byte swaps and
@@ -622,7 +625,9 @@ names.
 Every printer, the HLASM ones included, spells the addend that follows a
 symbol through `anvil_asm_addend` (`src/backend/common/asm_addend.h`): `g+8`,
 `g-4`, nothing for none, in instructions and data alike. An address loaded
-from the GOT takes its addend in a separate add instead.
+from the GOT takes its addend in a separate add instead; on PowerPC that add
+is `ppc_emit_addi_large`, which goes through r0 for an addend beyond a
+16-bit immediate.
 
 `gnu_data.h` and `gnu_data.c` also hold the per-function literal pool
 (`anvil_gnu_literal_pool_t`) of the x86-64, i386, ARM64 and PowerPC printers:
@@ -977,7 +982,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   (`anvil_mir_isel_takes_frame_base`, their shared hook): `[x29, #-off]`
   (`ldur`/`stur` below zero; past the immediate forms through x16, as any
   large displacement), `off(%r31)` or `off(%r1)` (past 16 bits through r0;
-  a byte-reversed access, X-form only, always through r0); such an access
+  a byte-reversed access, X-form only, through r0 unless the displacement
+  is 0); such an access
   takes neither a pair, a post-index nor an update form.
   They build a global's address in two parts, a high part (`adrp`; `addis`
   on the TOC pointer or `lis`) and a low part (`add ..., :lo12:`;

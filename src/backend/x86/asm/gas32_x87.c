@@ -64,7 +64,7 @@ static void copy(x86_mir_emit_t *emit, anvil_mir_vreg_t dst, anvil_mir_vreg_t sr
     if (dst_info->reg_class == ANVIL_MIR_REG_FPR && src_info->reg_class == ANVIL_MIR_REG_FPR) {
         if (x86_gas_phys_of(&emit->base, dst) == x86_gas_phys_of(&emit->base, src) || emit->base.failed)
             return;
-        int size = x86_size_bytes(dst_info->size_bits);
+        int size = anvil_mir_size_bytes(dst_info->size_bits);
         const char *from = home(emit, src, a, sizeof(a)), *to = home(emit, dst, b, sizeof(b));
         if (!emit->base.failed)
             anvil_strbuf_appendf(&emit->base.code, "\tfld%s %s\n\tfstp%s %s\n", suffix(size), from, suffix(size), to);

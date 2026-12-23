@@ -71,20 +71,6 @@ struct x86_fp_unit {
 extern const x86_fp_unit_t x86_fp_sse2_unit;
 extern const x86_fp_unit_t x86_fp_x87_unit;
 
-static inline int x86_size_bytes(uint16_t size_bits)
-{
-    if (size_bits == 0)
-        return 4;
-    int size = (int)((size_bits + 7) / 8);
-    if (size <= 0)
-        return 4;
-    if (size == 16)
-        return 16;  /* a vector in an XMM register */
-    if (size > 8)
-        return 8;
-    return size;
-}
-
 static inline const anvil_mir_vreg_info_t *x86_vreg_info_checked(x86_mir_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->base.mir, vreg);
@@ -98,7 +84,7 @@ static inline const anvil_mir_vreg_info_t *x86_vreg_info_checked(x86_mir_emit_t 
 static inline int x86_fp_size(x86_mir_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_mir_vreg_info_t *info = x86_vreg_info_checked(emit, vreg);
-    return info ? x86_size_bytes(info->size_bits) : 0;
+    return info ? anvil_mir_size_bytes(info->size_bits) : 0;
 }
 
 /* reg = the GOT address (position-independent ELF code), into `out`;

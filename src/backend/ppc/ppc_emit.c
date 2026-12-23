@@ -3,20 +3,42 @@
 #include "../common/parallel_move.h"
 #include "../common/gnu_data.h"
 
-const char *const ppc_gpr_names[32] = {"%r0",  "%r1",  "%r2",  "%r3",  "%r4",  "%r5",  "%r6",  "%r7",  "%r8",  "%r9",  "%r10", "%r11", "%r12", "%r13", "%r14", "%r15",
-                                      "%r16", "%r17", "%r18", "%r19", "%r20", "%r21", "%r22", "%r23", "%r24", "%r25", "%r26", "%r27", "%r28", "%r29", "%r30", "%r31"};
+const char *const ppc_gpr_names[PPC_NUM_REGISTERS] = {
+    "%r0", "%r1", "%r2", "%r3", "%r4", "%r5", "%r6", "%r7",
+    "%r8", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15",
+    "%r16", "%r17", "%r18", "%r19", "%r20", "%r21", "%r22", "%r23",
+    "%r24", "%r25", "%r26", "%r27", "%r28", "%r29", "%r30", "%r31"
+};
 
-const char *const ppc_fpr_names[32] = {"%f0",  "%f1",  "%f2",  "%f3",  "%f4",  "%f5",  "%f6",  "%f7",  "%f8",  "%f9",  "%f10", "%f11", "%f12", "%f13", "%f14", "%f15",
-                                      "%f16", "%f17", "%f18", "%f19", "%f20", "%f21", "%f22", "%f23", "%f24", "%f25", "%f26", "%f27", "%f28", "%f29", "%f30", "%f31"};
+const char *const ppc_fpr_names[PPC_NUM_REGISTERS] = {
+    "%f0", "%f1", "%f2", "%f3", "%f4", "%f5", "%f6", "%f7",
+    "%f8", "%f9", "%f10", "%f11", "%f12", "%f13", "%f14", "%f15",
+    "%f16", "%f17", "%f18", "%f19", "%f20", "%f21", "%f22", "%f23",
+    "%f24", "%f25", "%f26", "%f27", "%f28", "%f29", "%f30", "%f31"
+};
 
 /* The 64 VSX registers: vs0-vs31 widen the FPRs, vs32-vs63 are the
  * AltiVec registers v0-v31 (the vector register class). */
-static const char *const ppc_vsr_names[64] = {"%vs0", "%vs1", "%vs2", "%vs3", "%vs4", "%vs5", "%vs6", "%vs7", "%vs8", "%vs9", "%vs10", "%vs11", "%vs12", "%vs13", "%vs14", "%vs15", "%vs16", "%vs17", "%vs18", "%vs19", "%vs20", "%vs21", "%vs22", "%vs23", "%vs24", "%vs25", "%vs26", "%vs27", "%vs28", "%vs29", "%vs30", "%vs31", "%vs32", "%vs33", "%vs34", "%vs35", "%vs36", "%vs37", "%vs38", "%vs39", "%vs40", "%vs41", "%vs42", "%vs43", "%vs44", "%vs45", "%vs46", "%vs47", "%vs48", "%vs49", "%vs50", "%vs51", "%vs52", "%vs53", "%vs54", "%vs55", "%vs56", "%vs57", "%vs58", "%vs59", "%vs60", "%vs61", "%vs62", "%vs63"};
-static const char *const ppc_vr_names[32] = {"%v0", "%v1", "%v2", "%v3", "%v4", "%v5", "%v6", "%v7", "%v8", "%v9", "%v10", "%v11", "%v12", "%v13", "%v14", "%v15", "%v16", "%v17", "%v18", "%v19", "%v20", "%v21", "%v22", "%v23", "%v24", "%v25", "%v26", "%v27", "%v28", "%v29", "%v30", "%v31"};
+static const char *const ppc_vsr_names[2 * PPC_NUM_REGISTERS] = {
+    "%vs0", "%vs1", "%vs2", "%vs3", "%vs4", "%vs5", "%vs6", "%vs7",
+    "%vs8", "%vs9", "%vs10", "%vs11", "%vs12", "%vs13", "%vs14", "%vs15",
+    "%vs16", "%vs17", "%vs18", "%vs19", "%vs20", "%vs21", "%vs22", "%vs23",
+    "%vs24", "%vs25", "%vs26", "%vs27", "%vs28", "%vs29", "%vs30", "%vs31",
+    "%vs32", "%vs33", "%vs34", "%vs35", "%vs36", "%vs37", "%vs38", "%vs39",
+    "%vs40", "%vs41", "%vs42", "%vs43", "%vs44", "%vs45", "%vs46", "%vs47",
+    "%vs48", "%vs49", "%vs50", "%vs51", "%vs52", "%vs53", "%vs54", "%vs55",
+    "%vs56", "%vs57", "%vs58", "%vs59", "%vs60", "%vs61", "%vs62", "%vs63"
+};
+static const char *const ppc_vr_names[PPC_NUM_REGISTERS] = {
+    "%v0", "%v1", "%v2", "%v3", "%v4", "%v5", "%v6", "%v7",
+    "%v8", "%v9", "%v10", "%v11", "%v12", "%v13", "%v14", "%v15",
+    "%v16", "%v17", "%v18", "%v19", "%v20", "%v21", "%v22", "%v23",
+    "%v24", "%v25", "%v26", "%v27", "%v28", "%v29", "%v30", "%v31"
+};
 
 const char *ppc_vector_vsr(int vr)
 {
-    return ppc_vsr_names[32 + vr];
+    return ppc_vsr_names[PPC_NUM_REGISTERS + vr];
 }
 
 const char *ppc_vector_vr(int vr)
@@ -27,18 +49,6 @@ const char *ppc_vector_vr(int vr)
 const char *ppc_fpr_vsr(int fpr)
 {
     return ppc_vsr_names[fpr];
-}
-
-static int ppc_mir_size_bytes(uint16_t size_bits)
-{
-    if (size_bits == 0)
-        return 8;
-    int size = (int)((size_bits + 7) / 8);
-    if (size <= 0)
-        return 8;
-    if (size > 8)
-        return size > 16 ? 8 : 16;
-    return size;
 }
 
 /* The general-register forms of one operation on a word and on a
@@ -115,7 +125,7 @@ static const anvil_mir_vreg_info_t *ppc_vreg_info_checked(ppc_mir_emit_t *emit, 
 const anvil_regalloc_assignment_t *ppc_assignment_checked(ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(emit->mir, vreg);
-    if (!assignment || assignment->spilled || assignment->phys_reg < 0 || assignment->phys_reg >= 32) {
+    if (!assignment || assignment->spilled || assignment->phys_reg < 0 || assignment->phys_reg >= PPC_NUM_REGISTERS) {
         emit->failed = true;
         return NULL;
     }
@@ -137,7 +147,7 @@ static const char *ppc_reg_name(ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
 
 static void ppc_emit_load_imm(ppc_mir_emit_t *emit, int reg, int64_t imm)
 {
-    if (reg < 0 || reg >= 32) {
+    if (reg < 0 || reg >= PPC_NUM_REGISTERS) {
         emit->failed = true;
         return;
     }
@@ -206,27 +216,34 @@ static bool ppc_op_is_x_only(const char *op)
     return strncmp(op, "lxv", 3) == 0 || strncmp(op, "stxv", 4) == 0;
 }
 
-/* `op reg, offset(base)`: D/DS form when the displacement fits, otherwise
- * the indexed form with the offset in r0 (r0 is never allocated, and as the
- * index operand it is an ordinary register).  `base` must not be r0. */
-void ppc_emit_mem_access(ppc_mir_emit_t *emit, const char *op, const char *reg, const char *base, int64_t offset)
+/* The X form (`op` with `suffix`) of an access at `base` + `offset`: `reg, 0, base`
+ * (a first address register of r0 reads as zero), or with an offset the
+ * offset in r0 as the second (r0 is never allocated, and as that operand it
+ * is an ordinary register).  `base` must not be r0. */
+static void ppc_emit_offset_xform(ppc_mir_emit_t *emit, const char *op, const char *suffix, const char *reg, const char *base, int64_t offset)
 {
-    if (ppc_op_is_x_only(op) && offset == 0) {
-        anvil_strbuf_appendf(&emit->code, "\t%sx %s, 0, %s\n", op, reg, base);
+    if (offset == 0) {
+        anvil_strbuf_appendf(&emit->code, "\t%s%s %s, 0, %s\n", op, suffix, reg, base);
         return;
     }
-    if (!ppc_op_is_x_only(op) && ppc_simm16(offset) && ppc_form_encodes_multiple(op, (uint64_t)offset)) {
-        anvil_strbuf_appendf(&emit->code, "\t%s %s, %lld(%s)\n", op, reg, (long long)offset, base);
-        return;
-    }
-    /* The indexed form takes the offset in r0, which a store cannot also
-     * take its data from (a load may overwrite it). */
+    /* A store cannot also take its data from r0 (a load may overwrite it). */
     if (strncmp(op, "st", 2) == 0 && strcmp(reg, "%r0") == 0) {
         emit->failed = true;
         return;
     }
     ppc_emit_load_imm(emit, 0, offset);
-    anvil_strbuf_appendf(&emit->code, "\t%sx %s, %s, %%r0\n", op, reg, base);
+    anvil_strbuf_appendf(&emit->code, "\t%s%s %s, %s, %%r0\n", op, suffix, reg, base);
+}
+
+/* `op reg, offset(base)`: D/DS form when the displacement fits, otherwise
+ * the indexed form (ppc_emit_offset_xform). */
+void ppc_emit_mem_access(ppc_mir_emit_t *emit, const char *op, const char *reg, const char *base, int64_t offset)
+{
+    if (!ppc_op_is_x_only(op) && ppc_simm16(offset) && ppc_form_encodes_multiple(op, (uint64_t)offset)) {
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %lld(%s)\n", op, reg, (long long)offset, base);
+        return;
+    }
+    ppc_emit_offset_xform(emit, op, "x", reg, base, offset);
 }
 
 void ppc_emit_addi_large(ppc_mir_emit_t *emit, int dst, int base, int64_t offset)
@@ -246,7 +263,7 @@ void ppc_emit_addi_large(ppc_mir_emit_t *emit, int dst, int base, int64_t offset
 static int ppc_frame_offset_base(const ppc_mir_emit_t *emit, int64_t offset, int64_t *disp)
 {
     *disp = emit->frame_pointer ? -offset : (int64_t)emit->frame_size - offset;
-    return emit->frame_pointer ? 31 : 1;
+    return emit->frame_pointer ? PPC_FRAME_POINTER : PPC_STACK_POINTER;
 }
 
 static void ppc_emit_local_access(ppc_mir_emit_t *emit, const char *op, const char *reg, int offset)
@@ -268,7 +285,7 @@ static void ppc_emit_sp_access(ppc_mir_emit_t *emit, const char *op, const char 
         return;
     }
 
-    ppc_emit_mem_access(emit, op, reg, "%r1", offset);
+    ppc_emit_mem_access(emit, op, reg, ppc_gpr_names[PPC_STACK_POINTER], offset);
 }
 
 static void ppc_emit_incoming_stack_access(ppc_mir_emit_t *emit, const char *op, const char *reg, int offset)
@@ -279,9 +296,9 @@ static void ppc_emit_incoming_stack_access(ppc_mir_emit_t *emit, const char *op,
     }
 
     if (emit->frame_pointer)
-        ppc_emit_mem_access(emit, op, reg, "%r31", offset);
+        ppc_emit_mem_access(emit, op, reg, ppc_gpr_names[PPC_FRAME_POINTER], offset);
     else
-        ppc_emit_mem_access(emit, op, reg, "%r1", (int64_t)emit->frame_size + offset);
+        ppc_emit_mem_access(emit, op, reg, ppc_gpr_names[PPC_STACK_POINTER], (int64_t)emit->frame_size + offset);
 }
 
 static const char *ppc_load_op(const anvil_ppc_target_desc_t *desc, anvil_mir_reg_class_t reg_class, int size, bool is_signed)
@@ -403,7 +420,7 @@ static bool ppc_takes_low_part(void *ctx, size_t index, const anvil_mir_instr_in
     const anvil_mir_vreg_info_t *value_info = anvil_mir_get_vreg_info(emit->mir, anvil_mir_isel_accessed_value(emit->mir, index, info, use));
     if (!value_info || !ppc_symbol_splits(emit))
         return false;
-    int size = ppc_mir_size_bytes(value_info->size_bits);
+    int size = anvil_mir_size_bytes(value_info->size_bits);
     const char *op = info->op == ANVIL_MIR_OP_LOAD ? ppc_load_op(emit->desc, value_info->reg_class, size, value_info->is_signed)
                           : ppc_store_op(emit->desc, value_info->reg_class, size);
     return !ppc_op_is_x_only(op) && ppc_form_encodes_multiple(op, address_align);
@@ -597,7 +614,7 @@ static bool ppc_scan_outgoing_stack_args(ppc_mir_emit_t *emit)
 
 static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
 {
-    for (size_t i = 0; i < 32; i++) {
+    for (size_t i = 0; i < PPC_NUM_REGISTERS; i++) {
         emit->gpr_save_offsets[i] = -1;
         emit->fpr_save_offsets[i] = -1;
     }
@@ -617,7 +634,7 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
             emit->frame_pointer = true;
     }
     int offset = emit->frame_pointer ? word : 0;
-    emit->gpr_save_offsets[31] = emit->frame_pointer ? offset : -1;
+    emit->gpr_save_offsets[PPC_FRAME_POINTER] = emit->frame_pointer ? offset : -1;
 
     /* A counter loop's cold calls keep CTR in a slot moved through r0, so
      * it must take the D form: next to r31's slot with a frame pointer
@@ -629,7 +646,7 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
         emit->counter_save_offset = offset += word;
 
     /* The pools' registers a call preserves that printed code writes. */
-    int saved[32];
+    int saved[PPC_NUM_REGISTERS];
     size_t count = anvil_mir_isel_saved_registers(emit->mir, &emit->isel, ANVIL_MIR_REG_GPR, ppc_alloc_gpr_regs, sizeof(ppc_alloc_gpr_regs) / sizeof(int),
                                                   emit->desc->abi_ops->call_gpr_clobbers, saved);
     for (size_t c = 0; c < count; c++)
@@ -672,7 +689,8 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
     emit->frame_size = anvil_align_int(needed, 16);
     /* A slot still out of the D form's reach (a frame beyond 32 KiB below
      * it): the function counts no loop in CTR. */
-    int64_t counter_disp = emit->frame_pointer ? -(int64_t)emit->counter_save_offset : (int64_t)emit->frame_size - emit->counter_save_offset;
+    int64_t counter_disp;
+    ppc_frame_offset_base(emit, emit->counter_save_offset, &counter_disp);
     if (counter_saved && !ppc_simm16(counter_disp))
         memset(emit->counter_roles, ANVIL_MIR_COUNTER_NONE, anvil_mir_num_instrs(emit->mir));
     return true;
@@ -692,11 +710,14 @@ static void ppc_emit_frame_adjust(ppc_mir_emit_t *emit, const char *op, int fram
 
 static void ppc_emit_frame_entry(ppc_mir_emit_t *emit);
 
+/* DWARF numbers r0 to r31 as 0 to 31, f0 to f31 as 32 to 63 and LR as 65. */
+enum { PPC_DWARF_FIRST_FPR = 32, PPC_DWARF_LR = 65 };
+
 static void ppc_emit_prologue(ppc_mir_emit_t *emit)
 {
     emit->desc->abi_ops->emit_function_header(emit);
-    /* DWARF numbers: r0-r31 0-31, f0-f31 32-63, LR 65. The CFA is the
-     * caller's SP, which r12 and then r31 hold once the frame exists. */
+    /* The CFA is the caller's SP, which r12 and then r31 hold once the
+     * frame exists. */
     anvil_strbuf_append(&emit->code, "\t.cfi_startproc\n");
     if (!emit->has_frame || emit->wrapped)
         return;
@@ -709,7 +730,7 @@ static void ppc_emit_frame_entry(ppc_mir_emit_t *emit)
 {
     anvil_strbuf_append(&emit->code, "\tmflr %r0\n");
     anvil_strbuf_appendf(&emit->code, "\t%s %%r0, %u(%%r1)\n", ppc_register_form(emit, PPC_STORE), emit->desc->lr_save_offset);
-    anvil_strbuf_appendf(&emit->code, "\t.cfi_offset 65, %u\n", emit->desc->lr_save_offset);
+    anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %d, %u\n", PPC_DWARF_LR, emit->desc->lr_save_offset);
 
     if (emit->frame_pointer) {
         /* r12 (dead at entry once the TOC is set) keeps the old SP, so r31
@@ -717,8 +738,8 @@ static void ppc_emit_frame_entry(ppc_mir_emit_t *emit)
          * frame size, and nothing is stored below the stack pointer. */
         anvil_strbuf_append(&emit->code, "\tmr %r12, %r1\n\t.cfi_def_cfa_register 12\n");
         ppc_emit_frame_adjust(emit, "-", emit->frame_size);
-        ppc_emit_mem_access(emit, ppc_register_form(emit, PPC_STORE), "%r31", "%r12", -(int64_t)emit->gpr_save_offsets[31]);
-        anvil_strbuf_appendf(&emit->code, "\t.cfi_offset 31, %d\n", -emit->gpr_save_offsets[31]);
+        ppc_emit_mem_access(emit, ppc_register_form(emit, PPC_STORE), ppc_gpr_names[PPC_FRAME_POINTER], "%r12", -(int64_t)emit->gpr_save_offsets[PPC_FRAME_POINTER]);
+        anvil_strbuf_appendf(&emit->code, "\t.cfi_offset 31, %d\n", -emit->gpr_save_offsets[PPC_FRAME_POINTER]);
         anvil_strbuf_append(&emit->code, "\tmr %r31, %r12\n\t.cfi_def_cfa_register 31\n");
     } else {
         /* The frame first (nothing below the stack pointer), then the saves
@@ -727,16 +748,17 @@ static void ppc_emit_frame_entry(ppc_mir_emit_t *emit)
         anvil_strbuf_appendf(&emit->code, "\t.cfi_def_cfa_offset %d\n", emit->frame_size);
     }
 
-    for (int reg = 14; reg <= 30; reg++) {
+    /* The frame pointer is saved with the frame above. */
+    for (int reg = PPC_FIRST_NONVOLATILE; reg < PPC_FRAME_POINTER; reg++) {
         if (emit->gpr_save_offsets[reg] >= 0) {
             ppc_emit_local_access(emit, ppc_register_form(emit, PPC_STORE), ppc_gpr_names[reg], emit->gpr_save_offsets[reg]);
             anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %d, %d\n", reg, -emit->gpr_save_offsets[reg]);
         }
     }
-    for (int reg = 14; reg <= 31; reg++) {
+    for (int reg = PPC_FIRST_NONVOLATILE; reg < PPC_NUM_REGISTERS; reg++) {
         if (emit->fpr_save_offsets[reg] >= 0) {
             ppc_emit_local_access(emit, "stfd", ppc_fpr_names[reg], emit->fpr_save_offsets[reg]);
-            anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %d, %d\n", 32 + reg, -emit->fpr_save_offsets[reg]);
+            anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %d, %d\n", PPC_DWARF_FIRST_FPR + reg, -emit->fpr_save_offsets[reg]);
         }
     }
 
@@ -765,12 +787,12 @@ static void ppc_emit_epilogue(ppc_mir_emit_t *emit, const char *exit)
     if (emit->has_frame)
         anvil_strbuf_append(&emit->code, "\t.cfi_remember_state\n");
     if (emit->has_frame) {
-        for (int reg = 14; reg <= 31; reg++) {
+        for (int reg = PPC_FIRST_NONVOLATILE; reg < PPC_NUM_REGISTERS; reg++) {
             if (emit->fpr_save_offsets[reg] >= 0) {
                 ppc_emit_local_access(emit, "lfd", ppc_fpr_names[reg], emit->fpr_save_offsets[reg]);
             }
         }
-        for (int reg = 30; reg >= 14; reg--) {
+        for (int reg = PPC_FRAME_POINTER - 1; reg >= PPC_FIRST_NONVOLATILE; reg--) {
             if (emit->gpr_save_offsets[reg] >= 0) {
                 ppc_emit_local_access(emit, ppc_register_form(emit, PPC_LOAD), ppc_gpr_names[reg], emit->gpr_save_offsets[reg]);
             }
@@ -778,16 +800,16 @@ static void ppc_emit_epilogue(ppc_mir_emit_t *emit, const char *exit)
 
         if (emit->frame_pointer) {
             anvil_strbuf_appendf(&emit->code, "\t%s %%r0, %u(%%r31)\n", ppc_register_form(emit, PPC_LOAD), emit->desc->lr_save_offset);
-            anvil_strbuf_append(&emit->code, "\tmtlr %r0\n\t.cfi_restore 65\n");
+            anvil_strbuf_appendf(&emit->code, "\tmtlr %%r0\n\t.cfi_restore %d\n", PPC_DWARF_LR);
             /* r31 holds the caller's SP: reload r31 while the frame is
              * still allocated, then release it (also after dynamic
              * allocation). */
             anvil_strbuf_append(&emit->code, "\tmr %r12, %r31\n\t.cfi_def_cfa_register 12\n");
-            ppc_emit_mem_access(emit, ppc_register_form(emit, PPC_LOAD), "%r31", "%r12", -(int64_t)emit->gpr_save_offsets[31]);
+            ppc_emit_mem_access(emit, ppc_register_form(emit, PPC_LOAD), ppc_gpr_names[PPC_FRAME_POINTER], "%r12", -(int64_t)emit->gpr_save_offsets[PPC_FRAME_POINTER]);
             anvil_strbuf_append(&emit->code, "\t.cfi_restore 31\n\tmr %r1, %r12\n\t.cfi_def_cfa_register 1\n");
         } else {
             ppc_emit_mem_access(emit, ppc_register_form(emit, PPC_LOAD), "%r0", "%r1", (int64_t)emit->frame_size + emit->desc->lr_save_offset);
-            anvil_strbuf_append(&emit->code, "\tmtlr %r0\n\t.cfi_restore 65\n");
+            anvil_strbuf_appendf(&emit->code, "\tmtlr %%r0\n\t.cfi_restore %d\n", PPC_DWARF_LR);
             /* Release the frame: an add, or the back chain beyond reach. */
             if (ppc_simm16(emit->frame_size))
                 anvil_strbuf_appendf(&emit->code, "\taddi %%r1, %%r1, %d\n", emit->frame_size);
@@ -848,14 +870,14 @@ static void ppc_emit_copy(ppc_mir_emit_t *emit, anvil_mir_vreg_t dst, anvil_mir_
     }
 
     if (src_info->reg_class == ANVIL_MIR_REG_GPR && dst_info->reg_class == ANVIL_MIR_REG_FPR) {
-        int size = ppc_mir_size_bytes(dst_info->size_bits);
+        int size = anvil_mir_size_bytes(dst_info->size_bits);
         ppc_emit_local_access(emit, size <= 4 ? "stw" : ppc_register_form(emit, PPC_STORE), src_reg, emit->fp_move_scratch_offset);
         ppc_emit_local_access(emit, size <= 4 ? "lfs" : "lfd", dst_reg, emit->fp_move_scratch_offset);
         return;
     }
 
     if (src_info->reg_class == ANVIL_MIR_REG_FPR && dst_info->reg_class == ANVIL_MIR_REG_GPR) {
-        int size = ppc_mir_size_bytes(src_info->size_bits);
+        int size = anvil_mir_size_bytes(src_info->size_bits);
         ppc_emit_local_access(emit, size <= 4 ? "stfs" : "stfd", src_reg, emit->fp_move_scratch_offset);
         ppc_emit_local_access(emit, size <= 4 ? "lwz" : ppc_register_form(emit, PPC_LOAD), dst_reg, emit->fp_move_scratch_offset);
         return;
@@ -1029,7 +1051,7 @@ static bool ppc_fuse_update(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     if (!b || !v || !vi || b->spilled || v->spilled || b->phys_reg != reg || (vi->reg_class == ANVIL_MIR_REG_GPR && v->phys_reg == reg) ||
         !anvil_mir_isel_whole_address(&emit->isel, base))
         return false;
-    int size = ppc_mir_size_bytes(vi->size_bits);
+    int size = anvil_mir_size_bytes(vi->size_bits);
     const char *op = next.op == ANVIL_MIR_OP_LOAD ? ppc_load_op(emit->desc, vi->reg_class, size, vi->is_signed) : ppc_store_op(emit->desc, vi->reg_class, size);
     if (!ppc_has_update_form(op, disp) || emit->update_disps[at] != PPC_NO_UPDATE)
         return false;
@@ -1718,16 +1740,11 @@ static void ppc_emit_dyn_alloca(ppc_mir_emit_t *emit, size_t instr_index, const 
         prefix = (int)emit->desc->min_frame_size;
     }
     prefix = anvil_align_int(prefix, 16);
-    if (prefix <= 32752) {
-        anvil_strbuf_appendf(&emit->code, "\taddi %%r11, %%r11, %d\n", prefix + 15);
-    } else {
-        ppc_emit_load_imm(emit, 0, prefix + 15);
-        anvil_strbuf_append(&emit->code, "\tadd %r11, %r11, %r0\n");
-    }
+    ppc_emit_addi_large(emit, 11, 11, prefix + 15);
     anvil_strbuf_append(&emit->code, ppc_is_64(emit) ? "\tclrrdi %r11, %r11, 4\n" : "\trlwinm %r11, %r11, 0, 0, 27\n");
     anvil_strbuf_append(&emit->code, "\tneg %r11, %r11\n");
     anvil_strbuf_appendf(&emit->code, "\t%s %%r1, %%r1, %%r11\n", ppc_register_form(emit, PPC_STORE_UPDATE_INDEXED));
-    ppc_emit_addi_large(emit, dst_assignment->phys_reg, 1, prefix);
+    ppc_emit_addi_large(emit, dst_assignment->phys_reg, PPC_STACK_POINTER, prefix);
 }
 
 /* +0.0 by xxlxor where VSX exists; any other FP constant from the
@@ -1743,9 +1760,10 @@ static void ppc_emit_mov_fpr_imm(ppc_mir_emit_t *emit, const anvil_mir_instr_inf
                                  ppc_fpr_vsr(assignment->phys_reg));
         return;
     }
-    bool single = ppc_mir_size_bytes(def_info->size_bits) <= 4;
+    int size = anvil_mir_size_bytes(def_info->size_bits);
+    bool single = size <= 4;
     uint64_t bits = anvil_mir_isel_fp_bits(def_info->size_bits, info->has_imm ? info->imm : 0);
-    const char *label = anvil_gnu_literal(&emit->literals, &anvil_obj_format_elf, anvil_mir_func_name(emit->mir), bits, 0, single ? 4 : 8);
+    const char *label = anvil_gnu_literal(&emit->literals, &anvil_obj_format_elf, anvil_mir_func_name(emit->mir), bits, 0, (unsigned)size);
     if (!label) {
         emit->failed = true;
         return;
@@ -1757,7 +1775,7 @@ static void ppc_emit_mov_fpr_imm(ppc_mir_emit_t *emit, const anvil_mir_instr_inf
         anvil_strbuf_append(&emit->code, "(%r11)\n");
         return;
     }
-    emit->desc->abi_ops->emit_symbol_address(emit, "%r11", label, 0, false);
+    emit->desc->abi_ops->emit_symbol_address(emit, 11, label, 0, false);
     anvil_strbuf_appendf(&emit->code, "\t%s %s, 0(%%r11)\n", single ? "lfs" : "lfd", dst);
 }
 
@@ -2132,7 +2150,7 @@ static void ppc_emit_symbol_addr(ppc_mir_emit_t *emit, const anvil_mir_instr_inf
         ppc_emit_symbol_high(emit, ppc_gpr_names[assignment->phys_reg], symbol, offset);
         return;
     }
-    emit->desc->abi_ops->emit_symbol_address(emit, ppc_gpr_names[assignment->phys_reg], info->symbol, info->has_imm ? info->imm : 0,
+    emit->desc->abi_ops->emit_symbol_address(emit, assignment->phys_reg, info->symbol, info->has_imm ? info->imm : 0,
                                              info->symbol_got);
 }
 
@@ -2169,8 +2187,7 @@ static bool ppc_frame_base(ppc_mir_emit_t *emit, anvil_mir_vreg_t base, const ch
 }
 
 /* A byte-reversed access (lwbrx, ldbrx, stwbrx, stdbrx) through `ptr`: an
- * X-form, whose first address register reads as zero when it is r0; a
- * displacement (a frame slot's included) goes to r0 as the second. */
+ * X form, indexed or at a displacement (a frame slot's included). */
 static void ppc_emit_reversed_access(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info, const char *reg,
                                      anvil_mir_vreg_t ptr, size_t index_use)
 {
@@ -2187,13 +2204,7 @@ static void ppc_emit_reversed_access(ppc_mir_emit_t *emit, size_t instr_index, c
         ppc_emit_indexed_access(emit, instr_index, index_use, isa->mnemonic, "", reg, base);
         return;
     }
-    int64_t displacement = frame + (info->has_imm ? info->imm : 0);
-    if (displacement != 0) {
-        ppc_emit_load_imm(emit, 0, displacement);
-        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %%r0\n", isa->mnemonic, reg, base);
-        return;
-    }
-    anvil_strbuf_appendf(&emit->code, "\t%s %s, 0, %s\n", isa->mnemonic, reg, base);
+    ppc_emit_offset_xform(emit, isa->mnemonic, "", reg, base, frame + (info->has_imm ? info->imm : 0));
 }
 
 static void ppc_emit_load(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
@@ -2214,7 +2225,7 @@ static void ppc_emit_load(ppc_mir_emit_t *emit, size_t instr_index, const anvil_
         ppc_emit_reversed_access(emit, instr_index, info, dst, ptr, 1);
         return;
     }
-    int size = ppc_mir_size_bytes(def_info->size_bits);
+    int size = anvil_mir_size_bytes(def_info->size_bits);
     const char *op = ppc_load_op(emit->desc, def_info->reg_class, size, def_info->is_signed);
     int64_t frame = 0;
     if (ppc_frame_base(emit, ptr, &base, &frame))
@@ -2256,7 +2267,7 @@ static void ppc_emit_store(ppc_mir_emit_t *emit, size_t instr_index)
         ppc_emit_reversed_access(emit, instr_index, &info, src, ptr, 2);
         return;
     }
-    int size = ppc_mir_size_bytes(value_info->size_bits);
+    int size = anvil_mir_size_bytes(value_info->size_bits);
     int64_t frame = 0;
     if (ppc_frame_base(emit, ptr, &base, &frame))
         ppc_emit_base_offset_access(emit, ppc_store_op(emit->desc, value_info->reg_class, size), src, base, frame + offset);
@@ -2281,7 +2292,7 @@ static void ppc_emit_incoming_stack_arg(ppc_mir_emit_t *emit, const anvil_mir_in
     if (!def_info || emit->failed)
         return;
 
-    int size = ppc_mir_size_bytes(def_info->size_bits);
+    int size = anvil_mir_size_bytes(def_info->size_bits);
     int frame_offset = (int)emit->desc->incoming_arg_offset + (int)info->imm;
     ppc_emit_incoming_stack_access(emit, ppc_load_op(emit->desc, def_info->reg_class, size, def_info->is_signed), dst, frame_offset);
     ppc_emit_sign_extend_loaded_byte(emit, def_info, dst, size);
@@ -2302,7 +2313,7 @@ static bool ppc_extension_is_copy(const ppc_mir_emit_t *emit, const anvil_mir_is
 static bool ppc_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts, anvil_mir_opcode_t op, anvil_mir_vreg_t src,
                                  const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info)
 {
-    return ppc_extension_is_copy(ctx, facts, src, src_info, ppc_mir_size_bytes(src_info->size_bits), ppc_mir_size_bytes(dst_info->size_bits),
+    return ppc_extension_is_copy(ctx, facts, src, src_info, anvil_mir_size_bytes(src_info->size_bits), anvil_mir_size_bytes(dst_info->size_bits),
                                  op == ANVIL_MIR_OP_SEXT);
 }
 
@@ -2325,8 +2336,8 @@ static void ppc_emit_gpr_extend(ppc_mir_emit_t *emit, size_t instr_index, const 
         return;
     }
 
-    int src_size = ppc_mir_size_bytes(src_info->size_bits);
-    int dst_size = ppc_mir_size_bytes(dst_info->size_bits);
+    int src_size = anvil_mir_size_bytes(src_info->size_bits);
+    int dst_size = anvil_mir_size_bytes(dst_info->size_bits);
     if (ppc_extension_is_copy(emit, &emit->isel, src, src_info, src_size, dst_size, sign_extend)) {
         if (strcmp(dst, s) != 0)
             anvil_strbuf_appendf(&emit->code, "\tmr %s, %s\n", dst, s);
@@ -2594,7 +2605,7 @@ static void ppc_emit_call_stack_arg(ppc_mir_emit_t *emit, size_t instr_index, co
     if (!value_info || emit->failed)
         return;
 
-    int size = ppc_mir_size_bytes(value_info->size_bits);
+    int size = anvil_mir_size_bytes(value_info->size_bits);
     /* A sibling call's argument: where the function's own arrived. */
     if (info->tail) {
         if (!anvil_mir_isel_stack_arg_in_place(&emit->isel, instr_index))
@@ -2621,7 +2632,7 @@ static void ppc_emit_spill_load(ppc_mir_emit_t *emit, const anvil_mir_instr_info
     const char *dst = ppc_reg_name(emit, info->def);
     if (emit->failed)
         return;
-    int size = ppc_mir_size_bytes(slot.size_bits);
+    int size = anvil_mir_size_bytes(slot.size_bits);
     ppc_emit_local_access(emit, ppc_load_op(emit->desc, slot.reg_class, size, false), dst, emit->spill_offsets[info->spill_slot]);
 }
 
@@ -2647,7 +2658,7 @@ static void ppc_emit_spill_store(ppc_mir_emit_t *emit, size_t instr_index, const
     const char *src = ppc_reg_name(emit, src_vreg);
     if (emit->failed)
         return;
-    int size = ppc_mir_size_bytes(slot.size_bits);
+    int size = anvil_mir_size_bytes(slot.size_bits);
     ppc_emit_local_access(emit, ppc_store_op(emit->desc, slot.reg_class, size), src, emit->spill_offsets[info->spill_slot]);
 }
 

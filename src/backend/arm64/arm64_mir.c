@@ -984,15 +984,6 @@ static bool mir_rhs_immediate(arm64_mir_emit_t *emit, size_t index, const anvil_
     return true;
 }
 
-static int mir_size_bytes(uint16_t size_bits)
-{
-    if (size_bits == 0) return 8;
-    int size = (int)((size_bits + 7) / 8);
-    if (size <= 0) return 8;
-    if (size > 16) return 16;
-    return size;
-}
-
 static const anvil_mir_vreg_info_t *mir_vreg_info_checked(
     arm64_mir_emit_t *emit,
     anvil_mir_vreg_t vreg)
@@ -1023,7 +1014,7 @@ static const char *mir_reg_name(arm64_mir_emit_t *emit,
         mir_assignment_checked(emit, vreg);
     if (!info || !assignment) return "?";
 
-    int size = mir_size_bytes(info->size_bits);
+    int size = anvil_mir_size_bytes(info->size_bits);
     if (info->reg_class == ANVIL_MIR_REG_FPR) {
         if (assignment->phys_reg < 0 || assignment->phys_reg >= ARM64_NUMBERED_REGISTERS) {
             emit->failed = true;
@@ -1043,8 +1034,7 @@ static const char *mir_reg_name(arm64_mir_emit_t *emit,
 
 static const char *mir_gpr_scratch_name(uint16_t size_bits, int phys_reg)
 {
-    return mir_size_bytes(size_bits) <= 4 ? arm64_wreg_names[phys_reg]
-                                          : arm64_xreg_names[phys_reg];
+    return anvil_mir_size_bytes(size_bits) <= 4 ? arm64_wreg_names[phys_reg] : arm64_xreg_names[phys_reg];
 }
 
 static const char *mir_gpr_name_for_size(int phys_reg, int size)
@@ -1567,7 +1557,7 @@ static void mir_emit_copy(arm64_mir_emit_t *emit,
         return;
     }
 
-    int size = mir_size_bytes(dst_info->size_bits);
+    int size = anvil_mir_size_bytes(dst_info->size_bits);
     if (dst_info->reg_class == ANVIL_MIR_REG_FPR && src_info->reg_class == ANVIL_MIR_REG_FPR && size == 16) {
         /* All 128 bits (fmov d would clear the upper half). */
         anvil_strbuf_appendf(&emit->code, "\tmov v%d.16b, v%d.16b\n", dst_assignment->phys_reg, src_assignment->phys_reg);
@@ -2205,7 +2195,7 @@ static void mir_emit_carry_step(arm64_mir_emit_t *emit, const anvil_mir_instr_in
     const anvil_mir_vreg_info_t *def = mir_vreg_info_checked(emit, info->def);
     if (!def || emit->failed)
         return;
-    int size = mir_size_bytes(def->size_bits);
+    int size = anvil_mir_size_bytes(def->size_bits);
     anvil_mir_instr_info_t chained;
     int64_t y;
     if (carry.chained != SIZE_MAX && !mir_folded(emit, carry.chained) && anvil_mir_get_instr_info(emit->mir, carry.chained, &chained)) {
@@ -2801,7 +2791,8 @@ static void mir_emit_fp_constant(arm64_mir_emit_t *emit, anvil_mir_vreg_t def, c
 {
     const anvil_regalloc_assignment_t *assignment = mir_assignment_checked(emit, def);
     const char *dst = mir_reg_name(emit, def);
-    bool single = mir_size_bytes(info->size_bits) <= 4;
+    int size = anvil_mir_size_bytes(info->size_bits);
+    bool single = size <= 4;
     if (!assignment || emit->failed)
         return;
     uint64_t bits = anvil_mir_isel_fp_bits(info->size_bits, imm);
@@ -2810,7 +2801,7 @@ static void mir_emit_fp_constant(arm64_mir_emit_t *emit, anvil_mir_vreg_t def, c
         return;
     }
     if (arm64_fp_immediate((int64_t)bits, info->size_bits)) {
-        double value = anvil_fp_ieee_value(bits, single ? sizeof(float) : sizeof(double));
+        double value = anvil_fp_ieee_value(bits, (size_t)size);
         /* At most eight significant digits, exact in decimal. */
         anvil_strbuf_appendf(&emit->code, "\tfmov %s, #%.8f\n", dst, value);
         return;
@@ -2821,7 +2812,7 @@ static void mir_emit_fp_constant(arm64_mir_emit_t *emit, anvil_mir_vreg_t def, c
         anvil_strbuf_appendf(&emit->code, "\tfmov %s, %s\n", dst, scratch);
         return;
     }
-    const char *label = anvil_gnu_literal(&emit->literals, emit->abi->format, anvil_mir_func_name(emit->mir), bits, 0, single ? 4 : 8);
+    const char *label = anvil_gnu_literal(&emit->literals, emit->abi->format, anvil_mir_func_name(emit->mir), bits, 0, (unsigned)size);
     if (!label) {
         emit->failed = true;
         return;
@@ -2926,7 +2917,7 @@ static bool mir_takes_low_part(void *ctx, size_t index, const anvil_mir_instr_in
     (void)symbol;
     (void)offset;
     const anvil_mir_vreg_info_t *value_info = anvil_mir_get_vreg_info(mir, anvil_mir_isel_accessed_value(mir, index, info, use));
-    return value_info && address_align >= (uint32_t)mir_size_bytes(value_info->size_bits);
+    return value_info && address_align >= (uint32_t)anvil_mir_size_bytes(value_info->size_bits);
 }
 
 /* `op reg, [base, index, lsl #log2(scale)]`, the index being use
@@ -3056,7 +3047,7 @@ static bool mir_emit_pair(arm64_mir_emit_t *emit, size_t index, const anvil_mir_
     const anvil_regalloc_assignment_t *v = anvil_mir_get_assignment(emit->mir, value), *nv = anvil_mir_get_assignment(emit->mir, next_value);
     const anvil_mir_vreg_info_t *vi = anvil_mir_get_vreg_info(emit->mir, value), *nvi = anvil_mir_get_vreg_info(emit->mir, next_value);
     if (!b || !nb || !v || !nv || !vi || !nvi || b->spilled || nb->spilled || v->spilled || nv->spilled || b->phys_reg != nb->phys_reg ||
-        vi->reg_class != nvi->reg_class || mir_size_bytes(nvi->size_bits) != size)
+        vi->reg_class != nvi->reg_class || anvil_mir_size_bytes(nvi->size_bits) != size)
         return false;
     bool gpr = vi->reg_class == ANVIL_MIR_REG_GPR;
     /* Plain loads only (no sign extension); w/x by width. */
@@ -3115,7 +3106,7 @@ static void mir_emit_load(arm64_mir_emit_t *emit,
     const char *base = mir_reg_name(emit, ptr);
     if (!def_info || !def_assignment || emit->failed) return;
 
-    int size = mir_size_bytes(def_info->size_bits);
+    int size = anvil_mir_size_bytes(def_info->size_bits);
     bool is_signed = def_info->is_signed;
     int dst_phys = def_assignment->phys_reg, dst_size = size;
     anvil_mir_vreg_t loaded = info->def;
@@ -3132,7 +3123,7 @@ static void mir_emit_load(arm64_mir_emit_t *emit,
         if (wide_assignment && wide_assignment->phys_reg >= 0 && wide_assignment->phys_reg < ARM64_GENERAL_REGISTERS) {
             is_signed = extension.op == ANVIL_MIR_OP_SEXT;
             dst_phys = wide_assignment->phys_reg;
-            dst_size = mir_size_bytes(wide->size_bits);
+            dst_size = anvil_mir_size_bytes(wide->size_bits);
             loaded = extension.def;
             emit->skip[reader] = true;
         }
@@ -3182,7 +3173,7 @@ static void mir_emit_store(arm64_mir_emit_t *emit, size_t instr_index)
     const char *base = mir_reg_name(emit, ptr);
     if (!value_info || emit->failed) return;
 
-    int size = mir_size_bytes(value_info->size_bits);
+    int size = anvil_mir_size_bytes(value_info->size_bits);
     const char *src = mir_stored_name(emit, value, size);
     anvil_mir_instr_info_t info;
     int64_t offset = 0;
@@ -3232,7 +3223,7 @@ static void mir_emit_incoming_stack_arg(arm64_mir_emit_t *emit,
     const char *dst = mir_reg_name(emit, info->def);
     if (!def_info || !def_assignment || emit->failed) return;
 
-    int size = mir_size_bytes(def_info->size_bits);
+    int size = anvil_mir_size_bytes(def_info->size_bits);
     if (def_info->reg_class == ANVIL_MIR_REG_GPR &&
         def_info->is_signed && size == 4) {
         dst = arm64_xreg_names[def_assignment->phys_reg];
@@ -3270,7 +3261,7 @@ static bool mir_extension_copies(void *ctx, const anvil_mir_isel_facts_t *facts,
                                  const anvil_mir_vreg_info_t *src_info, const anvil_mir_vreg_info_t *dst_info)
 {
     (void)ctx;
-    return mir_extend_form(facts, src, src_info, mir_size_bytes(src_info->size_bits), mir_size_bytes(dst_info->size_bits), op == ANVIL_MIR_OP_SEXT) ==
+    return mir_extend_form(facts, src, src_info, anvil_mir_size_bytes(src_info->size_bits), anvil_mir_size_bytes(dst_info->size_bits), op == ANVIL_MIR_OP_SEXT) ==
            ARM64_EXTEND_COPY;
 }
 
@@ -3331,8 +3322,8 @@ static void mir_emit_gpr_extend(arm64_mir_emit_t *emit,
         return;
     }
 
-    int src_size = mir_size_bytes(src_info->size_bits);
-    int dst_size = mir_size_bytes(dst_info->size_bits);
+    int src_size = anvil_mir_size_bytes(src_info->size_bits);
+    int dst_size = anvil_mir_size_bytes(dst_info->size_bits);
     bool same = dst_assignment->phys_reg == src_assignment->phys_reg;
     arm64_extend_form_t form = mir_extend_form(&emit->isel, src, src_info, src_size, dst_size, sign_extend);
     /* An extension printing nothing (a copy in its own register) saves no
@@ -3535,7 +3526,7 @@ static void mir_emit_call_stack_arg(arm64_mir_emit_t *emit,
     const char *src = mir_reg_name(emit, value);
     if (!value_info || emit->failed) return;
 
-    int size = mir_size_bytes(value_info->size_bits);
+    int size = anvil_mir_size_bytes(value_info->size_bits);
     /* A sibling call's argument: where the function's own arrived. */
     if (info->tail && !anvil_mir_isel_stack_arg_in_place(&emit->isel, instr_index))
         emit->failed |= !mir_emit_incoming_stack_access(&emit->code, mir_store_op(value_info->reg_class, size), src, info->imm);
@@ -3560,7 +3551,7 @@ static void mir_emit_spill_load(arm64_mir_emit_t *emit,
 
     const char *dst = mir_reg_name(emit, info->def);
     if (emit->failed) return;
-    int size = mir_size_bytes(slot.size_bits);
+    int size = anvil_mir_size_bytes(slot.size_bits);
     arm64_emit_frame_access(&emit->code, mir_load_op(slot.reg_class, size, false), dst,
                           emit->spill_offsets[info->spill_slot]);
 }
@@ -3589,7 +3580,7 @@ static void mir_emit_spill_store(arm64_mir_emit_t *emit,
 
     const char *src = mir_reg_name(emit, src_vreg);
     if (emit->failed) return;
-    int size = mir_size_bytes(slot.size_bits);
+    int size = anvil_mir_size_bytes(slot.size_bits);
     arm64_emit_frame_access(&emit->code, mir_store_op(slot.reg_class, size), src,
                           emit->spill_offsets[info->spill_slot]);
 }
@@ -3609,13 +3600,13 @@ static void mir_emit_ret(arm64_mir_emit_t *emit,
 
         if (ret_info->reg_class == ANVIL_MIR_REG_FPR) {
             const char *src = mir_reg_name(emit, ret);
-            const char *dst = mir_size_bytes(ret_info->size_bits) <= 4 ? "s0" : "d0";
+            const char *dst = anvil_mir_size_bytes(ret_info->size_bits) <= 4 ? "s0" : "d0";
             if (assignment->phys_reg != 0) {
                 anvil_strbuf_appendf(&emit->code, "\tfmov %s, %s\n", dst, src);
             }
         } else {
             const char *src = mir_reg_name(emit, ret);
-            const char *dst = mir_size_bytes(ret_info->size_bits) <= 4 ? "w0" : "x0";
+            const char *dst = anvil_mir_size_bytes(ret_info->size_bits) <= 4 ? "w0" : "x0";
             if (assignment->phys_reg != 0) {
                 anvil_strbuf_appendf(&emit->code, "\tmov %s, %s\n", dst, src);
             }
