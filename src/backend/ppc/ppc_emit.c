@@ -158,11 +158,6 @@ static bool ppc_prefixed(const ppc_mir_emit_t *emit)
     return (emit->features & ANVIL_FEATURE_PPC_PREFIXED) != 0;
 }
 
-static bool ppc_simm34(int64_t value)
-{
-    return value >= -(INT64_C(1) << 33) && value < (INT64_C(1) << 33);
-}
-
 /* D-form instructions with a prefixed twin ('p' before the mnemonic). */
 static const char *const ppc_prefixable[] = {"li", "la", "addi", "lbz", "lhz", "lha", "lwz", "lwa", "ld", "stb", "sth", "stw", "std", "lfs", "lfd", "stfs", "stfd"};
 /* Prefixed instructions without one. */

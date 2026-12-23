@@ -1148,7 +1148,37 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   the register the result is fixed to (a returned value: `movl %edi, %eax;
   shll $4, %eax; subl %edi, %eax` with no copy after). `narrow_bits`/`narrow_regs` keep small
   values in the registers that have a form of their width (i386: bytes and
-  booleans in EAX-EDX); reloads follow the same rule.
+  booleans in EAX-EDX); reloads follow the same rule. A class config's
+  `aliases` (`anvil_regalloc_alias_t`) name registers that are registers of
+  another class too, one storage (the allocation records them on the
+  function, both ways; `anvil_mir_get_register_alias` and
+  `anvil_mir_registers_overlap` read them, `anvil_mir_mark_aliases` widens a
+  register mask by them): a value in either keeps the other from holding
+  anything where it lives (`register_held`), a clobber or printer scratch of
+  either destroys a value in both, and so does a call that preserves the
+  alias only in part (`register_survives`; printer scratch of the alias over
+  the value's whole interval), a fixed register displaces
+  the holder of its alias within that holder's class, views do not move
+  into a register whose alias holds a value, a loop split
+  (`anvil_mir_split_around_loops`) takes no register whose alias a value in
+  the loop holds, an instruction there writes or a call there keeps only in
+  part, and the verifier's clobber
+  check and register walk (`anvil_mir_register_walk_step`) count a write to
+  one as a write to both, and reject two values live into a block in one
+  storage. Reloads take no register with an alias (the pool registers
+  `reload_configs` adds skip them; `anvil_regalloc_allocate` and the spill
+  materialization refuse a spill scratch register with one), so the scratch
+  occupancy sees one class at a time; the reload into an instruction's
+  result register checks the other operands and the written registers
+  through the alias, and the reload cache forgets what a write to the alias
+  destroys. The printers' shared scans (`anvil_mir_isel_fold_reader`,
+  `anvil_mir_isel_keeps`, `anvil_mir_isel_next_gpr_access`,
+  `anvil_mir_isel_writes` and so the callee-saved registers a prologue
+  saves) see a write to a register's alias as a write to it. Only a target
+  with two classes over one register file needs aliases: x86 and ARM64 keep
+  scalar FP and vectors in one class; PowerPC's VSX registers vs0 to vs31 are
+  its FPRs (R101), and the z13 vector facility's V0 to V15 are SystemZ's F0
+  to F15 once its vectors are allocated (V4).
 - **Spill materialization** (`anvil_mir_materialize_spills`): inserts
   `SPILL_LOAD`/`SPILL_STORE` (or recomputes the value) in a register of the
   per-target scratch pool or, where every scratch register holds a value

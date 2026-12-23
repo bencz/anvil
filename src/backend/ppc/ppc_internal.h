@@ -341,6 +341,13 @@ static inline bool ppc_simm16(int64_t value)
     return anvil_mir_isel_fits_int16(value);
 }
 
+/* Whether `value` fits the 34-bit signed field of a prefixed form (ISA
+ * 3.1: pli, paddi, the prefixed loads and stores). */
+static inline bool ppc_simm34(int64_t value)
+{
+    return value >= -(INT64_C(1) << 33) && value < (INT64_C(1) << 33);
+}
+
 /* Register shape of a target for the shared aggregate helpers. */
 static inline anvil_agg_target_t ppc_agg_target_of(const anvil_ppc_target_desc_t *desc)
 {

@@ -859,6 +859,29 @@ static int fold_phys(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg)
     return anvil_mir_isel_register(mir, vreg);
 }
 
+/* Whether `mask` (registers of `reg_class`) names `phys` or the alias of
+ * register `phys` of `held_class`. */
+static bool names_storage(const anvil_mir_func_t *mir, const uint64_t mask[ANVIL_MIR_REG_CLASS_COUNT], anvil_mir_reg_class_t held_class, int phys)
+{
+    anvil_mir_reg_class_t other_class;
+    int other_reg;
+    if (phys >= 64 ? mask[held_class] != 0 : (mask[held_class] >> phys) & 1)
+        return true;
+    return anvil_mir_get_register_alias(mir, held_class, phys, &other_class, &other_reg) && (mask[other_class] >> other_reg & 1);
+}
+
+/* Whether the printed instruction `next` destroys register `phys` of
+ * `reg_class`: a clobber, printer scratch or result in it or its alias. */
+static bool overwrites_register(const anvil_mir_func_t *mir, const anvil_mir_instr_info_t *next, anvil_mir_reg_class_t reg_class, int phys)
+{
+    uint64_t lost[ANVIL_MIR_REG_CLASS_COUNT];
+    for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
+        lost[c] = next->clobbers[c] | next->scratch[c];
+    const anvil_mir_vreg_info_t *def = next->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, next->def);
+    int written = fold_phys(mir, next->def);
+    return names_storage(mir, lost, reg_class, phys) || (def && written >= 0 && anvil_mir_registers_overlap(mir, def->reg_class, written, reg_class, phys));
+}
+
 size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window, bool memory)
 {
     anvil_mir_instr_info_t info, next;
@@ -890,13 +913,9 @@ size_t anvil_mir_isel_fold_reader(const anvil_mir_func_t *mir, const anvil_mir_i
             return SIZE_MAX;
         if (silent(facts, &next))
             continue;
-        const anvil_mir_vreg_info_t *def = next.def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, next.def);
-        int written = fold_phys(mir, next.def);
+        /* A registerless operand (-2) holds nothing to keep. */
         for (size_t u = 0; u < info.num_uses; u++) {
-            if (read_phys[u] < 0)
-                continue;  /* registerless: nothing to keep */
-            uint64_t lost = next.clobbers[read_class[u]] | next.scratch[read_class[u]];
-            if ((read_phys[u] >= 64 ? lost != 0 : (lost >> read_phys[u]) & 1) || (def && def->reg_class == read_class[u] && written == read_phys[u]))
+            if (read_phys[u] >= 0 && overwrites_register(mir, &next, read_class[u], read_phys[u]))
                 return SIZE_MAX;
         }
     }
@@ -1027,9 +1046,7 @@ bool anvil_mir_isel_keeps(const anvil_mir_func_t *mir, const anvil_mir_isel_fact
             return false;
         if (silent(facts, &next))
             continue;
-        uint64_t lost = next.clobbers[held->reg_class] | next.scratch[held->reg_class];
-        const anvil_mir_vreg_info_t *def = next.def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, next.def);
-        if ((phys >= 64 ? lost != 0 : (lost >> phys) & 1) || (def && def->reg_class == held->reg_class && fold_phys(mir, next.def) == phys))
+        if (overwrites_register(mir, &next, held->reg_class, phys))
             return false;
     }
     return true;
@@ -1048,10 +1065,10 @@ size_t anvil_mir_isel_next_gpr_access(const anvil_mir_func_t *mir, size_t index,
         for (size_t use = 0; use < next.num_uses && !reads; use++) {
             anvil_mir_vreg_t vreg = anvil_mir_get_instr_use(mir, at, use);
             const anvil_mir_vreg_info_t *held = vreg == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, vreg);
-            reads = held && held->reg_class == ANVIL_MIR_REG_GPR && fold_phys(mir, vreg) == phys;
+            int read = fold_phys(mir, vreg);
+            reads = held && read >= 0 && anvil_mir_registers_overlap(mir, held->reg_class, read, ANVIL_MIR_REG_GPR, phys);
         }
-        const anvil_mir_vreg_info_t *def = next.def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, next.def);
-        bool written = def && def->reg_class == ANVIL_MIR_REG_GPR && fold_phys(mir, next.def) == phys;
+        bool written = overwrites_register(mir, &next, ANVIL_MIR_REG_GPR, phys);
         if (reads || written) {
             *writes = written;
             return at;
@@ -1217,12 +1234,13 @@ bool anvil_mir_isel_writes(const anvil_mir_func_t *mir, const anvil_mir_isel_fac
     for (size_t at = 0; at < anvil_mir_num_instrs(mir); at++) {
         if (!anvil_mir_get_instr_info(mir, at, &info))
             return true;
-        if (phys < 64 && ((info.scratch[reg_class] >> phys) & 1))
+        if (phys < 64 && names_storage(mir, info.scratch, reg_class, phys))
             return true;
         if (info.def == ANVIL_MIR_NO_VREG || silent(facts, &info))
             continue;
         const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, info.def);
-        if (def && !def->registerless && def->reg_class == reg_class && fold_phys(mir, info.def) == phys)
+        int written = fold_phys(mir, info.def);
+        if (def && written >= 0 && anvil_mir_registers_overlap(mir, def->reg_class, written, reg_class, phys))
             return true;
     }
     return false;

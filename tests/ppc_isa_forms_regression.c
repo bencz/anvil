@@ -662,6 +662,13 @@ static void test_pc_relative(void)
     expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10", GLOBAL_SWAPPED, "a byte-reversed load", "\tlwbrx", NULL, true);
     expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10", GLOBAL_SWAPPED, "a byte-reversed global", "\tpla", "counter@pcrel", true);
     disabled_features = 0;
+    /* Prefixed forms without PC-relative code: TOC-based ELFv2 code that still takes paddi. */
+    disabled_features = ANVIL_FEATURE_PPC_PCREL;
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10 without PC-relative code", GLOBAL_LOAD, "a global's value", "\tplwa", NULL, false);
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10 without PC-relative code", GLOBAL_LOAD, "a global's address", "\taddis", "@toc@ha", true);
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10 without PC-relative code", SIBLING, "a sibling call", "\tb s\n", NULL, true);
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10 without PC-relative code", WIDE_ADD, "an add of 100000", "\tpaddi", NULL, true);
+    disabled_features = 0;
     expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "power9", GLOBAL_SWAPPED, "a byte-reversed load", "\tlwbrx", NULL, true);
     expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "power9", GLOBAL_SWAPPED, "a byte-reversed global", "\tlwbrx", "@toc@l", false);
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {

@@ -1069,6 +1069,238 @@ static void test_linear_scan_respects_fixed_physical_registers(void)
     anvil_mir_func_destroy(fn);
 }
 
+/* GPR register 0 and FPR register 0 are one storage (an alias); each
+ * class has registers 0 and 1. */
+static const anvil_regalloc_alias_t shared_zero[] = {{.reg = 0, .other_class = ANVIL_MIR_REG_FPR, .other_reg = 0}};
+
+static bool allocate_aliased(anvil_mir_func_t *fn)
+{
+    anvil_regalloc_class_config_t configs[] = {
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .aliases = shared_zero, .num_aliases = 1},
+        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 2},
+    };
+    char error[256] = "";
+    bool ok = anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_regalloc_linear_scan_classes(fn, configs, 2) &&
+              anvil_mir_verify(fn, error, sizeof(error));
+    if (!ok && error[0])
+        fprintf(stderr, "aliased allocation: %s\n", error);
+    return ok;
+}
+
+static int assigned(const anvil_mir_func_t *fn, anvil_mir_vreg_t vreg)
+{
+    const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(fn, vreg);
+    return assignment && !assignment->spilled ? assignment->phys_reg : -1;
+}
+
+/* Registers of two classes sharing storage: values live together never
+ * hold both, a clobber of one destroys a value in the other, a fixed
+ * register displaces the holder of its alias into that holder's class, and
+ * an alias given twice (or two aliases of one register) is checked. */
+static void test_aliased_registers_share_storage(void)
+{
+    /* g takes GPR 0; f, live with it, cannot take FPR 0. */
+    anvil_mir_func_t *fn = anvil_mir_func_create("alias_live");
+    anvil_mir_vreg_t g = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), f = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64);
+    anvil_mir_vreg_t both[] = {g, f};
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, g, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, f, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, both, 2);
+    CHECK(allocate_aliased(fn), "aliased registers: allocation of two live values");
+    CHECK(assigned(fn, g) == 0 && assigned(fn, f) == 1, "aliased registers: a value live with the alias's holder takes another register");
+    anvil_mir_func_destroy(fn);
+
+    /* Values apart in time share the storage. */
+    fn = anvil_mir_func_create("alias_apart");
+    g = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    f = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, g, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &g, 1);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, f, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &f, 1);
+    CHECK(allocate_aliased(fn), "aliased registers: allocation of values apart");
+    CHECK(assigned(fn, g) == 0 && assigned(fn, f) == 0, "aliased registers: values apart share one storage");
+    anvil_mir_func_destroy(fn);
+
+    /* A clobber of GPR 0 while f lives keeps f out of FPR 0. */
+    fn = anvil_mir_func_create("alias_clobber");
+    f = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, f, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &f, 1);
+    CHECK(anvil_mir_set_instr_clobbers(fn, 1, ANVIL_MIR_REG_GPR, UINT64_C(1)), "aliased registers: a GPR clobber");
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &f, 1);
+    CHECK(allocate_aliased(fn), "aliased registers: allocation across a clobber of the alias");
+    CHECK(assigned(fn, f) == 1, "aliased registers: a clobber of the alias destroys the value");
+    anvil_mir_func_destroy(fn);
+
+    /* f holds FPR 0 when a value fixed in GPR 2, FPR 0's alias, starts: f
+     * moves within its own pool, past FPR 5, whose alias GPR 1 holds h. */
+    static const anvil_regalloc_alias_t two[] = {{.reg = 2, .other_class = ANVIL_MIR_REG_FPR, .other_reg = 0},
+                                                 {.reg = 1, .other_class = ANVIL_MIR_REG_FPR, .other_reg = 5}};
+    int gprs[] = {0, 1, 2}, fprs[] = {0, 5, 6};
+    anvil_regalloc_class_config_t displacing[] = {
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .phys_regs = gprs, .aliases = two, .num_aliases = 2},
+        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 3, .phys_regs = fprs},
+    };
+    fn = anvil_mir_func_create("alias_fixed");
+    anvil_mir_vreg_t h = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    f = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64);
+    g = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    CHECK(anvil_mir_set_fixed_reg(fn, g, 2) && anvil_mir_set_fixed_reg(fn, h, 1), "aliased registers: fixed GPRs");
+    anvil_mir_vreg_t three[] = {h, f, g};
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, h, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, f, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, g, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, three, 3);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    char displaced_error[256] = "";
+    CHECK(anvil_regalloc_linear_scan_classes(fn, displacing, 2) && anvil_mir_verify(fn, displaced_error, sizeof(displaced_error)),
+          "aliased registers: allocation around a fixed alias");
+    CHECK(assigned(fn, g) == 2 && assigned(fn, h) == 1 && assigned(fn, f) == 6,
+          "aliased registers: a fixed register moves the alias's holder within its class, past a register whose alias is held");
+    anvil_mir_func_destroy(fn);
+
+    /* The same alias from both classes is one alias; a second alias of one register is refused. */
+    fn = anvil_mir_func_create("alias_twice");
+    g = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, g, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &g, 1);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    static const anvil_regalloc_alias_t back[] = {{.reg = 0, .other_class = ANVIL_MIR_REG_GPR, .other_reg = 0}};
+    static const anvil_regalloc_alias_t other[] = {{.reg = 1, .other_class = ANVIL_MIR_REG_GPR, .other_reg = 0}};
+    anvil_regalloc_class_config_t same[] = {
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .aliases = shared_zero, .num_aliases = 1},
+        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 2, .aliases = back, .num_aliases = 1},
+    };
+    anvil_regalloc_class_config_t conflicting[] = {
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .aliases = shared_zero, .num_aliases = 1},
+        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 2, .aliases = other, .num_aliases = 1},
+    };
+    CHECK(anvil_regalloc_linear_scan_classes(fn, same, 2), "aliased registers: one alias given from both classes");
+    anvil_mir_reg_class_t other_class = ANVIL_MIR_REG_GPR;
+    int other_reg = -1;
+    CHECK(anvil_mir_get_register_alias(fn, ANVIL_MIR_REG_FPR, 0, &other_class, &other_reg) && other_class == ANVIL_MIR_REG_GPR && other_reg == 0 &&
+              anvil_mir_registers_overlap(fn, ANVIL_MIR_REG_GPR, 0, ANVIL_MIR_REG_FPR, 0) && !anvil_mir_registers_overlap(fn, ANVIL_MIR_REG_GPR, 1, ANVIL_MIR_REG_FPR, 1),
+          "aliased registers: the allocation answers which registers share storage");
+    CHECK(!anvil_regalloc_linear_scan_classes(fn, conflicting, 2), "aliased registers: two aliases of one register are refused");
+    CHECK(!anvil_mir_get_assignment(fn, g) && !anvil_mir_get_register_alias(fn, ANVIL_MIR_REG_FPR, 0, &other_class, &other_reg),
+          "aliased registers: a refused allocation leaves no assignment and no alias behind");
+    anvil_mir_func_destroy(fn);
+
+    /* Printer scratch of GPR 0 while f lives keeps f out of FPR 0. */
+    fn = anvil_mir_func_create("alias_scratch");
+    f = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, f, NULL, 0);
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &f, 1);
+    CHECK(anvil_mir_set_instr_scratch(fn, 1, ANVIL_MIR_REG_GPR, UINT64_C(1)), "aliased registers: a GPR printer scratch");
+    anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &f, 1);
+    CHECK(allocate_aliased(fn), "aliased registers: allocation across printer scratch of the alias");
+    CHECK(assigned(fn, f) == 1, "aliased registers: printer scratch of the alias destroys the value");
+    anvil_mir_func_destroy(fn);
+}
+
+/* Spills and reloads beside a register's alias: a reload takes no
+ * register with an alias (s reloads into GPR 1, beside f in FPR 0, the
+ * alias of GPR 0, with the scratch register held), and a spill scratch
+ * register with an alias is refused. */
+static void test_aliased_registers_and_reloads(void)
+{
+    for (int refused = 0; refused < 2; refused++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("alias_reload");
+        anvil_mir_vreg_t held = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), s = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t f = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64);
+        anvil_mir_vreg_t pair[] = {a, b}, last[] = {held, f};
+        CHECK(anvil_mir_set_fixed_reg(fn, held, 8) && anvil_mir_set_live_in(fn, held, true) && anvil_mir_set_fixed_reg(fn, f, 0) &&
+                  anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, s, 0) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, a, 8) &&
+                  anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, b, 16) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, pair, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, f, NULL, 0) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &s, 1) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, last, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+              "aliased reload MIR should be valid");
+        int alloc_regs[] = {0, 1}, scratch_regs[] = {8}, aliased_scratch[] = {0}, fpr_regs[] = {0, 1};
+        anvil_regalloc_class_config_t configs[] = {
+            {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = alloc_regs, .aliases = shared_zero, .num_aliases = 1},
+            {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 2, .phys_regs = fpr_regs},
+        };
+        anvil_regalloc_class_config_t scratch[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 1, .phys_regs = refused ? aliased_scratch : scratch_regs}};
+        bool allocated = anvil_regalloc_allocate(fn, configs, 2, scratch, 1);
+        if (refused) {
+            CHECK(!allocated, "aliased registers: a spill scratch register with an alias is refused");
+            anvil_mir_func_destroy(fn);
+            continue;
+        }
+        int reload = -1;
+        for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+            anvil_mir_instr_info_t info;
+            if (anvil_mir_get_instr_info(fn, i, &info) && info.op == ANVIL_MIR_OP_SPILL_LOAD)
+                reload = assigned(fn, info.def);
+        }
+        char error[256] = {0};
+        CHECK(allocated && reload == 1 && anvil_mir_verify(fn, error, sizeof(error)), "aliased registers: s reloads into GPR 1, not the alias of f's register");
+        if (error[0])
+            fprintf(stderr, "aliased reload: %s\n", error);
+        anvil_mir_func_destroy(fn);
+    }
+}
+
+/* A loop's split register avoids the alias of a register the loop keeps
+ * busy: v, spilled while four fixed values hold every GPR, may keep a
+ * register in the loop, but not GPR 3, whose alias FPR 0 holds x
+ * throughout (case 0), is clobbered by the loop's call (case 1), or keeps
+ * only its low 32 bits across that call (case 2). */
+static void test_aliased_registers_in_loop_splits(void)
+{
+    for (int busy = 0; busy < 3; busy++) {
+        static const anvil_regalloc_alias_t third[] = {{.reg = 3, .other_class = ANVIL_MIR_REG_FPR, .other_reg = 0}};
+        anvil_mir_func_t *fn = anvil_mir_func_create("alias_loop_split");
+        anvil_mir_block_t entry = anvil_mir_current_block(fn), guard = anvil_mir_add_block(fn, "guard"), body = anvil_mir_add_block(fn, "body"),
+                          done = anvil_mir_add_block(fn, "done");
+        anvil_mir_vreg_t v = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), held[4], n = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t one = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), sum = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t go = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8), more = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t x = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_FPR, 64);
+        bool built = anvil_mir_set_fixed_reg(fn, x, 0);
+        for (int k = 0; k < 4; k++) {
+            held[k] = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+            built = built && anvil_mir_set_fixed_reg(fn, held[k], k) && anvil_mir_set_live_in(fn, held[k], true);
+        }
+        anvil_mir_vreg_t all[] = {held[0], held[1], held[2], held[3], v}, count[] = {n, one}, add[] = {sum, v}, last[] = {sum, v, x};
+        built = built && anvil_mir_set_current_block(fn, entry) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, v, 0) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, all, 5) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, x, NULL, 0) &&
+                anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, n, 100) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, sum, 0) && anvil_mir_add_branch(fn, guard) &&
+                anvil_mir_set_current_block(fn, guard) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, one, 1) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_LT, go, count, 2) && anvil_mir_add_cond_branch(fn, go, body, done) && anvil_mir_set_current_block(fn, body) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, sum, add, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SUB, n, count, 2);
+        /* The loop's call clobbers FPR 0 (case 1) or FPR 1 (case 2). */
+        if (busy)
+            built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &n, 1) &&
+                    anvil_mir_set_instr_clobbers(fn, anvil_mir_num_instrs(fn) - 1, ANVIL_MIR_REG_FPR, busy == 1 ? UINT64_C(1) : UINT64_C(2));
+        built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_NE, more, count, 2) && anvil_mir_add_cond_branch(fn, more, body, done) &&
+                anvil_mir_set_current_block(fn, done) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, last, busy ? 2 : 3) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_registerless(fn, go, true) &&
+                anvil_mir_set_registerless(fn, more, true);
+        CHECK(built, "aliased loop-split MIR should be valid");
+        int alloc_regs[] = {0, 1, 2, 3}, scratch_regs[] = {8, 9}, fpr_regs[] = {0, 1};
+        anvil_regalloc_class_config_t configs[] = {
+            {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 4, .phys_regs = alloc_regs, .aliases = third, .num_aliases = 1},
+            {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = 2, .phys_regs = fpr_regs, .partially_preserved = busy == 2 ? UINT64_C(1) : 0, .preserved_bits = 32},
+        };
+        anvil_regalloc_class_config_t scratch[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = scratch_regs}};
+        char error[256] = {0};
+        CHECK(anvil_regalloc_allocate(fn, configs, 2, scratch, 1) && anvil_mir_verify(fn, error, sizeof(error)), "aliased loop-split MIR allocates and verifies");
+        if (error[0])
+            fprintf(stderr, "aliased loop split: %s\n", error);
+        for (size_t i = 0; i < anvil_mir_num_instrs(fn); i++) {
+            anvil_mir_instr_info_t info;
+            if (anvil_mir_get_instr_info(fn, i, &info) && info.def != ANVIL_MIR_NO_VREG && anvil_mir_get_vreg_info(fn, info.def)->reg_class == ANVIL_MIR_REG_GPR &&
+                info.block != entry)
+                CHECK(assigned(fn, info.def) != 3, "aliased registers: nothing past the entry writes GPR 3 while its alias is busy");
+        }
+        anvil_mir_func_destroy(fn);
+    }
+}
+
 static void test_linear_scan_moves_values_displaced_by_fixed_registers(void)
 {
     anvil_mir_func_t *fn = anvil_mir_func_create("mir_fixed_displace");
@@ -3137,6 +3369,9 @@ static void test_extensions_printed_as_copies_share_registers(void)
 
 int main(void)
 {
+    test_aliased_registers_share_storage();
+    test_aliased_registers_and_reloads();
+    test_aliased_registers_in_loop_splits();
     test_linear_scan_shares_registers_in_lifetime_holes();
     test_two_address_holes_and_commutative_hints();
     test_symbol_addresses_leave_loops();

@@ -230,17 +230,11 @@ static bool clobber_hits(const clobber_map_t *map, size_t position, const live_i
     return row == SIZE_MAX || (map->across[row * map->words + interval->vreg / 64] >> (interval->vreg % 64) & 1);
 }
 
-static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t reg_class, int reg, const live_interval_t *interval)
+/* Whether register `reg` of `reg_class`, the storage of `interval`'s value
+ * (its own register, or that register's alias), keeps it across the calls
+ * that preserve only part of it and across the clobbers of that key. */
+static bool storage_survives_clobbers(const clobber_map_t *map, anvil_mir_reg_class_t reg_class, int reg, const live_interval_t *interval)
 {
-    if (reg < 0)
-        return false;
-    if (reg >= ANVIL_MIR_CLASS_REGISTERS)
-        return true;
-    if (map->func && interval->vreg < map->func->num_vregs &&
-        anvil_mir_value_narrow(map->narrow_bits[reg_class], map->func->vregs[interval->vreg].size_bits) &&
-        !anvil_mir_register_narrow(map->narrow_bits[reg_class], map->narrow_regs[reg_class], reg))
-        return false;
-
     /* A value wider than a partially preserved register keeps must not
      * cross any call. */
     if (map->func && interval->vreg < map->func->num_vregs &&
@@ -271,9 +265,51 @@ static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t re
         else
             end = middle;
     }
-
     for (; first < map->offsets[key + 1] && map->positions[first] < interval->end; first++) {
         if (clobber_hits(map, map->positions[first], interval))
+            return false;
+    }
+    return true;
+}
+
+/* The first printer scratch of register `key` at an instruction whose
+ * result (written at 2i + 1) is at or after `start`. */
+static size_t first_scratch_reaching(const clobber_map_t *map, size_t key, size_t start)
+{
+    size_t first = map->scratch_offsets[key];
+    size_t end = map->scratch_offsets[key + 1];
+    while (first < end) {
+        size_t middle = first + (end - first) / 2;
+        if (map->scratch[middle] * 2 + 1 < start)
+            first = middle + 1;
+        else
+            end = middle;
+    }
+    return first;
+}
+
+static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t reg_class, int reg, const live_interval_t *interval)
+{
+    if (reg < 0)
+        return false;
+    if (reg >= ANVIL_MIR_CLASS_REGISTERS)
+        return true;
+    if (map->func && interval->vreg < map->func->num_vregs &&
+        anvil_mir_value_narrow(map->narrow_bits[reg_class], map->func->vregs[interval->vreg].size_bits) &&
+        !anvil_mir_register_narrow(map->narrow_bits[reg_class], map->narrow_regs[reg_class], reg))
+        return false;
+    if (!storage_survives_clobbers(map, reg_class, reg, interval))
+        return false;
+
+    /* The alias's clobbers destroy the value too, and its printer scratch
+     * anywhere the value is read, written or live. */
+    size_t key = anvil_mir_register_key(reg_class, reg);
+    size_t alias = map->func ? anvil_mir_register_alias(map->func, key) : SIZE_MAX;
+    if (alias != SIZE_MAX) {
+        if (!storage_survives_clobbers(map, anvil_mir_register_key_class(alias), anvil_mir_register_key_reg(alias), interval))
+            return false;
+        size_t at = first_scratch_reaching(map, alias, interval->start);
+        if (at < map->scratch_offsets[alias + 1] && map->scratch[at] * 2 <= interval->end)
             return false;
     }
 
@@ -281,16 +317,7 @@ static bool register_survives(const clobber_map_t *map, anvil_mir_reg_class_t re
      * at 2i) and its result (written at 2i + 1), but for the register the
      * printer forms that result in, and the one it reads an operand from
      * (which then holds that operand alone, live across or not). */
-    first = map->scratch_offsets[key];
-    end = map->scratch_offsets[key + 1];
-    while (first < end)
-    {
-        size_t middle = first + (end - first) / 2;
-        if (map->scratch[middle] * 2 + 1 < interval->start)
-            first = middle + 1;
-        else
-            end = middle;
-    }
+    size_t first = first_scratch_reaching(map, key, interval->start);
     for (; first < map->scratch_offsets[key + 1] && map->scratch[first] * 2 <= interval->end; first++) {
         size_t index = map->scratch[first];
         const anvil_mir_instr_t *instr = &map->func->instrs[index];
@@ -631,14 +658,14 @@ static bool live_overlap(const live_segments_t *segments, anvil_mir_vreg_t a, an
     return false;
 }
 
-/* Whether an active value other than `except` holds `reg` of `reg_class`
- * where `current` lives. */
+/* Whether an active value other than `except` holds `reg` of `reg_class`,
+ * or its alias, where `current` lives. */
 static bool register_held(const anvil_mir_func_t *func, const anvil_mir_vreg_t *active, size_t num_active, const live_segments_t *segments,
                           anvil_mir_reg_class_t reg_class, int reg, anvil_mir_vreg_t current, anvil_mir_vreg_t except)
 {
     for (size_t a = 0; a < num_active; a++) {
         const anvil_regalloc_assignment_t *assignment = &func->assignments[active[a]];
-        if (active[a] != except && !assignment->spilled && assignment->reg_class == reg_class && assignment->phys_reg == reg &&
+        if (active[a] != except && !assignment->spilled && anvil_mir_same_storage(func, assignment->reg_class, assignment->phys_reg, reg_class, reg) &&
             live_overlap(segments, active[a], current))
             return true;
     }
@@ -699,10 +726,11 @@ static int relocation_register(const anvil_mir_func_t *func, const anvil_mir_vre
         anvil_mir_vreg_t other = order[index];
         const anvil_regalloc_assignment_t *assignment = &func->assignments[other];
         if (other == displaced || assignment->spilled || assignment->phys_reg < 0 || assignment->phys_reg >= 64 ||
-            assignment->reg_class != config->reg_class || !live_overlap(segments, other, displaced))
+            !live_overlap(segments, other, displaced))
             continue;
-
-        busy |= UINT64_C(1) << assignment->phys_reg;
+        uint64_t held[ANVIL_MIR_REG_CLASS_COUNT] = {0};
+        anvil_mir_mark_storage(func, anvil_mir_register_key(assignment->reg_class, assignment->phys_reg), held);
+        busy |= held[config->reg_class];
     }
 
     for (int index = 0; index < config->num_phys_regs; index++)
@@ -981,9 +1009,8 @@ static bool active_with_phys_reg_in_class(const anvil_mir_func_t *func,
     for (size_t i = 0; i < num_active; i++) {
         const anvil_regalloc_assignment_t *assignment =
             &func->assignments[active[i]];
-        if (!assignment->spilled &&
-            assignment->reg_class == reg_class &&
-            assignment->phys_reg == phys_reg && live_overlap(segments, active[i], current)) {
+        if (!assignment->spilled && anvil_mir_same_storage(func, assignment->reg_class, assignment->phys_reg, reg_class, phys_reg) &&
+            live_overlap(segments, active[i], current)) {
             *out_index = i;
             return true;
         }
@@ -1354,11 +1381,18 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
             taken = other != src && other != d && view_of[other] != src && func->assignments[other].phys_reg == as->phys_reg &&
                     !func->assignments[other].spilled && live_overlap(segments, other, d);
         }
-        /* Views moved here earlier are not in the lists. */
+        /* Any value in the register's alias. */
+        size_t alias = anvil_mir_register_alias(func, key);
+        for (size_t k = alias != SIZE_MAX ? by_reg_offsets[alias] : 0; alias != SIZE_MAX && k < by_reg_offsets[alias + 1] && !taken; k++)
+            taken = !func->assignments[by_reg[k]].spilled && live_overlap(segments, by_reg[k], d);
+        /* Views moved here earlier are not in the lists: another view of
+         * the same source in the same register may share it. */
         for (size_t k = 0; k < num_moved && !taken; k++) {
             anvil_mir_vreg_t other = moved[k];
-            taken = other != d && view_of[other] != src && func->assignments[other].reg_class == vd->reg_class &&
-                    func->assignments[other].phys_reg == as->phys_reg && live_overlap(segments, other, d);
+            const anvil_regalloc_assignment_t *moved_to = &func->assignments[other];
+            bool same = moved_to->reg_class == vd->reg_class && moved_to->phys_reg == as->phys_reg;
+            taken = other != d && !(same && view_of[other] == src) &&
+                    anvil_mir_same_storage(func, moved_to->reg_class, moved_to->phys_reg, vd->reg_class, as->phys_reg) && live_overlap(segments, other, d);
         }
         if (taken)
             continue;
@@ -1375,6 +1409,47 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
     free(defs);
 }
 
+/* Records the configs' aliases on `func` (both ways), replacing the table
+ * only once the new one is complete; false on an invalid alias (a register
+ * out of range, an alias within one class, or a register with two
+ * aliases) or without memory. */
+static bool set_register_aliases(anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs)
+{
+    size_t count = 0;
+    for (size_t c = 0; c < num_configs; c++)
+        count += configs[c].num_aliases;
+    if (!count) {
+        free(func->register_aliases);
+        func->register_aliases = NULL;
+        return true;
+    }
+    size_t *aliases = malloc(ANVIL_MIR_REGISTER_KEYS * sizeof(*aliases));
+    if (!aliases)
+        return false;
+    for (size_t key = 0; key < ANVIL_MIR_REGISTER_KEYS; key++)
+        aliases[key] = SIZE_MAX;
+    for (size_t c = 0; c < num_configs; c++) {
+        for (size_t a = 0; a < configs[c].num_aliases; a++) {
+            const anvil_regalloc_alias_t *alias = &configs[c].aliases[a];
+            bool valid = (size_t)configs[c].reg_class < ANVIL_MIR_REG_CLASS_COUNT && (size_t)alias->other_class < ANVIL_MIR_REG_CLASS_COUNT &&
+                         alias->other_class != configs[c].reg_class && alias->reg >= 0 && alias->reg < ANVIL_MIR_CLASS_REGISTERS &&
+                         alias->other_reg >= 0 && alias->other_reg < ANVIL_MIR_CLASS_REGISTERS;
+            size_t key = valid ? anvil_mir_register_key(configs[c].reg_class, alias->reg) : 0;
+            size_t other = valid ? anvil_mir_register_key(alias->other_class, alias->other_reg) : 0;
+            /* The same alias given from both classes is one alias. */
+            if (!valid || (aliases[key] != SIZE_MAX && aliases[key] != other) || (aliases[other] != SIZE_MAX && aliases[other] != key)) {
+                free(aliases);
+                return false;
+            }
+            aliases[key] = other;
+            aliases[other] = key;
+        }
+    }
+    free(func->register_aliases);
+    func->register_aliases = aliases;
+    return true;
+}
+
 static bool linear_scan_classes_once(
     anvil_mir_func_t *func,
     const anvil_regalloc_class_config_t *configs,
@@ -1382,6 +1457,10 @@ static bool linear_scan_classes_once(
 {
     if (!func || !configs || num_configs == 0) return false;
     if (!anvil_mir_prepare_assignments(func)) return false;
+    if (!set_register_aliases(func, configs, num_configs)) {
+        anvil_mir_clear_allocations(func);
+        return false;
+    }
     if (func->num_vregs == 0) return true;
 
     clobber_map_t clobbers = { 0 };
@@ -1512,7 +1591,10 @@ static bool linear_scan_classes_once(
                     return false;
                 }
 
-                int moved = relocation_register(func, order, i, intervals, &segments, config, &clobbers, conflict, fixed_reg);
+                /* A holder of the register's alias moves within its own class. */
+                const anvil_regalloc_class_config_t *conflict_config = config_for_class(configs, num_configs, func->assignments[conflict].reg_class);
+                int taken = func->assignments[conflict].reg_class == reg_class ? fixed_reg : func->assignments[conflict].phys_reg;
+                int moved = relocation_register(func, order, i, intervals, &segments, conflict_config, &clobbers, conflict, taken);
                 if (moved >= 0)
                     assign_phys_reg(func, conflict, moved);
                 else if (mark_spilled(func, conflict)) {
@@ -1726,12 +1808,21 @@ bool anvil_regalloc_linear_scan_classes(anvil_mir_func_t *func, const anvil_rega
 }
 
 /* The registers reloads of each scratch class may take: its scratch
- * registers first, then the rest of its pool, each where no value occupies
- * it over the bundle (anvil_mir_materialize_spills checks), with the
- * class's narrow-register restriction.  False without memory. */
-static bool reload_configs(const anvil_regalloc_class_config_t *configs, size_t num_configs, const anvil_regalloc_class_config_t *scratch_configs,
-                           size_t num_scratch_configs, anvil_regalloc_class_config_t *reloads, int **registers)
+ * registers first, then the rest of its pool but for registers with an
+ * alias (func's), each where no value occupies it over the bundle
+ * (anvil_mir_materialize_spills checks), with the class's narrow-register
+ * restriction.  False without memory, or for a scratch register with an
+ * alias. */
+static bool reload_configs(const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs,
+                           const anvil_regalloc_class_config_t *scratch_configs, size_t num_scratch_configs, anvil_regalloc_class_config_t *reloads,
+                           int **registers)
 {
+    anvil_mir_reg_class_t other_class;
+    int other_reg;
+    /* The spill materialization refuses them too; refused here, the
+     * allocation fails before its retries. */
+    if (!anvil_mir_configs_alias_free(func, scratch_configs, num_scratch_configs))
+        return false;
     for (size_t j = 0; j < num_scratch_configs; j++) {
         reloads[j] = scratch_configs[j];
         const anvil_regalloc_class_config_t *pool = config_for_class(configs, num_configs, reloads[j].reg_class);
@@ -1749,7 +1840,7 @@ static bool reload_configs(const anvil_regalloc_class_config_t *configs, size_t 
             registers[j][count++] = phys_reg_at(&scratch_configs[j], k);
         for (int r = 0; r < pool_count; r++) {
             int reg = phys_reg_at(pool, r);
-            bool listed = false;
+            bool listed = anvil_mir_get_register_alias(func, pool->reg_class, reg, &other_class, &other_reg);
             for (int k = 0; k < count; k++)
                 listed |= registers[j][k] == reg;
             if (!listed)
@@ -1770,7 +1861,7 @@ static bool allocate_once(anvil_mir_func_t *func, const anvil_regalloc_class_con
 
     anvil_regalloc_class_config_t reloads[ANVIL_MIR_REG_CLASS_COUNT];
     int *reload_registers[ANVIL_MIR_REG_CLASS_COUNT] = { 0 };
-    bool ok = reload_configs(configs, num_configs, scratch_configs, num_scratch_configs, reloads, reload_registers) &&
+    bool ok = reload_configs(func, configs, num_configs, scratch_configs, num_scratch_configs, reloads, reload_registers) &&
               anvil_mir_split_around_loops(func, configs, num_configs, scratch_configs, num_scratch_configs);
     bool allocated = false;
 

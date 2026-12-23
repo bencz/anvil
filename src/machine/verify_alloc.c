@@ -5,6 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Whether `masks` (an instruction's clobbers or scratch, per class) name
+ * the register of `value`'s assignment's alias. */
+static bool alias_named(const anvil_mir_func_t *func, const uint64_t *masks, anvil_mir_vreg_t value)
+{
+    size_t alias = anvil_mir_register_alias(func, anvil_mir_assigned_register(func, value));
+    return alias != SIZE_MAX && (masks[anvil_mir_register_key_class(alias)] >> anvil_mir_register_key_reg(alias) & 1);
+}
+
 bool anvil_mir_verify_clobbers(const anvil_mir_func_t *func, char *error, size_t error_len)
 {
     if (!func->assignments || !func->num_vregs)
@@ -70,9 +78,8 @@ bool anvil_mir_verify_clobbers(const anvil_mir_func_t *func, char *error, size_t
                                 instr->def != value;
                 for (size_t operand = 0; operand < instr->num_uses && in_place; operand++)
                     in_place = operand == instr->operand_reg_index || instr->uses[operand] != value;
-                if (result || in_place)
-                    continue;
-                if (instr->scratch[func->vregs[value].reg_class] >> assignment->phys_reg & 1)
+                bool own = !result && !in_place && (instr->scratch[func->vregs[value].reg_class] >> assignment->phys_reg & 1);
+                if (own || alias_named(func, instr->scratch, (anvil_mir_vreg_t)value))
                 {
                     if (error && error_len)
                         snprintf(error, error_len, "instruction %zu uses register %d holding vreg %zu as scratch", index, assignment->phys_reg, value);
@@ -99,7 +106,7 @@ bool anvil_mir_verify_clobbers(const anvil_mir_func_t *func, char *error, size_t
                         continue;
 
                     anvil_mir_reg_class_t reg_class = func->vregs[value].reg_class;
-                    if (instr->clobbers[reg_class] & (UINT64_C(1) << assignment->phys_reg))
+                    if ((instr->clobbers[reg_class] & (UINT64_C(1) << assignment->phys_reg)) || alias_named(func, instr->clobbers, (anvil_mir_vreg_t)value))
                     {
                         if (error && error_len)
                             snprintf(error, error_len, "instruction %zu clobbers register %d holding live vreg %zu", index, assignment->phys_reg, value);
@@ -214,17 +221,26 @@ void anvil_mir_register_walk_enter(anvil_mir_register_walk_t *walk, size_t block
     }
 }
 
+/* A write to register `key` changes what its alias holds too. */
+static void walk_overwrite(anvil_mir_register_walk_t *walk, size_t key)
+{
+    walk->holds[key] = walk->next++;
+    walk->owner[key] = ANVIL_MIR_NO_VREG;
+    size_t alias = anvil_mir_register_alias(walk->func, key);
+    if (alias != SIZE_MAX) {
+        walk->holds[alias] = walk->next++;
+        walk->owner[alias] = ANVIL_MIR_NO_VREG;
+    }
+}
+
 void anvil_mir_register_walk_step(anvil_mir_register_walk_t *walk, const anvil_mir_instr_t *instr)
 {
     const anvil_mir_func_t *func = walk->func;
     for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++) {
         uint64_t written = anvil_mir_instr_overwrites(func, instr, (anvil_mir_reg_class_t)reg_class);
         for (size_t reg = 0; written; reg++, written >>= 1) {
-            if (!(written & 1))
-                continue;
-            size_t key = anvil_mir_register_key((anvil_mir_reg_class_t)reg_class, (int)reg);
-            walk->holds[key] = walk->next++;
-            walk->owner[key] = ANVIL_MIR_NO_VREG;
+            if (written & 1)
+                walk_overwrite(walk, anvil_mir_register_key((anvil_mir_reg_class_t)reg_class, (int)reg));
         }
     }
     size_t key = instr->def == ANVIL_MIR_NO_VREG ? SIZE_MAX : anvil_mir_assigned_register(func, instr->def);
@@ -237,7 +253,7 @@ void anvil_mir_register_walk_step(anvil_mir_register_walk_t *walk, const anvil_m
     bool same_width = instr->op == ANVIL_MIR_OP_COPY && held && func->vregs[source].reg_class == func->vregs[instr->def].reg_class &&
                       func->vregs[source].size_bits == func->vregs[instr->def].size_bits;
     if (!view)
-        walk->holds[key] = walk->next++;
+        walk_overwrite(walk, key);
     walk_give(walk, instr->def, key, same_width ? walk->equal[source] : 0);
 }
 
@@ -256,6 +272,14 @@ bool anvil_mir_verify_registers(const anvil_mir_func_t *func, char *error, size_
         if (first == SIZE_MAX)
             continue;
         anvil_mir_register_walk_enter(&walk, block);
+        /* Values live in at once in one storage (a register and its
+         * alias): no instruction of the walk wrote one over the other. */
+        for (size_t key = 0; valid && key < ANVIL_MIR_REGISTER_KEYS; key++) {
+            size_t alias = anvil_mir_register_alias(func, key);
+            if (alias != SIZE_MAX && walk.owner[key] != ANVIL_MIR_NO_VREG && walk.owner[alias] != ANVIL_MIR_NO_VREG)
+                valid = anvil_format_failure(error, error_len, "vregs %u and %u, live into block %zu, share one register's storage", (unsigned)walk.owner[key],
+                                             (unsigned)walk.owner[alias], block);
+        }
         for (size_t index = first; valid && index <= last; index++) {
             const anvil_mir_instr_t *instr = &func->instrs[index];
             if (instr->block != block)

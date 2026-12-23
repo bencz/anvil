@@ -174,6 +174,19 @@ typedef struct {
     int spill_slot;
 } anvil_regalloc_assignment_t;
 
+/* Register `reg` of a class config's class is register `other_reg` of
+ * `other_class` too: one storage, so a value in either keeps the other
+ * from holding anything where it lives, and a clobber, printer scratch or
+ * write of either destroys a value in both.  Neither may be a spill
+ * scratch register (anvil_regalloc_allocate refuses one); reloads take
+ * neither from the pool, and a reload into an instruction's own result
+ * register checks the alias. */
+typedef struct {
+    int reg;
+    anvil_mir_reg_class_t other_class;
+    int other_reg;
+} anvil_regalloc_alias_t;
+
 typedef struct {
     anvil_mir_reg_class_t reg_class;
     int num_phys_regs;
@@ -198,6 +211,10 @@ typedef struct {
      * instruction declares it (its result, clobbers or printer scratch), so
      * a reloaded value stays usable for later instructions of its block. */
     bool printer_declares_writes;
+    /* Registers of this class that share storage with another class's
+     * (each register at most one alias). */
+    const anvil_regalloc_alias_t *aliases;
+    size_t num_aliases;
 } anvil_regalloc_class_config_t;
 
 typedef struct {
@@ -683,6 +700,13 @@ bool anvil_regalloc_allocate(
 
 const anvil_regalloc_assignment_t *
 anvil_mir_get_assignment(const anvil_mir_func_t *func, anvil_mir_vreg_t vreg);
+/* The register of another class that shares storage with register `reg`
+ * of `reg_class` in the function's allocation (anvil_regalloc_alias_t):
+ * true with it in *other_class and *other_reg, false for none. */
+bool anvil_mir_get_register_alias(const anvil_mir_func_t *func, anvil_mir_reg_class_t reg_class, int reg, anvil_mir_reg_class_t *other_class,
+                                  int *other_reg);
+/* Whether two registers are one storage: the same register, or aliases. */
+bool anvil_mir_registers_overlap(const anvil_mir_func_t *func, anvil_mir_reg_class_t class_a, int a, anvil_mir_reg_class_t class_b, int b);
 size_t anvil_mir_num_spills(const anvil_mir_func_t *func);
 bool anvil_mir_get_spill_slot_info(const anvil_mir_func_t *func,
                                    int spill_slot,

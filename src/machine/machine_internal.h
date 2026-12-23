@@ -87,6 +87,9 @@ struct anvil_mir_func {
     size_t cap_vregs;
 
     anvil_regalloc_assignment_t *assignments;
+    /* Per register key, the key sharing its storage (the allocation's
+     * anvil_regalloc_alias_t), SIZE_MAX for none; NULL: no aliases. */
+    size_t *register_aliases;
     anvil_mir_spill_slot_info_t *spill_slots;
     size_t num_spills;
     size_t cap_spills;
@@ -122,6 +125,60 @@ static inline size_t anvil_mir_register_key(anvil_mir_reg_class_t reg_class, int
 {
     return (size_t)reg_class * ANVIL_MIR_CLASS_REGISTERS + (size_t)reg;
 }
+
+static inline anvil_mir_reg_class_t anvil_mir_register_key_class(size_t key)
+{
+    return (anvil_mir_reg_class_t)(key / ANVIL_MIR_CLASS_REGISTERS);
+}
+
+static inline int anvil_mir_register_key_reg(size_t key)
+{
+    return (int)(key % ANVIL_MIR_CLASS_REGISTERS);
+}
+
+/* The register key sharing storage with `key` (func->register_aliases),
+ * SIZE_MAX for none. */
+static inline size_t anvil_mir_register_alias(const anvil_mir_func_t *func, size_t key)
+{
+    return func->register_aliases && key < ANVIL_MIR_REGISTER_KEYS ? func->register_aliases[key] : SIZE_MAX;
+}
+
+/* Sets the bit of register `key` and of its alias in `masks` (registers
+ * per class). */
+static inline void anvil_mir_mark_storage(const anvil_mir_func_t *func, size_t key, uint64_t masks[ANVIL_MIR_REG_CLASS_COUNT])
+{
+    masks[anvil_mir_register_key_class(key)] |= UINT64_C(1) << anvil_mir_register_key_reg(key);
+    size_t alias = anvil_mir_register_alias(func, key);
+    if (alias != SIZE_MAX)
+        masks[anvil_mir_register_key_class(alias)] |= UINT64_C(1) << anvil_mir_register_key_reg(alias);
+}
+
+/* Adds to `masks` the alias of every register they name. */
+void anvil_mir_mark_aliases(const anvil_mir_func_t *func, uint64_t masks[ANVIL_MIR_REG_CLASS_COUNT]);
+
+/* The registers `instr` destroys in each class: its clobbers and printer
+ * scratch, and their aliases. */
+static inline void anvil_mir_instr_destroys(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, uint64_t masks[ANVIL_MIR_REG_CLASS_COUNT])
+{
+    for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++)
+        masks[reg_class] = instr->clobbers[reg_class] | instr->scratch[reg_class];
+    anvil_mir_mark_aliases(func, masks);
+}
+
+/* Whether register `a` of class `class_a` and `b` of `class_b` are one
+ * storage: the same register, or aliases (anvil_mir_registers_overlap). */
+static inline bool anvil_mir_same_storage(const anvil_mir_func_t *func, anvil_mir_reg_class_t class_a, int a, anvil_mir_reg_class_t class_b, int b)
+{
+    if (class_a == class_b && a == b)
+        return true;
+    if (!func->register_aliases || a < 0 || b < 0 || a >= ANVIL_MIR_CLASS_REGISTERS || b >= ANVIL_MIR_CLASS_REGISTERS)
+        return false;
+    return func->register_aliases[anvil_mir_register_key(class_a, a)] == anvil_mir_register_key(class_b, b);
+}
+
+/* Whether no register the configs list has an alias on `func` (spill
+ * scratch and reload registers must not). */
+bool anvil_mir_configs_alias_free(const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs);
 
 /* Narrow registers (a class config's narrow_bits and narrow_regs): whether
  * a value of `size_bits` may live only in them, and whether `reg` is one. */

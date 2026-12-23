@@ -65,6 +65,7 @@ void anvil_mir_func_destroy(anvil_mir_func_t *func)
     free(func->string_literals);
     free(func->vregs);
     free(func->assignments);
+    free(func->register_aliases);
     free(func->spill_slots);
     free(func->frame_slots);
     free(func->name);
@@ -2648,12 +2649,27 @@ static bool config_has_phys(const anvil_regalloc_class_config_t *config, int phy
     return false;
 }
 
+bool anvil_mir_configs_alias_free(const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs)
+{
+    anvil_mir_reg_class_t other_class;
+    int other_reg;
+    for (size_t c = 0; c < num_configs; c++)
+        for (size_t index = 0; index < (size_t)(configs[c].num_phys_regs > 0 ? configs[c].num_phys_regs : 0); index++)
+            if (anvil_mir_get_register_alias(func, configs[c].reg_class, config_phys_reg_at(&configs[c], index), &other_class, &other_reg))
+                return false;
+    return true;
+}
+
+/* Also refuses reload configs naming a register with an alias: the
+ * occupancy and the reload choices see one class at a time. */
 static bool build_scratch_occupancy(const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs,
                                     size_t num_configs, scratch_occupancy_t *out)
 {
     out->items = NULL;
     out->reach = NULL;
     out->count = 0;
+    if (!anvil_mir_configs_alias_free(func, configs, num_configs))
+        return false;
     size_t *slot = malloc((func->num_vregs ? func->num_vregs : 1) * sizeof(*slot));
     if (!slot)
         return false;
@@ -2856,6 +2872,7 @@ static void bundle_scratch(const anvil_mir_func_t *func, size_t index, uint64_t 
         if (!mir_bundle_continues(func, index))
             break;
     }
+    anvil_mir_mark_aliases(func, scratch);
 }
 
 /* Called for a bundle (instructions start..end) and class whose reloads
@@ -3670,6 +3687,23 @@ static int compare_split_candidates(const void *left, const void *right)
     return a->value < b->value ? -1 : a->value > b->value;
 }
 
+/* Whether a value of `size_bits` in register `reg` of `reg_class` loses
+ * bits at a call of the loop (calls[class]: an instruction there clobbers
+ * that class): the register, or its alias, is preserved only in part. */
+static bool split_loses_upper_bits(const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs, const bool *calls,
+                                   anvil_mir_reg_class_t reg_class, int reg, uint16_t size_bits)
+{
+    const anvil_regalloc_class_config_t *config = spill_config_for_class(configs, num_configs, reg_class);
+    if (config && calls[reg_class] && anvil_mir_loses_upper_bits(config->partially_preserved, config->preserved_bits, reg, size_bits))
+        return true;
+    anvil_mir_reg_class_t other_class;
+    int other_reg;
+    if (!anvil_mir_get_register_alias(func, reg_class, reg, &other_class, &other_reg))
+        return false;
+    const anvil_regalloc_class_config_t *other = spill_config_for_class(configs, num_configs, other_class);
+    return other && calls[other_class] && anvil_mir_loses_upper_bits(other->partially_preserved, other->preserved_bits, other_reg, size_bits);
+}
+
 static bool mir_in_loop(const mir_split_ctx_t *ctx, size_t l, anvil_mir_block_t block)
 {
     return anvil_loop_contains(&ctx->natural->loops, ctx->loops[l].index, block);
@@ -3679,7 +3713,7 @@ static void mir_mark_register(const anvil_mir_func_t *func, anvil_mir_vreg_t val
 {
     size_t key = anvil_mir_assigned_register(func, value);
     if (key != SIZE_MAX)
-        used[key / ANVIL_MIR_CLASS_REGISTERS] |= UINT64_C(1) << (key % ANVIL_MIR_CLASS_REGISTERS);
+        anvil_mir_mark_storage(func, key, used);
 }
 
 static void mir_mark_instr(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, uint64_t *used)
@@ -3688,8 +3722,10 @@ static void mir_mark_instr(const anvil_mir_func_t *func, const anvil_mir_instr_t
         mir_mark_register(func, instr->def, used);
     for (size_t use = 0; use < instr->num_uses; use++)
         mir_mark_register(func, instr->uses[use], used);
+    uint64_t written[ANVIL_MIR_REG_CLASS_COUNT];
+    anvil_mir_instr_destroys(func, instr, written);
     for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++)
-        used[reg_class] |= instr->clobbers[reg_class] | instr->scratch[reg_class];
+        used[reg_class] |= written[reg_class];
 }
 
 static void mir_mark_live(const anvil_mir_func_t *func, const uint64_t *live, size_t words, uint64_t *used)
@@ -3972,6 +4008,9 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
             for (size_t k = ctx.split_begin[meeting[m]]; k < ctx.split_end[meeting[m]]; k++) {
                 const mir_loop_split_t *split = &ctx.splits[k];
                 holders[func->vregs[split->value].reg_class][split->phys_reg]++;
+                size_t alias = anvil_mir_register_alias(func, anvil_mir_register_key(func->vregs[split->value].reg_class, split->phys_reg));
+                if (alias != SIZE_MAX)
+                    holders[anvil_mir_register_key_class(alias)][anvil_mir_register_key_reg(alias)]++;
                 if (!nested || !refs[split->value])
                     continue;
                 if (lend_reg[split->value] < 0)
@@ -4007,14 +4046,14 @@ bool anvil_mir_split_around_loops(anvil_mir_func_t *func, const anvil_regalloc_c
                         continue;
                     if (scratch_value_narrow(config, info->size_bits) && !scratch_phys_narrow(config, reg))
                         continue;
-                    if (calls[info->reg_class] && anvil_mir_loses_upper_bits(config->partially_preserved, config->preserved_bits, reg, info->size_bits))
+                    if (split_loses_upper_bits(func, configs, num_configs, calls, info->reg_class, reg, info->size_bits))
                         continue;
                     chosen = reg;
                 }
             }
             if (chosen < 0)
                 continue;
-            used[info->reg_class] |= UINT64_C(1) << chosen;
+            anvil_mir_mark_storage(func, anvil_mir_register_key(info->reg_class, chosen), used);
             if (ctx.num_splits == cap_splits) {
                 size_t grown_cap = cap_splits ? cap_splits * 2 : 16;
                 mir_loop_split_t *grown = realloc(ctx.splits, grown_cap * sizeof(*grown));
@@ -4548,6 +4587,8 @@ bool anvil_mir_split_spilled_intervals(anvil_mir_func_t *func, bool *changed)
     instructions = NULL;
     free(func->assignments);
     func->assignments = NULL;
+    free(func->register_aliases);
+    func->register_aliases = NULL;
     free(func->spill_slots);
     func->spill_slots = slots;
     slots = NULL;
@@ -4594,7 +4635,8 @@ static void reload_cache_forget_registers(reload_cache_t *cache, size_t reg_clas
             cache->value[reg_class][r] = ANVIL_MIR_NO_VREG;
 }
 
-/* `value` now lives in `temp`'s register (or, temp NONE, changed). */
+/* `value` now lives in `temp`'s register (or, temp NONE, changed), which
+ * no longer holds what its alias held. */
 static void reload_cache_note(reload_cache_t *cache, const anvil_mir_func_t *func, anvil_mir_vreg_t value, anvil_mir_vreg_t temp)
 {
     size_t reg_class = func->vregs[value].reg_class;
@@ -4602,6 +4644,10 @@ static void reload_cache_note(reload_cache_t *cache, const anvil_mir_func_t *fun
         if (cache->value[reg_class][r] == value)
             cache->value[reg_class][r] = ANVIL_MIR_NO_VREG;
     int phys = temp != ANVIL_MIR_NO_VREG ? func->assignments[temp].phys_reg : -1;
+    anvil_mir_reg_class_t other_class;
+    int other_reg;
+    if (anvil_mir_get_register_alias(func, (anvil_mir_reg_class_t)reg_class, phys, &other_class, &other_reg))
+        cache->value[other_class][other_reg] = ANVIL_MIR_NO_VREG;
     if (cache->enabled[reg_class] && phys >= 0 && phys < 64) {
         cache->value[reg_class][phys] = value;
         cache->temp[reg_class][phys] = temp;
@@ -4609,19 +4655,23 @@ static void reload_cache_note(reload_cache_t *cache, const anvil_mir_func_t *fun
 }
 
 /* What an instruction writes: its result's register, its clobbers and its
- * printer scratch. */
+ * printer scratch, and their aliases. */
 static void reload_cache_forget_writes(reload_cache_t *cache, const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
 {
+    uint64_t written[ANVIL_MIR_REG_CLASS_COUNT];
+    anvil_mir_instr_destroys(func, instr, written);
+    size_t key = instr->def != ANVIL_MIR_NO_VREG ? anvil_mir_assigned_register(func, instr->def) : SIZE_MAX;
+    if (key != SIZE_MAX)
+        anvil_mir_mark_storage(func, key, written);
     for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
-        reload_cache_forget_registers(cache, c, instr->clobbers[c] | instr->scratch[c]);
-    if (instr->def != ANVIL_MIR_NO_VREG && !func->assignments[instr->def].spilled && func->assignments[instr->def].phys_reg >= 0 &&
-        func->assignments[instr->def].phys_reg < 64)
-        reload_cache_forget_registers(cache, func->vregs[instr->def].reg_class, UINT64_C(1) << func->assignments[instr->def].phys_reg);
+        reload_cache_forget_registers(cache, c, written[c]);
 }
 
 /* The register `instr`'s first operand may reload into: its result's,
  * where it computes into its first operand and the result has a register
- * of that operand's class and width that no other operand holds; -1. */
+ * of that operand's class and width that no other operand holds (nor its
+ * alias), with no clobber or printer scratch in the class (nor of the
+ * alias); -1. */
 static int mir_result_reload_register(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr)
 {
     if (!anvil_mir_op_overwrites_first(instr->op) || instr->def == ANVIL_MIR_NO_VREG || !instr->num_uses || assignment_is_spilled(func, instr->def))
@@ -4631,10 +4681,14 @@ static int mir_result_reload_register(const anvil_mir_func_t *func, const anvil_
     if (reg < 0 || reg >= 64 || result->reg_class != first->reg_class || result->size_bits != first->size_bits || result->has_fixed_reg ||
         instr->clobbers[result->reg_class] || instr->scratch[result->reg_class])
         return -1;
+    uint64_t written[ANVIL_MIR_REG_CLASS_COUNT];
+    anvil_mir_instr_destroys(func, instr, written);
+    if (written[result->reg_class] >> reg & 1)
+        return -1;
     for (size_t u = 1; u < instr->num_uses; u++) {
         anvil_mir_vreg_t use = instr->uses[u];
-        if (use == instr->uses[0] || (!assignment_is_spilled(func, use) && func->vregs[use].reg_class == result->reg_class &&
-                                      func->assignments[use].phys_reg == reg))
+        if (use == instr->uses[0] || (!assignment_is_spilled(func, use) &&
+                                      anvil_mir_same_storage(func, func->vregs[use].reg_class, func->assignments[use].phys_reg, result->reg_class, reg)))
             return -1;
     }
     return reg;
@@ -4999,6 +5053,8 @@ void anvil_mir_clear_allocations(anvil_mir_func_t *func)
     if (!func) return;
     free(func->assignments);
     func->assignments = NULL;
+    free(func->register_aliases);
+    func->register_aliases = NULL;
     if (func->num_pinned_spills)
     {
         func->num_spills = func->num_pinned_spills;
@@ -5028,6 +5084,39 @@ bool anvil_mir_prepare_assignments(anvil_mir_func_t *func)
     }
 
     return true;
+}
+
+bool anvil_mir_get_register_alias(const anvil_mir_func_t *func, anvil_mir_reg_class_t reg_class, int reg, anvil_mir_reg_class_t *other_class,
+                                  int *other_reg)
+{
+    if (!func || (size_t)reg_class >= ANVIL_MIR_REG_CLASS_COUNT || reg < 0 || reg >= ANVIL_MIR_CLASS_REGISTERS)
+        return false;
+    size_t alias = anvil_mir_register_alias(func, anvil_mir_register_key(reg_class, reg));
+    if (alias == SIZE_MAX)
+        return false;
+    *other_class = anvil_mir_register_key_class(alias);
+    *other_reg = anvil_mir_register_key_reg(alias);
+    return true;
+}
+
+bool anvil_mir_registers_overlap(const anvil_mir_func_t *func, anvil_mir_reg_class_t class_a, int a, anvil_mir_reg_class_t class_b, int b)
+{
+    return func && (size_t)class_a < ANVIL_MIR_REG_CLASS_COUNT && (size_t)class_b < ANVIL_MIR_REG_CLASS_COUNT &&
+           anvil_mir_same_storage(func, class_a, a, class_b, b);
+}
+
+void anvil_mir_mark_aliases(const anvil_mir_func_t *func, uint64_t masks[ANVIL_MIR_REG_CLASS_COUNT])
+{
+    if (!func->register_aliases)
+        return;
+    /* Aliases are symmetric and single, so one pass over the original
+     * masks is the closure. */
+    uint64_t original[ANVIL_MIR_REG_CLASS_COUNT];
+    memcpy(original, masks, sizeof(original));
+    for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++)
+        for (int reg = 0; reg < ANVIL_MIR_CLASS_REGISTERS; reg++)
+            if (original[reg_class] >> reg & 1)
+                anvil_mir_mark_storage(func, anvil_mir_register_key((anvil_mir_reg_class_t)reg_class, reg), masks);
 }
 
 const anvil_regalloc_assignment_t *
