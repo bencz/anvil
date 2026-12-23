@@ -133,7 +133,7 @@ static bool ppc_expensive_constant(void *user, anvil_mir_reg_class_t reg_class, 
         return ppc_fp_constant_in_pool(anvil_mir_func_cpu_features(mir), size_bits, value);
     if (reg_class != ANVIL_MIR_REG_GPR)
         return true;
-    return !(value >= -32768 && value <= 32767) && !((value & 0xffff) == 0 && value >= INT32_MIN && value <= INT32_MAX);
+    return !ppc_simm16(value) && !((value & 0xffff) == 0 && value >= INT32_MIN && value <= INT32_MAX);
 }
 
 bool anvil_ppc_regalloc_mir(anvil_mir_func_t *mir, anvil_ppc_variant_t variant)

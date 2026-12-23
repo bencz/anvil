@@ -44,6 +44,7 @@ CORE_SRCS = \
 
 BACKEND_SRCS = \
 	$(SRC_DIR)/backend/common/gnu_data.c \
+	$(SRC_DIR)/backend/common/asm_addend.c \
 	$(SRC_DIR)/backend/common/abi_layout.c \
 	$(SRC_DIR)/backend/common/aggregate_mir.c \
 	$(SRC_DIR)/backend/common/decimal_mir.c \
@@ -233,6 +234,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/abi_plan_regression \
 	$(BUILD_DIR)/tests/optimization_pipeline_regression \
 	$(BUILD_DIR)/tests/call_effects_regression \
+	$(BUILD_DIR)/tests/cse_table_regression \
 	$(BUILD_DIR)/tests/core_arm64_regression \
 	$(BUILD_DIR)/tests/ir_verifier_regression \
 	$(BUILD_DIR)/tests/optimizer_regression \

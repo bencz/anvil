@@ -1,4 +1,5 @@
 #include "../ppc_internal.h"
+#include "../../common/asm_addend.h"
 #include "../../common/obj_format.h"
 
 static void emit_function_header(ppc_mir_emit_t *emit)
@@ -43,10 +44,8 @@ static void emit_symbol_address(ppc_mir_emit_t *emit, const char *dst, const cha
         return;
     }
     char target[512];
-    if (addend)
-        snprintf(target, sizeof(target), "%s%+lld", symbol, (long long)addend);
-    else
-        snprintf(target, sizeof(target), "%s", symbol);
+    char text[ANVIL_ASM_ADDEND_SIZE];
+    snprintf(target, sizeof(target), "%s%s", symbol, anvil_asm_addend(text, addend));
     if (!got) {
         elf32_pc_relative(emit, dst, target);
     } else {

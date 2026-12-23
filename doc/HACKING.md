@@ -102,7 +102,8 @@ anvil/
 │       │   ├── ir_lower_pair.c          # SELECT and 64-bit word pairs on 32-bit targets
 │       │   ├── ir_lower_bits.c          # Bit counts and byte swaps: priced forms, generic sequences, reversed accesses
 │       │   ├── decimal_mir.c, decimal_mir.h # Decimal operations a target's instructions take
-│       │   └── gnu_data.c, gnu_data.h # GAS data emission with symbol callback
+│       │   ├── gnu_data.c, gnu_data.h # GAS data emission with symbol callback
+│       │   └── asm_addend.c, asm_addend.h # Symbol addend text of every printer, GAS and HLASM
 │       ├── x86/                      # x86 family (32-bit and 64-bit)
 │       │   ├── x86_32_lower.c, x86_64_lower.c
 │       │   ├── x86_32_legal.c, x86_64_legal.c

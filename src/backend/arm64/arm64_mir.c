@@ -19,6 +19,7 @@
 #include "../common/mir_legal.h"
 #include "../common/branch_reach.h"
 #include "../common/gnu_data.h"
+#include "../common/asm_addend.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -627,8 +628,7 @@ bool anvil_arm64_verify_mir_legal(const anvil_mir_func_t *mir, char *error, size
         .name = "ARM64",
         .widths = {[ANVIL_MIR_REG_GPR] = ANVIL_MIR_WIDTH(8) | ANVIL_MIR_WIDTH(16) | ANVIL_MIR_WIDTH(32) | ANVIL_MIR_WIDTH(64),
                    [ANVIL_MIR_REG_FPR] = ANVIL_MIR_WIDTH(32) | ANVIL_MIR_WIDTH(64) | ANVIL_MIR_WIDTH(128)},
-        /* x0-x30 (31 is SP or XZR), v0-v31. */
-        .num_regs = {[ANVIL_MIR_REG_GPR] = 31, [ANVIL_MIR_REG_FPR] = 32},
+        .num_regs = {[ANVIL_MIR_REG_GPR] = ARM64_GENERAL_REGISTERS, [ANVIL_MIR_REG_FPR] = ARM64_NUMBERED_REGISTERS},
         .pointer_bits = 64,
         .fp_vector_widths = ANVIL_MIR_WIDTH(128),
         /* Naturally aligned for the value (ABIs may pack narrow arguments below a doubleword). */
@@ -754,8 +754,8 @@ typedef struct {
     size_t num_spill_offsets;
     int *frame_slot_offsets;
     size_t num_frame_slot_offsets;
-    int gpr_save_offsets[32];
-    int fpr_save_offsets[32];
+    int gpr_save_offsets[ARM64_NUMBERED_REGISTERS];
+    int fpr_save_offsets[ARM64_NUMBERED_REGISTERS];
     int outgoing_size;
     int frame_size;
     bool has_frame;
@@ -967,7 +967,7 @@ static const char *mir_reg_name(arm64_mir_emit_t *emit,
 
     int size = mir_size_bytes(info->size_bits);
     if (info->reg_class == ANVIL_MIR_REG_FPR) {
-        if (assignment->phys_reg < 0 || assignment->phys_reg >= 32) {
+        if (assignment->phys_reg < 0 || assignment->phys_reg >= ARM64_NUMBERED_REGISTERS) {
             emit->failed = true;
             return "?";
         }
@@ -975,7 +975,7 @@ static const char *mir_reg_name(arm64_mir_emit_t *emit,
                          : size <= 8 ? arm64_dreg_names[assignment->phys_reg] : arm64_qreg_names[assignment->phys_reg];
     }
 
-    if (assignment->phys_reg < 0 || assignment->phys_reg > 30) {
+    if (assignment->phys_reg < 0 || assignment->phys_reg >= ARM64_GENERAL_REGISTERS) {
         emit->failed = true;
         return "?";
     }
@@ -1235,17 +1235,17 @@ bool arm64_register_name(const char *name)
         if (!strcmp(lower, special[i]))
             return true;
     /* b, h, s, d, q (FP and SIMD scalars), v (vectors), w, x (general),
-     * z (scalable vectors) 0-31; p (predicates) 0-15. */
+     * z (scalable vectors) and p (predicates). */
     char kind = lower[0];
     if (!kind || !strchr("bhsdqvwxzp", kind) || !name[1] || (name[1] == '0' && name[2]))
         return false;
     unsigned number = 0;
     for (const char *digit = name + 1; *digit; digit++) {
-        if (*digit < '0' || *digit > '9' || number > 31)
+        if (*digit < '0' || *digit > '9' || number >= ARM64_NUMBERED_REGISTERS)
             return false;
         number = number * 10 + (unsigned)(*digit - '0');
     }
-    return number < (kind == 'p' ? 16u : 32u);
+    return number < (kind == 'p' ? ARM64_PREDICATE_REGISTERS : ARM64_NUMBERED_REGISTERS);
 }
 
 /* `symbol` as the assembler reads it: the ABI's prefix (not on a local
@@ -1275,7 +1275,7 @@ static const char *mir_cmp_cond(anvil_mir_opcode_t op)
 
 static bool mir_prepare_frame(arm64_mir_emit_t *emit)
 {
-    for (size_t i = 0; i < 32; i++) {
+    for (size_t i = 0; i < ARM64_NUMBERED_REGISTERS; i++) {
         emit->gpr_save_offsets[i] = -1;
         emit->fpr_save_offsets[i] = -1;
     }
@@ -1285,7 +1285,7 @@ static bool mir_prepare_frame(arm64_mir_emit_t *emit)
 
     /* Callee-saved registers the function uses, given slots in register
      * order so that neighbours pair up (mir_emit_saves). */
-    int offset = 0, saved[32];
+    int offset = 0, saved[ARM64_NUMBERED_REGISTERS];
     const arm64_register_convention_t *registers = &arm64_aapcs64_registers;
     size_t count = anvil_mir_isel_saved_registers(emit->mir, &emit->isel, ANVIL_MIR_REG_GPR, registers->gprs, (size_t)registers->num_gprs,
                                                   registers->call_gpr_clobbers, saved);
@@ -1309,7 +1309,7 @@ static bool mir_prepare_frame(arm64_mir_emit_t *emit)
     /* Only saves, in whole pairs per class, and sp never moves otherwise:
      * each pair goes with a pre-indexed stp. */
     int gprs = 0, fprs = 0;
-    for (int reg = 0; reg < 32; reg++) {
+    for (int reg = 0; reg < ARM64_NUMBERED_REGISTERS; reg++) {
         gprs += emit->gpr_save_offsets[reg] >= 0;
         fprs += emit->fpr_save_offsets[reg] >= 0;
     }
@@ -1332,7 +1332,7 @@ static bool mir_prepare_frame(arm64_mir_emit_t *emit)
  * reverse. */
 static void mir_push_saves(arm64_mir_emit_t *emit, const int *offsets, const char *const *names, int first, int last, bool store, bool cfi)
 {
-    int regs[32], count = 0;
+    int regs[ARM64_NUMBERED_REGISTERS], count = 0;
     for (int reg = first; reg <= last; reg++)
         if (offsets[reg] >= 0)
             regs[count++] = reg;
@@ -2561,15 +2561,7 @@ static void mir_emit_fp_constant(arm64_mir_emit_t *emit, anvil_mir_vreg_t def, c
         return;
     }
     if (arm64_fp_immediate((int64_t)bits, info->size_bits)) {
-        double value;
-        if (single) {
-            float narrow;
-            uint32_t word = (uint32_t)bits;
-            memcpy(&narrow, &word, sizeof(narrow));
-            value = narrow;
-        } else {
-            memcpy(&value, &bits, sizeof(value));
-        }
+        double value = anvil_fp_ieee_value(bits, single ? sizeof(float) : sizeof(double));
         /* At most eight significant digits, exact in decimal. */
         anvil_strbuf_appendf(&emit->code, "\tfmov %s, #%.8f\n", dst, value);
         return;
@@ -2615,15 +2607,13 @@ static void mir_emit_mov(arm64_mir_emit_t *emit,
 static void mir_symbol_part(arm64_mir_emit_t *emit, const char *format, const char *symbol, int64_t offset)
 {
     char spelled[512];
-    char text[540];
+    char addend[ANVIL_ASM_ADDEND_SIZE];
+    char text[sizeof(spelled) + sizeof(addend)];
     if (!mir_symbol_spelling(emit, symbol, spelled, sizeof(spelled))) {
         emit->failed = true;
         return;
     }
-    if (offset)
-        snprintf(text, sizeof(text), "%s%+lld", spelled, (long long)offset);
-    else
-        snprintf(text, sizeof(text), "%s", spelled);
+    snprintf(text, sizeof(text), "%s%s", spelled, anvil_asm_addend(addend, offset));
     anvil_strbuf_appendf(&emit->code, format, text);
 }
 
@@ -2925,7 +2915,7 @@ static void mir_emit_load(arm64_mir_emit_t *emit,
     if (reader != SIZE_MAX) {
         const anvil_mir_vreg_info_t *wide = anvil_mir_get_vreg_info(emit->mir, extension.def);
         const anvil_regalloc_assignment_t *wide_assignment = anvil_mir_get_assignment(emit->mir, extension.def);
-        if (wide_assignment && wide_assignment->phys_reg >= 0 && wide_assignment->phys_reg <= 30) {
+        if (wide_assignment && wide_assignment->phys_reg >= 0 && wide_assignment->phys_reg < ARM64_GENERAL_REGISTERS) {
             is_signed = extension.op == ANVIL_MIR_OP_SEXT;
             dst_phys = wide_assignment->phys_reg;
             dst_size = mir_size_bytes(wide->size_bits);

@@ -1,4 +1,5 @@
 #include "../systemz_internal.h"
+#include "../../common/asm_addend.h"
 
 static void systemz_emit_data_int(anvil_strbuf_t *out, size_t size, int64_t value)
 {
@@ -121,18 +122,17 @@ static bool systemz_emit_global_initializer(anvil_strbuf_t *out, anvil_type_t *t
          * binary32 / binary64 value; %g kept only 6 significant digits. */
         if (!anvil_fp_format_is_ieee(fp_format) && (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64)) {
             uint64_t bits;
-            size_t size = type->kind == ANVIL_TYPE_F32 ? 4 : 8;
-            double value = size == 4 ? (double)(float)init->data.f : init->data.f;
+            size_t size = type->kind == ANVIL_TYPE_F32 ? sizeof(float) : sizeof(double);
+            double value = size == sizeof(float) ? (double)(float)init->data.f : init->data.f;
             if (!anvil_fp_hfp_bits(value, size, &bits))
                 return false;
-            if (size == 4)
+            if (size == sizeof(float))
                 anvil_strbuf_appendf(out, "DC    XL4'%08X'\n", (unsigned)bits);
             else
                 anvil_strbuf_appendf(out, "DC    XL8'%016llX'\n", (unsigned long long)bits);
         } else if (type->kind == ANVIL_TYPE_F32) {
             float value = (float)init->data.f;
-            uint32_t bits;
-            memcpy(&bits, &value, sizeof(bits));
+            uint64_t bits = anvil_fp_ieee_bits(init->data.f, sizeof(float));
             /* NaN and infinities have no decimal spelling: emit their bits. */
             if (value - value != 0.0f)
                 anvil_strbuf_appendf(out, "DC    XL4'%08X'\n", (unsigned)bits);
@@ -140,8 +140,7 @@ static bool systemz_emit_global_initializer(anvil_strbuf_t *out, anvil_type_t *t
                 anvil_strbuf_appendf(out, "DC    EB'%.9g'\n", (double)value);
         } else if (type->kind == ANVIL_TYPE_F64) {
             double value = init->data.f;
-            uint64_t bits;
-            memcpy(&bits, &value, sizeof(bits));
+            uint64_t bits = anvil_fp_ieee_bits(value, sizeof(double));
             if (value - value != 0.0)
                 anvil_strbuf_appendf(out, "DC    XL8'%016llX'\n", (unsigned long long)bits);
             else
@@ -176,14 +175,8 @@ static bool systemz_emit_global_initializer(anvil_strbuf_t *out, anvil_type_t *t
             return false;
         char upper[16];
         systemz_symbol_name(upper, sizeof(upper), init->data.reloc.symbol->name);
-        anvil_strbuf_appendf(out, "DC    %s(%s", pointer_size == 8 ? "AD" : "A", upper);
-        if (init->data.reloc.addend > 0)
-            anvil_strbuf_appendf(out, "+%lld", (long long)init->data.reloc.addend);
-        else if (init->data.reloc.addend < 0) {
-            uint64_t magnitude = UINT64_C(0) - (uint64_t)init->data.reloc.addend;
-            anvil_strbuf_appendf(out, "-%llu", (unsigned long long)magnitude);
-        }
-        anvil_strbuf_append(out, ")\n");
+        char addend[ANVIL_ASM_ADDEND_SIZE];
+        anvil_strbuf_appendf(out, "DC    %s(%s%s)\n", pointer_size == 8 ? "AD" : "A", upper, anvil_asm_addend(addend, init->data.reloc.addend));
         return !out->failed;
     }
     case ANVIL_VAL_CONST_ARRAY:

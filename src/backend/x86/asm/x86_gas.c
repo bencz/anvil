@@ -1,4 +1,5 @@
 #include "x86_gas.h"
+#include "../../common/asm_addend.h"
 #include "../x86_address.h"
 #include "../../common/parallel_move.h"
 
@@ -441,10 +442,9 @@ bool x86_gas_memory_operand(x86_gas_t *gas, size_t index, const anvil_mir_instr_
         gas->failed = true;
         return false;
     }
-    if (absolute && imm + offset)
-        snprintf(disp, sizeof(disp), "%s%s%+lld", prefix, symbol, (long long)(imm + offset));
-    else if (absolute)
-        snprintf(disp, sizeof(disp), "%s%s", prefix, symbol);
+    char addend[ANVIL_ASM_ADDEND_SIZE];
+    if (absolute)
+        snprintf(disp, sizeof(disp), "%s%s%s", prefix, symbol, anvil_asm_addend(addend, imm + offset));
     else if (frame)
         snprintf(disp, sizeof(disp), "%lld", (long long)(imm + offset - gas->frame_slot_offsets[slot] + gas->frame_bias));
     else if (imm)

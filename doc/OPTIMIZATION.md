@@ -1096,6 +1096,7 @@ The pass manager is **not** thread-safe. Each thread should have its own context
 | `src/opt/load_elim.c` | Redundant load elimination |
 | `src/opt/ctx_opt.c` | Context integration |
 | `src/opt/cse.c` | Common subexpression elimination |
+| `src/opt/cse_table.h` | CSE's expression table (tested directly by `cse_table_regression`) |
 | `src/opt/call_order.c` | Callee-first order of a module, cycles of calls |
 | `src/opt/call_effects.c` | Call effects of defined functions |
 | `src/opt/closed_form.c` | Closed forms of counting loops |

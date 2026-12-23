@@ -6,7 +6,6 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 static size_t lane_operation_arity(anvil_op_t operation)
 {
@@ -415,24 +414,10 @@ anvil_mir_vreg_t anvil_ir_symbol_address(anvil_ir_lower_t *lower, const char *sy
     return symbol_address(lower, symbol, false, 0, source);
 }
 
-/* An FP constant's bits at its width (4 or 8 bytes). */
-static int64_t float_bits(double value, size_t bytes)
-{
-    if (bytes == sizeof(float)) {
-        float narrow = (float)value;
-        uint32_t raw = 0;
-        memcpy(&raw, &narrow, sizeof(raw));
-        return (int64_t)raw;
-    }
-    uint64_t raw = 0;
-    memcpy(&raw, &value, sizeof(raw));
-    return (int64_t)raw;
-}
-
 static anvil_mir_vreg_t constant(anvil_ir_lower_t *lower, anvil_value_t *value)
 {
     anvil_mir_vreg_t vreg = lower->vreg_for_type(lower, value->type);
-    int64_t bits = value->kind == ANVIL_VAL_CONST_INT ? value->data.i : value->kind == ANVIL_VAL_CONST_FLOAT ? float_bits(value->data.f, value->type->size) : 0;
+    int64_t bits = value->kind == ANVIL_VAL_CONST_INT ? value->data.i : value->kind == ANVIL_VAL_CONST_FLOAT ? (int64_t)anvil_fp_ieee_bits(value->data.f, value->type->size) : 0;
     return vreg != ANVIL_MIR_NO_VREG && anvil_mir_add_instr_imm(lower->mir, ANVIL_MIR_OP_MOV, vreg, bits) ? vreg : ANVIL_MIR_NO_VREG;
 }
 

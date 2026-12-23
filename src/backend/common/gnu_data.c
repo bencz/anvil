@@ -1,4 +1,5 @@
 #include "gnu_data.h"
+#include "asm_addend.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -286,7 +287,6 @@ static bool anvil_gnu_emit_reloc(anvil_strbuf_t *out, const anvil_value_t *value
         return false;
     }
     const char *directive = pointer_size == 4 ? ".long" : ".quad";
-    int64_t addend = value->data.reloc.addend;
     char formatted[320];
     if (config->format_symbol) {
         if (!config->format_symbol(formatted, sizeof(formatted), value->data.reloc.symbol, config->symbol_prefix, config->format_user))
@@ -294,16 +294,8 @@ static bool anvil_gnu_emit_reloc(anvil_strbuf_t *out, const anvil_value_t *value
     } else if (!anvil_gnu_symbol_spelling(formatted, sizeof(formatted), config->symbol_prefix, value->data.reloc.symbol->name, config->reserved_name)) {
         return false;
     }
-    anvil_strbuf_appendf(out, "\t%s %s", directive, formatted);
-    if (addend > 0) {
-        anvil_strbuf_appendf(out, "+%" PRId64, addend);
-    } else if (addend < 0) {
-        /* Printing -(INT64_MIN) would overflow.  Convert its magnitude in
-           unsigned arithmetic instead. */
-        uint64_t magnitude = UINT64_C(0) - (uint64_t)addend;
-        anvil_strbuf_appendf(out, "-%" PRIu64, magnitude);
-    }
-    anvil_strbuf_append(out, "\n");
+    char text[ANVIL_ASM_ADDEND_SIZE];
+    anvil_strbuf_appendf(out, "\t%s %s%s\n", directive, formatted, anvil_asm_addend(text, value->data.reloc.addend));
     return !out->failed;
 }
 
@@ -322,17 +314,8 @@ static bool anvil_gnu_emit_constant(anvil_strbuf_t *out, const anvil_type_t *typ
     case ANVIL_VAL_CONST_INT:
         return anvil_gnu_emit_integer(out, type->size, type->is_signed ? (uint64_t)value->data.i : value->data.u);
     case ANVIL_VAL_CONST_FLOAT: {
-        if (type->kind == ANVIL_TYPE_F32 && type->size == 4) {
-            float f = (float)value->data.f;
-            uint32_t bits;
-            memcpy(&bits, &f, sizeof(bits));
-            return anvil_gnu_emit_integer(out, 4, bits);
-        }
-        if (type->kind == ANVIL_TYPE_F64 && type->size == 8) {
-            uint64_t bits;
-            memcpy(&bits, &value->data.f, sizeof(bits));
-            return anvil_gnu_emit_integer(out, 8, bits);
-        }
+        if ((type->kind == ANVIL_TYPE_F32 && type->size == 4) || (type->kind == ANVIL_TYPE_F64 && type->size == 8))
+            return anvil_gnu_emit_integer(out, type->size, anvil_fp_ieee_bits(value->data.f, type->size));
         return false;
     }
     case ANVIL_VAL_CONST_NULL:

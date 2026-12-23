@@ -1,4 +1,5 @@
 #include "../x86_64_internal.h"
+#include "../../common/asm_addend.h"
 #include "../x86_address.h"
 #include "anvil/anvil_analysis.h"
 #include "../../common/mir_isel.h"
@@ -691,7 +692,8 @@ static void x64_fp_convert(void *user, anvil_mir_opcode_t op, anvil_mir_vreg_t d
         /* From 2^63 up: convert x - 2^63 and set bit 63.  Both steps are
          * exact in that range, so the source is restored afterwards. */
         const char *limit = x64_sse_temp(emit);
-        const char *limit_label = x86_gas_literal(&emit->base, src_size <= 4 ? UINT64_C(0x5f000000) : UINT64_C(0x43e0000000000000), 0, src_size <= 4 ? 4 : 8);
+        size_t limit_size = src_size <= 4 ? sizeof(float) : sizeof(double);
+        const char *limit_label = x86_gas_literal(&emit->base, anvil_fp_ieee_bits(0x1p63, limit_size), 0, limit_size);
         if (!limit_label)
             return;
         anvil_strbuf_appendf(&emit->base.code, "\tmovs%s %s(%%rip), %%%s\n", sd, limit_label, limit);
@@ -749,10 +751,8 @@ static void x64_emit_symbol_addr(x64_mir_emit_t *emit, const anvil_mir_instr_inf
             anvil_strbuf_appendf(&emit->base.code, "\tleaq %lld(%%%s), %%%s\n", (long long)info->imm, dst, dst);
         return;
     }
-    anvil_strbuf_appendf(&emit->base.code, "\tleaq %s%s", prefix, info->symbol);
-    if (info->has_imm && info->imm != 0)
-        anvil_strbuf_appendf(&emit->base.code, "%+lld", (long long)info->imm);
-    anvil_strbuf_appendf(&emit->base.code, "(%%rip), %%%s\n", dst);
+    char addend[ANVIL_ASM_ADDEND_SIZE];
+    anvil_strbuf_appendf(&emit->base.code, "\tleaq %s%s%s(%%rip), %%%s\n", prefix, info->symbol, anvil_asm_addend(addend, info->has_imm ? info->imm : 0), dst);
 }
 
 static bool x64_target_instr(void *user, size_t instr_index, const anvil_mir_instr_info_t *info);

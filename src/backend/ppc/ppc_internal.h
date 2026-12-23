@@ -260,6 +260,13 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
                         anvil_reloc_model_t reloc, char **output, size_t *len);
 ppc_arg_loc_t ppc_elf64_assign_fpr(const anvil_ppc_target_desc_t *desc, ppc_arg_state_t *state, bool single);
 
+/* Whether `value` fits a signed 16-bit field: a D or DS form's
+ * displacement, the immediate of li, addi, mulli and the compares. */
+static inline bool ppc_simm16(int64_t value)
+{
+    return anvil_mir_isel_fits_int16(value);
+}
+
 /* Register shape of a target for the shared aggregate helpers. */
 static inline anvil_agg_target_t ppc_agg_target_of(const anvil_ppc_target_desc_t *desc)
 {

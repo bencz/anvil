@@ -792,6 +792,32 @@ anvil_fp_format_t anvil_ctx_get_fp_format(anvil_ctx_t *ctx)
     return ctx->fp_format;
 }
 
+uint64_t anvil_fp_ieee_bits(double value, size_t size)
+{
+    if (size == sizeof(float)) {
+        float single = (float)value;
+        uint32_t word;
+        memcpy(&word, &single, sizeof word);
+        return word;
+    }
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+double anvil_fp_ieee_value(uint64_t bits, size_t size)
+{
+    if (size == sizeof(float)) {
+        uint32_t word = (uint32_t)bits;
+        float single;
+        memcpy(&single, &word, sizeof single);
+        return single;
+    }
+    double value;
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
 /* HFP: sign, an excess-64 base-16 exponent and a fraction 0.F of 24 or 56
  * bits.  The magnitude is brought into [1/16, 1) by powers of 16 (exact);
  * scaled by 2^bits its integer part is exact in a double (2^56 times a
@@ -852,13 +878,7 @@ anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size
     }
     uint64_t bits;
     if (anvil_fp_format_is_ieee(ctx->fp_format)) {
-        if (size == 4) {
-            float single = (float)value;
-            uint32_t word;
-            memcpy(&word, &single, sizeof word);
-            bits = word;
-        } else
-            memcpy(&bits, &value, sizeof bits);
+        bits = anvil_fp_ieee_bits(value, size);
     } else if (!anvil_fp_hfp_bits(value, size, &bits)) {
         anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "%g has no hexadecimal floating-point form", value);
         return ANVIL_ERR_INVALID_ARG;

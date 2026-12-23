@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "asm_text.h"
+#include "../src/backend/common/asm_addend.h"
 
 static int failures;
 #define CHECK(cond, msg)                         \
@@ -23,6 +24,11 @@ static int failures;
             failures++;                          \
         }                                        \
     } while (0)
+
+static bool hlasm_target(anvil_arch_t arch)
+{
+    return arch == ANVIL_ARCH_S370 || arch == ANVIL_ARCH_S370_XA || arch == ANVIL_ARCH_S390 || arch == ANVIL_ARCH_ZARCH;
+}
 
 static void test_target(anvil_arch_t arch, const char *name)
 {
@@ -98,7 +104,7 @@ static void test_zero_constants(anvil_arch_t arch, const char *name)
     char *assembly = NULL;
     size_t length = 0;
     bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
-    bool hlasm = arch == ANVIL_ARCH_S370 || arch == ANVIL_ARCH_S370_XA || arch == ANVIL_ARCH_S390 || arch == ANVIL_ARCH_ZARCH;
+    bool hlasm = hlasm_target(arch);
     snprintf(message, sizeof(message), "%s: a zero member is emitted as zero bytes", name);
     CHECK(built && strstr(assembly, hlasm ? "DC    100X'00'" : "\t.zero 100\n"), message);
     if (!hlasm) {
@@ -107,6 +113,77 @@ static void test_zero_constants(anvil_arch_t arch, const char *name)
         snprintf(message, sizeof(message), "%s: a wholly zero global is zero-filled storage (.bss)", name);
         CHECK(zeroed_label && bss && bss < zeroed_label, message);
     }
+    if (!built)
+        fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* Every printer spells an addend through anvil_asm_addend: none, positive,
+ * negative and the most negative one. */
+static void test_addend_text(void)
+{
+    char text[ANVIL_ASM_ADDEND_SIZE];
+    CHECK(!strcmp(anvil_asm_addend(text, 0), ""), "no addend is spelled as nothing");
+    CHECK(!strcmp(anvil_asm_addend(text, 8), "+8"), "a positive addend is spelled with its sign");
+    CHECK(!strcmp(anvil_asm_addend(text, -4), "-4"), "a negative addend is spelled with its sign");
+    CHECK(!strcmp(anvil_asm_addend(text, INT64_MIN), "-9223372036854775808"), "the most negative addend is spelled whole");
+}
+
+/* `name`, a function of no parameters returning the address one i32 before
+ * `table`, or the i32 there when `load`. */
+static bool before_function(anvil_ctx_t *ctx, anvil_module_t *module, anvil_value_t *table, const char *name, bool load)
+{
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *result = load ? i32 : anvil_type_ptr(ctx, i32);
+    anvil_func_t *func = anvil_func_create(module, name, anvil_type_func(ctx, result, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    if (!func)
+        return false;
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *index[] = {anvil_const_i32(ctx, -1)};
+    anvil_value_t *element = anvil_build_gep(ctx, i32, table, index, 1, "element");
+    anvil_value_t *value = load && element ? anvil_build_load(ctx, i32, element, "value") : element;
+    return value && anvil_build_ret(ctx, value);
+}
+
+/* The address one i32 before an internal global, in a data relocation and
+ * in the code that takes it ("address") and loads from it ("value"): the
+ * printers spell the negative addend after the symbol, in the data on every
+ * target and in at least one instruction on the GNU-syntax ones (SystemZ
+ * computes both addresses with an index register). */
+static void test_negative_addend(anvil_arch_t arch, const char *name)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "addends");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_value_t *table = anvil_module_add_global(module, "table", i32, ANVIL_LINK_INTERNAL);
+    anvil_value_t *index[] = {anvil_const_i32(ctx, -1)};
+    anvil_value_t *before = table ? anvil_const_gep(anvil_const_symbol_addr(table), i32, index, 1) : NULL;
+    anvil_value_t *holder = before ? anvil_module_add_global(module, "holder", anvil_value_get_type(before), ANVIL_LINK_EXTERNAL) : NULL;
+    char message[160];
+    snprintf(message, sizeof(message), "%s: an address before a global initializes a global and is taken by code", name);
+    CHECK(holder && anvil_global_set_initializer(table, anvil_const_i32(ctx, 7)) && anvil_global_set_initializer(holder, before) &&
+              before_function(ctx, module, table, "address", false) && before_function(ctx, module, table, "value", true),
+          message);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool built = holder && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    bool hlasm = hlasm_target(arch);
+    const char *data = hlasm ? "(TABLE-4)\n" : " table-4\n";
+    const char *spelled = hlasm ? "TABLE-4" : "table-4";
+    size_t uses = 0;
+    for (const char *at = built ? strstr(assembly, spelled) : NULL; at; at = strstr(at + 1, spelled))
+        uses++;
+    snprintf(message, sizeof(message), "%s: the relocation keeps its negative addend", name);
+    CHECK(built && strstr(assembly, data), message);
+    size_t expected = hlasm ? 1 : 2;
+    if (!hlasm) {
+        snprintf(message, sizeof(message), "%s: the code addresses the global with its negative addend", name);
+        CHECK(uses >= expected, message);
+    }
+    if (built && (!strstr(assembly, data) || uses < expected))
+        fprintf(stderr, "%s\n", assembly);
     if (!built)
         fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
     free(assembly);
@@ -292,10 +369,12 @@ int main(void)
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
         test_unsigned_bytes(all[i].arch, all[i].name);
         test_zero_constants(all[i].arch, all[i].name);
+        test_negative_addend(all[i].arch, all[i].name);
         test_encode_float(all[i].arch, all[i].name);
-        if (all[i].arch != ANVIL_ARCH_S370 && all[i].arch != ANVIL_ARCH_S370_XA && all[i].arch != ANVIL_ARCH_S390 && all[i].arch != ANVIL_ARCH_ZARCH)
+        if (!hlasm_target(all[i].arch))
             test_labels(all[i].arch, ANVIL_ABI_DEFAULT, all[i].name);
     }
+    test_addend_text();
     test_labels(ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, "x86-64 Win64");
     test_labels(ANVIL_ARCH_X86_64, ANVIL_ABI_DARWIN, "x86-64 Darwin");
     test_labels(ANVIL_ARCH_ARM64, ANVIL_ABI_DARWIN, "ARM64 Darwin");

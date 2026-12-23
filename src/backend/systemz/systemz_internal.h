@@ -36,7 +36,7 @@ static inline bool systemz_short_displacement(int64_t disp)
 /* A signed halfword immediate (RI and SIL forms). */
 static inline bool systemz_simm16(int64_t value)
 {
-    return value >= INT16_MIN && value <= INT16_MAX;
+    return anvil_mir_isel_fits_int16(value);
 }
 
 /* Whether a compare of 32-bit or `wide` 64-bit operands holds `value`, an

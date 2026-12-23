@@ -13,6 +13,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Whether `value` fits a signed 16-bit instruction field (an immediate or a
+ * displacement). */
+static inline bool anvil_mir_isel_fits_int16(int64_t value)
+{
+    return value >= INT16_MIN && value <= INT16_MAX;
+}
+
 /* Whether operand `use` of instruction `index` will be encoded as the
  * immediate `value` by the target's printer. */
 typedef bool (*anvil_mir_isel_takes_imm_fn)(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);

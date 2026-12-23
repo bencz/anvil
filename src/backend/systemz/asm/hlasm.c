@@ -1,4 +1,5 @@
 #include "../systemz_internal.h"
+#include "../../common/asm_addend.h"
 
 /* The general-register forms of one operation on a word and on a
  * doubleword (a storage form also has the word's RXY spelling, for a 20-bit
@@ -282,25 +283,19 @@ static bool systemz_use_ieee_fp(systemz_emit_t *emit);
 static void systemz_emit_load_fp_imm(systemz_emit_t *emit, int reg, uint16_t size_bits, int64_t imm)
 {
     uint64_t bits = anvil_mir_isel_fp_bits(size_bits, imm);
+    size_t size = (size_t)systemz_size_bytes(size_bits);
+    bool single = size == sizeof(float);
     if (!systemz_use_ieee_fp(emit)) {
-        double value;
-        if (size_bits == 32) {
-            float f;
-            uint32_t u = (uint32_t)bits;
-            memcpy(&f, &u, sizeof(f));
-            value = f;
-        } else {
-            memcpy(&value, &bits, sizeof(value));
-        }
-        if (!anvil_fp_hfp_bits(value, size_bits == 32 ? 4 : 8, &bits)) {
+        double value = anvil_fp_ieee_value(bits, size);
+        if (!anvil_fp_hfp_bits(value, size, &bits)) {
             /* HFP has no infinities or NaNs: saturate to the largest
              * magnitude (NaN as positive). */
-            uint64_t max = size_bits == 32 ? UINT64_C(0x7fffffff) : UINT64_C(0x7fffffffffffffff);
-            uint64_t sign = size_bits == 32 ? UINT64_C(0x80000000) : UINT64_C(0x8000000000000000);
+            uint64_t max = single ? UINT64_C(0x7fffffff) : UINT64_C(0x7fffffffffffffff);
+            uint64_t sign = single ? UINT64_C(0x80000000) : UINT64_C(0x8000000000000000);
             bits = value < 0 ? (max | sign) : max;
         }
     }
-    if (size_bits == 32)
+    if (single)
         anvil_strbuf_appendf(&emit->code, "         LE    %s,=X'%08X'\n", systemz_fpr_name(reg), (unsigned)(uint32_t)bits);
     else
         anvil_strbuf_appendf(&emit->code, "         LD    %s,=XL8'%016llX'\n", systemz_fpr_name(reg), (unsigned long long)bits);
@@ -573,7 +568,7 @@ static bool systemz_takes_symbol(void *ctx, size_t index, const anvil_mir_instr_
         return false;
     const anvil_mir_vreg_info_t *value = anvil_mir_get_vreg_info(emit->mir, anvil_mir_isel_accessed_value(emit->mir, index, info, use));
     return value && value->reg_class == ANVIL_MIR_REG_GPR && (value->size_bits == 16 || value->size_bits == 32 || value->size_bits == 64) &&
-           address_align >= value->size_bits / 8u;
+           address_align >= (uint32_t)systemz_size_bytes(value->size_bits);
 }
 
 /* The relative-long form of a storage load or store (NULL: none). */
@@ -601,11 +596,8 @@ static bool systemz_relative_operand(systemz_emit_t *emit, anvil_mir_instr_info_
         return false;
     char upper[96];
     systemz_symbol_name(upper, sizeof(upper), symbol);
-    offset += instr.has_imm ? instr.imm : 0;
-    if (offset)
-        snprintf(out, len, "%s%+lld", upper, (long long)offset);
-    else
-        snprintf(out, len, "%s", upper);
+    char addend[ANVIL_ASM_ADDEND_SIZE];
+    snprintf(out, len, "%s%s", upper, anvil_asm_addend(addend, offset + (instr.has_imm ? instr.imm : 0)));
     return true;
 }
 
@@ -1711,9 +1703,8 @@ static void systemz_emit_symbol_addr(systemz_emit_t *emit, anvil_mir_instr_info_
     systemz_symbol_name(upper, sizeof(upper), instr.symbol);
     /* LA reaches only base+4095; an address constant reaches anything
      * (external symbols included). */
-    char addend[32] = "";
-    if (instr.has_imm && instr.imm != 0)
-        snprintf(addend, sizeof(addend), "%+lld", (long long)instr.imm);
+    char text[ANVIL_ASM_ADDEND_SIZE];
+    const char *addend = anvil_asm_addend(text, instr.has_imm ? instr.imm : 0);
     if (emit->desc->has_64bit_gprs)
         anvil_strbuf_appendf(&emit->code, "         LARL  %s,%s%s\n", systemz_vreg_reg_name(emit, instr.def), upper, addend);
     else

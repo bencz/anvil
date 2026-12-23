@@ -1,4 +1,5 @@
 #include "gas32_internal.h"
+#include "../../common/asm_addend.h"
 #include "../x86_address.h"
 #include "../../common/parallel_move.h"
 #include "x86_gas.h"
@@ -470,25 +471,21 @@ static void x86_emit_symbol_addr(x86_mir_emit_t *emit, const anvil_mir_instr_inf
 
     const char *prefix = x86_gas_symbol_ref_prefix(&emit->base, info->symbol);
     const char *dst = x86_gas_gpr(dst_phys, 4);
+    int64_t imm = info->has_imm ? info->imm : 0;
+    char addend[ANVIL_ASM_ADDEND_SIZE];
     if (emit->reloc != ANVIL_RELOC_STATIC) {
         /* From the GOT, or GOT-relative for this module's own symbols. */
         x86_emit_got_pointer(emit, dst);
         if (info->symbol_got) {
             anvil_strbuf_appendf(&emit->base.code, "\tmovl %s%s@GOT(%%%s), %%%s\n", prefix, info->symbol, dst, dst);
-            if (info->has_imm && info->imm != 0)
-                anvil_strbuf_appendf(&emit->base.code, "\taddl $%lld, %%%s\n", (long long)info->imm, dst);
+            if (imm)
+                anvil_strbuf_appendf(&emit->base.code, "\taddl $%lld, %%%s\n", (long long)imm, dst);
         } else {
-            anvil_strbuf_appendf(&emit->base.code, "\tleal %s%s@GOTOFF", prefix, info->symbol);
-            if (info->has_imm && info->imm != 0)
-                anvil_strbuf_appendf(&emit->base.code, "%+lld", (long long)info->imm);
-            anvil_strbuf_appendf(&emit->base.code, "(%%%s), %%%s\n", dst, dst);
+            anvil_strbuf_appendf(&emit->base.code, "\tleal %s%s@GOTOFF%s(%%%s), %%%s\n", prefix, info->symbol, anvil_asm_addend(addend, imm), dst, dst);
         }
         return;
     }
-    anvil_strbuf_appendf(&emit->base.code, "\tmovl $%s%s", prefix, info->symbol);
-    if (info->has_imm && info->imm != 0)
-        anvil_strbuf_appendf(&emit->base.code, "%+lld", (long long)info->imm);
-    anvil_strbuf_appendf(&emit->base.code, ", %%%s\n", dst);
+    anvil_strbuf_appendf(&emit->base.code, "\tmovl $%s%s%s, %%%s\n", prefix, info->symbol, anvil_asm_addend(addend, imm), dst);
 }
 
 /* The FP unit's register-memory moves, for the shared spill and

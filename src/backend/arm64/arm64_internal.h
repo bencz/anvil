@@ -19,6 +19,13 @@
 #define ARM64_X8   8   /* Indirect result location register */
 #define ARM64_X16  16  /* IP0 - Intra-procedure scratch */
 #define ARM64_NUM_ARG_REGS  8
+/* The register numbers an operand spells: 0 to 31 for the b, h, s, d, q,
+ * v, w, x and z registers, 0 to 15 for the SVE predicates. */
+enum { ARM64_NUMBERED_REGISTERS = 32, ARM64_PREDICATE_REGISTERS = 16 };
+/* x0 to x30: general register number 31 is sp or the zero register, by
+ * instruction; the x and w name tables hold sp and the zero register after
+ * x30 and w30. */
+enum { ARM64_GENERAL_REGISTERS = ARM64_NUMBERED_REGISTERS - 1, ARM64_GENERAL_REGISTER_NAMES = ARM64_GENERAL_REGISTERS + 2 };
 
 typedef enum {
     ARM64_AGG_REGS,         /* HFA in v registers, else 1..2 x registers;
@@ -194,11 +201,11 @@ bool arm64_compare_immediate(int64_t value, unsigned width);
 unsigned arm64_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 size_t arm64_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 
-extern const char *arm64_xreg_names[33];  /* x0-x30, sp, xzr */
-extern const char *arm64_wreg_names[33];  /* w0-w30, wsp, wzr */
-extern const char *arm64_dreg_names[32];  /* d0-d31 */
-extern const char *arm64_qreg_names[32];  /* q0-q31: 128-bit vectors */
-extern const char *arm64_sreg_names[32];  /* s0-s31 */
+extern const char *arm64_xreg_names[ARM64_GENERAL_REGISTER_NAMES];  /* x0-x30, sp, xzr */
+extern const char *arm64_wreg_names[ARM64_GENERAL_REGISTER_NAMES];  /* w0-w30, wsp, wzr */
+extern const char *arm64_dreg_names[ARM64_NUMBERED_REGISTERS];  /* d0-d31 */
+extern const char *arm64_qreg_names[ARM64_NUMBERED_REGISTERS];  /* q0-q31: 128-bit vectors */
+extern const char *arm64_sreg_names[ARM64_NUMBERED_REGISTERS];  /* s0-s31 */
 
 /* Type size calculation */
 

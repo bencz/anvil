@@ -1,4 +1,5 @@
 #include "ppc_internal.h"
+#include "../common/asm_addend.h"
 #include "../common/parallel_move.h"
 #include "../common/gnu_data.h"
 
@@ -134,11 +135,6 @@ static const char *ppc_reg_name(ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
     return ppc_gpr_names[assignment->phys_reg];
 }
 
-static bool ppc_offset_fits_dform(int64_t offset)
-{
-    return offset >= -32768 && offset <= 32767;
-}
-
 static void ppc_emit_load_imm(ppc_mir_emit_t *emit, int reg, int64_t imm)
 {
     if (reg < 0 || reg >= 32) {
@@ -147,7 +143,7 @@ static void ppc_emit_load_imm(ppc_mir_emit_t *emit, int reg, int64_t imm)
     }
 
     const char *r = ppc_gpr_names[reg];
-    if (imm >= -32768 && imm <= 32767) {
+    if (ppc_simm16(imm)) {
         anvil_strbuf_appendf(&emit->code, "\tli %s, %lld\n", r, (long long)imm);
         return;
     }
@@ -170,7 +166,7 @@ static void ppc_emit_load_imm(ppc_mir_emit_t *emit, int reg, int64_t imm)
     int32_t high = (int32_t)(raw >> 32);
     uint16_t c2 = (uint16_t)((raw >> 16) & 0xffffu);
     uint16_t c3 = (uint16_t)(raw & 0xffffu);
-    if (high >= -32768 && high <= 32767) {
+    if (ppc_simm16(high)) {
         anvil_strbuf_appendf(&emit->code, "\tli %s, %d\n", r, (int)high);
     } else {
         anvil_strbuf_appendf(&emit->code, "\tlis %s, %u\n", r, (unsigned)(((uint32_t)high >> 16) & 0xffffu));
@@ -187,28 +183,39 @@ static void ppc_emit_load_imm(ppc_mir_emit_t *emit, int reg, int64_t imm)
     }
 }
 
-/* DS-form instructions encode displacement/4. */
+/* DS-form instructions (ld, std, lwa) encode displacement / PPC_DS_MULTIPLE:
+ * the displacement's low bits are the opcode's. */
+enum { PPC_DS_MULTIPLE = 4 };
+
 static bool ppc_op_is_ds_form(const char *op)
 {
     return strcmp(op, "ld") == 0 || strcmp(op, "std") == 0 || strcmp(op, "lwa") == 0;
 }
 
-/* `op reg, offset(base)`: D/DS form when the displacement fits, otherwise
- * the indexed form with the offset in r0 (r0 is never allocated, and as the
- * index operand it is an ordinary register).  `base` must not be r0. */
+/* Whether the D or DS form of `op` encodes a displacement known to be a
+ * multiple of `known_multiple`: a displacement, or an address alignment (a
+ * power of two, at least 1). */
+static bool ppc_form_encodes_multiple(const char *op, uint64_t known_multiple)
+{
+    return !ppc_op_is_ds_form(op) || known_multiple % PPC_DS_MULTIPLE == 0;
+}
+
 /* VSX vector loads and stores have only the indexed form. */
 static bool ppc_op_is_x_only(const char *op)
 {
     return strncmp(op, "lxv", 3) == 0 || strncmp(op, "stxv", 4) == 0;
 }
 
+/* `op reg, offset(base)`: D/DS form when the displacement fits, otherwise
+ * the indexed form with the offset in r0 (r0 is never allocated, and as the
+ * index operand it is an ordinary register).  `base` must not be r0. */
 void ppc_emit_mem_access(ppc_mir_emit_t *emit, const char *op, const char *reg, const char *base, int64_t offset)
 {
     if (ppc_op_is_x_only(op) && offset == 0) {
         anvil_strbuf_appendf(&emit->code, "\t%sx %s, 0, %s\n", op, reg, base);
         return;
     }
-    if (!ppc_op_is_x_only(op) && ppc_offset_fits_dform(offset) && (!ppc_op_is_ds_form(op) || (offset & 3) == 0)) {
+    if (!ppc_op_is_x_only(op) && ppc_simm16(offset) && ppc_form_encodes_multiple(op, (uint64_t)offset)) {
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %lld(%s)\n", op, reg, (long long)offset, base);
         return;
     }
@@ -224,7 +231,7 @@ void ppc_emit_mem_access(ppc_mir_emit_t *emit, const char *op, const char *reg, 
 
 void ppc_emit_addi_large(ppc_mir_emit_t *emit, int dst, int base, int64_t offset)
 {
-    if (ppc_offset_fits_dform(offset)) {
+    if (ppc_simm16(offset)) {
         anvil_strbuf_appendf(&emit->code, "\taddi %s, %s, %lld\n", ppc_gpr_names[dst], ppc_gpr_names[base], (long long)offset);
         return;
     }
@@ -344,10 +351,8 @@ bool ppc_symbol_splits(const ppc_mir_emit_t *emit)
 /* `symbol` + `addend` followed by `suffix` (a relocation operator). */
 static void ppc_symbol_operand(ppc_mir_emit_t *emit, const char *symbol, int64_t addend, const char *suffix)
 {
-    anvil_strbuf_append(&emit->code, symbol);
-    if (addend)
-        anvil_strbuf_appendf(&emit->code, "%+lld", (long long)addend);
-    anvil_strbuf_append(&emit->code, suffix);
+    char text[ANVIL_ASM_ADDEND_SIZE];
+    anvil_strbuf_appendf(&emit->code, "%s%s%s", symbol, anvil_asm_addend(text, addend), suffix);
 }
 
 static void ppc_emit_symbol_high(ppc_mir_emit_t *emit, const char *dst, const char *symbol, int64_t addend)
@@ -384,9 +389,9 @@ static bool ppc_emit_low_part_access(ppc_mir_emit_t *emit, anvil_mir_vreg_t ptr,
 }
 
 /* The isel facts' low-part hook: a D-form access takes the low part as
- * its displacement; a DS-form one (ld, std, lwa) only when the address is
- * a multiple of 4, its displacement's low bits being the opcode's; a
- * byte-reversed one (X-form only) never. */
+ * its displacement; a DS-form one only when the address is a multiple of
+ * PPC_DS_MULTIPLE (ppc_form_encodes_multiple); a byte-reversed one (X-form
+ * only) never. */
 static bool ppc_takes_low_part(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, const char *symbol, int64_t offset,
                                uint32_t address_align)
 {
@@ -401,7 +406,7 @@ static bool ppc_takes_low_part(void *ctx, size_t index, const anvil_mir_instr_in
     int size = ppc_mir_size_bytes(value_info->size_bits);
     const char *op = info->op == ANVIL_MIR_OP_LOAD ? ppc_load_op(emit->desc, value_info->reg_class, size, value_info->is_signed)
                           : ppc_store_op(emit->desc, value_info->reg_class, size);
-    return !ppc_op_is_x_only(op) && (!ppc_op_is_ds_form(op) || address_align >= 4);
+    return !ppc_op_is_x_only(op) && ppc_form_encodes_multiple(op, address_align);
 }
 
 static void ppc_emit_base_offset_access(ppc_mir_emit_t *emit, const char *op, const char *reg, const char *base, int64_t offset)
@@ -668,14 +673,14 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
     /* A slot still out of the D form's reach (a frame beyond 32 KiB below
      * it): the function counts no loop in CTR. */
     int64_t counter_disp = emit->frame_pointer ? -(int64_t)emit->counter_save_offset : (int64_t)emit->frame_size - emit->counter_save_offset;
-    if (counter_saved && !ppc_offset_fits_dform(counter_disp))
+    if (counter_saved && !ppc_simm16(counter_disp))
         memset(emit->counter_roles, ANVIL_MIR_COUNTER_NONE, anvil_mir_num_instrs(emit->mir));
     return true;
 }
 
 static void ppc_emit_frame_adjust(ppc_mir_emit_t *emit, const char *op, int frame_size)
 {
-    if (frame_size <= 32767) {
+    if (ppc_simm16(frame_size)) {
         anvil_strbuf_appendf(&emit->code, "\t%s %%r1, %s%d(%%r1)\n", ppc_register_form(emit, PPC_STORE_UPDATE), op[0] == '-' ? "-" : "", frame_size);
         return;
     }
@@ -783,7 +788,7 @@ static void ppc_emit_epilogue(ppc_mir_emit_t *emit)
             ppc_emit_mem_access(emit, ppc_register_form(emit, PPC_LOAD), "%r0", "%r1", (int64_t)emit->frame_size + emit->desc->lr_save_offset);
             anvil_strbuf_append(&emit->code, "\tmtlr %r0\n\t.cfi_restore 65\n");
             /* Release the frame: an add, or the back chain beyond reach. */
-            if (emit->frame_size <= 32767)
+            if (ppc_simm16(emit->frame_size))
                 anvil_strbuf_appendf(&emit->code, "\taddi %%r1, %%r1, %d\n", emit->frame_size);
             else
                 ppc_emit_mem_access(emit, ppc_register_form(emit, PPC_LOAD), "%r1", "%r1", 0);
@@ -871,14 +876,9 @@ static int64_t ppc_imm_in_width(int64_t value, bool wide)
     return wide ? value : (int64_t)(int32_t)value;
 }
 
-static bool ppc_simm16(int64_t value)
-{
-    return value >= -32768 && value <= 32767;
-}
-
 static bool ppc_uimm16(int64_t value)
 {
-    return value >= 0 && value <= 65535;
+    return value >= 0 && value <= UINT16_MAX;
 }
 
 bool ppc_compare_immediate(int64_t value, bool wide, bool is_unsigned)
@@ -992,15 +992,15 @@ static bool ppc_rhs_immediate(const ppc_mir_emit_t *emit, size_t index, const an
 }
 
 /* Whether `op` (a load or store mnemonic) has an update form taking
- * displacement `disp` (DS forms: a multiple of 4). */
+ * displacement `disp`. */
 static bool ppc_has_update_form(const char *op, int64_t disp)
 {
     static const char *const forms[] = {"lbz", "lhz", "lha", "lwz", "lfs", "lfd", "stb", "sth", "stw", "stfs", "stfd", "ld", "std"};
-    if (disp < -32768 || disp > 32767)
+    if (!ppc_simm16(disp))
         return false;
     for (size_t f = 0; f < sizeof(forms) / sizeof(forms[0]); f++)
         if (strcmp(op, forms[f]) == 0)
-            return (strcmp(op, "ld") != 0 && strcmp(op, "std") != 0) || disp % 4 == 0;
+            return ppc_form_encodes_multiple(op, (uint64_t)disp);
     return false;
 }
 
@@ -1739,7 +1739,7 @@ static void ppc_emit_dyn_alloca(ppc_mir_emit_t *emit, size_t instr_index, const 
 
     if (info->imm == 1) {
         anvil_strbuf_appendf(&emit->code, "\tmr %%r11, %s\n", count_reg);
-    } else if (info->imm >= -32768 && info->imm <= 32767) {
+    } else if (ppc_simm16(info->imm)) {
         anvil_strbuf_appendf(&emit->code, "\tmulli %%r11, %s, %lld\n", count_reg, (long long)info->imm);
     } else {
         ppc_emit_load_imm(emit, 11, info->imm);

@@ -517,11 +517,17 @@ prefix leaves no register-like name. x86 (AT&T registers start with `%`) and
 PowerPC (the printer writes `%r3`, so a bare `r3` is a symbol) have no such
 names.
 
-The same files hold the per-function literal pool (`anvil_gnu_literal_pool_t`)
-of the x86-64, i386, ARM64 and PowerPC printers: constants of 4, 8 or 16 bytes
-(floating constants, the x86 sign masks, the limits of FP-to-unsigned
-conversions), each value once (an open-addressed index on size and bits finds
-it), numbered in the order the printer first asks for it, labelled
+Every printer, the HLASM ones included, spells the addend that follows a
+symbol through `anvil_asm_addend` (`src/backend/common/asm_addend.h`): `g+8`,
+`g-4`, nothing for none, in instructions and data alike. An address loaded
+from the GOT takes its addend in a separate add instead.
+
+`gnu_data.h` and `gnu_data.c` also hold the per-function literal pool
+(`anvil_gnu_literal_pool_t`) of the x86-64, i386, ARM64 and PowerPC printers:
+constants of 4, 8 or 16 bytes (floating constants, the x86 sign masks, the
+limits of FP-to-unsigned conversions), each value once (an open-addressed
+index on size and bits finds it), numbered in the order the printer first
+asks for it, labelled
 `<local prefix><function>_lit<n>` and emitted by size after the function in
 the object format's mergeable literal sections (`literal4_section`,
 `literal8_section`, `literal16_section` of `anvil_obj_format_t`: ELF
@@ -865,9 +871,10 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   high part is printed (`anvil_mir_isel_low_parts_build`,
   `anvil_mir_isel_low_part`; the target's hook decides the forms: ARM64
   needs the address aligned to the access size, its scaled offset;
-  PowerPC's DS forms `ld`/`std`/`lwa` a multiple of 4, its X-only forms
-  and byte-reversed accesses never, and ppc32 only in position-dependent
-  code). SystemZ keeps frame
+  PowerPC's DS forms `ld`/`std`/`lwa` a multiple of 4
+  (`ppc_form_encodes_multiple`, the rule the printer's own displacements
+  and update forms follow), its X-only forms and byte-reversed accesses
+  never, and ppc32 only in position-dependent code). SystemZ keeps frame
   addresses in registers: its displacements are 12 or 20 bits and its calls
   cost a held address nothing (above). With the general-instructions
   extension (z10) it takes a global in place (`systemz_takes_symbol`): 16-,

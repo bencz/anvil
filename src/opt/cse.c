@@ -21,41 +21,11 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_opt.h"
 #include "opt_utils.h"
+#include "cse_table.h"
 #include "anvil/anvil_analysis.h"
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
-
-/* A call's callee and up to five arguments. */
-enum { EXPR_OPERANDS = 6 };
-
-/* What makes two pure instructions compute the same value: opcode, FCMP
- * predicate, GEP source type, operands (a call's callee among them) and
- * result type (casts of one value differ by it). */
-typedef struct {
-    anvil_op_t op;
-    anvil_fcmp_pred_t fcmp_pred;
-    const anvil_type_t *aux_type;
-    anvil_value_t *operands[EXPR_OPERANDS];
-    size_t count;
-    anvil_type_t *type;
-} expr_key_t;
-
-/* Hash table cells with result==NULL are empty slots. */
-typedef struct {
-    expr_key_t key;
-    anvil_value_t *result;
-} expr_entry_t;
-
-/* Open-addressing hash table keyed by expr_key_t. */
-typedef struct {
-    anvil_ctx_t *ctx;
-    expr_entry_t *entries;
-    size_t size;      /* number of non-empty slots */
-    size_t cap;       /* capacity (always a power of two) */
-} expr_table_t;
-
-#define EXPR_INITIAL_CAP 32
 
 /* Pure operations (integer and pointer conversions included; FP
  * conversions depend on the floating-point environment), and calls that
@@ -74,12 +44,12 @@ static bool reads_memory(const anvil_instr_t *instr)
 }
 
 /* The key of a candidate; false when it has no result or another shape. */
-static bool expr_key(const anvil_instr_t *instr, expr_key_t *key)
+static bool expr_key(const anvil_instr_t *instr, anvil_cse_key_t *key)
 {
     bool walk = instr->op == ANVIL_OP_GEP || instr->op == ANVIL_OP_STRUCT_GEP;
-    if (!instr->result || instr->num_operands > EXPR_OPERANDS || !anvil_op_operand_count_valid(instr->op, instr->num_operands))
+    if (!instr->result || instr->num_operands > ANVIL_CSE_OPERANDS || !anvil_op_operand_count_valid(instr->op, instr->num_operands))
         return false;
-    *key = (expr_key_t){
+    *key = (anvil_cse_key_t){
         .op = instr->op,
         .fcmp_pred = instr->fcmp_pred,
         .aux_type = walk ? instr->aux_type : NULL,
@@ -115,7 +85,7 @@ static uint64_t type_identity(const anvil_type_t *type)
     return type ? (uint64_t)type->kind << 32 | (uint64_t)type->size : 0;
 }
 
-static uint64_t expr_hash(const expr_key_t *key)
+uint64_t anvil_cse_key_hash(const anvil_cse_key_t *key)
 {
     uint64_t h = anvil_hash_mix64((uint64_t)key->op << 32 | (uint64_t)(unsigned)key->fcmp_pred);
     h = anvil_hash_mix64(h ^ type_identity(key->type));
@@ -125,7 +95,7 @@ static uint64_t expr_hash(const expr_key_t *key)
     return h;
 }
 
-static bool expr_equal(const expr_key_t *left, const expr_key_t *right)
+static bool expr_equal(const anvil_cse_key_t *left, const anvil_cse_key_t *right)
 {
     if (left->op != right->op || left->fcmp_pred != right->fcmp_pred || left->count != right->count ||
         !anvil_types_equal(left->type, right->type) ||
@@ -138,16 +108,16 @@ static bool expr_equal(const expr_key_t *left, const expr_key_t *right)
     return true;
 }
 
-static void expr_table_init(expr_table_t *table, anvil_ctx_t *ctx)
+void anvil_cse_table_init(anvil_cse_table_t *table, anvil_ctx_t *ctx)
 {
     table->ctx = ctx;
-    table->entries = anvil_ctx_calloc(ctx, EXPR_INITIAL_CAP,
-                                      sizeof(expr_entry_t));
-    table->cap = table->entries ? EXPR_INITIAL_CAP : 0;
+    table->entries = anvil_ctx_calloc(ctx, ANVIL_CSE_INITIAL_CAP,
+                                      sizeof(anvil_cse_entry_t));
+    table->cap = table->entries ? ANVIL_CSE_INITIAL_CAP : 0;
     table->size = 0;
 }
 
-static void expr_table_free(expr_table_t *table)
+void anvil_cse_table_free(anvil_cse_table_t *table)
 {
     free(table->entries);
     table->entries = NULL;
@@ -160,12 +130,12 @@ static void expr_table_free(expr_table_t *table)
  * lookup still reaches every entry: an emptied slot would end the probe
  * chains through it, and which merges happen would follow where values
  * live in memory, which the hash takes. */
-static void expr_table_remove(expr_table_t *table, size_t index)
+void anvil_cse_table_remove(anvil_cse_table_t *table, size_t index)
 {
     size_t mask = table->cap - 1;
     size_t hole = index;
     for (size_t next = (hole + 1) & mask; table->entries[next].result; next = (next + 1) & mask) {
-        size_t home = (size_t)expr_hash(&table->entries[next].key) & mask;
+        size_t home = (size_t)anvil_cse_key_hash(&table->entries[next].key) & mask;
         if (((next - home) & mask) < ((next - hole) & mask))
             continue;
         table->entries[hole] = table->entries[next];
@@ -177,14 +147,14 @@ static void expr_table_remove(expr_table_t *table, size_t index)
 
 /* Forgets the calls whose memory `instr` may change.  A removal may move a
  * later entry into the slot it emptied, so that slot is examined again. */
-static void expr_table_forget(expr_table_t *table, const anvil_instr_t *instr)
+static void cse_table_forget(anvil_cse_table_t *table, const anvil_instr_t *instr)
 {
     if (!table->size || !anvil_opt_may_change_memory(instr))
         return;
     for (size_t index = 0; table->size && index < table->cap;) {
-        expr_entry_t *entry = &table->entries[index];
+        anvil_cse_entry_t *entry = &table->entries[index];
         if (entry->result && anvil_opt_changes_call_memory(instr, entry->result->data.instr))
-            expr_table_remove(table, index);
+            anvil_cse_table_remove(table, index);
         else
             index++;
     }
@@ -192,7 +162,7 @@ static void expr_table_forget(expr_table_t *table, const anvil_instr_t *instr)
 
 /* Normalise operand order for commutative ops so both orderings hash/match
  * the same slot. */
-static inline void normalise_operands(expr_key_t *key)
+static inline void normalise_operands(anvil_cse_key_t *key)
 {
     if (key->count == 2 && anvil_opt_commutative(key->op) && operand_identity(key->operands[0]) > operand_identity(key->operands[1])) {
         anvil_value_t *tmp = key->operands[0];
@@ -201,16 +171,16 @@ static inline void normalise_operands(expr_key_t *key)
     }
 }
 
-static anvil_value_t *expr_table_lookup(expr_table_t *table, expr_key_t key)
+anvil_value_t *anvil_cse_table_lookup(anvil_cse_table_t *table, anvil_cse_key_t key)
 {
     if (!table->entries || table->cap == 0) return NULL;
 
     normalise_operands(&key);
     size_t mask = table->cap - 1;
-    size_t i = (size_t)expr_hash(&key) & mask;
+    size_t i = (size_t)anvil_cse_key_hash(&key) & mask;
 
     for (size_t probe = 0; probe < table->cap; probe++) {
-        expr_entry_t *e = &table->entries[i];
+        anvil_cse_entry_t *e = &table->entries[i];
         if (!e->result) return NULL;
         if (expr_equal(&e->key, &key))
             return e->result;
@@ -219,15 +189,15 @@ static anvil_value_t *expr_table_lookup(expr_table_t *table, expr_key_t key)
     return NULL;
 }
 
-static void expr_table_resize(expr_table_t *table);
+static void cse_table_resize(anvil_cse_table_t *table);
 
-static void expr_table_add(expr_table_t *table, expr_key_t key, anvil_value_t *result)
+void anvil_cse_table_add(anvil_cse_table_t *table, anvil_cse_key_t key, anvil_value_t *result)
 {
     if (!result) return;
 
     /* Grow at 70% load factor (allocate a table made empty). */
     if ((table->size + 1) * 10 > table->cap * 7) {
-        expr_table_resize(table);
+        cse_table_resize(table);
         /* A failed resize (an error set) adds nothing: removal and probes
          * need an empty slot. */
         if (!table->entries || (table->size + 1) * 10 > table->cap * 7)
@@ -236,7 +206,7 @@ static void expr_table_add(expr_table_t *table, expr_key_t key, anvil_value_t *r
 
     normalise_operands(&key);
     size_t mask = table->cap - 1;
-    size_t i = (size_t)expr_hash(&key) & mask;
+    size_t i = (size_t)anvil_cse_key_hash(&key) & mask;
 
     while (table->entries[i].result) {
         /* A global lookup may replace an expression from a sibling block. */
@@ -251,20 +221,20 @@ static void expr_table_add(expr_table_t *table, expr_key_t key, anvil_value_t *r
     table->size++;
 }
 
-static void expr_table_resize(expr_table_t *table)
+static void cse_table_resize(anvil_cse_table_t *table)
 {
     size_t old_cap = table->cap;
-    expr_entry_t *old = table->entries;
-    size_t new_cap = old_cap ? old_cap * 2 : EXPR_INITIAL_CAP;
+    anvil_cse_entry_t *old = table->entries;
+    size_t new_cap = old_cap ? old_cap * 2 : ANVIL_CSE_INITIAL_CAP;
 
     if (old_cap > SIZE_MAX / 2 ||
-        new_cap > SIZE_MAX / sizeof(expr_entry_t)) {
+        new_cap > SIZE_MAX / sizeof(anvil_cse_entry_t)) {
         anvil_set_error(table->ctx, ANVIL_ERR_NOMEM,
                         "CSE expression table capacity overflow");
         return;
     }
     table->entries = anvil_ctx_calloc(table->ctx, new_cap,
-                                      sizeof(expr_entry_t));
+                                      sizeof(anvil_cse_entry_t));
     if (!table->entries) {
         table->entries = old;   /* best-effort: keep old on alloc failure */
         return;
@@ -274,7 +244,7 @@ static void expr_table_resize(expr_table_t *table)
 
     for (size_t i = 0; i < old_cap; i++) {
         if (old[i].result)
-            expr_table_add(table, old[i].key, old[i].result);
+            anvil_cse_table_add(table, old[i].key, old[i].result);
     }
     free(old);
 }
@@ -285,20 +255,20 @@ static void expr_table_resize(expr_table_t *table)
 static bool cse_block(anvil_block_t *block)
 {
     bool changed = false;
-    expr_table_t table;
+    anvil_cse_table_t table;
     anvil_ctx_t *ctx = block && block->parent && block->parent->parent
         ? block->parent->parent->ctx : NULL;
-    expr_table_init(&table, ctx);
-    expr_table_t memory = {.ctx = ctx};
+    anvil_cse_table_init(&table, ctx);
+    anvil_cse_table_t memory = {.ctx = ctx};
 
     for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
-        expr_table_forget(&memory, instr);
-        expr_key_t key;
+        cse_table_forget(&memory, instr);
+        anvil_cse_key_t key;
         if (!is_cse_candidate(instr) || !expr_key(instr, &key))
             continue;
 
-        expr_table_t *home = reads_memory(instr) ? &memory : &table;
-        anvil_value_t *existing = expr_table_lookup(home, key);
+        anvil_cse_table_t *home = reads_memory(instr) ? &memory : &table;
+        anvil_value_t *existing = anvil_cse_table_lookup(home, key);
 
         if (existing && instr->result) {
             /* The earlier expression dominates this instruction, and a valid
@@ -316,12 +286,12 @@ static bool cse_block(anvil_block_t *block)
                 changed = true;
             }
         } else if (instr->result) {
-            expr_table_add(home, key, instr->result);
+            anvil_cse_table_add(home, key, instr->result);
         }
     }
 
-    expr_table_free(&table);
-    expr_table_free(&memory);
+    anvil_cse_table_free(&table);
+    anvil_cse_table_free(&memory);
     return changed;
 }
 
@@ -365,8 +335,8 @@ anvil_pass_result_t anvil_pass_gvn(anvil_func_t *func)
     if (!anvil_opt_cfg_build(func, &cfg))
         return ANVIL_PASS_RUN_ERROR;
 
-    expr_table_t table;
-    expr_table_init(&table, ctx);
+    anvil_cse_table_t table;
+    anvil_cse_table_init(&table, ctx);
     bool changed = false;
     for (size_t rank = 0; table.entries && rank < cfg.reachable_count; rank++)
     {
@@ -374,11 +344,11 @@ anvil_pass_result_t anvil_pass_gvn(anvil_func_t *func)
         anvil_block_t *block = cfg.blocks[block_index];
         for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
         {
-            expr_key_t key;
+            anvil_cse_key_t key;
             if (!is_cse_candidate(instr) || instr->op == ANVIL_OP_FCMP || reads_memory(instr) || !expr_key(instr, &key))
                 continue;
 
-            anvil_value_t *existing = expr_table_lookup(&table, key);
+            anvil_value_t *existing = anvil_cse_table_lookup(&table, key);
             size_t defining_block = existing ? anvil_opt_cfg_index(&cfg, existing->data.instr->parent) : SIZE_MAX;
             if (existing && anvil_types_equal(existing->type, instr->result->type) && anvil_opt_cfg_dominates(&cfg, defining_block, block_index))
             {
@@ -389,7 +359,7 @@ anvil_pass_result_t anvil_pass_gvn(anvil_func_t *func)
             }
             else
             {
-                expr_table_add(&table, key, instr->result);
+                anvil_cse_table_add(&table, key, instr->result);
                 if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
                     break;
             }
@@ -399,7 +369,7 @@ anvil_pass_result_t anvil_pass_gvn(anvil_func_t *func)
             break;
     }
 
-    expr_table_free(&table);
+    anvil_cse_table_free(&table);
     anvil_opt_cfg_destroy(&cfg);
     if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
         return ANVIL_PASS_RUN_ERROR;

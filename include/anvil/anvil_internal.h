@@ -629,6 +629,11 @@ static inline bool anvil_fp_format_is_ieee(anvil_fp_format_t format)
  * zero), a magnitude below the smallest the true zero; false for a NaN, an
  * infinity or a magnitude past the largest. */
 bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits);
+/* `value` as IEEE 754 binary32 (`size` 4, rounded to it) or binary64 bits. */
+uint64_t anvil_fp_ieee_bits(double value, size_t size);
+/* The value IEEE 754 binary32 (`size` 4: the low 32 of `bits`) or binary64
+ * bits hold. */
+double anvil_fp_ieee_value(uint64_t bits, size_t size);
 
 /* The decimal encodings' sign nibbles and zones (doc/IR.md, "Decimal
  * types"): packed C plus, D minus (B too), F unsigned; IBM zoned the digit
