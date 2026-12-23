@@ -16,7 +16,7 @@ src/backend/systemz/
     systemz_target.c         Descriptor lookup and common register pools
     systemz_lower.c          Source IR to MIR, including 32-bit wide-value lowering
     systemz_legal.c          MIR legality and register-allocation bridge
-    systemz_scalar.c         Scalar operations every variant prices by CPU feature (MR, LPR; LPGR, RLL, RLLG, MLR, MLGR, MGRK on z/Architecture; BFP multiply-add and square root)
+    systemz_isa.c            Operations every variant prices by CPU feature: scalar (MR, LPR; LPGR, RLL, RLLG, MLR, MLGR, MGRK on z/Architecture; BFP multiply-add and square root) and vector
     systemz_codegen.c        Configuration validation and pipeline orchestration
     targets/
         s370.c              S/370 identity, capabilities and policy binding
@@ -30,6 +30,7 @@ src/backend/systemz/
     asm/
         hlasm.c             Allocated MIR instructions, the function's printing passes, the HLASM syntax
         statement.c         Statements in a syntax: instructions and their lengths, labels, branches, the literal table
+        vector.c            The vector facility's operations (MIR VECTOR instructions)
         hlasm_data.c        Global storage and initializer encoding
         hlasm_names.c       Symbol spelling
         hlasm_dispatch.c    HLASM printer vtable and module terminator
@@ -142,7 +143,12 @@ pointer the caller passes first, which the callee does not return. R6-R15 and
 F8-F15 are preserved: calls clobber R0-R5, R14 and F0-F7
 (`call_gpr_clobbers`, `call_fpr_clobbers`), so the allocator keeps values
 across calls in R6-R11, R13 and F8-F15 (R11 not in a function with a dynamic
-allocation).
+allocation). Of the vector registers (z13 on) a call keeps only the leftmost
+doublewords of V8-V15, which are F8-F15 (`call_vector_partial`); V0-V7 and
+V16-V31 it clobbers (`call_vector_clobbers`), so no vector survives a call
+in a register, and a function writing V8-V13 saves the FPRs they hold
+(below). Vectors travel in no argument or result: the lowering refuses one
+(clang passes them in V24-V31).
 
 The frame, from the stack pointer up: the 160-byte register save area and the
 outgoing arguments (only when the function calls), the frame slots and
@@ -218,6 +224,13 @@ packed-decimal arithmetic (`AP`, `ZAP`, `CP`), so the decimal kernel and
 tests that use those instructions cannot run there.
 
 ## Current linkage and known incompatibilities
+
+The arena linkage saves no FP register, so every call clobbers all of them and
+all the vector registers (`SYSTEMZ_MVS_LINKAGE`). z/OS XPLINK-64 keeps F8-F15
+and V16-V23 whole (clang saves them with `STD` and `VST`), and ANVIL's pool
+takes V16 first: arena-linkage code called from XPLINK code would clobber
+registers its caller keeps, so the two conventions do not interoperate
+(neither do their GPR conventions).
 
 The 32-bit entry sequence saves GPRs in a 72-byte caller-provided area. R11 holds
 the stable frame base; R13 advances through storage assumed to be owned by the
@@ -404,16 +417,18 @@ through the R0:R1 pair, the printer's temporaries outside the pools: `LR R1`
 and R0, the even register, holds the high half; z14's `MGRK R0,a,b`
 (miscellaneous-instruction extensions 2) gives the signed 64-bit one without
 the copy. `MR` exists on every model; the logical multiplies and the 64-bit
-forms on z/Architecture only, so S/370 and S/390 price the signed word alone
-(`systemz_scalar.c`: one table for the 31-bit variants and one for
-z/Architecture, chosen by the descriptor, read by the cost hook, the legality
-check and the printer; a row's `form` tells the printer the pair form from
+forms on z/Architecture only, so S/370 and S/390 take an unsigned word's
+high half from `MR` corrected by the signs, as z/Architecture before the z14
+takes a signed doubleword's from `MLGR` (`systemz_isa.c`: one table gated by
+CPU features, read by the cost hook, the legality check and the printer; a
+row's `form` tells the printer the pair form, corrected or not, from
 `MGRK`'s). Division by a constant takes the reciprocal only where it costs
 less than the division (`anvil_systemz_division_cost`): z/Architecture prices
 `DR`/`DLR` at 30 and `DSGR`/`DLGR` at 60 (cycles, z196 to z15), so it takes
 `MR`/`MLR`/`MLGR`; the 31-bit variants price `DR` at its five instructions
 (`LR`, `SRDA`, `DR`, `LR` and the divisor's load), as their `MR` row counts
-instructions, and keep dividing.
+instructions, and keep a signed division; an unsigned one, a 32-step loop
+without a logical divide, takes the corrected `MR`.
 Conditions are branch masks over condition codes 0 (equal), 1 (low), 2
 (high) and 3 (unordered, BFP only: an HFP compare never sets it, so the
 unordered predicates of an HFP compare hold exactly where their ordered
@@ -489,7 +504,7 @@ the unsigned halves on z/Architecture (rows gated by z/Architecture mode,
 `ANVIL_FEATURE_ZARCH_64BIT`); the signed doubleword's is `MGRK` on the z14
 and `MLGR` before it, less each factor where the other is negative. Every
 form a model has is priced: the divides a division by a constant would
-otherwise take cost about twice the longest sequence (`systemz_scalar.c`,
+otherwise take cost about twice the longest sequence (`systemz_isa.c`,
 doc/REVIEW.md R23). S/370 and S/390 correct `MR`'s signed word into the
 unsigned one:
 they add each factor where the other is negative (for a constant factor, the
@@ -511,6 +526,62 @@ and rewrites the frame's forward chain (`ST R13,8(,R11)`, `STG
 R13,16(,R11)`), so a callee chains its save area at the restored address.
 Under Linux they copy R15, the frame then based on R11 (a restore moves the
 stack pointer as an allocation does: `anvil_mir_moves_stack_pointer`).
+
+## Vector facility
+
+The z13's vector facility (`ANVIL_FEATURE_ZARCH_VECTOR`) gives 32 registers of
+16 bytes; V0-V15 hold F0-F15 in their leftmost doublewords. The vector rows of
+`systemz_isa.c` (the same table as the scalar rows: the cost hook, the
+preferred width, MIR legality and the printer read it) need that feature, so
+a model before the z13 has no vector type in a register: the cost hook
+answers 0, the vectorizer keeps the loop scalar, and vector IR fails to
+lower. On the z13 `anvil_vector_preferred_bytes` is 16 for every lane type.
+The forms (asm/vector.c), each naming its result first and leaving the
+condition code alone:
+
+| Operation | Form |
+| --- | --- |
+| load, store | `VL`, `VST` (any alignment; `D(X,B)` with a 12-bit unsigned displacement only) |
+| add, subtract, negate | `VA*`, `VS*`, `VLC*` (B, H, F, G) |
+| multiply, high halves | `VML*` (`VMLB`, `VMLHW`, `VMLF`; no doubleword form), `VMLH*` unsigned, `VMH*` signed (B, H, F) |
+| and, or, xor, not | `VN`, `VO`, `VX`, `VNO` of the operand with itself |
+| leading, trailing zeros | `VCLZ*`, `VCTZ*` |
+| shifts, rotates by lanes | `VESLV*`, `VESRLV*`, `VESRAV*`, `VERLLV*` |
+| shifts, rotates by one count | `VESL*`, `VESRL*`, `VESRA*`, `VERLL*`: the count is the storage operand's address, a constant displacement or a base register, modulo the lane width |
+| compares | `VCEQ*`, `VCH*` signed, `VCHL*` logical, swapped for `<` and complemented by `VNO` for `!=`, `>=` and `<=` (`anvil_vector_compare_from_eq_gt`, shared with PowerPC and x86) |
+| select | `VSEL` (the then lanes where the mask is one) |
+| doubleword BFP | `VFADB`, `VFSDB`, `VFMDB`, `VFDDB`, `VFMADB` (a * b + c into a fourth register), `VFSQDB`, `VFLCDB`, `VFLPDB`; compares `VFCEDB`, `VFCHDB`, `VFCHEDB` planned by `anvil_mir_vector_fcmp`, two into V0 and `VO` for `one`, `VNO` for the unordered predicates, `VGBM` for the constant ones |
+| broadcast | from an FPR `VREPF`/`VREPG` of element 0 (an FPR's value is its vector register's first element); a general register's low bits `VLVG*` into element 0, then `VREP*`; a doubleword `VLVGP` of the register twice; a constant a signed halfword holds after its lane's extension `VREPI*` |
+
+The FP lanes compute only IEEE values (`anvil_fp_format_is_ieee`): under
+HFP the vectors load, store, broadcast and select doublewords and compute
+integer lanes. Single-precision arithmetic and `VFMAX`/`VFMIN` need the
+z14's vector enhancements 1 (f32 lanes load, store, broadcast and select on
+the z13; their arithmetic is not priced yet); reductions (`VSUM*`, integer
+`VMN`/`VMX`, permutes; all z13) are not printed yet. The S/390 target on a
+z/Architecture CPU (`-mcpu=z13`, AMODE 31 in z/Architecture mode) has the
+vector facility as well, less the rows that need a 64-bit general register
+(the doubleword broadcast and the doubleword lanes' common shift count,
+marked ESAME and last in the table, `systemz_isa_table`); a doubleword lives
+in a word pair there.
+
+Vectors are their own register class (`ANVIL_MIR_REG_VECTOR`), present in a
+function's allocation only when it has vectors, so code without them is
+unchanged. The pool takes V16-V29 first, which share no storage, then V1-V13,
+which are F1-F13: the class config declares those pairs as aliases
+(`systemz_vector_fprs`, `anvil_regalloc_alias_t`), so the allocator holds a
+double and a vector in one register never, and a write of V8 is a write of
+F8, which the Linux prologue saves (`anvil_mir_isel_saved_registers` over the
+FPRs). V0 (F0) is the printer's temporary, V14 and V15 stay out (F14 and F15
+are the FPR spill scratch registers, which may have no alias), and V30 and
+V31 are the vector spill scratch. A spill slot is 16 bytes, reached through
+R14 past 4095 bytes (`systemz_frame_operand`); an access past 4095 bytes
+from its base takes its address in a register first, the lowering and the
+MIR folds asking with the access's size (`systemz_access_displacement_fits`;
+the shared lowering's `displacement_fits` hook takes it). HLASM names the
+registers through `V0`-`V31` equates the module defines; GNU as reads
+`%v0`-`%v31`. Every vector instruction is 6 bytes (the `V` prefix in
+`systemz_instruction_bytes`).
 
 ## Decimal arithmetic
 
@@ -555,21 +626,25 @@ expansion whatever routine the module registers, so an HLASM program calls
 none.  The Linux s390x form, linked with the C library, answers as the other
 GNU targets (`systemz_abi_ops_t.mem_routines`; `anvil_mem_default_lowering`:
 the routine the module registers past 8 accesses or for a size known only at
-run time, else a loop).  The expansion uses general registers (the family has
-no vector unit modelled): straight loads and stores up to 8 accesses,
-otherwise a loop, a compare reading words in their big-endian order unswapped.
-Not done yet (doc/REVIEW.md R216): the storage-to-storage forms
-`MVC`/`XC`/`CLC` up to 256 bytes, `MVCLE`/`CLCLE`
-(`ANVIL_FEATURE_ZARCH_CMPMVE`) or `MVCL`/`CLCL` on S/370 above, and `EXRL`
-(`ANVIL_FEATURE_ZARCH_EXECUTE_EXT`) or `EX` for short lengths known at run
-time.
+run time, else a loop).  The expansion moves 16 bytes at a time, straight and
+in the loops, with the vector facility (z13, the 31-bit S/390 target included:
+`VL`, `VST`, a fill's byte splatted by `VREPIB`, or `VLVGB` and `VREPB` for a
+byte known at run time), general registers before it and for a compare:
+straight loads and stores up to 8 accesses, otherwise a loop, a compare
+reading words in their big-endian order unswapped. Not done yet (doc/REVIEW.md
+R216): the storage-to-storage forms `MVC`/`XC`/`CLC` up to 256 bytes,
+`MVCLE`/`CLCLE` (`ANVIL_FEATURE_ZARCH_CMPMVE`) or `MVCL`/`CLCL` on S/370
+above, and `EXRL` (`ANVIL_FEATURE_ZARCH_EXECUTE_EXT`) or `EX` for short
+lengths known at run time.
 
 ## Validation boundary
 
 `tests/mainframe_mir_lowering_regression.c` exercises source lowering, variant
 legality, spilling and HLASM output; `tests/systemz_elf_regression.c` the Linux
 form's selection, calls, frames, `va_list` and data, and printer rules both
-forms share. `tests/backend_dispatch_regression.c` exercises the PPC/SystemZ
+forms share; `tests/systemz_vector_regression.c` every vector form (and its
+operand order) on a z13, the models and targets without them, the vector
+registers that are FPRs, calls, displacements and allocation failures. `tests/backend_dispatch_regression.c` exercises the PPC/SystemZ
 targets (z/Architecture under both ABIs) through registered backend callbacks,
 including unsupported configurations, declarations and empty modules.
 
@@ -591,7 +666,11 @@ qemu's stack while ANVIL's -O2 and -O3 loops do not. Those two scripts
 assemble with clang's integrated assembler; `tests/run_qemu.py --corpus
 --arch=s390x` assembles and links MCC's output with GNU binutils
 (`s390x-linux-gnu-as` through clang's `-fno-integrated-as`, and
-`s390x-linux-gnu-ld`; `--assembler=clang` takes clang's instead). The GNU
+`s390x-linux-gnu-ld`; `--assembler=clang` takes clang's instead; with
+`--mcc-flags=-mcpu=z13` it takes `--cflags=-march=z13`, so GNU as reads the
+model's instructions, and a qemu CPU that runs them, `--qemu-cpu=max` less
+the facilities the model lacks: `max,vxeh=off,vxeh2=off` for the z13,
+`max,vxeh2=off` for the z14). The GNU
 syntax keeps to what both accept (lowercase extended mnemonics, decimal
 immediates, `.L` local labels, `.quad`/`.long`/`.short`/`.byte` pool
 entries, `.cfi_*` records): the corpus's text assembled by GNU as 2.47 and

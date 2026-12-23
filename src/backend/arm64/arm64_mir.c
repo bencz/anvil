@@ -1743,28 +1743,43 @@ static const anvil_mir_cond_code_t neon_fp_compares[] = {
     {"fcmge", MIR_LT | MIR_EQ, ANVIL_MIR_ORDERS_FP, 1}, {"fcmgt", MIR_LT, ANVIL_MIR_ORDERS_FP, 1},
 };
 
+typedef struct {
+    arm64_mir_emit_t *emit;
+    int dst, a, b;
+    const char *t;
+} neon_fcmp_t;
+
+static void neon_fcmp_compare(void *user, const anvil_mir_cond_code_t *code, bool into_temp)
+{
+    neon_fcmp_t *f = user;
+    neon_three(f->emit, code->name, into_temp ? NEON_TEMP : f->dst, code->value ? f->b : f->a, code->value ? f->a : f->b, f->t);
+}
+
+static void neon_fcmp_or_temp(void *user)
+{
+    neon_fcmp_t *f = user;
+    neon_three(f->emit, "orr", f->dst, f->dst, NEON_TEMP, "16b");
+}
+
+static void neon_fcmp_invert(void *user)
+{
+    neon_fcmp_t *f = user;
+    neon_not(f->emit, f->dst);
+}
+
+static void neon_fcmp_constant(void *user, bool ones)
+{
+    neon_fcmp_t *f = user;
+    anvil_strbuf_appendf(&f->emit->code, "\tmovi v%d.2d, #%s\n", f->dst, ones ? "0xffffffffffffffff" : "0");
+}
+
 static void neon_fcmp(arm64_mir_emit_t *emit, const anvil_mir_instr_info_t *info, int dst, int a, int b)
 {
     static const anvil_mir_cond_table_t compares = {neon_fp_compares, sizeof(neon_fp_compares) / sizeof(neon_fp_compares[0])};
-    const char *t = neon_arrangement(info->imm);
-    anvil_mir_vector_fcmp_t plan;
-    if (!anvil_mir_vector_fcmp(&compares, info->fcmp_pred, &plan)) {
+    static const anvil_mir_vector_fcmp_ops_t ops = {neon_fcmp_compare, neon_fcmp_or_temp, neon_fcmp_invert, neon_fcmp_constant};
+    neon_fcmp_t f = {emit, dst, a, b, neon_arrangement(info->imm)};
+    if (!anvil_mir_vector_fcmp_emit(&compares, info->fcmp_pred, &ops, &f))
         emit->failed = true;
-        return;
-    }
-    if (plan.constant) {
-        anvil_strbuf_appendf(&emit->code, "\tmovi v%d.2d, #%s\n", dst, plan.invert ? "0xffffffffffffffff" : "0");
-        return;
-    }
-    /* The first of two compares into the temporary: both read a and b. */
-    for (size_t i = 0; i < plan.compares.count; i++) {
-        const anvil_mir_cond_code_t *code = plan.compares.code[i];
-        neon_three(emit, code->name, i + 1 < plan.compares.count ? NEON_TEMP : dst, code->value ? b : a, code->value ? a : b, t);
-    }
-    if (plan.compares.count == 2)
-        neon_three(emit, "orr", dst, dst, NEON_TEMP, "16b");
-    if (plan.invert)
-        neon_not(emit, dst);
 }
 
 /* Lane select: dst = mask ? then : else, with the bitwise-select form

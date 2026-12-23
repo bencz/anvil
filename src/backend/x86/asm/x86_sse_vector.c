@@ -368,8 +368,9 @@ static void sse_int_compare_evex(x86_sse_printer_t *p, const anvil_mir_instr_inf
     sse_mask_to_lanes(p, info->imm, dst);
 }
 
-/* Integer lane compares from pcmpeq/pcmpgt (signed) and the unsigned
- * max/min (a <=u b is max(a, b) == b; a >=u b is min(a, b) == b), or in
+/* Integer lane compares from pcmpeq/pcmpgt (signed, by
+ * anvil_vector_compare_from_eq_gt) and the unsigned max/min (a <=u b is
+ * max(a, b) == b; a >=u b is min(a, b) == b), or in
  * the EVEX form the row names (an AVX-512 one) or an operand needs. */
 static void sse_int_compare(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t lhs,
                             anvil_mir_vreg_t rhs)
@@ -378,27 +379,20 @@ static void sse_int_compare(x86_sse_printer_t *p, const anvil_vector_isa_t *isa,
         sse_int_compare_evex(p, info, lhs, rhs);
         return;
     }
-    bool complement = false;
+    bool swap, complement;
+    anvil_vector_compare_from_eq_gt(info->ir_op, &swap, &complement);
     unsigned bytes = sse_bytes(p, info->def);
     switch (info->ir_op) {
-    case ANVIL_OP_CMP_NE:
-        complement = true;
-        /* fallthrough */
     case ANVIL_OP_CMP_EQ:
-        x86_sse_emit_destructive(p, isa->mnemonic, info->def, lhs, rhs, true);
-        break;
-    case ANVIL_OP_CMP_LE:
-        complement = true;
-        /* fallthrough */
+    case ANVIL_OP_CMP_NE:
     case ANVIL_OP_CMP_GT:
-        x86_sse_emit_destructive(p, isa->mnemonic, info->def, lhs, rhs, false);
-        break;
-    case ANVIL_OP_CMP_GE:
-        complement = true;
-        /* fallthrough */
     case ANVIL_OP_CMP_LT:
-        x86_sse_emit_destructive(p, isa->mnemonic, info->def, rhs, lhs, false);
+    case ANVIL_OP_CMP_GE:
+    case ANVIL_OP_CMP_LE: {
+        bool commutes = info->ir_op == ANVIL_OP_CMP_EQ || info->ir_op == ANVIL_OP_CMP_NE;
+        x86_sse_emit_destructive(p, isa->mnemonic, info->def, swap ? rhs : lhs, swap ? lhs : rhs, commutes);
         break;
+    }
     default: {
         /* Unsigned order: the max or min in the temp, compared with b
          * into dst (inputs stay intact until then). */

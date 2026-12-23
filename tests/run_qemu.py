@@ -56,13 +56,13 @@ HOST_REFERENCE = {
 }
 
 
-def compiler_command(cc, arch, sysroot, triple=""):
-    """Clang for the architecture's Linux target and sysroot."""
+def compiler_command(cc, arch, sysroot, triple="", cflags=""):
+    """Clang for the architecture's Linux target and sysroot, with extra flags (`cflags`, one string)."""
     target = TARGETS[arch]
-    return [cc, "--target=" + (triple or target["target"]), *target["flags"], "--sysroot=" + str(sysroot)]
+    return [cc, "--target=" + (triple or target["target"]), *target["flags"], "--sysroot=" + str(sysroot), *shlex.split(cflags)]
 
 
-def link_command(cc, arch, sysroot, objects, binary, triple="", linker=""):
+def link_command(cc, arch, sysroot, objects, binary, triple="", linker="", cflags=""):
     """Link objects (or sources) into a dynamically linked program for the target."""
     target = TARGETS[arch]
     linker = linker or target["linker"]
@@ -72,7 +72,7 @@ def link_command(cc, arch, sysroot, objects, binary, triple="", linker=""):
     support = sorted(Path(sysroot).parent.glob("lib/gcc-cross/" + target["target"] + "/*/libgcc.a"))
     # Explicit CRT objects also support extracted Debian cross sysroots,
     # whose libc linker script refers to the original installation paths.
-    return compiler_command(cc, arch, sysroot, triple) + [
+    return compiler_command(cc, arch, sysroot, triple, cflags) + [
         "-fuse-ld=lld" if linker == "lld" else "--ld-path=" + linker, "-nostdlib", "-no-pie",
         "-Wl,-dynamic-linker," + target["loader"],
         runtime / "crt1.o", runtime / "crti.o", *objects, runtime / "libm.so.6", runtime / "libc.so.6",
@@ -106,6 +106,8 @@ def main():
     parser.add_argument("--corpus", action="store_true", help="Also compare the complete MCC execution corpus against Clang under QEMU")
     parser.add_argument("--mcc-flags", default="", help="Extra MCC flags, e.g. -mcpu=neoverse-v2")
     parser.add_argument("--qemu-cpu", default="", help="QEMU's CPU, e.g. max,sve-default-vector-length=16")
+    parser.add_argument("--cflags", default="",
+                        help="Extra flags of Clang's builds, its assembly of MCC's output included, e.g. -march=z13 for MCC's -mcpu=z13")
     args = parser.parse_args()
     target = TARGETS[args.arch]
     args.qemu = args.qemu or Path(shutil.which(target["qemu"]) or target["qemu"])
@@ -137,15 +139,23 @@ def main():
         print(name, stage, code, flush=True)
         return code == 0
 
-    compiler = compiler_command(args.cc, args.arch, args.sysroot, args.target)
+    compiler = compiler_command(args.cc, args.arch, args.sysroot, args.target, args.cflags)
     # Clang runs <triple>-as from the path for -fno-integrated-as.
     generated_as = ["-fno-integrated-as"] if (args.assembler or target["assembler"]) == "gnu" else []
 
     def link(name, objects, binary):
-        return run(name, "link", link_command(args.cc, args.arch, args.sysroot, objects, binary, args.target, args.linker))
+        return run(name, "link", link_command(args.cc, args.arch, args.sysroot, objects, binary, args.target, args.linker, args.cflags))
 
     def execute(name, binary):
         return run(name, "execute", qemu + [binary])
+
+    # qemu refuses a CPU it cannot model before running anything: every
+    # program would fail alike, and the corpus's reference with them.
+    probe = args.out / "qemu_probe.c"
+    probe.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    if not link("qemu_probe", [probe], args.out / "qemu_probe") or not execute("qemu_probe", args.out / "qemu_probe"):
+        print("qemu cannot run the target's programs (see qemu_probe_execute.log)", flush=True)
+        return True
 
     generator = args.out / "atomic_codegen"
     if target["atomics"] and run("atomic_generator", "build", [args.host_cc, "-Iinclude", "tests/atomic_runtime_codegen.c", args.lib, "-o", generator]):

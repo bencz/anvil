@@ -763,7 +763,8 @@ bool anvil_ir_lower_struct_gep(anvil_ir_lower_t *lower, const anvil_instr_t *ins
     return base != ANVIL_MIR_NO_VREG && offset <= INT64_MAX && anvil_lower_address_put(&lower->addresses, instr->result, base, (int64_t)offset);
 }
 
-bool anvil_ir_access_address(anvil_ir_lower_t *lower, anvil_value_t *pointer, int64_t span, anvil_mir_vreg_t *base, int64_t *displacement)
+bool anvil_ir_access_address(anvil_ir_lower_t *lower, anvil_value_t *pointer, int64_t span, size_t access_bytes, anvil_mir_vreg_t *base,
+                             int64_t *displacement)
 {
     if (anvil_lower_address_get(&lower->addresses, pointer, base, displacement))
         *base = anvil_ir_pointer_width(lower, *base, false);
@@ -773,16 +774,17 @@ bool anvil_ir_access_address(anvil_ir_lower_t *lower, anvil_value_t *pointer, in
     }
     if (*base == ANVIL_MIR_NO_VREG || *displacement > INT64_MAX - span)
         return false;
-    if (!lower->displacement_fits || (lower->displacement_fits(lower, *displacement) && lower->displacement_fits(lower, *displacement + span)))
+    if (!lower->displacement_fits ||
+        (lower->displacement_fits(lower, *displacement, access_bytes) && lower->displacement_fits(lower, *displacement + span, access_bytes)))
         return true;
     int64_t offset = *displacement;
     *displacement = 0;
     return anvil_ir_add_offset(lower, *base, offset, base);
 }
 
-bool anvil_ir_lower_memory_address(anvil_ir_lower_t *lower, anvil_value_t *pointer, anvil_mir_vreg_t *base, int64_t *displacement)
+bool anvil_ir_lower_memory_address(anvil_ir_lower_t *lower, anvil_value_t *pointer, size_t access_bytes, anvil_mir_vreg_t *base, int64_t *displacement)
 {
-    return anvil_ir_access_address(lower, pointer, 0, base, displacement);
+    return anvil_ir_access_address(lower, pointer, 0, access_bytes, base, displacement);
 }
 
 bool anvil_ir_add_access(anvil_ir_lower_t *lower, anvil_mir_opcode_t op, anvil_mir_vreg_t def, anvil_mir_vreg_t *uses, size_t num_uses, int64_t displacement)

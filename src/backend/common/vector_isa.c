@@ -137,6 +137,12 @@ bool anvil_vector_mir_key(const anvil_mir_func_t *mir, size_t index, const anvil
     return true;
 }
 
+void anvil_vector_compare_from_eq_gt(anvil_op_t op, bool *swap, bool *complement)
+{
+    *swap = op == ANVIL_OP_CMP_LT || op == ANVIL_OP_CMP_ULT || op == ANVIL_OP_CMP_GE || op == ANVIL_OP_CMP_UGE;
+    *complement = op == ANVIL_OP_CMP_NE || op == ANVIL_OP_CMP_GE || op == ANVIL_OP_CMP_LE || op == ANVIL_OP_CMP_UGE || op == ANVIL_OP_CMP_ULE;
+}
+
 bool anvil_vector_isa_print(anvil_strbuf_t *code, const char *mnemonic, const char *const *operands, size_t count)
 {
     for (size_t operand = 0; operand < count; operand++) {

@@ -29,6 +29,8 @@ static bool systemz_type_is_64bit_integer(anvil_type_t *type)
 
 anvil_mir_reg_class_t systemz_reg_class_for_type(anvil_type_t *type)
 {
+    if (type && type->kind == ANVIL_TYPE_VECTOR)
+        return ANVIL_MIR_REG_VECTOR;
     return systemz_type_is_fp(type) ? ANVIL_MIR_REG_FPR : ANVIL_MIR_REG_GPR;
 }
 
@@ -46,8 +48,12 @@ uint16_t systemz_bits_for_type(const anvil_mainframe_target_desc_t *desc, anvil_
     return (uint16_t)(type->size * 8);
 }
 
+/* A vector only of a width the CPU's vector registers hold (the table's
+ * load row). */
 anvil_mir_vreg_t systemz_add_vreg_for_type(systemz_lower_t *lower, anvil_type_t *type)
 {
+    if (type && type->kind == ANVIL_TYPE_VECTOR && !anvil_vector_operation_cost(lower->base.func->owner_ctx, ANVIL_OP_LOAD, type))
+        return ANVIL_MIR_NO_VREG;
     return anvil_mir_add_vreg_typed(lower->base.mir, systemz_reg_class_for_type(type), systemz_bits_for_type(lower->desc, type), systemz_type_is_signed(type));
 }
 
@@ -158,13 +164,17 @@ bool systemz_mvs_lower_return(systemz_lower_t *lower, anvil_value_t *value)
     return anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, uses, 1);
 }
 
-/* The registers the linkage lets the call just appended change. */
+/* The registers the linkage lets the call just appended change: the vector
+ * registers where the CPU has them. */
 bool systemz_set_call_clobbers(systemz_lower_t *lower)
 {
     const systemz_abi_ops_t *abi = lower->desc->abi_ops;
-    size_t call = anvil_mir_num_instrs(lower->base.mir) - 1;
-    return anvil_mir_set_instr_clobbers(lower->base.mir, call, ANVIL_MIR_REG_GPR, abi->call_gpr_clobbers) &&
-           anvil_mir_set_instr_clobbers(lower->base.mir, call, ANVIL_MIR_REG_FPR, abi->call_fpr_clobbers);
+    anvil_mir_func_t *mir = lower->base.mir;
+    size_t call = anvil_mir_num_instrs(mir) - 1;
+    bool vectors = (anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_ZARCH_VECTOR) != 0;
+    return anvil_mir_set_instr_clobbers(mir, call, ANVIL_MIR_REG_GPR, abi->call_gpr_clobbers) &&
+           anvil_mir_set_instr_clobbers(mir, call, ANVIL_MIR_REG_FPR, abi->call_fpr_clobbers) &&
+           (!vectors || anvil_mir_set_instr_clobbers(mir, call, ANVIL_MIR_REG_VECTOR, abi->call_vector_clobbers));
 }
 
 /* Appends a call's parameter-list bundle: one entry per argument, two
@@ -366,9 +376,9 @@ static bool systemz_ir_lower_params(anvil_ir_lower_t *base)
     return lower->desc->abi_ops->lower_params(lower);
 }
 
-static bool systemz_ir_displacement_fits(const anvil_ir_lower_t *base, int64_t displacement)
+static bool systemz_ir_displacement_fits(const anvil_ir_lower_t *base, int64_t displacement, size_t access_bytes)
 {
-    return systemz_displacement_fits(displacement, anvil_mir_func_cpu_features(base->mir));
+    return systemz_access_displacement_fits(displacement, access_bytes, anvil_mir_func_cpu_features(base->mir));
 }
 
 static bool systemz_ir_pair_type(const anvil_ir_lower_t *base, anvil_type_t *type)

@@ -51,6 +51,9 @@ static bool systemz_legal_hook(const anvil_mir_legal_target_t *target, const anv
 {
     const anvil_mainframe_target_desc_t *desc = target->user;
     *decided = true;
+    /* Vectors travel through no call, return or scalar instruction. */
+    if (!anvil_vector_mir_operands_legal(mir, index, instr, target->widths[ANVIL_MIR_REG_VECTOR]))
+        return anvil_format_failure(error, error_len, "%s MIR instruction %zu has no legal vector form", desc->name, index);
     switch (instr->op) {
     case ANVIL_MIR_OP_CALL:
         return instr->call_cc == desc->abi_ops->cc || anvil_format_failure(error, error_len, "%s call uses an unsupported calling convention", desc->name);
@@ -77,9 +80,12 @@ static bool systemz_legal_hook(const anvil_mir_legal_target_t *target, const anv
                anvil_format_failure(error, error_len, "%s decimal instruction %zu has a shape the decimal instructions do not take", desc->name, index);
     }
     case ANVIL_MIR_OP_LOAD:
-    case ANVIL_MIR_OP_STORE:
+    case ANVIL_MIR_OP_STORE: {
         *decided = false;
-        if (instr->has_imm && !systemz_displacement_fits(instr->imm, anvil_mir_func_cpu_features(mir)))
+        anvil_mir_vreg_t value = instr->op == ANVIL_MIR_OP_LOAD ? instr->def : anvil_mir_get_instr_use(mir, index, 0);
+        const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(mir, value);
+        size_t access_bytes = info ? (size_t)anvil_mir_size_bytes(info->size_bits) : 0;
+        if (instr->has_imm && !systemz_access_displacement_fits(instr->imm, access_bytes, anvil_mir_func_cpu_features(mir)))
             return anvil_format_failure(error, error_len, "%s memory displacement %lld is out of range", desc->name, (long long)instr->imm);
         if (instr->memory_update != ANVIL_MIR_OP_INVALID) {
             /* A storage-and-immediate form for the operation, the width and
@@ -91,6 +97,7 @@ static bool systemz_legal_hook(const anvil_mir_legal_target_t *target, const anv
                 return anvil_format_failure(error, error_len, "%s MIR store %zu updates storage in a form the CPU lacks", desc->name, index);
         }
         return true;
+    }
     default:
         *decided = false;
         return true;
@@ -105,8 +112,9 @@ bool anvil_mainframe_verify_mir_legal(const anvil_mir_func_t *mir, anvil_mainfra
     uint8_t gpr_widths = ANVIL_MIR_WIDTH(8) | ANVIL_MIR_WIDTH(16) | ANVIL_MIR_WIDTH(32) | (desc->has_64bit_gprs ? ANVIL_MIR_WIDTH(64) : 0);
     anvil_mir_legal_target_t target = {
         .name = desc->name,
-        .widths = {[ANVIL_MIR_REG_GPR] = gpr_widths, [ANVIL_MIR_REG_FPR] = ANVIL_MIR_WIDTH(32) | ANVIL_MIR_WIDTH(64)},
-        .num_regs = {[ANVIL_MIR_REG_GPR] = 16, [ANVIL_MIR_REG_FPR] = 16},
+        .widths = {[ANVIL_MIR_REG_GPR] = gpr_widths, [ANVIL_MIR_REG_FPR] = ANVIL_MIR_WIDTH(32) | ANVIL_MIR_WIDTH(64),
+                   [ANVIL_MIR_REG_VECTOR] = ANVIL_MIR_WIDTH(SYSTEMZ_VECTOR_BYTES * 8)},
+        .num_regs = {[ANVIL_MIR_REG_GPR] = 16, [ANVIL_MIR_REG_FPR] = 16, [ANVIL_MIR_REG_VECTOR] = SYSTEMZ_VECTOR_REGS},
         .pointer_bits = (uint16_t)(desc->ptr_size * 8),
         /* Stack-argument immediates number the parameter-list entries, or
          * are byte offsets aligned to the value's size. */
@@ -115,19 +123,15 @@ bool anvil_mainframe_verify_mir_legal(const anvil_mir_func_t *mir, anvil_mainfra
         .hook = systemz_legal_hook,
         .user = desc,
     };
-    target.scalar_isa = systemz_scalar_table(&target.scalar_isa_count);
+    target.scalar_isa = systemz_isa_table(&target.scalar_isa_count);
+    target.vector_isa = systemz_isa_table(&target.vector_isa_count);
     /* Arguments travel in the parameter list (the call bundle). */
     return anvil_mir_verify_legal(&target, mir, error, error_len) && (!desc->abi_ops->parameter_list || systemz_verify_call_bundles(mir, error, error_len));
 }
 
-enum { SYSTEMZ_GPR_ACCESS_MAX = 8 };
-
 bool anvil_systemz_indexed_displacement(anvil_backend_t *be, int64_t displacement, size_t access_bytes)
 {
-    if (!be || !be->ctx)
-        return false;
-    return access_bytes > SYSTEMZ_GPR_ACCESS_MAX ? systemz_short_displacement(displacement)
-                                                 : systemz_displacement_fits(displacement, anvil_ctx_get_cpu_features(be->ctx));
+    return be && be->ctx && systemz_access_displacement_fits(displacement, access_bytes, anvil_ctx_get_cpu_features(be->ctx));
 }
 
 bool anvil_systemz_select_spreads_constant_adds(anvil_backend_t *be)
@@ -140,12 +144,12 @@ bool anvil_systemz_select_branchless(anvil_backend_t *be, const anvil_select_que
     return query->kind == ANVIL_SELECT_INTEGER && systemz_loads_on_condition(anvil_ctx_get_cpu_features(be->ctx));
 }
 
-/* D(X,B): base + index + a displacement (systemz_displacement_fits for
- * the CPU features of the function `user` is). */
+/* D(X,B): base + index + a displacement (systemz_access_displacement_fits
+ * for the CPU features of the function `user` is). */
 static bool systemz_address_mode(void *user, unsigned scale, int64_t disp, uint16_t access_bits, anvil_mir_index_extend_t extend)
 {
-    (void)access_bits;
-    return extend == ANVIL_MIR_INDEX_PLAIN && scale <= 1 && systemz_displacement_fits(disp, anvil_mir_func_cpu_features(user));
+    return extend == ANVIL_MIR_INDEX_PLAIN && scale <= 1 &&
+           systemz_access_displacement_fits(disp, (size_t)anvil_mir_size_bytes(access_bits), anvil_mir_func_cpu_features(user));
 }
 
 /* The storage-and-immediate updates (systemz_storage_update) for the CPU
@@ -192,6 +196,17 @@ static bool systemz_allocation_registerless(anvil_mir_func_t *mir, const void *u
     return anvil_systemz_mark_registerless(mir, target->desc, target->features);
 }
 
+static bool systemz_has_vectors(const anvil_mir_func_t *mir)
+{
+    size_t count = anvil_mir_num_vregs(mir);
+    for (size_t vreg = 0; vreg < count; vreg++) {
+        const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(mir, (anvil_mir_vreg_t)vreg);
+        if (info && info->reg_class == ANVIL_MIR_REG_VECTOR)
+            return true;
+    }
+    return false;
+}
+
 bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_cpu_features_t features)
 {
     const anvil_mainframe_target_desc_t *desc = anvil_mainframe_get_target_desc(variant);
@@ -213,16 +228,27 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
         if (!dynamic || desc->alloc_gpr_regs[i] != desc->abi_ops->dynamic_frame_reg)
             gprs[num_gprs++] = desc->alloc_gpr_regs[i];
     }
-    /* Arithmetic overwrites its first operand (AR/AGR/AHI, ADBR...). */
+    /* Arithmetic overwrites its first operand (AR/AGR/AHI, ADBR...); the
+     * vector forms name a result of their own.  A call keeps a vector
+     * register only in the FPR it holds (call_vector_partial).  The vector
+     * class exists in a function with vectors only: its aliases keep a
+     * reload from the FPRs they share. */
+    const systemz_abi_ops_t *abi = desc->abi_ops;
     anvil_regalloc_class_config_t configs[] = {
         {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = num_gprs, .phys_regs = gprs, .two_address = true},
-        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = num_fprs, .phys_regs = fprs, .two_address = true}};
-    /* hlasm.c's temporaries (R0, R1, R14, R15, F0) are outside the pools:
-     * it writes pool registers only as results or across calls. */
-    anvil_regalloc_class_config_t scratch_configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)desc->num_scratch_gpr_regs,
-                                                        .phys_regs = desc->scratch_gpr_regs, .printer_declares_writes = true},
-                                                       {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = num_scratch_fprs, .phys_regs = scratch_fprs,
-                                                        .printer_declares_writes = true}};
+        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = num_fprs, .phys_regs = fprs, .two_address = true},
+        {.reg_class = ANVIL_MIR_REG_VECTOR, .num_phys_regs = SYSTEMZ_NUM_ALLOC_VECTOR_REGS, .phys_regs = systemz_vector_regs,
+         .partially_preserved = abi->call_vector_partial, .preserved_bits = SYSTEMZ_FPR_BITS, .aliases = systemz_vector_fprs,
+         .num_aliases = SYSTEMZ_NUM_VECTOR_FPRS}};
+    /* hlasm.c's temporaries (R0, R1, R14, R15, F0, V0) are outside the
+     * pools: it writes pool registers only as results or across calls. */
+    anvil_regalloc_class_config_t scratch_configs[] = {
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)desc->num_scratch_gpr_regs, .phys_regs = desc->scratch_gpr_regs,
+         .printer_declares_writes = true},
+        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = num_scratch_fprs, .phys_regs = scratch_fprs, .printer_declares_writes = true},
+        {.reg_class = ANVIL_MIR_REG_VECTOR, .num_phys_regs = SYSTEMZ_NUM_SCRATCH_VECTOR_REGS, .phys_regs = systemz_scratch_vector_regs,
+         .printer_declares_writes = true}};
+    size_t num_classes = sizeof(configs) / sizeof(configs[0]) - (systemz_has_vectors(mir) ? 0 : 1);
     anvil_mir_allocation_t allocation = {
         .verify = systemz_allocation_verify,
         .address_mode = systemz_address_mode,
@@ -231,9 +257,9 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
         .mir_user = mir,
         .mark_registerless = systemz_allocation_registerless,
         .configs = configs,
-        .num_configs = sizeof(configs) / sizeof(configs[0]),
+        .num_configs = num_classes,
         .scratch_configs = scratch_configs,
-        .num_scratch_configs = sizeof(scratch_configs) / sizeof(scratch_configs[0]),
+        .num_scratch_configs = num_classes,
         .incoming_args_reloadable = desc->abi_ops->incoming_args_reloadable,
         /* LA, or LAY with long displacements (systemz_emit_frame_address). */
         .frame_reach = (anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_ZARCH_LONGDISP) ? SYSTEMZ_LONG_DISP_MAX : SYSTEMZ_SHORT_DISP_MAX,
@@ -242,7 +268,8 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
         /* What a call may change, and every general register where the
          * prologue saves them all (STM R14,R12 under MVS). */
         .unsaved_registers = {[ANVIL_MIR_REG_GPR] = desc->abi_ops->saves_every_gpr ? UINT64_MAX : desc->abi_ops->call_gpr_clobbers,
-                              [ANVIL_MIR_REG_FPR] = desc->abi_ops->call_fpr_clobbers},
+                              [ANVIL_MIR_REG_FPR] = desc->abi_ops->call_fpr_clobbers,
+                              [ANVIL_MIR_REG_VECTOR] = desc->abi_ops->call_vector_clobbers},
         .schedule_folds = ANVIL_MIR_GLUE_LOAD_OPERAND | ANVIL_MIR_GLUE_SHIFTED_OPERAND | ANVIL_MIR_GLUE_ROTATE_MASK,
         .user = &target,
     };

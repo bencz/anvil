@@ -96,7 +96,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/systemz/systemz_target.c \
 	$(SRC_DIR)/backend/systemz/systemz_lower.c \
 	$(SRC_DIR)/backend/systemz/systemz_legal.c \
-	$(SRC_DIR)/backend/systemz/systemz_scalar.c \
+	$(SRC_DIR)/backend/systemz/systemz_isa.c \
 	$(SRC_DIR)/backend/systemz/systemz_codegen.c \
 	$(SRC_DIR)/backend/systemz/abi/mvs_arena_31.c \
 	$(SRC_DIR)/backend/systemz/abi/mvs_arena_64.c \
@@ -108,6 +108,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/systemz/asm/hlasm_dispatch.c \
 	$(SRC_DIR)/backend/systemz/asm/gas.c \
 	$(SRC_DIR)/backend/systemz/asm/statement.c \
+	$(SRC_DIR)/backend/systemz/asm/vector.c \
 	$(SRC_DIR)/backend/systemz/targets/s370.c \
 	$(SRC_DIR)/backend/systemz/targets/s370_xa.c \
 	$(SRC_DIR)/backend/systemz/targets/s390.c \
@@ -309,6 +310,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/backend_dispatch_regression \
 	$(BUILD_DIR)/tests/mainframe_mir_lowering_regression \
 	$(BUILD_DIR)/tests/systemz_elf_regression \
+	$(BUILD_DIR)/tests/systemz_vector_regression \
 	$(BUILD_DIR)/tests/fcmp_backend_regression \
 	$(BUILD_DIR)/tests/isel_immediates_regression \
 	$(BUILD_DIR)/tests/call_boundary_regression \

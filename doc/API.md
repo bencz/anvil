@@ -796,10 +796,11 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | `ANVIL_FEATURE_ZARCH_GIE` | `general-instructions-extension` | | storage-immediate moves and compares |
 | `ANVIL_FEATURE_ZARCH_DISTINCT` | `distinct-ops` | | three-operand forms |
 | `ANVIL_FEATURE_ZARCH_LOADSTORE` | `load-store-on-cond` | | `LOCGR` selects and compare values (`LOCR` on the S/390 target) |
-| `ANVIL_FEATURE_ZARCH_POPCOUNT` | `population-count` | | `POPCNT` |
+| `ANVIL_FEATURE_ZARCH_POPCOUNT` | `population-count` | | `POPCNT` byte counts (`systemz_isa.c`) |
+| `ANVIL_FEATURE_ZARCH_MISCEXT2` | `miscellaneous-extensions-2` | | `MGRK` |
 | `ANVIL_FEATURE_ZARCH_MISCEXT3` | `miscellaneous-extensions-3` | | `NCRK`/`OCRK`/`NXRK`/`NNRK`/`NORK` and their `G` forms, `POPCNT` counting the whole register |
-| `ANVIL_FEATURE_ZARCH_DFP`, `_HIGHWORD`, `_INTERLOCKED`, `_MISCEXT`, `_MISCEXT2`, `_NNPA` | `dfp`, `high-word`, `interlocked-access1`, `miscellaneous-extensions(-2)`, `nnp-assist` | | (no reader yet) |
-| `ANVIL_FEATURE_ZARCH_VECTOR` | `vector` | | planned (V1 on SystemZ) |
+| `ANVIL_FEATURE_ZARCH_DFP`, `_HIGHWORD`, `_INTERLOCKED`, `_MISCEXT`, `_NNPA` | `dfp`, `high-word`, `interlocked-access1`, `miscellaneous-extensions`, `nnp-assist` | | (no reader yet) |
+| `ANVIL_FEATURE_ZARCH_VECTOR` | `vector` | | the vector registers and lanes (`VL`, `VA*`, `VFADB`...; doc/MAINFRAME.md, "Vector facility") |
 | `ANVIL_FEATURE_ZARCH_VECTOR_ENH1`, `_ENH2`, `_ENH3` | `vector-enhancements-1`, `-2`, `-3` | vector, enh. 1, enh. 2 | planned (V1, V14) |
 | `ANVIL_FEATURE_ZARCH_FPEXT` | `fp-extension` | bfp | planned (unsigned conversions `CELFBR`, `CLFDBR`...) |
 | `ANVIL_FEATURE_ZARCH_LOADSTORE2` | `load-store-on-cond-2` | load-store-on-cond | `LOCGHI` (`LOCHI` on the S/390 target) selects of a 16-bit constant and compare values |

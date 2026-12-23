@@ -1287,6 +1287,52 @@ static void unrolled_loops(void)
     }
 }
 
+/* SystemZ copies, moves and fills 16 bytes at a time with the vector facility (z13: VL, VST, VREPIB for a constant byte,
+ * VLVGB and VREPB for one known at run time), in both assembler forms and the 31-bit S/390 target, straight and in the
+ * loops for run-time sizes; in general registers before it (zEC12). */
+static void systemz_vector_chunks(void)
+{
+    enum { LOAD, STORE, SPLAT_CONSTANT, INSERT_BYTE, SPLAT_REGISTER, WORD_LOAD, WORD_STORE, FORMS };
+    static const char *const gnu[FORMS] = {"\tvl\t", "\tvst\t", "\tvrepib\t", "\tvlvgb\t", "\tvrepb\t", "\tlg\t", "\tstg\t"};
+    static const char *const hlasm[FORMS] = {"         VL    ", "         VST   ", "         VREPIB ", "         VLVGB ", "         VREPB ",
+                                             "         LG    ", "         STG   "};
+    static const struct {
+        anvil_arch_t arch;
+        anvil_abi_t abi;
+        anvil_cpu_model_t cpu;
+    } cases[] = {
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z13},   {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z13},
+        {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z13},    {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_ZEC12},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_ZEC12},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        fixture_t f = fixture_abi(cases[c].arch, cases[c].abi, anvil_type_void, "chunks");
+        CHECK(anvil_ctx_set_cpu(f.ctx, cases[c].cpu) == ANVIL_OK, "SystemZ CPU %d", (int)cases[c].cpu);
+        anvil_value_t *byte = anvil_build_trunc(f.ctx, param(&f, 2), anvil_type_u8(f.ctx), "byte");
+        anvil_build_mem_copy(f.ctx, param(&f, 0), param(&f, 1), size_constant(&f, 64), NULL);
+        anvil_build_mem_fill(f.ctx, param(&f, 1), anvil_const_u8(f.ctx, 0x40), size_constant(&f, 48), NULL);
+        anvil_build_mem_fill(f.ctx, param(&f, 0), byte, size_constant(&f, 32), NULL);
+        anvil_build_mem_copy(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), NULL);
+        anvil_build_mem_move(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), NULL);
+        anvil_build_mem_fill(f.ctx, param(&f, 1), byte, param(&f, 2), NULL);
+        anvil_build_ret_void(f.ctx);
+        char *assembly = NULL;
+        size_t length = 0;
+        CHECK(anvil_module_codegen(f.mod, &assembly, &length) == ANVIL_OK && assembly, "SystemZ chunks case %zu: %s", c, anvil_ctx_get_error(f.ctx));
+        const char *const *forms = cases[c].abi == ANVIL_ABI_SYSV ? gnu : hlasm;
+        bool vectors = cases[c].cpu == ANVIL_CPU_ZARCH_Z13;
+        for (int form = 0; assembly && form < FORMS; form++) {
+            /* Doubleword general-register chunks are checked before the z13, on z/Architecture only. */
+            if (form >= WORD_LOAD && (vectors || cases[c].arch == ANVIL_ARCH_S390))
+                continue;
+            bool expected = form >= WORD_LOAD || vectors;
+            CHECK((strstr(assembly, forms[form]) != NULL) == expected, "SystemZ chunks case %zu: `%s` %s", c, forms[form], expected ? "printed" : "absent");
+        }
+        free(assembly);
+        release(&f);
+    }
+}
+
 /* Code generation on every target and optimization level, inline and with routines. */
 static void every_target(void)
 {
@@ -1346,6 +1392,7 @@ int main(void)
     sroa_block_failures();
     allocation_failures();
     every_target();
+    systemz_vector_chunks();
     if (failures) {
         fprintf(stderr, "mem_ops_regression: %d failures\n", failures);
         return 1;

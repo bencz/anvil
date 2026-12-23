@@ -30,8 +30,9 @@ typedef enum {
     ANVIL_MIR_REG_FPR,
     ANVIL_MIR_REG_FLAGS,
     ANVIL_MIR_REG_SPECIAL,
-    /* Vector registers in a file of their own (PowerPC AltiVec v0-v31);
-     * targets whose vectors share the FP registers keep them in FPR. */
+    /* Vector registers in a file of their own (one sharing storage with
+     * FP registers declares the pairs, anvil_regalloc_alias_t); targets
+     * whose vectors are the FP registers keep them in FPR. */
     ANVIL_MIR_REG_VECTOR,
     ANVIL_MIR_REG_CLASS_COUNT
 } anvil_mir_reg_class_t;

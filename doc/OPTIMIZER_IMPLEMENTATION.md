@@ -144,8 +144,8 @@ variant (ARM64, plain and LSE; SystemZ prints no atomics yet). The
 vector-call test (`tests/vector_call_codegen.c` with
 `tests/vector_call_shim.c`: a vector kept in v20 across a call, saved and
 restored by the callee) runs on PPC64 and PPC64LE with a POWER8 CPU, not on
-PPC32 (qemu-ppc runs no VSX CPU) or s390x (no vector unit in ANVIL's
-SystemZ forms). The scalar variadic interoperability with Clang runs on
+PPC32 (qemu-ppc runs no VSX CPU) or s390x (its Linux ABI keeps no vector
+register whole across a call). The scalar variadic interoperability with Clang runs on
 every target. In this workspace, Debian packages were downloaded and
 extracted into `build/cross/root`. Inside Debian/WSL, after building the
 library and MCC for the host:
@@ -159,7 +159,11 @@ run under QEMU; a program whose Clang build for the target is known wrong
 (`HOST_REFERENCE`, with the reason) is compared with Clang's host build
 instead. `--mcc-flags` passes options to every MCC compilation
 (`--mcc-flags=-mcpu=neoverse-v2`) and `--qemu-cpu` sets QEMU's CPU
-(`--qemu-cpu=max,sve-default-vector-length=16`). The runner writes its logs
+(`--qemu-cpu=max,sve-default-vector-length=16`); `--cflags` adds options to
+Clang's builds and to its assembly of MCC's output (`--cflags=-march=z13`,
+so GNU as reads the model's instructions). Before anything else the runner
+links and executes an empty program, so a CPU qemu refuses fails the run
+instead of failing the reference and MCC's binary alike. It writes its logs
 and `results.json` to `build/cross/<arch>` (`--out`).
 
 Os headers especializados do MCC agora definem o `va_list` nativo: array de

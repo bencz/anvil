@@ -72,8 +72,18 @@ static inline bool systemz_displacement_fits(int64_t disp, anvil_cpu_features_t 
            ((features & ANVIL_FEATURE_ZARCH_LONGDISP) && disp >= SYSTEMZ_LONG_DISP_MIN && disp <= SYSTEMZ_LONG_DISP_MAX);
 }
 
+/* The widest general or floating register access (8 bytes); a wider one is
+ * a vector register's (VL, VST: VRX), whose displacement is 12 bits
+ * unsigned on every model. */
+enum { SYSTEMZ_SCALAR_ACCESS_MAX = 8 };
+
+static inline bool systemz_access_displacement_fits(int64_t disp, size_t access_bytes, anvil_cpu_features_t features)
+{
+    return access_bytes > SYSTEMZ_SCALAR_ACCESS_MAX ? systemz_short_displacement(disp) : systemz_displacement_fits(disp, features);
+}
+
 /* anvil_backend_ops_t.indexed_displacement: D(X,B) on the context's CPU
- * (the index unscaled); vector accesses (VRX) take only the short form. */
+ * (the index unscaled), systemz_access_displacement_fits. */
 bool anvil_systemz_indexed_displacement(anvil_backend_t *be, int64_t displacement, size_t access_bytes);
 /* anvil_backend_ops_t.select_spreads_constant_adds: a select copies one arm
  * and loads the other on condition (LOCGR, or a branch around a copy),
@@ -130,7 +140,8 @@ static inline const char *systemz_storage_update(anvil_mir_opcode_t op, unsigned
 /* BRCT decrements and tests 32 bits (BRCTG 64): a narrower counter would
  * count modulo 2^32, not its own width. */
 enum { SYSTEMZ_NARROWEST_COUNTER = 32 };
-/* Every HLASM module equates R0-R15 and F0-F15 to the register numbers. */
+/* Every HLASM module equates R0-R15 and F0-F15 to the register numbers,
+ * and V0-V31 (SYSTEMZ_VECTOR_REGS). */
 enum { SYSTEMZ_HLASM_EQUATED_REGISTERS = 16 };
 
 /* One statement's operand field at most (registers, a D(X,B), a label),
@@ -151,6 +162,11 @@ enum {
     SYSTEMZ_ELF_LITERAL_BASE = 12,
     SYSTEMZ_ELF_FRAME_POINTER = 11
 };
+
+/* The vector facility's (z13) 32 registers of 16 bytes: V0-V15 hold F0-F15
+ * in their leftmost doublewords.  V0, which is F0, is the printer's vector
+ * temporary as F0 is its FP one. */
+enum { SYSTEMZ_VECTOR_REGS = 32, SYSTEMZ_VECTOR_BYTES = 16, SYSTEMZ_VECTOR_TEMP = 0, SYSTEMZ_FPR_BITS = 64 };
 
 /* Condition-code masks (BC's M1, a bit per code, 8 for code 0 to 1 for
  * code 3): equal or zero, low or minus, high or plus, the fourth (overflow;
@@ -184,6 +200,7 @@ typedef struct systemz_emit systemz_emit_t;
 typedef struct systemz_syntax {
     const char *gpr_names[SYSTEMZ_LAST_REG + 1];
     const char *fpr_names[SYSTEMZ_LAST_REG + 1];
+    const char *vr_names[SYSTEMZ_VECTOR_REGS];
     /* D(X,B) without an index: what stands for the index (HLASM's D(,B)). */
     const char *no_index;
     bool lowercase_mnemonics;
@@ -383,9 +400,13 @@ typedef struct anvil_systemz_abi_ops {
      * bases nothing in R15, the stack pointer, so it needs the relative
      * branches and LARL of the immediate-and-relative facility). */
     anvil_cpu_features_t required_features;
-    /* Registers every call may change (bit per register number). */
+    /* Registers every call may change (bit per register number), and the
+     * vector registers a call keeps only in their leftmost doubleword (the
+     * FPR they hold; a vector in one does not survive a call). */
     uint64_t call_gpr_clobbers;
     uint64_t call_fpr_clobbers;
+    uint64_t call_vector_clobbers;
+    uint64_t call_vector_partial;
     /* The prologue saves every general register whatever the function
      * writes (MVS: STM R14,R12 into the caller's save area). */
     bool saves_every_gpr;
@@ -457,13 +478,15 @@ typedef struct anvil_systemz_asm_ops {
 } systemz_asm_ops_t;
 
 /* The MVS arena linkage's conventions, shared by its 31- and 64-bit forms:
- * the callee restores every GPR (STM/LM) but no FPR. */
+ * the callee restores every GPR (STM/LM) but no FPR and no vector
+ * register. */
 #define SYSTEMZ_MVS_LINKAGE                                                  \
     .cc = ANVIL_CC_MVS,                                                      \
     .parameter_list = true,                                                  \
     .dynamic_frame_reg = -1,                                                 \
     .call_fpr_clobbers = UINT64_C(0xffff),                                   \
     .saves_every_gpr = true,                                                 \
+    .call_vector_clobbers = (UINT64_C(1) << SYSTEMZ_VECTOR_REGS) - 1,        \
     .sret_returns_address = true,                                            \
     .sibling_calls = false,                                                  \
     .lower_params = systemz_mvs_lower_params,                                \
@@ -495,6 +518,12 @@ extern const int systemz_s370_fprs[3];
 extern const int systemz_s370_scratch_fprs[2];
 extern const int systemz_s390_fprs[15];
 extern const int systemz_s390_scratch_fprs[2];
+/* The vector facility's allocation and spill scratch pools, and the vector
+ * registers that are FPRs too (systemz_target.c). */
+enum { SYSTEMZ_NUM_ALLOC_VECTOR_REGS = 27, SYSTEMZ_NUM_SCRATCH_VECTOR_REGS = 2, SYSTEMZ_NUM_VECTOR_FPRS = 13 };
+extern const int systemz_vector_regs[SYSTEMZ_NUM_ALLOC_VECTOR_REGS];
+extern const int systemz_scratch_vector_regs[SYSTEMZ_NUM_SCRATCH_VECTOR_REGS];
+extern const anvil_regalloc_alias_t systemz_vector_fprs[SYSTEMZ_NUM_VECTOR_FPRS];
 /* R12 setup for the function entry (R15 = entry point) and the label of
  * its literal pool (emitted at the function's end). */
 void systemz_emit_establish_base(systemz_emit_t *emit);
@@ -575,6 +604,7 @@ void systemz_cfi(systemz_emit_t *emit, const char *format, ...) ANVIL_PRINTF_LIK
  * (clobbered_gprs). */
 const char *systemz_gpr(const systemz_emit_t *emit, int reg);
 const char *systemz_fpr(const systemz_emit_t *emit, int reg);
+const char *systemz_vr(const systemz_emit_t *emit, int reg);
 const char *systemz_temp(systemz_emit_t *emit, int reg);
 const char *systemz_no_index(const systemz_emit_t *emit);
 /* z/Architecture's own instructions (LARL, BRCL, RLL, MLR...): a 64-bit
@@ -627,7 +657,8 @@ bool anvil_systemz_backend_sibling_calls(anvil_backend_t *be);
 anvil_mem_lowering_t anvil_systemz_backend_mem_lowering(anvil_backend_t *be, const anvil_mem_request_t *request);
 size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be);
 size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be);
-/* The widest vector the variant's table covers: none, its rows are scalar. */
+/* The widest vector the variant's table covers with the context's CPU: 16
+ * bytes with the vector facility (z13), else none. */
 size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 anvil_syntax_t anvil_systemz_backend_abi_syntax(anvil_backend_t *be, anvil_abi_t abi);
 
@@ -703,6 +734,11 @@ extern const size_t systemz_decimal_area_bytes;
 bool systemz_decimal_call_inline(const anvil_instr_t *call, anvil_decimal_routine_t routine, bool has_64bit_gprs, anvil_decimal_operand_t *operands);
 bool systemz_declaration_referenced(const anvil_module_t *mod, const anvil_func_t *declared, bool has_64bit_gprs);
 void systemz_emit_decimal(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
+/* The vector facility's operations (asm/vector.c): MIR VECTOR instruction
+ * `index`, and whether its use `use` reads constant `value` in the
+ * instruction (a broadcast's VREPI, a common shift count's displacement). */
+void systemz_emit_vector(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
+bool systemz_vector_takes_immediate(const systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);
 /* A function in its target's syntax; `ctx` (NULL: none) receives the
  * reason it cannot be printed. */
 bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_fp_format_t fp_format,
@@ -728,9 +764,9 @@ enum {
     SYSTEMZ_FORM_HIGH_DISTINCT,
 };
 
-/* The scalar operations (systemz_scalar.c, gated by CPU features), and the
- * backends' cost hooks. */
-const anvil_vector_isa_t *systemz_scalar_table(size_t *count);
+/* The scalar and vector operations (systemz_isa.c, gated by CPU features),
+ * and the backends' cost hooks. */
+const anvil_vector_isa_t *systemz_isa_table(size_t *count);
 unsigned anvil_systemz_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 unsigned anvil_systemz_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type);
 

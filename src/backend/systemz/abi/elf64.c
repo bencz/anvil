@@ -9,8 +9,9 @@
  * any other is passed by reference to a copy the caller makes.  Results:
  * R2 (extended to 64 bits by the callee) or F0; an aggregate through the
  * hidden pointer the caller passes first.  The callee keeps R6-R15 and
- * F8-F15, saving GPRs in the 160-byte register save area at the bottom of
- * the caller's frame (R<n> at 8 * n); R15 is the stack pointer, 8-aligned.
+ * F8-F15 (the leftmost doublewords of V8-V15; no other vector register),
+ * saving GPRs in the 160-byte register save area at the bottom of the
+ * caller's frame (R<n> at 8 * n); R15 is the stack pointer, 8-aligned.
  *
  * va_list addresses { long __gpr, __fpr; void *__overflow_arg_area,
  * *__reg_save_area; }: the variadic callee stores R2-R6 and F0/F2/F4/F6 in
@@ -45,9 +46,13 @@ enum {
     ELF_VA_FIELDS
 };
 
-/* A call clobbers R0-R5 and R14 (the return address), and F0-F7. */
+/* A call clobbers R0-R5 and R14 (the return address), F0-F7, and of the
+ * vector registers V0-V7 and V16-V31; V8-V15 keep only their leftmost
+ * doublewords, which are F8-F15. */
 #define ELF_CALL_GPR_CLOBBERS (((UINT64_C(1) << ELF_FIRST_SAVED_GPR) - 1) | (UINT64_C(1) << SYSTEMZ_ELF_RETURN_ADDRESS))
 #define ELF_CALL_FPR_CLOBBERS ((UINT64_C(1) << ELF_FIRST_SAVED_FPR) - 1)
+#define ELF_CALL_VECTOR_PARTIAL (((UINT64_C(1) << (SYSTEMZ_LAST_REG + 1)) - 1) & ~ELF_CALL_FPR_CLOBBERS)
+#define ELF_CALL_VECTOR_CLOBBERS (((UINT64_C(1) << SYSTEMZ_VECTOR_REGS) - 1) & ~ELF_CALL_VECTOR_PARTIAL)
 /* What a function restores of what it writes: R6-R14 (the return address
  * included); R15 returns with the frame. */
 #define ELF_KEPT_GPRS (((UINT32_C(1) << SYSTEMZ_ELF_STACK_POINTER) - 1) & ~((UINT32_C(1) << ELF_FIRST_SAVED_GPR) - 1))
@@ -693,6 +698,8 @@ const systemz_abi_ops_t systemz_elf64_abi_ops = {
     .required_features = ANVIL_FEATURE_ZARCH_IMMREL,
     .call_gpr_clobbers = ELF_CALL_GPR_CLOBBERS,
     .call_fpr_clobbers = ELF_CALL_FPR_CLOBBERS,
+    .call_vector_clobbers = ELF_CALL_VECTOR_CLOBBERS,
+    .call_vector_partial = ELF_CALL_VECTOR_PARTIAL,
     .sret_returns_address = false,
     .pair_low_gpr = -1,
     .sibling_calls = true,

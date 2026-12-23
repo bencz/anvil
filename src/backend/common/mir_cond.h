@@ -202,4 +202,16 @@ bool anvil_mir_select_temp_fits(const size_t *held, size_t index, size_t pool);
  * either takes more. */
 const anvil_mir_cond_code_t *anvil_mir_fp_mask_compare(const anvil_mir_cond_table_t *table, anvil_mir_cond_t cond, bool *inverted);
 
+/* The plan printed by a target whose lane compares name their result: each
+ * compare (`into_temp` for the first of two, its operands swapped where
+ * the code's value is nonzero), the OR of the temporary into the result,
+ * the complement; a constant plan sets every lane to `ones`. */
+typedef struct {
+    void (*compare)(void *user, const anvil_mir_cond_code_t *code, bool into_temp);
+    void (*or_temp)(void *user);
+    void (*invert)(void *user);
+    void (*constant)(void *user, bool ones);
+} anvil_mir_vector_fcmp_ops_t;
+bool anvil_mir_vector_fcmp_emit(const anvil_mir_cond_table_t *compares, anvil_fcmp_pred_t pred, const anvil_mir_vector_fcmp_ops_t *ops, void *user);
+
 #endif

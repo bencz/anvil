@@ -158,7 +158,7 @@ static bool lower_load(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
 {
     anvil_mir_vreg_t base;
     int64_t displacement;
-    if (!instr->result || !anvil_ir_lower_memory_address(lower, instr->operands[0], &base, &displacement))
+    if (!instr->result || !anvil_ir_lower_memory_address(lower, instr->operands[0], instr->result->type->size, &base, &displacement))
         return false;
     anvil_mir_vreg_t def = lower->vreg_for_type(lower, instr->result->type);
     if (def == ANVIL_MIR_NO_VREG)
@@ -185,7 +185,7 @@ static bool lower_store(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
     anvil_mir_vreg_t value = anvil_ir_lower_value(lower, bswap ? bswap->operands[0] : instr->operands[0]);
     anvil_mir_vreg_t base;
     int64_t displacement;
-    if (value == ANVIL_MIR_NO_VREG || !anvil_ir_lower_memory_address(lower, instr->operands[1], &base, &displacement))
+    if (value == ANVIL_MIR_NO_VREG || !anvil_ir_lower_memory_address(lower, instr->operands[1], instr->operands[0]->type->size, &base, &displacement))
         return false;
     if (instr->operands[0]->type->kind == ANVIL_TYPE_I1) {
         anvil_mir_vreg_t bit = anvil_ir_bool_vreg(lower);

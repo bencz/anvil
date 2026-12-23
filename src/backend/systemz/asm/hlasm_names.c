@@ -21,18 +21,19 @@ void systemz_uppercase(char *dest, const char *src, size_t max_len)
 }
 
 /* Whether a lowercase name uppercases to a register equate (R0-R15,
- * F0-F15), which the module defines itself. */
+ * F0-F15, V0-V31), which the module defines itself. */
 static bool systemz_register_equate(const char *src, size_t length)
 {
-    if (length < 2 || (src[0] != 'r' && src[0] != 'f') || (src[1] == '0' && length > 2))
+    int equated = src[0] == 'v' ? SYSTEMZ_VECTOR_REGS : SYSTEMZ_HLASM_EQUATED_REGISTERS;
+    if (length < 2 || (src[0] != 'r' && src[0] != 'f' && src[0] != 'v') || (src[1] == '0' && length > 2))
         return false;
     int number = 0;
     for (size_t i = 1; i < length; i++) {
-        if (src[i] < '0' || src[i] > '9' || number >= SYSTEMZ_HLASM_EQUATED_REGISTERS)
+        if (src[i] < '0' || src[i] > '9' || number >= equated)
             return false;
         number = number * 10 + (src[i] - '0');
     }
-    return number < SYSTEMZ_HLASM_EQUATED_REGISTERS;
+    return number < equated;
 }
 
 /* A lowercase C-style name of at most 8 characters, which uppercases to a

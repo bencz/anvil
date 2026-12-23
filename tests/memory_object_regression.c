@@ -195,9 +195,8 @@ int main(void)
         test_facts(archs[index]);
     /* The targets with a vector unit the loop vectorizer uses.  PPC32's
      * AltiVec has no unaligned vector access without VSX (G4: width 0,
-     * vector_width_regression), and SystemZ's vector table holds scalar rows
-     * only (systemz_scalar.c): no loop vectorizes there, so their facts are
-     * checked above. */
+     * vector_width_regression), so no loop vectorizes there and its facts
+     * are checked above; SystemZ's from the z13. */
     static const struct {
         anvil_arch_t arch;
         anvil_cpu_model_t cpu;
@@ -207,6 +206,7 @@ int main(void)
         { ANVIL_ARCH_ARM64, 0 },
         { ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8 },
         { ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8 },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13 },
     };
     for (size_t index = 0; index < sizeof(vector_targets) / sizeof(vector_targets[0]); index++) {
         test_vectorized(vector_targets[index].arch, vector_targets[index].cpu, false);

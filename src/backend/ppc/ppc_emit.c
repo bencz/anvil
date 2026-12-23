@@ -2956,38 +2956,55 @@ static void ppc_vector_not(ppc_mir_emit_t *emit, int reg)
     ppc_vector_three(emit, true, "xxlnor", reg, reg, reg);
 }
 
-/* Integer compares: equality and greater-than only, swapped for <, and
- * complemented for != (of ==), >= (of <) and <= (of >). */
+/* Integer compares: equality and greater-than only
+ * (anvil_vector_compare_from_eq_gt). */
 static void ppc_vector_int_compare(ppc_mir_emit_t *emit, const anvil_vector_isa_t *isa, anvil_op_t op, int dst, int a, int b)
 {
-    bool swap = op == ANVIL_OP_CMP_LT || op == ANVIL_OP_CMP_ULT || op == ANVIL_OP_CMP_GE || op == ANVIL_OP_CMP_UGE;
+    bool swap, complement;
+    anvil_vector_compare_from_eq_gt(op, &swap, &complement);
     ppc_vector_three(emit, ppc_row_vsx(isa), isa->mnemonic, dst, swap ? b : a, swap ? a : b);
-    if (op == ANVIL_OP_CMP_NE || op == ANVIL_OP_CMP_GE || op == ANVIL_OP_CMP_LE || op == ANVIL_OP_CMP_UGE || op == ANVIL_OP_CMP_ULE)
+    if (complement)
         ppc_vector_not(emit, dst);
+}
+
+typedef struct {
+    ppc_mir_emit_t *emit;
+    int dst, a, b;
+    const char *lanes;
+} ppc_vector_fcmp_t;
+
+static void ppc_fcmp_compare(void *user, const anvil_mir_cond_code_t *code, bool into_temp)
+{
+    ppc_vector_fcmp_t *f = user;
+    char op[16];
+    snprintf(op, sizeof(op), "xv%s%s", code->name, f->lanes);
+    ppc_vector_three(f->emit, true, op, into_temp ? PPC_VECTOR_TEMP : f->dst, code->value ? f->b : f->a, code->value ? f->a : f->b);
+}
+
+static void ppc_fcmp_or_temp(void *user)
+{
+    ppc_vector_fcmp_t *f = user;
+    ppc_vector_three(f->emit, true, "xxlor", f->dst, f->dst, PPC_VECTOR_TEMP);
+}
+
+static void ppc_fcmp_invert(void *user)
+{
+    ppc_vector_fcmp_t *f = user;
+    ppc_vector_not(f->emit, f->dst);
+}
+
+static void ppc_fcmp_constant(void *user, bool ones)
+{
+    ppc_vector_fcmp_t *f = user;
+    ppc_vector_three(f->emit, !ones, ones ? "vcmpequb" : "xxlxor", f->dst, f->dst, f->dst);
 }
 
 static void ppc_vector_fcmp(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info, int dst, int a, int b)
 {
-    anvil_mir_vector_fcmp_t plan;
-    if (!anvil_mir_vector_fcmp(&ppc_vsx_fp_compares, info->fcmp_pred, &plan)) {
+    static const anvil_mir_vector_fcmp_ops_t ops = {ppc_fcmp_compare, ppc_fcmp_or_temp, ppc_fcmp_invert, ppc_fcmp_constant};
+    ppc_vector_fcmp_t f = {emit, dst, a, b, info->imm == 32 ? "sp" : "dp"};
+    if (!anvil_mir_vector_fcmp_emit(&ppc_vsx_fp_compares, info->fcmp_pred, &ops, &f))
         emit->failed = true;
-        return;
-    }
-    if (plan.constant) {
-        ppc_vector_three(emit, !plan.invert, plan.invert ? "vcmpequb" : "xxlxor", dst, dst, dst);
-        return;
-    }
-    /* The first of two compares into the temporary: both read a and b. */
-    for (size_t i = 0; i < plan.compares.count; i++) {
-        const anvil_mir_cond_code_t *code = plan.compares.code[i];
-        char op[16];
-        snprintf(op, sizeof(op), "xv%s%s", code->name, info->imm == 32 ? "sp" : "dp");
-        ppc_vector_three(emit, true, op, i + 1 < plan.compares.count ? PPC_VECTOR_TEMP : dst, code->value ? b : a, code->value ? a : b);
-    }
-    if (plan.compares.count == 2)
-        ppc_vector_three(emit, true, "xxlor", dst, dst, PPC_VECTOR_TEMP);
-    if (plan.invert)
-        ppc_vector_not(emit, dst);
 }
 
 /* t = t op b for a reduction step.  vmladduhm, the halfword multiply,

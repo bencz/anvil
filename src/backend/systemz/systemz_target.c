@@ -15,6 +15,18 @@ const int systemz_s370_fprs[] = {2, 4, 6};
 const int systemz_s370_scratch_fprs[] = {4, 6};
 const int systemz_s390_fprs[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 const int systemz_s390_scratch_fprs[] = {14, 15};
+/* Vectors (the vector facility, z13): V16-V29 first, which share no
+ * storage, then V1-V13, which are F1-F13 (an FPR is its vector register's
+ * leftmost doubleword).  V0 (F0) is the printer's temporary, V14 and V15
+ * are the FPR spill scratch registers F14 and F15 (which share storage
+ * with no other register), and V30 and V31 the vector spill scratch. */
+const int systemz_vector_regs[] = {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+const int systemz_scratch_vector_regs[] = {30, 31};
+const anvil_regalloc_alias_t systemz_vector_fprs[] = {
+    {1, ANVIL_MIR_REG_FPR, 1}, {2, ANVIL_MIR_REG_FPR, 2},   {3, ANVIL_MIR_REG_FPR, 3},   {4, ANVIL_MIR_REG_FPR, 4},   {5, ANVIL_MIR_REG_FPR, 5},
+    {6, ANVIL_MIR_REG_FPR, 6}, {7, ANVIL_MIR_REG_FPR, 7},   {8, ANVIL_MIR_REG_FPR, 8},   {9, ANVIL_MIR_REG_FPR, 9},   {10, ANVIL_MIR_REG_FPR, 10},
+    {11, ANVIL_MIR_REG_FPR, 11}, {12, ANVIL_MIR_REG_FPR, 12}, {13, ANVIL_MIR_REG_FPR, 13},
+};
 
 static const anvil_mainframe_target_desc_t *const targets[] = {&s370_target_desc, &s370_xa_target_desc, &s390_target_desc, &zarch_target_desc,
                                                                 &zarch_linux_target_desc};
@@ -73,7 +85,7 @@ anvil_error_t anvil_systemz_backend_codegen_func(anvil_backend_t *be, anvil_func
 size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_type_t *element)
 {
     size_t count;
-    const anvil_vector_isa_t *table = systemz_scalar_table(&count);
+    const anvil_vector_isa_t *table = systemz_isa_table(&count);
     return anvil_vector_isa_widest_bytes(table, count, be->ctx, element);
 }
 
@@ -105,13 +117,16 @@ anvil_syntax_t anvil_systemz_backend_abi_syntax(anvil_backend_t *be, anvil_abi_t
     return ANVIL_SYNTAX_DEFAULT;
 }
 
-/* The scalar table (systemz_scalar.c): no vector operation, and the BFP
- * rows only for IEEE values. */
+/* The table (systemz_isa.c), its FP arithmetic (BFP, scalar or in vector
+ * lanes) only for IEEE values; accesses, selects and broadcasts move any
+ * bits. */
 unsigned anvil_systemz_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
 {
     size_t count;
-    const anvil_vector_isa_t *table = systemz_scalar_table(&count);
-    if (!be || (type && anvil_type_is_floating(type) && !anvil_fp_format_is_ieee(be->ctx->fp_format)))
+    const anvil_vector_isa_t *table = systemz_isa_table(&count);
+    anvil_type_t *element = type && type->kind == ANVIL_TYPE_VECTOR ? type->data.vector.element : type;
+    bool moves_bits = operation == ANVIL_OP_LOAD || operation == ANVIL_OP_STORE || operation == ANVIL_OP_SELECT || operation == ANVIL_OP_SPLAT;
+    if (!be || (element && anvil_type_is_floating(element) && !moves_bits && !anvil_fp_format_is_ieee(be->ctx->fp_format)))
         return 0;
     return anvil_vector_isa_cost(table, count, be->ctx, operation, type, shape);
 }

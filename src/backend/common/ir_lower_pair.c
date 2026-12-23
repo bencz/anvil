@@ -306,7 +306,7 @@ static bool pair_load(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
     anvil_mir_vreg_t base, words[2];
     int64_t displacement;
     anvil_wide_pair_t pair;
-    if (!anvil_ir_access_address(lower, instr->operands[0], ANVIL_IR_PAIR_WORD_BYTES, &base, &displacement) ||
+    if (!anvil_ir_access_address(lower, instr->operands[0], ANVIL_IR_PAIR_WORD_BYTES, ANVIL_IR_PAIR_WORD_BYTES, &base, &displacement) ||
         !anvil_wide_new(lower->mir, anvil_wide_value_unsigned(instr->result), &pair))
         return false;
     memory_order(lower, pair, words);
@@ -323,7 +323,8 @@ static bool pair_store(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
     anvil_mir_vreg_t base, words[2];
     int64_t displacement;
     anvil_wide_pair_t pair;
-    if (!anvil_ir_access_address(lower, instr->operands[1], ANVIL_IR_PAIR_WORD_BYTES, &base, &displacement) || !anvil_ir_value_pair(lower, instr->operands[0], &pair))
+    if (!anvil_ir_access_address(lower, instr->operands[1], ANVIL_IR_PAIR_WORD_BYTES, ANVIL_IR_PAIR_WORD_BYTES, &base, &displacement) ||
+        !anvil_ir_value_pair(lower, instr->operands[0], &pair))
         return false;
     memory_order(lower, pair, words);
     for (int word = 0; word < 2; word++) {

@@ -511,10 +511,12 @@ static void test_other_targets(void)
         expect(branching[t].arch, branching[t].cpu, branching[t].name, BOOLEAN_CONSTANT, branching[t].select_label, NULL, false);
     }
     expect(ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, "arm64", BOOLEAN_CONSTANT, "\tfmov", NULL, true);
-    /* A whole vector chosen by a boolean branches in the IR lowering;
-     * PowerPC before VSX and SystemZ's printers take no vector register. */
+    /* A whole vector chosen by a boolean branches in the IR lowering, an
+     * arm copied on its path where the printer takes vector registers
+     * (POWER9's xxlor, the z13's VLR); PowerPC before VSX takes none. */
     expect(ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, "arm64", VECTOR_BOOLEAN, NULL, NULL, true);
     expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "ppc64le power9", VECTOR_BOOLEAN, "\txxlor", NULL, true);
+    expect(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, "zarch z13", VECTOR_BOOLEAN, "         VLR   V", NULL, true);
     /* z14 (vector enhancements 1): WFMAXDB and WFMINDB in mode 2 by a
      * nonzero constant, as PowerPC, where the FP environment is not read;
      * z13, binary FP on older models and HFP branch. */

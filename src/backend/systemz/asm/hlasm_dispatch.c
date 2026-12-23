@@ -16,6 +16,8 @@ static void emit_module_begin(anvil_strbuf_t *out, anvil_module_t *mod, const an
         anvil_strbuf_appendf(out, "R%-7d EQU   %d\n", reg, reg);
     for (int reg = 0; reg < SYSTEMZ_HLASM_EQUATED_REGISTERS; reg++)
         anvil_strbuf_appendf(out, "F%-7d EQU   %d\n", reg, reg);
+    for (int reg = 0; reg < SYSTEMZ_VECTOR_REGS; reg++)
+        anvil_strbuf_appendf(out, "V%-7d EQU   %d\n", reg, reg);
     anvil_strbuf_appendf(out, "%-8s CSECT\n", section);
     anvil_strbuf_appendf(out, "%-8s AMODE %s\n", section, desc->amode);
     anvil_strbuf_appendf(out, "%-8s RMODE %s\n", section, desc->rmode);

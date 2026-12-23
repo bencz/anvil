@@ -153,6 +153,8 @@ const char *systemz_vreg_reg_name(systemz_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, vreg);
     int reg = systemz_phys_reg(emit, vreg);
+    if (info && info->reg_class == ANVIL_MIR_REG_VECTOR)
+        return systemz_vr(emit, reg);
     return info && info->reg_class == ANVIL_MIR_REG_FPR ? systemz_fpr(emit, reg) : systemz_gpr(emit, reg);
 }
 
@@ -317,9 +319,12 @@ static void systemz_branch_label(systemz_emit_t *emit, anvil_mir_block_t block, 
 }
 
 /* `long_disp`: a displacement outside the RX forms' range, in their RXY
- * forms (LG/STG are RXY already). */
+ * forms (LG/STG are RXY already).  VL and VST (VRX) have none: a vector's
+ * access never takes one (systemz_access_displacement_fits). */
 const char *systemz_load_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_reg_class_t reg_class, bool long_disp)
 {
+    if (reg_class == ANVIL_MIR_REG_VECTOR)
+        return "VL";
     if (reg_class == ANVIL_MIR_REG_FPR)
         return size_bits == 32 ? (long_disp ? "LEY" : "LE") : (long_disp ? "LDY" : "LD");
     if (size_bits <= 8)
@@ -333,6 +338,8 @@ const char *systemz_load_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_
 
 const char *systemz_store_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_reg_class_t reg_class, bool long_disp)
 {
+    if (reg_class == ANVIL_MIR_REG_VECTOR)
+        return "VST";
     if (reg_class == ANVIL_MIR_REG_FPR)
         return size_bits == 32 ? (long_disp ? "STEY" : "STE") : (long_disp ? "STDY" : "STD");
     if (size_bits <= 8)
@@ -512,7 +519,9 @@ static void systemz_emit_copy(systemz_emit_t *emit, anvil_mir_vreg_t dst, anvil_
     /* Into its own register: nothing moves. */
     if (strcmp(systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src)) == 0)
         return;
-    if (info->reg_class == ANVIL_MIR_REG_FPR) {
+    if (info->reg_class == ANVIL_MIR_REG_VECTOR) {
+        systemz_op(emit, "VLR", "%s,%s", systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src));
+    } else if (info->reg_class == ANVIL_MIR_REG_FPR) {
         systemz_op(emit, info->size_bits == 32 ? "LER" : "LDR", "%s,%s", systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src));
     } else {
         systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src));
@@ -745,11 +754,13 @@ static bool systemz_relative_operand(systemz_emit_t *emit, anvil_mir_instr_info_
     return true;
 }
 
-/* Mirrors the forms chosen by systemz_emit_binary, systemz_emit_cmp and
- * systemz_emit_store. */
+/* Mirrors the forms chosen by systemz_emit_binary, systemz_emit_cmp,
+ * systemz_emit_store and systemz_emit_vector. */
 static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value)
 {
     const systemz_emit_t *emit = ctx;
+    if (info->op == ANVIL_MIR_OP_VECTOR)
+        return systemz_vector_takes_immediate(emit, index, info, use, value);
     if (info->op == ANVIL_MIR_OP_STORE) {
         const anvil_mir_vreg_info_t *stored =
             use == 0 && !info->byte_reversed ? anvil_mir_get_vreg_info(emit->mir, anvil_mir_get_instr_use(emit->mir, index, 0)) : NULL;
@@ -2472,7 +2483,7 @@ static void systemz_emit_load_operation(systemz_emit_t *emit, anvil_mir_instr_in
 static void systemz_emit_reversed_access(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t value, size_t base_use)
 {
     size_t count;
-    const anvil_vector_isa_t *table = systemz_scalar_table(&count);
+    const anvil_vector_isa_t *table = systemz_isa_table(&count);
     const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(table, count, emit->mir, index, &instr, emit->features);
     if (!isa) {
         emit->code.failed = true;
@@ -3060,11 +3071,11 @@ static void systemz_emit_scalar_fp(systemz_emit_t *emit, const anvil_vector_isa_
 /* A SCALAR operation of the variant's table: LPR/LPGR; RLL/RLLG, the count
  * an immediate displacement or a base register (never R0, outside the
  * pools); the bit counts and byte swaps; a multiply's high half from the
- * R0/R1 pair (systemz_scalar.c); BFP multiply-adds and square roots. */
+ * R0/R1 pair (systemz_isa.c); BFP multiply-adds and square roots. */
 static void systemz_emit_scalar(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     size_t count;
-    const anvil_vector_isa_t *table = systemz_scalar_table(&count);
+    const anvil_vector_isa_t *table = systemz_isa_table(&count);
     const anvil_vector_isa_t *isa = anvil_vector_isa_for_mir(table, count, emit->mir, index, &instr, emit->features);
     anvil_mir_vreg_t value = anvil_mir_get_instr_use(emit->mir, index, 0), amount = anvil_mir_get_instr_use(emit->mir, index, 1);
     if (isa && instr.ir_op == ANVIL_OP_ABS && value != ANVIL_MIR_NO_VREG) {
@@ -3375,8 +3386,10 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
     case ANVIL_MIR_OP_DECIMAL:
         systemz_emit_decimal(emit, instr, index);
         break;
-    case ANVIL_MIR_OP_ATOMIC:
     case ANVIL_MIR_OP_VECTOR:
+        systemz_emit_vector(emit, instr, index);
+        break;
+    case ANVIL_MIR_OP_ATOMIC:
         emit->code.failed = true;
         break;
     }
@@ -3504,6 +3517,8 @@ static void hlasm_function_end(systemz_emit_t *emit)
 const systemz_syntax_t systemz_hlasm_syntax = {
     .gpr_names = {"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"},
     .fpr_names = {"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15"},
+    .vr_names = {"V0",  "V1",  "V2",  "V3",  "V4",  "V5",  "V6",  "V7",  "V8",  "V9",  "V10", "V11", "V12", "V13", "V14", "V15",
+                 "V16", "V17", "V18", "V19", "V20", "V21", "V22", "V23", "V24", "V25", "V26", "V27", "V28", "V29", "V30", "V31"},
     .no_index = ",",
     .lowercase_mnemonics = false,
     .long_branch_prefix = "JL",

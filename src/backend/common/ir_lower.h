@@ -69,9 +69,10 @@ struct anvil_ir_lower {
     /* What anvil_ir_lower_instr leaves to the target: calls, returns,
      * VA_START and atomics (false for anything it does not lower). */
     bool (*target_instr)(anvil_ir_lower_t *lower, anvil_instr_t *instr);
-    /* Whether an access takes `displacement` (NULL: any); one that does
-     * not reaches its address through a register of its own. */
-    bool (*displacement_fits)(const anvil_ir_lower_t *lower, int64_t displacement);
+    /* Whether an access of `access_bytes` takes `displacement` (NULL:
+     * any); one that does not reaches its address through a register of
+     * its own. */
+    bool (*displacement_fits)(const anvil_ir_lower_t *lower, int64_t displacement, size_t access_bytes);
     /* Word-pair targets (NULL on the others): whether values of `type`
      * travel as a pair of words, each such value's pair, the 64-bit
      * constants bitcasts pass on (materialized at each use, like the
@@ -283,11 +284,13 @@ bool anvil_ir_lower_stack_extent(anvil_ir_lower_t *lower, const anvil_instr_t *i
  * constant parts summed into one offset. */
 bool anvil_ir_lower_gep(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
 bool anvil_ir_lower_struct_gep(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
-/* The register and displacement a load or store through `pointer` uses;
- * for accesses spanning `span` bytes past the first, a displacement the
- * target does not take at both ends is added to the register instead. */
-bool anvil_ir_lower_memory_address(anvil_ir_lower_t *lower, anvil_value_t *pointer, anvil_mir_vreg_t *base, int64_t *displacement);
-bool anvil_ir_access_address(anvil_ir_lower_t *lower, anvil_value_t *pointer, int64_t span, anvil_mir_vreg_t *base, int64_t *displacement);
+/* The register and displacement a load or store of `access_bytes` through
+ * `pointer` uses; for accesses spanning `span` bytes past the first, a
+ * displacement the target does not take at both ends is added to the
+ * register instead. */
+bool anvil_ir_lower_memory_address(anvil_ir_lower_t *lower, anvil_value_t *pointer, size_t access_bytes, anvil_mir_vreg_t *base, int64_t *displacement);
+bool anvil_ir_access_address(anvil_ir_lower_t *lower, anvil_value_t *pointer, int64_t span, size_t access_bytes, anvil_mir_vreg_t *base,
+                             int64_t *displacement);
 
 /* The MIR opcode of an IR operation: two operands (integer and FP
  * arithmetic, shifts, compares), one (negations, NOT, FABS), or a

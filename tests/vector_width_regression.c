@@ -59,7 +59,9 @@ static const preferred_case_t preferred_cases[] = {
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, 16, 16, 16},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 16, 16, 16},
     {ANVIL_ARCH_ZARCH, 0, 0, 0, 0},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, 0, 0, 0},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_ZEC12, 0, 0, 0},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, 16, 16, 16},  /* the vector facility */
+    {ANVIL_ARCH_S390, ANVIL_CPU_ZARCH_Z13, 16, 16, 16},   /* AMODE 31 on a z13 */
     {ANVIL_ARCH_S390, 0, 0, 0, 0},
     {ANVIL_ARCH_S370_XA, 0, 0, 0, 0},
     {ANVIL_ARCH_S370, 0, 0, 0, 0},

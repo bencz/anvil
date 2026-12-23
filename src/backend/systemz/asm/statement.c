@@ -42,6 +42,11 @@ const char *systemz_fpr(const systemz_emit_t *emit, int reg)
     return reg >= 0 && reg <= SYSTEMZ_LAST_REG ? emit->syntax->fpr_names[reg] : "?";
 }
 
+const char *systemz_vr(const systemz_emit_t *emit, int reg)
+{
+    return reg >= 0 && reg < SYSTEMZ_VECTOR_REGS ? emit->syntax->vr_names[reg] : "?";
+}
+
 const char *systemz_temp(systemz_emit_t *emit, int reg)
 {
     if (reg >= 0 && reg <= SYSTEMZ_LAST_REG)
@@ -84,9 +89,11 @@ static const char *const systemz_six_byte[] = {
     "AP",    "SP",    "MP",    "DP",    "CP",    "ED",    "EDMK",  "TR",    "TRT",   "SRP",   "LRV",   "LRVG",  "STRV",  "STRVG",
     "LRL",   "LGRL",  "LGFRL", "LLGFRL", "LHRL", "LGHRL", "LLHRL", "LLGHRL", "STRL", "STGRL", "STHRL", "LLH",   "LOCHI", "LOCGHI",
 };
-/* Six bytes whatever the condition suffix: compare and branch (RIE).  The
- * branches on condition (BRC, BRCL) are counted where they are printed. */
-static const char *const systemz_six_byte_prefixes[] = {"CRJ", "CGRJ", "CLRJ", "CLGRJ", "CIJ", "CGIJ", "CLIJ", "CLGIJ"};
+/* Six bytes whatever the suffix: compare and branch (RIE) by its
+ * condition, and the vector facility's instructions (VRR, VRX, VRI, VRS
+ * and VRV formats, all beginning with V).  The branches on condition (BRC,
+ * BRCL) are counted where they are printed. */
+static const char *const systemz_six_byte_prefixes[] = {"CRJ", "CGRJ", "CLRJ", "CLGRJ", "CIJ", "CGIJ", "CLIJ", "CLGIJ", "V"};
 
 static bool systemz_in(const char *const *names, size_t count, const char *mnemonic)
 {

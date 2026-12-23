@@ -126,4 +126,7 @@ emulated ppc64-power8 ppc64 power8 power8 powerpc64-linux-gnu ppc64 powerpc64-li
 emulated ppc64le ppc64le - - powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
 emulated ppc64le-power9 ppc64le power9 power9 powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
 emulated s390x s390x - - s390x-linux-gnu s390x "$lld"
+# qemu-user (TCG) refuses its z13 models (facilities it does not emulate): the z13 vector facility is the newest
+# CPU with the later vector enhancements off; the scalar facilities past the z13 stay on.
+emulated s390x-z13 s390x z13 max,vxeh=off,vxeh2=off s390x-linux-gnu s390x "$lld" -march=z13
 exit "$failed"

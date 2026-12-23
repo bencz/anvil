@@ -438,3 +438,22 @@ const anvil_mir_cond_code_t *anvil_mir_fp_mask_compare(const anvil_mir_cond_tabl
     *inverted = mask.invert;
     return mask.compares.code[0];
 }
+
+bool anvil_mir_vector_fcmp_emit(const anvil_mir_cond_table_t *compares, anvil_fcmp_pred_t pred, const anvil_mir_vector_fcmp_ops_t *ops, void *user)
+{
+    anvil_mir_vector_fcmp_t plan;
+    if (!anvil_mir_vector_fcmp(compares, pred, &plan))
+        return false;
+    if (plan.constant) {
+        ops->constant(user, plan.invert);
+        return true;
+    }
+    /* The first of two compares into the temporary: both read the operands. */
+    for (size_t i = 0; i < plan.compares.count; i++)
+        ops->compare(user, plan.compares.code[i], i + 1 < plan.compares.count);
+    if (plan.compares.count == 2)
+        ops->or_temp(user);
+    if (plan.invert)
+        ops->invert(user);
+    return true;
+}
