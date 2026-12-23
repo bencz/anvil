@@ -61,8 +61,8 @@ enum {
 };
 
 /* LV_WIDE: an integer wider than the lanes whose low lane-width bits are
- * all that a later truncation to the lanes keeps (C's promotions of narrow
- * operands); it is computed in the lane type. */
+ * all that a later truncation to the lanes keeps (narrow operands promoted
+ * to a wider type); it is computed in the lane type. */
 /* LV_MASK: a comparison of lane values, which becomes a lane mask and may
  * only choose between lanes in a select. */
 /* LV_BOUND: part of a clamp of a widened sum or difference of lanes to the
@@ -70,8 +70,8 @@ enum {
  * of two): the select completing the clamp computes the saturating lane
  * operation (LV_WIDE, `saturating`), these are not built. */
 /* LV_ACCUM: an accumulator wider than the lanes adding one lane widened by
- * one extension (C's sum of narrow elements), or the product of two such
- * (LV_DOT, C's dot product of narrow elements): it accumulates the narrow
+ * one extension (a sum of narrow elements), or the product of two such
+ * (LV_DOT, a dot product of narrow elements): it accumulates the narrow
  * lanes or their products into a vector of wider ones (ACCUM_ZEXT/SEXT,
  * DOT_*). */
 /* LV_DOT: the product of two extended lanes an LV_ACCUM update adds (first
@@ -383,7 +383,7 @@ static anvil_op_t min_max_reduce(anvil_op_t extreme)
 
 /* The extension (ZEXT or SEXT) widening both operands of `instr` from the
  * lanes the same way, each lane data or an invariant that fits the lanes
- * (C operates on promoted narrow values); NOP when there is none. */
+ * (narrow values promoted for the operation); NOP when there is none. */
 static anvil_op_t narrow_extension(const lv_plan *plan, const anvil_instr_t *instr)
 {
     if (instr->num_operands != 2 || !plan->element || !anvil_type_is_integer(plan->element))
@@ -457,7 +457,7 @@ static bool sign_change(const anvil_instr_t *instr)
 }
 
 /* The product ext(x) * ext(y) `value` is, directly or through a bitcast
- * changing only its signedness (C's sum of int products into an unsigned
+ * changing only its signedness (a sum of signed products into an unsigned
  * accumulator); NULL when it is none. */
 static const anvil_instr_t *added_product(const lv_plan *plan, const anvil_value_t *value)
 {
@@ -874,7 +874,7 @@ static bool match_reductions(lv_plan *plan)
                 return false;
             continue;
         }
-        /* C computes narrow accumulators widened and truncates. */
+        /* A narrow accumulator computed widened, then truncated. */
         anvil_instr_t *core = update;
         if (update->op == ANVIL_OP_TRUNC) {
             core = update->operands[0]->data.instr;
@@ -932,7 +932,7 @@ static bool match_reductions(lv_plan *plan)
 /* Whether the body reads `value` only through zero or sign extensions
  * that feed only dot products (LV_DOT): those give the lanes their
  * signedness, so lanes loaded with the other signedness than the element
- * (C's dot product of unsigned by signed bytes) are loaded as elements. */
+ * (a dot product of unsigned by signed bytes) are loaded as elements. */
 static bool extended_for_dots(const lv_plan *plan, const anvil_value_t *value)
 {
     for (size_t index = 0; index < plan->count; index++) {
@@ -1788,10 +1788,13 @@ static anvil_value_t *ranges_apart(lv_plan *plan, lv_list *list, size_t a, size_
 }
 
 /* The end of the vector iterations, computed in the preheader:
- * n - ((n - start) mod lanes), and in *safe_out (NULL: always) when they
- * may run: a nonempty trip, no two bases stored through overlapping within
- * one vector, the early exits' vectors aligned. */
-static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **safe_out)
+ * n - ((n - start) mod lanes), and in *checks_out (NULL: none) the
+ * conditions they run under besides start != end: no two bases stored
+ * through overlapping within one vector, the early exits' vectors aligned,
+ * with them a nonempty trip.  A nonempty trip as the only condition
+ * selects start for the end instead: the guard then branches on start !=
+ * end alone, where the joined form builds two truth values and their AND. */
+static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **checks_out)
 {
     anvil_ctx_t *ctx = plan->ctx;
     anvil_type_t *index_type = plan->phi->result->type;
@@ -1813,6 +1816,7 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **s
             return NULL;
         safe = nonempty->result;
     }
+    bool checked = false;
 
     size_t pointer_size = anvil_type_size(plan->streams[0]->result->type);
     anvil_type_t *address_type = pointer_size == 8 ? ctx->type_i64 : ctx->type_i32;
@@ -1835,6 +1839,7 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **s
                 anvil_value_t *apart = ranges_apart(plan, list, a, b, addresses, address_type);
                 if (!apart || !(safe = all_of(plan, list, safe, apart)))
                     return NULL;
+                checked = true;
                 continue;
             }
             /* |d| >= reach as one unsigned compare: d + reach - 1 u>= 2 * reach - 1. */
@@ -1858,6 +1863,7 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **s
             anvil_instr_t *ok = make(plan, list, ANVIL_OP_OR, ctx->type_i1, ok_ops, 2);
             if (!ok || !(safe = all_of(plan, list, safe, ok->result)))
                 return NULL;
+            checked = true;
         }
     }
 
@@ -1873,9 +1879,14 @@ static anvil_value_t *vector_end(lv_plan *plan, lv_list *list, anvil_value_t **s
         anvil_instr_t *aligned = low ? make(plan, list, ANVIL_OP_CMP_EQ, ctx->type_i1, aligned_ops, 2) : NULL;
         if (!aligned || !(safe = all_of(plan, list, safe, aligned->result)))
             return NULL;
+        checked = true;
     }
-    *safe_out = safe;
-    return end->result;
+    *checks_out = checked ? safe : NULL;
+    if (!safe || checked)
+        return end->result;
+    anvil_value_t *select_ops[] = {safe, end->result, plan->start};
+    anvil_instr_t *select = make(plan, list, ANVIL_OP_SELECT, index_type, select_ops, 3);
+    return select ? select->result : NULL;
 }
 
 typedef struct lv_map_s {
@@ -2042,10 +2053,10 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
         case LV_INDEX:
         case LV_ADDRESS: {
             /* A later copy's access is the first copy's, `copy` vectors on,
-             * where the target folds that displacement with the index (x86)
-             * or into a vector access through a stream (ARM64: one with
-             * writeback); elsewhere base[i + k] (a base hoisted per copy
-             * for PowerPC's reg+reg vector accesses). */
+             * where the target folds that displacement with the index or
+             * into a vector access through a stream (one with writeback);
+             * elsewhere base[i + k] (a base hoisted per copy for targets
+             * whose vector accesses take two registers). */
             const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(plan->ctx);
             bool displaced = arch && (anvil_ctx_indexed_displacement(plan->ctx, (int64_t)(copy * plan->vector->size), plan->vector->size) ||
                                       arch->address_increment_bytes >= plan->vector->size);
@@ -2195,6 +2206,8 @@ static bool build_body(lv_plan *plan, lv_list *bodies, lv_list *preheader, size_
         return false;
     for (size_t block = 0; block + 1 < plan->chain_count; block++) {
         lv_list *body = &bodies[block];
+        /* The any-lane test stands for the scalar exit branch. */
+        plan->origin = plan->chain[block]->last;
         size_t position = body_index(plan, plan->chain[block]->last->operands[0]);
         anvil_instr_t *compare = plan->instrs[position];
         anvil_value_t *leaving = map_get(map, compare->result);
@@ -2619,6 +2632,7 @@ static bool build_mixed_body(lv_plan *plan, lv_list *body, lv_list *preheader, a
         anvil_instr_t *instr = plan->instrs[position];
         lv_class_t class = plan->classes[position];
         anvil_type_t *type = plan->lane_type[position];
+        plan->origin = instr;
         size_t parts = type ? type->size / plan->element->size : 0;
         anvil_type_t *vector = type ? part_vector(plan, type) : NULL;
         anvil_value_t *operands[LV_GEP_OPERANDS] = {0};
@@ -2690,8 +2704,8 @@ static bool build_mixed_body(lv_plan *plan, lv_list *body, lv_list *preheader, a
 }
 
 /* Builds, in front of the scalar loop:
- *     preheader:  end and safe (vector_end); br safe & start != end, vec.setup,
- *                 vec.join
+ *     preheader:  end and checks (vector_end); br checks & start != end,
+ *                 vec.setup, vec.join
  *     vec.setup:  the broadcasts and accumulators' identities; br vec.header
  *     vec.header: i = phi [start, vec.setup], [i + lanes, last vec.body]
  *                 br i != end, vec.body.0, vec.exit
@@ -2723,6 +2737,11 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     if (!setup || !bodies || !tail || !entry)
         goto done;
 
+    /* Source locations: the guard, the identities and vec.setup's branch
+     * stand for the preheader's branch and take its location, the body's
+     * operations (and the broadcasts they read) their scalar instruction's,
+     * the vector loop's control the scalar loop's. */
+    plan->origin = plan->preheader->last;
     /* Accumulators: a vector PHI from the identity (min/max: from the start
      * value), reduced and combined with the start value after the loop. */
     for (size_t reduction = 0; reduction < plan->num_reductions; reduction++) {
@@ -2740,8 +2759,8 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
         }
     }
 
-    anvil_value_t *safe = NULL;
-    anvil_value_t *end = vector_end(plan, entry, &safe);
+    anvil_value_t *checks = NULL;
+    anvil_value_t *end = vector_end(plan, entry, &checks);
     anvil_type_t *index_type = plan->phi->result->type;
     anvil_instr_t *index = make_phi(plan, index_type), *resumed = anvil_opt_make_phi(ctx, index_type, 2, "vec.resumed");
     anvil_block_t *vector_setup = anvil_block_prepare(plan->func, "vec.setup");
@@ -2765,6 +2784,7 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
      * streams (open searches, with no end, are vectorize_open's). */
     bool exact = plan->increment->no_wrap || plan->bounded;
     anvil_value_t *firsts[LV_INTERLEAVE] = {0};
+    plan->origin = plan->increment;
     for (size_t copy = 0; copy < copies; copy++) {
         /* Copy k works on lanes i + k * lanes onwards. */
         firsts[copy] = index->result;
@@ -2821,6 +2841,7 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
      * header's trip test and the exit's resumption of the scalar loop. */
     anvil_instr_t *exits[LV_CHAIN_LIMIT] = {0};
     for (size_t block = 0; block + 1 < blocks; block++) {
+        plan->origin = plan->chain[block]->last;
         if (!(exits[block] = make(plan, &bodies[block], ANVIL_OP_BR_COND, NULL, &hits[block], 1)))
             goto done;
         exits[block]->true_block = vector_exit;
@@ -2828,17 +2849,21 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     }
     lv_list *last = &bodies[blocks - 1];
     anvil_value_t *step_ops[] = {index->result, index_const(plan, (int64_t)(plan->lanes * copies))};
+    plan->origin = plan->increment;
     anvil_instr_t *step = make(plan, last, ANVIL_OP_ADD, index_type, step_ops, 2);
+    plan->origin = latch(plan)->last;
     anvil_instr_t *back = make(plan, last, ANVIL_OP_BR, NULL, NULL, 0);
     if (step)
         step->no_wrap = exact;
     anvil_value_t *more_ops[] = {index->result, end}, *any_ops[] = {plan->start, end};
+    plan->origin = plan->header->last;
     anvil_instr_t *more = make(plan, setup, ANVIL_OP_CMP_NE, ctx->type_i1, more_ops, 2);
     anvil_instr_t *test = more ? make(plan, setup, ANVIL_OP_BR_COND, NULL, &more->result, 1) : NULL;
     anvil_instr_t *resume = make(plan, setup, ANVIL_OP_BR, NULL, NULL, 0);
+    plan->origin = plan->preheader->last;
     anvil_instr_t *enter = make(plan, setup, ANVIL_OP_BR, NULL, NULL, 0);
     anvil_instr_t *any = make(plan, entry, ANVIL_OP_CMP_NE, ctx->type_i1, any_ops, 2);
-    anvil_value_t *runs = any ? all_of(plan, entry, safe, any->result) : NULL;
+    anvil_value_t *runs = any ? all_of(plan, entry, checks, any->result) : NULL;
     anvil_instr_t *guard = runs ? make(plan, entry, ANVIL_OP_BR_COND, NULL, &runs, 1) : NULL;
     anvil_instr_t *proceed = make(plan, entry, ANVIL_OP_BR, NULL, NULL, 0);
     if (!step || !back || !test || !resume || !enter || !guard || !proceed)
@@ -3131,17 +3156,25 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
     plan->keep = NULL;
     if (!body_built || !hits[0])
         goto done;
+    /* The vector loop's control takes the scalar loop's locations: its
+     * header's test, step and back edge (the setup takes the preheader
+     * branch's, anvil_opt_insert_before). */
     lv_list head = {.count = 0};
+    plan->origin = plan->header->last;
     anvil_instr_t *enter = make(plan, &head, ANVIL_OP_BR, NULL, NULL, 0);
     anvil_instr_t *leave = make(plan, &bodies[0], ANVIL_OP_BR_COND, NULL, &hits[0], 1);
     anvil_value_t *step_ops[] = {index->result, index_const(plan, (int64_t)lanes)};
+    plan->origin = plan->increment;
     anvil_instr_t *step = make(plan, &bodies[1], ANVIL_OP_ADD, index_type, step_ops, 2);
+    plan->origin = latch(plan)->last;
     anvil_instr_t *back = step ? make(plan, &bodies[1], ANVIL_OP_BR, NULL, NULL, 0) : NULL;
     anvil_value_t *at_first_ops[] = {index->result, first->result};
+    plan->origin = plan->header->last;
     anvil_instr_t *at_first = make(plan, tail, ANVIL_OP_CMP_EQ, ctx->type_i1, at_first_ops, 2);
     anvil_value_t *resume_ops[] = {at_first ? at_first->result : NULL, plan->start, index->result};
     anvil_instr_t *resume = at_first ? make(plan, tail, ANVIL_OP_SELECT, index_type, resume_ops, 3) : NULL;
     anvil_instr_t *rejoin = resume ? make(plan, tail, ANVIL_OP_BR, NULL, NULL, 0) : NULL;
+    plan->origin = NULL;
     if (!enter || !leave || !back || !rejoin)
         goto done;
     enter->true_block = vector_bodies[0];

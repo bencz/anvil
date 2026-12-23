@@ -168,6 +168,22 @@ bool anvil_opt_preheader_needed(const anvil_opt_cfg_t *cfg, const anvil_loop_ana
     return false;
 }
 
+bool anvil_opt_exit_copies_needed(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_block_t *block)
+{
+    size_t index = anvil_opt_cfg_index(cfg, block);
+    const anvil_block_t *target = block->last ? block->last->true_block : NULL;
+    size_t joined = target ? anvil_opt_cfg_index(cfg, target) : SIZE_MAX;
+    if (index == SIZE_MAX || joined == SIZE_MAX || !target->first || target->first->op != ANVIL_OP_PHI ||
+        cfg->predecessor_offsets[joined + 1] - cfg->predecessor_offsets[joined] < 2)
+        return false;
+    for (size_t edge = cfg->predecessor_offsets[index]; edge < cfg->predecessor_offsets[index + 1]; edge++) {
+        size_t from = cfg->predecessors[edge], loop = loops->innermost[from];
+        if (cfg->successor_offsets[from + 1] - cfg->successor_offsets[from] > 1 && loop != SIZE_MAX && !anvil_loop_contains(loops, loop, index))
+            return true;
+    }
+    return false;
+}
+
 anvil_pass_result_t anvil_opt_rewrite_loops(anvil_func_t *func, bool def_use, anvil_opt_loop_rewrite_t rewrite, void *state)
 {
     anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;

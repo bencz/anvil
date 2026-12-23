@@ -17,8 +17,10 @@ typedef struct {
     anvil_arch_t arch;
     anvil_cpu_model_t cpu; /* 0: the architecture's default */
     /* Printed for: signed bytes widened (low, high), words narrowed,
-     * i32 to f32, f32 widened to f64, f64 narrowed to f32, fneg, smin. */
-    const char *expected[8];
+     * i32 to f32, f32 widened to f64, f64 narrowed to f32, fneg, smin;
+     * fabs of f64, umin of bytes, i64 truncated to i32, i32 sign-extended
+     * to i64 (build_more). */
+    const char *expected[12];
     /* Printed for the vectorized loops (lv_mode_t) and SLP trees
      * (slp_mode_t). */
     const char *loops[4];
@@ -26,21 +28,31 @@ typedef struct {
 } target_case_t;
 
 static const target_case_t targets[] = {
-    {ANVIL_ARCH_X86_64, 0, {"punpcklbw", "punpckhbw", "packssdw", "cvtdq2ps", "cvtps2pd", "movlhps", "xorps", "pminsw"},
+    {ANVIL_ARCH_X86_64, 0,
+     {"punpcklbw", "punpckhbw", "packssdw", "cvtdq2ps", "cvtps2pd", "movlhps", "xorps", "pminsw", "andpd", "pminub", "shufps $0x88", "punpckldq"},
      {"punpcklbw", "packssdw", "cvttpd2dq", "pcmpgtd"}, {"cvtdq2ps", "xorps"}},
-    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, {"pmovsxbw", "punpckhbw", "packssdw", "cvtdq2ps", "cvtps2pd", "movlhps", "xorps", "pminsw"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM,
+     {"pmovsxbw", "punpckhbw", "packssdw", "cvtdq2ps", "cvtps2pd", "movlhps", "xorps", "pminsw", "andpd", "pminub", "shufps $0x88", "pmovsxdq"},
      {"pmovsxbw", "packssdw", "cvttpd2dq", "pminsd"}, {"cvtdq2ps", "xorps"}},
-    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, {"vpmovsxbw", "vpshufd $0xee", "vpackssdw", "vcvtdq2ps", "vcvtps2pd", "vmovlhps", "vxorps", "vpminsw"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL,
+     {"vpmovsxbw", "vpshufd $0xee", "vpackssdw", "vcvtdq2ps", "vcvtps2pd", "vmovlhps", "vxorps", "vpminsw", "vandpd", "vpminub", "vshufps $0x88", "vpmovsxdq"},
      {"vpmovsxbw", "vpackssdw", "vcvttpd2dq", "vpminsd %ymm"}, {"vcvtdq2ps", "vxorps"}},
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, {"punpcklbw", "punpckhbw", "packssdw", "cvtdq2ps", "cvtps2pd", "movlhps", "xorps", "pminsw"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL,
+     {"vpmovsxbw", "vpshufd $0xee", "vpackssdw", "vcvtdq2ps", "vcvtps2pd", "vmovlhps", "vxorps", "vpminsw", "vandpd", "vpminub", "vshufps $0x88", "vpmovsxdq"},
+     {"vpmovsxbw", "vpackssdw", "vcvttpd2dq", "vpminsd %ymm"}, {"vcvtdq2ps", "vxorps"}},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4,
+     {"punpcklbw", "punpckhbw", "packssdw", "cvtdq2ps", "cvtps2pd", "movlhps", "xorps", "pminsw", "andpd", "pminub", "shufps $0x88", "punpckldq"},
      {"punpcklbw", "packssdw", "cvttpd2dq", "pcmpgtd"}, {"cvtdq2ps", "xorps"}},
-    {ANVIL_ARCH_ARM64, 0, {"sxtl v", "sxtl2 v", "uzp1 v", "scvtf v", "fcvtl v", "fcvtn2 v", "fneg v", "smin v"},
+    {ANVIL_ARCH_ARM64, 0, {"sxtl v", "sxtl2 v", "uzp1 v", "scvtf v", "fcvtl v", "fcvtn2 v", "fneg v", "smin v", "fabs v16.2d", "umin v17.16b", "uzp1 v18.4s", "sxtl v19.2d"},
      {"sxtl2 v", "uzp1 v", "fcvtzs v", "smin v"}, {"scvtf v", "fneg v"}},
-    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8, {"vupkhsb", "vupklsb", "vpkuwum", "xvcvsxwsp", "xvcvspdp", "vmrgew", "xvnegsp", "vminsh"},
+    {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER8,
+     {"vupkhsb", "vupklsb", "vpkuwum", "xvcvsxwsp", "xvcvspdp", "vmrgew", "xvnegsp", "vminsh", "xvabsdp", "vminub", "vpkudum", "vupkhsw"},
      {"vupklsb", "vpkuwum", "vpkudum", "vminsw"}, {"xvcvsxwsp", "xvnegsp"}},
-    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8, {"vupkhsb", "xxpermdi", "vpkuwum", "xvcvsxwsp", "xvcvspdp", "vmrgew", "xvnegsp", "vminsh"},
+    {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER8,
+     {"vupkhsb", "xxpermdi", "vpkuwum", "xvcvsxwsp", "xvcvspdp", "vmrgew", "xvnegsp", "vminsh", "xvabsdp", "vminub", "vpkudum", "vupkhsw"},
      {"vupklsb", "vpkuwum", "vpkudum", "vminsw"}, {"xvcvsxwsp", "xvnegsp"}},
-    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC64_POWER8, {"vupkhsb", "vupklsb", "vpkuwum", "xvcvsxwsp", "xvcvspdp", "vmrgew", "xvnegsp", "vminsh"},
+    {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC64_POWER8,
+     {"vupkhsb", "vupklsb", "vpkuwum", "xvcvsxwsp", "xvcvspdp", "vmrgew", "xvnegsp", "vminsh", "xvabsdp", "vminub", "vpkudum", "vupkhsw"},
      {"vupklsb", "vpkuwum", "vpkudum", "vminsw"}, {"xvcvsxwsp", "xvnegsp"}},
 };
 
@@ -75,12 +87,17 @@ static anvil_value_t *load_vector(anvil_ctx_t *ctx, anvil_type_t *vector, anvil_
     return anvil_build_load(ctx, vector, address, "lanes");
 }
 
-static bool store_vector(anvil_ctx_t *ctx, anvil_value_t *value, anvil_value_t *base, int64_t index)
+static bool put_vector(anvil_ctx_t *ctx, anvil_value_t *value, anvil_value_t *base, int64_t index)
 {
     anvil_value_t *offset = anvil_const_i64(ctx, index);
     anvil_type_t *vector = anvil_value_get_type(value);
     anvil_value_t *address = anvil_build_gep(ctx, vector, anvil_build_bitcast(ctx, base, anvil_type_ptr(ctx, vector), "base"), &offset, 1, "at");
-    return value && anvil_build_store(ctx, value, address) && anvil_build_ret_void(ctx);
+    return value && anvil_build_store(ctx, value, address);
+}
+
+static bool store_vector(anvil_ctx_t *ctx, anvil_value_t *value, anvil_value_t *base, int64_t index)
+{
+    return put_vector(ctx, value, base, index) && anvil_build_ret_void(ctx);
 }
 
 static bool build_widen(anvil_module_t *module)
@@ -149,9 +166,32 @@ static bool build_sign_min(anvil_module_t *module)
     return least && anvil_build_store(ctx, least, second) && store_vector(ctx, negated, out, 0);
 }
 
+/* fabs of doubles, the unsigned minimum of bytes, doublewords truncated to
+ * words and words sign-extended to doublewords. */
+static bool build_more(anvil_module_t *module)
+{
+    anvil_ctx_t *ctx = module->ctx;
+    anvil_value_t *in, *out;
+    if (!begin(module, "more_lanes", &in, &out))
+        return false;
+    anvil_type_t *doubles = anvil_type_vector(ctx, anvil_type_f64(ctx), 2), *bytes = anvil_type_vector(ctx, anvil_type_u8(ctx), 16);
+    anvil_type_t *quads = anvil_type_vector(ctx, anvil_type_i64(ctx), 2), *dwords = anvil_type_vector(ctx, anvil_type_i32(ctx), 4);
+    anvil_value_t *magnitude = anvil_build_fabs(ctx, load_vector(ctx, doubles, in, 0), "magnitude");
+    anvil_value_t *least = anvil_build_min_max(ctx, ANVIL_OP_UMIN, load_vector(ctx, bytes, in, 1), load_vector(ctx, bytes, in, 2), "least");
+    anvil_value_t *words = anvil_build_narrow(ctx, ANVIL_OP_TRUNC, load_vector(ctx, quads, in, 3), load_vector(ctx, quads, in, 4), dwords, "words");
+    anvil_value_t *wide = anvil_build_widen(ctx, ANVIL_OP_SEXT, load_vector(ctx, dwords, in, 5), false, quads, "wide");
+    anvil_value_t *results[] = {magnitude, least, words, wide};
+    for (int64_t at = 1; at < 4; at++) {
+        if (!results[at] || !put_vector(ctx, results[at], out, at))
+            return false;
+    }
+    return store_vector(ctx, magnitude, out, 0);
+}
+
 static bool build_module(anvil_module_t *module)
 {
-    return build_widen(module) && build_narrow(module) && build_same_width(module) && build_fp_widths(module) && build_sign_min(module);
+    return build_widen(module) && build_narrow(module) && build_same_width(module) && build_fp_widths(module) && build_sign_min(module) &&
+           build_more(module);
 }
 
 static anvil_ctx_t *target_context(const target_case_t *target)
@@ -166,17 +206,31 @@ static bool check_target(const target_case_t *target)
 {
     anvil_ctx_t *ctx = target_context(target);
     anvil_module_t *module = ctx ? anvil_module_create(ctx, "lane_ops") : NULL;
-    char *text = NULL;
-    size_t length = 0;
+    char *text = NULL, *dump = NULL;
+    size_t length = 0, dump_size = 0;
     char error[256] = {0};
-    bool ok = module && build_module(module) && anvil_module_verify(module, error, sizeof(error)) &&
+    FILE *dump_file = ctx ? open_memstream(&dump, &dump_size) : NULL;
+    if (dump_file)
+        anvil_ctx_set_mir_dump(ctx, dump_file);
+    bool ok = dump_file && module && build_module(module) && anvil_module_verify(module, error, sizeof(error)) &&
               anvil_module_codegen(module, &text, &length) == ANVIL_OK;
+    if (dump_file)
+        fclose(dump_file);
     for (size_t at = 0; ok && at < sizeof(target->expected) / sizeof(target->expected[0]); at++) {
         if (!has_line(text, "\t", target->expected[at])) {
             fprintf(stderr, "arch %d cpu %d: no %s in\n%s\n", (int)target->arch, (int)target->cpu, target->expected[at], text);
             ok = false;
         }
     }
+    /* The MachineIR dump names a lane conversion's operation and shape. */
+    const char *dumped[] = {"VECTOR sext widen_low", "VECTOR sext widen_high", "VECTOR trunc narrow"};
+    for (size_t at = 0; ok && at < sizeof(dumped) / sizeof(dumped[0]); at++) {
+        if (!strstr(dump, dumped[at])) {
+            fprintf(stderr, "arch %d cpu %d: no %s in the MachineIR dump\n", (int)target->arch, (int)target->cpu, dumped[at]);
+            ok = false;
+        }
+    }
+    free(dump);
     if (!ok && !text)
         fprintf(stderr, "arch %d cpu %d: %s %s\n", (int)target->arch, (int)target->cpu, error, ctx ? anvil_ctx_get_error(ctx) : "");
     free(text);
@@ -555,6 +609,32 @@ static bool run_failing(const target_case_t *target, size_t allowance, bool *com
     return ok;
 }
 
+/* At 256 bits (AVX2): fneg(fabs) of eight singles builds its masks and
+ * applies them in YMM registers. */
+static bool check_wide_sign(anvil_arch_t arch)
+{
+    const target_case_t target = {arch, ANVIL_CPU_X86_64_HASWELL, {0}, {0}, {0}};
+    anvil_ctx_t *ctx = target_context(&target);
+    anvil_module_t *module = ctx ? anvil_module_create(ctx, "wide_sign") : NULL;
+    anvil_value_t *in, *out;
+    anvil_type_t *singles = ctx ? anvil_type_vector(ctx, anvil_type_f32(ctx), 8) : NULL;
+    bool ok = module && begin(module, "wide_sign", &in, &out) &&
+              store_vector(ctx, anvil_build_fneg(ctx, anvil_build_fabs(ctx, load_vector(ctx, singles, in, 0), "magnitude"), "negated"), out, 0);
+    char *text = NULL;
+    size_t length = 0;
+    ok = ok && anvil_module_codegen(module, &text, &length) == ANVIL_OK;
+    const char *expected[] = {"vpsrld $1, %ymm", "vandps %ymm", "vpslld $31, %ymm", "vxorps %ymm"};
+    for (size_t at = 0; ok && at < sizeof(expected) / sizeof(expected[0]); at++) {
+        if (!has_line(text, "\t", expected[at])) {
+            fprintf(stderr, "arch %d 256-bit signs: no %s in\n%s\n", (int)arch, expected[at], text);
+            ok = false;
+        }
+    }
+    free(text);
+    anvil_ctx_destroy(ctx);
+    return ok;
+}
+
 int main(void)
 {
     bool ok = check_types();
@@ -580,6 +660,7 @@ int main(void)
     ok = check_invariant_cast(ANVIL_ARCH_PPC32, ANVIL_CPU_PPC64_POWER8) && ok;
     ok = check_invariant_cast(ANVIL_ARCH_X86_64, 0) && ok;
     ok = check_unsized_conversion() && ok;
+    ok = check_wide_sign(ANVIL_ARCH_X86_64) && check_wide_sign(ANVIL_ARCH_X86) && ok;
     ok = check_narrow_reduction(true, "smaxv") && ok;
     ok = check_narrow_reduction(false, "umaxv") && ok;
     ok = check_scalar(ANVIL_CPU_ARM64_GENERIC, "csel", "smin") && ok;

@@ -8,13 +8,16 @@
  * form leaves) loses its back edge, the exit reading new PHIs of the
  * header's values; PHIs swapping through a block the threaded edge reaches
  * read values there that the skipped join never defined, so they are
- * repaired too or the edge stays.  Allocation failure at any point leaves
- * valid IR. */
+ * repaired too or the edge stays.
+ * An empty block taking a loop's exit into a block with PHIs stays: it
+ * holds that edge's copies after the loop (anvil_opt_exit_copies_needed).
+ * Allocation failure at any point leaves valid IR. */
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_opt.h"
 #include "anvil/anvil_debug.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int failures;
 static const anvil_value_t *used_condition;
@@ -201,6 +204,48 @@ static bool run_swap_case(size_t allowance, bool *completed)
     return finish_case(ctx, module, func, allowance, completed, "swap threading", any_valid);
 }
 
+/* The loop's exit block is still there, between the loop and the join. */
+static bool exit_block_kept(anvil_func_t *func)
+{
+    for (anvil_block_t *b = func->blocks; b; b = b->next)
+        if (b->name && strcmp(b->name, "done") == 0)
+            return b->first == b->last && b->last->op == ANVIL_OP_BR && b->last->true_block->first->op == ANVIL_OP_PHI;
+    return false;
+}
+
+/*   entry:  br n != 0, header, join
+ *   header: i = phi [0, entry], [next, header]; store i, p[i]; next = i + 1
+ *           br next != n, header, done
+ *   done:   br join
+ *   join:   r = phi [0, entry], [next, done]; ret r */
+static bool run_exit_block_case(size_t allowance, bool *completed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "exit_copies");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *p32 = anvil_type_ptr(ctx, i32);
+    anvil_type_t *params[] = {p32, i32};
+    anvil_func_t *func = anvil_func_create(module, "fill", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *done = anvil_block_create(func, "done"), *join = anvil_block_create(func, "join");
+    anvil_value_t *base = anvil_func_get_param(func, 0), *n = anvil_func_get_param(func, 1), *zero = anvil_const_i32(ctx, 0);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, n, zero, "any"), header, join);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *i = anvil_build_phi(ctx, i32, "i");
+    anvil_build_store(ctx, i, anvil_build_gep(ctx, i32, base, &i, 1, "slot"));
+    anvil_value_t *next = anvil_build_add(ctx, i, anvil_const_i32(ctx, 1), "next");
+    anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, next, n, "more"), header, done);
+    anvil_phi_add_incoming(i, zero, func->entry);
+    anvil_phi_add_incoming(i, next, header);
+    anvil_set_insert_point(ctx, done);
+    anvil_build_br(ctx, join);
+    anvil_set_insert_point(ctx, join);
+    anvil_value_t *result = anvil_build_phi(ctx, i32, "r");
+    anvil_phi_add_incoming(result, zero, func->entry);
+    anvil_phi_add_incoming(result, next, done);
+    anvil_build_ret(ctx, result);
+    return finish_case(ctx, module, func, allowance, completed, "loop exit copies", exit_block_kept);
+}
+
 static void sweep(bool (*run)(size_t allowance, bool *completed))
 {
     bool completed = false;
@@ -216,6 +261,7 @@ int main(void)
     sweep(run_case);
     sweep(run_one_trip_case);
     sweep(run_swap_case);
+    sweep(run_exit_block_case);
     if (failures) {
         fprintf(stderr, "jump_threading_regression: %d failure(s)\n", failures);
         return 1;

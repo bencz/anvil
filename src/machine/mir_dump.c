@@ -76,6 +76,18 @@ static const char *const mir_op_names[] = {
 
 _Static_assert(sizeof(mir_op_names) / sizeof(mir_op_names[0]) == ANVIL_MIR_OP_DECIMAL + 1, "every MIR opcode has a dump name");
 
+/* A lane conversion's shape, by the IR operation's name; NULL for the
+ * other shapes. */
+static const char *mir_shape_name(uint8_t shape)
+{
+    switch (shape) {
+    case ANVIL_VECTOR_SHAPE_WIDEN_LOW: return anvil_op_info(ANVIL_OP_WIDEN_LOW)->name;
+    case ANVIL_VECTOR_SHAPE_WIDEN_HIGH: return anvil_op_info(ANVIL_OP_WIDEN_HIGH)->name;
+    case ANVIL_VECTOR_SHAPE_NARROW: return anvil_op_info(ANVIL_OP_NARROW)->name;
+    default: return NULL;
+    }
+}
+
 static const char *const mir_class_names[ANVIL_MIR_REG_CLASS_COUNT] = {
     [ANVIL_MIR_REG_GPR] = "gpr",
     [ANVIL_MIR_REG_FPR] = "fpr",
@@ -139,6 +151,10 @@ void anvil_mir_dump_func(FILE *out, const anvil_mir_func_t *func)
             }
             const char *name = (size_t)instr->op < sizeof(mir_op_names) / sizeof(mir_op_names[0]) ? mir_op_names[instr->op] : NULL;
             fprintf(out, "%s", name ? name : "?");
+            if (instr->op == ANVIL_MIR_OP_VECTOR || instr->op == ANVIL_MIR_OP_SCALAR) {
+                const char *operation = anvil_op_info(instr->ir_op)->name, *shape = mir_shape_name(instr->vector_shape);
+                fprintf(out, " %s%s%s", operation ? operation : "?", shape ? " " : "", shape ? shape : "");
+            }
             for (size_t use = 0; use < instr->num_uses; use++) {
                 fprintf(out, use ? ", " : " ");
                 dump_vreg(out, func, instr->uses[use]);

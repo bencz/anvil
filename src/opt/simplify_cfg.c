@@ -5,6 +5,7 @@
  * - Removes unreachable blocks
  * - Merges blocks with single predecessor/successor
  * - Removes empty blocks (just a branch), except a loop's needed preheader
+ *   and a loop exit's block of PHI copies
  * - Simplifies conditional branches with constant conditions
  * - Gives every loop entered from outside a preheader
  */
@@ -1353,9 +1354,10 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
         }
         
         /* Remove empty blocks (blocks with just a branch), except a loop's
-         * preheader whose edges would reach the header without one.  The
-         * loop analysis is built only when a block may be such a preheader:
-         * its target has several predecessors, and it has not exactly one
+         * preheader whose edges would reach the header without one, and a
+         * loop exit's block of PHI copies (anvil_opt_exit_copies_needed).
+         * The loop analysis is built only when a block may be either: its
+         * target has several predecessors, and it has not exactly one
          * predecessor ending in an unconditional branch (that predecessor
          * becomes the preheader). */
         anvil_opt_cfg_t cfg;
@@ -1380,7 +1382,8 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
                     }
                     analysed = true;
                 }
-                if (target && target != block && !(analysed && anvil_opt_preheader_needed(&cfg, &loops, block))) {
+                bool kept = analysed && (anvil_opt_preheader_needed(&cfg, &loops, block) || anvil_opt_exit_copies_needed(&cfg, &loops, block));
+                if (target && target != block && !kept) {
                     anvil_block_t **old_preds = NULL;
                     size_t num_old_preds = 0;
                     if (!copy_block_preds(block, &old_preds, &num_old_preds)) {

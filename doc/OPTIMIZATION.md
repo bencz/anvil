@@ -656,11 +656,14 @@ that runs while a whole vector of iterations remains; the original loop,
 entered with the vector index, runs the rest. The preheader computes the
 vector end and the conditions for the vector loop (below) and branches past
 it to the original loop when one fails or the trip is too short for one
-vector iteration, so a short trip pays neither the broadcasts and
-accumulator identities (`vec.setup`, the vector loop's own preheader) nor
-the streams' setup; `vec.join` resumes the original loop from the start or
-from the vector index, its accumulators from their start values or the
-reduced vectors. The vector index's step and the
+vector iteration (`start != end`, joined with the overlap and alignment
+checks; a nonempty trip as the only condition selects the start for the
+end instead, so the guard branches on one compare where the joined form
+would build two truth values and their AND), so a short trip pays neither
+the broadcasts and accumulator identities (`vec.setup`, the vector loop's
+own preheader) nor the streams' setup; `vec.join` resumes the original
+loop from the start or from the vector index, its accumulators from their
+start values or the reduced vectors. The vector index's step and the
 body copies' offsets (`i + k * lanes`) are no-wrap where the scalar step is,
 or where `i < n` (or `i u< n`) bounds the loop: the index stays below the
 vector end, which lies between the start and `n`, and an order compares by its
@@ -1052,7 +1055,10 @@ Simplifies the control flow graph.
 2. **Empty Block Removal**: Removes blocks that only contain an unconditional branch; a predecessor that already
    reaches the destination gets a second edge unless the destination's PHIs would need two values from it. A loop's
    preheader stays when the header would be left without one (`anvil_opt_preheader_needed`: it has several
-   predecessors, or one with another successor)
+   predecessors, or one with another successor), and so does a loop's dedicated exit, a block taking an exit edge from a
+   block with another successor into a block with PHIs and other predecessors (`anvil_opt_exit_copies_needed`): it holds
+   that edge's PHI copies after the loop, where without it the edge is critical and the lowering's block for its copies
+   lands apart from the loop, a jump out and back on every exit
 3. **Block Merging**: Merges a block with its single successor if the successor has only one predecessor
 4. **Unreachable Code Removal**: Removes blocks not reachable from the entry block
 5. **Jump Threading**: a branch on a PHI of constants (or a compare of one with a constant) sends each predecessor
@@ -1445,8 +1451,13 @@ the shared helpers, not a rule of their own:
   them, take the access's line, and the SLP vectorizer's vector operations
   the line of the store group they feed.
 - The loop vectorizer's vector operations take the location of the scalar
-  instruction they widen (`lv_plan.origin`), the reductions' tails after the
-  loop their PHI's. The inliner's branch into the body takes the call's, a
+  instruction they widen (`lv_plan.origin`, mixed widths included; a
+  broadcast the line of the operation it feeds), the reductions' tails
+  after the loop their PHI's, the vector loop's step, trip test and early
+  exits the scalar loop's, and the guard, the identities and branch of
+  `vec.setup` and `vec.join`'s branch the preheader branch they replace; an
+  open search's setup, steps, tests and resumption likewise take the
+  preheader's branch and the scalar loop's. The inliner's branch into the body takes the call's, a
   preheader's branch the first outside predecessor's branch it takes over
   (`anvil_opt_create_preheader`), the return codegen preparation copies into a block ending in a call the
   original return's, and LICM's store marks the store's.

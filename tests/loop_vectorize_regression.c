@@ -226,6 +226,7 @@ static bool run_open_search_case(size_t target_index, size_t allowance, bool *co
     if (target->cpu)
         anvil_ctx_set_cpu(ctx, target->cpu);
     anvil_module_t *module = anvil_module_create(ctx, "open_search");
+    unsigned file = anvil_module_add_debug_file(module, "search.c", NULL);
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
     anvil_type_t *i8 = anvil_type_i8(ctx), *p8 = anvil_type_ptr(ctx, i8);
     anvil_type_t *word = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
@@ -236,8 +237,10 @@ static bool run_open_search_case(size_t target_index, size_t allowance, bool *co
     anvil_block_t *done = anvil_block_create(func, "done");
 
     anvil_set_insert_point(ctx, func->entry);
+    anvil_set_debug_loc(ctx, file, 1, 1);
     anvil_build_br(ctx, header);
     anvil_set_insert_point(ctx, header);
+    anvil_set_debug_loc(ctx, file, 2, 1);
     anvil_value_t *p = anvil_build_phi(ctx, p8, "p");
     anvil_value_t *c = anvil_build_load(ctx, i8, p, "c");
     anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, c, anvil_const_i8(ctx, 0), "more"), latch, done);
@@ -251,6 +254,7 @@ static bool run_open_search_case(size_t target_index, size_t allowance, bool *co
     anvil_value_t *end = anvil_build_ptrtoint(ctx, p, word, "end");
     anvil_value_t *begin = anvil_build_ptrtoint(ctx, anvil_func_get_param(func, 0), word, "begin");
     anvil_build_ret(ctx, anvil_build_sub(ctx, end, begin, "length"));
+    anvil_clear_debug_loc(ctx);
 
     if (allowance != SIZE_MAX)
         anvil_test_fail_alloc_after(ctx, allowance);
@@ -263,6 +267,10 @@ static bool run_open_search_case(size_t target_index, size_t allowance, bool *co
     *completed = status != ANVIL_PASS_RUN_ERROR;
     if (*completed) {
         valid &= status == ANVIL_PASS_RUN_CHANGED;
+        /* Every instruction the vectorizer made has a location. */
+        for (anvil_block_t *block = func->blocks; block; block = block->next)
+            for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+                valid &= instr->op == ANVIL_OP_PHI || anvil_debug_loc_known(instr->loc);
         char *assembly = NULL;
         size_t length = 0;
         valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
@@ -1003,9 +1011,10 @@ static const product_case_t product_cases[] = {
     {ANVIL_ARCH_X86_64, 0, 32, {NULL, NULL}}, /* SSE2 has no 32-bit lane multiply */
     {ANVIL_ARCH_X86_64, 0, 8, {NULL, NULL}},  /* nor a byte one */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, {"vextracti128 $1, %ymm", "vpmulld %xmm14, %xmm15, %xmm15"}},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 16, {"vextracti128 $1, %ymm", "vpshuflw $0x55, %xmm15, %xmm14"}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 16, {"pshuflw $0x55, %xmm4, %xmm7", "pmullw %xmm7, %xmm4"}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 32, {NULL, NULL}},
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, {"pshufd $0x55, %xmm4, %xmm7", "pmulld %xmm7, %xmm4"}},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, {"vextracti128 $1, %ymm", "vpmulld %xmm7, %xmm4, %xmm4"}},
     {ANVIL_ARCH_ARM64, 0, 8, {"ext v31.16b", "mul v31.16b, v31.16b, v30.16b"}},
     {ANVIL_ARCH_ARM64, 0, 16, {"ext v31.16b", "mul v31.8h, v31.8h, v30.8h"}},
     {ANVIL_ARCH_ARM64, 0, 32, {"ext v31.16b", "mul v31.4s, v31.4s, v30.4s"}},
@@ -1025,7 +1034,9 @@ static const product_case_t product_cases[] = {
 /* A trip too short for one vector iteration skips the vector setup: the
  * preheader ends in a branch to vec.setup, which holds the broadcasts (none
  * stay in the preheader), or to vec.join, whose PHIs resume the scalar loop
- * from the start or from the vector loop. */
+ * from the start or from the vector loop.  With a nonempty trip as the only
+ * condition (no stores to overlap), the end selects the start for an empty
+ * trip and the guard is start != end alone. */
 static bool setup_guarded(const anvil_block_t *preheader)
 {
     const anvil_instr_t *guard = preheader->last;
@@ -1051,7 +1062,12 @@ static bool setup_guarded(const anvil_block_t *preheader)
         }
         joined++;
     }
-    return splats > 0 && joined == 2;
+    const anvil_instr_t *test = guard->operands[0]->kind == ANVIL_VAL_INSTR ? guard->operands[0]->data.instr : NULL;
+    const anvil_value_t *end = test && test->op == ANVIL_OP_CMP_NE ? test->operands[1] : NULL;
+    bool selected = end && end->kind == ANVIL_VAL_INSTR && end->data.instr->op == ANVIL_OP_SELECT && end->data.instr->parent == preheader;
+    for (const anvil_instr_t *instr = preheader->first; instr; instr = instr->next)
+        selected &= instr->op != ANVIL_OP_AND || anvil_type_bit_width(instr->result->type) != 1;
+    return splats > 0 && joined == 2 && selected;
 }
 
 static bool run_product_case(const product_case_t *test, size_t allowance, bool *completed)
@@ -1095,6 +1111,7 @@ static bool run_product_case(const product_case_t *test, size_t allowance, bool 
     char error[256] = {0};
     bool valid = anvil_func_verify(func, error, sizeof(error));
     *completed = status != ANVIL_PASS_RUN_ERROR;
+    char *assembly = NULL;
     if (*completed) {
         size_t reductions = 0;
         for (anvil_block_t *block = func->blocks; block; block = block->next)
@@ -1102,15 +1119,88 @@ static bool run_product_case(const product_case_t *test, size_t allowance, bool 
                 reductions += instr->op == ANVIL_OP_REDUCE_MUL;
         bool vector = test->reduction[0] != NULL;
         valid &= (reductions > 0) == vector && (!vector || setup_guarded(func->entry));
-        char *assembly = NULL;
+        if (!valid)
+            anvil_dump_module(stderr, module);
         size_t length = 0;
         valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
                  (!vector || (strstr(assembly, test->reduction[0]) && strstr(assembly, test->reduction[1])));
-        free(assembly);
     }
+    if (!valid)
+        fprintf(stderr, "product vectorize failure: arch=%d bits=%u allowance=%zu status=%d error=%s\n%s\n", (int)test->arch, test->bits, allowance,
+                status, error, assembly ? assembly : "");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+/* Source locations (doc/OPTIMIZATION.md, "Source Locations"): a loop with
+ * a line per block, s += a[i] + k and b[i] = a[i] + k over i32 (one width:
+ * broadcasts and identities in vec.setup, a reduction after the loop) or
+ * b[i] = sext(i8 a[i]) + k (mixed widths), keeps a location on every
+ * instruction but the PHIs once vectorized; the guard, vec.setup's and
+ * vec.join's branches take the preheader branch's line, vec.header's test
+ * the scalar header's. */
+enum { LOCATED_ENTRY_LINE = 3, LOCATED_HEADER_LINE, LOCATED_BODY_LINE, LOCATED_EXIT_LINE };
+
+static bool run_located_case(const target_case_t *target, bool mixed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    if (target->cpu)
+        anvil_ctx_set_cpu(ctx, target->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "located");
+    unsigned file = anvil_module_add_debug_file(module, "loop.c", NULL);
+    anvil_type_t *i32 = anvil_type_i32(ctx), *element = mixed ? anvil_type_i8(ctx) : i32;
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, element), anvil_type_ptr(ctx, i32), i32, i32};
+    anvil_func_t *func = anvil_func_create(module, "located", anvil_type_func(ctx, i32, params, 4, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_set_debug_loc(ctx, file, LOCATED_ENTRY_LINE, 1);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_set_debug_loc(ctx, file, LOCATED_HEADER_LINE, 1);
+    anvil_value_t *index = anvil_build_phi(ctx, i32, "i"), *sum = mixed ? NULL : anvil_build_phi(ctx, i32, "s");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, index, anvil_func_get_param(func, 2), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_set_debug_loc(ctx, file, LOCATED_BODY_LINE, 1);
+    anvil_value_t *value = anvil_build_load(ctx, element, anvil_build_gep(ctx, element, anvil_func_get_param(func, 0), &index, 1, "at"), "value");
+    if (mixed)
+        value = anvil_build_sext(ctx, value, i32, "wide");
+    anvil_value_t *shifted = anvil_build_add(ctx, value, anvil_func_get_param(func, 3), "shifted");
+    anvil_build_store(ctx, shifted, anvil_build_gep(ctx, i32, anvil_func_get_param(func, 1), &index, 1, "out"));
+    anvil_value_t *next_sum = mixed ? NULL : anvil_build_add(ctx, sum, shifted, "next_s");
+    anvil_value_t *next = anvil_build_add(ctx, index, anvil_const_i32(ctx, 1), "next");
+    anvil_set_no_wrap(next, true);
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(index, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(index, next, body);
+    if (!mixed) {
+        anvil_phi_add_incoming(sum, anvil_const_i32(ctx, 0), func->entry);
+        anvil_phi_add_incoming(sum, next_sum, body);
+    }
+    anvil_set_insert_point(ctx, exit);
+    anvil_set_debug_loc(ctx, file, LOCATED_EXIT_LINE, 1);
+    anvil_build_ret(ctx, mixed ? anvil_const_i32(ctx, 0) : sum);
+    anvil_clear_debug_loc(ctx);
+
+    bool valid = anvil_pass_loop_vectorize(func) == ANVIL_PASS_RUN_CHANGED && anvil_func_verify(func, NULL, 0);
+    size_t unlocated = 0, setup = 0;
+    for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        bool entered = block->name && (strncmp(block->name, "vec.setup", 9) == 0 || strncmp(block->name, "vec.join", 8) == 0);
+        setup += block->name && strncmp(block->name, "vec.setup", 9) == 0;
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            unlocated += instr->op != ANVIL_OP_PHI && !anvil_debug_loc_known(instr->loc);
+            if (entered && instr == block->last && instr->loc.line != LOCATED_ENTRY_LINE)
+                valid = false;
+            if (block->name && strncmp(block->name, "vec.header", 10) == 0 && instr == block->last && instr->loc.line != LOCATED_HEADER_LINE)
+                valid = false;
+        }
+    }
+    const anvil_instr_t *guard = func->entry->last;
+    valid = valid && setup == 1 && unlocated == 0 && guard && guard->op == ANVIL_OP_BR_COND && guard->loc.line == LOCATED_ENTRY_LINE;
     if (!valid) {
-        fprintf(stderr, "product vectorize failure: arch=%d bits=%u allowance=%zu status=%d error=%s\n", (int)test->arch, test->bits, allowance, status,
-                error);
+        fprintf(stderr, "loop vectorize locations failure: arch=%d mixed=%d: %zu instructions without a location\n", (int)target->arch, (int)mixed,
+                unlocated);
         anvil_dump_module(stderr, module);
     }
     anvil_module_destroy(module);
@@ -1120,6 +1210,14 @@ static bool run_product_case(const product_case_t *test, size_t allowance, bool 
 
 int main(void)
 {
+    for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
+        if (!run_located_case(&targets[target], false) || !run_located_case(&targets[target], true))
+            return 1;
+    }
+    /* PPC32 vectorizes no reductions (64-bit mode only): the mixed case. */
+    static const target_case_t ppc32 = {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC64_POWER8, {{NULL}}};
+    if (!run_located_case(&ppc32, true))
+        return 1;
     for (size_t test = 0; test < sizeof(product_cases) / sizeof(product_cases[0]); test++) {
         bool completed = false;
         if (!run_product_case(&product_cases[test], SIZE_MAX, &completed) || !completed)

@@ -233,9 +233,8 @@ static void sse_splat(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const
 
 static bool sse_commutative(anvil_op_t operation)
 {
-    return operation == ANVIL_OP_FADD || operation == ANVIL_OP_FMUL || operation == ANVIL_OP_ADD || operation == ANVIL_OP_MUL ||
-           operation == ANVIL_OP_AND || operation == ANVIL_OP_OR || operation == ANVIL_OP_XOR || operation == ANVIL_OP_ADD_SAT_U ||
-           operation == ANVIL_OP_ADD_SAT_S;
+    return anvil_op_has(operation, ANVIL_OPF_COMMUTATIVE) || operation == ANVIL_OP_FADD || operation == ANVIL_OP_FMUL ||
+           operation == ANVIL_OP_ADD_SAT_U || operation == ANVIL_OP_ADD_SAT_S;
 }
 
 bool x86_sse_memory_operand(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, size_t use)
@@ -602,7 +601,7 @@ static void sse_sign(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const 
         return;
     bool neg = info->ir_op == ANVIL_OP_FNEG;
     char shift[24];
-    snprintf(shift, sizeof(shift), "%s%c $%d,", neg ? "psll" : "psrl", info->imm == 64 ? 'q' : 'd', neg ? (int)info->imm - 1 : 1);
+    snprintf(shift, sizeof(shift), "%s%c $%d,", neg ? "psll" : "psrl", sse_lane_suffix(info->imm), neg ? (int)info->imm - 1 : 1);
     sse_op3(p, "pcmpeqd", t, t, t);
     sse_shift_imm(p, shift, t, t);
     sse_op3(p, isa->mnemonic, t, x, dst);
@@ -629,7 +628,7 @@ static void sse_widen(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const
     bool sign = info->ir_op == ANVIL_OP_SEXT;
     if (sign && info->imm < 64) {
         char shift[24];
-        snprintf(shift, sizeof(shift), "psra%c $%d,", info->imm == 16 ? 'w' : 'd', (int)info->imm / 2);
+        snprintf(shift, sizeof(shift), "psra%c $%d,", sse_lane_suffix(info->imm), (int)info->imm / 2);
         sse_op3(p, isa->mnemonic, x, x, dst);
         sse_shift_imm(p, shift, dst, dst);
         return;
@@ -665,8 +664,8 @@ static void sse_narrow(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, cons
         return;
     }
     char up[24], down[24];
-    snprintf(up, sizeof(up), "psll%c $%d,", info->imm == 8 ? 'w' : 'd', (int)info->imm);
-    snprintf(down, sizeof(down), "%s%c $%d,", info->imm == 8 ? "psrl" : "psra", info->imm == 8 ? 'w' : 'd', (int)info->imm);
+    snprintf(up, sizeof(up), "psll%c $%d,", sse_lane_suffix(2 * info->imm), (int)info->imm);
+    snprintf(down, sizeof(down), "%s%c $%d,", info->imm == 8 ? "psrl" : "psra", sse_lane_suffix(2 * info->imm), (int)info->imm);
     sse_shift_imm(p, up, hi, t);
     sse_shift_imm(p, down, t, t);
     sse_shift_imm(p, up, lo, dst);

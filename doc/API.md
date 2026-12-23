@@ -2850,7 +2850,9 @@ void anvil_ctx_set_mir_dump(anvil_ctx_t *ctx, FILE *out);
 After register allocation, writes each function's MachineIR to `out` during
 code generation: its blocks and instructions, each value followed by where
 the allocator put it (`%7:r3` a register by the target's number, `%7:s1` a
-spill slot); a conditional branch with a known probability ends with it
+spill slot; a `VECTOR` or `SCALAR` instruction followed by its IR
+operation and, for a lane conversion, `widen_low`, `widen_high` or
+`narrow`); a conditional branch with a known probability ends with it
 (`probability 0.9995`, of its first target). During code generation a line
 `; scheduled after allocation` precedes the function's `mir` line when the
 scheduling after allocation (doc/BACKENDS.md, "Scheduling after

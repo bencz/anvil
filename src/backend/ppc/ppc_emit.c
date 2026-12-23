@@ -2505,6 +2505,13 @@ static bool ppc_row_vsx(const anvil_vector_isa_t *isa)
     return isa->form == PPC_FORM_VSX || isa->form == PPC_FORM_FMA_VSX;
 }
 
+/* xxpermdi t, a, b, selector: doubleword (selector >> 1) of a, then
+ * doubleword (selector & 1) of b. */
+static void ppc_vector_permdi(ppc_mir_emit_t *emit, int t, int a, int b, int selector)
+{
+    anvil_strbuf_appendf(&emit->code, "\txxpermdi %s, %s, %s, %d\n", ppc_vector_vsr(t), ppc_vector_vsr(a), ppc_vector_vsr(b), selector);
+}
+
 /* Broadcast of a scalar.  An FPR holds doubleword 0 of its VSR in double
  * format: f64 lanes take that doubleword twice, f32 lanes convert it to
  * single (words 0 and 2) and splat word 0.  A GPR moves into v0 (word 1 or
@@ -2534,7 +2541,7 @@ static void ppc_emit_vector_splat(ppc_mir_emit_t *emit, const anvil_vector_isa_t
     anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", info->imm == 64 ? "mtvsrd" : "mtvsrwz", ppc_vector_vsr(PPC_VECTOR_TEMP), gpr);
     switch (info->imm) {
     case 64:
-        anvil_strbuf_appendf(&emit->code, "\txxpermdi %s, %s, %s, 0\n", dst, temp, temp);
+        ppc_vector_permdi(emit, d->phys_reg, PPC_VECTOR_TEMP, PPC_VECTOR_TEMP, 0);
         break;
     case 32:
         anvil_strbuf_appendf(&emit->code, "\txxspltw %s, %s, 1\n", dst, temp);
@@ -2618,7 +2625,7 @@ static void ppc_emit_vector_reduce(ppc_mir_emit_t *emit, size_t instr_index, con
         return;
     int t = PPC_VECTOR_TEMP, t2 = PPC_VECTOR_TEMP2, v = vector->phys_reg;
     bool halfword_product = info->ir_op == ANVIL_OP_REDUCE_MUL && info->imm == 16;
-    anvil_strbuf_appendf(&emit->code, "\txxpermdi %s, %s, %s, 2\n", ppc_vector_vsr(t), ppc_vector_vsr(v), ppc_vector_vsr(v));
+    ppc_vector_permdi(emit, t, v, v, 2);
     ppc_reduce_step(emit, isa, halfword_product, t, v);
     bool mask = info->ir_op == ANVIL_OP_REDUCE_OR && anvil_vector_mir_is_mask(emit->mir, instr_index, source);
     for (int64_t bytes = 4; !mask && bytes >= info->imm / 8; bytes /= 2) {
@@ -2731,13 +2738,6 @@ static void ppc_emit_scalar(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         return;
     if (!isa || info->num_uses > 3 || !anvil_vector_isa_print(&emit->code, isa->mnemonic, names, info->num_uses + 1))
         emit->failed = true;
-}
-
-/* xxpermdi t, a, b, selector: doubleword (selector >> 1) of a, then
- * doubleword (selector & 1) of b. */
-static void ppc_vector_permdi(ppc_mir_emit_t *emit, int t, int a, int b, int selector)
-{
-    anvil_strbuf_appendf(&emit->code, "\txxpermdi %s, %s, %s, %d\n", ppc_vector_vsr(t), ppc_vector_vsr(a), ppc_vector_vsr(b), selector);
 }
 
 /* WIDEN_LOW/HIGH of a, or NARROW of a and b, into d.  The table's rows are

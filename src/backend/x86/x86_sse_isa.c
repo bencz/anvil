@@ -1,8 +1,10 @@
 /* x86 vector instructions (SSE through SSE4.2, AVX, AVX2, FMA3) as data:
  * the i386 and x86-64 cost hooks, MIR legality and the shared printer
  * (asm/x86_sse_vector.c) all read this table.  A lane row covers 128-bit
- * vectors with its SSE features and 256-bit ones with AVX (FP lanes) or
- * AVX2 (integer lanes); with AVX every row prints in its VEX form.  The
+ * vectors with its SSE features, most with a second row for 256-bit ones
+ * with AVX (FP lanes) or AVX2 (integer lanes, and fneg/fabs, whose masks
+ * are integer lanes); the lane widenings and narrowings stay at 128 bits.
+ * With AVX every row prints in its VEX form.  The
  * scalar rows on general registers (rotates, MULH, bit counts, byte swaps)
  * are x86-64's; i386 prices its scalar operations in x86_32_scalar.c. */
 #include "asm/x86_sse_vector.h"

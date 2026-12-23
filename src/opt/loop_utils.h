@@ -16,6 +16,12 @@ anvil_pass_result_t anvil_opt_ensure_preheaders(anvil_func_t *func);
  * leave the loop without one if its edges went straight to the header: it
  * has several predecessors, or one with another successor. */
 bool anvil_opt_preheader_needed(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_block_t *block);
+/* Whether the empty `block` (a branch alone) takes a loop's exit edge from
+ * a block with another successor into a block with PHIs and other
+ * predecessors: the loop's dedicated exit, holding that edge's PHI copies.
+ * Without it the edge is critical, and the lowering's edge block lands
+ * apart from the loop's code, a jump out and back on every exit. */
+bool anvil_opt_exit_copies_needed(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, const anvil_block_t *block);
 /* A rewrite of one loop for anvil_opt_rewrite_loops: true when it rewrote
  * `loop`; on allocation failure false with *failed set. `uses` is NULL
  * unless def-use chains were asked for. */
