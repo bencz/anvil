@@ -336,8 +336,10 @@ constant, loaded by the branch's copy (`li`), with `isel` 0 (`isel`'s first
 source r0 reads as zero, else `li %r0, 0`), and with ISA 3.1
 (`ANVIL_FEATURE_PPC_ISA310`, POWER10) 1 or -1 beside a 0 arm as
 `setbc`/`setbcr`/`setnbc`/`setnbcr`, printed by `ppc_emit_cr_bit_value`
-as a compare's 0/1 value is (`ppc_select_takes_constant`; where the 0 arm keeps a register,
-read elsewhere, the 1 or -1 is loaded on the branch path); SystemZ with
+as a compare's 0/1 value is (`ppc_select_takes_constant`; where the 0 arm
+keeps a register, read elsewhere, the 1 or -1 is `isel`'s second source
+through `li %r0`, or loaded on the branch path where it would be the
+first, which r0 cannot be); SystemZ with
 load on condition 2 (`ANVIL_FEATURE_ZARCH_LOADSTORE2`, z13) a 16-bit
 constant as `LOCGHI` (`LOCHI` on the S/390 target, whose registers are
 32 bits) under the condition after loading or copying the other arm, and

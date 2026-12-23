@@ -1152,7 +1152,7 @@ static void test_constant_arms(void)
 typedef struct {
     anvil_cpu_model_t cpu;
     bool less;         /* c = a < b, else a >= b (isel reads the negated bit) */
-    int then_arm, else_arm;
+    int64_t then_arm, else_arm;
     bool zero_stored;  /* the 0 arm stored too: it keeps a register */
     const char *start; /* a line starting so ... */
     const char *holding;
@@ -1163,7 +1163,8 @@ typedef struct {
  * c ? 1 : 0 into an extension of c): POWER10 sets them with setbc and its
  * kin, both orientations; where the 0 arm keeps a register (stored too),
  * a 1 or -1 isel would read first is loaded on the branch path, never
- * read as isel's zero, and one it reads second is loaded into r0. */
+ * read as isel's zero, and one it reads second is loaded into r0.  A
+ * 32-bit arm of all ones held as an unsigned constant is -1 there. */
 static const ppc_select_case_t ppc_select_cases[] = {
     {ANVIL_CPU_PPC64_POWER10, true, 1, 0, false, "\tsetbc ", NULL, "\tisel"},
     {ANVIL_CPU_PPC64_POWER10, false, 1, 0, false, "\tsetbcr ", NULL, "\tisel"},
@@ -1176,6 +1177,8 @@ static const ppc_select_case_t ppc_select_cases[] = {
     {ANVIL_CPU_PPC64_POWER10, true, -1, 0, true, "\tli ", ", -1", "\tisel"},
     {ANVIL_CPU_PPC64_POWER10, true, 0, 1, true, "\tisel ", "%r0", "\tsetbc"},
     {ANVIL_CPU_PPC64_POWER9, true, 0, 1, false, "\tisel ", NULL, "\tsetbc"},
+    {ANVIL_CPU_PPC64_POWER10, true, UINT32_MAX, 0, false, "\tsetnbc ", NULL, "\tsetbc "},
+    {ANVIL_CPU_PPC64_POWER10, true, 0, UINT32_MAX, false, "\tsetnbcr ", NULL, "\tsetbcr "},
 };
 
 static void test_ppc_select_mir(const ppc_select_case_t *test)
@@ -1204,8 +1207,8 @@ static void test_ppc_select_mir(const ppc_select_case_t *test)
                    anvil_ppc_emit_mir_features(fn, ANVIL_PPC_VARIANT_PPC64LE, features, &assembly, &length);
     bool ok = printed && has_line(assembly, test->start, test->holding) && !has_line(assembly, test->absent, NULL);
     char message[200];
-    snprintf(message, sizeof(message), "PowerPC select (cpu %d, %s ? %d : %d%s): `%s` holding `%s`, no `%s`", (int)test->cpu, test->less ? "a < b" : "a >= b",
-             test->then_arm, test->else_arm, test->zero_stored ? ", 0 stored" : "", test->start, test->holding ? test->holding : "", test->absent);
+    snprintf(message, sizeof(message), "PowerPC select (cpu %d, %s ? %lld : %lld%s): `%s` holding `%s`, no `%s`", (int)test->cpu, test->less ? "a < b" : "a >= b",
+             (long long)test->then_arm, (long long)test->else_arm, test->zero_stored ? ", 0 stored" : "", test->start, test->holding ? test->holding : "", test->absent);
     CHECK(ok, message);
     if (!ok && assembly)
         fprintf(stderr, "%s\n", assembly);

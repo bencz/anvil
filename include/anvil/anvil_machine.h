@@ -133,6 +133,8 @@ bool anvil_mir_op_commutes(anvil_mir_opcode_t op);
  * compare (FCMP too). */
 bool anvil_mir_op_is_compare(anvil_mir_opcode_t op);
 bool anvil_mir_op_is_any_compare(anvil_mir_opcode_t op);
+/* An unsigned integer compare (CMP_ULT to CMP_UGE). */
+bool anvil_mir_op_is_unsigned_compare(anvil_mir_opcode_t op);
 /* The operand holding the address a LOAD (0) or a STORE (1) accesses;
  * SIZE_MAX for other operations. */
 size_t anvil_mir_op_address_operand(anvil_mir_opcode_t op);

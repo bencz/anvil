@@ -5643,6 +5643,11 @@ bool anvil_mir_op_is_any_compare(anvil_mir_opcode_t op)
     return op == ANVIL_MIR_OP_FCMP || anvil_mir_op_is_compare(op);
 }
 
+bool anvil_mir_op_is_unsigned_compare(anvil_mir_opcode_t op)
+{
+    return op >= ANVIL_MIR_OP_CMP_ULT && op <= ANVIL_MIR_OP_CMP_UGE;
+}
+
 static bool mir_cse_same(const anvil_mir_func_t *func, const anvil_mir_instr_t *a, const anvil_mir_instr_t *b, const size_t *known,
                          const int64_t *constant, size_t block)
 {

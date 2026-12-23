@@ -1279,9 +1279,7 @@ static bool ppc_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
         const anvil_mir_vreg_info_t *lhs_info = anvil_mir_get_vreg_info(emit->mir, lhs);
         if (!anvil_mir_op_is_compare(info->op) || !lhs_info || lhs_info->reg_class != ANVIL_MIR_REG_GPR)
             return false;
-        bool unsigned_cmp = info->op == ANVIL_MIR_OP_CMP_ULT || info->op == ANVIL_MIR_OP_CMP_ULE || info->op == ANVIL_MIR_OP_CMP_UGT ||
-                            info->op == ANVIL_MIR_OP_CMP_UGE;
-        return ppc_compare_immediate(value, wide, unsigned_cmp);
+        return ppc_compare_immediate(value, wide, anvil_mir_op_is_unsigned_compare(info->op));
     }
     }
 }
@@ -1862,11 +1860,6 @@ static void ppc_bit_branch(int bit, bool negated, char *text, size_t size)
         snprintf(text, size, "bc %d, %d, ", negated ? PPC_BO_BIT_CLEAR : PPC_BO_BIT_SET, bit);
 }
 
-static bool ppc_cmp_is_unsigned(anvil_mir_opcode_t op)
-{
-    return op == ANVIL_MIR_OP_CMP_ULT || op == ANVIL_MIR_OP_CMP_ULE || op == ANVIL_MIR_OP_CMP_UGT || op == ANVIL_MIR_OP_CMP_UGE;
-}
-
 /* General register `dst` set to 1 (-1 with `ones`) where CR bit `bit` is
  * set (clear where `negated`), else 0, keeping the condition register:
  * ISA 3.1's setbc or setbcr (setnbc or setnbcr, the only form of -1);
@@ -2063,7 +2056,7 @@ static void ppc_emit_cmp(ppc_mir_emit_t *emit, size_t instr_index, const anvil_m
          * form tells. */
     } else {
         bool wide = ppc_is_64(emit) && lhs_info->size_bits > 32;
-        const char *op = ppc_cmp_is_unsigned(info->op) ? ppc_form(PPC_COMPARE_LOGICAL, wide) : ppc_form(PPC_COMPARE, wide);
+        const char *op = anvil_mir_op_is_unsigned_compare(info->op) ? ppc_form(PPC_COMPARE_LOGICAL, wide) : ppc_form(PPC_COMPARE, wide);
         if (immediate)
             anvil_strbuf_appendf(&emit->code, "\t%si 0, %s, %lld\n", op, a, (long long)imm);
         else
@@ -3098,9 +3091,13 @@ static void ppc_emit_select(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         negated = true;
     }
     int64_t then_constant = 0, else_constant = 0;
-    /* Arms taken as immediates (ppc_select_takes_constant). */
+    /* Arms taken as immediates (ppc_select_takes_constant), read in the
+     * select's width as the hook read them. */
     bool constant_then = anvil_mir_isel_unheld_constant(&emit->isel, then_v, &then_constant);
     bool constant_else = anvil_mir_isel_unheld_constant(&emit->isel, else_v, &else_constant);
+    bool wide = ppc_operand_wide(emit, info->def);
+    then_constant = ppc_imm_in_width(then_constant, wide);
+    else_constant = ppc_imm_in_width(else_constant, wide);
     if ((emit->features & ANVIL_FEATURE_PPC_ISEL) && def_info->reg_class == ANVIL_MIR_REG_GPR) {
         anvil_mir_vreg_t first = negated ? else_v : then_v, second = negated ? then_v : else_v;
         int64_t first_constant = negated ? else_constant : then_constant, second_constant = negated ? then_constant : else_constant;

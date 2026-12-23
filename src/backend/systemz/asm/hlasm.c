@@ -527,11 +527,6 @@ static int systemz_pow2_shift(int64_t value, bool wide)
     return anvil_mir_isel_mul_form(value, wide ? 64 : 32, &shift) == ANVIL_MIR_MUL_SHIFT ? (int)shift : -1;
 }
 
-static bool systemz_cmp_unsigned(anvil_mir_opcode_t op)
-{
-    return op == ANVIL_MIR_OP_CMP_ULT || op == ANVIL_MIR_OP_CMP_ULE || op == ANVIL_MIR_OP_CMP_UGT || op == ANVIL_MIR_OP_CMP_UGE;
-}
-
 /* Whether the CPU has RISBG (rotate then insert selected bits, z10's
  * general-instructions extension) and it computes `rm` (one run of mask
  * bits; the others are zeroed). */
@@ -611,11 +606,13 @@ static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_ins
     }
     const anvil_mir_vreg_info_t *def = info->def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, info->def) : NULL;
     /* A select's 16-bit arm: LOCGHI or LOCHI under the condition (load on
-     * condition 2, which the CPU table makes imply load on condition, the
-     * select printer's path), its other arm loaded or copied first. */
+     * condition 2, on the select printer's path of load on condition: both
+     * tested, as a MachineIR feature mask need not close the implication),
+     * its other arm loaded or copied first. */
+    anvil_cpu_features_t on_condition = ANVIL_FEATURE_ZARCH_LOADSTORE | ANVIL_FEATURE_ZARCH_LOADSTORE2;
     if (info->op == ANVIL_MIR_OP_SELECT)
         return def && def->reg_class == ANVIL_MIR_REG_GPR && info->num_uses == 3 && (use == 1 || use == 2) &&
-               (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE2) && systemz_simm16(value);
+               (emit->features & on_condition) == on_condition && systemz_simm16(value);
     if (!def || def->reg_class != ANVIL_MIR_REG_GPR || info->num_uses != 2 || use != 1)
         return false;
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, index, 0);
@@ -649,7 +646,7 @@ static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_ins
         const anvil_mir_vreg_info_t *lhs_info = anvil_mir_get_vreg_info(emit->mir, lhs);
         if (!anvil_mir_op_is_compare(info->op) || !lhs_info || lhs_info->reg_class != ANVIL_MIR_REG_GPR)
             return false;
-        return !wide || systemz_compare_immediate(v, wide, systemz_cmp_unsigned(info->op), emit->features);
+        return !wide || systemz_compare_immediate(v, wide, anvil_mir_op_is_unsigned_compare(info->op), emit->features);
     }
     }
 }
@@ -1256,7 +1253,7 @@ static void systemz_emit_cmp(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
             return;
     } else {
         bool wide = lhs_info->size_bits > 32 && emit->desc->has_64bit_gprs;
-        bool unsigned_cmp = systemz_cmp_unsigned(instr.op);
+        bool unsigned_cmp = anvil_mir_op_is_unsigned_compare(instr.op);
         const char *cmp = unsigned_cmp ? (systemz_form(SYSTEMZ_COMPARE_LOGICAL, wide)) : (systemz_form(SYSTEMZ_COMPARE, wide));
         int64_t imm;
         const char *a = systemz_vreg_reg_name(emit, lhs);

@@ -231,7 +231,7 @@ bool anvil_wide_not(anvil_mir_func_t *mir, anvil_wide_pair_t a, bool is_unsigned
  * unsigned, equality included as the compare includes it). */
 static bool ordering_relations(anvil_mir_opcode_t op, anvil_mir_opcode_t *hi_rel, anvil_mir_opcode_t *lo_rel)
 {
-    bool unsigned_cmp = op == ANVIL_MIR_OP_CMP_ULT || op == ANVIL_MIR_OP_CMP_ULE || op == ANVIL_MIR_OP_CMP_UGT || op == ANVIL_MIR_OP_CMP_UGE;
+    bool unsigned_cmp = anvil_mir_op_is_unsigned_compare(op);
     bool less = op == ANVIL_MIR_OP_CMP_LT || op == ANVIL_MIR_OP_CMP_LE || op == ANVIL_MIR_OP_CMP_ULT || op == ANVIL_MIR_OP_CMP_ULE;
     bool equal_ok = op == ANVIL_MIR_OP_CMP_LE || op == ANVIL_MIR_OP_CMP_GE || op == ANVIL_MIR_OP_CMP_ULE || op == ANVIL_MIR_OP_CMP_UGE;
     if (!less && op != ANVIL_MIR_OP_CMP_GT && op != ANVIL_MIR_OP_CMP_GE && op != ANVIL_MIR_OP_CMP_UGT && op != ANVIL_MIR_OP_CMP_UGE)
