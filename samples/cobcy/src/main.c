@@ -22,6 +22,7 @@ static const struct {
     { "ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT },
     { "ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT },
     { "ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT },
+    { "m68k", ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT },
     { "s370", ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT },
     { "s370_xa", ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT },
     { "s390", ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT },
@@ -53,6 +54,8 @@ static anvil_arch_t host_architecture(void)
     return ANVIL_ARCH_X86_64;
 #elif defined(__s390x__)
     return ANVIL_ARCH_ZARCH;
+#elif defined(__m68k__)
+    return ANVIL_ARCH_M68K;
 #else
     return ANVIL_ARCH_NONE;
 #endif
@@ -64,7 +67,7 @@ static void print_usage(FILE *out)
                  "Options:\n"
                  "  -o <file>             output assembly (default: the source name with .s)\n"
                  "  -arch=<arch>          target: x86_64, x86_64_windows, x86, arm64, ppc32, ppc64,\n"
-                 "                        ppc64le, s370, s370_xa, s390, zarch (default: the host)\n"
+                 "                        ppc64le, m68k, s370, s370_xa, s390, zarch (default: the host)\n"
                  "  -mcpu=<cpu>[+<feature>|+no<feature>...]\n"
                  "                        CPU model of the target and feature changes (default: the target's)\n"
                  "  -O0 -O1 -O2 -O3       optimization level (default: -O0)\n"

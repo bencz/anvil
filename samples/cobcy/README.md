@@ -28,7 +28,7 @@ Requires a C11 compiler. From this directory:
 ```sh
 make            # ./cobcy and build/libcob.a (coblib for the host); builds libanvil first
 make test       # coblib unit checks and the execution corpus on the host
-make test-cross SYSROOTS=DIR # the corpus on i386, Windows x64 (Wine), ARM64, ppc32, ppc64 and ppc64le (qemu-user, with the C
+make test-cross SYSROOTS=DIR # the corpus on i386, Windows x64 (Wine), ARM64, ppc32, ppc64, ppc64le and m68k (qemu-user, with the C
                 # library of DIR/<arch>: RUNTIME.md, "Building") and the mainframe targets, built with -g (--debug)
 make test-sanitize # coblib unit checks under AddressSanitizer (leaks included) and UndefinedBehaviorSanitizer
 make test-debug # the host corpus built with -g: the same runs, and -g changes no instruction
@@ -50,7 +50,7 @@ cc -o hello hello.s build/libcob.a && ./hello
 ```
 
 Options: `-o file`, `-arch=` (`x86_64`, `x86_64_windows`, `x86`, `arm64`, `ppc32`, `ppc64`, `ppc64le`,
-`s370`, `s370_xa`, `s390`, `zarch`; the host by default), `-mcpu=` (a CPU model of that target; without it
+`m68k`, `s370`, `s370_xa`, `s390`, `zarch`; the host by default), `-mcpu=` (a CPU model of that target; without it
 ANVIL's default for the target, `pentium4` on `x86` as clang `-m32`), `-O0` to `-O3`, `-fixed` and `-free`
 (the source format; by default chosen per file, see MAPPING.md, "Source format"), `-I dir` (a directory COPY
 searches), `-no-main` (no `main`: the programs are only called), `-fdebugging-line` (compile the debugging
@@ -113,8 +113,8 @@ must be rejected, each with the diagnostic its `* expect:` line names.
 
 `tests/run_tests.sh [--arch=ARCH] [--opt=-O2 | --all-opts] [--sysroot=DIR] [--debug] [test ...]` compiles
 each program for the target, links it with coblib built for the target and runs it: on the host
-for x86-64 and i386, under Wine for Windows x64 (built with MinGW-w64), under qemu-user for ARM64
-and PowerPC (static programs with the C library of `--sysroot`, the root of a Linux system for the
+for x86-64 and i386, under Wine for Windows x64 (built with MinGW-w64), under qemu-user for ARM64,
+PowerPC and m68k (static programs with the C library of `--sysroot`, the root of a Linux system for the
 architecture; without it they are compiled and assembled only), and not at all for
 the mainframe targets, whose HLASM cannot be assembled here (their programs are compiled, and
 with an s390x `--sysroot` the coblib checks run on s390x Linux under qemu for zarch).
@@ -127,7 +127,7 @@ compiles with one time are byte-identical, that another time changes the text, t
 the value a program reads).
 
 At every optimization level the corpus passes on x86-64, i386, Windows x64, ARM64, ppc32, ppc64,
-ppc64le and compiles for zarch, s390, s370 and s370_xa. `tests/known_failures` lists the runs open ANVIL
+ppc64le, m68k and compiles for zarch, s390, s370 and s370_xa. `tests/known_failures` lists the runs open ANVIL
 defects make fail (none now; see MAPPING.md, "ANVIL limitations met").
 
 The NIST COBOL-85 test suite (CCVS85, `newcob.val`) is not part of the repository; MAPPING.md,

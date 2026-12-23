@@ -331,7 +331,7 @@ maintain an independent alignment heuristic.
 
 | Model | `int` | `long` | `pointer` | Architectures |
 |-------|-------|--------|-----------|---------------|
-| **ILP32** | 4 | 4 | 4 | x86, S/370 (24-bit), S/370-XA (31-bit), S/390 (31-bit), PPC32 |
+| **ILP32** | 4 | 4 | 4 | x86, S/370 (24-bit), S/370-XA (31-bit), S/390 (31-bit), PPC32, m68k |
 | **LP64** | 4 | 8 | 8 | x86_64, z/Architecture (64-bit), PPC64, PPC64LE, ARM64 |
 | **Darwin LP64** | 4 | 8 | 8 | ARM64-macOS (long double = 8) |
 | **LLP64** | 4 | 4 | 8 | Windows x64 (requires `ANVIL_ABI_WIN64`) |

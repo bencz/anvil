@@ -469,7 +469,7 @@ static void test_unsupported_targets(const fixture_t *fixture)
 {
     static const anvil_arch_t targets[] = {
         ANVIL_ARCH_X86, ANVIL_ARCH_S370, ANVIL_ARCH_S370_XA,
-        ANVIL_ARCH_S390, ANVIL_ARCH_PPC32
+        ANVIL_ARCH_S390, ANVIL_ARCH_PPC32, ANVIL_ARCH_M68K
     };
     size_t index;
     for (index = 0u; index < sizeof(targets) / sizeof(targets[0]); index++) {

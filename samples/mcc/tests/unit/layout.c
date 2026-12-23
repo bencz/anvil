@@ -238,6 +238,8 @@ int main(void)
     if (rc) return 500 + rc;
     rc = check_arch(MCC_ARCH_ARM64, ANVIL_ARCH_ARM64);
     if (rc) return 600 + rc;
+    rc = check_arch(MCC_ARCH_M68K, ANVIL_ARCH_M68K);
+    if (rc) return 700 + rc;
 
     mcc_context_t *unset = mcc_context_create();
     if (!unset) return 401;

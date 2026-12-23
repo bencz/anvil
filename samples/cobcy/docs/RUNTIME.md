@@ -256,11 +256,13 @@ routines (`runtime/anvil_decimal.c`, which the compiler's decimal operations cal
 | ppc32 | `--target=powerpc-linux-gnu --sysroot=DIR` | `os_posix.c` | `qemu-ppc` |
 | ppc64 | `--target=powerpc64-linux-gnu -mabi=elfv1 --sysroot=DIR`, linked by GNU `ld` (ELFv1) | `os_posix.c` | `qemu-ppc64` |
 | ppc64le | `--target=powerpc64le-linux-gnu --sysroot=DIR` | `os_posix.c` | `qemu-ppc64le` |
+| m68k | `m68k-linux-gnu-gcc --sysroot=DIR` and DIR's headers, libraries and libgcc (clang has no m68k target) | `os_posix.c` | `qemu-m68k` |
 | x86-64 Windows | `x86_64-w64-mingw32-gcc` | `os_windows.c` | Wine |
 
 The qemu targets link statically with the C library of `--sysroot=DIR`, the root of a Linux system
 for the architecture (`make test-cross SYSROOTS=DIR` takes `DIR/<arch>`; the Debian packages
-`libc6-dev-<arch>-cross` and `libgcc-14-dev-<arch>-cross` unpacked into one directory are such a
+`libc6-dev-<arch>-cross`, `libgcc-14-dev-<arch>-cross` and `linux-libc-dev-<arch>-cross` (whose
+headers link to `linux-libc-dev`'s, which must be unpacked too) unpacked into one directory are such a
 root); without one their programs are compiled and assembled only. `make test-sanitize` builds the unit
 checks with clang's AddressSanitizer (leaks included) and UndefinedBehaviorSanitizer on the host. coblib also builds for
 `s390x-linux-gnu`, and its unit checks run there under `qemu-s390x` (`--arch=zarch` with an s390x

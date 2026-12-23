@@ -1391,10 +1391,8 @@ static bool same_layout(cob_rdd_file *f)
         segment b;
         bool more_table = table_segment(f, &table_index, &a, &ok);
         bool more_description = description_segment(f, &description_index, &b);
-        if (!ok || more_table != more_description)
-            return false;
-        if (!more_table)
-            return true;
+        if (!ok || !more_table || !more_description)
+            return ok && !more_table && !more_description;
         if (a.numeric != b.numeric || a.offset != b.offset || a.length != b.length || a.decimals != b.decimals)
             return false;
     }

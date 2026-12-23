@@ -363,6 +363,13 @@ void pp_define_standard_macros(mcc_preprocessor_t *pp)
         char alignment[32];
         snprintf(alignment, sizeof(alignment), "%zu", anvil_ctx_max_stack_alignment(target));
         define_builtin(pp, "__MCC_MAX_STACK_ALIGNMENT__", alignment);
+        anvil_cpu_model_t cpu = anvil_ctx_get_cpu(target);
+        anvil_cpu_features_t features = anvil_ctx_get_cpu_features(target);
+        for (size_t i = 0; i < model->cpu_macro_count; i++) {
+            const mcc_cpu_macro_t *macro = &model->cpu_macros[i];
+            if ((macro->cpu == ANVIL_CPU_GENERIC || macro->cpu == cpu) && (features & macro->needs) == macro->needs && !(features & macro->excludes))
+                define_builtin(pp, macro->name, "1");
+        }
         anvil_ctx_destroy(target);
     }
     for (size_t i = 0; i < model->macro_count; i++)

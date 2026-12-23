@@ -286,8 +286,8 @@ the position on, at, before or after the key, read forward and backward), index 
 made anew, indexes that do not match their keys, a failed OPEN OUTPUT that changes nothing, OPEN EXTEND, relative
 files with empty slots (9,998 of them before one record), hundreds of OPEN and CLOSE of two files at once with memory
 taken between them (none kept: `make test-sanitize` checks for leaks), and every status above but 30's write
-failures. It runs on the host, on i386, on Windows x64 under Wine, and under qemu for ARM64, ppc32, ppc64, ppc64le
-and s390x (big-endian: the same bytes) given their C libraries.
+failures. It runs on the host, on i386, on Windows x64 under Wine, and under qemu for ARM64, ppc32, ppc64, ppc64le,
+m68k and s390x (big-endian: the same bytes) given their C libraries.
 `tests/unit/file_test.c` checks them through `file.c`, and `tests/exec/keyed_files` from COBOL programs.
 
 Compatibility with xbase (its compiler and runtime, outside this repository's tests) was checked by programs on both

@@ -695,6 +695,18 @@ The exact table is defined in `src/c_std.c`
 (`mcc_c_std_get_predefined_macros`). MCC always additionally defines `__MCC__`,
 `__MCC_VERSION_MAJOR__`, `__MCC_VERSION_MINOR__`, `__DATE__`, and `__TIME__`.
 
+Each target adds the macros GCC and Clang predefine for it (`src/target.c`:
+the architecture, data model and byte order, `mcc_target_macro_t`), and the
+ones GCC predefines for the CPU model `-mcpu=` selects, with its
+`+feature`/`+nofeature` changes (`mcc_cpu_macro_t`, read from the target's
+ANVIL context, `mcc_target_context`). On m68k these are `__mc68010__`,
+`__mc68020__`, `__mc68030__`, `__mc68040__`, `__mc68060__`, `__mc68332__`
+and `__mcpu32__` (with their forms without the trailing underscores), the
+ColdFire ISA names (`__mcfisaa__`, `__mcfisaaplus__`, `__mcfisab__`,
+`__mcfv2__`, `__mcfv4e__`), `__HAVE_68881__` for a 680x0 FPU, and
+`__mcoldfire__`, `__mcffpu__` and `__mcfhwdiv__` on ColdFire: glibc's
+`fenv.h`, `fpu_control.h` and `sys/ucontext.h` read them.
+
 ## Stringification Operator (`#`)
 
 The `#` operator converts a macro argument to a string literal (C89+):

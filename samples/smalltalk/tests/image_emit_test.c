@@ -532,7 +532,7 @@ static void test_aot_target(const image_fixture_t *fixture,
     st_image_emit_result_init(&result);
     if (arch == ANVIL_ARCH_X86 || arch == ANVIL_ARCH_PPC32
             || arch == ANVIL_ARCH_S370 || arch == ANVIL_ARCH_S370_XA
-            || arch == ANVIL_ARCH_S390) {
+            || arch == ANVIL_ARCH_S390 || arch == ANVIL_ARCH_M68K) {
         CHECK(st_image_emit_metadata(&result, context, &fixture->bundle,
                                      &fixture->graph, &options)
               == ST_IMAGE_EMIT_ERR_UNSUPPORTED_TARGET);
@@ -1039,6 +1039,7 @@ int main(void)
     test_target(&fixture, ANVIL_ARCH_S370_XA);
     test_target(&fixture, ANVIL_ARCH_S390);
     test_target(&fixture, ANVIL_ARCH_ZARCH);
+    test_target(&fixture, ANVIL_ARCH_M68K);
     test_aot_target(&fixture, &artifacts, ANVIL_ARCH_X86_64);
     test_aot_target(&fixture, &artifacts, ANVIL_ARCH_X86);
     test_aot_target(&fixture, &artifacts, ANVIL_ARCH_ARM64);
@@ -1048,6 +1049,7 @@ int main(void)
     test_aot_target(&fixture, &artifacts, ANVIL_ARCH_S370);
     test_aot_target(&fixture, &artifacts, ANVIL_ARCH_S370_XA);
     test_aot_target(&fixture, &artifacts, ANVIL_ARCH_S390);
+    test_aot_target(&fixture, &artifacts, ANVIL_ARCH_M68K);
     test_aot_target(&fixture, &artifacts, ANVIL_ARCH_ZARCH);
     test_explicit_unavailable_code(&fixture);
     test_artifact_validation(&fixture, &artifacts);

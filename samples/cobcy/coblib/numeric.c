@@ -2,7 +2,8 @@
  * decimal arithmetic and numeric text. */
 #include "numeric.h"
 
-_Static_assert(sizeof(cob_decimal) == COB_DECIMAL_SIZE, "the generated code allocates COB_DECIMAL_SIZE bytes");
+/* Where 64-bit integers are 2-aligned (m68k) the record is 22 bytes. */
+_Static_assert(sizeof(cob_decimal) <= COB_DECIMAL_SIZE, "the generated code allocates COB_DECIMAL_SIZE bytes");
 
 #include <float.h>
 

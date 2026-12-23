@@ -66,6 +66,7 @@ static const arch_entry_t arch_table[] = {{"x86", ANVIL_ARCH_X86, "x86 (32-bit)"
                                           {"ppc64le", ANVIL_ARCH_PPC64LE, "PowerPC 64-bit LE", ANVIL_FP_IEEE754},
                                           {"arm64", ANVIL_ARCH_ARM64, "ARM64 (AArch64/Linux)", ANVIL_FP_IEEE754},
                                           {"arm64_macos", ANVIL_ARCH_ARM64, "ARM64 (Apple Silicon)", ANVIL_FP_IEEE754},
+                                          {"m68k", ANVIL_ARCH_M68K, "Motorola 68000 family", ANVIL_FP_IEEE754},
                                           {NULL, 0, NULL, 0}};
 
 /* Print usage information */

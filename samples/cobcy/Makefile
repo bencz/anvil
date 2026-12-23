@@ -4,7 +4,7 @@
 #   all         the compiler (./cobcy) and the host run-time library
 #   test        coblib unit checks and the execution corpus on the host
 #   test-cross  the corpus on every other target (i386 on the host,
-#               Windows x64 under Wine, ARM64 and PowerPC under qemu-user,
+#               Windows x64 under Wine, ARM64, PowerPC and m68k under qemu-user,
 #               code generation only for the IBM mainframe targets), built
 #               with -g (--debug), and the coblib checks under qemu and Wine
 #   test-sanitize  coblib unit checks built with clang's AddressSanitizer
@@ -15,7 +15,7 @@
 #   clean       remove the build
 #
 # SYSROOTS=DIR: DIR/<arch> is the root of a Linux system for arm64, ppc32,
-# ppc64, ppc64le and zarch (s390x), whose C library the programs link
+# ppc64, ppc64le, m68k and zarch (s390x), whose C library the programs link
 # statically to run under qemu-user; without it those targets' programs
 # are compiled and assembled only.
 
@@ -120,6 +120,7 @@ test-cross: all
 	tests/run_tests.sh --debug --arch=ppc32 $(call sysroot,ppc32)
 	tests/run_tests.sh --debug --arch=ppc64 $(call sysroot,ppc64)
 	tests/run_tests.sh --debug --arch=ppc64le $(call sysroot,ppc64le)
+	tests/run_tests.sh --debug --arch=m68k $(call sysroot,m68k)
 	tests/run_tests.sh --debug --arch=zarch $(call sysroot,zarch)
 	tests/run_tests.sh --debug --arch=s390
 	tests/run_tests.sh --debug --arch=s370

@@ -14,11 +14,14 @@
 #
 # x86_64 and x86 (-m32) run on the host with the C library; x86_64_windows
 # is built with MinGW-w64 (coblib with coblib/os_windows.c) and runs under
-# Wine (skipped where either is missing).  arm64, ppc32, ppc64 and ppc64le
-# are linked statically with the target's C library from --sysroot=DIR
+# Wine (skipped where either is missing).  arm64, ppc32, ppc64, ppc64le and
+# m68k are linked statically with the target's C library from --sysroot=DIR
 # (the root of a Linux system for that architecture: DIR/usr/<triple>/lib
 # or DIR/usr/lib) and run under qemu-user; without --sysroot their
-# programs are compiled and assembled only.  The IBM mainframe targets
+# programs are compiled and assembled only.  m68k builds with GCC
+# (m68k-linux-gnu-gcc: clang has no m68k target), its C library and libgcc
+# from a Debian-style sysroot (DIR/usr/m68k-linux-gnu,
+# DIR/usr/lib/gcc-cross/m68k-linux-gnu/<version>).  The IBM mainframe targets
 # (zarch, s390, s370, s370_xa) emit HLASM, which cannot be assembled or run
 # here: their programs are only compiled.  Every target that runs also runs
 # the coblib unit checks (tests/unit/*_test.c) and the fatal-signal check
@@ -71,7 +74,8 @@ COMPILE_TIME_FLAGS=(-compile-time=20261223120000)
 # compile only); RUNTIME: how coblib and its unit checks run (host, qemu,
 # wine or none).  TARGET_CC: the C compiler and assembler for the target;
 # LINK_FLAGS: its options to link a static program against --sysroot's C
-# library (ppc64's ELFv1 objects need the GNU linker).
+# library (ppc64's ELFv1 objects need the GNU linker); LINK_LIBS: libraries
+# named after every object.
 # HEX_FLOAT: the target has hexadecimal floating point only: the COMP-1 and
 # COMP-2 values a program's <program>.hfp lists (one hexadecimal image a
 # line) must be among the bytes of its records' initial images.
@@ -80,6 +84,7 @@ HEX_FLOAT=0
 TARGET_CFLAGS=()
 QEMU=""
 LINK_FLAGS=()
+LINK_LIBS=()
 TARGET_CC=""
 case "$ARCH" in
     x86_64) ;;
@@ -90,6 +95,7 @@ case "$ARCH" in
     ppc64) MODE=qemu; TARGET_CFLAGS=(--target=powerpc64-linux-gnu -mabi=elfv1); QEMU=qemu-ppc64-static
            LINK_FLAGS=(--ld-path="$(command -v powerpc64-linux-gnu-ld)") ;;
     ppc64le) MODE=qemu; TARGET_CFLAGS=(--target=powerpc64le-linux-gnu); QEMU=qemu-ppc64le-static; LINK_FLAGS=(-fuse-ld=lld) ;;
+    m68k) MODE=qemu; TARGET_CC=m68k-linux-gnu-gcc; QEMU=qemu-m68k-static ;;
     zarch) MODE=compile; TARGET_CFLAGS=(--target=s390x-linux-gnu); QEMU=qemu-s390x-static; LINK_FLAGS=(-fuse-ld=lld) ;;
     s390|s370|s370_xa) MODE=compile; HEX_FLOAT=1 ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
@@ -105,6 +111,15 @@ if [ -n "$QEMU" ]; then
         RUNTIME=qemu
         TARGET_CFLAGS+=(--sysroot="$SYSROOT")
         LINK_FLAGS+=(-static)
+        if [ "$ARCH" = m68k ]; then
+            triple=m68k-linux-gnu
+            TARGET_CFLAGS+=(-isystem "$SYSROOT/usr/$triple/include" -B"$SYSROOT/usr/$triple/lib" -L"$SYSROOT/usr/$triple/lib")
+            for libgcc_dir in "$SYSROOT/usr/lib/gcc-cross/$triple"/*; do
+                [ -d "$libgcc_dir" ] && TARGET_CFLAGS+=(-L"$libgcc_dir")
+            done
+            # A cross GCC built without a C library links libgcc alone; glibc's own unwinding calls need libgcc_eh.
+            LINK_LIBS=(-Wl,--start-group -lc -lgcc -lgcc_eh -Wl,--end-group)
+        fi
     elif [ "$MODE" = qemu ]; then
         MODE=assemble
         RUNTIME=none
@@ -186,7 +201,8 @@ debug_neutral() {
 link_program() {
     local binary=$1
     shift
-    "$TARGET_CC" "${TARGET_CFLAGS[@]}" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} -o "$binary" "$@" "${COBLIB_OBJECTS[@]}"
+    "$TARGET_CC" "${TARGET_CFLAGS[@]}" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} -o "$binary" "$@" "${COBLIB_OBJECTS[@]}" \
+        ${LINK_LIBS[@]+"${LINK_LIBS[@]}"}
 }
 
 # Seconds a program may run: a COBOL test's, and a coblib unit check's (whole

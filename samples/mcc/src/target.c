@@ -1,6 +1,7 @@
 #include "target.h"
 
 #define MACROS(list) .macros = list, .macro_count = sizeof(list) / sizeof(list[0])
+#define CPU_MACROS(list) .cpu_macros = list, .cpu_macro_count = sizeof(list) / sizeof(list[0])
 
 /* Architecture, data model and byte order, spelled as GCC and Clang
  * predefine them for the same target. */
@@ -94,6 +95,44 @@ static const mcc_target_macro_t ppc64le_macros[] = {
     { "__SIZEOF_POINTER__", "8" },
     { "__SIZEOF_LONG__", "8" },
     { "__LITTLE_ENDIAN__", "1" },
+};
+
+static const mcc_target_macro_t m68k_macros[] = {
+    { "__m68k__", "1" },
+    { "__mc68000__", "1" },
+    { "__mc68000", "1" },
+    { "__SIZEOF_POINTER__", "4" },
+    { "__SIZEOF_LONG__", "4" },
+    { "__BIG_ENDIAN__", "1" },
+};
+
+static const mcc_cpu_macro_t m68k_cpu_macros[] = {
+    { "__mc68010__", ANVIL_CPU_M68K_68010, 0, 0 },
+    { "__mc68010", ANVIL_CPU_M68K_68010, 0, 0 },
+    { "__mc68020__", ANVIL_CPU_M68K_68020, 0, 0 },
+    { "__mc68020", ANVIL_CPU_M68K_68020, 0, 0 },
+    { "__mc68020__", ANVIL_CPU_M68K_CPU32, 0, 0 },
+    { "__mc68020", ANVIL_CPU_M68K_CPU32, 0, 0 },
+    { "__mc68030__", ANVIL_CPU_M68K_68030, 0, 0 },
+    { "__mc68030", ANVIL_CPU_M68K_68030, 0, 0 },
+    { "__mc68040__", ANVIL_CPU_M68K_68040, 0, 0 },
+    { "__mc68040", ANVIL_CPU_M68K_68040, 0, 0 },
+    { "__mc68060__", ANVIL_CPU_M68K_68060, 0, 0 },
+    { "__mc68060", ANVIL_CPU_M68K_68060, 0, 0 },
+    { "__mc68332__", ANVIL_CPU_M68K_CPU32, 0, 0 },
+    { "__mc68332", ANVIL_CPU_M68K_CPU32, 0, 0 },
+    { "__mcpu32__", ANVIL_CPU_M68K_CPU32, 0, 0 },
+    { "__mcpu32", ANVIL_CPU_M68K_CPU32, 0, 0 },
+    { "__mcfisaa__", ANVIL_CPU_M68K_5206, 0, 0 },
+    { "__mcfisaaplus__", ANVIL_CPU_M68K_5208, 0, 0 },
+    { "__mcfv2__", ANVIL_CPU_M68K_5206, 0, 0 },
+    { "__mcfv2__", ANVIL_CPU_M68K_5208, 0, 0 },
+    { "__mcfv4e__", ANVIL_CPU_M68K_5475, 0, 0 },
+    { "__HAVE_68881__", ANVIL_CPU_GENERIC, ANVIL_FEATURE_M68K_FPU, ANVIL_FEATURE_M68K_COLDFIRE },
+    { "__mcoldfire__", ANVIL_CPU_GENERIC, ANVIL_FEATURE_M68K_COLDFIRE, 0 },
+    { "__mcffpu__", ANVIL_CPU_GENERIC, ANVIL_FEATURE_M68K_COLDFIRE | ANVIL_FEATURE_M68K_FPU, 0 },
+    { "__mcfhwdiv__", ANVIL_CPU_GENERIC, ANVIL_FEATURE_M68K_COLDFIRE | ANVIL_FEATURE_M68K_DIV32, 0 },
+    { "__mcfisab__", ANVIL_CPU_GENERIC, ANVIL_FEATURE_M68K_COLDFIRE | ANVIL_FEATURE_M68K_ISA_B, 0 },
 };
 
 static const mcc_target_macro_t mainframe31_macros[] = {
@@ -211,6 +250,16 @@ static const mcc_target_model_t ppc64le_model = {
     MACROS(ppc64le_macros),
 };
 
+static const mcc_target_model_t m68k_model = {
+    .abi = ANVIL_ABI_DEFAULT,
+    .long_matches_pointer = true,
+    .size_type = "unsigned int",
+    .ptrdiff_type = "int",
+    .wchar_type = "long",
+    MACROS(m68k_macros),
+    CPU_MACROS(m68k_cpu_macros),
+};
+
 static const mcc_target_model_t mainframe31_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
@@ -258,6 +307,8 @@ const mcc_target_model_t *mcc_target_model(mcc_arch_t arch)
         return &darwin_model;
     case MCC_ARCH_PPC32:
         return &ppc32_model;
+    case MCC_ARCH_M68K:
+        return &m68k_model;
     case MCC_ARCH_PPC64:
         return &ppc64_model;
     case MCC_ARCH_PPC64LE:
@@ -293,5 +344,8 @@ anvil_ctx_t *mcc_target_context(mcc_context_t *ctx)
         anvil_ctx_destroy(target);
         return NULL;
     }
+    /* An unknown -mcpu leaves the default model; code generation reports it. */
+    if (ctx->options.cpu)
+        (void)anvil_ctx_set_cpu_by_name(target, ctx->options.cpu);
     return target;
 }

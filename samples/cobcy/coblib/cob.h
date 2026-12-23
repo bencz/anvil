@@ -112,7 +112,7 @@ enum { COB_PICTURE_MAX = 160 };
  * sign and its scale (decimal places).  `state` is COB_DECIMAL_OK, or why
  * the value is not valid: a division by zero or a result past 128 bits,
  * which a store reports as a size error.  The generated code only
- * allocates these (COB_DECIMAL_SIZE bytes, 8-aligned) and passes pointers. */
+ * allocates these (COB_DECIMAL_SIZE bytes, aligned as a 64-bit integer) and passes pointers. */
 typedef struct cob_decimal {
     uint64_t low;
     uint64_t high;

@@ -27,7 +27,7 @@ static void print_usage(const char *prog)
     printf("  -arch=<arch>      Target architecture:\n");
     printf("                      x86, x86_64, s370, s370_xa, s390, zarch, s390x\n");
     printf("                      ppc32, ppc64, ppc64le, arm64, arm64_macos\n");
-    printf("                      x86_64_windows (Windows x64, LLP64)\n");
+    printf("                      x86_64_windows (Windows x64, LLP64), m68k\n");
     printf("  -O<level>         Optimization level (0, g, 1, 2, 3)\n");
     printf("  -fno-fp-vectorize Keep FP code scalar (FP lane packing is the default: same results, exception order may change)\n");
     printf("  -fassociative-math  Allow reordering FP additions (vectorized FP sums)\n");
@@ -82,6 +82,7 @@ static mcc_arch_t parse_arch(const char *name)
     if (strcmp(name, "ppc64le") == 0) return MCC_ARCH_PPC64LE;
     if (strcmp(name, "arm64") == 0 || strcmp(name, "aarch64") == 0) return MCC_ARCH_ARM64;
     if (strcmp(name, "arm64_macos") == 0 || strcmp(name, "macos") == 0) return MCC_ARCH_ARM64_MACOS;
+    if (strcmp(name, "m68k") == 0) return MCC_ARCH_M68K;
     return MCC_ARCH_COUNT; /* Invalid */
 }
 

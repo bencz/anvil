@@ -10,6 +10,20 @@ typedef struct
     const char *value;
 } mcc_target_macro_t;
 
+/* A macro GCC predefines for some CPUs of the target: defined (as 1) when
+ * the -mcpu model is `cpu` (ANVIL_CPU_GENERIC: any model) and it has every
+ * feature of `needs` and none of `excludes`.  The C library's headers read
+ * them (glibc's FPU state on m68k: fenv.h, fpu_control.h, sys/ucontext.h).
+ * GCC's per-chip ColdFire names (__mcf5200__, __mcf_cpu_5475...) are left
+ * out: no header of the C library reads them. */
+typedef struct
+{
+    const char *name;
+    anvil_cpu_model_t cpu;
+    anvil_cpu_features_t needs;
+    anvil_cpu_features_t excludes;
+} mcc_cpu_macro_t;
+
 typedef struct
 {
     anvil_abi_t abi;
@@ -40,6 +54,8 @@ typedef struct
     const char *include_subdirectory;
     const mcc_target_macro_t *macros;
     size_t macro_count;
+    const mcc_cpu_macro_t *cpu_macros;
+    size_t cpu_macro_count;
 } mcc_target_model_t;
 
 const mcc_target_model_t *mcc_target_model(mcc_arch_t arch);

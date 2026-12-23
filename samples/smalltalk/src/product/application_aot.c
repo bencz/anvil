@@ -28,6 +28,7 @@ static const profile_definition_t profile_definitions[] = {
     {ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT, false},
     {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, false},
     {ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, false},
+    {ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT, false},
     {ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, true}
 };
 
@@ -258,6 +259,7 @@ static const char *target_name(anvil_arch_t target)
     case ANVIL_ARCH_S370_XA: return "s370_xa";
     case ANVIL_ARCH_S390: return "s390";
     case ANVIL_ARCH_PPC32: return "ppc32";
+    case ANVIL_ARCH_M68K: return "m68k";
     default: return "invalid";
     }
 }

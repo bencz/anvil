@@ -95,6 +95,7 @@ macOS variant, `anvil_ctx_set_abi(ANVIL_ABI_DARWIN)`). The default when no
 | `ppc64le` | `MCC_ARCH_PPC64LE` | `ANVIL_ARCH_PPC64LE` | GAS | PowerPC 64-bit little-endian |
 | `arm64`, `aarch64` | `MCC_ARCH_ARM64` | `ANVIL_ARCH_ARM64` | GAS | ARM64 (Linux/AAPCS64) |
 | `arm64_macos`, `macos` | `MCC_ARCH_ARM64_MACOS` | `ANVIL_ARCH_ARM64` + Darwin ABI | GAS | ARM64 (Apple Silicon/macOS) |
+| `m68k` | `MCC_ARCH_M68K` | `ANVIL_ARCH_M68K` | GAS (Motorola) | Motorola 68000 family and ColdFire (Linux) |
 
 #### Backend maturity and the MachineIR pipeline
 

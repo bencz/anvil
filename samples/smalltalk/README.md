@@ -109,8 +109,8 @@ build/smalltalk-apps/my_hello/
 Each tagged-64 profile contains one assembly file per compiled method, the
 image metadata, the launch descriptor, and an authenticated `bundle.manifest`.
 GNU targets use `.s`; z/Architecture uses `.asm` HLASM. The top-level
-`matrix.manifest` also records `x86`, `s370`, `s370_xa`, `s390`, and `ppc32` as
-`tagged32-abi-unimplemented`; no empty or fake assembly directories are made.
+`matrix.manifest` also records `x86`, `s370`, `s370_xa`, `s390`, `ppc32` and `m68k`
+as `tagged32-abi-unimplemented`; no empty or fake assembly directories are made.
 
 To generate only the assembly matrix, without native assembly or linking:
 

@@ -16,6 +16,8 @@
 #                                               # Both programs through an emulator of a CPU the host lacks
 #        ./run_exec_tests.sh --all-opts --mcc=../../mcc-sanitize
 #                                               # Another MCC binary (the sanitizer build)
+#        ./run_exec_tests.sh --arch=m68k --mcc-flags=-mcpu=68040 --cc=m68k-linux-gnu-gcc --target-cflags="-mcpu=68040 ..." \
+#            --runner="qemu-m68k-static -cpu m68040"  # A target with GCC as the reference, under qemu-user
 
 set -e
 
@@ -29,6 +31,7 @@ MCC_ARCH=""
 MCC_FLAGS=""
 TARGET_CFLAGS=""
 RUNNER=()
+REFERENCE_CC=""
 ALL_OPTS=false
 COMPARE_CLANG=false
 
@@ -101,6 +104,10 @@ while [[ $# -gt 0 ]]; do
             MCC="$(cd "$(dirname "${1#--mcc=}")" && pwd)/$(basename "${1#--mcc=}")"
             shift
             ;;
+        --cc=*)
+            REFERENCE_CC="${1#--cc=}"
+            shift
+            ;;
         -h|--help)
             echo "Usage: $0 [options] [test_file.c]"
             echo ""
@@ -113,6 +120,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --target-cflags=FLAGS    Reference compiler/link flags for --arch"
             echo "  --runner=CMD             Run both programs through CMD (an emulator, qemu-user)"
             echo "  --mcc=PATH               The MCC binary to test (default: $MCC_DIR/mcc)"
+            echo "  --cc=CC                  Reference compiler and linker for --arch (default: clang, else gcc)"
             echo "  -h, --help               Show this help"
             exit 0
             ;;
@@ -136,6 +144,9 @@ else
     echo "Error: No C compiler found (clang or gcc required)"
     exit 1
 fi
+# The reference compiler builds the tests for the target and links MCC's
+# output; the host compiler builds the regression below.
+REF_CC="${REFERENCE_CC:-$CC}"
 
 # Compiler-library regression: invalid MCC architecture enums map to the
 # explicit no-target sentinel, never silently to the host/x86-64 backend.
@@ -209,7 +220,7 @@ run_test() {
 
     # Step 1: Compile with native compiler and run
     # A test the reference compiler cannot build verifies nothing: fail.
-    if ! $CC $TARGET_CFLAGS -std="$std" -o "$native_bin" "$src" -lc -lm 2>/dev/null; then
+    if ! $REF_CC $TARGET_CFLAGS -std="$std" -o "$native_bin" "$src" -lc -lm 2>/dev/null; then
         echo -e "${RED}FAIL${NC} (reference compiler rejected the test)"
         return 1
     fi
@@ -241,7 +252,7 @@ run_test() {
     fi
 
     # Step 3: Assemble and link MCC output
-    if ! $CC $TARGET_CFLAGS -o "$mcc_bin" "$mcc_asm" -lc -lm 2>/dev/null; then
+    if ! $REF_CC $TARGET_CFLAGS -o "$mcc_bin" "$mcc_asm" -lc -lm 2>/dev/null; then
         echo -e "${RED}FAIL${NC} (assembly failed)"
         rm -f "$mcc_asm"
         return 1

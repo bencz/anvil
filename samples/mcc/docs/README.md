@@ -291,12 +291,13 @@ See [SEMA.md](SEMA.md) for detailed documentation of dump output.
 | PowerPC 64 LE | GAS | ELF little-endian |
 | ARM64 | GAS | AAPCS64 (Linux), currently the reference MachineIR backend path |
 | ARM64 macOS | GAS | Darwin ABI (Apple Silicon), currently the primary executable stress-test target on macOS |
+| m68k | GAS (Motorola) | Linux m68k System V; `-mcpu=` 68000 ... 68060, cpu32, 5206, 5208, 5475 (default 68020) |
 
 The target is selected with `-arch=<name>`. The driver (`parse_arch()` in
 `src/main.c`) accepts these names (aliases in parentheses):
 `x86`, `x86_64` (`x64`), `s370`, `s370_xa` (`s370xa`), `s390`, `zarch` (`z`),
 `ppc32` (`ppc`), `ppc64`, `ppc64le`, `arm64` (`aarch64`), `arm64_macos`
-(`macos`). The default when no `-arch=` is given is `x86_64`.
+(`macos`), `m68k`. The default when no `-arch=` is given is `x86_64`.
 
 ## For Assistants
 
