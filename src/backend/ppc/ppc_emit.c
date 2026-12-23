@@ -3732,7 +3732,9 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
             break;
         }
         emit.block = (anvil_mir_block_t)b;
-        if (emit.wrapped && b == anvil_mir_frame_block(mir))
+        bool frame_entry = emit.wrapped && b == anvil_mir_frame_block(mir);
+        anvil_dwarf_lines_block(&emit.lines, &emit.code, frame_entry);
+        if (frame_entry)
             ppc_emit_frame_entry(&emit);
         /* A block may be entered from elsewhere: CR0 tells nothing yet. */
         anvil_print_flags_reset(&emit.flags);
@@ -3745,9 +3747,11 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
             }
             if (instr.block != (anvil_mir_block_t)b)
                 continue;
+            anvil_dwarf_lines_instr(&emit.lines, &emit.code, instr_index);
             size_t printed = emit.code.len;
             ppc_emit_instr(&emit, instr_index, &instr);
             anvil_print_flags_after(&emit.flags, mir, instr_index, &instr, emit.code.len != printed, ppc_keeps_flags, &emit);
+            anvil_dwarf_lines_instr_done(&emit.lines, &emit.code);
             if (emit.failed || emit.code.failed)
                 break;
         }

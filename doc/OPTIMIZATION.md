@@ -1160,8 +1160,9 @@ the shared helpers, not a rule of their own:
   the line of the store group they feed.
 - The loop vectorizer's vector operations take the location of the scalar
   instruction they widen (`lv_plan.origin`), the reductions' tails after the
-  loop their PHI's. The inliner's branch into the body takes the call's, the
-  return codegen preparation copies into a block ending in a call the
+  loop their PHI's. The inliner's branch into the body takes the call's, a
+  preheader's branch the first outside predecessor's branch it takes over
+  (`anvil_opt_create_preheader`), the return codegen preparation copies into a block ending in a call the
   original return's, and LICM's store marks the store's.
 - A moved instruction with a location keeps it; a merged one keeps the
   location of the instruction that stays.

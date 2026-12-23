@@ -790,6 +790,7 @@ typedef enum { MIR_ARM_INCREMENT, MIR_ARM_INVERT, MIR_ARM_NEGATE } mir_arm_op_t;
 typedef struct {
     const anvil_mir_func_t *mir;
     anvil_strbuf_t code;
+    anvil_dwarf_lines_t lines;
     int *spill_offsets;
     size_t num_spill_offsets;
     int *frame_slot_offsets;
@@ -1468,7 +1469,7 @@ static void mir_emit_prologue(arm64_mir_emit_t *emit)
     bool cfi = emit->abi->format->cfi;
     if (cfi)
         anvil_strbuf_append(&emit->code, "\t.cfi_startproc\n");
-
+    anvil_dwarf_lines_begin(&emit->lines, &emit->code, emit->abi->format, emit->mir);
     if (!emit->has_frame || emit->wrapped) return;
     mir_emit_frame_entry(emit);
 }
@@ -4051,7 +4052,9 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
         }
         emit.block = (anvil_mir_block_t)b;
         anvil_print_flags_reset(&emit.flags);
-        if (emit.wrapped && b == anvil_mir_frame_block(mir))
+        bool frame_entry = emit.wrapped && b == anvil_mir_frame_block(mir);
+        anvil_dwarf_lines_block(&emit.lines, &emit.code, frame_entry);
+        if (frame_entry)
             mir_emit_frame_entry(&emit);
 
         for (size_t i = 0; i < num_instrs && !emit.failed && !emit.code.failed; i++) {
@@ -4061,9 +4064,11 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
                 break;
             }
             if (info.block != (anvil_mir_block_t)b) continue;
+            anvil_dwarf_lines_instr(&emit.lines, &emit.code, i);
             size_t printed = emit.code.len;
             mir_emit_instr(&emit, i, &info);
             anvil_print_flags_after(&emit.flags, mir, i, &info, emit.code.len != printed, mir_keeps_flags, &emit.isel);
+            anvil_dwarf_lines_instr_done(&emit.lines, &emit.code);
         }
     }
     free(loop_headers);

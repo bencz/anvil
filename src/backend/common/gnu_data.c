@@ -49,11 +49,9 @@ static const char *anvil_gnu_string_pool_intern(anvil_gnu_string_pool_t *pool, c
     return entry->label;
 }
 
-/* `label`, then the NUL-terminated string `value` as GNU as reads it back
- * byte for byte (escapes for quotes, backslashes and unprintable bytes). */
-static void emit_asciz(anvil_strbuf_t *out, const char *label, const char *value)
+void anvil_gnu_emit_quoted(anvil_strbuf_t *out, const char *value)
 {
-    anvil_strbuf_appendf(out, "%s:\n\t.asciz \"", label);
+    anvil_strbuf_append_char(out, '"');
     for (const unsigned char *p = (const unsigned char *)(value ? value : ""); *p; p++) {
         switch (*p) {
         case '\n':
@@ -79,7 +77,15 @@ static void emit_asciz(anvil_strbuf_t *out, const char *label, const char *value
             break;
         }
     }
-    anvil_strbuf_append(out, "\"\n");
+    anvil_strbuf_append_char(out, '"');
+}
+
+/* `label`, then the NUL-terminated string `value`. */
+static void emit_asciz(anvil_strbuf_t *out, const char *label, const char *value)
+{
+    anvil_strbuf_appendf(out, "%s:\n\t.asciz ", label);
+    anvil_gnu_emit_quoted(out, value);
+    anvil_strbuf_append_char(out, '\n');
 }
 
 bool anvil_gnu_string_pool_emit(anvil_strbuf_t *out, const anvil_gnu_string_pool_t *pool, const char *section)

@@ -2429,7 +2429,9 @@ returns its number, from 1; adding the same name and directory again returns
 the same number. `directory` (NULL or empty: none) is where a relative name is
 found. It returns 0 for a missing or empty name and when memory runs out, in
 which case the table is unchanged. `anvil_module_debug_file` gives a file's
-name and directory (NULL when it has none).
+name and directory (NULL when it has none). File 1 is the unit's primary
+source file and its directory the compilation directory: a front end adds it
+first.
 
 ### Locations
 

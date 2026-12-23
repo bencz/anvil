@@ -442,6 +442,21 @@ FILE *anvil_mir_func_dump(const anvil_mir_func_t *func);
 void anvil_mir_func_set_incoming_args_reloadable(anvil_mir_func_t *func, bool reloadable);
 anvil_cpu_features_t anvil_mir_func_cpu_features(const anvil_mir_func_t *func);
 anvil_linkage_t anvil_mir_func_linkage(const anvil_mir_func_t *func);
+/* The source location the instructions added next take (no location by
+ * default).  Lowering sets each IR instruction's before lowering it and
+ * clears it after the body; what allocation and the printers' preparation
+ * add later (spill code, rematerialized values, copies, constants hoisted
+ * out of loops) has none, so the line table gives it the row printed
+ * before it (line 0 at a block's start), except a frame address recomputed
+ * next to each reader, which takes the reader's.  The printers take a
+ * location naming a file the source's module does not hold for none. */
+void anvil_mir_func_set_debug_loc(anvil_mir_func_t *func, anvil_debug_loc_t loc);
+anvil_debug_loc_t anvil_mir_instr_debug_loc(const anvil_mir_func_t *func, size_t index);
+/* The IR function whose source-level debug information the printers emit
+ * with this one's code (NULL by default: none), when its module has debug
+ * files.  Lowering sets it (doc/BACKENDS.md, "Debug Information"). */
+void anvil_mir_func_set_debug_source(anvil_mir_func_t *func, const anvil_func_t *source);
+const anvil_func_t *anvil_mir_func_debug_source(const anvil_mir_func_t *func);
 
 anvil_mir_block_t anvil_mir_add_block(anvil_mir_func_t *func,
                                       const char *name);

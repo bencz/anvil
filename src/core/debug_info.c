@@ -72,7 +72,7 @@ void anvil_module_free_debug_info(anvil_module_t *mod)
 
 static anvil_debug_loc_t make_loc(unsigned file, unsigned line, unsigned column)
 {
-    anvil_debug_loc_t loc = {0, 0, 0};
+    anvil_debug_loc_t loc = ANVIL_DEBUG_NO_LOC;
     if (file) {
         loc.file = file;
         loc.line = line;
@@ -101,13 +101,13 @@ void anvil_clear_debug_loc(anvil_ctx_t *ctx)
 
 anvil_debug_loc_t anvil_get_debug_loc(const anvil_ctx_t *ctx)
 {
-    return ctx ? ctx->debug_loc : make_loc(0, 0, 0);
+    return ctx ? ctx->debug_loc : ANVIL_DEBUG_NO_LOC;
 }
 
 anvil_debug_loc_t anvil_debug_loc_suspend(anvil_ctx_t *ctx)
 {
     anvil_debug_loc_t saved = ctx->debug_loc;
-    ctx->debug_loc = make_loc(0, 0, 0);
+    ctx->debug_loc = ANVIL_DEBUG_NO_LOC;
     return saved;
 }
 
@@ -118,13 +118,13 @@ void anvil_debug_loc_resume(anvil_ctx_t *ctx, anvil_debug_loc_t saved)
 
 anvil_debug_loc_t anvil_instr_get_debug_loc(const anvil_instr_t *instr)
 {
-    return instr ? instr->loc : make_loc(0, 0, 0);
+    return instr ? instr->loc : ANVIL_DEBUG_NO_LOC;
 }
 
 anvil_debug_loc_t anvil_value_get_debug_loc(const anvil_value_t *value)
 {
     if (!value || value->kind != ANVIL_VAL_INSTR)
-        return make_loc(0, 0, 0);
+        return ANVIL_DEBUG_NO_LOC;
     return anvil_instr_get_debug_loc(value->data.instr);
 }
 
@@ -143,5 +143,5 @@ anvil_error_t anvil_func_set_debug_loc(anvil_func_t *func, unsigned file, unsign
 
 anvil_debug_loc_t anvil_func_get_debug_loc(const anvil_func_t *func)
 {
-    return func ? func->debug_loc : make_loc(0, 0, 0);
+    return func ? func->debug_loc : ANVIL_DEBUG_NO_LOC;
 }

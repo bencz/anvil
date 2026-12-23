@@ -1229,6 +1229,9 @@ The optimizer keeps them (doc/OPTIMIZATION.md, "Source locations"):
   location to the branch into that body. Where it was inlined
   (`DW_TAG_inlined_subroutine`) is not recorded (doc/REVIEW.md, R141).
 
+Code generation carries the locations to MachineIR and into the line table
+the GNU-syntax printers write (doc/BACKENDS.md, "Debug Information").
+
 ## Example IR
 
 ### Simple Addition Function

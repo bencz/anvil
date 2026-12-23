@@ -101,6 +101,10 @@ make clean && make
 # arithmetic.  -fwrapv makes signed overflow wrap instead.
 ./mcc -O2 -fwrapv -o output.s input.c
 
+# Source-level debug information: the DWARF line table (each statement and
+# expression at its line and column), at any optimization level.
+./mcc -g -O0 -o output.s input.c
+
 # Check syntax only (multiple files supported)
 ./mcc -fsyntax-only file1.c file2.c
 

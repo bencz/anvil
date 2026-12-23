@@ -154,6 +154,7 @@ static anvil_error_t arm64_codegen_module(anvil_backend_t *be, anvil_module_t *m
         if (feature->printed && feature->assembler_extension && anvil_ctx_has_feature(be->ctx, feature->feature))
             anvil_strbuf_appendf(&priv->code, "\t.arch_extension %s\n", feature->assembler_extension);
     }
+    anvil_dwarf_module_begin(&priv->code, mod, abi->format);
 
     /* Emit functions (prepare_ir already called by anvil_module_codegen) */
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {

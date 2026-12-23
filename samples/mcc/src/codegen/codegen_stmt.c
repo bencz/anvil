@@ -8,7 +8,23 @@
 #include "codegen_internal.h"
 
 /* Generate code for any statement */
+static void codegen_stmt_node(mcc_codegen_t *cg, mcc_ast_node_t *stmt);
+
+/* A statement's code takes its location; what its parent builds after it
+ * (a loop's step and back edge) takes the parent's again. */
 void codegen_stmt(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
+{
+    if (!stmt || !cg->mcc_ctx->options.debug_info || stmt->kind == AST_COMPOUND_STMT) {
+        codegen_stmt_node(cg, stmt);
+        return;
+    }
+    anvil_debug_loc_t outer = anvil_get_debug_loc(cg->anvil_ctx);
+    codegen_debug_loc(cg, stmt->location);
+    codegen_stmt_node(cg, stmt);
+    anvil_set_debug_loc(cg->anvil_ctx, outer.file, outer.line, outer.column);
+}
+
+static void codegen_stmt_node(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
 {
     if (!stmt) return;
     

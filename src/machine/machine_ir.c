@@ -120,6 +120,30 @@ void anvil_mir_func_set_recompute_costs(anvil_mir_func_t *func, anvil_mir_expens
     }
 }
 
+void anvil_mir_func_set_debug_loc(anvil_mir_func_t *func, anvil_debug_loc_t loc)
+{
+    if (func)
+        func->current_loc = loc;
+}
+
+anvil_debug_loc_t anvil_mir_instr_debug_loc(const anvil_mir_func_t *func, size_t index)
+{
+    if (!func || index >= func->num_instrs)
+        return ANVIL_DEBUG_NO_LOC;
+    return func->instrs[index].loc;
+}
+
+void anvil_mir_func_set_debug_source(anvil_mir_func_t *func, const anvil_func_t *source)
+{
+    if (func)
+        func->debug_source = source;
+}
+
+const anvil_func_t *anvil_mir_func_debug_source(const anvil_mir_func_t *func)
+{
+    return func ? func->debug_source : NULL;
+}
+
 anvil_cpu_features_t anvil_mir_func_cpu_features(const anvil_mir_func_t *func)
 {
     return func ? func->cpu_features : 0;
@@ -477,6 +501,7 @@ static bool add_instr_full(anvil_mir_func_t *func, anvil_mir_opcode_t op,
     instr->symbol = symbol_copy;
     instr->spill_slot = -1;
     instr->frame_slot = -1;
+    instr->loc = func->current_loc;
 
     anvil_mir_block_data_t *block = &func->blocks[func->current_block];
     if (block->num_instrs == 0) {
@@ -3088,6 +3113,8 @@ static bool append_spill_load(anvil_mir_instr_t **instrs,
             return false;
         instr.def = temp;
         instr.block = block;
+        /* Spill code has no line of its own (the definition's is elsewhere). */
+        instr.loc = ANVIL_DEBUG_NO_LOC;
     }
 
     return append_owned_materialized_instr(instrs, num_instrs, cap_instrs,
@@ -6338,8 +6365,11 @@ static bool mir_hoist_constants_once(anvil_mir_func_t *func, anvil_mir_expensive
                     capacity *= 2;
                 }
                 ok = clone_instr_for_materialization(&func->instrs[k], &rebuilt[count]);
-                if (ok)
+                if (ok) {
+                    /* Before the loop, it runs on no line of the body. */
+                    rebuilt[count].loc = ANVIL_DEBUG_NO_LOC;
                     rebuilt[count++].block = (anvil_mir_block_t)b;
+                }
             }
         }
         if (!ok || hoist_to[i] != SIZE_MAX)
@@ -6535,6 +6565,7 @@ bool anvil_mir_materialize_frame_addresses(anvil_mir_func_t *func)
                 address.symbol = NULL;
                 address.def = fresh[next];
                 address.block = instr->block;
+                address.loc = instr->loc;
                 rebuilt[count++] = address;
                 for (size_t same = u; same < instr->num_uses; same++)
                     if (instr->uses[same] == value)

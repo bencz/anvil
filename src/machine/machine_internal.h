@@ -51,6 +51,7 @@ typedef struct anvil_mir_instr {
     bool prints_copy;
     bool byte_reversed;
     bool no_zero_case;
+    anvil_debug_loc_t loc;
 } anvil_mir_instr_t;
 
 typedef struct anvil_mir_block {
@@ -69,6 +70,8 @@ struct anvil_mir_func {
     char *name;
     anvil_linkage_t linkage;
     anvil_cpu_features_t cpu_features;  /* of the CPU the function targets */
+    anvil_debug_loc_t current_loc;      /* anvil_mir_func_set_debug_loc */
+    const anvil_func_t *debug_source;   /* anvil_mir_func_set_debug_source */
 
     anvil_mir_block_data_t *blocks;
     size_t num_blocks;

@@ -577,7 +577,22 @@ static anvil_type_t *va_cursor_type(mcc_codegen_t *cg)
     return anvil_type_ptr(cg->anvil_ctx, anvil_type_i8(cg->anvil_ctx));
 }
 
+static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr);
+
+/* An expression's instructions take its location; what its parent builds
+ * after it takes the parent's again. */
 anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
+{
+    if (!expr || !cg->mcc_ctx->options.debug_info)
+        return codegen_expr_node(cg, expr);
+    anvil_debug_loc_t outer = anvil_get_debug_loc(cg->anvil_ctx);
+    codegen_debug_loc(cg, expr->location);
+    anvil_value_t *value = codegen_expr_node(cg, expr);
+    anvil_set_debug_loc(cg->anvil_ctx, outer.file, outer.line, outer.column);
+    return value;
+}
+
+static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
 {
     if (!expr) return NULL;
     

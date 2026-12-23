@@ -87,6 +87,11 @@ test-codegen: $(TARGET) | $(TEST_OUTPUT_DIR)
 	@echo "Code generation tests complete."
 	@echo "=========================================="
 
+# -g changes no instruction (tests/run_debug_info_tests.sh)
+test-debug-info: $(TARGET) | $(TEST_OUTPUT_DIR)
+	@echo "=== Debug Information Tests ==="
+	@sh $(TESTDIR)/run_debug_info_tests.sh ./$(TARGET) $(TEST_OUTPUT_DIR)/debug_info
+
 # Basic codegen tests (alias for backward compatibility)
 test-codegen-basic: test-codegen-c89
 

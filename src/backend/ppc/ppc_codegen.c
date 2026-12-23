@@ -141,6 +141,7 @@ anvil_error_t anvil_ppc_codegen_module(anvil_backend_t *be, anvil_module_t *mod,
             anvil_strbuf_appendf(&result, "\t.extern %s\n", func->name);
         }
     }
+    anvil_dwarf_module_begin(&result, mod, &anvil_obj_format_elf);
 
     for (anvil_func_t *func = mod->funcs; func; func = func->next) {
         if (func->is_declaration)

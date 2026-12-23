@@ -1436,6 +1436,92 @@ HLASM code calls no routine; the other targets take
 routine when the module registers one, else a loop; no target performs one
 natively yet, doc/REVIEW.md R213 to R216).
 
+### Debug Information
+
+A front end describes the source through the public API (doc/API.md,
+"Source-Level Debug Information"): the module's debug files and the
+location of each instruction and function (doc/IR.md, "Source locations").
+Code generation carries the locations to the output; a module without debug
+files compiles to the same text as before they existed.
+
+- Lowering (`anvil_ir_lower_function`) sets each IR instruction's location on
+  the MachineIR function before lowering it
+  (`anvil_mir_func_set_debug_loc`); every MachineIR instruction it adds takes
+  it, and the location is cleared after the body. Spill code, rematerialized
+  values, constants hoisted out of loops and the copies allocation and the
+  printers' preparation add have none; a frame address recomputed next to
+  each of its readers takes the reader's. Lowering also gives the MachineIR
+  function its IR function (`anvil_mir_func_set_debug_source`); the printers
+  print rows only when its module has debug files, and treat a location
+  naming a file the module does not hold as none.
+- The GNU-syntax printers write the line table as directives, which the
+  assembler encodes, through the hooks of `src/backend/common/dwarf.h`:
+  `anvil_dwarf_module_begin` at the module's start (the file table,
+  `.file`), `anvil_dwarf_lines_begin` at the function's entry label (a row
+  at the function's declaration, or its first located instruction in
+  MachineIR order, or line 0 when it has none),
+  `anvil_dwarf_lines_block` at each block's label, `anvil_dwarf_lines_instr`
+  before and `anvil_dwarf_lines_instr_done` after each instruction. A row
+  (`.loc file line column`) is printed before an instruction whose location
+  differs from the last printed, and taken back when the instruction printed
+  nothing after it (folded into the next one). An instruction without a
+  location continues the row before it, except at a block's start, where it
+  gets a row of line 0 (no source line): the block printed before need not
+  run before it. The first row with a location other than the entry row's
+  carries `prologue_end`, once per function: after the frame's setup and
+  the parameters' homing in a function that sets its frame up at the entry;
+  in one whose first blocks run without a frame, it is the first row of
+  those blocks (before the frame's setup, which runs on one path only), and
+  the frame block prints the entry row again for the setup. A row is
+  printed at the end of the text and taken back only from the end, before
+  anything later records an offset: the branch reach and flag folds
+  (`branch_reach.c`, `print_flags.c`) keep offsets into the printed text,
+  and a directive counts as no bytes there.
+- The single-function backend operation (`codegen_func`) prints the same
+  rows; the file table they name is printed by module code generation, so
+  its text assembles as part of the module's.
+- What a format's assemblers take is the descriptor's `dwarf_version`
+  (`anvil_obj_format_t`, `obj_format.c`), never a branch on the target:
+  5 for ELF (files numbered from 0, the unit's primary file, each
+  `.file N "directory" "name"`), 4 for Mach-O and COFF (files from 1, each
+  `.file N "path"` with the directory joined: the MinGW GNU assembler takes
+  no directory string before DWARF 5), 0 for none. The ELF form needs a
+  DWARF 5 assembler: GNU as 2.35 or later, or clang. A new GNU-syntax target
+  (Linux s390x, m68k) takes its format's descriptor and calls the same
+  hooks from its printer.
+
+The debug information entries (`.debug_info`: the compile unit, functions,
+types and variables) are the next step (doc/REVIEW.md, R140). Until they
+exist, GNU as builds a compile unit of its own for a text with `.loc` rows
+and no `.debug_info` (the unit's line table and its functions' ranges, as
+assembler source), which gives a debugger lines and breakpoints; clang's
+assembler builds none. Once ANVIL writes `.debug_info`, GNU as builds no
+unit of its own.
+
+| Target | Format | DWARF | Line table | Checked with |
+| --- | --- | --- | --- | --- |
+| x86-64 Linux | ELF | 5 | yes | clang, GNU as |
+| x86-64 Darwin | Mach-O | 4 | yes | clang |
+| x86-64 Windows | COFF | 4 | yes | clang, MinGW GNU as |
+| i386 Linux | ELF | 5 | yes | clang, GNU as |
+| i386 Darwin | Mach-O | 4 | yes | clang |
+| i386 Windows | COFF | 4 | yes | clang, MinGW GNU as |
+| ARM64 Linux | ELF | 5 | yes | clang, GNU as |
+| ARM64 Darwin | Mach-O | 4 | yes | clang |
+| PowerPC 32 (SysV) | ELF | 5 | yes | clang, GNU as |
+| PowerPC 64 (ELFv1) | ELF | 5 | yes | clang, GNU as |
+| PowerPC 64 LE (ELFv2) | ELF | 5 | yes | clang, GNU as |
+| S/370, S/370-XA, S/390, z/Architecture (HLASM) | HLASM | none | no: deferred (doc/REVIEW.md, R142) | |
+
+`debug_loc_regression` checks every row of this table through the API: the
+file table (escaped names, absolute names, a primary file without a
+directory), the rows (every one a line of the program or line 0, the
+return's line and column, one `prologue_end` per function, in a function
+whose first blocks run without a frame on the first of their rows), the
+MachineIR locations, the HLASM targets printing none, and that the text
+without the `.file` and `.loc` directives is the text built without
+locations, at O0 to O3; the MCC tests compare `-g` output the same way.
+
 ## Implementing a New Backend
 
 ### Step 1: Create Backend File

@@ -17,6 +17,7 @@ static void emit_function_header(ppc_mir_emit_t *emit)
     anvil_obj_emit_binding(&emit->code, &anvil_obj_format_elf, anvil_mir_func_linkage(emit->mir), name);
     anvil_strbuf_appendf(&emit->code, "\t.type %s, @function\n", name);
     anvil_strbuf_appendf(&emit->code, "%s:\n", name);
+    anvil_dwarf_lines_begin(&emit->lines, &emit->code, &anvil_obj_format_elf, emit->mir);
     /* A function that never reads r2 has one entry point. */
     if (!emit->uses_toc)
         return;

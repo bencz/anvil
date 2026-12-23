@@ -45,6 +45,7 @@ CORE_SRCS = \
 
 BACKEND_SRCS = \
 	$(SRC_DIR)/backend/common/gnu_data.c \
+	$(SRC_DIR)/backend/common/dwarf.c \
 	$(SRC_DIR)/backend/common/asm_addend.c \
 	$(SRC_DIR)/backend/common/abi_layout.c \
 	$(SRC_DIR)/backend/common/aggregate_mir.c \

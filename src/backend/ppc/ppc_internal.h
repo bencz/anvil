@@ -8,6 +8,7 @@
 #include "anvil/anvil_analysis.h"
 #include "../common/aggregate_mir.h"
 #include "../common/decimal_mir.h"
+#include "../common/dwarf.h"
 #include "../common/gnu_data.h"
 #include "../common/ir_lower.h"
 #include "../common/vector_isa.h"
@@ -77,6 +78,7 @@ typedef struct {
     anvil_reloc_model_t reloc;      /* effective relocation model */
     const anvil_mir_func_t *mir;
     anvil_strbuf_t code;
+    anvil_dwarf_lines_t lines;
     int *spill_offsets;
     size_t num_spill_offsets;
     int *frame_slot_offsets;

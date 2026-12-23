@@ -226,6 +226,7 @@ static void x86_emit_prologue(x86_mir_emit_t *emit)
     bool cfi = emit->plat->format->cfi;
     if (cfi)
         anvil_strbuf_append(&emit->base.code, "\t.cfi_startproc\n");
+    anvil_dwarf_lines_begin(&emit->base.lines, &emit->base.code, emit->plat->format, emit->base.mir);
     if (!emit->base.wrapped)
         x86_emit_frame_entry(emit);
 }
@@ -881,7 +882,9 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
             break;
         }
         emit.base.block = (anvil_mir_block_t)b;
-        if (emit.base.wrapped && b == anvil_mir_frame_block(mir))
+        bool frame_entry = emit.base.wrapped && b == anvil_mir_frame_block(mir);
+        anvil_dwarf_lines_block(&emit.base.lines, &emit.base.code, frame_entry);
+        if (frame_entry)
             x86_emit_frame_entry(&emit);
         /* A block may be entered from elsewhere: no flags carry in. */
         anvil_print_flags_reset(&emit.base.flags);
@@ -894,9 +897,11 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
             }
             if (info.block != (anvil_mir_block_t)b)
                 continue;
+            anvil_dwarf_lines_instr(&emit.base.lines, &emit.base.code, i);
             size_t printed = emit.base.code.len;
             x86_gas_emit_instr(&emit.base, i, &info);
             anvil_print_flags_after(&emit.base.flags, mir, i, &info, emit.base.code.len != printed, x86_gas_keeps_flags, &emit.base);
+            anvil_dwarf_lines_instr_done(&emit.base.lines, &emit.base.code);
         }
     }
 

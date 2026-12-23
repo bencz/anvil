@@ -83,6 +83,9 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
                      anvil_ctx_get_error(cg->anvil_ctx));
         return;
     }
+    codegen_debug_loc(cg, func->location);
+    anvil_debug_loc_t declared = anvil_get_debug_loc(cg->anvil_ctx);
+    anvil_func_set_debug_loc(cg->current_func, declared.file, declared.line, declared.column);
     anvil_func_set_fp_vectorization(cg->current_func, cg->mcc_ctx->options.fp_vectorization);
     anvil_func_set_fp_reassociation(cg->current_func, cg->mcc_ctx->options.fp_reassociation);
     anvil_func_set_fp_contraction(cg->current_func, cg->mcc_ctx->options.fp_contraction);
@@ -185,6 +188,13 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
     }
 
     codegen_set_current_block(cg, entry);
+    /* The entry's jump to the body takes the line of the body's first
+     * statement: what the optimizer puts on that edge (a loop's preheader)
+     * runs at its start, past the prologue. */
+    mcc_ast_node_t *first = func->data.func_decl.body;
+    while (first && first->kind == AST_COMPOUND_STMT && first->data.compound_stmt.num_stmts)
+        first = first->data.compound_stmt.stmts[0];
+    codegen_debug_loc(cg, first ? first->location : func->location);
     anvil_build_br(cg->anvil_ctx, body);
     cg->alloca_block = NULL;
 

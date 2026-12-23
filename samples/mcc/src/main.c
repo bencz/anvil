@@ -32,6 +32,7 @@ static void print_usage(const char *prog)
     printf("  -fno-builtin, -ffreestanding  Treat standard library names as ordinary functions\n");
     printf("  -fno-math-errno   Math routines need not set errno (sqrt becomes one instruction)\n");
     printf("  -fwrapv           Signed integer overflow wraps (otherwise undefined, as in ISO C)\n");
+    printf("  -g, -g0           Source-level debug information (DWARF line table), or none\n");
     printf("  -fPIC, -fPIE      Position-independent code for a shared object / executable\n");
     printf("  -fno-pic          Static code (absolute or PC-relative addresses)\n");
     printf("  -E                Preprocess only\n");
@@ -687,6 +688,12 @@ int main(int argc, char **argv)
             continue;
         }
 
+        if (strcmp(arg, "-g") == 0 || strcmp(arg, "-g0") == 0)
+        {
+            opts.debug_info = strcmp(arg, "-g") == 0;
+            continue;
+        }
+
         if (strcmp(arg, "-fwrapv") == 0 || strcmp(arg, "-fno-wrapv") == 0)
         {
             opts.wrapv = strcmp(arg, "-fwrapv") == 0;
@@ -879,6 +886,9 @@ int main(int argc, char **argv)
         return 1;
     }
     
+    static char directory[MCC_MAX_STRING_LEN];
+    if (opts.debug_info && mcc_host.current_directory && mcc_host.current_directory(directory, sizeof(directory)))
+        opts.debug_directory = directory;
     mcc_context_set_options(ctx, &opts);
     
     /* Print configuration in verbose mode */

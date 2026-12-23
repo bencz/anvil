@@ -8,6 +8,7 @@
 #define ARM64_INTERNAL_H
 
 #include "anvil/anvil_internal.h"
+#include "../common/dwarf.h"
 #include "../common/obj_format.h"
 #include "anvil/anvil_machine.h"
 #include "../common/aggregate_mir.h"

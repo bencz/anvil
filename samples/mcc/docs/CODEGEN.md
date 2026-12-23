@@ -759,6 +759,25 @@ This level is ideal for debugging because it:
 - Does not eliminate "unused" variables (useful for debugging)
 - Does not fold constants (expressions remain as written)
 
+### Debug Information (-g)
+
+With `-g` the module's first debug file is the first input, in the working
+directory (`options.debug_directory`, which the driver takes from the host
+layer's `current_directory`), and every file a location names is added as it
+first appears (`anvil_module_add_debug_file`). A function's entry branch
+takes the location of the body's first statement, so code the optimizer puts
+on that edge (a loop's preheader) is past the prologue.
+`codegen_debug_loc` sets the builder's location: each statement (a compound
+statement aside) and each expression takes its own while its code is built,
+and an expression gives its parent's back when it is done; a function takes
+its declaration's (`anvil_func_set_debug_loc`). ANVIL carries the locations
+through the optimizer to the line table (doc/BACKENDS.md in the ANVIL tree,
+"Debug Information"). Without `-g`, or with `-g0`, no location is set.
+`tests/run_debug_info_tests.sh` (part of `make test-all`) checks that `-g`
+changes no instruction: the exec tests' text with `-g`, without its `.file`
+and `.loc` directives, is their text without it, on targets of both
+line-table forms.
+
 ## IR Dump
 
 MCC can dump the ANVIL IR for debugging purposes using the `-dump-ir` flag:

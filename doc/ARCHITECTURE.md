@@ -530,6 +530,7 @@ src/
     │   ├── ir_lower_bits.c          # Bit counts and byte swaps: priced forms, generic sequences, reversed accesses
     │   ├── decimal_mir.c, decimal_mir.h # Decimal operations a target's instructions take
     │   ├── gnu_data.c, gnu_data.h # GAS constants, relocations and aggregate layout
+    │   ├── dwarf.c, dwarf.h       # Debug information directives of the GNU-syntax printers
     │   └── asm_addend.c, asm_addend.h # Symbol addend text of every printer, GAS and HLASM
     ├── x86/                    # x86 family: 32-bit and 64-bit modes
     │   ├── x86_32_lower.c, x86_64_lower.c

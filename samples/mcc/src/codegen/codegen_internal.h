@@ -129,6 +129,10 @@ anvil_value_t *codegen_const_int_for_type(mcc_codegen_t *cg, anvil_type_t *anvil
 /* Generate code for expression (returns value) */
 anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr);
 
+/* With -g: the instructions built next take `loc` (one without a file
+ * changes nothing). */
+void codegen_debug_loc(mcc_codegen_t *cg, mcc_location_t loc);
+
 /* Generate code for lvalue (returns pointer) */
 anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr);
 

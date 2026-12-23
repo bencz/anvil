@@ -577,15 +577,35 @@ anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym)
  * Public API - Code Generation
  * ============================================================ */
 
+void codegen_debug_loc(mcc_codegen_t *cg, mcc_location_t loc)
+{
+    if (!cg->mcc_ctx->options.debug_info || !cg->anvil_mod || !loc.filename)
+        return;
+    if (loc.filename != cg->debug_name) {
+        cg->debug_file = anvil_module_add_debug_file(cg->anvil_mod, loc.filename, cg->mcc_ctx->options.debug_directory);
+        cg->debug_name = loc.filename;
+    }
+    anvil_set_debug_loc(cg->anvil_ctx, cg->debug_file, loc.line > 0 ? (unsigned)loc.line : 0, loc.column > 0 ? (unsigned)loc.column : 0);
+}
+
+/* The module; with -g its first debug file is the first input, the unit's
+ * primary source file. */
+static void create_module(mcc_codegen_t *cg)
+{
+    cg->anvil_mod = anvil_module_create(cg->anvil_ctx, "mcc_output");
+    const mcc_options_t *options = &cg->mcc_ctx->options;
+    if (cg->anvil_mod && options->debug_info && options->num_input_files)
+        anvil_module_add_debug_file(cg->anvil_mod, options->input_files[0], options->debug_directory);
+}
+
 bool mcc_codegen_generate(mcc_codegen_t *cg, mcc_ast_node_t *ast)
 {
     if (!ast || ast->kind != AST_TRANSLATION_UNIT) {
         return false;
     }
-    
-    /* Create module */
-    cg->anvil_mod = anvil_module_create(cg->anvil_ctx, "mcc_output");
-    
+
+    create_module(cg);
+
     /* Generate code for all declarations */
     for (size_t i = 0; i < ast->data.translation_unit.num_decls; i++) {
         codegen_decl(cg, ast->data.translation_unit.decls[i]);
@@ -602,7 +622,7 @@ bool mcc_codegen_add_ast(mcc_codegen_t *cg, mcc_ast_node_t *ast)
     
     /* Create module if not already created */
     if (!cg->anvil_mod) {
-        cg->anvil_mod = anvil_module_create(cg->anvil_ctx, "mcc_output");
+        create_module(cg);
     }
     
     /* Generate code for all declarations in this AST */

@@ -61,6 +61,10 @@ struct mcc_codegen {
     size_t num_vla_lengths;
     size_t cap_vla_lengths;
     
+    /* -g: the name of the file located last and its debug file number. */
+    const char *debug_name;
+    unsigned debug_file;
+
     /* Local variable mapping (name -> anvil_value_t*) */
     struct {
         const char *name;

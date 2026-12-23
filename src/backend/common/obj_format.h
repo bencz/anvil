@@ -27,6 +27,9 @@ typedef struct anvil_obj_format {
     bool plain_bss;                /* zero-fill section takes ordinary data directives */
     const char *module_end;        /* trailer (ELF: non-executable stack note) */
     bool cfi;                      /* DWARF call-frame directives (`.cfi_*`) */
+    /* The DWARF version of the debug information (dwarf.h) the format's
+     * assemblers take: 5 has the `.file 0` primary file; 0: none. */
+    unsigned dwarf_version;
     bool comm_align_log2;          /* `.comm` alignment as a power of two */
     bool got_relocations;          /* sym@GOT / sym@GOTOFF / _GLOBAL_OFFSET_TABLE_ (ELF) */
     size_t max_alignment;          /* the largest alignment ANVIL gives data in the format (a format limit, or for ELF a policy) */

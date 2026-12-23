@@ -6,6 +6,7 @@
 
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_machine.h"
+#include "../../common/dwarf.h"
 #include "../../common/gnu_data.h"
 #include "../../common/mir_cond.h"
 #include "../../common/mir_isel.h"
@@ -30,6 +31,7 @@ typedef struct {
     const anvil_mir_func_t *mir;
     anvil_syntax_t syntax;
     anvil_strbuf_t code;
+    anvil_dwarf_lines_t lines;
     int *spill_offsets;
     size_t num_spill_offsets;
     int *frame_slot_offsets;

@@ -853,9 +853,16 @@ void anvil_ir_free_all(anvil_ctx_t *ctx);
 void anvil_func_free_all(anvil_ctx_t *ctx);
 
 /* Source locations (debug_info.c). */
+#define ANVIL_DEBUG_NO_LOC ((anvil_debug_loc_t){0, 0, 0})
+
 static inline bool anvil_debug_loc_known(anvil_debug_loc_t loc)
 {
     return loc.file != 0;
+}
+
+static inline bool anvil_debug_loc_equal(anvil_debug_loc_t a, anvil_debug_loc_t b)
+{
+    return a.file == b.file && a.line == b.line && a.column == b.column;
 }
 
 /* Whether `loc` is no location or names a file of `mod`'s table. */

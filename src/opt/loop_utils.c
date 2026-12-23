@@ -95,6 +95,13 @@ anvil_block_t *anvil_opt_create_preheader(const anvil_opt_cfg_t *cfg, const anvi
         goto fail;
 
     branch->true_block = header;
+    /* The entry edge's line: the first outside predecessor's branch it
+     * takes over, which code put in the preheader then continues. */
+    for (size_t edge = cfg->predecessor_offsets[header_index]; edge < cfg->predecessor_offsets[header_index + 1]; edge++)
+        if (!anvil_loop_contains(loops, loop, cfg->predecessors[edge]) && cfg->blocks[cfg->predecessors[edge]]->last) {
+            branch->loc = cfg->blocks[cfg->predecessors[edge]]->last->loc;
+            break;
+        }
 
     /* Last potentially failing operation. Everything below commits prepared
      * nodes and shrinks existing PHI arrays without reallocating them. */
