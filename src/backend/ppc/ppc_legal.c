@@ -181,7 +181,7 @@ bool anvil_ppc_regalloc_mir_features(anvil_mir_func_t *mir, anvil_ppc_variant_t 
     const anvil_ppc_target_desc_t *desc = anvil_ppc_get_target_desc(variant);
     if (!desc)
         return false;
-    ppc_allocation_t target = {desc, variant, features};
+    ppc_allocation_t target = {desc, variant, ppc_usable_features(desc, features)};
 
     /* f14-f31 are nonvolatile only as FPRs: the VSX upper halves are not.
      * Vectors live in the AltiVec registers (vs32-vs63), volatile ones only;

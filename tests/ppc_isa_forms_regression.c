@@ -32,6 +32,7 @@ static anvil_reloc_model_t reloc_model = ANVIL_RELOC_DEFAULT;
 typedef enum {
     INT_TO_DOUBLE,     /* (double)i32 */
     DOUBLE_TO_INT,     /* (i32)double */
+    DOUBLE_TO_STORED,  /* counter = (i32)double, returning 0 */
     DOUBLE_TO_UNSIGNED, /* (u32)double */
     LONG_TO_DOUBLE,    /* bits of an i64 as a double */
     DOUBLE_TO_LONG,    /* bits of a double as an i64 */
@@ -51,12 +52,21 @@ typedef enum {
     SELECT_GREATER,    /* a > b ? c : d (double) */
     SELECT_NOT_LESS,   /* !(a < b) ? c : d (double), unordered */
     SELECT_NONNEGATIVE, /* a >= 0.0 ? c : d */
+    BOUND_MAX,          /* a > 2.5 ? a : 2.5 */
+    BOUND_MIN,          /* a > 2.5 ? 2.5 : a */
+    BOUND_UNORDERED,    /* !(a <= 2.5) ? a : 2.5 */
+    BOUND_ZERO,         /* a > 0.0 ? a : 0.0 */
+    BOUND_VARIABLE,     /* a > b ? a : b */
     CARRY_ADD,          /* b + (a + 100000 u< a) (i64): the add's carry */
     GLOBAL_LOAD,        /* counter = counter + 1, returning the old value, no call */
     GLOBAL_ADDRESS,     /* &counter */
     GLOBAL_FIELDS,      /* *(i64 *)(bytes + 14) = *(i64 *)(bytes + 6), returning it */
     EXTERN_FIELD,       /* ext[1] of an i64 array another module defines */
-    GLOBAL_ESCAPES      /* counter = counter + 1; return &counter */
+    GLOBAL_ESCAPES,     /* counter = counter + 1; return &counter */
+    GLOBAL_SWAPPED,     /* old = bswap(counter); counter = bswap(a); return old (a byte-reversed load and store) */
+    NOT_LESS,           /* a >= b, as 0 or 1 */
+    FLOAT_CONSTANT,     /* 0.1f */
+    BIG_FRAME           /* int local[10000] passed to use(), returning local[9000] */
 } shape_t;
 
 static anvil_value_t *param(anvil_func_t *func, size_t index)
@@ -82,6 +92,9 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
     switch (shape) {
     case INT_TO_DOUBLE:
         result = f64, count = 1;
+        break;
+    case DOUBLE_TO_STORED:
+        params[0] = f64, count = 1;
         break;
     case DOUBLE_TO_INT:
     case DOUBLE_TO_LONG:
@@ -124,7 +137,13 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
         params[0] = bytes, count = 1;
         break;
     case LESS:
+    case NOT_LESS:
         count = 2;
+        break;
+    case FLOAT_CONSTANT:
+        result = f32;
+        break;
+    case BIG_FRAME:
         break;
     case SELECT_GREATER:
     case SELECT_NOT_LESS:
@@ -133,10 +152,20 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
     case SELECT_NONNEGATIVE:
         result = params[0] = params[1] = params[2] = f64, count = 3;
         break;
+    case BOUND_MAX:
+    case BOUND_MIN:
+    case BOUND_UNORDERED:
+    case BOUND_ZERO:
+    case BOUND_VARIABLE:
+        result = params[0] = params[1] = f64, count = 2;
+        break;
     case CARRY_ADD:
         result = params[0] = params[1] = u64, count = 2;
         break;
     case GLOBAL_LOAD:
+        break;
+    case GLOBAL_SWAPPED:
+        count = 1;
         break;
     case GLOBAL_ADDRESS:
     case GLOBAL_ESCAPES:
@@ -157,6 +186,12 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
     case DOUBLE_TO_INT:
         value = anvil_build_fptosi(ctx, param(func, 0), i32, "value");
         break;
+    case DOUBLE_TO_STORED: {
+        anvil_value_t *counter = anvil_module_add_global(module, "counter", i32, ANVIL_LINK_INTERNAL);
+        anvil_build_store(ctx, anvil_build_fptosi(ctx, param(func, 0), i32, "converted"), counter);
+        value = anvil_const_i32(ctx, 0);
+        break;
+    }
     case DOUBLE_TO_UNSIGNED:
         value = anvil_build_fptoui(ctx, param(func, 0), result, "value");
         break;
@@ -215,6 +250,18 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
         value = anvil_build_select(ctx, test, param(func, 1), param(func, 2), "value");
         break;
     }
+    case BOUND_MAX:
+    case BOUND_MIN:
+    case BOUND_UNORDERED:
+    case BOUND_ZERO:
+    case BOUND_VARIABLE: {
+        anvil_value_t *bound = shape == BOUND_VARIABLE ? param(func, 1) : anvil_const_f64(ctx, shape == BOUND_ZERO ? 0.0 : 2.5);
+        anvil_fcmp_pred_t pred = shape == BOUND_UNORDERED ? ANVIL_FCMP_UGT : ANVIL_FCMP_OGT;
+        anvil_value_t *test = anvil_build_fcmp(ctx, pred, param(func, 0), bound, "test");
+        value = shape == BOUND_MIN ? anvil_build_select(ctx, test, bound, param(func, 0), "value")
+                                   : anvil_build_select(ctx, test, param(func, 0), bound, "value");
+        break;
+    }
     case CARRY_ADD: {
         anvil_value_t *sum = anvil_build_add(ctx, param(func, 0), anvil_const_u64(ctx, 100000), "sum");
         anvil_value_t *carry = anvil_build_zext(ctx, anvil_build_cmp_ult(ctx, sum, param(func, 0), "wrapped"), u64, "carry");
@@ -244,6 +291,30 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
         anvil_value_t *index[] = {anvil_const_i32(ctx, 0), anvil_const_i32(ctx, 1)};
         anvil_value_t *base = anvil_const_symbol_addr(anvil_module_declare_global(module, "ext", array, ANVIL_LINK_EXTERNAL));
         value = anvil_build_load(ctx, i64, anvil_const_gep(base, array, index, 2), "value");
+        break;
+    }
+    case GLOBAL_SWAPPED: {
+        anvil_value_t *counter = anvil_module_add_global(module, "counter", i32, ANVIL_LINK_INTERNAL);
+        value = anvil_build_bswap(ctx, anvil_build_load(ctx, i32, counter, "stored"), "value");
+        anvil_build_store(ctx, anvil_build_bswap(ctx, param(func, 0), "swapped"), counter);
+        break;
+    }
+    case NOT_LESS:
+        value = anvil_build_zext(ctx, anvil_build_cmp_ge(ctx, param(func, 0), param(func, 1), "not_less"), i32, "value");
+        break;
+    case FLOAT_CONSTANT:
+        value = anvil_const_f32(ctx, 0.1f);
+        break;
+    case BIG_FRAME: {
+        anvil_type_t *array = anvil_type_array(ctx, i32, 10000);
+        anvil_type_t *one[] = {anvil_type_ptr(ctx, i32)};
+        anvil_func_t *use = anvil_func_declare(module, "use", anvil_type_func(ctx, anvil_type_void(ctx), one, 1, false));
+        anvil_value_t *local = anvil_build_alloca(ctx, array, "local");
+        anvil_value_t *base = anvil_build_bitcast(ctx, local, one[0], "base");
+        anvil_value_t *args[] = {base};
+        anvil_build_call_checked(ctx, anvil_func_get_value(use), args, 1, "", NULL);
+        anvil_value_t *indices[] = {anvil_const_i64(ctx, 9000)};
+        value = anvil_build_load(ctx, i32, anvil_build_gep(ctx, i32, base, indices, 1, "element"), "value");
         break;
     }
     case GLOBAL_ESCAPES: {
@@ -301,8 +372,17 @@ static void test_direct_moves(void)
         expect(arch, ANVIL_CPU_PPC64_POWER7, "power7", INT_TO_DOUBLE, "int to double", "\tsrawi %r0", ", 31", !wide);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", DOUBLE_TO_INT, "double to int", "\tmffprwz", NULL, true);
         expect(arch, ANVIL_CPU_PPC64_POWER7, "power7", DOUBLE_TO_INT, "double to int", "\tmffprwz", NULL, false);
+        /* A word stored is never sign-extended first, moved or loaded from the scratch slot. */
+        expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", DOUBLE_TO_STORED, "a stored double to int", "\tmffprwz", NULL, true);
+        expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", DOUBLE_TO_STORED, "a stored double to int", "\textsw", NULL, false);
+        expect(arch, ANVIL_CPU_PPC64_POWER7, "power7", DOUBLE_TO_STORED, "a stored double to int", "\tlwz", NULL, true);
+        expect(arch, ANVIL_CPU_PPC64_POWER7, "power7", DOUBLE_TO_STORED, "a stored double to int", "\tlwa", NULL, false);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", WORD_TO_FLOAT, "word bits as a float", "\txscvspdpn", NULL, true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", WORD_TO_FLOAT, "word bits as a float", "\tmtvsrws", NULL, true);
+        /* Before POWER9 the word goes to word 0 by mtvsrwz and a shift. */
+        expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", WORD_TO_FLOAT, "word bits as a float", "\tmtvsrws", NULL, false);
+        expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", WORD_TO_FLOAT, "word bits as a float", "\tmtvsrwz", NULL, true);
+        expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", WORD_TO_FLOAT, "word bits as a float", "\txxsldwi", NULL, true);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", FLOAT_TO_WORD, "float bits as a word", "\txscvdpspn", NULL, true);
         expect(arch, ANVIL_CPU_PPC64_POWER7, "power7", FLOAT_TO_WORD, "float bits as a word", "\txscvdpspn", NULL, false);
         /* The shared pair lowering takes no bit cast between a register
@@ -324,19 +404,24 @@ static void test_fp_constants(void)
             expect(arch, ANVIL_CPU_PPC_G4E, "7450", ZERO_DOUBLE, "0.0", "\txxlxor", NULL, false);
         else
             expect(arch, ANVIL_CPU_PPC64_970, "970", ZERO_DOUBLE, "0.0", "\txxlxor", NULL, false);
-        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", SPLAT_DOUBLE, "1.5", "\txxspltidp", NULL, true);
+        /* The splats are prefixed instructions, which the 32-bit ABI never uses: its constants come from the pool. */
+        bool wide = arch != ANVIL_ARCH_PPC32;
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", SPLAT_DOUBLE, "1.5", "\txxspltidp", NULL, wide);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SPLAT_DOUBLE, "1.5", "\txxspltidp", NULL, false);
-        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WORDS_DOUBLE, "0.1", "\txxsplti32dx", NULL, true);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WORDS_DOUBLE, "0.1", "\txxsplti32dx", NULL, wide);
         expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WORDS_DOUBLE, "0.1", "\txxspltidp", NULL, false);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WORDS_DOUBLE, "0.1", "\tlfd", "(%r11)", !wide);
         /* xxspltidp leaves a denormal single immediate undefined. */
         expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", DENORMAL_FLOAT, "a denormal float", "\txxspltidp", NULL, false);
-        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", DENORMAL_FLOAT, "a denormal float", "\txxsplti32dx", NULL, true);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", DENORMAL_FLOAT, "a denormal float", "\txxsplti32dx", NULL, wide);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", WORDS_DOUBLE, "0.1", "\tlfd", "(%r11)", true);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", WORDS_DOUBLE, "0.1", "\tstw", NULL, false);
         /* ISA 3.1 without its vector splats: the pool, PC-relative where the ABI is. */
         disabled_features = ANVIL_FEATURE_PPC_POWER10_VEC;
         expect(arch, ANVIL_CPU_PPC64_POWER10, "power10 without its vector unit", WORDS_DOUBLE, "0.1", "\tplfd", "@pcrel", arch == ANVIL_ARCH_PPC64LE);
         expect(arch, ANVIL_CPU_PPC64_POWER10, "power10 without its vector unit", WORDS_DOUBLE, "0.1", "\tlfd", "(%r11)", arch != ANVIL_ARCH_PPC64LE);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10 without its vector unit", FLOAT_CONSTANT, "0.1f", "\tplfs", "@pcrel", arch == ANVIL_ARCH_PPC64LE);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10 without its vector unit", FLOAT_CONSTANT, "0.1f", "\tlfs", "(%r11)", arch != ANVIL_ARCH_PPC64LE);
         disabled_features = 0;
     }
 }
@@ -351,18 +436,32 @@ static void test_fixed_point(void)
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", UNSIGNED_MOD, "an unsigned doubleword remainder", "\tmodud", NULL, wide);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SCALED_INDEX, "a scaled sign extension", "\textswsli", NULL, wide);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", SCALED_INDEX, "a scaled sign extension", "\textswsli", NULL, false);
-        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WIDE_CONSTANT, "a doubleword constant", "\tpli", NULL, true);
+        /* The 32-bit ABI uses no prefixed instruction (ppc_abi_ops_t.unusable_features). */
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WIDE_CONSTANT, "a doubleword constant", "\tpli", NULL, wide);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", WIDE_CONSTANT, "a doubleword constant", "\tpli", NULL, false);
-        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WIDE_ADD, "an add of 100000", "\tpaddi", NULL, true);
+        /* Beyond 34 bits: pli of the high word, sldi 32, paddi of the low word. */
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WIDE_CONSTANT, "a doubleword constant", "\tpli", "19088743", wide);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WIDE_CONSTANT, "a doubleword constant", "\tsldi", ", 32", wide);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WIDE_CONSTANT, "a doubleword constant", "\tpaddi", "2309737967", wide);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", WIDE_ADD, "an add of 100000", "\tpaddi", NULL, wide);
+        /* A frame slot beyond 16 bits of displacement. */
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", BIG_FRAME, "a far frame slot", "\tplwa", "(%r1)", wide);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BIG_FRAME, "a far frame slot", "\tp", NULL, false);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", WIDE_ADD, "an add of 100000", "\tpaddi", NULL, false);
         /* addic, which leaves the carry, takes 16 bits only. */
         expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", CARRY_ADD, "a carried add of 100000", "\taddic", "100000", false);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", CARRY_ADD, "a carried add of 100000", "\taddic", "100000", false);
-        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", FAR_LOAD, "a load 400000 bytes on", wide ? "\tplwa" : "\tplwz", "400000(", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", FAR_LOAD, "a load 400000 bytes on", "\tplwa", "400000(", wide);
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", FAR_LOAD, "a load 400000 bytes on", "\tp", NULL, wide);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", FAR_LOAD, "a load 400000 bytes on", "\tp", NULL, false);
         expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", LESS, "a < b", "\tsetbc", NULL, true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", LESS, "a < b", "\tisel", NULL, true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", LESS, "a < b", "\tsetbc", NULL, false);
+        /* a >= b is a < b negated: setbcr, isel with the arms swapped, or the bit flipped by xori. */
+        expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", NOT_LESS, "a >= b", "\tsetbcr", NULL, true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", NOT_LESS, "a >= b", "\tisel", NULL, true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", NOT_LESS, "a >= b", "\tsetbcr", NULL, false);
+        expect(arch, ANVIL_CPU_PPC64_POWER6, "power6", NOT_LESS, "a >= b", "\txori", ", 1", true);
         expect(arch, ANVIL_CPU_PPC64_POWER6, "power6", LESS, "a < b", "\tmfocrf", "%r0, 128", true);
         expect(arch, ANVIL_CPU_PPC64_POWER10, "power10", LESS, "the CPU", "\t.machine", "power10", true);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", LESS, "the CPU", "\t.machine", "power8", true);
@@ -385,6 +484,15 @@ static void test_fp_selects(void)
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_NOT_LESS, "!(a < b) ? c : d", "\txscmpgtdp", "%vs32, %vs2, %vs1", true);
         expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", SELECT_NOT_LESS, "!(a < b) ? c : d", "\txxsel", "%vs1, %vs3, %vs4, %vs32", true);
         expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", SELECT_NONNEGATIVE, "a >= 0 ? c : d", "\tfsel", "%f1, %f1, %f2, %f3", true);
+        /* A bound by a nonzero constant: one xsmaxcdp or xsmincdp, C's select on NaN; zeros (+0 against -0) and
+         * two variables keep the compare and xxsel. */
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_MAX, "a > 2.5 ? a : 2.5", "\txsmaxcdp %vs1, %vs1, ", NULL, true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_MAX, "a > 2.5 ? a : 2.5", "\txxsel", NULL, false);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_MIN, "a > 2.5 ? 2.5 : a", "\txsmincdp %vs1, ", ", %vs1", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_UNORDERED, "!(a <= 2.5) ? a : 2.5", "\txsmaxcdp %vs1, ", ", %vs1", true);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_ZERO, "a > 0 ? a : 0", "\txsmaxcdp", NULL, false);
+        expect(arch, ANVIL_CPU_PPC64_POWER9, "power9", BOUND_VARIABLE, "a > b ? a : b", "\txsmaxcdp", NULL, false);
+        expect(arch, ANVIL_CPU_PPC64_POWER8, "power8", BOUND_MAX, "a > 2.5 ? a : 2.5", "\txsmaxcdp", NULL, false);
         /* Every 64-bit CPU has the graphics group. */
         if (arch == ANVIL_ARCH_PPC32) {
             expect(arch, ANVIL_CPU_PPC_G4E, "7450", SELECT_NONNEGATIVE, "a >= 0 ? c : d", "\tfsel", NULL, true);
@@ -443,10 +551,12 @@ static void test_prefixed_reach(void)
         for (int prefixed = 0; prefixed < 2; prefixed++) {
             int calls = prefixed ? 2400 : 1800;
             char *assembly = far_calls(arches[a], prefixed ? ANVIL_CPU_PPC64_POWER10 : ANVIL_CPU_PPC64_POWER9, calls);
-            bool valid = assembly && (strstr(assembly, "\tpli %r3, 100000\n") != NULL) == prefixed && (strstr(assembly, "_reach_") != NULL) == prefixed;
+            /* The 32-bit ABI keeps lis and ori on POWER10 too, 28.8 KiB at most. */
+            bool counted = prefixed && arches[a] != ANVIL_ARCH_PPC32;
+            bool valid = assembly && (strstr(assembly, "\tpli %r3, 100000\n") != NULL) == counted && (strstr(assembly, "_reach_") != NULL) == counted;
             char message[160];
             snprintf(message, sizeof(message), "%s %s: a branch past %d calls %s", arch_name(arches[a]), prefixed ? "power10" : "power9", calls,
-                     prefixed ? "counts each pli at 12 bytes and prints over a b" : "reaches");
+                     counted ? "counts each pli at 12 bytes and prints over a b" : "reaches");
             CHECK(valid, message);
             free(assembly);
         }
@@ -518,6 +628,15 @@ static void test_pc_relative(void)
     reloc_model = ANVIL_RELOC_DEFAULT;
     /* An address that is also a value keeps its register. */
     expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10", GLOBAL_ESCAPES, "an escaping global", "\tpla", "counter@pcrel", true);
+    /* Byte-reversed accesses are X-form only, with no prefixed form: the address goes into a register.  Without
+     * brw the swaps fold into the accesses. */
+    disabled_features = ANVIL_FEATURE_PPC_ISA310;
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10", GLOBAL_SWAPPED, "a byte-reversed store", "\tstwbrx", NULL, true);
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10", GLOBAL_SWAPPED, "a byte-reversed load", "\tlwbrx", NULL, true);
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, "power10", GLOBAL_SWAPPED, "a byte-reversed global", "\tpla", "counter@pcrel", true);
+    disabled_features = 0;
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "power9", GLOBAL_SWAPPED, "a byte-reversed load", "\tlwbrx", NULL, true);
+    expect(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "power9", GLOBAL_SWAPPED, "a byte-reversed global", "\tlwbrx", "@toc@l", false);
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         char *assembly = calls(cases[c].arch, cases[c].cpu);
         bool pc = cases[c].pc_relative;

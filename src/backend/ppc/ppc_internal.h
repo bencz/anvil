@@ -59,10 +59,13 @@ enum {
 
 /* An FP select printed without a branch at `select` from the FP compare
  * before it (ppc_fp_select_plan): `op` on left and right giving the mask
- * xxsel reads, or fsel testing left; `yes` where the condition holds, else
- * `no`. */
+ * xxsel reads (MASK) or the result (BOUND: xsmaxcdp, xsmincdp), or fsel
+ * testing left (FSEL); `yes` where the condition holds, else `no`. */
+typedef enum { PPC_FP_SELECT_MASK, PPC_FP_SELECT_BOUND, PPC_FP_SELECT_FSEL } ppc_fp_select_kind_t;
+
 typedef struct {
     size_t select;
+    ppc_fp_select_kind_t kind;
     char op[16];
     anvil_mir_vreg_t left, right, yes, no;
 } ppc_fp_select_t;
@@ -222,6 +225,10 @@ typedef struct anvil_ppc_abi_ops {
      * addresses are PC-relative instead (ppc_pc_relative): no split, no
      * TOC pointer. */
     anvil_cpu_features_t pc_relative_features;
+    /* CPU features the ABI's code never uses (ppc_usable_features): ISA
+     * 3.1 prefixed instructions in the 32-bit ABI, which GCC and LLVM also
+     * enable for 64-bit code only. */
+    anvil_cpu_features_t unusable_features;
     void (*emit_indirect_call)(ppc_mir_emit_t *emit, const char *target_reg);
     bool (*classify_aggregate)(anvil_type_t *type, bool is_return, ppc_agg_plan_t *plan);
 
@@ -315,6 +322,9 @@ void ppc_symbol_operand(ppc_mir_emit_t *emit, const char *symbol, int64_t addend
 /* Whether the ABI addresses symbols from the instruction on a CPU with
  * `features` (ppc_abi_ops_t.pc_relative_features). */
 bool ppc_pc_relative(const anvil_ppc_target_desc_t *desc, anvil_cpu_features_t features);
+/* `features` without those the ABI never uses (ppc_abi_ops_t.unusable_features): what
+ * lowering leaves in the MachineIR function, allocation and the printer read. */
+anvil_cpu_features_t ppc_usable_features(const anvil_ppc_target_desc_t *desc, anvil_cpu_features_t features);
 /* Whether the ABI and the relocation model build symbol addresses in two
  * parts (ppc_abi_ops_t.symbol_high), and both parts into dst. */
 bool ppc_symbol_splits(const ppc_mir_emit_t *emit);

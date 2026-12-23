@@ -458,6 +458,11 @@ static void ppc_emit_sign_extend_loaded_byte(ppc_mir_emit_t *emit, const anvil_m
     }
 }
 
+anvil_cpu_features_t ppc_usable_features(const anvil_ppc_target_desc_t *desc, anvil_cpu_features_t features)
+{
+    return features & ~desc->abi_ops->unusable_features;
+}
+
 bool ppc_pc_relative(const anvil_ppc_target_desc_t *desc, anvil_cpu_features_t features)
 {
     anvil_cpu_features_t needed = desc->abi_ops->pc_relative_features;
@@ -1247,11 +1252,6 @@ static bool ppc_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
     }
 }
 
-/* The count of a doubleword shift left by a constant, or of a multiply by
- * a power of two (printed as that shift), at `index`; -1 for anything
- * else. */
-static int ppc_left_shift_count(const ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info);
-
 /* c - x as subfic (ppc_takes_immediate). */
 static bool ppc_lhs_immediate(const ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, int64_t *out)
 {
@@ -1274,6 +1274,9 @@ static bool ppc_rhs_immediate(const ppc_mir_emit_t *emit, size_t index, const an
     return true;
 }
 
+/* The count of a doubleword shift left by a constant, or of a multiply by
+ * a power of two (printed as that shift), at `index`; -1 for anything
+ * else. */
 static int ppc_left_shift_count(const ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info)
 {
     int64_t imm;
@@ -1861,14 +1864,27 @@ static void ppc_emit_cr_bit_value(ppc_mir_emit_t *emit, const char *dst, int bit
     }
 }
 
-/* Whether FPR `vreg` holds +0.0 or -0.0. */
-static bool ppc_fp_zero(const ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
+/* Whether FPR `vreg` holds a constant, and (`zero`) whether it is +0.0 or -0.0. */
+static bool ppc_fp_known(const ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg, bool *zero)
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->mir, vreg);
     uint64_t bits;
     if (!info || !anvil_mir_isel_fp_constant(&emit->isel, vreg, &bits))
         return false;
-    return !(bits & anvil_opt_width_mask(info->size_bits <= 32 ? 32 : 64) >> 1);
+    *zero = !(bits & anvil_opt_width_mask(info->size_bits <= 32 ? 32 : 64) >> 1);
+    return true;
+}
+
+static bool ppc_fp_zero(const ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
+{
+    bool zero;
+    return ppc_fp_known(emit, vreg, &zero) && zero;
+}
+
+static bool ppc_fp_nonzero(const ppc_mir_emit_t *emit, anvil_mir_vreg_t vreg)
+{
+    bool zero;
+    return ppc_fp_known(emit, vreg, &zero) && !zero;
 }
 
 /* FP compares from VSX's ordered cmpeq, cmpge and cmpgt (all ones where
@@ -1886,8 +1902,9 @@ static const anvil_mir_cond_table_t ppc_vsx_fp_compares = {ppc_vsx_fp_compare_co
  * xscmpeqdp/xscmpgtdp/xscmpgedp, all ones where the ordered compare holds,
  * zeros on a NaN) choosing an arm by xxsel; or fsel, x >= 0 ? p : q with
  * -0 >= 0 and a NaN taking q, for a compare with zero.  xsmaxcdp and
- * xsmincdp are not used: a > b ? a : b must give b for +0 and -0, and
- * implementations disagree on equal zeros (qemu gives a). */
+ * xsmincdp take a bound by a nonzero constant only: between two variables
+ * a > b ? a : b must give b for +0 and -0, and implementations disagree on
+ * equal zeros (qemu gives a). */
 static bool ppc_fp_select_plan(const ppc_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info, ppc_fp_select_t *plan)
 {
     anvil_mir_instr_info_t select;
@@ -1907,12 +1924,26 @@ static bool ppc_fp_select_plan(const ppc_mir_emit_t *emit, size_t index, const a
         if (!anvil_mir_vector_fcmp(&ppc_vsx_fp_compares, pred, &mask) || mask.constant || mask.compares.count != 1)
             return false;
         const anvil_mir_cond_code_t *code = mask.compares.code[0];
+        plan->kind = PPC_FP_SELECT_MASK;
         snprintf(plan->op, sizeof(plan->op), "xs%sdp", code->name);
         plan->left = code->value ? y : x;
         plan->right = code->value ? x : y;
         if (mask.invert) {
             plan->yes = no;
             plan->no = yes;
+        }
+        /* l > r ? l : r is xsmaxcdp l, r and l > r ? r : l xsmincdp r, l
+         * (NaN gives the second operand, as the select its other arm); >=
+         * differs only where l == r, the same bits unless both are zeros,
+         * which a nonzero constant operand rules out. */
+        anvil_mir_vreg_t l = plan->left, r = plan->right;
+        bool arms = (plan->yes == l && plan->no == r) || (plan->yes == r && plan->no == l);
+        if (code->outcomes != MIR_EQ && arms && (ppc_fp_nonzero(emit, l) || ppc_fp_nonzero(emit, r))) {
+            bool max = plan->yes == l;
+            plan->kind = PPC_FP_SELECT_BOUND;
+            snprintf(plan->op, sizeof(plan->op), max ? "xsmaxcdp" : "xsmincdp");
+            plan->left = max ? l : r;
+            plan->right = max ? r : l;
         }
         return true;
     }
@@ -1923,7 +1954,7 @@ static bool ppc_fp_select_plan(const ppc_mir_emit_t *emit, size_t index, const a
     bool fails = (zero_right && pred == ANVIL_FCMP_ULT) || (zero_left && pred == ANVIL_FCMP_UGT);
     if (!(emit->features & ANVIL_FEATURE_PPC_GFXOPT) || !(holds || fails))
         return false;
-    snprintf(plan->op, sizeof(plan->op), "fsel");
+    plan->kind = PPC_FP_SELECT_FSEL;
     plan->left = zero_right ? x : y;
     if (fails) {
         plan->yes = no;
@@ -1939,7 +1970,7 @@ static void ppc_emit_fp_select(ppc_mir_emit_t *emit, const anvil_mir_instr_info_
                                       *no = ppc_assignment_checked(emit, plan->no), *left = ppc_assignment_checked(emit, plan->left);
     if (!to || !yes || !no || !left)
         return;
-    if (strcmp(plan->op, "fsel") == 0) {
+    if (plan->kind == PPC_FP_SELECT_FSEL) {
         anvil_strbuf_appendf(&emit->code, "\tfsel %s, %s, %s, %s\n", ppc_fpr_names[to->phys_reg], ppc_fpr_names[left->phys_reg],
                              ppc_fpr_names[yes->phys_reg], ppc_fpr_names[no->phys_reg]);
         return;
@@ -1947,6 +1978,11 @@ static void ppc_emit_fp_select(ppc_mir_emit_t *emit, const anvil_mir_instr_info_
     const anvil_regalloc_assignment_t *right = ppc_assignment_checked(emit, plan->right);
     if (!right)
         return;
+    if (plan->kind == PPC_FP_SELECT_BOUND) {
+        anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", plan->op, ppc_fpr_vsr(to->phys_reg), ppc_fpr_vsr(left->phys_reg),
+                             ppc_fpr_vsr(right->phys_reg));
+        return;
+    }
     /* xxsel takes its second source where the mask is one. */
     const char *mask = ppc_vector_vsr(PPC_VECTOR_TEMP);
     anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", plan->op, mask, ppc_fpr_vsr(left->phys_reg), ppc_fpr_vsr(right->phys_reg));
@@ -2824,21 +2860,20 @@ static void ppc_emit_native_conversion(ppc_mir_emit_t *emit, anvil_mir_opcode_t 
         bool wide = dst_info->size_bits > 32;
         const char *convert = is_unsigned ? (fpcvt ? (ppc_form(PPC_TO_UNSIGNED, wide)) : "fctidz") : (ppc_form(PPC_TO_INTEGER, wide));
         anvil_strbuf_appendf(&emit->code, "\t%s %%f0, %s\n", convert, source);
-        /* The integer is the doubleword, or its low-order word. */
-        bool sign_word = !is_unsigned && dst_info->size_bits > 16 && ppc_is_64(emit);
+        /* The integer is the doubleword, or its low-order word: a word's
+         * readers read only the word (an extension to 64 bits is its own
+         * instruction). */
         if (direct) {
             anvil_strbuf_appendf(&emit->code, "\t%s %s, %%f0\n", wide ? "mffprd" : "mffprwz", dst);
             if (wide)
                 return;
-            if (sign_word)
-                anvil_strbuf_appendf(&emit->code, "\textsw %s, %s\n", dst, dst);
         } else {
             ppc_emit_local_access(emit, "stfd", "%f0", slot);
             if (wide) {
                 ppc_emit_local_access(emit, ppc_register_form(emit, PPC_LOAD), dst, slot);
                 return;
             }
-            ppc_emit_local_access(emit, sign_word ? "lwa" : "lwz", dst, ppc_scratch_word(emit, true));
+            ppc_emit_local_access(emit, "lwz", dst, ppc_scratch_word(emit, true));
         }
         /* Keep the register canonical for its width, as loads do. */
         if (dst_info->size_bits <= 8)
@@ -3630,7 +3665,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     emit.rotate_target = emit.rotate_skip = emit.madd_target = emit.extswsli_target = emit.fp_select.select = SIZE_MAX;
     anvil_mir_isel_carry_state_init(&emit.carry);
     emit.desc = desc;
-    emit.features = features;
+    emit.features = ppc_usable_features(desc, features);
     emit.reloc = reloc == ANVIL_RELOC_DEFAULT ? ANVIL_RELOC_STATIC : reloc;
     emit.fused_bit = -1;
     emit.test_at = SIZE_MAX;

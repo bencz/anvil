@@ -147,6 +147,7 @@ const ppc_abi_ops_t ppc_elf32_abi_ops = {
     .symbol_high = "@ha",
     .symbol_low = "@l",
     .split_static_only = true,
+    .unusable_features = ANVIL_FEATURE_PPC_PREFIXED | ANVIL_FEATURE_PPC_PCREL,
     .emit_indirect_call = emit_indirect_call,
     .classify_aggregate = classify_aggregate,
     .assign_word = assign_word,
