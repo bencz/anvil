@@ -1897,7 +1897,7 @@ static void ppc_emit_carry_step(ppc_mir_emit_t *emit, const anvil_mir_instr_info
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", carry.subtract ? "addme" : "addze", step, x);
 }
 
-bool ppc_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+bool ppc_tests_result(const void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     (void)user;
     (void)mir;

@@ -1890,8 +1890,10 @@ static void test_mainframe_word_pairs(void)
 }
 
 /* Immediate operands follow the CPU model: no AHI/CHI on S/370 (literal or
- * register forms), AHI/CHI from the S/390 relative-and-immediate facility,
- * NILF/XILF with the z9 extended immediates; a compare feeding a branch
+ * register forms), CHI from the S/390 relative-and-immediate facility,
+ * NILF/XILF with the z9 extended immediates; under the MVS linkage an add
+ * of a constant is logical (LHI into R0 and ALR, ALFI with the extended
+ * immediates: doc/MAINFRAME.md, the program mask); a compare feeding a branch
  * branches on the condition code. */
 static void test_mainframe_immediates_follow_cpu_model(void)
 {
@@ -1902,8 +1904,8 @@ static void test_mainframe_immediates_follow_cpu_model(void)
         const char *absent;
     } cases[] = {
         { ANVIL_ARCH_S370, ANVIL_CPU_S370_BASE, { "C     ", "=F'100'", "N     " }, "AHI" },
-        { ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, { "CHI   ", "AHI   ", "N     " }, "NILF" },
-        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, { "CIJNL R2,100,", "AHI   ", "NILF  " }, "=F'65280'" },
+        { ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, { "CHI   ", "LHI   R0,7\n         ALR   R", "N     " }, "AHI" },
+        { ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, { "CIJNL R2,100,", "ALFI  R", "NILF  " }, "=F'65280'" },
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         anvil_ctx_t *ctx = new_mainframe_ctx(cases[c].arch);

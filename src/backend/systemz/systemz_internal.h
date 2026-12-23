@@ -88,7 +88,9 @@ bool anvil_systemz_indexed_displacement(anvil_backend_t *be, int64_t displacemen
 /* anvil_backend_ops_t.select_spreads_constant_adds: a select copies one arm
  * and loads the other on condition (LOCGR, or a branch around a copy),
  * and with the distinct-operands facility (z196) an add of a constant
- * writes another register in one AHIK; without it the add needs a copy. */
+ * writes another register in one instruction (AHIK, or ALHSIK where the
+ * linkage does not keep the overflow mask off); without it the add needs
+ * a copy. */
 bool anvil_systemz_select_spreads_constant_adds(anvil_backend_t *be);
 /* LOCR and LOCGR (load on condition, z196) select general registers;
  * before them a select copies one arm and branches around the other. */
@@ -410,6 +412,11 @@ typedef struct anvil_systemz_abi_ops {
     /* The prologue saves every general register whatever the function
      * writes (MVS: STM R14,R12 into the caller's save area). */
     bool saves_every_gpr;
+    /* The PSW's fixed-point-overflow mask is off in every function (the
+     * s390x ELF ABI: the program mask is zero on entry and exit), so the
+     * arithmetic forms (AHI, LCR) may wrap; without it the printer adds
+     * and negates with the logical forms, which never interrupt. */
+    bool overflow_masked;
     /* Aggregates.  A BYVAL argument's parameter-list slot holds the address
      * of a copy the caller makes for that call (and the callee may modify);
      * an SRET result is written through the hidden first argument, which
@@ -749,10 +756,6 @@ bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainfram
 /* anvil_mir_keeps_flags_fn of the printer (`user`: the printer, or NULL
  * before allocation). */
 bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
-/* anvil_mir_tests_result_fn of the printer: and, or and xor set the
- * condition code from their result, and so do adds and subtracts of an
- * immediate (AHI, AGHI, AFI). */
-bool systemz_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
 
 /* How the printer writes a scalar row (anvil_vector_isa_t.form): a high
  * half through the R0/R1 pair (the multiplicand copied into R1), as the

@@ -70,9 +70,9 @@ bool systemz_far_branch_long(const systemz_emit_t *emit)
 }
 
 /* Instruction lengths by format: RR (and the extended mnemonics of BCR) two
- * bytes; RXY, RSY, RIL, RIE, RXE, SIL, SIY and SS six; the rest (RX, RS,
- * RI, RRE, RRF, RRD, SI) four.  A compare and branch (RIE) is six whatever
- * its condition suffix. */
+ * bytes; RXY, RSY, RIL, RIE, RXE, SIL, SIY, SS and the vector formats six;
+ * the rest (RX, RS, RI, RRE, RRF, RRD, SI) four.  A compare and branch
+ * (RIE) is six whatever its condition suffix. */
 static const char *const systemz_two_byte[] = {
     "LR",  "AR",  "SR",  "MR",  "DR",  "NR",  "OR",  "XR",  "CR",  "CLR", "LTR", "LCR", "LPR", "LNR", "BR",  "BCR",  "BALR", "BASR",
     "ALR", "SLR", "LDR", "LER", "ADR", "AER", "SDR", "SER", "MDR", "MER", "DDR", "DER", "CDR", "CER", "LTDR", "LTER", "LCDR", "LCER",
@@ -84,16 +84,17 @@ static const char *const systemz_six_byte[] = {
     "ALG",   "SLG",   "NG",    "OG",    "XG",    "CG",    "CLG",   "MSG",   "ALY",   "SLY",   "NY",    "OY",    "XY",    "CY",
     "CLY",   "LT",    "LTG",   "LAY",   "BCTG",  "CVBG",  "CVDG",  "LARL",  "BRASL", "BRCL",  "LGFI",  "LLILF", "IILF",
     "NILF",  "OILF",  "XILF",  "AFI",   "AGFI",  "ALFI",  "ALGFI", "SLFI",  "CFI",   "CGFI",  "CLFI",  "CLGFI", "MSFI",  "MSGFI",
-    "MVHHI", "MVHI",  "MVGHI", "MVIY",  "RISBG", "AHIK",  "AGHIK", "AEB",   "ADB",   "SEB",   "SDB",   "MEEB",  "MDB",   "DEB",
+    "MVHHI", "MVHI",  "MVGHI", "MVIY",  "RISBG", "AHIK",  "AGHIK", "ALHSIK", "ALGHSIK", "SLGFI", "AEB",   "ADB",   "SEB",   "SDB",   "MEEB",  "MDB",   "DEB",
     "DDB",   "CEB",   "CDB",   "MVC",   "CLC",   "NC",    "OC",    "XC",    "MVZ",   "MVN",   "MVO",   "PACK",  "UNPK",  "ZAP",
     "AP",    "SP",    "MP",    "DP",    "CP",    "ED",    "EDMK",  "TR",    "TRT",   "SRP",   "LRV",   "LRVG",  "STRV",  "STRVG",
     "LRL",   "LGRL",  "LGFRL", "LLGFRL", "LHRL", "LGHRL", "LLHRL", "LLGHRL", "STRL", "STGRL", "STHRL", "LLH",   "LOCHI", "LOCGHI",
+    "CHHSI", "CHSI",  "CGHSI", "CLHHSI", "CLFHSI", "CLGHSI", "CLIY", "NIY",   "OIY",   "XIY",   "ALSI",  "ALGSI",
 };
 /* Six bytes whatever the suffix: compare and branch (RIE) by its
  * condition, and the vector facility's instructions (VRR, VRX, VRI, VRS
- * and VRV formats, all beginning with V).  The branches on condition (BRC,
- * BRCL) are counted where they are printed. */
-static const char *const systemz_six_byte_prefixes[] = {"CRJ", "CGRJ", "CLRJ", "CLGRJ", "CIJ", "CGIJ", "CLIJ", "CLGIJ", "V"};
+ * and VRV formats, all beginning with V, their scalar forms with WF).  The
+ * long branches on condition (BRCL) are counted where they are printed. */
+static const char *const systemz_six_byte_prefixes[] = {"CRJ", "CGRJ", "CLRJ", "CLGRJ", "CIJ", "CGIJ", "CLIJ", "CLGIJ", "V", "WF"};
 
 static bool systemz_in(const char *const *names, size_t count, const char *mnemonic)
 {

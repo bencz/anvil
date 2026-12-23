@@ -1665,10 +1665,11 @@ static void test_counted_loop_with_breaks(void)
         {ANVIL_ARCH_PPC64LE, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd", ANVIL_ABI_DEFAULT},
         {ANVIL_ARCH_PPC64, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd", ANVIL_ABI_DEFAULT},
         {ANVIL_ARCH_PPC32, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd", ANVIL_ABI_DEFAULT},
-        {ANVIL_ARCH_ZARCH, true, NULL, "BRCTG ", "LCGR ", NULL, NULL, ANVIL_ABI_DEFAULT},
-        {ANVIL_ARCH_S390, true, NULL, "BRCT ", "LCR ", NULL, NULL, ANVIL_ABI_DEFAULT},
-        {ANVIL_ARCH_S370_XA, true, NULL, "BCT ", "LCR ", NULL, NULL, ANVIL_ABI_DEFAULT},
-        {ANVIL_ARCH_S370, true, NULL, "BCT ", "LCR ", NULL, NULL, ANVIL_ABI_DEFAULT},
+        /* The MVS linkage negates by the complement plus one (R271). */
+        {ANVIL_ARCH_ZARCH, true, NULL, "BRCTG ", "=X'FFFFFFFFFFFFFFFF'", NULL, NULL, ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_S390, true, NULL, "BRCT ", "=X'FFFFFFFF'", NULL, NULL, ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_S370_XA, true, NULL, "BCT ", "=X'FFFFFFFF'", NULL, NULL, ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_S370, true, NULL, "BCT ", "=X'FFFFFFFF'", NULL, NULL, ANVIL_ABI_DEFAULT},
         /* Linux s390x: every statement in the GNU syntax, the counter's
          * copy from j's register included (no HLASM line). */
         {ANVIL_ARCH_ZARCH, true, NULL, "\tbrctg\t", "\tlcgr\t", NULL, NULL, ANVIL_ABI_SYSV},

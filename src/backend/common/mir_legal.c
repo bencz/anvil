@@ -374,7 +374,7 @@ bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *tar
            anvil_mir_optimize_before_allocation(mir, target->address_mode, target->expensive_constant, target->mir_user) &&
            anvil_mir_fold_memory_updates(mir, target->memory_update, target->mir_user) && anvil_mir_order_blocks(mir) &&
            anvil_mir_coalesce_copies(mir) && anvil_mir_split_early_return(mir) &&
-           anvil_mir_sink_tested_operations(mir, target->tests_result, NULL) && mir_schedule(mir, target) &&
+           anvil_mir_sink_tested_operations(mir, target->tests_result, user) && mir_schedule(mir, target) &&
            (!target->annotate_printer || target->annotate_printer(mir, user)) && anvil_mir_materialize_frame_addresses(mir) &&
            target->verify(mir, user) && target->mark_registerless(mir, user) && anvil_mir_hoist_materialized_constants(mir) && anvil_mir_merge_block_constants(mir) &&
            anvil_regalloc_allocate(mir, target->configs, target->num_configs, target->scratch_configs, target->num_scratch_configs) &&

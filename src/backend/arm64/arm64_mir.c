@@ -763,7 +763,7 @@ static bool mir_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t inde
 
 /* anvil_mir_tests_result_fn: adds, subs and ands set NZCV from their
  * result (an and with a mask prints as tst or a bit test). */
-static bool mir_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+static bool mir_tests_result(const void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     (void)user;
     (void)mir;

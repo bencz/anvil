@@ -445,10 +445,13 @@ static const idiom_case_t cases[] = {
     {ANVIL_ARCH_PPC64LE, 0, ABS32, "\tsrawi %r0, ", ", 31", "\tisel "},
     {ANVIL_ARCH_PPC64, 0, ABS64, "\tsradi %r0, ", ", 63", "\tisel "},
     {ANVIL_ARCH_PPC32, 0, ABS64, "\tsrawi ", ", 31", "\tisel "},
-    {ANVIL_ARCH_ZARCH, 0, ABS32, Z "LPR ", NULL, Z "LCR "},
-    {ANVIL_ARCH_ZARCH, 0, ABS64, Z "LPGR ", NULL, Z "LCGR "},
-    {ANVIL_ARCH_S390, 0, ABS32, Z "LPR ", NULL, Z "LCR "},
-    {ANVIL_ARCH_S370, 0, ABS32, Z "LPR ", NULL, Z "LCR "},
+    /* The MVS linkages leave the fixed-point overflow unmasked, where LPR
+     * of the most negative value would interrupt: the sign mask, its XOR
+     * and a logical subtract (Linux s390x's LPR/LPGR: systemz_elf_regression). */
+    {ANVIL_ARCH_ZARCH, 0, ABS32, Z "SRA ", ",31", Z "LPR "},
+    {ANVIL_ARCH_ZARCH, 0, ABS64, Z "SRAG ", ",63", Z "LPGR "},
+    {ANVIL_ARCH_S390, 0, ABS32, Z "SRA ", ",31", Z "LPR "},
+    {ANVIL_ARCH_S370, 0, ABS32, Z "SRA ", ",31", Z "LPR "},
     {ANVIL_ARCH_S390, 0, ABS64, Z "SRA ", ",31", Z "LCR "},
     /* An absolute value whose negation is no-wrap is never negative: its
      * quotient by 4 a logical shift (no rounding fixup), its sign extension

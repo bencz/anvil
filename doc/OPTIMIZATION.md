@@ -2051,7 +2051,8 @@ the module is not optimized by the run that is under way.
 ```hlasm
 TEST_CONST_FOLD$ENTRY DS    0H
          LA    R2,3            Load constant 3
-         AHI   R2,5            Add 5
+         LHI   R0,5            Add 5, logically (doc/MAINFRAME.md, "The program mask")
+         ALR   R2,R0
          LR    R15,R2          Result in R15
 ```
 

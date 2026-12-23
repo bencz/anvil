@@ -3730,7 +3730,7 @@ static bool mir_follows_its_borrow(const anvil_mir_func_t *func, size_t at)
  * passes (writing its operands or result, calling, clobbering).  SIZE_MAX
  * when there is none. */
 static size_t mir_zero_tested_definition(const anvil_mir_func_t *func, size_t index, const size_t *single, anvil_mir_tests_result_fn tests_result,
-                                         void *user)
+                                         const void *user)
 {
     const anvil_mir_instr_t *compare = &func->instrs[index];
     if ((compare->op != ANVIL_MIR_OP_CMP_EQ && compare->op != ANVIL_MIR_OP_CMP_NE) || compare->num_uses != 2 || compare->uses[0] >= func->num_vregs ||
@@ -3812,7 +3812,7 @@ bool anvil_mir_sink_compares(anvil_mir_func_t *func)
     return true;
 }
 
-bool anvil_mir_sink_tested_operations(anvil_mir_func_t *func, anvil_mir_tests_result_fn tests_result, void *user)
+bool anvil_mir_sink_tested_operations(anvil_mir_func_t *func, anvil_mir_tests_result_fn tests_result, const void *user)
 {
     if (!func || !tests_result || func->assignments || !func->num_vregs || func->num_instrs < 2)
         return func != NULL;

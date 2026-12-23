@@ -1244,7 +1244,7 @@ static bool arith_keeps_flags(const x86_gas_t *gas, size_t index, const anvil_mi
     return dst >= 0 && a >= 0 && (b_imm || b >= 0) && arith_lea(info, dst, a, b, b_imm, imm, width, carries, &shift);
 }
 
-bool x86_gas_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+bool x86_gas_tests_result(const void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     (void)user;
     (void)mir;

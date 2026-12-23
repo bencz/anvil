@@ -700,6 +700,7 @@ const systemz_abi_ops_t systemz_elf64_abi_ops = {
     .call_fpr_clobbers = ELF_CALL_FPR_CLOBBERS,
     .call_vector_clobbers = ELF_CALL_VECTOR_CLOBBERS,
     .call_vector_partial = ELF_CALL_VECTOR_PARTIAL,
+    .overflow_masked = true,
     .sret_returns_address = false,
     .pair_low_gpr = -1,
     .sibling_calls = true,

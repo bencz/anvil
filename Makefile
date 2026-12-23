@@ -310,6 +310,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/backend_dispatch_regression \
 	$(BUILD_DIR)/tests/mainframe_mir_lowering_regression \
 	$(BUILD_DIR)/tests/systemz_elf_regression \
+	$(BUILD_DIR)/tests/systemz_length_regression \
 	$(BUILD_DIR)/tests/systemz_vector_regression \
 	$(BUILD_DIR)/tests/fcmp_backend_regression \
 	$(BUILD_DIR)/tests/isel_immediates_regression \

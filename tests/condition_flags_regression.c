@@ -1519,10 +1519,10 @@ static void test_constant_arm_fixed_after_marking(void)
  * down to its test (anvil_mir_sink_tested_operations), where the flags of its own
  * result decide the branch: `expected` is printed, `absent` (a test of n
  * of its own) is not. */
-static void test_step_moves_to_its_test(anvil_arch_t arch, anvil_cpu_model_t cpu, const char *expected, const char *absent)
+static void test_step_moves_to_its_test(anvil_arch_t arch, anvil_abi_t abi, anvil_cpu_model_t cpu, const char *expected, const char *absent)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
-    bool valid = ctx && (cpu == ANVIL_CPU_GENERIC || anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK);
+    bool valid = ctx && (cpu == ANVIL_CPU_GENERIC || anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK) && (abi == ANVIL_ABI_DEFAULT || anvil_ctx_set_abi(ctx, abi) == ANVIL_OK);
     anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
     anvil_module_t *module = anvil_module_create(ctx, "steps");
     bool wide = ctx && anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
@@ -1626,7 +1626,7 @@ static void test_negation_flags(void)
     }
 }
 
-static bool adds_only(void *user, const anvil_mir_func_t *func, size_t index, const anvil_mir_instr_info_t *info)
+static bool adds_only(const void *user, const anvil_mir_func_t *func, size_t index, const anvil_mir_instr_info_t *info)
 {
     (void)user;
     (void)func;
@@ -1716,14 +1716,16 @@ int main(void)
     test_cases(cases, sizeof(cases) / sizeof(cases[0]), ANVIL_ABI_DEFAULT);
     test_cases(gnu_systemz_cases, sizeof(gnu_systemz_cases) / sizeof(gnu_systemz_cases[0]), ANVIL_ABI_SYSV);
     test_tested_operations_follow_the_target();
-    test_step_moves_to_its_test(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\tsubq $2, %rdi\n\tj", "\ttestq %rdi");
-    test_step_moves_to_its_test(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "\tsubl $2, ", "\ttestl");
-    test_step_moves_to_its_test(ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, "\tcbnz x", NULL);
-    test_step_moves_to_its_test(ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, "\taddic. ", "\tcmpwi");
-    test_step_moves_to_its_test(ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, "\taddic. ", "\tcmpdi");
-    test_step_moves_to_its_test(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "\taddic. ", "\tcmpdi");
-    test_step_moves_to_its_test(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, "AGHI ", "LTGR");
-    test_step_moves_to_its_test(ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, "AHI ", "LTR");
+    test_step_moves_to_its_test(ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, "\tsubq $2, %rdi\n\tj", "\ttestq %rdi");
+    test_step_moves_to_its_test(ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, ANVIL_CPU_X86_PENTIUM4, "\tsubl $2, ", "\ttestl");
+    test_step_moves_to_its_test(ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, "\tcbnz x", NULL);
+    test_step_moves_to_its_test(ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, "\taddic. ", "\tcmpwi");
+    test_step_moves_to_its_test(ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, "\taddic. ", "\tcmpdi");
+    test_step_moves_to_its_test(ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, ANVIL_CPU_PPC64_POWER9, "\taddic. ", "\tcmpdi");
+    test_step_moves_to_its_test(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z196, "\taghi\t%r", "\tltgr\t");
+    /* The MVS linkage's logical forms leave no code for zero alone: the step stays, the test is its own. */
+    test_step_moves_to_its_test(ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z196, "SLGFI ", "AGHI ");
+    test_step_moves_to_its_test(ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, " CHI   R", "AHI ");
     test_flag_rules();
     test_negation_flags();
     test_form_cases();

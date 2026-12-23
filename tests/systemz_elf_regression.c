@@ -1352,7 +1352,8 @@ static void test_long_counted_loops(void)
         const char *branch, *short_branch;
     } cases[] = {
         {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, true, 6700, ",-1\n\tjgne\t.L5steps.B", "\tbrctg\t"},
-        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10, true, 6700, ",-1\n         JLNE  STEPS#B", "         BRCTG "},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10, true, 6700, ",1\n         JLNH  STEPS#B", "         BRCTG "},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, true, 6700, ",R0\n         JLNH  STEPS#B", "         BRCTG "},
         {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_S390_G5, false, 6700, "         L     R15,=A(STEPS#B1)\n         BCTR  R", "         BRCT  "},
         {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, ANVIL_CPU_S370_BASE, false, 400, "         L     R15,=A(STEPS#B1)\n         BCTR  R", "         BCT   "},
     };
@@ -1781,9 +1782,170 @@ static void test_aggregate_argument_in_register(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* -(((x + 5) ^ x) - 9) of `type`: an add of a constant into another
+ * register, one in place, a subtract of one, a negation; then whether the
+ * negation is zero (a test of the negation's condition code).  The Linux
+ * ABI keeps the program mask zero, so the arithmetic forms (AHIK, AHI,
+ * LCGR) wrap there; the MVS linkage promises no mask, so its forms are
+ * logical, which never raise the fixed-point-overflow interruption: ALHSIK
+ * (z196), ALFI/SLFI (z9 on), else the constant in R0 and ALR, and the
+ * complement plus one, then LTR for the negation's condition code. */
+static anvil_module_t *wrap_module(anvil_ctx_t *ctx, anvil_type_t *type)
+{
+    anvil_module_t *mod = anvil_module_create(ctx, "wrap");
+    anvil_type_t *params[] = {type};
+    anvil_func_t *fn = anvil_func_create(mod, "wrap", anvil_type_func(ctx, type, params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *zero = anvil_block_create(fn, "zero"), *other = anvil_block_create(fn, "other");
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    bool wide = type->size == 8;
+    anvil_value_t *five = wide ? anvil_const_i64(ctx, 5) : anvil_const_i32(ctx, 5);
+    anvil_value_t *nine = wide ? anvil_const_i64(ctx, 9) : anvil_const_i32(ctx, 9);
+    anvil_value_t *naught = wide ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0);
+    anvil_value_t *x = anvil_func_get_param(fn, 0);
+    anvil_value_t *mixed = anvil_build_xor(ctx, anvil_build_add(ctx, x, five, "a"), x, "b");
+    anvil_value_t *negated = anvil_build_neg(ctx, anvil_build_sub(ctx, mixed, nine, "c"), "d");
+    CHECK(anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, negated, naught, "none"), zero, other), "the zero test should build");
+    anvil_set_insert_point(ctx, zero);
+    CHECK(anvil_build_ret(ctx, five), "the zero arm should build");
+    anvil_set_insert_point(ctx, other);
+    CHECK(anvil_build_ret(ctx, negated), "the wrapping arithmetic should build");
+    return mod;
+}
+
+static void test_wrapping_arithmetic_never_interrupts(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_abi_t abi;
+        anvil_cpu_model_t cpu;
+        bool wide;
+        const char *present[4];
+        const char *absent[3];
+    } cases[] = {
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z196, false, {"\tahik\t", "\tahi\t", "\tlcgr\t", NULL}, {"\talhsik\t", "\tslfi\t", "\txg\t"}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z900, true, {"\taghi\t%r3,5", "\taghi\t%r3,-9", "\tlcgr\t", NULL}, {"\talgr\t", "\tslgfi\t", "\txg\t"}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z196, false, {"         ALHSIK R", "         SLFI  R", "         ALGFI R", "         LTGR  R"},
+         {"AHIK  ", "AHI   ", "LCGR  "}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z196, true, {"         ALGHSIK R", "         SLGFI R", "         ALGFI R", "         LTGR  R"},
+         {"AGHIK ", "AGHI  ", "LCGR  "}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10, true, {"         ALGFI R", "         SLGFI R", "=X'FFFFFFFFFFFFFFFF'", "         LTGR  R"},
+         {"AGHI  ", "LCGR  ", "ALGHSIK"}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, false, {"         LHI   R0,5\n         ALR   R", "         LHI   R0,-9\n         ALR   R",
+                                                                             "         ALG   R", "=FD'1'"},
+         {"AHI   ", "LCGR  ", "ALFI  "}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, true, {"         LGHI  R0,5\n         ALGR  R", "         LGHI  R0,-9\n         ALGR  R",
+                                                                            "         ALG   R", "         LTGR  R"},
+         {"AGHI  ", "LCGR  ", "ALGFI "}},
+        {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_S390_G5, false, {"         LHI   R0,5\n         ALR   R", "         X     R", "=X'FFFFFFFF'", "         AL    R"},
+         {"AHI   ", "LCR   ", "ALFI  "}},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        int before = failures;
+        anvil_ctx_t *ctx = systemz_ctx(cases[c].arch, cases[c].abi, cases[c].cpu, ANVIL_FP_UNSPECIFIED);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = wrap_module(ctx, cases[c].wide ? anvil_type_i64(ctx) : anvil_type_i32(ctx));
+        char *text = codegen(mod, "the wrapping arithmetic should emit");
+        for (int i = 0; i < 4 && cases[c].present[i]; i++)
+            check_contains(text, cases[c].present[i], "a wrapping add or negation takes the linkage's form");
+        for (int i = 0; i < 3; i++)
+            check_absent(text, cases[c].absent[i], "a wrapping add or negation takes no form the linkage leaves out");
+        dump_on_failure(before, failures != before && text ? text : NULL);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+    /* |x| of a word and a doubleword: LPR/LPGR where the linkage masks the
+     * overflow (the most negative value overflows; IR's ABS wraps), else
+     * (x ^ s) - s with the logical subtract. */
+    static const struct {
+        anvil_arch_t arch;
+        anvil_abi_t abi;
+        anvil_cpu_model_t cpu;
+        const char *present[4];
+        const char *absent[2];
+    } absolutes[] = {
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, {"\tlpr\t", "\tlpgr\t", NULL, NULL}, {"\tslr\t", "\tslgr\t"}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10, {" SRA   R", " SLR   R", " SRAG  R", " SLGR  R"}, {"LPR   ", "LPGR  "}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, {" SRA   R", " SLR   R", " SRAG  R", " SLGR  R"}, {"LPR   ", "LPGR  "}},
+        {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_S390_G5, {" SRA   R", " SLR   R", NULL, NULL}, {"LPR   ", "LPGR  "}},
+    };
+    for (size_t c = 0; c < sizeof(absolutes) / sizeof(absolutes[0]); c++) {
+        int before = failures;
+        anvil_ctx_t *ctx = systemz_ctx(absolutes[c].arch, absolutes[c].abi, absolutes[c].cpu, ANVIL_FP_UNSPECIFIED);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = anvil_module_create(ctx, "ABSOLUTE");
+        anvil_type_t *types[] = {anvil_type_i32(ctx), anvil_type_i64(ctx)};
+        static const char *const names[] = {"IABS", "LABS"};
+        for (size_t t = 0; t < 2; t++) {
+            anvil_func_t *func = anvil_func_create(mod, names[t], anvil_type_func(ctx, types[t], &types[t], 1, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+            anvil_build_ret(ctx, anvil_build_abs(ctx, anvil_func_get_param(func, 0), "magnitude"));
+        }
+        char *text = codegen(mod, "the absolute values should emit");
+        for (int i = 0; i < 4 && absolutes[c].present[i]; i++)
+            check_contains(text, absolutes[c].present[i], "an absolute value takes the linkage's form");
+        for (int i = 0; i < 2; i++)
+            check_absent(text, absolutes[c].absent[i], "an absolute value takes no form that may interrupt under the linkage");
+        dump_on_failure(before, failures != before && text ? text : NULL);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* S/370's HFP conversion of a negative word takes its magnitude: the
+ * complement plus one from literals (no extended immediates), then LTR,
+ * never LCR, whose negation of the most negative word would interrupt. */
+static void test_hfp_conversion_negates_logically(void)
+{
+    anvil_ctx_t *ctx = systemz_ctx(ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, ANVIL_CPU_S370_BASE, ANVIL_FP_UNSPECIFIED);
+    if (!ctx)
+        return;
+    anvil_module_t *mod = anvil_module_create(ctx, "hfp");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *f64 = anvil_type_f64(ctx);
+    anvil_type_t *params[] = {i32};
+    anvil_func_t *fn = anvil_func_create(mod, "widen", anvil_type_func(ctx, f64, params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    CHECK(anvil_build_ret(ctx, anvil_build_sitofp(ctx, anvil_func_get_param(fn, 0), f64, "d")), "the conversion should build");
+    char *text = codegen(mod, "the HFP conversion should emit");
+    check_contains(text, "         X     R0,=X'FFFFFFFF'\n         AL    R0,=F'1'\n         LTR   R0,R0\n",
+                   "the HFP conversion negates by the complement plus one");
+    check_absent(text, "         LCR   ", "the HFP conversion takes no LCR");
+    free(text);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
+/* A 31-bit unsigned division, bit by bit before z/Architecture: the
+ * remainder less the divisor (both past 2^31 for 0xFFFFFFFF / 0x80000001)
+ * is a logical subtract, which never interrupts. */
+static void test_bitwise_division_subtracts_logically(void)
+{
+    anvil_ctx_t *ctx = systemz_ctx(ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_S390_G5, ANVIL_FP_UNSPECIFIED);
+    if (!ctx)
+        return;
+    anvil_module_t *mod = anvil_module_create(ctx, "udiv");
+    anvil_type_t *u32 = anvil_type_u32(ctx);
+    anvil_type_t *params[] = {u32, u32};
+    anvil_func_t *fn = anvil_func_create(mod, "udiv", anvil_type_func(ctx, u32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    CHECK(anvil_build_ret(ctx, anvil_build_udiv(ctx, anvil_func_get_param(fn, 0), anvil_func_get_param(fn, 1), "q")), "the division should build");
+    char *text = codegen(mod, "the bitwise division should emit");
+    check_contains(text, "         SLR   R0,", "the bitwise division subtracts the divisor logically");
+    check_absent(text, "         SR    R0,", "the bitwise division takes no arithmetic subtract");
+    free(text);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     test_aggregate_argument_in_register();
+    test_wrapping_arithmetic_never_interrupts();
+    test_bitwise_division_subtracts_logically();
+    test_hfp_conversion_negates_logically();
     test_linux_form_is_selected_by_the_abi();
     test_linux_calls_and_frames();
     test_linux_variadic_callee();

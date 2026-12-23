@@ -304,7 +304,9 @@ Further open items found during source review:
   facility; HLASM's extended mnemonics `JL<cond>` and `JLU`, GNU as's
   `jg<cond>` and `jg`: HLASM's `JLE` is GNU as's `jge`), a compare and branch
   becoming its compare (`CR`, `CHI`, `CLFI`...) before it and a counted loop's
-  step an `AHI`/`AGHI` of -1; on S/390 (a 31-bit target, whatever its CPU) the
+  step an add of -1 (`AHI`/`AGHI`, or under the MVS linkage `SLFI`/`SLGFI`
+  of 1 or `LHI R0,-1` and `ALR`: "The program mask" below); on S/390 (a
+  31-bit target, whatever its CPU) the
   based form through R15 (a counted loop's `BCTR` through it), its address
   constant joining the pool only when the form replaces the near one. The pool
   itself must stay within its base's 4 KB; a function whose pool would not is
@@ -330,6 +332,55 @@ reorganization. ISA validation should use the applicable edition of the
 [z/Architecture Principles of Operation, SA22-7832-14](https://www.ibm.com/docs/en/module_1678991624569/pdf/SA22-7832-14.pdf?cp=HW11W)
 and the original [System/370 Principles of Operation, GA22-7000-0](https://www.bitsavers.org/pdf/ibm/370/princOps/GA22-7000-0_370_Principles_Of_Operation_Jun70.pdf).
 The latter is an IBM manual hosted in the Bitsavers archive.
+
+## The program mask
+
+The PSW's program mask (bits 20 to 23: fixed-point overflow, decimal
+overflow, HFP exponent underflow, HFP significance) decides whether the
+signed arithmetic (`AR`, `AHI`, `AHIK`, `SR`, `LCR`, their G forms)
+interrupts on an overflow; the logical forms (`ALR`, `ALFI`, `SLFI`,
+`ALHSIK`...) never do, nor do the multiplies (`MSR`, `MHI`), which set no
+condition code. An IR `add` without no-wrap flags wraps, so a form that may
+interrupt is printed only where the linkage guarantees the mask off
+(`overflow_masked` in `systemz_abi_ops_t`):
+
+- Linux s390x guarantees it: the zSeries ELF ABI supplement (IBM
+  `s390x-abi`, `lzsabi.tex`, version 1.7) states "The program mask pm must
+  be zero before entering and before leaving a function", and the kernel
+  starts a process with it zero (`start_thread` in
+  `arch/s390/include/asm/processor.h` sets `PSW_USER_BITS`, which holds no
+  `PSW_MASK_PM` bit). clang and GCC print `AR`, `AHI` and `LCR` for wrapping
+  C adds and negations. The Linux form keeps `AHI`/`AHIK`, whose condition
+  code 0 means a zero result, so a test of the sum against zero reads it.
+- The MVS arena linkage does not: z/OS MVS Programming, Assembler Services
+  Guide (SA23-1368), says only that the mask bits "are usually off" when
+  MVS gives a program control, Language Environment sets them per language
+  (masked for C and COBOL, fixed-point overflow on for Fortran and older
+  PL/I), and an ATTACHed task's initial mask is not documented. Its adds of
+  a constant are logical: `ALHSIK`/`ALGHSIK` into another register (the
+  distinct-operands facility, z196), `ALFI`/`ALGFI` or `SLFI`/`SLGFI` for a
+  negative constant (the extended immediates, z9; any 32-bit constant, as
+  the Linux form takes `AFI`/`AGFI` beyond a halfword), else `LHI R0,c` and
+  `ALR` (no literal, of which a long function or a far branch would need
+  too many); a zero result sets their condition code 2, which no zero test
+  reads, except a counted loop's far step (`SLFI`/`SLGFI` of 1, or `LHI R0,-1`
+  and `ALR`), which branches on it. A negation is the complement (`X`/`XG`
+  of a literal of ones) plus one (`ALFI`, or `AL` of a literal), then
+  `LTR`, which leaves `LCR`'s condition code for a zero test of the result;
+  the HFP conversions negate the same way. An integer absolute value is not
+  `LPR`/`LPGR` (which the Linux form prints) but `(x ^ s) - s`, s the sign
+  by `SRA`/`SRAG`, subtracted by `SLR`/`SLGR`: the cost hook prices no
+  scalar integer ABS for this linkage (`systemz_elf_regression`
+  `test_wrapping_arithmetic_never_interrupts`). The register adds and subtracts
+  are `ALR`/`SLR` and their forms in both linkages, and the bit-by-bit
+  unsigned division of the 31-bit targets subtracts with `SLR`.
+
+No decimal instruction ANVIL prints overflows (see "Decimal arithmetic"),
+so the decimal-overflow bit needs no promise. The HFP bits do: an HFP add
+whose fraction is zero, or a result below the smallest exponent, interrupts
+where bit 23 or 22 is one and is zero where it is not. The Linux form
+computes no HFP; under the MVS linkage the HFP arithmetic assumes both bits
+off (doc/REVIEW.md R271).
 
 ## Storage operands and CPU facilities
 
@@ -402,7 +453,8 @@ logical `ALR`/`SLR` (`ALGR`, `ALRK`, `AL`... forms) whose condition code
 holds the carry (a subtract's: no borrow), with no compare, then `ALCR` or
 `SLBR` (`ALCGR`/`SLBGR`) of the chained operand, or of R0 loaded with
 `LHI` (an immediate operand, or none); an immediate operand of the first
-(`AHI`, arithmetic) starts no chain. The S/390 models (G1 to G6) predate
+starts no chain (`AHI`'s arithmetic condition code tells no carry, and the
+logical immediate forms the MVS linkage takes are not planned as chains). The S/390 models (G1 to G6) predate
 these instructions, so S/390 word pairs keep `CLR` and the separate add.
 On z/Architecture a word zero-extended for a 64-bit add (either operand)
 or subtract (its right operand) is that instruction's `ALGFR`/`SLGFR`,
@@ -674,8 +726,9 @@ the facilities the model lacks: `max,vxeh=off,vxeh2=off` for the z13,
 syntax keeps to what both accept (lowercase extended mnemonics, decimal
 immediates, `.L` local labels, `.quad`/`.long`/`.short`/`.byte` pool
 entries, `.cfi_*` records): the corpus's text assembled by GNU as 2.47 and
-by clang is the same bytes but for alignment fill, and every kernel's
-encoding agrees with `systemz_instruction_bytes`. qemu's TCG models CPUs up
+by clang is the same bytes but for alignment fill. `systemz_length_regression`
+holds `systemz_instruction_bytes` (the lengths branch reach is measured by)
+to the length GNU as encodes for every mnemonic the printers emit. qemu's TCG models CPUs up
 to the z15; newer models are checked by unit tests alone. The HLASM tests run on Windows and Linux hosts. They do not
 assemble with IBM HLASM or execute under MVS/z/OS. QEMU's Linux s390x user
 mode cannot validate MVS linkage or a GOFF load module. Native readiness requires a selected OS/runtime,

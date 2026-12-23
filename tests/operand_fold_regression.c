@@ -273,9 +273,10 @@ static const fold_case_t cases[] = {
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, MASK_SCALE, "         RISBG ", ",54,189,2", "         SLLG "},
     /* Before z10 no RISBG: the shift and the mask stay. */
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, EXTRACT, "         SRL ", "4", "         RISBG "},
-    /* Distinct operands (z196): no copy before the add. */
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, KEEP_OPERAND, "         AHIK ", ",5", "         LR "},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, KEEP_OPERAND, "         AHI ", ",5", "         AHIK "},
+    /* Distinct operands (z196): no copy before the add (logical under MVS:
+     * doc/MAINFRAME.md, "The program mask"). */
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, KEEP_OPERAND, "         ALHSIK ", ",5", "         LR "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, KEEP_OPERAND, "         ALFI  ", ",5", "         ALHSIK "},
     /* A stored constant is the store's immediate. */
     {ANVIL_ARCH_X86_64, 0, STORE_CONSTANT, "\tmovl $7, (%", NULL, "\tmovl $7, %"},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, STORE_CONSTANT, "\tmovl $7, (%", NULL, "\tmovl $7, %"},
@@ -317,16 +318,16 @@ static const fold_case_t cases[] = {
     {ANVIL_ARCH_PPC32, 0, MUL_ADD, "\tmulli ", ", 31", "\tslwi"},
     /* x +/- (c ? k1 : k2) adds each constant before selecting where a
      * select copies an arm and moves the other from registers and an add
-     * of a constant writes any register (x86 lea, SystemZ AHIK from
+     * of a constant writes any register (x86 lea, SystemZ AHIK, ALHSIK under MVS, from
      * z196); ARM64's csel and PowerPC's isel read both arms in place, so
      * the constants stay (hoisted out of loops). */
     {ANVIL_ARCH_X86_64, 0, SELECT_ADD, "\tleal 87(%", NULL, "\tmovl $87"},
     {ANVIL_ARCH_X86_64, 0, SELECT_SUB, "\tleal -7(%", NULL, "\tmovl $7"},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, SELECT_ADD, "\tleal 87(%", NULL, "\tmovl $87"},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, SELECT_ADD, "\tcmovbl ", NULL, "\tmovl $87"},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SELECT_ADD, "         AHIK  ", ",87", "         LGHI "},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SELECT_SUB, "         AHIK  ", ",-7", "         LGHI "},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, SELECT_ADD, "         LGHI  ", ",87", "         AHIK "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SELECT_ADD, "         ALHSIK ", ",87", "         LGHI "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, SELECT_SUB, "         ALHSIK ", ",-7", "         LGHI "},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10, SELECT_ADD, "         LGHI  ", ",87", "         ALHSIK "},
     {ANVIL_ARCH_ARM64, 0, SELECT_ADD, "\tmov w", ", #87", NULL},
     {ANVIL_ARCH_PPC64LE, 0, SELECT_ADD, "\tli ", ", 87", NULL},
     {ANVIL_ARCH_PPC32, 0, SELECT_SUB, "\tli ", ", 7", NULL},
@@ -2638,7 +2639,7 @@ static void test_constant_carry_chains(void)
          {" ALCGR ", " ALCGR ", " SLBGR ", " ALCGR ", " ALCGR ", " ALCGR ", " ALCGR "}, " CLG", NULL, false},
         {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, {" ALFI  R", " ALFI  R", " SLFI  R", " ALFI  R", " ALFI  R", " ALFI  R", " ALFI  R"},
          {" ALCR  ", " ALCR  ", " SLBR  ", " ALCR  ", " ALCR  ", " ALCR  ", " ALCR  "}, " CL", NULL, true},
-        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, {" AGHI  R", " ALGR ", " SLGR ", " AGHI  R", " ALGR ", " ALGR ", " ALGR "},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, {" ALGR ", " ALGR ", " SLGR ", " ALGR ", " ALGR ", " ALGR ", " ALGR "},
          {" ALCGR ", " ALCGR ", " SLBGR ", " ALCGR ", " ALCGR ", " ALCGR ", " ALCGR "}, " JL ", NULL, false},
     };
     static const int64_t constants[] = {100, 0x12345, 0x12345, 0x5000, 0x30000, 0x12345, 0x30000};
@@ -3340,8 +3341,10 @@ static void test_ppc_doubleword_constants(void)
 
 /* x + c, x - c and x == c with a constant the add-immediate instruction
  * takes in its wider form: ARM64's 12-bit field shifted left 12, PowerPC's
- * addis (a multiple of 2^16), SystemZ's AFI/AGFI (extended immediates,
- * z9 on: none on a z900, which builds the constant), x86's 32 bits. */
+ * addis (a multiple of 2^16), SystemZ's AFI/AGFI on Linux s390x and the
+ * logical ALFI/SLFI under the MVS linkage, which promises no masked
+ * fixed-point overflow (extended immediates, z9 on: none on a z900, which
+ * builds the constant), x86's 32 bits. */
 static void test_add_immediate_forms(void)
 {
     static const struct {
@@ -3352,23 +3355,28 @@ static void test_add_immediate_forms(void)
         const char *add;
         const char *sub;
         const char *absent;
+        anvil_abi_t abi;
     } cases[] = {
-        {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, 64, 0x5000, "\tadd x0, x0, #5, lsl #12\n", "\tsub x0, x0, #5, lsl #12\n", "mov x"},
-        {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, 32, 0xfff000, "\tadd w0, w0, #4095, lsl #12\n", "\tsub w0, w0, #4095, lsl #12\n", "mov w"},
-        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, 64, 0x30000, "\taddis %r3, %r3, 3\n", "\taddis %r3, %r3, -3\n", "lis"},
-        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, 64, 0x70000000, "\taddis %r3, %r3, 28672\n", "\taddis %r3, %r3, -28672\n", "lis"},
-        {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, 32, -0x7fff0000, "\taddis %r3, %r3, -32767\n", "\taddis %r3, %r3, 32767\n", "lis"},
-        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, 64, 100000, "AGFI  ", "AGFI  ", "=F"},
-        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, 32, -100000, "AFI   ", "AFI   ", "=F"},
-        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 64, 100000, NULL, NULL, "AGFI"},
-        {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, 64, 100000, "\tleaq 100000(%", "\tleaq -100000(%", "movabs"},
-        {ANVIL_ARCH_X86, ANVIL_CPU_GENERIC, 32, 100000, "\taddl $100000, %", "\tsubl $100000, %", "movl $100000"},
+        {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, 64, 0x5000, "\tadd x0, x0, #5, lsl #12\n", "\tsub x0, x0, #5, lsl #12\n", "mov x", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, 32, 0xfff000, "\tadd w0, w0, #4095, lsl #12\n", "\tsub w0, w0, #4095, lsl #12\n", "mov w", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, 64, 0x30000, "\taddis %r3, %r3, 3\n", "\taddis %r3, %r3, -3\n", "lis", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, 64, 0x70000000, "\taddis %r3, %r3, 28672\n", "\taddis %r3, %r3, -28672\n", "lis", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, 32, -0x7fff0000, "\taddis %r3, %r3, -32767\n", "\taddis %r3, %r3, 32767\n", "lis", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, 64, 100000, "\tagfi\t%r2,100000\n", "\tagfi\t%r2,-100000\n", ".quad", ANVIL_ABI_SYSV},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, 32, -100000, "\tafi\t%r2,-100000\n", "\tafi\t%r2,100000\n", ".long", ANVIL_ABI_SYSV},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, 64, 100000, "ALGFI ", "SLGFI ", "AGFI", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, 32, -100000, "SLFI  ", "ALFI  ", " AFI ", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, 64, 100000, NULL, NULL, "AGFI", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, 64, 100000, "\tleaq 100000(%", "\tleaq -100000(%", "movabs", ANVIL_ABI_DEFAULT},
+        {ANVIL_ARCH_X86, ANVIL_CPU_GENERIC, 32, 100000, "\taddl $100000, %", "\tsubl $100000, %", "movl $100000", ANVIL_ABI_DEFAULT},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
         for (int subtract = 0; subtract < 2; subtract++) {
             anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
             if (cases[c].cpu != ANVIL_CPU_GENERIC)
                 CHECK(anvil_ctx_set_cpu(ctx, cases[c].cpu) == ANVIL_OK, "the CPU model should be selectable");
+            if (cases[c].abi != ANVIL_ABI_DEFAULT)
+                CHECK(anvil_ctx_set_abi(ctx, cases[c].abi) == ANVIL_OK, "the ABI should be selectable");
             anvil_module_t *module = anvil_module_create(ctx, "addend");
             anvil_type_t *type = cases[c].bits == 64 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
             anvil_func_t *func = anvil_func_create(module, "addend", anvil_type_func(ctx, type, &type, 1, false), ANVIL_LINK_EXTERNAL);
@@ -3429,31 +3437,42 @@ static void test_add_immediate_forms(void)
 
     /* SystemZ: AFI's condition code tells a zero result but for an add of
      * -2^31 to a word, which overflows to zero from -2^31 with condition
-     * code 3; the compare with zero stays. */
-    ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
-    CHECK(anvil_ctx_set_cpu(ctx, ANVIL_CPU_ZARCH_Z9) == ANVIL_OK, "the CPU model should be selectable");
-    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
-    module = anvil_module_create(ctx, "MINADD");
-    anvil_type_t *i32 = anvil_type_i32(ctx);
-    func = anvil_func_create(module, "MINADD", anvil_type_func(ctx, i32, &i32, 1, false), ANVIL_LINK_EXTERNAL);
-    anvil_set_insert_point(ctx, func->entry);
-    anvil_value_t *sum = anvil_build_add(ctx, anvil_func_get_param(func, 0), anvil_const_i32(ctx, INT32_MIN), "sum");
-    anvil_block_t *was_zero = anvil_block_create(func, "was_zero"), *other = anvil_block_create(func, "other");
-    anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, sum, anvil_const_i32(ctx, 0), "zero"), was_zero, other);
-    anvil_set_insert_point(ctx, was_zero);
-    anvil_build_ret(ctx, anvil_const_i32(ctx, 5));
-    anvil_set_insert_point(ctx, other);
-    anvil_build_ret(ctx, sum);
-    assembly = NULL;
-    valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
-    const char *added = valid ? strstr(assembly, " AFI   R") : NULL;
-    valid = added && (strstr(added, " LTR   R") || strstr(added, " CHI   R") || strstr(added, " CIJ"));
-    CHECK(valid, "z9: an add of -2^31 to a word keeps its compare with zero");
-    if (!valid && assembly)
-        fprintf(stderr, "%s\n", assembly);
-    free(assembly);
-    anvil_module_destroy(module);
-    anvil_ctx_destroy(ctx);
+     * code 3; the logical SLFI of the MVS linkage gives a zero result code
+     * 2.  The compare with zero stays under both. */
+    static const struct {
+        anvil_abi_t abi;
+        const char *add, *compares[3];
+    } minimum[] = {
+        {ANVIL_ABI_SYSV, "\tafi\t%r", {"\tltr\t%r", "\tchi\t%r", "\tcij"}},
+        {ANVIL_ABI_DEFAULT, " SLFI  R", {" LTR   R", " CHI   R", " CIJ"}},
+    };
+    for (size_t m = 0; m < sizeof(minimum) / sizeof(minimum[0]); m++) {
+        ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
+        CHECK(anvil_ctx_set_cpu(ctx, ANVIL_CPU_ZARCH_Z9) == ANVIL_OK, "the CPU model should be selectable");
+        CHECK(anvil_ctx_set_abi(ctx, minimum[m].abi) == ANVIL_OK, "the ABI should be selectable");
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        module = anvil_module_create(ctx, "MINADD");
+        anvil_type_t *i32 = anvil_type_i32(ctx);
+        func = anvil_func_create(module, "MINADD", anvil_type_func(ctx, i32, &i32, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *sum = anvil_build_add(ctx, anvil_func_get_param(func, 0), anvil_const_i32(ctx, INT32_MIN), "sum");
+        anvil_block_t *was_zero = anvil_block_create(func, "was_zero"), *other = anvil_block_create(func, "other");
+        anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, sum, anvil_const_i32(ctx, 0), "zero"), was_zero, other);
+        anvil_set_insert_point(ctx, was_zero);
+        anvil_build_ret(ctx, anvil_const_i32(ctx, 5));
+        anvil_set_insert_point(ctx, other);
+        anvil_build_ret(ctx, sum);
+        assembly = NULL;
+        valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        const char *added = valid ? strstr(assembly, minimum[m].add) : NULL;
+        valid = added && (strstr(added, minimum[m].compares[0]) || strstr(added, minimum[m].compares[1]) || strstr(added, minimum[m].compares[2]));
+        CHECK(valid, "z9: an add of -2^31 to a word keeps its compare with zero");
+        if (!valid && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
 }
 
 /* A boolean's sign extension is -1 or 0: its zero extension negated

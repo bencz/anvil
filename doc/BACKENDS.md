@@ -90,9 +90,9 @@ order), the CPU model what the *implementation* adds.  Examples:
 | SystemZ HFP <-> fixed conversions (`CDFR`, `CFDR`...) | `ANVIL_FEATURE_ZARCH_HFP_EXT` (G5+) | classic unnormalized-add sequence (S/370, G1-G4) |
 | SystemZ `LGFI` / `MSGFI` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) / `ANVIL_FEATURE_ZARCH_GIE` (z10) | `LGF` / `MSG` from a literal |
 | SystemZ z/Architecture's own instructions (`LARL`, `BRCL`, `RLL`/`RLLG`, `MLR`/`MLGR`) on a 64-bit target | `ANVIL_FEATURE_ZARCH_64BIT` (z/Architecture mode, every z; a z/Architecture target refuses a feature set without it) | S/390 forms on a 31-bit target, whatever the CPU: `L` of an address constant, branches through R15, `MR` corrected |
-| SystemZ `AHI`/`CHI`/`MHI` immediates | `ANVIL_FEATURE_ZARCH_IMMREL` (S/390 G1+, every z) | register forms or `C`/`CL` from a literal (S/370) |
+| SystemZ `AHI`/`CHI`/`MHI` immediates | `ANVIL_FEATURE_ZARCH_IMMREL` (S/390 G1+, every z); `AHI` only under the Linux ABI, which keeps the program mask zero, the MVS linkage adding constants with logical forms (doc/MAINFRAME.md, "The program mask") | register forms or `C`/`CL` from a literal (S/370) |
 | SystemZ `NILF`/`OILF`/`XILF` | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `N`/`O`/`X` from a literal |
-| SystemZ `AFI`/`AGFI` (adds and subtracts of a 32-bit constant; `systemz_add_immediate_form`), `ALFI`/`ALGFI` and `SLFI`/`SLGFI` for a carry chain's add or subtract of a constant (`systemz_carry_immediate`) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `AHI` within 16 bits, else the constant in a register |
+| SystemZ `AFI`/`AGFI` (adds and subtracts of a 32-bit constant where the linkage masks fixed-point overflow, `ALFI`/`ALGFI` or `SLFI`/`SLGFI` where it does not; `systemz_adds_immediate`, `systemz_add_constant`), `ALFI`/`ALGFI` and `SLFI`/`SLGFI` for a carry chain's add or subtract of a constant (`systemz_carry_immediate`) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `AHI` within 16 bits, else the constant in a register |
 | SystemZ `LLGCR`/`LLGHR`/`LGBR`/`LGHR` (a byte or halfword extended into 64 bits by one instruction, which keeps the condition code; `systemz_extend_mnemonic`, every extension and normalization) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `N` or `SLL`/`SRA`, then `LLGFR`/`LGFR` |
 | SystemZ `CFI`/`CLFI`, `CGFI`/`CLGFI` (compares with a 32-bit immediate) | `ANVIL_FEATURE_ZARCH_EIMM` (z9) | `C`/`CL` from a literal (32-bit), a register (64-bit) |
 | SystemZ compares of storage with a halfword immediate (`CHHSI`/`CHSI`/`CGHSI`, `CLHHSI`/`CLFHSI`/`CLGHSI`) | `ANVIL_FEATURE_ZARCH_GIE` (z10); `CLI` (a byte) on every model, `CLIY` with `ANVIL_FEATURE_ZARCH_LONGDISP` | the load, then a register compare with the immediate |
@@ -189,7 +189,8 @@ operation; ARM64 12-bit arithmetic immediates, plain or shifted left 12
 (`arm64_arith_immediate`, adds, subtracts and compares), and bitmask
 immediates; PowerPC 16-bit D-forms and, for an add, `addis` of a multiple
 of 2^16 (`ppc_shifted_simm16`) and ISA 3.1's 34-bit `paddi`; SystemZ by CPU
-facility, an add `AHI`'s halfword or `AFI`/`AGFI`'s fullword), so a folded
+facility, an add `AHI`'s halfword or `AFI`/`AGFI`'s fullword, their logical
+forms under the MVS linkage), so a folded
 constant never occupies a register.  `mir_isel.h` also holds `anvil_mir_isel_fits_int16` (a signed
 16-bit field, PowerPC's and SystemZ's `simm16`); every printer, like
 MachineIR's frame layout, takes a value's bytes from `anvil_mir_size_bytes`
@@ -1255,7 +1256,8 @@ Where the CPU's select copies one arm and moves the other in from a
 register while an add of a constant writes any register in one instruction
 (`anvil_backend_ops_t.select_spreads_constant_adds`: x86's `mov`/`cmov` and
 `lea`; SystemZ's `LOCGR` or branch around a copy, and `AHIK` from the
-distinct-operands facility, z196), x + (c ? k1 : k2) becomes c ? x + k1 :
+distinct-operands facility, z196, or `ALHSIK` under the MVS linkage:
+doc/MAINFRAME.md, "The program mask"), x + (c ? k1 : k2) becomes c ? x + k1 :
 x + k2 (a subtract adds the negated constants), so no constant occupies a
 register: `leal 48(%ecx), %eax; leal 87(%ecx), %edx; cmovgl %edx, %eax`.
 ARM64's `csel` and PowerPC's `isel` read both arms in place, so there the

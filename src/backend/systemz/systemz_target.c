@@ -119,14 +119,21 @@ anvil_syntax_t anvil_systemz_backend_abi_syntax(anvil_backend_t *be, anvil_abi_t
 
 /* The table (systemz_isa.c), its FP arithmetic (BFP, scalar or in vector
  * lanes) only for IEEE values; accesses, selects and broadcasts move any
- * bits. */
+ * bits.  A scalar integer ABS is LPR/LPGR only where the linkage masks the
+ * fixed-point overflow (the most negative value overflows, IR's ABS wraps):
+ * elsewhere it is unpriced, and the lowering's (x ^ s) - s subtracts
+ * logically (R271). */
 unsigned anvil_systemz_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape)
 {
     size_t count;
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
     const anvil_vector_isa_t *table = systemz_isa_table(&count);
     anvil_type_t *element = type && type->kind == ANVIL_TYPE_VECTOR ? type->data.vector.element : type;
     bool moves_bits = operation == ANVIL_OP_LOAD || operation == ANVIL_OP_STORE || operation == ANVIL_OP_SELECT || operation == ANVIL_OP_SPLAT;
     if (!be || (element && anvil_type_is_floating(element) && !moves_bits && !anvil_fp_format_is_ieee(be->ctx->fp_format)))
+        return 0;
+    if (operation == ANVIL_OP_ABS && shape == ANVIL_VECTOR_SHAPE_SCALAR && element && !anvil_type_is_floating(element) &&
+        !(desc && desc->abi_ops->overflow_masked))
         return 0;
     return anvil_vector_isa_cost(table, count, be->ctx, operation, type, shape);
 }

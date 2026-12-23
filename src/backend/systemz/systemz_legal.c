@@ -184,6 +184,51 @@ typedef struct {
     anvil_cpu_features_t features;
 } systemz_allocation_t;
 
+/* The constant `vreg` holds: one MOV of an immediate defines it and
+ * nothing else does. */
+static bool systemz_constant_value(const anvil_mir_func_t *mir, anvil_mir_vreg_t vreg, int64_t *value)
+{
+    size_t definitions = 0;
+    anvil_mir_instr_info_t info;
+    for (size_t index = 0; index < anvil_mir_num_instrs(mir) && definitions < 2; index++) {
+        if (!anvil_mir_get_instr_info(mir, index, &info) || info.def != vreg)
+            continue;
+        definitions++;
+        if (info.op != ANVIL_MIR_OP_MOV || !info.has_imm || info.num_uses || info.symbol)
+            return false;
+        *value = info.imm;
+    }
+    return definitions == 1;
+}
+
+/* anvil_mir_tests_result_fn: and, or and xor set the condition code from
+ * their result, and so do the adds and subtracts that systemz_add_constant
+ * prints with code 0 for zero: of a nonzero 32-bit constant, where the
+ * linkage masks the fixed-point overflow (AHI, AHIK, AFI and their G forms;
+ * a word's -2^31 aside).  Not a register add (ALR, ALGR: code 0 is no zero
+ * there), not the MVS linkage's logical forms, and not a 64-bit add before
+ * the distinct-operands facility, which into another register is LA or LAY
+ * and sets no code. */
+static bool systemz_allocation_tests_result(const void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+{
+    const systemz_allocation_t *target = user;
+    if (info->op == ANVIL_MIR_OP_AND || info->op == ANVIL_MIR_OP_OR || info->op == ANVIL_MIR_OP_XOR)
+        return true;
+    if ((info->op != ANVIL_MIR_OP_ADD && info->op != ANVIL_MIR_OP_SUB) || info->num_uses != 2 || !target->desc->abi_ops->overflow_masked)
+        return false;
+    const anvil_mir_vreg_info_t *def = info->def == ANVIL_MIR_NO_VREG ? NULL : anvil_mir_get_vreg_info(mir, info->def);
+    int64_t constant;
+    if (!def || def->reg_class != ANVIL_MIR_REG_GPR || !systemz_constant_value(mir, anvil_mir_get_instr_use(mir, index, 1), &constant))
+        return false;
+    bool wide = def->size_bits > 32;
+    if (wide && !(target->features & ANVIL_FEATURE_ZARCH_DISTINCT))
+        return false;
+    int64_t addend = info->op == ANVIL_MIR_OP_SUB ? (int64_t)(0 - (uint64_t)constant) : constant;
+    if (!wide)
+        addend = (int32_t)(uint32_t)addend;
+    return addend != 0 && addend >= INT32_MIN && addend <= INT32_MAX && (wide || addend != INT32_MIN);
+}
+
 static bool systemz_allocation_verify(const anvil_mir_func_t *mir, const void *user)
 {
     const systemz_allocation_t *target = user;
@@ -264,7 +309,7 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
         /* LA, or LAY with long displacements (systemz_emit_frame_address). */
         .frame_reach = (anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_ZARCH_LONGDISP) ? SYSTEMZ_LONG_DISP_MAX : SYSTEMZ_SHORT_DISP_MAX,
         .keeps_flags = systemz_keeps_flags,
-        .tests_result = systemz_tests_result,
+        .tests_result = systemz_allocation_tests_result,
         /* What a call may change, and every general register where the
          * prologue saves them all (STM R14,R12 under MVS). */
         .unsaved_registers = {[ANVIL_MIR_REG_GPR] = desc->abi_ops->saves_every_gpr ? UINT64_MAX : desc->abi_ops->call_gpr_clobbers,

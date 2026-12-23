@@ -35,6 +35,7 @@ typedef enum {
     SYSTEMZ_ADD_FULLWORD_IMMEDIATE,
     SYSTEMZ_ADD_LOGICAL_IMMEDIATE,
     SYSTEMZ_SUB_LOGICAL_IMMEDIATE,
+    SYSTEMZ_ADD_LOGICAL_IMMEDIATE_DISTINCT,
     SYSTEMZ_MUL_IMMEDIATE,
     SYSTEMZ_COMPARE,
     SYSTEMZ_COMPARE_LOGICAL,
@@ -90,6 +91,7 @@ static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_ADD_FULLWORD_IMMEDIATE] = {"AFI", "AGFI", NULL},
     [SYSTEMZ_ADD_LOGICAL_IMMEDIATE] = {"ALFI", "ALGFI", NULL},
     [SYSTEMZ_SUB_LOGICAL_IMMEDIATE] = {"SLFI", "SLGFI", NULL},
+    [SYSTEMZ_ADD_LOGICAL_IMMEDIATE_DISTINCT] = {"ALHSIK", "ALGHSIK", NULL},
     [SYSTEMZ_MUL_IMMEDIATE] = {"MHI", "MGHI", NULL},
     [SYSTEMZ_COMPARE] = {"CR", "CGR", NULL},
     [SYSTEMZ_COMPARE_LOGICAL] = {"CLR", "CLGR", NULL},
@@ -125,6 +127,68 @@ static const char *systemz_form(systemz_form_t form, bool wide)
 static const char *systemz_register_form(const systemz_emit_t *emit, systemz_form_t form)
 {
     return systemz_form(form, emit->desc->has_64bit_gprs);
+}
+
+/* dst = src + addend, wrapping: a nonzero addend systemz_adds_immediate
+ * takes (a signed halfword with src, for the distinct-operands forms; src
+ * NULL: dst itself).  Where the linkage keeps the fixed-point-overflow
+ * mask off (overflow_masked) AHI/AHIK, or AFI/AGFI's fullword, whose
+ * condition code 0 means a zero result (but for a word's -2^31, which sums
+ * to zero only overflowing: code 3); elsewhere a logical form, which never
+ * interrupts (ALHSIK with distinct operands, ALFI/SLFI with the extended
+ * immediates, else the halfword in R0 and ALR: no literal, of which a long
+ * function or a far branch's form takes none), whose zero result sets code
+ * 2 (a nonzero addend sums to zero only with a carry, and subtracts to it
+ * without a borrow).  dst is not R0; LHI needs the immediate-and-relative
+ * facility, as the immediates the printer takes do.  The mask of the code
+ * that means zero (0: none). */
+static unsigned systemz_add_constant(systemz_emit_t *emit, const char *dst, const char *src, int64_t addend, bool wide)
+{
+    bool halfword = systemz_simm16(addend);
+    if (emit->desc->abi_ops->overflow_masked) {
+        if (src)
+            systemz_op(emit, systemz_form(SYSTEMZ_ADD_IMMEDIATE_DISTINCT, wide), "%s,%s,%lld", dst, src, (long long)addend);
+        else
+            systemz_op(emit, systemz_form(halfword ? SYSTEMZ_ADD_IMMEDIATE : SYSTEMZ_ADD_FULLWORD_IMMEDIATE, wide), "%s,%lld", dst, (long long)addend);
+        return wide || addend != INT32_MIN ? SYSTEMZ_CC_ZERO : 0;
+    }
+    if (src) {
+        systemz_op(emit, systemz_form(SYSTEMZ_ADD_LOGICAL_IMMEDIATE_DISTINCT, wide), "%s,%s,%lld", dst, src, (long long)addend);
+    } else if (emit->features & ANVIL_FEATURE_ZARCH_EIMM) {
+        uint64_t magnitude = addend < 0 ? (uint64_t)0 - (uint64_t)addend : (uint64_t)addend;
+        systemz_op(emit, systemz_form(addend < 0 ? SYSTEMZ_SUB_LOGICAL_IMMEDIATE : SYSTEMZ_ADD_LOGICAL_IMMEDIATE, wide), "%s,%llu", dst,
+                   (unsigned long long)magnitude);
+    } else {
+        const char *r0 = systemz_temp(emit, 0);
+        systemz_op(emit, systemz_form(SYSTEMZ_LOAD_IMMEDIATE, wide), "%s,%lld", r0, (long long)addend);
+        systemz_op(emit, systemz_form(SYSTEMZ_ADD, wide), "%s,%s", dst, r0);
+    }
+    return SYSTEMZ_CC_HIGH;
+}
+
+/* reg = ~reg: X of a literal of ones. */
+static void systemz_complement(systemz_emit_t *emit, const char *reg, bool wide)
+{
+    systemz_op(emit, systemz_form(SYSTEMZ_XOR_STORAGE, wide), "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, wide ? 8 : 4, -1, NULL));
+}
+
+/* reg = -reg, wrapping: LCR where the linkage keeps the fixed-point-overflow
+ * mask off, else the complement plus one (LCR of the most negative value
+ * would interrupt), from literals without the extended immediates (reg
+ * may be R0), then LTR, which leaves LCR's condition code (0 for zero, 1
+ * negative, 2 positive) for a zero test that reads it. */
+static void systemz_negate(systemz_emit_t *emit, const char *reg, bool wide)
+{
+    if (emit->desc->abi_ops->overflow_masked) {
+        systemz_op(emit, systemz_form(SYSTEMZ_NEGATE, wide), "%s,%s", reg, reg);
+        return;
+    }
+    systemz_complement(emit, reg, wide);
+    if (emit->features & ANVIL_FEATURE_ZARCH_EIMM)
+        systemz_op(emit, systemz_form(SYSTEMZ_ADD_LOGICAL_IMMEDIATE, wide), "%s,1", reg);
+    else
+        systemz_op(emit, systemz_form(SYSTEMZ_ADD_STORAGE, wide), "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, wide ? 8 : 4, 1, NULL));
+    systemz_op(emit, systemz_form(SYSTEMZ_TEST, wide), "%s,%s", reg, reg);
 }
 
 /* A storage form, the word's RXY spelling for a 20-bit displacement. */
@@ -585,7 +649,7 @@ static void systemz_emit_unsigned_divmod(systemz_emit_t *emit, anvil_mir_instr_i
             systemz_op(emit, "CLR", "%s,%s", systemz_temp(emit, 0), divisor);
             systemz_branch(emit, SYSTEMZ_CC_LOW, no_subtract);
             systemz_label(emit, do_subtract);
-            systemz_op(emit, "SR", "%s,%s", systemz_temp(emit, 0), divisor);
+            systemz_op(emit, "SLR", "%s,%s", systemz_temp(emit, 0), divisor);
             /* Bit 0 is free after the shift; LA would clear the high bits
              * in 24/31-bit mode. */
             systemz_op(emit, "O", "%s,%s", systemz_temp(emit, 1), systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, 1, NULL));
@@ -1017,7 +1081,8 @@ static bool systemz_emit_rotate_mask(systemz_emit_t *emit, anvil_mir_instr_info_
 }
 
 /* dst = lhs OP rhs with dst not lhs's register, without copying lhs
- * first: the distinct-operands forms (z196: ALRK, AHIK, NRK, SLLK...) and
+ * first: the distinct-operands forms (z196: ALRK, AHIK or ALHSIK, NRK,
+ * SLLK...) and
  * the 64-bit shifts, which name their source on every z/Architecture
  * model. */
 static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
@@ -1048,9 +1113,8 @@ static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t i
             int64_t addend = instr.op == ANVIL_MIR_OP_ADD ? imm : -imm;
             if (!systemz_simm16(addend))
                 return false;
-            systemz_op(emit, systemz_form(SYSTEMZ_ADD_IMMEDIATE_DISTINCT, wide), "%s,%s,%lld", dst, src, (long long)addend);
             /* As AHI: a nonzero immediate cannot overflow to zero. */
-            if (addend != 0)
+            if (addend != 0 && systemz_add_constant(emit, dst, src, addend, wide) == SYSTEMZ_CC_ZERO)
                 anvil_print_flags_set(&emit->flags, def_reg, wide ? 8 : 4);
             return true;
         }
@@ -1123,15 +1187,6 @@ static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir
  * systemz_extend_mnemonic's one instruction) leave the condition code
  * (most arithmetic sets it).  `user`: the printer, NULL before allocation
  * (no spill exists then). */
-bool systemz_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
-{
-    (void)user;
-    (void)mir;
-    (void)index;
-    return info->op == ANVIL_MIR_OP_ADD || info->op == ANVIL_MIR_OP_SUB || info->op == ANVIL_MIR_OP_AND || info->op == ANVIL_MIR_OP_OR ||
-           info->op == ANVIL_MIR_OP_XOR;
-}
-
 bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     systemz_emit_t *emit = user;
@@ -1182,22 +1237,19 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
     }
     bool adds = instr.op == ANVIL_MIR_OP_ADD || instr.op == ANVIL_MIR_OP_SUB;
     int64_t addend = instr.op == ANVIL_MIR_OP_SUB ? -imm : imm;
-    systemz_form_t form = SYSTEMZ_ADD_IMMEDIATE;
-    if (adds && !systemz_add_immediate_form(emit->features, addend, &form))
+    if (adds && !systemz_adds_immediate(emit->features, addend))
         return false;
     const char *dst = systemz_vreg_reg_name(emit, instr.def);
     if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, lhs))
         systemz_emit_copy(emit, instr.def, lhs);
     switch (instr.op) {
     case ANVIL_MIR_OP_ADD:
-    case ANVIL_MIR_OP_SUB: {
-        systemz_op(emit, systemz_form(form, wide), "%s,%lld", dst, (long long)addend);
-        /* Condition code 0 exactly when the result is zero: a nonzero
-         * addend overflows to zero only as AFI's -2^31 on a word. */
-        if (addend != 0 && (wide || addend != INT32_MIN))
+    case ANVIL_MIR_OP_SUB:
+        /* Condition code 0 exactly when the result is zero, where the
+         * form says so (systemz_add_constant). */
+        if (addend != 0 && systemz_add_constant(emit, dst, NULL, addend, wide) == SYSTEMZ_CC_ZERO)
             anvil_print_flags_set(&emit->flags, systemz_phys_reg(emit, instr.def), wide ? 8 : 4);
         break;
-    }
     case ANVIL_MIR_OP_MUL: {
         int shift = systemz_pow2_shift(imm, wide);
         if (shift > 0)
@@ -1482,7 +1534,8 @@ static bool systemz_carry_immediate(const systemz_emit_t *emit, const anvil_mir_
  * z/Architecture, whose ALCR and SLBR read the carry (a subtract's: no
  * borrow) from the condition code: at a chain, the logical add or subtract
  * of registers, of storage or of a constant (systemz_carry_immediate),
- * which leaves it (AHI's and AFI's arithmetic condition code tells none); at a
+ * which leaves it (AHI's and AFI's arithmetic condition code tells none,
+ * and systemz_add_constant's forms are not planned as chains); at a
  * step's compare of registers, a logical compare for an add of the
  * condition (CLR b,a: condition code 2, the carry, when a u< b) and a
  * logical subtract into R0 for a subtract (SLR: a borrow exactly when
@@ -1813,11 +1866,10 @@ static void systemz_emit_unary(systemz_emit_t *emit, anvil_mir_instr_info_t inst
 
     switch (instr.op) {
     case ANVIL_MIR_OP_NEG:
-        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_NEGATE), "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, instr.def));
+        systemz_negate(emit, systemz_vreg_reg_name(emit, instr.def), emit->desc->has_64bit_gprs);
         break;
     case ANVIL_MIR_OP_NOT:
-        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_XOR_STORAGE), "%s,%s", systemz_vreg_reg_name(emit, instr.def),
-                   systemz_literal(emit, SYSTEMZ_LITERAL_BITS, (unsigned)emit->desc->word_size, -1, NULL));
+        systemz_complement(emit, systemz_vreg_reg_name(emit, instr.def), emit->desc->has_64bit_gprs);
         break;
     default:
         break;
@@ -1841,7 +1893,7 @@ static void systemz_emit_signed_int_to_fp(systemz_emit_t *emit, const char *dst,
         systemz_op(emit, "XR", "%s,%s", r14, r14);
         systemz_op(emit, "LTR", "%s,%s", r0, r0);
         systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_LOW, positive);
-        systemz_op(emit, "LCR", "%s,%s", r0, r0);
+        systemz_negate(emit, r0, false);
         systemz_op(emit, "L", "%s,%s", r14, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, INT64_C(0x80000000), NULL));
         systemz_label(emit, positive);
         systemz_op(emit, "L", "%s,%s", r1, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, INT64_C(0x4E000000), NULL));
@@ -1938,7 +1990,7 @@ static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst,
         /* TM of the sign bit: condition code 3 when it is one. */
         systemz_op(emit, "TM", "%u(%s%s),%u", off, index, base, SYSTEMZ_BYTE_SIGN);
         systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_THREE, end);
-        systemz_op(emit, "LCR", "%s,%s", dst, dst);
+        systemz_negate(emit, dst, false);
         systemz_label(emit, end);
         (void)dst_bits;
         return;
@@ -2923,10 +2975,9 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
             if (immrel)
                 systemz_site_far(emit, &site);
             if (systemz_far_branch_long(emit)) {
-                /* The decrement sets the condition code (zero or not) for
-                 * BRCL. */
-                systemz_op(emit, systemz_form(SYSTEMZ_ADD_IMMEDIATE, wide), "%s,-1", emit->counter_branch);
-                systemz_far_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_ZERO, label);
+                /* The decrement sets the condition code for BRCL. */
+                unsigned zero = systemz_add_constant(emit, emit->counter_branch, NULL, -1, wide);
+                systemz_far_branch(emit, SYSTEMZ_CC_ANY ^ zero, label);
             } else {
                 /* BCTR through the target's address, from the pool. */
                 const char *target = systemz_temp(emit, SYSTEMZ_FAR_BRANCH_REG);
@@ -2954,7 +3005,7 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
     systemz_emit_instr_body(emit, instr, index);
     if (role == ANVIL_MIR_COUNTER_INIT) {
         const char *reg = systemz_vreg_reg_name(emit, instr.def);
-        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_NEGATE), "%s,%s", reg, reg);
+        systemz_negate(emit, reg, emit->desc->has_64bit_gprs);
     }
 }
 
