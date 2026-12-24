@@ -106,47 +106,61 @@ static bool register_slice(aggregate_plan_t *plan, aggregate_address_t *address)
     return true;
 }
 
-static bool collect_address_users(anvil_func_t *func, aggregate_plan_t *plan, size_t address_index)
+/* The addresses `instr` derives from address `address_index` of the plan,
+ * and the accesses through it; false when it reads the address otherwise. */
+static bool collect_address_reader(aggregate_plan_t *plan, size_t address_index, anvil_instr_t *instr)
 {
     aggregate_address_t *address = &plan->addresses[address_index];
-    for (anvil_block_t *block = func->blocks; block; block = block->next)
+    for (size_t operand = 0; operand < instr->num_operands; operand++)
     {
-        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+        if (instr->operands[operand] != address->pointer)
+            continue;
+
+        if (instr->op == ANVIL_OP_BITCAST && operand == 0 && instr->result && instr->result->type->kind == ANVIL_TYPE_PTR)
         {
-            for (size_t operand = 0; operand < instr->num_operands; operand++)
-            {
-                if (instr->operands[operand] != address->pointer)
-                    continue;
+            if (plan->address_count == plan->capacity)
+                return false;
+            plan->addresses[plan->address_count++] = (aggregate_address_t){ .pointer = instr->result, .offset = address->offset, .slice = SIZE_MAX };
+        }
+        else if ((instr->op == ANVIL_OP_GEP || instr->op == ANVIL_OP_STRUCT_GEP) && operand == 0)
+        {
+            size_t offset;
+            if (plan->address_count == plan->capacity || !address_offset(instr, address->offset, &offset) || offset > plan->object_size)
+                return false;
 
-                if (instr->op == ANVIL_OP_BITCAST && operand == 0 && instr->result && instr->result->type->kind == ANVIL_TYPE_PTR)
-                {
-                    if (plan->address_count == plan->capacity)
-                        return false;
-                    plan->addresses[plan->address_count++] = (aggregate_address_t){ .pointer = instr->result, .offset = address->offset, .slice = SIZE_MAX };
-                }
-                else if ((instr->op == ANVIL_OP_GEP || instr->op == ANVIL_OP_STRUCT_GEP) && operand == 0)
-                {
-                    size_t offset;
-                    if (plan->address_count == plan->capacity || !address_offset(instr, address->offset, &offset) || offset > plan->object_size)
-                        return false;
-
-                    plan->addresses[plan->address_count++] = (aggregate_address_t){ .pointer = instr->result, .offset = offset, .slice = SIZE_MAX };
-                }
-                else if ((instr->op == ANVIL_OP_LOAD && operand == 0) || (instr->op == ANVIL_OP_STORE && operand == 1))
-                {
-                    if (instr->memory_access.is_volatile || !register_slice(plan, address))
-                        return false;
-                }
-                else
-                {
-                    /* Address identity, escapes, bulk copies and reinterpretation
-                     * may observe layout or aliasing that splitting would change. */
-                    return false;
-                }
-            }
+            plan->addresses[plan->address_count++] = (aggregate_address_t){ .pointer = instr->result, .offset = offset, .slice = SIZE_MAX };
+        }
+        else if ((instr->op == ANVIL_OP_LOAD && operand == 0) || (instr->op == ANVIL_OP_STORE && operand == 1))
+        {
+            if (instr->memory_access.is_volatile || !register_slice(plan, address))
+                return false;
+        }
+        else
+        {
+            /* Address identity, escapes, bulk copies and reinterpretation
+             * may observe layout or aliasing that splitting would change. */
+            return false;
         }
     }
+    return true;
+}
 
+static bool collect_address_users(anvil_func_t *func, anvil_opt_uses_t *uses, aggregate_plan_t *plan, size_t address_index)
+{
+    const anvil_value_t *pointer = plan->addresses[address_index].pointer;
+    bool indexed = false;
+    size_t cursor = 0;
+    for (anvil_instr_t *reader; (reader = anvil_opt_uses_next_reader(uses, pointer, &cursor, &indexed));)
+    {
+        if (!collect_address_reader(plan, address_index, reader))
+            return false;
+    }
+    if (indexed)
+        return true;
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            if (!collect_address_reader(plan, address_index, instr))
+                return false;
     return true;
 }
 
@@ -205,7 +219,7 @@ static bool prepare_slices(anvil_func_t *func, aggregate_plan_t *plan)
     return true;
 }
 
-static void apply_slices(anvil_func_t *func, anvil_instr_t *allocation, aggregate_plan_t *plan)
+static void apply_slices(anvil_opt_uses_t *uses, anvil_instr_t *allocation, aggregate_plan_t *plan)
 {
     for (size_t index = 0; index < plan->slice_count; index++)
         anvil_opt_insert_before(allocation, plan->slices[index].allocation);
@@ -221,7 +235,9 @@ static void apply_slices(anvil_func_t *func, anvil_instr_t *allocation, aggregat
             convert->load->operands[convert->load->num_operands++] = access->operands[0];
             anvil_opt_insert_before(access, convert->load);
             anvil_opt_insert_before(access, convert->convert);
-            anvil_opt_replace_uses_in_func(func, access->result, convert->convert->result);
+            anvil_opt_uses_add_reader(uses, convert->load);
+            anvil_opt_uses_add_reader(uses, convert->convert);
+            anvil_opt_uses_replace(uses, access->result, convert->convert->result);
             anvil_opt_erase_instr(access);
         }
         else
@@ -229,6 +245,8 @@ static void apply_slices(anvil_func_t *func, anvil_instr_t *allocation, aggregat
             convert->convert->operands[convert->convert->num_operands++] = access->operands[0];
             anvil_opt_insert_before(access, convert->convert);
             access->operands[0] = convert->convert->result;
+            anvil_opt_uses_add_reader(uses, convert->convert);
+            anvil_opt_uses_add_reader(uses, access);
         }
     }
 
@@ -238,7 +256,7 @@ static void apply_slices(anvil_func_t *func, anvil_instr_t *allocation, aggregat
     {
         aggregate_address_t *address = &plan->addresses[index];
         if (address->slice != SIZE_MAX)
-            anvil_opt_replace_uses_in_func(func, address->pointer, plan->slices[address->slice].allocation->result);
+            anvil_opt_uses_replace(uses, address->pointer, plan->slices[address->slice].allocation->result);
     }
 
     for (size_t index = plan->address_count; index > 0; index--)
@@ -271,6 +289,8 @@ anvil_pass_result_t anvil_pass_sroa(anvil_func_t *func)
     }
 
     anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
+    anvil_opt_uses_t uses;
+    anvil_opt_uses_build(&uses, func);
     for (anvil_instr_t *instr = func->entry->first; instr; instr = instr->next)
     {
         if (instr->op != ANVIL_OP_ALLOCA || instr->num_operands)
@@ -289,19 +309,20 @@ anvil_pass_result_t anvil_pass_sroa(anvil_func_t *func)
             free(plan.addresses);
             free(plan.slices);
             free(plan.converts);
+            anvil_opt_uses_destroy(&uses);
             return ANVIL_PASS_RUN_ERROR;
         }
 
         plan.addresses[plan.address_count++] = (aggregate_address_t){ .pointer = instr->result, .slice = SIZE_MAX };
         bool eligible = true;
         for (size_t index = 0; eligible && index < plan.address_count; index++)
-            eligible = collect_address_users(func, &plan, index);
+            eligible = collect_address_users(func, &uses, &plan, index);
 
         if (eligible)
         {
             if (prepare_slices(func, &plan))
             {
-                apply_slices(func, instr, &plan);
+                apply_slices(&uses, instr, &plan);
                 result = ANVIL_PASS_RUN_CHANGED;
             }
             else
@@ -317,5 +338,8 @@ anvil_pass_result_t anvil_pass_sroa(anvil_func_t *func)
             break;
     }
 
+    anvil_opt_uses_destroy(&uses);
+    if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
+        return ANVIL_PASS_RUN_ERROR;
     return result;
 }

@@ -33,6 +33,24 @@ ANVIL includes a configurable optimization pass infrastructure that operates on 
 └─────────────────────────────────────────────────────────────┘
 ```
 
+A pass that replaces many values one at a time (CSE, GVN, constant folding,
+mem2reg, SROA) keeps an index of the instructions reading each instruction
+result (`anvil_opt_uses_t`, `src/opt/use_index.c`): a replacement rewrites
+those readers alone and hands them to the new value's list, where
+`anvil_opt_replace_uses_in_func` walks the whole function, so a function with
+many replacements no longer costs a walk per replacement. The pass registers
+each instruction it inserts or whose operands it sets directly. A failed
+allocation sets the context's error and empties the index: each replacement
+the pass still makes walks the function, the IR stays valid and the pass
+reports the error. The def-use snapshot (`anvil_def_use_build`,
+`src/analysis/def_use.c`) answers reader questions about IR that does not
+change while it is read; the index follows the replacements of the pass that
+keeps it, which the snapshot cannot. The two tables share no code: the
+snapshot's is sized once and maps a result to its instruction's position, the
+index's grows as readers arrive and holds each value's reader list, allocated
+through the context so the failure-injection tests reach it. `bench/compile`
+times MCC on large csmith functions, the case the index serves.
+
 ## Optimization Levels
 
 A pass is enabled at a level when `level >= pass.min_level`, so each higher

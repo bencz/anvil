@@ -355,6 +355,11 @@ algorithms, and check that both programs print the same output.
 * **`samples/mcc/tests/bench`** compiles the same C files with MCC (the C
   front end sample on ANVIL) and with clang. It includes front-end effects
   such as C integer promotions and the floating-point policy.
+* **`bench/compile`** measures compile time instead: MCC and clang compile
+  three fixed csmith programs (`csmith_<seed>.c`, kept as csmith 2.4.0
+  generated them) to x86-64 assembly at `-O1` and `-O2`, and the script
+  reports the best and the median wall time of each in milliseconds. It needs
+  csmith's runtime header (`csmith.h`, Fedora's `csmith-devel`).
 
 Machine: Intel Core i9-11900K. Instruction-count tables: Linux 7.3, Fedora 45,
 clang 23.1.6, qemu 11.1.3 (2026-12-05); the MCC millisecond table on the same
@@ -478,6 +483,7 @@ bench/ir/run.sh --arch=arm64 --asm=/tmp/asm   # keep both compilers' assembly si
 bench/ir/run.sh --arch=x86 --insns   # x86-64/i386: instructions executed (perf), unaffected by machine load
 bench/ir/run.sh --arch=arm64 --cpu=neoverse-v2   # ANVIL, clang (-mcpu) and qemu (-cpu) on one CPU; --qemu-cpu=, --ref-cflags=, --runner= override
 samples/mcc/tests/bench/run_bench.sh --runs=10
+bench/compile/run.sh --runs=5 --csmith-include=/usr/include   # compile time, MCC and clang -O1/-O2
 ```
 
 ## SystemZ Family Notes

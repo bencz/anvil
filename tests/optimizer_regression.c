@@ -1770,6 +1770,220 @@ static void test_codegen_runs_enabled_optimizer_before_backend_prepare_ir(void)
     anvil_ctx_destroy(ctx);
 }
 
+enum { REPLACEMENT_ROUNDS = 40, MOST_PASS_ALLOCATIONS = 400 };
+
+typedef enum {
+    REPLACING_CSE,
+    REPLACING_GVN,
+    REPLACING_CONST_FOLD,
+    REPLACING_MEM2REG,
+    REPLACING_SROA,
+    REPLACING_PASS_COUNT
+} replacing_pass_t;
+
+static size_t count_ops(anvil_func_t *fn, anvil_op_t op)
+{
+    size_t count = 0;
+    for (anvil_block_t *block = fn->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            count += instr->op == op;
+    return count;
+}
+
+/* A function whose pass replaces values in chains, enough of them that the
+ * pass's use index grows past its first table and node array: a value
+ * takes the readers of the one it replaces, and a later round replaces it
+ * in turn. */
+static anvil_func_t *build_replacement_chain(anvil_ctx_t *ctx, anvil_module_t **mod, replacing_pass_t pass)
+{
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = { i32, i32 };
+    anvil_func_t *fn = new_i32_func(ctx, mod, "opt_use_index", "use_index", params, 2);
+    if (!fn)
+        return NULL;
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *x = anvil_func_get_param(fn, 0);
+    anvil_value_t *y = anvil_func_get_param(fn, 1);
+    anvil_value_t *value = x;
+    if (pass == REPLACING_CSE || pass == REPLACING_GVN) {
+        for (int round = 0; round < REPLACEMENT_ROUNDS; round++) {
+            anvil_value_t *sum = anvil_build_add(ctx, value, y, "sum");
+            anvil_value_t *again = anvil_build_add(ctx, value, y, "again");
+            value = anvil_build_mul(ctx, sum, again, "product");
+        }
+    } else if (pass == REPLACING_CONST_FOLD) {
+        anvil_value_t *constant = anvil_build_add(ctx, anvil_const_i32(ctx, 1), anvil_const_i32(ctx, 2), "start");
+        for (int round = 1; round < REPLACEMENT_ROUNDS; round++)
+            constant = anvil_build_add(ctx, constant, anvil_const_i32(ctx, 1), "step");
+        value = anvil_build_add(ctx, constant, x, "total");
+    } else if (pass == REPLACING_MEM2REG) {
+        /* `same` holds x on both edges into the join: the loads replaced
+         * by its PHI hand their readers to it, and the PHI, trivial, is
+         * replaced by x in turn. */
+        anvil_value_t *slot = anvil_build_alloca(ctx, i32, "slot");
+        anvil_value_t *same = anvil_build_alloca(ctx, i32, "same");
+        anvil_build_store(ctx, x, slot);
+        anvil_build_store(ctx, x, same);
+        anvil_block_t *then_block = anvil_block_create(fn, "then");
+        anvil_block_t *join = anvil_block_create(fn, "join");
+        anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, x, y, "less"), then_block, join);
+        anvil_set_insert_point(ctx, then_block);
+        anvil_build_store(ctx, y, slot);
+        anvil_build_store(ctx, x, same);
+        anvil_build_br(ctx, join);
+        anvil_set_insert_point(ctx, join);
+        for (int round = 0; round < REPLACEMENT_ROUNDS; round++) {
+            anvil_value_t *read = anvil_build_load(ctx, i32, slot, "read");
+            anvil_value_t *other = anvil_build_load(ctx, i32, same, "other");
+            anvil_build_store(ctx, anvil_build_add(ctx, read, other, "next"), slot);
+        }
+        value = anvil_build_load(ctx, i32, slot, "last");
+    } else {
+        anvil_type_t *fields[] = { i32, i32 };
+        anvil_type_t *pair = anvil_type_struct(ctx, NULL, fields, 2);
+        anvil_value_t *record = anvil_build_alloca(ctx, pair, "record");
+        anvil_value_t *first = anvil_build_struct_gep(ctx, pair, record, 0, "first");
+        anvil_value_t *second = anvil_build_struct_gep(ctx, pair, record, 1, "second");
+        anvil_build_store(ctx, x, first);
+        anvil_build_store(ctx, y, second);
+        for (int round = 0; round < REPLACEMENT_ROUNDS; round++) {
+            anvil_value_t *a = anvil_build_load(ctx, i32, first, "a");
+            anvil_value_t *b = anvil_build_load(ctx, i32, second, "b");
+            anvil_build_store(ctx, anvil_build_add(ctx, a, b, "a_plus_b"), first);
+            anvil_build_store(ctx, anvil_build_mul(ctx, a, b, "a_times_b"), second);
+        }
+        value = anvil_build_load(ctx, i32, first, "result");
+    }
+    anvil_build_ret(ctx, value);
+    return fn;
+}
+
+static anvil_pass_result_t run_replacing_pass(replacing_pass_t pass, anvil_func_t *fn)
+{
+    switch (pass) {
+    case REPLACING_CSE:
+        return anvil_pass_cse(fn);
+    case REPLACING_GVN:
+        return anvil_pass_gvn(fn);
+    case REPLACING_CONST_FOLD:
+        return anvil_pass_const_fold(fn);
+    case REPLACING_MEM2REG:
+        return anvil_pass_mem2reg(fn);
+    default:
+        return anvil_pass_sroa(fn);
+    }
+}
+
+/* What the pass leaves once it has made every replacement. */
+static bool replacement_chain_done(replacing_pass_t pass, anvil_func_t *fn)
+{
+    anvil_instr_t *ret = NULL;
+    for (anvil_block_t *block = fn->blocks; block; block = block->next)
+        if (block->last && block->last->op == ANVIL_OP_RET)
+            ret = block->last;
+    if (!ret || ret->num_operands != 1)
+        return false;
+    anvil_value_t *returned = ret->operands[0];
+    const anvil_instr_t *last = returned->kind == ANVIL_VAL_INSTR ? returned->data.instr : NULL;
+    switch (pass) {
+    case REPLACING_CSE:
+    case REPLACING_GVN:
+        return count_ops(fn, ANVIL_OP_ADD) == REPLACEMENT_ROUNDS && last && last->op == ANVIL_OP_MUL && last->operands[0] == last->operands[1];
+    case REPLACING_CONST_FOLD:
+        return last && last->op == ANVIL_OP_ADD && count_ops(fn, ANVIL_OP_ADD) == 1 && last->operands[1]->kind == ANVIL_VAL_CONST_INT &&
+               last->operands[1]->data.i == REPLACEMENT_ROUNDS + 2;
+    case REPLACING_MEM2REG:
+        if (count_ops(fn, ANVIL_OP_ALLOCA) || count_ops(fn, ANVIL_OP_LOAD) || count_ops(fn, ANVIL_OP_PHI) != 1)
+            return false;
+        for (anvil_block_t *block = fn->blocks; block; block = block->next)
+            for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+                if (instr->op == ANVIL_OP_ADD && instr->operands[1] != anvil_func_get_param(fn, 0))
+                    return false;
+        return last && last->op == ANVIL_OP_ADD;
+    default:
+        return count_ops(fn, ANVIL_OP_STRUCT_GEP) == 0 && count_ops(fn, ANVIL_OP_ALLOCA) == 2 &&
+               count_ops(fn, ANVIL_OP_LOAD) == 2 * REPLACEMENT_ROUNDS + 1;
+    }
+}
+
+/* Passes that replace many values keep an index of each value's readers.
+ * An allocation failing anywhere in it (or in the rest of the pass) is
+ * reported and leaves valid IR; once every allocation succeeds, every
+ * replacement of the chain is made. */
+static void test_use_index_replacements_and_allocation_failures(void)
+{
+    static const char *const names[REPLACING_PASS_COUNT] = { "CSE", "GVN", "constant folding", "mem2reg", "SROA" };
+    for (int pass = 0; pass < REPLACING_PASS_COUNT; pass++) {
+        bool completed = false;
+        for (size_t allowance = 0; allowance <= MOST_PASS_ALLOCATIONS && !completed; allowance++) {
+            anvil_ctx_t *ctx = new_ctx();
+            if (!ctx)
+                return;
+            anvil_module_t *mod = NULL;
+            anvil_func_t *fn = build_replacement_chain(ctx, &mod, (replacing_pass_t)pass);
+            if (fn) {
+                anvil_test_fail_alloc_after(ctx, allowance);
+                anvil_pass_result_t status = run_replacing_pass((replacing_pass_t)pass, fn);
+                bool failed = status == ANVIL_PASS_RUN_ERROR || anvil_ctx_get_last_error(ctx) != ANVIL_OK;
+                anvil_test_disable_alloc_fail(ctx);
+                char error[256] = { 0 };
+                bool valid = anvil_module_verify(mod, error, sizeof(error));
+                if (!valid)
+                    fprintf(stderr, "%s after %zu allocations: %s\n", names[pass], allowance, error);
+                CHECK(valid, "a replacing pass leaves valid IR when an allocation fails");
+                if (!failed) {
+                    completed = true;
+                    bool done = status == ANVIL_PASS_RUN_CHANGED && replacement_chain_done((replacing_pass_t)pass, fn);
+                    if (!done)
+                        fprintf(stderr, "%s did not make every replacement\n", names[pass]);
+                    CHECK(done, "a replacing pass makes every replacement of a chain through its use index");
+                }
+            }
+            anvil_module_destroy(mod);
+            anvil_ctx_destroy(ctx);
+        }
+        CHECK(completed, "a replacing pass completes once its allocations succeed");
+    }
+}
+
+/* Constant folding sets the operands of the instruction it folds in place
+ * (a cast of a cast reads the inner cast's source): its use index learns
+ * them, so a value folded later, in a block after it in the list but before
+ * it in the flow, reaches that reader too. */
+static void test_const_fold_index_learns_operands_folded_in_place(void)
+{
+    anvil_ctx_t *ctx = new_ctx();
+    if (!ctx)
+        return;
+    anvil_module_t *mod = NULL;
+    anvil_type_t *i8 = anvil_type_i8(ctx);
+    anvil_type_t *params[] = { i8 };
+    anvil_func_t *fn = new_typed_func(ctx, &mod, "opt_fold_in_place", "fold_in_place", anvil_type_i32(ctx), params, 1);
+    if (fn) {
+        anvil_value_t *a = anvil_func_get_param(fn, 0);
+        anvil_block_t *use = anvil_block_create(fn, "use");
+        anvil_block_t *def = anvil_block_create(fn, "def");
+        anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+        anvil_build_br(ctx, def);
+        anvil_set_insert_point(ctx, def);
+        anvil_value_t *v = anvil_build_add(ctx, a, anvil_const_i8(ctx, 0), "v");
+        anvil_build_br(ctx, use);
+        anvil_set_insert_point(ctx, use);
+        anvil_value_t *middle = anvil_build_zext(ctx, v, anvil_type_i16(ctx), "middle");
+        anvil_value_t *wide = anvil_build_zext(ctx, middle, anvil_type_i32(ctx), "wide");
+        anvil_build_ret(ctx, wide);
+
+        CHECK(anvil_pass_const_fold(fn) == ANVIL_PASS_RUN_CHANGED, "constant folding folds the cast chain and the add of zero");
+        check_module_valid(mod, "a reader folded in place reads no erased value");
+        anvil_instr_t *ret = use->last;
+        anvil_value_t *returned = ret && ret->op == ANVIL_OP_RET ? ret->operands[0] : NULL;
+        CHECK(returned && returned->kind == ANVIL_VAL_INSTR && returned->data.instr->op == ANVIL_OP_ZEXT && returned->data.instr->operands[0] == a,
+              "the cast folded in place reads the parameter the add of zero folds to");
+    }
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     test_const_fold_preserves_integer_division_by_zero();
@@ -1806,6 +2020,8 @@ int main(void)
     test_pass_manager_contracts();
     test_pass_manager_errors_verification_and_ownership();
     test_codegen_runs_enabled_optimizer_before_backend_prepare_ir();
+    test_use_index_replacements_and_allocation_failures();
+    test_const_fold_index_learns_operands_folded_in_place();
 
     if (failures) {
         fprintf(stderr, "%d optimizer regression test(s) failed\n", failures);

@@ -524,6 +524,7 @@ src/
 │   ├── const_fold.c, dce.c, copy_prop.c, cse.c,
 │   ├── dead_store.c, load_elim.c, store_load_prop.c,
 │   ├── simplify_cfg.c, strength_reduce.c, ctx_opt.c
+│   ├── use_index.c    # Readers of each value, for passes replacing many
 │
 └── backend/
     ├── common/

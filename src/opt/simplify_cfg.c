@@ -746,14 +746,23 @@ static anvil_value_t *incoming_for(const anvil_instr_t *phi, const anvil_block_t
     return NULL;
 }
 
-/* Whether `value` (defined in `join`) is used only in `join` and as the
- * value a PHI of a successor takes from `join`. */
+static bool defined_in(const anvil_value_t *value, const anvil_block_t *block)
+{
+    return value && value->kind == ANVIL_VAL_INSTR && value->data.instr->parent == block;
+}
+
+/* Whether `value` (defined in `join`; NULL: every value `join` defines) is
+ * used only in `join` and as the value a PHI of a successor takes from
+ * `join`: one walk of the function either way. */
 static bool used_only_through(anvil_func_t *func, const anvil_value_t *value, const anvil_block_t *join)
 {
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
+        if (block == join)
+            continue;
         for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
             for (size_t operand = 0; operand < instr->num_operands; operand++) {
-                if (instr->operands[operand] != value || block == join)
+                const anvil_value_t *read = instr->operands[operand];
+                if (value ? read != value : !defined_in(read, join))
                     continue;
                 if (instr->op != ANVIL_OP_PHI || instr->phi_blocks[operand] != join)
                     return false;
@@ -772,11 +781,6 @@ static anvil_value_t *threaded_value(const anvil_instr_t *phi, const anvil_block
     if (through && through->kind == ANVIL_VAL_INSTR && through->data.instr->parent == join)
         through = through->data.instr->op == ANVIL_OP_PHI ? incoming_for(through->data.instr, from) : NULL;
     return through;
-}
-
-static bool defined_in(const anvil_value_t *value, const anvil_block_t *block)
-{
-    return value && value->kind == ANVIL_VAL_INSTR && value->data.instr->parent == block;
 }
 
 /* Redirects `from`'s edge into `join` to `target`: the values `join`'s
@@ -1214,9 +1218,7 @@ static bool thread_implied_branch(anvil_func_t *func, anvil_block_t *join, bool 
         return true;  /* the next round threads the emptied join */
     }
     /* PHIs read only through the join let it go with its last edge. */
-    bool contained = true;
-    for (anvil_instr_t *instr = join->first; instr != term && contained; instr = instr->next)
-        contained = used_only_through(func, instr->result, join);
+    bool contained = used_only_through(func, NULL, join);
     thread_state_t state = {0};
     bool ok = true;
     for (size_t p = 0; p < join->num_preds && ok && !*threaded; p++) {

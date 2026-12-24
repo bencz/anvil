@@ -244,7 +244,7 @@ static void cse_table_resize(anvil_cse_table_t *table)
 /* Process a single basic block for CSE.  `table` holds the expressions of
  * operands alone, `memory` the calls that read memory, each forgotten where
  * something may write memory it reads. */
-static bool cse_block(anvil_block_t *block)
+static bool cse_block(anvil_block_t *block, anvil_opt_uses_t *uses)
 {
     bool changed = false;
     anvil_cse_table_t table;
@@ -270,9 +270,7 @@ static bool cse_block(anvil_block_t *block)
             /* The survivor stands for both: a no-wrap guarantee only
              * if both carried it. */
             existing->data.instr->no_wrap &= instr->no_wrap;
-            int replaced = anvil_opt_replace_uses_in_func(block->parent,
-                                                          instr->result,
-                                                          existing);
+            int replaced = anvil_opt_uses_replace(uses, instr->result, existing);
             if (replaced > 0) {
                 anvil_opt_erase_instr(instr);
                 changed = true;
@@ -297,13 +295,16 @@ anvil_pass_result_t anvil_pass_cse(anvil_func_t *func)
     if (!func->blocks) return ANVIL_PASS_RUN_UNCHANGED;
     
     bool changed = false;
-    
+    anvil_opt_uses_t uses;
+    anvil_opt_uses_build(&uses, func);
+
     /* Process each basic block independently (local CSE) */
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
-        if (cse_block(block)) {
+        if (cse_block(block, &uses)) {
             changed = true;
         }
     }
+    anvil_opt_uses_destroy(&uses);
     
     if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
         return ANVIL_PASS_RUN_ERROR;
@@ -329,6 +330,8 @@ anvil_pass_result_t anvil_pass_gvn(anvil_func_t *func)
 
     anvil_cse_table_t table;
     anvil_cse_table_init(&table, ctx);
+    anvil_opt_uses_t uses;
+    anvil_opt_uses_build(&uses, func);
     bool changed = false;
     for (size_t rank = 0; table.entries && rank < cfg.reachable_count; rank++)
     {
@@ -345,7 +348,7 @@ anvil_pass_result_t anvil_pass_gvn(anvil_func_t *func)
             if (existing && anvil_types_equal(existing->type, instr->result->type) && anvil_opt_cfg_dominates(&cfg, defining_block, block_index))
             {
                 existing->data.instr->no_wrap &= instr->no_wrap;
-                anvil_opt_replace_uses_in_func(func, instr->result, existing);
+                anvil_opt_uses_replace(&uses, instr->result, existing);
                 anvil_opt_erase_instr(instr);
                 changed = true;
             }
@@ -361,6 +364,7 @@ anvil_pass_result_t anvil_pass_gvn(anvil_func_t *func)
             break;
     }
 
+    anvil_opt_uses_destroy(&uses);
     anvil_cse_table_free(&table);
     anvil_opt_cfg_destroy(&cfg);
     if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)

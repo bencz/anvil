@@ -168,7 +168,8 @@ OPT_SRCS = \
 	$(SRC_DIR)/opt/load_elim.c \
 	$(SRC_DIR)/opt/cse.c \
 	$(SRC_DIR)/opt/ctx_opt.c \
-	$(SRC_DIR)/opt/store_load_prop.c
+	$(SRC_DIR)/opt/store_load_prop.c \
+	$(SRC_DIR)/opt/use_index.c
 
 MACHINE_SRCS = \
 	$(SRC_DIR)/machine/parallel_copy.c \

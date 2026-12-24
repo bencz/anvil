@@ -683,6 +683,36 @@ static inline int anvil_opt_replace_uses_in_func(anvil_func_t *func,
     return count;
 }
 
+/* The instructions reading each instruction result of a function, for a
+ * pass that replaces many values: anvil_opt_uses_replace rewrites only the
+ * readers of the value it replaces, as anvil_opt_replace_uses_in_func does
+ * after a walk of the whole function.  An instruction the pass inserts,
+ * or whose operands it sets other than through the index, is registered
+ * with anvil_opt_uses_add_reader.  Out of memory (the context's error is
+ * set), the index empties itself and each replacement walks the function
+ * (use_index.c). */
+typedef struct {
+    anvil_func_t *func;
+    anvil_ctx_t *ctx;
+    struct anvil_opt_uses_entry *entries;
+    size_t capacity;
+    size_t used;
+    struct anvil_opt_uses_node *nodes;
+    size_t count;
+    size_t node_capacity;
+} anvil_opt_uses_t;
+
+void anvil_opt_uses_build(anvil_opt_uses_t *uses, anvil_func_t *func);
+void anvil_opt_uses_add_reader(anvil_opt_uses_t *uses, anvil_instr_t *reader);
+int anvil_opt_uses_replace(anvil_opt_uses_t *uses, anvil_value_t *old_val, anvil_value_t *new_val);
+/* The next instruction listed as a reader of `value`, in the order the
+ * index met them (`*cursor` 0 at the start), passing over those erased
+ * since; NULL after the last.  `*indexed` tells whether the index holds the
+ * readers: when it does not, NULL at once, and the caller walks the
+ * function. */
+anvil_instr_t *anvil_opt_uses_next_reader(const anvil_opt_uses_t *uses, const anvil_value_t *value, size_t *cursor, bool *indexed);
+void anvil_opt_uses_destroy(anvil_opt_uses_t *uses);
+
 /* Whether every call of `func` runs this body (anvil_symbol_binds_locally). */
 static inline bool anvil_opt_definition_final(const anvil_func_t *func)
 {

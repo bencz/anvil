@@ -851,6 +851,19 @@ static anvil_value_t *fold_constant_load(anvil_ctx_t *ctx, const anvil_instr_t *
     return initializer_scalar(ctx, root->data.global.init, (uint64_t)offset, instr->result->type);
 }
 
+/* The instruction after `instr` in `block`, once the index has the
+ * operands folding gave `instr` and the instructions it inserted before
+ * it: those after `*previous`, the last instruction the index had. */
+static anvil_instr_t *fold_next(anvil_opt_uses_t *uses, anvil_block_t *block, anvil_instr_t *instr, anvil_instr_t **previous)
+{
+    anvil_instr_t *next = instr->next;
+    anvil_instr_t *last = next ? next->prev : block->last;
+    for (anvil_instr_t *added = last; added && added != *previous; added = added->prev)
+        anvil_opt_uses_add_reader(uses, added);
+    *previous = last;
+    return next;
+}
+
 anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
 {
     if (!func || !func->parent || !func->parent->ctx)
@@ -859,13 +872,18 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
     anvil_ctx_t *ctx = func->parent->ctx;
     anvil_ctx_clear_error(ctx);
     bool changed = false;
-    
+    anvil_opt_uses_t uses;
+    anvil_opt_uses_build(&uses, func);
+
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
-        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+        anvil_instr_t *previous = NULL;
+        for (anvil_instr_t *instr = block->first; instr; instr = fold_next(&uses, block, instr, &previous)) {
             if (instr->op == ANVIL_OP_NOP) continue;
             if (anvil_opt_mem_op_empty(instr)) {
-                if (!anvil_opt_erase_empty_mem_op(func, instr))
+                if (!anvil_opt_erase_empty_mem_op(func, instr)) {
+                    anvil_opt_uses_destroy(&uses);
                     return ANVIL_PASS_RUN_ERROR;
+                }
                 changed = true;
                 continue;
             }
@@ -990,12 +1008,13 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
             
             /* Replace uses if we folded something */
             if (folded) {
-                anvil_opt_replace_uses_in_func(func, instr->result, folded);
+                anvil_opt_uses_replace(&uses, instr->result, folded);
                 mark_dead(instr);
                 changed = true;
             }
         }
     }
+    anvil_opt_uses_destroy(&uses);
     
     if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
         return ANVIL_PASS_RUN_ERROR;

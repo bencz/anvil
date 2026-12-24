@@ -11,16 +11,29 @@ typedef struct {
     bool initialized_in;
     bool initialized_out;
     bool live_in;
+    bool accessed;          /* holds a reader of the slot (collect_accesses) */
     anvil_instr_t *phi;
     anvil_value_t *outgoing;
 } promotion_block_t;
 
-static bool collect_accesses(const anvil_opt_cfg_t *cfg, const anvil_value_t *slot, promotion_block_t *states)
+/* The slot's loads and stores, block by block in order; false when it is
+ * read otherwise.  With the index only the blocks holding its readers are
+ * walked. */
+static bool collect_accesses(const anvil_opt_cfg_t *cfg, const anvil_opt_uses_t *uses, const anvil_value_t *slot, promotion_block_t *states)
 {
+    bool indexed = false;
+    size_t cursor = 0;
+    for (anvil_instr_t *reader; (reader = anvil_opt_uses_next_reader(uses, slot, &cursor, &indexed));)
+    {
+        size_t block = anvil_opt_cfg_index(cfg, reader->parent);
+        if (block == SIZE_MAX)
+            return false;
+        states[block].accessed = true;
+    }
     for (size_t block = 0; block < cfg->count; block++)
     {
         promotion_block_t *state = &states[block];
-        for (anvil_instr_t *instr = cfg->blocks[block]->first; instr; instr = instr->next)
+        for (anvil_instr_t *instr = indexed && !state->accessed ? NULL : cfg->blocks[block]->first; instr; instr = instr->next)
         {
             for (size_t operand = 0; operand < instr->num_operands; operand++)
             {
@@ -157,7 +170,7 @@ static void insert_phis(anvil_func_t *func, const anvil_opt_cfg_t *cfg, promotio
     }
 }
 
-static void rename_accesses(anvil_func_t *func, const anvil_opt_cfg_t *cfg, anvil_value_t *slot, promotion_block_t *states)
+static void rename_accesses(anvil_opt_uses_t *uses, const anvil_opt_cfg_t *cfg, anvil_value_t *slot, promotion_block_t *states)
 {
     for (size_t rank = 0; rank < cfg->reachable_count; rank++)
     {
@@ -176,7 +189,7 @@ static void rename_accesses(anvil_func_t *func, const anvil_opt_cfg_t *cfg, anvi
             }
             else if (instr->op == ANVIL_OP_LOAD && instr->operands[0] == slot)
             {
-                anvil_opt_replace_uses_in_func(func, instr->result, current);
+                anvil_opt_uses_replace(uses, instr->result, current);
                 anvil_opt_erase_instr(instr);
             }
         }
@@ -199,10 +212,11 @@ static void rename_accesses(anvil_func_t *func, const anvil_opt_cfg_t *cfg, anvi
         }
 
         phi->num_operands = phi->num_phi_incoming;
+        anvil_opt_uses_add_reader(uses, phi);
     }
 }
 
-static void remove_trivial_phis(anvil_func_t *func, const anvil_opt_cfg_t *cfg, promotion_block_t *states)
+static void remove_trivial_phis(anvil_opt_uses_t *uses, const anvil_opt_cfg_t *cfg, promotion_block_t *states)
 {
     bool changed;
     do
@@ -217,7 +231,7 @@ static void remove_trivial_phis(anvil_func_t *func, const anvil_opt_cfg_t *cfg, 
             anvil_value_t *replacement = anvil_opt_phi_single_value(phi);
             if (replacement)
             {
-                anvil_opt_replace_uses_in_func(func, phi->result, replacement);
+                anvil_opt_uses_replace(uses, phi->result, replacement);
                 anvil_opt_erase_instr(phi);
                 changed = true;
             }
@@ -265,6 +279,8 @@ anvil_pass_result_t anvil_pass_mem2reg(anvil_func_t *func)
      * sweep follows the removal of an allocation, so the sweeps are bounded
      * by their count. */
     anvil_pass_result_t result = ANVIL_PASS_RUN_UNCHANGED;
+    anvil_opt_uses_t uses;
+    anvil_opt_uses_build(&uses, func);
     bool sweep = true;
     while (sweep && result != ANVIL_PASS_RUN_ERROR)
     {
@@ -281,7 +297,7 @@ anvil_pass_result_t anvil_pass_mem2reg(anvil_func_t *func)
                 break;
             }
 
-            if (collect_accesses(&cfg, instr->result, states) && definitely_initialized(&cfg, states))
+            if (collect_accesses(&cfg, &uses, instr->result, states) && definitely_initialized(&cfg, states))
             {
                 compute_slot_liveness(&cfg, states);
                 if (!prepare_phis(func, &cfg, instr->result->type->data.pointee, states))
@@ -292,8 +308,8 @@ anvil_pass_result_t anvil_pass_mem2reg(anvil_func_t *func)
                 }
 
                 insert_phis(func, &cfg, states);
-                rename_accesses(func, &cfg, instr->result, states);
-                remove_trivial_phis(func, &cfg, states);
+                rename_accesses(&uses, &cfg, instr->result, states);
+                remove_trivial_phis(&uses, &cfg, states);
                 sweep = sweep || instr->result->type->data.pointee->kind == ANVIL_TYPE_PTR;
                 anvil_opt_erase_instr(instr);
                 result = ANVIL_PASS_RUN_CHANGED;
@@ -303,6 +319,9 @@ anvil_pass_result_t anvil_pass_mem2reg(anvil_func_t *func)
         }
     }
 
+    anvil_opt_uses_destroy(&uses);
     anvil_opt_cfg_destroy(&cfg);
+    if (anvil_ctx_get_last_error(ctx) != ANVIL_OK)
+        return ANVIL_PASS_RUN_ERROR;
     return result;
 }
