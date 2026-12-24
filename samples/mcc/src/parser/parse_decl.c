@@ -101,9 +101,81 @@ mcc_ast_node_t *parse_initializer(mcc_parser_t *p)
  * Variable Declaration
  * ============================================================ */
 
-/* A declaration of variables or typedef names: the first declarator
- * (`decl_type`, `name`) is parsed; later ones, after commas, start again
- * from the declaration specifiers' type, `base_type`. */
+/* The declaration of the function `name` of type `decl_type` (a function
+ * type), with its definition's `body` or none. */
+static mcc_ast_node_t *function_declaration(mcc_parser_t *p, mcc_type_t *decl_type, const char *name, const mcc_decl_specs_t *specs,
+                                            mcc_location_t loc, mcc_attribute_t *attrs, mcc_ast_node_t *body)
+{
+    /* Convert mcc_func_param_t linked list to AST node array */
+    mcc_ast_node_t **params = NULL;
+    size_t num_params = decl_type->data.function.num_params;
+    if (num_params > 0 && decl_type->data.function.params) {
+        params = mcc_alloc_array(p->ctx, num_params, sizeof(*params));
+        if (!params) return NULL;
+        mcc_func_param_t *param = decl_type->data.function.params;
+        for (size_t i = 0; i < num_params && param; i++, param = param->next) {
+            mcc_ast_node_t *param_node = mcc_ast_create(p->ctx, AST_PARAM_DECL, loc);
+            if (!param_node) return NULL;
+            param_node->data.param_decl.name = param->name;
+            param_node->data.param_decl.param_type = param->type;
+            params[i] = param_node;
+        }
+    }
+
+    mcc_ast_node_t *func = mcc_ast_create(p->ctx, AST_FUNC_DECL, loc);
+    if (!func) return NULL;
+    func->data.func_decl.name = name;
+    func->data.func_decl.func_type = decl_type->data.function.return_type;
+    func->data.func_decl.params = params;
+    func->data.func_decl.num_params = num_params;
+    func->data.func_decl.body = body;
+    func->data.func_decl.is_definition = body != NULL;
+    func->data.func_decl.is_static = (specs->storage == STORAGE_STATIC);
+    func->data.func_decl.is_variadic = decl_type->data.function.is_variadic;
+    func->data.func_decl.is_oldstyle = decl_type->data.function.is_oldstyle;
+    func->data.func_decl.is_inline = specs->is_inline;
+    func->data.func_decl.is_noreturn = specs->is_noreturn;
+    if (specs->alignment)
+        mcc_error_at(p->ctx, loc, "_Alignas on a function");
+    func->data.func_decl.attrs = attrs;
+    for (mcc_attribute_t *a = attrs; a; a = a->next)
+        if (a->kind == MCC_ATTR_NORETURN)
+            func->data.func_decl.is_noreturn = true;
+    return func;
+}
+
+/* The declaration one declarator (`decl_type`, `name`) of a declaration
+ * of objects and functions makes: a function's, or an object's with the
+ * initializer that follows it.  A function specifier belongs only to a
+ * function (C11 6.7.4p2), an initializer only to an object. */
+static mcc_ast_node_t *declarator_declaration(mcc_parser_t *p, mcc_type_t *decl_type, const char *name, const mcc_decl_specs_t *specs,
+                                              mcc_location_t loc, mcc_attribute_t *attrs)
+{
+    if (decl_type->kind == TYPE_FUNCTION) {
+        if (parse_match(p, TOK_ASSIGN)) {
+            mcc_error_at(p->ctx, loc, "function '%s' is initialized like a variable", name ? name : "");
+            parse_initializer(p);
+        }
+        return function_declaration(p, decl_type, name, specs, loc, attrs, NULL);
+    }
+    if (specs->is_noreturn || specs->is_inline)
+        mcc_error_at(p->ctx, loc, "'%s' applies only to functions", specs->is_noreturn ? "_Noreturn" : "inline");
+    mcc_ast_node_t *init = parse_match(p, TOK_ASSIGN) ? parse_initializer(p) : NULL;
+    mcc_ast_node_t *var = mcc_ast_create(p->ctx, AST_VAR_DECL, loc);
+    if (!var) return NULL;
+    var->data.var_decl.name = name;
+    var->data.var_decl.var_type = decl_type;
+    var->data.var_decl.init = init;
+    var->data.var_decl.is_static = (specs->storage == STORAGE_STATIC);
+    var->data.var_decl.is_extern = (specs->storage == STORAGE_EXTERN);
+    var->data.var_decl.alignment = specs->alignment;
+    var->data.var_decl.attrs = attrs;
+    return var;
+}
+
+/* A declaration of objects, functions or typedef names: the first
+ * declarator (`decl_type`, `name`) is parsed; later ones, after commas,
+ * start again from the declaration specifiers' type, `base_type`. */
 static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_t *base_type, mcc_type_t *decl_type,
                                      const char *name, const mcc_decl_specs_t *specs, mcc_location_t loc,
                                      mcc_attribute_t *attrs)
@@ -170,81 +242,45 @@ static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_
         return list;
     }
     
-    /* Parse initializer for variable */
-    mcc_ast_node_t *init = NULL;
-    if (parse_match(p, TOK_ASSIGN)) {
-        init = parse_initializer(p);
-    }
-
-    /* Create first variable declaration */
-    mcc_ast_node_t *var = mcc_ast_create(p->ctx, AST_VAR_DECL, loc);
-    var->data.var_decl.name = name;
-    var->data.var_decl.var_type = decl_type;
-    var->data.var_decl.init = init;
-    var->data.var_decl.is_static = (storage == STORAGE_STATIC);
-    var->data.var_decl.is_extern = (storage == STORAGE_EXTERN);
-    var->data.var_decl.alignment = specs->alignment;
-    var->data.var_decl.attrs = attrs;
-    
-    /* Check for multiple variable declarations: int a, b, c; */
+    /* The first declaration, then one per declarator after a comma, each
+     * from the specifiers' type: int a, b, c; int n, f(int); F f, g; */
+    mcc_ast_node_t *first = declarator_declaration(p, decl_type, name, specs, loc, attrs);
     if (!parse_check(p, TOK_COMMA)) {
         parse_expect(p, TOK_SEMICOLON, ";");
-        return var;
+        return first;
     }
-    
-    /* Multiple declarations - create a declaration list */
     mcc_ast_node_t **decls = NULL;
     size_t num_decls = 0;
     size_t cap_decls = 0;
-    
-    /* Add first declaration to list */
-    if (num_decls >= cap_decls) {
-        void *grown = parse_grow_array(p, decls, num_decls,
-            &cap_decls, sizeof(*decls), 4);
+    if (first) {
+        void *grown = parse_grow_array(p, decls, num_decls, &cap_decls, sizeof(*decls), 4);
         if (!grown) return NULL;
         decls = grown;
+        decls[num_decls++] = first;
     }
-    decls[num_decls++] = var;
-    
-    /* Parse additional declarations */
     while (parse_match(p, TOK_COMMA)) {
         parse_declarator_result_t next_decl = parse_declarator(p, base_type, false);
-
-        /* Parse initializer for this variable */
-        mcc_ast_node_t *next_init = NULL;
-        if (parse_match(p, TOK_ASSIGN)) {
-            next_init = parse_initializer(p);
-        }
-        /* A declarator in error (reported) declares nothing. */
-        if (!next_decl.type)
+        /* A declarator in error (reported) declares nothing; its
+         * initializer is read. */
+        if (!next_decl.type) {
+            if (parse_match(p, TOK_ASSIGN))
+                parse_initializer(p);
             continue;
-        
-        /* Create variable declaration node */
-        mcc_ast_node_t *next_var = mcc_ast_create(p->ctx, AST_VAR_DECL, loc);
-        next_var->data.var_decl.name = next_decl.name;
-        next_var->data.var_decl.var_type = next_decl.type;
-        next_var->data.var_decl.init = next_init;
-        next_var->data.var_decl.is_static = (storage == STORAGE_STATIC);
-        next_var->data.var_decl.is_extern = (storage == STORAGE_EXTERN);
-        next_var->data.var_decl.alignment = specs->alignment;
-        
-        /* Add to list */
+        }
+        mcc_ast_node_t *next = declarator_declaration(p, next_decl.type, next_decl.name, specs, loc, NULL);
+        if (!next)
+            continue;
         if (num_decls >= cap_decls) {
-            void *grown = parse_grow_array(p, decls, num_decls,
-                &cap_decls, sizeof(*decls), 4);
+            void *grown = parse_grow_array(p, decls, num_decls, &cap_decls, sizeof(*decls), 4);
             if (!grown) return NULL;
             decls = grown;
         }
-        decls[num_decls++] = next_var;
+        decls[num_decls++] = next;
     }
-    
     parse_expect(p, TOK_SEMICOLON, ";");
-    
-    /* Create declaration list node */
     mcc_ast_node_t *list = mcc_ast_create(p->ctx, AST_DECL_LIST, loc);
     list->data.decl_list.decls = decls;
     list->data.decl_list.num_decls = num_decls;
-    
     return list;
 }
 
@@ -434,67 +470,16 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
         return NULL;
     }
 
-    /* Check if this is a function type (function declaration/definition) */
-    if (decl_type->kind == TYPE_FUNCTION && specs.storage != STORAGE_TYPEDEF) {
-        /* Function declaration - body may follow */
-        mcc_ast_node_t *body = NULL;
-        bool is_definition = false;
-
-        if (parse_check(p, TOK_LBRACE)) {
-            /* The declarator of a definition gives the function type itself
-             * (C11 6.9.1p2): a typedef name of a function type does not. */
-            if (decl_type == base_type)
-                mcc_error_at(p->ctx, loc, "a function definition cannot take its type from a typedef name");
-            body = parse_compound_stmt(p);
-            is_definition = true;
-        } else {
-            parse_expect(p, TOK_SEMICOLON, ";");
-        }
-        
-        /* Convert mcc_func_param_t linked list to AST node array */
-        mcc_ast_node_t **params = NULL;
-        size_t num_params = decl_type->data.function.num_params;
-        if (num_params > 0 && decl_type->data.function.params) {
-            params = mcc_alloc_array(p->ctx, num_params, sizeof(*params));
-            if (!params) return NULL;
-            mcc_func_param_t *param = decl_type->data.function.params;
-            for (size_t i = 0; i < num_params && param; i++, param = param->next) {
-                mcc_ast_node_t *param_node = mcc_ast_create(p->ctx, AST_PARAM_DECL, loc);
-                if (!param_node) return NULL;
-                param_node->data.param_decl.name = param->name;
-                param_node->data.param_decl.param_type = param->type;
-                params[i] = param_node;
-            }
-        }
-        
-        mcc_ast_node_t *func = mcc_ast_create(p->ctx, AST_FUNC_DECL, loc);
-        func->data.func_decl.name = name;
-        func->data.func_decl.func_type = decl_type->data.function.return_type;
-        func->data.func_decl.params = params;
-        func->data.func_decl.num_params = num_params;
-        func->data.func_decl.body = body;
-        func->data.func_decl.is_definition = is_definition;
-        func->data.func_decl.is_static = (specs.storage == STORAGE_STATIC);
-        func->data.func_decl.is_variadic = decl_type->data.function.is_variadic;
-        func->data.func_decl.is_oldstyle = decl_type->data.function.is_oldstyle;
-        func->data.func_decl.is_inline = specs.is_inline;
-        func->data.func_decl.is_noreturn = specs.is_noreturn;
-        if (specs.alignment)
-            mcc_error_at(p->ctx, loc, "_Alignas on a function");
-        func->data.func_decl.attrs = attrs;
-        
-        /* Check for [[noreturn]] attribute */
-        for (mcc_attribute_t *a = attrs; a; a = a->next) {
-            if (a->kind == MCC_ATTR_NORETURN) {
-                func->data.func_decl.is_noreturn = true;
-            }
-        }
-        return func;
+    /* A function definition: the declaration's only declarator, before its
+     * body. */
+    if (decl_type->kind == TYPE_FUNCTION && specs.storage != STORAGE_TYPEDEF && parse_check(p, TOK_LBRACE)) {
+        /* The declarator of a definition gives the function type itself
+         * (C11 6.9.1p2): a typedef name of a function type does not. */
+        if (decl_type == base_type)
+            mcc_error_at(p->ctx, loc, "a function definition cannot take its type from a typedef name");
+        mcc_ast_node_t *body = parse_compound_stmt(p);
+        return function_declaration(p, decl_type, name, &specs, loc, attrs, body);
     }
-    
-    /* Variable/typedef declaration; a function specifier belongs only to
-     * a function (C11 6.7.4p2). */
-    if (specs.is_noreturn || specs.is_inline)
-        mcc_error_at(p->ctx, loc, "'%s' applies only to functions", specs.is_noreturn ? "_Noreturn" : "inline");
+
     return parse_variable_decl_with_attrs(p, base_type, decl_type, name, &specs, loc, attrs);
 }

@@ -208,8 +208,7 @@ anvil_value_t *codegen_find_global(mcc_codegen_t *cg, const char *name)
 
 const char *codegen_link_name(const mcc_symbol_t *sym, const char *name)
 {
-    if (sym && sym->entity)
-        sym = sym->entity;
+    sym = mcc_symbol_entity(sym);
     return sym && sym->link_name ? sym->link_name : name;
 }
 
@@ -239,10 +238,7 @@ mcc_type_t *codegen_expr_object_type(mcc_codegen_t *cg, const mcc_ast_node_t *ex
 
 anvil_linkage_t codegen_symbol_linkage(const mcc_symbol_t *sym)
 {
-    if (sym && sym->entity)
-        sym = sym->entity;
-    return sym && sym->storage == STORAGE_STATIC
-        ? ANVIL_LINK_INTERNAL : ANVIL_LINK_EXTERNAL;
+    return mcc_symbol_links_internally(sym) ? ANVIL_LINK_INTERNAL : ANVIL_LINK_EXTERNAL;
 }
 
 anvil_value_t *codegen_get_or_add_global(mcc_codegen_t *cg, const char *name, anvil_type_t *type, anvil_linkage_t linkage)
@@ -644,7 +640,7 @@ bool codegen_call_returns(mcc_codegen_t *cg, mcc_ast_node_t *callee)
     const mcc_symbol_t *sym = callee && callee->kind == AST_IDENT_EXPR ? callee->data.ident_expr.symbol : NULL;
     if (!sym || sym->kind != SYM_FUNC)
         return true;
-    if (sym->is_noreturn || (sym->entity && sym->entity->is_noreturn))
+    if (sym->is_noreturn || mcc_symbol_entity(sym)->is_noreturn)
         return false;
     int routine = codegen_library_routine(cg, sym);
     return routine < 0 || library_routines[routine].returns;
@@ -681,8 +677,7 @@ static anvil_type_t *codegen_declaration_type(mcc_codegen_t *cg, const mcc_symbo
 
 anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_type_t *call, anvil_type_t **declared)
 {
-    if (sym->entity)
-        sym = sym->entity;
+    sym = mcc_symbol_entity(sym);
     size_t index;
     if (codegen_find_func(cg, sym, &index)) {
         anvil_func_t *func = cg->funcs[index].func;

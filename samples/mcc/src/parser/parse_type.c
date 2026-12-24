@@ -252,6 +252,7 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                 return NULL;
             stype->kind = kind;
             stype->data.record.tag = tag;
+            stype->data.record.unit = p->unit;
             if (tag) {
                 mcc_struct_entry_t *entry = mcc_alloc(p->ctx, sizeof(mcc_struct_entry_t));
                 if (!entry)
@@ -455,6 +456,7 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
             stype = mcc_alloc(p->ctx, sizeof(mcc_type_t));
             stype->kind = is_union ? TYPE_UNION : TYPE_STRUCT;
             stype->data.record.tag = tag;
+            stype->data.record.unit = p->unit;
             stype->data.record.fields = NULL;
             stype->data.record.static_asserts = NULL;
             stype->data.record.num_fields = 0;
@@ -1149,6 +1151,8 @@ static mcc_type_t *parse_array_dimensions(mcc_parser_t *p, mcc_type_t *element_t
                 if (bound < 0) {
                     mcc_error_at(p->ctx, size_expr->location, "array size is negative");
                     bound = 0;
+                } else if (bound == 0 && !parse_has_zero_array(p)) {
+                    mcc_error_at(p->ctx, size_expr->location, "zero-length arrays are a GNU extension");
                 }
                 dim = (size_t)bound;
             } else if (size_expr) {

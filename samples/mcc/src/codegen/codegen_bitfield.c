@@ -274,6 +274,7 @@ static bool member_place(mcc_codegen_t *cg, mcc_ast_node_t *expr, codegen_place_
 bool codegen_place(mcc_codegen_t *cg, mcc_ast_node_t *expr, codegen_place_t *place)
 {
     *place = (codegen_place_t){ 0 };
+    expr = mcc_ast_designated(expr);
     if (expr && expr->kind == AST_MEMBER_EXPR)
         return member_place(cg, expr, place);
     place->pointer = codegen_lvalue(cg, expr);

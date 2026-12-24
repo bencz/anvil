@@ -173,7 +173,7 @@ static anvil_value_t *codegen_function_designator(mcc_codegen_t *cg, mcc_ast_nod
 
 anvil_value_t *codegen_global_address(mcc_codegen_t *cg, mcc_symbol_t *symbol, const char *name, bool constant)
 {
-    const mcc_symbol_t *object = symbol->entity ? symbol->entity : symbol;
+    const mcc_symbol_t *object = mcc_symbol_entity(symbol);
     anvil_type_t *type = codegen_type(cg, codegen_object_type(cg, object));
     anvil_value_t *global = type ? codegen_get_or_add_global(cg, codegen_link_name(symbol, name), type, codegen_symbol_linkage(symbol)) : NULL;
     anvil_type_t *own = global ? codegen_type(cg, codegen_object_type(cg, symbol)) : NULL;
@@ -1291,9 +1291,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 case UNOP_ADDR: {
                     mcc_ast_node_t *operand = expr->data.unary_expr.operand;
                     anvil_value_t *address = codegen_lvalue(cg, operand);
-                    /* A generic selection designates its selected association. */
-                    while (operand && operand->kind == AST_GENERIC_EXPR)
-                        operand = operand->data.generic_expr.selected_expr;
+                    operand = mcc_ast_designated(operand);
                     return operand && operand->kind == AST_IDENT_EXPR ? codegen_object_address(cg, address) : address;
                 }
                 case UNOP_PRE_INC:

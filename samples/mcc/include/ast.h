@@ -542,6 +542,15 @@ struct mcc_ast_node {
 mcc_ast_node_t *mcc_ast_create(mcc_context_t *ctx, mcc_ast_kind_t kind, mcc_location_t loc);
 
 /* AST utilities */
+/* The expression `expr` designates: a generic selection's selected
+ * association, through nested ones (set by semantic analysis); `expr`
+ * itself otherwise. */
+static inline mcc_ast_node_t *mcc_ast_designated(mcc_ast_node_t *expr)
+{
+    while (expr && expr->kind == AST_GENERIC_EXPR && expr->data.generic_expr.selected_expr)
+        expr = expr->data.generic_expr.selected_expr;
+    return expr;
+}
 const char *mcc_ast_kind_name(mcc_ast_kind_t kind);
 const char *mcc_binop_name(mcc_binop_t op);
 const char *mcc_unop_name(mcc_unop_t op);

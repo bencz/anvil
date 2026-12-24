@@ -598,7 +598,11 @@ In a declaration with several declarators (`quad_t a, *p, b[2];`, `typedef T
 A, *B;`, struct fields `int *p, *q, n;`), each one starts again from the
 declaration specifiers' type (`parse_declaration_specifiers`), never from the
 previous declarator's: an array or pointer typedef keeps its shape, and a
-function pointer declarator does not carry into the next. The `*`s belong to
+function pointer declarator does not carry into the next. Each declarator
+makes its own declaration (`declarator_declaration`): a function's when its
+type is a function type (`int n, f(int);`, `typedef int F(int); F f, g;`),
+else an object's with the initializer after it; only a declaration's single
+declarator takes a function body. The `*`s belong to
 the declarators; `parse_type_specifier` (specifiers, then leading `*`s) serves
 type names, and a parameter reads its specifiers (`parse_declaration_specifiers`)
 and one declarator (`parse_parameter`).
@@ -653,6 +657,11 @@ Example usage:
 ```c
 const char *name = _Generic(x, int: "int", float: "float", default: "other");
 ```
+
+The selection itself is semantic analysis's (`sema_analyze_generic`,
+SEMA.md); `mcc_ast_designated` gives the expression a selection designates,
+through nested ones, wherever the selection stands for it (an lvalue, a
+bit-field assigned through it, its address).
 
 ## C23 Attributes
 

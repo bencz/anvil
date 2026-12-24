@@ -163,6 +163,13 @@ bool mcc_symtab_record_block_linkage(mcc_symtab_t *symtab, mcc_symbol_t *sym);
  * 6.2.7p2); NULL when there is none. */
 mcc_symbol_t *mcc_symtab_block_declaration(mcc_symtab_t *symtab, const char *name, mcc_sym_kind_t kind);
 
+/* The declaration of the entity `sym` names: its `entity` (a block-scope
+ * declaration with linkage, linked to an earlier one), else `sym`. */
+mcc_symbol_t *mcc_symbol_entity(const mcc_symbol_t *sym);
+/* Whether the declaration with linkage `sym` has internal linkage: the
+ * entity it names is declared static (C11 6.2.2p3, p4); false for NULL. */
+bool mcc_symbol_links_internally(const mcc_symbol_t *sym);
+
 /* A block-scope declaration of `name` and `kind` of the unit with external
  * linkage (it links to no internal declaration), which a later file-scope
  * `static` declaration of the name contradicts (C11 6.2.2p7); NULL when

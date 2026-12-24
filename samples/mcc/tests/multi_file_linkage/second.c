@@ -1,4 +1,5 @@
 /* The second unit of first.c's compilation. */
+#include "records.h"
 
 int count = 5;
 
@@ -29,3 +30,33 @@ static int add_seven(int v)
 }
 
 int (*hook)(int) = add_seven;
+
+struct record shared = {4, 5};
+
+struct opaque {
+    int hidden;
+};
+
+static struct opaque opaque_object = {42};
+static struct chain tail = {2, 0};
+static struct chain head = {1, &tail};
+
+int record_sum(struct record *r)
+{
+    return r->a * 10 + r->b;
+}
+
+struct chain *chain_head(void)
+{
+    return &head;
+}
+
+struct opaque *opaque_value(void)
+{
+    return &opaque_object;
+}
+
+int opaque_read(struct opaque *o)
+{
+    return o->hidden;
+}

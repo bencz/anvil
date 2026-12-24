@@ -540,6 +540,28 @@ declaration hides a local of the same name (C11 6.2.1p4), and `int c = 1;
 */
 ```
 
+Type compatibility has two forms (`types.h`): `mcc_type_is_compatible`, the
+loose agreement declarations and conversions check, ignores qualifiers at
+every level; `mcc_type_is_compatible_qualified` is C11 6.2.7's, whose
+qualified types agree only qualified alike (6.7.3p10, a parameter's own
+qualifiers aside), through typedefs. Both take two record types of different
+units (`mcc_type_t.data.record.unit`, the parser's unit) as compatible when
+they have one tag, or none, and, when both are complete, members of one name,
+compatible type and width in one order (C11 6.2.7p1), so a header's
+`struct S` declares one type in every unit that includes it, and an
+incomplete `struct S` in one unit names another unit's object of it.
+
+A generic selection (`sema_analyze_generic`) selects by the type of its
+controlling expression after lvalue conversion (C11 6.5.1.1p2, DR 481):
+unqualified, an array or a function decayed to a pointer, a bit-field read as
+its declared type; the association whose type is compatible with it
+(`mcc_type_is_compatible_qualified`), else the default one. Every association
+is analysed, the ones not selected too; two of compatible types, and a
+selection without a match or a default, are errors.
+
+An additive operator, an increment or a decrement takes no function and no
+pointer to one (C11 6.5.6p2, `sema_check_arithmetic_operand`).
+
 A function without a prototype (`()` before C23, or an implicit C89
 declaration, which only a call of an undeclared identifier makes, C89 3.3.2.2)
 takes any arguments, each after the default argument promotions

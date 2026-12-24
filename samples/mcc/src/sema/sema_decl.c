@@ -41,14 +41,6 @@ static bool sema_check_linkage_kind(mcc_sema_t *sema, const char *name, mcc_sym_
     return false;
 }
 
-/* Whether the declaration a declaration with linkage links to, `linked`,
- * gives it internal linkage (C11 6.2.2p4). */
-static bool sema_links_internally(const mcc_symbol_t *linked)
-{
-    const mcc_symbol_t *entity = linked && linked->entity ? linked->entity : linked;
-    return entity && entity->storage == STORAGE_STATIC;
-}
-
 /* ============================================================
  * Function Declaration Analysis
  * ============================================================ */
@@ -106,7 +98,7 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         return false;
     const mcc_symbol_t *linked = file_function ? mcc_symtab_lookup_current(sema->symtab, decl->data.func_decl.name)
                                                : mcc_symtab_linked_declaration(sema->symtab, decl->data.func_decl.name, SYM_FUNC);
-    bool external = !decl->data.func_decl.is_static && !(linked && linked->kind == SYM_FUNC && sema_links_internally(linked));
+    bool external = !decl->data.func_decl.is_static && !(linked && linked->kind == SYM_FUNC && mcc_symbol_links_internally(linked));
     if (!sema_check_linkage_kind(sema, decl->data.func_decl.name, SYM_FUNC, external, decl->location))
         return false;
     mcc_symbol_t *sym = mcc_symtab_define(sema->symtab,
@@ -310,7 +302,7 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
             mcc_error_at(sema->ctx, decl->location, "conflicting types for variable '%s'", decl->data.var_decl.name);
             return false;
         }
-        bool external = file_scope ? !decl->data.var_decl.is_static : !sema_links_internally(linked);
+        bool external = file_scope ? !decl->data.var_decl.is_static : !mcc_symbol_links_internally(linked);
         if ((file_scope || block_extern) && !sema_check_linkage_kind(sema, decl->data.var_decl.name, SYM_VAR, external, decl->location))
             return false;
         sym = mcc_symtab_define(sema->symtab, decl->data.var_decl.name, SYM_VAR, var_type, decl->location);
@@ -318,7 +310,7 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
             return false;
         if (sym)
         {
-            sym->entity = linked && linked->entity ? linked->entity : linked;
+            sym->entity = mcc_symbol_entity(linked);
             if (decl->data.var_decl.is_static)
                 sym->storage = STORAGE_STATIC;
             else if (decl->data.var_decl.is_extern)

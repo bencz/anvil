@@ -375,8 +375,9 @@ bool sema_check_assignment_compat(mcc_sema_t *sema, mcc_type_t *lhs, mcc_type_t 
  * Type Promotions and Conversions
  * ============================================================ */
 
-bool sema_is_bitfield(const mcc_ast_node_t *expr)
+bool sema_is_bitfield(mcc_ast_node_t *expr)
 {
+    expr = mcc_ast_designated(expr);
     return expr && expr->kind == AST_MEMBER_EXPR && expr->type && expr->type->bitfield_width;
 }
 

@@ -229,23 +229,17 @@ Semantic analysis performs type checking and symbol resolution:
 MCC performs no source-AST optimization. It forwards `-O0`, `-Og`, and
 `-O1` through `-O3` to ANVIL's verified IR/MIR optimizer. See
 `docs/OPTIMIZATION.md` for the rationale and requirements for adding passes.
-- **Strength reduction**: Replace expensive operations with cheaper ones (uses semantic type info)
-- **Algebraic simplification**: Apply algebraic identities
-- **Loop simplification**: Remove dead loops, simplify constant-condition loops
-- **CSE detection**: Identify common subexpressions within basic blocks
-- **Tail call detection**: Identify tail calls for backend optimization
-- **Inlining candidates**: Identify small functions suitable for inlining
 
 **Key data structures:**
-- `mcc_opt_passes_t`: Bitset of enabled optimization passes
-- `mcc_opt_pass_id_t`: Pass identifier enum
+- `mcc_opt_level_t`: the driver's level, which `mcc_codegen_set_opt_level`
+  maps to ANVIL's (`anvil_ctx_set_opt_level`)
 
 **Optimization levels:**
-- `-O0`: Minimal (always-on passes only)
-- `-Og`: Debug-friendly optimizations
-- `-O1`: Basic optimizations
-- `-O2`: Standard optimizations
-- `-O3`: Aggressive optimizations
+- `-O0`: no optimization
+- `-Og`: debug-friendly optimizations
+- `-O1`: basic optimizations
+- `-O2`: standard optimizations
+- `-O3`: aggressive optimizations
 
 See [OPTIMIZATION.md](OPTIMIZATION.md) for detailed documentation.
 

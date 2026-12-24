@@ -156,6 +156,10 @@ struct mcc_type {
             mcc_record_assert_t *static_asserts;
             int num_fields;
             bool is_complete;   /* Has definition? */
+            /* The translation unit declaring it (mcc_parser_t.unit): one
+             * of another unit with its tag and members is compatible
+             * with it (C11 6.2.7p1). */
+            unsigned unit;
         } record;               /* Used for both struct and union */
         
         /* Enum type */
@@ -353,7 +357,13 @@ bool mcc_type_is_record(mcc_type_t *type);  /* struct or union */
 bool mcc_type_is_enum(mcc_type_t *type);
 bool mcc_type_is_aggregate(mcc_type_t *type); /* array or record */
 bool mcc_type_is_complete(mcc_type_t *type);
+/* Whether `a` and `b` agree, their qualifiers ignored at every level and
+ * typedefs not looked through: the loose rule declarations and
+ * conversions check with. */
 bool mcc_type_is_compatible(mcc_type_t *a, mcc_type_t *b);
+/* C11 6.2.7 compatibility: qualified types agree only qualified alike
+ * (6.7.3p10), at every level but a parameter's own; through typedefs. */
+bool mcc_type_is_compatible_qualified(mcc_type_t *a, mcc_type_t *b);
 bool mcc_type_is_same(mcc_type_t *a, mcc_type_t *b);
 
 /* Type conversions */

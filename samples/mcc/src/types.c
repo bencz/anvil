@@ -742,25 +742,75 @@ bool mcc_type_is_complete(mcc_type_t *type)
     }
 }
 
-bool mcc_type_is_compatible(mcc_type_t *a, mcc_type_t *b)
+/* Two record types of different units being compared: a member that
+ * names them again (struct node *next) takes them as compatible, as the
+ * comparison under way decides (C11 6.2.7p1). */
+typedef struct record_pair {
+    const mcc_type_t *a;
+    const mcc_type_t *b;
+    const struct record_pair *outer;
+} record_pair_t;
+
+static bool types_compatible(mcc_type_t *a, mcc_type_t *b, bool qualified, const record_pair_t *visiting);
+
+/* The qualifiers of `type` and of the typedefs it names on the way to its
+ * type, which is *resolved. */
+static mcc_type_qual_t qualifiers_through_typedefs(mcc_type_t *type, mcc_type_t **resolved)
+{
+    mcc_type_qual_t quals = QUAL_NONE;
+    while (type && type->kind == TYPE_TYPEDEF) {
+        quals |= type->qualifiers;
+        type = type->data.typedef_ref.underlying;
+    }
+    *resolved = type;
+    return type ? quals | type->qualifiers : quals;
+}
+
+/* Whether `a` and `b` have one shape (kinds, element, pointee, return and
+ * parameter types), their own qualifiers aside; `qualified`: the types
+ * inside them compared with their qualifiers (types_compatible). */
+static bool shapes_compatible(mcc_type_t *a, mcc_type_t *b, bool qualified, const record_pair_t *visiting);
+
+/* Whether the record types `a` and `b` (canonical, distinct) of two
+ * translation units are compatible (C11 6.2.7p1): one tag, or none in
+ * either, and, when both are complete, members of one name, compatible
+ * type and width in one order. */
+static bool records_compatible(mcc_type_t *a, mcc_type_t *b, bool qualified, const record_pair_t *visiting)
+{
+    const char *tag_a = a->data.record.tag, *tag_b = b->data.record.tag;
+    if (a->data.record.unit == b->data.record.unit || (!tag_a) != (!tag_b) || (tag_a && strcmp(tag_a, tag_b) != 0))
+        return false;
+    if (!a->data.record.is_complete || !b->data.record.is_complete)
+        return true;
+    for (const record_pair_t *pair = visiting; pair; pair = pair->outer)
+        if ((pair->a == a && pair->b == b) || (pair->a == b && pair->b == a))
+            return true;
+    record_pair_t pair = { a, b, visiting };
+    const mcc_struct_field_t *fa = a->data.record.fields, *fb = b->data.record.fields;
+    for (; fa && fb; fa = fa->next, fb = fb->next) {
+        if ((!fa->name) != (!fb->name) || (fa->name && strcmp(fa->name, fb->name) != 0) || fa->is_bitfield != fb->is_bitfield ||
+            fa->bitfield_width != fb->bitfield_width || !types_compatible(fa->type, fb->type, qualified, &pair))
+            return false;
+    }
+    return !fa && !fb;
+}
+
+static bool shapes_compatible(mcc_type_t *a, mcc_type_t *b, bool qualified, const record_pair_t *visiting)
 {
     if (a->kind != b->kind) return false;
     
     switch (a->kind) {
         case TYPE_POINTER:
-            return mcc_type_is_compatible(a->data.pointer.pointee,
-                                          b->data.pointer.pointee);
+            return types_compatible(a->data.pointer.pointee, b->data.pointer.pointee, qualified, visiting);
         case TYPE_ARRAY:
             if (a->data.array.length != 0 && b->data.array.length != 0 &&
                 a->data.array.length != b->data.array.length) {
                 return false;
             }
-            return mcc_type_is_compatible(a->data.array.element,
-                                          b->data.array.element);
+            return types_compatible(a->data.array.element, b->data.array.element, qualified, visiting);
         case TYPE_FUNCTION: {
             /* Return type must match. */
-            if (!mcc_type_is_compatible(a->data.function.return_type,
-                                        b->data.function.return_type)) {
+            if (!types_compatible(a->data.function.return_type, b->data.function.return_type, qualified, visiting)) {
                 return false;
             }
             /* If either side is a K&R-style declaration (unspecified params
@@ -785,7 +835,14 @@ bool mcc_type_is_compatible(mcc_type_t *a, mcc_type_t *b)
             mcc_func_param_t *pa = a->data.function.params;
             mcc_func_param_t *pb = b->data.function.params;
             while (pa && pb) {
-                if (!mcc_type_is_compatible(pa->type, pb->type)) return false;
+                /* A parameter's own qualifiers are not part of the
+                 * function's type (C11 6.7.6.3p15). */
+                mcc_type_t *ta = pa->type, *tb = pb->type;
+                if (qualified) {
+                    qualifiers_through_typedefs(pa->type, &ta);
+                    qualifiers_through_typedefs(pb->type, &tb);
+                }
+                if (!ta || !tb || !shapes_compatible(ta, tb, qualified, visiting)) return false;
                 pa = pa->next;
                 pb = pb->next;
             }
@@ -794,10 +851,32 @@ bool mcc_type_is_compatible(mcc_type_t *a, mcc_type_t *b)
         }
         case TYPE_STRUCT:
         case TYPE_UNION:
-            return mcc_type_canonical(a) == mcc_type_canonical(b); /* Must be same type */
+            return mcc_type_canonical(a) == mcc_type_canonical(b) || records_compatible(mcc_type_canonical(a), mcc_type_canonical(b), qualified, visiting);
         default:
             return a->is_unsigned == b->is_unsigned && a->is_plain_char == b->is_plain_char;
     }
+}
+
+/* Without `qualified`, MCC's loose agreement (mcc_type_is_compatible);
+ * with it, C11 6.2.7 compatibility, whose qualified types agree only
+ * qualified alike (6.7.3p10), through typedefs. */
+static bool types_compatible(mcc_type_t *a, mcc_type_t *b, bool qualified, const record_pair_t *visiting)
+{
+    if (!qualified)
+        return shapes_compatible(a, b, false, visiting);
+    mcc_type_t *ra = NULL, *rb = NULL;
+    mcc_type_qual_t qa = qualifiers_through_typedefs(a, &ra), qb = qualifiers_through_typedefs(b, &rb);
+    return ra && rb && qa == qb && shapes_compatible(ra, rb, true, visiting);
+}
+
+bool mcc_type_is_compatible(mcc_type_t *a, mcc_type_t *b)
+{
+    return types_compatible(a, b, false, NULL);
+}
+
+bool mcc_type_is_compatible_qualified(mcc_type_t *a, mcc_type_t *b)
+{
+    return types_compatible(a, b, true, NULL);
 }
 
 bool mcc_type_is_same(mcc_type_t *a, mcc_type_t *b)
@@ -959,8 +1038,19 @@ static void type_append(mcc_type_t *type, char *buf, size_t cap, size_t *pos)
             APPEND("enum %s", type->data.enumeration.tag ? type->data.enumeration.tag : "(anonymous)");
             break;
         case TYPE_FUNCTION:
+            /* int (char *, ...); int () declared without a prototype. */
             type_append(type->data.function.return_type, buf, cap, pos);
-            APPEND(" ()");
+            APPEND(" (");
+            for (mcc_func_param_t *param = type->data.function.params; param; param = param->next) {
+                type_append(param->type, buf, cap, pos);
+                if (param->next) APPEND(", ");
+            }
+            if (type->data.function.is_variadic) APPEND(type->data.function.params ? ", ..." : "...");
+            else if (!type->data.function.params && !type->data.function.is_oldstyle) APPEND("void");
+            APPEND(")");
+            break;
+        case TYPE_TYPEDEF:
+            APPEND("%s", type->data.typedef_ref.name ? type->data.typedef_ref.name : "?");
             break;
         default:
             APPEND("?");

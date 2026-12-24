@@ -373,6 +373,12 @@ static inline bool parse_has_label_addr(mcc_parser_t *p)
     return parse_has_feature(p, MCC_FEAT_GNU_LABEL_ADDR);
 }
 
+/* GNU: Zero-length arrays (int a[0]) */
+static inline bool parse_has_zero_array(mcc_parser_t *p)
+{
+    return parse_has_feature(p, MCC_FEAT_GNU_ZERO_ARRAY);
+}
+
 /* GNU: Case ranges (case 1 ... 5:) */
 static inline bool parse_has_case_range(mcc_parser_t *p)
 {

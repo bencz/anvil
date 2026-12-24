@@ -4,10 +4,12 @@
 # clang assembles the GNU targets' output, and on x86-64 and i386 the
 # program runs and prints what clang's build of the same sources prints
 # (tests/run_qemu.py --corpus runs it on ARM64 and PowerPC under qemu).
-# The HLASM targets are only compiled.  conflict.c, block_conflict.c and
-# kind_conflict.c after second.c must be rejected: a unit that declares a
-# name external then static, at file or block scope, conflicts, and so does a
-# function declaration that names an object through its linkage.
+# The HLASM targets are only compiled.  conflict.c, block_conflict.c,
+# kind_conflict.c and record_conflict.c after second.c must be rejected: a
+# unit that declares a name external then static, at file or block scope,
+# conflicts, and so do a function declaration that names an object through
+# its linkage and an object declared with a record type of the same tag and
+# other members.
 # Usage: run_multi_file_linkage.sh MCC OUTPUT_DIR
 MCC=$1
 OUTPUT_DIR=$2
@@ -52,7 +54,8 @@ done
 # unit:the diagnostic it must give after second.c.
 CONFLICTS="conflict:conflicting linkage for variable 'count'
 block_conflict:static declaration of 'count' follows a block-scope declaration with external linkage
-kind_conflict:'count' declared as a function, though it names an object through its linkage"
+kind_conflict:'count' declared as a function, though it names an object through its linkage
+record_conflict:conflicting types for variable 'shared'"
 while IFS= read -r conflict; do
     unit=${conflict%%:*}
     expected=${conflict#*:}
@@ -65,5 +68,5 @@ while IFS= read -r conflict; do
 done <<EOF_CONFLICTS
 $CONFLICTS
 EOF_CONFLICTS
-[ $failures -eq 0 ] && echo "  multi_file_linkage: every target compiles, x86-64 and i386 print clang's output, conflict.c, block_conflict.c and kind_conflict.c are rejected"
+[ $failures -eq 0 ] && echo "  multi_file_linkage: every target compiles, x86-64 and i386 print clang's output, the conflicting units are rejected"
 [ $failures -eq 0 ]

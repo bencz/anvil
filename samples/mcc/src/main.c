@@ -104,9 +104,7 @@ static bool append_cli_value(const char ***values, size_t *count,
 }
 
 /* Parse a single file and return AST (used for multi-file compilation) */
-static mcc_ast_node_t *parse_file(mcc_context_t *ctx, const char *filename,
-                                   mcc_preprocessor_t **out_pp,
-                                   mcc_parser_t **out_parser)
+static mcc_ast_node_t *parse_file(mcc_context_t *ctx, const char *filename, unsigned unit, mcc_preprocessor_t **out_pp, mcc_parser_t **out_parser)
 {
     /* Create preprocessor */
     mcc_preprocessor_t *pp = mcc_preprocessor_create(ctx);
@@ -178,6 +176,7 @@ static mcc_ast_node_t *parse_file(mcc_context_t *ctx, const char *filename,
         mcc_preprocessor_destroy(pp);
         return NULL;
     }
+    parser->unit = unit;
     
     /* Parse */
     mcc_ast_node_t *ast = mcc_parser_parse(parser);
@@ -228,7 +227,7 @@ static int compile_file(mcc_context_t *ctx, const char *filename)
     mcc_preprocessor_t *pp = NULL;
     mcc_parser_t *parser = NULL;
     
-    mcc_ast_node_t *ast = parse_file(ctx, filename, &pp, &parser);
+    mcc_ast_node_t *ast = parse_file(ctx, filename, 0, &pp, &parser);
     
     /* Handle preprocess-only mode */
     if (ctx->options.preprocess_only) {
@@ -389,7 +388,7 @@ static int compile_files(mcc_context_t *ctx, const char **files, size_t num_file
             fprintf(stderr, "Parsing: %s\n", files[i]);
         }
         
-        asts[i] = parse_file(ctx, files[i], &pps[i], &parsers[i]);
+        asts[i] = parse_file(ctx, files[i], (unsigned)i, &pps[i], &parsers[i]);
         
         /* Handle preprocess-only mode */
         if (ctx->options.preprocess_only) {

@@ -188,6 +188,21 @@ static mcc_type_t *analyze_ident_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
  * Binary Expression Analysis
  * ============================================================ */
 
+/* Whether `type`, an operand of an additive operator or of an increment
+ * or decrement, may take part in pointer arithmetic: not a function nor a
+ * pointer to one, whose step is no object's size (C11 6.5.6p2); reported
+ * otherwise. */
+static bool sema_check_arithmetic_operand(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t loc)
+{
+    type = mcc_type_through_typedefs(type);
+    mcc_type_t *pointee = type && type->kind == TYPE_POINTER ? mcc_type_through_typedefs(type->data.pointer.pointee) : NULL;
+    if (!type || (type->kind != TYPE_FUNCTION && !(pointee && pointee->kind == TYPE_FUNCTION)))
+        return true;
+    mcc_error_at(sema->ctx, loc, "arithmetic on %s '%s'", type->kind == TYPE_FUNCTION ? "a function of type" : "a pointer to the function type",
+                 mcc_type_to_string(type->kind == TYPE_FUNCTION ? type : pointee));
+    return false;
+}
+
 mcc_type_t *sema_analyze_binary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
 {
     mcc_type_t *lhs_type = sema_analyze_expr(sema, expr->data.binary_expr.lhs);
@@ -202,6 +217,8 @@ mcc_type_t *sema_analyze_binary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
         if (!sema_check_lvalue(sema, expr->data.binary_expr.lhs, expr->location)) {
             return NULL;
         }
+        if ((op == BINOP_ADD_ASSIGN || op == BINOP_SUB_ASSIGN) && !sema_check_arithmetic_operand(sema, lhs_type, expr->location))
+            return NULL;
         sema_check_assignment_compat(sema, lhs_type, rhs_type, expr->location);
         expr->type = lhs_type;
         return expr->type;
@@ -225,6 +242,8 @@ mcc_type_t *sema_analyze_binary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
     
     /* Array operands of additive operators decay to pointers (6.3.2.1p3). */
     if (op == BINOP_ADD || op == BINOP_SUB) {
+        if (!sema_check_arithmetic_operand(sema, lhs_type, expr->location) || !sema_check_arithmetic_operand(sema, rhs_type, expr->location))
+            return NULL;
         if (mcc_type_is_array(lhs_type)) lhs_type = mcc_type_decay(sema->types, lhs_type);
         if (mcc_type_is_array(rhs_type)) rhs_type = mcc_type_decay(sema->types, rhs_type);
     }
@@ -323,7 +342,8 @@ mcc_type_t *sema_analyze_unary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
         case UNOP_PRE_DEC:
         case UNOP_POST_INC:
         case UNOP_POST_DEC:
-            if (!sema_check_lvalue(sema, expr->data.unary_expr.operand, expr->location)) {
+            if (!sema_check_lvalue(sema, expr->data.unary_expr.operand, expr->location) ||
+                !sema_check_arithmetic_operand(sema, operand_type, expr->location)) {
                 return NULL;
             }
             /* A prefix one is the bit-field after the assignment, as an
@@ -612,6 +632,61 @@ static mcc_type_t *analyze_init_list(mcc_sema_t *sema, mcc_ast_node_t *expr)
  * Main Expression Analysis Entry Point
  * ============================================================ */
 
+/* The type a generic selection's controlling expression of type `type`
+ * selects by: the type after lvalue conversion, unqualified, an array or a
+ * function decayed to a pointer (C11 6.5.1.1p2, DR 481); a bit-field
+ * member's declared type. */
+static mcc_type_t *sema_generic_controlling_type(mcc_sema_t *sema, mcc_type_t *type)
+{
+    type = mcc_type_through_typedefs(type);
+    if (!type)
+        return NULL;
+    if (type->kind == TYPE_ARRAY || type->kind == TYPE_FUNCTION)
+        return mcc_type_decay(sema->types, type);
+    return mcc_type_qualified(sema->types, mcc_type_unbitfield(sema->types, type), QUAL_NONE);
+}
+
+/* _Generic(expr, T1: e1, ..., default: ed): the association whose type is
+ * compatible with the controlling expression's (sema_generic_controlling_type),
+ * else the default one, gives the selection its type and value.  Every
+ * association is analysed, the ones not selected too; no two may have
+ * compatible types, and without a default one must match (C11 6.5.1.1p2). */
+static mcc_type_t *sema_analyze_generic(mcc_sema_t *sema, mcc_ast_node_t *expr)
+{
+    mcc_type_t *ctrl = sema_analyze_expr(sema, expr->data.generic_expr.controlling_expr);
+    mcc_type_t *controlling = ctrl ? sema_generic_controlling_type(sema, ctrl) : NULL;
+    mcc_ast_node_t *selected = NULL;
+    mcc_type_t *result = NULL;
+    for (mcc_generic_assoc_t *a = expr->data.generic_expr.associations; a; a = a->next) {
+        mcc_type_t *type = a->expr ? sema_analyze_expr(sema, a->expr) : NULL;
+        for (mcc_generic_assoc_t *earlier = expr->data.generic_expr.associations; earlier != a; earlier = earlier->next) {
+            if (a->type && earlier->type && mcc_type_is_compatible_qualified(a->type, earlier->type)) {
+                mcc_error_at(sema->ctx, a->expr ? a->expr->location : expr->location,
+                             "type '%s' in generic association compatible with previously specified type '%s'", mcc_type_to_string(a->type),
+                             mcc_type_to_string(earlier->type));
+                break;
+            }
+        }
+        if (!selected && a->type && controlling && mcc_type_is_compatible_qualified(a->type, controlling)) {
+            selected = a->expr;
+            result = type;
+        }
+    }
+    mcc_ast_node_t *fallback = expr->data.generic_expr.default_expr;
+    mcc_type_t *fallback_type = fallback ? sema_analyze_expr(sema, fallback) : NULL;
+    if (!selected && fallback) {
+        selected = fallback;
+        result = fallback_type;
+    }
+    if (!selected && controlling) {
+        mcc_error_at(sema->ctx, expr->location, "controlling expression type '%s' not compatible with any generic association type",
+                     mcc_type_to_string(controlling));
+    }
+    expr->data.generic_expr.selected_expr = selected;
+    expr->type = result;
+    return result;
+}
+
 mcc_type_t *sema_analyze_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
 {
     if (!expr) return NULL;
@@ -751,30 +826,8 @@ mcc_type_t *sema_analyze_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
             return last_type;
         }
 
-        case AST_GENERIC_EXPR: {
-            /* _Generic(expr, T1: e1, T2: e2, default: ed).
-             * Type of the selection = type of the chosen association.
-             * We analyse the controlling expression, find a matching
-             * association by type, and fall back to default otherwise. */
-            mcc_type_t *ctrl = sema_analyze_expr(sema, expr->data.generic_expr.controlling_expr);
-            mcc_type_t *result = NULL;
-            mcc_ast_node_t *selected = NULL;
-            mcc_generic_assoc_t *a = expr->data.generic_expr.associations;
-            for (; a; a = a->next) {
-                if (a->type && ctrl && mcc_type_is_compatible(a->type, ctrl)) {
-                    selected = a->expr;
-                    result = sema_analyze_expr(sema, selected);
-                    break;
-                }
-            }
-            if (!result && expr->data.generic_expr.default_expr) {
-                selected = expr->data.generic_expr.default_expr;
-                result = sema_analyze_expr(sema, selected);
-            }
-            expr->data.generic_expr.selected_expr = selected;
-            expr->type = result;
-            return result;
-        }
+        case AST_GENERIC_EXPR:
+            return sema_analyze_generic(sema, expr);
 
         default:
             return NULL;

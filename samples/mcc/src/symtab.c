@@ -175,18 +175,22 @@ mcc_symbol_t *mcc_symtab_block_declaration(mcc_symtab_t *symtab, const char *nam
     return NULL;
 }
 
-/* Whether the block-scope declaration with linkage `sym` has external
- * linkage: it links to no declaration, or to one that is not static. */
-static bool block_has_external_linkage(const mcc_symbol_t *sym)
+mcc_symbol_t *mcc_symbol_entity(const mcc_symbol_t *sym)
 {
-    return !sym->entity || sym->entity->storage != STORAGE_STATIC;
+    return (mcc_symbol_t *)(sym && sym->entity ? sym->entity : sym);
+}
+
+bool mcc_symbol_links_internally(const mcc_symbol_t *sym)
+{
+    const mcc_symbol_t *entity = mcc_symbol_entity(sym);
+    return entity && entity->storage == STORAGE_STATIC;
 }
 
 mcc_symbol_t *mcc_symtab_block_external(mcc_symtab_t *symtab, const char *name, mcc_sym_kind_t kind)
 {
     for (size_t i = 0; i < symtab->block_linked_count; i++) {
         mcc_symbol_t *sym = symtab->block_linked[i];
-        if (sym->unit == symtab->unit && sym->kind == kind && strcmp(sym->name, name) == 0 && block_has_external_linkage(sym))
+        if (sym->unit == symtab->unit && sym->kind == kind && strcmp(sym->name, name) == 0 && !mcc_symbol_links_internally(sym))
             return sym;
     }
     return NULL;
@@ -200,7 +204,7 @@ mcc_symbol_t *mcc_symtab_kind_conflict(mcc_symtab_t *symtab, const char *name, m
         return file_scope;
     for (size_t i = 0; i < symtab->block_linked_count; i++) {
         mcc_symbol_t *sym = symtab->block_linked[i];
-        if (sym->kind == other && strcmp(sym->name, name) == 0 && (sym->unit == symtab->unit || (external && block_has_external_linkage(sym))))
+        if (sym->kind == other && strcmp(sym->name, name) == 0 && (sym->unit == symtab->unit || (external && !mcc_symbol_links_internally(sym))))
             return sym;
     }
     return NULL;
@@ -275,7 +279,7 @@ mcc_symbol_t *mcc_symtab_define(mcc_symtab_t *symtab, const char *name,
         if (prior) {
             if (!function_types_agree(symtab, name, type, prior, loc))
                 return NULL;
-            entity = prior->entity ? prior->entity : prior;
+            entity = mcc_symbol_entity(prior);
             /* Only a visible declaration gives its type (C11 6.2.7p4):
              * one in another block, not visible here, must only agree. */
             if (prototype_completes(type, prior->type) && prior == mcc_symtab_lookup(symtab, name))

@@ -55,6 +55,9 @@ struct mcc_parser {
     mcc_context_t *ctx;
     mcc_preprocessor_t *pp;     /* Token source */
     struct mcc_type_context *types; /* Target-aware parse-time layout */
+    /* The translation unit parsed, counted from 0 in the compilation: the
+     * unit of the record types it declares (mcc_type_t.data.record.unit). */
+    unsigned unit;
 
     /* Current and lookahead tokens */
     mcc_token_t *current;
