@@ -2347,6 +2347,52 @@ static anvil_func_t *build_wide_sums(anvil_ctx_t *ctx, anvil_module_t *module)
     return func;
 }
 
+/* fold(p, n): for (i = n; i != 0; i--) s = s * 3 + p[i], i of u64 (C's
+ * size_t), read only as an address.  Optimized and generated: where the
+ * accesses advance their own base, loop strength reduction makes the
+ * unrolled copies' addresses one stream stepping down, whose step and
+ * offsets must be negative constants, not 2^64 - 4. */
+static void test_unsigned_countdown_stream(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE, ANVIL_ARCH_X86_64};
+    for (size_t at = 0; at < sizeof(arches) / sizeof(arches[0]); at++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[at], NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "countdown");
+        anvil_type_t *u8 = anvil_type_u8(ctx), *u64 = anvil_type_u64(ctx);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, u8), u64};
+        anvil_func_t *func = anvil_func_create(module, "fold", anvil_type_func(ctx, u64, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_build_br(ctx, header);
+        anvil_set_insert_point(ctx, header);
+        anvil_value_t *i = anvil_build_phi(ctx, u64, "i"), *sum = anvil_build_phi(ctx, u64, "s");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, i, anvil_const_u64(ctx, 0), "more"), body, exit);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *byte = anvil_build_load(ctx, u8, anvil_build_gep(ctx, u8, anvil_func_get_param(func, 0), &i, 1, "at"), "byte");
+        anvil_value_t *grown = anvil_build_add(ctx, anvil_build_mul(ctx, sum, anvil_const_u64(ctx, 3), "scaled"), anvil_build_zext(ctx, byte, u64, "wide"),
+                                               "grown");
+        anvil_value_t *next = anvil_build_sub(ctx, i, anvil_const_u64(ctx, 1), "next");
+        anvil_build_br(ctx, header);
+        anvil_phi_add_incoming(i, anvil_func_get_param(func, 1), func->entry);
+        anvil_phi_add_incoming(i, next, body);
+        anvil_phi_add_incoming(sum, anvil_const_u64(ctx, 0), func->entry);
+        anvil_phi_add_incoming(sum, grown, body);
+        anvil_set_insert_point(ctx, exit);
+        anvil_build_ret(ctx, sum);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        char message[200];
+        snprintf(message, sizeof(message), "arch %d: a size_t index counting down, unrolled and streamed, generates (%s)", (int)arches[at],
+                 generated ? "ok" : anvil_ctx_get_error(ctx));
+        CHECK(generated, message);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 static size_t count_named_blocks(const anvil_func_t *func, const char *name)
 {
     size_t count = 0;
@@ -2731,6 +2777,7 @@ int main(void)
     test_runtime_unroll_allocation();
     test_runtime_unroll_policy();
     test_runtime_unroll_forms();
+    test_unsigned_countdown_stream();
     test_runtime_unroll_offsets_below();
     test_runtime_unroll_every_loop();
     test_runtime_unrolled_stays();

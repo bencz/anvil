@@ -666,9 +666,9 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
             if (copy > 0 && plan->bases[i] != SIZE_MAX) {
                 size_t p = plan->bases[i];
                 /* An address offset is signed: a copy stepping down lies below copy 0. */
-                anvil_type_t *index = original->op == ANVIL_OP_GEP ? anvil_type_int_of_width(ctx, anvil_type_bit_width(original->operands[1]->type), true)
-                                                                    : original->result->type;
-                anvil_value_t *offset = anvil_opt_make_const_int(ctx, index, plan->scales[i] * plan->steps[p] * (int64_t)copy);
+                int64_t distance = plan->scales[i] * plan->steps[p] * (int64_t)copy;
+                anvil_value_t *offset = original->op == ANVIL_OP_GEP ? anvil_opt_make_gep_offset(ctx, original->operands[1]->type, distance)
+                                                                     : anvil_opt_make_const_int(ctx, original->result->type, distance);
                 anvil_instr_t *moved = offset ? anvil_opt_make_binary(ctx, original->op == ANVIL_OP_GEP ? ANVIL_OP_GEP : ANVIL_OP_ADD, original->result->type,
                                                                       firsts[i], offset, original->op == ANVIL_OP_GEP ? "unroll.at" : original->result->name)
                                               : NULL;

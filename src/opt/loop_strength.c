@@ -1515,7 +1515,7 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                     anvil_instr_t *origin = pointer_type ? anvil_instr_create(ctx, ANVIL_OP_GEP, pointer_type, "stream.origin") : NULL;
                     anvil_instr_t *pointer = origin ? anvil_opt_make_phi(ctx, pointer_type, 2, "stream") : NULL;
                     anvil_instr_t *advance = pointer ? anvil_instr_create(ctx, ANVIL_OP_GEP, pointer_type, "stream.next") : NULL;
-                    anvil_value_t *one = advance ? anvil_opt_make_const_int(ctx, index->type, amount * scale) : NULL;
+                    anvil_value_t *one = advance ? anvil_opt_make_gep_offset(ctx, index->type, amount * scale) : NULL;
                     if (!one || !anvil_instr_add_operand(origin, origin_base) || (level == 2 && !anvil_instr_add_operand(origin, gep->operands[1])) ||
                         !anvil_instr_add_operand(origin, first_index) || !anvil_instr_add_operand(advance, pointer->result) ||
                         !anvil_instr_add_operand(advance, one))
@@ -1537,7 +1537,7 @@ static anvil_pass_result_t reduce_loop(anvil_func_t *func, const anvil_opt_cfg_t
                     owner->num_geps = SIZE_MAX;
                 /* gep T base, i, rest / gep [N x T] base, 0, i, rest are
                  * gep T p, 0, rest (gep T p, c for base + c). */
-                anvil_value_t *zero = anvil_opt_make_const_int(ctx, index->type, (int64_t)((uint64_t)offset + (uint64_t)extra));
+                anvil_value_t *zero = anvil_opt_make_gep_offset(ctx, index->type, (int64_t)((uint64_t)offset + (uint64_t)extra));
                 if (!zero)
                     return ANVIL_PASS_RUN_ERROR;
                 gep->operands[0] = streams[stream].phi->result;

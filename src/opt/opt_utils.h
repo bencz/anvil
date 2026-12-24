@@ -700,6 +700,16 @@ static inline anvil_value_t *anvil_opt_make_const_int(anvil_ctx_t *ctx,
     }
 }
 
+/* A GEP index of `offset` elements (negative: below the base) as a signed
+ * constant of the width of the index type `type`: in an unsigned type a
+ * negative offset reads as a huge one, a byte offset the verifier rejects. */
+static inline anvil_value_t *anvil_opt_make_gep_offset(anvil_ctx_t *ctx, const anvil_type_t *type, int64_t offset)
+{
+    if (!type || !anvil_type_is_integer((anvil_type_t *)type))
+        return NULL;
+    return anvil_opt_make_const_int(ctx, anvil_type_int_of_width(ctx, anvil_type_bit_width(type), true), offset);
+}
+
 static inline anvil_value_t *anvil_opt_make_const_float(anvil_ctx_t *ctx,
                                                         const anvil_type_t *type,
                                                         double value)
