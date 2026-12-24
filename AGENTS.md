@@ -140,7 +140,11 @@ so rebuild it (`make -C samples/mcc`) after a library change, and never rebuild 
   compares the outputs with clang's. Linux s390x runs under qemu-user through `tests/run_qemu.py --corpus --arch=s390x`
   (assembled and linked by GNU binutils, `s390x-linux-gnu-as` and `-ld`; `--sysroot` such as
   `~/.local/share/cross-sysroots/zarch/usr/s390x-linux-gnu`; qemu models CPUs up to z15, so newer models are checked by
-  unit tests only). The HLASM targets cannot run here: their changes are checked by unit tests and by reading the
-  emitted code.
+  unit tests only). m68k runs the same way through `tests/run_qemu.py --corpus --arch=m68k`, compared with GCC
+  (`m68k-linux-gnu-gcc`, as clang has no m68k target; its driver also assembles and links), both compilers for the 68040
+  (`--mcc-flags=-mcpu=68020` or `68060` takes MCC to another model, `--cpu=68000` both, with soft-float routines;
+  `--sysroot` such as `~/.local/share/cross-sysroots/m68k/usr/m68k-linux-gnu`), and its kernels through
+  `bench/ir/run.sh --arch=m68k --cpu=...` against GCC for each model. The HLASM targets cannot run here: their changes
+  are checked by unit tests and by reading the emitted code.
 - Optimizer, MachineIR and printer changes: csmith differential fuzzing and sanitizers (doc/HACKING.md, "Testing").
 - For documentation-only changes, check facts, links, line length and the diff; avoid unrelated suites.
