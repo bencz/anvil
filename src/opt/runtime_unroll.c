@@ -356,9 +356,18 @@ typedef struct {
     unsigned general, vector;
 } ru_pressure;
 
-/* Counts `value` (NULL: a value of its own, in a general register);
+/* The general registers a value of `type` takes: one, or one per word for
+ * an integer wider than the target's registers (anvil_arch_info_t.word_size). */
+static unsigned general_registers(anvil_ctx_t *ctx, anvil_type_t *type)
+{
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    size_t word = arch ? (size_t)arch->word_size : 0, size = type && anvil_type_is_integer(type) ? anvil_type_size(type) : 0;
+    return word && size > word ? (unsigned)((size + word - 1) / word) : 1;
+}
+
+/* Counts `value` (NULL: a value of its own, in `own` general registers);
  * false once a register file is exceeded. */
-static bool take_register(ru_pressure *pressure, const anvil_value_t *value)
+static bool take_register(ru_pressure *pressure, const anvil_value_t *value, unsigned own)
 {
     for (size_t index = 0; value && index < pressure->count; index++) {
         if (pressure->listed[index] == value)
@@ -369,7 +378,7 @@ static bool take_register(ru_pressure *pressure, const anvil_value_t *value)
     if (value && value->type && (value->type->kind == ANVIL_TYPE_F32 || value->type->kind == ANVIL_TYPE_F64))
         pressure->vector++;
     else
-        pressure->general++;
+        pressure->general += value ? general_registers(pressure->ctx, value->type) : own;
     return pressure->general <= anvil_ctx_register_count(pressure->ctx, ANVIL_REGISTERS_GENERAL) &&
            pressure->vector <= anvil_ctx_register_count(pressure->ctx, ANVIL_REGISTERS_VECTOR);
 }
@@ -404,7 +413,9 @@ static bool defined_outside(const anvil_opt_cfg_t *cfg, const anvil_loop_analysi
 
 /* Whether the values the unrolled loop keeps fit the target's registers
  * (P17): the carried ones and the copies' counter, RU_TEMPS of a copy's
- * own, the invariants the loop reads, and the values live across the loop.
+ * own (as wide as the body's widest value), the invariants the loop reads,
+ * and the values live across the loop, an integer wider than the
+ * registers counting one per word.
  * Those are defined in a block D that dominates it (a parameter: in the
  * entry) and read at a block U (a PHI's incoming block) that a path from
  * the loop's exit reaches without passing D again: U is reached before the
@@ -423,21 +434,28 @@ static bool fits_registers(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const a
     size_t *stack = anvil_ctx_calloc(ctx, cfg->count, sizeof(*stack));
     *failed = !pressure.listed || !reached || !depth || !below || !stack;
     bool fits = !*failed;
-    for (unsigned own = 0; fits && own < 1 + RU_TEMPS; own++)
-        fits = take_register(&pressure, NULL);
+    /* The copies' counter, and RU_TEMPS values as wide as the body's widest. */
+    unsigned temp = 1;
+    for (size_t i = 0; i < plan->count; i++) {
+        unsigned taken = plan->instrs[i]->result ? general_registers(ctx, plan->instrs[i]->result->type) : 1;
+        temp = taken > temp ? taken : temp;
+    }
+    fits = fits && take_register(&pressure, NULL, 1);
+    for (unsigned own = 0; fits && own < RU_TEMPS; own++)
+        fits = take_register(&pressure, NULL, temp);
     for (size_t p = 0; fits && p < plan->num_phis; p++)
-        fits = take_register(&pressure, plan->phis[p]->result);
+        fits = take_register(&pressure, plan->phis[p]->result, 1);
     /* A stepped value's closed form lives across the copies' loop. */
     for (size_t p = 0; fits && (plan->closed || plan->streamed) && p < plan->num_phis; p++) {
         if (plan->stepped[p])
-            fits = take_register(&pressure, NULL);
+            fits = take_register(&pressure, NULL, general_registers(ctx, plan->phis[p]->result->type));
     }
     if (fits && defined_outside(cfg, loops, loop, plan->limit))
-        fits = take_register(&pressure, plan->limit);
+        fits = take_register(&pressure, plan->limit, 1);
     for (size_t i = 0; fits && i < plan->count; i++) {
         for (size_t o = 0; fits && o < plan->instrs[i]->num_operands; o++) {
             if (defined_outside(cfg, loops, loop, plan->instrs[i]->operands[o]))
-                fits = take_register(&pressure, plan->instrs[i]->operands[o]);
+                fits = take_register(&pressure, plan->instrs[i]->operands[o], 1);
         }
     }
 
@@ -484,7 +502,7 @@ static bool fits_registers(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const a
                 if (definer == SIZE_MAX || !depth[definer] || at == SIZE_MAX)
                     continue;
                 if ((reached[at] && !depth[at]) || below[at] > depth[definer])
-                    fits = take_register(&pressure, value);
+                    fits = take_register(&pressure, value, 1);
             }
         }
     }

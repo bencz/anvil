@@ -2315,6 +2315,38 @@ static anvil_func_t *build_nested_sum(anvil_ctx_t *ctx, anvil_module_t *module)
     return func;
 }
 
+/* sums(p, n): for i < n, s += p[i], t ^= s over 64-bit elements; returns
+ * t.  The counter is pointer-wide. */
+static anvil_func_t *build_wide_sums(anvil_ctx_t *ctx, anvil_module_t *module)
+{
+    anvil_type_t *u64 = anvil_type_u64(ctx);
+    bool wide = anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
+    anvil_type_t *counter = wide ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, u64), counter};
+    anvil_func_t *func = anvil_func_create(module, "sums", anvil_type_func(ctx, u64, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_value_t *p = anvil_func_get_param(func, 0), *n = anvil_func_get_param(func, 1);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *i = anvil_build_phi(ctx, counter, "i"), *sum = anvil_build_phi(ctx, u64, "s"), *mixed = anvil_build_phi(ctx, u64, "t");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, n, "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *grown = anvil_build_add(ctx, sum, anvil_build_load(ctx, u64, anvil_build_gep(ctx, u64, p, &i, 1, "at"), "element"), "grown");
+    anvil_value_t *folded = anvil_build_xor(ctx, mixed, grown, "folded");
+    anvil_value_t *next = anvil_build_add(ctx, i, wide ? anvil_const_i64(ctx, 1) : anvil_const_i32(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(i, anvil_const_zero(ctx, counter), func->entry);
+    anvil_phi_add_incoming(i, next, body);
+    anvil_phi_add_incoming(sum, anvil_const_zero(ctx, u64), func->entry);
+    anvil_phi_add_incoming(sum, grown, body);
+    anvil_phi_add_incoming(mixed, anvil_const_zero(ctx, u64), func->entry);
+    anvil_phi_add_incoming(mixed, folded, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, mixed);
+    return func;
+}
+
 static size_t count_named_blocks(const anvil_func_t *func, const char *name)
 {
     size_t count = 0;
@@ -2358,6 +2390,27 @@ static void test_runtime_unroll_forms(void)
         anvil_pass_result_t status = anvil_pass_runtime_unroll(func);
         CHECK(status == (wide ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED), wide ? "x86-64: six invariants fit, the loop unrolls"
                                                                                           : "i386: six invariants and the loop's values do not fit eight registers");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+
+    /* Two 64-bit sums take two registers each where the registers hold 32
+     * bits: on i386 they, the counters, the copies' own values, the base and
+     * the limit exceed eight registers; x86-64 and PPC32 (32 registers)
+     * unroll the loop. */
+    static const struct {
+        anvil_arch_t arch;
+        bool unrolls;
+    } wide_sums[] = {{ANVIL_ARCH_X86, false}, {ANVIL_ARCH_X86_64, true}, {ANVIL_ARCH_PPC32, true}};
+    for (size_t at = 0; at < sizeof(wide_sums) / sizeof(wide_sums[0]); at++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(wide_sums[at].arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "pairs");
+        anvil_func_t *func = build_wide_sums(ctx, module);
+        anvil_pass_result_t status = anvil_pass_runtime_unroll(func);
+        char message[160];
+        snprintf(message, sizeof(message), "arch %d: two 64-bit sums %s", (int)wide_sums[at].arch,
+                 wide_sums[at].unrolls ? "fit the registers, the loop unrolls" : "take register pairs, the loop stays rolled");
+        CHECK(status == (wide_sums[at].unrolls ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED), message);
         anvil_module_destroy(module);
         anvil_ctx_destroy(ctx);
     }

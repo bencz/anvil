@@ -690,10 +690,12 @@ U follows the unroll policy below for the body's cost (its instructions
 other than GEPs, conversions and the counter's step, which fold into their
 readers or are loop control), halved while a known trip count is below 2U.
 A loop is left alone when the values the copies keep would not fit the
-target's registers (`anvil_ctx_register_count`, general and vector): the
-carried values and the copies' counter, the stepped values' closed forms
-where the remainder is entered with them, two of a copy's own, the invariants
-the loop reads, and the values live across the loop (defined in a block
+target's registers (`anvil_ctx_register_count`, general and vector; an
+integer wider than the registers takes one per word, a 64-bit value two on
+i386 and PPC32): the carried values and the copies' counter, the stepped
+values' closed forms where the remainder is entered with them, two of a
+copy's own as wide as the body's widest value, the invariants the loop
+reads, and the values live across the loop (defined in a block
 dominating it, read after its exit before they are defined again); and
 while its body still holds an instruction nothing reads (the earlier loop
 passes see the loop again once DCE has run: a counter left only indexing
