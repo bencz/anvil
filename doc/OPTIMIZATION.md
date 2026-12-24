@@ -1004,7 +1004,7 @@ block how often it runs, for code generation: the IR lowering
 (`anvil_branch_profile_build`) hands each MachineIR conditional branch its
 probability (`anvil_mir_set_branch_probability`) and marks the blocks
 `anvil_branch_cold_blocks` names cold (`anvil_mir_set_block_cold`), and
-block placement and the allocator read them there.
+block placement reads them there (the allocator does not yet: R184).
 
 - **Probabilities** are numerators over `ANVIL_PROB_ONE` (2^31), integers
   throughout so the result never depends on the host's floating point. A
@@ -1022,7 +1022,10 @@ block placement and the allocator read them there.
      included), an integer rarely equal to a constant or negative (an order
      against 0 on either side), floating values rarely equal, 12 to 20, and
      a NaN test (an unordered or ordered compare, or a value compared with
-     itself, equal unless a NaN) 1 to `ANVIL_BRANCH_HINT_WEIGHT`;
+     itself, equal unless a NaN) 1 to `ANVIL_BRANCH_HINT_WEIGHT`; a
+     boolean, widened (`zext`, `sext`) or not, tested against 0 is the
+     compare that made it (negated for `== 0`), not an integer that rarely
+     equals a constant;
   4. otherwise even (a switch's cases alike).
 
   Per terminator successor (`profile.source`, aligned with

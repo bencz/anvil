@@ -54,12 +54,26 @@ void anvil_branch_cold_blocks(const anvil_opt_cfg_t *cfg, bool *cold)
     }
 }
 
+/* The boolean `value` holds widened (`value` itself when an i1, else the
+ * i1 a zext or sext widens), or NULL. */
+static const anvil_value_t *widened_boolean(const anvil_value_t *value)
+{
+    if (value->type && value->type->kind == ANVIL_TYPE_I1)
+        return value;
+    const anvil_instr_t *widen = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    if (!widen || (widen->op != ANVIL_OP_ZEXT && widen->op != ANVIL_OP_SEXT) || widen->num_operands != 1)
+        return NULL;
+    const anvil_value_t *flag = widen->operands[0];
+    return flag->type && flag->type->kind == ANVIL_TYPE_I1 ? flag : NULL;
+}
+
 /* +1 when the heuristics expect the compare `condition` to be true, -1
  * false, 0 when they say nothing: pointers are rarely equal (one is often
  * null), an integer rarely equals a given constant or is negative, floating
  * values are rarely equal and rarely NaN (`*rare` then: unordered is as
  * unlikely as a cold path; a value compared with itself is equal unless it
- * is a NaN). */
+ * is a NaN).  A boolean, widened or not, tested against zero is its own
+ * compare (negated for == 0), not an integer that rarely equals one. */
 static int expected_outcome(const anvil_value_t *condition, bool *rare)
 {
     *rare = false;
@@ -89,6 +103,14 @@ static int expected_outcome(const anvil_value_t *condition, bool *rare)
         }
     }
     anvil_op_t op = compare->op;
+    bool zero_right = right->kind == ANVIL_VAL_CONST_INT && right->data.i == 0;
+    bool zero_left = left->kind == ANVIL_VAL_CONST_INT && left->data.i == 0;
+    const anvil_value_t *flag = (op == ANVIL_OP_CMP_EQ || op == ANVIL_OP_CMP_NE) && zero_left != zero_right ? widened_boolean(zero_right ? left : right)
+                                                                                                         : NULL;
+    if (flag) {
+        int outcome = expected_outcome(flag, rare);
+        return op == ANVIL_OP_CMP_NE ? outcome : -outcome;
+    }
     if (op == ANVIL_OP_CMP_EQ || op == ANVIL_OP_CMP_NE) {
         bool pointers = left->type && left->type->kind == ANVIL_TYPE_PTR;
         bool constant = left->kind == ANVIL_VAL_CONST_INT || right->kind == ANVIL_VAL_CONST_INT || left->kind == ANVIL_VAL_CONST_NULL ||
@@ -98,8 +120,6 @@ static int expected_outcome(const anvil_value_t *condition, bool *rare)
         return op == ANVIL_OP_CMP_EQ ? -1 : 1;
     }
     /* A signed order against zero, the zero on either side. */
-    bool zero_right = right->kind == ANVIL_VAL_CONST_INT && right->data.i == 0;
-    bool zero_left = left->kind == ANVIL_VAL_CONST_INT && left->data.i == 0;
     if (zero_left == zero_right)
         return 0;
     switch (op) {
@@ -201,12 +221,6 @@ void anvil_branch_profile_destroy(anvil_branch_profile_t *profile)
     memset(profile, 0, sizeof(*profile));
 }
 
-static anvil_graph_t profile_graph(const anvil_opt_cfg_t *cfg)
-{
-    return (anvil_graph_t){cfg->count, cfg->entry, cfg->successor_offsets, cfg->successors, cfg->predecessor_offsets, cfg->predecessors,
-                           cfg->rpo, cfg->reachable_count, cfg->rpo_rank, cfg->idom};
-}
-
 bool anvil_branch_profile_build(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, anvil_branch_profile_t *profile)
 {
     memset(profile, 0, sizeof(*profile));
@@ -260,7 +274,7 @@ bool anvil_branch_profile_frequencies(const anvil_opt_cfg_t *cfg, const anvil_lo
         for (size_t i = cfg->source_offsets[block]; i < cfg->source_offsets[block + 1]; i++)
             edge[slot[cfg->source_targets[i]]] += profile->source[i];
     }
-    anvil_graph_t graph = profile_graph(cfg);
+    anvil_graph_t graph = anvil_opt_cfg_graph(cfg);
     ok = ok && anvil_graph_block_frequencies(ctx, &graph, loops, edge, frequency);
     free(edge);
     free(slot);

@@ -488,7 +488,9 @@ typedef struct {
 
 bool anvil_mir_layout_build(anvil_mir_layout_t *layout, const anvil_mir_func_t *mir);
 /* Appends to `code` the GNU assembler directive aligning block `block`
- * (`.p2align` with its padding limit), when it is aligned. */
+ * (`.p2align` with its padding limit), when it is aligned: a hot loop's
+ * first printed block (anvil_mir_loop_header_blocks).  The padding runs
+ * only when the block before falls into it. */
 void anvil_mir_layout_print_alignment(struct anvil_strbuf *code, const anvil_mir_layout_t *layout, const anvil_mir_func_t *mir, anvil_mir_block_t block);
 void anvil_mir_layout_destroy(anvil_mir_layout_t *layout);
 /* Where a branch to `block` lands (the block itself without a layout). */

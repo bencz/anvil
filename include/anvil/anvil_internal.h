@@ -1082,17 +1082,21 @@ void anvil_test_fail_alloc_after(anvil_ctx_t *ctx, size_t successes);
 void anvil_test_disable_alloc_fail(anvil_ctx_t *ctx);
 /* The same for a MachineIR function's passes (those allocating through
  * anvil_mir_calloc and anvil_mir_realloc: the flag-reader gathering, the
- * scheduler and its driver). */
+ * scheduler and its driver, the block placement, the verifier's register
+ * checks). */
 struct anvil_mir_func;
 void anvil_mir_test_fail_alloc_after(struct anvil_mir_func *func, size_t successes);
+void anvil_mir_test_disable_alloc_fail(struct anvil_mir_func *func);
 /* calloc and realloc for the MachineIR passes: NULL once the function's
  * own countdown runs out, or the countdown it shares (the context's,
  * shared by the lowering, so anvil_test_fail_alloc_after reaches them; a
  * lowered function is therefore destroyed before its context).  A failure
  * records no error in the context: code generation reports
- * ANVIL_ERR_CODEGEN. */
-void *anvil_mir_calloc(struct anvil_mir_func *func, size_t count, size_t size);
-void *anvil_mir_realloc(struct anvil_mir_func *func, void *ptr, size_t size);
+ * ANVIL_ERR_CODEGEN.  The countdown is test state, not the function's
+ * content, so analyses reading a function as const allocate through them
+ * too. */
+void *anvil_mir_calloc(const struct anvil_mir_func *func, size_t count, size_t size);
+void *anvil_mir_realloc(const struct anvil_mir_func *func, void *ptr, size_t size);
 void anvil_mir_func_share_alloc_fail(struct anvil_mir_func *func, anvil_alloc_fail_t *shared);
 
 /* Type utilities */

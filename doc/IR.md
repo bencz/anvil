@@ -1530,15 +1530,16 @@ merge:
 |---------|--------|---------|
 | Module header | `; ModuleID = 'name'` | `; ModuleID = 'my_module'` |
 | Global variable | `@name = linkage global type [init]` | `@counter = external global i32 42` |
-| Function definition | `define linkage type @name(params)` | `define external i32 @factorial(i32 %arg0)` |
+| Function definition | `define linkage type @name(params)`, then ` cold` and ` noreturn` when set | `define external i32 @factorial(i32 %arg0)` |
 | Basic block | `label:` | `entry:` |
 | Instruction | `%result = op type operands` | `%sum = add i32 %a, %b` |
 | Branch | `br label %target` | `br label %loop` |
 | Conditional branch | `br_cond %cond, label %t, label %f` | `br_cond %cmp, label %then, label %else` |
+| Branch weights | ` ; weights w, ...` last on a `br_cond` or `switch` line (true side first; a switch's default first) | `br_cond %cmp, label %then, label %else ; weights 1, 2000` |
 | PHI node | `%r = phi type [val, block]...` | `%i = phi i32 [0, %entry], [%next, %loop]` |
 | Return | `ret value` or `ret_void` | `ret %result` |
 | Debug file | `; debug file N: "name" in "directory"` (after the header) | `; debug file 1: "main.c" in "/src"` |
-| Source location | ` !loc(file:line:column)` at the end of an instruction or a function header | `%sum = add i32 %a, %b !loc(1:4:9)` |
+| Source location | ` !loc(file:line:column)` at the end of an instruction (before its weights) or a function header | `%sum = add i32 %a, %b !loc(1:4:9)` |
 
 ## Advanced Examples
 

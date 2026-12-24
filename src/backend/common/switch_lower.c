@@ -28,10 +28,11 @@ uint32_t anvil_switch_chain_probability(uint64_t *reaching, uint64_t taken)
     return probability;
 }
 
-/* Gives the branch just added the probability `taken` of `whole`. */
-static void note_probability(const anvil_switch_lowering_t *lowering, uint64_t taken, uint64_t whole)
+/* Gives the branch just added `probability`, when the switch's cases have
+ * probabilities (none otherwise). */
+static void note_probability(const anvil_switch_lowering_t *lowering, uint32_t probability)
 {
-    anvil_mir_note_branch_probability(lowering->mir, lowering->case_probability ? anvil_probability_ratio(taken, whole) : 0);
+    anvil_mir_note_branch_probability(lowering->mir, lowering->case_probability ? probability : 0);
 }
 
 typedef struct {
@@ -94,8 +95,7 @@ static bool emit_runs(const anvil_switch_lowering_t *lowering, const switch_run_
             anvil_mir_vreg_t cond = target != ANVIL_MIR_NO_BLOCK && next != ANVIL_MIR_NO_BLOCK ? run_test(lowering, &runs[at]) : ANVIL_MIR_NO_VREG;
             if (cond == ANVIL_MIR_NO_VREG || !anvil_mir_add_cond_branch(lowering->mir, cond, target, next))
                 return false;
-            uint32_t probability = anvil_switch_chain_probability(&reaching, runs[at].cases);
-            anvil_mir_note_branch_probability(lowering->mir, lowering->case_probability ? probability : 0);
+            note_probability(lowering, anvil_switch_chain_probability(&reaching, runs[at].cases));
             if (at < last && !anvil_mir_set_current_block(lowering->mir, next))
                 return false;
         }
@@ -111,7 +111,7 @@ static bool emit_runs(const anvil_switch_lowering_t *lowering, const switch_run_
         !anvil_mir_add_instr(lowering->mir, lowering->is_signed ? ANVIL_MIR_OP_CMP_LT : ANVIL_MIR_OP_CMP_ULT, cond, uses, 2) ||
         !anvil_mir_add_cond_branch(lowering->mir, cond, below, above))
         return false;
-    note_probability(lowering, runs_mass(runs, first, middle - 1), runs_mass(runs, first, last));
+    note_probability(lowering, anvil_probability_ratio(runs_mass(runs, first, middle - 1), runs_mass(runs, first, last)));
     return anvil_mir_set_current_block(lowering->mir, below) && emit_runs(lowering, runs, first, middle - 1) &&
            anvil_mir_set_current_block(lowering->mir, above) && emit_runs(lowering, runs, middle, last);
 }

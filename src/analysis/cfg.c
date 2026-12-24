@@ -215,7 +215,7 @@ bool anvil_graph_dominates(const anvil_graph_t *graph, size_t dominator, size_t 
     return block == dominator;
 }
 
-static anvil_graph_t cfg_graph(const anvil_opt_cfg_t *cfg)
+anvil_graph_t anvil_opt_cfg_graph(const anvil_opt_cfg_t *cfg)
 {
     return (anvil_graph_t){cfg->count, cfg->entry, cfg->successor_offsets, cfg->successors, cfg->predecessor_offsets, cfg->predecessors,
                            cfg->rpo, cfg->reachable_count, cfg->rpo_rank, cfg->idom};
@@ -226,7 +226,7 @@ bool anvil_opt_cfg_dominates(const anvil_opt_cfg_t *cfg, size_t dominator, size_
     if (!cfg)
         return false;
 
-    anvil_graph_t graph = cfg_graph(cfg);
+    anvil_graph_t graph = anvil_opt_cfg_graph(cfg);
     return anvil_graph_dominates(&graph, dominator, block);
 }
 
@@ -235,7 +235,7 @@ bool anvil_loop_analysis_build(const anvil_opt_cfg_t *cfg, anvil_loop_analysis_t
     if (!cfg || !cfg->count || cfg->entry >= cfg->count)
         return false;
 
-    anvil_graph_t graph = cfg_graph(cfg);
+    anvil_graph_t graph = anvil_opt_cfg_graph(cfg);
     return anvil_graph_loop_analysis(cfg->blocks[cfg->entry]->parent->owner_ctx, &graph, analysis);
 }
 

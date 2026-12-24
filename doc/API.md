@@ -1244,7 +1244,8 @@ elsewhere), and its calls have `ANVIL_EFFECT_MAY_NOT_RETURN`. Both are off by
 default. A block calling either is cold for the branch probabilities
 ([OPTIMIZATION.md](OPTIMIZATION.md#branch-probabilities-and-block-frequencies)),
 so the paths reaching it are unlikely and placed after the rest; the blocks
-of an inlined copy of a cold function are cold.
+of an inlined copy of either, and the code after the inlined call, are
+cold.
 
 ## Block API
 

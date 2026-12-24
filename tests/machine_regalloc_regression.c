@@ -2,6 +2,7 @@
  * Regression tests for MachineIR and register allocation infrastructure.
  */
 
+#include <anvil/anvil_analysis.h>
 #include <anvil/anvil_machine.h>
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_opt.h>
@@ -1659,11 +1660,13 @@ static void test_invariants_see_cold_definitions(void)
 }
 
 /* Natural loops and loop headers: entry 0 branches to 1 on both sides;
- * outer loop 1-3 (latch 3) around a self loop 2, with a cold block 5 laid
- * out after the exit 4, entered from 1 and jumping to 3; block 6 is
+ * outer loop 1-3 (latch 3) around a self loop 2, both repeating 31 times
+ * in 32 (so both headers, fallen into, are aligned), with a cold block 5
+ * laid out after the exit 4, entered from 1 and jumping to 3; block 6 is
  * unreachable and jumps to 1. */
 static void test_natural_loops(void)
 {
+    enum { REPEATS = ANVIL_PROB_ONE / 32 * 31 };
     anvil_mir_func_t *fn = anvil_mir_func_create("mir_natural_loops");
     anvil_mir_block_t block[7];
     block[0] = anvil_mir_current_block(fn);
@@ -1673,8 +1676,9 @@ static void test_natural_loops(void)
     bool built = anvil_mir_set_live_in(fn, c, true) && anvil_mir_set_fixed_reg(fn, c, 0) && anvil_mir_set_current_block(fn, block[0]) &&
                  anvil_mir_add_cond_branch(fn, c, block[1], block[1]) && anvil_mir_set_current_block(fn, block[1]) &&
                  anvil_mir_add_cond_branch(fn, c, block[2], block[5]) && anvil_mir_set_current_block(fn, block[2]) &&
-                 anvil_mir_add_cond_branch(fn, c, block[2], block[3]) && anvil_mir_set_current_block(fn, block[3]) &&
-                 anvil_mir_add_cond_branch(fn, c, block[1], block[4]) && anvil_mir_set_current_block(fn, block[4]) &&
+                 anvil_mir_add_cond_branch(fn, c, block[2], block[3]) && anvil_mir_set_branch_probability(fn, anvil_mir_num_instrs(fn) - 1, REPEATS) &&
+                 anvil_mir_set_current_block(fn, block[3]) && anvil_mir_add_cond_branch(fn, c, block[1], block[4]) &&
+                 anvil_mir_set_branch_probability(fn, anvil_mir_num_instrs(fn) - 1, REPEATS) && anvil_mir_set_current_block(fn, block[4]) &&
                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_current_block(fn, block[5]) &&
                  anvil_mir_set_block_cold(fn, block[5], true) && anvil_mir_add_branch(fn, block[3]) && anvil_mir_set_current_block(fn, block[6]) &&
                  anvil_mir_add_branch(fn, block[1]);

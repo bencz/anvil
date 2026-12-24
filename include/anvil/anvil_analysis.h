@@ -48,6 +48,9 @@ typedef struct {
  * not reach). */
 bool anvil_graph_dominates(const anvil_graph_t *graph, size_t dominator, size_t block);
 
+/* The IR CFG `cfg` seen as a block graph (its arrays, which it keeps). */
+anvil_graph_t anvil_opt_cfg_graph(const anvil_opt_cfg_t *cfg);
+
 /* Reverse postorder from `entry` and immediate dominators of a graph of
  * `count` blocks in CSR form (Cooper, Harvey and Kennedy): `rpo` receives
  * the reachable blocks, `rank` each block's position in it and `idom` each

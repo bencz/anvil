@@ -1100,12 +1100,15 @@ anvil_error_t anvil_func_set_argument_memory_only(anvil_func_t *func, bool only)
 bool anvil_func_get_argument_memory_only(const anvil_func_t *func);
 /* A function that rarely runs (an error reporter, a slow fallback): the
  * paths that call it are unlikely (doc/OPTIMIZATION.md, "Branch
- * probabilities"), and inlined copies of its body are cold blocks. */
+ * probabilities"), and an inlined copy of its body, with the code after
+ * the call, is cold blocks. */
 void anvil_func_set_cold(anvil_func_t *func, bool cold);
 bool anvil_func_is_cold(const anvil_func_t *func);
 /* A frontend assertion that no call of the function returns to its caller
  * (it exits, traps or transfers control elsewhere): its calls have
- * ANVIL_EFFECT_MAY_NOT_RETURN, and the paths that reach them are unlikely. */
+ * ANVIL_EFFECT_MAY_NOT_RETURN, the paths that reach them are unlikely, and
+ * an inlined copy of its body, with the code after the call, is cold
+ * blocks. */
 void anvil_func_set_noreturn(anvil_func_t *func, bool noreturn);
 bool anvil_func_is_noreturn(const anvil_func_t *func);
 

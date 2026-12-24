@@ -1091,8 +1091,8 @@ static bool same_kind(const anvil_mir_instr_t *a, const anvil_mir_instr_t *b)
 
 const anvil_mir_instr_t **anvil_mir_single_definitions(const anvil_mir_func_t *func)
 {
-    const anvil_mir_instr_t **defs = calloc(func->num_vregs ? func->num_vregs : 1, sizeof(*defs));
-    uint8_t *count = calloc(func->num_vregs ? func->num_vregs : 1, 1);
+    const anvil_mir_instr_t **defs = anvil_mir_calloc(func, func->num_vregs ? func->num_vregs : 1, sizeof(*defs));
+    uint8_t *count = anvil_mir_calloc(func, func->num_vregs ? func->num_vregs : 1, 1);
     for (size_t i = 0; defs && count && i < func->num_instrs; i++) {
         anvil_mir_vreg_t d = func->instrs[i].def;
         if (d == ANVIL_MIR_NO_VREG || d >= func->num_vregs || count[d] == 2)

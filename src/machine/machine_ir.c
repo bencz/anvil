@@ -54,23 +54,32 @@ void anvil_mir_test_fail_alloc_after(anvil_mir_func_t *func, size_t successes)
     func->alloc_fail.after = successes;
 }
 
+void anvil_mir_test_disable_alloc_fail(anvil_mir_func_t *func)
+{
+    if (func)
+        func->alloc_fail.enabled = false;
+}
+
 void anvil_mir_func_share_alloc_fail(anvil_mir_func_t *func, anvil_alloc_fail_t *shared)
 {
     if (func)
         func->shared_alloc_fail = shared;
 }
 
-static bool mir_alloc_fails(anvil_mir_func_t *func)
+/* Functions are only ever allocated mutable (anvil_mir_func_create), so
+ * the countdown may change through a const view. */
+static bool mir_alloc_fails(const anvil_mir_func_t *func)
 {
-    return anvil_alloc_fail_next(&func->alloc_fail) || (func->shared_alloc_fail && anvil_alloc_fail_next(func->shared_alloc_fail));
+    anvil_mir_func_t *counted = (anvil_mir_func_t *)func;
+    return anvil_alloc_fail_next(&counted->alloc_fail) || (func->shared_alloc_fail && anvil_alloc_fail_next(func->shared_alloc_fail));
 }
 
-void *anvil_mir_calloc(anvil_mir_func_t *func, size_t count, size_t size)
+void *anvil_mir_calloc(const anvil_mir_func_t *func, size_t count, size_t size)
 {
     return mir_alloc_fails(func) ? NULL : calloc(count, size);
 }
 
-void *anvil_mir_realloc(anvil_mir_func_t *func, void *ptr, size_t size)
+void *anvil_mir_realloc(const anvil_mir_func_t *func, void *ptr, size_t size)
 {
     return mir_alloc_fails(func) ? NULL : realloc(ptr, size);
 }
@@ -323,16 +332,52 @@ static size_t mir_branch_targets(const anvil_mir_instr_t *instr, anvil_mir_block
     return 2;
 }
 
+static void mir_block_lasts(const anvil_mir_func_t *func, size_t *last);
+static bool mir_op_is_terminator(anvil_mir_opcode_t op);
+
+/* A loop's first printed block is aligned only where what falls into it
+ * from the block printed before runs at most 1 / MIR_ALIGN_FALL_IN_RATIO
+ * as often as it: the padding runs on every fall-in. */
+enum { MIR_ALIGN_FALL_IN_RATIO = 5 };
+
+/* How often block `from` (its last instruction `last`, SIZE_MAX: none)
+ * goes on into `top` without a branch: its fall-through or the side of its
+ * branch that lands there (`forward`: where a branch lands). */
+static uint64_t mir_fall_in_frequency(const anvil_mir_func_t *func, const anvil_mir_block_t *forward, size_t last, uint64_t from_frequency, size_t top)
+{
+    const anvil_mir_instr_t *instr = last != SIZE_MAX ? &func->instrs[last] : NULL;
+    if (!instr || !mir_op_is_terminator(instr->op))
+        return from_frequency;
+    uint64_t fall = 0;
+    const anvil_mir_block_t targets[] = {instr->true_block, instr->false_block};
+    for (size_t side = 0; side < 2; side++) {
+        if (targets[side] < func->num_blocks && forward[targets[side]] == top)
+            fall += anvil_frequency_scale(from_frequency, anvil_mir_successor_probability(func, last, side), ANVIL_PROB_BITS);
+    }
+    return fall;
+}
+
 bool anvil_mir_loop_header_blocks(const anvil_mir_func_t *func, bool *headers)
 {
     if (!func || !headers)
         return false;
-    anvil_mir_block_t *forward = malloc((func->num_blocks ? func->num_blocks : 1) * sizeof(*forward));
+    size_t blocks = func->num_blocks ? func->num_blocks : 1;
+    anvil_mir_block_t *forward = anvil_mir_calloc(func, blocks, sizeof(*forward));
+    size_t *lasts = anvil_mir_calloc(func, blocks, sizeof(*lasts));
     anvil_mir_natural_loops_t loops;
-    if (!forward || !anvil_mir_block_forwards(func, forward) || !anvil_mir_loops_build(func, &loops)) {
+    if (!forward || !lasts || !anvil_mir_block_forwards(func, forward) || !anvil_mir_loops_build(func, &loops)) {
         free(forward);
+        free(lasts);
         return false;
     }
+    uint64_t *frequency = anvil_mir_block_frequencies(func, &loops);
+    if (!frequency) {
+        free(forward);
+        free(lasts);
+        anvil_mir_loops_destroy(&loops);
+        return false;
+    }
+    mir_block_lasts(func, lasts);
     for (size_t block = 0; block < func->num_blocks; block++)
         headers[block] = false;
     for (size_t loop = 0; loop < loops.loops.count; loop++) {
@@ -341,10 +386,17 @@ bool anvil_mir_loop_header_blocks(const anvil_mir_func_t *func, bool *headers)
         size_t top = 0;
         while (top < func->num_blocks && (!anvil_loop_contains(&loops.loops, loop, top) || forward[top] != top))
             top++;
-        if (top < func->num_blocks)
-            headers[top] = true;
+        if (top >= func->num_blocks)
+            continue;
+        size_t before = top;
+        while (before-- > 0 && forward[before] != before)
+            ;
+        uint64_t fall = before < top ? mir_fall_in_frequency(func, forward, lasts[before], frequency[before], top) : 0;
+        headers[top] = fall <= frequency[top] / MIR_ALIGN_FALL_IN_RATIO;
     }
+    free(frequency);
     free(forward);
+    free(lasts);
     anvil_mir_loops_destroy(&loops);
     return true;
 }
@@ -6528,9 +6580,9 @@ static bool mir_duplicable(const anvil_mir_func_t *func, const anvil_mir_instr_t
 static bool mir_renumber_blocks(anvil_mir_func_t *func, const anvil_mir_block_t *renumber)
 {
     size_t count = func->num_blocks;
-    anvil_mir_block_data_t *blocks = malloc(count * sizeof(*blocks));
-    size_t *start = calloc(count + 1, sizeof(*start));
-    anvil_mir_instr_t *ordered = malloc((func->num_instrs ? func->num_instrs : 1) * sizeof(*ordered));
+    anvil_mir_block_data_t *blocks = anvil_mir_calloc(func, count, sizeof(*blocks));
+    size_t *start = anvil_mir_calloc(func, count + 1, sizeof(*start));
+    anvil_mir_instr_t *ordered = anvil_mir_calloc(func, func->num_instrs ? func->num_instrs : 1, sizeof(*ordered));
     if (!blocks || !start || !ordered) {
         free(blocks);
         free(start);
@@ -6594,7 +6646,7 @@ static bool mir_reorder_blocks(anvil_mir_func_t *func)
     if (!func || func->num_blocks < 2)
         return func != NULL;
     size_t count = func->num_blocks;
-    anvil_mir_block_t *renumber = malloc(count * sizeof(*renumber));
+    anvil_mir_block_t *renumber = anvil_mir_calloc(func, count, sizeof(*renumber));
     if (!renumber)
         return false;
 
@@ -6623,21 +6675,25 @@ static bool mir_reorder_blocks(anvil_mir_func_t *func)
 typedef struct {
     size_t from, to;
     uint64_t weight;
-    size_t entries; /* the branches to where `to` arrives (anvil_mir_block_forwards) */
+    size_t entries; /* the branches naming where `to` arrives (anvil_mir_block_forwards) */
+    bool next;      /* `to` follows `from` in the incoming order */
     size_t leaves;  /* the outermost loop the edge leaves (SIZE_MAX: none) */
     bool skipped;   /* `from` is a block the printers skip */
 } mir_place_edge_t;
 
-/* Heaviest first.  Among equally heavy edges, one to a block with fewer
- * entries first: of a triangle A -> B -> C, A -> C, the edge to B joins
- * before the one to C, and B then falls into C.  Then one from a printed
- * block: a skipped block between A and C makes no fall-through of its
- * own, so B's edge to C joins first. */
+/* Heaviest first.  Among equally heavy edges, one falling through in the
+ * incoming order first, so that order stays where nothing says better.
+ * Then one to a block with fewer entries: of a triangle A -> B -> C,
+ * A -> C, the edge to B joins before the one to C, and B then falls into
+ * C.  Then one from a printed block: a skipped block between A and C makes
+ * no fall-through of its own, so B's edge to C joins first. */
 static int mir_place_edge_order(const void *a, const void *b)
 {
     const mir_place_edge_t *x = a, *y = b;
     if (x->weight != y->weight)
         return x->weight > y->weight ? -1 : 1;
+    if (x->next != y->next)
+        return x->next ? -1 : 1;
     if (x->entries != y->entries)
         return x->entries < y->entries ? -1 : 1;
     if (x->skipped != y->skipped)
@@ -6677,6 +6733,46 @@ static void mir_chain_join(mir_chains_t *chains, size_t from, size_t to)
     chains->size[kept] += chains->size[moved];
 }
 
+/* Whether the BR_COND at `index` goes either way as often: no probability
+ * known, or a coin flip. */
+static bool mir_branch_even(const anvil_mir_func_t *func, size_t index)
+{
+    return func->instrs[index].op == ANVIL_MIR_OP_BR_COND && anvil_mir_branch_probability(func, index) == ANVIL_PROB_ONE / 2;
+}
+
+/* Placement's block weights: the frequencies, except that an even branch
+ * sends its block's whole weight down both edges and a block weighs its
+ * heaviest entry rather than their sum (a loop's header, and the entry,
+ * their frequency).  Blocks then weigh differently only where some
+ * probability says so: those only coin flips tell apart tie, and keep
+ * their order.  NULL without memory. */
+static uint64_t *mir_layout_weights(const anvil_mir_func_t *func, const anvil_mir_natural_loops_t *loops, const size_t *lasts, const uint64_t *frequency)
+{
+    uint64_t *weight = anvil_mir_calloc(func, func->num_blocks, sizeof(*weight));
+    for (size_t rank = 0; weight && rank < loops->dom.reachable; rank++) {
+        size_t b = loops->dom.rpo[rank];
+        if (b == 0 || loops->loops.loop_of_header[b] != SIZE_MAX)
+            weight[b] = frequency[b];
+        const anvil_mir_instr_t *last = lasts[b] != SIZE_MAX ? &func->instrs[lasts[b]] : NULL;
+        if (!last || last->op == ANVIL_MIR_OP_RET)
+            continue;
+        const anvil_mir_block_t targets[] = {last->true_block, last->false_block};
+        for (size_t side = 0; side < 2; side++) {
+            size_t to = targets[side];
+            if (!mir_valid_block(func, targets[side]))
+                continue;
+            size_t headed = loops->loops.loop_of_header[to];
+            if (headed != SIZE_MAX && anvil_loop_contains(&loops->loops, headed, b))
+                continue;
+            uint64_t share = mir_branch_even(func, lasts[b]) ? weight[b]
+                                                              : anvil_frequency_scale(weight[b], anvil_mir_successor_probability(func, lasts[b], side), ANVIL_PROB_BITS);
+            if (share > weight[to])
+                weight[to] = share;
+        }
+    }
+    return weight;
+}
+
 bool anvil_mir_place_blocks(anvil_mir_func_t *func)
 {
     if (!func)
@@ -6684,8 +6780,8 @@ bool anvil_mir_place_blocks(anvil_mir_func_t *func)
     size_t blocks = func->num_blocks, fixed = func->frame_block;
     if (blocks < 3 || fixed + 2 > blocks)
         return true;
-    size_t *lasts = malloc(blocks * sizeof(*lasts));
-    size_t *references = calloc(blocks, sizeof(*references));
+    size_t *lasts = anvil_mir_calloc(func, blocks, sizeof(*lasts));
+    size_t *references = anvil_mir_calloc(func, blocks, sizeof(*references));
     if (!lasts || !references) {
         free(lasts);
         free(references);
@@ -6694,9 +6790,9 @@ bool anvil_mir_place_blocks(anvil_mir_func_t *func)
     mir_block_lasts(func, lasts);
     for (size_t i = 0; i < func->num_instrs; i++) {
         const anvil_mir_instr_t *instr = &func->instrs[i];
-        if (instr->true_block != ANVIL_MIR_NO_BLOCK)
+        if (mir_valid_block(func, instr->true_block))
             references[instr->true_block]++;
-        if (instr->false_block != ANVIL_MIR_NO_BLOCK)
+        if (mir_valid_block(func, instr->false_block))
             references[instr->false_block]++;
     }
     /* A block falling into the next one (no branch or return at its end),
@@ -6717,17 +6813,19 @@ bool anvil_mir_place_blocks(anvil_mir_func_t *func)
         return false;
     }
     uint64_t *frequency = anvil_mir_block_frequencies(func, &loops);
+    uint64_t *layout = frequency ? mir_layout_weights(func, &loops, lasts, frequency) : NULL;
     size_t num_edges = 0;
     for (size_t b = fixed; b < blocks; b++)
         num_edges += lasts[b] != SIZE_MAX && func->instrs[lasts[b]].op == ANVIL_MIR_OP_BR_COND ? 2 : 1;
-    mir_place_edge_t *edges = malloc(num_edges * sizeof(*edges));
-    bool *cold = calloc(blocks, sizeof(*cold));
-    mir_chains_t chains = {malloc(blocks * sizeof(size_t)), malloc(blocks * sizeof(size_t)), malloc(blocks * sizeof(size_t)),
-                           malloc(blocks * sizeof(size_t)), malloc(blocks * sizeof(size_t))};
-    anvil_mir_block_t *renumber = malloc(blocks * sizeof(*renumber));
-    anvil_mir_block_t *forward = malloc(blocks * sizeof(*forward));
-    bool *placed = calloc(blocks, sizeof(*placed));
-    bool ok = frequency && edges && cold && chains.chain && chains.next && chains.head && chains.tail && chains.size && renumber && forward && placed &&
+    mir_place_edge_t *edges = anvil_mir_calloc(func, num_edges, sizeof(*edges));
+    bool *cold = anvil_mir_calloc(func, blocks, sizeof(*cold));
+    mir_chains_t chains = {anvil_mir_calloc(func, blocks, sizeof(size_t)), anvil_mir_calloc(func, blocks, sizeof(size_t)),
+                           anvil_mir_calloc(func, blocks, sizeof(size_t)), anvil_mir_calloc(func, blocks, sizeof(size_t)),
+                           anvil_mir_calloc(func, blocks, sizeof(size_t))};
+    anvil_mir_block_t *renumber = anvil_mir_calloc(func, blocks, sizeof(*renumber));
+    anvil_mir_block_t *forward = anvil_mir_calloc(func, blocks, sizeof(*forward));
+    bool *placed = anvil_mir_calloc(func, blocks, sizeof(*placed));
+    bool ok = layout && edges && cold && chains.chain && chains.next && chains.head && chains.tail && chains.size && renumber && forward && placed &&
               anvil_mir_block_forwards(func, forward);
     if (ok) {
         uint64_t entry = frequency[0] ? frequency[0] : 1;
@@ -6756,14 +6854,20 @@ bool anvil_mir_place_blocks(anvil_mir_func_t *func)
                 size_t headed = loops.loops.loop_of_header[to];
                 if (last->op == ANVIL_MIR_OP_BR_COND && headed != SIZE_MAX && anvil_loop_contains(&loops.loops, headed, b))
                     continue;
+                /* A branch going either way as often (nothing known, or a
+                 * coin flip) keeps the order it has: only its edge to the
+                 * next block joins. */
+                bool even = mir_branch_even(func, lasts[b]);
+                if (even && to != b + 1)
+                    continue;
                 size_t leaves = SIZE_MAX;
                 for (size_t loop = loops.loops.innermost[b]; loop != SIZE_MAX && !anvil_loop_contains(&loops.loops, loop, to);
                      loop = loops.loops.loops[loop].parent)
                     leaves = loop;
                 if (leaves != SIZE_MAX && loops.loops.loops[leaves].depth > deepest)
                     deepest = loops.loops.loops[leaves].depth;
-                uint64_t weight = anvil_frequency_scale(frequency[b], anvil_mir_successor_probability(func, lasts[b], side), ANVIL_PROB_BITS);
-                edges[num_edges++] = (mir_place_edge_t){b, to, weight, references[forward[to]], leaves, forward[b] != b};
+                uint64_t weight = even ? layout[b] : anvil_frequency_scale(layout[b], anvil_mir_successor_probability(func, lasts[b], side), ANVIL_PROB_BITS);
+                edges[num_edges++] = (mir_place_edge_t){b, to, weight, references[forward[to]], to == b + 1, leaves, forward[b] != b};
             }
         }
         qsort(edges, num_edges, sizeof(*edges), mir_place_edge_order);
@@ -6808,6 +6912,7 @@ bool anvil_mir_place_blocks(anvil_mir_func_t *func)
     free(lasts);
     free(references);
     free(frequency);
+    free(layout);
     free(edges);
     free(cold);
     free(chains.chain);

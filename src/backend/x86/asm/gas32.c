@@ -908,7 +908,6 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
     for (size_t b = 0; b < num_blocks && !emit.base.failed && !emit.base.code.failed; b++) {
         if (emit.base.layout.skip[b])
             continue;  /* prints only a jump: branches go where it leads */
-        /* A loop's first block starts aligned (the padding runs on entry). */
         anvil_mir_layout_print_alignment(&emit.base.code, &emit.base.layout, mir, (anvil_mir_block_t)b);
         if (!x86_gas_emit_label(&emit.base.code, emit.plat->format->local_label_prefix, mir, (anvil_mir_block_t)b)) {
             emit.base.failed = true;

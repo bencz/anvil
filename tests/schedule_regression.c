@@ -952,6 +952,7 @@ static void allocation_failure(bool allocated)
         anvil_mir_schedule_target_t target = allocated ? declared(16) : roomy();
         anvil_mir_test_fail_alloc_after(built.func, successes);
         bool scheduled = allocated ? anvil_mir_schedule_allocated(built.func, &target, NULL) : anvil_mir_schedule(built.func, &target);
+        anvil_mir_test_disable_alloc_fail(built.func);
         if (!scheduled) {
             bool same = anvil_mir_num_instrs(built.func) == count && load_through(built.func, built.q) == first + 2;
             for (size_t index = 0; index < count && index < SHOWN && same; index++) {

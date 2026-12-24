@@ -324,17 +324,19 @@ static void dump_loc(FILE *out, anvil_debug_loc_t loc)
         fprintf(out, " !loc(%u:%u:%u)", loc.file, loc.line, loc.column);
 }
 
-static void dump_line_end(FILE *out, anvil_debug_loc_t loc)
-{
-    dump_loc(out, loc);
-    fprintf(out, "\n");
-}
-
 static void dump_branch_weights(FILE *out, const anvil_instr_t *instr)
 {
     const uint32_t *weights = anvil_branch_weights(instr);
     for (size_t i = 0; weights && i < instr->branch_weight_count; i++)
         fprintf(out, "%s%" PRIu32, i ? ", " : " ; weights ", weights[i]);
+}
+
+/* An instruction's line ends with its location, then its weights. */
+static void dump_line_end(FILE *out, const anvil_instr_t *instr)
+{
+    dump_loc(out, instr->loc);
+    dump_branch_weights(out, instr);
+    fprintf(out, "\n");
 }
 
 /* Print instruction to file */
@@ -404,8 +406,7 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
                         ? instr->switch_blocks[i]->name
                         : "?");
         }
-        dump_branch_weights(out, instr);
-        dump_line_end(out, instr->loc);
+        dump_line_end(out, instr);
         return;
     }
     
@@ -434,7 +435,7 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
                     instr->phi_blocks[i]->name
                         ? instr->phi_blocks[i]->name : "?");
         }
-        dump_line_end(out, instr->loc);
+        dump_line_end(out, instr);
         return;
     }
     
@@ -454,7 +455,6 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
         if (instr->false_block) {
             fprintf(out, ", label %%%s", instr->false_block->name ? instr->false_block->name : "?");
         }
-        dump_branch_weights(out, instr);
     }
     
     /* Print aux type for struct_gep */
@@ -463,7 +463,7 @@ void anvil_dump_instr(FILE *out, anvil_instr_t *instr)
         anvil_dump_type(out, instr->aux_type);
     }
     
-    dump_line_end(out, instr->loc);
+    dump_line_end(out, instr);
 }
 
 /* Print basic block to file */

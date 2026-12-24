@@ -636,7 +636,10 @@ bool anvil_mir_needs_frame_record(const anvil_mir_func_t *func);
  * order, of each natural loop a branch from a block that is not cold
  * repeats, which printers align: the loop's first instructions then start
  * a fetch block, its header or, where placement put the latch above the
- * header, the latch (anvil_mir_block_forwards says what is printed). */
+ * header, the latch (anvil_mir_block_forwards says what is printed).  Not
+ * one the block printed before falls into more than a fifth as often as
+ * it runs (by the block frequencies): its padding would run on each
+ * fall-in. */
 bool anvil_mir_loop_header_blocks(const anvil_mir_func_t *func, bool *headers);
 /* The natural loops of a function's block graph: a header and every block
  * that reaches a branch back to it from a block it dominates without

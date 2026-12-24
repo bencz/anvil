@@ -1144,10 +1144,16 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
 - **Block placement** (`anvil_mir_place_blocks`, after allocation, which it
   keeps: only block numbers change, and the instructions are sorted by block
   again): chains of blocks joined along their heaviest edges, a chain's tail
-  to another's head. An edge weighs its block's frequency times the
-  branch's probability (`anvil_mir_block_frequencies`,
-  `anvil_frequency_scale`); among equal edges, the one to a block with fewer
-  entries first, counted where a branch to it arrives
+  to another's head. An edge weighs its block's weight times the branch's
+  probability (`anvil_frequency_scale`). A block's weight is its frequency
+  (`anvil_mir_block_frequencies`), except that a conditional branch going
+  either way as often (no probability known, or exactly one half) passes
+  its block's whole weight down both edges and a block weighs its
+  heaviest entry rather than their sum: blocks only coin flips tell apart
+  weigh the same. Such a branch also keeps the order it has: only its edge
+  to the next block may join. Among equal edges, one falling
+  through in the incoming order first, so ties keep that order too; then
+  the one to a block with fewer entries, the branches naming the block where the edge arrives
   (`anvil_mir_block_forwards`: past the blocks the printers skip, a jump
   and copies within one register), so a triangle's middle block falls into
   its join; then one from a printed block before one from a skipped block;
@@ -1165,7 +1171,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   (`anvil_mir_split_early_return`) keep their place, the frame block's chain
   comes next, then the other chains in their heads' order, the rarely run
   ones last. A block that falls into the next one (no branch or return at
-  its end) leaves the function as it is. A joined chain keeps the label of
+  its end), or an empty block something branches to, leaves the function
+  as it is. A joined chain keeps the label of
   the larger one, so placement takes O(n log n) relabelling. The printers'
   fall-through choice (`anvil_mir_cond_branch_plan`) then makes the likely
   successor the one falling through; branch relaxation (`branch_reach.c`)
@@ -1183,7 +1190,13 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   generic model keeps 16 (LLVM aligns no loop there), as before. The PowerPC
   32-bit cores before the e500mc (601 to 7450, 440, 476) align none, as in
   LLVM; SystemZ none (LLVM aligns functions only, and HLASM's printer has
-  no such directive).
+  no such directive). The aligned block is a hot loop's first printed block
+  (`anvil_mir_loop_header_blocks`), and only where the block printed before
+  falls into it at most a fifth as often as it runs, by the block
+  frequencies (`anvil_mir_block_frequencies`; the rule LLVM's
+  `MachineBlockPlacement::alignBlocks` applies): the padding runs on every
+  fall-in. The model decides only the size, never whether a loop is
+  aligned.
 - **Branch-target duplication** (`anvil_mir_duplicate_branch_targets`): a jump
   to a small test block (pure instructions and a conditional branch) becomes a
   copy of it, keeping one incoming edge, so top-tested loops branch back from
@@ -1233,7 +1246,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   is not cold. Loop alignment (`anvil_mir_loop_header_blocks`: the
   printers emit the `.p2align` of `anvil_mir_layout_print_alignment` before a
   hot loop's first printed block in the final order, its header or the
-  latch placement put above it, to the bytes and padding limit the
+  latch placement put above it, unless the block before falls into it more
+  than a fifth as often as it runs, to the bytes and padding limit the
   function's CPU model asks for, `anvil_mir_func_set_loop_alignment`,
   below), the
   spill use weights (8 per hot loop around a use, up to three), constant and

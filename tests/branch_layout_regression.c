@@ -23,6 +23,8 @@ static int failures;
 
 static const anvil_arch_t all_arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86,   ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64,
                                           ANVIL_ARCH_PPC64LE, ANVIL_ARCH_S370, ANVIL_ARCH_S370_XA, ANVIL_ARCH_S390, ANVIL_ARCH_ZARCH};
+/* The targets printing a line table (SystemZ's HLASM prints none, R142). */
+static const anvil_arch_t line_arches[] = {ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE};
 
 /* f(x): entry: br_cond (x == 0) zero, other; both return. */
 typedef struct {
@@ -404,7 +406,9 @@ static void test_merge_keeps_cold(void)
     anvil_ctx_destroy(ctx);
 }
 
-typedef enum { COMPARE_SELF, COMPARE_POINTERS, COMPARE_NEGATIVE } compare_shape_t;
+/* COMPARE_FLAG: (zext (fcmp predicate y, 1.5)) != 0; COMPARE_POINTER_FLAG:
+ * (zext (p == q)) == 0. */
+typedef enum { COMPARE_SELF, COMPARE_POINTERS, COMPARE_NEGATIVE, COMPARE_FLAG, COMPARE_POINTER_FLAG } compare_shape_t;
 
 /* g(p, q, x, y): br_cond (the compare) yes, no, then the probability of
  * its true side: fcmp `predicate` y, y (a NaN test), p == q, or x < 0. */
@@ -418,9 +422,19 @@ static uint32_t compare_probability(compare_shape_t shape, anvil_fcmp_pred_t pre
     anvil_block_t *yes = anvil_block_create(func, "yes"), *no = anvil_block_create(func, "no");
     anvil_set_insert_point(ctx, func->entry);
     anvil_value_t *y = anvil_func_get_param(func, 3);
-    anvil_value_t *test = shape == COMPARE_SELF       ? anvil_build_fcmp(ctx, predicate, y, y, "test")
-                          : shape == COMPARE_POINTERS ? anvil_build_cmp_eq(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "test")
-                                                      : anvil_build_cmp_lt(ctx, anvil_func_get_param(func, 2), anvil_const_i32(ctx, 0), "test");
+    anvil_value_t *test = NULL;
+    if (shape == COMPARE_SELF)
+        test = anvil_build_fcmp(ctx, predicate, y, y, "test");
+    else if (shape == COMPARE_POINTERS)
+        test = anvil_build_cmp_eq(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "test");
+    else if (shape == COMPARE_NEGATIVE)
+        test = anvil_build_cmp_lt(ctx, anvil_func_get_param(func, 2), anvil_const_i32(ctx, 0), "test");
+    else if (shape == COMPARE_FLAG)
+        test = anvil_build_cmp_ne(ctx, anvil_build_zext(ctx, anvil_build_fcmp(ctx, predicate, y, anvil_const_f64(ctx, 1.5), "high"), i32, "flag"),
+                                  anvil_const_i32(ctx, 0), "test");
+    else
+        test = anvil_build_cmp_eq(ctx, anvil_build_zext(ctx, anvil_build_cmp_eq(ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "same"), i32, "flag"),
+                                  anvil_const_i32(ctx, 0), "test");
     anvil_build_br_cond(ctx, test, yes, no);
     anvil_set_insert_point(ctx, yes);
     anvil_build_ret(ctx, anvil_const_i32(ctx, 1));
@@ -460,6 +474,9 @@ static void test_static_heuristics(void)
     CHECK(pointers > ANVIL_PROB_ONE / 32 * 11 && pointers < ANVIL_PROB_ONE / 32 * 13, "heuristics: equal pointers 12 in 32");
     uint32_t negative = compare_probability(COMPARE_NEGATIVE, ANVIL_FCMP_OEQ);
     CHECK(negative > ANVIL_PROB_ONE / 32 * 11 && negative < ANVIL_PROB_ONE / 32 * 13, "heuristics: a negative value 12 in 32");
+    CHECK(compare_probability(COMPARE_FLAG, ANVIL_FCMP_OGT) == ANVIL_PROB_ONE / 2, "heuristics: a widened boolean no heuristic decides goes either way");
+    uint32_t differ = compare_probability(COMPARE_POINTER_FLAG, ANVIL_FCMP_OEQ);
+    CHECK(differ > ANVIL_PROB_ONE / 32 * 19 && differ < ANVIL_PROB_ONE / 32 * 21, "heuristics: a widened boolean tested for zero is its compare negated");
     diamond_t d;
     diamond_create(&d, ANVIL_ARCH_X86_64);
     anvil_opt_cfg_t cfg;
@@ -552,6 +569,61 @@ static void test_placement(anvil_arch_t arch)
 
 /* MachineIR: entry: br_cond [p = 1/64] rare, common; rare -> join;
  * common -> join; join: ret.  Placement: entry, common, join, then rare. */
+/* The rows of f's line table, in printed order: a block moved by
+ * placement takes its own rows along, and the block printed after the
+ * entry starts with its own (diamond f with locations: the test at line
+ * 10, the unlikely return at 20, the likely one at 30). */
+enum { LINE_DECLARED = 9, LINE_TEST = 10, LINE_RARE = 20, LINE_COMMON = 30 };
+
+static void test_placement_lines(anvil_arch_t arch)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "lines");
+    unsigned file = anvil_module_add_debug_file(module, "t.c", "/src");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {i32};
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, i32, params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_func_set_debug_loc(func, file, LINE_DECLARED, 1);
+    anvil_block_t *zero = anvil_block_create(func, "zero"), *other = anvil_block_create(func, "other");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_set_debug_loc(ctx, file, LINE_TEST, 3);
+    anvil_value_t *test = anvil_build_cmp_eq(ctx, anvil_func_get_param(func, 0), anvil_const_i32(ctx, 0), "test");
+    anvil_build_br_cond(ctx, test, zero, other);
+    uint32_t weights[2] = {1, 1000};
+    anvil_block_set_branch_weights(func->entry, weights, 2);
+    anvil_set_insert_point(ctx, zero);
+    anvil_set_debug_loc(ctx, file, LINE_RARE, 5);
+    anvil_build_ret(ctx, anvil_const_i32(ctx, 1));
+    anvil_set_insert_point(ctx, other);
+    anvil_set_debug_loc(ctx, file, LINE_COMMON, 5);
+    anvil_build_ret(ctx, anvil_const_i32(ctx, 2));
+    char *assembly = NULL;
+    size_t length = 0;
+    char message[128];
+    snprintf(message, sizeof(message), "arch %d: located placement lowers", (int)arch);
+    CHECK(file != 0 && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly, message);
+    /* The rows of the function's own lines, repeats and line 0 left out. */
+    unsigned rows[8], count = 0;
+    bool valid = true;
+    for (const char *at = assembly ? strstr(assembly, "\t.loc ") : NULL; at; at = strstr(at + 1, "\t.loc ")) {
+        unsigned number = 0, line = 0, column = 0;
+        valid &= sscanf(at, "\t.loc %u %u %u", &number, &line, &column) == 3;
+        if (line == 0 || line == LINE_DECLARED || (count && rows[count - 1] == line))
+            continue;
+        if (count < sizeof(rows) / sizeof(rows[0]))
+            rows[count] = line;
+        count++;
+    }
+    snprintf(message, sizeof(message), "arch %d: the rows run test, likely, unlikely", (int)arch);
+    bool ordered = valid && count == 3 && rows[0] == LINE_TEST && rows[1] == LINE_COMMON && rows[2] == LINE_RARE;
+    CHECK(ordered, message);
+    if (!ordered)
+        fprintf(stderr, "%s\n", assembly ? assembly : "");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 static void test_mir_placement(void)
 {
     anvil_mir_func_t *mir = anvil_mir_func_create("place");
@@ -626,6 +698,73 @@ static void test_mir_loop_top(void)
     anvil_mir_func_destroy(mir);
 }
 
+/* The loop of test_mir_loop_top, numbered entry, exit, latch, test, move. */
+static anvil_mir_func_t *build_loop_top(void)
+{
+    anvil_mir_func_t *mir = anvil_mir_func_create("top");
+    if (!mir)
+        return NULL;
+    anvil_mir_block_t exit = anvil_mir_add_block(mir, "exit"), latch = anvil_mir_add_block(mir, "latch");
+    anvil_mir_block_t test = anvil_mir_add_block(mir, "test"), move = anvil_mir_add_block(mir, "move");
+    anvil_mir_vreg_t cond = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8);
+    bool built = anvil_mir_set_current_block(mir, 0) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, cond, 1) &&
+                 anvil_mir_add_cond_branch(mir, cond, test, exit) && anvil_mir_set_current_block(mir, exit) &&
+                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_current_block(mir, latch) &&
+                 anvil_mir_add_cond_branch(mir, cond, test, exit) &&
+                 anvil_mir_set_branch_probability(mir, anvil_mir_num_instrs(mir) - 1, ANVIL_PROB_ONE / 32 * 31) &&
+                 anvil_mir_set_current_block(mir, test) && anvil_mir_add_cond_branch(mir, cond, move, latch) &&
+                 anvil_mir_set_branch_probability(mir, anvil_mir_num_instrs(mir) - 1, ANVIL_PROB_ONE / 4 * 3) &&
+                 anvil_mir_set_current_block(mir, move) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, cond, 0) && anvil_mir_add_branch(mir, latch);
+    if (!built) {
+        anvil_mir_func_destroy(mir);
+        return NULL;
+    }
+    return mir;
+}
+
+/* The blocks' names in their order, joined by spaces, into `out`. */
+static void block_order(const anvil_mir_func_t *mir, char *out, size_t size)
+{
+    size_t used = 0;
+    out[0] = '\0';
+    for (size_t b = 0; b < anvil_mir_num_blocks(mir); b++) {
+        anvil_mir_block_info_t info;
+        if (anvil_mir_get_block_info(mir, (anvil_mir_block_t)b, &info) && used < size)
+            used += (size_t)snprintf(out + used, size - used, "%s ", info.name ? info.name : "?");
+    }
+}
+
+/* Placement failed at each of its allocations in turn (the function's
+ * countdown: the loops, the frequencies, the layout weights, the chains and
+ * the renumbering) leaves the function as it was, verifiable; once every
+ * allocation succeeds the order is the one placement gives. */
+static void test_mir_placement_failures(void)
+{
+    enum { MAX_SUCCESSES = 200 };
+    char before[128], reference[128], order[128];
+    anvil_mir_func_t *mir = build_loop_top();
+    bool ok = mir != NULL;
+    if (mir)
+        block_order(mir, before, sizeof(before));
+    ok = ok && anvil_mir_place_blocks(mir);
+    if (mir)
+        block_order(mir, reference, sizeof(reference));
+    anvil_mir_func_destroy(mir);
+    bool finished = false;
+    size_t failed = 0;
+    for (size_t successes = 0; ok && !finished && successes < MAX_SUCCESSES; successes++) {
+        mir = build_loop_top();
+        anvil_mir_test_fail_alloc_after(mir, successes);
+        finished = mir && anvil_mir_place_blocks(mir);
+        if (mir)
+            block_order(mir, order, sizeof(order));
+        ok = mir && strcmp(order, finished ? reference : before) == 0 && anvil_mir_verify(mir, NULL, 0);
+        failed += !finished;
+        anvil_mir_func_destroy(mir);
+    }
+    CHECK(ok && finished && failed > 0, "placement failed at each allocation leaves the order as it was, then places");
+}
+
 /* MachineIR: entry -> x (3 in 5) or h; x -> rare (1 in 64, cold) or e;
  * rare -> h; h, e return.  h runs often though a cold block leads to it: it
  * never joins that block's chain, so it stays among the blocks run often. */
@@ -676,6 +815,8 @@ static void test_mir_triangle(void)
     anvil_mir_set_current_block(mir, 0);
     anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, cond, 1);
     anvil_mir_add_cond_branch(mir, cond, f, b);
+    /* b is the likely arm (an even branch would keep the order). */
+    anvil_mir_note_branch_probability(mir, ANVIL_PROB_ONE / 4);
     anvil_mir_set_current_block(mir, f);
     anvil_mir_add_branch(mir, c);
     anvil_mir_set_current_block(mir, b);
@@ -695,6 +836,47 @@ static void test_mir_triangle(void)
 }
 
 /* The position of the block named `name` in `mir` (-1: none). */
+static int mir_position(const anvil_mir_func_t *mir, const char *name);
+
+/* A loop whose body branches as a lowered pair of selects does, with no
+ * probabilities (threshold's): w to s1 or s2, s1 to s4 or s6, s2 to s6 or
+ * s4, s4 to s6, s6 to the latch.  Nothing is known, so nothing moves (s2
+ * went after the return, and the common path jumped out and back). */
+static void test_mir_even_branches(void)
+{
+    anvil_mir_func_t *mir = anvil_mir_func_create("even");
+    static const char *names[] = {"head", "w", "s1", "s2", "s4", "s6", "latch", "exit"};
+    enum { HEAD = 1, W, S1, S2, S4, S6, LATCH, EXIT, BLOCKS };
+    anvil_mir_block_t block[BLOCKS] = {0};
+    for (size_t at = HEAD; at < BLOCKS; at++)
+        block[at] = anvil_mir_add_block(mir, names[at - HEAD]);
+    anvil_mir_vreg_t cond = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8);
+    anvil_mir_set_current_block(mir, 0);
+    anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, cond, 1);
+    anvil_mir_add_branch(mir, block[HEAD]);
+    static const struct {
+        int from, taken, other;
+    } splits[] = {{HEAD, W, EXIT}, {W, S1, S2}, {S1, S4, S6}, {S2, S6, S4}, {LATCH, HEAD, EXIT}};
+    for (size_t at = 0; at < sizeof(splits) / sizeof(splits[0]); at++) {
+        anvil_mir_set_current_block(mir, block[splits[at].from]);
+        anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, cond, (int64_t)at);
+        anvil_mir_add_cond_branch(mir, cond, block[splits[at].taken], block[splits[at].other]);
+    }
+    anvil_mir_set_current_block(mir, block[S4]);
+    anvil_mir_add_branch(mir, block[S6]);
+    anvil_mir_set_current_block(mir, block[S6]);
+    anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, cond, 9);
+    anvil_mir_add_branch(mir, block[LATCH]);
+    anvil_mir_set_current_block(mir, block[EXIT]);
+    anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    CHECK(anvil_mir_place_blocks(mir), "even branches: placed");
+    bool kept = true;
+    for (size_t at = HEAD; at < BLOCKS; at++)
+        kept &= mir_position(mir, names[at - HEAD]) == (int)at;
+    CHECK(kept, "even branches: the blocks keep their order");
+    anvil_mir_func_destroy(mir);
+}
+
 static int mir_position(const anvil_mir_func_t *mir, const char *name)
 {
     for (size_t b = 0; b < anvil_mir_num_blocks(mir); b++) {
@@ -724,7 +906,7 @@ static void test_mir_loop_orphan(void)
     anvil_mir_add_branch(mir, j);
     anvil_mir_set_current_block(mir, h);
     anvil_mir_add_cond_branch(mir, cond, a, b);
-    anvil_mir_set_branch_probability(mir, anvil_mir_num_instrs(mir) - 1, ANVIL_PROB_ONE / 2);
+    anvil_mir_set_branch_probability(mir, anvil_mir_num_instrs(mir) - 1, ANVIL_PROB_ONE / 4 * 3);
     anvil_mir_set_current_block(mir, j);
     anvil_mir_add_cond_branch(mir, cond, h, out);
     anvil_mir_set_branch_probability(mir, anvil_mir_num_instrs(mir) - 1, ANVIL_PROB_ONE / 32 * 31);
@@ -970,6 +1152,32 @@ static void test_rotated_alignment(void)
     anvil_mir_func_destroy(mir);
 }
 
+/* entry falls into h; h: h again with probability `back`, else out.  The
+ * header is aligned when the loop runs it at least five times per fall-in
+ * (31 in 32), not when it runs about twice (1 in 2): the padding would run
+ * on half its passes. */
+static void test_fall_in_alignment(void)
+{
+    static const struct {
+        uint32_t back;
+        bool aligned;
+    } cases[] = {{ANVIL_PROB_ONE / 32 * 31, true}, {ANVIL_PROB_ONE / 2, false}};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("fall");
+        anvil_mir_block_t h = anvil_mir_add_block(mir, "h"), out = anvil_mir_add_block(mir, "out");
+        anvil_mir_vreg_t cond = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8);
+        bool built = anvil_mir_set_current_block(mir, 0) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, cond, 1) && anvil_mir_add_branch(mir, h) &&
+                     anvil_mir_set_current_block(mir, h) && anvil_mir_add_cond_branch(mir, cond, h, out) &&
+                     anvil_mir_set_branch_probability(mir, anvil_mir_num_instrs(mir) - 1, cases[c].back) && anvil_mir_set_current_block(mir, out) &&
+                     anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        bool aligned[3] = {false};
+        char message[96];
+        snprintf(message, sizeof(message), "fall-in: a header fallen into is %s", cases[c].aligned ? "aligned when it loops" : "left when it barely loops");
+        CHECK(built && anvil_mir_loop_header_blocks(mir, aligned) && aligned[h] == cases[c].aligned && !aligned[0] && !aligned[out], message);
+        anvil_mir_func_destroy(mir);
+    }
+}
+
 static void test_loop_alignment(void)
 {
     CHECK(loop_directive(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\t.p2align 4\n.L"), "align: x86-64 aligns loops to 16 bytes");
@@ -1001,10 +1209,14 @@ int main(void)
     test_static_heuristics();
     for (size_t a = 0; a < sizeof(all_arches) / sizeof(all_arches[0]); a++)
         test_placement(all_arches[a]);
+    for (size_t a = 0; a < sizeof(line_arches) / sizeof(line_arches[0]); a++)
+        test_placement_lines(line_arches[a]);
     test_mir_placement();
     test_mir_loop_top();
+    test_mir_placement_failures();
     test_mir_rare_chains();
     test_mir_triangle();
+    test_mir_even_branches();
     test_mir_loop_orphan();
     test_mir_frame_prefix();
     test_mir_fall_through();
@@ -1012,6 +1224,7 @@ int main(void)
         test_lowered_probabilities(all_arches[a]);
     test_loop_alignment();
     test_rotated_alignment();
+    test_fall_in_alignment();
     if (failures) {
         fprintf(stderr, "branch_layout_regression: %d failure(s)\n", failures);
         return 1;

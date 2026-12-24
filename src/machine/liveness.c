@@ -318,11 +318,11 @@ uint64_t *anvil_mir_block_frequencies(const anvil_mir_func_t *func, const anvil_
 {
     size_t blocks = func->num_blocks;
     if (!blocks)
-        return calloc(1, sizeof(uint64_t));
+        return anvil_mir_calloc(func, 1, sizeof(uint64_t));
     size_t edges = loops->cfg.successor_offsets[blocks];
-    uint32_t *probability = calloc(edges ? edges : 1, sizeof(*probability));
-    size_t *next = calloc(blocks, sizeof(*next));
-    uint64_t *frequency = calloc(blocks, sizeof(*frequency));
+    uint32_t *probability = anvil_mir_calloc(func, edges ? edges : 1, sizeof(*probability));
+    size_t *next = anvil_mir_calloc(func, blocks, sizeof(*next));
+    uint64_t *frequency = anvil_mir_calloc(func, blocks, sizeof(*frequency));
     bool ok = probability && next && frequency;
     /* The edges in the order the block graph lists them: each branch's
      * targets, true then false, in instruction order. */
