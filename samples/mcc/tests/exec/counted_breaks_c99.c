@@ -175,8 +175,13 @@ int main(void)
     for (int i = 0; i < 2000; i++)
         ring[i] = (unsigned char)(i % 199 + 1);
     ring[1999] = 0;
-    printf("%d %d %d\n", byte_wraps(ring, 0), byte_wraps(ring, ring[600]), byte_wraps_up(ring, 2000));
-    printf("%ld %ld\n", short_wraps(200000), short_wraps(4));
+    /* One call a statement: they share `zeros`, and the order of a call's
+     * arguments is unspecified. */
+    int wrapped = byte_wraps(ring, 0);
+    int wrapped_at = byte_wraps(ring, ring[600]);
+    printf("%d %d %d\n", wrapped, wrapped_at, byte_wraps_up(ring, 2000));
+    long long_wraps = short_wraps(200000);
+    printf("%ld %ld\n", long_wraps, short_wraps(4));
     static unsigned char sevens[600];
     for (int i = 0; i < 600; i++)
         sevens[i] = i % 5 == 2 || i % 11 == 0 ? 7 : (unsigned char)(i * 13 + 1);

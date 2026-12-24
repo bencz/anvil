@@ -58,16 +58,20 @@ static int clear_ahead(int *p)
 int main(void)
 {
     int one = 5, two = 9;
-    printf("%d %d\n", store_then_load(&one, &one, 4), one);
-    printf("%d %d %d\n", store_then_load(&one, &two, 4), one, two);
+    int loaded = store_then_load(&one, &one, 4);
+    printf("%d %d\n", loaded, one);
+    loaded = store_then_load(&one, &two, 4);
+    printf("%d %d %d\n", loaded, one, two);
     first_global = 3;
     second_global = first_global * 11;
     first_global = second_global - 1;
     printf("%d %d\n", first_global, second_global);
     long values[4] = {6, -2, 40, 1};
-    printf("%ld %ld\n", mixed(values, values, 3), values[2]);
+    long result = mixed(values, values, 3);
+    printf("%ld %ld\n", result, values[2]);
     long others[4] = {1, 2, 3, 4};
-    printf("%ld %ld %d\n", mixed(values, others, -4), values[2], counter);
+    result = mixed(values, others, -4);
+    printf("%ld %ld %d\n", result, values[2], counter);
     unsigned char bytes[300];
     for (int i = 0; i < 300; i++)
         bytes[i] = (unsigned char)(i * 37 + 11);

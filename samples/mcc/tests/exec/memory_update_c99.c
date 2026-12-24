@@ -105,7 +105,8 @@ int main(void)
     printf(" %d\n", aliased(a, cells_at, 5));
     printf("reversed: %d", reversed(a, 1));
     printf(" value read: %d", value_read(b, 7));
-    printf(" load read: %d %d\n", load_read(b, 0x55), cells[1]);
+    int old = load_read(b, 0x55);
+    printf(" load read: %d %d\n", old, cells[1]);
 
     unsigned char keys[64];
     for (int i = 0; i < 64; i++)

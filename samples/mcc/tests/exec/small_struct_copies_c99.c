@@ -137,7 +137,8 @@ int main(void)
         w.values[i] = i * 3 + 1;
         global_words.values[i] = 100 - i;
     }
-    printf("swap %d %d %d\n", swap_words(&w, &global_words), w.values[5], global_words.values[5]);
+    int swapped = swap_words(&w, &global_words);
+    printf("swap %d %d %d\n", swapped, w.values[5], global_words.values[5]);
 
     struct flags f = {true, 200, false, 30, 1234};
     printf("flags %u %u\n", flags_value(f), flags_value((struct flags){false, 3, true, 31, 2047}));

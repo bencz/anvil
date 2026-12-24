@@ -4000,7 +4000,30 @@ GCC's reference for them) links `bench/ir/qemu/softfloat.c` ahead of the
 sysroot's libgcc, a 68020 build whose floating routines return in fp0; it
 passes floating values in general registers, as a soft-float libm would take
 them, so the tests that call this hard-float libm (`math_sqrt_c99`,
-`library_facts_c11`) fail there.
+`library_facts_c11`, the `sqrt` of `unprototyped_calls_c99`) fail there.
+`tests/run_qemu.py --corpus --arch=m68k` compiles GCC's reference and MCC's
+code for the 68040 (the row's `flags` and `mcc_flags`; `--mcc-flags=-mcpu=`
+takes MCC to another model, `--cpu=` both (the reference's name from
+`tests/reference_cpu.sh`), linking `softfloat.c` into every program for a
+model without an FPU (`gnu_m68k_model`: the 68000, 68010, CPU32, MCF5206
+and MCF5208, ColdFire code not running on that glibc), on qemu's default
+CPU: at the 68000 the corpus differs as at the 68040 below but for
+`condition_flags_c99`, and in the three tests that call libm). With MCC
+at the 68040 or the 68060, `condition_flags_c99` differs at -O2 and -O3
+under qemu alone: qemu's `fsmove` keeps the extended exponent range, so a
+single product below the single range stays nonzero where the hardware
+rounds it to -0.0 (GCC's -mcpu=68040 code shows the same under qemu). The
+corpus has no reference for the two tests GCC refuses
+(`extern_shadow_c99`: an `extern` declaration where a local hides a
+`static` one; `constant_overflow_wraps_c99`: a file-scope array bound that
+overflows, which GCC takes as variably modified), refuses the 16-aligned
+automatic objects of `alignas_c11` and `keyword_spellings_c23`, and differs
+in `math_sqrt_c99` as above and where GCC and clang (the reference
+elsewhere, whose results MCC follows) disagree: `bitfields_c99` (GCC
+promotes `b.y++` of an `unsigned : 5` member to int, clang to unsigned; the
+bytes of a union past its first member, which clang's initializer zeroes)
+and `generic_conversion_c11` (GCC selects a bit-field by its own width,
+`default:`, where clang takes its declared `int`).
 
 ### Known limitations (x86 / x86-64)
 

@@ -97,7 +97,8 @@ int main(void)
 
     int x = 20;
     float y = 0.0f;
-    printf("across float %d %.1f\n", int_across_float(&x, &y), y);
+    int across = int_across_float(&x, &y);
+    printf("across float %d %.1f\n", across, y);
 
     int z = 0x100;
     int bytes_sum = int_across_bytes(&z, (unsigned char *)&z);

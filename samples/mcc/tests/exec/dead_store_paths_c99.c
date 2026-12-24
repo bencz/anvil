@@ -134,6 +134,7 @@ int main(void)
     cell_t c;
     printf("partly %x\n", partly_call(&c, 0x11223344u));
     int i = 0;
-    printf("classes %d %d\n", classes_call(&i, &level), i);
+    int classed = classes_call(&i, &level);
+    printf("classes %d %d\n", classed, i);
     return 0;
 }

@@ -164,7 +164,8 @@ int main(void)
     printf(" %d", fill_words(words, 30, 30, 7));
     printf(" %d", fill_words(words, 40, 35, 0));
     printf(" %d", fill_words(words, 50, 60, -1));
-    printf(" %d %u\n", fill_words(words, 21, 24, 0x01010101), checksum(words, sizeof words));
+    int filled = fill_words(words, 21, 24, 0x01010101);
+    printf(" %d %u\n", filled, checksum(words, sizeof words));
 
     pattern();
     printf("bytes %u", fill_bytes(bytes, 3, 200, 0x77));
