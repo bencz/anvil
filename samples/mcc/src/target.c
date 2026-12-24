@@ -141,6 +141,7 @@ static const mcc_target_model_t windows_x64_model = {
     .ptrdiff_type = "long long",
     .wchar_type = "unsigned short",
     .include_subdirectory = "targets/windows",
+    .ms_bitfields = true,
     MACROS(windows_macros),
 };
 
@@ -152,6 +153,8 @@ static const mcc_target_model_t aapcs64_model = {
     .ptrdiff_type = "long",
     .wchar_type = "unsigned int",
     .include_subdirectory = "targets/aapcs64",
+    .unnamed_bitfields_align = true,
+    .volatile_bitfield_containers = true,
     MACROS(arm64_macros),
 };
 

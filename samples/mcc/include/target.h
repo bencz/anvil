@@ -18,6 +18,17 @@ typedef struct
     /* Plain char is unsigned (the psABI's choice; EBCDIC needs it, its
      * letters and digits lying above 0x7f). */
     bool char_is_unsigned;
+    /* Bit-fields laid out as Microsoft's C does: a run shares a storage
+     * unit only while its declared types have one size, and a bit-field
+     * never shares a unit with a member before it. */
+    bool ms_bitfields;
+    /* An unnamed bit-field's declared type raises the record's alignment
+     * as a named one does (AAPCS64; elsewhere it is only padding). */
+    bool unnamed_bitfields_align;
+    /* A volatile bit-field is read and written through the naturally
+     * aligned unit of its declared type holding it, where no other member
+     * shares that unit (AAPCS64 8.1.8.5). */
+    bool volatile_bitfield_containers;
     const char *size_type;
     const char *ptrdiff_type;
     const char *wchar_type;

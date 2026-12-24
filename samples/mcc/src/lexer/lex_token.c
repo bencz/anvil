@@ -128,6 +128,7 @@ static const char *token_names[] = {
     [TOK_HASH_HASH]     = "##",
     [TOK_ELLIPSIS]      = "...",
     [TOK_NEWLINE]       = "newline",
+    [TOK_PRAGMA_PACK]   = "#pragma pack",
 };
 
 const char *mcc_token_type_name(mcc_token_type_t type)

@@ -19,62 +19,44 @@ static bool is_char_array(mcc_type_t *type)
     return element && element->kind == TYPE_CHAR;
 }
 
-/* Must match the member numbering of codegen_record_type. */
-static bool is_physical_member(const mcc_struct_field_t *field)
-{
-    return field->name ||
-        (field->type && mcc_type_is_record(field->type) &&
-         field->bitfield_width == 0);
-}
-
 /* ============================================================
  * Automatic storage
  * ============================================================ */
 
-static anvil_value_t *subobject_pointer(mcc_codegen_t *cg, mcc_type_t *type,
-                                        anvil_value_t *pointer,
-                                        const mcc_init_step_t *path,
-                                        size_t path_len)
+/* The subobject `path` reaches from the object at `pointer`. */
+static bool subobject_place(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const mcc_init_step_t *path, size_t path_len,
+                            codegen_place_t *place)
 {
+    *place = (codegen_place_t){ 0 };
     for (size_t i = 0; pointer && i < path_len; i++) {
         mcc_type_t *current = mcc_type_through_typedefs(type);
         const mcc_init_step_t *step = &path[i];
-        switch (step->kind) {
-            case MCC_INIT_STEP_ELEMENT: {
-                anvil_value_t *indices[] = {
-                    anvil_const_i64(cg->anvil_ctx, 0),
-                    anvil_const_i64(cg->anvil_ctx, (int64_t)step->index)
-                };
-                pointer = anvil_build_gep(cg->anvil_ctx,
-                                          codegen_type(cg, current), pointer,
-                                          indices, 2, "init.elem");
-                break;
-            }
-            case MCC_INIT_STEP_FIELD:
-                pointer = anvil_build_struct_gep(cg->anvil_ctx,
-                                                 codegen_type(cg, current),
-                                                 pointer, (unsigned)step->index,
-                                                 "init.field");
-                break;
-            case MCC_INIT_STEP_UNION_MEMBER:
-                pointer = anvil_build_struct_gep(cg->anvil_ctx,
-                                                 codegen_type(cg, current),
-                                                 pointer, (unsigned)step->index,
-                                                 "init.member");
-                break;
+        if (step->kind == MCC_INIT_STEP_ELEMENT) {
+            anvil_value_t *indices[] = {
+                anvil_const_i64(cg->anvil_ctx, 0),
+                anvil_const_i64(cg->anvil_ctx, (int64_t)step->index)
+            };
+            pointer = anvil_build_gep(cg->anvil_ctx, codegen_type(cg, current), pointer, indices, 2, "init.elem");
+        } else if (step->field->is_bitfield) {
+            place->bitfield = step->field;
+            place->record = current;
+        } else {
+            pointer = codegen_member_pointer(cg, current, pointer, step->field);
         }
         type = step->type;
     }
-    return pointer;
+    place->pointer = pointer;
+    return pointer != NULL;
 }
 
 /* Stores one leaf. With `zeroed`, bytes not written stay as already zero;
  * otherwise a string initializer zeroes its array first. */
 static bool store_leaf(mcc_codegen_t *cg, mcc_type_t *type,
-                       anvil_value_t *destination, mcc_ast_node_t *value,
+                       const codegen_place_t *place, mcc_ast_node_t *value,
                        bool zeroed)
 {
     mcc_type_t *object = mcc_type_through_typedefs(type);
+    anvil_value_t *destination = place->pointer;
     if (!destination || !object) return false;
 
     if (is_char_array(object) && value->kind == AST_STRING_LIT) {
@@ -112,15 +94,17 @@ static bool store_leaf(mcc_codegen_t *cg, mcc_type_t *type,
                      "cannot generate code for this initializer");
         return false;
     }
-    return codegen_store_object(cg, type, result, destination);
+    return codegen_place_store(cg, type, result, place) != NULL;
 }
 
 bool codegen_init_object(mcc_codegen_t *cg, mcc_type_t *type,
                          anvil_value_t *destination, mcc_ast_node_t *init)
 {
     if (!init) return true;
-    if (init->kind != AST_INIT_LIST)
-        return store_leaf(cg, type, destination, init, false);
+    if (init->kind != AST_INIT_LIST) {
+        codegen_place_t whole = { .pointer = destination };
+        return store_leaf(cg, type, &whole, init, false);
+    }
 
     if (!init->data.init_list.resolved) {
         mcc_error_at(cg->mcc_ctx, init->location,
@@ -131,15 +115,17 @@ bool codegen_init_object(mcc_codegen_t *cg, mcc_type_t *type,
         return false;
     for (size_t i = 0; i < init->data.init_list.num_entries; i++) {
         const mcc_init_entry_t *entry = &init->data.init_list.entries[i];
-        anvil_value_t *slot = subobject_pointer(cg, type, destination,
-                                                entry->path, entry->path_len);
+        codegen_place_t slot;
+        if (!subobject_place(cg, type, destination, entry->path, entry->path_len, &slot))
+            return false;
         if (!entry->value) {
-            /* A later braced list re-initializes this whole subobject. */
-            if (!codegen_zero_object(cg, entry->type, slot))
+            /* A later braced list re-initializes this whole subobject (an
+             * aggregate: never a bit-field). */
+            if (slot.bitfield || !codegen_zero_object(cg, entry->type, slot.pointer))
                 return false;
             continue;
         }
-        if (!store_leaf(cg, entry->type, slot, entry->value, true))
+        if (!store_leaf(cg, entry->type, &slot, entry->value, true))
             return false;
     }
     return true;
@@ -149,24 +135,10 @@ bool codegen_init_object(mcc_codegen_t *cg, mcc_type_t *type,
  * Static storage
  * ============================================================ */
 
-static anvil_value_t *zero_constant(mcc_codegen_t *cg, mcc_type_t *type);
-
-static anvil_value_t *zero_of_anvil_type(mcc_codegen_t *cg, anvil_type_t *type)
-{
-    if (anvil_type_is_integer(type))
-        return codegen_const_int_for_type(cg, type, 0);
-    if (anvil_type_is_floating(type))
-        return anvil_type_size(type) == 4
-            ? anvil_const_f32(cg->anvil_ctx, 0.0f)
-            : anvil_const_f64(cg->anvil_ctx, 0.0);
-    if (anvil_type_is_pointer(type))
-        return anvil_const_null(cg->anvil_ctx, type);
-    return NULL;
-}
-
 /* A constant tree under construction. `value` is set for a leaf (with the
  * expression it came from); otherwise children are created on demand and
- * missing ones are zero. */
+ * missing ones are zero.  A record's children are its members in
+ * declaration order (mcc_field_is_member). */
 typedef struct const_node {
     anvil_value_t *value;
     mcc_ast_node_t *expr;
@@ -176,48 +148,119 @@ typedef struct const_node {
     bool has_union_member;
 } const_node_t;
 
-static size_t physical_member_count(mcc_type_t *type)
+static size_t member_count(mcc_type_t *type)
 {
     size_t count = 0;
     for (mcc_struct_field_t *f = type->data.record.fields; f; f = f->next)
-        if (is_physical_member(f)) count++;
+        if (mcc_field_is_member(f)) count++;
     return count;
 }
 
-static mcc_struct_field_t *physical_member(mcc_type_t *type, size_t index)
+static mcc_struct_field_t *member_at(mcc_type_t *type, size_t index)
 {
     size_t ordinal = 0;
     for (mcc_struct_field_t *f = type->data.record.fields; f; f = f->next) {
-        if (!is_physical_member(f)) continue;
+        if (!mcc_field_is_member(f)) continue;
         if (ordinal++ == index) return f;
     }
     return NULL;
 }
 
-static mcc_type_t *physical_member_type(mcc_type_t *type, size_t index)
+static anvil_value_t *zero_constant(mcc_codegen_t *cg, mcc_type_t *type)
 {
-    mcc_struct_field_t *field = physical_member(type, index);
-    return field ? field->type : NULL;
+    anvil_type_t *anvil_type = codegen_type(cg, mcc_type_through_typedefs(type));
+    return anvil_type ? anvil_const_zero(cg->anvil_ctx, anvil_type) : NULL;
 }
 
 static anvil_value_t *materialize(mcc_codegen_t *cg, mcc_type_t *type,
                                   const const_node_t *node);
 
-/* A union constant holds its initialized member (the first one when the
- * whole union is zero); the remaining bytes are zero. */
+/* A member's constant for the ANVIL field holding it: a bit-field's value
+ * goes into `*storage`, the bytes of its storage (allocated here) and NULL
+ * is returned; any other is its value, in the wrapper of a member placed
+ * below its alignment.  `*failed` tells an error. */
+static anvil_value_t *member_constant(mcc_codegen_t *cg, const mcc_struct_field_t *field, const const_node_t *node, uint8_t **storage,
+                                      bool *failed)
+{
+    *failed = false;
+    if (field->is_bitfield) {
+        if (!node || !node->value)
+            return NULL;
+        if (!*storage)
+            *storage = mcc_alloc(cg->mcc_ctx, field->storage_size);
+        if (!*storage || !anvil_value_is_const_int(node->value)) {
+            *failed = true;
+            return NULL;
+        }
+        codegen_bitfield_bytes(cg, field, anvil_const_int_unsigned_value(node->value), *storage);
+        return NULL;
+    }
+    anvil_value_t *value = materialize(cg, field->type, node);
+    if (value && field->anvil_wrapped)
+        value = anvil_const_struct(cg->anvil_ctx, codegen_member_wrapper(cg, field), &value, 1);
+    *failed = value == NULL;
+    return value;
+}
+
+static anvil_value_t *storage_constant(mcc_codegen_t *cg, const uint8_t *bytes, size_t size)
+{
+    anvil_type_t *byte = anvil_type_u8(cg->anvil_ctx);
+    anvil_value_t **elements = mcc_alloc_array(cg->mcc_ctx, size, sizeof(*elements));
+    if (!elements) return NULL;
+    for (size_t i = 0; i < size; i++)
+        elements[i] = codegen_const_int_for_type(cg, byte, bytes[i]);
+    return anvil_const_array(cg->anvil_ctx, byte, elements, size);
+}
+
+/* A union constant holds its initialized member (zero bytes when the whole
+ * union is zero); the remaining bytes are zero. */
 static anvil_value_t *union_constant(mcc_codegen_t *cg, mcc_type_t *type,
                                      const const_node_t *node)
 {
     mcc_type_t *object = mcc_type_through_typedefs(type);
-    size_t member = node && node->children ? node->union_member : 0;
-    mcc_type_t *member_type = physical_member_type(object, member);
-    anvil_value_t *value = member_type
-        ? (node && node->children ? materialize(cg, member_type, &node->children[0])
-                                  : zero_constant(cg, member_type))
-        : NULL;
-    return value ? anvil_const_union(cg->anvil_ctx, codegen_type(cg, object),
-                                     member, value)
-                 : NULL;
+    if (!node || !node->children)
+        return zero_constant(cg, object);
+    const mcc_struct_field_t *field = member_at(object, node->union_member);
+    if (!field) return NULL;
+    uint8_t *storage = NULL;
+    bool failed = false;
+    anvil_value_t *value = member_constant(cg, field, &node->children[0], &storage, &failed);
+    if (failed) return NULL;
+    if (!value && storage)
+        value = storage_constant(cg, storage, field->storage_size);
+    if (!value)
+        return zero_constant(cg, object);
+    return anvil_const_union(cg->anvil_ctx, codegen_type(cg, object), field->anvil_index, value);
+}
+
+/* A structure constant: each member's value in the ANVIL field holding
+ * it, the bit-fields' in the bytes holding them, zero elsewhere. */
+static anvil_value_t *struct_constant(mcc_codegen_t *cg, mcc_type_t *object, const const_node_t *node)
+{
+    anvil_type_t *type = codegen_type(cg, object);
+    size_t count = type ? anvil_type_struct_field_count(type) : 0;
+    anvil_value_t **values = count ? mcc_alloc_array(cg->mcc_ctx, count, sizeof(*values)) : NULL;
+    uint8_t **storage = count ? mcc_alloc_array(cg->mcc_ctx, count, sizeof(*storage)) : NULL;
+    if (!type || (count && (!values || !storage))) return NULL;
+    size_t ordinal = 0;
+    for (mcc_struct_field_t *f = object->data.record.fields; f; f = f->next) {
+        if (!mcc_field_is_member(f)) continue;
+        const const_node_t *child = ordinal < node->count ? &node->children[ordinal] : NULL;
+        ordinal++;
+        bool failed;
+        anvil_value_t *value = member_constant(cg, f, child, &storage[f->anvil_index], &failed);
+        if (failed) return NULL;
+        if (value) values[f->anvil_index] = value;
+    }
+    for (size_t i = 0; i < count; i++) {
+        anvil_type_t *field_type = anvil_type_struct_field_type(type, i);
+        if (storage[i])
+            values[i] = storage_constant(cg, storage[i], anvil_type_size(field_type));
+        else if (!values[i])
+            values[i] = anvil_const_zero(cg->anvil_ctx, field_type);
+        if (!values[i]) return NULL;
+    }
+    return anvil_const_struct(cg->anvil_ctx, type, values, count);
 }
 
 static anvil_value_t *materialize(mcc_codegen_t *cg, mcc_type_t *type,
@@ -230,49 +273,19 @@ static anvil_value_t *materialize(mcc_codegen_t *cg, mcc_type_t *type,
     mcc_type_t *object = mcc_type_through_typedefs(type);
     if (object->kind == TYPE_UNION)
         return union_constant(cg, object, node);
+    if (object->kind == TYPE_STRUCT)
+        return struct_constant(cg, object, node);
 
     anvil_value_t **values = node->count
         ? mcc_alloc_array(cg->mcc_ctx, node->count, sizeof(*values)) : NULL;
     if (node->count && !values) return NULL;
     for (size_t i = 0; i < node->count; i++) {
-        mcc_type_t *member = object->kind == TYPE_ARRAY
-            ? object->data.array.element
-            : physical_member_type(object, i);
-        values[i] = materialize(cg, member, &node->children[i]);
+        values[i] = materialize(cg, object->data.array.element, &node->children[i]);
         if (!values[i]) return NULL;
     }
-    if (object->kind == TYPE_ARRAY)
-        return anvil_const_array(cg->anvil_ctx,
-                                 codegen_type(cg, object->data.array.element),
-                                 values, node->count);
-    return anvil_const_struct(cg->anvil_ctx, codegen_type(cg, object),
-                              values, node->count);
-}
-
-static anvil_value_t *zero_constant(mcc_codegen_t *cg, mcc_type_t *type)
-{
-    mcc_type_t *object = mcc_type_through_typedefs(type);
-    if (!object) return NULL;
-    if (object->kind == TYPE_UNION)
-        return union_constant(cg, object, NULL);
-    if (object->kind == TYPE_ARRAY || object->kind == TYPE_STRUCT) {
-        const_node_t node = {0};
-        node.count = object->kind == TYPE_ARRAY ? object->data.array.length
-                                                : physical_member_count(object);
-        node.children = node.count
-            ? mcc_alloc_array(cg->mcc_ctx, node.count, sizeof(*node.children))
-            : NULL;
-        if (node.count && !node.children) return NULL;
-        if (!node.count) {
-            return object->kind == TYPE_ARRAY
-                ? anvil_const_array(cg->anvil_ctx,
-                      codegen_type(cg, object->data.array.element), NULL, 0)
-                : anvil_const_struct(cg->anvil_ctx, codegen_type(cg, object),
-                                     NULL, 0);
-        }
-        return materialize(cg, object, &node);
-    }
-    return zero_of_anvil_type(cg, codegen_type(cg, object));
+    return anvil_const_array(cg->anvil_ctx,
+                             codegen_type(cg, object->data.array.element),
+                             values, node->count);
 }
 
 /* ------------------------------------------------------------
@@ -446,28 +459,21 @@ static anvil_value_t *object_address(mcc_codegen_t *cg, mcc_ast_node_t *e)
                 address = object_address(cg, object);
             }
             const char *member = e->data.member_expr.member;
-            /* Same physical walk as codegen_lvalue, through anonymous
-             * members to the named one. */
+            /* Through anonymous members to the named one, as codegen_place. */
             while (address && record && mcc_type_is_record(record)) {
-                size_t ordinal = 0;
-                mcc_struct_field_t *match = NULL, *anonymous = NULL;
-                for (mcc_struct_field_t *f = record->data.record.fields; f; f = f->next) {
-                    if (!is_physical_member(f)) continue;
-                    if (f->name && strcmp(f->name, member) == 0) { match = f; break; }
-                    if (!f->name && mcc_type_find_field(f->type, member)) { anonymous = f; break; }
-                    ordinal++;
-                }
-                mcc_struct_field_t *step = match ? match : anonymous;
-                if (!step) return NULL;
-                /* Struct fields and union members (offset 0) alike. */
+                mcc_struct_field_t *step = mcc_type_member_step(record, member);
+                if (!step || step->is_bitfield) return NULL;
                 anvil_value_t *indices[2] = {
                     anvil_const_i64(cg->anvil_ctx, 0),
-                    anvil_const_i32(cg->anvil_ctx, (int32_t)ordinal)
+                    anvil_const_i32(cg->anvil_ctx, (int32_t)step->anvil_index)
                 };
-                address = anvil_const_gep(address, codegen_type(cg, record),
-                                          indices, 2);
-                if (match) return address;
-                record = mcc_type_through_typedefs(anonymous->type);
+                address = anvil_const_gep(address, codegen_type(cg, record), indices, 2);
+                if (address && step->anvil_wrapped) {
+                    indices[1] = anvil_const_i32(cg->anvil_ctx, 0);
+                    address = anvil_const_gep(address, codegen_member_wrapper(cg, step), indices, 2);
+                }
+                if (step->name) return address;
+                record = mcc_type_through_typedefs(step->type);
             }
             return NULL;
         }
@@ -669,7 +675,7 @@ anvil_value_t *codegen_const_initializer(mcc_codegen_t *cg, mcc_type_t *type,
             size_t count = object->kind == TYPE_ARRAY
                 ? object->data.array.length
                 : object->kind == TYPE_UNION ? 1
-                : physical_member_count(object);
+                : member_count(object);
             /* An earlier whole-object leaf is overridden member-wise. */
             node->value = NULL;
             if (object->kind == TYPE_UNION &&

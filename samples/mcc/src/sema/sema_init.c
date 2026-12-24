@@ -60,21 +60,13 @@ static bool is_char_array(mcc_type_t *type)
     return element && element->kind == TYPE_CHAR;
 }
 
-/* Must match the member numbering of codegen_record_type/codegen_lvalue. */
-static bool is_physical_member(const mcc_struct_field_t *field)
-{
-    return field->name ||
-        (field->type && mcc_type_is_record(field->type) &&
-         field->bitfield_width == 0);
-}
-
 static size_t member_count(mcc_type_t *type)
 {
     type = mcc_type_through_typedefs(type);
     if (type->kind == TYPE_ARRAY) return type->data.array.length;
     size_t count = 0;
     for (mcc_struct_field_t *f = type->data.record.fields; f; f = f->next)
-        if (is_physical_member(f)) count++;
+        if (mcc_field_is_member(f)) count++;
     return count;
 }
 
@@ -86,17 +78,19 @@ static mcc_type_t *member_at(mcc_type_t *type, size_t index,
     if (type->kind == TYPE_ARRAY) {
         step->kind = MCC_INIT_STEP_ELEMENT;
         step->index = index;
+        step->field = NULL;
         step->type = type->data.array.element;
         return step->type;
     }
     size_t ordinal = 0;
     for (mcc_struct_field_t *f = type->data.record.fields; f; f = f->next) {
-        if (!is_physical_member(f)) continue;
+        if (!mcc_field_is_member(f)) continue;
         if (ordinal == index) {
             step->kind = type->kind == TYPE_UNION
                 ? MCC_INIT_STEP_UNION_MEMBER : MCC_INIT_STEP_FIELD;
             step->index = ordinal;
             step->type = f->type;
+            step->field = f;
             return f->type;
         }
         ordinal++;
@@ -342,32 +336,21 @@ static bool apply_designators(init_state_t *st, mcc_ast_node_t *designated)
             }
             /* Descend through C11 anonymous members to the named field. */
             for (;;) {
-                size_t ordinal = 0;
-                mcc_struct_field_t *anonymous = NULL;
-                bool found = false;
-                for (mcc_struct_field_t *f = top->type->data.record.fields; f;
-                     f = f->next) {
-                    if (!is_physical_member(f)) continue;
-                    if (f->name && strcmp(f->name, name) == 0) {
-                        found = true;
-                        break;
-                    }
-                    if (!f->name && mcc_type_find_field(f->type, name)) {
-                        anonymous = f;
-                        break;
-                    }
-                    ordinal++;
-                }
-                if (!found && !anonymous) {
+                mcc_struct_field_t *member = mcc_type_member_step(top->type, name);
+                if (!member) {
                     mcc_error_at(st->sema->ctx, d->location,
                                  "unknown field '%s' in initializer", name);
                     return false;
                 }
+                size_t ordinal = 0;
+                for (mcc_struct_field_t *f = top->type->data.record.fields; f != member; f = f->next)
+                    if (mcc_field_is_member(f))
+                        ordinal++;
                 top->index = ordinal;
-                if (found) break;
+                if (member->name) break;
                 mcc_init_step_t step;
                 member_at(top->type, ordinal, &step);
-                if (!push_level(st, &step, anonymous->type)) return false;
+                if (!push_level(st, &step, member->type)) return false;
                 top = &st->levels[st->depth - 1];
             }
         }

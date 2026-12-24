@@ -22,8 +22,9 @@ typedef enum {
 
 typedef struct {
     mcc_init_step_kind_t kind;
-    size_t index;
+    size_t index;                /* the element, or the member (mcc_field_is_member) in declaration order */
     struct mcc_type *type;       /* type of the subobject reached */
+    const struct mcc_struct_field *field;   /* the member reached (records) */
 } mcc_init_step_t;
 
 /* A leaf of a brace initializer after sema resolved designators and brace

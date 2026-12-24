@@ -20,6 +20,11 @@ bool codegen_arch_is_darwin(mcc_arch_t arch)
     return arch == MCC_ARCH_ARM64_MACOS;
 }
 
+bool codegen_little_endian(mcc_codegen_t *cg)
+{
+    return anvil_ctx_get_arch_info(cg->anvil_ctx)->endian == ANVIL_ENDIAN_LITTLE;
+}
+
 static bool codegen_next_capacity(mcc_codegen_t *cg, size_t current,
                                   size_t initial, size_t *next)
 {

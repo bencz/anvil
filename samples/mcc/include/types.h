@@ -71,10 +71,21 @@ struct mcc_record_assert {
 /* Struct/union field */
 struct mcc_struct_field {
     const char *name;
-    mcc_type_t *type;
-    size_t offset;              /* Byte offset (computed) */
-    int bitfield_width;         /* 0 if not a bitfield */
+    mcc_type_t *type;           /* a bit-field's: its declared type with the width (mcc_type_bitfield) */
+    size_t offset;              /* Byte offset (computed; a bit-field's first byte) */
+    bool is_bitfield;
+    int bitfield_width;         /* a bit-field's width; 0 for a zero-width one */
+    uint64_t bit_offset;        /* a bit-field's first bit in the record, in allocation order (computed) */
     size_t alignment;           /* _Alignas on the member (0: none) */
+    /* Set by the codegen's record lowering: the ANVIL field holding the
+     * member (a bit-field: the byte array holding its bits, which starts at
+     * `storage_offset` and spans `storage_size` bytes), and whether the
+     * member sits in a one-field packed struct, placed below its type's
+     * alignment. */
+    unsigned anvil_index;
+    bool anvil_wrapped;
+    size_t storage_offset;
+    size_t storage_size;
     mcc_struct_field_t *next;
 };
 
@@ -98,6 +109,9 @@ struct mcc_type {
     mcc_type_qual_t qualifiers;
     bool is_unsigned;           /* For integer types */
     bool is_plain_char;         /* char, a type of its own beside signed and unsigned char */
+    /* A bit-field's type (mcc_type_bitfield): its width, which its integer
+     * promotion follows; 0 for every other type. */
+    int bitfield_width;
     
     /* Size and alignment (computed) */
     size_t size;
@@ -205,6 +219,10 @@ typedef struct mcc_type_context {
      * (anvil_ctx_max_stack_alignment, anvil_ctx_max_global_alignment). */
     size_t max_stack_align;
     size_t max_static_align;
+    /* Bit-field layout rules of the target's C ABI (mcc_target_model_t). */
+    bool ms_bitfields;
+    bool unnamed_bitfields_align;
+    bool volatile_bitfield_containers;
     
     /* Cached primitive types */
     mcc_type_t *type_void;
@@ -269,11 +287,26 @@ mcc_type_t *mcc_type_struct(mcc_type_context_t *tctx, const char *tag);
 mcc_type_t *mcc_type_union(mcc_type_context_t *tctx, const char *tag);
 mcc_type_t *mcc_type_enum(mcc_type_context_t *tctx, const char *tag);
 
-/* Type completion */
+/* Type completion.  `max_field_align` is the #pragma pack value in effect
+ * where the definition starts (0: none). */
 bool mcc_type_complete_struct(mcc_type_context_t *tctx, mcc_type_t *type,
-                              mcc_struct_field_t *fields, int num_fields);
+                              mcc_struct_field_t *fields, int num_fields, size_t max_field_align);
 bool mcc_type_complete_union(mcc_type_context_t *tctx, mcc_type_t *type,
-                             mcc_struct_field_t *fields, int num_fields);
+                             mcc_struct_field_t *fields, int num_fields, size_t max_field_align);
+/* A member of the record in C's sense: named, or an anonymous structure or
+ * union; an unnamed bit-field is padding (C11 6.7.2.1p12, p17). */
+bool mcc_field_is_member(const mcc_struct_field_t *field);
+/* The type of a bit-field of `width` bits declared with the integer type
+ * `type`, and the type without the width. */
+mcc_type_t *mcc_type_bitfield(mcc_type_context_t *tctx, mcc_type_t *type, int width);
+mcc_type_t *mcc_type_unbitfield(mcc_type_context_t *tctx, mcc_type_t *type);
+/* Whether a bit-field declared with `type` holds negative values: an enum
+ * one when an enumerator is negative (GCC's and Clang's underlying type is
+ * otherwise unsigned int), any other when its type is signed. */
+bool mcc_type_bitfield_signed(const mcc_type_t *type);
+/* `value` rounded up to a multiple of `align` (nonzero), with no overflow
+ * check. */
+uint64_t mcc_align_up(uint64_t value, uint64_t align);
 void mcc_type_complete_enum(mcc_type_t *type);
 
 /* Type qualifiers */
@@ -328,5 +361,8 @@ size_t mcc_object_alignment(mcc_type_t *type, size_t align);
 
 /* Struct field lookup */
 mcc_struct_field_t *mcc_type_find_field(mcc_type_t *type, const char *name);
+/* The member of `record` an access to `name` goes through: the member
+ * named so, or the anonymous record holding it; NULL when there is none. */
+mcc_struct_field_t *mcc_type_member_step(mcc_type_t *record, const char *name);
 
 #endif /* MCC_TYPES_H */

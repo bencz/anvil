@@ -20,6 +20,8 @@
 
 /* Check if architecture uses Darwin ABI */
 bool codegen_arch_is_darwin(mcc_arch_t arch);
+/* Whether the target stores the least significant byte first. */
+bool codegen_little_endian(mcc_codegen_t *cg);
 
 /* ============================================================
  * Local Variable Management (codegen.c)
@@ -242,6 +244,38 @@ anvil_value_t *codegen_object_address(mcc_codegen_t *cg, mcc_type_t *type, anvil
 
 anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const char *name);
 bool codegen_store_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *value, anvil_value_t *pointer);
+/* How an access to an object of `type` is made: volatile or not. */
+anvil_memory_access_t codegen_memory_access(mcc_type_t *type);
+/* The address of the record value or object `object` evaluates to. */
+anvil_value_t *codegen_record_address(mcc_codegen_t *cg, mcc_ast_node_t *object);
+
+/* ============================================================
+ * Places and bit-fields (codegen_bitfield.c)
+ * ============================================================ */
+
+/* What an assignment writes: the object at `pointer`, or the bit-field
+ * `bitfield` of the record of type `record` at `pointer`. */
+typedef struct {
+    anvil_value_t *pointer;
+    const mcc_struct_field_t *bitfield;
+    mcc_type_t *record;
+} codegen_place_t;
+
+/* Evaluates the lvalue `expr` once. */
+bool codegen_place(mcc_codegen_t *cg, mcc_ast_node_t *expr, codegen_place_t *place);
+anvil_value_t *codegen_place_load(mcc_codegen_t *cg, mcc_type_t *type, const codegen_place_t *place, const char *name);
+/* Stores `value`, of the place's type; returns what the place then holds
+ * (a bit-field keeps the low bits of the value), NULL on failure. */
+anvil_value_t *codegen_place_store(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *value, const codegen_place_t *place);
+/* The address of member `field` (no bit-field) of a record of type `record`
+ * at `pointer`. */
+anvil_value_t *codegen_member_pointer(mcc_codegen_t *cg, mcc_type_t *record, anvil_value_t *pointer, const mcc_struct_field_t *field);
+/* The one-field packed struct a member placed below its alignment lowers
+ * to (mcc_struct_field.anvil_wrapped). */
+anvil_type_t *codegen_member_wrapper(mcc_codegen_t *cg, const mcc_struct_field_t *field);
+/* Writes the low bits of `value` into the bytes of `field`'s storage
+ * (mcc_struct_field.storage_offset on), as the target lays them out. */
+void codegen_bitfield_bytes(mcc_codegen_t *cg, const mcc_struct_field_t *field, uint64_t value, uint8_t *storage);
 
 /* ============================================================
  * Variable-Length Arrays (codegen_vla.c)

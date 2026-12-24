@@ -34,10 +34,9 @@ import run_qemu  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 LEVELS = run_qemu.LEVELS
-# Without the csmith features MCC does not implement (bit-fields, #pragma pack), and
-# programs about a tenth of csmith's default size, which MCC compiles at -O2 in a
+# Programs about a tenth of csmith's default size, which MCC compiles at -O2 in a
 # fraction of a second: more seeds per hour, and faster reductions.
-DEFAULT_CSMITH_OPTIONS = "--no-bitfields --no-packed-struct --max-funcs 4 --max-block-depth 3 --max-block-size 4 --max-expr-complexity 6"
+DEFAULT_CSMITH_OPTIONS = "--max-funcs 4 --max-block-depth 3 --max-block-size 4 --max-expr-complexity 6"
 SANITIZER_ENV = {"ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1", "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"}
 SANITIZER_REPORT = re.compile(rb"(ERROR: AddressSanitizer: [\w-]+|runtime error: [^\n]*|ERROR: LeakSanitizer|MemorySanitizer: [\w-]+)")
 VALGRIND_ERROR = 99

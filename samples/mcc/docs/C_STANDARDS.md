@@ -37,7 +37,7 @@ The following are rejected or diagnosed, rather than parsed and discarded:
 - type specifiers outside the combinations of C11 6.7.2p2 (`short long`,
   `int char`, a repeated `int`, `signed unsigned`);
 - C99 complex and imaginary arithmetic;
-- bit-fields and ABI-compatible `long double` (`double long` included);
+- ABI-compatible `long double` (`double long` included);
 - wide string literals (`L"..."`, `u"..."`, `U"..."`): no `wchar_t`,
   `char16_t` or `char32_t` arrays; `u8"..."` is an ordinary string;
 - `max_align_t` in `<stddef.h>`: its alignment is that of `long double`,
@@ -52,8 +52,13 @@ The following are rejected or diagnosed, rather than parsed and discarded:
 - `_Pragma`, `#include_next`, GNU attributes, labels-as-values and computed
   `goto`.
 
-`#pragma once` is implemented. Other `#pragma` directives are hard errors
-because ignoring layout/ABI pragmas would silently miscompile the program.
+`#pragma once` and `#pragma pack` (`()`, `(n)`, `(push[, name][, n])` and
+`(pop[, name][, n])`, `n` 1, 2, 4, 8 or 16, the forms GCC and Microsoft's C
+take, its arguments written as literals: a macro there is an error, where
+Clang expands it) are implemented; bit-fields have each target's layout (CODEGEN.md,
+"Records, bit-fields and `#pragma pack`"). Other `#pragma` directives are hard
+errors because ignoring layout/ABI pragmas would silently miscompile the
+program.
 Unsupported constructs live in `tests/negative` and `make
 test-negative` requires every one of them to fail with an error: a signal
 exit (status 128 or more) counts as a failure of the test.

@@ -305,6 +305,10 @@ mcc_type_t *sema_analyze_unary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
             break;
             
         case UNOP_ADDR:
+            if (sema_is_bitfield(expr->data.unary_expr.operand)) {
+                mcc_error_at(sema->ctx, expr->location, "cannot take the address of a bit-field");
+                return NULL;
+            }
             if (!sema_check_lvalue(sema, expr->data.unary_expr.operand, expr->location)) {
                 mcc_warning_at(sema->ctx, expr->location,
                                "taking address of non-lvalue");
@@ -319,7 +323,12 @@ mcc_type_t *sema_analyze_unary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
             if (!sema_check_lvalue(sema, expr->data.unary_expr.operand, expr->location)) {
                 return NULL;
             }
-            expr->type = operand_type;
+            /* A prefix one is the bit-field after the assignment, as an
+             * assignment is (its promotion follows the width); a postfix
+             * one is the value before, of the declared type (Clang's
+             * rule). */
+            expr->type = expr->data.unary_expr.op == UNOP_POST_INC || expr->data.unary_expr.op == UNOP_POST_DEC
+                ? mcc_type_unbitfield(sema->types, operand_type) : operand_type;
             break;
             
         default:
@@ -529,6 +538,10 @@ mcc_type_t *sema_analyze_sizeof_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
     } else if (operand) {
         operand_type = sema_analyze_expr(sema,
                                          expr->data.sizeof_expr.expr_arg);
+    }
+    if (sema_is_bitfield(operand)) {
+        mcc_error_at(sema->ctx, expr->location, "sizeof applied to a bit-field");
+        return NULL;
     }
     operand_type = mcc_type_through_typedefs(operand_type);
     if (!operand_type || mcc_type_is_function(operand_type) ||

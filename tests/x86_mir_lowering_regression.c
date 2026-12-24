@@ -5,6 +5,7 @@
 #include <anvil/anvil.h>
 #include <anvil/anvil_x86_mir.h>
 #include <anvil/anvil_machine.h>
+#include <anvil/anvil_opt.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1296,6 +1297,37 @@ static void test_fp_unit_follows_cpu_model(void)
     }
 }
 
+/* (x ^ y) * 0x100000001b3 on 64 bits: the low words' mull reads 435 (0x1b3)
+ * from a register, and the multiply of 435 by x's high word, whose left
+ * operand the split gives that constant, still takes it as the immediate
+ * (a left constant swaps into it while the right operand is in a
+ * register). */
+static void test_wide_multiply_constant_stays_immediate(void)
+{
+    anvil_ctx_t *ctx = new_x86_ctx();
+    if (!ctx) return;
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *mod = anvil_module_create(ctx, "wide_multiply");
+    anvil_type_t *u64 = anvil_type_u64(ctx);
+    anvil_type_t *params[] = { u64, u64 };
+    anvil_func_t *fn = anvil_func_create(mod, "times_prime", anvil_type_func(ctx, u64, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *mixed = anvil_build_xor(ctx, anvil_func_get_param(fn, 0), anvil_func_get_param(fn, 1), "mixed");
+    CHECK(anvil_build_ret(ctx, anvil_build_mul(ctx, mixed, anvil_const_u64(ctx, UINT64_C(0x100000001b3)), "product")), "wide multiply should build");
+    char *text = NULL;
+    size_t len = 0;
+    CHECK(anvil_module_codegen(mod, &text, &len) == ANVIL_OK && text, "wide multiply should generate code");
+    if (text) {
+        check_contains(text, "\tmull ", "the low half should multiply through mull");
+        check_contains(text, "imull $435, ", "the high word should multiply by the immediate");
+        CHECK(!strstr(text, "imull %"), "no multiply by 435 should read it from the register mull reads");
+        assemble_check(text, "wide multiply should assemble");
+    }
+    free(text);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     test_cdecl_stack_args_add_ret();
@@ -1321,6 +1353,7 @@ int main(void)
     test_local_array_i8_store_address();
     test_small_struct_return_pair();
     test_fp_unit_follows_cpu_model();
+    test_wide_multiply_constant_stays_immediate();
 
     if (failures) {
         fprintf(stderr, "%d x86 MIR lowering test(s) failed\n", failures);

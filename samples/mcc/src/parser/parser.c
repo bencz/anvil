@@ -29,6 +29,7 @@ mcc_parser_t *mcc_parser_create(mcc_context_t *ctx, mcc_preprocessor_t *pp)
     p->peek = NULL;
     p->symtab = NULL;
     p->struct_types = NULL;
+    p->enum_types = NULL;
     p->typedefs = NULL;
     p->typedef_depth = 0;
     p->panic_mode = false;
@@ -45,16 +46,65 @@ void mcc_parser_destroy(mcc_parser_t *p)
  * Token Operations
  * ============================================================ */
 
+/* Applies a #pragma pack (GCC's and Microsoft's semantics: a pop with a
+ * label restores the cap saved under it, dropping the entries above). */
+static void parse_apply_pack(mcc_parser_t *p, const mcc_token_t *tok)
+{
+    switch (tok->literal.pack.action) {
+    case PACK_SET:
+        p->pack = tok->literal.pack.value;
+        return;
+    case PACK_PUSH:
+        if (p->pack_depth == p->pack_capacity) {
+            size_t capacity = p->pack_capacity ? p->pack_capacity * 2 : 8;
+            void *grown = mcc_realloc_array(p->ctx, p->pack_stack, p->pack_capacity, capacity, sizeof(*p->pack_stack));
+            if (!grown) {
+                mcc_error_at(p->ctx, tok->location, "out of memory for #pragma pack(push)");
+                return;
+            }
+            p->pack_stack = grown;
+            p->pack_capacity = capacity;
+        }
+        p->pack_stack[p->pack_depth].value = p->pack;
+        p->pack_stack[p->pack_depth].name = tok->literal.pack.name;
+        p->pack_depth++;
+        break;
+    case PACK_POP: {
+        size_t depth = p->pack_depth;
+        if (tok->literal.pack.name) {
+            while (depth > 0 && !(p->pack_stack[depth - 1].name && strcmp(p->pack_stack[depth - 1].name, tok->literal.pack.name) == 0))
+                depth--;
+        }
+        if (depth == 0) {
+            mcc_warning_at(p->ctx, tok->location, "#pragma pack(pop) finds no pushed value");
+            break;
+        }
+        p->pack = p->pack_stack[depth - 1].value;
+        p->pack_depth = depth - 1;
+        break;
+    }
+    }
+    if (tok->literal.pack.has_value)
+        p->pack = tok->literal.pack.value;
+}
+
+/* The next token for the parser: line breaks are skipped, and a #pragma
+ * pack takes effect where it stands. */
+static void parse_fetch(mcc_parser_t *p)
+{
+    for (;;) {
+        p->peek = mcc_preprocessor_next(p->pp);
+        if (p->peek->type == TOK_PRAGMA_PACK)
+            parse_apply_pack(p, p->peek);
+        else if (p->peek->type != TOK_NEWLINE)
+            return;
+    }
+}
+
 mcc_token_t *parse_advance(mcc_parser_t *p)
 {
     p->current = p->peek;
-    p->peek = mcc_preprocessor_next(p->pp);
-    
-    /* Skip newlines */
-    while (p->peek->type == TOK_NEWLINE) {
-        p->peek = mcc_preprocessor_next(p->pp);
-    }
-    
+    parse_fetch(p);
     return p->current;
 }
 
@@ -180,10 +230,7 @@ void mcc_parser_synchronize(mcc_parser_t *p)
 mcc_ast_node_t *mcc_parser_parse(mcc_parser_t *p)
 {
     /* Initialize token stream */
-    p->peek = mcc_preprocessor_next(p->pp);
-    while (p->peek->type == TOK_NEWLINE) {
-        p->peek = mcc_preprocessor_next(p->pp);
-    }
+    parse_fetch(p);
     
     mcc_ast_node_t **decls = NULL;
     size_t num_decls = 0;
@@ -223,27 +270,18 @@ mcc_ast_node_t *mcc_parser_parse(mcc_parser_t *p)
 
 mcc_ast_node_t *mcc_parser_parse_expression(mcc_parser_t *p)
 {
-    p->peek = mcc_preprocessor_next(p->pp);
-    while (p->peek->type == TOK_NEWLINE) {
-        p->peek = mcc_preprocessor_next(p->pp);
-    }
+    parse_fetch(p);
     return parse_expression(p);
 }
 
 mcc_ast_node_t *mcc_parser_parse_statement(mcc_parser_t *p)
 {
-    p->peek = mcc_preprocessor_next(p->pp);
-    while (p->peek->type == TOK_NEWLINE) {
-        p->peek = mcc_preprocessor_next(p->pp);
-    }
+    parse_fetch(p);
     return parse_statement(p);
 }
 
 mcc_ast_node_t *mcc_parser_parse_declaration(mcc_parser_t *p)
 {
-    p->peek = mcc_preprocessor_next(p->pp);
-    while (p->peek->type == TOK_NEWLINE) {
-        p->peek = mcc_preprocessor_next(p->pp);
-    }
+    parse_fetch(p);
     return parse_declaration(p);
 }

@@ -542,6 +542,28 @@ static bool compare_takes_immediate(const x86_gas_t *gas, int bytes, anvil_mir_o
 }
 
 
+/* Whether the integer operation `op` takes its constant left operand as
+ * the immediate (c OP x printed as x OP c), given whether its right
+ * operand is in place (`right_in_place`: an immediate, in no register):
+ * only an operation that commutes, and never both operands, so
+ * x & 0xffffffff, whose 64-bit mask is no imm32, reads x from a register.
+ * The isel's choice (x86_gas_use_takes_immediate), the printer
+ * (x86_gas_emit_gpr_arith) and the flag-keeping prediction
+ * (arith_operands) all follow it. */
+static bool left_constant_is_immediate(anvil_mir_opcode_t op, bool right_in_place)
+{
+    switch (op) {
+    case ANVIL_MIR_OP_ADD:
+    case ANVIL_MIR_OP_MUL:
+    case ANVIL_MIR_OP_AND:
+    case ANVIL_MIR_OP_OR:
+    case ANVIL_MIR_OP_XOR:
+        return !right_in_place;
+    default:
+        return false;
+    }
+}
+
 /* Mirrors the binary-operation, compare and select printers. */
 bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value)
 {
@@ -578,8 +600,10 @@ bool x86_gas_use_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_
     case ANVIL_MIR_OP_AND:
     case ANVIL_MIR_OP_OR:
     case ANVIL_MIR_OP_XOR:
-        /* The right operand when constant, else a constant left one. */
-        return use == 1 || !x86_gas_known_imm(gas, anvil_mir_get_instr_use(gas->mir, index, 1), &other);
+        /* The right operand when constant, else a constant left one
+         * (left_constant_is_immediate). */
+        return use == 1 || left_constant_is_immediate(info->op, anvil_mir_isel_constant(&gas->isel, anvil_mir_get_instr_use(gas->mir, index, 1), &other) &&
+                                                                    x86_gas_use_takes_immediate(ctx, index, info, 1, other));
     case ANVIL_MIR_OP_SUB:
         /* The right operand when constant, else a zero left one (neg). */
         return use == 1 || (value == 0 && !x86_gas_known_imm(gas, anvil_mir_get_instr_use(gas->mir, index, 1), &other));
@@ -955,7 +979,7 @@ static bool arith_lea(const anvil_mir_instr_info_t *info, int dst, int a, int b,
 
 /* The operands of the GPR binary operation at `index` as
  * x86_gas_emit_gpr_arith reads them: a constant on the right (*imm) when
- * either is one and the operation commutes. */
+ * the right one is, or the left one is and left_constant_is_immediate. */
 static bool arith_operands(const x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, int *a, int *b, int64_t *imm)
 {
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(gas->mir, index, 0), rhs = anvil_mir_get_instr_use(gas->mir, index, 1);
@@ -963,7 +987,7 @@ static bool arith_operands(const x86_gas_t *gas, size_t index, const anvil_mir_i
     *b = anvil_mir_isel_register(gas->mir, rhs);
     if (x86_gas_known_imm(gas, rhs, imm))
         return true;
-    if (info->op != ANVIL_MIR_OP_SUB && x86_gas_known_imm(gas, lhs, imm)) {
+    if (left_constant_is_immediate(info->op, anvil_mir_isel_in_place(&gas->isel, rhs)) && x86_gas_known_imm(gas, lhs, imm)) {
         *a = *b;
         return true;
     }
@@ -1210,13 +1234,12 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
     const char *suffix = x86_gas_size_suffix(width);
     const char *a = x86_gas_gpr(a_phys, width), *b = x86_gas_gpr(b_phys, width), *dst = x86_gas_gpr(dst_phys, width);
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(gas->mir, index, 0), rhs = anvil_mir_get_instr_use(gas->mir, index, 1);
-    bool commutative = info->op != ANVIL_MIR_OP_SUB;
     /* A carry chain's add or subtract (carry_accept): the add or
      * sub form, not lea, which sets no flags. */
     bool carries = gas->carry.active && gas->carry.source == index;
     int64_t imm = 0;
     bool b_imm = x86_gas_known_imm(gas, rhs, &imm);
-    if (!b_imm && !commutative && x86_gas_known_imm(gas, lhs, &imm) && imm == 0) {
+    if (!b_imm && info->op == ANVIL_MIR_OP_SUB && x86_gas_known_imm(gas, lhs, &imm) && imm == 0) {
         /* 0 - x (x86_gas_use_takes_immediate): neg, whose CF is the borrow. */
         if (dst_phys != b_phys)
             anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, b, dst);
@@ -1224,8 +1247,8 @@ bool x86_gas_emit_gpr_arith(x86_gas_t *gas, size_t index, const anvil_mir_instr_
         anvil_print_flags_set(&gas->flags, dst_phys, width);
         return true;
     }
-    if (!b_imm && commutative && x86_gas_known_imm(gas, lhs, &imm)) {
-        /* x OP c == c OP x */
+    if (!b_imm && left_constant_is_immediate(info->op, anvil_mir_isel_in_place(&gas->isel, rhs)) && x86_gas_known_imm(gas, lhs, &imm)) {
+        /* c OP x == x OP c. */
         b_imm = true;
         a_phys = b_phys;
         a = b;

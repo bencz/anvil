@@ -230,6 +230,9 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
     
     mcc_type_t *stype = NULL;
     
+    /* The #pragma pack in effect where a definition starts lays it out (as
+     * Clang does). */
+    size_t pack = p->pack;
     /* Check if this is a definition or reference */
     if (parse_match(p, TOK_LBRACE)) {
         /* A definition completes the type an earlier `struct tag;` or a
@@ -337,6 +340,7 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                 mcc_type_t *field_type = field_base_type;
                 const char *field_name_str = NULL;
                 int bitfield_width = 0;  /* set before the jump to add_field */
+                bool is_bitfield = false;
                 while (parse_match(p, TOK_STAR)) {
                     field_type = parse_pointer_type(p, field_type);
                     field_type->qualifiers |= parse_pointer_qualifiers(p);
@@ -431,28 +435,29 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                     field_type = arr;
                 }
                 
-                /* Parse bitfield width */
+                /* A bit-field: its width, an integer constant expression no
+                 * greater than its integer type's width; zero only unnamed
+                 * (C11 6.7.2.1p4).  Besides _Bool, int and unsigned int,
+                 * any integer type, as GCC and Clang take. */
                 if (parse_match(p, TOK_COLON)) {
-                    mcc_error_at(p->ctx, loc,
-                                 "bit-fields are not implemented by MCC");
+                    is_bitfield = true;
                     mcc_ast_node_t *width_expr = parse_constant_expr(p);
-                    if (width_expr && width_expr->kind == AST_INT_LIT) {
-                        bitfield_width = (int)width_expr->data.int_lit.value;
-                        if (bitfield_width < 0) {
-                            mcc_error_at(p->ctx, loc,
-                                "bitfield width cannot be negative");
-                            bitfield_width = 0;
-                        } else if (bitfield_width > 64) {
-                            mcc_error_at(p->ctx, loc,
-                                "bitfield width exceeds maximum (64 bits)");
-                            bitfield_width = 64;
-                        }
+                    int64_t width = 0;
+                    mcc_type_t *declared = mcc_type_through_typedefs(field_type);
+                    if (!width_expr || !parse_eval_int_constant(p, width_expr, &width)) {
+                        mcc_error_at(p->ctx, loc, "a bit-field width must be an integer constant expression");
+                    } else if (!declared || !mcc_type_is_integer(declared)) {
+                        mcc_error_at(p->ctx, loc, "a bit-field must have an integer type");
+                    } else if (width < 0 || (uint64_t)width > (declared->kind == TYPE_BOOL ? 1 : declared->size * CHAR_BIT)) {
+                        mcc_error_at(p->ctx, loc, "bit-field width %lld is negative or exceeds its type's width", (long long)width);
+                    } else if (width == 0 && field_name_str) {
+                        mcc_error_at(p->ctx, loc, "a named bit-field has a zero width");
                     } else {
-                        mcc_error_at(p->ctx, loc,
-                            "bitfield width must be a constant expression");
+                        bitfield_width = (int)width;
+                        field_type = mcc_type_bitfield(p->types, field_type, bitfield_width);
                     }
                 }
-                
+
             add_field: ;
                 if (num_fields >= PARSE_MAX_FIELDS) {
                     mcc_error_at(p->ctx, loc,
@@ -463,11 +468,12 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                 if (!field) return NULL;
                 field->name = field_name_str;
                 field->type = field_type;
+                field->is_bitfield = is_bitfield;
                 field->bitfield_width = bitfield_width;
                 /* Never weaker than the member's own alignment (C11
                  * 6.7.5p4); not on a bit-field (6.7.5p2). */
                 field->alignment = field_alignment;
-                if (field_alignment && bitfield_width)
+                if (field_alignment && is_bitfield)
                     mcc_error_at(p->ctx, loc, "_Alignas on a bit-field");
                 else if (field_alignment && field_type && field_alignment < mcc_type_alignof(field_type))
                     mcc_error_at(p->ctx, loc, "_Alignas(%zu) is weaker than the member's alignment (%zu)", field_alignment, mcc_type_alignof(field_type));
@@ -488,10 +494,10 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
         stype->data.record.static_asserts = static_asserts;
         if (is_union) {
             if (!mcc_type_complete_union(p->types, stype, fields,
-                                         num_fields)) return NULL;
+                                         num_fields, pack)) return NULL;
         } else {
             if (!mcc_type_complete_struct(p->types, stype, fields,
-                                          num_fields)) return NULL;
+                                          num_fields, pack)) return NULL;
         }
     } else if (tag) {
         /* Reference - look up existing type */
@@ -544,12 +550,30 @@ mcc_type_t *parse_enum(mcc_parser_t *p)
         parse_advance(p);
     }
     
+    /* A reference is the type the definition made: its enumerators decide
+     * a bit-field's signedness. */
+    if (tag && !parse_check(p, TOK_LBRACE)) {
+        for (struct mcc_enum_tag *e = p->enum_types; e; e = e->next)
+            if (strcmp(e->tag, tag) == 0)
+                return e->type;
+    }
+
     /* Never bypass the target-aware type constructor: enum has the selected
      * target's exact int layout, including its ABI alignment. */
     mcc_type_t *etype = mcc_type_enum(p->types, tag);
     if (!etype) return NULL;
-    
+
     if (parse_match(p, TOK_LBRACE)) {
+        if (tag) {
+            struct mcc_enum_tag *entry = mcc_alloc(p->ctx, sizeof(*entry));
+            if (!entry)
+                return NULL;
+            entry->tag = etype->data.enumeration.tag;
+            entry->type = etype;
+            entry->depth = p->typedef_depth;
+            entry->next = p->enum_types;
+            p->enum_types = entry;
+        }
         /* Parse enumerators */
         int64_t next_value = 0;
         mcc_enum_const_t *constants = NULL;

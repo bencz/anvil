@@ -225,7 +225,7 @@ anvil_value_t *codegen_abi_pack(mcc_codegen_t *cg, mcc_type_t *type, anvil_value
     /* Byte accesses avoid assuming the C object is aligned like the integer
      * transport (for example, a struct containing only char[8]). */
     size_t size = anvil_type_size(plan->transport_type);
-    bool little = anvil_ctx_get_arch_info(cg->anvil_ctx)->endian == ANVIL_ENDIAN_LITTLE;
+    bool little = codegen_little_endian(cg);
     anvil_value_t *result = codegen_const_int_for_type(cg, plan->transport_type, 0);
     for (size_t offset = 0; offset < size; offset++)
     {
@@ -254,7 +254,7 @@ bool codegen_abi_unpack(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *valu
         return anvil_build_store(cg->anvil_ctx, value, pointer);
 
     size_t size = anvil_type_size(plan->transport_type);
-    bool little = anvil_ctx_get_arch_info(cg->anvil_ctx)->endian == ANVIL_ENDIAN_LITTLE;
+    bool little = codegen_little_endian(cg);
     for (size_t offset = 0; offset < size; offset++)
     {
         anvil_value_t *part = value;

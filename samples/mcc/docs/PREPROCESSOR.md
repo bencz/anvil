@@ -46,7 +46,7 @@ The public `mcc_macro_t`, `mcc_include_file_t`, `mcc_cond_stack_t` and
 | `#endif` | End conditional |
 | `#error` | Generate error message |
 | `#line` | Set line number (and optional filename) |
-| `#pragma` | Implementation-defined behavior (`#pragma once` is recognized) |
+| `#pragma` | Implementation-defined behavior (`once` and `pack` are recognized; others are errors) |
 
 ### C99+ Directives
 
@@ -816,4 +816,8 @@ Current limitations of the MCC preprocessor:
    C11 6.10.1p4) is diagnosed, not taken as the operator as GCC does.
 
 `#pragma once` *is* supported (tracked by canonical path in
-`pragma_once_files`); traditional include guards also work.
+`pragma_once_files`); traditional include guards also work. `#pragma pack`
+becomes a `TOK_PRAGMA_PACK` token where it stands (its action, value and
+label in `literal.pack`, its text for `-E`); the parser applies it while
+reading tokens (`parse_fetch`), keeping the stack of `push`ed values, and a
+record takes the value in effect at its `{`.

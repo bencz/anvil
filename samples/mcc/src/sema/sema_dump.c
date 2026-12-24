@@ -154,7 +154,7 @@ static void dump_type_detailed(mcc_type_t *type, FILE *out, int indent)
                     }
                     dump_type_str(f->type, out);
                     fprintf(out, " [offset: %zu", f->offset);
-                    if (f->bitfield_width > 0) {
+                    if (f->is_bitfield) {
                         fprintf(out, ", bits: %d", f->bitfield_width);
                     }
                     if (f->type && f->type->size > 0) {
@@ -365,7 +365,7 @@ static void dump_struct_decl(mcc_ast_node_t *node, FILE *out, int indent, bool i
                 fprintf(out, " ");
                 dump_type_str(f->type, out);
                 fprintf(out, " [offset: %zu", f->offset);
-                if (f->bitfield_width > 0) {
+                if (f->is_bitfield) {
                     fprintf(out, ", bits: %d", f->bitfield_width);
                 }
                 fprintf(out, "]\n");
@@ -641,7 +641,7 @@ static void dump_type_full(mcc_type_t *type, FILE *out, int indent)
                             f->name ? f->name : "(anon)",
                             mcc_type_to_string(f->type),
                             f->offset);
-                    if (f->bitfield_width > 0) {
+                    if (f->is_bitfield) {
                         fprintf(out, ", bits=%d", f->bitfield_width);
                     }
                     fprintf(out, "]\n");

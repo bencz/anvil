@@ -57,7 +57,7 @@ static int check_arch(mcc_arch_t mcc_arch, anvil_arch_t anvil_arch)
     }
     mcc_type_t probe = {0};
     probe.kind = TYPE_STRUCT;
-    CHECK(mcc_type_complete_struct(types, &probe, fields, 3), 7);
+    CHECK(mcc_type_complete_struct(types, &probe, fields, 3, 0), 7);
     CHECK(probe.size == anvil_type_size(anvil_probe) &&
           probe.align == anvil_type_align(anvil_probe), 8);
     for (size_t i = 0; i < 3; i++) {
@@ -91,7 +91,7 @@ static int check_arch(mcc_arch_t mcc_arch, anvil_arch_t anvil_arch)
     mcc_type_t nested = {0};
     nested.kind = TYPE_STRUCT;
     CHECK(anvil_nested &&
-          mcc_type_complete_struct(types, &nested, nested_fields, 3), 12);
+          mcc_type_complete_struct(types, &nested, nested_fields, 3, 0), 12);
     CHECK(nested.size == anvil_type_size(anvil_nested) &&
           nested.align == anvil_type_align(anvil_nested), 13);
     for (size_t i = 0; i < 3; i++) {
@@ -108,7 +108,7 @@ static int check_arch(mcc_arch_t mcc_arch, anvil_arch_t anvil_arch)
     union_fields[1].type = mcc_type_int(types);
     mcc_type_t uni = {0};
     uni.kind = TYPE_UNION;
-    CHECK(bytes && mcc_type_complete_union(types, &uni, union_fields, 2), 15);
+    CHECK(bytes && mcc_type_complete_union(types, &uni, union_fields, 2, 0), 15);
     size_t union_align = layout->aggregate_abi_align;
     if (layout->i8.abi_align > union_align) union_align = layout->i8.abi_align;
     if (layout->i32.abi_align > union_align) union_align = layout->i32.abi_align;
@@ -137,7 +137,7 @@ static int check_arch(mcc_arch_t mcc_arch, anvil_arch_t anvil_arch)
     node_fields[0].next = &node_fields[1];
     node_fields[1].name = "value";
     node_fields[1].type = mcc_type_int(types);
-    CHECK(node_ptr && mcc_type_complete_struct(types, node, node_fields, 2), 20);
+    CHECK(node_ptr && mcc_type_complete_struct(types, node, node_fields, 2, 0), 20);
     anvil_type_t *complete_node = codegen_type(&cg, node);
     CHECK(complete_node == opaque_node && node->anvil_body_lowered &&
           !node->anvil_lowering && !node->anvil_lower_failed &&
@@ -155,20 +155,69 @@ static int check_arch(mcc_arch_t mcc_arch, anvil_arch_t anvil_arch)
     huge_field.type = &huge;
     mcc_type_t overflowing = {0};
     overflowing.kind = TYPE_STRUCT;
-    CHECK(!mcc_type_complete_struct(types, &overflowing, &huge_field, 1) &&
+    CHECK(!mcc_type_complete_struct(types, &overflowing, &huge_field, 1, 0) &&
           !overflowing.data.record.is_complete, 23);
-    mcc_struct_field_t bits = {0};
-    bits.type = mcc_type_uint(types);
-    bits.bitfield_width = 1;
+    /* { char c; unsigned a : 4, b : 30; }: b does not fit after a in the
+     * unsigned unit at byte 0 and starts at the next one (byte 4); under
+     * #pragma pack(1) it starts right after a, at bit 12.  In Microsoft's
+     * rules a starts a unit of its own after c (byte 4, or 1 under pack 1)
+     * and b the next one. */
+    mcc_struct_field_t bits[3] = {0};
+    bits[0].name = "c";
+    bits[0].type = mcc_type_char(types);
+    bits[0].next = &bits[1];
+    bits[1].name = "a";
+    bits[1].is_bitfield = true;
+    bits[1].bitfield_width = 4;
+    bits[1].type = mcc_type_bitfield(types, mcc_type_uint(types), 4);
+    bits[1].next = &bits[2];
+    bits[2].name = "b";
+    bits[2].is_bitfield = true;
+    bits[2].bitfield_width = 30;
+    bits[2].type = mcc_type_bitfield(types, mcc_type_uint(types), 30);
     mcc_type_t bit_record = {0};
     bit_record.kind = TYPE_STRUCT;
-    CHECK(!mcc_type_complete_struct(types, &bit_record, &bits, 1), 24);
+    bool ms = types->ms_bitfields;
+    CHECK(mcc_type_complete_struct(types, &bit_record, bits, 3, 0) && bits[1].bit_offset == (ms ? 32u : 8u) &&
+          bits[2].bit_offset == (ms ? 64u : 32u) && bit_record.size == (ms ? 12u : 8u) && bit_record.align == 4, 24);
+    mcc_type_t packed_record = {0};
+    packed_record.kind = TYPE_STRUCT;
+    CHECK(mcc_type_complete_struct(types, &packed_record, bits, 3, 1) && bits[1].bit_offset == 8 && bits[2].bit_offset == (ms ? 40u : 12u) &&
+          packed_record.size == (ms ? 9u : 6u) && packed_record.align == 1 && mcc_type_promote(types, bits[1].type) == mcc_type_int(types) &&
+          mcc_type_promote(types, mcc_type_bitfield(types, mcc_type_uint(types), 32)) == mcc_type_uint(types), 27);
+    /* { char a : 3; int : 0; char c; }: the zero-width field moves c to
+     * byte 4 everywhere; it aligns the record only where an unnamed
+     * bit-field does (Microsoft's rules, AAPCS64). */
+    mcc_struct_field_t zero[3] = {0};
+    zero[0].name = "a";
+    zero[0].is_bitfield = true;
+    zero[0].bitfield_width = 3;
+    zero[0].type = mcc_type_bitfield(types, mcc_type_char(types), 3);
+    zero[0].next = &zero[1];
+    zero[1].is_bitfield = true;
+    zero[1].type = mcc_type_bitfield(types, mcc_type_int(types), 0);
+    zero[1].next = &zero[2];
+    zero[2].name = "c";
+    zero[2].type = mcc_type_char(types);
+    mcc_type_t zero_record = {0};
+    zero_record.kind = TYPE_STRUCT;
+    bool unnamed_aligns = types->ms_bitfields || types->unnamed_bitfields_align;
+    CHECK(mcc_type_complete_struct(types, &zero_record, zero, 3, 0) && zero[2].offset == 4 && zero_record.size == (unnamed_aligns ? 8u : 5u) &&
+          zero_record.align == (unnamed_aligns ? 4u : 1u), 28);
+    /* union { int a : 3; long long : 0; char c; }: in Microsoft's rules
+     * the zero-width field after a bit-field takes its type's size, in
+     * AAPCS64 it aligns the union. */
+    mcc_type_t zero_union = {0};
+    zero_union.kind = TYPE_UNION;
+    zero[0].type = mcc_type_bitfield(types, mcc_type_int(types), 3);
+    zero[1].type = mcc_type_bitfield(types, mcc_type_llong(types), 0);
+    CHECK(mcc_type_complete_union(types, &zero_union, zero, 3, 0) && zero_union.size == (unnamed_aligns ? 8u : 4u), 29);
     CHECK(mcc_type_array(types, mcc_type_void(types), 4) == NULL, 25);
     mcc_struct_field_t void_field = {0};
     void_field.type = mcc_type_void(types);
     mcc_type_t void_record = {0};
     void_record.kind = TYPE_STRUCT;
-    CHECK(!mcc_type_complete_struct(types, &void_record, &void_field, 1), 26);
+    CHECK(!mcc_type_complete_struct(types, &void_record, &void_field, 1, 0), 26);
 
 out:
     anvil_ctx_destroy(anvil);
@@ -185,6 +234,10 @@ int main(void)
     if (rc) return 200 + rc;
     rc = check_arch(MCC_ARCH_X86_64, ANVIL_ARCH_X86_64);
     if (rc) return 300 + rc;
+    rc = check_arch(MCC_ARCH_X86_64_WINDOWS, ANVIL_ARCH_X86_64);
+    if (rc) return 500 + rc;
+    rc = check_arch(MCC_ARCH_ARM64, ANVIL_ARCH_ARM64);
+    if (rc) return 600 + rc;
 
     mcc_context_t *unset = mcc_context_create();
     if (!unset) return 401;

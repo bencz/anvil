@@ -11,7 +11,7 @@ MCC is a small C compiler sample built on ANVIL. Its main purpose in this reposi
   - `#ifdef` / `#ifndef` / `#if` / `#elif` / `#else` / `#endif`
   - Conditional expressions with arithmetic and logical operators
   - `defined()` operator
-  - `#pragma once`, `#error`, `#warning`, `#line` (other pragmas are diagnosed)
+  - `#pragma once`, `#pragma pack`, `#error`, `#warning`, `#line` (other pragmas are diagnosed)
   - Stringification (`#`), token pasting (`##`), variadic macros, and `__VA_OPT__`
 - **C type system and semantic analysis**:
   - Basic integer/floating types, including `_Bool` and `long long`
@@ -274,8 +274,8 @@ mcc/
 
 ### Current Limitations
 
-- `_Complex`/`_Imaginary`, ABI-compatible `long double`, bit-fields, packed
-  records and unimplemented pragmas are rejected rather than partially lowered
+- `_Complex`/`_Imaginary`, ABI-compatible `long double`, `__attribute__((packed))`
+  and unimplemented pragmas are rejected rather than partially lowered
 - Full external C runtime implementation; bundled headers mostly provide declarations
 
 ## License

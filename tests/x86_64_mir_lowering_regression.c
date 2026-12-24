@@ -5,6 +5,7 @@
 #include <anvil/anvil.h>
 #include <anvil/anvil_x86_64_mir.h>
 #include <anvil/anvil_machine.h>
+#include <anvil/anvil_opt.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -640,8 +641,35 @@ static void test_x86_64_unsigned_order_against_the_maximum(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* c & 0xffffffff of two constants, unfolded without optimization: the mask
+ * is no imm32 and prints as a movl of c's register, so c, a constant too,
+ * must be in one; taking both in place read c from a register never set. */
+static void test_x86_64_mask_of_a_constant_reads_it_from_a_register(void)
+{
+    anvil_ctx_t *ctx = new_x86_64_ctx();
+    if (!ctx) return;
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_NONE);
+    anvil_module_t *mod = anvil_module_create(ctx, "constant_mask");
+    anvil_type_t *u64 = anvil_type_u64(ctx);
+    anvil_func_t *func = anvil_func_create(mod, "constant_mask", anvil_type_func(ctx, u64, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *wide = anvil_build_sext(ctx, anvil_const_i32(ctx, 634353), anvil_type_i64(ctx), "wide");
+    anvil_value_t *bits = anvil_build_bitcast(ctx, wide, u64, "bits");
+    anvil_build_ret(ctx, anvil_build_and(ctx, bits, anvil_const_u64(ctx, UINT32_MAX), "low"));
+    char *text = NULL;
+    size_t length = 0;
+    CHECK(anvil_module_codegen(mod, &text, &length) == ANVIL_OK && text, "a mask of a constant should generate");
+    if (text) {
+        check_contains(text, "$634353", "the masked constant should be loaded into the register the mask reads");
+        free(text);
+    }
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
+    test_x86_64_mask_of_a_constant_reads_it_from_a_register();
     test_x86_64_unsigned_order_against_the_maximum();
     test_x86_64_lowers_integer_add_with_entry_abi_copies();
     test_x86_64_lowers_fp_add_uses_xmm_args();

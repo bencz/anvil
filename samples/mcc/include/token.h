@@ -162,6 +162,7 @@ typedef enum {
     /* Special */
     TOK_ELLIPSIS,       /* ... */
     TOK_NEWLINE,        /* Used by preprocessor */
+    TOK_PRAGMA_PACK,    /* #pragma pack, for the parser (literal.pack) */
     
     /* C23: Attribute syntax */
     TOK_LBRACKET2,      /* [[ (an attribute ends with two TOK_RBRACKET) */
@@ -185,6 +186,13 @@ typedef enum {
     FLOAT_SUFFIX_F,         /* float */
     FLOAT_SUFFIX_L          /* long double */
 } mcc_float_suffix_t;
+
+/* What a #pragma pack does to the alignment cap of record members. */
+typedef enum {
+    PACK_SET,   /* pack(n), or pack() for none */
+    PACK_PUSH,  /* pack(push[, name][, n]): saves the cap, then sets n if given */
+    PACK_POP    /* pack(pop[, name][, n]): restores the cap saved (by `name`), then sets n if given */
+} mcc_pack_action_t;
 
 /* Token structure */
 typedef struct mcc_token {
@@ -221,6 +229,13 @@ typedef struct mcc_token {
             size_t length;
             bool wide;  /* L, u or U: wide characters (u8 is narrow) */
         } string_val;
+
+        struct {
+            mcc_pack_action_t action;
+            size_t value;           /* the cap in bytes; 0: none */
+            bool has_value;
+            const char *name;       /* a push or pop label, or NULL */
+        } pack;
     } literal;
     
     /* For preprocessor: is at beginning of line? */

@@ -147,13 +147,24 @@ Note the function type stores its parameters as a linked list of `mcc_func_param
 ```c
 typedef struct mcc_struct_field {
     const char *name;
-    mcc_type_t *type;
-    int offset;              /* Byte offset in struct */
-    int bitfield_width;      /* 0 if not a bitfield */
-    size_t alignment;        /* _Alignas on the member (0: natural) */
+    mcc_type_t *type;            /* a bit-field's carries its width */
+    size_t offset;               /* byte offset (a bit-field's first byte) */
+    bool is_bitfield;
+    int bitfield_width;          /* 0 for a zero-width bit-field */
+    uint64_t bit_offset;         /* a bit-field's first bit, in allocation order */
+    size_t alignment;            /* _Alignas on the member (0: natural) */
+    unsigned anvil_index;        /* the ANVIL field holding it (codegen) */
+    bool anvil_wrapped;          /* in a one-field packed struct (codegen) */
+    size_t storage_offset;       /* a bit-field's byte array (codegen) */
+    size_t storage_size;
     struct mcc_struct_field *next;
 } mcc_struct_field_t;
 ```
+
+A member in C's sense (`mcc_field_is_member`) is a named field or an
+anonymous structure or union; an unnamed bit-field is padding. The layout,
+bit-fields and `#pragma pack` included, is described in CODEGEN.md
+("Records, bit-fields and `#pragma pack`").
 
 ## Enum Constants
 
@@ -546,8 +557,7 @@ This ensures proper type compatibility checking for C99 `long long` and C99/C23 
 ### Anonymous Field Lookup
 
 The `mcc_type_find_field()` function recursively searches C11 anonymous
-struct/union members. Bit-fields are rejected until ABI packing and masked
-access are implemented.
+struct/union members.
 
 ```c
 /* In types.c */
@@ -564,7 +574,7 @@ mcc_struct_field_t *mcc_type_find_field(mcc_type_t *type, const char *name)
         }
         /* Anonymous field: recurse into anonymous struct/union members so that
          * `o.x` finds `x` in `struct outer { struct { int x; }; }`.
-         * Bitfield padding has a non-record type and the recursion bails out. */
+         * An unnamed bit-field has an integer type and is passed over. */
         if (f->type && (f->type->kind == TYPE_STRUCT || f->type->kind == TYPE_UNION)) {
             mcc_struct_field_t *inner = mcc_type_find_field(f->type, name);
             if (inner) return inner;

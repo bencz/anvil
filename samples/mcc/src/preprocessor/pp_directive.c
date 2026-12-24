@@ -318,12 +318,72 @@ static void pp_process_line(mcc_preprocessor_t *pp)
     pp_skip_line(pp);
 }
 
+/* #pragma pack(...), the forms GCC and Microsoft's C take: (), (n),
+ * (push[, name][, n]) and (pop[, name][, n]), n a power of two up to 16.
+ * The parser applies it where it stands among the tokens; -E prints it
+ * back. */
+static void pp_process_pragma_pack(mcc_preprocessor_t *pp, mcc_location_t location)
+{
+    mcc_token_t pack = {0};
+    pack.type = TOK_PRAGMA_PACK;
+    pack.location = location;
+    pack.at_bol = true;
+    pack.literal.pack.action = PACK_SET;
+    mcc_token_t *tok = mcc_lexer_next(pp->lexer);
+    bool valid = tok->type == TOK_LPAREN;
+    tok = valid ? mcc_lexer_next(pp->lexer) : tok;
+    if (valid && tok->type == TOK_IDENT && (strcmp(tok->text, "push") == 0 || strcmp(tok->text, "pop") == 0)) {
+        pack.literal.pack.action = tok->text[1] == 'u' ? PACK_PUSH : PACK_POP;
+        tok = mcc_lexer_next(pp->lexer);
+        if (tok->type == TOK_COMMA && mcc_lexer_peek(pp->lexer)->type == TOK_IDENT) {
+            tok = mcc_lexer_next(pp->lexer);
+            pack.literal.pack.name = mcc_strdup(pp->ctx, tok->text);
+            valid = pack.literal.pack.name != NULL;
+            tok = mcc_lexer_next(pp->lexer);
+        }
+        if (tok->type == TOK_COMMA) {
+            tok = mcc_lexer_next(pp->lexer);
+            valid = valid && tok->type == TOK_INT_LIT;
+        } else if (tok->type != TOK_RPAREN) {
+            valid = false;
+        }
+    }
+    if (valid && tok->type == TOK_INT_LIT) {
+        uint64_t value = tok->literal.int_val.value;
+        valid = value && value <= 16 && (value & (value - 1)) == 0;
+        pack.literal.pack.value = (size_t)value;
+        pack.literal.pack.has_value = true;
+        tok = mcc_lexer_next(pp->lexer);
+    }
+    valid = valid && tok->type == TOK_RPAREN;
+    if (!valid) {
+        mcc_error_at(pp->ctx, location, "malformed #pragma pack: pack(), pack(n), pack(push[, name][, n]) or pack(pop[, name][, n]), n 1, 2, 4, 8 or 16");
+        if (tok->type == TOK_NEWLINE)
+            return;
+    } else {
+        const char *action = pack.literal.pack.action == PACK_PUSH ? "push" : pack.literal.pack.action == PACK_POP ? "pop" : "";
+        const char *name = pack.literal.pack.name ? pack.literal.pack.name : "";
+        char value[24] = "";
+        if (pack.literal.pack.has_value)
+            snprintf(value, sizeof(value), "%s%zu", *action ? ", " : "", pack.literal.pack.value);
+        int length = snprintf(NULL, 0, "#pragma pack(%s%s%s%s)", action, *name ? ", " : "", name, value);
+        char *text = length >= 0 ? mcc_alloc(pp->ctx, (size_t)length + 1) : NULL;
+        if (text) {
+            snprintf(text, (size_t)length + 1, "#pragma pack(%s%s%s%s)", action, *name ? ", " : "", name, value);
+            pack.text = text;
+            pack.text_len = (size_t)length;
+            pp_emit_token(pp, &pack);
+        }
+    }
+    pp_skip_line(pp);
+}
+
 /* Process #pragma directive */
 static void pp_process_pragma(mcc_preprocessor_t *pp)
 {
     /* Check for specific pragmas */
     mcc_token_t *tok = mcc_lexer_peek(pp->lexer);
-    
+
     bool handled = false;
     if (tok->type == TOK_IDENT) {
         if (strcmp(tok->text, "once") == 0) {
@@ -332,15 +392,20 @@ static void pp_process_pragma(mcc_preprocessor_t *pp)
             pp_mark_pragma_once(pp);
             mcc_lexer_next(pp->lexer);
             handled = true;
+        } else if (strcmp(tok->text, "pack") == 0) {
+            mcc_location_t location = tok->location;
+            mcc_lexer_next(pp->lexer);
+            pp_process_pragma_pack(pp, location);
+            return;
         }
     }
 
     if (!handled) {
-        /* Silently ignoring pragmas can change ABI and object layout (for
-         * example `#pragma pack`).  Only `once` has implemented semantics;
-         * every other pragma is therefore a hard capability error. */
+        /* Silently ignoring pragmas can change ABI and object layout.
+         * Only `once` and `pack` have implemented semantics; every other
+         * pragma is therefore a hard capability error. */
         mcc_error_at(pp->ctx, tok->location,
-                     "unsupported #pragma (only #pragma once is implemented)");
+                     "unsupported #pragma (only #pragma once and #pragma pack are implemented)");
     }
     pp_skip_line(pp);
 }

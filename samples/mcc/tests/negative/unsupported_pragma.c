@@ -1,8 +1,8 @@
-#pragma pack(push, 1)
-struct would_have_changed_abi {
+/* A layout pragma MCC does not implement must be refused, not ignored. */
+#pragma scalar_storage_order big-endian
+struct would_have_changed_layout {
     char tag;
     int value;
 };
-#pragma pack(pop)
 
 int main(void) { return 0; }

@@ -65,6 +65,15 @@ struct mcc_parser {
 
     /* Struct/union type table */
     mcc_struct_entry_t *struct_types;
+    /* Enumerated types by tag (LIFO, head is innermost), popped with
+     * typedef scopes: a reference is the type its definition made, whose
+     * enumerators decide a bit-field's signedness. */
+    struct mcc_enum_tag {
+        const char *tag;
+        struct mcc_type *type;
+        int depth;
+        struct mcc_enum_tag *next;
+    } *enum_types;
 
     /* Typedef table (LIFO, head is innermost) + current block depth. */
     mcc_typedef_entry_t *typedefs;
@@ -76,6 +85,15 @@ struct mcc_parser {
     /* The last declaration specifiers' storage class, function specifiers
      * and alignment. */
     mcc_decl_specs_t specs;
+
+    /* #pragma pack: the cap on member alignment in effect (0: none) and
+     * the caps pack(push) saved, each with its label (NULL: none). */
+    size_t pack;
+    struct mcc_pack_entry {
+        size_t value;
+        const char *name;
+    } *pack_stack;
+    size_t pack_depth, pack_capacity;
 
     /* Error recovery */
     bool panic_mode;

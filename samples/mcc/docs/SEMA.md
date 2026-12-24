@@ -730,7 +730,10 @@ if (mcc_type_is_pointer(lhs) && rhs->kind == TYPE_FUNCTION) {
 ### Anonymous Field Lookup
 
 The `mcc_type_find_field` function recurses into anonymous struct/union members
-(C11), so a member can be found through the outer type. Bit-fields are rejected.
+(C11), so a member can be found through the outer type; `mcc_type_member_step`
+gives the member an access goes through (the named one, or the anonymous record
+holding it), which member accesses, designators and address constants walk.
+A bit-field's address, `sizeof` and `typeof` are errors (`sema_is_bitfield`).
 
 ```c
 /* In types.c - mcc_type_find_field() */

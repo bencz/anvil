@@ -129,6 +129,9 @@ mcc_type_context_t *mcc_type_context_create(mcc_context_t *ctx)
     tctx->ptr_align = tctx->layout.pointer.abi_align;
     tctx->max_stack_align = anvil_ctx_max_stack_alignment(layout_ctx);
     tctx->max_static_align = anvil_ctx_max_global_alignment(layout_ctx);
+    tctx->ms_bitfields = model->ms_bitfields;
+    tctx->unnamed_bitfields_align = model->unnamed_bitfields_align;
+    tctx->volatile_bitfield_containers = model->volatile_bitfield_containers;
     anvil_ctx_destroy(layout_ctx);
     
     return tctx;
@@ -328,27 +331,116 @@ size_t mcc_object_alignment(mcc_type_t *type, size_t align)
     return align > natural ? align : natural;
 }
 
-static size_t field_alignment(const mcc_struct_field_t *field)
+/* A member's alignment in its record: its type's or a stricter _Alignas,
+ * at most the #pragma pack value in effect (which caps _Alignas too, as
+ * GCC and Clang do; 0: none). */
+static size_t field_alignment(const mcc_struct_field_t *field, size_t max_field_align)
 {
-    return mcc_object_alignment(field->type, field->alignment);
+    size_t align = mcc_object_alignment(field->type, field->alignment);
+    return max_field_align && align > max_field_align ? max_field_align : align;
 }
 
-bool mcc_type_complete_struct(mcc_type_context_t *tctx, mcc_type_t *type,
-                              mcc_struct_field_t *fields, int num_fields)
+uint64_t mcc_align_up(uint64_t value, uint64_t align)
 {
-    if (!tctx || !type || type->kind != TYPE_STRUCT ||
-        type->data.record.is_complete || num_fields < 0) return false;
+    return (value + align - 1) / align * align;
+}
 
-    /* Calculate size and alignment from the selected ANVIL DataLayout.
-     * Bit-fields are rejected: assigning them whole storage units would be
-     * observable, ABI-incompatible partial semantics. */
-    size_t offset = 0;
-    size_t max_align = tctx->layout.aggregate_abi_align;
-    if (!max_align) {
+bool mcc_field_is_member(const mcc_struct_field_t *field)
+{
+    return field->name || (!field->is_bitfield && field->type && mcc_type_is_record(field->type));
+}
+
+/* A record's layout while its fields are placed, in bits. */
+typedef struct {
+    uint64_t data_bits;     /* the end of the bytes placed so far */
+    uint64_t unfilled_bits; /* the bits after the last bit-field a following one may take */
+    uint64_t unit_bits;     /* Microsoft: the storage unit of the bit-field before (0: none) */
+    size_t align;           /* the record's alignment so far, in bytes */
+} record_layout_t;
+
+static bool check_field_layout(mcc_type_context_t *tctx, const mcc_struct_field_t *field)
+{
+    if (!field->type || !field->type->align || mcc_type_is_void(field->type) || mcc_type_is_function(field->type)) {
+        mcc_error(tctx->ctx, "record field has incomplete layout");
+        return false;
+    }
+    return true;
+}
+
+/* Places a bit-field, at bit 0 in a union, and returns its first bit.
+ * GCC's rules (those of the System V psABIs and AAPCS64): a bit-field
+ * starts where the one before ended unless it would cross a boundary of
+ * its declared type's alignment, which a #pragma pack lifts; a zero-width
+ * one moves to that boundary.  Microsoft's (those of its C compiler, cl):
+ * consecutive bit-fields share a unit of their declared type's size while
+ * the size stays the same and the unit has room; a zero-width bit-field
+ * moves the next member to a boundary of its type after a bit-field, is
+ * ignored elsewhere, and #pragma pack caps its alignment too; in a union a
+ * bit-field (and a zero-width one after a bit-field) takes its type's
+ * size but not its alignment.  A named bit-field's declared type aligns the
+ * record (an unnamed one's too, with `unnamed_bitfields_align` and in
+ * Microsoft's rules out of a union), within the #pragma pack value. */
+static uint64_t place_bitfield(mcc_type_context_t *tctx, record_layout_t *layout, const mcc_struct_field_t *field, size_t max_field_align, bool in_union)
+{
+    uint64_t width = (uint64_t)field->bitfield_width;
+    uint64_t unit = (uint64_t)field->type->size * CHAR_BIT;
+    uint64_t align = (uint64_t)mcc_type_alignof(field->type) * CHAR_BIT;
+    if (max_field_align && (width || tctx->ms_bitfields) && align > max_field_align * CHAR_BIT)
+        align = max_field_align * CHAR_BIT;
+    bool aligns_record = field->name || tctx->unnamed_bitfields_align || tctx->ms_bitfields;
+    /* Microsoft: whether a bit-field of nonzero width came last. */
+    bool after_bitfield = layout->unit_bits != 0;
+    uint64_t offset = 0;
+    if (in_union) {
+        uint64_t bits = mcc_align_up(width, CHAR_BIT);
+        if (tctx->ms_bitfields) {
+            bits = width || after_bitfield ? unit : 0;
+            layout->unit_bits = width ? unit : 0;
+            aligns_record = false;
+        }
+        if (bits > layout->data_bits)
+            layout->data_bits = bits;
+    } else if (tctx->ms_bitfields && !width) {
+        /* Ignored unless it follows a bit-field of nonzero width; then the
+         * next member starts at a boundary of its declared type. */
+        offset = after_bitfield ? mcc_align_up(layout->data_bits, align) : layout->data_bits;
+        aligns_record = aligns_record && after_bitfield;
+        layout->data_bits = offset;
+        layout->unfilled_bits = 0;
+        layout->unit_bits = 0;
+    } else if (tctx->ms_bitfields) {
+        if (layout->unit_bits != unit || layout->unfilled_bits < width) {
+            layout->unfilled_bits = 0;
+            layout->unit_bits = 0;
+        }
+        offset = layout->data_bits - layout->unfilled_bits;
+        if (!layout->unfilled_bits) {
+            offset = mcc_align_up(offset, align);
+            layout->data_bits = offset + unit;
+            layout->unfilled_bits = unit;
+        }
+        layout->unfilled_bits -= width;
+        layout->unit_bits = unit;
+    } else {
+        offset = layout->data_bits - layout->unfilled_bits;
+        if (!width || (!max_field_align && offset % align + width > unit))
+            offset = mcc_align_up(offset, align);
+        layout->data_bits = mcc_align_up(offset + width, CHAR_BIT);
+        layout->unfilled_bits = layout->data_bits - offset - width;
+    }
+    if (aligns_record && align / CHAR_BIT > layout->align)
+        layout->align = (size_t)(align / CHAR_BIT);
+    return offset;
+}
+
+static bool complete_record(mcc_type_context_t *tctx, mcc_type_t *type, mcc_struct_field_t *fields, int num_fields, size_t max_field_align)
+{
+    bool in_union = type->kind == TYPE_UNION;
+    record_layout_t layout = { 0, 0, 0, tctx->layout.aggregate_abi_align };
+    if (!layout.align) {
         mcc_error(tctx->ctx, "target has invalid aggregate ABI alignment");
         return false;
     }
-
     size_t field_count = 0;
     for (mcc_struct_field_t *f = fields; f; f = f->next) {
         if (field_count == (size_t)INT_MAX) {
@@ -356,95 +448,59 @@ bool mcc_type_complete_struct(mcc_type_context_t *tctx, mcc_type_t *type,
             return false;
         }
         field_count++;
-        if (f->bitfield_width != 0) {
-            mcc_error(tctx->ctx,
-                      "bit-field layout is not implemented by MCC");
+        if (!check_field_layout(tctx, f))
+            return false;
+        if (f->is_bitfield) {
+            f->bit_offset = place_bitfield(tctx, &layout, f, max_field_align, in_union);
+            f->offset = (size_t)(f->bit_offset / CHAR_BIT);
+            continue;
+        }
+        size_t align = field_alignment(f, max_field_align);
+        if (align > layout.align)
+            layout.align = align;
+        size_t offset = 0;
+        if (!in_union && !checked_type_align_up(tctx, (size_t)(layout.data_bits / CHAR_BIT), align, &offset))
+            return false;
+        if (f->type->size > (SIZE_MAX - offset) / CHAR_BIT) {
+            mcc_error(tctx->ctx, "record layout overflow or invalid alignment");
             return false;
         }
-        if (!f->type || !f->type->align || mcc_type_is_void(f->type) ||
-            mcc_type_is_function(f->type)) {
-            mcc_error(tctx->ctx, "record field has incomplete layout");
-            return false;
-        }
-        size_t align = field_alignment(f);
-        if (align > max_align) max_align = align;
-
-        if (!checked_type_align_up(tctx, offset, align, &offset) ||
-            f->type->size > SIZE_MAX - offset) return false;
-        offset += f->type->size;
+        f->offset = offset;
+        f->bit_offset = (uint64_t)offset * CHAR_BIT;
+        uint64_t end = (uint64_t)(offset + f->type->size) * CHAR_BIT;
+        if (!in_union || end > layout.data_bits)
+            layout.data_bits = end;
+        layout.unfilled_bits = 0;
+        layout.unit_bits = 0;
     }
     if (field_count != (size_t)num_fields) {
         mcc_error(tctx->ctx, "record field count does not match field list");
         return false;
     }
-
     size_t total;
-    if (!checked_type_align_up(tctx, offset, max_align, &total)) return false;
-    offset = 0;
-    for (mcc_struct_field_t *f = fields; f; f = f->next) {
-        if (!checked_type_align_up(tctx, offset, field_alignment(f), &offset))
-            return false;
-        f->offset = offset;
-        offset += f->type->size;
-    }
+    if (!checked_type_align_up(tctx, (size_t)(layout.data_bits / CHAR_BIT), layout.align, &total))
+        return false;
     type->data.record.fields = fields;
     type->data.record.num_fields = num_fields;
     type->data.record.is_complete = true;
     type->size = total;
-    type->align = max_align;
+    type->align = layout.align;
     mcc_type_sync_variants(type);
     return true;
 }
 
-bool mcc_type_complete_union(mcc_type_context_t *tctx, mcc_type_t *type,
-                             mcc_struct_field_t *fields, int num_fields)
+bool mcc_type_complete_struct(mcc_type_context_t *tctx, mcc_type_t *type, mcc_struct_field_t *fields, int num_fields, size_t max_field_align)
 {
-    if (!tctx || !type || type->kind != TYPE_UNION ||
-        type->data.record.is_complete || num_fields < 0) return false;
-    
-    /* Calculate size and alignment (max of all fields) */
-    size_t max_size = 0;
-    size_t max_align = tctx->layout.aggregate_abi_align;
-    if (!max_align) {
-        mcc_error(tctx->ctx, "target has invalid aggregate ABI alignment");
+    if (!tctx || !type || type->kind != TYPE_STRUCT || type->data.record.is_complete || num_fields < 0)
         return false;
-    }
-    
-    size_t field_count = 0;
-    for (mcc_struct_field_t *f = fields; f; f = f->next) {
-        if (field_count == (size_t)INT_MAX) {
-            mcc_error(tctx->ctx, "too many union fields");
-            return false;
-        }
-        field_count++;
-        if (f->bitfield_width != 0) {
-            mcc_error(tctx->ctx,
-                      "bit-field layout is not implemented by MCC");
-            return false;
-        }
-        if (!f->type || !f->type->align || mcc_type_is_void(f->type) ||
-            mcc_type_is_function(f->type)) {
-            mcc_error(tctx->ctx, "union field has incomplete layout");
-            return false;
-        }
-        if (f->type->size > max_size) max_size = f->type->size;
-        if (field_alignment(f) > max_align) max_align = field_alignment(f);
-    }
-    if (field_count != (size_t)num_fields) {
-        mcc_error(tctx->ctx, "union field count does not match field list");
+    return complete_record(tctx, type, fields, num_fields, max_field_align);
+}
+
+bool mcc_type_complete_union(mcc_type_context_t *tctx, mcc_type_t *type, mcc_struct_field_t *fields, int num_fields, size_t max_field_align)
+{
+    if (!tctx || !type || type->kind != TYPE_UNION || type->data.record.is_complete || num_fields < 0)
         return false;
-    }
-    
-    size_t total;
-    if (!checked_type_align_up(tctx, max_size, max_align, &total)) return false;
-    for (mcc_struct_field_t *f = fields; f; f = f->next) f->offset = 0;
-    type->data.record.fields = fields;
-    type->data.record.num_fields = num_fields;
-    type->data.record.is_complete = true;
-    type->size = total;
-    type->align = max_align;
-    mcc_type_sync_variants(type);
-    return true;
+    return complete_record(tctx, type, fields, num_fields, max_field_align);
 }
 
 void mcc_type_complete_enum(mcc_type_t *type)
@@ -469,9 +525,11 @@ mcc_type_t *mcc_type_canonical(mcc_type_t *type)
 static void copy_into_variant(mcc_type_t *variant, const mcc_type_t *type)
 {
     mcc_type_qual_t quals = variant->qualifiers;
+    int width = variant->bitfield_width;
     mcc_type_t *next = variant->next_variant;
     *variant = *type;
     variant->qualifiers = quals;
+    variant->bitfield_width = width;
     variant->canonical = (mcc_type_t *)type;
     variant->variants = NULL;
     variant->next_variant = next;
@@ -489,19 +547,29 @@ void mcc_type_sync_variants(mcc_type_t *type)
         copy_into_variant(variant, type);
 }
 
+static mcc_type_t *type_variant(mcc_type_context_t *tctx, mcc_type_t *type, mcc_type_qual_t quals, int width);
+
 /* Type qualifiers */
 mcc_type_t *mcc_type_qualified(mcc_type_context_t *tctx, mcc_type_t *type, mcc_type_qual_t quals)
 {
     if (!tctx || !type) return NULL;
     if (type->qualifiers == quals) return type;
+    return type_variant(tctx, type, quals, type->bitfield_width);
+}
+
+/* A type with other qualifiers or bit-field width: a variant of a struct,
+ * union or enum type (one per combination), a copy of any other type. */
+static mcc_type_t *type_variant(mcc_type_context_t *tctx, mcc_type_t *type, mcc_type_qual_t quals, int width)
+{
     if (type_has_identity(type)) {
         mcc_type_t *base = mcc_type_canonical(type);
-        if (base->qualifiers == quals) return base;
+        if (base->qualifiers == quals && base->bitfield_width == width) return base;
         for (mcc_type_t *variant = base->variants; variant; variant = variant->next_variant)
-            if (variant->qualifiers == quals) return variant;
+            if (variant->qualifiers == quals && variant->bitfield_width == width) return variant;
         mcc_type_t *variant = mcc_alloc(tctx->ctx, sizeof(mcc_type_t));
         if (!variant) return NULL;
         variant->qualifiers = quals;
+        variant->bitfield_width = width;
         variant->next_variant = base->variants;
         copy_into_variant(variant, base);
         base->variants = variant;
@@ -512,7 +580,29 @@ mcc_type_t *mcc_type_qualified(mcc_type_context_t *tctx, mcc_type_t *type, mcc_t
     if (!qtype) return NULL;
     *qtype = *type;
     qtype->qualifiers = quals;
+    qtype->bitfield_width = width;
     return qtype;
+}
+
+mcc_type_t *mcc_type_bitfield(mcc_type_context_t *tctx, mcc_type_t *type, int width)
+{
+    type = mcc_type_through_typedefs(type);
+    return type && type->bitfield_width != width ? type_variant(tctx, type, type->qualifiers, width) : type;
+}
+
+mcc_type_t *mcc_type_unbitfield(mcc_type_context_t *tctx, mcc_type_t *type)
+{
+    return type && type->bitfield_width ? type_variant(tctx, type, type->qualifiers, 0) : type;
+}
+
+bool mcc_type_bitfield_signed(const mcc_type_t *type)
+{
+    if (type->kind != TYPE_ENUM)
+        return type->kind != TYPE_BOOL && !type->is_unsigned;
+    for (const mcc_enum_const_t *c = type->data.enumeration.constants; c; c = c->next)
+        if (c->value < 0)
+            return true;
+    return false;
 }
 
 /* Type queries */
@@ -700,6 +790,14 @@ mcc_type_t *mcc_type_promote(mcc_type_context_t *tctx, mcc_type_t *type)
     /* Integer promotion (C11 6.3.1.1): _Bool, char and short, signed or
      * not, become int, which represents all their values on every MCC
      * target (int is 32 bits). */
+    /* A bit-field promotes by its width (C11 6.3.1.1p2, extended as GCC
+     * and Clang do to its other integer types): to int below int's width,
+     * to int or unsigned int at that width, and wider it stays its type. */
+    int int_bits = (int)(tctx->type_int->size * CHAR_BIT);
+    if (type->bitfield_width && type->bitfield_width < int_bits)
+        return tctx->type_int;
+    if (type->bitfield_width == int_bits)
+        return mcc_type_bitfield_signed(type) ? tctx->type_int : tctx->type_uint;
     switch (type->kind) {
         case TYPE_BOOL:
         case TYPE_CHAR:
@@ -707,7 +805,7 @@ mcc_type_t *mcc_type_promote(mcc_type_context_t *tctx, mcc_type_t *type)
         case TYPE_ENUM:
             return tctx->type_int;
         default:
-            return type;
+            return mcc_type_unbitfield(tctx, type);
     }
 }
 
@@ -899,5 +997,16 @@ mcc_struct_field_t *mcc_type_find_field(mcc_type_t *type, const char *name)
         }
     }
 
+    return NULL;
+}
+
+mcc_struct_field_t *mcc_type_member_step(mcc_type_t *record, const char *name)
+{
+    for (mcc_struct_field_t *f = record->data.record.fields; f; f = f->next) {
+        if (!mcc_field_is_member(f))
+            continue;
+        if (f->name ? strcmp(f->name, name) == 0 : mcc_type_find_field(f->type, name) != NULL)
+            return f;
+    }
     return NULL;
 }

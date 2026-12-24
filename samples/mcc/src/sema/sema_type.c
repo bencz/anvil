@@ -51,11 +51,17 @@ mcc_type_t *sema_resolve_type(mcc_sema_t *sema, mcc_type_t *type)
         mcc_type_t *resolved = sema_analyze_expr(
             sema, type->data.typeof_expr.expr);
         if (!resolved) return NULL;
+        /* Of a bit-field itself an error, as in GCC and Clang; of an
+         * assignment to one, the declared type. */
+        if (sema_is_bitfield(type->data.typeof_expr.expr)) {
+            mcc_error_at(sema->ctx, type->data.typeof_expr.expr->location, "typeof applied to a bit-field");
+            return NULL;
+        }
         /* typeof_unqual drops the expression's qualifiers; qualifiers
          * written around typeof add to them.  Either way a qualified copy
          * (mcc_type_qualified): the expression's type is shared. */
         mcc_type_qual_t quals = type->data.typeof_expr.unqualified ? QUAL_NONE : resolved->qualifiers;
-        return mcc_type_qualified(sema->types, resolved, quals | type->qualifiers);
+        return mcc_type_qualified(sema->types, mcc_type_unbitfield(sema->types, resolved), quals | type->qualifiers);
     }
     if (type->kind == TYPE_TYPEDEF) {
         mcc_type_t *underlying = sema_resolve_type(
@@ -365,6 +371,11 @@ bool sema_check_assignment_compat(mcc_sema_t *sema, mcc_type_t *lhs, mcc_type_t 
 /* ============================================================
  * Type Promotions and Conversions
  * ============================================================ */
+
+bool sema_is_bitfield(const mcc_ast_node_t *expr)
+{
+    return expr && expr->kind == AST_MEMBER_EXPR && expr->type && expr->type->bitfield_width;
+}
 
 mcc_type_t *sema_apply_integer_promotions(mcc_sema_t *sema, mcc_type_t *type)
 {

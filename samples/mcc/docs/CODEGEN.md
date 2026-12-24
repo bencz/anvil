@@ -14,7 +14,8 @@ The code generator is organized into modular files in `src/codegen/`:
 |------|-------------|
 | `codegen_internal.h` | Internal header with structures and function declarations |
 | `codegen.c` | Main module - public API, local/string/label/function management |
-| `codegen_type.c` | Type conversion from MCC types to ANVIL types |
+| `codegen_type.c` | Type conversion from MCC types to ANVIL types, records included |
+| `codegen_bitfield.c` | Assignable places and bit-field reads and writes |
 | `codegen_expr.c` | Expression code generation (literals, operators, calls, casts) |
 | `codegen_stmt.c` | Statement code generation (if, while, for, switch, return) |
 | `codegen_decl.c` | Declaration code generation (functions, global variables) |
@@ -247,8 +248,8 @@ C types are mapped to ANVIL types:
 | `T*` | `anvil_type_ptr` | 4/8 bytes |
 | `T[N]` | `anvil_type_array` | `sizeof(T) * N` |
 | local VLA | `anvil_build_alloca_dyn` of element type | runtime count (see below) |
-| `struct S` | identified Anvil struct | ANVIL DataLayout |
-| `union U` | maximally aligned zero-offset storage struct | max member size/alignment |
+| `struct S` | identified Anvil struct of its members and byte arrays (bit-fields, padding) | the C layout (`types.c`) |
+| `union U` | identified Anvil union layout | the C layout |
 | function type | `anvil_type_func` and callable `ptr<func>` values | target pointer size |
 | `typedef` | unwrapped to its underlying type (`mcc_type_through_typedefs`) | per underlying type |
 
@@ -1045,32 +1046,60 @@ cbnz x9, .body    ; Direct branch on boolean
 
 **Savings:** 2 instructions per loop iteration.
 
-### Bit-fields
+### Records, bit-fields and `#pragma pack`
 
-Bit-fields are rejected. Treating each field as an independent storage unit
-would miscompile packing, zero-width fields, signed extraction and writes, so
-MCC does not advertise partial lowering.
+`mcc_type_complete_struct` and `mcc_type_complete_union` (`types.c`) lay a
+record out: each member's offset (and a bit-field's first bit,
+`bit_offset`), the size and the alignment, under the target's rules
+(`mcc_target_model_t`): GCC's, those of the System V psABIs and AAPCS64, where
+a bit-field starts where the one before ended unless it would cross a boundary
+of its declared type's alignment and a zero-width one moves to that boundary;
+Microsoft's C compiler's on x86-64 Windows (`ms_bitfields`), where consecutive
+bit-fields share a unit of their declared type's size while that size stays the
+same and the unit has room, every bit-field aligns the record, and a zero-width
+one after a bit-field moves the next member to a boundary of its type (the
+MinGW compilers differ from cl for a zero-width bit-field in a union, where cl
+gives it its type's size, and under `#pragma pack`, which cl lets cap its
+alignment); AAPCS64's unnamed bit-fields align the record
+(`unnamed_bitfields_align`). The `#pragma pack` value in effect where the
+definition's `{` stands caps every member's alignment (`_Alignas` included)
+and lets a bit-field cross its type's boundaries. A big-endian target
+allocates bit-fields from the most significant bit.
 
-<!-- Historical sketch retained only as non-operative background:
+`codegen_record_type` (`codegen_type.c`) lowers the layout to an identified
+ANVIL struct (a union layout for a union): the members, anonymous records
+included, and byte arrays for the gaps between them that hold named
+bit-fields (`mcc_struct_field.anvil_index`, `storage_offset`, `storage_size`;
+a zero-width bit-field ends one, as it ends a memory location) or padding the members' own alignments do not make. A member the record
+places below its type's alignment, or a record less aligned than that type,
+is wrapped in a one-field packed struct (`anvil_wrapped`,
+`codegen_member_wrapper`), so the target ABIs see an unaligned member, as the
+C compilers do when they pass the record by value; the first field's
+alignment (`anvil_type_struct_set_body_aligned`) gives the record its C
+alignment where no member does.
 
-```c
-/* In codegen_type.c - codegen_type() */
-case TYPE_STRUCT:
-case TYPE_UNION: {
-    /* Skip anonymous fields (bitfield padding) */
-    int num_named_fields = 0;
-    for (mcc_struct_field_t *f = type->data.record.fields; f; f = f->next) {
-        if (f->name) num_named_fields++;
-    }
-    
-    anvil_type_t **field_types = /* allocate */;
-    int i = 0;
-    for (mcc_struct_field_t *f = type->data.record.fields; f; f = f->next) {
-        if (f->name) {
-            field_types[i++] = codegen_type(cg, f->type);
-        }
-    }
-    return anvil_type_struct(cg->anvil_ctx, NULL, field_types, num_named_fields);
-}
-```
--->
+`codegen_bitfield.c` reads and writes a bit-field through loads and stores of
+1, 2, 4 or 8 bytes of its byte array, never outside it (other members' bytes
+may be written by another thread, C11 3.14): one run of those sizes holding
+the field where one fits, else the fewest runs covering exactly its bytes. A
+volatile bit-field on AAPCS64 (`volatile_bitfield_containers`, AAPCS64
+8.1.8.5) is read and written through the naturally aligned unit of its
+declared type holding it where that unit lies in its array, as Clang does.
+The field's bit `i` is bit `i + d` of a run of `s` bytes at byte `S`, with
+`d = b - 8S` on a little-endian target and `d = 8(S + s) - b - w` on a
+big-endian one (`b` the field's first bit, `w` its width). A read shifts the
+runs into place, masks, and sign-extends a signed field (an enum one is
+signed only with a negative enumerator, as GCC's and Clang's unsigned
+underlying type has it, `mcc_type_bitfield_signed`); a write masks the value
+into each run, loading and keeping the other bits of a run the field does not
+cover. Assignments, compound assignments, increments and initializers write
+through a place (`codegen_place`: an object's address, or a bit-field's
+record), and an assignment's value is what the bit-field then holds. A
+static initializer sets the bit-fields' bits in the bytes of their arrays
+(`codegen_bitfield_bytes`).
+
+A bit-field's type carries its width (`mcc_type_bitfield`), which its integer
+promotion follows: below int's width to `int`, at it to `int` or `unsigned
+int` by its signedness, wider it keeps its type; an assignment, a compound
+assignment, a prefix increment and a comma expression keep the width, a
+postfix increment and `typeof` of an expression do not (Clang's rules).

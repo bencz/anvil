@@ -81,6 +81,9 @@ static inline void parse_typedef_scope_leave(mcc_parser_t *p)
     while (p->enumerators && p->enumerators->depth >= p->typedef_depth) {
         p->enumerators = p->enumerators->next;
     }
+    while (p->enum_types && p->enum_types->depth >= p->typedef_depth) {
+        p->enum_types = p->enum_types->next;
+    }
     if (p->typedef_depth > 0) p->typedef_depth--;
 }
 

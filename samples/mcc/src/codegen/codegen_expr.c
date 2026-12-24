@@ -8,7 +8,7 @@
 #include "codegen_internal.h"
 #include "builtins.h"
 
-static anvil_memory_access_t codegen_memory_access(mcc_type_t *type)
+anvil_memory_access_t codegen_memory_access(mcc_type_t *type)
 {
     anvil_memory_access_t access = { 0 };
     while (type)
@@ -276,7 +276,7 @@ static bool codegen_bit_builtin(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_v
     return true;
 }
 
-static anvil_value_t *codegen_record_address(mcc_codegen_t *cg, mcc_ast_node_t *object)
+anvil_value_t *codegen_record_address(mcc_codegen_t *cg, mcc_ast_node_t *object)
 {
     switch (object->kind)
     {
@@ -770,10 +770,11 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             
             /* Handle assignment */
             if (op >= BINOP_ASSIGN && op <= BINOP_RSHIFT_ASSIGN) {
-                anvil_value_t *lhs_ptr = codegen_lvalue(cg, expr->data.binary_expr.lhs);
+                codegen_place_t lhs_place;
+                bool lhs_ok = codegen_place(cg, expr->data.binary_expr.lhs, &lhs_place);
                 anvil_value_t *rhs = codegen_expr(cg, expr->data.binary_expr.rhs);
                 
-                if (!lhs_ptr || !rhs) return NULL;
+                if (!lhs_ok || !rhs) return NULL;
 
                 mcc_type_t *lhs_c_type = expr->data.binary_expr.lhs->type;
                 mcc_type_t *rhs_c_type = expr->data.binary_expr.rhs->type;
@@ -785,8 +786,8 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 } else if ((op == BINOP_ADD_ASSIGN || op == BINOP_SUB_ASSIGN) &&
                            mcc_type_is_pointer(mcc_type_through_typedefs(lhs_c_type))) {
                     /* p += n / p -= n step whole pointee objects. */
-                    anvil_value_t *pointer = codegen_load_object(cg, lhs_c_type,
-                                                                 lhs_ptr, "lhs");
+                    anvil_value_t *pointer = codegen_place_load(cg, lhs_c_type,
+                                                                &lhs_place, "lhs");
                     result = codegen_pointer_offset(cg, mcc_type_through_typedefs(lhs_c_type),
                                                     pointer, rhs,
                                                     op == BINOP_SUB_ASSIGN);
@@ -807,7 +808,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                         op_rhs_type = op_lhs_type;
                     }
 
-                    anvil_value_t *lhs = codegen_load_object(cg, lhs_c_type, lhs_ptr, "lhs");
+                    anvil_value_t *lhs = codegen_place_load(cg, lhs_c_type, &lhs_place, "lhs");
                     lhs = codegen_convert_value(cg, lhs, lhs_c_type,
                                                 op_lhs_type, "lhs.promote");
                     rhs = codegen_convert_value(cg, rhs, rhs_c_type,
@@ -867,7 +868,8 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                                                    lhs_c_type, "assign.cast");
                 }
 
-                if (!result || !codegen_store_object(cg, lhs_c_type, result, lhs_ptr)) {
+                result = result ? codegen_place_store(cg, lhs_c_type, result, &lhs_place) : NULL;
+                if (!result) {
                     mcc_error_at(cg->mcc_ctx, expr->location, "cannot lower assignment to valid IR");
                     return NULL;
                 }
@@ -1192,44 +1194,32 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                     return operand && operand->kind == AST_IDENT_EXPR ? codegen_object_address(cg, operand->type, address) : address;
                 }
                 case UNOP_PRE_INC:
-                case UNOP_PRE_DEC: {
-                    anvil_value_t *ptr = codegen_lvalue(cg, expr->data.unary_expr.operand);
-                    mcc_type_t *operand_type = expr->data.unary_expr.operand->type;
-                    anvil_value_t *val = codegen_load_object(cg, operand_type, ptr, "val");
-                    anvil_value_t *result;
-                    if (operand_type && operand_type->kind == TYPE_POINTER) {
-                        result = codegen_pointer_offset(
-                            cg, operand_type, val, anvil_const_i64(cg->anvil_ctx, 1),
-                            op == UNOP_PRE_DEC);
-                    } else {
-                        anvil_value_t *one = codegen_const_int_for_mcc_type(cg,
-                            operand_type, 1);
-                        result = codegen_signed_arith(cg, (op == UNOP_PRE_INC) ?
-                            anvil_build_add(cg->anvil_ctx, val, one, "inc") :
-                            anvil_build_sub(cg->anvil_ctx, val, one, "dec"), operand_type);
-                    }
-                    codegen_store_object(cg, operand_type, result, ptr);
-                    return result;
-                }
+                case UNOP_PRE_DEC:
                 case UNOP_POST_INC:
                 case UNOP_POST_DEC: {
-                    anvil_value_t *ptr = codegen_lvalue(cg, expr->data.unary_expr.operand);
+                    codegen_place_t place;
+                    if (!codegen_place(cg, expr->data.unary_expr.operand, &place))
+                        return NULL;
                     mcc_type_t *operand_type = expr->data.unary_expr.operand->type;
-                    anvil_value_t *val = codegen_load_object(cg, operand_type, ptr, "val");
+                    mcc_type_t *object = mcc_type_through_typedefs(operand_type);
+                    bool decrement = op == UNOP_PRE_DEC || op == UNOP_POST_DEC;
+                    anvil_value_t *val = codegen_place_load(cg, operand_type, &place, "val");
                     anvil_value_t *result;
-                    if (operand_type && operand_type->kind == TYPE_POINTER) {
-                        result = codegen_pointer_offset(
-                            cg, operand_type, val, anvil_const_i64(cg->anvil_ctx, 1),
-                            op == UNOP_POST_DEC);
+                    if (!val) {
+                        return NULL;
+                    } else if (object && object->kind == TYPE_POINTER) {
+                        result = codegen_pointer_offset(cg, object, val, anvil_const_i64(cg->anvil_ctx, 1), decrement);
+                    } else if (object && object->kind == TYPE_BOOL) {
+                        /* b + 1 and b - 1 converted back to _Bool: true, and !b. */
+                        result = decrement ? anvil_build_xor(cg->anvil_ctx, val, anvil_const_i1(cg->anvil_ctx, true), "dec")
+                                           : anvil_const_i1(cg->anvil_ctx, true);
                     } else {
-                        anvil_value_t *one = codegen_const_int_for_mcc_type(cg,
-                            operand_type, 1);
-                        result = codegen_signed_arith(cg, (op == UNOP_POST_INC) ?
-                            anvil_build_add(cg->anvil_ctx, val, one, "inc") :
-                            anvil_build_sub(cg->anvil_ctx, val, one, "dec"), operand_type);
+                        anvil_value_t *one = codegen_const_int_for_mcc_type(cg, operand_type, 1);
+                        result = codegen_signed_arith(cg, decrement ? anvil_build_sub(cg->anvil_ctx, val, one, "dec")
+                                                                    : anvil_build_add(cg->anvil_ctx, val, one, "inc"), operand_type);
                     }
-                    codegen_store_object(cg, operand_type, result, ptr);
-                    return val; /* Return original value */
+                    result = result ? codegen_place_store(cg, operand_type, result, &place) : NULL;
+                    return op == UNOP_PRE_INC || op == UNOP_PRE_DEC || !result ? result : val;
                 }
                 default:
                     return NULL;
@@ -1468,8 +1458,8 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
         }
         
         case AST_MEMBER_EXPR: {
-            anvil_value_t *ptr = codegen_lvalue(cg, expr);
-            return codegen_load_object(cg, expr->type, ptr, "member");
+            codegen_place_t place;
+            return codegen_place(cg, expr, &place) ? codegen_place_load(cg, expr->type, &place, "member") : NULL;
         }
         
         case AST_CAST_EXPR: {
@@ -1637,52 +1627,14 @@ anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr)
         }
 
         case AST_MEMBER_EXPR: {
-            mcc_ast_node_t *obj = expr->data.member_expr.object;
-            anvil_value_t *ptr = expr->data.member_expr.is_arrow ? codegen_expr(cg, obj) : codegen_record_address(cg, obj);
-            
-            /* Find field index */
-            mcc_type_t *obj_type = obj->type;
-            if (expr->data.member_expr.is_arrow && mcc_type_is_pointer(obj_type)) {
-                obj_type = obj_type->data.pointer.pointee;
+            codegen_place_t place;
+            if (!codegen_place(cg, expr, &place))
+                return NULL;
+            if (place.bitfield) {
+                mcc_error_at(cg->mcc_ctx, expr->location, "a bit-field has no address");
+                return NULL;
             }
-            
-            /* Follow every physical nesting level for C11 anonymous record
-             * members. The semantic lookup returns the promoted leaf, whereas
-             * struct GEP requires the complete path. */
-            mcc_type_t *current_type = obj_type;
-            const char *member = expr->data.member_expr.member;
-            while (current_type) {
-                int field_idx = 0;
-                mcc_struct_field_t *match = NULL;
-                mcc_struct_field_t *anonymous_path = NULL;
-                for (mcc_struct_field_t *f = current_type->data.record.fields;
-                     f; f = f->next) {
-                    bool physical = f->name ||
-                        (f->type && mcc_type_is_record(f->type) &&
-                         f->bitfield_width == 0);
-                    if (!physical) continue;
-                    if (f->name && strcmp(f->name, member) == 0) {
-                        match = f;
-                        break;
-                    }
-                    if (!f->name && f->type && mcc_type_is_record(f->type) &&
-                        mcc_type_find_field(f->type, member)) {
-                        anonymous_path = f;
-                        break;
-                    }
-                    field_idx++;
-                }
-
-                if (!match && !anonymous_path) return NULL;
-                /* Union members are union-layout fields at offset zero. */
-                ptr = anvil_build_struct_gep(cg->anvil_ctx,
-                    codegen_type(cg, current_type), ptr,
-                    (unsigned)field_idx,
-                    current_type->kind == TYPE_UNION ? "union.member" : "field");
-                if (match) return ptr;
-                current_type = anonymous_path->type;
-            }
-            return NULL;
+            return place.pointer;
         }
         
         default:

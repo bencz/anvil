@@ -71,6 +71,8 @@ bool sema_check_complete_type(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t
  * in static storage: diagnosed when its alignment exceeds what the target
  * gives that storage.  `what` names it in the message. */
 bool sema_check_object_alignment(mcc_sema_t *sema, mcc_type_t *type, size_t align, bool on_stack, const char *what, mcc_location_t loc);
+/* Whether `expr` (analysed) designates a bit-field. */
+bool sema_is_bitfield(const mcc_ast_node_t *expr);
 mcc_type_t *sema_apply_integer_promotions(mcc_sema_t *sema, mcc_type_t *type);
 mcc_type_t *sema_apply_usual_conversions(mcc_sema_t *sema, mcc_type_t *lhs, mcc_type_t *rhs);
 mcc_type_t *sema_apply_array_decay(mcc_sema_t *sema, mcc_type_t *type);

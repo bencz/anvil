@@ -498,9 +498,9 @@ python3 tests/fuzz_csmith.py bisect build/fuzz-csmith/reduce/42_arm64_O2/spec.js
 (or `DIR/<arch>`), and `--sysroot ARCH=DIR` names one; a configuration without its
 sysroot, its qemu or its host CPU features is reported as not run. The csmith
 runtime headers (`csmith.h`, in Fedora's `csmith-devel`) are found with
-`--csmith-include`. `--csmith-options` replaces the default generator options: no
-bit-fields and no packed structs (MCC implements neither), and programs about a
-tenth of csmith's default size, so that more seeds run per hour. The report
+`--csmith-include`. `--csmith-options` replaces the default generator options:
+programs about a tenth of csmith's default size, so that more seeds run per hour
+(bit-fields and packed structs, csmith's `#pragma pack(1)`, included). The report
 (`report.txt`, `report.json` in `--out`) lists, per configuration and level, how
 many programs matched Clang, then every failure and the distinct failure signatures;
 it depends only on the seeds, the options and the tools, not on `-j`, but for
