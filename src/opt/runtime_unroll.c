@@ -67,16 +67,6 @@ static bool constant_step(const anvil_instr_t *phi, const anvil_value_t *next, i
     return *step != 0 && *step > -(INT64_C(1) << 40) && *step < (INT64_C(1) << 40);
 }
 
-static bool inclusive_compare(anvil_op_t op)
-{
-    return op == ANVIL_OP_CMP_LE || op == ANVIL_OP_CMP_ULE || op == ANVIL_OP_CMP_GE || op == ANVIL_OP_CMP_UGE;
-}
-
-static bool signed_compare(anvil_op_t op)
-{
-    return op == ANVIL_OP_CMP_LT || op == ANVIL_OP_CMP_LE || op == ANVIL_OP_CMP_GT || op == ANVIL_OP_CMP_GE;
-}
-
 /* Whether a loop staying while `counter op limit`, the counter stepped by
  * `step`, runs a trip count the pass computes. */
 static bool counted_compare(anvil_op_t op, int64_t step)
@@ -335,13 +325,13 @@ static bool constant_trips(const ru_plan *plan, uint64_t *trips)
     bool up = plan->steps[plan->counter] > 0;
     uint64_t low = (uint64_t)(up ? start : limit)->data.i & mask, high = (uint64_t)(up ? limit : start)->data.i & mask;
     uint64_t difference = (high - low) & mask;
-    if (signed_compare(plan->stay)) {
+    if (anvil_op_is_signed_compare(plan->stay)) {
         low ^= anvil_opt_sign_bit(bits);
         high ^= anvil_opt_sign_bit(bits);
     }
     if (plan->stay == ANVIL_OP_CMP_NE)
         *trips = difference;
-    else if (inclusive_compare(plan->stay))
+    else if (anvil_op_holds_for_equal(plan->stay))
         *trips = low <= high ? (difference + 1) & mask : 0;
     else
         *trips = low < high ? difference : 0;
@@ -541,7 +531,7 @@ static bool step_fits(const ru_plan *plan, size_t p)
         return false;
     if (original->kind == ANVIL_VAL_INSTR && original->data.instr->no_wrap)
         return true;
-    return p == plan->counter && plan->stay != ANVIL_OP_CMP_NE && !inclusive_compare(plan->stay) && signed_compare(plan->stay) == type->is_signed;
+    return p == plan->counter && plan->stay != ANVIL_OP_CMP_NE && !anvil_op_holds_for_equal(plan->stay) && anvil_op_is_signed_compare(plan->stay) == type->is_signed;
 }
 
 /*   preheader: trips = n - i0 (i0 - n stepping down; + 1 for <= and >=;
@@ -567,6 +557,28 @@ static bool step_fits(const ru_plan *plan, size_t p)
  * setup then leaves the enclosing loop (LICM), and so does what a pass
  * later derives from the remainder's start.  Everything is made before the
  * function changes. */
+/* Copy `copy` of the body, for anvil_opt_clone_instr: a loop PHI reads
+ * the copy's value of it, an instruction before `made` its copy. */
+typedef struct {
+    const ru_plan *plan;
+    anvil_value_t *const *values, *const *results;
+    size_t made;
+} ru_copy_map;
+
+static anvil_value_t *copy_operand(void *state, anvil_value_t *operand)
+{
+    const ru_copy_map *map = state;
+    for (size_t p = 0; p < map->plan->num_phis; p++) {
+        if (operand == map->plan->phis[p]->result)
+            return map->values[p];
+    }
+    for (size_t c = 0; c < map->made; c++) {
+        if (operand == map->plan->instrs[c]->result)
+            return map->results[c];
+    }
+    return operand;
+}
+
 static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
 {
     anvil_ctx_t *ctx = func->owner_ctx;
@@ -596,7 +608,7 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
         anvil_instr_t *cast = anvil_instr_create(ctx, ANVIL_OP_BITCAST, trip_type, "unroll.trips");
         trips = cast && anvil_instr_add_operand(cast, trips) ? ahead(&before, cast) : NULL;
     }
-    if (trips && inclusive_compare(plan->stay))
+    if (trips && anvil_op_holds_for_equal(plan->stay))
         trips = ahead(&before, anvil_opt_make_binary(ctx, ANVIL_OP_ADD, trip_type, trips, single, "unroll.trips"));
     if (trips && plan->stay != ANVIL_OP_CMP_NE) {
         anvil_value_t *enter = ahead(&before, anvil_opt_make_binary(ctx, plan->stay, anvil_type_i1(ctx), start, plan->limit, "unroll.enter"));
@@ -679,24 +691,10 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
                 results[i] = moved->result;
                 continue;
             }
-            anvil_instr_t *clone = anvil_instr_create(ctx, original->op, original->result ? original->result->type : ctx->type_void,
-                                                      original->result ? original->result->name : NULL);
-            if (!clone || !anvil_instr_reserve_operands(clone, original->num_operands) || !anvil_instr_copy_attributes(clone, original))
+            ru_copy_map map = {plan, values, results, i};
+            anvil_instr_t *clone = anvil_opt_clone_instr(ctx, original, copy_operand, NULL, &map);
+            if (!clone)
                 return false;
-            clone->num_operands = original->num_operands;
-            for (size_t o = 0; o < original->num_operands; o++) {
-                anvil_value_t *operand = original->operands[o];
-                anvil_value_t *mapped = NULL;
-                for (size_t p = 0; p < plan->num_phis && !mapped; p++) {
-                    if (operand == plan->phis[p]->result)
-                        mapped = values[p];
-                }
-                for (size_t c = 0; c < i && !mapped; c++) {
-                    if (operand == plan->instrs[c]->result)
-                        mapped = results[c];
-                }
-                clone->operands[o] = mapped ? mapped : operand;
-            }
             results[i] = clone->result;
             anvil_block_append_prepared(work, clone);
         }

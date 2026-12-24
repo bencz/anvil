@@ -100,6 +100,16 @@ static anvil_block_t *mapped_block(const inline_plan *plan, anvil_block_t *block
     return index == SIZE_MAX ? NULL : plan->blocks[index];
 }
 
+static anvil_value_t *copy_value(void *state, anvil_value_t *value)
+{
+    return mapped_value(state, value);
+}
+
+static anvil_block_t *copy_block(void *state, anvil_block_t *block)
+{
+    return mapped_block(state, block);
+}
+
 static void destroy_plan(inline_plan *plan)
 {
     anvil_opt_cfg_destroy(&plan->cfg);
@@ -178,42 +188,8 @@ static bool wire_body(inline_plan *plan, anvil_block_t *continuation, anvil_inst
             continue;
         }
 
-        if (!anvil_instr_reserve_operands(copy, original->num_operands))
+        if (!anvil_opt_fill_copy(ctx, copy, original, copy_value, copy_block, plan))
             return false;
-
-        for (size_t operand = 0; operand < original->num_operands; operand++)
-        {
-            copy->operands[operand] = mapped_value(plan, original->operands[operand]);
-            if (!copy->operands[operand])
-                return false;
-        }
-        copy->num_operands = original->num_operands;
-        copy->true_block = mapped_block(plan, original->true_block);
-        copy->false_block = mapped_block(plan, original->false_block);
-
-        if (original->num_phi_incoming)
-        {
-            copy->phi_blocks = anvil_ctx_calloc(ctx, original->num_phi_incoming, sizeof(*copy->phi_blocks));
-            if (!copy->phi_blocks)
-                return false;
-
-            copy->num_phi_incoming = original->num_phi_incoming;
-            copy->phi_capacity = original->num_phi_incoming;
-            for (size_t incoming = 0; incoming < copy->num_phi_incoming; incoming++)
-                copy->phi_blocks[incoming] = mapped_block(plan, original->phi_blocks[incoming]);
-        }
-
-        if (original->num_switch_cases)
-        {
-            copy->switch_blocks = anvil_ctx_calloc(ctx, original->num_switch_cases, sizeof(*copy->switch_blocks));
-            if (!copy->switch_blocks)
-                return false;
-
-            copy->num_switch_cases = original->num_switch_cases;
-            copy->switch_capacity = original->num_switch_cases;
-            for (size_t entry = 0; entry < copy->num_switch_cases; entry++)
-                copy->switch_blocks[entry] = mapped_block(plan, original->switch_blocks[entry]);
-        }
     }
 
     return true;

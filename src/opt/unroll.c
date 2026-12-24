@@ -519,39 +519,24 @@ static bool read_after_from_last(const unroll_region *region)
     return true;
 }
 
-/* A copy of terminator `original` for copy `copy`, its targets mapped. */
-static anvil_instr_t *copy_terminator(const unroll_region *region, size_t copy, const anvil_instr_t *original)
+/* Copy `copy` of the region, for anvil_opt_clone_instr: operands as the
+ * copy reads them, edges as the copy takes them. */
+typedef struct
 {
-    anvil_ctx_t *ctx = region->scope->ctx;
-    anvil_instr_t *made = anvil_instr_create(ctx, original->op, ctx->type_void, NULL);
-    if (!made || !anvil_instr_reserve_operands(made, original->num_operands) || !anvil_instr_copy_attributes(made, original))
-        return NULL;
-    made->num_operands = original->num_operands;
-    for (size_t operand = 0; operand < original->num_operands; operand++)
-    {
-        made->operands[operand] = mapped(region, copy, original->operands[operand]);
-        if (!made->operands[operand])
-            return NULL;
-    }
-    made->true_block = mapped_target(region, copy, original->true_block);
-    made->false_block = mapped_target(region, copy, original->false_block);
-    if ((original->true_block && !made->true_block) || (original->false_block && !made->false_block))
-        return NULL;
-    if (original->num_switch_cases)
-    {
-        made->switch_blocks = anvil_ctx_calloc(ctx, original->num_switch_cases, sizeof(*made->switch_blocks));
-        if (!made->switch_blocks)
-            return NULL;
-        made->num_switch_cases = original->num_switch_cases;
-        made->switch_capacity = original->num_switch_cases;
-        for (size_t entry = 0; entry < original->num_switch_cases; entry++)
-        {
-            made->switch_blocks[entry] = mapped_target(region, copy, original->switch_blocks[entry]);
-            if (!made->switch_blocks[entry])
-                return NULL;
-        }
-    }
-    return made;
+    const unroll_region *region;
+    size_t copy;
+} unroll_copy_map;
+
+static anvil_value_t *copy_value(void *state, anvil_value_t *value)
+{
+    const unroll_copy_map *map = state;
+    return mapped(map->region, map->copy, value);
+}
+
+static anvil_block_t *copy_target(void *state, anvil_block_t *block)
+{
+    const unroll_copy_map *map = state;
+    return mapped_target(map->region, map->copy, block);
 }
 
 /* Copy `copy`'s blocks and instructions, prepared outside the function.
@@ -607,17 +592,10 @@ static bool make_copy(unroll_region *region, size_t copy, bool header_only)
                 }
             }
 
-            anvil_type_t *type = instr->result ? instr->result->type : ctx->type_void;
-            anvil_instr_t *made = anvil_instr_create(ctx, instr->op, type, instr->result ? instr->result->name : NULL);
-            if (!made || !anvil_instr_reserve_operands(made, instr->num_operands) || !anvil_instr_copy_attributes(made, instr))
+            unroll_copy_map map = {region, copy};
+            anvil_instr_t *made = anvil_opt_clone_instr(ctx, instr, copy_value, NULL, &map);
+            if (!made)
                 return false;
-            made->num_operands = instr->num_operands;
-            for (size_t operand = 0; operand < instr->num_operands; operand++)
-            {
-                made->operands[operand] = mapped(region, copy, instr->operands[operand]);
-                if (!made->operands[operand])
-                    return false;
-            }
             anvil_block_append_prepared(blocks[block], made);
             values[index] = made->result;
         }
@@ -666,7 +644,10 @@ static bool finish_copy(unroll_region *region, size_t copy)
                 return false;
         }
         else
-            terminator = copy_terminator(region, copy, original->last);
+        {
+            unroll_copy_map map = {region, copy};
+            terminator = anvil_opt_clone_instr(ctx, original->last, copy_value, copy_target, &map);
+        }
         if (!terminator)
             return false;
         anvil_block_append_prepared(blocks[block], terminator);

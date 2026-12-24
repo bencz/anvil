@@ -1053,6 +1053,24 @@ static bool thread_known_branch(anvil_func_t *func, anvil_block_t *join, bool *t
 /* The most pure instructions sunk out of a join block before threading. */
 enum { SINK_LIMIT = 8 };
 
+/* The copies of the first `made` instructions sunk into one successor. */
+typedef struct {
+    anvil_instr_t *const *originals;
+    anvil_instr_t *const *copies;
+    size_t made;
+} sink_copies;
+
+/* What a copy sunk into the successor reads for `operand`: an earlier sunk
+ * instruction's copy there, otherwise the operand itself. */
+static anvil_value_t *sunk_operand(void *state, anvil_value_t *operand)
+{
+    const sink_copies *sunk = state;
+    for (size_t earlier = 0; earlier < sunk->made; earlier++)
+        if (operand == sunk->originals[earlier]->result)
+            return sunk->copies[earlier]->result;
+    return operand;
+}
+
 /* Moves the pure instructions of `join` (before its two-way branch) into
  * both successors, a copy in each, so the join holds only its branch and a
  * threaded edge skips nothing.  Each successor must have `join` as its only
@@ -1094,19 +1112,9 @@ static bool sink_into_successors(anvil_func_t *func, anvil_block_t *join, bool *
     anvil_instr_t *copies[2][SINK_LIMIT];
     for (size_t side = 0; side < 2; side++) {
         for (size_t k = 0; k < count; k++) {
-            anvil_instr_t *original = originals[k];
-            anvil_instr_t *copy = anvil_instr_create(ctx, original->op, original->result->type, original->result->name);
-            if (!copy || !anvil_instr_reserve_operands(copy, original->num_operands) || !anvil_instr_copy_attributes(copy, original))
+            sink_copies made = {originals, copies[side], k};
+            if (!(copies[side][k] = anvil_opt_clone_instr(ctx, originals[k], sunk_operand, NULL, &made)))
                 return false;
-            for (size_t o = 0; o < original->num_operands; o++) {
-                anvil_value_t *operand = original->operands[o];
-                for (size_t earlier = 0; earlier < k; earlier++)
-                    if (operand == originals[earlier]->result)
-                        operand = copies[side][earlier]->result;
-                copy->operands[o] = operand;
-            }
-            copy->num_operands = original->num_operands;
-            copies[side][k] = copy;
         }
     }
     for (size_t side = 0; side < 2; side++) {

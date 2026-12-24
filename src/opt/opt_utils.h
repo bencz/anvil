@@ -710,6 +710,66 @@ static inline anvil_value_t *anvil_opt_make_gep_offset(anvil_ctx_t *ctx, const a
     return anvil_opt_make_const_int(ctx, anvil_type_int_of_width(ctx, anvil_type_bit_width(type), true), offset);
 }
 
+/* How a copy of instructions maps the originals' operands and blocks
+ * (inlining, loop unrolling, sinking into branches): NULL when the
+ * original has no copy where one is needed. */
+typedef anvil_value_t *(*anvil_opt_map_value_fn)(void *state, anvil_value_t *value);
+typedef anvil_block_t *(*anvil_opt_map_block_fn)(void *state, anvil_block_t *block);
+
+/* Fills `copy`, made for `original` (its opcode or a replacement), with the
+ * original's operands through map_value and its branch targets, PHI
+ * incoming blocks and switch blocks through map_block (NULL: the original
+ * names none).  False when a mapping gives NULL for something the original
+ * names, or an allocation fails. */
+static inline bool anvil_opt_fill_copy(anvil_ctx_t *ctx, anvil_instr_t *copy, const anvil_instr_t *original, anvil_opt_map_value_fn map_value,
+                                       anvil_opt_map_block_fn map_block, void *state)
+{
+    if (!anvil_instr_reserve_operands(copy, original->num_operands))
+        return false;
+    for (size_t operand = 0; operand < original->num_operands; operand++) {
+        if (!(copy->operands[operand] = map_value(state, original->operands[operand])))
+            return false;
+    }
+    copy->num_operands = original->num_operands;
+    if (!map_block)
+        return !original->true_block && !original->false_block && !original->num_phi_incoming && !original->num_switch_cases;
+    copy->true_block = original->true_block ? map_block(state, original->true_block) : NULL;
+    copy->false_block = original->false_block ? map_block(state, original->false_block) : NULL;
+    if ((original->true_block && !copy->true_block) || (original->false_block && !copy->false_block))
+        return false;
+    if (original->num_phi_incoming) {
+        if (!(copy->phi_blocks = anvil_ctx_calloc(ctx, original->num_phi_incoming, sizeof(*copy->phi_blocks))))
+            return false;
+        copy->num_phi_incoming = copy->phi_capacity = original->num_phi_incoming;
+        for (size_t incoming = 0; incoming < original->num_phi_incoming; incoming++) {
+            if (!(copy->phi_blocks[incoming] = map_block(state, original->phi_blocks[incoming])))
+                return false;
+        }
+    }
+    if (original->num_switch_cases) {
+        if (!(copy->switch_blocks = anvil_ctx_calloc(ctx, original->num_switch_cases, sizeof(*copy->switch_blocks))))
+            return false;
+        copy->num_switch_cases = copy->switch_capacity = original->num_switch_cases;
+        for (size_t entry = 0; entry < original->num_switch_cases; entry++) {
+            if (!(copy->switch_blocks[entry] = map_block(state, original->switch_blocks[entry])))
+                return false;
+        }
+    }
+    return true;
+}
+
+/* A copy of `original` (opcode, type, name, attributes) filled as
+ * anvil_opt_fill_copy fills one, not yet in a block; NULL on failure. */
+static inline anvil_instr_t *anvil_opt_clone_instr(anvil_ctx_t *ctx, const anvil_instr_t *original, anvil_opt_map_value_fn map_value,
+                                                   anvil_opt_map_block_fn map_block, void *state)
+{
+    anvil_type_t *type = original->result ? original->result->type : ctx->type_void;
+    anvil_instr_t *copy = anvil_instr_create(ctx, original->op, type, original->result ? original->result->name : NULL);
+    if (!copy || !anvil_instr_copy_attributes(copy, original) || !anvil_opt_fill_copy(ctx, copy, original, map_value, map_block, state))
+        return NULL;
+    return copy;
+}
+
 static inline anvil_value_t *anvil_opt_make_const_float(anvil_ctx_t *ctx,
                                                         const anvil_type_t *type,
                                                         double value)
