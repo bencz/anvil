@@ -16,63 +16,32 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
         return;
     }
     
-    /* Create function type */
+    /* The function type is the declared type's lowering, the one every
+     * declaration of the function takes (codegen_declaration_type). */
     anvil_abi_value_plan_t result_plan;
     if (!codegen_abi_plan(cg, func->data.func_decl.func_type, true, &result_plan))
         return;
-
-    anvil_type_t *ret_type = result_plan.transport_type;
     size_t hidden = result_plan.kind == ANVIL_ABI_VALUE_INDIRECT ? 1 : 0;
-    if (!ret_type || func->data.func_decl.num_params > (size_t)INT_MAX ||
-        func->data.func_decl.num_params >
-            SIZE_MAX / sizeof(anvil_type_t *)) {
-        if (ret_type) mcc_error(cg->mcc_ctx,
-                                "function parameter table overflow");
+    bool attrs_mode = codegen_abi_uses_param_attrs(cg);
+    anvil_type_t *ret_type = result_plan.transport_type;
+    mcc_type_t *declared_type = func->data.func_decl.declared_type;
+    anvil_type_t *func_type = declared_type ? codegen_type(cg, declared_type) : NULL;
+    if (!ret_type || !func_type)
+        return;
+    if (func->data.func_decl.num_params > (size_t)INT_MAX) {
+        mcc_error(cg->mcc_ctx, "function parameter table overflow");
         return;
     }
     int num_params = (int)func->data.func_decl.num_params;
-    anvil_type_t **param_types = NULL;
-    bool attrs_mode = codegen_abi_uses_param_attrs(cg);
-    anvil_param_attr_t *attrs = NULL;
-    
-    if (num_params > 0 || hidden) {
-        param_types = mcc_alloc_array(cg->mcc_ctx, (size_t)num_params + hidden, sizeof(*param_types));
-        attrs = attrs_mode
-            ? mcc_alloc_array(cg->mcc_ctx, (size_t)num_params + hidden, sizeof(*attrs))
-            : NULL;
-        if (!param_types || (attrs_mode && !attrs))
-            return;
-
-        if (hidden) {
-            param_types[0] = ret_type;
-            if (attrs_mode) {
-                /* The result object is written through the SRET pointer and
-                 * the target returns it as its ABI requires. */
-                attrs[0] = ANVIL_PARAM_SRET;
-                ret_type = anvil_type_void(cg->anvil_ctx);
-            }
-        }
-        for (int i = 0; i < num_params; i++) {
-            mcc_ast_node_t *p = func->data.func_decl.params[i];
-            param_types[i + hidden] = codegen_param_type(cg, p->data.param_decl.param_type);
-            if (!param_types[i + hidden])
-                return;
-            if (attrs_mode && codegen_type_is_record(p->data.param_decl.param_type))
-                attrs[i + hidden] = ANVIL_PARAM_BYVAL;
-        }
-    }
-    
-    anvil_type_t *func_type = anvil_type_func_attrs(cg->anvil_ctx, ret_type, param_types, attrs,
-                                                     (size_t)num_params + hidden,
-                                                     func->data.func_decl.is_variadic, ANVIL_CC_DEFAULT);
-    if (!func_type) return;
     
     /* Create function */
-    anvil_linkage_t linkage = func->data.func_decl.is_static ? 
-        ANVIL_LINK_INTERNAL : ANVIL_LINK_EXTERNAL;
     mcc_symbol_t *func_sym = func->data.func_decl.symbol;
     if (!func_sym)
         func_sym = mcc_symtab_lookup(cg->symtab, func->data.func_decl.name);
+    /* The linkage the first declaration gave (C11 6.2.2p4 and p5): `static int
+     * f(void); int f(void) {...}` defines an internal function. */
+    anvil_linkage_t linkage = func_sym ? codegen_symbol_linkage(func_sym)
+                                       : func->data.func_decl.is_static ? ANVIL_LINK_INTERNAL : ANVIL_LINK_EXTERNAL;
     cg->current_func = anvil_func_create(cg->anvil_mod,
                                          codegen_link_name(func_sym, func->data.func_decl.name),
                                          func_type, linkage);
@@ -95,9 +64,14 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
     cg->current_return_type = func->data.func_decl.func_type;
     cg->current_result_pointer = hidden ? anvil_func_get_param(cg->current_func, 0) : NULL;
     
-    /* Register function in mapping */
-    if (func_sym) {
-        codegen_add_func(cg, func_sym, cg->current_func);
+    /* anvil_func_create gave the body to the declaration every definition
+     * takes up front (mcc_codegen_declare_definitions), so its symbol maps to
+     * this function already. */
+    anvil_func_t *registered = func_sym ? codegen_get_or_declare_func(cg, func_sym, NULL, NULL) : cg->current_func;
+    if (registered != cg->current_func) {
+        mcc_error_at(cg->mcc_ctx, func->location, "cannot define function '%s': %s", func->data.func_decl.name,
+                     registered ? "its symbol names another function" : anvil_ctx_get_error(cg->anvil_ctx));
+        return;
     }
     
     /* Builder failures inside the body are reported once, below. */
@@ -136,8 +110,7 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
                 codegen_add_local(cg, p->data.param_decl.name, local);
                 continue;
             }
-            anvil_value_t *alloca_val = anvil_build_alloca(cg->anvil_ctx, param_types[i + hidden],
-                                                           p->data.param_decl.name);
+            anvil_value_t *alloca_val = anvil_build_alloca(cg->anvil_ctx, anvil_value_get_type(param), p->data.param_decl.name);
             codegen_store_object(cg, p->data.param_decl.param_type, param, alloca_val);
             codegen_debug_variable(cg, p->data.param_decl.name, p->data.param_decl.param_type, alloca_val, p->location, (unsigned)i + 1);
             
@@ -172,9 +145,7 @@ void codegen_func(mcc_codegen_t *cg, mcc_ast_node_t *func)
     
     /* Add implicit return if needed */
     if (!codegen_block_has_terminator(cg)) {
-        if (ret_type == anvil_type_void(cg->anvil_ctx)) {
-            anvil_build_ret_void(cg->anvil_ctx);
-        } else if (hidden && attrs_mode) {
+        if (ret_type == anvil_type_void(cg->anvil_ctx) || (hidden && attrs_mode)) {
             anvil_build_ret_void(cg->anvil_ctx);
         } else if (hidden) {
             anvil_build_ret(cg->anvil_ctx, cg->current_result_pointer);
@@ -230,8 +201,9 @@ size_t codegen_object_alignment(mcc_ast_node_t *var)
     return align ? mcc_object_alignment(var->data.var_decl.var_type, align) : 0;
 }
 
-/* Generate code for global variable */
-void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var)
+/* The global of file-scope object declaration `var`, declared with `var`'s
+ * type unless an earlier declaration declared it. */
+static anvil_value_t *declare_global(mcc_codegen_t *cg, mcc_ast_node_t *var, const char **name, anvil_linkage_t *linkage)
 {
     mcc_symbol_t *sym = var->data.var_decl.symbol;
     /* A declaration without an initializer (extern, or a tentative
@@ -242,16 +214,27 @@ void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var)
     if (sym && !var->data.var_decl.init)
         object = codegen_object_type(cg, sym);
     anvil_type_t *type = codegen_type(cg, object);
-    anvil_linkage_t linkage = var->data.var_decl.is_static ||
-        (sym && sym->storage == STORAGE_STATIC)
-        ? ANVIL_LINK_INTERNAL : ANVIL_LINK_EXTERNAL;
-    const char *name = codegen_link_name(sym, var->data.var_decl.name);
-    
-    /* Use cache to avoid duplicate global definitions */
-    anvil_value_t *global = codegen_get_or_add_global(cg, name, type, linkage);
+    *linkage = var->data.var_decl.is_static || (sym && sym->storage == STORAGE_STATIC) ? ANVIL_LINK_INTERNAL : ANVIL_LINK_EXTERNAL;
+    *name = codegen_link_name(sym, var->data.var_decl.name);
+    return type ? codegen_get_or_add_global(cg, *name, type, *linkage) : NULL;
+}
+
+bool codegen_declare_initialized_global(mcc_codegen_t *cg, mcc_ast_node_t *var)
+{
+    const char *name;
+    anvil_linkage_t linkage;
+    return !var->data.var_decl.init || declare_global(cg, var, &name, &linkage);
+}
+
+/* Generate code for global variable */
+void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var)
+{
+    const char *name;
+    anvil_linkage_t linkage;
+    anvil_value_t *global = declare_global(cg, var, &name, &linkage);
     if (!global)
         return;
-    
+
     mcc_ast_node_t *init = var->data.var_decl.init;
     if (!var->data.var_decl.is_extern || init)
     {
@@ -260,8 +243,14 @@ void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var)
             if (cg->globals[index].value != global || cg->globals[index].is_defined)
                 continue;
 
-            if (!anvil_module_add_global(cg->anvil_mod, name, type, linkage))
+            /* The storage of the type the global was declared with, the
+             * initialized definition's, or for a tentative definition the
+             * first declaration's (C11 6.9.2p2). */
+            if (!anvil_module_add_global(cg->anvil_mod, name, anvil_value_get_type(global), linkage)) {
+                mcc_error_at(cg->mcc_ctx, var->location, "cannot define global '%s': %s", var->data.var_decl.name,
+                             anvil_ctx_get_error(cg->anvil_ctx));
                 return;
+            }
 
             cg->globals[index].is_defined = true;
             codegen_debug_global(cg, var->data.var_decl.name, var->data.var_decl.var_type, global, var->location);

@@ -33,7 +33,7 @@ The code generator is organized into modular files in `src/codegen/`:
 - String literal pool: `codegen_get_string_literal()`, each literal a pointer to bytes of the target's plain `char` (`anvil_const_string_of`: `u8` where it is unsigned)
 - `va_list` builtins (`__anvil_va_start`, `__anvil_va_copy`, `__anvil_va_arg`): the C `char *` cursor is cast to the `i8 *` cursor ANVIL's contract names
 - Label management: `codegen_get_label_block()`
-- Function table: `codegen_find_func()`, `codegen_add_func()`, `codegen_get_or_declare_func()`
+- Function table: `codegen_get_or_declare_func()` (over the static `codegen_find_func()` and `codegen_add_func()`)
 - Block management: `codegen_set_current_block()`, `codegen_block_has_terminator()`
 
 **codegen_type.c** (Type Conversion)
@@ -225,7 +225,8 @@ void mcc_codegen_set_opt_level(mcc_codegen_t *cg, mcc_opt_level_t level);
 /* Single-file code generation */
 bool mcc_codegen_generate(mcc_codegen_t *cg, mcc_ast_node_t *ast);
 
-/* Multi-file code generation */
+/* Multi-file code generation: declare every unit's definitions, then add each unit */
+bool mcc_codegen_declare_definitions(mcc_codegen_t *cg, mcc_ast_node_t *ast);
 bool mcc_codegen_add_ast(mcc_codegen_t *cg, mcc_ast_node_t *ast);
 bool mcc_codegen_finalize(mcc_codegen_t *cg);
 
@@ -367,7 +368,8 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             anvil_value_t *callee = codegen_expr(cg, expr->data.call_expr.func);
             mcc_type_t *callee_type = codegen_callee_function_type(expr->data.call_expr.func);
             /* Generate arguments and convert them to the fixed parameter type
-             * or to the default variadic argument type. */
+             * or to the default variadic argument type.  An unprototyped
+             * callee is called through the call's own type (see below). */
             anvil_value_t **args = /* ... */;
             anvil_value_t *result = NULL;
             if (!anvil_build_call_checked(cg->anvil_ctx, callee, args,
@@ -573,26 +575,50 @@ void codegen_add_local(mcc_codegen_t *cg, const char *name, anvil_value_t *value
 
 ## Function Values and External Function Handling
 
-External functions (like `printf`) are declared on first use. ANVIL stores the canonical signature as `ANVIL_TYPE_FUNC`, while `anvil_func_get_value()` exposes a callable `ptr<func>` value for direct calls and function-pointer expressions. The cache lives in `cg->funcs` (keyed by `mcc_symbol_t*`), and declarations are created with `anvil_func_declare()`:
+External functions (like `printf`) are declared on first use. ANVIL stores the canonical signature as `ANVIL_TYPE_FUNC`,
+while `anvil_func_get_value()` exposes a callable `ptr<func>` value for direct calls and function-pointer expressions.
+The cache lives in `cg->funcs` (keyed by `mcc_symbol_t*`), and declarations are created with
+`anvil_func_declare_linkage()`:
 
 ```c
-/* In src/codegen/codegen.c */
-anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym)
+/* In src/codegen/codegen.c, simplified */
+anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_type_t *call, anvil_type_t **declared)
 {
-    /* Check if already declared/defined */
-    anvil_func_t *func = codegen_find_func(cg, sym);   /* scans cg->funcs */
-    if (func) return func;
+    if (sym->entity)
+        sym = sym->entity;                      /* a block-scope declaration's function */
+    size_t index;
+    if (codegen_find_func(cg, sym, &index))     /* by symbol, else by link name */
+        return cg->funcs[index].func;           /* *declared = cg->funcs[index].type */
 
-    /* Declare the function from its C type signature */
-    anvil_type_t *func_type = codegen_type(cg, sym->type);
-    func = anvil_func_declare(cg->anvil_mod, sym->name, func_type);
-    codegen_add_func(cg, sym, func);   /* add to cg->funcs cache */
-
+    anvil_type_t *func_type = codegen_declaration_type(cg, sym, call);
+    anvil_func_t *func = anvil_func_declare_linkage(cg->anvil_mod, codegen_link_name(sym, sym->name), func_type,
+                                                    codegen_symbol_linkage(sym));
+    codegen_add_func(cg, sym, func, func_type); /* add to cg->funcs */
     return func;
 }
 ```
 
 The callable value used at a call site or for a function-pointer expression is then obtained with `anvil_func_get_value(func)` (see `codegen_expr.c`).
+
+One external name is one ANVIL function, whatever MCC symbol names it. Sema links a block-scope function declaration
+(an implicit C89 one, or `extern`) to the declaration it names (`mcc_symbol_t.entity`, C11 6.2.2p4; it also takes that
+declaration's prototype when it has none, the composite type of 6.2.7p4), and a symbol whose link name another symbol
+has already declared takes that function. `mcc_codegen_declare_definitions` declares the functions each unit defines, with
+their definitions' types, before any body is lowered (for several input files, every unit's before the first body), so a
+definition always finds its declaration with its own type. The first declaration of another function takes the symbol's
+type, or for a function without a prototype the type of the call that declares it (`codegen_declaration_type`), so its
+calls that agree with the first are direct. Each entry of `cg->funcs` keeps the ANVIL type the function was declared
+with.
+
+Every call lowers the callee's C function type (lowered function types are cached on the `mcc_type_t`). A call of a
+function without a prototype passes each argument after the default argument promotions (a `float` as a `double`, a
+`char` or a `short` as an `int`), as a named parameter of the promoted type: `codegen_unprototyped_call_type` builds that
+function type for the call. `codegen_callee` gives the callee: a function symbol's function, a direct call when it was
+declared with the call's type (`anvil_types_equal`), else a `bitcast` of it to a pointer to the call's type, an indirect
+call. A function pointer is cast the same way for a call without a prototype. A function designator that is not called
+(`handler == f`, `p = f`) goes through `codegen_callee` with its own type, so it has its C type whatever type the
+function was declared with. A file-scope pointer initialized with a function of another type takes its address through
+`anvil_const_ptr_cast`.
 
 ## Generated Assembly Example
 
@@ -655,7 +681,9 @@ MCC supports compiling multiple source files into a single output. This is usefu
 
 1. **Parsing Phase**: Each file is preprocessed and parsed independently, producing separate ASTs
 2. **Semantic Analysis**: All ASTs are analyzed with a shared symbol table, allowing cross-file references
-3. **Code Generation**: All ASTs are added to a single ANVIL module using `mcc_codegen_add_ast()`
+3. **Code Generation**: `mcc_codegen_declare_definitions()` declares the functions every AST defines and the objects it
+   defines with an initializer, with their definitions' types, then all ASTs are added to a single ANVIL module using
+   `mcc_codegen_add_ast()`
 4. **Finalization**: `mcc_codegen_finalize()` is called to complete code generation
 5. **Output**: A single assembly file containing all functions and globals
 
@@ -666,8 +694,15 @@ MCC supports compiling multiple source files into a single output. This is usefu
 mcc_codegen_t *cg = mcc_codegen_create(ctx, shared_symtab, shared_types);
 mcc_codegen_set_target(cg, arch);
 
+/* Declare every file's definitions first: a call in one file takes the
+ * definition's type of a function another file defines, and an object
+ * another file initializes keeps its initializer's type */
+bool declared = true;
+for (int i = 0; i < num_files; i++)
+    declared = mcc_codegen_declare_definitions(cg, asts[i]) && declared;
+
 /* Add each file's AST */
-for (int i = 0; i < num_files; i++) {
+for (int i = 0; declared && i < num_files; i++) {
     mcc_codegen_add_ast(cg, asts[i]);
 }
 
@@ -819,9 +854,10 @@ through the optimizer to the line table (doc/BACKENDS.md in the ANVIL tree,
   structures and unions (a record used before its definition is completed
   at its next use after the definition, or at the end of the translation
   unit), enumerations with their constants, function
-  types (prototyped unless declared with `()` before C23, whose
-  `MCC_FEAT_EMPTY_PARAMS_VOID` makes `()` mean `(void)`), and const and
-  volatile. Typedef names are not kept: MCC resolves them while parsing
+  types (prototyped unless declared without a prototype: with `()` before
+  C23, or implicitly in C89; under C23's `MCC_FEAT_EMPTY_PARAMS_VOID` a
+  `()` declares no parameters, so its calls are checked as `(void)`'s and
+  `-g` describes it as prototyped), and const and volatile. Typedef names are not kept: MCC resolves them while parsing
   (doc/REVIEW.md in the ANVIL tree, R145).
 - `codegen_debug_function` gives a defined function its type;
   `codegen_debug_variable` declares each parameter (with its position) and

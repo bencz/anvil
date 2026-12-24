@@ -746,14 +746,15 @@ typedef enum {
 
 /* Where a decimal's sign is (DWARF's DW_AT_decimal_sign).  A numeric
  * string takes any; a packed decimal's sign is the half byte after its
- * digits, NONE when it is unsigned and TRAILING_SEPARATE when signed. */
+ * digits, NONE when it is unsigned and TRAILING_SEPARATE when signed.  The
+ * values start past 0 and 1, so a `bool` passed for one is rejected. */
 typedef enum {
-    ANVIL_DEBUG_SIGN_NONE,               /* unsigned */
+    ANVIL_DEBUG_SIGN_NONE = 2,           /* unsigned */
     ANVIL_DEBUG_SIGN_LEADING_OVERPUNCH,  /* over the first digit */
     ANVIL_DEBUG_SIGN_TRAILING_OVERPUNCH, /* over the last digit */
     ANVIL_DEBUG_SIGN_LEADING_SEPARATE,   /* a character before the digits */
     ANVIL_DEBUG_SIGN_TRAILING_SEPARATE,  /* a character (packed: half byte) after the digits */
-    ANVIL_DEBUG_SIGN_COUNT
+    ANVIL_DEBUG_SIGN_END                 /* one past the last value */
 } anvil_debug_decimal_sign_t;
 
 /* A scalar of `size_bytes` (at least 1).  The decimal encodings take their
@@ -981,6 +982,10 @@ bool anvil_type_is_integer(anvil_type_t *type);
 bool anvil_type_is_floating(anvil_type_t *type);
 bool anvil_type_is_signed(anvil_type_t *type);
 bool anvil_type_is_pointer(anvil_type_t *type);
+/* True when the two types are one type: an identified (named) struct only
+ * equals itself, any other type compares by structure, so two constructions
+ * of one pointer or function type are equal though different pointers. */
+bool anvil_types_equal(const anvil_type_t *lhs, const anvil_type_t *rhs);
 
 /* ============================================================================
  * Value API

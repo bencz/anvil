@@ -127,6 +127,110 @@ bool mcc_symtab_is_global_scope(mcc_symtab_t *symtab)
     return symtab->current == symtab->global;
 }
 
+static mcc_symbol_t *lookup_in_scope(mcc_scope_t *scope, const char *name)
+{
+    unsigned h = hash_string(name) % scope->table_size;
+    for (mcc_symbol_t *sym = scope->symbols[h]; sym; sym = sym->next) {
+        if (strcmp(sym->name, name) == 0) {
+            return sym;
+        }
+    }
+    return NULL;
+}
+
+mcc_symbol_t *mcc_symtab_linked_declaration(mcc_symtab_t *symtab, const char *name, mcc_sym_kind_t kind)
+{
+    mcc_symbol_t *file_scope = lookup_in_scope(symtab->global, name);
+    mcc_symbol_t *prior = mcc_symtab_lookup(symtab, name);
+    bool linked = prior && prior->kind == kind && (kind == SYM_FUNC || prior->entity || prior == file_scope);
+    if (!linked)
+        prior = file_scope;
+    if (!prior || prior->kind != kind)
+        prior = mcc_symtab_block_declaration(symtab, name, kind);
+    return prior && prior->kind == kind ? prior : NULL;
+}
+
+bool mcc_symtab_record_block_linkage(mcc_symtab_t *symtab, mcc_symbol_t *sym)
+{
+    if (symtab->block_linked_count == symtab->block_linked_capacity) {
+        size_t capacity = symtab->block_linked_capacity ? symtab->block_linked_capacity * 2 : 16;
+        mcc_symbol_t **grown = mcc_realloc_array(symtab->ctx, symtab->block_linked, symtab->block_linked_capacity, capacity,
+                                                 sizeof(*grown));
+        if (!grown)
+            return false;
+        symtab->block_linked = grown;
+        symtab->block_linked_capacity = capacity;
+    }
+    symtab->block_linked[symtab->block_linked_count++] = sym;
+    return true;
+}
+
+mcc_symbol_t *mcc_symtab_block_declaration(mcc_symtab_t *symtab, const char *name, mcc_sym_kind_t kind)
+{
+    for (size_t i = 0; i < symtab->block_linked_count; i++) {
+        mcc_symbol_t *sym = symtab->block_linked[i];
+        if (sym->unit == symtab->unit && sym->kind == kind && strcmp(sym->name, name) == 0)
+            return sym;
+    }
+    return NULL;
+}
+
+/* Whether the block-scope declaration with linkage `sym` has external
+ * linkage: it links to no declaration, or to one that is not static. */
+static bool block_has_external_linkage(const mcc_symbol_t *sym)
+{
+    return !sym->entity || sym->entity->storage != STORAGE_STATIC;
+}
+
+mcc_symbol_t *mcc_symtab_block_external(mcc_symtab_t *symtab, const char *name, mcc_sym_kind_t kind)
+{
+    for (size_t i = 0; i < symtab->block_linked_count; i++) {
+        mcc_symbol_t *sym = symtab->block_linked[i];
+        if (sym->unit == symtab->unit && sym->kind == kind && strcmp(sym->name, name) == 0 && block_has_external_linkage(sym))
+            return sym;
+    }
+    return NULL;
+}
+
+mcc_symbol_t *mcc_symtab_kind_conflict(mcc_symtab_t *symtab, const char *name, mcc_sym_kind_t kind, bool external)
+{
+    mcc_sym_kind_t other = kind == SYM_FUNC ? SYM_VAR : SYM_FUNC;
+    mcc_symbol_t *file_scope = lookup_in_scope(symtab->global, name);
+    if (file_scope && file_scope->kind == other && (external || file_scope->unit == symtab->unit))
+        return file_scope;
+    for (size_t i = 0; i < symtab->block_linked_count; i++) {
+        mcc_symbol_t *sym = symtab->block_linked[i];
+        if (sym->kind == other && strcmp(sym->name, name) == 0 && (sym->unit == symtab->unit || (external && block_has_external_linkage(sym))))
+            return sym;
+    }
+    return NULL;
+}
+
+/* Reports a function declaration of `name` whose type is not compatible
+ * with the earlier declaration `previous` of the same function (C11
+ * 6.2.7p2); true when they agree. */
+static bool function_types_agree(mcc_symtab_t *symtab, const char *name, mcc_type_t *type, const mcc_symbol_t *previous,
+                                 mcc_location_t loc)
+{
+    if (!type || !previous->type || mcc_type_is_compatible(type, previous->type))
+        return true;
+    mcc_error_at(symtab->ctx, loc, "Conflicting types for '%s': '%s' vs previous '%s'", name, mcc_type_to_string(type),
+                 mcc_type_to_string(previous->type));
+    mcc_note(symtab->ctx, "Previous declaration at %s:%d", previous->location.filename, previous->location.line);
+    return false;
+}
+
+/* Whether the composite type of a function declared without a prototype
+ * (`unprototyped`) and with one (`prototype`) is the prototype (C11
+ * 6.2.7p3). */
+static bool prototype_completes(mcc_type_t *unprototyped, mcc_type_t *prototype)
+{
+    mcc_type_t *without = mcc_type_through_typedefs(unprototyped);
+    mcc_type_t *with = mcc_type_through_typedefs(prototype);
+    return without && with && without->kind == TYPE_FUNCTION && with->kind == TYPE_FUNCTION && without->data.function.is_oldstyle &&
+           !with->data.function.is_oldstyle;
+}
+
 mcc_symbol_t *mcc_symtab_define(mcc_symtab_t *symtab, const char *name,
                                  mcc_sym_kind_t kind, mcc_type_t *type,
                                  mcc_location_t loc)
@@ -142,17 +246,13 @@ mcc_symbol_t *mcc_symtab_define(mcc_symtab_t *symtab, const char *name,
          *   void f(char *);
          * is a hard error. */
         if (kind == SYM_FUNC && existing->kind == SYM_FUNC) {
-            if (type && existing->type &&
-                !mcc_type_is_compatible(type, existing->type)) {
-                mcc_error_at(symtab->ctx, loc,
-                    "Conflicting types for '%s': '%s' vs previous '%s'",
-                    name,
-                    mcc_type_to_string(type),
-                    mcc_type_to_string(existing->type));
-                mcc_note(symtab->ctx, "Previous declaration at %s:%d",
-                         existing->location.filename, existing->location.line);
+            if (!function_types_agree(symtab, name, type, existing, loc))
                 return NULL;
-            }
+            /* Later calls are checked against the composite type.  A
+             * definition keeps its own type. */
+            if (prototype_completes(existing->type, type) && !existing->is_defined)
+                existing->type = type;
+            existing->unit = symtab->unit;
             return existing;
         }
         mcc_error_at(symtab->ctx, loc, "Redefinition of '%s'", name);
@@ -161,6 +261,28 @@ mcc_symbol_t *mcc_symtab_define(mcc_symtab_t *symtab, const char *name,
         return NULL;
     }
     
+    /* A block-scope function declaration names the function its linked
+     * declaration declares, with a compatible type, and takes its prototype
+     * when it has none (the composite type, C11 6.2.7p4). */
+    mcc_symbol_t *entity = NULL;
+    if (kind == SYM_FUNC && mcc_symtab_is_global_scope(symtab)) {
+        mcc_symbol_t *earlier = mcc_symtab_block_declaration(symtab, name, SYM_FUNC);
+        if (earlier && !function_types_agree(symtab, name, type, earlier, loc))
+            return NULL;
+    }
+    if (kind == SYM_FUNC && !mcc_symtab_is_global_scope(symtab)) {
+        mcc_symbol_t *prior = mcc_symtab_linked_declaration(symtab, name, SYM_FUNC);
+        if (prior) {
+            if (!function_types_agree(symtab, name, type, prior, loc))
+                return NULL;
+            entity = prior->entity ? prior->entity : prior;
+            /* Only a visible declaration gives its type (C11 6.2.7p4):
+             * one in another block, not visible here, must only agree. */
+            if (prototype_completes(type, prior->type) && prior == mcc_symtab_lookup(symtab, name))
+                type = prior->type;
+        }
+    }
+
     mcc_symbol_t *sym = mcc_alloc(symtab->ctx, sizeof(mcc_symbol_t));
     if (!sym) return NULL;
     sym->kind = kind;
@@ -168,6 +290,10 @@ mcc_symbol_t *mcc_symtab_define(mcc_symtab_t *symtab, const char *name,
     if (!sym->name) return NULL;
     sym->type = type;
     sym->location = loc;
+    sym->entity = entity;
+    sym->unit = symtab->unit;
+    if (kind == SYM_FUNC && !mcc_symtab_is_global_scope(symtab) && !mcc_symtab_record_block_linkage(symtab, sym))
+        return NULL;
     
     /* Assign storage */
     if (kind == SYM_VAR || kind == SYM_PARAM) {
@@ -241,30 +367,50 @@ void mcc_symtab_close_unit(mcc_symtab_t *symtab, unsigned unit)
             link = &sym->next;
         }
     }
+    while (symtab->hidden) {
+        mcc_symbol_t *sym = symtab->hidden;
+        symtab->hidden = sym->next;
+        unsigned h = hash_string(sym->name) % scope->table_size;
+        sym->next = scope->symbols[h];
+        scope->symbols[h] = sym;
+        scope->num_symbols++;
+    }
+    symtab->unit = unit + 1;
+}
+
+void mcc_symtab_hide_earlier_unit(mcc_symtab_t *symtab, const char *name)
+{
+    mcc_scope_t *scope = symtab ? symtab->global : NULL;
+    if (!scope || !name)
+        return;
+    unsigned h = hash_string(name) % scope->table_size;
+    for (mcc_symbol_t **link = &scope->symbols[h]; *link; link = &(*link)->next) {
+        mcc_symbol_t *sym = *link;
+        if (strcmp(sym->name, name) == 0) {
+            if (sym->unit == symtab->unit)
+                return;
+            *link = sym->next;
+            scope->num_symbols--;
+            sym->next = symtab->hidden;
+            symtab->hidden = sym;
+            return;
+        }
+    }
 }
 
 mcc_symbol_t *mcc_symtab_lookup(mcc_symtab_t *symtab, const char *name)
 {
     for (mcc_scope_t *scope = symtab->current; scope; scope = scope->parent) {
-        unsigned h = hash_string(name) % scope->table_size;
-        for (mcc_symbol_t *sym = scope->symbols[h]; sym; sym = sym->next) {
-            if (strcmp(sym->name, name) == 0) {
-                return sym;
-            }
-        }
+        mcc_symbol_t *sym = lookup_in_scope(scope, name);
+        if (sym)
+            return sym;
     }
     return NULL;
 }
 
 mcc_symbol_t *mcc_symtab_lookup_current(mcc_symtab_t *symtab, const char *name)
 {
-    unsigned h = hash_string(name) % symtab->current->table_size;
-    for (mcc_symbol_t *sym = symtab->current->symbols[h]; sym; sym = sym->next) {
-        if (strcmp(sym->name, name) == 0) {
-            return sym;
-        }
-    }
-    return NULL;
+    return lookup_in_scope(symtab->current, name);
 }
 
 mcc_symbol_t *mcc_symtab_define_tag(mcc_symtab_t *symtab, const char *name,

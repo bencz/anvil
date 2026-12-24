@@ -200,6 +200,7 @@ make help              # Show all available targets
 | `bitwise.c` | Bitwise operations (`&`, `|`, `^`, `~`, `<<`, `>>`) |
 | `simple_struct.c` | Basic struct with member access |
 | `multi_file/` | Multi-file compilation tests |
+| `multi_file_linkage/` | Static and external names across units, run against clang by `run_multi_file_linkage.sh` (x86-64, i386) and `tests/run_qemu.py` (ARM64, PowerPC) |
 
 ### C Language Standards
 

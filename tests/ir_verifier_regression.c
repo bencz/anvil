@@ -560,6 +560,18 @@ static void test_ir_verifier_accepts_global_pointer_variable_storage(void)
         anvil_build_store(ctx, local, global_ptr);
         anvil_value_t *loaded = anvil_build_load(ctx, ptr_i32, global_ptr, "loaded");
         anvil_build_store(ctx, anvil_const_i32(ctx, 7), loaded);
+        /* The storage of a pointer global holds a pointer: a GEP of it
+         * (&gp in C) takes the pointer type as its source, not the pointee. */
+        anvil_value_t *zero = anvil_const_i64(ctx, 0);
+        anvil_value_t *address = anvil_build_gep(ctx, ptr_i32, global_ptr, &zero, 1, "address");
+        CHECK(address != NULL && anvil_types_equal(anvil_value_get_type(address), anvil_type_ptr(ctx, ptr_i32)),
+              "a GEP of a pointer global should take the pointer type and give a pointer to it");
+        if (address)
+            anvil_build_store(ctx, local, address);
+        anvil_ctx_clear_error(ctx);
+        CHECK(anvil_build_gep(ctx, i32, global_ptr, &zero, 1, "pointee") == NULL,
+              "a GEP of a pointer global should refuse the pointee as its source type");
+        anvil_ctx_clear_error(ctx);
         anvil_build_ret(ctx, anvil_const_i32(ctx, 0));
 
         char error[256] = { 0 };

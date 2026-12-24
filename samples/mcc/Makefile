@@ -41,7 +41,7 @@ install: $(TARGET)
 # ============================================================
 
 # Run all tests (syntax + codegen + cross-standard)
-test-all: test-unit test-build-deps test-driver test-syntax test-headers test-negative test-codegen test-cross test-layout-matrix test-debug-info test-builtins
+test-all: test-unit test-build-deps test-driver test-syntax test-headers test-negative test-codegen test-codegen-multifile test-cross test-layout-matrix test-debug-info test-builtins
 	@echo ""
 	@echo "=========================================="
 	@echo "All tests complete!"

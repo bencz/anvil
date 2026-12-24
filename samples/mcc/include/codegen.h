@@ -107,10 +107,12 @@ struct mcc_codegen {
     size_t num_labels;
     size_t cap_labels;
     
-    /* Function mapping (symbol -> anvil_func_t*) */
+    /* Function mapping (symbol -> anvil_func_t*, and the type it was
+     * declared with) */
     struct {
         mcc_symbol_t *sym;
         anvil_func_t *func;
+        anvil_type_t *type;
     } *funcs;
     size_t num_funcs;
     size_t cap_funcs;
@@ -145,6 +147,11 @@ bool mcc_codegen_generate(mcc_codegen_t *cg, mcc_ast_node_t *ast);
 
 /* Add AST from another file to the same module (multi-file support) */
 bool mcc_codegen_add_ast(mcc_codegen_t *cg, mcc_ast_node_t *ast);
+/* Declares the functions `ast` defines and the objects it defines with an
+ * initializer, with their definitions' types, before any body or other
+ * declaration refers to them; mcc_codegen_generate does it, and a
+ * compilation of several units calls it for every unit first. */
+bool mcc_codegen_declare_definitions(mcc_codegen_t *cg, mcc_ast_node_t *ast);
 
 /* Finalize code generation after all files have been added */
 bool mcc_codegen_finalize(mcc_codegen_t *cg);

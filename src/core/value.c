@@ -629,7 +629,9 @@ static bool reloc_addend_fits_target(const anvil_ctx_t *ctx, int64_t addend);
 static bool constant_gep_is_well_typed(const anvil_value_t *value)
 {
     const anvil_value_t *base = value->data.reloc.base;
-    /* With no index the GEP is a pointer cast: same address, new type. */
+    /* With no index the GEP is a pointer cast: same address, new type, so
+     * its source may be unsized (a function's address viewed as another
+     * function pointer type). */
     bool is_cast = value->data.reloc.num_indices == 0 &&
                    !value->data.reloc.indices;
     if (!base || !value->owner_module ||
@@ -639,7 +641,7 @@ static bool constant_gep_is_well_typed(const anvil_value_t *value)
         base->owner_ctx != value->owner_ctx ||
         base->data.reloc.symbol != value->data.reloc.symbol ||
         !value->data.reloc.source_type ||
-        !anvil_sem_type_is_sized(value->data.reloc.source_type) ||
+        (!is_cast && !anvil_sem_type_is_sized(value->data.reloc.source_type)) ||
         value->data.reloc.source_type->owner_ctx != value->owner_ctx ||
         !base->type || base->type->kind != ANVIL_TYPE_PTR ||
         !anvil_types_equal(base->type->data.pointee,

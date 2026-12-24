@@ -105,7 +105,7 @@ struct mcc_type {
             mcc_func_param_t *params;   /* Linked list of parameters */
             int num_params;
             bool is_variadic;
-            bool is_oldstyle;    /* K&R style declaration */
+            bool is_oldstyle;    /* declared without a prototype: () before C23, an implicit C89 one */
         } function;
 
         /* Struct/union type (record is used for both) */

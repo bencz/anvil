@@ -415,15 +415,9 @@ static anvil_value_t *object_address(mcc_codegen_t *cg, mcc_ast_node_t *e)
             /* A static local is a module global known by its source name;
              * an automatic object has no constant address. */
             anvil_value_t *local = cg->current_func ? codegen_find_local_object(cg, sym, name) : NULL;
-            anvil_value_t *global = NULL;
-            if (local) {
-                if (anvil_value_is_global(local)) global = local;
-            } else if (sym && sym->kind == SYM_VAR) {
-                global = codegen_get_or_add_global(cg, codegen_link_name(sym, name),
-                                                   codegen_type(cg, codegen_object_type(cg, sym)),
-                                                   codegen_symbol_linkage(sym));
-            }
-            return global ? anvil_const_symbol_addr(global) : NULL;
+            if (local)
+                return anvil_value_is_global(local) ? anvil_const_symbol_addr(local) : NULL;
+            return sym && sym->kind == SYM_VAR ? codegen_global_address(cg, sym, name, true) : NULL;
         }
         case AST_SUBSCRIPT_EXPR: {
             mcc_ast_node_t *base = e->data.subscript_expr.array;
@@ -492,6 +486,9 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
     mcc_type_t *type = mcc_type_through_typedefs(codegen_expr_object_type(cg, e));
     switch (e->kind) {
         case AST_UNARY_EXPR:
+            /* *f designates the function f designates. */
+            if (e->data.unary_expr.op == UNOP_DEREF)
+                return type && type->kind == TYPE_FUNCTION ? address_value(cg, e->data.unary_expr.operand) : NULL;
             if (e->data.unary_expr.op != UNOP_ADDR) return NULL;
             {
                 mcc_ast_node_t *operand = e->data.unary_expr.operand;
@@ -503,7 +500,7 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
         case AST_IDENT_EXPR: {
             mcc_symbol_t *sym = e->data.ident_expr.symbol;
             if (sym && sym->kind == SYM_FUNC) {
-                anvil_func_t *func = codegen_get_or_declare_func(cg, sym);
+                anvil_func_t *func = codegen_get_or_declare_func(cg, sym, NULL, NULL);
                 return func ? anvil_const_symbol_addr(anvil_func_get_value(func)) : NULL;
             }
             if (type && type->kind == TYPE_ARRAY) {

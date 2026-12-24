@@ -146,7 +146,7 @@ struct mcc_type {
             mcc_func_param_t *params;
             int num_params;
             bool is_variadic;
-            bool is_oldstyle;   /* declared without a prototype: () before C23 */
+            bool is_oldstyle;   /* declared without a prototype: () before C23, an implicit C89 one */
         } function;
         
         /* Struct/union type */
@@ -194,7 +194,8 @@ struct mcc_type {
 
     /* Codegen-side cache: the Anvil type derived from this mcc_type_t.
      * Opaque to the type system; only codegen_type() populates/reads it.
-     * Avoids recomputing struct field layouts on every access. */
+     * Avoids recomputing struct field layouts and function types on every
+     * access. */
     void *anvil_cached;
     bool anvil_body_lowered;
     bool anvil_lowering;

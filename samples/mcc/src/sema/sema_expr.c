@@ -155,8 +155,9 @@ static mcc_type_t *analyze_ident_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
         if (!sym)
             return NULL;
     } else if (!sym) {
-        /* C89 allows implicit function declarations */
-        if (sema_has_implicit_func_decl(sema)) {
+        /* C89 declares an undeclared identifier that is called as a
+         * function returning int (C89 3.3.2.2); any other use is an error. */
+        if (sema_has_implicit_func_decl(sema) && expr == sema->callee) {
             mcc_warning_at(sema->ctx, expr->location,
                            "implicit declaration of function '%s'",
                            name);
@@ -298,6 +299,8 @@ mcc_type_t *sema_analyze_unary_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
             break;
             
         case UNOP_DEREF:
+            /* A function designator operand is its function's address (C11 6.3.2.1p4). */
+            operand_type = sema_apply_function_decay(sema, mcc_type_through_typedefs(operand_type));
             if (!sema_check_pointer(sema, operand_type, expr->location, "dereference")) {
                 return NULL;
             }
@@ -394,21 +397,27 @@ mcc_type_t *sema_analyze_call_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
         return NULL;
     }
     
-    /* Check argument count */
+    /* An unprototyped function takes any arguments, each after the default
+     * argument promotions (C11 6.5.2.2p6). */
     int expected = func_type->data.function.num_params;
     int actual = (int)expr->data.call_expr.num_args;
-    
-    if (!func_type->data.function.is_variadic && actual != expected) {
+    bool prototyped = !func_type->data.function.is_oldstyle;
+
+    if (prototyped && !func_type->data.function.is_variadic && actual != expected) {
         mcc_error_at(sema->ctx, expr->location,
                      SEMA_ERR_ARG_COUNT, expected, actual);
-    } else if (func_type->data.function.is_variadic && actual < expected) {
+    } else if (prototyped && func_type->data.function.is_variadic && actual < expected) {
         mcc_error_at(sema->ctx, expr->location,
                      SEMA_ERR_ARG_COUNT_VARIADIC, expected, actual);
     }
     
-    /* Analyze arguments */
+    /* An argument is a value of a complete object type (C11 6.5.2.2p4). */
     for (size_t i = 0; i < expr->data.call_expr.num_args; i++) {
-        sema_analyze_expr(sema, expr->data.call_expr.args[i]);
+        mcc_ast_node_t *argument = expr->data.call_expr.args[i];
+        mcc_type_t *type = sema_analyze_expr(sema, argument);
+        type = type ? mcc_type_decay(sema->types, mcc_type_through_typedefs(type)) : NULL;
+        if (type && !sema_check_complete_type(sema, type, argument->location))
+            mcc_error_at(sema->ctx, argument->location, "argument %zu has incomplete type '%s'", i + 1, mcc_type_to_string(type));
     }
     
     expr->type = func_type->data.function.return_type;

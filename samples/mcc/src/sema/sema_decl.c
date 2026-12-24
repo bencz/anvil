@@ -7,6 +7,48 @@
 
 #include "sema_internal.h"
 
+/* A file-scope static declaration of `name`: it hides an earlier unit's
+ * external one, and conflicts with a declaration of the unit before it
+ * that gave the name external linkage, at block scope or, for a function,
+ * at file scope (an object's is reported as conflicting linkage), C11
+ * 6.2.2p4, p5 and p7. */
+static bool sema_declare_static(mcc_sema_t *sema, const char *name, mcc_sym_kind_t kind, mcc_location_t loc)
+{
+    if (mcc_symtab_block_external(sema->symtab, name, kind)) {
+        mcc_error_at(sema->ctx, loc, "static declaration of '%s' follows a block-scope declaration with external linkage", name);
+        return false;
+    }
+    mcc_symbol_t *earlier = kind == SYM_FUNC ? mcc_symtab_lookup_current(sema->symtab, name) : NULL;
+    if (earlier && earlier->kind == SYM_FUNC && earlier->unit == sema->symtab->unit && earlier->storage != STORAGE_STATIC) {
+        mcc_error_at(sema->ctx, loc, "static declaration of '%s' follows a declaration with external linkage", name);
+        return false;
+    }
+    mcc_symtab_hide_earlier_unit(sema->symtab, name);
+    return true;
+}
+
+/* Reports a declaration of `name` with linkage, of `kind`, that names
+ * through its linkage an earlier declaration of the other kind (an object
+ * and a function); true when there is none (mcc_symtab_kind_conflict). */
+static bool sema_check_linkage_kind(mcc_sema_t *sema, const char *name, mcc_sym_kind_t kind, bool external, mcc_location_t loc)
+{
+    const mcc_symbol_t *other = mcc_symtab_kind_conflict(sema->symtab, name, kind, external);
+    if (!other)
+        return true;
+    mcc_error_at(sema->ctx, loc, "'%s' declared as %s, though it names %s through its linkage", name, kind == SYM_FUNC ? "a function" : "an object",
+                 kind == SYM_FUNC ? "an object" : "a function");
+    mcc_note(sema->ctx, "Previous declaration at %s:%d", other->location.filename, other->location.line);
+    return false;
+}
+
+/* Whether the declaration a declaration with linkage links to, `linked`,
+ * gives it internal linkage (C11 6.2.2p4). */
+static bool sema_links_internally(const mcc_symbol_t *linked)
+{
+    const mcc_symbol_t *entity = linked && linked->entity ? linked->entity : linked;
+    return entity && entity->storage == STORAGE_STATIC;
+}
+
 /* ============================================================
  * Function Declaration Analysis
  * ============================================================ */
@@ -59,6 +101,14 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
     }
     
     /* Define function symbol */
+    bool file_function = mcc_symtab_is_global_scope(sema->symtab);
+    if (decl->data.func_decl.is_static && file_function && !sema_declare_static(sema, decl->data.func_decl.name, SYM_FUNC, decl->location))
+        return false;
+    const mcc_symbol_t *linked = file_function ? mcc_symtab_lookup_current(sema->symtab, decl->data.func_decl.name)
+                                               : mcc_symtab_linked_declaration(sema->symtab, decl->data.func_decl.name, SYM_FUNC);
+    bool external = !decl->data.func_decl.is_static && !(linked && linked->kind == SYM_FUNC && sema_links_internally(linked));
+    if (!sema_check_linkage_kind(sema, decl->data.func_decl.name, SYM_FUNC, external, decl->location))
+        return false;
     mcc_symbol_t *sym = mcc_symtab_define(sema->symtab,
         decl->data.func_decl.name,
         SYM_FUNC,
@@ -217,9 +267,12 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
     /* File-scope declarations and tentative definitions share one symbol.
      * Only a second initializer is a duplicate definition. Block locals keep
      * the ordinary same-scope redefinition checks. */
+    if (file_scope && decl->data.var_decl.is_static && !sema_declare_static(sema, decl->data.var_decl.name, SYM_VAR, decl->location))
+        return false;
     mcc_symbol_t *sym = file_scope ? mcc_symtab_lookup_current(sema->symtab, decl->data.var_decl.name) : NULL;
     if (sym && sym->kind == SYM_VAR)
     {
+        sym->unit = sema->symtab->unit;
         if (!mcc_type_is_compatible(sym->type, var_type))
         {
             mcc_error_at(sema->ctx, decl->location, "conflicting types for variable '%s'", decl->data.var_decl.name);
@@ -242,9 +295,30 @@ bool sema_analyze_var_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
     }
     else
     {
+        /* A block-scope extern names the object its linked declaration
+         * declares: a unit's static one, renamed when the unit closes. */
+        bool block_extern = !file_scope && decl->data.var_decl.is_extern;
+        mcc_symbol_t *linked = block_extern ? mcc_symtab_linked_declaration(sema->symtab, decl->data.var_decl.name, SYM_VAR)
+                                            : NULL;
+        /* Every declaration of one object agrees on its type (C11 6.2.7p2):
+         * the one it links to, or a block-scope one before the file-scope
+         * declaration. */
+        mcc_symbol_t *earlier = linked ? linked
+                                       : file_scope ? mcc_symtab_block_declaration(sema->symtab, decl->data.var_decl.name, SYM_VAR) : NULL;
+        if (earlier && earlier->type && !mcc_type_is_compatible(earlier->type, var_type))
+        {
+            mcc_error_at(sema->ctx, decl->location, "conflicting types for variable '%s'", decl->data.var_decl.name);
+            return false;
+        }
+        bool external = file_scope ? !decl->data.var_decl.is_static : !sema_links_internally(linked);
+        if ((file_scope || block_extern) && !sema_check_linkage_kind(sema, decl->data.var_decl.name, SYM_VAR, external, decl->location))
+            return false;
         sym = mcc_symtab_define(sema->symtab, decl->data.var_decl.name, SYM_VAR, var_type, decl->location);
+        if (sym && block_extern && !mcc_symtab_record_block_linkage(sema->symtab, sym))
+            return false;
         if (sym)
         {
+            sym->entity = linked && linked->entity ? linked->entity : linked;
             if (decl->data.var_decl.is_static)
                 sym->storage = STORAGE_STATIC;
             else if (decl->data.var_decl.is_extern)

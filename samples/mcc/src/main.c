@@ -524,8 +524,13 @@ static int compile_files(mcc_context_t *ctx, const char **files, size_t num_file
     }
     mcc_codegen_set_opt_level(cg, ctx->options.opt_level);
     
+    /* Every unit's definitions are declared before any body refers to one. */
+    bool declared = true;
+    for (size_t i = 0; i < num_files; i++)
+        declared = mcc_codegen_declare_definitions(cg, asts[i]) && declared;
+
     /* Add all ASTs to the same module */
-    for (size_t i = 0; i < num_files; i++) {
+    for (size_t i = 0; declared && i < num_files; i++) {
         if (ctx->options.verbose) {
             fprintf(stderr, "Generating code: %s\n", files[i]);
         }

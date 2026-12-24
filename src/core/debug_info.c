@@ -214,7 +214,7 @@ anvil_debug_type_t *anvil_debug_type_base(anvil_module_t *mod, const char *name,
 anvil_error_t anvil_debug_type_set_decimal(anvil_debug_type_t *type, unsigned digits, int scale, anvil_debug_decimal_sign_t sign)
 {
     if (!type || type->kind != ANVIL_DEBUG_TYPE_BASE || !digits || !anvil_debug_encoding_is_decimal(type->encoding) || sign < ANVIL_DEBUG_SIGN_NONE ||
-        sign >= ANVIL_DEBUG_SIGN_COUNT ||
+        sign >= ANVIL_DEBUG_SIGN_END ||
         (type->encoding == ANVIL_DEBUG_ENCODING_PACKED_DECIMAL && sign != ANVIL_DEBUG_SIGN_NONE && sign != ANVIL_DEBUG_SIGN_TRAILING_SEPARATE) ||
         digits > decimal_capacity(type, sign))
         return rejected(type ? type->module : NULL, __func__);

@@ -7,6 +7,7 @@
 
 #include "codegen_internal.h"
 #include "builtins.h"
+#include <limits.h>
 
 anvil_memory_access_t codegen_memory_access(mcc_type_t *type)
 {
@@ -23,12 +24,12 @@ anvil_memory_access_t codegen_memory_access(mcc_type_t *type)
     return access;
 }
 
-anvil_value_t *codegen_object_address(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *object)
+anvil_value_t *codegen_object_address(mcc_codegen_t *cg, anvil_value_t *object)
 {
     if (!object || !anvil_value_is_global(object))
         return object;
     anvil_value_t *zero = anvil_const_i64(cg->anvil_ctx, 0);
-    return anvil_build_gep(cg->anvil_ctx, codegen_type(cg, type), object, &zero, 1, "global.addr");
+    return anvil_build_gep(cg->anvil_ctx, anvil_value_get_type(object), object, &zero, 1, "global.addr");
 }
 
 anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const char *name)
@@ -103,6 +104,93 @@ static mcc_type_t *codegen_callee_function_type(mcc_ast_node_t *func_expr)
     return type && type->kind == TYPE_FUNCTION ? type : NULL;
 }
 
+/* The type a call of the unprototyped `function` passes its arguments by:
+ * each one, after the default argument promotions (C11 6.5.2.2p6), as a
+ * named parameter of the promoted type. */
+static mcc_type_t *codegen_unprototyped_call_type(mcc_codegen_t *cg, mcc_ast_node_t *expr, mcc_type_t *function)
+{
+    size_t count = expr->data.call_expr.num_args;
+    if (count > INT_MAX) {
+        mcc_error_at(cg->mcc_ctx, expr->location, "too many call arguments");
+        return NULL;
+    }
+    mcc_func_param_t *params = NULL;
+    mcc_func_param_t **tail = &params;
+    for (size_t i = 0; i < count; i++) {
+        mcc_func_param_t *param = mcc_alloc(cg->mcc_ctx, sizeof(*param));
+        if (!param)
+            return NULL;
+        param->type = codegen_default_arg_type(cg, expr->data.call_expr.args[i]->type);
+        if (!param->type)
+            return NULL;
+        *tail = param;
+        tail = &param->next;
+    }
+    return mcc_type_function(cg->types, function->data.function.return_type, params, (int)count, false);
+}
+
+/* The address of the function `callee` designates as a pointer to the
+ * ANVIL function type `call`, for a call of that type or a designator of
+ * it.  A function symbol gives its function, a direct call when the
+ * function was declared with that type (another declaration of it, or a
+ * call without a prototype, may have a different one) and else a bitcast
+ * of it to a pointer to `call`, an indirect call.  Another callee is its
+ * value, cast the same way for a call without a prototype
+ * (`unprototyped`). */
+static anvil_value_t *codegen_callee(mcc_codegen_t *cg, mcc_ast_node_t *callee, anvil_type_t *call, bool unprototyped)
+{
+    mcc_symbol_t *symbol = callee->kind == AST_IDENT_EXPR ? callee->data.ident_expr.symbol : NULL;
+    anvil_value_t *function = NULL;
+    anvil_type_t *declared = NULL;
+    if (symbol && symbol->kind == SYM_FUNC) {
+        anvil_func_t *declaration = codegen_get_or_declare_func(cg, symbol, call, &declared);
+        function = declaration ? anvil_func_get_value(declaration) : NULL;
+        if (function && anvil_types_equal(declared, call))
+            return function;
+    } else {
+        function = codegen_expr(cg, callee);
+        if (!unprototyped)
+            return function;
+    }
+    anvil_type_t *pointer = function ? anvil_type_ptr(cg->anvil_ctx, call) : NULL;
+    if (!pointer)
+        return NULL;
+    if (anvil_types_equal(anvil_value_get_type(function), pointer))
+        return function;
+    return anvil_build_bitcast(cg->anvil_ctx, function, pointer, "callee.cast");
+}
+
+/* A function designator is the function's address with the designator's
+ * type (the one its declaration had where it appears), though the function
+ * was declared with another: an unprototyped call's, or another
+ * declaration's. */
+static anvil_value_t *codegen_function_designator(mcc_codegen_t *cg, mcc_ast_node_t *expr)
+{
+    mcc_symbol_t *symbol = expr->data.ident_expr.symbol;
+    anvil_type_t *type = codegen_type(cg, expr->type ? expr->type : symbol->type);
+    return type ? codegen_callee(cg, expr, type, false) : NULL;
+}
+
+anvil_value_t *codegen_global_address(mcc_codegen_t *cg, mcc_symbol_t *symbol, const char *name, bool constant)
+{
+    const mcc_symbol_t *object = symbol->entity ? symbol->entity : symbol;
+    anvil_type_t *type = codegen_type(cg, codegen_object_type(cg, object));
+    anvil_value_t *global = type ? codegen_get_or_add_global(cg, codegen_link_name(symbol, name), type, codegen_symbol_linkage(symbol)) : NULL;
+    anvil_type_t *own = global ? codegen_type(cg, codegen_object_type(cg, symbol)) : NULL;
+    if (!own)
+        return NULL;
+    bool same = anvil_types_equal(own, anvil_value_get_type(global));
+    anvil_type_t *pointer = same ? NULL : anvil_type_ptr(cg->anvil_ctx, own);
+    if (constant) {
+        anvil_value_t *address = anvil_const_symbol_addr(global);
+        return pointer && address ? anvil_const_ptr_cast(address, pointer) : address;
+    }
+    if (same)
+        return global;
+    anvil_value_t *address = pointer ? codegen_object_address(cg, global) : NULL;
+    return address ? anvil_build_bitcast(cg->anvil_ctx, address, pointer, "extern.cast") : NULL;
+}
+
 /* A call of a standard library routine whose computation is an ANVIL
  * operation: the names are reserved (C11 7.1.3), so unless builtins are off
  * the call may run as that operation, where the target has it.  C asks
@@ -125,7 +213,8 @@ static bool codegen_math_routine(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_
     size_t routine = 0;
     while (name && routine < sizeof(routines) / sizeof(routines[0]) && strcmp(routines[routine].name, name) != 0)
         routine++;
-    if (!name || !function || routine == sizeof(routines) / sizeof(routines[0]) || expr->data.call_expr.num_args != 1)
+    if (!name || !function || function->data.function.is_oldstyle || routine == sizeof(routines) / sizeof(routines[0]) ||
+        expr->data.call_expr.num_args != 1)
         return false;
     mcc_type_t *returned = mcc_type_through_typedefs(function->data.function.return_type);
     mcc_type_t *parameter = mcc_type_through_typedefs(function->data.function.params->type);
@@ -149,7 +238,8 @@ static bool codegen_math_routine(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_
     anvil_block_set_cold(library, true);
     anvil_value_t *slot = codegen_entry_alloca(cg, type, "math.result");
     anvil_value_t *nan = anvil_build_fcmp(cg->anvil_ctx, ANVIL_FCMP_UNO, value, value, "math.nan");
-    anvil_value_t *routine_address = codegen_expr(cg, callee);
+    anvil_type_t *routine_type = codegen_type(cg, function);
+    anvil_value_t *routine_address = routine_type ? codegen_callee(cg, callee, routine_type, false) : NULL;
     anvil_value_t *library_value = NULL;
     *result = NULL;
     if (!library || !end || !slot || !nan || !routine_address || !anvil_build_store(cg->anvil_ctx, value, slot) ||
@@ -752,18 +842,13 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 return codegen_load_object(cg, type, ptr, "load");
             }
             
-            /* For functions, get or declare the function and return its value */
-            if (sym && sym->kind == SYM_FUNC) {
-                anvil_func_t *func = codegen_get_or_declare_func(cg, sym);
-                return anvil_func_get_value(func);
-            }
+            if (sym && sym->kind == SYM_FUNC)
+                return codegen_function_designator(cg, expr);
             
             /* Global variable - create global reference and load */
             if (sym && sym->kind == SYM_VAR) {
-                mcc_type_t *object = codegen_object_type(cg, sym);
-                anvil_type_t *type = codegen_type(cg, object);
-                anvil_value_t *global = codegen_get_or_add_global(cg, codegen_link_name(sym, name), type, codegen_symbol_linkage(sym));
-                return codegen_load_object(cg, object, global, "gload");
+                anvil_value_t *global = codegen_global_address(cg, sym, name, false);
+                return global ? codegen_load_object(cg, codegen_object_type(cg, sym), global, "gload") : NULL;
             }
             
             /* Enum constant - return its integer value */
@@ -937,13 +1022,15 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             
             if (!lhs || !rhs) return NULL;
             
-            /* Handle pointer arithmetic.  Array operands have already
-             * decayed to pointers; their types must decay too. */
+            /* Handle pointer arithmetic.  Array and function operands have
+             * already decayed to pointers; their types must decay too. */
             mcc_type_t *lhs_type = expr->data.binary_expr.lhs->type;
             mcc_type_t *rhs_type = expr->data.binary_expr.rhs->type;
-            if (lhs_type && mcc_type_through_typedefs(lhs_type)->kind == TYPE_ARRAY)
+            mcc_type_kind_t lhs_kind = lhs_type ? mcc_type_through_typedefs(lhs_type)->kind : TYPE_VOID;
+            mcc_type_kind_t rhs_kind = rhs_type ? mcc_type_through_typedefs(rhs_type)->kind : TYPE_VOID;
+            if (lhs_kind == TYPE_ARRAY || lhs_kind == TYPE_FUNCTION)
                 lhs_type = codegen_decay_type(cg, lhs_type);
-            if (rhs_type && mcc_type_through_typedefs(rhs_type)->kind == TYPE_ARRAY)
+            if (rhs_kind == TYPE_ARRAY || rhs_kind == TYPE_FUNCTION)
                 rhs_type = codegen_decay_type(cg, rhs_type);
             
             if ((op == BINOP_ADD || op == BINOP_SUB) && lhs_type && lhs_type->kind == TYPE_POINTER) {
@@ -967,9 +1054,9 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                     lhs = codegen_convert_value(cg, lhs, lhs_type, rhs_type,
                                                 "null.cast");
                     lhs_type = rhs_type;
-                } else if (mcc_type_is_pointer(lhs_type) &&
-                           mcc_type_is_pointer(rhs_type) &&
-                           !mcc_type_is_same(lhs_type, rhs_type)) {
+                } else if (mcc_type_is_pointer(lhs_type) && mcc_type_is_pointer(rhs_type) &&
+                           !anvil_types_equal(anvil_value_get_type(lhs), anvil_value_get_type(rhs))) {
+                    /* Compatible C types may lower to different ones: int (*)() and int (*)(int). */
                     rhs = codegen_convert_value(cg, rhs, rhs_type, lhs_type,
                                                 "ptr.cmp.cast");
                     rhs_type = lhs_type;
@@ -1196,6 +1283,9 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 }
                 case UNOP_DEREF: {
                     anvil_value_t *ptr = codegen_expr(cg, expr->data.unary_expr.operand);
+                    /* *p of a function pointer designates the function, whose value is its address. */
+                    if (expr->type && mcc_type_through_typedefs(expr->type)->kind == TYPE_FUNCTION)
+                        return ptr;
                     return codegen_load_object(cg, expr->type, ptr, "deref");
                 }
                 case UNOP_ADDR: {
@@ -1204,8 +1294,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                     /* A generic selection designates its selected association. */
                     while (operand && operand->kind == AST_GENERIC_EXPR)
                         operand = operand->data.generic_expr.selected_expr;
-                    bool object = operand && operand->kind == AST_IDENT_EXPR && !mcc_type_is_function(mcc_type_through_typedefs(operand->type));
-                    return object ? codegen_object_address(cg, operand->type, address) : address;
+                    return operand && operand->kind == AST_IDENT_EXPR ? codegen_object_address(cg, address) : address;
                 }
                 case UNOP_PRE_INC:
                 case UNOP_PRE_DEC:
@@ -1381,9 +1470,14 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 codegen_memory_routine(cg, expr, &routine_result))
                 return routine_result;
 
-            anvil_value_t *func = codegen_expr(cg, expr->data.call_expr.func);
-            mcc_type_t *callee_type =
-                codegen_callee_function_type(expr->data.call_expr.func);
+            mcc_type_t *callee_type = codegen_callee_function_type(callee_node);
+            bool unprototyped = callee_type && callee_type->data.function.is_oldstyle;
+            if (unprototyped)
+                callee_type = codegen_unprototyped_call_type(cg, expr, callee_type);
+            anvil_type_t *call_type = callee_type ? codegen_type(cg, callee_type) : NULL;
+            anvil_value_t *func = call_type ? codegen_callee(cg, callee_node, call_type, unprototyped) : NULL;
+            if (!func)
+                return NULL;
             anvil_abi_value_plan_t result_plan;
             if (!callee_type || !codegen_abi_plan(cg, callee_type->data.function.return_type, true, &result_plan))
                 return NULL;
@@ -1578,16 +1672,13 @@ static anvil_value_t *codegen_lvalue_node(mcc_codegen_t *cg, mcc_ast_node_t *exp
             anvil_value_t *ptr = codegen_find_local_object(cg, sym, name);
             if (ptr) return ptr;
 
-            /* A function designator: its address is the function. */
+            /* &f is the function's address, the value of its designator. */
             if (sym && sym->kind == SYM_FUNC)
-                return anvil_func_get_value(codegen_get_or_declare_func(cg, sym));
+                return codegen_function_designator(cg, expr);
             
             /* Global variable - return global reference */
-            if (sym && sym->kind == SYM_VAR) {
-                anvil_type_t *type = codegen_type(cg, codegen_object_type(cg, sym));
-                anvil_value_t *global = codegen_get_or_add_global(cg, codegen_link_name(sym, name), type, codegen_symbol_linkage(sym));
-                return global;
-            }
+            if (sym && sym->kind == SYM_VAR)
+                return codegen_global_address(cg, sym, name, false);
             
             return NULL;
         }

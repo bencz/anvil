@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "asm_text.h"
+#include "../src/backend/common/dwarf_abbrev.h"
 
 static int failures;
 
@@ -26,29 +27,27 @@ static int failures;
 
 enum { COUNTER_LINE = 1, ADD_LINE = 2, SUM_LINE = 3, RETURN_LINE = 4, TWICE_LINE = 5 };
 
-/* dwarf.c's abbreviation codes of a local and a parameter, with and
- * without a location, of a bit-field member, of a function with children,
- * and of its variants (the code plus the variant times ABBREV_CODES, the
- * number of codes): a global declared without a source file (UNDECLARED, 1), a function
- * type without parameters and an empty unit (CHILDLESS, 2) and a function without a source
- * line or variables (both, 3). */
-enum { ABBREV_CODES = 37 };
+/* The abbreviation codes the entries take (dwarf_abbrev.h: a code plus its
+ * variant times ABBREV_COUNT): a local and a parameter, with and without a
+ * location, a bit-field member, a function with children, a global declared
+ * without a source file, a function type without parameters and an empty
+ * unit (childless), and a function without a source line or variables. */
 enum {
-    LOCAL_LOCATED = 5,
-    LOCAL_UNLOCATED = 6,
-    PARAMETER_LOCATED = 7,
-    PARAMETER_UNLOCATED = 8,
-    FUNCTION = 3,
-    BITFIELD = 22,
-    GLOBAL_UNDECLARED = 9 + ABBREV_CODES,
-    SUBROUTINE_CHILDLESS = 26 + 2 * ABBREV_CODES,
-    SUBROUTINE_VOID_CHILDLESS = 27 + 2 * ABBREV_CODES,
-    STRUCT_CHILDLESS = 14 + 2 * ABBREV_CODES,
-    UNION_ANONYMOUS_CHILDLESS = 18 + 2 * ABBREV_CODES,
-    ENUM_CHILDLESS = 33 + 2 * ABBREV_CODES,
-    UNIT_CHILDLESS = 1 + 2 * ABBREV_CODES,
-    UNIT_NO_LANGUAGE_CHILDLESS = 2 + 2 * ABBREV_CODES,
-    FUNCTION_VOID_UNDECLARED_CHILDLESS = 4 + 3 * ABBREV_CODES,
+    LOCAL_LOCATED = ABBREV_VARIABLE,
+    LOCAL_UNLOCATED = ABBREV_VARIABLE_NO_LOCATION,
+    PARAMETER_LOCATED = ABBREV_PARAMETER,
+    PARAMETER_UNLOCATED = ABBREV_PARAMETER_NO_LOCATION,
+    FUNCTION = ABBREV_FUNCTION,
+    BITFIELD = ABBREV_BITFIELD,
+    GLOBAL_UNDECLARED = ABBREV_GLOBAL + VARIANT_UNDECLARED * ABBREV_COUNT,
+    SUBROUTINE_CHILDLESS = ABBREV_SUBROUTINE + VARIANT_CHILDLESS * ABBREV_COUNT,
+    SUBROUTINE_VOID_CHILDLESS = ABBREV_SUBROUTINE_VOID + VARIANT_CHILDLESS * ABBREV_COUNT,
+    STRUCT_CHILDLESS = ABBREV_STRUCT + VARIANT_CHILDLESS * ABBREV_COUNT,
+    UNION_ANONYMOUS_CHILDLESS = ABBREV_UNION_ANONYMOUS + VARIANT_CHILDLESS * ABBREV_COUNT,
+    ENUM_CHILDLESS = ABBREV_ENUM + VARIANT_CHILDLESS * ABBREV_COUNT,
+    UNIT_CHILDLESS = ABBREV_UNIT + VARIANT_CHILDLESS * ABBREV_COUNT,
+    UNIT_NO_LANGUAGE_CHILDLESS = ABBREV_UNIT_NO_LANGUAGE + VARIANT_CHILDLESS * ABBREV_COUNT,
+    FUNCTION_VOID_UNDECLARED_CHILDLESS = ABBREV_FUNCTION_VOID + (VARIANT_UNDECLARED | VARIANT_CHILDLESS) * ABBREV_COUNT,
 };
 
 /* One type of each kind. */
@@ -438,6 +437,9 @@ static void test_api(void)
               anvil_debug_type_set_decimal(string, 4, 0, ANVIL_DEBUG_SIGN_LEADING_OVERPUNCH) == ANVIL_OK &&
               anvil_debug_type_set_decimal(string, 4, 0, (anvil_debug_decimal_sign_t)(ANVIL_DEBUG_SIGN_TRAILING_SEPARATE + 1)) == ANVIL_ERR_INVALID_ARG,
           "a separate sign takes a character of the digits'; a known sign");
+    CHECK(anvil_debug_type_set_decimal(string, 4, 0, (anvil_debug_decimal_sign_t)false) == ANVIL_ERR_INVALID_ARG &&
+              anvil_debug_type_set_decimal(string, 4, 0, (anvil_debug_decimal_sign_t)true) == ANVIL_ERR_INVALID_ARG,
+          "a bool is no sign position");
     anvil_debug_type_t *params[] = {integer, foreign};
     CHECK(!anvil_debug_type_function(mod, integer, params, 2, false, true) && !anvil_debug_type_function(mod, foreign, NULL, 0, false, true) &&
               !anvil_debug_type_function(mod, integer, NULL, 1, false, true),

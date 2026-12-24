@@ -19,8 +19,10 @@ headers define them as macros. `<assert.h>` defines `assert` anew from
 `NDEBUG` at each inclusion and reports through the target's C library
 (`anvil_target_assert.h`: glibc's `__assert_fail`, the UCRT's `_assert`,
 Darwin's `__assert_rtn`).
-Before C23 a function declared with `()` has no prototype, and `-g`
-describes its type as unprototyped; C23's rule is `MCC_FEAT_EMPTY_PARAMS_VOID`.
+Before C23 a function declared with `()` has no prototype: a call passes any
+arguments, each after the default argument promotions, and `-g` describes its
+type as unprototyped. C23's rule is `MCC_FEAT_EMPTY_PARAMS_VOID`: `()` declares
+no parameters, as `(void)` does.
 
 Accepted aliases are `c2x`, `c18`, `gnu90`, `gnu9x` and `gnu1x`.
 

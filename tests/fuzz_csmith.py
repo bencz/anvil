@@ -201,7 +201,7 @@ class Tools:
     def mcc_command(self, config, level, source, assembly, extra=()):
         prefix = ["valgrind", "-q", "--error-exitcode=%d" % VALGRIND_ERROR, "--leak-check=no"] if self.valgrind else []
         flags = ["-I" + str(self.csmith_include), *config["mcc_flags"], *extra]
-        return prefix + run_qemu.mcc_command(self.mcc, config["arch"], "c99", level, source, assembly, flags)
+        return prefix + run_qemu.mcc_command(self.mcc, config["arch"], "c99", level, [source], assembly, flags)
 
     def check_timeout(self, config, kind):
         """The longest one interestingness check of a reduction may take: the sum of its stages' limits."""

@@ -38,10 +38,12 @@ void codegen_add_local(mcc_codegen_t *cg, const char *name, anvil_value_t *value
 
 /* Get or create global variable reference */
 anvil_value_t *codegen_get_or_add_global(mcc_codegen_t *cg, const char *name, anvil_type_t *type, anvil_linkage_t linkage);
-/* Linkage of a file-scope symbol: internal for `static`. */
+/* Linkage of a file-scope symbol (of a block-scope one, its entity's):
+ * internal for `static`. */
 anvil_linkage_t codegen_symbol_linkage(const mcc_symbol_t *sym);
-/* Assembly name of a file-scope symbol (unique for internal linkage in a
- * multi-file compilation); `name` when the symbol has none. */
+/* Assembly name of a file-scope symbol (of a block-scope one, its
+ * entity's; unique for internal linkage in a multi-file compilation);
+ * `name` when the symbol has none. */
 const char *codegen_link_name(const mcc_symbol_t *sym, const char *name);
 /* The type of the object a variable symbol names: the symbol's own, except
  * that an array of unknown size takes the file-scope declaration's size
@@ -90,15 +92,13 @@ bool codegen_block_has_terminator(mcc_codegen_t *cg);
  * Function Management (codegen.c)
  * ============================================================ */
 
-/* Find function by symbol */
-anvil_func_t *codegen_find_func(mcc_codegen_t *cg, mcc_symbol_t *sym);
-
-/* Add function mapping */
-void codegen_add_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_func_t *func);
-
-/* Get or declare a function; a standard library routine gets the effects C
- * fixes for it. */
-anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym);
+/* Get or declare the function `sym` names (its entity, for a block-scope
+ * declaration); *declared (when not NULL) receives the ANVIL type it was
+ * declared with.  A first declaration takes the definition's type when
+ * the unit defines the function, the type of the call `call` declaring an
+ * unprototyped one, else the symbol's.  A standard library routine gets
+ * the effects C fixes for it. */
+anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_type_t *call, anvil_type_t **declared);
 
 /* The standard routine an external function symbol declares (with its
  * standard shape, builtins on), or NULL. */
@@ -237,10 +237,24 @@ void codegen_global_var(mcc_codegen_t *cg, mcc_ast_node_t *var);
  * loads from its initializer. */
 bool codegen_object_is_readonly(const mcc_type_t *type);
 /* A first-class pointer to `object`: an ANVIL global is an addressable
- * memory object whose value type is the object's type (`type`), so its
- * address is a zero GEP of it, a block-scope static's included; any other
- * value already is one. */
-anvil_value_t *codegen_object_address(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *object);
+ * memory object whose value type is the object's type, so its address is a
+ * zero GEP of it, a block-scope static's included; any other value already
+ * is one. */
+anvil_value_t *codegen_object_address(mcc_codegen_t *cg, anvil_value_t *object);
+/* The address of the object with static storage `symbol` names, in the
+ * global of its entity (one per object, mcc_symbol_t.entity), as a pointer
+ * to `symbol`'s own type (codegen_object_type): another declaration of the
+ * object, the one whose initializer fixed the global's type or a
+ * block-scope extern, may give it another compatible type, which lowers to
+ * another type (int (*)() and the object's int (*)(int)).  `constant`: a
+ * constant expression, for a static initializer; else an instruction's
+ * value. */
+anvil_value_t *codegen_global_address(mcc_codegen_t *cg, mcc_symbol_t *symbol, const char *name, bool constant);
+/* Declares the global a file-scope object definition with an initializer
+ * defines, with that definition's type, before any body or other
+ * declaration refers to the object: the initializer fixes the type the
+ * global stores. */
+bool codegen_declare_initialized_global(mcc_codegen_t *cg, mcc_ast_node_t *var);
 
 anvil_value_t *codegen_load_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *pointer, const char *name);
 bool codegen_store_object(mcc_codegen_t *cg, mcc_type_t *type, anvil_value_t *value, anvil_value_t *pointer);

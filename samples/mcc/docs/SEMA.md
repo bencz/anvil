@@ -475,8 +475,9 @@ it the composite), so `sizeof t` there is rejected; code generation still
 uses the composite. The open cases are listed in doc/REVIEW.md (R261).
 
 Code generation declares each such object once, with its final type:
-`codegen_object_type` gives a variable symbol's type with the file-scope
-composite's size when the symbol's own array type has none (a block-scope
+`codegen_object_type` gives a variable symbol's type with the composite's size
+(the linked declaration's, else the file-scope symbol's) when the symbol's own
+array type has none (a block-scope
 `extern`, or a use before the sizing declaration; a block-scope object
 without linkage is another object and keeps its own type), and
 `codegen_expr_object_type` applies it to an identifier expression, so every
@@ -534,10 +535,54 @@ declaration hides a local of the same name (C11 6.2.1p4), and `int c = 1;
 ```c
 /* Check:
    - Callee is function or pointer to function
-   - Argument count matches (unless variadic)
+   - Argument count matches (unless variadic or unprototyped)
    - Argument types are compatible with parameter types
 */
 ```
+
+A function without a prototype (`()` before C23, or an implicit C89
+declaration, which only a call of an undeclared identifier makes, C89 3.3.2.2)
+takes any arguments, each after the default argument promotions
+(C11 6.5.2.2p6). A later prototype becomes the symbol's type, the composite
+type (C11 6.2.7p3), so the calls after it are checked against it
+(`mcc_symtab_define`). A block-scope function declaration (an implicit one,
+or `extern`) records the declaration of the function it names
+(`mcc_symtab_linked_declaration`: the visible one, else the file-scope one, else an earlier block-scope one of
+the unit) in
+`mcc_symbol_t.entity` (C11 6.2.2p4); its type must be compatible with that
+declaration's (C11 6.2.7p2), and it takes that declaration's prototype when it
+has none and that declaration is visible where it stands (C11 6.2.7p4; one in
+another block only has to agree). Every call argument must have a complete object type
+(C11 6.5.2.2p4).
+
+Several input files share one file scope: a declaration with external linkage
+in a later unit names the same symbol as an earlier unit's. A unit's `static`
+declaration of a name an earlier unit declared names another entity (C11
+6.2.2p2): `mcc_symtab_hide_earlier_unit` takes the earlier symbol out of name
+lookup until the unit closes. `mcc_symtab_close_unit` then removes the unit's
+internal-linkage symbols, which get the link name `<name>.<unit>`, and puts the
+hidden ones back. A block-scope `extern` object declaration links to the
+declaration `mcc_symtab_linked_declaration` finds, as a block-scope function
+declaration does, so it takes that object's link name and linkage in code
+generation (`codegen_link_name`, `codegen_symbol_linkage`): in a unit with a
+`static` object of its name it names that object, and its type must be compatible with that object's. A
+block-scope declaration with linkage is recorded (`mcc_symtab_record_block_linkage`): a later block-scope
+declaration of the unit links to the first one of the name that links to no earlier one, and a later file-scope
+one must agree with it (`mcc_symtab_block_declaration`) and may not be `static` when a block-scope one of the unit
+gave the name external linkage, whether it linked to nothing or to an earlier unit's declaration
+(`mcc_symtab_block_external`, C11 6.2.2p7, `sema_declare_static`); nor may a function be declared `static` after
+the unit declared it with external linkage at file scope. A declaration with linkage that names, through its
+linkage, an earlier declaration of the other kind, an object for a function or a function for an object, is
+rejected (`mcc_symtab_kind_conflict`, `sema_check_linkage_kind`): the file-scope one, a block-scope one of the
+unit, or for an external declaration an earlier unit's block-scope one with external linkage. Code generation reaches such a
+declaration through its symbol, not a local of its name (`codegen_find_local_object`, above). A function
+designator is its function's address as `f`, `&f` or `*f` (C11 6.3.2.1p4), in an expression and in a file-scope
+initializer, and dereferencing a function pointer gives the function back. An object with static storage has one
+ANVIL global, declared with the type of its definition with an initializer when it has one
+(`mcc_codegen_declare_definitions`, before any body), else of its first declaration; every declaration accesses it
+through its own type, the global's address cast when the two compatible types lower to two ANVIL types (an `extern int
+(*fp)();` before `int (*fp)(int) = inc;`, in a block, at file scope or in another unit; `codegen_global_address`, which also gives the constant
+address a static initializer takes, cast with `anvil_const_ptr_cast`).
 
 ### Member Access
 

@@ -615,6 +615,17 @@ static void test_target_layout_relocations(void)
               anvil_global_set_initializer(selected_slot, slot_addr),
               "typed VTable slot relocation should construct for every target");
 
+        /* A function's address viewed as a pointer to another function
+         * type (C's `int (*)()` initialized with `int f(int)`). */
+        anvil_type_t *other_params[] = { anvil_type_i64(ctx) };
+        anvil_type_t *other_method = anvil_type_func(ctx, anvil_type_i32(ctx), other_params, 1, false);
+        anvil_value_t *cast_address = address && other_method
+            ? anvil_const_ptr_cast(address, anvil_type_ptr(ctx, other_method)) : NULL;
+        anvil_value_t *cast_slot = cast_address
+            ? anvil_module_add_global(mod, "cast_slot", cast_address->type, ANVIL_LINK_EXTERNAL) : NULL;
+        CHECK(cast_slot && anvil_global_set_initializer(cast_slot, cast_address),
+              "a function address cast to another function pointer type should construct for every target");
+
         anvil_value_t *string_init = anvil_const_string(ctx, "dispatch");
         anvil_value_t *string_ptr = string_init
             ? anvil_module_add_global(mod, "dispatch_name", string_init->type,
@@ -645,6 +656,12 @@ static void test_target_layout_relocations(void)
                                    ? "DC    AD(MVTABLE+8)"
                                    : "DC    A(MVTABLE+4)"),
                       "HLASM typed GEP relocation must retain its addend");
+                const char *cast_word = cases[c].pointer_size == 8 ? "EQU   *\n         DC    AD(MTARGET)\n"
+                                                                   : "EQU   *\n         DC    A(MTARGET)\n";
+                const char *cast_label = strstr(text, "ALIAS C'cast_slot'");
+                const char *cast_data = cast_label ? strstr(cast_label, "EQU   *\n") : NULL;
+                CHECK(cast_data && strncmp(cast_data, cast_word, strlen(cast_word)) == 0,
+                      "HLASM function address cast must relocate to the function");
                 CHECK(strstr(text, cases[c].pointer_size == 8
                                    ? "DC    AD(AVG00000)"
                                    : "DC    A(AVG00000)"),
@@ -663,6 +680,10 @@ static void test_target_layout_relocations(void)
                                    ? "\t.quad mvtable+8\n"
                                    : "\t.long mvtable+4\n"),
                       "GNU typed GEP relocation must retain its addend");
+                CHECK(strstr(text, cases[c].pointer_size == 8
+                                   ? "cast_slot:\n\t.quad mtarget\n"
+                                   : "cast_slot:\n\t.long mtarget\n"),
+                      "GNU function address cast must relocate to the function");
                 CHECK(strstr(text, cases[c].pointer_size == 8
                                    ? "\t.quad .Lanvil_global_string_0\n"
                                    : "\t.long .Lanvil_global_string_0\n"),

@@ -317,6 +317,9 @@ anvil_type_t *codegen_type(mcc_codegen_t *cg, mcc_type_t *type)
         case TYPE_UNION:
             return codegen_record_type(cg, type);
         case TYPE_FUNCTION: {
+            /* Each call lowers its callee's type: lower each one once. */
+            if (type->anvil_cached)
+                return type->anvil_cached;
             anvil_abi_value_plan_t result_plan;
             if (!codegen_abi_plan(cg, type->data.function.return_type, true, &result_plan))
                 return NULL;
@@ -363,9 +366,10 @@ anvil_type_t *codegen_type(mcc_codegen_t *cg, mcc_type_t *type)
                 return NULL;
             }
             
-            return anvil_type_func_attrs(cg->anvil_ctx, ret_type, param_types, attrs,
-                                         (size_t)num_params + hidden,
-                                         type->data.function.is_variadic, ANVIL_CC_DEFAULT);
+            type->anvil_cached = anvil_type_func_attrs(cg->anvil_ctx, ret_type, param_types, attrs,
+                                                       (size_t)num_params + hidden,
+                                                       type->data.function.is_variadic, ANVIL_CC_DEFAULT);
+            return type->anvil_cached;
         }
         default:
             mcc_error(cg->mcc_ctx,

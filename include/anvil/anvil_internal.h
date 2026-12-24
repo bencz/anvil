@@ -1060,7 +1060,6 @@ anvil_type_t *anvil_type_create(anvil_ctx_t *ctx, anvil_type_kind_t kind);
 /* The integer type of `bits` (8, 16, 32 or 64) bits, signed or not; NULL for another width. */
 anvil_type_t *anvil_type_int_of_width(anvil_ctx_t *ctx, unsigned bits, bool is_signed);
 void anvil_type_free(anvil_type_t *type);
-bool anvil_types_equal(const anvil_type_t *lhs, const anvil_type_t *rhs);
 bool anvil_sem_binary_types(anvil_op_t op, const anvil_type_t *lhs,
                             const anvil_type_t *rhs,
                             const anvil_type_t *result);

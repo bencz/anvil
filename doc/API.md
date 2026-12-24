@@ -1440,14 +1440,23 @@ anvil_type_t *func_type = anvil_type_func(ctx, i32, params, 2, false);
 ### Type Query Functions
 
 ```c
-anvil_type_kind_t anvil_type_get_kind(anvil_type_t *type);
-size_t anvil_type_get_size(anvil_type_t *type);
-size_t anvil_type_get_align(anvil_type_t *type);
+size_t anvil_type_size(anvil_type_t *type);
+unsigned anvil_type_bit_width(const anvil_type_t *type);
+size_t anvil_type_align(anvil_type_t *type);
+size_t anvil_type_preferred_align(anvil_type_t *type);
+bool anvil_type_is_bool(anvil_type_t *type);
 bool anvil_type_is_integer(anvil_type_t *type);
-bool anvil_type_is_float(anvil_type_t *type);
+bool anvil_type_is_floating(anvil_type_t *type);
+bool anvil_type_is_signed(anvil_type_t *type);
 bool anvil_type_is_pointer(anvil_type_t *type);
-bool anvil_type_is_aggregate(anvil_type_t *type);
+bool anvil_type_is_union(const anvil_type_t *type);
+bool anvil_types_equal(const anvil_type_t *lhs, const anvil_type_t *rhs);
 ```
+
+Derived types are not unique: two constructions of `ptr<i32>`, or of one
+function type, may be different pointers. `anvil_types_equal` compares them by
+structure (an identified struct only equals itself); a front end uses it, for example, to tell whether a
+callee's type is the one a call needs or a `bitcast` must convert it.
 
 ## IR Builder API
 
@@ -1642,7 +1651,9 @@ anvil_value_t *anvil_build_gep(anvil_ctx_t *ctx, anvil_type_t *type,
                                 const char *name);
 ```
 Typed Get Element Pointer. `type` is the source element type and must match the
-base address. At least one index is required. The first index steps over source
+base address: what a pointer points to, or a global's value type (a global of
+type `ptr<i32>` takes source `ptr<i32>`, as loads and stores of it do). At least
+one index is required. The first index steps over source
 objects (`index * sizeof(type)`); later indices descend arrays or structs.
 Array indices may be dynamic. Struct indices must be in-range integer constants.
 The result pointer type is inferred from the final walked element.
@@ -1883,6 +1894,7 @@ anvil_value_t *anvil_const_gep(anvil_value_t *base,
                                 anvil_type_t *source_type,
                                 anvil_value_t **indices,
                                 size_t num_indices);
+anvil_value_t *anvil_const_ptr_cast(anvil_value_t *base, anvil_type_t *ptr_type);
 ```
 
 `anvil_const_zero` is the zero of a sized scalar, pointer, decimal, array
@@ -1916,6 +1928,10 @@ structs containing them inherit that ownership and reject mixed modules.
 `anvil_const_gep` validates every integer index through the target DataLayout,
 retains symbol provenance, and checks its signed byte addend against the target
 address width. This is the supported representation for static VTables.
+`anvil_const_ptr_cast` views such an address through another pointer type
+(`(void *)&object`, or a function's address as a pointer to another function
+type); with no index it needs no sized source type, so a function's address
+casts as well.
 
 ## Global Variables API
 
@@ -2548,7 +2564,8 @@ leave the type unchanged. A refused argument sets the context's error
   or last digit (overpunch), or a character before or after the digits
   (separate), as COBOL's `SIGN LEADING` and `SIGN TRAILING`, with or without
   `SEPARATE`, place it; a packed decimal's is the half byte after its
-  digits (`TRAILING_SEPARATE`), or none for an unsigned one. Until then a
+  digits (`TRAILING_SEPARATE`), or none for an unsigned one. The sign values
+  start at 2, so a `bool` passed for one is rejected. Until then a
   packed decimal holds two digits a byte but the sign's half byte and is
   signed, a numeric string a digit a byte and is unsigned, both of scale 0.
 - A structure or union has a size and members (NULL name: anonymous), each at

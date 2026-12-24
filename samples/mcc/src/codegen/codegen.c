@@ -208,6 +208,8 @@ anvil_value_t *codegen_find_global(mcc_codegen_t *cg, const char *name)
 
 const char *codegen_link_name(const mcc_symbol_t *sym, const char *name)
 {
+    if (sym && sym->entity)
+        sym = sym->entity;
     return sym && sym->link_name ? sym->link_name : name;
 }
 
@@ -217,9 +219,10 @@ mcc_type_t *codegen_object_type(mcc_codegen_t *cg, const mcc_symbol_t *sym)
         return sym->type;
     mcc_type_t *type = mcc_type_through_typedefs(sym->type);
     /* A block-scope extern, or a file-scope declaration before the one
-     * that sizes the array: the file-scope symbol holds the composite.  A
-     * block-scope object without linkage names another object. */
-    mcc_symbol_t *file = mcc_symtab_lookup(cg->symtab, sym->name);
+     * that sizes the array: the declaration it links to, else the
+     * file-scope symbol, holds the composite.  A block-scope object without
+     * linkage names another object. */
+    mcc_symbol_t *file = sym->entity ? sym->entity : mcc_symtab_lookup(cg->symtab, sym->name);
     if (file != sym && sym->storage != STORAGE_EXTERN)
         return sym->type;
     mcc_type_t *composite = file && file->kind == SYM_VAR ? mcc_type_through_typedefs(file->type) : NULL;
@@ -236,6 +239,8 @@ mcc_type_t *codegen_expr_object_type(mcc_codegen_t *cg, const mcc_ast_node_t *ex
 
 anvil_linkage_t codegen_symbol_linkage(const mcc_symbol_t *sym)
 {
+    if (sym && sym->entity)
+        sym = sym->entity;
     return sym && sym->storage == STORAGE_STATIC
         ? ANVIL_LINK_INTERNAL : ANVIL_LINK_EXTERNAL;
 }
@@ -373,17 +378,30 @@ bool codegen_block_has_terminator(mcc_codegen_t *cg)
  * Function Management
  * ============================================================ */
 
-anvil_func_t *codegen_find_func(mcc_codegen_t *cg, mcc_symbol_t *sym)
+/* The table entry of the function `sym` names: its own, else that of
+ * another symbol of its link name (one external name is one function of
+ * the module).  False when the function is not declared yet. */
+static bool codegen_find_func(mcc_codegen_t *cg, const mcc_symbol_t *sym, size_t *index)
 {
     for (size_t i = 0; i < cg->num_funcs; i++) {
         if (cg->funcs[i].sym == sym) {
-            return cg->funcs[i].func;
+            *index = i;
+            return true;
         }
     }
-    return NULL;
+    const char *link = codegen_link_name(sym, sym->name);
+    for (size_t i = 0; i < cg->num_funcs; i++) {
+        const mcc_symbol_t *other = cg->funcs[i].sym;
+        if (strcmp(codegen_link_name(other, other->name), link) == 0) {
+            *index = i;
+            return true;
+        }
+    }
+    return false;
 }
 
-void codegen_add_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_func_t *func)
+/* Add function mapping: `sym` names `func`, declared with `type`. */
+static void codegen_add_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_func_t *func, anvil_type_t *type)
 {
     if (cg->num_funcs >= cg->cap_funcs) {
         size_t new_cap;
@@ -396,6 +414,7 @@ void codegen_add_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_func_t *func)
     }
     cg->funcs[cg->num_funcs].sym = sym;
     cg->funcs[cg->num_funcs].func = func;
+    cg->funcs[cg->num_funcs].type = type;
     cg->num_funcs++;
 }
 
@@ -625,7 +644,7 @@ bool codegen_call_returns(mcc_codegen_t *cg, mcc_ast_node_t *callee)
     const mcc_symbol_t *sym = callee && callee->kind == AST_IDENT_EXPR ? callee->data.ident_expr.symbol : NULL;
     if (!sym || sym->kind != SYM_FUNC)
         return true;
-    if (sym->is_noreturn)
+    if (sym->is_noreturn || (sym->entity && sym->entity->is_noreturn))
         return false;
     int routine = codegen_library_routine(cg, sym);
     return routine < 0 || library_routines[routine].returns;
@@ -645,21 +664,48 @@ bool codegen_call_returns_twice(mcc_ast_node_t *callee)
     return false;
 }
 
-anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym)
+/* The type the first declaration of the function `sym` takes: its
+ * definition's when the unit defines it (the definition then gives that
+ * declaration its body); for a function without a prototype, the type of
+ * the call declaring it (`call`); else the symbol's type. */
+static anvil_type_t *codegen_declaration_type(mcc_codegen_t *cg, const mcc_symbol_t *sym, anvil_type_t *call)
 {
-    /* Check if already declared */
-    anvil_func_t *func = codegen_find_func(cg, sym);
-    if (func) return func;
+    mcc_ast_node_t *definition = sym->is_defined ? sym->ast_node : NULL;
+    if (definition && definition->kind == AST_FUNC_DECL && definition->data.func_decl.declared_type)
+        return codegen_type(cg, definition->data.func_decl.declared_type);
+    mcc_type_t *type = mcc_type_through_typedefs(sym->type);
+    if (call && type && type->kind == TYPE_FUNCTION && type->data.function.is_oldstyle)
+        return call;
+    return codegen_type(cg, sym->type);
+}
 
-    /* Create function type */
-    anvil_type_t *func_type = codegen_type(cg, sym->type);
+anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym, anvil_type_t *call, anvil_type_t **declared)
+{
+    if (sym->entity)
+        sym = sym->entity;
+    size_t index;
+    if (codegen_find_func(cg, sym, &index)) {
+        anvil_func_t *func = cg->funcs[index].func;
+        anvil_type_t *type = cg->funcs[index].type;
+        if (cg->funcs[index].sym != sym)
+            codegen_add_func(cg, sym, func, type);
+        if (declared)
+            *declared = type;
+        return func;
+    }
+
+    anvil_type_t *func_type = codegen_declaration_type(cg, sym, call);
+    if (!func_type)
+        return NULL;
 
     /* Declare the function with its final linkage: a static function used
      * before its definition must not be declared external first. */
-    func = anvil_func_declare_linkage(cg->anvil_mod,
-                                      codegen_link_name(sym, sym->name),
-                                      func_type, codegen_symbol_linkage(sym));
-    int routine = func ? codegen_library_routine(cg, sym) : -1;
+    anvil_func_t *func = anvil_func_declare_linkage(cg->anvil_mod,
+                                                    codegen_link_name(sym, sym->name),
+                                                    func_type, codegen_symbol_linkage(sym));
+    if (!func)
+        return NULL;
+    int routine = codegen_library_routine(cg, sym);
     if (routine >= 0)
     {
         unsigned effects = library_routines[routine].effects;
@@ -668,8 +714,9 @@ anvil_func_t *codegen_get_or_declare_func(mcc_codegen_t *cg, mcc_symbol_t *sym)
         anvil_func_set_effects(func, effects);
         anvil_func_set_argument_memory_only(func, library_routines[routine].arguments_only);
     }
-    codegen_add_func(cg, sym, func);
-
+    codegen_add_func(cg, sym, func, func_type);
+    if (declared)
+        *declared = func_type;
     return func;
 }
 
@@ -685,16 +732,40 @@ void codegen_debug_loc(mcc_codegen_t *cg, mcc_location_t loc)
     anvil_set_debug_loc(cg->anvil_ctx, file, loc.line > 0 ? (unsigned)loc.line : 0, loc.column > 0 ? (unsigned)loc.column : 0);
 }
 
+static void declare_definition(mcc_codegen_t *cg, mcc_ast_node_t *decl)
+{
+    if (!decl)
+        return;
+    if (decl->kind == AST_FUNC_DECL && decl->data.func_decl.is_definition && decl->data.func_decl.symbol)
+        codegen_get_or_declare_func(cg, decl->data.func_decl.symbol, NULL, NULL);
+    else if (decl->kind == AST_VAR_DECL)
+        codegen_declare_initialized_global(cg, decl);
+    else if (decl->kind == AST_DECL_LIST)
+        for (size_t i = 0; i < decl->data.decl_list.num_decls; i++)
+            declare_definition(cg, decl->data.decl_list.decls[i]);
+}
+
+bool mcc_codegen_declare_definitions(mcc_codegen_t *cg, mcc_ast_node_t *ast)
+{
+    if (!ast || ast->kind != AST_TRANSLATION_UNIT)
+        return false;
+    if (!cg->anvil_mod && !codegen_create_module(cg)) {
+        mcc_error(cg->mcc_ctx, "cannot create the ANVIL module: %s", anvil_ctx_get_error(cg->anvil_ctx));
+        return false;
+    }
+    for (size_t i = 0; i < ast->data.translation_unit.num_decls; i++)
+        declare_definition(cg, ast->data.translation_unit.decls[i]);
+    return !mcc_has_errors(cg->mcc_ctx);
+}
+
 bool mcc_codegen_generate(mcc_codegen_t *cg, mcc_ast_node_t *ast)
 {
     if (!ast || ast->kind != AST_TRANSLATION_UNIT) {
         return false;
     }
 
-    if (!codegen_create_module(cg)) {
-        mcc_error(cg->mcc_ctx, "cannot create the ANVIL module: %s", anvil_ctx_get_error(cg->anvil_ctx));
+    if (!mcc_codegen_declare_definitions(cg, ast))
         return false;
-    }
 
     /* Generate code for all declarations */
     for (size_t i = 0; i < ast->data.translation_unit.num_decls; i++) {

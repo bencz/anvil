@@ -2,8 +2,8 @@
 """Execute MCC-built code for a Linux target under QEMU user mode: atomics (where
 the target has a runtime variant), a vector kept across a call in a register
 calls preserve (where qemu runs the target's vector unit), scalar variadic C ABI
-interoperability with Clang, and with --corpus the MCC execution corpus compared
-with Clang's build.
+interoperability with Clang, and with --corpus the MCC execution corpus and the
+multi-file linkage program compared with Clang's build.
 
 Requires a host ANVIL archive/MCC, Clang, a linker for the target (LLD, or the
 GNU linker where LLD lacks the ABI), the target's Linux sysroot and its QEMU.
@@ -75,9 +75,9 @@ def link_command(cc, arch, sysroot, objects, binary, triple="", linker=""):
         runtime / "libc_nonshared.a", *support[-1:], runtime / "crtn.o", "-o", binary]
 
 
-def mcc_command(mcc, arch, standard, level, source, assembly, flags=()):
-    """MCC compiling one C source to assembly for an architecture (TARGETS[...]["mcc"])."""
-    return [mcc, "-arch=" + arch, "-std=" + standard, "-O" + level, "-I" + str(ROOT / "samples/mcc/includes"), *flags, source, "-o", assembly]
+def mcc_command(mcc, arch, standard, level, sources, assembly, flags=()):
+    """MCC compiling C sources, one program, to assembly for an architecture (TARGETS[...]["mcc"])."""
+    return [mcc, "-arch=" + arch, "-std=" + standard, "-O" + level, "-I" + str(ROOT / "samples/mcc/includes"), *flags, *sources, "-o", assembly]
 
 
 def qemu_command(qemu, sysroot, cpu=""):
@@ -184,7 +184,7 @@ def main():
             source = sources / ("scalar_variadic_" + role + ".c")
             assembly = args.out / (name + ".s")
             generated[role] = args.out / (name + ".o")
-            command = mcc_command(args.mcc, target["mcc"], "c99", opt, source, assembly, mcc_flags)
+            command = mcc_command(args.mcc, target["mcc"], "c99", opt, [source], assembly, mcc_flags)
             if not run(name, "codegen", command) or not run(name, "assemble", compiler + ["-c", assembly, "-o", generated[role]]):
                 generated[role] = None
 
@@ -198,45 +198,52 @@ def main():
             if link(name, [caller, callee], binary):
                 execute(name, binary)
 
+    def compare(stem, sources, standard):
+        """MCC's build of `sources`, one program, against Clang's, at every optimization level."""
+        name = "corpus_" + stem
+        reference = args.out / (name + "_reference")
+        host = (args.arch, stem) in HOST_REFERENCE
+        if host:
+            print(name, "reference built for the host:", HOST_REFERENCE[(args.arch, stem)], flush=True)
+            built = run(name + "_reference", "build", [args.cc, "-w", "-std=" + standard, *sources, "-lm", "-o", reference])
+        else:
+            built = link(name + "_reference", ["-std=" + standard, *sources], reference)
+        if not built:
+            return
+        try:
+            expected = subprocess.run([str(part) for part in ([] if host else qemu) + [reference]], capture_output=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            results.append(dict(name=name, stage="reference-timeout", exit=124))
+            return
+
+        for opt in LEVELS:
+            test = name + "_O" + opt
+            assembly = args.out / (test + ".s")
+            binary = args.out / test
+            command = mcc_command(args.mcc, target["mcc"], standard, opt, sources, assembly, mcc_flags)
+            if not run(test, "codegen", command) or not link(test, [assembly], binary):
+                continue
+            try:
+                observed = subprocess.run([str(part) for part in qemu + [binary]], capture_output=True, timeout=30)
+                equal = (observed.returncode, observed.stdout, observed.stderr) == (expected.returncode, expected.stdout, expected.stderr)
+                output = observed.stdout + observed.stderr
+            except subprocess.TimeoutExpired:
+                equal = False
+                output = b"TIMEOUT\n"
+            (args.out / (test + "_compare.log")).write_bytes(output)
+            (args.out / (name + "_reference.log")).write_bytes(expected.stdout + expected.stderr)
+            results.append(dict(name=test, stage="compare", exit=0 if equal else 1))
+            print(test, "compare", "PASS" if equal else "FAIL", flush=True)
+
     if args.corpus:
         for source in sorted((ROOT / "samples/mcc/tests/exec").glob("*.c")):
             standard = next((value for value in ("c89", "c11", "c23") if "_" + value in source.stem), "c99")
             if "_gnu" in source.stem:
                 standard = "gnu99"
-            name = "corpus_" + source.stem
-            reference = args.out / (name + "_reference")
-            host = (args.arch, source.stem) in HOST_REFERENCE
-            if host:
-                print(name, "reference built for the host:", HOST_REFERENCE[(args.arch, source.stem)], flush=True)
-                built = run(name + "_reference", "build", [args.cc, "-w", "-std=" + standard, source, "-lm", "-o", reference])
-            else:
-                built = link(name + "_reference", ["-std=" + standard, source], reference)
-            if not built:
-                continue
-            try:
-                expected = subprocess.run([str(part) for part in ([] if host else qemu) + [reference]], capture_output=True, timeout=30)
-            except subprocess.TimeoutExpired:
-                results.append(dict(name=name, stage="reference-timeout", exit=124))
-                continue
-
-            for opt in LEVELS:
-                test = name + "_O" + opt
-                assembly = args.out / (test + ".s")
-                binary = args.out / test
-                command = mcc_command(args.mcc, target["mcc"], standard, opt, source, assembly, mcc_flags)
-                if not run(test, "codegen", command) or not link(test, [assembly], binary):
-                    continue
-                try:
-                    observed = subprocess.run([str(part) for part in qemu + [binary]], capture_output=True, timeout=30)
-                    equal = (observed.returncode, observed.stdout, observed.stderr) == (expected.returncode, expected.stdout, expected.stderr)
-                    output = observed.stdout + observed.stderr
-                except subprocess.TimeoutExpired:
-                    equal = False
-                    output = b"TIMEOUT\n"
-                (args.out / (test + "_compare.log")).write_bytes(output)
-                (args.out / (name + "_reference.log")).write_bytes(expected.stdout + expected.stderr)
-                results.append(dict(name=test, stage="compare", exit=0 if equal else 1))
-                print(test, "compare", "PASS" if equal else "FAIL", flush=True)
+            compare(source.stem, [source], standard)
+        # Linkage across the units of one compilation (samples/mcc/tests/run_multi_file_linkage.sh).
+        units = ROOT / "samples/mcc/tests/multi_file_linkage"
+        compare("multi_file_linkage", [units / (unit + ".c") for unit in ("first", "second", "third")], "c99")
 
     (args.out / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     failures = sum(result["exit"] != 0 for result in results)

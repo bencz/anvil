@@ -125,6 +125,7 @@ test-codegen-multifile: $(TARGET) | $(TEST_OUTPUT_DIR)
 		-o $(TEST_OUTPUT_DIR)/multi_file 2>/dev/null || { echo "LINK FAILED"; exit 1; }; \
 	$(TEST_OUTPUT_DIR)/multi_file; status=$$?; \
 	if [ $$status -eq 170 ]; then echo "OK"; else echo "WRONG EXIT STATUS: $$status"; exit 1; fi
+	@sh $(TESTDIR)/run_multi_file_linkage.sh ./$(TARGET) $(TEST_OUTPUT_DIR)/multi_file_linkage
 	@echo ""
 
 # ============================================================

@@ -40,6 +40,15 @@ struct mcc_symbol {
      * Internal-linkage symbols of a closed translation unit get a name
      * unique within the combined output. */
     const char *link_name;
+
+    /* A block-scope declaration of a function or an `extern` object: the
+     * declaration of the entity it names (C11 6.2.2p4), NULL when there was
+     * none to link to. */
+    mcc_symbol_t *entity;
+
+    /* The last translation unit that declared it (the count of units
+     * closed before it). */
+    unsigned unit;
     
     /* For variables: stack offset or global name */
     union {
@@ -102,6 +111,18 @@ struct mcc_symtab {
     mcc_context_t *ctx;
     mcc_scope_t *current;       /* Current scope */
     mcc_scope_t *global;        /* Global/file scope */
+
+    /* The translation unit being analyzed, and the earlier units' symbols
+     * its internal-linkage declarations hide until it closes. */
+    unsigned unit;
+    mcc_symbol_t *hidden;
+
+    /* Every unit's block-scope declarations with linkage, in order: the
+     * unit's later declarations of their names link to them and must agree
+     * with them, and an external one names the entity of every unit. */
+    mcc_symbol_t **block_linked;
+    size_t block_linked_count;
+    size_t block_linked_capacity;
     
     /* Type context */
     mcc_type_context_t *types;
@@ -124,10 +145,48 @@ mcc_symbol_t *mcc_symtab_define(mcc_symtab_t *symtab, const char *name,
                                  mcc_location_t loc);
 mcc_symbol_t *mcc_symtab_lookup(mcc_symtab_t *symtab, const char *name);
 
+/* The earlier declaration of `kind` a block-scope declaration of `name`
+ * with linkage links to (C11 6.2.2p4): the visible one when it has linkage
+ * (a function, a file-scope object or a linked block-scope one), else the
+ * file-scope one, else an earlier block-scope one of the unit (in another
+ * block); NULL when there is none.  Call it before defining the new
+ * declaration. */
+mcc_symbol_t *mcc_symtab_linked_declaration(mcc_symtab_t *symtab, const char *name, mcc_sym_kind_t kind);
+
+/* Records `sym`, a block-scope object declaration with linkage (the
+ * block-scope functions are recorded by mcc_symtab_define); false when it
+ * cannot be recorded. */
+bool mcc_symtab_record_block_linkage(mcc_symtab_t *symtab, mcc_symbol_t *sym);
+
+/* The first block-scope declaration of `name` and `kind` of the unit that
+ * a file-scope declaration of it, declared after it, must agree with (C11
+ * 6.2.7p2); NULL when there is none. */
+mcc_symbol_t *mcc_symtab_block_declaration(mcc_symtab_t *symtab, const char *name, mcc_sym_kind_t kind);
+
+/* A block-scope declaration of `name` and `kind` of the unit with external
+ * linkage (it links to no internal declaration), which a later file-scope
+ * `static` declaration of the name contradicts (C11 6.2.2p7); NULL when
+ * there is none. */
+mcc_symbol_t *mcc_symtab_block_external(mcc_symtab_t *symtab, const char *name, mcc_sym_kind_t kind);
+
+/* The earlier declaration with linkage that a declaration of `name` and
+ * `kind` with linkage (`external`: external linkage) would name though it
+ * declares the other kind, an object for a function or a function for an
+ * object (C11 6.2.2, 6.2.7p2): a file-scope one, a block-scope one of the
+ * unit or, for an external declaration, an earlier unit's block-scope one
+ * with external linkage; NULL when there is none.  Call it before defining
+ * the new declaration. */
+mcc_symbol_t *mcc_symtab_kind_conflict(mcc_symtab_t *symtab, const char *name, mcc_sym_kind_t kind, bool external);
+
 /* Ends translation unit `unit` of a multi-file compilation: its
  * internal-linkage objects and functions leave the shared file scope and
  * receive the unique link name "<name>.<unit>". */
 void mcc_symtab_close_unit(mcc_symtab_t *symtab, unsigned unit);
+
+/* Before a file-scope `static` declaration of `name`: an earlier unit's
+ * file-scope declaration of it has external linkage and names another
+ * entity (C11 6.2.2p2), so it leaves name lookup until this unit closes. */
+void mcc_symtab_hide_earlier_unit(mcc_symtab_t *symtab, const char *name);
 mcc_symbol_t *mcc_symtab_lookup_current(mcc_symtab_t *symtab, const char *name);
 
 /* Tag namespace operations */
