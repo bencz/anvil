@@ -351,7 +351,9 @@ interrupt is printed only where the linkage guarantees the mask off
   `arch/s390/include/asm/processor.h` sets `PSW_USER_BITS`, which holds no
   `PSW_MASK_PM` bit). clang and GCC print `AR`, `AHI` and `LCR` for wrapping
   C adds and negations. The Linux form keeps `AHI`/`AHIK`, whose condition
-  code 0 means a zero result, so a test of the sum against zero reads it.
+  code 0 means a zero result, so a test of the sum against zero reads it;
+  it negates into another register by `LCGR` from the source, and adds or
+  subtracts a sign-extended word by `AGFR`/`SGFR` (see below).
 - The MVS arena linkage does not: z/OS MVS Programming, Assembler Services
   Guide (SA23-1368), says only that the mask bits "are usually off" when
   MVS gives a program control, Language Environment sets them per language
@@ -362,7 +364,8 @@ interrupt is printed only where the linkage guarantees the mask off
   negative constant (the extended immediates, z9; any 32-bit constant, as
   the Linux form takes `AFI`/`AGFI` beyond a halfword), else `LHI R0,c` and
   `ALR` (no literal, of which a long function or a far branch would need
-  too many); a zero result sets their condition code 2, which no zero test
+  too many), and before the z196 a 64-bit add into another register is
+  `LA`/`LAY` (below); a zero result sets their condition code 2, which no zero test
   reads, except a counted loop's far step (`SLFI`/`SLGFI` of 1, or `LHI R0,-1`
   and `ALR`), which branches on it. A negation is the complement (`X`/`XG`
   of a literal of ones) plus one (`ALFI`, or `AL` of a literal), then
@@ -458,9 +461,12 @@ logical immediate forms the MVS linkage takes are not planned as chains). The S/
 these instructions, so S/390 word pairs keep `CLR` and the separate add.
 On z/Architecture a word zero-extended for a 64-bit add (either operand)
 or subtract (its right operand) is that instruction's `ALGFR`/`SLGFR`,
-with no `LLGFR` (a sign extension has only the arithmetic `AGFR`/`SGFR`,
-which the printer avoids as it does `AGR`); not where the result's
-register holds the word but not the other operand. A multiply by 2^k
+with no `LLGFR`; a sign-extended one is `AGFR`/`SGFR`, arithmetic forms
+taken only where the program mask is off (`overflow_masked`), and never
+in a carry chain, whose carry they do not leave (MVS keeps `LGFR` and the
+logical add); not where the result's register holds the word but not the
+other operand, and the add then reads its other operand from a register
+(a load is not also folded into it as `ALG`). A multiply by 2^k
 into another register is one `SLLG` (or `SLLK` with distinct operands)
 from its source. The high
 half of a product (`UMULH`/`SMULH`, which division by a constant uses) goes
@@ -481,6 +487,21 @@ less than the division (`anvil_systemz_division_cost`): z/Architecture prices
 (`LR`, `SRDA`, `DR`, `LR` and the divisor's load), as their `MR` row counts
 instructions, and keep a signed division; an unsigned one, a 32-step loop
 without a logical divide, takes the corrected `MR`.
+Both z/Architecture forms run in AMODE 64, where `LA` and `LAY` compute the
+whole 64-bit sum, wrapping, without touching the condition code or raising
+any interrupt (`systemz_address_fills`). On a model before the
+distinct-operands facility, a 64-bit add into a register other than its
+operand's is one of them (`systemz_add_address`): `LA` or `LAY` of a
+constant that is a displacement (`LAY` needs the long-displacement
+facility, z990), `LA d,0(x,y)` of two registers, neither of them R0; not a
+carry chain's add, whose carry the chain reads from `ALGR`'s condition
+code. From the z196 `AGHIK`, `ALGHSIK` and `ALGRK` do it. The 32-bit adds
+keep their forms, as `LA` would change the upper half that the 64-bit
+models' 32-bit instructions keep; the S/370, S/370-XA and S/390 targets
+take none of this, as their `LA` truncates the sum to the 24 or 31 bits of
+the addressing mode. A floating negation or absolute value
+names its source (`LCDBR`, `LPDBR`, the HFP `LCDR`, `LPDR` and short
+forms, on every family), as the integer negation does where the program mask is off.
 Conditions are branch masks over condition codes 0 (equal), 1 (low), 2
 (high) and 3 (unordered, BFP only: an HFP compare never sets it, so the
 unordered predicates of an HFP compare hold exactly where their ordered

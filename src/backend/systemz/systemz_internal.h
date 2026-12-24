@@ -89,8 +89,9 @@ bool anvil_systemz_indexed_displacement(anvil_backend_t *be, int64_t displacemen
  * and loads the other on condition (LOCGR, or a branch around a copy),
  * and with the distinct-operands facility (z196) an add of a constant
  * writes another register in one instruction (AHIK, or ALHSIK where the
- * linkage does not keep the overflow mask off); without it the add needs
- * a copy. */
+ * linkage does not keep the overflow mask off); without it a 32-bit add
+ * needs a copy, and as the hook takes no width the 64-bit add's LA or LAY
+ * (systemz_add_address) does not count. */
 bool anvil_systemz_select_spreads_constant_adds(anvil_backend_t *be);
 /* LOCR and LOCGR (load on condition, z196) select general registers;
  * before them a select copies one arm and branches around the other. */
@@ -323,11 +324,13 @@ struct systemz_emit {
      * it needs a 20-bit displacement. */
     size_t load_target;
     anvil_mir_vreg_t load_other;
-    /* A zero-extended word the add or subtract at widen_target adds
-     * (subtracts) from its 32-bit register (ALGFR, SLGFR) to widen_other:
-     * the extension prints nothing (SIZE_MAX: none). */
+    /* A word, zero-extended or with widen_sign sign-extended, the add or
+     * subtract at widen_target adds (subtracts) from its 32-bit register
+     * (ALGFR, SLGFR, AGFR, SGFR) to widen_other: the extension prints
+     * nothing (SIZE_MAX: none). */
     size_t widen_target;
     anvil_mir_vreg_t widen_other, widen_source;
+    bool widen_sign;
     /* Carry chains and steps (anvil_mir_isel_carry_next): the condition
      * code of a logical add, subtract or compare holds the carry (a
      * subtract's: no borrow), which ALCR or SLBR at the step reads. */
@@ -734,6 +737,10 @@ void systemz_emit_load_imm(systemz_emit_t *emit, int reg, int64_t imm);
 /* The physical register of an allocated vreg; general register `reg` set to frame byte `offset`'s address. */
 int systemz_phys_reg(systemz_emit_t *emit, anvil_mir_vreg_t vreg);
 void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset);
+/* dst = base + index + disp (index NULL: none) by LA, or LAY past its
+ * 12-bit displacement (the caller checks systemz_displacement_fits);
+ * neither touches the condition code. */
+void systemz_load_address(systemz_emit_t *emit, const char *dst, int64_t disp, const char *index, const char *base);
 
 /* Decimal operations in the decimal instructions (asm/hlasm_decimal.c): whether they take `routine` on its
  * operands' types (as anvil_decimal_mir_imm orders them), the frame storage one works in, and its printing. */

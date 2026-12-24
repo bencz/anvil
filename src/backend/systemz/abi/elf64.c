@@ -576,11 +576,11 @@ static void elf_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_t
     systemz_op(emit, "NILL", "%s,%u", systemz_temp(emit, 0), (unsigned)(UINT16_MAX & ~(align - 1)));
     systemz_op(emit, "SGR", "%s,%s", sp, systemz_temp(emit, 0));
     if (systemz_short_displacement(emit->outgoing_values_offset)) {
-        systemz_op(emit, "LA", "%s,%d(%s%s)", dst, emit->outgoing_values_offset, systemz_no_index(emit), sp);
+        systemz_load_address(emit, dst, emit->outgoing_values_offset, NULL, sp);
         return;
     }
     systemz_emit_load_imm(emit, 1, emit->outgoing_values_offset);
-    systemz_op(emit, "LA", "%s,0(%s,%s)", dst, systemz_temp(emit, 1), sp);
+    systemz_load_address(emit, dst, 0, systemz_temp(emit, 1), sp);
 }
 
 /* The stack pointer copied out, or set back (the area calls use at its

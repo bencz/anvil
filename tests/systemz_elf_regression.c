@@ -1823,7 +1823,7 @@ static void test_wrapping_arithmetic_never_interrupts(void)
         const char *absent[3];
     } cases[] = {
         {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z196, false, {"\tahik\t", "\tahi\t", "\tlcgr\t", NULL}, {"\talhsik\t", "\tslfi\t", "\txg\t"}},
-        {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z900, true, {"\taghi\t%r3,5", "\taghi\t%r3,-9", "\tlcgr\t", NULL}, {"\talgr\t", "\tslgfi\t", "\txg\t"}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z900, true, {"\tla\t%r3,5(%r2)", "\taghi\t%r3,-9", "\tlcgr\t", NULL}, {"\talgr\t", "\tslgfi\t", "\txg\t"}},
         {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z196, false, {"         ALHSIK R", "         SLFI  R", "         ALGFI R", "         LTGR  R"},
          {"AHIK  ", "AHI   ", "LCGR  "}},
         {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z196, true, {"         ALGHSIK R", "         SLGFI R", "         ALGFI R", "         LTGR  R"},
@@ -1833,7 +1833,7 @@ static void test_wrapping_arithmetic_never_interrupts(void)
         {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, false, {"         LHI   R0,5\n         ALR   R", "         LHI   R0,-9\n         ALR   R",
                                                                              "         ALG   R", "=FD'1'"},
          {"AHI   ", "LCGR  ", "ALFI  "}},
-        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, true, {"         LGHI  R0,5\n         ALGR  R", "         LGHI  R0,-9\n         ALGR  R",
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, true, {"         LA    R3,5(,R2)", "         LGHI  R0,-9\n         ALGR  R",
                                                                             "         ALG   R", "         LTGR  R"},
          {"AGHI  ", "LCGR  ", "ALGFI "}},
         {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_S390_G5, false, {"         LHI   R0,5\n         ALR   R", "         X     R", "=X'FFFFFFFF'", "         AL    R"},
@@ -1895,6 +1895,237 @@ static void test_wrapping_arithmetic_never_interrupts(void)
     }
 }
 
+/* Operations into a register other than their operand's, with no copy
+ * first: a 64-bit add before the distinct-operands facility as LA or LAY
+ * (AMODE 64 sums the whole register), a negation by LCGR from its source
+ * where the program mask is off, LCDBR and LPDBR from theirs, and a word
+ * sign-extended into a doubleword add or subtract as AGFR or SGFR there.
+ * The sums, the negation and the signs keep their operands live past the
+ * result. */
+static anvil_module_t *distinct_module(anvil_ctx_t *ctx)
+{
+    anvil_module_t *mod = anvil_module_create(ctx, "distinct");
+    anvil_type_t *i64 = anvil_type_i64(ctx), *i32 = anvil_type_i32(ctx), *f64 = anvil_type_f64(ctx);
+    anvil_type_t *pair[] = {i64, i64}, *one[] = {i64}, *real[] = {f64}, *mixed[] = {i64, i32};
+    anvil_func_t *fn = anvil_func_create(mod, "sums", anvil_type_func(ctx, i64, pair, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *a = anvil_func_get_param(fn, 0), *b = anvil_func_get_param(fn, 1);
+    anvil_value_t *less = anvil_build_add(ctx, a, anvil_const_i64(ctx, -7), "less");
+    anvil_value_t *both = anvil_build_add(ctx, a, b, "both");
+    anvil_value_t *mix = anvil_build_xor(ctx, anvil_build_mul(ctx, less, both, "m"), anvil_build_mul(ctx, a, b, "n"), "mix");
+    CHECK(anvil_build_ret(ctx, mix), "the sums should build");
+    fn = anvil_func_create(mod, "negated", anvil_type_func(ctx, i64, one, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    a = anvil_func_get_param(fn, 0);
+    CHECK(anvil_build_ret(ctx, anvil_build_mul(ctx, anvil_build_neg(ctx, a, "minus"), a, "square")), "the negation should build");
+    fn = anvil_func_create(mod, "signs", anvil_type_func(ctx, f64, real, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *x = anvil_func_get_param(fn, 0);
+    anvil_value_t *minus = anvil_build_fmul(ctx, anvil_build_fneg(ctx, x, "minus"), x, "m");
+    CHECK(anvil_build_ret(ctx, anvil_build_fmul(ctx, minus, anvil_build_fabs(ctx, x, "size"), "r")), "the signs should build");
+    static const char *const widened[] = {"widened_up", "widened_down"};
+    for (int i = 0; i < 2; i++) {
+        fn = anvil_func_create(mod, widened[i], anvil_type_func(ctx, i64, mixed, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+        a = anvil_func_get_param(fn, 0);
+        anvil_value_t *word = anvil_build_sext(ctx, anvil_func_get_param(fn, 1), i64, "word");
+        anvil_value_t *sum = i ? anvil_build_sub(ctx, a, word, "down") : anvil_build_add(ctx, a, word, "up");
+        CHECK(anvil_build_ret(ctx, sum), "the widened sum should build");
+    }
+    return mod;
+}
+
+static void test_operations_into_another_register(void)
+{
+    static const struct {
+        anvil_abi_t abi;
+        anvil_cpu_model_t cpu;
+        const char *present[6];
+        const char *absent[4];
+    } cases[] = {
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, {"\tlay\t%r", ",-7(%r2)\n", "\tla\t%r", ",0(%r3,%r2)\n", "\tlcgr\t%r", "\tagfr\t%r"},
+         {"\taghi\t", "\tlgfr\t", "\tlgr\t", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, {"\tsgfr\t%r", "\tlcdbr\t%f", "\tlpdbr\t%f", NULL}, {"\tlcdbr\t%f0,%f0", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z900, {"\tla\t%r", "\taghi\t%r", "\tagfr\t%r", NULL}, {"\tlay\t", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z196, {"\taghik\t%r", "\talgrk\t%r", "\tagfr\t%r", NULL}, {"\tla\t", "\tlay\t", NULL}},
+        {ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10, {"         LAY   R", ",-7(,R2)\n", "         LA    R", ",0(R3,R2)\n", "         LGFR  R", NULL},
+         {"         AGFR  ", "         SGFR  ", "         LCGR  ", NULL}},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        int before = failures;
+        anvil_ctx_t *ctx = systemz_ctx(ANVIL_ARCH_ZARCH, cases[c].abi, cases[c].cpu, ANVIL_FP_UNSPECIFIED);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = distinct_module(ctx);
+        char *text = codegen(mod, "the operations into another register should emit");
+        for (int i = 0; i < 6 && cases[c].present[i]; i++)
+            check_contains(text, cases[c].present[i], "an operation writes another register without a copy first");
+        for (int i = 0; i < 4 && cases[c].absent[i]; i++)
+            check_absent(text, cases[c].absent[i], "an operation into another register takes no copy or excluded form");
+        const char *negation = text ? strstr(text, "\tlcdbr\t%f") : NULL;
+        int dst = -1, src = -1;
+        if (negation)
+            CHECK(sscanf(negation, "\tlcdbr\t%%f%d,%%f%d", &dst, &src) == 2 && dst != src, "a floating negation names its source register");
+        dump_on_failure(before, failures != before && text ? text : NULL);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* The kept forms: a carry chain's add sets the condition code its ALCGR
+ * reads (never LA, whatever register it writes; never AGFR for a widened
+ * word, nor SGFR in a borrow chain), a 32-bit add keeps the upper half
+ * (never LA), and an add whose
+ * extended word one fold takes reads its loaded operand from a register
+ * (the extension printed before the load, the load not folded into it). */
+static anvil_module_t *kept_forms_module(anvil_ctx_t *ctx, int shape)
+{
+    anvil_module_t *mod = anvil_module_create(ctx, "kept");
+    anvil_type_t *u64 = anvil_type_u64(ctx), *u32 = anvil_type_u32(ctx);
+    if (shape == 5) {
+        anvil_type_t *params[] = {u64, anvil_type_i32(ctx), u64, u64, anvil_type_ptr(ctx, u64)};
+        anvil_func_t *fn = anvil_func_create(mod, "borrow", anvil_type_func(ctx, u64, params, 5, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+        anvil_value_t *a = anvil_func_get_param(fn, 0), *word = anvil_func_get_param(fn, 1);
+        anvil_value_t *wide = anvil_build_sext(ctx, word, u64, "wide");
+        anvil_value_t *below = anvil_build_cmp_ult(ctx, a, wide, "below");
+        anvil_value_t *low = anvil_build_sub(ctx, a, wide, "low");
+        anvil_value_t *borrow = anvil_build_zext(ctx, below, u64, "borrow");
+        anvil_value_t *high = anvil_build_sub(ctx, anvil_build_sub(ctx, anvil_func_get_param(fn, 2), borrow, "partial"), anvil_func_get_param(fn, 3), "high");
+        anvil_build_store(ctx, high, anvil_func_get_param(fn, 4));
+        anvil_value_t *square = anvil_build_zext(ctx, anvil_build_mul(ctx, word, word, "square"), u64, "wide_square");
+        CHECK(anvil_build_ret(ctx, anvil_build_xor(ctx, anvil_build_mul(ctx, low, a, "kept"), square, "mix")), "the borrow chain should build");
+        return mod;
+    }
+    if (shape >= 3) {
+        anvil_type_t *params[] = {shape == 3 ? anvil_type_i32(ctx) : u32, anvil_type_ptr(ctx, u64)};
+        anvil_func_t *fn = anvil_func_create(mod, "loaded", anvil_type_func(ctx, u64, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+        anvil_value_t *word = anvil_func_get_param(fn, 0);
+        anvil_value_t *wide = shape == 3 ? anvil_build_sext(ctx, word, u64, "wide") : anvil_build_zext(ctx, word, u64, "wide");
+        anvil_value_t *value = anvil_build_load(ctx, u64, anvil_func_get_param(fn, 1), "value");
+        anvil_value_t *sum = anvil_build_add(ctx, wide, value, "sum");
+        anvil_value_t *square = anvil_build_zext(ctx, anvil_build_mul(ctx, word, word, "square"), u64, "kept");
+        CHECK(anvil_build_ret(ctx, anvil_build_xor(ctx, sum, square, "mix")), "the loaded sum should build");
+        return mod;
+    }
+    if (shape == 2) {
+        anvil_type_t *pair[] = {u32, u32};
+        anvil_func_t *fn = anvil_func_create(mod, "words", anvil_type_func(ctx, u32, pair, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+        anvil_value_t *a = anvil_func_get_param(fn, 0), *b = anvil_func_get_param(fn, 1);
+        anvil_value_t *less = anvil_build_add(ctx, a, anvil_const_u32(ctx, 9), "less");
+        anvil_value_t *both = anvil_build_add(ctx, a, b, "both");
+        anvil_value_t *mix = anvil_build_xor(ctx, anvil_build_mul(ctx, less, both, "m"), anvil_build_mul(ctx, a, b, "n"), "mix");
+        CHECK(anvil_build_ret(ctx, mix), "the word sums should build");
+        return mod;
+    }
+    anvil_type_t *params[] = {u64, shape ? anvil_type_i32(ctx) : u64, u64, u64, anvil_type_ptr(ctx, u64)};
+    anvil_func_t *fn = anvil_func_create(mod, "chain", anvil_type_func(ctx, u64, params, 5, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *a = anvil_func_get_param(fn, 0), *b = anvil_func_get_param(fn, 1), *word = b;
+    if (shape)
+        b = anvil_build_sext(ctx, b, u64, "wide");
+    anvil_value_t *low = anvil_build_add(ctx, a, b, "low");
+    anvil_value_t *carry = anvil_build_zext(ctx, anvil_build_cmp_ult(ctx, low, a, "carried"), u64, "carry");
+    anvil_value_t *high = anvil_build_add(ctx, anvil_build_add(ctx, anvil_func_get_param(fn, 2), carry, "partial"), anvil_func_get_param(fn, 3), "high");
+    anvil_build_store(ctx, high, anvil_func_get_param(fn, 4));
+    anvil_value_t *kept = anvil_build_mul(ctx, low, a, "kept");
+    if (shape)
+        kept = anvil_build_xor(ctx, kept, anvil_build_zext(ctx, anvil_build_mul(ctx, word, word, "square"), u64, "wide_square"), "mix");
+    CHECK(anvil_build_ret(ctx, kept), "the chain should build");
+    return mod;
+}
+
+static void test_kept_forms(void)
+{
+    static const struct {
+        anvil_abi_t abi;
+        anvil_cpu_model_t cpu;
+        /* 0: a chain with its operand kept, 1: the same of a widened word, 2: 32-bit adds, 3 and 4: a sign or zero extended word and a
+         * load, 5: a borrow chain of a widened word */
+        int shape;
+        const char *present[3];
+        const char *absent[3];
+    } cases[] = {
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z900, 0, {"\talgr\t%r", "\talcgr\t%r", NULL}, {"\tla\t", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, 0, {"\talgr\t%r", "\talcgr\t%r", NULL}, {"\tla\t", NULL}},
+        {ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, 0, {"         ALGR  R", "         ALCGR R", NULL}, {",0(R", NULL}},
+        {ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10, 0, {"         ALGR  R", "         ALCGR R", NULL}, {",0(R", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, 1, {"\tlgfr\t%r", "\talgr\t%r", "\talcgr\t%r"}, {"\tagfr\t", "\tla\t", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z196, 1, {"\tlgfr\t%r", "\talcgr\t%r", NULL}, {"\tagfr\t", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, 2, {"\tahi\t%r", "\talr\t%r", NULL}, {"\tla\t", "\tlay\t", NULL}},
+        {ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10, 2, {"         ALFI  R", "         ALR   R", NULL}, {",9(", ",0(R", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, 3, {"\tlg\t%r", "\tagfr\t%r", NULL}, {"\talg\t", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, 4, {"\tlg\t%r", "\talgfr\t%r", NULL}, {"\talg\t", NULL}},
+        {ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10, 4, {"         LG    R", "         ALGFR R", NULL}, {"         ALG   ", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, 5, {"\tlgfr\t%r", "\tslgr\t%r", "\tslbgr\t%r"}, {"\tsgfr\t", NULL}},
+        {ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z196, 5, {"\tlgfr\t%r", "\tslbgr\t%r", NULL}, {"\tsgfr\t", NULL}},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        int before = failures;
+        anvil_ctx_t *ctx = systemz_ctx(ANVIL_ARCH_ZARCH, cases[c].abi, cases[c].cpu, ANVIL_FP_UNSPECIFIED);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = kept_forms_module(ctx, cases[c].shape);
+        char *text = codegen(mod, "the kept forms should emit");
+        for (int i = 0; i < 3 && cases[c].present[i]; i++)
+            check_contains(text, cases[c].present[i], "a chain's add or a 32-bit add keeps its form");
+        for (int i = 0; i < 3 && cases[c].absent[i]; i++)
+            check_absent(text, cases[c].absent[i], "a chain's add or a 32-bit add takes no address form");
+        dump_on_failure(before, failures != before && text ? text : NULL);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* The HFP negations name their source too, long and short, on every
+ * family; the absolute values of the operand's last use reuse its
+ * register. */
+static void test_hfp_signs_from_their_source(void)
+{
+    static const char *const forms[] = {"         LCDR  F", "         LPDR  F", "         LCER  F", "         LPER  F"};
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+    } models[] = {
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z10},
+        {ANVIL_ARCH_S390, ANVIL_CPU_S390_G5},
+        {ANVIL_ARCH_S370, ANVIL_CPU_S370_BASE},
+    };
+    for (size_t m = 0; m < sizeof(models) / sizeof(models[0]); m++) {
+        int before = failures;
+        anvil_ctx_t *ctx = systemz_ctx(models[m].arch, ANVIL_ABI_DEFAULT, models[m].cpu, ANVIL_FP_HFP);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = anvil_module_create(ctx, "signs");
+        for (int wide = 0; wide < 2; wide++) {
+            anvil_type_t *real = wide ? anvil_type_f64(ctx) : anvil_type_f32(ctx);
+            anvil_type_t *params[] = {real};
+            anvil_func_t *fn = anvil_func_create(mod, wide ? "long" : "short", anvil_type_func(ctx, real, params, 1, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+            anvil_value_t *x = anvil_func_get_param(fn, 0);
+            anvil_value_t *minus = anvil_build_fmul(ctx, anvil_build_fneg(ctx, x, "minus"), x, "m");
+            CHECK(anvil_build_ret(ctx, anvil_build_fmul(ctx, minus, anvil_build_fabs(ctx, x, "size"), "r")), "the HFP signs should build");
+        }
+        char *text = codegen(mod, "the HFP signs should emit");
+        for (int i = 0; i < 4; i++) {
+            const char *at = text ? strstr(text, forms[i]) : NULL;
+            CHECK(at != NULL, "an HFP sign operation is printed");
+            if (!at || i % 2)
+                continue;
+            int dst = -1, src = -1;
+            CHECK(sscanf(at + strlen(forms[i]), "%d,F%d", &dst, &src) == 2 && dst != src, "an HFP negation names its source register");
+        }
+        dump_on_failure(before, failures != before && text ? text : NULL);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* S/370's HFP conversion of a negative word takes its magnitude: the
  * complement plus one from literals (no extended immediates), then LTR,
  * never LCR, whose negation of the most negative word would interrupt. */
@@ -1944,6 +2175,9 @@ int main(void)
 {
     test_aggregate_argument_in_register();
     test_wrapping_arithmetic_never_interrupts();
+    test_operations_into_another_register();
+    test_kept_forms();
+    test_hfp_signs_from_their_source();
     test_bitwise_division_subtracts_logically();
     test_hfp_conversion_negates_logically();
     test_linux_form_is_selected_by_the_abi();

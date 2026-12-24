@@ -129,23 +129,30 @@ static const char *systemz_register_form(const systemz_emit_t *emit, systemz_for
     return systemz_form(form, emit->desc->has_64bit_gprs);
 }
 
+/* Whether the linkage keeps the fixed-point-overflow mask off, so the
+ * arithmetic forms (AHI, LCR, AGFR...) wrap instead of interrupting. */
+static bool systemz_overflow_masked(const systemz_emit_t *emit)
+{
+    return emit->desc->abi_ops->overflow_masked;
+}
+
 /* dst = src + addend, wrapping: a nonzero addend systemz_adds_immediate
  * takes (a signed halfword with src, for the distinct-operands forms; src
  * NULL: dst itself).  Where the linkage keeps the fixed-point-overflow
- * mask off (overflow_masked) AHI/AHIK, or AFI/AGFI's fullword, whose
- * condition code 0 means a zero result (but for a word's -2^31, which sums
- * to zero only overflowing: code 3); elsewhere a logical form, which never
- * interrupts (ALHSIK with distinct operands, ALFI/SLFI with the extended
- * immediates, else the halfword in R0 and ALR: no literal, of which a long
- * function or a far branch's form takes none), whose zero result sets code
- * 2 (a nonzero addend sums to zero only with a carry, and subtracts to it
- * without a borrow).  dst is not R0; LHI needs the immediate-and-relative
- * facility, as the immediates the printer takes do.  The mask of the code
- * that means zero (0: none). */
+ * mask off (systemz_overflow_masked) AHI/AHIK, or AFI/AGFI's fullword,
+ * whose condition code 0 means a zero result (but for a word's -2^31,
+ * which sums to zero only overflowing: code 3); elsewhere a logical form,
+ * which never interrupts (ALHSIK with distinct operands, ALFI/SLFI with
+ * the extended immediates, else the halfword in R0 and ALR: no literal, of
+ * which a long function or a far branch's form takes none), whose zero
+ * result sets code 2 (a nonzero addend sums to zero only with a carry, and
+ * subtracts to it without a borrow).  dst is not R0; LHI needs the
+ * immediate-and-relative facility, as the immediates the printer takes do.
+ * The mask of the code that means zero (0: none). */
 static unsigned systemz_add_constant(systemz_emit_t *emit, const char *dst, const char *src, int64_t addend, bool wide)
 {
     bool halfword = systemz_simm16(addend);
-    if (emit->desc->abi_ops->overflow_masked) {
+    if (systemz_overflow_masked(emit)) {
         if (src)
             systemz_op(emit, systemz_form(SYSTEMZ_ADD_IMMEDIATE_DISTINCT, wide), "%s,%s,%lld", dst, src, (long long)addend);
         else
@@ -172,17 +179,20 @@ static void systemz_complement(systemz_emit_t *emit, const char *reg, bool wide)
     systemz_op(emit, systemz_form(SYSTEMZ_XOR_STORAGE, wide), "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, wide ? 8 : 4, -1, NULL));
 }
 
-/* reg = -reg, wrapping: LCR where the linkage keeps the fixed-point-overflow
- * mask off, else the complement plus one (LCR of the most negative value
- * would interrupt), from literals without the extended immediates (reg
- * may be R0), then LTR, which leaves LCR's condition code (0 for zero, 1
- * negative, 2 positive) for a zero test that reads it. */
-static void systemz_negate(systemz_emit_t *emit, const char *reg, bool wide)
+/* reg = -src (src NULL: reg itself), wrapping: LCR from src where the
+ * linkage keeps the fixed-point-overflow mask off, else src copied, then
+ * the complement plus one (LCR of the most negative value would
+ * interrupt), from literals without the extended
+ * immediates (reg may be R0), then LTR, which leaves LCR's condition code
+ * (0 for zero, 1 negative, 2 positive) for a zero test that reads it. */
+static void systemz_negate(systemz_emit_t *emit, const char *reg, const char *src, bool wide)
 {
-    if (emit->desc->abi_ops->overflow_masked) {
-        systemz_op(emit, systemz_form(SYSTEMZ_NEGATE, wide), "%s,%s", reg, reg);
+    if (systemz_overflow_masked(emit)) {
+        systemz_op(emit, systemz_form(SYSTEMZ_NEGATE, wide), "%s,%s", reg, src ? src : reg);
         return;
     }
+    if (src && strcmp(src, reg) != 0)
+        systemz_op(emit, systemz_form(SYSTEMZ_COPY, wide), "%s,%s", reg, src);
     systemz_complement(emit, reg, wide);
     if (emit->features & ANVIL_FEATURE_ZARCH_EIMM)
         systemz_op(emit, systemz_form(SYSTEMZ_ADD_LOGICAL_IMMEDIATE, wide), "%s,1", reg);
@@ -1080,11 +1090,44 @@ static bool systemz_emit_rotate_mask(systemz_emit_t *emit, anvil_mir_instr_info_
     return false;
 }
 
+/* Whether LA and LAY write the whole 64-bit register: in AMODE 64 the
+ * address they compute is the 64-bit sum, wrapping, and they leave the
+ * condition code alone (no overflow interrupts either). */
+static bool systemz_address_fills(const systemz_emit_t *emit)
+{
+    return emit->desc->has_64bit_gprs && strcmp(emit->desc->amode, "64") == 0;
+}
+
+void systemz_load_address(systemz_emit_t *emit, const char *dst, int64_t disp, const char *index, const char *base)
+{
+    const char *op = systemz_short_displacement(disp) ? "LA" : "LAY";
+    if (index)
+        systemz_op(emit, op, "%s,%lld(%s,%s)", dst, (long long)disp, index, base);
+    else
+        systemz_op(emit, op, "%s,%lld(%s%s)", dst, (long long)disp, systemz_no_index(emit), base);
+}
+
+/* dst = src + addend or src + index (index ANVIL_MIR_NO_VREG: none), 64
+ * bits, by LA or LAY (systemz_address_fills): the add into another
+ * register of the models before the distinct-operands facility.  False
+ * where the addend is no displacement or a register is R0, which as a base
+ * or index means none, and for a carry chain's add, whose carry the chain
+ * reads from the condition code. */
+static bool systemz_add_address(systemz_emit_t *emit, size_t at, anvil_mir_vreg_t def, anvil_mir_vreg_t src, int64_t addend, anvil_mir_vreg_t index)
+{
+    if (!systemz_address_fills(emit) || anvil_mir_isel_carry_claims(&emit->carry, at) || !systemz_displacement_fits(addend, emit->features) ||
+        systemz_phys_reg(emit, src) == 0 || (index != ANVIL_MIR_NO_VREG && systemz_phys_reg(emit, index) == 0))
+        return false;
+    systemz_load_address(emit, systemz_vreg_reg_name(emit, def), addend, index != ANVIL_MIR_NO_VREG ? systemz_vreg_reg_name(emit, index) : NULL,
+                         systemz_vreg_reg_name(emit, src));
+    return true;
+}
+
 /* dst = lhs OP rhs with dst not lhs's register, without copying lhs
  * first: the distinct-operands forms (z196: ALRK, AHIK or ALHSIK, NRK,
- * SLLK...) and
- * the 64-bit shifts, which name their source on every z/Architecture
- * model. */
+ * SLLK...), the 64-bit shifts, which name their source on every
+ * z/Architecture model, and before that facility a 64-bit add as LA or
+ * LAY (systemz_add_address). */
 static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->mir, instr.def);
@@ -1109,8 +1152,10 @@ static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t i
             systemz_op(emit, systemz_form(SYSTEMZ_SHL_DISTINCT, wide), "%s,%s,%d", dst, src, power);
             return true;
         }
-        if (distinct && (instr.op == ANVIL_MIR_OP_ADD || instr.op == ANVIL_MIR_OP_SUB)) {
+        if ((instr.op == ANVIL_MIR_OP_ADD || instr.op == ANVIL_MIR_OP_SUB) && imm != INT64_MIN) {
             int64_t addend = instr.op == ANVIL_MIR_OP_ADD ? imm : -imm;
+            if (!distinct)
+                return wide && systemz_add_address(emit, index, instr.def, lhs, addend, ANVIL_MIR_NO_VREG);
             if (!systemz_simm16(addend))
                 return false;
             /* As AHI: a nonzero immediate cannot overflow to zero. */
@@ -1129,7 +1174,7 @@ static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t i
         return true;
     }
     if (!distinct)
-        return false;
+        return instr.op == ANVIL_MIR_OP_ADD && wide && systemz_add_address(emit, index, instr.def, lhs, 0, rhs);
     const char *op = instr.op == ANVIL_MIR_OP_ADD ? (systemz_form(SYSTEMZ_ADD_DISTINCT, wide)) : instr.op == ANVIL_MIR_OP_SUB ? (systemz_form(SYSTEMZ_SUB_DISTINCT, wide))
                    : instr.op == ANVIL_MIR_OP_AND ? (systemz_form(SYSTEMZ_AND_DISTINCT, wide))   : instr.op == ANVIL_MIR_OP_OR  ? (systemz_form(SYSTEMZ_OR_DISTINCT, wide))
                    : instr.op == ANVIL_MIR_OP_XOR ? (systemz_form(SYSTEMZ_XOR_DISTINCT, wide))
@@ -1162,7 +1207,7 @@ static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir
      * which writes all 64 bits only in AMODE 64, LOCGHI, LOCGR), and a
      * reload of it is extended where its readers need more than its own
      * bits. */
-    bool la_fills = !emit->desc->has_64bit_gprs || strcmp(emit->desc->amode, "64") == 0;
+    bool la_fills = !emit->desc->has_64bit_gprs || systemz_address_fills(emit);
     if (op == ANVIL_MIR_OP_ZEXT && la_fills && anvil_mir_op_is_any_compare(anvil_mir_isel_def_op(&emit->isel, src)) &&
         !anvil_mir_isel_low_bits_only(&emit->isel, src))
         return SYSTEMZ_EXTEND_COPY;
@@ -1850,23 +1895,28 @@ static void systemz_emit_unary(systemz_emit_t *emit, anvil_mir_instr_info_t inst
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, instr.def);
     if (!info)
         return;
-    if (instr.def != src)
+    /* The sign operations and LCR name their source; X of the ones and the
+     * complement plus one work in the result's register. */
+    bool sign = instr.op == ANVIL_MIR_OP_NEG || instr.op == ANVIL_MIR_OP_FABS;
+    bool from_source = info->reg_class == ANVIL_MIR_REG_FPR ? sign : instr.op == ANVIL_MIR_OP_NEG && systemz_overflow_masked(emit);
+    if (instr.def != src && !from_source)
         systemz_emit_copy(emit, instr.def, src);
+    const char *source = systemz_vreg_reg_name(emit, from_source ? src : instr.def);
 
     if (info->reg_class == ANVIL_MIR_REG_FPR) {
         /* The sign alone changes, NaNs included, in either format; the
          * BFP forms for IEEE values. */
         static const char *const sign_ops[2][2][2] = {{{"LCER", "LCDR"}, {"LPER", "LPDR"}}, {{"LCEBR", "LCDBR"}, {"LPEBR", "LPDBR"}}};
-        if (instr.op == ANVIL_MIR_OP_NEG || instr.op == ANVIL_MIR_OP_FABS) {
+        if (sign) {
             const char *op = sign_ops[systemz_use_ieee_fp(emit)][instr.op == ANVIL_MIR_OP_FABS][info->size_bits != 32];
-            systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_vreg_reg_name(emit, instr.def));
+            systemz_op(emit, op, "%s,%s", systemz_vreg_reg_name(emit, instr.def), source);
         }
         return;
     }
 
     switch (instr.op) {
     case ANVIL_MIR_OP_NEG:
-        systemz_negate(emit, systemz_vreg_reg_name(emit, instr.def), emit->desc->has_64bit_gprs);
+        systemz_negate(emit, systemz_vreg_reg_name(emit, instr.def), source, emit->desc->has_64bit_gprs);
         break;
     case ANVIL_MIR_OP_NOT:
         systemz_complement(emit, systemz_vreg_reg_name(emit, instr.def), emit->desc->has_64bit_gprs);
@@ -1893,7 +1943,7 @@ static void systemz_emit_signed_int_to_fp(systemz_emit_t *emit, const char *dst,
         systemz_op(emit, "XR", "%s,%s", r14, r14);
         systemz_op(emit, "LTR", "%s,%s", r0, r0);
         systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_LOW, positive);
-        systemz_negate(emit, r0, false);
+        systemz_negate(emit, r0, NULL, false);
         systemz_op(emit, "L", "%s,%s", r14, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, INT64_C(0x80000000), NULL));
         systemz_label(emit, positive);
         systemz_op(emit, "L", "%s,%s", r1, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, INT64_C(0x4E000000), NULL));
@@ -1990,7 +2040,7 @@ static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst,
         /* TM of the sign bit: condition code 3 when it is one. */
         systemz_op(emit, "TM", "%u(%s%s),%u", off, index, base, SYSTEMZ_BYTE_SIGN);
         systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_THREE, end);
-        systemz_negate(emit, dst, false);
+        systemz_negate(emit, dst, NULL, false);
         systemz_label(emit, end);
         (void)dst_bits;
         return;
@@ -2149,26 +2199,32 @@ static bool systemz_extension_copies(void *ctx, const anvil_mir_isel_facts_t *fa
     return facts == &emit->isel && systemz_extend_form(emit, op, src, src_info, dst_info) == SYSTEMZ_EXTEND_COPY;
 }
 
-/* A word zero-extended for the 64-bit add or subtract reading it shortly
- * after (either operand of the add, the right one of the subtract):
+/* A word extended for the 64-bit add or subtract reading it shortly after
+ * (either operand of the add, the right one of the subtract):
  * z/Architecture's ALGFR and SLGFR add (subtract) the zero-extended word
- * of their second register, so the extension prints nothing (a sign
- * extension's AGFR and SGFR are arithmetic forms, which the printer
- * avoids).  Not into an instruction another fold prints or that reads a
- * carry (a step or its chained instruction), nor when the result's
- * register holds the word but not the other operand (receiving that first
- * would destroy the word); a chain's source may take it, ALGFR and SLGFR
- * leaving the carry as ALGR and SLGR do. */
+ * of their second register, AGFR and SGFR the sign-extended one, so the
+ * extension prints nothing.  AGFR and SGFR are arithmetic forms, taken
+ * only where the linkage keeps the fixed-point-overflow mask off
+ * (systemz_overflow_masked, as systemz_add_constant takes AHI).  Not into an
+ * instruction another fold prints or that reads a carry (a step or its
+ * chained instruction), nor when the result's register holds the word but
+ * not the other operand (receiving that first would destroy the word); a
+ * chain's source may take a zero extension, ALGFR and SLGFR leaving the
+ * carry as ALGR and SLGR do, but no sign extension. */
 static bool systemz_fold_widening(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, anvil_mir_vreg_t source)
 {
     const anvil_mir_vreg_info_t *from = anvil_mir_get_vreg_info(emit->mir, source), *to = anvil_mir_get_vreg_info(emit->mir, instr.def);
-    if (!emit->desc->has_64bit_gprs || instr.op != ANVIL_MIR_OP_ZEXT || emit->widen_target != SIZE_MAX || !from || !to ||
-        from->reg_class != ANVIL_MIR_REG_GPR || from->size_bits != 32 || to->size_bits != 64)
+    bool sign = instr.op == ANVIL_MIR_OP_SEXT;
+    if (!emit->desc->has_64bit_gprs || (instr.op != ANVIL_MIR_OP_ZEXT && !(sign && systemz_overflow_masked(emit))) ||
+        emit->widen_target != SIZE_MAX || !from || !to || from->reg_class != ANVIL_MIR_REG_GPR || from->size_bits != 32 || to->size_bits != 64)
         return false;
     size_t reader = anvil_mir_isel_fold_reader(emit->mir, &emit->isel, index, ANVIL_MIR_ISEL_FOLD_WINDOW, false);
     anvil_mir_instr_info_t next;
     if (reader == SIZE_MAX || !anvil_mir_get_instr_info(emit->mir, reader, &next) || (next.op != ANVIL_MIR_OP_ADD && next.op != ANVIL_MIR_OP_SUB) ||
         next.num_uses != 2 || systemz_claimed(emit, reader) || anvil_mir_isel_reads_carry(emit->mir, &emit->isel, reader))
+        return false;
+    anvil_mir_isel_carry_t chain;
+    if (sign && anvil_mir_isel_carry_chain(emit->mir, &emit->isel, reader, &chain))
         return false;
     anvil_mir_vreg_t lhs = anvil_mir_get_instr_use(emit->mir, reader, 0), rhs = anvil_mir_get_instr_use(emit->mir, reader, 1);
     if (lhs == rhs || (rhs != instr.def && !(next.op == ANVIL_MIR_OP_ADD && lhs == instr.def)))
@@ -2183,6 +2239,7 @@ static bool systemz_fold_widening(systemz_emit_t *emit, anvil_mir_instr_info_t i
     emit->widen_target = reader;
     emit->widen_other = other;
     emit->widen_source = source;
+    emit->widen_sign = sign;
     return true;
 }
 
@@ -2191,7 +2248,8 @@ static void systemz_emit_widened(systemz_emit_t *emit, anvil_mir_instr_info_t in
     emit->widen_target = SIZE_MAX;
     if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, emit->widen_other))
         systemz_emit_copy(emit, instr.def, emit->widen_other);
-    systemz_op(emit, instr.op == ANVIL_MIR_OP_ADD ? "ALGFR" : "SLGFR", "%s,%s", systemz_vreg_reg_name(emit, instr.def),
+    static const char *const forms[2][2] = {{"SLGFR", "ALGFR"}, {"SGFR", "AGFR"}};
+    systemz_op(emit, forms[emit->widen_sign][instr.op == ANVIL_MIR_OP_ADD], "%s,%s", systemz_vreg_reg_name(emit, instr.def),
                systemz_vreg_reg_name(emit, emit->widen_source));
 }
 
@@ -2281,7 +2339,7 @@ static void systemz_emit_symbol_addr(systemz_emit_t *emit, anvil_mir_instr_info_
     else
         systemz_op(emit, "L", "%s,%s", dst, systemz_literal(emit, SYSTEMZ_LITERAL_ADDRESS, (unsigned)emit->desc->ptr_size, offset, upper));
     if (odd)
-        systemz_op(emit, "LA", "%s,1(%s%s)", dst, systemz_no_index(emit), dst);
+        systemz_load_address(emit, dst, 1, NULL, dst);
 }
 
 static bool systemz_get_uses(const anvil_mir_func_t *mir, size_t index, anvil_mir_vreg_t *u0, anvil_mir_vreg_t *u1, anvil_mir_vreg_t *u2)
@@ -2349,7 +2407,8 @@ static bool systemz_parameter_in_place(systemz_emit_t *emit, anvil_mir_instr_inf
  * (systemz_emit_load_operation, systemz_emit_cmp).  Not a compare with a
  * constant, which has its immediate forms, nor one whose condition code
  * carries into an add (systemz_carry_accept), nor an add a widened word
- * already prints (systemz_fold_widening). */
+ * already prints (systemz_fold_widening, systemz_claimed), which reads the
+ * other operand from its register. */
 static bool systemz_fold_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index, const anvil_mir_vreg_info_t *info)
 {
     anvil_mir_vreg_t other;
@@ -2699,8 +2758,7 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
 void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
 {
     if (systemz_frame_slot_direct(emit, offset)) {
-        systemz_op(emit, systemz_short_displacement(offset) ? "LA" : "LAY", "%s,%d(%s%s)", systemz_temp(emit, reg), offset, systemz_no_index(emit),
-                   systemz_gpr(emit, emit->frame_reg));
+        systemz_load_address(emit, systemz_temp(emit, reg), offset, NULL, systemz_gpr(emit, emit->frame_reg));
         return;
     }
     systemz_emit_load_imm(emit, reg, offset);
@@ -2842,7 +2900,6 @@ void systemz_mvs_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_
      * as the prologue stores them. */
     enum { ARENA_ALIGN = 16 };
     const char *r0 = systemz_temp(emit, 0), *r1 = systemz_temp(emit, 1), *r13 = systemz_gpr(emit, 13);
-    const char *index = systemz_no_index(emit);
     unsigned align_mask = ARENA_ALIGN - 1;
     if (emit->desc->has_64bit_gprs) {
         unsigned low_mask = UINT16_MAX & ~align_mask;
@@ -2865,12 +2922,12 @@ void systemz_mvs_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_
             systemz_op(emit, "M", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, elem_size, NULL));
         systemz_op(emit, "LR", "%s,%s", r0, r1);
         systemz_op(emit, "LR", "%s,%s", dst, r13);
-        systemz_op(emit, "LA", "%s,%u(%s%s)", dst, local, index, dst);
-        systemz_op(emit, "LA", "%s,%u(%s%s)", dst, align_mask, index, dst);
+        systemz_load_address(emit, dst, local, NULL, dst);
+        systemz_load_address(emit, dst, align_mask, NULL, dst);
         systemz_op(emit, "N", "%s,%s", dst, align_operand);
         systemz_op(emit, "AR", "%s,%s", r0, dst);
         systemz_op(emit, "LR", "%s,%s", r1, r0);
-        systemz_op(emit, "LA", "%s,%u(%s%s)", r1, align_mask, index, r1);
+        systemz_load_address(emit, r1, align_mask, NULL, r1);
         systemz_op(emit, "N", "%s,%s", r1, align_operand);
     }
     systemz_mvs_emit_chain(emit, 11, 1, true);
@@ -3005,7 +3062,7 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
     systemz_emit_instr_body(emit, instr, index);
     if (role == ANVIL_MIR_COUNTER_INIT) {
         const char *reg = systemz_vreg_reg_name(emit, instr.def);
-        systemz_negate(emit, reg, emit->desc->has_64bit_gprs);
+        systemz_negate(emit, reg, NULL, emit->desc->has_64bit_gprs);
     }
 }
 

@@ -374,7 +374,8 @@ instruction there and some cores run it a cycle slower than a plain add.
 It branches on `x < 0` and `x >= 0` by
 the sign bit (`tbnz`/`tbz` #31 or #63).  x86 and PowerPC have no add of an
 extended register, so their extensions stay instructions of their own
-(z/Architecture's zero extension is `ALGFR`/`SLGFR`, MAINFRAME.md); x86
+(z/Architecture's zero extension is `ALGFR`/`SLGFR`, and its sign
+extension `AGFR`/`SGFR` where the program mask is off, MAINFRAME.md); x86
 already tests a register against zero with `test` (then `jl`/`jge`), and
 PowerPC and SystemZ have no branch on one bit of a register, their compare
 with zero and branch being no longer.  A conditional branch reaches

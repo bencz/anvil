@@ -8,7 +8,7 @@ static void emit_prologue(systemz_emit_t *emit)
     systemz_emit_establish_base(emit);
     systemz_op(emit, "LGR", "%s,%s", systemz_gpr(emit, 11), systemz_gpr(emit, 13));
     if (systemz_short_displacement(emit->frame_size)) {
-        systemz_op(emit, "LA", "%s,%d(%s%s)", systemz_temp(emit, 2), emit->frame_size, systemz_no_index(emit), systemz_gpr(emit, 13));
+        systemz_load_address(emit, systemz_temp(emit, 2), emit->frame_size, NULL, systemz_gpr(emit, 13));
     } else {
         systemz_emit_load_imm(emit, 2, emit->frame_size);
         systemz_op(emit, "AGR", "%s,%s", systemz_temp(emit, 2), systemz_gpr(emit, 13));
