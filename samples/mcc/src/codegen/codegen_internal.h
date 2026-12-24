@@ -295,9 +295,6 @@ anvil_value_t *codegen_vla_decay(mcc_codegen_t *cg, mcc_type_t *array,
  * has a runtime size or lives in an array that does. */
 anvil_value_t *codegen_vla_subscript(mcc_codegen_t *cg, mcc_type_t *element,
                                      anvil_value_t *base, mcc_ast_node_t *index);
-/* True for a type with a runtime array dimension, possibly behind
- * pointers, such as int (*)[n]. */
-bool codegen_type_is_variably_modified(mcc_type_t *type);
 /* pointer +/- delta elements (delta is any integer value), scaling by the
  * runtime size of a variably modified pointee. */
 anvil_value_t *codegen_pointer_offset(mcc_codegen_t *cg, mcc_type_t *pointer_type,

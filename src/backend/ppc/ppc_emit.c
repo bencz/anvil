@@ -1516,7 +1516,8 @@ static bool ppc_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind, si
     const anvil_mir_vreg_info_t *sized = anvil_mir_get_vreg_info(emit->mir, operand);
     if (!sized || sized->size_bits != (ppc_is_64(emit) ? 64u : 32u) || source == emit->rotate_target || source == emit->madd_target ||
         !ppc_counter_free(emit, source) || !ppc_counter_free(emit, carry->compare) || !ppc_counter_free(emit, carry->step) ||
-        !ppc_counter_free(emit, carry->chained) || carry->step == emit->madd_target || carry->step == emit->rotate_target)
+        !ppc_counter_free(emit, carry->chained) || !ppc_counter_free(emit, carry->constant) || carry->step == emit->madd_target ||
+        carry->step == emit->rotate_target)
         return false;
     if (ppc_incoming_immediate(emit, carry, &constant) &&
         (!ppc_simm16(constant) || (constant == 0 && !carry->subtract && !ppc_addend_in_register(emit, carry))))

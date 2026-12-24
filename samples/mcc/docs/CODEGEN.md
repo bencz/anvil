@@ -44,7 +44,11 @@ The code generator is organized into modular files in `src/codegen/`:
 
 **codegen_expr.c** (Expression Generation)
 - `codegen_expr()`: Generate code for any expression, returns `anvil_value_t*`
-- `codegen_lvalue()`: Generate code for lvalue (returns pointer)
+- `codegen_lvalue()`: the address an lvalue or a function designator stands for (a
+  function's is the function itself, so `&f` and `k = &f` take it, hidden or not by a
+  block-scope declaration; a generic selection is its selected association's). A form
+  left without an address is an error, never a NULL its caller skips: an assignment whose
+  target or value is missing reports one too, so a store is never dropped silently
 - `codegen_to_bool()`: Convert value to boolean, avoiding redundant comparisons
 - Handles: literals, identifiers, binary/unary operators, ternary, calls, subscript, member access, casts, sizeof, comma
 
@@ -254,7 +258,10 @@ C types are mapped to ANVIL types:
 | `typedef` | unwrapped to its underlying type (`mcc_type_through_typedefs`) | per underlying type |
 
 A variable-length dimension is evaluated once, where it is declared
-(`codegen_vla_bind`), and its length recorded for the function by its bound
+(`codegen_vla_bind`, through every pointer, array and function return type
+derivation, `mcc_type_derived_from`: `int (*)[n]`, `int (*a[2])[n]`,
+`int (*(*f)(void))[n]`; `mcc_type_is_variably_modified` tells which
+declarations hold one), and its length recorded for the function by its bound
 expression: objects of a block-scope VLA typedef, a qualified copy of the type
 (`const T`, which copies the array type node) and `typeof` of an object reuse
 the length the declaration computed. A typedef evaluates its bounds at the

@@ -34,6 +34,7 @@ mcc_parser_t *mcc_parser_create(mcc_context_t *ctx, mcc_preprocessor_t *pp)
     p->typedef_depth = 0;
     p->panic_mode = false;
     p->sync_depth = 0;
+    p->parameter_array = false;
     return p;
 }
 
@@ -161,6 +162,13 @@ void parse_synchronize(mcc_parser_t *p)
         if (p->current && p->current->type == TOK_SEMICOLON) return;
         
         switch (p->peek->type) {
+            /* The end of the enclosing block or record: its loop reads it.
+             * Outside every block and record a '}' closes nothing and is
+             * skipped with the run it belongs to. */
+            case TOK_RBRACE:
+                if (p->sync_depth == 0)
+                    break;
+                return;
             case TOK_IF:
             case TOK_WHILE:
             case TOK_FOR:
@@ -190,6 +198,43 @@ void parse_synchronize(mcc_parser_t *p)
                 break;
         }
         
+        parse_advance(p);
+    }
+}
+
+/* A declaration or statement parsed from `start` consumed no token (a
+ * stray '}' or ')' where none can begin): skip the token and resynchronize,
+ * or the enclosing loop would report the same token again forever. */
+void parse_skip_unconsumed(mcc_parser_t *p, const mcc_token_t *start)
+{
+    if (p->peek != start || parse_check(p, TOK_EOF))
+        return;
+    parse_advance(p);
+    p->panic_mode = true;
+}
+
+/* The '}' closing a brace-enclosed list (an initializer, the enumerators)
+ * that began with `errors` errors reported. A missing '}' is reported
+ * unless an error inside the list explains it; then the tokens up to that
+ * '}' (nested lists balanced) are skipped and it is read, or the skip stops
+ * before a ';' outside them: synchronization, which stops before a '}',
+ * must never take the list's for a block's or a record's. */
+void parse_close_list(mcc_parser_t *p, int errors)
+{
+    if (parse_match(p, TOK_RBRACE))
+        return;
+    if (p->ctx->error_count == errors)
+        parse_expect(p, TOK_RBRACE, "}");
+    p->panic_mode = true;
+    for (int depth = 0; !parse_check(p, TOK_EOF);) {
+        if (parse_check(p, TOK_SEMICOLON) && depth == 0)
+            return;
+        if (parse_check(p, TOK_RBRACE) && depth-- == 0) {
+            parse_advance(p);
+            return;
+        }
+        if (parse_check(p, TOK_LBRACE))
+            depth++;
         parse_advance(p);
     }
 }
@@ -244,8 +289,13 @@ mcc_ast_node_t *mcc_parser_parse(mcc_parser_t *p)
             break;
         }
 
+        /* Outside every block and record, even after a body an error left
+         * early. */
+        p->sync_depth = 0;
+        mcc_token_t *start = p->peek;
         mcc_ast_node_t *decl = parse_declaration(p);
-        
+        parse_skip_unconsumed(p, start);
+
         if (decl) {
             if (num_decls >= cap_decls) {
                 void *grown = parse_grow_array(p, decls, num_decls,

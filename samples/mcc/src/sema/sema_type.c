@@ -154,6 +154,12 @@ bool sema_check_lvalue(mcc_sema_t *sema, mcc_ast_node_t *expr, mcc_location_t lo
         case AST_COMPOUND_LIT:
             /* C99 6.5.2.5p4: a compound literal is an lvalue */
             return true;
+
+        case AST_GENERIC_EXPR:
+            /* C11 6.5.1.1p4: its selected association's kind. */
+            if (expr->data.generic_expr.selected_expr)
+                return sema_check_lvalue(sema, expr->data.generic_expr.selected_expr, loc);
+            break;
             
         case AST_UNARY_EXPR:
             /* Dereference is an lvalue */
@@ -226,15 +232,12 @@ bool sema_check_complete_type(mcc_sema_t *sema, mcc_type_t *type, mcc_location_t
         return false;
     }
     
-    /* Array with unknown size is incomplete, unless it's a VLA (C99) */
-    if (mcc_type_is_array(type) && type->data.array.length == 0) {
-        /* VLA: array with size expression but no constant length */
-        if (type->data.array.is_vla && sema_has_vla(sema)) {
-            /* VLA is complete in C99, its element complete too. */
-            return sema_check_complete_type(sema, type->data.array.element, loc);
-        }
+    /* An array of unknown size is incomplete (GNU's zero-length T[0] is
+     * not); a VLA is complete in C99, its element complete too. */
+    if (mcc_type_is_array(type) && type->data.array.is_vla && !sema_has_vla(sema))
         return false;
-    }
+    if (mcc_type_is_unsized_array(type))
+        return false;
     /* So is an array of an incomplete element (C11 6.7.6.2p1). */
     if (mcc_type_is_array(type))
         return sema_check_complete_type(sema, type->data.array.element, loc);

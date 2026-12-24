@@ -189,8 +189,8 @@ mcc_type_t *mcc_type_pointer(mcc_type_context_t *tctx, mcc_type_t *pointee)
 mcc_type_t *mcc_type_array(mcc_type_context_t *tctx, mcc_type_t *element, size_t length)
 {
     if (!tctx || !element) return NULL;
-    if (!element->align || mcc_type_is_void(element) ||
-        mcc_type_is_function(element)) {
+    /* An array of unknown size has an alignment but no size. */
+    if (!element->align || mcc_type_is_void(element) || mcc_type_is_function(element) || mcc_type_is_unsized_array(element)) {
         mcc_error(tctx->ctx, "array element must be a complete object type");
         return NULL;
     }
@@ -211,8 +211,7 @@ mcc_type_t *mcc_type_array(mcc_type_context_t *tctx, mcc_type_t *element, size_t
 mcc_type_t *mcc_type_incomplete_array(mcc_type_context_t *tctx, mcc_type_t *element)
 {
     if (!tctx || !element) return NULL;
-    if (!element->align || mcc_type_is_void(element) ||
-        mcc_type_is_function(element)) {
+    if (!element->align || mcc_type_is_void(element) || mcc_type_is_function(element) || mcc_type_is_unsized_array(element)) {
         mcc_error(tctx->ctx, "array element must be a complete object type");
         return NULL;
     }
@@ -221,6 +220,7 @@ mcc_type_t *mcc_type_incomplete_array(mcc_type_context_t *tctx, mcc_type_t *elem
     type->kind = TYPE_ARRAY;
     type->data.array.element = element;
     type->data.array.length = 0;
+    type->data.array.is_unsized = true;
     type->size = 0;
     type->align = element->align;
     return type;
@@ -662,13 +662,35 @@ bool mcc_type_is_array(mcc_type_t *type)
 bool mcc_type_is_unsized_array(mcc_type_t *type)
 {
     type = type ? mcc_type_through_typedefs(type) : NULL;
-    return type && type->kind == TYPE_ARRAY && type->data.array.length == 0 && !type->data.array.is_vla;
+    return type && type->kind == TYPE_ARRAY && type->data.array.is_unsized && !type->data.array.is_vla;
 }
 
 bool mcc_type_has_vla(mcc_type_t *type)
 {
     for (type = mcc_type_through_typedefs(type); type && type->kind == TYPE_ARRAY; type = mcc_type_through_typedefs(type->data.array.element))
         if (type->data.array.is_vla)
+            return true;
+    return false;
+}
+
+mcc_type_t *mcc_type_derived_from(mcc_type_t *type)
+{
+    switch (type ? type->kind : TYPE_VOID) {
+        case TYPE_POINTER:
+            return type->data.pointer.pointee;
+        case TYPE_ARRAY:
+            return type->data.array.element;
+        case TYPE_FUNCTION:
+            return type->data.function.return_type;
+        default:
+            return NULL;
+    }
+}
+
+bool mcc_type_is_variably_modified(mcc_type_t *type)
+{
+    for (type = mcc_type_through_typedefs(type); type; type = mcc_type_through_typedefs(mcc_type_derived_from(type)))
+        if (type->kind == TYPE_ARRAY && type->data.array.is_vla)
             return true;
     return false;
 }

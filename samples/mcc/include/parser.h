@@ -95,7 +95,12 @@ struct mcc_parser {
     } *pack_stack;
     size_t pack_depth, pack_capacity;
 
-    /* Error recovery */
+    /* The next array brackets are a parameter's outermost derivation, the
+     * only ones that may hold `static` or qualifiers (C11 6.7.6.2p1). */
+    bool parameter_array;
+
+    /* Error recovery: the blocks and record bodies open around the
+     * parser, whose loops read a '}' synchronization stops before. */
     bool panic_mode;
     int sync_depth;
 };

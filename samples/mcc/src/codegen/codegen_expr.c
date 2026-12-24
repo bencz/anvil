@@ -276,6 +276,15 @@ static bool codegen_bit_builtin(mcc_codegen_t *cg, mcc_ast_node_t *expr, anvil_v
     return true;
 }
 
+/* NULL for a `what` left without code: reported unless an error since
+ * `errors` explains it, so that no store or address is skipped silently. */
+static anvil_value_t *codegen_report_unimplemented(mcc_codegen_t *cg, int errors, mcc_ast_node_t *expr, const char *what)
+{
+    if (cg->mcc_ctx->error_count == errors)
+        mcc_error_at(cg->mcc_ctx, expr->location, "code generation is not implemented for this %s", what);
+    return NULL;
+}
+
 anvil_value_t *codegen_record_address(mcc_codegen_t *cg, mcc_ast_node_t *object)
 {
     switch (object->kind)
@@ -770,11 +779,12 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             
             /* Handle assignment */
             if (op >= BINOP_ASSIGN && op <= BINOP_RSHIFT_ASSIGN) {
+                int errors = cg->mcc_ctx->error_count;
                 codegen_place_t lhs_place;
                 bool lhs_ok = codegen_place(cg, expr->data.binary_expr.lhs, &lhs_place);
                 anvil_value_t *rhs = codegen_expr(cg, expr->data.binary_expr.rhs);
-                
-                if (!lhs_ok || !rhs) return NULL;
+                if (!lhs_ok || !rhs)
+                    return codegen_report_unimplemented(cg, errors, expr, "assignment");
 
                 mcc_type_t *lhs_c_type = expr->data.binary_expr.lhs->type;
                 mcc_type_t *rhs_c_type = expr->data.binary_expr.rhs->type;
@@ -1191,7 +1201,11 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 case UNOP_ADDR: {
                     mcc_ast_node_t *operand = expr->data.unary_expr.operand;
                     anvil_value_t *address = codegen_lvalue(cg, operand);
-                    return operand && operand->kind == AST_IDENT_EXPR ? codegen_object_address(cg, operand->type, address) : address;
+                    /* A generic selection designates its selected association. */
+                    while (operand && operand->kind == AST_GENERIC_EXPR)
+                        operand = operand->data.generic_expr.selected_expr;
+                    bool object = operand && operand->kind == AST_IDENT_EXPR && !mcc_type_is_function(mcc_type_through_typedefs(operand->type));
+                    return object ? codegen_object_address(cg, operand->type, address) : address;
                 }
                 case UNOP_PRE_INC:
                 case UNOP_PRE_DEC:
@@ -1539,10 +1553,22 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
     }
 }
 
-/* Generate code for lvalue (returns pointer) */
+static anvil_value_t *codegen_lvalue_node(mcc_codegen_t *cg, mcc_ast_node_t *expr);
+
+/* The address an lvalue or a function designator stands for.  An lvalue
+ * always has one: a form left without one is reported, so that a caller
+ * never skips a store or an address without a diagnostic. */
 anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr)
 {
-    if (!expr) return NULL;
+    if (!expr)
+        return NULL;
+    int errors = cg->mcc_ctx->error_count;
+    anvil_value_t *address = codegen_lvalue_node(cg, expr);
+    return address ? address : codegen_report_unimplemented(cg, errors, expr, "lvalue");
+}
+
+static anvil_value_t *codegen_lvalue_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
+{
     
     switch (expr->kind) {
         case AST_IDENT_EXPR: {
@@ -1551,6 +1577,10 @@ anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             
             anvil_value_t *ptr = codegen_find_local_object(cg, sym, name);
             if (ptr) return ptr;
+
+            /* A function designator: its address is the function. */
+            if (sym && sym->kind == SYM_FUNC)
+                return anvil_func_get_value(codegen_get_or_declare_func(cg, sym));
             
             /* Global variable - return global reference */
             if (sym && sym->kind == SYM_VAR) {
@@ -1567,6 +1597,10 @@ anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                 return codegen_expr(cg, expr->data.unary_expr.operand);
             }
             return NULL;
+
+        case AST_GENERIC_EXPR:
+            /* An lvalue when its selected association is one (C11 6.5.1.1p4). */
+            return expr->data.generic_expr.selected_expr ? codegen_lvalue_node(cg, expr->data.generic_expr.selected_expr) : NULL;
             
         case AST_SUBSCRIPT_EXPR: {
             /* A typed GEP's first index steps over objects of the source type;

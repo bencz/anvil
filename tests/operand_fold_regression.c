@@ -2464,45 +2464,50 @@ static void test_full_register_carry_chains(void)
  * code holds no carry); without it a constant past 16 bits is in a
  * register for ALGR, and AGHI's leaves the compare to set the carry.  The
  * 32-bit targets chain words.  PowerPC builds a constant addis or POWER10's
- * paddi would take in r0 for addc; its add of a constant addis or paddi
- * takes, compared with that constant, is not a chain yet (R320, no source). */
+ * paddi would take in r0 for addc, also when the compare is against that
+ * constant: the compare's own move of it is left out with the compare, so
+ * POWER10 builds it once (`once`). */
 static void test_constant_carry_chains(void)
 {
     static const struct {
         anvil_arch_t arch;
         anvil_cpu_model_t cpu;
-        const char *source[7], *step[7], *absent;
+        const char *source[7], *step[7], *absent, *once;
         bool words;
     } cases[] = {
         {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, {"\taddq $100,", "\taddq $74565,", "\tsubq $74565,", "\taddq $20480,", "\taddq $196608,", "\taddq $74565,", "\taddq $196608,"},
          {"\tadcq ", "\tadcq ", "\tsbbq ", "\tadcq ", "\tadcq ", "\tadcq ", "\tadcq "},
-         "\tset", false},
+         "\tset", NULL, false},
         {ANVIL_ARCH_X86, ANVIL_CPU_GENERIC, {"\taddl $100,", "\taddl $74565,", "\tsubl $74565,", "\taddl $20480,", "\taddl $196608,", "\taddl $74565,", "\taddl $196608,"},
          {"\tadcl ", "\tadcl ", "\tsbbl ", "\tadcl ", "\tadcl ", "\tadcl ", "\tadcl "},
-         "\tset", true},
+         "\tset", NULL, true},
         {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, {"\tadds x", "\tadds x", "\tsubs x", ", #5, lsl #12", ", #48, lsl #12", "\tadds x", ", #48, lsl #12"},
-         {"\tadc", "\tadc", "\tsbc", "\tadc", "\tadc", "\tadc", "\tadc"}, "\tcset", false},
-        {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, {"\taddic ", "\taddc ", "\tsubfc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\taddc ", NULL},
-         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", true},
-        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, {"\taddic ", "\taddc ", "\tsubfc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\taddc ", NULL},
-         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", false},
-        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, {"\taddic ", "\taddc ", "\tsubfc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\taddc ", NULL},
-         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", false},
-        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, {"\taddic ", NULL, "\tpli %r0, -74565\n\taddc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\tpli %r0, 74565\n\taddc ", NULL},
-         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", false},
+         {"\tadc", "\tadc", "\tsbc", "\tadc", "\tadc", "\tadc", "\tadc"}, "\tcset", NULL, false},
+        {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, {"\taddic ", "\taddc ", "\tsubfc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\taddc ", "\tlis %r0, 3\n\taddc "},
+         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", NULL, true},
+        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, {"\taddic ", "\taddc ", "\tsubfc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\taddc ", "\tlis %r0, 3\n\taddc "},
+         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", NULL, false},
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, {"\taddic ", "\taddc ", "\tsubfc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\taddc ", "\tlis %r0, 3\n\taddc "},
+         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", NULL, false},
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10,
+         {"\taddic ", "\tpli %r0, 74565\n\taddc ", "\tpli %r0, -74565\n\taddc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\tpli %r0, 74565\n\taddc ",
+          "\tlis %r0, 3\n\taddc "},
+         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", "\tpli ", false},
+        {ANVIL_ARCH_PPC64, ANVIL_CPU_PPC64_POWER10,
+         {"\taddic ", "\tpli %r0, 74565\n\taddc ", "\tpli %r0, -74565\n\taddc ", "\taddic ", "\tlis %r0, 3\n\taddc ", "\tpli %r0, 74565\n\taddc ",
+          "\tlis %r0, 3\n\taddc "},
+         {"\taddze ", "\taddze ", "\taddme ", "\taddze ", "\taddze ", "\taddze ", "\taddze "}, "\tcmpl", "\tpli ", false},
         {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, {" ALGFI R", " ALGFI R", " SLGFI R", " ALGFI R", " ALGFI R", " ALGFI R", " ALGFI R"},
-         {" ALCGR ", " ALCGR ", " SLBGR ", " ALCGR ", " ALCGR ", " ALCGR ", " ALCGR "}, " CLG", false},
+         {" ALCGR ", " ALCGR ", " SLBGR ", " ALCGR ", " ALCGR ", " ALCGR ", " ALCGR "}, " CLG", NULL, false},
         {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, {" ALFI  R", " ALFI  R", " SLFI  R", " ALFI  R", " ALFI  R", " ALFI  R", " ALFI  R"},
-         {" ALCR  ", " ALCR  ", " SLBR  ", " ALCR  ", " ALCR  ", " ALCR  ", " ALCR  "}, " CL", true},
+         {" ALCR  ", " ALCR  ", " SLBR  ", " ALCR  ", " ALCR  ", " ALCR  ", " ALCR  "}, " CL", NULL, true},
         {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, {" AGHI  R", " ALGR ", " SLGR ", " AGHI  R", " ALGR ", " ALGR ", " ALGR "},
-         {" ALCGR ", " ALCGR ", " SLBGR ", " ALCGR ", " ALCGR ", " ALCGR ", " ALCGR "}, " JL ", false},
+         {" ALCGR ", " ALCGR ", " SLBGR ", " ALCGR ", " ALCGR ", " ALCGR ", " ALCGR "}, " JL ", NULL, false},
     };
     static const int64_t constants[] = {100, 0x12345, 0x12345, 0x5000, 0x30000, 0x12345, 0x30000};
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         for (size_t k = 0; k < sizeof(constants) / sizeof(constants[0]); k++) {
             bool subtract = k == 2;
-            if (!cases[c].source[k])
-                continue;
             anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
             if (cases[c].cpu != ANVIL_CPU_GENERIC)
                 anvil_ctx_set_cpu(ctx, cases[c].cpu);
@@ -2531,10 +2536,78 @@ static void test_constant_carry_chains(void)
             size_t length = 0;
             bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].source[k]) &&
                          strstr(assembly, cases[c].step[k]) && !strstr(assembly, cases[c].absent);
+            const char *first = valid && cases[c].once ? strstr(assembly, cases[c].once) : NULL;
+            if (first && strstr(first + 1, cases[c].once))
+                valid = false;
             char message[160];
             snprintf(message, sizeof(message), "arch %d cpu %d: %s %lld, compared with %s, chains its carry (%s, %s)", (int)cases[c].arch,
                      (int)cases[c].cpu, subtract ? "a subtract of" : "an add of", (long long)constants[k], k == 4 || k == 5 ? "the operand" : "the constant",
                      cases[c].source[k], cases[c].step[k]);
+            CHECK(valid, message);
+            if (!valid && assembly)
+                fprintf(stderr, "%s\n", assembly);
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+    }
+}
+
+/* A 64-bit add or subtract of k = -2^28 compared with k: x86-64 adds the
+ * sign-extended immediate, SystemZ (z9) subtracts or adds its magnitude
+ * logically (CLGFI takes no negative constant, so the compare's own move
+ * of k is left out with the compare), ARM64 builds k once (`once`), as
+ * PowerPC does in r0 (lis of k, or of -k for the subtract) and the z900 in
+ * a register from its literal (no ALGFI before the z9). */
+static void test_wide_constant_carry_chains(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_cpu_model_t cpu;
+        const char *source[2], *step[2], *absent[2], *once;
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, {"\taddq $-268435456,", "\tsubq $-268435456,"}, {"\tadcq ", "\tsbbq "}, {"\tcmp", "\tset"}, NULL},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, {" SLGFI R", " ALGFI R"}, {" ALCGR ", " SLBGR "}, {" CL", " LGFI "}, NULL},
+        {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, {"\tadds x", "\tsubs x"}, {"\tadc x", "\tsbc x"}, {"\tcmp", "\tcset"}, "\torr x"},
+        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, {"\tlis %r0, 61440\n\taddc ", "\tlis %r0, 4096\n\taddc "}, {"\taddze ", "\taddme "}, {"\tcmpl", "\tsubfe"}, "\tlis "},
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_GENERIC, {"\tlis %r0, 61440\n\taddc ", "\tlis %r0, 4096\n\taddc "}, {"\taddze ", "\taddme "}, {"\tcmpl", "\tsubfe"},
+         "\tlis "},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, {" ALGR ", " SLGR "}, {" ALCGR ", " SLBGR "}, {" CL", " JL "}, " LGF "},
+    };
+    const uint64_t constant = 0xFFFFFFFFF0000000ull;
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (int subtract = 0; subtract < 2; subtract++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+            if (cases[c].cpu != ANVIL_CPU_GENERIC)
+                anvil_ctx_set_cpu(ctx, cases[c].cpu);
+            anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+            anvil_module_t *module = anvil_module_create(ctx, "KWIDE");
+            anvil_type_t *word = anvil_type_u64(ctx);
+            anvil_type_t *params[] = {word, word, anvil_type_ptr(ctx, word)};
+            anvil_func_t *func = anvil_func_create(module, "KWIDE", anvil_type_func(ctx, word, params, 3, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *a = anvil_func_get_param(func, 0), *x = anvil_func_get_param(func, 1);
+            anvil_value_t *k = anvil_const_u64(ctx, constant), *low, *high;
+            if (subtract) {
+                anvil_value_t *below = anvil_build_cmp_ult(ctx, a, k, "below");
+                low = anvil_build_sub(ctx, a, k, "low");
+                high = anvil_build_sub(ctx, x, anvil_build_zext(ctx, below, word, "borrow"), "high");
+            } else {
+                low = anvil_build_add(ctx, a, k, "low");
+                high = anvil_build_add(ctx, x, anvil_build_zext(ctx, anvil_build_cmp_ult(ctx, low, k, "carried"), word, "carry"), "high");
+            }
+            anvil_build_store(ctx, low, anvil_func_get_param(func, 2));
+            anvil_build_ret(ctx, high);
+            char *assembly = NULL;
+            size_t length = 0;
+            bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].source[subtract]) &&
+                         strstr(assembly, cases[c].step[subtract]) && !strstr(assembly, cases[c].absent[0]) && !strstr(assembly, cases[c].absent[1]);
+            const char *first = valid && cases[c].once ? strstr(assembly, cases[c].once) : NULL;
+            if (first && strstr(first + 1, cases[c].once))
+                valid = false;
+            char message[160];
+            snprintf(message, sizeof(message), "arch %d cpu %d: a 64-bit %s of -2^28, compared with it, chains its carry (%s, %s)", (int)cases[c].arch,
+                     (int)cases[c].cpu, subtract ? "subtract" : "add", cases[c].source[subtract], cases[c].step[subtract]);
             CHECK(valid, message);
             if (!valid && assembly)
                 fprintf(stderr, "%s\n", assembly);
@@ -4405,6 +4478,7 @@ int main(void)
     test_wide_carry_chains();
     test_full_register_carry_chains();
     test_constant_carry_chains();
+    test_wide_constant_carry_chains();
     test_negation_carry_chains();
     test_carry_steps();
     test_carry_constant_forms();

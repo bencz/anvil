@@ -1250,7 +1250,7 @@ static bool systemz_carry_accept(void *printer, anvil_mir_isel_carry_kind_t kind
     if (!sized || sized->reg_class != ANVIL_MIR_REG_GPR || (sized->size_bits != 32 && sized->size_bits != 64) || !incoming ||
         anvil_mir_isel_in_place(&emit->isel, carry->incoming))
         return false;
-    size_t involved[] = {source, carry->compare, carry->extension, carry->step, carry->chained};
+    size_t involved[] = {source, carry->compare, carry->extension, carry->step, carry->chained, carry->constant};
     for (size_t i = 0; i < sizeof(involved) / sizeof(involved[0]); i++) {
         size_t at = involved[i];
         bool storage = at == source && kind == ANVIL_MIR_CARRY_CHAIN;

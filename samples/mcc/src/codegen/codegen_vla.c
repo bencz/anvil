@@ -57,13 +57,12 @@ static anvil_value_t *find_length(mcc_codegen_t *cg, mcc_type_t *type)
 
 bool codegen_vla_bind(mcc_codegen_t *cg, mcc_type_t *type)
 {
-    type = mcc_type_through_typedefs(type);
-    while (type && type->kind == TYPE_POINTER)        /* adjusted parameters */
-        type = mcc_type_through_typedefs(type->data.pointer.pointee);
-    for (; type && type->kind == TYPE_ARRAY;
-         type = mcc_type_through_typedefs(type->data.array.element)) {
+    /* Every runtime bound the derivations hold, through pointers (adjusted
+     * parameters, int (*)[n]), arrays (int (*a[2])[n]) and function return
+     * types (int (*(*f)(void))[n]) alike. */
+    for (type = mcc_type_through_typedefs(type); type; type = mcc_type_through_typedefs(mcc_type_derived_from(type))) {
         /* Bound already: a typedef's dimension, evaluated at the typedef. */
-        if (!type->data.array.is_vla || find_length(cg, type)) continue;
+        if (type->kind != TYPE_ARRAY || !type->data.array.is_vla || find_length(cg, type)) continue;
         mcc_ast_node_t *expr = type->data.array.length_expr;
         if (!expr) {
             mcc_error(cg->mcc_ctx,
@@ -142,14 +141,6 @@ anvil_value_t *codegen_vla_subscript(mcc_codegen_t *cg, mcc_type_t *element,
     if (mcc_type_has_vla(element)) return address;
     return anvil_build_bitcast(cg->anvil_ctx, address,
         anvil_type_ptr(cg->anvil_ctx, codegen_type(cg, element)), "vla.object");
-}
-
-bool codegen_type_is_variably_modified(mcc_type_t *type)
-{
-    type = mcc_type_through_typedefs(type);
-    while (type && type->kind == TYPE_POINTER)
-        type = mcc_type_through_typedefs(type->data.pointer.pointee);
-    return mcc_type_has_vla(type);
 }
 
 anvil_value_t *codegen_pointer_offset(mcc_codegen_t *cg, mcc_type_t *pointer_type,

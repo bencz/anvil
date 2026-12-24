@@ -550,7 +550,8 @@ mcc_type_t *sema_analyze_sizeof_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
                      "sizeof requires a complete object type");
         return NULL;
     }
-    if (mcc_type_is_array(operand_type) && operand_type->data.array.is_vla) {
+    /* An array of a VLA is one too (C11 6.7.6.2p4: int a[2][n]). */
+    if (mcc_type_has_vla(operand_type)) {
         /* Correct C semantics retain the evaluated VLA bound from its
          * declaration. MCC currently retains only the source expression;
          * reevaluating it here would duplicate side effects. Fail closed. */
@@ -670,7 +671,7 @@ mcc_type_t *sema_analyze_expr(mcc_sema_t *sema, mcc_ast_node_t *expr)
                 return NULL;
             }
             mcc_type_t *object = mcc_type_through_typedefs(type);
-            if (object->kind == TYPE_ARRAY && object->data.array.is_vla) {
+            if (mcc_type_has_vla(object)) {
                 mcc_error_at(sema->ctx, expr->location,
                              "compound literal has variable-length array type");
                 return NULL;

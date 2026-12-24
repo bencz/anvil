@@ -42,8 +42,9 @@ The following are rejected or diagnosed, rather than parsed and discarded:
   `char16_t` or `char32_t` arrays; `u8"..."` is an ordinary string;
 - `max_align_t` in `<stddef.h>`: its alignment is that of `long double`,
   which MCC does not lower;
-- `sizeof` on a VLA (retaining the declaration-time evaluated bound is not
-  implemented; MCC never reevaluates it with incorrect side effects);
+- `sizeof` on a VLA, an array of one (`int a[2][n]`) included (retaining the
+  declaration-time evaluated bound is not implemented; MCC never reevaluates
+  it with incorrect side effects);
 - a function pointer member whose parameters take the enclosing struct by
   value (`struct S { int (*f)(struct S); }`): its type would be lowered while
   the struct's own layout is; a pointer parameter (`struct S *`) works;

@@ -785,6 +785,18 @@ slice's goes through a value BITCAST: a load becomes a load of the slice type
 plus a bitcast, a store stores the bitcast value. Partly overlapping accesses
 keep the object whole. Every instruction and allocation precedes the rewrite.
 
+### Promotion to SSA (`ANVIL_PASS_MEM2REG`) - O1
+
+`src/opt/mem2reg.c`. A scalar allocated in the entry block whose every use is a
+non-volatile load or store of its own type, and which is assigned on every path
+before a read, becomes SSA values with pruned PHIs. After a walk that promoted
+a slot of pointers, one run walks the entry block's allocations again:
+promoting a slot that holds another slot's address turns the accesses through
+it into direct loads and stores of that slot, so a chain of pointers to
+pointers (`int **q = &p`) is promoted in one run instead of one level per
+pipeline iteration, which would reach the iteration limit at nine levels. Each
+repeated walk follows the removal of an allocation, so the walks are bounded.
+
 ### Switch Tables (`ANVIL_PASS_SWITCH_TABLE`) - O2
 
 `src/opt/switch_table.c`. A switch of at least four cases that only chooses
@@ -1212,11 +1224,6 @@ instructions (1024, `src/opt/inline.c`) to a caller in one run of
 `anvil_inline_budget_t` reset when the run ends), or in one run of
 `anvil_pass_inline` alone. A caller of a few hundred small calls therefore
 keeps the later ones as calls instead of taking more rounds than the bound.
-For the same reason (convergence within the bound) mem2reg sweeps the entry
-block's allocations again after promoting a slot of pointers: promoting a slot
-that holds another's address turns the loads through it into direct accesses
-of that other slot, so a chain of such slots (`int **p = &q`) collapses in one
-run instead of one link per iteration.
 Custom passes run only when the current level reaches their `min_level`.
 Manually enabled built-in passes still run at O0.
 

@@ -22,6 +22,7 @@ mcc_ast_node_t *parse_initializer(mcc_parser_t *p)
     
     if (parse_match(p, TOK_LBRACE)) {
         /* Initializer list { ... } */
+        int errors = p->ctx->error_count;
         mcc_ast_node_t **exprs = NULL;
         size_t num_exprs = 0;
         size_t cap_exprs = 0;
@@ -79,7 +80,7 @@ mcc_ast_node_t *parse_initializer(mcc_parser_t *p)
             } while (parse_match(p, TOK_COMMA) && !parse_check(p, TOK_RBRACE));
         }
         
-        parse_expect(p, TOK_RBRACE, "}");
+        parse_close_list(p, errors);
         
         mcc_ast_node_t *init = mcc_ast_create(p->ctx, AST_INIT_LIST, loc);
         init->data.init_list.exprs = exprs;
@@ -141,7 +142,7 @@ static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_
                 names[num_names++] = td;
             }
             parse_declarator_result_t next_decl = parse_declarator(p, base_type, false);
-            if (!next_decl.name)
+            if (!next_decl.name || !next_decl.type)
                 continue;
             mcc_typedef_entry_t *next_entry = mcc_alloc(p->ctx, sizeof(mcc_typedef_entry_t));
             next_entry->name = next_decl.name;
@@ -214,6 +215,9 @@ static mcc_ast_node_t *parse_variable_decl_with_attrs(mcc_parser_t *p, mcc_type_
         if (parse_match(p, TOK_ASSIGN)) {
             next_init = parse_initializer(p);
         }
+        /* A declarator in error (reported) declares nothing. */
+        if (!next_decl.type)
+            continue;
         
         /* Create variable declaration node */
         mcc_ast_node_t *next_var = mcc_ast_create(p->ctx, AST_VAR_DECL, loc);
@@ -417,20 +421,30 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
     parse_declarator_result_t decl_result = parse_declarator(p, base_type, false);
     const char *name = decl_result.name;
     mcc_type_t *decl_type = decl_result.type;
-    /* The declarator was diagnosed (an array of an incomplete element type):
-     * recover at the next declaration. */
     if (!decl_type) {
         p->panic_mode = true;
         return NULL;
     }
 
+    /* A typedef names a function type, never defines a function: its body
+     * is read and dropped after the error. */
+    if (decl_type->kind == TYPE_FUNCTION && specs.storage == STORAGE_TYPEDEF && parse_check(p, TOK_LBRACE)) {
+        mcc_error_at(p->ctx, loc, "a typedef cannot have a function body");
+        parse_compound_stmt(p);
+        return NULL;
+    }
+
     /* Check if this is a function type (function declaration/definition) */
-    if (decl_type->kind == TYPE_FUNCTION) {
+    if (decl_type->kind == TYPE_FUNCTION && specs.storage != STORAGE_TYPEDEF) {
         /* Function declaration - body may follow */
         mcc_ast_node_t *body = NULL;
         bool is_definition = false;
 
         if (parse_check(p, TOK_LBRACE)) {
+            /* The declarator of a definition gives the function type itself
+             * (C11 6.9.1p2): a typedef name of a function type does not. */
+            if (decl_type == base_type)
+                mcc_error_at(p->ctx, loc, "a function definition cannot take its type from a typedef name");
             body = parse_compound_stmt(p);
             is_definition = true;
         } else {

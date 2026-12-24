@@ -468,9 +468,12 @@ bool anvil_mir_isel_condition_add(const anvil_mir_func_t *mir, const anvil_mir_i
  * anvil_mir_isel_condition_add, `incoming` being x); `chained`, when the
  * step's only reader, the printed instruction after it, adds y to its
  * result or subtracts y from it (`addend`), else SIZE_MAX: x + y + carry,
- * x - y - borrow, one add or subtract with carry where the target has it. */
+ * x - y - borrow, one add or subtract with carry where the target has it.
+ * `constant`, when the compare's operand is a constant moved into a register
+ * for it alone (a compare that takes no such immediate), is that move, else
+ * SIZE_MAX: the chain does without the compare, so the move prints nothing. */
 typedef struct {
-    size_t compare, extension, step, chained;
+    size_t compare, extension, step, chained, constant;
     anvil_mir_vreg_t incoming, addend;
     bool subtract;
 } anvil_mir_isel_carry_t;
@@ -482,8 +485,10 @@ typedef struct {
  * step; the one of its borrow (a u< b or b u> a) is right before the
  * subtract, the extension and the step after it, or before the extension,
  * the step right after the subtract.  The step is the same operation.  A
- * printer whose add or subtract leaves the carry (borrow) prints nothing
- * for the compare and its extension. */
+ * move of the compare's constant operand read by the compare alone may sit
+ * right before the compare (between an add and its compare).  A printer
+ * whose add or subtract leaves the carry (borrow) prints nothing for the
+ * compare, that move and the extension. */
 bool anvil_mir_isel_carry_chain(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, anvil_mir_isel_carry_t *out);
 /* The step at the compare `compare` (x + (a u< b), with `subtract`
  * x - (a u< b), the extension and the step the printed instructions after
@@ -508,7 +513,7 @@ typedef enum { ANVIL_MIR_CARRY_CHAIN, ANVIL_MIR_CARRY_COMPARE } anvil_mir_isel_c
 typedef bool (*anvil_mir_isel_carry_accept_fn)(void *printer, anvil_mir_isel_carry_kind_t kind, size_t source, const anvil_mir_isel_carry_t *carry);
 typedef enum {
     ANVIL_MIR_CARRY_PRINT,   /* no part of a chain: print it as usual */
-    ANVIL_MIR_CARRY_NOTHING, /* a compare or extension the carry stands for, or the chained instruction the step computed */
+    ANVIL_MIR_CARRY_NOTHING, /* a compare, its constant's move or an extension the carry stands for, or the chained instruction the step computed */
     ANVIL_MIR_CARRY_SOURCE,  /* the chain's add or subtract: print it leaving the carry (borrow) */
     ANVIL_MIR_CARRY_FLAGS,   /* a step's compare: print it leaving the carry (borrow) */
     ANVIL_MIR_CARRY_STEP,    /* the step, from state.carry */

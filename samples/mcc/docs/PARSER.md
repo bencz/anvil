@@ -93,7 +93,7 @@ struct mcc_parser {
     mcc_typedef_entry_t *typedefs;     /* Typedef table (LIFO) */
     int typedef_depth;          /* Current block depth */
     bool panic_mode;            /* Error recovery */
-    int sync_depth;
+    int sync_depth;             /* Blocks and record bodies open (recovery) */
 };
 ```
 
@@ -153,6 +153,11 @@ AST_TYPEDEF_DECL {
  *   typedef int INT, *PINT, **PPINT;
  * Each name is registered in the typedef registry.
  * Only the first name is stored in the AST node.
+ * A typedef whose declarator is a function type (typedef int unary(int);)
+ * names that type, never a function: the typedef storage class is checked
+ * before the function declaration path.  A declaration through it
+ * (unary f;) declares a function, and unary * is a function pointer; a
+ * definition through it (unary f { ... }) is an error (C11 6.9.1p2).
  */
 
 /* Variable declaration */
@@ -393,10 +398,21 @@ Structs are handled specially to support forward references:
    (one created by `struct node;` or by an earlier reference) and registers
    the tag before its body, so a reference inside the body (`struct node
    *next`) and one made before the definition name the same type.
-3. Member declarators read their own pointers (qualifiers in any order,
-   `parse_pointer_qualifiers`), and a function pointer member's parameter list
-   is parsed as a declarator's (`parse_function_suffix`): calls through it
-   convert their arguments to the parameter types.
+3. A member's declarator is parsed by `parse_declarator`, as any
+   declaration's (`int (*p)[2]`, `int (*(table[2]))(void)`, a function
+   pointer member whose calls convert their arguments to the parameter
+   types); only an unnamed bit-field (`int : 3`) has none. The parser then
+   rejects a member of function type (and leaves it out, so the record lays
+   out) and one of variably modified type (`mcc_type_is_variably_modified`: a
+   runtime or `[*]` bound behind any pointers, arrays and function return
+   types, each step through `mcc_type_derived_from`), and marks an array of
+   unknown size its declarator built as flexible. `static` or a qualifier in
+   array brackets is reported anywhere but the first brackets of a
+   parameter's outermost derivation (`int a[static 3]`, `int (b)[const 2]`):
+   `parameter_array` is set for a parameter's declarator and cleared by the
+   first array or function suffix, by parentheses that hold a derivation of
+   their own and by a record's body. An array of an array of unknown size is
+   rejected where the array type is built (`mcc_type_array`).
 
 ```c
 /* Definition: struct point { int x; int y; }; */
@@ -416,31 +432,37 @@ struct outer {
 
 The parser uses panic mode for error recovery:
 
-1. On error, set `panic_mode = true`
-2. Skip tokens until a synchronization point
-3. Synchronization points: `;`, `}`, keywords like `if`, `while`, etc.
-4. Resume parsing
+1. On error, set `panic_mode = true` (`parse_expect` does it).
+2. Skip tokens until a synchronization point (`parse_synchronize`): right
+   after a `;`, or before a `}` (the enclosing block's or record's loop reads
+   it; outside every block and record, counted by `sync_depth`, a `}` closes
+   nothing and is skipped), a statement keyword (`if`, `while`, `return`, ...), a storage class or
+   a type keyword.
+3. Resume parsing.
 
-```c
-void mcc_parser_synchronize(mcc_parser_t *p)
-{
-    p->panic_mode = false;
-    
-    while (p->peek->type != TOK_EOF) {
-        if (p->current->type == TOK_SEMICOLON) return;
-        
-        switch (p->peek->type) {
-            case TOK_IF:
-            case TOK_WHILE:
-            case TOK_FOR:
-            case TOK_RETURN:
-                return;
-            default:
-                mcc_parser_advance(p);
-        }
-    }
-}
-```
+A brace-enclosed list (an initializer, the enumerators) closes itself
+(`parse_close_list`): after an error inside it, the tokens up to its own `}`
+(nested lists balanced) are skipped and the `}` read, or the skip stops before
+a `;` outside them, so synchronization never takes the list's `}` for the
+enclosing block's or record's. Its missing `}` is reported only when no error
+inside the list explains it. A typedef of a function type followed by a body
+is reported once and the body read and dropped.
+
+The loops that read a sequence (the translation unit's declarations, a
+block's declarations and statements, a record's members) guarantee progress:
+when one round consumed no token, the token cannot begin anything there (a
+stray `}`, `)` or `]`), and `parse_skip_unconsumed` skips it and enters panic
+mode, which each of the three loops then resolves. Without it, synchronization
+right after a `;` would stop before the same token, and the loop would report
+it again until the error limit (a block has none, so it would never end). A
+run of stray tokens costs two errors, a run of `}` outside every block and
+record (`}}}` at file scope) included. Inside a block or a record a `}` the run
+reaches ends it, as C reads it: `) ] }` in a function body closes the body,
+and what follows is read at file scope.
+`make test-negative` fails a test reporting more errors than its bound (4,
+or the `max-errors: N` its comment states), so a cascade is caught, and one
+reporting fewer than the `min-errors: N` its comment states, so a test that
+rejects several constructs fails when one of them is accepted.
 
 ## Usage Example
 
@@ -547,6 +569,20 @@ int *(*parr)[5];
 void qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *));
 ```
 
+Pointer prefixes are read without a limit (C11 5.2.4.1 asks for 12 and sets
+none), each building its pointer as it is read.
+
+A grouped declarator (`(*p)`, `(a[2])`, `(*(fp[3]))`, the abstract `([4])`)
+holds derivations that apply to the type the suffixes after its `)` make of
+the base type, which is read only afterwards. `parse_direct_declarator`
+parses the inner declarator on a placeholder, a complete object type so
+that an array of it can be formed, and `parse_rebuild_derivations` then makes
+each inner derivation again on the real type: an array takes its element's
+size and is checked by `mcc_type_array` (an array of functions is an error
+there), and pointer and function derivations are copied. A function returning
+an array or a function is reported, directly (`parse_function_suffix`) or
+once the grouped derivations are rebuilt (`parse_check_return_type`).
+
 The `parse_declarator()` function handles the "inside-out" nature of C declarators:
 
 ```c
@@ -564,7 +600,8 @@ declaration specifiers' type (`parse_declaration_specifiers`), never from the
 previous declarator's: an array or pointer typedef keeps its shape, and a
 function pointer declarator does not carry into the next. The `*`s belong to
 the declarators; `parse_type_specifier` (specifiers, then leading `*`s) serves
-type names and parameters, which have one declarator each.
+type names, and a parameter reads its specifiers (`parse_declaration_specifiers`)
+and one declarator (`parse_parameter`).
 
 The declaration specifiers come in any order (C11 6.7p2: `char const`,
 `int static`, `struct s const`, `T const`): `parse_declaration_specifiers`

@@ -266,7 +266,11 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
         stype->data.record.static_asserts = NULL;
         stype->data.record.num_fields = 0;
         
-        /* Parse fields */
+        /* A record defined in a parameter's type: its members are no
+         * parameters. */
+        bool parameter_array = p->parameter_array;
+        p->parameter_array = false;
+        p->sync_depth++;
         mcc_struct_field_t *fields = NULL;
         mcc_struct_field_t *field_tail = NULL;
         mcc_record_assert_t *static_asserts = NULL;
@@ -274,6 +278,7 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
         int num_fields = 0;
         
         while (!parse_check(p, TOK_RBRACE) && !parse_check(p, TOK_EOF)) {
+            mcc_token_t *member_start = p->peek;
             /* C11: _Static_assert in struct */
             if (parse_check(p, TOK__STATIC_ASSERT) || parse_check(p, TOK_STATIC_ASSERT)) {
                 if (!parse_has_static_assert(p)) {
@@ -334,105 +339,35 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                 continue;
             }
             
-            /* Parse field declarator(s) */
             do {
-                /* Parse pointer(s) for this field */
                 mcc_type_t *field_type = field_base_type;
                 const char *field_name_str = NULL;
-                int bitfield_width = 0;  /* set before the jump to add_field */
+                int bitfield_width = 0;
                 bool is_bitfield = false;
-                while (parse_match(p, TOK_STAR)) {
-                    field_type = parse_pointer_type(p, field_type);
-                    field_type->qualifiers |= parse_pointer_qualifiers(p);
-                }
-
-                /* Check for function pointer: type (*name)(params), the
-                 * type with the pointers read above. */
-                if (parse_check(p, TOK_LPAREN) && p->peek->type == TOK_LPAREN) {
-                    parse_advance(p); /* consume '(' */
-                    if (parse_match(p, TOK_STAR)) {
-                        /* This is a function pointer */
-                        if (parse_check(p, TOK_IDENT)) {
-                            field_name_str = mcc_strdup(p->ctx, p->peek->text);
-                            parse_advance(p);
-                        }
-                        parse_expect(p, TOK_RPAREN, ")");
-                        
-                        /* The parameter list, as a declarator's. */
-                        parse_expect(p, TOK_LPAREN, "(");
-                        /* A parameter list in error was reported: the field
-                         * keeps the pointers read so far. */
-                        mcc_type_t *func_type = parse_function_suffix(p, field_type);
-                        if (func_type)
-                            field_type = parse_pointer_type(p, func_type);
-                        
-                        goto add_field;
-                    } else {
-                        /* Not a function pointer, backtrack - this shouldn't happen in valid C */
-                        mcc_error_at(p->ctx, loc, "unexpected '(' in struct field");
+                bool dropped = false;
+                /* The member's declarator, as any declaration's; an unnamed
+                 * bit-field has none.  A member's type is a complete object
+                 * type of a size known when the record is laid out, or, last,
+                 * an array of unknown size (C11 6.7.2.1p3, 6.7.6.2p2). */
+                if (!parse_check(p, TOK_COLON)) {
+                    mcc_location_t member_loc = p->peek->location;
+                    parse_declarator_result_t member = parse_declarator(p, field_base_type, false);
+                    field_name_str = member.name;
+                    if (member.type)
+                        field_type = member.type;
+                    /* The member is left out after the error, so the record is
+                     * laid out without a second one. */
+                    if (mcc_type_is_function(mcc_type_through_typedefs(field_type))) {
+                        mcc_error_at(p->ctx, member_loc, "member '%s' has function type", field_name_str ? field_name_str : "");
+                        dropped = true;
+                    } else if (mcc_type_is_variably_modified(field_type))
+                        mcc_error_at(p->ctx, member_loc, "the array sizes of member '%s' must be integer constant expressions (no variably modified member)",
+                                     field_name_str ? field_name_str : "");
+                    else if (field_type != field_base_type && field_type->kind == TYPE_ARRAY && field_type->data.array.length == 0) {
+                        field_type->data.array.is_flexible = true;
+                        if (!parse_has_flexible_array(p))
+                            mcc_warning_at(p->ctx, member_loc, "flexible array members are a C99 extension");
                     }
-                }
-                
-                
-                /* Check for anonymous bitfield (e.g., "unsigned int : 5;") */
-                if (parse_check(p, TOK_IDENT)) {
-                    field_name_str = mcc_strdup(p->ctx, p->peek->text);
-                    parse_advance(p);
-                } else if (!parse_check(p, TOK_COLON)) {
-                    /* Not an anonymous bitfield - error */
-                    parse_expect(p, TOK_IDENT, "field name");
-                }
-                /* If we're here with field_name_str == NULL, it's an anonymous bitfield */
-                
-                /* Parse array brackets for this field.  Dimensions are
-                 * collected first and applied inside-out: int m[2][3] is
-                 * an array of 2 arrays of 3 ints. */
-                size_t field_dims[PARSE_MAX_ARRAY_DIMS];
-                bool field_flexible[PARSE_MAX_ARRAY_DIMS];
-                int field_num_dims = 0;
-                while (parse_match(p, TOK_LBRACKET)) {
-                    size_t arr_size = 0;
-                    bool is_flexible = false;
-                    
-                    if (!parse_check(p, TOK_RBRACKET)) {
-                        mcc_ast_node_t *size_expr = parse_expression(p);
-                        int64_t bound;
-                        if (size_expr && parse_eval_int_constant(p, size_expr, &bound) &&
-                            bound >= 0) {
-                            arr_size = (size_t)bound;
-                        } else {
-                            mcc_error_at(p->ctx, loc,
-                                         "struct member array size must be a "
-                                         "non-negative integer constant expression");
-                        }
-                    } else {
-                        /* C99: Flexible array member */
-                        is_flexible = true;
-                        if (!parse_has_flexible_array(p)) {
-                            mcc_warning_at(p->ctx, loc,
-                                "flexible array members are a C99 extension");
-                        }
-                    }
-                    parse_expect(p, TOK_RBRACKET, "]");
-                    /* Past the limit the error is reported once and the
-                     * remaining suffixes are read, so the member parses on. */
-                    if (field_num_dims >= PARSE_MAX_ARRAY_DIMS) {
-                        if (field_num_dims++ == PARSE_MAX_ARRAY_DIMS)
-                            mcc_error_at(p->ctx, loc, "array declarator exceeds %d dimensions", PARSE_MAX_ARRAY_DIMS);
-                        continue;
-                    }
-                    field_dims[field_num_dims] = arr_size;
-                    field_flexible[field_num_dims] = is_flexible;
-                    field_num_dims++;
-                }
-                /* After an error the array type reported, the member keeps
-                 * the type built so far, as parse_array_dimensions does. */
-                for (int dim = field_num_dims <= PARSE_MAX_ARRAY_DIMS ? field_num_dims - 1 : -1; dim >= 0; dim--) {
-                    mcc_type_t *arr = parse_array_type(p, field_type, field_dims[dim]);
-                    if (!arr)
-                        break;
-                    arr->data.array.is_flexible = field_flexible[dim];
-                    field_type = arr;
                 }
                 
                 /* A bit-field: its width, an integer constant expression no
@@ -457,8 +392,10 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
                         field_type = mcc_type_bitfield(p->types, field_type, bitfield_width);
                     }
                 }
-
-            add_field: ;
+                
+                /* Back to the comma test: the member declares nothing. */
+                if (dropped)
+                    continue;
                 if (num_fields >= PARSE_MAX_FIELDS) {
                     mcc_error_at(p->ctx, loc,
                                  "record exceeds %d fields", PARSE_MAX_FIELDS);
@@ -487,9 +424,14 @@ mcc_type_t *parse_struct_or_union(mcc_parser_t *p, bool is_union)
             } while (parse_match(p, TOK_COMMA));
             
             parse_expect(p, TOK_SEMICOLON, ";");
+            parse_skip_unconsumed(p, member_start);
+            if (p->panic_mode)
+                parse_synchronize(p);
         }
         
+        p->sync_depth--;
         parse_expect(p, TOK_RBRACE, "}");
+        p->parameter_array = parameter_array;
 
         stype->data.record.static_asserts = static_asserts;
         if (is_union) {
@@ -575,6 +517,7 @@ mcc_type_t *parse_enum(mcc_parser_t *p)
             p->enum_types = entry;
         }
         /* Parse enumerators */
+        int errors = p->ctx->error_count;
         int64_t next_value = 0;
         mcc_enum_const_t *constants = NULL;
         mcc_enum_const_t *const_tail = NULL;
@@ -582,6 +525,9 @@ mcc_type_t *parse_enum(mcc_parser_t *p)
         
         while (!parse_check(p, TOK_RBRACE) && !parse_check(p, TOK_EOF)) {
             mcc_token_t *name_tok = parse_expect(p, TOK_IDENT, "enumerator name");
+            /* The list is closed after the error (parse_close_list). */
+            if (name_tok->type != TOK_IDENT)
+                break;
             
             int64_t value = next_value;
             if (parse_match(p, TOK_ASSIGN)) {
@@ -641,7 +587,7 @@ mcc_type_t *parse_enum(mcc_parser_t *p)
             }
         }
         
-        parse_expect(p, TOK_RBRACE, "}");
+        parse_close_list(p, errors);
         
         etype->data.enumeration.constants = constants;
         etype->data.enumeration.num_constants = num_constants;
@@ -1143,32 +1089,55 @@ static mcc_type_qual_t parse_pointer_qualifiers(mcc_parser_t *p)
     return quals;
 }
 
-/* Parse array suffix: [N] or [] or [*] */
+/* An array of `length` elements, of unknown size (`unsized`: []), or a VLA
+ * whose count `length_expr` gives at run time (no static size). */
+static mcc_type_t *parse_array_derivation(mcc_parser_t *p, mcc_type_t *element, size_t length, bool unsized, bool is_vla,
+                                          mcc_ast_node_t *length_expr)
+{
+    mcc_type_t *arr = unsized ? mcc_type_incomplete_array(p->types, element) : parse_array_type(p, element, length);
+    if (!arr)
+        return NULL;
+    arr->data.array.is_vla = is_vla;
+    arr->data.array.length_expr = length_expr;
+    if (is_vla)
+        arr->size = 0;
+    return arr;
+}
+
 /*
  * Parse every array suffix [..][..]... following a declarator and build the
  * array type inside out: T x[2][3] is an array of 2 arrays of 3 T.  A
  * runtime bound makes a VLA (its expression kept for the codegen); [*] is
  * a VLA of unspecified size; `static` and qualifiers inside the brackets
- * (parameter declarators) are accepted.  Returns element_type unchanged
- * when no suffix follows, and the type built so far after an error the
- * array type reported (an incomplete element, an overflowing size), and
- * element_type past PARSE_MAX_ARRAY_DIMS dimensions, every suffix read: the
- * error fails the compile, and every declarator keeps a type to parse on.
+ * are accepted in a parameter declarator and reported elsewhere.  Returns
+ * element_type unchanged when no suffix follows, and the type built so far
+ * after an error the array type reported (an incomplete element, an
+ * overflowing size), and element_type past PARSE_MAX_ARRAY_DIMS dimensions,
+ * every suffix read: the error fails the compile, and every declarator
+ * keeps a type to parse on.
  */
 static mcc_type_t *parse_array_dimensions(mcc_parser_t *p, mcc_type_t *element_type)
 {
     size_t dims[PARSE_MAX_ARRAY_DIMS];
+    bool dim_unsized[PARSE_MAX_ARRAY_DIMS];
     bool dim_is_vla[PARSE_MAX_ARRAY_DIMS];
     mcc_ast_node_t *dim_exprs[PARSE_MAX_ARRAY_DIMS];
     int num_dims = 0;
+    bool outermost = p->parameter_array;
+    p->parameter_array = false;
 
     while (parse_match(p, TOK_LBRACKET)) {
+        mcc_location_t bracket = p->current->location;
+        bool qualified = false;
         while (parse_match(p, TOK_STATIC) || parse_match(p, TOK_CONST) ||
-               parse_match(p, TOK_VOLATILE) || parse_match(p, TOK_RESTRICT)) {
-        }
+               parse_match(p, TOK_VOLATILE) || parse_match(p, TOK_RESTRICT))
+            qualified = true;
+        if (qualified && !(outermost && num_dims == 0))
+            mcc_error_at(p->ctx, bracket, "'static' or a type qualifier in array brackets other than a parameter's outermost");
 
         size_t dim = 0;
         bool is_vla = false;
+        bool unsized = parse_check(p, TOK_RBRACKET);
         mcc_ast_node_t *length_expr = NULL;
         if (parse_check(p, TOK_STAR)) {
             parse_advance(p);
@@ -1199,6 +1168,7 @@ static mcc_type_t *parse_array_dimensions(mcc_parser_t *p, mcc_type_t *element_t
             continue;
         }
         dims[num_dims] = dim;
+        dim_unsized[num_dims] = unsized;
         dim_is_vla[num_dims] = is_vla;
         dim_exprs[num_dims] = length_expr;
         num_dims++;
@@ -1208,13 +1178,9 @@ static mcc_type_t *parse_array_dimensions(mcc_parser_t *p, mcc_type_t *element_t
         return element_type;
     mcc_type_t *type = element_type;
     for (int i = num_dims - 1; i >= 0 && type; i--) {
-        mcc_type_t *arr = parse_array_type(p, type, dims[i]);
+        mcc_type_t *arr = parse_array_derivation(p, type, dims[i], dim_unsized[i], dim_is_vla[i], dim_exprs[i]);
         if (!arr)
             return type;
-        arr->data.array.is_vla = dim_is_vla[i];
-        arr->data.array.length_expr = dim_exprs[i];
-        if (dim_is_vla[i])
-            arr->size = 0;
         type = arr;
     }
     return type;
@@ -1226,7 +1192,10 @@ static mcc_type_t *parse_array_dimensions(mcc_parser_t *p, mcc_type_t *element_t
  * types, VLA bounds included. */
 static mcc_func_param_t *parse_parameter(mcc_parser_t *p, mcc_type_t *base_type)
 {
+    bool parameter_array = p->parameter_array;
+    p->parameter_array = true;
     parse_declarator_result_t declarator = parse_declarator(p, base_type, true);
+    p->parameter_array = parameter_array;
     mcc_type_t *type = declarator.type;
     if (!type)
         return NULL;
@@ -1246,6 +1215,14 @@ static mcc_func_param_t *parse_parameter(mcc_parser_t *p, mcc_type_t *base_type)
     return param;
 }
 
+/* A function returns neither an array nor a function (C11 6.7.6.3p1). */
+static void parse_check_return_type(mcc_parser_t *p, mcc_type_t *return_type)
+{
+    mcc_type_t *type = mcc_type_through_typedefs(return_type);
+    if (type && (type->kind == TYPE_ARRAY || type->kind == TYPE_FUNCTION))
+        mcc_error_at(p->ctx, p->current->location, "a function cannot return %s", type->kind == TYPE_ARRAY ? "an array" : "a function");
+}
+
 /* Parse function parameter list for abstract declarator */
 static mcc_type_t *parse_function_suffix(mcc_parser_t *p, mcc_type_t *return_type)
 {
@@ -1255,6 +1232,8 @@ static mcc_type_t *parse_function_suffix(mcc_parser_t *p, mcc_type_t *return_typ
     bool is_variadic = false;
     /* Before C23, `()` declares a function without a prototype. */
     bool unprototyped = parse_check(p, TOK_RPAREN) && !parse_has_feature(p, MCC_FEAT_EMPTY_PARAMS_VOID);
+    /* A function is the outermost derivation: no array brackets after it are. */
+    p->parameter_array = false;
 
     if (!parse_check(p, TOK_RPAREN)) {
         /* Check for (void) - no parameters */
@@ -1326,6 +1305,7 @@ static mcc_type_t *parse_function_suffix(mcc_parser_t *p, mcc_type_t *return_typ
     
 end_params:
     parse_expect(p, TOK_RPAREN, ")");
+    parse_check_return_type(p, return_type);
     
     mcc_type_t *func = mcc_type_function(p->types, return_type, params, num_params, is_variadic);
     if (!func)
@@ -1362,31 +1342,62 @@ end_params:
 /* Forward declaration for recursive parsing */
 static parse_declarator_result_t parse_direct_declarator(mcc_parser_t *p, mcc_type_t *base_type, bool allow_abstract);
 
+/* The derivations `type` applies to `placeholder` (pointers, arrays and
+ * functions, outermost first), applied to `base` instead: each one is made
+ * again, so that an array takes its element's size and checks it.  After
+ * an error an array derivation reported, the type built so far. */
+static mcc_type_t *parse_rebuild_derivations(mcc_parser_t *p, mcc_type_t *type, mcc_type_t *placeholder, mcc_type_t *base)
+{
+    size_t depth = 0;
+    for (mcc_type_t *curr = type; curr && curr != placeholder; curr = mcc_type_derived_from(curr))
+        depth++;
+    if (!depth)
+        return base;
+    mcc_type_t **chain = mcc_alloc_array(p->ctx, depth, sizeof(*chain));
+    if (!chain)
+        return NULL;
+    size_t index = 0;
+    for (mcc_type_t *curr = type; curr && curr != placeholder; curr = mcc_type_derived_from(curr))
+        chain[index++] = curr;
+
+    mcc_type_t *built = base;
+    while (index-- > 0) {
+        mcc_type_t *node = chain[index];
+        mcc_type_t *copy;
+        if (node->kind == TYPE_ARRAY) {
+            copy = parse_array_derivation(p, built, node->data.array.length, node->data.array.is_unsized, node->data.array.is_vla,
+                                          node->data.array.length_expr);
+            if (!copy)
+                return built;
+            copy->qualifiers = node->qualifiers;
+        } else {
+            copy = mcc_alloc(p->ctx, sizeof(mcc_type_t));
+            if (!copy)
+                return NULL;
+            *copy = *node;
+            if (node->kind == TYPE_POINTER) {
+                copy->data.pointer.pointee = built;
+            } else {
+                parse_check_return_type(p, built);
+                copy->data.function.return_type = built;
+            }
+        }
+        built = copy;
+    }
+    return built;
+}
+
 parse_declarator_result_t parse_declarator(mcc_parser_t *p, mcc_type_t *base_type, bool allow_abstract)
 {
-    /* Collect pointer prefixes with their qualifiers */
-    typedef struct {
-        mcc_type_qual_t quals;
-    } ptr_info_t;
-    
-    ptr_info_t ptr_stack[32];
-    int ptr_count = 0;
-    
-    while (parse_match(p, TOK_STAR)) {
-        if (ptr_count < 32) {
-            ptr_stack[ptr_count].quals = parse_pointer_qualifiers(p);
-            ptr_count++;
-        }
-    }
-    
     /* Pointer prefixes bind looser than the direct declarator's suffixes:
      * they wrap the base type (the first '*' innermost), and the suffixes
-     * then apply to that, so int *a[4] is an array of pointers. */
+     * then apply to that, so int *a[4] is an array of pointers.  C sets no
+     * limit on their number (5.2.4.1 asks for at least 12). */
     mcc_type_t *type = base_type;
-    for (int i = 0; i < ptr_count; i++) {
+    while (parse_match(p, TOK_STAR)) {
         mcc_type_t *ptr = parse_pointer_type(p, type);
         if (!ptr) return (parse_declarator_result_t){ NULL, NULL };
-        ptr->qualifiers = ptr_stack[i].quals;
+        ptr->qualifiers = parse_pointer_qualifiers(p);
         type = ptr;
     }
 
@@ -1418,7 +1429,7 @@ static parse_declarator_result_t parse_direct_declarator(mcc_parser_t *p, mcc_ty
         parse_advance(p); /* consume '(' */
         
         bool is_grouped = false;
-        if (parse_check(p, TOK_STAR)) {
+        if (parse_check(p, TOK_STAR) || parse_check(p, TOK_LBRACKET)) {
             is_grouped = true;
         } else if (parse_check(p, TOK_LPAREN)) {
             is_grouped = true;
@@ -1432,65 +1443,35 @@ static parse_declarator_result_t parse_direct_declarator(mcc_parser_t *p, mcc_ty
         }
         
         if (is_grouped) {
-            /* Parse inner declarator with placeholder type */
+            /* The inner declarator's derivations apply to the type the
+             * suffixes after ')' make of the base type, which is read only
+             * afterwards: parse them on a placeholder, a complete object
+             * type so that an array of it can be formed, then rebuild them
+             * on that type. */
             mcc_type_t *placeholder = mcc_alloc(p->ctx, sizeof(mcc_type_t));
-            placeholder->kind = TYPE_VOID;
-            
+            if (!placeholder)
+                return (parse_declarator_result_t){ NULL, NULL };
+            placeholder->kind = TYPE_CHAR;
+            placeholder->size = 1;
+            placeholder->align = 1;
+
+            /* The suffixes after ')' derive the outermost type only when the
+             * parentheses hold no derivation of their own. */
+            bool parameter_array = p->parameter_array;
+            p->parameter_array = false;
             parse_declarator_result_t inner = parse_declarator(p, placeholder, allow_abstract);
             parse_expect(p, TOK_RPAREN, ")");
-            
-            /* Parse suffixes that apply to the outer type */
-            mcc_type_t *outer_type = base_type;
-            
-            /* Parse array suffixes */
-            outer_type = parse_array_dimensions(p, outer_type);
+            p->parameter_array = parameter_array && inner.type == placeholder;
+
+            mcc_type_t *outer_type = parse_array_dimensions(p, base_type);
             if (!outer_type)
                 return (parse_declarator_result_t){ NULL, inner.name };
-            
-            /* Parse function suffix */
-            if (parse_match(p, TOK_LPAREN)) {
+            if (parse_match(p, TOK_LPAREN))
                 outer_type = parse_function_suffix(p, outer_type);
-            }
-            
-            /* Patch the placeholder in the inner type */
-            mcc_type_t *curr = inner.type;
-            mcc_type_t *prev = NULL;
-            while (curr && curr->kind != TYPE_VOID) {
-                prev = curr;
-                switch (curr->kind) {
-                    case TYPE_POINTER:
-                        curr = curr->data.pointer.pointee;
-                        break;
-                    case TYPE_ARRAY:
-                        curr = curr->data.array.element;
-                        break;
-                    case TYPE_FUNCTION:
-                        curr = curr->data.function.return_type;
-                        break;
-                    default:
-                        curr = NULL;
-                        break;
-                }
-            }
-            
-            if (prev) {
-                switch (prev->kind) {
-                    case TYPE_POINTER:
-                        prev->data.pointer.pointee = outer_type;
-                        break;
-                    case TYPE_ARRAY:
-                        prev->data.array.element = outer_type;
-                        break;
-                    case TYPE_FUNCTION:
-                        prev->data.function.return_type = outer_type;
-                        break;
-                    default:
-                        break;
-                }
-                result.type = inner.type;
-            } else {
-                result.type = outer_type;
-            }
+            if (!outer_type)
+                return (parse_declarator_result_t){ NULL, inner.name };
+
+            result.type = parse_rebuild_derivations(p, inner.type, placeholder, outer_type);
             result.name = inner.name;
             return result;
         } else {

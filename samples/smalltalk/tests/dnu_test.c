@@ -961,14 +961,25 @@ static void test_layout_and_lifecycle_rejections(void)
     fixture_destroy(&fixture);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    bool skip_fatal_children = false;
+    for (int arg = 1; arg < argc; arg++) {
+        if (strcmp(argv[arg], "--skip-fatal-children") == 0) {
+            skip_fatal_children = true;
+        } else {
+            fprintf(stderr, "usage: %s [--skip-fatal-children]\n", argv[0]);
+            return 2;
+        }
+    }
+
     test_exact_message_and_cooperative_signal(C_RECEIVER);
     test_exact_message_and_cooperative_signal(C_SUB_RECEIVER);
     /* Valgrind cannot observe cleanup after an intentional SIGABRT. The
      * ordinary gate always executes these children; leak-only invocations may
-     * skip them explicitly and validate all returning lifecycle paths. */
-    if (getenv("ST_DNU_SKIP_FATAL_CHILDREN") == NULL) {
+     * skip them with --skip-fatal-children and validate all returning
+     * lifecycle paths. */
+    if (!skip_fatal_children) {
         expect_fatal_child(0u);
         expect_fatal_child(1u);
         expect_fatal_child(2u);

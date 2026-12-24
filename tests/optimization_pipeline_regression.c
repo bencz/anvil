@@ -191,6 +191,55 @@ static void test_promotion(anvil_arch_t arch, bool loop, bool initialized, bool 
     anvil_ctx_destroy(ctx);
 }
 
+/* A chain of slots, each holding the address of the one before it, read
+ * back through every level: promoting the outermost slot leaves the next
+ * one only loaded and stored, so one run of mem2reg promotes them all, and
+ * the pipeline converges within its default iteration limit. */
+static void test_promotion_chain(anvil_arch_t arch)
+{
+    enum { CHAIN_DEPTH = 24 };
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "promotion_chain");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = { i32 };
+    anvil_type_t *type = anvil_type_func(ctx, i32, params, 1, false);
+    anvil_func_t *func = anvil_func_create(module, "promotion_chain", type, ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_type_t *types[CHAIN_DEPTH + 1];
+    anvil_value_t *slots[CHAIN_DEPTH + 1];
+    types[0] = i32;
+    slots[0] = anvil_build_alloca(ctx, i32, "level");
+    check(anvil_build_store(ctx, anvil_func_get_param(func, 0), slots[0]), "store the innermost value");
+    for (size_t level = 1; level <= CHAIN_DEPTH; level++)
+    {
+        types[level] = anvil_type_ptr(ctx, types[level - 1]);
+        slots[level] = anvil_build_alloca(ctx, types[level], "level");
+        check(anvil_build_store(ctx, slots[level - 1], slots[level]), "store the address of the level below");
+    }
+
+    anvil_value_t *value = slots[CHAIN_DEPTH];
+    for (size_t level = CHAIN_DEPTH + 1; level-- > 0;)
+        value = anvil_build_load(ctx, types[level], value, "through");
+    check(anvil_build_ret(ctx, value), "return the innermost value");
+
+    char error[256] = { 0 };
+    check(anvil_func_verify(func, error, sizeof(error)), "valid chain before promotion");
+    check(anvil_pass_mem2reg(func) == ANVIL_PASS_RUN_CHANGED, "promote the chain");
+    check(anvil_func_verify(func, error, sizeof(error)), "valid chain after promotion");
+    check(count_opcode(func, ANVIL_OP_ALLOCA) == 0, "one run promotes every level");
+    check(count_opcode(func, ANVIL_OP_LOAD) == 0 && count_opcode(func, ANVIL_OP_STORE) == 0, "no access is left");
+    check(anvil_pass_mem2reg(func) == ANVIL_PASS_RUN_UNCHANGED, "chain promotion reaches a fixpoint");
+
+    check(anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC) == ANVIL_OK, "select optimization level");
+    check(anvil_module_optimize(module) == ANVIL_OK, "the pipeline converges on the chain");
+    char *assembly = NULL;
+    size_t length = 0;
+    check(anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && length > 0, "lower the promoted chain");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 static void test_memory_contract(anvil_arch_t arch, bool is_volatile)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -291,6 +340,60 @@ static void test_promotion_allocation_failure(void)
     }
 
     check(succeeded, "exercise every promotion allocation failure");
+}
+
+/* Every allocation of a chain's promotion fails in turn, in the first walk
+ * or a later one: the run reports it and leaves valid IR, whatever levels
+ * it promoted before. */
+static void test_promotion_chain_allocation_failure(void)
+{
+    enum { CHAIN_DEPTH = 3 };
+    bool succeeded = false;
+    for (size_t allowance = 0; allowance < 200 && !succeeded; allowance++)
+    {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "promotion_chain_failure");
+        anvil_type_t *i32 = anvil_type_i32(ctx);
+        anvil_type_t *params[] = { i32 };
+        anvil_func_t *func = anvil_func_create(module, "promotion_chain_failure", anvil_type_func(ctx, i32, params, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_type_t *types[CHAIN_DEPTH + 1];
+        anvil_value_t *slots[CHAIN_DEPTH + 1];
+        types[0] = i32;
+        slots[0] = anvil_build_alloca(ctx, i32, "level");
+        anvil_build_store(ctx, anvil_func_get_param(func, 0), slots[0]);
+        for (size_t level = 1; level <= CHAIN_DEPTH; level++)
+        {
+            types[level] = anvil_type_ptr(ctx, types[level - 1]);
+            slots[level] = anvil_build_alloca(ctx, types[level], "level");
+            anvil_build_store(ctx, slots[level - 1], slots[level]);
+        }
+        anvil_value_t *value = slots[CHAIN_DEPTH];
+        for (size_t level = CHAIN_DEPTH + 1; level-- > 0;)
+            value = anvil_build_load(ctx, types[level], value, "through");
+        anvil_build_ret(ctx, value);
+
+        anvil_test_fail_alloc_after(ctx, allowance);
+        anvil_pass_result_t result = anvil_pass_mem2reg(func);
+        anvil_test_disable_alloc_fail(ctx);
+        if (result == ANVIL_PASS_RUN_ERROR)
+        {
+            check(anvil_ctx_get_last_error(ctx) == ANVIL_ERR_NOMEM, "chain promotion reports allocation failure");
+        }
+        else
+        {
+            check(result == ANVIL_PASS_RUN_CHANGED && count_opcode(func, ANVIL_OP_ALLOCA) == 0, "chain promotion completes with every allocation");
+            succeeded = true;
+        }
+
+        anvil_ctx_clear_error(ctx);
+        char error[256] = { 0 };
+        check(anvil_func_verify(func, error, sizeof(error)), "chain allocation failure preserves valid IR");
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+
+    check(succeeded, "exercise every chain promotion allocation failure");
 }
 
 static void test_global_values(anvil_arch_t arch)
@@ -1540,6 +1643,7 @@ int main(void)
     test_promotion_of_cells(ANVIL_ARCH_X86_64, true);
     test_closed_form(ANVIL_ARCH_X86_64, true);
     test_promotion_allocation_failure();
+    test_promotion_chain_allocation_failure();
     test_cfg_cache();
     test_parallel_copies();
     test_spill_slot_reuse();
@@ -1564,6 +1668,7 @@ int main(void)
         test_promotion(targets[index], true, true, false);
         test_promotion(targets[index], true, false, false);
         test_promotion(targets[index], false, true, true);
+        test_promotion_chain(targets[index]);
         test_global_values(targets[index]);
         test_scalar_replacement(targets[index], false);
         test_scalar_replacement(targets[index], true);

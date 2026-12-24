@@ -72,7 +72,12 @@ test-headers: $(TARGET)
 
 # Unsupported or invalid constructs must fail, rather than becoming syntax-only
 # false greens after tokens or semantics are discarded; they fail with an
-# error, never with a signal (an exit status of 128 or more).
+# error, never with a signal (an exit status of 128 or more), and with at most
+# NEGATIVE_MAX_ERRORS errors, or the count a "max-errors: N" comment in the
+# test states, so that an error cascade after a recovery fails too; a
+# "min-errors: N" comment asks for one error per construct a test rejects.
+NEGATIVE_MAX_ERRORS ?= 4
+
 test-negative: $(TARGET)
 	@echo "=== Negative capability/semantic tests ==="
 	@passed=0; failed=0; \
@@ -86,16 +91,25 @@ test-negative: $(TARGET)
 			*) std=c89 ;; \
 		esac; \
 		printf "  %-50s " "$$f"; \
+		limit=$$(sed -n 's/.*max-errors: *\([0-9][0-9]*\).*/\1/p' "$$f" | head -n 1); \
+		limit=$${limit:-$(NEGATIVE_MAX_ERRORS)}; \
+		least=$$(sed -n 's/.*min-errors: *\([0-9][0-9]*\).*/\1/p' "$$f" | head -n 1); \
+		least=$${least:-1}; \
+		errors=$$(./$(TARGET) -std=$$std -I includes -fsyntax-only "$$f" 2>&1 >/dev/null | grep -c "error: "); \
 		./$(TARGET) -std=$$std -I includes -fsyntax-only "$$f" >/dev/null 2>&1; status=$$?; \
 		if [ $$status -eq 0 ]; then \
 			echo "FALSE GREEN"; failed=$$((failed+1)); \
 		elif [ $$status -ge 128 ]; then \
 			echo "CRASHED ($$status)"; failed=$$((failed+1)); \
+		elif [ $$errors -gt $$limit ]; then \
+			echo "CASCADE ($$errors errors, at most $$limit)"; failed=$$((failed+1)); \
+		elif [ $$errors -lt $$least ]; then \
+			echo "MISSED ($$errors errors, at least $$least)"; failed=$$((failed+1)); \
 		else \
 			echo "REJECTED"; passed=$$((passed+1)); \
 		fi; \
 	done; \
-	echo "  Negative: $$passed rejected, $$failed false greens or crashes"; \
+	echo "  Negative: $$passed rejected, $$failed false greens, crashes, cascades or missed errors"; \
 	test "$$failed" -eq 0
 	@for option in -I -D; do \
 		./$(TARGET) $$option >/dev/null 2>&1; status=$$?; \

@@ -173,7 +173,7 @@ static void codegen_stmt_node(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
             } else {
                 /* A variably modified type such as int (*)[n] evaluates its
                  * dimensions here, once (C11 6.7.6.2p5). */
-                if (codegen_type_is_variably_modified(var_type) &&
+                if (mcc_type_is_variably_modified(var_type) &&
                     !codegen_vla_bind(cg, var_type))
                     break;
                 alloca_val = codegen_entry_alloca_aligned(cg, type, codegen_object_alignment(stmt), stmt->data.var_decl.name);
@@ -195,7 +195,7 @@ static void codegen_stmt_node(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
         case AST_TYPEDEF_DECL:
             /* A variably modified typedef evaluates its dimensions here,
              * once; objects of the type reuse them (C11 6.7.8p3). */
-            if (codegen_type_is_variably_modified(stmt->data.typedef_decl.type))
+            if (mcc_type_is_variably_modified(stmt->data.typedef_decl.type))
                 codegen_vla_bind(cg, stmt->data.typedef_decl.type);
             break;
 
@@ -263,7 +263,7 @@ static void codegen_unreached_decl(mcc_codegen_t *cg, mcc_ast_node_t *decl)
         return;
     }
     if (decl->kind == AST_TYPEDEF_DECL) {
-        if (codegen_type_is_variably_modified(decl->data.typedef_decl.type))
+        if (mcc_type_is_variably_modified(decl->data.typedef_decl.type))
             mcc_error_at(cg->mcc_ctx, decl->location, "jump into the scope of variably modified type '%s'", decl->data.typedef_decl.name);
         return;
     }

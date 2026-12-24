@@ -34,6 +34,7 @@ mcc_ast_node_t *parse_compound_stmt(mcc_parser_t *p)
 {
     mcc_location_t loc = p->peek->location;
     parse_expect(p, TOK_LBRACE, "{");
+    p->sync_depth++;
 
     /* Enter a new typedef scope. Any `typedef` inside this block will
      * disappear when we hit the matching '}'. */
@@ -45,12 +46,14 @@ mcc_ast_node_t *parse_compound_stmt(mcc_parser_t *p)
 
     while (!parse_check(p, TOK_RBRACE) && !parse_check(p, TOK_EOF)) {
         mcc_ast_node_t *stmt = NULL;
+        mcc_token_t *start = p->peek;
 
         if (parse_is_declaration_start(p)) {
             stmt = parse_declaration(p);
         } else {
             stmt = parse_statement(p);
         }
+        parse_skip_unconsumed(p, start);
 
         if (stmt) {
             if (num_stmts >= cap_stmts) {
@@ -67,6 +70,7 @@ mcc_ast_node_t *parse_compound_stmt(mcc_parser_t *p)
         }
     }
 
+    p->sync_depth--;
     parse_expect(p, TOK_RBRACE, "}");
 
     /* Leave the typedef scope: any typedef registered inside this block

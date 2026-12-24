@@ -127,6 +127,10 @@ struct mcc_type {
         struct {
             mcc_type_t *element;
             size_t length;      /* 0 for incomplete array */
+            /* Declared without a size ([], mcc_type_incomplete_array) and
+             * not completed: GNU's zero-length T[0] has length 0 and a
+             * size, so it may be an element. */
+            bool is_unsized;
             bool is_vla;        /* Variable length array (C99) */
             bool is_flexible;   /* Flexible array member (C99) */
             /* For VLAs, the codegen needs the runtime expression to pass
@@ -335,6 +339,12 @@ bool mcc_type_is_unsized_array(mcc_type_t *type);
 /* An array (through typedefs) with a variable-length dimension at any
  * level of its element arrays. */
 bool mcc_type_has_vla(mcc_type_t *type);
+/* The type a pointer, array or function type is derived from (its
+ * pointee, element or return type); NULL for any other type. */
+mcc_type_t *mcc_type_derived_from(mcc_type_t *type);
+/* A VLA, or a pointer, array or function type derived from one through
+ * its pointee, element or return type (C11 6.7.6p3). */
+bool mcc_type_is_variably_modified(mcc_type_t *type);
 bool mcc_type_is_function(mcc_type_t *type);
 bool mcc_type_is_struct(mcc_type_t *type);
 bool mcc_type_is_union(mcc_type_t *type);

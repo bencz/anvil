@@ -206,7 +206,10 @@ unsigned overflow (`s u< a`, after it) is extended, added to x and the sum
 added to y, or a subtract whose borrow (`a u< b` or `b u> a`, before it,
 its extension before or after the subtract) is subtracted the same way,
 consecutive in printed instructions (moves of constants that print nothing
-may sit between; two vregs of one constant are one operand), is one carry
+may sit between; two vregs of one constant are one operand; the move of a
+constant into a register for the compare alone, a compare that takes no such
+immediate, may sit right before the compare and prints nothing with it,
+`anvil_mir_isel_carry_t.constant`), is one carry
 chain (`anvil_mir_isel_carry_chain`): the add or subtract sets the carry
 and x + carry + y is one add with carry, on values as wide as the
 registers: x86 `add`/`sub`/`neg` then `adc`/`sbb` (an immediate x as the
