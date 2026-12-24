@@ -1410,7 +1410,10 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   `anvil_regalloc_allocate` runs both: with the spill scratch registers in the
   pool first, reloading where nothing occupies them; where a bundle's reloads
   do not fit, the values occupying scratch registers there are spilled
-  (`anvil_mir_spill_for_scratch`, a few rounds); failing that, allocation
+  (`anvil_mir_spill_for_scratch`, a few rounds; never a value two or more
+  copies, truncations or extension views share a register with: spilled
+  alone it would leave those views, defined apart, live together in one
+  register); failing that, allocation
   reruns with the first 1, 2, ... scratch registers of each class out of the
   pool. The check of a bundle of one counts the reload into the result's
   register as needing no scratch register, as the materialization does.

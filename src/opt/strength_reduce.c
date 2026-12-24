@@ -996,8 +996,10 @@ static anvil_pass_result_t widen_exact_phis(anvil_func_t *func, anvil_ctx_t *ctx
  * two, or of one and another value (a constant, or a value extended once
  * where it is defined), compares the wide values, the narrow
  * values being their extensions by the narrow type's signedness, which is
- * the compare's; an extension of one by that signedness back to the wide
- * type is the wide value. */
+ * the compare's (an order only where the wide type has that signedness
+ * too: the IR orders a type by its own signedness);
+ * an extension of one by that signedness back to the wide type is the
+ * wide value. */
 static bool fold_exact_truncations(anvil_func_t *func, anvil_ctx_t *ctx)
 {
     bool changed = false;
@@ -1010,6 +1012,9 @@ static bool fold_exact_truncations(anvil_func_t *func, anvil_ctx_t *ctx)
                 if (!wide || !anvil_type_is_integer(instr->operands[0]->type))
                     continue;
                 bool is_signed = instr->operands[0]->type->is_signed;
+                bool order = instr->op != ANVIL_OP_CMP_EQ && instr->op != ANVIL_OP_CMP_NE;
+                if (order && wide->type->is_signed != is_signed)
+                    continue;
                 anvil_value_t *sides[2] = {left, right};
                 for (size_t side = 0; side < 2; side++) {
                     anvil_value_t *operand = instr->operands[side];

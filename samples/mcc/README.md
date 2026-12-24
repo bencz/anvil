@@ -114,6 +114,10 @@ make clean && make
 # MCC resolves them while parsing.
 ./mcc -g -O0 -o output.s input.c
 
+# Leave one optimization pass out (repeatable; NAME as ANVIL's pass table spells
+# it, such as gvn or inline; an unknown name lists them): bisects a miscompilation
+./mcc -O2 -fdisable-pass=inline -fdisable-pass=gvn -o output.s input.c
+
 # Check syntax only (multiple files supported)
 ./mcc -fsyntax-only file1.c file2.c
 

@@ -417,6 +417,12 @@ mcc_ast_node_t *parse_declaration(mcc_parser_t *p)
     parse_declarator_result_t decl_result = parse_declarator(p, base_type, false);
     const char *name = decl_result.name;
     mcc_type_t *decl_type = decl_result.type;
+    /* The declarator was diagnosed (an array of an incomplete element type):
+     * recover at the next declaration. */
+    if (!decl_type) {
+        p->panic_mode = true;
+        return NULL;
+    }
 
     /* Check if this is a function type (function declaration/definition) */
     if (decl_type->kind == TYPE_FUNCTION) {

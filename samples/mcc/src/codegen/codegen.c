@@ -139,6 +139,10 @@ void mcc_codegen_set_opt_level(mcc_codegen_t *cg, mcc_opt_level_t level)
     
     anvil_ctx_set_opt_level(cg->anvil_ctx, anvil_level);
     cg->opt_level = level;
+    for (int pass = 0; pass < ANVIL_PASS_COUNT; pass++) {
+        if (cg->mcc_ctx->options.disabled_passes & (UINT64_C(1) << pass))
+            anvil_pass_manager_disable(anvil_ctx_get_pass_manager(cg->anvil_ctx), (anvil_pass_id_t)pass);
+    }
 }
 
 /* ============================================================

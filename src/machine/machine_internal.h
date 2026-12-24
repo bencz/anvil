@@ -356,6 +356,11 @@ const anvil_mir_instr_t **anvil_mir_single_definitions(const anvil_mir_func_t *f
 /* Whether `instr` is a ZEXT/SEXT the register of its operand already holds
  * (`defs` from anvil_mir_single_definitions): a view, like a copy's. */
 bool anvil_mir_extension_view(const anvil_mir_func_t *func, const anvil_mir_instr_t *const *defs, const anvil_mir_instr_t *instr);
+/* Whether `instr` defines a value that may share its one operand's register
+ * and read the same bits there: a copy, a truncation or an extension view.
+ * The allocator's view sharing, the scratch relief and the register walk
+ * all take this one definition. */
+bool anvil_mir_register_view(const anvil_mir_func_t *func, const anvil_mir_instr_t *const *defs, const anvil_mir_instr_t *instr);
 /* After allocation: the registers of `reg_class` instruction `instr` gives
  * new contents besides its result (clobbers and printer scratch), less the
  * scratch register it reads an operand from when that operand is there

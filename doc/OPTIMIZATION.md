@@ -189,6 +189,7 @@ Replaces expensive operations with cheaper equivalents.
 | `x % d` | `x - (x / d) * d` | As the division |
 | `trunc i32 (x % c)`, `\|c\| <= 2^31` | an exact truncation (no-wrap): the remainder fits |
 | `phi i32 [k, trunc-exact x]` read only by `sext i64` | `phi i64 [k, x]` | Only where the wide type fits the target's word |
+| `cmp t, u`, `t` an exact truncation of `x` | the compare of `x` and `u` extended by `t`'s signedness (a constant widened) | An order only where `x`'s type has `t`'s signedness (the IR orders a type by its own) |
 | `a % b` with `a / b` in its block | `a - q * b`, `q` the division's | Divisor not constant; a division after the remainder moves up when no call lies between (the remainder traps for the same divisors) |
 | `a * b + c` (FP) | `fma(a, b, c)` | `anvil_func_set_fp_contraction` and a target FMA |
 | `lo <= x && x <= hi` | `(x - lo) u<= hi - lo` | Constants `lo <= hi` (an i1 `and` or the select forms) |
@@ -963,6 +964,10 @@ anvil_error_t anvil_pass_manager_enable(anvil_pass_manager_t *pm,
 anvil_error_t anvil_pass_manager_disable(anvil_pass_manager_t *pm,
                                           anvil_pass_id_t pass);
 bool anvil_pass_manager_is_enabled(anvil_pass_manager_t *pm, anvil_pass_id_t pass);
+
+/* A built-in pass's table entry (NULL: no such pass); the pass of a name (ANVIL_PASS_CUSTOM: none) */
+const anvil_pass_info_t *anvil_pass_get_info(anvil_pass_id_t pass);
+anvil_pass_id_t anvil_pass_find(const char *name);
 
 /* Run passes: unchanged, changed, or error (also stored on the context) */
 anvil_pass_result_t anvil_pass_manager_run_func(anvil_pass_manager_t *pm,

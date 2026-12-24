@@ -122,7 +122,7 @@ def debug_session(args, target, program, level, session_commands, session_expect
     mcc_arch = target["mcc"] if target else args.arch
     build = [[args.mcc, "-arch=" + mcc_arch, "-std=c11", level, "-g", "-I" + str(ROOT / "samples/mcc/includes"), source.name, "-o", assembly]]
     if target:
-        build.append(run_qemu.cross_link_command(args, target, [assembly], binary))
+        build.append(run_qemu.link_command(args.cc, args.arch, args.sysroot, [assembly], binary, args.target, args.linker))
     else:
         build.append([args.host_cc, *HOST[args.arch], assembly, "-o", binary])
     for command in build:

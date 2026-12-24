@@ -74,9 +74,13 @@ make test-examples           # generate, assemble, link and run the runtime exam
 make test-examples-advanced  # fp_math_lib, dynamic_array, base64_lib
 make test-aggregate-abi      # aggregate ABI against the C compiler, every target
 make bench-ir                # build the IR-level benchmark generator (bench/ir/run.sh runs it)
+make sanitize                # the library and MCC under ASan and UBSan (lib/sanitize, samples/mcc/mcc-sanitize)
+make test-sanitize           # the regressions under the sanitizers
+make test-sanitize-mcc       # the MCC execution corpus compiled by the sanitizer MCC
+python3 tests/fuzz_csmith.py run --seeds 1-500  # csmith differential fuzzing (doc/HACKING.md)
 
 make -C samples/mcc          # the MCC C compiler sample
-make -C samples/mcc test-all # MCC unit, syntax, negative, codegen, cross and layout tests
+make -C samples/mcc test-all # MCC unit, driver option, syntax, negative, codegen, cross and layout tests
 make -C samples/mcc test-exec
 make -C samples/smalltalk test
 make -C samples/cobcy          # the cobcy COBOL compiler sample and its run-time library

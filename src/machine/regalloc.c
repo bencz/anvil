@@ -1111,6 +1111,13 @@ bool anvil_mir_extension_view(const anvil_mir_func_t *func, const anvil_mir_inst
     return compare || load;
 }
 
+bool anvil_mir_register_view(const anvil_mir_func_t *func, const anvil_mir_instr_t *const *defs, const anvil_mir_instr_t *instr)
+{
+    if (instr->def == ANVIL_MIR_NO_VREG || instr->num_uses != 1)
+        return false;
+    return instr->op == ANVIL_MIR_OP_COPY || instr->op == ANVIL_MIR_OP_TRUNC || anvil_mir_extension_view(func, defs, instr);
+}
+
 uint64_t anvil_mir_instr_overwrites(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, anvil_mir_reg_class_t reg_class)
 {
     uint64_t scratch = instr->scratch[reg_class];
@@ -1323,8 +1330,7 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
     const anvil_mir_instr_t **defs = anvil_mir_single_definitions(func);
     for (size_t i = 0; i < func->num_instrs; i++) {
         const anvil_mir_instr_t *instr = &func->instrs[i];
-        if ((instr->op != ANVIL_MIR_OP_COPY && instr->op != ANVIL_MIR_OP_TRUNC && !anvil_mir_extension_view(func, defs, instr)) || instr->num_uses != 1 ||
-            instr->def == ANVIL_MIR_NO_VREG)
+        if (!anvil_mir_register_view(func, defs, instr))
             continue;
         anvil_mir_vreg_t d = instr->def, src = instr->uses[0];
         const anvil_mir_vreg_info_t *vd = &func->vregs[d], *vs = &func->vregs[src];
@@ -1342,8 +1348,7 @@ static void share_view_registers(anvil_mir_func_t *func, const live_interval_t *
         bool views = true;
         for (size_t at = offsets[d]; at < offsets[d + 1] && views; at++) {
             const anvil_mir_instr_t *def = &func->instrs[positions[at] / 2];
-            views = (def->op == ANVIL_MIR_OP_COPY || def->op == ANVIL_MIR_OP_TRUNC || anvil_mir_extension_view(func, defs, def)) && def->num_uses == 1 &&
-                    def->uses[0] == src;
+            views = anvil_mir_register_view(func, defs, def) && def->uses[0] == src;
         }
         /* s keeps its value while d lives, but for redefinitions of s that
          * d follows from the new s in the same block, unread in between:

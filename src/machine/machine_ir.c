@@ -344,6 +344,14 @@ static bool reserve_vregs(anvil_mir_func_t *func, size_t needed)
     return true;
 }
 
+/* The record of a new value: fixed to `fixed_reg`, or -1 for none; no ABI
+ * extension, live-in or registerless mark. */
+static anvil_mir_vreg_info_t new_vreg_info(anvil_mir_reg_class_t reg_class, uint16_t size_bits, bool is_signed, int fixed_reg)
+{
+    return (anvil_mir_vreg_info_t){ .reg_class = reg_class, .size_bits = size_bits, .is_signed = is_signed, .has_fixed_reg = fixed_reg >= 0,
+                                     .fixed_phys_reg = fixed_reg };
+}
+
 anvil_mir_vreg_t anvil_mir_add_vreg_typed(anvil_mir_func_t *func,
                                           anvil_mir_reg_class_t reg_class,
                                           uint16_t size_bits,
@@ -356,15 +364,7 @@ anvil_mir_vreg_t anvil_mir_add_vreg_typed(anvil_mir_func_t *func,
     anvil_mir_clear_allocations(func);
 
     anvil_mir_vreg_t vreg = (anvil_mir_vreg_t)func->num_vregs++;
-    func->vregs[vreg].reg_class = reg_class;
-    func->vregs[vreg].size_bits = size_bits;
-    func->vregs[vreg].is_signed = is_signed;
-    func->vregs[vreg].is_live_in = false;
-    func->vregs[vreg].has_fixed_reg = false;
-    func->vregs[vreg].fixed_phys_reg = -1;
-    func->vregs[vreg].registerless = false;
-    func->vregs[vreg].extended_bits = 0;
-    func->vregs[vreg].extended_signed = false;
+    func->vregs[vreg] = new_vreg_info(reg_class, size_bits, is_signed, -1);
     return vreg;
 }
 
@@ -3069,13 +3069,7 @@ static anvil_mir_vreg_t add_assigned_vreg(anvil_mir_func_t *func, anvil_mir_reg_
     func->assignments = assignments;
 
     anvil_mir_vreg_t vreg = (anvil_mir_vreg_t)func->num_vregs++;
-    func->vregs[vreg].reg_class = reg_class;
-    func->vregs[vreg].size_bits = size_bits;
-    func->vregs[vreg].is_signed = is_signed;
-    func->vregs[vreg].is_live_in = false;
-    func->vregs[vreg].has_fixed_reg = fixed;
-    func->vregs[vreg].fixed_phys_reg = fixed ? phys_reg : 0;
-    func->vregs[vreg].registerless = false;
+    func->vregs[vreg] = new_vreg_info(reg_class, size_bits, is_signed, fixed ? phys_reg : -1);
 
     func->assignments[vreg].reg_class = reg_class;
     func->assignments[vreg].spilled = false;
@@ -5047,9 +5041,49 @@ typedef struct {
     scratch_occupancy_t *occupancy;
     const anvil_mir_instr_t *const *rematerialize;
     const uint64_t *weights;  /* anvil_mir_use_weights, or NULL */
+    const bool *viewed;       /* values_with_views */
     bool spilled;
     bool failed;
 } scratch_relief_t;
+
+/* Values two or more copies, truncations or extension views read from the
+ * register they share with them (the allocator's share_view_registers):
+ * those views hold the source's bits only while the source keeps that
+ * register; spilling the source alone would leave values of different
+ * definitions, live together, in one register (a truncation reloaded
+ * into it after a copy was would change the copy's high bits), and would
+ * not free the register anyway.  A single view keeps the register as an
+ * ordinary value.  NULL without memory. */
+static bool *values_with_views(const anvil_mir_func_t *func)
+{
+    size_t count = func->num_vregs ? func->num_vregs : 1;
+    bool *viewed = calloc(count, sizeof(*viewed));
+    anvil_mir_vreg_t *first_view = malloc(count * sizeof(*first_view));
+    const anvil_mir_instr_t **defs = anvil_mir_single_definitions(func);
+    for (size_t value = 0; first_view && value < func->num_vregs; value++)
+        first_view[value] = ANVIL_MIR_NO_VREG;
+    for (size_t index = 0; viewed && first_view && defs && index < func->num_instrs; index++) {
+        const anvil_mir_instr_t *instr = &func->instrs[index];
+        if (!anvil_mir_register_view(func, defs, instr) || instr->uses[0] == instr->def)
+            continue;
+        anvil_mir_vreg_t source = instr->uses[0];
+        const anvil_regalloc_assignment_t *view = &func->assignments[instr->def], *held = &func->assignments[source];
+        if (view->spilled || held->spilled || view->phys_reg < 0 || held->phys_reg < 0 ||
+            !anvil_mir_same_storage(func, view->reg_class, view->phys_reg, held->reg_class, held->phys_reg))
+            continue;
+        if (first_view[source] == ANVIL_MIR_NO_VREG)
+            first_view[source] = instr->def;
+        else if (first_view[source] != instr->def)
+            viewed[source] = true;
+    }
+    if (!first_view || !defs) {
+        free(viewed);
+        viewed = NULL;
+    }
+    free(first_view);
+    free(defs);
+    return viewed;
+}
 
 static bool bundle_references(const anvil_mir_func_t *func, size_t start, size_t end, anvil_mir_vreg_t vreg)
 {
@@ -5080,7 +5114,8 @@ static void relieve_scratch_shortage(void *ctx, size_t start, size_t end, anvil_
             scratch_occupant_t *item = &relief->occupancy->items[index];
             if (item->reg_class != reg_class || item->phys_reg < 0 || item->phys_reg >= 64 || (excluded[reg_class] >> item->phys_reg & 1) ||
                 item->first > end || item->last < start || func->vregs[item->vreg].has_fixed_reg || func->vregs[item->vreg].is_live_in ||
-                (narrow_missing && !scratch_phys_narrow(config, item->phys_reg)) || bundle_references(func, start, end, item->vreg))
+                (narrow_missing && !scratch_phys_narrow(config, item->phys_reg)) || bundle_references(func, start, end, item->vreg) ||
+                relief->viewed[item->vreg])
                 continue;
             const anvil_mir_instr_t *recompute = relief->rematerialize[item->vreg];
             const anvil_mir_instr_t *best_recompute = best ? relief->rematerialize[best->vreg] : NULL;
@@ -5127,11 +5162,13 @@ bool anvil_mir_spill_for_scratch(anvil_mir_func_t *func, const anvil_regalloc_cl
         return false;
     const anvil_mir_instr_t **rematerialize = anvil_mir_recompute_definitions(func);
     uint64_t *weights = anvil_mir_use_weights(func);
-    scratch_relief_t relief = {func, scratch_configs, num_scratch_configs, &occupancy, rematerialize, weights, false, !rematerialize};
-    if (rematerialize)
+    bool *viewed = values_with_views(func);
+    scratch_relief_t relief = {func, scratch_configs, num_scratch_configs, &occupancy, rematerialize, weights, viewed, false, !rematerialize || !viewed};
+    if (!relief.failed)
         scratch_configs_cover_spills(func, scratch_configs, num_scratch_configs, &occupancy, relieve_scratch_shortage, &relief);
     free((void *)rematerialize);
     free(weights);
+    free(viewed);
     scratch_occupancy_destroy(&occupancy);
     *changed = relief.spilled;
     return !relief.failed;

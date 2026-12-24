@@ -2378,6 +2378,19 @@ anvil_error_t anvil_pass_manager_disable(anvil_pass_manager_t *pm,
 
 Disables a specific optimization pass.
 
+### anvil_pass_get_info, anvil_pass_find
+
+```c
+const anvil_pass_info_t *anvil_pass_get_info(anvil_pass_id_t pass);
+anvil_pass_id_t anvil_pass_find(const char *name);
+```
+
+`anvil_pass_get_info` returns a built-in pass's entry in the pass table (its ID,
+name such as `"gvn"`, description and minimum level), NULL for an ID that names
+no built-in pass. `anvil_pass_find` returns the built-in pass of that name, or
+`ANVIL_PASS_CUSTOM` when there is none; a front end maps a command-line pass name
+to the ID `anvil_pass_manager_disable` takes.
+
 ### anvil_pass_manager_run_module
 
 ```c

@@ -650,6 +650,15 @@ static anvil_type_t *va_cursor_type(mcc_codegen_t *cg)
 
 static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr);
 
+/* The operand of unary -, + or ~, promoted to the expression's type (C11
+ * 6.5.3.3): -c of an unsigned char c is an int. */
+static anvil_value_t *codegen_promoted_operand(mcc_codegen_t *cg, mcc_ast_node_t *expr)
+{
+    mcc_ast_node_t *operand = expr->data.unary_expr.operand;
+    anvil_value_t *value = codegen_expr(cg, operand);
+    return value ? codegen_convert_value(cg, value, operand->type, expr->type, "promote") : NULL;
+}
+
 /* An expression's instructions take its location; what its parent builds
  * after it takes the parent's again. */
 anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
@@ -1153,14 +1162,14 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             
             switch (op) {
                 case UNOP_NEG: {
-                    anvil_value_t *val = codegen_expr(cg, expr->data.unary_expr.operand);
+                    anvil_value_t *val = codegen_promoted_operand(cg, expr);
                     if (expr->type && mcc_type_is_floating(expr->type)) {
                         return codegen_float_negate(cg, val);
                     }
-                    return anvil_build_neg(cg->anvil_ctx, val, "neg");
+                    return val ? anvil_build_neg(cg->anvil_ctx, val, "neg") : NULL;
                 }
                 case UNOP_POS:
-                    return codegen_expr(cg, expr->data.unary_expr.operand);
+                    return codegen_promoted_operand(cg, expr);
                 case UNOP_NOT: {
                     anvil_value_t *val = codegen_expr(cg, expr->data.unary_expr.operand);
                     anvil_value_t *as_bool = codegen_to_bool(cg, val);
@@ -1170,8 +1179,8 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
                         mcc_type_uchar(cg->types), expr->type, "not.cast");
                 }
                 case UNOP_BIT_NOT: {
-                    anvil_value_t *val = codegen_expr(cg, expr->data.unary_expr.operand);
-                    return anvil_build_not(cg->anvil_ctx, val, "bitnot");
+                    anvil_value_t *val = codegen_promoted_operand(cg, expr);
+                    return val ? anvil_build_not(cg->anvil_ctx, val, "bitnot") : NULL;
                 }
                 case UNOP_DEREF: {
                     anvil_value_t *ptr = codegen_expr(cg, expr->data.unary_expr.operand);

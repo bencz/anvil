@@ -561,6 +561,17 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
     }
 }
 
+/* A null pointer constant, or one cast to any pointer type such as (int *)(void *)0:
+ * both initialize a pointer to null. */
+static bool null_pointer_value(mcc_ast_node_t *e)
+{
+    int64_t value;
+    while (e && e->kind == AST_CAST_EXPR && mcc_type_is_pointer(mcc_type_through_typedefs(e->data.cast_expr.target_type)))
+        e = e->data.cast_expr.expr;
+    if (!e) return false;
+    return e->kind == AST_NULL_PTR || (integer_constant(e, &value) && value == 0);
+}
+
 /* Constant for one leaf: arithmetic literals, null pointers, string
  * literals (as char arrays or as pointers to the string) and address
  * constants. */
@@ -618,8 +629,7 @@ static anvil_value_t *leaf_constant(mcc_codegen_t *cg, mcc_type_t *type,
             : anvil_const_f64(cg->anvil_ctx, value);
     }
     if (mcc_type_is_pointer(object)) {
-        if (init->kind == AST_NULL_PTR ||
-            (init->kind == AST_INT_LIT && init->data.int_lit.value == 0))
+        if (null_pointer_value(init))
             return anvil_const_null(cg->anvil_ctx, anvil_type);
         if (init->kind == AST_STRING_LIT)
             return codegen_get_string_literal(cg, init->data.string_lit.value);

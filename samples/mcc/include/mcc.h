@@ -93,6 +93,7 @@ struct mcc_options {
                                    architecture's default) */
     size_t vector_width_limit;  /* -mprefer-vector-width=BITS, in bytes (0:
                                    the target's preferred width) */
+    uint64_t disabled_passes;   /* -fdisable-pass=NAME: one bit per anvil_pass_id_t */
     
     /* Input files (multiple file support) */
     const char **input_files;

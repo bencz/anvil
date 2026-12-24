@@ -194,7 +194,8 @@ void pp_process_token(mcc_preprocessor_t *pp, mcc_token_t *tok)
             }
             
             /* Now expand the collected tokens */
-            pp->next_has_space = tok->has_space;
+            /* A line break before the macro name separates its expansion as a space does. */
+            pp->next_has_space = tok->has_space || tok->at_bol;
             pp->use_next_has_space = true;
             pp_expand_and_emit(pp, token_list);
             return;

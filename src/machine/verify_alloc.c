@@ -256,8 +256,7 @@ void anvil_mir_register_walk_step(anvil_mir_register_walk_t *walk, const anvil_m
         return;
     anvil_mir_vreg_t source = instr->num_uses == 1 ? instr->uses[0] : ANVIL_MIR_NO_VREG;
     size_t held = anvil_mir_register_walk_contents(walk, source);
-    bool view = (instr->op == ANVIL_MIR_OP_COPY || instr->op == ANVIL_MIR_OP_TRUNC || anvil_mir_extension_view(func, walk->defs, instr)) && held &&
-                anvil_mir_assigned_register(func, source) == key && walk->holds[key] == held;
+    bool view = anvil_mir_register_view(func, walk->defs, instr) && held && anvil_mir_assigned_register(func, source) == key && walk->holds[key] == held;
     bool same_width = instr->op == ANVIL_MIR_OP_COPY && held && func->vregs[source].reg_class == func->vregs[instr->def].reg_class &&
                       func->vregs[source].size_bits == func->vregs[instr->def].size_bits;
     if (!view)

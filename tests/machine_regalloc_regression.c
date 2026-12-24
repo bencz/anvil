@@ -2887,6 +2887,12 @@ static void test_materialize_spills_inserts_loads_stores_and_scratch_temps(void)
           "spill materialization should insert spill loads and stores");
     CHECK(anvil_mir_num_instrs(fn) > original_instrs,
           "spill materialization should expand the instruction stream");
+    /* Read under valgrind (make test-valgrind): the temporaries' records were left partly uninitialized. */
+    for (anvil_mir_vreg_t v = 4; v < anvil_mir_num_vregs(fn); v++) {
+        const anvil_mir_vreg_info_t *temp = anvil_mir_get_vreg_info(fn, v);
+        CHECK(temp && temp->extended_bits == 0 && !temp->extended_signed && !temp->is_live_in && !temp->registerless,
+              "a spill temporary carries no ABI extension, live-in or registerless mark");
+    }
 
     size_t spill_loads = 0;
     size_t spill_stores = 0;

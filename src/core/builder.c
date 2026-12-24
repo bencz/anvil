@@ -693,11 +693,7 @@ anvil_value_t *anvil_build_gep(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value
         return NULL;
     }
 
-    anvil_type_t *base_elem = NULL;
-    if (ptr->type && ptr->type->kind == ANVIL_TYPE_PTR)
-        base_elem = ptr->type->data.pointee;
-    else if (ptr->kind == ANVIL_VAL_GLOBAL)
-        base_elem = ptr->type;
+    anvil_type_t *base_elem = anvil_sem_memory_object_type(ptr);
     if (!base_elem || !anvil_types_equal(base_elem, type)) {
         builder_invalid(ctx, "GEP base does not point to its source element type");
         return NULL;

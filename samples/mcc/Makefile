@@ -41,7 +41,7 @@ install: $(TARGET)
 # ============================================================
 
 # Run all tests (syntax + codegen + cross-standard)
-test-all: test-unit test-build-deps test-syntax test-headers test-negative test-codegen test-cross test-layout-matrix test-debug-info test-builtins
+test-all: test-unit test-build-deps test-driver test-syntax test-headers test-negative test-codegen test-cross test-layout-matrix test-debug-info test-builtins
 	@echo ""
 	@echo "=========================================="
 	@echo "All tests complete!"
@@ -102,7 +102,7 @@ help:
 
 .PHONY: all clean install test test-all test-quick help
 .PHONY: test-syntax test-syntax-c89 test-syntax-c99 test-syntax-c11 test-syntax-c23 test-syntax-gnu test-syntax-legacy
-.PHONY: test-cross test-headers test-negative test-unit test-build-deps
+.PHONY: test-cross test-headers test-negative test-unit test-build-deps test-driver
 .PHONY: test-codegen test-codegen-basic test-codegen-multifile
 .PHONY: test-codegen-x86_64 test-codegen-arm64 test-codegen-arm64-macos
 .PHONY: test-codegen-ppc32 test-codegen-ppc64 test-codegen-ppc64le test-codegen-s370 test-codegen-all-arch

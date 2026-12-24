@@ -116,6 +116,24 @@ test-unit:
 	@$(OBJDIR)/layout_test
 	@echo "MCC context/allocator unit tests passed"
 
+# Driver options: -E output spacing and -fdisable-pass.
+test-driver: $(TARGET)
+	@echo "=== Driver option tests ==="
+	@mkdir -p $(OBJDIR)
+	@output=$$(./$(TARGET) -E $(TESTDIR)/driver/preprocess_line_spacing.c) || exit 1; \
+	for line in "int value;" "int [value];"; do \
+		if ! printf '%s\n' "$$output" | grep -qxF "$$line"; then echo "  -E: missing line '$$line'"; printf '%s\n' "$$output"; exit 1; fi; \
+	done; echo "  -E line spacing: OK"
+	@if ./$(TARGET) -fdisable-pass=no-such-pass -O2 -o $(OBJDIR)/driver_unknown.s $(TESTDIR)/driver/disable_pass_inline.c 2>$(OBJDIR)/driver.err; then \
+		echo "  -fdisable-pass unknown name: FALSE GREEN"; exit 1; fi; \
+	grep -q "the passes are:.* inline" $(OBJDIR)/driver.err || { echo "  -fdisable-pass: no pass list"; cat $(OBJDIR)/driver.err; exit 1; }; \
+	echo "  -fdisable-pass unknown name: REJECTED with the pass list"
+	@./$(TARGET) -arch=x86_64 -O2 -o $(OBJDIR)/driver_inline.s $(TESTDIR)/driver/disable_pass_inline.c || exit 1; \
+	./$(TARGET) -arch=x86_64 -O2 -fdisable-pass=inline -o $(OBJDIR)/driver_no_inline.s $(TESTDIR)/driver/disable_pass_inline.c || exit 1; \
+	if grep -q "call.*helper" $(OBJDIR)/driver_inline.s || ! grep -q "call.*helper" $(OBJDIR)/driver_no_inline.s; then \
+		echo "  -fdisable-pass=inline: no effect"; exit 1; fi; \
+	echo "  -fdisable-pass=inline: OK"
+
 test-build-deps: $(TARGET)
 	@test -s $(OBJDIR)/parse_parse_decl.d
 	@grep -q 'include/parser.h' $(OBJDIR)/parse_parse_decl.d

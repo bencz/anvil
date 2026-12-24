@@ -14,6 +14,8 @@
 #                                               # i386 with the x87 FPU
 #        ./run_exec_tests.sh -O3 --mcc-flags=-mcpu=sapphirerapids --target-cflags=-march=sapphirerapids --runner="sde64 --"
 #                                               # Both programs through an emulator of a CPU the host lacks
+#        ./run_exec_tests.sh --all-opts --mcc=../../mcc-sanitize
+#                                               # Another MCC binary (the sanitizer build)
 
 set -e
 
@@ -95,6 +97,10 @@ while [[ $# -gt 0 ]]; do
             read -ra RUNNER <<< "${1#--runner=}"
             shift
             ;;
+        --mcc=*)
+            MCC="$(cd "$(dirname "${1#--mcc=}")" && pwd)/$(basename "${1#--mcc=}")"
+            shift
+            ;;
         -h|--help)
             echo "Usage: $0 [options] [test_file.c]"
             echo ""
@@ -106,6 +112,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --mcc-flags=FLAGS        Extra MCC flags (e.g. -mcpu=i486)"
             echo "  --target-cflags=FLAGS    Reference compiler/link flags for --arch"
             echo "  --runner=CMD             Run both programs through CMD (an emulator, qemu-user)"
+            echo "  --mcc=PATH               The MCC binary to test (default: $MCC_DIR/mcc)"
             echo "  -h, --help               Show this help"
             exit 0
             ;;

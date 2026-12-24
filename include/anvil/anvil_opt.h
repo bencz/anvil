@@ -126,6 +126,11 @@ anvil_error_t anvil_pass_manager_disable(anvil_pass_manager_t *pm,
 /* Check if a pass is enabled */
 bool anvil_pass_manager_is_enabled(anvil_pass_manager_t *pm, anvil_pass_id_t pass);
 
+/* A built-in pass's information (its name, such as "gvn", and its minimum level); NULL for an
+ * invalid ID. anvil_pass_find returns the built-in pass of that name, ANVIL_PASS_CUSTOM if none. */
+const anvil_pass_info_t *anvil_pass_get_info(anvil_pass_id_t pass);
+anvil_pass_id_t anvil_pass_find(const char *name);
+
 /* Collection is disabled by default. Installing an observer enables it.
  * Statistics accumulate across runs until explicitly reset. */
 void anvil_pass_manager_collect_statistics(anvil_pass_manager_t *pm, bool enabled);

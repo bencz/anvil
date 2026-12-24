@@ -37,6 +37,7 @@ qemu_t*
 samples/mcc/*.asm
 samples/mcc/obj
 samples/mcc/mcc
+samples/mcc/mcc-sanitize
 samples/mcc/tests/output
 samples/mcc/tests/exec/output
 samples/cobcy/cobcy

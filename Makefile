@@ -184,6 +184,22 @@ PLATFORM_SRCS = \
 
 ALL_SRCS = $(PLATFORM_SRCS) $(CORE_SRCS) $(BACKEND_SRCS) $(ANALYSIS_SRCS) $(OPT_SRCS) $(MACHINE_SRCS)
 
+# SANITIZE=address,undefined (or another -fsanitize list) builds the library
+# and the tests with Clang's sanitizers in a tree of their own (build/sanitize,
+# lib/sanitize), so sanitizer objects never mix with the normal archive.
+SANITIZE ?=
+ifneq ($(SANITIZE),)
+CC = clang
+BUILD_DIR = build/sanitize
+LIB_DIR = lib/sanitize
+CFLAGS := $(filter-out -O2,$(CFLAGS)) -O1 -fno-omit-frame-pointer -fsanitize=$(SANITIZE)
+LDFLAGS := -L./$(LIB_DIR) -fsanitize=$(SANITIZE)
+endif
+
+# LeakSanitizer is disabled because it cannot operate under the ptrace
+# sandbox; leak conformance has its own Valgrind gate.
+SANITIZER_ENV = ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+
 # Object files
 OBJS = $(ALL_SRCS:$(SRC_DIR)/%.c=$(BUILD_DIR)/%.o)
 DEPS = $(OBJS:.o=.d)
@@ -268,6 +284,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/call_boundary_regression \
 	$(BUILD_DIR)/tests/constant_materialization_regression \
 	$(BUILD_DIR)/tests/narrow_int_regression \
+	$(BUILD_DIR)/tests/csmith_regression \
 	$(BUILD_DIR)/tests/reloc_model_regression \
 	$(BUILD_DIR)/tests/variadic_aggregate_regression \
 	$(BUILD_DIR)/tests/typed_gep_backend_regression \
@@ -325,7 +342,7 @@ TESTS = \
 
 .PHONY: all clean lib examples tests bench-ir smalltalk-aotc smalltalk-aot-link \
 	smalltalk-runtime smalltalk-app test-win64-abi test-fcmp-i1-runtime test-aggregate-abi test-mem-runtime \
-	test-sanitize test-valgrind install examples-runtime test-examples \
+	sanitize test-sanitize test-sanitize-mcc test-valgrind install examples-runtime test-examples \
 	clean-examples-runtime examples-advanced test-examples-advanced \
 	clean-examples-advanced cobcy test-cobcy test-cobcy-cross test-gdb
 
@@ -379,16 +396,20 @@ tests: lib $(TESTS) $(BUILD_DIR)/tests/win64_abi_codegen $(BUILD_DIR)/tests/fcmp
 		$(BUILD_DIR)/tests/debug_info_regression --emit $(BUILD_DIR)/tests/dwarf && \
 		sh tests/run_dwarf_verify.sh $(BUILD_DIR)/tests/dwarf debug_info_regression && rm -rf $(BUILD_DIR)/tests/dwarf
 
-# Build every object in an isolated tree so sanitizer flags cannot be mixed
-# with the normal archive. LeakSanitizer is disabled here because it cannot
-# operate under the ptrace sandbox; leak conformance has its own Valgrind gate.
+# The library and MCC under ASan and UBSan (lib/sanitize/libanvil.a and
+# samples/mcc/mcc-sanitize); the regressions, and the MCC execution corpus at
+# every level compiled by that MCC.
+sanitize:
+	$(MAKE) SANITIZE=address,undefined lib
+	$(MAKE) -C samples/mcc SANITIZE=address,undefined
+
 test-sanitize:
-	ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
-	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-	$(MAKE) CC=/usr/bin/clang \
-		BUILD_DIR=build/sanitize LIB_DIR=lib/sanitize \
-		CFLAGS="-Wall -Wextra -std=c11 -D_GNU_SOURCE -I./include -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined" \
-		LDFLAGS="-L./lib/sanitize -fsanitize=address,undefined" tests
+	$(SANITIZER_ENV) $(MAKE) SANITIZE=address,undefined tests
+
+# The execution harness also links MCC's normal objects and archive (its unit checks).
+test-sanitize-mcc: sanitize lib
+	$(MAKE) -C samples/mcc
+	$(SANITIZER_ENV) samples/mcc/tests/exec/run_exec_tests.sh --all-opts --mcc=samples/mcc/mcc-sanitize
 
 test-valgrind: lib $(TESTS)
 	@for test in $(TESTS); do \

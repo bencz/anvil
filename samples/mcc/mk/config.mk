@@ -54,6 +54,18 @@ DEPS = $(ALL_OBJS:.o=.d)
 # Target
 TARGET = $(BINDIR)/mcc
 
+# SANITIZE=address,undefined: an MCC built with those sanitizers, linked
+# with the library built the same way (lib/sanitize), beside the normal one.
+SANITIZE ?=
+ifneq ($(SANITIZE),)
+CC = clang
+CFLAGS += -O1 -fno-omit-frame-pointer -fsanitize=$(SANITIZE)
+LDFLAGS += -fsanitize=$(SANITIZE)
+ANVIL_LIB = $(ANVIL_ROOT)/lib/sanitize/libanvil.a
+OBJDIR = obj/sanitize
+TARGET = $(BINDIR)/mcc-sanitize
+endif
+
 # Internal headers
 PP_INTERNAL_H = $(PP_SRCDIR)/pp_internal.h
 LEX_INTERNAL_H = $(LEX_SRCDIR)/lex_internal.h

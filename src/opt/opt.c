@@ -361,6 +361,22 @@ bool anvil_pass_manager_is_enabled(anvil_pass_manager_t *pm, anvil_pass_id_t pas
     return pm->enabled[pass];
 }
 
+const anvil_pass_info_t *anvil_pass_get_info(anvil_pass_id_t pass)
+{
+    if ((unsigned)pass >= (unsigned)ANVIL_PASS_COUNT || builtin_passes[pass].run == NULL)
+        return NULL;
+    return &builtin_passes[pass];
+}
+
+anvil_pass_id_t anvil_pass_find(const char *name)
+{
+    for (int pass = 0; name && pass < ANVIL_PASS_COUNT; pass++) {
+        if (builtin_passes[pass].name && strcmp(builtin_passes[pass].name, name) == 0)
+            return (anvil_pass_id_t)pass;
+    }
+    return ANVIL_PASS_CUSTOM;
+}
+
 void anvil_pass_manager_collect_statistics(anvil_pass_manager_t *pm, bool enabled)
 {
     if (pm)

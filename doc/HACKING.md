@@ -394,7 +394,7 @@ When implementing a new backend, ensure you handle:
 
 ### Testing
 
-There are two complementary kinds of tests.
+There are four complementary kinds of tests.
 
 **1. MIR-lowering regression tests** (`tests/*_mir_lowering_regression.c`). These are
 the primary way to test a MachineIR backend. Each is a standalone program that builds
@@ -464,6 +464,84 @@ host. Build/run them with:
 make test-examples            # examples/basic_runtime
 make test-examples-advanced   # fp_math_lib, dynamic_array, base64_lib
 ```
+
+**3. Differential fuzzing with csmith** (`tests/fuzz_csmith.py`). Each seed is a
+csmith program, kept only when Clang's `-O0` build is clean under AddressSanitizer
+and UndefinedBehaviorSanitizer on the host (a seed that traps or runs past the
+timeout is skipped, and the report counts why). MCC compiles it at `-O0`, `-Og`,
+`-O1`, `-O2` and `-O3` for every configuration, and the exit code and the checksum
+it prints are compared with Clang's `-O0` build for the same target:
+
+| Configuration | MCC | Runs |
+|---|---|---|
+| `x86_64`, `x86_64-haswell`, `x86_64-v4` | `-arch=x86_64`, `-mcpu=haswell`, `-mcpu=x86-64-v4` | on the host (the host CPU must have the features) |
+| `i486`, `pentium4` | `-arch=x86 -mcpu=...` | on the host, linked `-m32` |
+| `arm64`, `ppc32`, `ppc64`, `ppc64le` | `-arch=...` | under qemu-user, linked as `tests/run_qemu.py` links |
+| `ppc64-power9`, `ppc64-power10`, `ppc64le-power9`, `ppc64le-power10` | `-mcpu=power9`, `-mcpu=power10` | under qemu-user with that CPU |
+| `s390x`, `m68k`, `riscv64` | none | listed as not run (the rows of `tests/run_qemu.py`'s table with `mcc=None`): ANVIL has no m68k or RISC-V backend, and its SystemZ backend emits HLASM, not the Linux ELF assembly qemu would run |
+
+```bash
+# Seeds 1 to 500 on every configuration this host can run, 4 seeds at a time.
+python3 tests/fuzz_csmith.py run --seeds 1-500 -j 4 --out build/fuzz-csmith \
+    --sysroots ~/.local/share/cross-sysroots --csmith-include /usr/include
+# Only some configurations and levels; the first 3 distinct failures reduced by cvise.
+python3 tests/fuzz_csmith.py run --seeds 1-100 --configs x86_64,arm64 --levels 0,2 --reduce 3
+# MCC itself under valgrind's memcheck, or a sanitizer build of MCC (make sanitize).
+python3 tests/fuzz_csmith.py run --seeds 1-20 --configs x86_64 --valgrind --mcc-timeout 900
+python3 tests/fuzz_csmith.py run --seeds 1-100 --mcc samples/mcc/mcc-sanitize
+# One failure of an earlier run reduced; then the levels and passes it depends on.
+python3 tests/fuzz_csmith.py reduce 42 arm64 2 --out build/fuzz-csmith
+python3 tests/fuzz_csmith.py bisect build/fuzz-csmith/reduce/42_arm64_O2/spec.json build/fuzz-csmith/reduce/42_arm64_O2/case.c
+```
+
+`--sysroots DIR` finds each qemu target's C library in `DIR/<arch>/usr/<triple>`
+(or `DIR/<arch>`), and `--sysroot ARCH=DIR` names one; a configuration without its
+sysroot, its qemu or its host CPU features is reported as not run. The csmith
+runtime headers (`csmith.h`, in Fedora's `csmith-devel`) are found with
+`--csmith-include`. `--csmith-options` replaces the default generator options: no
+bit-fields and no packed structs (MCC implements neither), and programs about a
+tenth of csmith's default size, so that more seeds run per hour. The report
+(`report.txt`, `report.json` in `--out`) lists, per configuration and level, how
+many programs matched Clang, then every failure and the distinct failure signatures;
+it depends only on the seeds, the options and the tools, not on `-j`, but for
+programs near a time limit (`--mcc-timeout`, `--host-timeout`, `--qemu-timeout`,
+`--cpu-limit`), which may meet it on one run and miss it on another.
+It is rewritten after every seed, so a campaign stopped early keeps its counts; a
+long campaign runs a copy of MCC (`--mcc`), so that rebuilding the tree meanwhile
+does not change the compiler under test.
+A failure is one of `wrong-code` (output or exit code differs), `run-crash`,
+`run-timeout`, `mcc-reject` (MCC rejected valid C), `mcc-crash` (a signal or a
+sanitizer report), `mcc-timeout`, `mcc-valgrind`, `asm-fail` (the assembler
+rejected MCC's output) and `link-fail`; the failing seed's program and logs stay
+in `failures/<seed>`, a passing seed leaves nothing behind.
+
+`--reduce N` (or `reduce SEED CONFIG LEVEL` later) runs `cvise` with an
+interestingness test that keeps the failure kind fixed: the program must stay
+valid C that Clang accepts without the warnings that mark undefined behavior
+(uninitialized reads, missing returns, implicit declarations, bad pointer
+conversions) and fail the same way (for a rejection, a crash or an assembler
+error, with the same message); a case that runs (wrong code, a run crash or
+timeout) must also stay clean under ASan and UBSan, and under MemorySanitizer (a
+reduction can come to read memory never written, which the warnings see only in
+part). The sanitizers run on the host
+only: a case reduced for a 32-bit target can come to rely on behavior undefined
+there alone (a 32-bit `long` overflowing), so a reduced wrong-code case is checked
+against Clang for that target, and by reading, before it becomes a test. It reduces MCC's own
+preprocessed program (`mcc -E`) when that still fails, so the result needs no
+headers. `bisect` compiles a reduced case at every level, then at the failing level
+once per optimization pass with that pass disabled (MCC's `-fdisable-pass=NAME`,
+`anvil_pass_find` and `anvil_pass_manager_disable`), and prints the passes whose
+absence makes it pass; a failure no pass changes lies in code generation
+preparation, the MachineIR passes, the allocator or a printer.
+
+**4. Sanitizers.** `make sanitize` builds the library and MCC with Clang's
+AddressSanitizer and UndefinedBehaviorSanitizer apart from the normal build
+(`lib/sanitize/libanvil.a`, `samples/mcc/mcc-sanitize`; `SANITIZE=...` selects
+other sanitizers for `make` and `make -C samples/mcc`). `make test-sanitize` runs
+`make tests` under them, `make test-sanitize-mcc` the MCC execution corpus at every
+level compiled by the sanitizer MCC (`run_exec_tests.sh --mcc=PATH`), and
+`make test-valgrind` the regressions under valgrind's memcheck. LeakSanitizer is
+off in these targets: it cannot run under a ptrace sandbox.
 
 ### Debugging Backend Issues
 

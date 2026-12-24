@@ -7,6 +7,8 @@
 #include <anvil/anvil_opt.h>
 #include "platform/host.h"
 
+_Static_assert(ANVIL_PASS_COUNT <= 64, "mcc_options_t.disabled_passes keeps one bit per built-in pass");
+
 static void print_version(void)
 {
     printf("MCC - Micro C Compiler version %s\n", MCC_VERSION_STRING);
@@ -46,6 +48,7 @@ static void print_usage(const char *prog)
     printf("  -mcpu=<cpu>[+<feature>|+no<feature>...]\n");
     printf("                    CPU model and feature changes (e.g. i486, haswell+avx512vl, power9+nohtm); default per architecture\n");
     printf("  -mprefer-vector-width=<bits|none>  Widest vectors the vectorizers form (a power of two, at least 8)\n");
+    printf("  -fdisable-pass=<name>  Skip one optimization pass (e.g. gvn, licm), to isolate a pass's effect\n");
     printf("  -I<path>          Add include path\n");
     printf("  -D<name>[=value]  Define macro\n");
     printf("  -Wall             Enable all warnings\n");
@@ -155,7 +158,9 @@ static mcc_ast_node_t *parse_file(mcc_context_t *ctx, const char *filename,
         
         fprintf(out, "/* File: %s */\n", filename);
         for (mcc_token_t *tok = tokens; tok && tok->type != TOK_EOF; tok = tok->next) {
-            if (tok->has_space) fputc(' ', out);
+            /* A line break separates tokens as a space does: without it, "int\nx" would print "intx". */
+            if (tok->at_bol && tok != tokens) fputc('\n', out);
+            else if (tok->has_space) fputc(' ', out);
             fprintf(out, "%s", mcc_token_to_string(tok));
         }
         fputc('\n', out);
@@ -782,6 +787,23 @@ int main(int argc, char **argv)
                 return 1;
             }
             opts.vector_width_limit = bits / 8;
+            continue;
+        }
+
+        static const char disable_pass[] = "-fdisable-pass=";
+        if (strncmp(arg, disable_pass, sizeof(disable_pass) - 1) == 0) {
+            const char *name = arg + sizeof(disable_pass) - 1;
+            anvil_pass_id_t pass = anvil_pass_find(name);
+            if (pass == ANVIL_PASS_CUSTOM) {
+                fprintf(stderr, "Error: unknown optimization pass '%s'; the passes are:", name);
+                for (int id = 0; id < ANVIL_PASS_COUNT; id++) {
+                    const anvil_pass_info_t *info = anvil_pass_get_info((anvil_pass_id_t)id);
+                    if (info) fprintf(stderr, " %s", info->name);
+                }
+                fputc('\n', stderr);
+                return 1;
+            }
+            opts.disabled_passes |= UINT64_C(1) << pass;
             continue;
         }
 

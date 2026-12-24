@@ -1513,8 +1513,28 @@ static void test_inline_fp_policy(void)
     }
 }
 
+/* Every built-in pass is described under its ID and found by its name; an
+ * invalid ID and an unknown name have no pass. */
+static void test_pass_lookup(void)
+{
+    check(anvil_pass_get_info(ANVIL_PASS_CUSTOM) == NULL, "the custom sentinel has no built-in pass");
+    check(anvil_pass_get_info(ANVIL_PASS_COUNT) == NULL, "an ID past the passes has no built-in pass");
+    check(anvil_pass_find(NULL) == ANVIL_PASS_CUSTOM, "a missing name finds no pass");
+    check(anvil_pass_find("") == ANVIL_PASS_CUSTOM, "an empty name finds no pass");
+    check(anvil_pass_find("no-such-pass") == ANVIL_PASS_CUSTOM, "an unknown name finds no pass");
+    for (int pass = 0; pass < ANVIL_PASS_COUNT; pass++) {
+        const anvil_pass_info_t *info = anvil_pass_get_info((anvil_pass_id_t)pass);
+        if (!info)
+            continue;
+        check(info->id == (anvil_pass_id_t)pass && info->name && info->run, "a pass is described under its own ID");
+        check(info->name && anvil_pass_find(info->name) == (anvil_pass_id_t)pass, "a pass is found by its name");
+    }
+    check(anvil_pass_find("inline") == ANVIL_PASS_INLINE, "the inliner is found by its name");
+}
+
 int main(void)
 {
+    test_pass_lookup();
     test_word_copy(ANVIL_ARCH_X86_64, true);
     test_inline_fp_policy();
     test_promotion_of_cells(ANVIL_ARCH_X86_64, true);

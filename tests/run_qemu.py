@@ -31,7 +31,19 @@ TARGETS = {
                   linker="powerpc64-linux-gnu-ld", qemu="qemu-ppc64-static", atomics=(), vector_call_cpu="power8"),
     "ppc64le": dict(mcc="ppc64le", target="powerpc64le-linux-gnu", flags=[], loader="/lib64/ld64.so.2", linker="lld",
                     qemu="qemu-ppc64le-static", atomics=(), vector_call_cpu="power8"),
+    # Linux targets without an MCC backend yet (mcc=None): their rows are ready
+    # for the backends, and the tools that run every target list them as skipped.
+    "s390x": dict(mcc=None, target="s390x-linux-gnu", flags=[], loader="/lib/ld64.so.1", linker="lld", qemu="qemu-s390x-static",
+                  atomics=(), vector_call_cpu=None),
+    "m68k": dict(mcc=None, target="m68k-linux-gnu", flags=[], loader="/lib/ld.so.1", linker="m68k-linux-gnu-ld",
+                 qemu="qemu-m68k-static", atomics=(), vector_call_cpu=None),
+    "riscv64": dict(mcc=None, target="riscv64-linux-gnu", flags=[], loader="/lib/ld-linux-riscv64-lp64d.so.1", linker="lld",
+                    qemu="qemu-riscv64-static", atomics=(), vector_call_cpu=None),
 }
+
+# Architectures MCC compiles for.
+SUPPORTED = sorted(name for name, target in TARGETS.items() if target["mcc"])
+LEVELS = ("0", "g", "1", "2", "3")
 
 # Corpus programs whose Clang build for the target is wrong, with the reason:
 # their output (the same on every target) is compared with Clang's host build.
@@ -40,29 +52,42 @@ HOST_REFERENCE = {
 }
 
 
-def cross_compiler(args, target):
-    """Clang for the target, against its sysroot (`args`: cc, target, sysroot)."""
-    return [args.cc, "--target=" + (args.target or target["target"]), *target["flags"], "--sysroot=" + str(args.sysroot)]
+def compiler_command(cc, arch, sysroot, triple=""):
+    """Clang for the architecture's Linux target and sysroot."""
+    target = TARGETS[arch]
+    return [cc, "--target=" + (triple or target["target"]), *target["flags"], "--sysroot=" + str(sysroot)]
 
 
-def cross_link_command(args, target, objects, binary):
-    """The link of `objects` into `binary` for the target (`args`: cc, target, linker, sysroot)."""
-    linker = args.linker or target["linker"]
-    runtime = args.sysroot / "lib"
+def link_command(cc, arch, sysroot, objects, binary, triple="", linker=""):
+    """Link objects (or sources) into a dynamically linked program for the target."""
+    target = TARGETS[arch]
+    linker = linker or target["linker"]
+    runtime = Path(sysroot) / "lib"
     # The C compiler's support routines (64-bit conversions on 32-bit
     # targets): GCC's from the cross packages beside the sysroot.
-    support = sorted(args.sysroot.parent.glob("lib/gcc-cross/" + target["target"] + "/*/libgcc.a"))
+    support = sorted(Path(sysroot).parent.glob("lib/gcc-cross/" + target["target"] + "/*/libgcc.a"))
     # Explicit CRT objects also support extracted Debian cross sysroots,
     # whose libc linker script refers to the original installation paths.
-    return cross_compiler(args, target) + ["-fuse-ld=lld" if linker == "lld" else "--ld-path=" + linker, "-nostdlib", "-no-pie",
-                                           "-Wl,-dynamic-linker," + target["loader"],
-                                           runtime / "crt1.o", runtime / "crti.o", *objects, runtime / "libm.so.6", runtime / "libc.so.6",
-                                           runtime / "libc_nonshared.a", *support[-1:], runtime / "crtn.o", "-o", binary]
+    return compiler_command(cc, arch, sysroot, triple) + [
+        "-fuse-ld=lld" if linker == "lld" else "--ld-path=" + linker, "-nostdlib", "-no-pie",
+        "-Wl,-dynamic-linker," + target["loader"],
+        runtime / "crt1.o", runtime / "crti.o", *objects, runtime / "libm.so.6", runtime / "libc.so.6",
+        runtime / "libc_nonshared.a", *support[-1:], runtime / "crtn.o", "-o", binary]
+
+
+def mcc_command(mcc, arch, standard, level, source, assembly, flags=()):
+    """MCC compiling one C source to assembly for an architecture (TARGETS[...]["mcc"])."""
+    return [mcc, "-arch=" + arch, "-std=" + standard, "-O" + level, "-I" + str(ROOT / "samples/mcc/includes"), *flags, source, "-o", assembly]
+
+
+def qemu_command(qemu, sysroot, cpu=""):
+    """The QEMU user-mode prefix that runs a program of the sysroot's target."""
+    return [qemu, "-L", sysroot] + (["-cpu", cpu] if cpu else [])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--arch", default="arm64", choices=sorted(TARGETS))
+    parser.add_argument("--arch", default="arm64", choices=SUPPORTED)
     parser.add_argument("--target", default="", help="Clang's --target (default: the architecture's Linux triple)")
     parser.add_argument("--linker", default="", help="Clang's linker: lld or a linker's path (default: per architecture)")
     parser.add_argument("--cc", default="clang")
@@ -85,7 +110,7 @@ def main():
     mcc_flags = shlex.split(args.mcc_flags)
 
     def qemu_for(cpu):
-        return [args.qemu, "-L", args.sysroot] + (["-cpu", cpu] if cpu else [])
+        return qemu_command(args.qemu, args.sysroot, cpu)
 
     qemu = qemu_for(args.qemu_cpu)
     results = []
@@ -106,10 +131,10 @@ def main():
         print(name, stage, code, flush=True)
         return code == 0
 
-    compiler = cross_compiler(args, target)
+    compiler = compiler_command(args.cc, args.arch, args.sysroot, args.target)
 
     def link(name, objects, binary):
-        return run(name, "link", cross_link_command(args, target, objects, binary))
+        return run(name, "link", link_command(args.cc, args.arch, args.sysroot, objects, binary, args.target, args.linker))
 
     def execute(name, binary):
         return run(name, "execute", qemu + [binary])
@@ -152,14 +177,14 @@ def main():
         if not run(role + "_native", "build", compiler + ["-O2", "-c", source, "-o", native[role]]):
             native[role] = None
 
-    for opt in ("0", "g", "1", "2", "3"):
+    for opt in LEVELS:
         generated = {}
         for role in ("caller", "callee"):
             name = role + "_O" + opt
             source = sources / ("scalar_variadic_" + role + ".c")
             assembly = args.out / (name + ".s")
             generated[role] = args.out / (name + ".o")
-            command = [args.mcc, "-arch=" + target["mcc"], "-std=c99", "-O" + opt, "-Isamples/mcc/includes", *mcc_flags, source, "-o", assembly]
+            command = mcc_command(args.mcc, target["mcc"], "c99", opt, source, assembly, mcc_flags)
             if not run(name, "codegen", command) or not run(name, "assemble", compiler + ["-c", assembly, "-o", generated[role]]):
                 generated[role] = None
 
@@ -194,11 +219,11 @@ def main():
                 results.append(dict(name=name, stage="reference-timeout", exit=124))
                 continue
 
-            for opt in ("0", "g", "1", "2", "3"):
+            for opt in LEVELS:
                 test = name + "_O" + opt
                 assembly = args.out / (test + ".s")
                 binary = args.out / test
-                command = [args.mcc, "-arch=" + target["mcc"], "-std=" + standard, "-O" + opt, "-Isamples/mcc/includes", *mcc_flags, source, "-o", assembly]
+                command = mcc_command(args.mcc, target["mcc"], standard, opt, source, assembly, mcc_flags)
                 if not run(test, "codegen", command) or not link(test, [assembly], binary):
                     continue
                 try:

@@ -139,4 +139,5 @@ so rebuild it (`make -C samples/mcc`) after a library change, and never rebuild 
   target's `qemu-*-static` is not on the path); every target's kernels through `bench/ir/run.sh --arch=...`, which
   compares the outputs with clang's. SystemZ (HLASM) cannot run here: its changes
   are checked by unit tests and by reading the emitted code.
+- Optimizer, MachineIR and printer changes: csmith differential fuzzing and sanitizers (doc/HACKING.md, "Testing").
 - For documentation-only changes, check facts, links, line length and the diff; avoid unrelated suites.

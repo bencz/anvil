@@ -599,9 +599,10 @@ static pp_token_info_t *expand_macro_invocation(mcc_preprocessor_t *pp,
         substituted = copy_token_list(pp, macro->body);
     }
     
-    /* Preserve has_space from original macro token */
+    /* The expansion is separated from what precedes it as the macro name was
+     * (a line break counts as a space: -E would otherwise glue "int\nFOO"). */
     if (substituted) {
-        substituted->has_space = macro_token->token->has_space;
+        substituted->has_space = macro_token->token->has_space || macro_token->token->at_bol;
     }
     
     /* Create new hide set: union of token's hide set with macro name */
