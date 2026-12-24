@@ -436,7 +436,8 @@ struct anvil_block {
      * vector loop's overlap and alignment verdict, which the epilogue's
      * checks would only repeat; NULL when there is none. */
     anvil_value_t *remainder_checked;
-    /* Header of a loop runtime unrolling already handled (both loops). */
+    /* Header of a loop runtime unrolling already handled (both loops);
+     * neither unrolling pass takes it again. */
     bool unrolled;
     /* Rarely runs (anvil_block_set_cold). */
     bool cold;
@@ -1249,6 +1250,12 @@ bool anvil_module_unlink_func(anvil_module_t *mod, anvil_func_t *func);
 /* Takes `block` out of `func`'s block list (the context still owns it).
  * Callers first drop the PHI entries naming it. */
 void anvil_func_unlink_block(anvil_func_t *func, anvil_block_t *block);
+/* Gives `copy`, a block cloned from `original` (inlining, complete
+ * unrolling), the marks the passes leave on blocks: cold, vectorized,
+ * unrolled and a vector loop's remainder (remainder_bytes and
+ * remainder_trips; remainder_checked lives only while the vectorizer
+ * runs). */
+void anvil_block_copy_marks(anvil_block_t *copy, const anvil_block_t *original);
 /* Whether a call in return position may reuse the frame of `func`: tail calls
  * are enabled for it (anvil_func_set_tail_calls), it is defined and not
  * variadic, takes no by-value or result-pointer parameters (they may lie in

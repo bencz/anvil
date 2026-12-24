@@ -142,8 +142,11 @@ finds a model by name among those that run the architecture (names such as
 "g4" exist in both the PowerPC and S/390 families; e.g. MCC's `-mcpu=power7`).
 
 The CPU catalogue (`src/core/cpu_table.c`) holds the models, their other
-names, and one feature table per architecture family: each feature's name
-and the features its instructions build on. The context's feature set is
+names, each model's loop costs (its loop buffer and the issue slots a taken
+branch leaves empty, `anvil_cpu_loop_costs`, the inputs of the unroll
+policy: doc/OPTIMIZATION.md, "Unroll Policy"), and one feature table per
+architecture family: each feature's name and the features its
+instructions build on. The context's feature set is
 always closed under that table (a model's set, the enabled features with
 what they need, less the disabled ones with what needs them), so a backend
 that reads AVX-512 VL may rely on AVX2. A feature whose instructions the

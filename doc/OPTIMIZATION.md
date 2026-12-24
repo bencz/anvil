@@ -558,7 +558,9 @@ limit; the start and the limit fold to constants. The step may be direct
 (`trunc(zext(i) + c)`, `trunc(sext(i) - c)`: a narrow C counter promoted to
 `int`), which is the same modulo its width. A loop that leaves from its
 header runs its header once more, last, on the final counter, for the
-values the loop's readers take after it.
+values the loop's readers take after it. The two loops runtime unrolling
+makes are left alone (a known trip count past the limit gives the copies'
+loop a few known rounds).
 
 A loop with loops inside unrolls only when every inner loop unrolls in each
 copy: their starts and limits fold once the enclosing inductions are the
@@ -667,26 +669,41 @@ reads the previous one's carried values; a value stepped by a constant c is
 v + k*c in copy k, and a value affine in it (sums, differences, products
 and left shifts by constants, and addresses `gep T b, x` with a
 pointer-wide x of that form) is copy 0's value plus its scale times k*c,
-so the copies of an access share one address with offsets. The original
-loop is entered with the values the copies leave, through PHIs, or, inside
-a loop that does not change i0 and n, with the stepped values in closed
-form (v0 + rounds * U*c, computed before the test), so the whole setup
-leaves the enclosing loop.
+so the copies of an access share one address with offsets (signed
+constants: copies stepping down address below copy 0, whatever the
+index's signedness). A copy's step v + k*c is no_wrap when the original
+step is, or when v is the counter and the test is strict in the counter's
+signedness (an inclusive limit may be the type's last value, which the
+original loop wraps past); an unsigned value stepped down never is (its
+add of a negative constant carries). The original loop is entered with the values
+the copies leave, through PHIs. A stepped value enters in closed form
+instead (v0 + rounds * U*c, without no_wrap: the product may wrap where
+the value it reaches fits) on a target whose accesses advance their own
+base (`anvil_arch_info_t.address_increments`), computed once the trip test
+passed: the copies' counter is then unread after their loop, which late
+loop strength reduction needs to turn the addresses it indexes into
+pointer increments. Inside a loop that does not change i0 and n, the
+closed form is computed before the test on every target, so the whole
+setup leaves the enclosing loop.
 
 U follows the unroll policy below for the body's cost (its instructions
 other than GEPs, conversions and the counter's step, which fold into their
 readers or are loop control), halved while a known trip count is below 2U.
 A loop is left alone when the values the copies keep would not fit the
 target's registers (`anvil_ctx_register_count`, general and vector): the
-carried values and the copies' counter, two of a copy's own, the invariants
+carried values and the copies' counter, the stepped values' closed forms
+where the remainder is entered with them, two of a copy's own, the invariants
 the loop reads, and the values live across the loop (defined in a block
 dominating it, read after its exit before they are defined again); and
 while its body still holds an instruction nothing reads (the earlier loop
 passes see the loop again once DCE has run: a counter left only indexing
 addresses counts to zero first). One run takes every such loop
-(`anvil_opt_rewrite_loops`; the unrolled headers and the copies' loops are
-marked and not taken again). A scalar loop the vectorizer leaves for a
-narrower epilogue (`remainder_trips`) is not taken.
+(`anvil_opt_rewrite_loops`). Both loops' headers are marked, and the
+blocks the inliner and complete unrolling copy keep the marks
+(`anvil_block_copy_marks`: cold, vectorized, unrolled, a vector loop's
+remainder), so an inlined remainder, which runs fewer than U iterations,
+is not unrolled again. A scalar loop the vectorizer leaves for a narrower
+epilogue (`remainder_trips`) is not taken.
 
 ### Unroll Policy
 

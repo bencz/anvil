@@ -261,9 +261,10 @@ static bool rewrite(anvil_ctx_t *ctx, closed_loop_t *plan)
         first_made[index] = made_count;
         anvil_type_t *type = term->update->result->type;
         anvil_value_t *count = trips;
-        if (type->size != count_type->size)
+        if (!anvil_types_equal(type, count_type))
         {
-            anvil_instr_t *cast = anvil_opt_make_instr(ctx, type->size > count_type->size ? ANVIL_OP_ZEXT : ANVIL_OP_TRUNC, type, trips, NULL, "closed");
+            anvil_op_t resize = anvil_opt_resize_op(anvil_type_bit_width(count_type), anvil_type_bit_width(type), false);
+            anvil_instr_t *cast = anvil_opt_make_instr(ctx, resize, type, trips, NULL, "closed");
             if (!cast)
                 return false;
             made[made_count++] = cast;

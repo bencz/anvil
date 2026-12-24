@@ -829,7 +829,7 @@ static void test_custom_pass(void)
 static void test_allocation_failure(void)
 {
     bool completed = false;
-    for (size_t allowance = 0; !completed && allowance < 4000; allowance++) {
+    for (size_t allowance = 0; !completed && allowance < 10000; allowance++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
         anvil_module_t *mod = build_program(ctx, true);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_AGGRESSIVE);

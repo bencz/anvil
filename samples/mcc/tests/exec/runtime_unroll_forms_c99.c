@@ -1,8 +1,10 @@
+#include <stddef.h>
 #include <stdio.h>
 
 /* Counted loops of every test form runtime unrolling takes, run with trip
  * counts around the copies per test (0 to 19) and across the counters'
- * limits. */
+ * limits; size_t indexes counting down and read backwards, whose copies
+ * address below the first one. */
 
 static unsigned up_lt(const unsigned char *p, int n)
 {
@@ -31,9 +33,37 @@ static unsigned down_gt(const unsigned char *p, int n)
 static unsigned down_ge(const unsigned char *p, unsigned lo, unsigned hi)
 {
     unsigned h = 13;
-    for (unsigned i = hi; i >= lo && i != ~0u; i--)
+    for (unsigned i = hi; i >= lo; i--)
         h = (h << 1) ^ p[i & 63] ^ i;
     return h;
+}
+
+static unsigned signed_down_ge(const int *p, int lo, int hi)
+{
+    unsigned s = 0;
+    for (int i = hi; i >= lo; i--)
+        s = s * 3u + (unsigned)p[i & 63] - (unsigned)i;
+    return s;
+}
+
+static void copy_down(unsigned char *d, const unsigned char *s, size_t n)
+{
+    for (size_t i = n; i > 0; i--)
+        d[i - 1] = (unsigned char)(s[i - 1] + i);
+}
+
+static void copy_reversed(unsigned char *d, const unsigned char *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        d[i] = s[n - 1 - i];
+}
+
+static unsigned long long sum_bytes(const unsigned char *p, size_t n)
+{
+    unsigned long long s = 0;
+    for (size_t i = 0; i < n; i++)
+        s = s * 131 + p[i];
+    return s;
 }
 
 static unsigned long long unsigned_ne(const unsigned *p, unsigned long long from, unsigned long long to)
@@ -84,8 +114,15 @@ int main(void)
         check = check * 1000003u + up_lt(bytes, n);
         check = check * 1000003u + up_le(bytes, n - 3, 2 * n - 4);
         check = check * 1000003u + down_gt(bytes, n);
-        check = check * 1000003u + down_ge(bytes, (unsigned)n, (unsigned)(2 * n + n % 3));
-        check = check * 1000003u + down_ge(bytes, 0, (unsigned)n);
+        check = check * 1000003u + down_ge(bytes, (unsigned)n + 1, (unsigned)(2 * n + n % 3));
+        check = check * 1000003u + down_ge(bytes, 1, (unsigned)n);
+        check = check * 1000003u + signed_down_ge(ints, n - 7, n);
+        check = check * 1000003u + signed_down_ge(ints, -2147483647, -2147483647 + n);
+        unsigned char copied[64];
+        copy_down(copied, bytes, (size_t)n);
+        check = check * 1000003u + sum_bytes(copied, (size_t)n);
+        copy_reversed(copied, bytes, (size_t)n);
+        check = check * 1000003u + sum_bytes(copied, (size_t)n);
         check = check * 1000003u + unsigned_ne(words, (unsigned long long)n, (unsigned long long)(3 * n));
         check = check * 1000003u + (unsigned long long)reversed_operands(ints, n);
         check = check * 1000003u + wrapping(4294967290u, (unsigned)n);

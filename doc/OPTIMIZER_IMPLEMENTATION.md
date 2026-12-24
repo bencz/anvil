@@ -94,7 +94,8 @@ abertas; este documento não representa conclusão de todo o roadmap.
 
 ## Contratos e reprodução das novas implementações
 
-O unroller limita o corpo a 32 instruções e o crescimento a 128 instruções.
+O unroller completo aceita laços de até 8 iterações e limita o ninho inteiro,
+já desenrolado, a 128 instruções.
 A simulação da indução respeita a largura inteira, incluindo wrap sem sinal,
 zero iterações e passos negativos. O inliner usa custo máximo 48 no callee (64 para um callee interno de uma só
 chamada; o dobro em O3) e

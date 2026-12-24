@@ -23,6 +23,20 @@ static void append_prepared(anvil_block_t *block, anvil_instr_t *instr)
         instr->result->owner_module = block->owner_module;
 }
 
+int64_t anvil_opt_constant_step(const anvil_instr_t *step, const anvil_value_t *value)
+{
+    if (step->num_operands != 2)
+        return 0;
+    const anvil_value_t *a = step->operands[0], *b = step->operands[1];
+    if (step->op == ANVIL_OP_ADD && a == value && b->kind == ANVIL_VAL_CONST_INT)
+        return b->data.i;
+    if (step->op == ANVIL_OP_ADD && b == value && a->kind == ANVIL_VAL_CONST_INT)
+        return a->data.i;
+    if (step->op == ANVIL_OP_SUB && a == value && b->kind == ANVIL_VAL_CONST_INT && b->data.i != INT64_MIN)
+        return -b->data.i;
+    return 0;
+}
+
 anvil_block_t *anvil_opt_create_preheader(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop)
 {
     size_t header_index = loops->loops[loop].header;

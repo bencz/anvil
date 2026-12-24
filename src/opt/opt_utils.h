@@ -353,6 +353,14 @@ static inline bool anvil_opt_split_gep(anvil_ctx_t *ctx, anvil_instr_t *gep, anv
     return true;
 }
 
+/* The conversion of an integer of `from` bits to one of `to` bits: a
+ * truncation, a bitcast between types of one width (a change of
+ * signedness), or an extension by `sign_extend`. */
+static inline anvil_op_t anvil_opt_resize_op(unsigned from, unsigned to, bool sign_extend)
+{
+    return to < from ? ANVIL_OP_TRUNC : to == from ? ANVIL_OP_BITCAST : sign_extend ? ANVIL_OP_SEXT : ANVIL_OP_ZEXT;
+}
+
 /* The comparison that holds exactly where `op` (with `pred` for FCMP)
  * does not; false for an opcode that is not a comparison. */
 static inline bool anvil_opt_inverse_compare(anvil_op_t op, anvil_fcmp_pred_t pred, anvil_op_t *inverse_op, anvil_fcmp_pred_t *inverse_pred)

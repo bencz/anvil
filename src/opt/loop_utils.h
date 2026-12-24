@@ -42,6 +42,9 @@ typedef anvil_pass_result_t (*anvil_opt_loop_visit_t)(anvil_func_t *func, const 
 /* `visit` on every loop over one CFG and loop analysis: RUN_CHANGED when a
  * loop changed, RUN_ERROR as soon as one fails. */
 anvil_pass_result_t anvil_opt_each_loop(anvil_func_t *func, anvil_opt_loop_visit_t visit, void *state);
+/* The constant c by which `step` advances `value` (value + c, c + value,
+ * value - c), 0 when it is not such a step. */
+int64_t anvil_opt_constant_step(const anvil_instr_t *step, const anvil_value_t *value);
 
 /* Partial and runtime unrolling on the context's CPU, from its loop costs
  * (anvil_cpu_loop_costs; doc/OPTIMIZATION.md, "Unroll Policy"). */

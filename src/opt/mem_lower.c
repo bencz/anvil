@@ -237,7 +237,7 @@ static anvil_value_t *mem_resize(mem_emit_t *e, anvil_value_t *value, anvil_type
     unsigned from = anvil_type_bit_width(value->type), to = anvil_type_bit_width(type);
     if (anvil_opt_is_const_int(value))
         return mem_const(e, type, (int64_t)anvil_const_int_bits(value));
-    return mem_unary(e, from == to ? ANVIL_OP_BITCAST : from < to ? ANVIL_OP_ZEXT : ANVIL_OP_TRUNC, type, value);
+    return mem_unary(e, anvil_opt_resize_op(from, to, false), type, value);
 }
 
 /* An operand pointer (a pointer or a data global) as an i8 pointer. */

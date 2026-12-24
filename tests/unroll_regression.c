@@ -4,7 +4,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static bool run_case(anvil_arch_t arch, int count, bool descending, size_t allowance, bool *completed)
+/* index from 0 while < count (or from count while > 0), its step index + 1
+ * (1 + index when `commuted`) or index - 1, with a volatile store and load
+ * per iteration: count <= 8 unrolls completely, one copy per iteration. */
+static bool run_case(anvil_arch_t arch, int count, bool descending, bool commuted, size_t allowance, bool *completed)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "unroll_contracts");
@@ -33,7 +36,9 @@ static bool run_case(anvil_arch_t arch, int count, bool descending, size_t allow
     anvil_build_store_ex(ctx, a, address, &access);
     anvil_value_t *loaded = anvil_build_load_ex(ctx, integer, address, &access, "loaded");
     anvil_value_t *sum = anvil_build_add(ctx, loaded, b, "sum");
-    anvil_value_t *next = descending ? anvil_build_sub(ctx, index, one, "next") : anvil_build_add(ctx, index, one, "next");
+    anvil_value_t *next = descending ? anvil_build_sub(ctx, index, one, "next")
+                        : commuted   ? anvil_build_add(ctx, one, index, "next")
+                                     : anvil_build_add(ctx, index, one, "next");
     anvil_build_br(ctx, header);
     anvil_phi_add_incoming(index, descending ? bound : zero, func->entry);
     anvil_phi_add_incoming(index, next, body);
@@ -85,7 +90,8 @@ static bool run_case(anvil_arch_t arch, int count, bool descending, size_t allow
 
     if (!valid)
     {
-        fprintf(stderr, "unroll failure: arch=%d count=%d descending=%d allowance=%zu status=%d error=%s context=%s\n", arch, count, descending, allowance, status, error, anvil_ctx_get_error(ctx));
+        fprintf(stderr, "unroll failure: arch=%d count=%d descending=%d commuted=%d allowance=%zu status=%d error=%s context=%s\n", arch, count, descending, commuted,
+                allowance, status, error, anvil_ctx_get_error(ctx));
         anvil_dump_module(stderr, module);
     }
 
@@ -368,7 +374,7 @@ int main(void)
     bool completed = false;
     for (size_t allowance = 0; allowance < 500 && !completed; allowance++)
     {
-        if (!run_case(ANVIL_ARCH_X86_64, 5, false, allowance, &completed))
+        if (!run_case(ANVIL_ARCH_X86_64, 5, false, false, allowance, &completed))
             return 1;
     }
 
@@ -419,9 +425,9 @@ int main(void)
     {
         for (int count = 0; count <= 9; count++)
         {
-            for (unsigned descending = 0; descending < 2; descending++)
+            for (unsigned shape = 0; shape < 3; shape++)
             {
-                if (!run_case(arch, count, descending != 0, SIZE_MAX, &completed) || !completed)
+                if (!run_case(arch, count, shape == 1, shape == 2, SIZE_MAX, &completed) || !completed)
                     return 1;
             }
         }

@@ -126,18 +126,17 @@ static bool induction_step(const unroll_scope *scope, size_t loop, const anvil_v
     bool truncated = step && step->op == ANVIL_OP_TRUNC && in_loop(scope, loop, step->parent) && step->operands[0]->kind == ANVIL_VAL_INSTR;
     if (truncated)
         step = step->operands[0]->data.instr;
-    if (!step || (step->op != ANVIL_OP_ADD && step->op != ANVIL_OP_SUB) || step->num_operands != 2 || !anvil_opt_is_const_int(step->operands[1]) ||
-        !in_loop(scope, loop, step->parent))
+    if (!step || !in_loop(scope, loop, step->parent))
         return false;
-    const anvil_value_t *source = step->operands[0];
-    if (truncated && source->kind == ANVIL_VAL_INSTR && (source->data.instr->op == ANVIL_OP_ZEXT || source->data.instr->op == ANVIL_OP_SEXT))
-        source = source->data.instr->operands[0];
-    if (source != phi)
-        return false;
-    *increment = (uint64_t)step->operands[1]->data.i;
-    if (step->op == ANVIL_OP_SUB)
-        *increment = UINT64_C(0) - *increment;
-    return true;
+    const anvil_value_t *source = phi;
+    for (size_t i = 0; truncated && i < step->num_operands; i++) {
+        const anvil_value_t *operand = step->operands[i];
+        const anvil_instr_t *widened = operand->kind == ANVIL_VAL_INSTR ? operand->data.instr : NULL;
+        if (widened && (widened->op == ANVIL_OP_ZEXT || widened->op == ANVIL_OP_SEXT) && widened->operands[0] == phi)
+            source = operand;
+    }
+    *increment = (uint64_t)anvil_opt_constant_step(step, source);
+    return *increment != 0;
 }
 
 /* The width of an integer `type` the pass simulates as a counter (0: not
@@ -151,7 +150,7 @@ static unsigned counter_bits(anvil_type_t *type)
 static bool recognize(const unroll_scope *scope, size_t loop, unroll_shape *shape)
 {
     const anvil_loop_info_t *info = &scope->loops->loops[loop];
-    if (info->latch_count != 1 || info->exit_edge_count != 1)
+    if (info->latch_count != 1 || info->exit_edge_count != 1 || scope->cfg->blocks[info->header]->unrolled)
         return false;
 
     const anvil_opt_cfg_t *cfg = scope->cfg;
@@ -325,7 +324,8 @@ static size_t nest_size(const unroll_scope *scope, const unroll_shape *shape, co
             own += block_size(scope->func, cfg->blocks[block]);
     }
 
-    /* The inductions of the header with a start known under `env`. */
+    /* The inductions of the header with a start known under `env` (a
+     * header of more PHIs than the budget exceeds it). */
     const anvil_value_t *phis[UNROLL_GROWTH_LIMIT];
     anvil_value_t *values[UNROLL_GROWTH_LIMIT];
     uint64_t steps[UNROLL_GROWTH_LIMIT];
@@ -570,9 +570,7 @@ static bool make_copy(unroll_region *region, size_t copy, bool header_only)
         blocks[block] = anvil_block_prepare(scope->func, original->name ? original->name : "unroll");
         if (!blocks[block])
             return false;
-        blocks[block]->cold = original->cold;
-        blocks[block]->vectorized = original->vectorized;
-        blocks[block]->unrolled = original->unrolled;
+        anvil_block_copy_marks(blocks[block], original);
         for (size_t index = region->first[block]; index < region->first[block + 1]; index++)
         {
             anvil_instr_t *instr = region->instrs[index];

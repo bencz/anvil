@@ -136,6 +136,7 @@ static bool prepare_body(inline_plan *plan, anvil_func_t *caller, anvil_func_t *
         plan->blocks[block] = prepare_block(caller);
         if (!plan->blocks[block])
             return false;
+        anvil_block_copy_marks(plan->blocks[block], plan->cfg.blocks[block]);
 
         for (anvil_instr_t *original = plan->cfg.blocks[block]->first; original; original = original->next)
         {

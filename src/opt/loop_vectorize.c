@@ -2924,8 +2924,7 @@ static anvil_value_t *convert_count(lv_plan *plan, lv_list *list, anvil_value_t 
 {
     if (anvil_types_equal(value->type, type))
         return value;
-    size_t from = anvil_type_size(value->type), to = anvil_type_size(type);
-    anvil_op_t op = from == to ? ANVIL_OP_BITCAST : from > to ? ANVIL_OP_TRUNC : ANVIL_OP_ZEXT;
+    anvil_op_t op = anvil_opt_resize_op(anvil_type_bit_width(value->type), anvil_type_bit_width(type), false);
     anvil_instr_t *converted = make(plan, list, op, type, &value, 1);
     return converted ? converted->result : NULL;
 }
@@ -2977,7 +2976,7 @@ static bool finish_reductions(lv_plan *plan, lv_list *list, size_t copies, anvil
             anvil_instr_t *lanes = make(plan, list, r->reduce, lane, &lanes_of[copy][reduction], 1);
             /* Lanes wider than the accumulator wrap to the same low bits. */
             if (lanes && !anvil_types_equal(lane, scalar))
-                lanes = make(plan, list, lane->size == scalar->size ? ANVIL_OP_BITCAST : ANVIL_OP_TRUNC, scalar, &lanes->result, 1);
+                lanes = make(plan, list, anvil_opt_resize_op(anvil_type_bit_width(lane), anvil_type_bit_width(scalar), false), scalar, &lanes->result, 1);
             if (lanes && total) {
                 anvil_value_t *ops[] = {total, lanes->result};
                 lanes = make(plan, list, r->combine, scalar, ops, 2);

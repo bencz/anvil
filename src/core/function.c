@@ -631,6 +631,15 @@ const char *anvil_block_get_name(anvil_block_t *block)
     return block ? block->name : NULL;
 }
 
+void anvil_block_copy_marks(anvil_block_t *copy, const anvil_block_t *original)
+{
+    copy->cold = original->cold;
+    copy->vectorized = original->vectorized;
+    copy->unrolled = original->unrolled;
+    copy->remainder_bytes = original->remainder_bytes;
+    copy->remainder_trips = original->remainder_trips;
+}
+
 void anvil_block_set_cold(anvil_block_t *block, bool cold)
 {
     if (block)
