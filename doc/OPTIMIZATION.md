@@ -846,7 +846,10 @@ casts, is a PHI that its own final index reaches again through PHIs, integer
 casts and constant steps, as in a partition's scans or a tokenizer's scan of
 the next token, whose entries share one range; a counted loop's limit bounds
 each entry, a loop over chunks); otherwise an assumed 64 plus 0 to one step
-less one (an open search: 64). The
+less one (an open search: 64). Widths are compared at the assumed 64 alone
+(`trip_range`'s `widths`): over each width's own range a wider vector would
+be priced on longer loops with a larger remainder, and Haswell's byte and
+halfword sums ran at 128 bits. The
 masked tail's price (`price_tail`) is the vector body with the masked access
 forms (`anvil_vector_shape_cost`, the count in the `UNIFORM` shape, the mask in
 `LANES`), the mask build where the target needs one, the reductions'

@@ -1022,8 +1022,7 @@ static const product_case_t product_cases[] = {
     {ANVIL_ARCH_X86_64, 0, 32, {NULL, NULL}}, /* SSE2 has no 32-bit lane multiply */
     {ANVIL_ARCH_X86_64, 0, 8, {NULL, NULL}},  /* nor a byte one */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, {"vextracti128 $1, %ymm", "vpmulld %xmm14, %xmm15, %xmm15"}},
-    /* Two 128-bit copies: the scalar remainder is shorter than after 256-bit vectors. */
-    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 16, {"vpshuflw $0x55, %xmm15, %xmm14", "vpmullw %xmm14, %xmm15, %xmm15"}},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 16, {"vextracti128 $1, %ymm", "vpshuflw $0x55, %xmm15, %xmm14"}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 16, {"pshuflw $0x55, %xmm4, %xmm7", "pmullw %xmm7, %xmm4"}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 32, {NULL, NULL}},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, {"vextracti128 $1, %ymm", "vpmulld %xmm7, %xmm4, %xmm4"}},
@@ -1263,10 +1262,11 @@ static const remainder_case_t remainder_cases[] = {
      * bits, where at most three scalar iterations cost less. */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SANDYBRIDGE, 32, true, false, 0, 0, 2, false, "vaddps (%rdi,%r9,4), %xmm", "vmaskmov"},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SANDYBRIDGE, 32, false, true, 0, 0, 1, false, "vpaddd %xmm", "vmaskmov"},
-    /* No AVX: no masked access; no masked form of 8-bit lanes. */
+    /* No AVX: no masked access; no masked form of 8-bit lanes (a 128-bit
+     * epilogue after the 256-bit loop). */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_NEHALEM, 32, true, false, 0, 0, 1, false, NULL, "vmaskmov"},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, 32, false, true, 0, 0, 1, false, NULL, "vmaskmov"},
-    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 8, false, false, 0, 0, 1, false, NULL, "vmaskmov"},
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 8, false, false, 0, 0, 2, false, "%ymm", "vmaskmov"},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, 8, false, false, 0, 0, 1, true, "stxvl", NULL},
     /* Four float lanes: at most three scalar iterations cost less than a
      * masked one. */

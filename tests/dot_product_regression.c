@@ -55,10 +55,8 @@ typedef struct {
 static const target_case_t targets[] = {
     {ANVIL_ARCH_X86_64, 0, {NULL, NULL, NULL, "pmaddwd", NULL, NULL, NULL, NULL, NULL},
      {"pmaddwd", "pmaddwd", "pmaddwd", "pmaddwd", "pmaddwd", NULL, "pmaddwd", "pmaddwd", "pmaddwd", NULL, "pmaddwd", "pmaddwd", NULL}, NULL},
-    /* Halfword loops too run two 128-bit copies: the scalar remainder after
-     * them is shorter than after 256-bit vectors (vector_total). */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, {NULL, NULL, NULL, "vpmaddwd", NULL, NULL, NULL, NULL, NULL},
-     {"vpmaddwd %xmm", "vpmaddwd %xmm", "vpmaddwd %xmm", "vpmaddwd %xmm", "vpmaddwd %xmm", NULL, "vpmaddwd %xmm", "vpmaddwd %xmm", "vpmaddwd %xmm", NULL,
+     {"vpmaddwd %xmm", "vpmaddwd %xmm", "vpmaddwd %xmm", "vpmaddwd %xmm", "vpmaddwd %ymm", NULL, "vpmaddwd %xmm", "vpmaddwd %xmm", "vpmaddwd %ymm", NULL,
       "vpmaddwd %xmm", "vpmaddwd %xmm", NULL}, NULL},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, {NULL, NULL, NULL, "pmaddwd", NULL, NULL, NULL, NULL, NULL},
      {"pmaddwd", "pmaddwd", "pmaddwd", "pmaddwd", "pmaddwd", NULL, "pmaddwd", "pmaddwd", "pmaddwd", NULL, "pmaddwd", "pmaddwd", NULL}, NULL},

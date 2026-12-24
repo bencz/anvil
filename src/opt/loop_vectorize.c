@@ -1717,8 +1717,10 @@ static size_t copies_of(const lv_plan *plan)
  * one; for a vector loop's remainder 0 to the most it may run; for an open
  * search resuming a position (resumes_position) a few; otherwise the
  * assumed count plus any remainder of one vector step (an open search has
- * none). */
-static void trip_range(const lv_plan *plan, uint64_t *low, uint64_t *high)
+ * none), or, comparing widths (`widths`), the assumed count alone: a range
+ * of each width's own step would price a wider vector over longer loops
+ * with a larger remainder, and an unknown count is not known to be short. */
+static void trip_range(const lv_plan *plan, bool widths, uint64_t *low, uint64_t *high)
 {
     uint64_t trips;
     if (plan->header->remainder_trips) {
@@ -1730,7 +1732,7 @@ static void trip_range(const lv_plan *plan, uint64_t *low, uint64_t *high)
         *low = *high = LV_RESUMED_TRIPS;
     } else {
         *low = LV_ASSUMED_TRIPS;
-        *high = LV_ASSUMED_TRIPS + (plan->open ? 0 : plan->lanes * copies_of(plan) - 1);
+        *high = LV_ASSUMED_TRIPS + (plan->open || widths ? 0 : plan->lanes * copies_of(plan) - 1);
     }
 }
 
@@ -1782,14 +1784,15 @@ static uint64_t remainder_cost(const lv_plan *plan, lv_remainder_t remainder, co
 }
 
 /* The expected cost of the vector loop, its setup and its remainder over
- * the trip counts of trip_range, at the width vector_costs priced, with
+ * the trip counts of trip_range (`widths`: those comparing widths), at the
+ * width vector_costs priced, with
  * the cheapest remainder: the scalar loop, a masked tail (price_tail), or
  * an epilogue at a narrower width priced before.  The remainder chosen in
  * `chosen` and an epilogue's width in `bytes`, where they are not NULL. */
-static uint64_t vector_total(const lv_plan *plan, lv_remainder_t *chosen, size_t *bytes)
+static uint64_t vector_total(const lv_plan *plan, bool widths, lv_remainder_t *chosen, size_t *bytes)
 {
     uint64_t low, high;
-    trip_range(plan, &low, &high);
+    trip_range(plan, widths, &low, &high);
     uint64_t setup = vector_setup(plan, false), step = plan->lanes * copies_of(plan), entry = plan->tail_cost ? tail_entry(plan) : UINT64_MAX;
     uint64_t best = UINT64_MAX;
     for (size_t candidate = 0; candidate < 2 + plan->num_widths; candidate++) {
@@ -1830,7 +1833,7 @@ static anvil_pass_result_t choose_width(lv_plan *plan)
         priced = status == ANVIL_PASS_RUN_CHANGED ? bytes : 0;
         if (!priced)
             continue;
-        uint64_t total = vector_total(plan, NULL, NULL);
+        uint64_t total = vector_total(plan, true, NULL, NULL);
         if (!best || total < best_total) {
             best = bytes;
             best_total = total;
@@ -1849,8 +1852,8 @@ static anvil_pass_result_t choose_width(lv_plan *plan)
 static bool profitable(const lv_plan *plan)
 {
     uint64_t low, high;
-    trip_range(plan, &low, &high);
-    return (plan->header->remainder_trips || low >= plan->lanes) && vector_total(plan, NULL, NULL) < (low + high) / 2 * plan->scalar_cost;
+    trip_range(plan, false, &low, &high);
+    return (plan->header->remainder_trips || low >= plan->lanes) && vector_total(plan, false, NULL, NULL) < (low + high) / 2 * plan->scalar_cost;
 }
 
 /* How many copies of the vector body one vector iteration runs: more than
@@ -2780,7 +2783,7 @@ static anvil_pass_result_t choose_mixed(lv_plan *plan)
             return status;
         if (status != ANVIL_PASS_RUN_CHANGED)
             continue;
-        uint64_t total = vector_total(plan, NULL, NULL);
+        uint64_t total = vector_total(plan, true, NULL, NULL);
         if (!best || total < best_total) {
             best = bytes;
             best_total = total;
@@ -3796,7 +3799,7 @@ static bool vectorize_at(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const a
         status = choose_mixed(plan);
     if (status == ANVIL_PASS_RUN_CHANGED) {
         plan->interleave = plan->open || plan->mixed ? 1 : interleave(plan);
-        vector_total(plan, &plan->remainder, &plan->remainder_bytes);
+        vector_total(plan, false, &plan->remainder, &plan->remainder_bytes);
         status = !profitable(plan) ? ANVIL_PASS_RUN_UNCHANGED : plan->open ? vectorize_open(plan) : vectorize_loop(plan);
     }
     if (status != ANVIL_PASS_RUN_CHANGED)
