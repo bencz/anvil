@@ -1512,7 +1512,19 @@ Simplifies the control flow graph.
    other way keeps the edge. A loop whose latch brings the counter value that leaves it (a closed form's) loses its
    back edge this way. An edge from outside a loop that would enter it past its header (rotating the loop) is
    threaded only when no PHI needs such a repair: loop passes expect the header's test.
-6. **If-conversion**: two-way branches over small speculatable sides (`anvil_opt_speculatable`, shared with LICM: no
+6. **Shared side work** (`merge_sides`): where only the block of a two-way branch enters each side, what both sides
+   begin with, loads of one address, type and access (neither volatile) and pure operations of the same operands
+   (`anvil_opt_same_expression`, the key CSE compares), moves before the branch, one copy kept; so do speculatable
+   operations of operands defined outside the sides anywhere among the first 32 instructions of each (an instruction
+   before one, a call that may not return, may keep the path from reaching it, so only what may run anyway moves:
+   `n << n` after a call stays). Where the two sides are the only predecessors of one join that is not the entry block
+   (which also runs first, without either), the stores to one address each ends with (but for pure operations after
+   it), of one type and access, move into the join as one store, of a new PHI where the values differ. Each path runs its accesses in the same order: only the branch and pure operations
+   move past them. Both sides lie in one innermost loop (`same_innermost_loop`, one CFG and loop analysis per round):
+   a loop's body and its exit share no work, since the exit's copy, hoisted, would run on every pass and its value
+   live across the loop. A C conditional assigning one element on both sides (`if (v > 0) b[i] = x + v; else b[i] = x -
+   v;`) leaves sides that if-conversion folds into a select.
+7. **If-conversion**: two-way branches over small speculatable sides (`anvil_opt_speculatable`, shared with LICM: no
    trap, memory or FP-environment effect, and no shift whose count could reach the width, which is undefined) become
    selects
 7. **Preheaders**: when nothing else changes, every loop whose header is not the entry block and has a predecessor

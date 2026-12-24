@@ -54,6 +54,7 @@ bool bench_build_idioms(bench_t *b);
 bool bench_build_sort3(bench_t *b);
 bool bench_build_scaled(bench_t *b);
 bool bench_build_tables(bench_t *b);
+bool bench_build_sides(bench_t *b);
 
 const bench_kernel_t bench_kernels[] = {
     {"fib", bench_build_fib},       {"crc32", bench_build_crc32},     {"sieve", bench_build_sieve},

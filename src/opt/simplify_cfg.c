@@ -8,6 +8,8 @@
  *   and a loop exit's block of PHI copies
  * - Simplifies conditional branches with constant conditions
  * - Gives every loop entered from outside a preheader
+ * - Moves the work both sides of a two-way branch begin or end with out of
+ *   them (merge_sides)
  */
 
 #include "anvil/anvil_internal.h"
@@ -567,6 +569,219 @@ static anvil_value_t *phi_incoming(const anvil_instr_t *phi, const anvil_block_t
             return phi->operands[item];
     }
     return NULL;
+}
+
+/* Whether `first` and `second`, at one place in the two sides of a branch,
+ * give one value: one pure operation (anvil_opt_same_expression), or a load
+ * of one address, type and access, neither volatile. */
+static bool same_work(const anvil_instr_t *first, const anvil_instr_t *second)
+{
+    if (first->op == ANVIL_OP_LOAD)
+        return second->op == ANVIL_OP_LOAD && first->num_operands == 1 && second->num_operands == 1 && first->result && second->result &&
+               first->operands[0] == second->operands[0] && anvil_types_equal(first->result->type, second->result->type) &&
+               !first->memory_access.is_volatile && !second->memory_access.is_volatile &&
+               first->memory_access.alignment == second->memory_access.alignment &&
+               first->memory_access.alias_class == second->memory_access.alias_class;
+    return anvil_opt_same_expression(first, second);
+}
+
+/* Whether `first` and `second`, each the last before its side's branch,
+ * store to one address with one type and access, neither volatile. */
+static bool same_store(const anvil_instr_t *first, const anvil_instr_t *second)
+{
+    return first->op == ANVIL_OP_STORE && second->op == ANVIL_OP_STORE && first->num_operands == 2 && second->num_operands == 2 &&
+           first->operands[1] == second->operands[1] && anvil_types_equal(first->operands[0]->type, second->operands[0]->type) &&
+           !first->memory_access.is_volatile && !second->memory_access.is_volatile &&
+           first->memory_access.alignment == second->memory_access.alignment &&
+           first->memory_access.alias_class == second->memory_access.alias_class;
+}
+
+/* The two sides of `block`'s two-way branch when only `block` enters
+ * each and neither begins with a PHI; false otherwise. */
+static bool branch_sides(anvil_block_t *block, anvil_block_t *sides[2])
+{
+    anvil_instr_t *term = block->last;
+    if (!term || term->op != ANVIL_OP_BR_COND || term->true_block == term->false_block)
+        return false;
+    sides[0] = term->true_block;
+    sides[1] = term->false_block;
+    for (size_t side = 0; side < 2; side++)
+        if (!sides[side] || sides[side] == block || sides[side]->num_preds != 1 || sides[side]->preds[0] != block || !sides[side]->first ||
+            sides[side]->first->op == ANVIL_OP_PHI)
+            return false;
+    return true;
+}
+
+/* The CFG and its loops for one round of merge_sides, built on first use:
+ * its moves leave the blocks and edges as they are. */
+typedef struct {
+    anvil_opt_cfg_t cfg;
+    anvil_loop_analysis_t loops;
+    bool built;
+} round_loops_t;
+
+static void round_loops_destroy(round_loops_t *round)
+{
+    if (round->built) {
+        anvil_loop_analysis_destroy(&round->loops);
+        anvil_opt_cfg_destroy(&round->cfg);
+    }
+    round->built = false;
+}
+
+/* Whether blocks `a` and `b` lie in one innermost loop (or in none).  False
+ * only on allocation failure. */
+static bool same_innermost_loop(anvil_func_t *func, round_loops_t *round, const anvil_block_t *a, const anvil_block_t *b, bool *same)
+{
+    if (!round->built) {
+        if (!anvil_opt_cfg_build(func, &round->cfg))
+            return false;
+        if (!anvil_loop_analysis_build(&round->cfg, &round->loops)) {
+            anvil_opt_cfg_destroy(&round->cfg);
+            return false;
+        }
+        round->built = true;
+    }
+    size_t first = anvil_opt_cfg_index(&round->cfg, a), second = anvil_opt_cfg_index(&round->cfg, b);
+    *same = first < round->cfg.count && second < round->cfg.count && round->loops.innermost[first] == round->loops.innermost[second];
+    return true;
+}
+
+/* Whether the two sides lie in one innermost loop, asked of `loops` the
+ * first time (*shared -1) and kept in *shared.  False only on allocation
+ * failure. */
+static bool sides_share_loop(anvil_func_t *func, round_loops_t *loops, anvil_block_t *const sides[2], int *shared)
+{
+    bool same = true;
+    if (*shared < 0 && !same_innermost_loop(func, loops, sides[0], sides[1], &same))
+        return false;
+    if (*shared < 0)
+        *shared = same;
+    return true;
+}
+
+/* The pure operations and loads one search of merge_sides compares in
+ * each side. */
+enum { MERGE_SCAN_LIMIT = 32 };
+
+/* Whether `instr`, in `side`, reads only values defined outside it. */
+static bool reads_outside(const anvil_instr_t *instr, const anvil_block_t *side)
+{
+    for (size_t operand = 0; operand < instr->num_operands; operand++) {
+        const anvil_value_t *value = instr->operands[operand];
+        if (value->kind == ANVIL_VAL_INSTR && value->data.instr->parent == side)
+            return false;
+    }
+    return true;
+}
+
+/* Moves `kept` before the branch `term` and gives its value to the users
+ * of `twin`, which goes. */
+static void hoist_pair(anvil_func_t *func, anvil_instr_t *term, anvil_instr_t *kept, anvil_instr_t *twin)
+{
+    anvil_opt_erase_instr(kept);
+    anvil_opt_insert_before(term, kept);
+    kept->no_wrap &= twin->no_wrap;
+    anvil_opt_replace_uses_in_func(func, twin->result, kept->result);
+    anvil_opt_erase_instr(twin);
+}
+
+/* The last instruction of `side` before its branch that is not pure. */
+static anvil_instr_t *last_impure(const anvil_block_t *side)
+{
+    anvil_instr_t *instr = side->last->prev;
+    while (instr && anvil_opt_pure(instr))
+        instr = instr->prev;
+    return instr;
+}
+
+/* Moves the work both sides of `block`'s two-way branch share out of them:
+ *     br_cond c, T, F;  T: x = load p; y = gep q, i; ...; store a, y; br J
+ *                       F: u = load p; z = gep q, i; ...; store b, z; br J
+ * becomes x = load p; y = gep q, i; br_cond c, T, F (F reads x and y), and J
+ * begins with store phi [a, T], [b, F], y.  Each path runs the same
+ * accesses in the same order: only the branch and pure operations move past
+ * them, which read no memory and cannot fault.  Hoisted: loads and pure
+ * operations both sides begin with (same_work), and speculatable operations
+ * of the same operands, defined outside the sides, anywhere in them (the
+ * first MERGE_SCAN_LIMIT of each: an instruction before one may keep its
+ * path from reaching it, a call that does not return).
+ * Sunk: stores to one address (same_store), each the last of its side but
+ * for pure operations, where J has the two sides as its only predecessors
+ * and is not the entry, which also runs first without either.  Both sides
+ * lie in one innermost loop: a loop's body and its exit share no work (the
+ * exit's copy, hoisted, would be computed on every pass and its value
+ * kept across the rest of the loop).
+ * Returns false (with the context error set) only on allocation failure;
+ * *merged tells whether the IR changed. */
+static bool merge_sides(anvil_func_t *func, round_loops_t *loops, anvil_block_t *block, bool *merged)
+{
+    *merged = false;
+    anvil_block_t *sides[2];
+    if (!branch_sides(block, sides))
+        return true;
+    /* Asked once, where something would move: most branches share nothing. */
+    int shared_loop = -1;
+    anvil_instr_t *term = block->last;
+    for (;;) {
+        anvil_instr_t *first = sides[0]->first, *second = sides[1]->first;
+        if (first == sides[0]->last || second == sides[1]->last || !same_work(first, second))
+            break;
+        if (!sides_share_loop(func, loops, sides, &shared_loop))
+            return false;
+        if (!shared_loop)
+            return true;
+        hoist_pair(func, term, first, second);
+        *merged = true;
+    }
+    size_t scanned = 0;
+    for (anvil_instr_t *first = sides[0]->first, *next; first != sides[0]->last && scanned++ < MERGE_SCAN_LIMIT; first = next) {
+        next = first->next;
+        if (!anvil_opt_speculatable(first) || !first->result || !reads_outside(first, sides[0]))
+            continue;
+        size_t compared = 0;
+        for (anvil_instr_t *second = sides[1]->first; second != sides[1]->last && compared++ < MERGE_SCAN_LIMIT; second = second->next) {
+            if (anvil_opt_same_expression(first, second)) {
+                if (!sides_share_loop(func, loops, sides, &shared_loop))
+                    return false;
+                if (!shared_loop)
+                    return true;
+                hoist_pair(func, term, first, second);
+                *merged = true;
+                break;
+            }
+        }
+    }
+
+    anvil_block_t *join = sides[0]->last->op == ANVIL_OP_BR ? sides[0]->last->true_block : NULL;
+    if (!join || join == block || join == func->entry || sides[1]->last->op != ANVIL_OP_BR || sides[1]->last->true_block != join ||
+        join->num_preds != 2)
+        return true;
+    anvil_instr_t *position = join->first;
+    while (position->op == ANVIL_OP_PHI)
+        position = position->next;
+    for (;;) {
+        anvil_instr_t *first = last_impure(sides[0]), *second = last_impure(sides[1]);
+        if (!first || !second || !same_store(first, second))
+            break;
+        anvil_value_t *value = first->operands[0];
+        if (!anvil_opt_same_operand(value, second->operands[0])) {
+            anvil_instr_t *phi = anvil_opt_make_phi(func->owner_ctx, value->type, 2, "sunk");
+            if (!phi)
+                return false;
+            anvil_opt_phi_append(phi, value, sides[0]);
+            anvil_opt_phi_append(phi, second->operands[0], sides[1]);
+            anvil_opt_insert_before(join->first, phi);
+            value = phi->result;
+        }
+        anvil_opt_erase_instr(first);
+        first->operands[0] = value;
+        anvil_opt_insert_before(position, first);
+        position = first;
+        anvil_opt_erase_instr(second);
+        *merged = true;
+    }
+    return true;
 }
 
 /* If-conversion of a two-way branch whose sides do little:
@@ -1327,6 +1542,22 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
             block_index_destroy(&index);
             continue;
         }
+
+        /* The work both sides of a two-way branch share leaves them. */
+        round_loops_t side_loops = {0};
+        for (anvil_block_t *block = func->blocks; block; block = block->next) {
+            bool merged;
+            if (!merge_sides(func, &side_loops, block, &merged)) {
+                round_loops_destroy(&side_loops);
+                block_index_destroy(&index);
+                return ANVIL_PASS_RUN_ERROR;
+            }
+            if (merged) {
+                any_changed = true;
+                changed = true;
+            }
+        }
+        round_loops_destroy(&side_loops);
 
         /* Two-way branches over empty sides become selects. */
         for (anvil_block_t *block = func->blocks; block; block = block->next) {

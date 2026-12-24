@@ -1044,6 +1044,10 @@ bool anvil_opt_infer_call_effects(anvil_func_t *func);
  * fault, a division's trap unless its divisor is a constant that cannot
  * trap, and an operation undefined for some operands as a trap. */
 unsigned anvil_opt_instruction_effects(const anvil_instr_t *instr);
+/* Whether two pure operations compute one value, the key common
+ * subexpression elimination compares (operation, types, operands; the
+ * no-wrap flags are not part of it). */
+bool anvil_opt_same_expression(const anvil_instr_t *left, const anvil_instr_t *right);
 
 /* Whether control may leave the function at `instr` with memory as it stands, for a handler or a caller to see: a
  * trap or a fault, an unwind, a call that never returns, an observable effect (anvil_opt_instruction_effects), a

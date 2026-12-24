@@ -102,6 +102,13 @@ static bool expr_equal(const anvil_cse_key_t *left, const anvil_cse_key_t *right
     return true;
 }
 
+bool anvil_opt_same_expression(const anvil_instr_t *left, const anvil_instr_t *right)
+{
+    anvil_cse_key_t first, second;
+    return is_cse_candidate(left) && left->op != ANVIL_OP_CALL && expr_key(left, &first) && expr_key(right, &second) &&
+           expr_equal(&first, &second);
+}
+
 void anvil_cse_table_init(anvil_cse_table_t *table, anvil_ctx_t *ctx)
 {
     table->ctx = ctx;
