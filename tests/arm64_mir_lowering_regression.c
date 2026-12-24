@@ -1659,9 +1659,96 @@ static void test_arm64_stores_unmaterialized_zero_from_zero_register(void)
     anvil_mir_func_destroy(mir);
 }
 
+/* s = a + b; h = x + (s u< b) + y with x (then y) a constant fixed in a
+ * register after the registerless marking, as the spill materialization
+ * adds one: the add takes it in place, so its MOV prints nothing
+ * (anvil_mir_isel_in_place) and no adc may read that register. A constant
+ * x leaves the chain to the plain adds; a constant y is added on its own. */
+static void test_arm64_carry_reads_no_unmaterialized_constant(void)
+{
+    for (int constant_addend = 0; constant_addend < 2; constant_addend++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("arm64_carry_unmaterialized");
+        CHECK(mir != NULL, "ARM64 carry function should be created");
+        if (!mir)
+            return;
+        anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), b = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t x = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), y = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t low = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), flag = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t carry = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), partial = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t high = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t constant = constant_addend ? y : x;
+        anvil_mir_vreg_t operands[] = {a, b}, sum_check[] = {low, b}, flag_use[] = {flag}, step[] = {carry, x}, chained[] = {partial, y};
+        anvil_mir_vreg_t results[] = {low, high};
+        CHECK(anvil_mir_set_fixed_reg(mir, constant, 12), "the constant should be fixed in x12");
+        CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, a, NULL, 0) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, b, NULL, 0) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, constant_addend ? x : y, NULL, 0) &&
+                  anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, constant, 5) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, low, operands, 2) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_CMP_ULT, flag, sum_check, 2) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_ZEXT, carry, flag_use, 1) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, partial, step, 2) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, high, chained, 2) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, results, 2) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+              "the carry MIR should build");
+        CHECK(anvil_arm64_regalloc_mir(mir), "the carry MIR should allocate");
+        char *asm_text = NULL;
+        size_t asm_len = 0;
+        CHECK(anvil_arm64_emit_mir(mir, &asm_text, &asm_len) && asm_text, "the carry MIR should print");
+        if (asm_text) {
+            bool unread = !strstr(asm_text, "x12") && !strstr(asm_text, "w12");
+            CHECK(unread && strstr(asm_text, "#5"), constant_addend ? "ARM64: a carry's constant addend held in no register is added as an immediate"
+                                                                     : "ARM64: a carry's constant x held in no register keeps the plain adds");
+            if (!unread)
+                fprintf(stderr, "%s\n", asm_text);
+            free(asm_text);
+        }
+        anvil_mir_func_destroy(mir);
+    }
+}
+
+/* s = a * b + c with a constant (c, then b = 8) fixed in x12 after the
+ * registerless marking, as the spill materialization adds one: the add
+ * takes 5 as an immediate and the multiply 8 as a shift, so its MOV prints
+ * nothing (anvil_mir_isel_in_place), and the multiply-add fusion must leave
+ * the pair apart instead of reading x12 in a madd. */
+static void test_arm64_multiply_add_reads_no_unmaterialized_constant(void)
+{
+    for (int constant_factor = 0; constant_factor < 2; constant_factor++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("arm64_madd_unmaterialized");
+        CHECK(mir != NULL, "ARM64 multiply-add function should be created");
+        if (!mir)
+            return;
+        anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), b = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t c = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), product = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t sum = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t constant = constant_factor ? b : c, other = constant_factor ? c : b;
+        anvil_mir_vreg_t factors[] = {a, b}, addends[] = {product, c}, kept[] = {sum};
+        CHECK(anvil_mir_set_fixed_reg(mir, constant, 12), "the constant should be fixed in x12");
+        CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, a, NULL, 0) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, other, NULL, 0) &&
+                  anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, constant, constant_factor ? 8 : 5) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_MUL, product, factors, 2) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, sum, addends, 2) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 1) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+              "the multiply-add MIR should build");
+        CHECK(anvil_arm64_regalloc_mir(mir), "the multiply-add MIR should allocate");
+        char *asm_text = NULL;
+        size_t asm_len = 0;
+        CHECK(anvil_arm64_emit_mir(mir, &asm_text, &asm_len) && asm_text, "the multiply-add MIR should print");
+        if (asm_text) {
+            bool unread = !strstr(asm_text, "x12") && !strstr(asm_text, "w12") && !strstr(asm_text, "\tmadd");
+            CHECK(unread, constant_factor ? "ARM64: a multiply's constant factor held in no register keeps the multiply and the add apart"
+                                          : "ARM64: a constant addend held in no register keeps the multiply and the add apart");
+            if (!unread)
+                fprintf(stderr, "%s\n", asm_text);
+            free(asm_text);
+        }
+        anvil_mir_func_destroy(mir);
+    }
+}
+
 int main(void)
 {
+    test_arm64_multiply_add_reads_no_unmaterialized_constant();
     test_arm64_stores_unmaterialized_zero_from_zero_register();
+    test_arm64_carry_reads_no_unmaterialized_constant();
     test_arm64_lowers_integer_add_with_entry_abi_copies();
     test_arm64_lowers_fp_add_with_entry_abi_copies();
     test_arm64_lowers_constants_bitwise_and_mixed_call_abi();

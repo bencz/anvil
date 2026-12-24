@@ -189,7 +189,7 @@ Replaces expensive operations with cheaper equivalents.
 | `x % d` | `x - (x / d) * d` | As the division |
 | `trunc i32 (x % c)`, `\|c\| <= 2^31` | an exact truncation (no-wrap): the remainder fits |
 | `phi i32 [k, trunc-exact x]` read only by `sext i64` | `phi i64 [k, x]` | Only where the wide type fits the target's word |
-| `cmp t, u`, `t` an exact truncation of `x` | the compare of `x` and `u` extended by `t`'s signedness (a constant widened) | An order only where `x`'s type has `t`'s signedness (the IR orders a type by its own) |
+| `cmp t, u`, `t` an exact truncation of `x` | `x` against `u` extended by `t`'s signedness (a constant widened) | An order only where `x`'s type has `t`'s signedness |
 | `a % b` with `a / b` in its block | `a - q * b`, `q` the division's | Divisor not constant; a division after the remainder moves up when no call lies between (the remainder traps for the same divisors) |
 | `a * b + c` (FP) | `fma(a, b, c)` | `anvil_func_set_fp_contraction` and a target FMA |
 | `lo <= x && x <= hi` | `(x - lo) u<= hi - lo` | Constants `lo <= hi` (an i1 `and` or the select forms) |

@@ -1595,8 +1595,52 @@ static void test_ppc64_word_constant_read_as_word(void)
     }
 }
 
+/* s = a * b + c on POWER9 (maddld) with a constant (c, then b = 8) fixed
+ * in r9 after the registerless marking, as the spill materialization adds
+ * one: the add takes 5 in addi and the multiply 8 as a shift, so its li
+ * prints nothing (anvil_mir_isel_in_place), and the multiply-add fusion
+ * must leave the pair apart instead of reading r9 in a maddld. */
+static void test_ppc_multiply_add_reads_no_unmaterialized_constant(void)
+{
+    anvil_cpu_features_t features = anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER9);
+    for (int constant_factor = 0; constant_factor < 2; constant_factor++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("ppc_madd_unmaterialized");
+        CHECK(mir != NULL, "PowerPC multiply-add function should be created");
+        if (!mir)
+            return;
+        anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), b = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t c = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), product = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t sum = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t constant = constant_factor ? b : c, other = constant_factor ? c : b;
+        anvil_mir_vreg_t factors[] = {a, b}, addends[] = {product, c}, kept[] = {sum};
+        CHECK(anvil_mir_set_fixed_reg(mir, constant, 9), "the constant should be fixed in r9");
+        CHECK(anvil_mir_set_live_in(mir, a, true) && anvil_mir_set_fixed_reg(mir, a, 3) && anvil_mir_set_live_in(mir, other, true) &&
+                  anvil_mir_set_fixed_reg(mir, other, 4) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, constant, constant_factor ? 8 : 5) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_MUL, product, factors, 2) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, sum, addends, 2) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 1) &&
+                  anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0),
+              "the multiply-add MIR should build");
+        anvil_mir_func_set_cpu_features(mir, features);
+        char *text = NULL;
+        size_t len = 0;
+        CHECK(anvil_ppc_regalloc_mir_features(mir, ANVIL_PPC_VARIANT_PPC64LE, features) &&
+                  anvil_ppc_emit_mir_features(mir, ANVIL_PPC_VARIANT_PPC64LE, features, &text, &len) && text,
+              "the multiply-add MIR should allocate and print");
+        if (text) {
+            bool unread = !has_line(text, "\tmaddld", NULL) && !strstr(text, "%r9");
+            CHECK(unread, constant_factor ? "PowerPC: a multiply's constant factor held in no register keeps the multiply and the add apart"
+                                          : "PowerPC: a constant addend held in no register keeps the multiply and the add apart");
+            if (!unread)
+                fprintf(stderr, "%s\n", text);
+            free(text);
+        }
+        anvil_mir_func_destroy(mir);
+    }
+}
+
 int main(void)
 {
+    test_ppc_multiply_add_reads_no_unmaterialized_constant();
     test_ppc_vectors_across_calls_keep_preserved_registers();
     test_ppc_descriptors_capture_real_variant_differences();
     test_ppc32_lowers_i32_add_with_fixed_abi_regs();

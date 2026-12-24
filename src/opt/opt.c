@@ -371,7 +371,8 @@ const anvil_pass_info_t *anvil_pass_get_info(anvil_pass_id_t pass)
 anvil_pass_id_t anvil_pass_find(const char *name)
 {
     for (int pass = 0; name && pass < ANVIL_PASS_COUNT; pass++) {
-        if (builtin_passes[pass].name && strcmp(builtin_passes[pass].name, name) == 0)
+        const anvil_pass_info_t *info = anvil_pass_get_info((anvil_pass_id_t)pass);
+        if (info && info->name && strcmp(info->name, name) == 0)
             return (anvil_pass_id_t)pass;
     }
     return ANVIL_PASS_CUSTOM;

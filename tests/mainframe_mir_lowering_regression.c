@@ -2142,7 +2142,7 @@ static void test_zarch_condition_code_across_reload(void)
  * store must be the MVI, not an STC of the register the MOV never wrote. */
 static void test_systemz_stores_unmaterialized_byte_in_place(void)
 {
-    const anvil_mainframe_variant_t variants[] = { ANVIL_MAINFRAME_VARIANT_S390, ANVIL_MAINFRAME_VARIANT_ZARCH };
+    const anvil_mainframe_variant_t variants[] = { ANVIL_MAINFRAME_VARIANT_S370, ANVIL_MAINFRAME_VARIANT_S370_XA, ANVIL_MAINFRAME_VARIANT_S390, ANVIL_MAINFRAME_VARIANT_ZARCH };
     for (size_t v = 0; v < sizeof(variants) / sizeof(variants[0]); v++) {
         anvil_mir_func_t *mir = anvil_mir_func_create("unmaterialized_byte");
         uint16_t pointer_bits = variants[v] == ANVIL_MAINFRAME_VARIANT_ZARCH ? 64 : 32;
@@ -2168,9 +2168,65 @@ static void test_systemz_stores_unmaterialized_byte_in_place(void)
     }
 }
 
+/* A constant 5 fixed in R5 after the registerless marking, as the spill
+ * materialization adds one, read by an add that takes it in place: its load
+ * prints nothing (anvil_mir_isel_in_place), so whatever prints R5 must have
+ * loaded it. Shapes: s = a + b; h = x + (s u< b) + y with the constant as x
+ * (the carry chain's incoming value: the chain must give way), then as y
+ * (its chained addend, which the step loads into R0), then r = zext(w) + c
+ * (LLGFR and AGHI: the widening fold leaves the constant to the add), on
+ * z/Architecture, the model with the 64-bit carry and widening forms. */
+static void test_zarch_carry_and_widening_read_no_unmaterialized_constant(void)
+{
+    for (int shape = 0; shape < 3; shape++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("unmaterialized_operand");
+        anvil_mir_vreg_t constant = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        CHECK(anvil_mir_set_fixed_reg(mir, constant, 5), "the constant should be fixed in R5");
+        bool built;
+        if (shape < 2) {
+            anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), b = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+            anvil_mir_vreg_t other = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), low = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+            anvil_mir_vreg_t flag = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8), carry = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+            anvil_mir_vreg_t partial = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64), high = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+            anvil_mir_vreg_t x = shape == 0 ? constant : other, y = shape == 0 ? other : constant;
+            anvil_mir_vreg_t operands[] = {a, b}, sum_check[] = {low, b}, flag_use[] = {flag}, step[] = {carry, x}, chained[] = {partial, y};
+            anvil_mir_vreg_t results[] = {low, high};
+            built = anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, a, NULL, 0) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, b, NULL, 0) &&
+                    anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, other, NULL, 0) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, constant, 5) &&
+                    anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, low, operands, 2) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_CMP_ULT, flag, sum_check, 2) &&
+                    anvil_mir_add_instr(mir, ANVIL_MIR_OP_ZEXT, carry, flag_use, 1) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, partial, step, 2) &&
+                    anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, high, chained, 2) &&
+                    anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, results, 2);
+        } else {
+            anvil_mir_vreg_t word = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32), wide = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+            anvil_mir_vreg_t sum = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+            anvil_mir_vreg_t word_use[] = {word}, addends[] = {wide, constant}, kept[] = {sum};
+            built = anvil_mir_add_instr(mir, ANVIL_MIR_OP_MOV, word, NULL, 0) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, constant, 5) &&
+                    anvil_mir_add_instr(mir, ANVIL_MIR_OP_ZEXT, wide, word_use, 1) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, sum, addends, 2) &&
+                    anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 1);
+        }
+        CHECK(built && anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0), "the unmaterialized operand MIR should build");
+        CHECK(anvil_mainframe_regalloc_mir(mir, ANVIL_MAINFRAME_VARIANT_ZARCH), "the unmaterialized operand MIR should allocate");
+        char *text = NULL;
+        size_t len = 0;
+        CHECK(anvil_mainframe_emit_mir(mir, ANVIL_MAINFRAME_VARIANT_ZARCH, &text, &len) && text, "the unmaterialized operand MIR should emit");
+        if (text) {
+            bool loaded = !strstr(text, "R5") || strstr(text, "R5,5\n");
+            CHECK(loaded, shape == 0   ? "z/Architecture: a carry's constant x held in no register is read from no register"
+                          : shape == 1 ? "z/Architecture: a carry's constant addend held in no register is read from no register"
+                                       : "z/Architecture: a widening fold's constant operand held in no register is read from no register");
+            if (!loaded)
+                fprintf(stderr, "%s\n", text);
+            free(text);
+        }
+        anvil_mir_func_destroy(mir);
+    }
+}
+
 int main(void)
 {
     test_systemz_stores_unmaterialized_byte_in_place();
+    test_zarch_carry_and_widening_read_no_unmaterialized_constant();
     test_zarch_condition_code_across_reload();
     test_zarch_far_frame_address();
     test_zarch_long_displacements_follow_cpu_model();

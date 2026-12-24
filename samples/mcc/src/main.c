@@ -7,7 +7,8 @@
 #include <anvil/anvil_opt.h>
 #include "platform/host.h"
 
-_Static_assert(ANVIL_PASS_COUNT <= 64, "mcc_options_t.disabled_passes keeps one bit per built-in pass");
+/* mcc_options_t.disabled_passes keeps one bit per built-in pass (a negative array size fails the C99 build otherwise). */
+typedef char mcc_disabled_passes_fit[ANVIL_PASS_COUNT <= 64 ? 1 : -1];
 
 static void print_version(void)
 {

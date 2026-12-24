@@ -30,7 +30,7 @@ all: $(TARGET)
 
 # Clean build artifacts
 clean: clean-tests
-	rm -rf $(OBJDIR) $(TARGET)
+	rm -rf obj $(BINDIR)/mcc $(BINDIR)/mcc-sanitize
 
 # Install (to parent project)
 install: $(TARGET)

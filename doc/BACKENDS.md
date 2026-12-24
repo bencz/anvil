@@ -200,7 +200,8 @@ the high word's select, read by nothing, goes.  A product of two registers read 
 another value, shortly after is one multiply-add where the target has it
 (`anvil_mir_isel_multiply_add`; ARM64 `madd`/`msub`, PowerPC `maddld` with
 `ANVIL_FEATURE_PPC_ISA300`, which has no subtracting form; one product pending
-at a time); x86 and SystemZ have no integer multiply-add.  An add whose
+at a time; never with a factor or the addend held in no register,
+`anvil_mir_isel_in_place`); x86 and SystemZ have no integer multiply-add.  An add whose
 unsigned overflow (`s u< a`, after it) is extended, added to x and the sum
 added to y, or a subtract whose borrow (`a u< b` or `b u> a`, before it,
 its extension before or after the subtract) is subtracted the same way,
@@ -1159,7 +1160,7 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   reads (`anvil_mir_sink_compares` first; every printer branches or selects
   on their flags) get a nominal register the allocator never reserves;
   printers fail rather than write one, and read such a constant's value
-  with `anvil_mir_isel_unheld_constant`. A compare a select reads takes no
+  with `anvil_mir_isel_unheld_constant` (below). A compare a select reads takes no
   register at the point where the select's arms are live (i386 hex: the
   counter, the hash, the byte and both digits then fit the seven
   registers). The allocation that retries with selects apart from their
@@ -1177,7 +1178,8 @@ held-register reuse (anvil_regalloc_allocate)  ->  verify-legal
   marked, yet its MOV prints nothing when every reader takes it in place
   (`anvil_mir_isel_materialize`): readers that choose the in-place form ask
   `anvil_mir_isel_in_place` (registerless, or not materialized), not the
-  mark alone. An address
+  mark alone, and `anvil_mir_isel_unheld_constant` (the stores and the
+  constant-arm selects) is that test with the constant. An address
   can be spelled in place too: the isel facts know a frame slot's address
   as they know a symbol's (`anvil_mir_isel_frame_address`), and the
   target's address hook (the `takes_symbol` argument, symbol NULL for a

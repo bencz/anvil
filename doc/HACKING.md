@@ -478,7 +478,7 @@ it prints are compared with Clang's `-O0` build for the same target:
 | `i486`, `pentium4` | `-arch=x86 -mcpu=...` | on the host, linked `-m32` |
 | `arm64`, `ppc32`, `ppc64`, `ppc64le` | `-arch=...` | under qemu-user, linked as `tests/run_qemu.py` links |
 | `ppc64-power9`, `ppc64-power10`, `ppc64le-power9`, `ppc64le-power10` | `-mcpu=power9`, `-mcpu=power10` | under qemu-user with that CPU |
-| `s390x`, `m68k`, `riscv64` | none | listed as not run (the rows of `tests/run_qemu.py`'s table with `mcc=None`): ANVIL has no m68k or RISC-V backend, and its SystemZ backend emits HLASM, not the Linux ELF assembly qemu would run |
+| `s390x`, `m68k`, `riscv64` | none | listed as not run (`tests/run_qemu.py` rows with `mcc=None`): no m68k or RISC-V backend; SystemZ emits HLASM only |
 
 ```bash
 # Seeds 1 to 500 on every configuration this host can run, 4 seeds at a time.

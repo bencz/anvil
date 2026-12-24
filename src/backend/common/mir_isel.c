@@ -1281,11 +1281,9 @@ size_t anvil_mir_isel_multiply_add(const anvil_mir_func_t *mir, const anvil_mir_
     if (!anvil_mir_get_instr_info(mir, index, &mul) || mul.op != ANVIL_MIR_OP_MUL || mul.num_uses != 2 || mul.has_imm || mul.def == ANVIL_MIR_NO_VREG)
         return SIZE_MAX;
     const anvil_mir_vreg_info_t *product = anvil_mir_get_vreg_info(mir, mul.def);
-    for (size_t u = 0; u < 2; u++) {
-        const anvil_mir_vreg_info_t *factor = anvil_mir_get_vreg_info(mir, anvil_mir_get_instr_use(mir, index, u));
-        if (!factor || factor->registerless)
+    for (size_t u = 0; u < 2; u++)
+        if (anvil_mir_isel_in_place(facts, anvil_mir_get_instr_use(mir, index, u)))
             return SIZE_MAX;
-    }
     size_t reader = anvil_mir_isel_fold_reader(mir, facts, index, 8, false);
     if (!product || product->reg_class != ANVIL_MIR_REG_GPR || reader == SIZE_MAX || !anvil_mir_get_instr_info(mir, reader, &next) ||
         (next.op != ANVIL_MIR_OP_ADD && next.op != ANVIL_MIR_OP_SUB) || next.num_uses != 2 || next.has_imm || next.def == ANVIL_MIR_NO_VREG)
@@ -1297,8 +1295,7 @@ size_t anvil_mir_isel_multiply_add(const anvil_mir_func_t *mir, const anvil_mir_
         return SIZE_MAX;
     *subtract = next.op == ANVIL_MIR_OP_SUB;
     *addend = rhs == mul.def ? lhs : rhs;
-    const anvil_mir_vreg_info_t *other = anvil_mir_get_vreg_info(mir, *addend);
-    return other && !other->registerless ? reader : SIZE_MAX;
+    return anvil_mir_isel_in_place(facts, *addend) ? SIZE_MAX : reader;
 }
 
 size_t anvil_mir_isel_saved_registers(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, anvil_mir_reg_class_t reg_class, const int *pool,

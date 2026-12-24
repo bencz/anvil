@@ -238,6 +238,8 @@ int main(void)
         { ANVIL_ARCH_PPC32, "PPC32", "powerpc-linux-gnu", NULL },
         { ANVIL_ARCH_PPC64, "PPC64", "powerpc64-linux-gnu", NULL },
         { ANVIL_ARCH_PPC64LE, "PPC64LE", "powerpc64le-linux-gnu", NULL },
+        { ANVIL_ARCH_S370, "S/370", NULL, NULL },
+        { ANVIL_ARCH_S370_XA, "S/370-XA", NULL, NULL },
         { ANVIL_ARCH_S390, "S/390", NULL, NULL },
         { ANVIL_ARCH_ZARCH, "z/Architecture", NULL, NULL },
     };
@@ -253,6 +255,7 @@ int main(void)
         { "a chain of slots holding each other's addresses", build_pointer_chain },
     };
     static const anvil_opt_level_t levels[] = { ANVIL_OPT_NONE, ANVIL_OPT_BASIC, ANVIL_OPT_STANDARD, ANVIL_OPT_AGGRESSIVE };
+    bool unassembled[sizeof(targets) / sizeof(targets[0])] = { false };
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
         for (size_t l = 0; l < sizeof(levels) / sizeof(levels[0]); l++) {
             for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
@@ -270,8 +273,12 @@ int main(void)
                     fail(targets[t].name, cases[c].name, anvil_ctx_get_error(ctx));
                 else if (anvil_module_codegen(mod, &text, &length) != ANVIL_OK || !text)
                     fail(targets[t].name, cases[c].name, anvil_ctx_get_error(ctx));
-                else if (targets[t].triple && anvil_test_host.cross_assemble(text, targets[t].triple) > 0)
-                    fail(targets[t].name, cases[c].name, text);
+                else if (targets[t].triple) {
+                    int assembled = anvil_test_host.cross_assemble(text, targets[t].triple);
+                    if (assembled > 0)
+                        fail(targets[t].name, cases[c].name, text);
+                    unassembled[t] |= assembled < 0;
+                }
                 free(text);
                 anvil_module_destroy(mod);
                 anvil_ctx_destroy(ctx);
@@ -282,6 +289,9 @@ int main(void)
         fprintf(stderr, "%d csmith regression check(s) failed\n", failures);
         return 1;
     }
-    printf("csmith regression checks passed (x86-64, i386 default and i486, ARM64, PPC32, PPC64, PPC64LE, S/390, z/Architecture)\n");
+    printf("csmith regression checks passed (x86-64, i386 default and i486, ARM64, PPC32, PPC64, PPC64LE, S/370, S/370-XA, S/390, z/Architecture)\n");
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++)
+        if (unassembled[t])
+            printf("csmith regression: %s compiled but not assembled (no %s assembler here)\n", targets[t].name, targets[t].triple);
     return 0;
 }

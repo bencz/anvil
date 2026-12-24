@@ -937,6 +937,8 @@ enum lockstep_shape {
     LOCKSTEP_PAIRS,     /* i64 elements, two per step */
     LOCKSTEP_DOWN,      /* i32 elements, one step back */
     LOCKSTEP_DISPLACED, /* i32 elements, the source read one element on */
+    LOCKSTEP_DOWN_U8,   /* LOCKSTEP_DOWN over u8 elements */
+    LOCKSTEP_DISPLACED_U8,
     LOCKSTEP_MIXED,     /* an i32 source by one element, an i8 destination by four */
 };
 
@@ -946,13 +948,13 @@ enum lockstep_shape {
 static anvil_module_t *build_lockstep_copy(anvil_ctx_t *ctx, enum lockstep_shape shape)
 {
     anvil_type_t *source_element = shape == LOCKSTEP_I8     ? anvil_type_i8(ctx)
-                                   : shape == LOCKSTEP_U8   ? anvil_type_u8(ctx)
+                                   : shape == LOCKSTEP_U8 || shape == LOCKSTEP_DOWN_U8 || shape == LOCKSTEP_DISPLACED_U8 ? anvil_type_u8(ctx)
                                    : shape == LOCKSTEP_I16  ? anvil_type_i16(ctx)
                                    : shape == LOCKSTEP_PAIRS ? anvil_type_i64(ctx)
                                                             : anvil_type_i32(ctx);
     anvil_type_t *target_element = shape == LOCKSTEP_MIXED ? anvil_type_i8(ctx) : source_element;
     anvil_type_t *source_type = anvil_type_ptr(ctx, source_element), *target_type = anvil_type_ptr(ctx, target_element);
-    int32_t source_count = shape == LOCKSTEP_PAIRS ? 2 : shape == LOCKSTEP_DOWN ? -1 : 1;
+    int32_t source_count = shape == LOCKSTEP_PAIRS ? 2 : shape == LOCKSTEP_DOWN || shape == LOCKSTEP_DOWN_U8 ? -1 : 1;
     int32_t target_count = shape == LOCKSTEP_MIXED ? 4 : source_count;
     anvil_module_t *module = anvil_module_create(ctx, "lockstep");
     anvil_type_t *params[] = {target_type, source_type};
@@ -963,7 +965,7 @@ static anvil_module_t *build_lockstep_copy(anvil_ctx_t *ctx, enum lockstep_shape
     anvil_set_insert_point(ctx, body);
     anvil_value_t *d = anvil_build_phi(ctx, target_type, "d"), *s = anvil_build_phi(ctx, source_type, "s");
     anvil_value_t *read = s;
-    if (shape == LOCKSTEP_DISPLACED) {
+    if (shape == LOCKSTEP_DISPLACED || shape == LOCKSTEP_DISPLACED_U8) {
         anvil_value_t *next = anvil_const_i64(ctx, 1);
         read = anvil_build_gep(ctx, source_element, s, &next, 1, "s.read");
     }
@@ -1017,6 +1019,8 @@ static void test_lockstep_pointers(void)
         {ANVIL_ARCH_X86, LOCKSTEP_I16, false, ",2)\n", "\taddl $1, ", NULL, 1},
         {ANVIL_ARCH_X86, LOCKSTEP_I32, false, ",4)\n", "\taddl $1, ", NULL, 1},
         {ANVIL_ARCH_X86, LOCKSTEP_PAIRS, false, ",8)\n", "\taddl $2, ", NULL, 1},
+        {ANVIL_ARCH_X86, LOCKSTEP_DOWN, false, ",4)\n", "\taddl $-1, ", NULL, 1},
+        {ANVIL_ARCH_X86, LOCKSTEP_DISPLACED, false, ",4)\n", "\taddl $1, ", NULL, 1},
         {ANVIL_ARCH_X86, LOCKSTEP_MIXED, false, "\tmovb ", "\taddl $4, ", NULL, 2},
         {ANVIL_ARCH_PPC64LE, LOCKSTEP_I8, false, "\tstbu ", "\taddi ", NULL, 0},
         {ANVIL_ARCH_PPC64LE, LOCKSTEP_I32, false, "\tstwu ", "\taddi ", NULL, 0},
@@ -1028,6 +1032,10 @@ static void test_lockstep_pointers(void)
         {ANVIL_ARCH_ZARCH, LOCKSTEP_U8, true, " STC   R", " AGHI  R", ",1", 1},
         {ANVIL_ARCH_ZARCH, LOCKSTEP_I32, true, " ST    R", " AGHI  R", ",4", 2},
         {ANVIL_ARCH_ZARCH, LOCKSTEP_MIXED, true, " STC   R", " AGHI  R", ",4", 2},
+        {ANVIL_ARCH_ZARCH, LOCKSTEP_DOWN_U8, true, " STC   R", " AGHI  R", ",-1", 1},
+        {ANVIL_ARCH_ZARCH, LOCKSTEP_DISPLACED_U8, true, " STC   R", " AGHI  R", ",1", 1},
+        {ANVIL_ARCH_S390, LOCKSTEP_DOWN_U8, true, " STC   R", " AHI   R", ",-1", 1},
+        {ANVIL_ARCH_S390, LOCKSTEP_DISPLACED_U8, true, " STC   R", " AHI   R", ",1", 1},
         {ANVIL_ARCH_S390, LOCKSTEP_U8, true, " STC   R", " AHI   R", ",1", 1},
         {ANVIL_ARCH_S390, LOCKSTEP_I16, true, " STH   R", " AHI   R", ",2", 2},
         {ANVIL_ARCH_S370_XA, LOCKSTEP_U8, true, " STC   R", " ALR   R", NULL, 1},

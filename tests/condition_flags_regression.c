@@ -28,6 +28,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_machine.h"
 #include "anvil/anvil_opt.h"
+#include "anvil/anvil_mainframe_mir.h"
 #include "anvil/anvil_ppc_mir.h"
 #include "asm_text.h"
 
@@ -1332,8 +1333,76 @@ static void test_gather_allocation_failure(gather_shape_t shape)
     CHECK(failed && moved, "the gathering fails on each allocation, then moves the add");
 }
 
+/* s = a < b ? x : k (or k : x) with the constant k fixed in a register
+ * after the registerless marking, as the spill materialization adds one:
+ * the select takes k in place, so its MOV prints nothing
+ * (anvil_mir_isel_in_place) and the select must print k itself, never
+ * read the register (ARM64 csel of wzr, PowerPC isel's 0 source, SystemZ
+ * z13 LOCGHI). */
+static void test_constant_arm_fixed_after_marking(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        bool then_constant;
+        int64_t constant;
+        int fixed;
+        int live_in;         /* a, b, p and x arrive from here on, -1: set by MOVs */
+        const char *reg;     /* the fixed register as printed */
+        const char *loaded;  /* the end of a line loading it, when it is */
+        const char *start;   /* a line starting so ... */
+        const char *holding; /* ... and holding this is printed */
+    } cases[] = {
+        {ANVIL_ARCH_ARM64, false, 0, 12, -1, "x12", "x12, #0", "\tcsel ", "zr"},
+        {ANVIL_ARCH_PPC64LE, true, 0, 9, 3, "%r9", "%r9, 0", "\tisel ", ", 0, %r"},
+        {ANVIL_ARCH_ZARCH, false, 5, 5, -1, "R5", "R5,5", "         LOCGHI", ",5,"},
+    };
+    for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("f");
+        anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t p = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), x = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t constant = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), c = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t s = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t inputs[] = {a, b, p, x}, compared[] = {a, b}, stored[] = {s, p};
+        anvil_mir_vreg_t arms[] = {c, cases[k].then_constant ? constant : x, cases[k].then_constant ? x : constant};
+        bool built = fn && anvil_mir_set_fixed_reg(fn, constant, cases[k].fixed);
+        for (int i = 0; i < 4 && built; i++)
+            built = cases[k].live_in < 0 ? anvil_mir_add_instr(fn, ANVIL_MIR_OP_MOV, inputs[i], NULL, 0)
+                                         : anvil_mir_set_live_in(fn, inputs[i], true) && anvil_mir_set_fixed_reg(fn, inputs[i], cases[k].live_in + i);
+        built = built && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, constant, cases[k].constant) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_LT, c, compared, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_SELECT, s, arms, 3) &&
+                anvil_mir_add_instr(fn, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, stored, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool printed = false;
+        if (built && cases[k].arch == ANVIL_ARCH_ARM64) {
+            printed = anvil_arm64_regalloc_mir(fn) && anvil_arm64_emit_mir(fn, &assembly, &length);
+        } else if (built && cases[k].arch == ANVIL_ARCH_PPC64LE) {
+            anvil_cpu_features_t features = anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER9);
+            anvil_mir_func_set_cpu_features(fn, features);
+            printed = anvil_ppc_regalloc_mir_features(fn, ANVIL_PPC_VARIANT_PPC64LE, features) &&
+                      anvil_ppc_emit_mir_features(fn, ANVIL_PPC_VARIANT_PPC64LE, features, &assembly, &length);
+        } else if (built) {
+            anvil_cpu_features_t features = anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z13);
+            anvil_mir_func_set_cpu_features(fn, features);
+            printed = anvil_mainframe_regalloc_mir_features(fn, ANVIL_MAINFRAME_VARIANT_ZARCH, features) &&
+                      anvil_mainframe_emit_mir_features(fn, ANVIL_MAINFRAME_VARIANT_ZARCH, features, &assembly, &length);
+        }
+        bool unread = printed && (!strstr(assembly, cases[k].reg) || strstr(assembly, cases[k].loaded));
+        bool ok = unread && has_line(assembly, cases[k].start, cases[k].holding);
+        char message[160];
+        snprintf(message, sizeof(message), "constant arm fixed in %s after the marking (arch %d): `%s` holding `%s`, the register never read unset",
+                 cases[k].reg, (int)cases[k].arch, cases[k].start, cases[k].holding);
+        CHECK(ok, message);
+        if (!ok && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_mir_func_destroy(fn);
+    }
+}
+
 int main(void)
 {
+    test_constant_arm_fixed_after_marking();
     test_cases();
     test_flag_rules();
     test_form_cases();
