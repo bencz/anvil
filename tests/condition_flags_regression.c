@@ -276,9 +276,10 @@ static const condition_case_t cases[] = {
     {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, false, AND_TEST, "\tandi. %r0,", 1, {"\tcmpwi", NULL}},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, false, AND_TEST, "\tandi. %r0,", 1, {"\tcmpwi", NULL}},
     {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, false, AND_TEST, "         TMLL  ", 1, {"         NILL", "         LTR"}},
-    /* The add between the AND and its test changes x86's flags: the AND
-     * prints as and, then the flags of its result are tested. */
-    {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, false, AND_TEST_ADD, "\tandl $240,", 1, {"\ttestl $240", NULL}},
+    /* The add between the AND and its test would change x86's flags: the
+     * AND moves down to its test (anvil_mir_sink_tested_operations) and prints as
+     * test there. */
+    {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, false, AND_TEST_ADD, "\ttestl $240,", 1, {"\tandl", NULL}},
     {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, false, AND_TEST_ADD, "\ttst w0, #0xf0", 1, {"\tand ", NULL}},
     {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, false, INC_SELECT, "\tcsinc x0, x3, x2, ge", 1, {"\tadd", "\tcsel"}},
     {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, false, NOT_SELECT, "\tcsinv x0, x3, x2, ge", 1, {"\tmvn", "\tcsel"}},
@@ -1400,10 +1401,103 @@ static void test_constant_arm_fixed_after_marking(void)
     }
 }
 
+/* do { n -= 2; s = (s ^ y) + (s >> 7); } while (n != 0); return s; in
+ * the pointer's width (a record form compares the whole register).  The
+ * step comes before the arithmetic that changes the flags; it moves
+ * down to its test (anvil_mir_sink_tested_operations), where the flags of its own
+ * result decide the branch: `expected` is printed, `absent` (a test of n
+ * of its own) is not. */
+static void test_step_moves_to_its_test(anvil_arch_t arch, anvil_cpu_model_t cpu, const char *expected, const char *absent)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    bool valid = ctx && (cpu == ANVIL_CPU_GENERIC || anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    anvil_module_t *module = anvil_module_create(ctx, "steps");
+    bool wide = ctx && anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
+    anvil_type_t *word = wide ? anvil_type_u64(ctx) : anvil_type_u32(ctx);
+    anvil_type_t *params[] = {word, word, word};
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, word, params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *loop = anvil_block_create(func, "loop"), *done = anvil_block_create(func, "done");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, loop);
+    anvil_set_insert_point(ctx, loop);
+    anvil_value_t *n = anvil_build_phi(ctx, word, "n"), *sum = anvil_build_phi(ctx, word, "s");
+    anvil_value_t *left = anvil_build_sub(ctx, n, wide ? anvil_const_u64(ctx, 2) : anvil_const_u32(ctx, 2), "left");
+    anvil_value_t *mixed = anvil_build_xor(ctx, sum, anvil_func_get_param(func, 2), "mixed");
+    anvil_value_t *next = anvil_build_add(ctx, mixed, anvil_build_shr(ctx, sum, wide ? anvil_const_u64(ctx, 7) : anvil_const_u32(ctx, 7), "high"), "next");
+    anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, left, wide ? anvil_const_u64(ctx, 0) : anvil_const_u32(ctx, 0), "more"), loop, done);
+    anvil_phi_add_incoming(n, anvil_func_get_param(func, 0), func->entry);
+    anvil_phi_add_incoming(n, left, loop);
+    anvil_phi_add_incoming(sum, anvil_func_get_param(func, 1), func->entry);
+    anvil_phi_add_incoming(sum, next, loop);
+    anvil_set_insert_point(ctx, done);
+    anvil_build_ret(ctx, next);
+    char *assembly = NULL;
+    size_t length = 0;
+    valid = valid && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, expected) &&
+            (!absent || !strstr(assembly, absent));
+    char message[160];
+    snprintf(message, sizeof(message), "arch %d: a loop's step moves down to its test, which reads its flags", (int)arch);
+    CHECK(valid, message);
+    if (!valid)
+        fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(ctx));
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+static bool adds_only(void *user, const anvil_mir_func_t *func, size_t index, const anvil_mir_instr_info_t *info)
+{
+    (void)user;
+    (void)func;
+    (void)index;
+    return info->op == ANVIL_MIR_OP_ADD;
+}
+
+/* t = a OP b; u = a ^ b; if (t == 0): anvil_mir_sink_tested_operations
+ * moves an add the hook names down to its compare, past the xor, and
+ * leaves a multiply (no target sets usable flags from one) where it is;
+ * with no hook nothing moves. */
+static void test_tested_operations_follow_the_target(void)
+{
+    for (int shape = 0; shape < 3; shape++) {
+        bool add = shape != 1, hooked = shape != 2;
+        anvil_mir_func_t *fn = anvil_mir_func_create("tested");
+        anvil_mir_block_t yes = anvil_mir_add_block(fn, "yes"), no = anvil_mir_add_block(fn, "no");
+        anvil_mir_vreg_t a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t t = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), u = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t zero = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), c = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t operands[] = {a, b}, tested[] = {t, zero};
+        bool built = fn && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, a, 0) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_INCOMING_STACK_ARG, b, 1) &&
+                     anvil_mir_add_instr(fn, add ? ANVIL_MIR_OP_ADD : ANVIL_MIR_OP_MUL, t, operands, 2) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_XOR, u, operands, 2) &&
+                     anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, zero, 0) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_CMP_EQ, c, tested, 2) &&
+                     anvil_mir_add_cond_branch(fn, c, yes, no) && anvil_mir_set_current_block(fn, yes) &&
+                     anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &u, 1) && anvil_mir_set_current_block(fn, no) &&
+                     anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &t, 1);
+        bool sunk = built && anvil_mir_sink_tested_operations(fn, hooked ? adds_only : NULL, NULL);
+        anvil_mir_instr_info_t info;
+        bool moved = sunk && anvil_mir_get_instr_info(fn, 4, &info) && info.def == t;
+        bool kept = sunk && anvil_mir_get_instr_info(fn, 2, &info) && info.def == t;
+        char message[128];
+        snprintf(message, sizeof(message), "a tested %s %s to its compare", add ? "add" : "multiply", add && hooked ? "moves" : "stays away from");
+        CHECK(add && hooked ? moved : kept, message);
+        anvil_mir_func_destroy(fn);
+    }
+}
+
 int main(void)
 {
     test_constant_arm_fixed_after_marking();
     test_cases();
+    test_tested_operations_follow_the_target();
+    test_step_moves_to_its_test(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, "\tsubq $2, %rdi\n\tj", "\ttestq %rdi");
+    test_step_moves_to_its_test(ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "\tsubl $2, ", "\ttestl");
+    test_step_moves_to_its_test(ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, "\tcbnz x", NULL);
+    test_step_moves_to_its_test(ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, "\taddic. ", "\tcmpwi");
+    test_step_moves_to_its_test(ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, "\taddic. ", "\tcmpdi");
+    test_step_moves_to_its_test(ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "\taddic. ", "\tcmpdi");
+    test_step_moves_to_its_test(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, "AGHI ", "LTGR");
+    test_step_moves_to_its_test(ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, "AHI ", "LTR");
     test_flag_rules();
     test_form_cases();
     for (size_t w = 0; w < sizeof(writeback_cases) / sizeof(writeback_cases[0]); w++)

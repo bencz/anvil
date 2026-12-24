@@ -223,6 +223,7 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
         /* LA, or LAY with long displacements (systemz_emit_frame_address). */
         .frame_reach = (anvil_mir_func_cpu_features(mir) & ANVIL_FEATURE_ZARCH_LONGDISP) ? SYSTEMZ_LONG_DISP_MAX : SYSTEMZ_SHORT_DISP_MAX,
         .keeps_flags = systemz_keeps_flags,
+        .tests_result = systemz_tests_result,
         /* The prologue saves every general register (STM R14,R12) and no
          * floating one. */
         .unsaved_registers = {[ANVIL_MIR_REG_GPR] = UINT64_MAX, [ANVIL_MIR_REG_FPR] = UINT64_MAX},

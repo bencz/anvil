@@ -1613,6 +1613,15 @@ static void ppc_emit_carry_step(ppc_mir_emit_t *emit, const anvil_mir_instr_info
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", carry.subtract ? "addme" : "addze", step, x);
 }
 
+bool ppc_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+{
+    (void)user;
+    (void)mir;
+    (void)index;
+    return info->op == ANVIL_MIR_OP_ADD || info->op == ANVIL_MIR_OP_SUB || info->op == ANVIL_MIR_OP_AND || info->op == ANVIL_MIR_OP_OR ||
+           info->op == ANVIL_MIR_OP_XOR;
+}
+
 /* anvil_mir_keeps_flags_fn: what prints without a record form or a compare
  * (the explicit-flags rule), but AND (andi. records CR0) and the integer
  * divisions and remainders. */

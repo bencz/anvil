@@ -316,6 +316,10 @@ bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainfram
 /* anvil_mir_keeps_flags_fn of the printer (`user`: the printer, or NULL
  * before allocation). */
 bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
+/* anvil_mir_tests_result_fn of the printer: and, or and xor set the
+ * condition code from their result, and so do adds and subtracts of an
+ * immediate (AHI, AGHI, AFI). */
+bool systemz_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
 
 /* How the printer writes a scalar row (anvil_vector_isa_t.form): a high
  * half through the R0/R1 pair (the multiplicand copied into R1), or into

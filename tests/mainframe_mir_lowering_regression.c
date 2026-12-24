@@ -2036,7 +2036,10 @@ static void test_zarch_far_frame_address(void)
  * after them and the code of the mask (RISBG, or a test under mask) does
  * not decide the branch.  A word's reload from a near slot (L), or from one
  * that LAY reaches with the long-displacement facility, leaves the
- * condition code: the mask's decides. */
+ * condition code: the mask's decides.  A KEEPALIVE of the mask's result
+ * after the reload (it prints nothing) keeps the mask where it is:
+ * anvil_mir_sink_tested_operations moves the operation a compare tests only past
+ * instructions that do not read its result. */
 static void test_zarch_condition_code_across_reload(void)
 {
     enum { LIVE = 20, FAR_FRAME = 8192, BEYOND_LONG_FRAME = 1 << 20 };
@@ -2082,7 +2085,7 @@ static void test_zarch_condition_code_across_reload(void)
         anvil_mir_vreg_t summed[] = {live[0], seed}, masked[] = {source, one}, tested[] = {bit, zero};
         built = built && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, one, 1) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, zero, 0) &&
                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, source, summed, 2) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_AND, bit, masked, 2) &&
-                anvil_mir_add_instr(mir, ANVIL_MIR_OP_COPY, copy, &value, 1) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_COPY, copy, &value, 1) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &bit, 1) &&
                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_CMP_NE, set, tested, 2) && anvil_mir_add_cond_branch(mir, set, odd, even) &&
                 anvil_mir_set_current_block(mir, odd);
         for (size_t i = 0; i < LIVE; i++)

@@ -1023,6 +1023,15 @@ static bool arith_keeps_flags(const x86_gas_t *gas, size_t index, const anvil_mi
     return dst >= 0 && a >= 0 && (b_imm || b >= 0) && arith_lea(info, dst, a, b, b_imm, imm, width, carries, &shift);
 }
 
+bool x86_gas_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+{
+    (void)user;
+    (void)mir;
+    (void)index;
+    return info->op == ANVIL_MIR_OP_ADD || info->op == ANVIL_MIR_OP_SUB || info->op == ANVIL_MIR_OP_AND || info->op == ANVIL_MIR_OP_OR ||
+           info->op == ANVIL_MIR_OP_XOR;
+}
+
 /* anvil_mir_keeps_flags_fn: moves, loads (of incoming arguments too),
  * stores, frame addresses (lea), constants but a general register's zero
  * (xor), extensions (movz, movs), floating-point arithmetic (SSE and x87

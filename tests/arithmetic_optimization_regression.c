@@ -671,6 +671,65 @@ static bool division_pricing(void)
     return valid;
 }
 
+
+/* x + c == k becomes x == k - c and x - c == k becomes x == k + c, modulo
+ * the width (u8: x + 200 == 10 is x == 66), for == and != and with the
+ * constant on either side of the sum (x + c) or of the compare, when the
+ * compare is the sum's only reader; a sum read elsewhere too stays
+ * compared.  `allowance`: allocations allowed before a failure (SIZE_MAX:
+ * none fails); a failed run leaves verifiable IR. */
+static bool offset_equality(unsigned shape, size_t allowance, bool *completed)
+{
+    bool subtract = shape & 1, constant_first = shape & 2, shared = shape & 4, not_equal = shape & 8, bound_first = shape & 16;
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "offsets");
+    anvil_type_t *u8 = anvil_type_u8(ctx), *i1 = anvil_type_i1(ctx);
+    anvil_type_t *params[] = {u8, anvil_type_ptr(ctx, u8)};
+    anvil_func_t *function = anvil_func_create(module, "offset", anvil_type_func(ctx, i1, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+    anvil_value_t *x = anvil_func_get_param(function, 0), *c = anvil_const_u8(ctx, 200), *k = anvil_const_u8(ctx, 10);
+    anvil_value_t *sum = subtract ? anvil_build_sub(ctx, x, c, "sum") : constant_first ? anvil_build_add(ctx, c, x, "sum") : anvil_build_add(ctx, x, c, "sum");
+    if (shared)
+        anvil_build_store(ctx, sum, anvil_func_get_param(function, 1));
+    anvil_value_t *left = bound_first ? k : sum, *right = bound_first ? sum : k;
+    anvil_value_t *test = not_equal ? anvil_build_cmp_ne(ctx, left, right, "test") : anvil_build_cmp_eq(ctx, left, right, "test");
+    anvil_build_ret(ctx, test);
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t result = anvil_pass_strength_reduce(function);
+    anvil_test_fail_alloc_after(ctx, SIZE_MAX);
+    *completed = result != ANVIL_PASS_RUN_ERROR;
+    bool valid = anvil_func_verify(function, NULL, 0);
+    const anvil_instr_t *compare = test->data.instr;
+    int side = bound_first ? 1 : 0;
+    if (*completed && shared)
+        valid &= compare->operands[side] == sum;
+    else if (*completed)
+        valid &= compare->operands[side] == x && compare->operands[1 - side]->kind == ANVIL_VAL_CONST_INT &&
+                 anvil_const_int_unsigned_value(compare->operands[1 - side]) == (subtract ? 210u : 66u);
+    if (!valid)
+        fprintf(stderr, "offset equality shape %u allowance %zu\n", shape, allowance);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+static bool offset_equalities(void)
+{
+    for (unsigned shape = 0; shape < 32; shape++) {
+        if ((shape & 1) && (shape & 2))
+            continue;
+        bool completed = false;
+        if (!offset_equality(shape, SIZE_MAX, &completed) || !completed)
+            return false;
+        completed = false;
+        for (size_t allowance = 0; !completed; allowance++)
+            if (allowance > 100 || !offset_equality(shape, allowance, &completed))
+                return false;
+    }
+    return true;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -684,7 +743,7 @@ int main(void)
 
     return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() &&
                    widened_division() && mul_high_folds() && constant_loads() && bitcast_folds() && select_folds() && boolean_compares() &&
-                   widened_carried() && division_pricing() && reciprocal_allocation_failures()
+                   widened_carried() && division_pricing() && reciprocal_allocation_failures() && offset_equalities()
                ? 0
                : 1;
 }

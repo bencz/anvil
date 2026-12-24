@@ -208,10 +208,10 @@ anvil_pass_result_t anvil_pass_tail_recursion(anvil_func_t *func)
     anvil_block_t *header = anvil_block_prepare(func, "tre.header");
     anvil_instr_t *jump = anvil_instr_create(ctx, ANVIL_OP_BR, ctx->type_void, NULL);
     anvil_instr_t *acc = accumulate ? anvil_opt_make_phi(ctx, result_type, count + 1, "tre.acc") : NULL;
-    anvil_instr_t **params = calloc(func->num_params + 1, sizeof(*params));
-    anvil_instr_t **steps = calloc(count, sizeof(*steps));
-    anvil_instr_t **results = calloc(returns + 1, sizeof(*results));
-    anvil_instr_t **rets = calloc(returns + 1, sizeof(*rets));
+    anvil_instr_t **params = anvil_ctx_calloc(ctx, func->num_params + 1, sizeof(*params));
+    anvil_instr_t **steps = anvil_ctx_calloc(ctx, count, sizeof(*steps));
+    anvil_instr_t **results = anvil_ctx_calloc(ctx, returns + 1, sizeof(*results));
+    anvil_instr_t **rets = anvil_ctx_calloc(ctx, returns + 1, sizeof(*rets));
     bool made = header && jump && params && steps && results && rets && (!accumulate || (identity && acc));
     for (size_t index = 0; made && index < func->num_params; index++) {
         params[index] = anvil_opt_make_phi(ctx, func->params[index]->type, count + 1, "tre.param");

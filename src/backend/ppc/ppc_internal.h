@@ -523,5 +523,8 @@ extern const anvil_ppc_target_desc_t ppc64le_target_desc;
 bool anvil_ppc_mark_registerless(anvil_mir_func_t *mir, const anvil_ppc_target_desc_t *desc, anvil_cpu_features_t features);
 /* anvil_mir_keeps_flags_fn of the printer (`user` unused). */
 bool ppc_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
+/* anvil_mir_tests_result_fn of the printer: the record forms of add,
+ * subtract, and, or and xor set CR0 from their result. */
+bool ppc_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
 
 #endif

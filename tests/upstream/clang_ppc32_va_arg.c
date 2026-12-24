@@ -21,6 +21,11 @@
  *   qemu-ppc-static ./va
  *
  * Every level -O0 to -O2 faults (SIGSEGV), and so does a dynamic link.
+ *
+ * Fixed upstream by llvm-project PR #246992 (commit 5efa7272, on clang's
+ * main branch after 23.1.8, not in release/23.x): nothing to report.
+ * tests/run_qemu.py's HOST_REFERENCE keeps its PPC32 run on the host's
+ * reference while clang 23.1.8 is the reference compiler.
  */
 #include <stdarg.h>
 #include <stdio.h>

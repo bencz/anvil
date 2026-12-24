@@ -434,7 +434,8 @@ static void check_target(anvil_arch_t arch)
 }
 
 /* Under every allocation budget the pass either completes or fails with
- * the function as it was: verifiable, its calls in place. */
+ * the function as it was (verifiable, its calls in place) and an error in
+ * the context. */
 static void check_allocation_failures(void)
 {
     static const shape_t shapes[] = {{"fact_i64", OP_MUL, ANVIL_TYPE_I64, FORM_DIRECT}, {"and_phi", OP_AND, ANVIL_TYPE_U64, FORM_PHI}};
@@ -448,11 +449,13 @@ static void check_allocation_failures(void)
             anvil_test_fail_alloc_after(ctx, allowance);
             anvil_pass_result_t status = anvil_pass_tail_recursion(func);
             anvil_test_disable_alloc_fail(ctx);
+            const char *reason = anvil_ctx_get_error(ctx);
+            bool reported = status != ANVIL_PASS_RUN_ERROR || (reason && *reason);
             anvil_ctx_clear_error(ctx);
             char error[256] = {0};
             bool valid = anvil_func_verify(func, error, sizeof(error));
             completed = status == ANVIL_PASS_RUN_CHANGED;
-            bool expected = completed ? calls_in(func) == before - 1 : status == ANVIL_PASS_RUN_ERROR && calls_in(func) == before;
+            bool expected = reported && (completed ? calls_in(func) == before - 1 : status == ANVIL_PASS_RUN_ERROR && calls_in(func) == before);
             if (!valid || !expected) {
                 fprintf(stderr, "[FAIL] shape %zu allowance %zu: status %d, %zu calls of %zu, %s\n", s, allowance, (int)status, calls_in(func), before, error);
                 anvil_dump_module(stderr, module);

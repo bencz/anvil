@@ -3439,6 +3439,9 @@ static void split_advance_epochs(const anvil_mir_instr_t *instruction, size_t *e
     }
 }
 
+static bool mir_pure_opcode(anvil_mir_opcode_t op);
+static bool mir_pure_operation(const anvil_mir_instr_t *instr);
+
 /* Whether a compare may move past `instr`: it neither redefines the
  * compare's operands or result nor is a call or an ABI bundle member. */
 static bool compare_may_pass(const anvil_mir_instr_t *compare, const anvil_mir_instr_t *instr)
@@ -3468,6 +3471,82 @@ uint8_t *anvil_mir_use_counts(anvil_mir_func_t *func)
         }
     }
     return uses;
+}
+
+/* The definition of `value` that reaches instruction `index`: the nearest
+ * before it in its block, else its one definition elsewhere (`single`:
+ * each value's only definition, SIZE_MAX for none or several). */
+static size_t mir_reaching_definition(const anvil_mir_func_t *func, size_t index, anvil_mir_vreg_t value, const size_t *single)
+{
+    for (size_t at = index; at-- > 0 && func->instrs[at].block == func->instrs[index].block;) {
+        if (func->instrs[at].def == value)
+            return at;
+    }
+    return single[value];
+}
+
+/* Whether instruction `at` is the subtract of a borrow compared right
+ * before it (a u< b or b u> a over one of its operands): a carry chain's
+ * (anvil_mir_isel_carry_chain), whose compare must stay right before it. */
+static bool mir_follows_its_borrow(const anvil_mir_func_t *func, size_t at)
+{
+    const anvil_mir_instr_t *sub = &func->instrs[at], *before = at ? &func->instrs[at - 1] : NULL;
+    if (sub->op != ANVIL_MIR_OP_SUB || !before || before->block != sub->block || (before->op != ANVIL_MIR_OP_CMP_ULT && before->op != ANVIL_MIR_OP_CMP_UGT))
+        return false;
+    for (size_t use = 0; use < before->num_uses; use++) {
+        for (size_t operand = 0; operand < sub->num_uses; operand++) {
+            if (before->uses[use] == sub->uses[operand])
+                return true;
+        }
+    }
+    return false;
+}
+
+/* The operation computing what compare `index` tests against zero (== or
+ * !=): a pure integer operation earlier in its block that `tests_result`
+ * says the target prints so that the compare reads its flags, the
+ * definition reaching the compare, reading no fixed register and not a
+ * carry chain's subtract, which no instruction between them reads and none
+ * passes (writing its operands or result, calling, clobbering).  SIZE_MAX
+ * when there is none. */
+static size_t mir_zero_tested_definition(const anvil_mir_func_t *func, size_t index, const size_t *single, anvil_mir_tests_result_fn tests_result,
+                                         void *user)
+{
+    const anvil_mir_instr_t *compare = &func->instrs[index];
+    if ((compare->op != ANVIL_MIR_OP_CMP_EQ && compare->op != ANVIL_MIR_OP_CMP_NE) || compare->num_uses != 2 || compare->uses[0] >= func->num_vregs ||
+        compare->uses[1] >= func->num_vregs)
+        return SIZE_MAX;
+    anvil_mir_vreg_t tested = compare->uses[0];
+    size_t zero = mir_reaching_definition(func, index, compare->uses[1], single);
+    const anvil_mir_instr_t *constant = zero != SIZE_MAX ? &func->instrs[zero] : NULL;
+    if (!constant || constant->op != ANVIL_MIR_OP_MOV || !constant->has_imm || constant->num_uses || constant->symbol || constant->imm != 0 ||
+        func->vregs[tested].reg_class != ANVIL_MIR_REG_GPR || func->vregs[tested].has_fixed_reg)
+        return SIZE_MAX;
+    for (size_t at = index; at-- > 0 && func->instrs[at].block == compare->block;) {
+        const anvil_mir_instr_t *definition = &func->instrs[at];
+        if (definition->def != tested)
+            continue;
+        anvil_mir_instr_info_t info;
+        if (definition->op == ANVIL_MIR_OP_MOV || definition->op == ANVIL_MIR_OP_COPY || definition->op == ANVIL_MIR_OP_SELECT ||
+            !mir_pure_opcode(definition->op) || !mir_pure_operation(definition) || definition->has_result_reg || definition->has_operand_reg ||
+            mir_follows_its_borrow(func, at) || !anvil_mir_get_instr_info(func, at, &info) || !tests_result(user, func, at, &info))
+            return SIZE_MAX;
+        for (size_t use = 0; use < definition->num_uses; use++) {
+            if (definition->uses[use] >= func->num_vregs || func->vregs[definition->uses[use]].has_fixed_reg)
+                return SIZE_MAX;
+        }
+        for (size_t between = at + 1; between < index; between++) {
+            const anvil_mir_instr_t *passed = &func->instrs[between];
+            if (!compare_may_pass(definition, passed))
+                return SIZE_MAX;
+            for (size_t use = 0; use < passed->num_uses; use++) {
+                if (passed->uses[use] == tested)
+                    return SIZE_MAX;
+            }
+        }
+        return at;
+    }
+    return SIZE_MAX;
 }
 
 /* A compare whose only use is the condition of a later BR_COND or SELECT in
@@ -3513,8 +3592,42 @@ bool anvil_mir_sink_compares(anvil_mir_func_t *func)
     return true;
 }
 
-static bool mir_pure_opcode(anvil_mir_opcode_t op);
-static bool mir_pure_operation(const anvil_mir_instr_t *instr);
+bool anvil_mir_sink_tested_operations(anvil_mir_func_t *func, anvil_mir_tests_result_fn tests_result, void *user)
+{
+    if (!func || !tests_result || func->assignments || !func->num_vregs || func->num_instrs < 2)
+        return func != NULL;
+    size_t *single = anvil_mir_calloc(func, func->num_vregs, sizeof(*single));
+    if (!single)
+        return false;
+    for (size_t value = 0; value < func->num_vregs; value++)
+        single[value] = SIZE_MAX;
+    /* SIZE_MAX - 1: defined more than once. */
+    for (size_t index = 0; index < func->num_instrs; index++) {
+        anvil_mir_vreg_t def = func->instrs[index].def;
+        if (def != ANVIL_MIR_NO_VREG && def < func->num_vregs)
+            single[def] = single[def] == SIZE_MAX ? index : SIZE_MAX - 1;
+    }
+    for (size_t value = 0; value < func->num_vregs; value++)
+        single[value] = single[value] == SIZE_MAX - 1 ? SIZE_MAX : single[value];
+    for (size_t index = 0; index < func->num_instrs; index++) {
+        size_t at = mir_zero_tested_definition(func, index, single, tests_result, user);
+        if (at == SIZE_MAX || at + 1 == index)
+            continue;
+        anvil_mir_instr_t definition = func->instrs[at];
+        memmove(&func->instrs[at], &func->instrs[at + 1], (index - at - 1) * sizeof(*func->instrs));
+        func->instrs[index - 1] = definition;
+        /* The instructions between moved up one: their single indexes too. */
+        for (size_t moved = at; moved + 1 < index; moved++) {
+            anvil_mir_vreg_t def = func->instrs[moved].def;
+            if (def != ANVIL_MIR_NO_VREG && def < func->num_vregs && single[def] == moved + 1)
+                single[def] = moved;
+        }
+        if (single[definition.def] == at)
+            single[definition.def] = index - 1;
+    }
+    free(single);
+    return true;
+}
 
 /* Whether instruction `at` may move past the instructions in [first, end)
  * (all before it or all after it) whose `moving[i - base]` is false: none

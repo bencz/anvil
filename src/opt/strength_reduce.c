@@ -1311,6 +1311,44 @@ static bool reduce_range_check(anvil_ctx_t *ctx, anvil_instr_t *instr)
     return true;
 }
 
+/* x + c == k is x == k - c, and x - c == k is x == k + c (== and != alike:
+ * adding a constant modulo 2^n is a bijection), where the compare is the
+ * sum's only reader: the sum then goes, and a target whose arithmetic sets
+ * the flags loses no test it had for free. */
+static anvil_pass_result_t fold_offset_equalities(anvil_func_t *func, anvil_ctx_t *ctx)
+{
+    anvil_def_use_t uses;
+    if (!anvil_def_use_build(func, &uses))
+        return ANVIL_PASS_RUN_ERROR;
+    bool changed = false, ok = true;
+    for (anvil_block_t *block = func->blocks; block && ok; block = block->next) {
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if ((instr->op != ANVIL_OP_CMP_EQ && instr->op != ANVIL_OP_CMP_NE) || instr->num_operands != 2)
+                continue;
+            int side = instr->operands[1]->kind == ANVIL_VAL_CONST_INT ? 0 : 1;
+            anvil_value_t *sum = instr->operands[side], *bound = instr->operands[1 - side];
+            const anvil_instr_t *offset = sum->kind == ANVIL_VAL_INSTR ? sum->data.instr : NULL;
+            if (bound->kind != ANVIL_VAL_CONST_INT || !offset || (offset->op != ANVIL_OP_ADD && offset->op != ANVIL_OP_SUB) || offset->num_operands != 2 ||
+                !anvil_type_is_integer(sum->type) || sum->type->kind == ANVIL_TYPE_I1 || anvil_def_use_count(&uses, sum) != 1)
+                continue;
+            int constant = offset->operands[1]->kind == ANVIL_VAL_CONST_INT ? 1 : offset->op == ANVIL_OP_ADD && offset->operands[0]->kind == ANVIL_VAL_CONST_INT ? 0 : -1;
+            if (constant < 0)
+                continue;
+            uint64_t c = anvil_const_int_unsigned_value(offset->operands[constant]), k = anvil_const_int_unsigned_value(bound);
+            anvil_value_t *moved = anvil_opt_make_const_int(ctx, sum->type, (int64_t)(offset->op == ANVIL_OP_ADD ? k - c : k + c));
+            if (!(ok = moved != NULL))
+                break;
+            instr->operands[side] = offset->operands[1 - constant];
+            instr->operands[1 - side] = moved;
+            changed = true;
+        }
+    }
+    anvil_def_use_destroy(&uses);
+    if (!ok)
+        return ANVIL_PASS_RUN_ERROR;
+    return changed ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED;
+}
+
 anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
 {
     if (!func || !func->parent || !func->parent->ctx)
@@ -1332,6 +1370,10 @@ anvil_pass_result_t anvil_pass_strength_reduce(anvil_func_t *func)
     if (peeled == ANVIL_PASS_RUN_ERROR)
         return peeled;
     changed |= peeled == ANVIL_PASS_RUN_CHANGED;
+    anvil_pass_result_t moved = fold_offset_equalities(func, ctx);
+    if (moved == ANVIL_PASS_RUN_ERROR)
+        return moved;
+    changed |= moved == ANVIL_PASS_RUN_CHANGED;
     division_remainders_t remainders;
     if (!collect_remainders(ctx, func, &remainders))
         return ANVIL_PASS_RUN_ERROR;

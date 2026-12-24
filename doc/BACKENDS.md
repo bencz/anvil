@@ -423,7 +423,24 @@ x86 and SystemZ arithmetic; the record forms PowerPC `add.`, `and.`... and
 ARM64 `adds`, `subs`, `ands` replace the mnemonic when the compare takes
 them; the target's `anvil_mir_keeps_flags_fn`, the hook the flag readers
 ask, names the moves that do not: a SystemZ reload that extends a byte or halfword, or reaches
-its slot through an address added first, sets the condition code).  ARM64 also prints a select of
+its slot through an address added first, sets the condition code).  Before allocation
+and before scheduling, `anvil_mir_sink_tested_operations` moves the pure
+integer operation computing the tested value (no copy, select or load;
+reading no fixed register) down to the compare, past instructions that
+neither read its result nor write its operands, call or clobber, when the
+target's `anvil_mir_tests_result_fn` (`tests_result` of
+`anvil_mir_allocation_t`) says its printed form sets the flags the compare
+reads: add, subtract, and, or and xor on x86, PowerPC and SystemZ (an
+immediate's add or subtract there), add, subtract and and on ARM64; never a
+multiply or a shift, whose latency the scheduler then keeps hidden (the
+glue keeps a moved operation by its compare), nor a carry chain's subtract,
+which stays after its borrow compare (`operand_fold_regression`
+`test_wide_carry_chains`): a loop's step written before the body's
+arithmetic (`n -= 2; s = (s ^ y) + (s >> 7); while (n)`) is tested by its
+own flags on every target, x86 `subq $2; jne`, PowerPC `addic.`, SystemZ
+`AGHI` and `BRC`, ARM64 `cbnz` (`condition_flags_regression`
+`test_step_moves_to_its_test`), and `t = x & c` computed before an add is
+the single `test $c` of the and-test rule above.  ARM64 also prints a select of
 `x + 1`, `~x` or `-x` as `csinc`, `csinv` or `csneg`
 (`anvil_mir_isel_select_arm`) and `-(a cmp b)` as `csetm`
 (`anvil_mir_isel_condition_mask`); x86, PowerPC and SystemZ have no
@@ -1088,6 +1105,7 @@ order_blocks, address constants, local_cse, dead values, frame offsets,
 fold_address_arithmetic, hoist_loop_constants, coalescing,
 duplicate_branch_targets, exit-copy sinking, dead pure values)  ->
 fold_memory_updates  ->  order_blocks  ->  coalesce_copies  ->  split_early_return
+->  tested operations to their compares (anvil_mir_sink_tested_operations)
 ->  scheduling (anvil_mir_schedule, by the function's model only)  ->  printer scratch
 ->  frame addresses across calls  ->  verify-legal  ->  registerless operands
 and extension copies  ->  hoist materialized constants  ->  merge block

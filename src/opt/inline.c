@@ -14,7 +14,11 @@
  * the caller's growth counts every instruction.  Calls inside the callee are
  * copied too; a callee on a cycle of calls is not inlined (one that calls
  * itself, or reaches itself through others, the caller among them or not):
- * each copy would bring the cycle's next call and the expansion never end;
+ * each copy would bring the cycle's next call and the expansion never end.
+ * But for one whose only call this is and that does not call itself: the
+ * copy holds no call to it, so it goes, and each such inlining leaves the
+ * module a function fewer (mutual recursion becomes the caller's own, which
+ * tail recursion makes a loop);
  * static allocas move to the caller's entry block, so they stay static and
  * promotable wherever the call sits.  Varargs and dynamic allocas keep the
  * call.  Inlining adds at most INLINE_CALLER_GROWTH instructions to a caller
@@ -286,6 +290,13 @@ static bool same_policy(const anvil_func_t *caller, const anvil_func_t *callee)
            caller->fp_contraction == callee->fp_contraction && (callee->tail_calls || !caller->tail_calls);
 }
 
+/* Whether `callee`, internal, has one direct call in its module. */
+static bool single_call(const anvil_func_t *callee)
+{
+    size_t calls = 0;
+    return callee->linkage == ANVIL_LINK_INTERNAL && anvil_opt_direct_calls(callee->parent, callee, NULL, &calls) && calls == 1;
+}
+
 anvil_pass_result_t anvil_pass_inline(anvil_func_t *func)
 {
     if (!func || !func->parent)
@@ -306,16 +317,16 @@ anvil_pass_result_t anvil_pass_inline(anvil_func_t *func)
 
             size_t instructions;
             size_t cost = body_cost(callee, &instructions);
-            size_t scale = aggressive ? 2 : 1, calls = 0;
-            bool fits = cost <= INLINE_SMALL_BODY * scale ||
-                        (callee->linkage == ANVIL_LINK_INTERNAL && cost <= INLINE_SINGLE_BODY * scale &&
-                         anvil_opt_direct_calls(callee->parent, callee, NULL, &calls) && calls == 1);
-            if (!fits || instructions + 2 > allowance)
+            size_t scale = aggressive ? 2 : 1;
+            bool small = cost <= INLINE_SMALL_BODY * scale, counted = !small && cost <= INLINE_SINGLE_BODY * scale;
+            /* The module's calls are counted only where they decide. */
+            bool single = counted && single_call(callee);
+            if (!(small || single) || instructions + 2 > allowance)
                 continue;
             /* A callee on a cycle of calls (its caller's, or one of its
-             * own) is not inlined: its body brings the next call of the
-             * cycle.  A function the module run did not mark, or a run of
-             * this pass alone, walks. */
+             * own) is not inlined, but at its only call: its body brings
+             * the next call of the cycle.  A function the module run did
+             * not mark, or a run of this pass alone, walks. */
             bool marked = callee->call_cycle != ANVIL_CALL_CYCLE_UNKNOWN;
             bool recursive = callee->call_cycle == ANVIL_CALL_CYCLE_MEMBER;
             if (!marked && !anvil_opt_calls_reach(callee, callee, &recursive))
@@ -323,7 +334,7 @@ anvil_pass_result_t anvil_pass_inline(anvil_func_t *func)
                 anvil_set_error(func->owner_ctx, ANVIL_ERR_NOMEM, "Out of memory analysing the calls of %s", callee->name);
                 return ANVIL_PASS_RUN_ERROR;
             }
-            if (recursive)
+            if (recursive && !(counted ? single : single_call(callee)))
                 continue;
 
             if (!inline_call(func, callee, instr))

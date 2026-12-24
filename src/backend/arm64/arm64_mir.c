@@ -751,6 +751,18 @@ static bool mir_load_zero_extends(void *ctx, const anvil_mir_instr_info_t *info,
  * a carry chain can start at (anvil_mir_isel_carry_chain) does not keep
  * them; before it, none sits between a compare and its flag readers, its
  * carry's compare being next to it and changing the flags. */
+static bool mir_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
+
+/* anvil_mir_tests_result_fn: adds, subs and ands set NZCV from their
+ * result (an and with a mask prints as tst or a bit test). */
+static bool mir_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+{
+    (void)user;
+    (void)mir;
+    (void)index;
+    return info->op == ANVIL_MIR_OP_ADD || info->op == ANVIL_MIR_OP_SUB || info->op == ANVIL_MIR_OP_AND;
+}
+
 static bool mir_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     const anvil_mir_isel_facts_t *facts = user;
@@ -800,6 +812,7 @@ bool anvil_arm64_regalloc_mir(anvil_mir_func_t *mir)
         /* add or sub of an unshifted field (arm64_emit_add_offset). */
         .frame_reach = ARM64_ARITH_IMM_MAX,
         .keeps_flags = mir_keeps_flags,
+        .tests_result = mir_tests_result,
         .unsaved_registers = {[ANVIL_MIR_REG_GPR] = registers->call_gpr_clobbers, [ANVIL_MIR_REG_FPR] = registers->call_fpr_clobbers},
         .schedule_folds = ANVIL_MIR_GLUE_EXTENDING_LOAD | ANVIL_MIR_GLUE_SHIFTED_OPERAND | ANVIL_MIR_GLUE_MULTIPLY_ADD | ANVIL_MIR_GLUE_ROTATE_MASK |
                           ANVIL_MIR_GLUE_SELECT_ARM | ANVIL_MIR_GLUE_PAIRS | ANVIL_MIR_GLUE_WRITEBACK,

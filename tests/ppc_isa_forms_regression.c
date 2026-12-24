@@ -339,7 +339,9 @@ static char *compile(anvil_arch_t arch, anvil_cpu_model_t cpu, shape_t shape)
         anvil_value_t *inner[] = {anvil_build_sub(ctx, x, anvil_const_i32(ctx, 1), "less")};
         anvil_value_t *rest = NULL;
         anvil_build_call_checked(ctx, anvil_func_get_value(callee), inner, 1, "rest", &rest);
-        anvil_build_ret(ctx, anvil_build_add(ctx, rest, x, "sum"));
+        /* A difference: no accumulator turns s into a loop, so it keeps
+         * calling itself and is not inlined into f. */
+        anvil_build_ret(ctx, anvil_build_sub(ctx, rest, x, "difference"));
         anvil_set_insert_point(ctx, anvil_func_get_entry(func));
         anvil_value_t *outer[] = {anvil_build_add(ctx, param(func, 0), anvil_const_i32(ctx, 1), "next")};
         anvil_build_call_checked(ctx, anvil_func_get_value(callee), outer, 1, "value", &value);

@@ -233,6 +233,7 @@ bool anvil_ppc_regalloc_mir_features(anvil_mir_func_t *mir, anvil_ppc_variant_t 
         /* addi's 16 bits (ppc_emit_addi_large). */
         .frame_reach = INT16_MAX,
         .keeps_flags = ppc_keeps_flags,
+        .tests_result = ppc_tests_result,
         .unsaved_registers = {[ANVIL_MIR_REG_GPR] = desc->abi_ops->call_gpr_clobbers, [ANVIL_MIR_REG_FPR] = desc->abi_ops->call_fpr_clobbers,
                               [ANVIL_MIR_REG_VECTOR] = desc->abi_ops->call_vector_clobbers},
         .schedule_folds = ANVIL_MIR_GLUE_MULTIPLY_ADD | ANVIL_MIR_GLUE_ROTATE_MASK | ANVIL_MIR_GLUE_WRITEBACK,

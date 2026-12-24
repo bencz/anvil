@@ -129,9 +129,12 @@ static anvil_func_t *only_callee(anvil_func_t *func)
 }
 
 /* even(n) = n ? odd(n - 1) : 1 and odd(n) = n ? even(n - 1) : 0 call each
- * other: neither inlines into the other (each copy would bring a call into
- * the cycle back), and the -O3 pipeline converges. */
-static bool run_mutual_recursion(anvil_arch_t arch)
+ * other, is_even calls even.  odd, called from even alone, inlines there:
+ * the copy holds no call to odd, and even's call to itself becomes a loop,
+ * so the -O3 pipeline leaves even no call.  With is_even calling odd too
+ * (`shared`), neither inlines into the other (each copy would bring a call
+ * into the cycle back), and the pipeline converges. */
+static bool run_mutual_recursion(anvil_arch_t arch, bool shared)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
     anvil_module_t *module = anvil_module_create(ctx, "mutual_recursion");
@@ -157,22 +160,30 @@ static bool run_mutual_recursion(anvil_arch_t arch)
     }
     anvil_func_t *caller = anvil_func_create(module, "is_even", type, ANVIL_LINK_EXTERNAL);
     anvil_set_insert_point(ctx, caller->entry);
-    anvil_value_t *argument = anvil_func_get_param(caller, 0), *result = NULL;
+    anvil_value_t *argument = anvil_func_get_param(caller, 0), *result = NULL, *other = NULL;
     anvil_build_call_checked(ctx, anvil_func_get_value(even), &argument, 1, "result", &result);
-    anvil_build_ret(ctx, result);
+    if (shared)
+        anvil_build_call_checked(ctx, anvil_func_get_value(odd), &argument, 1, "other", &other);
+    anvil_build_ret(ctx, shared ? anvil_build_xor(ctx, result, other, "both") : result);
 
-    bool valid = anvil_pass_inline(even) == ANVIL_PASS_RUN_UNCHANGED && count_calls(even) == 1;
+    anvil_pass_result_t inlined = anvil_pass_inline(even);
+    bool valid = shared ? inlined == ANVIL_PASS_RUN_UNCHANGED && only_callee(even) == odd
+                        : inlined == ANVIL_PASS_RUN_CHANGED && only_callee(even) == even && anvil_func_verify(even, NULL, 0);
     anvil_pass_manager_t *manager = anvil_pass_manager_create(ctx);
     anvil_pass_manager_set_level(manager, ANVIL_OPT_AGGRESSIVE);
     valid &= anvil_pass_manager_run_module(manager, module) != ANVIL_PASS_RUN_ERROR;
     anvil_pass_manager_destroy(manager);
-    valid &= only_callee(even) == odd && only_callee(odd) == even && only_callee(caller) == even;
+    valid &= anvil_module_verify(module, NULL, 0) && count_calls(caller) == (shared ? 2u : 1u);
+    if (shared)
+        valid &= only_callee(even) == odd && only_callee(odd) == even;
+    else
+        valid &= count_calls(even) == 0;
     char *assembly = NULL;
     size_t length = 0;
     valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && length != 0;
     free(assembly);
     if (!valid)
-        fprintf(stderr, "mutual recursion failure: arch=%d context=%s\n", arch, anvil_ctx_get_error(ctx));
+        fprintf(stderr, "mutual recursion failure: arch=%d shared=%d context=%s\n", arch, shared, anvil_ctx_get_error(ctx));
     anvil_module_destroy(module);
     anvil_ctx_destroy(ctx);
     return valid;
@@ -321,7 +332,7 @@ int main(void)
     for (anvil_arch_t arch = ANVIL_ARCH_X86; arch < ANVIL_ARCH_COUNT; arch++)
     {
         bool completed = false;
-        if (!run_mutual_recursion(arch) || !run_cycles(arch, SIZE_MAX, &completed) || !completed)
+        if (!run_mutual_recursion(arch, false) || !run_mutual_recursion(arch, true) || !run_cycles(arch, SIZE_MAX, &completed) || !completed)
             return 1;
         if (!run_growth_budget(arch, ANVIL_OPT_STANDARD, 10) || !run_growth_budget(arch, ANVIL_OPT_STANDARD, 35))
             return 1;

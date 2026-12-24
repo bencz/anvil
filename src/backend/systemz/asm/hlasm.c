@@ -880,6 +880,15 @@ static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir
  * printed with no mask or shift (systemz_extend_form: a copy, LGFR or
  * LLGFR) leave the condition code (most arithmetic sets it).  `user`: the
  * printer, NULL before allocation (no spill exists then). */
+bool systemz_tests_result(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+{
+    (void)user;
+    (void)mir;
+    (void)index;
+    return info->op == ANVIL_MIR_OP_ADD || info->op == ANVIL_MIR_OP_SUB || info->op == ANVIL_MIR_OP_AND || info->op == ANVIL_MIR_OP_OR ||
+           info->op == ANVIL_MIR_OP_XOR;
+}
+
 bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     systemz_emit_t *emit = user;

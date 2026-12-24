@@ -181,6 +181,7 @@ bool anvil_x86_regalloc_mir(anvil_mir_func_t *mir)
         /* lea's 32-bit displacement. */
         .frame_reach = INT32_MAX,
         .keeps_flags = x86_gas_keeps_flags,
+        .tests_result = x86_gas_tests_result,
         .unsaved_registers = {[ANVIL_MIR_REG_GPR] = desc->call_gpr_clobbers, [ANVIL_MIR_REG_FPR] = desc->call_fpr_clobbers},
         .schedule_folds = ANVIL_MIR_GLUE_LOAD_OPERAND,
         .user = desc,

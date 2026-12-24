@@ -424,6 +424,17 @@ bool anvil_mir_sink_compares(anvil_mir_func_t *func);
 /* Whether the target prints instruction `index` (`info`) without changing
  * its condition flags (condition register field, condition code). */
 typedef bool (*anvil_mir_keeps_flags_fn)(void *user, const anvil_mir_func_t *func, size_t index, const anvil_mir_instr_info_t *info);
+/* Whether the target prints instruction `index` (`info`), when an == 0 or
+ * != 0 compare right after it tests its result, so that the compare reads
+ * the flags it sets (or the two print as one test) and prints nothing of
+ * its own.  Asked before allocation, from the operation alone. */
+typedef bool (*anvil_mir_tests_result_fn)(void *user, const anvil_mir_func_t *func, size_t index, const anvil_mir_instr_info_t *info);
+/* Before allocation, moves the pure integer operation computing what an
+ * == 0 or != 0 compare tests down to that compare, past instructions that
+ * neither read its result nor write its operands, where `tests_result`
+ * says the compare then needs no instruction (NULL: none moves).  A carry
+ * chain's subtract stays after its borrow compare. */
+bool anvil_mir_sink_tested_operations(anvil_mir_func_t *func, anvil_mir_tests_result_fn tests_result, void *user);
 /* The last reader of the result of instruction `index`, read `uses` times
  * in all, when every read is the condition of a BR_COND or SELECT of its
  * block, or with several reads also the operand of a ZEXT before the last

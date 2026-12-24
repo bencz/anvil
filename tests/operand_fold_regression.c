@@ -2303,31 +2303,35 @@ typedef enum {
     PAIR_SUB_CONSTANT, /* a - 5 */
     PAIR_ADD_SELECT,   /* a + (c ? zext(w) : 5): no high word either way */
     PAIR_SUB_SELECT,   /* a - (c ? zext(w) : 5) */
+    PAIR_SUB_TESTED,   /* d = a - b; (uint32_t)d == 0 ? a : d: the low word's subtract tested against zero stays by its borrow */
     PAIR_SHAPES
 } pair_shape_t;
 
 /* 64-bit adds, subtracts and negations on the word-pair targets: the low
  * halves' operation sets the carry (borrow) the high halves' add with
  * carry reads, nothing between; S/390 before z/Architecture has no add
- * with carry and keeps the compare. */
+ * with carry and keeps the compare.  A low word tested against zero keeps
+ * its subtract after the borrow compare (anvil_mir_sink_tested_operations
+ * leaves a carry chain's subtract in place). */
 static void test_wide_carry_chains(void)
 {
     static const struct {
         anvil_arch_t arch;
         const char *forms[PAIR_SHAPES][2];
         const char *absent;
+        const char *tested_absent; /* PAIR_SUB_TESTED: the borrow's own compare, or the low words' subtract twice */
     } cases[] = {
         {ANVIL_ARCH_X86,
          {{"\taddl ", "\tadcl %"}, {"\tsubl ", "\tsbbl %"}, {"\tnegl ", "\tadcl $0, %"}, {"\taddl ", "\tadcl $0, %"}, {"\tsubl $5, %", "\tsbbl $0, %"},
-          {"\taddl ", "\tadcl $0, %"}, {"\tsubl ", "\tsbbl $0, %"}},
-         "\tset"},
+          {"\taddl ", "\tadcl $0, %"}, {"\tsubl ", "\tsbbl $0, %"}, {"\tsubl ", "\tsbbl %"}},
+         "\tset", "\tcmpl"},
         {ANVIL_ARCH_PPC32,
          {{"\taddc ", "\tadde "}, {"\tsubfc ", "\tsubfe "}, {"\tsubfic ", "\tsubfze "}, {"\taddc ", "\taddze "}, {"\taddic ", "\taddme "},
-          {"\taddc ", "\taddze "}, {"\tsubfc ", "\taddme "}},
-         "\tmfcr"},
+          {"\taddc ", "\taddze "}, {"\tsubfc ", "\taddme "}, {"\tsubfc ", "\tsubfe "}},
+         "\tmfcr", "\tsubf."},
         {ANVIL_ARCH_S390,
-         {{" ALR ", " CLR "}, {" SLR ", " CLR "}, {" SLR ", " CL"}, {" ALR ", " CLR "}, {" SLR ", " CL"}, {" ALR ", " CLR "}, {" SLR ", " CLR "}},
-         " ALCR "},
+         {{" ALR ", " CLR "}, {" SLR ", " CLR "}, {" SLR ", " CL"}, {" ALR ", " CLR "}, {" SLR ", " CL"}, {" ALR ", " CLR "}, {" SLR ", " CLR "}, {" SLR ", " CLR "}},
+         " ALCR ", NULL},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         for (int shape = 0; shape < PAIR_SHAPES; shape++) {
@@ -2360,6 +2364,13 @@ static void test_wide_carry_chains(void)
                 result = shape == PAIR_ADD_SELECT ? anvil_build_add(ctx, a, chosen, "sum") : anvil_build_sub(ctx, a, chosen, "difference");
                 break;
             }
+            case PAIR_SUB_TESTED: {
+                anvil_value_t *difference = anvil_build_sub(ctx, a, b, "difference");
+                anvil_value_t *low = anvil_build_trunc(ctx, difference, u32, "low");
+                anvil_value_t *zero = anvil_build_cmp_eq(ctx, low, anvil_const_u32(ctx, 0), "zero");
+                result = anvil_build_select(ctx, zero, a, difference, "chosen");
+                break;
+            }
             default:
                 result = anvil_build_sub(ctx, a, anvil_const_u64(ctx, 5), "difference");
                 break;
@@ -2371,6 +2382,7 @@ static void test_wide_carry_chains(void)
             for (int f = 0; f < 2; f++)
                 valid = valid && strstr(assembly, cases[c].forms[shape][f]);
             valid = valid && !strstr(assembly, cases[c].absent);
+            valid = valid && (shape != PAIR_SUB_TESTED || !cases[c].tested_absent || !strstr(assembly, cases[c].tested_absent));
             char message[160];
             snprintf(message, sizeof(message), "arch %d, pair shape %d: low then high halves (%s, %s)", (int)cases[c].arch, shape,
                      cases[c].forms[shape][0], cases[c].forms[shape][1]);

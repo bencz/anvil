@@ -61,7 +61,7 @@ level is a strict superset of the one below it.
 | O0 | `ANVIL_OPT_NONE` | None (default) |
 | Og | `ANVIL_OPT_DEBUG` | copy_prop, store_load_prop |
 | O1 | `ANVIL_OPT_BASIC` | Og + const_fold, dce; code generation makes sibling calls |
-| O2 | `ANVIL_OPT_STANDARD` | O1 + simplify_cfg, strength_reduce, dead_store, load_elim, cse, switch-table, tail recursion, inline (small bodies, internal or external and not preemptible, and internal single call sites, within a growth budget per caller), licm, closed-form, loop-vectorize; unrolling |
+| O2 | `ANVIL_OPT_STANDARD` | O1 + simplify_cfg, strength_reduce, dead_store, load_elim, cse, switch-table, tail recursion, inline (small bodies, internal or external and not preemptible, and internal single call sites, within a growth budget per caller; a function on a cycle of calls only at its only call), licm, closed-form, loop-vectorize; unrolling |
 | O3 | `ANVIL_OPT_AGGRESSIVE` | O2 + twice the inlined body sizes (the caller's growth budget stays), vectorize (SLP) |
 
 The two vectorizers create vector operations only where the backend's
@@ -213,6 +213,7 @@ Replaces expensive operations with cheaper equivalents.
 | `lo <= x && x <= hi` | `(x - lo) u<= hi - lo` | Constants `lo <= hi` (an i1 `and` or the select forms) |
 | `select(x < lo, lo, select(x > hi, hi, x))` | `select(m < lo, lo, m)`, `m` the inner select | See below |
 | `ext(a) == ext(b)`, `sext(c) != C` | `a == b`, `c != C` | Extensions of one narrow type; a constant within the extended value's range |
+| `x + c == k`, `x - c != k` | `x == k - c`, `x != k + c` | Integer constants, modulo the width; the compare is the sum's only reader (`fold_offset_equalities`) |
 | `sext(a) < sext(b)` / `zext(a) u< zext(b)` | `a < b` / `a u< b` | The extension's kind matches the order, and the narrow type's signedness too |
 | `zext(a) < zext(b)` (signed) | `a u< b` | Unsigned narrow values (a zero-extended signed type stays wide: its type does not hold the unsigned order) |
 | (the compare rows above) | | One rule for the narrow order and constant, `anvil_narrow_compare_order` and `anvil_narrow_compare_constant` (`src/core/op_info.c`), which the printers' storage compares also use (`anvil_mir_isel_storage_compare`) |
