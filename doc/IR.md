@@ -716,12 +716,23 @@ alignment of their types (the IR has no smaller one).  Where the CPU takes
 misaligned scalar loads and stores they are at any byte offset, and the
 vector unit is used only where its loads and stores take any address (x86
 `movups`, ARM64 NEON, PowerPC VSX `lxvd2x`; not AltiVec's `lvx`).  Where it
-does not (`anvil_arch_info_t.aligned_access_only`: the 68000, 68010 and
-CPU32, ppc64le before POWER8; load combining stays out there too) no access is wider than the smaller of `dst_align` and `src_align`
-(`dst_align` for a fill), no chunk overlaps another, and a move from the end
-of its range takes accesses no wider than the size is a multiple of (bytes
-for a size known only at run time), so every access is at a multiple of its
-size.
+does not (`anvil_arch_info_t.aligned_access_bytes`, 2 on the 68000, 68010
+and CPU32, 8 on ppc64le before POWER8: an access wider than a byte must sit
+at a multiple of the smaller of its size and that many bytes; load combining
+stays out there too) no access needs more alignment than the
+ranges are known to have (the smaller of `dst_align` and `src_align`,
+`dst_align` for a fill) or than a check when the loop runs establishes, and
+no chunk overlaps another.  A loop over ranges aligned below that checks the
+addresses when it runs: where the destination and the source agree in their
+low bits (always for a fill) and the range reaches the destination's first
+aligned address, it takes the bytes up to that address (each power of two of
+their count once, the smallest first, so that each access is aligned) and
+the rest in the widest accesses; otherwise narrow accesses throughout.  A
+move from the end does the same from the destination's end, unless the
+alignment and a constant size keep the end aligned; over ranges known
+aligned it checks nothing, its edge being the size's low bits.  A compare
+checks its first range and the second's agreement with it; a volatile one
+reads bytes alone and checks nothing.
 
 ### Control Flow Instructions
 

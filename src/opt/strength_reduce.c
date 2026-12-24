@@ -774,7 +774,7 @@ static bool loads_unchanged(const anvil_instr_t *instr, const byte_leaves_t *lea
 /* An OR whose low 2, 4 or 8 bytes are bytes loaded from consecutive
  * addresses, each once, zero above them (p[0] | p[1] << 8 ..., in either
  * order): one load of the whole, where the target takes integer accesses
- * at any address (no anvil_arch_info_t.aligned_access_only for the CPU); in the
+ * at any address (no anvil_arch_info_t.aligned_access_bytes for the CPU); in the
  * order opposite to the target's, the load's BSWAP where native (which
  * the targets lower as a byte-reversed access where they have one). */
 static anvil_pass_result_t reduce_load_combine(anvil_ctx_t *ctx, anvil_instr_t *instr, anvil_def_use_t *readers, bool *built)
@@ -783,7 +783,7 @@ static anvil_pass_result_t reduce_load_combine(anvil_ctx_t *ctx, anvil_instr_t *
     byte_leaves_t leaves;
     uint8_t map[BYTE_WIDEST];
     unsigned bytes;
-    if (!arch || arch->aligned_access_only || !assembled_bytes(instr, &leaves, map, &bytes) || leaves.count < 2)
+    if (!arch || arch->aligned_access_bytes || !assembled_bytes(instr, &leaves, map, &bytes) || leaves.count < 2)
         return ANVIL_PASS_RUN_UNCHANGED;
     anvil_memory_address_t addresses[BYTE_LEAVES];
     for (unsigned leaf = 0; leaf < leaves.count; leaf++) {

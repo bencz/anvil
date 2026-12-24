@@ -1174,33 +1174,49 @@ static void dse_indexed_cover(void)
     }
 }
 
-/* Every allocation of the lowering failing in turn: verifiable IR each time, then success. */
+/* Every allocation of the lowering failing in turn: verifiable IR each time, then success; on a CPU whose accesses
+ * must be aligned too (the 68000, and x86-64 lowering as if they had to sit at multiples of 8), with the loops that
+ * check the alignment when they run. */
 static void allocation_failures(void)
 {
-    for (int routines = 0; routines < 2; routines++) {
-        bool completed = false;
-        for (size_t allowance = 0; allowance < 2000 && !completed; allowance++) {
-            fixture_t f = fixture(ANVIL_ARCH_X86_64, anvil_type_i32, "failing");
-            if (routines)
-                anvil_module_set_mem_routine(f.mod, ANVIL_OP_MEM_MOVE, "move_routine");
-            anvil_build_mem_move(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), NULL);
-            anvil_build_mem_fill(f.ctx, param(&f, 1), anvil_const_u8(f.ctx, 3), size_constant(&f, 40), NULL);
-            anvil_value_t *order = anvil_build_mem_compare(f.ctx, param(&f, 0), param(&f, 1), size_constant(&f, 24), NULL, "order");
-            anvil_value_t *rest = anvil_build_mem_compare(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), NULL, "rest");
-            anvil_build_ret(f.ctx, anvil_build_add(f.ctx, order, rest, "sum"));
-            anvil_test_fail_alloc_after(f.ctx, allowance);
-            anvil_error_t status = anvil_lower_mem_ops(f.mod);
-            anvil_test_disable_alloc_fail(f.ctx);
-            bool valid = verified(f.mod);
-            completed = status == ANVIL_OK;
-            CHECK(valid, "allowance %zu leaves verifiable IR", allowance);
-            CHECK(completed || status == ANVIL_ERR_NOMEM, "allowance %zu fails for memory alone", allowance);
-            CHECK(!completed || count_mem_ops(f.func) == 0, "success lowers everything");
-            release(&f);
-            if (!valid)
-                return;
+    for (int strict = 0; strict < 3; strict++) {
+        for (int routines = 0; routines < 2; routines++) {
+            bool completed = false;
+            for (size_t allowance = 0; allowance < 6000 && !completed; allowance++) {
+                fixture_t f = fixture(strict == 1 ? ANVIL_ARCH_M68K : ANVIL_ARCH_X86_64, anvil_type_i32, "failing");
+                anvil_cpu_model_t cpu;
+                if (strict == 1)
+                    CHECK(anvil_cpu_model_lookup(ANVIL_ARCH_M68K, "68000", &cpu) && anvil_ctx_set_cpu(f.ctx, cpu) == ANVIL_OK, "m68k 68000");
+                if (strict == 2)
+                    anvil_test_set_aligned_access_bytes(f.ctx, 8);
+                if (routines)
+                    anvil_module_set_mem_routine(f.mod, ANVIL_OP_MEM_MOVE, "move_routine");
+                if (strict) {
+                    /* And a move from the end over ranges known aligned, which checks nothing. */
+                    anvil_mem_op_attrs_t aligned = {8, 8, false};
+                    anvil_build_mem_copy(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), NULL);
+                    anvil_build_mem_fill(f.ctx, param(&f, 0), anvil_const_u8(f.ctx, 5), param(&f, 2), NULL);
+                    anvil_build_mem_move(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), &aligned);
+                }
+                anvil_build_mem_move(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), NULL);
+                anvil_build_mem_fill(f.ctx, param(&f, 1), anvil_const_u8(f.ctx, 3), size_constant(&f, 40), NULL);
+                anvil_value_t *order = anvil_build_mem_compare(f.ctx, param(&f, 0), param(&f, 1), size_constant(&f, 24), NULL, "order");
+                anvil_value_t *rest = anvil_build_mem_compare(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), NULL, "rest");
+                anvil_build_ret(f.ctx, anvil_build_add(f.ctx, order, rest, "sum"));
+                anvil_test_fail_alloc_after(f.ctx, allowance);
+                anvil_error_t status = anvil_lower_mem_ops(f.mod);
+                anvil_test_disable_alloc_fail(f.ctx);
+                bool valid = verified(f.mod);
+                completed = status == ANVIL_OK;
+                CHECK(valid, "allowance %zu leaves verifiable IR", allowance);
+                CHECK(completed || status == ANVIL_ERR_NOMEM, "allowance %zu fails for memory alone", allowance);
+                CHECK(!completed || count_mem_ops(f.func) == 0, "success lowers everything");
+                release(&f);
+                if (!valid)
+                    return;
+            }
+            CHECK(completed, "the lowering completes with enough memory (strict %d, routines %d)", strict, routines);
         }
-        CHECK(completed, "the lowering completes with enough memory (routines %d)", routines);
     }
 }
 
@@ -1333,17 +1349,20 @@ static void systemz_vector_chunks(void)
     }
 }
 
-/* The widest load or store of `func`'s blocks from the one named `first` to the one before `end` (NULL: from the
- * first block, to the last), and how many stores they hold. */
-static size_t widest_access(const anvil_func_t *func, const char *first, const char *end, size_t *stores)
+/* The bytes `instr` loads or stores (0: neither). */
+static size_t access_bytes(const anvil_instr_t *instr)
+{
+    return instr->op == ANVIL_OP_LOAD ? instr->result->type->size : instr->op == ANVIL_OP_STORE ? instr->operands[0]->type->size : 0;
+}
+
+/* The widest load or store of `func`, and how many stores it holds. */
+static size_t widest_access(const anvil_func_t *func, size_t *stores)
 {
     size_t widest = 0;
-    bool inside = first == NULL;
     *stores = 0;
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
-        inside = (inside || (block->name && strcmp(block->name, first) == 0)) && !(end && block->name && strcmp(block->name, end) == 0);
-        for (anvil_instr_t *instr = block->first; inside && instr; instr = instr->next) {
-            size_t bytes = instr->op == ANVIL_OP_LOAD ? instr->result->type->size : instr->op == ANVIL_OP_STORE ? instr->operands[0]->type->size : 0;
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            size_t bytes = access_bytes(instr);
             widest = bytes > widest ? bytes : widest;
             *stores += instr->op == ANVIL_OP_STORE;
         }
@@ -1351,9 +1370,57 @@ static size_t widest_access(const anvil_func_t *func, const char *first, const c
     return widest;
 }
 
-/* A target whose scalar accesses must be aligned (the 68000's words at odd addresses fault) accesses no wider than
- * the ranges' alignment, without overlapping chunks, and moves backward only as wide as the size is a multiple of;
- * a CPU of the same family that takes misaligned accesses (the 68020) keeps the widest. */
+/* Whether `name` is `stop` or one the function numbered after it (stop.1). */
+static bool named(const char *name, const char *stop)
+{
+    size_t length = strlen(stop);
+    return name && strncmp(name, stop, length) == 0 && (name[length] == '\0' || name[length] == '.');
+}
+
+/* The widest load or store of the blocks reachable from the one named `from` (NULL: the entry) without entering one
+ * named `stop`. */
+static size_t widest_reachable(const anvil_func_t *func, const char *from, const char *stop)
+{
+    size_t count = func->num_blocks, top = 0, widest = 0;
+    /* A block joins `seen` and `pending` once, when first reached: `count` entries hold every block. */
+    anvil_block_t **seen = calloc(count ? count : 1, sizeof(*seen)), **pending = calloc(count ? count : 1, sizeof(*pending));
+    size_t num_seen = 0;
+    anvil_block_t *first = NULL;
+    for (anvil_block_t *block = func->blocks; block && !first; block = block->next)
+        if (from ? block->name && strcmp(block->name, from) == 0 : block == func->entry)
+            first = block;
+    anvil_block_t *reached[] = {first, NULL};
+    for (anvil_block_t **next = reached; seen && pending; ) {
+        for (size_t i = 0; i < 2; i++) {
+            bool known = !next[i] || named(next[i]->name, stop);
+            for (size_t j = 0; j < num_seen && !known; j++)
+                known = seen[j] == next[i];
+            if (!known && num_seen < count) {
+                seen[num_seen++] = next[i];
+                pending[top++] = next[i];
+            }
+        }
+        if (!top)
+            break;
+        anvil_block_t *block = pending[--top];
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            size_t bytes = access_bytes(instr);
+            widest = bytes > widest ? bytes : widest;
+        }
+        anvil_instr_t *last = block->last;
+        reached[0] = last ? last->true_block : NULL;
+        reached[1] = last && last->op == ANVIL_OP_BR_COND ? last->false_block : NULL;
+    }
+    free(seen);
+    free(pending);
+    return widest;
+}
+
+/* A target whose scalar accesses must be aligned (the 68000's words and longs at odd addresses fault, at even ones
+ * not) accesses no wider than the ranges' alignment allows, without overlapping chunks; its loops reach wider accesses
+ * only through a block that checks the addresses when they run (mem.align), except a move from the end over ranges
+ * known aligned (move_back, move_odd), which moves the end's odd byte first and checks nothing.  A CPU of the same
+ * family that takes misaligned accesses (the 68020) keeps the widest. */
 static void aligned_accesses(void)
 {
     static const struct {
@@ -1363,26 +1430,31 @@ static void aligned_accesses(void)
     enum { COPY, FILL, ORDER, MOVE };
     static const anvil_mem_op_attrs_t none = {0, 0, false}, halves = {4, 2, false}, fill_halves = {2, 0, false}, words = {4, 4, false};
     static const anvil_mem_op_attrs_t volatile_words = {4, 4, true};
-    /* `size` 0: a size known when it runs.  The widest access and the stores where accesses must be aligned, and
-     * otherwise (0 stores: not counted); for a move, the forward loop's, and the backward loop's widest where accesses
-     * must be aligned (a volatile move of a constant size too large to be straight loops: backward from the end, as
-     * wide as the size is a multiple of). */
+    /* `size` 0: a size known when it runs.  Where accesses must be aligned: the widest access reachable from `region`
+     * (NULL: the entry) before an alignment check, the widest of all, and the stores (0: not counted); otherwise the
+     * widest of all and the stores. */
     static const struct {
         const char *name;
         int op;
         uint64_t size;
         const anvil_mem_op_attrs_t *attrs;
-        size_t strict_widest, strict_stores, widest, stores, strict_backward;
+        const char *region;
+        size_t strict_unchecked, strict_widest, strict_stores, widest, stores;
     } cases[] = {
-        {"copy_bytes", COPY, 7, &none, 1, 7, 4, 2, 0},
-        {"copy_halves", COPY, 7, &halves, 2, 4, 4, 2, 0},
-        {"fill_halves", FILL, 7, &fill_halves, 2, 4, 4, 2, 0},
-        {"order_bytes", ORDER, 7, &none, 1, 0, 4, 0, 0},
-        {"order_loop", ORDER, 0, &none, 1, 0, 4, 0, 0},
-        {"order_words", ORDER, 0, &words, 4, 0, 4, 0, 0},
-        {"move", MOVE, 0, &words, 4, 0, 4, 0, 1},
-        {"move_even", MOVE, 34, &volatile_words, 4, 0, 4, 0, 2},
-        {"move_odd", MOVE, 33, &volatile_words, 4, 0, 4, 0, 1},
+        {"copy_bytes", COPY, 7, &none, NULL, 1, 1, 7, 4, 2},
+        {"copy_halves", COPY, 7, &halves, NULL, 4, 4, 3, 4, 2},
+        {"fill_halves", FILL, 7, &fill_halves, NULL, 4, 4, 3, 4, 2},
+        {"order_bytes", ORDER, 7, &none, NULL, 1, 1, 0, 4, 0},
+        {"copy_loop", COPY, 0, &none, NULL, 1, 4, 0, 4, 0},
+        {"fill_loop", FILL, 0, &none, NULL, 1, 4, 0, 4, 0},
+        {"order_loop", ORDER, 0, &none, NULL, 1, 4, 0, 4, 0},
+        {"order_words", ORDER, 0, &words, NULL, 4, 4, 0, 4, 0},
+        {"move_back", MOVE, 0, &words, "mem.backward", 4, 4, 0, 4, 0},
+        {"move_forward", MOVE, 0, &words, "mem.forward", 4, 4, 0, 4, 0},
+        {"move_bytes_back", MOVE, 0, &none, "mem.backward", 1, 4, 0, 4, 0},
+        {"move_bytes_forward", MOVE, 0, &none, "mem.forward", 1, 4, 0, 4, 0},
+        {"move_even", MOVE, 34, &volatile_words, "mem.backward", 4, 4, 0, 4, 0},
+        {"move_odd", MOVE, 33, &volatile_words, "mem.backward", 4, 4, 0, 4, 0},
     };
     for (size_t m = 0; m < sizeof(models) / sizeof(models[0]); m++) {
         bool strict = models[m].aligned_only;
@@ -1390,7 +1462,7 @@ static void aligned_accesses(void)
             fixture_t f = fixture(ANVIL_ARCH_M68K, cases[c].op == ORDER ? anvil_type_i32 : anvil_type_void, cases[c].name);
             anvil_cpu_model_t cpu;
             CHECK(anvil_cpu_model_lookup(ANVIL_ARCH_M68K, models[m].cpu, &cpu) && anvil_ctx_set_cpu(f.ctx, cpu) == ANVIL_OK, "m68k %s", models[m].cpu);
-            CHECK(anvil_ctx_get_arch_info(f.ctx)->aligned_access_only == strict, "%s: aligned accesses only is %d", models[m].cpu, strict);
+            CHECK(anvil_ctx_get_arch_info(f.ctx)->aligned_access_bytes == (strict ? 2 : 0), "%s: the alignment accesses need", models[m].cpu);
             anvil_value_t *size = cases[c].size ? size_constant(&f, cases[c].size) : param(&f, 2);
             if (cases[c].op == COPY)
                 anvil_build_mem_copy(f.ctx, param(&f, 0), param(&f, 1), size, cases[c].attrs);
@@ -1403,22 +1475,118 @@ static void aligned_accesses(void)
             else
                 anvil_build_ret_void(f.ctx);
             CHECK(lower(&f, NULL), "%s: %s lowering", models[m].cpu, cases[c].name);
-            size_t stores = 0;
-            size_t widest = cases[c].op == MOVE ? widest_access(f.func, "mem.loop", NULL, &stores) : widest_access(f.func, NULL, NULL, &stores);
-            size_t want_widest = strict ? cases[c].strict_widest : cases[c].widest, want_stores = strict ? cases[c].strict_stores : cases[c].stores;
-            CHECK(widest == want_widest && (!want_stores || stores == want_stores), "%s: %s takes %zu-byte accesses (%zu) in %zu stores (%zu)",
-                  models[m].cpu, cases[c].name, want_widest, widest, want_stores, stores);
-            if (cases[c].op == MOVE) {
-                size_t backward = widest_access(f.func, "mem.back", "mem.loop", &stores), want = strict ? cases[c].strict_backward : 4;
-                CHECK(backward == want, "%s: %s steps backward by %zu bytes (%zu)", models[m].cpu, cases[c].name, want, backward);
-            }
+            size_t stores = 0, widest = widest_access(f.func, &stores);
+            size_t unchecked = widest_reachable(f.func, cases[c].region, "mem.align");
+            size_t want_unchecked = strict ? cases[c].strict_unchecked : cases[c].widest, want_widest = strict ? cases[c].strict_widest : cases[c].widest;
+            size_t want_stores = strict ? cases[c].strict_stores : cases[c].stores;
+            CHECK(unchecked == want_unchecked && widest == want_widest && (!want_stores || stores == want_stores),
+                  "%s: %s takes %zu-byte accesses unchecked (%zu), %zu-byte ones in all (%zu), in %zu stores (%zu)", models[m].cpu, cases[c].name,
+                  want_unchecked, unchecked, want_widest, widest, want_stores, stores);
             release(&f);
         }
     }
+    /* Little-endian PowerPC before ISA 2.07 (POWER8) takes an alignment interrupt at a doubleword not at a multiple
+     * of 8: a 7-byte copy of unknown alignment goes a byte at a time there, in wider accesses from POWER8. */
+    static const struct {
+        const char *cpu;
+        unsigned required;
+    } power[] = {{"power7", 8}, {"power8", 0}};
+    for (size_t m = 0; m < sizeof(power) / sizeof(power[0]); m++) {
+        fixture_t f = fixture(ANVIL_ARCH_PPC64LE, anvil_type_void, "copy_bytes");
+        anvil_cpu_model_t cpu;
+        CHECK(anvil_cpu_model_lookup(ANVIL_ARCH_PPC64LE, power[m].cpu, &cpu) && anvil_ctx_set_cpu(f.ctx, cpu) == ANVIL_OK, "ppc64le %s", power[m].cpu);
+        CHECK(anvil_ctx_get_arch_info(f.ctx)->aligned_access_bytes == power[m].required, "ppc64le %s: the alignment accesses need", power[m].cpu);
+        anvil_build_mem_copy(f.ctx, param(&f, 0), param(&f, 1), size_constant(&f, 7), &none);
+        anvil_build_ret_void(f.ctx);
+        CHECK(lower(&f, NULL), "ppc64le %s: copy lowering", power[m].cpu);
+        size_t stores = 0, widest = widest_access(f.func, &stores);
+        CHECK(power[m].required ? widest == 1 && stores == 7 : widest > 1, "ppc64le %s: a 7-byte copy in %zu-byte accesses, %zu stores", power[m].cpu,
+              widest, stores);
+        release(&f);
+    }
     for (int arch = 0; arch < ANVIL_ARCH_COUNT; arch++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target((anvil_arch_t)arch, NULL);
-        CHECK(ctx && !anvil_ctx_get_arch_info(ctx)->aligned_access_only, "arch %d's default CPU takes misaligned accesses", arch);
+        CHECK(ctx && !anvil_ctx_get_arch_info(ctx)->aligned_access_bytes, "arch %d's default CPU takes misaligned accesses", arch);
         anvil_ctx_destroy(ctx);
+    }
+}
+
+/* Whether `func` has a block named `name`. */
+static bool has_block(const anvil_func_t *func, const char *name)
+{
+    for (const anvil_block_t *block = func->blocks; block; block = block->next)
+        if (named(block->name, name))
+            return true;
+    return false;
+}
+
+/* The same rules at alignments no target needs yet (4 and 8, set for the test), on a 32-bit and a 64-bit target with
+ * a vector unit and on the 386, which has none: a loop over ranges below the alignment reaches accesses wider than a
+ * byte only through the run-time check, after which it takes words, whose edge takes each power of two below the
+ * alignment once (below the widest access: the 386's longs need 4 at most), and the lowering stays verifiable.  A move
+ * from the end over ranges known aligned splits nothing: the edge is the size's low bits. */
+static void wider_alignments(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *cpu;
+        unsigned word, widest;
+    } archs[] = {{ANVIL_ARCH_X86, NULL, 4, 16}, {ANVIL_ARCH_X86_64, NULL, 8, 16}, {ANVIL_ARCH_X86, "i386", 4, 4}};
+    static const uint8_t alignments[] = {4, 8};
+    enum { COPY, FILL, ORDER, MOVE };
+    static const anvil_mem_op_attrs_t none = {0, 0, false}, aligned = {8, 8, false};
+    static const struct {
+        const char *name;
+        int op;
+        const anvil_mem_op_attrs_t *attrs;
+        const char *region;
+    } cases[] = {
+        {"copy_loop", COPY, &none, NULL}, {"fill_loop", FILL, &none, NULL}, {"order_loop", ORDER, &none, NULL},
+        {"move_back", MOVE, &none, "mem.backward"}, {"move_forward", MOVE, &none, "mem.forward"},
+    };
+    for (size_t a = 0; a < sizeof(archs) / sizeof(archs[0]); a++) {
+        for (size_t r = 0; r < sizeof(alignments) / sizeof(alignments[0]); r++) {
+            unsigned required = alignments[r], effective = required < archs[a].widest ? required : archs[a].widest;
+            for (size_t c = 0; c <= sizeof(cases) / sizeof(cases[0]); c++) {
+                bool known = c == sizeof(cases) / sizeof(cases[0]);
+                int op = known ? MOVE : cases[c].op;
+                const char *name = known ? "move_aligned" : cases[c].name;
+                fixture_t f = fixture(archs[a].arch, op == ORDER ? anvil_type_i32 : anvil_type_void, name);
+                anvil_cpu_model_t cpu;
+                if (archs[a].cpu)
+                    CHECK(anvil_cpu_model_lookup(archs[a].arch, archs[a].cpu, &cpu) && anvil_ctx_set_cpu(f.ctx, cpu) == ANVIL_OK, "%s", archs[a].cpu);
+                anvil_test_set_aligned_access_bytes(f.ctx, (uint8_t)required);
+                const anvil_mem_op_attrs_t *attrs = known ? &aligned : cases[c].attrs;
+                if (op == COPY)
+                    anvil_build_mem_copy(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), attrs);
+                else if (op == FILL)
+                    anvil_build_mem_fill(f.ctx, param(&f, 0), anvil_const_u8(f.ctx, 0x5A), param(&f, 2), attrs);
+                else if (op == MOVE)
+                    anvil_build_mem_move(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), attrs);
+                if (op == ORDER)
+                    anvil_build_ret(f.ctx, anvil_build_mem_compare(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), attrs, "order"));
+                else
+                    anvil_build_ret_void(f.ctx);
+                CHECK(lower(&f, NULL), "arch %d, alignment %u: %s lowering", archs[a].arch, required, name);
+                /* Between an edge's parts (each power of two below the alignment), a block named mem.edge. */
+                size_t joins = 0;
+                for (const anvil_block_t *block = f.func->blocks; block; block = block->next)
+                    joins += named(block->name, "mem.edge");
+                if (known) {
+                    CHECK(!has_block(f.func, "mem.unaligned") && !has_block(f.func, "mem.align"),
+                          "arch %d, alignment %u: a move from the end over aligned ranges checks no address", archs[a].arch, required);
+                } else {
+                    /* A move's forward and backward paths each take the edge; a compare's is a byte loop. */
+                    size_t want_joins = op == ORDER ? 0 : (op == MOVE ? 2 : 1) * (effective == 8 ? 2 : 1);
+                    size_t unchecked = widest_reachable(f.func, cases[c].region, "mem.align"), stores = 0;
+                    size_t widest = widest_access(f.func, &stores);
+                    CHECK(unchecked == 1 && widest >= archs[a].word && joins == want_joins,
+                          "arch %d, alignment %u: %s takes 1-byte accesses unchecked (%zu), %u-byte ones after (%zu), %zu edge joins (%zu)", archs[a].arch,
+                          required, name, unchecked, archs[a].word, widest, want_joins, joins);
+                }
+                release(&f);
+            }
+        }
     }
 }
 
@@ -1481,6 +1649,7 @@ int main(void)
     sroa_block_failures();
     allocation_failures();
     aligned_accesses();
+    wider_alignments();
     every_target();
     systemz_vector_chunks();
     if (failures) {

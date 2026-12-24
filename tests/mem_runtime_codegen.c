@@ -3,10 +3,14 @@
  * they run, for one target and CPU; tests/mem_runtime_shim.c, compiled by
  * the platform C compiler, calls them and checks the bytes and results.
  *
- * Usage: mem_runtime_codegen <target> <cpu or -> <mode> <prefix> <out.s>
+ * Usage: mem_runtime_codegen <target>[/<bytes>] <cpu or -> <mode> <prefix> <out.s>
  * mode: inline (optimized, no routines), routine (optimized, the shim's
- * routines registered) or o0 (unoptimized, no routines). */
+ * routines registered) or o0 (unoptimized, no routines).  /<bytes> lowers
+ * as if every access wider than a byte had to sit at a multiple of the
+ * smaller of its size and <bytes> (anvil_test_set_aligned_access_bytes),
+ * which a CPU taking misaligned accesses runs whatever the lowering does. */
 #include <anvil/anvil.h>
+#include <anvil/anvil_internal.h>
 #include <anvil/anvil_opt.h>
 
 #include <stdio.h>
@@ -146,7 +150,7 @@ static bool inline_bytes(gen_t *g)
     snprintf(name, sizeof name, "%s_inline_bytes", g->prefix);
     anvil_type_t *u32 = anvil_type_u32(g->ctx);
     anvil_value_t *global = anvil_module_add_global(g->mod, name, u32, ANVIL_LINK_EXTERNAL);
-    uint32_t bytes = anvil_ctx_get_arch_info(g->ctx)->aligned_access_only ? 8 : 16;
+    uint32_t bytes = anvil_ctx_get_arch_info(g->ctx)->aligned_access_bytes ? 8 : 16;
     return global && anvil_global_set_initializer(global, anvil_const_u32(g->ctx, bytes));
 }
 
@@ -166,7 +170,7 @@ static bool narrow_sizes(gen_t *g)
 int main(int argc, char **argv)
 {
     if (argc != 6)
-        return fail("usage: mem_runtime_codegen <target> <cpu or -> <mode> <prefix> <out.s>", NULL);
+        return fail("usage: mem_runtime_codegen <target>[/<bytes>] <cpu or -> <mode> <prefix> <out.s>", NULL);
     static const struct {
         const char *name;
         anvil_arch_t arch;
@@ -178,10 +182,16 @@ int main(int argc, char **argv)
         {"m68k", ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT},
     };
     size_t chosen = sizeof targets / sizeof targets[0];
+    const char *slash = strchr(argv[1], '/');
+    size_t name_length = slash ? (size_t)(slash - argv[1]) : strlen(argv[1]);
+    char *end = NULL;
+    long aligned_access_bytes = slash ? strtol(slash + 1, &end, 10) : 0;
+    bool bad_bytes = slash && (*end != '\0' || aligned_access_bytes < 2 || aligned_access_bytes > UINT8_MAX ||
+                               (aligned_access_bytes & (aligned_access_bytes - 1)));
     for (size_t i = 0; i < sizeof targets / sizeof targets[0]; i++)
-        if (strcmp(argv[1], targets[i].name) == 0)
+        if (strlen(targets[i].name) == name_length && strncmp(argv[1], targets[i].name, name_length) == 0)
             chosen = i;
-    if (chosen == sizeof targets / sizeof targets[0])
+    if (chosen == sizeof targets / sizeof targets[0] || bad_bytes)
         return fail("unknown target", NULL);
     bool routines = strcmp(argv[3], "routine") == 0, unoptimized = strcmp(argv[3], "o0") == 0;
     if (!routines && !unoptimized && strcmp(argv[3], "inline") != 0)
@@ -195,6 +205,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[2], "-") != 0 &&
         (!anvil_cpu_model_lookup(targets[chosen].arch, argv[2], &cpu) || anvil_ctx_set_cpu(g.ctx, cpu) != ANVIL_OK))
         return fail("no such CPU", g.ctx);
+    anvil_test_set_aligned_access_bytes(g.ctx, (uint8_t)aligned_access_bytes);
     if (anvil_ctx_set_opt_level(g.ctx, unoptimized ? ANVIL_OPT_NONE : ANVIL_OPT_AGGRESSIVE) != ANVIL_OK)
         return fail("no optimization level", g.ctx);
     g.mod = anvil_module_create(g.ctx, "mem");

@@ -151,7 +151,8 @@ int shim_compare(const void *a, const void *b, size_t n)
 
 enum { GUARD = 32, LIMIT = 4200, AREA = LIMIT + 2 * GUARD + 64, WIDE_FILL = 40000 };
 
-static unsigned char buffer[AREA], other[AREA], expected[AREA], wide[WIDE_FILL + 2 * GUARD];
+/* Aligned beyond any alignment the checks take, so that offsets alone decide which ranges agree. */
+static _Alignas(16) unsigned char buffer[AREA], other[AREA], expected[AREA], wide[WIDE_FILL + 2 * GUARD];
 
 static unsigned char pattern(size_t i, unsigned seed)
 {
@@ -177,8 +178,25 @@ static int sign(int32_t value)
     return value < 0 ? -1 : value > 0;
 }
 
+#ifdef MEM_RUNTIME_ALIGNMENT_CHECK
+/* x86's EFLAGS.AC, which Linux honours (CR0.AM): while it is set, an access of 2, 4 or 8 bytes at an address that is
+ * not a multiple of its size traps (SIGBUS).  The checks run with it set where the code was generated for accesses
+ * that must be aligned to at most the largest of those sizes the target accesses (run_mem_runtime.sh). */
+enum { ALIGNMENT_CHECK_FLAG = 1u << 18 };
+#if defined(__x86_64__)
+#define ALIGNMENT_CHECK(on)                                                                                                                \
+    __builtin_ia32_writeeflags_u64(on ? __builtin_ia32_readeflags_u64() | ALIGNMENT_CHECK_FLAG : __builtin_ia32_readeflags_u64() & ~(uint64_t)ALIGNMENT_CHECK_FLAG)
+#else
+#define ALIGNMENT_CHECK(on)                                                                                                                \
+    __builtin_ia32_writeeflags_u32(on ? __builtin_ia32_readeflags_u32() | ALIGNMENT_CHECK_FLAG : __builtin_ia32_readeflags_u32() & ~(uint32_t)ALIGNMENT_CHECK_FLAG)
+#endif
+#else
+#define ALIGNMENT_CHECK(on) ((void)(on))
+#endif
+
 static int failed(const prefix_t *prefix, int check, size_t size, size_t detail)
 {
+    ALIGNMENT_CHECK(false);
 #ifndef MEM_FREESTANDING
     printf("prefix check %d (base %d): size %zu, detail %zu\n", check, prefix->base, size, detail);
 #else
@@ -188,8 +206,12 @@ static int failed(const prefix_t *prefix, int check, size_t size, size_t detail)
     return prefix->base + check;
 }
 
-/* A copy of `size` bytes, from and to unaligned addresses and aligned ones, and onto itself (IR.md: the ranges of a
- * copy are the same or do not overlap). */
+/* Address residues the checks take, enough for every alignment up to 8 that accesses may need. */
+enum { RESIDUES = 8 };
+
+/* A copy of `size` bytes, from and to unaligned addresses and aligned ones, the source agreeing with the destination
+ * in its low bits, one past it, or three times as far, and onto itself (IR.md: the ranges of a copy are the same or do
+ * not overlap). */
 static bool check_copy(transfer_n_t variable, transfer_t constant, size_t size)
 {
     prepare(buffer, 1);
@@ -200,13 +222,14 @@ static bool check_copy(transfer_n_t variable, transfer_t constant, size_t size)
         constant(buffer + GUARD + 1, buffer + GUARD + 1);
     if (!same(buffer, expected, AREA))
         return false;
-    for (size_t shift = 0; shift < 4; shift++) {
+    for (size_t shift = 0; shift < 3 * RESIDUES; shift++) {
         prepare(buffer, 1);
         prepare(other, 2);
         prepare(expected, 2);
-        unsigned char *dst = other + GUARD + shift, *src = buffer + GUARD + 3 * shift;
+        size_t at = shift % RESIDUES, kind = shift / RESIDUES;
+        unsigned char *dst = other + GUARD + at, *src = buffer + GUARD + (kind == 0 ? at : kind == 1 ? at + 1 : 3 * at);
         for (size_t i = 0; i < size; i++)
-            expected[GUARD + shift + i] = src[i];
+            expected[GUARD + at + i] = src[i];
         if (variable)
             variable(dst, src, size);
         else
@@ -217,37 +240,45 @@ static bool check_copy(transfer_n_t variable, transfer_t constant, size_t size)
     return true;
 }
 
-/* A move of `size` bytes within one buffer, the destination before, at and after the source. */
+/* A move of `size` bytes within one buffer, the destination before, at and after the source, the source at every
+ * residue. */
 static bool check_move(transfer_n_t variable, transfer_t constant, size_t size)
 {
-    static const int deltas[] = {-33, -17, -16, -9, -8, -3, -1, 0, 1, 3, 8, 9, 16, 17, 33};
-    for (size_t d = 0; d < sizeof deltas / sizeof deltas[0]; d++) {
-        prepare(buffer, 3);
-        prepare(expected, 3);
-        unsigned char *src = buffer + 2 * GUARD, *dst = src + deltas[d];
-        for (size_t i = 0; i < size; i++)
-            expected[2 * GUARD + deltas[d] + (ptrdiff_t)i] = buffer[2 * GUARD + i];
-        if (variable)
-            variable(dst, src, size);
-        else
-            constant(dst, src);
-        if (!same(buffer, expected, AREA))
-            return false;
+    static const int deltas[] = {-33, -17, -16, -12, -9, -8, -4, -3, -1, 0, 1, 3, 4, 8, 9, 12, 16, 17, 33};
+    for (size_t at = 2 * GUARD; at < 2 * GUARD + RESIDUES; at++) {
+        for (size_t d = 0; d < sizeof deltas / sizeof deltas[0]; d++) {
+            prepare(buffer, 3);
+            prepare(expected, 3);
+            unsigned char *src = buffer + at, *dst = src + deltas[d];
+            for (size_t i = 0; i < size; i++)
+                expected[(ptrdiff_t)at + deltas[d] + (ptrdiff_t)i] = buffer[at + i];
+            if (variable)
+                variable(dst, src, size);
+            else
+                constant(dst, src);
+            if (!same(buffer, expected, AREA))
+                return false;
+        }
     }
     return true;
 }
 
+/* A fill of `size` bytes from every residue. */
 static bool check_fill(fill_n_t variable, fill_t constant, size_t size, int value)
 {
-    prepare(buffer, 4);
-    prepare(expected, 4);
-    for (size_t i = 0; i < size; i++)
-        expected[GUARD + 1 + i] = (unsigned char)value;
-    if (variable)
-        variable(buffer + GUARD + 1, value, size);
-    else
-        constant(buffer + GUARD + 1, value);
-    return same(buffer, expected, AREA);
+    for (size_t at = 0; at < RESIDUES; at++) {
+        prepare(buffer, 4);
+        prepare(expected, 4);
+        for (size_t i = 0; i < size; i++)
+            expected[GUARD + at + i] = (unsigned char)value;
+        if (variable)
+            variable(buffer + GUARD + at, value, size);
+        else
+            constant(buffer + GUARD + at, value);
+        if (!same(buffer, expected, AREA))
+            return false;
+    }
+    return true;
 }
 
 static int32_t compare_call(compare_n_t variable, compare_t constant, const void *a, const void *b, size_t size)
@@ -256,33 +287,48 @@ static int32_t compare_call(compare_n_t variable, compare_t constant, const void
 }
 
 /* A three-way compare (`equality`: the 1 or 0 of equal ranges) of equal ranges and of ranges whose first difference
- * is at the start, the middle or the end, the bytes after it ordered the other way. */
-static bool check_compare(compare_n_t variable, compare_t constant, size_t size, bool equality)
+ * is at the start, the middle or the end, the bytes after it ordered the other way; the ranges at `a_at` and `b_at`
+ * bytes past the guard. */
+static bool check_compare_at(compare_n_t variable, compare_t constant, size_t size, bool equality, size_t a_at, size_t b_at)
 {
     prepare(buffer, 5);
     for (size_t i = 0; i < AREA; i++)
         other[i] = buffer[i];
-    const unsigned char *a = buffer + GUARD + 1, *b = other + GUARD + 2;
+    const unsigned char *a = buffer + GUARD + a_at, *b = other + GUARD + b_at;
     for (size_t i = 0; i < size + 8; i++)
-        other[GUARD + 2 + i] = buffer[GUARD + 1 + i];
+        other[GUARD + b_at + i] = buffer[GUARD + a_at + i];
     int32_t result = compare_call(variable, constant, a, b, size);
     if (equality ? result != 1 : result != 0)
         return false;
     size_t positions[] = {0, size / 2, size ? size - 1 : 0};
     for (size_t p = 0; size && p < 3; p++) {
         size_t at = positions[p];
-        buffer[GUARD + 1 + at] = 0x80;
-        other[GUARD + 2 + at] = 0x01;
+        buffer[GUARD + a_at + at] = 0x80;
+        other[GUARD + b_at + at] = 0x01;
         for (size_t i = at + 1; i < size; i++) {
-            buffer[GUARD + 1 + i] = 0x00;
-            other[GUARD + 2 + i] = 0xFF;
+            buffer[GUARD + a_at + i] = 0x00;
+            other[GUARD + b_at + i] = 0xFF;
         }
         int32_t above = compare_call(variable, constant, a, b, size), below = compare_call(variable, constant, b, a, size);
         if (equality ? above != 0 || below != 0 : sign(above) != 1 || sign(below) != -1)
             return false;
         for (size_t i = at; i < size; i++)
-            other[GUARD + 2 + i] = buffer[GUARD + 1 + i];
+            other[GUARD + b_at + i] = buffer[GUARD + a_at + i];
     }
+    return true;
+}
+
+/* The same with the ranges disagreeing in their low address bits (in the lowest, or only above 2 and 4), and agreeing
+ * at every residue. */
+static bool check_compare(compare_n_t variable, compare_t constant, size_t size, bool equality)
+{
+    static const size_t disagreeing[][2] = {{1, 2}, {1, 3}, {1, 5}};
+    for (size_t d = 0; d < sizeof disagreeing / sizeof disagreeing[0]; d++)
+        if (!check_compare_at(variable, constant, size, equality, disagreeing[d][0], disagreeing[d][1]))
+            return false;
+    for (size_t at = 0; at < RESIDUES; at++)
+        if (!check_compare_at(variable, constant, size, equality, at, at))
+            return false;
     return true;
 }
 
@@ -390,7 +436,9 @@ static int mem_check(void)
 {
     const prefix_t prefixes[] = {PREFIX(p, 0, false), PREFIX(r, 30, true), PREFIX(z, 60, false)};
     for (size_t p = 0; p < sizeof prefixes / sizeof prefixes[0]; p++) {
+        ALIGNMENT_CHECK(true);
         int result = check_prefix(&prefixes[p]);
+        ALIGNMENT_CHECK(false);
         if (result)
             return result;
     }

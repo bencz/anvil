@@ -771,7 +771,7 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | `ANVIL_FEATURE_PPC_FPCVT` | `fpcvt` | | `fcfids`/`fcfidu`/`fctiwuz`/`fctiduz` |
 | `ANVIL_FEATURE_PPC_FSQRT` | `fsqrt` | | `fsqrt(s)` (`ppc_vector.c`) |
 | `ANVIL_FEATURE_PPC_ISEL` | `isel` | | `isel` selects (a 0 arm needs no register) |
-| `ANVIL_FEATURE_PPC_ISA207` | `isa-v207-instructions` | | little-endian integer accesses at any address (`misaligned_access_features` of ppc64le, which is `aligned_access_only` without it: bytes loaded one by one become one load) |
+| `ANVIL_FEATURE_PPC_ISA207` | `isa-v207-instructions` | | little-endian integer accesses at any address (`misaligned_access_features` of ppc64le, which needs aligned doublewords (`aligned_access_bytes` 8) without it: bytes loaded one by one become one load) |
 | `ANVIL_FEATURE_PPC_ISA300` | `isa-v30-instructions` | isa-v207-instructions | `maddld`, `cnttzw`/`cnttzd`, `modsw`/`modsd`/`moduw`/`modud`, `extswsli` |
 | `ANVIL_FEATURE_PPC_ISA310` | `isa-v31-instructions` | isa-v30-instructions | `brw`/`brd`, `setbc`/`setbcr`/`setnbc`/`setnbcr` compare values and selects of 0 and 1 or -1 |
 | `ANVIL_FEATURE_PPC_POPCNTB` | `popcntb` | | `popcntb` population counts |
@@ -3117,7 +3117,7 @@ typedef struct {
     anvil_cpu_features_t ieee_features;        // CPU features the IEEE formats need
     anvil_cpu_features_t exact_float_features; // CPU features under which floating loads, stores and copies keep every bit pattern
     anvil_cpu_features_t inexact_float_features; // CPU features under which they do not (m68k's FPU)
-    bool aligned_access_only; // Scalar accesses wider than a byte only at a multiple of their size,
+    uint8_t aligned_access_bytes; // Scalar accesses wider than a byte only at a multiple of the smaller of their size and this (0: anywhere),
     anvil_cpu_features_t misaligned_access_features; // unless the CPU has these features
     // ... address and loop forms, syntax, data layout and convention rules (doc/BACKENDS.md, "Architecture Information")
 } anvil_arch_info_t;
@@ -3137,7 +3137,7 @@ loop and layout fields, doc/BACKENDS.md "Architecture Information").
 `anvil_ctx_get_arch_info(ctx)` answers for the context's CPU: the scaled
 indexes a CPU feature adds (`index_scale_features`) are in its
 `index_scales`, and a CPU with every feature of `misaligned_access_features`
-clears `aligned_access_only` (m68k: the 68020 and later, and ColdFire, take
+clears `aligned_access_bytes` (m68k: the 68020 and later, and ColdFire, take
 misaligned accesses; ppc64le from POWER8), while `anvil_arch_get_info(arch)` gives the architecture's
 row; `anvil_arch_index_scale_folds(info, features, scale)` tells whether
 base + index * `scale` folds into an access for a feature set.  The context

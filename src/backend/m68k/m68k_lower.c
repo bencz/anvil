@@ -19,7 +19,7 @@ typedef struct {
     anvil_ir_lower_t base;
     const anvil_m68k_abi_t *abi;
     anvil_cpu_features_t features;
-    bool aligned_access_only;  /* anvil_arch_info_t.aligned_access_only for the CPU */
+    unsigned aligned_access_bytes; /* anvil_arch_info_t.aligned_access_bytes for the CPU */
     /* SRET result: in registers (RET loads it from sret_object) or written
      * through the hidden pointer, which RET returns. */
     bool sret_in_regs;
@@ -298,7 +298,7 @@ static bool m68k_add_ret_values(m68k_lower_t *lower, anvil_mir_vreg_t first, anv
  * least 4-aligned, anvil_agg_frame_object) the bytes are copied through. */
 static bool m68k_needs_aligned_copy(const m68k_lower_t *lower, const m68k_agg_plan_t *plan)
 {
-    return plan->align < 2 && lower->aligned_access_only;
+    return plan->align < lower->aligned_access_bytes;
 }
 
 static anvil_mir_vreg_t m68k_aligned_copy(m68k_lower_t *lower, const m68k_agg_plan_t *plan)
@@ -672,7 +672,9 @@ anvil_mir_func_t *anvil_m68k_lower_func_to_mir(anvil_func_t *func)
     lower.abi = &anvil_m68k_sysv_abi;
     lower.features = anvil_ctx_get_cpu_features(func->owner_ctx);
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(func->owner_ctx);
-    lower.aligned_access_only = !arch || arch->aligned_access_only;
+    if (!arch)
+        arch = anvil_arch_get_info(ANVIL_ARCH_M68K);
+    lower.aligned_access_bytes = arch->aligned_access_bytes;
     lower.base.func = func;
     lower.base.vreg_for_type = ir_vreg_for_type;
     lower.base.lower_params = ir_lower_params;

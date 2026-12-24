@@ -157,10 +157,20 @@ if [ "$(uname -m)" = x86_64 ]; then
     native i386 i386 i386 -m32
     native i386-i486 i386 i486 -m32
     native i386-pentium4 i386 - -m32
+    # The lowering for accesses aligned to 4 and to 8 (no target needs them yet), run where misaligned ones work, and
+    # checked by the CPU where every access it makes is of at most that many bytes (EFLAGS.AC: the 486's are at most
+    # 4, x86-64's scalars at most 8).  The 386 has no vector unit: its accesses stop at 4 bytes below an alignment of 8.
+    native x86_64-aligned4 x86_64/4 -
+    native x86_64-aligned8 x86_64/8 - -DMEM_RUNTIME_ALIGNMENT_CHECK
+    native i386-aligned4 i386/4 i486 -m32 -DMEM_RUNTIME_ALIGNMENT_CHECK
+    native i386-aligned8 i386/8 - -m32
+    native i386-386-aligned8 i386/8 i386 -m32 -DMEM_RUNTIME_ALIGNMENT_CHECK
 fi
 emulated aarch64 aarch64 - - aarch64-linux-gnu aarch64 "$lld"
 emulated ppc32 ppc32 - - powerpc-linux-gnu ppc "$lld"
 emulated ppc32-g4 ppc32 g4 7400 powerpc-linux-gnu ppc "$lld"
+# Big-endian words of 8 bytes under the alignment check of the loops.
+emulated ppc64-aligned8 ppc64/8 - - powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
 # ld.lld does not link the ELFv1 ABI.
 emulated ppc64 ppc64 - - powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
 emulated ppc64-power8 ppc64 power8 power8 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1

@@ -2270,9 +2270,10 @@ and the core's own target policy:
 `syntax` (the one assembly syntax printed), `wide_scalar_align` (the ABI
 alignment of 64-bit integers and doubles: four on i386, two on m68k),
 `max_scalar_align` (a cap on every scalar's and pointer's alignment: two on
-m68k; 0 for none), `aligned_access_only` (a scalar access wider than a byte
+m68k; 0 for none), `aligned_access_bytes` (a scalar access wider than a byte
 faults, or traps to the system's alignment handler, at an address that is not
-a multiple of its size, unless the CPU has the features of
+a multiple of the smaller of its size and this many bytes: two on m68k, eight
+on ppc64le, 0 for none; unless the CPU has the features of
 `misaligned_access_features`, which `anvil_ctx_get_arch_info` folds in for the
 context's CPU: m68k without `ANVIL_FEATURE_M68K_UNALIGNED`, ppc64le without
 `ANVIL_FEATURE_PPC_ISA207`; elsewhere any byte, x86 at any address, ARM64 in
@@ -3923,11 +3924,13 @@ suite compares with `-fexcess-precision=fast` there.
 
 The 68000, 68010 and CPU32 raise an address error on a word or long access at
 an odd address; the 68020 and later and ColdFire do not
-(`ANVIL_FEATURE_M68K_UNALIGNED`, `anvil_arch_info_t.aligned_access_only`).
+(`ANVIL_FEATURE_M68K_UNALIGNED`, `anvil_arch_info_t.aligned_access_bytes`
+is 2 on the others).
 The psABI keeps every scalar wider than a byte 2-aligned, so the backend's
 own word accesses are to aligned addresses; the block memory operations'
-expansion accesses ranges no wider than their alignment (doc/IR.md, "Block
-Memory Operations"); by-value aggregates of alignment 1 the backend reads
+expansion keeps its accesses wider than a byte even, its loops checking
+unaligned ranges when they run (doc/IR.md, "Block Memory Operations");
+by-value aggregates of alignment 1 the backend reads
 and writes in words: on the models without the feature such an argument is first copied
 byte by byte into a 4-aligned frame object, and such a result returned in
 d0:d1 is stored there and copied out byte by byte

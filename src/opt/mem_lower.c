@@ -34,7 +34,7 @@ typedef struct {
     bool vector_splat;       /* the target splats an i8 into `vector` */
     bool big_endian;
     unsigned increment_bytes; /* the widest access that advances its base (anvil_arch_info_t), 0 for none */
-    bool aligned_access_only; /* anvil_arch_info_t.aligned_access_only for the context's CPU */
+    unsigned aligned_access_bytes; /* anvil_arch_info_t.aligned_access_bytes for the context's CPU */
 } mem_target_t;
 
 typedef struct {
@@ -114,15 +114,25 @@ static unsigned mem_plan_chunks(const mem_target_t *t, uint64_t size, unsigned u
     return count;
 }
 
-/* What a target whose scalar accesses must be aligned accesses ranges `align`-aligned through: no access wider than
- * that alignment, no vector below its width.  Its chunks then start at multiples of their width when they do not
- * overlap. */
+/* The alignment an access of `width` bytes needs where accesses must sit at multiples of the smaller of their size and
+ * `required` (0: none). */
+static unsigned mem_needed_alignment(unsigned width, unsigned required)
+{
+    return required && required < width ? required : required ? width : 1;
+}
+
+/* What a target whose scalar accesses must be aligned (an access at a multiple of the smaller of its size and
+ * `aligned_access_bytes`) accesses ranges `align`-aligned through: no access or vector of a width that alignment does
+ * not meet. */
 static mem_target_t mem_aligned_target(const mem_target_t *t, size_t align)
 {
     mem_target_t aligned = *t;
-    while (aligned.word > 1 && align % aligned.word)
+    unsigned required = t->aligned_access_bytes;
+    if (!required)
+        return aligned;
+    while (aligned.word > 1 && align % mem_needed_alignment(aligned.word, required))
         aligned.word /= 2;
-    if (align % MEM_VECTOR_BYTES) {
+    if (align % mem_needed_alignment(MEM_VECTOR_BYTES, required)) {
         aligned.vector = NULL;
         aligned.vector_splat = false;
     }
@@ -300,7 +310,7 @@ static anvil_value_t *mem_address(mem_emit_t *e, anvil_value_t *base, anvil_valu
 
 /* The accesses carry their types' natural alignment: the IR has no smaller one.  On a target that takes misaligned
  * scalar accesses (and the vector ones the cost hooks accept) they are at any byte offset; on one that does not, at
- * a multiple of their size (mem_aligned_target, doc/IR.md). */
+ * the alignment it requires (mem_aligned_target, mem_split_alignment, doc/IR.md). */
 static anvil_value_t *mem_load(mem_emit_t *e, anvil_value_t *base, anvil_value_t *offset, unsigned bytes)
 {
     anvil_type_t *type = mem_access_type(e->t, bytes);
@@ -651,17 +661,16 @@ static void mem_backward_loop(mem_emit_t *e, anvil_value_t *dst, anvil_value_t *
     }
 }
 
-/* A compare in a loop: words while they are equal, then bytes from the first word that differs (or the rest) to the
- * first byte that differs; the result, a PHI at the start of `rest`. */
-static anvil_value_t *mem_compare_loop(mem_emit_t *e, anvil_value_t *a, anvil_value_t *b, anvil_value_t *size, anvil_block_t *rest)
+/* A compare in a loop over the `size` bytes: words while they are equal (where `words`), then bytes from the first
+ * word that differs (or the rest) to the first byte that differs, its difference into `result` at `rest`; when all are
+ * equal, 0 into `result` at `rest`, or a branch to `equal` where it is not NULL.  Continues in `rest`. */
+static void mem_compare_loop(mem_emit_t *e, anvil_value_t *a, anvil_value_t *b, anvil_value_t *size, bool words, anvil_block_t *equal,
+                             anvil_instr_t *result, anvil_block_t *rest)
 {
     anvil_type_t *i1 = e->t->ctx->type_i1, *i32 = e->t->ctx->type_i32;
     unsigned word = e->t->word;
-    /* A volatile compare reads each byte once: the byte loop alone, no word read again byte by byte. */
-    bool words = !e->is_volatile;
     anvil_block_t *entry = e->block;
     anvil_block_t *bytes = mem_block(e, "mem.bytes"), *byte_body = mem_block(e, "mem.byte"), *byte_next = mem_block(e, "mem.next");
-    anvil_instr_t *result = mem_phi(e, rest, i32, 2);
     anvil_instr_t *from = mem_phi(e, bytes, e->t->iptr, words ? 3 : 2);
     if (words) {
         anvil_block_t *head = mem_block(e, "mem.loop"), *body = mem_block(e, "mem.body"), *next = mem_block(e, "mem.next");
@@ -688,8 +697,9 @@ static anvil_value_t *mem_compare_loop(mem_emit_t *e, anvil_value_t *a, anvil_va
     }
     e->block = bytes;
     anvil_value_t *position = from ? from->result : NULL;
-    mem_incoming(e, result, mem_const(e, i32, 0), bytes);
-    mem_cond_branch(e, mem_binary(e, ANVIL_OP_CMP_ULT, i1, position, size), byte_body, rest);
+    if (!equal)
+        mem_incoming(e, result, mem_const(e, i32, 0), bytes);
+    mem_cond_branch(e, mem_binary(e, ANVIL_OP_CMP_ULT, i1, position, size), byte_body, equal ? equal : rest);
     e->block = byte_body;
     anvil_value_t *p = mem_load(e, a, position, 1), *q = mem_load(e, b, position, 1);
     anvil_value_t *difference = mem_binary(e, ANVIL_OP_SUB, i32, mem_resize(e, p, i32), mem_resize(e, q, i32));
@@ -699,7 +709,155 @@ static anvil_value_t *mem_compare_loop(mem_emit_t *e, anvil_value_t *a, anvil_va
     mem_incoming(e, from, mem_offset(e, position, 1), byte_next);
     mem_branch(e, bytes);
     e->block = rest;
-    return result ? result->result : NULL;
+}
+
+/* The `edge` bytes, fewer than `required` (a power of two), between the destination's start and its first multiple of
+ * `required` (`from_end` false), or from its last multiple to its end, the destination then being that multiple and
+ * `edge` the offset of its end: each power of two of `edge` once, the smallest first, so that the b bytes of each sit at
+ * a multiple of b (from the start at edge & (b - 1), from the end at edge & -2b).  Continues in `rest`. */
+static void mem_edge(mem_emit_t *e, anvil_op_t op, anvil_value_t *dst, anvil_value_t *src, mem_fill_t *fill, anvil_value_t *edge, unsigned required,
+                     bool from_end, anvil_block_t *rest)
+{
+    anvil_type_t *iptr = e->t->iptr, *i1 = e->t->ctx->type_i1;
+    /* Every part's fill value before the first branch, so that each dominates the parts that store it. */
+    for (unsigned bytes = 1; op == ANVIL_OP_MEM_FILL && bytes < required; bytes *= 2)
+        mem_fill_value(e, fill, mem_access_width(e->t, bytes, mem_unit(e->t, op) == MEM_VECTOR_BYTES));
+    for (unsigned bytes = 1; bytes < required && !e->failed; bytes *= 2) {
+        anvil_block_t *once = mem_block(e, "mem.part"), *after = bytes * 2 < required ? mem_block(e, "mem.edge") : rest;
+        anvil_value_t *bit = mem_binary(e, ANVIL_OP_AND, iptr, edge, mem_const(e, iptr, bytes));
+        mem_cond_branch(e, mem_binary(e, ANVIL_OP_CMP_NE, i1, bit, mem_const(e, iptr, 0)), once, after);
+        e->block = once;
+        int64_t mask = from_end ? -(int64_t)(2 * bytes) : (int64_t)bytes - 1;
+        mem_step(e, op, dst, src, fill, mem_binary(e, ANVIL_OP_AND, iptr, edge, mem_const(e, iptr, mask)), bytes);
+        mem_branch(e, after);
+        e->block = after;
+    }
+}
+
+/* The bytes below the alignment accesses need: aligned_access_bytes - 1. */
+static anvil_value_t *mem_alignment_mask(mem_emit_t *e)
+{
+    return mem_const(e, e->t->iptr, (int64_t)e->t->aligned_access_bytes - 1);
+}
+
+typedef struct {
+    anvil_value_t *edge;
+    anvil_block_t *aligned;   /* the edge's bytes, then the rest at the alignment */
+    anvil_block_t *unaligned; /* the narrow expansion throughout */
+} mem_alignment_split_t;
+
+/* Where scalar accesses must be aligned (`aligned_access_bytes`, a power of two) and the ranges are not known to be,
+ * the part of a loop expansion chosen when it runs: `edge` is the destination's bytes from its start up to its first
+ * aligned address (`from_end` false) or from its last one to its end; the expansion goes on in `aligned` where the
+ * edge is within the `size` and the ranges agree below that alignment (`src` NULL: a fill), in `unaligned`
+ * otherwise. */
+static void mem_split_alignment(mem_emit_t *e, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size, bool from_end, mem_alignment_split_t *split)
+{
+    anvil_type_t *iptr = e->t->iptr, *i1 = e->t->ctx->type_i1;
+    anvil_value_t *mask = mem_alignment_mask(e);
+    anvil_value_t *start = mem_unary(e, ANVIL_OP_PTRTOINT, iptr, dst);
+    /* From the start (-dst) & mask, the bytes up to the next multiple; from the end (dst + size) & mask, those past
+     * the last one. */
+    anvil_value_t *edge = from_end ? mem_binary(e, ANVIL_OP_ADD, iptr, start, size) : mem_binary(e, ANVIL_OP_SUB, iptr, mem_const(e, iptr, 0), start);
+    split->edge = mem_binary(e, ANVIL_OP_AND, iptr, edge, mask);
+    split->aligned = mem_block(e, "mem.align");
+    split->unaligned = mem_block(e, "mem.unaligned");
+    anvil_block_t *agree = src ? mem_block(e, "mem.agree") : split->aligned;
+    mem_cond_branch(e, mem_binary(e, ANVIL_OP_CMP_ULE, i1, split->edge, size), agree, split->unaligned);
+    if (!src)
+        return;
+    e->block = agree;
+    anvil_value_t *apart = mem_binary(e, ANVIL_OP_XOR, iptr, start, mem_unary(e, ANVIL_OP_PTRTOINT, iptr, src));
+    anvil_value_t *agreeing = mem_binary(e, ANVIL_OP_CMP_EQ, i1, mem_binary(e, ANVIL_OP_AND, iptr, apart, mask), mem_const(e, iptr, 0));
+    mem_cond_branch(e, agreeing, split->aligned, split->unaligned);
+}
+
+/* The ranges past a forward edge of `edge` bytes. */
+static void mem_past_edge(mem_emit_t *e, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size, anvil_value_t *edge,
+                          anvil_value_t **rest_dst, anvil_value_t **rest_src, anvil_value_t **rest_size)
+{
+    *rest_dst = mem_address(e, dst, edge, NULL);
+    *rest_src = src ? mem_address(e, src, edge, NULL) : NULL;
+    *rest_size = mem_binary(e, ANVIL_OP_SUB, e->t->iptr, size, edge);
+}
+
+/* A copy, a fill or a forward move over the `size` bytes of ranges below the alignment their accesses need: the
+ * narrow target's loop (e->t) where the split finds them unaligned, otherwise the edge up to the destination's aligned
+ * address and the `wide` target's loop from there (each part of b bytes of the edge sits at a multiple of b, so the
+ * wide target's accesses of it are aligned); continues in `rest`. */
+static void mem_forward_aligning(mem_emit_t *e, const mem_target_t *wide, anvil_op_t op, anvil_value_t *dst, anvil_value_t *src,
+                                 const mem_fill_t *fill, anvil_value_t *size, anvil_block_t *rest)
+{
+    const mem_target_t *narrow = e->t;
+    anvil_value_t *byte = fill ? fill->byte : NULL;
+    mem_alignment_split_t split;
+    mem_split_alignment(e, dst, src, size, false, &split);
+    e->block = split.unaligned;
+    mem_fill_t bytes_fill = {.byte = byte};
+    mem_forward_loop(e, op, dst, src, &bytes_fill, size, MEM_LOOP_UNITS * mem_unit(narrow, op), rest);
+    e->block = split.aligned;
+    anvil_block_t *aligned = mem_block(e, "mem.aligned");
+    mem_fill_t edge_fill = {.byte = byte}, wide_fill = {.byte = byte};
+    e->t = wide;
+    mem_edge(e, op, dst, src, &edge_fill, split.edge, narrow->aligned_access_bytes, false, aligned);
+    e->block = aligned;
+    anvil_value_t *rest_dst, *rest_src, *rest_size;
+    mem_past_edge(e, dst, src, size, split.edge, &rest_dst, &rest_src, &rest_size);
+    mem_forward_loop(e, op, rest_dst, rest_src, &wide_fill, rest_size, MEM_LOOP_UNITS * mem_unit(wide, op), rest);
+    e->t = narrow;
+}
+
+/* The same for a move from the end: the edge past the destination's last aligned address first; where unaligned, the
+ * narrow target no wider than the size's alignment (`size_align`) keeps the end's accesses aligned.  Ranges known
+ * aligned (`ranges_aligned`) need no split: the edge is the size's bytes below the alignment, within the size. */
+static void mem_backward_aligning(mem_emit_t *e, const mem_target_t *wide, anvil_value_t *dst, anvil_value_t *src, anvil_value_t *size,
+                                  bool ranges_aligned, size_t size_align, anvil_block_t *rest)
+{
+    const mem_target_t *narrow = e->t;
+    unsigned required = narrow->aligned_access_bytes;
+    anvil_value_t *edge = NULL;
+    if (ranges_aligned) {
+        edge = mem_binary(e, ANVIL_OP_AND, narrow->iptr, size, mem_alignment_mask(e));
+    } else {
+        mem_alignment_split_t split;
+        mem_split_alignment(e, dst, src, size, true, &split);
+        e->block = split.unaligned;
+        mem_target_t from_end = mem_aligned_target(narrow, size_align);
+        e->t = &from_end;
+        mem_backward_loop(e, dst, src, size, MEM_LOOP_UNITS * mem_unit(&from_end, ANVIL_OP_MEM_MOVE), rest);
+        e->t = narrow;
+        e->block = split.aligned;
+        edge = split.edge;
+    }
+    anvil_block_t *aligned = mem_block(e, "mem.aligned");
+    anvil_value_t *start = mem_binary(e, ANVIL_OP_SUB, narrow->iptr, size, edge);
+    anvil_value_t *edge_dst = mem_address(e, dst, start, NULL), *edge_src = mem_address(e, src, start, NULL);
+    e->t = wide;
+    mem_edge(e, ANVIL_OP_MEM_MOVE, edge_dst, edge_src, NULL, edge, required, true, aligned);
+    e->block = aligned;
+    mem_backward_loop(e, dst, src, start, MEM_LOOP_UNITS * mem_unit(wide, ANVIL_OP_MEM_MOVE), rest);
+    e->t = narrow;
+}
+
+/* A compare over the `size` bytes of ranges below the alignment their accesses need: bytes where the split finds them
+ * unaligned, otherwise the bytes up to the first one's aligned address, then the `wide` target's words from there. */
+static void mem_compare_aligning(mem_emit_t *e, const mem_target_t *wide, anvil_value_t *a, anvil_value_t *b, anvil_value_t *size,
+                                 anvil_instr_t *result, anvil_block_t *rest)
+{
+    const mem_target_t *narrow = e->t;
+    mem_alignment_split_t split;
+    mem_split_alignment(e, a, b, size, false, &split);
+    e->block = split.unaligned;
+    mem_compare_loop(e, a, b, size, narrow->word > 1, NULL, result, rest);
+    e->block = split.aligned;
+    anvil_block_t *aligned = mem_block(e, "mem.aligned");
+    mem_compare_loop(e, a, b, split.edge, false, aligned, result, rest);
+    e->block = aligned;
+    anvil_value_t *rest_a, *rest_b, *rest_size;
+    mem_past_edge(e, a, b, size, split.edge, &rest_a, &rest_b, &rest_size);
+    e->t = wide;
+    mem_compare_loop(e, rest_a, rest_b, rest_size, true, NULL, result, rest);
+    e->t = narrow;
 }
 
 /* Whether every reader of a compare's result tests it against zero for equality. */
@@ -850,15 +1008,20 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
         .src_align = op->source_alignment ? op->source_alignment : 1,
         .equality_only = op->op == ANVIL_OP_MEM_COMPARE && mem_equality_only(func, op->result),
     };
+    /* Where accesses must be aligned: the target the ranges' alignment allows, and whether a loop chooses a wider one
+     * when it runs (`aligning`); `wide` is the target no alignment restricts. */
+    const mem_target_t *wide = t;
+    unsigned required = t->aligned_access_bytes;
+    size_t align = op->op == ANVIL_OP_MEM_FILL || request.src_align > request.dst_align ? request.dst_align : request.src_align;
+    bool aligning = required && align < required;
     mem_target_t aligned;
-    if (t->aligned_access_only) {
-        size_t align = op->op == ANVIL_OP_MEM_FILL || request.src_align > request.dst_align ? request.dst_align : request.src_align;
+    if (required) {
         aligned = mem_aligned_target(t, align);
         t = &aligned;
     }
     mem_chunk_t chunks[ANVIL_OPT_MEM_STRAIGHT_ACCESSES];
     unsigned unit = mem_unit(t, op->op);
-    bool overlap = !is_volatile && !t->aligned_access_only;
+    bool overlap = !is_volatile && !required;
     unsigned count = constant ? mem_plan_chunks(t, bytes, unit, overlap, chunks, ANVIL_OPT_MEM_STRAIGHT_ACCESSES) : 0;
     if (count <= ANVIL_OPT_MEM_STRAIGHT_ACCESSES)
         request.expansion_accesses = count;
@@ -906,7 +1069,15 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
         anvil_value_t *length = mem_resize(&e, size, t->iptr);
         unsigned step = MEM_LOOP_UNITS * unit, forward_step = step * mem_loop_copies(t, op->op);
         if (op->op == ANVIL_OP_MEM_COMPARE) {
-            result = mem_compare_loop(&e, dst, src, length, rest);
+            /* A volatile compare reads each byte once: the byte loop alone, no word read again byte by byte. */
+            bool words = !is_volatile && t->word > 1;
+            bool split_compare = aligning && !is_volatile;
+            anvil_instr_t *phi = mem_phi(&e, rest, ctx->type_i32, split_compare ? 5 : 2);
+            if (split_compare)
+                mem_compare_aligning(&e, wide, dst, src, length, phi, rest);
+            else
+                mem_compare_loop(&e, dst, src, length, words, NULL, phi, rest);
+            result = phi ? phi->result : NULL;
         } else if (op->op == ANVIL_OP_MEM_MOVE) {
             /* Backward when the destination starts inside the source: dst - src, unsigned, below the size. */
             anvil_value_t *distance = mem_binary(&e, ANVIL_OP_SUB, t->iptr, mem_unary(&e, ANVIL_OP_PTRTOINT, t->iptr, dst),
@@ -915,13 +1086,19 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
             anvil_block_t *backward = mem_block(&e, "mem.backward"), *forward = mem_block(&e, "mem.forward");
             mem_cond_branch(&e, inside, backward, forward);
             e.block = backward;
-            /* From the end: where accesses must be aligned, only as far as the size is a multiple of their width. */
-            mem_target_t from_end = t->aligned_access_only ? mem_aligned_target(t, constant ? (size_t)(bytes & (~bytes + 1)) : 1) : *t;
-            e.t = &from_end;
-            mem_backward_loop(&e, dst, src, length, MEM_LOOP_UNITS * mem_unit(&from_end, op->op), rest);
-            e.t = t;
+            /* From the end: where accesses must be aligned, the end itself must be, unless a constant size keeps it. */
+            size_t size_align = constant && bytes ? (size_t)(bytes & (~bytes + 1)) : 1;
+            if (required && (aligning || size_align < required))
+                mem_backward_aligning(&e, wide, dst, src, length, !aligning, size_align, rest);
+            else
+                mem_backward_loop(&e, dst, src, length, step, rest);
             e.block = forward;
-            mem_forward_loop(&e, op->op, dst, src, NULL, length, forward_step, rest);
+            if (aligning)
+                mem_forward_aligning(&e, wide, op->op, dst, src, NULL, length, rest);
+            else
+                mem_forward_loop(&e, op->op, dst, src, NULL, length, forward_step, rest);
+        } else if (aligning) {
+            mem_forward_aligning(&e, wide, op->op, dst, src, &fill, length, rest);
         } else {
             mem_forward_loop(&e, op->op, dst, src, &fill, length, forward_step, rest);
         }
@@ -961,7 +1138,9 @@ static bool mem_target(anvil_ctx_t *ctx, mem_target_t *t)
     t->vector_splat = t->vector && anvil_vector_operation_cost(ctx, ANVIL_OP_SPLAT, vector);
     t->big_endian = arch->endian == ANVIL_ENDIAN_BIG;
     t->increment_bytes = arch->address_increments ? arch->address_increment_bytes : 0;
-    t->aligned_access_only = arch->aligned_access_only;
+    /* No access is wider than the vector, or the word without one: past the alignment the widest needs, none matters. */
+    unsigned widest = t->vector ? MEM_VECTOR_BYTES : t->word;
+    t->aligned_access_bytes = arch->aligned_access_bytes ? mem_needed_alignment(widest, arch->aligned_access_bytes) : 0;
     return t->byte_ptr != NULL;
 }
 

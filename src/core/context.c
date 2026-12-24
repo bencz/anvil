@@ -289,7 +289,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .wide_scalar_align = 8,
         /* Before ISA 2.07 (POWER8) a little-endian access that is not
          * aligned takes an alignment interrupt. */
-        .aligned_access_only = true,
+        .aligned_access_bytes = 8,
         .misaligned_access_features = ANVIL_FEATURE_PPC_ISA207,
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
@@ -360,8 +360,8 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .wide_scalar_align = 2,
         .max_scalar_align = 2,
         /* The 68000, 68010 and CPU32 raise an address error on a word or
-         * long access at an odd address. */
-        .aligned_access_only = true,
+         * long access at an odd address; at an even one either is fine. */
+        .aligned_access_bytes = 2,
         .misaligned_access_features = ANVIL_FEATURE_M68K_UNALIGNED,
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     }
@@ -1035,7 +1035,9 @@ const anvil_arch_info_t *anvil_ctx_get_arch_info(anvil_ctx_t *ctx)
                 info.index_scales |= (uint8_t)(1u << log2);
         anvil_cpu_features_t misaligned = info.misaligned_access_features;
         if (misaligned && (ctx->cpu_features & misaligned) == misaligned)
-            info.aligned_access_only = false;
+            info.aligned_access_bytes = 0;
+        if (ctx->test_aligned_access_bytes)
+            info.aligned_access_bytes = ctx->test_aligned_access_bytes;
         ctx->arch_info = info;
         ctx->arch_info_arch = ctx->arch;
         ctx->arch_info_features = ctx->cpu_features;
@@ -1284,6 +1286,13 @@ void anvil_test_fail_alloc_after(anvil_ctx_t *ctx, size_t successes)
     if (!ctx) return;
     ctx->alloc_fail.enabled = true;
     ctx->alloc_fail.after = successes;
+}
+
+void anvil_test_set_aligned_access_bytes(anvil_ctx_t *ctx, uint8_t bytes)
+{
+    if (!ctx) return;
+    ctx->test_aligned_access_bytes = bytes;
+    ctx->arch_info_valid = false;
 }
 
 void anvil_test_disable_alloc_fail(anvil_ctx_t *ctx)

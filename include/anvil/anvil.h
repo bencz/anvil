@@ -457,13 +457,14 @@ typedef struct {
     uint8_t max_scalar_align;
     /* A scalar load or store wider than a byte faults (or traps to the
      * operating system's alignment handler, slowly) at an address that is
-     * not a multiple of its size, unless the CPU has every feature of
+     * not a multiple of the smaller of its size and aligned_access_bytes
+     * (a power of two; 0: at no address), unless the CPU has every feature of
      * misaligned_access_features (when not 0): anvil_ctx_get_arch_info
      * answers for the context's CPU, anvil_arch_get_info for the family's
      * least capable model.  Where accesses may be at any address, packed
      * members are accessed whole and bytes loaded one by one from
      * consecutive addresses may become one load. */
-    bool aligned_access_only;
+    uint8_t aligned_access_bytes;
     anvil_cpu_features_t misaligned_access_features;
     /* Calling conventions: under the ABIs in `abis` (ANVIL_ABI_BIT), the
      * default convention and those in `synonyms` (ANVIL_CC_BIT) mean `cc`,
@@ -1425,7 +1426,7 @@ bool anvil_alias_class_contains(const anvil_alias_class_t *outer, const anvil_al
 
 /* Zero alignment means the natural alignment of the accessed type; an integer
  * access may still be at any address where the CPU takes such accesses
- * (no anvil_arch_info_t.aligned_access_only for the context's CPU), as packed
+ * (no anvil_arch_info_t.aligned_access_bytes for the context's CPU), as packed
  * members and bytes assembled into one load are. An explicit alignment is a
  * caller guarantee and must be a power of two at least as large as the
  * natural alignment. Volatile accesses remain observable and ordered

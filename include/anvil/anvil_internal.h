@@ -799,6 +799,8 @@ struct anvil_ctx {
     anvil_arch_t arch_info_arch;
     anvil_cpu_features_t arch_info_features;
     bool arch_info_valid;
+    /* anvil_test_set_aligned_access_bytes (0: the descriptor's). */
+    uint8_t test_aligned_access_bytes;
     
     anvil_backend_t *backend;
     size_t vector_width_limit;  /* anvil_ctx_set_vector_width_limit */
@@ -1246,6 +1248,10 @@ void *anvil_ctx_realloc(anvil_ctx_t *ctx, void *ptr, size_t size);
 char *anvil_ctx_strdup(anvil_ctx_t *ctx, const char *str);
 void anvil_test_fail_alloc_after(anvil_ctx_t *ctx, size_t successes);
 void anvil_test_disable_alloc_fail(anvil_ctx_t *ctx);
+/* Tests only: anvil_ctx_get_arch_info answers `bytes` (a power of two) for
+ * aligned_access_bytes whatever the target and CPU, so that the lowerings it
+ * shapes run at alignments no target needs yet; 0 restores the descriptor's. */
+void anvil_test_set_aligned_access_bytes(anvil_ctx_t *ctx, uint8_t bytes);
 /* The same for a MachineIR function's passes (those allocating through
  * anvil_mir_calloc and anvil_mir_realloc: the flag-reader gathering, the
  * scheduler and its driver, the block placement, the verifier's register
