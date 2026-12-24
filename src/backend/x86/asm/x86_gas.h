@@ -168,8 +168,9 @@ typedef struct {
     unsigned frame_next;
 } x86_gas_t;
 
-/* The vector registers x86 names (xmm0 to xmm15). */
-#define X86_GAS_VECTOR_REGS 16
+/* The vector registers x86 names (xmm0 to xmm31; x86-64 allocates the
+ * upper sixteen with the EVEX forms, x86_sse_evex). */
+#define X86_GAS_VECTOR_REGS 32
 
 /* A general register's name at `bytes` (1, 2, 4 or 8; "?" out of range). */
 const char *x86_gas_gpr(int phys, int bytes);

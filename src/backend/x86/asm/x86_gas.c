@@ -77,7 +77,8 @@ static void emit_memory_compare(anvil_strbuf_t *code, const char *suffix, const 
  * bytes) and the vector registers by width (xmm, ymm); a register's
  * name is its operand without the %. */
 #define X86_VECTOR_NAMES(p) \
-    {p "0", p "1", p "2", p "3", p "4", p "5", p "6", p "7", p "8", p "9", p "10", p "11", p "12", p "13", p "14", p "15"}
+    {p "0",  p "1",  p "2",  p "3",  p "4",  p "5",  p "6",  p "7",  p "8",  p "9",  p "10", p "11", p "12", p "13", p "14", p "15", \
+     p "16", p "17", p "18", p "19", p "20", p "21", p "22", p "23", p "24", p "25", p "26", p "27", p "28", p "29", p "30", p "31"}
 
 static const char *const vector_operands[2][X86_GAS_VECTOR_REGS] = {X86_VECTOR_NAMES("%xmm"), X86_VECTOR_NAMES("%ymm")};
 static const char *const gpr_operands[4][16] = {

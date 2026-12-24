@@ -844,9 +844,10 @@ extension's instructions (the V13 CRC and crypto forms) marks its row.
 | `ANVIL_FEATURE_X86_AES`, `_PCLMUL`, `_SHA`, `_GFNI` | `aes`, `pclmul`, `sha`, `gfni` | sse2 | planned (C9) |
 | `ANVIL_FEATURE_X86_VAES` | `vaes` | avx2, aes | planned (C9) |
 | `ANVIL_FEATURE_X86_VPCLMULQDQ` | `vpclmulqdq` | avx, pclmul | planned (C9) |
-| `ANVIL_FEATURE_X86_AVX512F` | `avx512f` | avx2, fma, f16c | planned (C9) |
-| `ANVIL_FEATURE_X86_AVX512CD`, `_DQ`, `_VL`, `_VNNI`, `_IFMA`, `_VPOPCNTDQ` | `avx512cd`, `avx512dq`, `avx512vl`, `avx512vnni`, `avx512ifma`, `avx512vpopcntdq` | avx512f | planned (C9) |
-| `ANVIL_FEATURE_X86_AVX512BW` | `avx512bw` | avx512f | planned (C9) |
+| `ANVIL_FEATURE_X86_AVX512F` | `avx512f` | avx2, fma, f16c | with VL, BW and DQ (all four): the EVEX forms on xmm and ymm registers, xmm16 to xmm31 on x86-64 (`x86_sse_isa.c`, `X86_EVEX_FEATURES`) |
+| `ANVIL_FEATURE_X86_AVX512DQ`, `_VL` | `avx512dq`, `avx512vl` | avx512f | as AVX-512 F |
+| `ANVIL_FEATURE_X86_AVX512CD`, `_VNNI`, `_IFMA`, `_VPOPCNTDQ` | `avx512cd`, `avx512vnni`, `avx512ifma`, `avx512vpopcntdq` | avx512f | planned (C9) |
+| `ANVIL_FEATURE_X86_AVX512BW` | `avx512bw` | avx512f | as AVX-512 F |
 | `ANVIL_FEATURE_X86_AVX512BF16`, `_FP16`, `_VBMI`, `_VBMI2`, `_BITALG` | `avx512bf16`, `avx512fp16`, `avx512vbmi`, `avx512vbmi2`, `avx512bitalg` | avx512bw | planned (C9) |
 | `ANVIL_FEATURE_X86_AVXVNNI`, `_AVXIFMA`, `_AVXVNNIINT8` | `avxvnni`, `avxifma`, `avxvnniint8` | avx2 | planned (C9) |
 | `ANVIL_FEATURE_X86_AVX10_1` | `avx10.1` | the Sapphire Rapids AVX-512 set (F, CD, BW, DQ, VL, VNNI, BF16, FP16, VBMI, VBMI2, BITALG, VPOPCNTDQ, IFMA) | planned (C9) |

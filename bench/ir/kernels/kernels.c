@@ -20,6 +20,7 @@ bool bench_build_saxpy(bench_t *b);
 bool bench_build_dot8(bench_t *b);
 bool bench_build_dot16(bench_t *b);
 bool bench_build_tails(bench_t *b);
+bool bench_build_lanes64(bench_t *b);
 bool bench_build_blocks(bench_t *b);
 bool bench_build_fpmix(bench_t *b);
 bool bench_build_fpconst(bench_t *b);
@@ -58,7 +59,7 @@ const bench_kernel_t bench_kernels[] = {
     {"hinted", bench_build_hinted},
     {"convert", bench_build_convert},     {"widen", bench_build_widen},     {"narrow", bench_build_narrow},
     {"minmax", bench_build_minmax},       {"stride2", bench_build_stride2}, {"adjacent", bench_build_adjacent},
-    {"factors", bench_build_factors},
+    {"factors", bench_build_factors},     {"lanes64", bench_build_lanes64},
 };
 
 const size_t bench_num_kernels = sizeof(bench_kernels) / sizeof(bench_kernels[0]);

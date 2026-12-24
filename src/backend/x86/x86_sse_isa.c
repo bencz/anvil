@@ -4,7 +4,10 @@
  * vectors with its SSE features, most with a second row for 256-bit ones
  * with AVX (FP lanes) or AVX2 (integer lanes, and fneg/fabs, whose masks
  * are integer lanes); the lane widenings and narrowings stay at 128 bits.
- * With AVX every row prints in its VEX form.  The
+ * With AVX every row prints in its VEX form, and with the AVX-512 forms
+ * (X86_EVEX_FEATURES) in its EVEX one where an operand is a register only
+ * EVEX reaches (xmm16 to xmm31 and their ymm forms); the EVEX rows add what
+ * AVX-512 gives at 128 and 256 bits (512-bit rows: doc/REVIEW.md V1).  The
  * scalar rows on general registers (rotates, MULH, bit counts, byte swaps)
  * are x86-64's; i386 prices its scalar operations in x86_32_scalar.c. */
 #include "asm/x86_sse_vector.h"
@@ -43,8 +46,11 @@
 #define INT ANVIL_VECTOR_LANES_INT
 #define FP ANVIL_VECTOR_LANES_FP
 #define ANY ANVIL_VECTOR_LANES_ANY
+#define EVEX X86_EVEX_FEATURES
 #define V128 ANVIL_MIR_WIDTH(128)
 #define V256 ANVIL_MIR_WIDTH(256)
+/* The widths of the AVX-512 rows. */
+#define VEVEX (V128 | V256)
 
 /* An FP lane row at 128 bits, and its VEX.256 form (AVX). */
 #define FP_ROWS(op, bits, features, cost, mnemonic) \
@@ -157,6 +163,8 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     INT_ROWS(ANVIL_OP_SUB, 64, L, SSE2, 1, "psubq"),
     INT_ROWS(ANVIL_OP_MUL, 16, L, SSE2, 1, "pmullw"),
     INT_ROWS(ANVIL_OP_MUL, 32, L, SSE41, 2, "pmulld"),
+    /* Three micro-operations on the Intel cores, one on Zen 4. */
+    {ANVIL_OP_MUL, 64, INT, L, EVEX, 3, "pmullq", VEVEX, PLAIN},
     /* Saturating byte and word arithmetic. */
     INT_ROWS(ANVIL_OP_ADD_SAT_U, 8, L, SSE2, 1, "paddusb"),
     INT_ROWS(ANVIL_OP_ADD_SAT_U, 16, L, SSE2, 1, "paddusw"),
@@ -177,6 +185,7 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     {ANVIL_OP_SHR, 32, INT, L, AVX2, 1, "psrlvd", V128 | V256, PLAIN},
     {ANVIL_OP_SHR, 64, INT, L, AVX2, 1, "psrlvq", V128 | V256, PLAIN},
     {ANVIL_OP_SAR, 32, INT, L, AVX2, 1, "psravd", V128 | V256, PLAIN},
+    {ANVIL_OP_SAR, 64, INT, L, EVEX, 1, "psravq", VEVEX, PLAIN},
 
     /* SSE shifts take one count for every lane (no byte shifts, no 64-bit
      * arithmetic shift before AVX-512). */
@@ -188,6 +197,19 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     INT_ROWS(ANVIL_OP_SHR, 64, U, SSE2, 1, "psrlq"),
     INT_ROWS(ANVIL_OP_SAR, 16, U, SSE2, 1, "psraw"),
     INT_ROWS(ANVIL_OP_SAR, 32, U, SSE2, 1, "psrad"),
+    {ANVIL_OP_SAR, 64, INT, U, EVEX, 1, "psraq", VEVEX, PLAIN},
+
+    /* AVX-512 compares every predicate, signed or unsigned, into a mask
+     * register in one instruction, which the printer expands into lanes
+     * (sse_int_compare_evex); equality and signed greater-than keep their
+     * one VEX instruction where the operands allow it. */
+    {ANVIL_OP_CMP_NE, 0, INT, L, EVEX, 2, "vpcmp", VEVEX, PLAIN},
+    {ANVIL_OP_CMP_GE, 0, INT, L, EVEX, 2, "vpcmp", VEVEX, PLAIN},
+    {ANVIL_OP_CMP_LE, 0, INT, L, EVEX, 2, "vpcmp", VEVEX, PLAIN},
+    {ANVIL_OP_CMP_ULE, 0, INT, L, EVEX, 2, "vpcmpu", VEVEX, PLAIN},
+    {ANVIL_OP_CMP_UGE, 0, INT, L, EVEX, 2, "vpcmpu", VEVEX, PLAIN},
+    {ANVIL_OP_CMP_UGT, 0, INT, L, EVEX, 2, "vpcmpu", VEVEX, PLAIN},
+    {ANVIL_OP_CMP_ULT, 0, INT, L, EVEX, 2, "vpcmpu", VEVEX, PLAIN},
 
     /* Lane compares produce all-ones / zero masks.  The printer swaps
      * operands for < and <=, and complements (pxor with all ones) for !=,
@@ -263,6 +285,10 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     INT_REDUCE_ROWS(ANVIL_OP_REDUCE_XOR, 64, SSE2, 3, "pxor"),
     INT_REDUCE_ROWS(ANVIL_OP_REDUCE_MUL, 16, SSE2, 8, "pmullw"),
     INT_REDUCE_ROWS(ANVIL_OP_REDUCE_MUL, 32, SSE41, 8, "pmulld"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMAX, 64, EVEX, 3, "pmaxsq"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMIN, 64, EVEX, 3, "pminsq"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_UMAX, 64, EVEX, 3, "pmaxuq"),
+    INT_REDUCE_ROWS(ANVIL_OP_REDUCE_UMIN, 64, EVEX, 3, "pminuq"),
     INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMAX, 8, SSE41, 6, "pmaxsb"),
     INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMAX, 16, SSE2, 5, "pmaxsw"),
     INT_REDUCE_ROWS(ANVIL_OP_REDUCE_SMAX, 32, SSE41, 4, "pmaxsd"),
@@ -345,7 +371,7 @@ const anvil_vector_isa_t x86_sse_isa[] = {
     {ANVIL_OP_FPTOSI, 32, INT, N, SSE2, 3, "cvttpd2dq", V128, PLAIN},
     /* Widening: SSE4.1 extends the low half in one instruction; otherwise
      * the half interleaves with zero, or with itself and shifts right
-     * arithmetically (dwords with their sign mask from pcmpgtd). */
+     * arithmetically (dwords with their sign mask from psrad). */
     {ANVIL_OP_SEXT, 16, INT, WL, SSE41, 1, "pmovsxbw", V128, PLAIN},
     {ANVIL_OP_SEXT, 32, INT, WL, SSE41, 1, "pmovsxwd", V128, PLAIN},
     {ANVIL_OP_SEXT, 64, INT, WL, SSE41, 1, "pmovsxdq", V128, PLAIN},

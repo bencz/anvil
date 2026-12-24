@@ -19,7 +19,7 @@ typedef struct {
     x86_gas_t base;
     const anvil_x64_abi_desc_t *desc;
     int gpr_save_offsets[16];
-    int fpr_save_offsets[16];
+    int fpr_save_offsets[X64_ABI_FPRS];
     bool has_frame;
     /* The last literal asked for, as a RIP-relative operand (valid until
      * the next one). */

@@ -39,7 +39,10 @@
 #define X64_R15 15
 
 #define X64_NUM_GPR 16
-#define X64_NUM_FPR 16
+/* xmm0 to xmm31: the ABIs' pools list the first sixteen, the EVEX forms
+ * add the others (x64_vector_pool). */
+#define X64_NUM_FPR 32
+#define X64_ABI_FPRS 16
 
 typedef struct {
     anvil_abi_t abi;
@@ -179,6 +182,7 @@ anvil_error_t x64_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **o
 /* The shared SSE table's cost (x86_sse_isa.c, read in x86_64_legal.c). */
 unsigned x64_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 size_t x64_widest_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
+unsigned x64_register_count(anvil_backend_t *be, anvil_register_file_t file);
 
 anvil_error_t x64_classify_abi_value(anvil_backend_t *be, anvil_type_t *type, bool is_return, anvil_abi_value_plan_t *plan);
 

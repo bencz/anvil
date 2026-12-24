@@ -247,6 +247,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/masked_access_regression \
 	$(BUILD_DIR)/tests/vector_width_regression \
 	$(BUILD_DIR)/tests/x86_vex_regression \
+	$(BUILD_DIR)/tests/x86_evex_regression \
 	$(BUILD_DIR)/tests/partial_preservation_regression \
 	$(BUILD_DIR)/tests/scalar_operation_regression \
 	$(BUILD_DIR)/tests/bit_count_regression \

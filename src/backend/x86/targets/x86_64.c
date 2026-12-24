@@ -93,6 +93,7 @@ const anvil_backend_ops_t anvil_backend_x86_64 = {
     .vector_operation_cost = x64_vector_operation_cost,
     .preferred_vector_bytes = x86_preferred_vector_bytes,
     .widest_vector_bytes = x64_widest_vector_bytes,
+    .register_count = x64_register_count,
     .param_attr_support = (1u << ANVIL_PARAM_BYVAL) | (1u << ANVIL_PARAM_SRET),
     .abi_support = (1u << ANVIL_ABI_SYSV) | (1u << ANVIL_ABI_DARWIN) | (1u << ANVIL_ABI_WIN64),
     .reloc_model_supported = x64_reloc_model_supported,

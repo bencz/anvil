@@ -7,6 +7,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The vector registers a call may overwrite: all of them on SysV and
+ * Darwin, all but xmm6 to xmm15 on Win64.  Neither ABI's register table
+ * names xmm16 to xmm31; both leave them to the callee, as clang's saved
+ * register lists (CSR_64, CSR_Win64) do. */
+#define X64_VOLATILE_VECTORS UINT64_C(0xffffffff)
+#define X64_WIN64_VOLATILE_VECTORS UINT64_C(0xffff003f)
+
 static const int x64_sysv_int_args[] = {7, 6, 2, 1, 8, 9};
 static const int x64_sysv_fp_args[] = {0, 1, 2, 3, 4, 5, 6, 7};
 /* Pools list volatile registers first, those the printer takes as
@@ -50,7 +57,7 @@ static const anvil_x64_abi_desc_t x64_abi_descs[] = {
         .fp_ret_reg = 0,
         .indirect_call_reg = X64_R11,
         .call_gpr_clobbers = UINT64_C(0x0fc7),
-        .call_fpr_clobbers = UINT64_C(0xffff),
+        .call_fpr_clobbers = X64_VOLATILE_VECTORS,
         .alloc_gpr_regs = x64_sysv_alloc_gpr,
         .num_alloc_gpr_regs = (int)(sizeof(x64_sysv_alloc_gpr) / sizeof(int)),
         .alloc_fpr_regs = x64_sysv_alloc_fpr,
@@ -86,7 +93,7 @@ static const anvil_x64_abi_desc_t x64_abi_descs[] = {
         .fp_ret_reg = 0,
         .indirect_call_reg = X64_R11,
         .call_gpr_clobbers = UINT64_C(0x0fc7),
-        .call_fpr_clobbers = UINT64_C(0xffff),
+        .call_fpr_clobbers = X64_VOLATILE_VECTORS,
         .alloc_gpr_regs = x64_sysv_alloc_gpr,
         .num_alloc_gpr_regs = (int)(sizeof(x64_sysv_alloc_gpr) / sizeof(int)),
         .alloc_fpr_regs = x64_sysv_alloc_fpr,
@@ -122,7 +129,7 @@ static const anvil_x64_abi_desc_t x64_abi_descs[] = {
         .fp_ret_reg = 0,
         .indirect_call_reg = X64_R11,
         .call_gpr_clobbers = UINT64_C(0x0f07),
-        .call_fpr_clobbers = UINT64_C(0x003f),
+        .call_fpr_clobbers = X64_WIN64_VOLATILE_VECTORS,
         .fpr_partially_preserved = UINT64_C(0xffc0),
         .fpr_preserved_bits = 128,
         .alloc_gpr_regs = x64_win64_alloc_gpr,

@@ -3,11 +3,43 @@
 #include "x86_gas.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 bool x86_sse_vex(anvil_cpu_features_t features)
 {
     return (features & ANVIL_FEATURE_X86_AVX) != 0;
+}
+
+bool x86_sse_evex(anvil_cpu_features_t features)
+{
+    return (features & X86_EVEX_FEATURES) == X86_EVEX_FEATURES;
+}
+
+bool x86_sse_evex_operand(const char *operand)
+{
+    return (strncmp(operand, "%xmm", 4) == 0 || strncmp(operand, "%ymm", 4) == 0) && atoi(operand + 4) >= 16;
+}
+
+/* VEX mnemonics whose EVEX form is named apart: the bitwise operations and
+ * integer moves take a lane width (any one serves them unmasked). */
+static const struct {
+    const char *vex, *evex;
+} sse_evex_names[] = {
+    {"pand", "pandq"}, {"pandn", "pandnq"}, {"por", "porq"}, {"pxor", "pxorq"}, {"movdqu", "movdqu64"}, {"movdqa", "movdqa64"},
+};
+
+/* `mnemonic` as an instruction with these operands spells it (NULL
+ * operands are absent): the EVEX name when one of them needs it. */
+static const char *sse_encoded(const char *mnemonic, const char *a, const char *b, const char *c)
+{
+    if (!x86_sse_evex_operand(a) && !(b && x86_sse_evex_operand(b)) && !(c && x86_sse_evex_operand(c)))
+        return mnemonic;
+    for (size_t name = 0; name < sizeof(sse_evex_names) / sizeof(sse_evex_names[0]); name++) {
+        if (strcmp(mnemonic, sse_evex_names[name].vex) == 0)
+            return sse_evex_names[name].evex;
+    }
+    return mnemonic;
 }
 
 unsigned x86_sse_register_bytes(unsigned size_bits)
@@ -32,13 +64,13 @@ const char *x86_sse_move_op(unsigned bytes)
 
 void x86_sse_print2(anvil_strbuf_t *code, bool vex, const char *mnemonic, const char *src, const char *dst)
 {
-    anvil_strbuf_appendf(code, "\t%s%s %s, %s\n", vex ? "v" : "", mnemonic, src, dst);
+    anvil_strbuf_appendf(code, "\t%s%s %s, %s\n", vex ? "v" : "", sse_encoded(mnemonic, src, dst, NULL), src, dst);
 }
 
 bool x86_sse_print3(anvil_strbuf_t *code, bool vex, const char *mnemonic, const char *src, const char *src1, const char *dst)
 {
     if (vex) {
-        anvil_strbuf_appendf(code, "\tv%s %s, %s, %s\n", mnemonic, src, src1, dst);
+        anvil_strbuf_appendf(code, "\tv%s %s, %s, %s\n", sse_encoded(mnemonic, src, src1, dst), src, src1, dst);
         return true;
     }
     if (strcmp(src1, dst) != 0) {
@@ -249,19 +281,103 @@ bool x86_sse_memory_operand(const anvil_vector_isa_t *isa, const anvil_mir_instr
     return use == 1 || (use == 0 && sse_commutative(info->ir_op));
 }
 
+/* Whether an operand of the instruction (its result `def`, its inputs `a`
+ * and `b`; ANVIL_MIR_NO_VREG when absent) needs the EVEX encoding. */
+static bool sse_evex_operands(x86_sse_printer_t *p, anvil_mir_vreg_t def, anvil_mir_vreg_t a, anvil_mir_vreg_t b)
+{
+    anvil_mir_vreg_t vregs[] = {def, a, b};
+    for (size_t i = 0; i < sizeof(vregs) / sizeof(vregs[0]); i++) {
+        if (vregs[i] != ANVIL_MIR_NO_VREG && x86_sse_evex_operand(sse_reg(p, vregs[i])))
+            return true;
+    }
+    return false;
+}
+
+/* dst = all ones: a lane compare of a register with itself, or for a
+ * register only EVEX reaches (whose compares write mask registers) the
+ * ternary logic whose truth table is all ones. */
+static void sse_all_ones(x86_sse_printer_t *p, const char *dst)
+{
+    if (x86_sse_evex_operand(dst))
+        anvil_strbuf_appendf(p->code, "\tvpternlogd $0xff, %s, %s, %s\n", dst, dst, dst);
+    else
+        sse_op3(p, "pcmpeqd", dst, dst, dst);
+}
+
 /* dst = ~dst, against all ones in the temp. */
 static void sse_not(x86_sse_printer_t *p, const char *dst, unsigned bytes)
 {
     const char *ones = sse_temp(p, bytes);
-    sse_op3(p, "pcmpeqd", ones, ones, ones);
+    sse_all_ones(p, ones);
     sse_op3(p, "pxor", ones, dst, dst);
 }
 
+/* dst = the mask register's bits as lanes of `lane_bits`, all ones where
+ * a bit is set (vpmovm2b/w/d/q). */
+static void sse_mask_to_lanes(x86_sse_printer_t *p, int64_t lane_bits, const char *dst)
+{
+    anvil_strbuf_appendf(p->code, "\tvpmovm2%c %s, %s\n", sse_lane_suffix(lane_bits), X86_SSE_MASK_TEMP, dst);
+}
+
+/* The mask register = the sign bits of `src`'s lanes of `lane_bits`
+ * (vpmovb2m/w2m/d2m/q2m): a vector mask's lanes as mask bits. */
+static void sse_lanes_to_mask(x86_sse_printer_t *p, int64_t lane_bits, const char *src)
+{
+    anvil_strbuf_appendf(p->code, "\tvpmov%c2m %s, %s\n", sse_lane_suffix(lane_bits), src, X86_SSE_MASK_TEMP);
+}
+
+/* The immediate of an EVEX integer compare (vpcmp, vpcmpu: `a OP b`) for
+ * a compare operation; -1 for another operation. */
+static int sse_evex_predicate(anvil_op_t operation)
+{
+    switch (operation) {
+    case ANVIL_OP_CMP_EQ:
+        return 0;
+    case ANVIL_OP_CMP_LT:
+    case ANVIL_OP_CMP_ULT:
+        return 1;
+    case ANVIL_OP_CMP_LE:
+    case ANVIL_OP_CMP_ULE:
+        return 2;
+    case ANVIL_OP_CMP_NE:
+        return 4;
+    case ANVIL_OP_CMP_GE:
+    case ANVIL_OP_CMP_UGE:
+        return 5;
+    case ANVIL_OP_CMP_GT:
+    case ANVIL_OP_CMP_UGT:
+        return 6;
+    default:
+        return -1;
+    }
+}
+
+/* An integer lane compare in its EVEX form: every predicate, signed or
+ * unsigned, in one compare into the mask register, then expanded into
+ * dst's lanes. */
+static void sse_int_compare_evex(x86_sse_printer_t *p, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs)
+{
+    int predicate = sse_evex_predicate(info->ir_op);
+    const char *dst = sse_reg(p, info->def), *a = sse_reg(p, lhs), *b = sse_reg(p, rhs);
+    if (p->failed || predicate < 0) {
+        p->failed = true;
+        return;
+    }
+    anvil_strbuf_appendf(p->code, "\tvpcmp%s%c $%d, %s, %s, %s\n", anvil_op_is_unsigned_compare(info->ir_op) ? "u" : "", sse_lane_suffix(info->imm),
+                         predicate, b, a, X86_SSE_MASK_TEMP);
+    sse_mask_to_lanes(p, info->imm, dst);
+}
+
 /* Integer lane compares from pcmpeq/pcmpgt (signed) and the unsigned
- * max/min (a <=u b is max(a, b) == b; a >=u b is min(a, b) == b). */
+ * max/min (a <=u b is max(a, b) == b; a >=u b is min(a, b) == b), or in
+ * the EVEX form the row names (an AVX-512 one) or an operand needs. */
 static void sse_int_compare(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t lhs,
                             anvil_mir_vreg_t rhs)
 {
+    if ((isa->features & ANVIL_FEATURE_X86_AVX512F) || sse_evex_operands(p, info->def, lhs, rhs)) {
+        sse_int_compare_evex(p, info, lhs, rhs);
+        return;
+    }
     bool complement = false;
     unsigned bytes = sse_bytes(p, info->def);
     switch (info->ir_op) {
@@ -361,7 +477,25 @@ static void sse_fcmp(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const 
         return;
     }
     if (plan.constant) {
-        sse_op3(p, plan.invert ? "pcmpeqd" : "pxor", dst, dst, dst);
+        if (plan.invert)
+            sse_all_ones(p, dst);
+        else
+            sse_op3(p, "pxor", dst, dst, dst);
+        return;
+    }
+    if (sse_evex_operands(p, info->def, lhs, rhs)) {
+        /* The VEX table's predicates, which EVEX encodes alike, into the
+         * mask register: one compare covers every outcome set there. */
+        const anvil_mir_cond_code_t *code = plan.compares.code[0];
+        if (plan.compares.count != 1) {
+            p->failed = true;
+            return;
+        }
+        anvil_strbuf_appendf(p->code, "\tv%s $%s, %s, %s, %s\n", isa->mnemonic, code->name, sse_reg(p, code->value ? lhs : rhs),
+                             sse_reg(p, code->value ? rhs : lhs), X86_SSE_MASK_TEMP);
+        sse_mask_to_lanes(p, info->imm, dst);
+        if (plan.invert)
+            sse_not(p, dst, bytes);
         return;
     }
     const anvil_mir_cond_code_t *codes[2] = {plan.compares.code[0], plan.compares.code[1]};
@@ -390,9 +524,10 @@ static void sse_fcmp(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const 
 }
 
 /* Lane select: one vpblendvb by the mask's bytes with AVX (every lane of a
- * mask is all ones or zero); else (mask & then) | (~mask & else), the
- * second half in the temp before dst (which may hold an input) is
- * written. */
+ * mask is all ones or zero), with a register only EVEX reaches the bytes'
+ * signs into the mask register and a vpblendmb by it; else (mask & then)
+ * | (~mask & else), the second half in the temp before dst (which may hold
+ * an input) is written. */
 static void sse_select(x86_sse_printer_t *p, size_t index, const anvil_mir_instr_info_t *info)
 {
     anvil_mir_vreg_t mask = anvil_mir_get_instr_use(p->mir, index, 0);
@@ -401,6 +536,11 @@ static void sse_select(x86_sse_printer_t *p, size_t index, const anvil_mir_instr
     const char *dst = sse_reg(p, info->def), *m = sse_reg(p, mask), *a = sse_reg(p, then_value), *b = sse_reg(p, else_value);
     if (p->failed)
         return;
+    if (x86_sse_evex_operand(dst) || x86_sse_evex_operand(m) || x86_sse_evex_operand(a) || x86_sse_evex_operand(b)) {
+        sse_lanes_to_mask(p, 8, m);
+        anvil_strbuf_appendf(p->code, "\tvpblendmb %s, %s, %s{%s}\n", a, b, dst, X86_SSE_MASK_TEMP);
+        return;
+    }
     if (sse_vex(p)) {
         anvil_strbuf_appendf(p->code, "\tvpblendvb %s, %s, %s, %s\n", m, a, b, dst);
         return;
@@ -431,16 +571,21 @@ static void sse_reduce(x86_sse_printer_t *p, size_t index, const anvil_vector_is
     }
     if (info->ir_op == ANVIL_OP_REDUCE_OR && anvil_vector_mir_is_mask(p->mir, index, source)) {
         /* All ones in the result when any sign bit is set. */
-        const char *low = sse_gpr_of(p, info->def, 32), *whole = p->gpr64 ? sse_gpr_of(p, info->def, 64) : low;
-        sse_op2(p, "pmovmskb", sse_reg(p, source), low);
+        const char *low = sse_gpr_of(p, info->def, 32), *whole = p->gpr64 ? sse_gpr_of(p, info->def, 64) : low, *mask = sse_reg(p, source);
+        if (x86_sse_evex_operand(mask)) {
+            sse_lanes_to_mask(p, 8, mask);
+            anvil_strbuf_appendf(p->code, "\tkmovd %s, %s\n", X86_SSE_MASK_TEMP, low);
+        } else {
+            sse_op2(p, "pmovmskb", mask, low);
+        }
         if (!p->failed)
             anvil_strbuf_appendf(p->code, "\tnegl %s\n\tsbb%c %s, %s\n", low, p->gpr64 ? 'q' : 'l', whole, whole);
         return;
     }
-    const char *m = isa->mnemonic, *x = sse_reg_at(p, source, 16);
+    const char *m = isa->mnemonic, *x = sse_reg_at(p, source, 16), *extract = isa->lanes == ANVIL_VECTOR_LANES_FP ? "vextractf" : "vextracti";
     if (bytes > 16) {
-        const char *extract = isa->lanes == ANVIL_VECTOR_LANES_FP ? "vextractf128" : "vextracti128";
-        anvil_strbuf_appendf(p->code, "\t%s $1, %s, %s\n", extract, sse_reg(p, source), t1);
+        const char *whole = sse_reg(p, source);
+        anvil_strbuf_appendf(p->code, "\t%s%s $1, %s, %s\n", extract, x86_sse_evex_operand(whole) ? "32x4" : "128", whole, t1);
         sse_op3(p, m, x, t1, t1);
         x = t1;
     }
@@ -509,7 +654,7 @@ static void sse_dwords_to_qwords(x86_sse_printer_t *p, const anvil_vector_isa_t 
         const char *high = sse_temp2(p, 16);
         sse_op2(p, isa->mnemonic, sse_reg_at(p, lanes, 16), t1);
         if (bytes > 16)
-            anvil_strbuf_appendf(p->code, "\tvextracti128 $1, %s, %s\n", x, high);
+            anvil_strbuf_appendf(p->code, "\tvextracti%s $1, %s, %s\n", x86_sse_evex_operand(x) ? "32x4" : "128", x, high);
         else
             sse_op2(p, "pshufd $0xee,", x, high);
         sse_op2(p, isa->mnemonic, high, t2);
@@ -551,7 +696,7 @@ static void sse_accumulate(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, 
         sse_sum_halves(p, isa->mnemonic, narrow * 2, x, bytes);
         break;
     case X86_FORM_MULTIPLY_ADD_WORDS:
-        sse_op3(p, "pcmpeqw", t2, t2, t2);
+        sse_all_ones(p, t2);
         sse_shift_imm(p, "psrlw $15,", t2, t2);
         sse_op3(p, "pmaddwd", t2, x, t1);
         break;
@@ -559,10 +704,10 @@ static void sse_accumulate(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, 
         /* pmaddubsw multiplies its first source's unsigned bytes (ones) by
          * the other's signed ones (x); pmaddwd by ones then sums the
          * words' pairs. */
-        sse_op3(p, "pcmpeqb", t2, t2, t2);
+        sse_all_ones(p, t2);
         sse_op2(p, "pabsb", t2, t2);
         sse_op3(p, "pmaddubsw", x, t2, t2);
-        sse_op3(p, "pcmpeqw", t1, t1, t1);
+        sse_all_ones(p, t1);
         sse_shift_imm(p, "psrlw $15,", t1, t1);
         sse_op3(p, "pmaddwd", t2, t1, t1);
         break;
@@ -610,7 +755,7 @@ static void sse_sign(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const 
 /* WIDEN_LOW/HIGH: SSE4.1's extensions and the FP conversions read the low
  * half (pshufd brings the high one down); SSE2 interleaves the half with
  * zero, or with itself and shifts right arithmetically, dwords with their
- * sign mask (0 > x). */
+ * sign mask (x >> 31). */
 static void sse_widen(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, anvil_mir_vreg_t source)
 {
     const char *dst = sse_reg(p, info->def), *x = sse_reg(p, source), *t = sse_temp(p, 16);
@@ -633,9 +778,10 @@ static void sse_widen(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, const
         sse_shift_imm(p, shift, dst, dst);
         return;
     }
-    sse_op3(p, "pxor", t, t, t);
     if (sign)
-        sse_op3(p, "pcmpgtd", x, t, t);
+        sse_shift_imm(p, "psrad $31,", x, t);
+    else
+        sse_op3(p, "pxor", t, t, t);
     sse_op3(p, isa->mnemonic, t, x, dst);
 }
 
@@ -722,8 +868,10 @@ static void sse_fma(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, anvil_m
 }
 
 /* A masked access (MASKED_LOAD: address, mask; MASKED_STORE: value,
- * address, mask), VEX only: `OP (addr), mask, dst` and `OP src, mask,
- * (addr)`. */
+ * address, mask): `OP (addr), mask, dst` and `OP src, mask, (addr)`, or
+ * with a register only EVEX reaches the mask's lane signs into the mask
+ * register and a move under it, which zeroes the lanes it leaves out of a
+ * load and, as vmaskmov, faults on none of them. */
 static void sse_masked_access(x86_sse_printer_t *p, const anvil_vector_isa_t *isa, size_t index, const anvil_mir_instr_info_t *info)
 {
     bool store = info->ir_op == ANVIL_OP_MASKED_STORE;
@@ -733,6 +881,15 @@ static void sse_masked_access(x86_sse_printer_t *p, const anvil_vector_isa_t *is
     const char *base = sse_gpr_of(p, address, p->gpr64 ? 64 : 32), *control = sse_reg(p, mask), *data = sse_reg(p, value);
     if (p->failed || !x86_sse_vex(p->features)) {
         p->failed = true;
+        return;
+    }
+    if (x86_sse_evex_operand(control) || x86_sse_evex_operand(data)) {
+        char packing = isa->lane_bits == 64 ? 'd' : 's';
+        sse_lanes_to_mask(p, isa->lane_bits, control);
+        if (store)
+            anvil_strbuf_appendf(p->code, "\tvmovup%c %s, (%s){%s}\n", packing, data, base, X86_SSE_MASK_TEMP);
+        else
+            anvil_strbuf_appendf(p->code, "\tvmovup%c (%s), %s{%s}{z}\n", packing, base, data, X86_SSE_MASK_TEMP);
         return;
     }
     if (store)

@@ -114,14 +114,39 @@ static bool x64_allocation_registerless(anvil_mir_func_t *mir, const void *user)
     return anvil_x64_mark_registerless(mir);
 }
 
+/* The vector registers a function with `features` allocates: the ABI's
+ * pool, then with the EVEX forms xmm16 to xmm31, which every ABI leaves to
+ * the callee (call_fpr_clobbers) and which the printer reaches in those
+ * forms only.  Returns the count written to `pool`. */
+static int x64_vector_pool(const anvil_x64_abi_desc_t *desc, anvil_cpu_features_t features, int pool[X64_NUM_FPR])
+{
+    int count = 0;
+    for (int i = 0; i < desc->num_alloc_fpr_regs && count < X64_NUM_FPR; i++)
+        pool[count++] = desc->alloc_fpr_regs[i];
+    for (int reg = X64_ABI_FPRS; x86_sse_evex(features) && reg < X64_NUM_FPR && count < X64_NUM_FPR; reg++)
+        pool[count++] = reg;
+    return count;
+}
+
+unsigned x64_register_count(anvil_backend_t *be, anvil_register_file_t file)
+{
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(be->ctx);
+    if (file == ANVIL_REGISTERS_VECTOR && x86_sse_evex(anvil_ctx_get_cpu_features(be->ctx)))
+        return X64_NUM_FPR;
+    int count = !arch ? 0 : file == ANVIL_REGISTERS_GENERAL ? arch->num_gpr : arch->num_fpr;
+    return count > 0 ? (unsigned)count : 0;
+}
+
 bool anvil_x86_64_regalloc_mir_abi(anvil_mir_func_t *mir, anvil_abi_t abi)
 {
     const anvil_x64_abi_desc_t *desc = anvil_x64_get_abi_desc(abi);
     if (!desc)
         return false;
+    int vector_pool[X64_NUM_FPR];
+    int vector_count = x64_vector_pool(desc, anvil_mir_func_cpu_features(mir), vector_pool);
     anvil_regalloc_class_config_t configs[] = {
         {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = desc->num_alloc_gpr_regs, .phys_regs = desc->alloc_gpr_regs, .two_address = true},
-        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = desc->num_alloc_fpr_regs, .phys_regs = desc->alloc_fpr_regs,
+        {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = vector_count, .phys_regs = vector_pool,
          .two_address = x86_sse_two_address(mir), .partially_preserved = desc->fpr_partially_preserved,
          .preserved_bits = desc->fpr_preserved_bits},
     };

@@ -75,6 +75,29 @@ typedef struct {
  * VEX forms (AVX). */
 bool x86_sse_vex(anvil_cpu_features_t features);
 
+/* The AVX-512 subsets the EVEX forms here need together: Foundation, VL
+ * (its forms on xmm and ymm registers), BW (byte and word lanes, their
+ * masks) and DQ (dword and qword masks, FP logic), x86-64-v4's set.  Every
+ * core with VL has the four; one without them takes the VEX forms. */
+#define X86_EVEX_FEATURES \
+    (ANVIL_FEATURE_X86_AVX512F | ANVIL_FEATURE_X86_AVX512VL | ANVIL_FEATURE_X86_AVX512BW | ANVIL_FEATURE_X86_AVX512DQ)
+
+/* Whether a CPU with `features` has the EVEX forms (X86_EVEX_FEATURES):
+ * on x86-64 the vector registers xmm16 to xmm31 and the compares into a
+ * mask register. */
+bool x86_sse_evex(anvil_cpu_features_t features);
+
+/* Whether the AT&T operand names a vector register only the EVEX encoding
+ * reaches (xmm16 to xmm31 and their ymm forms): an
+ * instruction naming one prints its EVEX form. */
+bool x86_sse_evex_operand(const char *operand);
+
+/* The mask register the printer forms an EVEX compare's result in, or a
+ * vector mask's lane signs, for the instruction that reads it next: no
+ * value lives in the mask registers across instructions, and every ABI
+ * leaves them to the callee (none saves k0 to k7). */
+#define X86_SSE_MASK_TEMP "%k1"
+
 /* The register file width, in bytes, holding a vreg of `size_bits`: 16
  * (xmm) up to 128 bits, 32 (ymm) up to 256; 0 for a wider one, which no
  * register holds (the printers fail). */
@@ -92,9 +115,12 @@ const char *x86_sse_move_op(unsigned bytes);
 
 /* `mnemonic src, dst` for an instruction that writes only dst (a move, a
  * compare into the flags, a shuffle by an immediate, a conversion into a
- * general register); with `vex` its VEX form.  Operands are AT&T texts
- * (registers with their %, or memory); a mnemonic may end in an immediate
- * ("pshufd $0x4e,"). */
+ * general register); with `vex` its VEX form, or its EVEX one under the
+ * name AVX-512 gives it (vpandq for vpand, vmovdqu64 for vmovdqu) when an
+ * operand needs that encoding (x86_sse_evex_operand).  Operands are AT&T
+ * texts (registers with their %, or memory); a mnemonic may end in an
+ * immediate ("pshufd $0x4e,").  An instruction without an EVEX form never
+ * takes such an operand: its callers print the AVX-512 sequence instead. */
 void x86_sse_print2(anvil_strbuf_t *code, bool vex, const char *mnemonic, const char *src, const char *dst);
 
 /* dst = src1 OP src: with `vex` the three-operand form (`vOP src, src1,
