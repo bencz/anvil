@@ -772,6 +772,20 @@ int main(int argc, char **argv)
             return fail("anvil_call_narrow", g.ctx);
     }
 
+    /* unsigned long long anvil_double_bits(double), double anvil_bits_double(unsigned long long): a double's image
+     * both ways (a floating register's against a register pair on the 32-bit targets).  Not on z/Architecture, whose
+     * printer copies between the register files as if they were one (doc/REVIEW.md R341). */
+    if (arch != ANVIL_ARCH_ZARCH) {
+        anvil_type_t *u64 = anvil_type_u64(g.ctx);
+        anvil_type_t *double_p[] = { g.f64 }, *bits_p[] = { u64 };
+        anvil_func_t *to_bits = function(&g, "anvil_double_bits", u64, double_p, NULL, 1, true);
+        if (!to_bits || !anvil_build_ret(g.ctx, anvil_build_bitcast(g.ctx, anvil_func_get_param(to_bits, 0), u64, "bits")))
+            return fail("anvil_double_bits", g.ctx);
+        anvil_func_t *from_bits = function(&g, "anvil_bits_double", g.f64, bits_p, NULL, 1, true);
+        if (!from_bits || !anvil_build_ret(g.ctx, anvil_build_bitcast(g.ctx, anvil_func_get_param(from_bits, 0), g.f64, "value")))
+            return fail("anvil_bits_double", g.ctx);
+    }
+
     char *output = NULL;
     size_t length = 0;
     if (optimize && (anvil_ctx_set_opt_level(g.ctx, ANVIL_OPT_STANDARD) != ANVIL_OK || anvil_module_optimize(g.mod) != ANVIL_OK))

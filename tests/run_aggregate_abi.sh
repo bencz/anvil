@@ -136,6 +136,8 @@ for opt in "" -O2; do
     if [ "$(uname -m)" = x86_64 ]; then
         native x86_64
         native i386 -m32
+        # The x87 unit: the i486's doubles live there.
+        native i386-i486 -m32
     fi
     emulated aarch64 aarch64-linux-gnu aarch64 "$lld"
     emulated ppc32 powerpc-linux-gnu ppc "$lld"

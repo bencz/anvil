@@ -174,6 +174,36 @@ static int narrow_abi_check(void)
     return 0;
 }
 
+/* Not on z/Architecture (aggregate_abi_codegen.c, doc/REVIEW.md R341). */
+#ifndef __s390x__
+unsigned long long anvil_double_bits(double value);
+double anvil_bits_double(unsigned long long bits);
+
+/* A double's image both ways, from inputs the compiler cannot see: every bit
+ * of both words, signs, infinities and a quiet NaN's payload (i386 passes
+ * doubles through the x87 unit, whose load quiets a signaling NaN). */
+static int bits_check(void)
+{
+    static volatile unsigned long long patterns[] = { 0, 0x8000000000000000ULL, 0x3ff0000000000000ULL, 0xc00921fb54442d18ULL,
+                                                      0x7ff0000000000000ULL, 0x7ff8000000000001ULL, 0x0000000100000001ULL,
+                                                      0x0123456789abcdefULL, 0xfedcba9876543210ULL, 0x000fffffffffffffULL };
+    for (unsigned i = 0; i < sizeof(patterns) / sizeof(patterns[0]); i++) {
+        union { unsigned long long bits; double value; } image = { patterns[i] }, back;
+        if (anvil_double_bits(image.value) != image.bits)
+            return 24;
+        back.value = anvil_bits_double(image.bits);
+        if (back.bits != image.bits)
+            return 25;
+    }
+    return 0;
+}
+#else
+static int bits_check(void)
+{
+    return 0;
+}
+#endif
+
 int aggregate_abi_check(void)
 {
     struct pair p = { 7, 2.5 };
@@ -239,7 +269,8 @@ int aggregate_abi_check(void)
     struct hf4 h4 = { { 1, 2, 3, 4 } };
     long split = c_split(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, h4, 5);
     if (split != 3 + 43210 + 500000 || anvil_split(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, h4, 5) != split || anvil_call_split() != split) return 20;
-    return narrow_abi_check();
+    int narrow = narrow_abi_check();
+    return narrow ? narrow : bits_check();
 }
 
 #ifdef AGGREGATE_ABI_FREESTANDING

@@ -14,7 +14,13 @@
  *   - lanes shifted by one 64-bit count shift by the count's low word
  *     (i386 SSE2 psllq/psrlq, executed), and a 32-bit value rotated by a
  *     64-bit count rotates by it, wherever the target prices the rotate
- *     (executed on i386). */
+ *     (executed on i386);
+ *   - a double bitcast to a pair, and back, goes through one frame object:
+ *     one 64-bit floating access and two word accesses at 0 and 4, on every
+ *     pair target whose doubles live in floating registers (S/370 and
+ *     S/370-XA included);
+ *   - a float result of a ColdFire function moves to and from d0 with a
+ *     BITCAST (fmove.s), without a frame object. */
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_x86_mir.h"
 #include "anvil/anvil_ppc_mir.h"
@@ -57,6 +63,10 @@ static anvil_mir_func_t *lower(anvil_arch_t arch, anvil_func_t *func)
         return anvil_x86_lower_func_to_mir(func);
     case ANVIL_ARCH_PPC32:
         return anvil_ppc_lower_func_to_mir(func, ANVIL_PPC_VARIANT_PPC32);
+    case ANVIL_ARCH_S370:
+        return anvil_mainframe_lower_func_to_mir(func, ANVIL_MAINFRAME_VARIANT_S370);
+    case ANVIL_ARCH_S370_XA:
+        return anvil_mainframe_lower_func_to_mir(func, ANVIL_MAINFRAME_VARIANT_S370_XA);
     case ANVIL_ARCH_S390:
         return anvil_mainframe_lower_func_to_mir(func, ANVIL_MAINFRAME_VARIANT_S390);
     case ANVIL_ARCH_M68K:
@@ -72,6 +82,23 @@ static size_t count_op(const anvil_mir_func_t *mir, anvil_mir_opcode_t op, bool 
     for (size_t i = 0; i < anvil_mir_num_instrs(mir); i++) {
         anvil_mir_instr_info_t info;
         if (anvil_mir_get_instr_info(mir, i, &info) && info.op == op && (!with_imm || (info.has_imm && info.imm == imm)))
+            count++;
+    }
+    return count;
+}
+
+/* LOADs (their result) or STOREs (their value) of a vreg of `reg_class` and
+ * `bits` at displacement `displacement`. */
+static size_t count_access(const anvil_mir_func_t *mir, anvil_mir_opcode_t op, anvil_mir_reg_class_t reg_class, uint16_t bits, int64_t displacement)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < anvil_mir_num_instrs(mir); i++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(mir, i, &info) || info.op != op || (info.has_imm ? info.imm : 0) != displacement)
+            continue;
+        anvil_mir_vreg_t value = op == ANVIL_MIR_OP_LOAD ? info.def : anvil_mir_get_instr_use(mir, i, 0);
+        const anvil_mir_vreg_info_t *vreg = anvil_mir_get_vreg_info(mir, value);
+        if (vreg && vreg->reg_class == reg_class && vreg->size_bits == bits)
             count++;
     }
     return count;
@@ -280,6 +307,75 @@ static void test_rotate_count(const target_t *target)
     }
 }
 
+static bool lowers_verified(anvil_mir_func_t *mir)
+{
+    char error[160];
+    return mir && anvil_mir_verify(mir, error, sizeof(error));
+}
+
+static void test_double_image(const target_t *target)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    anvil_ctx_set_cpu(ctx, target->cpu);
+    anvil_module_t *module = anvil_module_create(ctx, "images");
+    anvil_type_t *f64 = anvil_type_f64(ctx), *u64 = anvil_type_u64(ctx);
+    char message[160];
+
+    /* bits(d) = bitcast d to u64 */
+    anvil_type_t *one_f64[] = {f64};
+    anvil_func_t *bits = new_func(module, "bits", u64, one_f64, 1);
+    anvil_build_ret(ctx, anvil_build_bitcast(ctx, anvil_func_get_param(bits, 0), u64, "bits"));
+    anvil_mir_func_t *mir = lower(target->arch, bits);
+    snprintf(message, sizeof(message), "%s: a double's image reaches a pair through one frame object", target->name);
+    CHECK(lowers_verified(mir) && count_op(mir, ANVIL_MIR_OP_FRAME_ADDR, false, 0) == 1 && count_access(mir, ANVIL_MIR_OP_STORE, ANVIL_MIR_REG_FPR, 64, 0) == 1 &&
+              count_access(mir, ANVIL_MIR_OP_LOAD, ANVIL_MIR_REG_GPR, 32, 0) == 1 && count_access(mir, ANVIL_MIR_OP_LOAD, ANVIL_MIR_REG_GPR, 32, 4) == 1,
+          message);
+    anvil_mir_func_destroy(mir);
+
+    /* value(x) = bitcast x to f64 */
+    anvil_type_t *one_u64[] = {u64};
+    anvil_func_t *value = new_func(module, "value", f64, one_u64, 1);
+    anvil_build_ret(ctx, anvil_build_bitcast(ctx, anvil_func_get_param(value, 0), f64, "value"));
+    mir = lower(target->arch, value);
+    /* ColdFire returns the double in d0:d1, through a second image. */
+    size_t images = target->cpu == ANVIL_CPU_M68K_5475 ? 2 : 1;
+    snprintf(message, sizeof(message), "%s: a pair's image reaches a double through one frame object", target->name);
+    CHECK(lowers_verified(mir) && count_op(mir, ANVIL_MIR_OP_FRAME_ADDR, false, 0) == images && count_access(mir, ANVIL_MIR_OP_LOAD, ANVIL_MIR_REG_FPR, 64, 0) == 1 &&
+              count_access(mir, ANVIL_MIR_OP_STORE, ANVIL_MIR_REG_GPR, 32, 0) == 1 && count_access(mir, ANVIL_MIR_OP_STORE, ANVIL_MIR_REG_GPR, 32, 4) == 1,
+          message);
+    anvil_mir_func_destroy(mir);
+
+    char *output = NULL;
+    size_t length = 0;
+    snprintf(message, sizeof(message), "%s: both bitcasts generate code", target->name);
+    CHECK(anvil_module_codegen(module, &output, &length) == ANVIL_OK && length > 0, message);
+    free(output);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
+/* ColdFire returns a float in d0: one BITCAST each way, no frame object. */
+static void test_coldfire_float_result(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_M68K, NULL);
+    anvil_ctx_set_cpu(ctx, ANVIL_CPU_M68K_5475);
+    anvil_module_t *module = anvil_module_create(ctx, "floats");
+    anvil_type_t *f32 = anvil_type_f32(ctx);
+    anvil_type_t *one_f32[] = {f32};
+    anvil_func_t *callee = anvil_func_declare(module, "half", anvil_type_func(ctx, f32, one_f32, 1, false));
+    anvil_func_t *twice = new_func(module, "twice", f32, one_f32, 1);
+    anvil_value_t *args[] = {anvil_func_get_param(twice, 0)};
+    anvil_value_t *half = NULL;
+    CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(callee), args, 1, "half", &half), "m68k 5475: the float call builds");
+    anvil_build_ret(ctx, anvil_build_fadd(ctx, half, half, "twice"));
+    anvil_mir_func_t *mir = lower(ANVIL_ARCH_M68K, twice);
+    CHECK(lowers_verified(mir) && count_op(mir, ANVIL_MIR_OP_BITCAST, false, 0) == 2 && count_op(mir, ANVIL_MIR_OP_FRAME_ADDR, false, 0) == 0,
+          "m68k 5475: a float result moves to and from d0 by BITCAST");
+    anvil_mir_func_destroy(mir);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
@@ -287,6 +383,15 @@ int main(void)
         test_rotate_count(&targets[t]);
     }
     test_lane_shift_count();
+    static const target_t images[] = {
+        {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, "pentium4", true},  {ANVIL_ARCH_X86, ANVIL_CPU_X86_I486, "i486", false},
+        {ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G4, "ppc32", true},         {ANVIL_ARCH_S370, ANVIL_CPU_S370_BASE, "s370", true},
+        {ANVIL_ARCH_S370_XA, ANVIL_CPU_S370_XA, "s370-xa", true},    {ANVIL_ARCH_S390, ANVIL_CPU_S390_G5, "s390", true},
+        {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_68020, "m68k 68020", false}, {ANVIL_ARCH_M68K, ANVIL_CPU_M68K_5475, "m68k 5475", false},
+    };
+    for (size_t t = 0; t < sizeof(images) / sizeof(images[0]); t++)
+        test_double_image(&images[t]);
+    test_coldfire_float_result();
     if (failures) {
         fprintf(stderr, "%d pair lowering regression check(s) failed\n", failures);
         return 1;

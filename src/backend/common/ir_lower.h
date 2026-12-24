@@ -190,6 +190,11 @@ bool anvil_ir_lower_select(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
  * block of IR block `parent`). */
 bool anvil_ir_select_words(anvil_ir_lower_t *lower, const anvil_block_t *parent, anvil_mir_vreg_t cond, const anvil_mir_vreg_t *then_regs,
                            const anvil_mir_vreg_t *else_regs, const anvil_mir_vreg_t *defs, size_t words);
+/* The image of the double `value` (a floating register) in a new word pair,
+ * the high word carrying the signedness `is_unsigned` gives, through a frame
+ * object in the target's byte order; and back, from `words` into `value`. */
+bool anvil_ir_fp_to_words(anvil_ir_lower_t *lower, anvil_mir_vreg_t value, bool is_unsigned, anvil_wide_pair_t *words);
+bool anvil_ir_words_to_fp(anvil_ir_lower_t *lower, anvil_wide_pair_t words, anvil_mir_vreg_t value);
 /* Whether `instr` is an operation, conversion, load or store on word
  * pairs, which anvil_ir_lower_pair_instr lowers through the 64-bit
  * legalizer (wide_mir.h), loads and stores word by word in the target's

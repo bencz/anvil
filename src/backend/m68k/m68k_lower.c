@@ -87,36 +87,6 @@ static anvil_mir_vreg_t m68k_fixed_vreg(m68k_lower_t *lower, anvil_mir_reg_class
     return vreg != ANVIL_MIR_NO_VREG && anvil_mir_set_fixed_reg(lower->base.mir, vreg, reg) ? vreg : ANVIL_MIR_NO_VREG;
 }
 
-/* A floating value as its image in words (hi: the first 4 bytes, lo the
- * next 4 of a double), and back, through a frame object: no instruction
- * moves bits between the register files of a ColdFire FPU. */
-static bool m68k_fpr_to_words(m68k_lower_t *lower, anvil_mir_vreg_t value, anvil_mir_vreg_t *hi, anvil_mir_vreg_t *lo)
-{
-    const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(lower->base.mir, value);
-    if (!info)
-        return false;
-    bool wide = info->size_bits > 32;
-    anvil_mir_vreg_t object = anvil_agg_frame_object(lower->base.mir, wide ? 2 * M68K_WORD_BYTES : M68K_WORD_BYTES, M68K_WORD_BYTES, anvil_m68k_agg_target);
-    anvil_mir_vreg_t store[] = {value, object};
-    if (object == ANVIL_MIR_NO_VREG || !anvil_ir_add_access(&lower->base, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, store, 2, 0))
-        return false;
-    *hi = m68k_add_word(lower, false);
-    *lo = wide ? m68k_add_word(lower, false) : ANVIL_MIR_NO_VREG;
-    anvil_mir_vreg_t load[] = {object};
-    return *hi != ANVIL_MIR_NO_VREG && anvil_ir_add_access(&lower->base, ANVIL_MIR_OP_LOAD, *hi, load, 1, 0) &&
-           (!wide || (*lo != ANVIL_MIR_NO_VREG && anvil_ir_add_access(&lower->base, ANVIL_MIR_OP_LOAD, *lo, load, 1, M68K_WORD_BYTES)));
-}
-
-static bool m68k_words_to_fpr(m68k_lower_t *lower, anvil_mir_vreg_t hi, anvil_mir_vreg_t lo, anvil_mir_vreg_t value)
-{
-    bool wide = lo != ANVIL_MIR_NO_VREG;
-    anvil_mir_vreg_t object = anvil_agg_frame_object(lower->base.mir, wide ? 2 * M68K_WORD_BYTES : M68K_WORD_BYTES, M68K_WORD_BYTES, anvil_m68k_agg_target);
-    anvil_mir_vreg_t store_hi[] = {hi, object}, store_lo[] = {lo, object}, load[] = {object};
-    return object != ANVIL_MIR_NO_VREG && anvil_ir_add_access(&lower->base, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, store_hi, 2, 0) &&
-           (!wide || anvil_ir_add_access(&lower->base, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, store_lo, 2, M68K_WORD_BYTES)) &&
-           anvil_ir_add_access(&lower->base, ANVIL_MIR_OP_LOAD, value, load, 1, 0);
-}
-
 static bool m68k_incoming(m68k_lower_t *lower, anvil_mir_vreg_t value, int64_t offset)
 {
     return anvil_mir_add_instr_imm(lower->base.mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, offset);
@@ -231,10 +201,15 @@ static bool m68k_take_results(m68k_lower_t *lower, anvil_mir_vreg_t call_def, an
         if (second == ANVIL_MIR_NO_VREG || !anvil_mir_add_instr(mir, ANVIL_MIR_OP_CALL_RESULT, second, NULL, 0))
             return false;
     }
+    /* The image in words: a float's in d0, moved by fmove.s; a double's high
+     * word in d0 (no instruction moves a data register pair into a ColdFire
+     * floating register). */
+    if (fp_in_words && !two_words)
+        return anvil_mir_add_instr(mir, ANVIL_MIR_OP_BITCAST, result.lo, &call_def, 1);
     if (fp_in_words) {
-        anvil_mir_vreg_t hi = m68k_add_word(lower, false), lo = two_words ? m68k_add_word(lower, false) : ANVIL_MIR_NO_VREG;
-        return hi != ANVIL_MIR_NO_VREG && m68k_copy(mir, hi, call_def) && (!two_words || (lo != ANVIL_MIR_NO_VREG && m68k_copy(mir, lo, second))) &&
-               m68k_words_to_fpr(lower, hi, lo, result.lo);
+        anvil_wide_pair_t words = {m68k_add_word(lower, false), m68k_add_word(lower, false)};
+        return words.hi != ANVIL_MIR_NO_VREG && words.lo != ANVIL_MIR_NO_VREG && m68k_copy(mir, words.hi, call_def) && m68k_copy(mir, words.lo, second) &&
+               anvil_ir_words_to_fp(&lower->base, words, result.lo);
     }
     if (result.hi != ANVIL_MIR_NO_VREG)
         return m68k_copy(mir, result.hi, call_def) && m68k_copy(mir, result.lo, second);
@@ -274,12 +249,17 @@ static bool m68k_add_ret_values(m68k_lower_t *lower, anvil_mir_vreg_t first, anv
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(mir, first);
     if (!info)
         return false;
-    if (info->reg_class == ANVIL_MIR_REG_FPR && !anvil_m68k_fp_result_in_fpr(lower->features)) {
-        anvil_mir_vreg_t hi, lo;
-        if (!m68k_fpr_to_words(lower, first, &hi, &lo))
+    if (info->reg_class == ANVIL_MIR_REG_FPR && !anvil_m68k_fp_result_in_fpr(lower->features) && info->size_bits > CHAR_BIT * M68K_WORD_BYTES) {
+        anvil_wide_pair_t words;
+        if (!anvil_ir_fp_to_words(&lower->base, first, true, &words))
             return false;
-        first = hi;
-        second = lo;
+        first = words.hi;
+        second = words.lo;
+    } else if (info->reg_class == ANVIL_MIR_REG_FPR && !anvil_m68k_fp_result_in_fpr(lower->features)) {
+        anvil_mir_vreg_t word = m68k_add_word(lower, false);
+        if (word == ANVIL_MIR_NO_VREG || !anvil_mir_add_instr(mir, ANVIL_MIR_OP_BITCAST, word, &first, 1))
+            return false;
+        first = word;
     }
     const anvil_mir_vreg_info_t *first_info = anvil_mir_get_vreg_info(mir, first);
     int reg = first_info && first_info->reg_class == ANVIL_MIR_REG_FPR ? 0 : M68K_D0;

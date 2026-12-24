@@ -1347,7 +1347,8 @@ range or a NaN as `fptosi`.
 Converts signed integer to floating-point.
 
 **Operands:**
-- `%val`: Signed integer value
+- `%val`: Signed integer value (`i1` is unsigned: it converts with `uitofp`
+  to 0.0 or 1.0, or with `sext` to a signed type first for 0.0 or -1.0)
 - `T`: Target float type (f32 or f64)
 
 #### uitofp

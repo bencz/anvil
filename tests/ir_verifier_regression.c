@@ -1526,6 +1526,9 @@ static void test_i1_and_all_fcmp_predicates(void)
     CHECK_BAD_I1(anvil_build_bitcast(ctx, truth, anvil_type_i8(ctx),
                                      "bad") != NULL,
                  "i1/i8 bitcast must not confuse equal storage size with bit width");
+    CHECK_BAD_I1(anvil_build_sitofp(ctx, truth, anvil_type_f64(ctx),
+                                    "bad") != NULL,
+                 "i1 is unsigned: SITOFP must reject it (uitofp, or sext first)");
     CHECK_BAD_I1(anvil_build_br_cond(ctx, legacy_i8_cond,
                                      fn->entry, fn->entry),
                  "i8 must no longer be accepted as a branch condition");

@@ -489,10 +489,11 @@ static anvil_value_t *try_fold_unop(anvil_ctx_t *ctx, anvil_op_t op,
 static anvil_value_t *try_fold_int_to_fp(anvil_ctx_t *ctx, anvil_op_t op, anvil_value_t *val, anvil_type_t *type)
 {
     unsigned bits = type_int_bits(val->type);
-    if (!bits || !type || (type->kind != ANVIL_TYPE_F32 && type->kind != ANVIL_TYPE_F64))
+    /* The source's signedness is the conversion's (anvil_sem_cast_types; an i1 is unsigned): nothing to fold otherwise. */
+    bool is_signed = val->type->is_signed;
+    if (!bits || !type || (type->kind != ANVIL_TYPE_F32 && type->kind != ANVIL_TYPE_F64) || is_signed != (op == ANVIL_OP_SITOFP))
         return NULL;
     uint64_t raw = anvil_const_int_bits(val);
-    bool is_signed = op == ANVIL_OP_SITOFP;
     int64_t value = is_signed ? anvil_opt_sign_extend(raw, bits) : 0;
     bool single = type->kind == ANVIL_TYPE_F32;
     double converted = single ? (is_signed ? (double)(float)value : (double)(float)raw) : (is_signed ? (double)value : (double)raw);

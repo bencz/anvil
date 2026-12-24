@@ -886,11 +886,12 @@ The lowering of pair operations is shared too
 of any width, compares, NEG/NOT, conversions to, from and between pairs (a
 truncation to i1 keeps the low bit; a bitcast of a constant stays a
 constant, materialized at each use; a bitcast between a 64-bit floating
-value and a pair goes through a frame slot, the words in memory order,
-as no instruction moves a floating register into two general ones on
-those targets), and loads and stores word by word in
-the target's byte order, their displacements folded where the target takes
-both.  The target only says which types are pairs (`pair_type`) and how
+value and a pair goes through a frame object holding its bytes, the words
+in memory order (`anvil_ir_fp_to_words`, `anvil_ir_words_to_fp`, which
+ColdFire's double results in d0:d1 use too), as no instruction moves a
+floating register into two general ones on those targets), and loads and
+stores word by word in the target's byte order, their displacements folded
+where the target takes both.  The target only says which types are pairs (`pair_type`) and how
 the helpers are called; calls, returns and parameters stay with each ABI.
 SELECT is one lowering for every value (`anvil_ir_lower_select`): per word,
 the target's MIR SELECT in the classes it selects in (`select_classes`:
@@ -3813,7 +3814,9 @@ full 32-bit destination and need no fixup.
 Linux m68k SysV convention (GCC's `m68k-linux-gnu`; `abi/sysv.c`): every
 argument on the stack in 4-byte words, results in d0 (d0:d1), pointers in a0
 and d0, floating results in fp0 with a 68881-family FPU and as their image in
-d0 (d0:d1) on ColdFire and without an FPU, small aggregates in d0:d1 and
+d0 (d0:d1) on ColdFire and without an FPU (on ColdFire's FPU a float moves
+with `fmove.s` between d0 and a floating register, a double through a frame
+object, `anvil_ir_fp_to_words`), small aggregates in d0:d1 and
 others through the hidden pointer in a1; d2-d7, a2-a6 and fp2-fp7 survive
 calls.  The psABI aligns every scalar wider than a byte to 2
 (`anvil_arch_info_t.max_scalar_align`, `wide_scalar_align`) and the stack to
