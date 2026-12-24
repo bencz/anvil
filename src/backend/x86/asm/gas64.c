@@ -225,7 +225,7 @@ static void x64_emit_frame_entry(x64_mir_emit_t *emit)
     if (emit->desc->is_win64)
         anvil_strbuf_append(&emit->base.code, "\t.seh_pushreg %rbp\n");
     if (cfi)
-        anvil_strbuf_append(&emit->base.code, "\t.cfi_def_cfa_offset 16\n\t.cfi_offset %rbp, -16\n");
+        anvil_strbuf_appendf(&emit->base.code, "\t.cfi_def_cfa_offset %d\n\t.cfi_offset %%rbp, -%d\n", X86_64_FRAME_RECORD_BYTES, X86_64_FRAME_RECORD_BYTES);
     if (!emit->desc->is_win64)
         anvil_strbuf_append(&emit->base.code, "\tmovq %rsp, %rbp\n");
     if (cfi)
@@ -247,7 +247,8 @@ static void x64_emit_frame_entry(x64_mir_emit_t *emit)
         if (emit->gpr_save_offsets[reg] >= 0) {
             anvil_strbuf_appendf(&emit->base.code, "\tmovq %%%s, %d(%%rbp)\n", x86_gas_gpr(reg, 8), x64_frame_disp(emit, emit->gpr_save_offsets[reg]));
             if (cfi)
-                anvil_strbuf_appendf(&emit->base.code, "\t.cfi_offset %%%s, %d\n", x86_gas_gpr(reg, 8), x64_frame_disp(emit, emit->gpr_save_offsets[reg]) - 16);
+                anvil_strbuf_appendf(&emit->base.code, "\t.cfi_offset %%%s, %d\n", x86_gas_gpr(reg, 8),
+                                     x64_frame_disp(emit, emit->gpr_save_offsets[reg]) - X86_64_FRAME_RECORD_BYTES);
             if (emit->desc->is_win64)
                 anvil_strbuf_appendf(&emit->base.code, "\t.seh_savereg %%%s, %d\n", x86_gas_gpr(reg, 8), emit->base.frame_size - emit->gpr_save_offsets[reg]);
         }
