@@ -475,13 +475,6 @@ static inline bool anvil_opt_inverse_compare(anvil_op_t op, anvil_fcmp_pred_t pr
     }
 }
 
-/* The integer as wide as a pointer, signed or unsigned. */
-static inline anvil_type_t *anvil_opt_address_integer(anvil_ctx_t *ctx, bool is_signed)
-{
-    bool wide = ctx->data_layout.pointer.size == 8;
-    return is_signed ? (wide ? anvil_type_i64(ctx) : anvil_type_i32(ctx)) : (wide ? anvil_type_u64(ctx) : anvil_type_u32(ctx));
-}
-
 /* ---------------------------------------------------------------------------
  * Constant queries
  * ------------------------------------------------------------------------- */

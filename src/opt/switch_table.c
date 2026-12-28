@@ -171,7 +171,7 @@ static anvil_pass_result_t rewrite(anvil_func_t *func, table_plan_t *plan)
     anvil_type_t *type = selector->type;
     unsigned bits = anvil_type_bit_width(type);
     anvil_type_t *unsigned_type = anvil_type_int_of_width(ctx, bits, false);
-    anvil_type_t *index_type = anvil_opt_address_integer(ctx, false);
+    anvil_type_t *index_type = anvil_address_integer(ctx, false);
 
     /* The lookup block, where the default is code: in ? lookup : default. */
     anvil_block_t *lookup = NULL;

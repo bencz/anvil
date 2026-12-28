@@ -451,7 +451,7 @@ anvil_value_t *anvil_opt_unsigned_as(anvil_ctx_t *ctx, anvil_value_t *value, anv
  * pointer-wide unsigned integer. */
 static anvil_value_t *address_bits(anvil_ctx_t *ctx, anvil_value_t *value, anvil_instr_t **made, size_t *count)
 {
-    anvil_type_t *bits = anvil_opt_address_integer(ctx, false);
+    anvil_type_t *bits = anvil_address_integer(ctx, false);
     if (value->type->kind != ANVIL_TYPE_PTR && value->kind != ANVIL_VAL_GLOBAL)
         return anvil_opt_unsigned_as(ctx, value, bits, made, count);
     anvil_type_t *byte = anvil_type_u8(ctx);
@@ -528,7 +528,7 @@ anvil_value_t *anvil_opt_iv_after(anvil_ctx_t *ctx, const anvil_opt_loop_iv_t *i
 {
     /* A pointer moves by a signed index of `amount` elements per pass (an unsigned one would be a GEP far above
      * the base for the analyses and the verifier); an integer goes down by |amount| per pass. */
-    anvil_type_t *type = iv->element ? anvil_opt_address_integer(ctx, true) : iv->phi->result->type;
+    anvil_type_t *type = iv->element ? anvil_address_integer(ctx, true) : iv->phi->result->type;
     anvil_value_t *steps = anvil_opt_unsigned_as(ctx, passes, type, made, count);
     bool down = !iv->element && iv->amount < 0;
     int64_t factor = down ? -iv->amount : iv->amount;

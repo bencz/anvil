@@ -373,7 +373,7 @@ static bool rewrite(idiom_plan_t *plan, anvil_func_t *func)
     anvil_instr_t *made[IDIOM_MADE_LIMIT];
     anvil_value_t *finals[ANVIL_OPT_LOOP_IV_LIMIT];
     size_t count = 0;
-    anvil_type_t *size_type = anvil_opt_address_integer(ctx, false);
+    anvil_type_t *size_type = anvil_address_integer(ctx, false);
     anvil_value_t *trips = anvil_opt_counted_trips(ctx, counted, made, &count);
     anvil_value_t *passes = trips ? anvil_opt_unsigned_as(ctx, trips, size_type, made, &count) : NULL;
     if (!passes)

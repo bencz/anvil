@@ -877,8 +877,8 @@ static bool mem_target(anvil_ctx_t *ctx, mem_target_t *t)
     if (!arch)
         return false;
     t->ctx = ctx;
-    t->iptr = anvil_opt_address_integer(ctx, false);
-    t->distance = anvil_opt_address_integer(ctx, true);
+    t->iptr = anvil_address_integer(ctx, false);
+    t->distance = anvil_address_integer(ctx, true);
     t->byte = anvil_type_i8(ctx);
     t->byte_ptr = anvil_type_ptr(ctx, t->byte);
     t->word = anvil_opt_mem_scalar_bytes(arch);

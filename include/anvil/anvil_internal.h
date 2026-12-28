@@ -839,6 +839,21 @@ struct anvil_ctx {
     int opt_level;  /* anvil_opt_level_t */
 };
 
+/* The integer as wide as a pointer, signed or unsigned: what an address
+minus another, or a count of its bytes, takes (passes and lowering alike). */
+static inline anvil_type_t *anvil_address_integer(anvil_ctx_t *ctx, bool is_signed)
+{
+    bool wide = ctx->data_layout.pointer.size == 8;
+    return is_signed ? (wide ? anvil_type_i64(ctx) : anvil_type_i32(ctx)) : (wide ? anvil_type_u64(ctx) : anvil_type_u32(ctx));
+}
+
+/* A byte offset `value` of an address, as the signed integer as wide as a
+ * pointer (anvil_address_integer). */
+static inline anvil_value_t *anvil_address_offset(anvil_ctx_t *ctx, int64_t value)
+{
+    return anvil_address_integer(ctx, true)->size == 8 ? anvil_const_i64(ctx, value) : anvil_const_i32(ctx, (int32_t)value);
+}
+
 /* ============================================================================
  * Internal utility functions
  * ============================================================================ */

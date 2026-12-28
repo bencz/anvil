@@ -153,13 +153,13 @@ anvil_value_t *anvil_systemz_build_va_arg(anvil_backend_t *be, anvil_value_t *st
         anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "MVS va_arg requires an i8** cursor and a scalar or a sized aggregate");
         return NULL;
     }
-    size_t word = anvil_type_size(pointer);
+    anvil_type_t *integer = anvil_address_integer(ctx, false);
+    size_t word = integer->size;
     bool wide = word == 8;
-    anvil_type_t *integer = wide ? anvil_type_u64(ctx) : anvil_type_u32(ctx);
     bool pair = !wide && type->size == 8 && anvil_type_is_integer(type);
 
     anvil_value_t *cursor = anvil_build_load(ctx, pointer, storage, "va.cursor");
-    anvil_value_t *step = wide ? anvil_const_i64(ctx, (int64_t)(word * (pair ? 2 : 1))) : anvil_const_i32(ctx, (int32_t)(word * (pair ? 2 : 1)));
+    anvil_value_t *step = anvil_address_offset(ctx, (int64_t)(word * (pair ? 2 : 1)));
     anvil_value_t *next = anvil_build_gep(ctx, byte, cursor, &step, 1, "va.cursor.next");
     if (!next || !anvil_build_store(ctx, next, storage))
         return NULL;

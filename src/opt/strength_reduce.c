@@ -878,7 +878,7 @@ static bool extends_back(const anvil_instr_t *user, const anvil_type_t *narrow, 
 static anvil_pass_result_t peel_gep_indices(anvil_func_t *func, anvil_ctx_t *ctx)
 {
     size_t pointer_size = ctx->data_layout.pointer.size;
-    anvil_type_t *offset_type = anvil_opt_address_integer(ctx, true);
+    anvil_type_t *offset_type = anvil_address_integer(ctx, true);
     bool changed = false;
     for (anvil_block_t *block = func->blocks; block; block = block->next) {
         for (anvil_instr_t *gep = block->first; gep; gep = gep->next) {

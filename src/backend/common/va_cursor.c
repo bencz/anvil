@@ -23,20 +23,18 @@ anvil_value_t *anvil_va_cursor_arg(anvil_ctx_t *ctx, const anvil_va_cursor_rules
     bool aggregate = type->kind == ANVIL_TYPE_STRUCT || type->kind == ANVIL_TYPE_ARRAY;
     bool by_reference = aggregate && rules->aggregate_by_value && !rules->aggregate_by_value(type);
     size_t bytes = by_reference ? rules->slot : (type->size + rules->slot - 1) / rules->slot * rules->slot;
-    bool wide_index = anvil_type_size(pointer) == 8;   /* index as wide as an address */
-#define VA_OFFSET(n) (wide_index ? anvil_const_i64(ctx, (int64_t)(n)) : anvil_const_i32(ctx, (int32_t)(n)))
+    anvil_type_t *address_type = anvil_address_integer(ctx, true);
 
     anvil_value_t *cursor = anvil_build_load(ctx, pointer, storage, "va.cursor");
     size_t align = aggregate && !by_reference && rules->aggregate_align ? rules->aggregate_align(rules->user, type) : 0;
     if (cursor && align > rules->slot) {
         /* The cursor rounded up to the aggregate's slot alignment. */
-        anvil_type_t *address_type = wide_index ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
         anvil_value_t *address = anvil_build_ptrtoint(ctx, cursor, address_type, "va.cursor.address");
-        anvil_value_t *bumped = anvil_build_add(ctx, address, VA_OFFSET(align - 1), "va.cursor.bumped");
-        anvil_value_t *mask = wide_index ? anvil_const_i64(ctx, -(int64_t)align) : anvil_const_i32(ctx, -(int32_t)align);
+        anvil_value_t *bumped = anvil_build_add(ctx, address, anvil_address_offset(ctx, (int64_t)align - 1), "va.cursor.bumped");
+        anvil_value_t *mask = anvil_address_offset(ctx, -(int64_t)align);
         cursor = anvil_build_inttoptr(ctx, anvil_build_and(ctx, bumped, mask, "va.cursor.aligned"), pointer, "va.cursor");
     }
-    anvil_value_t *step = VA_OFFSET(bytes);
+    anvil_value_t *step = anvil_address_offset(ctx, (int64_t)bytes);
     anvil_value_t *next = anvil_build_gep(ctx, byte, cursor, &step, 1, "va.cursor.next");
     if (!next || !anvil_build_store(ctx, next, storage))
         return NULL;
@@ -46,10 +44,9 @@ anvil_value_t *anvil_va_cursor_arg(anvil_ctx_t *ctx, const anvil_va_cursor_rules
         anvil_value_t *slot = anvil_build_bitcast(ctx, cursor, anvil_type_ptr(ctx, pointer), "va.reference.slot");
         address = anvil_build_load(ctx, pointer, slot, "va.reference");
     } else if (rules->right_justify && type->size < rules->slot) {
-        anvil_value_t *skip = VA_OFFSET(rules->slot - type->size);
+        anvil_value_t *skip = anvil_address_offset(ctx, (int64_t)(rules->slot - type->size));
         address = anvil_build_gep(ctx, byte, cursor, &skip, 1, "va.value");
     }
-#undef VA_OFFSET
     return address ? anvil_build_bitcast(ctx, address, anvil_type_ptr(ctx, type), name) : NULL;
 }
 
