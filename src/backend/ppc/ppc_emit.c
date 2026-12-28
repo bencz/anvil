@@ -2248,6 +2248,7 @@ static void ppc_emit_unary(ppc_mir_emit_t *emit, size_t instr_index, const anvil
 
     switch (info->op) {
     case ANVIL_MIR_OP_NEG:
+        ppc_offer_record(emit, info, emit->code.len + 1, 3, "neg.");
         anvil_strbuf_appendf(&emit->code, "\tneg %s, %s\n", dst, s);
         break;
     case ANVIL_MIR_OP_NOT:

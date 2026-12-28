@@ -1716,6 +1716,9 @@ void x86_gas_emit_unary(x86_gas_t *gas, size_t index, const anvil_mir_instr_info
     if (src_phys != dst_phys)
         anvil_strbuf_appendf(&gas->code, "\tmov%s %%%s, %%%s\n", suffix, x86_gas_gpr(src_phys, bytes), dst);
     anvil_strbuf_appendf(&gas->code, "\t%s%s %%%s\n", info->op == ANVIL_MIR_OP_NEG ? "neg" : "not", suffix, dst);
+    /* neg sets ZF from its result; not leaves the flags. */
+    if (info->op == ANVIL_MIR_OP_NEG)
+        anvil_print_flags_set(&gas->flags, dst_phys, bytes);
 }
 
 /* How an extension of `src` prints: a copy of the whole register (one

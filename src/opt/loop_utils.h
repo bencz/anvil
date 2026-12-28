@@ -66,8 +66,9 @@ typedef struct {
 
 anvil_unroll_policy_t anvil_opt_unroll_policy(anvil_ctx_t *ctx);
 /* Body copies per test for a body of `cost` instructions: the fewest at
- * which the loop control costs at most an eighth of an iteration, within
- * the limit and the budget (1: none). */
+ * which the loop control costs at most 1/UNROLL_CONTROL_SHARE of an
+ * iteration and the copies span UNROLL_SMALL_SPAN instructions
+ * (loop_utils.c), within the limit and the budget (1: none). */
 unsigned anvil_opt_unroll_factor(const anvil_unroll_policy_t *policy, unsigned cost);
 
 /* loop_strength.c, after the optimization pipeline

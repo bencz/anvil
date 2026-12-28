@@ -665,29 +665,29 @@ or unsigned, in either operand order and branch polarity.
 
 The trip count is computed once, in the counter's width: n - i0 (i0 - n
 stepping down), one more for `<=` and `>=`, and 0 when the loop is not
-entered (a select on the test of i0). Fewer than U iterations go straight
-to the original loop: a short loop pays that compare and branch. Otherwise
-the copies' loop counts u from -(trips >> log2 U) up to zero. Each copy
+entered (a select on the test of i0). The copies' loop counts u from
+-(trips >> log2 U) up to zero, its test the trip test: fewer than U
+iterations make no round and go on to the original loop, which runs the
+rest (a short loop pays the shift, the negation and that test). Each copy
 reads the previous one's carried values; a value stepped by a constant c is
 v + k*c in copy k, and a value affine in it (sums, differences, products
-and left shifts by constants, and addresses `gep T b, x` with a
-pointer-wide x of that form) is copy 0's value plus its scale times k*c,
-so the copies of an access share one address with offsets (signed
-constants: copies stepping down address below copy 0, whatever the
-index's signedness). A copy's step v + k*c is no_wrap when the original
-step is, or when v is the counter and the test is strict in the counter's
-signedness (an inclusive limit may be the type's last value, which the
-original loop wraps past); an unsigned value stepped down never is (its
-add of a negative constant carries). The original loop is entered with the values
-the copies leave, through PHIs. A stepped value enters in closed form
-instead (v0 + rounds * U*c, without no_wrap: the product may wrap where
-the value it reaches fits) on a target whose accesses advance their own
-base (`anvil_arch_info_t.address_increments`), computed once the trip test
-passed: the copies' counter is then unread after their loop, which late
-loop strength reduction needs to turn the addresses it indexes into
-pointer increments. Inside a loop that does not change i0 and n, the
-closed form is computed before the test on every target, so the whole
-setup leaves the enclosing loop.
+and left shifts by constants, and addresses `gep T b, x` or an array
+row's element `gep [N x T] b, 0, x` with a pointer-wide x of that form)
+is copy 0's value plus its scale times k*c, so the copies of an access
+share one address with offsets (signed constants: copies stepping down
+address below copy 0, whatever the index's signedness). A copy's step
+v + k*c is no_wrap when the original step is, or when v is the counter and
+the test is strict in the counter's signedness (an inclusive limit may be
+the type's last value, which the original loop wraps past); an unsigned
+value stepped down never is (its add of a negative constant carries). The
+original loop is entered with the values the copies leave. A stepped value enters in closed form instead
+(v0 + rounds * U*c, computed before the copies' loop, without no_wrap: the
+product may wrap where the value it reaches fits) on a target whose
+accesses advance their own base (`anvil_arch_info_t.address_increments`):
+the copies' counter is then unread after their loop, which late loop
+strength reduction needs to turn the addresses it indexes into pointer
+increments; and on every target inside a loop that does not change i0 and
+n, so the whole setup leaves the enclosing loop.
 
 U follows the unroll policy below for the body's cost (its instructions
 other than GEPs, conversions and the counter's step, which fold into their
@@ -732,30 +732,34 @@ cycles times the issue width). From them and the target's
 
 A body of cost C gets the fewest copies U, a power of two (the rounds of
 the unrolled loop are a shift), at which the control costs at most an
-eighth of the unrolled iteration (U * C >= 7 * overhead), while U is
-within the limit and U * C + control within the budget; U = 1 leaves the
-loop alone.
+eighth of the unrolled iteration and the copies span 24 instructions
+(U * C >= max(7 * overhead, 24)), while U is within the limit and U * C +
+control within the budget; U = 1 leaves the loop alone. The eighth, the
+span, the budget of 48 and the limit of 8 are tuning, not CPU facts: the
+span keeps a small body unrolling where the control is cheap (a counter
+branch after which a taken branch leaves no slot, as on the G3), and the
+measurements behind them are in doc/REVIEW.md R240.
 
 | Target | CPU models (loop buffer, slots) | Limit | Copies of a body of 4, 6, 10 |
 | --- | --- | --- | --- |
 | x86-64 | generic, x86-64-v2 to v4, Nehalem to Ivy Bridge (28, 0) | 8 | 4, 4, 2 |
 | x86-64 | Core 2 (18, 0) | 8 | 4, 2, 1 |
-| x86-64 | Haswell to Rocket Lake (50, 0); Golden Cove and later (72, 0); Zen 3 (96, 0), Zen 4 and 5 (108, 0) | 8 | 4, 4, 2 |
-| x86-64 | Nocona, Zen, Zen 2, Sierra Forest, Clearwater Forest (0, 0) | 8 | 4, 4, 2 |
+| x86-64 | Haswell to Rocket Lake (50, 0); Golden Cove and later (72, 0); Zen 3 (96, 0), Zen 4 and 5 (108, 0) | 8 | 8, 4, 4 |
+| x86-64 | Nocona, Zen, Zen 2, Sierra Forest, Clearwater Forest (0, 0) | 8 | 8, 4, 4 |
 | x86-64 | K8, K10 (0, 3); Bulldozer, Piledriver (0, 4) | 8 | 8, 4, 4 |
 | i386 | i386 (0, 4); i486 (0, 2); Pentium Pro to III, Athlon (0, 3); K6 (0, 2) | 8 | 8, 4, 4 |
-| i386 | Pentium, Pentium MMX, Pentium 4 (0, 0) | 8 | 4, 4, 2 |
+| i386 | Pentium, Pentium MMX, Pentium 4 (0, 0) | 8 | 8, 4, 4 |
 | ARM64 | generic, every architecture level, Cortex-A57 to X925, Neoverse (16, 0) | 4 | 2, 2, 1 |
 | ARM64 | Ampere1, 1A, 1B (32, 0) | 8 | 4, 4, 2 |
-| ARM64 | Apple M1 to M4, Oryon (0, 0) | 8 | 4, 4, 2 |
+| ARM64 | Apple M1 to M4, Oryon (0, 0) | 8 | 8, 4, 4 |
 | ARM64 | Cortex-A53, A55 (0, 2); A510, A520 (0, 3) | 8 | 8, 4, 4 |
-| PPC32 | G3, G4, G4e (0, 0) | 8 | 2, 2, 1 |
+| PPC32 | G3, G4, G4e (0, 0) | 8 | 8, 4, 4 |
 | PPC32 | 601 (0, 3), 603 (0, 2), 604 (0, 4), e500mc, 440, 476 (0, 2) | 8 | 8, 4, 4 |
 | PPC64, PPC64LE | 970, POWER4, POWER5 (0, 4); POWER6, e5500, e6500 (0, 2); POWER8 to Power11 (60, 2) | 8 | 8, 4, 4 |
 | PPC64, PPC64LE | POWER7 (40, 2) | 8 | 8, 4, 2 |
-| S/370, S/390, z/Architecture | S/370 to z900 (0, 1) | 8 | 4, 4, 2 |
+| S/370, S/390, z/Architecture | S/370 to z900 (0, 1) | 8 | 8, 4, 4 |
 | z/Architecture | z990, z9, z10 (0, 2) | 8 | 8, 4, 4 |
-| z/Architecture | z196 to z17 (0, 0) | 8 | 2, 2, 1 |
+| z/Architecture | z196 to z17 (0, 0) | 8 | 8, 4, 4 |
 
 The x86 and ARM64 rows count a step and a branch (control 2); PowerPC and
 the mainframes branch on a counter (control 1). Clang 23 at -O2 unrolls
@@ -765,8 +769,8 @@ and z10 to z16, eight times on Alder Lake, Zen 3 and Zen 4, and not at all
 on i386, ARM64, 32-bit PowerPC, the 970, POWER10, K8, Zen, Zen 2,
 Bulldozer, the Atoms and Silvermont: it unrolls only where it has a loop
 buffer size or a target rule, and fills it. ANVIL unrolls on every model,
-stopping once the control is an eighth of the iteration, and more where a
-taken branch idles the front end.
+stopping once the control is an eighth of the iteration and the copies
+span 24 instructions, and more where a taken branch idles the front end.
 
 ### Loop Vectorization (`ANVIL_PASS_LOOP_VECTORIZE`) - O2
 

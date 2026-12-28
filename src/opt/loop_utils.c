@@ -255,9 +255,14 @@ anvil_pass_result_t anvil_opt_each_loop(anvil_func_t *func, anvil_opt_loop_visit
     return result;
 }
 
-/* Without a loop buffer the copies are fetched every iteration anyway;
- * this bounds their growth (under 200 bytes of code). */
-enum { UNROLL_FETCH_BUDGET = 48, UNROLL_CONTROL_SHARE = 8, UNROLL_SMALLEST_BODY = 2 };
+/* Tuning, not CPU facts (doc/OPTIMIZATION.md, "Unroll Policy", and
+ * doc/REVIEW.md R240 for the measurements): UNROLL_FETCH_BUDGET bounds the
+ * copies without a loop buffer, which are fetched every iteration anyway
+ * (under 200 bytes of code); the copies are made until the loop control is
+ * at most 1/UNROLL_CONTROL_SHARE of the iteration and they span
+ * UNROLL_SMALL_SPAN instructions, so a cheap control (a counter branch a
+ * taken branch leaves no slot after) still unrolls a small body. */
+enum { UNROLL_FETCH_BUDGET = 48, UNROLL_CONTROL_SHARE = 8, UNROLL_SMALL_SPAN = 24, UNROLL_SMALLEST_BODY = 2 };
 
 anvil_unroll_policy_t anvil_opt_unroll_policy(anvil_ctx_t *ctx)
 {
@@ -274,9 +279,9 @@ anvil_unroll_policy_t anvil_opt_unroll_policy(anvil_ctx_t *ctx)
 
 unsigned anvil_opt_unroll_factor(const anvil_unroll_policy_t *policy, unsigned cost)
 {
-    unsigned factor = 1;
-    while (cost && factor * cost < (UNROLL_CONTROL_SHARE - 1) * policy->overhead && factor < policy->factor_limit &&
-           2 * factor * cost + policy->control <= policy->budget)
+    unsigned factor = 1, share = (UNROLL_CONTROL_SHARE - 1) * policy->overhead;
+    unsigned span = share > UNROLL_SMALL_SPAN ? share : UNROLL_SMALL_SPAN;
+    while (cost && factor * cost < span && factor < policy->factor_limit && 2 * factor * cost + policy->control <= policy->budget)
         factor *= 2;
     return factor;
 }

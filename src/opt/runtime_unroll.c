@@ -9,10 +9,9 @@
  * copies of the body per test, U following the CPU's unroll policy for the
  * body's cost (anvil_opt_unroll_factor).  The trip count, computed once in
  * the counter's width (n - i0, or i0 - n stepping down; one more for <= and
- * >=; zero when the loop is not entered), sends fewer than U iterations
- * straight to the original loop, so a short loop pays a compare and a
- * branch; otherwise the copies run trips >> log2(U) times and the original
- * loop the rest.  Each copy reads the loop-carried values the previous copy
+ * >=; zero when the loop is not entered), gives the rounds of the copies,
+ * trips >> log2(U), which the copies' loop tests as it tests each round:
+ * fewer than U iterations make none, and the original loop runs the rest.  Each copy reads the loop-carried values the previous copy
  * produced; a value stepped by a constant c is v + k*c in copy k (one step
  * per test for the late passes: streams with offsets, the counter).  The
  * loop is left alone when the values the copies keep would not fit the
@@ -29,8 +28,8 @@
 #include <stdlib.h>
 
 /* RU_SETUP_LIMIT: the instructions placed in a block ahead of the loops:
- * eight for the trip count, its test and the rounds, three for each
- * value's closed form.
+ * eight for the trip count, the rounds and the copies' counter, three for
+ * each value's closed form.
  * RU_TEMPS: the values a copy keeps live at once besides the carried ones
  * and the invariants.  RU_HOIST_DEPTH: the instructions deep hoistable
  * follows.
@@ -57,9 +56,10 @@ typedef struct {
     /* The loop stays while phis[counter] `stay` limit. */
     anvil_op_t stay;
     anvil_value_t *limit;
-    /* The stepped values enter the remainder in closed form, computed
-     * before the trip test (closed) or after it (streamed); see unroll. */
-    bool closed, streamed;
+    /* The stepped values enter the remainder in closed form (see unroll):
+     * the target's accesses advance their own base, or the loop's start
+     * and limit do not change in the enclosing loop. */
+    bool closed;
     anvil_instr_t *instrs[RU_BODY_LIMIT];
     size_t count;
     /* instrs[i] is scales[i] * phis[bases[i]] plus what the copies share
@@ -252,9 +252,27 @@ static bool affine_term(const ru_plan *plan, size_t before, const anvil_value_t 
     return true;
 }
 
+/* The element index x of an address `gep T b, x`, or of `gep [N x T] b,
+ * 0, x` (a row of an array: the same address as `gep T b, x`), and in
+ * *element its T; NULL for any other instruction. */
+static anvil_value_t *element_index(const anvil_instr_t *instr, anvil_type_t **element)
+{
+    if (instr->op != ANVIL_OP_GEP || !instr->aux_type)
+        return NULL;
+    if (instr->num_operands == 2) {
+        *element = instr->aux_type;
+        return instr->operands[1];
+    }
+    if (instr->num_operands != 3 || instr->aux_type->kind != ANVIL_TYPE_ARRAY || !anvil_opt_is_int_constant(instr->operands[1], 0))
+        return NULL;
+    *element = instr->aux_type->data.array.elem;
+    return instr->operands[2];
+}
+
 /* Which body instructions are affine in one stepped value v (see ru_plan):
  * sums, differences, products and left shifts by constants of v and of
- * values the copies share, and addresses `gep T b, x` with b shared and x
+ * values the copies share, and addresses `gep T b, x` (or a row's element,
+ * element_index) with b shared and x
  * such a form, of the pointer's width (the GEP extends a narrower index,
  * which a wrap would make another address).  Copy k then takes copy 0's
  * value plus scale * k*c, an address as copy 0's plus that many elements:
@@ -268,8 +286,10 @@ static void find_affine(ru_plan *plan, unsigned pointer_bits)
         plan->scales[i] = -1;
         size_t left_base = SIZE_MAX, right_base = SIZE_MAX;
         int64_t left = 0, right = 0;
-        if (!instr->result || !anvil_opt_pure(instr) || instr->num_operands != 2 || !affine_term(plan, i, instr->operands[0], &left_base, &left) ||
-            !affine_term(plan, i, instr->operands[1], &right_base, &right) || (left_base != SIZE_MAX && right_base != SIZE_MAX && left_base != right_base))
+        anvil_type_t *element = NULL;
+        const anvil_value_t *index = instr->op == ANVIL_OP_GEP ? element_index(instr, &element) : instr->num_operands == 2 ? instr->operands[1] : NULL;
+        if (!instr->result || !anvil_opt_pure(instr) || !index || !affine_term(plan, i, instr->operands[0], &left_base, &left) ||
+            !affine_term(plan, i, index, &right_base, &right) || (left_base != SIZE_MAX && right_base != SIZE_MAX && left_base != right_base))
             continue;
         size_t base = left_base != SIZE_MAX ? left_base : right_base;
         int64_t scale;
@@ -298,7 +318,7 @@ static void find_affine(ru_plan *plan, unsigned pointer_bits)
             scale = left ? left * (INT64_C(1) << instr->operands[1]->data.i) : 0;
             break;
         case ANVIL_OP_GEP:
-            if (left_base != SIZE_MAX || left != 0 || !instr->aux_type || (right != 0 && anvil_type_bit_width(instr->operands[1]->type) != pointer_bits))
+            if (left_base != SIZE_MAX || left != 0 || (right != 0 && anvil_type_bit_width(index->type) != pointer_bits))
                 continue;
             scale = right;
             break;
@@ -448,7 +468,7 @@ static bool fits_registers(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const a
     for (size_t p = 0; fits && p < plan->num_phis; p++)
         fits = take_register(&pressure, plan->phis[p]->result, 1);
     /* A stepped value's closed form lives across the copies' loop. */
-    for (size_t p = 0; fits && (plan->closed || plan->streamed) && p < plan->num_phis; p++) {
+    for (size_t p = 0; fits && plan->closed && p < plan->num_phis; p++) {
         if (plan->stepped[p])
             fits = take_register(&pressure, NULL, general_registers(ctx, plan->phis[p]->result->type));
     }
@@ -548,27 +568,25 @@ static bool step_fits(const ru_plan *plan, size_t p)
 
 /*   preheader: trips = n - i0 (i0 - n stepping down; + 1 for <= and >=;
  *              0 when the loop is not entered); rounds = trips >> log2(U);
- *              br trips u>= U, unroll.setup, unroll.rest
- *   unroll.setup: u0 = -rounds; br unroll.header
- *   unroll.header: u = phi [u0, unroll.setup], [u + 1, unroll.body];
- *                  v = phi [v0, unroll.setup], [..., unroll.body] (each value)
+ *              u0 = -rounds; br unroll.header
+ *   unroll.header: u = phi [u0, preheader], [u + 1, unroll.body];
+ *                  v = phi [v0, preheader], [..., unroll.body] (each value)
  *                  br u != 0, unroll.body, unroll.rest
  *   unroll.body: U copies of the body; copy k reads the previous copy's
  *                values, a stepped one as v + k*c, and takes an affine one
  *                from copy 0 (find_affine); then u + 1
- *   unroll.rest: r = phi [v0, preheader], [v, unroll.header] (each value);
- *                br header
- *   header: the remainder, entered with r.
- * On a target whose accesses advance their own base (plan->streamed), a
- * stepped value enters the remainder as v0 + rounds * U*c instead,
- * computed in unroll.setup: the copies' loop then leaves its stepped values
- * unread after it, and late loop strength reduction turns the addresses
- * they index into pointer increments.  Inside a loop that does not change
- * v0 or n (plan->closed), that value and the rounds are computed in the
- * preheader (rounds is 0 on the short path) and need no PHI: the whole
- * setup then leaves the enclosing loop (LICM), and so does what a pass
- * later derives from the remainder's start.  Everything is made before the
- * function changes. */
+ *   unroll.rest: br header
+ *   header: the remainder, entered with v.
+ * The copies' test is the trip test: fewer than U iterations make no
+ * round, and the remainder runs them all.  On a target whose accesses
+ * advance their own base, and inside a loop that does not change v0 or n
+ * (plan->closed), a stepped value enters the remainder as
+ * v0 + rounds * U*c, computed in the preheader: the copies' loop then
+ * leaves its stepped values unread after it, so late loop strength
+ * reduction turns the addresses they index into pointer increments, and
+ * in a nest the whole setup leaves the enclosing loop (LICM), with what a
+ * pass later derives from the remainder's start.  Everything is made
+ * before the function changes. */
 /* Copy `copy` of the body, for anvil_opt_clone_instr: a loop PHI reads
  * the copy's value of it, an instruction before `made` its copy. */
 typedef struct {
@@ -597,22 +615,22 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
     unsigned shift = 0;
     while ((1u << shift) < factor)
         shift++;
-    anvil_block_t *setup_block = anvil_block_prepare(func, "unroll.setup"), *head = anvil_block_prepare(func, "unroll.header");
-    anvil_block_t *work = anvil_block_prepare(func, "unroll.body"), *rest = anvil_block_prepare(func, "unroll.rest");
-    if (!setup_block || !head || !work || !rest)
+    anvil_block_t *head = anvil_block_prepare(func, "unroll.header"), *work = anvil_block_prepare(func, "unroll.body");
+    anvil_block_t *rest = anvil_block_prepare(func, "unroll.rest");
+    if (!head || !work || !rest)
         return false;
-    ru_setup before = { .count = 0 }, setup = { .count = 0 };
+    ru_setup before = { .count = 0 };
     anvil_type_t *type = plan->phis[plan->counter]->result->type;
     unsigned bits = anvil_type_bit_width(type);
     anvil_type_t *trip_type = anvil_type_int_of_width(ctx, bits, false), *counting = anvil_type_int_of_width(ctx, bits, true);
     anvil_value_t *start = plan->starts[plan->counter];
     anvil_value_t *none = anvil_opt_make_const_int(ctx, trip_type, 0), *single = anvil_opt_make_const_int(ctx, trip_type, 1);
-    anvil_value_t *copies = anvil_opt_make_const_int(ctx, trip_type, factor), *amount = anvil_opt_make_const_int(ctx, trip_type, shift);
+    anvil_value_t *amount = anvil_opt_make_const_int(ctx, trip_type, shift);
     anvil_value_t *zero = anvil_opt_make_const_int(ctx, counting, 0), *one = anvil_opt_make_const_int(ctx, counting, 1);
-    if (!trip_type || !counting || !none || !single || !copies || !amount || !zero || !one)
+    if (!trip_type || !counting || !none || !single || !amount || !zero || !one)
         return false;
 
-    /* The trip count (unsigned, of the counter's width) and its test, then
+    /* The trip count (unsigned, of the counter's width), the rounds, and
      * the copies' own counter. */
     bool up = plan->steps[plan->counter] > 0;
     anvil_value_t *trips = ahead(&before, anvil_opt_make_difference(ctx, type, up ? plan->limit : start, up ? start : plan->limit, "unroll.trips"));
@@ -628,50 +646,42 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
         bool made = select && anvil_instr_add_operand(select, enter) && anvil_instr_add_operand(select, trips) && anvil_instr_add_operand(select, none);
         trips = made ? ahead(&before, select) : NULL;
     }
-    anvil_value_t *enough = trips ? ahead(&before, anvil_opt_make_binary(ctx, ANVIL_OP_CMP_UGE, anvil_type_i1(ctx), trips, copies, "unroll.enough")) : NULL;
-    ru_setup *rounding = plan->closed ? &before : &setup;
-    anvil_value_t *rounds = enough ? ahead(rounding, anvil_opt_make_binary(ctx, ANVIL_OP_SHR, trip_type, trips, amount, "unroll.rounds")) : NULL;
+    anvil_value_t *rounds = trips ? ahead(&before, anvil_opt_make_binary(ctx, ANVIL_OP_SHR, trip_type, trips, amount, "unroll.rounds")) : NULL;
     anvil_instr_t *signed_rounds = rounds ? anvil_instr_create(ctx, ANVIL_OP_BITCAST, counting, "unroll.rounds") : NULL;
-    rounds = signed_rounds && anvil_instr_add_operand(signed_rounds, rounds) ? ahead(rounding, signed_rounds) : NULL;
-    anvil_value_t *first = rounds ? ahead(&setup, anvil_opt_make_difference(ctx, counting, zero, rounds, "unroll.count")) : NULL;
+    rounds = signed_rounds && anvil_instr_add_operand(signed_rounds, rounds) ? ahead(&before, signed_rounds) : NULL;
+    anvil_value_t *first = rounds ? ahead(&before, anvil_opt_make_difference(ctx, counting, zero, rounds, "unroll.count")) : NULL;
     anvil_value_t *after[RU_PHI_LIMIT];
     for (size_t p = 0; p < plan->num_phis; p++) {
         after[p] = NULL;
-        if (!plan->stepped[p] || !first || !(plan->closed || plan->streamed))
+        if (!plan->stepped[p] || !first || !plan->closed)
             continue;
         anvil_type_t *stepping = plan->phis[p]->result->type;
         anvil_value_t *n = rounds;
         if (!anvil_types_equal(stepping, counting)) {
             anvil_instr_t *cast = anvil_instr_create(ctx, anvil_opt_resize_op(bits, anvil_type_bit_width(stepping), true), stepping, "unroll.rounds");
-            n = cast && anvil_instr_add_operand(cast, rounds) ? ahead(rounding, cast) : NULL;
+            n = cast && anvil_instr_add_operand(cast, rounds) ? ahead(&before, cast) : NULL;
         }
         anvil_value_t *stride = n ? anvil_opt_make_const_int(ctx, stepping, plan->steps[p] * (int64_t)factor) : NULL;
-        anvil_value_t *distance = stride ? ahead(rounding, anvil_opt_make_binary(ctx, ANVIL_OP_MUL, stepping, n, stride, "unroll.distance")) : NULL;
+        anvil_value_t *distance = stride ? ahead(&before, anvil_opt_make_binary(ctx, ANVIL_OP_MUL, stepping, n, stride, "unroll.distance")) : NULL;
         /* No no_wrap: the distance wraps where the value it reaches fits. */
         anvil_instr_t *moved = distance ? anvil_opt_make_binary(ctx, ANVIL_OP_ADD, stepping, plan->starts[p], distance, "unroll.after") : NULL;
-        if (!(after[p] = ahead(rounding, moved)))
+        if (!(after[p] = ahead(&before, moved)))
             return false;
     }
-    anvil_instr_t *split = first ? anvil_instr_create(ctx, ANVIL_OP_BR_COND, ctx->type_void, NULL) : NULL;
-    anvil_instr_t *enter_copies = split ? anvil_instr_create(ctx, ANVIL_OP_BR, ctx->type_void, NULL) : NULL;
+    anvil_instr_t *enter_copies = first ? anvil_instr_create(ctx, ANVIL_OP_BR, ctx->type_void, NULL) : NULL;
     anvil_instr_t *to_header = enter_copies ? anvil_instr_create(ctx, ANVIL_OP_BR, ctx->type_void, NULL) : NULL;
-    if (!to_header || !anvil_instr_add_operand(split, enough))
+    if (!to_header)
         return false;
-    split->true_block = setup_block;
-    split->false_block = rest;
     enter_copies->true_block = head;
     to_header->true_block = plan->header;
 
     anvil_instr_t *counter = anvil_opt_make_phi(ctx, counting, 2, "unroll.count");
-    anvil_instr_t *phis[RU_PHI_LIMIT], *entries[RU_PHI_LIMIT];
+    anvil_instr_t *phis[RU_PHI_LIMIT];
     anvil_value_t *values[RU_PHI_LIMIT];
     if (!counter)
         return false;
     for (size_t p = 0; p < plan->num_phis; p++) {
-        anvil_type_t *carried = plan->phis[p]->result->type;
-        phis[p] = anvil_opt_make_phi(ctx, carried, 2, "unrolled");
-        entries[p] = after[p] && plan->closed ? NULL : anvil_opt_make_phi(ctx, carried, 2, "unroll.rest");
-        if (!phis[p] || (!entries[p] && !(after[p] && plan->closed)))
+        if (!(phis[p] = anvil_opt_make_phi(ctx, plan->phis[p]->result->type, 2, "unrolled")))
             return false;
         values[p] = phis[p]->result;
     }
@@ -691,14 +701,15 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
                 size_t p = plan->bases[i];
                 /* An address offset is signed: a copy stepping down lies below copy 0. */
                 int64_t distance = plan->scales[i] * plan->steps[p] * (int64_t)copy;
-                anvil_value_t *offset = original->op == ANVIL_OP_GEP ? anvil_opt_make_gep_offset(ctx, original->operands[1]->type, distance)
-                                                                     : anvil_opt_make_const_int(ctx, original->result->type, distance);
-                anvil_instr_t *moved = offset ? anvil_opt_make_binary(ctx, original->op == ANVIL_OP_GEP ? ANVIL_OP_GEP : ANVIL_OP_ADD, original->result->type,
-                                                                      firsts[i], offset, original->op == ANVIL_OP_GEP ? "unroll.at" : original->result->name)
+                anvil_type_t *element = NULL;
+                const anvil_value_t *index = original->op == ANVIL_OP_GEP ? element_index(original, &element) : NULL;
+                anvil_value_t *offset = index ? anvil_opt_make_gep_offset(ctx, index->type, distance) : anvil_opt_make_const_int(ctx, original->result->type, distance);
+                anvil_instr_t *moved = offset ? anvil_opt_make_binary(ctx, index ? ANVIL_OP_GEP : ANVIL_OP_ADD, original->result->type, firsts[i], offset,
+                                                                      index ? "unroll.at" : original->result->name)
                                               : NULL;
                 if (!moved)
                     return false;
-                moved->aux_type = original->aux_type;
+                moved->aux_type = index ? element : original->aux_type;
                 anvil_block_append_prepared(work, moved);
                 results[i] = moved->result;
                 continue;
@@ -751,36 +762,27 @@ static bool unroll(anvil_func_t *func, ru_plan *plan, unsigned factor)
     anvil_block_append_prepared(work, advance);
     anvil_block_append_prepared(work, back);
 
-    /* Commit: the trip test ends the preheader, the copies' loop and the
+    /* Commit: the setup ends the preheader, the copies' loop and the
      * remainder's entry follow it. */
     anvil_instr_t *jump = plan->preheader->last;
     for (size_t index = 0; index < before.count; index++)
         anvil_opt_insert_before(jump, before.instrs[index]);
     anvil_opt_erase_instr(jump);
-    anvil_block_append_prepared(plan->preheader, split);
-    for (size_t index = 0; index < setup.count; index++)
-        anvil_block_append_prepared(setup_block, setup.instrs[index]);
-    anvil_block_append_prepared(setup_block, enter_copies);
-    anvil_func_insert_block_after(func, plan->preheader, setup_block);
-    anvil_func_insert_block_after(func, setup_block, head);
+    anvil_block_append_prepared(plan->preheader, enter_copies);
+    anvil_func_insert_block_after(func, plan->preheader, head);
     anvil_func_insert_block_after(func, head, work);
     anvil_func_insert_block_after(func, work, rest);
-    anvil_opt_phi_append(counter, first, setup_block);
+    anvil_opt_phi_append(counter, first, plan->preheader);
     anvil_opt_phi_append(counter, advance->result, work);
     anvil_block_append_prepared(head, counter);
     for (size_t p = 0; p < plan->num_phis; p++) {
-        anvil_opt_phi_append(phis[p], plan->starts[p], setup_block);
+        anvil_opt_phi_append(phis[p], plan->starts[p], plan->preheader);
         anvil_opt_phi_append(phis[p], values[p], work);
         anvil_block_append_prepared(head, phis[p]);
-        if (entries[p]) {
-            anvil_opt_phi_append(entries[p], plan->starts[p], plan->preheader);
-            anvil_opt_phi_append(entries[p], after[p] ? after[p] : phis[p]->result, head);
-            anvil_block_append_prepared(rest, entries[p]);
-        }
         anvil_instr_t *phi = plan->phis[p];
         for (size_t item = 0; item < phi->num_phi_incoming; item++) {
             if (phi->phi_blocks[item] == plan->preheader) {
-                phi->operands[item] = entries[p] ? entries[p]->result : after[p];
+                phi->operands[item] = after[p] ? after[p] : phis[p]->result;
                 phi->phi_blocks[item] = rest;
             }
         }
@@ -805,9 +807,8 @@ static bool unroll_loop(anvil_func_t *func, const anvil_opt_cfg_t *cfg, const an
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(func->owner_ctx);
     find_affine(&plan, arch ? arch->ptr_size * 8 : 0);
     size_t parent = loops->loops[loop].parent;
-    plan.streamed = arch && arch->address_increments;
-    plan.closed = parent != SIZE_MAX && hoistable(cfg, loops, parent, plan.starts[plan.counter], RU_HOIST_DEPTH) &&
-                  hoistable(cfg, loops, parent, plan.limit, RU_HOIST_DEPTH);
+    plan.closed = (arch && arch->address_increments) || (parent != SIZE_MAX && hoistable(cfg, loops, parent, plan.starts[plan.counter], RU_HOIST_DEPTH) &&
+                                                         hoistable(cfg, loops, parent, plan.limit, RU_HOIST_DEPTH));
     /* A power of two: the rounds are a shift.  A known trip count runs
      * the copies twice at least. */
     unsigned factor = anvil_opt_unroll_factor(policy, body_cost(&plan));

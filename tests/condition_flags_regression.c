@@ -30,6 +30,7 @@
 #include "anvil/anvil_opt.h"
 #include "anvil/anvil_mainframe_mir.h"
 #include "anvil/anvil_ppc_mir.h"
+#include "anvil/anvil_x86_64_mir.h"
 #include "asm_text.h"
 
 #include <stdlib.h>
@@ -1446,6 +1447,74 @@ static void test_step_moves_to_its_test(anvil_arch_t arch, anvil_cpu_model_t cpu
     anvil_ctx_destroy(ctx);
 }
 
+/* MachineIR: y = -x (x loaded from g), then a branch on y == 0 at y's
+ * width (`widen`: on y zero-extended to 64 bits), y stored to g when it is
+ * not zero.  The
+ * negation sets the flags its result's zero test reads (x86 `neg`,
+ * PowerPC `neg.`): at one width the branch reads them and prints no
+ * compare of its own; at another the compare stays. */
+static char *negation_test(anvil_arch_t arch, unsigned bits, bool widen)
+{
+    anvil_mir_func_t *mir = anvil_mir_func_create("f");
+    unsigned pointer_bits = 64;
+    anvil_mir_vreg_t address = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, (uint16_t)pointer_bits, false);
+    anvil_mir_vreg_t x = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, (uint16_t)bits, true);
+    anvil_mir_vreg_t y = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, (uint16_t)bits, true);
+    anvil_mir_vreg_t tested = widen ? anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, 64, false) : y;
+    anvil_mir_vreg_t zero = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, widen ? 64 : (uint16_t)bits, false);
+    anvil_mir_vreg_t condition = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, 8, false);
+    anvil_mir_block_t entry = anvil_mir_current_block(mir), on_zero = anvil_mir_add_block(mir, "zero"), otherwise = anvil_mir_add_block(mir, "other");
+    anvil_mir_vreg_t stored[] = {y, address}, compared[] = {tested, zero};
+    bool built = anvil_mir_set_current_block(mir, entry) && anvil_mir_add_instr_symbol(mir, ANVIL_MIR_OP_SYMBOL_ADDR, address, NULL, 0, "g") &&
+                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_LOAD, x, &address, 1) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_NEG, y, &x, 1) &&
+                 (!widen || anvil_mir_add_instr(mir, ANVIL_MIR_OP_ZEXT, tested, &y, 1)) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, zero, 0) &&
+                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_CMP_EQ, condition, compared, 2) && anvil_mir_add_cond_branch(mir, condition, on_zero, otherwise) &&
+                 anvil_mir_set_current_block(mir, on_zero) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) &&
+                 anvil_mir_set_current_block(mir, otherwise) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, stored, 2) &&
+                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    char *assembly = NULL;
+    size_t length = 0;
+    bool printed = false;
+    if (built && arch == ANVIL_ARCH_X86_64)
+        printed = anvil_x86_64_regalloc_mir(mir) && anvil_x86_64_emit_mir(mir, &assembly, &length);
+    else if (built)
+        printed = anvil_ppc_regalloc_mir_features(mir, ANVIL_PPC_VARIANT_PPC64LE, anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER8)) &&
+                  anvil_ppc_emit_mir_features(mir, ANVIL_PPC_VARIANT_PPC64LE, anvil_cpu_model_features(ANVIL_CPU_PPC64_POWER8), &assembly, &length);
+    anvil_mir_func_destroy(mir);
+    if (!printed) {
+        free(assembly);
+        return NULL;
+    }
+    return assembly;
+}
+
+static void test_negation_flags(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        unsigned bits;
+        bool widen;
+        const char *present, *absent;
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, 64, false, "\tnegq ", "\ttestq "},
+        {ANVIL_ARCH_X86_64, 32, false, "\tnegl ", "\ttestl "},
+        {ANVIL_ARCH_X86_64, 32, true, "\ttestq ", NULL},
+        {ANVIL_ARCH_PPC64LE, 64, false, "\tneg. ", "\tcmpdi "},
+        {ANVIL_ARCH_PPC64LE, 32, true, "\tcmpdi ", "\tneg. "},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char *assembly = negation_test(cases[c].arch, cases[c].bits, cases[c].widen);
+        bool ok = assembly && strstr(assembly, cases[c].present) && (!cases[c].absent || !strstr(assembly, cases[c].absent));
+        char message[160];
+        snprintf(message, sizeof(message), "arch %d, %u bits%s: a negation's zero test %s", (int)cases[c].arch, cases[c].bits, cases[c].widen ? ", widened" : "",
+                 cases[c].widen ? "at another width keeps its compare" : "reads the negation's flags");
+        CHECK(ok, message);
+        if (!ok)
+            fprintf(stderr, "%s\n", assembly ? assembly : "(not printed)");
+        free(assembly);
+    }
+}
+
 static bool adds_only(void *user, const anvil_mir_func_t *func, size_t index, const anvil_mir_instr_info_t *info)
 {
     (void)user;
@@ -1499,6 +1568,7 @@ int main(void)
     test_step_moves_to_its_test(ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, "AGHI ", "LTGR");
     test_step_moves_to_its_test(ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, "AHI ", "LTR");
     test_flag_rules();
+    test_negation_flags();
     test_form_cases();
     for (size_t w = 0; w < sizeof(writeback_cases) / sizeof(writeback_cases[0]); w++)
         test_writeback_between_readers(&writeback_cases[w]);

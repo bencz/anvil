@@ -945,10 +945,9 @@ static size_t unrolled_loads(anvil_arch_t arch, anvil_cpu_model_t cpu, int extra
 }
 
 /* Runtime unrolling follows each CPU's loop costs, on every target: a
- * small body gets copies everywhere, more where loop control costs more
- * (the 80386's taken branch against a Skylake's free one); a body whose
- * loop control is already under an eighth of it, or one a small loop
- * buffer would not hold copied, stays. */
+ * small body gets copies everywhere; a body whose loop control is already
+ * under an eighth of it and whose copies would span 24 instructions, or one
+ * a small loop buffer would not hold copied, stays. */
 static void test_runtime_unroll_policy(void)
 {
     for (anvil_arch_t arch = ANVIL_ARCH_X86; arch < ANVIL_ARCH_COUNT; arch++) {
@@ -956,16 +955,48 @@ static void test_runtime_unroll_policy(void)
         snprintf(message, sizeof(message), "arch %d: a small counted loop runs unrolled", (int)arch);
         CHECK(unrolled_loads(arch, ANVIL_CPU_GENERIC, 0) >= 3, message);
     }
-    CHECK(unrolled_loads(ANVIL_ARCH_X86, ANVIL_CPU_X86_I386, 1) > unrolled_loads(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SKYLAKE, 1),
-          "the 80386 unrolls more than Skylake");
+    /* Where the copies' span, not the control's share, decides (the
+     * 80386's taken branch against a Skylake's free one): four copies of a
+     * body of nine, which half the fetch budget holds, two of thirteen. */
+    CHECK(unrolled_loads(ANVIL_ARCH_X86, ANVIL_CPU_X86_I386, 3) == 5 && unrolled_loads(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SKYLAKE, 3) == 5,
+          "the 80386 and Skylake: four copies of a body of nine");
+    CHECK(unrolled_loads(ANVIL_ARCH_X86, ANVIL_CPU_X86_I386, 5) == 3 && unrolled_loads(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SKYLAKE, 5) == 3,
+          "the 80386 and Skylake: two copies of a body of thirteen");
     CHECK(unrolled_loads(ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_SKYLAKE, 6) == 1, "Skylake: a body of fifteen operations stays");
     CHECK(unrolled_loads(ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_CORTEX_A57, 3) == 1, "Cortex-A57: copies beyond its 16-entry loop buffer stay");
     CHECK(unrolled_loads(ANVIL_ARCH_ARM64, ANVIL_CPU_ARM64_CORTEX_A53, 3) >= 3, "Cortex-A53 (no loop buffer, in order) unrolls the same body");
+    /* A control already an eighth of a body of seven, but the copies span
+     * 24 instructions: four. */
+    CHECK(unrolled_loads(ANVIL_ARCH_PPC32, ANVIL_CPU_PPC_G3, 2) == 5, "G3: a body of seven, its counter branch one slot, runs four copies");
 }
 
-/* x ^= p[i] for i < n on PowerPC (POWER8's loop costs): four body copies
+/* Whether `assembly` sets a register to -x and moves x itself into CTR
+ * right after (`neg %rJ, %rX` then `mtctr %rX`). */
+static bool negated_count_moves_source(const char *assembly)
+{
+    for (const char *at = assembly; at && (at = strstr(at, "\tneg %r")); at++) {
+        const char *comma = strchr(at, ',');
+        const char *end = comma ? strchr(comma, '\n') : NULL;
+        if (!end || comma[1] != ' ')
+            continue;
+        char source[16], expected[32];
+        size_t length = (size_t)(end - (comma + 2));
+        if (length == 0 || length >= sizeof(source))
+            continue;
+        memcpy(source, comma + 2, length);
+        source[length] = '\0';
+        snprintf(expected, sizeof(expected), "\n\tmtctr %s\n", source);
+        if (strncmp(end, expected, strlen(expected)) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* x ^= p[i] for i < n on PowerPC (POWER8's loop costs): eight body copies
  * per test, the unrolled loop counting in CTR over one byte stream with
- * offsets (lbzu 4(p), lbz 1..3(p)), then the original loop for the rest. */
+ * offsets (lbzu 8(p), lbz 1..7(p)), then the original loop for the rest.
+ * CTR takes the rounds themselves, the copies' counter -rounds being set
+ * only for its test before their loop. */
 static void test_runtime_unroll(void)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE, NULL);
@@ -995,7 +1026,10 @@ static void test_runtime_unroll(void)
     size_t length = 0;
     bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
     bool ok = built && strstr(assembly, "\tlbzu ") && strstr(assembly, ", 4(%r") && strstr(assembly, ", 3(%r") && strstr(assembly, "\tbdnz ");
-    CHECK(ok, "runtime unrolling: four copies over one stream with offsets, counted in CTR");
+    /* The copies' counter j = -rounds is read before their loop (its zero
+     * test): j is set, and CTR takes rounds itself, not -j through r0. */
+    ok = ok && negated_count_moves_source(assembly);
+    CHECK(ok, "runtime unrolling: copies over one stream with offsets, counted in CTR from the rounds");
     if (!ok && assembly)
         fprintf(stderr, "%s\n", assembly);
     free(assembly);
@@ -1113,10 +1147,10 @@ static void test_runtime_unroll_allocation(void)
         size_t after = 0;
         for (const anvil_block_t *block = func->blocks; block; block = block->next)
             after++;
-        /* Each unrolled loop adds its setup behind the trip test, the
-         * copies' header and body, and the original loop's entry. */
+        /* Each unrolled loop adds the copies' header and body and the
+         * original loop's entry. */
         if (ok && completed)
-            ok = result == ANVIL_PASS_RUN_CHANGED && after == blocks + 8 && count_zero_minus(func) == 0;
+            ok = result == ANVIL_PASS_RUN_CHANGED && after == blocks + 6 && count_zero_minus(func) == 0;
         if (!ok)
             fprintf(stderr, "allowance %zu: result %d, %zu blocks to %zu, %s\n", allowance, (int)result, blocks, after, error);
         anvil_module_destroy(module);
@@ -2424,6 +2458,59 @@ static anvil_func_t *build_wide_clear(anvil_ctx_t *ctx, anvil_module_t *module)
     return func;
 }
 
+/* copy(out): for (i = 0; i < 256; i++) out[i] = table[i], table a global
+ * [256 x u32] read as `gep [256 x u32] @table, 0, i`: unrolled, every copy
+ * but the first addresses an element from the first copy's address (one
+ * offset, not the index recomputed), as it does out's. */
+static void test_runtime_unroll_array_rows(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_PPC32, ANVIL_ARCH_X86_64, ANVIL_ARCH_ARM64};
+    for (size_t at = 0; at < sizeof(arches) / sizeof(arches[0]); at++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arches[at], NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "rows");
+        bool wide = anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
+        anvil_type_t *u32 = anvil_type_u32(ctx), *index = wide ? anvil_type_i64(ctx) : anvil_type_i32(ctx), *row = anvil_type_array(ctx, u32, 256);
+        anvil_value_t *table = anvil_module_add_global(module, "table", row, ANVIL_LINK_INTERNAL);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, u32)};
+        anvil_func_t *func = anvil_func_create(module, "copy", anvil_type_func(ctx, anvil_type_void(ctx), params, 1, false), ANVIL_LINK_EXTERNAL);
+        anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+        anvil_value_t *zero = wide ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0), *one = wide ? anvil_const_i64(ctx, 1) : anvil_const_i32(ctx, 1);
+        anvil_value_t *limit = wide ? anvil_const_i64(ctx, 256) : anvil_const_i32(ctx, 256);
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_build_br(ctx, header);
+        anvil_set_insert_point(ctx, header);
+        anvil_value_t *i = anvil_build_phi(ctx, index, "i");
+        anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, limit, "more"), body, exit);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *indices[] = {zero, i};
+        anvil_value_t *entry = anvil_build_load(ctx, u32, anvil_build_gep(ctx, row, table, indices, 2, "entry.at"), "entry");
+        anvil_build_store(ctx, entry, anvil_build_gep(ctx, u32, anvil_func_get_param(func, 0), &i, 1, "out.at"));
+        anvil_value_t *next = anvil_build_add(ctx, i, one, "next");
+        anvil_build_br(ctx, header);
+        anvil_phi_add_incoming(i, zero, func->entry);
+        anvil_phi_add_incoming(i, next, body);
+        anvil_set_insert_point(ctx, exit);
+        anvil_build_ret_void(ctx);
+        bool unrolled = anvil_pass_runtime_unroll(func) == ANVIL_PASS_RUN_CHANGED;
+        size_t rows = 0, offsets = 0;
+        for (const anvil_block_t *block = func->blocks; block; block = block->next) {
+            if (!block->name || strcmp(block->name, "unroll.body") != 0)
+                continue;
+            for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+                rows += instr->op == ANVIL_OP_GEP && instr->num_operands == 3;
+                offsets += instr->op == ANVIL_OP_GEP && instr->num_operands == 2 && instr->operands[1]->kind == ANVIL_VAL_CONST_INT;
+            }
+        }
+        char error[256] = {0}, message[200];
+        bool ok = unrolled && rows == 1 && offsets >= 2 && anvil_func_verify(func, error, sizeof(error));
+        snprintf(message, sizeof(message), "arch %d: an array row's copies address from the first copy (%zu rows, %zu offsets) %s", (int)arches[at], rows,
+                 offsets, error);
+        CHECK(ok, message);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* fold(p, n): for (i = n; i != 0; i--) s = s * 3 + p[i], i of u64 (C's
  * size_t), read only as an address.  Optimized and generated: where the
  * accesses advance their own base, loop strength reduction makes the
@@ -2480,8 +2567,9 @@ static size_t count_named_blocks(const anvil_func_t *func, const char *name)
 
 /* Runtime unrolling takes every header test form of a counted loop, on
  * every target: <, unsigned and signed <= stepping up, >, unsigned >= stepping down,
- * != and the limit first, and a branch leaving on true; the trip test
- * sends a short loop to the original one ("unroll.enough").  A body reading
+ * != and the limit first, and a branch leaving on true; the rounds of
+ * copies ("unroll.rounds"), which the copies' loop tests, are none for a
+ * short loop, which the original one runs.  A body reading
  * more invariants than the target's registers hold (i386: eight) stays
  * rolled where x86-64 unrolls it.  Every allocation failure leaves
  * verifiable IR. */
@@ -2495,9 +2583,9 @@ static void test_runtime_unroll_forms(void)
             anvil_pass_result_t status = anvil_pass_runtime_unroll(func);
             char error[256] = {0};
             bool ok = status == ANVIL_PASS_RUN_CHANGED && anvil_func_verify(func, error, sizeof(error)) && count_named_blocks(func, "unroll.body") == 1 &&
-                      has_named_value(func, "unroll.enough") && anvil_pass_runtime_unroll(func) == ANVIL_PASS_RUN_UNCHANGED;
+                      has_named_value(func, "unroll.rounds") && anvil_pass_runtime_unroll(func) == ANVIL_PASS_RUN_UNCHANGED;
             char message[160];
-            snprintf(message, sizeof(message), "arch %d form %d: the counted loop runs unrolled behind a trip test (%s)", (int)arch, (int)form, error);
+            snprintf(message, sizeof(message), "arch %d form %d: the counted loop runs unrolled, counting its rounds (%s)", (int)arch, (int)form, error);
             CHECK(ok, message);
             if (!ok)
                 anvil_dump_module(stderr, module);
@@ -2677,8 +2765,7 @@ static void test_runtime_unroll_offsets_below(void)
     }
 }
 
-/* What the remainder's entry PHI of the counter takes from the copies'
- * loop, named: the counter in closed form ("unroll.after") where the
+/* What the original loop's counter takes from the copies' loop, named: the counter in closed form ("unroll.after") where the
  * target's accesses advance their own base (the copies' counter is then
  * unread after its loop and late strength reduction makes its indexes
  * pointer increments), the copies' PHI ("unrolled") elsewhere, on every
@@ -2692,11 +2779,9 @@ static void test_runtime_unroll_remainder_entry(void)
         bool unrolled = anvil_pass_runtime_unroll(func) == ANVIL_PASS_RUN_CHANGED;
         const char *taken = NULL;
         for (const anvil_block_t *block = func->blocks; block; block = block->next) {
-            if (!block->name || strcmp(block->name, "unroll.rest") != 0)
-                continue;
             for (const anvil_instr_t *phi = block->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
                 for (size_t item = 0; item < phi->num_phi_incoming; item++)
-                    if (phi->phi_blocks[item]->name && strcmp(phi->phi_blocks[item]->name, "unroll.header") == 0 &&
+                    if (phi->phi_blocks[item]->name && strcmp(phi->phi_blocks[item]->name, "unroll.rest") == 0 &&
                         anvil_types_equal(phi->result->type, anvil_func_get_param(func, 1)->type) && phi->operands[item]->name)
                         taken = phi->operands[item]->name;
         }
@@ -2875,6 +2960,7 @@ int main(void)
     test_runtime_unroll_policy();
     test_runtime_unroll_forms();
     test_unsigned_countdown_stream();
+    test_runtime_unroll_array_rows();
     test_runtime_unroll_offsets_below();
     test_runtime_unroll_every_loop();
     test_runtime_unrolled_stays();
