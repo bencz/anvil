@@ -1473,14 +1473,15 @@ static bool mir_prepare_frame(arm64_mir_emit_t *emit)
     offset += emit->outgoing_size;
     emit->frame_size = anvil_align_int(offset, 16);
     emit->has_frame = emit->frame_size > 0 || anvil_mir_needs_frame_record(emit->mir);
-    /* Only saves, in whole pairs per class, and sp never moves otherwise:
-     * each pair goes with a pre-indexed stp. */
+    /* Only saves, and sp never moves otherwise: each pair goes with a
+     * pre-indexed stp, an odd one in the class pushed last (the FPRs, or
+     * the GPRs without FPRs) with a pre-indexed str (mir_push_saves). */
     int gprs = 0, fprs = 0;
     for (int reg = 0; reg < ARM64_NUMBERED_REGISTERS; reg++) {
         gprs += emit->gpr_save_offsets[reg] >= 0;
         fprs += emit->fpr_save_offsets[reg] >= 0;
     }
-    emit->push_saves = emit->frame_size > 0 && emit->frame_size == (gprs + fprs) * 8 && gprs % 2 == 0 && fprs % 2 == 0;
+    emit->push_saves = emit->frame_size > 0 && offset == (gprs + fprs) * 8 && (gprs % 2 == 0 || fprs == 0);
     emit->moves_sp = false;
     for (size_t index = 0; index < anvil_mir_num_instrs(emit->mir); index++) {
         anvil_mir_instr_info_t info;
@@ -1494,8 +1495,9 @@ static bool mir_prepare_frame(arm64_mir_emit_t *emit)
     return true;
 }
 
-/* Pushes (`store`) or pops the callee-saved pairs of a push_saves frame:
- * pushed in slot order (the first pair lands at x29 - 16), popped in
+/* Pushes (`store`) or pops the callee-saved registers of a push_saves
+ * frame: pairs in slot order (the first lands at x29 - 16), then an odd
+ * last one alone in a 16-byte step, at sp, 8 below its slot; popped in
  * reverse. */
 static void mir_push_saves(arm64_mir_emit_t *emit, const int *offsets, const char *const *names, int first, int last, bool store, bool cfi)
 {
@@ -1503,17 +1505,26 @@ static void mir_push_saves(arm64_mir_emit_t *emit, const int *offsets, const cha
     for (int reg = first; reg <= last; reg++)
         if (offsets[reg] >= 0)
             regs[count++] = reg;
-    for (int k = 0; k + 1 < count; k += 2) {
-        int pair = store ? k : count - 2 - k;
-        int reg = regs[pair], next = regs[pair + 1];
-        if (store) {
-            anvil_strbuf_appendf(&emit->code, "\tstp %s, %s, [sp, #-16]!\n", names[next], names[reg]);
-            if (cfi)
-                anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %s, %d\n\t.cfi_offset %s, %d\n", names[reg], -offsets[reg] - 16, names[next],
-                                     -offsets[next] - 16);
-        } else {
-            anvil_strbuf_appendf(&emit->code, "\tldp %s, %s, [sp], #16\n", names[next], names[reg]);
-        }
+    int pairs = count / 2;
+    int alone = count % 2 ? regs[count - 1] : -1;
+    if (!store) {
+        if (alone >= 0)
+            anvil_strbuf_appendf(&emit->code, "\tldr %s, [sp], #16\n", names[alone]);
+        for (int pair = pairs - 1; pair >= 0; pair--)
+            anvil_strbuf_appendf(&emit->code, "\tldp %s, %s, [sp], #16\n", names[regs[2 * pair + 1]], names[regs[2 * pair]]);
+        return;
+    }
+    for (int pair = 0; pair < pairs; pair++) {
+        int reg = regs[2 * pair], next = regs[2 * pair + 1];
+        anvil_strbuf_appendf(&emit->code, "\tstp %s, %s, [sp, #-16]!\n", names[next], names[reg]);
+        if (cfi)
+            anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %s, %d\n\t.cfi_offset %s, %d\n", names[reg], -offsets[reg] - 16, names[next],
+                                 -offsets[next] - 16);
+    }
+    if (alone >= 0) {
+        anvil_strbuf_appendf(&emit->code, "\tstr %s, [sp, #-16]!\n", names[alone]);
+        if (cfi)
+            anvil_strbuf_appendf(&emit->code, "\t.cfi_offset %s, %d\n", names[alone], -offsets[alone] - 8 - 16);
     }
 }
 

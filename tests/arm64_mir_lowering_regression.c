@@ -5,6 +5,7 @@
 #include <anvil/anvil.h>
 #include <anvil/anvil_arm64_mir.h>
 #include <anvil/anvil_machine.h>
+#include <anvil/anvil_opt.h>
 
 #include "asm_text.h"
 
@@ -1467,9 +1468,11 @@ static void test_arm64_emits_allocated_mir_with_integer_fp_memory_call_and_cfg(v
                        "MIR call function should save frame pointer and link register");
         check_contains(asm_text, "\tmov x29, sp\n",
                        "MIR assembly should establish frame pointer");
-        check_contains(asm_text, "\tstr x19, [x29, #-",
+        /* One callee-saved register and no other frame: pushed alone in
+         * a 16-byte step and popped, one instruction each. */
+        check_contains(asm_text, "\tstr x19, [sp, #-16]!\n\t.cfi_offset x19, -32\n",
                        "MIR assembly should preserve used callee-saved GPRs");
-        check_contains(asm_text, "\tldr x19, [x29, #-",
+        check_contains(asm_text, "\tldr x19, [sp], #16\n",
                        "MIR assembly should restore used callee-saved GPRs");
         check_contains(asm_text, "\tmov ", "MIR assembly should emit moves");
         check_contains(asm_text, "\tadd ", "MIR assembly should emit add");
@@ -1795,8 +1798,59 @@ static void test_arm64_lse_cas_result_aliasing_an_operand(void)
     }
 }
 
+/* double f(double x, int64_t a, int64_t b) { g(); return x + (a ^ b); }
+ * with `saved` values across the call: x alone keeps one FP register
+ * (d8), pushed and popped alone; with a and b too, the GPR pair goes first
+ * and d8 alone last; three GPRs (a, b and their sum) and x need a frame
+ * of slots instead. */
+static void test_arm64_pushes_odd_saves(void)
+{
+    static const struct {
+        int saved_gprs;
+        const char *push, *pop;
+    } cases[] = {
+        {0, "\tstr d8, [sp, #-16]!\n\t.cfi_offset d8, -32\n", "\tldr d8, [sp], #16\n"},
+        {2, "\tstr d8, [sp, #-16]!\n\t.cfi_offset d8, -48\n", "\tldr d8, [sp], #16\n\tldp x20, x19, [sp], #16\n"},
+        {3, "[x29, #-", NULL},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "odd_saves");
+        anvil_type_t *f64 = anvil_type_f64(ctx), *i64 = anvil_type_i64(ctx);
+        anvil_func_t *callee = anvil_func_declare(module, "g", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+        anvil_type_t *params[] = {f64, i64, i64};
+        anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, f64, params, 3, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *x = anvil_func_get_param(func, 0), *a = anvil_func_get_param(func, 1), *b = anvil_func_get_param(func, 2);
+        anvil_value_t *sum = cases[c].saved_gprs == 3 ? anvil_build_add(ctx, a, b, "sum") : NULL;
+        anvil_build_call_checked(ctx, anvil_func_get_value(callee), NULL, 0, NULL, NULL);
+        anvil_value_t *result = x;
+        if (cases[c].saved_gprs) {
+            anvil_value_t *bits = anvil_build_xor(ctx, a, b, "bits");
+            if (sum)
+                bits = anvil_build_mul(ctx, bits, sum, "mixed");
+            result = anvil_build_fadd(ctx, x, anvil_build_sitofp(ctx, bits, f64, "wide"), "result");
+        }
+        anvil_build_ret(ctx, result);
+        char *text = NULL;
+        size_t length = 0;
+        bool printed = anvil_module_codegen(module, &text, &length) == ANVIL_OK && text;
+        bool pushed = printed && strstr(text, cases[c].push) && (!cases[c].pop || strstr(text, cases[c].pop));
+        char message[96];
+        snprintf(message, sizeof(message), "ARM64: %d saved GPRs and d8 push and pop as the frame allows", cases[c].saved_gprs);
+        CHECK(pushed, message);
+        if (!pushed && text)
+            fprintf(stderr, "%s\n", text);
+        free(text);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 int main(void)
 {
+    test_arm64_pushes_odd_saves();
     test_arm64_multiply_add_reads_no_unmaterialized_constant();
     test_arm64_stores_unmaterialized_zero_from_zero_register();
     test_arm64_carry_reads_no_unmaterialized_constant();
