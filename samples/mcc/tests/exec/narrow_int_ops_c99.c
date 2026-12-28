@@ -1,6 +1,8 @@
 /* char/short arithmetic whose result depends on the operand's extension:
  * division, remainder, right shifts, compares and conversions to floating
- * point, with values that carry garbage above their width in a register. */
+ * point, with values that carry garbage above their width in a register;
+ * unary -, ~ and + on promoted operands (int results, returned, stored and
+ * shifted). */
 #include <stdio.h>
 
 static volatile signed char vsc[] = { -128, -100, -7, -1, 0, 1, 7, 100, 127 };
@@ -16,6 +18,10 @@ static unsigned mix(unsigned h, unsigned v) { return (h ^ v) * 16777619u + (h >>
  * bits the narrow type must ignore. */
 static signed char narrow_sc(int x) { return (signed char)(x * 257 + 3); }
 static unsigned char narrow_uc(int x) { return (unsigned char)(x * 257 + 3); }
+
+static int negate_uc(unsigned char c) { return -c; }
+static int invert_us(unsigned short s) { return ~s; }
+static long negate_ss(short s) { return -s; }
 
 int main(void)
 {
@@ -67,5 +73,12 @@ int main(void)
         h = mix(h, (unsigned)((s < 0) | (u > 127) << 1));
     }
     printf("narrow %08x %d %d\n", h, (int)dsum, (int)fsum);
+    for (int i = 0; i < COUNT(vuc); i++) {
+        unsigned char c = vuc[i];
+        int stored = ~c;
+        printf("unary %d %d %d %d %d\n", negate_uc(c), stored, +c, (-c) >> 4, invert_us((unsigned short)(c * 300)));
+    }
+    for (int i = 0; i < COUNT(vss); i++)
+        printf("unary %ld %d\n", negate_ss(vss[i]), -vsc[i % COUNT(vsc)]);
     return 0;
 }

@@ -17,6 +17,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* The return address and the saved %rbp between a frame and the caller's
+ * area of stack arguments (Win64: its home slots). */
+#define X86_64_FRAME_RECORD_BYTES 16
+
 #define X64_RAX 0
 #define X64_RCX 1
 #define X64_RDX 2

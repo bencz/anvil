@@ -516,11 +516,15 @@ bool anvil_mir_schedule_allocated(anvil_mir_func_t *func, const anvil_mir_schedu
  * result (0 without a model). */
 size_t anvil_mir_block_cycles(anvil_mir_func_t *func, anvil_mir_block_t block);
 
-/* The optional passes every backend runs before allocation, in order:
- * local value numbering (which also folds conversions of constants),
- * address folding with the target's `legal` modes (NULL: none), hoisting
- * of `expensive` constants out of loops (NULL: none), and loop rotation by
- * branch-target duplication of what remains.  `user` goes to both hooks. */
+/* The optional passes every backend runs before allocation, in order: a
+ * sibling call's stack arguments already in their slots dropped (the
+ * function's own incoming arguments passed on in place), local value
+ * numbering (which also folds conversions of constants), address folding
+ * with the target's `legal` modes (NULL: none), hoisting of `expensive`
+ * constants out of loops (NULL: none), loop rotation by branch-target
+ * duplication of what remains, and the removal of pure operations
+ * (incoming arguments' loads among them) whose results nothing reads.
+ * `user` goes to both hooks. */
 bool anvil_mir_optimize_before_allocation(anvil_mir_func_t *func, anvil_mir_address_mode_fn legal, anvil_mir_expensive_constant_fn expensive,
                                           void *user);
 /* Renumbers blocks in the order of their first instructions (the lowering
@@ -617,9 +621,11 @@ typedef struct anvil_mir_natural_loops anvil_mir_natural_loops_t;
 anvil_mir_natural_loops_t *anvil_mir_natural_loops_create(const anvil_mir_func_t *func);
 void anvil_mir_natural_loops_destroy(anvil_mir_natural_loops_t *loops);
 /* The loop `header` heads, the innermost loop containing `block` (SIZE_MAX:
- * none), and whether loop `loop` contains `block`. */
+ * none), loop `loop`'s header (ANVIL_MIR_NO_BLOCK for no loop), and
+ * whether loop `loop` contains `block`. */
 size_t anvil_mir_natural_loop_of_header(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t header);
 size_t anvil_mir_natural_loop_innermost(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t block);
+anvil_mir_block_t anvil_mir_natural_loop_header(const anvil_mir_natural_loops_t *loops, size_t loop);
 bool anvil_mir_natural_loop_contains(const anvil_mir_natural_loops_t *loops, size_t loop, anvil_mir_block_t block);
 /* The block graph the loops come from: a block's successors and
  * predecessors (one per branch target), `count` of them. */

@@ -21,6 +21,9 @@
 #define ARM64_X16  16  /* IP0 - Intra-procedure scratch */
 #define ARM64_X17  17  /* IP1, the second intra-procedure scratch */
 #define ARM64_NUM_ARG_REGS  8
+/* The frame record (x29, x30) x29 addresses; the caller's stack arguments
+ * start right above it. */
+#define ARM64_FRAME_RECORD_BYTES 16
 /* The register numbers an operand spells: 0 to 31 for the b, h, s, d, q,
  * v, w, x and z registers, 0 to 15 for the SVE predicates. */
 enum { ARM64_NUMBERED_REGISTERS = 32, ARM64_PREDICATE_REGISTERS = 16 };

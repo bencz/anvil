@@ -290,13 +290,15 @@ static void x64_emit_frame_entry(x64_mir_emit_t *emit)
             continue;
         }
 
-        if (!emit->desc->is_win64 || emit->base.frame_size > INT_MAX - 40) {
+        /* The home area past the frame record: a slot per register argument. */
+        int home_bytes = emit->desc->num_int_arg_regs * emit->base.pointer_bytes;
+        if (!emit->desc->is_win64 || emit->base.frame_size > INT_MAX - X86_64_FRAME_RECORD_BYTES - home_bytes) {
             emit->base.failed = true;
             return;
         }
-        const char *registers[] = {"rcx", "rdx", "r8", "r9"};
-        for (int slot = 0; slot < 4; slot++)
-            anvil_strbuf_appendf(&emit->base.code, "\tmovq %%%s, %d(%%rbp)\n", registers[slot], emit->base.frame_size + 16 + slot * 8);
+        for (int slot = 0; slot < emit->desc->num_int_arg_regs; slot++)
+            anvil_strbuf_appendf(&emit->base.code, "\tmovq %%%s, %s\n", x86_gas_gpr(emit->desc->int_arg_regs[slot], emit->base.pointer_bytes),
+                                 x86_gas_frame(&emit->base, X86_64_FRAME_RECORD_BYTES + slot * emit->base.pointer_bytes));
 
         break;
     }
@@ -774,7 +776,7 @@ static void x64_mode(x86_gas_t *gas, const void *user)
     gas->min_gpr_move = 1;
     gas->outgoing_base = desc ? desc->shadow_space : 0;
     /* Above the saved RBP and the return address, and the callee's home area. */
-    gas->incoming_base = 16 + gas->outgoing_base;
+    gas->incoming_base = X86_64_FRAME_RECORD_BYTES + gas->outgoing_base;
     gas->alloca_scratch = X64_R11;
     gas->atomic_temp = X64_R11;
     gas->stack_probe = desc && desc->is_win64 ? x64_alloca_probe : NULL;
@@ -794,6 +796,12 @@ static void x64_mode(x86_gas_t *gas, const void *user)
 bool anvil_x64_mark_registerless(anvil_mir_func_t *mir)
 {
     return x86_gas_mark_registerless(mir, x64_mode, NULL);
+}
+
+/* The epilogue before a sibling call's jump (anvil_mir_isel_place_call). */
+static void x64_emit_exit(void *emit, const char *exit)
+{
+    x64_emit_epilogue(emit, exit);
 }
 
 /* A call, or a sibling call: the epilogue, then a jump. */
@@ -830,13 +838,8 @@ static void x64_emit_call(x64_mir_emit_t *emit, size_t instr_index, const anvil_
         if (phys >= 0)
             anvil_strbuf_appendf(&text, "\t%s%s *%%%s\n", info->tail ? emit->desc->tail_jump_prefix : "", op, x86_gas_gpr(phys, 8));
     }
-    if (text.failed || !text.len)
+    if (!anvil_mir_isel_place_call(&emit->base.code, &text, info->tail, x64_emit_exit, emit))
         emit->base.failed = true;
-    else if (info->tail)
-        x64_emit_epilogue(emit, text.data);
-    else
-        anvil_strbuf_append(&emit->base.code, text.data);
-    anvil_strbuf_destroy(&text);
 }
 
 static void x64_emit_ret(x64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
@@ -898,7 +901,9 @@ static bool x64_target_instr(void *user, size_t instr_index, const anvil_mir_ins
         return true;
     case ANVIL_MIR_OP_VA_START: {
         if (!emit->desc->is_win64) {
-            if (info->frame_slot < 0 || (size_t)info->frame_slot >= emit->base.num_frame_slot_offsets || info->named_gpr > 6 || info->named_fpr > 8 || info->named_stack_bytes > INT_MAX - 16) {
+            int first_unnamed = 0;
+            if (info->frame_slot < 0 || (size_t)info->frame_slot >= emit->base.num_frame_slot_offsets || info->named_gpr > 6 || info->named_fpr > 8 ||
+                !x86_gas_incoming_offset(&emit->base, (int64_t)info->named_stack_bytes, &first_unnamed)) {
                 emit->base.failed = true;
                 return true;
             }
@@ -910,13 +915,18 @@ static bool x64_target_instr(void *user, size_t instr_index, const anvil_mir_ins
 
             anvil_strbuf_appendf(&emit->base.code, "\tmovl $%u, %d(%%rbp)\n", info->named_gpr * 8, base);
             anvil_strbuf_appendf(&emit->base.code, "\tmovl $%u, %d(%%rbp)\n", 48 + info->named_fpr * 16, base + 4);
-            anvil_strbuf_appendf(&emit->base.code, "\tleaq %zu(%%rbp), %%r11\n\tmovq %%r11, %d(%%rbp)\n", 16 + info->named_stack_bytes, base + 8);
+            anvil_strbuf_appendf(&emit->base.code, "\tleaq %s, %%r11\n\tmovq %%r11, %d(%%rbp)\n", x86_gas_frame(&emit->base, first_unnamed), base + 8);
             anvil_strbuf_appendf(&emit->base.code, "\tleaq %d(%%rbp), %%r11\n\tmovq %%r11, %d(%%rbp)\n", base + 32, base + 16);
             anvil_strbuf_appendf(&emit->base.code, "\tleaq %d(%%rbp), %%%s\n", base, x86_gas_gpr(destination, 8));
             return true;
         }
 
-        if (!emit->desc->is_win64 || !info->has_imm || info->imm < 0 || emit->base.frame_size > INT_MAX - 16 || info->imm > (INT_MAX - 16 - emit->base.frame_size) / 8) {
+        /* Win64: the home slot of the first unnamed argument, slot imm past
+         * the frame record. */
+        int slot_bytes = emit->base.pointer_bytes, offset = 0, biased = 0;
+        if (!emit->desc->is_win64 || !info->has_imm || info->imm < 0 || info->imm > INT32_MAX / slot_bytes ||
+            !anvil_mir_isel_stack_offset(info->imm * slot_bytes, X86_64_FRAME_RECORD_BYTES, &offset) ||
+            !anvil_mir_isel_stack_offset(offset, emit->base.frame_bias, &biased)) {
             emit->base.failed = true;
             return true;
         }
@@ -925,8 +935,7 @@ static bool x64_target_instr(void *user, size_t instr_index, const anvil_mir_ins
         if (emit->base.failed)
             return true;
 
-        int offset = emit->base.frame_size + 16 + (int)info->imm * 8;
-        anvil_strbuf_appendf(&emit->base.code, "\tleaq %d(%%rbp), %%%s\n", offset, x86_gas_gpr(destination, 8));
+        anvil_strbuf_appendf(&emit->base.code, "\tleaq %s, %%%s\n", x86_gas_frame(&emit->base, offset), x86_gas_gpr(destination, 8));
         return true;
     }
     case ANVIL_MIR_OP_DYN_ALLOCA:

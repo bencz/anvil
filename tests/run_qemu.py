@@ -48,7 +48,7 @@ LEVELS = ("0", "g", "1", "2", "3")
 # Corpus programs whose Clang build for the target is wrong, with the reason:
 # their output (the same on every target) is compared with Clang's host build.
 HOST_REFERENCE = {
-    ("ppc32", "variadic_aggregates_c99"): "Clang's va_arg of an aggregate over 8 bytes from the overflow area faults (clang 23.1.8)",
+    ("ppc32", "variadic_aggregates_c99"): "Clang's va_arg of an 8-aligned aggregate by reference misaligns its pointer slot (clang 23.1.8, tests/upstream/clang_ppc32_va_arg.c)",
 }
 
 

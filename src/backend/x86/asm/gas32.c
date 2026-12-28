@@ -12,6 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The atomic loop's temporary: EBX, callee-saved and allocatable, so its
+ * printer scratch (x86_gas_t.atomic_temp_scratch). */
+#define X86_ATOMIC_TEMP X86_EBX
+
 /* Whether the bsr or bsf of a count takes zero's count from ECX by a
  * cmov (P6 family and later) rather than a branch. */
 static bool x86_bit_scan_cmov(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
@@ -21,7 +25,8 @@ static bool x86_bit_scan_cmov(const anvil_mir_func_t *mir, size_t index, const a
 
 /* GPRs the emitters below write before reading all of an instruction's
  * operands: CL for a variable shift count (without BMI2), ECX for zero's
- * count of a bit scan. */
+ * count of a bit scan, EBX for the new values of an atomic cmpxchg loop
+ * (the prologue then saves it, with its unwind rule). */
 static uint64_t x86_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index,
                                         const anvil_mir_instr_info_t *info)
 {
@@ -40,6 +45,8 @@ static uint64_t x86_printer_gpr_scratch(const anvil_mir_func_t *mir, const anvil
         if (info->ir_op == ANVIL_OP_ROTL)
             return !x86_gas_facts_imm(mir, facts, true, anvil_mir_get_instr_use(mir, index, 1), &count) ? UINT64_C(1) << X86_ECX : 0;
         return x86_bit_scan_cmov(mir, index, info) ? UINT64_C(1) << X86_ECX : 0;
+    case ANVIL_MIR_OP_ATOMIC:
+        return x86_gas_atomic_loops(info, def && facts->use_count[info->def]) ? UINT64_C(1) << X86_ATOMIC_TEMP : 0;
     default:
         return 0;
     }
@@ -584,9 +591,8 @@ static void x86_mode(x86_gas_t *gas, const void *user)
     /* Above the saved EBP and the return address. */
     gas->incoming_base = 8;
     gas->alloca_scratch = X86_EAX;
-    /* EBX (callee-saved, allocatable) is borrowed around the loop. */
-    gas->atomic_temp = X86_EBX;
-    gas->atomic_temp_saved = true;
+    gas->atomic_temp = X86_ATOMIC_TEMP;
+    gas->atomic_temp_scratch = true;
     gas->has_byte = x86_reg_has_byte;
     gas->fp_load = x86_fp_load;
     gas->fp_store = x86_fp_store;
@@ -604,6 +610,12 @@ static void x86_mode(x86_gas_t *gas, const void *user)
 bool anvil_x86_mark_registerless(anvil_mir_func_t *mir)
 {
     return x86_gas_mark_registerless(mir, x86_mode, NULL);
+}
+
+/* The epilogue before a sibling call's jump (anvil_mir_isel_place_call). */
+static void x86_emit_exit(void *emit, const char *exit)
+{
+    x86_emit_epilogue(emit, exit);
 }
 
 static void x86_emit_call(x86_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
@@ -668,13 +680,8 @@ static void x86_emit_call(x86_mir_emit_t *emit, size_t instr_index, const anvil_
     } else {
         anvil_strbuf_appendf(&text, "\t%s *%%%s\n", op, x86_gas_gpr(target_phys, 4));
     }
-    if (text.failed)
+    if (!anvil_mir_isel_place_call(&emit->base.code, &text, info->tail, x86_emit_exit, emit))
         emit->base.failed = true;
-    else if (info->tail)
-        x86_emit_epilogue(emit, text.data);
-    else
-        anvil_strbuf_append(&emit->base.code, text.data);
-    anvil_strbuf_destroy(&text);
     if (info->tail)
         return;
 
@@ -786,11 +793,16 @@ static bool x86_target_instr(void *user, size_t instr_index, const anvil_mir_ins
     case ANVIL_MIR_OP_INCOMING_STACK_ARG:
         x86_gas_emit_incoming_stack_arg(&emit->base, instr_index, info);
         return true;
-    case ANVIL_MIR_OP_VA_START:
+    case ANVIL_MIR_OP_VA_START: {
         /* Address of the first unnamed stack argument. */
-        anvil_strbuf_appendf(&emit->base.code, "\tleal %s, %%%s\n", x86_gas_frame(&emit->base, (int)((8 + info->imm))),
-                             x86_gas_gpr(x86_gas_phys_of(&emit->base, info->def), 4));
+        int offset = 0;
+        if (!info->has_imm || !x86_gas_incoming_offset(&emit->base, info->imm, &offset)) {
+            emit->base.failed = true;
+            return true;
+        }
+        anvil_strbuf_appendf(&emit->base.code, "\tleal %s, %%%s\n", x86_gas_frame(&emit->base, offset), x86_gas_gpr(x86_gas_phys_of(&emit->base, info->def), 4));
         return true;
+    }
     case ANVIL_MIR_OP_CALL:
         x86_emit_call(emit, instr_index, info);
         return true;

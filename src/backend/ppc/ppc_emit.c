@@ -2950,7 +2950,8 @@ static void ppc_emit_store(ppc_mir_emit_t *emit, size_t instr_index)
 
 static void ppc_emit_incoming_stack_arg(ppc_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
 {
-    if (!emit->has_frame || !info->has_imm || info->imm < 0 || info->imm > INT32_MAX) {
+    int frame_offset = 0;
+    if (!emit->has_frame || !info->has_imm || !anvil_mir_isel_stack_offset(info->imm, (int)emit->desc->incoming_arg_offset, &frame_offset)) {
         emit->failed = true;
         return;
     }
@@ -2961,7 +2962,6 @@ static void ppc_emit_incoming_stack_arg(ppc_mir_emit_t *emit, const anvil_mir_in
         return;
 
     int size = anvil_mir_size_bytes(def_info->size_bits);
-    int frame_offset = (int)emit->desc->incoming_arg_offset + (int)info->imm;
     ppc_emit_incoming_stack_access(emit, ppc_load_op(emit->desc, def_info->reg_class, size, def_info->is_signed), dst, frame_offset);
     ppc_emit_sign_extend_loaded_byte(emit, def_info, dst, size);
 }
@@ -3343,7 +3343,9 @@ static void ppc_emit_select(ppc_mir_emit_t *emit, size_t instr_index, const anvi
 
 static void ppc_emit_call_stack_arg(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
-    if (!info->has_imm || info->imm < 0 || info->num_uses != 1 || info->imm > INT32_MAX) {
+    int offset = 0;
+    int base = (int)(info->tail ? emit->desc->incoming_arg_offset : emit->desc->outgoing_arg_offset);
+    if (!info->has_imm || info->num_uses != 1 || !anvil_mir_isel_stack_offset(info->imm, base, &offset)) {
         emit->failed = true;
         return;
     }
@@ -3361,13 +3363,10 @@ static void ppc_emit_call_stack_arg(ppc_mir_emit_t *emit, size_t instr_index, co
 
     int size = anvil_mir_size_bytes(value_info->size_bits);
     /* A sibling call's argument: where the function's own arrived. */
-    if (info->tail) {
-        if (!anvil_mir_isel_stack_arg_in_place(&emit->isel, instr_index))
-            ppc_emit_incoming_stack_access(emit, ppc_store_op(emit->desc, value_info->reg_class, size), src, (int)emit->desc->incoming_arg_offset + (int)info->imm);
-        return;
-    }
-    int offset = (int)emit->desc->outgoing_arg_offset + (int)info->imm;
-    ppc_emit_sp_access(emit, ppc_store_op(emit->desc, value_info->reg_class, size), src, offset);
+    if (info->tail)
+        ppc_emit_incoming_stack_access(emit, ppc_store_op(emit->desc, value_info->reg_class, size), src, offset);
+    else
+        ppc_emit_sp_access(emit, ppc_store_op(emit->desc, value_info->reg_class, size), src, offset);
 }
 
 /* anvil_mir_isel_load_zero_extends_fn (`ctx` the printer): lbz, lhz and
@@ -3469,6 +3468,12 @@ static void ppc_emit_indirect_call(ppc_mir_emit_t *emit, size_t instr_index, con
     emit->desc->abi_ops->emit_indirect_call(emit, target_reg);
 }
 
+/* The epilogue before a sibling call's jump (anvil_mir_isel_place_call). */
+static void ppc_emit_exit(void *emit, const char *exit)
+{
+    ppc_emit_epilogue(emit, exit);
+}
+
 /* The epilogue, then a branch to the callee: to its symbol (its local
  * entry, the TOC shared: ppc_abi_ops_t.sibling_shares_toc; @notoc in
  * PC-relative code, which keeps no TOC), or through CTR, loaded before the
@@ -3487,11 +3492,8 @@ static void ppc_emit_sibling_call(ppc_mir_emit_t *emit, size_t instr_index, cons
             anvil_strbuf_append(&text, "\tbctr\n");
         }
     }
-    if (text.failed || !text.len)
+    if (!anvil_mir_isel_place_call(&emit->code, &text, true, ppc_emit_exit, emit))
         emit->failed = true;
-    else
-        ppc_emit_epilogue(emit, text.data);
-    anvil_strbuf_destroy(&text);
 }
 
 static void ppc_parallel_move_reg(void *user, int dst, int src)
@@ -3644,10 +3646,13 @@ bool anvil_ppc_mark_registerless(anvil_mir_func_t *mir, const anvil_ppc_target_d
            anvil_mir_isel_mark_registerless(mir, &probe.isel, ppc_takes_immediate, ppc_takes_symbol, ppc_load_zero_extends, ppc_extension_copies, &probe);
 }
 
-/* A counter loop (anvil_mir_counter_loops) counts in CTR: -j goes there
- * after j's first value, the step and its test become bdnz.  CTR counts
- * at the register's width; a narrower j runs (-j) modulo 2^bits times, or
- * 2^bits from 0: CTR = ((-j - 1) mod 2^bits) + 1. */
+/* A counter loop (anvil_mir_counter_loops) counts in CTR: -j (j counting
+ * up) or j (counting down) goes there after j's first value, and the test
+ * branches on CTR (bdnz to the block of a nonzero count, bdz to the block
+ * of a zero count when the nonzero one comes next); the step prints
+ * nothing.  CTR counts at the register's width; a narrower j runs (-j) or
+ * j modulo 2^bits times, or 2^bits from 0:
+ * CTR = ((-j - 1) mod 2^bits) + 1, or ((j - 1) mod 2^bits) + 1. */
 static void ppc_emit_instr(ppc_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
     if (!anvil_mir_isel_registerless_ok(emit->mir, &emit->isel, instr_index, info)) {
@@ -3679,6 +3684,7 @@ static void ppc_emit_instr(ppc_mir_emit_t *emit, size_t instr_index, const anvil
     }
     if (role == ANVIL_MIR_COUNTER_TEST) {
         emit->fused_counter = true;
+        emit->fused_counter_test = info->op;
         return;
     }
     /* A call on a counter loop's cold path keeps CTR in the frame across
@@ -3692,23 +3698,28 @@ static void ppc_emit_instr(ppc_mir_emit_t *emit, size_t instr_index, const anvil
         return;
     }
     ppc_emit_instr_body(emit, instr_index, info);
-    if (role == ANVIL_MIR_COUNTER_INIT && !emit->failed) {
+    bool down = role == ANVIL_MIR_COUNTER_INIT_DOWN;
+    if ((role == ANVIL_MIR_COUNTER_INIT || down) && !emit->failed) {
         const anvil_mir_vreg_info_t *counter = anvil_mir_get_vreg_info(emit->mir, info->def);
-        unsigned width = ppc_is_64(emit) ? 64 : 32, bits = counter && counter->size_bits ? counter->size_bits : width;
+        unsigned width = (unsigned)emit->desc->word_size * 8, bits = counter && counter->size_bits ? counter->size_bits : width;
         const char *counter_reg = ppc_reg_name(emit, info->def);
         if (bits < width) {
             /* -j - 1 is ~j; addic, as addi would read r0 as zero (it changes
              * only CA, which no carry pair holds across a narrow counter). */
-            anvil_strbuf_appendf(&emit->code, "\tnor %%r0, %s, %s\n", counter_reg, counter_reg);
+            if (down)
+                anvil_strbuf_appendf(&emit->code, "\taddi %%r0, %s, -1\n", counter_reg);
+            else
+                anvil_strbuf_appendf(&emit->code, "\tnor %%r0, %s, %s\n", counter_reg, counter_reg);
             if (width == 64)
                 anvil_strbuf_appendf(&emit->code, "\trldicl %%r0, %%r0, 0, %u\n", 64 - bits);
             else
                 anvil_strbuf_appendf(&emit->code, "\trlwinm %%r0, %%r0, 0, %u, 31\n", 32 - bits);
-            anvil_strbuf_append(&emit->code, "\taddic %r0, %r0, 1\n");
+            anvil_strbuf_append(&emit->code, "\taddic %r0, %r0, 1\n\tmtctr %r0\n");
+        } else if (down) {
+            anvil_strbuf_appendf(&emit->code, "\tmtctr %s\n", counter_reg);
         } else {
-            anvil_strbuf_appendf(&emit->code, "\tneg %%r0, %s\n", counter_reg);
+            anvil_strbuf_appendf(&emit->code, "\tneg %%r0, %s\n\tmtctr %%r0\n", counter_reg);
         }
-        anvil_strbuf_append(&emit->code, "\tmtctr %r0\n");
     }
 }
 
@@ -3846,8 +3857,10 @@ static void ppc_emit_instr_body(ppc_mir_emit_t *emit, size_t instr_index, const 
             break;
         }
         if (emit->fused_counter) {
+            anvil_mir_block_t at_zero = ANVIL_MIR_NO_BLOCK;
+            anvil_mir_block_t left = anvil_mir_counter_targets(emit->fused_counter_test, info, &at_zero);
             emit->fused_counter = false;
-            ppc_emit_cond_branch(emit, instr_index, "bdnz ", "bdz ", info->true_block, info->false_block);
+            ppc_emit_cond_branch(emit, instr_index, "bdnz ", "bdz ", left, at_zero);
             break;
         }
         int bit = emit->fused_bit;
@@ -3959,7 +3972,8 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
      * do. */
     if (!emit.counter_roles || !emit.update_disps || !anvil_mir_isel_facts_build(&emit.isel, mir, ppc_takes_immediate, ppc_takes_symbol, ppc_load_zero_extends, &emit) ||
         !anvil_mir_isel_low_parts_build(&emit.isel, ppc_takes_low_part, &emit) || !ppc_word_reads_build(&emit) ||
-        !anvil_mir_counter_loops(mir, &emit.isel, true, false, 0, emit.counter_roles) || !ppc_prepare_frame(&emit) || !anvil_mir_layout_build(&emit.layout, mir)) {
+        !anvil_mir_counter_loops(mir, &emit.isel, true, false, emit.desc->word_size * 8, 0, emit.counter_roles) || !ppc_prepare_frame(&emit) ||
+        !anvil_mir_layout_build(&emit.layout, mir)) {
         anvil_mir_layout_destroy(&emit.layout);
         anvil_branch_reach_destroy(&emit.reach);
         free(emit.counter_roles);

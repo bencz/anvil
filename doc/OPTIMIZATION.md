@@ -562,7 +562,10 @@ also replace indexes that fold where the target's accesses advance their
 base and either nothing else reads the IV (it is rebuilt after the loop
 from a stream) or only the loop test does on a target with counter branches
 (`anvil_arch_info_t.counter_branches`: the IV is left a pure counter, PowerPC
-CTR, SystemZ BRCTG); counted loops then count to zero. Pointers advancing in
+CTR, SystemZ BRCTG); counted loops then count to zero. The printers count a
+loop in the counter register when its counter steps by one to zero, up or
+down, whatever other exits the loop has (counted loops with breaks;
+doc/BACKENDS.md, `anvil_mir_counter_loops`). Pointers advancing in
 lockstep (two or more header PHIs stepped by the same count of elements of
 one size, each start a pointer to its element, read in the loop only as
 addresses or through a constant displacement the target folds) become
@@ -814,14 +817,28 @@ lower as sorted runs and a balanced tree of compares (see
 
 ### Tail Recursion (`ANVIL_PASS_TAIL_RECURSION`) - O2
 
-`src/opt/tail_recursion.c`. Returns of `f(args)` or `x + f(args)` of the
-function itself (a wrapping integer add, `x` computed before the call;
-directly or through the return block's PHI; also `f(args); ret void`) become
-jumps to a header after the entry whose PHIs take the parameters and an
-accumulator from zero; the other returns add the accumulator. Only a function
-whose frame a call in return position may reuse is rewritten
-(`anvil_func_frame_reusable`: tail calls enabled, defined, not variadic, no
-parameter attributes such as by-value aggregates, no alloca or `va_start`).
+`src/opt/tail_recursion.c`. Returns of `f(args)` or `x op f(args)` of the
+function itself (`op` an integer ADD, MUL, AND, OR or XOR, associative and
+commutative as they wrap; `x` computed before the call; directly or through
+the PHI of a return block holding only that PHI and the return, since a jump
+from the calling block skips the rest of that block; also `f(args); ret void`)
+become jumps to a header after the entry whose PHIs take the parameters and an
+accumulator from the operation's identity (`anvil_opt_identity`, shared with
+the vectorizer's reductions: 0, 1 for MUL, all ones for AND); the other
+returns combine the accumulator with their value. The steps carry no no-wrap
+fact, as the reassociated order may wrap where the original did not. One
+accumulator serves one operation: the first combining return names it, and a
+return combining by another keeps its call
+(`n & 1 ? n * f(n - 1) : n + f(n - 1)` loops through the multiply). A narrow
+result computed in a wider type (`trunc(x op ext(f(args)))`, through a widened
+return PHI, as C's integer promotions give) stays recursive: no pass narrows
+that chain yet. A function whose entry block is a branch target is left alone,
+as such a branch would bypass the header's PHIs. The rewrite makes its blocks
+and instructions before changing anything, so a failed allocation leaves the
+function as it was. Only a function whose frame a call in return position may
+reuse is rewritten (`anvil_func_frame_reusable`: tail calls enabled, defined,
+not variadic, no parameter attributes such as by-value aggregates, no alloca
+or `va_start`).
 
 ### Sibling Calls (code generation) - O1
 

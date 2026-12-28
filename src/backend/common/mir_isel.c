@@ -628,18 +628,15 @@ bool anvil_mir_isel_sibling_return(const anvil_mir_func_t *mir, size_t index)
            call.op == ANVIL_MIR_OP_CALL && call.tail && call.block == ret.block;
 }
 
-bool anvil_mir_isel_stack_arg_in_place(const anvil_mir_isel_facts_t *facts, size_t index)
+bool anvil_mir_isel_place_call(anvil_strbuf_t *code, anvil_strbuf_t *text, bool tail, void (*epilogue)(void *printer, const char *exit), void *printer)
 {
-    anvil_mir_instr_info_t arg, def;
-    if (!anvil_mir_get_instr_info(facts->mir, index, &arg) || arg.op != ANVIL_MIR_OP_CALL_STACK_ARG || !arg.tail || arg.num_uses != 1)
-        return false;
-    anvil_mir_vreg_t value = anvil_mir_get_instr_use(facts->mir, index, 0);
-    if (value >= facts->num_vregs || facts->def_op[value] != ANVIL_MIR_OP_INCOMING_STACK_ARG)
-        return false;
-    for (size_t at = 0; at < anvil_mir_num_instrs(facts->mir); at++)
-        if (!anvil_mir_get_instr_info(facts->mir, at, &def) || (def.def == value && (def.op != ANVIL_MIR_OP_INCOMING_STACK_ARG || def.imm != arg.imm)))
-            return false;
-    return true;
+    bool placed = !text->failed && text->len;
+    if (placed && tail)
+        epilogue(printer, text->data);
+    else if (placed)
+        anvil_strbuf_append(code, text->data);
+    anvil_strbuf_destroy(text);
+    return placed;
 }
 
 static bool block_cold(const anvil_mir_func_t *mir, anvil_mir_block_t block)
@@ -673,8 +670,15 @@ static void counter_walk(const anvil_mir_natural_loops_t *loops, size_t loop, si
     }
 }
 
+anvil_mir_block_t anvil_mir_counter_targets(anvil_mir_opcode_t test, const anvil_mir_instr_info_t *branch, anvil_mir_block_t *at_zero)
+{
+    bool left_when_true = test == ANVIL_MIR_OP_CMP_NE;
+    *at_zero = left_when_true ? branch->false_block : branch->true_block;
+    return left_when_true ? branch->true_block : branch->false_block;
+}
+
 bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, bool calls_clobber_counter, bool counts_in_place,
-                             unsigned narrowest_counter, uint8_t *roles)
+                             unsigned counter_bits, unsigned narrowest_counter, uint8_t *roles)
 {
     size_t count = anvil_mir_num_instrs(mir), blocks = anvil_mir_num_blocks(mir);
     anvil_mir_natural_loops_t *loops = NULL;
@@ -685,10 +689,11 @@ bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_f
     for (size_t step = 0; step + 2 < count; step++) {
         anvil_mir_instr_info_t add, test, branch;
         int64_t one = 0;
-        if (!anvil_mir_get_instr_info(mir, step, &add) || add.op != ANVIL_MIR_OP_ADD || add.num_uses != 2 || add.def == ANVIL_MIR_NO_VREG ||
-            anvil_mir_get_instr_use(mir, step, 0) != add.def || !anvil_mir_isel_constant(facts, anvil_mir_get_instr_use(mir, step, 1), &one) ||
-            one != 1)
+        if (!anvil_mir_get_instr_info(mir, step, &add) || (add.op != ANVIL_MIR_OP_ADD && add.op != ANVIL_MIR_OP_SUB) || add.num_uses != 2 ||
+            add.def == ANVIL_MIR_NO_VREG || anvil_mir_get_instr_use(mir, step, 0) != add.def ||
+            !anvil_mir_isel_constant(facts, anvil_mir_get_instr_use(mir, step, 1), &one) || (one != 1 && one != -1))
             continue;
+        bool down = (add.op == ANVIL_MIR_OP_ADD) != (one == 1);
         anvil_mir_vreg_t counter = add.def;
         const anvil_mir_vreg_info_t *counter_info = anvil_mir_get_vreg_info(mir, counter);
         if (!counter_info || counter_info->size_bits < narrowest_counter)
@@ -698,17 +703,21 @@ bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_f
         size_t at = step + 1;
         while (at < count && anvil_mir_get_instr_info(mir, at, &test) && test.block == add.block && passes_counter(mir, at, &test, counter))
             at++;
-        if (at + 1 >= count || !anvil_mir_get_instr_info(mir, at, &test) || test.block != add.block || test.op != ANVIL_MIR_OP_CMP_NE ||
-            !zero_test_of(mir, facts, at, &test, counter) || !anvil_mir_isel_feeds_next_branch(facts, at, &test) ||
-            !anvil_mir_get_instr_info(mir, at + 1, &branch) || branch.op != ANVIL_MIR_OP_BR_COND)
+        if (at + 1 >= count || !anvil_mir_get_instr_info(mir, at, &test) || test.block != add.block || !zero_test_of(mir, facts, at, &test, counter) ||
+            !anvil_mir_isel_feeds_next_branch(facts, at, &test) || !anvil_mir_get_instr_info(mir, at + 1, &branch) || branch.op != ANVIL_MIR_OP_BR_COND)
             continue;
-        anvil_mir_block_t header = branch.true_block, latch = add.block;
+        anvil_mir_block_t latch = add.block;
         if (!loops && !(loops = anvil_mir_natural_loops_create(mir)))
             return false;
-        /* The branch back closes the header's natural loop, which holds no
-         * other loop. */
-        size_t loop = anvil_mir_natural_loop_of_header(loops, header);
-        bool fits = loop != SIZE_MAX && anvil_mir_natural_loop_contains(loops, loop, latch);
+        /* The step's innermost loop, which holds no other loop. */
+        size_t loop = anvil_mir_natural_loop_innermost(loops, latch);
+        anvil_mir_block_t header = anvil_mir_natural_loop_header(loops, loop);
+        bool fits = loop != SIZE_MAX && header != ANVIL_MIR_NO_BLOCK;
+        /* A counter register of its own wraps apart from a narrower j once
+         * both pass zero (to all ones, j to 2^bits - 1): the test leaves the
+         * loop on one side, so the loop never runs on to j's next zero. */
+        fits = fits && (counts_in_place || counter_info->size_bits >= counter_bits ||
+                        !anvil_mir_natural_loop_contains(loops, loop, branch.true_block) || !anvil_mir_natural_loop_contains(loops, loop, branch.false_block));
         for (size_t block = 0; fits && block < blocks; block++)
             fits = !anvil_mir_natural_loop_contains(loops, loop, (anvil_mir_block_t)block) ||
                    anvil_mir_natural_loop_innermost(loops, (anvil_mir_block_t)block) == loop;
@@ -770,6 +779,8 @@ bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_f
         counter_walk(loops, loop, blocks, mark, queue, header, true, FROM_INIT);
         mark[header] |= TO_LOOP;
         counter_walk(loops, loop, blocks, mark, queue, defining, false, TO_LOOP);
+        /* Whether every reader of j sees it in the counter's register. */
+        bool stepped_by_counter = true;
         for (size_t k = 0; k < count && fits; k++) {
             anvil_mir_instr_info_t info;
             if (!anvil_mir_get_instr_info(mir, k, &info)) {
@@ -784,16 +795,12 @@ bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_f
             bool reads = false;
             for (size_t u = 0; u < info.num_uses; u++)
                 reads |= anvil_mir_get_instr_use(mir, k, u) == counter;
-            if (reads && k != step && k != at && (inside || (counts_in_place && !zero_test_of(mir, facts, k, &info, counter))))
-                fits = false;
+            if (reads && k != step && k != at && (inside || (counts_in_place && !down && !zero_test_of(mir, facts, k, &info, counter))))
+                stepped_by_counter = false;
             /* Outside, only between the definition and the loop: the
              * counter's register need not hold j once it runs. */
             if (reads && !inside && !after_init)
-                fits = false;
-            /* One branch back. */
-            if (inside && k != at + 1 && (info.op == ANVIL_MIR_OP_BR || info.op == ANVIL_MIR_OP_BR_COND) &&
-                (info.true_block == header || (info.op == ANVIL_MIR_OP_BR_COND && info.false_block == header)))
-                fits = false;
+                stepped_by_counter = false;
             if (inside && roles[k] != ANVIL_MIR_COUNTER_NONE)
                 fits = false;
             /* With a counter register calls clobber, no call between the
@@ -810,14 +817,19 @@ bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_f
             if (calls_clobber_counter && after_init && around != SIZE_MAX && !anvil_mir_natural_loop_contains(loops, around, header))
                 fits = false;
         }
-        if (!fits)
+        /* Counting j down in its own register, the register is j.  A
+         * counter beside a j that keeps its own step would cost its setup
+         * on every entry and save at most the test each iteration, which
+         * pays only over trips MachineIR does not know. */
+        stepped_by_counter |= counts_in_place && down;
+        if (!fits || !stepped_by_counter)
             continue;
         for (size_t k = 0; calls_clobber_counter && k < count; k++) {
             anvil_mir_instr_info_t info;
             if (anvil_mir_get_instr_info(mir, k, &info) && anvil_mir_isel_calls(&info) && anvil_mir_natural_loop_contains(loops, loop, info.block))
                 roles[k] = ANVIL_MIR_COUNTER_SAVE;
         }
-        roles[init] = ANVIL_MIR_COUNTER_INIT;
+        roles[init] = down ? ANVIL_MIR_COUNTER_INIT_DOWN : ANVIL_MIR_COUNTER_INIT;
         roles[step] = ANVIL_MIR_COUNTER_STEP;
         roles[at] = ANVIL_MIR_COUNTER_TEST;
         roles[at + 1] = ANVIL_MIR_COUNTER_BRANCH;

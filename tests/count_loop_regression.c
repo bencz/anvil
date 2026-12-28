@@ -1247,6 +1247,98 @@ static void test_stream_with_neighbour(void)
     }
 }
 
+/* A counted loop with a break, states' shape:
+ *   for (j = n; ; ) { m = h * 3 + *q; if ((m & 255) == 7) return found;
+ *                     h = m; q++; if (--j == 0) return m ^ (uintptr_t)q; }
+ * found returns m + j when `reads_counter`, m otherwise; the latch tests
+ * j == 0 to leave (`exit_on_zero`) or j != 0 to go back.  j counts down
+ * from n, or (`up`) up from -n to zero.  Down, the counter is set from j
+ * itself (no negation); up, from -j.  The counter's step stands for j's,
+ * which prints nothing.  Where the break reads j, PowerPC counts no loop
+ * (CTR beside j's own step would cost its setup on every entry for at most
+ * the test per iteration), while SystemZ counts in j's own register: j
+ * itself counting down, and not at all for an up-counting j (the register
+ * would hold -j). */
+static void test_counted_loop_with_breaks(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        bool in_place;       /* counts in j's own register */
+        const char *init;    /* the counter set from a down-counting j */
+        const char *branch;  /* the branch on the counter */
+        const char *negated; /* the negation an up-counting j takes */
+        const char *step;    /* a down-counting j's own step, absent where the loop is counted */
+        const char *up_step; /* an up-counting j's own step before the counter branch, absent where the loop is counted */
+    } cases[] = {
+        {ANVIL_ARCH_PPC64LE, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd"},
+        {ANVIL_ARCH_PPC64, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd"},
+        {ANVIL_ARCH_PPC32, false, "\tmtctr %r4\n", "\tbd", "\tneg %r0", "\taddi %r4, %r4, -1\n", "\taddi %r11, %r11, 1\n\tbd"},
+        {ANVIL_ARCH_ZARCH, true, NULL, "BRCTG ", "LCGR ", NULL, NULL},
+        {ANVIL_ARCH_S390, true, NULL, "BRCT ", "LCR ", NULL, NULL},
+        {ANVIL_ARCH_S370_XA, true, NULL, "BCT ", "LCR ", NULL, NULL},
+        {ANVIL_ARCH_S370, true, NULL, "BCT ", "LCR ", NULL, NULL},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (unsigned shape = 0; shape < 8; shape++) {
+            bool reads_counter = shape & 1, exit_on_zero = shape & 2, up = shape & 4;
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+            anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+            anvil_module_t *module = anvil_module_create(ctx, "breaks");
+            bool wide = anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
+            anvil_type_t *word = wide ? anvil_type_u64(ctx) : anvil_type_u32(ctx), *u8 = anvil_type_u8(ctx);
+            anvil_type_t *params[] = {anvil_type_ptr(ctx, u8), word};
+            anvil_func_t *func = anvil_func_create(module, "scan", anvil_type_func(ctx, word, params, 2, false), ANVIL_LINK_EXTERNAL);
+            anvil_block_t *loop = anvil_block_create(func, "loop"), *latch = anvil_block_create(func, "latch");
+            anvil_block_t *found = anvil_block_create(func, "found"), *done = anvil_block_create(func, "done"), *empty = anvil_block_create(func, "empty");
+            anvil_value_t *zero = wide ? anvil_const_u64(ctx, 0) : anvil_const_u32(ctx, 0), *one = wide ? anvil_const_u64(ctx, 1) : anvil_const_u32(ctx, 1);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *start = up ? anvil_build_sub(ctx, zero, anvil_func_get_param(func, 1), "start") : anvil_func_get_param(func, 1);
+            anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, anvil_func_get_param(func, 1), zero, "none"), empty, loop);
+            anvil_set_insert_point(ctx, loop);
+            anvil_value_t *j = anvil_build_phi(ctx, word, "j"), *q = anvil_build_phi(ctx, params[0], "q"), *h = anvil_build_phi(ctx, word, "h");
+            anvil_value_t *byte = anvil_build_zext(ctx, anvil_build_load(ctx, u8, q, "byte"), word, "widened");
+            anvil_value_t *tripled = anvil_build_mul(ctx, h, wide ? anvil_const_u64(ctx, 3) : anvil_const_u32(ctx, 3), "tripled");
+            anvil_value_t *mixed = anvil_build_add(ctx, tripled, byte, "mixed");
+            anvil_value_t *low = anvil_build_and(ctx, mixed, wide ? anvil_const_u64(ctx, 255) : anvil_const_u32(ctx, 255), "low");
+            anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, low, wide ? anvil_const_u64(ctx, 7) : anvil_const_u32(ctx, 7), "stop"), found, latch);
+            anvil_set_insert_point(ctx, latch);
+            anvil_value_t *left = up ? anvil_build_add(ctx, j, one, "left") : anvil_build_sub(ctx, j, one, "left");
+            anvil_value_t *after = anvil_build_gep(ctx, u8, q, &one, 1, "after");
+            if (exit_on_zero)
+                anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, left, zero, "last"), done, loop);
+            else
+                anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, left, zero, "more"), loop, done);
+            anvil_phi_add_incoming(j, start, func->entry);
+            anvil_phi_add_incoming(j, left, latch);
+            anvil_phi_add_incoming(q, anvil_func_get_param(func, 0), func->entry);
+            anvil_phi_add_incoming(q, after, latch);
+            anvil_phi_add_incoming(h, zero, func->entry);
+            anvil_phi_add_incoming(h, mixed, latch);
+            anvil_set_insert_point(ctx, found);
+            anvil_build_ret(ctx, reads_counter ? anvil_build_add(ctx, mixed, j, "where") : mixed);
+            anvil_set_insert_point(ctx, done);
+            anvil_build_ret(ctx, anvil_build_xor(ctx, mixed, anvil_build_ptrtoint(ctx, after, word, "end"), "tail"));
+            anvil_set_insert_point(ctx, empty);
+            anvil_build_ret(ctx, zero);
+            char *assembly = NULL;
+            size_t length = 0;
+            bool counted = !reads_counter || (cases[c].in_place && !up);
+            const char *step = up ? cases[c].up_step : cases[c].step;
+            bool ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
+                      (strstr(assembly, cases[c].branch) != NULL) == counted && (strstr(assembly, cases[c].negated) != NULL) == (up && counted) &&
+                      (up || !counted || !cases[c].init || strstr(assembly, cases[c].init)) && (!step || !counted || !strstr(assembly, step));
+            char message[160];
+            snprintf(message, sizeof(message), "arch %d, shape %u: a counted loop with a break counts j in the counter", (int)cases[c].arch, shape);
+            CHECK(ok, message);
+            if (!ok)
+                fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(ctx));
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+    }
+}
+
 /* while (j != 0) { j++; s += 7; } with a 32- or 8-bit unsigned j: a
  * counter narrower than the counter register counts (-j) modulo 2^bits
  * (2^bits from 0), so PowerPC's CTR takes ((-j - 1) mod 2^bits) + 1, not a
@@ -1257,16 +1349,22 @@ static void test_narrow_counter_width(void)
     static const struct {
         anvil_arch_t arch;
         bool byte;
+        bool down;  /* j = j - 1: the counter set from j, not -j */
         const char *expect;
         const char *absent;
     } cases[] = {
-        {ANVIL_ARCH_PPC64LE, false, "\trldicl %r0, %r0, 0, 32\n\taddic %r0, %r0, 1\n\tmtctr %r0", NULL},
-        {ANVIL_ARCH_PPC64, false, "\trldicl %r0, %r0, 0, 32\n\taddic %r0, %r0, 1\n\tmtctr %r0", NULL},
-        {ANVIL_ARCH_PPC32, false, "\tneg %r0, %r3\n\tmtctr %r0", NULL},
-        {ANVIL_ARCH_PPC64LE, true, "\trldicl %r0, %r0, 0, 56\n\taddic %r0, %r0, 1\n\tmtctr %r0", NULL},
-        {ANVIL_ARCH_PPC32, true, "\trlwinm %r0, %r0, 0, 24, 31\n\taddic %r0, %r0, 1\n\tmtctr %r0", NULL},
-        {ANVIL_ARCH_ZARCH, false, "BRCT ", NULL},
-        {ANVIL_ARCH_ZARCH, true, NULL, "BRCT"},
+        {ANVIL_ARCH_PPC64LE, false, false, "\trldicl %r0, %r0, 0, 32\n\taddic %r0, %r0, 1\n\tmtctr %r0", NULL},
+        {ANVIL_ARCH_PPC64, false, false, "\trldicl %r0, %r0, 0, 32\n\taddic %r0, %r0, 1\n\tmtctr %r0", NULL},
+        {ANVIL_ARCH_PPC32, false, false, "\tneg %r0, %r3\n\tmtctr %r0", NULL},
+        {ANVIL_ARCH_PPC64LE, true, false, "\trldicl %r0, %r0, 0, 56\n\taddic %r0, %r0, 1\n\tmtctr %r0", NULL},
+        {ANVIL_ARCH_PPC32, true, false, "\trlwinm %r0, %r0, 0, 24, 31\n\taddic %r0, %r0, 1\n\tmtctr %r0", NULL},
+        {ANVIL_ARCH_ZARCH, false, false, "BRCT ", NULL},
+        {ANVIL_ARCH_ZARCH, true, false, NULL, "BRCT"},
+        {ANVIL_ARCH_PPC64LE, false, true, "\taddi %r0, %r3, -1\n\trldicl %r0, %r0, 0, 32\n\taddic %r0, %r0, 1\n\tmtctr %r0", "\tnor "},
+        {ANVIL_ARCH_PPC64, false, true, "\taddi %r0, %r3, -1\n\trldicl %r0, %r0, 0, 32\n\taddic %r0, %r0, 1\n\tmtctr %r0", "\tnor "},
+        {ANVIL_ARCH_PPC32, false, true, "\tmtctr %r3\n", "\tneg "},
+        {ANVIL_ARCH_ZARCH, false, true, "BRCT ", "LCR "},
+        {ANVIL_ARCH_S390, false, true, "BRCT ", "LCR "},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
@@ -1287,7 +1385,7 @@ static void test_narrow_counter_width(void)
         anvil_value_t *j = anvil_build_phi(ctx, u32, "j"), *sum = anvil_build_phi(ctx, u32, "s");
         anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, j, zero, "more"), body, exit);
         anvil_set_insert_point(ctx, body);
-        anvil_value_t *next = anvil_build_add(ctx, j, one, "next");
+        anvil_value_t *next = cases[c].down ? anvil_build_sub(ctx, j, one, "next") : anvil_build_add(ctx, j, one, "next");
         anvil_value_t *grown = anvil_build_add(ctx, sum, seven, "grown");
         anvil_build_br(ctx, header);
         anvil_phi_add_incoming(j, start, func->entry);
@@ -1304,13 +1402,104 @@ static void test_narrow_counter_width(void)
         bool counted = ok && (!cases[c].byte || strstr(assembly, "mtctr"));
         ok = ok && (!cases[c].expect || !counted || strstr(assembly, cases[c].expect)) && (!cases[c].absent || !strstr(assembly, cases[c].absent));
         char message[128];
-        snprintf(message, sizeof(message), "arch %d: a %d-bit counter counts modulo its width", (int)cases[c].arch, cases[c].byte ? 8 : 32);
+        snprintf(message, sizeof(message), "arch %d: a %d-bit counter counting %s counts modulo its width", (int)cases[c].arch, cases[c].byte ? 8 : 32,
+                 cases[c].down ? "down" : "up");
         CHECK(ok, message);
         if (!ok)
             fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(ctx));
         free(assembly);
         anvil_module_destroy(module);
         anvil_ctx_destroy(ctx);
+    }
+}
+
+/* MachineIR of while (i != n) { j--; if (j == 0) k++; i++; }: j's test
+ * branches to two blocks of the loop, which runs on past j's zero.  A
+ * counter register wider than j would wrap apart from it there (to its own
+ * all-ones, j to 2^bits - 1) and take the wrong side of the test at j's
+ * next zero, so PowerPC, counting in CTR, keeps the loop ordinary for an
+ * 8-bit j and for a 32-bit one on PPC64, and counts a j as wide as CTR
+ * (32 bits on PPC32, 64 on PPC64), whose wraps agree with it; SystemZ,
+ * counting in j's own register at j's width, counts it (BRCT).  Either
+ * target counts it once j's test leaves the loop on one side, the side at
+ * zero (`ZERO_LEAVES`) or the other (`NONZERO_LEAVES`): an 8-bit j counting
+ * down sets CTR to ((j - 1) mod 256) + 1 (`init`), its step and mask
+ * before the carry add. */
+static void test_counter_test_within_loop(void)
+{
+    enum { STAYS, ZERO_LEAVES, NONZERO_LEAVES };
+    static const struct {
+        bool ppc;
+        int variant;
+        unsigned bits;
+        int exits;
+        bool counted;
+        const char *branch;
+        const char *init;
+    } cases[] = {
+        {true, ANVIL_PPC_VARIANT_PPC64LE, 8, STAYS, false, "\tbd", NULL},
+        {true, ANVIL_PPC_VARIANT_PPC64LE, 32, STAYS, false, "\tbd", NULL},
+        {true, ANVIL_PPC_VARIANT_PPC64, 32, STAYS, false, "\tbd", NULL},
+        {true, ANVIL_PPC_VARIANT_PPC32, 8, STAYS, false, "\tbd", NULL},
+        {true, ANVIL_PPC_VARIANT_PPC32, 32, STAYS, true, "\tbd", "\tmtctr "},
+        {true, ANVIL_PPC_VARIANT_PPC64LE, 64, STAYS, true, "\tbd", "\tmtctr "},
+        {true, ANVIL_PPC_VARIANT_PPC64LE, 8, ZERO_LEAVES, true, "\tbd", ", -1\n\trldicl %r0, %r0, 0, 56\n\taddic %r0, %r0, 1\n\tmtctr %r0\n"},
+        {true, ANVIL_PPC_VARIANT_PPC64, 8, ZERO_LEAVES, true, "\tbd", ", -1\n\trldicl %r0, %r0, 0, 56\n\taddic %r0, %r0, 1\n\tmtctr %r0\n"},
+        {true, ANVIL_PPC_VARIANT_PPC32, 8, ZERO_LEAVES, true, "\tbd", ", -1\n\trlwinm %r0, %r0, 0, 24, 31\n\taddic %r0, %r0, 1\n\tmtctr %r0\n"},
+        {true, ANVIL_PPC_VARIANT_PPC64LE, 8, NONZERO_LEAVES, true, "\tbd", ", -1\n\trldicl %r0, %r0, 0, 56\n\taddic %r0, %r0, 1\n\tmtctr %r0\n"},
+        {true, ANVIL_PPC_VARIANT_PPC32, 8, NONZERO_LEAVES, true, "\tbd", ", -1\n\trlwinm %r0, %r0, 0, 24, 31\n\taddic %r0, %r0, 1\n\tmtctr %r0\n"},
+        {false, ANVIL_MAINFRAME_VARIANT_ZARCH, 32, STAYS, true, "BRCT ", NULL},
+        {false, ANVIL_MAINFRAME_VARIANT_S390, 32, STAYS, true, "BRCT ", NULL},
+        {false, ANVIL_MAINFRAME_VARIANT_ZARCH, 32, ZERO_LEAVES, true, "BRCT ", NULL},
+        {false, ANVIL_MAINFRAME_VARIANT_S390, 32, NONZERO_LEAVES, true, "BRCT ", NULL},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("within");
+        if (!mir) {
+            CHECK(false, "MachineIR function for a counter tested within its loop");
+            continue;
+        }
+        anvil_mir_block_t entry = anvil_mir_current_block(mir), header = anvil_mir_add_block(mir, "header");
+        anvil_mir_block_t body = anvil_mir_add_block(mir, "body"), hit = anvil_mir_add_block(mir, "hit");
+        anvil_mir_block_t latch = anvil_mir_add_block(mir, "latch"), exit = anvil_mir_add_block(mir, "exit");
+        anvil_mir_vreg_t j = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, cases[c].bits);
+        anvil_mir_vreg_t one = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, cases[c].bits);
+        anvil_mir_vreg_t zero = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, cases[c].bits);
+        anvil_mir_vreg_t i = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32), n = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t k = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32), step = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32);
+        anvil_mir_vreg_t more = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8), wrapped = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8);
+        anvil_mir_vreg_t j_step[] = {j, one}, j_test[] = {j, zero}, i_test[] = {i, n}, i_step[] = {i, step}, k_step[] = {k, step};
+        bool built = anvil_mir_set_current_block(mir, entry) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, j, 3) &&
+                     anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, one, 1) &&
+                     anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, zero, 0) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, i, 0) &&
+                     anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, n, 1000) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, k, 0) &&
+                     anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, step, 1) && anvil_mir_add_branch(mir, header) && anvil_mir_set_current_block(mir, header) &&
+                     anvil_mir_add_instr(mir, ANVIL_MIR_OP_CMP_NE, more, i_test, 2) && anvil_mir_add_cond_branch(mir, more, body, exit) &&
+                     anvil_mir_set_current_block(mir, body) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_SUB, j, j_step, 2) &&
+                     anvil_mir_add_instr(mir, ANVIL_MIR_OP_CMP_EQ, wrapped, j_test, 2) &&
+                     anvil_mir_add_cond_branch(mir, wrapped, cases[c].exits == ZERO_LEAVES ? exit : hit,
+                                               cases[c].exits == ZERO_LEAVES ? hit : cases[c].exits == NONZERO_LEAVES ? exit : latch) &&
+                     anvil_mir_set_current_block(mir, hit) &&
+                     anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, k, k_step, 2) && anvil_mir_add_branch(mir, latch) &&
+                     anvil_mir_set_current_block(mir, latch) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, i, i_step, 2) &&
+                     anvil_mir_add_branch(mir, header) && anvil_mir_set_current_block(mir, exit) &&
+                     anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &k, 1);
+        char *text = NULL;
+        size_t length = 0;
+        bool printed = built && (cases[c].ppc ? anvil_ppc_regalloc_mir(mir, (anvil_ppc_variant_t)cases[c].variant) &&
+                                                    anvil_ppc_emit_mir(mir, (anvil_ppc_variant_t)cases[c].variant, &text, &length)
+                                              : anvil_mainframe_regalloc_mir(mir, (anvil_mainframe_variant_t)cases[c].variant) &&
+                                                    anvil_mainframe_emit_mir(mir, (anvil_mainframe_variant_t)cases[c].variant, &text, &length));
+        bool ok = printed && text && (strstr(text, cases[c].branch) != NULL) == cases[c].counted && (!cases[c].init || strstr(text, cases[c].init));
+        char message[160];
+        static const char *const exits[] = {"stays in", "leaves at zero", "leaves on a nonzero count"};
+        snprintf(message, sizeof(message), "variant %d: a %u-bit counter whose test %s the loop %s", cases[c].variant, cases[c].bits,
+                 exits[cases[c].exits], cases[c].counted ? "counts in the counter" : "stays an ordinary loop");
+        CHECK(ok, message);
+        if (!ok)
+            fprintf(stderr, "%s\n", text ? text : "(not printed)");
+        free(text);
+        anvil_mir_func_destroy(mir);
     }
 }
 
@@ -1480,6 +1669,90 @@ static void test_nested_streams_hoist_invariant_steps(void)
     }
 }
 
+/* A counted loop whose header is reached again by a path that skips the
+ * step and the test (C's `continue` before them):
+ *   for (j = n; ; ) { b = *q++; if (b == 7) { s ^= 1; continue; } s += b; if (--j == 0) return s ^ q; }
+ * j counting down, or (`up`) up from -n.  The counter changes only at its
+ * branch, right after the step, so the skipping edge leaves both alone and
+ * the loop is counted.  At O1, which keeps the two edges back to the
+ * header (O2 copies the header into both paths, the skipping one then a
+ * loop of its own inside). */
+static void test_counted_loop_with_skipping_edge(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *branch; /* the branch on the counter */
+        const char *step;   /* a down-counting j's own step, absent where counted */
+    } cases[] = {
+        {ANVIL_ARCH_PPC64LE, "\tbd", "\taddi %r4, %r4, -1\n"},
+        {ANVIL_ARCH_PPC64, "\tbd", "\taddi %r4, %r4, -1\n"},
+        {ANVIL_ARCH_PPC32, "\tbd", "\taddi %r4, %r4, -1\n"},
+        {ANVIL_ARCH_ZARCH, "BRCTG ", NULL},
+        {ANVIL_ARCH_S390, "BRCT ", NULL},
+        {ANVIL_ARCH_S370, "BCT ", NULL},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (unsigned up = 0; up < 2; up++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+            anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
+            anvil_module_t *module = anvil_module_create(ctx, "skips");
+            bool wide = anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
+            anvil_type_t *word = wide ? anvil_type_u64(ctx) : anvil_type_u32(ctx), *u8 = anvil_type_u8(ctx);
+            anvil_type_t *params[] = {anvil_type_ptr(ctx, u8), word};
+            anvil_func_t *func = anvil_func_create(module, "sum", anvil_type_func(ctx, word, params, 2, false), ANVIL_LINK_EXTERNAL);
+            anvil_block_t *loop = anvil_block_create(func, "loop"), *latch = anvil_block_create(func, "latch"), *skip = anvil_block_create(func, "skip");
+            anvil_block_t *done = anvil_block_create(func, "done"), *empty = anvil_block_create(func, "empty");
+            anvil_value_t *zero = wide ? anvil_const_u64(ctx, 0) : anvil_const_u32(ctx, 0), *one = wide ? anvil_const_u64(ctx, 1) : anvil_const_u32(ctx, 1);
+            anvil_set_insert_point(ctx, func->entry);
+            anvil_value_t *count = anvil_func_get_param(func, 1);
+            anvil_value_t *start = up ? anvil_build_sub(ctx, zero, count, "start") : count;
+            anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, count, zero, "none"), empty, loop);
+            anvil_set_insert_point(ctx, loop);
+            anvil_value_t *j = anvil_build_phi(ctx, word, "j"), *q = anvil_build_phi(ctx, params[0], "q"), *total = anvil_build_phi(ctx, word, "s");
+            anvil_value_t *byte = anvil_build_zext(ctx, anvil_build_load(ctx, u8, q, "byte"), word, "widened");
+            anvil_value_t *after = anvil_build_gep(ctx, u8, q, &one, 1, "after");
+            anvil_value_t *mixed = byte;
+            for (unsigned round = 0; round < 6; round++) {
+                anvil_value_t *shifted = anvil_build_shl(ctx, mixed, wide ? anvil_const_u64(ctx, round + 1) : anvil_const_u32(ctx, round + 1), "shifted");
+                mixed = anvil_build_xor(ctx, anvil_build_mul(ctx, shifted, total, "scaled"), mixed, "mixed");
+            }
+            anvil_build_br_cond(ctx, anvil_build_cmp_eq(ctx, byte, wide ? anvil_const_u64(ctx, 7) : anvil_const_u32(ctx, 7), "skips"), skip, latch);
+            anvil_set_insert_point(ctx, skip);
+            anvil_value_t *flipped = anvil_build_xor(ctx, total, one, "flipped");
+            anvil_build_br(ctx, loop);
+            anvil_set_insert_point(ctx, latch);
+            anvil_value_t *added = anvil_build_add(ctx, total, mixed, "added");
+            anvil_value_t *left = up ? anvil_build_add(ctx, j, one, "left") : anvil_build_sub(ctx, j, one, "left");
+            anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, left, zero, "more"), loop, done);
+            anvil_phi_add_incoming(j, start, func->entry);
+            anvil_phi_add_incoming(j, j, skip);
+            anvil_phi_add_incoming(j, left, latch);
+            anvil_phi_add_incoming(q, anvil_func_get_param(func, 0), func->entry);
+            anvil_phi_add_incoming(q, after, skip);
+            anvil_phi_add_incoming(q, after, latch);
+            anvil_phi_add_incoming(total, zero, func->entry);
+            anvil_phi_add_incoming(total, flipped, skip);
+            anvil_phi_add_incoming(total, added, latch);
+            anvil_set_insert_point(ctx, done);
+            anvil_build_ret(ctx, anvil_build_xor(ctx, added, anvil_build_ptrtoint(ctx, after, word, "end"), "tail"));
+            anvil_set_insert_point(ctx, empty);
+            anvil_build_ret(ctx, zero);
+            char *assembly = NULL;
+            size_t length = 0;
+            bool ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].branch) &&
+                      (up || !cases[c].step || !strstr(assembly, cases[c].step));
+            char message[160];
+            snprintf(message, sizeof(message), "arch %d, %s: a loop with an edge skipping its step is counted", (int)cases[c].arch, up ? "up" : "down");
+            CHECK(ok, message);
+            if (!ok)
+                fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(ctx));
+            free(assembly);
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+    }
+}
+
 int main(void)
 {
     test_nested_streams_hoist_invariant_steps();
@@ -1506,6 +1779,9 @@ int main(void)
     test_transform();
     test_targets();
     test_narrow_counter_width();
+    test_counter_test_within_loop();
+    test_counted_loop_with_breaks();
+    test_counted_loop_with_skipping_edge();
     if (failures) {
         fprintf(stderr, "count_loop_regression: %d failure(s)\n", failures);
         return 1;

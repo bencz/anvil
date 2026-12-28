@@ -440,13 +440,36 @@ would wrap to 0), and x u> 0 is x != 0.  The printers also turn
 multiplication by a power of two into a shift, and fall through
 to the next block instead of jumping to it.  None of this changes the MIR
 contract; it is selection inside each backend's printer.  Counter loops
-(`anvil_mir_counter_loops`) find an innermost loop whose counter only counts
-up to zero, its step and test in the latch with nothing between them that
-reads, writes or calls. The loop is a natural loop holding no other loop,
-not headed by the entry and closed by one branch back; every entry into it
-passes the counter's one definition outside it (from the function's entry
-and from the loop's exits), and between the two the counter is read only
-after its definition (`anvil_mir_counter_loops`, src/backend/common/mir_isel.h).
+(`anvil_mir_counter_loops`) find an innermost loop whose counter j steps by
+one to zero, up (j = j + 1) or down (j = j - 1), in place, its test with
+zero (`==` or `!=`) in the step's block after it, with only instructions
+between them that neither read nor write j, call or branch, and consumed by
+the branch after it. That branch may go back to the header, leave the loop
+or stay in it, and the loop may leave elsewhere too (counted loops with
+breaks, rotated or not); on a target with a counter register of its own
+(PowerPC), a j narrower than the register has its branch leave the loop on
+one side, since past zero the register wraps to all ones and j to
+2^bits - 1, apart from then on (`count_loop_regression`
+`test_counter_test_within_loop`). The loop is a natural loop holding no
+other loop, not headed by the entry; every entry into it passes the
+counter's one definition outside it
+(from the function's entry and from the loop's exits), and between the two
+the counter is read only after its definition (`anvil_mir_counter_loops`,
+src/backend/common/mir_isel.h). A loop is counted only where the counter
+register replaces j's own step, holding what j's readers need: j read
+nowhere else in the loop or after it, or, on SystemZ (which counts in j's
+register), j counting down. A counter beside a j that keeps its step would
+pay its setup (`neg` and `mtctr` on PowerPC) on every entry for at most the
+test it saves per iteration, and MachineIR has no trip counts to weigh
+that, so such a loop keeps its compare and branch (a break that returns j,
+or j addressing the loop's data, `count_loop_regression`
+`test_counted_loop_with_breaks`; `bench/ir` kernel `blocks`). An up-counting j
+sets the counter from -j (`ANVIL_MIR_COUNTER_INIT`), a down-counting one
+from j itself (`ANVIL_MIR_COUNTER_INIT_DOWN`); the branch on the counter
+goes where the test would on a nonzero count (`anvil_mir_counter_targets`),
+PowerPC printing `bdnz` to that block or `bdz` to the other, whichever does
+not come next in the layout, SystemZ, which branches only on a nonzero
+count, adding a jump to the other side unless it comes next.
 With a counter register calls clobber (PowerPC), nothing between the
 definition and the loop calls or holds another loop, and the loop, wherever
 its blocks are laid out, calls (`anvil_mir_isel_calls`) only on cold paths:
@@ -455,11 +478,16 @@ keeps CTR in a frame slot across it (`mfctr` and a D-form store before it, a
 load and `mtctr` after; the slot sits next to r31's with a frame pointer,
 last otherwise, and a function whose slot would still be out of reach counts
 no loop in CTR; `bench/ir` kernel `rare`). PowerPC then counts in CTR and
-branches with `bdnz` (a counter narrower than the register runs (-j) mod
-2^bits times, or 2^bits from 0: CTR = ((-j - 1) mod 2^bits) + 1), SystemZ
-counts in the
-counter's own register with `BRCT`/`BRCTG` by its width, which takes no
-counter narrower than 32 bits (`SYSTEMZ_NARROWEST_COUNTER`).
+branches with `bdnz` or `bdz` (a counter narrower than the register runs
+(-j) mod 2^bits times counting up, j mod 2^bits counting down, or 2^bits
+from 0: CTR = ((-j - 1) mod 2^bits) + 1, or ((j - 1) mod 2^bits) + 1),
+SystemZ counts in the counter's own register with `BRCT`/`BRCTG` by its
+width (`BCT` on S/370 and S/370-XA, which have no relative branches), which
+takes no counter narrower than 32 bits (`SYSTEMZ_NARROWEST_COUNTER`). x86
+and ARM64 declare no counter branch (`counter_branches` false): x86's
+`loop` counts only in ECX or RCX and reaches an 8-bit displacement, and
+ARM64 has no decrement-and-branch instruction (its loops branch on the
+stepped counter with `cbnz`).
 
 **Shared lowering.** Every lowerer's state begins with `anvil_ir_lower_t`
 (`src/backend/common/ir_lower.h`): the function, its MachineIR, the maps
@@ -1055,9 +1083,9 @@ its register pools:
 
 ```
 verify-legal  ->  call and instruction clobbers  ->
-anvil_mir_optimize_before_allocation (order_blocks, address constants,
-local_cse, dead values, frame offsets, fold_address_arithmetic,
-hoist_loop_constants, coalescing,
+anvil_mir_optimize_before_allocation (in-place sibling arguments,
+order_blocks, address constants, local_cse, dead values, frame offsets,
+fold_address_arithmetic, hoist_loop_constants, coalescing,
 duplicate_branch_targets, exit-copy sinking, dead pure values)  ->
 fold_memory_updates  ->  order_blocks  ->  coalesce_copies  ->  split_early_return
 ->  scheduling (anvil_mir_schedule, by the function's model only)  ->  printer scratch
@@ -1171,8 +1199,8 @@ model only)  ->  verify-legal (when an order changed)
   the first register that holds it; symbol and frame slot addresses alike. Pure values
   nothing reads (a call's unused result copied out of its register, a
   select whose result went unused, as a 64-bit select's high word
-  on a 32-bit target when only its low word is multiplied) go before
-  allocation (`mir_remove_dead_values`).
+  on a 32-bit target when only its low word is multiplied, an incoming stack
+  parameter nothing reads) go before allocation (`mir_remove_dead_values`).
 - **Frame addresses across calls** (`anvil_mir_materialize_frame_addresses`,
   after the printer annotations, before the registerless marking): a frame
   slot's address (one FRAME_ADDR, not fixed) live across a call (as the
@@ -2569,7 +2597,11 @@ Key design points to keep in mind when wiring up a new backend:
   upper bits unspecified. x86 and x86-64: the psABIs leave them unspecified
   (compilers extend narrow arguments to 32 bits, but no rule requires it),
   so nothing is assumed. SystemZ: the MVS linkage passes arguments by
-  address in a parameter list.
+  address in a parameter list. A stack argument keeps its extension only
+  where the ABI extends it through its slot: PowerPC, whose word read of a
+  narrow stack parameter serves an extension of the same width and sign
+  (`anvil_ir_abi_extend`); ARM64 Darwin places stack arguments at their
+  own size, so only its register arguments arrive extended.
 - **Printer temporaries are per instruction.** Registers a printer needs while
   expanding one instruction are declared on it (`anvil_mir_set_instr_scratch`)
   instead of being withheld from the pool: the allocator keeps that
@@ -2725,11 +2757,29 @@ decides the shape and each call lowering its convention:
 A sibling CALL defines nothing; the MIR verifier requires the return right
 after it. Its stack arguments store into the function's own incoming area,
 not an outgoing one (`anvil_mir_stack_args_reach` counts them; the outgoing
-area does not): an argument already in its slot (`INCOMING_STACK_ARG` of the
-same offset, `anvil_mir_isel_stack_arg_in_place`) is not stored, and since the
-area is written, incoming stack arguments are reloaded from spill slots, not
-from the caller's area (`writes_incoming_args`). A function whose only call is
-a sibling call needs no frame record of its own; stack arguments still do.
+area does not). An argument already in its slot (defined only by the
+`INCOMING_STACK_ARG` of the same offset) is neither loaded nor stored: the
+MachineIR optimizer before allocation drops its CALL_STACK_ARG
+(`anvil_mir_optimize_before_allocation`), and the load, now unread, goes
+with the other dead values (an INCOMING_STACK_ARG is pure, as is every
+incoming stack parameter nothing reads). Since the area is written by what
+remains, incoming stack arguments are reloaded from spill slots, not from
+the caller's area (`writes_incoming_args`, recomputed after the drop). On
+PowerPC, whose ABIs have the caller extend a narrow integer argument
+through its word (`arg_extend_bits`), a narrow stack parameter's word read
+(`anvil_ir_record_incoming_word`) serves an argument or result extension of
+the same width and signedness as it is (`anvil_ir_abi_extend`), so a narrow
+argument passed on in place is not extended again. A function whose only
+call is a sibling call needs no frame record of its own; stack arguments
+that remain still do. The x86, ARM64 and PowerPC printers add a stack
+argument's offset to its area's base through `anvil_mir_isel_stack_offset`,
+which refuses a sum past INT32_MAX (the function then fails to print,
+`sibling_call_regression` `check_offset_overflow`); i386 without a frame
+pointer and Win64 address the incoming area past their frame, whose bytes
+the sum includes (`check_biased_offset`). Those printers place a call's
+instruction with `anvil_mir_isel_place_call`: after the epilogue for a
+sibling call, in place otherwise. The SystemZ printers make no sibling
+calls and read a parameter through R1's parameter list.
 The printers restore the callee-saved registers and the frame, then jump:
 
 - x86-64 (SysV, Darwin, Win64): `jmp f` (`f@PLT` under PIC), indirect
@@ -2740,8 +2790,8 @@ The printers restore the callee-saved registers and the frame, then jump:
 - i386: `jmp f`; under PIC the GOT pointer is computed into `%eax` after the
   epilogue, then `jmp *f@GOT(%eax)` (the `call`/`pop` that find the GOT
   carry `.cfi_adjust_cfa_offset` wherever the CFA is ESP-based: there, and
-  in every function without a frame pointer); an indirect target moves to `%eax`
-  before the epilogue (`jmp *%eax`). The callee must pop as many bytes as the
+  in every function without a frame pointer); an indirect target moves to
+  `%eax` before the epilogue (`jmp *%eax`). The callee must pop as many bytes as the
   caller (`ret $n`), and a floating result (x87) is never left unreturned.
 - ARM64 (AAPCS64, Darwin): `b f`, indirect `br x16`.
 - PowerPC 32 (SysV): `b f` when the callee needs no GOT pointer (computing
@@ -2768,8 +2818,13 @@ O0 and Og keep every call.
 
 - x86-64, i386: `lock xadd`, `xchg`, `lock cmpxchg` (a loop for and/or/xor
   whose old value is read); a read-modify-write whose result nothing reads is
-  one `lock add/sub/and/or/xor`.  i386 refuses 64-bit atomics (a
-  `cmpxchg8b` loop is open).
+  one `lock add/sub/and/or/xor`. i386 refuses 64-bit atomics (a
+  `cmpxchg8b` loop is open); its loop forms each new value in EBX
+  (`atomic_temp`), the loop's printer scratch (`x86_printer_gpr_scratch`,
+  `x86_gas_atomic_loops`): the allocator keeps no value there across the
+  loop and the prologue saves EBX with its unwind rule (a push, or a store
+  below EBP), so an unwinder stopped inside the loop finds the caller's EBX
+  in its slot (`atomic_regression` `check_i386_ebx_unwind`).
 - ARM64: with `ANVIL_FEATURE_ARM64_ATOMICS` (ARMv8.1 LSE) `ldadd`, `ldclr`
   (and of the complement), `ldeor`, `ldset`, `swp` and `cas`, a subtract as
   `ldadd` of the negation, with the `a`/`l`/`al` suffix the order asks;

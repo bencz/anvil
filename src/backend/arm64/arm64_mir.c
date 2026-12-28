@@ -603,10 +603,11 @@ static bool arm64_legal_hook(const anvil_mir_legal_target_t *target, const anvil
         anvil_mir_frame_slot_info_t slot;
         if (!anvil_mir_legal_pointer(target, mir, instr->def, index, error, error_len))
             return false;
+        int offset = 0;
         if (instr->frame_slot < 0)
-            return instr->has_imm && instr->imm >= 0 && instr->imm <= INT32_MAX - 16 && instr->imm % 8 == 0;
+            return instr->has_imm && anvil_mir_isel_stack_offset(instr->imm, ARM64_FRAME_RECORD_BYTES, &offset) && instr->imm % 8 == 0;
         return anvil_mir_get_frame_slot_info(mir, instr->frame_slot, &slot) && slot.size_bytes >= 224 && slot.align_bytes >= 16 && instr->named_gpr <= 8 &&
-               instr->named_fpr <= 8 && instr->named_stack_bytes <= INT32_MAX - 16 && instr->named_stack_bytes % 8 == 0;
+               instr->named_fpr <= 8 && anvil_mir_isel_stack_offset((int64_t)instr->named_stack_bytes, ARM64_FRAME_RECORD_BYTES, &offset) && instr->named_stack_bytes % 8 == 0;
     }
     case ANVIL_MIR_OP_CALL_RESULT: {
         const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(mir, instr->def);
@@ -1219,9 +1220,9 @@ static bool mir_emit_incoming_stack_access(anvil_strbuf_t *code,
                                            const char *reg,
                                            int64_t argument)
 {
-    if (argument < 0 || argument > INT32_MAX - 16)
+    int offset = 0;
+    if (!anvil_mir_isel_stack_offset(argument, ARM64_FRAME_RECORD_BYTES, &offset))
         return false;
-    int offset = 16 + (int)argument;
     if (offset <= ARM64_SCALED_OFFSET_MAX) {
         anvil_strbuf_appendf(code, "\t%s %s, [x29, #%d]\n", op, reg, offset);
     } else {
@@ -1523,9 +1524,10 @@ static void mir_emit_prologue(arm64_mir_emit_t *emit)
 static void mir_emit_frame_entry(arm64_mir_emit_t *emit)
 {
     bool cfi = emit->abi->format->cfi;
-    anvil_strbuf_append(&emit->code, "\tstp x29, x30, [sp, #-16]!\n");
+    anvil_strbuf_appendf(&emit->code, "\tstp x29, x30, [sp, #-%d]!\n", ARM64_FRAME_RECORD_BYTES);
     if (cfi)
-        anvil_strbuf_append(&emit->code, "\t.cfi_def_cfa_offset 16\n\t.cfi_offset x29, -16\n\t.cfi_offset x30, -8\n");
+        anvil_strbuf_appendf(&emit->code, "\t.cfi_def_cfa_offset %d\n\t.cfi_offset x29, -%d\n\t.cfi_offset x30, -%d\n", ARM64_FRAME_RECORD_BYTES,
+                             ARM64_FRAME_RECORD_BYTES, ARM64_FRAME_RECORD_BYTES / 2);
     anvil_strbuf_append(&emit->code, "\tmov x29, sp\n");
     if (cfi)
         anvil_strbuf_append(&emit->code, "\t.cfi_def_cfa_register x29\n");
@@ -1565,8 +1567,8 @@ static void mir_emit_epilogue(arm64_mir_emit_t *emit, const char *exit)
                 anvil_strbuf_append(&emit->code, "\tmov sp, x29\n");
         }
         if (cfi)
-            anvil_strbuf_append(&emit->code, "\t.cfi_def_cfa sp, 16\n");
-        anvil_strbuf_append(&emit->code, "\tldp x29, x30, [sp], #16\n");
+            anvil_strbuf_appendf(&emit->code, "\t.cfi_def_cfa sp, %d\n", ARM64_FRAME_RECORD_BYTES);
+        anvil_strbuf_appendf(&emit->code, "\tldp x29, x30, [sp], #%d\n", ARM64_FRAME_RECORD_BYTES);
         if (cfi)
             anvil_strbuf_append(&emit->code, "\t.cfi_def_cfa_offset 0\n\t.cfi_restore x29\n\t.cfi_restore x30\n");
     }
@@ -3650,8 +3652,8 @@ static void mir_emit_call_stack_arg(arm64_mir_emit_t *emit,
                                     size_t instr_index,
                                     const anvil_mir_instr_info_t *info)
 {
-    if (!info->has_imm || info->imm < 0 || info->num_uses != 1 ||
-        info->imm > INT32_MAX) {
+    int offset = 0;
+    if (!info->has_imm || info->num_uses != 1 || (!info->tail && !anvil_mir_isel_stack_offset(info->imm, 0, &offset))) {
         emit->failed = true;
         return;
     }
@@ -3669,10 +3671,10 @@ static void mir_emit_call_stack_arg(arm64_mir_emit_t *emit,
 
     int size = anvil_mir_size_bytes(value_info->size_bits);
     /* A sibling call's argument: where the function's own arrived. */
-    if (info->tail && !anvil_mir_isel_stack_arg_in_place(&emit->isel, instr_index))
+    if (info->tail)
         emit->failed |= !mir_emit_incoming_stack_access(&emit->code, mir_store_op(value_info->reg_class, size), src, info->imm);
-    else if (!info->tail)
-        mir_emit_sp_access(&emit->code, mir_store_op(value_info->reg_class, size), src, (int)info->imm);
+    else
+        mir_emit_sp_access(&emit->code, mir_store_op(value_info->reg_class, size), src, offset);
 }
 
 static void mir_emit_spill_load(arm64_mir_emit_t *emit,
@@ -3757,6 +3759,12 @@ static void mir_emit_ret(arm64_mir_emit_t *emit,
         mir_emit_epilogue(emit, "\tret\n");
 }
 
+/* The epilogue before a sibling call's jump (anvil_mir_isel_place_call). */
+static void mir_emit_exit(void *emit, const char *exit)
+{
+    mir_emit_epilogue(emit, exit);
+}
+
 /* A call, or a sibling call: the epilogue, then a branch. */
 static void mir_emit_call(arm64_mir_emit_t *emit, size_t instr_index, const anvil_mir_instr_info_t *info)
 {
@@ -3772,13 +3780,8 @@ static void mir_emit_call(arm64_mir_emit_t *emit, size_t instr_index, const anvi
         if (target_reg && !emit->failed)
             anvil_strbuf_appendf(&text, "\t%s %s\n", info->tail ? "br" : "blr", target_reg);
     }
-    if (text.failed || !text.len)
+    if (!anvil_mir_isel_place_call(&emit->code, &text, info->tail, mir_emit_exit, emit))
         emit->failed = true;
-    else if (info->tail)
-        mir_emit_epilogue(emit, text.data);
-    else
-        anvil_strbuf_append(&emit->code, text.data);
-    anvil_strbuf_destroy(&text);
 }
 
 static void mir_emit_va_start(arm64_mir_emit_t *emit, const anvil_mir_instr_info_t *instruction)

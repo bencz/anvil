@@ -3300,6 +3300,21 @@ static void recompute_block_instr_ranges(anvil_mir_func_t *func)
     }
 }
 
+/* Frees the instructions `marked` names and closes the gaps they leave. */
+static void mir_remove_marked(anvil_mir_func_t *func, const bool *marked)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        if (marked[i]) {
+            free_instr_contents(&func->instrs[i]);
+            continue;
+        }
+        func->instrs[kept++] = func->instrs[i];
+    }
+    func->num_instrs = kept;
+    recompute_block_instr_ranges(func);
+}
+
 /* A definition that reads nothing and changes nothing (a constant, a
  * symbol's or a frame slot's address) can be recomputed wherever the value
  * would be reloaded, unless its printer needs a temporary of its own (the
@@ -5782,16 +5797,7 @@ bool anvil_mir_fold_address_arithmetic(anvil_mir_func_t *func, anvil_mir_address
     }
 
     if (ok && changed) {
-        size_t kept = 0;
-        for (size_t i = 0; i < func->num_instrs; i++) {
-            if (dead[i]) {
-                free_instr_contents(&func->instrs[i]);
-                continue;
-            }
-            func->instrs[kept++] = func->instrs[i];
-        }
-        func->num_instrs = kept;
-        recompute_block_instr_ranges(func);
+        mir_remove_marked(func, dead);
         anvil_mir_clear_allocations(func);
     }
 
@@ -7137,21 +7143,13 @@ bool anvil_mir_merge_block_constants(anvil_mir_func_t *func)
         }
     }
     if (merged) {
-        size_t kept = 0;
         for (size_t i = 0; i < func->num_instrs; i++) {
             anvil_mir_instr_t *instr = &func->instrs[i];
-            if (removed[i]) {
-                free(instr->uses);
-                free(instr->symbol);
-                continue;
-            }
-            for (size_t u = 0; u < instr->num_uses; u++)
+            for (size_t u = 0; !removed[i] && u < instr->num_uses; u++)
                 if (instr->uses[u] < func->num_vregs)
                     instr->uses[u] = renamed[instr->uses[u]];
-            func->instrs[kept++] = *instr;
         }
-        func->num_instrs = kept;
-        recompute_block_instr_ranges(func);
+        mir_remove_marked(func, removed);
     }
     free(defs);
     free(copied);
@@ -7507,6 +7505,47 @@ static void mir_bitcasts_to_copies(anvil_mir_func_t *func)
     }
 }
 
+/* A sibling call's stack argument whose value is the function's own
+ * incoming argument from the slot it goes to (the value's only definition
+ * an INCOMING_STACK_ARG of that offset) is there already, unchanged: only
+ * sibling calls' stack arguments write the incoming area, each to a slot
+ * of its own.  It goes, and the area is written only by those left. */
+static bool mir_drop_in_place_stack_args(anvil_mir_func_t *func)
+{
+    if (!func->writes_incoming_args)
+        return true;
+    /* An INCOMING_STACK_ARG stands for its value only as its one
+     * definition (anvil_mir_single_definitions merges loads and compares
+     * alone). */
+    const anvil_mir_instr_t **defs = anvil_mir_single_definitions(func);
+    bool *drop = anvil_mir_calloc(func, func->num_instrs ? func->num_instrs : 1, sizeof(*drop));
+    if (!defs || !drop) {
+        free(defs);
+        free(drop);
+        return false;
+    }
+    size_t dropped = 0;
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *arg = &func->instrs[i];
+        if (arg->op != ANVIL_MIR_OP_CALL_STACK_ARG || !arg->tail || arg->num_uses != 1 || !arg->has_imm || arg->uses[0] >= func->num_vregs)
+            continue;
+        const anvil_mir_instr_t *incoming = defs[arg->uses[0]];
+        if (incoming && incoming->op == ANVIL_MIR_OP_INCOMING_STACK_ARG && incoming->has_imm && incoming->imm == arg->imm) {
+            drop[i] = true;
+            dropped++;
+        }
+    }
+    if (dropped) {
+        mir_remove_marked(func, drop);
+        func->writes_incoming_args = false;
+        for (size_t i = 0; i < func->num_instrs; i++)
+            func->writes_incoming_args |= func->instrs[i].op == ANVIL_MIR_OP_CALL_STACK_ARG && func->instrs[i].tail;
+    }
+    free(defs);
+    free(drop);
+    return true;
+}
+
 /* An operation with no effect but its result, which cannot trap. */
 static bool mir_pure_opcode(anvil_mir_opcode_t op)
 {
@@ -7537,10 +7576,13 @@ static bool mir_pure_opcode(anvil_mir_opcode_t op)
     }
 }
 
-/* A pure operation needing no register of its own besides its result. */
+/* A pure operation needing no register of its own besides its result: a
+ * pure opcode, or an incoming argument's load (its slot is always there to
+ * read; only sibling calls' stores, which end their path, write it, so it
+ * goes unread but is not moved). */
 static bool mir_pure_operation(const anvil_mir_instr_t *instr)
 {
-    if (!mir_pure_opcode(instr->op))
+    if (!mir_pure_opcode(instr->op) && instr->op != ANVIL_MIR_OP_INCOMING_STACK_ARG)
         return false;
     for (size_t c = 0; c < ANVIL_MIR_REG_CLASS_COUNT; c++)
         if (instr->clobbers[c] || instr->scratch[c])
@@ -7582,18 +7624,8 @@ static bool mir_remove_dead_values(anvil_mir_func_t *func)
                     uses[instr->uses[u]]--;
         }
     }
-    if (removed) {
-        size_t kept = 0;
-        for (size_t i = 0; i < func->num_instrs; i++) {
-            if (dead[i]) {
-                free_instr_contents(&func->instrs[i]);
-                continue;
-            }
-            func->instrs[kept++] = func->instrs[i];
-        }
-        func->num_instrs = kept;
-        recompute_block_instr_ranges(func);
-    }
+    if (removed)
+        mir_remove_marked(func, dead);
     free(uses);
     free(dead);
     return true;
@@ -7675,8 +7707,9 @@ static bool mir_fold_frame_offsets(anvil_mir_func_t *func)
 bool anvil_mir_optimize_before_allocation(anvil_mir_func_t *func, anvil_mir_address_mode_fn legal, anvil_mir_expensive_constant_fn expensive,
                                           void *user)
 {
-    if (func)
-        mir_bitcasts_to_copies(func);
+    if (!func || !mir_drop_in_place_stack_args(func))
+        return false;
+    mir_bitcasts_to_copies(func);
     /* Blocks numbered in layout order; test blocks shrink before they are
      * measured for duplication. */
     /* PHI moves fold into their sources before a test block's copy gives

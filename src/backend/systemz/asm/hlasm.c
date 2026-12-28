@@ -2417,10 +2417,11 @@ bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainfram
            anvil_mir_isel_mark_registerless(mir, &probe.isel, systemz_takes_immediate, systemz_takes_symbol, systemz_load_zero_extends, systemz_extension_copies, &probe);
 }
 
-/* A counter loop (anvil_mir_counter_loops) counts -j down in j's own
- * register: negated after j's first value (the zero tests before the loop
- * see the same zero-ness), the step and its test become BRCT/BRCTG (BCT
- * or BCTG on based-branch models). */
+/* A counter loop (anvil_mir_counter_loops) counts down in j's own
+ * register: -j for a j counting up (negated after j's first value; the
+ * zero tests before the loop see the same zero-ness), or j itself; the
+ * step and its test become BRCT/BRCTG (BCT or BCTG on based-branch
+ * models) to the block taken while the count is not zero. */
 static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     if (!anvil_mir_isel_registerless_ok(emit->mir, &emit->isel, index, &instr)) {
@@ -2442,6 +2443,7 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
     if (role == ANVIL_MIR_COUNTER_TEST) {
         emit->counter_vreg = anvil_mir_get_instr_use(emit->mir, index, 0);
         emit->counter_branch = systemz_vreg_reg_name(emit, emit->counter_vreg);
+        emit->counter_test = instr.op;
         return;
     }
     if (role == ANVIL_MIR_COUNTER_BRANCH && emit->counter_branch) {
@@ -2449,12 +2451,14 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
         bool wide = emit->desc->has_64bit_gprs && counter && counter->size_bits > 32;
         bool immrel = (emit->features & ANVIL_FEATURE_ZARCH_IMMREL) != 0;
         const char *op = immrel ? (systemz_form(SYSTEMZ_BRANCH_COUNT, wide)) : (systemz_form(SYSTEMZ_BRANCH_COUNT_RX, wide));
+        anvil_mir_block_t at_zero = ANVIL_MIR_NO_BLOCK;
+        anvil_mir_block_t left = anvil_mir_counter_targets(emit->counter_test, &instr, &at_zero);
         anvil_strbuf_appendf(&emit->code, "         %-5s %s,", op, emit->counter_branch);
-        systemz_emit_branch_target(emit, instr.true_block);
+        systemz_emit_branch_target(emit, left);
         anvil_strbuf_append(&emit->code, "\n");
-        if (!anvil_mir_layout_falls_into(&emit->layout, emit->block, instr.false_block)) {
+        if (!anvil_mir_layout_falls_into(&emit->layout, emit->block, at_zero)) {
             anvil_strbuf_append(&emit->code, "         B     ");
-            systemz_emit_branch_target(emit, instr.false_block);
+            systemz_emit_branch_target(emit, at_zero);
             anvil_strbuf_append(&emit->code, "\n");
         }
         emit->counter_branch = NULL;
@@ -3129,7 +3133,7 @@ bool systemz_emit_mir_ex(const anvil_mir_func_t *mir, anvil_mainframe_variant_t 
     emit.counter_roles = malloc(anvil_mir_num_instrs(mir) ? anvil_mir_num_instrs(mir) : 1);
     bool ok = emit.counter_roles && systemz_prepare_frame(&emit) &&
               anvil_mir_isel_facts_build(&emit.isel, mir, systemz_takes_immediate, systemz_takes_symbol, systemz_load_zero_extends, &emit) &&
-              anvil_mir_counter_loops(mir, &emit.isel, false, true, SYSTEMZ_NARROWEST_COUNTER, emit.counter_roles) && anvil_mir_layout_build(&emit.layout, mir);
+              anvil_mir_counter_loops(mir, &emit.isel, false, true, 0, SYSTEMZ_NARROWEST_COUNTER, emit.counter_roles) && anvil_mir_layout_build(&emit.layout, mir);
     if (ok) {
         systemz_emit_header(&emit);
         desc->abi_ops->emit_prologue(&emit);

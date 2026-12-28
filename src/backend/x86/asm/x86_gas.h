@@ -124,10 +124,13 @@ typedef struct {
      * the register a dynamic allocation computes its size in. */
     int incoming_base;
     int alloca_scratch;
-    /* The temporary of an atomic read-modify-write loop, saved around it
-     * when it is an allocatable callee-saved register. */
+    /* The temporary of an atomic read-modify-write loop
+     * (x86_gas_atomic_loops), kept free around it as a clobber of the
+     * instruction, or (`atomic_temp_scratch`, a callee-saved register) as
+     * its printer scratch, which the prologue then saves with its unwind
+     * rule. */
     int atomic_temp;
-    bool atomic_temp_saved;
+    bool atomic_temp_scratch;
     bool (*has_byte)(int phys);
     void (*fp_load)(void *gas, anvil_mir_vreg_t vreg, const char *mem);
     void (*fp_store)(void *gas, anvil_mir_vreg_t vreg, const char *mem);
@@ -279,6 +282,12 @@ void x86_gas_emit_gpr_extend(x86_gas_t *gas, size_t index, const anvil_mir_instr
 /* One MIR instruction: the shared forms here, the printer's own through
  * target_instr. */
 void x86_gas_emit_instr(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
+/* An incoming stack argument's offset `imm` past the area's base, for
+ * x86_gas_frame, which adds the frame's bias (-4 on i386 without a frame
+ * and nothing pushed, the frame's bytes on i386 without a frame pointer
+ * and on Win64): refused where the base and `imm`, or those and the bias,
+ * pass INT32_MAX. */
+bool x86_gas_incoming_offset(const x86_gas_t *gas, int64_t imm, int *offset);
 /* INCOMING_STACK_ARG and DYN_ALLOCA (the outgoing area moved below the
  * new block). */
 void x86_gas_emit_incoming_stack_arg(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
@@ -290,6 +299,13 @@ void x86_gas_emit_cast(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_
  * the operand in ECX, the result in EAX (lock-prefixed or xchg forms, a
  * cmpxchg loop for AND, OR and XOR). */
 void x86_gas_emit_atomic(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
+/* Whether atomic `info` prints as the cmpxchg loop, which forms each new
+ * value in the atomic temporary: an AND, OR or XOR whose previous value is
+ * read (`previous_read`). */
+static inline bool x86_gas_atomic_loops(const anvil_mir_instr_info_t *info, bool previous_read)
+{
+    return info->ir_op == ANVIL_OP_ATOMIC_RMW && info->atomic.rmw >= ANVIL_ATOMIC_AND && info->atomic.rmw <= ANVIL_ATOMIC_XOR && previous_read;
+}
 /* A SCALAR ROTL with `mnemonic` (roll, rolq): by an immediate count, or
  * by CL (the printer's temporary). */
 void x86_gas_emit_rotate(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info, const char *mnemonic);

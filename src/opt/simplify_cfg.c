@@ -280,36 +280,12 @@ static bool is_empty_block(anvil_block_t *block)
            block->first->op == ANVIL_OP_BR;
 }
 
-/* Replace all branches to old_block with branches to new_block */
-/* Redirects every edge of one terminator from old_block to new_block. */
-static void replace_branch_target_in(anvil_instr_t *term, anvil_block_t *old_block, anvil_block_t *new_block)
-{
-    if (!term)
-        return;
-    if (term->op == ANVIL_OP_BR) {
-        if (term->true_block == old_block)
-            term->true_block = new_block;
-    } else if (term->op == ANVIL_OP_BR_COND) {
-        if (term->true_block == old_block)
-            term->true_block = new_block;
-        if (term->false_block == old_block)
-            term->false_block = new_block;
-    } else if (term->op == ANVIL_OP_SWITCH) {
-        if (term->true_block == old_block)
-            term->true_block = new_block;
-        for (size_t i = 0; i < term->num_switch_cases; i++) {
-            if (term->switch_blocks && term->switch_blocks[i] == old_block)
-                term->switch_blocks[i] = new_block;
-        }
-    }
-}
-
 static void replace_branch_target(anvil_func_t *func, 
                                    anvil_block_t *old_block, 
                                    anvil_block_t *new_block)
 {
     for (anvil_block_t *block = func->blocks; block; block = block->next)
-        replace_branch_target_in(block->last, old_block, new_block);
+        anvil_opt_redirect_edge(block->last, old_block, new_block);
 }
 
 static bool copy_block_preds(anvil_block_t *block,
@@ -797,7 +773,7 @@ static bool redirect_through(anvil_ctx_t *ctx, anvil_block_t *join, anvil_block_
         phi->phi_blocks[phi->num_phi_incoming++] = from;
         phi->num_operands = phi->num_phi_incoming;
     }
-    replace_branch_target_in(from->last, join, target);
+    anvil_opt_redirect_edge(from->last, join, target);
     for (anvil_instr_t *phi = join->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next)
         anvil_opt_phi_remove_incoming(phi, from);
     return true;

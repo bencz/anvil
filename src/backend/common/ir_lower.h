@@ -93,6 +93,13 @@ struct anvil_ir_lower {
     /* BSWAPs folded into loads and stores (anvil_ir_plan_reversed_accesses):
      * each access with its BSWAP, and each such BSWAP. */
     anvil_lower_map_t reversed;
+    /* Parameters narrower than the word their ABI has the caller extend
+     * them to, read from memory as that word (anvil_ir_record_incoming_word):
+     * each such parameter's word.  Not a fact on the narrowed vreg (as
+     * anvil_mir_set_vreg_extended is for a register parameter): the word's
+     * own vreg, the INCOMING_STACK_ARG's result, is what an argument passed
+     * on in place must be (anvil_mir_optimize_before_allocation). */
+    anvil_lower_map_t incoming_words;
     /* Sibling calls: whether the function may make them
      * (anvil_func_makes_sibling_calls), the bytes of its incoming
      * stack-argument area (lower_params records them; a callee's stack
@@ -105,6 +112,15 @@ struct anvil_ir_lower {
 
 /* The bytes of each word of a pair. */
 enum { ANVIL_IR_PAIR_WORD_BYTES = 4 };
+
+/* Records that the parameter `value` arrived in memory as `word`, the
+ * whole word its ABI has the caller extend it to by its type. */
+bool anvil_ir_record_incoming_word(anvil_ir_lower_t *lower, const anvil_value_t *value, anvil_mir_vreg_t word);
+/* `value`, lowered to `src`, extended to `bits` by `sign` as the ABI hands
+ * it on (an argument, a result): the word it arrived in when recorded at
+ * that width and signedness (the same image, no instruction), else a new
+ * extension (NO_VREG on failure). */
+anvil_mir_vreg_t anvil_ir_abi_extend(anvil_ir_lower_t *lower, const anvil_value_t *value, anvil_mir_vreg_t src, uint16_t bits, bool sign);
 
 /* Whether values of `type` travel as a word pair. */
 bool anvil_ir_is_pair(const anvil_ir_lower_t *lower, anvil_type_t *type);

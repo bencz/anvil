@@ -123,8 +123,11 @@ typedef struct {
     anvil_mir_layout_t layout;    /* blocks printed, and where branches land */
     anvil_branch_reach_t reach;   /* conditional branches and the labels they reach */
     anvil_mir_block_t block;  /* being emitted (blocks print in order) */
-    /* A counter loop's test folded into its branch (bdnz). */
+    /* A counter loop's test folded into its branch, and its opcode: bdnz
+     * to the block taken on a nonzero count, bdz to the other
+     * (anvil_mir_counter_targets). */
     bool fused_counter;
+    anvil_mir_opcode_t fused_counter_test;
     anvil_print_flags_t flags; /* what CR0 tells (record forms offered by arithmetic) */
     /* Per instruction: an access printed in its update form, the base
      * advanced by this displacement first (PPC_NO_UPDATE: none); the add

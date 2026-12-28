@@ -132,6 +132,7 @@ anvil/
 │           ├── arm64_internal.h
 │           └── opt/                  # ARM64-specific peephole/branch passes
 ├── tests/                   # Regression tests (see Testing)
+│   └── upstream/            # Reproducers of other compilers' defects, run by hand (each names its command)
 ├── examples/                # Example programs
 ├── doc/                     # Documentation
 ├── Makefile

@@ -1,5 +1,6 @@
 #include "ir_lower.h"
 #include "mir_isel.h"
+#include "narrow_mir.h"
 #include "parallel_move.h"
 #include "switch_lower.h"
 #include "wide_mir.h"
@@ -200,6 +201,21 @@ void anvil_ir_lower_destroy(anvil_ir_lower_t *lower)
     anvil_lower_map_destroy(&lower->pairs);
     anvil_lower_map_destroy(&lower->constants);
     anvil_lower_map_destroy(&lower->reversed);
+    anvil_lower_map_destroy(&lower->incoming_words);
+}
+
+bool anvil_ir_record_incoming_word(anvil_ir_lower_t *lower, const anvil_value_t *value, anvil_mir_vreg_t word)
+{
+    return anvil_lower_vreg_put(&lower->incoming_words, value, word);
+}
+
+anvil_mir_vreg_t anvil_ir_abi_extend(anvil_ir_lower_t *lower, const anvil_value_t *value, anvil_mir_vreg_t src, uint16_t bits, bool sign)
+{
+    anvil_mir_vreg_t word = anvil_lower_vreg_get(&lower->incoming_words, value);
+    const anvil_mir_vreg_info_t *info = word != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(lower->mir, word) : NULL;
+    if (info && info->size_bits == bits && info->is_signed == sign)
+        return word;
+    return anvil_mir_extend_gpr(lower->mir, src, bits, sign);
 }
 
 static bool starts_with_phi(const anvil_block_t *block)

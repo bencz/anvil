@@ -196,6 +196,24 @@ static inline bool anvil_opt_branches_to(const anvil_block_t *pred, const anvil_
     return false;
 }
 
+/* Every edge of `term` to `from` leads to `to` instead: the targets
+ * anvil_opt_branches_to reads (BR its one, BR_COND both, SWITCH its default
+ * and cases).  Any other instruction, NULL included, and a BR's unused
+ * false_block are left alone, so a walk may pass every block's last
+ * instruction, a block still being built or ending in RET among them. */
+static inline void anvil_opt_redirect_edge(anvil_instr_t *term, const anvil_block_t *from, anvil_block_t *to)
+{
+    if (!term || (term->op != ANVIL_OP_BR && term->op != ANVIL_OP_BR_COND && term->op != ANVIL_OP_SWITCH))
+        return;
+    if (term->true_block == from)
+        term->true_block = to;
+    if (term->op == ANVIL_OP_BR_COND && term->false_block == from)
+        term->false_block = to;
+    for (size_t i = 0; term->op == ANVIL_OP_SWITCH && term->switch_blocks && i < term->num_switch_cases; i++)
+        if (term->switch_blocks[i] == from)
+            term->switch_blocks[i] = to;
+}
+
 /* Whether the terminator of a block of `func` other than `except` (NULL:
  * none excepted) names `target`. */
 static inline bool anvil_opt_entered_from_other(const anvil_func_t *func, const anvil_block_t *target, const anvil_block_t *except)
@@ -625,6 +643,44 @@ static inline anvil_value_t *anvil_opt_make_const_float(anvil_ctx_t *ctx,
         case ANVIL_TYPE_F64: return anvil_const_f64(ctx, value);
         default: return NULL;
     }
+}
+
+/* The integer operations with an identity, all associative and
+ * commutative modulo 2^n: 0 for ADD, OR and XOR, 1 for MUL, all ones for
+ * AND.  False for any other operation. */
+static inline bool anvil_opt_integer_identity(anvil_op_t op, int64_t *value)
+{
+    switch (op) {
+    case ANVIL_OP_ADD:
+    case ANVIL_OP_OR:
+    case ANVIL_OP_XOR:
+        *value = 0;
+        return true;
+    case ANVIL_OP_MUL:
+        *value = 1;
+        return true;
+    case ANVIL_OP_AND:
+        *value = -1;
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* The identity of `op` over `type`, where a reduction or an accumulator
+ * starts: anvil_opt_integer_identity's (an i1's all ones is 1), or -0.0
+ * for FADD (x + -0.0 is x, a zero's sign included); NULL for any other
+ * operation. */
+static inline anvil_value_t *anvil_opt_identity(anvil_ctx_t *ctx, anvil_op_t op, const anvil_type_t *type)
+{
+    if (op == ANVIL_OP_FADD)
+        return anvil_opt_make_const_float(ctx, type, -0.0);
+    int64_t value;
+    if (!anvil_opt_integer_identity(op, &value))
+        return NULL;
+    if (type && type->kind == ANVIL_TYPE_I1)
+        return anvil_const_i1(ctx, value != 0);
+    return anvil_opt_make_const_int(ctx, type, value);
 }
 
 /* ---------------------------------------------------------------------------

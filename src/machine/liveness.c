@@ -338,6 +338,11 @@ size_t anvil_mir_natural_loop_innermost(const anvil_mir_natural_loops_t *loops, 
     return loops && block < loops->loops.block_count ? loops->loops.innermost[block] : SIZE_MAX;
 }
 
+anvil_mir_block_t anvil_mir_natural_loop_header(const anvil_mir_natural_loops_t *loops, size_t loop)
+{
+    return loops && loop < loops->loops.count ? (anvil_mir_block_t)loops->loops.loops[loop].header : ANVIL_MIR_NO_BLOCK;
+}
+
 const size_t *anvil_mir_natural_loops_successors(const anvil_mir_natural_loops_t *loops, anvil_mir_block_t block, size_t *count)
 {
     *count = 0;

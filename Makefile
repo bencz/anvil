@@ -232,6 +232,8 @@ TESTS = \
 	$(BUILD_DIR)/tests/analysis_regression \
 	$(BUILD_DIR)/tests/atomic_regression \
 	$(BUILD_DIR)/tests/sibling_call_regression \
+	$(BUILD_DIR)/tests/edge_redirect_regression \
+	$(BUILD_DIR)/tests/tail_recursion_regression \
 	$(BUILD_DIR)/tests/inline_regression \
 	$(BUILD_DIR)/tests/debug_loc_regression \
 	$(BUILD_DIR)/tests/debug_info_regression \

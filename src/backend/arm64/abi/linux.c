@@ -82,7 +82,7 @@ static void emit_va_register_save(anvil_strbuf_t *code, int frame_offset)
 static void emit_va_start(anvil_strbuf_t *code, const char *dst, int frame_offset, const anvil_mir_instr_info_t *instr)
 {
     arm64_emit_add_offset(code, "x17", "x29", -(int64_t)frame_offset);
-    arm64_emit_add_offset(code, "x16", "x29", (int64_t)instr->named_stack_bytes + 16);
+    arm64_emit_add_offset(code, "x16", "x29", (int64_t)instr->named_stack_bytes + ARM64_FRAME_RECORD_BYTES);
     anvil_strbuf_append(code, "\tstr x16, [x17]\n");
     anvil_strbuf_append(code, "\tadd x16, x17, #96\n\tstr x16, [x17, #8]\n");
     anvil_strbuf_append(code, "\tadd x16, x17, #224\n\tstr x16, [x17, #16]\n");

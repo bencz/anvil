@@ -3,9 +3,9 @@
 #include "asm/x86_sse_vector.h"
 #include "anvil/anvil_analysis.h"
 #include "asm/x86_gas.h"
+#include "../common/mir_isel.h"
 #include "../common/mir_legal.h"
 
-#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,10 +29,12 @@ static bool x64_legal_hook(const anvil_mir_legal_target_t *target, const anvil_m
             return false;
         if (instr->frame_slot < 0)
             return instr->has_imm && instr->imm >= 0;
-        /* SysV: the register save area. */
+        /* SysV: the register save area; the first unnamed argument past the frame record. */
         anvil_mir_frame_slot_info_t slot;
+        int first_unnamed = 0;
         return anvil_mir_get_frame_slot_info(mir, instr->frame_slot, &slot) && slot.size_bytes >= 208 && slot.align_bytes >= 8 && instr->named_gpr <= 6 &&
-               instr->named_fpr <= 8 && instr->named_stack_bytes <= INT_MAX - 16 && !(instr->named_stack_bytes % 8);
+               instr->named_fpr <= 8 && anvil_mir_isel_stack_offset((int64_t)instr->named_stack_bytes, X86_64_FRAME_RECORD_BYTES, &first_unnamed) &&
+               !(instr->named_stack_bytes % 8);
     }
     case ANVIL_MIR_OP_CALL_RESULT: {
         /* Further result registers are fixed vregs defined by the call. */

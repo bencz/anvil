@@ -118,7 +118,8 @@ static unsigned ppc_hfa_parts_in_fprs(const ppc_mir_lower_t *lower, const ppc_ag
 
 /* An incoming argument as an ordinary virtual register.  Narrow integers in
  * memory are read as their whole (right-justified) word. */
-static anvil_mir_vreg_t ppc_incoming_value(ppc_mir_lower_t *lower, ppc_arg_loc_t loc, anvil_mir_reg_class_t cls, uint16_t bits, bool is_signed)
+static anvil_mir_vreg_t ppc_incoming_value(ppc_mir_lower_t *lower, ppc_arg_loc_t loc, anvil_mir_reg_class_t cls, uint16_t bits, bool is_signed,
+                                           anvil_mir_vreg_t *word_read)
 {
     anvil_mir_vreg_t value = anvil_mir_add_vreg_typed(lower->base.mir, cls, bits, is_signed);
     if (value == ANVIL_MIR_NO_VREG)
@@ -143,6 +144,9 @@ static anvil_mir_vreg_t ppc_incoming_value(ppc_mir_lower_t *lower, ppc_arg_loc_t
         anvil_mir_vreg_t word = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, word_bits, is_signed);
         if (word == ANVIL_MIR_NO_VREG || !anvil_mir_add_instr_imm(lower->base.mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, word, loc.offset))
             return ANVIL_MIR_NO_VREG;
+        /* The caller extended it through the word (arg_extend_bits). */
+        if (word_read && lower->desc->abi_ops->arg_extend_bits >= word_bits)
+            *word_read = word;
         return anvil_ir_resize(&lower->base, word, bits);
     }
     return anvil_mir_add_instr_imm(lower->base.mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, loc.offset) ? value : ANVIL_MIR_NO_VREG;
@@ -162,7 +166,7 @@ static bool lower_incoming_aggregate(ppc_mir_lower_t *lower, const ppc_agg_plan_
         for (unsigned part = 0; part < in_fprs; part++) {
             const anvil_agg_part_t *p = &plan->parts[part];
             ppc_arg_loc_t loc = {desc->fpr_arg_regs[state->fpr++], 0};
-            anvil_mir_vreg_t value = ppc_incoming_value(lower, loc, ANVIL_MIR_REG_FPR, anvil_agg_part_bits(p, target), false);
+            anvil_mir_vreg_t value = ppc_incoming_value(lower, loc, ANVIL_MIR_REG_FPR, anvil_agg_part_bits(p, target), false, NULL);
             if (value == ANVIL_MIR_NO_VREG || !anvil_agg_store_part(lower->base.mir, p, value, object, target))
                 return false;
         }
@@ -186,7 +190,7 @@ static bool lower_incoming_aggregate(ppc_mir_lower_t *lower, const ppc_agg_plan_
             part.size -= (unsigned)received;
             part.pad += (unsigned)received;
         }
-        anvil_mir_vreg_t value = ppc_incoming_value(lower, ppc_assign_word(lower, state), ANVIL_MIR_REG_GPR, (uint16_t)(target.word * 8), false);
+        anvil_mir_vreg_t value = ppc_incoming_value(lower, ppc_assign_word(lower, state), ANVIL_MIR_REG_GPR, (uint16_t)(target.word * 8), false, NULL);
         if (value == ANVIL_MIR_NO_VREG || !anvil_agg_store_part(lower->base.mir, &part, value, object, target))
             return false;
     }
@@ -233,16 +237,19 @@ static bool lower_params(ppc_mir_lower_t *lower)
                 return false;
             ppc_arg_loc_t loc = lower->desc->abi_ops->assign_pair(lower->desc, &state, &lo_reg);
             ppc_arg_loc_t lo_loc = {lo_reg, loc.offset + 4};
-            anvil_mir_vreg_t hi = ppc_incoming_value(lower, loc, ANVIL_MIR_REG_GPR, 32, !is_unsigned);
-            anvil_mir_vreg_t lo = ppc_incoming_value(lower, lo_loc, ANVIL_MIR_REG_GPR, 32, false);
+            anvil_mir_vreg_t hi = ppc_incoming_value(lower, loc, ANVIL_MIR_REG_GPR, 32, !is_unsigned, NULL);
+            anvil_mir_vreg_t lo = ppc_incoming_value(lower, lo_loc, ANVIL_MIR_REG_GPR, 32, false, NULL);
             if (hi == ANVIL_MIR_NO_VREG || lo == ANVIL_MIR_NO_VREG || !anvil_lower_pair_put(&lower->base.pairs, param, hi, lo, is_unsigned))
                 return false;
             continue;
         }
 
         ppc_arg_loc_t loc = ppc_type_is_fp(param->type) ? ppc_assign_fpr(lower, &state, param->type->kind == ANVIL_TYPE_F32) : ppc_assign_word(lower, &state);
-        anvil_mir_vreg_t value = ppc_incoming_value(lower, loc, ppc_reg_class_for_type(param->type), ppc_bits_for_type(lower->desc, param->type), ppc_type_is_signed(param->type));
-        if (value == ANVIL_MIR_NO_VREG || !anvil_lower_vreg_put(&lower->base.values, param, value))
+        anvil_mir_vreg_t word = ANVIL_MIR_NO_VREG;
+        anvil_mir_vreg_t value = ppc_incoming_value(lower, loc, ppc_reg_class_for_type(param->type), ppc_bits_for_type(lower->desc, param->type),
+                                                    ppc_type_is_signed(param->type), &word);
+        if (value == ANVIL_MIR_NO_VREG || !anvil_lower_vreg_put(&lower->base.values, param, value) ||
+            (word != ANVIL_MIR_NO_VREG && !anvil_ir_record_incoming_word(&lower->base, param, word)))
             return false;
     }
 
@@ -319,7 +326,7 @@ static bool add_return_copy(ppc_mir_lower_t *lower, anvil_value_t *value)
     const anvil_mir_vreg_info_t *src_info = anvil_mir_get_vreg_info(lower->base.mir, src);
     bool extend = !ppc_type_is_fp(value->type) && src_info && src_info->reg_class == ANVIL_MIR_REG_GPR && src_info->size_bits < extend_bits;
     if (extend) {
-        src = anvil_mir_extend_gpr(lower->base.mir, src, (uint16_t)extend_bits, ppc_type_is_signed(value->type));
+        src = anvil_ir_abi_extend(&lower->base, value, src, (uint16_t)extend_bits, ppc_type_is_signed(value->type));
         if (src == ANVIL_MIR_NO_VREG)
             return false;
     }
@@ -524,7 +531,7 @@ static bool lower_call(ppc_mir_lower_t *lower, anvil_instr_t *instr)
         const anvil_mir_vreg_info_t *word = anvil_mir_get_vreg_info(lower->base.mir, src);
         if (!word || word->reg_class != ANVIL_MIR_REG_GPR)
             return false;
-        src = anvil_mir_extend_gpr(lower->base.mir, src, (uint16_t)desc->abi_ops->arg_extend_bits, ppc_type_is_signed(arg->type));
+        src = anvil_ir_abi_extend(&lower->base, arg, src, (uint16_t)desc->abi_ops->arg_extend_bits, ppc_type_is_signed(arg->type));
         if (src == ANVIL_MIR_NO_VREG || !ppc_outgoing_value(lower, ppc_assign_word(lower, &state), src, &args))
             return false;
     }

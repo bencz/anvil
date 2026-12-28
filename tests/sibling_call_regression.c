@@ -1,9 +1,14 @@
 /* Sibling calls: a call whose result the function returns becomes a jump
  * after the epilogue where the target's ABI allows it, on every target that
  * makes them; the cases that must keep their frame keep the call. */
+#include <anvil/anvil_arm64_mir.h>
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_machine.h>
 #include <anvil/anvil_opt.h>
+#include <anvil/anvil_ppc_mir.h>
+#include <anvil/anvil_x86_64_mir.h>
+#include <anvil/anvil_x86_mir.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -525,9 +530,441 @@ static bool check_i386_pic_cfi(void)
     return ok;
 }
 
+/* The loads and stores of stack slots in `text`, the frame's own setup
+ * and teardown aside (Win64's frame pointer, ARM64's frame record,
+ * PowerPC's back chain and link register through r0). */
+static size_t stack_accesses(const char *text, anvil_arch_t arch)
+{
+    static const char *const frame[] = {"\tlea", "\tstp x29,", "\tldp x29,", "\tstwu ", "\tstdu ", "\tstw %r0,", "\tstd %r0,", "\tlwz %r0,", "\tld %r0,"};
+    size_t count = 0;
+    const char *slot = arch == ANVIL_ARCH_ARM64 ? "[" : arch == ANVIL_ARCH_X86 || arch == ANVIL_ARCH_X86_64 ? "(%" : "(%r1)";
+    for (const char *line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+        const char *end = strchr(line, '\n');
+        const char *at = strstr(line, slot);
+        bool counted = at && (!end || at < end);
+        for (size_t f = 0; counted && f < sizeof(frame) / sizeof(frame[0]); f++)
+            counted = strncmp(line, frame[f], strlen(frame[f])) != 0;
+        count += counted;
+    }
+    return count;
+}
+
+/* Ten int parameters, the last ones on the stack everywhere: `same` passes
+ * all of them on to a sibling call in their own slots, which hold them
+ * already (no load, no store: the jump alone; PowerPC64's ABI has the
+ * caller extend an int through its doubleword, so not even that is
+ * redone), `swap` exchanges the last two (two loads and two stores, still
+ * a jump), and `unused` returns its first: nothing loads the others. */
+static bool check_in_place(const target_t *target)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    bool ok = ctx && anvil_ctx_set_abi(ctx, target->abi) == ANVIL_OK && anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD) == ANVIL_OK;
+    anvil_module_t *module = ok ? anvil_module_create(ctx, "in_place") : NULL;
+    if (!module) {
+        anvil_ctx_destroy(ctx);
+        return false;
+    }
+    enum { PARAMS = 10 };
+    anvil_type_t *i32 = anvil_type_i32(ctx), *types[PARAMS];
+    for (size_t i = 0; i < PARAMS; i++)
+        types[i] = i32;
+    anvil_type_t *type = anvil_type_func(ctx, i32, types, PARAMS, false);
+    anvil_func_t *callee = define(module, "callee", type, ANVIL_LINK_EXTERNAL);
+    anvil_value_t *sum = anvil_func_get_param(callee, 0);
+    for (int round = 0; round < 40; round++)
+        sum = anvil_build_xor(ctx, anvil_build_mul(ctx, sum, anvil_func_get_param(callee, (size_t)round % PARAMS), "m"), anvil_const_i32(ctx, round), "x");
+    anvil_build_ret(ctx, sum);
+    for (int shape = 0; shape < 3; shape++) {
+        static const char *const names[] = {"same", "swap", "unused"};
+        anvil_func_t *func = define(module, names[shape], type, ANVIL_LINK_EXTERNAL);
+        anvil_value_t *args[PARAMS];
+        for (size_t i = 0; i < PARAMS; i++)
+            args[i] = anvil_func_get_param(func, shape == 1 && i >= PARAMS - 2 ? (PARAMS - 1) * 2 - 1 - i : i);
+        anvil_build_ret(ctx, shape == 2 ? args[0] : call(ctx, anvil_func_get_value(callee), args, PARAMS));
+    }
+    char *assembly = NULL;
+    size_t length = 0;
+    ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    char *same = ok ? function_text(assembly, "same") : NULL, *swap = ok ? function_text(assembly, "swap") : NULL;
+    char *unused = ok ? function_text(assembly, "unused") : NULL;
+    ok = ok && jumps_to(same, target, "callee") && !stack_accesses(same, target->arch) && !strstr(same, "extsw") && jumps_to(swap, target, "callee") &&
+         stack_accesses(swap, target->arch) == 4 && unused && stack_accesses(unused, target->arch) <= 1;
+    if (!ok)
+        fprintf(stderr, "in-place arguments on %s: %s\n%s\n", target->name, anvil_ctx_get_error(ctx), assembly ? assembly : "");
+    free(same);
+    free(swap);
+    free(unused);
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return ok;
+}
+
+/* Stack arguments far into the incoming area: 4300 64-bit parameters, of
+ * which a sibling call swaps a pair at about 4 KiB (past ARM64's 4095-byte
+ * displacement) and the last pair, past 32 KiB (PowerPC's 16-bit
+ * displacement).  Every target still jumps; ARM64 reaches both pairs
+ * through x16 from x29, PowerPC the far pair indexed by r0. */
+static bool check_far_stack_args(const target_t *target)
+{
+    enum { PARAMS = 4300, NEAR = 520 };
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    bool ok = ctx && anvil_ctx_set_abi(ctx, target->abi) == ANVIL_OK && anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD) == ANVIL_OK;
+    anvil_module_t *module = ok ? anvil_module_create(ctx, "far") : NULL;
+    anvil_type_t **types = malloc(PARAMS * sizeof(*types));
+    anvil_value_t **args = malloc(PARAMS * sizeof(*args));
+    if (!module || !types || !args) {
+        free(types);
+        free(args);
+        anvil_ctx_destroy(ctx);
+        return false;
+    }
+    anvil_type_t *i64 = anvil_type_i64(ctx);
+    for (size_t i = 0; i < PARAMS; i++)
+        types[i] = i64;
+    anvil_type_t *type = anvil_type_func(ctx, i64, types, PARAMS, false);
+    anvil_func_t *callee = define(module, "callee", type, ANVIL_LINK_EXTERNAL);
+    anvil_value_t *value = anvil_func_get_param(callee, 0);
+    for (int i = 0; i < 80; i++)
+        value = anvil_build_xor(ctx, anvil_build_mul(ctx, value, anvil_func_get_param(callee, (size_t)(PARAMS - 1 - i)), "m"), anvil_const_i64(ctx, i), "x");
+    anvil_build_ret(ctx, value);
+    anvil_func_t *func = define(module, "far", type, ANVIL_LINK_EXTERNAL);
+    for (size_t i = 0; i < PARAMS; i++)
+        args[i] = anvil_func_get_param(func, i);
+    size_t swapped[] = {NEAR, PARAMS - 2};
+    for (size_t pair = 0; pair < 2; pair++) {
+        anvil_value_t *first = args[swapped[pair]];
+        args[swapped[pair]] = args[swapped[pair] + 1];
+        args[swapped[pair] + 1] = first;
+    }
+    anvil_build_ret(ctx, call(ctx, anvil_func_get_value(callee), args, PARAMS));
+    char *assembly = NULL;
+    size_t length = 0;
+    ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    char *text = ok ? function_text(assembly, "far") : NULL;
+    const char *far_store = target->arch == ANVIL_ARCH_ARM64 ? "\tadd x16, x29, x16\n\tstr x" : target->arch == ANVIL_ARCH_PPC32 ? "\tstwx %r"
+                            : target->arch == ANVIL_ARCH_PPC64 || target->arch == ANVIL_ARCH_PPC64LE ? "\tstdx %r" : NULL;
+    size_t far_stores = 0;
+    for (const char *at = text; far_store && at && (at = strstr(at, far_store)) != NULL; at++)
+        far_stores++;
+    /* ARM64: all four stores through x16; PowerPC: the far pair, two
+     * words each on PPC32. */
+    size_t expected = target->arch == ANVIL_ARCH_ARM64 ? 4 : target->arch == ANVIL_ARCH_PPC32 ? 4 : 2;
+    ok = ok && jumps_to(text, target, "callee") && (!far_store || far_stores == expected);
+    if (!ok)
+        fprintf(stderr, "far stack arguments on %s: %zu far stores\n%s\n", target->name, far_stores, text ? text : anvil_ctx_get_error(ctx));
+    free(text);
+    free(assembly);
+    free(types);
+    free(args);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return ok;
+}
+
+/* PowerPC's ABIs have the caller extend a narrow integer argument through
+ * its stack word by its type: a function whose narrow or unsigned stack
+ * parameters (after eight int ones in registers) go on in place to a
+ * sibling call only jumps, and one returning such a parameter loads its
+ * word and extends nothing (the word read is the result's extension). */
+static bool check_ppc_narrow_stack_params(const target_t *target)
+{
+    enum { IN_REGISTERS = 8, ON_STACK = 4, PARAMS = IN_REGISTERS + ON_STACK };
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    bool ok = ctx && anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD) == ANVIL_OK;
+    anvil_module_t *module = ok ? anvil_module_create(ctx, "narrow_stack") : NULL;
+    if (!module) {
+        anvil_ctx_destroy(ctx);
+        return false;
+    }
+    anvil_type_t *types[PARAMS];
+    for (size_t i = 0; i < IN_REGISTERS; i++)
+        types[i] = anvil_type_i32(ctx);
+    anvil_type_t *narrow[ON_STACK] = {anvil_type_i8(ctx), anvil_type_i16(ctx), anvil_type_u32(ctx), anvil_type_u8(ctx)};
+    for (size_t i = 0; i < ON_STACK; i++)
+        types[IN_REGISTERS + i] = narrow[i];
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *type = anvil_type_func(ctx, i32, types, PARAMS, false);
+    anvil_func_t *callee = define(module, "callee", type, ANVIL_LINK_EXTERNAL);
+    anvil_value_t *sum = anvil_func_get_param(callee, 0);
+    for (int round = 0; round < 40; round++)
+        sum = anvil_build_xor(ctx, anvil_build_mul(ctx, sum, anvil_func_get_param(callee, (size_t)round % IN_REGISTERS), "m"), anvil_const_i32(ctx, round), "x");
+    anvil_build_ret(ctx, sum);
+    anvil_func_t *pass = define(module, "pass", type, ANVIL_LINK_EXTERNAL);
+    anvil_value_t *args[PARAMS];
+    for (size_t i = 0; i < PARAMS; i++)
+        args[i] = anvil_func_get_param(pass, i);
+    anvil_build_ret(ctx, call(ctx, anvil_func_get_value(callee), args, PARAMS));
+    static const char *const names[ON_STACK] = {"ret_i8", "ret_i16", "ret_u32", "ret_u8"};
+    for (size_t i = 0; i < ON_STACK; i++) {
+        anvil_func_t *func = define(module, names[i], anvil_type_func(ctx, narrow[i], types, PARAMS, false), ANVIL_LINK_EXTERNAL);
+        anvil_build_ret(ctx, anvil_func_get_param(func, IN_REGISTERS + i));
+    }
+    char *assembly = NULL;
+    size_t length = 0;
+    ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    static const char *const extensions[] = {"\texts", "\tclrl", "\trlwinm", "\tandi"};
+    for (size_t f = 0; ok && f <= ON_STACK; f++) {
+        char *text = function_text(assembly, f == ON_STACK ? "pass" : names[f]);
+        ok = text && (f == ON_STACK ? jumps_to(text, target, "callee") && !stack_accesses(text, target->arch) : stack_accesses(text, target->arch) == 1);
+        for (size_t e = 0; ok && e < sizeof(extensions) / sizeof(extensions[0]); e++)
+            ok = !strstr(text, extensions[e]);
+        if (!ok)
+            fprintf(stderr, "narrow stack parameters on %s:\n%s\n", target->name, text ? text : assembly);
+        free(text);
+    }
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return ok;
+}
+
+enum { MIR_PRINTERS = 6 };
+
+/* MachineIR printer `printer` (x86-64, i386, ARM64, PPC32, PPC64, PPC64LE)
+ * allocates and prints `mir`. */
+static bool print_mir(anvil_mir_func_t *mir, int printer)
+{
+    char *text = NULL;
+    size_t length = 0;
+    bool printed;
+    if (printer == 0)
+        printed = anvil_x86_64_regalloc_mir(mir) && anvil_x86_64_emit_mir(mir, &text, &length);
+    else if (printer == 1)
+        printed = anvil_x86_regalloc_mir(mir) && anvil_x86_emit_mir(mir, &text, &length);
+    else if (printer == 2)
+        printed = anvil_arm64_regalloc_mir(mir) && anvil_arm64_emit_mir(mir, &text, &length);
+    else {
+        anvil_ppc_variant_t variant = printer == 3 ? ANVIL_PPC_VARIANT_PPC32 : printer == 4 ? ANVIL_PPC_VARIANT_PPC64 : ANVIL_PPC_VARIANT_PPC64LE;
+        printed = anvil_ppc_regalloc_mir(mir, variant) && anvil_ppc_emit_mir(mir, variant, &text, &length);
+    }
+    free(text);
+    return printed;
+}
+
+/* A stack argument's offset that, added to the frame's base for its area,
+ * would pass INT32_MAX (an incoming argument read, a sibling call's
+ * argument and an ordinary call's): every printer refuses the function
+ * (anvil_mir_isel_stack_offset), where the same function at a small offset
+ * prints.  The far offset is 8-aligned, so the allocator's legality check
+ * (an aligned offset) passes it on to the printer, and passes INT32_MAX
+ * with the base alone even where the frame's bias would take bytes off
+ * (i386 without a frame: ESP at the return address); every incoming area
+ * starts past a return address or a frame record, and PowerPC's outgoing
+ * one past the linkage area, while the outgoing areas of x86-64 SysV,
+ * i386 and ARM64 start at the stack pointer and cannot pass INT32_MAX. */
+static bool check_offset_overflow(void)
+{
+    bool ok = true;
+    for (int printer = 0; printer < MIR_PRINTERS; printer++) {
+        for (int shape = 0; shape < 3; shape++) {
+            for (int far = 0; far < 2; far++) {
+                if (far && shape == 2 && printer <= 2)
+                    continue;
+                int64_t offset = far ? (int64_t)INT32_MAX - 7 : 8;
+                anvil_mir_func_t *mir = anvil_mir_func_create("far_offset");
+                anvil_mir_vreg_t value = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+                bool built = value != ANVIL_MIR_NO_VREG;
+                if (shape == 0) {
+                    built = built && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, offset) &&
+                            anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &value, 1) &&
+                            anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+                } else {
+                    bool tail = shape == 1;
+                    size_t argument = mir ? anvil_mir_num_instrs(mir) + 1 : 0;
+                    built = built && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, value, 1) &&
+                            anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &value, 1, offset) &&
+                            (!tail || anvil_mir_set_instr_tail(mir, argument)) &&
+                            anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "callee", printer == 1 ? ANVIL_CC_CDECL : ANVIL_CC_SYSV, false, 0) &&
+                            (!tail || anvil_mir_set_instr_tail(mir, argument + 1)) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+                }
+                bool printed = built && print_mir(mir, printer);
+                if (!built || printed == (far != 0)) {
+                    fprintf(stderr, "printer %d, shape %d: a stack argument at %lld %s\n", printer, shape, (long long)offset,
+                            built ? (far ? "printed" : "was refused") : "was not built");
+                    ok = false;
+                }
+                anvil_mir_func_destroy(mir);
+            }
+        }
+    }
+    return ok;
+}
+
+/* The MachineIR optimizer drops a sibling call's stack argument only where
+ * its value is, unchanged, the function's own incoming argument from that
+ * slot: v = INCOMING_STACK_ARG [16] passed on at 16 goes (and so does the
+ * load nothing reads then); passed on at 24, or redefined (v = v + 1)
+ * before it, or defined on another path too (v = 5, laid out before the
+ * load), or passed to an ordinary call, the store stays. */
+static bool check_in_place_drop_rule(void)
+{
+    enum { PASSED_ON, OTHER_SLOT, REDEFINED, OTHER_PATH, ORDINARY_CALL, SHAPES };
+    bool ok = true;
+    for (int shape = 0; shape < SHAPES; shape++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("drop_rule");
+        anvil_mir_vreg_t value = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+        anvil_mir_vreg_t one = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+        anvil_mir_vreg_t which = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+        anvil_mir_vreg_t step[] = {value, one};
+        bool tail = shape != ORDINARY_CALL;
+        bool built = value != ANVIL_MIR_NO_VREG && one != ANVIL_MIR_NO_VREG && which != ANVIL_MIR_NO_VREG;
+        if (built && shape == OTHER_PATH) {
+            anvil_mir_block_t entry = anvil_mir_current_block(mir), other = anvil_mir_add_block(mir, "other");
+            anvil_mir_block_t own = anvil_mir_add_block(mir, "own"), join = anvil_mir_add_block(mir, "join");
+            built = anvil_mir_set_current_block(mir, entry) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, which, 8) &&
+                    anvil_mir_add_cond_branch(mir, which, other, own) && anvil_mir_set_current_block(mir, other) &&
+                    anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, value, 5) && anvil_mir_add_branch(mir, join) && anvil_mir_set_current_block(mir, own) &&
+                    anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, 16) && anvil_mir_add_branch(mir, join) &&
+                    anvil_mir_set_current_block(mir, join);
+        } else {
+            built = built && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, 16);
+        }
+        built = built &&
+                     anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, one, 1) &&
+                     (shape != REDEFINED || anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, value, step, 2));
+        size_t argument = built ? anvil_mir_num_instrs(mir) : 0;
+        built = built && anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &value, 1, shape == OTHER_SLOT ? 24 : 16) &&
+                (!tail || anvil_mir_set_instr_tail(mir, argument)) && anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "callee", ANVIL_CC_SYSV, false, 0) &&
+                (!tail || anvil_mir_set_instr_tail(mir, argument + 1)) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) &&
+                anvil_mir_optimize_before_allocation(mir, NULL, NULL, NULL);
+        size_t stores = 0, loads = 0;
+        for (size_t i = 0; built && i < anvil_mir_num_instrs(mir); i++) {
+            anvil_mir_instr_info_t info;
+            if (!anvil_mir_get_instr_info(mir, i, &info))
+                continue;
+            stores += info.op == ANVIL_MIR_OP_CALL_STACK_ARG;
+            loads += info.op == ANVIL_MIR_OP_INCOMING_STACK_ARG;
+        }
+        bool dropped = shape == PASSED_ON;
+        size_t kept_loads = dropped ? 0 : shape == OTHER_PATH ? 2 : 1;
+        if (!built || stores != (dropped ? 0u : 1u) || loads != kept_loads) {
+            fprintf(stderr, "in-place drop, shape %d: %zu stores and %zu loads left%s\n", shape, stores, loads, built ? "" : " (not built)");
+            ok = false;
+        }
+        anvil_mir_func_destroy(mir);
+    }
+    return ok;
+}
+
+/* The drop allocates before it changes anything: with its allocation
+ * failing (anvil_mir_test_fail_alloc_after), the optimizer reports the
+ * failure and the passed-on argument keeps its load and its store. */
+static bool check_in_place_drop_failure(void)
+{
+    anvil_mir_func_t *mir = anvil_mir_func_create("drop_failure");
+    anvil_mir_vreg_t value = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+    size_t argument = mir ? anvil_mir_num_instrs(mir) + 1 : 0;
+    bool built = value != ANVIL_MIR_NO_VREG && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, 16) &&
+                 anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &value, 1, 16) && anvil_mir_set_instr_tail(mir, argument) &&
+                 anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "callee", ANVIL_CC_SYSV, false, 0) && anvil_mir_set_instr_tail(mir, argument + 1) &&
+                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    size_t count = built ? anvil_mir_num_instrs(mir) : 0;
+    anvil_mir_test_fail_alloc_after(mir, 0);
+    bool refused = built && !anvil_mir_optimize_before_allocation(mir, NULL, NULL, NULL);
+    bool same = refused && anvil_mir_num_instrs(mir) == count;
+    for (size_t i = 0; same && i < count; i++) {
+        anvil_mir_instr_info_t info;
+        same = anvil_mir_get_instr_info(mir, i, &info) && (i + 1 != argument || info.op == ANVIL_MIR_OP_INCOMING_STACK_ARG) &&
+               (i != argument || info.op == ANVIL_MIR_OP_CALL_STACK_ARG);
+    }
+    if (!same)
+        fprintf(stderr, "in-place drop with a failing allocation: %s\n", !built ? "not built" : !refused ? "reported success" : "changed the function");
+    anvil_mir_func_destroy(mir);
+    return same;
+}
+
+/* i386 without a frame pointer addresses its incoming area from ESP and
+ * Win64 from RBP at the bottom of its frame, past the frame either way: an
+ * offset whose sum with the area's base (i386 8 bytes, Win64 48: the
+ * return address, the saved RBP and the 32-byte home area) fits INT32_MAX
+ * may not with the frame's bytes added too.  With a frame slot (a frame of
+ * 12 or 16 bytes at least) the far read and the far sibling-call store are
+ * refused; without one they print. */
+static bool check_biased_offset(void)
+{
+    static const struct {
+        bool win64;
+        int64_t offset;
+    } targets[] = {
+        {false, (int64_t)INT32_MAX - 15},
+        {true, (int64_t)INT32_MAX - 63},
+    };
+    bool ok = true;
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+        bool win64 = targets[t].win64;
+        for (int shape = 0; shape < 2; shape++) {
+            for (int slot = 0; slot < 2; slot++) {
+                int64_t offset = targets[t].offset;
+                unsigned pointer_bits = win64 ? 64 : 32;
+                anvil_mir_func_t *mir = anvil_mir_func_create("biased_offset");
+                anvil_mir_vreg_t value = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+                anvil_mir_vreg_t address = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, pointer_bits) : ANVIL_MIR_NO_VREG;
+                int frame_slot = slot && mir ? anvil_mir_add_frame_slot(mir, 8, 4) : -1;
+                bool built = value != ANVIL_MIR_NO_VREG && address != ANVIL_MIR_NO_VREG && (!slot || frame_slot >= 0);
+                if (built && slot)
+                    built = anvil_mir_add_frame_addr(mir, address, frame_slot) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &address, 1);
+                if (shape == 0) {
+                    built = built && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, offset) &&
+                            anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &value, 1) &&
+                            anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+                } else {
+                    size_t argument = mir ? anvil_mir_num_instrs(mir) + 1 : 0;
+                    built = built && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, value, 1) &&
+                            anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &value, 1, offset) &&
+                            anvil_mir_set_instr_tail(mir, argument) &&
+                            anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "callee", win64 ? ANVIL_CC_WIN64 : ANVIL_CC_CDECL, false, 0) &&
+                            anvil_mir_set_instr_tail(mir, argument + 1) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+                }
+                char *text = NULL;
+                size_t length = 0;
+                bool printed = built;
+                if (printed && win64)
+                    printed = anvil_x86_64_regalloc_mir_abi(mir, ANVIL_ABI_WIN64) &&
+                              anvil_x86_64_emit_mir_abi(mir, ANVIL_ABI_WIN64, ANVIL_SYNTAX_GAS, &text, &length);
+                else if (printed)
+                    printed = print_mir(mir, 1);
+                free(text);
+                if (!built || printed == (slot != 0)) {
+                    fprintf(stderr, "%s, shape %d: a stack argument at %lld %s a frame slot %s\n", win64 ? "win64" : "i386", shape, (long long)offset,
+                            slot ? "with" : "without", built ? (slot ? "printed" : "was refused") : "was not built");
+                    ok = false;
+                }
+                anvil_mir_func_destroy(mir);
+            }
+        }
+    }
+    return ok;
+}
+
+/* i386's VA_START addresses the first unnamed stack argument through the
+ * incoming area's check: an offset of the first unnamed argument past
+ * INT32_MAX with the area's base is refused, a small one prints. */
+static bool check_i386_va_start_offset(void)
+{
+    bool ok = true;
+    for (int far = 0; far < 2; far++) {
+        int64_t offset = far ? (int64_t)INT32_MAX - 3 : 8;
+        anvil_mir_func_t *mir = anvil_mir_func_create("va_offset");
+        anvil_mir_vreg_t cursor = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+        bool built = cursor != ANVIL_MIR_NO_VREG && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_VA_START, cursor, offset) &&
+                     anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &cursor, 1) &&
+                     anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+        bool printed = built && print_mir(mir, 1);
+        if (!built || printed == (far != 0)) {
+            fprintf(stderr, "i386 VA_START at %lld %s\n", (long long)offset, built ? (far ? "printed" : "was refused") : "was not built");
+            ok = false;
+        }
+        anvil_mir_func_destroy(mir);
+    }
+    return ok;
+}
+
 /* The SystemZ family keeps every call under the MVS linkage (its ABI
  * descriptor's sibling_calls): a BALR at least per call in return
- * position. */
+ * position.  A parameter nothing reads is not fetched from the parameter
+ * list (`first` reads only its first entry: no 8(,R1), its second entry
+ * on z/Architecture and its third on the 31-bit and 24-bit models). */
 static bool check_systemz(anvil_arch_t arch)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -547,12 +984,15 @@ static bool check_systemz(anvil_arch_t arch)
     func = define(module, "to_local", unary, ANVIL_LINK_EXTERNAL);
     arg = anvil_func_get_param(func, 0);
     anvil_build_ret(ctx, call(ctx, anvil_func_get_value(local), &arg, 1));
+    anvil_type_t *three[] = {i32, i32, i32};
+    anvil_func_t *first = define(module, "first", anvil_type_func(ctx, i32, three, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_build_ret(ctx, anvil_func_get_param(first, 0));
     char *assembly = NULL;
     size_t length = 0, calls_kept = 0;
     ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
     for (const char *at = assembly; ok && (at = strstr(at, "BALR  R14,R15")) != NULL; at++)
         calls_kept++;
-    ok &= calls_kept >= 2 && anvil_func_frame_reusable(func) && !anvil_func_makes_sibling_calls(func);
+    ok &= calls_kept >= 2 && anvil_func_frame_reusable(func) && !anvil_func_makes_sibling_calls(func) && !strstr(assembly, "8(,R1)");
     if (!ok)
         fprintf(stderr, "SystemZ calls kept: %zu\n%s\n", calls_kept, assembly ? assembly : anvil_ctx_get_error(ctx));
     free(assembly);
@@ -563,12 +1003,15 @@ static bool check_systemz(anvil_arch_t arch)
 
 int main(void)
 {
-    bool ok = check_verifier() && check_opt_out() && check_callee_pop() && check_i386_pic_cfi();
+    bool ok = check_verifier() && check_opt_out() && check_callee_pop() && check_i386_pic_cfi() && check_offset_overflow() && check_biased_offset() &&
+              check_i386_va_start_offset() && check_in_place_drop_rule() && check_in_place_drop_failure();
     const anvil_arch_t mainframes[] = {ANVIL_ARCH_S370, ANVIL_ARCH_S370_XA, ANVIL_ARCH_S390, ANVIL_ARCH_ZARCH};
     for (size_t i = 0; i < sizeof(mainframes) / sizeof(mainframes[0]); i++)
         ok &= check_systemz(mainframes[i]);
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
-        ok &= check_partial_merge(&targets[i]);
+        ok &= check_partial_merge(&targets[i]) && check_in_place(&targets[i]) && check_far_stack_args(&targets[i]) &&
+              ((targets[i].arch != ANVIL_ARCH_PPC32 && targets[i].arch != ANVIL_ARCH_PPC64 && targets[i].arch != ANVIL_ARCH_PPC64LE) ||
+               check_ppc_narrow_stack_params(&targets[i]));
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
         ok &= check_target(&targets[i], ANVIL_OPT_STANDARD, ANVIL_RELOC_STATIC) && check_target(&targets[i], ANVIL_OPT_BASIC, ANVIL_RELOC_STATIC) &&
               check_target(&targets[i], ANVIL_OPT_NONE, ANVIL_RELOC_STATIC) && check_target(&targets[i], ANVIL_OPT_STANDARD, ANVIL_RELOC_PIC);

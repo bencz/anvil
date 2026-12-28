@@ -1,7 +1,9 @@
 /* Calls in return position, which the compiler may turn into jumps that
  * reuse the caller's frame: results passed on or ignored, arguments in
  * registers and on the stack (passed on in place, swapped, more of them
- * than the caller received, stack arguments swapped among themselves), floating and 64-bit values, narrow integers,
+ * than the caller received, stack arguments swapped among themselves, narrow
+ * ones passed on in place, swapped, to a register or returned), floating
+ * and 64-bit values, narrow integers,
  * calls through pointers, variadic callees, mutual recursion, calls that
  * must keep the frame (a local whose address escapes, setjmp),
  * aggregates by value, and calls on both arms of a conditional.  Every function lies on a cycle of calls through
@@ -13,6 +15,7 @@
 static volatile int sink;
 static volatile int never;
 static int keep(int which);
+int narrow(signed char c, unsigned short s);
 
 static int add1(int x)
 {
@@ -76,6 +79,41 @@ int same_twelve(int a, int b, int c, int d, int e, int f, int g, int h, int i, i
     if (never)
         return keep(27);
     return twelve(a, b, c, d, e, f, g, h + 1, i, j, k, l);
+}
+
+int narrow_twelve(int a, int b, int c, int d, int e, int f, int g, int h, signed char i, unsigned short j, short k, unsigned char l)
+{
+    if (never)
+        return keep(29);
+    return a + b + c + d + e + f + g + h + 9 * i + 10 * j + 11 * k + 12 * l;
+}
+
+int same_narrow(int a, int b, int c, int d, int e, int f, int g, int h, signed char i, unsigned short j, short k, unsigned char l)
+{
+    if (never)
+        return keep(30);
+    return narrow_twelve(a, b, c, d, e, f, g, h, i, j, k, l);
+}
+
+int swap_narrow(int a, int b, int c, int d, int e, int f, int g, int h, signed char i, unsigned short j, short k, unsigned char l)
+{
+    if (never)
+        return keep(31);
+    return narrow_twelve(a, b, c, d, e, f, g, h, (signed char)l, (unsigned short)k, (short)j, (unsigned char)i);
+}
+
+int narrow_to_register(int a, int b, int c, int d, int e, int f, int g, int h, signed char i, short k)
+{
+    if (never)
+        return keep(32);
+    return narrow(i, (unsigned short)k) + 1;
+}
+
+short return_narrow(int a, int b, int c, int d, int e, int f, int g, int h, signed char i, short k)
+{
+    if (never)
+        return (short)keep(33);
+    return a > 0 ? k : i;
 }
 
 double scale(double x, float y)
@@ -317,6 +355,16 @@ static int keep(int which)
         return same_twelve(x, x, x, x, x, x, x, x, x, x, x, x);
     case 28:
         return pass_variadic_many(x, x, x, x, x, x, x, x, x);
+    case 29:
+        return narrow_twelve(x, x, x, x, x, x, x, x, 0, 0, 0, 0);
+    case 30:
+        return same_narrow(x, x, x, x, x, x, x, x, 0, 0, 0, 0);
+    case 31:
+        return swap_narrow(x, x, x, x, x, x, x, x, 0, 0, 0, 0);
+    case 32:
+        return narrow_to_register(x, x, x, x, x, x, x, x, 0, 0);
+    case 33:
+        return return_narrow(x, x, x, x, x, x, x, x, 0, 0);
     case 24:
         return (choose_ignoring(x, x), 0);
     default:
@@ -336,6 +384,9 @@ int main(void)
     printf("%d\n", pass_variadic(6, 7));
     printf("%d %d\n", swap_twelve(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), same_twelve(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12));
     printf("%d\n", pass_variadic_many(1, 2, 3, 4, 5, 6, 7, 8, 9));
+    printf("%d %d\n", same_narrow(1, 2, 3, 4, 5, 6, 7, 8, -100, 65000, -30000, 250), swap_narrow(1, 2, 3, 4, 5, 6, 7, 8, -100, 65000, -30000, 250));
+    printf("%d %d %d\n", narrow_to_register(1, 2, 3, 4, 5, 6, 7, 8, -9, -2), return_narrow(1, 2, 3, 4, 5, 6, 7, 8, -9, -20000),
+           return_narrow(-1, 2, 3, 4, 5, 6, 7, 8, -9, -20000));
     ignore_result(9);
     printf("%d\n", sink);
     printf("%d %d\n", is_even(20000), is_odd(20001));

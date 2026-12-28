@@ -221,8 +221,9 @@ anvil_pass_result_t anvil_pass_loop_vectorize(anvil_func_t *func);
  * iteration); narrow indices only where the header's i < n proves they do
  * not wrap. */
 anvil_pass_result_t anvil_pass_loop_strength(anvil_func_t *func);
-/* Returns of f(args) or x + f(args) of the function itself become jumps
- * back to a loop over the parameters, the x's accumulated and added to the
+/* Returns of f(args) or x op f(args) of the function itself (op an integer
+ * ADD, MUL, AND, OR or XOR) become jumps back to a loop over the
+ * parameters, the x's accumulated from op's identity and combined with the
  * other returns (no allocas, variadic or by-value arguments). */
 anvil_pass_result_t anvil_pass_tail_recursion(anvil_func_t *func);
 anvil_pass_result_t anvil_pass_runtime_unroll(anvil_func_t *func);

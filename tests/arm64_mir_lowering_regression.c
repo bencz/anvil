@@ -1744,12 +1744,64 @@ static void test_arm64_multiply_add_reads_no_unmaterialized_constant(void)
     }
 }
 
+/* LSE's cas leaves the old value in its first register, which the
+ * instruction also reads as the expected value, while it reads the pointer
+ * and the desired value until it ends: a result allocated to the pointer's
+ * or the desired value's register is formed in x9 (w9) and copied out.
+ * Fixed registers force each aliasing, at both widths. */
+static void test_arm64_lse_cas_result_aliasing_an_operand(void)
+{
+    static const struct {
+        bool on_pointer;  /* the result shares the pointer's register, else the desired value's */
+        uint16_t bits;
+        const char *expect;
+    } cases[] = {
+        {true, 64, "\tmov x9, x1\n\tcasal x9, x2, [x0]\n\tmov x0, x9\n"},
+        {true, 32, "\tmov w9, w1\n\tcasal w9, w2, [x0]\n\tmov w0, w9\n"},
+        {false, 64, "\tmov x9, x2\n\tcasal x9, x0, [x1]\n\tmov x0, x9\n"},
+        {false, 32, "\tmov w9, w2\n\tcasal w9, w0, [x1]\n\tmov w0, w9\n"},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_mir_func_t *mir = anvil_mir_func_create("cas_alias");
+        CHECK(mir != NULL, "ARM64 cas test function should be created");
+        if (!mir)
+            return;
+        anvil_mir_func_set_cpu_features(mir, ANVIL_FEATURE_ARM64_NEON | ANVIL_FEATURE_ARM64_ATOMICS);
+        anvil_mir_vreg_t pointer = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t expected = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, cases[c].bits);
+        anvil_mir_vreg_t desired = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, cases[c].bits);
+        anvil_mir_vreg_t old = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, cases[c].bits);
+        bool on_pointer = cases[c].on_pointer;
+        bool built = anvil_mir_set_fixed_reg(mir, pointer, on_pointer ? 0 : 1) && anvil_mir_set_fixed_reg(mir, expected, on_pointer ? 1 : 2) &&
+                     anvil_mir_set_fixed_reg(mir, desired, on_pointer ? 2 : 0) && anvil_mir_set_fixed_reg(mir, old, 0) &&
+                     anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, pointer, 4096) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, expected, 5) &&
+                     anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, desired, 6);
+        anvil_mir_vreg_t uses[] = {pointer, expected, desired};
+        anvil_atomic_info_t order = {ANVIL_ORDER_SEQ_CST, ANVIL_ORDER_SEQ_CST, ANVIL_ATOMIC_EXCHANGE};
+        built = built && anvil_mir_add_atomic(mir, ANVIL_OP_ATOMIC_CMPXCHG, old, uses, 3, &order) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, &old, 1);
+        char *asm_text = NULL;
+        size_t asm_len = 0;
+        bool ok = built && anvil_arm64_regalloc_mir(mir) && anvil_arm64_emit_mir(mir, &asm_text, &asm_len) && asm_text &&
+                  strstr(asm_text, cases[c].expect);
+        char message[128];
+        snprintf(message, sizeof(message), "ARM64 cas whose %u-bit result shares the %s's register goes through x9", (unsigned)cases[c].bits,
+                 on_pointer ? "pointer" : "desired value");
+        CHECK(ok, message);
+        if (!ok)
+            fprintf(stderr, "%s\n", asm_text ? asm_text : "(no assembly)");
+        free(asm_text);
+        anvil_mir_func_destroy(mir);
+    }
+}
+
 int main(void)
 {
     test_arm64_multiply_add_reads_no_unmaterialized_constant();
     test_arm64_stores_unmaterialized_zero_from_zero_register();
     test_arm64_carry_reads_no_unmaterialized_constant();
     test_arm64_lowers_integer_add_with_entry_abi_copies();
+    test_arm64_lse_cas_result_aliasing_an_operand();
     test_arm64_lowers_fp_add_with_entry_abi_copies();
     test_arm64_lowers_constants_bitwise_and_mixed_call_abi();
     test_arm64_lowers_stack_call_args_to_machineir();

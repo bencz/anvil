@@ -14,6 +14,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* A stack argument's byte `imm` (an INCOMING_STACK_ARG's or a
+ * CALL_STACK_ARG's) at `base` bytes into the frame the printer addresses:
+ * false unless imm and base are not negative and base + imm fits an int,
+ * which goes to *offset. */
+static inline bool anvil_mir_isel_stack_offset(int64_t imm, int base, int *offset)
+{
+    if (imm < 0 || base < 0 || imm > INT32_MAX || !anvil_mir_isel_fits_int32(imm + base))
+        return false;
+    *offset = base + (int)imm;
+    return true;
+}
+
 /* Whether operand `use` of instruction `index` will be encoded as the
  * immediate `value` by the target's printer. */
 typedef bool (*anvil_mir_isel_takes_imm_fn)(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value);
@@ -397,35 +409,64 @@ bool anvil_mir_isel_calls(const anvil_mir_instr_info_t *info);
 /* Whether the RET at `index` ends a sibling call (anvil_mir_set_instr_tail):
  * the call's jump left the function already, the RET prints nothing. */
 bool anvil_mir_isel_sibling_return(const anvil_mir_func_t *mir, size_t index);
-/* Whether the sibling call's stack argument at `index` passes on the
- * function's own incoming argument from the slot it goes to (one
- * INCOMING_STACK_ARG at the same offset defines it): the slot holds it
- * already, nothing is stored. */
-bool anvil_mir_isel_stack_arg_in_place(const anvil_mir_isel_facts_t *facts, size_t index);
+struct anvil_strbuf;
+/* A call's instruction, printed into `text`, goes where it runs: a sibling
+ * call's (`tail`) after the epilogue, as the exit `epilogue` prints once it
+ * has restored the frame, any other call's appended to `code`.  `text` is
+ * destroyed; false when it failed or holds nothing. */
+bool anvil_mir_isel_place_call(struct anvil_strbuf *code, struct anvil_strbuf *text, bool tail, void (*epilogue)(void *printer, const char *exit),
+                               void *printer);
 
 /* Counter loops: a natural loop holding no other loop, not headed by the
- * entry and closed by one branch back, whose counter j only counts up to
- * zero (count_to_zero's shape): one definition outside the loop (INIT),
- * whose block every entry into the loop passes (from the function's entry
- * and from the loop's exits), an in-place j = j + 1 in the latch (STEP) and
- * j != 0 there consumed by the branch back (TEST, then BRANCH), j read
- * nowhere else in the loop and outside it only between INIT and the loop
- * (after INIT in its block, or in a block reached from it that reaches the
- * loop without passing either; by == / != tests with zero, which the
- * counter's negation keeps, when the target counts in j's own register,
- * `counts_in_place`).  A target with a decrement-and-branch counter then
- * counts -j down instead: set it after INIT, print nothing for STEP and
- * TEST, and branch on the counter.  With `calls_clobber_counter` (a special
- * register) the stretch between INIT and the loop neither calls nor holds
- * another loop (which could set the register again), and the loop, wherever
- * its blocks are laid out, calls (anvil_mir_isel_calls) only from cold
- * blocks: such an instruction takes SAVE, the target keeping the counter
- * across it.  A counter narrower than
- * `narrowest_counter` bits, which the target cannot count modulo its width,
- * stays as it is.  `roles` has one entry per instruction. */
-enum { ANVIL_MIR_COUNTER_NONE, ANVIL_MIR_COUNTER_INIT, ANVIL_MIR_COUNTER_STEP, ANVIL_MIR_COUNTER_TEST, ANVIL_MIR_COUNTER_BRANCH, ANVIL_MIR_COUNTER_SAVE };
+ * entry, whose counter j counts by one to zero: one definition outside the
+ * loop, whose block every entry into the loop passes (from the function's
+ * entry and from the loop's exits), and in the loop only an in-place step
+ * (STEP: j = j + 1, the count_to_zero shape, or j = j - 1) and its test
+ * with zero consumed by the branch after it (TEST, then BRANCH: on j != 0
+ * or j == 0, back to the header, out of the loop or within it), wherever
+ * else the loop exits (counted loops with breaks, rotated or not).  On a
+ * target with a counter register of its own, `counter_bits` wide (not
+ * `counts_in_place`), a j narrower than the register has its branch leave
+ * the loop on one side: the register wraps apart from such a j once both
+ * pass zero (to all ones, j to 2^bits - 1), and the loop then never
+ * reaches j's next zero.  A target with a decrement-and-branch counter
+ * counts j in it, the step its only change: after the definition (INIT for
+ * -j, INIT_DOWN for j itself) it sets its counter, prints nothing for TEST
+ * and branches on the counter (BRANCH taken toward the block of a nonzero
+ * count, a jump to the other after it unless it comes next, where the
+ * target branches only on a nonzero count).  STEP prints nothing: the
+ * loop is counted only where the counter's register holds what j's
+ * readers need, j read nowhere else in the loop and outside it only
+ * between INIT and the loop (after INIT in its block, or in a block
+ * reached from it that reaches the loop without passing either), or, on a
+ * target counting in j's own register (`counts_in_place`), j counting
+ * down, the register then j itself (one counting up holds -j, read
+ * outside only by == / != tests with zero, which the negation keeps).  A
+ * counter beside a j keeping its own step would pay its setup on every
+ * entry for at most the test it saves per iteration, which needs trip
+ * counts MachineIR does not have.  With `calls_clobber_counter` (a
+ * special register) the stretch between INIT and the loop neither calls
+ * nor holds another loop (which could set the register again), and the
+ * loop, wherever its blocks are laid out, calls (anvil_mir_isel_calls)
+ * only from cold blocks: such an instruction takes SAVE, the target
+ * keeping the counter across it.  A counter narrower than
+ * `narrowest_counter` bits, which the target cannot count modulo its
+ * width, stays as it is.  `roles` has one entry per instruction. */
+enum {
+    ANVIL_MIR_COUNTER_NONE,
+    ANVIL_MIR_COUNTER_INIT,
+    ANVIL_MIR_COUNTER_INIT_DOWN,
+    ANVIL_MIR_COUNTER_STEP,
+    ANVIL_MIR_COUNTER_TEST,
+    ANVIL_MIR_COUNTER_BRANCH,
+    ANVIL_MIR_COUNTER_SAVE
+};
+/* The block a counter loop's BRANCH (`branch`, after a TEST of opcode
+ * `test`) goes to while the counter, stepped, is not zero, and the one it
+ * goes to at zero. */
+anvil_mir_block_t anvil_mir_counter_targets(anvil_mir_opcode_t test, const anvil_mir_instr_info_t *branch, anvil_mir_block_t *at_zero);
 bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, bool calls_clobber_counter, bool counts_in_place,
-                             unsigned narrowest_counter, uint8_t *roles);
+                             unsigned counter_bits, unsigned narrowest_counter, uint8_t *roles);
 
 /* Block layout after allocation.  A block (not the entry or the frame
  * block) that prints

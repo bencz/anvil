@@ -134,10 +134,12 @@ typedef struct {
     size_t fused_last;
     anvil_print_flags_t flags;   /* what the condition code tells */
     /* anvil_mir_counter_loops roles: counters for BRCT/BRCTG, and the
-     * counter register of the branch being printed. */
+     * counter register of the branch being printed and its test's opcode
+     * (anvil_mir_counter_targets). */
     uint8_t *counter_roles;
     const char *counter_branch;
     anvil_mir_vreg_t counter_vreg;
+    anvil_mir_opcode_t counter_test;
     /* A shift or mask folded into the one reading it, which prints both
      * as one RISBG of `rotate_source`. */
     size_t rotate_target, rotate_skip;  /* rotate_skip: a zero extension between */

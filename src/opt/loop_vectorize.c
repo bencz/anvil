@@ -1816,16 +1816,9 @@ static bool reduction_from_identity(const lv_reduction *reduction)
 static anvil_value_t *accumulator_identity(lv_plan *plan, const lv_reduction *reduction)
 {
     anvil_type_t *lane = anvil_type_vector_element(accumulator_vector(plan, reduction));
-    switch (reduction->combine) {
-    case ANVIL_OP_SELECT:
+    if (reduction->combine == ANVIL_OP_SELECT)
         return reduction->init;
-    case ANVIL_OP_AND:
-        return anvil_opt_make_const_int(plan->ctx, lane, -1);
-    case ANVIL_OP_FADD:
-        return anvil_opt_make_const_float(plan->ctx, lane, -0.0);
-    default:
-        return anvil_opt_make_const_int(plan->ctx, lane, 0);
-    }
+    return anvil_opt_identity(plan->ctx, reduction->combine, lane);
 }
 
 /* Builds, in front of the scalar loop:

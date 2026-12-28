@@ -1,4 +1,5 @@
 #include "loop_utils.h"
+#include "opt_utils.h"
 
 #include <stdlib.h>
 
@@ -20,21 +21,6 @@ static void append_prepared(anvil_block_t *block, anvil_instr_t *instr)
     block->last = instr;
     if (instr->result)
         instr->result->owner_module = block->owner_module;
-}
-
-void anvil_opt_redirect_edge(anvil_instr_t *terminator, anvil_block_t *from, anvil_block_t *to)
-{
-    if (terminator->true_block == from)
-        terminator->true_block = to;
-
-    if (terminator->false_block == from)
-        terminator->false_block = to;
-
-    for (size_t index = 0; index < terminator->num_switch_cases; index++)
-    {
-        if (terminator->switch_blocks[index] == from)
-            terminator->switch_blocks[index] = to;
-    }
 }
 
 anvil_block_t *anvil_opt_create_preheader(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop)

@@ -71,7 +71,7 @@ static bool add_va_start(anvil_mir_func_t *mir, anvil_mir_vreg_t def, const arm6
 static void emit_va_start(anvil_strbuf_t *code, const char *dst, int frame_offset, const anvil_mir_instr_info_t *instr)
 {
     (void)frame_offset;
-    arm64_emit_add_offset(code, dst, "x29", instr->imm + 16);
+    arm64_emit_add_offset(code, dst, "x29", instr->imm + ARM64_FRAME_RECORD_BYTES);
 }
 
 /* Doubleword slots; an aggregate travels by value as the caller passes it
