@@ -1108,14 +1108,15 @@ static void test_runtime_unroll_many(anvil_arch_t arch)
     anvil_ctx_destroy(ctx);
 }
 
-/* Subtractions from a constant zero: a negation every target takes
- * without materializing the zero (anvil_opt_make_difference). */
+/* Runtime unrolling's subtractions from a constant zero (its values named
+ * "unroll."): it negates its counts instead (anvil_opt_make_difference). */
 static size_t count_zero_minus(const anvil_func_t *func)
 {
     size_t count = 0;
     for (const anvil_block_t *block = func->blocks; block; block = block->next) {
         for (const anvil_instr_t *instr = block->first; instr; instr = instr->next)
-            count += instr->op == ANVIL_OP_SUB && instr->operands[0]->kind == ANVIL_VAL_CONST_INT && instr->operands[0]->data.i == 0;
+            count += instr->op == ANVIL_OP_SUB && instr->operands[0]->kind == ANVIL_VAL_CONST_INT && instr->operands[0]->data.i == 0 &&
+                     instr->result->name && strncmp(instr->result->name, "unroll.", 7) == 0;
     }
     return count;
 }

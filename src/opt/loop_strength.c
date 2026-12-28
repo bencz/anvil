@@ -613,7 +613,7 @@ static anvil_pass_result_t count_to_zero(anvil_func_t *func, const anvil_opt_cfg
     anvil_type_t *type = iv->type;
     anvil_type_t *counting = type->is_signed ? type : pointer_bits == 64 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
     anvil_value_t *zero = anvil_opt_make_const_int(ctx, counting, 0);
-    anvil_instr_t *distance = zero ? anvil_opt_make_difference(ctx, type, start, bound, "count.start") : NULL;
+    anvil_instr_t *distance = zero ? anvil_opt_make_binary(ctx, ANVIL_OP_SUB, type, start, bound, "count.start") : NULL;
     if (!distance)
         return ANVIL_PASS_RUN_ERROR;
     anvil_opt_insert_before(preheader->last, distance);
@@ -1284,7 +1284,7 @@ static anvil_pass_result_t share_index_bases(anvil_func_t *func, const anvil_opt
 }
 
 /* &base[start] where count_to_zero left base = &B[n] and start = s - n
- * (-n for s = 0, anvil_opt_make_difference), or that difference
+ * (0 - n for s = 0; -n where a pass negates), or that difference
  * reinterpreted at its width (an unsigned index counts in a signed count),
  * is &B[s]: the indices are pointer-wide, so modular address arithmetic
  * makes them one address, and the stream starts without computing &B[n].

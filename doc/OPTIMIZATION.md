@@ -603,9 +603,9 @@ loop in the counter register when its counter steps by one to zero, up or
 down, whatever other exits the loop has (counted loops with breaks;
 doc/BACKENDS.md, `anvil_mir_counter_loops`). A stream of such a
 loop starts at `&B[s]` where counting to zero rebased its base to `&B[n]` and
-the count starts at `s - n` (built as `-n` for `s = 0` by
-`anvil_opt_make_difference`, which closed forms and runtime unrolling also
-use for their negated counts, so no target materializes the zero) or that
+the count starts at `s - n` (`0 - n` for `s = 0`, which x86 and PowerPC
+print as one negation; closed forms and runtime unrolling build their
+negated counts as negations, `anvil_opt_make_difference`) or that
 difference reinterpreted (an unsigned index counts in a signed count;
 pointer-wide, so the address is the same), not at `&B[n] + (s - n)`
 (`rebase_origin`). Pointers advancing in
