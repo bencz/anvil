@@ -234,6 +234,15 @@ typedef struct {
      * what make() creates takes. */
     const anvil_instr_t *origin;
     anvil_value_t *control, *lane_mask, *zero;
+    /* A lane table lane_numbers needs and the module lacks, added at the
+     * commit (add_lane_table): its type, initializer and name, and the
+     * address that reads it. */
+    struct {
+        anvil_type_t *type;
+        anvil_value_t *init;
+        anvil_instr_t *address;
+        char name[64];
+    } lane_table;
 } lv_plan;
 
 static anvil_block_t *latch(const lv_plan *plan)
@@ -2932,11 +2941,30 @@ static anvil_value_t *convert_count(lv_plan *plan, lv_list *list, anvil_value_t 
     return converted ? converted->result : NULL;
 }
 
+/* Whether `global` is a lane table of `type` (an internal constant array
+ * holding 0, 1, ...), as lane_numbers makes. */
+static bool lane_table(const anvil_value_t *global, anvil_type_t *type)
+{
+    const anvil_value_t *init = global && global->kind == ANVIL_VAL_GLOBAL ? global->data.global.init : NULL;
+    if (!init || global->data.global.linkage != ANVIL_LINK_INTERNAL || !global->data.global.is_constant || !anvil_types_equal(global->type, type) ||
+        init->kind != ANVIL_VAL_CONST_ARRAY || init->data.aggregate.num_elements != type->data.array.count)
+        return false;
+    for (size_t k = 0; k < init->data.aggregate.num_elements; k++) {
+        const anvil_value_t *element = init->data.aggregate.elements[k];
+        if (element->kind != ANVIL_VAL_CONST_INT || element->data.i != (int64_t)k)
+            return false;
+    }
+    return true;
+}
+
 /* The lane numbers 0, 1, ... in the integer lanes of `mask`, loaded in
- * `list` from a constant table (an internal global named after the loop). */
+ * `list` from a constant table, one per lane type and count in a module
+ * (an internal global named after them).  A table the module lacks is
+ * added at the commit (add_lane_table): a failure before it adds nothing. */
 static anvil_value_t *lane_numbers(lv_plan *plan, lv_list *list, anvil_type_t *mask)
 {
     anvil_ctx_t *ctx = plan->ctx;
+    anvil_module_t *module = plan->func->parent;
     anvil_type_t *lane = anvil_type_vector_element(mask), *mask_pointer = anvil_type_ptr(ctx, mask);
     size_t lanes = mask->data.vector.lanes;
     anvil_value_t *numbers[ANVIL_VECTOR_MAX_LANES];
@@ -2949,20 +2977,53 @@ static anvil_value_t *lane_numbers(lv_plan *plan, lv_list *list, anvil_type_t *m
     anvil_value_t *init = table_type ? anvil_const_array(ctx, lane, numbers, lanes) : NULL, *zero = index_const(plan, 0);
     if (!init || !lane_pointer || !zero)
         return NULL;
-    /* The table is added once its initializer exists: a later failure
-     * leaves at most an unread constant in the module. */
-    char name[160];
-    snprintf(name, sizeof(name), "%s.lanes.%u", plan->func->name ? plan->func->name : "loop", (unsigned)plan->header->id);
-    anvil_value_t *table = anvil_opt_add_internal_global(plan->func->parent, name, table_type);
-    if (!table || !anvil_global_set_initializer(table, init) || !anvil_global_set_constant(table, true))
+    char name[64];
+    snprintf(name, sizeof(name), "lanes.%c%ux%zu", lane->is_signed ? 'i' : 'u', anvil_type_bit_width(lane), lanes);
+    anvil_value_t *table = anvil_module_lookup_symbol(module, name);
+    char numbered[80];
+    for (unsigned n = 1; table && !lane_table(table, table_type); n++) {
+        snprintf(numbered, sizeof(numbered), "%s.%u", name, n);
+        table = anvil_module_lookup_symbol(module, numbered);
+    }
+    /* A table yet to be added: its place holds a zero until the commit
+     * (one per vectorized loop: a masked tail's or an open search's). */
+    if (!table && plan->lane_table.address)
         return NULL;
-    anvil_value_t *table_ops[] = {table, zero, zero};
+    anvil_value_t *table_ops[] = {table ? table : zero, zero, zero};
     anvil_instr_t *first = make(plan, list, ANVIL_OP_GEP, lane_pointer, table_ops, 3);
-    if (first)
-        first->aux_type = table_type;
     anvil_instr_t *address = first ? make(plan, list, ANVIL_OP_BITCAST, mask_pointer, &first->result, 1) : NULL;
     anvil_instr_t *loaded = address ? make(plan, list, ANVIL_OP_LOAD, mask, &address->result, 1) : NULL;
-    return loaded ? loaded->result : NULL;
+    if (!loaded)
+        return NULL;
+    first->aux_type = table_type;
+    if (!table) {
+        plan->lane_table.type = table_type;
+        plan->lane_table.init = init;
+        plan->lane_table.address = first;
+        snprintf(plan->lane_table.name, sizeof(plan->lane_table.name), "%s", name);
+    }
+    return loaded->result;
+}
+
+/* The lane table lane_numbers left to add, read by its address: the last
+ * step before a commit.  False when the table could not be made. */
+static bool add_lane_table(lv_plan *plan)
+{
+    if (!plan->lane_table.address)
+        return true;
+    /* The initializer checked first, so that once the global exists
+     * nothing can fail. */
+    anvil_module_t *module = plan->func->parent;
+    if (!anvil_global_initializer_valid(module, plan->lane_table.type, plan->lane_table.init))
+        return false;
+    anvil_value_t *table = anvil_opt_add_internal_global(module, plan->lane_table.name, plan->lane_table.type);
+    if (!table)
+        return false;
+    anvil_global_install_initializer(table, plan->lane_table.init);
+    if (!anvil_global_set_constant(table, true))
+        return false;
+    plan->lane_table.address->operands[0] = table;
+    return true;
 }
 
 /* After the vector loop, in `list`: each reduction's lanes (those of
@@ -3398,6 +3459,8 @@ static anvil_pass_result_t vectorize_loop(lv_plan *plan)
     guard->true_block = vector_setup;
     guard->false_block = vector_join;
     proceed->true_block = plan->header;
+    if (!add_lane_table(plan))
+        goto done;
 
     /* Commit. */
     for (size_t item = 0; item < entry->count; item++) {
@@ -3719,7 +3782,7 @@ static anvil_pass_result_t vectorize_open(lv_plan *plan)
     /* Room for the preheader branch's condition and the scalar PHI's
      * third incoming value: nothing allocates once the commit begins. */
     anvil_instr_t *entry = plan->preheader->last, *scalar = plan->phi;
-    if (!anvil_instr_reserve_operands(entry, 1) || !anvil_opt_phi_reserve(ctx, scalar, scalar->num_phi_incoming + 1))
+    if (!anvil_instr_reserve_operands(entry, 1) || !anvil_opt_phi_reserve(ctx, scalar, scalar->num_phi_incoming + 1) || !add_lane_table(plan))
         goto done;
 
     /* Commit. */

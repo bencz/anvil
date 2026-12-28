@@ -1367,7 +1367,8 @@ anvil_pass_result_t anvil_pass_simplify_cfg(anvil_func_t *func)
          * The loop analysis is built only when a block may be either: its
          * target has several predecessors, and it has not exactly one
          * predecessor ending in an unconditional branch (that predecessor
-         * becomes the preheader). */
+         * becomes the preheader).  A removal ends the sweep, so the
+         * analysis never outlives a change. */
         anvil_opt_cfg_t cfg;
         anvil_loop_analysis_t loops;
         bool analysed = false;

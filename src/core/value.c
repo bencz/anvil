@@ -1377,16 +1377,32 @@ bool anvil_global_set_initializer(anvil_value_t *global, anvil_value_t *init)
         }
         return false;
     }
-    anvil_const_dag_status_t dag = anvil_value_check_constant_dag_for_module(
-        init, global->owner_ctx, global->owner_module);
-    if (dag != ANVIL_CONST_DAG_VALID) {
-        if (dag == ANVIL_CONST_DAG_INVALID)
-            anvil_set_error(global->owner_ctx, ANVIL_ERR_INVALID_ARG,
-                            "Global initializer must be a well-typed acyclic constant DAG");
+    if (!anvil_global_initializer_valid(global->owner_module, global->type, init))
+        return false;
+    anvil_global_install_initializer(global, init);
+    return true;
+}
+
+bool anvil_global_initializer_valid(const anvil_module_t *module, const anvil_type_t *type, const anvil_value_t *init)
+{
+    anvil_ctx_t *ctx = module ? module->ctx : NULL;
+    if (!ctx || !init || init->owner_ctx != ctx || !anvil_types_equal((anvil_type_t *)type, init->type)) {
+        if (ctx)
+            anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "Global initializer must be a same-context constant DAG of the global type");
         return false;
     }
-    global->data.global.init = init;
+    anvil_const_dag_status_t dag = anvil_value_check_constant_dag_for_module(init, ctx, module);
+    if (dag != ANVIL_CONST_DAG_VALID) {
+        if (dag == ANVIL_CONST_DAG_INVALID)
+            anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "Global initializer must be a well-typed acyclic constant DAG");
+        return false;
+    }
     return true;
+}
+
+void anvil_global_install_initializer(anvil_value_t *global, anvil_value_t *init)
+{
+    global->data.global.init = init;
 }
 
 anvil_type_t *anvil_value_get_type(anvil_value_t *val)

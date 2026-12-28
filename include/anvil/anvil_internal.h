@@ -1067,6 +1067,13 @@ anvil_const_dag_status_t anvil_value_check_constant_dag_for_module(
     const anvil_module_t *module);
 bool anvil_value_is_constant_dag(const anvil_value_t *value,
                                  anvil_ctx_t *ctx);
+/* The check anvil_global_set_initializer makes of `init` for a global of
+ * `type` in `module` (the context's error set when it fails), for a pass
+ * that checks before it creates the global; anvil_global_install_initializer
+ * then gives a definition that passed it its initializer, which cannot
+ * fail. */
+bool anvil_global_initializer_valid(const anvil_module_t *module, const anvil_type_t *type, const anvil_value_t *init);
+void anvil_global_install_initializer(anvil_value_t *global, anvil_value_t *init);
 
 /* Instruction creation */
 anvil_instr_t *anvil_instr_create(anvil_ctx_t *ctx, anvil_op_t op,

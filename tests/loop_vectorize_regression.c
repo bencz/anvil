@@ -1389,8 +1389,90 @@ static bool run_remainder_case(const remainder_case_t *test, size_t allowance, b
     return valid;
 }
 
+/* sum_<k>(a, n): s += a[i] over i32 lanes, which on Haswell takes a
+ * masked tail whose mask compares the lane numbers with the count. */
+static anvil_func_t *build_masked_sum(anvil_module_t *module, const char *name)
+{
+    anvil_ctx_t *ctx = module->ctx;
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, i32), i32};
+    anvil_func_t *func = anvil_func_create(module, name, anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *index = anvil_build_phi(ctx, i32, "i"), *total = anvil_build_phi(ctx, i32, "total");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, index, anvil_func_get_param(func, 1), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *a = anvil_build_load(ctx, i32, anvil_build_gep(ctx, i32, anvil_func_get_param(func, 0), &index, 1, "a.address"), "a");
+    anvil_value_t *sum = anvil_build_add(ctx, total, a, "sum");
+    anvil_value_t *next = anvil_build_add(ctx, index, anvil_const_i32(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(index, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(index, next, body);
+    anvil_phi_add_incoming(total, anvil_const_i32(ctx, 0), func->entry);
+    anvil_phi_add_incoming(total, sum, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, total);
+    return func;
+}
+
+/* The module's lane tables ("lanes." globals), and whether each is read. */
+static size_t lane_tables(const anvil_module_t *module, bool *all_read)
+{
+    size_t tables = 0;
+    *all_read = true;
+    for (const anvil_global_t *global = module->globals; global; global = global->next) {
+        if (!global->value->name || strncmp(global->value->name, "lanes.", 6) != 0)
+            continue;
+        tables++;
+        bool read = false;
+        for (const anvil_func_t *func = module->funcs; func && !read; func = func->next)
+            for (const anvil_block_t *block = func->blocks; block && !read; block = block->next)
+                for (const anvil_instr_t *instr = block->first; instr && !read; instr = instr->next)
+                    for (size_t o = 0; o < instr->num_operands; o++)
+                        read |= instr->operands[o] == global->value;
+        *all_read &= read;
+    }
+    return tables;
+}
+
+/* Two loops of one module whose masked tails need the lane numbers of one
+ * type share one table; with allocation failing anywhere, no table is
+ * left unread. */
+static bool run_shared_lane_table_case(void)
+{
+    bool completed = false;
+    for (size_t allowance = 0; allowance < 2000 && !completed; allowance++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+        anvil_ctx_set_cpu(ctx, ANVIL_CPU_X86_64_HASWELL);
+        anvil_module_t *module = anvil_module_create(ctx, "tables");
+        anvil_func_t *first = build_masked_sum(module, "sum_a"), *second = build_masked_sum(module, "sum_b");
+        anvil_test_fail_alloc_after(ctx, allowance);
+        anvil_pass_result_t one = anvil_pass_loop_vectorize(first);
+        anvil_pass_result_t two = one == ANVIL_PASS_RUN_ERROR ? ANVIL_PASS_RUN_ERROR : anvil_pass_loop_vectorize(second);
+        anvil_test_disable_alloc_fail(ctx);
+        anvil_ctx_clear_error(ctx);
+        bool all_read = false;
+        size_t tables = lane_tables(module, &all_read);
+        completed = one == ANVIL_PASS_RUN_CHANGED && two == ANVIL_PASS_RUN_CHANGED;
+        char error[256] = {0};
+        bool valid = anvil_module_verify(module, error, sizeof(error)) && all_read && tables <= 1 && (!completed || tables == 1);
+        if (!valid)
+            fprintf(stderr, "shared lane table: allowance %zu, results %d %d, %zu tables, all read %d: %s\n", allowance, (int)one, (int)two, tables,
+                    (int)all_read, error);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+        if (!valid)
+            return false;
+    }
+    return completed;
+}
+
 int main(void)
 {
+    if (!run_shared_lane_table_case())
+        return 1;
     for (size_t target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
         if (!run_located_case(&targets[target], false) || !run_located_case(&targets[target], true))
             return 1;

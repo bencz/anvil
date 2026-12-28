@@ -647,8 +647,9 @@ its values become a read-only table the store copies from. A stored value
 the loop does not compute (a constant, as when known bits fold the load of a
 table of one value) is left alone. The table is an internal global named
 after the function and the loop (`anvil_opt_add_internal_global`, which adds
-a number when a symbol already has the name; the vectorizer's lane tables
-and the switch tables are made the same way). One run tries every loop over
+a number when a symbol already has the name; the switch tables are made the
+same way, and the vectorizer's lane tables too, one per lane type and count
+in a module, `lanes.i32x8` and the like, reused by every loop that needs it). One run tries every loop over
 one loop analysis (a tabulation adds instructions, never blocks); a
 tabulated loop loads its values, which leaves it alone.
 

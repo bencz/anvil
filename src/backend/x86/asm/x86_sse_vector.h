@@ -77,10 +77,11 @@ bool x86_sse_vex(anvil_cpu_features_t features);
 
 /* The AVX-512 subsets the EVEX forms here need together: Foundation, VL
  * (its forms on xmm and ymm registers), BW (byte and word lanes, their
- * masks) and DQ (dword and qword masks, FP logic), x86-64-v4's set.  Every
- * core with VL has the four; one without them takes the VEX forms. */
+ * masks) and DQ (dword and qword masks, FP logic), x86-64-v4's set, with
+ * AVX, whose VEX forms the rest of the code keeps printing beside them.
+ * Every core with VL has the five; one without them takes the VEX forms. */
 #define X86_EVEX_FEATURES \
-    (ANVIL_FEATURE_X86_AVX512F | ANVIL_FEATURE_X86_AVX512VL | ANVIL_FEATURE_X86_AVX512BW | ANVIL_FEATURE_X86_AVX512DQ)
+    (ANVIL_FEATURE_X86_AVX | ANVIL_FEATURE_X86_AVX512F | ANVIL_FEATURE_X86_AVX512VL | ANVIL_FEATURE_X86_AVX512BW | ANVIL_FEATURE_X86_AVX512DQ)
 
 /* Whether a CPU with `features` has the EVEX forms (X86_EVEX_FEATURES):
  * on x86-64 the vector registers xmm16 to xmm31 and the compares into a
