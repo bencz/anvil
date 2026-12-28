@@ -3816,6 +3816,19 @@ static void ppc_emit_instr(ppc_mir_emit_t *emit, size_t instr_index, const anvil
         anvil_strbuf_append(&emit->code, "\tmtctr %r0\n");
         return;
     }
+    if (role == ANVIL_MIR_COUNTER_INIT) {
+        /* j = -x counts x: CTR takes x, and j is set only where something
+         * but the loop's step and test (which print nothing) reads it. */
+        const anvil_mir_vreg_info_t *counter = anvil_mir_get_vreg_info(emit->mir, info->def);
+        anvil_mir_vreg_t negated = anvil_mir_counter_negated(emit->mir, instr_index, info);
+        if (negated != ANVIL_MIR_NO_VREG && counter && counter->size_bits == (unsigned)emit->desc->word_size * 8 &&
+            strcmp(ppc_reg_name(emit, negated), ppc_reg_name(emit, info->def)) != 0) {
+            if (emit->isel.use_count[info->def] > 2)
+                ppc_emit_instr_body(emit, instr_index, info);
+            anvil_strbuf_appendf(&emit->code, "\tmtctr %s\n", ppc_reg_name(emit, negated));
+            return;
+        }
+    }
     ppc_emit_instr_body(emit, instr_index, info);
     bool down = role == ANVIL_MIR_COUNTER_INIT_DOWN;
     if ((role == ANVIL_MIR_COUNTER_INIT || down) && !emit->failed) {

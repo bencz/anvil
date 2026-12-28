@@ -265,6 +265,58 @@ static void test_systemz_branch_on_count(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* steps(out, n): j = -n; do { s = s * 3 + 1; } while (++j != 0), counted
+ * in the target's counter (PowerPC CTR, SystemZ BRCTG), which takes n
+ * itself where j starts as -n: no negation printed. */
+static void test_bottom_tested_counter_loop(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *branch, *negation;
+    } targets[] = {{ANVIL_ARCH_PPC32, "bdnz ", "\tneg "}, {ANVIL_ARCH_PPC64, "bdnz ", "\tneg "}, {ANVIL_ARCH_PPC64LE, "bdnz ", "\tneg "},
+                   {ANVIL_ARCH_ZARCH, "BRCTG ", " LC"}};
+    for (size_t at = 0; at < sizeof(targets) / sizeof(targets[0]); at++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[at].arch, NULL);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_module_t *module = anvil_module_create(ctx, "bottom");
+        bool wide = anvil_ctx_get_arch_info(ctx)->ptr_size == 8;
+        anvil_type_t *count = wide ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
+        anvil_value_t *zero = wide ? anvil_const_i64(ctx, 0) : anvil_const_i32(ctx, 0), *one = wide ? anvil_const_i64(ctx, 1) : anvil_const_i32(ctx, 1);
+        anvil_value_t *three = wide ? anvil_const_i64(ctx, 3) : anvil_const_i32(ctx, 3);
+        anvil_type_t *params[] = {anvil_type_ptr(ctx, count), count};
+        anvil_func_t *func = anvil_func_create(module, "steps", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_block_t *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_value_t *first = anvil_build_neg(ctx, anvil_func_get_param(func, 1), "first");
+        anvil_build_br(ctx, body);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *j = anvil_build_phi(ctx, count, "j"), *sum = anvil_build_phi(ctx, count, "sum");
+        anvil_value_t *grown = anvil_build_add(ctx, anvil_build_mul(ctx, sum, three, "tripled"), one,
+                                               "grown");
+        anvil_value_t *next = anvil_build_add(ctx, j, one, "next");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, next, zero, "more"), body, exit);
+        anvil_phi_add_incoming(j, first, func->entry);
+        anvil_phi_add_incoming(j, next, body);
+        anvil_phi_add_incoming(sum, zero, func->entry);
+        anvil_phi_add_incoming(sum, grown, body);
+        anvil_set_insert_point(ctx, exit);
+        anvil_build_store(ctx, grown, anvil_func_get_param(func, 0));
+        anvil_build_ret_void(ctx);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool ok = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, targets[at].branch) &&
+                  !strstr(assembly, targets[at].negation);
+        char message[160];
+        snprintf(message, sizeof(message), "arch %d: a counter starting at -n counts n in the target's counter", (int)targets[at].arch);
+        CHECK(ok, message);
+        if (!ok)
+            fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(ctx));
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* while (i < n && v[i] < 100) i++;  as unsimplified code builds it: the
  * header's i < n branches to the second test or to the merge block, both
  * inside the loop, so a false i < n does not leave it by itself: no
@@ -2840,6 +2892,7 @@ int main(void)
     test_header_test_must_leave_the_loop();
     test_unsigned_index_stream();
     test_systemz_branch_on_count();
+    test_bottom_tested_counter_loop();
     test_constant_address_in_sibling_blocks();
     test_transform();
     test_targets();

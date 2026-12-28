@@ -469,6 +469,9 @@ enum {
 anvil_mir_block_t anvil_mir_counter_targets(anvil_mir_opcode_t test, const anvil_mir_instr_info_t *branch, anvil_mir_block_t *at_zero);
 bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, bool calls_clobber_counter, bool counts_in_place,
                              unsigned counter_bits, unsigned narrowest_counter, uint8_t *roles);
+/* What a counter loop's INIT `info` (instruction `index`) negates: x of
+ * j = -x at j's width, whose count -j is x itself; NO_VREG otherwise. */
+anvil_mir_vreg_t anvil_mir_counter_negated(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
 
 /* Block layout after allocation.  A block (not the entry or the frame
  * block) that prints

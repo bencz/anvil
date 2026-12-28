@@ -675,6 +675,55 @@ static bool fold_cast_chain(anvil_instr_t *instr, anvil_value_t **replacement)
     return true;
 }
 
+/* Whether `reader` is the only instruction reading `value`. */
+static bool only_reader(const anvil_opt_uses_t *uses, const anvil_value_t *value, const anvil_instr_t *reader)
+{
+    size_t cursor = 0;
+    bool indexed = true;
+    for (const anvil_instr_t *listed; (listed = anvil_opt_uses_next_reader(uses, value, &cursor, &indexed));) {
+        for (size_t o = 0; listed != reader && o < listed->num_operands; o++)
+            if (listed->operands[o] == value)
+                return false;
+    }
+    return indexed || anvil_opt_count_readers(uses->func, value, 2) == 1;
+}
+
+/* -(-x) is x; -select(c, a, b), the select read by the negation alone, is
+ * select(c, -a, -b) where each arm's negation folds (a negation, or a
+ * constant).  False when nothing folds or an allocation fails, the
+ * instruction kept. */
+static bool fold_negation(anvil_ctx_t *ctx, const anvil_opt_uses_t *uses, anvil_instr_t *instr, anvil_value_t **replacement)
+{
+    anvil_value_t *operand = instr->operands[0];
+    const anvil_instr_t *inner = operand->kind == ANVIL_VAL_INSTR ? operand->data.instr : NULL;
+    if (!inner || !anvil_type_is_integer(instr->result->type))
+        return false;
+    if (inner->op == ANVIL_OP_NEG && inner->num_operands == 1 && anvil_types_equal(inner->operands[0]->type, instr->result->type)) {
+        *replacement = inner->operands[0];
+        return true;
+    }
+    if (inner->op != ANVIL_OP_SELECT || inner->num_operands != 3 || !only_reader(uses, operand, instr))
+        return false;
+    anvil_value_t *arms[2];
+    for (size_t arm = 0; arm < 2; arm++) {
+        anvil_value_t *value = inner->operands[arm + 1];
+        const anvil_instr_t *negation = value->kind == ANVIL_VAL_INSTR && value->data.instr->op == ANVIL_OP_NEG ? value->data.instr : NULL;
+        if (negation && negation->num_operands == 1 && anvil_types_equal(negation->operands[0]->type, instr->result->type))
+            arms[arm] = negation->operands[0];
+        else if (!(arms[arm] = is_const_int(value) ? try_fold_unop(ctx, ANVIL_OP_NEG, value, instr->result->type) : NULL))
+            return false;
+    }
+    if (!anvil_instr_reserve_operands(instr, 3))
+        return false;
+    instr->op = ANVIL_OP_SELECT;
+    instr->operands[0] = inner->operands[0];
+    instr->operands[1] = arms[0];
+    instr->operands[2] = arms[1];
+    instr->num_operands = 3;
+    instr->no_wrap = false;
+    return true;
+}
+
 /* gep T (gep S p, c...), 0, j... is gep S p, c..., j... when the inner walk
  * ends at T with constant indices only (a struct_gep S p, k walks as
  * gep S p, 0, k): one address, the constants one offset (a[1][2] a
@@ -1071,6 +1120,10 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                 
                 switch (instr->op) {
                     case ANVIL_OP_NEG:
+                        folded = try_fold_unop(ctx, instr->op, val, instr->result->type);
+                        if (!folded && fold_negation(ctx, &uses, instr, &folded) && !folded)
+                            changed = true;
+                        break;
                     case ANVIL_OP_NOT:
                     case ANVIL_OP_CTPOP:
                     case ANVIL_OP_CTLZ:

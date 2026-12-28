@@ -841,6 +841,15 @@ bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_f
     return true;
 }
 
+anvil_mir_vreg_t anvil_mir_counter_negated(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
+{
+    if (info->op != ANVIL_MIR_OP_NEG || info->num_uses != 1 || info->def == ANVIL_MIR_NO_VREG)
+        return ANVIL_MIR_NO_VREG;
+    anvil_mir_vreg_t source = anvil_mir_get_instr_use(mir, index, 0);
+    const anvil_mir_vreg_info_t *from = anvil_mir_get_vreg_info(mir, source), *to = anvil_mir_get_vreg_info(mir, info->def);
+    return from && to && from->size_bits == to->size_bits && from->reg_class == to->reg_class ? source : ANVIL_MIR_NO_VREG;
+}
+
 /* A constant the printers never materialize: it writes no register. */
 static bool silent(const anvil_mir_isel_facts_t *facts, const anvil_mir_instr_info_t *info)
 {

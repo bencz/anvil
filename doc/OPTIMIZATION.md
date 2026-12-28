@@ -107,6 +107,8 @@ Evaluates constant expressions at compile time.
 | `select (a < b), a, b` and the other orders and predicates of an integer compare of the two arms | `smin a, b` (`smax`, `umin`, `umax`), where the target prices it: always on vectors, on scalars when neither arm is a constant (a clamp keeps its compare for the saturation and range recognizers); `anvil_opt_min_max_of` is the one reader, which the loop vectorizer's min/max reductions share |
 | `bitcast T (bitcast U x)` | `bitcast T x`, or `x` when `x` has type `T` (a function pointer cast back is the function: its call is direct and may be inlined) |
 | `fcmp olt v, c` / `fcmp uge v, c` (IEEE 754, `c <= 0`, `v` never ordered below zero) | `false` / `true`, the operands either way round (`fcmp ogt c, v`, `fcmp ule c, v`) |
+| `neg (neg x)` | `x` |
+| `neg (select c, neg a, k)`, the negation the select's only reader | `select c, a, -k` (each arm a negation or a constant) |
 
 A load at a constant offset from a read-only global the module defines (not
 weak or common, which another definition could replace), or from a string

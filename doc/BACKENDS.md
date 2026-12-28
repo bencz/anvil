@@ -497,7 +497,11 @@ from j itself (`ANVIL_MIR_COUNTER_INIT_DOWN`); the branch on the counter
 goes where the test would on a nonzero count (`anvil_mir_counter_targets`),
 PowerPC printing `bdnz` to that block or `bdz` to the other, whichever does
 not come next in the layout, SystemZ, which branches only on a nonzero
-count, adding a jump to the other side unless it comes next.
+count, adding a jump to the other side unless it comes next. A j defined
+as the negation of a value of its width (`j = -n`, as runtime unrolling's
+copies count) counts that value (`anvil_mir_counter_negated`): PowerPC
+moves `n` into CTR, setting j only where something besides the loop reads
+it, and SystemZ copies `n` into j's register instead of negating twice.
 With a counter register calls clobber (PowerPC), nothing between the
 definition and the loop calls or holds another loop, and the loop, wherever
 its blocks are laid out, calls (`anvil_mir_isel_calls`) only on cold paths:

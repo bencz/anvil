@@ -530,6 +530,54 @@ static bool select_folds(void)
     return valid;
 }
 
+/* -(-x) is x; -select(c, -x, 7) is select(c, x, -7) when the negation
+ * alone reads the select; a select read elsewhere too, or an arm whose
+ * negation does not fold, keeps the negation. */
+static bool negation_folds(void)
+{
+    bool valid = true;
+    for (int shape = 0; shape < 4; shape++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "negations");
+        anvil_type_t *i32 = anvil_type_i32(ctx);
+        anvil_type_t *params[] = {i32, i32};
+        anvil_func_t *function = anvil_func_create(module, "negate", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+        anvil_value_t *x = anvil_func_get_param(function, 0), *y = anvil_func_get_param(function, 1);
+        anvil_value_t *negated = anvil_build_neg(ctx, x, "negated"), *result;
+        if (shape == 0) {
+            result = anvil_build_neg(ctx, negated, "again");
+        } else {
+            anvil_value_t *chosen = anvil_build_select(ctx, anvil_build_cmp_lt(ctx, x, y, "c"), shape == 3 ? x : negated, anvil_const_i32(ctx, 7), "chosen");
+            result = anvil_build_neg(ctx, chosen, "count");
+            if (shape == 2)
+                result = anvil_build_add(ctx, result, chosen, "both");
+        }
+        anvil_build_ret(ctx, result);
+        anvil_pass_const_fold(function);
+        anvil_value_t *returned = function->entry->last->operands[0];
+        const anvil_instr_t *made = returned->kind == ANVIL_VAL_INSTR ? returned->data.instr : NULL;
+        bool ok;
+        if (shape == 0)
+            ok = returned == x;
+        else if (shape == 1)
+            ok = made && made->op == ANVIL_OP_SELECT && made->operands[1] == x && made->operands[2]->kind == ANVIL_VAL_CONST_INT &&
+                 made->operands[2]->data.i == -7;
+        else if (shape == 2)
+            ok = made && made->op == ANVIL_OP_ADD && made->operands[0]->kind == ANVIL_VAL_INSTR && made->operands[0]->data.instr->op == ANVIL_OP_NEG;
+        else
+            ok = made && made->op == ANVIL_OP_NEG;
+        char error[256] = {0};
+        ok &= anvil_func_verify(function, error, sizeof(error));
+        if (!ok)
+            fprintf(stderr, "negation folds shape %d: %s\n", shape, error);
+        valid &= ok;
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    return valid;
+}
+
 /* (a < b) == 0 is a >= b, (a < b) != 0 is a < b; an FP compare stays. */
 static bool boolean_compares(void)
 {
@@ -742,7 +790,7 @@ int main(void)
     }
 
     return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() &&
-                   widened_division() && mul_high_folds() && constant_loads() && bitcast_folds() && select_folds() && boolean_compares() &&
+                   widened_division() && mul_high_folds() && constant_loads() && bitcast_folds() && select_folds() && negation_folds() && boolean_compares() &&
                    widened_carried() && division_pricing() && reciprocal_allocation_failures() && offset_equalities()
                ? 0
                : 1;

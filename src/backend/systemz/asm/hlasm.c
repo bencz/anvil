@@ -2474,6 +2474,14 @@ static void systemz_emit_instr(systemz_emit_t *emit, anvil_mir_instr_info_t inst
         emit->fused = false;
         return;
     }
+    /* j = -x, negated in place to count down: j takes x. */
+    anvil_mir_vreg_t negated = role == ANVIL_MIR_COUNTER_INIT ? anvil_mir_counter_negated(emit->mir, index, &instr) : ANVIL_MIR_NO_VREG;
+    if (negated != ANVIL_MIR_NO_VREG) {
+        const char *reg = systemz_vreg_reg_name(emit, instr.def), *source = systemz_vreg_reg_name(emit, negated);
+        if (strcmp(reg, source) != 0)
+            anvil_strbuf_appendf(&emit->code, "         %-5s %s,%s\n", systemz_register_form(emit, SYSTEMZ_COPY), reg, source);
+        return;
+    }
     systemz_emit_instr_body(emit, instr, index);
     if (role == ANVIL_MIR_COUNTER_INIT) {
         const char *reg = systemz_vreg_reg_name(emit, instr.def);
