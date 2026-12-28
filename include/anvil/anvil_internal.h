@@ -1280,6 +1280,12 @@ unsigned anvil_ctx_division_cost(anvil_ctx_t *ctx, anvil_op_t operation, anvil_t
 unsigned anvil_division_cost_multiplying_back(anvil_op_t operation, unsigned quotient);
 /* anvil_backend_ops_t.select_spreads_constant_adds for the context's CPU. */
 bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx);
+/* anvil_backend_ops_t.select_branchless for the context's CPU, of a
+ * select of `type` in `func` (NULL: by the context's settings): `query`'s
+ * kind is set from the type (an integer or pointer, a float or double,
+ * else ANVIL_SELECT_OTHER, which never is) and its FP environment setting
+ * from the function. */
+bool anvil_ctx_select_branchless(anvil_ctx_t *ctx, anvil_type_t *type, const anvil_func_t *func, const anvil_select_query_t *query);
 /* anvil_backend_ops_t.compare_immediate for the context's CPU. */
 bool anvil_ctx_compare_immediate(anvil_ctx_t *ctx, int64_t value, unsigned bits, bool is_unsigned);
 /* The scheduling model code generation schedules the context's functions

@@ -482,6 +482,29 @@ const anvil_mir_cond_table_t *x86_sse_fp_quiet_compares(bool vex)
     return vex ? &forms : &legacy;
 }
 
+const anvil_mir_cond_code_t *x86_sse_fp_mask_compare(bool vex, bool quiet, anvil_mir_cond_t cond)
+{
+    bool inverted;
+    const anvil_mir_cond_code_t *code = anvil_mir_fp_mask_compare(quiet ? x86_sse_fp_quiet_compares(vex) : x86_sse_fp_compares(vex), cond, &inverted);
+    return inverted ? NULL : code;
+}
+
+bool x86_sse_fp_select_masks(bool vex, bool quiet, anvil_mir_cond_t cond, bool arms_ready)
+{
+    return x86_sse_fp_mask_compare(vex, quiet, cond) && (vex || (arms_ready && x86_sse_fp_mask_compare(vex, quiet, anvil_mir_cond_inverse(cond))));
+}
+
+bool x86_select_branchless(const anvil_select_query_t *query, unsigned classes, anvil_cpu_features_t features)
+{
+    anvil_mir_cond_t cond;
+    if (query->kind == ANVIL_SELECT_INTEGER)
+        return (classes & (1u << ANVIL_MIR_REG_GPR)) != 0;
+    if (query->kind != ANVIL_SELECT_FLOATING || !(classes & (1u << ANVIL_MIR_REG_FPR)) || !query->fp_compare ||
+        !anvil_mir_cond_of(ANVIL_MIR_OP_FCMP, query->predicate, &cond))
+        return false;
+    return x86_sse_fp_select_masks(x86_sse_vex(features), query->fp_environment_kept, cond, !query->computed_arms);
+}
+
 /* Whether a compare's operands may be exchanged: its outcomes hold less
  * exactly when they hold greater. */
 static bool sse_symmetric(const anvil_mir_cond_code_t *code)

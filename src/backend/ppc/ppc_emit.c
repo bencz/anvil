@@ -2073,6 +2073,11 @@ static const anvil_mir_cond_table_t ppc_vsx_fp_compares = {ppc_vsx_fp_compare_co
  * branch's fcmpu does not; cmpeq only on a signaling one, as fcmpu. */
 static const anvil_mir_cond_table_t ppc_vsx_fp_quiet_compares = {ppc_vsx_fp_compare_codes, 1};
 
+const anvil_mir_cond_code_t *ppc_vsx_fp_mask_compare(bool quiet, anvil_mir_cond_t cond, bool *inverted)
+{
+    return anvil_mir_fp_mask_compare(quiet ? &ppc_vsx_fp_quiet_compares : &ppc_vsx_fp_compares, cond, inverted);
+}
+
 /* An FP select reading only the FP compare right before it, without a
  * branch (the compare prints nothing; anvil_mir_fp_select): a bound by
  * ISA 3.0 xsmaxcdp or xsmincdp (left, right); a mask (ISA 3.0
@@ -2091,7 +2096,7 @@ static bool ppc_fp_select_plan(const ppc_mir_emit_t *emit, size_t index, const a
     anvil_mir_vreg_t x = shape.x, y = shape.y;
     anvil_fcmp_pred_t pred = (anvil_fcmp_pred_t)info->imm;
     *plan = (ppc_fp_select_t){.select = shape.select, .yes = shape.yes, .no = shape.no};
-    if (emit->features & ANVIL_FEATURE_PPC_POWER9_VEC) {
+    if (ppc_vsx_fp_selects(emit->features)) {
         if (shape.bound) {
             plan->kind = PPC_FP_SELECT_BOUND;
             snprintf(plan->op, sizeof(plan->op), shape.max ? "xsmaxcdp" : "xsmincdp");
@@ -2101,8 +2106,7 @@ static bool ppc_fp_select_plan(const ppc_mir_emit_t *emit, size_t index, const a
         }
         /* One compare, or one for the complement with the arms swapped. */
         bool inverted;
-        const anvil_mir_cond_table_t *table = anvil_mir_func_fp_environment_kept(emit->mir) ? &ppc_vsx_fp_quiet_compares : &ppc_vsx_fp_compares;
-        const anvil_mir_cond_code_t *code = anvil_mir_fp_mask_compare(table, shape.cond, &inverted);
+        const anvil_mir_cond_code_t *code = ppc_vsx_fp_mask_compare(anvil_mir_func_fp_environment_kept(emit->mir), shape.cond, &inverted);
         if (!code)
             return false;
         plan->kind = PPC_FP_SELECT_MASK;
@@ -3558,7 +3562,7 @@ static void ppc_emit_select(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     }
     ppc_isel_sources_t sources = ppc_isel_sources(emit, info->def, then_v, else_v, negated);
     bool constant_then = sources.constant[negated ? 1 : 0], constant_else = sources.constant[negated ? 0 : 1];
-    if ((emit->features & ANVIL_FEATURE_PPC_ISEL) && def_info->reg_class == ANVIL_MIR_REG_GPR) {
+    if (ppc_isel_selects(emit->features) && def_info->reg_class == ANVIL_MIR_REG_GPR) {
         if (ppc_isel_sets_bit_value(&sources)) {
             /* 1 or -1 where the bit is set (or clear), else 0. */
             int64_t set = sources.value[0] ? sources.value[0] : sources.value[1];

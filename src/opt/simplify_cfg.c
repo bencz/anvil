@@ -522,8 +522,12 @@ static bool simplify_const_branch(anvil_block_t *block)
     return true;
 }
 
-/* The most instructions if-conversion hoists from both sides together. */
-enum { SPECULATION_LIMIT = 8 };
+/* The most instructions if-conversion hoists from both sides together;
+ * where a select runs as a branch around a copy, at most one: the select
+ * then runs it besides the branch, about the jump or the copy on an edge
+ * the branch's paths take, and lets later folds see one value (x ? 32 -
+ * clz(x) : 0 is 32 - clz(x)). */
+enum { SPECULATION_LIMIT = 8, BRANCH_SELECT_SPECULATION = 1 };
 
 /* Instructions before the side block's terminator, or SIZE_MAX when one
  * may not be speculated, or should not: FP arithmetic and conversions, even
@@ -785,6 +789,14 @@ static bool merge_sides(anvil_func_t *func, round_loops_t *loops, anvil_block_t 
         anvil_opt_insert_before(position, first);
         position = first;
         anvil_opt_erase_instr(second);
+        /* An address the sides shared, hoisted into `block` and read by the store alone, goes down with it: the
+         * access and its address in one block, where loop strength reduction makes a stream of them. */
+        anvil_value_t *address = first->operands[1];
+        anvil_instr_t *computed = address->kind == ANVIL_VAL_INSTR ? address->data.instr : NULL;
+        if (computed && computed->parent == block && anvil_opt_pure(computed) && anvil_opt_count_readers(func, address, 2) == 1) {
+            anvil_opt_erase_instr(computed);
+            anvil_opt_insert_before(first, computed);
+        }
         *merged = true;
     }
     return true;
@@ -883,11 +895,39 @@ static bool merge_condition_chain(anvil_func_t *func, anvil_block_t *block, bool
     return true;
 }
 
+/* Whether `arm` is computed on a side (`via`, not the branch's block). */
+static bool side_computed(const anvil_value_t *arm, const anvil_block_t *via, const anvil_block_t *block)
+{
+    return via != block && arm->kind == ANVIL_VAL_INSTR && arm->data.instr && arm->data.instr->parent == via;
+}
+
+/* Whether the select of `phi`'s arms that folding `block`'s branch makes
+ * prints without a branch (anvil_ctx_select_branchless): its condition the
+ * branch's, an FP compare of `block` the select alone then reads where it
+ * is the only select (`selects`); its arms computed on the sides or not. */
+static bool select_branchless(const anvil_func_t *func, const anvil_block_t *block, const anvil_block_t *via_true, const anvil_block_t *via_false,
+                              const anvil_instr_t *phi, size_t selects)
+{
+    const anvil_value_t *condition = block->last->operands[0];
+    const anvil_instr_t *compare = condition->kind == ANVIL_VAL_INSTR ? condition->data.instr : NULL;
+    const anvil_value_t *chosen = phi_incoming(phi, via_true), *other = phi_incoming(phi, via_false);
+    anvil_select_query_t query = {
+        .fp_compare = compare && compare->op == ANVIL_OP_FCMP && compare->parent == block && selects == 1 && anvil_opt_count_readers(func, condition, 2) == 1,
+        .predicate = compare ? compare->fcmp_pred : ANVIL_FCMP_FALSE,
+        .computed_arms = side_computed(chosen, via_true, block) || side_computed(other, via_false, block),
+    };
+    return anvil_ctx_select_branchless(func->owner_ctx, phi->result->type, func, &query);
+}
+
 /* If-conversion of a two-way branch whose sides do little:
  *     br_cond c, T, F  ->  T/F (speculatable work) ->  J: x = phi [a, T], [b, F]
  * becomes T's and F's work before the branch, x = select c, a, b and a
- * branch to J.  Returns false (with the context error set) only on
- * allocation failure; *folded tells whether the IR changed. */
+ * branch to J.  Where the code generator would print a PHI's select as a
+ * branch around a copy (select_branchless), the select would run both
+ * sides' work and still branch: only sides of at most
+ * BRANCH_SELECT_SPECULATION instructions fold there.  Returns false
+ * (with the context error set) only on allocation failure; *folded tells
+ * whether the IR changed. */
 static bool fold_two_way_branch(anvil_func_t *func, anvil_block_t *block, bool *folded)
 {
     *folded = false;
@@ -897,15 +937,24 @@ static bool fold_two_way_branch(anvil_func_t *func, anvil_block_t *block, bool *
     anvil_block_t *via_true, *via_false;
     anvil_block_t *join = two_way_join(block, term->true_block, &via_true);
     if (!join || join == block || join != two_way_join(block, term->false_block, &via_false) || via_true == via_false ||
-        join->num_preds != 2 || join == func->entry ||
-        (via_true != block ? speculated_count(via_true) : 0) + (via_false != block ? speculated_count(via_false) : 0) > SPECULATION_LIMIT)
+        join->num_preds != 2 || join == func->entry)
+        return true;
+    /* Each side's count is at most SPECULATION_LIMIT (two_way_join). */
+    size_t speculated = (via_true != block ? speculated_count(via_true) : 0) + (via_false != block ? speculated_count(via_false) : 0);
+    if (speculated > SPECULATION_LIMIT)
         return true;
 
-    size_t phis = 0;
+    size_t phis = 0, made = 0;
     for (anvil_instr_t *phi = join->first; phi && phi->op == ANVIL_OP_PHI; phi = phi->next) {
-        if (!phi_incoming(phi, via_true) || !phi_incoming(phi, via_false))
+        anvil_value_t *chosen = phi_incoming(phi, via_true), *other = phi_incoming(phi, via_false);
+        if (!chosen || !other)
             return true;
+        made += chosen != other;
         phis++;
+    }
+    for (anvil_instr_t *phi = join->first; phi && phi->op == ANVIL_OP_PHI && speculated > BRANCH_SELECT_SPECULATION; phi = phi->next) {
+        if (phi_incoming(phi, via_true) != phi_incoming(phi, via_false) && !select_branchless(func, block, via_true, via_false, phi, made))
+            return true;
     }
 
     /* Create every select before changing anything. */

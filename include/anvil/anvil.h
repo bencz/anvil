@@ -1704,6 +1704,27 @@ typedef struct {
  * straight-line expansion where there is one, the routine otherwise. */
 anvil_mem_lowering_t anvil_mem_default_lowering(const anvil_mem_request_t *request);
 
+/* A select a pass would make, which a backend tells it costs a branch or
+ * not (anvil_backend_ops_t.select_branchless). */
+typedef enum {
+    ANVIL_SELECT_INTEGER,  /* an integer or a pointer */
+    ANVIL_SELECT_FLOATING, /* a float or a double */
+    ANVIL_SELECT_OTHER     /* anything else: a vector by a scalar condition, an aggregate, an x87 long double */
+} anvil_select_kind_t;
+
+typedef struct {
+    anvil_select_kind_t kind;
+    /* The function keeps the FP environment (its compares quiet ones). */
+    bool fp_environment_kept;
+    /* Its condition is an FP compare of the select's own block that only
+     * the select reads, of `predicate`. */
+    bool fp_compare;
+    anvil_fcmp_pred_t predicate;
+    /* An arm is computed for the select alone (work if-conversion moves
+     * ahead of the branch). */
+    bool computed_arms;
+} anvil_select_query_t;
+
 /* Backend interface - for implementing new backends */
 typedef struct anvil_backend_ops {
     const char *name;
@@ -1789,6 +1810,14 @@ typedef struct anvil_backend_ops {
      * k1 : k2) then costs no more as c ? x + k1 : x + k2, which holds no
      * constant in a register (NULL: never). */
     bool (*select_spreads_constant_adds)(anvil_backend_t *be);
+    /* Whether, on the current CPU, the code generator prints the select
+     * `query` describes without a branch (a conditional move or select:
+     * CMOVcc, csel, isel, LOCGR, an FP compare's mask or blend), the same
+     * rule its printer applies; false where it prints a branch around a
+     * copy, which runs arms computed ahead of it for nothing.  A
+     * capability, no price (NULL: every integer and FP select is
+     * branchless; ANVIL_SELECT_OTHER never is). */
+    bool (*select_branchless)(anvil_backend_t *be, const anvil_select_query_t *query);
     /* Whether, on the current CPU, a compare of two `bits`-wide integers
      * holds `value` (sign-extended from that width for a signed order,
      * zero-extended for an unsigned one) as its second operand in the

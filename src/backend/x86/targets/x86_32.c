@@ -1,6 +1,7 @@
 #include "../x86_address.h"
 #include "../x86_32_internal.h"
 #include "../x86_tuning.h"
+#include "../asm/x86_sse_vector.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -91,6 +92,16 @@ static size_t x86_aggregate_register_parts(anvil_backend_t *be, anvil_cc_t cc, a
     return anvil_agg_register_parts(plan.parts, plan.num_parts, x86_agg_target, parts);
 }
 
+/* anvil_backend_ops_t.select_branchless: CMOVcc where the CPU has it (P6
+ * and later), FP values in SSE2 registers (x86_select_classes), as
+ * x86_select_branchless says; x87 values and, before CMOV, integers
+ * branch. */
+static bool x86_32_select_branchless(anvil_backend_t *be, const anvil_select_query_t *query)
+{
+    anvil_cpu_features_t features = anvil_ctx_get_cpu_features(be->ctx);
+    return x86_select_branchless(query, x86_select_classes(features), features);
+}
+
 const anvil_backend_ops_t anvil_backend_x86 = {
     .name = "x86",
     .arch = ANVIL_ARCH_X86,
@@ -118,6 +129,7 @@ const anvil_backend_ops_t anvil_backend_x86 = {
     .shift_subtract_multiplies = x86_shift_subtract_multiplies,
     .division_cost = x86_division_cost,
     .select_spreads_constant_adds = x86_select_spreads_constant_adds,
+    .select_branchless = x86_32_select_branchless,
     .compare_immediate = x86_32_compare_immediate,
     .operation_immediate = x86_32_operation_immediate,
     .abi_support = (1u << ANVIL_ABI_SYSV) | (1u << ANVIL_ABI_DARWIN) | (1u << ANVIL_ABI_WIN64)

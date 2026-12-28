@@ -1,7 +1,9 @@
 /* What both sides of a two-way branch begin with (pure operations, loads of
  * one address) moves before the branch, and the stores to one address both
  * end with move into the join as one store of a PHI (simplify_cfg's
- * merge_sides); if-conversion then folds the emptied sides.  Work that
+ * merge_sides); if-conversion then folds the emptied sides where the CPU
+ * selects without a branch (anvil_ctx_select_branchless), else the branch stays
+ * around what differs.  Work that
  * differs, a volatile access, a side that stores first, a join with another
  * predecessor and a store on one side only stay.  Each shape on every
  * target, printed, and under allocation failures. */
@@ -184,22 +186,27 @@ static void test_shape(anvil_arch_t arch, shape_t shape)
     counts_t before = count(built.func);
     check(anvil_pass_simplify_cfg(built.func) != ANVIL_PASS_RUN_ERROR, "the pass runs", arch, shape);
     counts_t after = count(built.func);
+    /* Folded: no branch and the select; kept: the branch and no select. */
+    anvil_select_query_t query = { .computed_arms = true };
+    bool selects = anvil_ctx_select_branchless(built.ctx, anvil_type_i32(built.ctx), built.func, &query);
+    bool folded = selects ? after.branches == 0 && after.selects == 1 : after.branches == 1 && after.selects == 0;
     valid = anvil_func_verify(built.func, error, sizeof(error));
     if (!valid)
         fprintf(stderr, "result: %s\n", error);
     check(valid, "the result is valid", arch, shape);
     switch (shape) {
     case SHAPE_HOIST_LOAD:
-        check(after.loads == 1 && after.branches == 0 && after.selects == 1, "the load leaves both sides, a select remains", arch, shape);
+        check(after.loads == 1 && folded, "the load leaves both sides, a select remains where it is branchless", arch, shape);
         break;
     case SHAPE_SINK_STORE:
-        check(after.stores == 1 && after.branches == 0 && after.selects == 1, "one store of a select", arch, shape);
+        check(after.stores == 1 && folded, "one store of a select, or of a PHI where the select would branch", arch, shape);
         break;
     case SHAPE_SINK_TWO:
+        /* One instruction of side work (n + 2): a select by a branch runs it as cheaply, so it folds everywhere. */
         check(after.stores == 2 && after.branches == 0 && p_before_q(built.func), "two stores in their order", arch, shape);
         break;
     case SHAPE_SINK_SAME:
-        check(after.stores == 1 && after.branches == 0 && after.selects == 1, "one store, the value a select", arch, shape);
+        check(after.stores == 1 && folded, "one store, the value a select where it is branchless", arch, shape);
         break;
     case SHAPE_SINK_CONSTANT:
         check(after.stores == 1 && after.branches == 0 && after.phis == 0 && after.selects == 0, "one store of the constant", arch, shape);
@@ -367,6 +374,57 @@ static void test_allocation_failures(anvil_arch_t arch, shape_t shape)
     }
 }
 
+/* Both sides begin with one address and end with a store through it, a
+ * call of their own between (the branch stays):
+ *     left: a = gep p, n; g(); store n + 1, a; br join
+ *     right: b = gep p, n; h(); store n * 3, b; br join
+ * The address the store alone reads goes down with the sunk store, into
+ * the join: the access and its address in one block. */
+static void test_sunk_address(anvil_arch_t arch)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "sunk_address");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *pointer = anvil_type_ptr(ctx, i32), *none = anvil_type_void(ctx);
+    anvil_type_t *params[] = { pointer, anvil_type_i1(ctx), i32 };
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, none, params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_func_t *g = anvil_func_declare(module, "g", anvil_type_func(ctx, none, NULL, 0, false));
+    anvil_func_t *h = anvil_func_declare(module, "h", anvil_type_func(ctx, none, NULL, 0, false));
+    anvil_value_t *p = anvil_func_get_param(func, 0), *c = anvil_func_get_param(func, 1), *n = anvil_func_get_param(func, 2);
+    anvil_block_t *left = anvil_block_create(func, "left"), *right = anvil_block_create(func, "right"), *join = anvil_block_create(func, "join");
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_build_br_cond(ctx, c, left, right);
+    anvil_set_insert_point(ctx, left);
+    anvil_value_t *a = anvil_build_gep(ctx, i32, p, &n, 1, "a");
+    anvil_build_call_checked(ctx, anvil_func_get_value(g), NULL, 0, NULL, NULL);
+    anvil_build_store(ctx, anvil_build_add(ctx, n, anvil_const_i32(ctx, 1), "more"), a);
+    anvil_build_br(ctx, join);
+    anvil_set_insert_point(ctx, right);
+    anvil_value_t *b = anvil_build_gep(ctx, i32, p, &n, 1, "b");
+    anvil_build_call_checked(ctx, anvil_func_get_value(h), NULL, 0, NULL, NULL);
+    anvil_build_store(ctx, anvil_build_mul(ctx, n, anvil_const_i32(ctx, 3), "times"), b);
+    anvil_build_br(ctx, join);
+    anvil_set_insert_point(ctx, join);
+    anvil_build_ret_void(ctx);
+    char error[256] = { 0 };
+    check(anvil_func_verify(func, error, sizeof(error)), "the input is valid", arch, -1);
+    check(anvil_pass_simplify_cfg(func) != ANVIL_PASS_RUN_ERROR && anvil_func_verify(func, error, sizeof(error)), "the pass runs", arch, -1);
+    const anvil_instr_t *store = NULL;
+    size_t stores = 0;
+    for (const anvil_block_t *block = func->blocks; block; block = block->next) {
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            if (instr->op == ANVIL_OP_STORE) {
+                store = instr;
+                stores++;
+            }
+        }
+    }
+    const anvil_value_t *address = store ? store->operands[1] : NULL;
+    check(stores == 1 && address && address->kind == ANVIL_VAL_INSTR && address->data.instr->parent == store->parent,
+          "one store, its address in its block", arch, -1);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     static const anvil_arch_t archs[] = {
@@ -380,6 +438,7 @@ int main(void)
         test_entry_join(archs[index]);
         test_chain_flags(archs[index]);
         test_loop_exit_sides(archs[index]);
+        test_sunk_address(archs[index]);
     }
     if (failures) {
         fprintf(stderr, "merge sides regression: %d failure(s)\n", failures);

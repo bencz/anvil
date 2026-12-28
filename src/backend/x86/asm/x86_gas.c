@@ -382,10 +382,7 @@ static const char *select_arm(x86_gas_t *gas, size_t index, size_t use, int byte
  * keeps the FP environment; NULL where that takes more. */
 static const anvil_mir_cond_code_t *fp_mask_compare(const x86_gas_t *gas, anvil_mir_cond_t cond)
 {
-    bool inverted;
-    const anvil_mir_cond_table_t *table = anvil_mir_func_fp_environment_kept(gas->mir) ? x86_sse_fp_quiet_compares(gas->vex) : x86_sse_fp_compares(gas->vex);
-    const anvil_mir_cond_code_t *code = anvil_mir_fp_mask_compare(table, cond, &inverted);
-    return inverted ? NULL : code;
+    return x86_sse_fp_mask_compare(gas->vex, anvil_mir_func_fp_environment_kept(gas->mir), cond);
 }
 
 bool x86_fp_select_read(const anvil_mir_isel_facts_t *facts, size_t index, const anvil_mir_instr_info_t *info, anvil_mir_fp_select_t *plan)
@@ -433,8 +430,8 @@ static bool x86_fp_select_plan(x86_gas_t *gas, size_t index, const anvil_mir_ins
     const anvil_mir_vreg_info_t *def = anvil_mir_get_vreg_info(gas->mir, select.def);
     if (!operand || !def || def->size_bits != operand->size_bits || (def->size_bits != 32 && def->size_bits != 64))
         return false;
-    if (!plan.bound && (!fp_mask_compare(gas, plan.cond) ||
-                        (!gas->vex && (!anvil_mir_fp_select_mask_wanted(&gas->isel, &plan) || !fp_mask_compare(gas, anvil_mir_cond_inverse(plan.cond))))))
+    if (!plan.bound && !x86_sse_fp_select_masks(gas->vex, anvil_mir_func_fp_environment_kept(gas->mir), plan.cond,
+                                                anvil_mir_fp_select_mask_wanted(&gas->isel, &plan)))
         return false;
     if (gas->fp_temp_allocatable) {
         int dst = anvil_mir_isel_register(gas->mir, select.def);

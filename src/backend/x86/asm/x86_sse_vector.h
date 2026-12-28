@@ -180,5 +180,22 @@ const anvil_mir_cond_table_t *x86_sse_fp_compares(bool vex);
  * (anvil_mir_func_fp_environment_kept): only those raising no exception
  * on a quiet NaN, as the branch's ucomiss and ucomisd. */
 const anvil_mir_cond_table_t *x86_sse_fp_quiet_compares(bool vex);
+/* The one compare giving the mask of `cond` itself (all ones where it
+ * holds): of the forms `vex` says, a quiet one (`quiet`, a function that
+ * keeps the FP environment); NULL where that takes more. */
+const anvil_mir_cond_code_t *x86_sse_fp_mask_compare(bool vex, bool quiet, anvil_mir_cond_t cond);
+/* Whether an FP select of the FP compare right before it prints without a
+ * branch as a mask (x86_fp_select_plan): one compare for `cond`; with AVX
+ * vblendvps picks the arms, without it andps, andnps and orps pick the
+ * arm the destination holds, so the inverse compare must take one too and
+ * both arms be ready before (`arms_ready`, anvil_mir_fp_select_mask_wanted:
+ * an arm computed for the select alone keeps the branch). */
+bool x86_sse_fp_select_masks(bool vex, bool quiet, anvil_mir_cond_t cond, bool arms_ready);
+/* anvil_backend_ops_t.select_branchless where the CPU's MIR SELECT takes
+ * the register classes `classes` (bit per anvil_mir_reg_class_t): CMOVcc
+ * for general registers; an FP value only by the FP compare right before
+ * (anvil_mir_fp_select) and as x86_sse_fp_select_masks allows (a bound, of
+ * the compared operands, takes no computed arm). */
+bool x86_select_branchless(const anvil_select_query_t *query, unsigned classes, anvil_cpu_features_t features);
 
 #endif

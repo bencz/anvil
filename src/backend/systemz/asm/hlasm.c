@@ -2867,7 +2867,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         bool fused = emit->fused;
         emit->fused = fused && index < emit->fused_last;
         const anvil_mir_vreg_info_t *def_info = systemz_emit_vreg_info(emit, instr.def);
-        if (def_info && def_info->reg_class == ANVIL_MIR_REG_GPR && (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE)) {
+        if (def_info && def_info->reg_class == ANVIL_MIR_REG_GPR && systemz_loads_on_condition(emit->features)) {
             const char *load = systemz_register_form(emit, SYSTEMZ_LOAD_ON_CONDITION);
             const char *load_immediate = systemz_register_form(emit, SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION);
             if (!fused)

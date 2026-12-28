@@ -803,6 +803,22 @@ bool anvil_ctx_select_spreads_constant_adds(anvil_ctx_t *ctx)
            ctx->backend->ops->select_spreads_constant_adds(ctx->backend);
 }
 
+bool anvil_ctx_select_branchless(anvil_ctx_t *ctx, anvil_type_t *type, const anvil_func_t *func, const anvil_select_query_t *query)
+{
+    if (!type || !query)
+        return false;
+    anvil_select_query_t typed = *query;
+    typed.kind = anvil_type_is_integer(type) || type->kind == ANVIL_TYPE_PTR            ? ANVIL_SELECT_INTEGER
+                 : type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64 ? ANVIL_SELECT_FLOATING
+                                                                                : ANVIL_SELECT_OTHER;
+    if (typed.kind == ANVIL_SELECT_OTHER)
+        return false;
+    typed.fp_environment_kept = func ? !anvil_func_fp_environment_free(func) : !ctx || ctx->fp_environment_accessed || ctx->fp_format == ANVIL_FP_HFP;
+    if (!ctx || !ctx->backend || !ctx->backend->ops->select_branchless)
+        return true;
+    return ctx->backend->ops->select_branchless(ctx->backend, &typed);
+}
+
 bool anvil_ctx_compare_immediate(anvil_ctx_t *ctx, int64_t value, unsigned bits, bool is_unsigned)
 {
     return ctx && ctx->backend && ctx->backend->ops->compare_immediate && ctx->backend->ops->compare_immediate(ctx->backend, value, bits, is_unsigned);

@@ -1,6 +1,7 @@
 #include "../x86_address.h"
 #include "../x86_64_internal.h"
 #include "../x86_tuning.h"
+#include "../asm/x86_sse_vector.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -76,6 +77,13 @@ static size_t x64_max_global_alignment(anvil_backend_t *be)
     return desc ? desc->format->max_alignment : 0;
 }
 
+/* anvil_backend_ops_t.select_branchless: CMOVcc and the SSE selects
+ * (X64_SELECT_CLASSES, x86_select_branchless); x87 values branch. */
+static bool x64_select_branchless(anvil_backend_t *be, const anvil_select_query_t *query)
+{
+    return x86_select_branchless(query, X64_SELECT_CLASSES, anvil_ctx_get_cpu_features(be->ctx));
+}
+
 const anvil_backend_ops_t anvil_backend_x86_64 = {
     .name = "x86-64",
     .arch = ANVIL_ARCH_X86_64,
@@ -103,6 +111,7 @@ const anvil_backend_ops_t anvil_backend_x86_64 = {
     .shift_subtract_multiplies = x86_shift_subtract_multiplies,
     .division_cost = x86_division_cost,
     .select_spreads_constant_adds = x86_select_spreads_constant_adds,
+    .select_branchless = x64_select_branchless,
     .compare_immediate = x86_64_compare_immediate,
     .operation_immediate = x86_64_operation_immediate,
     .sibling_calls = x64_sibling_calls,

@@ -320,6 +320,14 @@ static size_t arm64_aggregate_register_parts(anvil_backend_t *be, anvil_cc_t cc,
     return anvil_agg_register_parts(plan.parts, plan.num_parts, arm64_agg_target, parts);
 }
 
+/* anvil_backend_ops_t.select_branchless: csel and fcsel take every
+ * integer and FP select, whatever its condition. */
+static bool arm64_select_branchless(anvil_backend_t *be, const anvil_select_query_t *query)
+{
+    (void)be;
+    return query->kind != ANVIL_SELECT_OTHER;
+}
+
 const anvil_backend_ops_t anvil_backend_arm64 = {
     .name = "ARM64",
     .arch = ANVIL_ARCH_ARM64,
@@ -340,6 +348,7 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .preferred_vector_bytes = arm64_preferred_vector_bytes,
     .shift_subtract_multiplies = arm64_shift_subtract_multiplies,
     .division_cost = arm64_division_cost,
+    .select_branchless = arm64_select_branchless,
     .compare_immediate = arm64_takes_compare_immediate,
     .operation_immediate = arm64_takes_operation_immediate,
     .default_reloc_model = arm64_default_reloc_model,

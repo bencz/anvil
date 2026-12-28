@@ -1735,18 +1735,28 @@ Simplifies the control flow graph.
    before one, a call that may not return, may keep the path from reaching it, so only what may run anyway moves:
    `n << n` after a call stays). Where the two sides are the only predecessors of one join that is not the entry block
    (which also runs first, without either), the stores to one address each ends with (but for pure operations after
-   it), of one type and access, move into the join as one store, of a new PHI where the values differ. Each path runs its accesses in the same order: only the branch and pure operations
-   move past them. Both sides lie in one innermost loop (`same_innermost_loop`, one CFG and loop analysis per round):
+   it), of one type and access, move into the join as one store, of a new PHI where the values differ; an address
+   hoisted from both sides that the store alone reads moves down with it, so the access and its address share a block
+   (loop strength reduction makes a stream of them). Each path runs its accesses in the same order: only the branch
+   and pure operations move past them. Both sides lie in one innermost loop (`same_innermost_loop`, one CFG and loop analysis per round):
    a loop's body and its exit share no work, since the exit's copy, hoisted, would run on every pass and its value
    live across the loop. A C conditional assigning one element on both sides (`if (v > 0) b[i] = x + v; else b[i] = x -
-   v;`) leaves sides that if-conversion folds into a select.
+   v;`) leaves sides that if-conversion folds into a select where the CPU selects without a branch (rule 8).
 8. **If-conversion**: two-way branches over small speculatable sides (`anvil_opt_speculatable`, shared with LICM: no
    trap, memory or FP-environment effect, and no shift whose count could reach the width, which is undefined) become
    selects; FP arithmetic and conversions are not speculated, even where the FP environment is not read: each takes
    several cycles on every target and would run on both paths of a branch the IR carries no weight for, so one presumed
    predictable, and where a mask is longer than that branch the select of an arm made for it alone keeps the branch as
    well (`anvil_mir_fp_select_mask_wanted`; MCC `threshold` on x86-64: 1,304M instructions with the branch, 1,638M
-   speculated); an FP compare, a negation or an absolute value still runs ahead of the branch
+   speculated); an FP compare, a negation or an absolute value still runs ahead of the branch. Sides with more than
+   one instruction of work fold only where the code generator prints every select they make without a branch
+   (`anvil_ctx_select_branchless`, the backends' `select_branchless`, asked with the select's condition and whether
+   its arms are computed on the sides): where it prints a branch around a copy (integers on the i486, PowerPC without
+   `isel` and SystemZ before z196; an FP value by an integer condition everywhere but ARM64, and by an FP compare of
+   arms computed for it with SSE alone and on PowerPC before POWER9), the select would run both sides' work and still
+   branch, so the branch stays. One instruction a select by a branch runs about as cheaply as
+   the branch's paths, which take a jump or an edge's copy, and the select lets later folds see one value (`x ? 32 -
+   clz(x) : 0` is `32 - clz(x)`), so such sides, and a select of values computed before the branch, fold everywhere
 9. **Preheaders**: when nothing else changes, every loop whose header is not the entry block and has a predecessor
    outside the loop gets a preheader
    (`anvil_opt_ensure_preheaders`, `src/opt/loop_utils.c`, which the late loop strength reduction shares): the

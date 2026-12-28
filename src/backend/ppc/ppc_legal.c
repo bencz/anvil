@@ -190,7 +190,7 @@ bool anvil_ppc_regalloc_mir_features(anvil_mir_func_t *mir, anvil_ppc_variant_t 
      * without a branch (each reads its sources before it writes). */
     anvil_regalloc_class_config_t configs[] = {
         {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)desc->num_alloc_gpr_regs, .phys_regs = desc->alloc_gpr_regs,
-         .select_copies = !(features & ANVIL_FEATURE_PPC_ISEL)},
+         .select_copies = !ppc_isel_selects(features)},
         {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = (int)desc->num_alloc_fpr_regs, .phys_regs = desc->alloc_fpr_regs,
          .partially_preserved = ~UINT64_C(0) << PPC_FIRST_NONVOLATILE & ((UINT64_C(1) << PPC_NUM_REGISTERS) - 1), .preserved_bits = 64,
          .select_copies = true},

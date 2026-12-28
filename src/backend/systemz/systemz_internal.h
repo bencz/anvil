@@ -74,6 +74,17 @@ bool anvil_systemz_indexed_displacement(anvil_backend_t *be, int64_t displacemen
  * and with the distinct-operands facility (z196) an add of a constant
  * writes another register in one AHIK; without it the add needs a copy. */
 bool anvil_systemz_select_spreads_constant_adds(anvil_backend_t *be);
+/* LOCR and LOCGR (load on condition, z196) select general registers;
+ * before them a select copies one arm and branches around the other. */
+static inline bool systemz_loads_on_condition(anvil_cpu_features_t features)
+{
+    return (features & ANVIL_FEATURE_ZARCH_LOADSTORE) != 0;
+}
+/* anvil_backend_ops_t.select_branchless: integers where the CPU loads on
+ * condition (systemz_loads_on_condition); FP values branch around a copy
+ * (z14's WFMAXDB and WFMINDB bound the compared operands, never an arm
+ * computed for the select). */
+bool anvil_systemz_select_branchless(anvil_backend_t *be, const anvil_select_query_t *query);
 
 /* The storage-and-immediate update of `bits` of storage at a base and
  * displacement `disp` (no index) by `op` with the constant `value`
@@ -285,6 +296,7 @@ size_t anvil_systemz_backend_preferred_vector_bytes(anvil_backend_t *be, anvil_t
     .build_va_copy_into = anvil_systemz_build_va_copy_into,                        \
     .indexed_displacement = anvil_systemz_indexed_displacement,                    \
     .select_spreads_constant_adds = anvil_systemz_select_spreads_constant_adds,   \
+    .select_branchless = anvil_systemz_select_branchless,                          \
     .compare_immediate = anvil_systemz_backend_compare_immediate,                  \
     .operation_immediate = anvil_systemz_backend_operation_immediate,              \
     .sibling_calls = anvil_systemz_backend_sibling_calls,                          \

@@ -2121,6 +2121,26 @@ descriptor, false for the SystemZ MVS linkage), `shift_subtract_multiplies` (whe
 runs sooner as (x << k) - x: x86, ARM64, and the PowerPC cores whose
 multiply takes four or more cycles, POWER8 to Power11),
 `select_spreads_constant_adds` (x86; SystemZ with distinct operands),
+`select_branchless` (a capability, no price: whether the code generator
+prints a select without a branch, from the predicates its printer applies;
+the query, `anvil_select_query_t`, gives the value's kind, whether the
+condition is an FP compare of the select's block that only the select
+reads and its predicate, whether an arm is computed for the select alone,
+and whether the function keeps the FP environment; if-conversion reads it
+through `anvil_ctx_select_branchless`, which answers false for a vector by
+a scalar condition, an aggregate or a long double. x86 integers where the
+classes take general registers (`X64_SELECT_CLASSES`; i386
+`x86_select_classes`: CMOVcc from the P6, the i486 branches), an FP value
+in SSE registers only by its FP compare and as `x86_sse_fp_select_masks`
+says, the printer's own rule (one mask compare; without AVX its inverse
+too and both arms ready, so an arm computed for the select keeps the
+branch); ARM64 every integer and FP value (`csel`, `fcsel`); PowerPC
+integers with `isel` (`ppc_isel_selects`: e500, e5500, e6500, POWER7 and
+later; the G3, the G4 and the 970 branch), FP values on POWER9 and later by
+their FP compare where one VSX compare gives the mask
+(`ppc_vsx_fp_selects`, `ppc_vsx_fp_mask_compare`, as `ppc_fp_select_plan`;
+`fsel` for a compare with zero is not told apart); SystemZ integers with
+load on condition (`systemz_loads_on_condition`, z196), FP values never),
 `compare_immediate` (the constants a compare holds in the instruction, per
 target and CPU facility), `operation_immediate` (the constants an add, sub,
 mul, AND, OR or XOR takes without a register: x86 an imm32, ARM64 an

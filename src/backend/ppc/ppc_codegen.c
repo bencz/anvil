@@ -266,6 +266,24 @@ unsigned anvil_ppc_backend_division_cost(anvil_backend_t *be, anvil_op_t operati
     return anvil_division_cost_multiplying_back(operation, anvil_type_bit_width(type) > 32 ? 36 : 20);
 }
 
+/* anvil_backend_ops_t.select_branchless: isel for integers
+ * (ppc_isel_selects); an FP value only on POWER9, by the FP compare right
+ * before, where one VSX compare gives its mask (ppc_vsx_fp_selects,
+ * ppc_vsx_fp_mask_compare, as ppc_fp_select_plan; fsel, for a compare
+ * with zero alone, is not told apart).  Every other select branches around
+ * a copy. */
+bool anvil_ppc_backend_select_branchless(anvil_backend_t *be, const anvil_select_query_t *query)
+{
+    anvil_cpu_features_t features = anvil_ctx_get_cpu_features(be->ctx);
+    anvil_mir_cond_t cond;
+    bool inverted;
+    if (query->kind == ANVIL_SELECT_INTEGER)
+        return ppc_isel_selects(features);
+    return query->kind == ANVIL_SELECT_FLOATING && ppc_vsx_fp_selects(features) && query->fp_compare &&
+           anvil_mir_cond_of(ANVIL_MIR_OP_FCMP, query->predicate, &cond) &&
+           ppc_vsx_fp_mask_compare(query->fp_environment_kept, cond, &inverted);
+}
+
 /* An operand wider than the registers compares in two word compares. */
 bool anvil_ppc_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
 {

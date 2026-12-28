@@ -377,6 +377,27 @@ ppc_arg_loc_t ppc_elf64_assign_fpr(const anvil_ppc_target_desc_t *desc, ppc_arg_
 
 /* Whether `value` fits a signed 16-bit field: a D or DS form's
  * displacement, the immediate of li, addi, mulli and the compares. */
+/* isel selects general registers (e500, POWER7 and later; not the G3,
+ * the G4 or the 970), elsewhere a select copies one arm and branches
+ * around the other. */
+static inline bool ppc_isel_selects(anvil_cpu_features_t features)
+{
+    return (features & ANVIL_FEATURE_PPC_ISEL) != 0;
+}
+
+/* POWER9 selects an FP value by the FP compare right before
+ * (ppc_fp_select_plan): xsmaxcdp or xsmincdp for a bound, else an xscmp
+ * mask chosen by xxsel. */
+static inline bool ppc_vsx_fp_selects(anvil_cpu_features_t features)
+{
+    return (features & ANVIL_FEATURE_PPC_POWER9_VEC) != 0;
+}
+
+/* The VSX compare giving the mask of `cond` (`*inverted`: of its
+ * complement, the arms then swapped), a quiet one where the function keeps
+ * the FP environment; NULL where it takes more than one. */
+const anvil_mir_cond_code_t *ppc_vsx_fp_mask_compare(bool quiet, anvil_mir_cond_t cond, bool *inverted);
+
 static inline bool ppc_simm16(int64_t value)
 {
     return anvil_mir_isel_fits_int16(value);
@@ -459,6 +480,7 @@ anvil_error_t anvil_ppc_backend_codegen_func(anvil_backend_t *be, anvil_func_t *
 bool anvil_ppc_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type);
 bool anvil_ppc_backend_shift_subtract_multiplies(anvil_backend_t *be);
 unsigned anvil_ppc_backend_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type);
+bool anvil_ppc_backend_select_branchless(anvil_backend_t *be, const anvil_select_query_t *query);
 bool anvil_ppc_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned);
 size_t anvil_ppc_backend_aggregate_register_parts(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return, anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS]);
 bool anvil_ppc_backend_sibling_calls(anvil_backend_t *be);
@@ -516,6 +538,7 @@ size_t ppc_vector_isa_count(const anvil_ppc_target_desc_t *desc);
     .preferred_vector_bytes = anvil_ppc_backend_preferred_vector_bytes, \
     .shift_subtract_multiplies = anvil_ppc_backend_shift_subtract_multiplies, \
     .division_cost = anvil_ppc_backend_division_cost,                         \
+    .select_branchless = anvil_ppc_backend_select_branchless,                 \
     .compare_immediate = anvil_ppc_backend_compare_immediate,       \
     .aggregate_register_parts = anvil_ppc_backend_aggregate_register_parts, \
     .operation_immediate = anvil_ppc_backend_operation_immediate,   \

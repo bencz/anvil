@@ -233,6 +233,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/load_merge_regression \
 	$(BUILD_DIR)/tests/dead_store_regression \
 	$(BUILD_DIR)/tests/merge_sides_regression \
+	$(BUILD_DIR)/tests/select_branchless_regression \
 	$(BUILD_DIR)/tests/alias_class_regression \
 	$(BUILD_DIR)/tests/memory_object_regression \
 	$(BUILD_DIR)/tests/alignment_regression \
