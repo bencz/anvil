@@ -639,17 +639,34 @@ static void sort_vregs_by_start(anvil_mir_vreg_t *order, size_t count, const liv
     }
 }
 
-static void expire_old_intervals(anvil_mir_vreg_t *active,
+/* Per register of each class, one past the furthest end of the values
+ * that held it and expired (left the active list): 0 for none.  A value
+ * live from before that end may overlap one of them. */
+typedef size_t expired_ends_t[ANVIL_MIR_REG_CLASS_COUNT][64];
+
+static void expire_old_intervals(const anvil_mir_func_t *func,
+                                 anvil_mir_vreg_t *active,
                                  size_t *num_active,
                                  const live_interval_t *intervals,
-                                 size_t current_start)
+                                 size_t current_start,
+                                 expired_ends_t *expired)
 {
     size_t write = 0;
     for (size_t read = 0; read < *num_active; read++) {
         anvil_mir_vreg_t vreg = active[read];
         if (intervals[vreg].end >= current_start) {
             active[write++] = vreg;
+            continue;
         }
+        const anvil_regalloc_assignment_t *assignment = &func->assignments[vreg];
+        if (assignment->spilled || assignment->phys_reg < 0 || assignment->phys_reg >= 64)
+            continue;
+        uint64_t held[ANVIL_MIR_REG_CLASS_COUNT] = {0};
+        anvil_mir_mark_storage(func, anvil_mir_register_key(assignment->reg_class, assignment->phys_reg), held);
+        for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++)
+            for (int reg = 0; reg < 64; reg++)
+                if ((held[reg_class] >> reg & 1) && (*expired)[reg_class][reg] < intervals[vreg].end + 1)
+                    (*expired)[reg_class][reg] = intervals[vreg].end + 1;
     }
     *num_active = write;
 }
@@ -726,11 +743,35 @@ static int find_free_phys_reg(const anvil_mir_func_t *func,
     return plain >= 0 ? plain : fallback;
 }
 
+/* The registers of `reg_class` something else holds where `vreg`, active,
+ * is live, but `except`: the active values that overlap it, and every
+ * register an expired value held past `vreg`'s start (expired values end
+ * before the current position, so only those may overlap it; one in a
+ * lifetime hole of `vreg` counts as well).  Linear in the active values. */
+static uint64_t busy_registers(const anvil_mir_func_t *func, const anvil_mir_vreg_t *active, size_t num_active, const live_segments_t *segments,
+                               const expired_ends_t *expired, anvil_mir_reg_class_t reg_class, anvil_mir_vreg_t vreg, anvil_mir_vreg_t except)
+{
+    uint64_t busy = 0;
+    for (size_t a = 0; a < num_active; a++) {
+        anvil_mir_vreg_t other = active[a];
+        const anvil_regalloc_assignment_t *assignment = &func->assignments[other];
+        if (other == vreg || other == except || assignment->spilled || assignment->phys_reg < 0 || assignment->phys_reg >= 64 ||
+            !live_overlap(segments, other, vreg))
+            continue;
+        uint64_t held[ANVIL_MIR_REG_CLASS_COUNT] = {0};
+        anvil_mir_mark_storage(func, anvil_mir_register_key(assignment->reg_class, assignment->phys_reg), held);
+        busy |= held[reg_class];
+    }
+    for (int reg = 0; reg < 64; reg++)
+        if ((*expired)[reg_class][reg] > segments->intervals[vreg].start)
+            busy |= UINT64_C(1) << reg;
+    return busy;
+}
+
 /* A fixed-register interval displaces an allocated one: move the displaced
- * value to another register that is free over its whole interval instead
- * of spilling it. Intervals already processed are the only ones holding
- * registers, so one pass over them finds the registers it overlaps. */
-static int relocation_register(const anvil_mir_func_t *func, const anvil_mir_vreg_t *order, size_t processed,
+ * value to another register that is free over its whole interval
+ * (busy_registers) instead of spilling it. */
+static int relocation_register(const anvil_mir_func_t *func, const anvil_mir_vreg_t *active, size_t num_active, const expired_ends_t *expired,
                                const live_interval_t *intervals, const live_segments_t *segments, const anvil_regalloc_class_config_t *config,
                                const clobber_map_t *clobbers, anvil_mir_vreg_t displaced, int taken)
 {
@@ -738,18 +779,7 @@ static int relocation_register(const anvil_mir_func_t *func, const anvil_mir_vre
         return -1;
 
     const live_interval_t *range = &intervals[displaced];
-    uint64_t busy = 0;
-    for (size_t index = 0; index < processed; index++)
-    {
-        anvil_mir_vreg_t other = order[index];
-        const anvil_regalloc_assignment_t *assignment = &func->assignments[other];
-        if (other == displaced || assignment->spilled || assignment->phys_reg < 0 || assignment->phys_reg >= 64 ||
-            !live_overlap(segments, other, displaced))
-            continue;
-        uint64_t held[ANVIL_MIR_REG_CLASS_COUNT] = {0};
-        anvil_mir_mark_storage(func, anvil_mir_register_key(assignment->reg_class, assignment->phys_reg), held);
-        busy |= held[config->reg_class];
-    }
+    uint64_t busy = busy_registers(func, active, num_active, segments, expired, config->reg_class, displaced, ANVIL_MIR_NO_VREG);
 
     for (int index = 0; index < config->num_phys_regs; index++)
     {
@@ -923,6 +953,114 @@ static void assign_phys_reg(anvil_mir_func_t *func,
     assignment->spilled = false;
     assignment->phys_reg = phys_reg;
     assignment->spill_slot = -1;
+}
+
+/* Where narrow values start, for the classes whose config narrows: per
+ * class, for each position of `order` (the values by start), the position
+ * of the first value at or after it that only narrow registers hold
+ * (`live` positions; `live` itself for none). */
+typedef struct {
+    size_t *next[ANVIL_MIR_REG_CLASS_COUNT];
+    size_t live;
+} narrow_starts_t;
+
+static void narrow_starts_destroy(narrow_starts_t *starts)
+{
+    for (size_t reg_class = 0; reg_class < ANVIL_MIR_REG_CLASS_COUNT; reg_class++)
+        free(starts->next[reg_class]);
+}
+
+/* One backward pass per narrowing class.  False without memory. */
+static bool narrow_starts_build(narrow_starts_t *starts, const anvil_mir_func_t *func, const anvil_mir_vreg_t *order, const live_interval_t *intervals,
+                                const anvil_regalloc_class_config_t *configs, size_t num_configs)
+{
+    *starts = (narrow_starts_t){0};
+    while (starts->live < func->num_vregs && intervals[order[starts->live]].live)
+        starts->live++;
+    for (size_t c = 0; c < num_configs; c++) {
+        const anvil_regalloc_class_config_t *config = &configs[c];
+        if (!config->narrow_bits || config->reg_class >= ANVIL_MIR_REG_CLASS_COUNT || starts->next[config->reg_class])
+            continue;
+        size_t *next = malloc((starts->live + 1) * sizeof(*next));
+        if (!next) {
+            narrow_starts_destroy(starts);
+            return false;
+        }
+        next[starts->live] = starts->live;
+        for (size_t index = starts->live; index-- > 0;) {
+            const anvil_mir_vreg_info_t *value = &func->vregs[order[index]];
+            bool narrow = value->reg_class == config->reg_class && !value->registerless && anvil_mir_value_narrow(config->narrow_bits, value->size_bits);
+            next[index] = narrow ? index : next[index + 1];
+        }
+        starts->next[config->reg_class] = next;
+    }
+    return true;
+}
+
+/* Whether a value only narrow registers hold starts after `after` and no
+ * later than `until`, among the values not allocated yet (past `processed`
+ * in `order`). */
+static bool narrow_value_starts(anvil_mir_func_t *func, const narrow_starts_t *starts, const anvil_mir_vreg_t *order, size_t processed,
+                                const live_interval_t *intervals, anvil_mir_reg_class_t reg_class, size_t after, size_t until)
+{
+    const size_t *next = reg_class < ANVIL_MIR_REG_CLASS_COUNT ? starts->next[reg_class] : NULL;
+    size_t low = processed + 1, high = starts->live;
+    if (!next || low >= high)
+        return false;
+    while (low < high) {
+        func->narrow_search_steps++;
+        size_t middle = low + (high - low) / 2;
+        if (intervals[order[middle]].start > after)
+            high = middle;
+        else
+            low = middle + 1;
+    }
+    size_t first = next[low];
+    return first < starts->live && intervals[order[first]].start <= until;
+}
+
+/* Whether `holder`, active, is a wider value in a narrow register of the
+ * class that may give it up for `current`: not fixed, the register kept
+ * over `current`'s interval. */
+static bool narrow_register_holder(const anvil_mir_func_t *func, const anvil_regalloc_class_config_t *config, const clobber_map_t *clobbers,
+                                   anvil_mir_vreg_t holder, const live_interval_t *current)
+{
+    const anvil_regalloc_assignment_t *assignment = &func->assignments[holder];
+    return !assignment->spilled && assignment->reg_class == config->reg_class && !func->vregs[holder].has_fixed_reg &&
+           !anvil_mir_value_narrow(config->narrow_bits, func->vregs[holder].size_bits) &&
+           anvil_mir_register_narrow(config->narrow_bits, config->narrow_regs, assignment->phys_reg) &&
+           register_survives(clobbers, config->reg_class, assignment->phys_reg, current);
+}
+
+/* The register a wide value `current` takes when `reg` (no narrow
+ * register) came to it: a narrow register a wide holder outliving
+ * `current` gives up, that holder moving to `reg` (free over its whole
+ * interval), where a narrow value starts after `current` ends and before
+ * the holder does, so that the narrow register comes free for it; `reg`
+ * when no holder moves. */
+static int narrow_register_swap(anvil_mir_func_t *func, const narrow_starts_t *starts, const anvil_mir_vreg_t *order, size_t processed,
+                                const anvil_mir_vreg_t *active, size_t num_active, const expired_ends_t *expired, const live_interval_t *intervals,
+                                const live_segments_t *segments, const anvil_regalloc_class_config_t *config, const clobber_map_t *clobbers,
+                                anvil_mir_vreg_t current, int reg)
+{
+    if (!config || !config->narrow_bits || anvil_mir_value_narrow(config->narrow_bits, func->vregs[current].size_bits) ||
+        anvil_mir_register_narrow(config->narrow_bits, config->narrow_regs, reg) || reg < 0 || reg >= 64)
+        return reg;
+    for (size_t a = 0; a < num_active; a++) {
+        anvil_mir_vreg_t holder = active[a];
+        func->narrow_search_steps++;
+        if (holder == current || !narrow_register_holder(func, config, clobbers, holder, &intervals[current]))
+            continue;
+        int narrow = func->assignments[holder].phys_reg;
+        if (intervals[holder].end <= intervals[current].end || !register_survives(clobbers, config->reg_class, reg, &intervals[holder]) ||
+            register_held(func, active, num_active, segments, config->reg_class, narrow, current, holder) ||
+            !narrow_value_starts(func, starts, order, processed, intervals, config->reg_class, intervals[current].end, intervals[holder].end) ||
+            (busy_registers(func, active, num_active, segments, expired, config->reg_class, holder, current) >> reg & 1))
+            continue;
+        assign_phys_reg(func, holder, reg);
+        return narrow;
+    }
+    return reg;
 }
 
 /* Spill densities: anvil_mir_use_weights over the positions the value holds
@@ -1580,6 +1718,20 @@ static bool linear_scan_classes_once(
     sort_vregs_by_start(order, func->num_vregs, intervals);
     /* Without memory for them the furthest end decides alone. */
     weights = spill_weights(func, intervals, &segments);
+    narrow_starts_t narrow;
+    if (!narrow_starts_build(&narrow, func, order, intervals, configs, num_configs)) {
+        anvil_mir_clear_allocations(func);
+        free(intervals);
+        clobber_map_destroy(&clobbers);
+        live_segments_destroy(&segments);
+        free(order);
+        free(active);
+        free(hints);
+        free(recomputable);
+        free(weights);
+        return false;
+    }
+    expired_ends_t expired = {{0}};
 
     size_t num_active = 0;
     for (size_t i = 0; i < func->num_vregs; i++) {
@@ -1587,8 +1739,8 @@ static bool linear_scan_classes_once(
         live_interval_t *current_interval = &intervals[current];
         if (!current_interval->live) continue;
 
-        expire_old_intervals(active, &num_active, intervals,
-                             current_interval->start);
+        expire_old_intervals(func, active, &num_active, intervals,
+                             current_interval->start, &expired);
 
         anvil_mir_reg_class_t reg_class = func->vregs[current].reg_class;
         const anvil_regalloc_class_config_t *config =
@@ -1612,6 +1764,7 @@ static bool linear_scan_classes_once(
         free(hints);
         free(recomputable);
         free(weights);
+        narrow_starts_destroy(&narrow);
                 return false;
             }
 
@@ -1633,13 +1786,14 @@ static bool linear_scan_classes_once(
         free(hints);
         free(recomputable);
         free(weights);
+        narrow_starts_destroy(&narrow);
                     return false;
                 }
 
                 /* A holder of the register's alias moves within its own class. */
                 const anvil_regalloc_class_config_t *conflict_config = config_for_class(configs, num_configs, func->assignments[conflict].reg_class);
                 int taken = func->assignments[conflict].reg_class == reg_class ? fixed_reg : func->assignments[conflict].phys_reg;
-                int moved = relocation_register(func, order, i, intervals, &segments, conflict_config, &clobbers, conflict, taken);
+                int moved = relocation_register(func, active, num_active, &expired, intervals, &segments, conflict_config, &clobbers, conflict, taken);
                 if (moved >= 0)
                     assign_phys_reg(func, conflict, moved);
                 else if (mark_spilled(func, conflict)) {
@@ -1654,6 +1808,7 @@ static bool linear_scan_classes_once(
         free(hints);
         free(recomputable);
         free(weights);
+        narrow_starts_destroy(&narrow);
                     return false;
                 }
                 displaced = true;
@@ -1710,6 +1865,7 @@ static bool linear_scan_classes_once(
                                           successor != ANVIL_MIR_NO_VREG && intervals[successor].live ? &intervals[successor] : NULL);
         }
         if (free_reg >= 0) {
+            free_reg = narrow_register_swap(func, &narrow, order, i, active, num_active, &expired, intervals, &segments, config, &clobbers, current, free_reg);
             assign_phys_reg(func, current, free_reg);
             active[num_active++] = current;
             continue;
@@ -1722,13 +1878,10 @@ static bool linear_scan_classes_once(
             for (size_t a = 0; a < num_active && free_reg < 0; a++) {
                 anvil_mir_vreg_t holder = active[a];
                 int reg = func->assignments[holder].phys_reg;
-                if (func->assignments[holder].spilled || func->assignments[holder].reg_class != reg_class || func->vregs[holder].has_fixed_reg ||
-                    anvil_mir_value_narrow(config->narrow_bits, func->vregs[holder].size_bits) ||
-                    !anvil_mir_register_narrow(config->narrow_bits, config->narrow_regs, reg) ||
-                    !register_survives(&clobbers, reg_class, reg, current_interval))
+                if (!narrow_register_holder(func, config, &clobbers, holder, current_interval))
                     continue;
                 bool shared = register_held(func, active, num_active, &segments, reg_class, reg, current, holder);
-                int moved = shared ? -1 : relocation_register(func, order, i, intervals, &segments, config, &clobbers, holder, reg);
+                int moved = shared ? -1 : relocation_register(func, active, num_active, &expired, intervals, &segments, config, &clobbers, holder, reg);
                 if (moved < 0 || anvil_mir_register_narrow(config->narrow_bits, config->narrow_regs, moved))
                     continue;
                 assign_phys_reg(func, holder, moved);
@@ -1756,6 +1909,7 @@ static bool linear_scan_classes_once(
         free(hints);
         free(recomputable);
         free(weights);
+        narrow_starts_destroy(&narrow);
                 return false;
             }
             continue;
@@ -1777,10 +1931,12 @@ static bool linear_scan_classes_once(
         free(hints);
         free(recomputable);
         free(weights);
+        narrow_starts_destroy(&narrow);
                 return false;
             }
-            assign_phys_reg(func, current, reclaimed_reg);
             active[spill_index] = current;
+            reclaimed_reg = narrow_register_swap(func, &narrow, order, i, active, num_active, &expired, intervals, &segments, config, &clobbers, current, reclaimed_reg);
+            assign_phys_reg(func, current, reclaimed_reg);
         } else {
             if (!mark_spilled(func, current)) {
                 anvil_mir_clear_allocations(func);
@@ -1792,6 +1948,7 @@ static bool linear_scan_classes_once(
         free(hints);
         free(recomputable);
         free(weights);
+        narrow_starts_destroy(&narrow);
                 return false;
             }
         }
@@ -1807,6 +1964,7 @@ static bool linear_scan_classes_once(
         free(hints);
         free(recomputable);
         free(weights);
+    narrow_starts_destroy(&narrow);
     if (!compacted)
         anvil_mir_clear_allocations(func);
 
@@ -1845,8 +2003,10 @@ static void cold_split_classes(const anvil_mir_func_t *func, const anvil_regallo
 bool anvil_regalloc_linear_scan_classes(anvil_mir_func_t *func, const anvil_regalloc_class_config_t *configs, size_t num_configs)
 {
     bool split[ANVIL_MIR_REG_CLASS_COUNT];
-    if (func)
+    if (func) {
+        func->narrow_search_steps = 0;
         cold_split_classes(func, configs, num_configs, split);
+    }
     if (!func || !anvil_mir_sink_compares(func) || !anvil_mir_split_around_cold_calls(func, split) || !linear_scan_classes_once(func, configs, num_configs))
         return false;
 

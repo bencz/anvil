@@ -1299,7 +1299,7 @@ static const remainder_case_t remainder_cases[] = {
      * iterations of three masked accesses; a sum's masked loads pay. */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 0, 0, 2, false, "vaddps (%rdi,%r9,4), %xmm", "vmaskmov"},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_HASWELL, 32, false, true, 0, 0, 1, true, "vmaskmovps (", NULL},
-    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 0, 0, 2, false, "vaddps (%ebp,%edx,4), %xmm", "vmaskmov"},
+    {ANVIL_ARCH_X86, ANVIL_CPU_X86_64_HASWELL, 32, true, false, 0, 0, 2, false, "vaddps (%esi,%ecx,4), %xmm", "vmaskmov"},
     /* Zen 3: a masked store is microcoded (a 128-bit epilogue instead);
      * the masked load stays cheap. */
     {ANVIL_ARCH_X86_64, ANVIL_CPU_X86_64_ZEN3, 32, false, false, 0, 0, 2, false, "vpaddd (%rdi,%r9,4), %xmm", "vmaskmov"},

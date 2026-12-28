@@ -15,6 +15,7 @@
 #endif
 
 #include "asm_text.h"
+#include "../src/machine/machine_internal.h"
 
 static int failures = 0;
 
@@ -1138,6 +1139,75 @@ static int assigned(const anvil_mir_func_t *fn, anvil_mir_vreg_t vreg)
 {
     const anvil_regalloc_assignment_t *assignment = anvil_mir_get_assignment(fn, vreg);
     return assignment && !assignment->spilled ? assignment->phys_reg : -1;
+}
+
+/* Registers 0 and 1 hold 8-bit values, register 2 does not.  h and l,
+ * 32-bit and live to the end, take 0 and 1; w, 32-bit and short, finds
+ * only 2 free, and n, 8-bit, starts after w ends while h and l still hold
+ * both narrow registers.  h gives its narrow register up to w and moves to
+ * 2 (free over its whole interval), so that the narrow register comes free
+ * when w ends and n takes it: nothing spills. */
+static void test_narrow_register_for_a_later_narrow_value(void)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("narrow_later");
+    anvil_mir_vreg_t h = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), l = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    anvil_mir_vreg_t w = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), n = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 8);
+    anvil_mir_vreg_t short_uses[] = {w}, narrow_uses[] = {n}, long_uses[] = {h, l};
+    bool built = anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, h, 1) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, l, 2) &&
+                 anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, w, 3) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, short_uses, 1) &&
+                 anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, n, 4) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, narrow_uses, 1) &&
+                 anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, long_uses, 2) &&
+                 anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    anvil_regalloc_class_config_t configs[] = {
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .narrow_bits = 8, .narrow_regs = 0x3},
+    };
+    char error[256] = "";
+    CHECK(built && anvil_regalloc_linear_scan_classes(fn, configs, 1) && anvil_mir_verify(fn, error, sizeof(error)),
+          "the narrow-register function allocates");
+    CHECK(assigned(fn, h) >= 0 && assigned(fn, l) >= 0 && assigned(fn, w) >= 0 && (assigned(fn, n) == 0 || assigned(fn, n) == 1),
+          "a short wide value takes a narrow register a longer one gives up, and the later narrow value takes it: nothing spills");
+    anvil_mir_func_destroy(fn);
+}
+
+/* The narrow-register search's steps (narrow_search_steps: holders looked
+ * at, positions searched) allocating two long-lived 32-bit values in the
+ * narrow registers of three and `count` short 32-bit values after them, no
+ * 8-bit value to make room for: each short value asks whether one starts
+ * before the long values end.  SIZE_MAX when it fails. */
+static size_t narrow_swap_steps(size_t count)
+{
+    anvil_mir_func_t *fn = anvil_mir_func_create("narrow_probe");
+    anvil_mir_vreg_t h = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32), l = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+    bool built = anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, h, 1) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, l, 2);
+    for (size_t k = 0; built && k < count; k++) {
+        anvil_mir_vreg_t w = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 32);
+        built = anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, w, (int64_t)k) && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &w, 1);
+    }
+    anvil_mir_vreg_t long_uses[] = {h, l};
+    built = built && anvil_mir_add_instr(fn, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, long_uses, 2) &&
+            anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    anvil_regalloc_class_config_t configs[] = {
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 3, .narrow_bits = 8, .narrow_regs = 0x3},
+    };
+    size_t steps = built && anvil_regalloc_linear_scan_classes(fn, configs, 1) ? fn->narrow_search_steps : SIZE_MAX;
+    anvil_mir_func_destroy(fn);
+    return steps;
+}
+
+/* The narrow-register search is linear: at most NARROW_STEPS_PER_VALUE
+ * steps a value (the active holders and a binary search), where a scan up
+ * to the long values' end took thousands. */
+enum { NARROW_STEPS_PER_VALUE = 64 };
+
+static void test_narrow_swap_scales(void)
+{
+    for (size_t count = 1000; count <= 40000; count *= 40) {
+        size_t steps = narrow_swap_steps(count);
+        CHECK(steps != SIZE_MAX, "the narrow-register probe allocates");
+        CHECK(steps <= NARROW_STEPS_PER_VALUE * count, "the narrow-register search takes a bounded number of steps a value");
+        if (steps > NARROW_STEPS_PER_VALUE * count)
+            fprintf(stderr, "narrow probe: %zu values, %zu steps\n", count, steps);
+    }
 }
 
 /* Registers of two classes sharing storage: values live together never
@@ -3696,6 +3766,8 @@ static void test_frame_store_forwarding(void)
 int main(void)
 {
     test_pool_registers();
+    test_narrow_register_for_a_later_narrow_value();
+    test_narrow_swap_scales();
     test_frame_store_forwarding();
     test_aliased_registers_share_storage();
     test_aliased_registers_and_reloads();

@@ -1812,7 +1812,17 @@ held-register reuse (anvil_regalloc_allocate)  ->  block placement
   the register the result is fixed to (a returned value: `movl %edi, %eax;
   shll $4, %eax; subl %edi, %eax` with no copy after). `narrow_bits`/`narrow_regs` keep small
   values in the registers that have a form of their width (i386: bytes and
-  booleans in EAX-EDX); reloads follow the same rule. A class config's
+  booleans in EAX-EDX); reloads follow the same rule. A wider value that
+  finds only a register outside `narrow_regs` free takes a narrow register
+  instead where a wider holder outliving it can move to that register (free
+  over the holder's whole interval) and a narrow value starts between their
+  ends (`narrow_register_swap`): the narrow register then comes free for it
+  where it would otherwise spill a value. The search stays linear: one
+  backward pass over the values by start records where the next narrow
+  value starts, and a register's holders over an interval are the active
+  values that overlap it and the expired ones whose furthest end lies past
+  its start (`busy_registers`, which also places a value a fixed register
+  displaces, `relocation_register`). A class config's
   `aliases` (`anvil_regalloc_alias_t`) name registers that are registers of
   another class too, one storage (the allocation records them on the
   function, both ways; `anvil_mir_get_register_alias` and

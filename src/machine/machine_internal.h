@@ -116,6 +116,9 @@ struct anvil_mir_func {
     size_t num_spills;
     size_t cap_spills;
     size_t num_pinned_spills; /* Explicit interval-split storage survives reallocation. */
+    /* The steps of the last allocation's narrow-register search (holders
+     * looked at, positions searched, values compared), which tests bound. */
+    size_t narrow_search_steps;
     /* Spill materialization keeps a compare and the select reading it
      * together (mir_bundle_continues) unless this is set: an allocation
      * whose reloads do not fit that way retries without. */
