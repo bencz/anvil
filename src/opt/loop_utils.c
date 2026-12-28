@@ -257,7 +257,7 @@ anvil_pass_result_t anvil_opt_each_loop(anvil_func_t *func, anvil_opt_loop_visit
 
 /* Without a loop buffer the copies are fetched every iteration anyway;
  * this bounds their growth (under 200 bytes of code). */
-enum { UNROLL_FACTOR_LIMIT = 8, UNROLL_FETCH_BUDGET = 48, UNROLL_CONTROL_SHARE = 8, UNROLL_SMALLEST_BODY = 2 };
+enum { UNROLL_FETCH_BUDGET = 48, UNROLL_CONTROL_SHARE = 8, UNROLL_SMALLEST_BODY = 2 };
 
 anvil_unroll_policy_t anvil_opt_unroll_policy(anvil_ctx_t *ctx)
 {
@@ -267,7 +267,7 @@ anvil_unroll_policy_t anvil_opt_unroll_policy(anvil_ctx_t *ctx)
     policy.control = arch && arch->counter_branches ? 1 : 2;
     policy.budget = costs.loop_buffer ? costs.loop_buffer : UNROLL_FETCH_BUDGET;
     policy.overhead = policy.control + costs.taken_branch;
-    while (policy.factor_limit < UNROLL_FACTOR_LIMIT && 2 * policy.factor_limit * UNROLL_SMALLEST_BODY + policy.control <= policy.budget)
+    while (policy.factor_limit < ANVIL_OPT_UNROLL_FACTOR_LIMIT && 2 * policy.factor_limit * UNROLL_SMALLEST_BODY + policy.control <= policy.budget)
         policy.factor_limit *= 2;
     return policy;
 }

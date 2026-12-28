@@ -33,8 +33,19 @@
  * value's closed form.
  * RU_TEMPS: the values a copy keeps live at once besides the carried ones
  * and the invariants.  RU_HOIST_DEPTH: the instructions deep hoistable
- * follows. */
+ * follows.
+ * RU_STEP_BITS and RU_SCALE_BITS: a stepped value's step lies within
+ * 2^RU_STEP_BITS, an affine scale (and a factor making one) within
+ * 2^RU_SCALE_BITS, so a copy's offset scale * step * copy stays within
+ * int64_t for every factor up to ANVIL_OPT_UNROLL_FACTOR_LIMIT. */
 enum { RU_BODY_LIMIT = 16, RU_PHI_LIMIT = 8, RU_SETUP_LIMIT = 8 + 3 * RU_PHI_LIMIT, RU_TEMPS = 2, RU_HOIST_DEPTH = 4 };
+enum { RU_STEP_BITS = 40, RU_SCALE_BITS = 16 };
+_Static_assert((INT64_MAX >> (RU_STEP_BITS + RU_SCALE_BITS)) >= ANVIL_OPT_UNROLL_FACTOR_LIMIT, "a copy's offset fits int64_t");
+
+static bool within_bits(int64_t value, unsigned bits)
+{
+    return value > -(INT64_C(1) << bits) && value < (INT64_C(1) << bits);
+}
 
 typedef struct {
     anvil_block_t *header, *body, *preheader;
@@ -57,14 +68,14 @@ typedef struct {
     int64_t scales[RU_BODY_LIMIT];
 } ru_plan;
 
-/* The constant c of `next` = phi + c (or phi - c), within 2^40; false
+/* The constant c of `next` = phi + c (or phi - c), within 2^RU_STEP_BITS; false
  * otherwise. */
 static bool constant_step(const anvil_instr_t *phi, const anvil_value_t *next, int64_t *step)
 {
     if (next->kind != ANVIL_VAL_INSTR || !next->data.instr)
         return false;
     *step = anvil_opt_constant_step(next->data.instr, phi->result);
-    return *step != 0 && *step > -(INT64_C(1) << 40) && *step < (INT64_C(1) << 40);
+    return *step != 0 && within_bits(*step, RU_STEP_BITS);
 }
 
 /* Whether a loop staying while `counter op limit`, the counter stepped by
@@ -274,16 +285,17 @@ static void find_affine(ru_plan *plan, unsigned pointer_bits)
                                         : anvil_opt_is_const_int(instr->operands[0]) ? instr->operands[0] : NULL;
             if (base == SIZE_MAX)
                 scale = 0;
-            else if (factor && factor->data.i > -(INT64_C(1) << 16) && factor->data.i < (INT64_C(1) << 16))
+            else if (factor && within_bits(factor->data.i, RU_SCALE_BITS))
                 scale = (left + right) * factor->data.i;
             else
                 continue;
             break;
         }
         case ANVIL_OP_SHL:
-            if (!anvil_opt_speculatable(instr) || right_base != SIZE_MAX || instr->operands[1]->data.i >= 32)
+            /* A shift of RU_SCALE_BITS or more scales v past the bound. */
+            if (!anvil_opt_speculatable(instr) || right_base != SIZE_MAX || (left != 0 && instr->operands[1]->data.i >= RU_SCALE_BITS))
                 continue;
-            scale = left * (INT64_C(1) << instr->operands[1]->data.i);
+            scale = left ? left * (INT64_C(1) << instr->operands[1]->data.i) : 0;
             break;
         case ANVIL_OP_GEP:
             if (left_base != SIZE_MAX || left != 0 || !instr->aux_type || (right != 0 && anvil_type_bit_width(instr->operands[1]->type) != pointer_bits))
@@ -293,7 +305,7 @@ static void find_affine(ru_plan *plan, unsigned pointer_bits)
         default:
             continue;
         }
-        if (scale > -(INT64_C(1) << 16) && scale < (INT64_C(1) << 16)) {
+        if (within_bits(scale, RU_SCALE_BITS)) {
             plan->bases[i] = scale ? base : SIZE_MAX;
             plan->scales[i] = scale;
         }
@@ -430,7 +442,7 @@ static bool fits_registers(anvil_ctx_t *ctx, const anvil_opt_cfg_t *cfg, const a
         unsigned taken = plan->instrs[i]->result ? general_registers(ctx, plan->instrs[i]->result->type) : 1;
         temp = taken > temp ? taken : temp;
     }
-    fits = fits && take_register(&pressure, NULL, 1);
+    fits = fits && take_register(&pressure, NULL, general_registers(ctx, plan->phis[plan->counter]->result->type));
     for (unsigned own = 0; fits && own < RU_TEMPS; own++)
         fits = take_register(&pressure, NULL, temp);
     for (size_t p = 0; fits && p < plan->num_phis; p++)

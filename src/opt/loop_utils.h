@@ -47,7 +47,9 @@ anvil_pass_result_t anvil_opt_each_loop(anvil_func_t *func, anvil_opt_loop_visit
 int64_t anvil_opt_constant_step(const anvil_instr_t *step, const anvil_value_t *value);
 
 /* Partial and runtime unrolling on the context's CPU, from its loop costs
- * (anvil_cpu_loop_costs; doc/OPTIMIZATION.md, "Unroll Policy"). */
+ * (anvil_cpu_loop_costs; doc/OPTIMIZATION.md, "Unroll Policy").  A
+ * factor_limit is at most ANVIL_OPT_UNROLL_FACTOR_LIMIT. */
+enum { ANVIL_OPT_UNROLL_FACTOR_LIMIT = 8 };
 typedef struct {
     /* Most body copies per test, a power of two (1: no unrolling). */
     unsigned factor_limit;

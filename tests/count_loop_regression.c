@@ -2347,6 +2347,31 @@ static anvil_func_t *build_wide_sums(anvil_ctx_t *ctx, anvil_module_t *module)
     return func;
 }
 
+/* clear(p): for (i = 0; i < 1000; i++) p[i] = 0, i of i64.  Where the
+ * registers hold 32 bits the counter, the copies' own counter and each of
+ * a copy's values take two registers. */
+static anvil_func_t *build_wide_clear(anvil_ctx_t *ctx, anvil_module_t *module)
+{
+    anvil_type_t *u8 = anvil_type_u8(ctx), *i64 = anvil_type_i64(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, u8)};
+    anvil_func_t *func = anvil_func_create(module, "clear", anvil_type_func(ctx, anvil_type_void(ctx), params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *i = anvil_build_phi(ctx, i64, "i");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, anvil_const_i64(ctx, 1000), "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_build_store(ctx, anvil_const_u8(ctx, 0), anvil_build_gep(ctx, u8, anvil_func_get_param(func, 0), &i, 1, "at"));
+    anvil_value_t *next = anvil_build_add(ctx, i, anvil_const_i64(ctx, 1), "next");
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(i, anvil_const_i64(ctx, 0), func->entry);
+    anvil_phi_add_incoming(i, next, body);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret_void(ctx);
+    return func;
+}
+
 /* fold(p, n): for (i = n; i != 0; i--) s = s * 3 + p[i], i of u64 (C's
  * size_t), read only as an address.  Optimized and generated: where the
  * accesses advance their own base, loop strength reduction makes the
@@ -2457,6 +2482,26 @@ static void test_runtime_unroll_forms(void)
         snprintf(message, sizeof(message), "arch %d: two 64-bit sums %s", (int)wide_sums[at].arch,
                  wide_sums[at].unrolls ? "fit the registers, the loop unrolls" : "take register pairs, the loop stays rolled");
         CHECK(status == (wide_sums[at].unrolls ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED), message);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+
+    /* A 64-bit counter where the registers hold 32 bits: the counter (2),
+     * the copies' counter of its width (2), two values of a copy as wide
+     * (4) and the base (1) exceed i386's eight registers; x86-64 unrolls. */
+    static const struct {
+        anvil_arch_t arch;
+        bool unrolls;
+    } wide_counter[] = {{ANVIL_ARCH_X86, false}, {ANVIL_ARCH_X86_64, true}};
+    for (size_t at = 0; at < sizeof(wide_counter) / sizeof(wide_counter[0]); at++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(wide_counter[at].arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "counter");
+        anvil_func_t *func = build_wide_clear(ctx, module);
+        anvil_pass_result_t status = anvil_pass_runtime_unroll(func);
+        char message[160];
+        snprintf(message, sizeof(message), "arch %d: a 64-bit counter and the copies' own %s", (int)wide_counter[at].arch,
+                 wide_counter[at].unrolls ? "fit the registers, the loop unrolls" : "take register pairs, the loop stays rolled");
+        CHECK(status == (wide_counter[at].unrolls ? ANVIL_PASS_RUN_CHANGED : ANVIL_PASS_RUN_UNCHANGED), message);
         anvil_module_destroy(module);
         anvil_ctx_destroy(ctx);
     }
